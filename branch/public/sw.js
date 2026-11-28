@@ -17,6 +17,10 @@ self.addEventListener('activate', (e) => e.waitUntil((async () => {
 
 /* page id → its pinned-channel state: off | connecting | pinned | fallback | reconnecting | refused */
 const pinStates = new Map();
+/* the ids whose LAST announcement was 'pinned' (sync — the fetch handler must
+ * decide without awaiting): a window that announces any other state, or is
+ * gone (pagehide), leaves the set */
+const pinnedIds = new Set();
 const pinWaiters = new Map();
 /* any page ever announced a pin: an unannounced page's requests wait for it (no leak at boot) */
 let pinMode = null;
@@ -40,9 +44,19 @@ function saveMode(on) {
 }
 
 self.addEventListener('message', (e) => {
+  if (e.data && e.data.bifrostPinGone && e.source) {
+    // the page is going away (close, navigate): it cannot carry a tunnel any more
+    pinnedIds.delete(e.source.id);
+    pinStates.delete(e.source.id);
+    for (const w of pinWaiters.get(e.source.id) || []) w();
+    pinWaiters.delete(e.source.id);
+    return;
+  }
   const s = e.data && e.data.bifrostPin;
   if (!s || !e.source) return;
   pinStates.set(e.source.id, s);
+  if (s === 'pinned') pinnedIds.add(e.source.id);
+  else pinnedIds.delete(e.source.id);
   saveMode(s !== 'off');
   for (const w of pinWaiters.get(e.source.id) || []) w();
   pinWaiters.delete(e.source.id);
@@ -129,7 +143,22 @@ async function viaPinned(e) {
   if (!(await loadMode())) return fetch(e.request);
   const channelless = await isChannelless(e);
   if (channelless) {
-    if (!(await pinnedClient(id))) return fetch(e.request);
+    if (!(await pinnedClient(id))) {
+      // a live window held the channel and is gone (or was never announced to
+      // this worker): its ids are stale — drop them. A DOCUMENT must not ride a
+      // synthetic fetch from here: its SameSite=Strict cookie is withheld (the
+      // client is no document — Chromium only sends it on the browser's own
+      // navigation), so the gate answers 401 and the tab dies at /pair (the
+      // owner's 11-28 artifact hang). A 302 back to itself hands the load to
+      // the browser: the retry is a fresh navigation with the cookie — and
+      // with the stale ids cleared this worker does not intercept it again.
+      for (const cid of [...pinnedIds]) pinnedIds.delete(cid);
+      if (e.request.mode === 'navigate') {
+        const url = new URL(e.request.url);
+        return Response.redirect(new URL(url.pathname + url.search, self.location.origin).href, 302);
+      }
+      return fetch(e.request);
+    }
   } else {
     // a page still opening its channel: its requests wait (bounded) — never the network first
     for (let i = 0; i < 2; i++) {
@@ -140,15 +169,23 @@ async function viaPinned(e) {
     }
   }
   const own = pinStates.get(id);
+  const u = new URL(e.request.url);
   if (own === 'refused') return refused('the box key did not match the pairing QR');
   if (!channelless && own === 'reconnecting' && !(await pinnedClient(id))) return reconnecting();
   const c = await pinnedClient(id);
   if (!c) {
     if ([...pinStates.values()].includes('refused'))
       return refused('the box key did not match the pairing QR');
+    // the set said pinned, but no live window holds a channel (a crash ate the
+    // pagehide): the ids are stale — drop them, and hand a DOCUMENT back to the
+    // browser as a redirect: the retry is a fresh navigation the worker does not
+    // intercept (pinnedIds now empty), so the browser fetches it itself — with
+    // the SameSite cookie a synthetic fetch here can never carry.
+    for (const cid of [...pinnedIds]) pinnedIds.delete(cid);
+    if (e.request.mode === 'navigate')
+      return Response.redirect(new URL(u.pathname + u.search, self.location.origin).href, 302);
     return fetch(e.request);
   }
-  const u = new URL(e.request.url);
   const headers = [];
   e.request.headers.forEach((v, k) => headers.push([k, v]));
   // sec-fetch-dest is unreadable in a fetch event (Chromium hides it from
@@ -176,6 +213,21 @@ async function viaPinned(e) {
 self.addEventListener('fetch', (e) => {
   const u = new URL(e.request.url);
   if (u.origin !== self.location.origin || !tunnelled(u.pathname)) return;
+  /* A top-level document under /api/* (a tapped artifact, a corner-button tab):
+   * intercepted ONLY while a live window holds the pinned channel — the tunnel
+   * injects its own credential. With none, the event is left alone and the
+   * browser fetches the document ITSELF: a navigation carries the
+   * SameSite=Strict cookie; a synthetic fetch from the worker does not (its
+   * client is not a document — Chromium withholds the cookie), so the gate
+   * answered 401 and the tap died at a /pair dead end (the owner's 11-28 hang:
+   * the bridge meter's `stream api.artifact missing … via edge` rows beside
+   * happy `via tunnel` rows).
+   * A phone in the refused state stays refused: nothing goes to the network. */
+  if (e.request.mode === 'navigate') {
+    if ([...pinStates.values()].includes('refused'))
+      return e.respondWith(refused('the box key did not match the pairing QR'));
+    if (!pinnedIds.size) return;
+  }
   e.respondWith(viaPinned(e));
 });
 

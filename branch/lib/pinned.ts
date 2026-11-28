@@ -831,6 +831,17 @@ export function bootPinned(): void {
   window.WebSocket = Patched;
   navigator.serviceWorker?.addEventListener('message', (e) => void carry(e));
   navigator.serviceWorker?.addEventListener('controllerchange', tellWorker);
+  // going away (close, navigate): the worker must stop counting this page as a
+  // pinned client at once — a document open it can no longer carry must fall
+  // through to the browser's own navigation (which carries the cookie; the
+  // owner's 11-28 artifact hang)
+  window.addEventListener('pagehide', () => {
+    try {
+      navigator.serviceWorker?.controller?.postMessage({ bifrostPinGone: true });
+    } catch {
+      /* the worker is gone too */
+    }
+  });
   void connect(pin);
   // keep the box's peer credential fresh (the bridge severs a lapsed one)
   setInterval(() => {
