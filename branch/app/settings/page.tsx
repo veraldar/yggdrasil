@@ -6,6 +6,7 @@
  *  attribute on <html>, transitions suppressed for the swap frame. Below it:
  *  the engines block (components/engines-block.tsx) — each engine's default
  *  model, saved to the brain on tap. */
+import { useHomeHref } from '@/lib/home-path';
 import { useEffect, useState } from 'react';
 import { useTheme } from 'next-themes';
 import Link from 'next/link';
@@ -20,6 +21,7 @@ import { VOICE_TEST_SLUG, ensureVoiceTestRoom, setVoiceTest, voiceTestOn } from 
 import { chosenWorld } from '@/lib/worlds';
 
 export default function SettingsPage() {
+  const homeHref = useHomeHref();
   const router = useRouter();
   const { theme, setTheme } = useTheme();
   // next-themes only knows the stored theme after mount — render no
@@ -125,7 +127,7 @@ export default function SettingsPage() {
   return (
     <main className="mx-auto flex min-h-dvh max-w-md flex-col px-3 pb-6">
       <header className="oz-head justify-start gap-2.5">
-        <Link href="/" className="oz-k sm">
+        <Link href={homeHref} className="oz-k sm">
           <LineIcon name="back" size={13} /> back
         </Link>
         <span className="text-[13px]">settings</span>
@@ -170,32 +172,24 @@ export default function SettingsPage() {
           roles opens the roles page; walk-through re-walks in the test room;
           voice tests toggle their own room */}
       <section className="oz-blk">
-        <ul className="oz-kv">
-          <li>
-            <span>roles</span>
-            <span />
-            <Link href="/agents" data-testid="agents-link" className="oz-k sm">
-              ›
+        <ul className="plist">
+          <li className="prow">
+            <Link href="/agents" data-testid="agents-link" className="oz-k bar">
+              <span className="truncate">roles ›</span>
             </Link>
           </li>
-          <li>
-            <span>walk-through</span>
-            <span />
+          <li className="prow">
             <button
               type="button"
               data-testid="walk-again"
               disabled={walkBusy}
               onClick={() => void walkAgain()}
-              className="oz-k sm"
+              className="oz-k bar"
             >
-              walk it
+              <span className="truncate">walk-through · walk it</span>
             </button>
           </li>
-          <li>
-            <span>voice tests</span>
-            <span data-testid="voice-test-state">
-              {vt && <Link href={`/session/${VOICE_TEST_SLUG}`}>{VOICE_TEST_SLUG} ›</Link>}
-            </span>
+          <li className="prow">
             <button
               type="button"
               role="switch"
@@ -204,11 +198,23 @@ export default function SettingsPage() {
               data-testid="voice-test-toggle"
               disabled={vtBusy}
               onClick={() => void toggleVoiceTest()}
-              className={`oz-k sm ${vt ? 'on' : ''}`}
+              className={`oz-k bar ${vt ? 'on' : ''}`}
             >
-              {vt ? 'on' : 'off'}
+              <span className="truncate">voice tests · {vt ? 'on' : 'off'}</span>
             </button>
           </li>
+          {vt && (
+            // the way into the test room, as it was beside the switch: its own bare button
+            <li className="prow">
+              <Link
+                href={`/session/${VOICE_TEST_SLUG}`}
+                data-testid="voice-test-state"
+                className="oz-k bar"
+              >
+                <span className="truncate">{VOICE_TEST_SLUG}</span>
+              </Link>
+            </li>
+          )}
         </ul>
         {walkErr && <p className="note text-[var(--oz-danger)]">{walkErr}</p>}
         {vtErr && <p className="note text-[var(--oz-danger)]">{vtErr}</p>}
