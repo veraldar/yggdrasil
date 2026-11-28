@@ -14,7 +14,8 @@ import script from '../lib/onboard-script.json';
 
 const SHOTS = process.env.TF_SHOTS || '../artifacts';
 const line = (id: string) => script.lines.find((l) => l.id === id)?.en ?? `(no line ${id})`;
-const shot = (page: Page, name: string) => page.screenshot({ path: `${SHOTS}/voice-wait-${name}.png` });
+const shot = (page: Page, name: string) =>
+  page.screenshot({ path: `${SHOTS}/voice-wait-${name}.png` });
 
 type Mark = { k: string; v: string; t: number };
 /** every frame: what the screen says (step, voice, the wait's words + opacity), stamped */
@@ -31,7 +32,10 @@ async function filmstrip(page: Page) {
     const tick = () => {
       const door = document.querySelector('[data-testid="door"]');
       put('step', door?.getAttribute('data-step') ?? 'none');
-      put('voice', document.querySelector('[data-testid="door-voice"]')?.getAttribute('data-voice') ?? 'none');
+      put(
+        'voice',
+        document.querySelector('[data-testid="door-voice"]')?.getAttribute('data-voice') ?? 'none'
+      );
       const note = document.querySelector('[data-testid="door-voice-note"]');
       const op = note ? Number(getComputedStyle(note).opacity) : 0;
       put('note', note?.textContent && op > 0.05 ? note.textContent : '');
@@ -41,7 +45,8 @@ async function filmstrip(page: Page) {
   });
 }
 const marks = (page: Page) => page.evaluate(() => (window as unknown as { __m: Mark[] }).__m);
-const first = (m: Mark[], k: string, v: string, after = 0) => m.find((x) => x.k === k && x.v === v && x.t >= after);
+const first = (m: Mark[], k: string, v: string, after = 0) =>
+  m.find((x) => x.k === k && x.v === v && x.t >= after);
 
 test.use({ hasTouch: true, isMobile: true });
 
@@ -66,7 +71,9 @@ test('no dead air: a slow voice is on its way from the step’s first frame to i
   await expect(page.getByTestId('door')).toHaveAttribute('data-voice', 'loading');
   await expect(page.getByTestId('door-say')).toContainText('this is bifrost');
   await expect
-    .poll(async () => (await marks(page)).find((x) => x.k === 'note' && x.v)?.v ?? '', { timeout: 5_000 })
+    .poll(async () => (await marks(page)).find((x) => x.k === 'note' && x.v)?.v ?? '', {
+      timeout: 5_000,
+    })
     .toBe('the voice is on its way…');
   await shot(page, '1-door-loading');
   await expect(page.getByTestId('door-voice')).toHaveAttribute('data-voice', 'speaking', {
@@ -84,7 +91,9 @@ test('no dead air: a slow voice is on its way from the step’s first frame to i
   );
   // the same frame as the step (≤ 1 frame of slack), never idle before the audio
   expect(load.t - open.t).toBeLessThanOrEqual(20);
-  expect(m.filter((x) => x.k === 'voice' && x.t > load.t && x.t < speak.t).map((x) => x.v)).toEqual([]);
+  expect(m.filter((x) => x.k === 'voice' && x.t > load.t && x.t < speak.t).map((x) => x.v)).toEqual(
+    []
+  );
   // honest: it really was waiting on the wire
   expect(speak.t - open.t).toBeGreaterThan(300);
 
@@ -98,7 +107,9 @@ test('no dead air: a slow voice is on its way from the step’s first frame to i
   const before = (await marks(page)).length;
   await page.getByTestId('door-lang-en').click();
   await expect(page.getByTestId('door')).toHaveAttribute('data-step', 'style');
-  await expect(page.getByTestId('door-voice')).toHaveAttribute('data-voice', 'speaking', { timeout: 3_000 });
+  await expect(page.getByTestId('door-voice')).toHaveAttribute('data-voice', 'speaking', {
+    timeout: 3_000,
+  });
   // the recorder samples once per frame: the DOM can read "speaking" before the next frame
   // logs it — THE 1-in-5 flake (UX-BATCH 10-23; caught 10-24 with m2 = [step style, voice
   // loading]). Read the marks only once they hold the transition.
