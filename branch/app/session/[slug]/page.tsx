@@ -51,6 +51,7 @@ import {
   urlHash,
 } from '@/lib/file-ref';
 import { uploadFile } from '@/lib/file-upload';
+import { type ErrorDetail } from '@/components/app/error-box';
 import '@/lib/labmic';
 import { clearAsked, ensureNotifyPermission, markAsked, notifyReply } from '@/lib/notify';
 import { PENDING_TTL_MS } from '@/lib/pending-ttl';
@@ -416,6 +417,9 @@ export default function SessionView({
   const [voiceNa, setVoiceNa] = useState(() => !!voiceOff());
   const [voiceNaNote, setVoiceNaNote] = useState(false);
   const [error, setError] = useState('');
+  // the failing turn (its text + the files that rode it): what "fix this" hands
+  // the fix session, so it starts knowing the bug (owner 11-28: it arrived empty)
+  const [errorDetail, setErrorDetail] = useState<ErrorDetail | null>(null);
   const [attachments, setAttachments] = useState<Attach[]>([]);
   // the same list, current between renders (picks and uploads finish out of step)
   const attachmentsRef = useRef<Attach[]>([]);
@@ -2799,6 +2803,7 @@ export default function SessionView({
       setAttachments(attachmentsRef.current);
       void uploadFile(blob, name, mime).then((res) => {
         if ('error' in res) {
+          setErrorDetail({ text: input.trim(), lostFile: `${name} (${mime})` });
           setError(res.error);
           dropAttachment(key);
           return;
@@ -2878,6 +2883,7 @@ export default function SessionView({
       });
       if (!r.ok) {
         const d = await r.json().catch(() => ({}));
+        setErrorDetail({ text, refs: refs });
         setError(d.code === 'session_gone' ? GONE : d.error || `send failed (${r.status})`);
         setInput((prev) => (prev.trim() ? prev : text)); // draft back, no clobber
         restoreAttachments(sent);
@@ -2888,6 +2894,7 @@ export default function SessionView({
       }
       await loadMsgs();
     } catch {
+      setErrorDetail({ text, refs: refs });
       setError('send failed');
       setInput((prev) => (prev.trim() ? prev : text)); // draft back, no clobber
       restoreAttachments(sent);
@@ -3292,7 +3299,7 @@ export default function SessionView({
 
       {error && (
         <div className="mt-2">
-          <ErrorBox error={error} onDismiss={() => setError('')} slug={slug} />
+          <ErrorBox error={error} onDismiss={() => { setError(''); setErrorDetail(null); }} slug={slug} detail={errorDetail} />
         </div>
       )}
       {voiceNaNote && first === 'off' && (

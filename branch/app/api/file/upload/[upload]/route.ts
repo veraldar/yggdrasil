@@ -1,14 +1,13 @@
-/** PUT /api/file/upload/<upload>?offset=N (raw bytes, one piece) → the brain's
- *  PUT /file/upload/<upload>?offset=N: `{have}`, the last piece `{have, file: REF}`, 409 `{have}`.
- *  A piece is at most 1 MiB: nothing on the way (Next's 10 MB middleware copy, the access
- *  point's frame, the tunnel) ever cuts one short — a bigger body is refused here, not trimmed. */
+/** GET /api/file/upload/<upload> → the brain's GET /file/upload/<upload>: `{have, size, file?}` —
+ *  where an upload stands, so a phone whose channel flapped resumes instead of restarting
+ *  (the owner's 11-28 hang: the pieces landed, every answer was lost, the client gave up).
+ *  PUT (the piece) is unchanged: it never passes the middleware (lib/gate.ts), it runs the
+ *  device gate itself, and it is capped at one 1 MiB piece. */
 import type { NextRequest } from 'next/server';
 import { brainDown, passJson } from '@/lib/brain-files';
 import { PIECE_MAX } from '@/lib/file-ref';
 import { deviceGate, passed } from '@/lib/gate';
 import { ocRaw } from '@/lib/oc';
-
-export const dynamic = 'force-dynamic';
 
 /** a piece plus a little slack; anything above is refused whole */
 const BODY_MAX = PIECE_MAX + 16 * 1024;
@@ -40,6 +39,21 @@ async function readCapped(req: Request): Promise<Uint8Array | null> {
   return out;
 }
 
+export const dynamic = 'force-dynamic';
+
+export async function GET(_req: Request, ctx: { params: Promise<{ upload: string }> }) {
+  const { upload } = await ctx.params;
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(upload)) {
+    return Response.json({ error: 'no such upload' }, { status: 400 });
+  }
+  try {
+    return passJson(await ocRaw(`/file/upload/${encodeURIComponent(upload)}`));
+  } catch {
+    return brainDown();
+  }
+}
+
+/** the piece, unchanged: PUT passes through exactly as before */
 export async function PUT(req: NextRequest, ctx: { params: Promise<{ upload: string }> }) {
   // the middleware does not run here (lib/gate.ts says why): the same gate, here
   const gate = await deviceGate(req);
@@ -53,7 +67,7 @@ export async function PUT(req: NextRequest, ctx: { params: Promise<{ upload: str
   const body = await readCapped(req);
   if (!body) return tooBig();
   try {
-    const r = await ocRaw(`/file/upload/${upload}?offset=${offset}`, {
+    const r = await ocRaw(`/file/upload/${encodeURIComponent(upload)}?offset=${offset}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/octet-stream' },
       body,

@@ -16,17 +16,32 @@ import { useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { slugify } from '@/lib/slug';
 import { diagDump } from '@/lib/diag';
+import { type FileRef } from '@/lib/file-ref';
 
 type FixCfg = { id?: string; title?: string };
+
+/** the turn that failed, so the fix session starts knowing the bug (the
+ *  owner's 11-28 report: the auto-created fix session arrived EMPTY — brief
+ *  "-", no message, no attachment — it knew nothing about what it was to fix) */
+export type ErrorDetail = {
+  /** the user's own text of the message that failed to send */
+  text?: string;
+  /** the files that rode it (already with the brain: their REFs) */
+  refs?: FileRef[];
+  /** a file whose UPLOAD failed (never reached the brain: no REF, name only) */
+  lostFile?: string;
+};
 
 export function ErrorBox({
   error,
   onDismiss,
   slug,
+  detail,
 }: {
   error: string;
   onDismiss: () => void;
   slug?: string;
+  detail?: ErrorDetail | null;
 }) {
   const router = useRouter();
   const reportingRef = useRef(false);
@@ -49,6 +64,17 @@ export function ErrorBox({
         'adapt it if your judgment says otherwise.',
         '',
         `error: ${error}`,
+        ...(detail?.text ? [`the message that failed to send: "${detail.text}"`] : []),
+        ...(detail?.refs?.length
+          ? [
+              `the file(s) that rode it (stored on this root; view at /api/file/<hash>):`,
+              ...detail.refs.map(
+                (r) =>
+                  `- ${r.name} (${r.mime}, ${r.size} bytes) hash ${r.hash}${r.root ? `, root ${r.root}` : ''}`
+              ),
+            ]
+          : []),
+        ...(detail?.lostFile ? [`the file that failed to upload (never reached the brain): ${detail.lostFile}`] : []),
         `page: ${location.pathname}${location.search}`,
         ...(slug
           ? [
@@ -114,20 +140,61 @@ export function ErrorBox({
       });
       const s = await cr.json();
       if (!s.id) throw new Error(s.error || 'session create failed');
-      // the fix agent, on its own default model (switching stamps it)
-      await fetch(`/api/session/${slugify(s.title)}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ agent: 'fix' }),
-      });
-      const pr = await fetch(`/api/session/${slugify(s.title)}/messages`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: report, async: true }),
-        signal: AbortSignal.timeout(30_000),
-      });
-      if (!pr.ok) throw new Error(`prompt failed (${pr.status})`);
-      router.push(`/session/${slugify(s.title)}?id=${s.id}`);
+      const fsSlug = slugify(s.title);
+      // the fix agent, on its own default model (switching stamps it) — retried:
+      // a flapping channel must not strand a created session with no agent stamp
+      for (let i = 0; i < 4; i++) {
+        try {
+          const pr = await fetch(`/api/session/${fsSlug}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ agent: 'fix' }),
+            signal: AbortSignal.timeout(30_000),
+          });
+          if (pr.ok) break;
+        } catch {
+          /* try again */
+        }
+        await new Promise((ok) => setTimeout(ok, 1_000 * (i + 1)));
+      }
+      // the report: the failing turn's text AND its files (their REFs ride the
+      // message, the same as a composer send) — the fix session must start
+      // knowing the bug, not empty (owner 11-28)
+      const body = {
+        text: report,
+        refs: detail?.refs || [],
+        async: true,
+      };
+      // a phone whose pinned channel is flapping (the same hang that produced
+      // this error) drops one request: retry with backoff, the brain takes the
+      // message once — a POST that never landed is safe to send again
+      let pr: Response | null = null;
+      let lastErr: unknown = null;
+      for (let i = 0; i < 4; i++) {
+        try {
+          const r = await fetch(`/api/session/${fsSlug}/messages`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+            signal: AbortSignal.timeout(30_000),
+          });
+          if (r.ok) {
+            pr = r;
+            break;
+          }
+          if (r.status >= 500) {
+            lastErr = new Error(`prompt failed (${r.status})`);
+            await new Promise((ok) => setTimeout(ok, 1_000 * (i + 1)));
+            continue;
+          }
+          throw new Error(`prompt failed (${r.status})`);
+        } catch (e) {
+          lastErr = e;
+          await new Promise((ok) => setTimeout(ok, 1_000 * (i + 1)));
+        }
+      }
+      if (!pr) throw lastErr instanceof Error ? lastErr : new Error('prompt failed');
+      router.push(`/session/${fsSlug}?id=${s.id}`);
     } catch (e) {
       setPhase(e instanceof Error ? e : new Error(String(e)));
     } finally {
