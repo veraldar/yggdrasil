@@ -1190,8 +1190,7 @@ pub async fn get_settings(State(st): State<AppState>, Path(name): Path<String>) 
         let roles = st.config.profiles.read().unwrap().catalog();
         let engines = crate::engines_json(&st);
         let models: Vec<String> = st.config.models.clone();
-        let has_model = !st.config.model.trim().is_empty() && !st.config.base_url.trim().is_empty();
-        return Json(json!({
+        let has_model = !st.config.model.trim().is_empty() && !st.config.base_url.trim().is_empty();        return Json(json!({
             "root": me,
             "home": true,
             "reachable": true,

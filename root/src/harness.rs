@@ -44,6 +44,17 @@ pub struct Attach {
     pub fork: bool,
 }
 
+/// The think levels Claude Code's `--effort` takes; the phone picks one as `<model>-think-<level>`.
+pub const CLAUDE_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+/// `opus-think-high` -> (`opus`, Some("high")); any other id -> (id, None).
+pub fn split_effort(m: &str) -> (&str, Option<&str>) {
+    match m.rsplit_once("-think-") {
+        Some((b, l)) if CLAUDE_EFFORTS.contains(&l) => (b, Some(l)),
+        _ => (m, None),
+    }
+}
+
 impl Kind {
     pub fn parse(s: &str) -> Option<Kind> {
         match s {
@@ -78,7 +89,12 @@ impl Kind {
                     push(&["--dangerously-skip-permissions"]);
                 }
                 if let Some(m) = model {
-                    push(&["--model", m]);
+                    // `opus-think-high` = `--model opus --effort high`
+                    let (base, effort) = split_effort(m);
+                    push(&["--model", base]);
+                    if let Some(e) = effort {
+                        push(&["--effort", e]);
+                    }
                 }
                 if let Some(r) = resume {
                     push(&["--resume", r]);
@@ -811,6 +827,20 @@ mod tests {
         let (a, _) = Kind::Opencode.argv(None, Some("ses_1"), Path::new("/w"), "p", None, f);
         let i = a.iter().position(|x| x == "--fork").expect("opencode --fork");
         assert!(pair(&a, "--session", "ses_1") && i < a.iter().position(|x| x == "--").unwrap(), "{a:?}");
+    }
+
+    #[test]
+    fn claude_think_id_becomes_model_and_effort() {
+        let none = Attach::default();
+        let (a, _) = Kind::Claude.argv(Some("opus-think-high"), None, Path::new("/w"), "p", None, none);
+        let i = a.iter().position(|x| x == "--model").unwrap();
+        assert_eq!(&a[i..i + 4], ["--model", "opus", "--effort", "high"]);
+        let (a, _) = Kind::Claude.argv(Some("opus"), None, Path::new("/w"), "p", None, none);
+        assert!(a.contains(&"opus".to_string()) && !a.contains(&"--effort".to_string()), "{a:?}");
+        for l in CLAUDE_EFFORTS {
+            assert_eq!(split_effort(&format!("sonnet-think-{l}")), ("sonnet", Some(l)));
+        }
+        assert_eq!(split_effort("opus-think-off"), ("opus-think-off", None));
     }
 
     #[test]

@@ -1417,13 +1417,34 @@ fn normalize_path(raw: &str) -> String {
     format!("/{}", segs.join("/"))
 }
 
+/// The door's tree film: the ONE artifact the gate lets through with no
+/// device credential, in every mode (a name, not a prefix — nothing else of
+/// /api/artifact opens). It is a built-in the box itself ships
+/// (branch/artifacts-builtin/door-tree.html), the public door's film: the
+/// same bytes sit on veraldar.org/onboarding/tree.html for strangers, and
+/// the app's own door (components/tree-door.tsx) loads this address the
+/// moment a visitor asks "why these names?" — before (or without) any
+/// pairing, so it can carry no credential, and a 401 there is the door's
+/// film never opening (the owner's 11-28 hang: the bridge meter's lone
+/// `stream api.artifact missing … st 401 via edge` row beside happy `via
+/// tunnel` rows). GET/HEAD only — a write is still a stranger.
+pub fn door_artifact_exempt(method: &str, raw: &str) -> bool {
+    if method != "GET" && method != "HEAD" {
+        return false;
+    }
+    let p = normalize_path(raw);
+    p == "/api/artifact/door-tree.html"
+}
+
 /// The S1 gate, on the bridge: /api/* needs a live device token issued in the
 /// region of the client's REAL address (as the ap saw it). /api/pair mints.
 /// Ok(true) = gated and allowed, Ok(false) = not a gated path.
 fn gate(tokens: &TokenStore, req: &Req, ip: IpAddr) -> Result<bool, Deny> {
-    // v1 (trunk mode): joining moved to the trunk — nothing here is exempt
-    if !tokens.is_trunk() && join_exempt(&req.method, &req.path) {
-        return Ok(false);
+    // the door's film opens with no device credential, in every mode (tonight's fix);
+    // then v1 (trunk mode): joining moved to the trunk — nothing else is exempt
+    if door_artifact_exempt(&req.method, &req.path)
+        || (!tokens.is_trunk() && join_exempt(&req.method, &req.path))
+    {        return Ok(false);
     }
     let p = normalize_path(&req.path);
     if !(p == "/api" || p.starts_with("/api/")) || p == "/api/pair" || p.starts_with("/api/pair/") {
@@ -2570,4 +2591,42 @@ fn stub_upstream(mut s: std::net::TcpStream) {
         String::from_utf8_lossy(&buf[head_end..body_end])
     );
     let _ = s.write_all(&http_response(200, "OK", "text/plain", &out));
+}
+
+#[cfg(test)]
+mod door_artifact_tests {
+    use super::*;
+
+    /// The door's film passes the edge gate with no credential, exactly the
+    /// one name, reads only. Everything beside it stays a stranger.
+    #[test]
+    fn door_tree_html_passes_without_a_credential() {
+        assert!(door_artifact_exempt("GET", "/api/artifact/door-tree.html"));
+        assert!(door_artifact_exempt("GET", "/api/artifact/door-tree.html?lang=fr"));
+        assert!(door_artifact_exempt("GET", "/api/artifact/door-tree.html?lang=fr&at=film"));
+        assert!(door_artifact_exempt("HEAD", "/api/artifact/door-tree.html"));
+        // the gate's own canonical form: dot segments and case games resolve
+        // to the same path — they are the film's address, never a way past it
+        assert!(door_artifact_exempt("GET", "/api/artifact/./door-tree.html"));
+        assert!(door_artifact_exempt("GET", "/API/ARTIFACT/DOOR-TREE.HTML"));
+    }
+
+    #[test]
+    fn anything_else_stays_a_stranger() {
+        // another artifact, the listing, a suffix, a subpath, a write
+        assert!(!door_artifact_exempt("GET", "/api/artifact/far-vision.html"));
+        assert!(!door_artifact_exempt("GET", "/api/artifact"));
+        assert!(!door_artifact_exempt("GET", "/api/artifact/door-tree.html.bak"));
+        assert!(!door_artifact_exempt("GET", "/api/artifact/door-tree.html/extra"));
+        // a traversal resolves to another address beside the film — gated as
+        // that address (the canonical form is matched, never the raw one)
+        assert!(!door_artifact_exempt("GET", "/api/artifact/door-tree.html.bak/../ping"));
+        assert!(!door_artifact_exempt("GET", "/api/artifact/../pair/code"));
+        assert!(!door_artifact_exempt("POST", "/api/artifact/door-tree.html"));
+        assert!(!door_artifact_exempt("PUT", "/api/artifact/door-tree.html"));
+        assert!(!door_artifact_exempt("DELETE", "/api/artifact/door-tree.html"));
+        // pages and other api paths never were the gate's business here
+        assert!(!door_artifact_exempt("GET", "/api/ping"));
+        assert!(!door_artifact_exempt("GET", "/"));
+    }
 }
