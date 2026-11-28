@@ -161,7 +161,9 @@ newer() { # A B — is version A newer than B? A pre-release is OLDER than its r
   esac
 }
 major_of() { printf '%s' "${1%%-*}" | cut -d. -f1; }
-unpacked() { local d; for d in "$REL_HOME"/*/.verified; do if [ -f "$d" ]; then basename "$(dirname "$d")"; fi; done | sort -V; }
+# only a release that carries this installer counts: a pre-v1 release (v0.9.2) has no root/install/root.sh,
+# and exec-ing into it would end the install there
+unpacked() { local d; for d in "$REL_HOME"/*/.verified; do if [ -f "$d" ] && [ -f "$(dirname "$d")/root/install/root.sh" ]; then basename "$(dirname "$d")"; fi; done | sort -V; }
 bootstrap() { # WHY — the signed release (--version, else max(this script's, the newest unpacked)), unpacked,
   #             then THAT release's root.sh runs with our arguments: prebuilt everything, nothing to compile
   local want base tgz newest
