@@ -12,7 +12,8 @@ export const RESERVED = new Set([
   'agents', 'api', 'artifacts', 'bridge', 'cc', 'devices', 'join', 'p2p', 'pair', 'providers',
   'roots', 'session', 'settings', 'onboarding', 'favicon.ico',
   // public/ files
-  'commit-mono-400-regular.woff', 'everett-light.woff', 'lk-logo-dark.svg', 'lk-logo.svg',
+  'apple-icon.png', 'commit-mono-400-regular.woff', 'everett-light.woff', 'icons',
+  'lk-logo-dark.svg', 'lk-logo.svg',
   'lk-wordmark.svg', 'manifest.json', 'opengraph-image-bg.png', 'sw.js', 'user-agi.wav',
   // the v1 trunk's own
   'login', 'claim', 'account', 'offline', 'audit', 'auth', 'add-root', 't', 'install',
