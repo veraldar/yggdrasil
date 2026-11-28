@@ -11,7 +11,7 @@ import path from 'path';
 export const ARTIFACTS_DIR =
   process.env.ARTIFACTS_DIR || path.join(process.cwd(), '..', 'artifacts');
 /** artifacts the app itself ships (in git, unlike the agents' dirs): the
- *  door's tree film (door-tree.html) and the far vision. Reserved names —
+ *  door's tree film (door-tree.html). Reserved names —
  *  an agent dropping a same-named file can't swap the door's film. */
 export const BUILTIN_ARTIFACTS_DIR = path.join(process.cwd(), 'artifacts-builtin');
 

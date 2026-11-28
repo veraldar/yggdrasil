@@ -190,7 +190,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ name: string }>
     return NextResponse.json(
       {
         error:
-          'not found — artifact names carry their extension (the door films: door-tree.html, far-vision.html)',
+          'not found — artifact names carry their extension (the door film: door-tree.html)',
       },
       { status: 404 }
     );

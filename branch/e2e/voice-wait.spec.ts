@@ -172,19 +172,22 @@ test('no dead air: the tree film plays from the door’s memory, each beat’s d
     expect(names).toContain(`${id}.mp3`);
 });
 
-/** the film, what it does (FILM-V1; it was "the far vision"), is built in, like the tree film: served by the
- *  artifact route, its spoken lines = the script's, word for word, both
- *  languages, each one in the pack (veraldar.org gets the same files) */
-test('the film (what it does): built in, its lines are the script’s, every one voiced', async ({ request }) => {
+/** the film (what it does) no longer ships built in — the pitch shipped, so the
+ *  far-vision artifact is gone (11-28): the route answers 404 and the gallery
+ *  never lists it. The fv_* voice pack stays (veraldar.org's film still uses it). */
+test('the far-vision artifact is gone: the route 404s and the list never offers it', async ({
+  request,
+}) => {
   const r = await request.get('/api/artifact/far-vision.html');
-  expect(r.status()).toBe(200);
-  const html = await r.text();
+  expect(r.status()).toBe(404);
+  const list = await (await request.get('/api/artifact')).json();
+  expect(list.find((e: { name: string }) => e.name === 'far-vision.html')).toBeUndefined();
   const fv = script.lines.filter((l) => l.id.startsWith('fv_'));
   expect(fv.length).toBeGreaterThanOrEqual(25);
-  for (const l of fv) {
-    expect(html, `film line ${l.id}`).toContain(l.en);
-    expect(html, `film line ${l.id} (fr)`).toContain(l.fr);
+  for (const l of fv)
     for (const lang of ['en', 'fr'])
-      expect((await request.head(`/onboarding/${lang}/${l.id}.mp3`)).status(), `${lang}/${l.id}.mp3`).toBe(200);
-  }
+      expect(
+        (await request.head(`/onboarding/${lang}/${l.id}.mp3`)).status(),
+        `${lang}/${l.id}.mp3`
+      ).toBe(200);
 });

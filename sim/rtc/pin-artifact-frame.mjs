@@ -152,7 +152,7 @@ try {
   await phonePage
     .goto(`${AP}/artifacts`, { timeout: 30_000 })
     .catch((e) => console.log("goto artifacts:", e.message)); // through the ap, the pinned door
-  // the rig's app serves the checkout's artifacts dir: it has html files (door-tree, far-vision)
+  // the rig's app serves the checkout's artifacts dir: it has html files (door-tree)
   const firstFrame = phonePage
     .locator('[data-testid="artifact-grid"] iframe')
     .first();
@@ -242,7 +242,7 @@ try {
       const t = performance.now();
       const v = document.createElement("video");
       v.preload = "metadata";
-      v.src = "/api/artifact/far-vision.html"; // any artifact path: SW routing is by URL
+      v.src = "/api/artifact/door-tree.html"; // any artifact path: SW routing is by URL
       await new Promise((done) => {
         v.onloadedmetadata = done;
         v.onerror = done;
