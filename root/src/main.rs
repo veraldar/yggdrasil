@@ -2559,7 +2559,12 @@ fn models_for(st: &AppState, harness: &str) -> Vec<String> {
     if harness == "root" {
         return root_models(st);
     }
-    st.harness_models.lock().unwrap().get(harness).cloned().unwrap_or_else(|| vec!["default".into()])
+    let list = st.harness_models.lock().unwrap().get(harness).cloned().unwrap_or_else(|| vec!["default".into()]);
+    if harness != "claude" {
+        return list;
+    }
+    // Claude Code takes `--effort`: each model also offered as `<model>-think-<level>`
+    list.iter().cloned().chain(list.iter().flat_map(|b| harness::CLAUDE_EFFORTS.iter().map(move |l| format!("{b}-think-{l}")))).collect()
 }
 
 /// Reads each harness's own model list once at startup: `opencode models` (its providers'
@@ -8798,7 +8803,13 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         let r = put_agent(State(st.clone()), Path("lead".into()), Json(json!({ "fallback": ["root/glm-5.3-flash-think-high"] }))).await;
         assert_eq!(r.status(), StatusCode::OK);
         assert_eq!(body(r).await["fallback"], json!(["root/glm-5.3-flash-think-high"]));
+        // Claude Code takes a think level too: offered, accepted, kept as sent; a base it lacks is refused
+        let r = put_agent(State(st.clone()), Path("lead".into()), Json(json!({ "fallback": ["claude/opus-think-high"] }))).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(body(r).await["fallback"], json!(["claude/opus-think-high"]));
+        assert!(models_for(&st, "claude").contains(&"opus-think-max".to_string()));
         for (bad, why) in [
+            (json!(["claude/gpt-9-think-high"]), "does not offer gpt-9-think-high"),
             (json!(["root/glm-9-think-high"]), "does not offer glm-9-think-high"),
             (json!(["agy", "root", "claude", "codex"]), "at most 3"),
             (json!(["agy/gemini-9-imaginary"]), "Antigravity does not offer gemini-9-imaginary"),
