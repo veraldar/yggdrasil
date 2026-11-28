@@ -2535,7 +2535,9 @@ pub(crate) async fn put_agent(State(st): State<AppState>, Path(name): Path<Strin
                 let Some(m) = e.model.as_deref().filter(|_| !had.contains(e)) else { continue };
                 let offered = models_for(&st, e.engine());
                 let open = offered.len() == 1 && offered[0] == "default";
-                if !open && !offered.iter().any(|x| x == m) {
+                // the root's derived think ids validate on their base model
+                let base = if e.harness.is_none() { split_think(m).0 } else { m };
+                if !open && !offered.iter().any(|x| x == base) {
                     return bad_request(&format!("fallback {}: {} does not offer {m} ({})", i + 1, engine_label(e.engine()), offered.join(", ")));
                 }
             }
@@ -3675,16 +3677,21 @@ fn resolve_fallback_target(st: &AppState, prof: &profiles::Profile, failed: Opti
 
 /// One chain entry as the turn runs it: a root model this root does not serve (another root's
 /// chain, a provider gone) takes the best root model instead.
+/// `glm-5.3-think-high` -> (`glm-5.3`, Some("high")); any other id -> (id, None).
+fn split_think(m: &str) -> (&str, Option<&str>) {
+    match m.rsplit_once("-think-") {
+        Some((b, l)) if ["high", "low", "off"].contains(&l) => (b, Some(l)),
+        _ => (m, None),
+    }
+}
+
 fn resolve_entry(st: &AppState, prof: &profiles::Profile, e: &profiles::FallbackEntry) -> Target {
     match e.harness {
         None => {
             let picked = e.model.as_deref().map(|m| {
                 // `glm-5.3-think-high` = base `glm-5.3` + a variant stamp (the catalog's own
                 // derived id; the model route splits it the same way)
-                let (base, level) = match m.rsplit_once("-think-") {
-                    Some((b, l)) if ["high", "low", "off"].contains(&l) => (b, Some(l)),
-                    _ => (m, None),
-                };
+                let (base, level) = split_think(m);
                 if root_serves(st, base) { Some((base.to_string(), level)) } else { None }
             });
             let (model, level) = match picked.flatten() {
@@ -7232,6 +7239,8 @@ mod image_tests {
         assert_eq!((t2.model.as_str(), t2.variant.is_none()), ("glm-5.3", true));
         let t3 = resolve_entry(&st, &prof, &entry("root/glm-5.2"));
         assert_eq!((t3.model.as_str(), t3.variant.as_deref()), ("glm-5.2", None));
+        assert_eq!(split_think("glm-5.3-flash"), ("glm-5.3-flash", None));
+        assert_eq!(split_think("glm-5.3-flash-think-high"), ("glm-5.3-flash", Some("high")));
     }
 }
 
@@ -8747,6 +8756,22 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         let _ = std::fs::remove_dir_all(&sdir);
     }
 
+    /// A chain entry `root/glm-5.3-flash-think-<level>` (the phone's derived id) resolves to the
+    /// base model + that variant; a plain id is unchanged.
+    #[test]
+    fn fallback_think_id_resolves_on_the_base() {
+        let (st, sdir) = fb_app("http://127.0.0.1:1".into(), profiles::Profiles::load(None), vec!["glm-5.3-flash".into(), "glm-5.3".into()]);
+        let prof = profiles::builtins().into_iter().find(|p| p.name == "fix").unwrap();
+        let entry = |t: &str| profiles::FallbackEntry::parse(t).unwrap();
+        for l in ["high", "low", "off"] {
+            let t = resolve_entry(&st, &prof, &entry(&format!("root/glm-5.3-flash-think-{l}")));
+            assert_eq!((t.model.as_str(), t.variant.as_deref()), ("glm-5.3-flash", Some(l)));
+        }
+        let t = resolve_entry(&st, &prof, &entry("root/glm-5.3-flash"));
+        assert_eq!((t.model.as_str(), t.variant.as_deref()), ("glm-5.3-flash", None));
+        let _ = std::fs::remove_dir_all(&sdir);
+    }
+
     /// A4 (the app's contract): GET /agent/:name carries the chain, what it resolves to here and
     /// the cap; PUT takes the array, refuses a 4th entry, a model its engine does not offer and a
     /// chain on the coordinator; GET /agent lists every role's chain.
@@ -8769,7 +8794,12 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         let r = put_agent(State(st.clone()), Path("lead".into()), Json(json!({ "fallback": ["root/glm-5.3", "agy/gemini-3.8-flash", "claude/sonnet"] }))).await;
         assert_eq!(r.status(), StatusCode::OK);
         assert_eq!(body(r).await["fallback"], json!(["root/glm-5.3", "antigravity/gemini-3.8-flash", "claude/sonnet"]));
+        // the phone's derived think id validates on its base model and is kept as sent
+        let r = put_agent(State(st.clone()), Path("lead".into()), Json(json!({ "fallback": ["root/glm-5.3-flash-think-high"] }))).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(body(r).await["fallback"], json!(["root/glm-5.3-flash-think-high"]));
         for (bad, why) in [
+            (json!(["root/glm-9-think-high"]), "does not offer glm-9-think-high"),
             (json!(["agy", "root", "claude", "codex"]), "at most 3"),
             (json!(["agy/gemini-9-imaginary"]), "Antigravity does not offer gemini-9-imaginary"),
             (json!(["root/glm-9"]), "does not offer glm-9"),
