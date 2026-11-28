@@ -41,7 +41,11 @@ async function readCapped(req: Request): Promise<Uint8Array | null> {
 
 export const dynamic = 'force-dynamic';
 
-export async function GET(_req: Request, ctx: { params: Promise<{ upload: string }> }) {
+export async function GET(req: NextRequest, ctx: { params: Promise<{ upload: string }> }) {
+  // the middleware's matcher skips /api/file/upload/<id> for every method (the PUT's body must
+  // not be copied by it): the same device gate as the PUT, here
+  const gate = await deviceGate(req);
+  if (!passed(gate)) return gate;
   const { upload } = await ctx.params;
   if (!/^[A-Za-z0-9_-]{1,128}$/.test(upload)) {
     return Response.json({ error: 'no such upload' }, { status: 400 });

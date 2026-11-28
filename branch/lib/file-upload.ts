@@ -87,17 +87,19 @@ export async function uploadFile(blob: Blob, name: string, mime: string): Promis
       else if (st && st.have < have) have = st.have; // the brain undid us: go from there
       continue;
     }
-    tries = 0;
-    deadAt = Date.now() + DEAD_MS;
+    // only progress (a piece taken, below) starts the budget again: a failing answer never does,
+    // or a brain that keeps answering 5xx (or 409 without moving) would be retried forever
     const d = await answer(r);
     if (r.status === 409 && typeof d.have === 'number') {
       // the brain has a different amount than we thought: go on from there
+      if (++tries > PIECE_TRIES) return { error: `could not send ${name}` };
       have = d.have;
       continue;
     }
-    if (r.status >= 500 && tries <= 10) {
-      // a piece that failed on the way (the trunk's channel, a busy server): sending it again is
-      // safe — the brain takes each piece once and says where it is (409 {have})
+    if (r.status >= 500) {
+      // a piece that failed on the way (the trunk's channel, a busy server, the brain restarting):
+      // sending it again is safe — the brain takes each piece once and says where it is
+      // (409 {have}); bounded by the whole-upload budget above
       tries++;
       await sleep(Math.min(8_000, 400 * tries));
       continue;
@@ -112,5 +114,7 @@ export async function uploadFile(blob: Blob, name: string, mime: string): Promis
     const next = Number(d.have);
     if (!(next > have) || next >= blob.size) return { error: `could not send ${name}` };
     have = next;
+    tries = 0;
+    deadAt = Date.now() + DEAD_MS;
   }
 }
