@@ -18,6 +18,8 @@
 import { useHomeHref } from '@/lib/home-path';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import { goBackTo } from '@/lib/back-nav';
 import { Streamdown } from 'streamdown';
 import { LineIcon } from '@/components/line-icon';
 import { HOME_ROOT_KEY } from '@/components/roots-sheet';
@@ -250,6 +252,7 @@ function Gallery({ root }: { root: string }) {
   const [fromMain, setFromMain] = useState(false);
   useEffect(() => setFromMain(new URLSearchParams(window.location.search).get('from') === 'main'), []);
   const homeHref = useHomeHref();
+  const router = useRouter();
   const cacheKey = root ? `${CACHE_KEY}:${root}` : CACHE_KEY;
   const [files, setFiles] = useState<Entry[]>(() => {
     try {
@@ -341,6 +344,7 @@ function Gallery({ root }: { root: string }) {
     if (kindOf(f.name) === 'html') window.location.assign(srcOf(f.name));
     else setOpen(f);
   };
+  const backHref = root ? `/roots/${encodeURIComponent(root)}` : fromMain ? '/session/main' : homeHref;
   const seen = forRoot(there, files);
   const unread = countUnseen(seen);
   const isHtml = (f: Entry) => kindOf(f.name) === 'html';
@@ -362,7 +366,14 @@ function Gallery({ root }: { root: string }) {
     >
       <header className="oz-head">
         <Link
-          href={root ? `/roots/${encodeURIComponent(root)}` : fromMain ? '/session/main' : homeHref}
+          href={backHref}
+          // a back arrow walks the history: pushing the page the phone came from left the gallery
+          // (and the artifact opened from it) one back-press below the list (owner 11-28)
+          onClick={(e) => {
+            if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+            e.preventDefault();
+            goBackTo(backHref, (h) => router.replace(h));
+          }}
           className="flex min-w-0 items-center gap-2.5"
           aria-label="back to sessions"
           data-testid="artifacts-back"
