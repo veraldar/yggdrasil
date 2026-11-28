@@ -21,6 +21,20 @@ const REAUTH: Record<Deny, 'refresh' | 'pair'> = {
 
 const PAIR_BURST = Number(process.env.BIFROST_PAIR_BURST) || 60;
 
+// the door's tree film — the ONE built-in artifact the gate lets through
+// with no device credential (a name, not a prefix; GET/HEAD only, mirrors
+// the edge's rule in trunk/src/ap.rs so the phone meets one law at both
+// doors). It is the public door's film (its twin serves on
+// veraldar.org/onboarding/tree.html) and the app's own door
+// (components/tree-door.tsx) loads this address the moment a visitor asks
+// "why these names?" — before (or without) any pairing, so the request can
+// carry no credential: the gate answered 401 and the film never opened
+// (the owner's 11-28 hang). Everything else under /api/artifact stays
+// behind the token, and a write is still a stranger.
+const DOOR_ARTIFACT_RE = /^\/api\/artifact\/door-tree\.html$/;
+const doorArtifactExempt = (req: NextRequest): boolean =>
+  (req.method === 'GET' || req.method === 'HEAD') && DOOR_ARTIFACT_RE.test(req.nextUrl.pathname);
+
 // a joining machine holds no device token: these carry their own credential
 // (or, for the join itself, none — rate-limited per address in the route)
 const JOIN_OPEN: Array<[string, RegExp]> = [
@@ -46,7 +60,7 @@ export async function deviceGate(req: NextRequest): Promise<NextResponse> {
     return rl.ok ? NextResponse.next() : tooMany(rl.retryAfter);
   }
 
-  if (JOIN_OPEN.some(([m, re]) => req.method === m && re.test(path))) {
+  if (JOIN_OPEN.some(([m, re]) => req.method === m && re.test(path)) || doorArtifactExempt(req)) {
     const rl = rateTake(`join-peer:${peerOf(req) || 'unknown'}`, PAIR_BURST, 1);
     return rl.ok ? NextResponse.next() : tooMany(rl.retryAfter);
   }
@@ -102,7 +116,12 @@ export async function deviceGate(req: NextRequest): Promise<NextResponse> {
 export function routeClass(p: string): string {
   const seg = p.split(/[?#]/)[0].split('/').filter(Boolean);
   if (seg[0] !== 'api') return 'page';
-  if (seg[1] === 'session') return seg.length === 2 ? 'api.session' : seg[3] === 'messages' ? 'api.session.messages' : 'api.session.one';
+  if (seg[1] === 'session')
+    return seg.length === 2
+      ? 'api.session'
+      : seg[3] === 'messages'
+        ? 'api.session.messages'
+        : 'api.session.one';
   return seg[1] ? `api.${seg[1].replace(/[^a-z0-9-]/gi, '').slice(0, 24)}` : 'api';
 }
 
