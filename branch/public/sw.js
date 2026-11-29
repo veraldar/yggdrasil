@@ -303,7 +303,22 @@ self.addEventListener('notificationclick', (e) => {
       }
       for (const c of all) {
         if ('focus' in c) {
-          if (slug) c.navigate(`/session/${slug}`).catch(() => {});
+          // c.navigate() PUSHES an entry: from the artifacts gallery, back out of the session then
+          // landed on the gallery (owner 11-29). The app page walks its own history (lib/back-nav.ts
+          // openSessionFrom); a page that does not answer (an artifact document) is navigated.
+          if (slug) {
+            const ch = new MessageChannel();
+            const acked = new Promise((res) => {
+              ch.port1.onmessage = () => res(true);
+              setTimeout(() => res(false), 800);
+            });
+            try {
+              c.postMessage({ bifrostOpenSession: slug }, [ch.port2]);
+            } catch {
+              /* falls to navigate */
+            }
+            if (!(await acked)) c.navigate(`/session/${slug}`).catch(() => {});
+          }
           return c.focus();
         }
       }
