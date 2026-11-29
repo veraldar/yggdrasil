@@ -28,6 +28,7 @@ import {
   engineDiff,
   engineLabel,
   parseFallbackChain,
+  noChainLine,
   roleDiff,
   roleOf,
   roleTag,
@@ -803,7 +804,12 @@ export default function SessionSettingsView() {
                     </div>
                   </div>
                 ) : (
-                  <p className="note pt-3!">automatic fallback</p>
+                  <p className="note pt-3!">
+                    {noChainLine(
+                      rRow?.fallback,
+                      (rRow as { fallback_effective?: string[] } | null)?.fallback_effective
+                    )}
+                  </p>
                 )}
                 <p className="note">
                   the session&apos;s own choice runs first; when it runs out, the role&apos;s chain

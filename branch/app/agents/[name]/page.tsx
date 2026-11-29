@@ -18,6 +18,7 @@ import {
   MAX_FALLBACK_CHAIN,
   TOOLS,
   fallbackStepsEqual,
+  noChainLine,
   formatFallbackStep,
   harnessLabel,
   parseFallbackChain,
@@ -348,7 +349,10 @@ export default function AgentEditor() {
                   </ul>
                 ) : (
                   <p className="note pt-3!" data-testid="fallback-empty">
-                    none set — automatic fallback
+                    {detail &&
+                    fallbackStepsEqual(draft.fallback, parseFallbackChain(detail.fallback))
+                      ? noChainLine(detail.fallback, detail.fallback_effective)
+                      : 'automatic fallback'}
                   </p>
                 )}
 

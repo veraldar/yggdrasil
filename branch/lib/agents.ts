@@ -33,6 +33,8 @@ export type AgentDetail = {
   models: string[]; // the models this root serves
   /** fallback chain from brain: string[] ("agy/gemini-4-neon-high"), legacy object/string, or null */
   fallback?: unknown;
+  /** the chain the brain would walk for this role (GET /agent/<name>), e.g. the automatic one */
+  fallback_effective?: string[];
   /** coordinator or pinned role: never falls back */
   pinned?: boolean;
   /** everything the model reads before the conversation (per tier when this root serves a lite model) */
@@ -332,6 +334,22 @@ function parseFallbackItem(item: unknown): FallbackStep | null {
 }
 
 /** Parse brain fallback field (array of strings/objects, or legacy single string/object/null). */
+/** `fallback: "none"` (or `"off"`): the role never falls back — it waits for its own engine */
+export function fallbackOff(raw: unknown): boolean {
+  return raw === 'none' || raw === 'off';
+}
+
+/** The line under "fallback when it runs out" when the role names no chain of its own (owner
+ *  11-29: "none" read as "automatic fallback" on the architect page). `"none"` is no fallback at
+ *  all; an empty chain IS automatic — say which chain the brain would walk (`fallback_effective`). */
+export function noChainLine(raw: unknown, effective?: unknown): string {
+  if (fallbackOff(raw)) return 'no fallback — waits for its engine’s reset';
+  const eff = Array.isArray(effective)
+    ? effective.filter((x): x is string => typeof x === 'string' && x.length > 0)
+    : [];
+  return eff.length ? `automatic — ${eff.join(' → ')}` : 'automatic fallback';
+}
+
 export function parseFallbackChain(raw: unknown): FallbackStep[] {
   if (!raw || raw === 'none' || raw === 'off') return [];
   const items = Array.isArray(raw) ? raw : [raw];
