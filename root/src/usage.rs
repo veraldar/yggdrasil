@@ -377,6 +377,11 @@ impl Avail {
         matches!(self, Avail::Out { .. })
     }
 
+    /// Out because a turn really hit a quota error (not merely a window the numbers show full).
+    pub fn from_error(&self) -> bool {
+        matches!(self, Avail::Out { why, .. } if why.starts_with("hit its limit"))
+    }
+
     /// `92% of the 5-hour window, resets 23:30` — one plain clause.
     pub fn say(&self) -> String {
         let at = |r: &Option<u64>| r.map(|t| format!(", resets {}", short_time(t))).unwrap_or_default();

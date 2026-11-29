@@ -188,6 +188,11 @@ pub struct Profile {
     pub fallback_off: bool,
     /// pinned by deploy rules: never automatically fall back to another harness
     pub pinned: bool,
+    /// "force finish": the role runs on its HOME engine even when the usage gate (≥ 90%, a window
+    /// reported full) would move or hold it — to spend what is left before a reset. It overrides
+    /// ONLY that gate: it never hops anywhere (its chain is not walked) and a real quota error
+    /// still holds it.
+    pub force: bool,
     /// the role text for lite-tier models (short, few rules); `None` = the full prompt
     pub prompt_lite: Option<String>,
 }
@@ -409,7 +414,7 @@ pub fn builtins() -> Vec<Profile> {
         harness: None,
         fallback_chain: Vec::new(),
         fallback_off: false,
-        pinned: false,
+        pinned: false, force: false,
         prompt_lite: None,
     };
     let mut coordinator = p(
@@ -558,7 +563,7 @@ fn review_profile() -> Profile {
         harness: None,
         fallback_chain: Vec::new(),
         fallback_off: false,
-        pinned: false,
+        pinned: false, force: false,
         prompt_lite: None,
     }
 }
@@ -588,7 +593,7 @@ fn marketer_profile_in(artifacts_dir: Option<&str>) -> Profile {
         harness: None,
         fallback_chain: Vec::new(),
         fallback_off: false,
-        pinned: false,
+        pinned: false, force: false,
         prompt_lite: Some(MARKETER_LITE.into()),
     }
 }
@@ -796,7 +801,7 @@ impl Profiles {
                 harness: None,
                 fallback_chain: Vec::new(),
                 fallback_off: false,
-                pinned: false,
+                pinned: false, force: false,
                 prompt_lite: None,
             });
             let mut p = base;
@@ -836,6 +841,9 @@ impl Profiles {
                 if legacy {
                     p.model = p.model.take().filter(|m| crate::harness::antigravity::carry_model(m));
                 }
+            }
+            if let Some(b) = a["force"].as_bool() {
+                p.force = name != "coordinator" && b;
             }
             if let Some(b) = a["pinned"].as_bool() {
                 p.pinned = if name == "coordinator" { true } else { b };
@@ -884,7 +892,7 @@ impl Profiles {
                 .map(|p| {
                     json!({ "name": p.name, "mode": p.mode, "description": p.description,
                         "model": p.model, "variant": p.variant, "steps": p.steps, "sessions": p.sessions, "harness": p.harness,
-                        "fallback": fallback_json(p), "pinned": p.pinned })
+                        "fallback": fallback_json(p), "pinned": p.pinned, "force": p.force })
                 })
                 .collect(),
         )
@@ -940,7 +948,7 @@ impl Profiles {
         Some(json!({
             "name": p.name, "description": p.description, "builtin": Self::builtin(&p.name),
             "harness": p.harness.clone().unwrap_or_else(|| "root".into()),
-            "fallback": fallback_json(p), "pinned": p.pinned,
+            "fallback": fallback_json(p), "pinned": p.pinned, "force": p.force,
             "model": p.model, "variant": p.variant, "prompt": p.prompt, "prompt_lite": p.prompt_lite,
             "steps": p.steps, "fold": p.fold, "sessions": p.sessions && root, "tools": tools,
             // pattern rules (bash allowlists…) are shown, not flattened, until the user edits tools
@@ -976,7 +984,7 @@ impl Profiles {
             // owner policy 11-29: only the coordinator runs on the root — a new role runs on Claude Code
             variant: None, steps: None, fold: false, sessions: false, rules: allow_all(),
             harness: (name != "coordinator").then(|| "claude".to_string()),
-            fallback_chain: Vec::new(), fallback_off: false, pinned: false, prompt_lite: None,
+            fallback_chain: Vec::new(), fallback_off: false, pinned: false, force: false, prompt_lite: None,
         });
         let door = name == "coordinator";
         if let Some(h) = body["harness"].as_str() {
@@ -989,6 +997,12 @@ impl Profiles {
                 "agy" => Some("antigravity".into()),
                 other => return Err(format!("unknown harness {other:?} (root | claude | opencode | codex | antigravity)")),
             };
+        }
+        if let Some(b) = body["force"].as_bool() {
+            if door && b {
+                return Err("the coordinator runs on the root: there is nothing to force".into());
+            }
+            p.force = b;
         }
         if let Some(b) = body["pinned"].as_bool() {
             if door && !b {
@@ -1083,6 +1097,11 @@ impl Profiles {
             } else {
                 o.insert("fallback".into(), fb);
             }
+        }
+        if p.force {
+            entry["force"] = json!(true);
+        } else if let Some(o) = entry.as_object_mut() {
+            o.remove("force");
         }
         if p.pinned {
             entry["pinned"] = json!(true);
@@ -1305,7 +1324,7 @@ mod tests {
     fn prof(rules: Vec<Rule>) -> Profile {
         Profile { name: "t".into(), description: String::new(), mode: "primary".into(), prompt: String::new(), model: None,
             variant: None, steps: None, fold: false, sessions: false, rules, harness: None,
-            fallback_chain: Vec::new(), fallback_off: false, pinned: false, prompt_lite: None }
+            fallback_chain: Vec::new(), fallback_off: false, pinned: false, force: false, prompt_lite: None }
     }
 
     #[test]
@@ -1633,6 +1652,26 @@ mod tests {
         // the old keys are gone from the file once a role is saved
         let raw: Value = serde_json::from_slice(&std::fs::read(&f).unwrap()).unwrap();
         assert!(raw["agent"]["custom"].get("fallback_harness").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// "force finish" is a per-role flag: loaded, saved, shown; never on the coordinator.
+    #[test]
+    fn force_finish_is_a_role_flag() {
+        let dir = std::env::temp_dir().join(format!("ygg-prof-force-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("agents.json");
+        std::fs::write(&f, r#"{"agent":{"fix":{"harness":"claude","model":"opus","force":true},"coordinator":{"force":true}}}"#).unwrap();
+        let mut ps = Profiles::load(f.to_str());
+        assert!(ps.get("fix").unwrap().force && !ps.get("lead").unwrap().force);
+        assert!(!ps.get("coordinator").unwrap().force, "nothing to force on the root");
+        assert_eq!(ps.detail("fix").unwrap()["force"], true);
+        assert!(ps.upsert("coordinator", &json!({"force": true})).is_err());
+        ps.upsert("lead", &json!({"force": true})).unwrap();
+        ps.upsert("fix", &json!({"force": false})).unwrap();
+        let again = Profiles::load(f.to_str());
+        assert!(again.get("lead").unwrap().force && !again.get("fix").unwrap().force);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

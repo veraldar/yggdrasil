@@ -3796,6 +3796,10 @@ fn resolve_entry(st: &AppState, prof: &profiles::Profile, e: &profiles::Fallback
 fn effective_chain(st: &AppState, prof: &profiles::Profile, from: &Target) -> Vec<Target> {
     // owner policy (11-29): only the coordinator runs on glm — no other role's chain ever moves a
     // turn onto the root, whatever the role's chain or the automatic rule names
+    // "force finish": a forced role runs its home engine only — its chain is never walked
+    if prof.force && from.engine.is_some() && prof.name != "coordinator" {
+        return Vec::new();
+    }
     let mut chain = effective_chain_raw(st, prof, from);
     chain.retain(|t| t.engine.is_some());
     // an Antigravity role falls back within Antigravity only (own engine family)
@@ -4453,11 +4457,12 @@ async fn run_turn(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_ms: u
     // owner policy: a claude session has exactly one fallback (agy neon); when both are out the
     // turn stops with an error naming each provider — no waiting, no GLM
     // (other harness engines: the same stop when they and their chain are out — never a drop to glm)
-    let policy = first.engine.is_some() && !pinned && !prof.fallback_off;
+    let forced = prof.force && first.engine.is_some() && !pinned;
+    let policy = first.engine.is_some() && !pinned && !prof.fallback_off && !forced;
     let any_error_moves = first.engine == Some(harness::Kind::Claude);
     // a harness role with `fallback: "none"` (the architect: claude fable only) never moves: when
     // its engine is out on quota the turn HOLDS, visibly, until the reset
-    let hold_only = first.engine.is_some() && !pinned && prof.fallback_off;
+    let hold_only = first.engine.is_some() && !pinned && (prof.fallback_off || forced);
     let served_engine: Mutex<Option<harness::Kind>> = Mutex::new(first.engine);
     let mut fallback_used: Option<FallbackPlan> = None;
     let mut fb_steps: Vec<Value> = Vec::new();
@@ -4538,7 +4543,9 @@ async fn run_turn(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_ms: u
                     let a = target_avail(st, &cur);
                     // a claude session stays on claude while quota remains (98% used is not out):
                     // it leaves only when claude is out (full window or a quota stop)
-                    if hold_only && a.out() {
+                    // (a forced role passes the usage gate — ≥ 90%, a window the numbers show full — and
+                    // holds only for a quota error it really got)
+                    if hold_only && a.out() && !(forced && !a.from_error()) {
                         let line = hold_line(&cur, &a);
                         wait_for_reset(st, id, no_wait, &line, a.resets_at(), &mut waits, &mut waited_ms, &mut run).await?;
                         last_engine = cur.engine;
@@ -8739,6 +8746,8 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
                 "fix":{"harness":"claude","model":"opus"},
                 "architect":{"harness":"claude","model":"fable"},
                 "holdrole":{"harness":"claude","model":"fable","fallback":"none"},
+                "forcerole":{"harness":"claude","model":"opus","fallback":["agy/gemini-4-neon-high"],"force":true},
+                "unforced":{"harness":"claude","model":"opus","fallback":["agy/gemini-4-neon-high"]},
                 "fixer":{"harness":"claude","model":"opus"},
                 "pinned_deploy":{"harness":"claude","model":"opus","pinned":true},
                 "only_agy":{"harness":"claude","model":"opus","fallback":["agy/gemini-4-neon-high"]},
@@ -9054,6 +9063,43 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         usage::set_for_test("claude", vec![usage::Window { label: "week".into(), pct: 98, resets_at: Some(now_ms() + 7_200_000), model: None }]);
         let (res, _) = run_one(st.clone(), "Architect 98", "holdrole", None, "please review").await;
         assert_eq!(message_text(&res.expect("2% left is not out")), "CLAUDE-OK");
+        clear_usage();
+
+        // 6e. FORCE FINISH: a forced role runs its HOME engine despite the usage gate (spend what is
+        //     left before the reset); it never hops, and a real quota error still holds it.
+        unsafe { std::env::set_var("YGG_FALLBACK_WAIT_MAX_MIN", "0") };
+        let full = |pct: u8| vec![usage::Window { label: "week".into(), pct, resets_at: Some(now_ms() + 7_200_000), model: None }];
+        for pct in [95u8, 100] {
+            clear_usage();
+            usage::set_for_test("claude", full(pct));
+            let (r0, c0, a0) = (seen_models.lock().unwrap().len(), hits(&claude_hits), hits(&agy_hits));
+            let (res, info) = run_one(st.clone(), "Forced", "forcerole", None, "please finish").await;
+            let msg = res.unwrap_or_else(|e| panic!("forced at {pct}% must run: {e}"));
+            assert_eq!(message_text(&msg), "CLAUDE-OK", "{pct}%");
+            assert!(msg["parts"].as_array().unwrap().iter().all(|p| p["notice"] != true), "{pct}%: no move, no hold line");
+            assert_eq!((hits(&claude_hits), hits(&agy_hits), seen_models.lock().unwrap().len()), (c0 + 1, a0, r0), "{pct}%: claude only");
+            assert_eq!((info["card"]["engine"].as_str(), info["card"]["model"].as_str()), (Some("claude"), Some("claude-opus-5-5")));
+        }
+        // the same state, NOT forced: a full window moves it to its chain (agy); 95% still runs on claude
+        clear_usage();
+        usage::set_for_test("claude", full(100));
+        let (res, _) = run_one(st.clone(), "Unforced", "unforced", None, "please finish").await;
+        assert_eq!(message_text(&res.expect("unforced full window moves to agy")), "AGY-TOOK-OVER");
+        clear_usage();
+        // the unforced fallback-none role (the architect) still HOLDS (cap 0: says when) at a full window
+        usage::set_for_test("claude", full(100));
+        let (res, _) = run_one(st.clone(), "Held", "holdrole", None, "please finish").await;
+        assert!(res.expect_err("unforced none holds").contains("this role has no fallback, it waits"));
+        clear_usage();
+        // forced + a REAL quota error (claude exhausted for real): not bypassed — it holds, never hops
+        let a0 = hits(&agy_hits);
+        let (res, _) = run_one(st.clone(), "Forced quota", "forcerole", None, "QUOTA_BOUNCE finish").await;
+        let err = res.expect_err("a real quota error holds a forced role");
+        assert!(err.contains("this role has no fallback, it waits") && hits(&agy_hits) == a0, "{err}");
+        // ... and with that error seen, the next forced turn is held up front too (not bypassed)
+        let (res, _) = run_one(st.clone(), "Forced after quota", "forcerole", None, "please finish").await;
+        assert!(res.expect_err("error-out is not a threshold").contains("this role has no fallback, it waits"));
+        assert_eq!(hits(&agy_hits), a0);
         clear_usage();
 
         // 7. everything out (Claude used up, agy's error seen, root at 97%): one line, nothing runs
