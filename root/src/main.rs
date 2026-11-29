@@ -4594,13 +4594,15 @@ async fn run_turn(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_ms: u
     let served_name = engine_word(served_engine);
     let served_model = match served_engine {
         None => run.served.clone().unwrap_or_else(|| session_upstream(st, id).0),
-        Some(_) => st
-            .sessions
-            .lock()
-            .unwrap()
-            .get(id)
-            .and_then(|s| s.info["model"]["id"].as_str().map(String::from))
-            .unwrap_or_else(|| "default".into()),
+        Some(k) => policy_model(
+            k,
+            st.sessions
+                .lock()
+                .unwrap()
+                .get(id)
+                .and_then(|s| s.info["model"]["id"].as_str().map(String::from))
+                .unwrap_or_else(|| "default".into()),
+        ),
     };
     // the session keeps its home engine whichever engine ran this turn (done, failed or cut)
     restore_home(st, id);
