@@ -965,7 +965,6 @@ else
     echo
     printf '%s\n' "$CLAIM_OUT" | sed 's/^/   /'
     echo
-    echo "   valid 10 minutes — a new one:  sudo trunk-ctl claim-link --qr"
     echo "   An agent:  sudo trunk-ctl claim-code --json, then POST $SCHEME://$HOSTPORT/t/claim/begin {code}"
   else
     echo " CLAIM IT (once): on this server run   sudo trunk-ctl claim-link --qr"
