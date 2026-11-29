@@ -153,7 +153,7 @@ pub fn check_chain(role: &str, harness: Option<&str>, chain: &[FallbackEntry]) -
     let fam = chain_family(harness);
     for e in chain {
         match e.harness {
-            None => return Err(format!("engine policy: {role}'s fallback {} is on the root (glm) — glm serves the coordinator only", e.show())),
+            None => return Err(format!("engine policy: {role}'s fallback {} is on the root engine — only the coordinator runs on the root (glm)", e.show())),
             Some(k) if k.name() != fam => {
                 return Err(format!("engine policy: {role}'s fallback {} crosses engine families — a {} role falls back within {fam} only", e.show(), harness.unwrap_or("root")));
             }
@@ -1610,7 +1610,7 @@ mod tests {
         assert!(ps.upsert("coordinator", &json!({"fallback": []})).is_ok(), "an editor saving the whole coordinator entry");
         // validation (owner 11-29): no root entry, no other engine family — the named error
         let root_err = ps.upsert("lead", &json!({"harness": "claude", "fallback": ["agy/gemini-4-neon-high", "root/mac-studio/qwen3.8-27b"]})).unwrap_err();
-        assert!(root_err.starts_with("engine policy: ") && root_err.contains("glm serves the coordinator only"), "{root_err}");
+        assert!(root_err.starts_with("engine policy: ") && root_err.contains("only the coordinator runs on the root"), "{root_err}");
         let fam_err = ps.upsert("lead", &json!({"harness": "claude", "fallback": ["agy/gemini-4-neon-high", "claude/sonnet"]})).unwrap_err();
         assert!(fam_err.contains("crosses engine families"), "{fam_err}");
         let agy_err = ps.upsert("review", &json!({"harness": "antigravity", "fallback": ["claude/sonnet"]})).unwrap_err();
