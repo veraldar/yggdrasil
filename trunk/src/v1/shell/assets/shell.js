@@ -927,6 +927,7 @@ async function devicesPage() {
     }
     show(sheet.kv, !!(opts.rows && opts.rows.length));
     sheet.yes.textContent = opts.yes || 'Remove';
+    $('d-sheet-tag').textContent = opts.tag || '';
     sheet.pending = action;
     show($('d-sheet'));
   };
@@ -1027,7 +1028,7 @@ async function devicesPage() {
       const rl = $('d-roots-list');
       rl.textContent = '';
       show($('d-roots-empty'), !roots.length);
-      show($('d-roots-hint'), roots.length > 0 && isAdmin());
+      show($('d-roots-hint'), roots.length > 0);
       for (const rt of roots) rl.appendChild(rootRow(rt));
     } else {
       roots = [];
@@ -1053,7 +1054,8 @@ async function devicesPage() {
     row.append(hd);
     const meta = document.createElement('p');
     meta.className = 'meta';
-    const items = [ 'added ' + fmtWhen(dev.created_at), 'last seen ' + fmtWhen(dev.last_seen), dev.created_via ];
+    const via = { claim: 'claimed here', qr: 'paired by QR', pair: 'paired by QR', login: 'signed in', passkey: 'signed in with passkey', recovery: 'signed in with a recovery code' }[dev.created_via] || dev.created_via;
+    const items = [ 'added ' + fmtWhen(dev.created_at), 'last seen ' + fmtWhen(dev.last_seen), via ];
     if (dev.door) items.push('door: ' + dev.door);
     for (const t of items) {
       const sp = document.createElement('span');
@@ -1138,6 +1140,8 @@ async function devicesPage() {
     row.className = 'dev-row root-row' + (rt.revoked_at ? ' gone' : '');
     row.dataset.id = rt.id;
     const admin = isAdmin();
+    const txt = document.createElement('div');
+    txt.className = 'txt';
     const hd = document.createElement('div');
     hd.className = 'head';
     const label = rt.name + (rt.hostname && rt.hostname !== rt.name ? ' (' + rt.hostname + ')' : '');
@@ -1154,27 +1158,21 @@ async function devicesPage() {
     }
     n.textContent = label;
     const role = document.createElement('span');
-    role.className = 'role' + (rt.online ? ' you' : '');
-    role.textContent = rt.online ? 'online' : 'offline';
+    role.className = 'role st' + (rt.online ? ' you' : '');
+    role.textContent = '· ' + (rt.online ? 'online' : 'offline');
     hd.append(n, role);
-    row.append(hd);
+    txt.append(hd);
     const meta = document.createElement('p');
     meta.className = 'meta';
     const sys = (rt.os || '') + (rt.arch ? ' ' + rt.arch : '');
     const items = [sys.trim(), rt.version ? 'v' + String(rt.version).replace(/^v/, '') : '', rt.door ? 'your door' : '',
-      rt.online ? '' : 'last seen ' + fmtWhen(rt.last_seen), rt.enrolled_at ? 'joined ' + new Date(rt.enrolled_at).toLocaleDateString([], { day: 'numeric', month: 'short' }) : ''];
-    for (const t of items) {
-      if (!t) continue;
-      const sp = document.createElement('span');
-      sp.textContent = t;
-      meta.append(sp);
-    }
-    row.append(meta);
+      rt.online ? '' : 'last seen ' + fmtWhen(rt.last_seen), rt.enrolled_at ? 'joined ' + new Date(rt.enrolled_at).toLocaleDateString([], { day: 'numeric', month: 'short' }) : ''].filter(Boolean);
+    meta.textContent = items.join(' · ');
+    txt.append(meta);
+    row.append(txt);
     if (!rt.revoked_at && admin) {
-      const acts = document.createElement('div');
-      acts.className = 'acts';
       const rm = document.createElement('button');
-      rm.className = 'oz-k danger';
+      rm.className = 'oz-k danger sm';
       rm.type = 'button';
       rm.textContent = 'Remove';
       rm.addEventListener('click', () => {
@@ -1185,10 +1183,9 @@ async function devicesPage() {
               if (!r) return;
               if (r.status !== 200) { say2(errText(r), 'err'); }
             },
-            { yes: 'Remove ' + rt.name, rows: [['computer', rt.name], ['tunnel key', String(rt.dtls_fp || rt.wg_addr || '').slice(0, 19) || '—'], ['effect', 'disconnects now · key refused for good', true]] });
+            { yes: 'Remove ' + rt.name, tag: 'immediate', rows: [['computer', rt.name], ['tunnel key', String(rt.dtls_fp || rt.wg_addr || '').slice(0, 19) || '—'], ['effect', 'disconnects now · key refused for good', true]] });
       });
-      acts.append(rm);
-      row.append(acts);
+      row.append(rm);
     }
     return row;
   }

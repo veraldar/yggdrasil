@@ -36,7 +36,7 @@
   <div>
     <div class="row">
       <button class="oz-k danger grow" id="d-kill-open" type="button">Kill every device</button>
-      <button class="oz-k danger grow" id="d-unclaim-open" type="button">Unclaim this trunk</button>
+      <button class="oz-k danger grow" id="d-unclaim-open" type="button"><b>Unclaim this trunk</b></button>
     </div>
     <p class="dim small">Kill signs everything out and keeps your account. Unclaim puts the trunk back to day one.</p>
   </div>
@@ -45,7 +45,7 @@
 <!-- the confirm sheet: one for a device revoke, one for the kill-switch -->
 <div class="sheet-back" id="d-sheet" hidden>
   <div class="sheet" role="dialog" aria-modal="true">
-    <h3 id="d-sheet-title">remove this device?</h3>
+    <h3><span id="d-sheet-title">remove this device?</span><span class="r" id="d-sheet-tag"></span></h3>
     <ul class="kv" id="d-sheet-kv" hidden></ul>
     <p class="dim small" id="d-sheet-body"></p>
     <div class="row">
@@ -69,7 +69,7 @@
 
 <div class="sheet-back" id="d-unclaim-sheet" hidden>
   <div class="sheet" role="dialog" aria-modal="true">
-    <h3>unclaim this trunk?<span class="dim small"> · full reset</span></h3>
+    <h3><span>unclaim this trunk?</span><span class="r">full reset</span></h3>
     <p class="small">This puts the trunk back to day one:</p>
     <ul class="kv">
       <li><span class="k">account</span><span class="v bad">deleted, with its sign-in</span></li>

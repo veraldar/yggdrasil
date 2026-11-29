@@ -206,3 +206,10 @@ input.os-r { position: absolute; opacity: 0; pointer-events: none; }
 .pk-row .m.sync.warn { color: var(--oz-active); }
 .msg + .pk-list, .msg + .dim { margin-top: 10px; }
 #a-pk-warn { margin: 0 0 10px; }
+.sheet h3 { display: flex; align-items: baseline; gap: 8px; }
+.sheet h3 .r { margin-left: auto; font-size: 11px; font-weight: 400; color: var(--oz-dim); }
+.root-row { display: flex; align-items: center; gap: 8px; }
+.root-row .txt { flex: 1 1 auto; min-width: 0; }
+.root-row .role.st { margin-left: 0; font-size: 12px; }
+.root-row .oz-k.sm { flex: none; min-height: 0; }
+.root-row .head { flex-wrap: wrap; }
