@@ -97,6 +97,9 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+if [ $REJOIN = 1 ] && [ $UPDATE = 1 -o $STOP = 1 -o $UNINSTALL = 1 ]; then
+  die "--rejoin goes alone (not with --update, --stop or --uninstall)" 64
+fi
 
 # ------------------------------------------------------------------------------- the machine
 case $(uname -s) in
@@ -356,7 +359,6 @@ fi
 # through to the normal join. Kept: bridge-dtls.json (a changed pin alarms every phone), the data
 # folder, the model key (brain.env), the unpacked releases.
 if [ $REJOIN = 1 ]; then
-  [ $UPDATE = 0 ] && [ $STOP = 0 ] && [ $UNINSTALL = 0 ] || die "--rejoin goes alone (not with --update, --stop or --uninstall)" 64
   [ -f "$CONF" ] && [ -f "$DIR/root.key" -o -f "$DIR/root.json" -o -f "$DIR/pending.json" ] \
     || die "nothing to rejoin: this computer never joined a trunk ($CONF) — to join: bash root.sh" 64
   echo "This computer leaves its old place in $(confget TRUNK) and asks to join again as a new root."
@@ -593,7 +595,12 @@ if [ -f "$DIR/brain.env" ]; then
 import sys, re
 old, new = open(sys.argv[1]).read().split("\n\n", 1)[0], open(sys.argv[2]).read()
 head, tail = new.split("\n\n", 1)
-kept = [l for l in old.splitlines() if l.startswith("YGG_UPSTREAM") or l.startswith("YGG_MAX_TOKENS")]
+have = {l.split("=", 1)[0] for l in head.splitlines() if "=" in l}
+kept = {}
+for l in old.splitlines():   # the owner's model lines the new head does not set; one line per key (a re-run never doubles them)
+    if (l.startswith("YGG_UPSTREAM") or l.startswith("YGG_MAX_TOKENS")) and "=" in l and l.split("=", 1)[0] not in have:
+        kept[l.split("=", 1)[0]] = l
+kept = list(kept.values())
 merged = head + ("\n" + "\n".join(kept) if kept else "") + "\n\n" + tail
 open(sys.argv[1], "w").write(merged + "\n" if not merged.endswith("\n") else merged)
 PYEOF

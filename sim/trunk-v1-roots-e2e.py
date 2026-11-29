@@ -532,6 +532,8 @@ def main():
         check("R1.4 admin renames home → 200", st == 200 and v.get("name") == "home-two", (st, v))
         check("R1.4 GET /t/roots (member and admin) shows the new name",
               all({x["id"]: x["name"] for x in call(P["trunk"], "GET", "/t/roots", headers=h)[1]}.get(ids["home"]) == "home-two" for h in (admin, member)))
+        check("R1.4 GET /t/me/roots returns the new name too", {x["id"]: x.get("name") for x in call(P["trunk"], "GET", "/t/me/roots", headers=admin)[1]}.get(ids["home"]) == "home-two")
+        check("R1.6 every row of GET /t/roots has a non-empty wg_fp", all(x.get("wg_fp") for x in call(P["trunk"], "GET", "/t/roots", headers=admin)[1]), call(P["trunk"], "GET", "/t/roots", headers=admin)[1])
         dir_names = lambda n: {x["id"]: x["name"] for x in state(n)["directory"]["roots"]}
         check("R1.4 the signed directory on mac and home carries it (trunk-state.json)",
               wait(lambda: all(dir_names(n).get(ids["home"]) == "home-two" for n in ("mac", "home")), 5), {n: dir_names(n) for n in ("mac", "home")})
@@ -547,6 +549,7 @@ def main():
         check("R1.3 a not-fresh admin DELETE /t/roots/<mac> → 200 (no second factor asked)", st == 200, (st, v))
         cut = wait(lambda: state("mac")["link"]["state"] == "revoked" and ids["mac"] not in me(), 2, 0.02)
         check(f"R1.1 mac's link is cut {(time.time() - t0) * 1000:.0f} ms after the remove (≤ 2000), state revoked", cut, state("mac")["link"])
+        check("R1.1 GET /t/roots no longer has mac's id", ids["mac"] not in {x["id"] for x in call(P["trunk"], "GET", "/t/roots", headers=admin)[1]})
         check("R1.1 the audit has root.revoke for mac, by the stale admin's device",
               wait(lambda: any(ids["mac"] in x for x in audit_ids("root.revoke")), 5), audit_ids("root.revoke"))
         st, v = call(P["trunk"], "DELETE", f"/t/roots/{ids['mac']}", headers=admin)
@@ -614,7 +617,7 @@ def main():
             check(f"{why} {n}: the brain's data is intact (the same sessions on the same data folder)",
                   wait(lambda: req(P["brain"][n], "GET", "/root"), 20) and sorted(x["id"] for x in req(P["brain"][n], "GET", "/session")) == before_s and len(before_s) >= 1, before_s)
 
-        me_as = lambda adm: {x["id"]: x for x in (call(P["trunk"], "GET", "/t/me/roots", headers=adm)[1] or []) if isinstance(x, dict)}
+        me_as = lambda adm: {x["id"]: x for x in (call(P["trunk"], "GET", "/t/roots", headers=adm)[1] or []) if isinstance(x, dict)}
         # mac was removed above (R1.3): it joins again with a fresh admin approval
         mac_old, mac_new, mac_before = rejoin("mac", fresh_admin, "R2.1")
         rejoined_ok("mac", mac_old, mac_new, mac_before, admin, "R2.1")
@@ -665,6 +668,16 @@ def main():
               wait(lambda: all("REVOKED by trunk" in log(cur[n]["bridge"]) for n in ("home", "mac")), 5) and not any(
                   "link up" in log(cur[n]["bridge"]).split("REVOKED")[-1] for n in ("home", "mac")))
         for n in ("home", "mac"):
+            procs[cur[n]["bridge"]].terminate()
+            procs[cur[n]["bridge"]].wait(timeout=10)
+            spawn(f"relink-{n}", [a.bin_trunk, "bridge", "-c", os.path.join(roots[n]["dir"], "bridge.toml")])
+        time.sleep(3)
+        check("U1.3 a new link with the same root key is refused (the bridge restarted on its old config never links up)",
+              all(state(n)["link"]["state"] != "up" and "link up" not in log(f"relink-{n}") for n in ("home", "mac")),
+              {n: (state(n)["link"], log(f"relink-{n}")[-200:]) for n in ("home", "mac")})
+        for n in ("home", "mac"):
+            procs[f"relink-{n}"].terminate()
+            procs[f"relink-{n}"].wait(timeout=10)
             st, v = call(P["trunk"], "POST", "/t/roots/enroll", {"hostname": f"{n}-box", "os": "linux", "arch": "x86_64", **keys_old[n], "has_app": False, "has_voice": False})
             check(f"U1.3 {n}: its old keys are refused at enrol (409)", st == 409, (st, v))
         s0 = call(P["trunk"], "GET", "/t/state")[1]
