@@ -5,6 +5,9 @@
 //! `ap.veraldar.org` after the move. User verification is required (a passkey is both factors).
 //!
 //!   enrol    admin device + fresh: POST /t/account/passkeys/begin → /finish
+//!   claim    (v1.1 M1) the approved claim ticket: POST /t/claim/passkey/begin → /finish — the
+//!            account, its passkey and its codes in one transaction
+//!   recover  (v1.1 M3) the console's one-time link: POST /t/auth/recover/passkey/begin → /finish
 //!   remove   admin device + fresh: DELETE /t/account/passkeys/:id
 //!   use      POST /t/auth/passkey/begin → /finish, `intent`:
 //!              login    passwordless sign-in → a new admin device (the admin's own passkey on it)
@@ -26,7 +29,7 @@ use super::audit::Entry;
 use super::challenge::{self, Kind as CKind, PutErr};
 use super::limits::{self, Kind as LKind};
 use super::session::{self, Who};
-use super::account;
+use super::{account, claim};
 use crate::v1::crypto::{b64u, new_id, sha256, sha256_hex};
 use crate::v1::db::now_ms;
 use crate::v1::http::Resp;
@@ -74,16 +77,19 @@ pub fn count(st: &State, account: &str) -> i64 {
     st.db.with(|c| c.query_row("SELECT count(*) FROM passkeys WHERE account_id = ?1", [account], |r| r.get(0))).unwrap_or(0)
 }
 
-/// `[{id, name, created_at, last_used, sign_count}]` (no key material).
+/// `[{id, name, created_at, last_used, sign_count, backed_up}]` (no key material). `backed_up`:
+/// true = syncs to the owner's devices, false = this device only, null = not known yet (a passkey
+/// from before v1.1, until its next sign-in).
 pub fn list(st: &State, account: &str) -> Vec<Value> {
     st.db
         .with(|c| {
-            let mut s = c.prepare("SELECT id, name, created_at, last_used, sign_count FROM passkeys WHERE account_id = ?1 ORDER BY created_at")?;
+            let mut s = c.prepare("SELECT id, name, created_at, last_used, sign_count, backed_up FROM passkeys WHERE account_id = ?1 ORDER BY created_at")?;
             let v = s
                 .query_map([account], |r| {
                     Ok(json!({
                         "id": r.get::<_, String>(0)?, "name": r.get::<_, Option<String>>(1)?, "created_at": r.get::<_, i64>(2)?,
                         "last_used": r.get::<_, Option<i64>>(3)?, "sign_count": r.get::<_, i64>(4)?,
+                        "backed_up": r.get::<_, Option<i64>>(5)?.map(|b| b != 0),
                     }))
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
@@ -94,10 +100,80 @@ pub fn list(st: &State, account: &str) -> Vec<Value> {
 
 /// The one account (v1) a passwordless sign-in is for.
 fn sole_account(st: &State) -> Option<String> {
-    st.db
-        .with(|c| c.query_row("SELECT id FROM accounts WHERE status = 'active' ORDER BY created_at LIMIT 1", [], |r| r.get(0)).optional())
-        .ok()
-        .flatten()
+    account::sole_account(st)
+}
+
+/// The account has no passkey that syncs and no password: "This passkey lives only on this device.
+/// Add a second way in." (v1.1 M4; a passkey not known yet — `backed_up` NULL — warns nobody).
+pub fn single_device_warning(st: &State, account: &str) -> bool {
+    let m = account::methods(st, account);
+    if m.password || m.passkeys == 0 {
+        return false;
+    }
+    let (synced, unknown): (i64, i64) = st
+        .db
+        .with(|c| {
+            c.query_row(
+                "SELECT count(*) FILTER (WHERE backed_up = 1), count(*) FILTER (WHERE backed_up IS NULL) FROM passkeys WHERE account_id = ?1",
+                [account],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+        })
+        .unwrap_or((0, 0));
+    synced == 0 && unknown == 0
+}
+
+/// Every registration begin (account, claim, recover): the library's options, with a discoverable
+/// credential preferred (v1.1 M4 — webauthn-rs sends `residentKey: "discouraged"`, and Google
+/// Password Manager then makes a device-bound passkey). `requireResidentKey` stays false, so
+/// security keys still work; user verification stays required.
+pub fn start_registration(wa: &Webauthn, account: &str, user: &str, display: &str, exclude: Vec<CredentialID>) -> Result<(CreationChallengeResponse, PasskeyRegistration), String> {
+    let (mut ccr, reg) = wa.start_passkey_registration(user_uuid(account), user, display, Some(exclude)).map_err(|e| format!("webauthn: {e}"))?;
+    let sel = ccr.public_key.authenticator_selection.get_or_insert_with(Default::default);
+    // ResidentKeyRequirement is not re-exported by webauthn-rs: named through the field's own type
+    sel.resident_key = Some(serde_json::from_value(json!("preferred")).map_err(|e| format!("residentKey: {e}"))?);
+    sel.require_resident_key = false;
+    Ok((ccr, reg))
+}
+
+/// The backup flags a new credential reported: (backup eligible, backed up).
+pub fn backup_flags(pk: &Passkey) -> (bool, bool) {
+    let c: Credential = pk.clone().into();
+    (c.backup_eligible, c.backup_state)
+}
+
+/// Inside the caller's transaction: a new passkey row (with its backup flags).
+pub fn insert_tx(tx: &rusqlite::Transaction, id: &str, account: &str, pk: &Passkey, name: &str, now: i64) -> rusqlite::Result<()> {
+    let blob = serde_json::to_vec(pk).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+    let (be, bs) = backup_flags(pk);
+    tx.execute(
+        "INSERT INTO passkeys (id, account_id, cred_id, public_key, sign_count, name, created_at, backup_eligible, backed_up) VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, ?7, ?8)",
+        params![id, account, b64u(pk.cred_id().as_ref()), blob, name, now, be as i64, bs as i64],
+    )?;
+    Ok(())
+}
+
+/// A finished registration, or the 400 the browser gets (audited `passkey.add_fail`).
+fn verify_registration(st: &State, wa: &Webauthn, t: &challenge::Taken, credential: &Value, audit_account: Option<&str>, device: Option<&str>, ip: IpAddr) -> Result<Passkey, Resp> {
+    let reg: Option<PasskeyRegistration> = t.data.get("reg").cloned().and_then(|v| serde_json::from_value(v).ok());
+    let cred: Option<RegisterPublicKeyCredential> = serde_json::from_value(credential.clone()).ok();
+    let (Some(reg), Some(cred)) = (reg, cred) else {
+        return Err(Resp::json(400, &json!({ "error": "that is not a passkey answer", "why": "passkey" })));
+    };
+    match wa.finish_passkey_registration(&cred, &reg) {
+        Ok(pk) => Ok(pk),
+        Err(e) => {
+            let mut en = Entry::new("passkey.add_fail").ip(ip).detail(json!({ "why": classify(&e) }));
+            if let Some(a) = audit_account {
+                en = en.account(a);
+            }
+            if let Some(d) = device {
+                en = en.device(d);
+            }
+            super::audit(st, en);
+            Err(Resp::json(400, &json!({ "error": "the passkey was not accepted — try again", "why": "passkey" })))
+        }
+    }
 }
 
 fn clean_name(n: Option<&str>, ua_default: &str) -> String {
@@ -164,10 +240,13 @@ pub fn register_begin(st: &State, who: &Who, name: Option<&str>, ip: IpAddr) -> 
         Err(e) => return Resp::json(500, &json!({ "error": e })),
     };
     let exclude: Vec<CredentialID> = rows(st, &who.account).iter().map(|(_, p)| p.cred_id().clone()).collect();
-    let user = who.email.clone().unwrap_or_else(|| "admin".into());
-    let (ccr, reg) = match wa.start_passkey_registration(user_uuid(&who.account), &user, &user, Some(exclude)) {
+    let (user, display) = match who.email.clone() {
+        Some(e) => (e.clone(), e),
+        None => ("owner".to_string(), format!("{} owner", st.cfg.host())),
+    };
+    let (ccr, reg) = match start_registration(&wa, &who.account, &user, &display, exclude) {
         Ok(x) => x,
-        Err(e) => return Resp::json(500, &json!({ "error": format!("webauthn: {e}") })),
+        Err(e) => return Resp::json(500, &json!({ "error": e })),
     };
     let data = json!({ "reg": reg, "name": clean_name(name, &who.name) });
     match challenge::put(st, CKind::PasskeyRegister, Some(&who.account), Some(&who.did), ip, st.idp.t.passkey_ttl_ms, &data) {
@@ -186,40 +265,32 @@ pub fn register_finish(st: &State, who: &Who, handle: &str, credential: &Value, 
     if t.account.as_deref() != Some(who.account.as_str()) || t.device.as_deref() != Some(who.did.as_str()) {
         return bad_challenge();
     }
-    let reg: Option<PasskeyRegistration> = t.data.get("reg").cloned().and_then(|v| serde_json::from_value(v).ok());
-    let cred: Option<RegisterPublicKeyCredential> = serde_json::from_value(credential.clone()).ok();
-    let (Some(reg), Some(cred)) = (reg, cred) else {
-        return Resp::json(400, &json!({ "error": "that is not a passkey answer", "why": "passkey" }));
-    };
     let wa = match webauthn(st) {
         Ok(w) => w,
         Err(e) => return Resp::json(500, &json!({ "error": e })),
     };
-    let pk = match wa.finish_passkey_registration(&cred, &reg) {
+    let pk = match verify_registration(st, &wa, &t, credential, Some(&who.account), Some(&who.did), ip) {
         Ok(pk) => pk,
-        Err(e) => {
-            super::audit(st, Entry::new("passkey.add_fail").account(&who.account).device(&who.did).ip(ip).detail(json!({ "why": classify(&e) })));
-            return Resp::json(400, &json!({ "error": "the passkey was not accepted — try again", "why": "passkey" }));
-        }
+        Err(r) => return r,
     };
     let id = new_id("pk");
     let name = name.map(|n| clean_name(Some(n), &who.name)).unwrap_or_else(|| t.data.get("name").and_then(Value::as_str).unwrap_or("passkey").to_string());
-    let blob = match serde_json::to_vec(&pk) {
-        Ok(b) => b,
-        Err(e) => return Resp::json(500, &json!({ "error": e.to_string() })),
-    };
     let now = now_ms();
     let r = st.db.with(|c| {
-        c.execute(
-            "INSERT INTO passkeys (id, account_id, cred_id, public_key, sign_count, name, created_at) VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6)",
-            params![id, who.account, b64u(pk.cred_id().as_ref()), blob, name, now],
-        )
+        let tx = c.transaction()?;
+        insert_tx(&tx, &id, &who.account, &pk, &name, now)?;
+        tx.commit()
     });
     if r.is_err() {
         return Resp::json(409, &json!({ "error": "this passkey is already registered", "why": "exists" }));
     }
-    super::audit(st, Entry::new("passkey.add").account(&who.account).device(&who.did).ip(ip).target("passkey", &id).detail(json!({ "name": name })));
-    Resp::json(200, &json!({ "ok": true, "passkey": { "id": id, "name": name, "created_at": now, "last_used": null, "sign_count": 0 } }))
+    let (_, backed_up) = backup_flags(&pk);
+    super::audit(st, Entry::new("passkey.add").account(&who.account).device(&who.did).ip(ip).target("passkey", &id).detail(json!({ "name": name, "backed_up": backed_up })));
+    Resp::json(
+        200,
+        &json!({ "ok": true, "passkey": { "id": id, "name": name, "created_at": now, "last_used": null, "sign_count": 0, "backed_up": backed_up },
+                 "single_device": single_device_warning(st, &who.account) }),
+    )
 }
 
 /// DELETE /t/account/passkeys/:id (admin + fresh)
@@ -233,6 +304,212 @@ pub fn remove(st: &State, who: &Who, id: &str, ip: IpAddr) -> Resp {
     }
     super::audit(st, Entry::new("passkey.remove").account(&who.account).device(&who.did).ip(ip).target("passkey", id));
     Resp::json(200, &json!({ "ok": true }))
+}
+
+// ---- v1.1 M1 · claim with a passkey -----------------------------------------------------------------
+
+fn claim_ticket_approved(st: &State, ticket: &str) -> Result<(), Resp> {
+    match claim::check_ticket(st, ticket) {
+        Ok(s) if s == "approved" => Ok(()),
+        Ok(_) => Err(Resp::json(409, &json!({ "error": "approve the claim first", "why": "state" }))),
+        Err(e) => Err(e.resp()),
+    }
+}
+
+/// POST /t/claim/passkey/begin {ticket} → {challenge, options}. The account id is made now and
+/// sealed into the ceremony with the ticket's sha256, so the WebAuthn user handle matches at finish.
+pub fn claim_begin(st: &State, ticket: &str, ip: IpAddr, ua: &str) -> Resp {
+    if let Err(r) = claim_ticket_approved(st, ticket) {
+        return r;
+    }
+    let wa = match webauthn(st) {
+        Ok(w) => w,
+        Err(e) => return Resp::json(500, &json!({ "error": e })),
+    };
+    let account = new_id("acc");
+    let (ccr, reg) = match start_registration(&wa, &account, "owner", &format!("{} owner", st.cfg.host()), vec![]) {
+        Ok(x) => x,
+        Err(e) => return Resp::json(500, &json!({ "error": e })),
+    };
+    let data = json!({ "reg": reg, "claim": sha256_hex(ticket.as_bytes()), "name": clean_name(None, &session::ua_name(ua).0) });
+    match challenge::put(st, CKind::PasskeyRegister, Some(&account), None, ip, st.idp.t.passkey_ttl_ms, &data) {
+        Ok(h) => Resp::json(200, &json!({ "challenge": h, "options": ccr })),
+        Err(PutErr::Busy) => busy(),
+        Err(PutErr::Db(e)) => Resp::json(500, &json!({ "error": e })),
+    }
+}
+
+/// POST /t/claim/passkey/finish {ticket, challenge, credential, name?} → {recovery_codes[10], device,
+/// next:"/"} + cookies. One transaction: the half-made claim is cleared (it must be: else 410), the
+/// account (no email, no password, admin), its passkey and 10 recovery codes of 16 characters.
+/// After the commit: the admin device (second factor = now), the claim completes, cookies.
+pub fn claim_finish(st: &State, ticket: &str, handle: &str, credential: &Value, name: Option<&str>, ip: IpAddr, ua: &str) -> Resp {
+    if let Err(r) = claim_ticket_approved(st, ticket) {
+        return r;
+    }
+    let Some(t) = challenge::take(st, handle, CKind::PasskeyRegister) else { return bad_challenge() };
+    let want = t.data.get("claim").and_then(Value::as_str).unwrap_or("");
+    let Some(account) = t.account.clone().filter(|_| t.device.is_none() && !want.is_empty() && want == sha256_hex(ticket.as_bytes())) else {
+        // a ceremony begun under another ticket, or an account's own enrolment
+        return bad_challenge();
+    };
+    let wa = match webauthn(st) {
+        Ok(w) => w,
+        Err(e) => return Resp::json(500, &json!({ "error": e })),
+    };
+    let pk = match verify_registration(st, &wa, &t, credential, None, None, ip) {
+        Ok(pk) => pk,
+        Err(r) => return r,
+    };
+    let pk_id = new_id("pk");
+    let ua_name = session::ua_name(ua).0;
+    let name = name.map(|n| clean_name(Some(n), &ua_name)).unwrap_or_else(|| t.data.get("name").and_then(Value::as_str).unwrap_or("passkey").to_string());
+    let (codes, hashes) = account::recovery_set(st, &account, account::RECOVERY_CHARS_ALONE);
+    let now = now_ms();
+    let made = st.db.with(|c| {
+        let tx = c.transaction()?;
+        if !account::clear_unclaimed(&tx)? {
+            return Ok(false);
+        }
+        tx.execute("INSERT INTO accounts (id, email, pw_hash, role, status, created_at) VALUES (?1, NULL, NULL, 'admin', 'active', ?2)", params![account, now])?;
+        insert_tx(&tx, &pk_id, &account, &pk, &name, now)?;
+        account::store_recovery_tx(&tx, &account, &hashes)?;
+        tx.commit()?;
+        Ok(true)
+    });
+    match made {
+        Ok(true) => {}
+        // another finish (or a password claim) won: nothing of this one was written
+        Ok(false) => return claim::Err::Gone.resp(),
+        Err(e) if e.contains("UNIQUE") => return Resp::json(409, &json!({ "error": "this passkey is already registered", "why": "exists" })),
+        Err(e) => return Resp::json(500, &json!({ "error": e })),
+    }
+    let (_, backed_up) = backup_flags(&pk);
+    super::audit(st, Entry::new("account.create").account(&account).ip(ip).target("account", &account).detail(json!({ "role": "admin", "via": "claim", "method": "passkey" })));
+    super::audit(st, Entry::new("passkey.add").account(&account).ip(ip).target("passkey", &pk_id).detail(json!({ "name": name, "via": "claim", "backed_up": backed_up })));
+    super::audit(st, Entry::new("recovery.issue").account(&account).ip(ip).detail(json!({ "count": account::RECOVERY_CODES })));
+    let did = match session::create_device(st, &account, "admin", "claim", ip, ua, true) {
+        Ok(d) => d,
+        Err(e) => return Resp::json(500, &json!({ "error": e })),
+    };
+    claim::complete(st, &account, &did, ip);
+    super::audit(st, Entry::new("auth.login").account(&account).device(&did).ip(ip).detail(json!({ "via": "claim", "second": "passkey" })));
+    let body = json!({
+        "recovery_codes": codes, "device": did, "next": "/",
+        "passkey": { "id": pk_id, "name": name, "backed_up": backed_up },
+        "single_device": single_device_warning(st, &account),
+    });
+    match session::issue(st, &did, ip) {
+        Ok(i) => session::set_cookies(st, Resp::json(200, &body), &i),
+        Err(e) => Resp::json(500, &json!({ "error": e })),
+    }
+}
+
+// ---- v1.1 M3 · the console's way back: a new passkey through a one-time link -------------------------
+
+fn recover_gate(st: &State, ticket: &str, ip: IpAddr) -> Result<String, Resp> {
+    if !st.claimed() {
+        return Err(Resp::json(409, &json!({ "error": "this trunk is not claimed yet", "why": "unclaimed" })));
+    }
+    if st.lockdown() {
+        return Err(Resp::json(403, &json!({ "error": "sign-in is locked down — `trunk-ctl unlock` on the server", "why": "lockdown" })));
+    }
+    let now = now_ms();
+    let nk = limits::net_key(ip);
+    if let Some(s) = limits::locked(&st.db, &nk, now) {
+        return Err(too_many(s));
+    }
+    match (account::recover_ticket_ok(st, ticket), sole_account(st)) {
+        (true, Some(a)) => Ok(a),
+        _ => {
+            limits::fail(&st.db, &nk, LKind::Net, &st.idp.t, now);
+            Err(Resp::json(401, &json!({ "error": "this recovery link is not valid (expired or used) — run `sudo trunk-ctl account recover` again", "why": "ticket" })))
+        }
+    }
+}
+
+/// POST /t/auth/recover/passkey/begin {ticket} → {challenge, options}
+pub fn recover_begin(st: &State, ticket: &str, ip: IpAddr, ua: &str) -> Resp {
+    let account = match recover_gate(st, ticket, ip) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    if count(st, &account) >= MAX_PER_ACCOUNT {
+        return Resp::json(409, &json!({ "error": format!("at most {MAX_PER_ACCOUNT} passkeys — remove one first (`trunk-ctl account reset-2fa` does not remove passkeys)"), "why": "full" }));
+    }
+    let wa = match webauthn(st) {
+        Ok(w) => w,
+        Err(e) => return Resp::json(500, &json!({ "error": e })),
+    };
+    let email: Option<String> = st.db.with(|c| c.query_row("SELECT email FROM accounts WHERE id = ?1", [&account], |r| r.get(0))).ok().flatten();
+    let (user, display) = match email {
+        Some(e) => (e.clone(), e),
+        None => ("owner".to_string(), format!("{} owner", st.cfg.host())),
+    };
+    let exclude: Vec<CredentialID> = rows(st, &account).iter().map(|(_, p)| p.cred_id().clone()).collect();
+    let (ccr, reg) = match start_registration(&wa, &account, &user, &display, exclude) {
+        Ok(x) => x,
+        Err(e) => return Resp::json(500, &json!({ "error": e })),
+    };
+    let data = json!({ "reg": reg, "recover": sha256_hex(ticket.as_bytes()), "name": clean_name(None, &session::ua_name(ua).0) });
+    match challenge::put(st, CKind::PasskeyRegister, Some(&account), None, ip, st.idp.t.passkey_ttl_ms, &data) {
+        Ok(h) => Resp::json(200, &json!({ "challenge": h, "options": ccr })),
+        Err(PutErr::Busy) => busy(),
+        Err(PutErr::Db(e)) => Resp::json(500, &json!({ "error": e })),
+    }
+}
+
+/// POST /t/auth/recover/passkey/finish {ticket, challenge, credential, name?} → {recovery_codes,
+/// next:"/account#passkeys"} + cookies. One transaction: the ticket is burned (exactly once), the
+/// new passkey, 10 new recovery codes (the old ones die). Then the device signs in as admin, fresh.
+pub fn recover_finish(st: &State, ticket: &str, handle: &str, credential: &Value, name: Option<&str>, ip: IpAddr, ua: &str) -> Resp {
+    let account = match recover_gate(st, ticket, ip) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let Some(t) = challenge::take(st, handle, CKind::PasskeyRegister) else { return bad_challenge() };
+    let th = sha256_hex(ticket.as_bytes());
+    let want = t.data.get("recover").and_then(Value::as_str).unwrap_or("");
+    if t.device.is_some() || t.account.as_deref() != Some(account.as_str()) || want != th {
+        return bad_challenge();
+    }
+    let wa = match webauthn(st) {
+        Ok(w) => w,
+        Err(e) => return Resp::json(500, &json!({ "error": e })),
+    };
+    let pk = match verify_registration(st, &wa, &t, credential, Some(&account), None, ip) {
+        Ok(pk) => pk,
+        Err(r) => return r,
+    };
+    let pk_id = new_id("pk");
+    let ua_name = session::ua_name(ua).0;
+    let name = name.map(|n| clean_name(Some(n), &ua_name)).unwrap_or_else(|| t.data.get("name").and_then(Value::as_str).unwrap_or("passkey").to_string());
+    let (codes, hashes) = account::recovery_set(st, &account, account::recovery_chars(st, &account));
+    let now = now_ms();
+    let r = st.db.with(|c| {
+        let tx = c.transaction()?;
+        // the link works once: two racing finishes burn it once
+        if tx.execute("DELETE FROM meta WHERE k = 'recover_hash' AND v = ?1", [&th])? != 1 {
+            return Ok(false);
+        }
+        tx.execute("DELETE FROM meta WHERE k = 'recover_expires'", [])?;
+        insert_tx(&tx, &pk_id, &account, &pk, &name, now)?;
+        account::store_recovery_tx(&tx, &account, &hashes)?;
+        tx.commit()?;
+        Ok(true)
+    });
+    match r {
+        Ok(true) => {}
+        Ok(false) => return Resp::json(401, &json!({ "error": "this recovery link is not valid (expired or used) — run `sudo trunk-ctl account recover` again", "why": "ticket" })),
+        Err(e) if e.contains("UNIQUE") => return Resp::json(409, &json!({ "error": "this passkey is already registered", "why": "exists" })),
+        Err(e) => return Resp::json(500, &json!({ "error": e })),
+    }
+    limits::clear(&st.db, &limits::mfa_key(&account));
+    let (_, backed_up) = backup_flags(&pk);
+    super::audit(st, Entry::new("passkey.add").account(&account).ip(ip).target("passkey", &pk_id).detail(json!({ "name": name, "via": "recover", "backed_up": backed_up })));
+    super::audit(st, Entry::new("recovery.issue").account(&account).ip(ip).detail(json!({ "count": account::RECOVERY_CODES, "via": "recover" })));
+    let extra = json!({ "recovery_codes": codes, "next": "/account#passkeys", "passkey": { "id": pk_id, "name": name, "backed_up": backed_up } });
+    account::complete_login(st, &account, "console", None, "passkey", ip, ua, extra)
 }
 
 // ---- use -----------------------------------------------------------------------------------------
@@ -407,9 +684,10 @@ pub fn auth_finish(st: &State, who: Result<Who, Resp>, intent: Intent, handle: &
                 .db
                 .with(|c| {
                     c.execute(
-                        "UPDATE passkeys SET public_key = ?1, sign_count = ?2, last_used = ?3
+                        "UPDATE passkeys SET public_key = ?1, sign_count = ?2, last_used = ?3, backed_up = ?5,
+                                backup_eligible = CASE WHEN ?6 THEN 1 ELSE backup_eligible END
                          WHERE id = ?4 AND (sign_count < ?2 OR (?2 = 0 AND sign_count = 0))",
-                        params![blob, ctr, now, id],
+                        params![blob, ctr, now, id, res.backup_state() as i64, res.backup_eligible()],
                     )
                 })
                 .unwrap_or(0);

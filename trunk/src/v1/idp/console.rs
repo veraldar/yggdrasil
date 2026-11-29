@@ -13,17 +13,20 @@ use std::sync::Arc;
 pub const USAGE: &str = "usage: trunk-ctl [--sock PATH | -c trunk.toml] <command>
   state                                the trunk's state (json)
   claim-code [--json]                  the live claim code (read by the on-device agent)
-  claim-link                           a claim link made by the console (no code needed)
+  claim-link [--qr]                    a claim link made by the console (no code needed; --qr: also as a terminal QR)
   claim-reset                          after 5 wrong codes: zero the count, unlock, new code
   account list                         the account(s), 2FA state, devices
   account reset-2fa [EMAIL]            drop the authenticator + recovery codes (next sign-in enrols anew)
   account reset-password [EMAIL]       set a random password, printed once here
   account unlock [EMAIL]               clear the password and 2FA lockouts
+  account recover [EMAIL|ID] [--qr]    a one-time link (10 min) that makes a new passkey and signs that device in as admin
   devices list                         every device (id, name, role, last seen, revoked?)
   devices revoke ID [--why TEXT]       revoke one device (its tokens die everywhere)
   pair-qr [--role member|admin]        a pairing QR link from the console (for rigs and rescue)
   kill [--lockdown]                    the kill-switch: revoke everything, burn every QR
   unlock                               lift a kill-switch lockdown
+  unclaim                              what an unclaim would remove (the account, its devices, every computer)
+  unclaim --yes                        unclaim: a full reset of ownership (roots revoked, a new claim code)
   roots list                           the enrolled roots (online, name, os, door?, revoked?)
   roots revoke ID [--why TEXT]         revoke a root (its devices' door moves off it)
   import-v0 --roots roots.json [--dtls bridge-dtls.json | --hub-dtls-fp PIN] --hub-name NAME
@@ -42,11 +45,24 @@ pub async fn run(st: &Arc<State>, args: &[String]) -> (bool, String) {
         }),
         ["claim-code", "--json"] => claim::current(st).map(|v| v.to_string()),
         ["claim-link"] => claim::link(st),
+        ["claim-link", "--qr"] => claim::link(st).map(|l| with_qr(&l, "valid 10 minutes — a new one: sudo trunk-ctl claim-link --qr")),
         ["claim-reset"] => claim::reset(st),
         ["account", "list"] => Ok(account::list(st).iter().map(|v| v.to_string()).collect::<Vec<_>>().join("\n")),
         ["account", "reset-2fa", rest @ ..] => account::console_reset_2fa(st, rest.first().copied()),
         ["account", "reset-password", rest @ ..] => account::console_reset_password(st, rest.first().copied()).await,
         ["account", "unlock", rest @ ..] => account::console_unlock(st, rest.first().copied()),
+        ["account", "recover", rest @ ..] => {
+            let qr = rest.contains(&"--qr");
+            let named: Vec<&str> = rest.iter().copied().filter(|x| *x != "--qr").collect();
+            if named.len() > 1 || named.iter().any(|x| x.starts_with("--")) {
+                Err(format!("usage: trunk-ctl account recover [EMAIL|ID] [--qr]\n{USAGE}"))
+            } else {
+                account::console_recover(st, named.first().copied()).map(|l| {
+                    let note = "valid 10 minutes, once — open it on the phone or computer that should get the new passkey";
+                    if qr { with_qr(&l, note) } else { format!("{l}\n{note}") }
+                })
+            }
+        }
         ["devices", "list"] => Ok(devices::console_list(st).iter().map(|v| v.to_string()).collect::<Vec<_>>().join("\n")),
         ["devices", "revoke", id, rest @ ..] => {
             let why = rest.iter().position(|x| *x == "--why").and_then(|i| rest.get(i + 1)).copied();
@@ -67,6 +83,8 @@ pub async fn run(st: &Arc<State>, args: &[String]) -> (bool, String) {
             let why = rest.iter().position(|x| *x == "--why").and_then(|i| rest.get(i + 1)).copied();
             devices::console_roots_revoke(st, id, why)
         }
+        ["unclaim"] => super::unclaim::console(st, false),
+        ["unclaim", "--yes"] => super::unclaim::console(st, true),
         ["unlock"] => {
             let was = st.lockdown();
             let _ = st.db.meta_set("lockdown", "0");
@@ -93,6 +111,11 @@ pub async fn run(st: &Arc<State>, args: &[String]) -> (bool, String) {
         Ok(s) => (true, s),
         Err(e) => (false, e),
     }
+}
+
+/// A link, then its QR for the terminal (v1.1 M6), then one line.
+fn with_qr(link: &str, note: &str) -> String {
+    format!("{link}\n\n{}\n\n{note}", super::qr::text(link))
 }
 
 const BACKUP_MAGIC: &[u8; 8] = b"YGGTBK1\0";

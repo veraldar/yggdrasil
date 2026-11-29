@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 
-use super::{account, audit, claim, devices, oauth, pair, passkey, session};
+use super::{account, audit, claim, devices, oauth, pair, passkey, session, unclaim};
 use crate::v1::http::{Resp, MAX_BODY};
 use crate::v1::relay;
 use crate::v1::server::{Incoming, State};
@@ -78,6 +78,30 @@ pub async fn handle(st: Arc<State>, mut inc: Incoming) {
         ("POST", "/t/auth/totp/confirm") => account::claim_totp_confirm(&st, s(&body, "ticket"), s(&body, "code"), ip, &ua),
         // an OAuth claim came back from the provider: its pending authenticator (QR + key)
         ("POST", "/t/claim/totp") => account::claim_totp_view(&st, s(&body, "ticket")),
+        // v1.1 M1 · claim with a passkey (the approved ticket; one transaction at finish)
+        ("POST", "/t/claim/passkey/begin") => passkey::claim_begin(&st, s(&body, "ticket"), ip, &ua),
+        ("POST", "/t/claim/passkey/finish") => passkey::claim_finish(
+            &st,
+            s(&body, "ticket"),
+            s(&body, "challenge"),
+            body.get("credential").unwrap_or(&Value::Null),
+            opt(&body, "name"),
+            ip,
+            &ua,
+        ),
+        // v1.1 M2 · a recovery code signs in on its own (password-less accounts only)
+        ("POST", "/t/auth/recovery") => account::recovery_signin(&st, s(&body, "code"), ip, &ua),
+        // v1.1 M3 · the console's recovery link registers a new passkey
+        ("POST", "/t/auth/recover/passkey/begin") => passkey::recover_begin(&st, s(&body, "ticket"), ip, &ua),
+        ("POST", "/t/auth/recover/passkey/finish") => passkey::recover_finish(
+            &st,
+            s(&body, "ticket"),
+            s(&body, "challenge"),
+            body.get("credential").unwrap_or(&Value::Null),
+            opt(&body, "name"),
+            ip,
+            &ua,
+        ),
 
         // M4 · OAuth (code flow + PKCE S256 + state + nonce; the redirect URI is …/callback)
         ("GET" | "HEAD", p) if oauth_path(p, "start").is_some() => {
@@ -179,6 +203,11 @@ pub async fn handle(st: Arc<State>, mut inc: Incoming) {
             Ok(w) => account::change_password(&st, &w, s(&body, "current"), s(&body, "new"), ip).await,
             Err(r) => r,
         },
+        // v1.1 M5 · a password-less account adds an email + password (admin, fresh)
+        ("POST", "/t/account/password/add") => match session::who(&st, &inc) {
+            Ok(w) => account::password_add(&st, &w, s(&body, "email"), s(&body, "new"), ip).await,
+            Err(r) => r,
+        },
         ("POST", "/t/account/totp/reset") => match session::who(&st, &inc) {
             Ok(w) => account::totp_reset(&st, &w),
             Err(r) => r,
@@ -235,6 +264,11 @@ pub async fn handle(st: Arc<State>, mut inc: Incoming) {
                 let lockdown = body.get("lockdown").and_then(Value::as_bool).unwrap_or(false);
                 devices::kill_http(&st, &w, lockdown, ip)
             }
+            Err(r) => r,
+        },
+        // v1.1 U1 · unclaim: admin, a second factor ≤ 120 s old on this device, the host name typed
+        ("POST", "/t/unclaim") => match session::who(&st, &inc) {
+            Ok(w) => unclaim::http(&st, &w, s(&body, "confirm"), ip),
             Err(r) => r,
         },
         ("POST", "/t/pair/qr") => match session::who(&st, &inc) {
@@ -296,7 +330,8 @@ const KNOWN: &[&str] = &[
     "/t/account/recovery/regenerate", "/t/devices", "/t/kill", "/t/pair/qr", "/t/pair/redeem", "/t/audit",
     "/t/claim/totp", "/t/auth/passkey/begin", "/t/auth/passkey/finish", "/t/passkey/options", "/t/passkey/verify",
     "/t/auth/mfa/options", "/t/account/passkeys", "/t/account/passkeys/begin", "/t/account/passkeys/finish",
-    "/t/account/passkeys/options",
+    "/t/account/passkeys/options", "/t/claim/passkey/begin", "/t/claim/passkey/finish", "/t/auth/recovery",
+    "/t/auth/recover/passkey/begin", "/t/auth/recover/passkey/finish", "/t/account/password/add", "/t/unclaim",
 ];
 
 /// `/t/auth/oauth/<provider>/<what>` → the provider id.
@@ -306,16 +341,22 @@ fn oauth_path(p: &str, what: &str) -> Option<String> {
     (w == what && !id.is_empty() && id.len() <= 32 && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')).then(|| id.to_string())
 }
 
-/// GET /t/state — `{claimed, has_roots, lockdown, providers[]}` (anyone).
+/// GET /t/state — `{claimed, has_roots, lockdown, providers[]}` (anyone); once claimed also
+/// `methods` (`"password"` and/or `"passkey"`) and `recovery_signin` (v1.1 B1: one owner per trunk,
+/// and the anonymous passkey call already answers `no-passkey`, so nothing new leaks).
 pub fn state(st: &State) -> Resp {
     let providers = oauth::public_list(st);
-    Resp::json(
-        200,
-        &json!({
-            "claimed": st.claimed(),
-            "has_roots": relay::has_roots(st),
-            "lockdown": st.lockdown(),
-            "providers": providers,
-        }),
-    )
+    let claimed = st.claimed();
+    let mut v = json!({
+        "claimed": claimed,
+        "has_roots": relay::has_roots(st),
+        "lockdown": st.lockdown(),
+        "providers": providers,
+    });
+    if claimed {
+        let m = account::sole_account(st).map(|a| account::methods(st, &a));
+        v["methods"] = json!(m.map(|m| m.list()).unwrap_or_default());
+        v["recovery_signin"] = json!(m.is_some_and(|m| m.recovery_signin()));
+    }
+    Resp::json(200, &v)
 }
