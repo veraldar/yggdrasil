@@ -30,7 +30,8 @@
 #   --no-start              write everything, start nothing
 #   --brain-port P / --app-port P / --bridge-port P    loopback ports (defaults: first free of 4180/4182/4190)
 #   --project-dir DIR       where the brain's tools work (default: your home)
-#   --version vX.Y.Z        another release than this script's own
+#   --version vX.Y.Z        another release than this script's own (env: YGG_VERSION; the default,
+#                           with no version given, is the LATEST PUBLISHED release)
 #   --yes / -y              do not ask (approval on the phone is still needed)
 #
 # Exit: 0 joined and running · 3 refused · 4 expired · 64 usage · 1 anything else.
@@ -164,7 +165,8 @@ major_of() { printf '%s' "${1%%-*}" | cut -d. -f1; }
 # only a release that carries this installer counts: a pre-v1 release (v0.9.2) has no root/install/root.sh,
 # and exec-ing into it would end the install there
 unpacked() { local d; for d in "$REL_HOME"/*/.verified; do if [ -f "$d" ] && [ -f "$(dirname "$d")/root/install/root.sh" ]; then basename "$(dirname "$d")"; fi; done | sort -V; }
-bootstrap() { # WHY — the signed release (--version, else max(this script's, the newest unpacked)), unpacked,
+bootstrap() { # WHY — the signed release (--version/YGG_VERSION, else this script's own — a newer
+  #             unpacked one wins — else the LATEST PUBLISHED; offline: the newest unpacked), unpacked,
   #             then THAT release's root.sh runs with our arguments: prebuilt everything, nothing to compile
   local want base tgz newest
   [ -n "$PLAT" ] || die "$1, and there is no prebuilt release for $OS $ARCH — use a Linux x86_64 box, an Apple-silicon Mac, or build from a git checkout"
@@ -183,10 +185,24 @@ bootstrap() { # WHY — the signed release (--version, else max(this script's, t
   free_mb=$(( $(df -Pk "$d" | awk 'NR==2 {print $4}') / 1024 ))
   [ "$free_mb" -ge 700 ] || die "$1, and only $free_mb MB are free in $d: the release needs about 700 MB. Nothing was downloaded."
   newest=$(unpacked | tail -1)
-  want=$WANT_VERSION
+  want=${WANT_VERSION:-${YGG_VERSION:-}}
   if [ -z "$want" ] && [ $UPDATE = 0 ]; then
     want=$YGG_RELEASE
-    if [ -n "$newest" ] && { [ -z "$want" ] || newer "$newest" "$want"; }; then want=$newest; fi
+    if [ -n "$want" ]; then
+      # a release of its own (the tarball's copy, or --version/YGG_VERSION): a NEWER unpacked one
+      # still wins — run what is already on the computer rather than something older
+      [ -n "$newest" ] && newer "$newest" "$want" && want=$newest
+    elif [ -n "$newest" ]; then
+      # the trunk's copy, no version asked: the LATEST PUBLISHED release — never a quiet local one
+      # (a stale unpack must not shadow what the tree publishes now). Offline: the newest unpacked
+      # release is the fallback.
+      if curl -fsI --max-time 10 "$(release_base '')/SHA256SUMS" >/dev/null 2>&1; then
+        want=''   # the branch below fetches the latest signed sums and names the release
+      else
+        warn "cannot reach $RELEASES — using the release already on this computer ($newest)"
+        want=$newest
+      fi
+    fi
   fi
   if [ -z "$want" ] || [ ! -f "$REL_HOME/$want/.verified" ]; then
     base=$(release_base "$want")
