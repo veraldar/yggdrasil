@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect } from 'react';
-import { checkWorker } from '@/lib/sw-swap';
+import { checkWorker, swapWindow } from '@/lib/sw-swap';
 import { wireBusy } from '@/lib/wire';
 
 /** The build this tab RUNS: Next writes it into the page's own flight data (`"b":"<id>"`, the
@@ -32,7 +32,8 @@ const BOOT = typeof window !== 'undefined' ? ownBuild() : null;
  *      first answer it happened to get;
  *    · a check the channel ate is tried again (10 s) while the tab is visible, and the moment
  *      the channel is back; a visible tab also looks every five minutes;
- *    · the reload waits while a file or a report is on its way (lib/wire.ts);
+ *    · the reload waits while a file or a report is on its way (lib/wire.ts), and happens only
+ *      in the minute after a wake (never mid-conversation from the five-minute look);
  *    · the service worker is asked to update at the same moments, and a new one that waits
  *      behind the old gets the page to step aside (lib/sw-swap.ts). Drafts are persisted: a
  *      reload costs a flicker. */
@@ -41,12 +42,21 @@ export function FreshReload() {
     const key = 'oz-build';
     let retry: ReturnType<typeof setTimeout> | null = null;
     let reloading = false;
+    // a reload only in the minute after the phone woke the tab (or it booted): never from the
+    // five-minute look or a pin event in the middle of a conversation — the next wake does it
+    const WAKE_MS = 60_000;
+    let wokeAt = Date.now();
+    const woke = () => {
+      wokeAt = Date.now();
+      swapWindow(WAKE_MS);
+    };
+    woke();
     const later = (ms: number) => {
       if (retry) clearTimeout(retry);
       retry = setTimeout(() => void check(), ms);
     };
     const reload = (id: string) => {
-      if (reloading) return;
+      if (reloading || Date.now() - wokeAt > WAKE_MS) return;
       if (wireBusy()) return later(3_000); // a file or a report is on its way: after it
       reloading = true;
       sessionStorage.setItem(key, id);
@@ -87,7 +97,9 @@ export function FreshReload() {
       if ((e as CustomEvent).detail === 'pinned') void check();
     };
     const onVis = () => {
-      if (!document.hidden) void check();
+      if (document.hidden) return;
+      woke();
+      void check();
     };
     void check();
     document.addEventListener('visibilitychange', onVis);

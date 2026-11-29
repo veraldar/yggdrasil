@@ -10,8 +10,9 @@
  *
  *  So the page steps aside, once: when a new worker waits behind the old one, it closes its own
  *  streams (the old worker goes idle, the new one activates and claims the page), and reloads —
- *  the streams open again through the new worker. Never while a file or a report is on its way
- *  (lib/wire.ts), never more than twice in ten minutes. */
+ *  the streams open again through the new worker. Only in the minute after a wake or a boot,
+ *  never while a file or a report is on its way (lib/wire.ts), never more than twice in ten
+ *  minutes. */
 import { wireBusy } from './wire';
 
 const live = new Set<EventSource>();
@@ -40,10 +41,16 @@ if (typeof window !== 'undefined') track();
 
 const KEY = 'oz-sw-swap';
 let swapping = false;
+/** a swap reloads the page: only in the minute after the phone woke it (or the page booted),
+ *  never in the middle of a conversation — outside it, the next wake does it */
+let allowedUntil = 0;
+export function swapWindow(ms: number): void {
+  allowedUntil = Date.now() + ms;
+}
 
 /** a new worker waits behind the one in charge: step aside for it (see above) */
 async function swap(reg: ServiceWorkerRegistration) {
-  if (swapping) return;
+  if (swapping || Date.now() > allowedUntil) return;
   if (wireBusy()) {
     setTimeout(() => void swap(reg), 3_000);
     return;
