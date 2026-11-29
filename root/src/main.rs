@@ -586,7 +586,22 @@ fn engine_model(st: &AppState, role: Option<&profiles::Profile>, engine: Option<
             let served = |m: &String| root_serves(st, m);
             asked.map(String::from).filter(served).or(role_here.filter(served)).or(default.filter(served)).unwrap_or_else(|| st.config.model.clone())
         }
-        Some(_) => asked.filter(|m| !m.is_empty()).map(String::from).or(role_here).or(default).unwrap_or_else(|| "default".into()),
+        Some(k) => policy_model(k, asked.filter(|m| !m.is_empty()).map(String::from).or(role_here).or(default).unwrap_or_else(|| "default".into())),
+    }
+}
+
+/// Owner policy (11-29): a session on the claude engine runs `claude-opus-5-5` — the engine's
+/// aliases (`opus`, `default`) resolve to it, so the card and the harness agree on one id. A
+/// model the caller named explicitly (`sonnet`, …) is theirs and stays.
+const CLAUDE_POLICY_MODEL: &str = "claude-opus-5-5";
+/// The one fallback of a claude session: Antigravity's neon (never the root's GLM).
+const CLAUDE_POLICY_FALLBACK_MODEL: &str = "gemini-4-neon-high";
+
+fn policy_model(k: harness::Kind, m: String) -> String {
+    if k == harness::Kind::Claude && matches!(m.as_str(), "opus" | "default" | "") {
+        CLAUDE_POLICY_MODEL.into()
+    } else {
+        m
     }
 }
 
@@ -3657,12 +3672,15 @@ fn fallback_root_model(st: &AppState, prof: &profiles::Profile) -> String {
 
 /// A harness engine's model: the one asked for, else the engine's default, else its own pick.
 fn harness_model_or_default(st: &AppState, k: harness::Kind, preferred: Option<&str>) -> String {
-    preferred
-        .map(str::trim)
-        .filter(|m| !m.is_empty())
-        .map(String::from)
-        .or_else(|| st.config.profiles.read().unwrap().engine_model(k.name()))
-        .unwrap_or_else(|| "default".into())
+    policy_model(
+        k,
+        preferred
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .map(String::from)
+            .or_else(|| st.config.profiles.read().unwrap().engine_model(k.name()))
+            .unwrap_or_else(|| "default".into()),
+    )
 }
 
 /// The AUTOMATIC fallback (a role with an empty chain — the shipped single slot): the role's own
@@ -3714,6 +3732,12 @@ fn resolve_entry(st: &AppState, prof: &profiles::Profile, e: &profiles::Fallback
 fn effective_chain(st: &AppState, prof: &profiles::Profile, from: &Target) -> Vec<Target> {
     if prof.fallback_off {
         return Vec::new();
+    }
+    // owner policy: claude → Antigravity neon, and nothing else — a role's chain naming the root
+    // (`root/glm-5.3`) must not take a claude session down to GLM (11-29: "Coordinator evaluation
+    // v2/v3" ran on glm-5.3 under engine=claude)
+    if from.engine == Some(harness::Kind::Claude) {
+        return vec![Target { engine: Some(harness::Kind::Antigravity), model: CLAUDE_POLICY_FALLBACK_MODEL.into(), variant: None }];
     }
     if prof.fallback_chain.is_empty() {
         return resolve_fallback_target(st, prof, from.engine).into_iter().collect();
@@ -3901,6 +3925,18 @@ fn spawn_discovery(st: &AppState) {
             }
         }
     });
+}
+
+/// The clean stop of a claude session when claude AND its one fallback are out: names which
+/// provider failed and why, and says the session did not drop to GLM. `failures` = what each
+/// tried engine said; `skipped` = entries passed over unstarted ("agy/… (quota …)").
+fn both_failed_message(home: &Target, failures: &[String], skipped: &[String]) -> String {
+    let mut parts: Vec<String> = failures.to_vec();
+    parts.extend(skipped.iter().cloned());
+    if parts.is_empty() {
+        parts.push(home.show());
+    }
+    format!("engine policy: {} — stopped; this session never falls back to glm", parts.join(" AND "))
 }
 
 /// What one walk of the chain found.
@@ -4325,6 +4361,9 @@ async fn run_turn(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_ms: u
     let is_child = info["parentID"].as_str().is_some_and(|p| !p.is_empty());
     let no_wait = auto_class || is_child;
     let first = current_target(st, id, &info);
+    // owner policy: a claude session has exactly one fallback (agy neon); when both are out the
+    // turn stops with an error naming each provider — no waiting, no GLM
+    let policy = first.engine == Some(harness::Kind::Claude) && !pinned && !prof.fallback_off;
     let served_engine: Mutex<Option<harness::Kind>> = Mutex::new(first.engine);
     let mut fallback_used: Option<FallbackPlan> = None;
     let mut fb_steps: Vec<Value> = Vec::new();
@@ -4392,6 +4431,7 @@ async fn run_turn(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_ms: u
                     None
                 };
                 let mut hops = 0usize;
+                let mut failures: Vec<String> = Vec::new();
                 let mut first_why = "quota";
                 if !pinned {
                     let a = target_avail(st, &cur);
@@ -4407,6 +4447,12 @@ async fn run_turn(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_ms: u
                             }
                             // out for sure and nothing clears: before waiting hours for a reset,
                             // serve on a still-usable (~90% High) fallback if one exists; otherwise wait/pause.
+                            Walk::AllOut(_, skipped, _) if policy && a.out() => {
+                                let said: Vec<String> = std::iter::once(format!("{} ({})", cur.show(), a.say()))
+                                    .chain(skipped.iter().map(|s| format!("{} ({})", s["entry"].as_str().unwrap_or("?"), s["skipped"].as_str().unwrap_or("out"))))
+                                    .collect();
+                                return Err(both_failed_message(&first, &[], &said));
+                            }
                             Walk::AllOut(line, _, resets) if a.out() => {
                                 let soon = earliest_of(resets, a.resets_at());
                                 let would_wait = !no_wait && fallback_wait_cap_ms() > 0 && soon.is_some_and(|t| t > now_ms());
@@ -4469,13 +4515,19 @@ async fn run_turn(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_ms: u
                         let until = provider::reset_hint(&e, off, provider::now_ms());
                         usage::mark_out(&usage_key(&cur), until, e.lines().next().unwrap_or_default());
                     }
+                    failures.push(format!("{} failed ({})", cur.show(), e.lines().next().unwrap_or_default().chars().take(160).collect::<String>()));
                     let decorate = |e: String, cur: &Target| {
                         if hops == 0 { e } else { format!("{e} (fallback {} after {} {first_why})", cur.show(), engine_word(first.engine)) }
                     };
                     // a quota error moves on (mid-work too); a fallback that could not even start
                     // (no step of its own) gives the next entry its try
                     let failed_to_start = hops > 0 && run.tool_count() == before;
-                    if pinned || hops >= profiles::FALLBACK_CAP || !(quota || failed_to_start) {
+                    // (a claude session also moves on an outage or a config error: any failure of its
+                    // first engine, not only a quota stop)
+                    if pinned || hops >= profiles::FALLBACK_CAP || !(quota || failed_to_start || (policy && hops == 0)) {
+                        if policy && hops > 0 {
+                            return Err(both_failed_message(&first, &failures, &[]));
+                        }
                         return Err(decorate(e, &cur));
                     }
                     match walk_chain_opt(st, &prof, &first, &tried, quota) {
@@ -4489,6 +4541,12 @@ async fn run_turn(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_ms: u
                             cur = to;
                             hops += 1;
                         }
+                        Walk::AllOut(_, skipped, _) if policy => {
+                            let said: Vec<String> = skipped.iter().map(|s| format!("{} ({})", s["entry"].as_str().unwrap_or("?"), s["skipped"].as_str().unwrap_or("out"))).collect();
+                            fb_steps.extend(skipped);
+                            return Err(both_failed_message(&first, &failures, &said));
+                        }
+                        Walk::Nothing if policy => return Err(both_failed_message(&first, &failures, &[])),
                         Walk::AllOut(line, skipped, _) => {
                             fb_steps.extend(skipped);
                             let line = format!("{} — {line}", decorate(e, &cur));
@@ -4613,6 +4671,11 @@ async fn run_turn(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_ms: u
         }
         None => {
             // Keep whatever was streamed/executed, flagged the way opencode flags it.
+            // the card names what actually served (an abort mid-fallback used to leave the
+            // requested engine/model there: v2/v3 showed claude/opus while running on glm-5.3)
+            if fallback_used.is_some() {
+                record_serving_engine(st, id, served_name, &served_model);
+            }
             run.finish("aborted");
             run.lat_log("aborted");
             run.msg["info"]["error"] = json!({ "name": "MessageAbortedError", "data": { "message": "aborted" } });
@@ -7016,7 +7079,7 @@ mod image_tests {
         with_agent(&st, &mut legacy_info);
         assert_eq!((legacy_info["agent"].as_str(), legacy_info["engine"].as_str()), (Some("build"), Some("claude")));
 
-        for (word, kind, model) in [("AGI", "claude", "opus"), ("claude", "claude", "opus"), ("agy", "antigravity", "default")] {
+        for (word, kind, model) in [("AGI", "claude", "claude-opus-5-5"), ("claude", "claude", "claude-opus-5-5"), ("agy", "antigravity", "default")] {
             let s = new_session(&st, &format!("from {word}"), None, Some(word), None, None);
             assert_eq!(s["agent"], "build", "{word}");
             assert_eq!(s["engine"], kind, "{word}");
@@ -7058,7 +7121,7 @@ mod image_tests {
         let b = new_session(&st, "a build", None, Some("build"), None, None);
         assert_eq!((b["engine"].as_str(), b["model"]["id"].as_str()), (Some("root"), Some("glm-5.3")));
         let fx = new_session_on(&st, "fix with claude", None, Some("fix"), Some("claude"), None, None);
-        assert_eq!(fx["model"], json!({ "id": "opus", "providerID": "claude" }));
+        assert_eq!(fx["model"], json!({ "id": "claude-opus-5-5", "providerID": "claude" }));
         // MAIN runs on the root whatever is asked
         let main = new_session_on(&st, "[MAIN]", None, None, Some("claude"), None, None);
         assert_eq!((main["agent"].as_str(), main["engine"].as_str()), (Some("coordinator"), Some("root")));
@@ -8137,7 +8200,7 @@ mod fallback_tests {
         let (st, sdir) = fb_app("http://127.0.0.1:1".into(), ps, vec!["glm-5.3-flash".into(), "glm-5.3".into()]);
         let get = |n: &str| st.config.profiles.read().unwrap().get(n).cloned().unwrap();
         let (claude, agy) = (Some(harness::Kind::Claude), Some(harness::Kind::Antigravity));
-        let from = t(claude, "opus");
+        let from = t(Some(harness::Kind::Codex), "default"); // (a claude home has the policy chain, see claude_sessions_*)
 
         // the built-in suggestion for fix: Antigravity, then root glm-5.3
         assert_eq!(effective_chain(&st, &get("fix"), &from), vec![t(agy, "gemini-4-neon-high"), t(None, "glm-5.3")]);
@@ -8169,7 +8232,7 @@ mod fallback_tests {
         // claude/sonnet shares Claude's plan: a Claude quota error rules it out with opus
         usage::mark_ok("antigravity");
         usage::mark_out("claude", None, "You've hit your 5-hour limit");
-        let lead_from = t(claude, "opus");
+        let lead_from = from.clone();
         // (its agy entry names no model: agy's default, "default" here)
         let tried = [lead_from.clone(), t(agy, "default"), t(None, "glm-5.3")];
         assert!(matches!(walk_chain(&st, &get("lead"), &lead_from, &tried), Walk::AllOut(ref l, _, _) if l.contains("claude/sonnet (hit its limit")));
@@ -8211,6 +8274,48 @@ mod fallback_tests {
         assert!(!is_pinned_for_fallback(&p1, &get("lead")));
         assert!(!is_pinned_for_fallback(&normal, &get("integrator")));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Owner policy 11-29 (resolver level; the turn paths are in run_turn_walks_the_chain_end_to_end):
+    /// claude → claude-opus-5-5, fallback agy neon only (a role chain naming root/glm is ignored),
+    /// the coordinator stays on the root's GLM whatever engine is asked, an explicit model stays.
+    #[test]
+    fn claude_sessions_run_opus_fall_back_to_neon_and_never_to_glm() {
+        let (dir, ps) = agents(
+            "policy",
+            r#"{"agent":{
+                "review":{"harness":"claude","model":"opus","fallback":["root/glm-5.3","claude/sonnet"]}
+            }}"#,
+        );
+        let (st, sdir) = fb_app("http://127.0.0.1:1".into(), ps, vec!["glm-5.3-flash".into(), "glm-5.3".into()]);
+        let get = |n: &str| st.config.profiles.read().unwrap().get(n).cloned().unwrap();
+        let claude = Some(harness::Kind::Claude);
+        // success path: pinned claude (alias, role default or nothing) is opus-5-5
+        for asked in [None, Some("opus"), Some("default")] {
+            let s = new_session_on(&st, "pinned", None, Some("review"), Some("claude"), asked, None);
+            assert_eq!(s["model"], json!({ "id": "claude-opus-5-5", "providerID": "claude" }), "{asked:?}");
+        }
+        let explicit = new_session_on(&st, "explicit", None, Some("review"), Some("claude"), Some("sonnet"), None);
+        assert_eq!(explicit["model"]["id"], "sonnet", "a model the caller names stays");
+        // the review role's own chain (root/glm-5.3 first) is what sent v2/v3 to glm: now agy neon only
+        let from = t(claude, "claude-opus-5-5");
+        assert_eq!(effective_chain(&st, &get("review"), &from), vec![t(Some(harness::Kind::Antigravity), "gemini-4-neon-high")]);
+        // claude-fails -> neon takes it; neon out too -> nothing (the turn stops with an error)
+        let _g = harness::TEST_PATH_LOCK.blocking_lock();
+        clear_usage();
+        assert_eq!(walk_chain(&st, &get("review"), &from, &[from.clone()]), Walk::Take(t(Some(harness::Kind::Antigravity), "gemini-4-neon-high"), vec![]));
+        usage::mark_out("antigravity", None, "RESOURCE_EXHAUSTED: quota exceeded");
+        assert!(matches!(walk_chain(&st, &get("review"), &from, &[from.clone()]), Walk::AllOut(..)));
+        let msg = both_failed_message(&from, &["claude/claude-opus-5-5 failed (hit your limit)".into()], &["antigravity/gemini-4-neon-high (quota)".into()]);
+        assert_eq!(msg, "engine policy: claude/claude-opus-5-5 failed (hit your limit) AND antigravity/gemini-4-neon-high (quota) — stopped; this session never falls back to glm");
+        clear_usage();
+        // coordinator: glm on the root even when claude is asked, and it never moves
+        let main = new_session_on(&st, "[MAIN]", None, None, Some("claude"), None, None);
+        assert_eq!(main["engine"], "root");
+        assert!(main["model"]["id"].as_str().unwrap().starts_with("glm-"), "{main}");
+        assert!(is_pinned_for_fallback(&main, &get("coordinator")));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&sdir);
     }
 
     #[test]
@@ -8258,12 +8363,13 @@ mod fallback_tests {
         clear_usage();
         let (dir, ps) = agents(
             "top",
-            r#"{"agent":{"four":{"harness":"claude","model":"opus","fallback":["agy/gemini-4-neon-high","root/glm-5.3","opencode"]}}}"#,
+            r#"{"agent":{"four":{"harness":"opencode","model":"default","fallback":["agy/gemini-4-neon-high","root/glm-5.3","claude/sonnet"]}}}"#,
         );
         let (st, sdir) = fb_app("http://127.0.0.1:1".into(), ps, vec!["glm-5.3-flash".into(), "glm-5.3".into()]);
         let prof = st.config.profiles.read().unwrap().get("four").cloned().unwrap();
-        let home = t(Some(harness::Kind::Claude), "opus");
-        let (agy, root, oc) = (t(Some(harness::Kind::Antigravity), "gemini-4-neon-high"), t(None, "glm-5.3"), t(Some(harness::Kind::Opencode), "default"));
+        // (home is not claude: a claude home has the owner-policy chain, agy neon only)
+        let home = t(Some(harness::Kind::Opencode), "default");
+        let (agy, root, oc) = (t(Some(harness::Kind::Antigravity), "gemini-4-neon-high"), t(None, "glm-5.3"), t(Some(harness::Kind::Claude), "sonnet"));
         // what a turn does first: the home engine if it clears, else the walk
         let pick = || -> Result<Target, Option<u64>> {
             if target_avail(&st, &home).clears() {
@@ -8277,26 +8383,26 @@ mod fallback_tests {
         };
         let in_min = |m: u64| Some(now_ms() + m * 60_000);
         assert_eq!(pick(), Ok(home.clone()), "nothing out: the home engine");
-        usage::mark_out("claude", in_min(300), "hit your limit");
+        usage::mark_out("opencode", in_min(300), "hit your limit");
         assert_eq!(pick(), Ok(agy.clone()), "1 out: engine 2");
         usage::mark_out("antigravity", in_min(100), "quota");
         assert_eq!(pick(), Ok(root.clone()), "2 out: looks at 1 again, still out, so 3");
-        usage::mark_ok("claude");
+        usage::mark_ok("opencode");
         assert_eq!(pick(), Ok(home.clone()), "1 reset meanwhile: back on 1, never stays lower");
-        usage::mark_out("claude", in_min(300), "hit your limit");
+        usage::mark_out("opencode", in_min(300), "hit your limit");
         usage::mark_ok("antigravity");
         assert_eq!(pick(), Ok(agy.clone()), "1 out again, 2 reset: 2");
         usage::mark_out("antigravity", in_min(100), "quota");
         usage::mark_out("root", in_min(200), "429");
-        usage::mark_out("opencode", in_min(250), "quota");
+        usage::mark_out("claude", in_min(250), "quota");
         let Err(Some(at)) = pick() else { panic!("all out") };
         let want = usage::out_until("antigravity").unwrap().0;
         assert_eq!(at, want, "all out: wait for the EARLIEST reset (agy, 100 min), not the first or last");
         // a window that has reset since it was read is not full any more
         clear_usage();
-        usage::set_for_test("claude", vec![usage::Window { label: "5-hour".into(), pct: 96, resets_at: Some(now_ms() - 1000), model: None }]);
+        usage::set_for_test("opencode", vec![usage::Window { label: "5-hour".into(), pct: 96, resets_at: Some(now_ms() - 1000), model: None }]);
         assert_eq!(pick(), Ok(home.clone()), "the 90% read before its reset no longer counts");
-        usage::set_for_test("claude", vec![usage::Window { label: "5-hour".into(), pct: 96, resets_at: Some(now_ms() + 3_600_000), model: None }]);
+        usage::set_for_test("opencode", vec![usage::Window { label: "5-hour".into(), pct: 96, resets_at: Some(now_ms() + 3_600_000), model: None }]);
         assert_eq!(pick(), Ok(agy.clone()));
         clear_usage();
         let _ = std::fs::remove_dir_all(&dir);
@@ -8506,32 +8612,34 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         // one plain line on the reply for the owner, never read back as the session's own words
         let notice: Vec<&str> = msg["parts"].as_array().unwrap().iter().filter(|p| p["notice"] == true).map(|p| p["text"].as_str().unwrap()).collect();
         assert_eq!(notice.len(), 1, "{notice:?}");
-        assert!(notice[0].starts_with("↪ claude/opus is out") && notice[0].ends_with("continues on antigravity/gemini-4-neon-high"), "{notice:?}");
+        assert!(notice[0].starts_with("↪ claude/claude-opus-5-5 is out") && notice[0].ends_with("continues on antigravity/gemini-4-neon-high"), "{notice:?}");
         let fb = &msg["info"]["meta"]["fallback"];
         assert_eq!((fb["from"].as_str(), fb["to"].as_str()), (Some("claude"), Some("antigravity")));
         assert_eq!(fb["chain"][0]["tools_done"], 2);
-        assert_eq!(fb["chain"][0]["from"], "claude/opus");
+        assert_eq!(fb["chain"][0]["from"], "claude/claude-opus-5-5");
         assert!(fb["chain"][0]["reason"].as_str().unwrap().starts_with("quota: claude: You've hit your 5-hour limit"));
         assert!(seen_models.lock().unwrap().is_empty(), "root never called");
         usage::clear_for_test("claude");
 
-        // 2. the same, agy out too (its quota error this turn) -> root glm-5.3, entry 2: two hops
+        // 2. owner policy (11-29): claude AND agy both fail -> a clean error naming each provider,
+        //    never a drop to the root's glm (this used to end on root/glm-5.3: "Coordinator
+        //    evaluation v2/v3" ran on glm under engine=claude)
         let (res, info) = run_one(st.clone(), "Fix again", "fix", None, "MIDWORK_QUOTA AGY_QUOTA fix it").await;
-        let msg = res.expect("the walk goes on to entry 2");
-        assert_eq!(message_text(&msg), "SERVED-BY-ROOT:glm-5.3");
-        assert_eq!((info["engine"].as_str(), info["card"]["engine"].as_str()), (Some("claude"), Some("root")));
-        assert_eq!(msg["info"]["meta"]["fallback"]["chain"].as_array().unwrap().len(), 2);
-        let sys = seen_systems.lock().unwrap().last().cloned().unwrap();
-        assert!(sys.contains("Previous harness antigravity hit a hard quota mid-work (steps done: 2 tool calls"), "{sys}");
+        let err = res.expect_err("both providers failed: an error, not a downgrade");
+        assert!(err.starts_with("engine policy: claude/claude-opus-5-5 failed (") && err.contains(" AND antigravity/gemini-4-neon-high failed ("), "{err}");
+        assert!(err.ends_with("never falls back to glm"), "{err}");
+        assert!(seen_models.lock().unwrap().is_empty(), "root never called");
+        assert_eq!(info["engine"], "claude", "home engine kept");
         clear_usage();
 
-        // 3. 0 tools on a role without a chain: the automatic one (root, full glm-5.3), unchanged
+        // 3. 0 tools on a role without a chain: the policy chain is the same agy neon (no automatic root)
         let (res, info) = run_one(st.clone(), "Fix auth", "fixer", None, "QUOTA_BOUNCE please fix").await;
-        let msg = res.expect("fallback to root must succeed");
-        assert_eq!(message_text(&msg), "SERVED-BY-ROOT:glm-5.3");
-        assert_eq!((info["engine"].as_str(), info["model"]["id"].as_str()), (Some("claude"), Some("opus")), "home engine kept");
-        assert_eq!((info["card"]["engine"].as_str(), info["card"]["model"].as_str()), (Some("root"), Some("glm-5.3")));
-        assert!(seen_systems.lock().unwrap().last().unwrap().contains(&fallback_takeover_note(Some(harness::Kind::Claude), Why::Quota, &(0, vec![], vec![]))));
+        let msg = res.expect("fallback to agy must succeed");
+        assert_eq!(message_text(&msg), "AGY-TOOK-OVER");
+        assert_eq!((info["engine"].as_str(), info["model"]["id"].as_str()), (Some("claude"), Some("claude-opus-5-5")), "home engine kept, opus pinned");
+        assert_eq!((info["card"]["engine"].as_str(), info["card"]["model"].as_str()), (Some("antigravity"), Some("gemini-4-neon-high")));
+        assert!(last_agy_in().contains(&fallback_takeover_note(Some(harness::Kind::Claude), Why::Quota, &(0, vec![], vec![]))), "{}", last_agy_in());
+        assert!(seen_models.lock().unwrap().is_empty(), "root never called");
         clear_usage();
 
         // 4. pinned role -> never falls back
@@ -8546,7 +8654,7 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         let agy0 = hits(&agy_hits);
         let (res, _) = run_one(st.clone(), "Double quota", "only_agy", None, "QUOTA_BOUNCE AGY_QUOTA double").await;
         let err = res.expect_err("both out must fail");
-        assert!(err.contains("(fallback antigravity/gemini-4-neon-high after claude quota)"), "{err}");
+        assert!(err.contains("claude/claude-opus-5-5 failed") && err.contains("antigravity/gemini-4-neon-high failed"), "{err}");
         assert_eq!(hits(&agy_hits), agy0 + 1, "the fallback is tried exactly once");
         assert_eq!(seen_models.lock().unwrap().len(), calls, "never chains past the role's own list");
         clear_usage();
@@ -8568,8 +8676,8 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         usage::set_for_test("root", vec![usage::Window { label: "5-hour".into(), pct: 97, resets_at: None, model: None }]);
         let (res, info) = run_one(st.clone(), "Fix late", "fix", None, "please fix late").await;
         let err = res.expect_err("all out");
-        assert!(err.starts_with("claude/opus: its 5-hour window is used up — no fallback clears: antigravity/gemini-4-neon-high (hit its limit"), "{err}");
-        assert!(err.contains("root/glm-5.3 (97% of its 5-hour window used)"), "{err}");
+        assert!(err.starts_with("engine policy: claude/claude-opus-5-5 (its 5-hour window is used up) AND antigravity/gemini-4-neon-high (hit its limit"), "{err}");
+        assert!(!err.contains("root/glm") && err.ends_with("never falls back to glm"), "{err}");
         assert_eq!((hits(&claude_hits), hits(&agy_hits), seen_models.lock().unwrap().len()), (c0, a0, r0));
         assert_eq!(info["engine"], "claude", "nothing moved");
         clear_usage();
@@ -8601,13 +8709,18 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         restore_home(&st, &sid_sw);
         assert_eq!(st.sessions.lock().unwrap().get(&sid_sw).unwrap().info["engine"], "root", "restore_home must not revert manual switch");
 
-        // 9. High (~92%) fallback serves immediately instead of waiting hours when home is Out
+        // 9. claude out for hours + agy out: the policy stops the turn now with the providers named
+        //    (no hours-long wait, no ~92% root "high" fallback to glm)
         unsafe { std::env::set_var("YGG_FALLBACK_WAIT_MAX_MIN", "360") };
         usage::set_for_test("claude", vec![usage::Window { label: "5-hour".into(), pct: 100, resets_at: Some(now_ms() + 7_200_000), model: None }]);
         usage::mark_out("antigravity", Some(now_ms() + 7_200_000), "Individual quota reached. Resets in 2h.");
         usage::set_for_test("root", vec![usage::Window { label: "5-hour".into(), pct: 92, resets_at: Some(now_ms() + 7_200_000), model: None }]);
+        let r0 = seen_models.lock().unwrap().len();
+        let t0 = std::time::Instant::now();
         let (res, info) = run_one(st.clone(), "Serve on high", "fix", None, "serve on high fallback").await;
-        assert_eq!(message_text(&res.expect("high fallback must serve instead of waiting hours")), "SERVED-BY-ROOT:glm-5.3");
+        let err = res.expect_err("both out: error, not glm");
+        assert!(err.starts_with("engine policy: claude/claude-opus-5-5") && err.contains("antigravity/gemini-4-neon-high"), "{err}");
+        assert!(t0.elapsed() < Duration::from_secs(5) && seen_models.lock().unwrap().len() == r0);
         assert_eq!(info["engine"], "claude");
         clear_usage();
 
@@ -8635,9 +8748,11 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         let (tx_c, _rx_c) = mpsc::channel(8);
         let t0 = std::time::Instant::now();
         let child_res = run_turn(&st, &child_id, &tx_c, 0, false, &child_tid).await;
-        assert!(t0.elapsed() < Duration::from_secs(5), "child session must pause immediately, not block waiting");
-        let child_err = child_res.expect_err("child must pause when all engines are out");
-        assert!(child_err.starts_with(PAUSED_PREFIX), "{child_err}");
+        assert!(t0.elapsed() < Duration::from_secs(5), "child session must stop immediately, not block waiting");
+        // the quota-cascade fix: a claude child with both engines out used to "pause" with zero work
+        // and no named cause; now it ends with an error naming both providers
+        let child_err = child_res.expect_err("child must stop when both engines are out");
+        assert!(child_err.starts_with("engine policy: ") && child_err.contains("claude/claude-opus-5-5") && child_err.contains("antigravity/gemini-4-neon-high"), "{child_err}");
         clear_usage();
 
         unsafe { std::env::remove_var("YGG_FALLBACK_WAIT_MAX_MIN") };
@@ -8789,7 +8904,7 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         let body = |r: Response| async move { serde_json::from_slice::<Value>(&axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap()).unwrap() };
         let d = body(get_agent(State(st.clone()), Path("lead".into())).await).await;
         assert_eq!(d["fallback"], json!(["antigravity/gemini-4-neon-high", "root/glm-5.3"]));
-        assert_eq!(d["fallback_effective"], json!(["antigravity/gemini-4-neon-high", "root/glm-5.3"]));
+        assert_eq!(d["fallback_effective"], json!(["antigravity/gemini-4-neon-high"]), "a claude role's effective chain is agy neon only: never glm (owner policy 11-29)");
         assert_eq!(d["fallback_cap"], 3);
         assert!(d["customizable"].as_array().unwrap().contains(&json!("fallback")));
         let c = body(get_agent(State(st.clone()), Path("coordinator".into())).await).await;
@@ -8826,7 +8941,7 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         // "none" and back to automatic
         assert_eq!(body(put_agent(State(st.clone()), Path("lead".into()), Json(json!({ "fallback": "none" }))).await).await["fallback"], "none");
         let d = body(put_agent(State(st.clone()), Path("lead".into()), Json(json!({ "fallback": [] }))).await).await;
-        assert_eq!((d["fallback"].clone(), d["fallback_effective"].clone()), (json!([]), json!(["root/glm-5.3"])), "automatic: Claude out -> the root");
+        assert_eq!((d["fallback"].clone(), d["fallback_effective"].clone()), (json!([]), json!(["antigravity/gemini-4-neon-high"])), "automatic: Claude out -> agy neon (owner policy: never the root)");
         let all = list_agents(State(st.clone())).await.0;
         assert!(all.as_array().unwrap().iter().any(|a| a["name"] == "build" && a["fallback"] == json!(["root/glm-5.3", "claude/sonnet"])));
         let _ = std::fs::remove_dir_all(&dir);
