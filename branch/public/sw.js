@@ -192,7 +192,14 @@ async function viaPinned(e) {
   // request.headers) — stamp e.request.destination so the route distinguishes
   // document opens from iframe loads over the pinned tunnel.
   if (e.request.destination) headers.push(['x-bifrost-dest', e.request.destination]);
-  const body = ['GET', 'HEAD'].includes(e.request.method) ? null : await e.request.arrayBuffer();
+  // THE BODY IS READ FROM A CLONE (owner 11-29, 10:01): the tunnel carrier
+  // can stay silent (the pinned channel is flapping) and this worker then
+  // hands the request to the network — with a CONSUMED body that fetch dies
+  // instantly ("TypeError: Failed to fetch" ~4s after the tap: upload,
+  // fix-it PATCH and prompt, everything with a body). The fallback must get
+  // the request UNREAD — so the original is never touched here.
+  const raw = e.request.clone();
+  const body = ['GET', 'HEAD'].includes(e.request.method) ? null : await raw.arrayBuffer();
   const ch = new MessageChannel();
   const answer = new Promise((done) => {
     ch.port1.onmessage = (m) => done(m.data);

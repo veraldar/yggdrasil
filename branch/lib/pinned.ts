@@ -155,6 +155,12 @@ function setState(s: PinState, w = '') {
   for (const l of listeners) l(s, w);
   if (s !== 'connecting' && s !== 'reconnecting') waiters.splice(0).forEach((f) => f());
   tellWorker();
+  // requests waiting out a loss (lib/wire.ts) go again the moment the channel is back
+  try {
+    window.dispatchEvent(new CustomEvent('bifrost-pin', { detail: s }));
+  } catch {
+    /* no window (tests) */
+  }
 }
 
 export const pinState = () => ({ state, why });
