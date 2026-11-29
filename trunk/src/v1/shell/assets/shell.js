@@ -73,6 +73,8 @@ function putSvg(el, svg) {
 
 function putCodes(el, codes) {
   el.textContent = '';
+  // 16-character codes (XXXX-XXXX-XXXX-XXXX, M2) need the whole width
+  el.classList.toggle('wide', (codes || []).some((c) => String(c).length > 12));
   for (const c of codes || []) {
     const d = document.createElement('div');
     d.className = 'recovery-code';
@@ -87,6 +89,51 @@ function busy(btn, on) {
 }
 
 function digitsOnly(v) { return String(v || '').replace(/\D/g, ''); }
+
+// The label for the account: its email, or "owner" when it has none (a passkey-only account).
+const ownerLabel = (account) => (account && account.email) || 'owner';
+
+// Which sign-in methods the trunk reports: `methods` is ["password", "passkey"] (B1); no list = all.
+function hasMethod(methods, name) {
+  if (!methods) return true;
+  if (Array.isArray(methods)) return methods.includes(name);
+  return !!methods[name] && methods[name] !== 0;
+}
+
+const isTouch = () => !!((window.matchMedia && window.matchMedia('(pointer: coarse)').matches) || navigator.maxTouchPoints > 0);
+
+// P1: "Open in authenticator app" (touch devices) and "copy key" beside a TOTP QR. `p` = the id prefix.
+function otpHelp(p, data) {
+  const open = $(p + '-otp-open');
+  if (open) {
+    const uri = String(data.totp_uri || '');
+    if (/^otpauth:\/\/totp\//.test(uri)) open.setAttribute('href', uri); else open.removeAttribute('href');
+    show(open, isTouch() && /^otpauth:\/\/totp\//.test(uri));
+  }
+  const copy = $(p + '-otp-copy');
+  if (copy) {
+    const key = String(data.secret || '').replace(/\s+/g, '');
+    copy.onclick = async () => {
+      let ok = false;
+      try { await navigator.clipboard.writeText(key); ok = true; } catch (e) {
+        const t = document.createElement('input');
+        t.value = key;
+        document.body.appendChild(t);
+        t.select();
+        try { ok = document.execCommand('copy'); } catch (e2) { /* no clipboard */ }
+        t.remove();
+      }
+      copy.textContent = ok ? 'copied ✓' : 'select the key below';
+      setTimeout(() => { copy.textContent = 'copy key'; }, 2500);
+    };
+  }
+}
+
+// Can this device make a passkey with its own lock (Face ID, fingerprint, screen lock)?
+async function platformPasskey() {
+  if (!hasWebAuthn()) return false;
+  try { return !!(await window.PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()); } catch (e) { return false; }
+}
 
 // a `next` that stays on this origin
 // (no backslash, whitespace or control character: browsers drop tabs and newlines, "/\t/x" → "//x")
@@ -188,15 +235,18 @@ async function passkeyUse(intent, extra, via) {
   return via('POST', '/t/auth/passkey/finish', Object.assign({ intent, challenge: b.data.challenge, credential: pkAuthJson(cred) }, extra || {}));
 }
 
-// Enrol a passkey on this (admin, fresh) device.
-async function passkeyAdd(name) {
-  const b = await authed('POST', '/t/account/passkeys/begin', { name });
+// Make a passkey: `begin` → the browser's prompt → `finish`. `via` is call or authed; `extra` rides on both bodies.
+async function passkeyCreate(via, beginPath, finishPath, extra) {
+  const b = await via('POST', beginPath, extra);
   if (!b || b.status !== 200) return b;
   let cred;
   try { cred = await navigator.credentials.create(pkCreateOptions(b.data.options)); } catch (e) { return PK_CANCELLED; }
   if (!cred) return PK_CANCELLED;
-  return authed('POST', '/t/account/passkeys/finish', { challenge: b.data.challenge, credential: pkRegJson(cred), name });
+  return via('POST', finishPath, Object.assign({}, extra, { challenge: b.data.challenge, credential: pkRegJson(cred) }));
 }
+
+// Enrol a passkey on this (admin, fresh) device.
+const passkeyAdd = (name) => passkeyCreate(authed, '/t/account/passkeys/begin', '/t/account/passkeys/finish', { name });
 
 // ---- /claim ------------------------------------------------------------------------------
 
@@ -248,7 +298,21 @@ async function claimPage() {
     show($('c-ribbon'));
     if (d.pending_email && d.pending_via === 'password') $('c-email').value = d.pending_email;
     if (oauthErr) say($('c-signup-err'), 'that sign-in was not accepted — try again, or use email + password', 'err');
+    offerPasskey();
     $('c-email').focus();
+  };
+  // M1: "or claim with a passkey" where this device can make one; otherwise the claim link's QR for a phone
+  let pkOffered = false;
+  const offerPasskey = async () => {
+    if (pkOffered) return;
+    pkOffered = true;
+    const platform = await platformPasskey();
+    show($('c-pk-alt'));
+    show($('c-pk-btn'), platform);
+    show($('c-pk-line'), platform);
+    show($('c-pk-note'), platform);
+    const qrBox = $('c-pk-qr-box');
+    if (!platform && d.qr_svg) { putSvg($('c-pk-qr'), d.qr_svg); show(qrBox); }
   };
   // back from the provider: the admin exists (no password); enrol the authenticator — mandatory
   const toTotp = async () => {
@@ -256,6 +320,7 @@ async function claimPage() {
     if (r.status !== 200) { toSignup(); say($('c-signup-err'), errText(r), 'err'); return; }
     putSvg($('c-qr'), r.data.qr_svg);
     $('c-secret').textContent = (r.data.secret || '').replace(/(.{4})/g, '$1 ').trim();
+    otpHelp('c', r.data);
     only('c-totp');
     show($('c-ribbon2'));
     $('c-code').focus();
@@ -297,6 +362,7 @@ async function claimPage() {
     if (r.status !== 200) { say($('c-signup-err'), errText(r), 'err'); return; }
     putSvg($('c-qr'), r.data.qr_svg);
     $('c-secret').textContent = (r.data.secret || '').replace(/(.{4})/g, '$1 ').trim();
+    otpHelp('c', r.data);
     only('c-totp');
     show($('c-ribbon'), false);
     show($('c-ribbon2'));
@@ -313,6 +379,53 @@ async function claimPage() {
     show($('c-ribbon2'), false);
     putCodes($('c-codes-grid'), r.data.recovery_codes);
     only('c-codes');
+    offerPasskeyNow();
+  });
+  // P2: after a password claim, "Add a passkey now" where this device can make one
+  const offerPasskeyNow = async () => {
+    const platform = await platformPasskey();
+    show($('c-pk-now'), platform);
+    show($('c-pk-later'), !platform);
+  };
+  $('c-pk-now-btn').addEventListener('click', async () => {
+    busy($('c-pk-now-btn'), true);
+    say($('c-pk-now-msg'), '');
+    const r = await passkeyAdd();
+    if (r && r.status === 200) {
+      say($('c-pk-now-msg'), '✓ passkey on this device — it signs you in from now on, beside your password', 'ok');
+      return;
+    }
+    busy($('c-pk-now-btn'), false);
+    say($('c-pk-now-msg'), !r ? 'not signed in' : r.status === 0 ? r.data.error : errText(r, 'the passkey was not added'), 'err');
+  });
+  // M1: the passkey claim — no password, no authenticator; the codes screen comes next
+  $('c-pk-btn').addEventListener('click', async () => {
+    busy($('c-pk-btn'), true);
+    say($('c-pk-err'), '');
+    const r = await passkeyCreate(call, '/t/claim/passkey/begin', '/t/claim/passkey/finish', { ticket });
+    busy($('c-pk-btn'), false);
+    if (!r || r.status !== 200) {
+      say($('c-pk-err'), !r ? 'the claim failed' : r.status === 0 ? r.data.error : errText(r, 'that passkey was not accepted'), 'err');
+      return;
+    }
+    history.replaceState(null, '', '/claim');
+    show($('c-ribbon'), false);
+    show($('c-ribbon2'), false);
+    putCodes($('c-codes-grid'), r.data.recovery_codes);
+    $('c-codes-lead').textContent = 'Each code signs you in once if you lose your passkey. Keep them off this phone.';
+    $('c-codes-title').firstChild.textContent = 'save your recovery codes';
+    show($('c-pk-kv'));
+    show($('c-pk-later'), false);
+    only('c-codes');
+    if (r.data.next && /^\/(?!\/)[^\\\s]*$/.test(r.data.next)) $('c-done').href = r.data.next;
+    // the sync state (M4): ask the account — the cookies are set now
+    const a = await authed('GET', '/t/account');
+    const keys = (a && a.status === 200 && a.data.passkeys) || [];
+    const backed = keys.some((k) => k.backed_up === true);
+    const only1 = keys.some((k) => k.backed_up === false) && !backed;
+    $('c-pk-sync').textContent = backed ? 'to your other devices ✓' : only1 ? 'this device only' : 'not known yet';
+    $('c-pk-sync').className = backed ? 'v ok' : only1 ? 'v warn' : 'v';
+    show($('c-pk-warn'), only1);
   });
 }
 
@@ -323,10 +436,12 @@ async function loginPage() {
   // back from an OAuth provider: the first factor passed, the second is owed (#mfa=<ticket>)
   const oauthTicket = hp.get('mfa') || '';
   const oauthErr = hp.get('e') === 'oauth';
+  // M3: a one-time link from the server console (`trunk-ctl account recover`)
+  const recoverTicket = hp.get('recover') || '';
   if (location.hash) history.replaceState(null, '', location.pathname + location.search);
   // a page sent here by an expired (or moved) access token: the refresh cookie (path /t/auth)
   // may still be good — try it once, quietly, before asking for the password
-  if (!oauthTicket) {
+  if (!oauthTicket && !recoverTicket) {
     const f = await post('/t/auth/refresh');
     if (f.status === 200) { location.replace(nextPath()); return; }
   }
@@ -376,9 +491,21 @@ async function loginPage() {
     if (r && r.data && r.data.why === 'ticket') ticket = '';
     pkErr(r || {});
   });
-  if (hasWebAuthn()) {
+  const st = await call('GET', '/t/state');
+  const methods = st.status === 200 ? st.data.methods : undefined; // none listed = show everything
+  const wantPasskey = hasMethod(methods, 'passkey');
+  const wantPassword = hasMethod(methods, 'password');
+  // M5: the page follows the account — no password, no email + password form; no passkey, no passkey button
+  if (!wantPassword && !oauthTicket) {
+    show($('l-form'), false);
+    show($('l-sep'), false);
+    $('l-email').required = false;
+    $('l-password').required = false;
+  }
+  show($('l-pk-unsupported'), wantPasskey && !wantPassword && !hasWebAuthn());
+  if (hasWebAuthn() && wantPasskey) {
     show($('l-passkey'));
-    show($('l-passkey-note'));
+    show($('l-passkey-note'), wantPassword);
     $('l-passkey').addEventListener('click', async () => {
       say($('l-err'), '');
       busy($('l-passkey'), true);
@@ -388,7 +515,22 @@ async function loginPage() {
       pkErr(r || {});
     });
   }
-  const st = await call('GET', '/t/state');
+  // M2: a passkey-only account can sign in with one of its recovery codes
+  if (st.status === 200 && st.data.recovery_signin) {
+    show($('l-rec'));
+    $('l-rec-open').addEventListener('click', () => { show($('l-rec-form')); $('l-rec-code').focus(); });
+    $('l-rec-form').addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      say($('l-rec-err'), '');
+      busy($('l-rec-btn'), true);
+      const r = await post('/t/auth/recovery', { code: $('l-rec-code').value.trim() });
+      busy($('l-rec-btn'), false);
+      if (r.status !== 200) { say($('l-rec-err'), errText(r, 'that recovery code was not accepted'), 'err'); return; }
+      // the account page greets a recovery sign-in: it asks for a new passkey
+      try { sessionStorage.setItem('recovery_left', String(r.data.recovery_left)); } catch (e) { /* no storage */ }
+      location.replace(r.data.next || '/account#passkeys');
+    });
+  }
   if (st.status === 200) {
     oauthButtons($('l-oauth'), st.data.providers, 'same account', (p) => {
       const n = nextPath();
@@ -396,6 +538,34 @@ async function loginPage() {
     });
   }
   if (oauthErr) say($('l-err'), 'that sign-in was not accepted', 'err');
+  if (recoverTicket) {
+    show($('l-signin'), false);
+    show($('l-recover'));
+    const platform = await platformPasskey();
+    show($('l-recover-btn'), platform);
+    show($('l-recover-phone'), !platform);
+    if (!platform) {
+      // a QR of this very link for a phone, when the trunk can draw one
+      const q = await post('/t/auth/recover/ticket', { ticket: recoverTicket });
+      if (q.status === 200 && q.data.qr_svg) { putSvg($('l-recover-qr'), q.data.qr_svg); show($('l-recover-qr')); } else show($('l-recover-noqr'));
+    }
+    $('l-recover-btn').addEventListener('click', async () => {
+      busy($('l-recover-btn'), true);
+      say($('l-recover-err'), '');
+      const r = await passkeyCreate(call, '/t/auth/recover/passkey/begin', '/t/auth/recover/passkey/finish', { ticket: recoverTicket });
+      busy($('l-recover-btn'), false);
+      if (r && r.status === 200) {
+        history.replaceState(null, '', location.pathname);
+        $('l-codes-lead').textContent = 'Your account is back, with a new passkey. The old recovery codes stopped working; each of these signs you in once if you lose the passkey. Keep them off this phone.';
+        $('l-done').href = r.data.next || '/account#passkeys';
+        putCodes($('l-codes-grid'), r.data.recovery_codes);
+        show($('l-recover'), false);
+        show($('l-codes'));
+        return;
+      }
+      say($('l-recover-err'), !r ? 'the recovery failed' : r.status === 0 ? r.data.error : errText(r, 'that passkey was not accepted'), 'err');
+    });
+  }
   if (oauthTicket) {
     const o = await post('/t/auth/mfa/options', { mfa_ticket: oauthTicket });
     if (o.status === 200) {
@@ -405,6 +575,7 @@ async function loginPage() {
       if (o.data.enroll) {
         putSvg($('l-qr'), o.data.enroll.qr_svg);
         $('l-secret').textContent = (o.data.enroll.secret || '').replace(/(.{4})/g, '$1 ').trim();
+        otpHelp('l', o.data.enroll);
         show($('l-signin'), false);
         show($('l-enroll'));
       }
@@ -427,6 +598,7 @@ async function loginPage() {
         if (r.data.enroll) {
           putSvg($('l-qr'), r.data.enroll.qr_svg);
           $('l-secret').textContent = (r.data.enroll.secret || '').replace(/(.{4})/g, '$1 ').trim();
+          otpHelp('l', r.data.enroll);
           show($('l-signin'), false);
           show($('l-enroll'));
           $('l-enroll-code').focus();
@@ -448,18 +620,21 @@ async function loginPage() {
     const m = await post('/t/auth/mfa', { mfa_ticket: ticket, totp: digitsOnly($('l-enroll-code').value) });
     if (m.status === 200) finish(m); else say($('l-enroll-err'), errText(m), 'err');
   });
-  if (oauthTicket) ($('l-enroll').hidden ? $('l-code') : $('l-enroll-code')).focus(); else $('l-email').focus();
+  if (oauthTicket) ($('l-enroll').hidden ? $('l-code') : $('l-enroll-code')).focus(); else if (wantPassword && !recoverTicket) $('l-email').focus();
 }
 
 // ---- /account ------------------------------------------------------------------------------
 
 async function accountPage() {
   let pending = null; // an action waiting for step-up
+  // the sign-in page leaves the recovery codes left here after a recovery-code sign-in (M2)
+  let recLeft = null;
+  try { recLeft = sessionStorage.getItem('recovery_left'); sessionStorage.removeItem('recovery_left'); } catch (e) { /* no storage */ }
   const load = async () => {
     const r = await authed('GET', '/t/account');
     if (!r) return null;
     const a = r.data;
-    $('a-email').textContent = a.account.email || 'account';
+    $('a-email').textContent = ownerLabel(a.account);
     $('a-pw-user').value = a.account.email || '';
     $('a-dev-name').textContent = a.device.name;
     $('a-dev-role').textContent = a.device.role;
@@ -475,10 +650,24 @@ async function accountPage() {
     $('a-totp').textContent = a.totp.enrolled ? 'on · since ' + new Date(a.totp.enrolled_at).toLocaleDateString() : 'not set';
     $('a-recovery').textContent = a.recovery.left + ' of ' + a.recovery.total + ' left';
     $('a-recovery').className = a.recovery.left < 3 ? 'v warn' : 'v';
-    // an OAuth-only account has no password to change
+    // an OAuth-only account has no password to change; a passkey-only account can add one (M5)
+    const oauth = !a.password && a.oauth && a.oauth.length > 0;
+    const pkOnly = !a.password && !oauth;
     show($('a-pw-form'), a.password);
-    show($('a-pw-none'), !a.password);
-    if (!a.password && a.oauth && a.oauth.length) $('a-oauth-name').textContent = a.oauth[0].name + (a.oauth[0].email ? ' (' + a.oauth[0].email + ')' : '');
+    show($('a-pw-none'), oauth);
+    show($('a-pw-add'), pkOnly && a.device.role === 'admin');
+    if (oauth) $('a-oauth-name').textContent = a.oauth[0].name + (a.oauth[0].email ? ' (' + a.oauth[0].email + ')' : '');
+    // step-up wording follows the methods the account really has
+    $('a-stepup-lead').textContent = a.totp.enrolled
+      ? 'Changes to sign-in need a fresh code from your authenticator (good for 10 minutes on this device).'
+      : 'Changes to sign-in need a fresh confirmation: your passkey, or a recovery code (good for 10 minutes on this device).';
+    $('a-stepup-hint').textContent = a.totp.enrolled ? 'Lost the authenticator? A recovery code works here too.' : 'Type one of your recovery codes, or use the passkey.';
+    $('a-stepup-code').placeholder = a.totp.enrolled ? '000000' : 'XXXX-XXXX-XXXX-XXXX';
+    // came in with a recovery code (M2): ask for the new passkey now
+    if (recLeft !== null || /recover/.test(a.device.created_via || '')) {
+      $('a-recovered-line').textContent = 'You signed in with a recovery code' + (recLeft !== null ? ' (' + recLeft + ' left)' : '') + '. Make a new passkey now.';
+      show($('a-recovered'));
+    }
     drawPasskeys(a);
     return a;
   };
@@ -490,9 +679,13 @@ async function accountPage() {
     $('a-pk-count').textContent = keys.length ? keys.length + (keys.length === 1 ? ' passkey' : ' passkeys') : '';
     show($('a-pk-none'), !keys.length);
     show($('a-pk-form'), admin && hasWebAuthn());
+    show($('a-admin'), true);
     show($('a-pk-unsupported'), admin && !hasWebAuthn());
     show($('a-pk-member'), !admin);
     show($('a-stepup-passkey'), keys.length > 0 && hasWebAuthn());
+    // M4: a passkey that lives on one device is the only way in → say so
+    const noSync = !a.password && keys.some((k) => k.backed_up === false) && !keys.some((k) => k.backed_up === true);
+    show($('a-pk-warn'), noSync);
     if (!$('a-pk-name').value) $('a-pk-name').value = a.device.name || '';
     const list = $('a-pk-list');
     list.textContent = '';
@@ -509,6 +702,13 @@ async function accountPage() {
       m.className = 'm';
       m.textContent = 'added ' + new Date(k.created_at).toLocaleDateString() + ' · ' + (k.last_used ? 'last used ' + new Date(k.last_used).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : 'not used yet');
       txt.append(n, m);
+      // M4: where the passkey lives
+      if (k.backed_up === true || k.backed_up === false) {
+        const sy = document.createElement('span');
+        sy.className = 'm sync ' + (k.backed_up ? 'ok' : 'warn');
+        sy.textContent = k.backed_up ? 'syncs to your devices' : 'this device only';
+        txt.append(sy);
+      }
       row.append(txt);
       if (admin) {
         const del = document.createElement('button');
@@ -599,6 +799,7 @@ async function accountPage() {
     if (r.status !== 200) { say(msg2, errText(r), 'err'); return r; }
     putSvg($('a-qr'), r.data.qr_svg);
     $('a-secret').textContent = (r.data.secret || '').replace(/(.{4})/g, '$1 ').trim();
+    otpHelp('a', r.data);
     show($('a-codes-box'), false);
     show($('a-totp-box'));
     $('a-totp-code').focus();
@@ -641,6 +842,20 @@ async function accountPage() {
     }
   };
   $('a-pw-form').addEventListener('submit', (ev) => { ev.preventDefault(); changePw(); });
+  // M5: a passkey-only account adds email + password (admin, fresh); the password never signs in alone
+  const addPw = async () => {
+    const body = { email: $('a-pwadd-email').value.trim(), new: $('a-pwadd-new').value };
+    const r = await guarded(() => authed('POST', '/t/account/password/add', body), addPw);
+    if (!r) return;
+    if (r.status === 200) {
+      $('a-pwadd-new').value = '';
+      say($('a-pw-msg'), 'email + password added — the next password sign-in asks for your passkey too', 'ok');
+      load();
+    } else {
+      say($('a-pw-msg'), errText(r), 'err');
+    }
+  };
+  $('a-pw-add-form').addEventListener('submit', (ev) => { ev.preventDefault(); pending = null; addPw(); });
   $('a-logout').addEventListener('click', async () => {
     await post('/t/auth/logout');
     location.replace('/login');
@@ -653,8 +868,8 @@ async function accountPage() {
 async function whoami() {
   const r = await authed('GET', '/t/me');
   if (r && r.status === 200) {
-    const e = $('e-email') || $('o-email') || $('d-email');
-    if (e && r.data.account.email) e.textContent = r.data.account.email;
+    const e = $('e-email') || $('o-email') || $('d-email') || $('a-email');
+    if (e) e.textContent = ownerLabel(r.data.account);
     return r.data;
   }
   return null;
@@ -686,13 +901,33 @@ async function offlinePage() {
 async function devicesPage() {
   let me = null;
   let roots = null;
+  let acct = null; // GET /t/account: the methods this account has (wording of the step-up, the unclaim proof)
+  let devs = [];
   const sheet = {
-    title: $('d-sheet-title'), body: $('d-sheet-body'), yes: $('d-sheet-yes'),
+    title: $('d-sheet-title'), body: $('d-sheet-body'), kv: $('d-sheet-kv'), yes: $('d-sheet-yes'),
     pending: null,
   };
-  const ask = (title, body, action) => {
+  const say2 = (text, kind) => say($('p-msg') || $('d-empty'), text, kind);
+  // `rows` = [[key, value, bad?]] shown above the text (the remove sheet of a computer, frame 7b)
+  const ask = (title, body, action, opts) => {
+    opts = opts || {};
     sheet.title.textContent = title;
     sheet.body.textContent = body;
+    sheet.kv.textContent = '';
+    for (const [k, v, bad] of opts.rows || []) {
+      const li = document.createElement('li');
+      const ke = document.createElement('span');
+      ke.className = 'k';
+      ke.textContent = k;
+      const ve = document.createElement('span');
+      ve.className = 'v' + (bad ? ' bad' : '');
+      ve.textContent = v;
+      li.append(ke, ve);
+      sheet.kv.append(li);
+    }
+    show(sheet.kv, !!(opts.rows && opts.rows.length));
+    sheet.yes.textContent = opts.yes || 'Remove';
+    $('d-sheet-tag').textContent = opts.tag || '';
     sheet.pending = action;
     show($('d-sheet'));
   };
@@ -715,13 +950,7 @@ async function devicesPage() {
     }
     return r;
   };
-  const stepUp = async (ev) => {
-    if (ev) ev.preventDefault();
-    const v = $('d-stepup-code').value.trim();
-    const body = /^[\d\d ]*$/.test(v) && v.replace(/\D/g, '').length >= 6 && !v.includes('-') ? { totp: v.replace(/\D/g, '') } : { recovery: v };
-    const r = await authed('POST', '/t/auth/step-up', body);
-    if (!r) return;
-    if (r.status !== 200) { say($('d-stepup-err'), errText(r), 'err'); return; }
+  const stepped = async () => {
     say($('d-stepup-err'), '');
     $('d-stepup-code').value = '';
     show($('d-stepup'), false);
@@ -730,8 +959,25 @@ async function devicesPage() {
     if (fn) await fn();
     await load();
   };
+  // a recovery code is XXXX-XXXX (8) or XXXX-XXXX-XXXX-XXXX (16) — digits only (and spaces) is an authenticator code
+  const proofBody = (v) => (/^[\d ]+$/.test(v) && v.replace(/\D/g, '').length >= 6 ? { totp: v.replace(/\D/g, '') } : { recovery: v });
+  const stepUp = async (ev) => {
+    if (ev) ev.preventDefault();
+    const r = await authed('POST', '/t/auth/step-up', proofBody($('d-stepup-code').value.trim()));
+    if (!r) return;
+    if (r.status !== 200) { say($('d-stepup-err'), errText(r), 'err'); return; }
+    await stepped();
+  };
   stepUp.pending = null;
   $('d-stepup-form').addEventListener('submit', stepUp);
+  $('d-stepup-passkey').addEventListener('click', async () => {
+    busy($('d-stepup-passkey'), true);
+    const r = await passkeyUse('step-up', {}, authed);
+    busy($('d-stepup-passkey'), false);
+    if (!r) return;
+    if (r.status !== 200) { say($('d-stepup-err'), r.status === 0 ? r.data.error : errText(r, 'that passkey was not accepted'), 'err'); return; }
+    await stepped();
+  });
 
   function fmtWhen(t) {
     if (!t) return 'never';
@@ -741,6 +987,7 @@ async function devicesPage() {
     if (s < 86400) return Math.round(s / 3600) + ' h ago';
     return new Date(t).toLocaleDateString();
   }
+  const isAdmin = () => !!(me && me.device && me.device.role === 'admin');
 
   async function load() {
     const r = await authed('GET', '/t/devices');
@@ -749,15 +996,30 @@ async function devicesPage() {
     me = { device: { id: d.self_id, role: d.role, fresh: d.fresh } };
     const mi = (d.devices || []).find((x) => x.id === d.self_id);
     if (mi) me.device = Object.assign(me.device, mi);
-    const em = await whoami();
-    if (em && em.account && em.account.email) $('d-email').textContent = em.account.email;
+    devs = (d.devices || []).filter((x) => !x.revoked);
+    const ar = await authed('GET', '/t/account');
+    if (ar && ar.status === 200) {
+      acct = ar.data;
+      $('d-email').textContent = ownerLabel(acct.account);
+      const hasTotp = !!(acct.totp && acct.totp.enrolled);
+      const hasPk = (acct.passkeys || []).length > 0 && hasWebAuthn();
+      show($('d-stepup-passkey'), hasPk);
+      $('d-stepup-lead').textContent = hasTotp
+        ? 'This needs a fresh code from your authenticator (good for 10 minutes on this device).'
+        : 'This needs a fresh confirmation: your passkey, or a recovery code (good for 10 minutes on this device).';
+      $('d-stepup-hint').textContent = hasTotp ? 'Lost the authenticator? A recovery code works here too.' : 'Type one of your recovery codes, or use the passkey.';
+      $('d-stepup-code').placeholder = hasTotp ? '000000' : 'XXXX-XXXX-XXXX-XXXX';
+    } else {
+      await whoami();
+    }
     const list = $('d-list');
     list.textContent = '';
     show($('d-empty'), !d.devices.length);
+    $('d-count').textContent = devs.length ? String(devs.length) : '';
     for (const dev of d.devices) {
       list.appendChild(deviceRow(dev));
     }
-    // roots (from WIRE's /t/roots) — admins only see this section
+    // roots (from WIRE's /t/roots): the list for everyone who may read it; buttons for admins
     const rr = await authed('GET', '/t/roots');
     if (rr && rr.status === 200 && Array.isArray(rr.data)) {
       roots = rr.data;
@@ -766,11 +1028,14 @@ async function devicesPage() {
       const rl = $('d-roots-list');
       rl.textContent = '';
       show($('d-roots-empty'), !roots.length);
+      show($('d-roots-hint'), roots.length > 0);
       for (const rt of roots) rl.appendChild(rootRow(rt));
     } else {
       roots = [];
       show($('d-roots-blk'), false);
     }
+    // the danger zone: admins only
+    show($('d-danger'), isAdmin());
   }
 
   function deviceRow(dev) {
@@ -789,7 +1054,8 @@ async function devicesPage() {
     row.append(hd);
     const meta = document.createElement('p');
     meta.className = 'meta';
-    const items = [ 'added ' + fmtWhen(dev.created_at), 'last seen ' + fmtWhen(dev.last_seen), dev.created_via ];
+    const via = { claim: 'claimed here', qr: 'paired by QR', pair: 'paired by QR', login: 'signed in', passkey: 'signed in with passkey', recovery: 'signed in with a recovery code' }[dev.created_via] || dev.created_via;
+    const items = [ 'added ' + fmtWhen(dev.created_at), 'last seen ' + fmtWhen(dev.last_seen), via ];
     if (dev.door) items.push('door: ' + dev.door);
     for (const t of items) {
       const sp = document.createElement('span');
@@ -816,12 +1082,12 @@ async function devicesPage() {
         if (!name || name === dev.name) return;
         const r = await authed('PATCH', '/t/devices/' + encodeURIComponent(dev.id), { name });
         if (!r) return;
-        if (r.status !== 200) { say($('p-msg') || $('d-empty'), errText(r), 'err'); return; }
+        if (r.status !== 200) { say2(errText(r), 'err'); return; }
         await load();
       });
       rename.append(inp, save);
       acts.append(rename);
-      if (me && me.device && me.device.role === 'admin') {
+      if (isAdmin()) {
         const roleBtn = document.createElement('button');
         roleBtn.className = 'oz-k';
         roleBtn.type = 'button';
@@ -832,10 +1098,10 @@ async function devicesPage() {
           if (!r) return;
           if (r.status === 200) { await load(); return; }
           if (r.status === 403 && r.data && r.data.why === '2fa-on-device') {
-            say($('p-msg') || $('d-empty'), r.data.error, 'err');
+            say2(r.data.error, 'err');
             return;
           }
-          say($('p-msg') || $('d-empty'), errText(r), 'err');
+          say2(errText(r), 'err');
         });
         acts.append(roleBtn);
         const rm = document.createElement('button');
@@ -849,7 +1115,7 @@ async function devicesPage() {
               async () => {
                 const r = await authed('DELETE', '/t/devices/' + encodeURIComponent(dev.id), {});
                 if (!r) return;
-                if (r.status !== 200) { say($('p-msg') || $('d-empty'), errText(r), 'err'); }
+                if (r.status !== 200) { say2(errText(r), 'err'); }
               });
         });
         acts.append(rm);
@@ -868,91 +1134,168 @@ async function devicesPage() {
     return row;
   }
 
+  // R1: a computer — name (tap to rename), system · version · door · last seen · joined, Remove
   function rootRow(rt) {
     const row = document.createElement('div');
-    row.className = 'dev-row' + (rt.revoked_at ? ' gone' : '');
+    row.className = 'dev-row root-row' + (rt.revoked_at ? ' gone' : '');
+    row.dataset.id = rt.id;
+    const admin = isAdmin();
+    const txt = document.createElement('div');
+    txt.className = 'txt';
     const hd = document.createElement('div');
     hd.className = 'head';
-    const n = document.createElement('span');
-    n.className = 'n';
-    n.textContent = rt.name + (rt.hostname && rt.hostname !== rt.name ? ' (' + rt.hostname + ')' : '');
+    const label = rt.name + (rt.hostname && rt.hostname !== rt.name ? ' (' + rt.hostname + ')' : '');
+    let n;
+    if (admin && !rt.revoked_at) {
+      n = document.createElement('button');
+      n.type = 'button';
+      n.className = 'n link-name';
+      n.title = 'tap to rename';
+      n.addEventListener('click', () => renameRoot(row, rt, hd, n));
+    } else {
+      n = document.createElement('span');
+      n.className = 'n';
+    }
+    n.textContent = label;
     const role = document.createElement('span');
-    role.className = 'role' + (rt.online ? ' you' : '');
-    role.textContent = rt.online ? 'online' : 'offline';
+    role.className = 'role st' + (rt.online ? ' you' : '');
+    role.textContent = '· ' + (rt.online ? 'online' : 'offline');
     hd.append(n, role);
-    row.append(hd);
+    txt.append(hd);
     const meta = document.createElement('p');
     meta.className = 'meta';
-    for (const t of [ (rt.os || '') + (rt.arch ? ' · ' + rt.arch : ''), rt.door ? 'door root' : '', 'enrolled ' + fmtWhen(rt.enrolled_at) ]) {
-      if (!t) continue;
-      const sp = document.createElement('span');
-      sp.textContent = t;
-      meta.append(sp);
-    }
-    row.append(meta);
-    if (!rt.revoked_at && me && me.device && me.device.role === 'admin') {
-      const acts = document.createElement('div');
-      acts.className = 'acts';
+    const sys = (rt.os || '') + (rt.arch ? ' ' + rt.arch : '');
+    const items = [sys.trim(), rt.version ? 'v' + String(rt.version).replace(/^v/, '') : '', rt.door ? 'your door' : '',
+      rt.online ? '' : 'last seen ' + fmtWhen(rt.last_seen), rt.enrolled_at ? 'joined ' + new Date(rt.enrolled_at).toLocaleDateString([], { day: 'numeric', month: 'short' }) : ''].filter(Boolean);
+    meta.textContent = items.join(' · ');
+    txt.append(meta);
+    row.append(txt);
+    if (!rt.revoked_at && admin) {
       const rm = document.createElement('button');
-      rm.className = 'oz-k danger';
+      rm.className = 'oz-k danger sm';
       rm.type = 'button';
-      rm.textContent = 'Revoke';
+      rm.textContent = 'Remove';
       rm.addEventListener('click', () => {
-        ask('revoke ' + rt.name + '?', 'It disconnects for good; devices using it as their door move off it.', async () => {
-          const r = await authed('DELETE', '/t/roots/' + encodeURIComponent(rt.id), {});
-          if (!r) return;
-          if (r.status !== 200) { say($('p-msg') || $('d-empty'), errText(r), 'err'); }
-        });
+        ask('remove ' + rt.name + '?',
+            'It disconnects now and its key is refused for good. To add it back later, run on that computer: bash root.sh --rejoin',
+            async () => {
+              const r = await authed('DELETE', '/t/roots/' + encodeURIComponent(rt.id), {});
+              if (!r) return;
+              if (r.status !== 200) { say2(errText(r), 'err'); }
+            },
+            { yes: 'Remove ' + rt.name, tag: 'immediate', rows: [['computer', rt.name], ['tunnel key', String(rt.dtls_fp || rt.wg_addr || '').slice(0, 19) || '—'], ['effect', 'disconnects now · key refused for good', true]] });
       });
-      acts.append(rm);
-      row.append(acts);
+      row.append(rm);
     }
     return row;
   }
 
-  // the kill-switch (admin)
-  if (true) {
-    const killOpen = async () => { show($('d-kill-sheet')); $('d-kill-lockdown').checked = false; };
-    $('d-kill-no').addEventListener('click', () => show($('d-kill-sheet'), false));
-    $('d-kill-yes').addEventListener('click', async () => {
-      show($('d-kill-sheet'), false);
-      const lockdown = $('d-kill-lockdown').checked;
-      const r = await authed('POST', '/t/kill', { lockdown });
+  // tap the name → an input in its place; Save → PATCH /t/roots/:id {name}
+  function renameRoot(row, rt, hd, nameEl) {
+    const wrap = document.createElement('div');
+    wrap.className = 'rename';
+    const inp = document.createElement('input');
+    inp.value = rt.name;
+    inp.maxLength = 40;
+    inp.placeholder = 'name';
+    inp.ariaLabel = 'rename ' + rt.name;
+    const save = document.createElement('button');
+    save.className = 'oz-k';
+    save.type = 'button';
+    save.textContent = 'Save';
+    const cancel = document.createElement('button');
+    cancel.className = 'oz-k';
+    cancel.type = 'button';
+    cancel.textContent = 'Cancel';
+    wrap.append(inp, save, cancel);
+    nameEl.replaceWith(wrap);
+    inp.focus();
+    cancel.addEventListener('click', () => wrap.replaceWith(nameEl));
+    const doSave = async () => {
+      const name = inp.value.trim();
+      if (!name || name === rt.name) { wrap.replaceWith(nameEl); return; }
+      const r = await authed('PATCH', '/t/roots/' + encodeURIComponent(rt.id), { name });
       if (!r) return;
-      if (r.status === 200) { location.replace('/login'); return; }
-      say($('p-msg') || $('d-empty'), errText(r), 'err');
-    });
-    (async () => {
-      // the kill button only appears for admins, and only after step-up
-      const r = await authed('GET', '/t/me');
-      if (r && r.status === 200 && r.data.device.role === 'admin') {
-        const blk = document.createElement('div');
-        blk.className = 'dev-row';
-        const hd = document.createElement('div');
-        hd.className = 'head';
-        const n = document.createElement('span');
-        n.className = 'n';
-        n.textContent = 'kill-switch';
-        const role = document.createElement('span');
-        role.className = 'role';
-        role.textContent = 'every device';
-        hd.append(n, role);
-        const acts = document.createElement('div');
-        acts.className = 'acts';
-        const btn = document.createElement('button');
-        btn.className = 'oz-k danger';
-        btn.type = 'button';
-        btn.textContent = 'Kill every device';
-        btn.addEventListener('click', async () => {
-          if (!r.data.device.fresh) { show($('d-stepup')); stepUp.pending = killOpen; window.scrollTo(0, 0); return; }
-          killOpen();
-        });
-        acts.append(btn);
-        blk.append(hd, acts);
-        $('d-list').after(blk);
-      }
-    })();
+      if (r.status !== 200) { say2(errText(r), 'err'); return; }
+      await load();
+    };
+    save.addEventListener('click', doSave);
+    inp.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); doSave(); } });
   }
+
+  // the kill-switch (admin): unchanged gate — an admin device and the confirm sheet
+  const killOpen = () => { show($('d-kill-sheet')); $('d-kill-lockdown').checked = false; };
+  $('d-kill-open').addEventListener('click', () => {
+    if (!(me && me.device && me.device.fresh)) { show($('d-stepup')); stepUp.pending = killOpen; window.scrollTo(0, 0); return; }
+    killOpen();
+  });
+  $('d-kill-no').addEventListener('click', () => show($('d-kill-sheet'), false));
+  $('d-kill-yes').addEventListener('click', async () => {
+    show($('d-kill-sheet'), false);
+    const lockdown = $('d-kill-lockdown').checked;
+    const r = await authed('POST', '/t/kill', { lockdown });
+    if (!r) return;
+    if (r.status === 200) { location.replace('/login'); return; }
+    say2(errText(r), 'err');
+  });
+
+  // U1: unclaim — the name typed, a second factor given just now (code or passkey), then POST /t/unclaim
+  const host = () => ($('d-uc-host').textContent || '').trim();
+  const nameOk = () => $('d-uc-name').value.trim().toLowerCase() === host().toLowerCase() && host() !== '';
+  const syncUnclaim = () => {
+    const ok = nameOk();
+    $('d-uc-yes').disabled = !ok;
+    $('d-uc-passkey').disabled = !ok;
+  };
+  $('d-uc-name').addEventListener('input', syncUnclaim);
+  $('d-unclaim-open').addEventListener('click', () => {
+    $('d-uc-devices').textContent = devs.length + (devs.length === 1 ? ' signed out' : ' signed out');
+    const live = (roots || []).length;
+    $('d-uc-roots').textContent = live + (live === 1 ? ' disconnected' : ' disconnected');
+    const hasTotp = !!(acct && acct.totp && acct.totp.enrolled);
+    const hasPk = !!(acct && (acct.passkeys || []).length > 0) && hasWebAuthn();
+    show($('d-uc-passkey'), hasPk);
+    show($('d-uc-code'), true);
+    $('d-uc-code').placeholder = hasTotp ? '000000' : 'recovery code';
+    $('d-uc-proof-kind').textContent = hasTotp && hasPk ? 'code or passkey' : hasPk ? 'passkey or recovery code' : hasTotp ? 'code from your authenticator' : 'a recovery code';
+    $('d-uc-name').value = '';
+    $('d-uc-code').value = '';
+    say($('d-uc-err'), '');
+    syncUnclaim();
+    show($('d-unclaim-sheet'));
+    $('d-uc-name').focus();
+  });
+  $('d-uc-no').addEventListener('click', () => show($('d-unclaim-sheet'), false));
+  const unclaim = async (viaPasskey) => {
+    if (!nameOk()) return;
+    say($('d-uc-err'), '');
+    busy($('d-uc-yes'), true);
+    busy($('d-uc-passkey'), true);
+    try {
+      // the step-up first: the trunk wants it within the last 120 s
+      let r;
+      if (viaPasskey) {
+        r = await passkeyUse('step-up', {}, authed);
+      } else {
+        const v = $('d-uc-code').value.trim();
+        if (!v) { say($('d-uc-err'), 'enter a code, or use your passkey', 'err'); return; }
+        r = await authed('POST', '/t/auth/step-up', proofBody(v));
+      }
+      if (!r) return;
+      if (r.status !== 200) { say($('d-uc-err'), r.status === 0 ? r.data.error : errText(r, 'that confirmation was not accepted'), 'err'); return; }
+      const u = await authed('POST', '/t/unclaim', { confirm: $('d-uc-name').value.trim() });
+      if (!u) return;
+      if (u.status === 200) { location.replace(u.data.next || '/claim'); return; }
+      if (u.status === 403 && u.data && u.data.step_up) { say($('d-uc-err'), 'that confirmation is older than 2 minutes — confirm again', 'err'); return; }
+      say($('d-uc-err'), u.status === 400 && u.data && u.data.why === 'confirm' ? 'the trunk\'s name does not match' : errText(u), 'err');
+    } finally {
+      busy($('d-uc-yes'), false);
+      busy($('d-uc-passkey'), false);
+      syncUnclaim();
+    }
+  };
+  $('d-uc-yes').addEventListener('click', () => unclaim(false));
+  $('d-uc-passkey').addEventListener('click', () => unclaim(true));
 
   await load();
 }
@@ -1055,7 +1398,9 @@ async function auditPage() {
       if (e.target_kind) parts.push(e.target_kind + ' ' + (e.target_id || ''));
       if (e.ip) parts.push(e.ip);
       if (e.region) parts.push(e.region);
-      if (e.detail && Object.keys(e.detail).length) parts.push(JSON.stringify(e.detail));
+      const det = {};
+      for (const [k, v] of Object.entries(e.detail || {})) if (v !== null && v !== undefined && v !== '') det[k] = v;
+      if (Object.keys(det).length) parts.push(JSON.stringify(det));
       for (const t of parts) {
         const b = document.createElement('b');
         b.textContent = t + '  ';

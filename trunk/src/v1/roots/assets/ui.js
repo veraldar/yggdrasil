@@ -72,19 +72,75 @@
     });
   }
 
+  function afterStepUp(res) {
+    if (res[0] === 200) {
+      show("r-stepup", false);
+      show("r-card", true);
+      connect();
+    } else {
+      text("r-stepup-err", res[1].error || "that did not work");
+      show("r-stepup", true);
+      show("r-stepup-err", true);
+    }
+  }
+
   function stepUp(ev) {
     ev.preventDefault();
-    var code = $("r-stepup-code").value.replace(/\D/g, "");
-    api("POST", "/t/auth/step-up", { totp: code }).then(function (res) {
-      if (res[0] === 200) {
-        show("r-stepup", false);
-        show("r-card", true);
-        connect();
-      } else {
-        text("r-stepup-err", res[1].error || "that code did not work");
-        show("r-stepup", true);
-        show("r-stepup-err", true);
-      }
+    var v = $("r-stepup-code").value.trim();
+    // six digits = the authenticator; anything else (XXXX-XXXX…) = a recovery code
+    var body = /^[0-9 ]+$/.test(v) ? { totp: v.replace(/\D/g, "") } : { recovery: v };
+    api("POST", "/t/auth/step-up", body).then(afterStepUp);
+  }
+
+  // a passkey for the step-up (the same two calls the account page makes)
+  function b64uToBuf(s) {
+    s = String(s || "").replace(/-/g, "+").replace(/_/g, "/");
+    while (s.length % 4) s += "=";
+    var bin = atob(s), u = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+    return u.buffer;
+  }
+  function bufToB64u(b) {
+    var u = new Uint8Array(b), s = "";
+    for (var i = 0; i < u.length; i++) s += String.fromCharCode(u[i]);
+    return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
+  function passkeyStepUp() {
+    var cancelled = [0, { error: "the passkey prompt was closed — nothing changed" }];
+    return api("POST", "/t/auth/passkey/begin", { intent: "step-up" }).then(function (b) {
+      if (b[0] !== 200) return b;
+      var pk = Object.assign({}, b[1].options.publicKey);
+      pk.challenge = b64uToBuf(pk.challenge);
+      if (pk.allowCredentials) pk.allowCredentials = pk.allowCredentials.map(function (c) { return Object.assign({}, c, { id: b64uToBuf(c.id) }); });
+      return navigator.credentials.get({ publicKey: pk }).then(function (c) {
+        if (!c) return cancelled;
+        return api("POST", "/t/auth/passkey/finish", {
+          intent: "step-up", challenge: b[1].challenge,
+          credential: {
+            id: c.id, rawId: bufToB64u(c.rawId), type: c.type, extensions: {},
+            response: {
+              authenticatorData: bufToB64u(c.response.authenticatorData), clientDataJSON: bufToB64u(c.response.clientDataJSON),
+              signature: bufToB64u(c.response.signature), userHandle: c.response.userHandle ? bufToB64u(c.response.userHandle) : null
+            }
+          }
+        });
+      }, function () { return cancelled; });
+    });
+  }
+
+  // who is approving (the email, or "owner" when the account has none) and which second factors exist
+  function whoAmI() {
+    api("GET", "/t/me").then(function (res) {
+      var a = res[0] === 200 && res[1] && res[1].account;
+      text("r-who", (a && a.email) || "owner");
+    });
+    api("GET", "/t/state").then(function (res) {
+      var m = (res[1] && res[1].methods) || [];
+      var pk = m.indexOf("passkey") >= 0 && window.PublicKeyCredential && window.isSecureContext;
+      show("r-stepup-passkey", !!pk);
+      text("r-stepup-lead", pk
+        ? "Connecting a computer needs a fresh second factor on this device: your passkey, a code from your authenticator, or a recovery code."
+        : "Connecting a computer needs a fresh second factor on this device: a code from your authenticator, or a recovery code.");
     });
   }
 
@@ -123,6 +179,8 @@
       api("POST", "/t/roots/enroll/" + encodeURIComponent(state.id) + "/refuse", {}).then(function () { over("Refused. That computer will not be connected."); });
     });
     $("r-stepup-form").addEventListener("submit", stepUp);
+    $("r-stepup-passkey").addEventListener("click", function () { passkeyStepUp().then(afterStepUp); });
+    whoAmI();
     $("r-find-form").addEventListener("submit", find);
     var id = new URLSearchParams(location.search).get("e");
     if (id) load(id); else show("r-find", true);
