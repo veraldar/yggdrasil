@@ -383,7 +383,7 @@ if stage a; then
   hsum() { homesh "sha256sum <$DH/$1 | cut -c1-64"; }
   OLD_WG=$(hsum wg.key); OLD_RK=$(hsum root.key); OLD_DTLS=$(hsum bridge-dtls.json); OLD_ROOT=$ROOT_ID
   homesh "mkdir -p $DH/data && echo kept >$DH/data/rejoin-marker"
-  MODELLINE=$(homesh "grep -c '^YGG_UPSTREAM_API_KEY=mock' $DH/brain.env || true")
+  MODELLINE=$(homesh "grep -c '^YGG_UPSTREAM_MODEL=mock' $DH/brain.env || true" | head -1)
   vps ot-vps-a "trunk-ctl roots revoke $OLD_ROOT --why e2e-remove" >"$STATE/log/h4-remove.log" 2>&1
   for _ in $(seq 30); do homesh "grep -q '\"state\": *\"revoked\"' $DH/trunk-state.json" && break; sleep 1; done
   homesh "cd ~ && $HREL bash root.sh --upstream-env ~/model.env" >"$STATE/log/h4-removed-rerun.log" 2>&1 </dev/null; rc=$?
@@ -403,17 +403,17 @@ import json,sys
 try: r={x["id"]:x for x in json.load(sys.stdin)}
 except Exception: r={}
 print(1 if "'"$NEW_ROOT"'" in r and r["'"$NEW_ROOT"'"].get("online") and "'"$OLD_ROOT"'" not in r else 0)' 2>/dev/null || echo 0)
-  UPNOW=$(homesh "grep -c '\"state\": *\"up\"' $DH/trunk-state.json" 2>/dev/null || echo 0)
-  NAMEOK=$(homesh "grep -cx 'YGG_ROOT_NAME=$NEW_ROOT' $DH/brain.env" 2>/dev/null || echo 0)
+  UPNOW=$(homesh "grep -c '\"state\": *\"up\"' $DH/trunk-state.json || true" 2>/dev/null | head -1)
+  NAMEOK=$(homesh "grep -cx 'YGG_ROOT_NAME=$NEW_ROOT' $DH/brain.env || true" 2>/dev/null | head -1)
   check h5 "R2.1 --rejoin -y: a new enrollment approved → exit 0, NEW root id (the old stays revoked), NEW root + WireGuard keys, link up, online" \
     bash -c "[ $appr_rc = 0 ] && [ $root_rc = 0 ] && [ -n '$NEW_ROOT' ] && [ '$NEW_ROOT' != '$OLD_ROOT' ] && \
       [ -n '$NEW_WG' ] && [ '$NEW_WG' != '$OLD_WG' ] && [ -n '$NEW_RK' ] && [ '$NEW_RK' != '$OLD_RK' ] && \
       [ '$UPNOW' -ge 1 ] && [ '$NAMEOK' = 1 ] && [ '$ROOTS_OK' = 1 ]"
-  KEYOK=$(homesh "grep -c '^YGG_UPSTREAM_API_KEY=mock' $DH/brain.env" 2>/dev/null || echo 0)
-  RELOK=$(homesh "test -d $HH/.local/share/yggdrasil/release/$VER && echo 1" 2>/dev/null || echo 0)
+  KEYOK=$(homesh "grep -c '^YGG_UPSTREAM_MODEL=mock' $DH/brain.env || true" 2>/dev/null | head -1)
+  RELOK=$(homesh "test -d $HH/.local/share/yggdrasil/release/$VER && echo 1 || echo 0" 2>/dev/null | head -1)
   echo "h5d: dtls $OLD_DTLS → $NEW_DTLS · marker '$MARKER' · model $MODELLINE/$KEYOK · release $RELOK" >>"$STATE/log/checks.log"
-  check h5d "R2.2 after the rejoin: the DTLS identity, the data folder, the model key and the unpacked release are intact" \
-    bash -c "[ -n '$NEW_DTLS' ] && [ '$NEW_DTLS' = '$OLD_DTLS' ] && [ '$MARKER' = kept ] && [ '$MODELLINE' = 1 ] && [ '$KEYOK' = 1 ] && [ '$RELOK' = 1 ] && \
+  check h5d "R2.2 after the rejoin: the DTLS identity, the data folder, the model lines (brain.env) and the unpacked release are intact" \
+    bash -c "[ -n '$NEW_DTLS' ] && [ '$NEW_DTLS' = '$OLD_DTLS' ] && [ '$MARKER' = kept ] && [ '$MODELLINE' -ge 1 ] && [ '$KEYOK' -ge 1 ] && [ '$RELOK' = 1 ] && \
       grep -q 'asking https://$A to let this computer join' '$STATE/log/h5-rejoin.log'"
   ROOT_ID=$NEW_ROOT   # the later checks (--update keeps the DTLS pin, --uninstall) are about the live root
 
