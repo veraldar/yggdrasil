@@ -494,6 +494,19 @@
   }
   .oz-chip:hover { color: var(--oz-text); }
   .oz-work { display: flex; align-items: center; gap: 12px; font-size: 12px; color: var(--oz-success); }
+  /* a code block scrolls sideways under a finger: its bar is a real target (14px, was 4px) and
+     the pan stays inside it (owner 11-29) */
+  .oz [data-streamdown='code-block-body'],
+  .oz [data-streamdown='code-block'] pre {
+    touch-action: pan-x pan-y;
+    overscroll-behavior-x: contain;
+  }
+  .oz [data-streamdown='code-block-body']::-webkit-scrollbar,
+  .oz [data-streamdown='code-block'] pre::-webkit-scrollbar { height: 14px; }
+  .oz [data-streamdown='code-block-body']::-webkit-scrollbar-track,
+  .oz [data-streamdown='code-block'] pre::-webkit-scrollbar-track { background: var(--oz-border); opacity: .4; }
+  .oz [data-streamdown='code-block-body']::-webkit-scrollbar-thumb,
+  .oz [data-streamdown='code-block'] pre::-webkit-scrollbar-thumb { background: var(--oz-dim); border-radius: 7px; border: 3px solid transparent; background-clip: content-box; }
   .oz [data-streamdown='inline-code'] {
     font-size: 12.5px; padding: 0 4px; border: 1px solid var(--oz-border); background: var(--oz-surface) !important;
     color: var(--oz-text) !important; border-radius: 0;

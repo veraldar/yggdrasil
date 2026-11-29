@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { Streamdown } from 'streamdown';
 import { LineIcon } from '@/components/line-icon';
 import { Marked } from '@/components/marked';
+import { inSideScroller } from '@/lib/swipe-guard';
 import { artifactName, artifactRefs, openInNewTabLabel } from '@/lib/artifact-refs';
 import { useCopyLink } from '@/lib/copy-link';
 import { type FileChip, fmtSize } from '@/lib/file-ref';
@@ -291,7 +292,8 @@ export function SessionMessage({
       if (onOpenHistory && mi !== undefined) onOpenHistory(mi, dir);
     },
     ignoreStart: (t) =>
-      !!(t instanceof Element && t.closest('[data-lightbox], [data-artifact-open]')),
+      !!(t instanceof Element && t.closest('[data-lightbox], [data-artifact-open]')) ||
+      inSideScroller(t),
   });
 
   return (
@@ -300,7 +302,8 @@ export function SessionMessage({
       data-mi={mi}
       // the message's id: the transcript keeps a scrolled-up reader's place by it
       data-mid={m.id}
-      style={{ touchAction: 'pan-y' }}
+      // pan-x too: an ancestor's pan-y would forbid a code block's own sideways pan
+      style={{ touchAction: 'pan-x pan-y' }}
       data-from={isUser ? (m.from ? m.from.session : m.auto ? 'auto' : 'you') : undefined}
       className={`scroll-mt-24 text-[13.5px] leading-relaxed break-words ${hit ? 'oz-hit' : ''} ${m.internal ? 'oz-internal' : ''} ${isUser && m.from ? 'oz-from' : ''} ${isUser && m.auto && !m.from ? 'oz-auto' : ''}`}
     >
