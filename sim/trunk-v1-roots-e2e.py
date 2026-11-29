@@ -362,11 +362,12 @@ def main():
         for name, r in roots.items():
             d = r["dir"]
             wg_http = P["wg_http"][name]
-            spawn(name, [a.bin_root], dict(base, YGG_LISTEN=f"127.0.0.1:{P['brain'][name]}", YGG_DATA_DIR=os.path.join(d, "data"),
+            r["benv"] = dict(base, YGG_LISTEN=f"127.0.0.1:{P['brain'][name]}", YGG_DATA_DIR=os.path.join(d, "data"),
                                            YGG_PROFILES=os.path.join(d, "agents.json"), YGG_PROJECT_DIR=os.path.join(d, "work"),
                                            YGG_ROOT_NAME=r["id"], YGG_PEER_TOKEN=r["token"],
                                            YGG_PEERS_FROM=f"http://127.0.0.1:{wg_http}/_wg/_roots",
-                                           YGG_PEERS_VIA=f"http://127.0.0.1:{wg_http}/_wg/{{id}}"))
+                                           YGG_PEERS_VIA=f"http://127.0.0.1:{wg_http}/_wg/{{id}}")
+            spawn(name, [a.bin_root], r["benv"])
             with open(os.path.join(d, "wg.toml"), "w") as f:
                 f.write(f'[wg]\nkey_file = "{d}/wg.key"\nudp = "127.0.0.1:{P["wg_udp"][name]}"\nrelay = "127.0.0.1:{P["relay"][name]}"\n'
                         f'http = "127.0.0.1:{wg_http}"\nbrain = "http://127.0.0.1:{P["brain"][name]}"\n'
@@ -486,6 +487,114 @@ def main():
         check("lab never links again (its key is refused)", ids["lab"] not in me() and "link up" not in log("bridge-lab").split("REVOKED")[-1], log("bridge-lab")[-300:])
         st, v = call(P["wg_http"]["home"], "GET", f"/_wg/{ids['mac']}/root", headers=tok("home"))
         check("…and home ↔ mac is untouched", st == 200 and v.get("name") == ids["mac"], (st, v))
+
+        # ---- R1: the admin view's API (claim-flow spec §11) ----
+        import sqlite3
+        db_path = os.path.join(td, "trunk.db")
+
+        def device(did, role, stale=False):
+            """A rig device of its own (seed-admin makes the row; `stale` ages its second factor to an hour ago)."""
+            bn("trunk-rig", "seed-admin", "-c", cfg, "--device", did, "--role", role, env=fast)
+            if stale:
+                con = sqlite3.connect(db_path, timeout=10)
+                con.execute("UPDATE devices SET last_2fa_at = ? WHERE id = ?", (int((time.time() - 3600) * 1000), did))
+                con.commit()
+                con.close()
+            t = bn("trunk-rig", "mint", "-c", cfg, "--device", did, "--role", role, env=fast).strip()
+            return {"cookie": f"bifrost_device={t}", "origin": trunk_url}
+
+        member = device("dev_rig_member", "member")
+        stale = device("dev_rig_stale", "admin", stale=True)
+        audit_ids = lambda act: [e.get("target") or e.get("target_id") or json.dumps(e) for e in
+                                 (call(P["trunk"], "GET", f"/t/audit?action={act}&limit=200", headers=admin)[1] or {}).get("entries", [])]
+
+        # R1.1 (lab, removed above): the audit has root.revoke for it; the list shows it no more
+        check("R1.1 the audit has root.revoke for lab", wait(lambda: any(ids["lab"] in x for x in audit_ids("root.revoke")), 5), audit_ids("root.revoke"))
+        # R1.2 a member sees the rows and cannot remove or rename
+        st, rows = call(P["trunk"], "GET", "/t/roots", headers=member)
+        check("R1.2 a member reads GET /t/roots (home and mac, with last_seen and version fields)",
+              st == 200 and {x["id"] for x in rows} == {ids["home"], ids["mac"]} and all("last_seen" in x and "version" in x for x in rows), (st, rows))
+        st, v = call(P["trunk"], "DELETE", f"/t/roots/{ids['mac']}", headers=member)
+        check("R1.2 a member's DELETE /t/roots/<mac> → 403", st == 403, (st, v))
+        st, v = call(P["trunk"], "PATCH", f"/t/roots/{ids['mac']}", {"name": "nope"}, member)
+        check("R1.2 a member's rename → 403", st == 403, (st, v))
+        check("R1.2 …and mac is still online and listed", me().get(ids["mac"], {}).get("online") is True, me())
+        # R1.4 a rename shows in GET /t/roots and in the signed directory the roots receive
+        st, v = call(P["trunk"], "PATCH", f"/t/roots/{ids['home']}", {"name": "home-two"}, admin)
+        check("R1.4 admin renames home → 200", st == 200 and v.get("name") == "home-two", (st, v))
+        check("R1.4 GET /t/roots (member and admin) shows the new name",
+              all({x["id"]: x["name"] for x in call(P["trunk"], "GET", "/t/roots", headers=h)[1]}.get(ids["home"]) == "home-two" for h in (admin, member)))
+        dir_names = lambda n: {x["id"]: x["name"] for x in state(n)["directory"]["roots"]}
+        check("R1.4 the signed directory on mac and home carries it (trunk-state.json)",
+              wait(lambda: all(dir_names(n).get(ids["home"]) == "home-two" for n in ("mac", "home")), 5), {n: dir_names(n) for n in ("mac", "home")})
+        check("R1.4 mac's wg node lists home as home-two",
+              wait(lambda: {p["id"]: p.get("name") for p in req(P["wg_http"]["mac"], "GET", "/_wg/_roots")}.get(ids["home"]) == "home-two", 5))
+        # R1.3 an admin that is NOT fresh removes a root (no step-up asked); the link is cut within 2 s
+        st, v = call(P["trunk"], "POST", f"/t/roots/enroll/none/approve", {}, stale)
+        check("R1.3 …the stale admin really is not fresh (approving asks to step up: 403 step_up)", st == 403 and isinstance(v, dict) and v.get("step_up") is True, (st, v))
+        old_mac = {"id": ids["mac"], "root_pub": kv(bn("root-key", os.path.join(roots["mac"]["dir"], "root.key")))["public_key"],
+                   "wg_pub": roots["mac"]["wg_pub"]}
+        t0 = time.time()
+        st, v = call(P["trunk"], "DELETE", f"/t/roots/{ids['mac']}", headers=stale)
+        check("R1.3 a not-fresh admin DELETE /t/roots/<mac> → 200 (no second factor asked)", st == 200, (st, v))
+        cut = wait(lambda: state("mac")["link"]["state"] == "revoked" and ids["mac"] not in me(), 2, 0.02)
+        check(f"R1.1 mac's link is cut {(time.time() - t0) * 1000:.0f} ms after the remove (≤ 2000), state revoked", cut, state("mac")["link"])
+        check("R1.1 the audit has root.revoke for mac, by the stale admin's device",
+              wait(lambda: any(ids["mac"] in x for x in audit_ids("root.revoke")), 5), audit_ids("root.revoke"))
+        st, v = call(P["trunk"], "DELETE", f"/t/roots/{ids['mac']}", headers=admin)
+        check("a second remove → 404 (gone)", st == 404, (st, v))
+
+        # ---- R2: the removed computer joins again — what `root.sh --rejoin` does, at the API ----
+        # root.sh --rejoin deletes root.key, wg.key, root.json, pending.json and keeps the DTLS identity,
+        # the data folder, the model key — and trunk-state.json (it names the OLD root: the bridge ignores it).
+        mac = roots["mac"]
+        mac_sessions = lambda port: sorted(x["id"] for x in req(port, "GET", "/session"))
+        before = mac_sessions(P["brain"]["mac"])
+        for n in ("bridge-mac", "wg-mac", "mac"):
+            procs[n].terminate()
+            procs[n].wait(timeout=10)
+        old_keys = {"root_pub": old_mac["root_pub"], "wg_pub": old_mac["wg_pub"]}
+        st, v = call(P["trunk"], "POST", "/t/roots/enroll", {"hostname": "mac-box", "os": "linux", "arch": "x86_64", **old_keys, "has_app": False, "has_voice": False})
+        check("R2.1 the OLD keys are refused at enrol (409: a key is enrolled once)", st == 409, (st, v))
+        for f in ("root.key", "wg.key"):
+            os.remove(os.path.join(mac["dir"], f))
+        rk = kv(bn("root-key", os.path.join(mac["dir"], "root.key")))
+        wk = kv(bn("wg-key", os.path.join(mac["dir"], "wg.key")))
+        check("R2.1 new root and WireGuard keys, different from the old ones",
+              rk["public_key"] != old_mac["root_pub"] and wk["public_key"] != old_mac["wg_pub"])
+        st, start = call(P["trunk"], "POST", "/t/roots/enroll", {"hostname": "mac-box", "os": "linux", "arch": "x86_64",
+                                                                 "root_pub": rk["public_key"], "wg_pub": wk["public_key"],
+                                                                 "has_app": False, "has_voice": False})
+        check("R2.1 a new pending enrollment", st == 200 and "id" in start, (st, start))
+        pend = [c for c in call(P["trunk"], "GET", "/t/roots/pending", headers=admin)[1] if c["id"] == start["id"]]
+        check("R2.1 …it shows on the admin's pending cards", len(pend) == 1, pend)
+        bn("trunk-rig", "seed-admin", "-c", cfg, "--device", "dev_rig_admin", env=fast)  # a fresh second factor (rig timers are short)
+        st, ok = call(P["trunk"], "POST", f"/t/roots/enroll/{start['id']}/approve", {"name": "mac"}, admin)
+        check("R2.1 approved", st == 200, (st, ok))
+        st, res = call(P["trunk"], "POST", f"/t/roots/enroll/{start['id']}/poll", {"secret": start["poll_secret"]})
+        new_id = res.get("root_id") if isinstance(res, dict) else None
+        check("R2.1 the poll hands over a NEW root id (the old id stays revoked)", st == 200 and new_id and new_id != ids["mac"], (st, res))
+        mac_new = {"id": new_id, "token": res["peer_token"], "trunk_key": res["trunk"]["trunk_key"]}
+        penv = dict(mac["benv"], YGG_ROOT_NAME=new_id, YGG_PEER_TOKEN=res["peer_token"])
+        # root.sh rewrites its configs for the new root id (bridge.toml names it)
+        bt = open(os.path.join(mac["dir"], "bridge.toml")).read().replace(f'root_id = "{ids["mac"]}"', f'root_id = "{new_id}"')
+        with open(os.path.join(mac["dir"], "bridge.toml"), "w") as f:
+            f.write(bt)
+        spawn("mac2", [a.bin_root], penv)
+        spawn("wg-mac2", [a.bin_trunk, "wg", "-c", os.path.join(mac["dir"], "wg.toml")])
+        spawn("bridge-mac3", [a.bin_trunk, "bridge", "-c", os.path.join(mac["dir"], "bridge.toml")])
+        check("R2.1 the rejoined computer is online under the new root id",
+              wait(lambda: me().get(new_id, {}).get("online") is True, 20), (me(), log("bridge-mac3")[-400:]))
+        check("R2.1 …the old id stays revoked (not listed, DELETE → 404)",
+              ids["mac"] not in me() and call(P["trunk"], "DELETE", f"/t/roots/{ids['mac']}", headers=admin)[0] == 404)
+        check("R2.1 …and its state file names the new root, link up",
+              wait(lambda: state("mac")["root"]["id"] == new_id and state("mac")["link"]["state"] == "up", 10), state("mac")["link"])
+        check("R2.2 the brain's data is intact after the rejoin (the same sessions on the same data folder)",
+              wait(lambda: req(P["brain"]["mac"], "GET", "/root"), 20) and mac_sessions(P["brain"]["mac"]) == before and len(before) >= 2, (before,))
+        def home_to_new():
+            st_, v_ = call(P["wg_http"]["home"], "GET", f"/_wg/{new_id}/root", headers=tok("home"), timeout=5)
+            return st_ == 200 and isinstance(v_, dict) and v_.get("name") == new_id
+        check("R2.2 …the rejoined brain answers as the new root and home reaches it inside WireGuard", wait(home_to_new, 20))
     except Exception as e:  # noqa: BLE001
         check("rig ran to the end", False, repr(e))
     finally:
