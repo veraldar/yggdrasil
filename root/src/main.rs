@@ -578,7 +578,7 @@ fn engine_word(kind: Option<harness::Kind>) -> &'static str {
 /// asked for (on the root: one this upstream serves); else the role's own when the role names a
 /// model for this engine (its default engine is this one); else the engine's default; else the
 /// engine's own pick (`default`; on the root: the brain's model).
-fn engine_model(st: &AppState, role: Option<&profiles::Profile>, engine: Option<harness::Kind>, asked: Option<&str>) -> String {
+fn engine_model(st: &AppState, role: Option<&profiles::Profile>, engine: Option<harness::Kind>, asked: Option<&str>, engine_asked: bool) -> String {
     let role_here = role.filter(|p| p.harness.as_deref().and_then(harness::Kind::parse) == engine).and_then(|p| p.model.clone());
     let default = st.config.profiles.read().unwrap().engine_model(engine_word(engine));
     match engine {
@@ -586,6 +586,12 @@ fn engine_model(st: &AppState, role: Option<&profiles::Profile>, engine: Option<
             let served = |m: &String| root_serves(st, m);
             asked.map(String::from).filter(served).or(role_here.filter(served)).or(default.filter(served)).unwrap_or_else(|| st.config.model.clone())
         }
+        // claude PINNED on the session (engine named by the caller, or switched to): opus-5-5
+        // unless the caller names a model. A role on its own default engine keeps its own model.
+        Some(harness::Kind::Claude) if engine_asked => policy_model(
+            harness::Kind::Claude,
+            asked.filter(|m| !m.is_empty()).map(String::from).unwrap_or_else(|| CLAUDE_POLICY_MODEL.into()),
+        ),
         Some(k) => policy_model(k, asked.filter(|m| !m.is_empty()).map(String::from).or(role_here).or(default).unwrap_or_else(|| "default".into())),
     }
 }
@@ -1003,7 +1009,7 @@ fn new_session_on(st: &AppState, title: &str, parent: Option<&str>, agent: Optio
         }
     };
     info["engine"] = json!(engine_word(kind));
-    let model_id = engine_model(st, prof, kind, model);
+    let model_id = engine_model(st, prof, kind, model, engine.is_some() || legacy.is_some());
     match kind {
         None => {
             let variant = variant
@@ -2332,7 +2338,7 @@ fn set_engine(st: &AppState, id: &str, engine: &str, model: Option<&str>) -> Res
         }
     }
     let role = profile_of(st, &info);
-    let model_id = engine_model(st, Some(&role), kind, model);
+    let model_id = engine_model(st, Some(&role), kind, model, true);
     with_session(st, id, |s| {
         if let Some(o) = s.info.as_object_mut() {
             // manual engine switch sets a new home engine — never let restore_home revert it
@@ -8299,6 +8305,13 @@ mod fallback_tests {
             let s = new_session_on(&st, "pinned", None, Some("review"), Some("claude"), asked, None);
             assert_eq!(s["model"], json!({ "id": "claude-opus-5-5", "providerID": "claude" }), "{asked:?}");
         }
+        // engine=claude named, role default sonnet (the live fix/build): pinned means opus-5-5
+        st.config.profiles.write().unwrap().upsert("sonnetrole", &json!({"harness": "claude", "model": "sonnet"})).unwrap();
+        let un = new_session_on(&st, "pinned-no-model", None, Some("sonnetrole"), Some("claude"), None, None);
+        assert_eq!(un["model"]["id"], "claude-opus-5-5", "{un}");
+        // a role on its own default engine keeps its own model (owner: every other role uses its role default)
+        let own = new_session_on(&st, "own default", None, Some("sonnetrole"), None, None, None);
+        assert_eq!(own["model"]["id"], "sonnet", "{own}");
         let explicit = new_session_on(&st, "explicit", None, Some("review"), Some("claude"), Some("sonnet"), None);
         assert_eq!(explicit["model"]["id"], "sonnet", "a model the caller names stays");
         // the review role's own chain (root/glm-5.3 first) is what sent v2/v3 to glm: now agy neon only
