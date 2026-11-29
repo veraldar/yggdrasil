@@ -396,17 +396,17 @@ pub fn builtins() -> Vec<Profile> {
     // step moves to another company, Claude last where a role doesn't need it
     let mut lead = p("lead", "owns a project end to end: plans, splits into sub-sessions, iterates until done", LEAD_PROMPT, false, true, allow_all());
     lead.prompt_lite = Some(LEAD_LITE.into());
-    lead.fallback_chain = chain_of(&["antigravity/gemini-4-neon-high", "root/glm-5.3"]);
+    lead.fallback_chain = chain_of(&["antigravity/gemini-4-neon-high"]);
     let mut build = p("build", "does one concrete task fully: code, run, test, fix", BUILD_PROMPT, false, false, allow_all());
     build.prompt_lite = Some(BUILD_LITE.into());
-    build.fallback_chain = chain_of(&["root/glm-5.3", "claude/sonnet"]);
+    build.fallback_chain = chain_of(&["claude/sonnet"]);
     let mut fix = p("fix", "repairs something broken: reproduces it, finds the root cause, fixes it and proves it with a test", FIX_PROMPT, false, false, allow_all());
     fix.prompt_lite = Some(FIX_LITE.into());
-    fix.fallback_chain = chain_of(&["antigravity/gemini-4-neon-high", "root/glm-5.3"]);
+    fix.fallback_chain = chain_of(&["antigravity/gemini-4-neon-high"]);
     let mut research = p("research", "reads, fetches and compares; answers with evidence", RESEARCH_PROMPT, false, false, allow_all());
     research.fallback_chain = chain_of(&["antigravity/gemini-4-neon-high"]);
     let mut review = review_profile();
-    review.fallback_chain = chain_of(&["root/glm-5.3", "claude/sonnet"]);
+    review.fallback_chain = chain_of(&["claude/sonnet"]);
     vec![
         coordinator,
         lead,
@@ -1574,17 +1574,17 @@ mod tests {
         std::fs::write(&f, r#"{"agent":{"lead":{"harness":"claude","model":"opus"},"build":{"harness":"antigravity","model":"gemini-4-neon-high"}}}"#).unwrap();
         let mut ps = Profiles::load(f.to_str());
         let shown = |ps: &Profiles, n: &str| ps.detail(n).unwrap()["fallback"].clone();
-        assert_eq!(shown(&ps, "lead"), json!(["antigravity/gemini-4-neon-high", "root/glm-5.3"]));
-        assert_eq!(shown(&ps, "build"), json!(["root/glm-5.3", "claude/sonnet"]));
-        assert_eq!(shown(&ps, "fix"), json!(["antigravity/gemini-4-neon-high", "root/glm-5.3"]));
-        assert_eq!(shown(&ps, "review"), json!(["root/glm-5.3", "claude/sonnet"]));
+        assert_eq!(shown(&ps, "lead"), json!(["antigravity/gemini-4-neon-high"]));
+        assert_eq!(shown(&ps, "build"), json!(["claude/sonnet"]));
+        assert_eq!(shown(&ps, "fix"), json!(["antigravity/gemini-4-neon-high"]));
+        assert_eq!(shown(&ps, "review"), json!(["claude/sonnet"]));
         assert_eq!(shown(&ps, "research"), json!(["antigravity/gemini-4-neon-high"]));
         assert_eq!(shown(&ps, "coordinator"), json!([]));
         assert!(ps.get("coordinator").unwrap().pinned);
         // the catalog (GET /agent) carries the same chain
         let cat = ps.catalog();
         let lead = cat.as_array().unwrap().iter().find(|a| a["name"] == "lead").unwrap();
-        assert_eq!(lead["fallback"], json!(["antigravity/gemini-4-neon-high", "root/glm-5.3"]));
+        assert_eq!(lead["fallback"], json!(["antigravity/gemini-4-neon-high"]));
         // a save that leaves the suggestion alone does not freeze it into the file
         ps.upsert("lead", &json!({"model": "fable"})).unwrap();
         let raw: Value = serde_json::from_slice(&std::fs::read(&f).unwrap()).unwrap();

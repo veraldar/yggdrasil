@@ -3736,6 +3736,14 @@ fn resolve_entry(st: &AppState, prof: &profiles::Profile, e: &profiles::Fallback
 /// The chain a turn walks when `from` is out: the role's own (at most 3), the automatic one when
 /// it has none, nothing when the role says `"none"`.
 fn effective_chain(st: &AppState, prof: &profiles::Profile, from: &Target) -> Vec<Target> {
+    // owner policy (11-29): only the coordinator runs on glm — no other role's chain ever moves a
+    // turn onto the root, whatever the role's chain or the automatic rule names
+    let mut chain = effective_chain_raw(st, prof, from);
+    chain.retain(|t| t.engine.is_some());
+    chain
+}
+
+fn effective_chain_raw(st: &AppState, prof: &profiles::Profile, from: &Target) -> Vec<Target> {
     if prof.fallback_off {
         return Vec::new();
     }
@@ -4369,7 +4377,9 @@ async fn run_turn(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_ms: u
     let first = current_target(st, id, &info);
     // owner policy: a claude session has exactly one fallback (agy neon); when both are out the
     // turn stops with an error naming each provider — no waiting, no GLM
-    let policy = first.engine == Some(harness::Kind::Claude) && !pinned && !prof.fallback_off;
+    // (other harness engines: the same stop when they and their chain are out — never a drop to glm)
+    let policy = first.engine.is_some() && !pinned && !prof.fallback_off;
+    let any_error_moves = first.engine == Some(harness::Kind::Claude);
     let served_engine: Mutex<Option<harness::Kind>> = Mutex::new(first.engine);
     let mut fallback_used: Option<FallbackPlan> = None;
     let mut fb_steps: Vec<Value> = Vec::new();
@@ -4530,7 +4540,7 @@ async fn run_turn(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_ms: u
                     let failed_to_start = hops > 0 && run.tool_count() == before;
                     // (a claude session also moves on an outage or a config error: any failure of its
                     // first engine, not only a quota stop)
-                    if pinned || hops >= profiles::FALLBACK_CAP || !(quota || failed_to_start || (policy && hops == 0)) {
+                    if pinned || hops >= profiles::FALLBACK_CAP || !(quota || failed_to_start || (any_error_moves && policy && hops == 0)) {
                         if policy && hops > 0 {
                             return Err(both_failed_message(&first, &failures, &[]));
                         }
@@ -8203,6 +8213,7 @@ mod fallback_tests {
             "walk",
             r#"{"agent":{
                 "fix":{"harness":"claude","model":"opus"},
+                "two":{"harness":"claude","model":"opus","fallback":["agy/gemini-4-neon-high","claude/sonnet"]},
                 "lead":{"harness":"claude","model":"opus","fallback":["agy","root/glm-5.3","claude/sonnet"]},
                 "far":{"harness":"claude","fallback":["root/elsewhere-model"]}
             }}"#,
@@ -8212,28 +8223,31 @@ mod fallback_tests {
         let (claude, agy) = (Some(harness::Kind::Claude), Some(harness::Kind::Antigravity));
         let from = t(Some(harness::Kind::Codex), "default"); // (a claude home has the policy chain, see claude_sessions_*)
 
-        // the built-in suggestion for fix: Antigravity, then root glm-5.3
-        assert_eq!(effective_chain(&st, &get("fix"), &from), vec![t(agy, "gemini-4-neon-high"), t(None, "glm-5.3")]);
-        // a root model this root does not serve takes the best one it does
-        assert_eq!(effective_chain(&st, &get("far"), &from), vec![t(None, "glm-5.3")]);
+        // a two-entry chain: Antigravity, then claude/sonnet
+        let sonnet = t(claude, "sonnet");
+        assert_eq!(effective_chain(&st, &get("two"), &from), vec![t(agy, "gemini-4-neon-high"), sonnet.clone()]);
+        // owner policy: no role's chain holds the root — only the coordinator runs on glm
+        assert_eq!(effective_chain(&st, &get("far"), &from), Vec::<Target>::new());
+        assert_eq!(effective_chain(&st, &get("lead"), &from), vec![t(agy, "default"), sonnet.clone()], "root/glm-5.3 dropped from lead's chain");
+        assert_eq!(effective_chain(&st, &get("fix"), &from), vec![t(agy, "gemini-4-neon-high")], "the shipped fix chain has no glm");
         // nothing known: the first entry takes it
-        assert_eq!(walk_chain(&st, &get("fix"), &from, &[from.clone()]), Walk::Take(t(agy, "gemini-4-neon-high"), vec![]));
+        assert_eq!(walk_chain(&st, &get("two"), &from, &[from.clone()]), Walk::Take(t(agy, "gemini-4-neon-high"), vec![]));
         // agy hit its limit earlier (it has no numbers, only errors): skipped, root next
         usage::mark_out("antigravity", None, "RESOURCE_EXHAUSTED: quota exceeded");
-        let Walk::Take(to, skipped) = walk_chain(&st, &get("fix"), &from, &[from.clone()]) else { panic!("root must take it") };
-        assert_eq!(to, t(None, "glm-5.3"));
+        let Walk::Take(to, skipped) = walk_chain(&st, &get("two"), &from, &[from.clone()]) else { panic!("sonnet must take it") };
+        assert_eq!(to, sonnet);
         assert_eq!(skipped[0]["entry"], "antigravity/gemini-4-neon-high");
         assert!(skipped[0]["skipped"].as_str().unwrap().contains("hit its limit"), "{skipped:?}");
         // root at 92% of its 5-hour window: skipped too -> everything out, one line
-        usage::set_for_test("root", vec![usage::Window { label: "5-hour".into(), pct: 92, resets_at: None, model: None }]);
-        let Walk::AllOut(line, skipped, _) = walk_chain(&st, &get("fix"), &from, &[from.clone()]) else { panic!("all out") };
+        usage::set_for_test("claude", vec![usage::Window { label: "5-hour".into(), pct: 92, resets_at: None, model: None }]);
+        let Walk::AllOut(line, skipped, _) = walk_chain(&st, &get("two"), &from, &[from.clone()]) else { panic!("all out") };
         assert!(line.contains("no fallback clears") && line.contains("92% of its 5-hour window") && line.contains("next turn checks again"), "{line}");
         assert_eq!(skipped.len(), 2);
         // 89% clears again
-        usage::set_for_test("root", vec![usage::Window { label: "5-hour".into(), pct: 89, resets_at: None, model: None }]);
-        assert!(matches!(walk_chain(&st, &get("fix"), &from, &[from.clone()]), Walk::Take(ref x, _) if *x == t(None, "glm-5.3")));
+        usage::set_for_test("claude", vec![usage::Window { label: "5-hour".into(), pct: 89, resets_at: None, model: None }]);
+        assert!(matches!(walk_chain(&st, &get("two"), &from, &[from.clone()]), Walk::Take(ref x, _) if *x == sonnet.clone()));
         // one try per entry per turn: a tried entry is not walked again
-        assert_eq!(walk_chain(&st, &get("fix"), &from, &[from.clone(), t(None, "glm-5.3")]), Walk::AllOut(
+        assert_eq!(walk_chain(&st, &get("two"), &from, &[from.clone(), sonnet.clone()]), Walk::AllOut(
             "no fallback clears: antigravity/gemini-4-neon-high (hit its limit (RESOURCE_EXHAUSTED: quota exceeded), resets ".to_string()
                 + &usage::short_time(usage::out_until("antigravity").unwrap().0) + ") — the next turn checks again",
             vec![json!({"entry": "antigravity/gemini-4-neon-high", "skipped": usage::judge(None, usage::out_until("antigravity"), None).say()})],
@@ -8244,7 +8258,7 @@ mod fallback_tests {
         usage::mark_out("claude", None, "You've hit your 5-hour limit");
         let lead_from = from.clone();
         // (its agy entry names no model: agy's default, "default" here)
-        let tried = [lead_from.clone(), t(agy, "default"), t(None, "glm-5.3")];
+        let tried = [lead_from.clone(), t(agy, "default")];
         assert!(matches!(walk_chain(&st, &get("lead"), &lead_from, &tried), Walk::AllOut(ref l, _, _) if l.contains("claude/sonnet (hit its limit")));
         // but a week scoped to Fable leaves sonnet free (proactive check, numbers only)
         usage::mark_ok("claude");
@@ -8380,13 +8394,13 @@ mod fallback_tests {
         clear_usage();
         let (dir, ps) = agents(
             "top",
-            r#"{"agent":{"four":{"harness":"opencode","model":"default","fallback":["agy/gemini-4-neon-high","root/glm-5.3","claude/sonnet"]}}}"#,
+            r#"{"agent":{"four":{"harness":"opencode","model":"default","fallback":["agy/gemini-4-neon-high","codex","claude/sonnet"]}}}"#,
         );
         let (st, sdir) = fb_app("http://127.0.0.1:1".into(), ps, vec!["glm-5.3-flash".into(), "glm-5.3".into()]);
         let prof = st.config.profiles.read().unwrap().get("four").cloned().unwrap();
         // (home is not claude: a claude home has the owner-policy chain, agy neon only)
         let home = t(Some(harness::Kind::Opencode), "default");
-        let (agy, root, oc) = (t(Some(harness::Kind::Antigravity), "gemini-4-neon-high"), t(None, "glm-5.3"), t(Some(harness::Kind::Claude), "sonnet"));
+        let (agy, root, oc) = (t(Some(harness::Kind::Antigravity), "gemini-4-neon-high"), t(Some(harness::Kind::Codex), "default"), t(Some(harness::Kind::Claude), "sonnet"));
         // what a turn does first: the home engine if it clears, else the walk
         let pick = || -> Result<Target, Option<u64>> {
             if target_avail(&st, &home).clears() {
@@ -8410,7 +8424,7 @@ mod fallback_tests {
         usage::mark_ok("antigravity");
         assert_eq!(pick(), Ok(agy.clone()), "1 out again, 2 reset: 2");
         usage::mark_out("antigravity", in_min(100), "quota");
-        usage::mark_out("root", in_min(200), "429");
+        usage::mark_out("codex", in_min(200), "429");
         usage::mark_out("claude", in_min(250), "quota");
         let Err(Some(at)) = pick() else { panic!("all out") };
         let want = usage::out_until("antigravity").unwrap().0;
@@ -8581,7 +8595,8 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
                 "fix":{"harness":"claude","model":"opus"},
                 "fixer":{"harness":"claude","model":"opus"},
                 "pinned_deploy":{"harness":"claude","model":"opus","pinned":true},
-                "only_agy":{"harness":"claude","model":"opus","fallback":["agy/gemini-4-neon-high"]}
+                "only_agy":{"harness":"claude","model":"opus","fallback":["agy/gemini-4-neon-high"]},
+                "agyrole":{"harness":"antigravity","model":"gemini-4-neon-high","fallback":["root/glm-5.3"]}
             }}"#,
         )
         .unwrap();
@@ -8701,6 +8716,13 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         let argv = std::fs::read_to_string(&claude_argv).unwrap_or_default();
         let last = argv.lines().nth(argv0).unwrap_or_default();
         assert!(last.contains("--model claude-opus-5-5"), "claude ran with the pinned model: {last}");
+        clear_usage();
+
+        // 2b'. not only claude: an agy role whose chain names the root stops with the named error
+        let (res, _) = run_one(st.clone(), "Agy role", "agyrole", None, "AGY_QUOTA please").await;
+        let err = res.expect_err("agy out, glm not allowed");
+        assert!(err.starts_with("engine policy: ") && err.contains("antigravity/gemini-4-neon-high"), "{err}");
+        assert!(seen_models.lock().unwrap().is_empty(), "root never called for a non-coordinator role");
         clear_usage();
 
         // 2c. EVERY provider state, one claude-pinned review session each (explicit model, the
@@ -9007,7 +9029,7 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         st.harness_models.lock().unwrap().insert("claude".into(), vec!["fable".into(), "opus".into(), "sonnet".into()]);
         let body = |r: Response| async move { serde_json::from_slice::<Value>(&axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap()).unwrap() };
         let d = body(get_agent(State(st.clone()), Path("lead".into())).await).await;
-        assert_eq!(d["fallback"], json!(["antigravity/gemini-4-neon-high", "root/glm-5.3"]));
+        assert_eq!(d["fallback"], json!(["antigravity/gemini-4-neon-high"]));
         assert_eq!(d["fallback_effective"], json!(["antigravity/gemini-4-neon-high"]), "a claude role's effective chain is agy neon only: never glm (owner policy 11-29)");
         assert_eq!(d["fallback_cap"], 3);
         assert!(d["customizable"].as_array().unwrap().contains(&json!("fallback")));
@@ -9047,7 +9069,7 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         let d = body(put_agent(State(st.clone()), Path("lead".into()), Json(json!({ "fallback": [] }))).await).await;
         assert_eq!((d["fallback"].clone(), d["fallback_effective"].clone()), (json!([]), json!(["antigravity/gemini-4-neon-high"])), "automatic: Claude out -> agy neon (owner policy: never the root)");
         let all = list_agents(State(st.clone())).await.0;
-        assert!(all.as_array().unwrap().iter().any(|a| a["name"] == "build" && a["fallback"] == json!(["root/glm-5.3", "claude/sonnet"])));
+        assert!(all.as_array().unwrap().iter().any(|a| a["name"] == "build" && a["fallback"] == json!(["claude/sonnet"])));
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&sdir);
     }
