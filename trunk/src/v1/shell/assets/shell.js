@@ -1162,7 +1162,7 @@ async function devicesPage() {
     meta.className = 'meta';
     const sys = (rt.os || '') + (rt.arch ? ' ' + rt.arch : '');
     const items = [sys.trim(), rt.version ? 'v' + String(rt.version).replace(/^v/, '') : '', rt.door ? 'your door' : '',
-      rt.online ? '' : 'last seen ' + fmtWhen(rt.last_seen), 'joined ' + (rt.enrolled_at ? new Date(rt.enrolled_at).toLocaleDateString([], { day: 'numeric', month: 'short' }) : 'never')];
+      rt.online ? '' : 'last seen ' + fmtWhen(rt.last_seen), rt.enrolled_at ? 'joined ' + new Date(rt.enrolled_at).toLocaleDateString([], { day: 'numeric', month: 'short' }) : ''];
     for (const t of items) {
       if (!t) continue;
       const sp = document.createElement('span');
