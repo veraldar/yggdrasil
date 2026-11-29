@@ -129,10 +129,10 @@ account keeps its codes as a second factor: MUST NOT CHANGE 13).
 | Call | Body → answer |
 |---|---|
 | `GET /t/state` | once claimed adds `methods:["password"\|"passkey",…]`, `recovery_signin:bool` (unclaimed: neither key) |
-| `GET /t/account` | adds `methods`, `recovery_signin`; `passkeys[]` items add `backed_up: true\|false\|null` |
+| `GET /t/account` | adds `methods`, `recovery_signin`, `single_device` (the M4 warning, see below); `passkeys[]` items add `backed_up: true\|false\|null` |
 | `POST /t/claim/ticket` | adds `qr_svg`: the claim link `<public_url>/claim#t=<ticket>` as an inline SVG (no `style=`) |
 | `POST /t/claim/passkey/begin` | `{ticket}` (approved) → `{challenge, options:{publicKey}}`; user `owner`, display `<host> owner`; bad ticket `401 why:ticket`, not approved `409 why:state`, claimed `410 why:claimed`, too many prompts `429 why:busy` |
-| `POST /t/claim/passkey/finish` | `{ticket, challenge, credential, name?}` → `{recovery_codes[10] (16 chars, XXXX-XXXX-XXXX-XXXX), device, next:"/", passkey:{id,name,backed_up}, single_device}` + cookies; one transaction (account with no email and no password, role admin + passkey + codes); the device is `created_via:"claim"`, admin, fresh. Refusals as begin, plus a challenge begun under another ticket / used / expired `401 why:challenge`, a refused registration (no UV, wrong origin …) `400 why:passkey` (audit `passkey.add_fail`), a race lost `410 why:claimed` |
+| `POST /t/claim/passkey/finish` | `{ticket, challenge, credential, name?}` → `{recovery_codes[10] (16 chars, XXXX-XXXX-XXXX-XXXX), device, next:"/", passkey:{id,name,backed_up}, single_device}` + cookies; one transaction (account with no email and no password, role admin + passkey + codes + `claimed_at`); the device is `created_via:"claim"`, admin, fresh. Refusals as begin, plus a challenge begun under another ticket / used / expired `401 why:challenge`, a refused registration (no UV, wrong origin …) `400 why:passkey` (audit `passkey.add_fail`), a race lost `410 why:claimed` |
 | `POST /t/auth/recovery` | `{code}` → `{ok, device, next:"/account#passkeys", recovery_left}` + cookies (an admin device, fresh). Only when the sole active account has `recovery_signin`; otherwise exactly a wrong code: `401 {"error":"that code is not right","why":"code"}`, nothing used up. Unclaimed `409 why:unclaimed`, lockdown `403 why:lockdown`. The network lock only (20 wrong per /24 per hour → `429`), never the account's second-factor lock |
 | `POST /t/auth/recover/passkey/begin` | `{ticket}` (from `trunk-ctl account recover`) → `{challenge, options}` (existing passkeys excluded); dead/used/expired ticket `401 why:ticket`; unclaimed `409`; lockdown `403`; 16 passkeys `409 why:full` |
 | `POST /t/auth/recover/passkey/finish` | `{ticket, challenge, credential, name?}` → `{ok, device, next:"/account#passkeys", recovery_codes[10], passkey:{id,name,backed_up}}` + cookies. One transaction: the ticket is burned (once — a racing second finish gets `401 why:ticket`), the new passkey, 10 new codes (the old ones die; 16 chars for a password-less account, else 8). The device is admin and fresh; the old passkeys stay listed |
@@ -172,6 +172,9 @@ ticket), `trunk.unclaim`.
   one use; a new one kills the old; only its sha256 in meta `recover_hash` + `recover_expires`), then the
   QR with `--qr`, then one line. Unclaimed → exit 1, `this trunk is not claimed — there is no account to
   recover …`.
+- `trunk-ctl account reset-password` on an account with no email (a passkey account) → exit 1, `… has no
+  email: it signs in with a passkey — use sudo trunk-ctl account recover --qr …` (a password there could not
+  be used to sign in and would switch the recovery-code sign-in off).
 - `trunk-ctl unclaim` → what would go (account label — the email or `owner` —, computers, devices) and
   `nothing changed — to do it: sudo trunk-ctl unclaim --yes`; exit 0. `trunk-ctl unclaim --yes` → `trunk
   unclaimed: …`; works in a lockdown and lifts it. Unclaimed → exit 1.
