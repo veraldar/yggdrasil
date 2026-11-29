@@ -411,6 +411,9 @@ test('G3.6 storyboard end to end (15 steps)', async ({ browser, request }) => {
       localStorage.setItem('bifrost-first-turn', '1');
     });
     await phone.reload();
+    // the merged app (tree-next 8164f8cd, in v1.0.0) may land on /roots until a root is picked: pick the door root
+    await phone.waitForTimeout(1500);
+    if (new URL(phone.url()).pathname === '/roots') await phone.getByRole('button', { name: /home/ }).first().tap();
     await expect(phone.getByRole('button', { name: 'new session', exact: true })).toBeVisible({ timeout: 20_000 });
     const word = `G36-TURN-${Date.now().toString(36)}`;
     await phone.getByRole('button', { name: 'new session', exact: true }).tap();
@@ -521,7 +524,8 @@ test('G3.6 storyboard end to end (15 steps)', async ({ browser, request }) => {
     await expect(pageC.locator('#p-joined')).toBeVisible({ timeout: 10_000 });
     await pageC.waitForURL(`${BASE}/`, { timeout: 30_000 });
     await pageC.waitForLoadState('domcontentloaded');
-    expect(new URL(pageC.url()).pathname, 'the QR phone lands in the app by itself').toBe('/');
+    // the merged app (tree-next 8164f8cd) may show its roots page first: / or /roots is the app
+    expect(new URL(pageC.url()).pathname, 'the QR phone lands in the app by itself').toMatch(/^\/(roots)?$/);
     await noOverflow360(pageC, 'QR phone landing /');
     await cP.close();
     // the admin's /pair page renders at 360 px
