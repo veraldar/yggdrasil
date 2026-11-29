@@ -2,10 +2,11 @@
  *  or its 413 `{error, limit}` (the composer shows that error word for word). */
 import { brainDown, passJson } from '@/lib/brain-files';
 import { ocRaw } from '@/lib/oc';
+import { idem } from '@/lib/idem';
 
 export const dynamic = 'force-dynamic';
 
-export async function POST(req: Request) {
+async function post(req: Request) {
   const b = (await req.json().catch(() => null)) as Record<string, unknown> | null;
   const size = b?.size;
   if (!b || typeof b.name !== 'string' || typeof size !== 'number' || !(size >= 0)) {
@@ -26,3 +27,6 @@ export async function POST(req: Request) {
     return brainDown();
   }
 }
+
+/** a request the phone's worker sent twice (tunnel, then TLS) runs once (lib/idem.ts) */
+export const POST = idem(post);

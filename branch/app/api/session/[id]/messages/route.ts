@@ -21,6 +21,7 @@ import { enqueue, queuedItems } from '@/lib/oc-queue';
 import { bustSearchResults, bustTranscript, stripCtx } from '@/lib/oc-transcript';
 import { ensureWatchdog, lastEventAt } from '@/lib/oc-watchdog';
 import { PENDING_TTL_MS } from '@/lib/pending-ttl';
+import { idem } from '@/lib/idem';
 
 export const dynamic = 'force-dynamic';
 
@@ -250,7 +251,7 @@ const g = globalThis as unknown as {
 const SENT = (g.__ozSendKeys ??= new Map());
 const SEND_KEY = /^[A-Za-z0-9_-]{8,64}$/;
 
-export async function POST(req: Request, ctx: { params: Promise<{ id: string }> }) {
+async function post(req: Request, ctx: { params: Promise<{ id: string }> }) {
   const body = await req.json().catch(() => null);
   const key = typeof body?.key === 'string' && SEND_KEY.test(body.key) ? `${body.key}` : '';
   if (!key) return send(req, ctx, body);
@@ -343,3 +344,6 @@ async function send(req: Request, ctx: { params: Promise<{ id: string }> }, body
     return sessionGone(e) ?? NextResponse.json({ error: String(e) }, { status: 500 });
   }
 }
+
+/** a request the phone's worker sent twice (tunnel, then TLS) runs once (lib/idem.ts) */
+export const POST = idem(post);

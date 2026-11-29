@@ -8,7 +8,7 @@
  * A new sw.js takes over AT ONCE — skipWaiting + clients.claim below, registered with
  * updateViaCache 'none' (the browser fetches sw.js past its HTTP cache on every page load and
  * every update() the app's FreshReload asks for). */
-const SW_VERSION = '2026-11-29.1';
+const SW_VERSION = '2026-11-29.2';
 
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil((async () => {
@@ -214,7 +214,13 @@ async function viaPinned(e) {
   // fix-it PATCH and prompt, everything with a body). The fallback must get
   // the request UNREAD — so the original is never touched here.
   const raw = e.request.clone();
-  const body = ['GET', 'HEAD'].includes(e.request.method) ? null : await raw.arrayBuffer();
+  const hasBody = !['GET', 'HEAD'].includes(e.request.method);
+  const body = hasBody ? await raw.arrayBuffer() : null;
+  // ONE ID FOR BOTH COPIES (integrator 11-29): a tunnel that delivered the request but lost its
+  // answer, then the network fallback below, would run it twice (a message twice, a second
+  // session). The app runs an id once and answers the copy with the first result (lib/idem.ts).
+  const idem = hasBody && !e.request.headers.has('x-bifrost-idem') ? newIdem() : '';
+  if (idem) headers.push(['x-bifrost-idem', idem]);
   const ch = new MessageChannel();
   const answer = new Promise((done) => {
     ch.port1.onmessage = (m) => done(m.data);
@@ -229,7 +235,21 @@ async function viaPinned(e) {
   }
   if (a && a.state === 'refused') return refused('the box key did not match the pairing QR');
   if (a && a.state === 'reconnecting') return reconnecting();
-  return fetch(e.request); // the channel could not carry it: the trunk's TLS, as before
+  // the channel could not carry it: the trunk's TLS, as before — the same request id with it
+  if (idem && e.request.mode !== 'navigate') {
+    const h = new Headers(e.request.headers);
+    h.set('x-bifrost-idem', idem);
+    return fetch(new Request(e.request, { headers: h }));
+  }
+  return fetch(e.request);
+}
+
+function newIdem() {
+  try {
+    return self.crypto.randomUUID().replace(/-/g, '');
+  } catch {
+    return Math.random().toString(36).slice(2) + Date.now().toString(36);
+  }
 }
 
 self.addEventListener('fetch', (e) => {

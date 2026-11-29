@@ -24,6 +24,7 @@ import { ROOT_NAME } from '@/lib/roots';
 import { runState } from '@/lib/run-state';
 import { slugify } from '@/lib/slug';
 import { MAIN_SLUG } from '@/lib/tree-first';
+import { idem } from '@/lib/idem';
 
 export const dynamic = 'force-dynamic';
 
@@ -227,7 +228,7 @@ export async function GET() {
   }
 }
 
-export async function POST(req: Request) {
+async function post(req: Request) {
   try {
     const body = await req.json();
     // continue a terminal's conversation here: {attach: {kind, id, cwd, title?}} → THE bifrost
@@ -317,3 +318,6 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: String(e) }, { status: 500 });
   }
 }
+
+/** a request the phone's worker sent twice (tunnel, then TLS) runs once (lib/idem.ts) */
+export const POST = idem(post);
