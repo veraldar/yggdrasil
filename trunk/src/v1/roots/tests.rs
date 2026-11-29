@@ -349,3 +349,40 @@ fn enroll_limits_and_input_cleaning() {
     assert_eq!(codes, vec![200, 200, 429], "5 per 10 minutes per address");
     let _ = std::fs::remove_dir_all(&t.dir);
 }
+
+#[test]
+fn unclaim_cuts_a_live_root_for_good_and_its_keys_stay_refused() {
+    // v1.1 U1.3: a root that is online when the trunk is unclaimed gets `root.revoked`, its link stays
+    // down, and its old keys are refused at enrol (409)
+    let t = trunk();
+    let admin = t.token("dev_admin", "admin");
+    let member = t.token("dev_member", "member");
+    let a = installer();
+    let (_, start) = t.call("POST", "/t/roots/enroll", Some(&enroll_body(&a, "alpha-box", true)), None, false);
+    let (eid, secret) = (start["id"].as_str().unwrap().to_string(), start["poll_secret"].as_str().unwrap().to_string());
+    let (st, ok) = t.call("POST", &format!("/t/roots/enroll/{eid}/approve"), Some(&json!({ "name": "Alpha" })), Some(&admin), true);
+    assert_eq!(st, 200, "{ok}");
+    let (_, result) = t.call("POST", &format!("/t/roots/enroll/{eid}/poll"), Some(&json!({ "secret": secret })), None, false);
+    let (la, state_a) = link(&t, &result, &a.root_key, fake_app("alpha"));
+    wait("alpha linked", || la.is_up());
+    // the gates first: a member, a wrong name — nothing changes
+    assert_eq!(t.call("POST", "/t/unclaim", Some(&json!({ "confirm": "trunk.test" })), Some(&member), true).0, 403);
+    assert_eq!(t.call("POST", "/t/unclaim", Some(&json!({ "confirm": "trunk" })), Some(&admin), true).0, 400);
+    assert_eq!(t.call("POST", "/t/unclaim", Some(&json!({ "confirm": "trunk.test" })), Some(&admin), false).0, 403, "a write needs the Origin");
+    assert!(la.is_up());
+    let t0 = Instant::now();
+    let (st, r) = t.call("POST", "/t/unclaim", Some(&json!({ "confirm": "Trunk.Test" })), Some(&admin), true);
+    assert_eq!((st, r["roots_revoked"].as_i64(), r["next"].as_str()), (200, Some(1), Some("/claim")), "{r}");
+    wait("alpha revoked", || StateFile::read(&state_a).is_some_and(|s| s.link.state == "revoked") && !la.is_up());
+    println!("POST /t/unclaim → the root's link revoked in {} ms", t0.elapsed().as_millis());
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(!la.is_up(), "the link stays down");
+    assert_eq!(StateFile::read(&state_a).map(|s| s.link.state), Some("revoked".to_string()));
+    assert_eq!(t.call("POST", "/t/roots/enroll", Some(&enroll_body(&a, "alpha-box", true)), None, false).0, 409, "its old keys are refused");
+    let (_, s) = t.call("GET", "/t/state", None, None, false);
+    assert_eq!((s["claimed"].as_bool(), s["has_roots"].as_bool()), (Some(false), Some(false)), "{s}");
+    assert_eq!(t.call("GET", "/t/me/roots", None, Some(&admin), false).0, 401, "the old token is dead");
+    let why: String = t.st.db.with(|c| c.query_row("SELECT revoked_why FROM roots", [], |r| r.get(0))).unwrap();
+    assert_eq!(why, "trunk unclaimed");
+    let _ = std::fs::remove_dir_all(&t.dir);
+}
