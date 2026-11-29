@@ -508,6 +508,9 @@ fn start(st: &AppState, caller: &str, input: &Value) -> Out {
     };
     let model = input["model"].as_str().filter(|m| !m.is_empty());
     let variant = input["variant"].as_str().filter(|v| !v.is_empty());
+    if let Some(e) = crate::start_glm_refusal(st, &title, Some(&profile), engine, model) {
+        return err(e);
+    }
     let info = crate::new_session_on(st, &title, Some(caller), Some(&profile), engine, model, variant);
     let sid = info["id"].as_str().unwrap_or_default().to_string();
     let on = info["engine"].as_str().filter(|e| *e != "root").map(|e| format!(" on {e}")).unwrap_or_default();

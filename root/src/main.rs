@@ -603,6 +603,21 @@ const CLAUDE_POLICY_MODEL: &str = "claude-opus-5-5";
 /// The one fallback of a claude session: Antigravity's neon (never the root's GLM).
 const CLAUDE_POLICY_FALLBACK_MODEL: &str = "gemini-4-neon-high";
 
+/// Owner policy 11-29: glm serves the coordinator ONLY. Every path that could stamp or serve a glm
+/// model on another role goes through `glm_barred` (session start, engine/model/role switches,
+/// every turn, every fallback hop).
+fn is_glm(model: &str) -> bool {
+    model.to_ascii_lowercase().contains("glm")
+}
+
+fn glm_barred_for_role(role: &str, model: &str) -> bool {
+    role != "coordinator" && is_glm(model)
+}
+
+fn glm_refusal(role: &str, what: &str) -> String {
+    format!("engine policy: {what} would run the {role} role on glm — glm serves the coordinator only; pick Claude Code or Antigravity")
+}
+
 fn policy_model(k: harness::Kind, m: String) -> String {
     if k == harness::Kind::Claude && matches!(m.as_str(), "opus" | "default" | "") {
         CLAUDE_POLICY_MODEL.into()
@@ -1008,8 +1023,17 @@ fn new_session_on(st: &AppState, title: &str, parent: Option<&str>, agent: Optio
             None => prof.and_then(|p| p.harness.as_deref()).and_then(harness::Kind::parse),
         }
     };
+    let mut model_id = engine_model(st, prof, kind, model, engine.is_some() || legacy.is_some());
+    // glm is the coordinator's alone: a role whose own default lands on the root's glm starts on
+    // Antigravity neon instead (an explicit engine=root request is refused by the callers)
+    let kind = if kind.is_none() && glm_barred_for_role(&pname, &model_id) {
+        eprintln!("engine policy: role {pname} defaulted to the root ({model_id}) — starting it on antigravity");
+        model_id = engine_model(st, prof, Some(harness::Kind::Antigravity), None, true);
+        Some(harness::Kind::Antigravity)
+    } else {
+        kind
+    };
     info["engine"] = json!(engine_word(kind));
-    let model_id = engine_model(st, prof, kind, model, engine.is_some() || legacy.is_some());
     match kind {
         None => {
             let variant = variant
@@ -1068,6 +1092,9 @@ async fn create_session(State(st): State<AppState>, body: Option<Json<Value>>) -
     }
     if engine.is_some_and(|e| profiles::engine_name(e) != Some("root")) && is_main_title(title) {
         return bad_request("MAIN runs on the root");
+    }
+    if let Some(e) = start_glm_refusal(&st, title, body["agent"].as_str(), engine, model) {
+        return bad_request(&e);
     }
     let mut info = new_session_on(&st, title, body["parentID"].as_str(), body["agent"].as_str(), engine, model, body["variant"].as_str());
     // deploy-rule pinning: a pinned session never falls back to another harness on quota
@@ -2183,6 +2210,13 @@ async fn switch_model(State(st): State<AppState>, Path(id): Path<String>, Json(b
     let (Some(mid), Some(pid)) = (body["model"]["id"].as_str(), body["model"]["providerID"].as_str()) else {
         return bad_request("model needs id + providerID");
     };
+    {
+        let info = st.sessions.lock().unwrap().get(&id).map(|s| s.info.clone()).unwrap_or(Value::Null);
+        let role = profile_of(&st, &info).name;
+        if glm_barred_for_role(&role, mid) {
+            return bad_request(&glm_refusal(&role, &format!("model {mid}")));
+        }
+    }
     // a session on a harness picks from that harness's models (providerID = the harness)
     if matches!(pid, "claude" | "opencode" | "codex" | "antigravity") {
         let info = st.sessions.lock().unwrap().get(&id).map(|s| s.info.clone());
@@ -2278,6 +2312,11 @@ async fn switch_agent(State(st): State<AppState>, Path(id): Path<String>, Json(b
     let on = engine_of(&st, &info);
     let home = target.harness.as_deref().and_then(harness::Kind::parse) == on;
     let stamp = (home && profiles::legacy_engine(name).is_none()).then(|| agent_model_stamp(&st, &target)).filter(|_| target.model.is_some() || (on.is_none() && target.variant.is_some()));
+    if let Some(m) = stamp.as_ref().and_then(|m| m["id"].as_str()) {
+        if glm_barred_for_role(&target.name, m) {
+            return bad_request(&glm_refusal(&target.name, &format!("its default model {m}")));
+        }
+    }
     match with_session(&st, &id, |s| {
         s.info["agent"] = json!(target.name);
         if let Some(o) = s.info.as_object_mut() {
@@ -2315,6 +2354,16 @@ async fn switch_engine(State(st): State<AppState>, Path(id): Path<String>, Json(
     }
 }
 
+/// A session start that names the root (with glm, or no model = glm) for a non-coordinator role.
+pub(crate) fn start_glm_refusal(st: &AppState, title: &str, agent: Option<&str>, engine: Option<&str>, model: Option<&str>) -> Option<String> {
+    if is_main_title(title) || agent == Some("coordinator") || engine.and_then(profiles::engine_name) != Some("root") {
+        return None;
+    }
+    let role = agent.filter(|a| crate::agent(st, a).is_some()).unwrap_or("build");
+    let m = model.map(str::to_string).unwrap_or_else(|| st.config.model.clone());
+    glm_barred_for_role(role, &m).then(|| glm_refusal(role, "engine=root"))
+}
+
 /// Moves a session onto `engine` (see `switch_engine`); `Err` = the refusal to answer.
 fn set_engine(st: &AppState, id: &str, engine: &str, model: Option<&str>) -> Result<Value, Response> {
     let Some(name) = profiles::engine_name(engine) else {
@@ -2339,6 +2388,9 @@ fn set_engine(st: &AppState, id: &str, engine: &str, model: Option<&str>) -> Res
     }
     let role = profile_of(st, &info);
     let model_id = engine_model(st, Some(&role), kind, model, true);
+    if kind.is_none() && glm_barred_for_role(&role.name, &model_id) {
+        return Err(bad_request(&glm_refusal(&role.name, &format!("moving to the root ({model_id})"))));
+    }
     with_session(st, id, |s| {
         if let Some(o) = s.info.as_object_mut() {
             // manual engine switch sets a new home engine — never let restore_home revert it
@@ -4385,6 +4437,11 @@ async fn run_turn(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_ms: u
     let mut fb_steps: Vec<Value> = Vec::new();
     let outcome = {
         let fut = async {
+            // glm is the coordinator's alone: a session of any other role that would be served
+            // glm (an old root session, a stamp left by an earlier release) stops here, named
+            if first.engine.is_none() && glm_barred_for_role(&prof.name, &first.model) {
+                return Err(glm_refusal(&prof.name, &format!("this session's engine root/{}", first.model)));
+            }
             // moves the turn onto `to`: the home engine parked, the step on record, the streamed
             // error text gone (steps already done stay — they happened), one line to the owner
             let mut take_over = |run: &mut Run, cur: &Target, to: &Target, reason: String, skipped: Vec<Value>, steps: &mut Vec<Value>| {
@@ -4398,6 +4455,8 @@ async fn run_turn(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_ms: u
                 );
                 stash_home(st, id);
                 apply_fallback(st, id, &prof, to);
+                // the card names who serves NOW (it used to catch up only when the turn ended)
+                record_serving_engine(st, id, engine_word(to.engine), &to.model);
                 run.text.clear();
                 if run.tool_count() == 0 {
                     // (the lines about earlier moves of this turn stay)
@@ -7131,15 +7190,16 @@ mod image_tests {
         let id = on_agy["id"].as_str().unwrap();
         assert_eq!(engine_of(&st, &info_of(&st, id)), Some(harness::Kind::Antigravity));
         assert_eq!(session_profile(&st, id).prompt, profiles::LEAD_PROMPT);
-        // a lead on the root: the root's model, the role's thinking
+        // a lead on the root would be glm: refused at the door (glm is the coordinator's alone),
+        // and never stamped whatever else creates it
+        assert!(start_glm_refusal(&st, "lead on root", Some("lead"), Some("root"), None).unwrap().contains("glm serves the coordinator only"));
+        assert!(start_glm_refusal(&st, "[MAIN]", Some("coordinator"), Some("root"), None).is_none());
         let on_root = new_session_on(&st, "lead on root", None, Some("lead"), Some("root"), None, None);
-        assert_eq!(on_root["engine"], "root");
-        assert_eq!(on_root["model"]["id"], "glm-5.3");
-        assert!(on_root.get("harness").is_none());
-        assert_eq!(engine_of(&st, &on_root), None);
-        // a build: the root by default; a fix with Claude: opus (Claude Code's default)
+        assert_eq!(on_root["engine"], "antigravity");
+        assert!(!on_root["model"]["id"].as_str().unwrap().contains("glm"));
+        // a build whose default is the root (glm): starts on Antigravity neon, never on glm
         let b = new_session(&st, "a build", None, Some("build"), None, None);
-        assert_eq!((b["engine"].as_str(), b["model"]["id"].as_str()), (Some("root"), Some("glm-5.3")));
+        assert_eq!((b["engine"].as_str(), b["model"]["id"].as_str()), (Some("antigravity"), Some("gemini-4-neon-high")));
         let fx = new_session_on(&st, "fix with claude", None, Some("fix"), Some("claude"), None, None);
         assert_eq!(fx["model"], json!({ "id": "claude-opus-5-5", "providerID": "claude" }));
         // MAIN runs on the root whatever is asked
@@ -7148,7 +7208,7 @@ mod image_tests {
         // the role's default moves later: a session keeps the engine it was stamped with
         st.config.profiles.write().unwrap().upsert("lead", &json!({"harness": "root", "model": "glm-5.2"})).unwrap();
         assert_eq!(engine_of(&st, &info_of(&st, lead["id"].as_str().unwrap())), Some(harness::Kind::Claude));
-        assert_eq!(new_session(&st, "a new lead", None, Some("lead"), None, None)["engine"], "root");
+        assert_eq!(new_session(&st, "a new lead", None, Some("lead"), None, None)["engine"], "antigravity", "a role defaulting to the root's glm starts off it");
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&sdir);
     }
@@ -7161,11 +7221,10 @@ mod image_tests {
         let agent_desc = start_schema["function"]["parameters"]["properties"]["agent"]["description"].as_str().unwrap();
         assert!(agent_desc.contains("marketer:"), "session_start schema lists marketer: {agent_desc}");
 
-        // direct creation: marketer starts on its default engine (root)
+        // direct creation: marketer's default is the root's glm — it starts on Antigravity instead
         let m = new_session(&st, "Launch copy", None, Some("marketer"), None, None);
-        assert_eq!((m["agent"].as_str(), m["engine"].as_str()), (Some("marketer"), Some("root")));
-        assert_eq!(m["model"]["id"], "glm-5.3");
-        assert!(m.get("harness").is_none());
+        assert_eq!((m["agent"].as_str(), m["engine"].as_str()), (Some("marketer"), Some("antigravity")));
+        assert!(!m["model"]["id"].as_str().unwrap().contains("glm"));
         let mid = m["id"].as_str().unwrap();
         assert_eq!(session_profile(&st, mid).name, "marketer");
         assert!(session_profile(&st, mid).prompt.starts_with(profiles::MARKETER_PROMPT));
@@ -7192,7 +7251,7 @@ mod image_tests {
             .find(|s| s.info["title"] == "Release post")
             .map(|s| s.info.clone())
             .expect("marketer session created");
-        assert_eq!((started["agent"].as_str(), started["engine"].as_str()), (Some("marketer"), Some("root")));
+        assert_eq!((started["agent"].as_str(), started["engine"].as_str()), (Some("marketer"), Some("antigravity")));
         assert_eq!(started["parentID"].as_str(), Some(main.as_str()));
 
         // marketer spawns its own research sub-session, which reports back to marketer (not MAIN)
@@ -7214,7 +7273,7 @@ mod image_tests {
             .map(|s| s.info.clone())
             .expect("research sub-session created");
         let res_id = research["id"].as_str().unwrap().to_string();
-        assert_eq!((research["agent"].as_str(), research["engine"].as_str()), (Some("research"), Some("root")));
+        assert_eq!((research["agent"].as_str(), research["engine"].as_str()), (Some("research"), Some("antigravity")));
         assert_eq!(research["parentID"].as_str(), Some(mkt_id.as_str()));
         assert!(matches!(tree::report_target(&st, &res_id, None), Some(tree::Target::Local(ref p)) if p == &mkt_id),
             "research child reports back to marketer");
@@ -7229,12 +7288,11 @@ mod image_tests {
         let fx = new_session_on(&st, "a fix", None, Some("fix"), Some("claude"), None, None);
         let id = fx["id"].as_str().unwrap().to_string();
         with_session(&st, &id, |s| s.info["harness"]["id"] = json!("conv-1"));
-        // Claude Code → root: the root's model, no harness conversation
-        let i = set_engine(&st, &id, "root", None).map_err(|_| "refused").unwrap();
-        assert_eq!((i["agent"].as_str(), i["engine"].as_str(), i["model"]["id"].as_str()), (Some("fix"), Some("root"), Some("glm-5.3")));
-        assert_eq!(i["model"]["variant"], "high");
-        assert!(i.get("harness").is_none());
-        // → Claude Code with a model asked for: a fresh conversation there
+        // Claude Code → root would be glm: refused for any role but the coordinator
+        assert!(set_engine(&st, &id, "root", None).is_err(), "glm serves the coordinator only");
+        assert_eq!(info_of(&st, &id)["engine"], "claude", "a refused switch changes nothing");
+        // → Antigravity, then Claude Code with a model asked for: a fresh conversation there
+        set_engine(&st, &id, "antigravity", None).map_err(|_| "refused").unwrap();
         let i = set_engine(&st, &id, "claude", Some("sonnet")).map_err(|_| "refused").unwrap();
         assert_eq!(i["model"], json!({ "id": "sonnet", "providerID": "claude" }));
         assert_eq!(i["harness"], json!({ "kind": "claude" }), "the new engine starts fresh");
@@ -8725,6 +8783,35 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         assert!(seen_models.lock().unwrap().is_empty(), "root never called for a non-coordinator role");
         clear_usage();
 
+        // 2d. every other door to glm is shut: a stale root/glm session of a non-coordinator role
+        //     stops at its turn with the named error (root never called), a model switch to glm is
+        //     refused, and the coordinator alone still runs on the root's glm
+        let stale = new_session_on(&st, "Stale glm review", None, Some("review"), Some("claude"), None, None);
+        let stale_id = stale["id"].as_str().unwrap().to_string();
+        with_session(&st, &stale_id, |s| {
+            s.info["engine"] = json!("root");
+            s.info["model"] = json!({ "id": "glm-5.3", "providerID": "yggdrasil", "variant": "high" });
+            if let Some(o) = s.info.as_object_mut() { o.remove("harness"); }
+        });
+        let umsg = make_message(&stale_id, "user", vec![text_part("go on")]);
+        let tid = umsg["info"]["id"].as_str().unwrap().to_string();
+        with_session(&st, &stale_id, |s| s.messages.push(umsg));
+        let (tx, _rx) = mpsc::channel(8);
+        let err = run_turn(&st, &stale_id, &tx, 0, false, &tid).await.expect_err("a review on glm must stop");
+        assert!(err.starts_with("engine policy: ") && err.contains("glm serves the coordinator only") && err.contains("review"), "{err}");
+        assert!(seen_models.lock().unwrap().is_empty(), "root never called for a review");
+        let r = switch_model(State(st.clone()), Path(stale_id.clone()), Json(json!({ "model": { "id": "glm-5.3", "providerID": "yggdrasil" } }))).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+        let main = new_session_on(&st, "[MAIN]", None, None, None, None, None);
+        let main_id = main["id"].as_str().unwrap().to_string();
+        let umsg = make_message(&main_id, "user", vec![text_part("hello coordinator")]);
+        let tid = umsg["info"]["id"].as_str().unwrap().to_string();
+        with_session(&st, &main_id, |s| s.messages.push(umsg));
+        let res = run_turn(&st, &main_id, &tx, 0, false, &tid).await.expect("the coordinator runs on the root");
+        assert!(message_text(&res).starts_with("SERVED-BY-ROOT:glm"), "{}", message_text(&res));
+        seen_models.lock().unwrap().clear();
+        clear_usage();
+
         // 2c. EVERY provider state, one claude-pinned review session each (explicit model, the
         //     11-29 case: "claude requested + opus unavailable"): whatever is up or down, the root
         //     is never called and neither the session record, the card nor the reply's meta ever
@@ -8830,10 +8917,11 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         stash_home(&st, &sid_sw);
         apply_fallback(&st, &sid_sw, &profile_of(&st, &json!({ "agent": "fix" })), &Target { engine: Some(harness::Kind::Antigravity), model: "gemini-4-neon-high".into(), variant: None });
         assert!(st.sessions.lock().unwrap().get(&sid_sw).unwrap().info["home"].is_object());
-        set_engine(&st, &sid_sw, "root", Some("glm-5.3")).expect("manual switch to root");
+        assert!(set_engine(&st, &sid_sw, "root", Some("glm-5.3")).is_err(), "no manual switch of a fix onto glm");
+        set_engine(&st, &sid_sw, "antigravity", None).expect("manual switch to agy");
         assert!(st.sessions.lock().unwrap().get(&sid_sw).unwrap().info.get("home").is_none(), "set_engine must clear stashed home");
         restore_home(&st, &sid_sw);
-        assert_eq!(st.sessions.lock().unwrap().get(&sid_sw).unwrap().info["engine"], "root", "restore_home must not revert manual switch");
+        assert_eq!(st.sessions.lock().unwrap().get(&sid_sw).unwrap().info["engine"], "antigravity", "restore_home must not revert manual switch");
 
         // 9. claude out for hours + agy out: the policy stops the turn now with the providers named
         //    (no hours-long wait, no ~92% root "high" fallback to glm)
