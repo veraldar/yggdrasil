@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect } from 'react';
+import { checkWorker } from '@/lib/sw-swap';
 import { wireBusy } from '@/lib/wire';
 
 /** The build this tab RUNS: Next writes it into the page's own flight data (`"b":"<id>"`, the
@@ -32,9 +33,9 @@ const BOOT = typeof window !== 'undefined' ? ownBuild() : null;
  *    · a check the channel ate is tried again (10 s) while the tab is visible, and the moment
  *      the channel is back; a visible tab also looks every five minutes;
  *    · the reload waits while a file or a report is on its way (lib/wire.ts);
- *    · the service worker is asked to update at the same moments (it takes over at once:
- *      skipWaiting + clients.claim, public/sw.js). Drafts are persisted: a reload costs a
- *      flicker. */
+ *    · the service worker is asked to update at the same moments, and a new one that waits
+ *      behind the old gets the page to step aside (lib/sw-swap.ts). Drafts are persisted: a
+ *      reload costs a flicker. */
 export function FreshReload() {
   useEffect(() => {
     const key = 'oz-build';
@@ -54,10 +55,8 @@ export function FreshReload() {
     };
     const check = async () => {
       if (document.hidden || reloading) return;
-      void navigator.serviceWorker
-        ?.getRegistration()
-        .then((r) => r?.update())
-        .catch(() => {});
+      // a new worker: fetched now, and the page steps aside for it if the old one holds it back
+      void checkWorker();
       try {
         const r = await fetch('/api/build', {
           cache: 'no-store',

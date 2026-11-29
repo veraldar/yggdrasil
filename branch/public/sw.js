@@ -54,6 +54,11 @@ self.addEventListener('message', (e) => {
     e.ports[0].postMessage(SW_VERSION);
     return;
   }
+  // a page stepping aside for this worker (lib/sw-swap.ts): take over now
+  if (e.data && e.data.bifrostSkipWaiting) {
+    self.skipWaiting();
+    return;
+  }
   if (e.data && e.data.bifrostPinGone && e.source) {
     // the page is going away (close, navigate): it cannot carry a tunnel any more
     pinnedIds.delete(e.source.id);

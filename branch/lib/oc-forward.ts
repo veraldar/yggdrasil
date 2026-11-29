@@ -17,6 +17,8 @@ export type SendBody = {
   /** files the brain keeps (uploaded through /api/file/upload): REF each */
   refs?: FileRef[];
   modality?: string;
+  /** the phone's key for this turn: the brain runs a turn with a key it has seen once */
+  key?: string;
 };
 
 export function buildParts(body: SendBody): any[] {
@@ -83,6 +85,7 @@ export function forward(sid: string, slug: string, body: SendBody, isRetry = fal
         body: JSON.stringify({
           parts: buildParts(body),
           ...(body.modality === 'voice' ? { modality: 'voice' } : {}),
+          ...(body.key ? { meta: { key: body.key } } : {}),
         }),
       });
       console.log(`[oc] async prompt done ${Date.now() - t0}ms`);

@@ -51,6 +51,7 @@ import {
   urlHash,
 } from '@/lib/file-ref';
 import { uploadFile } from '@/lib/file-upload';
+import { newKey, patientFetch } from '@/lib/wire';
 import { type ErrorDetail } from '@/components/app/error-box';
 import '@/lib/labmic';
 import { clearAsked, ensureNotifyPermission, markAsked, notifyReply } from '@/lib/notify';
@@ -2874,13 +2875,19 @@ export default function SessionView({
     setBusy(true);
     armRunWatch();
     try {
-      const r = await fetch(`/api/session/${slug}/messages`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...pinHeaders() },
-        body: JSON.stringify({ text, refs, async: true }),
-        // a hung radio/socket must surface as an error, not a silent stuck send
-        signal: AbortSignal.timeout(30_000),
-      });
+      // the channel can be down (11-29 10:01: "503 pin-reconnecting", "Failed to fetch"): the
+      // send waits it out and goes again when it is back (lib/wire.ts) — under ONE key, so a
+      // try whose answer was lost is not a second turn (the app and the brain take a key once).
+      // A hung try still ends at 30 s and is tried again; the send gives up after 10 minutes.
+      const r = await patientFetch(
+        `/api/session/${slug}/messages`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...pinHeaders() },
+          body: JSON.stringify({ text, refs, async: true, key: newKey() }),
+        },
+        { untilMs: 10 * 60_000, tryMs: 30_000 }
+      );
       if (!r.ok) {
         const d = await r.json().catch(() => ({}));
         setErrorDetail({ text, refs: refs });

@@ -242,12 +242,40 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
   }
 }
 
+/** a send the phone made again because the channel ate its answer (11-29 10:01): its key was
+ *  seen — it gets the first answer, the turn is not sent a second time */
+const g = globalThis as unknown as {
+  __ozSendKeys?: Map<string, { at: number; out: Promise<Response> }>;
+};
+const SENT = (g.__ozSendKeys ??= new Map());
+const SEND_KEY = /^[A-Za-z0-9_-]{8,64}$/;
+
 export async function POST(req: Request, ctx: { params: Promise<{ id: string }> }) {
+  const body = await req.json().catch(() => null);
+  const key = typeof body?.key === 'string' && SEND_KEY.test(body.key) ? `${body.key}` : '';
+  if (!key) return send(req, ctx, body);
+  const now = Date.now();
+  for (const [k, v] of SENT) if (now - v.at > 30 * 60_000) SENT.delete(k);
+  const seen = SENT.get(key);
+  if (seen) {
+    console.log(`[send] again key=${key.slice(0, 8)}: the first answer, not a second turn`);
+    return (await seen.out).clone();
+  }
+  const out = send(req, ctx, body);
+  SENT.set(key, { at: now, out });
+  const r = await out;
+  // a send that did not happen (refused, failed) may be tried again under its key
+  if (!r.ok) SENT.delete(key);
+  return r.clone();
+}
+
+async function send(req: Request, ctx: { params: Promise<{ id: string }> }, body: any) {
   try {
     ensureWatchdog(); // global-guarded across module graphs (oc-watchdog)
     const { id } = await ctx.params;
     const sid = await resolveId(id, req.headers.get(PIN_HEADER));
-    const body = await req.json();
+    if (!body || typeof body !== 'object')
+      return NextResponse.json({ error: 'not json' }, { status: 400 });
     const async = body.async === true;
     // files the brain keeps ride as REFs (uploaded first, /api/file/upload)
     const refs = cleanRefs(body.refs);
@@ -276,6 +304,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
           images: body.images || [],
           files: body.files || [],
           ...(refs.length && { refs }),
+          ...(typeof body.key === 'string' && body.key ? { key: body.key } : {}),
         });
         console.log(`[queue] enqueue ${sid} (depth ${queuedItems(sid).length})`);
         bustCache();
@@ -298,6 +327,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
       body: JSON.stringify({
         parts,
         ...(body.modality === 'voice' ? { modality: 'voice' } : {}),
+        ...(typeof body.key === 'string' && body.key ? { meta: { key: body.key } } : {}),
       }),
     });
     bustCache();

@@ -19,6 +19,8 @@ export type QueueItem = {
   images: string[];
   files: { name: string; content: string }[];
   refs?: FileRef[];
+  /** the phone's key for this turn (sent again after a lost answer, it runs once) */
+  key?: string;
   at: number;
 };
 

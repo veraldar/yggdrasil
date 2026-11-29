@@ -170,8 +170,9 @@ export function createBriefed(oc: Oc, req: FixReq): Promise<FixOut> {
 }
 
 /** an empty fix session this old has lost its brief for good */
-export const ORPHAN_AFTER_MS = 10 * 60_000;
-const SWEEP_EVERY_MS = 10 * 60_000;
+export const ORPHAN_AFTER_MS = Number(process.env.YGG_FIX_ORPHAN_MS ?? 10 * 60_000);
+/** (YGG_FIX_SWEEP_MS: the specs sweep on every list) */
+const SWEEP_EVERY_MS = Number(process.env.YGG_FIX_SWEEP_MS ?? 10 * 60_000);
 
 /** Close the empty fix sessions the two-step client left behind (11-28 22:22, 11-29 10:01): a
  *  title "fix <x> HH:MM:SS", open, older than ten minutes, NOT ONE user message. Closing is the
