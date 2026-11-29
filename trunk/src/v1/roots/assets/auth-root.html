@@ -20,6 +20,7 @@
       <li><span class="k">system</span><span class="v" id="r-sys"></span></li>
       <li><span class="k">tunnel key</span><span class="v" id="r-wgfp"></span></li>
       <li><span class="k">trunk</span><span class="v">{{HOST}}</span></li>
+      <li><span class="k">approving as</span><span class="v" id="r-who">owner</span></li>
     </ul>
     <p class="msg" id="r-why-code" hidden>This computer is on another network than this browser: type the code its screen shows.</p>
     <label class="f-field" id="r-code-field" hidden><span class="f-lbl"><span>the code on that computer's screen</span></span>
@@ -35,11 +36,12 @@
 <section class="oz-blk" id="r-stepup" hidden>
   <h2>confirm it's you<span class="r warn">2FA</span></h2>
   <div>
-    <p class="lead">Connecting a computer needs a fresh second factor on this device.</p>
+    <p class="lead" id="r-stepup-lead">Connecting a computer needs a fresh second factor on this device.</p>
     <form class="row" id="r-stepup-form">
-      <input class="oz-field code grow" id="r-stepup-code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="000000" aria-label="authenticator code" required>
+      <input class="oz-field code grow" id="r-stepup-code" inputmode="numeric" autocomplete="one-time-code" maxlength="19" placeholder="000000" aria-label="authenticator code or a recovery code" required>
       <button class="oz-k ok" type="submit">Confirm</button>
     </form>
+    <button class="oz-k full" id="r-stepup-passkey" type="button" hidden>Confirm with a passkey</button>
     <p class="msg err" id="r-stepup-err" hidden></p>
   </div>
 </section>
