@@ -128,11 +128,20 @@ const server = createServer(async (req, res) => {
       });
       return send(res, 200, { upload: up, piece: PIECE });
     }
+    // where an upload stands (the real brain's upload_status): {have, size, file?}
+    if (m === 'GET' && (r = /^\/file\/upload\/([\w-]+)$/.exec(p))) {
+      const up = uploads.get(r[1]);
+      if (!up) return send(res, 404, { error: 'no such upload' });
+      return send(res, 200, { have: up.have, size: up.size, ...(up.file ? { file: up.file } : {}) });
+    }
     if (m === 'PUT' && (r = /^\/file\/upload\/([\w-]+)$/.exec(p))) {
       const up = uploads.get(r[1]);
       if (!up) return send(res, 404, { error: 'no such upload' });
-      const off = Number(u.searchParams.get('offset'));
       const buf = await body(req);
+      // a finished upload answers its file again (the real brain's upload_piece): a piece sent
+      // again because its answer was lost — or the browser re-sending a PUT on a dropped socket
+      if (up.file) return send(res, 200, { have: up.size, file: up.file });
+      const off = Number(u.searchParams.get('offset'));
       if (off !== up.have) return send(res, 409, { error: 'go on from have', have: up.have });
       if (buf.length > PIECE) return send(res, 413, { error: 'a piece is over 1 MB' });
       if (up.have + buf.length > up.size)
@@ -141,11 +150,9 @@ const server = createServer(async (req, res) => {
       up.have += buf.length;
       console.log(`[fake] PUT ${r[1]} offset=${off} len=${buf.length} have=${up.have}/${up.size}`);
       if (up.have < up.size) return send(res, 200, { have: up.have });
-      uploads.delete(r[1]);
-      return send(res, 200, {
-        have: up.have,
-        file: keep(Buffer.concat(up.chunks), up.name, up.mime),
-      });
+      up.file = keep(Buffer.concat(up.chunks), up.name, up.mime);
+      up.chunks = [];
+      return send(res, 200, { have: up.have, file: up.file });
     }
     if (m === 'GET' && (r = /^\/file\/([a-f0-9]{64})\/info$/.exec(p))) {
       const b = blobs.get(r[1]);
