@@ -566,6 +566,16 @@ fn m3_the_console_link_makes_a_new_passkey_once() {
 }
 
 #[test]
+fn m3_reset_password_refuses_an_account_without_an_email() {
+    let (st, dir) = test_state(true);
+    passkey_claim(&st, &mut SoftKey::new());
+    let e = block(account::console_reset_password(&st, None)).unwrap_err();
+    assert!(e.contains("account recover"), "{e}");
+    assert_eq!(state_json(&st)["recovery_signin"], json!(true), "nothing changed");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn m3_two_racing_finishes_burn_the_link_once() {
     let (st, dir) = test_state(true);
     let st = Arc::new(st);
@@ -632,6 +642,7 @@ fn m4_backup_flags_at_registration_and_sign_in() {
     assert_eq!((b["passkey"]["backed_up"].clone(), b["single_device"].clone()), (json!(false), json!(true)), "{b}");
     let w = who_of(&st, &r);
     assert_eq!(passkey::list(&st, &w.account)[0]["backed_up"], json!(false));
+    assert_eq!(account::view(&st, &w)["single_device"], json!(true), "the account page's warning");
     let be: i64 = st.db.with(|c| c.query_row("SELECT backup_eligible FROM passkeys", [], |r| r.get(0))).unwrap();
     assert_eq!(be, 0);
     // a password ends the warning (a second way in)
