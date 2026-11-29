@@ -48,7 +48,16 @@ from its own client address (X-Forwarded-For). Nothing live is touched.
             streams to an admin and a member device; POST /t/kill → both cut ≤ 1 s, the root's
             halves end, the old token is refused; lockdown, unlock
 
-    sim/trunk-v1-auth.py [--bin trunk/target/release/bifrost-net] [--keep]
+  v11       (trunk v1.1, claim-flow-spec) its own trunk, one full run per account kind: A password +
+            authenticator (here: claim, sign-in, step-up, the lost authenticator, a code alone refused,
+            the unclaim's refusals, the console's recovery link in the browser, unclaim behind a TOTP
+            step-up); B passkey only and C both in sim/trunk-v1/passkeys.cjs (mode v11: the passkey
+            claim and its refusals and race, recovery sign-in, the network lock only, the console's
+            recovery, backup flags, password added, unclaim behind a passkey step-up, the console's
+            unclaim); then a password claim again, and the console's unclaim in a lockdown.
+            claim-link --qr: its terminal QR decodes (zbarimg) to the printed link
+
+    sim/trunk-v1-auth.py [--bin trunk/target/release/bifrost-net] [--keep] [--v11-only]
 
 Exit 0 = every check passed. Prints PASS/FAIL per check and a summary line.
 """
@@ -1464,11 +1473,187 @@ def t_kill_live(binp, root):
         t.stop()
 
 
+def qr_decode(lines):
+    """claim-link --qr's terminal QR (idp/qr.rs `text`: two modules per character, lit = a light module)
+    → a PBM → zbarimg. None when zbarimg is not installed."""
+    zb = shutil.which("zbarimg")
+    if not zb:
+        return None
+    lit_top, lit_bot = "█▀", "█▄"
+    blk = [l for l in lines if l and set(l) <= set(" ▀▄█")]
+    rows = []
+    for l in blk:
+        rows.append([ch in lit_top for ch in l])
+        rows.append([ch in lit_bot for ch in l])
+    if not rows:
+        return ""
+    s_, w = 6, max(len(r) for r in rows)
+    out = ["P1", "%d %d" % (w * s_, len(rows) * s_)]
+    for r in rows:
+        line = " ".join("0" if (x < len(r) and r[x]) else "1" for x in range(w) for _ in range(s_))
+        out += [line] * s_
+    fd, path = tempfile.mkstemp(suffix=".pbm")
+    with os.fdopen(fd, "w") as f:
+        f.write("\n".join(out) + "\n")
+    try:
+        p = subprocess.run([zb, "--raw", "-q", path], capture_output=True, text=True, timeout=30)
+        return p.stdout.strip()
+    finally:
+        os.unlink(path)
+
+
+def v11_password_claim(t, c, email=EMAIL):
+    """Claim by email + password + TOTP → (answer, secret, step)."""
+    ok, cc = t.ctl("claim-code", "--json")
+    tk = c.post("/t/claim/begin", {"code": json.loads(cc)["code"]}).j("ticket") if ok else ""
+    c.post("/t/claim/approve", {"ticket": tk})
+    r = c.post("/t/auth/signup", {"ticket": tk, "email": email, "password": PASSWORD})
+    secret = r.j("secret", "")
+    code, step = totp_fresh(secret, 0)
+    return c.post("/t/auth/totp/confirm", {"ticket": tk, "code": code}), secret, step
+
+
+def t_v11(binp, root, browser=True):
+    """trunk v1.1 (claim-flow-spec §14 "IDP sim"): one full run per account kind on its own trunk."""
+    d = os.path.join(root, "v11")
+    t = Trunk(binp, os.path.join(d, "trunk"))
+    t.start()
+    host = t.public_url.split("://", 1)[1]
+    pk_params = lambda phase, **k: json.dumps(dict({"mode": "v11", "phase": phase, "ctl": t.ctl_prefix}, **k))  # noqa: E731
+    try:
+        anon = t.client(xff=ip(71))
+        st = anon.get("/t/state")
+        check("v11 A: unclaimed → /t/state has no methods key (B1.1)", st.status == 200 and "methods" not in st.data and "recovery_signin" not in st.data, st)
+        # M6: the console's claim link with its terminal QR
+        ok, out = t.ctl("claim-link", "--qr")
+        lines = out.splitlines()
+        link = lines[0] if lines else ""
+        check("v11 M6: claim-link --qr prints the link, then a QR, then how to get a new one",
+              ok and link.startswith(t.public_url + "/claim#t=") and any("█" in l for l in lines[1:]) and "sudo trunk-ctl claim-link --qr" in lines[-1], out[:300])
+        dec = qr_decode(lines[1:])
+        if dec is None:
+            print("SKIP v11 M6: zbarimg not installed — the QR's modules are proven in cargo test qr::tests", flush=True)
+        else:
+            check("v11 M6: the terminal QR decodes (zbarimg) to the same link", dec == link, (dec, link))
+        r = anon.post("/t/claim/ticket", {"ticket": link.split("#t=", 1)[1]})
+        check("v11 M1: /t/claim/ticket carries qr_svg (the claim link as a QR)", r.status == 200 and r.j("qr_svg", "").startswith("<?xml"), r)
+
+        # ---- kind A: password + authenticator
+        c = t.client(xff=ip(70))
+        r, secret, step = v11_password_claim(t, c)
+        codes = r.j("recovery_codes", [])
+        check("v11 A: password claim → 10 codes of 8 characters, XXXX-XXXX (M2.6)", r.status == 200 and len(codes) == 10 and all(len(x) == 9 and x[4] == "-" for x in codes), r)
+        st = anon.get("/t/state").data
+        check("v11 A: /t/state methods [password], recovery_signin false (B1.2)", st.get("methods") == ["password"] and st.get("recovery_signin") is False, st)
+        a = c.get("/t/account")
+        check("v11 A: /t/account methods [password], recovery_signin false (B1.2)", a.j("methods") == ["password"] and a.j("recovery_signin") is False, a)
+        c.post("/t/auth/logout")
+        r = c.post("/t/auth/login", {"email": EMAIL, "password": PASSWORD})
+        code, step = totp_fresh(secret, step)
+        m = c.post("/t/auth/mfa", {"mfa_ticket": r.j("mfa_ticket"), "totp": code})
+        check("v11 A: sign in: password → mfa [totp, recovery] → TOTP → signed in", r.j("mfa") == ["totp", "recovery"] and m.status == 200, (r, m))
+        code, step = totp_fresh(secret, step)
+        s_ = c.signed("POST", "/t/auth/step-up", {"totp": code})
+        check("v11 A: step-up with TOTP", s_.status == 200 and s_.j("fresh_until", 0) > 0, s_)
+        c.post("/t/auth/logout")
+        r = c.post("/t/auth/login", {"email": EMAIL, "password": PASSWORD})
+        m = c.post("/t/auth/mfa", {"mfa_ticket": r.j("mfa_ticket"), "recovery": codes[0]})
+        check("v11 A: lost authenticator: password + a recovery code (second factor) → signed in, 9 left", m.status == 200 and m.j("recovery_left") == 9, m)
+        r = anon.post("/t/auth/recovery", {"code": codes[1]})
+        check("v11 A: a password account's valid code alone → 401, exactly a wrong code's answer (M2.2)",
+              r.status == 401 and r.data == {"error": "that code is not right", "why": "code"} and "bifrost_device" not in anon.jar, r)
+        s_ = c.signed("POST", "/t/auth/step-up", {"recovery": codes[1]})
+        check("v11 A: ... that code still works as a second factor afterwards (M2.2)", s_.status == 200 and s_.j("recovery_left") == 8, s_)
+        r = anon.post("/t/auth/recovery", {"code": codes[2]})
+        check("v11 A: lockdown off, claimed: the recovery route answers 401 for a password account", r.status == 401, r)
+        # the unclaim's refusals (U1.6) — nothing changes
+        ok, q = t.ctl("pair-qr")
+        mem = t.client(xff=ip(70))
+        mem.post("/t/pair/redeem", {"token": json.loads(q)["url"].split("t=", 1)[1]} if ok else {})
+        r = mem.post("/t/unclaim", {"confirm": host})
+        check("v11 A: unclaim from a member device → 403 role (U1.6)", r.status == 403 and r.j("why") == "role", r)
+        time.sleep(6)  # TRUNK_TEST_FAST: the unclaim's 120 s window is 5 s
+        r = c.signed("POST", "/t/unclaim", {"confirm": host})
+        check("v11 A: an admin whose second factor is older than the window → 403 {step_up, max_age_s} (U1.6)",
+              r.status == 403 and r.j("step_up") is True and r.j("max_age_s") == 5 and r.j("why") == "step-up", r)
+        code, step = totp_fresh(secret, step)
+        c.signed("POST", "/t/auth/step-up", {"totp": code})
+        r = c.signed("POST", "/t/unclaim", {"confirm": "elsewhere.example"})
+        check("v11 A: a wrong name → 400 confirm (U1.6)", r.status == 400 and r.j("why") == "confirm", r)
+        me = mem.get("/t/me")
+        check("v11 A: after the three refusals: still claimed, the member still signed in (U1.6)", anon.get("/t/state").j("claimed") is True and me.status == 200, me)
+        if browser:
+            # A's console recovery needs a passkey ceremony
+            node_checks("v11", "passkeys.cjs", [t.public_url, SHOTS, pk_params("a-recover", old_code=codes[3])], 0)
+        # the web unclaim behind a TOTP step-up
+        before = dict(c.jar)
+        code, step = totp_fresh(secret, step)
+        s_ = c.signed("POST", "/t/auth/step-up", {"totp": code})
+        before = dict(c.jar)
+        r = c.signed("POST", "/t/unclaim", {"confirm": host.upper()})
+        check("v11 A: TOTP step-up → POST /t/unclaim → 200 {roots_revoked:0, devices_revoked ≥ 2, next:/claim}, cookies cleared (U1.1)",
+              s_.status == 200 and r.status == 200 and r.j("roots_revoked") == 0 and r.j("devices_revoked", 0) >= 2 and r.j("next") == "/claim" and "bifrost_device" not in c.jar, r)
+        st = anon.get("/t/state").data
+        check("v11 A: /t/state claimed false, has_roots false, no methods (U1.1)", st.get("claimed") is False and st.get("has_roots") is False and "methods" not in st, st)
+        r = anon.get("/claim", headers={"accept": "text/html"})
+        ok, cc = t.ctl("claim-code", "--json")
+        check("v11 A: /claim answers 200; trunk-ctl claim-code gives a code with 5 tries left (U1.1)", r.status == 200 and ok and json.loads(cc).get("attempts_left") == 5, (r.status, cc))
+        old = t.client(xff=ip(70))
+        old.jar = before
+        r1, r2 = old.get("/t/me"), old.post("/t/auth/refresh")
+        check("v11 A: the access and refresh tokens minted before the unclaim are refused (U1.2)", r1.status == 401 and r2.status == 401, (r1, r2))
+        r = mem.get("/t/me")
+        check("v11 A: the member device's token is refused too (U1.2)", r.status == 401, r)
+        ok, v = t.ctl("audit", "verify")
+        ok2, tail = t.ctl("audit", "tail", "1")
+        last = json.loads(tail) if ok2 and tail else {}
+        check("v11 A: audit verify green, the last entry trunk.unclaim {via:web} (U1.4)", ok and last.get("action") == "trunk.unclaim" and last.get("detail", {}).get("via") == "web", (v, tail))
+        f = os.path.join(t.root, "cred", "claim")
+        check("v11 A: the claim code file is back, 0600", os.path.exists(f) and (os.stat(f).st_mode & 0o777) == 0o600)
+
+        # ---- kinds B (passkey only) and C (both)
+        if browser:
+            node_checks("v11", "passkeys.cjs", [t.public_url, SHOTS, pk_params("bc")], 0)
+        else:
+            print("SKIP v11 B/C: --skip-browser", flush=True)
+
+        # ---- claim again with a password (U1.5): a new owner who sees nothing of the old one
+        c2 = t.client(xff=ip(72))
+        r, secret2, step2 = v11_password_claim(t, c2, email="second@example.org")
+        dv = c2.get("/t/devices")
+        acct = c2.get("/t/account")
+        check("v11 U1.5: a password claim after the unclaims works: 10 codes, one device, no passkey, no root",
+              r.status == 200 and len(r.j("recovery_codes", [])) == 10 and len(dv.j("devices", [])) == 1 and acct.j("passkeys") == [] and anon.get("/t/state").j("has_roots") is False, (r, dv, acct))
+        ok, lst = t.ctl("account", "list")
+        check("v11 U1.5: exactly one account (the new owner's)", ok and len(lst.splitlines()) == 1 and "second@example.org" in lst, lst)
+        # U1.8: the console's unclaim works in a lockdown and lifts it
+        ok, k = t.ctl("kill", "--lockdown")
+        r = anon.post("/t/auth/login", {"email": "second@example.org", "password": PASSWORD})
+        check("v11 U1.8: kill --lockdown → sign-in refused", ok and r.status == 403 and r.j("why") == "lockdown", (k, r))
+        ok, dry = t.ctl("unclaim")
+        check("v11 U1.8: trunk-ctl unclaim (no --yes) lists what would go and changes nothing", ok and "second@example.org" in dry and "--yes" in dry and anon.get("/t/state").j("claimed") is True, dry)
+        ok, yes = t.ctl("unclaim", "--yes")
+        st = anon.get("/t/state").data
+        ok3, cc = t.ctl("claim-code", "--json")
+        check("v11 U1.8: trunk-ctl unclaim --yes in a lockdown → unclaimed, the lockdown lifted, 5 tries", ok and st.get("claimed") is False and st.get("lockdown") is False and ok3 and json.loads(cc).get("attempts_left") == 5, (yes, st, cc))
+        ok, again = t.ctl("unclaim", "--yes")
+        check("v11 U1.8: unclaim on an unclaimed trunk → exit 1 with a clear line", not ok and "not claimed" in again, again)
+        ok, v = t.ctl("audit", "verify")
+        ok2, tail = t.ctl("audit", "tail", "1")
+        last = json.loads(tail) if ok2 and tail else {}
+        check("v11 U1.4: after every unclaim the audit chain verifies; the last entry trunk.unclaim {via:console}", ok and last.get("action") == "trunk.unclaim" and last.get("detail", {}).get("via") == "console", (v, tail))
+        ok, rec = t.ctl("account", "recover")
+        check("v11 M3.4: account recover on an unclaimed trunk → exit 1, a clear line", not ok and "not claimed" in rec, rec)
+    finally:
+        t.stop()
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--bin", default=os.path.join(REPO, "trunk", "target", "release", "bifrost-net"))
     ap.add_argument("--keep", action="store_true", help="keep the rig dir")
     ap.add_argument("--skip-browser", action="store_true", help="skip the Chromium passkey cases")
+    ap.add_argument("--v11-only", action="store_true", help="run only the v1.1 section (its own trunk)")
     a = ap.parse_args()
     base = os.environ.get("TMPDIR") or os.path.expanduser("~/.cache/trunk-v1/tmp/idp")
     os.makedirs(base, exist_ok=True)
@@ -1476,6 +1661,9 @@ def main():
     t = Trunk(a.bin, os.path.join(root, "trunk"))
     t0 = time.time()
     try:
+        if a.v11_only:
+            t_v11(a.bin, root, browser=not a.skip_browser)
+            raise SystemExit(0)
         t.start()
         print("trunk-v1-auth: trunk on %s (rig %s)" % (t.url, root), flush=True)
         t_surface(t)
@@ -1505,6 +1693,9 @@ def main():
         t_oauth(a.bin, root)
         t_load(a.bin, root)
         t_kill_live(a.bin, root)
+        t_v11(a.bin, root, browser=not a.skip_browser)
+    except SystemExit:
+        pass
     except Exception as e:  # a rig error is a failure, never a pass
         import traceback
         traceback.print_exc()
