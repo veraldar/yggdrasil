@@ -374,6 +374,10 @@ pub fn claim_finish(st: &State, ticket: &str, handle: &str, credential: &Value, 
         tx.execute("INSERT INTO accounts (id, email, pw_hash, role, status, created_at) VALUES (?1, NULL, NULL, 'admin', 'active', ?2)", params![account, now])?;
         insert_tx(&tx, &pk_id, &account, &pk, &name, now)?;
         account::store_recovery_tx(&tx, &account, &hashes)?;
+        // claimed with the commit: the account and its passkey never exist without the claim (a failure
+        // after the commit leaves a claimed trunk the passkey signs in to, never a stuck half-claim);
+        // claim::complete below does the rest (ticket, code, file)
+        tx.execute("INSERT INTO meta (k, v) VALUES ('claimed_at', ?1) ON CONFLICT(k) DO UPDATE SET v = excluded.v", [now.to_string()])?;
         tx.commit()?;
         Ok(true)
     });
