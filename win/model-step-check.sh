@@ -18,7 +18,7 @@ for p in $MODEL_PROVIDERS; do
   same "$p: kind" "$(def "${up}_STYLE")" "$P_STYLE"
   same "$p: models, the default first" "$(def "${up}_MODELS")" "${P_MODELS:-$P_MODEL}"
 done
-same "the joining default's words" "$(def SAME_LABEL)" "$(model_step join </dev/null 2>/dev/null | sed -n 's/^  1  //p')"
+same "the joining default's words" "$(def SAME_LABEL)" "$(model_menu join | sed -n 's/^  1  //p')"
 # the order of the list on the page = the order of the terminal menu
 page=$(tr -d '\r' <"$NSI" | sed -n 's/^  \${NSD_CB_AddString} \$hProv "\${P_\([A-Z]*\)_LABEL}"$/\1/p' | tr '[:upper:]' '[:lower:]' | tr '\n' ' ')
 same "the order of the list" "${page% }" "same $MODEL_PROVIDERS"

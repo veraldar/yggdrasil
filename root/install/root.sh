@@ -379,11 +379,14 @@ elif [ -n "$MODEL_PROVIDER_ARG" ]; then
 elif [ -n "$MODEL_ARG" ]; then
   die "--model goes with --model-provider" 64
 elif [ -z "${YGG_UPSTREAM_BASE_URL:-}" ] && ! grep -q '^YGG_UPSTREAM_BASE_URL=.' "$DIR/brain.env" 2>/dev/null; then
-  if [ -t 0 ]; then
-    model_step home || die "no model chosen" 64   # asked before any download of the release archive
-  elif [ -n "${YGG_UPSTREAM_API_KEY:-}" ]; then
+  # Asked at the terminal — also under `curl … | bash` (stdin is the pipe: the answers come from /dev/tty). No
+  # terminal at all: say what to run instead and stop, before anything is written (never a silent default).
+  if [ -n "${YGG_UPSTREAM_API_KEY:-}" ] && ! model_input; then
     die "YGG_UPSTREAM_API_KEY is set, but not whose it is: add --model-provider zai|openrouter|anthropic|openai (or --upstream-env FILE)" 64
   fi
+  if [ -n "$TRUNK" ]; then ASK_CMD="bash <(curl -fsSL $TRUNK/install/root.sh)"; else ASK_CMD="bash root.sh"; fi
+  model_need_terminal "$ASK_CMD" || exit 64
+  model_step home || die "no model chosen" 64
 fi
 unset YGG_UPSTREAM_API_KEY   # from here on it lives only in $DIR/brain.env (600)
 
@@ -819,7 +822,7 @@ cat <<EOF
  This computer is a root of your tree: $TRUNK
 
   root id:   $ROOT_ID (name: $NAME)
-  model:     ${YGG_UPSTREAM_BASE_URL:-not set yet — edit $DIR/brain.env, then: $BIN/stop && $BIN/start}
+  model:     ${YGG_UPSTREAM_BASE_URL:-kept from the earlier run (to change it: bash "$0" --model-provider zai|openrouter|anthropic|openai|other)}
   What runs: the brain (:$BRAIN_PORT), the bridge (dials the trunk), the wg node$( [ -d "$APP_DIR" ] && echo ", the app (:$APP_PORT)")$( have librarian && echo ", the librarian")$( have cclive && echo ", cc-live")
   Reach it from your phone at $TRUNK — sign in there, this root appears under roots.
 
