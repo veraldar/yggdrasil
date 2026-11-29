@@ -248,6 +248,12 @@ if stage a; then
       grep -q 'trunk-ctl claim-code --json' '$STATE/log/a1-trunk.log' && grep -q '/t/claim/begin' '$STATE/log/a1-trunk.log' && \
       ! grep -qiE 'enter the code|type the code' '$STATE/log/a1-trunk.log' && \
       printf '%s' '$M6_INFO' | grep -q '\"state\":\"begun\"' && printf '%s' '$M6_INFO' | grep -q '\"via\":\"console\"' && [ '$M6_PAGE' = 200 ]"
+  M6_COUNT=$(grep -c 'valid 10 minutes' "$STATE/log/a1-trunk.log" || true)
+  M6_ENTER=$(grep -ci 'enter the code' "$DIST/trunk.sh" || true)
+  M6_ENTER2=$(grep -ci 'enter the code' "$ROOT/trunk/src/v1/shell/assets/claim.html" || true)
+  M6_ONE=$(vps ot-vps-a 'trunk-ctl claim-link' 2>/dev/null | wc -l)
+  check a1n "M6.3 'enter the code' occurs 0 times in trunk.sh and claim.html; M6.4 'valid 10 minutes' exactly once in the closing block; M6.5 'trunk-ctl claim-link' prints exactly one line" \
+    bash -c "[ '$M6_ENTER' = 0 ] && [ '$M6_ENTER2' = 0 ] && [ '$M6_COUNT' = 1 ] && [ '$M6_ONE' = 1 ]"
 
   check a2 "static trunk user (not root), ProtectSystem=strict, key+kek 600 root, /run/trunk/claim 600 trunk" \
     vps ot-vps-a "systemctl is-active -q yggdrasil-trunk && [ \"\$(ps -o user= -C bifrost-net | tr -d ' ')\" = trunk ] && \
@@ -374,6 +380,8 @@ if stage a; then
   homesh "cd ~ && $HREL bash root.sh --upstream-env ~/model.env" >"$STATE/log/h2-rerun.log" 2>&1 </dev/null; rc=$?
   check h2 "root.sh re-run: idempotent (already joined, same root_id, exit 0)" \
     bash -c "[ $rc = 0 ] && grep -q 'already joined: root $ROOT_ID' '$STATE/log/h2-rerun.log'"
+  check h2r "R2.5 a plain root.sh on a joined root in any other state prints a line starting 'already joined:' that contains --rejoin" \
+    bash -c "grep '^.\{0,12\}already joined:' '$STATE/log/h2-rerun.log' | grep -q -e '--rejoin'"
 
   # ---- R2: a removed computer joins again with `root.sh --rejoin` (claim-flow spec §12)
   homesh "cd ~ && $HREL bash root.sh --rejoin -y --dir ~/never-joined --trunk https://$A" >"$STATE/log/h4n-never.log" 2>&1 </dev/null; rc=$?
@@ -383,12 +391,17 @@ if stage a; then
   hsum() { homesh "sha256sum <$DH/$1 | cut -c1-64"; }
   OLD_WG=$(hsum wg.key); OLD_RK=$(hsum root.key); OLD_DTLS=$(hsum bridge-dtls.json); OLD_ROOT=$ROOT_ID
   homesh "mkdir -p $DH/data && echo kept >$DH/data/rejoin-marker"
-  MODELLINE=$(homesh "grep -c '^YGG_UPSTREAM_MODEL=mock' $DH/brain.env || true" | head -1)
+  DATA_BEFORE=$(homesh "cd $DH/data && find . -type f | LC_ALL=C sort | sha256sum | cut -c1-64")
+  MODEL_BEFORE=$(homesh "grep -E '^YGG_(UPSTREAM|MAX_TOKENS)' $DH/brain.env | LC_ALL=C sort | sha256sum | cut -c1-64")
   vps ot-vps-a "trunk-ctl roots revoke $OLD_ROOT --why e2e-remove" >"$STATE/log/h4-remove.log" 2>&1
   for _ in $(seq 30); do homesh "grep -q '\"state\": *\"revoked\"' $DH/trunk-state.json" && break; sleep 1; done
   homesh "cd ~ && $HREL bash root.sh --upstream-env ~/model.env" >"$STATE/log/h4-removed-rerun.log" 2>&1 </dev/null; rc=$?
   check h4 "R2 without the flag on a removed computer: exit 0, 'this computer was removed from https://$A — to join again: bash root.sh --rejoin'" \
     bash -c "[ $rc = 0 ] && grep -q 'this computer was removed from https://$A — to join again: bash root.sh --rejoin' '$STATE/log/h4-removed-rerun.log'"
+  homesh "cd ~ && $HREL bash root.sh --rejoin --upstream-env ~/model.env" >"$STATE/log/h4q-noy.log" 2>&1 </dev/null; rc=$?
+  homesh "cd ~ && $HREL bash root.sh --rejoin --update -y" >"$STATE/log/h4u-upd.log" 2>&1 </dev/null; rc2=$?
+  check h4q "R2.6 --rejoin without -y and without a terminal: exit 64, root.key still there; --rejoin --update: exit 64" \
+    bash -c "[ $rc = 64 ] && [ $rc2 = 64 ] && docker exec -u $HU ot-home test -f $DH/root.key && docker exec -u $HU ot-home test -f $DH/root.json"
   homesh "cd ~ && $HREL bash root.sh --rejoin -y --upstream-env ~/model.env" >"$STATE/log/h5-rejoin.log" 2>&1 </dev/null &
   ROOT_PID=$!
   outside "python3 /sim/v1-agent.py approve --url https://$A --cookies /sim/cookies-a.json --name home-pc --timeout 120 --cacert /sim/trunk-a.pem" >"$STATE/log/h5-approve.log" 2>&1; appr_rc=$?
@@ -409,11 +422,13 @@ print(1 if "'"$NEW_ROOT"'" in r and r["'"$NEW_ROOT"'"].get("online") and "'"$OLD
     bash -c "[ $appr_rc = 0 ] && [ $root_rc = 0 ] && [ -n '$NEW_ROOT' ] && [ '$NEW_ROOT' != '$OLD_ROOT' ] && \
       [ -n '$NEW_WG' ] && [ '$NEW_WG' != '$OLD_WG' ] && [ -n '$NEW_RK' ] && [ '$NEW_RK' != '$OLD_RK' ] && \
       [ '$UPNOW' -ge 1 ] && [ '$NAMEOK' = 1 ] && [ '$ROOTS_OK' = 1 ]"
-  KEYOK=$(homesh "grep -c '^YGG_UPSTREAM_MODEL=mock' $DH/brain.env || true" 2>/dev/null | head -1)
   RELOK=$(homesh "test -d $HH/.local/share/yggdrasil/release/$VER && echo 1 || echo 0" 2>/dev/null | head -1)
-  echo "h5d: dtls $OLD_DTLS → $NEW_DTLS · marker '$MARKER' · model $MODELLINE/$KEYOK · release $RELOK" >>"$STATE/log/checks.log"
-  check h5d "R2.2 after the rejoin: the DTLS identity, the data folder, the model lines (brain.env) and the unpacked release are intact" \
-    bash -c "[ -n '$NEW_DTLS' ] && [ '$NEW_DTLS' = '$OLD_DTLS' ] && [ '$MARKER' = kept ] && [ '$MODELLINE' -ge 1 ] && [ '$KEYOK' -ge 1 ] && [ '$RELOK' = 1 ] && \
+  DATA_AFTER=$(homesh "cd $DH/data && find . -type f | LC_ALL=C sort | sha256sum | cut -c1-64")
+  MODEL_AFTER=$(homesh "grep -E '^YGG_(UPSTREAM|MAX_TOKENS)' $DH/brain.env | LC_ALL=C sort | sha256sum | cut -c1-64")
+  echo "h5d: dtls $OLD_DTLS → $NEW_DTLS · marker '$MARKER' · data $DATA_BEFORE → $DATA_AFTER · model $MODEL_BEFORE → $MODEL_AFTER · release $RELOK" >>"$STATE/log/checks.log"
+  check h5d "R2.2 after the rejoin: bridge-dtls.json byte-identical, the data folder holds the same files, the model lines of brain.env are unchanged, the unpacked release is there" \
+    bash -c "[ -n '$NEW_DTLS' ] && [ '$NEW_DTLS' = '$OLD_DTLS' ] && [ '$MARKER' = kept ] && [ -n '$DATA_BEFORE' ] && [ '$DATA_BEFORE' = '$DATA_AFTER' ] && \
+      [ -n '$MODEL_BEFORE' ] && [ '$MODEL_BEFORE' = '$MODEL_AFTER' ] && [ '$RELOK' = 1 ] && \
       grep -q 'asking https://$A to let this computer join' '$STATE/log/h5-rejoin.log'"
   ROOT_ID=$NEW_ROOT   # the later checks (--update keeps the DTLS pin, --uninstall) are about the live root
 
