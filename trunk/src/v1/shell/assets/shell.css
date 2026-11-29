@@ -198,3 +198,11 @@ input.os-r { position: absolute; opacity: 0; pointer-events: none; }
 .head-r { flex: 0 1 auto; justify-content: flex-end; }
 .pill { flex: 0 1 auto; min-width: 0; }
 #d-title { max-width: none; }
+.oz-field.code::placeholder { letter-spacing: .04em; font-size: 12px; font-weight: 400; }
+.oz-blk .row + p { margin-top: 10px; }
+.oz-blk p.sep { margin: 14px 0 10px; }
+.oz-blk .msg + .oz-k { margin-top: 10px; }
+.pk-row .m.sync.ok { color: var(--oz-success); }
+.pk-row .m.sync.warn { color: var(--oz-active); }
+.msg + .pk-list, .msg + .dim { margin-top: 10px; }
+#a-pk-warn { margin: 0 0 10px; }

@@ -700,9 +700,15 @@ async function accountPage() {
       n.textContent = k.name || 'passkey';
       const m = document.createElement('span');
       m.className = 'm';
-      m.textContent = 'added ' + new Date(k.created_at).toLocaleDateString() + ' · ' + (k.last_used ? 'last used ' + new Date(k.last_used).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : 'not used yet')
-        + (k.backed_up === true ? ' · syncs to your devices' : k.backed_up === false ? ' · this device only' : '');
+      m.textContent = 'added ' + new Date(k.created_at).toLocaleDateString() + ' · ' + (k.last_used ? 'last used ' + new Date(k.last_used).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : 'not used yet');
       txt.append(n, m);
+      // M4: where the passkey lives
+      if (k.backed_up === true || k.backed_up === false) {
+        const sy = document.createElement('span');
+        sy.className = 'm sync ' + (k.backed_up ? 'ok' : 'warn');
+        sy.textContent = k.backed_up ? 'syncs to your devices' : 'this device only';
+        txt.append(sy);
+      }
       row.append(txt);
       if (admin) {
         const del = document.createElement('button');
