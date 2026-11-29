@@ -87,6 +87,16 @@ async function phoneWith(browser: import('@playwright/test').Browser, platform: 
   return { ctx, page, cdp, backupFlags };
 }
 
+/** Is this signed-in page's device fresh now? (true / false; undefined when the trunk did not answer a device list) */
+async function isFresh(page: Page): Promise<boolean | undefined> {
+  return page.evaluate(async () => {
+    await fetch('/t/auth/refresh', { method: 'POST', credentials: 'same-origin' });
+    const r = await fetch('/t/devices', { credentials: 'same-origin' });
+    if (!r.ok) return undefined;
+    return !!((await r.json()) as { fresh?: boolean }).fresh;
+  });
+}
+
 /** The text of the page body, lower-cased (a page state is checked by what it says). */
 async function bodyText(page: Page) {
   return (await page.locator('body').innerText()).replace(/\s+/g, ' ');
@@ -958,7 +968,7 @@ test('G3.6 storyboard end to end (15 steps)', async ({ browser, request }) => {
     expect(await mp.locator('.root-row button').count(), 'a member sees no buttons on a computer').toBe(0);
     await shot(mp, '7a-member');
     // R1.2: from a member device DELETE and PATCH on a computer answer 403
-    const memHdr = { origin: BASE };
+    const memHdr = { cookie: `bifrost_device=${await deviceCookie(mem)}`, origin: BASE };
     const rid = after[0].id;
     expect((await mem.request.delete(`${BASE}/t/roots/${rid}`, { headers: memHdr, data: {} })).status(), 'R1.2 member DELETE').toBe(403);
     expect((await mem.request.patch(`${BASE}/t/roots/${rid}`, { headers: memHdr, data: { name: 'nope' } })).status(), 'R1.2 member PATCH').toBe(403);
@@ -1215,7 +1225,7 @@ test('v1.1 pages — passkey claim, recovery, recover link, password claim (own 
       await expect(adm.page.locator('#d-unclaim-open')).toBeVisible({ timeout: 15_000 });
       // M5.4: once the 10-minute window has passed (rig timers are seconds) the admin page asks for a step-up:
       // the passkey button is there, the words say passkey / recovery code, and a recovery code works
-      expect(await waitFor(async () => !((await (await adm.page.request.get(`${PT_URL}/t/devices`)).json()) as { fresh: boolean }).fresh, 90_000, 1000), 'the fresh window ends').toBe(true);
+      expect(await waitFor(async () => (await isFresh(adm.page)) === false, 90_000, 1000), 'the fresh window ends').toBe(true);
       await adm.page.reload();
       await expect(adm.page.locator('#d-danger')).toBeVisible({ timeout: 15_000 });
       await adm.page.locator('#d-kill-open').click();
@@ -1229,9 +1239,11 @@ test('v1.1 pages — passkey claim, recovery, recover link, password claim (own 
       await expect(adm.page.locator('#d-kill-sheet')).toBeVisible({ timeout: 15_000 });
       await adm.page.locator('#d-kill-no').click();
       // M5.4 (passkey half): the same step-up with the passkey button
-      expect(await waitFor(async () => !((await (await adm.page.request.get(`${PT_URL}/t/devices`)).json()) as { fresh: boolean }).fresh, 90_000, 1000), 'the fresh window ends again').toBe(true);
+      expect(await waitFor(async () => (await isFresh(adm.page)) === false, 90_000, 1000), 'the fresh window ends again').toBe(true);
       await adm.page.reload();
+      await expect(adm.page.locator('#d-danger')).toBeVisible({ timeout: 15_000 });
       await adm.page.locator('#d-kill-open').click();
+      await expect(adm.page.locator('#d-stepup')).toBeVisible({ timeout: 10_000 });
       await expect(adm.page.locator('#d-stepup-passkey')).toBeVisible();
       await adm.page.locator('#d-stepup-passkey').click();
       await expect(adm.page.locator('#d-kill-sheet')).toBeVisible({ timeout: 15_000 });
