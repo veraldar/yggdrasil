@@ -16,7 +16,9 @@
 import { type FileRef, PIECE_MAX } from './file-ref';
 import { holdWire, patientFetch, verdictOf, waitForChannel } from './wire';
 
-export type Uploaded = { ref: FileRef } | { error: string };
+/** `refused`: the brain said no in its own words (a 4xx: over the limit, a bad file) — sending it
+ *  again cannot help. Without it the failure was the channel's or the brain's: a retry can. */
+export type Uploaded = { ref: FileRef } | { error: string; refused?: boolean };
 
 /** the BRAIN's failures that do not move us (a 5xx of its own, a 409 standing still): this many
  *  since the last piece taken, then its answer stands */
@@ -88,6 +90,7 @@ async function send(blob: Blob, name: string, mime: string): Promise<Uploaded> {
   if (!start.ok || typeof s.upload !== 'string') {
     return {
       error: typeof s.error === 'string' ? s.error : `could not send ${name} (${start.status})`,
+      ...(start.status >= 400 && start.status < 500 ? { refused: true } : {}),
     };
   }
   // an empty file is done at the start (the brain answers its REF there)
@@ -146,6 +149,7 @@ async function send(blob: Blob, name: string, mime: string): Promise<Uploaded> {
     if (!r!.ok) {
       return {
         error: typeof d.error === 'string' ? d.error : `could not send ${name} (${r!.status})`,
+        ...(r!.status >= 400 && r!.status < 500 ? { refused: true } : {}),
       };
     }
     const file = d.file as FileRef | undefined;
