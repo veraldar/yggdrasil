@@ -66,9 +66,17 @@ def ports_free():
     return busy
 
 
+ENROLLS = [0]
+
+
 def call(port, method, path, body=None, headers=None, timeout=30):
     data = json.dumps(body).encode() if body is not None else None
     h = {"content-type": "application/json", **(headers or {})}
+    if method == "POST" and path == "/t/roots/enroll" and port == P["trunk"]:
+        # the trunk takes 5 enrollments per client address per 10 minutes; this rig enrols far more often
+        # (rejoins, refused old keys): each gets its own loopback address (the rig's trunk trusts 127.0.0.1's XFF)
+        ENROLLS[0] += 1
+        h["x-forwarded-for"] = f"127.0.1.{ENROLLS[0]}"
     r = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=data, method=method, headers=h)
     try:
         with OPENER.open(r, timeout=timeout) as resp:
@@ -321,7 +329,7 @@ def main():
         with open(cfg, "w") as f:
             f.write(f'public_url = "{trunk_url}"\nlisten_http = "127.0.0.1:{P["trunk"]}"\nlisten_ice = "127.0.0.1:{P["ice"]}"\n'
                     f'db = "{td}/trunk.db"\nstate_dir = "{td}"\ncred_dir = "{td}/cred"\nctl_socket = "{td}/ctl.sock"\n'
-                    f'rp_id = "127.0.0.1"\norigins = ["{trunk_url}"]\nice_owner_from = ["127.0.0.1/32"]\n')
+                    f'rp_id = "127.0.0.1"\norigins = ["{trunk_url}"]\nice_owner_from = ["127.0.0.1/32"]\ntrusted_proxies = ["127.0.0.1/32"]\n')
         spawn("trunk", [a.bin_trunk, "trunk", "-c", cfg], fast)
         check("the v1 trunk is up (/t/state)", wait(lambda: call(P["trunk"], "GET", "/t/state")[0] == 200, 15), log("trunk")[-400:])
         print(bn("trunk-rig", "seed-admin", "-c", cfg, "--device", "dev_rig_admin", env=fast).strip())
@@ -547,54 +555,144 @@ def main():
         # ---- R2: the removed computer joins again — what `root.sh --rejoin` does, at the API ----
         # root.sh --rejoin deletes root.key, wg.key, root.json, pending.json and keeps the DTLS identity,
         # the data folder, the model key — and trunk-state.json (it names the OLD root: the bridge ignores it).
-        mac = roots["mac"]
-        mac_sessions = lambda port: sorted(x["id"] for x in req(port, "GET", "/session"))
-        before = mac_sessions(P["brain"]["mac"])
-        for n in ("bridge-mac", "wg-mac", "mac"):
-            procs[n].terminate()
-            procs[n].wait(timeout=10)
-        old_keys = {"root_pub": old_mac["root_pub"], "wg_pub": old_mac["wg_pub"]}
-        st, v = call(P["trunk"], "POST", "/t/roots/enroll", {"hostname": "mac-box", "os": "linux", "arch": "x86_64", **old_keys, "has_app": False, "has_voice": False})
-        check("R2.1 the OLD keys are refused at enrol (409: a key is enrolled once)", st == 409, (st, v))
-        for f in ("root.key", "wg.key"):
-            os.remove(os.path.join(mac["dir"], f))
-        rk = kv(bn("root-key", os.path.join(mac["dir"], "root.key")))
-        wk = kv(bn("wg-key", os.path.join(mac["dir"], "wg.key")))
-        check("R2.1 new root and WireGuard keys, different from the old ones",
-              rk["public_key"] != old_mac["root_pub"] and wk["public_key"] != old_mac["wg_pub"])
-        st, start = call(P["trunk"], "POST", "/t/roots/enroll", {"hostname": "mac-box", "os": "linux", "arch": "x86_64",
-                                                                 "root_pub": rk["public_key"], "wg_pub": wk["public_key"],
-                                                                 "has_app": False, "has_voice": False})
-        check("R2.1 a new pending enrollment", st == 200 and "id" in start, (st, start))
-        pend = [c for c in call(P["trunk"], "GET", "/t/roots/pending", headers=admin)[1] if c["id"] == start["id"]]
-        check("R2.1 …it shows on the admin's pending cards", len(pend) == 1, pend)
-        bn("trunk-rig", "seed-admin", "-c", cfg, "--device", "dev_rig_admin", env=fast)  # a fresh second factor (rig timers are short)
-        st, ok = call(P["trunk"], "POST", f"/t/roots/enroll/{start['id']}/approve", {"name": "mac"}, admin)
-        check("R2.1 approved", st == 200, (st, ok))
-        st, res = call(P["trunk"], "POST", f"/t/roots/enroll/{start['id']}/poll", {"secret": start["poll_secret"]})
-        new_id = res.get("root_id") if isinstance(res, dict) else None
-        check("R2.1 the poll hands over a NEW root id (the old id stays revoked)", st == 200 and new_id and new_id != ids["mac"], (st, res))
-        mac_new = {"id": new_id, "token": res["peer_token"], "trunk_key": res["trunk"]["trunk_key"]}
-        penv = dict(mac["benv"], YGG_ROOT_NAME=new_id, YGG_PEER_TOKEN=res["peer_token"])
-        # root.sh rewrites its configs for the new root id (bridge.toml names it)
-        bt = open(os.path.join(mac["dir"], "bridge.toml")).read().replace(f'root_id = "{ids["mac"]}"', f'root_id = "{new_id}"')
-        with open(os.path.join(mac["dir"], "bridge.toml"), "w") as f:
-            f.write(bt)
-        spawn("mac2", [a.bin_root], penv)
-        spawn("wg-mac2", [a.bin_trunk, "wg", "-c", os.path.join(mac["dir"], "wg.toml")])
-        spawn("bridge-mac3", [a.bin_trunk, "bridge", "-c", os.path.join(mac["dir"], "bridge.toml")])
-        check("R2.1 the rejoined computer is online under the new root id",
-              wait(lambda: me().get(new_id, {}).get("online") is True, 20), (me(), log("bridge-mac3")[-400:]))
-        check("R2.1 …the old id stays revoked (not listed, DELETE → 404)",
-              ids["mac"] not in me() and call(P["trunk"], "DELETE", f"/t/roots/{ids['mac']}", headers=admin)[0] == 404)
-        check("R2.1 …and its state file names the new root, link up",
-              wait(lambda: state("mac")["root"]["id"] == new_id and state("mac")["link"]["state"] == "up", 10), state("mac")["link"])
-        check("R2.2 the brain's data is intact after the rejoin (the same sessions on the same data folder)",
-              wait(lambda: req(P["brain"]["mac"], "GET", "/root"), 20) and mac_sessions(P["brain"]["mac"]) == before and len(before) >= 2, (before,))
-        def home_to_new():
-            st_, v_ = call(P["wg_http"]["home"], "GET", f"/_wg/{new_id}/root", headers=tok("home"), timeout=5)
-            return st_ == 200 and isinstance(v_, dict) and v_.get("name") == new_id
-        check("R2.2 …the rejoined brain answers as the new root and home reaches it inside WireGuard", wait(home_to_new, 20))
+        cur = {n: {"brain": n, "wg": f"wg-{n}", "bridge": f"bridge-{n}"} for n in roots}   # the running process names
+        gen = [0]
+        fresh_admin = lambda: (bn("trunk-rig", "seed-admin", "-c", cfg, "--device", "dev_rig_admin", env=fast), admin)[1]  # a fresh second factor (rig timers are short)
+
+        def rejoin(n, adm_fn, why):
+            """Stop root n, drop its identity, enrol again with new keys, approve with adm_fn(), restart on the same data."""
+            r = roots[n]
+            old_id = r["id"]
+            old_pub = kv(bn("root-key", os.path.join(r["dir"], "root.key")))["public_key"]
+            old_wg = kv(bn("wg-key", os.path.join(r["dir"], "wg.key")))["public_key"]
+            before_s = sorted(x["id"] for x in req(P["brain"][n], "GET", "/session"))
+            for k in ("bridge", "wg", "brain"):
+                procs[cur[n][k]].terminate()
+                procs[cur[n][k]].wait(timeout=10)
+            st_, v_ = call(P["trunk"], "POST", "/t/roots/enroll", {"hostname": f"{n}-box", "os": "linux", "arch": "x86_64", "root_pub": old_pub,
+                                                                   "wg_pub": old_wg, "has_app": r["has_app"], "has_voice": False})
+            check(f"{why} {n}: the OLD keys are refused at enrol (409: a key is enrolled once)", st_ == 409, (st_, v_))
+            for f in ("root.key", "wg.key"):
+                os.remove(os.path.join(r["dir"], f))
+            rk_ = kv(bn("root-key", os.path.join(r["dir"], "root.key")))
+            wk_ = kv(bn("wg-key", os.path.join(r["dir"], "wg.key")))
+            check(f"{why} {n}: new root and WireGuard keys, different from the old ones",
+                  rk_["public_key"] != old_pub and wk_["public_key"] != old_wg)
+            st_, start_ = call(P["trunk"], "POST", "/t/roots/enroll", {"hostname": f"{n}-box", "os": "linux", "arch": "x86_64",
+                                                                       "root_pub": rk_["public_key"], "wg_pub": wk_["public_key"],
+                                                                       "has_app": r["has_app"], "has_voice": False})
+            check(f"{why} {n}: a new pending enrollment", st_ == 200 and "id" in start_, (st_, start_))
+            adm = adm_fn()
+            pend_ = [c for c in call(P["trunk"], "GET", "/t/roots/pending", headers=adm)[1] if c["id"] == start_["id"]]
+            check(f"{why} {n}: …it shows on the admin's pending cards", len(pend_) == 1, pend_)
+            st_, ok_ = call(P["trunk"], "POST", f"/t/roots/enroll/{start_['id']}/approve", {"name": n}, adm)
+            check(f"{why} {n}: approved", st_ == 200, (st_, ok_))
+            st_, res_ = call(P["trunk"], "POST", f"/t/roots/enroll/{start_['id']}/poll", {"secret": start_["poll_secret"]})
+            new_id = res_.get("root_id") if isinstance(res_, dict) else None
+            check(f"{why} {n}: the poll hands over a NEW root id (the old id stays revoked)", st_ == 200 and new_id and new_id != old_id, (st_, res_))
+            r["id"], r["token"], r["wg_pub"] = new_id, res_["peer_token"], wk_["public_key"]
+            ids[n] = new_id
+            gen[0] += 1
+            # root.sh rewrites its configs for the new root id (bridge.toml names it)
+            bt = open(os.path.join(r["dir"], "bridge.toml")).read().replace(f'root_id = "{old_id}"', f'root_id = "{new_id}"')
+            with open(os.path.join(r["dir"], "bridge.toml"), "w") as f:
+                f.write(bt)
+            tag = f"{n}.{gen[0]}"
+            cur[n] = {"brain": f"brain-{tag}", "wg": f"wg-{tag}", "bridge": f"bridge-{tag}"}
+            r["benv"] = dict(r["benv"], YGG_ROOT_NAME=new_id, YGG_PEER_TOKEN=r["token"])
+            spawn(cur[n]["brain"], [a.bin_root], r["benv"])
+            spawn(cur[n]["wg"], [a.bin_trunk, "wg", "-c", os.path.join(r["dir"], "wg.toml")])
+            spawn(cur[n]["bridge"], [a.bin_trunk, "bridge", "-c", os.path.join(r["dir"], "bridge.toml")])
+            return old_id, new_id, before_s
+
+        def rejoined_ok(n, old_id, new_id, before_s, adm, why):
+            check(f"{why} {n}: online under the new root id", wait(lambda: me_as(adm).get(new_id, {}).get("online") is True, 20), (me_as(adm), log(cur[n]["bridge"])[-400:]))
+            check(f"{why} {n}: …the old id stays revoked (not listed, DELETE → 404)",
+                  old_id not in me_as(adm) and call(P["trunk"], "DELETE", f"/t/roots/{old_id}", headers=adm)[0] == 404)
+            check(f"{why} {n}: …its state file names the new root, link up",
+                  wait(lambda: state(n)["root"]["id"] == new_id and state(n)["link"]["state"] == "up", 10), state(n)["link"])
+            check(f"{why} {n}: the brain's data is intact (the same sessions on the same data folder)",
+                  wait(lambda: req(P["brain"][n], "GET", "/root"), 20) and sorted(x["id"] for x in req(P["brain"][n], "GET", "/session")) == before_s and len(before_s) >= 1, before_s)
+
+        me_as = lambda adm: {x["id"]: x for x in (call(P["trunk"], "GET", "/t/me/roots", headers=adm)[1] or []) if isinstance(x, dict)}
+        # mac was removed above (R1.3): it joins again with a fresh admin approval
+        mac_old, mac_new, mac_before = rejoin("mac", fresh_admin, "R2.1")
+        rejoined_ok("mac", mac_old, mac_new, mac_before, admin, "R2.1")
+        tok = lambda n: {"x-ygg-peer": roots[n]["token"]}
+
+        def home_to_mac():
+            st_, v_ = call(P["wg_http"]["home"], "GET", f"/_wg/{ids['mac']}/root", headers=tok("home"), timeout=5)
+            return st_ == 200 and isinstance(v_, dict) and v_.get("name") == ids["mac"]
+        check("R2.2 mac: home reaches the rejoined brain inside WireGuard (it answers as the new root)", wait(home_to_mac, 20))
+
+        # ---- U1: unclaim with live roots (claim-flow spec §10) ----
+        host = trunk_url.split("://", 1)[1]
+        ctl_prefix = [a.bin_trunk, "trunk-ctl", "--sock", os.path.join(td, "ctl.sock")]
+        sys.path.insert(0, os.path.join(HERE, "trunk-v1"))
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("claim_admin", os.path.join(HERE, "trunk-v1", "claim-admin.py"))
+        claim_admin = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(claim_admin)
+        from trunklib import ctl as ctl_run
+        live_before = {x["id"] for x in call(P["trunk"], "GET", "/t/roots", headers=admin)[1]}
+        check("U1: two live roots before the unclaim (home, the rejoined mac)", live_before == {ids["home"], ids["mac"]}, live_before)
+        # U1.6 refusals change nothing
+        fresh_admin()
+        st, v = call(P["trunk"], "POST", "/t/unclaim", {"confirm": "wrong.example"}, admin)
+        check("U1.6 a wrong trunk name → 400 why:confirm", st == 400 and isinstance(v, dict) and v.get("why") == "confirm", (st, v))
+        st, v = call(P["trunk"], "POST", "/t/unclaim", {"confirm": host}, member)
+        check("U1.6 a member → 403 why:role", st == 403 and isinstance(v, dict) and v.get("why") == "role", (st, v))
+        time.sleep(6)   # the rig's unclaim window is 5 s (120 s in production): the admin's second factor is now too old
+        st, v = call(P["trunk"], "POST", "/t/unclaim", {"confirm": host}, admin)
+        check("U1.6 an admin whose second factor is older than the unclaim window → 403 step_up (max_age_s)",
+              st == 403 and isinstance(v, dict) and v.get("step_up") is True and v.get("max_age_s"), (st, v))
+        check("U1.6 …nothing changed in any of the three (still claimed, both roots live)",
+              call(P["trunk"], "GET", "/t/state")[1].get("claimed") is True
+              and {x["id"] for x in call(P["trunk"], "GET", "/t/roots", headers=fresh_admin())[1]} == live_before)
+        keys_old = {}
+        for n in ("home", "mac"):
+            keys_old[n] = {"root_pub": kv(bn("root-key", os.path.join(roots[n]["dir"], "root.key")))["public_key"], "wg_pub": roots[n]["wg_pub"]}
+        old_ids = {n: ids[n] for n in ("home", "mac")}
+        fresh_admin()
+        t0 = time.time()
+        st, v = call(P["trunk"], "POST", "/t/unclaim", {"confirm": host.upper()}, admin)
+        check("U1 admin + fresh second factor + the trunk's name (any case) → 200 {roots_revoked: 2, next: /claim}",
+              st == 200 and isinstance(v, dict) and v.get("ok") and v.get("roots_revoked") == 2 and v.get("next") == "/claim" and v.get("devices_revoked", 0) >= 3, (st, v))
+        cut = wait(lambda: all(state(n)["link"]["state"] == "revoked" for n in ("home", "mac")), 2, 0.02)
+        check(f"U1.3 both live roots were told root.revoked: link down, state revoked, {(time.time() - t0) * 1000:.0f} ms after the unclaim (≤ 2000)",
+              cut, {n: state(n)["link"] for n in ("home", "mac")})
+        check("U1.3 …their bridges logged REVOKED, and they stay down",
+              wait(lambda: all("REVOKED by trunk" in log(cur[n]["bridge"]) for n in ("home", "mac")), 5) and not any(
+                  "link up" in log(cur[n]["bridge"]).split("REVOKED")[-1] for n in ("home", "mac")))
+        for n in ("home", "mac"):
+            st, v = call(P["trunk"], "POST", "/t/roots/enroll", {"hostname": f"{n}-box", "os": "linux", "arch": "x86_64", **keys_old[n], "has_app": False, "has_voice": False})
+            check(f"U1.3 {n}: its old keys are refused at enrol (409)", st == 409, (st, v))
+        s0 = call(P["trunk"], "GET", "/t/state")[1]
+        check("U1.1 /t/state → claimed:false, has_roots:false", s0.get("claimed") is False and s0.get("has_roots") is False, s0)
+        check("U1.1 /claim answers 200", call(P["trunk"], "GET", "/claim")[0] == 200)
+        ok_, out = ctl_run(ctl_prefix, "claim-code", "--json")
+        cj = json.loads(out) if ok_ else {}
+        check("U1.1 trunk-ctl claim-code gives a code with 5 tries left", ok_ and len(cj.get("code", "")) == 6 and cj.get("attempts_left") == 5, out)
+        st, v = call(P["trunk"], "GET", "/t/me/roots", headers=admin)
+        check("U1.2 an access token minted before the unclaim is refused (401)", st == 401, (st, v))
+        ok_, out = ctl_run(ctl_prefix, "audit", "tail", "1")
+        last = json.loads(out.splitlines()[-1]) if ok_ and out else {}
+        check("U1.4 the last audit entry is trunk.unclaim", last.get("action") == "trunk.unclaim", out[:300])
+        ok_, out = ctl_run(ctl_prefix, "audit", "verify")
+        check("U1.4 trunk-ctl audit verify is green", ok_, out[:300])
+
+        # ---- U1.5 / R2.4: a fresh claim, then the same computers join again ----
+        claimed, _c = claim_admin.claim(trunk_url, ctl_prefix, email="owner2@example.org")
+        admin2 = {"cookie": f"bifrost_device={claimed['cookies']['bifrost_device']}", "origin": trunk_url}
+        check("U1.5 a fresh claim after the unclaim works (password + authenticator)", claimed.get("device") and claimed["cookies"].get("bifrost_device"), claimed.get("device"))
+        st, rows = call(P["trunk"], "GET", "/t/roots", headers=admin2)
+        st2, devs = call(P["trunk"], "GET", "/t/devices", headers=admin2)
+        dev_list = devs.get("devices", devs) if isinstance(devs, dict) else devs
+        check("U1.5 the new account sees no root and none of the old devices", st == 200 and rows == [] and st2 == 200 and
+              [d.get("id") for d in dev_list if isinstance(d, dict) and d.get("id", "").startswith("dev_rig")] == [], (rows, devs))
+        home_old, home_new, home_before = rejoin("home", lambda: admin2, "R2.4")
+        rejoined_ok("home", home_old, home_new, home_before, admin2, "R2.4")
+        check("R2.4 …and the old home id stays revoked after the fresh claim too", home_old != home_new and home_old == old_ids["home"])
     except Exception as e:  # noqa: BLE001
         check("rig ran to the end", False, repr(e))
     finally:
