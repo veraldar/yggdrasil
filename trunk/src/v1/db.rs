@@ -14,6 +14,7 @@ pub type Migration = (u32, &'static str, &'static str);
 pub const IDP_MIGRATIONS: &[Migration] = &[
     (1, "idp_core", include_str!("migrations/001_idp_core.sql")),
     (2, "auth_challenges", include_str!("migrations/002_auth_challenges.sql")),
+    (3, "passkey_backup", include_str!("migrations/003_passkey_backup.sql")),
 ];
 
 pub struct Db {
@@ -136,6 +137,11 @@ impl Db {
 
     pub fn meta_set(&self, k: &str, v: &str) -> Result<(), String> {
         self.with(|c| c.execute("INSERT INTO meta (k, v) VALUES (?1, ?2) ON CONFLICT(k) DO UPDATE SET v = excluded.v", params![k, v]).map(|_| ()))
+    }
+
+    /// Remove a key (true = it was there).
+    pub fn meta_del(&self, k: &str) -> Result<bool, String> {
+        self.with(|c| c.execute("DELETE FROM meta WHERE k = ?1", [k]).map(|n| n > 0))
     }
 
     pub fn schema_version(&self) -> u32 {

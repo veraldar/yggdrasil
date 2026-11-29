@@ -37,8 +37,9 @@ argon2 = { version = "0.5", optional = true }
 flate2 = { version = "1", optional = true }
 qrcode = { version = "0.14", default-features = false, features = ["svg"], optional = true }
 # WebAuthn L2 passkeys (spec §8): pure Rust (RustCrypto via crypto-glue), no OpenSSL. The challenge state is
-# kept server-side (auth_challenges, sealed under trunk-kek), hence the state-serialisation feature.
-webauthn-rs = { version = "0.6.2", default-features = false, features = ["danger-allow-state-serialisation"], optional = true }
+# kept server-side (auth_challenges, sealed under trunk-kek), hence the state-serialisation feature;
+# credential-internals reads the backup flags (BE/BS) of a new passkey (v1.1 M4: "syncs" or "this device only").
+webauthn-rs = { version = "0.6.2", default-features = false, features = ["danger-allow-state-serialisation", "danger-credential-internals"], optional = true }
 
 [features]
 # The full bifrost-net: the bridge (WebRTC, voice, speech), the access point, the mesh lab. Its
