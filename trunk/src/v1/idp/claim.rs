@@ -248,7 +248,10 @@ pub fn info(st: &State, ticket: &str) -> Result<serde_json::Value, Err> {
         .flatten()
         .flatten();
     let exp: i64 = st.db.with(|c| c.query_row("SELECT ticket_expires FROM claim WHERE id = 1", [], |r| r.get(0))).unwrap_or(0);
+    let link = format!("{}/claim#t={ticket}", st.cfg.origin());
     Ok(json!({
+        // v1.1 M1: the claim link as a QR (a phone with a passkey scans it to continue there)
+        "qr_svg": super::qr::svg(&link),
         "state": state,
         "code": rt.ticket_code.as_deref().map(display),
         "via": rt.ticket_via.unwrap_or("agent"),
