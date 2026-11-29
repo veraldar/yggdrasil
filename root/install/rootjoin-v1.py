@@ -354,7 +354,7 @@ def cmd_enroll(o):
     os.makedirs(state, mode=0o700, exist_ok=True)
     pend_path, root_path = os.path.join(state, "pending.json"), os.path.join(state, "root.json")
     if os.path.exists(root_path):
-        say("==> already enrolled (root.json) — nothing to do")
+        say("==> already enrolled (root.json) — nothing to do (if the trunk removed this computer: bash root.sh --rejoin)")
         return EXIT_OK
     pend = None
     if os.path.exists(pend_path):
