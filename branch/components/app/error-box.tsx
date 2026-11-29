@@ -14,36 +14,28 @@
 import { useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { diagDump } from '@/lib/diag';
-import { type FileRef } from '@/lib/file-ref';
+import { type ErrorDetail, fixJob, sendFix } from '@/lib/fixit-client';
 import { slugify } from '@/lib/slug';
-import { type OutboxJob, newKey, outboxSend, patientFetch } from '@/lib/wire';
-
-type FixCfg = { id?: string; title?: string };
+import { type OutboxJob } from '@/lib/wire';
 
 const WAITS = 'the bug report waits for the connection — it goes out by itself';
 
-/** the turn that failed, so the fix session starts knowing the bug (the
- *  owner's 11-28 report: the auto-created fix session arrived EMPTY — brief
- *  "-", no message, no attachment — it knew nothing about what it was to fix) */
-export type ErrorDetail = {
-  /** the user's own text of the message that failed to send */
-  text?: string;
-  /** the files that rode it (already with the brain: their REFs) */
-  refs?: FileRef[];
-  /** a file whose UPLOAD failed (never reached the brain: no REF, name only) */
-  lostFile?: string;
-};
+export type { ErrorDetail };
 
 export function ErrorBox({
   error,
   onDismiss,
   slug,
   detail,
+  parentId,
 }: {
   error: string;
   onDismiss: () => void;
   slug?: string;
   detail?: ErrorDetail | null;
+  /** the errored session's id, as the page holds it (no network call before the report is
+   *  safe in the outbox) */
+  parentId?: string;
 }) {
   const router = useRouter();
   const reportingRef = useRef(false);
@@ -56,8 +48,11 @@ export function ErrorBox({
     reportingRef.current = true;
     setPhase('sending');
     try {
-      if (!jobRef.current) jobRef.current = await buildJob();
-      const r = await outboxSend(jobRef.current, {
+      // the report is in the outbox BEFORE any request (11-29 10:01: the page reloaded 3 s after
+      // the tap and everything still in its memory was gone): built from what the page holds,
+      // written to localStorage in this same tick
+      if (!jobRef.current) jobRef.current = buildJob();
+      const r = await sendFix(jobRef.current, {
         untilMs: 10 * 60_000,
         onWait: () => setPhase('waiting'),
       });
@@ -79,106 +74,17 @@ export function ErrorBox({
     }
   }
 
-  async function buildJob(): Promise<OutboxJob> {
-    {
-      // (one block: the report as it was built inside the old try)
-      // the errored session: who rules on the fix (its id + title)
-      // (waited out a short while: the same flap that made the error may hold it)
-      const cfg: FixCfg | null = slug
-        ? await patientFetch(`/api/session/${slug}`, { cache: 'no-store' }, { untilMs: 15_000 })
-            .then((r) => (r.ok ? r.json() : null))
-            .catch(() => null)
-        : null;
-      const report = [
-        'A frontend error occurred in the voice PWA — context below. You are in',
-        'charge of this fix session; the workflow after the context is a suggestion,',
-        'adapt it if your judgment says otherwise.',
-        '',
-        `error: ${error}`,
-        ...(detail?.text ? [`the message that failed to send: "${detail.text}"`] : []),
-        ...(detail?.refs?.length
-          ? [
-              `the file(s) that rode it (stored on this root; view at /api/file/<hash>):`,
-              ...detail.refs.map(
-                (r) =>
-                  `- ${r.name} (${r.mime}, ${r.size} bytes) hash ${r.hash}${r.root ? `, root ${r.root}` : ''}`
-              ),
-            ]
-          : []),
-        ...(detail?.lostFile
-          ? [`the file that failed to upload (never reached the brain): ${detail.lostFile}`]
-          : []),
-        `page: ${location.pathname}${location.search}`,
-        ...(slug
-          ? [
-              `parent session (the one the error happened in): slug ${slug}, title`,
-              `"${cfg?.title || slug}"${cfg?.id ? `, opencode id ${cfg.id}` : ''}.`,
-              'It knows what it was doing when the error hit — it rules on your fix.',
-            ]
-          : []),
-        `time: ${new Date().toISOString()}`,
-        `ua: ${navigator.userAgent}`,
-        '',
-        'recent diagnostics (last events):',
-        diagDump().split('\n').slice(-12).join('\n'),
-        '',
-        'Suggested flow: find the root cause in ~/Work/bifrost/branch, fix it, and',
-        'verify with `cd branch && npx playwright test`. Then get the commit decision',
-        'from the PARENT session, agent to agent. The user is NOT part of this:',
-        "they pressed 'fix this' and moved on — never wait on them, never ask",
-        'them to review a diff.',
-        ...(cfg?.id
-          ? [
-              '',
-              "Ask the parent with ONE blocking call — it returns the parent's reply:",
-              `  curl -s --max-time 600 -X POST http://127.0.0.1:4096/session/${cfg.id}/message \\`,
-              "    -H 'Content-Type: application/json' \\",
-              '    -d \'{"parts":[{"type":"text","text":"<root cause + summary of the',
-              '    diff + test evidence +: Reply APPROVE or REJECT with a one-line',
-              "    reason. Do not edit code, do not spawn fix sessions.'\">}]}'",
-            ]
-          : []),
-        '',
-        'Hard loop-guards — breaking these burns tokens in a spawn/validate spiral:',
-        '- Ask the parent AT MOST ONCE. One message in, one verdict out.',
-        '- Only an explicit APPROVE commits or pushes. REJECT, a vague reply, a',
-        '  timeout or an error all mean the same thing: do NOT commit, do NOT',
-        '  re-ask, do NOT spawn anything — leave the patch uncommitted (git diff',
-        '  is the record) and write up root cause + patch + evidence here.',
-        ...(cfg?.title
-          ? [
-              `- If the parent's title starts with 'fix' it is itself a spawned fix`,
-              '  session: never ask it to validate — stop at the uncommitted patch',
-              '  and report.',
-            ]
-          : []),
-        ...(cfg?.id
-          ? []
-          : [
-              '- No parent session is known: leave the fix uncommitted and report',
-              '  it here — never commit without a ruling.',
-            ]),
-        '- On APPROVE: stage only the files you changed (parallel sessions may',
-        '  hold unrelated dirty files — docs/claims.md + git status tell you),',
-        '  commit with a req-linked message, push to GitHub. If push fails,',
-        '  propose the fix as a GitHub issue (`gh issue create` in',
-        '~/Work/bifrost) with the error, root cause, patch and test evidence,',
-        'so the dev team can land it.',
-      ].join('\n');
-      const name = `fix ${slug || location.pathname} ${new Date().toLocaleTimeString()}`;
-      // ONE request makes the fix session WITH its brief (owner 11-29 10:01): the two-step
-      // create-then-prompt lost the race to a flapping channel twice — the shell landed, the
-      // brief never left the phone. The report is written to the outbox before its first try
-      // (a page that reloads or dies sends it on its next boot), waits out a channel that is
-      // down, and carries its key: the box makes one session for it however often it arrives.
-      const key = newKey();
-      return {
-        key,
-        url: '/api/session',
-        at: Date.now(),
-        body: { name, agent: 'fix', key, brief: { text: report, refs: detail?.refs || [] } },
-      };
-    }
+  function buildJob(): OutboxJob {
+    return fixJob({
+      error,
+      detail,
+      slug,
+      // the errored session: who rules on the fix — its id as the page holds it (or the url's)
+      parentId: parentId || new URLSearchParams(location.search).get('id') || '',
+      page: `${location.pathname}${location.search}`,
+      ua: navigator.userAgent,
+      diag: diagDump(),
+    });
   }
 
   return (

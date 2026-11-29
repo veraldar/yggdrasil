@@ -42,12 +42,19 @@ async function brainGet<T>(b: APIRequestContext, p: string): Promise<T> {
 }
 
 /** the flapping door: rules for the next matching requests */
-async function flap(
-  rules: { match: string; mode: string; n?: number; json?: unknown }[],
-  sw?: string | null
-) {
+type Rule = {
+  match: string;
+  mode: string;
+  n?: number;
+  ms?: number;
+  json?: unknown;
+  status?: number;
+};
+async function flap(rules: Rule[], sw?: string | null, target?: string) {
   const c = await ctx(PROXY);
-  await c.post('/__flap', { data: { rules, ...(sw !== undefined ? { sw } : {}) } });
+  await c.post('/__flap', {
+    data: { rules, ...(sw !== undefined ? { sw } : {}), ...(target ? { target } : {}) },
+  });
   await c.dispose();
 }
 async function flapLog(): Promise<{ req: string; mode: string; status: number }[]> {
@@ -57,8 +64,9 @@ async function flapLog(): Promise<{ req: string; mode: string; status: number }[
   return l;
 }
 
-/** tell the real service worker this page is a pinned carrier — and let the app's own carry()
- *  answer {state:'off'}: the flap, compressed (the worker must fall back WITH the body) */
+/** tell the real service worker this page is a pinned carrier that cannot carry (on this http
+ *  rig the app installs no carrier at all: the worker's 4 s wait runs out) — the flap,
+ *  compressed: the worker must fall back WITH the body */
 async function pinLie(page: Page, state = 'pinned') {
   await page.evaluate(async (s) => {
     const sw = navigator.serviceWorker;
@@ -326,7 +334,7 @@ test("a phone that cached yesterday's worker gets the new one on its next wake (
   page.on('load', () => loads++);
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   try {
-    await expect.poll(() => swVersion(page), { timeout: 20_000 }).toBe('2026-11-29.1');
+    await expect.poll(() => swVersion(page), { timeout: 20_000 }).toBe('2026-11-29.2');
   } finally {
     if (process.env.SWFIX_DEBUG) {
       console.log(JSON.stringify((await flapLog()).filter((l) => /sw\.js|build/.test(l.req))));
@@ -389,4 +397,414 @@ test('a tab on an old bundle reloads onto the new build when it wakes, even thro
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   await page.waitForTimeout(4_000);
   expect(loads).toBe(1);
+});
+
+// ---- the integrator's proofs (round 2, 11-29): (a)–(d), the service worker ACTIVE --------------
+
+/** the build the page RUNS: its own flight data (`"b":"<id>"`) */
+async function pageBuild(page: Page): Promise<string> {
+  return page
+    .evaluate(() => {
+      const f = (window as unknown as { __next_f?: unknown[][] }).__next_f || [];
+      for (const e of f) {
+        const m = typeof e?.[1] === 'string' ? /"b":"([^"]+)"/.exec(e[1] as string) : null;
+        if (m) return m[1];
+      }
+      return '';
+    })
+    .catch(() => 'navigating');
+}
+
+test('(a) the upload CREATE lands but its answer is lost: the picture still lands', async ({
+  page,
+  request,
+}) => {
+  const s = await openSession(page, request, 'a-lost');
+  made.push(s.id);
+  await pinLie(page);
+  const pic = Buffer.concat([PNG, Buffer.from('a-' + Date.now())]);
+  await flap([{ match: '^POST /api/file/upload$', mode: 'lose', n: 1 }]);
+  await attach(page, pic);
+  await expect(page.locator('[data-testid=attachment][data-state=ready]')).toHaveCount(1, {
+    timeout: 60_000,
+  });
+  const creates = (await flapLog()).filter((l) => l.req === 'POST /api/file/upload');
+  expect(creates.map((l) => `${l.mode}:${l.status}`)).toEqual(['lose:200', 'pass:200']); // the brain made it, the answer died
+  const brain = await ctx(BRAIN);
+  const got = await brain.get(`/file/${sha(pic)}`);
+  expect(got.status()).toBe(200);
+  expect(Buffer.from(await got.body())).toEqual(pic);
+  await brain.dispose();
+});
+
+test('(b) every /api request dies for ~20 s (connections, then 503 pin-reconnecting): the picture lands with no tap', async ({
+  page,
+  request,
+}) => {
+  const s = await openSession(page, request, 'b-down');
+  made.push(s.id);
+  await pinLie(page);
+  const pic = Buffer.concat([PNG, Buffer.from('b-' + Date.now())]);
+  const t0 = Date.now();
+  await flap([
+    { match: '^\\w+ /api/', mode: 'refuse', ms: 10_000 },
+    { match: '^\\w+ /api/', mode: '503', ms: 20_000 },
+  ]);
+  await attach(page, pic);
+  // while it is down the chip breathes (sending), it never turns failed or vanishes
+  await page.waitForTimeout(5_000);
+  await expect(page.locator('[data-testid=attachment][data-state=sending]')).toHaveCount(1);
+  await expect(page.locator('[data-testid=attachment][data-state=ready]')).toHaveCount(1, {
+    timeout: 60_000,
+  });
+  const ready = Date.now() - t0;
+  expect(ready, 'it landed after the channel came back').toBeGreaterThan(20_000);
+  const log = await flapLog();
+  const up = log.filter((l) => l.req.startsWith('POST /api/file/upload'));
+  expect(up.some((l) => l.mode === 'refuse')).toBe(true);
+  expect(up.some((l) => l.mode === '503')).toBe(true);
+  expect(up.at(-1)?.mode).toBe('pass');
+  const brain = await ctx(BRAIN);
+  expect((await brain.get(`/file/${sha(pic)}`)).status()).toBe(200);
+  await brain.dispose();
+});
+
+/** a picture with the brain (its REF), then a send that fails: the error the owner taps on */
+async function failedPictureSend(page: Page, request: APIRequestContext, tag: string) {
+  const s = await openSession(page, request, tag);
+  made.push(s.id);
+  await pinLie(page);
+  const pic = Buffer.concat([PNG, Buffer.from(`${tag}-${Date.now()}`)]);
+  await attach(page, pic);
+  await expect(page.locator('[data-testid=attachment][data-state=ready]')).toHaveCount(1, {
+    timeout: 30_000,
+  });
+  await flap([
+    {
+      match: '^POST /api/session/[^/]+/messages$',
+      mode: 'json',
+      status: 500,
+      json: { error: 'send failed (500)' },
+      n: 20,
+    },
+  ]);
+  await page.getByRole('textbox', { name: 'message' }).fill('what is in this picture?');
+  await page.getByRole('button', { name: 'send' }).click();
+  await expect(page.getByText('send failed (500)')).toBeVisible({ timeout: 30_000 });
+  return { s, pic };
+}
+
+/** the fix sessions born since `before`: exactly one, holding the brief with the picture's REF —
+ *  and not one empty fix session left anywhere */
+async function oneBriefedFixSession(brain: APIRequestContext, before: Set<string>, hash: string) {
+  // (the app makes the session and stores its brief a few ms apart, beside the brain — never
+  // across the phone's channel; read once both are there)
+  let fresh: Ses[] = [];
+  let user: Msg[] = [];
+  await expect
+    .poll(
+      async () => {
+        fresh = await newFixSessions(brain, before);
+        if (fresh.length !== 1) return `${fresh.length} sessions`;
+        const msgs = await brainGet<Msg[]>(brain, `/session/${fresh[0].id}/message`);
+        user = msgs.filter((m) => m.info?.role === 'user');
+        return `1 session, ${user.length} brief(s)`;
+      },
+      { timeout: 60_000 }
+    )
+    .toBe('1 session, 1 brief(s)');
+  const text = (user[0].parts || []).map((p) => p.text || '').join('\n');
+  expect(text).toContain('what is in this picture?');
+  expect(text).toContain('error: send failed (500)');
+  expect(
+    (user[0].parts || []).some((p) => p.type === 'file' && p.hash === hash),
+    "the picture's REF"
+  ).toBe(true);
+  expect(fresh[0].agent).toBe('fix');
+  // nothing empty from this flow: every fix session born since the tap holds its brief
+  const all = await brainGet<Ses[]>(brain, '/session');
+  for (const x of all.filter((x) => x.title?.startsWith('fix ') && !before.has(x.id))) {
+    const m = await brainGet<Msg[]>(brain, `/session/${x.id}/message`);
+    expect(m.length, `fix session ${x.title} is not empty`).toBeGreaterThan(0);
+  }
+  return fresh[0];
+}
+
+test('(c) "fix this", then a FULL reload 2 s later, the report\'s answer lost and the channel down: after the reload it is delivered — one session, brief + REF, nothing empty', async ({
+  page,
+  request,
+}) => {
+  const { pic } = await failedPictureSend(page, request, 'c-reload');
+  const brain = await ctx(BRAIN);
+  const before = await fixIds(brain);
+  // the first try lands (the app makes the session WITH the brief) and its answer dies; every
+  // later try dies for 8 s — the page reloads inside that window (the 09:01:36 reload)
+  await flap([
+    { match: '^POST /api/session$', mode: 'lose', n: 1 },
+    { match: '^POST /api/session$', mode: 'refuse', ms: 8_000 },
+  ]);
+  await page.getByRole('button', { name: 'fix this' }).click();
+  await page.waitForTimeout(2_000);
+  const queued = await page.evaluate(() => JSON.parse(localStorage.getItem('oz-outbox') || '[]'));
+  expect(queued.length, 'the report is in the outbox before the reload').toBe(1);
+  await page.reload();
+  await expect(page.getByRole('textbox', { name: 'message' })).toBeVisible();
+  const fix = await oneBriefedFixSession(brain, before, sha(pic));
+  made.push(fix.id);
+  // the new page delivered it (the outbox is cleared only on a 2xx) …
+  await expect
+    .poll(() => page.evaluate(() => localStorage.getItem('oz-outbox')), { timeout: 30_000 })
+    .toBeNull();
+  // … under the same key: the app answered the session it had made, no second one
+  const tries = (await flapLog()).filter((l) => l.req === 'POST /api/session').map((l) => l.mode);
+  expect(tries[0]).toBe('pass'); // openSession's own create
+  expect(tries[1]).toBe('lose');
+  expect(tries.includes('refuse'), 'the reload came while the channel was down').toBe(true);
+  expect(tries.at(-1)).toBe('pass');
+  expect((await newFixSessions(brain, before)).length).toBe(1);
+  await brain.dispose();
+});
+
+test('(c2) "fix this", then a full reload 1 s later, nothing reached the box yet: the next page sends it', async ({
+  page,
+  request,
+}) => {
+  const { pic } = await failedPictureSend(page, request, 'c2-reload');
+  const brain = await ctx(BRAIN);
+  const before = await fixIds(brain);
+  await flap([{ match: '^POST /api/session$', mode: 'refuse', ms: 6_000 }]);
+  await page.getByRole('button', { name: 'fix this' }).click();
+  await page.waitForTimeout(1_000);
+  await page.reload();
+  await expect(page.getByRole('textbox', { name: 'message' })).toBeVisible();
+  expect(await newFixSessions(brain, before), 'nothing yet: no shell was made').toEqual([]);
+  const fix = await oneBriefedFixSession(brain, before, sha(pic));
+  made.push(fix.id);
+  await brain.dispose();
+});
+
+test("(d) a phone that loaded YESTERDAY's build (the deployed 2311 release) picks up the new bundle and worker on its next open", async ({
+  page,
+  request,
+}) => {
+  const OLD = process.env.SWFIX_OLD_APP;
+  const NEW = process.env.SWFIX_APP;
+  test.skip(!OLD || !NEW, 'needs the 2311 release copy (~/.cache/fix-picture-replay/old-app-2311)');
+  // yesterday: the door serves the 2311 release — its bundle, its worker
+  await flap([], null, OLD);
+  const s = await openSession(page, request, 'd-update');
+  made.push(s.id);
+  const oldBuild = await pageBuild(page);
+  expect(oldBuild).toBe('U11a8JVsyUZiA2USl9ZNO'); // the 2311 release's own build id
+  await expect.poll(() => swVersion(page)).toBe('none'); // the 2311 worker
+  // the deploy: the door now serves this build; the phone sleeps, then is opened again
+  await flap([], null, NEW);
+  const newBuild = ((await (await request.get('/api/build')).json()) as { id: string }).id;
+  expect(newBuild).not.toBe(oldBuild);
+  let loads = 0;
+  page.on('load', () => loads++);
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  // the old bundle's own check reloads it onto the new bundle; the new bundle then steps aside
+  // for the new worker (lib/sw-swap.ts): no tap, a reload or two
+  await expect.poll(() => pageBuild(page), { timeout: 40_000 }).toBe(newBuild);
+  await expect.poll(() => swVersion(page), { timeout: 40_000 }).toBe('2026-11-29.2');
+  expect(loads).toBeLessThanOrEqual(2);
+  await expect(page.getByRole('textbox', { name: 'message' })).toBeVisible();
+  // and the new worker carries a body through the lying carrier (yesterday's could not)
+  await pinLie(page);
+  const pic = Buffer.concat([PNG, Buffer.from('d-' + Date.now())]);
+  await attach(page, pic);
+  await expect(page.locator('[data-testid=attachment][data-state=ready]')).toHaveCount(1, {
+    timeout: 30_000,
+  });
+  const brain = await ctx(BRAIN);
+  expect((await brain.get(`/file/${sha(pic)}`)).status()).toBe(200);
+  await brain.dispose();
+});
+
+test('R1: a picture whose upload gives up stays in the composer, failed — one tap sends it again', async ({
+  page,
+  request,
+}) => {
+  const s = await openSession(page, request, 'r1-retry');
+  made.push(s.id);
+  await pinLie(page);
+  const pic = Buffer.concat([PNG, Buffer.from('r1-' + Date.now())]);
+  // the brain keeps failing the pieces (its own 500s): the upload gives up after its tries
+  await flap([
+    {
+      match: '^PUT /api/file/upload/',
+      mode: 'json',
+      status: 500,
+      json: { error: 'could not store' },
+      n: 100,
+    },
+  ]);
+  await attach(page, pic);
+  const chip = page.locator('[data-testid=attachment]');
+  await expect(chip).toHaveAttribute('data-state', 'failed', { timeout: 150_000 });
+  await expect(page.getByRole('alert').filter({ hasText: 'could not send photo' })).toBeVisible();
+  // the box is well again: one tap
+  await flap([]);
+  await page.getByRole('button', { name: /^retry photo/ }).click();
+  await expect(chip).toHaveAttribute('data-state', 'ready', { timeout: 30_000 });
+  const brain = await ctx(BRAIN);
+  expect((await brain.get(`/file/${sha(pic)}`)).status()).toBe(200);
+  await brain.dispose();
+});
+
+// ---- one request, one effect (integrator addendum 11-29): the tunnel DELIVERS, the answer is lost,
+// the worker sends the same request again by TLS after 4 s --------------------------------------
+
+/** a carrier that delivers every tunnelled request to the app for real (from here, with all its
+ *  headers) and never answers: the worker's 4 s wait runs out and it falls back to the network —
+ *  the app receives the request twice */
+async function deliveringBlackhole(page: Page) {
+  const APP = process.env.SWFIX_APP || 'http://127.0.0.1:8280';
+  const delivered: string[] = [];
+  await page.exposeFunction(
+    '__ozTunnelDeliver',
+    async (t: {
+      method: string;
+      url: string;
+      headers: [string, string][];
+      body: number[] | null;
+    }) => {
+      delivered.push(`${t.method} ${t.url}`);
+      const h: Record<string, string> = {};
+      for (const [k, v] of t.headers)
+        if (!/^(host|connection|content-length|cookie|transfer-encoding|keep-alive)$/i.test(k))
+          h[k] = v;
+      await fetch(APP + t.url, {
+        method: t.method,
+        headers: h,
+        body: t.body ? Buffer.from(t.body) : undefined,
+      })
+        .then((r) => r.arrayBuffer())
+        .catch(() => null);
+      // the answer is dropped: nothing goes back to the worker
+    }
+  );
+  await page.addInitScript(() => {
+    // registered first, before the app's own carrier (which, on an https page, it then hides)
+    navigator.serviceWorker?.addEventListener('message', (e) => {
+      const t = (e as MessageEvent).data?.bifrostTunnel;
+      const w = window as unknown as {
+        __ozBlackhole?: boolean;
+        __ozTunnelDeliver: (x: unknown) => void;
+      };
+      if (!t || !w.__ozBlackhole) return;
+      e.stopImmediatePropagation();
+      w.__ozTunnelDeliver({
+        method: t.method,
+        url: t.url,
+        headers: t.headers,
+        body: t.body ? Array.from(new Uint8Array(t.body)) : null,
+      });
+      // delivered; the answer never comes back — the worker falls back after 4 s
+    });
+  });
+  return {
+    delivered,
+    on: (page: Page) =>
+      page.evaluate(() => ((window as unknown as { __ozBlackhole: boolean }).__ozBlackhole = true)),
+  };
+}
+
+test('(e1) the tunnel delivers a message and loses its answer, the worker re-sends it by TLS: ONE turn', async ({
+  page,
+  request,
+}) => {
+  const hole = await deliveringBlackhole(page);
+  const s = await openSession(page, request, 'e1-once');
+  made.push(s.id);
+  await pinLie(page);
+  await hole.on(page);
+  await page.getByRole('textbox', { name: 'message' }).fill('reply with exactly: once');
+  await page.getByRole('button', { name: 'send' }).click();
+  // both copies reached the app: the tunnel's, and the worker's fallback 4 s later
+  await expect
+    .poll(() => hole.delivered.filter((d) => /\/messages$/.test(d)).length, { timeout: 20_000 })
+    .toBe(1);
+  await expect
+    .poll(
+      async () =>
+        (await flapLog()).filter((l) => /^POST \/api\/session\/[^/]+\/messages$/.test(l.req))
+          .length,
+      {
+        timeout: 20_000,
+      }
+    )
+    .toBe(1);
+  const brain = await ctx(BRAIN);
+  const turns = async () =>
+    (await brainGet<Msg[]>(brain, `/session/${s.id}/message`)).filter(
+      (m) =>
+        m.info?.role === 'user' &&
+        (m.parts || []).some((p) => (p.text || '').includes('reply with exactly: once'))
+    ).length;
+  await expect.poll(turns, { timeout: 20_000 }).toBe(1);
+  await page.waitForTimeout(3_000);
+  expect(await turns(), 'still one: no late second run').toBe(1);
+  await expect(
+    page.locator('[data-from=you]').filter({ hasText: 'reply with exactly: once' })
+  ).toHaveCount(1);
+  await brain.dispose();
+});
+
+test("(e2) a plain session create (the list's ＋, no body key) delivered by the tunnel and re-sent by TLS: ONE session", async ({
+  page,
+  request,
+}) => {
+  // (A/B: SWFIX_SW_OVERRIDE serves another worker — one that stamps no request id must fail here)
+  if (process.env.SWFIX_SW_OVERRIDE) await flap([], process.env.SWFIX_SW_OVERRIDE);
+  const hole = await deliveringBlackhole(page);
+  const s = await openSession(page, request, 'e2-host');
+  made.push(s.id);
+  await pinLie(page);
+  await hole.on(page);
+  const name = `e2e-idem-${Date.now().toString(36)}`;
+  const answer = await page.evaluate(async (n) => {
+    const r = await fetch('/api/session', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: n }),
+    });
+    return { status: r.status, body: await r.json() };
+  }, name);
+  expect(answer.status).toBe(200);
+  expect(
+    hole.delivered.filter((d) => d === 'POST /api/session').length,
+    'the tunnel delivered it'
+  ).toBe(1);
+  expect(
+    (await flapLog()).filter((l) => l.req === 'POST /api/session').length,
+    'and the worker re-sent it'
+  ).toBe(2); // + openSession's
+  const brain = await ctx(BRAIN);
+  const same = (await brainGet<Ses[]>(brain, '/session')).filter((x) => x.title === name);
+  made.push(...same.map((x) => x.id));
+  expect(same.length, 'one session, though the app got the create twice').toBe(1);
+  expect(same[0].id).toBe(answer.body.id);
+  await brain.dispose();
+});
+
+test('(e3) fix this, the tunnel delivers the report and loses its answer, the worker re-sends it: ONE fix session with its brief', async ({
+  page,
+  request,
+}) => {
+  const hole = await deliveringBlackhole(page);
+  const { pic } = await failedPictureSend(page, request, 'e3-fix');
+  const brain = await ctx(BRAIN);
+  const before = await fixIds(brain);
+  await flap([]);
+  await hole.on(page);
+  await page.getByRole('button', { name: 'fix this' }).click();
+  await expect(page).toHaveURL(/\/session\/fix-e2e-swfix-e3-fix-/, { timeout: 40_000 });
+  expect(hole.delivered.filter((d) => d === 'POST /api/session').length).toBe(1);
+  // openSession's create, then the worker's re-send of the report
+  expect((await flapLog()).filter((l) => l.req === 'POST /api/session').length).toBe(2);
+  const fix = await oneBriefedFixSession(brain, before, sha(pic));
+  made.push(fix.id);
+  await brain.dispose();
 });

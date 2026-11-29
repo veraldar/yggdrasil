@@ -181,6 +181,10 @@ type Attach = {
   mime: string;
   preview?: string; // an image's thumbnail (object URL)
   ref?: FileRef;
+  /** the bytes, kept until the brain has them: a failed upload is one tap from a retry */
+  blob?: Blob;
+  /** the upload gave up: the chip stays, a tap sends it again (owner 11-29: never vanish) */
+  failed?: boolean;
 };
 
 const ATTACH_ONLY = '(📎 attachment)';
@@ -2800,21 +2804,44 @@ export default function SessionView({
       }
       const key = ++attachKeyRef.current;
       const preview = isImageMime(mime) ? URL.createObjectURL(blob) : undefined;
-      attachmentsRef.current = [...attachmentsRef.current, { key, name, mime, preview }];
+      attachmentsRef.current = [...attachmentsRef.current, { key, name, mime, preview, blob }];
       setAttachments(attachmentsRef.current);
-      void uploadFile(blob, name, mime).then((res) => {
-        if ('error' in res) {
-          setErrorDetail({ text: input.trim(), lostFile: `${name} (${mime})` });
-          setError(res.error);
-          dropAttachment(key);
-          return;
-        }
-        attachmentsRef.current = attachmentsRef.current.map((a) =>
-          a.key === key ? { ...a, ref: res.ref } : a
-        );
-        setAttachments(attachmentsRef.current);
-      });
+      startUpload(key);
     }
+  }
+
+  /** one chip's bytes to the brain (lib/file-upload: it waits out a channel that is down). A
+   *  failure that a retry can mend keeps the chip — marked, its bytes kept — so one tap sends it
+   *  again; the error box says why and offers "fix this" (owner 11-29: an attachment never
+   *  vanishes). Only the brain's own refusal (over the limit) takes the chip away. */
+  function startUpload(key: number) {
+    const a = attachmentsRef.current.find((x) => x.key === key);
+    if (!a?.blob || a.ref) return;
+    const { blob, name, mime } = a;
+    const mark = (patch: Partial<Attach>) => {
+      attachmentsRef.current = attachmentsRef.current.map((x) => (x.key === key ? { ...x, ...patch } : x));
+      setAttachments(attachmentsRef.current);
+    };
+    mark({ failed: false });
+    void uploadFile(blob, name, mime).then((res) => {
+      if (!attachmentsRef.current.some((x) => x.key === key)) return; // removed meanwhile
+      if ('error' in res) {
+        setErrorDetail({ text: input.trim(), lostFile: `${name} (${mime})` });
+        setError(res.error);
+        // the brain refused it in its own words (over the limit): sending it again cannot help —
+        // the chip goes, the words stay. Anything else: the chip stays, one tap from a retry
+        if (res.refused) dropAttachment(key);
+        else mark({ failed: true });
+        return;
+      }
+      mark({ ref: res.ref, blob: undefined, failed: false });
+    });
+  }
+
+  function retryAttachment(key: number) {
+    setError('');
+    setErrorDetail(null);
+    startUpload(key);
   }
 
   function dropAttachment(key: number) {
@@ -3306,7 +3333,7 @@ export default function SessionView({
 
       {error && (
         <div className="mt-2">
-          <ErrorBox error={error} onDismiss={() => { setError(''); setErrorDetail(null); }} slug={slug} detail={errorDetail} />
+          <ErrorBox error={error} onDismiss={() => { setError(''); setErrorDetail(null); }} slug={slug} detail={errorDetail} parentId={pinRef.current} />
         </div>
       )}
       {voiceNaNote && first === 'off' && (
@@ -3447,14 +3474,24 @@ export default function SessionView({
             <span
               key={a.key}
               data-testid="attachment"
-              data-state={a.ref ? 'ready' : 'sending'}
-              className={`oz-box flex items-center gap-1.5 px-2 py-1 text-xs ${a.ref ? '' : 'oz-breathe'}`}
+              data-state={a.ref ? 'ready' : a.failed ? 'failed' : 'sending'}
+              className={`oz-box flex items-center gap-1.5 px-2 py-1 text-xs ${a.ref || a.failed ? '' : 'oz-breathe'}`}
+              style={a.failed ? { borderColor: 'var(--oz-danger)' } : undefined}
             >
               {a.preview && (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img src={a.preview} alt="" className="h-6 w-6 object-cover" />
               )}
               <span className="max-w-28 truncate text-[var(--oz-dim)]">{a.name}</span>
+              {a.failed && (
+                <button
+                  aria-label={`retry ${a.name}`}
+                  onClick={() => retryAttachment(a.key)}
+                  className="text-[var(--oz-danger)] hover:text-[var(--oz-text)]"
+                >
+                  <LineIcon name="refresh" size={10} />
+                </button>
+              )}
               <button
                 aria-label={`remove ${a.name}`}
                 onClick={() => dropAttachment(a.key)}

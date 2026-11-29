@@ -94,7 +94,8 @@ test('a server refusal still comes back as its own words, no retry storm', async
     (c) => (c.method === 'POST' ? json({ error: 'picture.jpg is over the limit', limit: 100 }, 413) : null),
   ]);
   const res = await uploadFile(new Blob([new Uint8Array(8)]), 'picture.jpg', 'image/jpeg');
-  assert.deepEqual(res, { error: 'picture.jpg is over the limit' });
+  // a refusal in the brain's words: final (the composer drops the chip, the words stay)
+  assert.deepEqual(res, { error: 'picture.jpg is over the limit', refused: true });
 });
 
 // the budget (integrator review 11-28): a failing ANSWER must never restart it, or a brain that
@@ -280,4 +281,29 @@ test('the channel coming back wakes a waiting upload at once (no full backoff)',
   const res = await p;
   assert.deepEqual(res, { ref: REF('f'.repeat(64)) });
   assert.ok(Date.now() - t < 500, `woke in ${Date.now() - t} ms`);
+});
+
+test('the CREATE landed but its answer was lost (11-29 09:01): a new create, the picture lands', async () => {
+  const { uploadFile } = await import('./file-upload.ts');
+  const json = (body, status = 200) =>
+    new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+  const made = [];
+  const puts = [];
+  stubFetch([
+    (c) => {
+      if (c.method !== 'POST') return null;
+      made.push(`up_${made.length + 1}`); // the brain makes an upload each time
+      if (made.length === 1) throw new TypeError('Failed to fetch'); // ...the first answer is lost
+      return json({ upload: made.at(-1), piece: 1048576 });
+    },
+    (c) => {
+      if (c.method !== 'PUT') return null;
+      puts.push(c.url);
+      return json({ have: 8, file: REF('9'.repeat(64)) });
+    },
+  ]);
+  const res = await uploadFile(new Blob([new Uint8Array(8)]), 'picture.jpg', 'image/jpeg');
+  assert.deepEqual(res, { ref: REF('9'.repeat(64)) });
+  assert.equal(made.length, 2, 'the create was sent again (the first upload is left to expire)');
+  assert.ok(puts.every((u) => u.includes('/up_2')), 'the pieces went to the upload whose answer came');
 });

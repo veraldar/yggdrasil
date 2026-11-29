@@ -1,3 +1,4 @@
+import { existsSync } from 'fs';
 import { defineConfig, devices } from '@playwright/test';
 import base from './playwright.config';
 
@@ -17,8 +18,16 @@ const BRAIN_PORT = Number(process.env.SWFIX_BRAIN_PORT || 4263);
 const APP = process.env.SWFIX_APP_URL || `http://127.0.0.1:${APP_PORT}`;
 const BRAIN = process.env.SWFIX_BRAIN_URL || `http://127.0.0.1:${BRAIN_PORT}`;
 const ORIGIN = `http://127.0.0.1:${PROXY_PORT}`;
+// yesterday's build for the update spec (d): a reflink COPY of a release's app folder — never the
+// release folder itself (the app writes .diag/ and .oc-*.json into its working directory)
+const CACHE = `${process.env.HOME}/.cache/fix-picture-replay`;
+const OLD_APP_DIR = process.env.SWFIX_OLD_APP_DIR || `${CACHE}/old-app-2311`;
+const OLD_PORT = Number(process.env.SWFIX_OLD_APP_PORT || 8284);
+const HAS_OLD = !process.env.SWFIX_APP_URL && existsSync(`${OLD_APP_DIR}/server.mjs`);
 process.env.E2E_OC_URL = BRAIN;
 process.env.SWFIX_PROXY = ORIGIN;
+process.env.SWFIX_APP = APP;
+if (HAS_OLD) process.env.SWFIX_OLD_APP = `http://127.0.0.1:${OLD_PORT}`;
 
 export default defineConfig({
   ...base,
@@ -46,7 +55,7 @@ export default defineConfig({
             url: `${APP}/api/ping`,
             env: {
               OPENCODE_URL: BRAIN,
-              ARTIFACTS_DIR: '/tmp/swrepro/home-artifacts',
+              ARTIFACTS_DIR: `${CACHE}/home-artifacts`,
               ARTIFACTS_MAIN_DIR: '',
               BIFROST_AUTH: 'tailnet',
               YGG_FIX_SWEEP_MS: '0',
@@ -55,6 +64,25 @@ export default defineConfig({
             reuseExistingServer: false,
           },
         ]),
+    ...(HAS_OLD
+      ? [
+          {
+            command: `node server.mjs`,
+            cwd: OLD_APP_DIR,
+            url: `http://127.0.0.1:${OLD_PORT}/api/ping`,
+            env: {
+              PORT: String(OLD_PORT),
+              HOST: '127.0.0.1',
+              OPENCODE_URL: BRAIN,
+              ARTIFACTS_DIR: `${CACHE}/home-artifacts`,
+              ARTIFACTS_MAIN_DIR: '',
+              BIFROST_AUTH: 'tailnet',
+            },
+            timeout: 90_000,
+            reuseExistingServer: false,
+          },
+        ]
+      : []),
     {
       command: `node e2e/fixtures/flap-proxy.mjs`,
       url: `${ORIGIN}/__flap/log`,
