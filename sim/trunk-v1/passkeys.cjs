@@ -446,6 +446,10 @@ async function v11() {
       l1.ok && l1.out.startsWith(url + '/login#recover=') && l2.ok && /[▀▄█]/.test(l2.out) && t1 !== t2, [l1, l2.out.slice(0, 200)]);
     let r = await api('POST', '/t/auth/recover/passkey/begin', { ticket: t1 }, elsewhere());
     check('a-recover: a second account recover kills the first link (401 ticket) (M3.3)', r.status === 401 && r.data.why === 'ticket', r);
+    const qa = await api('POST', '/t/auth/recover/ticket', { ticket: t2 });
+    const qb = await api('POST', '/t/auth/recover/ticket', { ticket: t2 });
+    check('a-recover: POST /t/auth/recover/ticket → the link as a QR + expires_in, twice (it never burns the link)',
+      qa.status === 200 && /^<\?xml|^<svg/.test(qa.data.qr_svg || '') && qa.data.expires_in > 0 && qb.status === 200, [qa.status, qa.data && qa.data.expires_in, qb.status]);
     r = await register('/t/auth/recover/passkey/begin', '/t/auth/recover/passkey/finish', { ticket: t2 }, 'browser');
     const sel = r.b && r.b.data.options.publicKey.authenticatorSelection;
     check('a-recover: the options prefer a discoverable credential, UV required (M4.1)', sel && sel.residentKey === 'preferred' && sel.userVerification === 'required' && sel.requireResidentKey === false, sel);
@@ -459,6 +463,8 @@ async function v11() {
     check('a-recover: the old recovery codes died', r.status === 401, r);
     r = await api('POST', '/t/auth/recover/passkey/begin', { ticket: t2 }, elsewhere());
     check('a-recover: the link works once (second use → 401 ticket) (M3.2)', r.status === 401 && r.data.why === 'ticket', r);
+    r = await api('POST', '/t/auth/recover/ticket', { ticket: t2 }, elsewhere());
+    check('a-recover: the QR route refuses the used link (401 ticket)', r.status === 401 && r.data.why === 'ticket', r);
     await logout();
     r = await signin('login', 'browser');
     check('a-recover: the new passkey signs in alone (admin)', r.f && r.f.status === 200 && (await me()).data.device.role === 'admin', r);
