@@ -712,9 +712,13 @@ def main():
         check("Gemini CLI is no longer a harness", "gemini" not in mbh and set(mbh) == {"root", "claude", "opencode", "codex", "antigravity"}, list(mbh))
         am = mbh["antigravity"]
         al = agy["model_labels"]["antigravity"]
-        if shutil.which("agy"):
+        # the brain finds agy at ~/.local/bin/agy even when the rig's PATH (the ladder's allowlist)
+        # leaves that folder out: look where the brain looks (11-29: agy's list changed under a stale
+        # hard-coded expectation below)
+        agy_bin = shutil.which("agy") or next((p for p in [os.path.expanduser("~/.local/bin/agy")] if os.access(p, os.X_OK)), None)
+        if agy_bin:
             # 11-14: exactly what `agy models` lists, its own pick first
-            listed = [l.split("\t")[0] for l in subprocess.run(["agy", "models"], capture_output=True, text=True, timeout=60).stdout.splitlines() if "\t" in l]
+            listed = [l.split("\t")[0] for l in subprocess.run([agy_bin, "models"], capture_output=True, text=True, timeout=60).stdout.splitlines() if "\t" in l]
             check("Antigravity's picker: its own pick, then exactly what `agy models` lists", am[0] == "default" and am[1:] == listed, (am, listed))
         else:
             check("Antigravity's picker: its own pick first, then Google's current models strongest first",
