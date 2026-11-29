@@ -3792,6 +3792,10 @@ fn effective_chain(st: &AppState, prof: &profiles::Profile, from: &Target) -> Ve
     // turn onto the root, whatever the role's chain or the automatic rule names
     let mut chain = effective_chain_raw(st, prof, from);
     chain.retain(|t| t.engine.is_some());
+    // an Antigravity role falls back within Antigravity only (own engine family)
+    if from.engine == Some(harness::Kind::Antigravity) {
+        chain.retain(|t| t.engine == Some(harness::Kind::Antigravity));
+    }
     chain
 }
 
@@ -8267,7 +8271,7 @@ mod fallback_tests {
     fn the_walk_follows_the_chain_and_skips_what_is_used_up() {
         let _g = harness::TEST_PATH_LOCK.blocking_lock();
         clear_usage();
-        let (dir, ps) = agents(
+        let (dir, mut ps) = agents(
             "walk",
             r#"{"agent":{
                 "fix":{"harness":"claude","model":"opus"},
@@ -8276,6 +8280,9 @@ mod fallback_tests {
                 "far":{"harness":"claude","fallback":["root/elsewhere-model"]}
             }}"#,
         );
+        ps.force_chain("two", &["agy/gemini-4-neon-high", "claude/sonnet"]);
+        ps.force_chain("lead", &["agy", "root/glm-5.3", "claude/sonnet"]);
+        ps.force_chain("far", &["root/elsewhere-model"]);
         let (st, sdir) = fb_app("http://127.0.0.1:1".into(), ps, vec!["glm-5.3-flash".into(), "glm-5.3".into()]);
         let get = |n: &str| st.config.profiles.read().unwrap().get(n).cloned().unwrap();
         let (claude, agy) = (Some(harness::Kind::Claude), Some(harness::Kind::Antigravity));
@@ -8361,6 +8368,18 @@ mod fallback_tests {
     /// Owner policy 11-29 (resolver level; the turn paths are in run_turn_walks_the_chain_end_to_end):
     /// claude → claude-opus-5-5, fallback agy neon only (a role chain naming root/glm is ignored),
     /// the coordinator stays on the root's GLM whatever engine is asked, an explicit model stays.
+    #[test]
+    fn an_antigravity_role_falls_back_within_antigravity_only() {
+        let (dir, mut ps) = agents("agyfam", r#"{"agent":{"rev":{"harness":"antigravity","model":"gemini-4-neon-high"}}}"#);
+        ps.force_chain("rev", &["agy/gemini-4-neon-medium", "claude/sonnet", "root/glm-5.3"]);
+        let (st, sdir) = fb_app("http://127.0.0.1:1".into(), ps, vec!["glm-5.3".into()]);
+        let rev = st.config.profiles.read().unwrap().get("rev").cloned().unwrap();
+        let from = t(Some(harness::Kind::Antigravity), "gemini-4-neon-high");
+        assert_eq!(effective_chain(&st, &rev, &from), vec![t(Some(harness::Kind::Antigravity), "gemini-4-neon-medium")], "never claude, never glm/root");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&sdir);
+    }
+
     #[test]
     fn claude_sessions_run_opus_fall_back_to_neon_and_never_to_glm() {
         let (dir, ps) = agents(
@@ -8450,10 +8469,11 @@ mod fallback_tests {
     fn every_try_starts_from_the_top_of_the_list() {
         let _g = harness::TEST_PATH_LOCK.blocking_lock();
         clear_usage();
-        let (dir, ps) = agents(
+        let (dir, mut ps) = agents(
             "top",
             r#"{"agent":{"four":{"harness":"opencode","model":"default","fallback":["agy/gemini-4-neon-high","codex","claude/sonnet"]}}}"#,
         );
+        ps.force_chain("four", &["agy/gemini-4-neon-high", "codex", "claude/sonnet"]);
         let (st, sdir) = fb_app("http://127.0.0.1:1".into(), ps, vec!["glm-5.3-flash".into(), "glm-5.3".into()]);
         let prof = st.config.profiles.read().unwrap().get("four").cloned().unwrap();
         // (home is not claude: a claude home has the owner-policy chain, agy neon only)
@@ -9124,18 +9144,22 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         let c = body(get_agent(State(st.clone()), Path("coordinator".into())).await).await;
         assert!(c["locked"].as_array().unwrap().contains(&json!("fallback")));
         assert_eq!(c["fallback_effective"], json!([]), "the coordinator never falls back");
-        // PUT the array (order kept)
-        let r = put_agent(State(st.clone()), Path("lead".into()), Json(json!({ "fallback": ["root/glm-5.3", "agy/gemini-3.8-flash", "claude/sonnet"] }))).await;
+        // PUT the array (order kept): a claude role's chain is Antigravity only
+        let r = put_agent(State(st.clone()), Path("lead".into()), Json(json!({ "fallback": ["agy/gemini-3.8-flash", "agy/gemini-4-neon-high"] }))).await;
         assert_eq!(r.status(), StatusCode::OK);
-        assert_eq!(body(r).await["fallback"], json!(["root/glm-5.3", "antigravity/gemini-3.8-flash", "claude/sonnet"]));
-        // the phone's derived think id validates on its base model and is kept as sent
-        let r = put_agent(State(st.clone()), Path("lead".into()), Json(json!({ "fallback": ["root/glm-5.3-flash-think-high"] }))).await;
-        assert_eq!(r.status(), StatusCode::OK);
-        assert_eq!(body(r).await["fallback"], json!(["root/glm-5.3-flash-think-high"]));
-        // Claude Code takes a think level too: offered, accepted, kept as sent; a base it lacks is refused
-        let r = put_agent(State(st.clone()), Path("lead".into()), Json(json!({ "fallback": ["claude/opus-think-high"] }))).await;
-        assert_eq!(r.status(), StatusCode::OK);
-        assert_eq!(body(r).await["fallback"], json!(["claude/opus-think-high"]));
+        assert_eq!(body(r).await["fallback"], json!(["antigravity/gemini-3.8-flash", "antigravity/gemini-4-neon-high"]));
+        // owner policy 11-29: a root (glm) entry or another engine family fails validation, same named style
+        for (bad, why) in [
+            (json!(["root/glm-5.3"]), "glm serves the coordinator only"),
+            (json!(["agy/gemini-3.8-flash", "root/glm-5.3-flash-think-high"]), "glm serves the coordinator only"),
+            (json!(["claude/opus-think-high"]), "crosses engine families"),
+            (json!(["claude/sonnet"]), "crosses engine families"),
+        ] {
+            let r = put_agent(State(st.clone()), Path("lead".into()), Json(json!({ "fallback": bad }))).await;
+            assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{bad}");
+            let e = body(r).await;
+            assert!(e.to_string().contains("engine policy: ") && e.to_string().contains(why), "{bad}: {e}");
+        }
         assert!(models_for(&st, "claude").contains(&"opus-think-max".to_string()));
         for (bad, why) in [
             (json!(["claude/gpt-9-think-high"]), "does not offer gpt-9-think-high"),
@@ -9157,7 +9181,7 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         let d = body(put_agent(State(st.clone()), Path("lead".into()), Json(json!({ "fallback": [] }))).await).await;
         assert_eq!((d["fallback"].clone(), d["fallback_effective"].clone()), (json!([]), json!(["antigravity/gemini-4-neon-high"])), "automatic: Claude out -> agy neon (owner policy: never the root)");
         let all = list_agents(State(st.clone())).await.0;
-        assert!(all.as_array().unwrap().iter().any(|a| a["name"] == "build" && a["fallback"] == json!(["claude/sonnet"])));
+        assert!(all.as_array().unwrap().iter().any(|a| a["name"] == "build" && a["fallback"] == json!(["antigravity/gemini-4-neon-medium"])));
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&sdir);
     }
