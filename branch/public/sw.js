@@ -4,6 +4,12 @@
  * handed to a page that holds the pinned data channel, which carries it end to end. Nothing else
  * changes: the app shell and first contact (pairing) still come from the network. */
 
+/* which worker a phone runs (diagnostics, the update spec): bump with every change here.
+ * A new sw.js takes over AT ONCE — skipWaiting + clients.claim below, registered with
+ * updateViaCache 'none' (the browser fetches sw.js past its HTTP cache on every page load and
+ * every update() the app's FreshReload asks for). */
+const SW_VERSION = '2026-11-29.1';
+
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil((async () => {
   self.clients.claim();
@@ -44,6 +50,10 @@ function saveMode(on) {
 }
 
 self.addEventListener('message', (e) => {
+  if (e.data && e.data.bifrostSwVersion && e.ports && e.ports[0]) {
+    e.ports[0].postMessage(SW_VERSION);
+    return;
+  }
   if (e.data && e.data.bifrostPinGone && e.source) {
     // the page is going away (close, navigate): it cannot carry a tunnel any more
     pinnedIds.delete(e.source.id);

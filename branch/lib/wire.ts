@@ -20,7 +20,13 @@ export function verdictOf(r: Response | null): Verdict {
   if (r.ok) return 'ok';
   const via = r.headers.get('x-bifrost-via') || '';
   if (via === 'refused') return 'final'; // the box key did not match: waiting cannot help
-  if (r.status === 503 || r.status === 502 || r.status === 504 || r.status === 408 || r.status === 429)
+  if (
+    r.status === 503 ||
+    r.status === 502 ||
+    r.status === 504 ||
+    r.status === 408 ||
+    r.status === 429
+  )
     return 'channel';
   if (r.status >= 500) return 'brain';
   return 'final';

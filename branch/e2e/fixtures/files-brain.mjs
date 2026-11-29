@@ -199,18 +199,38 @@ const server = createServer(async (req, res) => {
       );
     if (m === 'POST' && p === '/session') {
       const b = (await json(req)) || {};
-      return send(res, 200, session(String(b.title || 'session')).info);
+      const s = session(String(b.title || 'session'));
+      // the real brain takes the role at birth (new_session_on)
+      if (typeof b.agent === 'string') s.info.agent = b.agent;
+      // a test's own knob: a session born earlier (the orphan sweep's age)
+      const age = Number(u.searchParams.get('age_ms') || 0);
+      if (age > 0) s.info.time.created = s.info.time.updated = Date.now() - age;
+      return send(res, 200, s.info);
     }
     if ((r = /^\/session\/(ses_\w+)(\/.*)?$/.exec(p))) {
       const s = sessions.get(r[1]);
       if (!s) return send(res, 404, { error: `no session ${r[1]}` });
       const rest = r[2] || '';
       if (m === 'GET' && !rest) return send(res, 200, s.info);
+      if (m === 'PATCH' && !rest) {
+        const b = (await json(req)) || {};
+        if (b.agent !== undefined) s.info.agent = b.agent;
+        if (b.title !== undefined) s.info.title = b.title;
+        return send(res, 200, s.info);
+      }
       if (m === 'DELETE' && !rest) {
         sessions.delete(r[1]);
         return send(res, 200, true);
       }
       if (m === 'POST' && rest === '/abort') return send(res, 200, false);
+      // the real brain's close: archived, with a reason on its card (tree::archive_family)
+      if (m === 'POST' && rest === '/close') {
+        const b = (await json(req)) || {};
+        s.info.archived = true;
+        s.info.time.archived = Date.now();
+        s.info.card = { status: 'archived', headline: `closed: ${b.reason || 'closed'}` };
+        return send(res, 200, { closed: 1 });
+      }
       if (m === 'GET' && rest === '/message') return send(res, 200, s.messages);
       if (m === 'POST' && rest === '/message') {
         const b = (await json(req)) || {};
@@ -218,7 +238,14 @@ const server = createServer(async (req, res) => {
         const bad = parts.map(badPart).find(Boolean);
         if (bad) return send(res, 400, { error: bad });
         const now = Date.now();
-        const user = { info: { id: id('msg_'), role: 'user', time: { created: now } }, parts };
+        // the real brain's turn key: sent twice (its answer lost on the line), it runs once
+        const key = typeof b.meta?.key === 'string' && b.meta.key ? b.meta.key : '';
+        const seen = key && s.messages.find((x) => x.info?.meta?.key === key);
+        if (seen) return send(res, 200, { turn_id: seen.info.id, sessionID: s.info.id, status: 'queued', again: true });
+        const user = {
+          info: { id: id('msg_'), role: 'user', time: { created: now }, ...(key ? { meta: { key } } : {}) },
+          parts,
+        };
         const files = parts.filter((x) => x.type === 'file');
         const txt = parts
           .filter((x) => x.type === 'text')
@@ -243,6 +270,9 @@ const server = createServer(async (req, res) => {
         };
         s.messages.push(user, reply);
         s.info.time.updated = now;
+        // ?async=1 (the real brain): the turn is stored, the answer comes at once
+        if (['1', 'true'].includes(u.searchParams.get('async') || ''))
+          return send(res, 200, { turn_id: user.info.id, sessionID: s.info.id, status: 'queued' });
         return send(res, 200, reply);
       }
     }

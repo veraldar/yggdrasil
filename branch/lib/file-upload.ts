@@ -30,7 +30,12 @@ const CHANNEL_MS = 600_000;
 const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
 
 async function answer(r: Response): Promise<Record<string, unknown>> {
-  return ((await r.clone().json().catch(() => null)) as Record<string, unknown> | null) || {};
+  return (
+    ((await r
+      .clone()
+      .json()
+      .catch(() => null)) as Record<string, unknown> | null) || {}
+  );
 }
 
 /** where the brain says this upload stands: `{have, file?}`, or null (gone — start again) */

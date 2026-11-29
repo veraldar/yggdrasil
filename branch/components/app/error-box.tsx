@@ -11,14 +11,16 @@
  *  that from becoming a spawn/validate token spiral (user req 10-01): one
  *  ask max, anything-but-APPROVE leaves the patch uncommitted, and a fix
  *  session never validates another fix session. */
-
 import { useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { slugify } from '@/lib/slug';
 import { diagDump } from '@/lib/diag';
 import { type FileRef } from '@/lib/file-ref';
+import { slugify } from '@/lib/slug';
+import { type OutboxJob, newKey, outboxSend, patientFetch } from '@/lib/wire';
 
 type FixCfg = { id?: string; title?: string };
+
+const WAITS = 'the bug report waits for the connection — it goes out by itself';
 
 /** the turn that failed, so the fix session starts knowing the bug (the
  *  owner's 11-28 report: the auto-created fix session arrived EMPTY — brief
@@ -45,16 +47,45 @@ export function ErrorBox({
 }) {
   const router = useRouter();
   const reportingRef = useRef(false);
-  const [phase, setPhase] = useState<'idle' | 'sending' | Error>('idle');
+  /** this error's one report: a second tap sends THE SAME job again (same key, same session) */
+  const jobRef = useRef<OutboxJob | null>(null);
+  const [phase, setPhase] = useState<'idle' | 'sending' | 'waiting' | Error>('idle');
 
   async function fixWithSession() {
     if (reportingRef.current) return;
     reportingRef.current = true;
     setPhase('sending');
     try {
+      if (!jobRef.current) jobRef.current = await buildJob();
+      const r = await outboxSend(jobRef.current, {
+        untilMs: 10 * 60_000,
+        onWait: () => setPhase('waiting'),
+      });
+      const s = (await r.json().catch(() => null)) as {
+        id?: string;
+        title?: string;
+        error?: string;
+      } | null;
+      if (!r.ok || !s?.id) {
+        throw new Error(r.status >= 500 ? WAITS : s?.error || `bug report failed (${r.status})`);
+      }
+      router.push(`/session/${slugify(s.title || '')}?id=${s.id}`);
+    } catch (e) {
+      setPhase(
+        e instanceof TypeError ? new Error(WAITS) : e instanceof Error ? e : new Error(String(e))
+      );
+    } finally {
+      reportingRef.current = false;
+    }
+  }
+
+  async function buildJob(): Promise<OutboxJob> {
+    {
+      // (one block: the report as it was built inside the old try)
       // the errored session: who rules on the fix (its id + title)
+      // (waited out a short while: the same flap that made the error may hold it)
       const cfg: FixCfg | null = slug
-        ? await fetch(`/api/session/${slug}`, { cache: 'no-store' })
+        ? await patientFetch(`/api/session/${slug}`, { cache: 'no-store' }, { untilMs: 15_000 })
             .then((r) => (r.ok ? r.json() : null))
             .catch(() => null)
         : null;
@@ -74,7 +105,9 @@ export function ErrorBox({
               ),
             ]
           : []),
-        ...(detail?.lostFile ? [`the file that failed to upload (never reached the brain): ${detail.lostFile}`] : []),
+        ...(detail?.lostFile
+          ? [`the file that failed to upload (never reached the brain): ${detail.lostFile}`]
+          : []),
         `page: ${location.pathname}${location.search}`,
         ...(slug
           ? [
@@ -97,7 +130,7 @@ export function ErrorBox({
         ...(cfg?.id
           ? [
               '',
-              'Ask the parent with ONE blocking call — it returns the parent\'s reply:',
+              "Ask the parent with ONE blocking call — it returns the parent's reply:",
               `  curl -s --max-time 600 -X POST http://127.0.0.1:4096/session/${cfg.id}/message \\`,
               "    -H 'Content-Type: application/json' \\",
               '    -d \'{"parts":[{"type":"text","text":"<root cause + summary of the',
@@ -133,72 +166,18 @@ export function ErrorBox({
         'so the dev team can land it.',
       ].join('\n');
       const name = `fix ${slug || location.pathname} ${new Date().toLocaleTimeString()}`;
-      const cr = await fetch('/api/session', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name }),
-      });
-      const s = await cr.json();
-      if (!s.id) throw new Error(s.error || 'session create failed');
-      const fsSlug = slugify(s.title);
-      // the fix agent, on its own default model (switching stamps it) — retried:
-      // a flapping channel must not strand a created session with no agent stamp
-      for (let i = 0; i < 4; i++) {
-        try {
-          const pr = await fetch(`/api/session/${fsSlug}`, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ agent: 'fix' }),
-            signal: AbortSignal.timeout(30_000),
-          });
-          if (pr.ok) break;
-        } catch {
-          /* try again */
-        }
-        await new Promise((ok) => setTimeout(ok, 1_000 * (i + 1)));
-      }
-      // the report: the failing turn's text AND its files (their REFs ride the
-      // message, the same as a composer send) — the fix session must start
-      // knowing the bug, not empty (owner 11-28)
-      const body = {
-        text: report,
-        refs: detail?.refs || [],
-        async: true,
+      // ONE request makes the fix session WITH its brief (owner 11-29 10:01): the two-step
+      // create-then-prompt lost the race to a flapping channel twice — the shell landed, the
+      // brief never left the phone. The report is written to the outbox before its first try
+      // (a page that reloads or dies sends it on its next boot), waits out a channel that is
+      // down, and carries its key: the box makes one session for it however often it arrives.
+      const key = newKey();
+      return {
+        key,
+        url: '/api/session',
+        at: Date.now(),
+        body: { name, agent: 'fix', key, brief: { text: report, refs: detail?.refs || [] } },
       };
-      // a phone whose pinned channel is flapping (the same hang that produced
-      // this error) drops one request: retry with backoff, the brain takes the
-      // message once — a POST that never landed is safe to send again
-      let pr: Response | null = null;
-      let lastErr: unknown = null;
-      for (let i = 0; i < 4; i++) {
-        try {
-          const r = await fetch(`/api/session/${fsSlug}/messages`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(body),
-            signal: AbortSignal.timeout(30_000),
-          });
-          if (r.ok) {
-            pr = r;
-            break;
-          }
-          if (r.status >= 500) {
-            lastErr = new Error(`prompt failed (${r.status})`);
-            await new Promise((ok) => setTimeout(ok, 1_000 * (i + 1)));
-            continue;
-          }
-          throw new Error(`prompt failed (${r.status})`);
-        } catch (e) {
-          lastErr = e;
-          await new Promise((ok) => setTimeout(ok, 1_000 * (i + 1)));
-        }
-      }
-      if (!pr) throw lastErr instanceof Error ? lastErr : new Error('prompt failed');
-      router.push(`/session/${fsSlug}?id=${s.id}`);
-    } catch (e) {
-      setPhase(e instanceof Error ? e : new Error(String(e)));
-    } finally {
-      reportingRef.current = false;
     }
   }
 
@@ -210,10 +189,12 @@ export function ErrorBox({
     >
       {phase === 'sending'
         ? 'sending bug report…'
-        : phase instanceof Error
-          ? `bug report failed: ${phase.message} — `
-          : ''}
-      {phase !== 'sending' && (
+        : phase === 'waiting'
+          ? 'bug report waits for the connection…'
+          : phase instanceof Error
+            ? `bug report failed: ${phase.message} — `
+            : ''}
+      {phase !== 'sending' && phase !== 'waiting' && (
         <>
           {error}{' '}
           <button onClick={() => void fixWithSession()} className="underline">
