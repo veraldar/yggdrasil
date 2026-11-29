@@ -230,10 +230,24 @@ if stage a; then
   vps ot-vps-a "cd /root && $REL bash trunk.sh --name $A --rp-id ${A#*.} --self-signed -y" >"$STATE/log/a1-trunk.log" 2>&1; rc=$?
   PIN_A=$(pin_of "$STATE/log/a1-trunk.log")
   check a1 "trunk.sh v1 --name $A --self-signed → exit 0, unclaimed /t/state, prints claim instructions, serves /install/root.sh + 404 root.exe" \
-    bash -c "[ $rc = 0 ] && grep -q 'sudo trunk-ctl claim-code' '$STATE/log/a1-trunk.log' && \
+    bash -c "[ $rc = 0 ] && grep -q 'sudo trunk-ctl claim-link --qr' '$STATE/log/a1-trunk.log' && \
       outside \"curl -sk https://$A/t/state\" | grep -q '\"claimed\":false' && \
       outside \"curl -sk https://$A/install/root.sh\" | grep -q \"TRUNK_URL_BAKED='https://$A'\" && \
       [ \"\$(outside \"curl -sk -o /dev/null -w '%{http_code}' https://$A/install/root.exe\")\" = 404 ]"
+
+  # ---- M6.1 / M6.3: the closing block hands over a claim LINK and a QR (no code to type)
+  M6_LINK=$(grep -o "https://$A/claim#t=[A-Za-z0-9_-]*" "$STATE/log/a1-trunk.log" | head -1)
+  M6_QR=$(python3 "$HERE/qr-decode.py" "$STATE/log/a1-trunk.log" 2>"$STATE/log/a1m-qr.err" || true)
+  M6_TICKET=${M6_LINK##*#t=}
+  M6_INFO=$(outside "curl -sk -X POST -H 'content-type: application/json' -H 'origin: https://$A' -d '{\"ticket\":\"$M6_TICKET\"}' https://$A/t/claim/ticket" 2>&1 || true)
+  M6_PAGE=$(outside "curl -sk -o /dev/null -w '%{http_code}' https://$A/claim" 2>&1 || true)
+  echo "link=$M6_LINK qr=$M6_QR info=$M6_INFO page=$M6_PAGE" >>"$STATE/log/checks.log"
+  check a1m "M6.1 a fresh install ends with a claim link and a QR that decodes (zbarimg) to the SAME link; the ticket is live at the Approve step (console link: no code); /claim answers; M6.3 no 'Enter the code'" \
+    bash -c "[ -n '$M6_LINK' ] && [ '$M6_QR' = '$M6_LINK' ] && \
+      grep -q 'valid 10 minutes' '$STATE/log/a1-trunk.log' && grep -q 'sudo trunk-ctl claim-link --qr' '$STATE/log/a1-trunk.log' && \
+      grep -q 'trunk-ctl claim-code --json' '$STATE/log/a1-trunk.log' && grep -q '/t/claim/begin' '$STATE/log/a1-trunk.log' && \
+      ! grep -qiE 'enter the code|type the code' '$STATE/log/a1-trunk.log' && \
+      printf '%s' '$M6_INFO' | grep -q '\"state\":\"begun\"' && printf '%s' '$M6_INFO' | grep -q '\"via\":\"console\"' && [ '$M6_PAGE' = 200 ]"
 
   check a2 "static trunk user (not root), ProtectSystem=strict, key+kek 600 root, /run/trunk/claim 600 trunk" \
     vps ot-vps-a "systemctl is-active -q yggdrasil-trunk && [ \"\$(ps -o user= -C bifrost-net | tr -d ' ')\" = trunk ] && \
@@ -286,6 +300,11 @@ if stage a; then
     bash -c "[ $rc = 0 ] && outside \"curl -s --cacert /sim/trunk-a.pem https://$A/t/state\" | grep -q '\"claimed\":true' && \
       ! docker exec ot-vps-a test -e /run/trunk/claim && \
       ! docker exec ot-vps-a trunk-ctl claim-code --json >/dev/null 2>&1"
+  vps ot-vps-a "cd /root && $REL bash trunk.sh --name $A --rp-id ${A#*.} --self-signed -y" >"$STATE/log/a5r-rerun.log" 2>&1; rc=$?
+  check a5r "M6.2 re-running trunk.sh on the CLAIMED trunk: exit 0, 'Your trunk is up', no claim block (no link, no QR, no CLAIM IT)" \
+    bash -c "[ $rc = 0 ] && grep -q 'Your trunk is up' '$STATE/log/a5r-rerun.log' && ! grep -q 'CLAIM IT' '$STATE/log/a5r-rerun.log' && \
+      ! grep -q '/claim#t=' '$STATE/log/a5r-rerun.log' && ! python3 '$HERE/qr-decode.py' '$STATE/log/a5r-rerun.log' >/dev/null 2>&1 && \
+      grep -q 'Then add your computers' '$STATE/log/a5r-rerun.log'"
 
   # ------------------------------------------------------------------------------- home computer (root.sh)
   say "stage a: plain Debian 12 computer — /install/root.sh (tamper checks, enroll + approve, running)"
@@ -355,6 +374,47 @@ if stage a; then
   homesh "cd ~ && $HREL bash root.sh --upstream-env ~/model.env" >"$STATE/log/h2-rerun.log" 2>&1 </dev/null; rc=$?
   check h2 "root.sh re-run: idempotent (already joined, same root_id, exit 0)" \
     bash -c "[ $rc = 0 ] && grep -q 'already joined: root $ROOT_ID' '$STATE/log/h2-rerun.log'"
+
+  # ---- R2: a removed computer joins again with `root.sh --rejoin` (claim-flow spec §12)
+  homesh "cd ~ && $HREL bash root.sh --rejoin -y --dir ~/never-joined --trunk https://$A" >"$STATE/log/h4n-never.log" 2>&1 </dev/null; rc=$?
+  check h4n "R2.3 --rejoin on a computer that never joined: one clear line, exit 64, nothing created" \
+    bash -c "[ $rc = 64 ] && grep -q 'nothing to rejoin' '$STATE/log/h4n-never.log' && ! docker exec ot-home test -e $HH/never-joined"
+  DH=$HH/.local/share/yggdrasil-root
+  hsum() { homesh "sha256sum <$DH/$1 | cut -c1-64"; }
+  OLD_WG=$(hsum wg.key); OLD_RK=$(hsum root.key); OLD_DTLS=$(hsum bridge-dtls.json); OLD_ROOT=$ROOT_ID
+  homesh "mkdir -p $DH/data && echo kept >$DH/data/rejoin-marker"
+  MODELLINE=$(homesh "grep -c '^YGG_UPSTREAM_API_KEY=mock' $DH/brain.env || true")
+  vps ot-vps-a "trunk-ctl roots revoke $OLD_ROOT --why e2e-remove" >"$STATE/log/h4-remove.log" 2>&1
+  for _ in $(seq 30); do homesh "grep -q '\"state\": *\"revoked\"' $DH/trunk-state.json" && break; sleep 1; done
+  homesh "cd ~ && $HREL bash root.sh --upstream-env ~/model.env" >"$STATE/log/h4-removed-rerun.log" 2>&1 </dev/null; rc=$?
+  check h4 "R2 without the flag on a removed computer: exit 0, 'this computer was removed from https://$A — to join again: bash root.sh --rejoin'" \
+    bash -c "[ $rc = 0 ] && grep -q 'this computer was removed from https://$A — to join again: bash root.sh --rejoin' '$STATE/log/h4-removed-rerun.log'"
+  homesh "cd ~ && $HREL bash root.sh --rejoin -y --upstream-env ~/model.env" >"$STATE/log/h5-rejoin.log" 2>&1 </dev/null &
+  ROOT_PID=$!
+  outside "python3 /sim/v1-agent.py approve --url https://$A --cookies /sim/cookies-a.json --name home-pc --timeout 120 --cacert /sim/trunk-a.pem" >"$STATE/log/h5-approve.log" 2>&1; appr_rc=$?
+  wait "$ROOT_PID"; root_rc=$?
+  for _ in $(seq 30); do homesh "grep -q '\"state\": *\"up\"' $DH/trunk-state.json 2>/dev/null" && break; sleep 1; done
+  NEW_ROOT=$(homesh "sed -n 's/^ROOT_ID=//p' $DH/root.conf 2>/dev/null")
+  NEW_WG=$(hsum wg.key); NEW_RK=$(hsum root.key); NEW_DTLS=$(hsum bridge-dtls.json)
+  MARKER=$(homesh "cat $DH/data/rejoin-marker" 2>/dev/null || true)
+  ROOTS_NOW=$(outside "python3 /sim/v1-agent.py roots --url https://$A --cookies /sim/cookies-a.json --cacert /sim/trunk-a.pem" 2>/dev/null || true)
+  ROOTS_OK=$(printf '%s' "$ROOTS_NOW" | python3 -c '
+import json,sys
+try: r={x["id"]:x for x in json.load(sys.stdin)}
+except Exception: r={}
+print(1 if "'"$NEW_ROOT"'" in r and r["'"$NEW_ROOT"'"].get("online") and "'"$OLD_ROOT"'" not in r else 0)' 2>/dev/null || echo 0)
+  UPNOW=$(homesh "grep -c '\"state\": *\"up\"' $DH/trunk-state.json" 2>/dev/null || echo 0)
+  NAMEOK=$(homesh "grep -cx 'YGG_ROOT_NAME=$NEW_ROOT' $DH/brain.env" 2>/dev/null || echo 0)
+  check h5 "R2.1 --rejoin -y: a new enrollment approved → exit 0, NEW root id (the old stays revoked), NEW root + WireGuard keys, link up, online" \
+    bash -c "[ $appr_rc = 0 ] && [ $root_rc = 0 ] && [ -n '$NEW_ROOT' ] && [ '$NEW_ROOT' != '$OLD_ROOT' ] && \
+      [ -n '$NEW_WG' ] && [ '$NEW_WG' != '$OLD_WG' ] && [ -n '$NEW_RK' ] && [ '$NEW_RK' != '$OLD_RK' ] && \
+      [ '$UPNOW' -ge 1 ] && [ '$NAMEOK' = 1 ] && [ '$ROOTS_OK' = 1 ]"
+  KEYOK=$(homesh "grep -c '^YGG_UPSTREAM_API_KEY=mock' $DH/brain.env" 2>/dev/null || echo 0)
+  RELOK=$(homesh "test -d $HH/.local/share/yggdrasil/release/$VER && echo 1" 2>/dev/null || echo 0)
+  check h5d "R2.2 after the rejoin: the DTLS identity, the data folder, the model key and the unpacked release are intact" \
+    bash -c "[ -n '$NEW_DTLS' ] && [ '$NEW_DTLS' = '$OLD_DTLS' ] && [ '$MARKER' = kept ] && [ '$MODELLINE' = 1 ] && [ '$KEYOK' = 1 ] && [ '$RELOK' = 1 ] && \
+      grep -q 'asking https://$A to let this computer join' '$STATE/log/h5-rejoin.log'"
+  ROOT_ID=$NEW_ROOT   # the later checks (--update keeps the DTLS pin, --uninstall) are about the live root
 
   # dtls_fp: the directory pin of the really-installed root is the bridge's actual certificate
   # fingerprint (what /identity and /offer carry), and a plain --update (nothing newer) keeps it.

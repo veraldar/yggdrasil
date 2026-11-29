@@ -2,9 +2,10 @@
 # trunk.sh — YOUR OWN TRUNK on a small rented server (a VPS): the public address your phone and your
 # computers reach. Your home computer (the root) dials OUT to it; nothing at home opens a port.
 #
-#   sudo bash trunk.sh --name trunk.example.org   first run: install, certificate, start — then CLAIM it
-#                                                 (the claim code lives only on this server; your phone's
-#                                                 browser turns it into your admin account)
+#   sudo bash trunk.sh --name trunk.example.org   first run: install, certificate, start — then CLAIM it:
+#                                                 it ends by printing a claim LINK and its QR (made by
+#                                                 `trunk-ctl claim-link --qr`, valid 10 minutes): open it or scan
+#                                                 it, Approve, and your phone's browser makes your admin account
 #   sudo bash trunk.sh                            re-run: same release, renew the certificate if due
 #   sudo bash trunk.sh --update [--major]         the newest signed 1.x release, if newer (what the weekly
 #                                                 timer runs). --major alone allows crossing to 2.x
@@ -950,16 +951,30 @@ if [ $CERT_RC != 0 ]; then
   line
 fi
 line
+echo " Your trunk is up: $PUBLIC_URL"
+echo
+# An unclaimed trunk: hand over a claim LINK and its QR (no code to type). A claimed one (a re-run) gets no
+# claim block. `trunk-ctl state` says which; the link is made by the console itself (root on this server).
+if "$CTL" state 2>/dev/null | grep -q '"claimed": *true'; then
+  :
+else
+  CLAIM_OUT=$("$CTL" claim-link --qr 2>&1) && CLAIM_RC=0 || CLAIM_RC=$?
+  if [ "$CLAIM_RC" = 0 ] && [ -n "$CLAIM_OUT" ]; then
+    echo " CLAIM IT (once): your admin account is created from this server. Open this link on your phone"
+    echo " or computer, or scan the QR with your phone's camera — it opens the Approve step directly:"
+    echo
+    printf '%s\n' "$CLAIM_OUT" | sed 's/^/   /'
+    echo
+    echo "   valid 10 minutes — a new one:  sudo trunk-ctl claim-link --qr"
+    echo "   An agent:  sudo trunk-ctl claim-code --json, then POST $SCHEME://$HOSTPORT/t/claim/begin {code}"
+  else
+    echo " CLAIM IT (once): on this server run   sudo trunk-ctl claim-link --qr"
+    echo " and open the link (or scan the QR) — valid 10 minutes, it opens the Approve step directly."
+    echo "   An agent:  sudo trunk-ctl claim-code --json, then POST $SCHEME://$HOSTPORT/t/claim/begin {code}"
+  fi
+  echo
+fi
 cat <<EOF
- Your trunk is up: $PUBLIC_URL
-
- CLAIM IT (once, from anywhere): your admin account is created from this server.
-  1. On this server:    sudo trunk-ctl claim-code
-     It prints a 6-digit code (rotates every 5 minutes; lives only in /run/trunk/claim).
-  2. On any device:     open  $SCHEME://$HOSTPORT/claim
-     No agent here?     sudo trunk-ctl claim-link   prints the same link with the code in it.
-  3. Enter the code → Approve & create admin → email + password + 2FA (or a passkey).
-
  Then add your computers — the empty-trunk page at $PUBLIC_URL shows the one line per system:
 
      curl -fsSL $PUBLIC_URL/install/root.sh | bash        Linux, WSL2, macOS
