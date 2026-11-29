@@ -411,6 +411,7 @@ print(1 if "'"$NEW_ROOT"'" in r and r["'"$NEW_ROOT"'"].get("online") and "'"$OLD
       [ '$UPNOW' -ge 1 ] && [ '$NAMEOK' = 1 ] && [ '$ROOTS_OK' = 1 ]"
   KEYOK=$(homesh "grep -c '^YGG_UPSTREAM_API_KEY=mock' $DH/brain.env" 2>/dev/null || echo 0)
   RELOK=$(homesh "test -d $HH/.local/share/yggdrasil/release/$VER && echo 1" 2>/dev/null || echo 0)
+  echo "h5d: dtls $OLD_DTLS → $NEW_DTLS · marker '$MARKER' · model $MODELLINE/$KEYOK · release $RELOK" >>"$STATE/log/checks.log"
   check h5d "R2.2 after the rejoin: the DTLS identity, the data folder, the model key and the unpacked release are intact" \
     bash -c "[ -n '$NEW_DTLS' ] && [ '$NEW_DTLS' = '$OLD_DTLS' ] && [ '$MARKER' = kept ] && [ '$MODELLINE' = 1 ] && [ '$KEYOK' = 1 ] && [ '$RELOK' = 1 ] && \
       grep -q 'asking https://$A to let this computer join' '$STATE/log/h5-rejoin.log'"
