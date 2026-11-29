@@ -169,3 +169,32 @@ input.os-r { position: absolute; opacity: 0; pointer-events: none; }
 .pk-row .n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
 .pk-row .m { font-size: 10.5px; color: var(--oz-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pk-row .oz-k { flex: none; }
+
+/* v1.1 · claim with a passkey, recovery, unclaim, admin roots */
+.kv .v.bad { color: var(--oz-danger); }
+.recovery-grid.wide { grid-template-columns: 1fr; }
+.recovery-grid.wide .recovery-code { font-size: 12.5px; letter-spacing: .06em; }
+.qr.qr-claim { width: 176px; height: 176px; margin: 8px auto 0; }
+.otp-help { margin: -4px 0 12px; }
+.otp-help p { margin: 6px 0 0; }
+.oz-blk .otp-help p:last-child { margin-bottom: 0; }
+#c-pk-btn, #c-pk-now-btn, #l-recover-btn { margin-top: 2px; }
+#c-pk-line { margin-top: 8px; }
+#c-pk-now { margin-top: 12px; }
+#l-rec { margin-top: 12px; }
+#l-rec-form { margin-top: 8px; }
+.d-links { margin-top: 8px; }
+.d-links .oz-k { display: grid; place-items: center; text-decoration: none; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.root-row .link-name { background: none; border: 0; padding: 0; color: var(--oz-text); font-size: 13.5px; text-align: left; cursor: pointer; text-decoration: underline dotted var(--oz-dim); text-underline-offset: 3px; min-width: 0; overflow-wrap: anywhere; }
+.root-row .head .rename { display: flex; gap: 6px; flex: 1 1 auto; min-width: 0; }
+.root-row .head .rename input { flex: 1 1 auto; min-width: 0; height: var(--oz-key); font-family: var(--mono); font-size: 12px; }
+.sheet { max-height: 100vh; overflow-y: auto; }
+.sheet .f-stack { margin: 8px 0 0; }
+.sheet .msg { margin-top: 8px; }
+.sheet .kv { margin-bottom: 8px; }
+.d-uc-acts { margin-top: 10px; }
+.oz-k:disabled { opacity: .5; cursor: default; }
+.oz-head { gap: 8px; }
+.head-r { flex: 0 1 auto; justify-content: flex-end; }
+.pill { flex: 0 1 auto; min-width: 0; }
+#d-title { max-width: none; }

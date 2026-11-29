@@ -1,17 +1,22 @@
-<header class="oz-head"><a class="oz-brand" href="/">BIFROST</a><span class="head-r"><span class="pill" id="a-email">account</span></span></header>
+<header class="oz-head"><a class="oz-brand" href="/">BIFROST</a><span class="head-r"><a class="pill info" href="/devices" id="a-admin">trunk admin</a><span class="pill" id="a-email">owner</span></span></header>
 
 <section class="oz-blk" id="a-stepup" hidden>
   <h2>confirm it's you<span class="r warn">step-up</span></h2>
   <div>
-    <p class="lead">Changes to sign-in need a fresh code from your authenticator (good for 10 minutes on this device).</p>
+    <p class="lead" id="a-stepup-lead">Changes to sign-in need a fresh code from your authenticator (good for 10 minutes on this device).</p>
     <form class="row" id="a-stepup-form">
-      <input class="oz-field code grow" id="a-stepup-code" inputmode="numeric" autocomplete="one-time-code" maxlength="9" placeholder="000000" aria-label="6-digit code or a recovery code" required>
+      <input class="oz-field code grow" id="a-stepup-code" inputmode="numeric" autocomplete="one-time-code" maxlength="19" placeholder="000000" aria-label="6-digit code or a recovery code" required>
       <button class="oz-k ok" type="submit">Confirm</button>
     </form>
     <button class="oz-k full" id="a-stepup-passkey" type="button" hidden>Confirm with a passkey</button>
-    <p class="dim small">Lost the authenticator? A recovery code works here too.</p>
+    <p class="dim small" id="a-stepup-hint">Lost the authenticator? A recovery code works here too.</p>
     <p class="msg err" id="a-stepup-err" hidden></p>
   </div>
+</section>
+
+<section class="oz-blk" id="a-recovered" hidden>
+  <h2>signed in with a recovery code<span class="r warn">make a new passkey</span></h2>
+  <div><p class="lead" id="a-recovered-line">You signed in with a recovery code. Make a new passkey now.</p></div>
 </section>
 
 <section class="oz-blk">
@@ -43,6 +48,10 @@
         <div class="qr" id="a-qr"></div>
         <div><b>Scan in your authenticator app</b><p>The old one keeps working until you confirm the new code.</p></div>
       </div>
+      <div class="otp-help">
+        <a class="oz-k full" id="a-otp-open" href="#" hidden>Open in authenticator app</a>
+        <p class="dim small">on a phone: one tap instead of scanning · or <button class="link" type="button" id="a-otp-copy">copy key</button></p>
+      </div>
       <details class="manual"><summary>can't scan? type the key</summary><span class="secret" id="a-secret"></span></details>
       <form class="row" id="a-totp-form">
         <input class="oz-field code grow" id="a-totp-code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="000000" aria-label="6-digit code" required>
@@ -62,6 +71,17 @@
   <h2>password</h2>
   <div>
     <p class="dim small" id="a-pw-none" hidden>This account signs in with <b id="a-oauth-name">its provider</b> — it has no password.</p>
+    <div id="a-pw-add" hidden>
+      <p class="dim small">No password. This account signs in with a passkey.</p>
+      <form class="f-stack" id="a-pw-add-form" autocomplete="on">
+        <label class="f-field"><span class="f-lbl"><span>email</span><span>your own address</span></span>
+          <input class="oz-field" id="a-pwadd-email" type="email" autocomplete="username" required></label>
+        <label class="f-field"><span class="f-lbl"><span>new password</span><span>12–128 characters</span></span>
+          <input class="oz-field" id="a-pwadd-new" type="password" autocomplete="new-password" minlength="12" maxlength="128" required></label>
+        <button class="oz-k full" type="submit">Add email + password</button>
+      </form>
+      <p class="dim small">A password alone never signs in: the next password sign-in asks for your passkey too.</p>
+    </div>
     <form class="f-stack" id="a-pw-form" autocomplete="on">
       <input class="oz-field" type="email" id="a-pw-user" autocomplete="username" hidden>
       <label class="f-field"><span class="f-lbl"><span>current password</span></span>
@@ -77,6 +97,7 @@
 <section class="oz-blk" id="passkeys">
   <h2>passkeys<span class="r" id="a-pk-count"></span></h2>
   <div>
+    <p class="msg err" id="a-pk-warn" hidden>This passkey lives only on this device. Add a second way in.</p>
     <p class="dim small" id="a-pk-none">No passkey yet. A passkey signs you in with this device's lock — no password, no code — and a phishing site cannot use it.</p>
     <div class="pk-list" id="a-pk-list"></div>
     <form class="row" id="a-pk-form" hidden>

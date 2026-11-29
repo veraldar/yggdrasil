@@ -1,33 +1,52 @@
-<header class="oz-head"><a class="oz-brand" href="/">BIFROST</a><span class="head-r"><a class="pill" href="/account" id="d-email">account</a><a class="pill" href="/pair">pair a phone</a></span></header>
+<header class="oz-head"><a class="oz-brand" href="/">BIFROST</a><span class="head-r"><span class="pill info" id="d-title">trunk admin</span></span></header>
 
 <section class="oz-blk" id="d-stepup" hidden>
   <h2>confirm it's you<span class="r warn">step-up</span></h2>
   <div>
-    <p class="lead">Removing devices needs a fresh code from your authenticator.</p>
+    <p class="lead" id="d-stepup-lead">Removing devices needs a fresh code from your authenticator.</p>
     <form class="row" id="d-stepup-form">
-      <input class="oz-field code grow" id="d-stepup-code" inputmode="numeric" autocomplete="one-time-code" maxlength="9" placeholder="000000" aria-label="6-digit code or a recovery code" required>
+      <input class="oz-field code grow" id="d-stepup-code" inputmode="numeric" autocomplete="one-time-code" maxlength="19" placeholder="000000" aria-label="6-digit code or a recovery code" required>
       <button class="oz-k ok" type="submit">Confirm</button>
     </form>
+    <button class="oz-k full" id="d-stepup-passkey" type="button" hidden>Confirm with a passkey</button>
+    <p class="dim small" id="d-stepup-hint">Lost the authenticator? A recovery code works here too.</p>
     <p class="msg err" id="d-stepup-err" hidden></p>
   </div>
-</section>
-
-<section class="oz-blk">
-  <h2>your devices</h2>
-  <div id="d-empty" hidden><p class="dim">No devices yet.</p></div>
-  <div id="d-list"></div>
 </section>
 
 <section class="oz-blk" id="d-roots-blk" hidden>
   <h2>your computers<span class="r" id="d-roots-count"></span></h2>
   <div id="d-roots-empty" hidden><p class="dim">No computer connected yet — <a href="/">install a root</a>.</p></div>
   <div id="d-roots-list"></div>
+  <p class="dim small" id="d-roots-hint" hidden>Tap a name to rename it. Members see this list without the buttons.</p>
+</section>
+
+<section class="oz-blk">
+  <h2>your devices<span class="r" id="d-count"></span></h2>
+  <div id="d-empty" hidden><p class="dim">No devices yet.</p></div>
+  <div id="d-list"></div>
+  <div class="row d-links">
+    <a class="oz-k grow" href="/pair" id="d-pair">Pair a phone</a>
+    <a class="oz-k grow" href="/account" id="d-email">owner</a>
+  </div>
+</section>
+
+<section class="oz-blk" id="d-danger" hidden>
+  <h2>danger zone<span class="r">admin only</span></h2>
+  <div>
+    <div class="row">
+      <button class="oz-k danger grow" id="d-kill-open" type="button">Kill every device</button>
+      <button class="oz-k danger grow" id="d-unclaim-open" type="button">Unclaim this trunk</button>
+    </div>
+    <p class="dim small">Kill signs everything out and keeps your account. Unclaim puts the trunk back to day one.</p>
+  </div>
 </section>
 
 <!-- the confirm sheet: one for a device revoke, one for the kill-switch -->
 <div class="sheet-back" id="d-sheet" hidden>
   <div class="sheet" role="dialog" aria-modal="true">
     <h3 id="d-sheet-title">remove this device?</h3>
+    <ul class="kv" id="d-sheet-kv" hidden></ul>
     <p class="dim small" id="d-sheet-body"></p>
     <div class="row">
       <button class="oz-k grow" id="d-sheet-no" type="button">Keep</button>
@@ -45,5 +64,34 @@
       <button class="oz-k grow" id="d-kill-no" type="button">Keep</button>
       <button class="oz-k danger grow" id="d-kill-yes" type="button">Kill everything</button>
     </div>
+  </div>
+</div>
+
+<div class="sheet-back" id="d-unclaim-sheet" hidden>
+  <div class="sheet" role="dialog" aria-modal="true">
+    <h3>unclaim this trunk?<span class="dim small"> · full reset</span></h3>
+    <p class="small">This puts the trunk back to day one:</p>
+    <ul class="kv">
+      <li><span class="k">account</span><span class="v bad">deleted, with its sign-in</span></li>
+      <li><span class="k">devices</span><span class="v bad" id="d-uc-devices">…</span></li>
+      <li><span class="k">computers</span><span class="v bad" id="d-uc-roots">…</span></li>
+      <li><span class="k">after</span><span class="v">claimable only from the server</span></li>
+    </ul>
+    <div class="f-stack">
+      <label class="f-field"><span class="f-lbl"><span>type the trunk's name</span><span>to confirm</span></span>
+        <input class="oz-field" id="d-uc-name" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="{{HOST}}" aria-label="the trunk's name"></label>
+      <div class="f-field" id="d-uc-proof"><span class="f-lbl"><span>prove it is you, now</span><span id="d-uc-proof-kind">code or passkey</span></span>
+        <div class="row">
+          <input class="oz-field code grow" id="d-uc-code" inputmode="numeric" autocomplete="one-time-code" maxlength="19" placeholder="000000" aria-label="6-digit code or a recovery code">
+          <button class="oz-k" id="d-uc-passkey" type="button" hidden>Use passkey</button>
+        </div>
+      </div>
+    </div>
+    <p class="msg err" id="d-uc-err" hidden></p>
+    <div class="row d-uc-acts">
+      <button class="oz-k danger grow" id="d-uc-yes" type="button" disabled>Unclaim trunk</button>
+      <button class="oz-k" id="d-uc-no" type="button">Keep</button>
+    </div>
+    <span id="d-uc-host" hidden>{{HOST}}</span>
   </div>
 </div>

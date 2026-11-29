@@ -4,7 +4,7 @@
   <h2>waiting for your agent</h2>
   <div>
     <p>This trunk is not claimed yet. Your on-device agent reads the claim code on the server and opens this page with a one-time link — nothing to type here.</p>
-    <p class="dim small">No agent? On the server run <b>sudo trunk-ctl claim-link</b> and open the link it prints.</p>
+    <p class="dim small">No agent? On the server run <b>sudo trunk-ctl claim-link --qr</b> and open or scan the link.</p>
     <p class="msg err" id="c-wait-err" hidden></p>
   </div>
 </section>
@@ -33,7 +33,7 @@
   <div>
     <p class="lead">The first account to sign in owns this trunk. Nobody else can register.</p>
     <div class="oauth-stack" id="c-oauth" hidden></div>
-    <p class="sep">email + password + 2FA</p>
+    <p class="sep">email + password (primary)</p>
     <form class="f-stack" id="c-signup-form" autocomplete="on">
       <label class="f-field"><span class="f-lbl"><span>email</span><span>your own address</span></span>
         <input class="oz-field" id="c-email" name="email" type="email" autocomplete="username" required></label>
@@ -42,7 +42,17 @@
       <button class="oz-k ok full" id="c-signup-btn" type="submit">Create admin &amp; set up 2FA →</button>
     </form>
     <p class="msg err" id="c-signup-err" hidden></p>
-    <p class="note"><b>Or safer — a passkey (WebAuthn):</b> once the claim is done, add one in your account page; it replaces password + code on that device and cannot be phished.</p>
+    <div id="c-pk-alt" hidden>
+      <p class="sep">alternative</p>
+      <button class="oz-k full" id="c-pk-btn" type="button" hidden>or claim with a passkey →</button>
+      <p class="dim small" id="c-pk-line" hidden>Face ID, fingerprint or screen lock. Nothing to type.</p>
+      <p class="note" id="c-pk-note" hidden><b>Passkey path:</b> it skips the authenticator step and goes straight to the recovery codes. If the passkey is lost, a recovery code signs you in on its own. Bound to {{HOST}}, so a fake site cannot replay it.</p>
+      <div id="c-pk-qr-box" hidden>
+        <p class="dim small">A passkey is faster on a phone — scan to continue this claim there:</p>
+        <div class="qr qr-claim" id="c-pk-qr"></div>
+      </div>
+      <p class="msg err" id="c-pk-err" hidden></p>
+    </div>
   </div>
 </section>
 
@@ -55,6 +65,10 @@
       <div class="qr" id="c-qr"></div>
       <div><b>Scan in any authenticator app</b><p>1Password, Aegis, Apple Passwords or Google Authenticator. Enter the 6-digit code to confirm.</p></div>
     </div>
+    <div class="otp-help">
+      <a class="oz-k full" id="c-otp-open" href="#" hidden>Open in authenticator app</a>
+      <p class="dim small">on a phone: one tap instead of scanning · or <button class="link" type="button" id="c-otp-copy">copy key</button></p>
+    </div>
     <details class="manual"><summary>can't scan? type the key</summary><span class="secret" id="c-secret"></span></details>
     <form class="row" id="c-totp-form">
       <input class="oz-field code grow" id="c-code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="000000" aria-label="6-digit code" required>
@@ -65,11 +79,21 @@
 </section>
 
 <section class="oz-blk" id="c-codes" hidden>
-  <h2>backup recovery codes<span class="r warn">shown once</span></h2>
+  <h2 id="c-codes-title">backup recovery codes<span class="r warn">shown once</span></h2>
   <div>
-    <p class="lead">Save these offline — each works once if you lose your authenticator:</p>
+    <ul class="kv" id="c-pk-kv" hidden>
+      <li><span class="k">passkey</span><span class="v ok">✓ passkey on this device</span></li>
+      <li><span class="k">syncs</span><span class="v" id="c-pk-sync">…</span></li>
+    </ul>
+    <p class="lead" id="c-codes-lead">Save these offline — each works once if you lose your authenticator:</p>
     <div class="recovery-grid" id="c-codes-grid"></div>
+    <p class="msg err" id="c-pk-warn" hidden>This passkey lives only on this device. Add a second way in.</p>
     <a class="oz-k ok full" href="/" id="c-done">I saved them — open my trunk →</a>
-    <p class="note"><b>Safer option:</b> <a href="/account#passkeys" id="c-add-passkey">add a passkey</a> — bound to {{HOST}}, so a phishing site cannot replay it.</p>
+    <div id="c-pk-now" hidden>
+      <button class="oz-k full" id="c-pk-now-btn" type="button">Add a passkey now →</button>
+      <p class="note"><b>One tap, right here</b> — bound to {{HOST}}, so phishing sites can't replay it. Your password + code keep working.</p>
+      <p class="msg" id="c-pk-now-msg" hidden></p>
+    </div>
+    <p class="note" id="c-pk-later"><b>Safer option:</b> <a href="/account#passkeys" id="c-add-passkey">add a passkey</a> — bound to {{HOST}}, so a phishing site cannot replay it.</p>
   </div>
 </section>
