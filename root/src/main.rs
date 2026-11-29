@@ -4012,7 +4012,7 @@ fn both_failed_message(home: &Target, failures: &[String], skipped: &[String]) -
     if parts.is_empty() {
         parts.push(home.show());
     }
-    format!("engine policy: {} — stopped; this session never falls back to glm", parts.join(" AND "))
+    format!("engine policy: {} — not run; this session never falls back to glm", parts.join(" AND "))
 }
 
 /// What one walk of the chain found.
@@ -4128,9 +4128,16 @@ fn restore_home(st: &AppState, id: &str) {
 }
 
 /// The one plain line for a move: who is out (until when) and who takes the turn.
-fn move_line(from: &Target, to: &Target, resets: Option<u64>) -> String {
-    let at = resets.map(|t| format!(" until {}", usage::short_time(t))).unwrap_or_default();
-    format!("↪ {} is out{at} — this turn continues on {}", from.show(), to.show())
+fn move_line(from: &Target, to: &Target, a: &usage::Avail) -> String {
+    // honest wording: "out" only when it is (a quota stop / a full window); 98% used is not out
+    match a {
+        usage::Avail::Out { .. } => {
+            let at = a.resets_at().map(|t| format!(" until {}", usage::short_time(t))).unwrap_or_default();
+            format!("↪ {} is out{at} — this turn continues on {}", from.show(), to.show())
+        }
+        usage::Avail::High { .. } => format!("↪ {} is nearly used up ({}) — this turn continues on {}", from.show(), a.say(), to.show()),
+        usage::Avail::Clear(_) => format!("↪ {} failed — this turn continues on {}", from.show(), to.show()),
+    }
 }
 
 /// All engines are out. A top-level owner turn waits for the earliest reset (up to the cumulative
@@ -4475,7 +4482,7 @@ async fn run_turn(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_ms: u
                 run.first_delta_ms = None;
                 run.first_token_seen = false;
                 run.retries += 1;
-                let line = move_line(cur, to, target_avail(st, cur).resets_at());
+                let line = move_line(cur, to, &target_avail(st, cur));
                 if !auto_class {
                     run.push_part(notice_part(&line));
                 }
@@ -4520,7 +4527,9 @@ async fn run_turn(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_ms: u
                 let mut first_why = "quota";
                 if !pinned {
                     let a = target_avail(st, &cur);
-                    if !a.clears() {
+                    // a claude session stays on claude while quota remains (98% used is not out):
+                    // it leaves only when claude is out (full window or a quota stop)
+                    if !a.clears() && !(policy && !a.out()) {
                         match walk_chain_opt(st, &prof, &cur, &tried, false) {
                             Walk::Take(to, skipped) => {
                                 first_why = "usage";
@@ -4532,11 +4541,18 @@ async fn run_turn(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_ms: u
                             }
                             // out for sure and nothing clears: before waiting hours for a reset,
                             // serve on a still-usable (~90% High) fallback if one exists; otherwise wait/pause.
-                            Walk::AllOut(_, skipped, _) if policy && a.out() => {
+                            Walk::AllOut(_, skipped, resets) if policy && a.out() => {
                                 let said: Vec<String> = std::iter::once(format!("{} ({})", cur.show(), a.say()))
                                     .chain(skipped.iter().map(|s| format!("{} ({})", s["entry"].as_str().unwrap_or("?"), s["skipped"].as_str().unwrap_or("out"))))
                                     .collect();
-                                return Err(both_failed_message(&first, &[], &said));
+                                // owner: never the root, never a silent switch — hold until one of them is back
+                                // (an owner turn waits; a child / auto turn pauses, visibly), the named line says why
+                                let line = both_failed_message(&first, &[], &said);
+                                wait_for_reset(st, id, no_wait, &line, earliest_of(resets, a.resets_at()), &mut waits, &mut waited_ms, &mut run).await?;
+                                last_engine = cur.engine;
+                                after_wait = true;
+                                restore_home(st, id);
+                                continue 'top;
                             }
                             Walk::AllOut(line, _, resets) if a.out() => {
                                 let soon = earliest_of(resets, a.resets_at());
@@ -4629,9 +4645,28 @@ async fn run_turn(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_ms: u
                         Walk::AllOut(_, skipped, _) if policy => {
                             let said: Vec<String> = skipped.iter().map(|s| format!("{} ({})", s["entry"].as_str().unwrap_or("?"), s["skipped"].as_str().unwrap_or("out"))).collect();
                             fb_steps.extend(skipped);
-                            return Err(both_failed_message(&first, &failures, &said));
+                            let line = both_failed_message(&first, &failures, &said);
+                            if !quota {
+                                return Err(line);
+                            }
+                            // hold until one is back (visible), never a switch to the root
+                            wait_for_reset(st, id, no_wait, &line, earliest_reset(st, &prof, &first), &mut waits, &mut waited_ms, &mut run).await?;
+                            last_engine = cur.engine;
+                            after_wait = true;
+                            restore_home(st, id);
+                            continue 'top;
                         }
-                        Walk::Nothing if policy => return Err(both_failed_message(&first, &failures, &[])),
+                        Walk::Nothing if policy => {
+                            let line = both_failed_message(&first, &failures, &[]);
+                            if !quota {
+                                return Err(line);
+                            }
+                            wait_for_reset(st, id, no_wait, &line, earliest_reset(st, &prof, &first), &mut waits, &mut waited_ms, &mut run).await?;
+                            last_engine = cur.engine;
+                            after_wait = true;
+                            restore_home(st, id);
+                            continue 'top;
+                        }
                         Walk::AllOut(line, skipped, _) => {
                             fb_steps.extend(skipped);
                             let line = format!("{} — {line}", decorate(e, &cur));
@@ -8421,7 +8456,7 @@ mod fallback_tests {
         usage::mark_out("antigravity", None, "RESOURCE_EXHAUSTED: quota exceeded");
         assert!(matches!(walk_chain(&st, &get("review"), &from, &[from.clone()]), Walk::AllOut(..)));
         let msg = both_failed_message(&from, &["claude/claude-opus-5-5 failed (hit your limit)".into()], &["antigravity/gemini-4-neon-high (quota)".into()]);
-        assert_eq!(msg, "engine policy: claude/claude-opus-5-5 failed (hit your limit) AND antigravity/gemini-4-neon-high (quota) — stopped; this session never falls back to glm");
+        assert_eq!(msg, "engine policy: claude/claude-opus-5-5 failed (hit your limit) AND antigravity/gemini-4-neon-high (quota) — not run; this session never falls back to glm");
         clear_usage();
         // coordinator: glm on the root even when claude is asked, and it never moves
         let main = new_session_on(&st, "[MAIN]", None, None, Some("claude"), None, None);
@@ -8677,6 +8712,7 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
             &agents_file,
             r#"{"agent":{
                 "fix":{"harness":"claude","model":"opus"},
+                "architect":{"harness":"claude","model":"fable"},
                 "fixer":{"harness":"claude","model":"opus"},
                 "pinned_deploy":{"harness":"claude","model":"opus","pinned":true},
                 "only_agy":{"harness":"claude","model":"opus","fallback":["agy/gemini-4-neon-high"]},
@@ -8746,7 +8782,7 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         let (res, info) = run_one(st.clone(), "Fix again", "fix", None, "MIDWORK_QUOTA AGY_QUOTA fix it").await;
         let err = res.expect_err("both providers failed: an error, not a downgrade");
         assert!(err.starts_with("engine policy: claude/claude-opus-5-5 failed (") && err.contains(" AND antigravity/gemini-4-neon-high failed ("), "{err}");
-        assert!(err.ends_with("never falls back to glm"), "{err}");
+        assert!(err.contains("never falls back to glm"), "{err}");
         assert!(seen_models.lock().unwrap().is_empty(), "root never called");
         assert_eq!(info["engine"], "claude", "home engine kept");
         clear_usage();
@@ -8859,7 +8895,7 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         let states: Vec<(&str, Prep, &str, bool)> = vec![
             ("all up", Box::new(|| {}), "please review", false),
             ("claude out", Box::new(move || usage::mark_out("claude", out_in_2h, "hit your limit")), "please review", true),
-            ("claude 95%", Box::new(move || usage::set_for_test("claude", win(95))), "please review", true),
+            ("claude 95%", Box::new(move || usage::set_for_test("claude", win(95))), "please review", false),
             ("claude quota mid-turn", Box::new(|| {}), "QUOTA_BOUNCE review", true),
             ("claude out + root up, agy out", Box::new(move || { usage::mark_out("claude", out_in_2h, "hit your limit"); usage::mark_out("antigravity", out_in_2h, "quota"); }), "please review", false),
             ("claude quota + agy quota + root up", Box::new(|| {}), "QUOTA_BOUNCE AGY_QUOTA review", false),
@@ -8876,10 +8912,10 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
             let (tx, _rx) = mpsc::channel(64);
             let res = run_turn(&st, &sid, &tx, 0, false, &tid).await;
             let fin = st.sessions.lock().unwrap().get(&sid).unwrap().info.clone();
-            let claude_up = name == "all up";
+            let claude_up = name == "all up" || name == "claude 95%"; // 95% used is not out: it stays on claude
             let served = match &res {
                 Ok(m) => Some((m["info"]["meta"]["engine"].as_str().unwrap_or("?").to_string(), m["info"]["meta"]["model"].as_str().unwrap_or("?").to_string())),
-                Err(e) => { assert!(e.starts_with("engine policy: ") || e.contains("claude"), "{name}: {e}"); assert!(!e.contains("glm") || e.ends_with("never falls back to glm"), "{name}: {e}"); None }
+                Err(e) => { assert!(e.starts_with("engine policy: ") || e.contains("claude"), "{name}: {e}"); assert!(!e.contains("glm") || e.contains("never falls back to glm"), "{name}: {e}"); None }
             };
             assert_eq!(res.is_ok(), claude_up || agy_serves, "{name}: {res:?}");
             if agy_serves { assert_eq!(served.as_ref().map(|s| s.0.as_str()), Some("antigravity"), "{name}"); }
@@ -8909,14 +8945,52 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         assert_eq!(seen_models.lock().unwrap().len(), calls, "never chains past the role's own list");
         clear_usage();
 
-        // 6. proactive: Claude's numbers say 95% before the turn -> agy takes it, Claude never runs
+        // 6. claude's window is FULL (100%, a real "out") before the turn -> agy takes it, Claude never runs
         let c0 = hits(&claude_hits);
-        usage::set_for_test("claude", vec![usage::Window { label: "5-hour".into(), pct: 95, resets_at: None, model: None }]);
-        let (res, info) = run_one(st.clone(), "Fix early", "fix", None, "please fix early").await;
-        assert_eq!(message_text(&res.expect("switches before the turn")), "AGY-TOOK-OVER");
-        assert_eq!(hits(&claude_hits), c0, "Claude at 95% is not even started");
-        assert_eq!(info["engine"], "claude");
-        assert!(last_agy_in().contains("Previous harness claude is at its usage limit (95% of its 5-hour window used)"), "{}", last_agy_in());
+        usage::set_for_test("claude", vec![usage::Window { label: "5-hour".into(), pct: 100, resets_at: Some(now_ms() + 7_200_000), model: None }]);
+        let (res, msg_info) = run_one(st.clone(), "Fix early", "fix", None, "please fix early").await;
+        let msg = res.expect("switches before the turn");
+        assert_eq!(message_text(&msg), "AGY-TOOK-OVER");
+        assert_eq!(hits(&claude_hits), c0, "a full Claude is not even started");
+        assert_eq!(msg_info["engine"], "claude");
+        let notice: Vec<&str> = msg["parts"].as_array().unwrap().iter().filter(|p| p["notice"] == true).map(|p| p["text"].as_str().unwrap()).collect();
+        assert!(notice[0].contains("is out until"), "an out engine is said to be out: {notice:?}");
+        clear_usage();
+
+        // 6b. THE 11-29 18:50 RECURRENCE: an architect (claude/fable, no chain of its own), claude
+        //     98% used = 2% left = NOT out. It must stay on claude: no "out until" claim, no root/glm,
+        //     no switch at all.
+        let (r0, c0, a0) = (seen_models.lock().unwrap().len(), hits(&claude_hits), hits(&agy_hits));
+        usage::set_for_test("claude", vec![usage::Window { label: "week".into(), pct: 98, resets_at: Some(now_ms() + 7_200_000), model: None }]);
+        let (res, info) = run_one(st.clone(), "Architect review", "architect", None, "please review the flow").await;
+        let msg = res.expect("claude with 2% left serves the turn");
+        assert_eq!(message_text(&msg), "CLAUDE-OK");
+        assert!(msg["parts"].as_array().unwrap().iter().all(|p| p["notice"] != true), "no move, no false 'out' line");
+        assert_eq!((hits(&claude_hits), hits(&agy_hits), seen_models.lock().unwrap().len()), (c0 + 1, a0, r0));
+        assert_eq!((info["card"]["engine"].as_str(), info["card"]["model"].as_str()), (Some("claude"), Some("fable")));
+        // ... and with agy up as well it still stays (98% is not a reason to leave)
+        usage::mark_ok("antigravity");
+        let (res, _) = run_one(st.clone(), "Architect review 2", "architect", None, "again").await;
+        assert_eq!(message_text(&res.expect("stays on claude")), "CLAUDE-OK");
+        clear_usage();
+
+        // 6c. claude really out AND agy out, root idle and clear: the architect HOLDS (waits, visibly)
+        //     until claude is back — it does not move to the root. (reset in ~1.5 s here)
+        unsafe { std::env::set_var("YGG_FALLBACK_WAIT_MAX_MIN", "360") };
+        let (r0, c0) = (seen_models.lock().unwrap().len(), hits(&claude_hits));
+        let soon = Some(now_ms() + 1_500);
+        usage::mark_out("claude", soon, "hit your limit");
+        usage::mark_out("antigravity", soon, "quota");
+        usage::set_for_test("root", vec![]);
+        let t0 = std::time::Instant::now();
+        let (res, _) = run_one(st.clone(), "Architect held", "architect", None, "please review while out").await;
+        let msg = res.expect("the turn goes on once claude is back");
+        assert_eq!(message_text(&msg), "CLAUDE-OK");
+        assert!(t0.elapsed() >= Duration::from_millis(1_000), "it waited for the reset: {:?}", t0.elapsed());
+        let notice: Vec<&str> = msg["parts"].as_array().unwrap().iter().filter(|p| p["notice"] == true).map(|p| p["text"].as_str().unwrap()).collect();
+        assert!(notice.iter().any(|n| n.contains("waiting until")), "the wait is visible: {notice:?}");
+        assert_eq!((seen_models.lock().unwrap().len(), hits(&claude_hits)), (r0, c0 + 1), "the root was never called");
+        unsafe { std::env::set_var("YGG_FALLBACK_WAIT_MAX_MIN", "0") };
         clear_usage();
 
         // 7. everything out (Claude used up, agy's error seen, root at 97%): one line, nothing runs
@@ -8927,7 +9001,7 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         let (res, info) = run_one(st.clone(), "Fix late", "fix", None, "please fix late").await;
         let err = res.expect_err("all out");
         assert!(err.starts_with("engine policy: claude/claude-opus-5-5 (its 5-hour window is used up) AND antigravity/gemini-4-neon-high (hit its limit"), "{err}");
-        assert!(!err.contains("root/glm") && err.ends_with("never falls back to glm"), "{err}");
+        assert!(!err.contains("root/glm") && err.contains("never falls back to glm"), "{err}");
         assert_eq!((hits(&claude_hits), hits(&agy_hits), seen_models.lock().unwrap().len()), (c0, a0, r0));
         assert_eq!(info["engine"], "claude", "nothing moved");
         clear_usage();
@@ -8962,7 +9036,8 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
 
         // 9. claude out for hours + agy out: the policy stops the turn now with the providers named
         //    (no hours-long wait, no ~92% root "high" fallback to glm)
-        unsafe { std::env::set_var("YGG_FALLBACK_WAIT_MAX_MIN", "360") };
+        // (a 2 h hold is longer than the cap here — cap 0 says when instead of waiting; 6c proves the hold)
+        unsafe { std::env::set_var("YGG_FALLBACK_WAIT_MAX_MIN", "0") };
         usage::set_for_test("claude", vec![usage::Window { label: "5-hour".into(), pct: 100, resets_at: Some(now_ms() + 7_200_000), model: None }]);
         usage::mark_out("antigravity", Some(now_ms() + 7_200_000), "Individual quota reached. Resets in 2h.");
         usage::set_for_test("root", vec![usage::Window { label: "5-hour".into(), pct: 92, resets_at: Some(now_ms() + 7_200_000), model: None }]);
@@ -8970,7 +9045,7 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         let t0 = std::time::Instant::now();
         let (res, info) = run_one(st.clone(), "Serve on high", "fix", None, "serve on high fallback").await;
         let err = res.expect_err("both out: error, not glm");
-        assert!(err.starts_with("engine policy: claude/claude-opus-5-5") && err.contains("antigravity/gemini-4-neon-high"), "{err}");
+        assert!(err.starts_with("engine policy: claude/claude-opus-5-5") && err.contains("antigravity/gemini-4-neon-high") && err.contains("the earliest comes back at"), "{err}");
         assert!(t0.elapsed() < Duration::from_secs(5) && seen_models.lock().unwrap().len() == r0);
         assert_eq!(info["engine"], "claude");
         clear_usage();
@@ -9001,9 +9076,9 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         let child_res = run_turn(&st, &child_id, &tx_c, 0, false, &child_tid).await;
         assert!(t0.elapsed() < Duration::from_secs(5), "child session must stop immediately, not block waiting");
         // the quota-cascade fix: a claude child with both engines out used to "pause" with zero work
-        // and no named cause; now it ends with an error naming both providers
-        let child_err = child_res.expect_err("child must stop when both engines are out");
-        assert!(child_err.starts_with("engine policy: ") && child_err.contains("claude/claude-opus-5-5") && child_err.contains("antigravity/gemini-4-neon-high"), "{child_err}");
+        // and no named cause; now it pauses VISIBLY (until the reset) with the providers named
+        let child_err = child_res.expect_err("child must pause when both engines are out");
+        assert!(child_err.starts_with(PAUSED_PREFIX) && child_err.contains("engine policy: ") && child_err.contains("claude/claude-opus-5-5") && child_err.contains("antigravity/gemini-4-neon-high"), "{child_err}");
         clear_usage();
 
         unsafe { std::env::remove_var("YGG_FALLBACK_WAIT_MAX_MIN") };
