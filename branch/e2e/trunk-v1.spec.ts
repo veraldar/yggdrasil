@@ -902,6 +902,17 @@ test('G3.6 storyboard end to end (15 steps)', async ({ browser, request }) => {
     await expect(ap.locator('#d-title')).toHaveText(/trunk admin/i);
     const live = (await (await request.get(`${BASE}/t/roots`, { headers: adminHdr })).json()) as Array<{ id: string; name: string }>;
     await expect(ap.locator('.root-row')).toHaveCount(live.length);
+    // R1.7: a row has the name, os and arch, and online / offline (+ "last seen" when offline)
+    const apiRoots = (await (await request.get(`${BASE}/t/roots`, { headers: adminHdr })).json()) as Array<{ id: string; name: string; os: string; arch: string; online: boolean; wg_fp?: string }>;
+    for (const r of apiRoots) {
+      const row = ap.locator(`.root-row[data-id="${r.id}"]`);
+      const txt = await row.innerText();
+      expect(txt, `R1.7 name of ${r.id}`).toContain(r.name);
+      if (r.os) expect(txt.toLowerCase(), 'R1.7 os').toContain(r.os.toLowerCase());
+      if (r.arch) expect(txt.toLowerCase(), 'R1.7 arch').toContain(r.arch.toLowerCase());
+      expect(txt, 'R1.7 online/offline word').toContain(r.online ? 'online' : 'offline');
+      if (!r.online) expect(txt, 'R1.7 last seen on an offline root').toContain('last seen');
+    }
     await expect(ap.locator('#d-kill-open')).toBeVisible();
     await expect(ap.locator('#d-unclaim-open')).toBeVisible();
     await shot(ap, '7a-admin');
@@ -913,10 +924,17 @@ test('G3.6 storyboard end to end (15 steps)', async ({ browser, request }) => {
     await expect(ap.locator(`.root-row[data-id="${target.id}"]`)).toContainText('v11-renamed');
     const renamed = (await (await request.get(`${BASE}/t/roots`, { headers: adminHdr })).json()) as Array<{ id: string; name: string }>;
     expect(renamed.find((r) => r.id === target.id)?.name).toBe('v11-renamed');
+    // R1.4: the app's root list sees the new name too
+    const meRoots = (await (await request.get(`${BASE}/t/me/roots`, { headers: adminHdr })).json()) as Array<{ id: string; name: string }>;
+    expect(meRoots.find((r) => r.id === target.id)?.name, 'R1.4 GET /t/me/roots').toBe('v11-renamed');
     // 7b: Remove → the sheet's words → confirm → the row is gone, GET /t/roots agrees
     await ap.locator(`.root-row[data-id="${target.id}"] button.danger`).click();
     await expect(ap.locator('#d-sheet')).toBeVisible();
     const t7b = await ap.locator('#d-sheet').innerText();
+    // R1.6: the sheet's tunnel key row is the row's wg_fp
+    const wgFp = apiRoots.find((r) => r.id === target.id)?.wg_fp || '';
+    if (wgFp) expect(t7b, 'R1.6 tunnel key = wg_fp').toContain(wgFp);
+    if (!wgFp) expect(t7b, 'no tunnel key row without a wg_fp (never the dtls value)').not.toContain('tunnel key');
     expect(t7b).toMatch(/Remove v11-renamed\?/i);
     expect(t7b).toContain('bash root.sh --rejoin');
     expect(t7b).toMatch(/disconnects now/);
@@ -925,6 +943,9 @@ test('G3.6 storyboard end to end (15 steps)', async ({ browser, request }) => {
     await expect(ap.locator(`.root-row[data-id="${target.id}"]`)).toHaveCount(0, { timeout: 10_000 });
     const after = (await (await request.get(`${BASE}/t/roots`, { headers: adminHdr })).json()) as Array<{ id: string }>;
     expect(after.some((r) => r.id === target.id)).toBe(false);
+    // R1.1: the audit has a root.revoke row for it
+    const au = (await (await request.get(`${BASE}/t/audit?limit=50&action=root.revoke`, { headers: adminHdr })).json()) as { entries: Array<{ target_id?: string }> };
+    expect(au.entries.some((e) => e.target_id === target.id), 'R1.1 audit root.revoke').toBe(true);
     // R1.2 (page half): a member sees the rows and no buttons, no danger zone
     const mem = await browser.newContext({ ...PHONE, baseURL: BASE });
     const memQr = await mintQr();
@@ -936,11 +957,19 @@ test('G3.6 storyboard end to end (15 steps)', async ({ browser, request }) => {
     await expect(mp.locator('#d-danger')).toBeHidden();
     expect(await mp.locator('.root-row button').count(), 'a member sees no buttons on a computer').toBe(0);
     await shot(mp, '7a-member');
+    // R1.2: from a member device DELETE and PATCH on a computer answer 403
+    const memHdr = { origin: BASE };
+    const rid = after[0].id;
+    expect((await mem.request.delete(`${BASE}/t/roots/${rid}`, { headers: memHdr, data: {} })).status(), 'R1.2 member DELETE').toBe(403);
+    expect((await mem.request.patch(`${BASE}/t/roots/${rid}`, { headers: memHdr, data: { name: 'nope' } })).status(), 'R1.2 member PATCH').toBe(403);
     await mem.close();
     // 7c / U1.9: the red button stays disabled until the typed name matches; a code, then the unclaim
     await ap.locator('#d-unclaim-open').click();
     await expect(ap.locator('#d-unclaim-sheet')).toBeVisible();
     await expect(ap.locator('#d-uc-yes')).toBeDisabled();
+    // U1.9: the four rows
+    const sheetTxt = await ap.locator('#d-unclaim-sheet').innerText();
+    for (const k of ['account', 'devices', 'computers', 'after']) expect(sheetTxt, `U1.9 row ${k}`).toContain(k);
     const host = ((await ap.locator('#d-uc-host').textContent()) || '').trim();
     expect(host.length).toBeGreaterThan(0);
     await ap.locator('#d-uc-name').fill('not-' + host);
@@ -1026,10 +1055,13 @@ test('v1.1 pages — passkey claim, recovery, recover link, password claim (own 
       claimUrl = await newClaim();
       const nop = await phoneWith(browser, false, PT_URL);
       await toApprove(nop.page, claimUrl);
+      await expect(nop.page.locator('#c-email')).toBeVisible();
+      await expect(nop.page.locator('#c-password')).toBeVisible();
+      await expect(nop.page.locator('#c-signup-btn')).toHaveText('Create admin & set up 2FA →');
       await expect(nop.page.locator('#c-pk-alt')).toBeVisible();
       await expect(nop.page.locator('#c-pk-btn')).toBeHidden();
       await expect(nop.page.locator('#c-pk-qr-box svg')).toBeVisible();
-      expect(await nop.page.locator('#c-pk-qr-box').innerText()).toMatch(/scan to continue this claim there/);
+      expect(await nop.page.locator('#c-pk-qr-box').innerText()).toContain('A passkey is faster on a phone — scan to continue this claim there');
       await shot(nop.page, '2b-claim-no-platform');
       await nop.ctx.close();
       record('V11-1', 'PASS', 'M1.9 no platform authenticator: no passkey button, QR line present (frame 2b, 360 px)');
@@ -1044,6 +1076,10 @@ test('v1.1 pages — passkey claim, recovery, recover link, password claim (own 
       const pk = await phoneWith(browser, true, PT_URL, true);
       await toApprove(pk.page, claimUrl);
       await expect(pk.page.locator('#c-pk-btn')).toBeVisible({ timeout: 10_000 });
+      await expect(pk.page.locator('#c-pk-btn')).toHaveText('or claim with a passkey →');
+      await expect(pk.page.locator('#c-pk-qr-box')).toBeHidden();
+      await expect(pk.page.locator('#c-email')).toBeVisible();
+      await expect(pk.page.locator('#c-signup-btn')).toBeVisible();
       expect(await pk.page.locator('#c-pk-line').innerText()).toMatch(/Face ID, fingerprint or screen lock\. Nothing to type\./);
       await shot(pk.page, '2b-claim-passkey-button');
       await pk.page.locator('#c-pk-btn').click();
@@ -1084,15 +1120,43 @@ test('v1.1 pages — passkey claim, recovery, recover link, password claim (own 
       expect(await out.page.locator('#l-rec-code').inputValue()).toHaveLength(19);
       await Promise.all([out.page.waitForURL(/\/account/, { timeout: 20_000 }), out.page.locator('#l-rec-btn').click()]);
       await expect(out.page.locator('#a-recovered')).toBeVisible({ timeout: 15_000 });
-      expect(await out.page.locator('#a-recovered').innerText()).toMatch(/signed in with a recovery code \(9 left\)\. Make a new passkey now\./i);
+      expect(await out.page.locator('#a-recovered').innerText()).toContain('You signed in with a recovery code (9 left). Make a new passkey now.');
       // M5.5 on the account page: "owner", no null; the no-password wording; the add-password form
       const ta = await bodyText(out.page);
       expect(ta).not.toMatch(/\bnull\b|undefined/);
       await expect(out.page.locator('#a-email')).toHaveText('owner');
       expect(ta).toContain('No password. This account signs in with a passkey.');
       await expect(out.page.locator('#a-pw-add')).toBeVisible();
-      await expect(out.page.locator('#a-admin')).toHaveText(/trunk admin/);
+      await expect(out.page.locator('#a-pw-form')).toBeHidden(); // M5.7
+      await expect(out.page.locator('#a-admin')).toHaveText('trunk admin');
+      expect(await out.page.locator('#a-admin').getAttribute('href')).toBe('/devices');
       await shot(out.page, 'account-passkey-only');
+      // M2.7: after a reload the greeting is gone
+      await out.page.reload();
+      await expect(out.page.locator('#a-email')).toHaveText('owner');
+      await expect(out.page.locator('#a-recovered')).toBeHidden();
+      // M5.5 / R1.5: the empty-trunk page — "owner" and the link "admin" → /devices
+      await out.page.goto('/');
+      await expect(out.page.locator('#e-email')).toHaveText('owner', { timeout: 15_000 });
+      await expect(out.page.locator('#e-admin')).toHaveText('admin');
+      expect(await out.page.locator('#e-admin').getAttribute('href')).toBe('/devices');
+      // M5.5: the audit page and the root approve card say owner too
+      await out.page.goto('/audit');
+      await expect(out.page.locator('#a-email')).toHaveText('owner', { timeout: 15_000 });
+      const wk = join(dir, 'enr');
+      mkdirSync(wk, { recursive: true });
+      const enr = await request.post(`${PT_URL}/t/roots/enroll`, {
+        headers: { origin: PT_URL },
+        data: {
+          hostname: 'pages-box', os: 'linux', arch: 'x86_64', has_app: false, has_voice: false,
+          root_pub: kvPub(execFileSync(BIN, ['root-key', join(wk, 'root.key')], { encoding: 'utf8' })),
+          wg_pub: kvPub(execFileSync(BIN, ['wg-key', join(wk, 'wg.key')], { encoding: 'utf8' })),
+        },
+      });
+      expect(enr.status(), 'enroll a computer for the approve card').toBe(200);
+      const enrId = ((await enr.json()) as { id: string }).id;
+      await out.page.goto(`/auth/root?e=${enrId}`);
+      await expect(out.page.locator('#r-who')).toHaveText('owner', { timeout: 15_000 });
       // the same code twice: the sign-in page refuses it
       const again = await request.post(`${PT_URL}/t/auth/recovery`, { headers: { origin: PT_URL }, data: { code: typed } });
       expect(again.status(), 'a recovery code works once').toBe(401);
@@ -1164,6 +1228,42 @@ test('v1.1 pages — passkey claim, recovery, recover link, password claim (own 
       await adm.page.locator('#d-stepup-form button[type=submit]').click();
       await expect(adm.page.locator('#d-kill-sheet')).toBeVisible({ timeout: 15_000 });
       await adm.page.locator('#d-kill-no').click();
+      // M5.4 (passkey half): the same step-up with the passkey button
+      expect(await waitFor(async () => !((await (await adm.page.request.get(`${PT_URL}/t/devices`)).json()) as { fresh: boolean }).fresh, 90_000, 1000), 'the fresh window ends again').toBe(true);
+      await adm.page.reload();
+      await adm.page.locator('#d-kill-open').click();
+      await expect(adm.page.locator('#d-stepup-passkey')).toBeVisible();
+      await adm.page.locator('#d-stepup-passkey').click();
+      await expect(adm.page.locator('#d-kill-sheet')).toBeVisible({ timeout: 15_000 });
+      expect(((await (await adm.page.request.get(`${PT_URL}/t/account`)).json()) as { device: { fresh: boolean } }).device.fresh, 'M5.4 fresh after the passkey').toBe(true);
+      await adm.page.locator('#d-kill-no').click();
+      // M5.6: a password-less account adds a password; its sign-in's second step has no authenticator field
+      await adm.page.goto('/account');
+      await expect(adm.page.locator('#a-pw-add')).toBeVisible({ timeout: 15_000 });
+      await adm.page.locator('#a-pwadd-email').fill('owner@localhost.test');
+      await adm.page.locator('#a-pwadd-new').fill('correct-horse-battery-staple-99');
+      await adm.page.locator('#a-pw-add-form button[type=submit]').click();
+      await expect(adm.page.locator('#a-pw-msg')).toContainText('email + password added', { timeout: 15_000 });
+      await expect(adm.page.locator('#a-pw-form')).toBeVisible(); // M5.7, the reverse
+      await expect(adm.page.locator('#a-pw-add')).toBeHidden();
+      await adm.ctx.clearCookies();
+      await adm.page.goto('/login');
+      await expect(adm.page.locator('#l-email')).toBeVisible({ timeout: 15_000 }); // M5.1: both methods → both visible
+      await expect(adm.page.locator('#l-passkey')).toBeVisible();
+      await adm.page.locator('#l-email').fill('owner@localhost.test');
+      await adm.page.locator('#l-password').fill('correct-horse-battery-staple-99');
+      await adm.page.locator('#l-btn').click();
+      await expect(adm.page.locator('#l-mfa-passkey')).toBeVisible({ timeout: 15_000 });
+      await expect(adm.page.locator('#l-code')).toBeHidden();
+      await expect(adm.page.locator('#l-use-recovery-alt')).toBeVisible();
+      await adm.page.locator('#l-use-recovery-alt').click();
+      await expect(adm.page.locator('#l-recovery')).toBeVisible();
+      await shot(adm.page, 'login-second-step-no-authenticator');
+      // back in with the passkey for the unclaim
+      await adm.page.goto('/login');
+      await Promise.all([adm.page.waitForURL(`${PT_URL}/`, { timeout: 20_000 }), adm.page.locator('#l-passkey').click()]);
+      await adm.page.goto('/devices');
+      await expect(adm.page.locator('#d-unclaim-open')).toBeVisible({ timeout: 15_000 });
       await adm.page.locator('#d-unclaim-open').click();
       await expect(adm.page.locator('#d-uc-yes')).toBeDisabled();
       await expect(adm.page.locator('#d-uc-passkey')).toBeVisible();
@@ -1188,6 +1288,7 @@ test('v1.1 pages — passkey claim, recovery, recover link, password claim (own 
       const clip = await pw.page.evaluate(() => navigator.clipboard.readText());
       expect(clip).toMatch(/^[A-Z2-7]{32}$/);
       await shot(pw.page, 'p1-claim-totp');
+      // (the account page's reset is checked after the claim, below)
       await pw.page.locator('#c-code').fill(totpNow(clip));
       await pw.page.locator('#c-totp-btn').click();
       await expect(pw.page.locator('#c-codes')).toBeVisible({ timeout: 15_000 });
@@ -1201,6 +1302,13 @@ test('v1.1 pages — passkey claim, recovery, recover link, password claim (own 
       const st = await state();
       expect(st.methods).toEqual(['password', 'passkey']);
       expect(st.recovery_signin).toBe(false);
+      // P.1 on the account page's reset (this device is fresh from the claim)
+      await pw.page.goto('/account');
+      await pw.page.locator('#a-totp-reset').click();
+      await expect(pw.page.locator('#a-otp-open')).toBeVisible({ timeout: 15_000 });
+      expect(await pw.page.locator('#a-otp-open').getAttribute('href')).toMatch(/^otpauth:\/\/totp\//);
+      await pw.page.locator('#a-otp-copy').click();
+      expect(await pw.page.evaluate(() => navigator.clipboard.readText())).toMatch(/^[A-Z2-7]{32}$/);
       await pw.ctx.close();
       record('V11-5', 'PASS', 'U1.9 passkey step-up unclaim; P.1 open-in-authenticator link + copy key; P.2 add a passkey now; methods = password+passkey');
     } catch (e) {
@@ -1232,6 +1340,16 @@ test('v1.1 pages — passkey claim, recovery, recover link, password claim (own 
       await expect(np.page.locator('#l-passkey')).toBeHidden();
       await expect(np.page.locator('#l-rec-open')).toBeHidden();
       await shot(np.page, 'login-password-only');
+      // P.1 on the sign-in page's enrol block: the console resets the authenticator, the next sign-in enrols anew
+      ctl('account', 'reset-2fa');
+      await np.page.locator('#l-email').fill('owner@localhost.test');
+      await np.page.locator('#l-password').fill('correct-horse-battery-staple-99');
+      await np.page.locator('#l-btn').click();
+      await expect(np.page.locator('#l-enroll')).toBeVisible({ timeout: 15_000 });
+      await expect(np.page.locator('#l-otp-open')).toBeVisible();
+      expect(await np.page.locator('#l-otp-open').getAttribute('href')).toMatch(/^otpauth:\/\/totp\//);
+      await np.page.locator('#l-otp-copy').click();
+      expect(await np.page.evaluate(() => navigator.clipboard.readText())).toMatch(/^[A-Z2-7]{32}$/);
       await np.ctx.close();
       record('V11-6', 'PASS', 'M5.1 password-only: no passkey button, no recovery-sign-in link; P.2 button absent without a platform authenticator');
     } catch (e) {
