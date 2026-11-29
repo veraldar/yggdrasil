@@ -20,6 +20,8 @@
 #   bash root.sh --update         the newest signed 1.x release (a major needs --major), then re-join
 #   bash root.sh --stop           stop this root's services (the join is kept)
 #   bash root.sh --uninstall      stop and remove it all (lists what goes, asks first; -y)
+#   bash root.sh --rejoin         this computer was removed from the trunk: new keys, a new enrollment,
+#                                 approve again (keeps the data, the model key, the DTLS identity; -y)
 #
 #   --trunk URL             the trunk to join (default: the one baked into this copy, or root.conf)
 #   --name NAME             this root's display name (default: the hostname)
@@ -65,7 +67,7 @@ ARGS=("$@")
 YGG_ROOT_REEXEC=$(( ${YGG_ROOT_REEXEC:-0} + 1 )); export YGG_ROOT_REEXEC
 [ "$YGG_ROOT_REEXEC" -le 4 ] || { printf 'xx  root.sh re-executed itself %s times — a bug; stopping (args: %s)\n' "$YGG_ROOT_REEXEC" "$*" >&2; exit 70; }
 TRUNK='' PIN='' NAME='' DIR='' SKIP='' WANT_VERSION='' UPSTREAM_FILE='' QR_PNG='' MODEL_PROVIDER_ARG='' MODEL_ARG=''
-BRAIN_PORT='' APP_PORT='' BRIDGE_PORT='' PROJECT_DIR='' START=1 YES=0 UPDATE=0 STOP=0 UNINSTALL=0 MAJOR=0
+BRAIN_PORT='' APP_PORT='' BRIDGE_PORT='' PROJECT_DIR='' START=1 YES=0 UPDATE=0 STOP=0 UNINSTALL=0 MAJOR=0 REJOIN=0
 need() { [ $# -ge 2 ] && [ -n "$2" ] || die "$1 needs a value" 64; }
 while [ $# -gt 0 ]; do
   case $1 in
@@ -88,6 +90,7 @@ while [ $# -gt 0 ]; do
     --no-start) START=0 ;;
     --stop) STOP=1 ;;
     --uninstall) UNINSTALL=1 ;;
+    --rejoin) REJOIN=1 ;;
     -y|--yes) YES=1 ;;
     -h|--help) usage; exit 0 ;;
     *) die "unknown option: $1 (see --help)" 64 ;;
@@ -347,6 +350,27 @@ if [ $UNINSTALL = 1 ]; then
   exit 0
 fi
 
+# ------------------------------------------------------------------------------- --rejoin
+# A computer the trunk removed (or that an unclaim cut off): the trunk refuses its keys for good, so it
+# joins as a NEW root. Drop this root's identity (root.key, wg.key, root.json, pending.json) and fall
+# through to the normal join. Kept: bridge-dtls.json (a changed pin alarms every phone), the data
+# folder, the model key (brain.env), the unpacked releases.
+if [ $REJOIN = 1 ]; then
+  [ $UPDATE = 0 ] && [ $STOP = 0 ] && [ $UNINSTALL = 0 ] || die "--rejoin goes alone (not with --update, --stop or --uninstall)" 64
+  [ -f "$CONF" ] && [ -f "$DIR/root.key" -o -f "$DIR/root.json" -o -f "$DIR/pending.json" ] \
+    || die "nothing to rejoin: this computer never joined a trunk ($CONF) — to join: bash root.sh" 64
+  echo "This computer leaves its old place in $(confget TRUNK) and asks to join again as a new root."
+  echo "    removed:  root.key  wg.key  root.json  pending.json   (in $DIR)"
+  echo "    kept:     bridge-dtls.json, the data folder, the model key, the unpacked releases"
+  if [ $YES = 0 ]; then
+    [ -t 0 ] || die "--rejoin asks first: add -y to go on without a question" 64
+    read -r -p "rejoin? [y/N] " a
+    case $a in y|Y|yes|YES) ;; *) die "nothing changed" ;; esac
+  fi
+  stop_services
+  rm -f "$DIR/root.key" "$DIR/wg.key" "$DIR/root.json" "$DIR/pending.json"
+fi
+
 # ---------------------------------------------------------------------- the trunk we join
 mkdir -p "$DIR" "$BIN" "$LOG" "$RUN" "$DIR/data"
 chmod 700 "$DIR"
@@ -467,7 +491,13 @@ HELPER=$BIN/rootjoin-v1.py
 copy "$HERE/rootjoin-v1.py" "$HELPER" 755
 
 if [ $JOINED = 1 ]; then
-  say "already joined: root $(confget ROOT_ID) of $TRUNK (no new enrollment; --uninstall to leave)"
+  # the bridge's own word on the link (trunk-state.json, link.state): revoked = the trunk removed us
+  LINK_STATE=$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["link"]["state"])' "$STATEF" 2>/dev/null || true)
+  if [ "$LINK_STATE" = revoked ]; then
+    say "this computer was removed from $TRUNK — to join again: bash root.sh --rejoin"
+  else
+    say "already joined: root $(confget ROOT_ID) of $TRUNK (no new enrollment; --uninstall to leave; if the trunk removed this computer: bash root.sh --rejoin)"
+  fi
 else
   say "asking $TRUNK to let this computer join as \"$NAME\" ($OS, host $HOSTN)"
   "$PY" "$HELPER" enroll --state "$DIR" --trunk "$TRUNK" --name "$NAME" --os "$OS" --host "$HOSTN" \
