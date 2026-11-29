@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+"""fake-cli.py — a deterministic stand-in for the `claude` and `agy` CLIs (tree-e2e).
+
+Installed as `claude` and `agy` (symlinks) first on the sim brains' PATH, so a role homed on
+Claude Code / Antigravity runs here instead of on a real engine (not runnable in the sim, and
+the owner's policy bars the root's mock model for every role but the coordinator).
+
+The prompt is the turn's message (claude: stdin; agy: one JSON user line on stdin):
+  "Reply with exactly: X" / "reply: X"   answers X (as the root mock does)
+  "sleep N"                               naps N seconds first (a long tool run)
+  "tool:<json>" (a lead's script)         session_start steps run through the brain's HTTP API —
+                                          POST /session {parentID: <the lead>, agent, ...} then
+                                          POST /session/<child>/message — because a Claude Code
+                                          session has no session_* tools; the nesting and the
+                                          reports are still the brain's own. "PARENT-TITLE:<t>" on
+                                          the first line names the lead (else the busy lead).
+  anything else                           answers "OK"
+Hits are appended to $FAKE_CLI_LOG (name + prompt head) when set.
+"""
+import json, os, re, sys, time, urllib.request
+
+NAME = os.path.basename(sys.argv[0])
+API = os.environ.get("YGG_E2E_API", "")
+
+
+def api(method, path, body=None):
+    data = json.dumps(body).encode() if body is not None else None
+    r = urllib.request.Request(API + path, data=data, method=method, headers={"content-type": "application/json"})
+    with urllib.request.urlopen(r, timeout=30) as f:
+        raw = f.read()
+    return json.loads(raw) if raw else None
+
+
+def prompt_text():
+    raw = sys.stdin.read()
+    if NAME == "agy":
+        try:
+            raw = json.loads(raw.strip().splitlines()[-1])["message"]["content"]
+        except Exception:
+            pass
+        # a first message carries the role's instructions: only the user's part is the prompt
+        raw = re.sub(r"<instructions>.*?</instructions>\s*", "", raw, flags=re.S)
+    return raw
+
+
+def lead_id(text):
+    m = re.search(r"PARENT-TITLE:(.+)", text)
+    rows = api("GET", "/tree") or []
+    if m:
+        want = m.group(1).strip()
+        for r in rows:
+            if r.get("title") == want:
+                return r["id"]
+    for r in rows:
+        if r.get("agent") == "lead" and r.get("busy"):
+            return r["id"]
+    return None
+
+
+def run_script(text):
+    spec = text[re.search(r"(^|\n)tool:", text).end():].strip()
+    steps = json.loads(spec)
+    me = lead_id(text)
+    out = []
+    for step in steps:
+        for name, args in step:
+            if name == "write":
+                os.makedirs(os.path.dirname(args["filePath"]), exist_ok=True)
+                with open(args["filePath"], "w") as f:
+                    f.write(args["content"])
+                out.append(f"wrote {args['filePath']}")
+                continue
+            if name != "session_start":
+                out.append(f"{name}: unsupported in the fake lead")
+                continue
+            body = {"title": args["title"], "agent": args.get("agent", "build"), "parentID": me}
+            if args.get("engine"):
+                body["engine"] = args["engine"]
+            child = api("POST", "/session", body)
+            api("POST", f"/session/{child['id']}/message", {"parts": [{"type": "text", "text": args["brief"]}], "meta": {"from": {"session": me}, "origin": me}})
+            out.append(f"STARTED {args['title']}")
+    return "; ".join(out)
+
+
+def answer(text):
+    nap = re.search(r"\bsleep (\d+)", text)
+    if nap:
+        time.sleep(int(nap.group(1)))
+    if re.search(r"(^|\n)tool:", text) and API:
+        return run_script(text)
+    exact = re.search(r"reply(?: with exactly)?:\s*(\S+)", text, re.I)
+    if exact:
+        return exact.group(1)
+    return "OK"
+
+
+AGY_MODELS = [("gemini-4-neon-high", "Gemini 4 Neon (high)"), ("gemini-4-neon-medium", "Gemini 4 Neon (medium)"),
+              ("gemini-4-carbon-high", "Gemini 4 Carbon (high)"), ("gemini-3.8-flash", "Gemini 3.8 Flash")]
+
+
+def main():
+    if NAME == "agy" and sys.argv[1:2] == ["models"]:
+        for m, label in AGY_MODELS:
+            print(f"{m}\t{label}")
+        return
+    text = prompt_text()
+    log = os.environ.get("FAKE_CLI_LOG")
+    if log:
+        with open(log, "a") as f:
+            f.write(json.dumps({"cli": NAME, "args": sys.argv[1:], "prompt": text[:200]}) + "\n")
+    reply = answer(text)
+    if NAME == "agy":
+        print(json.dumps({"event": "init", "conversation_id": "agy-fake-1"}), flush=True)
+        for i in range(0, len(reply), 8):  # agy streams its answer in text_delta chunks
+            print(json.dumps({"event": "step_update", "step_update": {"step_type": "agent_response", "text_delta": reply[i:i + 8]}}), flush=True)
+            time.sleep(0.05)
+        print(json.dumps({"event": "result", "result": {"conversation_id": "agy-fake-1", "status": "SUCCESS", "response": reply}}), flush=True)
+    else:
+        sid = "cc-fake-" + str(abs(hash(text)) % 10**8)
+        print(json.dumps({"type": "system", "subtype": "init", "session_id": sid}), flush=True)
+        print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": reply, "session_id": sid}), flush=True)
+
+
+if __name__ == "__main__":
+    main()
