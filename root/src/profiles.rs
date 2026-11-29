@@ -973,7 +973,9 @@ impl Profiles {
         }
         let mut p = self.by_name.get(name).cloned().unwrap_or_else(|| Profile {
             name: name.into(), description: String::new(), mode: "primary".into(), prompt: BUILD_PROMPT.into(), model: None,
-            variant: None, steps: None, fold: false, sessions: false, rules: allow_all(), harness: None,
+            // owner policy 11-29: only the coordinator runs on the root — a new role runs on Claude Code
+            variant: None, steps: None, fold: false, sessions: false, rules: allow_all(),
+            harness: (name != "coordinator").then(|| "claude".to_string()),
             fallback_chain: Vec::new(), fallback_off: false, pinned: false, prompt_lite: None,
         });
         let door = name == "coordinator";
@@ -1631,6 +1633,21 @@ mod tests {
         // the old keys are gone from the file once a role is saved
         let raw: Value = serde_json::from_slice(&std::fs::read(&f).unwrap()).unwrap();
         assert!(raw["agent"]["custom"].get("fallback_harness").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Owner policy 11-29: only the coordinator runs on the root — a new role starts on Claude Code.
+    #[test]
+    fn a_new_role_defaults_to_claude_never_the_root() {
+        let dir = std::env::temp_dir().join(format!("ygg-prof-newrole-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("agents.json");
+        std::fs::write(&f, r#"{"agent":{}}"#).unwrap();
+        let mut ps = Profiles::load(f.to_str());
+        ps.upsert("fresh", &json!({"description": "a new role"})).unwrap();
+        assert_eq!(ps.get("fresh").unwrap().harness.as_deref(), Some("claude"));
+        assert_eq!(ps.get("coordinator").unwrap().harness, None, "the coordinator stays on the root");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

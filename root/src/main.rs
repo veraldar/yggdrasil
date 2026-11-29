@@ -2596,7 +2596,7 @@ async fn get_agent(State(st): State<AppState>, Path(name): Path<String>) -> Resp
 pub(crate) async fn put_agent(State(st): State<AppState>, Path(name): Path<String>, Json(body): Json<Value>) -> Response {
     if let Some(m) = body["model"].as_str().filter(|m| !m.is_empty()) {
         let harness = body["harness"].as_str().map(String::from).unwrap_or_else(|| {
-            agent(&st, &name).and_then(|a| a.harness).unwrap_or_else(|| "root".into())
+            agent(&st, &name).and_then(|a| a.harness).unwrap_or_else(|| if name == "coordinator" { "root" } else { "claude" }.into())
         });
         let offered = models_for(&st, &harness);
         // a harness whose list is only "default" (not logged in, list not read) takes any id

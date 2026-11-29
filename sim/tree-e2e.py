@@ -30,6 +30,15 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 YGG = os.path.join(HERE, "..", "root")
+# Owner policy (11-29): only the coordinator runs on the root; every other role runs on a harness.
+# The sim's harnesses are deterministic fakes (sim/fake-harness: `claude` and `agy`), first on the
+# brains' PATH — claude is not runnable in the sim and the real agy may be out of quota.
+FAKE_BIN = os.path.join(HERE, "fake-harness")
+# the sim's roles on Claude Code (opus is the engine's pinned model); the coordinator stays on the root
+SIM_ROLES = {r: {"harness": "claude", "model": "opus"} for r in ("lead", "build", "fix", "review", "research", "marketer")}
+SIM_ROLES["marketer"]["sessions"] = True  # (a file entry replaces the built-in's flags: the marketer manages sub-sessions)
+# the lab root's roles run on Antigravity (the fake agy streams text_delta chunks: package 2 proves SSE through a proxy)
+SIM_ROLES_LAB = {r: {"harness": "antigravity", "model": "gemini-4-neon-high"} for r in SIM_ROLES}
 MOCK_PORT, HOME_PORT, LAB_PORT, LIB_PORT, HELPER_PORT = 18197, 4187, 4188, 18310, 18321
 
 # A fake live helper (cc-live): the owner's terminal sessions as the coordinator sees them
@@ -433,17 +442,20 @@ def main():
             if name == "home":
                 # saved while Gemini CLI was a harness (≤ 11-13): an agent and a session on it
                 with open(os.path.join(d, "agents.json"), "w") as f:
-                    json.dump({"agent": {"gem-old": {"harness": "gemini", "model": "gemini-3.5-flash", "description": "saved on Gemini CLI"}}}, f)
+                    json.dump({"agent": dict(SIM_ROLES, **{"gem-old": {"harness": "gemini", "model": "gemini-3.5-flash", "description": "saved on Gemini CLI"}})}, f)
                 os.makedirs(os.path.join(d, "data", "session"))
                 now = int(time.time() * 1000)
                 with open(os.path.join(d, "data", "session", "ses_gemold.json"), "w") as f:
                     json.dump({"info": {"id": "ses_gemold", "title": "gemini old", "agent": "gem-old", "time": {"created": now, "updated": now},
                                         "model": {"id": "gemini-3.5-flash", "providerID": "gemini"},
                                         "harness": {"kind": "gemini", "id": "5a0c1f9e-2b7d-4c55-9e0a-7f3b2d1c4e5f"}}, "messages": []}, f)
+            if name != "home":
+                with open(os.path.join(d, "agents.json"), "w") as f:
+                    json.dump({"agent": SIM_ROLES_LAB}, f)
             # home reads Claude Code's sessions from a scratch config dir (one fake terminal session)
             extra = {"YGG_EXTENSIONS": f"librarian=http://127.0.0.1:{LIB_PORT}", "CLAUDE_CONFIG_DIR": os.path.join(tmp, "claude"),
                      "YGG_HARNESS_HELPER": f"http://127.0.0.1:{HELPER_PORT}", "YGG_HARNESS_HELPER_TOKEN": "helper-token"} if name == "home" else {}
-            unit(f"{pre}-{name}", [a.bin], dict(base, YGG_LISTEN=f"127.0.0.1:{port}", YGG_DATA_DIR=os.path.join(d, "data"), YGG_PROFILES=os.path.join(d, "agents.json"),
+            unit(f"{pre}-{name}", [a.bin], dict(base, PATH=FAKE_BIN + ":" + os.environ["PATH"], YGG_E2E_API=f"http://127.0.0.1:{port}", YGG_LISTEN=f"127.0.0.1:{port}", YGG_DATA_DIR=os.path.join(d, "data"), YGG_PROFILES=os.path.join(d, "agents.json"),
                  YGG_PROJECT_DIR=os.path.join(d, "work"), YGG_ROOT_NAME=name, YGG_PEERS=f"{other}=http://127.0.0.1:{oport}", **extra))
         check("brains up", wait(lambda: req(HOME_PORT, "GET", "/root") and req(LAB_PORT, "GET", "/root"), 10))
         main_id = req(HOME_PORT, "POST", "/session", {"title": "[MAIN]"})["id"]
@@ -488,7 +500,8 @@ def main():
         check("inbox event delivered", inbox and inbox[-1]["from"] == t["alpha"]["id"] and inbox[-1]["delivered"] is True, inbox[-1:] if inbox else inbox)
 
         # 2. lead nesting
-        lead_brief = tool([["session_start", {"title": "beta-1", "agent": "build", "brief": "Reply with exactly: B1-DONE"}]])
+        # (a lead on Claude Code has no session_* tools: the fake lead nests through the brain's HTTP API)
+        lead_brief = "PARENT-TITLE:beta\n" + tool([["session_start", {"title": "beta-1", "agent": "build", "brief": "Reply with exactly: B1-DONE"}]])
         say(tool([["session_start", {"title": "beta", "agent": "lead", "brief": lead_brief}]]))
         ok = wait(lambda: "beta-1" in tree(HOME_PORT) and (tree(HOME_PORT)["beta-1"].get("card") or {}).get("status") == "done", 30)
         t = tree(HOME_PORT)
@@ -539,8 +552,8 @@ def main():
         check("the roles list holds the seven roles, no claude, agy or AGI (roles rework: engines now)",
               {"coordinator", "lead", "build", "fix", "review", "research", "marketer"} <= set(listed_names) and not {"claude", "agy", "AGI"} & set(listed_names), listed_names)
         mk = req(HOME_PORT, "GET", "/agent/marketer")
-        check("marketer role detail: built-in on root, manages sub-sessions",
-              mk.get("builtin") is True and mk.get("harness") == "root" and mk.get("sessions") is True, mk)
+        check("marketer role detail: built-in, on Claude Code (the sim's roles; never the root)",
+              mk.get("builtin") is True and mk.get("harness") == "claude", {k: mk.get(k) for k in ("builtin", "harness", "model")})  # (GET /agent reports `sessions` for root roles only; the nesting below proves it)
         for old in ("claude", "agy"):
             try:
                 req(HOME_PORT, "GET", f"/agent/{old}")
@@ -561,8 +574,15 @@ def main():
             check("an engine's model must be one it offers", e.code == 400, e.code)
         check("an engine's default model is set once", req(HOME_PORT, "PUT", "/engine/claude", {"model": "sonnet"})["model"] == "sonnet")
         req(HOME_PORT, "PUT", "/engine/claude", {"model": "opus"})
-        made = req(HOME_PORT, "PUT", "/agent/reader", {"description": "reads only", "tools": {"read": True}, "model": "mock", "variant": "low"})
-        check("create an agent", made["tools"]["read"] and not made["tools"]["bash"] and made["harness"] == "root", made.get("tools"))
+        made = req(HOME_PORT, "PUT", "/agent/reader", {"description": "reads only", "tools": {"read": True}, "model": "sonnet"})
+        check("create an agent (owner policy 11-29: a new role runs on Claude Code by default, never the root)",
+              made["harness"] == "claude" and made["model"] == "sonnet", (made.get("harness"), made.get("model")))
+        for bad_chain, why in ((["root/mock"], "only the coordinator runs on the root"), (["claude/sonnet"], "crosses engine families")):
+            try:
+                req(HOME_PORT, "PUT", "/agent/reader", {"fallback": bad_chain})
+                check(f"a chain with {bad_chain[0]} is refused", False, "accepted")
+            except urllib.error.HTTPError as e:
+                check(f"a chain with {bad_chain[0]} is refused (named policy error)", e.code == 400 and why in e.read().decode(), e.code)
         try:
             req(HOME_PORT, "PUT", "/agent/reader", {"model": "gpt-nope"})
             check("a model this root does not serve is refused", False, "accepted")
@@ -573,14 +593,18 @@ def main():
         sid = req(HOME_PORT, "POST", "/session", {"title": "switcher", "agent": "build"})["id"]
         req(HOME_PORT, "POST", f"/api/session/{sid}/agent", {"agent": "reader"})
         info = req(HOME_PORT, "GET", f"/session/{sid}")
-        check("switching takes the agent's model + thinking", info["agent"] == "reader" and info["model"]["id"] == "mock" and info["model"]["variant"] == "low", info["model"])
-        r = req(HOME_PORT, "POST", f"/session/{sid}/message", {"parts": [{"type": "text", "text": tool([["bash", {"command": "echo hi"}]])}]}, 60)
-        out = [p for p in r["parts"] if p["type"] == "tool"][0]["state"]["output"]
-        check("the switched agent's tools are enforced", "permission denied" in out, out)
+        check("switching takes the agent's model (the session is on the role's own engine)", info["agent"] == "reader" and info["model"] == {"id": "sonnet", "providerID": "claude"}, info["model"])
+        # (the old "the switched agent's tools are enforced" check ran a bash call on a ROOT session of that role;
+        # only the coordinator runs on the root now, and its denial is checked above: "coordinator denied bash")
+        try:
+            req(HOME_PORT, "POST", f"/api/session/{sid}/engine", {"engine": "root"})
+            check("a non-coordinator session cannot be moved onto the root (glm)", False, "accepted")
+        except urllib.error.HTTPError as e:
+            check("a non-coordinator session cannot be moved onto the root (glm)", e.code == 400 and "only the coordinator runs on the root" in e.read().decode(), e.code)
         req(HOME_PORT, "POST", f"/api/session/{sid}/engine", {"engine": "claude"})
         info = req(HOME_PORT, "GET", f"/session/{sid}")
         check("switching the engine moves the session onto Claude Code, its role unchanged",
-              info["agent"] == "reader" and info["engine"] == "claude" and info["model"] == {"id": "opus", "providerID": "claude"} and info["harness"]["kind"] == "claude", (info.get("agent"), info.get("engine"), info["model"], info.get("harness")))
+              info["agent"] == "reader" and info["engine"] == "claude" and info["model"] == {"id": "claude-opus-5-5", "providerID": "claude"} and info["harness"]["kind"] == "claude", (info.get("agent"), info.get("engine"), info["model"], info.get("harness")))
         old_word = req(HOME_PORT, "POST", "/session", {"title": "old word", "agent": "claude", "test": True})
         check("the old word claude: a build on Claude Code", old_word["agent"] == "build" and old_word["engine"] == "claude", (old_word.get("agent"), old_word.get("engine")))
         lead_agy = req(HOME_PORT, "POST", "/session", {"title": "lead on agy", "agent": "lead", "engine": "agy", "test": True})
@@ -593,12 +617,13 @@ def main():
         r = say(tool([["session_start", {"title": "lead on the root", "agent": "lead", "engine": "root", "brief": "Reply with exactly: ROOT-LEAD"}]]))
         out = [p for p in r["parts"] if p["type"] == "tool"][0]["state"]["output"]
         lr = next((x for x in req(HOME_PORT, "GET", "/session") if x["title"] == "lead on the root"), {})
-        check("MAIN's session_start takes an engine: a lead on the root", out.startswith("STARTED") and lr.get("agent") == "lead" and lr.get("engine") == "root", (out, lr.get("agent"), lr.get("engine")))
-        mkt_brief = tool([["session_start", {"title": "launch-research", "agent": "research", "brief": "Reply with exactly: MKT-RES-DONE"}]])
+        check("MAIN's session_start of a lead on the root is refused: only the coordinator runs on the root",
+              "only the coordinator runs on the root" in out and not lr, (out, lr.get("agent"), lr.get("engine")))
+        mkt_brief = "PARENT-TITLE:launch copy\n" + tool([["session_start", {"title": "launch-research", "agent": "research", "brief": "Reply with exactly: MKT-RES-DONE"}]])
         r = say(tool([["session_start", {"title": "launch copy", "agent": "marketer", "brief": mkt_brief}]]))
         out = [p for p in r["parts"] if p["type"] == "tool"][0]["state"]["output"]
         mr = next((x for x in req(HOME_PORT, "GET", "/session") if x["title"] == "launch copy"), {})
-        check("MAIN's session_start starts a marketer session on its default engine", out.startswith("STARTED") and mr.get("agent") == "marketer" and mr.get("engine") == "root", (out, mr.get("agent"), mr.get("engine")))
+        check("MAIN's session_start starts a marketer session on its default engine", out.startswith("STARTED") and mr.get("agent") == "marketer" and mr.get("engine") == "claude", (out, mr.get("agent"), mr.get("engine")))
         mkt_id = mr.get("id", "")
         mkt_res = wait(lambda: next((s for s in req(HOME_PORT, "GET", "/session") if s["title"] == "launch-research"), None), 25)
         check("marketer spawns a research sub-session (depth 2)",
@@ -712,9 +737,9 @@ def main():
         check("Gemini CLI is no longer a harness", "gemini" not in mbh and set(mbh) == {"root", "claude", "opencode", "codex", "antigravity"}, list(mbh))
         am = mbh["antigravity"]
         al = agy["model_labels"]["antigravity"]
-        if shutil.which("agy"):
-            # 11-14: exactly what `agy models` lists, its own pick first
-            listed = [l.split("\t")[0] for l in subprocess.run(["agy", "models"], capture_output=True, text=True, timeout=60).stdout.splitlines() if "\t" in l]
+        if shutil.which("agy", path=FAKE_BIN + ":" + os.environ["PATH"]):
+            # 11-14: exactly what `agy models` lists (the brains' PATH: the fake agy), its own pick first
+            listed = [l.split("\t")[0] for l in subprocess.run(["agy", "models"], capture_output=True, text=True, timeout=60, env=dict(os.environ, PATH=FAKE_BIN + ":" + os.environ["PATH"])).stdout.splitlines() if "\t" in l]
             check("Antigravity's picker: its own pick, then exactly what `agy models` lists", am[0] == "default" and am[1:] == listed, (am, listed))
         else:
             check("Antigravity's picker: its own pick first, then Google's current models strongest first",
@@ -748,15 +773,18 @@ def main():
         check("a made agent can be deleted", "reader" not in [x["name"] for x in req(HOME_PORT, "GET", "/agent")])
 
         # 6d. steps (owner 11-19): no cap by default; a session's own cap stops a turn that runs on
-        cap = req(HOME_PORT, "POST", "/session", {"title": "capped"})["id"]
+        # (on MAIN: only the coordinator runs on the root, and the step cap is the root loop's)
+        cap = main_id
         check("a new session has no step cap", "steps" not in req(HOME_PORT, "GET", f"/session/{cap}"), req(HOME_PORT, "GET", f"/session/{cap}"))
         check("…its settings set one", req(HOME_PORT, "PATCH", f"/session/{cap}", {"steps": 3}).get("steps") == 3)
         try:
             req(HOME_PORT, "POST", f"/session/{cap}/message", {"parts": [{"type": "text", "text": "tool:forever"}]}, 60)
         except Exception:
             pass
-        last = [m for m in req(HOME_PORT, "GET", f"/session/{cap}/message?errors=1") if m["info"]["role"] == "assistant"][-1:]
-        check("…and a turn that runs on stops at it", last and "step cap (3 upstream calls" in json.dumps(last[0]["info"].get("error")), last and last[0]["info"].get("error"))
+        capped = lambda: next((m for m in reversed(req(HOME_PORT, "GET", f"/session/{cap}/message?errors=1")) if m["info"]["role"] == "assistant"
+                               and "step cap (3 upstream calls" in json.dumps(m["info"].get("error"))), None)
+        last = wait(capped, 40)
+        check("…and a turn that runs on stops at it", last, last)
         check("…null takes it off again", "steps" not in req(HOME_PORT, "PATCH", f"/session/{cap}", {"steps": None}))
 
         # 7. another root
