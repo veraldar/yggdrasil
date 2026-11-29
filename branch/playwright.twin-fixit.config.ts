@@ -24,7 +24,7 @@ export default defineConfig({
       url: `${APP}/api/ping`,
       env: {
         OPENCODE_URL: BRAIN,
-        ARTIFACTS_DIR: '/tmp/twin-fixit/artifacts',
+        ARTIFACTS_DIR: `${process.env.HOME}/.cache/fix-picture-replay/twin-artifacts`,
         ARTIFACTS_MAIN_DIR: '',
         BIFROST_AUTH: 'tailnet',
         YGG_FIX_SWEEP_MS: '0',

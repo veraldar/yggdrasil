@@ -25,7 +25,10 @@ globalThis.localStorage = {
 const box = () => JSON.parse(store.get('oz-outbox') || '[]');
 
 const json = (body, status = 200, headers = {}) =>
-  new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json', ...headers },
+  });
 
 const REF = { hash: 'b'.repeat(64), name: 'photo.jpg', mime: 'image/jpeg', size: 4242 };
 const CTX = {
@@ -69,7 +72,11 @@ test('in the outbox BEFORE the first request; a reload (a fresh page) delivers i
   };
   await assert.rejects(sendFix(job, { untilMs: 1_500 }));
   assert.deepEqual(atFirstFetch, [job.key], 'persisted before any request went');
-  assert.deepEqual(box().map((j) => j.key), [job.key], 'still queued after the page gave up');
+  assert.deepEqual(
+    box().map((j) => j.key),
+    [job.key],
+    'still queued after the page gave up'
+  );
 
   // page 2: a NEW module instance (what a reload is); the channel is back
   const fresh = await import('./wire.ts?boot=2');
@@ -90,14 +97,22 @@ test('in the outbox BEFORE the first request; a reload (a fresh page) delivers i
 test('never cleared without a 2xx: the pin reconnecting or a failing box keep it; a refusal ends it', async () => {
   store.clear();
   const job = fixJob(CTX);
-  globalThis.fetch = async () => json({ error: 'pin-reconnecting' }, 503, { 'x-bifrost-via': 'reconnecting' });
+  globalThis.fetch = async () =>
+    json({ error: 'pin-reconnecting' }, 503, { 'x-bifrost-via': 'reconnecting' });
   const r1 = await sendFix(job, { untilMs: 1_200 });
   assert.equal(r1.status, 503);
-  assert.deepEqual(box().map((j) => j.key), [job.key]);
+  assert.deepEqual(
+    box().map((j) => j.key),
+    [job.key]
+  );
   globalThis.fetch = async () => json({ error: 'brain 500' }, 500);
   const r2 = await sendFix(job, { untilMs: 5_000, brainTries: 2 });
   assert.equal(r2.status, 500);
-  assert.deepEqual(box().map((j) => j.key), [job.key], 'a failing box is not a delivery');
+  assert.deepEqual(
+    box().map((j) => j.key),
+    [job.key],
+    'a failing box is not a delivery'
+  );
   globalThis.fetch = async () => json({ error: 'an empty report' }, 400);
   const r3 = await sendFix(job);
   assert.equal(r3.status, 400);
