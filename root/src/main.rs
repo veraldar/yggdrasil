@@ -4746,6 +4746,8 @@ async fn harness_loop(
         } else {
             st.config.profiles.read().unwrap().engine_model(kind.name())
         };
+        // owner policy: a claude session runs claude-opus-5-5 whatever alias an older session stamped
+        let model = model.map(|m| policy_model(kind, m));
         let model = model.filter(|m| m != "default");
         let dir = info["cwd"].as_str().unwrap_or("?").to_string();
         let cwd = info["cwd"].as_str().map(PathBuf::from).filter(|p| p.is_dir());
@@ -8487,6 +8489,7 @@ mod fallback_tests {
         std::fs::create_dir_all(&bin_dir).unwrap();
         let claude_hits = tmp.join("claude.hits");
         let agy_hits = tmp.join("agy.hits");
+        let claude_argv = tmp.join("claude.argv");
         let agy_stdin = tmp.join("agy.stdin");
 
         // fake `claude`: inspects the prompt on stdin to decide what happens
@@ -8496,6 +8499,7 @@ mod fallback_tests {
             format!(
                 r#"#!/bin/sh
 echo 1 >> '{hits}'
+echo "$*" >> '{argv}'
 PROMPT=$(cat)
 case "$PROMPT" in
   *MIDWORK_QUOTA*)
@@ -8515,7 +8519,8 @@ case "$PROMPT" in
     ;;
 esac
 "#,
-                hits = claude_hits.display()
+                hits = claude_hits.display(),
+                argv = claude_argv.display()
             ),
         )
         .unwrap();
@@ -8640,6 +8645,47 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         assert_eq!((info["card"]["engine"].as_str(), info["card"]["model"].as_str()), (Some("antigravity"), Some("gemini-4-neon-high")));
         assert!(last_agy_in().contains(&fallback_takeover_note(Some(harness::Kind::Claude), Why::Quota, &(0, vec![], vec![]))), "{}", last_agy_in());
         assert!(seen_models.lock().unwrap().is_empty(), "root never called");
+        clear_usage();
+
+        // 2b. CONTINUATION (the 11-29 report: a follow-up session_send showed glm-5.3 on a session
+        //     pinned to claude-opus-5-5): the same session, three turns. While claude is out each turn
+        //     is served by agy neon and the card says so; the pin is never rewritten (home engine +
+        //     model restored after every turn), and the turn after claude is back runs
+        //     `--model claude-opus-5-5` — never the root.
+        let info = new_session_on(&st, "Continued", None, Some("fix"), Some("claude"), Some("claude-opus-5-5"), None);
+        let sid = info["id"].as_str().unwrap().to_string();
+        let turn = |text: &'static str| {
+            let (st, sid) = (st.clone(), sid.clone());
+            async move {
+                let umsg = make_message(&sid, "user", vec![text_part(text)]);
+                let tid = umsg["info"]["id"].as_str().unwrap().to_string();
+                with_session(&st, &sid, |s| s.messages.push(umsg));
+                let (tx, _rx) = mpsc::channel(64);
+                let res = run_turn(&st, &sid, &tx, 0, false, &tid).await;
+                let info = st.sessions.lock().unwrap().get(&sid).unwrap().info.clone();
+                (res, info)
+            }
+        };
+        let pin = |info: &Value| (info["engine"].as_str().map(String::from), info["model"]["id"].as_str().map(String::from), info["home"].is_object());
+        let want_pin = (Some("claude".to_string()), Some("claude-opus-5-5".to_string()), false);
+        let (res, info) = turn("QUOTA_BOUNCE first").await;
+        assert_eq!(message_text(&res.expect("agy takes turn 1")), "AGY-TOOK-OVER");
+        assert_eq!(pin(&info), want_pin);
+        let (res, info) = turn("a follow-up while claude is still out").await;
+        assert_eq!(message_text(&res.expect("agy takes the continuation too")), "AGY-TOOK-OVER");
+        assert_eq!(pin(&info), want_pin, "the continuation keeps the pin");
+        assert_eq!((info["card"]["engine"].as_str(), info["card"]["model"].as_str()), (Some("antigravity"), Some("gemini-4-neon-high")), "the card names who served");
+        assert!(seen_models.lock().unwrap().is_empty(), "root never called on a continuation");
+        clear_usage();
+        let argv0 = std::fs::read_to_string(&claude_argv).unwrap_or_default().lines().count();
+        // (a session stamped with the alias before the policy: it still runs the pinned model)
+        with_session(&st, &sid, |s| s.info["model"] = json!({ "id": "opus", "providerID": "claude" }));
+        let (res, info) = turn("claude is back").await;
+        assert_eq!(message_text(&res.expect("claude serves again")), "CLAUDE-OK");
+        assert_eq!((info["card"]["engine"].as_str(), info["card"]["model"].as_str()), (Some("claude"), Some("claude-opus-5-5")));
+        let argv = std::fs::read_to_string(&claude_argv).unwrap_or_default();
+        let last = argv.lines().nth(argv0).unwrap_or_default();
+        assert!(last.contains("--model claude-opus-5-5"), "claude ran with the pinned model: {last}");
         clear_usage();
 
         // 4. pinned role -> never falls back
