@@ -8703,6 +8703,49 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         assert!(last.contains("--model claude-opus-5-5"), "claude ran with the pinned model: {last}");
         clear_usage();
 
+        // 2c. EVERY provider state, one claude-pinned review session each (explicit model, the
+        //     11-29 case: "claude requested + opus unavailable"): whatever is up or down, the root
+        //     is never called and neither the session record, the card nor the reply's meta ever
+        //     names a glm model; claude out -> agy neon, both out -> the named error.
+        let out_in_2h = Some(now_ms() + 7_200_000);
+        let win = move |pct: u8| vec![usage::Window { label: "5-hour".into(), pct, resets_at: out_in_2h, model: None }];
+        type Prep = Box<dyn Fn()>;
+        let states: Vec<(&str, Prep, &str, bool)> = vec![
+            ("all up", Box::new(|| {}), "please review", false),
+            ("claude out", Box::new(move || usage::mark_out("claude", out_in_2h, "hit your limit")), "please review", true),
+            ("claude 95%", Box::new(move || usage::set_for_test("claude", win(95))), "please review", true),
+            ("claude quota mid-turn", Box::new(|| {}), "QUOTA_BOUNCE review", true),
+            ("claude out + root up, agy out", Box::new(move || { usage::mark_out("claude", out_in_2h, "hit your limit"); usage::mark_out("antigravity", out_in_2h, "quota"); }), "please review", false),
+            ("claude quota + agy quota + root up", Box::new(|| {}), "QUOTA_BOUNCE AGY_QUOTA review", false),
+            ("claude out + agy 100% + root 0%", Box::new(move || { usage::mark_out("claude", out_in_2h, "hit your limit"); usage::set_for_test("antigravity", win(100)); usage::set_for_test("root", vec![]); }), "please review", false),
+        ];
+        for (name, prep, text, agy_serves) in states {
+            clear_usage();
+            prep();
+            let info = new_session_on(&st, "Matrix", None, Some("review"), Some("claude"), Some("claude-opus-5-5"), None);
+            let sid = info["id"].as_str().unwrap().to_string();
+            let umsg = make_message(&sid, "user", vec![text_part(text)]);
+            let tid = umsg["info"]["id"].as_str().unwrap().to_string();
+            with_session(&st, &sid, |s| { s.info["card"] = json!({ "topic": "Matrix", "status": "working" }); s.messages.push(umsg); });
+            let (tx, _rx) = mpsc::channel(64);
+            let res = run_turn(&st, &sid, &tx, 0, false, &tid).await;
+            let fin = st.sessions.lock().unwrap().get(&sid).unwrap().info.clone();
+            let claude_up = name == "all up";
+            let served = match &res {
+                Ok(m) => Some((m["info"]["meta"]["engine"].as_str().unwrap_or("?").to_string(), m["info"]["meta"]["model"].as_str().unwrap_or("?").to_string())),
+                Err(e) => { assert!(e.starts_with("engine policy: ") || e.contains("claude"), "{name}: {e}"); assert!(!e.contains("glm") || e.ends_with("never falls back to glm"), "{name}: {e}"); None }
+            };
+            assert_eq!(res.is_ok(), claude_up || agy_serves, "{name}: {res:?}");
+            if agy_serves { assert_eq!(served.as_ref().map(|s| s.0.as_str()), Some("antigravity"), "{name}"); }
+            if claude_up { assert_eq!(served, Some(("claude".into(), "claude-opus-5-5".into())), "{name}"); }
+            for v in [&fin["model"]["id"], &fin["card"]["model"]] {
+                assert!(v.as_str().is_none_or(|m| !m.starts_with("glm")), "{name}: glm in {fin}");
+            }
+            assert_eq!((fin["engine"].as_str(), fin["model"]["id"].as_str()), (Some("claude"), Some("claude-opus-5-5")), "{name}: pin kept");
+            assert!(seen_models.lock().unwrap().is_empty(), "{name}: the root was called");
+        }
+        clear_usage();
+
         // 4. pinned role -> never falls back
         let calls = seen_models.lock().unwrap().len();
         let (res, info) = run_one(st.clone(), "Deploy job", "pinned_deploy", None, "QUOTA_BOUNCE deploy").await;
