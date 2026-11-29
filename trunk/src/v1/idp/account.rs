@@ -48,11 +48,17 @@ fn totp_view(st: &State, email: &str, seed: &[u8]) -> Value {
     json!({ "totp_uri": uri, "qr_svg": qr::svg(&uri), "secret": totp::b32(seed) })
 }
 
-/// Recovery code: 8 characters (40 bits) from an alphabet without 0/O/1/I, shown as `XXXX-XXXX`.
-fn new_code() -> String {
-    let s: String = (0..8).map(|_| ALPHA[random_below(32) as usize] as char).collect();
-    format!("{}-{}", &s[..4], &s[4..])
+/// Recovery code from an alphabet without 0/O/1/I, in groups of 4: 8 characters (40 bits, `XXXX-XXXX`)
+/// for an account with a first factor (a password or an OAuth identity: the code is a second factor
+/// only), 16 characters (80 bits, `XXXX-XXXX-XXXX-XXXX`) for a password-less account, whose code signs
+/// in on its own (v1.1 M2).
+fn new_code(chars: usize) -> String {
+    let s: String = (0..chars).map(|_| ALPHA[random_below(32) as usize] as char).collect();
+    s.as_bytes().chunks(4).map(|c| std::str::from_utf8(c).unwrap_or_default()).collect::<Vec<_>>().join("-")
 }
+
+pub const RECOVERY_CHARS: usize = 8;
+pub const RECOVERY_CHARS_ALONE: usize = 16;
 
 fn code_norm(c: &str) -> String {
     c.chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_uppercase()).collect()
@@ -62,19 +68,103 @@ fn code_hash(st: &State, account: &str, code: &str) -> String {
     st.kek.pepper("recovery", format!("{account}:{}", code_norm(code)).as_bytes())
 }
 
+/// 10 codes of `chars` characters and their peppered hashes (nothing stored yet).
+pub fn recovery_set(st: &State, account: &str, chars: usize) -> (Vec<String>, Vec<String>) {
+    let codes: Vec<String> = (0..RECOVERY_CODES).map(|_| new_code(chars)).collect();
+    let hashes: Vec<String> = codes.iter().map(|c| code_hash(st, account, c)).collect();
+    (codes, hashes)
+}
+
+/// Inside the caller's transaction: the account's codes are replaced by `hashes`.
+pub fn store_recovery_tx(tx: &rusqlite::Transaction, account: &str, hashes: &[String]) -> rusqlite::Result<()> {
+    tx.execute("DELETE FROM recovery_codes WHERE account_id = ?1", [account])?;
+    for h in hashes {
+        tx.execute("INSERT INTO recovery_codes (account_id, code_hash) VALUES (?1, ?2)", params![account, h])?;
+    }
+    Ok(())
+}
+
+/// The code length this account gets: 16 when it has no first factor of its own (v1.1 M2), else 8.
+pub fn recovery_chars(st: &State, account: &str) -> usize {
+    if passwordless(st, account) { RECOVERY_CHARS_ALONE } else { RECOVERY_CHARS }
+}
+
 /// 10 fresh codes (the old ones die); returned once, stored peppered.
 pub fn new_recovery(st: &State, account: &str) -> Result<Vec<String>, String> {
-    let codes: Vec<String> = (0..RECOVERY_CODES).map(|_| new_code()).collect();
-    let hashes: Vec<String> = codes.iter().map(|c| code_hash(st, account, c)).collect();
+    let (codes, hashes) = recovery_set(st, account, recovery_chars(st, account));
     st.db.with(|c| {
         let tx = c.transaction()?;
-        tx.execute("DELETE FROM recovery_codes WHERE account_id = ?1", [account])?;
-        for h in &hashes {
-            tx.execute("INSERT INTO recovery_codes (account_id, code_hash) VALUES (?1, ?2)", params![account, h])?;
-        }
+        store_recovery_tx(&tx, account, &hashes)?;
         tx.commit()
     })?;
     Ok(codes)
+}
+
+// ---- B1: what this account can sign in with ---------------------------------------------------
+
+/// One answer for every page and route (v1.1 B1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Methods {
+    /// `pw_hash IS NOT NULL`
+    pub password: bool,
+    /// a confirmed authenticator
+    pub totp: bool,
+    pub passkeys: i64,
+    pub recovery_left: i64,
+    /// an OAuth identity is bound (a first factor of its own; OAuth is off by configuration)
+    pub oauth: bool,
+}
+
+impl Methods {
+    /// `["password"]`, `["passkey"]` or both, in that order (what the sign-in page offers).
+    pub fn list(&self) -> Vec<&'static str> {
+        let mut v = vec![];
+        if self.password {
+            v.push("password");
+        }
+        if self.passkeys > 0 {
+            v.push("passkey");
+        }
+        v
+    }
+    /// A recovery code signs in on its own only for an account with no first factor of its own:
+    /// no password hash (M2; MUST NOT CHANGE 2) — and no OAuth identity (MUST NOT CHANGE 13: the
+    /// OAuth path stays as it is, its codes a second factor).
+    pub fn recovery_signin(&self) -> bool {
+        !self.password && !self.oauth
+    }
+}
+
+pub fn methods(st: &State, account: &str) -> Methods {
+    let (password, totp, passkeys, recovery_left, oauth): (bool, bool, i64, i64, bool) = st
+        .db
+        .with(|c| {
+            c.query_row(
+                "SELECT a.pw_hash IS NOT NULL,
+                        EXISTS (SELECT 1 FROM totp t WHERE t.account_id = a.id AND t.enrolled_at IS NOT NULL),
+                        (SELECT count(*) FROM passkeys p WHERE p.account_id = a.id),
+                        (SELECT count(*) FROM recovery_codes r WHERE r.account_id = a.id AND r.used_at IS NULL),
+                        EXISTS (SELECT 1 FROM oauth_ids o WHERE o.account_id = a.id)
+                 FROM accounts a WHERE a.id = ?1",
+                [account],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+        })
+        .unwrap_or((false, false, 0, 0, false));
+    Methods { password, totp, passkeys, recovery_left, oauth }
+}
+
+/// No first factor of its own (no password hash, no OAuth identity): its recovery codes sign in alone.
+pub fn passwordless(st: &State, account: &str) -> bool {
+    methods(st, account).recovery_signin()
+}
+
+/// The one active account (v1: one owner per trunk).
+pub fn sole_account(st: &State) -> Option<String> {
+    st.db
+        .with(|c| c.query_row("SELECT id FROM accounts WHERE status = 'active' ORDER BY created_at LIMIT 1", [], |r| r.get(0)).optional())
+        .ok()
+        .flatten()
 }
 
 pub fn recovery_left(st: &State, account: &str) -> i64 {
@@ -172,11 +262,13 @@ fn account_by_email(st: &State, email: &str) -> Option<(String, Option<String>, 
 // ---- F1: signup and TOTP confirm (claim ticket only) ----------------------------------------
 
 /// Before the claim completes, an account that never reached its TOTP confirm is replaced. Checked
-/// inside the caller's transaction: once a TOTP is confirmed (the claim is completing) or the trunk
-/// is claimed, nothing is replaced → Ok(false).
-fn clear_unclaimed(tx: &rusqlite::Transaction) -> rusqlite::Result<bool> {
+/// inside the caller's transaction: once a TOTP is confirmed (the claim is completing), a passkey
+/// claim committed (v1.1 M1: before the claim no passkey can exist but a passkey claim's) or the
+/// trunk is claimed, nothing is replaced → Ok(false).
+pub(crate) fn clear_unclaimed(tx: &rusqlite::Transaction) -> rusqlite::Result<bool> {
     let done: i64 = tx.query_row(
-        "SELECT (SELECT count(*) FROM meta WHERE k = 'claimed_at') + (SELECT count(*) FROM totp WHERE enrolled_at IS NOT NULL)",
+        "SELECT (SELECT count(*) FROM meta WHERE k = 'claimed_at') + (SELECT count(*) FROM totp WHERE enrolled_at IS NOT NULL)
+              + (SELECT count(*) FROM passkeys)",
         [],
         |r| r.get(0),
     )?;
@@ -374,7 +466,9 @@ fn mfa_list(st: &State, account: &str, totp_enrolled: bool) -> Vec<&'static str>
 }
 
 /// What the second step of a sign-in offers: `{mfa:[…]}`, or `{mfa, enroll:{…}}` after a console
-/// 2FA reset (a new authenticator is enrolled now — mandatory).
+/// 2FA reset (a new authenticator is enrolled now — mandatory). An account with a passkey and no
+/// authenticator (v1.1: a passkey account that added a password, M5) is offered its passkey and its
+/// recovery codes instead — enrolling a new authenticator on the spot would let the password alone in.
 fn mfa_offer(st: &State, account: &str, ticket: Option<&str>) -> Resp {
     let mut body = json!({});
     if let Some(t) = ticket {
@@ -382,6 +476,13 @@ fn mfa_offer(st: &State, account: &str, ticket: Option<&str>) -> Resp {
     }
     match totp_row(st, account) {
         Some((_, _, Some(_))) => body["mfa"] = json!(mfa_list(st, account, true)),
+        None if passkey::count(st, account) > 0 => {
+            let mut v = vec!["passkey"];
+            if recovery_left(st, account) > 0 {
+                v.push("recovery");
+            }
+            body["mfa"] = json!(v);
+        }
         _ => {
             let seed = random_bytes::<20>();
             if let Err(e) = store_totp(st, account, &seed, None, 0) {
@@ -540,6 +641,76 @@ pub fn complete_login(st: &State, account: &str, first: &str, provider: Option<&
     }
 }
 
+/// POST /t/auth/recovery {code} (v1.1 M2): a recovery code signs in on its own — only for the sole
+/// active account when it has no first factor of its own (no password hash). Otherwise it answers
+/// exactly like a wrong code and uses nothing up. The network's lock only, never the account's
+/// second-factor lock (a stranger could hold it shut; 80-bit codes cannot be guessed).
+pub fn recovery_signin(st: &State, code: &str, ip: IpAddr, ua: &str) -> Resp {
+    if !st.claimed() {
+        return Resp::json(409, &json!({ "error": "this trunk is not claimed yet", "why": "unclaimed" }));
+    }
+    if st.lockdown() {
+        return Resp::json(403, &json!({ "error": "sign-in is locked down — `trunk-ctl unlock` on the server", "why": "lockdown" }));
+    }
+    let now = now_ms();
+    let nk = limits::net_key(ip);
+    if let Some(s) = limits::locked(&st.db, &nk, now) {
+        return too_many(s);
+    }
+    let account = sole_account(st).filter(|a| passwordless(st, a));
+    let ok = match &account {
+        Some(a) if !code.trim().is_empty() => take_recovery(st, a, code),
+        _ => {
+            // the same work as a real check (one pepper), nothing used up
+            let _ = code_hash(st, "acc_none", code);
+            false
+        }
+    };
+    if !ok {
+        let nlock = limits::fail(&st.db, &nk, Kind::Net, &st.idp.t, now);
+        super::audit(st, Entry::new("auth.login_fail").ip(ip).detail(json!({ "step": "recovery" })));
+        if let Some(s) = nlock {
+            super::audit(st, Entry::new("lockout.net").ip(ip).detail(json!({ "seconds": s })));
+            return too_many(s);
+        }
+        return Resp::json(401, &json!({ "error": "that code is not right", "why": "code" }));
+    }
+    let account = account.expect("checked");
+    let left = recovery_left(st, &account);
+    complete_login(st, &account, "recovery", None, "recovery", ip, ua, json!({ "recovery_left": left, "next": "/account#passkeys" }))
+}
+
+/// POST /t/account/password/add {email, new} (v1.1 M5): a password-less account adds an email and a
+/// password (admin, fresh; signup's password policy). 409 when the account has a password already.
+pub async fn password_add(st: &State, who: &Who, email: &str, new: &str, ip: IpAddr) -> Resp {
+    if who.role != "admin" {
+        return Resp::json(403, &json!({ "error": "only an admin device can add a password", "why": "role" }));
+    }
+    if !who.fresh(st) {
+        return session::step_up_needed();
+    }
+    if methods(st, &who.account).password {
+        return Resp::json(409, &json!({ "error": "this account has a password already — change it instead", "why": "exists" }));
+    }
+    let Some(email) = norm_email(email) else {
+        return Resp::json(400, &json!({ "error": "that is not an email address", "why": "email" }));
+    };
+    if let Err(why) = password::policy(new, &email) {
+        return Resp::json(400, &json!({ "error": why, "why": "password" }));
+    }
+    let h = st.idp.hasher.hash(new).await;
+    let n = st.db.with(|c| c.execute("UPDATE accounts SET email = ?1, pw_hash = ?2 WHERE id = ?3 AND pw_hash IS NULL", params![email, h, who.account]));
+    match n {
+        Ok(1) => {}
+        Ok(_) => return Resp::json(409, &json!({ "error": "this account has a password already — change it instead", "why": "exists" })),
+        Err(e) if e.contains("UNIQUE") => return Resp::json(409, &json!({ "error": "that email is taken", "why": "email" })),
+        Err(e) => return Resp::json(500, &json!({ "error": e })),
+    }
+    limits::clear(&st.db, &limits::pw_key(&email));
+    super::audit(st, Entry::new("account.password_add").account(&who.account).device(&who.did).ip(ip).target("account", &who.account));
+    Resp::json(200, &json!({ "ok": true, "email": email, "methods": methods(st, &who.account).list() }))
+}
+
 /// POST /t/auth/step-up {totp | recovery}
 pub fn step_up(st: &State, who: &Who, totp_code: Option<&str>, recovery: Option<&str>, ip: IpAddr) -> Resp {
     match second_factor(st, &who.account, totp_code, recovery, ip, "step_up") {
@@ -560,9 +731,12 @@ pub fn view(st: &State, who: &Who) -> Value {
         .db
         .with(|c| c.query_row("SELECT pw_hash IS NOT NULL FROM accounts WHERE id = ?1", [&who.account], |r| r.get(0)))
         .unwrap_or(false);
+    let m = methods(st, &who.account);
     json!({
         "account": { "id": who.account, "email": who.email, "role": who.role },
         "device": who.view(st),
+        "methods": m.list(),
+        "recovery_signin": m.recovery_signin(),
         "password": has_pw,
         "totp": { "enrolled": totp.as_ref().is_some_and(|t| t.2.is_some()), "enrolled_at": totp.and_then(|t| t.2) },
         "recovery": { "left": recovery_left(st, &who.account), "total": RECOVERY_CODES },
@@ -721,6 +895,36 @@ pub fn resolve(st: &State, who: Option<&str>) -> Result<(String, Option<String>)
             _ => Err("name the account (email or id)".into()),
         },
     }
+}
+
+/// The console's recovery link is live for `ticket` (meta `recover_hash` = its sha256, not expired).
+pub fn recover_ticket_ok(st: &State, ticket: &str) -> bool {
+    let (Some(h), Some(exp)) = (st.db.meta_get("recover_hash"), st.db.meta_get("recover_expires").and_then(|v| v.parse::<i64>().ok())) else {
+        return false;
+    };
+    !ticket.is_empty() && crate::v1::crypto::ct_eq(sha256_hex(ticket.as_bytes()).as_bytes(), h.as_bytes()) && exp > now_ms()
+}
+
+/// `trunk-ctl account recover [EMAIL|ID]` (v1.1 M3): a one-time link (32 bytes, 10 minutes; a new
+/// one kills the old) that registers a new passkey on the account and signs that device in as admin,
+/// fresh. Only its sha256 is kept (meta `recover_hash`, `recover_expires`); never in the audit.
+pub fn console_recover(st: &State, who: Option<&str>) -> Result<String, String> {
+    if !st.claimed() {
+        return Err("this trunk is not claimed — there is no account to recover (claim it: sudo trunk-ctl claim-link --qr)".into());
+    }
+    let (id, email) = resolve(st, who)?;
+    let t = b64u(&random_bytes::<32>());
+    let exp = now_ms() + st.idp.t.recover_ms;
+    st.db.with(|c| {
+        let tx = c.transaction()?;
+        for (k, v) in [("recover_hash", sha256_hex(t.as_bytes())), ("recover_expires", exp.to_string())] {
+            tx.execute("INSERT INTO meta (k, v) VALUES (?1, ?2) ON CONFLICT(k) DO UPDATE SET v = excluded.v", params![k, v])?;
+        }
+        tx.commit()
+    })?;
+    super::audit(st, Entry::new("account.recover_link").target("account", &id).detail(json!({ "via": "console", "expires_in": st.idp.t.recover_ms / 1000 })));
+    let _ = email;
+    Ok(format!("{}/login#recover={t}", st.cfg.origin()))
 }
 
 pub fn console_reset_2fa(st: &State, who: Option<&str>) -> Result<String, String> {

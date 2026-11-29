@@ -213,6 +213,52 @@ pub fn revoke(st: &Arc<State>, who: &Who, id: &str, ip: IpAddr) -> Resp {
     if id == who.did { session::clear_cookies(r) } else { r }
 }
 
+/// The kill-switch's writes, inside the caller's transaction (the kill-switch's own, or an unclaim's):
+/// every device revoked (`why`), every refresh token retired, every open QR burned, every pending
+/// enrollment refused, the kill epoch raised by 1, lockdown on when asked. → (epoch, devices, QRs,
+/// enrollments).
+pub fn kill_tx(tx: &rusqlite::Transaction, by_device: Option<&str>, lockdown: bool, has_enrollments: bool, now: i64, why: &str) -> rusqlite::Result<(u64, usize, usize, usize)> {
+    let devs = tx.execute(
+        "UPDATE devices SET revoked_at = ?1, revoked_by = ?2, revoked_why = ?3 WHERE revoked_at IS NULL",
+        params![now, by_device, why],
+    )?;
+    tx.execute("UPDATE refresh_tokens SET retired_at = ?1 WHERE retired_at IS NULL", [now])?;
+    let pairs = tx.execute(
+        "UPDATE pair_tokens SET burned_at = ?1, burn_why = ?2 WHERE consumed_at IS NULL AND burned_at IS NULL",
+        params![now, why],
+    )?;
+    let enrs = if has_enrollments {
+        tx.execute("UPDATE enrollments SET status = 'refused' WHERE status = 'pending'", [])?
+    } else {
+        0
+    };
+    let old_epoch: u64 = tx
+        .query_row("SELECT v FROM meta WHERE k = 'kill_epoch'", [], |r| r.get::<_, String>(0))
+        .optional()?
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    let new_epoch = old_epoch + 1;
+    tx.execute(
+        "INSERT INTO meta (k, v) VALUES ('kill_epoch', ?1) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+        [new_epoch.to_string()],
+    )?;
+    if lockdown {
+        tx.execute(
+            "INSERT INTO meta (k, v) VALUES ('lockdown', '1') ON CONFLICT(k) DO UPDATE SET v = '1'",
+            [],
+        )?;
+    }
+    Ok((new_epoch, devs, pairs, enrs))
+}
+
+/// The kill-switch's live cut, after its commit: the in-memory second-factor tickets and pending
+/// authenticators go, and every root gets the signed `kill` (the new epoch; lockdown as it is now).
+pub fn kill_live(st: &Arc<State>, epoch: u64) {
+    st.idp.mfa.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    st.idp.totp_pending.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    relay::killed(st, epoch, st.lockdown());
+}
+
 /// Kill-switch (§5.4): revoke every device, burn every refresh token, QR and pending enrollment,
 /// bump kill_epoch by 1, optionally enable lockdown, push signed `kill` to every root.
 pub fn kill_all(
@@ -223,46 +269,14 @@ pub fn kill_all(
     ip: Option<IpAddr>,
     via: &str,
 ) -> Result<(u64, usize, usize, usize), String> {
-    let now = now_ms();
     let has_enrollments = st.db.table_exists("enrollments");
     let (epoch, devs, pairs, enrs) = st.db.with(|c| {
         let tx = c.transaction()?;
-        let devs = tx.execute(
-            "UPDATE devices SET revoked_at = ?1, revoked_by = ?2, revoked_why = 'kill-switch' WHERE revoked_at IS NULL",
-            params![now, by_device],
-        )?;
-        tx.execute("UPDATE refresh_tokens SET retired_at = ?1 WHERE retired_at IS NULL", [now])?;
-        let pairs = tx.execute(
-            "UPDATE pair_tokens SET burned_at = ?1, burn_why = 'kill-switch' WHERE consumed_at IS NULL AND burned_at IS NULL",
-            [now],
-        )?;
-        let enrs = if has_enrollments {
-            tx.execute("UPDATE enrollments SET status = 'refused' WHERE status = 'pending'", [])?
-        } else {
-            0
-        };
-        let old_epoch: u64 = tx
-            .query_row("SELECT v FROM meta WHERE k = 'kill_epoch'", [], |r| r.get::<_, String>(0))
-            .optional()?
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0);
-        let new_epoch = old_epoch + 1;
-        tx.execute(
-            "INSERT INTO meta (k, v) VALUES ('kill_epoch', ?1) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
-            [new_epoch.to_string()],
-        )?;
-        if lockdown {
-            tx.execute(
-                "INSERT INTO meta (k, v) VALUES ('lockdown', '1') ON CONFLICT(k) DO UPDATE SET v = '1'",
-                [],
-            )?;
-        }
+        let k = kill_tx(&tx, by_device, lockdown, has_enrollments, now_ms(), "kill-switch")?;
         tx.commit()?;
-        Ok((new_epoch, devs, pairs, enrs))
+        Ok(k)
     })?;
-    st.idp.mfa.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    st.idp.totp_pending.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    relay::killed(st, epoch, st.lockdown());
+    kill_live(st, epoch);
     let mut e = Entry::new("kill.switch").detail(json!({
         "epoch": epoch, "lockdown": lockdown, "devices_revoked": devs, "pairs_burned": pairs, "enrollments_burned": enrs, "via": via,
     }));

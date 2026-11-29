@@ -16,6 +16,10 @@ pub mod password;
 pub mod qr;
 pub mod session;
 pub mod totp;
+pub mod unclaim;
+
+#[cfg(test)]
+mod tests_v11;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -47,6 +51,10 @@ pub struct Timers {
     pub oauth_ttl_ms: i64,
     /// a WebAuthn ceremony, begin → finish
     pub passkey_ttl_ms: i64,
+    /// v1.1 M3: the console's recovery link (`trunk-ctl account recover`)
+    pub recover_ms: i64,
+    /// v1.1 U1: how old the second factor on the device may be for an unclaim from the web
+    pub unclaim_fresh_ms: i64,
 }
 
 impl Timers {
@@ -69,6 +77,8 @@ impl Timers {
             pair_used_keep_ms: 3_600_000,
             oauth_ttl_ms: 600_000,
             passkey_ttl_ms: 120_000,
+            recover_ms: 600_000,
+            unclaim_fresh_ms: 120_000,
         };
         if !fast {
             return normal;
@@ -91,6 +101,8 @@ impl Timers {
             pair_used_keep_ms: 60_000,
             oauth_ttl_ms: 60_000,
             passkey_ttl_ms: 30_000,
+            recover_ms: 60_000,
+            unclaim_fresh_ms: 5_000,
             ..normal
         }
     }

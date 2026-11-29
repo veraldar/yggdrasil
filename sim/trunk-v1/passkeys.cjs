@@ -54,6 +54,14 @@ async function totp() {
   }
 }
 
+// v1.1 (claim-flow-spec): the server rules of the passkey claim, the console's recovery link, the
+// backup flags and the unclaim — `params.mode = "v11"` runs them instead (v11() below), on a trunk of
+// sim/trunk-v1-auth.py's t_v11.
+if (P.mode === 'v11') {
+  v11().catch((e) => { emit({ check: 'passkeys.cjs v11 ran to the end', ok: false, detail: String(e && e.stack || e) }); emit({ done: true, last_step: lastStep }); process.exit(1); });
+  return;
+}
+
 (async () => {
   const browser = await chromium.launch();
   const ctx = await browser.newContext({ ...devices['Pixel 7'], viewport: { width: 360, height: 780 }, deviceScaleFactor: 2 });
@@ -283,3 +291,378 @@ async function totp() {
   await browser.close();
   emit({ done: true, last_step: lastStep });
 })().catch((e) => { emit({ check: 'passkeys.cjs ran to the end', ok: false, detail: String(e && e.stack || e) }); emit({ done: true, last_step: lastStep }); process.exit(1); });
+
+// ---- v1.1 ------------------------------------------------------------------------------------------
+// params: {mode:"v11", phase:"a-recover"|"bc", ctl:[bin, "trunk-ctl", "--sock", sock], old_code?}
+//   a-recover  a password + authenticator account (claimed by the sim): `account recover` → a new
+//              passkey (M3.1 for that kind), the link works once (M3.2), no ticket in the audit (M3.5)
+//   bc         an unclaimed trunk: kind B (passkey only) — the claim's refusals (M1.2, M1.3, M1.5), the
+//              race (M1.4), the claim (M1.1, M1.6, M1.7, M4.2 on), sign-in, step-up, the recovery code
+//              (M2.1, M2.3), the console's recovery (M3.1–M3.3), unclaim behind a passkey step-up (U1);
+//              then kind C (both) — a device-bound passkey (M4.2 off), a password added (M5.2, M5.3, M2.5),
+//              recovery, the console's unclaim (U1.8). Leaves the trunk unclaimed.
+async function v11() {
+  const { execFileSync } = require('child_process');
+  const host = new URL(url).host;
+  const rpId = new URL(url).hostname;
+  const ctl = (...args) => {
+    try {
+      return { ok: true, out: execFileSync(P.ctl[0], P.ctl.slice(1).concat(args), { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim() };
+    } catch (e) {
+      return { ok: false, out: String((e.stdout || '') + (e.stderr || '')).trim() };
+    }
+  };
+  // a software authenticator for registrations the virtual one cannot make (no UV, chosen BE/BS)
+  const cborHead = (major, n) => {
+    if (n < 24) return Buffer.from([(major << 5) | n]);
+    if (n < 256) return Buffer.from([(major << 5) | 24, n]);
+    const b = Buffer.alloc(3); b[0] = (major << 5) | 25; b.writeUInt16BE(n, 1); return b;
+  };
+  const cInt = (i) => (i >= 0 ? cborHead(0, i) : cborHead(1, -1 - i));
+  const cBytes = (b) => Buffer.concat([cborHead(2, b.length), b]);
+  const cText = (s) => Buffer.concat([cborHead(3, Buffer.byteLength(s)), Buffer.from(s)]);
+  const rpHash = crypto.createHash('sha256').update(rpId).digest();
+  const softKey = (o) => {
+    const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+    const jwk = publicKey.export({ format: 'jwk' });
+    const credId = crypto.randomBytes(16);
+    const id = b64u(credId);
+    const k = { uv: o.uv !== false, be: !!o.be, bs: !!o.bs, counter: 0, userHandle: null };
+    const flags = (att) => 0x01 | (k.uv ? 0x04 : 0) | (k.be ? 0x08 : 0) | (k.bs ? 0x10 : 0) | (att ? 0x40 : 0);
+    const cd = (type, ch) => Buffer.from(JSON.stringify({ type, challenge: b64u(unb64u(ch)), origin: url, crossOrigin: false }));
+    const ctr = () => { const b = Buffer.alloc(4); b.writeUInt32BE(k.counter >>> 0); return b; };
+    k.register = (options) => {
+      const pk = options.publicKey;
+      k.userHandle = pk.user.id;
+      const cose = Buffer.concat([cborHead(5, 5), cInt(1), cInt(2), cInt(3), cInt(-7), cInt(-1), cInt(1), cInt(-2), cBytes(unb64u(jwk.x)), cInt(-3), cBytes(unb64u(jwk.y))]);
+      const idLen = Buffer.alloc(2); idLen.writeUInt16BE(credId.length);
+      const ad = Buffer.concat([rpHash, Buffer.from([flags(true)]), ctr(), Buffer.alloc(16), idLen, credId, cose]);
+      const ao = Buffer.concat([cborHead(5, 3), cText('fmt'), cText('none'), cText('attStmt'), cborHead(5, 0), cText('authData'), cBytes(ad)]);
+      return { id, rawId: id, type: 'public-key', extensions: {}, response: { attestationObject: b64u(ao), clientDataJSON: b64u(cd('webauthn.create', pk.challenge)), transports: ['internal'] } };
+    };
+    k.assert = (options) => {
+      k.counter++;
+      const ad = Buffer.concat([rpHash, Buffer.from([flags(false)]), ctr()]);
+      const c = cd('webauthn.get', options.publicKey.challenge);
+      const sig = crypto.sign('sha256', Buffer.concat([ad, crypto.createHash('sha256').update(c).digest()]), privateKey);
+      return { id, rawId: id, type: 'public-key', extensions: {}, response: { authenticatorData: b64u(ad), clientDataJSON: b64u(c), signature: b64u(sig), userHandle: k.userHandle } };
+    };
+    return k;
+  };
+
+  const browser = await chromium.launch();
+  const ctx = await browser.newContext({ ...devices['Pixel 7'], viewport: { width: 360, height: 780 }, deviceScaleFactor: 2 });
+  const page = await ctx.newPage();
+  page.on('pageerror', (e) => problems.push('pageerror: ' + e.message));
+  const cdp = await ctx.newCDPSession(page);
+  await cdp.send('WebAuthn.enable');
+  const authenticator = async (synced) => (await cdp.send('WebAuthn.addVirtualAuthenticator', {
+    options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true,
+               defaultBackupEligibility: synced, defaultBackupState: synced },
+  })).authenticatorId;
+  let auth = await authenticator(true);
+  // the page's own fetch (same origin, cookies, Origin); an expired access token is refreshed once
+  const api = (method, path, body, xff) => page.evaluate(async ([m, p, b, x]) => {
+    const go = async () => {
+      const init = { method: m, credentials: 'same-origin', headers: x ? { 'x-forwarded-for': x } : {} };
+      if (b !== null) { init.headers['content-type'] = 'application/json'; init.body = JSON.stringify(b); }
+      const r = await fetch(p, init);
+      let d = null;
+      try { d = await r.json(); } catch (e) { /* not json */ }
+      return { status: r.status, data: d };
+    };
+    let r = await go();
+    if (r.status === 401 && r.data && r.data.reauth === 'refresh') {
+      const f = await fetch('/t/auth/refresh', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: '{}' });
+      if (f.status === 200) r = await go();
+    }
+    return r;
+  }, [method, path, body === undefined ? null : body, xff || null]);
+  // navigator.credentials.create/get with the server's options JSON → the JSON the server reads
+  const webauthn = (kind, options) => page.evaluate(async ([kind, o]) => {
+    const d = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+    const e = (b) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    const pk = o.publicKey;
+    try {
+      if (kind === 'create') {
+        const opts = Object.assign({}, pk, { challenge: d(pk.challenge), user: Object.assign({}, pk.user, { id: d(pk.user.id) }),
+          excludeCredentials: (pk.excludeCredentials || []).map((c) => Object.assign({}, c, { id: d(c.id) })) });
+        const c = await navigator.credentials.create({ publicKey: opts });
+        return { ok: true, cred: { id: c.id, rawId: e(c.rawId), type: c.type, extensions: c.getClientExtensionResults(),
+          response: { attestationObject: e(c.response.attestationObject), clientDataJSON: e(c.response.clientDataJSON), transports: c.response.getTransports() } } };
+      }
+      const opts = Object.assign({}, pk, { challenge: d(pk.challenge), allowCredentials: (pk.allowCredentials || []).map((c) => Object.assign({}, c, { id: d(c.id) })) });
+      const c = await navigator.credentials.get({ publicKey: opts });
+      return { ok: true, cred: { id: c.id, rawId: e(c.rawId), type: c.type, extensions: c.getClientExtensionResults(),
+        response: { authenticatorData: e(c.response.authenticatorData), clientDataJSON: e(c.response.clientDataJSON), signature: e(c.response.signature),
+                    userHandle: c.response.userHandle ? e(c.response.userHandle) : null } } };
+    } catch (err) { return { ok: false, error: String(err) }; }
+  }, [kind, options]);
+  const me = () => api('GET', '/t/me');
+  const state = async () => (await api('GET', '/t/state')).data || {};
+  const audit = async (n) => ((await api('GET', '/t/audit?limit=' + (n || 10))).data || {}).entries || [];
+  let netN = 10;
+  const elsewhere = () => '100.71.' + (netN++) + '.1';
+  const codesOk = (codes, len) => Array.isArray(codes) && codes.length === 10 && new Set(codes).size === 10 && codes.every((c) => c.length === len && c.split('-').every((g) => g.length === 4));
+  const newTicket = () => {
+    const c = ctl('claim-code', '--json');
+    if (!c.ok) return { error: c.out };
+    return api('POST', '/t/claim/begin', { code: JSON.parse(c.out).code }).then((r) => r.data.ticket);
+  };
+  const claimLink = () => { const c = ctl('claim-link'); return c.ok ? c.out.split('#t=')[1] : null; };
+  // a ceremony from begin to finish: `via` = 'browser' (the virtual authenticator) or a softKey
+  const register = async (beginPath, finishPath, extra, via) => {
+    const b = await api('POST', beginPath, extra);
+    if (b.status !== 200) return { begin: b };
+    const cred = via === 'browser' ? await webauthn('create', b.data.options) : { ok: true, cred: via.register(b.data.options) };
+    if (!cred.ok) return { begin: b, create: cred };
+    const f = await api('POST', finishPath, Object.assign({}, extra, { challenge: b.data.challenge, credential: cred.cred }));
+    return { b, f };
+  };
+  const signin = async (intent, via, extra) => {
+    const b = await api('POST', '/t/auth/passkey/begin', Object.assign({ intent }, extra || {}));
+    if (b.status !== 200) return { begin: b };
+    const cred = via === 'browser' ? await webauthn('get', b.data.options) : { ok: true, cred: via.assert(b.data.options) };
+    if (!cred.ok) return { begin: b, get: cred };
+    return { f: await api('POST', '/t/auth/passkey/finish', Object.assign({ intent, challenge: b.data.challenge, credential: cred.cred }, extra || {})) };
+  };
+  const logout = () => api('POST', '/t/auth/logout', {});
+  const unclaimWeb = async () => {
+    const r = await api('POST', '/t/unclaim', { confirm: host });
+    return r;
+  };
+
+  await page.goto(url + '/login');
+
+  if (P.phase === 'a-recover') {
+    // M3 on a password + authenticator account: the console's link → a new passkey
+    let m = await me();
+    check('a-recover: the browser is not signed in yet', m.status === 401, m);
+    const l1 = ctl('account', 'recover');
+    const l2 = ctl('account', 'recover', '--qr');
+    const t1 = l1.ok && l1.out.split('#recover=')[1].split('\n')[0];
+    const t2 = l2.ok && l2.out.split('#recover=')[1].split('\n')[0];
+    check('a-recover: trunk-ctl account recover prints <origin>/login#recover=<ticket> (--qr adds the terminal QR)',
+      l1.ok && l1.out.startsWith(url + '/login#recover=') && l2.ok && /[▀▄█]/.test(l2.out) && t1 !== t2, [l1, l2.out.slice(0, 200)]);
+    let r = await api('POST', '/t/auth/recover/passkey/begin', { ticket: t1 }, elsewhere());
+    check('a-recover: a second account recover kills the first link (401 ticket) (M3.3)', r.status === 401 && r.data.why === 'ticket', r);
+    r = await register('/t/auth/recover/passkey/begin', '/t/auth/recover/passkey/finish', { ticket: t2 }, 'browser');
+    const sel = r.b && r.b.data.options.publicKey.authenticatorSelection;
+    check('a-recover: the options prefer a discoverable credential, UV required (M4.1)', sel && sel.residentKey === 'preferred' && sel.userVerification === 'required' && sel.requireResidentKey === false, sel);
+    check('a-recover: new passkey → 200, next /account#passkeys, 10 new codes of 8 characters (a password account keeps 8) (M3.1)',
+      r.f && r.f.status === 200 && r.f.data.next === '/account#passkeys' && codesOk(r.f.data.recovery_codes, 9), r.f || r);
+    m = await me();
+    check('a-recover: the device is admin and fresh (M3.1)', m.status === 200 && m.data.device.role === 'admin' && m.data.device.fresh === true, m);
+    const add = await api('POST', '/t/account/passkeys/begin', {});
+    check('a-recover: fresh = it may add a passkey at once', add.status === 200, add);
+    r = await api('POST', '/t/auth/step-up', { recovery: P.old_code });
+    check('a-recover: the old recovery codes died', r.status === 401, r);
+    r = await api('POST', '/t/auth/recover/passkey/begin', { ticket: t2 }, elsewhere());
+    check('a-recover: the link works once (second use → 401 ticket) (M3.2)', r.status === 401 && r.data.why === 'ticket', r);
+    await logout();
+    r = await signin('login', 'browser');
+    check('a-recover: the new passkey signs in alone (admin)', r.f && r.f.status === 200 && (await me()).data.device.role === 'admin', r);
+    const rows = await audit(40);
+    const all = JSON.stringify(rows);
+    check('a-recover: audited passkey.add {via:recover}, auth.login {first:console, second:passkey}, account.recover_link — never the ticket (M3.5)',
+      rows.some((e) => e.action === 'passkey.add' && e.detail.via === 'recover') && rows.some((e) => e.action === 'auth.login' && e.detail.first === 'console' && e.detail.second === 'passkey')
+      && rows.some((e) => e.action === 'account.recover_link') && !all.includes(t1) && !all.includes(t2), rows.map((e) => [e.action, e.detail]));
+    check('a-recover: no page error', problems.length === 0, problems);
+    await browser.close();
+    emit({ done: true, last_step: lastStep });
+    return;
+  }
+
+  // ================= kind B: passkey only =================
+  let m;
+  let st0 = await state();
+  check('B: the trunk starts unclaimed, no methods key (B1.1)', st0.claimed === false && !('methods' in st0) && !('recovery_signin' in st0), st0);
+  let T1 = await newTicket();
+  let r = await api('POST', '/t/claim/passkey/begin', { ticket: T1 });
+  let r2 = await api('POST', '/t/claim/passkey/finish', { ticket: T1, challenge: 'x', credential: {} });
+  check('B: begin and finish with a ticket not approved yet → 409 state (M1.2)', r.status === 409 && r.data.why === 'state' && r2.status === 409, [r, r2]);
+  r = await api('POST', '/t/claim/passkey/begin', { ticket: 'not-a-ticket' }, elsewhere());
+  r2 = await api('POST', '/t/claim/passkey/finish', { ticket: 'not-a-ticket', challenge: 'x', credential: {} }, elsewhere());
+  check('B: a wrong ticket → 401 ticket (M1.2)', r.status === 401 && r.data.why === 'ticket' && r2.status === 401 && r2.data.why === 'ticket', [r, r2]);
+  await api('POST', '/t/claim/approve', { ticket: T1 });
+  const qr = await api('POST', '/t/claim/ticket', { ticket: T1 });
+  check('B: /t/claim/ticket carries the claim link as qr_svg (no inline style)', qr.status === 200 && /^<\?xml|^<svg/.test(qr.data.qr_svg || '') && !qr.data.qr_svg.includes('style='), qr.data && (qr.data.qr_svg || '').slice(0, 40));
+  // M1.3: a ceremony begun under another ticket
+  const b1 = await api('POST', '/t/claim/passkey/begin', { ticket: T1 });
+  const T2 = claimLink();
+  await api('POST', '/t/claim/approve', { ticket: T2 });
+  r = await api('POST', '/t/claim/passkey/finish', { ticket: T2, challenge: b1.data.challenge, credential: softKey({ be: true, bs: true }).register(b1.data.options) });
+  let accounts = ctl('account', 'list');
+  check('B: finish with a challenge begun under another ticket → refused (401 challenge), nothing created (M1.3)',
+    b1.status === 200 && r.status === 401 && r.data.why === 'challenge' && accounts.ok && accounts.out === '' && (await state()).claimed === false, [r, accounts]);
+  // M1.5: no user verification
+  r = await register('/t/claim/passkey/begin', '/t/claim/passkey/finish', { ticket: T2 }, softKey({ uv: false }));
+  accounts = ctl('account', 'list');
+  check('B: a registration without user verification → 400 passkey, no account row (M1.5)', r.f && r.f.status === 400 && r.f.data.why === 'passkey' && accounts.out === '', [r.f, accounts]);
+  // M1.4: two finishes race (two ceremonies of the same ticket, sent at once)
+  const legs = [];
+  for (let i = 0; i < 2; i++) {
+    const b = await api('POST', '/t/claim/passkey/begin', { ticket: T2 });
+    legs.push({ challenge: b.data.challenge, credential: softKey({ be: true, bs: true }).register(b.data.options) });
+  }
+  const race = await page.evaluate(async ([t, legs]) => Promise.all(legs.map(async (l) => {
+    const res = await fetch('/t/claim/passkey/finish', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify(Object.assign({ ticket: t }, l)) });
+    return res.status;
+  })), [T2, legs]);
+  accounts = ctl('account', 'list');
+  const nAcc = accounts.out ? accounts.out.split('\n').length : 0;
+  const pks = await api('GET', '/t/account/passkeys');
+  check('B: two racing finishes → one 200, the other refused; one account, one passkey (M1.4)',
+    race.filter((s) => s === 200).length === 1 && race.some((s) => s === 410 || s === 401) && nAcc === 1 && pks.status === 200 && pks.data.passkeys.length === 1, [race, accounts.out, pks]);
+  const un0 = ctl('unclaim', '--yes');
+  check('B: (reset for the real claim) trunk-ctl unclaim --yes', un0.ok && (await state()).claimed === false, un0);
+  // M1.1 with the browser's own authenticator (synced: BE + BS)
+  const T3 = await newTicket();
+  await api('POST', '/t/claim/approve', { ticket: T3 });
+  r = await register('/t/claim/passkey/begin', '/t/claim/passkey/finish', { ticket: T3, name: 'Pixel 7 (virtual)' }, 'browser');
+  const claimB = r.f && r.f.data;
+  st0 = await state();
+  m = await me();
+  const cc = ctl('claim-code', '--json');
+  check('B: claim with a passkey → 200, 10 codes of 16 characters, signed in, claimed, methods [passkey], the claim code gone (M1.1, M2.6)',
+    r.f && r.f.status === 200 && codesOk(claimB.recovery_codes, 19) && claimB.next === '/' && m.status === 200 && st0.claimed === true
+    && JSON.stringify(st0.methods) === '["passkey"]' && st0.recovery_signin === true && !cc.ok, [r, st0, cc]);
+  check('B: the claim\'s device is admin, created by the claim, fresh (M1.7)', m.data && m.data.device.role === 'admin' && m.data.device.created_via === 'claim' && m.data.device.fresh === true, m.data);
+  r = await api('POST', '/t/account/passkeys/begin', {});
+  check('B: POST /t/account/passkeys/begin answers 200 at once (M1.7)', r.status === 200, r);
+  check('B: a synced passkey (BE + BS) → backed_up true, no single-device warning (M4.2 on)', claimB.passkey && claimB.passkey.backed_up === true && claimB.single_device === false, claimB);
+  let acct = await api('GET', '/t/account');
+  check('B: /t/account: methods [passkey], recovery_signin, passkeys[].backed_up true, no password', acct.data && JSON.stringify(acct.data.methods) === '["passkey"]' && acct.data.recovery_signin === true && acct.data.passkeys[0].backed_up === true && acct.data.password === false, acct.data);
+  r = await api('POST', '/t/auth/signup', { ticket: T3, email: 'x@example.org', password: 'correct horse battery staple 7' });
+  check('B: signup with the old ticket after the passkey claim → 403 claimed (M1.6)', r.status === 403 && r.data.why === 'claimed', r);
+  let rows = await audit(20);
+  check('B: audited account.create {via:claim, method:passkey}, passkey.add, recovery.issue, auth.login {via:claim, second:passkey}',
+    rows.some((e) => e.action === 'account.create' && e.detail.method === 'passkey' && e.detail.via === 'claim') && rows.some((e) => e.action === 'passkey.add')
+    && rows.some((e) => e.action === 'recovery.issue') && rows.some((e) => e.action === 'auth.login' && e.detail.via === 'claim' && e.detail.second === 'passkey'), rows.map((e) => e.action));
+  // sign out, sign in with the passkey alone, step up with it
+  await logout();
+  r = await signin('login', 'browser');
+  m = await me();
+  check('B: sign out → the passkey signs in alone (admin, fresh)', r.f && r.f.status === 200 && m.data.device.role === 'admin' && m.data.device.fresh === true, [r, m]);
+  // the backup state changes on the authenticator → the next sign-in stores it
+  let creds = (await cdp.send('WebAuthn.getCredentials', { authenticatorId: auth })).credentials;
+  await cdp.send('WebAuthn.setCredentialProperties', { authenticatorId: auth, credentialId: creds[0].credentialId, backupEligibility: true, backupState: false });
+  await logout();
+  r = await signin('login', 'browser');
+  acct = await api('GET', '/t/account');
+  check('B: a sign-in reporting "not backed up" → backed_up false, the warning applies (M4.2)', r.f && r.f.status === 200 && acct.data.passkeys[0].backed_up === false, [r.f, acct.data && acct.data.passkeys]);
+  await cdp.send('WebAuthn.setCredentialProperties', { authenticatorId: auth, credentialId: creds[0].credentialId, backupEligibility: true, backupState: true });
+  r = await signin('step-up', 'browser');
+  check('B: step-up with the passkey → fresh, backed_up true again', r.f && r.f.status === 200 && r.f.data.fresh_until > 0 && (await api('GET', '/t/account')).data.passkeys[0].backed_up === true, r);
+  // lost factor: a recovery code signs in alone
+  const codesB = claimB.recovery_codes;
+  await logout();
+  r = await api('POST', '/t/auth/recovery', { code: codesB[0].toLowerCase() });
+  m = await me();
+  check('B: lost passkey → a recovery code signs in alone: 200, admin, fresh, 9 left, next /account#passkeys (M2.1)',
+    r.status === 200 && r.data.recovery_left === 9 && r.data.next === '/account#passkeys' && m.data.device.role === 'admin' && m.data.device.fresh === true, [r, m]);
+  r = await api('POST', '/t/auth/recovery', { code: codesB[0] }, elsewhere());
+  check('B: the same code again → 401 code (M2.1)', r.status === 401 && r.data.why === 'code', r);
+  rows = await audit(5);
+  check('B: audited auth.login {first:recovery, second:recovery}', rows.some((e) => e.action === 'auth.login' && e.detail.first === 'recovery' && e.detail.second === 'recovery'), rows.map((e) => [e.action, e.detail]));
+  // M2.3: a network flood never sets the account's second-factor lock
+  const flood = elsewhere();
+  let last = null;
+  for (let i = 0; i < 21; i++) last = await api('POST', '/t/auth/recovery', { code: 'WRNG-WRNG-WRNG-' + String(1000 + i) }, flood);
+  r = await signin('step-up', 'browser');
+  rows = await audit(30);
+  check('B: 21 wrong codes from one network → 429; no lockout.mfa, a passkey step-up still works (M2.3)',
+    last.status === 429 && r.f && r.f.status === 200 && !rows.some((e) => e.action === 'lockout.mfa') && rows.some((e) => e.action === 'lockout.net'), [last, r.f, rows.map((e) => e.action)]);
+  // M3 on a passkey-only account: everything "lost" (the credential leaves the authenticator)
+  creds = (await cdp.send('WebAuthn.getCredentials', { authenticatorId: auth })).credentials;
+  for (const c of creds) await cdp.send('WebAuthn.removeCredential', { authenticatorId: auth, credentialId: c.credentialId });
+  await logout();
+  const rl = ctl('account', 'recover');
+  const tB = rl.ok && rl.out.split('#recover=')[1].split('\n')[0];
+  r = await register('/t/auth/recover/passkey/begin', '/t/auth/recover/passkey/finish', { ticket: tB, name: 'new phone' }, 'browser');
+  m = await me();
+  const recB = r.f && r.f.data;
+  check('B: console recovery → a new passkey, signed in admin + fresh, 10 new codes of 16 characters (M3.1)',
+    r.f && r.f.status === 200 && codesOk(recB.recovery_codes, 19) && m.data.device.role === 'admin' && m.data.device.fresh === true, [r, m.data]);
+  await logout();
+  r = await signin('login', 'browser');
+  check('B: the new passkey signs in (M3.1)', r.f && r.f.status === 200, r);
+  await logout();
+  r = await api('POST', '/t/auth/recovery', { code: codesB[1] }, elsewhere());
+  r2 = await api('POST', '/t/auth/recovery', { code: recB.recovery_codes[0] });
+  check('B: the old codes died, the new ones sign in per M2 (M3.1)', r.status === 401 && r2.status === 200, [r, r2]);
+  acct = await api('GET', '/t/account');
+  check('B: the lost passkey stays listed beside the new one', acct.data.passkeys.length === 2, acct.data.passkeys);
+  r = await api('POST', '/t/auth/recover/passkey/begin', { ticket: tB }, elsewhere());
+  check('B: the recovery link works once (M3.2)', r.status === 401 && r.data.why === 'ticket', r);
+  // U1 behind a passkey step-up: the second factor must be ≤ max_age_s old
+  const passkeysAfter = acct.data.passkeys.length;
+  await sleep(6000); // TRUNK_TEST_FAST: the unclaim's 120 s window is 5 s
+  r = await unclaimWeb();
+  check('B: unclaim with a second factor older than the window → 403 {step_up, max_age_s} (U1.6)', r.status === 403 && r.data.step_up === true && r.data.why === 'step-up' && r.data.max_age_s === 5, r);
+  r2 = await signin('step-up', 'browser');
+  r = await api('POST', '/t/unclaim', { confirm: 'not-' + host });
+  check('B: a passkey step-up, then a wrong name → 400 confirm, still claimed (U1.6)', r2.f && r2.f.status === 200 && r.status === 400 && r.data.why === 'confirm' && (await state()).claimed === true, [r2, r]);
+  r = await api('POST', '/t/unclaim', { confirm: host.toUpperCase() });
+  st0 = await state();
+  m = await me();
+  check('B: unclaim (passkey step-up, the host typed) → 200 {roots_revoked, devices_revoked, next:/claim}; unclaimed; this browser signed out (U1.1, U1.2)',
+    r.status === 200 && r.data.next === '/claim' && r.data.roots_revoked === 0 && r.data.devices_revoked >= 1 && st0.claimed === false && st0.has_roots === false && m.status === 401, [r, st0, m]);
+  const cc2 = ctl('claim-code', '--json');
+  check('B: a new claim code with 5 tries left; /claim answers 200 (U1.1)', cc2.ok && JSON.parse(cc2.out).attempts_left === 5 && (await page.request.get(url + '/claim')).status() === 200, cc2);
+  check('B: the old passkeys are gone with the account', passkeysAfter === 2 && (await api('POST', '/t/auth/passkey/begin', { intent: 'login' })).status === 409, passkeysAfter);
+
+  // ================= kind C: both =================
+  const devKey = softKey({ be: false, bs: false }); // a device-bound passkey (a security key, or GPM non-discoverable)
+  const T4 = await newTicket();
+  await api('POST', '/t/claim/approve', { ticket: T4 });
+  r = await register('/t/claim/passkey/begin', '/t/claim/passkey/finish', { ticket: T4 }, devKey);
+  const claimC = r.f && r.f.data;
+  check('C: claim with a device-bound passkey (no BE, no BS) → backed_up false + single_device: the warning shows (M4.2 off)',
+    r.f && r.f.status === 200 && claimC.passkey.backed_up === false && claimC.single_device === true, r.f);
+  await sleep(11000); // fresh: 600 s → 10 s
+  r = await api('POST', '/t/account/password/add', { email: 'owner@example.org', new: 'correct horse battery staple 7' });
+  check('C: password/add when not fresh → the step-up answer (M5.3)', r.status === 403 && r.data.why === 'step-up', r);
+  r2 = await signin('step-up', devKey);
+  r = await api('POST', '/t/account/password/add', { email: 'Owner@Example.org', new: 'correct horse battery staple 7' });
+  st0 = await state();
+  check('C: step-up, then add email + password → 200, methods [password, passkey], no recovery sign-in (M5.2)',
+    r2.f && r2.f.status === 200 && r.status === 200 && JSON.stringify(r.data.methods) === '["password","passkey"]' && JSON.stringify(st0.methods) === '["password","passkey"]' && st0.recovery_signin === false, [r2, r, st0]);
+  r = await api('POST', '/t/account/password/add', { email: 'owner@example.org', new: 'another horse battery staple 8' });
+  check('C: password/add when a password exists → 409 (M5.3)', r.status === 409, r);
+  acct = await api('GET', '/t/account');
+  check('C: /t/account methods both, password true', JSON.stringify(acct.data.methods) === '["password","passkey"]' && acct.data.password === true && acct.data.account.email === 'owner@example.org', acct.data);
+  await logout();
+  const codesC = claimC.recovery_codes;
+  r = await api('POST', '/t/auth/recovery', { code: codesC[0] }, elsewhere());
+  check('C: with a password the recovery code no longer signs in alone (401, like a wrong code) (M2.5)', r.status === 401 && r.data.why === 'code', r);
+  let lg = await api('POST', '/t/auth/login', { email: 'owner@example.org', password: 'correct horse battery staple 7' });
+  check('C: the password sign-in offers the passkey and the codes as the second factor — no authenticator on the spot',
+    lg.status === 200 && JSON.stringify(lg.data.mfa) === '["passkey","recovery"]' && !lg.data.enroll, lg);
+  r = await signin('mfa', devKey, { mfa_ticket: lg.data.mfa_ticket });
+  rows = await audit(3);
+  check('C: password + passkey → signed in, audited first=password second=passkey (M5.2)', r.f && r.f.status === 200 && rows.some((e) => e.action === 'auth.login' && e.detail.first === 'password' && e.detail.second === 'passkey'), [r, rows.map((e) => e.detail)]);
+  await logout();
+  lg = await api('POST', '/t/auth/login', { email: 'owner@example.org', password: 'correct horse battery staple 7' });
+  r = await api('POST', '/t/auth/mfa', { mfa_ticket: lg.data.mfa_ticket, recovery: codesC[0] });
+  check('C: password + the same recovery code as the second factor → signed in (M2.5: unused by the refused sign-in)', r.status === 200 && r.data.recovery_left === 9, r);
+  r = await api('POST', '/t/auth/step-up', { recovery: codesC[1] });
+  check('C: a recovery code steps up a both-kind admin (M5.4)', r.status === 200, r);
+  // console recovery on a both-kind account: the browser's authenticator gets the new passkey
+  const rc = ctl('account', 'recover');
+  r = await register('/t/auth/recover/passkey/begin', '/t/auth/recover/passkey/finish', { ticket: rc.out.split('#recover=')[1].split('\n')[0] }, 'browser');
+  check('C: console recovery → a new passkey, 10 new codes (8 characters: the account has a password now) (M3.1)', r.f && r.f.status === 200 && codesOk(r.f.data.recovery_codes, 9) && r.f.data.passkey.backed_up === true, r.f);
+  acct = await api('GET', '/t/account');
+  check('C: a synced passkey beside the device-bound one', acct.data.passkeys.map((p) => p.backed_up).sort().join() === 'false,true', acct.data.passkeys);
+  // the console's unclaim: a dry run first
+  const dry = ctl('unclaim');
+  check('C: trunk-ctl unclaim (no --yes) says what would go and changes nothing (U1.8)', dry.ok && /owner@example\.org/.test(dry.out) && /--yes/.test(dry.out) && (await state()).claimed === true && (await me()).status === 200, dry);
+  const yes = ctl('unclaim', '--yes');
+  st0 = await state();
+  check('C: trunk-ctl unclaim --yes → unclaimed; this browser\'s session is dead (U1.8, U1.2)', yes.ok && st0.claimed === false && (await me()).status === 401, [yes, st0]);
+  rows = JSON.parse('[' + ctl('audit', 'tail', '1').out.split('\n').join(',') + ']');
+  check('C: the last audit entry is trunk.unclaim {via:console} (U1.4)', rows[0] && rows[0].action === 'trunk.unclaim' && rows[0].detail.via === 'console', rows);
+  check('v11: no page error', problems.length === 0, problems);
+  await browser.close();
+  emit({ done: true, last_step: lastStep });
+}

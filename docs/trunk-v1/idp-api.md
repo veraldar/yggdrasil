@@ -115,3 +115,71 @@ fresh sign-in lands (spec §5.6 F5 step 3): `/` while a root that runs the app i
 its first contact is the tree door, S8) or while no root is enrolled yet (the empty-trunk page);
 `/offline` when roots exist but none is online. The phone's `/pair` page shows "joined …" and goes
 to `next` by itself (no tap). The trunk never plants MAIN (the door's `/api/onboard` does).
+
+## v1.1 · claim with a passkey, recovery sign-in, console recovery, unclaim (as built)
+Spec: `claim-flow-spec.md` rev 1 (items B1, M1–M6, U1). Code: `idp/account.rs` (B1, M2, M5, `account
+recover`), `idp/passkey.rs` (M1, M3, M4), `idp/unclaim.rs` (U1), `idp/qr.rs` (M6), migration
+`003_passkey_backup.sql`. Three account kinds: password + authenticator, passkey only, both.
+
+**B1 · one rule.** `account::methods(account)` → `{password, totp, passkeys, recovery_left, oauth}`.
+`methods` lists `"password"` (a password hash) and/or `"passkey"` (≥ 1 passkey), in that order.
+`recovery_signin` is true only for an account with no password hash and no OAuth identity (an OAuth
+account keeps its codes as a second factor: MUST NOT CHANGE 13).
+
+| Call | Body → answer |
+|---|---|
+| `GET /t/state` | once claimed adds `methods:["password"\|"passkey",…]`, `recovery_signin:bool` (unclaimed: neither key) |
+| `GET /t/account` | adds `methods`, `recovery_signin`; `passkeys[]` items add `backed_up: true\|false\|null` |
+| `POST /t/claim/ticket` | adds `qr_svg`: the claim link `<public_url>/claim#t=<ticket>` as an inline SVG (no `style=`) |
+| `POST /t/claim/passkey/begin` | `{ticket}` (approved) → `{challenge, options:{publicKey}}`; user `owner`, display `<host> owner`; bad ticket `401 why:ticket`, not approved `409 why:state`, claimed `410 why:claimed`, too many prompts `429 why:busy` |
+| `POST /t/claim/passkey/finish` | `{ticket, challenge, credential, name?}` → `{recovery_codes[10] (16 chars, XXXX-XXXX-XXXX-XXXX), device, next:"/", passkey:{id,name,backed_up}, single_device}` + cookies; one transaction (account with no email and no password, role admin + passkey + codes); the device is `created_via:"claim"`, admin, fresh. Refusals as begin, plus a challenge begun under another ticket / used / expired `401 why:challenge`, a refused registration (no UV, wrong origin …) `400 why:passkey` (audit `passkey.add_fail`), a race lost `410 why:claimed` |
+| `POST /t/auth/recovery` | `{code}` → `{ok, device, next:"/account#passkeys", recovery_left}` + cookies (an admin device, fresh). Only when the sole active account has `recovery_signin`; otherwise exactly a wrong code: `401 {"error":"that code is not right","why":"code"}`, nothing used up. Unclaimed `409 why:unclaimed`, lockdown `403 why:lockdown`. The network lock only (20 wrong per /24 per hour → `429`), never the account's second-factor lock |
+| `POST /t/auth/recover/passkey/begin` | `{ticket}` (from `trunk-ctl account recover`) → `{challenge, options}` (existing passkeys excluded); dead/used/expired ticket `401 why:ticket`; unclaimed `409`; lockdown `403`; 16 passkeys `409 why:full` |
+| `POST /t/auth/recover/passkey/finish` | `{ticket, challenge, credential, name?}` → `{ok, device, next:"/account#passkeys", recovery_codes[10], passkey:{id,name,backed_up}}` + cookies. One transaction: the ticket is burned (once — a racing second finish gets `401 why:ticket`), the new passkey, 10 new codes (the old ones die; 16 chars for a password-less account, else 8). The device is admin and fresh; the old passkeys stay listed |
+| `POST /t/account/password/add` | `{email, new}` (admin + fresh) → `{ok, email, methods}`; a password exists → `409 why:exists`; not fresh → `403 why:step-up`; a member → `403 why:role`; signup's rules (`400 why:email` / `why:password`) |
+| `POST /t/auth/login` | an account with a passkey and **no** authenticator (a passkey account that added a password) → `{mfa_ticket, mfa:["passkey","recovery"]}` (`"recovery"` while codes are left), **no** `enroll`: the second factor is the passkey (`/t/auth/passkey/*`, `intent:"mfa"`) or a recovery code (`/t/auth/mfa {mfa_ticket, recovery}`). A new authenticator is never enrolled on the spot for such an account (the password alone would let anyone in). Without a passkey, unchanged |
+| `POST /t/unclaim` | `{confirm}` → `{ok, roots_revoked, devices_revoked, next:"/claim"}` + cookies cleared. Refusals (nothing changes): a member `403 why:role`; the second factor on this device older than 120 s `403 {why:"step-up", step_up:true, max_age_s:120}` (step up with `/t/auth/step-up` or the passkey step-up, then call again); `confirm` ≠ the host (`/t/me` `trunk.host`, case-insensitive) `400 why:confirm` |
+| `POST /t/account/passkeys/finish` | adds `passkey.backed_up` and `single_device` |
+
+`single_device` (claim finish, passkey add) and the account page's warning: the account has no
+password and no passkey with `backed_up == true` (a passkey whose flags are not known yet — `null`,
+from before v1.1 — warns nobody). `backed_up` is read from the registration (BE/BS flags) and updated at
+every passkey sign-in.
+
+**Every registration** (account, claim, recover) sends `authenticatorSelection: {residentKey:"preferred",
+requireResidentKey:false, userVerification:"required"}`.
+
+**Unclaim** (both doors, `idp/unclaim.rs`): one transaction — every live root `revoked_at = now,
+revoked_why = 'trunk unclaimed'` (rows stay), the kill-switch's writes (devices revoked, refresh tokens
+retired, QRs burned, pending enrollments refused, kill epoch + 1), then `DELETE` in this order:
+`refresh_tokens, pins_seen, pair_tokens, auth_challenges, passkeys, oauth_ids, recovery_codes, totp,
+devices, accounts, limits`; meta `claimed_at, lockdown, recover_hash, recover_expires` removed; the claim
+row `attempts_total = 0, locked = 0`, code and ticket columns NULL. After the commit: `root.revoked` to
+each root (link cut), the kill-switch's live cut (`kill` with the new epoch), the in-memory second-factor
+tickets and pending authenticators cleared, the claim runtime reset, a new claim code (the 0600 file).
+Audit (append-only, nothing deleted): `trunk.unclaim {via:"web"|"console", roots, devices, epoch}`.
+
+Audit actions added: `account.create {via:"claim", method:"passkey"}`, `passkey.add {via:"claim"|"recover",
+backed_up}`, `recovery.issue {via?}`, `auth.login {via:"claim", second:"passkey"}` /
+`{first:"recovery", second:"recovery"}` / `{first:"console", second:"passkey"}`, `auth.login_fail
+{step:"recovery"}`, `account.password_add`, `account.recover_link {via:"console", expires_in}` (never the
+ticket), `trunk.unclaim`.
+
+**Console.**
+- `trunk-ctl claim-link --qr` → the link, a blank line, the QR, a blank line, `valid 10 minutes — a new
+  one: sudo trunk-ctl claim-link --qr`. `claim-link` alone is unchanged (the link only).
+- `trunk-ctl account recover [EMAIL|ID] [--qr]` → `<public_url>/login#recover=<ticket>` (32 bytes, 10 minutes,
+  one use; a new one kills the old; only its sha256 in meta `recover_hash` + `recover_expires`), then the
+  QR with `--qr`, then one line. Unclaimed → exit 1, `this trunk is not claimed — there is no account to
+  recover …`.
+- `trunk-ctl unclaim` → what would go (account label — the email or `owner` —, computers, devices) and
+  `nothing changed — to do it: sudo trunk-ctl unclaim --yes`; exit 0. `trunk-ctl unclaim --yes` → `trunk
+  unclaimed: …`; works in a lockdown and lifts it. Unclaimed → exit 1.
+
+**The terminal QR** (`qr::text`, the `qrcode` crate's unicode renderer, EC level M, quiet zone 4): each
+character is two modules stacked, `U+2588 █` both light, `U+2580 ▀` top light, `U+2584 ▄` bottom light,
+space both dark. Drawn for a dark terminal (lit = light module), so a camera sees dark on light. To
+decode in a test: lit → light, else dark, two rows per line (`qr::tests::decode_text`).
+
+**Rig timers (TRUNK_TEST_FAST=1).** The recovery link 10 min → 60 s; the unclaim's second-factor
+window 120 s → 5 s (the answer's `max_age_s` says which).
