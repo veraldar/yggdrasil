@@ -741,6 +741,8 @@ pub fn view(st: &State, who: &Who) -> Value {
         "totp": { "enrolled": totp.as_ref().is_some_and(|t| t.2.is_some()), "enrolled_at": totp.and_then(|t| t.2) },
         "recovery": { "left": recovery_left(st, &who.account), "total": RECOVERY_CODES },
         "passkeys": passkey::list(st, &who.account),
+        // v1.1 M4: no password and no passkey that syncs — "This passkey lives only on this device."
+        "single_device": passkey::single_device_warning(st, &who.account),
         "passkeys_ready": true,
         "oauth": oauth_ids(st, &who.account),
         "fresh_s": st.idp.t.fresh_ms / 1000,
@@ -943,6 +945,11 @@ pub fn console_reset_2fa(st: &State, who: Option<&str>) -> Result<String, String
 
 pub async fn console_reset_password(st: &State, who: Option<&str>) -> Result<String, String> {
     let (id, email) = resolve(st, who)?;
+    if email.is_none() {
+        // v1.1: a passkey account has no email to sign in with — a password would only switch its
+        // recovery-code sign-in off (M2)
+        return Err(format!("{id} has no email: it signs in with a passkey — use `sudo trunk-ctl account recover --qr` for a new passkey"));
+    }
     // printed once on the console, never logged; change it in /account after signing in
     let pw: String = (0..20).map(|_| ALPHA[random_below(32) as usize] as char).collect();
     let pw = format!("{}-{}-{}-{}-{}", &pw[..4], &pw[4..8], &pw[8..12], &pw[12..16], &pw[16..]);
