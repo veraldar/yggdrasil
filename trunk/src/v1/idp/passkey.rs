@@ -374,6 +374,10 @@ pub fn claim_finish(st: &State, ticket: &str, handle: &str, credential: &Value, 
         tx.execute("INSERT INTO accounts (id, email, pw_hash, role, status, created_at) VALUES (?1, NULL, NULL, 'admin', 'active', ?2)", params![account, now])?;
         insert_tx(&tx, &pk_id, &account, &pk, &name, now)?;
         account::store_recovery_tx(&tx, &account, &hashes)?;
+        // claimed with the commit: the account and its passkey never exist without the claim (a failure
+        // after the commit leaves a claimed trunk the passkey signs in to, never a stuck half-claim);
+        // claim::complete below does the rest (ticket, code, file)
+        tx.execute("INSERT INTO meta (k, v) VALUES ('claimed_at', ?1) ON CONFLICT(k) DO UPDATE SET v = excluded.v", [now.to_string()])?;
         tx.commit()?;
         Ok(true)
     });
@@ -426,6 +430,19 @@ fn recover_gate(st: &State, ticket: &str, ip: IpAddr) -> Result<String, Resp> {
             Err(Resp::json(401, &json!({ "error": "this recovery link is not valid (expired or used) — run `sudo trunk-ctl account recover` again", "why": "ticket" })))
         }
     }
+}
+
+/// POST /t/auth/recover/ticket {ticket} → {qr_svg, expires_in}: the recovery link
+/// `<origin>/login#recover=<ticket>` as a QR, for the sign-in page to show "open this on your phone"
+/// (a browser without a platform authenticator). It checks the ticket and never burns it; the ticket
+/// is never logged or audited. Refusals as the ceremony: `401 why:ticket`, unclaimed 409, lockdown 403.
+pub fn recover_ticket_info(st: &State, ticket: &str, ip: IpAddr) -> Resp {
+    if let Err(r) = recover_gate(st, ticket, ip) {
+        return r;
+    }
+    let exp = st.db.meta_get("recover_expires").and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
+    let link = format!("{}/login#recover={ticket}", st.cfg.origin());
+    Resp::json(200, &json!({ "qr_svg": super::qr::svg(&link), "expires_in": (exp - now_ms()).max(0) / 1000 }))
 }
 
 /// POST /t/auth/recover/passkey/begin {ticket} → {challenge, options}

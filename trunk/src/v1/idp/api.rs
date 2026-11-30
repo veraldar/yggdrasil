@@ -92,6 +92,7 @@ pub async fn handle(st: Arc<State>, mut inc: Incoming) {
         // v1.1 M2 · a recovery code signs in on its own (password-less accounts only)
         ("POST", "/t/auth/recovery") => account::recovery_signin(&st, s(&body, "code"), ip, &ua),
         // v1.1 M3 · the console's recovery link registers a new passkey
+        ("POST", "/t/auth/recover/ticket") => passkey::recover_ticket_info(&st, s(&body, "ticket"), ip),
         ("POST", "/t/auth/recover/passkey/begin") => passkey::recover_begin(&st, s(&body, "ticket"), ip, &ua),
         ("POST", "/t/auth/recover/passkey/finish") => passkey::recover_finish(
             &st,
@@ -332,6 +333,7 @@ const KNOWN: &[&str] = &[
     "/t/auth/mfa/options", "/t/account/passkeys", "/t/account/passkeys/begin", "/t/account/passkeys/finish",
     "/t/account/passkeys/options", "/t/claim/passkey/begin", "/t/claim/passkey/finish", "/t/auth/recovery",
     "/t/auth/recover/passkey/begin", "/t/auth/recover/passkey/finish", "/t/account/password/add", "/t/unclaim",
+    "/t/auth/recover/ticket",
 ];
 
 /// `/t/auth/oauth/<provider>/<what>` → the provider id.

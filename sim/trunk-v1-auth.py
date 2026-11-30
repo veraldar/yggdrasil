@@ -1570,7 +1570,7 @@ def t_v11(binp, root, browser=True):
         ok, q = t.ctl("pair-qr")
         mem = t.client(xff=ip(70))
         mem.post("/t/pair/redeem", {"token": json.loads(q)["url"].split("t=", 1)[1]} if ok else {})
-        r = mem.post("/t/unclaim", {"confirm": host})
+        r = mem.signed("POST", "/t/unclaim", {"confirm": host})
         check("v11 A: unclaim from a member device → 403 role (U1.6)", r.status == 403 and r.j("why") == "role", r)
         time.sleep(6)  # TRUNK_TEST_FAST: the unclaim's 120 s window is 5 s
         r = c.signed("POST", "/t/unclaim", {"confirm": host})
@@ -1580,7 +1580,7 @@ def t_v11(binp, root, browser=True):
         c.signed("POST", "/t/auth/step-up", {"totp": code})
         r = c.signed("POST", "/t/unclaim", {"confirm": "elsewhere.example"})
         check("v11 A: a wrong name → 400 confirm (U1.6)", r.status == 400 and r.j("why") == "confirm", r)
-        me = mem.get("/t/me")
+        me = mem.signed("GET", "/t/me")
         check("v11 A: after the three refusals: still claimed, the member still signed in (U1.6)", anon.get("/t/state").j("claimed") is True and me.status == 200, me)
         if browser:
             # A's console recovery needs a passkey ceremony
@@ -1602,7 +1602,7 @@ def t_v11(binp, root, browser=True):
         old.jar = before
         r1, r2 = old.get("/t/me"), old.post("/t/auth/refresh")
         check("v11 A: the access and refresh tokens minted before the unclaim are refused (U1.2)", r1.status == 401 and r2.status == 401, (r1, r2))
-        r = mem.get("/t/me")
+        r = mem.signed("GET", "/t/me")
         check("v11 A: the member device's token is refused too (U1.2)", r.status == 401, r)
         ok, v = t.ctl("audit", "verify")
         ok2, tail = t.ctl("audit", "tail", "1")

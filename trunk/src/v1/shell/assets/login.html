@@ -8,7 +8,7 @@
       <div class="oauth-stack" id="l-oauth" hidden></div>
       <button class="oz-k full" id="l-passkey" type="button" hidden>Sign in with a passkey</button>
       <p class="note" id="l-passkey-note" hidden><b>Or safer:</b> a passkey signs you in with this phone's lock — no password or code to type.</p>
-      <p class="sep">email + password + 2FA</p>
+      <p class="sep" id="l-sep">email + password + 2FA</p>
     </div>
     <form class="f-stack" id="l-form" autocomplete="on">
       <label class="f-field" id="l-email-field"><span class="f-lbl"><span>email</span></span>
@@ -18,11 +18,36 @@
       <label class="f-field" id="l-code-field"><span class="f-lbl"><span>authenticator code</span><button class="link" type="button" id="l-use-recovery">use a recovery code</button></span>
         <input class="oz-field code" id="l-code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="000000"></label>
       <label class="f-field" id="l-recovery-field" hidden><span class="f-lbl"><span>recovery code</span><button class="link" type="button" id="l-use-code">use the authenticator</button></span>
-        <input class="oz-field" id="l-recovery" autocomplete="off" placeholder="XXXX-XXXX"></label>
+        <input class="oz-field" id="l-recovery" autocomplete="off" maxlength="19" placeholder="XXXX-XXXX"></label>
+      <p class="dim small" id="l-mfa-alt" hidden><button class="link" type="button" id="l-use-recovery-alt">use a recovery code</button></p>
       <button class="oz-k ok full" id="l-btn" type="submit">Sign in with 2FA →</button>
       <button class="oz-k full" id="l-mfa-passkey" type="button" hidden>Use a passkey instead</button>
     </form>
     <p class="msg err" id="l-err" hidden></p>
+    <p class="dim small" id="l-pk-unsupported" hidden>This browser cannot use a passkey here. Use a recovery code, or another browser.</p>
+    <div id="l-rec" hidden>
+      <button class="link" type="button" id="l-rec-open">lost your passkey? use a recovery code</button>
+      <form class="f-stack" id="l-rec-form" hidden>
+        <label class="f-field"><span class="f-lbl"><span>recovery code</span><span>works once</span></span>
+          <input class="oz-field" id="l-rec-code" autocomplete="off" maxlength="19" placeholder="XXXX-XXXX-XXXX-XXXX" required></label>
+        <button class="oz-k ok full" id="l-rec-btn" type="submit">Sign in with a recovery code →</button>
+      </form>
+      <p class="msg err" id="l-rec-err" hidden></p>
+    </div>
+  </div>
+</section>
+
+<section class="oz-blk" id="l-recover" hidden>
+  <h2>recover your account<span class="r">new passkey</span></h2>
+  <div>
+    <p class="lead">Recover your account — make a new passkey. The server console made this one-time link; it works once, for 10 minutes.</p>
+    <button class="oz-k ok full" id="l-recover-btn" type="button">Make a new passkey →</button>
+    <div id="l-recover-phone" hidden>
+      <p class="lead">This device cannot make a passkey. Open this link on your phone.</p>
+      <div class="qr qr-claim" id="l-recover-qr" hidden></div>
+      <p class="dim small" id="l-recover-noqr" hidden>No QR here: on the server run <b>sudo trunk-ctl account recover --qr</b> and scan it with your phone.</p>
+    </div>
+    <p class="msg err" id="l-recover-err" hidden></p>
   </div>
 </section>
 
@@ -33,6 +58,10 @@
     <div class="enroll">
       <div class="qr" id="l-qr"></div>
       <div><b>Scan in any authenticator app</b><p>Then enter the 6-digit code it shows.</p></div>
+    </div>
+    <div class="otp-help">
+      <a class="oz-k full" id="l-otp-open" href="#" hidden>Open in authenticator app</a>
+      <p class="dim small">on a phone: one tap instead of scanning · or <button class="link" type="button" id="l-otp-copy">copy key</button></p>
     </div>
     <details class="manual"><summary>can't scan? type the key</summary><span class="secret" id="l-secret"></span></details>
     <form class="row" id="l-enroll-form">
@@ -46,7 +75,7 @@
 <section class="oz-blk" id="l-codes" hidden>
   <h2>backup recovery codes<span class="r warn">shown once</span></h2>
   <div>
-    <p class="lead">Save these offline — each works once if you lose your authenticator:</p>
+    <p class="lead" id="l-codes-lead">Save these offline — each works once if you lose your authenticator:</p>
     <div class="recovery-grid" id="l-codes-grid"></div>
     <a class="oz-k ok full" href="/" id="l-done">I saved them — continue →</a>
   </div>
