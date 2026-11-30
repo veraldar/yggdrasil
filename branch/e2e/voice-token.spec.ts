@@ -101,8 +101,11 @@ async function serve(env: Record<string, string>) {
   return { base, stop: () => child.kill('SIGTERM'), log: () => log };
 }
 
-async function call(base: string, init: { method?: string; body?: string; bearer?: string } = {}) {
-  const r = await fetch(`${base}/api/token`, {
+async function call(
+  base: string,
+  init: { method?: string; body?: string; bearer?: string; path?: string } = {}
+) {
+  const r = await fetch(`${base}${init.path || '/api/token'}`, {
     method: init.method || 'POST',
     headers: {
       ...(init.body !== undefined ? { 'content-type': 'application/json' } : {}),
@@ -287,6 +290,63 @@ test('devices mode (the trunk): mints for a paired device only, names the trunk 
     const after = await call(app.base, { body: '{"room":"main"}', bearer: dev.raw });
     expect(after.status).toBe(401);
     expect(after.json).toMatchObject({ why: 'revoked' });
+  } finally {
+    app.stop();
+    lk.close();
+  }
+});
+
+/** Regression (phone diag 2026-11-30 06:46Z, MAIN on ap.veraldar.org): back from 15 minutes in
+ *  the background, the LiveKit SDK rejoined with its old token into a FRESH server room (the old
+ *  one had closed on its departure timeout) — no dispatch there, so the app re-arms the agent
+ *  with /api/dispatch. That route kept a tailnet-only copy of the token route's gate and threw
+ *  "THIS API ROUTE IS INSECURE" in devices mode: a 500, no CreateDispatch, and "voice agent
+ *  missing from the room" while the voice agent was healthy. One gate now (lib/voice-gate.ts). */
+test('devices mode (the trunk): /api/dispatch re-arms the agent for a paired device — the gate the mint has', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'voice-dispatch-dev-'));
+  const file = join(dir, 'devices.json');
+  const dev = pairedDevice(file, 'dev_phone2');
+  const lk = await mockLiveKit();
+  const app = await serve({
+    BIFROST_AUTH: 'devices',
+    BIFROST_DEVICES_FILE: file,
+    ...LK_ENV,
+    LIVEKIT_API_URL: lk.url,
+    AGENT_NAME: 'bifrost-hub',
+  });
+  const ROOM = 'ses_d22c5891bc9d45e8b961bdb58dd25734';
+  try {
+    // the box's own console (loopback, no credential) clears the gate — and dispatches nothing
+    const c = await call(app.base, { path: '/api/dispatch', body: JSON.stringify({ room: ROOM }) });
+    expect(c.status, c.text).toBe(503);
+    expect(c.json).toMatchObject({ error: 'voice-unavailable' });
+    expect(String(c.json!.why)).toContain('paired');
+    expect(lk.calls, 'no dispatch, no LiveKit call at all').toEqual([]);
+
+    // the paired phone, in the room its SDK rejoined on its own: the agent is dispatched there
+    const r = await call(app.base, {
+      path: '/api/dispatch',
+      body: JSON.stringify({ room: ROOM }),
+      bearer: dev.raw,
+    });
+    expect(r.status, `${r.text}\n${app.log()}`).toBe(200);
+    expect(r.json).toEqual({ ok: true });
+    expect(lk.calls.map((x) => x.url)).toEqual([
+      '/twirp/livekit.AgentDispatchService/CreateDispatch',
+    ]);
+    expect(JSON.parse(lk.calls[0].body)).toMatchObject({ room: ROOM, agentName: 'bifrost-hub' });
+    expect(app.log()).not.toContain('INSECURE');
+
+    // revoked: refused at the edge, nothing dispatched
+    dev.revoke();
+    const after = await call(app.base, {
+      path: '/api/dispatch',
+      body: JSON.stringify({ room: ROOM }),
+      bearer: dev.raw,
+    });
+    expect(after.status).toBe(401);
+    expect(after.json).toMatchObject({ why: 'revoked' });
+    expect(lk.calls).toHaveLength(1);
   } finally {
     app.stop();
     lk.close();
