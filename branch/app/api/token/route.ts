@@ -7,10 +7,15 @@ import {
   type VideoGrant,
 } from 'livekit-server-sdk';
 import { lookup } from 'node:dns/promises';
-import { bearerOf, cookieOf } from '@/lib/admin';
-import { checkAccess } from '@/lib/devices';
 import { resolveId } from '@/lib/oc';
-import { regionOfReq } from '@/lib/region';
+import {
+  NOT_PAIRED,
+  NO_STORE,
+  voiceDeviceOf as deviceOf,
+  devicesMode,
+  voiceUnavailable as unavailable,
+  voiceModeWhy,
+} from '@/lib/voice-gate';
 import { watchVoice } from '@/lib/voice-revoke';
 
 // must match branch/voice/agent.py: @server.rtc_session(agent_name=...)
@@ -38,48 +43,19 @@ const LIVEKIT_URL = process.env.LIVEKIT_URL;
 export const revalidate = 0;
 export const dynamic = 'force-dynamic';
 
-const NO_STORE = { 'Cache-Control': 'no-store' };
 const TOKEN_TTL_MS = 15 * 60 * 1000;
 
-/** Voice is a state of the connection, not an error (lib/voice-token.ts): the
- *  app shows one calm line and stops asking. Always JSON — an empty 500 used
- *  to surface on the phone as "Unexpected end of JSON input". */
-function unavailable(why: string) {
-  return NextResponse.json({ error: 'voice-unavailable', why }, { status: 503, headers: NO_STORE });
-}
-
-const devicesMode = () => process.env.BIFROST_AUTH === 'devices';
-
-/** why voice cannot work from here, or null when it can. Tokens are minted
- *  where the network is the gate (the tailnet), on a dev server, or — devices
- *  mode, a phone paired through the trunk — for a PAIRED DEVICE only: the
- *  middleware's device gate is the auth (a live, region-bound access token),
- *  and this route names the device it mints for (`deviceOf`). */
+/** why voice cannot work from here, or null when it can: the auth mode
+ *  (lib/voice-gate.ts — the gate /api/dispatch shares), then LiveKit itself.
+ *  Devices mode mints for a PAIRED DEVICE only (`deviceOf`). */
 function whyUnavailable(): string | null {
-  if (
-    process.env.NODE_ENV !== 'development' &&
-    process.env.BIFROST_AUTH !== 'tailnet' &&
-    !devicesMode()
-  ) {
-    return `voice needs BIFROST_AUTH=tailnet or devices (now: ${process.env.BIFROST_AUTH || 'unset'})`;
-  }
+  const mode = voiceModeWhy();
+  if (mode) return mode;
   if (!LIVEKIT_URL || !API_KEY || !API_SECRET) {
     return 'no LiveKit on this computer (LIVEKIT_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET unset)';
   }
   return null;
 }
-
-/** devices mode: the paired device this request speaks for (the same
- *  credential and region the middleware just checked), or null — the box's own
- *  console and the admin token pass the gate without one, and get no voice. */
-async function deviceOf(req: Request): Promise<string | null> {
-  const raw = bearerOf(req) || cookieOf(req, 'bifrost_device');
-  const gate = await checkAccess(raw, regionOfReq(req));
-  return gate.ok ? gate.device.id : null;
-}
-
-const NOT_PAIRED =
-  'voice is for paired devices — pair this browser first (scan the QR from the box)';
 
 /** BIFROST_TRUNK_ICE — where the phone's media enters the trunk: `auto` = the
  *  public name of this app (BIFROST_PUBLIC_URL) on :443, resolved here (a

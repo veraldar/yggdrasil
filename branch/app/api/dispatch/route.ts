@@ -1,6 +1,13 @@
 import { NextResponse } from 'next/server';
 import { AgentDispatchClient } from 'livekit-server-sdk';
 import { idem } from '@/lib/idem';
+import {
+  NOT_PAIRED,
+  devicesMode,
+  voiceDeviceOf,
+  voiceModeWhy,
+  voiceUnavailable,
+} from '@/lib/voice-gate';
 
 // same default as the token route (must match branch/voice/agent.py's agent_name)
 const AGENT_NAME = process.env.AGENT_NAME || 'bifrost';
@@ -14,12 +21,12 @@ const AGENT_NAME = process.env.AGENT_NAME || 'bifrost';
 // whole time). Dispatching into the existing room heals it without a
 // re-dial (the link was the flaky part).
 async function post(req: Request) {
-  // same gate as the token route
-  if (process.env.NODE_ENV !== 'development' && process.env.BIFROST_AUTH !== 'tailnet') {
-    throw new Error(
-      'THIS API ROUTE IS INSECURE. DO NOT USE THIS ROUTE IN PRODUCTION WITHOUT AN AUTHENTICATION LAYER.'
-    );
-  }
+  // the token route's gate, shared (lib/voice-gate.ts): the tailnet, a dev
+  // server, or — devices mode, the public door — a paired device. A copy of
+  // its tailnet-only past threw here on the public door: every re-arm a 500
+  // (phone diag 2026-11-30 06:46Z, lib/dispatch-gate.test.mjs).
+  const why = voiceModeWhy() ?? (devicesMode() && !(await voiceDeviceOf(req)) ? NOT_PAIRED : null);
+  if (why) return voiceUnavailable(why);
   const API_KEY = process.env.LIVEKIT_API_KEY;
   const API_SECRET = process.env.LIVEKIT_API_SECRET;
   if (API_KEY === undefined || API_SECRET === undefined) {
