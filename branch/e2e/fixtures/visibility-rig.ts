@@ -1,0 +1,253 @@
+/**
+ * The session-visibility rig (11-30): the BUILT app (`node server.mjs`, any release-layout dir)
+ * against an in-process stand-in brain the test drives — a long MAIN transcript (more than the
+ * page's 60-message window, like the real one), the brain's run map (GET /session/status) and its
+ * event stream. Nothing live is touched: loopback ports, a throwaway HOME and artifacts dir.
+ * Hands-free adds a PRIVATE LiveKit (sim/acceptance/visibility-e2e.sh starts it, SV_LK_* env) and a
+ * stand-in agent participant, so the page's real voice paths run (mic track, level meter, free mode).
+ */
+import { type ChildProcess, spawn } from 'child_process';
+import { mkdtempSync } from 'fs';
+import http from 'node:http';
+import net from 'node:net';
+import { tmpdir } from 'os';
+import { join, resolve } from 'path';
+import type { Browser, Page } from '@playwright/test';
+
+export const SID = 'ses_sv0000000000000000000000000001';
+
+export function freePort(): Promise<number> {
+  return new Promise((done, fail) => {
+    const s = net.createServer();
+    s.on('error', fail);
+    s.listen(0, '127.0.0.1', () => {
+      const { port } = s.address() as net.AddressInfo;
+      s.close(() => done(port));
+    });
+  });
+}
+
+export type BrainMsg = {
+  info: {
+    id: string;
+    role: string;
+    sessionID: string;
+    parentID?: string;
+    meta?: Record<string, unknown>;
+    modality?: string;
+    time: { created: number; completed?: number };
+  };
+  parts: Array<{ type: string; text: string }>;
+};
+
+export function message(
+  n: number,
+  role: 'user' | 'assistant',
+  text: string,
+  created: number,
+  done = true,
+  extra: { parentID?: string; meta?: Record<string, unknown>; modality?: string } = {}
+): BrainMsg {
+  return {
+    info: {
+      id: `msg_sv${String(n).padStart(6, '0')}`,
+      role,
+      sessionID: SID,
+      ...extra,
+      time: role === 'assistant' && done ? { created, completed: created + 2_000 } : { created },
+    },
+    parts: [{ type: 'text', text }],
+  };
+}
+
+/** MAIN-sized turns (11-30: owner voice turns 240–650 chars, replies 300–1 800 chars of markdown):
+ *  the per-frame cost of re-rendering the page depends on them — tiny rows hid the empty-bubble bug */
+function richText(i: number, role: 'user' | 'assistant'): string {
+  const words =
+    'the lab leads moved to debian-box and the handoff doc is ready for its main to read while the ship lead gates the release'.split(' ');
+  const say = (n: number, k: number) => Array.from({ length: n }, (_, j) => words[(i * 7 + j + k) % words.length]).join(' ');
+  if (role === 'user') return `question number ${i}: ${say(60, 1)}.`;
+  return [
+    `reply number ${i} — **${say(6, 2)}**, ${say(40, 3)}.`,
+    '',
+    `- ${say(18, 4)} \`ses_${i}\``,
+    `- ${say(22, 5)} [doc-${i}.md](/api/artifact/doc-${i}.md)`,
+    `- ${say(16, 6)}`,
+    '',
+    `${say(55, 7)}.`,
+  ].join('\n');
+}
+
+/** the stand-in brain: `count` finished exchanges (default 90 messages: past the 60 window) */
+export async function standInBrain(count = 90) {
+  const t0 = Date.now() - 3_600_000;
+  const state = {
+    busy: false,
+    msgs: Array.from({ length: count }, (_, i) => {
+      const role = i % 2 ? 'assistant' : 'user';
+      return message(i, role, richText(i, role), t0 + i * 30_000);
+    }),
+  };
+  const streams = new Set<http.ServerResponse>();
+  const emit = (o: unknown) => {
+    for (const r of streams) r.write(`data: ${JSON.stringify(o)}\n\n`);
+  };
+  const port = await freePort();
+  const srv = http.createServer((req, res) => {
+    const p = (req.url || '').split('?')[0];
+    const json = (code: number, o: unknown) => {
+      res.writeHead(code, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(o));
+    };
+    if (req.method === 'GET' && p === '/session') return json(200, [{ id: SID, title: '[MAIN]', time: { updated: Date.now() } }]);
+    if (req.method === 'GET' && p === `/session/${SID}`) return json(200, { id: SID, title: '[MAIN]' });
+    if (req.method === 'GET' && p === `/session/${SID}/message`) return json(200, state.msgs);
+    if (req.method === 'GET' && p === '/session/status') return json(200, state.busy ? { [SID]: { type: 'busy' } } : {});
+    if (req.method === 'GET' && p === '/event') {
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
+      res.write('data: {"type":"server.connected"}\n\n');
+      streams.add(res);
+      req.on('close', () => streams.delete(res));
+      return;
+    }
+    if (req.method === 'POST' && p === `/session/${SID}/abort`) {
+      state.busy = false;
+      return json(200, true);
+    }
+    return json(404, { error: 'not in the stand-in' });
+  });
+  await new Promise<void>((done) => srv.listen(port, '127.0.0.1', done));
+  // like the brain: every message its own creation time (two replies in one millisecond would be one
+  // moment to the page's heard watermark — the real ones were seconds apart)
+  const stamp = () => Math.max(Date.now(), (state.msgs[state.msgs.length - 1]?.info.time.created || 0) + 1);
+  const push = (m: BrainMsg) => {
+    state.msgs.push(m);
+    emit({ type: 'message.updated', properties: { sessionID: SID, info: m.info } });
+    return m.info.id;
+  };
+  return {
+    url: `http://127.0.0.1:${port}`,
+    state,
+    /** the brain starts a turn nobody on this page sent (an inbox report woke it) */
+    startTurn(text: string) {
+      state.busy = true;
+      return push(message(state.msgs.length, 'assistant', text, stamp(), false));
+    },
+    endTurn(id: string) {
+      const m = state.msgs.find((x) => x.info.id === id);
+      if (m) m.info.time.completed = Date.now();
+      state.busy = false;
+      emit({ type: 'message.updated', properties: { sessionID: SID, info: m?.info } });
+      emit({ type: 'session.idle', properties: { sessionID: SID } });
+    },
+    /** one finished exchange: a turn (the owner's, or the brain's own wake) and its one reply */
+    exchange(ask: string, reply: string, meta?: Record<string, unknown>) {
+      const now = stamp();
+      const q = message(state.msgs.length, 'user', ask, now, true, meta ? { meta } : {});
+      state.msgs.push(q);
+      state.msgs.push(message(state.msgs.length, 'assistant', reply, now + 500, true, { parentID: q.info.id }));
+    },
+    /** what the voice agent does on a hands-free "over": the owner's words straight into the
+     *  brain (never through the app), the brain not running yet */
+    voiceTurn(text: string) {
+      return push(message(state.msgs.length, 'user', text, stamp(), true, { modality: 'voice' }));
+    },
+    /** a finished reply lands (several at once = several replies between two polls) */
+    reply(text: string) {
+      const id = push(message(state.msgs.length, 'assistant', text, stamp(), true));
+      emit({ type: 'session.idle', properties: { sessionID: SID } });
+      return id;
+    },
+    close() {
+      for (const r of streams) r.end();
+      srv.close();
+    },
+  };
+}
+
+export type Brain = Awaited<ReturnType<typeof standInBrain>>;
+
+/** the app under test: SV_APP (a release-layout dir, a COPY — never a live release folder) or this
+ *  worktree's own build; its own env only (nothing from this shell leaks in) */
+export async function serveApp(brainUrl: string, extra: Record<string, string> = {}) {
+  const dir = process.env.SV_APP || resolve(__dirname, '..', '..');
+  const port = await freePort();
+  const child: ChildProcess = spawn(process.execPath, ['server.mjs'], {
+    cwd: dir,
+    env: {
+      PATH: process.env.PATH || '',
+      HOME: mkdtempSync(join(tmpdir(), 'sv-home-')),
+      NODE_ENV: 'production',
+      PORT: String(port),
+      HOST: '127.0.0.1',
+      BIFROST_AUTH: 'tailnet',
+      OPENCODE_URL: brainUrl,
+      ARTIFACTS_DIR: mkdtempSync(join(tmpdir(), 'sv-art-')),
+      ...extra,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const base = `http://127.0.0.1:${port}`;
+  for (let i = 0; i < 120; i++) {
+    const ok = await fetch(`${base}/api/build`).then((r) => r.ok).catch(() => false);
+    if (ok) return { base, dir, child, close: () => child.kill('SIGTERM') };
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  child.kill('SIGTERM');
+  throw new Error(`the app in ${dir} did not come up`);
+}
+
+/** the private LiveKit (sim/acceptance/visibility-e2e.sh): null = no hands-free scenarios */
+export function privateLiveKit() {
+  const url = process.env.SV_LK_URL;
+  const key = process.env.SV_LK_KEY;
+  const secret = process.env.SV_LK_SECRET;
+  if (!url || !key || !secret) return null;
+  if (/:7880\b/.test(url)) throw new Error('SV_LK_URL points at the live LiveKit port — use the private one');
+  return {
+    url,
+    key,
+    secret,
+    appEnv: {
+      LIVEKIT_URL: url,
+      LIVEKIT_API_URL: url.replace(/^ws/, 'http'),
+      LIVEKIT_API_KEY: key,
+      LIVEKIT_API_SECRET: secret,
+      AGENT_NAME: 'sv-standin', // no real agent registers this name on the private server
+    },
+  };
+}
+
+/** a stand-in agent in the room: any participant counts as the page's agent (lib/voice-room.ts),
+ *  so the page's room watchdog stays quiet. It says nothing and answers no RPC. */
+export async function standInAgent(browser: Browser, lk: NonNullable<ReturnType<typeof privateLiveKit>>, room: string) {
+  const { AccessToken } = await import('livekit-server-sdk');
+  const at = new AccessToken(lk.key, lk.secret, { identity: `agent-sv-${Date.now().toString(36)}`, ttl: 3600 });
+  at.addGrant({ room, roomJoin: true, canPublish: true, canSubscribe: true });
+  const token = await at.toJwt();
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  await page.setContent('<html><body>stand-in agent</body></html>');
+  await page.addScriptTag({ path: resolve(__dirname, '..', '..', 'node_modules/livekit-client/dist/livekit-client.umd.js') });
+  await page.evaluate(
+    async ({ url, token }) => {
+      const LK = (window as unknown as { LivekitClient: typeof import('livekit-client') }).LivekitClient;
+      const r = new LK.Room();
+      await r.connect(url, token);
+      (window as unknown as { __room: unknown }).__room = r;
+    },
+    { url: lk.url, token }
+  );
+  return { close: () => ctx.close() };
+}
+
+/** a thumb on the glass: touchStart, hold `ms`, touchEnd — the click is the browser's */
+export async function touchTap(page: Page, sel: ReturnType<Page['getByRole']>, ms = 90) {
+  const b = (await sel.boundingBox())!;
+  const p = { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [p] });
+  await page.waitForTimeout(ms);
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await cdp.detach();
+}

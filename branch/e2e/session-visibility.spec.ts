@@ -1,14 +1,11 @@
-import { type ChildProcess, spawn } from 'child_process';
-import { existsSync, mkdtempSync } from 'fs';
-import http from 'node:http';
-import net from 'node:net';
-import { tmpdir } from 'os';
-import { join, resolve } from 'path';
+import { existsSync } from 'fs';
+import { join } from 'path';
 import { expect, test } from '@playwright/test';
+import { type Brain, serveApp, standInBrain } from './fixtures/visibility-rig';
 
 /**
  * SESSION-VISIBILITY (owner 11-30 15:34Z, hands-free with MAIN: "I don't see what you write.
- * I don't see if you are working"). Two app defects, each red on release 20261130-1232-ab554c44:
+ * I don't see if you are working"). Three app defects, each red on release 20261130-1232-ab554c44:
  *
  *  1. a turn the page did not send (an inbox report woke the coordinator, a hands-free "over"
  *     the voice agent committed) showed NO "working…" — the page only knew its own sends. The
@@ -17,164 +14,32 @@ import { expect, test } from '@playwright/test';
  *     worker answers 503 pin-reconnecting while the pinned channel comes back, and an
  *     EventSource that gets a non-200 is CLOSED forever (no heartbeats, no idle → every
  *     hands-free wait ended "run-events stream dead 35s — mic back unspeaked").
+ *  3. the narration filter hid every assistant message starting "→ " — on the root brain one
+ *     message is a turn's whole answer (15:25:50: the answer to "go" was never shown).
+ * The hands-free ones (working arm on a long session, empty bubbles, unspoken replies) are in
+ * hf-visibility.spec.ts (a private LiveKit: sim/acceptance/visibility-e2e.sh).
  *
- * The BUILT app runs on a loopback port against an in-spec stand-in brain (synthetic messages);
+ * The BUILT app runs on a loopback port against a stand-in brain (e2e/fixtures/visibility-rig.ts);
  * nothing live is touched. A/B: SV_APP=<a release's app dir> runs the same spec on that build.
  *   npx playwright test -c playwright.session-visibility.config.ts
  */
-const APP = process.env.SV_APP || resolve(__dirname, '..');
+const APP = process.env.SV_APP || join(__dirname, '..');
 test.skip(!existsSync(join(APP, '.next/BUILD_ID')), 'needs the built app (npm run build)');
-test.describe.configure({ mode: 'serial' });
+test.describe.configure({ mode: 'default' }); // every scenario runs: a red one never hides the next
 test.use({ viewport: { width: 360, height: 780 }, serviceWorkers: 'block' });
 
-const SID = 'ses_sv0000000000000000000000000001';
-
-function freePort(): Promise<number> {
-  return new Promise((done, fail) => {
-    const s = net.createServer();
-    s.on('error', fail);
-    s.listen(0, '127.0.0.1', () => {
-      const { port } = s.address() as net.AddressInfo;
-      s.close(() => done(port));
-    });
-  });
-}
-
-type BrainMsg = {
-  info: {
-    id: string;
-    role: string;
-    sessionID: string;
-    parentID?: string;
-    meta?: Record<string, unknown>;
-    time: { created: number; completed?: number };
-  };
-  parts: Array<{ type: string; text: string }>;
-};
-
-function message(
-  n: number,
-  role: 'user' | 'assistant',
-  text: string,
-  created: number,
-  done = true,
-  extra: { parentID?: string; meta?: Record<string, unknown> } = {}
-): BrainMsg {
-  return {
-    info: {
-      id: `msg_sv${String(n).padStart(6, '0')}`,
-      role,
-      sessionID: SID,
-      ...extra,
-      time: role === 'assistant' && done ? { created, completed: created + 2_000 } : { created },
-    },
-    parts: [{ type: 'text', text }],
-  };
-}
-
-/** the stand-in brain: a long transcript (more than the page's 60-message window, like MAIN),
- *  a run map (GET /session/status) and an event stream the test drives */
-async function standInBrain() {
-  const t0 = Date.now() - 3_600_000;
-  const state = {
-    busy: false,
-    msgs: Array.from({ length: 90 }, (_, i) =>
-      message(i, i % 2 ? 'assistant' : 'user', i % 2 ? `reply number ${i}` : `question number ${i}`, t0 + i * 30_000)
-    ),
-  };
-  const streams = new Set<http.ServerResponse>();
-  const emit = (o: unknown) => {
-    for (const r of streams) r.write(`data: ${JSON.stringify(o)}\n\n`);
-  };
-  const port = await freePort();
-  const srv = http.createServer((req, res) => {
-    const p = (req.url || '').split('?')[0];
-    const json = (code: number, o: unknown) => {
-      res.writeHead(code, { 'content-type': 'application/json' });
-      res.end(JSON.stringify(o));
-    };
-    if (req.method === 'GET' && p === '/session') return json(200, [{ id: SID, title: '[MAIN]', time: { updated: Date.now() } }]);
-    if (req.method === 'GET' && p === `/session/${SID}`) return json(200, { id: SID, title: '[MAIN]' });
-    if (req.method === 'GET' && p === `/session/${SID}/message`) return json(200, state.msgs);
-    if (req.method === 'GET' && p === '/session/status') return json(200, state.busy ? { [SID]: { type: 'busy' } } : {});
-    if (req.method === 'GET' && p === '/event') {
-      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
-      res.write('data: {"type":"server.connected"}\n\n');
-      streams.add(res);
-      req.on('close', () => streams.delete(res));
-      return;
-    }
-    if (req.method === 'POST' && p === `/session/${SID}/abort`) {
-      state.busy = false;
-      return json(200, true);
-    }
-    return json(404, { error: 'not in the stand-in' });
-  });
-  await new Promise<void>((done) => srv.listen(port, '127.0.0.1', done));
-  return {
-    url: `http://127.0.0.1:${port}`,
-    state,
-    /** the brain starts a turn nobody on this page sent (an inbox report woke it) */
-    startTurn(text: string) {
-      state.busy = true;
-      const m = message(state.msgs.length, 'assistant', text, Date.now(), false);
-      state.msgs.push(m);
-      emit({ type: 'message.updated', properties: { sessionID: SID, info: m.info } });
-      return m.info.id;
-    },
-    endTurn(id: string) {
-      const m = state.msgs.find((x) => x.info.id === id);
-      if (m) m.info.time.completed = Date.now();
-      state.busy = false;
-      emit({ type: 'message.updated', properties: { sessionID: SID, info: m?.info } });
-      emit({ type: 'session.idle', properties: { sessionID: SID } });
-    },
-    /** one finished exchange: a turn (the owner's, or the brain's own wake) and its one reply */
-    exchange(ask: string, reply: string, meta?: Record<string, unknown>) {
-      const now = Date.now();
-      const q = message(state.msgs.length, 'user', ask, now, true, meta ? { meta } : {});
-      state.msgs.push(q);
-      state.msgs.push(message(state.msgs.length, 'assistant', reply, now + 500, true, { parentID: q.info.id }));
-    },
-    close() {
-      for (const r of streams) r.end();
-      srv.close();
-    },
-  };
-}
-
-let brain: Awaited<ReturnType<typeof standInBrain>>;
-let app: ChildProcess;
+let brain: Brain;
+let app: Awaited<ReturnType<typeof serveApp>>;
 let base = '';
 
 test.beforeAll(async () => {
-  brain = await standInBrain();
-  const port = await freePort();
-  app = spawn(process.execPath, ['server.mjs'], {
-    cwd: APP,
-    env: {
-      PATH: process.env.PATH || '',
-      HOME: mkdtempSync(join(tmpdir(), 'sv-home-')),
-      NODE_ENV: 'production',
-      PORT: String(port),
-      HOST: '127.0.0.1',
-      BIFROST_AUTH: 'tailnet',
-      OPENCODE_URL: brain.url,
-      ARTIFACTS_DIR: mkdtempSync(join(tmpdir(), 'sv-art-')),
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  base = `http://127.0.0.1:${port}`;
-  for (let i = 0; i < 120; i++) {
-    const ok = await fetch(`${base}/api/build`).then((r) => r.ok).catch(() => false);
-    if (ok) return;
-    await new Promise((r) => setTimeout(r, 250));
-  }
-  throw new Error('the app did not come up');
+  brain = await standInBrain(90);
+  app = await serveApp(brain.url);
+  base = app.base;
 });
 
 test.afterAll(async () => {
-  app?.kill('SIGTERM');
+  app?.close();
   brain?.close();
 });
 

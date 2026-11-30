@@ -5,8 +5,9 @@ message) as SSE chunks.
 Slow mode: if the last user message starts with "slow" (or "count from 1 to"), the reply is
 long and each chunk is delayed 0.2s (~10s total) so clients can abort mid-stream.
 Slice 3 (bifrost e2e prompts): "sleep N" anywhere delays the first chunk N seconds
-(stands in for a long tool run); "reply with exactly: X" makes the whole reply X
-(echo of the instruction, as a compliant model would answer).
+(stands in for a long tool run); "reply with exactly: X" makes the whole reply X (one word)
+(echo of the instruction, as a compliant model would answer); "reply verbatim: <rest of the line>"
+makes it the whole rest of the line.
 Cut mode: a last user message starting with "cut" streams half its reply, then the mock
 drops the connection with no end marker (no [DONE] / message_stop) — a provider dying mid-reply.
 MOCK_LATENCY=<seconds> (env, default 0) delays every first chunk like a real provider's
@@ -128,7 +129,7 @@ def plan(body):
         core = "\n".join(lines)
         for marker in ("\n\n[roots]", "\n\n[tree]"):
             core = core.split(marker)[0]
-        if core.startswith("tool:") or re.search(r"reply with exactly:", core, re.I):
+        if core.startswith("tool:") or re.search(r"reply (?:with exactly|verbatim):", core, re.I):
             msgs[users[-1]] = dict(msgs[users[-1]], content=core)
             scripted = True
         elif NL_DELEGATE.search(core) and "session_start" in json.dumps(body.get("tools") or []):
@@ -178,7 +179,12 @@ def plan(body):
     slow = last.startswith("slow") or bool(re.match(r"count from 1 to", last, re.I))
     cut = last.startswith("cut")
     exact = re.search(r"reply(?: with exactly)?:\s*(\S+)", last, re.I)
-    if exact:
+    # "reply verbatim: <the rest of the line>" — a whole sentence, e.g. a "→ <session>: …" relay line
+    # (sim/tree-e2e.py visibility: the app must show it when it answers the owner's own turn)
+    verbatim = re.search(r"reply verbatim:\s*(.+)", last, re.I)
+    if verbatim:
+        reply = verbatim.group(1).strip()
+    elif exact:
         reply = exact.group(1).rstrip(".")
     nap = re.search(r"\bsleep (\d+)", last)
     if slow:
