@@ -918,7 +918,9 @@ pub async fn put_self_theme(State(st): State<AppState>, headers: HeaderMap, Json
     if peers::from_peer(&headers) {
         if let Some(home) = &st.config.peers.home {
             if let Some(from) = headers.get("x-ygg-from").and_then(|v| v.to_str().ok()).filter(|s| !s.is_empty()) {
-                if from != home {
+                // home's own call arrives through this root's door as `local` (peers::HUB_DOOR_NAME)
+                if !st.config.peers.is_home(from) {
+                    eprintln!("root {}: theme change from {from:?} refused — only home ({home}) changes it", st.config.peers.me);
                     return err(StatusCode::FORBIDDEN, "only the home root may change this computer's settings");
                 }
             }
@@ -1732,6 +1734,71 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         assert!(home.sessions.lock().unwrap()[&home_main].inbox.iter().any(|e| e["from"] == p.as_str()), "home's MAIN heard back: {:?}", home.sessions.lock().unwrap()[&home_main].inbox);
+    }
+
+    /// A joined root's WireGuard door in miniature (trunk/src/wg.rs `serve_inbound` →
+    /// `switch::perform`): it performs every call against the brain behind it, marked
+    /// `x-ygg-via: wg` and `x-ygg-from: <whose tunnel it came in>`. On a joined node the hub's
+    /// tunnel is its pinned peer `local` (wg.toml, written by join.sh).
+    async fn door(brain: String, from: &'static str) -> String {
+        use axum::response::IntoResponse;
+        let (l, url) = bind().await;
+        let app = axum::Router::new().fallback(move |req: axum::extract::Request| {
+            let brain = brain.clone();
+            async move {
+                let (parts, body) = req.into_parts();
+                let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+                let method = reqwest::Method::from_bytes(parts.method.as_str().as_bytes()).unwrap();
+                let mut r = reqwest::Client::new().request(method, format!("{brain}{}", parts.uri));
+                for k in ["x-ygg-peer", "content-type"] {
+                    if let Some(v) = parts.headers.get(k).and_then(|v| v.to_str().ok()) {
+                        r = r.header(k, v);
+                    }
+                }
+                let resp = r.header("x-ygg-via", "wg").header("x-ygg-from", from).body(body).send().await.unwrap();
+                let code = axum::http::StatusCode::from_u16(resp.status().as_u16()).unwrap();
+                (code, [("content-type", "application/json")], resp.bytes().await.unwrap()).into_response()
+            }
+        });
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        url
+    }
+
+    /// The live pair (11-30): the phone saves omarchy-lab's theme, home calls lab through the
+    /// trunk's WireGuard doors, and lab's door names home's tunnel `local` — not home's root id.
+    /// Lab must take it as its home's call; any other root stays refused.
+    #[tokio::test]
+    async fn home_changes_a_joined_roots_theme_through_its_wireguard_door() {
+        let ((hl, hurl), (ll, lurl)) = (bind().await, bind().await);
+        let lab_door = door(lurl.clone(), "local").await;
+        let home = state("door-theme-home", peers_of("home", &format!("lab={lab_door}"), Some(TOKEN)));
+        let mut lp = peers_of("lab", &format!("home={hurl}"), Some(TOKEN));
+        lp.own_main = true;
+        lp.home = Some("home".into());
+        let lab = state("door-theme-lab", lp);
+        load_look(&home);
+        load_look(&lab);
+        serve(hl, home.clone()).await;
+        serve(ll, lab.clone()).await;
+
+        // the app on home's computer → home's brain → lab's door → lab's brain
+        let r = req("PUT", &format!("{hurl}/root/lab/theme"), &[], Some(json!({ "theme": "terminus" }))).await;
+        assert_eq!(r.0, 200, "{:?}", r.1);
+        assert_eq!(current_look(&lab).0, "terminus");
+
+        // straight at lab's brain, as each door would mark it
+        let wg = |from: &'static str| [("x-ygg-via", "wg"), ("x-ygg-from", from), ("x-ygg-peer", TOKEN)];
+        let put = |from: &'static str, theme: &'static str| {
+            let url = format!("{lurl}/root/theme");
+            async move { req("PUT", &url, &wg(from), Some(json!({ "theme": theme }))).await }
+        };
+        assert_eq!(put("local", "aether").await.0, 200, "home's tunnel on a joined node");
+        assert_eq!(put("home", "terminus").await.0, 200, "home by its root id");
+        for other in ["other", "lab"] {
+            let r = put(other, "aether").await;
+            assert_eq!(r.0, 403, "{other}: {:?}", r.1);
+        }
+        assert_eq!(current_look(&lab).0, "terminus");
     }
 
     #[tokio::test]

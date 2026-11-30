@@ -216,6 +216,13 @@ impl Peers {
         }
     }
 
+    /// Is `from` (a door's `x-ygg-from`) this root's home? A joined root's doors name the hub's
+    /// tunnel [`HUB_DOOR_NAME`], never its root id, so that name is home as well as home's id.
+    /// False when no home is set (this root is home, or the home is unknown).
+    pub fn is_home(&self, from: &str) -> bool {
+        self.home.as_deref().is_some_and(|h| from == h || from == HUB_DOOR_NAME)
+    }
+
     /// The call carries this root's peer token (none configured = never).
     pub fn token_ok(&self, headers: &axum::http::HeaderMap) -> bool {
         let (Some(t), Some(got)) = (&self.token, headers.get("x-ygg-peer").and_then(|v| v.to_str().ok())) else { return false };
@@ -223,6 +230,11 @@ impl Peers {
         t.len() == got.len() && t.bytes().zip(got.bytes()).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0
     }
 }
+
+/// The name a joined root's doors give the hub's tunnel in `x-ygg-from`: its WireGuard node pins
+/// the hub as peer `local` (wg.toml, written by join.sh; trunk/src/wg.rs), and the switchboard
+/// marks the hub's calls `local` too (trunk/src/switch.rs). The trunk lets no root take that name.
+pub const HUB_DOOR_NAME: &str = "local";
 
 /// Did this call come from another root? The trunk's doors mark every call they perform
 /// (`x-ygg-via`, trunk/src/switch.rs), and a peer's own call carries `x-ygg-peer`.
