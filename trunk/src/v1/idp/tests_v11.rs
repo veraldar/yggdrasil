@@ -603,6 +603,21 @@ fn m3_the_recover_ticket_qr_answers_for_a_live_link_and_never_burns_it() {
 }
 
 #[test]
+fn b1_6_a_password_less_account_without_its_passkey() {
+    // B1.6: after a passkey claim and the removal of its only passkey: methods == [], recovery_signin
+    let (st, dir) = test_state(true);
+    let r = passkey_claim(&st, &mut SoftKey::new());
+    let w = who_of(&st, &r);
+    let id = passkey::list(&st, &w.account)[0]["id"].as_str().unwrap().to_string();
+    assert_eq!(passkey::remove(&st, &w, &id, net(1)).status, 200);
+    let s = state_json(&st);
+    assert_eq!((s["methods"].clone(), s["recovery_signin"].clone()), (json!([]), json!(true)), "{s}");
+    let v = account::view(&st, &w);
+    assert_eq!((v["methods"].clone(), v["recovery_signin"].clone()), (json!([]), json!(true)));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn b1_account_methods_is_the_same_array_as_state() {
     for kind in ["password", "passkey", "both"] {
         let (st, dir) = test_state(true);
