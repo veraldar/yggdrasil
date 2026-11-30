@@ -486,7 +486,7 @@ elif [ -n "${YGG_UPSTREAM_BASE_URL:-}" ]; then
   up_tmp                                  # given in the environment
 elif [ $HAD_MODEL = 1 ]; then
   :                                       # this root already has its model: kept
-elif [ -t 0 ]; then
+elif model_input; then   # a terminal — or /dev/tty when stdin is a pipe (curl … | bash)
   model_step join || die "no model chosen" 64
   if [ "$MODEL_PROVIDER" = same ]; then MODEL_SRC=home; else up_tmp; fi
 else

@@ -6,10 +6,16 @@
 #
 #   model_preset PROVIDER       zai | openrouter | anthropic | openai | other  →  P_LABEL P_URL P_STYLE P_MODEL
 #                               P_MODELS (the choices, the default first; '' = any) — returns 1 for another name
-#   model_step home|join        ask, in a terminal. Sets MODEL_PROVIDER (same | a provider) and, unless "same",
+#   model_input                 where the answers come from: stdin when it is a terminal, else /dev/tty (opened
+#                               once, fd 8) — `curl … | bash` has a pipe on stdin, the person is still at the
+#                               terminal. Returns 1 when there is no terminal at all, or stdin is /dev/null.
+#   model_need_terminal CMD     model_input, or — no terminal anywhere — say what to run instead (CMD) on stderr
+#                               and return 1: the caller stops, nothing half-written, no silent default.
+#   model_step home|join [nohome]   ask, in a terminal. Sets MODEL_PROVIDER (same | a provider) and, unless "same",
 #                               YGG_UPSTREAM_BASE_URL / _STYLE / _MODEL / _API_KEY (shell variables, not exported).
-#                               "Same as the home root" is offered only when joining, and is the default there;
-#                               Z AI comes first on a home install.
+#                               "Same as the home root" is offered only when joining and only when there is a home
+#                               root model to copy (not with "nohome"), and is the default then; otherwise Z AI
+#                               comes first, and is the default.
 #   model_from_provider PROVIDER [MODEL]   no terminal (--model-provider): the provider's address and kind, MODEL
 #                               or its default, the key from YGG_UPSTREAM_API_KEY. Returns 1 with MODEL_ERR set.
 # The key is read without echo, kept in a variable, and written by the caller only to the brain's env file
@@ -45,42 +51,67 @@ model_from_provider() { # PROVIDER [MODEL]
   YGG_UPSTREAM_BASE_URL=$P_URL; YGG_UPSTREAM_STYLE=$P_STYLE; YGG_UPSTREAM_MODEL=${2:-$P_MODEL}
 }
 
-model_step() { # home|join
-  local mode=$1 list n i p a also
-  if [ "$mode" = join ]; then list="same $MODEL_PROVIDERS"; else list=$MODEL_PROVIDERS; fi
+MODEL_FD=''
+model_input() {
+  [ -z "$MODEL_FD" ] || return 0
+  if [ -t 0 ]; then MODEL_FD=0; return 0; fi
+  [ /dev/stdin -ef /dev/null ] && return 1   # "</dev/null" says: nobody to ask (a script, a test), terminal or not
+  if ( : </dev/tty ) 2>/dev/null; then exec 8</dev/tty; MODEL_FD=8; return 0; fi
+  return 1
+}
+model_need_terminal() { # COMMAND to run in a terminal instead
+  model_input && return 0
+  {
+    echo "No model is set up yet, and there is no terminal to ask you in (this run has no keyboard)."
+    echo "Run it where you can type — this asks for your model provider, model and API key:"
+    echo "  $1"
+    echo "(or give them up front: --model-provider zai|openrouter|anthropic|openai with YGG_UPSTREAM_API_KEY in the environment, or --upstream-env FILE)"
+  } >&2
+  return 1
+}
+
+model_menu() { # home|join [nohome] — prints the menu; sets MODEL_LIST (the names, in order) and MODEL_N
+  local p
+  if [ "$1" = join ] && [ "${2:-}" != nohome ]; then MODEL_LIST="same $MODEL_PROVIDERS"; else MODEL_LIST=$MODEL_PROVIDERS; fi
   echo "Model provider"
-  n=0
-  for p in $list; do
-    n=$((n + 1))
-    if [ "$p" = same ]; then printf '  %s  %s\n' "$n" "Same as the home root"; else model_preset "$p"; printf '  %s  %s\n' "$n" "$P_LABEL"; fi
+  MODEL_N=0
+  for p in $MODEL_LIST; do
+    MODEL_N=$((MODEL_N + 1))
+    if [ "$p" = same ]; then printf '  %s  %s\n' "$MODEL_N" "Same as the home root"; else model_preset "$p"; printf '  %s  %s\n' "$MODEL_N" "$P_LABEL"; fi
   done
+}
+
+model_step() { # home|join [nohome]
+  local i p a also
+  model_input || return 1
+  model_menu "$@"
   while :; do
-    read -r -p "Choose [1]: " a || return 1
+    read -r -u "$MODEL_FD" -p "Choose [1]: " a || return 1
     a=${a:-1}
-    case $a in [0-9]|[0-9][0-9]) a=$((10#$a)); if [ "$a" -ge 1 ] && [ "$a" -le "$n" ]; then break; fi ;; esac
+    case $a in [0-9]|[0-9][0-9]) a=$((10#$a)); if [ "$a" -ge 1 ] && [ "$a" -le "$MODEL_N" ]; then break; fi ;; esac
   done
   MODEL_PROVIDER=''
-  i=0; for p in $list; do i=$((i + 1)); [ "$i" -eq "$a" ] && { MODEL_PROVIDER=$p; break; }; done
+  i=0; for p in $MODEL_LIST; do i=$((i + 1)); [ "$i" -eq "$a" ] && { MODEL_PROVIDER=$p; break; }; done
   [ "$MODEL_PROVIDER" = same ] && return 0
   model_preset "$MODEL_PROVIDER"
   if [ "$MODEL_PROVIDER" = other ]; then
     while :; do
-      read -r -p "Address: " YGG_UPSTREAM_BASE_URL || return 1
+      read -r -u "$MODEL_FD" -p "Address: " YGG_UPSTREAM_BASE_URL || return 1
       case $YGG_UPSTREAM_BASE_URL in http://?*|https://?*) break ;; esac
       echo "  The address starts with https:// (or http:// for a model on your own network)."
     done
-    read -r -p "Kind openai|anthropic [openai]: " YGG_UPSTREAM_STYLE || return 1
+    read -r -u "$MODEL_FD" -p "Kind openai|anthropic [openai]: " YGG_UPSTREAM_STYLE || return 1
     case $YGG_UPSTREAM_STYLE in anthropic) ;; *) YGG_UPSTREAM_STYLE=openai ;; esac
-    while :; do read -r -p "Model: " YGG_UPSTREAM_MODEL || return 1; [ -n "$YGG_UPSTREAM_MODEL" ] && break; done
-    read -r -s -p "Key (not shown; empty for a model on your own network): " YGG_UPSTREAM_API_KEY || return 1; echo
+    while :; do read -r -u "$MODEL_FD" -p "Model: " YGG_UPSTREAM_MODEL || return 1; [ -n "$YGG_UPSTREAM_MODEL" ] && break; done
+    read -r -s -u "$MODEL_FD" -p "Key (not shown; empty for a model on your own network): " YGG_UPSTREAM_API_KEY || return 1; echo
     return 0
   fi
   YGG_UPSTREAM_BASE_URL=$P_URL; YGG_UPSTREAM_STYLE=$P_STYLE
   while :; do
-    read -r -s -p "$P_LABEL API key (not shown): " YGG_UPSTREAM_API_KEY || return 1; echo
+    read -r -s -u "$MODEL_FD" -p "$P_LABEL API key (not shown): " YGG_UPSTREAM_API_KEY || return 1; echo
     [ -n "$YGG_UPSTREAM_API_KEY" ] && break
   done
   also=''; for p in $P_MODELS; do [ "$p" = "$P_MODEL" ] || also="$also${also:+, }$p"; done
-  read -r -p "Model [$P_MODEL]${also:+ (or $also)}: " YGG_UPSTREAM_MODEL || return 1
+  read -r -u "$MODEL_FD" -p "Model [$P_MODEL]${also:+ (or $also)}: " YGG_UPSTREAM_MODEL || return 1
   YGG_UPSTREAM_MODEL=${YGG_UPSTREAM_MODEL:-$P_MODEL}
 }

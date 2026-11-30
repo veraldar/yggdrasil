@@ -367,10 +367,13 @@ elif [ -n "$MODEL_PROVIDER_ARG" ]; then
 elif [ -n "$MODEL_ARG" ]; then
   die "--model goes with --model-provider" 64
 elif [ -z "${YGG_UPSTREAM_BASE_URL:-}" ] && ! grep -q '^YGG_UPSTREAM_BASE_URL=.' "$ENV_FILE" 2>/dev/null; then
-  if [ -t 0 ]; then model_step home || die "no model chosen" 64
-  elif [ -n "${YGG_UPSTREAM_API_KEY:-}" ]; then # a key with no provider to send it to would be written beside an empty address
+  # Asked at the terminal — also when stdin is a pipe (answers come from /dev/tty); with no terminal at all:
+  # say what to run instead and stop, before anything is written.
+  if [ -n "${YGG_UPSTREAM_API_KEY:-}" ] && ! model_input; then # a key with no provider to send it to would be written beside an empty address
     die "YGG_UPSTREAM_API_KEY is set, but not whose it is: add --model-provider zai|openrouter|anthropic|openai (or --upstream-env FILE)" 64
   fi
+  model_need_terminal "bash install.sh" || exit 64
+  model_step home || die "no model chosen" 64
 fi
 
 # ---------------------------------------------------------------------------- your trunk's line
