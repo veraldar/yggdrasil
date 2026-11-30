@@ -942,9 +942,10 @@ test('G3.6 storyboard end to end (15 steps)', async ({ browser, request }) => {
     await expect(ap.locator('#d-sheet')).toBeVisible();
     const t7b = await ap.locator('#d-sheet').innerText();
     // R1.6: the sheet's tunnel key row is the row's wg_fp
-    const wgFp = apiRoots.find((r) => r.id === target.id)?.wg_fp || '';
-    if (wgFp) expect(t7b, 'R1.6 tunnel key = wg_fp').toContain(wgFp);
-    if (!wgFp) expect(t7b, 'no tunnel key row without a wg_fp (never the dtls value)').not.toContain('tunnel key');
+    for (const r of apiRoots) expect(r.wg_fp, `R1.6 every row of GET /t/roots has a non-empty wg_fp (${r.id})`).toMatch(/\S/);
+    const wgFp = apiRoots.find((r) => r.id === target.id)!.wg_fp!;
+    expect(t7b, 'R1.6 the sheet has a tunnel key row').toContain('tunnel key');
+    expect(t7b, 'R1.6 tunnel key = the row\'s wg_fp').toContain(wgFp);
     expect(t7b).toMatch(/Remove v11-renamed\?/i);
     expect(t7b).toContain('bash root.sh --rejoin');
     expect(t7b).toMatch(/disconnects now/);
