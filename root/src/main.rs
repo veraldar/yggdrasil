@@ -3805,6 +3805,15 @@ fn effective_chain(st: &AppState, prof: &profiles::Profile, from: &Target) -> Ve
     // an Antigravity role falls back within Antigravity only (own engine family)
     if from.engine == Some(harness::Kind::Antigravity) {
         chain.retain(|t| t.engine == Some(harness::Kind::Antigravity));
+        // ... plus the role's OWN default engine when the session was started on Antigravity
+        // explicitly (a claude-default lead on engine=antigravity: 11-30 it was held for days with
+        // claude idle). Its model is the role's own (the claude pin applies); never the root.
+        if prof.harness.as_deref().and_then(harness::Kind::parse) == Some(harness::Kind::Claude) {
+            let claude = Target { engine: Some(harness::Kind::Claude), model: harness_model_or_default(st, harness::Kind::Claude, prof.model.as_deref()), variant: None };
+            if !chain.contains(&claude) {
+                chain.push(claude);
+            }
+        }
     }
     chain
 }
@@ -8918,6 +8927,25 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         let res = run_turn(&st, &main_id, &tx, 0, false, &tid).await.expect("the coordinator runs on the root");
         assert!(message_text(&res).starts_with("SERVED-BY-ROOT:glm"), "{}", message_text(&res));
         seen_models.lock().unwrap().clear();
+        clear_usage();
+
+        // 2e. 11-30 "Update other roots 2": a claude-default role (lead) started with engine=antigravity
+        //     hit agy's quota and was held for days — the role's DEFAULT engine was never tried. It is
+        //     the fallback of a session that runs on another engine: agy out -> claude (the role's own).
+        usage::mark_ok("claude");
+        let (res, info) = run_one(st.clone(), "Lead on agy", "unforced", Some("antigravity"), "AGY_QUOTA please go").await;
+        let msg = res.expect("agy out: the role's default engine (claude) takes the turn");
+        assert_eq!(message_text(&msg), "CLAUDE-OK");
+        assert_eq!((info["engine"].as_str(), info["card"]["engine"].as_str()), (Some("antigravity"), Some("claude")), "home kept, card names who served");
+        let notice: Vec<&str> = msg["parts"].as_array().unwrap().iter().filter(|p| p["notice"] == true).map(|p| p["text"].as_str().unwrap()).collect();
+        assert!(notice[0].contains("antigravity/") && notice[0].contains("continues on claude/"), "{notice:?}");
+        assert!(seen_models.lock().unwrap().is_empty(), "never the root");
+        clear_usage();
+        // both out: the named error / hold, never the root
+        let (res, _) = run_one(st.clone(), "Lead on agy, both out", "unforced", Some("antigravity"), "QUOTA_BOUNCE AGY_QUOTA please go").await;
+        let err = res.expect_err("agy and claude both out");
+        assert!(err.contains("engine policy: ") && err.contains("antigravity/") && err.contains("claude/"), "{err}");
+        assert!(seen_models.lock().unwrap().is_empty());
         clear_usage();
 
         // 2c. EVERY provider state, one claude-pinned review session each (explicit model, the
