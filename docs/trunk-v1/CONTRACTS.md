@@ -174,6 +174,6 @@ Unknown keys are an error (same rule as today's bridge config).
 - **A9 (v1.1, claim-flow-spec rev 1 — details in `idp-api.md` "v1.1")** `GET /t/state` once claimed adds
   `methods: ["password"|"passkey", …]` and `recovery_signin: bool` (an unclaimed trunk answers neither key); `GET /t/account`
   adds the same two keys and `passkeys[].backed_up: true|false|null`. `POST /t/claim/ticket` adds `qr_svg`. New routes:
-  `/t/claim/passkey/begin|finish`, `/t/auth/recovery`, `/t/auth/recover/passkey/begin|finish`, `/t/account/password/add`,
+  `/t/claim/passkey/begin|finish`, `/t/auth/recovery`, `/t/auth/recover/ticket`, `/t/auth/recover/passkey/begin|finish`, `/t/account/password/add`,
   `/t/unclaim`. Migration `003_passkey_backup` (IDP range, additive: `passkeys.backup_eligible`, `passkeys.backed_up`). Recovery
   codes are 16 characters (`XXXX-XXXX-XXXX-XXXX`) for an account with no password and no OAuth identity, 8 otherwise.

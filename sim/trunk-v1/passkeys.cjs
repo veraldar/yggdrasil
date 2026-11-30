@@ -102,8 +102,14 @@ if (P.mode === 'v11') {
 
   // 1 · sign in with password + TOTP (no passkey yet)
   await page.goto(url + '/login');
-  await page.waitForSelector('#l-passkey:not([hidden])');
-  check('login: "Sign in with a passkey" shows where WebAuthn is available', await page.isVisible('#l-passkey'));
+  // v1.1 M5.1: was visible for every account. The sign-in page follows /t/state.methods: a password-only
+  // account gets the email + password form and no passkey button (spec rev 2 §2 "Existing checks":
+  // which elements the sign-in page shows). Step 3 checks that the button is back once a passkey exists.
+  await page.waitForLoadState('networkidle');
+  await page.waitForSelector('#l-email:not([hidden])');
+  const st1 = await page.evaluate(async () => (await fetch('/t/state')).json());
+  check('login: a password-only account (methods ["password"]) gets the email + password form and no passkey button (v1.1 M5.1)',
+    JSON.stringify(st1.methods) === '["password"]' && !(await page.isVisible('#l-passkey')) && await page.isVisible('#l-email'), [st1.methods, await page.isVisible('#l-passkey')]);
   await page.fill('#l-email', P.email);
   await page.fill('#l-password', P.password);
   await page.fill('#l-code', await totp());
@@ -140,6 +146,9 @@ if (P.mode === 'v11') {
   // 3 · sign out, sign in with the passkey alone (both factors)
   await Promise.all([page.waitForURL(/\/login/), page.click('#a-logout')]);
   await page.waitForSelector('#l-passkey:not([hidden])');
+  const st3 = await page.evaluate(async () => (await fetch('/t/state')).json());
+  check('login: once the account has a passkey (methods gains "passkey") the passkey button shows again (v1.1 M5.1)',
+    JSON.stringify(st3.methods) === '["password","passkey"]' && await page.isVisible('#l-passkey') && await page.isVisible('#l-email'), st3.methods);
   await shot('m4-login-passkey');
   await Promise.all([page.waitForURL(url + '/'), page.click('#l-passkey')]);
   m = await me();
@@ -446,6 +455,10 @@ async function v11() {
       l1.ok && l1.out.startsWith(url + '/login#recover=') && l2.ok && /[▀▄█]/.test(l2.out) && t1 !== t2, [l1, l2.out.slice(0, 200)]);
     let r = await api('POST', '/t/auth/recover/passkey/begin', { ticket: t1 }, elsewhere());
     check('a-recover: a second account recover kills the first link (401 ticket) (M3.3)', r.status === 401 && r.data.why === 'ticket', r);
+    const qa = await api('POST', '/t/auth/recover/ticket', { ticket: t2 });
+    const qb = await api('POST', '/t/auth/recover/ticket', { ticket: t2 });
+    check('a-recover: POST /t/auth/recover/ticket → the link as a QR + expires_in, twice (it never burns the link)',
+      qa.status === 200 && /^<\?xml|^<svg/.test(qa.data.qr_svg || '') && qa.data.expires_in > 0 && qb.status === 200, [qa.status, qa.data && qa.data.expires_in, qb.status]);
     r = await register('/t/auth/recover/passkey/begin', '/t/auth/recover/passkey/finish', { ticket: t2 }, 'browser');
     const sel = r.b && r.b.data.options.publicKey.authenticatorSelection;
     check('a-recover: the options prefer a discoverable credential, UV required (M4.1)', sel && sel.residentKey === 'preferred' && sel.userVerification === 'required' && sel.requireResidentKey === false, sel);
@@ -459,6 +472,8 @@ async function v11() {
     check('a-recover: the old recovery codes died', r.status === 401, r);
     r = await api('POST', '/t/auth/recover/passkey/begin', { ticket: t2 }, elsewhere());
     check('a-recover: the link works once (second use → 401 ticket) (M3.2)', r.status === 401 && r.data.why === 'ticket', r);
+    r = await api('POST', '/t/auth/recover/ticket', { ticket: t2 }, elsewhere());
+    check('a-recover: the QR route refuses the used link (401 ticket)', r.status === 401 && r.data.why === 'ticket', r);
     await logout();
     r = await signin('login', 'browser');
     check('a-recover: the new passkey signs in alone (admin)', r.f && r.f.status === 200 && (await me()).data.device.role === 'admin', r);

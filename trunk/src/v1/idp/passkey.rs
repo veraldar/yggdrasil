@@ -432,6 +432,19 @@ fn recover_gate(st: &State, ticket: &str, ip: IpAddr) -> Result<String, Resp> {
     }
 }
 
+/// POST /t/auth/recover/ticket {ticket} → {qr_svg, expires_in}: the recovery link
+/// `<origin>/login#recover=<ticket>` as a QR, for the sign-in page to show "open this on your phone"
+/// (a browser without a platform authenticator). It checks the ticket and never burns it; the ticket
+/// is never logged or audited. Refusals as the ceremony: `401 why:ticket`, unclaimed 409, lockdown 403.
+pub fn recover_ticket_info(st: &State, ticket: &str, ip: IpAddr) -> Resp {
+    if let Err(r) = recover_gate(st, ticket, ip) {
+        return r;
+    }
+    let exp = st.db.meta_get("recover_expires").and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
+    let link = format!("{}/login#recover={ticket}", st.cfg.origin());
+    Resp::json(200, &json!({ "qr_svg": super::qr::svg(&link), "expires_in": (exp - now_ms()).max(0) / 1000 }))
+}
+
 /// POST /t/auth/recover/passkey/begin {ticket} → {challenge, options}
 pub fn recover_begin(st: &State, ticket: &str, ip: IpAddr, ua: &str) -> Resp {
     let account = match recover_gate(st, ticket, ip) {

@@ -454,7 +454,9 @@ async function loginPage() {
   };
   $('l-use-recovery').addEventListener('click', () => setMode('recovery'));
   $('l-use-code').addEventListener('click', () => setMode('totp'));
+  $('l-use-recovery-alt').addEventListener('click', () => { show($('l-mfa-alt'), false); show($('l-use-code'), false); say($('l-err'), ''); setMode('recovery'); });
   let ticket = '';
+  let noTotp = false;
   const finish = (r) => {
     if (r.data.recovery_codes) {
       putCodes($('l-codes-grid'), r.data.recovery_codes);
@@ -595,6 +597,16 @@ async function loginPage() {
         if (r.status !== 200) { say($('l-err'), errText(r), 'err'); return; }
         ticket = r.data.mfa_ticket;
         show($('l-mfa-passkey'), hasWebAuthn() && (r.data.mfa || []).includes('passkey'));
+        // M5.6: no authenticator on the account (mfa has no "totp"): no code field; the passkey, or a recovery code one click away
+        if (!r.data.enroll && !(r.data.mfa || []).includes('totp')) {
+          noTotp = true;
+          mode = 'none';
+          show($('l-code-field'), false);
+          show($('l-recovery-field'), false);
+          show($('l-mfa-alt'), (r.data.mfa || []).includes('recovery'));
+          say($('l-err'), hasWebAuthn() && (r.data.mfa || []).includes('passkey') ? 'Now your second factor: your passkey, or a recovery code.' : 'Now your second factor: a recovery code.');
+          return;
+        }
         if (r.data.enroll) {
           putSvg($('l-qr'), r.data.enroll.qr_svg);
           $('l-secret').textContent = (r.data.enroll.secret || '').replace(/(.{4})/g, '$1 ').trim();
@@ -605,6 +617,7 @@ async function loginPage() {
           return;
         }
       }
+      if (mode === 'none') { say($('l-err'), 'use your passkey, or a recovery code', 'err'); return; }
       if (mode === 'totp' && code.length !== 6) { say($('l-err'), 'enter the 6-digit code from your authenticator', 'err'); $('l-code').focus(); return; }
       if (mode === 'recovery' && !rec) { say($('l-err'), 'enter one of your recovery codes', 'err'); return; }
       const m = await post('/t/auth/mfa', mode === 'totp' ? { mfa_ticket: ticket, totp: code } : { mfa_ticket: ticket, recovery: rec });
@@ -664,8 +677,8 @@ async function accountPage() {
     $('a-stepup-hint').textContent = a.totp.enrolled ? 'Lost the authenticator? A recovery code works here too.' : 'Type one of your recovery codes, or use the passkey.';
     $('a-stepup-code').placeholder = a.totp.enrolled ? '000000' : 'XXXX-XXXX-XXXX-XXXX';
     // came in with a recovery code (M2): ask for the new passkey now
-    if (recLeft !== null || /recover/.test(a.device.created_via || '')) {
-      $('a-recovered-line').textContent = 'You signed in with a recovery code' + (recLeft !== null ? ' (' + recLeft + ' left)' : '') + '. Make a new passkey now.';
+    if (recLeft !== null) {
+      $('a-recovered-line').textContent = 'You signed in with a recovery code (' + recLeft + ' left). Make a new passkey now.';
       show($('a-recovered'));
     }
     drawPasskeys(a);
@@ -1183,7 +1196,7 @@ async function devicesPage() {
               if (!r) return;
               if (r.status !== 200) { say2(errText(r), 'err'); }
             },
-            { yes: 'Remove ' + rt.name, tag: 'immediate', rows: [['computer', rt.name], ['tunnel key', String(rt.dtls_fp || rt.wg_addr || '').slice(0, 19) || '—'], ['effect', 'disconnects now · key refused for good', true]] });
+            { yes: 'Remove ' + rt.name, tag: 'immediate', rows: [['computer', rt.name]].concat(rt.wg_fp ? [['tunnel key', String(rt.wg_fp)]] : [], [['effect', 'disconnects now · key refused for good', true]]) });
       });
       row.append(rm);
     }

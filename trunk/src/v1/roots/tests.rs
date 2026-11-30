@@ -365,6 +365,14 @@ fn unclaim_cuts_a_live_root_for_good_and_its_keys_stay_refused() {
     let (_, result) = t.call("POST", &format!("/t/roots/enroll/{eid}/poll"), Some(&json!({ "secret": secret })), None, false);
     let (la, state_a) = link(&t, &result, &a.root_key, fake_app("alpha"));
     wait("alpha linked", || la.is_up());
+    // v1.1 R1.6: each row of GET /t/roots carries wg_fp, the approve card's "tunnel key"
+    let card_fp = start["wg_fp"].as_str().map(str::to_string).unwrap_or_default();
+    let (_, rows) = t.call("GET", "/t/roots", None, Some(&member), false);
+    let fp = rows[0]["wg_fp"].as_str().unwrap_or_default().to_string();
+    assert!(fp.len() == 14, "{rows}");
+    let wg_raw: [u8; 32] = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &a.wg_pub).unwrap().try_into().unwrap();
+    assert_eq!(fp, crate::wg::fingerprint(&wg_raw));
+    assert_eq!(card_fp, fp, "the same value the enrollment (and its approve card) shows");
     // the gates first: a member, a wrong name — nothing changes
     assert_eq!(t.call("POST", "/t/unclaim", Some(&json!({ "confirm": "trunk.test" })), Some(&member), true).0, 403);
     assert_eq!(t.call("POST", "/t/unclaim", Some(&json!({ "confirm": "trunk" })), Some(&admin), true).0, 400);

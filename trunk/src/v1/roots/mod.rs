@@ -753,7 +753,7 @@ pub fn roots_list(st: &Arc<State>, who: &Claims) -> Resp {
         .db
         .with(|c| {
             let mut s = c.prepare(
-                "SELECT id, name, hostname, os, arch, version, build_id, has_app, has_voice, wg_addr, dtls_fp, enrolled_at, last_seen
+                "SELECT id, name, hostname, os, arch, version, build_id, has_app, has_voice, wg_addr, dtls_fp, enrolled_at, last_seen, wg_pub
                  FROM roots WHERE revoked_at IS NULL ORDER BY enrolled_at, id",
             )?;
             let v = s
@@ -764,6 +764,8 @@ pub fn roots_list(st: &Arc<State>, who: &Claims) -> Resp {
                         "build_id": r.get::<_, String>(6)?, "has_app": r.get::<_, i64>(7)? != 0, "has_voice": r.get::<_, i64>(8)? != 0,
                         "wg_addr": r.get::<_, String>(9)?, "dtls_fp": r.get::<_, String>(10)?, "enrolled_at": r.get::<_, i64>(11)?,
                         "last_seen": r.get::<_, Option<i64>>(12)?,
+                        // v1.1 R1.6: the root's WireGuard key fingerprint — the approve card's "tunnel key"
+                        "wg_fp": crate::wg::decode_key(&r.get::<_, String>(13)?).map(|k| crate::wg::fingerprint(&k)).unwrap_or_default(),
                     }))
                 })?
                 .collect::<Result<Vec<_>, _>>()?;

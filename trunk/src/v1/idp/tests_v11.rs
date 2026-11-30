@@ -566,6 +566,74 @@ fn m3_the_console_link_makes_a_new_passkey_once() {
 }
 
 #[test]
+fn m3_the_recover_ticket_qr_answers_for_a_live_link_and_never_burns_it() {
+    let (st, dir) = test_state(true);
+    assert_eq!(passkey::recover_ticket_info(&st, "x", net(7)).status, 409, "unclaimed");
+    passkey_claim(&st, &mut SoftKey::new());
+    let t = recover_ticket(&account::console_recover(&st, None).unwrap());
+    // a live ticket: the QR of <origin>/login#recover=<ticket>, how long it lives; asked twice, still live
+    for _ in 0..2 {
+        let r = passkey::recover_ticket_info(&st, &t, net(7));
+        let b = body(&r);
+        assert_eq!(r.status, 200, "{b}");
+        assert!(b["qr_svg"].as_str().unwrap().contains("<svg") && !b["qr_svg"].as_str().unwrap().contains("style="));
+        let left = b["expires_in"].as_i64().unwrap();
+        assert!(left > 0 && left <= st.idp.t.recover_ms / 1000, "{left}");
+    }
+    assert!(account::recover_ticket_ok(&st, &t), "not burned");
+    // a wrong ticket → 401 ticket
+    let r = passkey::recover_ticket_info(&st, "wrong", net(7));
+    assert_eq!((r.status, body(&r)["why"].clone()), (401, json!("ticket")));
+    // the ticket still works for the ceremony after the QR was asked
+    let b = body(&passkey::recover_begin(&st, &t, net(7), UA));
+    let f = passkey::recover_finish(&st, &t, b["challenge"].as_str().unwrap(), &SoftKey::new().register(&b["options"]), None, net(7), UA);
+    assert_eq!(f.status, 200, "{}", body(&f));
+    // burnt → 401
+    let r = passkey::recover_ticket_info(&st, &t, net(7));
+    assert_eq!((r.status, body(&r)["why"].clone()), (401, json!("ticket")));
+    // expired → 401
+    let t2 = recover_ticket(&account::console_recover(&st, None).unwrap());
+    assert_eq!(passkey::recover_ticket_info(&st, &t2, net(7)).status, 200);
+    st.db.meta_set("recover_expires", &(now_ms() - 1).to_string()).unwrap();
+    assert_eq!(passkey::recover_ticket_info(&st, &t2, net(7)).status, 401);
+    // never in the audit
+    let all: String = audit::tail(&st.db, 500).iter().map(|e| e.to_string()).collect();
+    assert!(!all.contains(t.as_str()) && !all.contains(t2.as_str()));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn b1_6_a_password_less_account_without_its_passkey() {
+    // B1.6: after a passkey claim and the removal of its only passkey: methods == [], recovery_signin
+    let (st, dir) = test_state(true);
+    let r = passkey_claim(&st, &mut SoftKey::new());
+    let w = who_of(&st, &r);
+    let id = passkey::list(&st, &w.account)[0]["id"].as_str().unwrap().to_string();
+    assert_eq!(passkey::remove(&st, &w, &id, net(1)).status, 200);
+    let s = state_json(&st);
+    assert_eq!((s["methods"].clone(), s["recovery_signin"].clone()), (json!([]), json!(true)), "{s}");
+    let v = account::view(&st, &w);
+    assert_eq!((v["methods"].clone(), v["recovery_signin"].clone()), (json!([]), json!(true)));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn b1_account_methods_is_the_same_array_as_state() {
+    for kind in ["password", "passkey", "both"] {
+        let (st, dir) = test_state(true);
+        let r = if kind == "password" { password_claim(&st).0 } else { passkey_claim(&st, &mut SoftKey::new()) };
+        let w = who_of(&st, &r);
+        if kind == "both" {
+            assert_eq!(block(account::password_add(&st, &w, "o@example.org", "correct horse battery staple 7", net(1))).status, 200);
+        }
+        let (a, s) = (account::view(&st, &w)["methods"].clone(), state_json(&st)["methods"].clone());
+        assert!(a.is_array() && a.as_array().unwrap().iter().all(Value::is_string), "{a}");
+        assert_eq!(a, s, "{kind}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn m3_reset_password_refuses_an_account_without_an_email() {
     let (st, dir) = test_state(true);
     passkey_claim(&st, &mut SoftKey::new());
