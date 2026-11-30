@@ -8,6 +8,7 @@
 #   4 "→ …" answers hidden as narration          session-visibility.spec + tree-e2e v4 (real brain)
 #   5 empty bubbles (per-frame meter re-render)  hf-visibility.spec HF-5 (re-renders/s + body at phone CPU)
 #   6 newest-only auto-play / duplicate send     hf-visibility.spec HF-6 · branch/voice/test_keyword_buffer.py
+#     (and the backlog cap: 5 most recent + "N older replies skipped", "catch up", "stop": HF-7, HF-8)
 # Nothing live: the built app on loopback ports, stand-in or scratch brains, a PRIVATE LiveKit
 # (docker, visibility-livekit.yaml: 17880/17881, udp 17900-17920), the voice agent's real code
 # against a fake room.

@@ -59,7 +59,7 @@ import { PENDING_TTL_MS } from '@/lib/pending-ttl';
 import { openRunEvents } from '@/lib/run-events-client';
 import { markRead } from '@/lib/read';
 import { lastHeard, markHeard } from '@/lib/heard';
-import { newestReplyTime, nextUnheard } from '@/lib/unheard';
+import { newestReplyTime, planBacklog, skippedLine } from '@/lib/unheard';
 import { type Held, heldReply } from '@/lib/held-reply';
 import {
   DOOR_KEY,
@@ -1626,9 +1626,7 @@ export default function SessionView({
           return 'bad-payload';
         }
         diagEvent('voice', `voice command: ${cmd}`);
-        // "stop" ends the backlog too: the replies still waiting to be said count as heard
-        if (cmd === 'stop') markHeard(slugNowRef.current, newestReplyTime(msgsRef.current));
-        return applyVoiceCommand(cmd) ? 'ok' : 'unknown';
+        return voiceCommand(cmd) ? 'ok' : 'unknown';
       });
       roomRef.current = room;
       setVoiceState('ready');
@@ -2102,6 +2100,14 @@ export default function SessionView({
   // on-open autoplay bookkeeping: the last reply we already ATTEMPTED to
   // auto-play on arrival (a TTS failure must not loop on every poll)
   const openPlayedRef = useRef(0);
+  // the backlog cap (MAIN 11-30: at most 5 replies said in a row, the older ones named): replies
+  // skipped and waiting for "catch up", the count line still to say, the "catch up" queue, and the
+  // arrival path's explicit pick for the speak effect (a catch-up reply or the count line)
+  const skippedRef = useRef<Msg[]>([]);
+  const noticeDueRef = useRef(0);
+  const catchupRef = useRef<Msg[]>([]);
+  const sayRef = useRef<{ text: string; time: number; autoReply?: boolean } | null>(null);
+  const [backlogTick, setBacklogTick] = useState(0);
   // armed by a tap IN this session (switchMode 'free'), not by an arrival —
   // auto-play of old replies is for ARRIVALS only (req 09-30 live pass:
   // 'only when I enter, not if I am in it')
@@ -2166,13 +2172,20 @@ export default function SessionView({
     // a.time is the message CREATED time: a fast run creates the reply before
     // the client stamps "over" (data-channel latency), so allow a grace and
     // gate on the heard-watermark instead — else the reply is never spoken
-    if (lastAssistant?.done === false) return;
+    const pick = sayRef.current;
+    if (lastAssistant?.done === false && !pick) return;
     const heard = lastHeard(slug);
-    const a = speakFloorRef.current
-      ? nextUnheard(msgs, Math.max(heard, speakFloorRef.current))
-      : lastAssistant && lastAssistant.time > heard
-        ? lastAssistant
-        : undefined;
+    let a: { text: string; time: number; done?: boolean; autoReply?: boolean } | undefined;
+    if (pick) {
+      a = pick; // the arrival path's pick: a "catch up" reply, or the skipped-count line
+    } else if (speakFloorRef.current) {
+      // capped (MAIN 11-30): the 5 most recent, oldest first; the older ones wait for "catch up"
+      const plan = planBacklog(msgs, Math.max(heard, speakFloorRef.current));
+      noteSkipped(plan.skipped);
+      a = plan.say[0];
+    } else {
+      a = lastAssistant && lastAssistant.time > heard ? lastAssistant : undefined;
+    }
     if (!a) return;
     // the reply streams: opencode creates the assistant message the moment
     // the run starts — speaking it then would read out a growing fragment.
@@ -2186,6 +2199,7 @@ export default function SessionView({
     // arrival path speaks the unheard report then (voice-fixes 11-14: stop/pause hold)
     if (a.autoReply && freeSpokeMsgRef.current && getSpeech().phase !== 'idle') return;
     freeSpokeMsgRef.current = a.time;
+    sayRef.current = null; // a pick is said once
     // the echo's answer is never spoken (pwa-flow-fix 11-03): the reply to a
     // discarded echo prompt — the user message right before it — stays silent
     const ai = msgs.findIndex((m) => m.role === 'assistant' && m.time === a.time);
@@ -2268,7 +2282,7 @@ export default function SessionView({
     };
     w.__ozSpeak = (t: string) => startSpeech(t, slug);
     // what the agent's 'voice_command' RPC does — sim rooms have no agent
-    w.__ozVoiceCommand = (cmd: string) => applyVoiceCommand(cmd);
+    w.__ozVoiceCommand = (cmd: string) => voiceCommand(cmd);
   }, [slug]);
 
   // run-completion + failure channel, subscribed for the WHOLE session in
@@ -2393,24 +2407,43 @@ export default function SessionView({
     const newest = lastAssistant;
     if (!newest || newest.done === false) return;
     // inside a hands-free stretch (something was played or armed here): every unheard reply, oldest
-    // first (11-30: two replies in one wait — the older one was never said). Opening the page: the
-    // newest only, as before — an old backlog is never read out.
-    const a = openPlayedRef.current
-      ? nextUnheard(msgs, Math.max(openPlayedRef.current, lastHeard(slug)))
-      : newest;
-    if (!a || a.time <= openPlayedRef.current || a.time <= lastHeard(slug)) return;
-    openPlayedRef.current = a.time;
+    // first (11-30: two replies in one wait — the older one was never said), at most the 5 most
+    // recent; then the count of the older ones, which "catch up" reads (MAIN 11-30). Opening the
+    // page: the newest only, as before — an old backlog is never read out.
+    let a: Msg | undefined;
+    let line = '';
+    if (catchupRef.current.length) {
+      a = catchupRef.current.shift();
+      sayRef.current = a ? { text: a.text, time: a.time, autoReply: a.autoReply } : null;
+    } else if (openPlayedRef.current) {
+      const plan = planBacklog(msgs, Math.max(openPlayedRef.current, lastHeard(slug)));
+      noteSkipped(plan.skipped);
+      a = plan.say[0];
+      if (!a && noticeDueRef.current) {
+        line = skippedLine(noticeDueRef.current);
+        noticeDueRef.current = 0;
+        sayRef.current = { text: line, time: -Date.now() }; // its own unique stamp, never "heard"
+      }
+      if (a && (a.time <= openPlayedRef.current || a.time <= lastHeard(slug))) return;
+      if (a) openPlayedRef.current = a.time;
+    } else {
+      a = newest;
+      if (a.time <= lastHeard(slug)) return;
+      openPlayedRef.current = a.time;
+    }
+    if (!a && !line) return;
     freeWaitSinceRef.current = 0; // the heard-watermark gates, not "over"
-    speakFloorRef.current = a.time - 1; // say exactly the reply picked here (then the next one)
+    // say exactly the reply picked here (then the next one) — a pick in sayRef needs no floor
+    if (a && !sayRef.current) speakFloorRef.current = a.time - 1;
     runIdleRef.current = true; // pretend the idle nudge arrived
     resumeRef.current = true; // entering processing must not wipe the flags
     void mic(false); // the playback holds the mic, same as every other cycle
     setFreeCycle('processing');
     setIdleTick((t) => t + 1);
     armFreeEscape(15_000, 'on-open unheard reply: no speech started in 15s');
-    diagEvent('voice', 'on-open unheard reply — auto-play');
+    diagEvent('voice', line ? `backlog: ${line}` : 'on-open unheard reply — auto-play');
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, voiceState, busy, freeCycle, lastAssistant, slug]);
+  }, [mode, voiceState, busy, freeCycle, lastAssistant, slug, backlogTick]);
 
   // ── first turn: the door ends on the walk-through in MAIN ─────────────
   // (the door walked, nothing heard from this device yet) → the card: type,
@@ -2870,9 +2903,43 @@ export default function SessionView({
    *  hands the mic back, and the user can talk or leave hands-free. */
   function stopSpeechAndWork() {
     stopSpeech();
-    // the stop ends the backlog too: replies still waiting to be said count as heard
-    markHeard(slug, newestReplyTime(msgsRef.current));
+    dropBacklog();
     if (busyRef.current) void abortGeneration();
+  }
+
+  /** A stop (said or tapped) ends the backlog: replies still waiting count as heard, the skipped ones
+   *  and a running "catch up" are cleared. */
+  function dropBacklog() {
+    markHeard(slugNowRef.current, newestReplyTime(msgsRef.current));
+    skippedRef.current = [];
+    catchupRef.current = [];
+    noticeDueRef.current = 0;
+    sayRef.current = null;
+  }
+
+  /** a capped backlog's older replies: kept (deduped) for "catch up", named once the 5 are said */
+  function noteSkipped(skipped: Msg[]) {
+    if (!skipped.length) return;
+    const have = new Set(skippedRef.current.map((m) => m.time));
+    skippedRef.current = [...skippedRef.current, ...skipped.filter((m) => !have.has(m.time))];
+    noticeDueRef.current = skippedRef.current.length;
+    openPlayedRef.current = Math.max(openPlayedRef.current, skipped[skipped.length - 1].time);
+    diagEvent('voice', `backlog capped: ${skippedRef.current.length} older replies wait for "catch up"`);
+  }
+
+  /** the deck's voice commands (the agent recognizes them), plus the page's own: "stop" also ends
+   *  the backlog; "catch up" reads the skipped replies, oldest first */
+  function voiceCommand(cmd: string): boolean {
+    if (cmd === 'catchup') {
+      catchupRef.current = [...catchupRef.current, ...skippedRef.current];
+      skippedRef.current = [];
+      noticeDueRef.current = 0;
+      diagEvent('voice', `catch up: ${catchupRef.current.length} older replies`);
+      setBacklogTick((t) => t + 1);
+      return true;
+    }
+    if (cmd === 'stop') dropBacklog();
+    return applyVoiceCommand(cmd);
   }
 
   /** Picked (or pasted) files: each goes to the brain at once, in pieces; the chip breathes

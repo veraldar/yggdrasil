@@ -20,6 +20,9 @@ import {
  *         committed Streamdown's transition (and the symptom, CPU throttled to the phone's ~4–5 fps)
  *   HF-6  two replies landing together: only the newest was spoken, the older one never (L16:
  *         every answer is spoken while hands-free is on)
+ *   HF-7  …but a long backlog is capped (MAIN 11-30): 8 waiting → the 5 most recent, oldest first,
+ *         then "3 older replies skipped — say 'catch up' to hear all"; "catch up" reads those 3
+ *   HF-8  "stop" (the agent's voice command) ends the backlog: nothing more is said, nothing to catch up
  * Needs the private LiveKit of sim/acceptance/visibility-e2e.sh (SV_LK_*); without it: skipped.
  * The voice agent is a silent stand-in participant; TTS is answered here (silent PCM) and recorded.
  */
@@ -37,7 +40,7 @@ test.use({
 
 let brain: Brain;
 let app: Awaited<ReturnType<typeof serveApp>>;
-let agent: { close(): Promise<void> } | null = null;
+let agent: Awaited<ReturnType<typeof standInAgent>> | null = null;
 
 test.beforeAll(async ({ browser }) => {
   brain = await standInBrain(90);
@@ -157,4 +160,38 @@ test('HF-6: two replies landing together are BOTH spoken, oldest first', async (
   const order = said.slice(before).filter((t) => t.includes('HF-6'));
   expect(order[0]).toContain('first reply A');
   expect(order[1]).toContain('second reply B');
+});
+
+test('HF-7: a backlog of 8 → the 5 most recent (oldest first) + the count line; "catch up" reads the 3 older', async ({ page }) => {
+  const said = await recordSpeech(page);
+  await enterHandsFree(page);
+  const before = said.length;
+  for (let i = 1; i <= 8; i++) brain.reply(`HF-7 reply ${i} of 8.`);
+  const mine = () => said.slice(before).filter((t) => t.includes('HF-7') || t.includes('older repl'));
+  await expect.poll(() => mine().length, { timeout: 45_000, message: '5 replies + the count line' }).toBe(6);
+  await page.waitForTimeout(2_500); // …and nothing more until asked
+  const first = mine();
+  expect(first).toHaveLength(6);
+  expect(first.slice(0, 5).map((t) => t.match(/reply (\d) of 8/)?.[1])).toEqual(['4', '5', '6', '7', '8']);
+  expect(first[5]).toContain("3 older replies skipped — say 'catch up' to hear all");
+  await agent!.command('catchup');
+  await expect.poll(() => mine().length, { timeout: 30_000, message: '"catch up" reads the 3 older' }).toBe(9);
+  expect(mine().slice(6).map((t) => t.match(/reply (\d) of 8/)?.[1])).toEqual(['1', '2', '3']);
+});
+
+test('HF-8: "stop" during a backlog ends it — nothing more said, nothing left to catch up', async ({ page }) => {
+  const said = await recordSpeech(page);
+  await enterHandsFree(page);
+  const before = said.length;
+  for (let i = 1; i <= 8; i++) brain.reply(`HF-8 reply ${i} of 8.`);
+  const mine = () => said.slice(before).filter((t) => t.includes('HF-8') || t.includes('older repl'));
+  await expect.poll(() => mine().length, { timeout: 30_000 }).toBeGreaterThanOrEqual(1);
+  await agent!.command('stop');
+  const atStop = mine().length;
+  await page.waitForTimeout(4_000);
+  expect(mine().length, 'nothing more after "stop" (one in flight may finish)').toBeLessThanOrEqual(atStop + 1);
+  const settled = mine().length;
+  await agent!.command('catchup');
+  await page.waitForTimeout(4_000);
+  expect(mine().length, '"catch up" after "stop" has nothing to read').toBe(settled);
 });

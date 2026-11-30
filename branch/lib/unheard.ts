@@ -16,3 +16,19 @@ export function newestReplyTime(msgs: Reply[]): number {
   }
   return 0;
 }
+
+/** At most this many backlog replies are said in a row (MAIN 11-30: a long absence must not turn
+ *  hands-free into a 10-minute readout) — the older ones are named, never silently dropped. */
+export const BACKLOG_CAP = 5;
+
+/** The unheard finished replies above `after`, oldest first: `say` = at most the `cap` most recent,
+ *  `skipped` = the older ones (they wait for "catch up"). */
+export function planBacklog<T extends Reply>(msgs: T[], after: number, cap = BACKLOG_CAP): { say: T[]; skipped: T[] } {
+  const all = msgs.filter((m) => m.role === 'assistant' && m.done !== false && m.time > after && !!m.text.trim());
+  return all.length > cap ? { say: all.slice(-cap), skipped: all.slice(0, all.length - cap) } : { say: all, skipped: [] };
+}
+
+/** what hands-free says after a capped backlog */
+export function skippedLine(n: number): string {
+  return `${n} older ${n === 1 ? 'reply' : 'replies'} skipped — say 'catch up' to hear all`;
+}

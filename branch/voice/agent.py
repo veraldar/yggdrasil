@@ -67,6 +67,8 @@ VOICE_COMMANDS = {
         "slower": ["slower", "go slower", "slow down", "moins vite", "ralentis"],
         "pause": ["pause", "hold on", "wait"],
         "resume": ["continue", "resume", "go on", "play", "reprends", "continue s'il te plaît"],
+        # the phone's capped backlog (MAIN 11-30): "N older replies skipped — say 'catch up'"
+        "catchup": ["catch up", "catch me up", "rattrape moi"],
     }.items()
     for w in words
 }
@@ -75,7 +77,7 @@ VOICE_COMMANDS = {
 # politeness around a command ("okay stop", "faster please") is still just the command
 FILLER = {"please", "now", "ok", "okay", "thanks", "merci", "so", "and", "um", "uh"}
 # words that end too many ordinary sentences to count as a command at the END of longer speech
-AMBIGUOUS = {_norm_words(w) for w in ("quiet", "enough", "silence", "wait", "hold on", "play", "continue", "go on")}
+AMBIGUOUS = {_norm_words(w) for w in ("quiet", "enough", "silence", "wait", "hold on", "play", "continue", "go on", "catch up")}
 
 
 def command_of(text: str, speaking: bool = False) -> str | None:

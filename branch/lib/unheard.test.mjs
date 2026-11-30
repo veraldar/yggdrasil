@@ -2,7 +2,7 @@
 // Run: node --test lib/unheard.test.mjs   (node ≥ 23.6 strips the .ts types itself)
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { newestReplyTime, nextUnheard } from './unheard.ts';
+import { BACKLOG_CAP, newestReplyTime, nextUnheard, planBacklog, skippedLine } from './unheard.ts';
 
 const a = (time, text, done = true) => ({ role: 'assistant', text, time, done });
 const u = (time, text) => ({ role: 'user', text, time });
@@ -18,4 +18,20 @@ test('the oldest unheard finished reply comes first, then the next', () => {
 test('a stop marks the whole backlog heard: the newest finished reply', () => {
   assert.equal(newestReplyTime(msgs), 6);
   assert.equal(newestReplyTime([u(1, 'q')]), 0);
+});
+
+test('a backlog of 8: the 5 most recent are said (oldest first), the 3 older are named, not dropped', () => {
+  const eight = Array.from({ length: 8 }, (_, i) => a(10 + i, `reply ${i + 1}`));
+  const plan = planBacklog([u(1, 'q'), ...eight], 2);
+  assert.equal(BACKLOG_CAP, 5);
+  assert.deepEqual(plan.say.map((m) => m.text), ['reply 4', 'reply 5', 'reply 6', 'reply 7', 'reply 8']);
+  assert.deepEqual(plan.skipped.map((m) => m.text), ['reply 1', 'reply 2', 'reply 3']);
+  assert.equal(skippedLine(plan.skipped.length), "3 older replies skipped — say 'catch up' to hear all");
+  assert.equal(skippedLine(1), "1 older reply skipped — say 'catch up' to hear all");
+});
+
+test('a backlog within the cap is said whole, nothing skipped', () => {
+  const plan = planBacklog(msgs, 2);
+  assert.deepEqual(plan.say.map((m) => m.text), ['reply A', 'reply B']);
+  assert.deepEqual(plan.skipped, []);
 });

@@ -228,6 +228,16 @@ export async function standInAgent(browser: Browser, lk: NonNullable<ReturnType<
   const ctx = await browser.newContext();
   const page = await ctx.newPage();
   await page.setContent('<html><body>stand-in agent</body></html>');
+  // about:blank is no secure context: livekit-client's RPC ids need crypto.randomUUID
+  await page.evaluate(() => {
+    const c = crypto as Crypto & { randomUUID?: () => string };
+    if (!c.randomUUID)
+      c.randomUUID = () =>
+        'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (ch) => {
+          const r = (Math.random() * 16) | 0;
+          return (ch === 'x' ? r : (r & 3) | 8).toString(16);
+        }) as `${string}-${string}-${string}-${string}-${string}`;
+  });
   await page.addScriptTag({ path: resolve(__dirname, '..', '..', 'node_modules/livekit-client/dist/livekit-client.umd.js') });
   await page.evaluate(
     async ({ url, token }) => {
@@ -238,7 +248,19 @@ export async function standInAgent(browser: Browser, lk: NonNullable<ReturnType<
     },
     { url: lk.url, token }
   );
-  return { close: () => ctx.close() };
+  return {
+    close: () => ctx.close(),
+    /** what the voice agent does when it hears a deck command ("stop", "catch up" …): the phone's
+     *  voice_command RPC */
+    command: (cmd: string) =>
+      page.evaluate(
+        async ({ cmd, to }) => {
+          const r = (window as unknown as { __room: import('livekit-client').Room }).__room;
+          return r.localParticipant.performRpc({ destinationIdentity: to, method: 'voice_command', payload: JSON.stringify({ cmd }) });
+        },
+        { cmd, to: `user_${room}` }
+      ),
+  };
 }
 
 /** a thumb on the glass: touchStart, hold `ms`, touchEnd — the click is the browser's */
