@@ -2,7 +2,7 @@
 // Run: node --test lib/station-hide.test.mjs   (node ≥ 23.6 strips the .ts types itself)
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { stripStationLine, stripUserMachinery } from './station-hide.ts';
+import { hideNarration, stripStationLine, stripUserMachinery } from './station-hide.ts';
 
 // the shape of the 23 Nov 13:30 leak: a session's final report injected as a plain user turn
 const REPORT = [
@@ -118,4 +118,19 @@ test('owner sentences without a marker at a line start are always kept, unchange
   ]) {
     assert.equal(stripUserMachinery(t), t.trim(), t);
   }
+});
+
+// SESSION-VISIBILITY 11-30 15:25:46: the owner typed "go"; MAIN's whole answer was the one line
+// "→ Ship 2 fixes tonight (lead): your **go** is passed — …". The narration filter (made for
+// opencode's mid-run lane acks, where a "Done" message follows) hid it — on the root brain one
+// message IS the turn's answer, so the owner saw no reply at all and said "go" again a minute later.
+test('a "→ …" reply that answers the owner\'s own turn is shown', () => {
+  const reply = '→ Ship 2 fixes tonight (lead): your **go** is passed — gate, publish, deploy, then verified proof that ljoolq runs v1.1.0. ~75 min.';
+  assert.equal(hideNarration(reply, true), false);
+});
+
+test('a pure lane ack on a turn the owner did not write stays hidden', () => {
+  assert.equal(hideNarration('→ Labs lead: on its way', false), true);
+  assert.equal(hideNarration('→ Labs lead: on its way'), true);
+  assert.equal(hideNarration('Done — → Labs lead has it', false), false);
 });

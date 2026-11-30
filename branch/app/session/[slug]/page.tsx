@@ -20,7 +20,7 @@ import { ContextSheet } from '@/components/context-sheet';
 import { type Msg, SessionMessage, senderName, userProse } from '@/components/session-message';
 import { MessageHistory } from '@/components/message-history';
 import { useSwipeX } from '@/lib/use-swipe-x';
-import { type Anchor, anchorShift, atBottom, lastKey, msgKey, pickAnchor } from '@/lib/scroll-follow';
+import { type Anchor, anchorShift, arrivedAtTail, atBottom, lastKey, msgKey, pickAnchor } from '@/lib/scroll-follow';
 import { ErrorBox } from '@/components/app/error-box';
 import {
   getSpeech,
@@ -56,6 +56,7 @@ import { type ErrorDetail } from '@/components/app/error-box';
 import '@/lib/labmic';
 import { clearAsked, ensureNotifyPermission, markAsked, notifyReply } from '@/lib/notify';
 import { PENDING_TTL_MS } from '@/lib/pending-ttl';
+import { openRunEvents } from '@/lib/run-events-client';
 import { markRead } from '@/lib/read';
 import { lastHeard, markHeard } from '@/lib/heard';
 import { type Held, heldReply } from '@/lib/held-reply';
@@ -231,6 +232,7 @@ function useMicLevels(active: boolean, roomRef: RefObject<Room | null>) {
     if (!active) return;
     let cancelled = false;
     let raf = 0;
+    let closeAnalyser: (() => Promise<void>) | null = null;
     const tick = (
       analyser: AnalyserNode,
       bins: Uint8Array<ArrayBuffer>,
@@ -255,7 +257,8 @@ function useMicLevels(active: boolean, roomRef: RefObject<Room | null>) {
       const pub = room?.localParticipant.getTrackPublication(Track.Source.Microphone);
       if (!room || !pub?.audioTrack) return;
       clearInterval(findTrack);
-      const { analyser } = createAudioAnalyser(pub.audioTrack);
+      const { analyser, cleanup } = createAudioAnalyser(pub.audioTrack);
+      closeAnalyser = cleanup;
       const bins = new Uint8Array(analyser.frequencyBinCount);
       const nyquist = analyser.context.sampleRate / 2;
       const binOf = (hz: number) =>
@@ -269,9 +272,27 @@ function useMicLevels(active: boolean, roomRef: RefObject<Room | null>) {
       cancelled = true;
       clearInterval(findTrack);
       cancelAnimationFrame(raf);
+      void closeAnalyser?.(); // its AudioContext — the bars now remount per turn
     };
   }, [active, roomRef]);
   return levels;
+}
+
+/** The equalizer bars. They own the per-frame level state, so an animation
+ *  frame re-renders these nine bars, never the session page. (11-30: the
+ *  levels lived in SessionView, so hands-free re-rendered the whole transcript
+ *  every frame; React serves that default-lane work before any transition,
+ *  Streamdown's blocks never committed, and every new "(agent)" bubble — and
+ *  its md artifact card — stayed empty until hands-free was left.) */
+function MicBars({ active, roomRef }: { active: boolean; roomRef: RefObject<Room | null> }) {
+  const levels = useMicLevels(active, roomRef);
+  return (
+    <span className="oz-bars">
+      {levels.map((l, i) => (
+        <i key={i} style={{ height: `${Math.min(22, Math.max(3, Math.round(l * 22)))}px` }} />
+      ))}
+    </span>
+  );
 }
 
 /** Downscale to max 1568px and re-encode JPEG unless it's already small (what the model is
@@ -406,6 +427,15 @@ export default function SessionView({
   const [mode, setMode] = useState<Mode>('text');
   const [busy, setBusy] = useState(false);
   const [busySecs, setBusySecs] = useState(0);
+  // the brain runs a turn here that this page did not send (an inbox report woke the
+  // coordinator, a hands-free "over" the voice agent committed, another device): poll
+  // header X-Run-Busy. DISPLAY ONLY — "● working…" — never the busy machinery (its
+  // wedge guards abort, its arrival path pauses the hands-free mic). Owner 11-30: "I don't
+  // see if you are working" during a 5-minute inbox-woken turn that showed nothing.
+  const [brainBusy, setBrainBusy] = useState(false);
+  const [brainSecs, setBrainSecs] = useState(0);
+  const brainBusyRef = useRef(false);
+  const brainSinceRef = useRef(0);
   const [holding, setHolding] = useState(false);
   // the held mic is really capturing (UX-BATCH #3, 10-23): "heard" is said
   // only from here — the device re-acquire + track unmute take 200-600 ms
@@ -518,6 +548,9 @@ export default function SessionView({
   const echoesRef = useRef<Msg[]>([]);
   const lastSendRef = useRef({ sig: '', at: 0 });
   const seenRef = useRef(0);
+  // the previous poll's newest message (lastKey): "something arrived" is told by key — the
+  // poll window is capped at `limit`, its length never grows on a long session (arrivedAtTail)
+  const pollTailRef = useRef('');
   const pollInFlightRef = useRef(false);
   // identity pin (herdr §1.4): the session id this view opened. Every call
   // carries it, so a session wearing the same slug — a duplicate name, or
@@ -745,6 +778,7 @@ export default function SessionView({
       setSlug(p.slug);
       echoesRef.current = [];
       seenRef.current = 0;
+      pollTailRef.current = '';
       stickRef.current = true;
       anchorRef.current = null;
       lastKeyRef.current = '';
@@ -759,6 +793,8 @@ export default function SessionView({
       // fresh view: the previous session's run tracking must not leak in —
       // the first poll below may restore busy if a run is live here
       setBusy(false);
+      brainBusyRef.current = false;
+      setBrainBusy(false);
       setError('');
       runStateRef.current = '';
       runStreakRef.current = 0;
@@ -942,6 +978,19 @@ export default function SessionView({
           totalRef.current = totalCount;
           const st = r.headers.get('X-Run-State') || '';
           liveRef.current = r.headers.get('X-Run-Live') === '1';
+          const brainNow = r.headers.get('X-Run-Busy') === '1';
+          if (brainNow !== brainBusyRef.current) {
+            brainBusyRef.current = brainNow;
+            if (brainNow) {
+              // the run's own start when the transcript shows it (its un-completed step)
+              const stepId = (r.headers.get('X-Run-State') || '').split('|')[0];
+              const step = fresh.find((m) => m.id === stepId && m.role === 'assistant');
+              brainSinceRef.current = Math.min(Date.now(), step?.time || Date.now());
+              setBrainSecs(Math.max(0, Math.round((Date.now() - brainSinceRef.current) / 1000)));
+            }
+            diagEvent('busy', `${slug} brain run ${brainNow ? 'seen' : 'over'} (page busy=${busyRef.current ? 'yes' : 'no'})`);
+            setBrainBusy(brainNow);
+          }
           const liveSinceMs = Number(r.headers.get('X-Run-Live-Since') || 0);
           runEndedRef.current = Number(r.headers.get('X-Run-Ended') || 0);
           runLastEventRef.current = Number(r.headers.get('X-Run-Last-Event') || 0);
@@ -997,6 +1046,8 @@ export default function SessionView({
           // backgrounded + the run's final answer landed = notify (a bare
           // assistant message is not enough — steps land mid-run)
           const lastFresh = fresh[fresh.length - 1];
+          const arrived = arrivedAtTail(pollTailRef.current, fresh);
+          pollTailRef.current = lastKey(fresh);
           // hands-free has no local send: the agent commits turns itself, so
           // the poll must arm the working indicator when new user speech
           // lands — otherwise nothing on screen reacts until a page reload.
@@ -1006,7 +1057,7 @@ export default function SessionView({
           if (
             modeRef.current === 'free' &&
             !busyRef.current &&
-            fresh.length > seenRef.current &&
+            arrived &&
             lastFresh?.role === 'user'
           ) {
             if (isEchoTranscript(lastFresh.text)) {
@@ -1021,7 +1072,7 @@ export default function SessionView({
             document.hidden &&
             runStreakRef.current >= 1 &&
             lastFresh?.role === 'assistant' &&
-            fresh.length > seenRef.current
+            arrived
           ) {
             void notifyReply(slug);
           }
@@ -1120,6 +1171,16 @@ export default function SessionView({
     const el = scrollRef.current;
     if (logMsgs && el && stickRef.current) el.scrollTop = el.scrollHeight;
   }, [logMsgs]);
+
+  // "working… Ns" for a run this page did not send — the busy ticker below only runs for its own
+  useEffect(() => {
+    if (!brainBusy || busy) return;
+    const t = setInterval(
+      () => setBrainSecs(Math.max(0, Math.round((Date.now() - brainSinceRef.current) / 1000))),
+      1000
+    );
+    return () => clearInterval(t);
+  }, [brainBusy, busy]);
 
   useEffect(() => {
     if (!busy) return;
@@ -1960,8 +2021,6 @@ export default function SessionView({
     if (modeRef.current !== 'free') releaseMicDevice(room);
   }
 
-  // live mic equalizer (PTT pill + hands-free strip) — see useMicLevels
-  const pttLevels = useMicLevels(holding, roomRef);
   // hands-free turn cycle, driven by the agent's free_state RPCs: "over"
   // mutes the mic while the reply is generated + spoken ("processing"),
   // then the mic comes back ("listening") for the next turn
@@ -1970,7 +2029,6 @@ export default function SessionView({
   // cycle, not the one the timeout was armed from (busyRef pattern)
   const freeCycleRef = useRef(freeCycle);
   freeCycleRef.current = freeCycle;
-  const freeLevels = useMicLevels(mode === 'free' && voiceState === 'ready', roomRef);
 
   // ── echo gate (UX-BATCH #4, 10-23; narrowed pwa-flow-fix 11-03): door
   // lines (short status speech) still mute the published mic track — nothing
@@ -2215,8 +2273,10 @@ export default function SessionView({
   }, []);
   useEffect(() => {
     if (!slug) return;
-    const es = new EventSource(`/api/run-events?slug=${encodeURIComponent(slug)}`);
-    es.onmessage = (ev) => {
+    // openRunEvents, not a bare EventSource: a reconnect the worker answers
+    // 503 (pinned channel coming back) CLOSES an EventSource for good — on
+    // 11-30 the page then had no run-events from 15:24 on (lib/run-events-client.ts)
+    const onRunEvent = (ev: { data: string }) => {
       // failure channel: a dead run must never hold "working…" while the
       // server already knows (2026-09-30: 15 minutes of held busy state)
       if (ev.data.startsWith('error|')) {
@@ -2266,7 +2326,10 @@ export default function SessionView({
         void loadMsgsRef.current();
       }
     };
-    return () => es.close();
+    const sub = openRunEvents(slug, (data) => onRunEvent({ data }), {
+      onReopen: (n, w) => diagEvent('voice', `run-events stream refused — reopening in ${w}ms (#${n})`),
+    });
+    return () => sub.close();
   }, [slug]);
 
   // on-arrival voice cycle (req 09-30): entering a session hands-free must
@@ -3170,7 +3233,7 @@ export default function SessionView({
           className="min-w-0 flex-1 truncate text-[13px] hover:opacity-80"
         >
           {slug}
-          {busy && (
+          {(busy || brainBusy) && (
             <span className="oz-breathe ml-2 text-[var(--oz-success)]" aria-label="working">
               ●
             </span>
@@ -3405,10 +3468,10 @@ export default function SessionView({
         {/* the cancel only when NO deck is up (req 09-30 live pass): while
             speech plays, the deck's red corner ■ already stops work + audio —
             one stop, not two */}
-        {busy && speech.phase === 'idle' && (
-          <div className="oz-work oz-fade">
+        {(busy || brainBusy) && speech.phase === 'idle' && (
+          <div className="oz-work oz-fade" data-testid="working-row">
             <span className="oz-breathe">
-              ● working… <span className="tabular-nums">{busySecs}s</span>
+              ● working… <span className="tabular-nums">{busy ? busySecs : brainSecs}s</span>
             </span>
             <button onClick={abortGeneration} className="oz-k sm">
               <StopSquare size={8} /> cancel
@@ -3426,6 +3489,7 @@ export default function SessionView({
             waiting on its reply (processing) speaks it by itself: no chip. */}
         {speech.phase === 'idle' &&
           !busy &&
+          !brainBusy &&
           !(mode === 'free' && freeCycle === 'processing') &&
           lastAssistant &&
           msgs.length > 0 &&
@@ -3752,11 +3816,7 @@ export default function SessionView({
             ) : (
               /* playback keeps the mic hot (barge-in): the bars live again —
                  the deck itself says "speaking", the strip stays wordless */
-              <span className="oz-bars">
-                {freeLevels.map((l, i) => (
-                  <i key={i} style={{ height: `${Math.min(22, Math.max(3, Math.round(l * 22)))}px` }} />
-                ))}
-              </span>
+              <MicBars active={mode === 'free' && voiceState === 'ready'} roomRef={roomRef} />
             )}
           </button>
           <span aria-label="hands-free duration" className="oz-htime sr-only">
@@ -3834,11 +3894,7 @@ export default function SessionView({
                   <>
                     {/* the drop zone is said by the line ("delete") and the red */}
                     <span role="timer" aria-label={`hold ${pttSecs}s`} />
-                    <span className="oz-bars">
-                      {pttLevels.map((l, i) => (
-                        <i key={i} style={{ height: `${Math.min(22, Math.max(3, Math.round(l * 22)))}px` }} />
-                      ))}
-                    </span>
+                    <MicBars active={holding} roomRef={roomRef} />
                   </>
                 )}
               </div>

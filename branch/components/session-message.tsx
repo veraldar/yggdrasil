@@ -204,7 +204,7 @@ function ArtifactView({ src, kind }: { src: string; kind: string }) {
         </div>
         {kind === 'md' ? (
           <div className="mt-1 max-h-96 overflow-auto">
-            <Streamdown>{body}</Streamdown>
+            <Streamdown mode="static">{body}</Streamdown>
           </div>
         ) : (
           <pre className="mt-1 max-h-64 overflow-auto text-[10px] whitespace-pre-wrap text-[var(--oz-dim)]">
@@ -363,7 +363,13 @@ export function SessionMessage({
           )
         )
       ) : (
-        <Streamdown components={MD}>{routes ? linkRouteTags(m.text, routes) : m.text}</Streamdown>
+        // a finished reply renders static: streaming mode shows NOTHING until its
+        // startTransition commits, and while the page re-renders every frame (hands-free
+        // mic meter) no transition ever commits — 11-30 empty "(agent)" bubbles. The app
+        // gets whole texts by polling; only a reply still running keeps streaming mode.
+        <Streamdown components={MD} mode={m.done === false ? 'streaming' : 'static'}>
+          {routes ? linkRouteTags(m.text, routes) : m.text}
+        </Streamdown>
       )}
 
       {/* full log: the tool calls this message made, compact and muted */}

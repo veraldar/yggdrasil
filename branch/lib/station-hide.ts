@@ -20,9 +20,12 @@ export function stripStationLine(text: string): string {
   return lines.length ? lines.join('\n').trim() : '';
 }
 
-/** Assistant messages that are pure lane-progress narration never render. */
-export function hideNarration(text: string): boolean {
-  return NARRATION_ACK_RE.test(text);
+/** Assistant messages that are pure lane-progress narration never render — EXCEPT the answer to a
+ *  turn the owner wrote (`answersOwner`): on the root brain one message is a turn's whole answer,
+ *  and a relay MAIN phrases as "→ <session>: your go is passed" is the only reply the owner gets
+ *  (11-30 15:25:46: hidden, the owner saw nothing and said "go" again). */
+export function hideNarration(text: string, answersOwner = false): boolean {
+  return !answersOwner && NARRATION_ACK_RE.test(text);
 }
 
 /**
