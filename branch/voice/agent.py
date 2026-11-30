@@ -787,12 +787,17 @@ async def entrypoint(ctx: JobContext) -> None:
             commit_in_flight = False
 
     async def _commit_turn_rpc(data) -> str:
+        nonlocal turn_text
         presence.touch()
         # the phone can call this while the session is already closing (stale
         # room, participant disconnect race) — raising here surfaces as a raw
         # RPC error/timeout on the phone; a "not-running" answer lets it
         # self-heal by reconnecting
         oc_llm.curated = None  # a held turn is the whole buffer
+        # …and it takes the hands-free keyword words with it: left in turn_text they rode the
+        # next "over" a second time (owner 11-30 15:26:53 "send what you said", then 15:28:22
+        # "over" sent the same 321 chars again + the new words: "653 of 331 chars")
+        turn_text = ""
         try:
             await _commit_with_flush()
         except Exception as e:  # noqa: BLE001
@@ -808,9 +813,11 @@ async def entrypoint(ctx: JobContext) -> None:
         return "ok"
 
     async def _ptt_abort_rpc(data) -> str:
+        nonlocal turn_text
         presence.touch()
         # Discord-style slide-to-cancel: drop the buffered turn, keep keyword
-        # turn-taking, commit nothing
+        # turn-taking, commit nothing — the keyword words too (they would ride the next "over")
+        turn_text = ""
         try:
             session.clear_user_turn()
         except Exception as e:  # noqa: BLE001
