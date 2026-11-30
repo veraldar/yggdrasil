@@ -102,8 +102,14 @@ if (P.mode === 'v11') {
 
   // 1 · sign in with password + TOTP (no passkey yet)
   await page.goto(url + '/login');
-  await page.waitForSelector('#l-passkey:not([hidden])');
-  check('login: "Sign in with a passkey" shows where WebAuthn is available', await page.isVisible('#l-passkey'));
+  // v1.1 M5.1: was visible for every account. The sign-in page follows /t/state.methods: a password-only
+  // account gets the email + password form and no passkey button (spec rev 2 §2 "Existing checks":
+  // which elements the sign-in page shows). Step 3 checks that the button is back once a passkey exists.
+  await page.waitForLoadState('networkidle');
+  await page.waitForSelector('#l-email:not([hidden])');
+  const st1 = await page.evaluate(async () => (await fetch('/t/state')).json());
+  check('login: a password-only account (methods ["password"]) gets the email + password form and no passkey button (v1.1 M5.1)',
+    JSON.stringify(st1.methods) === '["password"]' && !(await page.isVisible('#l-passkey')) && await page.isVisible('#l-email'), [st1.methods, await page.isVisible('#l-passkey')]);
   await page.fill('#l-email', P.email);
   await page.fill('#l-password', P.password);
   await page.fill('#l-code', await totp());
@@ -140,6 +146,9 @@ if (P.mode === 'v11') {
   // 3 · sign out, sign in with the passkey alone (both factors)
   await Promise.all([page.waitForURL(/\/login/), page.click('#a-logout')]);
   await page.waitForSelector('#l-passkey:not([hidden])');
+  const st3 = await page.evaluate(async () => (await fetch('/t/state')).json());
+  check('login: once the account has a passkey (methods gains "passkey") the passkey button shows again (v1.1 M5.1)',
+    JSON.stringify(st3.methods) === '["password","passkey"]' && await page.isVisible('#l-passkey') && await page.isVisible('#l-email'), st3.methods);
   await shot('m4-login-passkey');
   await Promise.all([page.waitForURL(url + '/'), page.click('#l-passkey')]);
   m = await me();
