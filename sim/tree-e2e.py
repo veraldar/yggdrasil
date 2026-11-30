@@ -614,11 +614,27 @@ def main():
             check("MAIN stays on the root", False, "accepted")
         except urllib.error.HTTPError as e:
             check("MAIN stays on the root", e.code == 400, e.code)
+        # 11-30: MAIN never picks an engine — the role's settings do. A lead it asks onto the root starts
+        # on the lead's own engine (never glm), and MAIN is told what it named was ignored
         r = say(tool([["session_start", {"title": "lead on the root", "agent": "lead", "engine": "root", "brief": "Reply with exactly: ROOT-LEAD"}]]))
         out = [p for p in r["parts"] if p["type"] == "tool"][0]["state"]["output"]
         lr = next((x for x in req(HOME_PORT, "GET", "/session") if x["title"] == "lead on the root"), {})
-        check("MAIN's session_start of a lead on the root is refused: only the coordinator runs on the root",
-              "only the coordinator runs on the root" in out and not lr, (out, lr.get("agent"), lr.get("engine")))
+        check("MAIN's session_start of a lead on the root runs it on the lead's own engine, never the root (engine=root ignored, said back)",
+              out.startswith("STARTED") and "engine=root ignored" in out and lr.get("agent") == "lead" and lr.get("engine") == "claude", (out, lr.get("agent"), lr.get("engine")))
+        # the junior canary (11-30): a role the owner set on the root runs there even when MAIN names antigravity
+        jr_made = req(HOME_PORT, "PUT", "/agent/junior", {"description": "small jobs", "harness": "root", "model": "mock"})
+        check("the owner sets a role on the root (the junior)", jr_made["harness"] == "root" and jr_made["model"] == "mock", (jr_made.get("harness"), jr_made.get("model")))
+        r = say(tool([["session_start", {"title": "junior canary", "agent": "junior", "engine": "antigravity", "model": "gemini-4-neon-high", "brief": "Reply with exactly: JUNIOR-OK"}]]))
+        out = [p for p in r["parts"] if p["type"] == "tool"][0]["state"]["output"]
+        jr = next((x for x in req(HOME_PORT, "GET", "/session") if x["title"] == "junior canary"), {})
+        check("a junior set on root runs on the root even when MAIN names antigravity + a gemini model (both ignored, said back)",
+              out.startswith("STARTED") and "engine=antigravity, model=gemini-4-neon-high ignored" in out and jr.get("engine") == "root" and jr.get("model", {}).get("id") == "mock",
+              (out, jr.get("engine"), jr.get("model")))
+        if jr:
+            check("…and its turn is served by the root (no engine-policy refusal)",
+                  wait(lambda: any("JUNIOR-OK" in "".join(p.get("text", "") for p in m.get("parts", []) if p.get("type") == "text")
+                                   for m in req(HOME_PORT, "GET", f"/session/{jr['id']}/message") if m["info"]["role"] == "assistant"), 25),
+                  [m["info"].get("error") for m in req(HOME_PORT, "GET", f"/session/{jr['id']}/message")])
         mkt_brief = "PARENT-TITLE:launch copy\n" + tool([["session_start", {"title": "launch-research", "agent": "research", "brief": "Reply with exactly: MKT-RES-DONE"}]])
         r = say(tool([["session_start", {"title": "launch copy", "agent": "marketer", "brief": mkt_brief}]]))
         out = [p for p in r["parts"] if p["type"] == "tool"][0]["state"]["output"]
@@ -637,7 +653,9 @@ def main():
                   not any(e["from"] == mkt_res["id"] for e in req(HOME_PORT, "GET", f"/session/{main_id}/inbox")))
         r = say(tool([["session_start", {"title": "on emacs", "agent": "build", "engine": "emacs", "brief": "Reply with exactly: NO"}]]))
         out = [p for p in r["parts"] if p["type"] == "tool"][0]["state"]["output"]
-        check("…an engine that is not one is refused, with the list", "unknown engine" in out and "antigravity" in out, out)
+        em = next((x for x in req(HOME_PORT, "GET", "/session") if x["title"] == "on emacs"), {})
+        check("…any engine MAIN names is ignored and said back, even one that is none (the build runs on its own engine)",
+              out.startswith("STARTED") and "engine=emacs ignored" in out and em.get("engine") == "claude", (out, em.get("engine")))
         req(HOME_PORT, "POST", f"/session/{sid}/model".replace("/session/", "/api/session/"), {"model": {"id": "sonnet", "providerID": "claude"}})
         check("a Claude Code session can change model within Claude's", req(HOME_PORT, "GET", f"/session/{sid}")["model"] == {"id": "sonnet", "providerID": "claude"})
         try:

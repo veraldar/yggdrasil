@@ -884,6 +884,12 @@ impl Profiles {
         self.by_name.get(Self::resolve(name))
     }
 
+    /// The role's engine is set in the owner's agents file (the settings page writes it with every
+    /// save of the role), not only the built-in default: `harness: "root"` there is the owner's pick.
+    pub fn engine_set(&self, name: &str) -> bool {
+        self.raw["agent"][Self::resolve(name)]["harness"].as_str().is_some_and(|h| !h.trim().is_empty())
+    }
+
     /// `GET /agent` shape (opencode): `[{name, mode, description}]`, plus our extras.
     pub fn catalog(&self) -> Value {
         Value::Array(
