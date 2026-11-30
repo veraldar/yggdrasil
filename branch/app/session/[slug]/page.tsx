@@ -59,6 +59,7 @@ import { PENDING_TTL_MS } from '@/lib/pending-ttl';
 import { openRunEvents } from '@/lib/run-events-client';
 import { markRead } from '@/lib/read';
 import { lastHeard, markHeard } from '@/lib/heard';
+import { newestReplyTime, nextUnheard } from '@/lib/unheard';
 import { type Held, heldReply } from '@/lib/held-reply';
 import {
   DOOR_KEY,
@@ -372,6 +373,9 @@ export default function SessionView({
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const msgsRef = useRef<Msg[]>([]);
   msgsRef.current = msgs;
+  // the session for callbacks registered once per room (voice_command RPC)
+  const slugNowRef = useRef('');
+  slugNowRef.current = slug;
   // who wrote what: 'you', a session's id, or 'auto' (the brain) — a reply belongs to the message
   // it answers. The filter shows one writer's messages and the replies to them ('all' = no filter)
   const [who, setWho] = useState('all');
@@ -1245,6 +1249,7 @@ export default function SessionView({
         ) {
           arrivedBusyRef.current = false;
           freeWaitSinceRef.current = 0;
+          speakFloorRef.current = openPlayedRef.current;
           runIdleRef.current = true;
           setIdleTick((t) => t + 1);
           armFreeEscape(15_000, 'arrival busy-clear: no speech started in 15s');
@@ -1621,6 +1626,8 @@ export default function SessionView({
           return 'bad-payload';
         }
         diagEvent('voice', `voice command: ${cmd}`);
+        // "stop" ends the backlog too: the replies still waiting to be said count as heard
+        if (cmd === 'stop') markHeard(slugNowRef.current, newestReplyTime(msgsRef.current));
         return applyVoiceCommand(cmd) ? 'ok' : 'unknown';
       });
       roomRef.current = room;
@@ -2079,6 +2086,10 @@ export default function SessionView({
   // still fail), only real audio playback counts. The agent never speaks
   // over the room.
   const freeWaitSinceRef = useRef(0); // Date.now() when "over" committed
+  // the oldest reply the free cycle may say (11-30, L16 — every unheard reply, oldest first): its own
+  // wait = replies since "over" (−20 s grace); an arrival = the reply the arrival path picked; 0 = no
+  // stretch yet on this page → the newest only, as before (an old backlog is never read out)
+  const speakFloorRef = useRef(0);
   const freeSpokeMsgRef = useRef(0); // time of the message we auto-started
   const freeSpokeRef = useRef(false); // real playback happened (phase=playing)
   const runIdleRef = useRef(false); // session.idle nudge seen — run fully over
@@ -2127,6 +2138,7 @@ export default function SessionView({
         resumeRef.current = false;
       } else {
         freeWaitSinceRef.current = Date.now();
+        speakFloorRef.current = Date.now() - 20_000;
         freeSpokeMsgRef.current = 0;
         freeSpokeRef.current = false;
         runIdleRef.current = false;
@@ -2149,11 +2161,19 @@ export default function SessionView({
     // step lands 10-20s later (req 09-28: audio restarted from the start).
     // Speak only once the run is fully over (session.idle nudge).
     if (!runIdleRef.current) return;
-    const a = lastAssistant;
+    // the OLDEST unheard finished reply first (L16, 11-30): replies that landed in one wait are said
+    // one after another — the newest alone left the others unspoken.
     // a.time is the message CREATED time: a fast run creates the reply before
     // the client stamps "over" (data-channel latency), so allow a grace and
     // gate on the heard-watermark instead — else the reply is never spoken
-    if (!a || a.time <= freeWaitSinceRef.current - 20_000 || a.time <= lastHeard(slug)) return;
+    if (lastAssistant?.done === false) return;
+    const heard = lastHeard(slug);
+    const a = speakFloorRef.current
+      ? nextUnheard(msgs, Math.max(heard, speakFloorRef.current))
+      : lastAssistant && lastAssistant.time > heard
+        ? lastAssistant
+        : undefined;
+    if (!a) return;
     // the reply streams: opencode creates the assistant message the moment
     // the run starts — speaking it then would read out a growing fragment.
     // Only a completed reply (time.completed) may be spoken.
@@ -2305,6 +2325,7 @@ export default function SessionView({
         if (arrivedBusyRef.current) {
           arrivedBusyRef.current = false;
           freeWaitSinceRef.current = 0;
+          speakFloorRef.current = openPlayedRef.current;
         }
         void loadMsgsRef.current(); // pull the completed reply instantly
         runIdleRef.current = true;
@@ -2369,11 +2390,18 @@ export default function SessionView({
     // stale sessionStorage paint must never speak: wait for the first real
     // poll (a mid-run step message can sit completed in the cache)
     if (!lastGoodPollRef.current) return;
-    const a = lastAssistant;
-    if (!a || a.done === false) return;
-    if (a.time <= openPlayedRef.current || a.time <= lastHeard(slug)) return;
+    const newest = lastAssistant;
+    if (!newest || newest.done === false) return;
+    // inside a hands-free stretch (something was played or armed here): every unheard reply, oldest
+    // first (11-30: two replies in one wait — the older one was never said). Opening the page: the
+    // newest only, as before — an old backlog is never read out.
+    const a = openPlayedRef.current
+      ? nextUnheard(msgs, Math.max(openPlayedRef.current, lastHeard(slug)))
+      : newest;
+    if (!a || a.time <= openPlayedRef.current || a.time <= lastHeard(slug)) return;
     openPlayedRef.current = a.time;
     freeWaitSinceRef.current = 0; // the heard-watermark gates, not "over"
+    speakFloorRef.current = a.time - 1; // say exactly the reply picked here (then the next one)
     runIdleRef.current = true; // pretend the idle nudge arrived
     resumeRef.current = true; // entering processing must not wipe the flags
     void mic(false); // the playback holds the mic, same as every other cycle
@@ -2842,6 +2870,8 @@ export default function SessionView({
    *  hands the mic back, and the user can talk or leave hands-free. */
   function stopSpeechAndWork() {
     stopSpeech();
+    // the stop ends the backlog too: replies still waiting to be said count as heard
+    markHeard(slug, newestReplyTime(msgsRef.current));
     if (busyRef.current) void abortGeneration();
   }
 
