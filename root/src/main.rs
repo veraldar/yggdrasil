@@ -621,14 +621,9 @@ fn is_glm(model: &str) -> bool {
 /// have run"): a role whose OWN settings put it on the root runs there. The bar keeps every other
 /// way onto the root shut: a caller naming the root, an automatic fallback, a role left on the
 /// built-in default (nothing set: it starts on Antigravity, `new_session_on`).
+/// (`Profiles::runs_on_root` — the same rule the settings page shows, `home_harness`.)
 fn root_barred_for_role(st: &AppState, role: &str) -> bool {
-    role != "coordinator" && !root_is_roles_own(st, role)
-}
-
-/// The role's settings name the root engine (the agents file / the settings page), not a default.
-fn root_is_roles_own(st: &AppState, role: &str) -> bool {
-    let ps = st.config.profiles.read().unwrap();
-    ps.get(role).is_some_and(|p| p.harness.is_none()) && ps.engine_set(role)
+    !st.config.profiles.read().unwrap().runs_on_root(role)
 }
 
 /// Owner 11-30 ("you shouldn't be able to choose — the fallback mechanism chooses, or me when I set
@@ -2618,8 +2613,10 @@ async fn get_agent(State(st): State<AppState>, Path(name): Path<String>) -> Resp
             // preamble, the AGENTS.md chain, then the role (+ the intent section); a lite model, if
             // this root serves one, reads the short role
             let prof = agent(&st, &name).expect("detail implies the agent");
+            // the engine its sessions start on (what the page shows), not only the one it names
+            let home = st.config.profiles.read().unwrap().home_harness(&prof);
             let shared = shared_prompt(&st);
-            d["system"] = json!(match &prof.harness {
+            d["system"] = json!(match &home {
                 None => ["full", "lite"]
                     .iter()
                     .filter_map(|t| {
@@ -2645,8 +2642,9 @@ async fn get_agent(State(st): State<AppState>, Path(name): Path<String>) -> Resp
             d["model_labels"] = json!(st.harness_labels.lock().unwrap().clone());
             // what the chain resolves to on this root for a session on the role's own engine
             // (an automatic chain's one entry; a root model this root lacks → its best one)
-            let own = prof.harness.as_deref().and_then(harness::Kind::parse);
-            let from = Target { engine: own, model: match own { None => prof.model.clone().filter(|m| root_serves(&st, m)).unwrap_or_else(|| st.config.model.clone()), Some(k) => harness_model_or_default(&st, k, prof.model.as_deref()) }, variant: None };
+            let own = home.as_deref().and_then(harness::Kind::parse);
+            let own_model = if prof.harness.is_none() && own.is_some() { None } else { prof.model.as_deref() };
+            let from = Target { engine: own, model: match own { None => prof.model.clone().filter(|m| root_serves(&st, m)).unwrap_or_else(|| st.config.model.clone()), Some(k) => harness_model_or_default(&st, k, own_model) }, variant: None };
             d["fallback_effective"] = json!(if is_pinned_for_fallback(&json!({}), &prof) { Vec::new() } else { effective_chain(&st, &prof, &from).iter().map(Target::show).collect::<Vec<_>>() });
             Json(d).into_response()
         }
@@ -2657,8 +2655,13 @@ async fn get_agent(State(st): State<AppState>, Path(name): Path<String>) -> Resp
 /// `PUT /agent/:name` — create or edit (partial body); answers the new detail.
 pub(crate) async fn put_agent(State(st): State<AppState>, Path(name): Path<String>, Json(body): Json<Value>) -> Response {
     if let Some(m) = body["model"].as_str().filter(|m| !m.is_empty()) {
+        // the engine the role runs on (a root role: the root's models), a new role's Claude Code
         let harness = body["harness"].as_str().map(String::from).unwrap_or_else(|| {
-            agent(&st, &name).and_then(|a| a.harness).unwrap_or_else(|| if name == "coordinator" { "root" } else { "claude" }.into())
+            let ps = st.config.profiles.read().unwrap();
+            match ps.get(&name) {
+                Some(p) => ps.home_harness(p).unwrap_or_else(|| "root".into()),
+                None => if name == "coordinator" { "root" } else { "claude" }.into(),
+            }
         });
         let offered = models_for(&st, &harness);
         // a harness whose list is only "default" (not logged in, list not read) takes any id
@@ -9704,6 +9707,59 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         clear_usage();
         let (res, _) = r.turn(fix["id"].as_str().unwrap(), "again").await;
         assert_eq!(message_text(&res.expect("claude back")), "CLAUDE-SERVED");
+    }
+
+    /// 11-30 (owner's rule: what the settings say is what runs): the settings page — the roles list
+    /// and a role's page — shows the engine a new session of the role really starts on. A role left
+    /// on the built-in root default starts on Antigravity (11-29 policy), so it SHOWS Antigravity
+    /// (it showed "root"); a role the owner set on the root shows and runs root. Saving a field of
+    /// such a role keeps it where it runs (the save used to write `harness: "root"`, which now
+    /// means the owner's root), and a root role's model is checked against the root's models.
+    #[tokio::test]
+    async fn settings_show_the_engine_a_role_really_runs_on() {
+        let (adir, ps) = agents(
+            "shown",
+            r#"{"agent":{"junior":{"harness":"root","model":"glm-5.3-flash"},"fix":{"harness":"claude","model":"opus"}}}"#,
+        );
+        let (st, sdir) = fb_app("http://127.0.0.1:1".into(), ps, vec!["glm-5.3-flash".into(), "glm-5.3".into()]);
+        let body = |r: Response| async move {
+            assert_eq!(r.status(), StatusCode::OK, "refused");
+            serde_json::from_slice::<Value>(&axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap()).unwrap()
+        };
+        let shown = |name: &'static str| {
+            let st = st.clone();
+            async move {
+                let page = body(get_agent(State(st.clone()), Path(name.into())).await).await;
+                let list = list_agents(State(st.clone())).await.0;
+                let row = list.as_array().unwrap().iter().find(|a| a["name"] == name).cloned().unwrap();
+                (page, row["harness"].as_str().unwrap_or("root").to_string())
+            }
+        };
+        let runs = |name: &str| new_session(&st, &format!("a {name}"), None, Some(name), None, None)["engine"].as_str().unwrap().to_string();
+        // every role: the page, the list and a new session agree
+        for (name, want) in [("junior", "root"), ("fix", "claude"), ("build", "antigravity"), ("marketer", "antigravity"), ("research", "antigravity")] {
+            let (page, row) = shown(name).await;
+            assert_eq!((page["harness"].as_str().unwrap(), row.as_str(), runs(name).as_str()), (want, want, want), "{name}: page, list, new session");
+        }
+        // the unset build's page: Antigravity's fields and models, its chain walked from Antigravity
+        let (page, _) = shown("build").await;
+        assert_eq!(page["customizable"], json!(["description", "model", "fallback"]));
+        assert!(page["fallback_effective"].as_array().unwrap().iter().all(|e| e.as_str().unwrap().starts_with("antigravity/")), "{}", page["fallback_effective"]);
+        // saving its description keeps it on Antigravity (shown, run and written)
+        body(put_agent(State(st.clone()), Path("build".into()), Json(json!({ "description": "one concrete task" }))).await).await;
+        assert_eq!((shown("build").await.1, runs("build")), ("antigravity".to_string(), "antigravity".to_string()));
+        let raw: Value = serde_json::from_slice(&std::fs::read(adir.join("agents.json")).unwrap()).unwrap();
+        assert_eq!(raw["agent"]["build"]["harness"], "antigravity", "the file says what runs");
+        // the owner picks the root for the research role: it shows and runs root
+        body(put_agent(State(st.clone()), Path("research".into()), Json(json!({ "harness": "root" }))).await).await;
+        assert_eq!((shown("research").await.1, runs("research")), ("root".to_string(), "root".to_string()));
+        // a root role's model is one of the root's (it was checked against Claude Code's list)
+        let j = body(put_agent(State(st.clone()), Path("junior".into()), Json(json!({ "model": "glm-5.3" }))).await).await;
+        assert_eq!((j["harness"].as_str(), j["model"].as_str()), (Some("root"), Some("glm-5.3")));
+        let s = new_session(&st, "junior after edit", None, Some("junior"), None, None);
+        assert_eq!((s["engine"].as_str(), s["model"]["id"].as_str()), (Some("root"), Some("glm-5.3")));
+        let _ = std::fs::remove_dir_all(&adir);
+        let _ = std::fs::remove_dir_all(&sdir);
     }
 }
 
