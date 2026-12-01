@@ -884,14 +884,42 @@ impl Profiles {
         self.by_name.get(Self::resolve(name))
     }
 
+    /// The role's engine is set in the owner's agents file (the settings page writes it with every
+    /// save of the role), not only the built-in default: `harness: "root"` there is the owner's pick.
+    pub fn engine_set(&self, name: &str) -> bool {
+        self.raw["agent"][Self::resolve(name)]["harness"].as_str().is_some_and(|h| !h.trim().is_empty())
+    }
+
+    /// The role runs on the root engine: the coordinator, or a role whose own settings name the
+    /// root (owner 11-30, the junior). Every other role is kept off it (11-29 policy).
+    pub fn runs_on_root(&self, name: &str) -> bool {
+        let name = Self::resolve(name);
+        name == "coordinator" || (self.get(name).is_some_and(|p| p.harness.is_none()) && self.engine_set(name))
+    }
+
+    /// The engine a role's sessions start on (`None` = the root) — what its settings show (owner
+    /// 11-30: "what the settings say is what runs"): its own harness; the root when it runs there;
+    /// a role left on the built-in root default starts on Antigravity (11-29), so it says so.
+    pub fn home_harness(&self, p: &Profile) -> Option<String> {
+        match &p.harness {
+            Some(h) => Some(h.clone()),
+            None if self.runs_on_root(&p.name) => None,
+            None => Some("antigravity".into()),
+        }
+    }
+
     /// `GET /agent` shape (opencode): `[{name, mode, description}]`, plus our extras.
     pub fn catalog(&self) -> Value {
         Value::Array(
             self.by_name
                 .values()
                 .map(|p| {
+                    // the engine and model a session of it starts on (a role kept off the root:
+                    // Antigravity's default model, not a root model it never runs)
+                    let home = self.home_harness(p);
+                    let model = if p.harness.is_none() && home.is_some() { None } else { p.model.clone() };
                     json!({ "name": p.name, "mode": p.mode, "description": p.description,
-                        "model": p.model, "variant": p.variant, "steps": p.steps, "sessions": p.sessions, "harness": p.harness,
+                        "model": model, "variant": p.variant, "steps": p.steps, "sessions": p.sessions, "harness": home,
                         "fallback": fallback_json(p), "pinned": p.pinned, "force": p.force })
                 })
                 .collect(),
@@ -942,21 +970,24 @@ impl Profiles {
             return None; // an engine, not a role (GET /engine)
         }
         let p = self.get(name)?;
-        let root = p.harness.is_none();
+        // what a session of it starts on (`home_harness`): shown as it runs
+        let home = self.home_harness(p);
+        let root = home.is_none();
+        let model = if p.harness.is_none() && !root { None } else { p.model.clone() };
         let tools: serde_json::Map<String, Value> = TOOLS.iter().map(|t| ((*t).to_string(), json!(root && p.declared_tools().contains(t)))).collect();
         let simple = p.rules.iter().all(|r| r.pattern == "*");
         Some(json!({
             "name": p.name, "description": p.description, "builtin": Self::builtin(&p.name),
-            "harness": p.harness.clone().unwrap_or_else(|| "root".into()),
+            "harness": home.clone().unwrap_or_else(|| "root".into()),
             "fallback": fallback_json(p), "pinned": p.pinned, "force": p.force,
-            "model": p.model, "variant": p.variant, "prompt": p.prompt, "prompt_lite": p.prompt_lite,
+            "model": model, "variant": p.variant, "prompt": p.prompt, "prompt_lite": p.prompt_lite,
             "steps": p.steps, "fold": p.fold, "sessions": p.sessions && root, "tools": tools,
             // pattern rules (bash allowlists…) are shown, not flattened, until the user edits tools
             "rules": if simple { Value::Null } else { json!(p.rules.iter().map(|r| json!({ "permission": r.permission, "pattern": r.pattern,
                 "action": if r.allow { "allow" } else { "deny" } })).collect::<Vec<_>>()) },
             "locked": if p.name == "coordinator" { json!(["tools", "harness", "sessions", "fold", "fallback"]) } else { json!([]) },
             "customizable": if root { json!(["description", "model", "variant", "prompt", "prompt_lite", "tools", "steps", "sessions", "fallback"]) }
-                else if p.harness.as_deref() == Some("claude") { json!(["description", "model", "prompt", "fallback"]) } else { json!(["description", "model", "fallback"]) },
+                else if home.as_deref() == Some("claude") { json!(["description", "model", "prompt", "fallback"]) } else { json!(["description", "model", "fallback"]) },
             "fallback_cap": FALLBACK_CAP,
         }))
     }
@@ -987,6 +1018,13 @@ impl Profiles {
             fallback_chain: Vec::new(), fallback_off: false, pinned: false, force: false, prompt_lite: None,
         });
         let door = name == "coordinator";
+        // a role left on the built-in root default runs on Antigravity (and its settings say so):
+        // a save that does not move it keeps it there — written down, since a written `root` is
+        // the owner's own root (11-30). Its model was never run there: Antigravity's default.
+        if body["harness"].as_str().is_none() && p.harness.is_none() && !door && !self.runs_on_root(name) {
+            p.harness = Some("antigravity".into());
+            p.model = None;
+        }
         if let Some(h) = body["harness"].as_str() {
             if door && h != "root" {
                 return Err("the coordinator runs on the root".into());
@@ -1770,8 +1808,12 @@ mod tests {
         }
         let d = ps.detail("marketer").unwrap();
         assert_eq!(d["builtin"], true);
-        assert_eq!(d["harness"], "root");
-        assert_eq!(d["sessions"], true);
+        // its built-in default is the root, which the 11-29 policy keeps it off: its sessions start
+        // on Antigravity, and the settings show that (11-30: what the settings say is what runs) —
+        // a harness brings its own tools, no session_* ones
+        assert_eq!(d["harness"], "antigravity");
+        assert_eq!(d["sessions"], false);
+        assert!(!ps.runs_on_root("marketer") && ps.home_harness(m).as_deref() == Some("antigravity"));
         assert!(ps.remove("marketer").is_err(), "built-in marketer cannot be deleted");
 
         let with_dir = marketer_profile_in(Some("/home/u/Work/root-coord-pwa/artifacts/"));

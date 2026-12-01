@@ -54,11 +54,10 @@ pub fn schemas(profiles: &crate::profiles::Profiles) -> Vec<Value> {
           json!({ "query": s("words describing the topic, project or task"), "limit": { "type": "integer", "description": "max results (default 8)" },
                   "archived": { "type": "boolean", "description": "include closed sessions" } }), &["query"]),
         f("session_start", "Start a new session under you with a self-contained brief. It works in the background and reports back to you; do not wait for it.",
-          json!({ "title": s("short topic title, 2-6 words, unique"), "agent": s(&format!("the role, from the work — {}", offer.join(" · "))),
+          json!({ "title": s("short topic title, 2-6 words, unique"), "agent": s(&format!("the role, from the work — its settings pick the engine and model (the owner's), never you — {}", offer.join(" · "))),
                   "brief": s("self-contained instructions: goal, constraints, paths, what done means, needed facts"),
-                  "engine": s("optional: what runs it — root · claude (Claude Code) · antigravity (Antigravity); only when the user names one, else the role's own default"),
                   "root": s("optional: another root (machine) to run it on — see the roots line of the [tree] view"),
-                  "model": s("optional model id"), "variant": s("optional thinking: high | low | off"),
+                  "variant": s("optional thinking: high | low | off"),
                   "attach": { "type": "boolean", "description": "true = the files in the user's current message (screenshots, documents) go to this session, unedited" },
                   "from": s("optional: start as a COPY of this conversation — a terminal session (term:…) or a session here on Claude Code/opencode/Antigravity — with its whole context; the original is never written (use it when the owner has it open in their terminal)") }), &["title", "agent", "brief"]),
         f("session_send", "Send a message or follow-up instruction to an existing session (its context is kept). It reports back when done. A terminal session (term:…) gets it typed into the owner's terminal when that is possible, else it continues here under you.",
@@ -294,10 +293,6 @@ async fn run_remote(st: &AppState, caller: &str, name: &str, input: &Value) -> O
         let (title, brief) = (input["title"].as_str().unwrap_or("work"), input["brief"].as_str().unwrap_or_default());
         let asked = input["agent"].as_str().or(input["profile"].as_str()).unwrap_or("build").trim();
         let profile = crate::profiles::Profiles::resolve(asked);
-        let engine = match engine_of_input(input, asked) {
-            Ok(e) => e,
-            Err(o) => return Some(o),
-        };
         if brief.trim().is_empty() {
             return Some(err("brief required".into()));
         }
@@ -313,11 +308,13 @@ async fn run_remote(st: &AppState, caller: &str, name: &str, input: &Value) -> O
             Err(o) => return Some(o),
         };
         let title = unique_title(&st.sessions.lock().unwrap(), title);
-        return Some(match crate::peers::start(st, caller, root, &title, profile, engine, brief, parts, input["model"].as_str(), input["variant"].as_str(), hops).await {
+        // what the caller names never travels: that root's role settings pick (owner 11-30)
+        let picks = crate::caller_engine_picks(caller, profile, input["engine"].as_str(), input["model"].as_str(), Some(asked));
+        return Some(match crate::peers::start(st, caller, root, &title, profile, None, brief, parts, None, input["variant"].as_str(), hops).await {
             Ok(pid) => {
                 publish(st, "tree.updated", json!({ "sessionID": pid, "parentID": caller }));
-                let on = engine.map(|e| format!(" on {e}")).unwrap_or_default();
-                ok(format!("STARTED, NOT DONE YET: id={pid} \"{title}\" ({profile}{on}) on root {root} reports back when finished. Tell the user it is on its way (→ {title}); never say it is done."))
+                let note = crate::ignored_line(&picks, profile, None);
+                ok(format!("STARTED, NOT DONE YET: id={pid} \"{title}\" ({profile}) on root {root} reports back when finished. Tell the user it is on its way (→ {title}); never say it is done.{note}"))
             }
             Err(e) => err(format!("could not start on {root}: {e}")),
         });
@@ -478,10 +475,6 @@ fn start(st: &AppState, caller: &str, input: &Value) -> Out {
         return err(RELAY_REFUSED.into());
     }
     let raw = input["agent"].as_str().or(input["profile"].as_str()).unwrap_or("build").trim();
-    let engine = match engine_of_input(input, raw) {
-        Ok(e) => e,
-        Err(o) => return o,
-    };
     let Some(prof) = crate::agent(st, raw) else {
         let agents = st.config.profiles.read().unwrap();
         let known: Vec<&str> = agents.by_name.keys().map(String::as_str).filter(|n| *n != "coordinator").collect();
@@ -506,12 +499,10 @@ fn start(st: &AppState, caller: &str, input: &Value) -> Out {
         }
         unique_title(&sessions, input["title"].as_str().unwrap_or("work"))
     };
-    let model = input["model"].as_str().filter(|m| !m.is_empty());
     let variant = input["variant"].as_str().filter(|v| !v.is_empty());
-    if let Some(e) = crate::start_glm_refusal(st, &title, Some(&profile), engine, model) {
-        return err(e);
-    }
-    let info = crate::new_session_on(st, &title, Some(caller), Some(&profile), engine, model, variant);
+    // the role's settings pick the engine and model, never the caller (owner 11-30)
+    let picks = crate::caller_engine_picks(caller, &profile, input["engine"].as_str(), input["model"].as_str(), Some(raw));
+    let info = crate::new_session_on(st, &title, Some(caller), Some(&profile), None, None, variant);
     let sid = info["id"].as_str().unwrap_or_default().to_string();
     let on = info["engine"].as_str().filter(|e| *e != "root").map(|e| format!(" on {e}")).unwrap_or_default();
     let hops = crate::roots::hops_here(st, caller);
@@ -540,20 +531,8 @@ fn start(st: &AppState, caller: &str, input: &Value) -> Out {
         return err(format!("created {sid} but could not post the brief ({:?})", e.status()));
     }
     publish(st, "tree.updated", json!({ "sessionID": sid, "parentID": caller }));
-    ok(format!("STARTED, NOT DONE YET: id={sid} \"{title}\" ({profile}{on}) is starting on it and reports back when finished. Tell the user it is on its way (→ {title}); never say it is done."))
-}
-
-/// The engine a `session_start` asks for (roles rework 11-22): its `engine`, else the engine an old
-/// engine-agent word as the agent names (`claude` → Claude Code, `agy` → Antigravity), else none
-/// (the role's default). An engine that is not one is refused, with the list.
-fn engine_of_input(input: &Value, agent: &str) -> Result<Option<&'static str>, Out> {
-    match input["engine"].as_str().map(str::trim).filter(|e| !e.is_empty()) {
-        Some(e) => match crate::profiles::engine_name(e) {
-            Some(n) => Ok(Some(n)),
-            None => Err(err(format!("unknown engine {e:?}; known: root, claude (Claude Code), antigravity (Antigravity)"))),
-        },
-        None => Ok(crate::profiles::legacy_engine(agent)),
-    }
+    let note = crate::ignored_line(&picks, &profile, Some(&info));
+    ok(format!("STARTED, NOT DONE YET: id={sid} \"{title}\" ({profile}{on}) is starting on it and reports back when finished. Tell the user it is on its way (→ {title}); never say it is done.{note}"))
 }
 
 // ── what only the owner gives (11-18) ────────────────────────────────────────────────────────
@@ -1847,10 +1826,12 @@ async fn start_from(st: &AppState, caller: &str, input: &Value, from: &str) -> O
         (kind, id, cwd, title)
     };
     let title = input["title"].as_str().map(str::trim).filter(|t| !t.is_empty()).map(String::from).unwrap_or(title);
+    // the copy runs on the conversation's own engine; a model the caller names is set aside (11-30)
+    let picks = crate::caller_engine_picks(caller, "copy", input["engine"].as_str(), input["model"].as_str(), None);
     let opts = crate::AttachOpts {
         parent: Some(caller.to_string()),
         title: Some(title.clone()),
-        model: input["model"].as_str().filter(|m| !m.is_empty()).map(String::from),
+        model: None,
         fork: true,
         ..Default::default()
     };
@@ -1869,8 +1850,9 @@ async fn start_from(st: &AppState, caller: &str, input: &Value, from: &str) -> O
     }
     publish(st, "tree.updated", json!({ "sessionID": sid, "parentID": caller }));
     ok(format!(
-        "STARTED, NOT DONE YET: id={sid} \"{t}\" — a copy of the owner's {} conversation (its whole context; theirs is untouched) — is on it and reports back when finished. Tell the user it is on its way (→ {t}); never say it is done.",
-        term_label(&kind)
+        "STARTED, NOT DONE YET: id={sid} \"{t}\" — a copy of the owner's {} conversation (its whole context; theirs is untouched) — is on it and reports back when finished. Tell the user it is on its way (→ {t}); never say it is done.{}",
+        term_label(&kind),
+        crate::ignored_line(&picks, "the copy", Some(&info))
     ))
 }
 

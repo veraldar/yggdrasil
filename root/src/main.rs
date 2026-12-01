@@ -617,8 +617,52 @@ fn is_glm(model: &str) -> bool {
     model.to_ascii_lowercase().contains("glm")
 }
 
-fn root_barred_for_role(role: &str) -> bool {
-    role != "coordinator"
+/// Owner 11-30 (the junior role: "the role was set with root and GLM, and that's how it should
+/// have run"): a role whose OWN settings put it on the root runs there. The bar keeps every other
+/// way onto the root shut: a caller naming the root, an automatic fallback, a role left on the
+/// built-in default (nothing set: it starts on Antigravity, `new_session_on`).
+/// (`Profiles::runs_on_root` — the same rule the settings page shows, `home_harness`.)
+fn root_barred_for_role(st: &AppState, role: &str) -> bool {
+    !st.config.profiles.read().unwrap().runs_on_root(role)
+}
+
+/// Owner 11-30 ("you shouldn't be able to choose — the fallback mechanism chooses, or me when I set
+/// it"): a session never picks the engine or model of a session it starts; the ROLE's settings do,
+/// then the role's fallback chain at run time. What a calling session names anyway — an `engine`,
+/// a `model`, an old engine word as the agent (`claude`, `agy`) — is set aside: logged here, and
+/// the list comes back for the caller's answer (`ignored_line`). The owner's own picks (the app's
+/// new-session sheet, a session's engine switch, the role settings) never pass through here.
+fn caller_engine_picks(caller: &str, role: &str, engine: Option<&str>, model: Option<&str>, agent_word: Option<&str>) -> Vec<String> {
+    let mut picks = Vec::new();
+    if let Some(e) = engine.map(str::trim).filter(|e| !e.is_empty()) {
+        picks.push(format!("engine={e}"));
+    }
+    if let Some(m) = model.map(str::trim).filter(|m| !m.is_empty()) {
+        picks.push(format!("model={m}"));
+    }
+    if let Some(w) = agent_word.map(str::trim).filter(|w| profiles::legacy_engine(w).is_some()) {
+        picks.push(format!("agent={w} (an engine, not a role)"));
+    }
+    if !picks.is_empty() {
+        eprintln!("engine lockout: session {caller} named {} for a {role} session — ignored, the role's settings decide", picks.join(" "));
+    }
+    picks
+}
+
+/// What the caller reads about the picks it named (empty when it named none): ignored, and what
+/// runs the session instead (`None`: a session on another root — that root's role settings).
+fn ignored_line(picks: &[String], role: &str, info: Option<&Value>) -> String {
+    if picks.is_empty() {
+        return String::new();
+    }
+    let runs = match info {
+        Some(i) => format!("{role} runs on {}/{}", i["engine"].as_str().unwrap_or("?"), i["model"]["id"].as_str().unwrap_or("?")),
+        None => format!("that root's {role} settings decide"),
+    };
+    format!(
+        " NOTE: {} ignored — a session runs on its role's settings ({runs}), then the role's fallback chain; only the owner changes a session's engine, in the app.",
+        picks.join(", ")
+    )
 }
 
 fn glm_refusal(role: &str, what: &str) -> String {
@@ -1031,9 +1075,10 @@ fn new_session_on(st: &AppState, title: &str, parent: Option<&str>, agent: Optio
         }
     };
     let mut model_id = engine_model(st, prof, kind, model, engine.is_some() || legacy.is_some());
-    // glm is the coordinator's alone: a role whose own default lands on the root's glm starts on
-    // Antigravity neon instead (an explicit engine=root request is refused by the callers)
-    let kind = if kind.is_none() && root_barred_for_role(&pname) {
+    // glm is the coordinator's — and a role's whose own settings name the root (the junior, 11-30):
+    // a role left on the built-in root default starts on Antigravity neon instead (an explicit
+    // engine=root request for a barred role is refused by the callers)
+    let kind = if kind.is_none() && root_barred_for_role(st, &pname) {
         eprintln!("engine policy: role {pname} defaulted to the root ({model_id}) — starting it on antigravity");
         model_id = engine_model(st, prof, Some(harness::Kind::Antigravity), None, true);
         Some(harness::Kind::Antigravity)
@@ -1082,28 +1127,37 @@ async fn create_session(State(st): State<AppState>, body: Option<Json<Value>>) -
     if is_main_title(title) && (body["report_to"].is_object() || body["root"].as_str().is_some_and(|r| !r.is_empty())) {
         return bad_request("[MAIN] is each computer's own — pick another title");
     }
+    let mut agent_asked = body["agent"].as_str();
+    let mut model = body["model"].as_str().or(body["model"]["id"].as_str());
+    let mut engine = body["engine"].as_str().filter(|e| !e.is_empty());
+    // a session making a child over HTTP (a lead on a harness: `parentID` — the app's sheet never
+    // sends one) is a calling session like any: what it names is set aside, the role decides
+    let mut ignored = Vec::new();
+    if let Some(parent) = body["parentID"].as_str().filter(|p| !p.is_empty()) {
+        let role = agent_asked.map(profiles::Profiles::resolve).unwrap_or("build");
+        ignored = caller_engine_picks(parent, role, engine, model, agent_asked);
+        (engine, model, agent_asked) = (None, None, agent_asked.map(profiles::Profiles::resolve));
+    }
     // the phone starts a session on another root (the roots sheet): made there, a proxy here
     if let Some(root) = body["root"].as_str().filter(|r| !r.is_empty() && *r != st.config.peers.me) {
         if body["report_to"].is_object() {
             return bad_request("a session another root asks for runs here (no root)");
         }
-        return match roots::create_remote(&st, root, title, body["agent"].as_str(), body["engine"].as_str().filter(|e| !e.is_empty())).await {
+        return match roots::create_remote(&st, root, title, agent_asked, engine).await {
             Ok(info) => Json(info).into_response(),
             Err(e) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": e }))).into_response(),
         };
     }
-    let model = body["model"].as_str().or(body["model"]["id"].as_str());
-    let engine = body["engine"].as_str().filter(|e| !e.is_empty());
     if let Some(e) = engine.filter(|e| profiles::engine_name(e).is_none()) {
         return bad_request(&format!("unknown engine {e:?} (root | claude | antigravity | opencode | codex)"));
     }
     if engine.is_some_and(|e| profiles::engine_name(e) != Some("root")) && is_main_title(title) {
         return bad_request("MAIN runs on the root");
     }
-    if let Some(e) = start_glm_refusal(&st, title, body["agent"].as_str(), engine, model) {
+    if let Some(e) = start_glm_refusal(&st, title, agent_asked, engine, model) {
         return bad_request(&e);
     }
-    let mut info = new_session_on(&st, title, body["parentID"].as_str(), body["agent"].as_str(), engine, model, body["variant"].as_str());
+    let mut info = new_session_on(&st, title, body["parentID"].as_str(), agent_asked, engine, model, body["variant"].as_str());
     // deploy-rule pinning: a pinned session never falls back to another harness on quota
     if body["pinned"] == true {
         let id = info["id"].as_str().unwrap_or_default().to_string();
@@ -1139,6 +1193,9 @@ async fn create_session(State(st): State<AppState>, body: Option<Json<Value>>) -
         }) {
             return Json(i).into_response();
         }
+    }
+    if !ignored.is_empty() {
+        info["ignored"] = json!(ignored); // the answer only: what the caller named and was set aside
     }
     Json(info).into_response()
 }
@@ -2220,7 +2277,7 @@ async fn switch_model(State(st): State<AppState>, Path(id): Path<String>, Json(b
     {
         let info = st.sessions.lock().unwrap().get(&id).map(|s| s.info.clone()).unwrap_or(Value::Null);
         let role = profile_of(&st, &info).name;
-        if root_barred_for_role(&role) && (engine_of(&st, &info).is_none() || is_glm(mid)) {
+        if root_barred_for_role(&st, &role) && (engine_of(&st, &info).is_none() || is_glm(mid)) {
             return bad_request(&glm_refusal(&role, &format!("model {mid}")));
         }
     }
@@ -2320,7 +2377,7 @@ async fn switch_agent(State(st): State<AppState>, Path(id): Path<String>, Json(b
     let home = target.harness.as_deref().and_then(harness::Kind::parse) == on;
     let stamp = (home && profiles::legacy_engine(name).is_none()).then(|| agent_model_stamp(&st, &target)).filter(|_| target.model.is_some() || (on.is_none() && target.variant.is_some()));
     if let Some(m) = stamp.as_ref().and_then(|m| m["id"].as_str()) {
-        if root_barred_for_role(&target.name) && (on.is_none() || is_glm(m)) {
+        if root_barred_for_role(&st, &target.name) && (on.is_none() || is_glm(m)) {
             return bad_request(&glm_refusal(&target.name, &format!("its default model {m}")));
         }
     }
@@ -2367,7 +2424,7 @@ pub(crate) fn start_glm_refusal(st: &AppState, title: &str, agent: Option<&str>,
         return None;
     }
     let role = agent.filter(|a| crate::agent(st, a).is_some()).unwrap_or("build");
-    root_barred_for_role(role).then(|| glm_refusal(role, "engine=root"))
+    root_barred_for_role(st, role).then(|| glm_refusal(role, "engine=root"))
 }
 
 /// Moves a session onto `engine` (see `switch_engine`); `Err` = the refusal to answer.
@@ -2394,7 +2451,7 @@ fn set_engine(st: &AppState, id: &str, engine: &str, model: Option<&str>) -> Res
     }
     let role = profile_of(st, &info);
     let model_id = engine_model(st, Some(&role), kind, model, true);
-    if kind.is_none() && root_barred_for_role(&role.name) {
+    if kind.is_none() && root_barred_for_role(st, &role.name) {
         return Err(bad_request(&glm_refusal(&role.name, &format!("moving to the root ({model_id})"))));
     }
     with_session(st, id, |s| {
@@ -2556,8 +2613,10 @@ async fn get_agent(State(st): State<AppState>, Path(name): Path<String>) -> Resp
             // preamble, the AGENTS.md chain, then the role (+ the intent section); a lite model, if
             // this root serves one, reads the short role
             let prof = agent(&st, &name).expect("detail implies the agent");
+            // the engine its sessions start on (what the page shows), not only the one it names
+            let home = st.config.profiles.read().unwrap().home_harness(&prof);
             let shared = shared_prompt(&st);
-            d["system"] = json!(match &prof.harness {
+            d["system"] = json!(match &home {
                 None => ["full", "lite"]
                     .iter()
                     .filter_map(|t| {
@@ -2583,8 +2642,9 @@ async fn get_agent(State(st): State<AppState>, Path(name): Path<String>) -> Resp
             d["model_labels"] = json!(st.harness_labels.lock().unwrap().clone());
             // what the chain resolves to on this root for a session on the role's own engine
             // (an automatic chain's one entry; a root model this root lacks → its best one)
-            let own = prof.harness.as_deref().and_then(harness::Kind::parse);
-            let from = Target { engine: own, model: match own { None => prof.model.clone().filter(|m| root_serves(&st, m)).unwrap_or_else(|| st.config.model.clone()), Some(k) => harness_model_or_default(&st, k, prof.model.as_deref()) }, variant: None };
+            let own = home.as_deref().and_then(harness::Kind::parse);
+            let own_model = if prof.harness.is_none() && own.is_some() { None } else { prof.model.as_deref() };
+            let from = Target { engine: own, model: match own { None => prof.model.clone().filter(|m| root_serves(&st, m)).unwrap_or_else(|| st.config.model.clone()), Some(k) => harness_model_or_default(&st, k, own_model) }, variant: None };
             d["fallback_effective"] = json!(if is_pinned_for_fallback(&json!({}), &prof) { Vec::new() } else { effective_chain(&st, &prof, &from).iter().map(Target::show).collect::<Vec<_>>() });
             Json(d).into_response()
         }
@@ -2595,8 +2655,13 @@ async fn get_agent(State(st): State<AppState>, Path(name): Path<String>) -> Resp
 /// `PUT /agent/:name` — create or edit (partial body); answers the new detail.
 pub(crate) async fn put_agent(State(st): State<AppState>, Path(name): Path<String>, Json(body): Json<Value>) -> Response {
     if let Some(m) = body["model"].as_str().filter(|m| !m.is_empty()) {
+        // the engine the role runs on (a root role: the root's models), a new role's Claude Code
         let harness = body["harness"].as_str().map(String::from).unwrap_or_else(|| {
-            agent(&st, &name).and_then(|a| a.harness).unwrap_or_else(|| if name == "coordinator" { "root" } else { "claude" }.into())
+            let ps = st.config.profiles.read().unwrap();
+            match ps.get(&name) {
+                Some(p) => ps.home_harness(p).unwrap_or_else(|| "root".into()),
+                None => if name == "coordinator" { "root" } else { "claude" }.into(),
+            }
         });
         let offered = models_for(&st, &harness);
         // a harness whose list is only "default" (not logged in, list not read) takes any id
@@ -4477,9 +4542,10 @@ async fn run_turn(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_ms: u
     let mut fb_steps: Vec<Value> = Vec::new();
     let outcome = {
         let fut = async {
-            // glm is the coordinator's alone: a session of any other role that would be served
-            // glm (an old root session, a stamp left by an earlier release) stops here, named
-            if first.engine.is_none() && root_barred_for_role(&prof.name) {
+            // glm is the coordinator's alone (and a role's whose own settings name the root): a
+            // session of any other role that would be served glm (an old root session, a stamp
+            // left by an earlier release) stops here, named
+            if first.engine.is_none() && root_barred_for_role(st, &prof.name) {
                 return Err(glm_refusal(&prof.name, &format!("this session's engine root/{}", first.model)));
             }
             // moves the turn onto `to`: the home engine parked, the step on record, the streamed
@@ -7294,7 +7360,11 @@ mod image_tests {
         // the role's default moves later: a session keeps the engine it was stamped with
         st.config.profiles.write().unwrap().upsert("lead", &json!({"harness": "root", "model": "glm-5.2"})).unwrap();
         assert_eq!(engine_of(&st, &info_of(&st, lead["id"].as_str().unwrap())), Some(harness::Kind::Claude));
-        assert_eq!(new_session(&st, "a new lead", None, Some("lead"), None, None)["engine"], "antigravity", "a role defaulting to the root's glm starts off it");
+        // ... and a new one starts where the owner set the role: their own root · glm-5.2 (11-30:
+        // "the role was set with root and GLM, and that's how it should have run"); a role left on
+        // the built-in root default still starts off it (the build above)
+        let fresh = new_session(&st, "a new lead", None, Some("lead"), None, None);
+        assert_eq!((fresh["engine"].as_str(), fresh["model"]["id"].as_str()), (Some("root"), Some("glm-5.2")), "the owner's setting runs");
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&sdir);
     }
@@ -9413,6 +9483,282 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         let all = list_agents(State(st.clone())).await.0;
         assert!(all.as_array().unwrap().iter().any(|a| a["name"] == "build" && a["fallback"] == json!(["antigravity/gemini-4-neon-medium"])));
         let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&sdir);
+    }
+
+    /// 11-30 "junior canary": the owner set the junior role to root · glm-5.3-flash, yet the
+    /// coordinator's `session_start` (no engine named) started it on antigravity/gemini-4-neon-high —
+    /// out on quota for days, no glm to fall back to. A session's engine is its ROLE's settings: an
+    /// engine, model or old engine word a calling session names is ignored (said in the tool's answer
+    /// and logged); when the role's engine is out its chain takes the turn; the owner's own picks (the
+    /// app's POST /session, a session's engine switch, a role's settings) stay theirs.
+    /// The rig: a mock root upstream (records the models it serves), fake `agy` and `claude` that
+    /// answer, the roles of the owner's file, and MAIN to call `session_start` from.
+    struct RoleRig {
+        st: AppState,
+        main: String,
+        seen: Arc<Mutex<Vec<String>>>,
+        srv: tokio::task::JoinHandle<()>,
+        dirs: Vec<PathBuf>,
+        orig_path: String,
+    }
+
+    impl Drop for RoleRig {
+        fn drop(&mut self) {
+            clear_usage();
+            // SAFETY: the test holds harness::TEST_PATH_LOCK while the rig lives
+            unsafe { std::env::set_var("PATH", &self.orig_path) };
+            unsafe { std::env::remove_var("YGG_FALLBACK_WAIT_MAX_MIN") };
+            self.srv.abort();
+            for d in &self.dirs {
+                let _ = std::fs::remove_dir_all(d);
+            }
+        }
+    }
+
+    /// Call with harness::TEST_PATH_LOCK held (PATH and the usage table are process-wide).
+    async fn role_rig(tag: &str) -> RoleRig {
+        clear_usage();
+        let orig_path = std::env::var("PATH").unwrap_or_default();
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let sm = seen.clone();
+        let mock = Router::new().route(
+            "/chat/completions",
+            post(move |Json(body): Json<Value>| {
+                let sm = sm.clone();
+                async move {
+                    let m = body["model"].as_str().unwrap_or_default().to_string();
+                    sm.lock().unwrap().push(m.clone());
+                    Json(json!({ "choices": [{ "message": { "role": "assistant", "content": format!("SERVED-BY-ROOT:{m}") } }] }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+        let tmp = std::env::temp_dir().join(format!("ygg-role-engine-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let bin = tmp.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(
+            bin.join("agy"),
+            "#!/bin/sh\ncat >/dev/null\necho '{\"event\":\"init\",\"conversation_id\":\"agy-r\"}'\necho '{\"event\":\"result\",\"result\":{\"conversation_id\":\"agy-r\",\"status\":\"SUCCESS\",\"response\":\"AGY-SERVED\"}}'\n",
+        )
+        .unwrap();
+        std::fs::write(bin.join("claude"), "#!/bin/sh\ncat >/dev/null\necho '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"CLAUDE-SERVED\",\"session_id\":\"cc-r\"}'\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for b in ["agy", "claude"] {
+                std::fs::set_permissions(bin.join(b), std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        // SAFETY: serialized by harness::TEST_PATH_LOCK (held by the caller)
+        unsafe { std::env::set_var("PATH", format!("{}:{}", bin.display(), orig_path)) };
+        unsafe { std::env::set_var("YGG_FALLBACK_WAIT_MAX_MIN", "0") };
+        // the owner's file, as on omarchy 11-30: junior on the root's glm-5.3-flash
+        let (adir, ps) = agents(
+            tag,
+            r#"{"agent":{
+                "junior":{"harness":"root","model":"glm-5.3-flash"},
+                "junior_fb":{"harness":"root","model":"glm-5.3-flash","fallback":["agy/gemini-4-neon-high"]},
+                "fix":{"harness":"claude","model":"opus","fallback":["agy/gemini-4-neon-high"]},
+                "lead":{"harness":"claude","model":"opus"},
+                "build":{"harness":"claude","model":"sonnet"}
+            }}"#,
+        );
+        let (st, sdir) = fb_app(format!("http://{addr}"), ps, vec!["glm-5.3-flash".into(), "glm-5.3".into()]);
+        let main = new_session(&st, "[MAIN]", None, None, None, None)["id"].as_str().unwrap().to_string();
+        RoleRig { st, main, seen, srv, dirs: vec![tmp, adir, sdir], orig_path }
+    }
+
+    impl RoleRig {
+        /// MAIN's `session_start` → (the tool's answer, the session it made).
+        async fn start(&self, input: Value) -> (String, Value) {
+            let out = tree::run(&self.st, &self.main, "session_start", &input).await;
+            let title = input["title"].as_str().unwrap();
+            let info = self.st.sessions.lock().unwrap().values().find(|s| s.info["title"] == title).map(|s| s.info.clone()).unwrap_or(Value::Null);
+            (out.output, info)
+        }
+
+        /// One owner turn on `sid` → (its result, the session after it).
+        async fn turn(&self, sid: &str, text: &str) -> (Result<Value, String>, Value) {
+            let umsg = make_message(sid, "user", vec![text_part(text)]);
+            let tid = umsg["info"]["id"].as_str().unwrap().to_string();
+            with_session(&self.st, sid, |s| s.messages.push(umsg));
+            let (tx, _rx) = mpsc::channel(64);
+            let res = run_turn(&self.st, sid, &tx, 0, false, &tid).await;
+            let info = self.st.sessions.lock().unwrap().get(sid).unwrap().info.clone();
+            (res, info)
+        }
+
+        /// The app's `POST /session` → the session it answers.
+        async fn post(&self, body: Value) -> Value {
+            let r = create_session(State(self.st.clone()), Some(Json(body))).await;
+            assert_eq!(r.status(), StatusCode::OK);
+            serde_json::from_slice(&axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap()).unwrap()
+        }
+    }
+
+    fn on(i: &Value) -> (String, String) {
+        (i["engine"].as_str().unwrap_or("?").to_string(), i["model"]["id"].as_str().unwrap_or("?").to_string())
+    }
+
+    fn pair(e: &str, m: &str) -> (String, String) {
+        (e.to_string(), m.to_string())
+    }
+
+    /// THE CANARY, and the junior with antigravity passed: root · glm-5.3-flash both times, and its
+    /// turn is served by the root's glm-5.3-flash.
+    #[tokio::test]
+    async fn a_junior_on_root_glm_runs_on_glm_even_when_antigravity_is_passed() {
+        let _path_guard = harness::TEST_PATH_LOCK.lock().await;
+        let r = role_rig("junior").await;
+        let (out, canary) = r.start(json!({ "title": "junior canary", "agent": "junior", "brief": "Canary: name your engine" })).await;
+        assert!(out.starts_with("STARTED"), "{out}");
+        assert_eq!(on(&canary), pair("root", "glm-5.3-flash"), "the junior runs on the root as its settings say: {out}");
+        assert!(!out.contains("ignored"), "nothing named, nothing to ignore: {out}");
+        let (out, info) = r.start(json!({ "title": "junior asked on agy", "agent": "junior", "engine": "antigravity", "model": "gemini-4-neon-high", "brief": "x" })).await;
+        assert_eq!(on(&info), pair("root", "glm-5.3-flash"), "{out}");
+        assert_eq!((info["card"]["engine"].as_str(), info["card"]["model"].as_str()), (Some("root"), Some("glm-5.3-flash")));
+        assert!(out.contains("engine=antigravity") && out.contains("model=gemini-4-neon-high") && out.contains("ignored"), "{out}");
+        // its turn: the root's glm-5.3-flash, no engine-policy refusal
+        let (res, info) = r.turn(canary["id"].as_str().unwrap(), "go").await;
+        assert_eq!(message_text(&res.expect("a junior runs on its own root engine")), "SERVED-BY-ROOT:glm-5.3-flash");
+        assert_eq!(on(&info), pair("root", "glm-5.3-flash"));
+        // (the turn, then the card digest / title: utility calls on the same root model)
+        assert!(r.seen.lock().unwrap().iter().all(|m| m == "glm-5.3-flash"), "{:?}", r.seen.lock().unwrap());
+        // a session making a junior over HTTP (a harness lead: parentID) names agy: ignored too
+        let child = r.post(json!({ "title": "child asked on agy", "parentID": r.main, "agent": "junior", "engine": "antigravity", "model": "gemini-4-neon-high" })).await;
+        assert_eq!(on(&child), pair("root", "glm-5.3-flash"));
+        // the owner moves the junior in its settings, and back onto its own root
+        let cid = canary["id"].as_str().unwrap();
+        set_engine(&r.st, cid, "claude", None).map_err(|_| "refused").unwrap();
+        let back = set_engine(&r.st, cid, "root", None).map_err(|_| "a junior's own engine is the root").unwrap();
+        assert_eq!(on(&back), pair("root", "glm-5.3-flash"));
+    }
+
+    /// The role's provider beats the engine (and model, and old engine word) a calling session
+    /// names; the owner's own pick in the app stays theirs; a role NOT set on the root stays off it.
+    #[tokio::test]
+    async fn a_role_provider_beats_an_engine_the_caller_passes() {
+        let _path_guard = harness::TEST_PATH_LOCK.lock().await;
+        let r = role_rig("provider").await;
+        let (out, fix) = r.start(json!({ "title": "fix asked on agy", "agent": "fix", "engine": "antigravity", "model": "gemini-4-neon-high", "brief": "x" })).await;
+        assert_eq!(on(&fix), pair("claude", "claude-opus-5-5"), "{out}");
+        assert!(out.contains("engine=antigravity") && out.contains("ignored"), "{out}");
+        // a lead asked onto the root: its own engine — neither refused nor glm
+        let (out, info) = r.start(json!({ "title": "lead asked on root", "agent": "lead", "engine": "root", "brief": "x" })).await;
+        assert!(out.starts_with("STARTED"), "{out}");
+        assert_eq!(info["engine"], "claude", "{out}");
+        // an old engine word as the agent: the build ROLE on build's own engine
+        let (out, info) = r.start(json!({ "title": "old word agy", "agent": "agy", "brief": "x" })).await;
+        assert_eq!((info["agent"].as_str(), info["engine"].as_str()), (Some("build"), Some("claude")), "{out}");
+        assert!(out.contains("ignored"), "{out}");
+        // an engine that is none: ignored like the others (nothing to choose, nothing to refuse)
+        let (out, info) = r.start(json!({ "title": "on emacs", "agent": "build", "engine": "emacs", "brief": "x" })).await;
+        assert_eq!(info["engine"], "claude", "{out}");
+        // the owner's own pick stays: the app's POST /session (no parent) takes the engine asked for
+        assert_eq!(r.post(json!({ "title": "owner lead on agy", "agent": "lead", "engine": "agy" })).await["engine"], "antigravity");
+        // ... and a session's engine switch in its settings
+        let fid = fix["id"].as_str().unwrap().to_string();
+        assert_eq!(set_engine(&r.st, &fid, "antigravity", None).map_err(|_| "refused").unwrap()["engine"], "antigravity");
+        set_engine(&r.st, &fid, "claude", None).map_err(|_| "refused").unwrap();
+        // unchanged: a role whose settings are not the root is kept off it, every door
+        assert!(start_glm_refusal(&r.st, "w", Some("fix"), Some("root"), None).is_some());
+        assert!(set_engine(&r.st, &fid, "root", None).is_err());
+        with_session(&r.st, &fid, |s| {
+            s.info["engine"] = json!("root");
+            s.info["model"] = json!({ "id": "glm-5.3", "providerID": "yggdrasil" });
+            if let Some(o) = s.info.as_object_mut() {
+                o.remove("harness");
+            }
+        });
+        let (res, _) = r.turn(&fid, "go").await;
+        assert!(res.expect_err("a fix on glm stops").contains("only the coordinator runs on the root"));
+        assert!(r.seen.lock().unwrap().is_empty(), "root never called for a fix");
+    }
+
+    /// When the role's own engine is unavailable its fallback chain takes the turn: a root role's
+    /// chain while the root is out, a claude role's while claude is out (even one a caller asked
+    /// onto agy at start: its home is the role's, so the walk starts from claude).
+    #[tokio::test]
+    async fn the_fallback_chain_applies_when_the_role_engine_is_unavailable() {
+        let _path_guard = harness::TEST_PATH_LOCK.lock().await;
+        let r = role_rig("chain").await;
+        let (out, jfb) = r.start(json!({ "title": "junior with a chain", "agent": "junior_fb", "engine": "claude", "brief": "x" })).await;
+        assert_eq!(on(&jfb), pair("root", "glm-5.3-flash"), "{out}");
+        usage::mark_out("root", Some(now_ms() + 3_600_000), "root: quota (test)");
+        let (res, info) = r.turn(jfb["id"].as_str().unwrap(), "go").await;
+        assert_eq!(message_text(&res.expect("the chain serves while the root is out")), "AGY-SERVED");
+        assert!(r.seen.lock().unwrap().is_empty(), "the root is out: not called");
+        assert_eq!(on(&info), pair("root", "glm-5.3-flash"), "home engine kept");
+        assert_eq!(info["card"]["engine"], "antigravity", "the card names who served");
+        clear_usage();
+        // the root back: the junior is served by it again (the walk starts from the top)
+        let (res, _) = r.turn(jfb["id"].as_str().unwrap(), "again").await;
+        assert_eq!(message_text(&res.expect("root back")), "SERVED-BY-ROOT:glm-5.3-flash");
+        let (out, fix) = r.start(json!({ "title": "fix asked on agy", "agent": "fix", "engine": "antigravity", "brief": "x" })).await;
+        assert_eq!(fix["engine"], "claude", "{out}");
+        usage::mark_out("claude", Some(now_ms() + 3_600_000), "claude: You've hit your 5-hour limit (test)");
+        let (res, info) = r.turn(fix["id"].as_str().unwrap(), "go").await;
+        assert_eq!(message_text(&res.expect("agy serves while claude is out")), "AGY-SERVED");
+        assert_eq!((info["engine"].as_str(), info["card"]["engine"].as_str()), (Some("claude"), Some("antigravity")));
+        clear_usage();
+        let (res, _) = r.turn(fix["id"].as_str().unwrap(), "again").await;
+        assert_eq!(message_text(&res.expect("claude back")), "CLAUDE-SERVED");
+    }
+
+    /// 11-30 (owner's rule: what the settings say is what runs): the settings page — the roles list
+    /// and a role's page — shows the engine a new session of the role really starts on. A role left
+    /// on the built-in root default starts on Antigravity (11-29 policy), so it SHOWS Antigravity
+    /// (it showed "root"); a role the owner set on the root shows and runs root. Saving a field of
+    /// such a role keeps it where it runs (the save used to write `harness: "root"`, which now
+    /// means the owner's root), and a root role's model is checked against the root's models.
+    #[tokio::test]
+    async fn settings_show_the_engine_a_role_really_runs_on() {
+        let (adir, ps) = agents(
+            "shown",
+            r#"{"agent":{"junior":{"harness":"root","model":"glm-5.3-flash"},"fix":{"harness":"claude","model":"opus"}}}"#,
+        );
+        let (st, sdir) = fb_app("http://127.0.0.1:1".into(), ps, vec!["glm-5.3-flash".into(), "glm-5.3".into()]);
+        let body = |r: Response| async move {
+            assert_eq!(r.status(), StatusCode::OK, "refused");
+            serde_json::from_slice::<Value>(&axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap()).unwrap()
+        };
+        let shown = |name: &'static str| {
+            let st = st.clone();
+            async move {
+                let page = body(get_agent(State(st.clone()), Path(name.into())).await).await;
+                let list = list_agents(State(st.clone())).await.0;
+                let row = list.as_array().unwrap().iter().find(|a| a["name"] == name).cloned().unwrap();
+                (page, row["harness"].as_str().unwrap_or("root").to_string())
+            }
+        };
+        let runs = |name: &str| new_session(&st, &format!("a {name}"), None, Some(name), None, None)["engine"].as_str().unwrap().to_string();
+        // every role: the page, the list and a new session agree
+        for (name, want) in [("junior", "root"), ("fix", "claude"), ("build", "antigravity"), ("marketer", "antigravity"), ("research", "antigravity")] {
+            let (page, row) = shown(name).await;
+            assert_eq!((page["harness"].as_str().unwrap(), row.as_str(), runs(name).as_str()), (want, want, want), "{name}: page, list, new session");
+        }
+        // the unset build's page: Antigravity's fields and models, its chain walked from Antigravity
+        let (page, _) = shown("build").await;
+        assert_eq!(page["customizable"], json!(["description", "model", "fallback"]));
+        assert!(page["fallback_effective"].as_array().unwrap().iter().all(|e| e.as_str().unwrap().starts_with("antigravity/")), "{}", page["fallback_effective"]);
+        // saving its description keeps it on Antigravity (shown, run and written)
+        body(put_agent(State(st.clone()), Path("build".into()), Json(json!({ "description": "one concrete task" }))).await).await;
+        assert_eq!((shown("build").await.1, runs("build")), ("antigravity".to_string(), "antigravity".to_string()));
+        let raw: Value = serde_json::from_slice(&std::fs::read(adir.join("agents.json")).unwrap()).unwrap();
+        assert_eq!(raw["agent"]["build"]["harness"], "antigravity", "the file says what runs");
+        // the owner picks the root for the research role: it shows and runs root
+        body(put_agent(State(st.clone()), Path("research".into()), Json(json!({ "harness": "root" }))).await).await;
+        assert_eq!((shown("research").await.1, runs("research")), ("root".to_string(), "root".to_string()));
+        // a root role's model is one of the root's (it was checked against Claude Code's list)
+        let j = body(put_agent(State(st.clone()), Path("junior".into()), Json(json!({ "model": "glm-5.3" }))).await).await;
+        assert_eq!((j["harness"].as_str(), j["model"].as_str()), (Some("root"), Some("glm-5.3")));
+        let s = new_session(&st, "junior after edit", None, Some("junior"), None, None);
+        assert_eq!((s["engine"].as_str(), s["model"]["id"].as_str()), (Some("root"), Some("glm-5.3")));
+        let _ = std::fs::remove_dir_all(&adir);
         let _ = std::fs::remove_dir_all(&sdir);
     }
 }
