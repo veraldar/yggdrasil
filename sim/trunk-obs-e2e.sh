@@ -12,7 +12,7 @@
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 TRUNK=$HERE/../trunk
-BIN=${BIN:-$TRUNK/target/release/bifrost-net}
+BIN=${BIN:-$TRUNK/target/release/trunk}
 KEEP=${1:-}
 PASS=0; TOTAL=0
 ok()   { echo "  [PASS] $1"; PASS=$((PASS+1)); TOTAL=$((TOTAL+1)); }

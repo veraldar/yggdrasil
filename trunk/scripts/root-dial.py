@@ -40,7 +40,7 @@ rides that one link. It proves the AGENT loop, not just a socket:
   WIREGUARD LAW (the root <-> root leg — trunk/src/wg.rs): brain calls between roots ride a
   WireGuard tunnel end to end; this dialer only carries its datagrams, opaque:
     --wg-udp ADDR   this dialer's loopback UDP socket (the node's `relay`)
-    --wg-node ADDR  this root's node (`bifrost-net wg`, its `udp`)
+    --wg-node ADDR  this root's node (`trunk wg`, its `udp`)
   A datagram from the node is one relay frame ([n][to][WireGuard datagram]) and goes to the
   trunk as one BINARY ws frame; a binary frame from the trunk ([n][from][…]) goes to the node.
   Nothing is parsed here, nothing can be read: the node holds the key. While the link is down
@@ -64,7 +64,7 @@ rides that one link. It proves the AGENT loop, not just a socket:
 
 Through an access point (no tailnet): --host <ap host> --port 443 --tls
 --path /rootlink — the edge forwards that stream to the box's root-link
-listener (bifrost-net bridge [ap] dial-out).
+listener (trunk bridge [ap] dial-out).
 """
 import base64, ipaddress, json, os, queue, socket, ssl, struct, subprocess, sys, threading, time
 import urllib.error, urllib.request
@@ -104,7 +104,7 @@ USAGE = f"""usage: {os.path.basename(sys.argv[0])} --host HOST --port PORT --tok
   --insecure-skip   with --tls: skip cert verification (self-signed lab certs
                     ONLY — never on the open internet)
   --wg-udp/--wg-node carry this root's WireGuard node's datagrams over the link (binary
-                    frames, opaque): the root <-> root leg (bifrost-net wg)
+                    frames, opaque): the root <-> root leg (trunk wg)
   --allow-plaintext REQUIRED escape hatch to dial over PLAINTEXT ws (link
                     tokens + turn text ride the wire unencrypted). Private
                     ranges are always allowed without it: RFC1918, CGNAT

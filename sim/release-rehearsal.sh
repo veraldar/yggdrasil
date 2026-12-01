@@ -57,7 +57,7 @@ D=$REH/dist/$VERSION
 check r1 "release.sh $VERSION ${MAC[*]} on the real path: exit 0 ($rc), not a TEST release" \
   bash -c "[ $rc = 0 ] && ! grep -q 'TEST release' '$REH/release.log' && grep -q 'is signed (SHA256SUMS.sig' '$REH/release.log'"
 want=(install.sh join.sh trunk.sh sni-443.py SHA256SUMS SHA256SUMS.sig "yggdrasil-$VERSION-linux-x86_64.tar.gz"
-  "bifrost-net-$VERSION-linux-x86_64" "bifrost-net-root-$VERSION-linux-x86_64" "Veraldar-Setup-$VERSION.exe")
+  "trunk-$VERSION-linux-x86_64" "trunk-root-$VERSION-linux-x86_64" "Veraldar-Setup-$VERSION.exe")
 [ ${#MAC[@]} = 0 ] || want+=("yggdrasil-$VERSION-macos-aarch64.tar.gz")
 check r2 "every asset is there: ${want[*]}" bash -c "cd '$D' && for f in ${want[*]}; do [ -s \"\$f\" ] || { echo missing \$f; exit 1; }; done"
 check r3 "SHA256SUMS: signed by the stand-in key, every asset listed and matching" \
@@ -71,7 +71,7 @@ check r4 "tag v$VERSION: made by release.sh at HEAD after the signature, local o
 if [ ${#MAC[@]} != 0 ]; then
   mkdir -p "$REH/mac" && tar -xzf "$D/yggdrasil-$VERSION-macos-aarch64.tar.gz" -C "$REH/mac" 2>/dev/null
   check r5 "the macOS archive: brain + node Mach-O arm64, join.sh + rootjoin.py + root-dial.py, RELEASE names v$VERSION and macOS" \
-    bash -c "m='$REH/mac/yggdrasil-$VERSION'; file -b \$m/bin/yggdrasil | grep -q 'Mach-O 64-bit.*arm64' && file -b \$m/bin/bifrost-net-root | grep -q 'Mach-O 64-bit.*arm64' &&
+    bash -c "m='$REH/mac/yggdrasil-$VERSION'; file -b \$m/bin/yggdrasil | grep -q 'Mach-O 64-bit.*arm64' && file -b \$m/bin/trunk-root | grep -q 'Mach-O 64-bit.*arm64' &&
       [ -f \$m/root/install/join.sh ] && [ -f \$m/root/install/rootjoin.py ] && [ -f \$m/trunk/scripts/root-dial.py ] &&
       grep -qx 'yggdrasil $VERSION' \$m/RELEASE && grep -q '^built on macOS' \$m/RELEASE"
 fi

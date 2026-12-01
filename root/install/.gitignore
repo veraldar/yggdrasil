@@ -3,5 +3,5 @@
 /pkg/
 *.pkg.tar.*
 /yggdrasil
-/bifrost-net
+/trunk
 /livekit-server

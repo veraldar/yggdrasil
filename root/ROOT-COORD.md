@@ -46,7 +46,7 @@ you ⇄ [MAIN] coordinator            the transcript you read: only you + MAIN
   root is a proxy here and real there; the peer digests its own turns and POSTs
   `/tree/report` home; reading or talking to the proxy (tree tools or the phone) forwards.
   `GET /root` describes a root; the door's `[roots]` view lists them so work goes where the
-  hardware fits. Transport-agnostic: tailnet, an SSH line, or the bifrost-net trunk.
+  hardware fits. Transport-agnostic: tailnet, an SSH line, or the yggdrasil trunk.
 - **Harness sessions**: the turn runs `claude -p` / `opencode run` / `codex exec` / `agy`
   non-interactively, resuming the harness's own session (`info.harness.id`).
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # vps-meter-update.sh — step 2 of the trunk meter (proposal v2): the VPS reports home.
-# Puts THIS tree's bifrost-net on the VPS as /usr/local/bin/trunk-ap and its sni-443.py as
+# Puts THIS tree's trunk on the VPS as /usr/local/bin/trunk-ap and its sni-443.py as
 # /usr/local/lib/yggdrasil-trunk/sni-443.py, keeping the previous two beside them (*.prev), and
 # restarts trunk-ap and yggdrasil-sni-443. Configs and unit files are NOT touched (the meter needs
 # no config key: the ap sends its minutes home over the channel; sni-443 sends its counts to the
@@ -14,7 +14,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 VPS=${VPS_HOST:-veraldar}
-BIN=target/release/bifrost-net
+BIN=target/release/trunk
 SNI=deploy/sni-443.py
 run() { if [ -n "${DRY_RUN:-}" ]; then echo "  [dry] ssh $VPS -- $*"; else ssh -o BatchMode=yes "$VPS" "$@"; fi; }
 put() { if [ -n "${DRY_RUN:-}" ]; then echo "  [dry] scp $1 → $VPS:$2"; else scp -q "$1" "$VPS:$2"; fi; }

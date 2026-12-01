@@ -42,7 +42,7 @@ anything and prints the line to run when something is missing. It also turns on 
 may not, it says so (`sudo loginctl enable-linger $USER` does it).
 
 **Developers** (a git checkout): `./install.sh` in `root/install` uses what is built there
-(`yggdrasil`, `bifrost-net`, the app's `.next`). With nothing built it installs the signed release
+(`yggdrasil`, `trunk`, the app's `.next`). With nothing built it installs the signed release
 instead. `./install.sh --from-source` builds what is missing with cargo and npm (Node 24).
 `scripts/release.sh VERSION` builds and signs a release (`dist/VERSION/`).
 
@@ -97,7 +97,7 @@ manage paired devices from the terminal.
 | `~/.local/state/bifrost/devices.json` | paired phones (the app and bridge share it) |
 | `~/.local/state/bifrost/pair-qr.png` (600) | the last pairing QR from `install.sh pair` (one use, 5 minutes) |
 | `~/.local/share/bifrost/voice/models/` | speech models (downloaded on first start) |
-| `~/.local/bin/{yggdrasil,bifrost-net,livekit-server}` | the binaries |
+| `~/.local/bin/{yggdrasil,trunk,livekit-server}` | the binaries |
 | `~/.local/share/yggdrasil/release/<version>/` | the unpacked, checked release: the app, its Node, the scripts (the newest two are kept) |
 
 To change something, edit `bifrost.env` and re-run `bash install.sh`. You can also put a setting
@@ -212,8 +212,8 @@ checksum, unpacks it and runs that release's `join.sh`: the brain and the node c
 What happens:
 1. **Brain binary.** It uses `--brain-bin`, then `bin/yggdrasil` from an earlier run, then the
    release's, a checkout's `root/target/release/yggdrasil`, `~/.local/bin` or `PATH`. If none is
-   there, it fetches the signed release (Linux/WSL x86_64). **The tunnel's node** (`bifrost-net`):
-   `--net-bin`, then `bin/bifrost-net`, the release's root build (`bin/bifrost-net-root`: no libopus
+   there, it fetches the signed release (Linux/WSL x86_64). **The tunnel's node** (`trunk`):
+   `--net-bin`, then `bin/trunk`, the release's root build (`bin/trunk-root`: no libopus
    needed), a checkout's build, `~/.local/bin` or `PATH`; else the signed release's asset. macOS and
    other CPUs have no release yet: from a git checkout, `--build` builds both with cargo (the node's
    **root build**, `--no-default-features`: no cmake, no libopus). It makes the WireGuard key `wg.key`
@@ -234,7 +234,7 @@ What happens:
    from the hub's directory. And `wg.toml`: this root's node, with the hub's key from the approval.
    (An older hub that grants no tunnel: `YGG_PEERS=<hub>=http://127.0.0.1:<peer port>/local`, the
    old plaintext path, and no node.)
-5. **Start.** It runs the brain, `bifrost-net wg -c wg.toml`, and
+5. **Start.** It runs the brain, `trunk wg -c wg.toml`, and
    `root-dial.py --tls --host --port --path --token-file --brain --wg-udp --wg-node`. Before every dial,
    and every 5 minutes, it tops up the link tokens through
    `POST <hub>/api/roots/<root_id>/tokens` when fewer than 5 are left.
@@ -247,7 +247,7 @@ What happens:
 
 Everything lives in `~/.local/share/yggdrasil-root` (`--dir`, mode 700): `root.json` (root id, root
 secret, hub, the hub brain's name, rootlink URL), `link-tokens`, `brain.env`, `root.conf` (ports, name; no secrets),
-`wg.key` (+ `.pub`) and `wg.toml` (the node), `bin/` (`yggdrasil`, `bifrost-net`, `root-dial.py`,
+`wg.key` (+ `.pub`) and `wg.toml` (the node), `bin/` (`yggdrasil`, `trunk`, `root-dial.py`,
 `rootjoin.py`, `run-brain`, `run-wg`, `run-dialer`, `start`, `stop`),
 `data/`, `log/`.
 

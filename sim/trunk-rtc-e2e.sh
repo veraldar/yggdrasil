@@ -40,7 +40,7 @@
 #       through sim/films/record.sh.
 #   APP_DIR=<a built app>            the app (and its voice agent) to run; default: this tree's branch/
 #
-# Needs: root/target/release/yggdrasil + trunk/target/release/bifrost-net (cargo build --release),
+# Needs: root/target/release/yggdrasil + trunk/target/release/trunk (cargo build --release),
 # branch built (npm run build), zbarimg, nft, tc, playwright's chromium — and, made once by
 # sim/trunk-rtc/setup.sh into TRUNK_RTC_CACHE (~/.cache/trunk-rtc): livekit-server (LIVEKIT_BIN),
 # the edge voice server with its venv + models (VOICE_DIR), the agent's venv (AGENT_VENV).
@@ -61,7 +61,7 @@ if [ -z "${TRUNK_RTC_NS:-}" ]; then
     env TRUNK_RTC_NS=1 TRUNK_RTC_SCENARIO="$SCENARIO" "$0"
 fi
 
-BIN=${BIFROST_NET_BIN:-$ROOT/trunk/target/release/bifrost-net}
+BIN=${TRUNK_BIN:-$ROOT/trunk/target/release/trunk}
 YGG_BIN=${YGG_BIN:-$ROOT/root/target/release/yggdrasil}
 CACHE=${TRUNK_RTC_CACHE:-$HOME/.cache/trunk-rtc}
 LK_BIN=${LIVEKIT_BIN:-$CACHE/livekit-server}

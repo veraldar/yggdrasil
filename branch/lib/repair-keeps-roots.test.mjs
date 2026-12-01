@@ -26,7 +26,7 @@ registerHooks({
 const home = mkdtempSync(path.join(tmpdir(), 'repair-keeps-roots-'));
 const stateDir = path.join(home, 'state');
 mkdirSync(stateDir, { recursive: true });
-const stubBin = path.join(home, 'bifrost-net-stub');
+const stubBin = path.join(home, 'trunk-stub');
 writeFileSync(
   stubBin,
   `#!/usr/bin/env node
@@ -45,9 +45,9 @@ const DEVICES = path.join(stateDir, 'devices.json');
 const ROOTS = path.join(stateDir, 'roots.json');
 process.env.BIFROST_DEVICES_FILE = DEVICES;
 process.env.BIFROST_ROOTS_FILE = ROOTS;
-process.env.BIFROST_NET_BIN = stubBin;
+process.env.TRUNK_BIN = stubBin;
 process.env.BIFROST_ROOTLINK_SECRET_FILE = secretFile;
-process.env.BIFROST_WG_PUB_FILE = wgPubHub;
+process.env.TRUNK_WG_PUB_FILE = wgPubHub;
 process.env.BIFROST_AUTH = 'devices';
 process.env.YGG_ROOT_NAME = 'home';
 process.env.OPENCODE_URL = 'http://127.0.0.1:1'; // unreachable: the brain is never asked

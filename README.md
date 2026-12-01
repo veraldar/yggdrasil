@@ -8,11 +8,11 @@ veraldar/              all your trees                         → veraldar.org
    ├─ root/            the brain on each computer (Rust binary `yggdrasil`)
    │  ├─ extensions/   optional plugins outside the core (such as `librarian` memory)
    │  └─ install/      home and multi-machine installers (`install.sh`, `join.sh`)
-   ├─ trunk/           your private line (Rust binary `bifrost-net`)
+   ├─ trunk/           your private line (Rust binary `trunk`)
    └─ branch/          bifrost, the phone app (Next.js PWA) + `branch/voice/` agent
 ```
 
-In plain words: **root** thinks and runs tools on your home computer, **branch** (`bifrost`) is the app in your hand that lets you type or talk to it, and **trunk** (`bifrost-net`) is a tiny relay you run on a rented server so your phone and extra computers can find home without opening ports on your home router or needing a third-party VPN.
+In plain words: **root** thinks and runs tools on your home computer, **branch** (`bifrost`) is the app in your hand that lets you type or talk to it, and **trunk** (binary `trunk`) is a tiny relay you run on a rented server so your phone and extra computers can find home without opening ports on your home router or needing a third-party VPN.
 
 ## How the pieces fit
 
@@ -21,11 +21,11 @@ Phone (branch: bifrost PWA)
   │
   │  WebRTC data channel (QR-pinned DTLS) + LiveKit ICE-TCP voice
   ▼  all over TCP 443 through your rented VPS
-VPS (trunk: bifrost-net ap)  ── only relays bytes it cannot read after pairing
+VPS (trunk: `trunk ap`)  ── only relays bytes it cannot read after pairing
   ▲
   │  dials OUT (no open port at home)
   │
-Home computer (root: yggdrasil + bifrost-net bridge/wg + app + voice)
+Home computer (root: yggdrasil + trunk bridge/wg + app + voice)
   ▲
   │  WireGuard inside the root-link (through the trunk)
   │
@@ -33,7 +33,7 @@ Other computers (additional roots: Linux; macOS from a checkout)
 ```
 
 - **root (`root/`, binary `yggdrasil`)** — A coordinator called `MAIN` that you talk to through one conversation. When work takes multiple steps, `MAIN` starts and follows child sessions (`lead`, `build`, `fix`, `research`, `review`, `marketer`), or delegates to coding harnesses (`claude` for Claude Code, `agy` for Antigravity, `opencode`, `codex`). Multiple machines form one tree of roots.
-- **trunk (`trunk/`, binary `bifrost-net`)** — An access point on a small VPS with only TCP port 443 open (plus port 80 for Let's Encrypt certificate checks). Your home computer dials out to it. Once paired, your phone connects straight to your home bridge over WebRTC whose DTLS key is pinned by the pairing QR code, and roots talk to each other over WireGuard (`bifrost-net wg`). The VPS forwards encrypted bytes it cannot read.
+- **trunk (`trunk/`, binary `trunk`)** — An access point on a small VPS with only TCP port 443 open (plus port 80 for Let's Encrypt certificate checks). Your home computer dials out to it. Once paired, your phone connects straight to your home bridge over WebRTC whose DTLS key is pinned by the pairing QR code, and roots talk to each other over WireGuard (`trunk wg`). The VPS forwards encrypted bytes it cannot read.
 - **branch (`branch/`)** — The phone web app (Next.js 15 PWA) served from your home computer. Its `/api/*` proxy is the single seam to the brain, which never listens publicly. `branch/voice/` runs a Python `livekit-agents` worker (speech-to-text → `yggdrasil` → text-to-speech, push-to-talk and hands-free).
 
 ## What you need

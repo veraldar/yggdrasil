@@ -2,7 +2,7 @@
 """sni-443-test.py — sni-443.py against real TLS clients, on loopback, no root, ~10 s.
 
 Fake backends: a 'website' and a 'coturn' that record the first bytes and answer their name, and a real TLS
-'access point' that requires the PROXY v1 line first (like `bifrost-net ap` with proxy_protocol = true).
+'access point' that requires the PROXY v1 line first (like `trunk ap` with proxy_protocol = true).
 Checks every route, byte-exact passthrough, case and trailing-dot names, a wildcard route, STUN, garbage,
 an idle connection that outlives the 5 s connect timeout, IPv6 (when this machine has it), ICE over TCP (RFC 4571-framed
 STUN → the `ice` backend, then framed DTLS byte-exact both ways) and config errors.

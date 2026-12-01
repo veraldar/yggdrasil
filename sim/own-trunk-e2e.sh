@@ -153,14 +153,14 @@ for i in node:24 debian:12 debian:10 ubuntu:22.04 ubuntu:24.04 ghcr.io/letsencry
 done
 # the binaries the release built (stage b/c pass the trunk's own file with --binary)
 mkdir -p "$STATE/bin"
-tar -xzf "$DIST/$TGZ" -C "$STATE/bin" --strip-components=2 "yggdrasil-$VER/bin/bifrost-net" "yggdrasil-$VER/bin/yggdrasil"
+tar -xzf "$DIST/$TGZ" -C "$STATE/bin" --strip-components=2 "yggdrasil-$VER/bin/trunk" "yggdrasil-$VER/bin/yggdrasil"
 
 # ---- the fake GitHub: the release as published, plus the releases an attacker (or a newer version) would serve
 R=$STATE/files/releases
 mkrel() { # VERSION MODE — releases/download/vVERSION from dist (assets renamed to VERSION, trunk.sh stamped
   #         with it), SHA256SUMS signed with the release key; MODE: good | sums (SHA256SUMS changed after
   #         signing) | asset (the binary + archive changed after) | nosig | otherkey (signed by another key) |
-  #         broken (signed, but its bifrost-net never serves: the update must roll back)
+  #         broken (signed, but its trunk never serves: the update must roll back)
   local v=$1 mode=$2 d=$R/download/v$1 f
   mkdir -p "$d"
   for f in "$DIST"/*; do
@@ -170,7 +170,7 @@ mkrel() { # VERSION MODE — releases/download/vVERSION from dist (assets rename
   sed -i "s/^YGG_RELEASE='[^']*'/YGG_RELEASE='$v'/" "$d/trunk.sh" "$d/install.sh" "$d/join.sh"
   if [ "$mode" = broken ]; then
     printf '#!/bin/sh\n# a signed release whose access point dies at once\n[ "$1" = ap-token ] && exit 0\necho "broken release: $*" >&2\nexit 1\n' \
-      >"$d/bifrost-net-$v-linux-x86_64"
+      >"$d/trunk-$v-linux-x86_64"
   fi
   (cd "$d" && sha256sum -- * | LC_ALL=C sort -k2 >SHA256SUMS)
   if [ "$mode" = otherkey ]; then
@@ -181,7 +181,7 @@ mkrel() { # VERSION MODE — releases/download/vVERSION from dist (assets rename
   fi
   case $mode in
     sums) sed -i -E '1s/^0/X/; 1s/^[1-9a-f]/0/; 1s/^X/1/' "$d/SHA256SUMS" ;;   # one hash, one digit off
-    asset) printf 'x' >>"$d/bifrost-net-$v-linux-x86_64"; printf 'x' >>"$d/yggdrasil-$v-linux-x86_64.tar.gz" ;;
+    asset) printf 'x' >>"$d/trunk-$v-linux-x86_64"; printf 'x' >>"$d/yggdrasil-$v-linux-x86_64.tar.gz" ;;
   esac
 }
 latest() { rm -rf "$R/latest"; mkdir -p "$R/latest"; cp -r "$R/download/v$1" "$R/latest/download"; chmod -R a+rX "$STATE/files"; }
@@ -291,7 +291,7 @@ if stage a; then
   vps ot-vps-a "cd /root && $REL bash trunk-changed.sh --name $A --self-signed -y" >"$STATE/log/a0s-changed.log" 2>&1; rc=$?
   check a0s "a trunk.sh that is not the one the release signed (one line more) stops before it installs anything" \
     bash -c "[ $rc = 1 ] && grep -q 'is not the one release v$VER signed' '$STATE/log/a0s-changed.log' && \
-      ! docker exec ot-vps-a test -e /usr/local/lib/yggdrasil-trunk/bifrost-net"
+      ! docker exec ot-vps-a test -e /usr/local/lib/yggdrasil-trunk/trunk"
   if [ -n "$KEY" ]; then
   for v in 9.9.1 9.9.3 9.9.4; do
     vps ot-vps-a "cd /root && $REL bash trunk.sh --name $A --self-signed --version v$v -y" >"$STATE/log/a0-$v.log" 2>&1; echo "rc=$?" >>"$STATE/log/a0-$v.log"
@@ -300,11 +300,11 @@ if stage a; then
     bash -c "grep -q 'NOT signed by the yggdrasil release key' '$STATE/log/a0-9.9.1.log' && grep -q 'rc=1' '$STATE/log/a0-9.9.1.log' && \
       grep -q 'has no signature (SHA256SUMS.sig)' '$STATE/log/a0-9.9.3.log' && grep -q 'rc=1' '$STATE/log/a0-9.9.3.log' && \
       grep -q 'NOT signed by the yggdrasil release key' '$STATE/log/a0-9.9.4.log' && grep -q 'rc=1' '$STATE/log/a0-9.9.4.log' && \
-      ! docker exec ot-vps-a test -e /usr/local/lib/yggdrasil-trunk/bifrost-net && ! docker exec ot-vps-a test -e /etc/yggdrasil-trunk"
+      ! docker exec ot-vps-a test -e /usr/local/lib/yggdrasil-trunk/trunk && ! docker exec ot-vps-a test -e /etc/yggdrasil-trunk"
   vps ot-vps-a "cd /root && $REL bash trunk.sh --name $A --self-signed --version v9.9.2 -y" >"$STATE/log/a0-9.9.2.log" 2>&1; rc=$?
   check a0b "a release whose binary was changed after signing: signature OK, sha256 refused, nothing installed" \
     bash -c "[ $rc != 0 ] && grep -q 'signature OK' '$STATE/log/a0-9.9.2.log' && grep -q 'does not match SHA256SUMS' '$STATE/log/a0-9.9.2.log' && \
-      ! docker exec ot-vps-a test -e /usr/local/lib/yggdrasil-trunk/bifrost-net"
+      ! docker exec ot-vps-a test -e /usr/local/lib/yggdrasil-trunk/trunk"
   else
     skip a0 "a forged release is refused before anything runs" "needs a re-signed release (OT_DIST_KEY)"
     skip a0b "a release changed after signing: sha256 refused" "needs a re-signed release (OT_DIST_KEY)"
@@ -314,9 +314,9 @@ if stage a; then
   check a1 "trunk.sh --name $A --self-signed (pinned to v$VER) → exit 0, ONE connect line, no command holding it" \
     bash -c "[ $rc = 0 ] && [ -n '$LINE_A' ] && [ \$(grep -c 'token=' '$STATE/log/a1-trunk.log') = 1 ] && \
       ! grep -q -- \"--trunk '\" '$STATE/log/a1-trunk.log' && grep -q 'bash install.sh --trunk\$' '$STATE/log/a1-trunk.log' && \
-      grep -q 'binary: .*bifrost-net-$VER-linux-x86_64' '$STATE/log/a1-trunk.log'"
+      grep -q 'binary: .*trunk-$VER-linux-x86_64' '$STATE/log/a1-trunk.log'"
   check a2 "the service runs as a dynamic user (not root), key 600 root, ap.toml holds only the token's sha256" \
-    vps ot-vps-a "systemctl is-active -q yggdrasil-trunk && [ \"\$(ps -o user= -C bifrost-net)\" != root ] && \
+    vps ot-vps-a "systemctl is-active -q yggdrasil-trunk && [ \"\$(ps -o user= -C trunk)\" != root ] && \
       [ \"\$(stat -c '%a %U' /etc/yggdrasil-trunk/key.pem)\" = '600 root' ] && \
       ! grep -rq '${LINE_A##*token=}' /etc/yggdrasil-trunk/ && grep -q \"\$(printf %s '${LINE_A##*token=}' | sha256sum | cut -c1-64)\" /etc/yggdrasil-trunk/ap.toml"
   check a3 "ufw was off: trunk.sh turned it on — 22 + 443 open, 80 not (self-signed); the outside reaches the trunk (503)" \
@@ -328,8 +328,8 @@ if stage a; then
       dpkg-query -W -f '\${Status}' unattended-upgrades | grep -q 'ok installed' && systemctl is-enabled -q apt-daily-upgrade.timer && \
       systemctl is-enabled -q yggdrasil-trunk-update.timer && systemctl is-active -q yggdrasil-trunk-update.timer && \
       grep -q 'ExecStart=/usr/local/sbin/yggdrasil-trunk --update' /etc/systemd/system/yggdrasil-trunk-update.service"
-  check a4 "the pin is the SPKI of the key (bifrost-net ap-pin of the served cert = the line's pin)" \
-    vps ot-vps-a "[ \"\$(/usr/local/lib/yggdrasil-trunk/bifrost-net ap-pin /etc/yggdrasil-trunk/cert.pem)\" = 'pin = \"sha-256 $PIN_A\"' ]"
+  check a4 "the pin is the SPKI of the key (trunk ap-pin of the served cert = the line's pin)" \
+    vps ot-vps-a "[ \"\$(/usr/local/lib/yggdrasil-trunk/trunk ap-pin /etc/yggdrasil-trunk/cert.pem)\" = 'pin = \"sha-256 $PIN_A\"' ]"
   KEYSUM=$(vps ot-vps-a 'sha256sum </etc/yggdrasil-trunk/key.pem')
   vps ot-vps-a "cd /root && $REL bash trunk.sh" >"$STATE/log/a5-rerun.log" 2>&1; rc=$?
   check a5 "re-run (no options): exit 0, same key + pin + token, no new connect line, binary unchanged" \
@@ -401,7 +401,7 @@ if stage a; then
   check h3 "the brain: YGG_ROOT_NAME=home-pc, YGG_PEERS_FROM = the hub's WireGuard node (up), the app's peer token" \
     homesh "e=~/.config/yggdrasil/yggdrasil.env; grep -qx 'YGG_ROOT_NAME=home-pc' \$e && grep -qx 'YGG_PEERS_FROM=http://127.0.0.1:7893/_wg/_roots' \$e && \
       grep -qx 'YGG_PEERS_VIA=http://127.0.0.1:7893/_wg/{id}' \$e && curl -sf -o /dev/null 127.0.0.1:7893/_wg && \
-      grep -qx 'wg_relay = \"127.0.0.1:7895\"' ~/.config/bifrost/bridge.toml && grep -q '^BIFROST_WG_PUB_FILE=' ~/.config/bifrost/app.env && \
+      grep -qx 'wg_relay = \"127.0.0.1:7895\"' ~/.config/bifrost/bridge.toml && grep -q '^TRUNK_WG_PUB_FILE=' ~/.config/bifrost/app.env && \
       [ \"\$(sed -n 's/^YGG_PEER_TOKEN=//p' \$e)\" = \"\$(sed -n 's/^YGG_PEER_TOKEN=//p' ~/.config/bifrost/app.env)\" ] && curl -s 127.0.0.1:4100/root | grep -q '\"name\":\"home-pc\"'"
   check h4 "from the internet: /pair 200, /api/* 401 at the edge, /_roots 404 (the trunk shows nothing private)" \
     outside "[ \"\$(curl -sk -o /dev/null -w '%{http_code}' https://$A/pair)\" = 200 ] && [ \"\$(curl -sk -o /dev/null -w '%{http_code}' https://$A/api/session)\" = 401 ] && \
@@ -443,7 +443,7 @@ if stage a; then
   fi
   check m1 "the third machine joined from the release alone: its brain + root build unpacked and checked, no compiler" \
     bash -c "grep -q 'signature OK' '$STATE/sim/join.log' && docker exec ot-mac test -f /home/ubuntu/.local/share/yggdrasil/release/$VER/.verified && \
-      docker exec ot-mac cmp -s /home/ubuntu/.local/share/yggdrasil-root/bin/bifrost-net /home/ubuntu/.local/share/yggdrasil/release/$VER/bin/bifrost-net-root && \
+      docker exec ot-mac cmp -s /home/ubuntu/.local/share/yggdrasil-root/bin/trunk /home/ubuntu/.local/share/yggdrasil/release/$VER/bin/trunk-root && \
       ! docker exec ot-mac sh -c 'command -v cargo || command -v cc || command -v git'"
 
   # ------------------------------------------------------------------------- idempotency + rotation
@@ -479,7 +479,7 @@ if stage a; then
   sleep 2
   check a8 "a newer SIGNED release: updated by itself to 0.9.1-test (its own trunk.sh, checked), same pin, the hub still connected" \
     bash -c "grep -q 'update: $VER → 0.9.1-test' '$STATE/log/a8-update.log' && \
-      docker exec ot-vps-a grep -qx 'BINARY=bifrost-net-0.9.1-test-linux-x86_64' /etc/yggdrasil-trunk/trunk.conf && \
+      docker exec ot-vps-a grep -qx 'BINARY=trunk-0.9.1-test-linux-x86_64' /etc/yggdrasil-trunk/trunk.conf && \
       docker exec ot-vps-a grep -qx \"YGG_RELEASE='0.9.1-test'\" /usr/local/sbin/yggdrasil-trunk && \
       docker exec ot-vps-a systemctl is-active -q yggdrasil-trunk && grep -q 'pin: sha-256 $PIN_A' '$STATE/log/a8-update.log' && \
       [ \"\$(outside \"curl -sk -o /dev/null -w '%{http_code}' https://$A/pair\")\" = 200 ]"
@@ -487,17 +487,17 @@ if stage a; then
   vps ot-vps-a 'systemctl start yggdrasil-trunk-update.service; journalctl -u yggdrasil-trunk-update -o cat --no-pager -n 30' >"$STATE/log/a9-update-forged.log" 2>&1
   check a9 "a forged 'newer' release: the update refuses it (not signed), 0.9.1-test stays, the hub still connected" \
     bash -c "grep -q 'NOT signed by the yggdrasil release key' '$STATE/log/a9-update-forged.log' && \
-      docker exec ot-vps-a grep -qx 'BINARY=bifrost-net-0.9.1-test-linux-x86_64' /etc/yggdrasil-trunk/trunk.conf && \
+      docker exec ot-vps-a grep -qx 'BINARY=trunk-0.9.1-test-linux-x86_64' /etc/yggdrasil-trunk/trunk.conf && \
       [ \"\$(outside \"curl -sk -o /dev/null -w '%{http_code}' https://$A/pair\")\" = 200 ]"
-  GOODBIN=$(vps ot-vps-a 'sha256sum </usr/local/lib/yggdrasil-trunk/bifrost-net')
+  GOODBIN=$(vps ot-vps-a 'sha256sum </usr/local/lib/yggdrasil-trunk/trunk')
   latest 0.9.3-test
   vps ot-vps-a 'systemctl start yggdrasil-trunk-update.service; journalctl -u yggdrasil-trunk-update -o cat --no-pager -n 60' >"$STATE/log/a10-update-broken.log" 2>&1
   sleep 4
   check a10 "a signed but BROKEN newer release: installed, does not answer → the previous trunk put back by itself, the hub reconnects" \
     bash -c "grep -q 'update: 0.9.1-test → 0.9.3-test' '$STATE/log/a10-update-broken.log' && \
       grep -q 'the previous trunk is back and answering' '$STATE/log/a10-update-broken.log' && \
-      [ \"\$(docker exec ot-vps-a bash -c 'sha256sum </usr/local/lib/yggdrasil-trunk/bifrost-net')\" = '$GOODBIN' ] && \
-      docker exec ot-vps-a grep -qx 'BINARY=bifrost-net-0.9.1-test-linux-x86_64' /etc/yggdrasil-trunk/trunk.conf && \
+      [ \"\$(docker exec ot-vps-a bash -c 'sha256sum </usr/local/lib/yggdrasil-trunk/trunk')\" = '$GOODBIN' ] && \
+      docker exec ot-vps-a grep -qx 'BINARY=trunk-0.9.1-test-linux-x86_64' /etc/yggdrasil-trunk/trunk.conf && \
       docker exec ot-vps-a grep -qx \"YGG_RELEASE='0.9.1-test'\" /usr/local/sbin/yggdrasil-trunk && \
       docker exec ot-vps-a systemctl is-active -q yggdrasil-trunk && \
       [ \"\$(outside \"curl -sk -o /dev/null -w '%{http_code}' https://$A/pair\")\" = 200 ]"
@@ -515,10 +515,10 @@ if stage b; then
   new_vps ot-vps-b "$IP_B" "$B"
   vps ot-vps-b 'DEBIAN_FRONTEND=noninteractive apt-get update -qq && apt-get install -y -qq ufw >/dev/null && ufw allow 22/tcp >/dev/null && ufw --force enable >/dev/null' >"$STATE/log/b-ufw.log" 2>&1
   docker cp "$DIST/trunk.sh" ot-vps-b:/root/trunk.sh >/dev/null
-  docker cp "$STATE/bin/bifrost-net" ot-vps-b:/root/bifrost-net >/dev/null
+  docker cp "$STATE/bin/trunk" ot-vps-b:/root/trunk >/dev/null
   docker cp "$STATE/sim/pebble-acme-ca.pem" ot-vps-b:/root/pebble-acme-ca.pem >/dev/null
   PEB="REQUESTS_CA_BUNDLE=/root/pebble-acme-ca.pem"
-  vps ot-vps-b "cd /root && $PEB bash trunk.sh --name $B --acme-server https://pebble:14000/dir --binary /root/bifrost-net" >"$STATE/log/b1-trunk.log" 2>&1; rc=$?
+  vps ot-vps-b "cd /root && $PEB bash trunk.sh --name $B --acme-server https://pebble:14000/dir --binary /root/trunk" >"$STATE/log/b1-trunk.log" 2>&1; rc=$?
   LINE_B=$(line_of "$STATE/log/b1-trunk.log"); PIN_B=$(pin_of "$STATE/log/b1-trunk.log")
   check b1 "trunk.sh --acme-server <Pebble>: exit 0, a certificate from the ACME server, ufw (already on) 80 + 443 opened" \
     bash -c "[ $rc = 0 ] && [ -n '$LINE_B' ] && docker exec ot-vps-b openssl x509 -in /etc/yggdrasil-trunk/cert.pem -noout -issuer | grep -qi pebble && \
@@ -530,7 +530,7 @@ if stage b; then
   vps ot-vps-b "cd /root && /usr/local/sbin/yggdrasil-trunk --renew --force" >"$STATE/log/b3-renew.log" 2>&1; rc=$?
   check b3 "renewal (--renew --force, as the timer runs it): a new certificate, the SAME pin" \
     bash -c "[ $rc = 0 ] && [ \"\$(docker exec ot-vps-b openssl x509 -in /etc/yggdrasil-trunk/cert.pem -noout -serial)\" != '$SERIAL' ] && \
-      [ \"\$(docker exec ot-vps-b /usr/local/lib/yggdrasil-trunk/bifrost-net ap-pin /etc/yggdrasil-trunk/cert.pem)\" = 'pin = \"sha-256 $PIN_B\"' ] && \
+      [ \"\$(docker exec ot-vps-b /usr/local/lib/yggdrasil-trunk/trunk ap-pin /etc/yggdrasil-trunk/cert.pem)\" = 'pin = \"sha-256 $PIN_B\"' ] && \
       [ \"\$(outside \"curl -s -o /dev/null -w '%{http_code}' --cacert /sim/pebble-root.pem https://$B/\")\" = 503 ]"
   vps ot-vps-b 'systemctl start yggdrasil-trunk-cert.service' >"$STATE/log/b4-timer.log" 2>&1; rc=$?
   check b4 "the timer's unit runs clean: not due yet, nothing to do" \
@@ -563,16 +563,16 @@ NGX
     outside "curl -s -m 5 --cacert /sim/www.crt https://$WWW/ | grep -q '^WEBSITE OK' && curl -s -m 5 http://$WWW/ | grep -q '^WEBSITE OK (http)'"
   docker cp "$DIST/trunk.sh" ot-vps-c:/root/trunk.sh >/dev/null       # the single file again
   to_box ot-vps-c
-  docker cp "$STATE/bin/bifrost-net" ot-vps-c:/root/bifrost-net >/dev/null
+  docker cp "$STATE/bin/trunk" ot-vps-c:/root/trunk >/dev/null
   docker cp "$STATE/sim/pebble-acme-ca.pem" ot-vps-c:/root/pebble-acme-ca.pem >/dev/null
   ENVC="REQUESTS_CA_BUNDLE=/root/pebble-acme-ca.pem $REL"   # sni-443.py comes from the signed release
-  vps ot-vps-c "cd /root && $ENVC bash trunk.sh --name $C --acme-server https://pebble:14000/dir --binary /root/bifrost-net" >"$STATE/log/c1-busy.log" 2>&1; rc=$?
+  vps ot-vps-c "cd /root && $ENVC bash trunk.sh --name $C --acme-server https://pebble:14000/dir --binary /root/trunk" >"$STATE/log/c1-busy.log" 2>&1; rc=$?
   check c1 "without --behind-proxy: refused (443 is nginx's), says --behind-proxy, nothing installed (not even a package), website up" \
     bash -c "[ $rc != 0 ] && grep -q 'taken by .nginx' '$STATE/log/c1-busy.log' && grep -q -- '--behind-proxy' '$STATE/log/c1-busy.log' && \
       ! grep -q 'apt-get install' '$STATE/log/c1-busy.log' && \
       ! docker exec ot-vps-c test -e /etc/systemd/system/yggdrasil-trunk.service && \
       [ \"\$(docker exec ot-files curl -s -m 5 --cacert /sim/www.crt https://$WWW/ | cut -c1-10)\" = 'WEBSITE OK' ]"
-  vps ot-vps-c "cd /root && $ENVC bash trunk.sh --name $C --behind-proxy --acme-server https://pebble:14000/dir --binary /root/bifrost-net" >"$STATE/log/c2-behind.log" 2>&1; rc=$?
+  vps ot-vps-c "cd /root && $ENVC bash trunk.sh --name $C --behind-proxy --acme-server https://pebble:14000/dir --binary /root/trunk" >"$STATE/log/c2-behind.log" 2>&1; rc=$?
   LINE_C=$(line_of "$STATE/log/c2-behind.log"); PIN_C=$(pin_of "$STATE/log/c2-behind.log")
   check c2 "--behind-proxy: ap on 127.0.0.1:4443 with proxy_protocol; nginx holds :80 → CERTIFICATE PENDING + the nginx snippet" \
     bash -c "[ $rc = 0 ] && [ -n '$LINE_C' ] && grep -q 'CERTIFICATE PENDING' '$STATE/log/c2-behind.log' && grep -q 'nginx holds port 80' '$STATE/log/c2-behind.log' && \
@@ -715,8 +715,8 @@ if stage u; then
     check u1 "home: install.sh --uninstall lists what goes and asks (no tty, no -y: refuses); -y removes it all — no unit, file, process" \
       bash -c "[ $rc0 = 64 ] && grep -q 'your chats' '$STATE/log/u0-home-ask.log' && [ $rc = 0 ] && grep -q 'removed' '$STATE/log/u1-home.log' && \
         docker exec -u $HU ot-home bash -c 'for p in ~/.config/bifrost ~/.config/yggdrasil ~/.config/systemd/user/bifrost-* ~/.config/systemd/user/yggdrasil.service \
-          ~/.local/share/yggdrasil ~/.local/share/bifrost ~/.local/state/bifrost ~/.local/bin/yggdrasil ~/.local/bin/bifrost-net ~/.local/bin/livekit-server; do [ -e \$p ] && exit 1; done; exit 0' && \
-        ! docker exec ot-home ps -eo stat=,args= | grep -v '^Z' | grep -E 'bifrost-net|yggdrasil|server\.mjs'"
+          ~/.local/share/yggdrasil ~/.local/share/bifrost ~/.local/state/bifrost ~/.local/bin/yggdrasil ~/.local/bin/trunk ~/.local/bin/livekit-server; do [ -e \$p ] && exit 1; done; exit 0' && \
+        ! docker exec ot-home ps -eo stat=,args= | grep -v '^Z' | grep -E '(/|^)trunk |yggdrasil|server\.mjs'"
   fi
   if up ot-mac; then
     dx -u ubuntu ot-mac bash -c "$JREL bash ~/join.sh --uninstall -y" >"$STATE/log/u2-mac.log" 2>&1; rc=$?
@@ -725,7 +725,7 @@ if stage u; then
       bash -c "[ $rc = 0 ] && ! docker exec ot-mac test -e /home/ubuntu/.local/share/yggdrasil-root && \
         ! docker exec ot-mac test -e /home/ubuntu/.local/share/yggdrasil && \
         ! docker exec ot-mac sh -c 'ls /home/ubuntu/.config/systemd/user/yggdrasil-root-* 2>/dev/null | grep -q .' && \
-        ! docker exec ot-mac ps -eo stat=,args= | grep -v '^Z' | grep -E 'yggdrasil|bifrost-net|root-dial'"
+        ! docker exec ot-mac ps -eo stat=,args= | grep -v '^Z' | grep -E 'yggdrasil|(/|^)trunk |root-dial'"
   fi
   if up ot-vps-a; then
     vps ot-vps-a "/usr/local/sbin/yggdrasil-trunk --uninstall -y" >"$STATE/log/u3-trunk.log" 2>&1; rc=$?
@@ -733,7 +733,7 @@ if stage u; then
       bash -c "[ $rc = 0 ] && ! docker exec ot-vps-a sh -c 'ls /etc/systemd/system/yggdrasil-* 2>/dev/null | grep -q .' && \
         ! docker exec ot-vps-a test -e /etc/yggdrasil-trunk && ! docker exec ot-vps-a test -e /usr/local/lib/yggdrasil-trunk && \
         ! docker exec ot-vps-a test -e /usr/local/sbin/yggdrasil-trunk && ! docker exec ot-vps-a test -e /var/lib/yggdrasil-trunk && \
-        ! docker exec ot-vps-a pgrep -x bifrost-net && docker exec ot-vps-a ufw status | grep -q '^Status: active' && \
+        ! docker exec ot-vps-a pgrep -x trunk && docker exec ot-vps-a ufw status | grep -q '^Status: active' && \
         docker exec ot-vps-a ufw status | grep -q '^22/tcp.*ALLOW' && ! docker exec ot-vps-a ufw status | grep -q '^443/tcp'"
   fi
 fi
@@ -747,11 +747,11 @@ if stage r; then
   vps ot-vps-r "cd /root && bash trunk.sh --name trunk-gh.tree.test --self-signed --version v$RV -y" >"$STATE/log/r1-github.log" 2>&1; rc=$?
   if grep -q 'has no signature' "$STATE/log/r1-github.log"; then
     check r1 "trunk.sh --version v$RV: the real release has no SHA256SUMS.sig — refused, nothing installed" \
-      bash -c "[ $rc = 1 ] && ! docker exec ot-vps-r test -e /usr/local/lib/yggdrasil-trunk/bifrost-net"
+      bash -c "[ $rc = 1 ] && ! docker exec ot-vps-r test -e /usr/local/lib/yggdrasil-trunk/trunk"
   else
-    check r1 "trunk.sh --version v$RV downloads bifrost-net-$RV-linux-x86_64 from GitHub, signature + sha256 checked, runs it" \
+    check r1 "trunk.sh --version v$RV downloads trunk-$RV-linux-x86_64 from GitHub, signature + sha256 checked, runs it" \
       bash -c "[ $rc = 0 ] && grep -q 'signature OK' '$STATE/log/r1-github.log' && \
-        grep -q 'binary: /usr/local/lib/yggdrasil-trunk/bifrost-net ← bifrost-net-$RV-linux-x86_64' '$STATE/log/r1-github.log' && \
+        grep -q 'binary: /usr/local/lib/yggdrasil-trunk/trunk ← trunk-$RV-linux-x86_64' '$STATE/log/r1-github.log' && \
         [ \"\$(docker exec ot-files curl -sk -o /dev/null -w '%{http_code}' https://trunk-gh.tree.test/)\" = 503 ]"
   fi
 fi

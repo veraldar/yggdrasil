@@ -3,7 +3,7 @@
 /**
  * /bridge — the v0.9 no-tailscale client (validation surface).
  *
- * One RTCPeerConnection to the bifrost-net bridge carries EVERYTHING:
+ * One RTCPeerConnection to the trunk bridge carries EVERYTHING:
  *   - `app` data channel: session list/create, prompt, transcript, run.done
  *   - audio track up: mic → bridge → STT → opencode
  *   - audio track down: TTS reply → <audio> playback

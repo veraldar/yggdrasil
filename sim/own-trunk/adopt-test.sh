@@ -11,11 +11,11 @@
 #      routed, trunk-ap stopped + disabled, its renewal timer off, /etc/trunk-ap byte-identical, no token printed
 #   3. a plain re-run: unchanged, token kept
 #
-#   sim/own-trunk/adopt-test.sh BIFROST_NET     the trunk's binary (a release's bifrost-net, full build)
+#   sim/own-trunk/adopt-test.sh TRUNK_BIN     the trunk's binary (a release's trunk, full build)
 #   ADOPT_KEEP=1 leaves the container up
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/../.." && pwd)
-BIN=${1:?usage: adopt-test.sh BIFROST_NET}; [ -x "$BIN" ] || { echo "$BIN: not executable"; exit 2; }
+BIN=${1:?usage: adopt-test.sh TRUNK_BIN}; [ -x "$BIN" ] || { echo "$BIN: not executable"; exit 2; }
 C=p4-adopt NET=p4-adopt-net NAME=ap.tree.test
 STATE=$(mktemp -d /tmp/adopt-test.XXXXXX); RESULTS=$STATE/results.tsv; : >"$RESULTS"
 pass() { printf 'PASS\t%s\t%s\n' "$1" "$2" >>"$RESULTS"; printf '\033[32mPASS\033[0m %-4s %s\n' "$1" "$2"; }
@@ -68,7 +68,7 @@ EOF
 printf 'listen  0.0.0.0:443\nroute   $NAME 127.0.0.1:4443 proxy\ndefault 127.0.0.1:8443\nice     127.0.0.1:4479\n' >/etc/trunk-ap/sni-443.conf
 cat >/etc/systemd/system/trunk-ap.service <<EOF
 [Unit]
-Description=yggdrasil trunk access point (bifrost-net ap, :4443)
+Description=yggdrasil trunk access point (trunk ap, :4443)
 After=network-online.target
 [Service]
 ExecStart=/usr/local/bin/trunk-ap ap -c /etc/trunk-ap/ap.toml
@@ -134,8 +134,8 @@ check f2 "after the failure: trunk-ap active + enabled, ours inactive + disabled
     [ '$(pin)' = '$PIN0' ]"
 
 # ------------------------------------------------------------------------------------------ 2. the adopt
-docker cp "$BIN" "$C:/opt/bifrost-net" >/dev/null
-vps "cd /opt/trunk/install && bash trunk.sh --adopt /etc/trunk-ap --binary /opt/bifrost-net -y" >"$STATE/2-adopt.log" 2>&1; rc=$?
+docker cp "$BIN" "$C:/opt/trunk-bin" >/dev/null
+vps "cd /opt/trunk/install && bash trunk.sh --adopt /etc/trunk-ap --binary /opt/trunk-bin -y" >"$STATE/2-adopt.log" 2>&1; rc=$?
 sleep 2
 check a1 "trunk.sh --adopt /etc/trunk-ap: exit 0 ($rc), 'adopted', the token kept (the connect line still works)" \
   bash -c "[ $rc = 0 ] && grep -q 'adopted: trunk-ap.service stopped and disabled' '$STATE/2-adopt.log' && grep -q 'token kept' '$STATE/2-adopt.log'"
@@ -160,7 +160,7 @@ for l in NAME=$NAME BEHIND_PROXY=1 PORT=4443 ICE_PORT=4479 CERT=acme WEBROOT=/va
 grep -qx 'listen = "127.0.0.1:4443"' \$a; grep -qx 'proxy_protocol = true' \$a
 h() { sed -n 's/^bridge_token_sha256 = "\\([0-9a-f]*\\)".*/\\1/p' "\$1"; }; [ -n "\$(h \$a)" ] && [ "\$(h \$a)" = "\$(h /etc/trunk-ap/ap.toml)" ]
 grep -qx acme /etc/yggdrasil-trunk/cert.source
-ss -Hltnp 'sport = :4479' | grep -q bifrost-net
+ss -Hltnp 'sport = :4479' | grep -q trunk
 EOF
 check a6 "/etc/trunk-ap is left byte for byte as it was (the way back), and the token never appears in the output" \
   bash -c "[ '$(etcsum)' = '$SUM0' ] && ! grep -q '$TOKEN' '$STATE/1-failed.log' '$STATE/2-adopt.log'"

@@ -6,7 +6,7 @@
  * already-paired phone and approves. Approval:
  *   - assigns a root id (a unique slug of the name — never `local`/`join`,
  *     never an id any device allowlist already names),
- *   - mints link tokens with the trunk's own CLI (`bifrost-net rootlink
+ *   - mints link tokens with the trunk's own CLI (`trunk rootlink
  *     mint`, so the capsule format can never drift from the bridge's opener):
  *     dev claim = the approving device, roots claim = [root id],
  *   - creates the root's long-lived credential (only its sha256 is stored, in
@@ -20,8 +20,8 @@
  *     code pins the key): roots.json gets `wg_pub` + a tunnel address `wg_ip`
  *     from this tree's own small range (`wg.net`, a random 10.x.y.0/24 chosen at
  *     the first such approval), and the result hands back the hub's public key
- *     (BIFROST_WG_PUB_FILE) and the addresses. The hub's WireGuard node
- *     (bifrost-net wg, trunk/src/wg.rs) reads roots.json: brain calls between
+ *     (TRUNK_WG_PUB_FILE) and the addresses. The hub's WireGuard node
+ *     (trunk wg, trunk/src/wg.rs) reads roots.json: brain calls between
  *     roots ride that tunnel; the bridge and the access point see ciphertext.
  *
  * At rest: hashes only (join secret, root secret). Raw link tokens and the
@@ -37,10 +37,10 @@
  * handed out again) and the hub brain forgets it (DELETE /root/peers/<id>).
  *
  * Env: BIFROST_ROOTS_FILE (default: roots.json beside BIFROST_DEVICES_FILE),
- * BIFROST_NET_BIN (default `bifrost-net` on PATH), BIFROST_ROOTLINK_SECRET_FILE
+ * TRUNK_BIN (default `trunk` on PATH), BIFROST_ROOTLINK_SECRET_FILE
  * or BIFROST_BRIDGE_CONFIG (its `root_link_secret`), BIFROST_ROOTLINK_URL,
  * YGG_PEER_TOKEN, BIFROST_PUBLIC_URL, OPENCODE_URL (the hub brain: its GET /root
- * names it) or YGG_ROOT_NAME, BIFROST_WG_PUB_FILE (the hub node's public key); tuning BIFROST_JOIN_TTL_S (600),
+ * names it) or YGG_ROOT_NAME, TRUNK_WG_PUB_FILE (the hub node's public key); tuning BIFROST_JOIN_TTL_S (600),
  * BIFROST_JOIN_LIMIT / BIFROST_JOIN_WINDOW_S (5 per 600 s per client address),
  * BIFROST_ROOT_REFILL_LIMIT / BIFROST_ROOT_REFILL_WINDOW_S (6 per 3600 s per root).
  */
@@ -373,20 +373,20 @@ export function wgKey(v: unknown): string {
 }
 
 /** The short fingerprint both screens show: sha256(raw key)[0..6], hex, `xxxx-xxxx-xxxx`
- *  (the same as `bifrost-net wg-key` and the joiner print). */
+ *  (the same as `trunk wg-key` and the joiner print). */
 export function wgFingerprint(key: string): string {
   const h = createHash('sha256').update(Buffer.from(key, 'base64')).digest('hex').slice(0, 12);
   return `${h.slice(0, 4)}-${h.slice(4, 8)}-${h.slice(8, 12)}`;
 }
 
-/** the hub node's public key (BIFROST_WG_PUB_FILE, written by `bifrost-net wg-key`), or '' */
+/** the hub node's public key (TRUNK_WG_PUB_FILE, written by `trunk wg-key`), or '' */
 async function hubWgKey(): Promise<string> {
-  const file = process.env.BIFROST_WG_PUB_FILE;
+  const file = process.env.TRUNK_WG_PUB_FILE;
   if (!file) return '';
   try {
     return wgKey((await readFile(file, 'utf8')).trim());
   } catch (e) {
-    console.warn(`join: BIFROST_WG_PUB_FILE unreadable: ${(e as Error).message}`);
+    console.warn(`join: TRUNK_WG_PUB_FILE unreadable: ${(e as Error).message}`);
     return '';
   }
 }
@@ -523,7 +523,7 @@ export class MintError extends Error {}
 
 /** `n` single-use link tokens for `root`, dev claim `dev`, roots claim [root]. */
 export async function mintLinkTokens(root: string, dev: string, n: number): Promise<string[]> {
-  const bin = process.env.BIFROST_NET_BIN || 'bifrost-net';
+  const bin = process.env.TRUNK_BIN || 'trunk';
   let secret = '';
   try {
     secret = await rootLinkSecret();

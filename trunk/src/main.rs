@@ -1,4 +1,4 @@
-//! bifrost-net — the sovereign access point spike.
+//! trunk — the sovereign access point spike.
 //!
 //! ONE binary: private mesh (WireGuard protocol via boringtun) + WebRTC
 //! relay (str0m) + explicit config. Proven crates only, no hand-rolled crypto.
@@ -147,18 +147,18 @@ fn main() {
         #[cfg(not(feature = "bridge"))]
         Some(other @ ("check" | "selftest" | "serve" | "bridge" | "ap" | "ap-token" | "ap-pin" | "ap-cert")) => {
             eprintln!(
-                "bifrost-net: '{other}' is not in this build — the root build (keygen, wg-key, wg, rootlink mint) has no bridge, access point or WebRTC; build the full one (cargo build --release in trunk/)"
+                "trunk: '{other}' is not in this build — the root build (keygen, wg-key, wg, rootlink mint) has no bridge, access point or WebRTC; build the full one (cargo build --release in trunk/)"
             );
             2
         }
         _ => {
             if cfg!(feature = "bridge") {
                 eprintln!(
-                    "usage: bifrost-net keygen | check -c CONFIG | selftest m0|m1|v9|ap | serve -c CONFIG | bridge -c CONFIG | rootlink mint --root ID --dev DEV --ttl SECS --secret SECRET [--out FILE] [--roots a,b] | wg -c NODE.toml | wg-key FILE | ap -c AP.TOML | ap-token | ap-pin CERT.pem | ap-cert DIR NAME.."
+                    "usage: trunk keygen | check -c CONFIG | selftest m0|m1|v9|ap | serve -c CONFIG | bridge -c CONFIG | rootlink mint --root ID --dev DEV --ttl SECS --secret SECRET [--out FILE] [--roots a,b] | wg -c NODE.toml | wg-key FILE | ap -c AP.TOML | ap-token | ap-pin CERT.pem | ap-cert DIR NAME.."
                 );
             } else {
                 eprintln!(
-                    "usage (the root build): bifrost-net keygen | wg -c NODE.toml | wg-key FILE | rootlink mint --root ID --dev DEV --ttl SECS --secret SECRET [--out FILE] [--roots a,b]"
+                    "usage (the root build): trunk keygen | wg -c NODE.toml | wg-key FILE | rootlink mint --root ID --dev DEV --ttl SECS --secret SECRET [--out FILE] [--roots a,b]"
                 );
             }
             2
@@ -169,7 +169,7 @@ fn main() {
 
 /// v4c GAP-B (2): `rootlink mint` — reuse roots.rs mint (HMAC capsule,
 /// iat, jti single-use) so the CLI NEVER drifts from the trunk's opener.
-///   bifrost-net rootlink mint --root mac-studio --dev dev_ab12 --ttl 3600 \
+///   trunk rootlink mint --root mac-studio --dev dev_ab12 --ttl 3600 \
 ///     --secret "$(cat root-link.secret)" --out token.txt
 /// ttl is CLAMPED to the 6h LINK_TOKEN_TTL law (an older token can never
 /// open — minting one would be a trap).
@@ -348,7 +348,7 @@ fn cmd_selftest(args: &[String]) -> i32 {
 
 #[cfg(feature = "bridge")]
 fn selftest_m0() -> i32 {
-    println!("bifrost-net M0 — boringtun mesh + str0m echo");
+    println!("trunk M0 — boringtun mesh + str0m echo");
     let mut failed = false;
 
     print!("M0.1 mesh : ");
@@ -379,7 +379,7 @@ fn selftest_m0() -> i32 {
 
 #[cfg(feature = "bridge")]
 fn selftest_m1() -> i32 {
-    println!("bifrost-net M1 — service meshes + relay under one binary");
+    println!("trunk M1 — service meshes + relay under one binary");
     let mut failed = false;
 
     print!("M1.1 mesh service : ");
@@ -425,7 +425,7 @@ fn cmd_bridge(args: &[String]) -> i32 {
 
 #[cfg(feature = "bridge")]
 fn selftest_v9() -> i32 {
-    println!("bifrost-net v9 — bridge over the real seam");
+    println!("trunk v9 — bridge over the real seam");
     let mut failed = false;
 
     print!("V9.2 bridge : ");
@@ -454,7 +454,7 @@ fn selftest_v9() -> i32 {
 
 #[cfg(feature = "bridge")]
 fn selftest_ap() -> i32 {
-    println!("bifrost-net ap — access point + dial-out bridge channel (loopback)");
+    println!("trunk ap — access point + dial-out bridge channel (loopback)");
     match ap::selftest() {
         Ok(detail) => {
             println!("AP.1 PASS — {detail}");

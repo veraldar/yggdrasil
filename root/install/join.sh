@@ -14,7 +14,7 @@
 #
 # This machine only DIALS OUT: its brain listens on loopback, root-dial.py carries it to the trunk through
 # the hub's public access point (wss). Nothing here needs an open port, a public IP or a certificate.
-# Brain calls with the other roots ride this root's own WireGuard node (bifrost-net wg): its key is made
+# Brain calls with the other roots ride this root's own WireGuard node (trunk wg): its key is made
 # here (mode 600), the phone shows the key's fingerprint next to the code, and approving pins it.
 #
 #   --hub URL             the hub your phone is paired with (needed for the first join only)
@@ -30,7 +30,7 @@
 #   --qr-png FILE         where the QR picture goes (default DIR/join-qr.png)   --open-qr   show it on screen
 #   --brain-bin FILE      use this yggdrasil binary (default: DIR/bin, the release's, the repo's build, ~/.local/bin,
 #                         PATH, else the signed release on Linux/WSL x86_64)
-#   --net-bin FILE        use this bifrost-net binary (the tunnel's node; default: DIR/bin, the release's root build,
+#   --net-bin FILE        use this trunk binary (the tunnel's node; default: DIR/bin, the release's root build,
 #                         the repo's build, ~/.local/bin, PATH, else the signed release's — checked like the rest)
 #   --build               developers, in a git checkout (Intel Macs, other CPUs: there is no release for them):
 #                         build the brain and the node with cargo (the node's root build: no cmake, no libopus)
@@ -395,17 +395,17 @@ DIAL_SRC=$REPO/trunk/scripts/root-dial.py
 copy "$DIAL_SRC" "$BIN/root-dial.py" 755
 
 # ---------------------------------------------------------------- 1b. the tunnel's node binary
-# bifrost-net runs this root's WireGuard node: a given binary, the one installed before, the repo's build,
+# trunk runs this root's WireGuard node: a given binary, the one installed before, the repo's build,
 # ~/.local/bin or PATH; else the release (Linux/WSL x86_64, checked against the release's SHA256SUMS: the
-# root binary bifrost-net-root-<ver>-linux-x86_64 when the release has one, else the full bifrost-net, which
+# root binary trunk-root-<ver>-linux-x86_64 when the release has one, else the full trunk, which
 # needs libopus0) or, on macOS and other CPUs, the ROOT build from trunk/ (--no-default-features: the node,
 # keys and link tokens only — no WebRTC or audio, so no cmake and no libopus).
 find_net() {
   local c
   if [ -n "$NET_BIN" ]; then echo "$NET_BIN"; return; fi
-  for c in "$REL_BIN/bifrost-net-root" "$REL_BIN/bifrost-net" "$BIN/bifrost-net" \
-    "$REPO/trunk/target/release/bifrost-net" "$REPO/trunk/target/root/release/bifrost-net" \
-    "$HOME/.local/bin/bifrost-net" "$(command -v bifrost-net || true)"; do
+  for c in "$REL_BIN/trunk-root" "$REL_BIN/trunk" "$BIN/trunk" \
+    "$REPO/trunk/target/release/trunk" "$REPO/trunk/target/root/release/trunk" \
+    "$HOME/.local/bin/trunk" "$(command -v trunk || true)"; do
     [ -n "$c" ] && [ -x "$c" ] && { echo "$c"; return; }
   done
   return 0   # none found: the release, or a build
@@ -413,32 +413,32 @@ find_net() {
 NET_SRC=$(find_net)
 if [ -z "$NET_SRC" ] && [ $OS != macos ] && [ "$ARCH" = x86_64 ]; then
   NBASE=$(release_base "${WANT_VERSION:-$YGG_RELEASE}")
-  say "downloading bifrost-net (this root's WireGuard node) from $NBASE: SHA256SUMS signed by the release key, then checked"
-  if "$PY" "$HELPER" fetch-net --base "$NBASE" --arch "$ARCH" --out "$BIN/bifrost-net.dl" ${CACERT:+--cacert "$CACERT"}; then
-    NET_SRC=$BIN/bifrost-net.dl
+  say "downloading trunk (this root's WireGuard node) from $NBASE: SHA256SUMS signed by the release key, then checked"
+  if "$PY" "$HELPER" fetch-net --base "$NBASE" --arch "$ARCH" --out "$BIN/trunk.dl" ${CACERT:+--cacert "$CACERT"}; then
+    NET_SRC=$BIN/trunk.dl
   else
-    [ $BUILD = 1 ] || die "no bifrost-net from the release (above) — or pass --net-bin FILE"
-    warn "no bifrost-net from the release: building the root build instead (--build)"
+    [ $BUILD = 1 ] || die "no trunk from the release (above) — or pass --net-bin FILE"
+    warn "no trunk from the release: building the root build instead (--build)"
   fi
 fi
 if [ -z "$NET_SRC" ]; then
-  [ $BUILD = 1 ] || die "no bifrost-net binary for $OS/$ARCH here — pass --net-bin FILE, or build it: join.sh --build (a checkout, Rust)"
+  [ $BUILD = 1 ] || die "no trunk binary for $OS/$ARCH here — pass --net-bin FILE, or build it: join.sh --build (a checkout, Rust)"
   # shellcheck disable=SC1091
   command -v cargo >/dev/null || { [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"; } || true
-  [ -f "$REPO/trunk/Cargo.toml" ] || die "no bifrost-net here and no trunk/ to build it from: pass --net-bin FILE"
-  command -v cargo >/dev/null || die "--build: no Rust here to build bifrost-net (your package manager, or https://rustup.rs) — or pass --net-bin FILE"
-  command -v cc >/dev/null || die "building bifrost-net needs a C compiler (for ring): $(pkg_hint build-essential)"
+  [ -f "$REPO/trunk/Cargo.toml" ] || die "no trunk here and no trunk/ to build it from: pass --net-bin FILE"
+  command -v cargo >/dev/null || die "--build: no Rust here to build trunk (your package manager, or https://rustup.rs) — or pass --net-bin FILE"
+  command -v cc >/dev/null || die "building trunk needs a C compiler (for ring): $(pkg_hint build-essential)"
   # the root build (its own target dir: a full build there is never overwritten)
-  say "building bifrost-net, the root build (cargo build --release --no-default-features in $REPO/trunk — about 1-2 minutes the first time)"
+  say "building trunk, the root build (cargo build --release --no-default-features in $REPO/trunk — about 1-2 minutes the first time)"
   cargo build --release --no-default-features --manifest-path "$REPO/trunk/Cargo.toml" --target-dir "$REPO/trunk/target/root"
-  NET_SRC=$REPO/trunk/target/root/release/bifrost-net
+  NET_SRC=$REPO/trunk/target/root/release/trunk
 fi
-[ -x "$NET_SRC" ] || die "bifrost-net not found or not executable: $NET_SRC"
-[ "$NET_SRC" = "$BIN/bifrost-net" ] || copy "$NET_SRC" "$BIN/bifrost-net" 755
-rm -f "$BIN/bifrost-net.dl"
-NET_OUT=$("$BIN/bifrost-net" 2>&1 || true)   # usage (exit 2) when it runs; the loader's error when it cannot
+[ -x "$NET_SRC" ] || die "trunk not found or not executable: $NET_SRC"
+[ "$NET_SRC" = "$BIN/trunk" ] || copy "$NET_SRC" "$BIN/trunk" 755
+rm -f "$BIN/trunk.dl"
+NET_OUT=$("$BIN/trunk" 2>&1 || true)   # usage (exit 2) when it runs; the loader's error when it cannot
 case $NET_OUT in # the Linux build links libopus
-  *'error while loading shared libraries'*) die "bifrost-net cannot start: ${NET_OUT%%$'\n'*} — $(pkg_hint libopus0)" ;;
+  *'error while loading shared libraries'*) die "trunk cannot start: ${NET_OUT%%$'\n'*} — $(pkg_hint libopus0)" ;;
 esac
 
 # ------------------------------------------------------------------------------ 2. the model
@@ -525,8 +525,8 @@ if [ $JOINED = 1 ] && [ $REJOIN = 0 ] && [ -z "$("$PY" "$HELPER" get --state "$D
   REJOIN=1
 fi
 KEYFILE=$DIR/wg.key; [ $JOINED = 1 ] && [ $REJOIN = 1 ] && KEYFILE=$DIR/wg-next.key
-WG_PUB=$("$BIN/bifrost-net" wg-key "$KEYFILE" 2>/dev/null | sed -n 's/^public_key = "\(.*\)"$/\1/p')
-[ -n "$WG_PUB" ] || die "could not make the WireGuard key ($KEYFILE) with $BIN/bifrost-net"
+WG_PUB=$("$BIN/trunk" wg-key "$KEYFILE" 2>/dev/null | sed -n 's/^public_key = "\(.*\)"$/\1/p')
+[ -n "$WG_PUB" ] || die "could not make the WireGuard key ($KEYFILE) with $BIN/trunk"
 if [ $JOINED = 1 ] && [ $REJOIN = 0 ] && [ "$("$PY" "$HELPER" get --state "$DIR" wg_pub)" != "$WG_PUB" ]; then
   say "this root's WireGuard key is not the one the hub pinned: joining again with it — approve it on the phone"
   REJOIN=1
@@ -611,7 +611,7 @@ put "$BIN/run-wg" 755 <<EOF
 #!/bin/sh
 # yggdrasil-root: this root's WireGuard node — brain calls with the other roots ride it; its key never
 # leaves $DIR/wg.key (generated by join.sh)
-exec '$BIN/bifrost-net' wg -c '$DIR/wg.toml'
+exec '$BIN/trunk' wg -c '$DIR/wg.toml'
 EOF
 fi
 put "$BIN/supervise" 755 <<EOF
@@ -849,7 +849,7 @@ cat <<EOF
 
   root      $ROOT_ID  ($NAME on $OS) of $HUB
   home      the hub brain "$HUB_NAME" ($(if [ "$TUNNEL" = 1 ]; then echo "inside WireGuard: http://127.0.0.1:$PEER_PORT/_wg/local; the other roots: /_wg/<root>"; else echo "YGG_PEERS $HUB_NAME=http://127.0.0.1:$PEER_PORT/local, plaintext"; fi): reports go home there)
-  tunnel    $(if [ "$TUNNEL" = 1 ]; then echo "bifrost-net wg on 127.0.0.1:$PEER_PORT · key $DIR/wg.key (mode 600)"; else echo "none: the hub runs no WireGuard node"; fi)
+  tunnel    $(if [ "$TUNNEL" = 1 ]; then echo "trunk wg on 127.0.0.1:$PEER_PORT · key $DIR/wg.key (mode 600)"; else echo "none: the hub runs no WireGuard node"; fi)
   services  $SUP: brain $BRAIN_URL · dialer -> $([ "$D_TLS" = 1 ] && echo wss || echo ws)://$D_HOST:$D_PORT$D_PATH · token refill every 5 min
   files     $DIR  (root.json, link-tokens, brain.env: mode 600)
   logs      $(case $SUP in systemd) echo "journalctl --user -u yggdrasil-root-brain -u yggdrasil-root-dial -f" ;; *) echo "$LOG/" ;; esac)

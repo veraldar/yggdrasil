@@ -20,8 +20,8 @@ const home = mkdtempSync(path.join(tmpdir(), 'roots-join-test-'));
 const stateDir = path.join(home, 'state');
 mkdirSync(stateDir, { recursive: true });
 
-// Stub bifrost-net `rootlink mint` so approveJoin works without a live trunk binary
-const stubBin = path.join(home, 'bifrost-net-stub');
+// Stub trunk `rootlink mint` so approveJoin works without a live trunk binary
+const stubBin = path.join(home, 'trunk-stub');
 writeFileSync(
   stubBin,
   `#!/usr/bin/env node
@@ -40,9 +40,9 @@ writeFileSync(wgPubHub, HUB_WG + '\n', { mode: 0o600 });
 
 process.env.BIFROST_DEVICES_FILE = path.join(stateDir, 'devices.json');
 process.env.BIFROST_ROOTS_FILE = path.join(stateDir, 'roots.json');
-process.env.BIFROST_NET_BIN = stubBin;
+process.env.TRUNK_BIN = stubBin;
 process.env.BIFROST_ROOTLINK_SECRET_FILE = secretFile;
-process.env.BIFROST_WG_PUB_FILE = wgPubHub;
+process.env.TRUNK_WG_PUB_FILE = wgPubHub;
 process.env.BIFROST_JOIN_TTL_S = '1';
 process.env.BIFROST_AUTH = 'devices';
 process.env.YGG_ROOT_NAME = 'home';

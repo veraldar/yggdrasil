@@ -3,7 +3,7 @@
 # FROZEN release folder (~/.local/share/yggdrasil/hub/current → releases/<id>), never a git worktree:
 # a dev build can never swap what serves ap.veraldar.org or :8447.
 #
-#   hub-units.sh release            build this tree into releases/<id> (brain, bifrost-net, app, librarian,
+#   hub-units.sh release            build this tree into releases/<id> (brain, trunk, app, librarian,
 #                                   cc-live, voice agent source); prints the id. `current` is not moved.
 #   hub-units.sh render             write the unit files into ~/.config/systemd/user (nothing started)
 #   hub-units.sh public-up          stage A: the public door (hub-app :4502 + hub-bridge) from `current`,
@@ -59,13 +59,13 @@ die() { echo "hub-units: $*" >&2; exit 1; }
 release() {
   local b="$TREE/branch" id r
   [ -x "$TREE/root/target/release/yggdrasil" ] || die "build the brain first: (cd $TREE/root && cargo build --release)"
-  [ -x "$TREE/trunk/target/release/bifrost-net" ] || die "build the trunk first: (cd $TREE/trunk && cargo build --release)"
+  [ -x "$TREE/trunk/target/release/trunk" ] || die "build the trunk first: (cd $TREE/trunk && cargo build --release)"
   [ -f "$b/.next/standalone/server.js" ] || die "build the app first: (cd $b && npm ci && NEXT_OUTPUT=standalone npx next build)"
   id=$(date +%Y%m%d-%H%M)-$(git -C "$TREE" rev-parse --short=8 HEAD)
   r=$HUB/releases/$id
   [ -e "$r" ] && die "$r exists"
   mkdir -p "$r/bin" "$r/app/.next"
-  install -m755 "$TREE/root/target/release/yggdrasil" "$TREE/trunk/target/release/bifrost-net" "$r/bin/"
+  install -m755 "$TREE/root/target/release/yggdrasil" "$TREE/trunk/target/release/trunk" "$r/bin/"
   cp -a "$b/.next/standalone/." "$r/app/"
   cp -a "$b/.next/static" "$r/app/.next/static"
   cp -a "$b/public" "$b/artifacts-builtin" "$b/server.mjs" "$r/app/"
@@ -105,7 +105,7 @@ Description=yggdrasil home root: the bridge to the trunk (ap.veraldar.org) — a
 After=network-online.target hub-app.service
 
 [Service]
-ExecStart=$HUB/current/bin/bifrost-net bridge -c $CONF/bridge-public.toml
+ExecStart=$HUB/current/bin/trunk bridge -c $CONF/bridge-public.toml
 Restart=on-failure
 RestartSec=3
 StandardOutput=append:$LOGS/bridge.log
@@ -121,7 +121,7 @@ Description=yggdrasil home root: its WireGuard node (brain-to-brain calls betwee
 After=hub-bridge.service
 
 [Service]
-ExecStart=$HUB/current/bin/bifrost-net wg -c $CONF/wg-hub.toml
+ExecStart=$HUB/current/bin/trunk wg -c $CONF/wg-hub.toml
 Restart=on-failure
 RestartSec=3
 StandardOutput=append:$LOGS/wg.log
@@ -543,7 +543,7 @@ setenv() {
 wg_files() {
   local roots=$HUB/state/roots.json
   umask 077 # brain.env holds the model key: its rewritten copy is never readable by others, not for a moment
-  [ -f "$CONF/wg-hub.key" ] || "$HUB/current/bin/bifrost-net" wg-key "$CONF/wg-hub.key" >/dev/null || return 1
+  [ -f "$CONF/wg-hub.key" ] || "$HUB/current/bin/trunk" wg-key "$CONF/wg-hub.key" >/dev/null || return 1
   chmod 600 "$CONF/wg-hub.key"
   [ -s "$CONF/wg-hub.key.pub" ] || return 1
   cat >"$CONF/wg-hub.toml" <<EOF
@@ -568,7 +568,7 @@ EOF
   setenv "$CONF/brain.env" YGG_PEERS_VIA "http://127.0.0.1:$WG_HTTP/_wg/{id}"
   # the app pins a joining machine's key at approval and hands it the home node's; both doors share one
   # registry of roots (the roots sheet on :8447 removes from the same file)
-  setenv "$CONF/app-public.env" BIFROST_WG_PUB_FILE "$CONF/wg-hub.key.pub"
+  setenv "$CONF/app-public.env" TRUNK_WG_PUB_FILE "$CONF/wg-hub.key.pub"
   setenv "$CONF/app-public.env" BIFROST_ROOTS_FILE "$roots"
   setenv "$CONF/app-tailnet.env" BIFROST_ROOTS_FILE "$roots"
 }
@@ -595,7 +595,7 @@ wg_restore() {
 
 wg_on() {
   local b f p bad=0
-  [ -x "$HUB/current/bin/bifrost-net" ] || die "no release in $HUB/current"
+  [ -x "$HUB/current/bin/trunk" ] || die "no release in $HUB/current"
   for f in $WG_FILES; do [ -f "$CONF/$f" ] || die "no $CONF/$f"; done
   grep -q '^\[bridge\.root-link\]' "$CONF/bridge-public.toml" || die "bridge-public.toml has no [bridge.root-link]"
   if ! systemctl --user is-active -q hub-wg; then
@@ -608,7 +608,7 @@ wg_on() {
     if grep -q '^wg_relay' "$CONF/bridge-public.toml"; then echo "bridge-public.toml: wg_relay is already there"
     else echo "bridge-public.toml [bridge.root-link]: + wg_relay, wg_local"; fi
     echo "brain.env: YGG_PEERS_FROM → the node's /_wg/_roots, + YGG_PEERS_VIA"
-    echo "app-public.env: + BIFROST_WG_PUB_FILE, BIFROST_ROOTS_FILE · app-tailnet.env: + BIFROST_ROOTS_FILE"
+    echo "app-public.env: + TRUNK_WG_PUB_FILE, BIFROST_ROOTS_FILE · app-tailnet.env: + BIFROST_ROOTS_FILE"
     echo "restart: hub-bridge, hub-wg (new), hub-brain (drains), hub-app, hub-app-tailnet · then the health check"
     return 0
   fi
@@ -627,7 +627,7 @@ wg_on() {
     health || echo "!! the old settings do not pass the health check either"
     exit 1
   fi
-  echo "== wg-on: done — the home node's key: $(sed -n 's/^fingerprint = "\(.*\)"/\1/p' <<<"$("$HUB/current/bin/bifrost-net" wg-key "$CONF/wg-hub.key" 2>/dev/null)")"
+  echo "== wg-on: done — the home node's key: $(sed -n 's/^fingerprint = "\(.*\)"/\1/p' <<<"$("$HUB/current/bin/trunk" wg-key "$CONF/wg-hub.key" 2>/dev/null)")"
   status || true
 }
 

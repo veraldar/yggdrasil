@@ -56,7 +56,7 @@ case $mode in
       YGG_UPSTREAM_API_KEY=sk-...
       YGG_UPSTREAM_MODEL=gpt-4o-mini
     (YGG_UPSTREAM_STYLE=anthropic for an Anthropic-shaped API), or export those variables." 64 ;;
-  other) die "could not make the WireGuard key ($DIR/wg.key) with $DIR/bin/bifrost-net" ;;
+  other) die "could not make the WireGuard key ($DIR/wg.key) with $DIR/bin/trunk" ;;
   nomodel) code; joined 4180
            printf '\033[1;33m!!\033[0m  %s\n' "joined, but this root has no model yet: the home root is an older version: it cannot hand its model over." >&2
            printf '\033[1;33m!!\033[0m  %s\n' "Run join.sh again and pick a provider (the join is kept; the brain starts as soon as it has a model)." >&2

@@ -67,16 +67,16 @@ Today: brain + app (devices mode) + bridge (`[ap]` + root-link) from the tree re
 LiveKit, no agent, no WireGuard node. `root/install/install.sh --trunk` now does all of the
 below for a planted hub; for the hand-made one, by hand:
 
-- **This tree's builds**: bifrost-net (the bridge's pinned channel, ICE-TCP demux, the
+- **This tree's builds**: trunk (the bridge's pinned channel, ICE-TCP demux, the
   WireGuard relay), yggdrasil, and the app (`npm run build`: the service worker and
   `lib/pinned.ts` carry the app's data after pairing).
-- **The WireGuard node**: `bifrost-net wg-key <state>/hub-wg.key`; a `wg-hub.toml` (`udp`
+- **The WireGuard node**: `trunk wg-key <state>/hub-wg.key`; a `wg-hub.toml` (`udp`
   127.0.0.1:A, `relay` 127.0.0.1:B, `http` 127.0.0.1:C, `brain` = the hub brain, `roots_file` =
   the app's `roots.json` next to `devices.json`, `devices_file`); a unit for
-  `bifrost-net wg -c wg-hub.toml`. bridge.toml `[bridge.root-link]`: `wg_relay = "127.0.0.1:B"`,
+  `trunk wg -c wg-hub.toml`. bridge.toml `[bridge.root-link]`: `wg_relay = "127.0.0.1:B"`,
   `wg_local = "127.0.0.1:A"`. The brain: `YGG_PEERS_FROM=http://127.0.0.1:C/_wg/_roots`,
   `YGG_PEERS_VIA=http://127.0.0.1:C/_wg/{id}` (instead of the bridge's `/_roots`). The app:
-  `BIFROST_WG_PUB_FILE=<state>/hub-wg.key.pub`. Roots joined before the tunnel re-join by
+  `TRUNK_WG_PUB_FILE=<state>/hub-wg.key.pub`. Roots joined before the tunnel re-join by
   themselves (join.sh) and the phone approves each once more (it shows the key's fingerprint).
 - **LiveKit for the trunk**, separate from the live stack's (its own ports and keys): e.g.
   signaling 127.0.0.1:7980, `rtc.tcp_port` 7981, `rtc.udp_port` 7982, `use_external_ip: false`,
@@ -91,6 +91,6 @@ below for a planted hub; for the hand-made one, by hand:
 - **The app's env**: `LIVEKIT_URL=wss://<AP_NAME>` (signaling through the bridge's `/rtc`, over
   the pinned channel), `LIVEKIT_API_URL=http://127.0.0.1:7980`, `LIVEKIT_API_KEY/SECRET`,
   `AGENT_NAME` (= the agent's), `BIFROST_TRUNK_ICE=auto` (the phone's candidate `<VPS_IP>:443`),
-  `SPEACHES_URL` + `TTS_MODEL_EN`/`TTS_VOICE_EN`, `BIFROST_WG_PUB_FILE`.
+  `SPEACHES_URL` + `TTS_MODEL_EN`/`TTS_VOICE_EN`, `TRUNK_WG_PUB_FILE`.
 - Restart order: brain, wg node, bridge, app, LiveKit, agent. The phone needs no re-pairing (the
   bridge's DTLS identity and devices.json are unchanged).

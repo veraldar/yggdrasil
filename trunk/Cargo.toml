@@ -1,7 +1,12 @@
 [package]
-name = "bifrost-net"
+name = "trunk"
 version = "0.1.0"
 edition = "2024"
+description = "Yggdrasil trunk — sovereign access point, home bridge, and root-to-root WireGuard node"
+
+[[bin]]
+name = "trunk"
+path = "src/main.rs"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -28,7 +33,7 @@ sha1 = { version = "0.10", optional = true }
 smoltcp = { version = "0.12", default-features = false, features = ["std", "medium-ip", "proto-ipv4", "socket-tcp"] }
 
 [features]
-# The full bifrost-net: the bridge (WebRTC, voice, speech), the access point, the mesh lab. Its
+# The full trunk: the bridge (WebRTC, voice, speech), the access point, the mesh lab. Its
 # native parts need cmake and system libraries (libopus; aws-lc-sys under str0m).
 default = ["bridge"]
 bridge = ["dep:etherparse", "dep:str0m", "dep:opus", "dep:tracing-subscriber", "dep:tracing", "dep:tokio-rustls", "dep:rustls",

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# bifrost-net AP verification — the REAL chain on this box, no VPS:
+# trunk AP verification — the REAL chain on this box, no VPS:
 #   curl ─TLS─▶ ap (self-signed, :4443) ◀─wss, pinned─ bridge (dials OUT) ─▶ sandbox PWA :8090
 # Refuses to lie: exits non-zero on any FAIL.
 # Env: AP_UPSTREAM (127.0.0.1:8090)  AP_PORT (4443)  AP_LAN_IP (auto)
@@ -11,9 +11,9 @@ ok()   { echo "  [PASS] $1"; PASS=$((PASS+1)); }
 fail() { echo "  [FAIL] $1"; }
 t()    { TOTAL=$((TOTAL+1)); }
 
-echo "== bifrost-net AP =="
+echo "== trunk AP =="
 cargo build --release -q || { echo "build failed"; exit 1; }
-BIN=./target/release/bifrost-net
+BIN=./target/release/trunk
 UPSTREAM=${AP_UPSTREAM:-127.0.0.1:8090}
 APPORT=${AP_PORT:-4443}
 LANIP=${AP_LAN_IP:-$(ip -4 -o route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p')}

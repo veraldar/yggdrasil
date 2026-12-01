@@ -155,34 +155,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
-name = "bifrost-net"
-version = "0.1.0"
-dependencies = [
- "base64 0.23.1",
- "boringtun",
- "etherparse",
- "opus",
- "rand_core 0.6.4",
- "rcgen",
- "rustls",
- "rustls-pki-types",
- "rustls-webpki",
- "serde",
- "serde_json",
- "sha1",
- "sha2",
- "smoltcp",
- "str0m",
- "tiny_http",
- "tokio",
- "tokio-rustls",
- "toml",
- "tracing",
- "tracing-subscriber",
- "ureq",
-]
-
-[[package]]
 name = "bit-vec"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1893,6 +1865,34 @@ dependencies = [
  "tracing",
  "tracing-core",
  "tracing-log",
+]
+
+[[package]]
+name = "trunk"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "boringtun",
+ "etherparse",
+ "opus",
+ "rand_core 0.6.4",
+ "rcgen",
+ "rustls",
+ "rustls-pki-types",
+ "rustls-webpki",
+ "serde",
+ "serde_json",
+ "sha1",
+ "sha2",
+ "smoltcp",
+ "str0m",
+ "tiny_http",
+ "tokio",
+ "tokio-rustls",
+ "toml",
+ "tracing",
+ "tracing-subscriber",
+ "ureq",
 ]
 
 [[package]]

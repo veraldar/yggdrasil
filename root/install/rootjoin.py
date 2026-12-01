@@ -13,7 +13,7 @@
                                            9 its model is on the home machine itself · 11 no answer in SECS
   rootjoin.py wg-config --state DIR --out FILE --brain-port B --peer-port P   this root's WireGuard node config
                                            (prints changed|unchanged; exit 5 = the approval had no tunnel)
-  rootjoin.py fetch-net --base URL --arch A --out FILE   the bifrost-net release asset: SHA256SUMS signed by the
+  rootjoin.py fetch-net --base URL --arch A --out FILE   the trunk release asset: SHA256SUMS signed by the
                                            yggdrasil release key (YGG_SIGNER below, ssh-keygen -Y verify), the asset
                                            checked against it
   rootjoin.py dial  --state DIR            KEY=value lines for the dialer: TLS HOST PORT PATH
@@ -28,10 +28,10 @@ The hub's join contract (client side):
   POST <hub>/api/roots/join {name, os, host, wg_pub}  -> 201 {req, secret, code, approve_url, poll_url, expires_in}
   GET  <poll_url>  x-join-secret: <secret>    -> 202 pending | 200 approved {root_id, root_secret,
        link_tokens, rootlink_url, peer_token, hub, wg?} (once) | 410 {status: refused|expired}
-       `wg_pub` is this machine's WireGuard public key (bifrost-net wg-key; the private half never
+       `wg_pub` is this machine's WireGuard public key (trunk wg-key; the private half never
        leaves DIR). The phone shows its fingerprint next to the code; approving pins it, and `wg`
        = {public_key, hub_ip, ip, net} (the hub's key + the tunnel addresses) comes back. Brain calls
-       between roots then ride this root's own `bifrost-net wg` node (docs/spec-join.md).
+       between roots then ride this root's own `trunk wg` node (docs/spec-join.md).
        `hub` is the hub brain's root NAME: this root's brain peers with it as
        YGG_PEERS <hub>=http://127.0.0.1:<peer port>/local, so reports addressed to that name go home.
   POST <hub>/api/roots/<root_id>/tokens  x-root-secret  -> 200 {link_tokens}
@@ -553,14 +553,14 @@ def cmd_get(o):
 
 # ------------------------------------------------------------------------------ the tunnel
 def cmd_wg_config(o):
-    """This root's `bifrost-net wg` node: its key (DIR/wg.key), loopback ports, its one static peer
+    """This root's `trunk wg` node: its key (DIR/wg.key), loopback ports, its one static peer
     (`local`, the hub's key from the approval). The hub's directory brings the other roots."""
     root = load_json(os.path.join(o.state, "root.json")) or fail("not joined: no root.json in %s" % o.state)
     g = good_wg(root.get("wg"))
     if not g:
         return 5
     prefix = g["net"].split("/")[1]
-    text = ("# yggdrasil-root: this root's WireGuard node (bifrost-net wg) — written by join.sh on every run\n"
+    text = ("# yggdrasil-root: this root's WireGuard node (trunk wg) — written by join.sh on every run\n"
             "[wg]\nkey_file = \"%s\"\nudp = \"127.0.0.1:%d\"\nrelay = \"127.0.0.1:%d\"\nhttp = \"127.0.0.1:%d\"\n"
             "brain = \"http://127.0.0.1:%d\"\naddress = \"%s/%s\"\n\n[[wg.peer]]\nid = \"local\"\n"
             "public_key = \"%s\"\nip = \"%s\"\n") % (os.path.join(o.state, "wg.key"), o.peer_port, o.brain_port,
@@ -605,9 +605,9 @@ def verify_sums(sums, sig):
 
 
 def cmd_fetch_net(o):
-    """The release's bifrost-net for linux-<arch> (BASE/SHA256SUMS names it), mode 755: SHA256SUMS signed by
-    the release key, the asset checked against it. The root build bifrost-net-root-<ver>-linux-<arch> when
-    the release has one (no libopus needed), else the full bifrost-net-<ver>-linux-<arch>."""
+    """The release's trunk for linux-<arch> (BASE/SHA256SUMS names it), mode 755: SHA256SUMS signed by
+    the release key, the asset checked against it. The root build trunk-root-<ver>-linux-<arch> when
+    the release has one (no libopus needed), else the full trunk-<ver>-linux-<arch>."""
     import hashlib
     base = o.base.rstrip("/")
 
@@ -628,10 +628,10 @@ def cmd_fetch_net(o):
     sums = raw.decode(errors="replace")
     hit = None
     for kind in ("root-", ""):
-        pat = re.compile(r"^([0-9a-f]{64})  (bifrost-net-%s[0-9][0-9A-Za-z.+-]*-linux-%s)$" % (kind, re.escape(o.arch)))
+        pat = re.compile(r"^([0-9a-f]{64})  (trunk-%s[0-9][0-9A-Za-z.+-]*-linux-%s)$" % (kind, re.escape(o.arch)))
         hit = hit or next((m for m in map(pat.match, sums.splitlines()) if m), None)
     if not hit:
-        fail("the release has no bifrost-net for linux-%s" % o.arch)
+        fail("the release has no trunk for linux-%s" % o.arch)
     want, asset = hit.groups()
     data = get("%s/%s" % (base, asset))
     if hashlib.sha256(data).hexdigest() != want:

@@ -1,6 +1,6 @@
 //! The trunk's root ↔ root leg: brain-to-brain HTTP inside WireGuard, end to end between roots.
 //!
-//! Every root (the hub included) runs one `bifrost-net wg` node. It holds the root's WireGuard
+//! Every root (the hub included) runs one `trunk wg` node. It holds the root's WireGuard
 //! key (mode 600, never leaves it), a userspace TCP/IP stack (smoltcp) over boringtun tunnels,
 //! and two HTTP doors:
 //!   * the FRONT door, loopback only: `ANY http://127.0.0.1:<http>/_wg/<peer>/<path>` is one
@@ -1884,7 +1884,7 @@ pub fn start(cfg: NodeConfig) -> Result<NodeHandle, String> {
     Ok(NodeHandle { http: http_bound, udp: udp_bound, public: public_bytes })
 }
 
-/// `bifrost-net wg -c NODE.toml` — run a node until killed.
+/// `trunk wg -c NODE.toml` — run a node until killed.
 pub fn run(path: &str) -> Result<(), String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
     let f: NodeFile = toml::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
@@ -1893,7 +1893,7 @@ pub fn run(path: &str) -> Result<(), String> {
     let beside = cfg.devices_file.as_deref().unwrap_or(&cfg.key_file).to_string();
     crate::meter::init("wg", crate::meter::dir_from_env(crate::meter::dir_beside(std::path::Path::new(&beside))));
     let h = start(cfg.clone())?;
-    println!("bifrost-net wg (config: {path})");
+    println!("trunk wg (config: {path})");
     // its own counters (frames, drops by kind, peers up) go into the minute line as they are
     // (cumulative since start; the report takes the differences)
     let front = h.http;
@@ -1922,7 +1922,7 @@ pub fn run(path: &str) -> Result<(), String> {
     if let Some(r) = &cfg.roots_file {
         println!("  peers: the pinned roots in {r} (approver live in {})", cfg.devices_file.as_deref().unwrap_or("-"));
     }
-    println!("bifrost-net wg serving — Ctrl-C to stop");
+    println!("trunk wg serving — Ctrl-C to stop");
     loop {
         std::thread::sleep(Duration::from_secs(3600));
     }

@@ -38,7 +38,7 @@ use crate::registry::Registry;
 
 /// What a root (or the hub brain) hears when it tries the plaintext path on a bridge that
 /// has not opted in: brain calls between roots ride the WireGuard tunnel (wg.rs).
-pub const PLAINTEXT_OFF: &str = "plaintext brain calls between roots are off on this trunk: they ride the WireGuard tunnel (bifrost-net wg, /_wg/<root>/). A root joined before the tunnel needs [bridge.root-link] plaintext_http = true";
+pub const PLAINTEXT_OFF: &str = "plaintext brain calls between roots are off on this trunk: they ride the WireGuard tunnel (trunk wg, /_wg/<root>/). A root joined before the tunnel needs [bridge.root-link] plaintext_http = true";
 
 /// How long one exchange may wait for its reply before the caller gets 504.
 pub const HTTP_WAIT: Duration = Duration::from_secs(120);
