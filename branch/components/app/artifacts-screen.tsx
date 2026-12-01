@@ -248,9 +248,13 @@ function RootWorld({ root }: { root: string }) {
 }
 
 function Gallery({ root }: { root: string }) {
-  // opened from MAIN's header key (`?from=main`): back returns there, not to the home screen
-  const [fromMain, setFromMain] = useState(false);
-  useEffect(() => setFromMain(new URLSearchParams(window.location.search).get('from') === 'main'), []);
+  // opened from a session header's key (`?from=main`, `?from=<a session's slug>` — a session on
+  // another root, 12-01): back returns to that session, not to the home screen or the root's page
+  const [fromSession, setFromSession] = useState('');
+  useEffect(() => {
+    const f = new URLSearchParams(window.location.search).get('from') || '';
+    setFromSession(/^[a-z0-9_-]{1,60}$/.test(f) ? f : '');
+  }, []);
   const homeHref = useHomeHref();
   const router = useRouter();
   const cacheKey = root ? `${CACHE_KEY}:${root}` : CACHE_KEY;
@@ -344,7 +348,11 @@ function Gallery({ root }: { root: string }) {
     if (kindOf(f.name) === 'html') window.location.assign(srcOf(f.name));
     else setOpen(f);
   };
-  const backHref = root ? `/roots/${encodeURIComponent(root)}` : fromMain ? '/session/main' : homeHref;
+  const backHref = fromSession
+    ? `/session/${fromSession}`
+    : root
+      ? `/roots/${encodeURIComponent(root)}`
+      : homeHref;
   const seen = forRoot(there, files);
   const unread = countUnseen(seen);
   const isHtml = (f: Entry) => kindOf(f.name) === 'html';

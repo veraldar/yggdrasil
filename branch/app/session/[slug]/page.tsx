@@ -15,7 +15,7 @@ import { Room, RoomEvent, Track, createAudioAnalyser } from 'livekit-client';
 import Link from 'next/link';
 import { LineIcon, StopSquare } from '@/components/line-icon';
 import { ArtifactsKey } from '@/components/app/home-parts';
-import { countUnseen, seenInit } from '@/lib/artifact-read';
+import { countUnseen, forRoot, seenInit } from '@/lib/artifact-read';
 import { ContextSheet } from '@/components/context-sheet';
 import { type Msg, SessionMessage, senderName, userProse } from '@/components/session-message';
 import { MessageHistory } from '@/components/message-history';
@@ -912,6 +912,40 @@ export default function SessionView({
     };
   }, [sessionRoot]);
   useScopedTheme(remoteWorld);
+  // a session that lives on another root carries THAT root's artifacts key (12-01: the header of
+  // main-omarchy-lab had none — only home's MAIN had one): its files, its unseen count
+  // (lib/artifact-read forRoot), back from there returns here
+  useEffect(() => {
+    if (!sessionRoot || isMainSlug(slug)) return;
+    let live = true;
+    const enc = encodeURIComponent(sessionRoot);
+    const load = () =>
+      fetch(`/api/roots/${enc}/artifacts`, {
+        cache: 'no-store',
+        signal: AbortSignal.timeout(10_000),
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((a: { home?: boolean; artifacts?: { name: string; mtime: number }[] } | null) => {
+          if (!live || !a || !Array.isArray(a.artifacts)) return;
+          const seen = forRoot(a.home === true ? null : sessionRoot, a.artifacts);
+          seenInit(seen);
+          setUnseenArts(countUnseen(seen));
+        })
+        .catch(() => {});
+    void load();
+    const t = setInterval(() => {
+      if (!document.hidden) void load();
+    }, 10_000);
+    return () => {
+      live = false;
+      clearInterval(t);
+    };
+  }, [sessionRoot, slug]);
+  const artifactsHref = isMainSlug(slug)
+    ? '/artifacts?from=main'
+    : sessionRoot
+      ? `/roots/${encodeURIComponent(sessionRoot)}/artifacts?from=${encodeURIComponent(slug)}`
+      : null;
   const routes = useMemo(
     () => (isMainSlug(slug) ? tree.map((r) => ({ id: r.id, title: r.title || '' })) : undefined),
     [slug, tree]
@@ -3358,8 +3392,9 @@ export default function SessionView({
             test room ✕
           </button>
         )}
-        {/* MAIN's header carries the artifacts key as home's does: same look, badge, target */}
-        {isMainSlug(slug) && <ArtifactsKey href="/artifacts?from=main" unseen={unseenArts} />}
+        {/* MAIN's header carries the artifacts key as home's does: same look, badge, target — and
+            a session on another root carries that root's (its files, served from there) */}
+        {artifactsHref && <ArtifactsKey href={artifactsHref} unseen={unseenArts} />}
         {/* the full log — internal turns + tool calls, muted; tap again for
             the clean conversation */}
         <button
