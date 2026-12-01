@@ -574,6 +574,40 @@ fn engine_word(kind: Option<harness::Kind>) -> &'static str {
     kind.map_or("root", harness::Kind::name)
 }
 
+/// What runs a session, as every view shows it — `{role, engine, model, held_until?}` on the
+/// /tree and /session rows (the phone's card and list), MAIN's [tree] line and session_read.
+/// 12-01, the owner's screenshot: `[MAIN] omarchy-lab` read "build · gemini-4-neon-high ·
+/// working" — the stand-in stamp of a proxy — while that MAIN ran root · glm-5.3-flash on its
+/// own root and Antigravity was out for days. The pair is the card's: the engine and model that
+/// served the latest turn (`record_serving_engine`), or what the session's own root reported for
+/// a proxy; else the session's own. Another root's MAIN is a coordinator and shows no engine of
+/// this root (none until its root reports one). `held_until`: its turn waits for a quota reset
+/// (`paused`, not running now) — whatever the card's last word, it is not working.
+pub(crate) fn runs_view(st: &AppState, s: &Session, busy: bool) -> Value {
+    let info = &s.info;
+    let card = &info["card"];
+    let root_main = roots::is_root_main(s);
+    let role = if root_main { "coordinator".to_string() } else { profile_name_of(st, info) };
+    let own_model = || info["model"]["id"].as_str().map(String::from);
+    let (engine, model) = match card["engine"].as_str() {
+        Some(e) => (Some(e.to_string()), card["model"].as_str().map(String::from)),
+        None if root_main => (None, None),
+        None if info["remote"].is_object() => (info["engine"].as_str().map(String::from), own_model()),
+        None => (Some(engine_word(engine_of(st, info)).to_string()), own_model()),
+    };
+    let mut v = json!({ "role": role, "engine": engine, "model": model });
+    if let Some(t) = held_until(info, busy) {
+        v["held_until"] = json!(t);
+    }
+    v
+}
+
+/// The reset a session's turn is held for (`wait_for_reset` paused it), while it is ahead and no
+/// run is in flight.
+pub(crate) fn held_until(info: &Value, busy: bool) -> Option<u64> {
+    info["paused"]["until"].as_u64().filter(|t| !busy && *t > now_ms())
+}
+
 /// The model a session on `engine` starts with (roles rework, harness-demotion §4.5): the one
 /// asked for (on the root: one this upstream serves); else the role's own when the role names a
 /// model for this engine (its default engine is this one); else the engine's default; else the
@@ -1398,6 +1432,7 @@ async fn get_tree(State(st): State<AppState>) -> Json<Value> {
             json!({ "id": id, "title": s.info["title"], "parentID": s.info["parentID"], "agent": profile_name_of(&st, &s.info),
                 "engine": engine_word(engine_of(&st, &s.info)),
                 "model": s.info["model"], "card": s.info["card"], "archived": s.info["archived"] == true,
+                "runs": runs_view(&st, s, running.contains_key(id)),
                 "busy": running.contains_key(id), "depth": tree::depth(&sessions, id),
                 "inbox": s.inbox.iter().filter(|e| e["delivered"] != true).count(),
                 "updated": s.info["time"]["updated"] })
@@ -2013,17 +2048,20 @@ fn owner_at(s: &Session) -> u64 {
 
 /// `GET /session` — the owner's newest message first (`time.user`, see `owner_at`).
 async fn list_sessions(State(st): State<AppState>) -> Json<Value> {
-    let mut infos: Vec<Value> = st
-        .sessions
-        .lock()
-        .unwrap()
-        .values()
-        .map(|s| {
-            let mut i = s.info.clone();
-            i["time"]["user"] = json!(owner_at(s));
-            i
-        })
-        .collect();
+    let mut infos: Vec<Value> = {
+        let sessions = st.sessions.lock().unwrap();
+        let running = st.running.lock().unwrap();
+        sessions
+            .iter()
+            .map(|(id, s)| {
+                let mut i = s.info.clone();
+                i["time"]["user"] = json!(owner_at(s));
+                // what runs it, as every view says it (`runs_view`)
+                i["runs"] = runs_view(&st, s, running.contains_key(id));
+                i
+            })
+            .collect()
+    };
     infos.sort_by_key(|i| std::cmp::Reverse(i["time"]["user"].as_u64().unwrap_or(0)));
     infos.iter_mut().for_each(|i| with_agent(&st, i));
     Json(Value::Array(infos))
@@ -2044,7 +2082,15 @@ fn with_agent(st: &AppState, info: &mut Value) {
 }
 
 async fn get_session(State(st): State<AppState>, Path(id): Path<String>) -> Response {
-    let info = st.sessions.lock().unwrap().get(&id).map(|s| s.info.clone());
+    let info = {
+        let sessions = st.sessions.lock().unwrap();
+        let busy = st.running.lock().unwrap().contains_key(&id);
+        sessions.get(&id).map(|s| {
+            let mut i = s.info.clone();
+            i["runs"] = runs_view(&st, s, busy);
+            i
+        })
+    };
     match info {
         Some(mut i) => {
             // a proxy: the agent and model are what that root runs (this copy can lag a switch)
@@ -9758,6 +9804,90 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         assert_eq!((j["harness"].as_str(), j["model"].as_str()), (Some("root"), Some("glm-5.3")));
         let s = new_session(&st, "junior after edit", None, Some("junior"), None, None);
         assert_eq!((s["engine"].as_str(), s["model"]["id"].as_str()), (Some("root"), Some("glm-5.3")));
+        let _ = std::fs::remove_dir_all(&adir);
+        let _ = std::fs::remove_dir_all(&sdir);
+    }
+
+    /// 12-01, the owner's screenshot: the card of `[MAIN] omarchy-lab` read "build ·
+    /// gemini-4-neon-high · working" while Antigravity was out on quota for days. That proxy of
+    /// the lab's MAIN was made here with no role, so it took this root's default role (build) and
+    /// its engine stamp — a fact about nothing: the lab's MAIN is a coordinator on root ·
+    /// glm-5.3-flash. Every view (/tree and /session rows: the phone's card and list; MAIN's [tree]
+    /// line; session_read) now says what EFFECTIVELY runs a session (`runs`): the card's pair (who
+    /// served the latest turn, or what its own root reported), never a stand-in; and a session held
+    /// for a quota reset says "held … until", not "working".
+    #[tokio::test]
+    async fn a_card_names_what_runs_the_session_never_a_stand_in() {
+        let (adir, ps) = agents(
+            "runs",
+            r#"{"agent":{"build":{"harness":"antigravity","model":"gemini-4-neon-high"},"fix":{"harness":"claude","model":"opus"}}}"#,
+        );
+        let (st, sdir) = fb_app("http://127.0.0.1:1".into(), ps, vec!["glm-5.3-flash".into()]);
+        let main = new_session(&st, "[MAIN]", None, None, None, None)["id"].as_str().unwrap().to_string();
+        let row = |st: &AppState, id: &str| {
+            let st = st.clone();
+            let id = id.to_string();
+            async move {
+                let t = get_tree(State(st.clone())).await.0;
+                let l = list_sessions(State(st.clone())).await.0;
+                let pick = |v: &Value| v.as_array().unwrap().iter().find(|r| r["id"] == id.as_str()).cloned().unwrap();
+                (pick(&t)["runs"].clone(), pick(&l)["runs"].clone())
+            }
+        };
+        // 1. another root's MAIN: a proxy with no stamp of this root; a coordinator; no engine named
+        //    until its root reports one
+        let pid = roots::ensure_main_proxy(&st, "omarchy-lab", Some("ses_lab_main")).unwrap();
+        let info = st.sessions.lock().unwrap()[&pid].info.clone();
+        assert!(info.get("engine").is_none() && info.get("model").is_none() && info.get("harness").is_none(), "no stand-in stamp: {info}");
+        let (t, l) = row(&st, &pid).await;
+        assert_eq!(t, json!({ "role": "coordinator", "engine": null, "model": null }));
+        assert_eq!(l, t, "the list says the same");
+        //    ... its root reports: root · glm-5.3-flash, working
+        with_session(&st, &pid, |s| {
+            s.info["card"]["engine"] = json!("root");
+            s.info["card"]["model"] = json!("glm-5.3-flash");
+            s.info["card"]["status"] = json!("working");
+        });
+        assert_eq!(row(&st, &pid).await.0, json!({ "role": "coordinator", "engine": "root", "model": "glm-5.3-flash" }));
+        //    ... and the live record (stamped by an earlier release) is repaired the next time its
+        //    root names its MAIN; even before, no view shows the stamp
+        with_session(&st, &pid, |s| {
+            s.info["agent"] = json!("build");
+            s.info["engine"] = json!("antigravity");
+            s.info["model"] = json!({ "id": "gemini-4-neon-high", "providerID": "antigravity" });
+            s.info["harness"] = json!({ "kind": "antigravity" });
+        });
+        let (t, _) = row(&st, &pid).await;
+        assert_eq!((t["role"].as_str(), t["model"].as_str()), (Some("coordinator"), Some("glm-5.3-flash")), "{t}");
+        assert!(!tree::card_line(&st, &pid, &st.sessions.lock().unwrap()[&pid], 0).contains("gemini"));
+        roots::ensure_main_proxy(&st, "omarchy-lab", Some("ses_lab_main")).unwrap();
+        let info = st.sessions.lock().unwrap()[&pid].info.clone();
+        assert!(info.get("engine").is_none() && info.get("model").is_none() && info.get("harness").is_none(), "repaired: {info}");
+        // 2. a fix (claude · claude-opus-5-5) whose latest turn was served by agy neon: the pair that
+        //    served, never claude's model beside agy's name
+        let fx = new_session(&st, "a fix", Some(&main), Some("fix"), None, None)["id"].as_str().unwrap().to_string();
+        record_serving_engine(&st, &fx, "antigravity", "gemini-4-neon-high");
+        with_session(&st, &fx, |s| s.info["card"]["status"] = json!("working"));
+        let (t, l) = row(&st, &fx).await;
+        assert_eq!(t, json!({ "role": "fix", "engine": "antigravity", "model": "gemini-4-neon-high" }));
+        assert_eq!(l, t);
+        let read = tree::read(&st, &main, &json!({ "id": fx })).output;
+        assert!(read.contains("engine=antigravity model=gemini-4-neon-high"), "{read}");
+        //    ... a session that never ran: its own stamp
+        let fresh = new_session(&st, "a new fix", Some(&main), Some("fix"), None, None)["id"].as_str().unwrap().to_string();
+        assert_eq!(row(&st, &fresh).await.0, json!({ "role": "fix", "engine": "claude", "model": "claude-opus-5-5" }));
+        // 3. held for a quota reset (its card still says "working"): held until …, in every view
+        let until = now_ms() + 3_600_000;
+        with_session(&st, &fx, |s| s.info["paused"] = json!({ "until": until, "told": true }));
+        let (t, l) = row(&st, &fx).await;
+        assert_eq!((t["held_until"].as_u64(), l["held_until"].as_u64()), (Some(until), Some(until)));
+        let line = tree::card_line(&st, &fx, &st.sessions.lock().unwrap()[&fx], 0);
+        assert!(line.contains("held (quota) until") && !line.contains(", working,"), "{line}");
+        let read = tree::read(&st, &main, &json!({ "id": fx })).output;
+        assert!(read.contains("status=held (quota) until") && !read.contains("status=working"), "{read}");
+        //    ... a reset that is past is no hold
+        with_session(&st, &fx, |s| s.info["paused"] = json!({ "until": now_ms() - 1, "told": true }));
+        assert!(row(&st, &fx).await.0.get("held_until").is_none());
         let _ = std::fs::remove_dir_all(&adir);
         let _ = std::fs::remove_dir_all(&sdir);
     }

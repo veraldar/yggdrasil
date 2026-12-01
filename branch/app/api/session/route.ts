@@ -14,6 +14,7 @@
  */
 import { NextResponse } from 'next/server';
 import { engineOf } from '@/lib/agents';
+import type { Runs } from '@/lib/card';
 import { cleanRefs } from '@/lib/file-ref';
 import { FixError, KEY_RE, createBriefed, sweepOrphans } from '@/lib/fixit';
 import { bustCache, cacheGen, getCache, setCache } from '@/lib/oc-cache';
@@ -76,14 +77,19 @@ function treeFields(s: {
   card?: unknown;
   archived?: unknown;
   harness?: unknown;
+  runs?: unknown;
 }) {
   const h =
     s.harness && typeof s.harness === 'object' ? (s.harness as Record<string, unknown>) : null;
+  // what effectively runs it, as the brain says (12-01): a proxy of another root's MAIN is its
+  // coordinator, never this root's stand-in role or engine; after a fallback, who served
+  const runs = s.runs && typeof s.runs === 'object' ? (s.runs as Runs) : null;
   return {
     // the role (the badge); the brain keeps the field name `agent`
-    agent: s.agent || null,
+    agent: runs?.role || s.agent || null,
     // what runs it (the grey word): root · claude · antigravity · opencode · codex
-    engine: engineOf(s),
+    engine: runs ? runs.engine || null : engineOf(s),
+    runs,
     // the owner's own terminal conversation continued here: its kind (badge [TRM]), else null
     harness: h && h.attached === true && typeof h.kind === 'string' ? h.kind : null,
     card: s.card && typeof s.card === 'object' ? s.card : null,

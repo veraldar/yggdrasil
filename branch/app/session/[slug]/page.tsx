@@ -39,7 +39,7 @@ import {
 } from '@/lib/speech';
 import { shouldAutoSpeak } from '@/lib/auto-speak';
 import { engineWord } from '@/lib/agents';
-import { CARD_ST, type TreeRow } from '@/lib/card';
+import { CARD_ST, cardLine, type TreeRow } from '@/lib/card';
 import { slugify } from '@/lib/slug';
 import { diagEvent } from '@/lib/diag';
 import {
@@ -3405,7 +3405,17 @@ export default function SessionView({
       {/* a managed session's card: who works it, on what, how it stands —
           its question for you, then the summary (tap: the whole of it) */}
       {me && card && (() => {
-        const engText = engineWord(card.engine || me.engine || '');
+        // what effectively runs it (12-01: never a proxy's stand-in stamp, never the home model
+        // beside the engine that served) — and "held" while a quota reset holds its turn
+        const line = cardLine(me);
+        const engText = engineWord(line.engine);
+        const heldAt = line.held
+          ? new Date(line.held).toLocaleString([], {
+              weekday: 'short',
+              hour: '2-digit',
+              minute: '2-digit',
+            })
+          : '';
         return (
           <button
             type="button"
@@ -3414,10 +3424,17 @@ export default function SessionView({
             onClick={() => setCardOpen((o) => !o)}
             className="oz-card"
           >
-            <span>
-              {[me.agent, me.model?.id].filter(Boolean).join(' · ')}
-              {(me.agent || me.model?.id) && ' · '}
-              <b style={{ color: CARD_ST[card.status || '']?.c }}>{card.status}</b>
+            <span data-testid="card-runs">
+              {[line.role, line.model].filter(Boolean).join(' · ')}
+              {(line.role || line.model) && ' · '}
+              <b style={{ color: CARD_ST[line.status]?.c }}>{line.status}</b>
+              {line.held && (
+                <span data-testid="card-held">
+                  {' until '}
+                  {heldAt}
+                  {' (quota)'}
+                </span>
+              )}
               {engText && (
                 <span data-testid="card-engine" className="opacity-70">
                   {' · '}

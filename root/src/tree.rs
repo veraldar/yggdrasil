@@ -381,11 +381,24 @@ async fn run_remote(st: &AppState, caller: &str, name: &str, input: &Value) -> O
     })
 }
 
+/// A session's state in one word, live truth first: `running` while a run is in flight; `held
+/// (quota) until …` while its turn waits for a quota reset (its card may still say working,
+/// 12-01); else the card's word.
+fn status_word(s: &Session, running: bool) -> String {
+    if running {
+        return "running".into();
+    }
+    if let Some(t) = crate::held_until(&s.info, running) {
+        return format!("held (quota) until {}", crate::usage::short_time(t));
+    }
+    s.info["card"]["status"].as_str().unwrap_or(if is_archived(s) { "archived" } else { "idle" }).to_string()
+}
+
 pub(crate) fn card_line(st: &AppState, id: &str, s: &Session, indent: usize) -> String {
     let card = &s.info["card"];
     // live truth first: a run in flight is `running` whatever the last card said
     let running = st.running.lock().unwrap().contains_key(id);
-    let status = if running { "running" } else { card["status"].as_str().unwrap_or(if is_archived(s) { "archived" } else { "idle" }) };
+    let status = status_word(s, running);
     let head = card["headline"].as_str().or(card["summary"].as_str()).or(card["brief"].as_str()).unwrap_or_default();
     let needs = card["needs"].as_str().filter(|n| !n.is_empty()).map(|n| format!(" NEEDS: {}", one_line(n, 160))).unwrap_or_default();
     // where it runs (a proxy: on that root) or who asked for it (a session another root started here)
@@ -643,13 +656,16 @@ pub(crate) fn read(st: &AppState, caller: &str, input: &Value) -> Out {
         .flatten()
         .filter_map(|k| sessions.get(k).map(|ks| card_line(st, k, ks, 1)))
         .collect();
-    let eng = card["engine"].as_str().or(s.info["engine"].as_str()).unwrap_or("root");
+    // what effectively runs it (the pair that served, never the requested engine beside another's model)
+    let runs = crate::runs_view(st, s, busy);
     let mut out = format!(
-        "\"{}\" (id={t}) profile={} engine={eng} model={} status={}{}\nbrief: {}\nsummary: {}\n",
+        "\"{}\" (id={t}) profile={} engine={} model={} status={}{}\nbrief: {}\nsummary: {}\n",
         title_of(s),
-        crate::profile_name_of(st, &s.info),
-        s.info["model"]["id"].as_str().unwrap_or("-"),
-        card["status"].as_str().unwrap_or("idle"),
+        runs["role"].as_str().unwrap_or("-"),
+        runs["engine"].as_str().unwrap_or("-"),
+        runs["model"].as_str().unwrap_or("-"),
+        // (busy: the card's word, "(running now)" says the rest)
+        if busy { card["status"].as_str().unwrap_or("idle").to_string() } else { status_word(s, false) },
         if busy { " (running now)" } else { "" },
         clip(card["brief"].as_str().unwrap_or("-"), 600),
         clip(card["summary"].as_str().unwrap_or("-"), 600),

@@ -14,7 +14,7 @@ import { Door } from '@/components/tree-door';
 import { engineWord, roleOf, sessionTag } from '@/lib/agents';
 import { countUnseen, seenInit } from '@/lib/artifact-read';
 import type { ArtifactEntry } from '@/lib/artifacts';
-import { CARD_ST, type Card } from '@/lib/card';
+import { CARD_ST, rowState, type Card, type Runs } from '@/lib/card';
 import { askedSessions, clearAsked, notifyReply } from '@/lib/notify';
 import { lastRead, markRead } from '@/lib/read';
 import { slugify } from '@/lib/slug';
@@ -52,6 +52,8 @@ type Sess = {
   harness?: string | null;
   card?: Card | null;
   archived?: boolean; // closed by its parent — hidden behind "N closed"
+  /** what effectively runs it, as the brain says (12-01): held while a quota reset holds it */
+  runs?: Runs | null;
 };
 
 type GHit = {
@@ -182,7 +184,7 @@ const byOwner = (s: { userAt?: number; updated?: number }) => s.userAt || s.upda
  *  working with no run this proxy sees (a voice run, a run on another root). The one
  *  truth for the rows' green dot, the band chip's count and the working filter, so
  *  the chip's number is exactly what the rows show */
-const isWorking = (s: Sess) => !!s.pending || s.card?.status === 'working';
+const isWorking = (s: Sess) => rowState(s).working; // (a quota-held turn is not working, 12-01)
 
 export default function SessionsPage() {
   const router = useRouter();
@@ -659,7 +661,7 @@ export default function SessionsPage() {
       !s.pending &&
       !!s.lastHasQ &&
       Date.now() - (s.lastAt || 0) < OPEN_QUESTION_TTL_MS;
-    const st = CARD_ST[s.archived ? 'archived' : s.card?.status || ''];
+    const st = CARD_ST[rowState(s).key];
     const working = isWorking(s);
     const needs = (s.card?.needs || '').trim();
     const sub = needs ? (

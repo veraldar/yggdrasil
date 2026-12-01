@@ -896,6 +896,16 @@ def main():
         time.sleep(2)
         home_saw = json.dumps(tree(HOME_PORT)["gamma"].get("card")) + json.dumps(req(HOME_PORT, "GET", f"/session/{main_id}/message?internal=1"))
         check("…and never goes home", "GAMMA-FOR-LAB" not in home_saw, tree(HOME_PORT)["gamma"].get("card"))
+        # 12-01, the owner's screenshot: home's proxy of a root's MAIN read "build · gemini-4-neon-high ·
+        # working" — home's default role and its engine stamped on it. It names what runs it: a
+        # coordinator, no engine or model of home (none until the lab reports one), the same in /tree and /session
+        lm = wait(lambda: next((r for r in req(HOME_PORT, "GET", "/tree") if r["title"] == "[MAIN] lab"), None), 20)
+        lrow = next((r for r in req(HOME_PORT, "GET", "/session") if lm and r["id"] == lm["id"]), {})
+        lruns = (lm or {}).get("runs") or {}
+        check("home's proxy of the lab's MAIN names what runs it: a coordinator, never home's build stamp",
+              bool(lm) and lruns.get("role") == "coordinator" and lruns.get("engine") in (None, "root") and lruns.get("model") in (None, "mock")
+              and not any(k in lrow for k in ("engine", "model", "harness")) and lrow.get("runs") == lruns,
+              (lruns, {k: lrow.get(k) for k in ("agent", "engine", "model", "runs")}))
         # the mock echoes an unscripted turn whole — the [tree] view the lab's door read included
         r = req(LAB_PORT, "POST", f"/session/{lab_main}/message", {"parts": [{"type": "text", "text": "what runs here?"}]}, 60)
         seen = "".join(p.get("text", "") for p in r["parts"] if p["type"] == "text")

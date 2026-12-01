@@ -77,9 +77,13 @@ pub fn ensure_main_proxy(st: &AppState, root: &str, rid: Option<&str>) -> Option
         (main_proxy_in(&sessions, root).map(|id| (id.clone(), sessions[&id].info.clone())), main_in(&sessions))
     };
     if let Some((id, info)) = existing {
-        let stale = info["remote"]["id"] != rid || info["archived"] == true || (mine.is_some() && info["parentID"].as_str() != mine.as_deref());
+        // a stand-in stamp left by an earlier release (12-01: "build · gemini-4-neon-high" on the
+        // lab's MAIN) goes: nothing of this root runs it
+        let stamped = ["engine", "model", "harness"].iter().any(|k| info.get(*k).is_some());
+        let stale = stamped || info["remote"]["id"] != rid || info["archived"] == true || (mine.is_some() && info["parentID"].as_str() != mine.as_deref());
         if stale {
             with_session(st, &id, |s| {
+                no_stand_in(&mut s.info);
                 s.info["remote"]["id"] = json!(rid);
                 if s.info["archived"] == true {
                     s.info["archived"] = json!(false);
@@ -99,6 +103,7 @@ pub fn ensure_main_proxy(st: &AppState, root: &str, rid: Option<&str>) -> Option
     let id = info["id"].as_str()?.to_string();
     with_session(st, &id, |s| {
         s.info["remote"] = json!({ "root": root, "id": rid });
+        no_stand_in(&mut s.info);
         s.info["card"] = json!({ "kind": "root-main", "topic": format!("{root}'s MAIN"), "root": root, "status": "idle",
             "created": now_ms(), "updated": now_ms() });
     });
@@ -717,6 +722,13 @@ pub async fn adopt(st: &AppState, name: &str, rid: &str) -> Result<Value, (Statu
     });
     publish(st, "tree.updated", json!({ "sessionID": pid }));
     Ok(json!({ "proxy": pid, "title": title }))
+}
+
+/// Another root's MAIN runs on that root: the proxy here keeps no engine, model or harness of
+/// this root (`new_session` stamped the default role's: "build · gemini-4-neon-high" on the
+/// lab's MAIN, 12-01) — what runs it comes from its root's reports (the card, `runs_view`).
+fn no_stand_in(proxy: &mut Value) {
+    runs_as_there(proxy, &Value::Null);
 }
 
 /// A proxy shows what runs the session on its root (roles rework): the engine, model and harness
