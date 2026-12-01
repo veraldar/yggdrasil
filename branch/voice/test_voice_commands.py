@@ -20,6 +20,11 @@ CASES = [
     ("so we had to wait.", True, None),
     ("then the band started to play", True, None),
     ("tell me a story over", True, None),
+    # the capped backlog's "catch up" (11-30): a whole utterance only
+    ("Catch up.", False, "catchup"),
+    ("okay, catch me up please", False, "catchup"),
+    ("we really need to catch up", True, None),
+    ("we really need to catch up", False, None),
 ]
 
 

@@ -22,6 +22,7 @@ import { shouldAutoSpeak } from '@/lib/auto-speak';
 import { diagEvent } from '@/lib/diag';
 import { markHeard } from '@/lib/heard';
 import { markRead } from '@/lib/read';
+import { openRunEvents } from '@/lib/run-events-client';
 import {
   applyVoiceCommand,
   getSpeech,
@@ -99,7 +100,7 @@ export class RootsLine {
   private pressAt = 0;
   private live = false; // the mic track is publishing, unmuted
   private startedFree = false; // this hold turned hands-free on — a drop undoes it
-  private es: EventSource | null = null;
+  private es: { close(): void } | null = null;
   private seen: Seen = { total: 0, lastTime: 0 };
   private seenP: Promise<unknown> = Promise.resolve();
   private cycle: Cycle | null = null;
@@ -776,8 +777,9 @@ export class RootsLine {
   // ── run-events: session.idle = the whole run is over ────────────────────
   private openEvents() {
     if (this.es || typeof EventSource === 'undefined') return;
-    const es = new EventSource(`/api/run-events?slug=${encodeURIComponent(this.slug)}`);
-    es.onmessage = (ev) => {
+    // openRunEvents: a refused reconnect (503 while the pinned channel comes back) closes a bare
+    // EventSource for good — the session page lost its run-events that way on 11-30
+    const onRunEvent = (ev: { data: string }) => {
       const cycle = this.cycle;
       if (!cycle) return;
       if (ev.data.startsWith('error|')) {
@@ -795,7 +797,9 @@ export class RootsLine {
         void this.poll();
       }
     };
-    this.es = es;
+    this.es = openRunEvents(this.slug, (data) => onRunEvent({ data }), {
+      onReopen: (n, w) => diagEvent('roots', `run-events stream refused — reopening in ${w}ms (#${n})`),
+    });
   }
 
   /** voice tests switched while the roots were warm: a new room, a new line */

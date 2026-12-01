@@ -67,6 +67,8 @@ VOICE_COMMANDS = {
         "slower": ["slower", "go slower", "slow down", "moins vite", "ralentis"],
         "pause": ["pause", "hold on", "wait"],
         "resume": ["continue", "resume", "go on", "play", "reprends", "continue s'il te plaît"],
+        # the phone's capped backlog (MAIN 11-30): "N older replies skipped — say 'catch up'"
+        "catchup": ["catch up", "catch me up", "rattrape moi"],
     }.items()
     for w in words
 }
@@ -75,7 +77,7 @@ VOICE_COMMANDS = {
 # politeness around a command ("okay stop", "faster please") is still just the command
 FILLER = {"please", "now", "ok", "okay", "thanks", "merci", "so", "and", "um", "uh"}
 # words that end too many ordinary sentences to count as a command at the END of longer speech
-AMBIGUOUS = {_norm_words(w) for w in ("quiet", "enough", "silence", "wait", "hold on", "play", "continue", "go on")}
+AMBIGUOUS = {_norm_words(w) for w in ("quiet", "enough", "silence", "wait", "hold on", "play", "continue", "go on", "catch up")}
 
 
 def command_of(text: str, speaking: bool = False) -> str | None:
@@ -787,12 +789,17 @@ async def entrypoint(ctx: JobContext) -> None:
             commit_in_flight = False
 
     async def _commit_turn_rpc(data) -> str:
+        nonlocal turn_text
         presence.touch()
         # the phone can call this while the session is already closing (stale
         # room, participant disconnect race) — raising here surfaces as a raw
         # RPC error/timeout on the phone; a "not-running" answer lets it
         # self-heal by reconnecting
         oc_llm.curated = None  # a held turn is the whole buffer
+        # …and it takes the hands-free keyword words with it: left in turn_text they rode the
+        # next "over" a second time (owner 11-30 15:26:53 "send what you said", then 15:28:22
+        # "over" sent the same 321 chars again + the new words: "653 of 331 chars")
+        turn_text = ""
         try:
             await _commit_with_flush()
         except Exception as e:  # noqa: BLE001
@@ -808,9 +815,11 @@ async def entrypoint(ctx: JobContext) -> None:
         return "ok"
 
     async def _ptt_abort_rpc(data) -> str:
+        nonlocal turn_text
         presence.touch()
         # Discord-style slide-to-cancel: drop the buffered turn, keep keyword
-        # turn-taking, commit nothing
+        # turn-taking, commit nothing — the keyword words too (they would ride the next "over")
+        turn_text = ""
         try:
             session.clear_user_turn()
         except Exception as e:  # noqa: BLE001

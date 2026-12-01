@@ -101,7 +101,14 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
     // ?errors=1: a turn that failed is listed too, with the brain's reason (`error`) — the live
     // page of a terminal's conversation says why a message sent from it never got there
     const errors = new URL(req.url).searchParams.get('errors') === '1';
-    const msgs = await ocFetch(`/session/${sid}/message${log ? '?internal=1' : ''}`);
+    // the brain's own run map, read beside the transcript: it lists EVERY run in flight — the
+    // ones an inbox report woke, a voice turn the agent committed, another device's — which the
+    // proxy's tracker (X-Run-Live) never sees. A failed read only means "not known busy"
+    const [msgs, status] = await Promise.all([
+      ocFetch(`/session/${sid}/message${log ? '?internal=1' : ''}`),
+      (ocFetch('/session/status') as Promise<Record<string, unknown>>).catch(() => ({})),
+    ]);
+    const brainBusy = !!status && typeof status === 'object' && sid in status;
     const out = msgs.map((m: any) => {
       const role = m.info?.role || m.role;
       const sender = role === 'user' ? senderOf(m.info?.meta) : {};
@@ -152,9 +159,19 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
       const titles = new Map(list.map((x: any) => [x.id, x.title || '']));
       for (const m of out) if (m.from && !m.from.title) m.from.title = titles.get(m.from.session) || '';
     }
+    // the owner's own turns (no sender, not the brain's): a reply to one is never hidden as narration
+    const ownerTurns = new Set(
+      msgs
+        .filter((m: any) => {
+          if ((m.info?.role || m.role) !== 'user') return false;
+          const who = senderOf(m.info?.meta);
+          return !who.from && !who.auto;
+        })
+        .map((m: any) => m.info?.id)
+    );
     const all = out.filter(
       (m: any) =>
-        !((m.role || m.info?.role) === 'assistant' && hideNarration(m.text)) &&
+        !((m.role || m.info?.role) === 'assistant' && hideNarration(m.text, ownerTurns.has(m.parent))) &&
         (m.text || m.images.length || m.files.length || m.log?.length || m.error)
     );
     // run state for the busy indicator: opencode emits one assistant message
@@ -225,6 +242,10 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
         'X-Run-Live': isRunLive(sid) ? '1' : '0',
         // epoch ms the live run started (true elapsed across page refreshes)
         'X-Run-Live-Since': String(liveSince(sid) || 0),
+        // the brain is running a turn for this session right now, whoever started it
+        // (owner 11-30: "I don't see if you are working" — an inbox-woken 5-minute turn
+        // showed nothing on the phone, the page only knew the runs it sent itself)
+        'X-Run-Busy': brainBusy ? '1' : '0',
         // epoch ms the last run finished — an authoritative "the run you are
         // waiting on is over" even when opencode leaves completed=0 behind
         'X-Run-Ended': String(runEndedAt(sid) || 0),

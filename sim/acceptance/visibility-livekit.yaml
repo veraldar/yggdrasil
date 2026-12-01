@@ -1,0 +1,20 @@
+# The PRIVATE LiveKit of visibility-e2e.sh — never the live one (deploy/livekit.yaml: :7880/:7881,
+# udp 50000-50100). Loopback only, its own ports and a test-only key: the live voice agent
+# (bifrost-hub) registers with the live server alone, so nothing here can dispatch it.
+port: 17880
+bind_addresses:
+  - 127.0.0.1
+rtc:
+  tcp_port: 17881
+  port_range_start: 17900
+  port_range_end: 17920
+  use_external_ip: false
+  enable_loopback_candidate: true
+  node_ip: 127.0.0.1
+  ips:
+    includes:
+      - 127.0.0.1/32
+keys:
+  svkey: sv-rig-secret-0123456789abcdef0123456789
+logging:
+  level: warn

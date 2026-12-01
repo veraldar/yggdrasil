@@ -15,13 +15,21 @@ on scratch ports, sandboxed, and walks the critical paths:
   home's /event follows it, one turn per send, abort, link lost; files go home→lab in pieces with
   the same hash; a lab artifact opens through home
 
-    tree-e2e.py [--bin PATH] [--port-base N] [--only reach] [--long]     exit 0 = all green
+  visibility (--app DIR, 11-30): the APP over the real home brain, what the phone is told — a
+  report-woken MAIN turn reads busy (X-Run-Busy) though the app never sent it; a "→ …" answer to
+  the owner's own turn is in the app's transcript (never hidden as narration)
+
+    tree-e2e.py [--bin PATH] [--port-base N] [--only reach|visibility] [--long] [--app DIR]
+                                                                         exit 0 = all green
 
 --port-base N: home N, lab N+1, mock N+2, librarian N+3, fake helper N+4, units tree-e2e-N-* (two
 runs side by side never share a port or a unit; default: the fixed ports below, units tree-e2e-*).
 --only reach: boot, MAIN, then only the package-2 section (about 2 minutes when green).
 --long: package 2 also holds a plain POST to the proxy for a turn of 130 s (past the peer link's
 120 s) and checks it still returns, once.
+--app DIR: the built app (a release-layout dir with server.mjs, or branch/ after `next build`) on
+port N+5 (default 18336) over the home brain — runs the visibility checks (at the end; --only
+visibility: boot, MAIN, then only those).
 """
 import argparse
 import hashlib, random, signal, string
@@ -40,6 +48,7 @@ SIM_ROLES["marketer"]["sessions"] = True  # (a file entry replaces the built-in'
 # the lab root's roles run on Antigravity (the fake agy streams text_delta chunks: package 2 proves SSE through a proxy)
 SIM_ROLES_LAB = {r: {"harness": "antigravity", "model": "gemini-4-neon-high"} for r in SIM_ROLES}
 MOCK_PORT, HOME_PORT, LAB_PORT, LIB_PORT, HELPER_PORT = 18197, 4187, 4188, 18310, 18321
+APP_PORT = 18336
 
 # A fake live helper (cc-live): the owner's terminal sessions as the coordinator sees them
 HELPER = {"rows": [], "typed": [], "history": {}}
@@ -116,10 +125,11 @@ def tree(port):
     return {r["title"]: r for r in req(port, "GET", "/tree")}
 
 
-def unit(name, cmd, env):
+def unit(name, cmd, env, cwd=None):
     subprocess.run(["systemctl", "--user", "stop", name], capture_output=True)
     subprocess.run(["systemctl", "--user", "reset-failed", name], capture_output=True)
-    args = ["systemd-run", "--user", f"--unit={name}", "--collect", "-q"] + [f"--setenv={k}={v}" for k, v in env.items()] + cmd
+    args = ["systemd-run", "--user", f"--unit={name}", "--collect", "-q"] + ([f"--working-directory={cwd}"] if cwd else []) \
+        + [f"--setenv={k}={v}" for k, v in env.items()] + cmd
     subprocess.run(args, check=True)
 
 
@@ -413,17 +423,53 @@ def reach(a, tmp, main_id, say, lab_unit):
     part_of("p2e", e)
 
 
+def app_messages(port):
+    """GET the app's transcript of MAIN as the phone reads it: ({header: value} lowercased, [messages])"""
+    r = urllib.request.Request(f"http://127.0.0.1:{port}/api/session/main/messages?limit=60")
+    with urllib.request.urlopen(r, timeout=20) as resp:
+        return {k.lower(): v for k, v in resp.headers.items()}, json.loads(resp.read())
+
+
+def visibility(main_id, say, app_port):
+    """SESSION-VISIBILITY (owner 11-30, hands-free with MAIN: "I don't see what you write, I don't see
+    if you are working"). The app over the REAL brain — the brain-side contract the fixes stand on, and
+    what the phone is told. Both red on release 20261130-1232-ab554c44 (app), green with
+    fix-session-visibility. The browser/voice halves: sim/acceptance/visibility-e2e.sh."""
+    # v1: an inbox report wakes MAIN — a run nobody sent through the app (the 15:31:50 shape: 5 min,
+    # nothing on the phone). The child's title rides MAIN's [inbox] turn: "sleep 6" holds it 6 s.
+    say(tool([["session_start", {"title": "vis report sleep 6", "agent": "build", "brief": "Reply with exactly: VIS-REPORTED"}]]))
+    woke = wait(lambda: main_id in (req(HOME_PORT, "GET", "/session/status") or {}), 40, 0.2)
+    check("v1 a report wakes MAIN: the brain lists it busy (/session/status)", bool(woke), req(HOME_PORT, "GET", "/session/status"))
+    h, _ = app_messages(app_port)
+    check("v1 …and the app tells the phone: X-Run-Busy: 1 (a run the page did not send)", h.get("x-run-busy") == "1",
+          {k: v for k, v in h.items() if k.startswith("x-run")})
+    over = wait(lambda: main_id not in (req(HOME_PORT, "GET", "/session/status") or {}), 60)
+    h, _ = app_messages(app_port)
+    check("v1 …and X-Run-Busy: 0 once the wake turn is over", bool(over) and h.get("x-run-busy") == "0",
+          {k: v for k, v in h.items() if k.startswith("x-run")})
+    # v4: the owner's own turn answered by ONE "→ <session>: …" line (15:25:50, the answer to "go")
+    r = say("reply verbatim: → VIS-LEAD: your go is passed — gate, publish, deploy")
+    check("v4 MAIN's whole answer is one '→ …' line", text_of(r).startswith("→ VIS-LEAD"), text_of(r)[:120])
+    ids = [m["info"]["id"] for m in req(HOME_PORT, "GET", f"/session/{main_id}/message")]
+    check("v4 …its parent is the owner's turn (the app tells an answer from a relay ack by it)",
+          (r.get("info") or {}).get("parentID") in ids, (r.get("info") or {}).get("parentID"))
+    _, msgs = app_messages(app_port)
+    shown = [m for m in msgs if m.get("role") == "assistant" and "your go is passed" in (m.get("text") or "")]
+    check("v4 the app shows it — never hidden as narration", bool(shown), [(m.get("role"), (m.get("text") or "")[:50]) for m in msgs[-3:]])
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin", default=os.path.join(YGG, "target", "release", "yggdrasil"))
     ap.add_argument("--port-base", type=int, default=0, help="home N, lab N+1, mock N+2, librarian N+3, helper N+4")
-    ap.add_argument("--only", choices=["reach"], help="reach: only package 2's checks (after the two roots are up)")
+    ap.add_argument("--only", choices=["reach", "visibility"], help="reach: only package 2's checks · visibility: only the app checks (needs --app)")
+    ap.add_argument("--app", help="the built app dir (server.mjs): visibility checks over the home brain")
     ap.add_argument("--long", action="store_true", help="package 2: also a plain POST held for a 130 s turn")
     a = ap.parse_args()
-    global MOCK_PORT, HOME_PORT, LAB_PORT, LIB_PORT, HELPER_PORT
+    global MOCK_PORT, HOME_PORT, LAB_PORT, LIB_PORT, HELPER_PORT, APP_PORT
     pre = "tree-e2e"
     if a.port_base:
-        HOME_PORT, LAB_PORT, MOCK_PORT, LIB_PORT, HELPER_PORT = range(a.port_base, a.port_base + 5)
+        HOME_PORT, LAB_PORT, MOCK_PORT, LIB_PORT, HELPER_PORT, APP_PORT = range(a.port_base, a.port_base + 6)
         pre = f"tree-e2e-{a.port_base}"
     tmp = tempfile.mkdtemp(prefix="tree-e2e-")
     helper_srv = ThreadingHTTPServer(("127.0.0.1", HELPER_PORT), FakeHelper)
@@ -473,6 +519,25 @@ def main():
         except urllib.error.HTTPError as e:
             check("no switch to coordinator for a non-MAIN session", e.code == 400, e.code)
         say = lambda text: req(HOME_PORT, "POST", f"/session/{main_id}/message", {"parts": [{"type": "text", "text": text}]}, 60)
+        if a.app:
+            # the app under test over the home brain (tailnet mode: loopback, no device gate)
+            os.makedirs(os.path.join(tmp, "app-artifacts"), exist_ok=True)
+            os.makedirs(os.path.join(tmp, "app-home"), exist_ok=True)
+            units.append(f"{pre}-app")
+            unit(units[-1], [shutil.which("node") or "node", "server.mjs"],
+                 {"NODE_ENV": "production", "PORT": str(APP_PORT), "HOST": "127.0.0.1", "BIFROST_AUTH": "tailnet",
+                  "OPENCODE_URL": f"http://127.0.0.1:{HOME_PORT}", "BIFROST_MAIN_TITLE": "[MAIN]",
+                  "ARTIFACTS_DIR": os.path.join(tmp, "app-artifacts"), "HOME": os.path.join(tmp, "app-home"),
+                  "PATH": os.environ["PATH"]}, cwd=os.path.abspath(a.app))
+            app_up = wait(lambda: urllib.request.urlopen(f"http://127.0.0.1:{APP_PORT}/api/build", timeout=3).status == 200, 60, 0.5)
+            check("the app is up over the home brain", bool(app_up), a.app)
+        if a.only == "visibility":
+            if not a.app:
+                check("--only visibility needs --app DIR", False)
+            else:
+                visibility(main_id, say, APP_PORT)
+            print(f"\n{'GREEN' if not FAILS else 'RED'}: {len(FAILS)} failure(s) {FAILS if FAILS else ''}")
+            sys.exit(1 if FAILS else 0)  # the finally below stops the units
         if a.only == "reach":
             reach(a, tmp, main_id, say, units[2])
             print(f"\n{'GREEN' if not FAILS else 'RED'}: {len(FAILS)} failure(s) {FAILS if FAILS else ''}")
@@ -859,6 +924,8 @@ def main():
         r = say(tool([["librarian_recent", {"minutes": 10}]]))
         out = [p for p in r["parts"] if p["type"] == "tool"][0]["state"]["output"]
         check("recent lists what changed, with keywords", "session(s) changed" in out and "keywords:" in out, out[:300])
+        if a.app:
+            visibility(main_id, say, APP_PORT)
         reach(a, tmp, main_id, say, units[2])
     finally:
         for pid in FROZEN:

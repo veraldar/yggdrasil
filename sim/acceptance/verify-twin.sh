@@ -29,6 +29,9 @@ TMPDIR=$HOME/.cache/tmp PW_BASE_URL=http://127.0.0.1:8250 E2E_OC_URL=http://127.
   timeout 1200 npx playwright test e2e/list-order.spec.ts e2e/notify-per-session.spec.ts \
   --reporter=line --workers=1 || rc=1
 
+echo "== visibility acceptance (hands-free 11-30: own rig, private LiveKit) $(date +%T)"
+bash "$HERE/visibility-e2e.sh" "$ROOT/branch" || rc=1
+
 echo "== live read-only suites (GET-only, on :8447) $(date +%T)"
 LIVE_RC=0
 TMPDIR=$HOME/.cache/tmp PW_BASE_URL=https://omarchy.tail5435b1.ts.net:8447 \
