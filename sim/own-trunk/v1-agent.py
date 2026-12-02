@@ -9,6 +9,9 @@ Subcommands:
           prints the approved enrollment id.
   roots   --url https://trunk --cookies cookies.json [--cacert CA]
           GET /t/roots → prints JSON.
+  door    --url https://trunk --cookies cookies.json [--path /api/build] [--tries 20] [--cacert CA]
+          GET PATH as the signed-in device: what the trunk's door relays from the root. Prints
+          "<status> <content-type> <first 120 bytes>"; retries (1 s) until 200 or --tries run out.
 """
 import argparse, base64, hashlib, hmac, json, os, ssl, struct, sys, time, urllib.error, urllib.parse, urllib.request
 
@@ -113,6 +116,27 @@ def cmd_roots(args):
     print(json.dumps(r))
 
 
+def cmd_door(args):
+    cookies = json.load(open(args.cookies))
+    ctx = ssl.create_default_context(cafile=args.cacert) if args.cacert else ssl.create_default_context()
+    h = {"user-agent": "own-trunk-e2e/1", "cookie": "; ".join(f"{k}={v}" for k, v in cookies.items())}
+    line = ""
+    for i in range(max(1, args.tries)):
+        req = urllib.request.Request(args.url.rstrip("/") + args.path, headers=h)
+        try:
+            with urllib.request.urlopen(req, context=ctx, timeout=20) as r:
+                st, raw, ct = r.status, r.read(), r.headers.get("content-type", "")
+        except urllib.error.HTTPError as e:
+            st, raw, ct = e.code, e.read(), e.headers.get("content-type", "")
+        except Exception as e:  # noqa: BLE001 — a rig probe: say what happened
+            st, raw, ct = 0, str(e).encode(), ""
+        line = "%s %s %s" % (st, ct.split(";")[0] or "-", raw[:120].decode(errors="replace").replace("\n", " "))
+        if st == 200:
+            break
+        time.sleep(1)
+    print(line)
+
+
 def main():
     p = argparse.ArgumentParser()
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -138,6 +162,14 @@ def main():
     p3.add_argument("--cookies", required=True)
     p3.add_argument("--cacert")
     p3.set_defaults(fn=cmd_roots)
+
+    p4 = sub.add_parser("door")
+    p4.add_argument("--url", required=True)
+    p4.add_argument("--cookies", required=True)
+    p4.add_argument("--path", default="/api/build")
+    p4.add_argument("--tries", type=int, default=20)
+    p4.add_argument("--cacert")
+    p4.set_defaults(fn=cmd_door)
 
     args = p.parse_args()
     args.fn(args)

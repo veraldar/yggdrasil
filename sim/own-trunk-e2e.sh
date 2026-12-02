@@ -377,11 +377,42 @@ if stage a; then
         grep -q \"\\\"state\\\": *\\\"up\\\"\" ~/.local/share/yggdrasil-root/trunk-state.json' && \
       outside \"python3 /sim/v1-agent.py roots --url https://$A --cookies /sim/cookies-a.json --cacert /sim/trunk-a.pem\" | grep -q '\"online\": true'"
 
+  # ---- the door (12-02 ljoolq): a signed-in device's request goes trunk → bridge → the APP's port. v1.1.0 put
+  # cc-live on BRAIN_PORT+2 = the default APP_PORT 4182, so the door answered cc-live's {"error": "not allowed"}.
+  door_get() { outside "python3 /sim/v1-agent.py door --url https://$A --cookies /sim/cookies-a.json --cacert /sim/trunk-a.pem --path ${1:-/api/build} --tries ${2:-30}" 2>&1; }
+  ports_apart() { homesh 'D=~/.local/share/yggdrasil-root; c() { sed -n "s/^$1=//p" $D/root.conf | tail -1; }
+    b=$(c BRAIN_PORT) a=$(c APP_PORT) br=$(c BRIDGE_PORT) l=$(sed -n "s/.*--port \([0-9]*\).*/\1/p" $D/bin/run-librarian) cl=$(sed -n "s/.*--port \([0-9]*\).*/\1/p" $D/bin/run-cclive)
+    [ -n "$b" ] && [ -n "$a" ] && [ -n "$br" ] && [ -n "$l" ] && [ -n "$cl" ] && [ "$(c LIB_PORT)" = "$l" ] && [ "$(c CCLIVE_PORT)" = "$cl" ] &&
+    [ "$(printf "%s\n" $b $a $l $cl $br $((br+1)) $((br+2)) $((br+3)) $((br+4)) | sort -u | wc -l)" = 9 ] && grep -qx "PORT=$a" $D/app.env &&
+    grep -qx "YGG_HARNESS_HELPER=http://127.0.0.1:$cl" $D/brain.env && grep -qx "CC_LIVE_URL=http://127.0.0.1:$cl" $D/app.env && echo "brain $b app $a librarian $l cc-live $cl bridge $br"'; }
+  # make this root look like a v1.1.0 install: no LIB/CCLIVE_PORT in root.conf, cc-live started on the app's port
+  as_v110() { homesh 'D=~/.local/share/yggdrasil-root; $D/bin/stop; sleep 2; a=$(sed -n "s/^APP_PORT=//p" $D/root.conf); b=$(sed -n "s/^BRAIN_PORT=//p" $D/root.conf)
+    sed -i "/^LIB_PORT=/d; /^CCLIVE_PORT=/d" $D/root.conf && sed -i "s/--port [0-9]*/--port $a/" $D/bin/run-cclive && sed -i "s/--port [0-9]*/--port $((b+1))/" $D/bin/run-librarian &&
+    sed -i "s|^YGG_HARNESS_HELPER=.*|YGG_HARNESS_HELPER=http://127.0.0.1:$a|; s|^YGG_EXTENSIONS=librarian=.*|YGG_EXTENSIONS=librarian=http://127.0.0.1:$((b+1))|" $D/brain.env &&
+    sed -i "s|^CC_LIVE_URL=.*|CC_LIVE_URL=http://127.0.0.1:$a|" $D/app.env && $D/bin/start'; }
+  D1=$(door_get /api/build); PA=$(ports_apart); echo "h1w: door $D1 · ports $PA" >>"$STATE/log/checks.log"
+  check h1w "the door: GET https://$A/api/build as the signed-in device → 200 from the root's app (auth trunk), not cc-live; nine loopback ports apart, kept in root.conf" \
+    bash -c "case '${D1//\'/}' in '200 application/json '*'\"auth\":\"trunk\"'*) ;; *) exit 1 ;; esac && [ -n '$PA' ]"
+  D2=$(door_get / 30); echo "h1w: door / $D2" >>"$STATE/log/checks.log"
+  check h1x "the door: GET https://$A/ as the signed-in device → 200 text/html (the app's page)" \
+    bash -c "case '${D2//\'/}' in '200 text/html '*) ;; *) exit 1 ;; esac"
+
   homesh "cd ~ && $HREL bash root.sh --upstream-env ~/model.env" >"$STATE/log/h2-rerun.log" 2>&1 </dev/null; rc=$?
   check h2 "root.sh re-run: idempotent (already joined, same root_id, exit 0)" \
     bash -c "[ $rc = 0 ] && grep -q 'already joined: root $ROOT_ID' '$STATE/log/h2-rerun.log'"
   check h2r "R2.5 a plain root.sh on a joined root in any other state prints a line starting 'already joined:' that contains --rejoin" \
     bash -c "grep '^.\{0,12\}already joined:' '$STATE/log/h2-rerun.log' | grep -q -e '--rejoin'"
+  # ---- a v1.1.0 root (cc-live on the app's port) healed by a plain re-run: the app keeps its port, cc-live moves
+  as_v110 >"$STATE/log/h2b-v110.log" 2>&1; APP0=$(homesh 'sed -n "s/^APP_PORT=//p" ~/.local/share/yggdrasil-root/root.conf')
+  D3=$(door_get /api/build 8); echo "h2b: door as v1.1.0: $D3" >>"$STATE/log/checks.log"
+  check h2b "precondition: laid out like v1.1.0 (cc-live on the app's port :$APP0), the door does NOT reach the app" \
+    bash -c "case '${D3//\'/}' in *'\"auth\":\"trunk\"'*) exit 1 ;; esac"
+  homesh "cd ~ && $HREL bash root.sh --upstream-env ~/model.env" >"$STATE/log/h2p-heal.log" 2>&1 </dev/null; rc=$?
+  D4=$(door_get /api/build); PA=$(ports_apart); APP1=$(homesh 'sed -n "s/^APP_PORT=//p" ~/.local/share/yggdrasil-root/root.conf')
+  echo "h2p: rc $rc · door $D4 · ports $PA · app $APP0 → $APP1" >>"$STATE/log/checks.log"
+  check h2p "a v1.1.0 root healed by a plain re-run: exit 0, 'ports: one per piece … moved: … cc-live', the app keeps :$APP0, the door reaches the app, nine ports apart" \
+    bash -c "[ $rc = 0 ] && grep -q 'ports: one per piece.*moved:.*cc-live' '$STATE/log/h2p-heal.log' && [ '$APP1' = '$APP0' ] && [ -n '$PA' ] && \
+      grep -q 'app     http://127.0.0.1:$APP0/api/build → 200' '$STATE/log/h2p-heal.log' && case '${D4//\'/}' in '200 application/json '*'\"auth\":\"trunk\"'*) ;; *) exit 1 ;; esac"
 
   # ---- R2: a removed computer joins again with `root.sh --rejoin` (claim-flow spec §12)
   homesh "cd ~ && $HREL bash root.sh --rejoin -y --dir ~/never-joined --trunk https://$A" >"$STATE/log/h4n-never.log" 2>&1 </dev/null; rc=$?
@@ -402,6 +433,7 @@ if stage a; then
   homesh "cd ~ && $HREL bash root.sh --rejoin --update -y" >"$STATE/log/h4u-upd.log" 2>&1 </dev/null; rc2=$?
   check h4q "R2.6 --rejoin without -y and without a terminal: exit 64, root.key still there; --rejoin --update: exit 64" \
     bash -c "[ $rc = 64 ] && [ $rc2 = 64 ] && docker exec -u $HU ot-home test -f $DH/root.key && docker exec -u $HU ot-home test -f $DH/root.json"
+  as_v110 >"$STATE/log/h5b-v110.log" 2>&1   # the owner's 12-03 morning: a v1.1.0 root, removed, comes back with --rejoin
   homesh "cd ~ && $HREL bash root.sh --rejoin -y --upstream-env ~/model.env" >"$STATE/log/h5-rejoin.log" 2>&1 </dev/null &
   ROOT_PID=$!
   outside "python3 /sim/v1-agent.py approve --url https://$A --cookies /sim/cookies-a.json --name home-pc --timeout 120 --cacert /sim/trunk-a.pem" >"$STATE/log/h5-approve.log" 2>&1; appr_rc=$?
@@ -430,6 +462,9 @@ print(1 if "'"$NEW_ROOT"'" in r and r["'"$NEW_ROOT"'"].get("online") and "'"$OLD
     bash -c "[ -n '$NEW_DTLS' ] && [ '$NEW_DTLS' = '$OLD_DTLS' ] && [ '$MARKER' = kept ] && [ -n '$DATA_BEFORE' ] && [ '$DATA_BEFORE' = '$DATA_AFTER' ] && \
       [ -n '$MODEL_BEFORE' ] && [ '$MODEL_BEFORE' = '$MODEL_AFTER' ] && [ '$RELOK' = 1 ] && \
       grep -q 'asking https://$A to let this computer join' '$STATE/log/h5-rejoin.log'"
+  D5=$(door_get /api/build); PA=$(ports_apart); echo "h5w: door $D5 · ports $PA" >>"$STATE/log/checks.log"
+  check h5w "a v1.1.0-laid-out root after --rejoin -y: the door reaches the app (auth trunk), nine ports apart" \
+    bash -c "[ -n '$PA' ] && grep -q 'ports: one per piece.*moved:.*cc-live' '$STATE/log/h5-rejoin.log' && case '${D5//\'/}' in '200 application/json '*'\"auth\":\"trunk\"'*) ;; *) exit 1 ;; esac"
   ROOT_ID=$NEW_ROOT   # the later checks (--update keeps the DTLS pin, --uninstall) are about the live root
 
   # dtls_fp: the directory pin of the really-installed root is the bridge's actual certificate

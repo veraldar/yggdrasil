@@ -432,15 +432,59 @@ elif [ -z "${YGG_UPSTREAM_BASE_URL:-}" ] && ! grep -q '^YGG_UPSTREAM_BASE_URL=.'
 fi
 unset YGG_UPSTREAM_API_KEY   # from here on it lives only in $DIR/brain.env (600)
 
-# ------------------------------------------------------------------- ports (loopback, first free)
-port_free() { "$PY" -c 'import socket,sys; s=socket.socket(); s.bind(("127.0.0.1", int(sys.argv[1])))' "$1" 2>/dev/null; }
-next_free() { local p=$1; while ! port_free "$p"; do p=$((p + 2)); done; echo "$p"; }
-[ -n "$BRAIN_PORT" ] || BRAIN_PORT=$(confget BRAIN_PORT)
-[ -n "$APP_PORT" ] || APP_PORT=$(confget APP_PORT)
-[ -n "$BRIDGE_PORT" ] || BRIDGE_PORT=$(confget BRIDGE_PORT)
-: "${BRAIN_PORT:=$(next_free 4180)}"
-: "${APP_PORT:=$(next_free 4182)}"
-: "${BRIDGE_PORT:=$(next_free 4190)}"
+# ------------------------------------------------------------------- ports (loopback, none shared)
+# Nine loopback ports, each used by ONE thing: the brain, the app, the librarian, cc-live, and the bridge's
+# block of five (bridge http, wg udp, wg relay, wg http, media = BRIDGE_PORT … +4). All of them are kept in
+# root.conf, so a re-run or an update keeps them. Until 1.1.0 the librarian and cc-live were BRAIN_PORT+1/+2,
+# never written down: with the defaults cc-live sat on 4182 = the app's port, the app could not start, and
+# the phone got cc-live's {"error": "not allowed"} through the trunk. A re-run heals such a root: the app
+# keeps its port, the librarian and cc-live move to free ones (the services are restarted).
+port_free() { "$PY" -c 'import socket,sys; s=socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("127.0.0.1", int(sys.argv[1])))' "$1" 2>/dev/null; }
+PLAN=' '
+planned() { case $PLAN in *" $1 "*) return 0 ;; esac; return 1; }
+span_planned() { local i; for i in $(seq 0 $(( $2 - 1 ))); do planned $(( $1 + i )) && return 0; done; return 1; }
+span_free() { local i; for i in $(seq 0 $(( $2 - 1 ))); do port_free $(( $1 + i )) || return 1; done; return 0; }
+plan_add() { local i; for i in $(seq 0 $(( $2 - 1 ))); do PLAN="$PLAN$(( $1 + i )) "; done; }
+PICKED=''
+pick_port() { # START N — the first P ≥ START with P … P+N-1 free here and not planned for another piece
+  local p=$1
+  while span_planned "$p" "$2" || ! span_free "$p" "$2"; do
+    p=$((p + 1)); [ "$p" -lt 65000 ] || die "no free loopback port from $1 on"
+  done
+  PICKED=$p; plan_add "$p" "$2"
+}
+PORT_NAMES=(BRAIN_PORT BRIDGE_PORT APP_PORT LIB_PORT CCLIVE_PORT)   # who keeps a port when two want it
+port_span() { if [ "$1" = BRIDGE_PORT ]; then echo 5; else echo 1; fi; }
+port_start() { case $1 in BRAIN_PORT) echo 4180 ;; APP_PORT) echo 4182 ;; BRIDGE_PORT) echo 4190 ;; LIB_PORT) echo 4181 ;; CCLIVE_PORT) echo 4183 ;; esac; }
+LIB_PORT='' CCLIVE_PORT='' PORTS_MOVED=''
+# 1. the ports given on the command line: kept as given, but never two on one port
+for _pn in "${PORT_NAMES[@]}"; do
+  _pv=${!_pn}; [ -n "$_pv" ] || continue
+  case $_pv in *[!0-9]*) die "$_pn must be a number (got '$_pv')" 64 ;; esac
+  span_planned "$_pv" "$(port_span "$_pn")" &&
+    die "the ports given overlap: $_pn=$_pv (--brain-port, --app-port and --bridge-port … +4 must all differ)" 64
+  plan_add "$_pv" "$(port_span "$_pn")"
+done
+# 2. root.conf: each kept, unless it lands on a port already planned for another piece (a 1.1.0 root
+#    whose cc-live ran on the app's port) — then that piece moves to a free one
+for _pn in "${PORT_NAMES[@]}"; do
+  [ -z "${!_pn}" ] || continue
+  _pv=$(confget "$_pn"); [ -n "$_pv" ] || continue
+  case $_pv in *[!0-9]*) warn "root.conf: $_pn=$_pv is not a port — picking another"; continue ;; esac
+  if span_planned "$_pv" "$(port_span "$_pn")"; then PORTS_MOVED="$PORTS_MOVED ${_pn%_PORT}"; continue; fi
+  printf -v "$_pn" '%s' "$_pv"; plan_add "$_pv" "$(port_span "$_pn")"
+done
+# 3. the rest: the first free one from the defaults (4180 brain · 4181 librarian · 4182 app · 4183 cc-live ·
+#    4190-4194 bridge); on an installed root a librarian or cc-live port missing from root.conf is a move
+for _pn in "${PORT_NAMES[@]}"; do
+  [ -z "${!_pn}" ] || continue
+  case $_pn in LIB_PORT|CCLIVE_PORT) [ -n "$(confget BRAIN_PORT)" ] && [ -z "$(confget "$_pn")" ] && PORTS_MOVED="$PORTS_MOVED ${_pn%_PORT}" ;; esac
+  pick_port "$(port_start "$_pn")" "$(port_span "$_pn")"; printf -v "$_pn" '%s' "$PICKED"
+done
+if [ -n "$PORTS_MOVED" ]; then
+  PORTS_MOVED=$(printf '%s' "$PORTS_MOVED" | sed 's/BRAIN/brain/; s/APP/app/; s/BRIDGE/bridge/; s/LIB/librarian/; s/CCLIVE/cc-live/; s/^ //; s/ /, /g')
+  say "ports: one per piece — brain :$BRAIN_PORT · app :$APP_PORT · librarian :$LIB_PORT · cc-live :$CCLIVE_PORT · bridge :$BRIDGE_PORT-$((BRIDGE_PORT + 4)) (moved: $PORTS_MOVED)"
+fi
 WG_UDP=$((BRIDGE_PORT + 1))    # the wg node's own udp; the bridge's relay is its +2
 WG_RELAY=$((BRIDGE_PORT + 2))
 WG_HTTP=$((BRIDGE_PORT + 3))
@@ -582,15 +626,16 @@ else mv -f "$DIR/wg.toml.new" "$DIR/wg.toml"; CHANGED=1; fi
   echo "YGG_PEER_TOKEN=$PEER_TOKEN"
   echo "YGG_PEERS_FROM=http://127.0.0.1:$WG_HTTP/_wg/_roots"
   echo "YGG_PEERS_VIA=http://127.0.0.1:$WG_HTTP/_wg/{id}"
-  echo "YGG_EXTENSIONS=librarian=http://127.0.0.1:$((BRAIN_PORT + 1))"
+  echo "YGG_EXTENSIONS=librarian=http://127.0.0.1:$LIB_PORT"
   echo "YGG_ARTIFACTS_DIR=$HOME/artifacts"
   echo "YGG_HARNESS_LIVE=$RUN/harness-live.json"
-  echo "YGG_HARNESS_HELPER=http://127.0.0.1:$((BRAIN_PORT + 2))"
+  echo "YGG_HARNESS_HELPER=http://127.0.0.1:$CCLIVE_PORT"
   echo "YGG_HARNESS_HELPER_TOKEN_FILE=$RUN/cclive.token"
 } >"$DIR/brain.env.new"
 chmod 600 "$DIR/brain.env.new"
 if [ -f "$DIR/brain.env" ]; then
-  # keep the model lines the owner set, replace the managed ones
+  # keep the model lines the owner set, replace the managed ones (a changed line restarts the brain)
+  BRAIN_ENV_BEFORE=$(sha256 <"$DIR/brain.env")
   "$PY" - "$DIR/brain.env" "$DIR/brain.env.new" <<'PYEOF'
 import sys, re
 old, new = open(sys.argv[1]).read().split("\n\n", 1)[0], open(sys.argv[2]).read()
@@ -605,6 +650,7 @@ merged = head + ("\n" + "\n".join(kept) if kept else "") + "\n\n" + tail
 open(sys.argv[1], "w").write(merged + "\n" if not merged.endswith("\n") else merged)
 PYEOF
   rm -f "$DIR/brain.env.new"
+  [ "$(sha256 <"$DIR/brain.env")" = "$BRAIN_ENV_BEFORE" ] || CHANGED=1
 else
   mv -f "$DIR/brain.env.new" "$DIR/brain.env"; CHANGED=1
 fi
@@ -612,7 +658,6 @@ fi
 if [ ! -s "$RUN/cclive.token" ]; then
   (umask 077; head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$RUN/cclive.token")
 fi
-LIB_PORT=$((BRAIN_PORT + 1)); CCLIVE_PORT=$((BRAIN_PORT + 2))
 
 # ------------------------------------------------------------------- 4. the app (optional)
 APP_DIR=$DIR/app
@@ -765,7 +810,8 @@ SUP=$(pick_supervisor)
 {
   echo "# yggdrasil-root — written by root.sh; re-runs read it (pass an option to change a value)"
   echo "TRUNK=$TRUNK"; echo "PIN=$PIN"; echo "NAME=$NAME"; echo "ROOT_ID=$ROOT_ID"; echo "BRAIN_PORT=$BRAIN_PORT"
-  echo "APP_PORT=$APP_PORT"; echo "BRIDGE_PORT=$BRIDGE_PORT"; echo "PROJECT_DIR=$PROJECT_DIR"
+  echo "APP_PORT=$APP_PORT"; echo "BRIDGE_PORT=$BRIDGE_PORT"; echo "LIB_PORT=$LIB_PORT"; echo "CCLIVE_PORT=$CCLIVE_PORT"
+  echo "PROJECT_DIR=$PROJECT_DIR"
   echo "SUPERVISOR=$SUP"; echo "VERSION=${YGG_RELEASE:-$(unpacked | tail -1)}"
 } | put "$CONF" 600
 
@@ -855,6 +901,9 @@ start_all() {
       ;;
   esac
 }
+# a root whose pieces shared a port (1.1.0: cc-live on the app's): stop them all first, so the app finds
+# its port free when everything starts again
+if [ $START = 1 ] && [ -n "$PORTS_MOVED" ] && [ -f "$DIR/root.json" ]; then stop_services; fi
 start_all
 
 # ------------------------------------------------------------------------- 7. health
@@ -864,8 +913,42 @@ if [ $START = 1 ]; then
   if [ "$(wait_http "http://127.0.0.1:$BRAIN_PORT/root" 30)" = 200 ]; then say "  brain   http://127.0.0.1:$BRAIN_PORT/root → 200"
   else warn "  brain   not answering yet (model set? $DIR/brain.env)"; fi
   [ -f "$STATEF" ] && say "  trunk   link $(sed -n 's/.*"state": *"\([a-z]*\)".*/\1/p' "$STATEF" | head -1) (trunk-state.json)"
-  if have app && [ "$(wait_http "http://127.0.0.1:$APP_PORT/pair" 40)" = 200 ]; then say "  app     http://127.0.0.1:$APP_PORT → 200"
-  else warn "  app     not answering yet"; fi
+  if have app; then
+    # The app's port is what the trunk relays your phone to (bridge.toml upstream). Only the app's own
+    # answer counts: /api/build naming THIS install's build. Anything else there (cc-live's 401 "not
+    # allowed" on a 1.1.0 root, another program) is what the phone would see — stop here, loudly.
+    APP_BUILD=$(cat "$APP_DIR/.next/BUILD_ID" 2>/dev/null || true)
+    app_seen() { # → "app" | "none" | "HTTP <code> <first bytes>"
+      local out code
+      out=$(curl -s -m 3 -w '\n%{http_code}' "http://127.0.0.1:$APP_PORT/api/build" 2>/dev/null || true)
+      code=${out##*$'\n'}; out=${out%$'\n'*}
+      case $code in ''|000) echo none; return ;; esac
+      if [ "$code" = 200 ] && "$PY" -c 'import json,sys; d=json.loads(sys.argv[1]); sys.exit(0 if d.get("id")==sys.argv[2] else 1)' "$out" "$APP_BUILD" 2>/dev/null; then
+        echo app
+      else
+        printf 'HTTP %s %s' "$code" "$(printf '%s' "$out" | tr -d '\r\n' | cut -c1-80)"
+      fi
+    }
+    APP_SEEN=none
+    for _ in $(seq "${YGG_ROOT_APP_WAIT:-60}"); do APP_SEEN=$(app_seen); [ "$APP_SEEN" = app ] && break; sleep 1; done
+    if [ "$APP_SEEN" = app ]; then
+      say "  app     http://127.0.0.1:$APP_PORT/api/build → 200, build $APP_BUILD (this install's app)"
+    else
+      HOLDER=''
+      if command -v ss >/dev/null; then HOLDER=$(ss -ltnpH "sport = :$APP_PORT" 2>/dev/null | sed -n 's/.*users:((\(.*\)))$/\1/p' | head -1)
+      elif command -v lsof >/dev/null; then HOLDER=$(lsof -nP -iTCP:"$APP_PORT" -sTCP:LISTEN 2>/dev/null | awk 'NR==2 {print $1" pid "$2}'); fi
+      if [ "$APP_SEEN" = none ]; then
+        printf '\033[1;31mxx\033[0m  %s\n' "the app does not answer on 127.0.0.1:$APP_PORT after ${YGG_ROOT_APP_WAIT:-60} s — your phone cannot reach this root." >&2
+        printf '    %s\n' "its log: $( [ "$SUP" = systemd ] && echo "journalctl --user -u yggdrasil-root-app" || echo "$LOG/app.log" )" >&2
+      else
+        printf '\033[1;31mxx\033[0m  %s\n' "something else answers on the app's port 127.0.0.1:$APP_PORT ($APP_SEEN)${HOLDER:+ — held by $HOLDER}." >&2
+        printf '    %s\n' "Your phone would get that answer, not the app. Free that port, or give the app another one:" \
+          "bash root.sh --app-port <a free port>   (this root's other ports: brain $BRAIN_PORT, librarian $LIB_PORT, cc-live $CCLIVE_PORT, bridge $BRIDGE_PORT-$((BRIDGE_PORT + 4)))" >&2
+      fi
+      printf '    %s\n' "The join is kept (root $ROOT_ID); run root.sh again once it is fixed." >&2
+      exit 1
+    fi
+  fi
 fi
 
 # ------------------------------------------------------------------------------- the end
