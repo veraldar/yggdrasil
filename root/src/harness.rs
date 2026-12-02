@@ -20,7 +20,7 @@
 //! --fork`; agy has no fork — a new conversation that opens with the earlier one, main.rs), the
 //! terminal's conversation is never written, later turns resume the copy.
 
-use std::{path::Path, process::Stdio};
+use std::{future::Future, path::Path, process::Stdio, time::Duration};
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -633,18 +633,33 @@ pub struct Outcome {
     pub session: Option<String>,
 }
 
+/// How long a harness that has answered may wait for its own background work (see `drive`).
+pub const LINGER_MAX: Duration = Duration::from_secs(50 * 60);
+/// How long a harness asked to stop (SIGTERM) gets before it is killed.
+const STOP_GRACE: Duration = Duration::from_secs(5);
+
 /// Runs one turn. `on` sees every event as it arrives (stream text, store tools). The child is
-/// killed when the returned future is dropped (an abort drops it).
+/// stopped when the returned future is dropped (an abort drops it). `wrap_up` (see `drive`) says
+/// when a harness that has answered but is still running should be stopped.
 #[allow(clippy::too_many_arguments)]
-pub async fn run(kind: Kind, model: Option<&str>, resume: Option<&str>, cwd: &Path, prompt: &str, system: Option<&str>, attach: Attach, mut on: impl FnMut(&Ev)) -> Result<Outcome, String> {
+pub async fn run<W: Future<Output = ()>>(
+    kind: Kind,
+    model: Option<&str>,
+    resume: Option<&str>,
+    cwd: &Path,
+    prompt: &str,
+    system: Option<&str>,
+    attach: Attach,
+    wrap_up: impl FnMut() -> W,
+    on: impl FnMut(&Ev),
+) -> Result<Outcome, String> {
     let (argv, stdin_prompt) = kind.argv(model, resume, cwd, prompt, system, attach);
     let mut cmd = tokio::process::Command::new(&argv[0]);
     cmd.args(&argv[1..])
         .current_dir(cwd)
         .stdin(if stdin_prompt { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+        .stderr(Stdio::piped());
     // opencode keeps its conversations under XDG_DATA_HOME: a brain whose own XDG folders are
     // elsewhere (the preview's sandbox) shares the owner's (YGG_OPENCODE_XDG_DATA / _CONFIG), so
     // the terminal's opencode and this one see the same conversations, both ways
@@ -655,13 +670,81 @@ pub async fn run(kind: Kind, model: Option<&str>, resume: Option<&str>, cwd: &Pa
             }
         }
     }
-    let mut child = cmd.spawn().map_err(|e| format!("{} not runnable: {e}", kind.name()))?;
-    if stdin_prompt {
-        let mut sin = child.stdin.take().ok_or("no stdin")?;
-        sin.write_all(kind.stdin(prompt, system, resume).as_bytes()).await.map_err(|e| e.to_string())?;
+    let stdin = stdin_prompt.then(|| kind.stdin(prompt, system, resume));
+    drive(kind, cmd, stdin, resume, wrap_up, on).await
+}
+
+/// The harness process. Dropping it (an aborted turn) stops it the way `drive` does: SIGTERM, and
+/// SIGKILL only after `STOP_GRACE`. A SIGKILL alone left claude's background shells running,
+/// orphaned in the brain's cgroup (12-02: its "wait for the owner" loops outlived two aborts).
+struct Proc(Option<tokio::process::Child>);
+
+impl Proc {
+    fn child(&mut self) -> &mut tokio::process::Child {
+        self.0.as_mut().expect("the child is only taken on drop")
+    }
+
+    /// Asks the process to stop: claude then stops the background tasks it started.
+    fn terminate(&mut self) {
+        if let Some(pid) = self.child().id() {
+            // SAFETY: kill(2) on our own child's pid (not reaped yet: `id()` is Some)
+            unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
+        }
+    }
+}
+
+impl Drop for Proc {
+    fn drop(&mut self) {
+        let Some(mut c) = self.0.take() else { return };
+        if matches!(c.try_wait(), Ok(Some(_))) {
+            return;
+        }
+        if let Some(pid) = c.id() {
+            // SAFETY: as in `terminate`
+            unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
+        }
+        match tokio::runtime::Handle::try_current() {
+            Ok(rt) => {
+                rt.spawn(async move {
+                    if tokio::time::timeout(STOP_GRACE, c.wait()).await.is_err() {
+                        let _ = c.kill().await;
+                    }
+                });
+            }
+            Err(_) => {
+                let _ = c.start_kill();
+            }
+        }
+    }
+}
+
+/// Spawns `cmd` and reads its event stream to the end.
+///
+/// `claude -p` answers with a `result` line, but while a task it started in the background
+/// (`run_in_background`) is still going it does not exit: it waits to wake the model with the
+/// task's outcome, then answers again (a build that finishes, a test run). The stream is silent
+/// meanwhile. 12-02 a lead started a two-hour "wait for the owner's next move" loop and answered;
+/// its turns stayed open and silent until something aborted them (the phone's wedge guard behind
+/// a queued message at 19:59, the app's stall watchdog an hour after the brain's beat stopped at
+/// 21:30), and both written replies were lost. So once the harness has answered and is quiet,
+/// the wait lasts only until `wrap_up()` resolves (the caller: another message waits for this
+/// session, or `LINGER_MAX`); then it is asked to stop and the turn ends with its answer.
+async fn drive<W: Future<Output = ()>>(
+    kind: Kind,
+    mut cmd: tokio::process::Command,
+    stdin: Option<String>,
+    resume: Option<&str>,
+    mut wrap_up: impl FnMut() -> W,
+    mut on: impl FnMut(&Ev),
+) -> Result<Outcome, String> {
+    cmd.kill_on_drop(false); // `Proc` stops it
+    let mut child = Proc(Some(cmd.spawn().map_err(|e| format!("{} not runnable: {e}", kind.name()))?));
+    if let Some(input) = stdin {
+        let mut sin = child.child().stdin.take().ok_or("no stdin")?;
+        sin.write_all(input.as_bytes()).await.map_err(|e| e.to_string())?;
         drop(sin);
     }
-    let stderr = child.stderr.take();
+    let stderr = child.child().stderr.take();
     let err_task = tokio::spawn(async move {
         let mut buf = String::new();
         if let Some(e) = stderr {
@@ -675,11 +758,45 @@ pub async fn run(kind: Kind, model: Option<&str>, resume: Option<&str>, cwd: &Pa
         }
         buf
     });
-    let mut lines = BufReader::new(child.stdout.take().ok_or("no stdout")?).lines();
+    let mut lines = BufReader::new(child.child().stdout.take().ok_or("no stdout")?).lines();
     let (mut text, mut fin, mut session, mut error) = (String::new(), None::<String>, resume.map(String::from), None::<String>);
     let mut plain_stdout = String::new();
     let mut after_tool = false;
-    while let Ok(Some(line)) = lines.next_line().await {
+    // Some(_) while the harness has answered and done nothing since: the wait for `wrap_up`
+    let mut answered: Option<std::pin::Pin<Box<W>>> = None;
+    // when it was asked to stop
+    let mut stopping: Option<tokio::time::Instant> = None;
+    enum Next {
+        Line(std::io::Result<Option<String>>),
+        WrapUp,
+        Late,
+    }
+    loop {
+        let next = match (stopping, answered.as_mut()) {
+            (Some(at), _) => match tokio::time::timeout_at(at + STOP_GRACE, lines.next_line()).await {
+                Ok(l) => Next::Line(l),
+                Err(_) => Next::Late,
+            },
+            (None, Some(w)) => tokio::select! {
+                l = lines.next_line() => Next::Line(l),
+                _ = w.as_mut() => Next::WrapUp,
+            },
+            (None, None) => Next::Line(lines.next_line().await),
+        };
+        let line = match next {
+            Next::Line(Ok(Some(l))) => l,
+            Next::Line(_) => break,
+            Next::WrapUp => {
+                answered = None;
+                stopping = Some(tokio::time::Instant::now());
+                child.terminate();
+                continue;
+            }
+            Next::Late => {
+                let _ = child.child().start_kill();
+                break;
+            }
+        };
         let trimmed = line.trim();
         let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
             if !trimmed.is_empty() && plain_stdout.len() < 4000 {
@@ -717,10 +834,18 @@ pub async fn run(kind: Kind, model: Option<&str>, resume: Option<&str>, cwd: &Pa
                 Ev::Delta(_) | Ev::Text(_) => false,
                 _ => after_tool,
             };
+            // an answer starts the wait; the model at work again (a background task woke it) ends it
+            match &ev {
+                Ev::Final(_) | Ev::Error(_) => answered = Some(Box::pin(wrap_up())),
+                Ev::Text(_) | Ev::Delta(_) | Ev::Tool { .. } => answered = None,
+                _ => {}
+            }
             on(&ev);
         }
     }
-    let status = child.wait().await.map_err(|e| e.to_string())?;
+    let status = child.child().wait().await.map_err(|e| e.to_string())?;
+    // stopped by us after its answer: the answer is the turn's, not an exit error
+    let status_ok = status.success() || (stopping.is_some() && (fin.is_some() || !text.trim().is_empty()));
     let stderr = err_task.await.unwrap_or_default();
     // the harness's final answer is the reply — unless it is the streamed text itself, whose
     // paragraph breaks the phone already shows (agy joins its text steps with a bare newline)
@@ -733,7 +858,7 @@ pub async fn run(kind: Kind, model: Option<&str>, resume: Option<&str>, cwd: &Pa
     if let Some(e) = error {
         return Err(explain(kind, &e).unwrap_or_else(|| format!("{}: {e}", kind.name())));
     }
-    if !status.success() && (text.trim().is_empty() || is_quota_error(&text)) {
+    if !status_ok && (text.trim().is_empty() || is_quota_error(&text)) {
         let raw = if !stderr.trim().is_empty() {
             stderr.as_str()
         } else if !text.trim().is_empty() {
@@ -750,6 +875,137 @@ pub async fn run(kind: Kind, model: Option<&str>, resume: Option<&str>, cwd: &Pa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stand-in for `claude -p`: it answers REPLY, then waits on a task it started in the
+    /// background — detached into its own session like claude's, so a SIGKILL of the CLI leaves
+    /// it running — and when that task ends the model "wakes" and answers CONTINUED. On SIGTERM
+    /// it stops the task first, as claude does (unless `honour_term` is false).
+    fn lingering_claude(dir: &Path, bg_secs: u32, honour_term: bool) -> tokio::process::Command {
+        let _ = std::fs::remove_dir_all(dir);
+        std::fs::create_dir_all(dir).unwrap();
+        let on_term = if honour_term { "kill $BG; exit 143" } else { "" };
+        let script = format!(
+            r#"cat >/dev/null
+echo '{{"type":"system","subtype":"init","session_id":"cc-1"}}'
+setsid sleep {bg_secs} >/dev/null 2>&1 &
+BG=$!
+echo $BG > {dir}/bg
+trap '{on_term}' TERM
+echo '{{"type":"assistant","session_id":"cc-1","message":{{"content":[{{"type":"text","text":"REPLY"}}]}}}}'
+echo '{{"type":"result","subtype":"success","is_error":false,"result":"REPLY","session_id":"cc-1"}}'
+while kill -0 $BG 2>/dev/null; do wait $BG; done
+echo '{{"type":"assistant","session_id":"cc-1","message":{{"content":[{{"type":"text","text":"CONTINUED"}}]}}}}'
+echo '{{"type":"result","subtype":"success","is_error":false,"result":"CONTINUED","session_id":"cc-1"}}'
+"#,
+            dir = dir.display()
+        );
+        let mut cmd = tokio::process::Command::new("sh");
+        cmd.arg("-c").arg(script).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd
+    }
+
+    fn bg_pid(dir: &Path) -> i32 {
+        std::fs::read_to_string(dir.join("bg")).unwrap().trim().parse().unwrap()
+    }
+
+    /// running (a zombie waiting for its reaper is not)
+    fn alive(pid: i32) -> bool {
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| s.rsplit_once(") ").is_some_and(|(_, rest)| !rest.starts_with('Z')))
+    }
+
+    async fn gone_within(pid: i32, d: Duration) -> bool {
+        let end = tokio::time::Instant::now() + d;
+        while tokio::time::Instant::now() < end {
+            if !alive(pid) {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        !alive(pid)
+    }
+
+    fn cleanup(dir: &Path) {
+        if let Ok(pid) = std::fs::read_to_string(dir.join("bg")).map(|s| s.trim().parse::<i32>().unwrap_or(0)) {
+            if pid > 0 && alive(pid) {
+                // SAFETY: the test's own background child
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn tmp(tag: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("ygg-linger-{tag}-{}", std::process::id()))
+    }
+
+    /// 12-02: a lead answered, then its claude waited on a two-hour background loop; the turn sat
+    /// open and silent until it was aborted and the answer lost. Told to wrap up (a message waits),
+    /// the brain stops the harness (SIGTERM, so claude stops its background task) and the turn
+    /// ends with the answer at once.
+    #[tokio::test]
+    async fn an_answered_harness_waiting_on_background_work_is_stopped_with_its_answer_kept() {
+        let dir = tmp("wrap");
+        let t0 = std::time::Instant::now();
+        let out = drive(Kind::Claude, lingering_claude(&dir, 300, true), Some(String::new()), None, || async {}, |_| {}).await;
+        let bg = bg_pid(&dir);
+        let stopped = gone_within(bg, Duration::from_secs(3)).await;
+        cleanup(&dir);
+        assert_eq!(out.expect("the answer is the turn's").text, "REPLY");
+        assert!(t0.elapsed() < Duration::from_secs(4), "ended at once, not after the 300 s task: {:?}", t0.elapsed());
+        assert!(stopped, "the harness was asked to stop (SIGTERM) and stopped its background task");
+    }
+
+    /// Unchanged: background work that ends while the brain waits wakes the model, and its second
+    /// answer is the turn's (115 such wake-ups in 10 days of the brain's claude sessions).
+    #[tokio::test]
+    async fn background_work_that_ends_in_time_still_wakes_the_model() {
+        let dir = tmp("cont");
+        let out = drive(Kind::Claude, lingering_claude(&dir, 1, true), Some(String::new()), None, std::future::pending::<()>, |_| {}).await;
+        cleanup(&dir);
+        assert_eq!(out.expect("continued").text, "CONTINUED");
+    }
+
+    /// An aborted turn (its future dropped) stops the harness with SIGTERM: claude's background
+    /// tasks end with it. kill_on_drop's bare SIGKILL left them running, orphaned.
+    #[tokio::test]
+    async fn an_aborted_turn_leaves_no_background_work_behind() {
+        let dir = tmp("drop");
+        let answered = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let a = answered.clone();
+        let cmd = lingering_claude(&dir, 300, true);
+        let h = tokio::spawn(async move {
+            drive(Kind::Claude, cmd, Some(String::new()), None, std::future::pending::<()>, move |ev| {
+                if matches!(ev, Ev::Final(_)) {
+                    a.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+            })
+            .await
+        });
+        let t0 = std::time::Instant::now();
+        while !answered.load(std::sync::atomic::Ordering::SeqCst) && t0.elapsed() < Duration::from_secs(10) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let bg = bg_pid(&dir);
+        let was_alive = alive(bg);
+        h.abort();
+        let _ = h.await;
+        let stopped = gone_within(bg, Duration::from_secs(3)).await;
+        cleanup(&dir);
+        assert!(was_alive, "the background task ran while the turn did");
+        assert!(stopped, "dropping the turn stopped the harness and its background task");
+    }
+
+    /// A harness that ignores SIGTERM is killed after STOP_GRACE; the turn still ends with its answer.
+    #[tokio::test]
+    async fn a_harness_that_ignores_the_stop_is_killed_after_the_grace() {
+        let dir = tmp("deaf");
+        let t0 = std::time::Instant::now();
+        let out = drive(Kind::Claude, lingering_claude(&dir, 300, false), Some(String::new()), None, || async {}, |_| {}).await;
+        let took = t0.elapsed();
+        cleanup(&dir);
+        assert_eq!(out.expect("the answer is the turn's").text, "REPLY");
+        assert!(took >= STOP_GRACE && took < STOP_GRACE + Duration::from_secs(3), "{took:?}");
+    }
 
     #[test]
     fn a_terminal_conversation_keeps_its_own_permission_check() {
@@ -1010,7 +1266,7 @@ mod tests {
         // SAFETY: serialized by TEST_PATH_LOCK
         unsafe { std::env::set_var("PATH", path) };
         let mut seen = Vec::new();
-        let out = run(Kind::Antigravity, Some("gemini-3.8-flash-low"), None, &dir, "check missing.txt", Some("be terse"), Attach::default(), |e| seen.push(e.clone())).await.unwrap();
+        let out = run(Kind::Antigravity, Some("gemini-3.8-flash-low"), None, &dir, "check missing.txt", Some("be terse"), Attach::default(), std::future::pending::<()>, |e| seen.push(e.clone())).await.unwrap();
         assert_eq!(
             out.text,
             "I will check for the file in this directory.\n\nThe file [missing.txt](file:///home/user/.cache/tmp/agy-try/tooldir/missing.txt) could not be read because it does not exist."
@@ -1023,7 +1279,7 @@ mod tests {
         assert!(argv.contains("--model gemini-3.8-flash-low") && !argv.contains("check missing"), "{argv}");
 
         put(format!("#!/bin/sh\ncat >/dev/null\ncat '{}'\ncat '{}' >&2\nexit 1\n", fx.join("signed-out.stream.jsonl").display(), fx.join("signed-out.stderr.txt").display()));
-        let err = run(Kind::Antigravity, None, Some("c1"), &dir, "hi", None, Attach::default(), |_| {}).await.err();
+        let err = run(Kind::Antigravity, None, Some("c1"), &dir, "hi", None, Attach::default(), std::future::pending::<()>, |_| {}).await.err();
         assert_eq!(err.as_deref(), Some(ANTIGRAVITY_SIGNED_OUT));
         unsafe { std::env::set_var("PATH", orig_path) };
         let _ = std::fs::remove_dir_all(&dir);
