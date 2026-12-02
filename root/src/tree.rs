@@ -342,7 +342,7 @@ async fn run_remote(st: &AppState, caller: &str, name: &str, input: &Value) -> O
                 Err(o) => return Some(o),
             };
             with_session(st, &target, |s| {
-                s.info["card"]["status"] = json!("working");
+                mark_working(&mut s.info);
                 s.info["asked_by"] = json!(caller); // a proxy with no parent: its answer goes to the asker
             });
             match crate::peers::send(st, &target, &root, &rid, parts, caller, hops).await {
@@ -381,6 +381,51 @@ async fn run_remote(st: &AppState, caller: &str, name: &str, input: &Value) -> O
     })
 }
 
+/// A card left saying `working` with no run behind it for this long reads `stale`.
+pub(crate) const STALE_WORKING_MS: u64 = 3_600_000;
+
+/// The card's status word, or None. A `working` card nobody has touched for an hour (and no run
+/// is in flight — callers ask this only when not running) is `stale`: the report that would clear
+/// it was lost (a peer root's MAIN, a cut link), so it must not read "working" forever.
+pub(crate) fn card_status(info: &Value) -> Option<String> {
+    let w = info["card"]["status"].as_str()?;
+    if w == "working" && now_ms().saturating_sub(info["card"]["updated"].as_u64().unwrap_or(0)) > STALE_WORKING_MS {
+        return Some("stale".into());
+    }
+    Some(w.to_string())
+}
+
+/// Send to a session on another root: its proxy card says working, stamped (so a lost report
+/// ages into `stale`).
+pub(crate) fn mark_working(info: &mut Value) {
+    if !info["card"].is_object() {
+        info["card"] = json!({});
+    }
+    info["card"]["status"] = json!("working");
+    info["card"]["updated"] = json!(now_ms());
+}
+
+/// The other root's turn ended (`session.idle`): a proxy card still saying `working` becomes
+/// `done` (its own report, when it comes, overwrites). Returns whether it changed.
+pub fn peer_turn_idle(st: &AppState, proxy: &str) -> bool {
+    let info = with_session(st, proxy, |s| {
+        if s.info["card"]["status"] != "working" {
+            return None;
+        }
+        s.info["card"]["status"] = json!("done");
+        s.info["card"]["updated"] = json!(now_ms());
+        Some(s.info.clone())
+    })
+    .flatten();
+    match info {
+        Some(info) => {
+            publish(st, "session.updated", json!({ "info": info }));
+            true
+        }
+        None => false,
+    }
+}
+
 /// A session's state in one word, live truth first: `running` while a run is in flight; `held
 /// (quota) until …` while its turn waits for a quota reset (its card may still say working,
 /// 12-01); else the card's word.
@@ -391,7 +436,7 @@ fn status_word(s: &Session, running: bool) -> String {
     if let Some(t) = crate::held_until(&s.info, running) {
         return format!("held (quota) until {}", crate::usage::short_time(t));
     }
-    s.info["card"]["status"].as_str().unwrap_or(if is_archived(s) { "archived" } else { "idle" }).to_string()
+    card_status(&s.info).unwrap_or_else(|| if is_archived(s) { "archived" } else { "idle" }.to_string())
 }
 
 pub(crate) fn card_line(st: &AppState, id: &str, s: &Session, indent: usize) -> String {
@@ -940,7 +985,7 @@ fn gather(st: &AppState, sid: &str, result: &Result<Value, String>) -> Option<Fa
         .iter()
         .filter(|d| {
             running.contains_key(d.as_str())
-                || sessions.get(d.as_str()).is_some_and(|x| !is_archived(x) && x.info["card"]["status"] == "working")
+                || sessions.get(d.as_str()).is_some_and(|x| !is_archived(x) && card_status(&x.info).as_deref() == Some("working"))
         })
         .count();
     let (reply, tools, outcome) = match result {
@@ -1949,6 +1994,18 @@ mod tests {
             info["parentID"] = json!(p);
         }
         (id.to_string(), Session { info, messages: Vec::new(), todo: Vec::new(), inbox: Vec::new() })
+    }
+
+    #[test]
+    fn stale_working_card_is_not_working_nor_a_running_child() {
+        let old = now_ms() - STALE_WORKING_MS - 1000;
+        let (_, stale) = sess("k", "[MAIN]", Some("a"), json!({ "status": "working", "updated": old }));
+        assert_eq!(status_word(&stale, false), "stale");
+        assert_eq!(status_word(&stale, true), "running");
+        let (_, fresh) = sess("f", "kid", Some("a"), json!({ "status": "working", "updated": now_ms() }));
+        assert_eq!(status_word(&fresh, false), "working");
+        let (_, none) = sess("n", "kid", Some("a"), json!({}));
+        assert_eq!(status_word(&none, false), "idle");
     }
 
     #[test]
