@@ -4,7 +4,9 @@ import { slugify } from '../lib/slug';
 /** Who wrote it (owner 11-18: "I see (you) like if I wrote the message"). A message another
  *  session wrote names it — "(← MAIN)", a tap opens MAIN — and the owner's own stay "(you)"; with
  *  several writers, chips filter one writer's messages and the replies to them. MAIN itself never
- *  shows the strip (owner 11-20: the filter buttons are only useful in other sessions' pages). Run
+ *  shows the strip (owner 11-20: the filter buttons are only useful in other sessions' pages), and
+ *  hides what sessions send it until the "session activity" key shows it (owner 12-02; the
+ *  hermetic e2e/session-noise.spec.ts covers that in depth). Run
  *  against the stack the owner uses (PW_BASE_URL = :8447), a Pixel 7 with taps; the messages are
  *  posted to the brain (TS_BRAIN, default its loopback port) the way a session — or another
  *  root — sends them. */
@@ -88,7 +90,7 @@ test('a message from MAIN says so; the filter shows one writer and the replies t
   await expect(mains.getByTestId('msg-from')).toHaveAttribute('href', /\/session\/main$/);
 });
 
-test('MAIN shows no who-filter strip (owner 11-20: the filter is only useful in other sessions)', async ({
+test('MAIN shows no who-filter strip (owner 11-20); a session turn waits behind "session activity" (owner 12-02)', async ({
   page,
   request,
 }) => {
@@ -109,8 +111,15 @@ test('MAIN shows no who-filter strip (owner 11-20: the filter is only useful in 
   await page.goto('/session/main');
   await page.getByTestId('head-toggle').tap(); // open the block: even then MAIN has no strip
   await expect(page.getByTestId('first-turn')).toHaveCount(0);
-  await expect(
-    page.locator('[data-from]:not([data-from="you"])', { hasText: `main-filter-${tag}` })
-  ).toBeVisible({ timeout: 20_000 });
+  const fromSession = page.locator('[data-from]:not([data-from="you"])', {
+    hasText: `main-filter-${tag}`,
+  });
+  // hidden by default: the key says it is there, a tap shows it with its sender
+  const key = page.getByTestId('session-activity');
+  await expect(key).toHaveAttribute('aria-pressed', 'false', { timeout: 20_000 });
+  await expect(fromSession).toHaveCount(0);
+  await key.tap();
+  await expect(fromSession).toBeVisible();
+  await expect(fromSession.getByTestId('msg-from')).toHaveText(`(← ${NAME})`);
   await expect(page.getByTestId('who-filter')).toHaveCount(0);
 });
