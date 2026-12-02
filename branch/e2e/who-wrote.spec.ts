@@ -8,7 +8,7 @@ import { slugify } from '../lib/slug';
  *  against the stack the owner uses (PW_BASE_URL = :8447), a Pixel 7 with taps; the messages are
  *  posted to the brain (TS_BRAIN, default its loopback port) the way a session — or another
  *  root — sends them. */
-test.use({ ...devices['Pixel 7'] });
+test.use({ ...devices['Pixel 7'], viewport: { width: 360, height: 780 } });
 test.describe.configure({ mode: 'serial' });
 test.setTimeout(300_000);
 
@@ -51,11 +51,23 @@ test('a message from MAIN says so; the filter shows one writer and the replies t
   await expect(mine.locator('.oz-who')).toContainText('(you)');
   await expect(mains.getByTestId('msg-from')).toHaveText('(← MAIN)');
   const reply = (t: string) =>
-    page.locator('[data-mi]:not([data-from])', { hasText: new RegExp(`^\\(agent\\).*${t}`) });
+    page.locator('[data-mi]:not([data-from])', { hasText: new RegExp(`^\\(agent\\)[\\s\\S]*${t}`) });
   await expect(reply(`who-main-${tag}`)).toBeVisible({ timeout: 60_000 });
   await page.screenshot({ path: 'test-results/who-1-all.png' });
 
+  // the strip hides with the rest of the header block (owner 12-02): closed on open, the list
+  // button shows it, a second tap hides it again
   const chips = page.getByTestId('who-filter');
+  const toggle = page.getByTestId('head-toggle');
+  await expect(chips).toHaveCount(0);
+  await toggle.tap();
+  await expect(chips).toBeVisible();
+  const fits = () =>
+    page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
+  expect(await fits()).toBe(true); // 360 px: nothing scrolls sideways
+  await toggle.tap();
+  await expect(chips).toHaveCount(0);
+  await toggle.tap();
   await expect(chips.getByRole('button')).toHaveText(['all', 'you', 'MAIN']);
   await chips.getByRole('button', { name: 'MAIN', exact: true }).tap();
   await expect(mains).toBeVisible();
@@ -95,6 +107,7 @@ test('MAIN shows no who-filter strip (owner 11-20: the filter is only useful in 
   });
 
   await page.goto('/session/main');
+  await page.getByTestId('head-toggle').tap(); // open the block: even then MAIN has no strip
   await expect(page.getByTestId('first-turn')).toHaveCount(0);
   await expect(
     page.locator('[data-from]:not([data-from="you"])', { hasText: `main-filter-${tag}` })
