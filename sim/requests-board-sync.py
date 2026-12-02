@@ -4,8 +4,9 @@ through POST /asks/{id}. The mapping is hand-kept below (ask id tail → session
 the brain cannot know which child session did an ask. Commits are checked in ~/Work/tree-next; a commit
 found in `main` gets the note "released (in main)". Idempotent. Run against the RIG, never the live brain."""
 import json, subprocess, sys, urllib.request as u
+import os
 B = f"http://127.0.0.1:{sys.argv[1] if len(sys.argv) > 1 else 19700}"
-GIT = ["git", "-C", "/home/dweeb_xyz/Work/tree-next"]
+GIT = ["git", "-C", os.environ.get("TREE_REPO", os.path.expanduser("~/Work/tree-next"))]
 g = lambda p: json.load(u.urlopen(B + p))
 asks = {a["id"][-6:]: a for a in g("/asks?limit=3000")}
 ses = {s["id"][-6:]: s["id"] for s in g("/session")}
