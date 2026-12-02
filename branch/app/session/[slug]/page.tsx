@@ -1317,11 +1317,17 @@ export default function SessionView({
       // Poll-freshness gate: a frozen |0|user from FAILED polls is not
       // evidence (2026-09-29: flaky link froze the state, the guard
       // aborted a healthy 5-minute run) — only abort on fresh proof.
+      // Not while the brain says it runs this session (X-Run-Busy): then the
+      // runner HAS it — the prompt waits behind a turn (12-02 19:59: MAIN's
+      // prompt behind a lead's hour-long turn; the owner opened the page and
+      // this guard aborted the live turn). A dead run there is the corpse
+      // escape's below (no stream event for the stall window).
       if (
         !wedgeFiredRef.current &&
         sec >= 30 &&
         Date.now() - lastGoodPollRef.current < 15_000 &&
         !liveRef.current &&
+        !brainBusyRef.current &&
         runStateRef.current.endsWith('|0|user')
       ) {
         wedgeFiredRef.current = true;
