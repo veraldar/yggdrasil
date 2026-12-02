@@ -21,6 +21,7 @@ ROLE = {
     "BUILD_PROMPT": ("build", "prompt"), "BUILD_LITE": ("build", "prompt_lite"),
     "FIX_PROMPT": ("fix", "prompt"), "FIX_LITE": ("fix", "prompt_lite"),
     "RESEARCH_PROMPT": ("research", "prompt"), "REVIEW_PROMPT": ("review", "prompt"),
+    "INTEGRATOR_PROMPT": ("integrator", "prompt"), "INTEGRATOR_LITE": ("integrator", "prompt_lite"),
     "MARKETER_PROMPT": ("marketer", "prompt"), "MARKETER_LITE": ("marketer", "prompt_lite"),
 }
 

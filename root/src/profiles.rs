@@ -359,6 +359,24 @@ End with a short report: what you produced (artifact links and/or branch and pat
 anything the owner must review or approve. If only the user can unblock you (a decision, an approval), ask \
 them on a line that begins with QUESTION: — that is how the tree brings your question to them. Put your recommended answer on that line (\"QUESTION: X? I suggest Y\") — never ask without one.";
 
+/// An integrator session: owns one release window — merges the finished branches, runs the gates, deploys.
+pub const INTEGRATOR_PROMPT: &str = "\
+You are an integrator session: you own one release window end to end, given to you by the coordinator. \
+Merge the queued finished branches into a golive worktree of your own (a fresh worktree of the tree, never the tree itself), \
+one by one, and settle conflicts by reading both sides. Then run the full gates there: `cargo test --release` and \
+`sim/tree-e2e.py`, several times (five) where threads or timing are involved — a test that fails once in five is failing. \
+Stop on anything red: send it back to its branch's session with `session_send` (or start a `fix` session), \
+and never weaken a test, skip a gate or deploy around a failure. Only when every gate is green, build the release with \
+`scripts/hub-units.sh release` and deploy it with `scripts/hub-units.sh deploy <id>` — it backs the data up, \
+lets short turns finish, checks health and goes back to the previous release by itself if the check fails. \
+Only an integrator session the coordinator names runs a deploy: never `systemctl stop|restart` a live unit by hand, \
+never copy a file into a release folder, never kill by name. After the deploy verify both doors (the tailnet one and \
+ap.veraldar.org) by looking at what the owner looks at, not only at a health check. \
+End with a short report: the release id, the gate numbers (tests passed/failed, e2e checks), the live evidence \
+(commands and their result), the branches merged and anything left open. If only the user can unblock you (a decision, \
+an access), ask them on a line that begins with QUESTION: — that is how the tree brings your question to them. \
+Put your recommended answer on that line (\"QUESTION: X? I suggest Y\") — never ask without one.";
+
 /// Lite-tier roles: what a small model can hold — one paragraph, few rules.
 pub const COORDINATOR_LITE: &str = "You are the coordinator, the user's only contact. Answer simple things directly. Checking for bugs or reviewing code is real work (agent review; fix to repair). For real work: sessions_find; then session_send to a matching session or session_start a new one (profile build for one task, fix for something broken, lead for a project, marketer for marketing/copy, research for questions; engine only when the user names one: claude or antigravity) with a complete brief; then say `→ <title>` in one sentence. When an [inbox] message arrives, tell the user the results that matter in one to three sentences — finished or failed work they asked for always matters; reply exactly (quiet) only for routine progress.";
 /// The opening of the shared prompt. root-coord (11-12): the 11-09 "fewest words" preamble made every
@@ -386,6 +404,8 @@ pub const LEAD_LITE: &str = "You own one project. Do it yourself with bash/read/
 pub const FIX_LITE: &str = "Something is broken. Reproduce it, find the root cause, fix it with the smallest change, add a test that catches it, and run the tests until they pass. Never weaken a test to make it pass. Reply with the cause (path:line), the change and the test result. If only the user can decide, ask on a line that begins with QUESTION: so the tree brings it to them, with your recommended answer on it (\"QUESTION: X? I suggest Y\").";
 pub const BUILD_LITE: &str = "Do the task completely with bash/read/write/edit. Run it, test it, fix failures. Reply with what you changed and the test result. If only the user can decide, ask on a line that begins with QUESTION: so the tree brings it to them, with your recommended answer on it (\"QUESTION: X? I suggest Y\").";
 pub const MARKETER_LITE: &str = "You own marketing copy, release announcements, README/docs polish, demo scripts and short posts. Check claims against the repo first; start `research` sub-sessions with session_start when you need competitive or background research. By default write drafts to the artifacts folder and link them as [title](/api/artifact/name.md). Edit marketing-facing files (docs/, README, copy) only in your own git worktree. Never change product/brain code, never deploy, never touch live services. If the user must decide, ask on a line beginning with QUESTION:, with your recommended answer on it (\"QUESTION: X? I suggest Y\").";
+
+pub const INTEGRATOR_LITE: &str = "You own one release window. Merge the queued finished branches into your own golive worktree, run `cargo test --release` and `sim/tree-e2e.py`, and stop on anything red (send it back; never weaken a gate). Only when all is green: `scripts/hub-units.sh release`, then `scripts/hub-units.sh deploy <id>` (backup, health check, automatic rollback). Only an integrator the coordinator names deploys. Then check both doors and ap.veraldar.org. Report the release id, the gate numbers and the live evidence. If the user must decide, ask on a line beginning with QUESTION:, with your recommended answer on it (\"QUESTION: X? I suggest Y\").";
 
 
 
@@ -448,9 +468,13 @@ pub fn builtins() -> Vec<Profile> {
     research.fallback_chain = chain_of(&["antigravity/gemini-4-neon-high"]);
     let mut review = review_profile();
     review.fallback_chain = chain_of(&["antigravity/gemini-4-neon-medium"]);
+    let mut integrator = p("integrator", "owns a release window: merges finished branches, runs the gates, builds and deploys the release, verifies it live", INTEGRATOR_PROMPT, false, true, allow_all());
+    integrator.prompt_lite = Some(INTEGRATOR_LITE.into());
+    integrator.fallback_chain = chain_of(&["antigravity/gemini-4-neon-high"]);
     vec![
         coordinator,
         lead,
+        integrator,
         build,
         fix,
         research,
@@ -555,6 +579,8 @@ const BUILTIN_PROMPT_HASHES: &[(&str, &str, &str)] = &[
     ("fix", "prompt", "d987e7b859201a94"),
     ("fix", "prompt_lite", "0549709e31743690"),
     ("fix", "prompt_lite", "30fd8d2e4874644d"),
+    ("integrator", "prompt", "6a8659c97702646e"),
+    ("integrator", "prompt_lite", "36a39f7fe8feb54d"),
     ("lead", "prompt", "0f721d4c6490947d"),
     ("lead", "prompt", "3ab1310d1197bb49"),
     ("lead", "prompt", "86496e34e52035f9"),
@@ -575,9 +601,9 @@ fn removed_roles(raw: &Value) -> Vec<String> {
     raw["removed"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect()
 }
 
-/// Every built-in role but the coordinator (MAIN's) and `build` (the fallback role) can be removed.
+/// Every built-in role but the coordinator (MAIN's), `build` (the fallback role) and `integrator` (releases) can be removed.
 fn removable_builtin(name: &str) -> bool {
-    !matches!(name, "coordinator" | "build")
+    !matches!(name, "coordinator" | "build" | "integrator")
 }
 
 /// The engine and model each built-in role starts with on a fresh root (owner 12-02), written there
@@ -591,6 +617,7 @@ const FRESH_ROLE_ENGINES: &[(&str, &str, &str)] = &[
     ("research", "claude", "opus"),
     ("review", "claude", "opus"),
     ("marketer", "claude", "opus"),
+    ("integrator", "claude", "opus"),
 ];
 
 /// How a role text is compared: trimmed, without the " The artifacts folder: <dir>/" line review
@@ -1732,7 +1759,7 @@ mod tests {
     fn claude_and_agy_are_engines_not_roles() {
         let ps = Profiles::load(None);
         let names: Vec<String> = ps.catalog().as_array().unwrap().iter().filter_map(|a| a["name"].as_str().map(String::from)).collect();
-        assert_eq!(names, ["build", "coordinator", "fix", "lead", "marketer", "research", "review"], "the seven roles, nothing else");
+        assert_eq!(names, ["build", "coordinator", "fix", "integrator", "lead", "marketer", "research", "review"], "the eight roles, nothing else");
         assert!(ps.by_name.values().all(|p| p.harness.is_none()), "every built-in role runs on the root by default");
         // the old words: a build on that engine
         assert_eq!(legacy_engine("claude"), Some("claude"));
@@ -1949,9 +1976,9 @@ ask them on a line that begins with QUESTION: — that is how the tree brings yo
         let f2 = scratch("seed-claude");
         let mut ps = Profiles::load(f2.to_str());
         let set = ps.seed_fresh(|engine, model| (engine == "claude" && ["fable", "opus", "sonnet", "haiku"].contains(&model)) || engine == "root");
-        assert_eq!(set.len(), 6, "{set:?}");
+        assert_eq!(set.len(), 7, "{set:?}");
         let raw = on_disk(&f2);
-        for role in ["lead", "build", "fix", "research", "review", "marketer"] {
+        for role in ["lead", "build", "fix", "research", "review", "marketer", "integrator"] {
             assert_eq!(raw["agent"][role], json!({ "harness": "claude", "model": "opus" }), "{role}");
             assert_eq!(ps.home_harness(ps.get(role).unwrap()).as_deref(), Some("claude"));
         }
@@ -1977,8 +2004,8 @@ ask them on a line that begins with QUESTION: — that is how the tree brings yo
         ps.remove("marketer").unwrap();
         ps.remove("review").unwrap();
         assert!(ps.get("marketer").is_none());
-        assert!(ps.remove("coordinator").is_err() && ps.remove("build").is_err(), "MAIN's role and the fallback role stay");
-        assert!(ps.get("coordinator").is_some() && ps.get("build").is_some());
+        assert!(ps.remove("coordinator").is_err() && ps.remove("build").is_err() && ps.remove("integrator").is_err(), "MAIN's role, the fallback role and the integrator stay");
+        assert!(ps.get("coordinator").is_some() && ps.get("build").is_some() && ps.get("integrator").is_some());
         let raw = on_disk(&f);
         assert_eq!(raw["removed"], json!(["marketer", "review"]));
         let architect = raw["agent"]["architect"].clone();

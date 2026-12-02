@@ -279,7 +279,7 @@ export const agentTag = (agent: string) =>
         .toUpperCase();
 
 /** the built-in roles in the order the owner reads them (the mockup's); a custom one after */
-const ROLE_ORDER = ['coordinator', 'lead', 'build', 'fix', 'review', 'research', 'marketer'];
+const ROLE_ORDER = ['coordinator', 'lead', 'integrator', 'build', 'fix', 'review', 'research', 'marketer'];
 export const byRole = (a: { name: string }, b: { name: string }) => {
   const i = (n: string) => (ROLE_ORDER.includes(n) ? ROLE_ORDER.indexOf(n) : ROLE_ORDER.length);
   return i(a.name) - i(b.name) || a.name.localeCompare(b.name);

@@ -2404,7 +2404,7 @@ async fn switch_agent(State(st): State<AppState>, Path(id): Path<String>, Json(b
     let Some(name) = body["agent"].as_str() else { return bad_request("agent required") };
     let main = st.sessions.lock().unwrap().get(&id).is_some_and(|s| is_main_title(s.info["title"].as_str().unwrap_or_default()));
     if name == "coordinator" && !main {
-        return bad_request("the coordinator is MAIN's alone — pick lead, build, fix, review, research or marketer");
+        return bad_request("the coordinator is MAIN's alone — pick lead, integrator, build, fix, review, research or marketer");
     }
     if main && name != "coordinator" {
         return bad_request("MAIN is the coordinator — it routes work to sessions; give the work to a session with this role instead");
