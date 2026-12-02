@@ -21,6 +21,7 @@ import { type Msg, SessionMessage, senderName, userProse } from '@/components/se
 import { MessageHistory } from '@/components/message-history';
 import { useSwipeX } from '@/lib/use-swipe-x';
 import { type Anchor, anchorShift, arrivedAtTail, atBottom, lastKey, msgKey, pickAnchor } from '@/lib/scroll-follow';
+import { isSessionActivity, shownTurns } from '@/lib/session-activity';
 import { ErrorBox } from '@/components/app/error-box';
 import {
   getSpeech,
@@ -396,6 +397,17 @@ export default function SessionView({
     return { keys, names: [...names.entries()] };
   }, [msgs]);
   const whoOn = who !== 'all' && writers.names.some(([k]) => k === who) ? who : 'all';
+  // MAIN is the owner's conversation with the coordinator (owner 12-02, after the 19:04
+  // "(← ljoolq friction forensics)" turn): what a session sent it, or the brain relayed, is
+  // session activity — hidden until the key above the transcript shows it (lib/session-activity)
+  const [activityOn, setActivityOn] = useState(false);
+  const hideActivity = onMain && !activityOn;
+  const activityCount = useMemo(
+    () => (onMain ? msgs.filter(isSessionActivity).length : 0),
+    [onMain, msgs]
+  );
+  // the transcript as it reads on screen — swipe-history steps through these, not the hidden ones
+  const shownMsgs = useMemo(() => shownTurns(msgs, hideActivity), [msgs, hideActivity]);
   // this view IS the voice-test room (lib/voice-test.ts) — said in the header
   const [voiceTest, setVoiceTest_] = useState(false);
   // the door's last step (lib/tree-first.ts): MAIN opens with the first-turn
@@ -489,10 +501,11 @@ export default function SessionView({
     if (!searchOpen || !q) return [];
     const out: number[] = [];
     msgs.forEach((m, i) => {
+      if (hideActivity && isSessionActivity(m)) return; // not on screen: nothing to ring
       if (m.text.toLowerCase().includes(q)) out.push(i);
     });
     return out;
-  }, [searchOpen, query, msgs]);
+  }, [searchOpen, query, msgs, hideActivity]);
   // modulo-wrap so ↓ at the last match lands back on the first
   const safeIdx = matches.length
     ? ((matchIdx % matches.length) + matches.length) % matches.length
@@ -1170,7 +1183,9 @@ export default function SessionView({
     // everything on screen counts as read — the list drops its unread badge
     const lastT = msgs.length ? msgs[msgs.length - 1].time : 0;
     if (slug && lastT) markRead(slug, lastT);
-    const last = lastKey(msgs);
+    // MAIN: a turn only session activity added is nothing new to read — the pill waits for the
+    // coordinator's reply to it (the key itself, not the reveal state: a tap is no arrival)
+    const last = lastKey(shownTurns(msgs, onMain));
     const arrived = !!lastKeyRef.current && !!last && last !== lastKeyRef.current;
     lastKeyRef.current = last;
     if (!stickRef.current) {
@@ -1192,7 +1207,7 @@ export default function SessionView({
     requestAnimationFrame(() => snap());
     const t = setTimeout(() => snap(), 300);
     return () => clearTimeout(t);
-  }, [msgs]);
+  }, [msgs, onMain]);
   // scrolled up: the message the reader was on goes back to the exact spot, before paint
   useLayoutEffect(() => {
     const a = anchorRef.current;
@@ -3570,6 +3585,22 @@ export default function SessionView({
         </div>
       )}
 
+      {/* MAIN: session activity (what sessions sent the coordinator, what the brain relayed) is
+          hidden; this key says how much and shows it in place — tap again for the conversation.
+          The full log shows everything anyway */}
+      {activityCount > 0 && !(logOn && logMsgs) && (
+        <div className="oz-chips pt-2">
+          <button
+            data-testid="session-activity"
+            aria-pressed={activityOn}
+            aria-label={`${activityOn ? 'hide' : 'show'} session activity (${activityCount})`}
+            onClick={() => setActivityOn(!activityOn)}
+          >
+            session activity<em>{activityCount}</em>
+          </button>
+        </div>
+      )}
+
       {/* transcript */}
       <div
         ref={scrollRef}
@@ -3593,7 +3624,7 @@ export default function SessionView({
         )}
         {logOn &&
           logMsgs?.map((m, i) => <SessionMessage key={`log${i}`} m={m} routes={routes} />)}
-        {!(logOn && logMsgs) && msgs.map((m, i) => whoOn !== 'all' && writers.keys[i] !== whoOn ? null : (
+        {!(logOn && logMsgs) && msgs.map((m, i) => (whoOn !== 'all' && writers.keys[i] !== whoOn) || (hideActivity && isSessionActivity(m)) ? null : (
           <SessionMessage
             key={msgKey(m, i)}
             m={m}
@@ -3608,8 +3639,9 @@ export default function SessionView({
             // one); swipe ← back toward the present. Out-of-bounds swipes
             // are "already there" no-ops (newest ← = still no message)
             onOpenHistory={(mi, dir) => {
-              const next = dir === 'older' ? mi - 1 : mi + 1;
-              if (next < 0 || next >= msgs.length) return;
+              const at = shownMsgs.indexOf(msgs[mi]);
+              const next = dir === 'older' ? at - 1 : at + 1;
+              if (at < 0 || next < 0 || next >= shownMsgs.length) return;
               setHistIdx(next);
             }}
           />
@@ -3672,9 +3704,9 @@ export default function SessionView({
       </div>
 
       {/* swipe-history browser — fixed overlay, one message at a time */}
-      {histIdx !== null && msgs.length > 0 && (
+      {histIdx !== null && shownMsgs.length > 0 && (
         <MessageHistory
-          msgs={msgs}
+          msgs={shownMsgs}
           index={histIdx}
           onIndex={setHistIdx}
           onClose={() => setHistIdx(null)}
