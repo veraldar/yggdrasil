@@ -75,3 +75,24 @@ server.httpAllowHalfOpen = true;
 server.listen(port, hostname, () => {
   console.log(`bifrost pwa on http://${hostname}:${port} (peer-stamped, trustProxy=${trustProxy})`);
 });
+
+// A deploy restarts the brain (it drains first), then this app about 1.5 s later. A turn sent during
+// the drain is HELD in this process until the brain takes it (lib/oc-forward.ts postThroughDrain);
+// Node's default SIGTERM would end the process with it, never sent and never reported. So a stop
+// takes no new connection, lets the held turns land (the brain is back by then) or fail by name, then
+// ends. Nothing held: it ends at once, as before. OC_STOP_HOLD_MS caps the wait (systemd's own stop
+// timeout is 90 s).
+const STOP_HOLD_MS = Number(process.env.OC_STOP_HOLD_MS) || 20_000;
+process.once('SIGTERM', async () => {
+  server.close();
+  const stop = globalThis.__ozHeldStop;
+  const held = globalThis.__ozHeld?.size || 0;
+  if (stop && held) {
+    console.log(
+      `[stop] ${held} turn(s) held through a brain drain — waiting up to ${STOP_HOLD_MS / 1000}s`
+    );
+    const failed = await stop(STOP_HOLD_MS).catch(() => 0);
+    console.log(`[stop] held turns: ${held - failed} taken by the brain, ${failed} failed by name`);
+  }
+  process.exit(0);
+});

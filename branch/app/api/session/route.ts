@@ -44,7 +44,7 @@ async function ocFetch(path: string, init?: RequestInit) {
     ...init,
     headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
   });
-  if (!r.ok) throw new Error(`opencode ${r.status} on ${path}`);
+  if (!r.ok) throw new Error(`brain ${r.status} on ${path}`); // OC is the root brain (see lib/oc.ts)
   return r.json();
 }
 

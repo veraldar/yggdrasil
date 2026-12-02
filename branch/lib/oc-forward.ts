@@ -69,6 +69,110 @@ async function runVerified(sid: string, sentText: string): Promise<boolean> {
   }
 }
 
+/** How long a turn waits out a brain drain (+ the restart behind it) before it fails. A deploy
+ *  drains up to 60s (hub-units.sh: /admin/drain max_s 60), then the brain restarts in seconds. */
+const DRAIN_WAIT_MS = Number(process.env.OC_DRAIN_WAIT_MS) || 180_000;
+/** While the brain is down (connection refused) a held turn tries this often: it must land in the
+ *  ~1.5s between the brain's start and the app's own restart (12-02: brain started 16:40:55.996,
+ *  the public app stopped 16:40:57.552 — hub-units.sh deploy restarts the units in a row). */
+const RESTART_PACE_MS = 500;
+/** The brain refuses a drained try at once (503, nothing stored). A try still out after this was
+ *  TAKEN: a turn's POST answers only when its run ends, and the run goes on without the app. */
+const TAKEN_MS = 2_000;
+
+/** A turn held through a drain that the brain has not taken yet. `dropped`: the app is stopping
+ *  and the brain never took it — it fails by name instead of being sent from a dying process. */
+type Held = { sid: string; wake: () => void; dropped?: boolean };
+/** On globalThis, read by server.mjs on SIGTERM: Next bundles each route as its own module graph,
+ *  and the deploy stops the app right after the brain restarts — a turn still held then would die
+ *  with the process, never sent and never reported. */
+const g = globalThis as unknown as {
+  __ozHeld?: Set<Held>;
+  __ozHeldStop?: (maxMs: number) => Promise<number>;
+};
+const held = (g.__ozHeld ??= new Set());
+/** SIGTERM (server.mjs): every held turn tries again now, the process waits until the brain has
+ *  taken them all (or `maxMs`); one still held then fails by name on the phone ("send it again")
+ *  through forward()'s own error path instead of vanishing. Answers how many failed. */
+g.__ozHeldStop ??= async (maxMs: number) => {
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const end = Date.now() + maxMs;
+  for (const h of held) h.wake();
+  while (held.size && Date.now() < end) await sleep(100);
+  const left = [...held];
+  for (const h of left) {
+    h.dropped = true;
+    h.wake();
+  }
+  if (left.length) await sleep(300); // their run-error frames go out before the process ends
+  return left.length;
+};
+const dropped = () =>
+  Object.assign(new Error('the app stopped with the turn still held'), {
+    brainError: 'the app restarted while the brain was restarting (a deploy) — send it again',
+  });
+
+/** The brain's C5 drain is a wait, not a failure: while a deploy drains it, it refuses NEW turns
+ *  with 503 {draining, retry_after} and then restarts (unreachable for a moment). Its own comment
+ *  (root/src/main.rs post_message) says "the app treats 503 draining like a busy session"; the app
+ *  never did: 11-23 15:41Z and 12-02 15:40:41Z the owner's turn to MAIN failed at once as "the
+ *  reply failed: opencode 503" (read as MAIN running on opencode). So: once the brain said
+ *  "draining", the turn goes again every retry_after, and every RESTART_PACE_MS while the
+ *  connection is refused (the restart), until the brain takes it, the owner presses stop, or
+ *  DRAIN_WAIT_MS runs out. The run stays live meanwhile ("working…" on the phone, never an orphan
+ *  to the watchdog). Any other failure throws at once, as before. */
+async function postThroughDrain(sid: string, t0: number, post: () => Promise<unknown>) {
+  let drainSeen = 0;
+  let pace = 5_000; // ms between tries: the brain's own retry_after
+  let wake = () => {};
+  const h: Held = { sid, wake: () => wake() };
+  try {
+    for (;;) {
+      if (h.dropped) throw dropped();
+      let taken: ReturnType<typeof setTimeout> | undefined;
+      if (drainSeen) taken = setTimeout(() => held.delete(h), TAKEN_MS);
+      try {
+        return await post();
+      } catch (e) {
+        const err = e as { draining?: boolean; retryAfter?: number; cause?: { code?: string } };
+        // the restart: the connection is REFUSED, so the turn never reached a brain. A cut
+        // connection (a run already taken, then the brain stopped) is never sent again here —
+        // the brain hands cut turns back itself after a restart
+        const restarting = drainSeen > 0 && err.cause?.code === 'ECONNREFUSED';
+        if (!err.draining && !restarting) throw e;
+        pace = restarting ? RESTART_PACE_MS : Math.max(1, Math.min(err.retryAfter || 5, 15)) * 1000;
+        if (!drainSeen) {
+          drainSeen = Date.now();
+          console.warn(`[oc] brain draining — ${sid}'s turn waits for it`);
+        }
+        if (Date.now() - drainSeen > DRAIN_WAIT_MS) {
+          throw Object.assign(
+            new Error(`brain still restarting after ${Math.round(DRAIN_WAIT_MS / 1000)}s`),
+            {
+              brainError: `the brain was restarting (a deploy) and did not come back in ${Math.round(DRAIN_WAIT_MS / 1000)}s — send it again`,
+            }
+          );
+        }
+        if (h.dropped) throw dropped();
+        held.add(h);
+        await new Promise<void>((r) => {
+          const t = setTimeout(r, pace);
+          wake = () => {
+            clearTimeout(t);
+            r();
+          };
+        });
+        wake = () => {};
+        if (abortedAt(sid) > t0) return null; // stopped while it waited: never send it after all
+      } finally {
+        clearTimeout(taken);
+      }
+    }
+  } finally {
+    held.delete(h);
+  }
+}
+
 /** Fire-and-forget one message at opencode. Its end (abort included) is what
  *  lets the next queued message through — the proxy owns queue pickup. */
 export function forward(sid: string, slug: string, body: SendBody, isRetry = false) {
@@ -78,16 +182,18 @@ export function forward(sid: string, slug: string, body: SendBody, isRetry = fal
     const sentText = String(body.text || '').trim();
     let refire = false;
     try {
-      await ocFetch(`/session/${sid}/message`, {
-        method: 'POST',
-        // modality rides through when a caller tags the turn (voice-turn-brevity);
-        // plain text sends carry none
-        body: JSON.stringify({
-          parts: buildParts(body),
-          ...(body.modality === 'voice' ? { modality: 'voice' } : {}),
-          ...(body.key ? { meta: { key: body.key } } : {}),
-        }),
-      });
+      await postThroughDrain(sid, t0, () =>
+        ocFetch(`/session/${sid}/message`, {
+          method: 'POST',
+          // modality rides through when a caller tags the turn (voice-turn-brevity);
+          // plain text sends carry none
+          body: JSON.stringify({
+            parts: buildParts(body),
+            ...(body.modality === 'voice' ? { modality: 'voice' } : {}),
+            ...(body.key ? { meta: { key: body.key } } : {}),
+          }),
+        })
+      );
       console.log(`[oc] async prompt done ${Date.now() - t0}ms`);
       // opencode v1.18 occasionally swallows a POST right after an abort
       // (200, no run, no reply — seen live: prompt done in ~200ms that
