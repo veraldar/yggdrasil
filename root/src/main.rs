@@ -3513,13 +3513,26 @@ fn collapse_stale_station(messages: &mut [Value]) {
     if autos.len() <= STATION_KEEP {
         return;
     }
+    // where each auto message sits (retired ones too), for the replies' parentIDs
+    let auto_at: HashMap<String, usize> = (0..messages.len())
+        .filter(|&k| messages[k]["info"]["role"] == "user" && messages[k]["info"]["meta"]["auto"] == true)
+        .filter_map(|k| Some((messages[k]["info"]["id"].as_str()?.to_string(), k)))
+        .collect();
     for &i in &autos[..autos.len() - STATION_KEEP] {
         if messages[i]["info"]["meta"]["digest"].is_string() {
             continue;
         }
-        let answered = messages[i + 1..]
-            .iter()
-            .any(|m| m["info"]["role"] == "assistant" && m["info"]["time"]["completed"].is_number());
+        // a reply after it answers it only when an auto turn that covered it made that reply: its
+        // parentID is an auto at or before it (a turn answers the autos from its own on, gate.rs).
+        // The reply to an owner turn that ran first (owner-first gate) is stored after a waiting
+        // report too — it never answered it (12-02: the board report folded as answered by the
+        // evaluation answer, and was never shown). A reply from before parentIDs (11-17): by position.
+        let covers = |j: usize| match messages[j]["info"]["parentID"].as_str() {
+            Some(p) => auto_at.get(p).is_some_and(|&k| k <= i),
+            None => true,
+        };
+        let answered = (i + 1..messages.len())
+            .any(|j| messages[j]["info"]["role"] == "assistant" && messages[j]["info"]["time"]["completed"].is_number() && covers(j));
         if !answered {
             continue;
         }
@@ -3528,7 +3541,7 @@ fn collapse_stale_station(messages: &mut [Value]) {
         let end = (i + 1..messages.len())
             .find(|&j| messages[j]["info"]["role"] == "user" && !is_compaction(&messages[j]))
             .unwrap_or(messages.len());
-        let replies: Vec<usize> = (i + 1..end).filter(|&j| messages[j]["info"]["role"] == "assistant").collect();
+        let replies: Vec<usize> = (i + 1..end).filter(|&j| messages[j]["info"]["role"] == "assistant" && covers(j)).collect();
         let first_done = replies.iter().copied().find(|&j| messages[j]["info"]["time"]["completed"].is_number());
         let ask = station_ask_of(&messages[i]);
         let line = match first_done {
@@ -4753,7 +4766,7 @@ async fn run_turn(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_ms: u
                             }
                             harness_loop(st, id, prompt, tx, &mut run, kind, note.as_deref()).await
                         }
-                        None => agent_loop(st, id, history.clone(), tx, &mut run, note.as_deref()).await,
+                        None => agent_loop(st, id, turn_view(&history, turn_id, auto_class), tx, &mut run, note.as_deref()).await,
                     };
                     let e = match r {
                         Ok(()) => {
@@ -5004,6 +5017,32 @@ fn harness_prompt(history: &[Value], turn_id: &str, auto: bool) -> String {
     let reports: Vec<String> =
         history[at..].iter().filter(user).filter(|m| m["info"]["meta"]["auto"] == true).map(message_text).filter(|t| !t.trim().is_empty()).collect();
     reports.join("\n\n")
+}
+
+/// The same fix for the brain's own engine (the agent loop sends the stored history, 12-02): THIS
+/// turn's own message goes last. Messages wait their turn already stored and every reply is
+/// stored at the end, so with the owner-first gate (gate.rs) the stored order is not the order
+/// the turns ran in: a report's auto turn sent the history ending with the reply to the owner
+/// turn that ran ahead of it, and the model wrote that answer again (live 12-02 16:44, #3293 =
+/// #3294; 12 times in MAIN's record). An owner turn leaves out the messages stored after its own
+/// (each has a turn of its own); an auto turn moves the reports folded into it (the autos from
+/// its own on, as `harness_prompt` sends them) after everything else.
+fn turn_view(history: &[Value], turn_id: &str, auto: bool) -> Vec<Value> {
+    let Some(at) = history.iter().position(|m| m["info"]["id"] == turn_id) else {
+        return history.to_vec();
+    };
+    let user = |m: &Value| m["info"]["role"] == "user" && !is_compaction(m);
+    let (mut view, mut own) = (Vec::with_capacity(history.len()), Vec::new());
+    for (i, m) in history.iter().enumerate() {
+        if i == at || (auto && i > at && user(m) && m["info"]["meta"]["auto"] == true) {
+            own.push(m.clone());
+        } else if auto || i < at || !user(m) {
+            view.push(m.clone());
+        }
+        // (else: an owner turn, and a message stored after its own that waits for its own turn)
+    }
+    view.extend(own);
+    view
 }
 
 /// A harness session's turn: its message (`harness_prompt`) goes to the harness, which resumes its
@@ -7043,6 +7082,61 @@ mod law_tests {
         assert_eq!(h.iter().filter(|m| m["content"] == json!("queued")).count(), 3);
     }
 
+    /// 12-02 16:44: a report that waited while the owner's turn ran first is followed in the store
+    /// by the reply to the OWNER (its parentID names the owner's message). That reply is not the
+    /// report's answer: the report stays verbatim until its own turn answers it, and its digest
+    /// carries its own answer — it used to fold as answered by the owner's reply (the board report
+    /// counted as delivered, its line carrying the evaluation answer, never shown to the owner).
+    #[test]
+    fn a_report_is_answered_by_its_own_turn_not_by_the_owner_reply_after_it() {
+        let msg = |role: &str, text: &str, auto: bool, parent: Option<&Value>, done: bool| {
+            let mut m = make_message("s", role, vec![text_part(text)]);
+            if auto {
+                m["info"]["meta"] = json!({ "auto": true });
+            }
+            if let Some(p) = parent {
+                m["info"]["parentID"] = p["info"]["id"].clone();
+                if p["info"]["meta"]["auto"] == true {
+                    m["info"]["meta"] = json!({ "autoReply": true });
+                }
+            }
+            if done {
+                m["info"]["time"]["completed"] = json!(9000);
+            }
+            m
+        };
+        let q = msg("user", "what did the evaluation score?", false, None, false);
+        let r = msg("user", "[inbox] board: header declutter verified live", true, None, false);
+        let a_q = msg("assistant", "2.2 out of 5", false, Some(&q), true);
+        // 1. two more reports land before the board report's own turn ran: it ages past the window
+        //    but nothing has answered it yet
+        let mut msgs = vec![q.clone(), r.clone(), a_q.clone()];
+        msgs.extend([msg("user", "[inbox] r2", true, None, false), msg("user", "[inbox] r3", true, None, false)]);
+        collapse_stale_station(&mut msgs);
+        assert!(msgs[1]["info"]["meta"]["digest"].is_null(), "not answered yet: {}", msgs[1]["info"]["meta"]["digest"]);
+        assert!(msgs[2]["info"]["meta"]["folded"].is_null(), "the owner's reply stays");
+        // 2. the live order (#3291 question, #3292 report, #3293 its answer, #3294 the report's
+        //    turn), then two more station turns age it out: its line carries its own answer
+        let mut msgs = vec![q.clone(), r.clone(), a_q, msg("assistant", "header declutter is live", false, Some(&r), true)];
+        for n in 1..=2 {
+            msgs.extend(pair(n, true));
+        }
+        collapse_stale_station(&mut msgs);
+        assert_eq!(msgs[1]["info"]["meta"]["digest"], json!("[station turn] [inbox] board: header declutter verified live => header declutter is live"));
+        assert!(msgs[2]["info"]["meta"]["folded"].is_null(), "the owner's reply is not folded into the report's line");
+        assert_eq!(msgs[3]["info"]["meta"]["folded"], json!(true));
+        let h = upstream_history(&msgs);
+        assert!(h.iter().any(|m| m["role"] == "assistant" && m["content"] == json!("2.2 out of 5")), "{h:?}");
+        assert!(!h.iter().any(|m| m["content"] == json!("header declutter is live")), "{h:?}");
+        // a reply stored before parentIDs (11-17) still counts by position
+        let mut old = vec![msg("user", "[inbox] old", true, None, false), msg("assistant", "old verdict", false, None, true)];
+        for n in 1..=2 {
+            old.extend(pair(n, true));
+        }
+        collapse_stale_station(&mut old);
+        assert_eq!(old[0]["info"]["meta"]["digest"], json!("[station turn] [inbox] old => old verdict"));
+    }
+
     #[test]
     fn station_hard_fold_takes_the_whole_exchange_autoreply_or_not() {
         let mut msgs: Vec<Value> = vec![];
@@ -8403,7 +8497,7 @@ mod fallback_tests {
         routing::{get, post},
     };
 
-    fn fb_app(base_url: String, profiles: profiles::Profiles, models: Vec<String>) -> (AppState, PathBuf) {
+    pub(super) fn fb_app(base_url: String, profiles: profiles::Profiles, models: Vec<String>) -> (AppState, PathBuf) {
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!("ygg-fb-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         let _ = std::fs::remove_dir_all(&dir);
@@ -9941,3 +10035,165 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
     }
 }
 
+
+/// Duplicate replies (12-02 coordinator evaluation F): the brain's own engine (the GLM path) gets
+/// the same turn order as a harness (`harness_prompt`, 11-17): THIS turn's own message last.
+#[cfg(test)]
+mod turn_order_tests {
+    use super::*;
+    use axum::{Router, routing::post};
+
+    /// A root upstream that records every request's messages and answers `ANSWER-<n>`; call 1
+    /// holds until the test lets it go, so the session is busy while messages queue behind it.
+    struct Mock {
+        seen: Arc<Mutex<Vec<Vec<Value>>>>,
+        hold: Arc<tokio::sync::Semaphore>,
+        st: AppState,
+        dir: PathBuf,
+        main: String,
+    }
+
+    async fn mock_main() -> Mock {
+        let seen: Arc<Mutex<Vec<Vec<Value>>>> = Arc::default();
+        let hold = Arc::new(tokio::sync::Semaphore::new(0));
+        let (s2, h2) = (seen.clone(), hold.clone());
+        let app = Router::new().route(
+            "/chat/completions",
+            post(move |Json(body): Json<Value>| {
+                let (seen, hold) = (s2.clone(), h2.clone());
+                async move {
+                    let n = {
+                        let mut g = seen.lock().unwrap();
+                        g.push(body["messages"].as_array().cloned().unwrap_or_default());
+                        g.len()
+                    };
+                    if n == 1 {
+                        hold.acquire().await.unwrap().forget();
+                    }
+                    Json(json!({ "choices": [{ "message": { "role": "assistant", "content": format!("ANSWER-{n}") } }] }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (st, dir) = super::fallback_tests::fb_app(format!("http://{addr}"), profiles::Profiles::load(None), vec!["glm-5.3-flash".into()]);
+        let info = new_session_on(&st, "[MAIN]", None, Some("coordinator"), None, None, None);
+        let main = info["id"].as_str().unwrap().to_string();
+        Mock { seen, hold, st, dir, main }
+    }
+
+    impl Mock {
+        fn post(&self, text: &str, auto: bool) -> oneshot::Receiver<Result<Value, String>> {
+            // an owner message, or a tree wake as tree.rs posts it (auto + internal)
+            let turn = Turn { parts: vec![text_part(text)], modality: None, auto_turn: auto, internal: auto, origin: None, completes: None, from: None, digest_hint: None };
+            match submit(&self.st, &self.main, turn) {
+                Ok((_, _, done)) => done,
+                Err(_) => panic!("submit refused"),
+            }
+        }
+        async fn calls(&self, n: usize) {
+            for _ in 0..500 {
+                if self.seen.lock().unwrap().len() >= n {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!("upstream never got call {n}");
+        }
+        /// (role, text) of every non-system message upstream call `k` (0-based) was sent
+        fn sent(&self, k: usize) -> Vec<(String, String)> {
+            let text = |c: &Value| match c {
+                Value::String(s) => s.clone(),
+                Value::Array(ps) => ps.iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n"),
+                _ => String::new(),
+            };
+            self.seen.lock().unwrap()[k]
+                .iter()
+                .filter(|m| m["role"] != "system")
+                .map(|m| (m["role"].as_str().unwrap_or_default().to_string(), text(&m["content"])))
+                .collect()
+        }
+    }
+
+    async fn done(rx: oneshot::Receiver<Result<Value, String>>) -> Value {
+        tokio::time::timeout(Duration::from_secs(10), rx).await.expect("turn timed out").unwrap().expect("turn failed")
+    }
+
+    /// THE LIVE CASE (12-02 16:44, #3291–#3294): the owner's question and a board report both
+    /// arrive while MAIN is busy. The owner's turn runs first; then the report's auto turn must
+    /// end with the report — it used to end with MAIN's own answer, and GLM wrote it again.
+    #[tokio::test]
+    async fn a_report_that_waited_behind_an_owner_turn_is_the_last_message_of_its_turn() {
+        let m = mock_main().await;
+        let t0 = m.post("first job", false);
+        m.calls(1).await; // MAIN is busy
+        let q = m.post("what did the evaluation score?", false);
+        let r = m.post("[inbox] board: header declutter verified live", true);
+        m.hold.add_permits(1);
+        assert_eq!(message_text(&done(t0).await), "ANSWER-1");
+        assert_eq!(message_text(&done(q).await), "ANSWER-2");
+        assert_eq!(message_text(&done(r).await), "ANSWER-3");
+        // the owner's turn: its own question last; the report waits for its own turn
+        let owner = m.sent(1);
+        let (role, text) = owner.last().unwrap();
+        assert!(role == "user" && text.contains("what did the evaluation score?"), "owner turn ends with: {role} {text}");
+        assert!(!owner.iter().any(|(_, t)| t.contains("header declutter")), "the report is not in the owner's turn: {owner:?}");
+        // the report's auto turn: the owner's exchange answered before it, the report LAST
+        let auto = m.sent(2);
+        let (role, text) = auto.last().unwrap();
+        assert_eq!(role, "user", "the auto turn must not end with MAIN's own answer: {auto:?}");
+        assert!(text.contains("[inbox] board: header declutter verified live"), "{text}");
+        let at = |needle: &str| auto.iter().position(|(_, t)| t.contains(needle)).unwrap_or_else(|| panic!("{needle} missing: {auto:?}"));
+        assert!(at("what did the evaluation score?") < at("ANSWER-2") && at("ANSWER-2") < auto.len() - 1, "{auto:?}");
+        assert_eq!(auto.iter().filter(|(_, t)| t.contains("header declutter")).count(), 1, "the report is sent once");
+        let _ = std::fs::remove_dir_all(&m.dir);
+    }
+
+    /// Two owner messages queued behind a busy turn: the second one's turn ends with the second
+    /// message (the first is answered before it), not with the answer to the first.
+    #[tokio::test]
+    async fn a_queued_owner_message_is_the_last_message_of_its_turn() {
+        let m = mock_main().await;
+        let t0 = m.post("first job", false);
+        m.calls(1).await;
+        let q1 = m.post("question one", false);
+        let q2 = m.post("question two", false);
+        m.hold.add_permits(1);
+        done(t0).await;
+        done(q1).await;
+        done(q2).await;
+        let one = m.sent(1);
+        assert!(one.last().unwrap().1.contains("question one"), "{one:?}");
+        assert!(!one.iter().any(|(_, t)| t.contains("question two")), "question two waits for its own turn: {one:?}");
+        let two = m.sent(2);
+        let (role, text) = two.last().unwrap();
+        assert!(role == "user" && text.contains("question two"), "{two:?}");
+        assert!(two.iter().any(|(r, t)| r == "assistant" && t == "ANSWER-2"), "question one's answer is in view: {two:?}");
+        let _ = std::fs::remove_dir_all(&m.dir);
+    }
+
+    /// Reports that queue behind an owner turn coalesce into ONE auto turn (gate.rs): every one of
+    /// them comes after the owner's exchange, in the order they arrived.
+    #[tokio::test]
+    async fn coalesced_reports_all_come_last_in_their_turn() {
+        let m = mock_main().await;
+        let t0 = m.post("first job", false);
+        m.calls(1).await;
+        let r1 = m.post("[inbox] report one", true);
+        let q = m.post("owner asks meanwhile", false);
+        let r2 = m.post("[inbox] report two", true);
+        m.hold.add_permits(1);
+        done(t0).await;
+        done(q).await;
+        done(r1).await;
+        let _ = r2.await; // coalesced into r1's turn
+        assert_eq!(m.seen.lock().unwrap().len(), 3, "two reports, one auto turn");
+        let auto = m.sent(2);
+        let n = auto.len();
+        assert!(auto[n - 2].0 == "user" && auto[n - 2].1.contains("report one"), "{auto:?}");
+        assert!(auto[n - 1].0 == "user" && auto[n - 1].1.contains("report two"), "{auto:?}");
+        assert!(auto.iter().position(|(_, t)| t == "ANSWER-2").unwrap() < n - 2, "the owner's answer comes before the reports: {auto:?}");
+        let _ = std::fs::remove_dir_all(&m.dir);
+    }
+}
