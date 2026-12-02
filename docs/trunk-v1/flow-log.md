@@ -33,9 +33,12 @@ Read it live: `sudo incus exec trunk-ljoolq -- tail -F /var/lib/yggdrasil-trunk/
 | `auth.login_fail` | `idp/account.rs` `recovery_signin` | `step`, `why` (as above + `no-passwordless-account`), `ua`, `net` |
 | `root.enroll.poll` | `roots/mod.rs` `enroll_poll` (an installer waiting) | `enrollment`, `status` (pending → approved/refused/expired/delivered), `left_s`, `first`. Logged on the first poll, on each status change and as a once-a-minute heartbeat. The 2-second polls get no `http` line. |
 | `root.link_refused` / `root.link_up` / `root.link_down` | `relay/hub.rs` | `root` (the id the dialer CLAIMED — an old revoked install shows here), `why`, `name`, `link` |
+| `door` | `relay/hub.rs` `relay_http` (a request passed through to the door root — written when it ends, any way out) | `root`, `m`, `p` (2 segments), `st` (the root's status, or 503 + `why: nolink`), `bytes`, `ms`, `dev`, `ua` |
 | `ui` | `POST /t/obs/ui` (the pages' beacon: `shell.js` `uiBeacon`, `roots/assets/ui.js` `beacon`) | `ev` (passkey.get_error\|passkey.create_error), `intent`, `name` (DOMException name: NotAllowedError = closed/no passkey here), `page`, `ua`, `net` |
 
 The audit entries `step_up.mfa_fail`, `mfa.mfa_fail` and `auth.login_fail` (step recovery) now carry `{tried, why, totp_enrolled, recovery_left}` as well.
+
+`ua` marks in-app browsers: `· WebView` (Android WebView, `; wv)`) and `· Google app` (`GSA/`) — they keep their own cookies.
 
 Never in a line: bodies, query values, cookies, tokens, tickets, codes, passwords, full IPs. Tests: `cargo test --release v1::obs`.
 
@@ -50,3 +53,8 @@ Never in a line: bodies, query values, cookies, tokens, tickets, codes, password
    meter event has no reason, and no line marks a dial start. Proposal: root.sh tees each step to
    `~/.local/share/yggdrasil-root/log/install-<ts>.jsonl` (step, ok, ms, enrolment status as it changes). The bridge's
    `link.fail` carries `why`, and `trunk-state.json` keeps `link.error`.
+3. **The phone's browser context.** On 12-02 a paired phone lost its new sign-in 3 s after the pair (the next page load
+   carried no cookie). Proof needs the page's side: which context ran /pair and which opened the tree. The `ua` WebView/Google
+   app marks (added after that day) cover the in-app browser case server-side.
+4. **The v1 trunk's gauges** `roots.linked` and `link` stay 0 in `ap-min-*.jsonl` while a root is linked: they are v0.9
+   names the v1 hub never sets. Read `root.link_up`/`root.link_down` events instead.

@@ -118,6 +118,48 @@ fn count(name: &str) {
     meter::inc_named(name);
 }
 
+/// One relayed request for the flow log (`kind:"door"`): method, a path safe to keep (two segments),
+/// the root's status (read from its first answer bytes), bytes back, ms, device, browser family.
+/// Emitted on drop, so every way out of `relay_http` writes it.
+struct DoorLog {
+    t0: std::time::Instant,
+    root: String,
+    m: String,
+    p: String,
+    ua: String,
+    did: String,
+    st: u16,
+    why: &'static str,
+    bytes: u64,
+}
+
+impl DoorLog {
+    fn new(root: &str, head: &[u8], did: &str) -> DoorLog {
+        let (m, p, ua) = wsio::parse_head(head)
+            .map(|h| (h.method.clone(), crate::v1::obs::route(&h.path, false), crate::v1::obs::ua(h.header("user-agent").unwrap_or(""))))
+            .unwrap_or_default();
+        DoorLog { t0: std::time::Instant::now(), root: root.to_string(), m, p, ua, did: did.to_string(), st: 0, why: "", bytes: 0 }
+    }
+
+    fn saw(&mut self, chunk: &[u8]) {
+        if self.bytes == 0 && chunk.starts_with(b"HTTP/1.") {
+            self.st = chunk.get(9..12).and_then(|c| std::str::from_utf8(c).ok()).and_then(|c| c.parse().ok()).unwrap_or(0);
+        }
+        self.bytes += chunk.len() as u64;
+    }
+}
+
+impl Drop for DoorLog {
+    fn drop(&mut self) {
+        let mut f = json!({ "root": self.root, "m": self.m, "p": self.p, "st": self.st, "bytes": self.bytes,
+            "ms": self.t0.elapsed().as_millis() as u64, "dev": self.did, "ua": self.ua });
+        if !self.why.is_empty() {
+            f["why"] = json!(self.why);
+        }
+        crate::v1::obs::ev("door", f);
+    }
+}
+
 impl Hub {
     pub fn new(trunk_id: &str, key: Arc<SignKey>, reg: Arc<dyn Registry>, auth: Arc<dyn Authority>) -> Arc<Hub> {
         Arc::new(Hub {
@@ -448,7 +490,11 @@ impl Hub {
                 return io.shutdown().await;
             }
         }
+        // the flow log's `door` line (super::super::obs), written when the exchange ends — any return
+        let mut door = DoorLog::new(root, head, did);
         let Some(link) = self.link_of(root) else {
+            door.st = 503;
+            door.why = "nolink";
             count("relay.nolink");
             io.write_all(&wsio::http_response(503, "Service Unavailable", "text/plain", "bifrost: that root is offline\n")).await?;
             return io.shutdown().await;
@@ -482,6 +528,7 @@ impl Hub {
         });
         let mut pending: Option<Vec<u8>> = hsts.map(|_| vec![]);
         while let Some(Some(chunk)) = rx.recv().await {
+            door.saw(&chunk);
             if let (Some(mut hb), Some(h)) = (pending.take(), hsts) {
                 hb.extend_from_slice(&chunk);
                 match stamp_hsts(&hb, h) {

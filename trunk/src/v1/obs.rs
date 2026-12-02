@@ -31,7 +31,16 @@ pub fn ua(ua: &str) -> String {
     if ua.starts_with("bifrost-net") || ua.starts_with("yggdrasil") {
         return ua.split(['/', ' ']).next().unwrap_or("bifrost-net").chars().take(24).collect();
     }
-    crate::v1::idp::session::ua_name(ua).0
+    // an in-app browser keeps its own cookies (12-02: a phone paired in one context and opened
+    // the tree in another): say so — Android WebView ("; wv)") and the Google app ("GSA/")
+    let mut n = crate::v1::idp::session::ua_name(ua).0;
+    if ua.contains("; wv)") {
+        n.push_str(" · WebView");
+    }
+    if ua.contains(" GSA/") {
+        n.push_str(" · Google app");
+    }
+    n
 }
 
 /// A path safe to keep: no query, no fragment; inside the trunk's namespace each segment is kept
@@ -147,5 +156,9 @@ mod tests {
         assert_eq!(ua("Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0"), "Firefox · Linux");
         assert_eq!(ua("bifrost-net/1.1.0 root"), "bifrost-net");
         assert_eq!(ua(""), "-");
+        assert_eq!(
+            ua("Mozilla/5.0 (Linux; Android 14; Pixel 7 Build/AP2A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0 Mobile Safari/537.36 GSA/15.1"),
+            "Chrome · Android · WebView · Google app"
+        );
     }
 }
