@@ -1474,6 +1474,16 @@ fn is_quiet(text: &str) -> bool {
     text.trim().trim_matches(|c: char| c == '.' || c == '*').eq_ignore_ascii_case("(quiet)")
 }
 
+/// At most `max` bytes of `s`, cut on a character boundary (a plain `&s[..max]` panics inside a
+/// multi-byte character: the "error: …" LAT line did, 2× on the live brain.log).
+fn head_bytes(s: &str, max: usize) -> &str {
+    let mut n = s.len().min(max);
+    while !s.is_char_boundary(n) {
+        n -= 1;
+    }
+    &s[..n]
+}
+
 /// "(quiet)" is a whole reply or nothing: a marker beside a real answer (its own line, or tacked
 /// on the end) never reaches the user — the phone read one aloud as "Quiet" (voice sim, 11-16).
 fn strip_quiet_marker(text: &str) -> String {
@@ -1483,7 +1493,9 @@ fn strip_quiet_marker(text: &str) -> String {
     let mut out: Vec<&str> = text.lines().filter(|l| !is_quiet(l)).collect();
     if let Some(last) = out.last_mut() {
         let t = last.trim_end();
-        if t.len() > 7 && t[t.len() - 7..].eq_ignore_ascii_case("(quiet)") {
+        // a byte cut 7 from the end may fall inside a character ("…– hello": 10 panics on the live
+        // brain.log, 11-2x → 12-02); "(quiet)" is ASCII, so a tail that is not on a boundary is not it
+        if t.len() > 7 && t.is_char_boundary(t.len() - 7) && t[t.len() - 7..].eq_ignore_ascii_case("(quiet)") {
             *last = t[..t.len() - 7].trim_end();
         }
     }
@@ -5076,7 +5088,7 @@ async fn run_turn_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_
         Some(Err(e)) => {
             eprintln!("run error: {e}");
             run.finish(&e);
-            run.lat_log(&format!("error: {}", &e[..e.len().min(120)]));
+            run.lat_log(&format!("error: {}", head_bytes(&e, 120)));
             run.msg["info"]["error"] = json!({ "name": "UnknownError", "data": { "message": e } });
             if let Some(ref fb) = fallback_used {
                 if !run.msg["info"]["meta"].is_object() {
@@ -7624,6 +7636,16 @@ mod image_tests {
         assert_eq!(strip_quiet_marker("Saved. (quiet)"), "Saved.");
         assert_eq!(strip_quiet_marker("(quiet)"), "(quiet)");
         assert_eq!(strip_quiet_marker("All 18 tests pass."), "All 18 tests pass.");
+        // a character ending inside the last 7 bytes (live brain.log: 10 panics "start byte index …
+        // is not a char boundary; it is inside '–'") — no cut, no panic
+        assert_eq!(strip_quiet_marker("a –hello"), "a –hello");
+        assert_eq!(strip_quiet_marker("plan → 状态"), "plan → 状态");
+        assert_eq!(strip_quiet_marker("done – 3 ok (quiet)"), "done – 3 ok");
+        // the LAT error line's cut: on a boundary, never inside "—"
+        let e = format!("{}—tail", "x".repeat(119));
+        assert_eq!(head_bytes(&e, 120), "x".repeat(119));
+        assert_eq!(head_bytes("short", 120), "short");
+        assert_eq!(head_bytes("", 120), "");
         let wake = format!("[inbox] ... (done) ...\n{}", crate::tree::OUTCOME_ASK);
         let parts = vec![json!({"role": "user", "content": [{"type": "text", "text": wake}]}), json!({"role": "assistant", "content": "(quiet)"})];
         assert!(last_user_has(&parts, crate::tree::OUTCOME_ASK));
