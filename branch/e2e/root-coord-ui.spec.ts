@@ -181,9 +181,8 @@ test('settings: another session switches (after what changes), never to the coor
   }
 });
 
-test('artifacts: an html artifact opens rendered — new tab and in place', async ({
+test('artifacts: an html artifact opens rendered — corner key and card, both in place', async ({
   page,
-  context,
 }) => {
   const dir = process.env.E2E_ARTIFACTS_DIR;
   test.skip(!dir, 'E2E_ARTIFACTS_DIR = the artifacts dir the served app reads');
@@ -196,13 +195,15 @@ test('artifacts: an html artifact opens rendered — new tab and in place', asyn
   );
   try {
     await page.goto('/artifacts');
-    const opener = page.getByRole('button', { name: `open ${name} in new tab` });
+    // the corner key: the page itself, in this window (a new tab on the phone holds none of the
+    // app's cookies — owner 12-02, e2e/artifact-tap.spec.ts)
+    const opener = page.getByRole('button', { name: `open ${name}`, exact: true });
     await expect(opener).toBeVisible({ timeout: 20_000 });
-    const [tab] = await Promise.all([context.waitForEvent('page'), opener.tap()]);
-    await tab.waitForLoadState();
-    await expect(tab.locator('#e2e-rendered')).toHaveText('rendered, not source');
-    expect(await tab.locator('body').innerText()).not.toContain('<h1');
-    await tab.close();
+    await opener.tap();
+    await page.waitForURL(new RegExp(`/api/artifact/${name}`));
+    await expect(page.locator('#e2e-rendered')).toHaveText('rendered, not source');
+    expect(await page.locator('body').innerText()).not.toContain('<h1');
+    await page.goBack();
     // the card itself opens the page in place
     await page.getByRole('button', { name, exact: true }).tap();
     await page.waitForURL(new RegExp(`/api/artifact/${name}`));

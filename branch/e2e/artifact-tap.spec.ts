@@ -1,3 +1,4 @@
+import { execFileSync } from 'child_process';
 import { writeFileSync } from 'fs';
 import path from 'path';
 import { crc32, deflateSync } from 'zlib';
@@ -26,6 +27,9 @@ import {
  * Two halves, two fixes: the chat's link to the box's own file opens IN the app's window (where its
  * cookie and its pinned channel are), and the edge answers a page load it refuses with the /pair page
  * in place (the app gate's rule), never JSON.
+ * And the owner's follow-up (via MAIN): "png in session should display, so do other artifacts" — a
+ * picture the agent links shows in the chat (a film too, on play), and no tap on the box's own files —
+ * the corner key, the pdf card, a file chip, the gallery's corner key — opens a new tab.
  *
  * Runs on sim/artifact-tap-e2e.sh: the phone talks ONLY to the trunk ap (AT_DOOR), the console mints
  * pairing codes on loopback (AT_BASE), the brain is the rig's (E2E_OC_URL).
@@ -34,6 +38,7 @@ const DOOR = process.env.AT_DOOR || '';
 const BASE = process.env.AT_BASE || '';
 const STATE = process.env.AT_STATE || '';
 const OC = process.env.E2E_OC_URL || '';
+const ARTS = process.env.AT_ARTIFACTS || path.join(STATE, 'artifacts');
 test.skip(!DOOR || !BASE || !STATE || !OC, 'run with sim/artifact-tap-e2e.sh');
 
 const NAME = 'at-tap-proof.png';
@@ -67,8 +72,34 @@ function png(w: number, h: number): Buffer {
   ]);
 }
 
+const SHOWN = 'at-tap-shown.png';
+const PAGE = 'at-tap-page.html';
+const NOTE = 'at-tap-note.md';
+const FILM = 'at-tap-film.mp4';
+
 test.beforeAll(() => {
-  writeFileSync(path.join(STATE, 'artifacts', NAME), png(24, 24));
+  writeFileSync(path.join(ARTS, NAME), png(24, 24));
+  writeFileSync(path.join(ARTS, SHOWN), png(24, 24));
+  writeFileSync(
+    path.join(ARTS, PAGE),
+    '<!doctype html><meta charset="utf-8"><h1 id="page-proof">the page itself</h1>'
+  );
+  writeFileSync(path.join(ARTS, NOTE), '# a note\n\nthe note itself\n');
+  // a one-second film: VP9 in mp4 (the store serves .mp4; Chromium here plays no H.264)
+  execFileSync('ffmpeg', [
+    '-loglevel',
+    'error',
+    '-y',
+    '-f',
+    'lavfi',
+    '-i',
+    'testsrc=duration=1:size=64x48:rate=10',
+    '-c:v',
+    'libvpx-vp9',
+    '-b:v',
+    '50k',
+    path.join(ARTS, FILM),
+  ]);
 });
 
 /** a phone paired THROUGH THE DOOR (the code minted on the box's console, claimed via the trunk) */
@@ -86,24 +117,23 @@ async function pairedPhone(browser: Browser): Promise<BrowserContext> {
   return phone;
 }
 
-/** MAIN (where the owner tapped: /session/main) with a reply that links the artifact the way theirs did.
- *  "[MAIN]" is the coordinator — the one role that runs on the root's own model (here the mock). */
-async function seedChat(): Promise<string> {
-  const created = await fetch(`${OC}/session`, {
+/** MAIN (where the owner tapped: /session/main) answering with `reply` — artifacts linked the way the
+ *  owner's were. "[MAIN]" is the coordinator, made once: it runs on the root's own model (the mock). */
+let mainId = '';
+async function seedChat(reply = `here it is [${NAME}](/api/artifact/${NAME})`): Promise<string> {
+  if (!mainId) {
+    const created = await fetch(`${OC}/session`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ title: '[MAIN]' }),
+    });
+    expect(created.ok, `create MAIN → ${created.status}`).toBe(true);
+    mainId = ((await created.json()) as { id: string }).id;
+  }
+  const msg = await fetch(`${OC}/session/${mainId}/message`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ title: '[MAIN]' }),
-  });
-  expect(created.ok, `create MAIN → ${created.status}`).toBe(true);
-  const { id } = (await created.json()) as { id: string };
-  const msg = await fetch(`${OC}/session/${id}/message`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      parts: [
-        { type: 'text', text: `reply verbatim: here it is [${NAME}](/api/artifact/${NAME})` },
-      ],
-    }),
+    body: JSON.stringify({ parts: [{ type: 'text', text: `reply verbatim: ${reply}` }] }),
   });
   expect(msg.ok, `seed message → ${msg.status}`).toBe(true);
   return '/session/main';
@@ -135,7 +165,7 @@ test("the owner's tap (12-02 18:17): the chat's artifact link lands on the artif
   const phone = await pairedPhone(browser);
   const chat = await phone.newPage();
   await chat.goto(`${DOOR}${await seedChat()}`);
-  const link = chat.getByRole('link', { name: NAME });
+  const link = chat.getByRole('link', { name: NAME, exact: true });
   await expect(link).toBeVisible({ timeout: 30_000 });
   const href = new URL((await link.getAttribute('href')) || '', DOOR).href;
   expect(href).toBe(ART);
@@ -172,7 +202,76 @@ test("the owner's tap (12-02 18:17): the chat's artifact link lands on the artif
   // and back is the chat again
   await chat.goBack();
   await expect(chat).toHaveURL(/\/session\/main/);
-  await expect(chat.getByRole('link', { name: NAME })).toBeVisible({ timeout: 30_000 });
+  await expect(chat.getByRole('link', { name: NAME, exact: true })).toBeVisible({
+    timeout: 30_000,
+  });
+});
+
+test('"png in session should display": a linked picture shows in the chat, a tap opens it full screen there', async ({
+  browser,
+}) => {
+  const phone = await pairedPhone(browser);
+  let popups = 0;
+  phone.on('page', () => popups++);
+  const chat = await phone.newPage();
+  await chat.goto(`${DOOR}${await seedChat(`the code [${SHOWN}](/api/artifact/${SHOWN})`)}`);
+  // drawn in the chat, its bytes loaded with the page's own credential through the door
+  const shown = chat.locator('[data-testid="artifact-preview"][data-artifact-kind="image"]').last();
+  await expect(shown).toBeVisible({ timeout: 30_000 });
+  await expect
+    .poll(() => shown.locator('img').evaluate((i: HTMLImageElement) => i.naturalWidth), {
+      message: 'the picture is drawn in the chat',
+    })
+    .toBe(24);
+  // a tap: the app's own full-screen view — the chat stays where it is, no tab
+  await shown.getByRole('button', { name: `view ${SHOWN}` }).tap();
+  const full = chat.locator('[data-lightbox] img');
+  await expect(full).toBeVisible();
+  expect(await full.evaluate((i: HTMLImageElement) => i.naturalWidth)).toBe(24);
+  await expect(chat).toHaveURL(/\/session\/main/);
+  expect(popups).toBe(1); // the chat page itself, nothing else
+});
+
+test("no tap on the box's own files opens a new tab — chat (link, corner key, pdf card) and gallery", async ({
+  browser,
+}) => {
+  const phone = await pairedPhone(browser);
+  let popups = 0;
+  phone.on('page', () => popups++);
+  const chat = await phone.newPage();
+  await chat.goto(
+    `${DOOR}${await seedChat(
+      `files: [page](/api/artifact/${PAGE}) /api/artifact/${NOTE} /api/artifact/at-tap-paper.pdf /api/artifact/${FILM}`
+    )}`
+  );
+  await expect(chat.getByRole('link', { name: `open ${NOTE}`, exact: true })).toBeVisible({
+    timeout: 30_000,
+  });
+  // every way the chat offers into the box's own files stays in this window
+  expect(await chat.locator('a[href^="/api/"]').count()).toBeGreaterThan(4);
+  await expect(chat.locator('a[href^="/api/"][target]')).toHaveCount(0);
+  // the film shows as a player, and plays from the box (nothing loads before)
+  const film = chat.locator('video[data-artifact-kind="video"]').last();
+  await expect(film).toHaveAttribute('src', `/api/artifact/${FILM}`);
+  await expect(film).toHaveAttribute('preload', 'none');
+  await film.evaluate((v: HTMLVideoElement) => v.load());
+  await expect
+    .poll(() => film.evaluate((v: HTMLVideoElement) => v.readyState), { message: 'the film loads' })
+    .toBeGreaterThan(0);
+  // the html preview's corner key: the page itself, here; back = the chat
+  await chat.getByRole('link', { name: `open ${PAGE}`, exact: true }).tap();
+  await expect(chat).toHaveURL(new RegExp(`/api/artifact/${PAGE}$`));
+  await expect(chat.locator('#page-proof')).toHaveText('the page itself');
+  await chat.goBack();
+  await expect(chat).toHaveURL(/\/session\/main/);
+  // the gallery's corner key, the same
+  await chat.goto(`${DOOR}/artifacts`);
+  await chat.getByRole('button', { name: `open ${PAGE}`, exact: true }).tap();
+  await expect(chat).toHaveURL(new RegExp(`/api/artifact/${PAGE}$`));
+  await expect(chat.locator('#page-proof')).toHaveText('the page itself');
+  await chat.goBack();
+  await expect(chat).toHaveURL(/\/artifacts$/);
+  expect(popups, 'only the chat page itself — no tab').toBe(1);
 });
 
 test('a page load the edge refuses (cookie withheld on a link from another site): /pair in place, then the artifact', async ({

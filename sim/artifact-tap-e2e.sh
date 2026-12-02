@@ -11,10 +11,15 @@
 #            runs behind ap.veraldar.org; brain: yggdrasil on root/mock/mock_upstream.py
 #
 #   sim/artifact-tap-e2e.sh [spec...]     default: e2e/artifact-tap.spec.ts
+#   AT_CONFIG=playwright.config.ts AT_ARTIFACTS=$PWD/artifacts sim/artifact-tap-e2e.sh e2e/artifacts.spec.ts …
+#       the general suite's artifact specs on the same box (PW_BASE_URL = the console on loopback,
+#       E2E_ARTIFACTS_DIR / E2E_OC_URL = the rig's): every session they seed runs on the mock — the
+#       rig pins the build role to the root (agents.json), as only MAIN would otherwise.
 #
 # Env: TRUNK_BIN (default trunk/target/release/trunk), YGG_BIN (default root/target/release/yggdrasil),
 # APP_DIR (a built app; default this tree's branch/), AT_STATE (state + logs; default a fresh dir under
-# ~/.cache — /tmp is a small tmpfs). Exit = playwright's.
+# ~/.cache — /tmp is a small tmpfs), AT_ARTIFACTS (the app's artifacts folder; default $AT_STATE/artifacts),
+# AT_CONFIG (playwright config; default playwright.artifact-tap.config.ts). Exit = playwright's.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 if [ -z "${AT_NETNS:-}" ]; then
@@ -38,6 +43,10 @@ APP=18395 YGG=18396 MOCK=18397 BR=18398 MEDIA=18399 AP=18393
 STATE=${AT_STATE:-$(mktemp -d "$HOME/.cache/artifact-tap.XXXXXX")}
 mkdir -p "$STATE"/{ygg,proj,artifacts,ap} && chmod 700 "$STATE"
 rm -f "$STATE"/devices.json*
+ART=${AT_ARTIFACTS:-$STATE/artifacts}
+mkdir -p "$ART"
+# seeded sessions answer from the mock: build (the role a plain session gets) runs on the root here
+echo '{"agent":{"build":{"harness":"root","model":"mock"}}}' >"$STATE/agents.json"
 ADMIN="admin-$(head -c 18 /dev/urandom | base64 | tr -dc 'A-Za-z0-9')"
 
 pids=()
@@ -50,6 +59,7 @@ env -i PATH="$PATH" HOME="$STATE" YGG_UPSTREAM_BASE_URL="http://127.0.0.1:$MOCK/
   YGG_UPSTREAM_MODEL=mock YGG_UPSTREAM_API_KEY=mock-key YGG_CATALOG="$ROOT/root/fixtures/catalog.json" \
   YGG_PROVIDERS="$STATE/none.json" YGG_DATA_DIR="$STATE/ygg" YGG_PROJECT_DIR="$STATE/proj" \
   YGG_ARTIFACTS_DIR="$STATE/artifacts" YGG_LISTEN="127.0.0.1:$YGG" YGG_ROOT_NAME=home \
+  YGG_PROFILES="$STATE/agents.json" \
   "$YGG_BIN" >"$STATE/ygg.log" 2>&1 &
 pids+=($!)
 
@@ -102,7 +112,7 @@ pids+=($!)
     BIFROST_AUTH=devices BIFROST_DEVICES_FILE="$STATE/devices.json" BIFROST_TRUST_PROXY=1 \
     BIFROST_ADMIN_TOKEN="$ADMIN" BIFROST_PUBLIC_URL="https://$LAN:$AP" \
     BIFROST_BRIDGE_URL="http://127.0.0.1:$BR" BIFROST_MAIN_TITLE="[MAIN]" \
-    OPENCODE_URL="http://127.0.0.1:$YGG" ARTIFACTS_DIR="$STATE/artifacts" ARTIFACTS_MAIN_DIR= \
+    OPENCODE_URL="http://127.0.0.1:$YGG" ARTIFACTS_DIR="$ART" ARTIFACTS_MAIN_DIR= \
     BIFROST_OBS_DIR="$STATE/obs" PORT="$APP" HOST=127.0.0.1 \
     node server.mjs
 ) >"$STATE/app.log" 2>&1 &
@@ -121,9 +131,9 @@ cd "$B"
 SPECS=("$@")
 [ ${#SPECS[@]} -gt 0 ] || SPECS=(e2e/artifact-tap.spec.ts)
 set +e
-AT_DOOR="https://$LAN:$AP" AT_BASE="http://127.0.0.1:$APP" AT_STATE="$STATE" \
-  E2E_OC_URL="http://127.0.0.1:$YGG" \
-  npx playwright test -c playwright.artifact-tap.config.ts "${SPECS[@]}" 2>&1 | tee "$STATE/e2e.log"
+AT_DOOR="https://$LAN:$AP" AT_BASE="http://127.0.0.1:$APP" AT_STATE="$STATE" AT_ARTIFACTS="$ART" \
+  E2E_OC_URL="http://127.0.0.1:$YGG" PW_BASE_URL="http://127.0.0.1:$APP" E2E_ARTIFACTS_DIR="$ART" \
+  npx playwright test -c "${AT_CONFIG:-playwright.artifact-tap.config.ts}" "${SPECS[@]}" 2>&1 | tee "$STATE/e2e.log"
 rc=${PIPESTATUS[0]}
 echo "edge rows (bridge meter): $(grep -c '"route":"api.artifact"' "$STATE"/obs/bridge-events-*.jsonl 2>/dev/null || echo 0)"
 echo "state + logs: $STATE"

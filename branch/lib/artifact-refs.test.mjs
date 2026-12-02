@@ -1,9 +1,9 @@
-// Artifact reference parsing for inline chat previews and their open-in-new-tab affordance.
+// Artifact reference parsing for inline chat previews and their open (full screen, in place) affordance.
 // Run: node --test lib/artifact-refs.test.mjs
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-const { artifactName, artifactRefs, openInNewTabLabel } = await import('./artifact-refs.ts');
+const { artifactName, artifactRefs, openLabel } = await import('./artifact-refs.ts');
 
 test('extracts html, md, text, pdf, and audio refs with clean names', () => {
   const msg = [
@@ -28,7 +28,7 @@ test('preserves query params (remote root) while stripping trailing sentence pun
   assert.equal(artifactName('/api/artifact/plan.md?root=lab&session=ses_42'), 'plan.md');
 });
 
-test('deduplicates repeated links and ignores images or unsupported types', () => {
+test('deduplicates repeated links and ignores markdown images (Streamdown draws them) or unsupported types', () => {
   const msg = [
     '![shot](/api/artifact/shot.png)',
     '/api/artifact/bin.exe',
@@ -41,7 +41,21 @@ test('deduplicates repeated links and ignores images or unsupported types', () =
   ]);
 });
 
-test('openInNewTabLabel matches the artifacts gallery corner button naming', () => {
-  assert.equal(openInNewTabLabel('report.md'), 'open report.md in new tab');
-  assert.equal(openInNewTabLabel('demo-v2.html'), 'open demo-v2.html in new tab');
+test('a LINKED image or film shows in the chat (owner 12-02: "png in session should display")', () => {
+  const msg = [
+    'here it is [ljoolq-claim-qr-2.png](/api/artifact/ljoolq-claim-qr-2.png)',
+    'and /api/artifact/photo.JPG, the logo /api/artifact/mark.svg, a film /api/artifact/site-film-tree.mp4',
+    'drawn already: ![qr](/api/artifact/drawn.png) — and once more as a link [qr](/api/artifact/drawn.png)',
+  ].join('\n');
+  assert.deepEqual(artifactRefs(msg), [
+    { src: '/api/artifact/ljoolq-claim-qr-2.png', kind: 'image', name: 'ljoolq-claim-qr-2.png' },
+    { src: '/api/artifact/photo.JPG', kind: 'image', name: 'photo.JPG' },
+    { src: '/api/artifact/mark.svg', kind: 'image', name: 'mark.svg' },
+    { src: '/api/artifact/site-film-tree.mp4', kind: 'video', name: 'site-film-tree.mp4' },
+  ]);
+});
+
+test('openLabel matches the artifacts gallery corner key naming — it opens in place, so no "new tab"', () => {
+  assert.equal(openLabel('report.md'), 'open report.md');
+  assert.equal(openLabel('demo-v2.html'), 'open demo-v2.html');
 });
