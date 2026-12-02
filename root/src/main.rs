@@ -5142,7 +5142,25 @@ async fn harness_loop(
         }
     };
     let (etx, mut erx) = mpsc::unbounded_channel::<harness::Ev>();
-    let fut = harness::run(kind, model.as_deref(), resume.as_deref(), &cwd, &prompt, system.as_deref(), attach, move |ev| {
+    // a harness that has answered but still runs (claude waiting on a task it started in the
+    // background) is stopped as soon as another message waits for this session, and after
+    // harness::LINGER_MAX in any case — under the beat's hour, so the app's stall watchdog never
+    // takes it for a hung run (12-02: two lead turns aborted that way, their replies lost)
+    let gate = st.run_locks.lock().unwrap().entry(id.to_string()).or_default().clone();
+    let wrap_up = {
+        let sid = id.to_string();
+        move || {
+            let (gate, sid, since) = (gate.clone(), sid.clone(), std::time::Instant::now());
+            async move {
+                let why = tokio::select! {
+                    _ = gate.others_waiting() => "a message waits for this session",
+                    _ = tokio::time::sleep(harness::LINGER_MAX) => "waited the most it may",
+                };
+                eprintln!("HARNESS-WRAP session={sid} answered, then {}s on its own background work: {why} — stopping it", since.elapsed().as_secs());
+            }
+        }
+    };
+    let fut = harness::run(kind, model.as_deref(), resume.as_deref(), &cwd, &prompt, system.as_deref(), attach, wrap_up, move |ev| {
         let _ = etx.send(ev.clone());
     });
     tokio::pin!(fut);
@@ -9975,6 +9993,85 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
 
     fn pair(e: &str, m: &str) -> (String, String) {
         (e.to_string(), m.to_string())
+    }
+
+    /// 12-02 "ljoolq friction forensics": a lead on claude answered, then its claude waited on a
+    /// two-hour background loop. MAIN's next message queued behind the open, silent turn until
+    /// the phone's wedge guard aborted it (and the next turn the app's stall watchdog), the
+    /// written answers lost. Now a message sent to a session whose harness has answered ends that
+    /// turn with its answer, stops the harness (and so its background task), and runs next.
+    #[tokio::test]
+    async fn a_queued_message_ends_a_harness_turn_that_only_waits_on_background_work() {
+        let _path_guard = harness::TEST_PATH_LOCK.lock().await;
+        let r = role_rig("linger").await;
+        let marks = r.dirs[0].join("marks");
+        std::fs::create_dir_all(&marks).unwrap();
+        // turn 1 answers REPLY-1, then waits on a detached 300 s background task (stopped on SIGTERM,
+        // as claude does); every later turn answers REPLY-<n> and exits
+        let fake = format!(
+            r#"#!/bin/sh
+cat >/dev/null
+d='{m}'
+n=$(ls "$d" | grep -c '^turn'); n=$((n+1)); : > "$d/turn$n"
+echo '{{"type":"system","subtype":"init","session_id":"cc-linger"}}'
+if [ "$n" -eq 1 ]; then
+  setsid sleep 300 >/dev/null 2>&1 &
+  BG=$!
+  echo $BG > "$d/bg"
+  trap 'kill $BG; exit 143' TERM
+  echo '{{"type":"assistant","session_id":"cc-linger","message":{{"content":[{{"type":"text","text":"REPLY-1"}}]}}}}'
+  echo '{{"type":"result","subtype":"success","is_error":false,"result":"REPLY-1","session_id":"cc-linger"}}'
+  : > "$d/answered"
+  while kill -0 $BG 2>/dev/null; do wait $BG; done
+  echo '{{"type":"result","subtype":"success","is_error":false,"result":"LATE","session_id":"cc-linger"}}'
+  exit 0
+fi
+echo '{{"type":"result","subtype":"success","is_error":false,"result":"REPLY-'$n'","session_id":"cc-linger"}}'
+"#,
+            m = marks.display()
+        );
+        let bin = r.dirs[0].join("bin").join("claude");
+        std::fs::write(&bin, fake).unwrap();
+        let lead = r.post(json!({ "title": "forensics lead", "agent": "lead" })).await;
+        assert_eq!(lead["engine"], "claude");
+        let sid = lead["id"].as_str().unwrap().to_string();
+        let send = |text: &str| {
+            let turn = Turn { parts: vec![text_part(text)], modality: None, auto_turn: false, internal: false, origin: None, completes: None, from: None, digest_hint: None };
+            let (_, mut rx, done) = submit(&r.st, &sid, turn).map_err(|_| "submit refused").unwrap();
+            tokio::spawn(async move { while rx.recv().await.is_some() {} });
+            done
+        };
+        let first = send("dig, then watch for the owner");
+        let t0 = std::time::Instant::now();
+        while !marks.join("answered").exists() && t0.elapsed() < Duration::from_secs(20) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(marks.join("answered").exists(), "turn 1 answered");
+        let bg: i32 = std::fs::read_to_string(marks.join("bg")).unwrap().trim().parse().unwrap();
+        let alive = |pid: i32| std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| s.rsplit_once(") ").is_some_and(|(_, st)| !st.starts_with('Z')));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(alive(bg), "its background task runs");
+        let second = send("the owner is ready NOW");
+        let r1 = tokio::time::timeout(Duration::from_secs(15), first).await;
+        let r2 = tokio::time::timeout(Duration::from_secs(15), second).await;
+        let mut stopped = false;
+        for _ in 0..60 {
+            if !alive(bg) {
+                stopped = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        if alive(bg) {
+            // SAFETY: the test's own background child
+            unsafe { libc::kill(bg, libc::SIGKILL) };
+        }
+        let m1 = r1.expect("turn 1 ends once a message waits, not after its 300 s background task").unwrap().expect("turn 1 ok");
+        assert!(m1["info"]["error"].is_null(), "not aborted: {}", m1["info"]);
+        assert_eq!(message_text(&m1), "REPLY-1", "its answer is kept");
+        let m2 = r2.expect("the queued message runs next").unwrap().expect("turn 2 ok");
+        assert_eq!(message_text(&m2), "REPLY-2");
+        assert!(stopped, "the harness was stopped with SIGTERM and stopped its background task");
     }
 
     /// THE CANARY, and the junior with antigravity passed: root · glm-5.3-flash both times, and its

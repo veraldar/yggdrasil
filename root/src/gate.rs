@@ -14,6 +14,8 @@ pub struct RunGate {
     lock: Arc<tokio::sync::Mutex<()>>,
     state: Mutex<State>,
     notify: Notify,
+    /// a ticket was taken (`others_waiting`)
+    arrived: Notify,
 }
 
 #[derive(Default)]
@@ -22,6 +24,8 @@ struct State {
     owners: usize,
     /// Some = an auto leader is waiting for its slot; followers park their senders here.
     autos: Option<Vec<oneshot::Sender<TurnResult>>>,
+    /// tickets alive, both classes: the running turn's and every one waiting behind it
+    tickets: usize,
 }
 
 /// Counted at post time (synchronously) so a queued owner turn is visible at once.
@@ -32,8 +36,11 @@ pub struct Ticket {
 
 impl Drop for Ticket {
     fn drop(&mut self) {
+        let mut s = self.gate.state.lock().unwrap();
+        s.tickets -= 1;
         if !self.auto {
-            self.gate.state.lock().unwrap().owners -= 1;
+            s.owners -= 1;
+            drop(s);
             self.gate.notify.notify_waiters();
         }
     }
@@ -61,10 +68,30 @@ pub enum Admit {
 
 impl RunGate {
     pub fn ticket(self: &Arc<Self>, auto: bool) -> Ticket {
-        if !auto {
-            self.state.lock().unwrap().owners += 1;
+        {
+            let mut s = self.state.lock().unwrap();
+            s.tickets += 1;
+            if !auto {
+                s.owners += 1;
+            }
         }
+        self.arrived.notify_waiters();
         Ticket { gate: self.clone(), auto }
+    }
+
+    /// Resolves once a turn other than the running one holds a ticket: a message sent to this
+    /// session while it runs (main.rs ends a harness turn that has answered and only waits on
+    /// its own background work — harness.rs `drive`).
+    pub async fn others_waiting(&self) {
+        loop {
+            let arrived = self.arrived.notified();
+            tokio::pin!(arrived);
+            arrived.as_mut().enable();
+            if self.state.lock().unwrap().tickets > 1 {
+                return;
+            }
+            arrived.await;
+        }
     }
 
     pub async fn admit(self: &Arc<Self>, t: &Ticket) -> Admit {
@@ -114,6 +141,25 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::time::Duration;
+
+    /// A message sent while a turn runs is what ends a harness turn that has answered and only
+    /// waits on its own background work (main.rs harness_loop).
+    #[tokio::test]
+    async fn others_waiting_wakes_when_a_second_ticket_is_taken() {
+        let g: Arc<RunGate> = Arc::default();
+        let running = g.ticket(false);
+        assert!(tokio::time::timeout(Duration::from_millis(100), g.others_waiting()).await.is_err(), "alone: nobody waits");
+        let g2 = g.clone();
+        let waiter = tokio::spawn(async move { g2.others_waiting().await });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let queued = g.ticket(false);
+        tokio::time::timeout(Duration::from_secs(1), waiter).await.expect("a queued owner message wakes it").unwrap();
+        drop(queued);
+        assert!(tokio::time::timeout(Duration::from_millis(100), g.others_waiting()).await.is_err(), "gone again");
+        let auto = g.ticket(true); // a report waking the session counts too
+        tokio::time::timeout(Duration::from_secs(1), g.others_waiting()).await.expect("an auto turn waits as well");
+        drop((auto, running));
+    }
 
     /// Runs one "turn" through the gate; returns the order log entry.
     async fn turn(g: Arc<RunGate>, t: Ticket, name: &'static str, log: Arc<Mutex<Vec<&'static str>>>, ms: u64) -> TurnResult {
