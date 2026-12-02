@@ -14,7 +14,8 @@ revocations, cuts …). This script only reads them:
                                     down > 2 min, a stolen refresh token, a revocation that took
                                     > 5 s to cut → one line in MAIN's inbox (once per incident)
   release-check <id> <deploy_ms> [--post]
-                                    15 min after a deploy vs the hour before it (report only)
+                                    15 min after a deploy vs the hour before it (report only;
+                                    first byte = your devices' requests, route by route)
   json [--day …]                    the day's numbers as JSON (for MAIN or a test)
 
 Posts to MAIN are automation posts (meta.auto): filed in its inbox, never a transcript turn —
@@ -39,6 +40,10 @@ OBS = os.environ.get("BIFROST_OBS_DIR") or f"{HOME}/.local/share/yggdrasil/hub/o
 ART = os.environ.get("TRUNK_REPORT_ART") or f"{HOME}/Work/root-coord-pwa/artifacts"
 BRAIN = os.environ.get("TRUNK_REPORT_BRAIN") or "http://127.0.0.1:4101"
 LOCAL = dt.datetime.now().astimezone().tzinfo
+# release-check's first byte: a route is compared with ≥ FB_MIN_N requests on both sides, and
+# reported worse when its p95 is 1.5× and ≥ FB_MIN_MS slower
+FB_MIN_N = 20
+FB_MIN_MS = 100
 
 
 # ---------------------------------------------------------------- reading -------------------
@@ -201,8 +206,18 @@ def analyze(obs, start, end):
             r["ttfb"].append(s["ttfb_ms"])
     R["routes"] = {k_: {"n": v["n"], "p50": pct(v["ttfb"], 50), "p95": pct(v["ttfb"], 95), "5xx": v["5xx"], "4xx": v["4xx"],
                         "mb": round((v["in"] + v["out"]) / 1e6, 2)} for k_, v in sorted(routes.items(), key=lambda x: -x[1]["n"])}
-    tt = [s["ttfb_ms"] for s in streams if s.get("ttfb_ms") is not None and s.get("st") != 101 and s.get("route") != "api.run-events"]
-    R["ttfb"] = {"p50": pct(tt, 50), "p95": pct(tt, 95), "n": len(tt)}
+    # first byte = how fast the trunk answers the OWNER: requests a paired device made (the gate
+    # stamps `device`). A device-less stream is mostly a refusal answered in a few ms (an un-paired
+    # root's poller, a 429 burst), and its share swings by the hour: 12-02 a 429 burst (16:42-17:51,
+    # ~1,170 at ~4 ms) was 60 % of the hour before release 20261202-1809, and release-check read
+    # "first byte p95 199 ms → 475 ms" with every route as fast as before.
+    own = {}
+    for s in streams:
+        if s.get("device") and s.get("ttfb_ms") is not None and s.get("st") != 101 and s.get("route") != "api.run-events":
+            own.setdefault(s.get("route", "?"), []).append(s["ttfb_ms"])
+    tt = [v for vals in own.values() for v in vals]
+    R["ttfb"] = {"p50": pct(tt, 50), "p95": pct(tt, 95), "n": len(tt),
+                 "routes": {r: {"n": len(v), "p95": pct(v, 95)} for r, v in own.items()}}
     R["errors"] = {"5xx": sum(1 for s in streams if s.get("st", 0) >= 500 or s.get("st", 0) == 0), "4xx": sum(1 for s in streams if 400 <= s.get("st", 0) < 500)}
     polling = sum(1 for s in streams if s.get("route") in ("api.session", "api.session.messages"))
     R["polling_pct"] = round(100 * polling / len(streams)) if streams else None
@@ -519,7 +534,7 @@ def page(day, R):
     tiles = [
         ("up (test requests)", f"{P['up_pct']} %" if P["up_pct"] is not None else "—", f"{P['ok']}/{P['sent']} · typical {ms_s(P['p50_ms'])}"),
         ("through the trunk", f"{R['streams']['n']:,}", f"requests · {R['streams']['tunnel']:,} on the phone channel"),
-        ("first byte", ms_s(R["ttfb"]["p50"]), f"p50 · p95 {ms_s(R['ttfb']['p95'])}"),
+        ("first byte", ms_s(R["ttfb"]["p50"]), f"p50 · p95 {ms_s(R['ttfb']['p95'])} · your devices"),
         ("phone channel drops", f"{peers['dtls_drops']:,}", f"DTLS queue full · {peers['dtls_minutes']} min"),
         ("channel to the VPS", "up" if L["now_up"] else "down", f"{len(L['downs'])} drops · ping {ms_s((L['rtt'] or {}).get('p50'))}"),
         ("tokens", f"{T['refresh_ok']} refreshes", f"{T['interruptions']['silent']} silent · {T['interruptions']['qr']} QR"),
@@ -787,7 +802,22 @@ def cmd_release_check(a):
         if b is not None and x is not None and higher_is_worse and x > b * 1.5 and x - b > 0:
             worse.append(label)
 
-    cmp("first byte p95", before["ttfb"]["p95"], after["ttfb"]["p95"], fmt=ms_s)
+    # first byte, like with like: route by route over the owner's requests (analyze). One p95 over
+    # all routes follows the MIX — an hour of 5 ms artifact reads against 15 minutes of ~150 ms
+    # transcript polls reads "2× slower" with every route as fast as before. A route is compared
+    # when both windows hold FB_MIN_N of its requests; it is worse when its p95 is 1.5× AND
+    # FB_MIN_MS slower (a p95 of a few dozen requests moves tens of ms on its own).
+    bt, at = before["ttfb"], after["ttfb"]
+    both = sorted((r for r, v in bt["routes"].items() if v["n"] >= FB_MIN_N and at["routes"].get(r, {}).get("n", 0) >= FB_MIN_N),
+                  key=lambda r: -at["routes"][r]["n"])
+    pair = lambda r: f"{r} {ms_s(bt['routes'][r]['p95'])} → {ms_s(at['routes'][r]['p95'])}"
+    slower = [r for r in both if at["routes"][r]["p95"] > 1.5 * bt["routes"][r]["p95"]
+              and at["routes"][r]["p95"] - bt["routes"][r]["p95"] >= FB_MIN_MS]
+    rows.append(f"first byte p95, your devices: {ms_s(bt['p95'])} → {ms_s(at['p95'])} ("
+                + (", ".join(pair(r) for r in both[:3]) if both else f"no route with {FB_MIN_N}+ of them on both sides")
+                + ")")
+    if slower:
+        worse.append("first byte p95 (" + ", ".join(pair(r) for r in slower) + ")")
     cmp("5xx per hour", before["errors"]["5xx"], after["errors"]["5xx"] * 4)
     cmp("failed test requests", before["probe"]["sent"] - before["probe"]["ok"], (after["probe"]["sent"] - after["probe"]["ok"]) * 4)
     cmp("DTLS drops per hour", before["peers"]["dtls_drops"], after["peers"]["dtls_drops"] * 4)
