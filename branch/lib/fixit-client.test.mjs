@@ -63,7 +63,8 @@ test('the report is built with no request at all, and carries the turn, the pict
 
 test('in the outbox BEFORE the first request; a reload (a fresh page) delivers it, same key; cleared on 2xx', async () => {
   store.clear();
-  const job = fixJob(CTX);
+  // a tap made just now (CTX.now is 11-29: a replay drops what is a day old — the next test)
+  const job = fixJob({ ...CTX, now: new Date() });
   let atFirstFetch = null;
   // page 1: the channel is down, the page dies 1.5 s after the tap
   globalThis.fetch = async () => {
@@ -92,6 +93,21 @@ test('in the outbox BEFORE the first request; a reload (a fresh page) delivers i
   assert.deepEqual(sent[0].body.brief.refs, [REF]);
   assert.match(sent[0].body.brief.text, /what is in this picture\?/);
   assert.deepEqual(box(), [], 'cleared once delivered');
+});
+
+test('a report a day old is dropped on boot, never sent', async () => {
+  store.clear();
+  const job = fixJob({ ...CTX, now: new Date(Date.now() - 25 * 3600_000) });
+  store.set('oz-outbox', JSON.stringify([job])); // what an earlier page queued yesterday
+  const fresh = await import('./wire.ts?boot=day');
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls++;
+    return json({ id: 'ses_x' });
+  };
+  assert.equal(await fresh.outboxReplay(), 0);
+  assert.equal(calls, 0, 'nothing sent');
+  assert.deepEqual(box(), [], 'and it is gone');
 });
 
 test('never cleared without a 2xx: the pin reconnecting or a failing box keep it; a refusal ends it', async () => {
