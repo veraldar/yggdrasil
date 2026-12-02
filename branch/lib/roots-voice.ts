@@ -32,7 +32,9 @@ import {
   subscribeSpeech,
 } from '@/lib/speech';
 import { isOnboardPrompt, stripMarkers } from '@/lib/tree-first';
-import { ECHO_TAIL_MS, agentInRoom, releaseMicDevice, servingAgent, tellDeckState, withTimeout } from '@/lib/voice-room';
+import { ECHO_TAIL_MS, agentInRoom, releaseMicDevice, servingAgent, tellDeckState } from '@/lib/voice-room';
+import { SignalFailed, signal, watchChannel } from '@/lib/voice-channel';
+import { pinSource } from '@/lib/pinned';
 import { VOICE_OFF_NOTE, isVoiceUnavailable, voiceToken } from '@/lib/voice-token';
 import { voiceRoom } from '@/lib/voice-tts';
 
@@ -308,10 +310,21 @@ export class RootsLine {
   private ensureRoom(): Promise<Room> {
     if (this.room) return Promise.resolve(this.room);
     if (!this.roomP) {
-      this.roomP = this.connect().catch((e) => {
-        this.roomP = null;
-        throw e;
-      });
+      // the signal rides the pinned channel on the trunk: a stall or loss of it is waited out,
+      // then one more connect (lib/voice-channel.ts, live 12-01 21:23 "signal timeout (12s)")
+      const channel = watchChannel(pinSource);
+      this.roomP = this.connect()
+        .catch(async (e) => {
+          if (e instanceof SignalFailed) diagEvent('voice-fail', `roots signal: ${e.message}`);
+          if (!(await channel.back(e)) || this.disposed) throw e;
+          diagEvent('roots', 'the pinned channel is back — connecting again');
+          return this.connect();
+        })
+        .catch((e) => {
+          this.roomP = null;
+          throw e;
+        })
+        .finally(() => channel.stop());
     }
     return this.roomP;
   }
@@ -334,7 +347,7 @@ export class RootsLine {
       if (!this.disposed && this.snap.free) this.reconnect();
     });
     room.on(RoomEvent.MediaDevicesError, (e: Error) => diagEvent('voice-fail', `roots: ${e}`));
-    await withTimeout(room.connect(d.serverUrl, d.participantToken), 12_000, 'signal');
+    await signal(room, d.serverUrl, d.participantToken);
     voiceRoom(room); // the reply's sound may ride this room (lib/voice-tts.ts)
     // the agent's keyword turn cycle: "over" → processing (mic pauses, the
     // reply is spoken here), "over and out" → hands-free ends (text reply)

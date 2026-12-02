@@ -75,7 +75,9 @@ import {
   stripMarkers,
 } from '@/lib/tree-first';
 import { say, stopLine, unlockLines, useVoiceState, warmLines } from '@/lib/onboard-voice';
-import { ECHO_TAIL_MS, agentInRoom, releaseMicDevice, tellDeckState, withTimeout, servingAgent } from '@/lib/voice-room';
+import { ECHO_TAIL_MS, agentInRoom, releaseMicDevice, tellDeckState, servingAgent } from '@/lib/voice-room';
+import { SignalFailed, signal, watchChannel } from '@/lib/voice-channel';
+import { pinSource } from '@/lib/pinned';
 import {
   VOICE_TEST_SLUG,
   setVoiceTest,
@@ -1496,7 +1498,10 @@ export default function SessionView({
     watchTimerRef.current = null;
   }
 
-  async function connectVoice(): Promise<Room> {
+  async function connectVoice(again = false): Promise<Room> {
+    // the signal rides the pinned channel on the trunk: a stall or loss of it is waited out
+    // (lib/voice-channel.ts, live 12-01 21:23 "signal timeout (12s)")
+    const channel = watchChannel(pinSource);
     try {
       try {
         const p = await navigator.permissions.query({ name: 'microphone' as PermissionName });
@@ -1620,7 +1625,8 @@ export default function SessionView({
       room.on(RoomEvent.DataReceived, lastEvt);
       armWatch();
       diagEvent('voice', 'connecting signal…');
-      await withTimeout(room.connect(d.serverUrl, d.participantToken), 12_000, 'signal');
+      await signal(room, d.serverUrl, d.participantToken);
+      channel.stop();
       voiceRoom(room); // the reply's sound may ride this room (lib/voice-tts.ts)
       diagEvent('voice', 'connected, mic stays muted until a mode/handler turns it on');
       // the agent calls this on "over and out": leave hands-free, teardown
@@ -1667,6 +1673,13 @@ export default function SessionView({
       diagEvent('voice', 'ready');
       return room;
     } catch (e) {
+      if (e instanceof SignalFailed) diagEvent('voice-fail', `signal: ${e.message}`);
+      // the channel's failure, not voice's: once it is back, one more connect (fresh token)
+      if (!again && (await channel.back(e)) && !unmountedRef.current) {
+        diagEvent('voice', 'the pinned channel is back — connecting again');
+        return connectVoice(true);
+      }
+      channel.stop();
       if (isVoiceUnavailable(e)) {
         diagEvent('voice', `voice unavailable here — ${e.why || 'no reason given'}`);
         setVoiceNa(true);

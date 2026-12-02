@@ -41,6 +41,18 @@ const CONNECT_MS = 8_000;
 const RETRY_FIRST_MS = 500;
 const RETRY_MAX_MS = 8_000;
 const REFRESH_EVERY_MS = 12 * 60_000; // access tokens live 15 min (lib/devices.ts)
+/** A channel can stall and still say "open": live 12-01 21:22:56–21:23:16Z it carried nothing
+ *  back for ~20 s before Chrome closed it (ICE consent takes ~20–30 s). Every request meanwhile
+ *  waited out the service worker's 4 s and took the trunk's TLS; the voice signal has no such
+ *  detour. So the page watches it: a request that waits STALL_MS for its first byte while
+ *  nothing at all moves on the channel (no byte in, our own send queue not draining) sends one
+ *  small PROBE; when that gets nothing back in PROBE_MS either, the channel is ended and opened
+ *  again. An idle channel is never probed; a slow answer on a live one is answered around by
+ *  the probe; a big upload drains its queue, which counts as moving. */
+const STALL_MS = 3_000;
+const PROBE_MS = 3_000;
+const WATCH_MS = 500;
+const PROBE_PATH = '/api/build'; // the app's cheapest answer (a build id), no brain behind it
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -68,6 +80,14 @@ class Link {
   private streams = new Map<number, Sink>();
   private next = 1;
   onClose: (why: string) => void = () => {};
+  /** streams still waiting for their first byte from the box → when they went out */
+  private waiting = new Map<number, number>();
+  /** the last time the channel showed life: a byte in, or our send queue draining */
+  private moved = Date.now();
+  private buffered = 0;
+  /** when the probe went out (0: none in flight) */
+  private probedAt = 0;
+  private watch: ReturnType<typeof setInterval>;
 
   constructor(
     readonly pc: RTCPeerConnection,
@@ -75,9 +95,11 @@ class Link {
   ) {
     dc.binaryType = 'arraybuffer';
     dc.onmessage = (e) => {
+      this.moved = Date.now();
       const b = new Uint8Array(e.data as ArrayBuffer);
       if (b.length < 5) return;
       const id = new DataView(b.buffer, b.byteOffset).getUint32(1);
+      this.waiting.delete(id);
       const s = this.streams.get(id);
       if (!s) return;
       if (b[0] === DATA) s.data(b.subarray(5));
@@ -91,18 +113,51 @@ class Link {
     pc.addEventListener('connectionstatechange', () => {
       if (['failed', 'closed'].includes(pc.connectionState)) this.end(`peer ${pc.connectionState}`);
     });
+    this.watch = setInterval(() => this.check(), WATCH_MS);
   }
 
   get up() {
     return this.dc.readyState === 'open';
   }
 
+  /** the stall watch (STALL_MS above): runs every WATCH_MS while the link lives */
+  private check() {
+    if (this.ended) return;
+    const now = Date.now();
+    const b = this.dc.bufferedAmount;
+    if (b < this.buffered) this.moved = now; // our own bytes are leaving: the channel moves
+    this.buffered = b;
+    let oldest = Infinity;
+    for (const t of this.waiting.values()) oldest = Math.min(oldest, t);
+    const stalled = now - oldest >= STALL_MS && now - this.moved >= STALL_MS;
+    if (!stalled) {
+      this.probedAt = 0;
+      return;
+    }
+    if (!this.probedAt) {
+      this.probedAt = now;
+      const head = headOf({ method: 'GET', url: PROBE_PATH, headers: [], body: null });
+      this.stream(head, { data: () => {}, close: () => {} });
+    } else if (now - this.probedAt >= PROBE_MS && this.moved < this.probedAt) {
+      this.end(`stalled: no answer for ${Math.round((now - oldest) / 1000)} s`);
+    }
+  }
+
   private ended = false;
   private end(why: string) {
     if (this.ended) return;
     this.ended = true;
+    clearInterval(this.watch);
+    this.waiting.clear();
     for (const s of this.streams.values()) s.close();
     this.streams.clear();
+    // a stalled peer still says connected: close it, or it goes on (ICE consent, a peer the
+    // bridge keeps) beside the new one
+    try {
+      this.pc.close();
+    } catch {
+      /* already closed */
+    }
     this.onClose(why);
   }
 
@@ -114,6 +169,7 @@ class Link {
   stream(head: Uint8Array, sink: Sink) {
     const id = this.next++;
     this.streams.set(id, sink);
+    this.waiting.set(id, Date.now());
     this.send(frame(OPEN, id, head));
     return {
       write: (b: Uint8Array) => {
@@ -121,6 +177,7 @@ class Link {
           this.send(frame(DATA, id, b.subarray(o, o + CHUNK)));
       },
       abort: () => {
+        this.waiting.delete(id);
         if (this.streams.delete(id)) this.send(frame(CLOSE, id));
       },
     };
@@ -168,6 +225,8 @@ export function onPinState(f: (s: PinState, why: string) => void): () => void {
   listeners.add(f);
   return () => listeners.delete(f);
 }
+/** the channel as voice watches it through a connect (lib/voice-channel.ts) */
+export const pinSource = { state: () => state as string, on: (f: (s: string) => void) => onPinState(f) };
 
 function tellWorker() {
   try {
@@ -206,6 +265,10 @@ class BoxRefused extends Error {}
 async function openLink(pin: Pin): Promise<Link> {
   const pc = new RTCPeerConnection({ iceServers: [] });
   const dc = pc.createDataChannel('tun', { ordered: true });
+  // the signaling is bounded too: an offer sent into a connection that never answers (rig 12-02:
+  // 28 s, then "Failed to fetch"; a mobile network can hold one for minutes) stopped every retry
+  const ac = new AbortController();
+  const bound = setTimeout(() => ac.abort(new Error('the offer got no answer')), CONNECT_MS);
   try {
     await pc.setLocalDescription(await pc.createOffer());
     await gathered(pc, 1_500);
@@ -215,6 +278,7 @@ async function openLink(pin: Pin): Promise<Link> {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(pc.localDescription),
         credentials: 'same-origin',
+        signal: ac.signal,
       });
     let r = await post();
     if (r.status === 401) {
@@ -222,7 +286,7 @@ async function openLink(pin: Pin): Promise<Link> {
       const hint = await r.json().catch(() => ({}));
       if (hint?.reauth !== 'refresh')
         throw new BoxRefused(`the box refused this phone (${hint?.why || 401})`);
-      const f = await origFetch!('/api/pair/refresh', { method: 'POST' });
+      const f = await origFetch!('/api/pair/refresh', { method: 'POST', signal: ac.signal });
       if (!f.ok) throw new BoxRefused('the box refused this phone (refresh)');
       r = await post();
       if (r.status === 401) throw new BoxRefused('the box refused this phone');
@@ -231,6 +295,7 @@ async function openLink(pin: Pin): Promise<Link> {
       throw new Error(`no pinned channel here (${r.status})`);
     }
     const answer = (await r.json()) as RTCSessionDescriptionInit;
+    clearTimeout(bound);
     assertPinned(answer.sdp || '', pin); // a swapped key ends it HERE: PinMismatch
     await pc.setRemoteDescription(answer);
     await new Promise<void>((done, fail) => {
@@ -245,6 +310,8 @@ async function openLink(pin: Pin): Promise<Link> {
   } catch (e) {
     pc.close();
     throw e;
+  } finally {
+    clearTimeout(bound);
   }
 }
 
