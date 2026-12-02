@@ -20,7 +20,7 @@ import { isRunLive, liveSince, runEndedAt } from '@/lib/oc-live';
 import { enqueue, queuedItems } from '@/lib/oc-queue';
 import { bustSearchResults, bustTranscript, stripCtx } from '@/lib/oc-transcript';
 import { ensureWatchdog, lastEventAt } from '@/lib/oc-watchdog';
-import { PENDING_TTL_MS } from '@/lib/pending-ttl';
+import { runStepMessage } from '@/lib/run-step';
 import { idem } from '@/lib/idem';
 
 export const dynamic = 'force-dynamic';
@@ -190,19 +190,8 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
     // assistant message: fresh and un-completed means a run is genuinely in
     // progress and IT is the true run state (|0|assistant). Stale debris
     // (crashed opencode) stays out via the same TTL the client arms with.
-    let stateMsg = msgs[msgs.length - 1];
-    for (let i = msgs.length - 1; i >= 0 && i >= msgs.length - 8; i--) {
-      const m = msgs[i];
-      if ((m.info?.role || m.role || '') !== 'assistant') continue;
-      const done = m.info?.time?.completed || 0;
-      if (
-        !done &&
-        (m.info?.time?.created || 0) > Date.now() - PENDING_TTL_MS
-      ) {
-        stateMsg = m;
-      }
-      break; // the LAST assistant message decides — older ones are history
-    }
+    // (while the brain says it runs this session, the step counts whatever its age: lib/run-step)
+    const stateMsg = runStepMessage(msgs, brainBusy);
     const lastRole = stateMsg?.info?.role || stateMsg?.role || '';
     const lastDone = lastRole === 'assistant' ? stateMsg?.info?.time?.completed || 0 : 0;
     const runState = `${stateMsg?.info?.id || stateMsg?.id || 'none'}|${lastDone}|${lastRole}`;
