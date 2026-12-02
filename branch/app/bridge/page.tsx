@@ -1,7 +1,7 @@
 'use client';
 
 /**
- * /bridge — the v0.9 no-tailscale client (validation surface).
+ * /bridge — the v0.9 no-VPN client (validation surface).
  *
  * One RTCPeerConnection to the trunk bridge carries EVERYTHING:
  *   - `app` data channel: session list/create, prompt, transcript, run.done

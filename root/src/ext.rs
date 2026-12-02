@@ -18,7 +18,7 @@
 //! Every computer (B7b, 11-19): a `self` tool whose manifest declares a `roots` parameter
 //! (`librarian_search`) called with `roots: "all"` runs here AND on every peer root at once
 //! (`POST /ext/{name}/call` there, 3 s each); each hit is labelled with its computer
-//! (`[this computer]`, `[lab]`), a peer that fails is listed `lab: unreachable`. That route
+//! (`[this root]`, `[lab]`), a peer that fails is listed `lab: unreachable`. That route
 //! answers peers only (the peer token), runs `self` tools only, never fans out again; a root
 //! with no librarian still answers `librarian` `search` with a plain search of its own sessions.
 
@@ -209,7 +209,7 @@ pub async fn call(st: &AppState, caller: &str, name: &str, input: &Value) -> Too
 }
 
 /// Runs the local call and asks every peer at once (each within `timeout`); one text, every
-/// line labelled with its computer: `- [this computer] …`, `- [lab] …`; a peer that fails or
+/// line labelled with its computer: `- [this root] …`, `- [lab] …`; a peer that fails or
 /// does not answer in time: `- lab: unreachable`. Ok when any computer answered.
 async fn fan_out<L, F, Fut>(local: L, peers: Vec<String>, timeout: Duration, ask: F) -> ToolResult
 where
@@ -220,7 +220,7 @@ where
     let asks = peers.iter().map(|p| tokio::time::timeout(timeout, ask(p.clone())));
     let (mine, theirs) = futures::future::join(local, futures::future::join_all(asks)).await;
     let mut ok = mine.ok;
-    let mut out = vec![label("this computer", &mine.output)];
+    let mut out = vec![label("this root", &mine.output)];
     for (peer, r) in peers.iter().zip(theirs) {
         match r {
             Ok(Ok(text)) => {
@@ -489,8 +489,8 @@ mod tests {
         assert!(t0.elapsed() < Duration::from_secs(3), "peers are asked at once, a slow one is cut: {:?}", t0.elapsed());
         assert!(r.ok);
         assert_eq!(r.output, [
-            "- [this computer] \"Inventory\" (assistant, 2m ago, id=ses_a): use [sqlite]",
-            "- [this computer] artifact report.md (1h ago): leaks",
+            "- [this root] \"Inventory\" (assistant, 2m ago, id=ses_a): use [sqlite]",
+            "- [this root] artifact report.md (1h ago): leaks",
             "- [lab] \"lab notes\" (id=ses_l): the teal lighthouse ledger",
             "- mac: unreachable",
             "- pi: unreachable",
@@ -499,7 +499,7 @@ mod tests {
         let local = async { ToolResult { ok: false, title: String::new(), output: "extension librarian unreachable".into(), metadata: json!({}) } };
         let r = fan_out(local, vec!["lab".into()], Duration::from_millis(300), |_| async { Ok("nothing found for 'x'".to_string()) }).await;
         assert!(r.ok, "lab answered");
-        assert_eq!(r.output, "- [this computer] extension librarian unreachable\n- [lab] nothing found for 'x'");
+        assert_eq!(r.output, "- [this root] extension librarian unreachable\n- [lab] nothing found for 'x'");
     }
 
     #[test]

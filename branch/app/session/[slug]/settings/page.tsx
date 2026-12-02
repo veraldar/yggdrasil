@@ -103,7 +103,7 @@ async function grab<T>(url: string): Promise<{ data: T } | { err: string }> {
   }
 }
 
-const MAIN_REFUSAL = "MAIN can't be renamed — it keeps its name, the tree door finds it by it";
+const MAIN_REFUSAL = "MAIN can't be renamed — it keeps its name, the app finds it by it";
 
 /** A refused write, said in the block the user touched (house .note, danger
  *  ink) — a refusal is an answer, not a crash for the ErrorBox's 'fix this'. */
@@ -741,7 +741,7 @@ export default function SessionSettingsView() {
                     </div>
                   ) : (
                     <span className="text-[10.5px] text-[var(--oz-dim)]">
-                      {unreachable ? 'unreachable from this computer' : 'no models discovered yet'}
+                      {unreachable ? 'unreachable from this root' : 'no models discovered yet'}
                     </span>
                   )}
                 </div>

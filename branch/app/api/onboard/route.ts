@@ -136,7 +136,7 @@ function brainOf(model: string): { class: BrainClass; provider: string } {
   const provider =
     process.env.BIFROST_BRAIN_PROVIDER ||
     (local
-      ? 'your computer'
+      ? 'your root'
       : known?.name || host || (/openrouter/i.test(model) ? 'openrouter' : ''));
   return { class: local ? 'local' : 'cloud', provider };
 }
@@ -157,7 +157,7 @@ export async function GET() {
     brain: {
       model: model || 'unknown',
       ...brainOf(model),
-      where: process.env.BIFROST_BRAIN_WHERE || 'set on your computer',
+      where: process.env.BIFROST_BRAIN_WHERE || 'set on your root',
     },
     publicUrl: process.env.BIFROST_PUBLIC_URL || '',
   };

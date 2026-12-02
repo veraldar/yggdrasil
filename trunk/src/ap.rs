@@ -1,4 +1,4 @@
-//! Access point — the public edge the phone dials (no tailscale, no port).
+//! Access point — the public edge the phone dials (no VPN client, no port).
 //!
 //! `trunk ap -c ap.toml` terminates TLS on 443 (rustls, TLS1.2+, HSTS
 //! stamped on every response) and serves NOTHING itself: every browser

@@ -301,7 +301,7 @@ if [ $UNINSTALL = 1 ]; then
   OWN_REL=0   # the unpacked releases go too, unless the full stack (install.sh) uses them
   [ -d "$REL_HOME" ] && [ ! -d "${XDG_CONFIG_HOME:-$HOME/.config}/bifrost" ] && OWN_REL=1 && GONE+=("$REL_HOME/  (the unpacked releases)")
   if [ ${#GONE[@]} = 0 ]; then say "no joined root here — nothing to remove"; exit 0; fi
-  echo "This removes this root from this computer (the tree keeps the others; revoke it on the phone if you like):"
+  echo "This removes this root from this host (the tree keeps the others; revoke it on the phone if you like):"
   printf '    %s\n' "${GONE[@]}"
   if [ $YES = 0 ]; then
     [ -t 0 ] || die "--uninstall asks first: add -y to remove without a question" 64
@@ -563,7 +563,7 @@ write_conf "$HUB" "$SUP"
 
 # ---------------------------------------------------------------------------- 4. brain env
 brain_env
-if [ "$TUNNEL" = 1 ]; then # this root's WireGuard node: its door + udp on the peer port, the dialer's udp on the brain port
+if [ "$TUNNEL" = 1 ]; then # this root's WireGuard node: its listener + udp on the peer port, the dialer's udp on the brain port
   out=$("$PY" "$HELPER" wg-config --state "$DIR" --out "$DIR/wg.toml" --brain-port "$BRAIN_PORT" --peer-port "$PEER_PORT") \
     || die "could not write $DIR/wg.toml"
   [ "$out" = changed ] && CHANGED=1
@@ -834,8 +834,8 @@ if [ "$MODEL_SRC" = home ]; then
          fi ;;
       130) exit 130 ;;
       7) NO_MODEL="the home root is an older version: it cannot hand its model over" ;;
-      8) NO_MODEL="the home root refused to hand its model to this computer" ;;
-      9) NO_MODEL="the home root's model runs on the home computer itself, so this computer cannot use it" ;;
+      8) NO_MODEL="the home root refused to hand its model to this host" ;;
+      9) NO_MODEL="the home root's model runs on the home host itself, so this host cannot use it" ;;
       *) NO_MODEL="the home root did not answer inside the tunnel" ;;
     esac
   fi

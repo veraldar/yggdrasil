@@ -1159,7 +1159,7 @@ async fn create_session(State(st): State<AppState>, body: Option<Json<Value>>) -
     let title = body["title"].as_str().filter(|t| !t.is_empty()).unwrap_or("New session");
     // MAIN is made by its own root alone: never by another root, nor placed on one from here
     if is_main_title(title) && (body["report_to"].is_object() || body["root"].as_str().is_some_and(|r| !r.is_empty())) {
-        return bad_request("[MAIN] is each computer's own — pick another title");
+        return bad_request("[MAIN] is each root's own — pick another title");
     }
     let mut agent_asked = body["agent"].as_str();
     let mut model = body["model"].as_str().or(body["model"]["id"].as_str());

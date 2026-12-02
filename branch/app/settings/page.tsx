@@ -150,7 +150,7 @@ export default function SettingsPage() {
       </section>
 
       <section className="oz-blk">
-        <h2>world</h2>
+        <h2>theme</h2>
         <WorldPicker
           current={current}
           onPick={(w) => {

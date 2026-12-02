@@ -1,4 +1,4 @@
-# yggdrasil — install on your own Linux computer (native, no docker)
+# yggdrasil — install on your own Linux host (native, no docker)
 
 One command installs the whole stack as **systemd user services**. It needs no admin rights
 (sudo), no docker, no developer tools and no accounts other than the model provider you already
@@ -64,20 +64,20 @@ kept, and a unit is restarted only if something it uses changed.
 
 ## Pair your phone
 
-1. **On the computer itself**, open **http://127.0.0.1:8082/pair**, or run `bash install.sh pair`. A QR code appears.
+1. **On the host itself**, open **http://127.0.0.1:8082/pair**, or run `bash install.sh pair`. A QR code appears.
    Only the box's own console may show it.
    - Headless box? From your laptop, run `ssh -L 8082:127.0.0.1:8082 <box>` and open the
      same URL there.
 2. **Scan the QR with the phone's camera.** The phone must be on the same Wi-Fi. It opens
    `http://<box LAN IP>:8082/pair`, redeems the one-time code, pins the bridge's fingerprint
-   and opens bifrost: the first time, the door walks you in (it ends in your **main** session);
+   and opens bifrost: the first time, the first-run walk-through walks you in (it ends in your **main** session);
    after that, your sessions. There's nothing to type.
 3. **Add it to the home screen** from the browser menu.
 
 Pairing is the lock (`BIFROST_AUTH=devices`). A device that hasn't paired gets `401` on every
 `/api` call. You can list or revoke phones at `/devices`.
 
-**From anywhere, not just your Wi-Fi:** connect this computer to [your own trunk](../../docs/own-trunk.md),
+**From anywhere, not just your Wi-Fi:** connect this root to [your own trunk](../../docs/own-trunk.md),
 a small server you rent. `trunk.sh` on that server prints one connect line. Here you run
 `bash install.sh --trunk` and paste the line when it asks (it is not shown, and it never lands in a
 command line or your shell's history: it holds a secret). Then `bash install.sh pair` shows the
@@ -159,7 +159,7 @@ and that the QR's address is the box's real LAN IP. If the box has several addre
 **Known limits (v0.9):**
 - **Talking from the phone needs https.** Browsers only open the microphone on a secure
   origin, and `http://<LAN IP>` isn't one. On the LAN you can type and hear replies; to talk,
-  put the app behind https, for example `tailscale serve`.
+  put the app behind https, for example a reverse proxy with TLS.
 - **LiveKit voice in `devices` mode is for paired phones only.** The app's `/api/token` route
   mints a voice token for a paired device (the box's own console gets none). Through
   [your own trunk](../../docs/own-trunk.md#voice-through-the-trunk) the phone's audio rides port
@@ -197,12 +197,12 @@ curl -fsSLO https://github.com/veraldar/yggdrasil/releases/download/v0.9.1/join.
 bash join.sh --hub https://tree.example.org
 ```
 
-In a terminal it asks for this computer's **model provider**, the same step as on the home computer
+In a terminal it asks for this root's **model provider**, the same step as on the home root
 with one more choice, the first: **Same as the home root**. With it nothing is typed: when you
-approve the computer on your phone, your home computer hands it its model settings inside the root
-link (WireGuard, end to end; the trunk carries ciphertext), and the new computer then calls the
+approve the root on your phone, your home root hands it its model settings inside the root
+link (WireGuard, end to end; the trunk carries ciphertext), and the new root then calls the
 provider itself. It is also what a join without a terminal does when no model is given. Removing a
-computer later does not take back a key it was given: change the key at the provider for that.
+root later does not take back a key it was given: change the key at the provider for that.
 Otherwise pick a provider and type its key (read without echo), or pass `--model-provider NAME` with
 `YGG_UPSTREAM_API_KEY` in the environment, or `--upstream-env FILE` in the same format as
 `yggdrasil.env`. The key is written only to `brain.env` (mode 600) and is never printed.
@@ -290,4 +290,4 @@ Uninstall: `bash install.sh --uninstall`. It lists everything it removes (the un
 `~/.config/{bifrost,yggdrasil}`, `~/.local/share/{bifrost,yggdrasil}` with your chats,
 `~/.local/state/bifrost` with the paired phones and keys) and asks first; `-y` skips the question.
 The unpacked release (`~/.local/share/yggdrasil/release/`: the app, its Node, the scripts) goes too —
-to install again, download `install.sh` again. A computer that also joined another tree keeps that join (`bash join.sh --uninstall`).
+to install again, download `install.sh` again. A root that also joined another tree keeps that join (`bash join.sh --uninstall`).

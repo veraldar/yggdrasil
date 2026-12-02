@@ -1,3 +1,5 @@
+> Note: `bifrost-net` is the old name of the binary now called `trunk`; this file keeps the name it was written under.
+
 # bifrost-net — M0 findings
 
 **Mission**: de-risk spike for the sovereign access point (docs/vision.md,

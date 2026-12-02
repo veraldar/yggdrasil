@@ -1,5 +1,5 @@
 /**
- * Device registry — the S1 auth seam (v0.9 no-tailscale), full semantics.
+ * Device registry — the S1 auth seam (v0.9 no-VPN), full semantics.
  *
  * ONE json file (default `pwa/.devices.json`, chmod 600, gitignored) shared
  * with the trunk bridge: the PWA mints / rotates / revokes, the bridge

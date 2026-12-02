@@ -19,7 +19,7 @@ export const VOICE_UNAVAILABLE = 'voice-unavailable';
 
 /** the one line the app shows for it */
 export const VOICE_OFF_NOTE = {
-  en: "Voice isn't set up on your home computer — type instead",
+  en: "Voice isn't set up on your home root — type instead",
   fr: "La voix n'est pas installée sur votre ordinateur — écrivez plutôt",
 } as const;
 

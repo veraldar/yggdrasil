@@ -138,9 +138,9 @@ if [ $UNINSTALL = 1 ]; then
     [ -e "${d%%:*}" ] && UN+=("${d%%:*}/  (${d#*:})")
   done
   if [ ${#UN[@]} = 0 ]; then say "nothing of yggdrasil's here — nothing to remove"; exit 0; fi
-  echo "This removes yggdrasil from this computer:"
+  echo "This removes yggdrasil from this host:"
   printf '    %s\n' "${UN[@]}"
-  [ -d "$DATA_HOME/yggdrasil-root" ] && echo "    (not this computer's join to another tree, $DATA_HOME/yggdrasil-root: join.sh --uninstall)"
+  [ -d "$DATA_HOME/yggdrasil-root" ] && echo "    (not this root's join to another tree, $DATA_HOME/yggdrasil-root: join.sh --uninstall)"
   if [ $YES = 0 ]; then
     [ -t 0 ] || die "--uninstall asks first: add -y to remove without a question" 64
     read -r -p "remove all of this — including your chats and paired phones? [y/N] " a
@@ -217,7 +217,7 @@ pkg_line() { # Debian package names → the line that installs them here
   else echo "install: ${out[*]}"; fi
 }
 glibc_of() { ldd --version 2>&1 | head -1 | grep -o '[0-9][0-9]*\.[0-9][0-9]*$' || true; }
-preflight() { # what this computer needs for the release, all checked BEFORE anything is downloaded
+preflight() { # what this host needs for the release, all checked BEFORE anything is downloaded
   local need=() why=() g free_mb want_mb d py
   case $(uname -s)/$(uname -m) in
     Linux/x86_64|Linux/amd64) ;;
@@ -264,7 +264,7 @@ bootstrap() { # the signed release (--version, else max(this script's, the newes
     if [ -n "$newest" ] && { [ -z "$want" ] || newer "$newest" "$want"; }; then want=$newest; fi
   fi
   if [ -n "$want" ] && [ -f "$REL_HOME/$want/.verified" ]; then run_release "$want"; fi
-  preflight   # a download is next: everything this computer needs is checked first
+  preflight   # a download is next: everything this host needs is checked first
   base=$(release_base "$want")
   release_sums "$base"
   [ -n "$want" ] || want=$(sed -n 's/^[0-9a-f]\{64\}  yggdrasil-\([0-9][0-9A-Za-z.+-]*\)-linux-x86_64\.tar\.gz$/\1/p' "$REL_DIR/SHA256SUMS" | head -1)
@@ -361,7 +361,7 @@ fi
 # shellcheck source=root/install/model-step.sh
 . "$HERE/model-step.sh"
 if [ "$MODEL_PROVIDER_ARG" = same ]; then
-  die "--model-provider same is for a computer that joins (join.sh): this is the home root — zai, openrouter, anthropic, openai or other" 64
+  die "--model-provider same is for a root that joins (join.sh): this is the home root — zai, openrouter, anthropic, openai or other" 64
 elif [ -n "$MODEL_PROVIDER_ARG" ]; then
   model_from_provider "$MODEL_PROVIDER_ARG" "$MODEL_ARG" || die "$MODEL_ERR" 64
 elif [ -n "$MODEL_ARG" ]; then
@@ -1093,9 +1093,9 @@ bifrost is installed, connected to your trunk $T_PUBLIC.  Config: $BF_ENV  ·  b
 $( [ $BRAIN_READY = 1 ] || printf '\n  FIRST: the model — run %s again in a terminal (it asks; the key is not shown),\n         or set YGG_UPSTREAM_BASE_URL + YGG_UPSTREAM_API_KEY in %s\n' "bash $LAUNCHER" "$ENV_FILE")
   1. Pair your phone:   bash $LAUNCHER pair      (a QR code appears right here)
   2. Scan it with the phone's camera — Wi-Fi or mobile data, from anywhere. The phone opens
-     $T_PUBLIC and pairs itself: the first time it walks you through the door, then your sessions.
+     $T_PUBLIC and pairs itself: the first time it walks you through the first-run walk-through, then your sessions.
      Add it to the home screen. Hold the tree to talk: voice rides the trunk's port 443 too.
-  3. More computers:    on each, download join.sh from the same release, then: bash join.sh --hub $T_PUBLIC
+  3. More roots:        on each, download join.sh from the same release, then: bash join.sh --hub $T_PUBLIC
   Lost a phone?         bash $LAUNCHER pair --list   ·   bash $LAUNCHER pair --revoke NAME
   Update / remove:      bash $LAUNCHER --update   ·   bash $LAUNCHER --uninstall
 EOF
@@ -1107,7 +1107,7 @@ $( [ $BRAIN_READY = 1 ] || printf '\n  FIRST: the model — run %s again in a te
      headless box? from your laptop: ssh -L $APP_PORT:127.0.0.1:$APP_PORT <box>, then open the same URL
   2. Scan the QR with your phone's camera (same Wi-Fi). The phone opens
      http://$LAN:$APP_PORT and pairs itself — no typing. The first time it walks you through
-     the door, then your sessions.
+     the first-run walk-through, then your sessions.
   3. Add it to the home screen from the browser menu.
   Update / remove:      bash $LAUNCHER --update   ·   bash $LAUNCHER --uninstall
 EOF
