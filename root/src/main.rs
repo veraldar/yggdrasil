@@ -5246,6 +5246,7 @@ async fn agent_loop(
     let prof = session_profile(st, id);
     let max = step_cap(st, id, &prof);
     let mut quiet_nudged = false;
+    let mut line_rule = LineRule::default();
     let mut step = 0usize;
     loop {
         if max.is_some_and(|m| step >= m) {
@@ -5311,17 +5312,21 @@ async fn agent_loop(
             "tool_calls": calls.iter().map(|c| json!({ "id": c.id, "type": "function",
                 "function": { "name": c.name, "arguments": c.arguments } })).collect::<Vec<_>>(),
         }));
-        let mut dispatched = run.voice_note && prof.name == "coordinator" && !text.trim().is_empty();
+        let said = run.voice_note && prof.name == "coordinator" && !text.trim().is_empty();
+        let mut step_calls: Vec<(String, Handoff)> = Vec::new();
         for call in calls {
             let output = run_tool(st, id, tx, run, &call).await;
-            dispatched &= is_dispatch(&call.name, &output);
+            step_calls.push((call.name.clone(), handoff_of(&call.name, &output)));
             convo.push(json!({ "role": "tool", "tool_call_id": call.id, "content": output }));
         }
         // SPEED (voice-fixes 11-14): a provider call costs ~4 s before its first token. On a voice
         // turn the door that said its line and then only started / sent work that went through is
         // done: the second call would only say "on its way" again. Anything else (no line first, a
         // failed or other tool) runs on as before.
-        if dispatched {
+        // SAID TWICE (12-01 15:49): every text of the turn is spoken as one reply, so a call after
+        // the line is not only slow: the model says the whole answer again. A close or a kept fact
+        // beside the hand-off (the 24-session cap's "freeing a slot") ends the turn too.
+        if line_rule.step(&step_calls) && said {
             eprintln!("LAT-DISPATCH session={id} the line said before the dispatch is the reply — no second call");
             return Ok(());
         }
@@ -5340,6 +5345,61 @@ fn step_cap(st: &AppState, id: &str, prof: &profiles::Profile) -> Option<usize> 
 /// A tree tool call that handed work off and went through (its output says so first).
 fn is_dispatch(tool: &str, output: &str) -> bool {
     matches!(tool, "session_start" | "session_send") && (output.starts_with("STARTED") || output.starts_with("SENT"))
+}
+
+/// What one tool call did, as the voice rule "the line said before the tool is the reply" reads it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Handoff {
+    /// work handed off that went through (`session_start` STARTED, `session_send` SENT)
+    Sent,
+    /// a hand-off that did not go through (the session cap, a wrong id, a gate)
+    Refused,
+    /// bookkeeping that went through: a session closed (the cap's "freeing a slot"), a fact kept
+    Kept,
+    /// anything else (a lookup, a failed close …): the model has to read it and go on
+    Other,
+}
+
+fn handoff_of(tool: &str, output: &str) -> Handoff {
+    match tool {
+        "session_start" | "session_send" if is_dispatch(tool, output) => Handoff::Sent,
+        "session_start" | "session_send" => Handoff::Refused,
+        "session_close" if output.starts_with("closed ") => Handoff::Kept,
+        "librarian_remember" if output.starts_with("kept under ") => Handoff::Kept,
+        _ => Handoff::Other,
+    }
+}
+
+/// One turn's hand-offs, step by step. A step ends a coordinator's voice turn when its calls are
+/// all hand-offs that went through (11-14), or hand-offs beside closes / kept facts once every
+/// hand-off refused earlier in the turn was made again with the same tool (12-01: the cap refused
+/// the start, the door closed one session and started again — a third call said it all twice).
+/// A refused start that only a send followed is still waiting (MAIN 11-28 …732bead1: the send went
+/// to another session; the fix session was started one step later).
+#[derive(Default)]
+struct LineRule {
+    refused: HashMap<String, usize>,
+}
+
+impl LineRule {
+    fn step(&mut self, calls: &[(String, Handoff)]) -> bool {
+        for (tool, h) in calls {
+            match h {
+                Handoff::Refused => *self.refused.entry(tool.clone()).or_default() += 1,
+                Handoff::Sent => {
+                    if let Some(n) = self.refused.get_mut(tool).filter(|n| **n > 0) {
+                        *n -= 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let sent = calls.iter().any(|(_, h)| *h == Handoff::Sent);
+        let only_sent = calls.iter().all(|(_, h)| *h == Handoff::Sent);
+        let sent_and_kept = calls.iter().all(|(_, h)| matches!(h, Handoff::Sent | Handoff::Kept));
+        let waiting = self.refused.values().any(|n| *n > 0);
+        sent && (only_sent || (sent_and_kept && !waiting))
+    }
 }
 
 /// The coordinator session is the one titled `[MAIN]` (same rule as watch-landings resolve_main).
@@ -7353,6 +7413,49 @@ mod image_tests {
         assert_eq!(context_line(800, 0), "[context ≈ 800 tokens]");
     }
 
+    /// The steps of MAIN's real voice replies (record ses_d22c5891…), tool outputs as stored.
+    #[test]
+    fn the_line_is_the_reply_once_every_hand_off_went_through() {
+        use Handoff::*;
+        let cap = "24 open sub-sessions already (limit 24) — close or reuse one";
+        let started = "STARTED, NOT DONE YET: id=ses_ce257695f10a46b7b798f29399e4a859 \"Lab artifacts copy\" (fix on claude) is starting on it";
+        assert_eq!(handoff_of("session_start", cap), Refused);
+        assert_eq!(handoff_of("session_start", started), Sent);
+        assert_eq!(handoff_of("session_close", "closed \"Archive v091 plan docs\""), Kept);
+        assert_eq!(handoff_of("session_close", "closed id=ses_9 (on root omarchy-lab)"), Kept);
+        assert_eq!(handoff_of("session_close", "Error: \"x\" is still running — leave it"), Other);
+        assert_eq!(handoff_of("librarian_remember", "kept under 'labs'"), Kept);
+        assert_eq!(handoff_of("librarian_remember", "need a topic and a fact"), Other);
+        assert_eq!(handoff_of("librarian_search", "- \"Voice lab lead\" …"), Other);
+        let s = |t: &str, h: Handoff| (t.to_string(), h);
+        // 12-01 15:49 (…354727b9, said twice): the cap refused the start; the door closed one and
+        // started again — that step is the end, no third call
+        let mut r = LineRule::default();
+        assert!(!r.step(&[s("session_start", Refused)]));
+        assert!(r.step(&[s("session_close", Kept), s("session_start", Sent)]));
+        // 11-30 15:30 (…f3980d42) and 15:29 (…2be9d562): closes / a kept fact beside the hand-off
+        assert!(LineRule::default().step(&[s("session_close", Kept), s("session_close", Kept), s("session_start", Sent)]));
+        assert!(LineRule::default().step(&[s("session_send", Sent), s("session_close", Kept), s("librarian_remember", Kept)]));
+        // 12-01 15:55 (…f8bb5b30): closes alone hand nothing off — the fixers are started next
+        let mut r = LineRule::default();
+        assert!(!r.step(&[s("session_close", Kept), s("session_close", Kept)]));
+        assert!(r.step(&[s("session_start", Sent), s("session_start", Sent)]));
+        // 11-28 (…732bead1): the refused start waits while a send to another session goes out
+        let mut r = LineRule::default();
+        assert!(!r.step(&[s("session_start", Refused)]));
+        assert!(!r.step(&[s("session_close", Kept), s("session_send", Sent)]), "the fix session is not started yet");
+        assert!(r.step(&[s("session_start", Sent)]));
+        // unchanged since 11-14: hand-offs alone end it (a refused start then a reuse by send)
+        let mut r = LineRule::default();
+        assert!(!r.step(&[s("session_start", Refused)]));
+        assert!(r.step(&[s("session_send", Sent)]));
+        // a lookup, a failed close or a refusal in the step: the model reads it and goes on
+        assert!(!LineRule::default().step(&[s("librarian_search", Other), s("session_start", Sent)]));
+        assert!(!LineRule::default().step(&[s("session_close", Other), s("session_start", Sent)]));
+        assert!(!LineRule::default().step(&[s("session_start", Sent), s("session_start", Refused)]));
+        assert!(!LineRule::default().step(&[s("librarian_remember", Kept)]), "a kept fact alone hands nothing off");
+    }
+
     #[test]
     fn only_work_that_went_through_is_a_dispatch() {
         assert!(is_dispatch("session_start", "STARTED, NOT DONE YET: id=ses_1 \"x\" (build) is starting on it"));
@@ -8884,6 +8987,82 @@ mod fallback_tests {
         assert!(back.get("home").is_none());
         restore_home(&st, "ses_h"); // nothing parked: no change
         let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&sdir);
+    }
+
+    /// THE OWNER HEARD IT TWICE (12-01 15:49, MAIN …354727b9), replayed through `run_turn` with the
+    /// record's words. A voice turn: MAIN says its answer and calls session_start; the 24-session
+    /// cap refuses it; MAIN says "freeing a slot", closes a finished session and starts again. A
+    /// close is no hand-off, so the loop asked the model once more — and it said the whole answer
+    /// again. The phone speaks every text of a reply as one: the owner heard it twice.
+    #[tokio::test]
+    async fn a_voice_reply_is_said_once_when_the_cap_refuses_the_first_start() {
+        let _path_guard = harness::TEST_PATH_LOCK.lock().await;
+        clear_usage();
+        const ASK: &str = "I asked earlier to find the artifacts for the voice lab and the hardware lab and send them to the omarchy lab. What happened there?";
+        const LINE: &str = "You're right to push, the copy never happened. The fix session from this morning died before doing any of it, and the lab's artifact store is empty. Starting a new fix session now.";
+        const FREE: &str = "The session cap is full, freeing a slot by archiving a finished one, then starting the copy session.";
+        const AGAIN: &str = "What happened is simple: the copy was never made. The session I sent this morning died before doing any work, and the lab's storage is empty.";
+        let main_calls: Arc<Mutex<u32>> = Arc::default();
+        let old_id: Arc<Mutex<String>> = Arc::default();
+        let (mc, oid) = (main_calls.clone(), old_id.clone());
+        let mock = Router::new().route(
+            "/chat/completions",
+            post(move |Json(body): Json<Value>| {
+                let (mc, oid) = (mc.clone(), oid.clone());
+                async move {
+                    let msgs = body["messages"].as_array().cloned().unwrap_or_default();
+                    let Some(at) = msgs.iter().position(|m| m["role"] == "user" && m["content"].as_str().is_some_and(|c| c.contains(ASK))) else {
+                        // a started session's own run
+                        return Json(json!({ "choices": [{ "message": { "role": "assistant", "content": "on it" } }] }));
+                    };
+                    *mc.lock().unwrap() += 1;
+                    let k = msgs[at + 1..].iter().filter(|m| m["role"] == "assistant" && m["tool_calls"].is_array()).count();
+                    let start = json!({ "id": format!("call_s{k}"), "type": "function", "function": { "name": "session_start",
+                        "arguments": json!({ "title": "Lab artifacts copy", "agent": "fix", "brief": "copy the latest lab files" }).to_string() } });
+                    let close = json!({ "id": "call_c", "type": "function", "function": { "name": "session_close",
+                        "arguments": json!({ "id": *oid.lock().unwrap(), "reason": "done, freeing a slot" }).to_string() } });
+                    let m = match k {
+                        0 => json!({ "role": "assistant", "content": LINE, "tool_calls": [start] }),
+                        1 => json!({ "role": "assistant", "content": FREE, "tool_calls": [close, start] }),
+                        _ => json!({ "role": "assistant", "content": AGAIN }),
+                    };
+                    Json(json!({ "choices": [{ "message": m }] }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+        let (adir, ps) = agents("said-once", r#"{"agent":{"fix":{"harness":"root","model":"glm-5.3-flash"}}}"#);
+        let (st, sdir) = fb_app(format!("http://{addr}"), ps, vec!["glm-5.3-flash".into()]);
+        let main = new_session(&st, "[MAIN]", None, None, None, None)["id"].as_str().unwrap().to_string();
+        // MAIN at the cap: 24 open sub-sessions, the oldest one finished
+        for i in 0..st.config.tree.max_children {
+            let kid = new_session(&st, &format!("finished {i}"), Some(&main), Some("fix"), None, None);
+            if i == 0 {
+                *old_id.lock().unwrap() = kid["id"].as_str().unwrap().to_string();
+            }
+        }
+        let mut umsg = make_message(&main, "user", vec![text_part(ASK)]);
+        umsg["info"]["modality"] = json!("voice");
+        let tid = umsg["info"]["id"].as_str().unwrap().to_string();
+        with_session(&st, &main, |s| s.messages.push(umsg));
+        let (tx, _rx) = mpsc::channel(256);
+        run_turn(&st, &main, &tx, 0, false, &tid).await.expect("the turn runs");
+
+        let reply = st.sessions.lock().unwrap().get(&main).unwrap().messages.last().cloned().unwrap();
+        let texts: Vec<&str> = reply["parts"].as_array().unwrap().iter().filter(|p| p["type"] == "text").filter_map(|p| p["text"].as_str()).collect();
+        let tools: Vec<(&str, &str)> = reply["parts"].as_array().unwrap().iter().filter(|p| p["type"] == "tool")
+            .map(|p| (p["tool"].as_str().unwrap(), p["state"]["output"].as_str().unwrap_or_default())).collect();
+        assert_eq!(tools.len(), 3, "{tools:?}");
+        assert!(tools[0].1.contains("open sub-sessions already"), "the cap refused the first start: {tools:?}");
+        assert!(tools[1].1.starts_with("closed ") && tools[2].1.starts_with("STARTED"), "{tools:?}");
+        assert_eq!(texts, vec![LINE, FREE], "the answer is said once — no third call to say it again");
+        assert_eq!(*main_calls.lock().unwrap(), 2, "MAIN's model was asked twice, not three times");
+        assert!(reply["info"]["time"]["completed"].is_number());
+        srv.abort();
+        let _ = std::fs::remove_dir_all(&adir);
         let _ = std::fs::remove_dir_all(&sdir);
     }
 
