@@ -7420,6 +7420,8 @@ mod image_tests {
         let cap = "24 open sub-sessions already (limit 24) — close or reuse one";
         let started = "STARTED, NOT DONE YET: id=ses_ce257695f10a46b7b798f29399e4a859 \"Lab artifacts copy\" (fix on claude) is starting on it";
         assert_eq!(handoff_of("session_start", cap), Refused);
+        // the cap's refusal as worded since 12-02 (0d36cac6)
+        assert_eq!(handoff_of("session_start", "session limit reached: 24 open sessions directly under you (limit 24)."), Refused);
         assert_eq!(handoff_of("session_start", started), Sent);
         assert_eq!(handoff_of("session_close", "closed \"Archive v091 plan docs\""), Kept);
         assert_eq!(handoff_of("session_close", "closed id=ses_9 (on root omarchy-lab)"), Kept);
@@ -9056,7 +9058,7 @@ mod fallback_tests {
         let tools: Vec<(&str, &str)> = reply["parts"].as_array().unwrap().iter().filter(|p| p["type"] == "tool")
             .map(|p| (p["tool"].as_str().unwrap(), p["state"]["output"].as_str().unwrap_or_default())).collect();
         assert_eq!(tools.len(), 3, "{tools:?}");
-        assert!(tools[0].1.contains("open sub-sessions already"), "the cap refused the first start: {tools:?}");
+        assert!(tools[0].1.starts_with("session limit reached"), "the cap refused the first start: {tools:?}");
         assert!(tools[1].1.starts_with("closed ") && tools[2].1.starts_with("STARTED"), "{tools:?}");
         assert_eq!(texts, vec![LINE, FREE], "the answer is said once — no third call to say it again");
         assert_eq!(*main_calls.lock().unwrap(), 2, "MAIN's model was asked twice, not three times");
