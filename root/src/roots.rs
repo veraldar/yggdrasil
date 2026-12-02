@@ -240,8 +240,14 @@ fn update_snapshot(st: &AppState, name: &str, f: impl FnOnce(&mut Value)) {
     let dir = snapshot_dir(st);
     let _ = std::fs::create_dir_all(&dir);
     let path = snapshot_file(st, name);
-    let tmp = path.with_extension("json.tmp");
+    // a temp file of its own per write: two polls writing at once shared "<name>.json.tmp", so the
+    // second rename found it gone (ENOENT — 58 "could not write" lines on the live brain.log) and the
+    // file could keep the older copy
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("json.{}.{n}.tmp", std::process::id()));
     if let Err(e) = std::fs::write(&tmp, body).and_then(|_| std::fs::rename(&tmp, &path)) {
+        let _ = std::fs::remove_file(&tmp);
         eprintln!("snapshot {name}: could not write: {e}");
     }
 }
@@ -1286,6 +1292,29 @@ mod tests {
             relay: Arc::default(),
             files: Arc::default(),
         }
+    }
+
+    /// Polls writing one root's snapshot at once each use a temp file of their own: no ENOENT on
+    /// the rename, no temp left behind, the file is whole JSON (live brain.log: 58 "could not write").
+    #[test]
+    fn concurrent_snapshot_writes_do_not_collide() {
+        let st = state("snapcollide", peers_of("home", "", None));
+        std::thread::scope(|sc| {
+            for t in 0..8 {
+                let st = &st;
+                sc.spawn(move || {
+                    for i in 0..200 {
+                        super::update_snapshot(st, "lab", |snap| snap["n"] = serde_json::json!(t * 1000 + i));
+                    }
+                });
+            }
+        });
+        let file = super::snapshot_file(&st, "lab");
+        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(v["name"], "lab");
+        assert!(v["n"].is_u64());
+        let left: Vec<_> = std::fs::read_dir(file.parent().unwrap()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".tmp")).collect();
+        assert!(left.is_empty(), "no temp file left: {left:?}");
     }
 
     fn peers_of(me: &str, list: &str, token: Option<&str>) -> peers::Peers {
