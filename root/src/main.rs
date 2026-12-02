@@ -2892,7 +2892,7 @@ async fn post_message(
         if body.internal {
             meta["internal"] = json!(true);
         }
-        with_session(&st, &id, |s| s.info["card"]["status"] = json!("working"));
+        with_session(&st, &id, |s| tree::mark_working(&mut s.info));
         let wants = if is_async { relay::Wants::Async } else if want_sse { relay::Wants::Sse } else { relay::Wants::Plain };
         return match relay::forward(&st, &id, &root, &rid, parts, body.modality, meta, wants).await {
             Ok(f) if is_async => Json(json!({ "turn_id": f.turn_id, "origin": Value::Null, "sessionID": id, "status": "queued" })).into_response(),
@@ -3199,6 +3199,7 @@ fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
         match (!targets.is_empty()).then_some(targets) {
             Some(targets) => tree::on_turn_end_to(&st, &id, targets, forced, result),
             None => {
+                card_async_end(&st, &id, &result);
                 if let Some(origin) = origin {
                     post_completion(&st, &origin, &id, &turn_id, &result);
                 }
@@ -3206,6 +3207,26 @@ fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
         }
     });
     Ok((user_msg, rx, done_rx))
+}
+
+/// The end of a turn nobody manages is carded all the same: else the card stays {} and the
+/// session reads "idle" forever (12-02).
+fn card_async_end(st: &AppState, id: &str, result: &Result<Value, String>) {
+    let word = match async_status(result) {
+        "completed" => "done",
+        w => w,
+    };
+    let info = with_session(st, id, |s| {
+        if !s.info["card"].is_object() {
+            s.info["card"] = json!({});
+        }
+        s.info["card"]["status"] = json!(word);
+        s.info["card"]["updated"] = json!(now_ms());
+        s.info.clone()
+    });
+    if let Some(info) = info {
+        publish(st, "session.updated", json!({ "info": info }));
+    }
 }
 
 /// Terminal status of a finished turn: `completed` | `error` | `aborted` | `failed` (no reply).
@@ -8501,6 +8522,43 @@ mod c5_tests {
         assert!(handled.is_empty(), "reported to the parent");
         let s = st.sessions.lock().unwrap().get(&sid).cloned().unwrap();
         assert_eq!(s.messages.len(), 2, "not sent again");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 12-02 status labels: (a) an unmanaged turn's end cards the session; (b) a peer root's
+    /// turn ending clears the proxy's "working"; (c) a forgotten "working" reads stale.
+    #[tokio::test]
+    async fn status_labels_do_not_stick() {
+        let (st, dir) = c5_app();
+        // (a) card {} → done / failed, stamped
+        let sid = new_session(&st, "worker", None, None, None, None)["id"].as_str().unwrap().to_string();
+        let ok = Ok(json!({ "info": { "role": "assistant" }, "parts": [] }));
+        card_async_end(&st, &sid, &ok);
+        let info = st.sessions.lock().unwrap().get(&sid).unwrap().info.clone();
+        assert_eq!(info["card"]["status"], "done");
+        assert!(info["card"]["updated"].as_u64().unwrap() > 0);
+        assert_eq!(tree::card_status(&info).as_deref(), Some("done"));
+        card_async_end(&st, &sid, &Err("boom".into()));
+        assert_eq!(st.sessions.lock().unwrap().get(&sid).unwrap().info["card"]["status"], "failed");
+        // (b) proxy of another root's MAIN: send marks working (stamped), idle clears it
+        let px = new_session(&st, "[MAIN]", None, None, None, None)["id"].as_str().unwrap().to_string();
+        with_session(&st, &px, |s| tree::mark_working(&mut s.info));
+        let info = st.sessions.lock().unwrap().get(&px).unwrap().info.clone();
+        assert_eq!(info["card"]["status"], "working");
+        assert!(info["card"]["updated"].as_u64().unwrap() > 0);
+        assert!(tree::peer_turn_idle(&st, &px));
+        assert_eq!(st.sessions.lock().unwrap().get(&px).unwrap().info["card"]["status"], "done");
+        assert!(!tree::peer_turn_idle(&st, &px), "already settled: nothing to change");
+        // a failed card is left alone
+        with_session(&st, &px, |s| s.info["card"]["status"] = json!("failed"));
+        assert!(!tree::peer_turn_idle(&st, &px));
+        // (c) working, untouched for > 1 h → stale; fresh → working; no stamp at all → stale
+        let old = now_ms() - tree::STALE_WORKING_MS - 1000;
+        assert_eq!(tree::card_status(&json!({ "card": { "status": "working", "updated": old } })).as_deref(), Some("stale"));
+        assert_eq!(tree::card_status(&json!({ "card": { "status": "working" } })).as_deref(), Some("stale"));
+        assert_eq!(tree::card_status(&json!({ "card": { "status": "working", "updated": now_ms() } })).as_deref(), Some("working"));
+        assert_eq!(tree::card_status(&json!({ "card": { "status": "done", "updated": old } })).as_deref(), Some("done"));
+        assert_eq!(tree::card_status(&json!({ "card": {} })), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -541,7 +541,7 @@ fn attached_harness_of(info: &Value) -> Value {
 
 fn row(id: &str, info: &Value, busy: bool, proxy: Option<String>, messages: Option<&[Value]>) -> Value {
     let card = &info["card"];
-    let status = if busy { "working".to_string() } else { card["status"].as_str().unwrap_or("idle").to_string() };
+    let status = if busy { "working".to_string() } else { crate::tree::card_status(info).unwrap_or_else(|| "idle".to_string()) };
     let headline = card["headline"].as_str().or(card["summary"].as_str());
     let (preview, last_role, last_at, last_has_q, msg_user_at) = messages.map(msg_summary).unwrap_or_default();
     let user_at = if msg_user_at > 0 {

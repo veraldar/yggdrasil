@@ -337,6 +337,7 @@ fn on_event(st: &AppState, proxy: &str, w: &mut Watch, mut ev: Value, after: &mu
         }
         "session.idle" => {
             w.current = None;
+            crate::tree::peer_turn_idle(st, proxy);
             publish(st, "session.idle", props);
             if w.turns.is_empty() {
                 release(st, w, proxy);
