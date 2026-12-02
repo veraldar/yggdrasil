@@ -19,6 +19,9 @@ export type AgentDetail = {
   name: string;
   description: string;
   builtin: boolean;
+  /** the brain lets the owner remove it (12-02: built-ins too, but the coordinator and build); an
+   *  older brain does not say — then only a role you made */
+  removable?: boolean;
   harness: string; // root | claude | opencode | codex | antigravity
   model: string | null;
   variant: string | null; // high | low | off | null (model default)

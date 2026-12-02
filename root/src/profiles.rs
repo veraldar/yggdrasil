@@ -208,6 +208,8 @@ pub struct Profiles {
     /// where edits persist (the overlay file) and its JSON as loaded (unknown keys kept)
     path: Option<String>,
     raw: Value,
+    /// there was no agents file before this load: a fresh root, which `seed_fresh` fills in once
+    fresh: bool,
 }
 
 const ALL: &[&str] = &["bash", "read", "write", "edit", "glob", "grep", "webfetch", "todowrite"];
@@ -568,6 +570,29 @@ const BUILTIN_PROMPT_HASHES: &[(&str, &str, &str)] = &[
     ("review", "prompt", "1ef0b04e00e8be16"),
 ];
 
+/// Built-in roles the owner removed from this root (the file's `removed`).
+fn removed_roles(raw: &Value) -> Vec<String> {
+    raw["removed"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect()
+}
+
+/// Every built-in role but the coordinator (MAIN's) and `build` (the fallback role) can be removed.
+fn removable_builtin(name: &str) -> bool {
+    !matches!(name, "coordinator" | "build")
+}
+
+/// The engine and model each built-in role starts with on a fresh root (owner 12-02), written there
+/// only when that root provides them — else the role's engine stays unset. Every role but the
+/// coordinator on Claude Code (owner policy 11-29: `opus` = claude-opus-5-5, Antigravity neon its
+/// fallback). The coordinator runs on this root's own model, always there: nothing to write.
+const FRESH_ROLE_ENGINES: &[(&str, &str, &str)] = &[
+    ("lead", "claude", "opus"),
+    ("build", "claude", "opus"),
+    ("fix", "claude", "opus"),
+    ("research", "claude", "opus"),
+    ("review", "claude", "opus"),
+    ("marketer", "claude", "opus"),
+];
+
 /// How a role text is compared: trimmed, without the " The artifacts folder: <dir>/" line review
 /// and marketer add at run time (it names this machine's folder, not a choice).
 fn prompt_key(text: &str) -> &str {
@@ -706,6 +731,7 @@ impl Profiles {
         let mut default_agent = "build".to_string();
         let mut engines = default_engines();
         let mut raw = json!({ "agent": {} });
+        let fresh = path.filter(|p| !p.is_empty()).is_some_and(|p| !std::path::Path::new(p).exists());
         if let Some(path) = path.filter(|p| !p.is_empty()) {
             match std::fs::read(path) {
                 Ok(b) => match serde_json::from_slice::<Value>(&b) {
@@ -726,6 +752,12 @@ impl Profiles {
                 Err(e) => eprintln!("YGG_PROFILES {path}: {e} — built-in profiles only"),
             }
         }
+        // built-in roles the owner removed stay removed, whatever this release ships
+        for name in removed_roles(&raw) {
+            if removable_builtin(&name) {
+                by_name.remove(&name);
+            }
+        }
         if !by_name.contains_key(&default_agent) {
             default_agent = "build".into();
         }
@@ -744,7 +776,7 @@ impl Profiles {
                 eprintln!("agents file: {name}'s fallback chain held entries outside {fam} (root / another family) — dropped (engine policy)");
             }
         }
-        let mut ps = Profiles { by_name, default_agent, engines, shared, path: path.filter(|p| !p.is_empty()).map(String::from), raw };
+        let mut ps = Profiles { by_name, default_agent, engines, shared, path: path.filter(|p| !p.is_empty()).map(String::from), raw, fresh };
         ps.migrate_roles();
         ps.unpin_builtin_prompts();
         ps
@@ -784,6 +816,38 @@ impl Profiles {
             Ok(()) => eprintln!("agents file: built-in copies dropped, these read the current built-in: {}", said.join(", ")),
             Err(e) => eprintln!("agents file: built-in copies dropped in memory only ({}) — {e}", said.join(", ")),
         }
+    }
+
+    /// A fresh root (no agents file before this load), once: each built-in role gets its engine and
+    /// model from FRESH_ROLE_ENGINES where `provides(engine, model)` — the engine is installed here
+    /// and offers the model —, and nothing where not (its engine stays unset). The role list and
+    /// the prompts are the built-ins of this release, never written: later releases reach them.
+    /// Returns what it set (`role engine/model`).
+    pub fn seed_fresh(&mut self, provides: impl Fn(&str, &str) -> bool) -> Vec<String> {
+        if !std::mem::take(&mut self.fresh) {
+            return Vec::new();
+        }
+        let mut set = Vec::new();
+        for (role, engine, model) in FRESH_ROLE_ENGINES {
+            let Some(p) = self.by_name.get_mut(*role) else { continue };
+            if !provides(engine, model) {
+                continue;
+            }
+            p.harness = Some(engine.to_string());
+            p.model = Some(model.to_string());
+            let e = &mut self.raw["agent"][*role];
+            if !e.is_object() {
+                *e = json!({});
+            }
+            e["harness"] = json!(engine);
+            e["model"] = json!(model);
+            set.push(format!("{role} {engine}/{model}"));
+        }
+        match self.write() {
+            Ok(()) => eprintln!("agents file: a fresh root — {}", if set.is_empty() { "no role engine provided here: every role's engine left unset".into() } else { set.join(", ") }),
+            Err(e) => eprintln!("agents file: fresh-root roles in memory only — {e}"),
+        }
+        set
     }
 
     /// Roles rework (11-22), once per agents file: the old engine-agents (`claude`, `agy`, `AGI`)
@@ -1090,6 +1154,7 @@ impl Profiles {
         let simple = p.rules.iter().all(|r| r.pattern == "*");
         Some(json!({
             "name": p.name, "description": p.description, "builtin": Self::builtin(&p.name),
+            "removable": !Self::builtin(&p.name) || removable_builtin(&p.name),
             "harness": home.clone().unwrap_or_else(|| "root".into()),
             "fallback": fallback_json(p), "pinned": p.pinned, "force": p.force,
             "model": model, "variant": p.variant, "prompt": p.prompt, "prompt_lite": p.prompt_lite,
@@ -1121,6 +1186,14 @@ impl Profiles {
         let ok_name = !name.is_empty() && name.len() <= 40 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
         if !ok_name {
             return Err("an agent name is letters, digits, - and _ (40 max)".into());
+        }
+        // a built-in role the owner removed, made again: back from its built-in, no longer removed
+        if removed_roles(&self.raw).iter().any(|r| r == name) {
+            let left: Vec<String> = removed_roles(&self.raw).into_iter().filter(|r| r != name).collect();
+            self.raw["removed"] = json!(left);
+            if let Some(b) = builtins().into_iter().find(|b| b.name == name) {
+                self.by_name.insert(name.to_string(), b);
+            }
         }
         let mut p = self.by_name.get(name).cloned().unwrap_or_else(|| Profile {
             name: name.into(), description: String::new(), mode: "primary".into(), prompt: BUILD_PROMPT.into(), model: None,
@@ -1211,17 +1284,30 @@ impl Profiles {
         self.persist(name)
     }
 
-    /// Deletes an agent you made (built-ins are edited, never deleted).
+    /// Removes a role from this root (owner 12-02: roles stay the owner's to manage). A built-in
+    /// one is recorded in the file's `removed`, so no load or release brings it back; making it
+    /// again (`upsert`) clears that. The coordinator (MAIN's role) and `build` (the role a session
+    /// whose role is gone falls back to) stay.
     pub fn remove(&mut self, name: &str) -> Result<(), String> {
         if legacy_engine(name).is_some() {
             return Err(format!("{name} is an engine now, not a role"));
         }
-        if Self::builtin(name) {
-            return Err("built-in agents can be edited, not deleted".into());
+        if Self::builtin(name) && !removable_builtin(name) {
+            return Err(format!("{name} cannot be removed: {}", if name == "coordinator" { "it is MAIN's role" } else { "every session whose role is gone runs on it" }));
+        }
+        if name == self.default_agent {
+            return Err(format!("{name} is the default role: make another role the default first"));
         }
         self.by_name.remove(name).ok_or("no such agent")?;
         if let Some(a) = self.raw["agent"].as_object_mut() {
             a.remove(name);
+        }
+        if Self::builtin(name) {
+            let mut removed = removed_roles(&self.raw);
+            if !removed.iter().any(|r| r == name) {
+                removed.push(name.to_string());
+            }
+            self.raw["removed"] = json!(removed);
         }
         self.write()
     }
@@ -1809,7 +1895,7 @@ ask them on a line that begins with QUESTION: — that is how the tree brings yo
             "fix": { "prompt": edited_fix, "prompt_lite": FIX_LITE },
             "research": { "prompt": "{file:/nowhere/research.md}" },
             "architect": { "harness": "claude", "prompt": "You are the architect. Your verdict stands." } },
-            "migrations": [ROLES_MIGRATION], "keep": 1 });
+            "removed": ["research"], "migrations": [ROLES_MIGRATION], "keep": 1 });
         std::fs::write(&f, serde_json::to_vec_pretty(&file).unwrap()).unwrap();
         let ps = Profiles::load(f.to_str());
         assert_eq!(ps.get("lead").unwrap().prompt, LEAD_PROMPT, "the 11-13 lead reads the lifecycle text");
@@ -1825,12 +1911,96 @@ ask them on a line that begins with QUESTION: — that is how the tree brings yo
         // (c) the owner's own text, byte for byte
         assert_eq!(raw["agent"]["fix"]["prompt"], json!(edited_fix));
         assert_eq!(ps.get("fix").unwrap().prompt, edited_fix);
-        assert_eq!(raw["agent"]["research"]["prompt"], "{file:/nowhere/research.md}");
-        assert_eq!(raw["agent"]["architect"]["prompt"], "You are the architect. Your verdict stands.");
+        assert!(ps.get("research").is_none(), "a role the owner removed is not brought back");
+        assert_eq!(raw["removed"], json!(["research"]));
+        assert_eq!(raw["agent"]["research"]["prompt"], "{file:/nowhere/research.md}", "its entry is left as it is");
+        assert_eq!(raw["agent"]["architect"], file["agent"]["architect"], "a custom role, untouched");
         // once: the next load finds nothing to drop and writes nothing
         let before = std::fs::read(&f).unwrap();
         let _ = Profiles::load(f.to_str());
         assert_eq!(std::fs::read(&f).unwrap(), before);
+        let _ = std::fs::remove_dir_all(f.parent().unwrap());
+    }
+
+    /// (a)+(b) A fresh root is seeded once with the engine and model each role starts on — only
+    /// where that root provides them. A root with only glm-5.3-flash: no role gets Claude Code,
+    /// every engine stays unset (the roles and their prompts are this release's built-ins).
+    #[test]
+    fn a_fresh_root_gets_role_engines_only_where_this_root_provides_them() {
+        // a root with only glm-5.3-flash (no Claude Code installed)
+        let f = scratch("seed-glm");
+        let mut ps = Profiles::load(f.to_str());
+        let glm_only = |engine: &str, model: &str| engine == "root" && model == "glm-5.3-flash";
+        assert!(ps.seed_fresh(glm_only).is_empty());
+        let raw = on_disk(&f);
+        assert_eq!(raw["agent"], json!({}), "no engine, no model, no prompt written: {raw}");
+        for b in builtins() {
+            let p = ps.get(&b.name).unwrap();
+            assert_eq!((p.harness.as_deref(), p.model.as_deref()), (None, None), "{}: engine left unset", b.name);
+            assert_eq!(p.prompt, b.prompt, "{}: the current built-in prompt", b.name);
+        }
+        assert!(!ps.engine_set("lead") && !ps.engine_set("build"));
+        let mut names: Vec<String> = ps.by_name.keys().cloned().collect();
+        names.sort();
+        let mut want: Vec<String> = builtins().into_iter().map(|b| b.name).collect();
+        want.sort();
+        assert_eq!(names, want, "the current list of roles");
+        // a root with Claude Code installed: every role but the coordinator on claude/opus
+        let f2 = scratch("seed-claude");
+        let mut ps = Profiles::load(f2.to_str());
+        let set = ps.seed_fresh(|engine, model| (engine == "claude" && ["fable", "opus", "sonnet", "haiku"].contains(&model)) || engine == "root");
+        assert_eq!(set.len(), 6, "{set:?}");
+        let raw = on_disk(&f2);
+        for role in ["lead", "build", "fix", "research", "review", "marketer"] {
+            assert_eq!(raw["agent"][role], json!({ "harness": "claude", "model": "opus" }), "{role}");
+            assert_eq!(ps.home_harness(ps.get(role).unwrap()).as_deref(), Some("claude"));
+        }
+        assert!(raw["agent"].get("coordinator").is_none(), "the coordinator runs on this root's own model: nothing written");
+        // once: a later boot (the file exists) seeds nothing, whatever the root provides now
+        let mut again = Profiles::load(f.to_str());
+        assert!(again.seed_fresh(|_, _| true).is_empty());
+        assert_eq!(on_disk(&f)["agent"], json!({}), "the glm root stays as it was seeded");
+        let _ = std::fs::remove_dir_all(f.parent().unwrap());
+        let _ = std::fs::remove_dir_all(f2.parent().unwrap());
+    }
+
+    /// (c) Roles stay the owner's: a role made after install and a built-in one removed — an
+    /// upgrade (the next load, a later release) brings the removed one back never, and leaves the
+    /// custom one as it is; the coordinator and build cannot be removed; making a removed role
+    /// again brings it back from its built-in.
+    #[test]
+    fn removed_roles_stay_removed_and_custom_roles_stay_untouched_across_an_upgrade() {
+        let f = scratch("manage");
+        let mut ps = Profiles::load(f.to_str());
+        ps.seed_fresh(|_, _| false);
+        ps.upsert("architect", &json!({ "description": "design verdicts", "harness": "claude", "model": "fable", "prompt": "You are the architect. Your verdict stands." })).unwrap();
+        ps.remove("marketer").unwrap();
+        ps.remove("review").unwrap();
+        assert!(ps.get("marketer").is_none());
+        assert!(ps.remove("coordinator").is_err() && ps.remove("build").is_err(), "MAIN's role and the fallback role stay");
+        assert!(ps.get("coordinator").is_some() && ps.get("build").is_some());
+        let raw = on_disk(&f);
+        assert_eq!(raw["removed"], json!(["marketer", "review"]));
+        let architect = raw["agent"]["architect"].clone();
+        // the upgrade: the next brain loads the same file
+        let ps = Profiles::load(f.to_str());
+        assert!(ps.get("marketer").is_none() && ps.get("review").is_none(), "removed roles stay removed");
+        assert!(!ps.catalog().as_array().unwrap().iter().any(|a| a["name"] == "marketer" || a["name"] == "review"));
+        let raw = on_disk(&f);
+        assert_eq!(raw["agent"]["architect"], architect, "the custom role, byte for byte");
+        assert_eq!(ps.get("architect").unwrap().prompt, "You are the architect. Your verdict stands.");
+        assert!(raw["agent"].get("marketer").is_none());
+        // made again by the owner: back from its built-in, no longer removed
+        let mut ps = Profiles::load(f.to_str());
+        ps.upsert("marketer", &json!({ "description": "copy and launches" })).unwrap();
+        assert_eq!(ps.get("marketer").unwrap().prompt, builtins().into_iter().find(|b| b.name == "marketer").unwrap().prompt);
+        assert_eq!(on_disk(&f)["removed"], json!(["review"]));
+        assert!(Profiles::load(f.to_str()).get("marketer").is_some());
+        // a custom role is removed for good, as before (nothing could bring it back)
+        let mut ps = Profiles::load(f.to_str());
+        ps.remove("architect").unwrap();
+        assert!(Profiles::load(f.to_str()).get("architect").is_none());
+        assert_eq!(on_disk(&f)["removed"], json!(["review"]), "only built-ins are recorded");
         let _ = std::fs::remove_dir_all(f.parent().unwrap());
     }
 
@@ -2074,7 +2244,10 @@ ask them on a line that begins with QUESTION: — that is how the tree brings yo
         assert_eq!(d["harness"], "antigravity");
         assert_eq!(d["sessions"], false);
         assert!(!ps.runs_on_root("marketer") && ps.home_harness(m).as_deref() == Some("antigravity"));
-        assert!(ps.remove("marketer").is_err(), "built-in marketer cannot be deleted");
+        // a built-in role the owner may remove (12-02) — the coordinator and build stay
+        assert_eq!(d["removable"], true);
+        assert_eq!(ps.detail("coordinator").unwrap()["removable"], false);
+        assert_eq!(ps.detail("build").unwrap()["removable"], false);
 
         let with_dir = marketer_profile_in(Some("/home/u/Work/root-coord-pwa/artifacts/"));
         assert!(with_dir.prompt.ends_with(" The artifacts folder: /home/u/Work/root-coord-pwa/artifacts/"));

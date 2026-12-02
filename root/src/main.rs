@@ -2744,6 +2744,15 @@ pub(crate) async fn put_agent(State(st): State<AppState>, Path(name): Path<Strin
     }
 }
 
+/// Claude Code's models, by its own aliases.
+const CLAUDE_MODELS: &[&str] = &["fable", "opus", "sonnet", "haiku"];
+
+/// Is `bin` an executable file in one of PATH's folders (an engine's program installed here)?
+fn on_path(bin: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| std::fs::metadata(d.join(bin)).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)))
+}
+
 /// The models an agent on `harness` can use (root = what this upstream serves).
 fn models_for(st: &AppState, harness: &str) -> Vec<String> {
     if harness == "root" {
@@ -6226,7 +6235,16 @@ async fn main() {
         .ok()
         .filter(|v| !v.trim().is_empty())
         .unwrap_or_else(|| data_dir.join("agents.json").to_string_lossy().into_owned());
-    let profiles = profiles::Profiles::load(Some(&profiles_path));
+    let mut profiles = profiles::Profiles::load(Some(&profiles_path));
+    // a fresh root (no agents file before this boot), once: each role's engine and model where this
+    // root provides them — the engine's program is installed here and offers the model —, its
+    // engine left unset where not (owner 12-02: a root with only glm gets no claude assignment)
+    profiles.seed_fresh(|engine, m| match engine {
+        "root" => *m == model || models.iter().any(|x| x == m),
+        "claude" => on_path("claude") && CLAUDE_MODELS.contains(&m),
+        "antigravity" => on_path("agy"),
+        other => on_path(other),
+    });
     eprintln!("profiles: {} (default {})", profiles.by_name.keys().cloned().collect::<Vec<_>>().join(", "), profiles.default_agent);
     let catalog = if std::env::var("YGG_CATALOG").is_ok() { load_catalog(&model) } else { models_catalog(&model, &models, &tiers) };
     let tree_cfg = tree::TreeCfg {
@@ -6362,7 +6380,7 @@ async fn main() {
         wakes: Arc::default(),
         harness_slots: Arc::new(tokio::sync::Semaphore::new(env_num("YGG_MAX_HARNESS", 8).max(1) as usize)),
         harness_models: Arc::new(Mutex::new(HashMap::from([
-            ("claude".to_string(), vec!["fable".to_string(), "opus".to_string(), "sonnet".to_string(), "haiku".to_string()]),
+            ("claude".to_string(), CLAUDE_MODELS.iter().map(|m| m.to_string()).collect()),
             ("opencode".to_string(), vec!["default".to_string()]),
             ("codex".to_string(), vec!["default".to_string()]),
             ("antigravity".to_string(), floor_models.0),

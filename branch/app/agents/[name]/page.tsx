@@ -5,8 +5,8 @@
  *  is the engine its sessions start on (a session can still take another in its own settings).
  *  On the root: description, model + thinking, instructions, tools, steps, manages sessions. On
  *  a harness (Claude Code / Antigravity / opencode / Codex): less — the harness brings its own
- *  tools. Save = PUT (creates a new one); the brain's refusal is said inline. A custom role
- *  deletes in two taps. */
+ *  tools. Save = PUT (creates a new one); the brain's refusal is said inline. A role the brain
+ *  calls `removable` (one you made; a built-in but the coordinator and build) deletes in two taps. */
 import { useEffect, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { LineIcon } from '@/components/line-icon';
@@ -729,7 +729,7 @@ export default function AgentEditor() {
             {saved && <p className="text-[11px] text-[var(--oz-success)]">saved</p>}
           </div>
 
-          {detail && !detail.builtin && !isNew && (
+          {detail && (detail.removable ?? !detail.builtin) && !isNew && (
             <section className="oz-blk danger">
               <h2>role</h2>
               <div>
