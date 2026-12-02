@@ -1,6 +1,6 @@
 'use client';
 
-/** /pair — both halves of the QR handshake (v0.9 no-tailscale).
+/** /pair — both halves of the QR handshake (v0.9 no-VPN).
  *  On the box's console (no fragment): mints a one-time code and shows the
  *  QR, re-minting at expiry. On the phone (fragment v=1&code=…&fp=…&bridge=…):
  *  redeems the code, pins the bridge fingerprint (trust-on-first-scan) and

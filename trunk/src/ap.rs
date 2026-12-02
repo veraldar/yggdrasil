@@ -1,6 +1,6 @@
-//! Access point — the public edge the phone dials (no tailscale, no port).
+//! Access point — the public edge the phone dials (no VPN client, no port).
 //!
-//! `bifrost-net ap -c ap.toml` terminates TLS on 443 (rustls, TLS1.2+, HSTS
+//! `trunk ap -c ap.toml` terminates TLS on 443 (rustls, TLS1.2+, HSTS
 //! stamped on every response) and serves NOTHING itself: every browser
 //! connection becomes one stream over the bridge's registered channel.
 //!
@@ -79,7 +79,7 @@ pub struct ApConfig {
     /// PEM chain + key — the site's certbot maintains them
     pub cert_path: String,
     pub key_path: String,
-    /// sha-256 hex of the pairing token the bridge presents (`bifrost-net ap-token`)
+    /// sha-256 hex of the pairing token the bridge presents (`trunk ap-token`)
     pub bridge_token_sha256: String,
     /// the bridge's channel path
     #[serde(default = "default_channel")]
@@ -123,7 +123,7 @@ pub fn load(path: &str) -> Result<ApConfig, String> {
     let f: ApFile = toml::from_str(&raw).map_err(|e| format!("config {path} invalid: {e}"))?;
     let h = f.ap.bridge_token_sha256.trim().to_ascii_lowercase();
     if h.len() != 64 || !h.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Err("ap.bridge_token_sha256 must be 64 hex chars (bifrost-net ap-token)".into());
+        return Err("ap.bridge_token_sha256 must be 64 hex chars (trunk ap-token)".into());
     }
     if f.ap.proxy_protocol && !f.ap.listen.starts_with("127.") && !f.ap.listen.starts_with("[::1]") {
         return Err("ap.proxy_protocol trusts the PROXY line: listen on loopback (behind nginx) only".into());
@@ -551,7 +551,7 @@ pub(crate) fn probe_key() -> &'static str {
 
 pub fn run(path: &str) -> Result<(), String> {
     let cfg = load(path)?;
-    println!("bifrost-net ap (config: {path})");
+    println!("trunk ap (config: {path})");
     // the VPS keeps nothing on disk: its minutes go home over the channel (STATS)
     meter::init("ap", meter::dir_from_env(None));
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e| e.to_string())?;

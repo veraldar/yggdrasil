@@ -51,7 +51,7 @@ MANIFEST = {
              "limit": {"type": "integer", "description": "max hits (default 8)"},
              "since_minutes": {"type": "integer", "description": "only what was said in the last N minutes"},
              # the brain handles it (ext.rs fan-out): the librarian never sees `roots`
-             "roots": {"type": "string", "description": "\"all\" = also search the other computers in the tree"}},
+             "roots": {"type": "string", "description": "\"all\" = also search the other roots in the tree"}},
              "required": ["query"]}},
         {"name": "recent", "scope": "self",
          "description": "What happened lately: every session that changed in the last N minutes with its agent, status, headline and keywords.",

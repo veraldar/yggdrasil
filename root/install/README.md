@@ -1,4 +1,4 @@
-# yggdrasil — install on your own Linux computer (native, no docker)
+# yggdrasil — install on your own Linux host (native, no docker)
 
 One command installs the whole stack as **systemd user services**. It needs no admin rights
 (sudo), no docker, no developer tools and no accounts other than the model provider you already
@@ -42,7 +42,7 @@ anything and prints the line to run when something is missing. It also turns on 
 may not, it says so (`sudo loginctl enable-linger $USER` does it).
 
 **Developers** (a git checkout): `./install.sh` in `root/install` uses what is built there
-(`yggdrasil`, `bifrost-net`, the app's `.next`). With nothing built it installs the signed release
+(`yggdrasil`, `trunk`, the app's `.next`). With nothing built it installs the signed release
 instead. `./install.sh --from-source` builds what is missing with cargo and npm (Node 24).
 `scripts/release.sh VERSION` builds and signs a release (`dist/VERSION/`).
 
@@ -64,20 +64,20 @@ kept, and a unit is restarted only if something it uses changed.
 
 ## Pair your phone
 
-1. **On the computer itself**, open **http://127.0.0.1:8082/pair**, or run `bash install.sh pair`. A QR code appears.
+1. **On the host itself**, open **http://127.0.0.1:8082/pair**, or run `bash install.sh pair`. A QR code appears.
    Only the box's own console may show it.
    - Headless box? From your laptop, run `ssh -L 8082:127.0.0.1:8082 <box>` and open the
      same URL there.
 2. **Scan the QR with the phone's camera.** The phone must be on the same Wi-Fi. It opens
    `http://<box LAN IP>:8082/pair`, redeems the one-time code, pins the bridge's fingerprint
-   and opens bifrost: the first time, the door walks you in (it ends in your **main** session);
+   and opens bifrost: the first time, the first-run walk-through walks you in (it ends in your **main** session);
    after that, your sessions. There's nothing to type.
 3. **Add it to the home screen** from the browser menu.
 
 Pairing is the lock (`BIFROST_AUTH=devices`). A device that hasn't paired gets `401` on every
 `/api` call. You can list or revoke phones at `/devices`.
 
-**From anywhere, not just your Wi-Fi:** connect this computer to [your own trunk](../../docs/own-trunk.md),
+**From anywhere, not just your Wi-Fi:** connect this root to [your own trunk](../../docs/own-trunk.md),
 a small server you rent. `trunk.sh` on that server prints one connect line. Here you run
 `bash install.sh --trunk` and paste the line when it asks (it is not shown, and it never lands in a
 command line or your shell's history: it holds a secret). Then `bash install.sh pair` shows the
@@ -97,7 +97,7 @@ manage paired devices from the terminal.
 | `~/.local/state/bifrost/devices.json` | paired phones (the app and bridge share it) |
 | `~/.local/state/bifrost/pair-qr.png` (600) | the last pairing QR from `install.sh pair` (one use, 5 minutes) |
 | `~/.local/share/bifrost/voice/models/` | speech models (downloaded on first start) |
-| `~/.local/bin/{yggdrasil,bifrost-net,livekit-server}` | the binaries |
+| `~/.local/bin/{yggdrasil,trunk,livekit-server}` | the binaries |
 | `~/.local/share/yggdrasil/release/<version>/` | the unpacked, checked release: the app, its Node, the scripts (the newest two are kept) |
 
 To change something, edit `bifrost.env` and re-run `bash install.sh`. You can also put a setting
@@ -159,7 +159,7 @@ and that the QR's address is the box's real LAN IP. If the box has several addre
 **Known limits (v0.9):**
 - **Talking from the phone needs https.** Browsers only open the microphone on a secure
   origin, and `http://<LAN IP>` isn't one. On the LAN you can type and hear replies; to talk,
-  put the app behind https, for example `tailscale serve`.
+  put the app behind https, for example a reverse proxy with TLS.
 - **LiveKit voice in `devices` mode is for paired phones only.** The app's `/api/token` route
   mints a voice token for a paired device (the box's own console gets none). Through
   [your own trunk](../../docs/own-trunk.md#voice-through-the-trunk) the phone's audio rides port
@@ -197,12 +197,12 @@ curl -fsSLO https://github.com/veraldar/yggdrasil/releases/download/v0.9.1/join.
 bash join.sh --hub https://tree.example.org
 ```
 
-In a terminal it asks for this computer's **model provider**, the same step as on the home computer
+In a terminal it asks for this root's **model provider**, the same step as on the home root
 with one more choice, the first: **Same as the home root**. With it nothing is typed: when you
-approve the computer on your phone, your home computer hands it its model settings inside the root
-link (WireGuard, end to end; the trunk carries ciphertext), and the new computer then calls the
+approve the root on your phone, your home root hands it its model settings inside the root
+link (WireGuard, end to end; the trunk carries ciphertext), and the new root then calls the
 provider itself. It is also what a join without a terminal does when no model is given. Removing a
-computer later does not take back a key it was given: change the key at the provider for that.
+root later does not take back a key it was given: change the key at the provider for that.
 Otherwise pick a provider and type its key (read without echo), or pass `--model-provider NAME` with
 `YGG_UPSTREAM_API_KEY` in the environment, or `--upstream-env FILE` in the same format as
 `yggdrasil.env`. The key is written only to `brain.env` (mode 600) and is never printed.
@@ -212,8 +212,8 @@ checksum, unpacks it and runs that release's `join.sh`: the brain and the node c
 What happens:
 1. **Brain binary.** It uses `--brain-bin`, then `bin/yggdrasil` from an earlier run, then the
    release's, a checkout's `root/target/release/yggdrasil`, `~/.local/bin` or `PATH`. If none is
-   there, it fetches the signed release (Linux/WSL x86_64). **The tunnel's node** (`bifrost-net`):
-   `--net-bin`, then `bin/bifrost-net`, the release's root build (`bin/bifrost-net-root`: no libopus
+   there, it fetches the signed release (Linux/WSL x86_64). **The tunnel's node** (`trunk`):
+   `--net-bin`, then `bin/trunk`, the release's root build (`bin/trunk-root`: no libopus
    needed), a checkout's build, `~/.local/bin` or `PATH`; else the signed release's asset. macOS and
    other CPUs have no release yet: from a git checkout, `--build` builds both with cargo (the node's
    **root build**, `--no-default-features`: no cmake, no libopus). It makes the WireGuard key `wg.key`
@@ -234,7 +234,7 @@ What happens:
    from the hub's directory. And `wg.toml`: this root's node, with the hub's key from the approval.
    (An older hub that grants no tunnel: `YGG_PEERS=<hub>=http://127.0.0.1:<peer port>/local`, the
    old plaintext path, and no node.)
-5. **Start.** It runs the brain, `bifrost-net wg -c wg.toml`, and
+5. **Start.** It runs the brain, `trunk wg -c wg.toml`, and
    `root-dial.py --tls --host --port --path --token-file --brain --wg-udp --wg-node`. Before every dial,
    and every 5 minutes, it tops up the link tokens through
    `POST <hub>/api/roots/<root_id>/tokens` when fewer than 5 are left.
@@ -247,7 +247,7 @@ What happens:
 
 Everything lives in `~/.local/share/yggdrasil-root` (`--dir`, mode 700): `root.json` (root id, root
 secret, hub, the hub brain's name, rootlink URL), `link-tokens`, `brain.env`, `root.conf` (ports, name; no secrets),
-`wg.key` (+ `.pub`) and `wg.toml` (the node), `bin/` (`yggdrasil`, `bifrost-net`, `root-dial.py`,
+`wg.key` (+ `.pub`) and `wg.toml` (the node), `bin/` (`yggdrasil`, `trunk`, `root-dial.py`,
 `rootjoin.py`, `run-brain`, `run-wg`, `run-dialer`, `start`, `stop`),
 `data/`, `log/`.
 
@@ -290,4 +290,4 @@ Uninstall: `bash install.sh --uninstall`. It lists everything it removes (the un
 `~/.config/{bifrost,yggdrasil}`, `~/.local/share/{bifrost,yggdrasil}` with your chats,
 `~/.local/state/bifrost` with the paired phones and keys) and asks first; `-y` skips the question.
 The unpacked release (`~/.local/share/yggdrasil/release/`: the app, its Node, the scripts) goes too —
-to install again, download `install.sh` again. A computer that also joined another tree keeps that join (`bash join.sh --uninstall`).
+to install again, download `install.sh` again. A root that also joined another tree keeps that join (`bash join.sh --uninstall`).

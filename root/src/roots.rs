@@ -381,7 +381,7 @@ pub fn start_turn(st: &AppState, sid: &str, hops: u64) {
 pub fn hop_refusal(st: &AppState, next: u64) -> Option<String> {
     (next > peers::MAX_HOPS).then(|| {
         format!(
-            "refused: this work has already been passed from computer to computer {} times, the most allowed. Do it here on {}, or tell the user it cannot be passed on again.",
+            "refused: this work has already been passed from root to root {} times, the most allowed. Do it here on {}, or tell the user it cannot be passed on again.",
             next - 1,
             st.config.peers.me
         )
@@ -888,7 +888,7 @@ pub async fn get_model(State(st): State<AppState>, headers: HeaderMap) -> Respon
     let shared = peers::valid_id(&from) && p.shares.lock().unwrap().contains(&from) && !p.removed.lock().unwrap().contains(&from);
     if !shared {
         eprintln!("root {}: {from:?} asked for the model settings — not shared with it", p.me);
-        return no(StatusCode::FORBIDDEN, "this computer's model is not shared with that root", "not-shared");
+        return no(StatusCode::FORBIDDEN, "this root's model is not shared with that root", "not-shared");
     }
     eprintln!("root {}: model settings handed to {from}", p.me);
     Json(model_settings(&st)).into_response()
@@ -898,7 +898,7 @@ pub async fn get_model(State(st): State<AppState>, headers: HeaderMap) -> Respon
 /// root" (the app calls it at approval). From this computer only, never from another root.
 pub async fn post_share(State(st): State<AppState>, ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>, headers: HeaderMap, Path(name): Path<String>, Json(body): Json<Value>) -> Response {
     if !addr.ip().is_loopback() || peers::from_peer(&headers) {
-        return err(StatusCode::FORBIDDEN, "only this computer shares its model");
+        return err(StatusCode::FORBIDDEN, "only this root shares its model");
     }
     if name == st.config.peers.me || !peers::valid_id(&name) {
         return err(StatusCode::BAD_REQUEST, "not another root");
@@ -933,7 +933,7 @@ pub async fn put_self_theme(State(st): State<AppState>, headers: HeaderMap, Json
                 // home's own call arrives through this root's door as `local` (peers::HUB_DOOR_NAME)
                 if !st.config.peers.is_home(from) {
                     eprintln!("root {}: theme change from {from:?} refused — only home ({home}) changes it", st.config.peers.me);
-                    return err(StatusCode::FORBIDDEN, "only the home root may change this computer's settings");
+                    return err(StatusCode::FORBIDDEN, "only the home root may change this root's settings");
                 }
             }
         }
@@ -957,7 +957,7 @@ pub async fn put_peer_theme(
     Json(body): Json<Value>,
 ) -> Response {
     if !addr.ip().is_loopback() || peers::from_peer(&headers) {
-        return err(StatusCode::FORBIDDEN, "only this computer changes a root's settings");
+        return err(StatusCode::FORBIDDEN, "only this root changes a root's settings");
     }
     let Some(theme) = body["theme"].as_str().map(str::trim) else {
         return err(StatusCode::BAD_REQUEST, "theme required");
@@ -1093,7 +1093,7 @@ pub async fn put_root_agent(
     Json(body): Json<Value>,
 ) -> Response {
     if !addr.ip().is_loopback() || peers::from_peer(&headers) {
-        return err(StatusCode::FORBIDDEN, "only this computer changes a root's roles");
+        return err(StatusCode::FORBIDDEN, "only this root changes a root's roles");
     }
     if name == st.config.peers.me {
         return crate::put_agent(State(st), Path(agent), Json(body)).await;
@@ -1124,7 +1124,7 @@ pub async fn put_root_engine(
     Json(body): Json<Value>,
 ) -> Response {
     if !addr.ip().is_loopback() || peers::from_peer(&headers) {
-        return err(StatusCode::FORBIDDEN, "only this computer changes a root's engines");
+        return err(StatusCode::FORBIDDEN, "only this root changes a root's engines");
     }
     if name == st.config.peers.me {
         return crate::put_engine(State(st), Path(engine), Json(body)).await;
@@ -1196,7 +1196,7 @@ pub async fn post_adopt(State(st): State<AppState>, Path(name): Path<String>, Js
 /// `DELETE /root/peers/{name}` — from this box only (the app's remove), never from another root.
 pub async fn delete_peer(State(st): State<AppState>, ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>, headers: HeaderMap, Path(name): Path<String>) -> Response {
     if !addr.ip().is_loopback() || peers::from_peer(&headers) {
-        return err(StatusCode::FORBIDDEN, "only this computer removes a root");
+        return err(StatusCode::FORBIDDEN, "only this root removes a root");
     }
     if name == st.config.peers.me || !peers::valid_id(&name) {
         return err(StatusCode::BAD_REQUEST, "not another root");
@@ -1627,7 +1627,7 @@ mod tests {
         assert_eq!(r.1["models"], "glm-5.3");
         // every other way: nothing of it leaves
         let cases: Vec<(&str, Vec<(&'static str, &'static str)>, u16)> = vec![
-            ("this computer itself (the app, a tool): no door", vec![], 403),
+            ("this root itself (the app, a tool): no peer", vec![], 403),
             ("the old plaintext path between roots", vec![("x-ygg-via", "trunk"), ("x-ygg-from", "lab"), ("x-ygg-peer", TOKEN)], 403),
             ("no peer token", vec![("x-ygg-via", "wg"), ("x-ygg-from", "lab")], 401),
             ("a wrong peer token", vec![("x-ygg-via", "wg"), ("x-ygg-from", "lab"), ("x-ygg-peer", "nope")], 401),

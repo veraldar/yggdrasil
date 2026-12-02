@@ -313,7 +313,7 @@ function RootSettings({ rootId }: { rootId: string }) {
 
       {/* world (saved for that computer) */}
       <section className={`oz-blk ${reachable ? '' : 'oz-gone'}`} data-testid="root-world-block">
-        <h2>world</h2>
+        <h2>theme</h2>
         <WorldPicker current={current} disabled={!reachable} onPick={(w) => void pickWorld(w)} />
       </section>
 
@@ -514,7 +514,7 @@ function RootSettings({ rootId }: { rootId: string }) {
 
       {/* this computer */}
       <section className="oz-blk" data-testid="root-info-block">
-        <h2>this computer</h2>
+        <h2>this host</h2>
         <ul className="oz-kv">
           <li>
             <span>state</span>

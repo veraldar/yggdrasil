@@ -3,12 +3,12 @@
 no inbound port on the joined root. Deterministic on root/mock/mock_upstream.py.
 
 Default: the root <-> root leg rides WireGuard end to end (trunk/src/wg.rs). Each root runs a
-`bifrost-net wg` node; the brains only get URLs into it:
+`trunk wg` node; the brains only get URLs into it:
 
     hub box ──────────────────────────────────────────────────────┐        joined root ("mac")
     home brain  YGG_PEERS mac=http://127.0.0.1:<hub node>/_wg/mac   │        mac brain  YGG_PEERS home=http://127.0.0.1:<mac node>/_wg/local
       ▲ in-tunnel :80        hub node (key, roots.json pins mac)   │          ▲ in-tunnel :80   mac node (key; peer local = the hub's key)
-      └── udp wg_local ⇄ wg_relay ── bifrost-net bridge ──dial OUT──▶ ap ◀──wss /rootlink── root-dial.py --wg-udp/--wg-node (binary frames)
+      └── udp wg_local ⇄ wg_relay ── trunk bridge ──dial OUT──▶ ap ◀──wss /rootlink── root-dial.py --wg-udp/--wg-node (binary frames)
                                          ▲ TAP: every byte of mac's link as the VPS hands it to the bridge ([ap] rootlink = the tap)
 
 Walks the paths a deployment needs:
@@ -138,7 +138,7 @@ def bench(port, prefix, n=30):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin-root", default=os.path.join(YGG, "target", "release", "yggdrasil"))
-    ap.add_argument("--bin-trunk", default=os.path.join(TRUNK, "target", "release", "bifrost-net"))
+    ap.add_argument("--bin-trunk", default=os.path.join(TRUNK, "target", "release", "trunk"))
     ap.add_argument("--direct", action="store_true", help="dial the root-link listener directly (no access point)")
     ap.add_argument("--rekey", action="store_true", help="also hold the tunnel across WireGuard's 120 s rekey (≈200 s)")
     ap.add_argument("--plaintext", action="store_true", help="the OLD path: switchboard http ops (plaintext_http = true)")

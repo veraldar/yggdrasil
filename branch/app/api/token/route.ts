@@ -52,7 +52,7 @@ function whyUnavailable(): string | null {
   const mode = voiceModeWhy();
   if (mode) return mode;
   if (!LIVEKIT_URL || !API_KEY || !API_SECRET) {
-    return 'no LiveKit on this computer (LIVEKIT_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET unset)';
+    return 'no LiveKit on this root (LIVEKIT_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET unset)';
   }
   return null;
 }

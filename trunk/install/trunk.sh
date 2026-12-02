@@ -21,7 +21,7 @@
 #
 #   --name NAME          the server's DNS name (an A/AAAA record pointing at this server). Needed once.
 #   --version vX.Y.Z     which release of github.com/veraldar/yggdrasil (default: this script's own)
-#   --binary FILE        use this bifrost-net binary instead of downloading one
+#   --binary FILE        use this trunk binary instead of downloading one
 #   --port N             where the access point listens: 443 (default) — or, with --behind-proxy, the
 #                        loopback port your :443 router forwards to (default 4443)
 #   --behind-proxy       :443 already serves a website: listen on 127.0.0.1:<port>, read the client's real
@@ -43,7 +43,7 @@
 #   /etc/yggdrasil-trunk/cert.pem     the certificate (Let's Encrypt, made from that key with certbot --csr)
 #   /etc/yggdrasil-trunk/ap.toml      the access point's config: only the SHA-256 of the hub's token, no secret
 #   /etc/yggdrasil-trunk/trunk.conf   what you chose (name, port, mode) — re-runs read it
-#   /usr/local/lib/yggdrasil-trunk/   bifrost-net (+ sni-443.py with --behind-proxy)
+#   /usr/local/lib/yggdrasil-trunk/   trunk (+ sni-443.py with --behind-proxy)
 #   yggdrasil-trunk.service           the access point (DynamicUser; gets a copy of the key in its private /run dir)
 #   yggdrasil-trunk-cert.timer        daily: renews the certificate when a third of its life is left
 #   yggdrasil-trunk-update.timer      weekly: trunk.sh --update (a newer signed release, the same checks)
@@ -127,7 +127,7 @@ CONF=$ETC/trunk.conf
 KEY=$ETC/key.pem
 CERT=$ETC/cert.pem
 APTOML=$ETC/ap.toml
-BIN=$LIB/bifrost-net
+BIN=$LIB/trunk
 SELF=/usr/local/sbin/yggdrasil-trunk
 UNIT=yggdrasil-trunk.service
 UNIT_FILE=/etc/systemd/system/$UNIT
@@ -311,7 +311,7 @@ release_get() { # BASE ASSET OUT — download ASSET, check it against the verifi
   [ "$(sha256sum <"$3" | cut -c1-64)" = "$want" ] || { rm -f "$3"; die "$2 does not match SHA256SUMS — refusing to install it"; }
 }
 release_base() { if [ -n "$1" ]; then echo "$RELEASES/download/v${1#v}"; else echo "$RELEASES/latest/download"; fi; }
-installed_version() { confget BINARY | sed -n 's/^bifrost-net-\([0-9][0-9A-Za-z.+-]*\)-linux-.*/\1/p'; }
+installed_version() { confget BINARY | sed -n 's/^trunk-\([0-9][0-9A-Za-z.+-]*\)-linux-.*/\1/p'; }
 newer() { # A B — is version A newer than B? A pre-release is OLDER than its release: 0.9.1-rc.1 < 0.9.1
   [ "$1" = "$2" ] && return 1
   local a=${1%%-*} b=${2%%-*}
@@ -331,8 +331,8 @@ if [ $UPDATE = 1 ]; then
   [ "$(confget SOURCE)" = file ] && { say "update: the binary is your own file (--binary) — nothing to update"; exit 0; }
   release_sums "$(release_base "$VERSION")"
   NEWV=${VERSION#v}
-  [ -n "$NEWV" ] || NEWV=$(sed -n 's/^[0-9a-f]\{64\}  bifrost-net-\([0-9][0-9A-Za-z.+-]*\)-linux-[a-z0-9_]*$/\1/p' "$REL_DIR/SHA256SUMS" | head -1)
-  [ -n "$NEWV" ] || die "the release names no bifrost-net version"
+  [ -n "$NEWV" ] || NEWV=$(sed -n 's/^[0-9a-f]\{64\}  trunk-\([0-9][0-9A-Za-z.+-]*\)-linux-[a-z0-9_]*$/\1/p' "$REL_DIR/SHA256SUMS" | head -1)
+  [ -n "$NEWV" ] || die "the release names no trunk version"
   HAVE=$(installed_version)
   if [ -n "$HAVE" ] && ! newer "$NEWV" "$HAVE"; then
     if [ "$NEWV" = "$HAVE" ]; then say "update: $HAVE is the newest release — nothing to do"
@@ -494,7 +494,7 @@ say "yggdrasil trunk for $NAME ($( [ "$BEHIND" = 1 ] && echo "behind your :443 r
 # shellcheck disable=SC1091
 OS=$( . /etc/os-release 2>/dev/null; printf '%s|%s' " ${ID:-} ${ID_LIKE:-} " "${PRETTY_NAME:-unknown}" )
 case ${OS%%|*} in *" debian "*|*" ubuntu "*) ;; *) warn "made for Debian 11+ / Ubuntu 20.04+; this is ${OS#*|} — trying anyway" ;; esac
-# the release's bifrost-net is built on Debian 11: glibc 2.31 or newer, checked before anything is installed
+# the release's trunk is built on Debian 11: glibc 2.31 or newer, checked before anything is installed
 if [ -z "$BINARY" ]; then
   GLIBC=$(ldd --version 2>&1 | head -1 | grep -o '[0-9][0-9]*\.[0-9][0-9]*$' || true)
   if [ -z "$GLIBC" ] || [ "$(printf '%s\n%s\n' 2.31 "$GLIBC" | sort -V | head -1)" != 2.31 ]; then
@@ -512,7 +512,7 @@ if [ -n "$OWNER" ] && [ -n "$ADOPT_PID" ] && [ "$ADOPT_PID" != 0 ] &&
    ss -Hltnp "sport = :$PORT" 2>/dev/null | grep -q "pid=$ADOPT_PID,"; then
   OWNER=''   # the access point being adopted: stopped just before ours starts
 fi
-if [ -n "$OWNER" ] && ! { [ $OURS = 1 ] && [ "$OWNER" = bifrost-net ]; }; then
+if [ -n "$OWNER" ] && ! { [ $OURS = 1 ] && [ "$OWNER" = trunk ]; }; then
   if [ "$BEHIND" = 1 ]; then
     die "port $PORT (loopback, for the access point) is taken by '$OWNER' — pick another: --port N"
   fi
@@ -544,7 +544,7 @@ elif [ "$SOURCE" = file ] && [ -z "$VERSION" ] && [ -x "$BIN" ]; then
   say "binary: kept — installed from your own file (--version vX.Y.Z switches to a release)"
 else
   SOURCE=release
-  [ "$ARCH" = x86_64 ] || die "no release binary for $ARCH yet — build bifrost-net (cargo build --release in trunk/) and pass --binary FILE"
+  [ "$ARCH" = x86_64 ] || die "no release binary for $ARCH yet — build trunk (cargo build --release in trunk/) and pass --binary FILE"
   # which release: --version, else this script's own (stamped), else the latest — never older than installed
   WANTV=${VERSION#v}; WANTV=${WANTV:-$YGG_RELEASE}
   HAVE=$(installed_version)
@@ -559,10 +559,10 @@ else
      [ "$(sha256sum <"$0" | cut -c1-64)" != "$(sum_of trunk.sh)" ]; then
     die "this trunk.sh is not the one release v$YGG_RELEASE signed (its sha256 is not in SHA256SUMS) — download it again: $BASE/trunk.sh"
   fi
-  if [ -n "$WANTV" ]; then ASSET=bifrost-net-$WANTV-linux-$ARCH
-  else ASSET=$(sed -n "s/^[0-9a-f]\{64\}  \(bifrost-net-[0-9][0-9A-Za-z.+-]*-linux-$ARCH\)\$/\1/p" "$REL_DIR/SHA256SUMS" | head -1); fi
+  if [ -n "$WANTV" ]; then ASSET=trunk-$WANTV-linux-$ARCH
+  else ASSET=$(sed -n "s/^[0-9a-f]\{64\}  \(trunk-[0-9][0-9A-Za-z.+-]*-linux-$ARCH\)\$/\1/p" "$REL_DIR/SHA256SUMS" | head -1); fi
   WANT=$(sum_of "$ASSET")
-  [ -n "$ASSET" ] && [ -n "$WANT" ] || die "the release${WANTV:+ v$WANTV} has no bifrost-net for linux-$ARCH (signed SHA256SUMS)"
+  [ -n "$ASSET" ] && [ -n "$WANT" ] || die "the release${WANTV:+ v$WANTV} has no trunk for linux-$ARCH (signed SHA256SUMS)"
   if [ -x "$BIN" ] && [ "$(sha256sum <"$BIN" | cut -c1-64)" = "$WANT" ]; then
     NEWBIN=$BIN
   else
@@ -587,7 +587,7 @@ fi
 rollback() { # put the previous trunk back and restart it → 0 when it answers again
   [ "$HAVE_PREV" = 1 ] || return 1
   warn "putting back the trunk that ran before this run ($(sed -n 's/^BINARY=//p' "$PREV/trunk.conf" 2>/dev/null))"
-  install -m 755 "$PREV/bifrost-net" "$BIN.new" && mv -f "$BIN.new" "$BIN"
+  install -m 755 "$PREV/trunk" "$BIN.new" && mv -f "$BIN.new" "$BIN"
   if [ -f "$PREV/sni-443.py" ]; then install -m 755 "$PREV/sni-443.py" "$LIB/sni-443.py"; fi
   if [ -f "$PREV/ap.toml" ]; then install -m 644 "$PREV/ap.toml" "$APTOML"; fi
   if [ -f "$PREV/trunk.conf" ]; then install -m 644 "$PREV/trunk.conf" "$CONF"; fi
@@ -606,7 +606,7 @@ fi
 MISSING=$(ldd "$BIN" 2>/dev/null | sed -n 's/^[[:space:]]*\([^ ]*\) => not found.*/\1/p' | tr '\n' ' ' || true)
 if [ -n "$MISSING" ]; then
   if [ "$CHANGED" = 1 ] && rollback; then die "$GOTVER needs libraries this server lacks: $MISSING— the previous trunk is back and running"; fi
-  die "bifrost-net needs libraries this server lacks: $MISSING"
+  die "trunk needs libraries this server lacks: $MISSING"
 fi
 if ! "$BIN" ap-token >/dev/null 2>&1; then
   if [ "$CHANGED" = 1 ] && rollback; then die "$GOTVER does not run here — the previous binary is back and running"; fi
@@ -670,7 +670,7 @@ if [ "$FIREWALL" = 1 ]; then
   while read -r proto p n; do
     case $proto/$p in udp/68|udp/546) continue ;; esac            # DHCP replies: ufw lets them in already
     if [ "$proto" = tcp ]; then case $SSH_PORTS in *" $p "*) continue ;; esac; fi
-    case $n in bifrost-net) continue ;; esac                      # the trunk itself
+    case $n in trunk) continue ;; esac                      # the trunk itself
     if [ "$proto" = tcp ] && { [ "$p" = 80 ] || [ "$p" = 443 ]; }; then WEB="$WEB $p"; continue; fi
     OTHER="$OTHER $proto/$p($n)"
   done < <(listeners)
@@ -704,7 +704,7 @@ if [ -z "$OLDHASH" ] || [ $ROTATE = 1 ] || [ -e "$UNSHOWN" ]; then
   T2=$("$BIN" ap-token)
   TOKEN=$(sed -n 's/^token = "\([0-9a-f]*\)".*/\1/p' <<<"$T2")
   HASH=$(sed -n 's/^bridge_token_sha256 = "\([0-9a-f]*\)".*/\1/p' <<<"$T2")
-  [ ${#TOKEN} -ge 32 ] && [ ${#HASH} = 64 ] || die "bifrost-net ap-token gave no token"
+  [ ${#TOKEN} -ge 32 ] && [ ${#HASH} = 64 ] || die "trunk ap-token gave no token"
   : >"$UNSHOWN"
 else
   HASH=$OLDHASH
@@ -726,7 +726,7 @@ proxy_protocol = $( [ "$BEHIND" = 1 ] && echo true || echo false )
 # between the phone and your home computer, opaque here). On :443 it is told apart from TLS by its
 # first bytes (this listener: "ice" below; behind sni-443.py: its "ice" line) and rides this raw
 # forward to the home computer, which maps the name to its LiveKit.
-$(grep -aq 'ICE-TCP on this listener' "$BIN" && echo 'ice = "livekit-ice"' || echo '# (this bifrost-net predates "ice": voice needs sni-443.py in front)')
+$(grep -aq 'ICE-TCP on this listener' "$BIN" && echo 'ice = "livekit-ice"' || echo '# (this trunk predates "ice": voice needs sni-443.py in front)')
 
 [[ap.tcp]]
 name = "livekit-ice"
@@ -749,7 +749,7 @@ PRE='ExecStartPre=+/bin/sh -c '"'"'d=$$RUNTIME_DIRECTORY; install -m 400 -o "$$(
 put_unit "$UNIT_FILE" <<UNIT
 # GENERATED by trunk.sh. The access point of your yggdrasil trunk.
 [Unit]
-Description=yggdrasil trunk — the access point your phone and your computers reach ($NAME)
+Description=yggdrasil trunk — the access point your phone and your roots reach ($NAME)
 After=network-online.target
 Wants=network-online.target
 
@@ -1030,7 +1030,7 @@ if [ -n "$TOKEN" ]; then
   cat <<EOF
  Your trunk is up: https://$HOSTPORT
 
- On your home computer (the hub), run the installer with --trunk:
+ On your home root (the hub), run the installer with --trunk:
 
      bash install.sh --trunk
 

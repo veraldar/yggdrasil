@@ -16,7 +16,7 @@ every root that links to the trunk by itself (`YGG_PEERS_FROM`, below).
 
 **Change (trunk-wg, 2026-11-14): approving a join pins the machine's WireGuard key.** Brain
 calls between roots (`GET /root`, `session_start` on another root, reports home) now ride a
-WireGuard tunnel end to end between the two roots (`bifrost-net wg`, trunk/src/wg.rs). The hub's
+WireGuard tunnel end to end between the two roots (`trunk wg`, trunk/src/wg.rs). The hub's
 bridge and the access point only relay its datagrams. The joining machine makes its own key and
 sends the public half with the join (`wg_pub`). The approve page shows the key's fingerprint
 next to the code, so approving the code pins that key. The hub stores it in `roots.json` with a
@@ -76,14 +76,14 @@ Field details:
   `YGG_PEERS <hub>=http://127.0.0.1:<peer port>/local`. Do not name the hub brain `local`:
   joiners read that as an older hub and use `hub`.
 - `wg_pub` is the machine's WireGuard public key: canonical base64 of 32 bytes (what
-  `bifrost-net wg-key FILE` prints). Anything else answers `400`. A join without it is an older
+  `trunk wg-key FILE` prints). Anything else answers `400`. A join without it is an older
   joiner: it gets no tunnel.
 - `wg_fp` is the key's fingerprint, the same on every screen: the first 6 bytes of
-  sha256(the raw 32-byte key), hex, `xxxx-xxxx-xxxx`. `bifrost-net wg-key` prints it, the
+  sha256(the raw 32-byte key), hex, `xxxx-xxxx-xxxx`. `trunk wg-key` prints it, the
   joining machine shows it next to the code, the approve page shows it under the code
   (`data-testid="join-wg-fp"`). Reference: the all-zero key is `6668-7aad-f862`.
 - `wg` (in the approval, only when the machine sent `wg_pub` and the hub has a WireGuard node:
-  `BIFROST_WG_PUB_FILE` is readable) is `{public_key, hub_ip, ip, net}`: the hub node's public
+  `TRUNK_WG_PUB_FILE` is readable) is `{public_key, hub_ip, ip, net}`: the hub node's public
   key, its tunnel address (`.1` of the tree's range), this root's address, and the range
   (`10.x.y.0/24`). The joining side runs its node with `address = <ip>/<prefix>` and one peer,
   `local` = `public_key` at `hub_ip`, and writes `YGG_PEERS <hub>=http://127.0.0.1:<node
@@ -137,7 +137,7 @@ Approval still needs a paired device, so joins are a devices-mode feature.
    - an id already in `roots.json`;
    - an id that **any** device allowlist in `devices.json` already names, v1 or v2. A
      reused id would let an old device reach a machine nobody approved for it.
-2. **Mint 20 link tokens.** It runs `$BIFROST_NET_BIN rootlink mint --root <id> --dev
+2. **Mint 20 link tokens.** It runs `$TRUNK_BIN rootlink mint --root <id> --dev
    <approving device id> --roots <id> --secret <root_link_secret>` once per token. It uses
    execFile with no shell and an env holding only `PATH`, and checks the output shape. Using
    the trunk's CLI means the capsule format can never drift from the bridge's opener.
@@ -216,7 +216,7 @@ cookie or a Bearer token. A cross-site form or a framed `/join` page carries no 
 
 | env | meaning |
 |---|---|
-| `BIFROST_NET_BIN` | the bifrost-net binary (default `bifrost-net` on `PATH`) |
+| `TRUNK_BIN` | the trunk binary (default `trunk` on `PATH`) |
 | `BIFROST_ROOTLINK_SECRET_FILE` | a file holding the bridge's `root_link_secret`; used first if set |
 | `BIFROST_BRIDGE_CONFIG` | otherwise: the bridge's `bridge.toml`. The app reads its `root_link_secret` (one source of truth; the ladder uses this) |
 | `BIFROST_ROOTLINK_URL` | what the machine dials, e.g. `wss://ap.example.org:4443/rootlink` |
@@ -224,7 +224,7 @@ cookie or a Bearer token. A cross-site form or a framed `/join` page carries no 
 | `OPENCODE_URL` | the hub brain. Its `GET /root` `name` is handed out as `hub` |
 | `YGG_ROOT_NAME` | the hub brain's name. It is used for `hub` only when the brain does not answer or gives no plain name (default `hub`) |
 | `BIFROST_ROOTS_FILE` | the roots registry (default: `roots.json` next to `devices.json`) |
-| `BIFROST_WG_PUB_FILE` | the hub's WireGuard node's public key (`<key file>.pub`, written by `bifrost-net wg-key`). Unset or unreadable: approvals pin the key but hand back no `wg`, and the machine gets no tunnel |
+| `TRUNK_WG_PUB_FILE` | the hub's WireGuard node's public key (`<key file>.pub`, written by `trunk wg-key`). Unset or unreadable: approvals pin the key but hand back no `wg`, and the machine gets no tunnel |
 | `BIFROST_PUBLIC_URL` | base of `approve_url` and `poll_url`. It must be **https** wherever the poll crosses a network you do not own, because the poll carries the root credential |
 
 The bridge must have:
@@ -252,7 +252,7 @@ The hub brain (yggdrasil) should have:
 
 ## The tunnel (root ↔ root over WireGuard)
 
-Every root runs one `bifrost-net wg -c NODE.toml`: boringtun (the WireGuard protocol) with a
+Every root runs one `trunk wg -c NODE.toml`: boringtun (the WireGuard protocol) with a
 userspace TCP stack (smoltcp) on top. No TUN device and no privileges: the tunnel addresses
 exist only inside the node. It has two doors:
 - the **front door**, loopback only: `ANY http://127.0.0.1:<http>/_wg/<root>/<path>` is one
@@ -315,11 +315,11 @@ and AEAD). Sessions rekey on WireGuard's own timers (120 s).
 
 and its dialer adds `--wg-udp 127.0.0.1:<A> --wg-node 127.0.0.1:<B>` (trunk/scripts/root-dial.py).
 
-**join.sh does all of this on a joined machine.** It finds `bifrost-net` (`--net-bin`, the copy
+**join.sh does all of this on a joined machine.** It finds `trunk` (`--net-bin`, the copy
 it installed before, the repo's build, `~/.local/bin`, `PATH`), else downloads the release on
 Linux/WSL x86_64, checked against the release's `SHA256SUMS`: the root build
-`bifrost-net-root-<ver>-linux-x86_64` when the release carries one, else the full
-`bifrost-net-<ver>-linux-x86_64`, which needs `libopus0`. Else
+`trunk-root-<ver>-linux-x86_64` when the release carries one, else the full
+`trunk-<ver>-linux-x86_64`, which needs `libopus0`. Else
 (macOS, other CPUs, no release) it builds the ROOT build: `cargo build --release
 --no-default-features` in `trunk/` (into `trunk/target/root`), about a minute on 16 cores. The
 root build is the node, its keys and link-token minting only: no WebRTC, no audio, so no cmake
@@ -328,26 +328,26 @@ and no libopus, just a C compiler for ring. It makes `DIR/wg.key` (mode
 uses a fresh key, which replaces the old one only once it is approved. A root whose `root.json`
 has no key (joined before the tunnel), or whose key no longer matches it, joins again by itself:
 the owner approves once more. With the tunnel granted it writes `DIR/wg.toml` (the node's door
-and udp on the peer port, the dialer's udp on the brain port) and supervises `bifrost-net wg` as
+and udp on the peer port, the dialer's udp on the brain port) and supervises `trunk wg` as
 a third service: `yggdrasil-root-wg.service` (systemd --user), `org.veraldar.yggdrasil-root.wg`
 (launchd), or a third loop of the nohup supervisor. Without it (an older hub) it keeps the old
 plaintext peer port and says so.
 
 **The hub's node:** the same, without `address` and `[[wg.peer]]`, with `roots_file` (the app's
 `roots.json`) and `devices_file` (the app's `devices.json`); `udp` = the bridge's `wg_local`,
-`relay` = the bridge's `wg_relay`, `brain` = the hub brain. Its key: `bifrost-net wg-key
-<file>`; the app gets the public half (`<file>.pub`) through `BIFROST_WG_PUB_FILE`.
+`relay` = the bridge's `wg_relay`, `brain` = the hub brain. Its key: `trunk wg-key
+<file>`; the app gets the public half (`<file>.pub`) through `TRUNK_WG_PUB_FILE`.
 `install.sh --trunk` sets this up on the hub: the key `hub-wg.key` in its state directory, the
 node as `bifrost-wg.service` (door `127.0.0.1:7893`, udp 7894, the bridge's relay socket 7895 —
 `BIFROST_WG_*` in bifrost.env), the bridge's `wg_relay`/`wg_local`, the brain's
-`YGG_PEERS_FROM`/`YGG_PEERS_VIA` on the node and the app's `BIFROST_WG_PUB_FILE`.
+`YGG_PEERS_FROM`/`YGG_PEERS_VIA` on the node and the app's `TRUNK_WG_PUB_FILE`.
 
 ## Limits (known, not hidden)
 
 - **The root link secret is in argv.** The mint CLI takes `--secret` as an argument, so the
   secret is visible in `/proc/<pid>/cmdline` for the few milliseconds each mint runs. On a
   shared machine, mount `/proc` with `hidepid=2`. The clean fix is a `--secret-file` flag on
-  `bifrost-net rootlink mint`; this change leaves trunk/ untouched.
+  `trunk rootlink mint`; this change leaves trunk/ untouched.
 - **A restart loses joins in flight.** Pending joins and uncollected results live in memory.
   A restarted hub answers 404, and the machine runs join again. An approval collected by
   nobody leaves a root record with `delivered_at: null` that no one can use. The owner sees

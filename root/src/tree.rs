@@ -364,7 +364,7 @@ async fn run_remote(st: &AppState, caller: &str, name: &str, input: &Value) -> O
         }
         "session_close" => {
             if st.sessions.lock().unwrap().get(&target).is_some_and(crate::roots::is_root_main) {
-                return Some(err(format!("that is {root}'s MAIN — it is never closed from another computer")));
+                return Some(err(format!("that is {root}'s MAIN — it is never closed from another root")));
             }
             let reason = input["reason"].as_str().unwrap_or("closed");
             // another root's own work (adopted, or placed there by a third root): closed here only

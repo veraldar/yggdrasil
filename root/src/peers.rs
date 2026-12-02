@@ -1,6 +1,6 @@
 //! Roots (root-coord, 11-12): several yggdrasil roots — on one machine or many — work as one
 //! tree. A peer is just another root's HTTP API, reached over whatever private line carries it
-//! (the trunk: tailnet today, an SSH or bifrost-net line to the VPS). Nothing here knows the
+//! (the trunk: tailnet today, an SSH or `trunk` line to the VPS). Nothing here knows the
 //! transport; a peer is `name=url`.
 //!
 //! - A session started on a peer is a PROXY here (`info.remote = {root, id}`) under the asking

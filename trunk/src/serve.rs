@@ -16,7 +16,7 @@ use crate::relay::{self, RelayConfig};
 pub fn run(path: &str) -> Result<(), String> {
     let loaded = config::load(path)?;
     println!(
-        "bifrost-net '{}' starting (config: {})",
+        "trunk '{}' starting (config: {})",
         loaded.config.node.name, loaded.path
     );
     let lines = loaded.config.check()?;
@@ -121,7 +121,7 @@ pub fn run(path: &str) -> Result<(), String> {
         return Err("nothing to serve: enable [mesh] and/or [webrtc]".into());
     }
 
-    println!("bifrost-net serving — Ctrl-C to stop");
+    println!("trunk serving — Ctrl-C to stop");
     // park the main thread; relay/mesh threads do the work.
     // (systemd owns the lifecycle in deployment; default signal handling exits.)
     loop {

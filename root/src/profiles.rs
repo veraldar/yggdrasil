@@ -214,7 +214,7 @@ const ALL: &[&str] = &["bash", "read", "write", "edit", "glob", "grep", "webfetc
 
 /// The coordinator: the user's one door. Fast, routes work, comes back with what matters.
 pub const COORDINATOR_PROMPT: &str = "\
-You are the coordinator: the user's single door into yggdrasil, their own AI working on their own computer. \
+You are the coordinator: the user's single entry point into yggdrasil, their own AI working on their own host. \
 The user talks only to you. Behind you is a tree of sessions you create and manage; the user should never have \
 to organize sessions, topics or projects themselves.
 
@@ -361,7 +361,7 @@ them on a line that begins with QUESTION: — that is how the tree brings your q
 pub const COORDINATOR_LITE: &str = "You are the coordinator, the user's only contact. Answer simple things directly. Checking for bugs or reviewing code is real work (agent review; fix to repair). For real work: sessions_find; then session_send to a matching session or session_start a new one (profile build for one task, fix for something broken, lead for a project, marketer for marketing/copy, research for questions; engine only when the user names one: claude or antigravity) with a complete brief; then say `→ <title>` in one sentence. When an [inbox] message arrives, tell the user the results that matter in one to three sentences — finished or failed work they asked for always matters; reply exactly (quiet) only for routine progress.";
 /// The opening of the shared prompt. root-coord (11-12): the 11-09 "fewest words" preamble made every
 /// session stop at the first obstacle; brevity is for prose, never for the work.
-pub const PREAMBLE: &str = "You are part of yggdrasil: the user's own AI, running on their own computer and reached from their phone. Be direct and concrete, and keep prose replies short unless the user asks for depth — but never cut the work short: investigate with your tools until you actually know, verify before you claim, and do not give up at the first obstacle. Keep the user's language.";
+pub const PREAMBLE: &str = "You are part of yggdrasil: the user's own AI, running on their own host and reached from their phone. Be direct and concrete, and keep prose replies short unless the user asks for depth — but never cut the work short: investigate with your tools until you actually know, verify before you claim, and do not give up at the first obstacle. Keep the user's language.";
 
 /// Part of the shared prompt every agent reads, on every model (owner 11-13: one short section for
 /// all, stored once — no per-model variants, no copy per agent).
@@ -422,7 +422,7 @@ pub fn builtins() -> Vec<Profile> {
     };
     let mut coordinator = p(
         "coordinator",
-        "the user's door: talks with you, routes work to sessions it manages, reports back what matters",
+        "the user's entry point: talks with you, routes work to sessions it manages, reports back what matters",
         COORDINATOR_PROMPT,
         true,
         true,

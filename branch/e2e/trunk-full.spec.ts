@@ -110,7 +110,7 @@ const failed: string[] = [];
 /** the screens a failed step photographs (STATE/fail-<step>-<name>.png) */
 const screens: Array<[string, Page]> = [];
 // the box in this world has no LiveKit: voice really is not set up (lib/voice-token.ts)
-const VOICE_NA = /Voice isn't set up on your home computer — type instead/;
+const VOICE_NA = /Voice isn't set up on your home root — type instead/;
 /** the app's error box (components/app/error-box.tsx) — inside the page's <main>; Next's own
  *  route announcer (role=alert too, outside <main>) is not it */
 const errorBox = (page: Page) => page.locator('main [role="alert"]');

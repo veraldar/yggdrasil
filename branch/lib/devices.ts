@@ -1,8 +1,8 @@
 /**
- * Device registry — the S1 auth seam (v0.9 no-tailscale), full semantics.
+ * Device registry — the S1 auth seam (v0.9 no-VPN), full semantics.
  *
  * ONE json file (default `pwa/.devices.json`, chmod 600, gitignored) shared
- * with the bifrost-net bridge: the PWA mints / rotates / revokes, the bridge
+ * with the trunk bridge: the PWA mints / rotates / revokes, the bridge
  * only verifies. At rest there are ONLY sha256 hashes — a raw credential
  * leaves this process once (claim / refresh / mint response) and is never
  * written. sha256 is the right primitive here: every credential is 128-256

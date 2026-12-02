@@ -1,9 +1,9 @@
-# bifrost-net example config — explicit, never auto-detected.
-# Generate a keypair: bifrost-net keygen
+# trunk example config — explicit, never auto-detected.
+# Generate a keypair: trunk keygen
 
 [node]
 name = "bifrost-node"
-private_key = "REPLACE_WITH_bifrost-net_keygen_OUTPUT"
+private_key = "REPLACE_WITH_trunk_keygen_OUTPUT"
 
 # Private mesh: WireGuard protocol (boringtun), one UDP port.
 [mesh]

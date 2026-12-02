@@ -1,6 +1,6 @@
 //! The trunk's root ↔ root leg: brain-to-brain HTTP inside WireGuard, end to end between roots.
 //!
-//! Every root (the hub included) runs one `bifrost-net wg` node. It holds the root's WireGuard
+//! Every root (the hub included) runs one `trunk wg` node. It holds the root's WireGuard
 //! key (mode 600, never leaves it), a userspace TCP/IP stack (smoltcp) over boringtun tunnels,
 //! and two HTTP doors:
 //!   * the FRONT door, loopback only: `ANY http://127.0.0.1:<http>/_wg/<peer>/<path>` is one
@@ -33,9 +33,9 @@
 //! link that key is pinned to; inner packets only from the peer's own tunnel address.
 //!
 //! Joined root ↔ joined root: the hub's node publishes the tree's DIRECTORY (every pinned root:
-//! id, public key, tunnel address) at `GET /_wg/directory` on its in-tunnel door — only inside
+//! id, public key, tunnel address) at `GET /_wg/directory` on its in-tunnel listener — only inside
 //! the tunnel, so only to roots it pinned, and the answer is authenticated by the hub's key. The
-//! hub PUSHES every change of it (`PUT /_wg/directory` on each joined node's in-tunnel door, from
+//! hub PUSHES every change of it (`PUT /_wg/directory` on each joined node's in-tunnel listener, from
 //! `local` only), so a joined node drops a revoked root within about a second. A root that is
 //! itself revoked hears it the same way before its tunnel is cut: the hub keeps the revoked peer
 //! for at most LEAVE_GRACE, only to hand it an empty directory (nothing else crosses meanwhile).
@@ -74,7 +74,7 @@ use crate::switch::{self, HttpReply, HttpReq};
 /// Inner packets are at most this big (the WireGuard default: fits a 1500-byte path if a
 /// direct UDP leg is ever added; the ws relay itself has no limit).
 pub const MTU: usize = 1420;
-/// The in-tunnel door on every node's tunnel address.
+/// The in-tunnel listener on every node's tunnel address.
 pub const IN_TUNNEL_PORT: u16 = 80;
 /// How long a front-door call waits for the TCP connection through the tunnel (the
 /// WireGuard handshake rides inside this).
@@ -1453,7 +1453,7 @@ fn encode_request(peer: &str, req: &HttpReq) -> Vec<u8> {
     b
 }
 
-/// The in-tunnel door: one exchange from a peer, performed against this root's brain.
+/// The in-tunnel listener: one exchange from a peer, performed against this root's brain.
 /// `peer`: whose tunnel the exchange arrived in (its pinned key, its own tunnel address) — handed
 /// to the brain as `x-ygg-from`, with `x-ygg-via: wg`.
 fn serve_inbound(id: u64, rx: mpsc::Receiver<Ev>, ctl: Ctl, brain: Option<String>, agent: ureq::Agent, dir: Option<(Dir, [u8; 32])>, peer: String) {
@@ -1631,7 +1631,7 @@ fn serve_front(mut s: TcpStream, ctl: Ctl) {
     if r.raw_headers.iter().any(|(k, _)| {
         matches!(k.as_str(), "origin" | "forwarded" | "x-forwarded-for" | "x-real-ip") || k.starts_with("sec-fetch-")
     }) {
-        return write_reply(&mut s, &HttpReply::error(403, "the tunnel's front door serves this root's own brain only (no browsers, no proxies)"));
+        return write_reply(&mut s, &HttpReply::error(403, "the tunnel's front listener serves this root's own brain only (no browsers, no proxies)"));
     }
     let path = r.target.clone();
     let json_reply = |v: &Value| {
@@ -1884,7 +1884,7 @@ pub fn start(cfg: NodeConfig) -> Result<NodeHandle, String> {
     Ok(NodeHandle { http: http_bound, udp: udp_bound, public: public_bytes })
 }
 
-/// `bifrost-net wg -c NODE.toml` — run a node until killed.
+/// `trunk wg -c NODE.toml` — run a node until killed.
 pub fn run(path: &str) -> Result<(), String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
     let f: NodeFile = toml::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
@@ -1893,7 +1893,7 @@ pub fn run(path: &str) -> Result<(), String> {
     let beside = cfg.devices_file.as_deref().unwrap_or(&cfg.key_file).to_string();
     crate::meter::init("wg", crate::meter::dir_from_env(crate::meter::dir_beside(std::path::Path::new(&beside))));
     let h = start(cfg.clone())?;
-    println!("bifrost-net wg (config: {path})");
+    println!("trunk wg (config: {path})");
     // its own counters (frames, drops by kind, peers up) go into the minute line as they are
     // (cumulative since start; the report takes the differences)
     let front = h.http;
@@ -1914,15 +1914,15 @@ pub fn run(path: &str) -> Result<(), String> {
     });
     println!("  key {} (fp {}) — the private half stays in {}", B64.encode(h.public), fingerprint(&h.public), cfg.key_file);
     println!("  relay udp {} → {} (WireGuard datagrams in relay frames)", h.udp, cfg.relay);
-    println!("  front door http://{}/_wg/<root>/<path> (loopback) · GET /_wg lists the peers", h.http);
+    println!("  front listener http://{}/_wg/<root>/<path> (loopback) · GET /_wg lists the peers", h.http);
     match &cfg.brain {
-        Some(b) => println!("  in-tunnel door :{IN_TUNNEL_PORT} → brain {b}"),
-        None => println!("  in-tunnel door :{IN_TUNNEL_PORT} → no brain (answers 501)"),
+        Some(b) => println!("  in-tunnel listener :{IN_TUNNEL_PORT} → brain {b}"),
+        None => println!("  in-tunnel listener :{IN_TUNNEL_PORT} → no brain (answers 501)"),
     }
     if let Some(r) = &cfg.roots_file {
         println!("  peers: the pinned roots in {r} (approver live in {})", cfg.devices_file.as_deref().unwrap_or("-"));
     }
-    println!("bifrost-net wg serving — Ctrl-C to stop");
+    println!("trunk wg serving — Ctrl-C to stop");
     loop {
         std::thread::sleep(Duration::from_secs(3600));
     }

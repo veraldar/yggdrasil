@@ -107,7 +107,7 @@ const WORD: Record<string, string> = {
 export const engineWord = (e?: string | null) => (e && WORD[e]) || '';
 /** what each engine is, in one line (the settings page's engines block) */
 export const ENGINE_NOTE: Record<string, string> = {
-  root: "this computer's own models · tools checked by the brain",
+  root: "this root's own models · tools checked by the brain",
   claude: "Anthropic's CLI · its own tools · 5-hour quota",
   antigravity: "Google's CLI · its own tools and quota",
   opencode: 'its own tools and providers',

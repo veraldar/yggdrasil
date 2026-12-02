@@ -4,8 +4,8 @@
 The fake hub speaks the join contract over HTTPS with its own test CA (join.sh --cacert):
   POST /api/roots/join · GET <poll_url> (x-join-secret) · POST /api/roots/<id>/tokens (x-root-secret)
 It learns the machine's WireGuard key (wg_pub) and grants the tunnel (`wg`: its key + addresses), so
-join.sh writes and runs this root's `bifrost-net wg` node; and it serves a fake GitHub release
-(/releases/latest/download/SHA256SUMS + .sig + bifrost-net-<ver>-linux-x86_64) for the download path,
+join.sh writes and runs this root's `trunk wg` node; and it serves a fake GitHub release
+(/releases/latest/download/SHA256SUMS + .sig + trunk-<ver>-linux-x86_64) for the download path,
 signed by a throwaway test key that the scripts trust through YGG_RELEASE_TEST_SIGNERS (tests only).
 and serves the trunk's root link on wss://localhost:<port>/rootlink: it checks the single-use link
 token, answers root-link.ok, sends root.ping and waits for root.pong — which the REAL root-dial.py only
@@ -809,12 +809,12 @@ def run_tests(hub, new_env, tmp):
     br = wait_for(lambda: (brain_root(a.brain_port) or {}).get("name") == rid2, 20)
     check("rejoin: the brain now answers as the new root", br)
 
-    # --- the release download (Linux/WSL x86_64): bifrost-net-<ver>-linux-x86_64 checked against SHA256SUMS
-    print("\n[release] bifrost-net from the (fake) GitHub release, checked against SHA256SUMS", flush=True)
+    # --- the release download (Linux/WSL x86_64): trunk-<ver>-linux-x86_64 checked against SHA256SUMS
+    print("\n[release] trunk from the (fake) GitHub release, checked against SHA256SUMS", flush=True)
     trunk = os.path.join(os.path.dirname(os.path.dirname(HERE)), "trunk", "target")
-    full = open(os.path.join(trunk, "release", "bifrost-net"), "rb").read()
-    full_asset = "bifrost-net-0.9.9-test-linux-x86_64"
-    root_path = os.path.join(trunk, "root", "release", "bifrost-net")     # where join.sh builds the root build
+    full = open(os.path.join(trunk, "release", "trunk"), "rb").read()
+    full_asset = "trunk-0.9.9-test-linux-x86_64"
+    root_path = os.path.join(trunk, "root", "release", "trunk")     # where join.sh builds the root build
     sign, signers = test_key(tmp)
     tenv = dict(os.environ, YGG_RELEASE_TEST_SIGNERS=signers)
 
@@ -848,10 +848,10 @@ def run_tests(hub, new_env, tmp):
           fr.stdout + fr.stderr)
     asset, data = full_asset, full
     if os.path.exists(root_path):   # a release that also ships the root build: joined roots take that one
-        asset, data = "bifrost-net-root-0.9.9-test-linux-x86_64", open(root_path, "rb").read()
+        asset, data = "trunk-root-0.9.9-test-linux-x86_64", open(root_path, "rb").read()
         publish({asset: data, full_asset: full})
         fr = fetch(out)
-        check("release: with a root build in it (bifrost-net-root-…), fetch-net takes that one (no libopus needed)",
+        check("release: with a root build in it (trunk-root-…), fetch-net takes that one (no libopus needed)",
               fr.returncode == 0 and fr.stdout.strip() == asset and open(out, "rb").read() == data, fr.stdout + fr.stderr)
     hub.release[asset] = data[:-1] + bytes([data[-1] ^ 1])
     fr = fetch(out + "2")
@@ -859,14 +859,14 @@ def run_tests(hub, new_env, tmp):
           fr.returncode == 1 and "does not match SHA256SUMS" in fr.stderr and not os.path.exists(out + "2"), fr.stderr)
     hub.release[asset] = data
     z = new_env("zulu")
-    fake = os.path.join(tmp, "zulu", "bifrost-net")
+    fake = os.path.join(tmp, "zulu", "trunk")
     with open(fake, "w") as fh:
         fh.write("#!/bin/sh\necho '%s: error while loading shared libraries: libopus.so.0: cannot open shared object "
                  "file: No such file or directory' >&2\nexit 127\n" % fake)
     os.chmod(fake, 0o755)
     joins0 = hub.counts["join"]
     rc = z.run(z.first_args() + ["--net-bin", fake])
-    check("a bifrost-net that cannot load (no libopus): exit 1, the package named, no join request",
+    check("a trunk that cannot load (no libopus): exit 1, the package named, no join request",
           rc == 1 and "cannot start" in z.out() and "libopus0" in z.out() and hub.counts["join"] == joins0, "rc=%s" % rc)
 
     bootstrap_test(hub, new_env, tmp)

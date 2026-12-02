@@ -1,3 +1,5 @@
+> Note: `bifrost-net` is the old name of the binary now called `trunk`; this file keeps the name it was written under.
+
 # bifrost-net — M0 findings
 
 **Mission**: de-risk spike for the sovereign access point (docs/vision.md,
@@ -462,7 +464,7 @@ a real VPS provider's firewall and DNS, IPv6 end to end, voice over the trunk (n
 
 Until now the VPS (TLS ends there) and the hub's bridge could read every brain call between
 roots: the switchboard carried them as `http` ops with the body in base64. Now each root runs a
-`bifrost-net wg` node (trunk/src/wg.rs): boringtun + a userspace TCP stack (smoltcp), no TUN, no
+`trunk wg` node (trunk/src/wg.rs): boringtun + a userspace TCP stack (smoltcp), no TUN, no
 privileges. The brain only gets URLs (`/_wg/<root>/…` on the node's loopback front door) and is
 unchanged. The datagrams ride the root link as binary ws frames; the bridge relays them by
 address (root → root under the claim law, root ↔ the hub's node over a loopback UDP pair) and
@@ -501,8 +503,8 @@ roots linked for hours (only the node restart is simulated).
 ### Real machines: join.sh, the directory, macOS (trunk-wg, 2026-11-14, later)
 
 - **join.sh runs the node.** It finds or downloads (Linux/WSL x86_64, SHA256SUMS) or builds
-  (macOS) `bifrost-net`, makes the key before the join, shows the fingerprint, and supervises
-  `bifrost-net wg` as a third service (systemd --user, launchd, nohup). A keyless root re-joins
+  (macOS) `trunk`, makes the key before the join, shows the fingerprint, and supervises
+  `trunk wg` as a third service (systemd --user, launchd, nohup). A keyless root re-joins
   by itself. join-test.sh's fake hub learns the key and grants the tunnel; it also serves a fake
   release, and a tampered asset is refused.
 - **`NET_SRC=$(find_net)` ended join.sh in silence** when no binary was found: the function's last
@@ -524,7 +526,7 @@ roots linked for hours (only the node restart is simulated).
   rootlink mint only: no cmake, no libopus (in `rust:1-bookworm`, which has neither, it builds in
   50 s while the full build fails in audiopus_sys); 69 s clean here, 4.8 MB, links only libc.
   join.sh builds that one wherever it builds (macOS; Linux when the release cannot be fetched),
-  into `trunk/target/root`, and a release may ship it as `bifrost-net-root-<ver>-linux-<arch>`
+  into `trunk/target/root`, and a release may ship it as `trunk-root-<ver>-linux-<arch>`
   (join.sh prefers it: no libopus0 needed).
 - **Joined roots reach each other through a directory, not the claim.** The hub's node serves
   `/_wg/directory` inside the tunnel; joined nodes refresh it every 5 s and drop a copy older than
@@ -612,7 +614,7 @@ that join (each its brain on its own mock, its node from the ROOT build, root-di
 ## The trunk meter (trunk-obs, 2026-11-23) — proposal v2, accepted by the owner 11-23 13:48
 
 Passive counts and timings, never content, kept at home. One module (`src/meter.rs`) in every
-`bifrost-net` process: counters/peaks/levels/latency histograms as statics (an atomic add once per
+`trunk` process: counters/peaks/levels/latency histograms as statics (an atomic add once per
 connection, nothing per packet), one minute line per process, event lines behind a bounded queue
 (full = dropped and counted). No config key (every config is `deny_unknown_fields`, a rollback must
 keep starting): on by default; `BIFROST_OBS=off`, `BIFROST_OBS_DIR`. Files beside the device

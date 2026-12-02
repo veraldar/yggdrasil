@@ -17,17 +17,17 @@
 #
 # dist/VERSION/
 #   yggdrasil-VERSION-linux-x86_64.tar.gz   everything a home computer or another root needs, prebuilt (glibc 2.31+):
-#       bin/ yggdrasil · bifrost-net (full) · bifrost-net-root (root build: no WebRTC/audio, no libopus)
+#       bin/ yggdrasil · trunk (full) · trunk-root (root build: no WebRTC/audio, no libopus)
 #            livekit-server (install.sh's LIVEKIT_VERSION, sha256-checked) · node (official Node 24, sha256-checked)
 #       branch/ the BUILT app (Next standalone + server.mjs) · branch/voice/ the voice agent's source + uv.lock
 #       edge/ the local speech server · root/install/ · trunk/install/trunk.sh · trunk/deploy/sni-443.py
 #       trunk/scripts/root-dial.py · RELEASE (what is inside) · RELEASE-KEY.pub · allowed_signers
 #   install.sh · join.sh · trunk.sh         the three entry points, standalone (each pinned to VERSION)
-#   bifrost-net-VERSION-linux-x86_64        the trunk's binary (trunk.sh on the VPS fetches only this)
-#   bifrost-net-root-VERSION-linux-x86_64   the root build (older join.sh fetch it alone)
+#   trunk-VERSION-linux-x86_64        the trunk's binary (trunk.sh on the VPS fetches only this)
+#   trunk-root-VERSION-linux-x86_64   the root build (older join.sh fetch it alone)
 #   sni-443.py                              the :443 router trunk.sh --behind-proxy installs
 #   yggdrasil-VERSION-macos-aarch64.tar.gz  (--mac-host) a joined root on an Apple-silicon Mac: bin/ yggdrasil ·
-#       bifrost-net-root, root/install/, trunk/scripts/root-dial.py, RELEASE, RELEASE-KEY.pub, allowed_signers
+#       trunk-root, root/install/, trunk/scripts/root-dial.py, RELEASE, RELEASE-KEY.pub, allowed_signers
 #   Veraldar-Setup-VERSION.exe              the Windows installer (scripts/build-win.sh; embeds this join.sh)
 #   SHA256SUMS · SHA256SUMS.sig             an OpenSSH signature (ssh-keygen -Y sign -n yggdrasil-release)
 #
@@ -197,7 +197,7 @@ fi
 # --------------------------------------------------------------------------------- the binaries
 if [ $BUILD = 1 ]; then
   # built on Debian 11 (glibc 2.31): the binaries then run on Debian 11+ / Ubuntu 20.04+ (the installers check it)
-  say "rust: yggdrasil, bifrost-net (full), bifrost-net (root build) — docker rust:1-bullseye (glibc 2.31)"
+  say "rust: yggdrasil, trunk (full), trunk (root build) — docker rust:1-bullseye (glibc 2.31)"
   printf 'FROM rust:1-bullseye\nRUN apt-get update -qq && apt-get install -y -qq --no-install-recommends libopus-dev pkg-config >/dev/null && rm -rf /var/lib/apt/lists/*\n' |
     docker build -q -t ygg-release-build:bullseye - >/dev/null
   docker run --rm -v "$SRC:/src" -v "$CACHE/cargo:/usr/local/cargo/registry" -v "$CACHE/target-bullseye:/target" \
@@ -230,7 +230,7 @@ if [ $BUILD = 1 ]; then rm -rf "$MAC"; fi
 # --no-build --mac-host: the Mac part alone, from the same cached sources, when it is not there for this build
 if [ -n "$MAC_HOST" ] && { [ $BUILD = 1 ] || [ "$(cat "$MAC/commit" 2>/dev/null)" != "$(cat "$CACHE/commit")" ]; }; then
   rm -rf "$MAC"
-  say "macOS arm64: yggdrasil + bifrost-net (root build), cargo on $MAC_HOST (~/$MREM)"
+  say "macOS arm64: yggdrasil + trunk (root build), cargo on $MAC_HOST (~/$MREM)"
   [ "$(ssh -o BatchMode=yes -o ConnectTimeout=15 "$MAC_HOST" 'uname -sm')" = "Darwin arm64" ] || die "$MAC_HOST: not an Apple-silicon Mac, or ssh does not answer"
   tar -C "$SRC" -cf - root trunk | ssh -o BatchMode=yes "$MAC_HOST" "rm -rf ~/$MREM/src && mkdir -p ~/$MREM/src && tar -xf - -C ~/$MREM/src" ||
     die "could not copy the sources to $MAC_HOST"
@@ -241,9 +241,9 @@ if [ -n "$MAC_HOST" ] && { [ $BUILD = 1 ] || [ "$(cat "$MAC/commit" 2>/dev/null)
     sw_vers -productVersion >\$B/macos-version; rustc --version >\$B/rustc-version" || die "the macOS build failed on $MAC_HOST"
   mkdir -p "$MAC"
   scp -q -o BatchMode=yes "$MAC_HOST:$MREM/target/root/release/yggdrasil" "$MAC/yggdrasil" &&
-    scp -q -o BatchMode=yes "$MAC_HOST:$MREM/target/trunk-root/release/bifrost-net" "$MAC/bifrost-net-root" &&
+    scp -q -o BatchMode=yes "$MAC_HOST:$MREM/target/trunk-root/release/trunk" "$MAC/trunk-root" &&
     scp -q -o BatchMode=yes "$MAC_HOST:$MREM/macos-version" "$MAC_HOST:$MREM/rustc-version" "$MAC/" || die "could not pull the macOS binaries back"
-  for b in yggdrasil bifrost-net-root; do
+  for b in yggdrasil trunk-root; do
     case $(file -b "$MAC/$b") in   # "Mach-O 64-bit executable arm64" (macOS) · "Mach-O 64-bit arm64 executable, …" (Linux)
       Mach-O\ 64-bit*arm64*) case $(file -b "$MAC/$b") in *executable*) ;; *) die "macOS $b is not an executable: $(file -b "$MAC/$b")" ;; esac ;;
       *) die "macOS $b is not a Mach-O arm64 executable: $(file -b "$MAC/$b")" ;;
@@ -252,7 +252,7 @@ if [ -n "$MAC_HOST" ] && { [ $BUILD = 1 ] || [ "$(cat "$MAC/commit" 2>/dev/null)
   cat "$CACHE/commit" >"$MAC/commit"
 fi
 MAC_OK=0
-[ -x "$MAC/yggdrasil" ] && [ -x "$MAC/bifrost-net-root" ] && [ "$(cat "$MAC/commit" 2>/dev/null)" = "$(cat "$CACHE/commit")" ] && MAC_OK=1
+[ -x "$MAC/yggdrasil" ] && [ -x "$MAC/trunk-root" ] && [ "$(cat "$MAC/commit" 2>/dev/null)" = "$(cat "$CACHE/commit")" ] && MAC_OK=1
 
 # node: the newest 24.x (or NODE_VERSION), checked against nodejs.org's SHASUMS256.txt
 NODE_VERSION=${NODE_VERSION:-$(curl -fsSL https://nodejs.org/dist/index.json | python3 -c \
@@ -294,8 +294,8 @@ say "stage $STAGE"
 rm -rf "$STAGE"; mkdir -p "$STAGE"/{bin,branch,edge,root/install,trunk/install,trunk/deploy,trunk/scripts}
 T=$CACHE/target-bullseye
 install -m 755 "$T/root/release/yggdrasil" "$STAGE/bin/yggdrasil"
-install -m 755 "$T/trunk/release/bifrost-net" "$STAGE/bin/bifrost-net"
-install -m 755 "$T/trunk-root/release/bifrost-net" "$STAGE/bin/bifrost-net-root"
+install -m 755 "$T/trunk/release/trunk" "$STAGE/bin/trunk"
+install -m 755 "$T/trunk-root/release/trunk" "$STAGE/bin/trunk-root"
 tar -xJf "$CACHE/dl/$NTAR" -C "$TMPDIR" "node-$NODE_VERSION-linux-x64/bin/node" "node-$NODE_VERSION-linux-x64/LICENSE"
 install -m 755 "$TMPDIR/node-$NODE_VERSION-linux-x64/bin/node" "$STAGE/bin/node"
 install -m 644 "$TMPDIR/node-$NODE_VERSION-linux-x64/LICENSE" "$STAGE/bin/node.LICENSE"
@@ -352,7 +352,7 @@ if [ $MAC_OK = 1 ]; then
   say "stage $MSTAGE (macOS arm64)"
   mkdir -p "$MSTAGE"/{bin,root/install,trunk/scripts}
   install -m 755 "$MAC/yggdrasil" "$MSTAGE/bin/yggdrasil"
-  install -m 755 "$MAC/bifrost-net-root" "$MSTAGE/bin/bifrost-net-root"
+  install -m 755 "$MAC/trunk-root" "$MSTAGE/bin/trunk-root"
   cp -a "$STAGE/root/install/." "$MSTAGE/root/install/"
   install -m 755 "$STAGE/trunk/scripts/root-dial.py" "$MSTAGE/trunk/scripts/root-dial.py"
   install -m 644 "$STAGE/LICENSE" "$STAGE/RELEASE-KEY.pub" "$STAGE/allowed_signers" "$MSTAGE/"
@@ -372,8 +372,8 @@ tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$EPOCH" -C "$(dirn
 install -m 755 "$STAGE/root/install/install.sh" "$OUT/install.sh"
 install -m 755 "$STAGE/root/install/join.sh" "$OUT/join.sh"
 install -m 755 "$STAGE/trunk/install/trunk.sh" "$OUT/trunk.sh"
-install -m 755 "$STAGE/bin/bifrost-net" "$OUT/bifrost-net-$VERSION-linux-x86_64"
-install -m 755 "$STAGE/bin/bifrost-net-root" "$OUT/bifrost-net-root-$VERSION-linux-x86_64"
+install -m 755 "$STAGE/bin/trunk" "$OUT/trunk-$VERSION-linux-x86_64"
+install -m 755 "$STAGE/bin/trunk-root" "$OUT/trunk-root-$VERSION-linux-x86_64"
 install -m 644 "$STAGE/trunk/deploy/sni-443.py" "$OUT/sni-443.py"
 if [ $MAC_OK = 1 ]; then
   tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$EPOCH" -C "$(dirname "$MSTAGE")" -cf - "yggdrasil-$VERSION" |

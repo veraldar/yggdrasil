@@ -4,7 +4,7 @@ Status: built in v0.9.0 (release/v0.9.0). Review law: `docs/reviews/agi-roadmap-
 Part 15 (GO-WITH-CHANGES). This spec is what the code does; `RELEASE-REPORT.md` says what
 is proven and what is not.
 
-In this tree the app half lives in `branch/` and the bridge half in `trunk/` (bifrost-net, v0.9 merged).
+In this tree the app half lives in `branch/` and the bridge half in `trunk/` (trunk, v0.9 merged).
 
 **Additions in this tree** (not in v0.9.0): `/bridge` pins the QR's box key too (same rule as
 `/p2p`); the user's own access point is configuration (`BIFROST_TURN_*`, `branch/lib/ice.ts`,
@@ -19,7 +19,7 @@ where to dial. Redeeming the code mints the phone's credentials and lands it on 
 door for a device that never walked it (the door ends in MAIN), the session list for one that
 did — never straight into MAIN, which would skip the door. From
 then on every request carries a short-lived, region-bound access token, and the optional
-direct transport (WebRTC data channel to the bifrost-net bridge) refuses any peer that does
+direct transport (WebRTC data channel to the trunk bridge) refuses any peer that does
 not hold the key the QR pinned. Any device, or the box console, can revoke a device or pull
 the kill-switch, which severs every live connection within a second.
 
@@ -143,7 +143,7 @@ the kill-switch, which severs every live connection within a second.
 
 When the phone is not on the box's LAN:
 
-1. The user rents a small server (their account, their country). `bifrost-net serve` runs
+1. The user rents a small server (their account, their country). `trunk serve` runs
    there as the **access point** — mesh (boringtun / WireGuard protocol) + UDP relay.
 2. The box dials OUT to the access point over the mesh and keeps the tunnel alive
    (invariant 1). Nothing listens on the box's internet side.
@@ -169,7 +169,7 @@ live peer on its next sweep. Recovery = scan a fresh QR. Measured: severed in ~0
 
 - Box: `node server.mjs` with `BIFROST_AUTH=devices`, `BIFROST_DEVICES_FILE`,
   `BIFROST_PUBLIC_URL=http://<lan-ip>:<port>`, `BIFROST_BRIDGE_URL`, optional
-  `BIFROST_ADMIN_TOKEN`; and `bifrost-net bridge -c bridge.toml` with `tokens_file` = the
+  `BIFROST_ADMIN_TOKEN`; and `trunk bridge -c bridge.toml` with `tokens_file` = the
   same registry, `dtls_cert_file`, `public_url`, `candidates = ["<lan-ip>"]`,
   `media = "<lan-ip>:<port>"`.
 - Pair: open `/pair` on the box's own screen → scan with the phone.
