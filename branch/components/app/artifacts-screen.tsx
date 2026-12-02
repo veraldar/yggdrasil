@@ -32,6 +32,7 @@ import {
   markSeen,
   seenInit,
 } from '@/lib/artifact-read';
+import { openLabel } from '@/lib/artifact-refs';
 import { type ThumbTicket, thumbQueue } from '@/lib/thumb-queue';
 import { useCopyLink } from '@/lib/copy-link';
 import { useRootWorld } from '@/lib/worlds';
@@ -125,9 +126,22 @@ function Viewer({ file, src }: { file: Entry; src: string }) {
   if (kind === 'audio') {
     return <audio controls src={src} className="w-full" preload="metadata" />;
   }
+  if (kind === 'video') {
+    // a film plays here (it fell to the text path: "loading…" for ever — owner 12-02, "so do other artifacts")
+    return (
+      <video
+        controls
+        playsInline
+        preload="metadata"
+        src={src}
+        className="max-h-[calc(100dvh-10rem)] w-full border border-[var(--oz-border)]"
+      />
+    );
+  }
   if (kind === 'pdf') {
     return (
-      <a href={src} target="_blank" rel="noreferrer" className="oz-chip text-[var(--oz-info)]">
+      // in this window: a new tab on the phone holds none of the app's cookies (owner 12-02)
+      <a href={src} className="oz-chip text-[var(--oz-info)]">
         <LineIcon name="artifact" size={13} />
         {file.name} — tap to view
       </a>
@@ -461,16 +475,17 @@ function Gallery({ root }: { root: string }) {
                   <SourceTag f={f} />
                 </div>
               </button>
-              {/* tap = here; corner keys = new tab, copy link. Sibling overlays —
-                  nested buttons are invalid and break the tap */}
+              {/* tap = here; corner keys = the file itself full screen (this window — a new tab
+                  on the phone holds none of the app's cookies, owner 12-02), copy link. Sibling
+                  overlays — nested buttons are invalid and break the tap */}
               <div className="absolute top-1.5 right-1.5 z-10 flex gap-1">
                 <button
                   onClick={() => {
                     markSeen(seenName(f.name), f.mtime);
                     touch();
-                    window.open(srcOf(f.name), '_blank', 'noopener');
+                    window.location.assign(srcOf(f.name));
                   }}
-                  aria-label={`open ${f.name} in new tab`}
+                  aria-label={openLabel(f.name)}
                   className="oz-k sm text-[var(--oz-text)]"
                 >
                   <LineIcon name="external" size={12} />

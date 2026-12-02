@@ -42,7 +42,7 @@ async function seedSessionWithReply(title: string, replyText: string): Promise<s
   const msg = await fetch(`${OC}/session/${id}/message`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ parts: [{ type: 'text', text: `reply with exactly: ${replyText}` }] }),
+    body: JSON.stringify({ parts: [{ type: 'text', text: `reply verbatim: ${replyText}` }] }),
   });
   expect(msg.ok, `seed message → ${msg.status}`).toBe(true);
   return `/session/${title}?id=${id}`;
@@ -71,11 +71,11 @@ test.describe('clipboard allowed', () => {
     const key = card.getByTestId('artifact-copy-key');
     await expect(key).toBeVisible();
 
-    // the key sits in the card's top-right corner beside "open in new tab", thumb-sized
+    // the key sits in the card's top-right corner beside "open", thumb-sized
     const [cBox, kBox, tabBox] = await Promise.all([
       card.boundingBox(),
       key.boundingBox(),
-      card.getByRole('button', { name: `open ${name} in new tab` }).boundingBox(),
+      card.getByRole('button', { name: `open ${name}`, exact: true }).boundingBox(),
     ]);
     expect(cBox && kBox && tabBox).toBeTruthy();
     if (cBox && kBox && tabBox) {

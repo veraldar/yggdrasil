@@ -99,7 +99,7 @@ test('html thumbnail opens full-screen view page', async ({ page }) => {
   made.push(hn);
   await writeFile(path.join(DIR, hn), '<h1>view page payload</h1>');
   await page.reload();
-  // anchored: the card also has a sibling "open … in new tab" corner button
+  // anchored: the card also has a sibling "open …" corner button
   const card = page.getByRole('button', { name: new RegExp(`^${hn}$`) });
   await expect(card).toBeVisible();
   // tap → straight to the raw artifact URL, browser renders it full screen
@@ -110,19 +110,25 @@ test('html thumbnail opens full-screen view page', async ({ page }) => {
   await expect(page).toHaveURL(/\/artifacts$/);
 });
 
-test('card corner opens the raw artifact in a new tab', async ({ page }) => {
+test('card corner opens the raw artifact in place — never a new tab', async ({ page }) => {
+  // a new tab on the phone is a browsing context without the app's cookies: the owner's 12-02
+  // tap read {"error":"device token required"} there (e2e/artifact-tap.spec.ts)
   await page.goto('/artifacts');
   await mercyDone(page);
-  const hn = `e2e-newtab-${Date.now().toString(36)}.html`;
+  const hn = `e2e-corner-${Date.now().toString(36)}.html`;
   made.push(hn);
-  await writeFile(path.join(DIR, hn), '<p>new tab payload</p>');
+  await writeFile(path.join(DIR, hn), '<p>corner payload</p>');
   await page.reload();
-  const corner = page.getByRole('button', { name: new RegExp(`open ${hn} in new tab`) });
+  const corner = page.getByRole('button', { name: `open ${hn}`, exact: true });
   await expect(corner).toBeVisible();
-  const [popup] = await Promise.all([page.waitForEvent('popup'), corner.click()]);
-  await expect(popup).toHaveURL(new RegExp(`/api/artifact/${hn}$`));
-  await expect(popup.getByText('new tab payload')).toBeVisible();
-  // the gallery page itself never navigated
+  let popups = 0;
+  page.context().on('page', () => popups++);
+  await corner.click();
+  await expect(page).toHaveURL(new RegExp(`/api/artifact/${hn}$`));
+  await expect(page.getByText('corner payload')).toBeVisible();
+  expect(popups, 'no new tab').toBe(0);
+  // back is the gallery again
+  await page.goBack();
   await expect(page).toHaveURL(/\/artifacts$/);
 });
 

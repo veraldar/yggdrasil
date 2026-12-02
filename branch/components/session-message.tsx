@@ -6,7 +6,7 @@ import { Streamdown } from 'streamdown';
 import { LineIcon } from '@/components/line-icon';
 import { Marked } from '@/components/marked';
 import { inSideScroller } from '@/lib/swipe-guard';
-import { artifactName, artifactRefs, openInNewTabLabel } from '@/lib/artifact-refs';
+import { artifactName, artifactRefs, openLabel } from '@/lib/artifact-refs';
 import { useCopyLink } from '@/lib/copy-link';
 import { type FileChip, fmtSize } from '@/lib/file-ref';
 import { type RouteTarget, linkRouteTags } from '@/lib/route-tags';
@@ -43,7 +43,12 @@ export function senderName(f: Sender): string {
 
 /** Markdown links: a session of this box (`/session/…`, the route tags)
  *  opens in place — the phone app never spawns a browser tab for its own
- *  pages; any other link keeps Streamdown's own look and opens outside. */
+ *  pages. Nor for its own files: an address of this box (`/api/artifact/…`)
+ *  opens in this window too, where the device cookie and the pinned channel
+ *  are. A new tab is a browsing context the phone may hand to a browser that
+ *  holds none of the app's cookies — the owner's 12-02 18:17 tap opened
+ *  `{"error":"device token required"}` there (e2e/artifact-tap.spec.ts).
+ *  Any other link keeps Streamdown's own look and opens outside. */
 function MdLink({ href, children, className, ...rest }: ComponentProps<'a'> & { node?: unknown }) {
   delete rest.node;
   if (href?.startsWith('/session/')) {
@@ -53,6 +58,7 @@ function MdLink({ href, children, className, ...rest }: ComponentProps<'a'> & { 
       </Link>
     );
   }
+  const own = !!href && href.startsWith('/') && !href.startsWith('//');
   return (
     <a
       {...rest}
@@ -61,7 +67,7 @@ function MdLink({ href, children, className, ...rest }: ComponentProps<'a'> & { 
       data-incomplete={href === 'streamdown:incomplete-link'}
       data-streamdown="link"
       rel="noreferrer"
-      target="_blank"
+      target={own ? undefined : '_blank'}
     >
       {children}
     </a>
@@ -77,10 +83,12 @@ function htmlBlocks(text: string): string[] {
   return out;
 }
 
-/** Small corner button inside an inline artifact preview that opens the
- *  artifact in a new browser tab — matches the artifacts list page's corner
- *  button (components/app/artifacts-screen.tsx). */
-function OpenTabLink({
+/** Small corner key inside an inline artifact preview that opens the artifact
+ *  full screen — in this window (back = the chat), never a new tab: on the phone
+ *  a new tab is a browsing context without the app's cookies (the owner's 12-02
+ *  tap read `{"error":"device token required"}` there). Matches the artifacts
+ *  list page's corner key (components/app/artifacts-screen.tsx). */
+function OpenLink({
   src,
   name,
   className = '',
@@ -89,14 +97,12 @@ function OpenTabLink({
   name: string;
   className?: string;
 }) {
-  const label = openInNewTabLabel(name);
+  const label = openLabel(name);
   return (
     <a
       href={src}
-      target="_blank"
-      rel="noopener noreferrer"
       data-artifact-open=""
-      data-testid="artifact-open-tab"
+      data-testid="artifact-open"
       onPointerDown={(e) => e.stopPropagation()}
       aria-label={label}
       title={label}
@@ -127,11 +133,21 @@ function CopyLinkBar({ src, name }: { src: string; name: string }) {
 }
 
 /** Inline viewer for one artifact reference. md/text are fetched and shown
- *  (md via markdown); html/audio/pdf get native-ish embeds. Silent while the
+ *  (md via markdown); html/audio/pdf/image/video get native-ish embeds — an image
+ *  taps open in the chat's own full-screen view (`onZoom`). Silent while the
  *  file is missing (agent may still be writing it mid-stream). */
-function ArtifactView({ src, kind }: { src: string; kind: string }) {
+function ArtifactView({
+  src,
+  kind,
+  onZoom,
+}: {
+  src: string;
+  kind: string;
+  onZoom?: (src: string) => void;
+}) {
   const name = artifactName(src);
   const [text, setText] = useState<string | null>(null);
+  const [missing, setMissing] = useState(false);
   const needsText = kind === 'md' || kind === 'text';
   useEffect(() => {
     if (!needsText) return;
@@ -158,7 +174,34 @@ function ArtifactView({ src, kind }: { src: string; kind: string }) {
             title={name}
             className="block h-64 w-full border border-[var(--oz-border)] bg-white"
           />
-          <OpenTabLink src={src} name={name} className="absolute top-1.5 right-1.5 z-10" />
+          <OpenLink src={src} name={name} className="absolute top-1.5 right-1.5 z-10" />
+        </div>
+        <CopyLinkBar src={src} name={name} />
+      </>
+    );
+  }
+  if (kind === 'image') {
+    // a picture the agent linked shows in the chat (owner 12-02: "png in session should display");
+    // its load rides the page's own credential (the pinned channel / the cookie), as the html frame's
+    if (missing) return null;
+    return (
+      <>
+        <div data-testid="artifact-preview" data-artifact-kind="image" className="relative mt-1">
+          <button
+            type="button"
+            onClick={() => onZoom?.(src)}
+            aria-label={`view ${name}`}
+            className="block"
+          >
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={src}
+              alt={name}
+              onError={() => setMissing(true)}
+              className="max-h-64 max-w-full border border-[var(--oz-border)]"
+            />
+          </button>
+          <OpenLink src={src} name={name} className="absolute top-1.5 right-1.5 z-10" />
         </div>
         <CopyLinkBar src={src} name={name} />
       </>
@@ -172,15 +215,27 @@ function ArtifactView({ src, kind }: { src: string; kind: string }) {
       </>
     );
   }
+  if (kind === 'video') {
+    // nothing loads until play (the route serves no ranges: a film is one whole answer)
+    return (
+      <>
+        <video
+          controls
+          playsInline
+          preload="none"
+          src={src}
+          data-testid="artifact-preview"
+          data-artifact-kind="video"
+          className="mt-1 max-h-64 w-full border border-[var(--oz-border)]"
+        />
+        <CopyLinkBar src={src} name={name} />
+      </>
+    );
+  }
   if (kind === 'pdf') {
     return (
       <>
-        <a
-          href={src}
-          target="_blank"
-          rel="noreferrer"
-          className="oz-chip mt-1 text-[var(--oz-info)]"
-        >
+        <a href={src} className="oz-chip mt-1 text-[var(--oz-info)]">
           <LineIcon name="artifact" size={13} />
           {name} — tap to view
         </a>
@@ -200,7 +255,7 @@ function ArtifactView({ src, kind }: { src: string; kind: string }) {
         <div className="flex min-w-0 items-center gap-1.5 text-[10px] text-[var(--oz-dim)]">
           <LineIcon name="attach" size={11} className="shrink-0" />
           <span className="min-w-0 flex-1 truncate">{name}</span>
-          <OpenTabLink src={src} name={name} className="shrink-0" />
+          <OpenLink src={src} name={name} className="shrink-0" />
         </div>
         {kind === 'md' ? (
           <div className="mt-1 max-h-96 overflow-auto">
@@ -407,7 +462,9 @@ export function SessionMessage({
       {/* artifact files the agent linked — every file type arrives through
           the chat (html frame, rendered md, text, pdf card, audio player) */}
       {!isUser &&
-        artifactRefs(m.text).map((a) => <ArtifactView key={a.src} src={a.src} kind={a.kind} />)}
+        artifactRefs(m.text).map((a) => (
+          <ArtifactView key={a.src} src={a.src} kind={a.kind} onZoom={setLightbox} />
+        ))}
 
       {m.images?.map((src, j) =>
         src ? (
@@ -422,12 +479,13 @@ export function SessionMessage({
         ) : null
       )}
 
-      {/* files the brain keeps: a tap opens the file (a new tab — the pdf card's way) */}
+      {/* files the brain keeps: a tap opens the file in this window (the pdf card's way — a new
+          tab on the phone holds none of the app's cookies) */}
       {m.files?.map((f, j) => (
         <a
           key={`f${j}`}
           href={f.url}
-          target="_blank"
+          target={f.url.startsWith('/') && !f.url.startsWith('//') ? undefined : '_blank'}
           rel="noreferrer"
           data-testid="msg-file"
           className="oz-chip mt-1 mr-1 max-w-full text-[var(--oz-info)]"
