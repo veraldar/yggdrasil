@@ -213,6 +213,28 @@ fn take_recovery(st: &State, account: &str, code: &str) -> bool {
         == 1
 }
 
+/// Why a recovery code did not pass, for the flow log — never the code itself: `used` (it was
+/// one of this account's codes, already spent), `bad-chars` (a letter the codes never use:
+/// 0 1 I O), `len-N` (not 8 or 16 characters), else `unknown`.
+fn recovery_why(st: &State, account: &str, code: &str) -> String {
+    let n = code_norm(code);
+    let h = code_hash(st, account, code);
+    let used: bool = st
+        .db
+        .with(|c| c.query_row("SELECT count(*) FROM recovery_codes WHERE account_id = ?1 AND code_hash = ?2 AND used_at IS NOT NULL", params![account, h], |r| r.get::<_, i64>(0)))
+        .unwrap_or(0)
+        > 0;
+    if used {
+        "used".into()
+    } else if !n.bytes().all(|b| ALPHA.contains(&b)) {
+        "bad-chars".into()
+    } else if n.len() != RECOVERY_CHARS && n.len() != RECOVERY_CHARS_ALONE {
+        format!("len-{}", n.len())
+    } else {
+        "unknown".into()
+    }
+}
+
 /// The second factor for `account`: a TOTP code (each step once) or an unused recovery code.
 /// Counts failures (5 → 15 min) and the network's (20/h → 429). Ok = "totp" | "recovery".
 pub fn second_factor(st: &State, account: &str, totp_code: Option<&str>, recovery: Option<&str>, ip: IpAddr, what: &str) -> Result<&'static str, Resp> {
@@ -220,8 +242,16 @@ pub fn second_factor(st: &State, account: &str, totp_code: Option<&str>, recover
     let mk = limits::mfa_key(account);
     let nk = limits::net_key(ip);
     if let Some(s) = limits::locked(&st.db, &mk, now).or_else(|| limits::locked(&st.db, &nk, now)) {
+        // a try during a lockout is refused before any check: the flow log still sees it
+        let scope = if limits::locked(&st.db, &mk, now).is_some() { "account" } else { "network" };
+        crate::v1::obs::ev("auth.second_locked", json!({ "what": what, "scope": scope, "left_s": s, "net": crate::v1::obs::net(ip) }));
         return Err(too_many(s));
     }
+    let tried = match (totp_code.filter(|c| !c.trim().is_empty()), recovery.filter(|c| !c.trim().is_empty())) {
+        (Some(_), _) => "totp",
+        (None, Some(_)) => "recovery",
+        _ => "none",
+    };
     let ok = match (totp_code.filter(|c| !c.trim().is_empty()), recovery.filter(|c| !c.trim().is_empty())) {
         (Some(code), _) => match totp_row(st, account) {
             Some((seed, last, Some(_))) => totp::verify(&seed, code, now / 1000, last).is_some_and(|s| take_step(st, account, s)).then_some("totp"),
@@ -238,7 +268,23 @@ pub fn second_factor(st: &State, account: &str, totp_code: Option<&str>, recover
         None => {
             let lock = limits::fail(&st.db, &mk, Kind::Mfa, &st.idp.t, now);
             let nlock = limits::fail(&st.db, &nk, Kind::Net, &st.idp.t, now);
-            super::audit(st, Entry::new(&format!("{what}.mfa_fail")).account(account).ip(ip));
+            // why it failed, without the code: an authenticator code on an account that has none
+            // can never pass (12-02: five of those locked the owner out of approving a root)
+            let enrolled = totp_row(st, account).is_some_and(|(_, _, e)| e.is_some());
+            let why = match tried {
+                "totp" if !enrolled => "no-authenticator".to_string(),
+                "totp" => "wrong-code".to_string(),
+                "recovery" => recovery_why(st, account, recovery.unwrap_or_default()),
+                _ => "empty".to_string(),
+            };
+            let detail = json!({ "tried": tried, "why": why, "totp_enrolled": enrolled, "recovery_left": recovery_left(st, account) });
+            super::audit(st, Entry::new(&format!("{what}.mfa_fail")).account(account).ip(ip).detail(detail.clone()));
+            let mut f = detail;
+            f["what"] = json!(what);
+            f["account"] = json!(account);
+            f["net"] = json!(crate::v1::obs::net(ip));
+            f["locked_s"] = json!(lock.or(nlock));
+            crate::v1::obs::ev("auth.second_fail", f);
             if let Some(s) = lock {
                 super::audit(st, Entry::new("lockout.mfa").account(account).ip(ip).detail(json!({ "seconds": s })));
                 return Err(too_many(s));
@@ -668,7 +714,13 @@ pub fn recovery_signin(st: &State, code: &str, ip: IpAddr, ua: &str) -> Resp {
     };
     if !ok {
         let nlock = limits::fail(&st.db, &nk, Kind::Net, &st.idp.t, now);
-        super::audit(st, Entry::new("auth.login_fail").ip(ip).detail(json!({ "step": "recovery" })));
+        let why = match &account {
+            Some(a) if !code.trim().is_empty() => recovery_why(st, a, code),
+            Some(_) => "empty".to_string(),
+            None => "no-passwordless-account".to_string(),
+        };
+        super::audit(st, Entry::new("auth.login_fail").ip(ip).detail(json!({ "step": "recovery", "why": why })));
+        crate::v1::obs::ev("auth.login_fail", json!({ "step": "recovery", "why": why, "ua": crate::v1::obs::ua(ua), "net": crate::v1::obs::net(ip) }));
         if let Some(s) = nlock {
             super::audit(st, Entry::new("lockout.net").ip(ip).detail(json!({ "seconds": s })));
             return too_many(s);

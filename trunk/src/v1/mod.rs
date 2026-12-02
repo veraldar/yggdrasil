@@ -28,6 +28,8 @@ pub mod idp;
 #[cfg(feature = "trunk")]
 pub mod paseto;
 #[cfg(feature = "trunk")]
+pub mod obs;
+#[cfg(feature = "trunk")]
 pub mod relay;
 #[cfg(feature = "trunk")]
 pub mod roots;

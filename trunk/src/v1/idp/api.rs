@@ -318,6 +318,8 @@ pub async fn handle(st: Arc<State>, mut inc: Incoming) {
             Ok(_) => Resp::json(403, &json!({ "error": "admin only", "why": "role" })),
             Err(r) => r,
         },
+        // the pages' own errors for the flow log (super::super::obs::ui): the passkey prompt's
+        ("POST", "/t/obs/ui") => crate::v1::obs::ui(&body, &ua, ip),
         (_, p) if KNOWN.contains(&p) => Resp::json(405, &json!({ "error": "method not allowed" })),
         _ => Resp::json(404, &json!({ "error": "not found" })),
     };
@@ -333,7 +335,7 @@ const KNOWN: &[&str] = &[
     "/t/auth/mfa/options", "/t/account/passkeys", "/t/account/passkeys/begin", "/t/account/passkeys/finish",
     "/t/account/passkeys/options", "/t/claim/passkey/begin", "/t/claim/passkey/finish", "/t/auth/recovery",
     "/t/auth/recover/passkey/begin", "/t/auth/recover/passkey/finish", "/t/account/password/add", "/t/unclaim",
-    "/t/auth/recover/ticket",
+    "/t/auth/recover/ticket", "/t/obs/ui",
 ];
 
 /// `/t/auth/oauth/<provider>/<what>` → the provider id.

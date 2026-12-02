@@ -61,6 +61,10 @@ pub struct Incoming {
     pub peer: SocketAddr,
     pub ip: IpAddr,
     pub tls: bool,
+    /// when the request head was read (the flow log's `ms`)
+    pub t0: std::time::Instant,
+    /// the trunk, for the flow log's device lookup (None in unit tests)
+    pub st: Option<Arc<State>>,
 }
 
 impl Incoming {
@@ -91,6 +95,51 @@ impl Incoming {
     pub async fn answer(mut self, r: Resp) {
         let head_only = self.req.method == "HEAD";
         let _ = http::write_resp(&mut self.io, &r, head_only).await;
+        self.log_answer(&r);
+    }
+
+    /// The flow log's `http` line (super::obs): method, a path safe to keep, status, ms, the
+    /// device (when the request carries a valid token), its family and network, and the short
+    /// reason an error answer gave. Static assets and the font/CSS files are left out.
+    fn log_answer(&self, r: &Resp) {
+        if !crate::meter::enabled() {
+            return;
+        }
+        let raw = self.req.path.as_str();
+        let rt = self.req.route();
+        if rt.starts_with("/t/s/") && r.status < 400 {
+            return;
+        }
+        // an installer polls every 2 s: roots::poll_seen logs its status changes instead
+        if rt.ends_with("/poll") && rt.starts_with("/t/roots/enroll/") && r.status == 200 {
+            return;
+        }
+        let np = normalize_path(rt);
+        let mut f = serde_json::Map::new();
+        f.insert("m".into(), self.req.method.clone().into());
+        f.insert("p".into(), super::obs::route(rt, trunk_namespace(&np)).into());
+        if let Some(q) = super::obs::query_keys(raw) {
+            f.insert("q".into(), q.into());
+        }
+        f.insert("st".into(), r.status.into());
+        f.insert("ms".into(), (self.t0.elapsed().as_millis() as u64).into());
+        f.insert("ua".into(), super::obs::ua(self.req.header("user-agent").unwrap_or("")).into());
+        f.insert("net".into(), super::obs::net(self.ip).into());
+        if let Some(st) = &self.st {
+            if let Ok(c) = st.check_access(&self.req, self.ip) {
+                f.insert("dev".into(), c.did.into());
+                f.insert("role".into(), c.role.into());
+            } else if State::token_of(&self.req).is_some() {
+                f.insert("dev".into(), "invalid".into());
+            }
+        }
+        if (300..400).contains(&r.status) {
+            if let Some((_, loc)) = r.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("location")) {
+                f.insert("to".into(), super::obs::route(loc, true).into());
+            }
+        }
+        super::obs::answer_fields(&r.body, r.status, &mut f);
+        super::obs::ev("http", serde_json::Value::Object(f));
     }
 }
 
@@ -417,7 +466,7 @@ async fn handle_conn(st: Arc<State>, mut io: Box<dyn Io>, peer: SocketAddr, tls:
         }
     };
     let ip = st.client_ip(&req, peer, tls);
-    let inc = Incoming { io, head, rest, req, peer, ip, tls };
+    let inc = Incoming { io, head, rest, req, peer, ip, tls, t0: std::time::Instant::now(), st: Some(st.clone()) };
     dispatch(st, inc).await;
 }
 

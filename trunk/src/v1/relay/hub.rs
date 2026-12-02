@@ -628,7 +628,10 @@ impl Hub {
                     _ => "protocol",
                 };
                 count(&format!("root.refused.{word}"));
-                eprintln!("  trunk: root link from {peer} REFUSED ({why})");
+                // which root it claimed to be: an old, revoked install still dialing shows here by id
+                let claimed: String = auth["root_id"].as_str().unwrap_or("?").chars().take(40).collect();
+                eprintln!("  trunk: root link from {peer} REFUSED ({why}) — claims root {claimed}");
+                crate::meter::event("root.link_refused", json!({ "root": claimed, "why": word }));
                 // signed, bound to the root's nonce: the root can trust a `revoked`
                 let msg = proto::sign_json(
                     &self.key,
@@ -681,6 +684,7 @@ impl Hub {
         self.reg.seen(&root_id, now_ms());
         println!("  trunk: root {root_id} ({}) linked from {peer} (link #{epoch})", rec.name);
         count("root.link.up");
+        crate::meter::event("root.link_up", json!({ "root": root_id, "name": rec.name, "link": epoch }));
         self.push_directory();
         let why = loop {
             let (op, p) = match timeout(SILENT, wsio::ws_recv(&mut rd, Some(true))).await {
@@ -754,6 +758,7 @@ impl Hub {
         if mine {
             self.ice.lock().unwrap().retain(|_, (r, _)| *r != root_id);
             println!("  trunk: root {root_id} link #{epoch} down ({why})");
+            crate::meter::event("root.link_down", json!({ "root": root_id, "link": epoch, "why": why }));
             self.push_directory();
         }
         Ok(())

@@ -202,6 +202,8 @@ fn rebind_call(st: &Arc<State>, body: &Value) -> (u16, Value) {
             peer: "127.0.0.1:9".parse().unwrap(),
             ip: "127.0.0.1".parse().unwrap(),
             tls: false,
+            t0: std::time::Instant::now(),
+            st: None,
         };
         let r = super::rebind(st, &mut inc).await;
         drop(inc); // the server half ends: no half-open duplex

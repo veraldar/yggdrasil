@@ -513,6 +513,30 @@ fn load_enr(st: &State, id: &str) -> Option<Enr> {
     })
 }
 
+/// The flow log's view of an installer waiting (`root.enroll.poll`): its first poll, every status
+/// change (pending → approved / refused / expired …) and a heartbeat a minute while it waits —
+/// not the 2-second polls themselves (the `http` line skips those).
+fn poll_seen(id: &str, status: &str, left_s: i64) {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    static LAST: Mutex<Option<HashMap<String, (String, u64)>>> = Mutex::new(None);
+    let minute = now_ms() as u64 / 60_000;
+    let mut g = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let m = g.get_or_insert_with(HashMap::new);
+    let changed = match m.get(id) {
+        Some((s, mn)) => s != status || *mn != minute,
+        None => true,
+    };
+    if changed {
+        let first = !m.contains_key(id);
+        m.insert(id.to_string(), (status.to_string(), minute));
+        if m.len() > 256 {
+            m.retain(|_, (_, mn)| *mn + 60 > minute);
+        }
+        crate::meter::event("root.enroll.poll", json!({ "enrollment": id, "status": status, "left_s": left_s.max(0), "first": first }));
+    }
+}
+
 fn set_status(st: &State, id: &str, status: &str) {
     let _ = st.db.with(|c| c.execute("UPDATE enrollments SET status = ?1 WHERE id = ?2", params![status, id]));
 }
@@ -529,6 +553,7 @@ pub async fn enroll_poll(st: &Arc<State>, inc: &mut Incoming, id: &str) -> Resp 
         return err(404, "no such enrollment");
     }
     let now = now_ms();
+    poll_seen(id, &e.status, (e.expires_at - now) / 1000);
     match e.status.as_str() {
         "pending" => {
             let (code, left) = current_code(&e.seed, e.code_epoch, now);

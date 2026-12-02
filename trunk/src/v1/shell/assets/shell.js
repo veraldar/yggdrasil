@@ -224,14 +224,23 @@ function pkAuthJson(c) {
 
 const PK_CANCELLED = { status: 0, data: { error: 'the passkey prompt was closed — nothing changed', why: 'cancelled' } };
 
+// The trunk's flow log hears what only the browser knows (the passkey prompt's own error): the
+// page, what was tried and the DOMException name — never a credential. Fire and forget.
+function uiBeacon(ev, intent, e) {
+  try {
+    const body = JSON.stringify({ ev, intent: String(intent || ''), name: String((e && e.name) || (e === null ? 'null' : '')), page: location.pathname });
+    fetch('/t/obs/ui', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body, keepalive: true }).catch(() => {});
+  } catch (_) { /* never in the way */ }
+}
+
 // A passkey assertion for `intent` (login | step-up | mfa); `via` is call or authed.
 async function passkeyUse(intent, extra, via) {
   via = via || call;
   const b = await via('POST', '/t/auth/passkey/begin', Object.assign({ intent }, extra || {}));
   if (!b || b.status !== 200) return b;
   let cred;
-  try { cred = await navigator.credentials.get(pkGetOptions(b.data.options)); } catch (e) { return PK_CANCELLED; }
-  if (!cred) return PK_CANCELLED;
+  try { cred = await navigator.credentials.get(pkGetOptions(b.data.options)); } catch (e) { uiBeacon('passkey.get_error', intent, e); return PK_CANCELLED; }
+  if (!cred) { uiBeacon('passkey.get_error', intent, null); return PK_CANCELLED; }
   return via('POST', '/t/auth/passkey/finish', Object.assign({ intent, challenge: b.data.challenge, credential: pkAuthJson(cred) }, extra || {}));
 }
 
@@ -240,8 +249,8 @@ async function passkeyCreate(via, beginPath, finishPath, extra) {
   const b = await via('POST', beginPath, extra);
   if (!b || b.status !== 200) return b;
   let cred;
-  try { cred = await navigator.credentials.create(pkCreateOptions(b.data.options)); } catch (e) { return PK_CANCELLED; }
-  if (!cred) return PK_CANCELLED;
+  try { cred = await navigator.credentials.create(pkCreateOptions(b.data.options)); } catch (e) { uiBeacon('passkey.create_error', beginPath, e); return PK_CANCELLED; }
+  if (!cred) { uiBeacon('passkey.create_error', beginPath, null); return PK_CANCELLED; }
   return via('POST', finishPath, Object.assign({}, extra, { challenge: b.data.challenge, credential: pkRegJson(cred) }));
 }
 

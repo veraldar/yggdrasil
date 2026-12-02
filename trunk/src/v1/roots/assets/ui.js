@@ -113,7 +113,7 @@
       pk.challenge = b64uToBuf(pk.challenge);
       if (pk.allowCredentials) pk.allowCredentials = pk.allowCredentials.map(function (c) { return Object.assign({}, c, { id: b64uToBuf(c.id) }); });
       return navigator.credentials.get({ publicKey: pk }).then(function (c) {
-        if (!c) return cancelled;
+        if (!c) { beacon("passkey.get_error", "step-up", null); return cancelled; }
         return api("POST", "/t/auth/passkey/finish", {
           intent: "step-up", challenge: b[1].challenge,
           credential: {
@@ -124,8 +124,18 @@
             }
           }
         });
-      }, function () { return cancelled; });
+      }, function (e) { beacon("passkey.get_error", "step-up", e); return cancelled; });
     });
+  }
+
+  // the trunk's flow log hears the passkey prompt's own error (DOMException name) — fire and forget
+  function beacon(ev, intent, e) {
+    try {
+      fetch("/t/obs/ui", {
+        method: "POST", credentials: "same-origin", keepalive: true, headers: { "content-type": "application/json" },
+        body: JSON.stringify({ ev: ev, intent: intent, name: String((e && e.name) || (e === null ? "null" : "")), page: location.pathname })
+      }).catch(function () {});
+    } catch (x) { /* never in the way */ }
   }
 
   // who is approving (the email, or "owner" when the account has none) and which second factors exist
