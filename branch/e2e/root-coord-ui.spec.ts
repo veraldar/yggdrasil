@@ -237,6 +237,7 @@ test('full log on MAIN: internal turns + tool calls behind the header key', asyn
   const started = page.locator('.oz-log', { hasText: 'session_start' });
   await expect(inbox).toHaveCount(0); // the clean conversation is the default
   await expect(started).toHaveCount(0);
+  await page.getByTestId('head-toggle').tap();
   const key = page.getByRole('button', { name: 'show the full log' });
   await key.tap();
   await expect(inbox.last()).toBeVisible({ timeout: 20_000 });

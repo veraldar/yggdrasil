@@ -162,7 +162,7 @@ test('roots sheet → a computer\'s page: its settings, theme saved on lab, sess
     expect(proxy?.card?.kind).toBe('root-main');
     expect(proxy?.card?.root).toBe('lab');
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'terminus', { timeout: 10_000 });
-    await expect(page.getByTestId('session-root-tag')).toHaveText('lab');
+    await expect(page.getByTestId('session-root-tag')).toHaveCount(0); // the root chip is gone (12-02)
   });
 
   const TITLE = `made on lab ${Date.now() % 100000}`;
