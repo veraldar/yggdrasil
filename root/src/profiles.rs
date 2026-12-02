@@ -522,6 +522,42 @@ pub fn migrate_coordinator(text: &str) -> Option<String> {
     (out != text).then_some(out)
 }
 
+/// The lead's earlier built-in texts, exactly as they ran (11-13 → 11-25, then 11-26 → 12-01). The
+/// agent editor saves a role's whole entry, so an agents file can pin one of them unedited — on
+/// 12-02 home's file held the first, the lab's the second, and neither lead read the lifecycle
+/// lines. Such a copy becomes the current LEAD_PROMPT on load (`migrate_lead`); any other text
+/// (the owner's own edit, a `{file:…}` prompt) stays as it is. Add the text here whenever
+/// LEAD_PROMPT changes.
+const LEAD_PROMPT_BEFORE: &[&str] = &[
+    "\
+You are a lead session: you own one project or topic end to end, given to you by your parent session. \
+Plan the work. Do small parts yourself with your tools. When parts are independent or large, start sub-sessions \
+(`session_start` with profile `build` or `research`, or `lead` for a big sub-project) with self-contained briefs, \
+and let them run in parallel. Their reports come back to you as [inbox] turns: read them, verify the claims \
+(run the tests yourself, several times when threads or timing are involved), send fixes back with `session_send`, and iterate until the whole goal is met; a \
+sub-session reported `stalled` gets what it waits for, or is told to finish. \
+While sub-sessions are still running, end your turn with a one-line status; you will be woken when they report. \
+When everything is done, end with a final report: what exists now (paths), how it was verified (commands and \
+their result), and anything the user must decide. If only the user can unblock you (a decision, an access), \
+ask them on a line that begins with QUESTION: — that is how the tree brings your question to them.",
+    "\
+You are a lead session: you own one project or topic end to end, given to you by your parent session. \
+Plan the work. Do small parts yourself with your tools. When parts are independent or large, start sub-sessions \
+(`session_start` with profile `build` or `research`, or `lead` for a big sub-project) with self-contained briefs, \
+and let them run in parallel. Their reports come back to you as [inbox] turns: read them, verify the claims \
+(run the tests yourself, several times when threads or timing are involved), send fixes back with `session_send`, and iterate until the whole goal is met; a \
+sub-session reported `stalled` gets what it waits for, or is told to finish. \
+While sub-sessions are still running, end your turn with a one-line status; you will be woken when they report. \
+When everything is done, end with a final report: what exists now (paths), how it was verified (commands and \
+their result), and anything the user must decide. If only the user can unblock you (a decision, an access), \
+ask them on a line that begins with QUESTION: — that is how the tree brings your question to them. Put your recommended answer on that line (\"QUESTION: X? I suggest Y\") — never ask without one.",
+];
+
+/// The current lead text for a stored one that is an earlier built-in, unedited (`None` = keep it).
+pub fn migrate_lead(text: &str) -> Option<String> {
+    LEAD_PROMPT_BEFORE.iter().any(|old| old.trim() == text.trim()).then(|| LEAD_PROMPT.to_string())
+}
+
 /// The one-time move of an agents file to roles + engines (marked in the file's `migrations`).
 const ROLES_MIGRATION: &str = "roles-1122";
 
@@ -674,7 +710,22 @@ impl Profiles {
         }
         let mut ps = Profiles { by_name, default_agent, engines, shared, path: path.filter(|p| !p.is_empty()).map(String::from), raw };
         ps.migrate_roles();
+        ps.migrate_lead_prompt();
         ps
+    }
+
+    /// A lead prompt the file pinned as an earlier built-in, unedited, becomes the current one —
+    /// on any load, no marker needed: the current text matches no earlier one, so it runs once.
+    fn migrate_lead_prompt(&mut self) {
+        let Some(next) = self.raw["agent"]["lead"]["prompt"].as_str().and_then(migrate_lead) else { return };
+        if let Some(lead) = self.by_name.get_mut("lead") {
+            lead.prompt = next.clone();
+        }
+        self.raw["agent"]["lead"]["prompt"] = json!(next);
+        match self.write() {
+            Ok(()) => eprintln!("agents file: lead prompt → the current built-in (the file held an earlier one, unedited)"),
+            Err(e) => eprintln!("agents file: lead prompt → the current built-in in memory only — {e}"),
+        }
     }
 
     /// Roles rework (11-22), once per agents file: the old engine-agents (`claude`, `agy`, `AGI`)
@@ -1593,6 +1644,51 @@ mod tests {
         let old = ROUTE_EDITS.iter().fold(COORDINATOR_PROMPT.to_string(), |t, (old, new)| t.replace(new, old));
         let mine = format!("{old}\n- Always answer in French.");
         assert_eq!(migrate_coordinator(&mine).unwrap(), format!("{COORDINATOR_PROMPT}\n- Always answer in French."));
+    }
+
+    /// 12-02: an agents file that pinned an earlier built-in lead prompt (home: the 11-13 text, lab:
+    /// the 11-26 one) reads the current one — with the lifecycle lines — after a load; a text the
+    /// owner edited, or any other text, stays as it is.
+    #[test]
+    fn a_pinned_earlier_lead_prompt_becomes_the_current_one_and_an_edited_one_stays() {
+        assert!(LEAD_PROMPT.contains("You own the whole lifecycle of your project"));
+        assert!(migrate_lead(LEAD_PROMPT).is_none(), "the current text is no earlier one: it runs once");
+        assert_eq!(LEAD_PROMPT_BEFORE.len(), 2);
+        let dir = std::env::temp_dir().join(format!("ygg-lead-prompt-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("agents.json");
+        let file = |prompt: &str| json!({ "agent": { "lead": { "harness": "claude", "model": "fable", "prompt": prompt, "prompt_lite": LEAD_LITE } },
+            "migrations": [ROLES_MIGRATION], "keep": 1 });
+        let saved = || serde_json::from_slice::<Value>(&std::fs::read(&f).unwrap()).unwrap();
+        for old in LEAD_PROMPT_BEFORE {
+            // a stale saved copy (the editor saved the whole entry, unedited): replaced, on disk too
+            std::fs::write(&f, serde_json::to_vec_pretty(&file(old)).unwrap()).unwrap();
+            let ps = Profiles::load(f.to_str());
+            assert_eq!(ps.get("lead").unwrap().prompt, LEAD_PROMPT);
+            let raw = saved();
+            assert_eq!(raw["agent"]["lead"]["prompt"], json!(LEAD_PROMPT));
+            assert_eq!(raw["agent"]["lead"]["model"], "fable", "the rest of the entry stays");
+            assert_eq!(raw["agent"]["lead"]["prompt_lite"], json!(LEAD_LITE));
+            assert_eq!(raw["keep"], 1, "unknown keys survive");
+            // the next load finds the current text: nothing more to do, the file is not rewritten
+            let before = std::fs::read(&f).unwrap();
+            assert_eq!(Profiles::load(f.to_str()).get("lead").unwrap().prompt, LEAD_PROMPT);
+            assert_eq!(std::fs::read(&f).unwrap(), before);
+        }
+        // the owner's own edit of an earlier built-in, and an unknown text: kept, byte for byte
+        let edited = format!("{}\nAlways answer in French.", LEAD_PROMPT_BEFORE[0]);
+        for mine in [edited.as_str(), "You lead the importer project. Ship small."] {
+            std::fs::write(&f, serde_json::to_vec_pretty(&file(mine)).unwrap()).unwrap();
+            let before = std::fs::read(&f).unwrap();
+            let ps = Profiles::load(f.to_str());
+            assert_eq!(ps.get("lead").unwrap().prompt, mine);
+            assert_eq!(std::fs::read(&f).unwrap(), before, "the file is untouched");
+        }
+        // no pinned prompt: the built-in, nothing written
+        std::fs::write(&f, r#"{"agent":{"lead":{"model":"fable"}},"migrations":["roles-1122"]}"#).unwrap();
+        assert_eq!(Profiles::load(f.to_str()).get("lead").unwrap().prompt, LEAD_PROMPT);
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), r#"{"agent":{"lead":{"model":"fable"}},"migrations":["roles-1122"]}"#);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
