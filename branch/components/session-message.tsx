@@ -43,7 +43,12 @@ export function senderName(f: Sender): string {
 
 /** Markdown links: a session of this box (`/session/…`, the route tags)
  *  opens in place — the phone app never spawns a browser tab for its own
- *  pages; any other link keeps Streamdown's own look and opens outside. */
+ *  pages. Nor for its own files: an address of this box (`/api/artifact/…`)
+ *  opens in this window too, where the device cookie and the pinned channel
+ *  are. A new tab is a browsing context the phone may hand to a browser that
+ *  holds none of the app's cookies — the owner's 12-02 18:17 tap opened
+ *  `{"error":"device token required"}` there (e2e/artifact-tap.spec.ts).
+ *  Any other link keeps Streamdown's own look and opens outside. */
 function MdLink({ href, children, className, ...rest }: ComponentProps<'a'> & { node?: unknown }) {
   delete rest.node;
   if (href?.startsWith('/session/')) {
@@ -53,6 +58,7 @@ function MdLink({ href, children, className, ...rest }: ComponentProps<'a'> & { 
       </Link>
     );
   }
+  const own = !!href && href.startsWith('/') && !href.startsWith('//');
   return (
     <a
       {...rest}
@@ -61,7 +67,7 @@ function MdLink({ href, children, className, ...rest }: ComponentProps<'a'> & { 
       data-incomplete={href === 'streamdown:incomplete-link'}
       data-streamdown="link"
       rel="noreferrer"
-      target="_blank"
+      target={own ? undefined : '_blank'}
     >
       {children}
     </a>
