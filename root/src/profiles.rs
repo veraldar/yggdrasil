@@ -538,6 +538,7 @@ const BUILTIN_PROMPT_HASHES: &[(&str, &str, &str)] = &[
     ("coordinator", "prompt", "024db8b8b3eabe62"),
     ("coordinator", "prompt", "042a910580206d68"),
     ("coordinator", "prompt", "06f82c7fdd1150be"),
+    ("coordinator", "prompt", "359062c77d62bdd0"),
     ("coordinator", "prompt", "4c725245b1b34b0d"),
     ("coordinator", "prompt", "4d2052a330c829bd"),
     ("coordinator", "prompt", "77cf0ca906b97890"),
