@@ -38,6 +38,9 @@
 #       own MAIN, peers of home; the model is sim/films/film_upstream.py (scripted lines). Driver:
 #       sim/films/films.mjs records the phone's screen; sim/films/cut.py cuts and captions. Run it
 #       through sim/films/record.sh.
+#   sim/trunk-rtc-e2e.sh --scenario pinstall
+#       The pinned channel stalls under MAIN's voice signal and is found lost later (live 12-01
+#       21:22:55, "voice connect failed: signal timeout (12s)"). Driver: sim/rtc/pin-voice-stall.mjs.
 #   APP_DIR=<a built app>            the app (and its voice agent) to run; default: this tree's branch/
 #
 # Needs: root/target/release/yggdrasil + trunk/target/release/bifrost-net (cargo build --release),
@@ -55,7 +58,7 @@ while [ $# -gt 0 ]; do
     *) echo "usage: $0 [--scenario rtc|s16|films]"; exit 2 ;;
   esac
 done
-case "$SCENARIO" in rtc | s16 | films | pinframe) ;; *) echo "unknown scenario $SCENARIO (rtc|s16|films|pinframe)"; exit 2 ;; esac
+case "$SCENARIO" in rtc | s16 | films | pinframe | pinstall) ;; *) echo "unknown scenario $SCENARIO (rtc|s16|films|pinframe|pinstall)"; exit 2 ;; esac
 if [ -z "${TRUNK_RTC_NS:-}" ]; then
   exec unshare --user --map-root-user --net --mount --pid --fork --mount-proc \
     env TRUNK_RTC_NS=1 TRUNK_RTC_SCENARIO="$SCENARIO" "$0"
@@ -337,6 +340,11 @@ if [ "$SCENARIO" = pinframe ]; then
   on home env PW_AP_URL="$AP_URL" PW_AP_IP="$VPS" PW_BASE_URL="http://127.0.0.1:$APP" PW_STATE="$STATE" \
     PW_PHONE_CHROME="$PHONE_CHROME" APP_DIR="$B" PW_REQUIRE="$B/node_modules/playwright" \
     node "$ROOT/sim/rtc/pin-artifact-frame.mjs" 2>&1 | tee "$STATE/e2e.log"
+  rc=${PIPESTATUS[0]}
+elif [ "$SCENARIO" = pinstall ]; then
+  on home env PW_AP_URL="$AP_URL" PW_AP_IP="$VPS" PW_BASE_URL="http://127.0.0.1:$APP" PW_STATE="$STATE" \
+    PW_PHONE_CHROME="$PHONE_CHROME" APP_DIR="$B" PW_REQUIRE="$B/node_modules/playwright" \
+    node "$ROOT/sim/rtc/pin-voice-stall.mjs" 2>&1 | tee "$STATE/e2e.log"
   rc=${PIPESTATUS[0]}
 elif [ "$SCENARIO" = s16 ]; then
   on home env PW_AP_URL="$AP_URL" PW_AP_IP="$VPS" PW_BASE_URL="http://127.0.0.1:$APP" PW_STATE="$STATE" \

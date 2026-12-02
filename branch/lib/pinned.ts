@@ -168,6 +168,8 @@ export function onPinState(f: (s: PinState, why: string) => void): () => void {
   listeners.add(f);
   return () => listeners.delete(f);
 }
+/** the channel as voice watches it through a connect (lib/voice-channel.ts) */
+export const pinSource = { state: () => state as string, on: (f: (s: string) => void) => onPinState(f) };
 
 function tellWorker() {
   try {
