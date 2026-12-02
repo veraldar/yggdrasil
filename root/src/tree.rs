@@ -841,15 +841,26 @@ pub fn archive_family(st: &AppState, id: &str, reason: &str) -> Option<usize> {
 
 // ── the [tree] view ──────────────────────────────────────────────────────────
 
+/// The [tree] view's line budget for what lies below the caller's own sessions; those are listed
+/// whatever their number.
+const TREE_LINES: usize = 40;
+
 /// What a managing session sees of its world at the start of each of its turns. The door
 /// sees its own subtree plus the other sessions active in the last 2 days; a lead its subtree.
+/// Every session the cap counts (`counted_kids`) is listed, always: the budget only cuts deeper
+/// levels, which collapse to a count under their session. Newest first at each level. (12-02
+/// audit: a lead's ~20 sub-sessions filled the 40 lines and hid up to 12 of MAIN's own sessions,
+/// exactly the idle ones to close.)
 pub fn snapshot(st: &AppState, caller: &str) -> String {
     let sessions = st.sessions.lock().unwrap();
     let door = crate::profile_name_of(st, sessions.get(caller).map(|s| &s.info).unwrap_or(&Value::Null)) == "coordinator";
     let kids = children_map(&sessions);
+    let updated = |id: &String| sessions.get(id).map(|s| s.info["time"]["updated"].as_u64().unwrap_or(0)).unwrap_or(0);
     let mut lines = Vec::new();
-    // depth-first under the caller, open sessions only (closed ones collapse to a count)
-    fn walk(st: &AppState, sessions: &HashMap<String, Session>, kids: &HashMap<String, Vec<String>>, id: &str, indent: usize, lines: &mut Vec<String>, closed: &mut usize) {
+    // depth-first below one of the caller's sessions, open sessions only (closed ones collapse to
+    // a count); past `room` lines a session and everything open under it go into `hidden`
+    #[allow(clippy::too_many_arguments)]
+    fn walk(st: &AppState, sessions: &HashMap<String, Session>, kids: &HashMap<String, Vec<String>>, id: &str, indent: usize, room: usize, lines: &mut Vec<String>, closed: &mut usize, hidden: &mut usize) {
         let mut ks: Vec<&String> = kids.get(id).map(|v| v.iter().collect()).unwrap_or_default();
         ks.sort_by_key(|k| std::cmp::Reverse(sessions.get(*k).map(|s| s.info["time"]["updated"].as_u64().unwrap_or(0)).unwrap_or(0)));
         for k in ks {
@@ -858,15 +869,28 @@ pub fn snapshot(st: &AppState, caller: &str) -> String {
                 *closed += 1;
                 continue;
             }
-            if lines.len() >= 40 {
-                return;
+            if lines.len() >= room {
+                *hidden += 1 + below(sessions, kids, k).iter().filter(|d| sessions.get(*d).is_some_and(|x| !is_archived(x) && !is_test(x))).count();
+                continue;
             }
             lines.push(card_line(st, k, s, indent));
-            walk(st, sessions, kids, k, indent + 1, lines, closed);
+            walk(st, sessions, kids, k, indent + 1, room, lines, closed, hidden);
         }
     }
-    let mut closed = 0usize;
-    walk(st, &sessions, &kids, caller, 0, &mut lines, &mut closed);
+    let mut counted = counted_kids(&sessions, &kids, caller);
+    counted.sort_by_key(|k| std::cmp::Reverse(updated(k)));
+    let mut closed = kids.get(caller).map(|v| v.len()).unwrap_or(0) - counted.len();
+    for (i, k) in counted.iter().enumerate() {
+        let Some(s) = sessions.get(k) else { continue };
+        lines.push(card_line(st, k, s, 0));
+        // room below this one: the budget less one line for each of the caller's sessions still to come
+        let room = TREE_LINES.saturating_sub(counted.len() - i - 1);
+        let mut hidden = 0usize;
+        walk(st, &sessions, &kids, k, 1, room, &mut lines, &mut closed, &mut hidden);
+        if hidden > 0 {
+            lines.push(format!("  (+{hidden} more open sub-session(s) under it, not shown; none of them count toward your limit)"));
+        }
+    }
     if door {
         let cutoff = now_ms().saturating_sub(48 * 3_600_000);
         let mine: HashSet<String> = descendants(&sessions, caller).into_iter().collect();
@@ -900,7 +924,11 @@ pub fn snapshot(st: &AppState, caller: &str) -> String {
     }
     drop(sessions);
     let roots = if door { crate::peers::roots_view(st) } else { String::new() };
-    let mut out = format!("{roots}[tree] your sessions now:\n");
+    let mut out = format!(
+        "{roots}[tree] your sessions now — {} open directly under you (limit {}; the limit counts only these, not the sub-sessions under them):\n",
+        counted.len(),
+        st.config.tree.max_children
+    );
     if lines.is_empty() {
         out.push_str("(none yet)\n");
     } else {
@@ -2261,6 +2289,54 @@ mod tests {
         assert!(!out.ok);
         assert!(out.output.contains("All of yours are at work, waiting on the user, or are another root's MAIN: wait for one to finish"), "{}", out.output);
         assert!(!out.output.contains("(id="), "{}", out.output);
+    }
+
+    /// 12-02 audit, bug 2: the [tree] view walked the whole subtree newest first and stopped at 40
+    /// lines, so a lead's 20 sub-sessions pushed up to 12 of MAIN's own sessions — the idle ones
+    /// the cap counts — out of view. Every counted session is listed now; a lead's sub-sessions
+    /// collapse to a count once the budget is spent.
+    #[test]
+    fn tree_view_lists_every_session_the_cap_counts() {
+        let st = tree_state("view");
+        full_main(&st);
+        let v = snapshot(&st, "main");
+        let ids: Vec<String> = st.sessions.lock().unwrap().values().filter(|s| s.info["parentID"] == "main").filter_map(|s| s.info["id"].as_str().map(String::from)).collect();
+        for id in ids.iter().filter(|id| !["gone", "e2e"].contains(&id.as_str())) {
+            assert!(v.contains(&format!("(id={id})")), "MAIN's own {id} hidden:\n{v}");
+        }
+        assert!(!v.contains("(id=gone)") && !v.contains("(id=e2e)"), "{v}");
+        assert!(v.contains("[tree] your sessions now — 24 open directly under you (limit 24; the limit counts only these, not the sub-sessions under them):"), "{v}");
+        // the lead's sub-sessions take what room is left, the rest collapse under it
+        let shown = (0..20).filter(|i| v.contains(&format!("(id=v1_{i})"))).count();
+        assert!(shown > 0 && shown < 20, "{shown} of the lead's 20 shown:\n{v}");
+        assert!(v.contains(&format!("  (+{} more open sub-session(s) under it, not shown; none of them count toward your limit)", 20 - shown)), "{v}");
+        let tree_lines = v.lines().skip_while(|l| !l.starts_with("[tree]")).skip(1).take_while(|l| !l.starts_with("other sessions") && !l.starts_with("(")).count();
+        assert!(tree_lines <= TREE_LINES + 1, "{tree_lines} lines:\n{v}");
+        // the lead's own view: its 20, all listed (they are what its cap counts)
+        let lv = snapshot(&st, "lead");
+        assert!((0..20).all(|i| lv.contains(&format!("(id=v1_{i})"))), "{lv}");
+        assert!(lv.contains("— 20 open directly under you (limit 24;"), "{lv}");
+        assert!(!lv.contains("more open sub-session"), "{lv}");
+    }
+
+    /// A small tree is shown whole, nested, newest first, with no collapse line.
+    #[test]
+    fn tree_view_small_tree_is_whole() {
+        let st = tree_state("small");
+        {
+            let mut m = st.sessions.lock().unwrap();
+            let now = now_ms();
+            for (id, title, parent, age) in [("main", "[MAIN]", None, 0), ("a", "proj", Some("main"), 2), ("b", "part", Some("a"), 1), ("c", "newer", Some("main"), 0)] {
+                let (k, mut s) = sess(id, title, parent, json!({"status": "working"}));
+                s.info["time"]["updated"] = json!(now - age * HOUR);
+                m.insert(k, s);
+            }
+        }
+        let v = snapshot(&st, "main");
+        let body: Vec<&str> = v.lines().skip_while(|l| !l.starts_with("[tree]")).skip(1).collect();
+        assert!(body[0].starts_with("- \"newer\"") && body[1].starts_with("- \"proj\"") && body[2].starts_with("  - \"part\""), "{v}");
+        assert!(v.contains("— 2 open directly under you (limit 24;"), "{v}");
+        assert!(!v.contains("more open sub-session"), "{v}");
     }
 
     /// G7.2: brain-marked test sessions are hidden from the tree.
