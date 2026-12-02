@@ -474,6 +474,8 @@ export default function SessionView({
   // turns ([inbox] wakes, automation) and each tool call — muted; the clean
   // conversation stays the default
   const [logOn, setLogOn] = useState(false);
+  // the block under the header (artifacts key, full log, card): closed until the list button opens it
+  const [headOpen, setHeadOpen] = useState(false);
   const logRef = useRef(false);
   logRef.current = logOn;
   const [logMsgs, setLogMsgs] = useState<Msg[] | null>(null);
@@ -3370,15 +3372,6 @@ export default function SessionView({
             </span>
           )}
         </Link>
-        {sessionRoot && (
-          <Link
-            href={`/roots/${encodeURIComponent(sessionRoot)}`}
-            className="oz-subs"
-            data-testid="session-root-tag"
-          >
-            {sessionRoot}
-          </Link>
-        )}
         {voiceTest && (
           <button
             type="button"
@@ -3392,21 +3385,15 @@ export default function SessionView({
             test room ✕
           </button>
         )}
-        {/* MAIN's header carries the artifacts key as home's does: same look, badge, target — and
-            a session on another root carries that root's (its files, served from there) */}
-        {artifactsHref && <ArtifactsKey href={artifactsHref} unseen={unseenArts} />}
-        {/* the full log — internal turns + tool calls, muted; tap again for
-            the clean conversation */}
+        {/* the list button reveals / hides what sits under the header: the artifacts key, the full
+            log and the session card (owner 12-02: a calm header, closed by default) */}
         <button
-          aria-label={logOn ? 'hide the full log' : 'show the full log'}
-          aria-pressed={logOn}
-          onClick={() => {
-            logRef.current = !logOn;
-            setLogOn(!logOn);
-            if (logOn) setLogMsgs(null);
-            else void loadMsgs();
-          }}
-          className={`oz-k sm ${logOn ? 'on' : ''}`}
+          aria-label={headOpen ? 'hide details' : 'show details'}
+          aria-pressed={headOpen}
+          aria-expanded={headOpen}
+          data-testid="head-toggle"
+          onClick={() => setHeadOpen((o) => !o)}
+          className={`oz-k sm ${headOpen ? 'on' : ''}`}
         >
           <LineIcon name="log" size={14} />
         </button>
@@ -3439,7 +3426,29 @@ export default function SessionView({
 
       {/* a managed session's card: who works it, on what, how it stands —
           its question for you, then the summary (tap: the whole of it) */}
-      {me && card && (() => {
+      {headOpen && (
+        <div data-testid="head-more" className="flex items-center gap-2 pt-2">
+          {/* MAIN's header carries the artifacts key as home's does: same look, badge, target — and
+            a session on another root carries that root's (its files, served from there) */}
+          {artifactsHref && <ArtifactsKey href={artifactsHref} unseen={unseenArts} />}
+          {/* the full log — internal turns + tool calls, muted; tap again for
+              the clean conversation */}
+          <button
+            aria-label={logOn ? 'hide the full log' : 'show the full log'}
+            aria-pressed={logOn}
+            onClick={() => {
+              logRef.current = !logOn;
+              setLogOn(!logOn);
+              if (logOn) setLogMsgs(null);
+              else void loadMsgs();
+            }}
+            className={`oz-k sm ${logOn ? 'on' : ''}`}
+          >
+            full log
+          </button>
+        </div>
+      )}
+      {headOpen && me && card && (() => {
         // what effectively runs it (12-01: never a proxy's stand-in stamp, never the home model
         // beside the engine that served) — and "held" while a quota reset holds its turn
         const line = cardLine(me);
