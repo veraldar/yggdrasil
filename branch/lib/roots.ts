@@ -47,7 +47,7 @@
 import { execFile } from 'child_process';
 import { createHash, randomBytes, randomInt, timingSafeEqual } from 'crypto';
 import { readFileSync, statSync } from 'fs';
-import { chmod, readFile, rename, writeFile } from 'fs/promises';
+import { chmod, mkdir, readFile, readdir, rename, unlink, writeFile } from 'fs/promises';
 import { dirname, join } from 'path';
 import { fetch as undiciFetch } from 'undici';
 import { promisify } from 'util';
@@ -63,6 +63,9 @@ export const ROOTS_FILE =
 const num = (v: string | undefined, d: number) => (Number(v) > 0 ? Number(v) : d);
 export const JOIN_TTL_S = num(process.env.BIFROST_JOIN_TTL_S, 600);
 export const LINK_TOKENS_PER_BATCH = 20;
+/** an invite (a phone-minted, pre-approved join): single use, short-lived */
+export const INVITE_TTL_S = num(process.env.BIFROST_INVITE_TTL_S, 900);
+const INVITE_MAX_LIVE = num(process.env.BIFROST_INVITE_MAX_LIVE, 5);
 const JOIN_LIMIT = num(process.env.BIFROST_JOIN_LIMIT, 5);
 /** pending joins held at once, all clients together (memory stays bounded) */
 const JOIN_MAX_PENDING = num(process.env.BIFROST_JOIN_MAX_PENDING, 32);
@@ -1127,4 +1130,70 @@ export async function removeRoot(
   if (known || (brain >= 200 && brain < 300)) return { http: 200, body: { ok: true } };
   if (brain === 404) return { http: 404, body: { error: `no root ${id}` } };
   return { http: 502, body: { error: 'the brain did not answer' } };
+}
+
+/* ---------------- invites: scan-to-join (a pre-approved join) ---------------- */
+// A paired device mints an invite; a new machine presents it with its join request
+// (`join.sh --invite`), and the request is approved on the spot as that device — no second
+// tap. At rest: one file per invite, named by the sha256 of the token (mode 600, beside
+// roots.json: both app processes see it). Consuming = an atomic rename to `.used`, so exactly
+// one caller wins even across the two processes; an expired or reused token is refused alike.
+
+const INVITES_DIR = join(dirname(ROOTS_FILE), 'invites');
+const INVITE_TOKEN = /^[A-Za-z0-9_-]{20,64}$/;
+
+export async function mintInvite(
+  device: string
+): Promise<
+  | { http: 200; body: { invite: string; expires_in: number } }
+  | { http: 429; body: { error: string } }
+> {
+  await mkdir(INVITES_DIR, { recursive: true, mode: 0o700 });
+  const now = Date.now();
+  let live = 0;
+  for (const f of await readdir(INVITES_DIR).catch(() => [] as string[])) {
+    const fp = join(INVITES_DIR, f);
+    try {
+      const rec = JSON.parse(await readFile(fp, 'utf8')) as { exp?: number; device?: string };
+      if (f.endsWith('.used') || !(Number(rec.exp) > now)) {
+        // spent or expired: keep a spent one a minute so a late reuse still reads "used", then drop
+        if (!(Number(rec.exp) > now - 60_000)) await unlink(fp).catch(() => {});
+      } else if (rec.device === device) {
+        live += 1;
+      }
+    } catch {
+      /* not ours */
+    }
+  }
+  if (live >= INVITE_MAX_LIVE) {
+    return { http: 429, body: { error: 'too many open invites — use or wait out one first' } };
+  }
+  const invite = randomBytes(18).toString('base64url');
+  const fp = join(INVITES_DIR, `${sha256(invite)}.json`);
+  const tmp = `${fp}.${process.pid}.tmp`;
+  await writeFile(
+    tmp,
+    JSON.stringify({ device, created: now, exp: now + INVITE_TTL_S * 1000 }) + '\n',
+    { mode: 0o600 }
+  );
+  await rename(tmp, fp);
+  return { http: 200, body: { invite, expires_in: INVITE_TTL_S } };
+}
+
+/** The approving device of a good invite, burning it; null: unknown, used or expired. */
+export async function consumeInvite(token: unknown): Promise<string | null> {
+  if (typeof token !== 'string' || !INVITE_TOKEN.test(token)) return null;
+  const fp = join(INVITES_DIR, `${sha256(token)}.json`);
+  const used = fp.replace(/\.json$/, '.used');
+  try {
+    await rename(fp, used); // the one winner
+  } catch {
+    return null;
+  }
+  try {
+    const rec = JSON.parse(await readFile(used, 'utf8')) as { exp?: number; device?: string };
+    return Number(rec.exp) > Date.now() && rec.device ? rec.device : null;
+  } catch {
+    return null;
+  }
 }

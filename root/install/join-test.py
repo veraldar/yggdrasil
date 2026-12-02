@@ -66,6 +66,8 @@ class Hub:
         self.counts = collections.Counter()
         self.links = []                           # {root, token, path, pong}
         self.auto = None                          # None | "approve" | "refuse"
+        self.invites = {}                         # token -> expiry (single use; the hub's POST /api/roots/invite)
+        self.invite_bodies = []                   # the join bodies that carried an invite
         self.ttl = 120
         self.approve_tokens = 4
         self.refill_tokens = 8
@@ -135,6 +137,15 @@ def make_handler(hub):
                 if wg_pub is not None and not (isinstance(wg_pub, str) and re.match(r"^[A-Za-z0-9+/]{43}=$", wg_pub)
                                                and len(base64.b64decode(wg_pub)) == 32):
                     return self.reply(400, {"error": "wg_pub must be a base64 WireGuard public key"})
+                inv = b.get("invite")
+                invited = False
+                if inv is not None:
+                    with hub.lock:
+                        hub.invite_bodies.append(b)
+                        exp = hub.invites.pop(inv, None) if isinstance(inv, str) else None   # single use
+                    if exp is None or exp < time.time():
+                        return self.reply(403, {"error": "this invite is not valid (used, expired or unknown)"})
+                    invited = True
                 with hub.lock:
                     hub.counts["join"] += 1
                     req = "jr%d" % (len(hub.joins) + 1)
@@ -142,11 +153,11 @@ def make_handler(hub):
                          "name": b["name"], "os": b["os"], "host": b["host"], "deadline": time.time() + hub.ttl,
                          "delivered": False, "wg_pub": wg_pub, "model": b.get("model")}
                     hub.joins[req] = j
-                if hub.auto == "approve":
+                if hub.auto == "approve" or invited:
                     hub.approve(req)
                 elif hub.auto == "refuse":
                     hub.refuse(req)
-                return self.reply(201, {"req": req, "secret": j["secret"], "code": j["code"],
+                return self.reply(201, {**({"approved": True} if invited else {}), "req": req, "secret": j["secret"], "code": j["code"],
                                         "approve_url": "%s/join/%s" % (hub.base, req),
                                         "poll_url": "/api/roots/join/%s" % req,     # relative on purpose
                                         "expires_in": hub.ttl})
@@ -984,6 +995,77 @@ def bootstrap_test(hub, new_env, tmp):
     check("bootstrap: refused on the phone -> exit 3, state=fail step=W-JOIN, nothing started",
           rc == 3 and st.get("state") == "fail" and st.get("step") == "W-JOIN" and st.get("rc") == "3"
           and brain_root(v.brain_port) is None, "rc=%s %s" % (rc, st))
+
+    run_invite_tests(hub, new_env)
+
+
+def run_invite_tests(hub, new_env):
+    """Scan-to-join: join.sh --invite <link> joins with no second tap; single use; an expired or unknown one is refused."""
+    print("\n[invite] join.sh --invite: approved on the spot, once", flush=True)
+
+    def invite_args(e, link):
+        a = e.first_args()
+        i = a.index("--hub")
+        return a[:i] + a[i + 2:] + ["--invite", link]      # the link carries its hub: no --hub
+
+    tok = "inv_" + secrets.token_urlsafe(18)
+    hub.invites[tok] = time.time() + 900
+    link = "%s/join?invite=%s" % (hub.base, tok)
+    i1 = new_env("india")
+    joins0 = hub.counts["join"]
+    p = i1.popen(invite_args(i1, link))
+    rc = p.wait(180)
+    root_id = i1.root().get("root_id") if rc == 0 else None
+    check("invite: join.sh --invite <link> exits 0 with nobody approving (hub.auto is off)", rc == 0 and root_id,
+          "rc=%s\n%s" % (rc, i1.out()[-1500:]))
+    sent = hub.invite_bodies[-1] if hub.invite_bodies else {}
+    check("invite: exactly one join request, carrying the invite token", hub.counts["join"] == joins0 + 1 and sent.get("invite") == tok, str(sent))
+    check("invite: the link's own hub was used (no --hub given) and the token is spent at the hub", tok not in hub.invites)
+    out = i1.out()
+    check("invite: no QR / approval wait was shown; the output says it was accepted",
+          "no second tap" in out and "waiting for your approval" not in out and not os.path.exists(os.path.join(i1.dir, "join-qr.png")),
+          out[-800:])
+    ps = subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True).stdout
+    leaked = [l for l in ps.splitlines() if tok in l and "rootjoin.py" in l]
+    check("invite: the token never rode the rootjoin.py command line (environment only)", not leaked, "\n".join(leaked))
+    check("invite: pending.json and root.conf do not keep the token",
+          all(tok not in open(os.path.join(i1.dir, n)).read() for n in os.listdir(i1.dir)
+              if os.path.isfile(os.path.join(i1.dir, n)) and n in ("root.json", "root.conf", "brain.env", "link-tokens", "pending.json")))
+    link_ok = wait_for(lambda: next((l for l in hub.links if l["root"] == root_id and l["pong"]), None), 40)
+    br = brain_root(i1.brain_port)
+    check("invite: the new root is reachable — its dialer linked to the trunk and earned a pong, its brain answers as that root",
+          bool(link_ok) and br and br.get("name") == root_id, "%s %s" % (hub.links, br))
+
+    # the same link again, on a fresh machine: refused, nothing installed
+    i2 = new_env("juliet")
+    rc2 = i2.run(invite_args(i2, link), timeout=120)
+    check("invite: the same link a second time -> exit 3 (refused), no root.json, no services",
+          rc2 == 3 and not os.path.exists(os.path.join(i2.dir, "root.json")) and brain_root(i2.brain_port) is None,
+          "rc=%s\n%s" % (rc2, i2.out()[-800:]))
+    check("invite: …and the message says the invite is not valid", "refused the invite" in i2.out(), i2.out()[-600:])
+
+    # expired
+    tok2 = "inv_" + secrets.token_urlsafe(18)
+    hub.invites[tok2] = time.time() - 5
+    i3 = new_env("kilo")
+    rc3 = i3.run(invite_args(i3, "%s/join?invite=%s" % (hub.base, tok2)), timeout=120)
+    check("invite: an expired invite -> exit 3, nothing installed", rc3 == 3 and not os.path.exists(os.path.join(i3.dir, "root.json")),
+          "rc=%s\n%s" % (rc3, i3.out()[-600:]))
+
+    # a bare token needs --hub; a malformed one is a usage error before anything runs
+    tok3 = "inv_" + secrets.token_urlsafe(18)
+    hub.invites[tok3] = time.time() + 900
+    i4 = new_env("lima")
+    rc4 = i4.run(i4.first_args() + ["--invite", tok3], timeout=180)
+    check("invite: a bare token with --hub works too", rc4 == 0 and os.path.exists(os.path.join(i4.dir, "root.json")),
+          "rc=%s\n%s" % (rc4, i4.out()[-800:]))
+    i5 = new_env("mango")
+    rc5 = i5.run(i5.first_args() + ["--invite", "bad token;rm -rf"], timeout=60)
+    check("invite: a malformed invite is refused as usage (exit 64) before any request",
+          rc5 == 64 and not hub.invite_bodies[-1:] == [{"invite": "bad token;rm -rf"}], "rc=%s\n%s" % (rc5, i5.out()[-400:]))
+
+    # an older hub that ignores `invite`: falls back to the QR + approval
+    # (covered by the unchanged tests above: a join without an invite still waits for the phone)
 
 
 if __name__ == "__main__":

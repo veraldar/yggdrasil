@@ -18,6 +18,8 @@
 # here (mode 600), the phone shows the key's fingerprint next to the code, and approving pins it.
 #
 #   --hub URL             the hub your phone is paired with (needed for the first join only)
+#   --invite URL|TOKEN    join with an invite the phone made (its "Make an invite": a link, https://<hub>/join?invite=…,
+#                         or the bare token with --hub): approved on the spot, no second tap. Single use, 15 minutes.
 #   --name NAME           this root's name in the tree (default: the hostname)
 #   --dir DIR             everything this root keeps (default ~/.local/share/yggdrasil-root)
 #   --model-provider P    the model this root thinks with: same (as the home root: handed over inside the tunnel
@@ -72,11 +74,12 @@ usage() { sed -n '2,47p' "$0" | sed 's/^# \{0,1\}//'; }
 
 HUB='' NAME='' DIR='' UPSTREAM_FILE='' QR_PNG='' OPEN_QR='' BRAIN_BIN=${YGG_BINARY:-} BUILD=0 BRAIN_PORT='' PEER_PORT='' NET_BIN=''
 PROJECT_DIR='' SUPERVISOR=auto START=1 CACERT='' REJOIN=0 STOP=0 UNINSTALL=0 YES=0 WANT_VERSION=''
-MODEL_PROVIDER_ARG='' MODEL_ARG=''
+MODEL_PROVIDER_ARG='' MODEL_ARG='' INVITE=''
 need() { [ $# -ge 2 ] && [ -n "$2" ] || die "$1 needs a value" 64; }
 while [ $# -gt 0 ]; do
   case $1 in
     --hub) need "$@"; HUB=$2; shift ;;
+    --invite) need "$@"; INVITE=$2; shift ;;
     --name) need "$@"; NAME=$2; shift ;;
     --dir) need "$@"; DIR=$2; shift ;;
     --upstream-env) need "$@"; UPSTREAM_FILE=$2; shift ;;
@@ -104,6 +107,13 @@ while [ $# -gt 0 ]; do
   shift
 done
 case $SUPERVISOR in auto|systemd|launchd|nohup) ;; *) die "--supervisor: auto, systemd, launchd or nohup" 64 ;; esac
+if [ -n "$INVITE" ]; then # a link carries its hub; a bare token needs --hub. The token goes to rootjoin.py by environment, never argv.
+  case $INVITE in
+    http://*'/join?invite='*|https://*'/join?invite='*) [ -n "$HUB" ] || HUB=${INVITE%%/join\?invite=*}; INVITE=${INVITE##*invite=} ;;
+  esac
+  case $INVITE in *[!A-Za-z0-9_-]*|'') die "--invite: not an invite link or token" 64 ;; esac
+  export YGG_JOIN_INVITE=$INVITE
+fi
 
 # ------------------------------------------------------------------------------- the machine
 case $(uname -s) in

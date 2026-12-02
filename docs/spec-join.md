@@ -125,6 +125,26 @@ the box console are not devices: they can never approve, because a device id has
 the tokens' `dev` claim. Tailnet mode is unchanged: the middleware still returns at once.
 Approval still needs a paired device, so joins are a devices-mode feature.
 
+## Invites (scan-to-join)
+
+A paired phone can skip the second tap for ONE new machine. `POST /api/roots/invite` (a live paired device only,
+never the admin token or console) returns `{ invite, expires_in, url, command }`: `invite` is a random single-use
+token (18 bytes, shown once; only a hash of it is kept, in `invites/<sha256>.json` beside `roots.json`),
+`expires_in` is `BIFROST_INVITE_TTL_S` (900 s), `url` is `<hub>/join?invite=<token>` (what the phone's QR encodes) and
+`command` is `bash join.sh --invite '<url>'`. At most 5 invites per device are open at once (429 beyond).
+
+The new machine puts the token in its ordinary join request (`POST /api/roots/join` body `invite`; `join.sh --invite
+<url|token>` hands it to rootjoin.py by environment, never argv). A good invite is consumed first (an atomic rename: one
+winner, across both app processes), then the request is approved on the spot as the minting device — same registry
+record, 20 link tokens, wg pin and model share as a tapped approval — and the 201 carries `approved: true`; the joiner's
+next poll collects its credentials once. A bad, used or expired invite is `403` and creates nothing; a request that
+fails validation (400) does not burn it. A hub that does not know invites ignores the field: the machine falls back to
+the QR and the phone's approval.
+
+What a leaked invite allows: until it is used or expires, whoever holds it can add ONE machine to the tree as a root
+(it gets the tree's link tokens, a tunnel address and, if it asks, the home model settings). It is not a credential for
+an existing root. Show it only on the phone; never write it into the artifacts folder.
+
 ## What approval does
 
 1. **Pick the root id.** It is a slug of the name: lowercase `[a-z0-9-]`, at most 32

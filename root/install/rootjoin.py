@@ -203,10 +203,15 @@ def cmd_join(o):
             body["wg_pub"] = o.wg_pub
         if getattr(o, "model", None) == "home":   # "Same as the home root" (an older hub ignores the field)
             body["model"] = "home"
+        invite = os.environ.get("YGG_JOIN_INVITE", "")   # env, not argv: a ps listing must not show it
+        if invite:
+            body["invite"] = invite
         try:
             st, ans = http("POST", hub_join(hub, "/api/roots/join"), o.cacert, body=body)
         except NetError as e:
             fail("cannot reach the hub: %s" % e)
+        if st == 403 and invite:
+            fail("the hub refused the invite: %s" % (ans.get("error") or "not valid"), 3)
         if st != 201:
             fail("the hub answered %d to the join request: %s" % (st, ans.get("error") or ans or "(no body)"))
         miss = [k for k in ("req", "secret", "code", "approve_url", "poll_url", "expires_in") if k not in ans]
@@ -220,6 +225,11 @@ def cmd_join(o):
                 "approve_url": hub_join(hub, str(ans["approve_url"])), "poll_url": hub_join(hub, str(ans["poll_url"])),
                 "deadline": time.time() + ttl, "name": o.name, "wg_pub": o.wg_pub or None}
         write_private(pend_path, json.dumps(pend, indent=1) + "\n")
+        if invite and ans.get("approved") is True:
+            say("==> the invite was accepted: this root is approved already (no second tap)")
+            return poll(o, pend, pend_path, root_path)
+        if invite:
+            print("!!  this hub does not know invites: approve on the phone as usual", file=sys.stderr, flush=True)
 
     url = pend["approve_url"]
     say("")
