@@ -384,12 +384,15 @@ async fn run_remote(st: &AppState, caller: &str, name: &str, input: &Value) -> O
 /// A card left saying `working` with no run behind it for this long reads `stale`.
 pub(crate) const STALE_WORKING_MS: u64 = 3_600_000;
 
-/// The card's status word, or None. A `working` card nobody has touched for an hour (and no run
-/// is in flight — callers ask this only when not running) is `stale`: the report that would clear
-/// it was lost (a peer root's MAIN, a cut link), so it must not read "working" forever.
+/// The card's status word, or None. A PROXY's `working` card (a session on another root) nobody
+/// has touched for an hour (and no run is in flight — callers ask this only when not running) is
+/// `stale`: the report that would clear it was lost (a peer root's MAIN, a cut link), so it must
+/// not read "working" forever. A session here keeps its word: its turn end always writes the card,
+/// and a lead whose turn ended "working" waits on its own sub-sessions for hours by design.
 pub(crate) fn card_status(info: &Value) -> Option<String> {
     let w = info["card"]["status"].as_str()?;
-    if w == "working" && now_ms().saturating_sub(info["card"]["updated"].as_u64().unwrap_or(0)) > STALE_WORKING_MS {
+    let proxy = info["remote"]["root"].is_string();
+    if w == "working" && proxy && now_ms().saturating_sub(info["card"]["updated"].as_u64().unwrap_or(0)) > STALE_WORKING_MS {
         return Some("stale".into());
     }
     Some(w.to_string())
@@ -1999,7 +2002,11 @@ mod tests {
     #[test]
     fn stale_working_card_is_not_working_nor_a_running_child() {
         let old = now_ms() - STALE_WORKING_MS - 1000;
-        let (_, stale) = sess("k", "[MAIN]", Some("a"), json!({ "status": "working", "updated": old }));
+        let (_, mut stale) = sess("k", "[MAIN]", Some("a"), json!({ "status": "working", "updated": old }));
+        // a session here (a lead waiting on its own sub-sessions) keeps "working"
+        assert_eq!(status_word(&stale, false), "working");
+        // the proxy of another root's session: its lost report must not read "working" forever
+        stale.info["remote"] = json!({ "root": "mac-studio", "id": "ses_x" });
         assert_eq!(status_word(&stale, false), "stale");
         assert_eq!(status_word(&stale, true), "running");
         let (_, fresh) = sess("f", "kid", Some("a"), json!({ "status": "working", "updated": now_ms() }));

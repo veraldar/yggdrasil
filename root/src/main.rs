@@ -8552,11 +8552,14 @@ mod c5_tests {
         // a failed card is left alone
         with_session(&st, &px, |s| s.info["card"]["status"] = json!("failed"));
         assert!(!tree::peer_turn_idle(&st, &px));
-        // (c) working, untouched for > 1 h → stale; fresh → working; no stamp at all → stale
+        // (c) a proxy's working, untouched for > 1 h → stale; fresh → working; no stamp at all → stale;
+        //     a session here keeps its word (a lead waits on its own sub-sessions for hours)
         let old = now_ms() - tree::STALE_WORKING_MS - 1000;
-        assert_eq!(tree::card_status(&json!({ "card": { "status": "working", "updated": old } })).as_deref(), Some("stale"));
-        assert_eq!(tree::card_status(&json!({ "card": { "status": "working" } })).as_deref(), Some("stale"));
-        assert_eq!(tree::card_status(&json!({ "card": { "status": "working", "updated": now_ms() } })).as_deref(), Some("working"));
+        let remote = json!({ "root": "mac-studio", "id": "ses_x" });
+        assert_eq!(tree::card_status(&json!({ "remote": remote, "card": { "status": "working", "updated": old } })).as_deref(), Some("stale"));
+        assert_eq!(tree::card_status(&json!({ "remote": remote, "card": { "status": "working" } })).as_deref(), Some("stale"));
+        assert_eq!(tree::card_status(&json!({ "remote": remote, "card": { "status": "working", "updated": now_ms() } })).as_deref(), Some("working"));
+        assert_eq!(tree::card_status(&json!({ "card": { "status": "working", "updated": old } })).as_deref(), Some("working"));
         assert_eq!(tree::card_status(&json!({ "card": { "status": "done", "updated": old } })).as_deref(), Some("done"));
         assert_eq!(tree::card_status(&json!({ "card": {} })), None);
         let _ = std::fs::remove_dir_all(&dir);
