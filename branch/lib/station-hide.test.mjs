@@ -56,6 +56,16 @@ test('pure brain blocks render as nothing', () => {
       '(3 closed session(s) hidden; sessions_find with archived=true)',
     ].join('\n'),
     '[tree] your sessions now:\n(none yet)\n',
+    // the 12-02 view: the header says what the limit counts; a lead's overflow collapses to a count
+    [
+      '[tree] your sessions now — 24 open directly under you (limit 24; the limit counts only these, not the sub-sessions under them):',
+      '- "New trunk build lead" [lead, working, 2m ago] v1 build (id=ses_1)',
+      '  - "v1 · part 5" [build, working, 3m ago] x (id=ses_2)',
+      '  (+19 more open sub-session(s) under it, not shown; none of them count toward your limit)',
+      '- "P2" [build, done, 13d ago] stage B done (id=ses_3)',
+      '(2 closed session(s) hidden; sessions_find with archived=true)',
+    ].join('\n'),
+    '[tree] your sessions now — 0 open directly under you (limit 24; the limit counts only these, not the sub-sessions under them):\n(none yet)\n',
   ];
   for (const t of pure) assert.equal(stripUserMachinery(t), '', t);
 });

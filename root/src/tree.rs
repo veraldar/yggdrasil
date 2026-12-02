@@ -503,12 +503,10 @@ fn start(st: &AppState, caller: &str, input: &Value) -> Out {
         if d > st.config.tree.max_depth {
             return err(format!("tree depth limit ({}) reached — do this part yourself", st.config.tree.max_depth));
         }
-        let live_kids = children_map(&sessions)
-            .get(caller)
-            .map(|k| k.iter().filter(|id| sessions.get(*id).is_some_and(|s| !is_archived(s))).count())
-            .unwrap_or(0);
-        if live_kids >= st.config.tree.max_children {
-            return err(format!("{live_kids} open sub-sessions already (limit {}) — close or reuse one", st.config.tree.max_children));
+        let kids = children_map(&sessions);
+        let counted = counted_kids(&sessions, &kids, caller);
+        if counted.len() >= st.config.tree.max_children {
+            return err(cap_refusal(st, &sessions, &kids, &counted));
         }
         unique_title(&sessions, input["title"].as_str().unwrap_or("work"))
     };
@@ -547,6 +545,71 @@ fn start(st: &AppState, caller: &str, input: &Value) -> Out {
     let note = crate::ignored_line(&picks, &profile, Some(&info));
     ok(format!("STARTED, NOT DONE YET: id={sid} \"{title}\" ({profile}{on}) is starting on it and reports back when finished. Tell the user it is on its way (→ {title}); never say it is done.{note}"))
 }
+
+/// What the session cap counts: the caller's own open sessions, directly under it. Sessions under
+/// them count toward their own parent's cap, never the caller's; test sessions (hidden from the
+/// tree, G7.2) count toward nothing. The [tree] view lists exactly these, always (12-02 audit).
+fn counted_kids(sessions: &HashMap<String, Session>, kids: &HashMap<String, Vec<String>>, caller: &str) -> Vec<String> {
+    kids.get(caller).into_iter().flatten().filter(|id| sessions.get(*id).is_some_and(|s| !is_archived(s) && !is_test(s))).cloned().collect()
+}
+
+/// Every session under `id`, at any depth (a children map already built, unlike `descendants`).
+fn below(sessions: &HashMap<String, Session>, kids: &HashMap<String, Vec<String>>, id: &str) -> Vec<String> {
+    let (mut out, mut stack, mut seen) = (Vec::new(), vec![id.to_string()], HashSet::new());
+    while let Some(cur) = stack.pop() {
+        for k in kids.get(&cur).into_iter().flatten() {
+            if sessions.contains_key(k) && seen.insert(k.clone()) {
+                out.push(k.clone());
+                stack.push(k.clone());
+            }
+        }
+    }
+    out
+}
+
+/// The cap's refusal tells the truth (12-02 audit): what it counts, which of those to close, and
+/// that reuse is no way around it. The old "open sub-sessions… close or reuse one" sent MAIN to
+/// close its leads' sub-sessions (20 closes that freed nothing) and to hand new topics to old
+/// sessions (27 reuses, 16 off-topic, tasks lost).
+fn cap_refusal(st: &AppState, sessions: &HashMap<String, Session>, kids: &HashMap<String, Vec<String>>, counted: &[String]) -> String {
+    let running = st.running.lock().unwrap();
+    // what to close: finished or idle — not running, not working or waiting on the user, not held
+    // for quota, nothing at work under it, not another root's MAIN (it is made again at once);
+    // finished ones first, then the longest idle
+    let at_work = |id: &str, s: &Session| {
+        running.contains_key(id) || matches!(s.info["card"]["status"].as_str(), Some("working" | "blocked")) || crate::held_until(&s.info, false).is_some()
+    };
+    let mut idle: Vec<(&String, &Session)> = counted
+        .iter()
+        .filter_map(|id| sessions.get(id).map(|s| (id, s)))
+        .filter(|(id, s)| !crate::roots::is_root_main(s) && !at_work(id, s))
+        .filter(|(id, _)| !below(sessions, kids, id).iter().any(|d| sessions.get(d).is_some_and(|x| !is_archived(x) && at_work(d, x))))
+        .collect();
+    let finished = |s: &Session| !matches!(s.info["card"]["status"].as_str(), Some("done" | "failed"));
+    idle.sort_by_key(|(_, s)| (finished(s), s.info["time"]["updated"].as_u64().unwrap_or(0)));
+    let mut out = format!(
+        "session limit reached: {} open sessions directly under you (limit {}). Only your own direct sessions count — \
+         sessions under your leads count toward that lead, so closing them frees nothing here.",
+        counted.len(),
+        st.config.tree.max_children
+    );
+    if idle.is_empty() {
+        out.push_str(" All of yours are at work, waiting on the user, or are another root's MAIN: wait for one to finish (its report wakes you).");
+    } else {
+        out.push_str(" Close finished or idle ones with session_close (closed sessions stay findable with sessions_find archived=true), then start again. Finished and longest idle first:");
+        for (id, s) in idle.iter().take(CAP_SUGGEST) {
+            out.push_str(&format!("\n- \"{}\" [{}, {} ago] (id={id})", title_of(s), status_word(s, false), ago(s.info["time"]["updated"].as_u64().unwrap_or(0))));
+        }
+        if idle.len() > CAP_SUGGEST {
+            out.push_str(&format!("\n(+{} more in your [tree] view)", idle.len() - CAP_SUGGEST));
+        }
+    }
+    out.push_str("\nNever put this new work into an existing session to get around the limit: session_send is only for continuing that session's own deliverable.");
+    out
+}
+
+/// How many close candidates the cap's refusal names.
+const CAP_SUGGEST: usize = 5;
 
 // ── what only the owner gives (11-18) ────────────────────────────────────────────────────────
 // A permission, a key, access, an approval is the owner's to give, in the session that asks for it.
@@ -778,15 +841,26 @@ pub fn archive_family(st: &AppState, id: &str, reason: &str) -> Option<usize> {
 
 // ── the [tree] view ──────────────────────────────────────────────────────────
 
+/// The [tree] view's line budget for what lies below the caller's own sessions; those are listed
+/// whatever their number.
+const TREE_LINES: usize = 40;
+
 /// What a managing session sees of its world at the start of each of its turns. The door
 /// sees its own subtree plus the other sessions active in the last 2 days; a lead its subtree.
+/// Every session the cap counts (`counted_kids`) is listed, always: the budget only cuts deeper
+/// levels, which collapse to a count under their session. Newest first at each level. (12-02
+/// audit: a lead's ~20 sub-sessions filled the 40 lines and hid up to 12 of MAIN's own sessions,
+/// exactly the idle ones to close.)
 pub fn snapshot(st: &AppState, caller: &str) -> String {
     let sessions = st.sessions.lock().unwrap();
     let door = crate::profile_name_of(st, sessions.get(caller).map(|s| &s.info).unwrap_or(&Value::Null)) == "coordinator";
     let kids = children_map(&sessions);
+    let updated = |id: &String| sessions.get(id).map(|s| s.info["time"]["updated"].as_u64().unwrap_or(0)).unwrap_or(0);
     let mut lines = Vec::new();
-    // depth-first under the caller, open sessions only (closed ones collapse to a count)
-    fn walk(st: &AppState, sessions: &HashMap<String, Session>, kids: &HashMap<String, Vec<String>>, id: &str, indent: usize, lines: &mut Vec<String>, closed: &mut usize) {
+    // depth-first below one of the caller's sessions, open sessions only (closed ones collapse to
+    // a count); past `room` lines a session and everything open under it go into `hidden`
+    #[allow(clippy::too_many_arguments)]
+    fn walk(st: &AppState, sessions: &HashMap<String, Session>, kids: &HashMap<String, Vec<String>>, id: &str, indent: usize, room: usize, lines: &mut Vec<String>, closed: &mut usize, hidden: &mut usize) {
         let mut ks: Vec<&String> = kids.get(id).map(|v| v.iter().collect()).unwrap_or_default();
         ks.sort_by_key(|k| std::cmp::Reverse(sessions.get(*k).map(|s| s.info["time"]["updated"].as_u64().unwrap_or(0)).unwrap_or(0)));
         for k in ks {
@@ -795,15 +869,28 @@ pub fn snapshot(st: &AppState, caller: &str) -> String {
                 *closed += 1;
                 continue;
             }
-            if lines.len() >= 40 {
-                return;
+            if lines.len() >= room {
+                *hidden += 1 + below(sessions, kids, k).iter().filter(|d| sessions.get(*d).is_some_and(|x| !is_archived(x) && !is_test(x))).count();
+                continue;
             }
             lines.push(card_line(st, k, s, indent));
-            walk(st, sessions, kids, k, indent + 1, lines, closed);
+            walk(st, sessions, kids, k, indent + 1, room, lines, closed, hidden);
         }
     }
-    let mut closed = 0usize;
-    walk(st, &sessions, &kids, caller, 0, &mut lines, &mut closed);
+    let mut counted = counted_kids(&sessions, &kids, caller);
+    counted.sort_by_key(|k| std::cmp::Reverse(updated(k)));
+    let mut closed = kids.get(caller).map(|v| v.len()).unwrap_or(0) - counted.len();
+    for (i, k) in counted.iter().enumerate() {
+        let Some(s) = sessions.get(k) else { continue };
+        lines.push(card_line(st, k, s, 0));
+        // room below this one: the budget less one line for each of the caller's sessions still to come
+        let room = TREE_LINES.saturating_sub(counted.len() - i - 1);
+        let mut hidden = 0usize;
+        walk(st, &sessions, &kids, k, 1, room, &mut lines, &mut closed, &mut hidden);
+        if hidden > 0 {
+            lines.push(format!("  (+{hidden} more open sub-session(s) under it, not shown; none of them count toward your limit)"));
+        }
+    }
     if door {
         let cutoff = now_ms().saturating_sub(48 * 3_600_000);
         let mine: HashSet<String> = descendants(&sessions, caller).into_iter().collect();
@@ -837,7 +924,11 @@ pub fn snapshot(st: &AppState, caller: &str) -> String {
     }
     drop(sessions);
     let roots = if door { crate::peers::roots_view(st) } else { String::new() };
-    let mut out = format!("{roots}[tree] your sessions now:\n");
+    let mut out = format!(
+        "{roots}[tree] your sessions now — {} open directly under you (limit {}; the limit counts only these, not the sub-sessions under them):\n",
+        counted.len(),
+        st.config.tree.max_children
+    );
     if lines.is_empty() {
         out.push_str("(none yet)\n");
     } else {
@@ -2054,6 +2145,198 @@ mod tests {
         // progress reports carry no body line
         let working = json!({"title": "site", "status": "working", "headline": "half way", "from": "ses_2", "body": "still going"});
         assert!(!door_wake_text(&[working.clone()]).contains("report:"), "{}", door_wake_text(&[working]));
+    }
+
+    /// A brain state for the tree tests: a temp data dir, no upstream, the built-in roles.
+    fn tree_state(tag: &str) -> AppState {
+        use std::sync::{Arc, Mutex};
+        let dir = std::env::temp_dir().join(format!("ygg-tree-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(dir.join("session"));
+        let config = crate::Config {
+            base_url: "http://127.0.0.1:1".into(),
+            dialect: crate::Dialect::OpenAi,
+            max_tokens: 1024,
+            api_key: None,
+            model: "glm-5.3".into(),
+            models: vec!["glm-5.3".into()],
+            catalog: json!({"default": {"yggdrasil": {}}}),
+            max_steps: 20,
+            profiles: std::sync::RwLock::new(crate::profiles::Profiles::load(None)),
+            tree: TreeCfg { max_depth: 12, max_children: 24, digest_model: None, wake_debounce_ms: 4000, max_wakes: 60 },
+            context_files: Vec::new(),
+            peers: crate::peers::Peers::load(),
+            ext: crate::ext::Extensions::load(),
+            tiers: HashMap::new(),
+            vision: Vec::new(),
+            tools_enabled: false,
+            rollup_tokens: 100_000,
+            rollup_keep_tokens: 25_000,
+            voice: false,
+            voice_max_words: 300,
+            default_variant: "high".into(),
+            think_high: 4096,
+        };
+        AppState {
+            sessions: Arc::default(),
+            running: Arc::default(),
+            run_locks: Arc::default(),
+            bus: tokio::sync::broadcast::channel(16).0,
+            data_dir: Arc::new(dir),
+            config: Arc::new(config),
+            http: reqwest::Client::new(),
+            tools: Arc::new(crate::tools::ToolEnv { project_dir: std::env::temp_dir(), bash_timeout: std::time::Duration::from_secs(1), http: reqwest::Client::new() }),
+            upstream: Arc::new(tokio::sync::Semaphore::new(2)),
+            wakes: Arc::default(),
+            harness_slots: Arc::new(tokio::sync::Semaphore::new(2)),
+            harness_models: Arc::new(Mutex::new(HashMap::new())),
+            harness_labels: Arc::new(Mutex::new(HashMap::new())),
+            ctx: Arc::new(Mutex::new(crate::context::Store::default())),
+            draining: Arc::default(),
+            relay: Arc::default(),
+            files: Arc::default(),
+        }
+    }
+
+    const HOUR: u64 = 3_600_000;
+
+    /// The audit's week (12-02), at the moment of a refusal: MAIN holds 24 direct sessions —
+    /// 3 mirrors of the other roots' MAINs, finished and idle work from days ago, a few live ones
+    /// — and the trunk lead, the most recently busy, holds 20 open sub-sessions of its own.
+    fn full_main(st: &AppState) {
+        let now = now_ms();
+        let mut m = st.sessions.lock().unwrap();
+        let mut put = |id: &str, title: &str, parent: Option<&str>, card: Value, age_h: u64| {
+            let (k, mut s) = sess(id, title, parent, card);
+            s.info["time"]["updated"] = json!(now - age_h * HOUR);
+            if title == "[MAIN]" {
+                s.info["agent"] = json!("coordinator");
+            }
+            m.insert(k, s);
+        };
+        put("main", "[MAIN]", None, json!({}), 0);
+        for (i, r) in ["mac-studio", "debian-box", "omarchy-lab"].iter().enumerate() {
+            put(&format!("mirror{i}"), &format!("[MAIN] {r}"), Some("main"), json!({"kind": "root-main", "root": r}), 400 + i as u64);
+        }
+        put("p2", "P2", Some("main"), json!({"status": "done", "headline": "stage B done"}), 24 * 13);
+        put("hide", "Hide injected user-turn machinery", Some("main"), json!({"status": "done"}), 24 * 9);
+        put("landscape", "Competitive landscape research", Some("main"), json!({"status": "done"}), 24 * 7);
+        put("broken", "Build smarter engine fallback", Some("main"), json!({"status": "failed"}), 24 * 6);
+        for i in 0..14 {
+            put(&format!("idle{i}"), &format!("old idle work {i}"), Some("main"), json!({"status": "stalled"}), 30 + i as u64);
+        }
+        put("busy", "Voice stall detection", Some("main"), json!({"status": "working"}), 0);
+        put("asks", "Settings storyboard", Some("main"), json!({"status": "blocked", "needs": "which layout?"}), 1);
+        put("lead", "New trunk build lead", Some("main"), json!({"status": "working"}), 0);
+        for i in 0..20 {
+            put(&format!("v1_{i}"), &format!("v1 · part {i}"), Some("lead"), json!({"status": "working"}), 0);
+        }
+        // a closed one and a brain-marked test session: neither fills a slot
+        put("gone", "closed long ago", Some("main"), json!({"status": "archived"}), 24 * 20);
+        put("e2e", "e2e-order", Some("main"), json!({}), 2);
+        m.get_mut("gone").unwrap().info["archived"] = json!(true);
+        m.get_mut("e2e").unwrap().info["test"] = json!(true);
+        drop(m);
+        st.running.lock().unwrap().insert("busy".into(), std::sync::Arc::new(tokio::sync::Notify::new()));
+    }
+
+    /// 12-02 audit, bug 1: the cap's refusal said "open sub-sessions… close or reuse one" — MAIN
+    /// closed its leads' sub-sessions (20 closes that freed nothing) and handed 27 new tasks to old
+    /// sessions. It now says what is counted, names what to close, and rules out reuse.
+    #[test]
+    fn cap_refusal_names_what_counts_and_what_to_close() {
+        let st = tree_state("cap");
+        full_main(&st);
+        let out = start(&st, "main", &json!({"brief": "build the requests board", "agent": "build", "title": "Requests board"}));
+        assert!(!out.ok, "{}", out.output);
+        let t = &out.output;
+        assert!(t.contains("24 open sessions directly under you (limit 24)"), "{t}");
+        assert!(t.contains("sessions under your leads count toward that lead, so closing them frees nothing"), "{t}");
+        assert!(!t.contains("reuse one") && !t.contains("open sub-sessions"), "the old misleading words: {t}");
+        assert!(t.contains("session_send is only for continuing that session's own deliverable"), "{t}");
+        // the finished ones, oldest first; then the longest idle
+        let at = |id: &str| t.find(&format!("(id={id})"));
+        let (p2, hide, landscape, broken) = (at("p2").expect(t), at("hide").expect(t), at("landscape").expect(t), at("broken").expect(t));
+        assert!(p2 < hide && hide < landscape && landscape < broken, "{t}");
+        assert!(t.contains("- \"P2\" [done, 13d ago] (id=p2)"), "{t}");
+        assert!(at("idle13").is_some(), "the longest idle after the finished ones: {t}");
+        assert!(t.contains("(+13 more in your [tree] view)"), "{t}");
+        // never one at work (running, working, waiting on the user, a lead with work under it), another
+        // root's MAIN, a lead's sub-session, a test or a closed one
+        for id in ["busy", "asks", "lead", "mirror0", "mirror1", "mirror2", "v1_0", "e2e", "gone"] {
+            assert!(at(id).is_none(), "{id} offered to close: {t}");
+        }
+        // nothing was started
+        assert_eq!(st.sessions.lock().unwrap().len(), 1 + 24 + 20 + 2);
+    }
+
+    /// The same refusal when every counted session is running or a mirror: nothing to close.
+    #[test]
+    fn cap_refusal_when_nothing_can_close() {
+        let st = tree_state("cap-busy");
+        {
+            let mut m = st.sessions.lock().unwrap();
+            let (k, mut s) = sess("main", "[MAIN]", None, json!({}));
+            s.info["agent"] = json!("coordinator");
+            m.insert(k, s);
+            for i in 0..24 {
+                let (k, s) = sess(&format!("r{i}"), &format!("run {i}"), Some("main"), json!({"status": "working"}));
+                m.insert(k, s);
+                st.running.lock().unwrap().insert(format!("r{i}"), std::sync::Arc::new(tokio::sync::Notify::new()));
+            }
+        }
+        let out = start(&st, "main", &json!({"brief": "x", "agent": "build"}));
+        assert!(!out.ok);
+        assert!(out.output.contains("All of yours are at work, waiting on the user, or are another root's MAIN: wait for one to finish"), "{}", out.output);
+        assert!(!out.output.contains("(id="), "{}", out.output);
+    }
+
+    /// 12-02 audit, bug 2: the [tree] view walked the whole subtree newest first and stopped at 40
+    /// lines, so a lead's 20 sub-sessions pushed up to 12 of MAIN's own sessions — the idle ones
+    /// the cap counts — out of view. Every counted session is listed now; a lead's sub-sessions
+    /// collapse to a count once the budget is spent.
+    #[test]
+    fn tree_view_lists_every_session_the_cap_counts() {
+        let st = tree_state("view");
+        full_main(&st);
+        let v = snapshot(&st, "main");
+        let ids: Vec<String> = st.sessions.lock().unwrap().values().filter(|s| s.info["parentID"] == "main").filter_map(|s| s.info["id"].as_str().map(String::from)).collect();
+        for id in ids.iter().filter(|id| !["gone", "e2e"].contains(&id.as_str())) {
+            assert!(v.contains(&format!("(id={id})")), "MAIN's own {id} hidden:\n{v}");
+        }
+        assert!(!v.contains("(id=gone)") && !v.contains("(id=e2e)"), "{v}");
+        assert!(v.contains("[tree] your sessions now — 24 open directly under you (limit 24; the limit counts only these, not the sub-sessions under them):"), "{v}");
+        // the lead's sub-sessions take what room is left, the rest collapse under it
+        let shown = (0..20).filter(|i| v.contains(&format!("(id=v1_{i})"))).count();
+        assert!(shown > 0 && shown < 20, "{shown} of the lead's 20 shown:\n{v}");
+        assert!(v.contains(&format!("  (+{} more open sub-session(s) under it, not shown; none of them count toward your limit)", 20 - shown)), "{v}");
+        let tree_lines = v.lines().skip_while(|l| !l.starts_with("[tree]")).skip(1).take_while(|l| !l.starts_with("other sessions") && !l.starts_with("(")).count();
+        assert!(tree_lines <= TREE_LINES + 1, "{tree_lines} lines:\n{v}");
+        // the lead's own view: its 20, all listed (they are what its cap counts)
+        let lv = snapshot(&st, "lead");
+        assert!((0..20).all(|i| lv.contains(&format!("(id=v1_{i})"))), "{lv}");
+        assert!(lv.contains("— 20 open directly under you (limit 24;"), "{lv}");
+        assert!(!lv.contains("more open sub-session"), "{lv}");
+    }
+
+    /// A small tree is shown whole, nested, newest first, with no collapse line.
+    #[test]
+    fn tree_view_small_tree_is_whole() {
+        let st = tree_state("small");
+        {
+            let mut m = st.sessions.lock().unwrap();
+            let now = now_ms();
+            for (id, title, parent, age) in [("main", "[MAIN]", None, 0), ("a", "proj", Some("main"), 2), ("b", "part", Some("a"), 1), ("c", "newer", Some("main"), 0)] {
+                let (k, mut s) = sess(id, title, parent, json!({"status": "working"}));
+                s.info["time"]["updated"] = json!(now - age * HOUR);
+                m.insert(k, s);
+            }
+        }
+        let v = snapshot(&st, "main");
+        let body: Vec<&str> = v.lines().skip_while(|l| !l.starts_with("[tree]")).skip(1).collect();
+        assert!(body[0].starts_with("- \"newer\"") && body[1].starts_with("- \"proj\"") && body[2].starts_with("  - \"part\""), "{v}");
+        assert!(v.contains("— 2 open directly under you (limit 24;"), "{v}");
+        assert!(!v.contains("more open sub-session"), "{v}");
     }
 
     /// G7.2: brain-marked test sessions are hidden from the tree.
