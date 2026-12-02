@@ -1269,6 +1269,7 @@ mod tests {
         AppState {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             running: Arc::default(),
+            turn_tasks: Arc::default(),
             run_locks: Arc::default(),
             bus: broadcast::channel(16).0,
             data_dir: Arc::new(dir.clone()),

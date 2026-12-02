@@ -807,6 +807,9 @@ struct AppState {
     sessions: Arc<Mutex<HashMap<String, Session>>>,
     /// In-flight replies, keyed by session id; notified by `POST /session/:id/abort`.
     running: Arc<Mutex<HashMap<String, Arc<Notify>>>>,
+    /// The tokio task of each in-flight turn, beside `running` (same key): `abort` cuts it when
+    /// the turn ignores its cancel, so the crash cleanup (`close_crashed_turn`) runs.
+    turn_tasks: Arc<Mutex<HashMap<String, (Arc<Notify>, tokio::task::AbortHandle)>>>,
     /// One run at a time per session (opencode serializes; stacked prompts wait their turn).
     /// Two-class gate: owner turns first, auto turns wait + coalesce (gate.rs).
     run_locks: Arc<Mutex<HashMap<String, Arc<gate::RunGate>>>>,
@@ -2234,6 +2237,12 @@ async fn list_messages(
     }
 }
 
+/// How long a turn gets to answer an abort before its task is cut (YGG_ABORT_GRACE_MS, default 5 s).
+fn abort_grace() -> std::time::Duration {
+    let ms = std::env::var("YGG_ABORT_GRACE_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(if cfg!(test) { 300 } else { 5000 });
+    std::time::Duration::from_millis(ms)
+}
+
 /// `POST /session/:id/abort` — like opencode: returns `true` if a reply was in flight. A proxy's
 /// turn followed here is stopped there through its handle (relay.rs); otherwise the other root
 /// is asked directly.
@@ -2245,6 +2254,18 @@ async fn abort_session(State(st): State<AppState>, Path(id): Path<String>) -> Re
     match handle {
         Some(n) => {
             n.notify_one();
+            // a turn stuck outside its cancel point never answers the notify: after the grace the
+            // task itself is cut and the crash cleanup ends the run
+            let (st2, id2) = (st.clone(), id.clone());
+            tokio::spawn(async move {
+                tokio::time::sleep(abort_grace()).await;
+                let task = st2.turn_tasks.lock().unwrap_or_else(|e| e.into_inner()).get(&id2).cloned();
+                if let Some((c, h)) = task.filter(|(c, _)| Arc::ptr_eq(c, &n)) {
+                    let _ = c;
+                    eprintln!("ABORT: session {id2} did not stop within the grace — cutting its turn task");
+                    h.abort();
+                }
+            });
             Json(true).into_response()
         }
         None => match peers::remote_of(&st, &id) {
@@ -3169,7 +3190,7 @@ fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
             gate::Admit::Go(mut permit) => {
                 roots::start_turn(&st, &id, turn_hops);
                 let queue_ms = enqueued.elapsed().as_millis() as u64;
-                let result = run_turn(&st, &id, &tx, queue_ms, auto_turn, &turn_id).await;
+                let result = run_turn_guarded(&st, &id, &tx, queue_ms, auto_turn, &turn_id).await;
                 permit.finish(&result);
                 let _ = done_tx.send(result.clone());
                 // roll-up runs AFTER the reply, still inside the run slot (item 2)
@@ -4519,11 +4540,88 @@ fn record_serving_engine(st: &AppState, id: &str, served_engine: &str, served_mo
     }
 }
 
+/// `run_turn` in a task of its own: a panic (or the abort watchdog cutting a turn stuck outside its
+/// cancel point) ends in `close_crashed_turn` — the run entry gone, the placeholder closed with a
+/// readable error, session.idle published — and the turn's result is an error like any failed
+/// turn, so the manager hears it and the next queued message runs.
+async fn run_turn_guarded(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_ms: u64, auto_class: bool, turn_id: &str) -> Result<Value, String> {
+    let cancel = Arc::new(Notify::new());
+    let (st2, id2, tx2, tid2, c2) = (st.clone(), id.to_string(), tx.clone(), turn_id.to_string(), cancel.clone());
+    let handle = tokio::spawn(async move { run_turn_with(&st2, &id2, &tx2, queue_ms, auto_class, &tid2, c2).await });
+    st.turn_tasks.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string(), (cancel.clone(), handle.abort_handle()));
+    let joined = handle.await;
+    {
+        let mut tasks = st.turn_tasks.lock().unwrap_or_else(|e| e.into_inner());
+        if tasks.get(id).is_some_and(|(c, _)| Arc::ptr_eq(c, &cancel)) {
+            tasks.remove(id);
+        }
+    }
+    match joined {
+        Ok(r) => r,
+        Err(je) => close_crashed_turn(st, id, turn_id, &cancel, je.is_panic()).await,
+    }
+}
+
+/// The cleanup of a turn that did not end by itself.
+async fn close_crashed_turn(st: &AppState, id: &str, turn_id: &str, cancel: &Arc<Notify>, panicked: bool) -> Result<Value, String> {
+    eprintln!("TURN-CRASH session={id} turn={turn_id} panicked={panicked}");
+    // a panic while a std lock was held poisons it: the state is still the best there is, and
+    // every other `lock().unwrap()` would panic on it for good
+    st.sessions.clear_poison();
+    st.running.clear_poison();
+    st.run_locks.clear_poison();
+    st.turn_tasks.clear_poison();
+    {
+        let mut running = st.running.lock().unwrap_or_else(|e| e.into_inner());
+        if running.get(id).is_some_and(|n| Arc::ptr_eq(n, cancel)) {
+            running.remove(id);
+        }
+    }
+    let (name, text) = if panicked {
+        ("UnknownError", "the turn crashed — send the message again")
+    } else {
+        ("MessageAbortedError", "aborted")
+    };
+    let closed = with_session(st, id, |s| {
+        let m = s.messages.iter_mut().rev().find(|m| m["info"]["role"] == "assistant" && m["info"]["parentID"] == turn_id && !m["info"]["time"]["completed"].is_number())?;
+        let now = now_ms();
+        if let Some(parts) = m["parts"].as_array_mut() {
+            for p in parts.iter_mut().filter(|p| p["type"] == "tool" && p["state"]["status"] == "running") {
+                p["state"]["status"] = json!("error");
+                p["state"]["error"] = json!(text);
+                p["state"]["output"] = json!(text);
+                p["state"]["time"]["end"] = json!(now);
+            }
+            if !parts.iter().any(|p| p["type"] == "text" && p["notice"] != true && p["text"].as_str().is_some_and(|t| !t.is_empty())) {
+                parts.push(text_part(text));
+            }
+        }
+        m["info"]["time"]["completed"] = json!(now);
+        m["info"]["error"] = json!({ "name": name, "data": { "message": text } });
+        Some(m.clone())
+    })
+    .flatten();
+    if let Some(m) = &closed {
+        publish(st, "message.updated", json!({ "info": m["info"] }));
+    }
+    publish(st, "session.idle", json!({ "sessionID": id }));
+    publish(st, "session.status", json!({ "sessionID": id, "status": { "type": "idle" } }));
+    if panicked {
+        Err(text.to_string())
+    } else {
+        closed.ok_or_else(|| text.to_string())
+    }
+}
+
 /// One run, called with the session's run lock held: snapshot history, create the
 /// un-completed assistant placeholder, run the agent loop (abortable), store the
 /// outcome, then `session.idle`. Returns the final assistant message (aborted ones included).
+#[cfg(test)]
 async fn run_turn(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_ms: u64, auto_class: bool, turn_id: &str) -> Result<Value, String> {
-    let cancel = Arc::new(Notify::new());
+    run_turn_with(st, id, tx, queue_ms, auto_class, turn_id, Arc::new(Notify::new())).await
+}
+
+async fn run_turn_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_ms: u64, auto_class: bool, turn_id: &str, cancel: Arc<Notify>) -> Result<Value, String> {
     st.running.lock().unwrap().insert(id.to_string(), cancel.clone());
     publish(st, "session.status", json!({ "sessionID": id, "status": { "type": "busy" } }));
     // the files this turn's message names are here before it runs (pulled from the root that has
@@ -4609,6 +4707,16 @@ async fn run_turn(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_ms: u
     let served_engine: Mutex<Option<harness::Kind>> = Mutex::new(first.engine);
     let mut fallback_used: Option<FallbackPlan> = None;
     let mut fb_steps: Vec<Value> = Vec::new();
+    #[cfg(test)]
+    {
+        let last = history.iter().rev().find(|m| m["info"]["role"] == "user").map(message_text).unwrap_or_default();
+        if last.starts_with("PANIC-TURN") {
+            panic!("test: the turn panics");
+        }
+        if last.starts_with("HANG-TURN") {
+            std::future::pending::<()>().await; // an await outside the cancel select
+        }
+    }
     let outcome = {
         let fut = async {
             // glm is the coordinator's alone (and a role's whose own settings name the root): a
@@ -6488,6 +6596,7 @@ async fn main() {
     let state = AppState {
         sessions: Arc::new(Mutex::new(sessions)),
         running: Arc::default(),
+            turn_tasks: Arc::default(),
         run_locks: Arc::default(),
         bus: broadcast::channel(1024).0,
         data_dir: Arc::new(data_dir),
@@ -7554,6 +7663,7 @@ mod image_tests {
         let st = AppState {
             sessions: Arc::default(),
             running: Arc::default(),
+            turn_tasks: Arc::default(),
             run_locks: Arc::default(),
             bus: broadcast::channel(16).0,
             data_dir: Arc::new(dir.clone()),
@@ -7891,6 +8001,7 @@ mod context_tests {
         let st = AppState {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             running: Arc::default(),
+            turn_tasks: Arc::default(),
             run_locks: Arc::default(),
             bus: broadcast::channel(16).0,
             data_dir: Arc::new(dir.clone()),
@@ -8121,6 +8232,7 @@ mod c5_tests {
         let st = AppState {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             running: Arc::default(),
+            turn_tasks: Arc::default(),
             run_locks: Arc::default(),
             bus: broadcast::channel(16).0,
             data_dir: Arc::new(dir.clone()),
@@ -8654,6 +8766,7 @@ mod fallback_tests {
         let st = AppState {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             running: Arc::default(),
+            turn_tasks: Arc::default(),
             run_locks: Arc::default(),
             bus: broadcast::channel(16).0,
             data_dir: Arc::new(dir.clone()),
@@ -10472,6 +10585,47 @@ mod turn_order_tests {
         assert!(auto[n - 2].0 == "user" && auto[n - 2].1.contains("report one"), "{auto:?}");
         assert!(auto[n - 1].0 == "user" && auto[n - 1].1.contains("report two"), "{auto:?}");
         assert!(auto.iter().position(|(_, t)| t == "ANSWER-2").unwrap() < n - 2, "the owner's answer comes before the reports: {auto:?}");
+        let _ = std::fs::remove_dir_all(&m.dir);
+    }
+    /// A turn that panics (or hangs outside its cancel point) must not leave the session busy:
+    /// the run entry goes, the placeholder closes with an error, the next message runs.
+    #[tokio::test]
+    async fn a_panicked_turn_ends_cleanly_and_the_next_message_runs() {
+        let m = mock_main().await;
+        let bad = m.post("PANIC-TURN now", false);
+        let res = tokio::time::timeout(Duration::from_secs(10), bad).await.expect("the turn ends").expect("done sent");
+        assert!(res.is_err(), "a crashed turn is a failed turn: {res:?}");
+        assert!(m.st.running.lock().unwrap().is_empty(), "not busy");
+        let reply = m.st.sessions.lock().unwrap().get(&m.main).unwrap().messages.iter().rev().find(|x| x["info"]["role"] == "assistant").cloned().unwrap();
+        assert!(reply["info"]["time"]["completed"].is_number(), "placeholder closed: {reply}");
+        assert!(reply["info"]["error"]["data"]["message"].as_str().unwrap().contains("crashed"), "{reply}");
+        m.hold.add_permits(1);
+        let next = m.post("hello again", false);
+        let res = tokio::time::timeout(Duration::from_secs(10), next).await.expect("the next turn runs").expect("done sent");
+        assert!(res.is_ok(), "{res:?}");
+        let _ = std::fs::remove_dir_all(&m.dir);
+    }
+
+    #[tokio::test]
+    async fn abort_ends_a_turn_stuck_outside_its_cancel_point() {
+        let m = mock_main().await;
+        let stuck = m.post("HANG-TURN forever", false);
+        for _ in 0..200 {
+            if m.st.running.lock().unwrap().contains_key(&m.main) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(m.st.running.lock().unwrap().contains_key(&m.main), "busy");
+        let r = abort_session(State(m.st.clone()), Path(m.main.clone())).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let res = tokio::time::timeout(Duration::from_secs(5), stuck).await.expect("abort ends the run within the bound").expect("done sent");
+        assert!(res.is_ok(), "an aborted turn is an aborted reply: {res:?}");
+        assert!(m.st.running.lock().unwrap().is_empty(), "not busy");
+        m.hold.add_permits(1);
+        let next = m.post("hello again", false);
+        let res = tokio::time::timeout(Duration::from_secs(10), next).await.expect("the next turn runs").expect("done sent");
+        assert!(res.is_ok(), "{res:?}");
         let _ = std::fs::remove_dir_all(&m.dir);
     }
 }
