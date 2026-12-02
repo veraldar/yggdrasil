@@ -964,6 +964,7 @@ mod tests {
         AppState {
             sessions: Arc::default(),
             running: Arc::default(),
+            turn_tasks: Arc::default(),
             run_locks: Arc::default(),
             bus: tokio::sync::broadcast::channel(16).0,
             data_dir: Arc::new(dir),
