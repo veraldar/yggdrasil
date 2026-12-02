@@ -271,6 +271,16 @@ test("no tap on the box's own files opens a new tab — chat (link, corner key, 
   await expect(chat.locator('#page-proof')).toHaveText('the page itself');
   await chat.goBack();
   await expect(chat).toHaveURL(/\/artifacts$/);
+  // and the gallery plays a film (it showed "loading…" for ever)
+  await chat.getByRole('button', { name: 'all', exact: true }).tap();
+  await chat.locator(`[data-testid="artifact-row"][data-name="${FILM}"]`).tap();
+  const played = chat.locator(`video[src="/api/artifact/${FILM}"]`);
+  await expect(played).toBeVisible();
+  await expect
+    .poll(() => played.evaluate((v: HTMLVideoElement) => v.readyState), {
+      message: 'the gallery film loads',
+    })
+    .toBeGreaterThan(0);
   expect(popups, 'only the chat page itself — no tab').toBe(1);
 });
 

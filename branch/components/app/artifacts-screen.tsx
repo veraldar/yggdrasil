@@ -126,6 +126,18 @@ function Viewer({ file, src }: { file: Entry; src: string }) {
   if (kind === 'audio') {
     return <audio controls src={src} className="w-full" preload="metadata" />;
   }
+  if (kind === 'video') {
+    // a film plays here (it fell to the text path: "loading…" for ever — owner 12-02, "so do other artifacts")
+    return (
+      <video
+        controls
+        playsInline
+        preload="metadata"
+        src={src}
+        className="max-h-[calc(100dvh-10rem)] w-full border border-[var(--oz-border)]"
+      />
+    );
+  }
   if (kind === 'pdf') {
     return (
       // in this window: a new tab on the phone holds none of the app's cookies (owner 12-02)
