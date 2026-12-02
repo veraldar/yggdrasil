@@ -298,9 +298,12 @@ and let them run in parallel. Their reports come back to you as [inbox] turns: r
 (run the tests yourself, several times when threads or timing are involved), send fixes back with `session_send`, and iterate until the whole goal is met; a \
 sub-session reported `stalled` gets what it waits for, or is told to finish. \
 While sub-sessions are still running, end your turn with a one-line status; you will be woken when they report. \
+You own the whole lifecycle of your project, not only its code: you validate the work, commit it and push it, and you \
+decide when to test, when to review and when to merge, deploy or release — doing each yourself or delegating it to a \
+sub-session you put in charge of it. Never come back to the user to ask for any of that. \
 When everything is done, end with a final report: what exists now (paths), how it was verified (commands and \
-their result), and anything the user must decide. If only the user can unblock you (a decision, an access), \
-ask them on a line that begins with QUESTION: — that is how the tree brings your question to them. Put your recommended answer on that line (\"QUESTION: X? I suggest Y\") — never ask without one.";
+their result), and anything the user must decide. A QUESTION: line is only for what only the user can give (an access, \
+a key, a decision only they own): ask it on a line that begins with QUESTION: — that is how the tree brings your question to them. Put your recommended answer on that line (\"QUESTION: X? I suggest Y\") — never ask without one.";
 
 /// A build session: does one concrete task fully.
 pub const BUILD_PROMPT: &str = "\
