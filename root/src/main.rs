@@ -7972,6 +7972,33 @@ mod c5_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Approval-flow v2 (12-02): a message to a session whose card says "blocked" on a question full of
+    /// trigger words is delivered like any other — sender tag intact, no refusal — even when it
+    /// carries the owner's relayed answer (the digest's paraphrase of the question decides nothing).
+    #[tokio::test]
+    async fn message_to_a_blocked_session_is_delivered_with_its_sender_tag() {
+        let (st, dir) = c5_app();
+        let main = new_session(&st, "[MAIN]", None, None, None, None)["id"].as_str().unwrap().to_string();
+        let target = new_session(&st, "release", None, None, None, None)["id"].as_str().unwrap().to_string();
+        with_session(&st, &target, |s| {
+            s.info["card"] = json!({ "status": "blocked", "needs": "May I get approval and access to the release token?" });
+        });
+        for text in [
+            "The user's answer, word for word: \"yes go\"",
+            "The owner approves: use the release key.",
+            "yes, go ahead and use it",
+        ] {
+            let out = tree::run(&st, &main, "session_send", &json!({ "id": target, "message": text })).await;
+            assert!(out.ok && out.output.starts_with("SENT"), "delivered, not refused: {}", out.output);
+            let s = { st.sessions.lock().unwrap().get(&target).cloned().unwrap() };
+            let m = s.messages.iter().find(|m| m["info"]["role"] == "user" && message_text(m) == text).expect("the message is in the session");
+            assert_eq!(m["info"]["meta"]["from"]["session"].as_str(), Some(main.as_str()), "sender id tag");
+            assert_eq!(m["info"]["meta"]["from"]["title"].as_str(), Some("[MAIN]"), "sender title tag");
+            assert_eq!(sender_label(&m["info"]["meta"]["from"]).as_deref(), Some("“[MAIN]”"));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn second_interrupt_is_reported_not_resent() {
         let (st, dir) = c5_app();

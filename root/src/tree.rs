@@ -614,18 +614,12 @@ const CAP_SUGGEST: usize = 5;
 // ── what only the owner gives (11-18) ────────────────────────────────────────────────────────
 // A permission, a key, access, an approval is the owner's to give, in the session that asks for it.
 // The coordinator relayed "the owner said" until an agent outside every sandbox minted a key and
-// posted its code in a chat; these two checks make that move impossible rather than discouraged.
+// posted its code in a chat. Briefs and cross-root messages still refuse second-hand approval;
+// a message to a session HERE is delivered like any other (12-02: the card's question is a digest
+// paraphrase, so refusing on it stalled releases) and the rule texts (profiles.rs INTENT_NOTE) say
+// whose relay counts: only the coordinator quoting the owner's literal answer.
 
 pub(crate) const RELAY_REFUSED: &str = "a brief is your own words: never pass on the user's approval or \"the user said\" — permissions, keys, access and approvals are the user's to give, themselves, in the session that asks";
-
-/// Words that mark a question only the owner may answer.
-fn owner_only_question(q: &str) -> bool {
-    let q = q.to_lowercase();
-    ["permission", "approv", "access", "credential", "password", "passphrase", "secret", "token", "sudo", "grant",
-        "enrol", "ssh", "release key", "signing key", "private key", "api key", "allow you", "may i", "can i use"]
-        .iter()
-        .any(|w| q.contains(w))
-}
 
 /// A message that carries the owner's approval second-hand.
 pub(crate) fn relays_approval(m: &str) -> bool {
@@ -637,32 +631,6 @@ pub(crate) fn relays_approval(m: &str) -> bool {
         .any(|w| m.contains(w))
 }
 
-/// Refused: answering a question only the owner may answer, or passing on their approval.
-fn owner_only(st: &AppState, target: &str, title: &str, message: &str) -> Option<Out> {
-    if relays_approval(message) {
-        return Some(err(RELAY_REFUSED.into()));
-    }
-    let q = {
-        let sessions = st.sessions.lock().unwrap();
-        let s = sessions.get(target)?;
-        let card = &s.info["card"];
-        if card["status"] != "blocked" {
-            return None;
-        }
-        // the card's question, else the one in its last reply (the digest may leave `needs` empty)
-        card["needs"].as_str().filter(|n| !n.trim().is_empty()).map(String::from).or_else(|| {
-            let last = s.messages.iter().rev().find(|m| m["info"]["role"] == "assistant").map(message_text)?;
-            last.find("QUESTION:").map(|i| one_line(&last[i + 9..], 300))
-        })?
-    };
-    (!q.is_empty() && owner_only_question(&q)).then(|| {
-        err(format!(
-            "\"{title}\" asks something only the user may answer: \"{}\". Tell the user that question word for word and that they answer it themselves in that session (→ {title}). Never answer or approve it yourself.",
-            one_line(&q, 300)
-        ))
-    })
-}
-
 fn send(st: &AppState, caller: &str, input: &Value) -> Out {
     let Some(message) = input["message"].as_str().filter(|m| !m.trim().is_empty()) else { return err("message required".into()) };
     let target = match target_of(st, caller, input) {
@@ -670,9 +638,6 @@ fn send(st: &AppState, caller: &str, input: &Value) -> Out {
         Err(o) => return o,
     };
     let title = st.sessions.lock().unwrap().get(&target).map(title_of).unwrap_or_default();
-    if let Some(o) = owner_only(st, &target, &title, message) {
-        return o;
-    }
     let parts = match with_files(st, caller, input, message) {
         Ok(p) => p,
         Err(o) => return o,
