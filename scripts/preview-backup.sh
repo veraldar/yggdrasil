@@ -20,7 +20,16 @@ rc=0; tar -C "$SNAP" -czf "$DEST/sessions.tgz" data/session || rc=$?
 # GNU tar: 1 = some file changed while read (the archive is complete) — a warning, not a failure
 [ "$rc" -le 1 ] || exit "$rc"
 [ "$rc" = 0 ] || echo "backup: tar warned (exit 1, a file changed while read) — archive kept" >&2
-[ -f "$SRC/librarian.db" ] && tar -C "$SRC" -czf "$DEST/librarian.tgz" librarian.db
+# the librarian writes its SQLite file while we read it (23:51 deploy refused on it): take an
+# online, consistent copy with SQLite's own backup API, then tar that copy
+if [ -f "$SRC/librarian.db" ]; then
+  python3 -I -c 'import sqlite3, sys
+s = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True, timeout=30); d = sqlite3.connect(sys.argv[2])
+s.backup(d); d.close(); s.close()' "$SRC/librarian.db" "$SNAP/librarian.db" 2>/dev/null \
+    || cp --reflink=auto "$SRC/librarian.db" "$SNAP/librarian.db"
+  rc=0; tar -C "$SNAP" -czf "$DEST/librarian.tgz" librarian.db || rc=$?
+  [ "$rc" -le 1 ] || exit "$rc"
+fi
 [ -f "$SRC/agents.json" ] && cp "$SRC/agents.json" "$DEST/agents.json"
 echo "backup: $DEST ($(tar -tzf "$DEST/sessions.tgz" | grep -c '\.json$') sessions, $(du -sh "$DEST" | cut -f1))"
 ls -1dt "$BACKUPS"/20* 2>/dev/null | tail -n +13 | xargs -r rm -rf
