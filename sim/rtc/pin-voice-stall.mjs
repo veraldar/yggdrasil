@@ -9,14 +9,16 @@
  *
  * Here, in the trunk-rtc world (sim/trunk-rtc-e2e.sh --scenario pinstall), the phone pairs
  * through the VPS and opens MAIN. Then each step reloads MAIN with the channel set to stall the
- * moment the voice signal goes out: from then on the page's sends on the channel are dropped,
- * so the box hears nothing. After `hold` ms the data channel is closed, the way Chrome finally
- * declares it lost. The page then opens a new channel by itself (lib/pinned.ts).
+ * moment the voice signal goes out: from then on nothing crosses the channel either way (the
+ * page's sends and the box's answers are dropped). After `hold` ms the data channel is closed,
+ * the way Chrome finally declares it lost; the page may find the stall itself sooner
+ * (lib/pinned.ts stall watch). The page then opens a new channel by itself.
  *
  *   V0  a healthy channel: MAIN's voice is ready (the rig works)
- *   V1  the 12-01 case: the signal times out (12 s) before the loss is found (15 s)
- *   V2  the loss is found first (5 s): the signal's stream is closed under it
- * V1/V2 pass when voice ends up ready on the new channel and no "voice connect failed" ever
+ *   V1  the 12-01 case: the loss is reported at 15 s, after the signal's 12 s
+ *   V2  the loss is reported at 5 s: the signal's stream is closed under it
+ *   V3  nothing ever reports the loss: the page has to find the stall itself
+ * V1–V3 pass when voice ends up ready on the new channel and no "voice connect failed" ever
  * shows.
  *
  *   node sim/rtc/pin-voice-stall.mjs        exit 0 = PASS
@@ -58,6 +60,16 @@ function phoneInit() {
     if (a[0] !== "tun") return dc;
     const send = dc.send.bind(dc);
     let stalled = false;
+    // a real stall carries nothing either way: what the box sends is dropped too
+    let onmsg = null;
+    Object.defineProperty(dc, "onmessage", {
+      configurable: true,
+      get: () => onmsg,
+      set: (f) => (onmsg = f),
+    });
+    dc.addEventListener("message", (e) => {
+      if (!stalled && onmsg) onmsg.call(dc, e);
+    });
     dc.send = (b) => {
       if (!stalled) {
         try {
@@ -85,6 +97,39 @@ function phoneInit() {
     };
     return dc;
   };
+  // the page's reconnects, traced (a reconnect that never comes back is the channel's story)
+  const t0 = Date.now();
+  const trace = (m) => console.log(`[pin] +${Date.now() - t0}ms ${m}`);
+  const realFetch = window.fetch.bind(window);
+  window.fetch = async (input, init) => {
+    const u = String(typeof input === "string" ? input : input?.url || input);
+    if (!u.endsWith("/offer")) return realFetch(input, init);
+    trace("offer →");
+    try {
+      const r = await realFetch(input, init);
+      trace(`offer ← ${r.status}`);
+      return r;
+    } catch (e) {
+      trace(`offer ✕ ${e}`);
+      throw e;
+    }
+  };
+  const RealPC = window.RTCPeerConnection;
+  let pcs = 0;
+  window.RTCPeerConnection = function (...a) {
+    const pc = new RealPC(...a);
+    const n = ++pcs;
+    trace(`pc#${n} new`);
+    pc.addEventListener("connectionstatechange", () => trace(`pc#${n} ${pc.connectionState}`));
+    pc.addEventListener("iceconnectionstatechange", () => trace(`pc#${n} ice ${pc.iceConnectionState}`));
+    const close = pc.close.bind(pc);
+    pc.close = () => {
+      trace(`pc#${n} close()`);
+      return close();
+    };
+    return pc;
+  };
+  window.RTCPeerConnection.prototype = RealPC.prototype;
   setInterval(() => {
     const t = document.body ? document.body.innerText : "";
     const m = t.match(/voice connect failed[^\n]*/);
@@ -132,7 +177,8 @@ const page = await phoneCtx.newPage();
 const lines = [];
 page.on("console", (m) => {
   const t = m.text();
-  if (t.startsWith("[stall]")) lines.push(`${new Date().toISOString().slice(11, 23)} ${t}`);
+  if (t.startsWith("[stall]") || t.startsWith("[pin]"))
+    lines.push(`${new Date().toISOString().slice(11, 23)} ${t}`);
 });
 page.on("pageerror", (e) => console.log("PAGEERROR:", String(e).slice(0, 200)));
 
@@ -169,7 +215,13 @@ async function warmUp(name, what, hold, budgetMs) {
     const pin = await page
       .evaluate(() => document.querySelector('[data-testid="pin-state"]')?.getAttribute("data-state"))
       .catch(() => null);
-    if (pin === "reconnecting" && !lostAt) lostAt = Date.now() - t0;
+    if (pin === "reconnecting" && !lostAt) {
+      lostAt = Date.now() - t0;
+      const why = await page
+        .evaluate(() => document.querySelector('[data-testid="pin-state"]')?.getAttribute("title"))
+        .catch(() => "");
+      lines.push(`${new Date().toISOString().slice(11, 23)} [pin] ${name} lost: ${why}`);
+    }
     if (pin === "pinned" && lostAt && !backAt) backAt = Date.now() - t0;
     if (ready || Date.now() - t0 > budgetMs) break;
     await page.waitForTimeout(500);
@@ -223,15 +275,21 @@ try {
   await warmUp("V0", "healthy pinned channel: MAIN's voice warm-up is ready", 0, 30_000);
   await warmUp(
     "V1",
-    "the 12-01 stall: signal times out (12 s) before the loss is found (15 s) → voice ready, no error line",
+    "the 12-01 stall, its loss reported at 15 s (after the signal's 12 s) → voice ready, no error line",
     15_000,
     90_000,
   );
   await warmUp(
     "V2",
-    "the loss is found first (5 s), the signal's stream closes under it → voice ready, no error line",
+    "a stall whose loss is reported at 5 s: the signal's stream closes under it → voice ready, no error line",
     5_000,
     90_000,
+  );
+  await warmUp(
+    "V3",
+    "the stall is never reported by WebRTC: the page must find it itself → voice ready, no error line",
+    600_000,
+    60_000,
   );
   if (lines.length) console.log(lines.join("\n"));
 } finally {
@@ -242,4 +300,4 @@ try {
   await phone.close().catch(() => {});
   await box.close().catch(() => {});
 }
-process.exit(steps.length === 3 && steps.every((s) => s.ok) ? 0 : 1);
+process.exit(steps.length === 4 && steps.every((s) => s.ok) ? 0 : 1);
