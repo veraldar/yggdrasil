@@ -399,17 +399,6 @@ export default function SessionView({
     return { keys, names: [...names.entries()] };
   }, [msgs]);
   const whoOn = who !== 'all' && writers.names.some(([k]) => k === who) ? who : 'all';
-  // MAIN is the owner's conversation with the coordinator (owner 12-02, after the 19:04
-  // "(← ljoolq friction forensics)" turn): what a session sent it, or the brain relayed, is
-  // session activity — hidden until the key above the transcript shows it (lib/session-activity)
-  const [activityOn, setActivityOn] = useState(false);
-  const hideActivity = onMain && !activityOn;
-  const activityCount = useMemo(
-    () => (onMain ? msgs.filter(isSessionActivity).length : 0),
-    [onMain, msgs]
-  );
-  // the transcript as it reads on screen — swipe-history steps through these, not the hidden ones
-  const shownMsgs = useMemo(() => shownTurns(msgs, hideActivity), [msgs, hideActivity]);
   // this view IS the voice-test room (lib/voice-test.ts) — said in the header
   const [voiceTest, setVoiceTest_] = useState(false);
   // the door's last step (lib/tree-first.ts): MAIN opens with the first-turn
@@ -493,6 +482,14 @@ export default function SessionView({
   const logRef = useRef(false);
   logRef.current = logOn;
   const [logMsgs, setLogMsgs] = useState<Msg[] | null>(null);
+  // MAIN is the owner's conversation with the coordinator (owner 12-02, after the 19:04
+  // "(← ljoolq friction forensics)" turn): what a session sent it, or the brain relayed, is
+  // session activity — kept out of the transcript and shown only in the full log (owner 12-03:
+  // "hide it by default, and only if I click on [the log button] — this is part of the logs for
+  // me"). The log view renders the brain's whole record (logMsgs), these turns included
+  const hideActivity = onMain && !(logOn && logMsgs);
+  // the transcript as it reads on screen — swipe-history steps through these, not the hidden ones
+  const shownMsgs = useMemo(() => shownTurns(msgs, hideActivity), [msgs, hideActivity]);
   const [loadingOlder, setLoadingOlder] = useState(false);
   // transcript search — an overlay, NOT a mode: text/hands-free keep running
   // underneath; the bar filters nothing, it rings matches and jumps between them
@@ -1188,7 +1185,7 @@ export default function SessionView({
     const lastT = msgs.length ? msgs[msgs.length - 1].time : 0;
     if (slug && lastT) markRead(slug, lastT);
     // MAIN: a turn only session activity added is nothing new to read — the pill waits for the
-    // coordinator's reply to it (the key itself, not the reveal state: a tap is no arrival)
+    // coordinator's reply to it (by the page, not the log view: opening the log is no arrival)
     const last = lastKey(shownTurns(msgs, onMain));
     const arrived = !!lastKeyRef.current && !!last && last !== lastKeyRef.current;
     lastKeyRef.current = last;
@@ -3611,22 +3608,6 @@ export default function SessionView({
               {n}
             </button>
           ))}
-        </div>
-      )}
-
-      {/* MAIN: session activity (what sessions sent the coordinator, what the brain relayed) is
-          hidden; this key says how much and shows it in place — tap again for the conversation.
-          The full log shows everything anyway */}
-      {activityCount > 0 && !(logOn && logMsgs) && (
-        <div className="oz-chips pt-2">
-          <button
-            data-testid="session-activity"
-            aria-pressed={activityOn}
-            aria-label={`${activityOn ? 'hide' : 'show'} session activity (${activityCount})`}
-            onClick={() => setActivityOn(!activityOn)}
-          >
-            session activity<em>{activityCount}</em>
-          </button>
         </div>
       )}
 

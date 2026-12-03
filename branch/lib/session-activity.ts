@@ -3,9 +3,10 @@
  * 19:04 "(← ljoolq friction forensics) INTERIM — retry is ready…" turn showed up in it): a turn
  * another session wrote (`from`, tagged "(← title)", here or on another root) or one the brain
  * relayed itself (`auto`: ASYNC-DONE, a wake-up) is work traffic between the sessions and the
- * coordinator. The page hides it by default and one key shows it again; storage keeps every
- * turn. The coordinator's replies — to the owner or to a session — always stay: the reply is
- * the prose the owner reads. The owner's own turns (no sender) always stay.
+ * coordinator. The page keeps it out of the transcript; the full log (the log key) shows it
+ * (owner 12-03: "this is part of the logs for me"); storage keeps every turn. The coordinator's
+ * replies — to the owner or to a session — always stay: the reply is the prose the owner reads.
+ * The owner's own turns (no sender) always stay.
  */
 
 type Turn = { role: string; from?: unknown; auto?: boolean };
