@@ -108,5 +108,67 @@ out = release_check(owner(rng, *BEFORE, busy) + refusals(rng, *BEFORE, 1170, 429
 check("too few of the owner's requests after it: not compared, not flagged",
       out.startswith("[trunk] ✓") and "no route with 20+" in out, out)
 
+# ---- the day report: tokens and the phone channel (12-02: "20 refreshes came after the token had
+# expired" and "61 phone channel(s) cut for an expired token", both amber, both by design but 3)
+
+def day_flags(events):
+    """flags() of the day report for 2026-12-02 over these bridge + app events."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("trunk_report", TOOL)
+    tr = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tr)
+    with tempfile.TemporaryDirectory() as tmp:
+        d = os.path.join(tmp, "obs")
+        os.makedirs(d)
+        for e in sorted(events, key=lambda e: e["ts"]):
+            day = dt.datetime.fromtimestamp(e["ts"] / 1000, dt.timezone.utc).date().isoformat()
+            src = "app" if e.get("kind") == "refresh" and e.get("src") == "app" else "bridge"
+            e["t"] = dt.datetime.fromtimestamp(e["ts"] / 1000, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            with open(os.path.join(d, f"{src}-events-{day}.jsonl"), "a") as f:
+                f.write(json.dumps(e) + "\n")
+        start, end = tr.local_day_bounds("2026-12-02")
+        R = tr.analyze(d, start, end)
+        return R, tr.flags(R), tr.page("2026-12-02", R)
+
+
+T0 = int(dt.datetime(2026, 12, 2, 12, 0, tzinfo=dt.timezone.utc).timestamp() * 1000)
+S = 1000
+MIN = 60 * S
+
+
+def at(t, kind, **kw):
+    return {"kind": kind, "ts": T0 + t, "device": DEV, **kw}
+
+
+# the phone comes back after an hour asleep: its offer refused, a refresh 66 min after the expiry
+woke = [at(0, "deny", route="offer", src="offer", why="expired", hint="refresh"),
+        at(0, "refresh", src="app", ok=True, lead_s=-3954, door="public"),
+        at(1 * S, "offer", ms=40), at(2 * S, "peer.open", ms=600, path="tcp")]
+# pages come and go every 3 min (navigation, a reloaded tab): each opens its own peer; the bridge
+# keeps the old ones until their token runs out; the last one is idle when its token runs out
+pages = [at(m * MIN + 2 * S, "peer.open", ms=600, path="tcp") for m in (3, 6)]
+cuts = [at(15 * MIN + 32 * S, "cut", src="bridge", why="token expired", path="tcp", life_s=life)
+        for life in (930, 750, 570)]  # opened at 0:02, 3:02, 6:02 — the first two were left behind
+# a page in use meets the expiry: a transcript poll refused, the refresh 1 s late (app + bridge)
+in_use = [at(40 * MIN, "deny", route="api.session.messages", src="bridge", why="expired", hint="refresh"),
+          at(40 * MIN + 1 * S, "refresh", src="app", ok=True, lead_s=-1, door="public"),
+          at(40 * MIN + 1 * S, "refresh", src="bridge", ok=True, lead_s=-1, via="tunnel")]
+
+R, (red, amber, green), html = day_flags(woke + pages + cuts)
+check("the phone coming back to a token that ran out while it slept is not amber",
+      not any("refresh" in a for a in amber), str(amber))
+check("peers cut for their expired token are not amber (no page was using them)",
+      not any("cut" in a for a in amber), str(amber))
+check("…and nothing else is flagged", not red and not amber, str((red, amber)))
+check("the cuts left behind by pages that had gone are told apart (2 of 3)",
+      R["peers"]["cuts_left_behind"] == 2 and "2 left behind by a page that had gone" in html,
+      str(R["peers"].get("cuts_left_behind")))
+
+R, (red, amber, green), html = day_flags(woke + pages + cuts + in_use)
+check("a page in use that met the expiry is amber, counted once (app and bridge saw the same refresh)",
+      "1 refresh(es) came after the token had expired while the phone was in use" in amber, str(amber))
+check("…and the token row still counts every late refresh",
+      R["tokens"]["refresh_late"] == 3 and "1 while in use" in html, str(R["tokens"].get("refresh_late")))
+
 print("trunk-report release-check: %d failed" % len(FAILS) if FAILS else "trunk-report release-check: all passed")
 sys.exit(1 if FAILS else 0)

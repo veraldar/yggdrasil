@@ -37,16 +37,16 @@
  * handed out again) and the hub brain forgets it (DELETE /root/peers/<id>).
  *
  * Env: BIFROST_ROOTS_FILE (default: roots.json beside BIFROST_DEVICES_FILE),
- * TRUNK_BIN (default `trunk` on PATH), BIFROST_ROOTLINK_SECRET_FILE
+ * TRUNK_BIN (default: `trunk` beside a pre-rename BIFROST_NET_BIN, else on PATH), BIFROST_ROOTLINK_SECRET_FILE
  * or BIFROST_BRIDGE_CONFIG (its `root_link_secret`), BIFROST_ROOTLINK_URL,
  * YGG_PEER_TOKEN, BIFROST_PUBLIC_URL, OPENCODE_URL (the hub brain: its GET /root
- * names it) or YGG_ROOT_NAME, TRUNK_WG_PUB_FILE (the hub node's public key); tuning BIFROST_JOIN_TTL_S (600),
+ * names it) or YGG_ROOT_NAME, TRUNK_WG_PUB_FILE (the hub node's public key; was BIFROST_WG_PUB_FILE); tuning BIFROST_JOIN_TTL_S (600),
  * BIFROST_JOIN_LIMIT / BIFROST_JOIN_WINDOW_S (5 per 600 s per client address),
  * BIFROST_ROOT_REFILL_LIMIT / BIFROST_ROOT_REFILL_WINDOW_S (6 per 3600 s per root).
  */
 import { execFile } from 'child_process';
 import { createHash, randomBytes, randomInt, timingSafeEqual } from 'crypto';
-import { readFileSync, statSync } from 'fs';
+import { existsSync, readFileSync, statSync } from 'fs';
 import { chmod, mkdir, readFile, readdir, rename, unlink, writeFile } from 'fs/promises';
 import { dirname, join } from 'path';
 import { fetch as undiciFetch } from 'undici';
@@ -382,9 +382,11 @@ export function wgFingerprint(key: string): string {
   return `${h.slice(0, 4)}-${h.slice(4, 8)}-${h.slice(8, 12)}`;
 }
 
-/** the hub node's public key (TRUNK_WG_PUB_FILE, written by `trunk wg-key`), or '' */
+/** the hub node's public key (TRUNK_WG_PUB_FILE, written by `trunk wg-key`), or ''.
+ *  BIFROST_WG_PUB_FILE is its name before the bifrost-net -> trunk rename: hub configs written then
+ *  still carry it, and nothing rewrites them on deploy. */
 async function hubWgKey(): Promise<string> {
-  const file = process.env.TRUNK_WG_PUB_FILE;
+  const file = process.env.TRUNK_WG_PUB_FILE || process.env.BIFROST_WG_PUB_FILE;
   if (!file) return '';
   try {
     return wgKey((await readFile(file, 'utf8')).trim());
@@ -524,9 +526,23 @@ async function rootLinkSecret(): Promise<string> {
 
 export class MintError extends Error {}
 
+/** the trunk CLI: TRUNK_BIN; else, for a hub configured before the bifrost-net -> trunk rename
+ *  (BIFROST_NET_BIN=<release>/bin/bifrost-net, a file no release ships any more), the `trunk` beside
+ *  it; else `trunk` on PATH. Without the middle step every refill failed "spawn trunk ENOENT" (12-03). */
+export function trunkBin(): string {
+  if (process.env.TRUNK_BIN) return process.env.TRUNK_BIN;
+  const old = process.env.BIFROST_NET_BIN;
+  if (old) {
+    const renamed = join(dirname(old), 'trunk');
+    if (existsSync(renamed)) return renamed;
+    if (existsSync(old)) return old;
+  }
+  return 'trunk';
+}
+
 /** `n` single-use link tokens for `root`, dev claim `dev`, roots claim [root]. */
 export async function mintLinkTokens(root: string, dev: string, n: number): Promise<string[]> {
-  const bin = process.env.TRUNK_BIN || 'trunk';
+  const bin = trunkBin();
   let secret = '';
   try {
     secret = await rootLinkSecret();
