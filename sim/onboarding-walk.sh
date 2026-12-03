@@ -1,0 +1,672 @@
+#!/usr/bin/env bash
+# onboarding-walk.sh — the owner's whole onboarding, walked with no hands, on the files we ship.
+#
+#   sim/onboarding-walk.sh --release v1.1.2           a published release (gh release download; real signatures)
+#   sim/onboarding-walk.sh --dist DIR [--signers F]   a test-signed candidate (scripts/release.sh with a throwaway key;
+#                                                      --signers: its allowed_signers line, or --dist-key KEY)
+#   sim/onboarding-walk.sh --step N [--state DIR]     re-check one step on the kept world (default: the last --keep run)
+#   sim/onboarding-walk.sh --replay                   the old releases and the old router, each check seen red where it
+#                                                      should be (#1 on 1.1.0, #6 on 1.1.1, #4 on sni-443 v1)
+#   options: --keep (the world stays up) · --until N (stop after step N) · --no-live (skip the read-only live match)
+#            --trunk-args "…" (the trunk installer's arguments; default: the owner's ljoolq layout, see TRUNK_ARGS)
+#   replay knobs: --hand-ice (the 3 Dec hand edit on ljoolq: listen_ice + ice_owner_from in trunk.toml after trunk.sh)
+#                 --router FILE (another sni-443.py on the server's :443, e.g. sni-443 v1 from fb189bee)
+#
+# Spec: artifacts/onboarding-simulator.md (rev 2). Three rules: the world is built ONLY by the signed release and the
+# real installers, run the way a person runs them (`curl … | bash`); QR codes are read off the screen and opened by
+# the phone; every tap and password happens on the phone, each computer gets one pasted command.
+#
+# The world (docker, nothing public; prefix ow-, networks 203.0.113.0/24 (TEST-NET-3) and 172.31.247.0/24):
+#   ow-net  "the internet" + the owner's home
+#     ow-files  .5   fake GitHub (the dist's files) + the scripted model (model.walk.test:18397)
+#     ow-pebble .6   Let's Encrypt's test CA (Pebble)
+#     ow-vps    .10  the server: sni-443 on :443 (trunk/deploy/vps-443 kit, the dist's sni-443.py, the ice_owner
+#                    line as on ljoolq), Caddy on :8443/:80 with a Pebble certificate → the trunk's box
+#     ow-home   .20  a clean Debian 12 computer with a screen (DISPLAY set; xdg-open records what it opens)
+#     ow-phone  .30  the phone: Chromium (Pixel 7) and Firefox (phone size); reaches ONLY the server's :443
+#   ow-lan  the server's private bridge (ljoolqbr0 on ljoolq): ow-vps .10, the trunk's box ow-box .20
+#
+# Writes $STATE/result.json (dist sha256s, sni-443 sha, per step: id, status green|red|known-gap, seconds, evidence,
+# breaks) and exits 0 only when every gating check is green. A red listed in sim/onboarding-walk/known-gaps.txt is
+# "known-gap" (only the owner adds a line). Self-timeout: 9 minutes.
+set -uo pipefail
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+SRC=$ROOT/sim/onboarding-walk
+BASE=${WALK_HOME:-$HOME/.cache/onboarding-walk}
+WALK_TIMEOUT=${WALK_TIMEOUT:-540}
+
+# ------------------------------------------------------------------------------------------------ arguments
+REL='' DIST='' SIGNERS='' DIST_KEY='' KEEP=0 STEP='' UNTIL=9 LIVE=1 STATE='' HAND_ICE=0 ROUTER='' REPLAY=0 INNER=0 CLEANUP_ONLY=0
+TRUNK_ARGS_SET=''
+ORIG_ARGS=("$@")
+while [ $# -gt 0 ]; do
+  case $1 in
+    --release) REL=$2; shift ;;
+    --dist) DIST=$2; shift ;;
+    --signers) SIGNERS=$2; shift ;;
+    --dist-key) DIST_KEY=$2; shift ;;
+    --keep) KEEP=1 ;;
+    --step) STEP=$2; shift ;;
+    --until) UNTIL=$2; shift ;;
+    --no-live) LIVE=0 ;;
+    --state) STATE=$2; shift ;;
+    --hand-ice) HAND_ICE=1 ;;
+    --router) ROUTER=$2; shift ;;
+    --trunk-args) TRUNK_ARGS_SET=$2; shift ;;
+    --replay) REPLAY=1 ;;
+    --inner) INNER=1 ;;
+    --cleanup-only) CLEANUP_ONLY=1 ;;
+    -h|--help) sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "unknown option: $1 (see --help)" >&2; exit 64 ;;
+  esac
+  shift
+done
+
+# ------------------------------------------------------------------------------------------------ --replay
+if [ $REPLAY = 1 ]; then
+  mkdir -p "$BASE/replays"
+  R=$BASE/replays/$(date +%Y%m%d-%H%M%S); mkdir -p "$R"
+  OLD_ROUTER=$R/sni-443-v1-fb189bee.py
+  git -C "$ROOT" show fb189bee:trunk/deploy/sni-443.py >"$OLD_ROUTER" || { echo "no fb189bee in this repo"; exit 2; }
+  run_replay() { # NAME EXPECT_CHECK[,CHECK…] -- walk args…
+    local name=$1 expect=$2; shift 3
+    echo "=== replay $name: $* (expect $expect red)"
+    WALK_HOME=$BASE "$0" --state "$R/$name" --no-live "$@" >"$R/$name.log" 2>&1
+    python3 -I "$SRC/result.py" replay "$R/$name/result.json" "$name" "$expect" >>"$R/replay.jsonl"
+    tail -1 "$R/replay.jsonl"
+  }
+  run_replay v1.1.0-hand-ice 8.app -- --release v1.1.0 --hand-ice --until 8                                    # #1
+  run_replay v1.1.1-hand-ice 7.firefox,8.turn.chromium -- --release v1.1.1 --hand-ice --until 8                  # #6, #10
+  run_replay v1.1.2-hand-ice-old-router 7.chromium,7.firefox -- --release v1.1.2 --hand-ice --router "$OLD_ROUTER" --until 7   # #4
+  run_replay v1.1.2-hand-ice 8.turn.chromium,8.turn.firefox -- --release v1.1.2 --hand-ice --until 8           # #10
+  python3 -I "$SRC/result.py" replay-summary "$R/replay.jsonl" >"$R/replay.json"
+  cat "$R/replay.json"
+  python3 -I -c 'import json,sys; sys.exit(0 if all(r["seen_red"] for r in json.load(open(sys.argv[1]))["replays"]) else 1)' "$R/replay.json"
+  exit $?
+fi
+
+# ------------------------------------------------------------------------------------------------ the state
+if [ -n "$STEP" ] && [ -z "$STATE" ]; then STATE=$(readlink -f "$BASE/world" 2>/dev/null || true); fi
+if [ -n "$STEP" ]; then
+  [ -n "$STATE" ] && [ -f "$STATE/world.env" ] || { echo "--step needs a kept world (run with --keep first)"; exit 2; }
+fi
+
+# The outer run: freeze this script and its helpers into the state dir (bash reads a script lazily: an edit while it
+# runs would change the run), start the copy in its own process group, enforce the 9-minute self-timeout.
+if [ $INNER = 0 ]; then
+  mkdir -p "$BASE"
+  [ -n "$STATE" ] || STATE=$BASE/run-$(date +%Y%m%d-%H%M%S)
+  mkdir -p "$STATE/code" "$STATE/log" && STATE=$(cd "$STATE" && pwd)
+  # refreshed IN PLACE: a kept world's phone container has this very directory bind-mounted
+  mkdir -p "$STATE/code/sim/onboarding-walk" && find "$STATE/code/sim/onboarding-walk" -mindepth 1 -delete &&
+    cp "$0" "$STATE/code/sim/onboarding-walk.sh" && cp -r "$SRC/." "$STATE/code/sim/onboarding-walk/"
+  echo "$ROOT" >"$STATE/code/REPO"
+  git -C "$ROOT" rev-parse HEAD >"$STATE/code/COMMIT" 2>/dev/null || true
+  # A clean environment: our shells carry the live brain's model key and every other YGG_* — none of it may reach a
+  # test box or a log. The walk runs on an allowlist only.
+  CLEAN=(HOME="$HOME" PATH="$PATH" USER="${USER:-}" LOGNAME="${LOGNAME:-}" LANG="${LANG:-C.UTF-8}" TERM="${TERM:-dumb}")
+  for v in SSH_AUTH_SOCK XDG_RUNTIME_DIR DOCKER_HOST WALK_HOME WALK_TIMEOUT WALK_NODE_MODULES PLAYWRIGHT_BROWSERS_PATH; do
+    [ -n "${!v:-}" ] && CLEAN+=("$v=${!v}")
+  done
+  setsid env -i "${CLEAN[@]}" bash "$STATE/code/sim/onboarding-walk.sh" --inner --state "$STATE" "${ORIG_ARGS[@]}" &
+  PID=$!
+  ( trap 'kill $s 2>/dev/null; exit 0' TERM; sleep "$WALK_TIMEOUT" & s=$!; wait $s
+    kill -0 "$PID" 2>/dev/null && { echo "TIMEOUT" >"$STATE/TIMEOUT"; kill -TERM -- "-$PID"; } ) >/dev/null 2>&1 &
+  WD=$!
+  wait "$PID"; rc=$?
+  kill "$WD" 2>/dev/null; wait "$WD" 2>/dev/null
+  # the proof: the live model key (when this shell has one) appears nowhere in what the walk wrote
+  if [ -n "${YGG_UPSTREAM_API_KEY:-}" ] && [ ${#YGG_UPSTREAM_API_KEY} -ge 8 ]; then
+    if grep -rqF -- "$YGG_UPSTREAM_API_KEY" "$STATE" 2>/dev/null; then
+      echo "!! the live model key appears in $STATE — the walk leaked it (files: $(grep -rlF -- "$YGG_UPSTREAM_API_KEY" "$STATE" | head -3 | tr '\n' ' '))"; rc=1
+    else echo "    hygiene: the live model key appears nowhere in $STATE"; fi
+  fi
+  if [ -f "$STATE/TIMEOUT" ]; then
+    echo "!! the walk passed its ${WALK_TIMEOUT}s budget — stopped (self-timeout)"
+    python3 -I "$SRC/result.py" finish "$STATE" timeout "$UNTIL" upto || true
+    bash "$STATE/code/sim/onboarding-walk.sh" --inner --state "$STATE" --cleanup-only 2>/dev/null || true
+    rc=1
+  fi
+  exit $rc
+fi
+ROOT=$(cat "$STATE/code/REPO")   # the repo (for the vps-443 kit); helpers come from the frozen copy
+LEAK=$(env | cut -d= -f1 | grep -E '^YGG_|_API_KEY$|^ANTHROPIC|^OPENAI|^ZAI' | tr '\n' ' ')
+[ -z "$LEAK" ] || { echo "xx the walk inherited $LEAK— it runs only on its clean environment"; exit 2; }
+HERE=$STATE/code/sim/onboarding-walk
+cd "$STATE" || exit 2
+
+# ------------------------------------------------------------------------------------------------ the world's names
+# "the internet" is TEST-NET-3 (203.0.113.0/24: documentation only, never routed): the server needs a PUBLIC-looking
+# address — Chromium (153) drops a remote ICE-TCP candidate on a private address below port 1024, 443 included
+# ("Invalid candidate" in its WebRTC log), and a real VPS is public. The server's private bridge stays private.
+NET=ow-net LAN=ow-lan S=203.0.113 L=172.31.247
+IP_FILES=$S.5 IP_PEBBLE=$S.6 IP_VPS=$S.10 IP_HOME=$S.20 IP_PHONE=$S.30
+LIP_FILES=$L.5 LIP_VPS=$L.10 LIP_BOX=$L.20
+DOMAIN=walk.test TRUNK_NAME=trunk.walk.test AP_NAME=ap.walk.test
+ORIGIN=https://$TRUNK_NAME FILES=http://files.walk.test:8000
+HOST_NAME=debian-box HU=ana HH=/home/ana
+ALL=(ow-files ow-pebble ow-vps ow-box ow-home ow-phone)
+# The owner's ljoolq install (trunk/deploy/ljoolq-provision.sh INSTALLER_ARGS): the trunk in its own box behind the
+# server's :443 (sni-443 → Caddy → the box's :8080), the box's address bound, the server trusted for X-Forwarded-For.
+TRUNK_ARGS_DEFAULT="--name $TRUNK_NAME --rp-id $DOMAIN --behind-proxy --bind $LIP_BOX --trusted-proxy $LIP_VPS/32 --self-signed --no-firewall --no-auto-updates -y"
+TRUNK_ARGS=${TRUNK_ARGS_SET:-$TRUNK_ARGS_DEFAULT}
+# Budgets (spec §4), seconds
+declare -A BUDGET=([sig]=10 [1]=40 [2]=10 [3]=70 [4]=5 [5]=5 [6]=20 [7]=20 [8]=15 [9]=30 [live]=5)
+declare -A TITLE=([sig]="signatures" [1]="trunk" [2]="claim" [3]="computer" [4]="honest status" [5]="hand-off"
+  [6]="account" [7]="phone's line" [8]="real use" [9]="leave and come back" [live]="live match")
+
+say()  { printf '\033[1m==>\033[0m %s\n' "$*"; }
+note() { printf '    %s\n' "$*"; }
+now()  { date +%s.%N; }
+jstr() { python3 -I -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$1"; }
+dx()   { docker exec "$@"; }
+box()  { docker exec ow-box bash -c "$*"; }
+vps()  { docker exec ow-vps bash -c "$*"; }
+home() { docker exec -u "$HU" ow-home bash -c "$*"; }
+
+# check STEP ID STATUS(green|red) BREAKS("2,3"|"") WHAT DETAIL [EVIDENCE…]
+check() {
+  local step=$1 id=$2 st=$3 br=$4 what=$5 detail=$6; shift 6
+  python3 -I "$HERE/result.py" check "$STATE" "$step" "$id" "$st" "$br" "$what" "$detail" "$@"
+}
+step_begin() { STEP_ID=$1; STEP_T0=$(now); say "step $1 · ${TITLE[$1]} (budget ${BUDGET[$1]} s)"; }
+step_end() { python3 -I "$HERE/result.py" step "$STATE" "$STEP_ID" "${TITLE[$STEP_ID]}" "$STEP_T0" "$(now)" "${BUDGET[$STEP_ID]}"; }
+
+# PHONE TAG WHO CMD ARGS… — one command on the phone (sim/onboarding-walk/phone.cjs); PR = its RESULT json
+phone() {
+  local tag=$1; shift
+  docker exec -e WALK_TAG="$tag" ow-phone timeout 120 node /walk/code/phone.cjs "$@" >"$STATE/log/$tag.log" 2>&1
+  local rc=$?
+  PR=$(sed -n 's/^RESULT //p' "$STATE/log/$tag.log" | tail -1); [ -n "$PR" ] || PR='{}'
+  sed 's/^/    /' "$STATE/log/$tag.log" | grep -v '^    RESULT ' | cut -c1-220
+  return $rc
+}
+pj() { printf '%s' "$PR" | python3 -I -c 'import json,sys
+d=json.load(sys.stdin)
+for k in sys.argv[1].split("."):
+    d = d.get(k) if isinstance(d, dict) else None
+print("" if d is None else (json.dumps(d) if isinstance(d,(dict,list,bool)) else d))' "$1"; }
+# the QR codes in a terminal log (ANSI stripped), decoded by zbarimg: one line per code
+qr_of() { sed 's/\x1b\[[0-9;]*m//g' "$1" >"$1.plain"; python3 -I "$HERE/qr-decode.py" "$1.plain" 2>/dev/null; }
+
+cleanup() {
+  [ "$KEEP" = 1 ] && { say "kept: ${ALL[*]} · state $STATE (re-check one step: sim/onboarding-walk.sh --step N)"; return; }
+  [ -n "$STEP" ] && return
+  docker rm -f "${ALL[@]}" >/dev/null 2>&1 || true
+  docker network rm "$NET" "$LAN" >/dev/null 2>&1 || true
+  rm -rf "$STATE/files/releases"   # the dist's copy for the fake GitHub (the dist itself stays where it is)
+}
+[ "$CLEANUP_ONLY" = 1 ] && { KEEP=0; STEP=''; cleanup; exit 0; }
+
+# ================================================================================================ the release
+if [ -z "$STEP" ]; then
+  if [ -n "$REL" ]; then
+    case $REL in v*) ;; *) REL=v$REL ;; esac
+    DIST=$BASE/releases/$REL
+    if [ ! -f "$DIST/SHA256SUMS.sig" ]; then
+      say "gh release download $REL"
+      rm -rf "$DIST.tmp" && mkdir -p "$DIST.tmp" && gh release download "$REL" -R veraldar/yggdrasil -D "$DIST.tmp" >/dev/null &&
+        mv "$DIST.tmp" "$DIST" || { echo "cannot download $REL"; exit 2; }
+    fi
+  fi
+  [ -n "$DIST" ] && [ -d "$DIST" ] || { echo "--release vX.Y.Z or --dist DIR"; exit 64; }
+  DIST=$(cd "$DIST" && pwd)
+  VER=$(sed -n "s/^YGG_RELEASE='\(.*\)'\$/\1/p" "$DIST/root.sh" | head -1)
+  [ -n "$VER" ] || { echo "$DIST/root.sh carries no YGG_RELEASE stamp"; exit 2; }
+  REALSTAMP=1; grep -q "^YGG_RELEASE_TEST='1'" "$DIST/root.sh" && REALSTAMP=0
+  ROUTER=${ROUTER:-$DIST/sni-443.py}
+  ROUTER=$(cd "$(dirname "$ROUTER")" && pwd)/$(basename "$ROUTER")
+  cat >"$STATE/world.env" <<EOF
+VER=$VER
+DIST=$DIST
+REALSTAMP=$REALSTAMP
+ROUTER=$ROUTER
+HAND_ICE=$HAND_ICE
+TRUNK_ARGS="$TRUNK_ARGS"
+EOF
+  python3 -I "$HERE/result.py" init "$STATE" "$DIST" "$VER" "$ROUTER" "$HAND_ICE" "$TRUNK_ARGS" "$(cat "$STATE/code/COMMIT" 2>/dev/null)" \
+    "$([ "$TRUNK_ARGS" = "$TRUNK_ARGS_DEFAULT" ] && echo 1 || echo 0)"
+  [ "$KEEP" = 1 ] && ln -sfn "$STATE" "$BASE/world"
+else
+  # shellcheck disable=SC1091
+  . "$STATE/world.env"
+  python3 -I "$HERE/result.py" restep "$STATE" "$STEP"
+fi
+TSENV=''; [ "$REALSTAMP" = 0 ] && TSENV="YGG_RELEASE_TEST_SIGNERS=/opt/test-signers"
+WALK_T0=$(now)
+
+# ================================================================================================ signatures
+if [ -z "$STEP" ]; then
+  step_begin sig
+  # the key the installers trust: the one embedded in root.sh / trunk.sh (YGG_SIGNER); a published release must
+  # also verify against the repo's allowed_signers (the real key), a test candidate against its throwaway key
+  sed -n "s/^YGG_SIGNER='\(.*\)'\$/\1/p" "$DIST/root.sh" | head -1 >"$STATE/signers"
+  if [ "$REALSTAMP" = 0 ]; then
+    if [ -n "$SIGNERS" ]; then cp "$SIGNERS" "$STATE/signers"
+    elif [ -n "$DIST_KEY" ]; then printf 'release@yggdrasil namespaces="yggdrasil-release" %s\n' "$(ssh-keygen -y -f "$DIST_KEY" | cut -d' ' -f1-2)" >"$STATE/signers"
+    elif [ -f "$DIST/../../test-signers" ]; then cp "$DIST/../../test-signers" "$STATE/signers"
+    else echo "a test-signed dist: give --signers FILE or --dist-key KEY"; exit 64; fi
+  fi
+  chmod 644 "$STATE/signers"
+  SIGOK=0 SUMOK=0 KEYOK=1
+  ssh-keygen -Y verify -f "$STATE/signers" -I release@yggdrasil -n yggdrasil-release -s "$DIST/SHA256SUMS.sig" \
+    <"$DIST/SHA256SUMS" >"$STATE/log/sig.log" 2>&1 && SIGOK=1
+  (cd "$DIST" && sha256sum -c --quiet SHA256SUMS) >>"$STATE/log/sig.log" 2>&1 && SUMOK=1
+  if [ "$REALSTAMP" = 1 ]; then
+    ssh-keygen -Y verify -f "$ROOT/allowed_signers" -I release@yggdrasil -n yggdrasil-release -s "$DIST/SHA256SUMS.sig" \
+      <"$DIST/SHA256SUMS" >>"$STATE/log/sig.log" 2>&1 || KEYOK=0
+  elif ssh-keygen -Y verify -f "$ROOT/allowed_signers" -I release@yggdrasil -n yggdrasil-release -s "$DIST/SHA256SUMS.sig" \
+      <"$DIST/SHA256SUMS" >/dev/null 2>&1; then KEYOK=0; echo "a TEST candidate signed by the REAL key" >>"$STATE/log/sig.log"; fi
+  st=red; [ $SIGOK = 1 ] && [ $SUMOK = 1 ] && [ $KEYOK = 1 ] && st=green
+  check sig sig "$st" "" "SHA256SUMS signed by the key the installers embed ($([ "$REALSTAMP" = 1 ] && echo 'the real release key' || echo 'a throwaway test key')); every file matches" \
+    "signature $SIGOK · sums $SUMOK · key $KEYOK (v$VER, $(wc -l <"$DIST/SHA256SUMS") files)" log/sig.log
+  step_end
+  [ "$st" = green ] || { python3 -I "$HERE/result.py" finish "$STATE" done 0 upto; exit 1; }
+fi
+
+# ================================================================================================ the world
+world_up() {
+  local t0; t0=$(now)
+  say "the world: ${ALL[*]} (state $STATE)"
+  for i in ow-server:12 ow-home:12 ow-phone:1; do
+    docker image inspect "$i" >/dev/null 2>&1 || { echo "image $i missing: bash sim/onboarding-walk/images/build.sh"; exit 2; }
+  done
+  for i in node:24-bookworm ghcr.io/letsencrypt/pebble:latest; do docker image inspect "$i" >/dev/null 2>&1 || docker pull -q "$i" >/dev/null; done
+  local nm=${WALK_NODE_MODULES:-$HOME/Work/tree-next/branch/node_modules} pw=${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}
+  [ -d "$nm/playwright" ] && [ -d "$pw" ] || { echo "Playwright: $nm/playwright and $pw are needed"; exit 2; }
+  docker rm -f "${ALL[@]}" >/dev/null 2>&1 || true
+  docker network rm "$NET" "$LAN" >/dev/null 2>&1 || true
+  docker network create --subnet "$S.0/24" "$NET" >/dev/null && docker network create --subnet "$L.0/24" "$LAN" >/dev/null || exit 2
+
+  # fake GitHub: the dist as release v$VER (and as "latest"), the scripted model on :18397
+  mkdir -p "$STATE/files/releases/download/v$VER" "$STATE/files/releases/latest/download" "$STATE/phone" "$STATE/screen"
+  for d in download/v$VER latest/download; do   # hard links when they can be (a release is ~250 MB), else copies
+    for f in SHA256SUMS SHA256SUMS.sig $(awk '{print $2}' "$DIST/SHA256SUMS"); do
+      cp -l "$DIST/$f" "$STATE/files/releases/$d/" 2>/dev/null || cp "$DIST/$f" "$STATE/files/releases/$d/" || exit 2
+    done
+  done
+  cp "$ROOT/root/mock/mock_upstream.py" "$STATE/files/mock_upstream.py"
+  chmod -R a+rX "$STATE/files"
+  docker run -d --name ow-files --hostname files --network "$NET" --ip "$IP_FILES" --network-alias files.walk.test \
+    --network-alias model.walk.test -v "$STATE/files:/files:ro" -v "$HERE:/walk:ro" node:24-bookworm \
+    sh -c 'python3 /walk/model.py /files/mock_upstream.py 18397 >/tmp/model.log 2>&1 & exec python3 -m http.server 8000 -d /files' >/dev/null
+  docker network connect --ip "$LIP_FILES" --alias files.walk.test "$LAN" ow-files
+  cat >"$STATE/pebble.json" <<'JSON'
+{"pebble": {"listenAddress": "0.0.0.0:14000", "managementListenAddress": "0.0.0.0:15000",
+  "certificate": "test/certs/localhost/cert.pem", "privateKey": "test/certs/localhost/key.pem",
+  "httpPort": 80, "tlsPort": 443, "ocspResponderURL": "", "externalAccountBindingRequired": false,
+  "keyAlgorithm": "ecdsa", "profiles": {"default": {"description": "90 days", "validityPeriod": 7776000}}}}
+JSON
+  chmod 644 "$STATE/pebble.json"
+  docker run -d --name ow-pebble --network "$NET" --ip "$IP_PEBBLE" --network-alias pebble \
+    -e PEBBLE_VA_NOSLEEP=1 -e PEBBLE_WFE_NONCEREJECT=0 -e PEBBLE_AUTHZREUSE=0 \
+    -v "$STATE/pebble.json:/pebble.json:ro" ghcr.io/letsencrypt/pebble:latest -config /pebble.json >/dev/null
+  # the two servers (systemd as PID 1), the computer, the phone
+  docker run -d --name ow-vps --hostname vps --network "$NET" --ip "$IP_VPS" --network-alias "$TRUNK_NAME" \
+    --network-alias "$AP_NAME" --network-alias "$DOMAIN" --privileged --cgroupns=private --tmpfs /run --tmpfs /run/lock ow-server:12 >/dev/null
+  docker network connect --ip "$LIP_VPS" "$LAN" ow-vps
+  docker run -d --name ow-box --hostname trunk-box --network "$LAN" --ip "$LIP_BOX" \
+    --privileged --cgroupns=private --tmpfs /run --tmpfs /run/lock ow-server:12 >/dev/null
+  docker run -d --name ow-home --hostname "$HOST_NAME" --network "$NET" --ip "$IP_HOME" -v "$STATE/screen:/screen" ow-home:12 >/dev/null
+  docker run -d --name ow-phone --hostname phone --network "$NET" --ip "$IP_PHONE" --cap-add NET_ADMIN \
+    --user "$(id -u):$(id -g)" -e HOME=/walk/state/home -e WALK_STATE=/walk/state -e WALK_ORIGIN="$ORIGIN" \
+    -e WALK_ROOT_NAME="$HOST_NAME" -e NODE_PATH=/nm -e PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
+    -v "$nm:/nm:ro" -v "$pw:/ms-playwright:ro" -v "$HERE:/walk/code:ro" -v "$STATE/phone:/walk/state" ow-phone:1 >/dev/null
+  # the phone reaches the server's :443 and nothing else (no files, no CA, not the computer, not the trunk's box)
+  dx -u 0 ow-phone sh -c "iptables -A OUTPUT -o lo -j ACCEPT && iptables -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT &&
+    iptables -A OUTPUT -d $IP_VPS -p tcp --dport 443 -j ACCEPT && iptables -A OUTPUT -d 127.0.0.11 -j ACCEPT && iptables -A OUTPUT -j REJECT" ||
+    { echo "phone firewall failed"; exit 2; }
+
+  # the test CA (Pebble's root): trusted by the computer's system store and the phone's browsers, as Let's Encrypt is
+  local ok=0
+  for _ in $(seq 40); do
+    dx ow-files curl -sk -o /files.ca -m 2 https://pebble:15000/roots/0 2>/dev/null; docker cp ow-files:/files.ca "$STATE/ca.pem" >/dev/null 2>&1
+    grep -q 'BEGIN CERTIFICATE' "$STATE/ca.pem" 2>/dev/null && { ok=1; break; }; sleep 0.5
+  done
+  [ $ok = 1 ] || { echo "no Pebble root"; exit 2; }
+  docker cp ow-pebble:/test/certs/pebble.minica.pem "$STATE/pebble-acme.pem" >/dev/null
+  chmod 644 "$STATE/ca.pem" "$STATE/pebble-acme.pem"
+  docker cp "$STATE/ca.pem" ow-home:/usr/local/share/ca-certificates/walk-test-ca.crt >/dev/null && dx ow-home update-ca-certificates >/dev/null 2>&1
+  cp "$STATE/ca.pem" "$STATE/phone/ca.pem"
+  dx ow-phone sh -c 'mkdir -p $HOME/.pki/nssdb && certutil -d sql:$HOME/.pki/nssdb -N --empty-password &&
+    certutil -d sql:$HOME/.pki/nssdb -A -t "C,," -n walk-test-ca -i /walk/state/ca.pem &&
+    for p in phone-f; do d=/walk/state/browsers/$p; mkdir -p $d && certutil -d sql:$d -N --empty-password &&
+      certutil -d sql:$d -A -t "C,," -n walk-test-ca -i /walk/state/ca.pem; done' || { echo "phone CA failed"; exit 2; }
+  # the computer: the owner's user, the model's address (the scripted model, outside), the test signers if any
+  docker cp "$STATE/signers" ow-home:/opt/test-signers >/dev/null && dx ow-home chmod 644 /opt/test-signers
+  home "printf 'YGG_UPSTREAM_BASE_URL=http://model.walk.test:18397\nYGG_UPSTREAM_STYLE=anthropic\nYGG_UPSTREAM_API_KEY=mock\nYGG_UPSTREAM_MODEL=mock\n' >~/model.env"
+
+  for c in ow-vps ow-box; do
+    for _ in $(seq 60); do s=$(dx "$c" systemctl is-system-running 2>/dev/null || true); case $s in running|degraded) break ;; esac; sleep 0.5; done
+  done
+  docker cp "$STATE/signers" ow-box:/opt/test-signers >/dev/null && dx ow-box chmod 644 /opt/test-signers
+  front_up || exit 2
+  python3 -I "$HERE/result.py" world "$STATE" "$t0" "$(now)"
+}
+
+# The server's front, set up the way trunk/deploy/vps-443/README.md and caddy/ljoolq-phase1.caddy say (on ljoolq: by
+# hand, 2–3 Dec): sni-443 on :443 (STUN → coturn, the home ap's name → its ap, ICE-TCP → ask the trunk's box who owns
+# the ufrag, else the home ap; the rest → Caddy), Caddy terminates the trunk's TLS (Pebble) → the box's :8080.
+front_up() {
+  local conf=$STATE/sni-443.conf
+  bash "$ROOT/trunk/deploy/vps-443/make-conf.sh" "$AP_NAME" "$IP_VPS" >"$conf" || return 1
+  if grep -q ice_owner "$ROUTER"; then
+    printf '%s\n' "#   5. as on ljoolq (3 Dec, sni-443 v2): ICE over TCP first asks the trunk's box who registered the ufrag" \
+      "ice_owner http://$LIP_BOX:8080/t/ice/owner $LIP_BOX:4479 200ms" >>"$conf"
+  fi
+  sed -e "s/ljoolq\.veraldar\.org/$TRUNK_NAME/g" -e "s/@CONTAINER@/$LIP_BOX/g" "$ROOT/trunk/deploy/caddy/ljoolq-phase1.caddy" >"$STATE/Caddyfile.site"
+  printf '{\n\tacme_ca https://pebble:14000/dir\n\tacme_ca_root /etc/caddy/pebble-acme.pem\n\temail walk@%s\n}\n\n' "$DOMAIN" >"$STATE/Caddyfile"
+  cat "$STATE/Caddyfile.site" >>"$STATE/Caddyfile"
+  docker cp "$ROUTER" ow-vps:/root/sni-443.py >/dev/null && docker cp "$conf" ow-vps:/root/sni-443.conf >/dev/null &&
+    docker cp "$ROOT/trunk/deploy/vps-443/yggdrasil-sni-443.service" ow-vps:/root/ >/dev/null &&
+    docker cp "$STATE/Caddyfile" ow-vps:/root/Caddyfile >/dev/null && docker cp "$STATE/pebble-acme.pem" ow-vps:/root/pebble-acme.pem >/dev/null || return 1
+  vps 'apt-get install -y -qq --no-install-recommends caddy python3 iptables >/dev/null 2>&1 && install -m 755 /opt/caddy/caddy /usr/bin/caddy &&
+    install -d /usr/local/lib/yggdrasil-trunk /etc/trunk-ap && install -m 644 /root/sni-443.py /usr/local/lib/yggdrasil-trunk/sni-443.py &&
+    install -m 644 /root/sni-443.conf /etc/trunk-ap/sni-443.conf && install -m 644 /root/yggdrasil-sni-443.service /etc/systemd/system/ &&
+    install -m 644 /root/pebble-acme.pem /etc/caddy/pebble-acme.pem && install -m 644 /root/Caddyfile /etc/caddy/Caddyfile &&
+    python3 -I /usr/local/lib/yggdrasil-trunk/sni-443.py -c /etc/trunk-ap/sni-443.conf --check >/dev/null 2>&1; true' >"$STATE/log/front.log" 2>&1
+  vps 'systemctl daemon-reload && systemctl enable --now yggdrasil-sni-443 >/dev/null 2>&1 && systemctl restart caddy' >>"$STATE/log/front.log" 2>&1
+  local i ok=0
+  for i in $(seq 60); do
+    vps "systemctl is-active -q yggdrasil-sni-443" && \
+      vps "echo | openssl s_client -connect 127.0.0.1:8443 -servername $TRUNK_NAME 2>/dev/null | openssl x509 -noout -issuer 2>/dev/null | grep -qi pebble" 2>/dev/null && { ok=1; break; }
+    sleep 0.5
+  done
+  vps 'journalctl -u yggdrasil-sni-443 -u caddy -o cat --no-pager | tail -20' >>"$STATE/log/front.log" 2>&1
+  [ $ok = 1 ] || { echo "the server's front did not come up (log/front.log)"; tail -20 "$STATE/log/front.log"; return 1; }
+  # the leaf's SPKI pin (see `fakes` in result.json: a Pebble certificate is not in the bridge's web PKI roots)
+  PIN=$(vps "echo | openssl s_client -connect 127.0.0.1:8443 -servername $TRUNK_NAME 2>/dev/null | openssl x509 -pubkey -noout |
+    openssl pkey -pubin -outform der | openssl dgst -sha256 -c | sed 's/.*= //'" | tr a-f A-F)
+  echo "PIN='sha-256 $PIN'" >>"$STATE/world.env"
+  note "front: sni-443 ($(sha256sum <"$ROUTER" | cut -c1-12)) on :443 → Caddy (Pebble cert) → $LIP_BOX:8080 · pin sha-256 ${PIN:0:23}…"
+}
+
+if [ -z "$STEP" ]; then world_up; fi
+# shellcheck disable=SC1091
+. "$STATE/world.env"
+want() { # STEP — run it? (a full walk up to --until, or exactly --step N)
+  if [ -n "$STEP" ]; then [ "$STEP" = "$1" ]; else [ "$1" -le "$UNTIL" ]; fi
+}
+save() { printf '%s=%q\n' "$1" "$2" >>"$STATE/world.env"; printf -v "$1" '%s' "$2"; }
+
+# ================================================================================================ 1 trunk
+if want 1; then
+  step_begin 1
+  TRUNK_CMD="curl -fsSL $FILES/releases/download/v$VER/trunk.sh | bash -s -- $TRUNK_ARGS"
+  note "pasted on the trunk's box (as root): $TRUNK_CMD"
+  dx ow-box bash -c "cd /root && export TRUNK_RELEASES=$FILES/releases $TSENV && $TRUNK_CMD" >"$STATE/log/1-trunk.log" 2>&1; rc=$?
+  tail -4 "$STATE/log/1-trunk.log" | sed 's/^/    | /' | cut -c1-200
+  check 1 1.install "$([ $rc = 0 ] && echo green || echo red)" "" "the trunk installer, pasted on a fresh Debian 12 box, ends with exit 0" \
+    "exit $rc" log/1-trunk.log
+  LINK=$(sed 's/\x1b\[[0-9;]*m//g' "$STATE/log/1-trunk.log" | grep -o "$ORIGIN/claim#t=[A-Za-z0-9_-]*" | tail -1)
+  QR=$(qr_of "$STATE/log/1-trunk.log" | grep "^$ORIGIN/claim#" | tail -1)
+  st=red; [ -n "$QR" ] && st=green
+  check 1 1.qr "$st" "" "it ends with a claim QR that scans (zbarimg) to a claim link on the trunk's address" \
+    "QR → ${QR:-(none)} · printed link ${LINK:+matches: $([ "$QR" = "$LINK" ] && echo yes || echo NO)}" log/1-trunk.log
+  save CLAIM_LINK "$QR"
+  if [ "$HAND_ICE" = 1 ]; then
+    # replay only: what was done by hand on ljoolq on 3 Dec (memory ljoolq-ice-route) — never in a gating run
+    box "sed -i -e 's|^listen_ice *=.*|listen_ice     = \"$LIP_BOX:4479\"|' -e 's|^ice_owner_from *=.*|ice_owner_from = [\"$LIP_VPS/32\"]|' /etc/yggdrasil-trunk/trunk.toml &&
+      systemctl restart yggdrasil-trunk" >>"$STATE/log/1-trunk.log" 2>&1
+    note "REPLAY: the 3 Dec hand edit — listen_ice = \"$LIP_BOX:4479\", ice_owner_from = [\"$LIP_VPS/32\"], trunk restarted"
+    for _ in $(seq 40); do box "curl -s -o /dev/null -w '%{http_code}' http://$LIP_BOX:8080/t/state" | grep -q 200 && break; sleep 0.25; done
+  fi
+  box "grep -E '^(listen_ice|ice_owner_from|listen_http|trusted_proxies)' /etc/yggdrasil-trunk/trunk.toml" >"$STATE/log/1-trunk.toml.txt" 2>&1
+  step_end
+fi
+
+# ================================================================================================ 2 claim
+if want 2; then
+  step_begin 2
+  if [ -z "${CLAIM_LINK:-}" ]; then
+    check 2 2.claim red "" "the phone opens the QR's link and claims (Approve → email + password → authenticator)" "no claim QR from step 1"
+  else
+    phone 2-claim claim phone "$CLAIM_LINK"; rc=$?
+    check 2 2.claim "$([ $rc = 0 ] && echo green || echo red)" "" \
+      "the phone opens the QR's link and claims (Approve → email + password → authenticator code → recovery codes)" \
+      "$(pj error)$( [ $rc = 0 ] && echo "claimed, landed on $(pj landed)")" log/2-claim.log $(pj shots | tr -d '[],"')
+  fi
+  step_end
+fi
+
+# ================================================================================================ 3 computer (+ 4's held-back link)
+if want 3; then
+  step_begin 3
+  ROOT_CMD="curl -fsSL $ORIGIN/install/root.sh | bash -s -- --upstream-env ~/model.env"
+  note "pasted on the computer (as $HU, with a screen): $ROOT_CMD"
+  : >"$STATE/screen/opened.log"; chmod 666 "$STATE/screen/opened.log"
+  ( docker exec -u "$HU" -e DISPLAY=:0 -e "YGG_RELEASES=$FILES/releases" -e "YGG_TRUNK_PIN=$PIN" ${TSENV:+-e "$TSENV"} ow-home \
+      bash -c "cd ~ && $ROOT_CMD" >"$STATE/log/3-root.log" 2>&1; echo $? >"$STATE/log/3-root.rc" ) &
+  INST=$!
+  # The held-back link (break #3): from the moment the approval lands on the computer (root.json) until 3 s after its
+  # bridge starts, the server drops the computer's new connections to :443 — the root link comes up ~3 s late.
+  ( DH=$HH/.local/share/yggdrasil-root
+    for _ in $(seq 600); do dx ow-home test -f "$DH/root.json" && break; kill -0 $INST 2>/dev/null || exit 0; sleep 0.2; done
+    vps "iptables -I INPUT -s $IP_HOME -p tcp --dport 443 --tcp-flags SYN,ACK SYN -j DROP" && echo "$(date +%T.%N | cut -c1-12) hold: the computer's new connections to :443 dropped"
+    for _ in $(seq 300); do dx ow-home pgrep -f 'bifrost-net.*bridge' >/dev/null && break; sleep 0.1; done
+    echo "$(date +%T.%N | cut -c1-12) hold: the bridge runs; 3 s more"; sleep 3
+    vps "iptables -D INPUT -s $IP_HOME -p tcp --dport 443 --tcp-flags SYN,ACK SYN -j DROP"; echo "$(date +%T.%N | cut -c1-12) hold: released"
+  ) >"$STATE/log/3-hold.log" 2>&1 &
+  HOLD=$!
+  # the computer's screen: a QR for the phone (gap #7), or what it opened in its own browser, or a code to type
+  APPROVE='' SEEN='' t=0
+  for _ in $(seq 240); do
+    QRA=$(qr_of "$STATE/log/3-root.log" | grep "^$ORIGIN/" | tail -1)
+    OPENED=$(sed 's/\x1b\[[0-9;]*m//g' "$STATE/log/3-root.log" | sed -n "s|.*opening \($ORIGIN/[^ ]*\) in your browser.*|\1|p" | tail -1)
+    if [ -n "$QRA" ] || [ -n "$OPENED" ]; then break; fi
+    [ -f "$STATE/log/3-root.rc" ] && break
+    sleep 0.25
+  done
+  sleep 0.5; QRA=$(qr_of "$STATE/log/3-root.log" | grep "^$ORIGIN/" | tail -1)
+  SCREEN=$(cut -d' ' -f2- "$STATE/screen/opened.log" | tail -1)
+  if [ -n "$QRA" ]; then
+    check 3 3.qr green 7 "the computer shows a QR that takes the phone to its approval (never only its own browser)" "QR → $QRA" log/3-root.log
+    APPROVE=$QRA
+  else
+    check 3 3.qr red 7 "the computer shows a QR that takes the phone to its approval (never only its own browser)" \
+      "no QR on the computer's screen; it opened its own browser at ${SCREEN:-(nothing)} (rootjoin-v1.py:388) — carrying on with the link it printed: ${OPENED:-(none)}" \
+      log/3-root.log screen/opened.log
+    APPROVE=$OPENED
+  fi
+  if [ -n "$APPROVE" ]; then
+    phone 3-approve approve phone "$APPROVE"; prc=$?
+  else prc=1; PR='{"error":"no approval link on the computer'"'"'s screen"}'; fi
+  APR=$PR
+  for _ in $(seq 480); do [ -f "$STATE/log/3-root.rc" ] && break; sleep 0.25; done
+  ROOT_RC=$(cat "$STATE/log/3-root.rc" 2>/dev/null || echo timeout)
+  wait $HOLD 2>/dev/null; kill $INST 2>/dev/null
+  sed 's/^/    hold /' "$STATE/log/3-hold.log"
+  sed 's/\x1b\[[0-9;]*m//g' "$STATE/log/3-root.log" | tail -14 | sed 's/^/    | /' | cut -c1-200
+  ROOT_ID=$(home "sed -n 's/^ROOT_ID=//p' ~/.local/share/yggdrasil-root/root.conf 2>/dev/null")
+  save ROOT_ID "$ROOT_ID"; save ROOT_RC "$ROOT_RC"
+  PR=$APR
+  check 3 3.approve "$([ $prc = 0 ] && echo green || echo red)" "" "the phone approves the computer on the page the computer named (Connect root → confirm it's you)" \
+    "$(pj error)$( [ $prc = 0 ] && echo "connected $(pj name)$( [ "$(pj step_up)" = true ] && echo ' (after an authenticator code)')")" log/3-approve.log $(pj shots | tr -d '[],"')
+  st=red; [ "$ROOT_RC" = 0 ] && [ -n "$ROOT_ID" ] && st=green
+  check 3 3.joined "$st" "" "the computer's installer ends: exit 0, joined as a root" "exit $ROOT_RC · root ${ROOT_ID:-(none)}" log/3-root.log
+  step_end
+fi
+
+# ================================================================================================ 4 honest status
+if want 4; then
+  step_begin 4
+  P=$(sed 's/\x1b\[[0-9;]*m//g' "$STATE/log/3-root.log")
+  BANNER=0; printf '%s' "$P" | grep -q 'This computer is a root of your tree' && BANNER=1
+  LASTLINK=$(printf '%s\n' "$P" | grep -iE '(^|[^a-z])link([^a-z]|$)' | grep -viE 'https?://[^ ]*link' | tail -1 | sed 's/^ *//')
+  WORD=$(printf '%s' "$LASTLINK" | grep -oiE '\b(online|up|connecting|offline|down|revoked|refused|not up|not online|waiting)\b' | head -1 | tr A-Z a-z)
+  SAYS_ON=0; case $WORD in online|up) SAYS_ON=1 ;; esac
+  phone 4-devices devices phone; ON=$(printf '%s' "$PR" | python3 -I -c 'import json,sys
+d=json.load(sys.stdin); print(1 if any(r.get("id")==sys.argv[1] and r.get("online") for r in d.get("roots") or []) else 0)' "${ROOT_ID:-none}")
+  if [ "${ROOT_RC:-x}" = 0 ]; then
+    st=red; [ $BANNER = 1 ] && [ $SAYS_ON = 1 ] && st=green
+  else
+    st=red; [ $BANNER = 0 ] && [ $SAYS_ON = 0 ] && st=green
+  fi
+  check 4 4.honest "$st" 3 "with the root link held back ~3 s, the installer's last word on the link is true: the success banner only with the link online, else non-zero" \
+    "exit ${ROOT_RC:-?} · banner $BANNER · last link line: \"${LASTLINK:-(none)}\"" log/3-root.log log/3-hold.log
+  st=red; [ "${ROOT_RC:-x}" = 0 ] && [ $SAYS_ON = 1 ] && [ "$ON" = 1 ] && st=green
+  check 4 4.agree "$st" 3 "the installer and the trunk agree: online (the phone's devices page lists the computer online)" \
+    "installer: ${WORD:-?} · trunk (devices page): $([ "$ON" = 1 ] && echo online || echo 'not online')" log/4-devices.log $(pj shots | tr -d '[],"')
+  step_end
+fi
+
+# ================================================================================================ 5 hand-off
+if want 5; then
+  step_begin 5
+  P=$(sed 's/\x1b\[[0-9;]*m//g' "$STATE/log/3-root.log")
+  # after the approval: a QR for the phone on the computer's screen (gap #7), or the computer's own browser opened again
+  printf '%s\n' "$P" | sed -n '/approved: this computer is root/,$p' >"$STATE/log/5-after-approval.log"
+  QRH=$(qr_of "$STATE/log/5-after-approval.log" | grep "^$ORIGIN" | tail -1)
+  REACH=$(printf '%s\n' "$P" | sed -n "s|.*Reach it from your phone at \($ORIGIN[^ ]*\).*|\1|p" | tail -1)
+  REACH=${REACH%.}; REACH=${REACH%%—*}
+  if [ -n "$QRH" ]; then
+    check 5 5.qr green 7 "the computer shows a QR that takes the phone into the tree" "QR → $QRH" log/5-after-approval.log
+    HANDOFF=$QRH
+  else
+    check 5 5.qr red 7 "the computer shows a QR that takes the phone into the tree" \
+      "no QR on the computer's screen after the approval — carrying on with the link it printed: ${REACH:-(none)}" log/5-after-approval.log screen/opened.log
+    HANDOFF=${REACH:-$ORIGIN/}
+  fi
+  save HANDOFF "$HANDOFF"
+  step_end
+fi
+
+# ================================================================================================ 6 account
+if want 6; then
+  step_begin 6
+  for w in phone-c phone-f; do
+    phone "6-$w" login "$w" "$HANDOFF"; rc=$?
+    eng=$([ $w = phone-f ] && echo "Firefox (phone size)" || echo "Chromium (Pixel 7)")
+    check 6 "6.$([ $w = phone-f ] && echo firefox || echo chromium)" "$([ $rc = 0 ] && echo green || echo red)" "" \
+      "on the phone ($eng), the hand-off link → sign in: email + password + authenticator code" \
+      "$(pj error)$( [ $rc = 0 ] && echo "landed first on $(pj first_landed), signed in → $(pj landed)")" "log/6-$w.log" $(pj shots | tr -d '[],"')
+    [ "$(pj first_landed | cut -c1-6)" = /login ] && FRESH_LOGIN="${FRESH_LOGIN:-}$w "
+  done
+  check 6 6.obs9 observed 9 "observe only (#9): a sign-in made in one browser does not carry into another" \
+    "fresh browsers that landed on /login first: ${FRESH_LOGIN:-none}(the phone that claimed kept its own sign-in)" log/6-phone-c.log
+  step_end
+fi
+
+# ================================================================================================ 7 phone's line
+if want 7; then
+  step_begin 7
+  for w in phone-c phone-f; do
+    phone "7-$w" line "$w"; rc=$?
+    if [ $w = phone-f ]; then id=7.firefox br="4,6" eng="Firefox (phone size, shipped prefs)"; else id=7.chromium br=4 eng="Chromium (Pixel 7)"; fi
+    [ "$(pj door_app)" = true ] || br="1,$br"   # the door is not even the app's page (1.1.0: cc-live's JSON)
+    check 7 "$id" "$([ $rc = 0 ] && echo green || echo red)" "$br" \
+      "$eng: the phone's direct line (pinned WebRTC channel) opens through the server's :443, and the door's loadBox() answers over it" \
+      "$(pj error)door $(pj door.status) · pin-state $(pj pin_state) in $(pj pin_ms) ms · /api/onboard $(pj onboard.s) in $(pj onboard.ms) ms" "log/7-$w.log" $(pj shots | tr -d '[],"')
+  done
+  vps "journalctl -u yggdrasil-sni-443 -o cat --no-pager | tail -40" >"$STATE/log/7-sni-443.log" 2>&1
+  box "journalctl -u yggdrasil-trunk -o cat --no-pager | grep -iE 'ice|offer' | tail -40" >"$STATE/log/7-trunk-ice.log" 2>&1
+  step_end
+fi
+
+# ================================================================================================ 8 real use
+if want 8; then
+  step_begin 8
+  for w in phone-c phone-f; do
+    WORD=WALK$(date +%s%N | cut -c9-14)$([ $w = phone-f ] && echo F || echo C)
+    phone "8-$w" use "$w" "$WORD"; rc=$?
+    eng=$([ $w = phone-f ] && echo Firefox || echo Chromium); sfx=$([ $w = phone-f ] && echo firefox || echo chromium)
+    # break #1 is the door reaching something else than the app (1.1.0: cc-live's 401 "not allowed"); an app page
+    # whose channel never opens is step 7's red (#4), carried here, not #1
+    br=1 why=''
+    if [ "$(pj app_answers)" != true ] && [ "$(pj door_app)" = true ] && [ "$(pj pinned)" != true ]; then
+      br=4 why="blocked: the app's page loaded but its pinned channel never opened (step 7) · "
+    fi
+    check 8 "8.app$([ $w = phone-f ] && echo .firefox)" "$([ "$(pj app_answers)" = true ] && echo green || echo red)" "$br" \
+      "$eng: the app itself answers — its /api/build JSON over the pinned channel (not cc-live's \"not allowed\")" \
+      "$why$(pj error)door $(pj door.status) $(pj door.ct) · /api/build → $(pj build.s) $(pj build.ct) via $(pj build.via) · $(pj build.first)" "log/8-$w.log"
+    # #10 (found by this walk, 3 Dec): root.sh:433 unsets YGG_UPSTREAM_API_KEY before :618 writes brain.env — the
+    # computer's brain never has its model key, so no message is ever answered (every v1 release)
+    KEYED=$(home "grep -c '^YGG_UPSTREAM_API_KEY=.' ~/.local/share/yggdrasil-root/brain.env" 2>/dev/null | head -1)
+    MOCKKEY=$(home "grep -cx 'YGG_UPSTREAM_API_KEY=mock' ~/.local/share/yggdrasil-root/brain.env" 2>/dev/null | head -1)
+    br=''   # what blocked the turn first (#1 the door is not the app, #4 no channel), and #10 whenever the key is missing
+    if [ "$(pj door_app)" != true ]; then br=1; elif [ "$(pj pinned)" != true ]; then br=4; fi
+    if [ "${KEYED:-0}" = 0 ] || pj turn_error | grep -qiE 'x-api-key|api key|unauthori[sz]ed'; then br=${br:+$br,}10; fi
+    check 8 "8.turn.$sfx" "$([ "$(pj turn)" = true ] && echo green || echo red)" "$br" \
+      "$eng: a message typed on the phone is answered by the computer (the scripted model)" \
+      "$(pj error)$( [ "$(pj turn)" = true ] && echo "\"$WORD\" answered in $(pj reply_ms) ms" || echo "$(pj turn_error)") · the computer's brain.env holds a model key: $([ "${KEYED:-0}" -ge 1 ] 2>/dev/null && { [ "${MOCKKEY:-0}" -ge 1 ] && echo 'yes (the walk'"'"'s mock key)' || echo 'yes, NOT the mock key'; } || echo NO)" \
+      "log/8-$w.log" $(pj shots | tr -d '[],"')
+  done
+  step_end
+  if [ "$LIVE" = 1 ] && [ -z "$STEP" ]; then
+    step_begin live
+    WANT=$(sha256sum <"$ROUTER" | cut -c1-64)
+    GOT=$(timeout 8 ssh -o BatchMode=yes -o ConnectTimeout=5 veraldar sha256sum /usr/local/lib/yggdrasil-trunk/sni-443.py 2>"$STATE/log/live.err" | cut -c1-64)
+    echo "dist $WANT · live ${GOT:-?}" >"$STATE/log/live.log"
+    check live live "$([ -n "$GOT" ] && [ "$GOT" = "$WANT" ] && echo green || echo red)" "" \
+      "read only: the live server's :443 router is the dist's sni-443.py (ssh veraldar sha256sum)" "dist ${WANT:0:12} · live ${GOT:0:12}" log/live.log
+    step_end
+  fi
+fi
+
+# ================================================================================================ 9 leave and come back
+if want 9; then
+  step_begin 9
+  phone 9-signin login laptop "$ORIGIN/devices"; rc=$?
+  check 9 9.signin "$([ $rc = 0 ] && echo green || echo red)" "" "a second browser signs in: email + password + authenticator code" \
+    "$(pj error)$( [ $rc = 0 ] && echo "→ $(pj landed)")" log/9-signin.log $(pj shots | tr -d '[],"')
+  phone 9-devices devices laptop
+  LISTED=$(printf '%s' "$PR" | python3 -I -c 'import json,sys
+print(1 if any(r.get("id")==sys.argv[1] for r in json.load(sys.stdin).get("roots") or []) else 0)' "${ROOT_ID:-none}")
+  phone 9-remove remove laptop "${ROOT_ID:-none}"; rc=$?
+  check 9 9.remove "$([ "$LISTED" = 1 ] && [ $rc = 0 ] && echo green || echo red)" "" \
+    "it sees the computer on the devices page and removes it (Remove → the sheet → confirm)" \
+    "listed $LISTED · $(pj error)$( [ $rc = 0 ] && echo 'the row is gone')$( [ "$(pj step_up)" = true ] && echo ' (after a fresh code)')" log/9-remove.log $(pj shots | tr -d '[],"')
+  DH=$HH/.local/share/yggdrasil-root
+  for _ in $(seq 60); do home "grep -q '\"state\": *\"revoked\"' $DH/trunk-state.json" 2>/dev/null && break; sleep 0.25; done
+  home "grep -o '\"state\": *\"[a-z]*\"' $DH/trunk-state.json | head -1" >"$STATE/log/9-link-state.txt" 2>&1
+  ROOT_CMD="curl -fsSL $ORIGIN/install/root.sh | bash -s -- --upstream-env ~/model.env"
+  docker exec -u "$HU" -e DISPLAY=:0 -e "YGG_RELEASES=$FILES/releases" -e "YGG_TRUNK_PIN=$PIN" ${TSENV:+-e "$TSENV"} ow-home \
+    bash -c "cd ~ && timeout 90 bash -c '$ROOT_CMD'" >"$STATE/log/9-rerun.log" 2>&1 </dev/null; rc=$?
+  P=$(sed 's/\x1b\[[0-9;]*m//g' "$STATE/log/9-rerun.log")
+  BANNER=0; printf '%s' "$P" | grep -q 'This computer is a root of your tree' && BANNER=1
+  HINT=0; printf '%s' "$P" | grep -q -- '--rejoin' && HINT=1
+  st=red; [ $rc != 0 ] && [ $BANNER = 0 ] && [ $HINT = 1 ] && st=green
+  check 9 9.rerun "$st" 2 "the removed computer's re-run (the same pasted command) stops honestly: non-zero, no success banner, says to --rejoin" \
+    "exit $rc · success banner $BANNER · --rejoin named $HINT · link state at re-run: $(cat "$STATE/log/9-link-state.txt")" log/9-rerun.log
+  phone 9-unclaim unclaim laptop; rc=$?
+  check 9 9.unclaim "$([ $rc = 0 ] && echo green || echo red)" "" \
+    "the second browser unclaims the trunk (host name typed + a fresh code) and the trunk is back to /claim" \
+    "$(pj error)$(pj err)$( [ $rc = 0 ] && echo "→ $(pj landed) · /t/state $(pj state)")" log/9-unclaim.log $(pj shots | tr -d '[],"')
+  # break #5: on the trunk that is new again, the server's console mints two links (QR on its screen); the first,
+  # replaced, and the second, expired (its row aged in the trunk's own database — the 600 s are not waited out)
+  dx ow-box trunk-ctl claim-link --qr >"$STATE/log/9-link-a.log" 2>&1
+  LA=$(qr_of "$STATE/log/9-link-a.log" | grep "^$ORIGIN/claim#" | tail -1)
+  dx ow-box trunk-ctl claim-link --qr >"$STATE/log/9-link-b.log" 2>&1
+  LB=$(qr_of "$STATE/log/9-link-b.log" | grep "^$ORIGIN/claim#" | tail -1)
+  phone 9-replaced open phone "${LA:-$ORIGIN/claim#t=none}"
+  T=$(pj text); E=$(pj err_text); A=$(pj approve_visible)
+  st=red
+  if [ -n "$LA" ] && [ "$A" != true ] && printf '%s %s' "$E" "$T" | grep -qiE 'replac|newer link|new link was made|superseded' &&
+    printf '%s %s' "$E" "$T" | grep -q 'trunk-ctl claim-link'; then st=green; fi
+  check 9 9.link-replaced "$st" 5 "a REPLACED claim link says so on the phone, and how to get a fresh one (the trunk-ctl command)" \
+    "the phone shows: \"$(printf '%s' "${E:-$T}" | cut -c1-220)\"" log/9-replaced.log log/9-link-a.log $(pj shots | tr -d '[],"')
+  dx ow-box runuser -u trunk -- sqlite3 /var/lib/yggdrasil-trunk/trunk.db \
+    "UPDATE claim SET ticket_expires = ticket_expires - 601000 WHERE id = 1;" >"$STATE/log/9-age.log" 2>&1
+  phone 9-expired open phone "${LB:-$ORIGIN/claim#t=none}"
+  T=$(pj text); E=$(pj err_text); A=$(pj approve_visible)
+  st=red
+  if [ -n "$LB" ] && [ "$A" != true ] && printf '%s %s' "$E" "$T" | grep -qi 'expired' &&
+    ! printf '%s %s' "$E" "$T" | grep -qiE 'expired or used|or replaced' && printf '%s %s' "$E" "$T" | grep -q 'trunk-ctl claim-link'; then st=green; fi
+  check 9 9.link-expired "$st" 5 "an EXPIRED claim link (aged 601 s in the trunk's database) says so on the phone, and how to get a fresh one" \
+    "the phone shows: \"$(printf '%s' "${E:-$T}" | cut -c1-220)\"" log/9-expired.log log/9-age.log log/9-link-b.log $(pj shots | tr -d '[],"')
+  step_end
+fi
+
+vps "journalctl -u yggdrasil-sni-443 -o short-iso --no-pager" >"$STATE/log/sni-443.journal" 2>&1
+box "journalctl -u yggdrasil-trunk -o short-iso --no-pager" >"$STATE/log/trunk.journal" 2>&1
+python3 -I "$HERE/result.py" finish "$STATE" done "${STEP:-$UNTIL}" "$([ -n "$STEP" ] && echo one || echo upto)" "$WALK_T0" "$(now)"
+rc=$?
+# scripts/publish.sh reads DIST/walk-result.json: written only by a complete run (all nine steps, no replay knob,
+# the dist's own router, the default installer line) — green or red, it is the dist's last word
+if [ -z "$STEP" ] && [ "$UNTIL" = 9 ] && [ "$HAND_ICE" = 0 ] && [ "$ROUTER" = "$DIST/sni-443.py" ] && [ "$TRUNK_ARGS" = "$TRUNK_ARGS_DEFAULT" ]; then
+  if cp "$STATE/result.json" "$DIST/walk-result.json.new" 2>/dev/null && mv -f "$DIST/walk-result.json.new" "$DIST/walk-result.json"; then
+    note "walk-result.json → $DIST (scripts/publish.sh $VER reads it)"
+  else note "!! could not write $DIST/walk-result.json"; fi
+fi
+cleanup
+exit $rc

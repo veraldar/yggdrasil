@@ -1,0 +1,5 @@
+fonts-liberation fonts-noto-color-emoji libfontconfig1 libfreetype6 xfonts-scalable
+libasound2 libatk-bridge2.0-0 libatk1.0-0 libatspi2.0-0 libcairo2 libcups2 libdbus-1-3 libdrm2 libgbm1 libglib2.0-0
+libnspr4 libnss3 libpango-1.0-0 libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 libxkbcommon0 libxrandr2
+libavcodec59 libcairo-gobject2 libdbus-glib-1-2 libgdk-pixbuf-2.0-0 libgtk-3-0 libharfbuzz0b libpangocairo-1.0-0
+libx11-xcb1 libxcb-shm0 libxcursor1 libxi6 libxrender1 libxtst6

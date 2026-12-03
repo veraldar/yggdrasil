@@ -413,6 +413,7 @@ for d in docs/own-trunk.md root/install/README.md; do
 done
 if [ $TEST = 1 ]; then
   printf '\n  dist/%s is a TEST release, signed by %s (a throwaway key). NEVER publish it.\n' "$VERSION" "$KEY"
+  printf '  Walk it: sim/onboarding-walk.sh --dist dist/%s --dist-key %s\n' "$VERSION" "$KEY"
   exit 0
 fi
 # the v0.9.0 tag predates its own release (AP-30): the notes of the next release say so
@@ -421,7 +422,10 @@ cat <<EOF
 
   dist/$VERSION is signed (SHA256SUMS.sig, key $(ssh-keygen -lf "$KEY" | awk '{print $2}')).
   Tag:     $TAG at $(git -C "$ROOT" rev-parse --short=12 "$TAG^{commit}") (local) — push it before the release: git push origin $TAG
-  Publish: a DRAFT first — gh release create $TAG --draft --verify-tag dist/$VERSION/* ; test it; then un-draft.
+  Next, in this order (nothing else uploads a release):
+    1. walk these very files:  sim/onboarding-walk.sh --dist dist/$VERSION        (writes dist/$VERSION/walk-result.json)
+    2. publish:                scripts/publish.sh $VERSION --dry-run, then scripts/publish.sh $VERSION
+                               (refuses without a green walk; draft → downloaded back and checked → Latest)
 $( [ "$VERSION" = 0.9.1 ] && printf '  Notes:   add the line: %s' "$NOTE")
   Check one:  ssh-keygen -Y verify -f allowed_signers -I release@yggdrasil -n yggdrasil-release \\
                 -s SHA256SUMS.sig < SHA256SUMS && sha256sum -c SHA256SUMS
