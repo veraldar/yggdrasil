@@ -28,7 +28,11 @@
 #   --behind-proxy       :443 (and :80) already serve a website: the trunk listens plain http on
 #                         127.0.0.1:8080 (phase 1) and reads the client's real address from X-Forwarded-For
 #                         of the proxy in front (trusted_proxies). This script prints how to route the
-#                         trunk's name to it (Caddy or nginx).
+#                         trunk's name to it (Caddy or nginx). Phones' direct channel (ICE over TCP, also on
+#                         :443) needs the sni-443 router in front, not a plain website proxy: the trunk takes it
+#                         on BIND:4479 (--ice-port) and the closing block says what the router needs.
+#   --ice-port N         behind a proxy: where the trunk takes phones' ICE over TCP from the router (default 4479).
+#                         Stand-alone (the trunk owns :443) it arrives on :443 itself: nothing to set.
 #   --acme               a certificate from Let's Encrypt (the default). Same as today: from OUR permanent
 #                         key with certbot --csr, so the SPKI pin — what roots pin — survives renewals.
 #   --webroot DIR        Let's Encrypt through the web server that holds port 80 (it serves DIR at
@@ -88,7 +92,7 @@ on_err() {
 trap 'on_err $LINENO "$BASH_COMMAND"' ERR
 
 ARGS=("$@")
-NAME='' RPID_ARG='' VERSION='' BINARY='' PORT='' BIND='' BEHIND='' CERTMODE='' WEBROOT='' EMAIL='' ACME=''
+NAME='' RPID_ARG='' VERSION='' BINARY='' PORT='' BIND='' BEHIND='' CERTMODE='' WEBROOT='' EMAIL='' ACME='' ICE_PORT_ARG=''
 ADD_NAMES=() TRUSTED_ADD=() MAJOR=0 RENEW=0 FORCE=0 YES=0 UPDATE=0 UNINSTALL=0 FIREWALL='' AUTOUPD=''
 need() { [ $# -ge 2 ] && [ -n "$2" ] || die "$1 needs a value" 64; }
 while [ $# -gt 0 ]; do
@@ -101,6 +105,7 @@ while [ $# -gt 0 ]; do
     --port) need "$@"; PORT=$2; shift ;;
     --bind) need "$@"; BIND=$2; shift ;;
     --trusted-proxy) need "$@"; TRUSTED_ADD+=("$2"); shift ;;
+    --ice-port) need "$@"; ICE_PORT_ARG=$2; shift ;;
     --behind-proxy) BEHIND=1 ;;
     --direct) BEHIND=0 ;;
     --self-signed) CERTMODE=self-signed ;;
@@ -230,6 +235,28 @@ for tp in ${TRUSTED_ADD[@]+"${TRUSTED_ADD[@]}"}; do
   case $tp in *[!0-9a-fA-F.:/]*) die "--trusted-proxy: '$tp' is not an IP/CIDR" 64 ;; esac
   case " $TRUSTED_PROXIES " in *" $tp "*) ;; *) TRUSTED_PROXIES="${TRUSTED_PROXIES:+$TRUSTED_PROXIES }$tp" ;; esac
 done
+# Phones' direct channel (the app's pinned line, voice): ICE over TCP. The root's /offer answer names
+# <trunk name>:443, so it always arrives on :443. Stand-alone (the trunk owns :443) the trunk tells it from TLS
+# by its first bytes: nothing to listen on. Behind a proxy, the router on :443 (sni-443) hands it to
+# listen_ice = BIND:ICE_PORT and asks the trunk whose it is (GET /t/ice/owner — allowed from ice_owner_from =
+# the trusted proxies). Kept across re-runs and updates; a listen_ice / ice_owner_from set by hand in
+# trunk.toml is adopted, never dropped (12-03 ljoolq: a re-run reset both and the phone's channel died).
+toml_get() { [ -f "$TOML" ] && sed -n "s/^$1 *= *//p" "$TOML" | sed 's/ *#.*$//' | tail -1 || true; }
+HAND_ICE=$(toml_get listen_ice | tr -d '"')
+ICE_PORT=${ICE_PORT_ARG:-$(confget ICE_PORT)}
+[ -z "$ICE_PORT" ] && [ -n "$HAND_ICE" ] && ICE_PORT=${HAND_ICE##*:}
+case $ICE_PORT in *[!0-9]*) die "--ice-port: a number" 64 ;; esac
+if [ "$BEHIND" = 1 ]; then ICE_PORT=${ICE_PORT:-4479}; ICE_LISTEN="$BIND:$ICE_PORT"
+else ICE_LISTEN=$HAND_ICE; fi
+ICE_FROM='[]'
+if [ -n "$ICE_LISTEN" ]; then
+  _l='"127.0.0.1/32", "::1/128"'
+  for tp in $TRUSTED_PROXIES $(toml_get ice_owner_from | tr -d '[]",'); do
+    case $tp in *[!0-9a-fA-F.:/]*) continue ;; esac
+    case "$_l" in *"\"$tp\""*) ;; *) _l="$_l, \"$tp\"" ;; esac
+  done
+  ICE_FROM="[$_l]"
+fi
 WEBROOT=${WEBROOT:-$(confget WEBROOT)}
 EMAIL=${EMAIL:-$(confget EMAIL)}
 ACME=${ACME:-$(confget ACME_SERVER)}
@@ -509,6 +536,12 @@ fi
 if [ "$BEHIND" = 0 ] && [ -z "$(port_owner t 443)" ] && [ "$PORT" != 443 ]; then
   warn "port 443 is free but the trunk will listen on $PORT — phones then need https://$HOSTPORT"
 fi
+if [ -n "$ICE_LISTEN" ]; then
+  ICE_OWNER=$(port_owner t "${ICE_LISTEN##*:}")
+  if [ -n "$ICE_OWNER" ] && ! { [ $OURS = 1 ] && [ "$ICE_OWNER" = bifrost-net ]; }; then
+    die "port ${ICE_LISTEN##*:} (where the trunk takes phones' ICE over TCP from the router) is taken by '$ICE_OWNER' — pick another: --ice-port N. Nothing was installed." 64
+  fi
+fi
 
 FIREWALL=${FIREWALL:-$(confget FIREWALL)}; FIREWALL=${FIREWALL:-1}
 AUTOUPD=${AUTOUPD:-$(confget AUTO_UPDATES)}; AUTOUPD=${AUTOUPD:-1}
@@ -724,7 +757,7 @@ public_url     = "$PUBLIC_URL"
 extra_names    = [$EXTRA_TOML]
 listen_http    = "$LISTEN_HTTP"
 listen_tls     = "$LISTEN_TLS"
-listen_ice     = ""                              # phase 2: "0.0.0.0:4479" (framed STUN / ICE-TCP)
+listen_ice     = "$ICE_LISTEN"$( [ -n "$ICE_LISTEN" ] && echo "          # phones' ICE over TCP, handed over by the router on :443" || echo "                              # stand-alone: phones' ICE over TCP arrives on listen_tls itself")
 proxy_protocol = $PROXY_LINE
 trusted_proxies = $TRUSTED
 db             = "$VAR/trunk.db"
@@ -734,7 +767,7 @@ ctl_socket     = "/run/trunk/ctl.sock"
 acme_webroot   = "$VAR/acme"
 rp_id          = "$RP_ID"
 origins        = ["$PUBLIC_URL"]
-ice_owner_from = []
+ice_owner_from = $ICE_FROM
 $CERT_TOML
 [auth]
 region_policy = "refresh"
@@ -863,6 +896,7 @@ PORT=$PORT
 BIND=$BIND
 BEHIND_PROXY=$BEHIND
 TRUSTED_PROXIES=$TRUSTED_PROXIES
+ICE_PORT=$ICE_PORT
 EXTRA_NAMES=$EXTRA_NAMES
 CERT=$CERTMODE
 WEBROOT=$WEBROOT
@@ -938,6 +972,30 @@ if [ "$BEHIND" = 1 ]; then
 
     then: sudo nginx -t && sudo systemctl reload nginx
 EOF
+  line
+  # Never a trunk a phone cannot use without saying so: Caddy and nginx pass TLS/HTTP only, never the phone's
+  # ICE over TCP, and without it the app signs in, then says "your computer did not answer".
+  warn "phones' direct channel: your :443 must also pass ICE over TCP to $ICE_LISTEN (see PHONES below)"
+  cat <<EOF
+ PHONES — after signing in, the app talks to your computers over a direct channel: ICE over TCP, sent
+ to $NAME:443 like everything else. This trunk takes it on $ICE_LISTEN. A website proxy (Caddy, nginx)
+ cannot pass it on (it speaks TLS and HTTP only): put the sni-443 router on :443 (sni-443.py in the release,
+ the trunk/deploy/vps-443 kit) and give it ONE of these lines:
+
+     ice_owner http://$LISTEN_HTTP/t/ice/owner $ICE_LISTEN 200ms     (:443 also carries another trunk's ICE)
+     ice       $ICE_LISTEN                                          (this is the only trunk behind it)
+
+ The router asks this trunk whose a connection is; it may ask from: $(printf '%s' "$ICE_FROM" | tr -d '[]"')
+ (a router on another machine: add --trusted-proxy <its address>/32). Already routed like this? Nothing to do.
+EOF
+  line
+fi
+if [ "$BEHIND" = 0 ] && [ "$PORT" != 443 ]; then
+  warn "phones' direct channel will NOT open: computers send phones to $NAME:443 for it, and this trunk listens on $PORT"
+  echo " PHONES — after signing in, the app talks to your computers over a direct channel sent to $NAME:443"
+  echo " (ICE over TCP). This trunk listens on $PORT, so that channel cannot open: phones sign in, then see"
+  echo " \"your computer did not answer\". Give the trunk port 443 (sudo bash trunk.sh --port 443), or put the"
+  echo " sni-443 router on :443 and install with --behind-proxy."
   line
 fi
 if [ $CERT_RC != 0 ]; then

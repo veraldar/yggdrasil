@@ -35,7 +35,11 @@ struct T {
 }
 
 fn trunk() -> T {
-    let dir = tmpdir();
+    trunk_with(tmpdir(), "").0
+}
+
+/// The same trunk with more config lines (`extra`, e.g. listen_tls); also the bound TLS address.
+fn trunk_with(dir: std::path::PathBuf, extra: &str) -> (T, Option<SocketAddr>) {
     let cfg = crate::v1::config::Config::parse(&format!(
         r#"public_url = "{ORIGIN}"
 listen_http = "127.0.0.1:0"
@@ -45,6 +49,7 @@ cred_dir = "{d}"
 ctl_socket = "{d}/ctl.sock"
 rp_id = "trunk.test"
 origins = ["{ORIGIN}"]
+{extra}
 "#,
         d = dir.display()
     ))
@@ -70,12 +75,12 @@ origins = ["{ORIGIN}"]
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
         rt.block_on(async move {
             let b = server::start(s2).await.unwrap();
-            tx.send(b.http.unwrap()).unwrap();
+            tx.send((b.http.unwrap(), b.tls)).unwrap();
             std::future::pending::<()>().await;
         });
     });
-    let addr = rx.recv_timeout(Duration::from_secs(10)).unwrap();
-    T { st, addr, dir }
+    let (addr, tls) = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    (T { st, addr, dir }, tls)
 }
 
 impl T {
@@ -159,10 +164,15 @@ fn fake_app(name: &'static str) -> SocketAddr {
 }
 
 fn link(t: &T, result: &Value, key: &Arc<SignKey>, app: SocketAddr) -> (Arc<Link>, std::path::PathBuf) {
+    link_via(t, &format!("http://{}", t.addr), None, result, key, app, HashMap::new())
+}
+
+/// The root's link to `url` (`pin`: the trunk's TLS key), its raw forwards `tcp` (name → address).
+fn link_via(t: &T, url: &str, pin: Option<String>, result: &Value, key: &Arc<SignKey>, app: SocketAddr, tcp: HashMap<String, String>) -> (Arc<Link>, std::path::PathBuf) {
     let id = result["root_id"].as_str().unwrap();
     let trunk_key = result["trunk"]["trunk_key"].as_str().unwrap();
     let state_path = t.dir.join(format!("{id}-state.json"));
-    let url = format!("http://{}", t.addr);
+    let url = url.to_string();
     let state = TrunkState::open(Some(state_path.clone()), &url, trunk_key, id);
     let tokens = Arc::new(crate::tokens::TokenStore::open_trunk(state.clone()));
     let dial = Arc::new(crate::ap::DialConfig {
@@ -171,14 +181,14 @@ fn link(t: &T, result: &Value, key: &Arc<SignKey>, app: SocketAddr) -> (Arc<Link
         token: String::new(),
         upstream: app.to_string(),
         livekit: None,
-        tcp: HashMap::new(),
+        tcp,
         rootlink: None,
         branch: None,
         tokens,
         ice_demux: None,
         trunk_link: None,
     });
-    let l = Link::spawn(LinkConfig { url, pin: None, trunk_key: trunk_key.into(), root_id: id.into(), root_key: key.clone(), state, dial, wg: None, ufrags: Arc::default() })
+    let l = Link::spawn(LinkConfig { url, pin, trunk_key: trunk_key.into(), root_id: id.into(), root_key: key.clone(), state, dial, wg: None, ufrags: Arc::default() })
         .unwrap();
     (l, state_path)
 }
@@ -324,6 +334,93 @@ fn enroll_approve_poll_link_relay_revoke_through_the_server() {
     // a v0.9 bridge dialing /t/root
     let (st, _) = t.call("GET", "/t/root", None, None, false);
     assert_eq!(st, 426);
+    let _ = std::fs::remove_dir_all(&t.dir);
+}
+
+/// A phone's first ICE-TCP packet: an RFC 4571 frame around a STUN Binding request to `receiver`'s ufrag.
+fn framed_stun_binding(receiver: &str) -> Vec<u8> {
+    let user = format!("{receiver}:phone");
+    let mut attr = vec![0x00, 0x06];
+    attr.extend_from_slice(&(user.len() as u16).to_be_bytes());
+    attr.extend_from_slice(user.as_bytes());
+    while attr.len() % 4 != 0 {
+        attr.push(0);
+    }
+    let mut m = vec![0x00, 0x01];
+    m.extend_from_slice(&(attr.len() as u16).to_be_bytes());
+    m.extend_from_slice(&[0x21, 0x12, 0xA4, 0x42]);
+    m.extend_from_slice(&proto::random_bytes::<12>());
+    m.extend_from_slice(&attr);
+    let mut f = (m.len() as u16).to_be_bytes().to_vec();
+    f.extend_from_slice(&m);
+    f
+}
+
+/// 12-03 onboarding break #4, the stand-alone layout (`trunk.sh` without --behind-proxy: the trunk owns :443,
+/// no sni-443 router in front). The root's /offer answer names `<trunk host>:443` as the phone's ICE-TCP
+/// candidate, so the phone's ICE over TCP arrives on the trunk's TLS port. v1.1.2 handed every connection
+/// there to TLS: the framed STUN died in the handshake and the pinned channel never opened. Now the first
+/// bytes decide: framed STUN → the root that registered the ufrag; TLS (the root's own link here) as before.
+#[test]
+fn a_standalone_trunks_tls_port_carries_a_phones_ice_tcp() {
+    let dir = tmpdir();
+    let (cert, key_pem, pin) = crate::ap::self_signed(&dir.join("tls").to_string_lossy(), vec!["trunk.test".into()]).unwrap();
+    let (t, tls) = trunk_with(dir, &format!("listen_tls = \"127.0.0.1:0\"\ncert_path = \"{cert}\"\nkey_path = \"{key_pem}\""));
+    let tls = tls.expect("the TLS listener is bound");
+    let admin = t.token("dev_admin", "admin");
+    // a root enrolls, is approved, and links over the TLS port itself (pinned, as root.sh's bridge does)
+    let a = installer();
+    let (_, start) = t.call("POST", "/t/roots/enroll", Some(&enroll_body(&a, "ice-box", true)), None, false);
+    let (eid, secret) = (start["id"].as_str().unwrap().to_string(), start["poll_secret"].as_str().unwrap().to_string());
+    assert_eq!(t.call("POST", &format!("/t/roots/enroll/{eid}/approve"), Some(&json!({})), Some(&admin), true).0, 200);
+    let (_, result) = t.call("POST", &format!("/t/roots/enroll/{eid}/poll"), Some(&json!({ "secret": secret })), None, false);
+    let root = result["root_id"].as_str().unwrap().to_string();
+    // the root's ICE target (its bridge's ICE listener; here an echo that marks what it got)
+    let echo = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let echo_addr = echo.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for s in echo.incoming().flatten() {
+            std::thread::spawn(move || {
+                let mut s = s;
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = s.read(&mut buf) {
+                    if n == 0 || s.write_all(b"ROOT-ICE:").and_then(|_| s.write_all(&buf[..n])).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    let fwd = HashMap::from([("livekit-ice".to_string(), echo_addr.to_string())]);
+    let (la, _) = link_via(&t, &format!("https://127.0.0.1:{}", tls.port()), Some(pin), &result, &a.root_key, fake_app("ice"), fwd);
+    wait("the root linked over the trunk's TLS port", || la.is_up());
+    // the phone's offer made the root register its ufrag (the bridge does this on /offer)
+    let uf = "ufragTLS443x".to_string();
+    let _ = la.register_wait(std::slice::from_ref(&uf), crate::v1::link::ICE_ACK_WAIT);
+    let hub = crate::v1::relay::hub(&t.st).clone();
+    wait("the ufrag routed to the root", || hub.ice_owner_now(&uf).as_deref() == Some(root.as_str()));
+    // the phone dials <trunk>:443 — the TLS port — and speaks ICE: first 3 bytes alone (a slow sender), then the rest
+    for round in 0..3 {
+        let mut s = TcpStream::connect(tls).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        s.set_nodelay(true).unwrap();
+        let pkt = framed_stun_binding(&uf);
+        s.write_all(&pkt[..3]).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        s.write_all(&pkt[3..]).unwrap();
+        let mut got = vec![0u8; 9 + pkt.len()];
+        s.read_exact(&mut got).unwrap_or_else(|e| panic!("round {round}: the trunk's TLS port did not carry the phone's ICE-TCP to the root: {e}"));
+        assert_eq!(&got[..9], b"ROOT-ICE:", "round {round}");
+        assert_eq!(&got[9..], &pkt[..], "round {round}: the frame reached the root unchanged");
+    }
+    // an ufrag nobody registered: the connection ends, the TLS port stays fine
+    let mut s = TcpStream::connect(tls).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(8))).unwrap();
+    s.write_all(&framed_stun_binding("nobodys99")).unwrap();
+    let mut b = [0u8; 16];
+    assert!(matches!(s.read(&mut b), Ok(0) | Err(_)), "an unknown ufrag is dropped, never answered");
+    // and TLS on the same port still works: the root's own link dialed it (pinned TLS) and is still up
+    assert!(la.is_up());
     let _ = std::fs::remove_dir_all(&t.dir);
 }
 

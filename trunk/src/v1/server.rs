@@ -420,6 +420,13 @@ pub async fn start(st: Arc<State>) -> Result<Bound, String> {
                     } else {
                         peer
                     };
+                    // A trunk that owns :443 itself (stand-alone: no sni-443 router in front) gets a phone's ICE
+                    // over TCP here too — the root's /offer answer names <trunk host>:443 — so the first bytes
+                    // decide, as sni-443.py's `ice` line does: framed STUN → the root that registered the ufrag.
+                    if first_bytes_are_ice(&tcp).await {
+                        relay::hub(&st).serve_ice(tcp, real).await;
+                        return;
+                    }
                     let Ok(Ok(tls)) = timeout(Duration::from_secs(10), acceptor.accept(tcp)).await else { return };
                     handle_conn(st, Box::new(tls), real, true).await;
                 });
@@ -433,6 +440,28 @@ pub async fn start(st: Arc<State>) -> Result<Bound, String> {
     }
     relay::spawn_ap_meter(&st);
     Ok(bound)
+}
+
+/// Does this connection open with RFC 4571 framed STUN (ICE over TCP) rather than TLS? A TLS record starts
+/// 0x16 (decided on the first byte); a framed STUN message has the magic cookie at bytes 6..10. Nothing is
+/// read: the bytes stay for whoever takes the connection. No bytes in 5 s → not ICE (TLS gets its own timeout).
+async fn first_bytes_are_ice(tcp: &tokio::net::TcpStream) -> bool {
+    let mut b = [0u8; 10];
+    let t0 = std::time::Instant::now();
+    loop {
+        match timeout(Duration::from_secs(5).saturating_sub(t0.elapsed()), tcp.peek(&mut b)).await {
+            Ok(Ok(n)) if n > 0 => {
+                if b[0] == 0x16 {
+                    return false;
+                }
+                if n >= b.len() {
+                    return relay::hub::is_framed_stun(&b);
+                }
+            }
+            _ => return false,
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
 }
 
 fn tls_acceptor(cfg: &Config) -> Result<tokio_rustls::TlsAcceptor, String> {

@@ -19,9 +19,13 @@
 #                     tampered releases refused, POST /t/roots/enroll approved by rig, bridge/wg/brain/
 #                     app/librarian/cc-live running, trunk-state.json up, --update --major gate, --uninstall
 #     ot-buster  .41  Debian 10 (glibc 2.28): refused plainly by root.sh before downloading anything
+#     ot-vps-s   .13  trunk-sni.tree.test  the owner's layout (ljoolq): sni-443 v2 on :443 (the vps-443 kit's unit,
+#                                          ice_owner line) → nginx TLS → trunk.sh --behind-proxy; claim
+#     ot-home-s  .21  a root of trunk-sni: `curl … | bash`; then a phone's direct channel (/offer + ICE over TCP to
+#                     :443, answered by the root) after the install, a trunk.sh re-run and a trunk update
 #
-#   sim/own-trunk-e2e.sh                 every stage (a,b,c,j,u); exit 0 = all PASS
-#   OT_STAGES=a,b,c,j,u (subset) · OT_KEEP=1 leaves containers up · OT_STATE=DIR keeps state + logs
+#   sim/own-trunk-e2e.sh                 every stage (a,b,c,s,j,u); exit 0 = all PASS
+#   OT_STAGES=a,b,c,s,j,u (subset) · OT_KEEP=1 leaves containers up · OT_STATE=DIR keeps state + logs
 #   OT_VERSION (1.0.0-alpha.1) · OT_REUSE_BUILD=1 re-stages last release build (--no-build)
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -29,13 +33,13 @@ HERE=$ROOT/sim/own-trunk
 TMP_BASE=${TMPDIR:-$HOME/.cache/trunk-v1/tmp/install}
 mkdir -p "$TMP_BASE"
 STATE=${OT_STATE:-$(mktemp -d "$TMP_BASE/own-trunk.XXXXXX")}
-STAGES=,${OT_STAGES:-a,b,c,j,u},
+STAGES=,${OT_STAGES:-a,b,c,s,j,u},
 mkdir -p "$STATE"/{files,sim,log} && chmod 755 "$STATE" "$STATE/sim"
 RESULTS=$STATE/results.tsv; : >"$RESULTS"
 NET=ot-net SUBNET=${OT_SUBNET:-172.31.250.0/24}; P=${SUBNET%.*}
-IP_FILES=$P.5 IP_PEBBLE=$P.6 IP_A=$P.10 IP_B=$P.11 IP_C=$P.12 IP_HOME=$P.20
-A=trunk.tree.test B=trunk-le.tree.test C=trunk-px.tree.test WWW=www.tree.test
-ALL=(ot-files ot-pebble ot-vps-a ot-vps-b ot-vps-c ot-home ot-buster)
+IP_FILES=$P.5 IP_PEBBLE=$P.6 IP_A=$P.10 IP_B=$P.11 IP_C=$P.12 IP_S=$P.13 IP_HOME=$P.20 IP_HOME_S=$P.21
+A=trunk.tree.test B=trunk-le.tree.test C=trunk-px.tree.test S=trunk-sni.tree.test WWW=www.tree.test
+ALL=(ot-files ot-pebble ot-vps-a ot-vps-b ot-vps-c ot-vps-s ot-home ot-home-s ot-buster)
 VER=${OT_VERSION:-1.0.0-alpha.1}
 DIST=$STATE/dist/$VER
 KEY=$STATE/test-key/release_ed25519
@@ -396,6 +400,13 @@ if stage a; then
   D2=$(door_get / 30); echo "h1w: door / $D2" >>"$STATE/log/checks.log"
   check h1x "the door: GET https://$A/ as the signed-in device → 200 text/html (the app's page)" \
     bash -c "case '${D2//\'/}' in '200 text/html '*) ;; *) exit 1 ;; esac"
+  # ---- the phone's direct channel (12-03 break #4), stand-alone: the trunk owns :443 and the root's /offer answer
+  # names $A:443 for ICE over TCP. v1.1.2's trunk handed every :443 connection to TLS: the channel never opened.
+  ICE_A=$(outside "python3 /sim/v1-agent.py ice --url https://$A --cookies /sim/cookies-a.json --cacert /sim/trunk-a.pem" 2>&1); echo "h1i: $ICE_A" >>"$STATE/log/checks.log"
+  check h1i "the phone's direct channel, stand-alone trunk: /offer through https://$A, then ICE over TCP to the root's candidate $IP_A:443 → the ROOT answers Binding Success" \
+    bash -c "case '${ICE_A//\'/}' in *'\"ok\": true'*'\"$IP_A:443\"'*) ;; *) exit 1 ;; esac"
+  check a1i "stand-alone trunk.toml: listen_ice empty (phones' ICE arrives on :443 itself), and no PHONES warning" \
+    bash -c "docker exec ot-vps-a grep -q '^listen_ice *= \"\"' /etc/yggdrasil-trunk/trunk.toml && ! grep -q 'PHONES' '$STATE/log/a1-trunk.log'"
 
   homesh "cd ~ && $HREL bash root.sh --upstream-env ~/model.env" >"$STATE/log/h2-rerun.log" 2>&1 </dev/null; rc=$?
   check h2 "root.sh re-run: idempotent (already joined, same root_id, exit 0)" \
@@ -619,10 +630,31 @@ NGX
       docker exec ot-vps-c ufw status | grep -q '^Status: active' && \
       [ \"\$(outside \"curl -s -m 5 http://$WWW/ | cut -c1-10\")\" = 'WEBSITE OK' ]"
 
+  # 12-03 break #4: behind a proxy the trunk takes phones' ICE over TCP from the router on :443 (listen_ice) and
+  # answers its ask (/t/ice/owner, ice_owner_from); a website proxy cannot pass ICE, so trunk.sh says what can
+  ICEOWN_C=$(vps ot-vps-c "curl -s -o /dev/null -w '%{http_code}' 'http://127.0.0.1:8080/t/ice/owner?u=nobody99'" 2>/dev/null)
+  echo "c2i: /t/ice/owner from loopback → $ICEOWN_C" >>"$STATE/log/checks.log"
+  check c2i "--behind-proxy: listen_ice 127.0.0.1:4479 (open), ice_owner_from = the trusted proxies (the router's ask → 404, not 403), a PHONES block: a website proxy cannot pass ICE, the sni-443 lines" \
+    bash -c "docker exec ot-vps-c grep -q '^listen_ice *= \"127.0.0.1:4479\"' /etc/yggdrasil-trunk/trunk.toml && \
+      docker exec ot-vps-c grep -q '^ice_owner_from *= \[\"127.0.0.1/32\", \"::1/128\"' /etc/yggdrasil-trunk/trunk.toml && \
+      [ '$ICEOWN_C' = 404 ] && docker exec ot-vps-c timeout 3 bash -c 'exec 3<>/dev/tcp/127.0.0.1/4479' && \
+      grep -q 'PHONES' '$STATE/log/c2-behind.log' && grep -q 'cannot pass it on' '$STATE/log/c2-behind.log' && \
+      grep -q 'ice_owner http://127.0.0.1:8080/t/ice/owner 127.0.0.1:4479 200ms' '$STATE/log/c2-behind.log' && \
+      grep -q \"phones' direct channel: your :443 must also pass ICE over TCP to 127.0.0.1:4479\" '$STATE/log/c2-behind.log'"
+  # the ljoolq case: an install from before trunk.sh kept ICE (no ICE_PORT in trunk.conf), listen_ice + ice_owner_from
+  # set by hand in trunk.toml — the next run (c3 below) must keep both, never reset them
+  vps ot-vps-c "sed -i '/^ICE_PORT=/d' /etc/yggdrasil-trunk/trunk.conf &&
+    sed -i 's|^listen_ice *=.*|listen_ice     = \"127.0.0.1:4490\"|; s|^ice_owner_from *=.*|ice_owner_from = [\"10.99.0.1/32\"]|' /etc/yggdrasil-trunk/trunk.toml &&
+    systemctl restart yggdrasil-trunk" >"$STATE/log/c2h-handset.log" 2>&1
   awk '/nginx holds port 80/{f=1} f&&/^ *server \{/{p=1} p{print} p&&/^ *\}$/{exit}' "$STATE/log/c2-behind.log" | sed 's/^ *//' >"$STATE/sim/acme-snippet.conf"
   docker cp "$STATE/sim/acme-snippet.conf" ot-vps-c:/etc/nginx/conf.d/yggdrasil-trunk-acme.conf >/dev/null
   WR=$(sed -n 's/.*sudo bash trunk\.sh --webroot \([^ ]*\).*/\1/p' "$STATE/log/c2-behind.log" | head -1)
   vps ot-vps-c "nginx -t && systemctl reload nginx && cd /root && $ENVC bash trunk.sh --webroot $WR -y" >"$STATE/log/c3-webroot.log" 2>&1; rc=$?
+  check c3i "a re-run on a trunk whose ICE was set by hand (ljoolq): listen_ice 127.0.0.1:4490 and ice_owner_from 10.99.0.1/32 kept (+ loopback), the trunk listens there" \
+    bash -c "docker exec ot-vps-c grep -q '^listen_ice *= \"127.0.0.1:4490\"' /etc/yggdrasil-trunk/trunk.toml && \
+      docker exec ot-vps-c grep -q '^ice_owner_from *= \[.*\"10.99.0.1/32\"' /etc/yggdrasil-trunk/trunk.toml && \
+      docker exec ot-vps-c grep -qx 'ICE_PORT=4490' /etc/yggdrasil-trunk/trunk.conf && \
+      docker exec ot-vps-c timeout 3 bash -c 'exec 3<>/dev/tcp/127.0.0.1/4490'"
   check c3 "printed nginx snippet + trunk.sh --webroot: Pebble cert through nginx :80, same SPKI pin, website up" \
     bash -c "[ $rc = 0 ] && ! grep -q 'CERTIFICATE PENDING' '$STATE/log/c3-webroot.log' && \
       docker exec ot-vps-c openssl x509 -in /etc/yggdrasil-trunk/cert.pem -noout -issuer | grep -qi pebble && \
@@ -646,6 +678,86 @@ NGX
   check c4 "nginx HTTPS reverse proxy -> 127.0.0.1:8080: outsider reaches https://$C/t/state (Pebble cert), website still up" \
     bash -c "[ $rc = 0 ] && grep -q '\"claimed\":false' '$STATE/log/c4-curl.log' && \
       [ \"\$(outside \"curl -s -m 5 --cacert /sim/www.crt https://$WWW/ | cut -c1-10\")\" = 'WEBSITE OK' ]"
+fi
+
+# =========================================================================================== stage s
+# The owner's layout (ljoolq, 12-03 break #4): the sni-443 router on :443 — the trunk/deploy/vps-443 kit's unit, v2
+# with the ice_owner line — then the site's TLS (nginx here, Caddy on ljoolq), then the trunk, installed by trunk.sh
+# --behind-proxy and nothing else (no hand edit). A phone's direct channel must open after the install, after a
+# trunk.sh re-run and after an update (v1.1.2: trunk.sh wrote listen_ice "" + ice_owner_from [] — the router's ask
+# got 403 and ICE went to the wrong place: "your computer did not answer").
+if stage s; then
+  say "stage s: the owner's layout — sni-443 v2 (ice_owner) on :443 → nginx TLS → trunk.sh --behind-proxy; a root; the phone's ICE"
+  new_vps ot-vps-s "$IP_S" "$S"; to_box ot-vps-s
+  vps ot-vps-s 'apt-get update -qq && apt-get install -y -qq --no-install-recommends nginx python3 curl >/dev/null &&
+    rm -f /etc/nginx/sites-enabled/default && systemctl restart nginx' >"$STATE/log/s0-apt.log" 2>&1
+  docker cp "$DIST/trunk.sh" ot-vps-s:/root/trunk.sh >/dev/null
+  vps ot-vps-s "cd /root && $REL bash trunk.sh --name $S --behind-proxy --self-signed -y" >"$STATE/log/s1-trunk.log" 2>&1; rc=$?
+  PIN_S=$(pin_of "$STATE/log/s1-trunk.log")
+  docker cp ot-vps-s:/etc/yggdrasil-trunk/cert.pem "$STATE/sim/trunk-s.pem" >/dev/null && chmod 644 "$STATE/sim/trunk-s.pem"
+  # the site's TLS for $S (websockets: the roots' link rides it), on loopback behind the router
+  vps ot-vps-s "cat >/etc/nginx/conf.d/trunk-s.conf <<'NGX'
+server {
+    listen 127.0.0.1:8443 ssl;
+    server_name $S;
+    ssl_certificate /etc/yggdrasil-trunk/cert.pem;
+    ssl_certificate_key /etc/yggdrasil-trunk/key.pem;
+    location / {
+        proxy_pass http://127.0.0.1:8080; proxy_http_version 1.1; proxy_buffering off; proxy_read_timeout 3600s;
+        proxy_set_header Upgrade \$http_upgrade; proxy_set_header Connection upgrade;
+        proxy_set_header Host \$host; proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+    }
+}
+NGX
+nginx -t && systemctl reload nginx" >"$STATE/log/s1-nginx.log" 2>&1
+  # the router: the kit's unit and sni-443.py from the release; `ice` = the other trunk's ICE (none here: 4499)
+  docker cp "$DIST/sni-443.py" ot-vps-s:/root/sni-443.py >/dev/null
+  docker cp "$ROOT/trunk/deploy/vps-443/yggdrasil-sni-443.service" ot-vps-s:/etc/systemd/system/yggdrasil-sni-443.service >/dev/null
+  vps ot-vps-s "install -d /usr/local/lib/yggdrasil-trunk /etc/trunk-ap && install -m 644 /root/sni-443.py /usr/local/lib/yggdrasil-trunk/sni-443.py &&
+    printf 'listen  0.0.0.0:443\ndefault 127.0.0.1:8443\nice     127.0.0.1:4499\nice_owner http://127.0.0.1:8080/t/ice/owner 127.0.0.1:4479 200ms\n' >/etc/trunk-ap/sni-443.conf &&
+    python3 /usr/local/lib/yggdrasil-trunk/sni-443.py -c /etc/trunk-ap/sni-443.conf --check && systemctl daemon-reload && systemctl enable --now yggdrasil-sni-443" >"$STATE/log/s1-router.log" 2>&1
+  for _ in $(seq 20); do outside "curl -s -m 3 --cacert /sim/trunk-s.pem https://$S/t/state" 2>/dev/null | grep -q claimed && break; sleep 0.5; done
+  check s1 "the owner's layout: trunk.sh --behind-proxy exit 0, https://$S/t/state through sni-443 + nginx → unclaimed, listen_ice 127.0.0.1:4479" \
+    bash -c "[ $rc = 0 ] && [ -n '$PIN_S' ] && outside \"curl -s --cacert /sim/trunk-s.pem https://$S/t/state\" | grep -q '\"claimed\":false' && \
+      docker exec ot-vps-s grep -q '^listen_ice *= \"127.0.0.1:4479\"' /etc/yggdrasil-trunk/trunk.toml"
+  CLAIM_S=$(vps ot-vps-s 'trunk-ctl claim-code --json' | python3 -c 'import json,sys; print(json.load(sys.stdin)["code"])' 2>/dev/null || true)
+  outside "python3 /sim/v1-agent.py claim --url https://$S --code '$CLAIM_S' --cookies /sim/cookies-s.json --cacert /sim/trunk-s.pem" >"$STATE/log/s2-claim.log" 2>&1; rc=$?
+  # a root of it: a plain Debian 12 computer, the line the trunk's empty page shows
+  docker run -d --name ot-home-s --hostname home-s --network "$NET" --ip "$IP_HOME_S" \
+    -v "$ROOT/root/mock:/mock:ro" -v "$STATE/sim:/sim" debian:12 sleep infinity >/dev/null
+  dx ot-home-s bash -c 'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+      curl ca-certificates openssh-client libopus0 python3 iproute2 procps >/dev/null && useradd -m -s /bin/bash '"$HU" >"$STATE/log/home-s-apt.log" 2>&1
+  docker cp "$STATE/sim/trunk-s.pem" ot-home-s:/usr/local/share/ca-certificates/trunk-s.crt >/dev/null
+  dx ot-home-s update-ca-certificates >/dev/null 2>&1
+  to_box ot-home-s
+  dx ot-home-s su - "$HU" -c 'mkdir -p ~/mock && cd ~/mock && (setsid nohup python3 /mock/mock_upstream.py 18397 >mock.log 2>&1 &) &&
+    printf "YGG_UPSTREAM_BASE_URL=http://127.0.0.1:18397\nYGG_UPSTREAM_STYLE=anthropic\nYGG_UPSTREAM_API_KEY=mock\nYGG_UPSTREAM_MODEL=mock\n" >~/model.env'
+  docker exec -u "$HU" ot-home-s bash -c "cd ~ && curl -fsSL https://$S/install/root.sh | $HREL YGG_TRUNK_PIN='sha-256 $PIN_S' bash -s -- --upstream-env ~/model.env" >"$STATE/log/s3-root.log" 2>&1 </dev/null &
+  ROOT_PID=$!
+  outside "python3 /sim/v1-agent.py approve --url https://$S --cookies /sim/cookies-s.json --name home-s --timeout 120 --cacert /sim/trunk-s.pem" >"$STATE/log/s3-approve.log" 2>&1; appr_rc=$?
+  wait "$ROOT_PID"; root_rc=$?
+  check s2 "claimed through :443; a root joined with \`curl https://$S/install/root.sh | bash\` (approved; exit 0 = its link is up)" \
+    bash -c "[ $rc = 0 ] && [ $appr_rc = 0 ] && [ $root_rc = 0 ] && grep -q 'trunk   link up to https://$S' '$STATE/log/s3-root.log'"
+  ice_s() { outside "python3 /sim/v1-agent.py ice --url https://$S --cookies /sim/cookies-s.json --cacert /sim/trunk-s.pem --tries ${1:-5}" 2>&1; }
+  ice_ok() { case $1 in *'"ok": true'*"\"$IP_S:443\""*) return 0 ;; esac; return 1; }
+  link_up_s() { for _ in $(seq 40); do docker exec -u "$HU" ot-home-s grep -q '"state": *"up"' /home/$HU/.local/share/yggdrasil-root/trunk-state.json 2>/dev/null && break; sleep 0.5; done; }
+  I1=$(ice_s); echo "s3: $I1" >>"$STATE/log/checks.log"
+  check s3 "the phone's direct channel in the owner's layout: /offer through https://$S, ICE over TCP to $IP_S:443 → sni-443 asks the trunk (ice_owner) → listen_ice → the ROOT answers Binding Success" ice_ok "$I1"
+  vps ot-vps-s "cd /root && $REL bash trunk.sh -y" >"$STATE/log/s4-rerun.log" 2>&1; rc=$?
+  link_up_s; I2=$(ice_s 10); echo "s4: rc $rc · $I2" >>"$STATE/log/checks.log"
+  check s4 "trunk.sh re-run (nothing given): exit 0, listen_ice kept, the phone's direct channel still opens" \
+    bash -c "[ $rc = 0 ] && docker exec ot-vps-s grep -q '^listen_ice *= \"127.0.0.1:4479\"' /etc/yggdrasil-trunk/trunk.toml && [ $(ice_ok "$I2" && echo 1 || echo 0) = 1 ]"
+  if [ -n "$KEY" ]; then
+    latest 1.0.1-test
+    vps ot-vps-s "$TSENV /usr/local/sbin/yggdrasil-trunk --update" >"$STATE/log/s5-update.log" 2>&1; rc=$?
+    link_up_s; I3=$(ice_s 10); echo "s5: rc $rc · $I3" >>"$STATE/log/checks.log"
+    check s5 "trunk update to a newer signed release (1.0.1-test): exit 0, listen_ice kept, the phone's direct channel still opens" \
+      bash -c "[ $rc = 0 ] && docker exec ot-vps-s grep -qx 'BINARY=bifrost-net-1.0.1-test-linux-x86_64' /etc/yggdrasil-trunk/trunk.conf && \
+        docker exec ot-vps-s grep -q '^listen_ice *= \"127.0.0.1:4479\"' /etc/yggdrasil-trunk/trunk.toml && [ $(ice_ok "$I3" && echo 1 || echo 0) = 1 ]"
+    latest "$VER"
+  else
+    skip s5 "trunk update keeps the phone's channel" "needs OT_DIST_KEY"
+  fi
 fi
 
 # =========================================================================================== stage j
