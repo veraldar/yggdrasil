@@ -93,6 +93,9 @@ a.oz-k.ok, .oz-k.ok { color: var(--oz-success); }
 .enroll b { display: block; margin-bottom: 2px; }
 .enroll p { margin: 0; font-size: 12px; color: var(--oz-dim); }
 .secret { font-size: 12px; letter-spacing: .08em; word-break: break-all; color: var(--oz-text); }
+/* a command to type on the server (claim page: a dead link's way out) — one tap selects it all */
+.cmd { display: block; margin: 8px 0 12px; padding: 8px 10px; border: 1px solid var(--oz-border-strong); background: var(--oz-surface);
+       font-family: var(--mono); font-size: 13px; color: var(--oz-text); overflow-wrap: anywhere; user-select: all; -webkit-user-select: all; }
 details.manual { margin: -4px 0 12px; font-size: 12px; color: var(--oz-dim); }
 details.manual summary { cursor: pointer; }
 

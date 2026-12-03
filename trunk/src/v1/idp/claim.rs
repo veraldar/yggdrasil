@@ -35,8 +35,55 @@ pub enum Err {
     Locked,
     TooMany(i64),
     Wrong(i64),
-    BadTicket,
+    BadTicket(Dead),
     State(&'static str),
+}
+
+/// Why a claim link no longer works (`at`: when, ms). A claim link lives 10 minutes and there is ONE live
+/// link: each new one (`trunk-ctl claim-link`, or an agent's code) replaces the last. Until 1.1.2 every dead
+/// link said only "not valid (expired or used)" — on 2 Dec a link died in the owner's hands because another
+/// one was minted, and nothing said so.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum Dead {
+    Expired { at: i64 },
+    Replaced { at: i64 },
+    Refused { at: i64 },
+    Reset { at: i64 },
+    Unknown,
+}
+
+/// The one way to a fresh claim link: the console on the server (it makes the link and its QR).
+pub const FRESH: &str = "sudo trunk-ctl claim-link --qr";
+
+impl Dead {
+    pub fn word(&self) -> &'static str {
+        match self {
+            Dead::Expired { .. } => "expired",
+            Dead::Replaced { .. } => "replaced",
+            Dead::Refused { .. } => "refused",
+            Dead::Reset { .. } => "reset",
+            Dead::Unknown => "unknown",
+        }
+    }
+
+    fn at(&self) -> Option<i64> {
+        match *self {
+            Dead::Expired { at } | Dead::Replaced { at } | Dead::Refused { at } | Dead::Reset { at } => Some(at),
+            Dead::Unknown => None,
+        }
+    }
+
+    /// What happened and what to do, in one sentence (the JSON `error`; the /claim page words it again in local time).
+    pub fn text(&self) -> String {
+        let hm = |at: i64| crate::v1::paseto::fmt_time(at / 1000)[11..16].to_string();
+        match *self {
+            Dead::Expired { at } => format!("this claim link expired at {} UTC (claim links last 10 minutes) — make a fresh one on the server: {FRESH}", hm(at)),
+            Dead::Replaced { at } => format!("this claim link was replaced by a newer one, made at {} UTC — only the newest link works: open that one, or make a fresh one on the server: {FRESH}", hm(at)),
+            Dead::Refused { at } => format!("this claim link was refused at {} UTC (nothing was created) — to claim, make a fresh one on the server: {FRESH}", hm(at)),
+            Dead::Reset { at } => format!("the claim was reset on the server at {} UTC, which ends every link — make a fresh one: {FRESH}", hm(at)),
+            Dead::Unknown => format!("this is not a claim link this trunk made (cut short or mistyped?) — make a fresh one on the server: {FRESH}"),
+        }
+    }
 }
 
 impl Err {
@@ -47,7 +94,7 @@ impl Err {
             Err::Locked => Resp::json(423, &json!({ "error": "the claim is locked after 5 wrong codes — run `sudo trunk-ctl claim-reset` on the server", "why": "locked" })),
             Err::TooMany(s) => Resp::json(429, &json!({ "error": "too many attempts from this network", "retry_after": s })).header("Retry-After", &s.to_string()),
             Err::Wrong(left) => Resp::json(401, &json!({ "error": "wrong code", "why": "wrong", "left": left })),
-            Err::BadTicket => Resp::json(401, &json!({ "error": "this claim link is not valid (expired or used) — ask your agent for a new one", "why": "ticket" })),
+            Err::BadTicket(d) => Resp::json(401, &json!({ "error": d.text(), "why": "ticket", "ticket": d.word(), "at": d.at(), "fresh": FRESH })),
             Err::State(s) => Resp::json(409, &json!({ "error": s, "why": "state" })),
         }
     }
@@ -151,8 +198,45 @@ pub fn current(st: &State) -> Result<serde_json::Value, String> {
     }))
 }
 
+/// The links that ended before their 10 minutes, by hash (db meta `claim_gone`, the newest 32): so a dead link
+/// can say it was replaced, refused or reset — never the ticket itself, only its sha256.
+const GONE_KEY: &str = "claim_gone";
+const GONE_KEEP: usize = 32;
+
+/// The live ticket ends now for `why` ("replaced" | "refused" | "reset"): remember its hash.
+fn bury_live_ticket(st: &State, why: &str, now: i64) {
+    let live: Option<(Option<String>, Option<i64>)> =
+        st.db.with(|c| c.query_row("SELECT ticket_hash, ticket_expires FROM claim WHERE id = 1", [], |r| Ok((r.get(0)?, r.get(1)?))).optional()).ok().flatten();
+    let Some((Some(h), exp)) = live else { return };
+    let mut gone: Vec<serde_json::Value> = st.db.meta_get(GONE_KEY).and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+    gone.retain(|g| g["h"] != h.as_str());
+    gone.push(json!({ "h": h, "why": why, "at": now, "exp": exp.unwrap_or(now) }));
+    let skip = gone.len().saturating_sub(GONE_KEEP);
+    let _ = st.db.meta_set(GONE_KEY, &serde_json::Value::Array(gone.split_off(skip)).to_string());
+}
+
+/// Why `ticket` is not the live one.
+fn why_dead(st: &State, ticket: &str) -> Dead {
+    if ticket.is_empty() {
+        return Dead::Unknown;
+    }
+    let h = sha256_hex(ticket.as_bytes());
+    let gone: Vec<serde_json::Value> = st.db.meta_get(GONE_KEY).and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+    let Some(g) = gone.iter().rev().find(|g| g["h"].as_str().is_some_and(|x| ct_eq(x.as_bytes(), h.as_bytes()))) else { return Dead::Unknown };
+    let (at, exp) = (g["at"].as_i64().unwrap_or(0), g["exp"].as_i64().unwrap_or(0));
+    match g["why"].as_str() {
+        // a link that had run out before a newer one was made: what its holder needs to hear is "expired"
+        Some("replaced") if exp <= at => Dead::Expired { at: exp },
+        Some("replaced") => Dead::Replaced { at },
+        Some("refused") => Dead::Refused { at },
+        Some("reset") => Dead::Reset { at },
+        _ => Dead::Unknown,
+    }
+}
+
 fn new_ticket(st: &State, now: i64, via: &'static str, code: Option<String>) -> String {
     let ticket = b64u(&random_bytes::<32>());
+    bury_live_ticket(st, "replaced", now);
     let _ = st.db.with(|c| {
         c.execute(
             "UPDATE claim SET ticket_hash = ?1, ticket_expires = ?2, ticket_state = 'begun' WHERE id = 1",
@@ -230,9 +314,12 @@ pub fn check_ticket(st: &State, ticket: &str) -> Result<String, Err> {
         .with(|c| c.query_row("SELECT ticket_hash, ticket_expires, ticket_state FROM claim WHERE id = 1", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional())
         .ok()
         .flatten();
-    let Some((Some(h), Some(exp), Some(state))) = row else { return Err(Err::BadTicket) };
-    if ticket.is_empty() || !ct_eq(sha256_hex(ticket.as_bytes()).as_bytes(), h.as_bytes()) || exp <= now_ms() {
-        return Err(Err::BadTicket);
+    let Some((Some(h), Some(exp), Some(state))) = row else { return Err(Err::BadTicket(why_dead(st, ticket))) };
+    if ticket.is_empty() || !ct_eq(sha256_hex(ticket.as_bytes()).as_bytes(), h.as_bytes()) {
+        return Err(Err::BadTicket(why_dead(st, ticket)));
+    }
+    if exp <= now_ms() {
+        return Err(Err::BadTicket(Dead::Expired { at: exp }));
     }
     Ok(state)
 }
@@ -275,6 +362,7 @@ pub fn approve(st: &State, ticket: &str, ip: IpAddr) -> Result<(), Err> {
 /// POST /t/claim/refuse {ticket}: the ticket dies and the code rotates now.
 pub fn refuse(st: &State, ticket: &str, ip: IpAddr) -> Result<(), Err> {
     check_ticket(st, ticket)?;
+    bury_live_ticket(st, "refused", now_ms());
     clear_ticket(st);
     // a half-made admin (signup without TOTP) goes with it
     let _ = st.db.with(|c| {
@@ -301,6 +389,7 @@ pub fn reset(st: &State) -> Result<String, String> {
     }
     let before = attempts(st);
     st.db.with(|c| c.execute("UPDATE claim SET attempts_total = 0, locked = 0 WHERE id = 1", []))?;
+    bury_live_ticket(st, "reset", now_ms());
     clear_ticket(st);
     rotate(st, now_ms());
     st.idp.claim.lock().unwrap_or_else(|e| e.into_inner()).prev = None;
@@ -367,6 +456,69 @@ mod tests {
         rotate(&st, now_ms());
         st.idp.claim.lock().unwrap().prev.as_mut().unwrap().1 = now_ms() - 1;
         assert_eq!(begin(&st, &old, ip), Err(Err::Wrong(4)), "after the overlap it is a wrong code");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// What /t/claim/ticket answers for a dead link (401), as JSON.
+    fn dead(st: &State, ticket: &str) -> serde_json::Value {
+        let r = info(st, ticket).expect_err("a dead link").resp();
+        assert_eq!(r.status, 401);
+        serde_json::from_slice(&r.body).unwrap()
+    }
+
+    fn ticket_of(link: &str) -> String {
+        link.rsplit_once("#t=").unwrap().1.to_string()
+    }
+
+    /// 12-03 onboarding break #5: a claim link lives 10 minutes and each new one voids the last; until 1.1.2 a
+    /// dead one said only "not valid (expired or used) — ask your agent for a new one". Now each case says which
+    /// it is and the exact command for a fresh link. Aged the way the onboarding walk ages it: in the db.
+    #[test]
+    fn a_dead_claim_link_says_expired_or_replaced_and_how_to_get_a_fresh_one() {
+        let (st, dir) = test_state(false);
+        start(&st);
+        let fresh = "sudo trunk-ctl claim-link --qr";
+        // expired: the live link, its 10 minutes over
+        let t1 = ticket_of(&link(&st).unwrap());
+        assert!(info(&st, &t1).is_ok());
+        let ended = now_ms() - 60_000;
+        st.db.with(|c| c.execute("UPDATE claim SET ticket_expires = ?1 WHERE id = 1", [ended])).unwrap();
+        let d = dead(&st, &t1);
+        assert_eq!((d["why"].as_str(), d["ticket"].as_str()), (Some("ticket"), Some("expired")), "{d}");
+        let e = d["error"].as_str().unwrap();
+        assert!(e.contains("expired at ") && e.contains("10 minutes") && e.contains(fresh), "{e}");
+        assert_eq!((d["fresh"].as_str(), d["at"].as_i64()), (Some(fresh), Some(ended)));
+        // replaced: a newer link was made (2 Dec: two sessions minting, the first link died in the owner's hands)
+        let t2 = ticket_of(&link(&st).unwrap());
+        let t3 = ticket_of(&link(&st).unwrap());
+        let d = dead(&st, &t2);
+        assert_eq!(d["ticket"].as_str(), Some("replaced"), "{d}");
+        let e = d["error"].as_str().unwrap();
+        assert!(e.contains("replaced by a newer one") && e.contains("only the newest link works") && e.contains(fresh), "{e}");
+        assert!(info(&st, &t3).is_ok(), "the newest link works");
+        // a link that ran out before a newer one replaced it still says "expired" (what its holder needs to hear)
+        assert_eq!(dead(&st, &t1)["ticket"].as_str(), Some("expired"));
+        // not one of ours
+        let d = dead(&st, "cut-short");
+        assert_eq!(d["ticket"].as_str(), Some("unknown"));
+        assert!(d["error"].as_str().unwrap().contains(fresh));
+        assert_eq!(dead(&st, "")["ticket"].as_str(), Some("unknown"));
+        // refused on its Approve step; ended by claim-reset
+        refuse(&st, &t3, "203.0.113.1".parse().unwrap()).unwrap();
+        let d = dead(&st, &t3);
+        assert_eq!(d["ticket"].as_str(), Some("refused"), "{d}");
+        assert!(d["error"].as_str().unwrap().contains(fresh));
+        let t4 = ticket_of(&link(&st).unwrap());
+        reset(&st).unwrap();
+        assert_eq!(dead(&st, &t4)["ticket"].as_str(), Some("reset"));
+        // only hashes are kept, and only the newest few
+        for _ in 0..40 {
+            link(&st).unwrap();
+        }
+        let gone = st.db.meta_get("claim_gone").unwrap();
+        assert!(!gone.contains(&t2) && !gone.contains(&t4), "never a raw ticket");
+        assert!(!gone.contains(&sha256_hex(t3.as_bytes())), "the oldest are dropped");
+        assert_eq!(serde_json::from_str::<Vec<serde_json::Value>>(&gone).unwrap().len(), 32);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

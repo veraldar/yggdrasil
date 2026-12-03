@@ -45,7 +45,7 @@ pub async fn run(st: &Arc<State>, args: &[String]) -> (bool, String) {
         }),
         ["claim-code", "--json"] => claim::current(st).map(|v| v.to_string()),
         ["claim-link"] => claim::link(st),
-        ["claim-link", "--qr"] => claim::link(st).map(|l| with_qr(&l, "valid 10 minutes — a new one: sudo trunk-ctl claim-link --qr")),
+        ["claim-link", "--qr"] => claim::link(st).map(|l| with_qr(&l, "valid 10 minutes, and a newer link replaces this one — a new one: sudo trunk-ctl claim-link --qr")),
         ["claim-reset"] => claim::reset(st),
         ["account", "list"] => Ok(account::list(st).iter().map(|v| v.to_string()).collect::<Vec<_>>().join("\n")),
         ["account", "reset-2fa", rest @ ..] => account::console_reset_2fa(st, rest.first().copied()),

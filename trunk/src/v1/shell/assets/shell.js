@@ -265,15 +265,39 @@ async function claimPage() {
   const hp = hashParams();
   const ticket = hp.get('t') || '';
   const oauthErr = hp.get('e') === 'oauth';
-  const steps = ['c-wait', 'c-approve', 'c-signup', 'c-totp', 'c-codes'];
-  const pills = { 'c-wait': 'admin claim', 'c-approve': 'agent claim', 'c-signup': 'admin claim', 'c-totp': '2FA required', 'c-codes': 'claimed ✓' };
+  const steps = ['c-wait', 'c-dead', 'c-approve', 'c-signup', 'c-totp', 'c-codes'];
+  const pills = { 'c-wait': 'admin claim', 'c-dead': 'link ended', 'c-approve': 'agent claim', 'c-signup': 'admin claim', 'c-totp': '2FA required', 'c-codes': 'claimed ✓' };
   const only = (...ids) => {
     steps.forEach((s) => show($(s), ids.includes(s)));
     if (pills[ids[0]]) $('claim-pill').textContent = pills[ids[0]];
   };
+  // A dead link (401 why=ticket) says which death it died — expired, replaced by a newer link, refused, reset —
+  // and the one way out: a fresh link from the server's console (the answer's `fresh`). Any step can meet it.
+  const hhmm = (ms) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const dead = (r) => {
+    if (!r || r.status !== 401 || !r.data || r.data.why !== 'ticket') return false;
+    const d = r.data;
+    const at = typeof d.at === 'number' ? hhmm(d.at) : '';
+    const words = {
+      expired: ['this claim link expired', 'It ran out at ' + at + ': a claim link lasts 10 minutes.'],
+      replaced: ['a newer claim link replaced this one', 'A newer link was made at ' + at + ', and only the newest link works. If you have it, open that one.'],
+      refused: ['this claim link was refused', 'It was refused on its Approve step at ' + at + '. Nothing was created.'],
+      reset: ['the claim was reset', 'The claim was reset on the server at ' + at + ', which ends every link.'],
+      unknown: ['this claim link is not valid', 'This trunk never made it — it may be cut short or mistyped.'],
+    }[d.ticket] || ['this claim link no longer works', d.error || ''];
+    $('c-dead-title').textContent = words[0];
+    $('c-dead-why').textContent = words[1];
+    $('c-dead-cmd').textContent = d.fresh || 'sudo trunk-ctl claim-link --qr';
+    history.replaceState(null, '', '/claim');
+    show($('c-ribbon'), false);
+    show($('c-ribbon2'), false);
+    only('c-dead');
+    return true;
+  };
   if (!ticket) { only('c-wait'); return; }
   const info = await post('/t/claim/ticket', { ticket });
   if (info.status === 410) { location.replace('/claim'); return; }
+  if (dead(info)) return;
   if (info.status !== 200) {
     only('c-wait');
     say($('c-wait-err'), errText(info, 'this claim link is not valid'), 'err');
@@ -298,7 +322,13 @@ async function claimPage() {
     $('c-approve-lead').textContent = 'This link was made on the server console — confirm to claim admin:';
   }
   let left = d.expires_in;
-  const tick = () => { $('c-left').textContent = 'link valid ' + mmss(left); left -= 1; };
+  let ended = false;
+  const tick = async () => {
+    $('c-left').textContent = 'link valid ' + mmss(left);
+    left -= 1;
+    // its 10 minutes are over: ask once, and show what the trunk says (expired — or replaced meanwhile)
+    if (left < -1 && !ended && !$('c-approve').hidden) { ended = true; dead(await post('/t/claim/ticket', { ticket })); }
+  };
   tick();
   setInterval(tick, 1000);
 
@@ -326,6 +356,7 @@ async function claimPage() {
   // back from the provider: the admin exists (no password); enrol the authenticator — mandatory
   const toTotp = async () => {
     const r = await post('/t/claim/totp', { ticket });
+    if (dead(r)) return;
     if (r.status !== 200) { toSignup(); say($('c-signup-err'), errText(r), 'err'); return; }
     putSvg($('c-qr'), r.data.qr_svg);
     $('c-secret').textContent = (r.data.secret || '').replace(/(.{4})/g, '$1 ').trim();
@@ -340,6 +371,7 @@ async function claimPage() {
     const r = await post('/t/auth/oauth/' + encodeURIComponent(p.id) + '/start', { intent: 'claim', ticket });
     if (r.status === 200 && r.data.url) { location.assign(r.data.url); return; }
     busy(btn, false);
+    if (dead(r)) return;
     say($('c-signup-err'), errText(r, 'that provider is not answering'), 'err');
   });
   if (d.state === 'approved' && String(d.pending_via || '').startsWith('oauth:') && !oauthErr) toTotp();
@@ -350,7 +382,7 @@ async function claimPage() {
     busy($('c-approve-btn'), true);
     const r = await post('/t/claim/approve', { ticket });
     busy($('c-approve-btn'), false);
-    if (r.status === 200) toSignup(); else say($('c-approve-err'), errText(r), 'err');
+    if (r.status === 200) toSignup(); else if (!dead(r)) say($('c-approve-err'), errText(r), 'err');
   });
   $('c-refuse-btn').addEventListener('click', async () => {
     const r = await post('/t/claim/refuse', { ticket });
@@ -358,7 +390,7 @@ async function claimPage() {
       history.replaceState(null, '', '/claim');
       only('c-wait');
       say($('c-wait-err'), 'Refused. The claim code rotated; nothing was created.', 'ok');
-    } else {
+    } else if (!dead(r)) {
       say($('c-approve-err'), errText(r), 'err');
     }
   });
@@ -368,6 +400,7 @@ async function claimPage() {
     say($('c-signup-err'), '');
     const r = await post('/t/auth/signup', { ticket, email: $('c-email').value, password: $('c-password').value });
     busy($('c-signup-btn'), false);
+    if (dead(r)) return;
     if (r.status !== 200) { say($('c-signup-err'), errText(r), 'err'); return; }
     putSvg($('c-qr'), r.data.qr_svg);
     $('c-secret').textContent = (r.data.secret || '').replace(/(.{4})/g, '$1 ').trim();
@@ -382,6 +415,7 @@ async function claimPage() {
     busy($('c-totp-btn'), true);
     const r = await post('/t/auth/totp/confirm', { ticket, code: digitsOnly($('c-code').value) });
     busy($('c-totp-btn'), false);
+    if (dead(r)) return;
     if (r.status !== 200) { say($('c-totp-err'), errText(r), 'err'); return; }
     history.replaceState(null, '', '/claim');
     show($('c-ribbon'), false);
@@ -413,6 +447,7 @@ async function claimPage() {
     say($('c-pk-err'), '');
     const r = await passkeyCreate(call, '/t/claim/passkey/begin', '/t/claim/passkey/finish', { ticket });
     busy($('c-pk-btn'), false);
+    if (dead(r)) return;
     if (!r || r.status !== 200) {
       say($('c-pk-err'), !r ? 'the claim failed' : r.status === 0 ? r.data.error : errText(r, 'that passkey was not accepted'), 'err');
       return;
