@@ -233,12 +233,30 @@ fn note_refresh(via: &str, p: &Peer, old_exp: u64, res: Result<(), &str>) {
 /// One ICE-TCP connection (RFC 4571 framing) handed over by the ap dial-out.
 struct TcpIce {
     sock: TcpStream,
-    /// its (loopback) peer address: the remote candidate str0m learns
+    /// the remote candidate str0m learns for it: `ice_tcp_remote` of its loopback peer address
     src: SocketAddr,
     rbuf: Vec<u8>,
     wbuf: Vec<u8>,
     peer: Option<usize>,
     dead: bool,
+}
+
+/// The address str0m learns for a relayed ICE-TCP connection. Every one reaches this bridge from a
+/// LOOPBACK socket (the trunk link or the ap dial-out hands it over locally), and str0m answers each
+/// binding request with the source it was given as XOR-MAPPED-ADDRESS. Firefox drops a loopback
+/// mapped address (`media.peerconnection.ice.loopback=false`, its default): its check never succeeds
+/// and the pinned channel never opens (ljoolq 12-03, "your computer did not answer"). Behind a relay
+/// that address means nothing to the phone anyway, so it gets one that is plainly not real and never
+/// loopback: TEST-NET-1 (RFC 5737), the same port (unique while the connection lives).
+fn ice_tcp_remote(peer: SocketAddr) -> SocketAddr {
+    if !peer.ip().is_loopback() {
+        return peer;
+    }
+    let host = match peer.ip() {
+        IpAddr::V4(v4) => v4.octets()[3].max(1),
+        IpAddr::V6(_) => 254,
+    };
+    SocketAddr::new(IpAddr::from([192, 0, 2, host]), peer.port())
 }
 
 impl Peer {
@@ -763,12 +781,13 @@ pub fn start(cfg: BridgeConfig) -> Result<BridgeHandle, String> {
                 // ICE over TCP (RFC 4571): connections the ap dial-out handed
                 // over by ufrag. Every frame is one packet; the destination is
                 // the advertised trunk candidate (str0m matches it), the source
-                // the connection's own loopback address (a peer-reflexive
-                // remote — learned from the packet, like UDP).
+                // the connection's own address, never loopback (ice_tcp_remote:
+                // a peer-reflexive remote — learned from the packet, like UDP).
                 if let (Some(l), Some(dest)) = (ice_listener.as_ref(), ice_dest) {
-                    while let Ok((sock, src)) = l.accept() {
+                    while let Ok((sock, peer)) = l.accept() {
                         let _ = sock.set_nonblocking(true);
                         let _ = sock.set_nodelay(true);
+                        let src = ice_tcp_remote(peer);
                         ice_conns.push(TcpIce { sock, src, rbuf: vec![], wbuf: vec![], peer: None, dead: false });
                     }
                     for c in ice_conns.iter_mut() {
