@@ -819,6 +819,39 @@ fn m5_a_passkey_only_admin_steps_up_with_the_passkey_or_a_code() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[test]
+fn m5_an_authenticator_code_on_an_account_without_one_is_refused_and_never_locks() {
+    // 12-02 18:39 (coordinator eval 12-03, R3): the "confirm it's you" screen asked a passkey-only
+    // owner for a 6-digit code; five tries locked them out for 15 minutes. Each try is a 400
+    // `no-authenticator` now, never counted: 6 tries, no lock, and the factors they have still work.
+    let (st, dir) = test_state(true);
+    let mut k = SoftKey::new();
+    let r = passkey_claim(&st, &mut k);
+    let codes: Vec<String> = serde_json::from_value(body(&r)["recovery_codes"].clone()).unwrap();
+    let w = who_of(&st, &r);
+    for i in 0..6 {
+        let s = account::step_up(&st, &w, Some("123456"), None, net(1));
+        assert_eq!((s.status, body(&s)["why"].clone()), (400, json!("no-authenticator")), "try {i}: {}", body(&s));
+    }
+    assert!(limits::locked(&st.db, &limits::mfa_key(&w.account), now_ms()).is_none(), "no second-factor lock");
+    assert!(limits::locked(&st.db, &limits::net_key(net(1)), now_ms()).is_none(), "no network lock");
+    let s = account::step_up(&st, &w, None, Some(&codes[0]), net(1));
+    assert_eq!(s.status, 200, "a recovery code still steps up: {}", body(&s));
+    assert_eq!(passkey_step_up(&st, &w, &mut k).status, 200, "the passkey still steps up");
+    std::fs::remove_dir_all(dir).unwrap();
+
+    // an account WITH an authenticator: wrong codes still count, 5 → 429
+    let (st, dir) = test_state(true);
+    let (r, _seed) = password_claim(&st);
+    let w = who_of(&st, &r);
+    let mut last = 0;
+    for _ in 0..5 {
+        last = account::step_up(&st, &w, Some("000000"), None, net(2)).status;
+    }
+    assert_eq!(last, 429, "wrong authenticator codes still lock");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 // ---- U1 ------------------------------------------------------------------------------------------------
 
 fn claimed_with_everything(st: &Arc<State>) -> (Resp, SoftKey) {

@@ -252,6 +252,21 @@ pub fn second_factor(st: &State, account: &str, totp_code: Option<&str>, recover
         (None, Some(_)) => "recovery",
         _ => "none",
     };
+    // an authenticator code on an account that has none can never pass: say so, and never count it
+    // toward the lock (12-02 18:39: the "confirm it's you" screen asked a passkey-only owner for a
+    // 6-digit code, and five such tries locked them out of approving a root for 15 minutes)
+    // (step-up only: the login form never offers a code box to such an account, and /t/auth/mfa keeps
+    // its documented 401 `code`)
+    if what == "step_up" && tried == "totp" && !totp_row(st, account).is_some_and(|(_, _, e)| e.is_some()) {
+        let detail = json!({ "tried": tried, "why": "no-authenticator", "totp_enrolled": false, "counted": false, "recovery_left": recovery_left(st, account) });
+        super::audit(st, Entry::new(&format!("{what}.mfa_fail")).account(account).ip(ip).detail(detail.clone()));
+        let mut f = detail;
+        f["what"] = json!(what);
+        f["account"] = json!(account);
+        f["net"] = json!(crate::v1::obs::net(ip));
+        crate::v1::obs::ev("auth.second_fail", f);
+        return Err(Resp::json(400, &json!({ "error": "this account has no authenticator app — use your passkey or a recovery code", "why": "no-authenticator" })));
+    }
     let ok = match (totp_code.filter(|c| !c.trim().is_empty()), recovery.filter(|c| !c.trim().is_empty())) {
         (Some(code), _) => match totp_row(st, account) {
             Some((seed, last, Some(_))) => totp::verify(&seed, code, now / 1000, last).is_some_and(|s| take_step(st, account, s)).then_some("totp"),

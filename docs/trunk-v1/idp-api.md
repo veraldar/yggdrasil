@@ -39,7 +39,7 @@ url, begin, attempts_left}`; then `POST /t/claim/begin` with `Origin: <url>`; op
 | `POST /t/auth/login` | `{email, password}` → `{mfa_ticket, mfa:["totp","recovery"]}`, or after a console 2FA reset `{mfa_ticket, mfa:["totp"], enroll:{totp_uri, qr_svg, secret}}`; wrong email or password → `401 {"error":"email or password is not right","why":"credentials"}` (same body, same argon2 time) |
 | `POST /t/auth/mfa` | `{mfa_ticket, totp}` or `{mfa_ticket, recovery}` → `{ok, device, next:"/"}` + cookies (+ `recovery_left` / `recovery_codes` when enrolling); bad ticket → `401 {"why":"ticket"}`; bad code → `401 {"why":"code"}` |
 | `POST /t/auth/refresh` | (cookie `bifrost_refresh`, path `/t/auth`) → `{ok, exp}` + both cookies rotated; dead token → `401 {"why","reauth":"login"}` + cookies cleared; a replaced token past the 30 s grace revokes the device |
-| `POST /t/auth/step-up` | `{totp}` or `{recovery}` → `{ok, fresh_until, recovery_left}` |
+| `POST /t/auth/step-up` | `{totp}` or `{recovery}` → `{ok, fresh_until, recovery_left}`; a `totp` on an account with no authenticator → `400 {"why":"no-authenticator"}`, not counted toward any lock (it can never pass; 12-02 such tries locked a passkey-only owner out) |
 | `POST /t/auth/logout` | → `{ok, next:"/login"}`, device revoked (`signed out`), cookies cleared |
 | `GET /t/me` | → `{account:{id,email,role}, device:{id,name,role,created_via,created_at,last_2fa_at,fresh,fresh_until}, trunk:{id,host,url}, token:{exp,rgn}, has_roots}` |
 

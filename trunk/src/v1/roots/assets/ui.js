@@ -61,7 +61,8 @@
       } else if (st === 403 && j.step_up) {
         show("r-card", false);
         show("r-stepup", true);
-        $("r-stepup-code").focus();
+        // the passkey is the way in when there is no authenticator: no keyboard over it
+        if (!(state.pk && state.totp === false)) { $("r-stepup-code").focus(); }
       } else if (st === 410) {
         over(j.error || "This enrollment is over.");
       } else {
@@ -144,13 +145,27 @@
       var a = res[0] === 200 && res[1] && res[1].account;
       text("r-who", (a && a.email) || "owner");
     });
-    api("GET", "/t/state").then(function (res) {
-      var m = (res[1] && res[1].methods) || [];
+    // only the factors the account has (12-02: a passkey-only owner was asked for a 6-digit code —
+    // it can never pass — and locked out); unknown (an error, an older trunk) offers all, as before
+    Promise.all([api("GET", "/t/state"), api("GET", "/t/account")]).then(function (rs) {
+      var m = (rs[0][1] && rs[0][1].methods) || [];
+      var acct = rs[1][0] === 200 && rs[1][1];
+      var totp = !(acct && acct.totp && acct.totp.enrolled === false);
       var pk = m.indexOf("passkey") >= 0 && window.PublicKeyCredential && window.isSecureContext;
+      state.totp = totp;
+      state.pk = !!pk;
       show("r-stepup-passkey", !!pk);
-      text("r-stepup-lead", pk
-        ? "Connecting a computer needs a fresh second factor on this device: your passkey, a code from your authenticator, or a recovery code."
-        : "Connecting a computer needs a fresh second factor on this device: a code from your authenticator, or a recovery code.");
+      var ways = (pk ? ["your passkey"] : []).concat(totp ? ["a code from your authenticator"] : [], ["a recovery code"]);
+      text("r-stepup-lead", "Connecting a computer needs a fresh second factor on this device: " +
+        (ways.length > 1 ? ways.slice(0, -1).join(", ") + ", or " : "") + ways[ways.length - 1] + ".");
+      if (!totp) {
+        var f = $("r-stepup-code");
+        f.placeholder = "XXXX-XXXX-XXXX-XXXX";
+        f.setAttribute("inputmode", "text");
+        f.setAttribute("autocomplete", "off");
+        f.setAttribute("aria-label", "a recovery code");
+        if (pk) { $("r-stepup-passkey").classList.add("ok"); }
+      }
     });
   }
 
