@@ -405,8 +405,12 @@ if stage a; then
   ICE_A=$(outside "python3 /sim/v1-agent.py ice --url https://$A --cookies /sim/cookies-a.json --cacert /sim/trunk-a.pem" 2>&1); echo "h1i: $ICE_A" >>"$STATE/log/checks.log"
   check h1i "the phone's direct channel, stand-alone trunk: /offer through https://$A, then ICE over TCP to the root's candidate $IP_A:443 → the ROOT answers Binding Success" \
     bash -c "case '${ICE_A//\'/}' in *'\"ok\": true'*'\"$IP_A:443\"'*) ;; *) exit 1 ;; esac"
-  check a1i "stand-alone trunk.toml: listen_ice empty (phones' ICE arrives on :443 itself), and no PHONES warning" \
-    bash -c "docker exec ot-vps-a grep -q '^listen_ice *= \"\"' /etc/yggdrasil-trunk/trunk.toml && ! grep -q 'PHONES' '$STATE/log/a1-trunk.log'"
+  # (h1i is a scripted phone, not Chrome: Chromium refuses ICE-TCP to a PRIVATE address below port 1024 — measured by
+  # sim/ice-port-rule/run.sh — and $A is the private $IP_A in this rig, so trunk.sh must say a Chrome phone can't)
+  check a1i "stand-alone trunk.toml: listen_ice empty (phones' ICE arrives on :443 itself); $A is the private $IP_A here, so trunk.sh warns that phones in Chrome cannot open the direct channel, and what works" \
+    bash -c "docker exec ot-vps-a grep -q '^listen_ice *= \"\"' /etc/yggdrasil-trunk/trunk.toml && \
+      grep -q \"phones in Chrome will NOT open the direct channel: $A is a private address here ($IP_A)\" '$STATE/log/a1-trunk.log' && \
+      grep -q 'What works: $A on a public address' '$STATE/log/a1-trunk.log'"
 
   homesh "cd ~ && $HREL bash root.sh --upstream-env ~/model.env" >"$STATE/log/h2-rerun.log" 2>&1 </dev/null; rc=$?
   check h2 "root.sh re-run: idempotent (already joined, same root_id, exit 0)" \

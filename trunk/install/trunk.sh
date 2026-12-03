@@ -393,6 +393,24 @@ self_signed() {
   echo self-signed >"$ETC/cert.source"
   CHANGED=1
 }
+# Chromium never dials a remote ICE-TCP candidate on a non-public address below port 1024 ("Invalid candidate",
+# third_party/webrtc/pc/sdp_offer_answer.cc — measured on Chromium 153 by sim/ice-port-rule/run.sh, 12-03): RFC 1918,
+# CGNAT 100.64/10, link-local, loopback, ULA. Computers send phones to <trunk name>:443, so a trunk whose name is
+# such an address can never carry a Chrome phone's direct channel. ADDR → 0 when it is one.
+private_ip() {
+  local a=${1,,} o1 o2
+  case $a in
+    *:*) case $a in ::1|f[cd]*|fe[89ab]*) return 0 ;; ::ffff:*.*.*.*) private_ip "${a##*:}"; return ;; esac; return 1 ;;
+  esac
+  IFS=. read -r o1 o2 _ <<<"$a"
+  case $o1/$o2 in *[!0-9/]*|/*|*/) return 1 ;; esac
+  case $o1 in 10|127|0) return 0 ;; esac
+  if [ "$o1" = 172 ] && [ "$o2" -ge 16 ] && [ "$o2" -le 31 ]; then return 0; fi
+  if [ "$o1" = 192 ] && [ "$o2" = 168 ]; then return 0; fi
+  if [ "$o1" = 169 ] && [ "$o2" = 254 ]; then return 0; fi
+  if [ "$o1" = 100 ] && [ "$o2" -ge 64 ] && [ "$o2" -le 127 ]; then return 0; fi
+  return 1
+}
 port_owner() { # proto port → "name" of the process listening there, or empty when free
   ss -Hlnp"$1" "sport = :$2" 2>/dev/null | head -1 | sed -n 's/.*users:(("\([^"]*\)".*/\1/p;t;s/.*/somebody/p'
 }
@@ -997,6 +1015,22 @@ if [ "$BEHIND" = 0 ] && [ "$PORT" != 443 ]; then
   echo " \"your computer did not answer\". Give the trunk port 443 (sudo bash trunk.sh --port 443), or put the"
   echo " sni-443 router on :443 and install with --behind-proxy."
   line
+fi
+# a stand-alone trunk on a private address: Chrome refuses the phones' direct channel to it (private_ip above)
+if [ "$BEHIND" = 0 ]; then
+  if [ $IS_IP = 1 ]; then NAME_IPS=$NAME; else NAME_IPS=$(getent ahosts "$NAME" 2>/dev/null | awk '{print $1}' | sort -u | tr '\n' ' '); fi
+  PRIV=''
+  for a in $NAME_IPS; do if private_ip "$a"; then PRIV="${PRIV:+$PRIV }$a"; fi; done
+  if [ -n "$PRIV" ]; then
+    warn "phones in Chrome will NOT open the direct channel: $NAME is a private address here ($PRIV) — see PHONES below"
+    echo " PHONES — after signing in, the app talks to your computers over a direct channel: ICE over TCP, sent to"
+    echo " $NAME:443. Here $NAME is $PRIV, a private address, and Chrome (also Android's) refuses ICE over TCP"
+    echo " to a private address on a port below 1024: phones in Chrome sign in, then see \"your computer did not answer\"."
+    echo " What works: $NAME on a public address — a small rented server (a VPS) is the usual trunk, or your"
+    echo " router forwarding port 443 to this machine with $NAME pointing at the router's public address. Then"
+    echo " re-run: sudo bash trunk.sh"
+    line
+  fi
 fi
 if [ $CERT_RC != 0 ]; then
   line
