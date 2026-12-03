@@ -398,14 +398,20 @@ pub(crate) fn card_status(info: &Value) -> Option<String> {
     Some(w.to_string())
 }
 
-/// Send to a session on another root: its proxy card says working, stamped (so a lost report
-/// ages into `stale`).
+/// A session handed more work (a send, here or on another root): its card says working, stamped
+/// (so a lost proxy report ages into `stale`), and its question is gone — it has the answer or new
+/// work, and its next report asks again if it still must (12-03 eval R4: a go-live card kept
+/// "NEEDS: Should I build the invite patch…" after MAIN's "Yes — build it", and MAIN put that
+/// settled question to the owner again).
 pub(crate) fn mark_working(info: &mut Value) {
     if !info["card"].is_object() {
         info["card"] = json!({});
     }
     info["card"]["status"] = json!("working");
     info["card"]["updated"] = json!(now_ms());
+    if info["card"]["needs"].is_string() {
+        info["card"]["needs"] = json!("");
+    }
 }
 
 /// The other root's turn ended (`session.idle`): a proxy card still saying `working` becomes
@@ -448,7 +454,8 @@ pub(crate) fn card_line(st: &AppState, id: &str, s: &Session, indent: usize) -> 
     let running = st.running.lock().unwrap().contains_key(id);
     let status = status_word(s, running);
     let head = card["headline"].as_str().or(card["summary"].as_str()).or(card["brief"].as_str()).unwrap_or_default();
-    let needs = card["needs"].as_str().filter(|n| !n.is_empty()).map(|n| format!(" NEEDS: {}", one_line(n, 160))).unwrap_or_default();
+    // a session at work again asks nothing until its next report says so
+    let needs = card["needs"].as_str().filter(|n| !n.is_empty() && !running).map(|n| format!(" NEEDS: {}", one_line(n, 160))).unwrap_or_default();
     // where it runs (a proxy: on that root) or who asked for it (a session another root started here)
     let on = s.info["remote"]["root"].as_str().map(|r| format!(" on {r}"))
         .or_else(|| s.info["report_to"]["root"].as_str().map(|r| format!(" for root {r}")))
@@ -702,8 +709,7 @@ fn send(st: &AppState, caller: &str, input: &Value) -> Out {
         if is_archived(s) {
             s.info["archived"] = json!(false);
         }
-        s.info["card"]["status"] = json!("working");
-        s.info["card"]["updated"] = json!(now_ms());
+        mark_working(&mut s.info);
     });
     let turn = Turn { parts, modality: None, auto_turn: false, internal: false, origin: Some(caller.to_string()), completes: None, from: Some(crate::sender_here(st, caller)), digest_hint: None };
     match crate::submit(st, &target, turn) {
