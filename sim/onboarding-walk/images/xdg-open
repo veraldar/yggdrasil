@@ -1,0 +1,4 @@
+#!/bin/sh
+# The computer's screen, recorded: the walk's stand-in for the desktop's browser (rootjoin-v1.py opens
+# the approval page here when DISPLAY is set). One line per call: unix time, then the URL.
+printf '%s %s\n' "$(date +%s)" "$*" >>/screen/opened.log

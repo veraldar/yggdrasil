@@ -1,0 +1,407 @@
+// phone.cjs — the onboarding walk's hands: a phone (and a second browser) that only taps the real pages.
+//
+//   node phone.cjs <command> <who> [args…]      (inside the ow-phone container; the walk runs it)
+//
+//   who:  phone    Chromium, Pixel 7 — the phone that claims the trunk and approves the computer
+//         phone-c  Chromium, Pixel 7 — the phone's browser after the hand-off (a fresh profile: it signs in)
+//         phone-f  Firefox at phone size, shipped prefs (ICE loopback off) — a fresh profile: it signs in
+//         laptop   Chromium, desktop size — the SECOND browser of step 9 (signs in, removes, unclaims)
+//   commands:
+//         open      <url>               open a page, report where it landed and what it says (dead claim links)
+//         claim     <link>              the claim: Approve → account (email + password) → authenticator → codes
+//         approve   <url>               the computer's approval page → Connect root (→ "confirm it's you")
+//         login     <url>               open the url; on /login: email + password + authenticator code
+//         line                          the tree on this phone: the pinned channel opens, the door's loadBox() answers
+//         use       <word>              /api/build over the channel is the app's own; a typed message is answered
+//         devices                       the devices page: the computers listed (name, id, online)
+//         remove    <root id>           devices page → Remove → the sheet → confirm (→ a fresh code when asked)
+//         unclaim                       devices page → danger zone → unclaim: host name typed + a fresh code → /claim
+//
+// Each browser is a persistent profile under $WALK_STATE/browsers/<who> (cookies, service worker, storage: a real
+// phone keeps them between taps). Screenshots: $WALK_STATE/shots/<WALK_TAG>-<who>-<n>-<what>.png. The account's
+// secrets live in $WALK_STATE/secret (mode 700). stdout: log lines, then one `RESULT {json}` line. Exit 0 = done.
+'use strict';
+const { chromium, firefox, devices } = require('playwright');
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+
+const ST = process.env.WALK_STATE || '/walk/state';
+const ORIGIN = (process.env.WALK_ORIGIN || '').replace(/\/$/, '');
+const TAG = process.env.WALK_TAG || 'x';
+const [cmd, who, ...args] = process.argv.slice(2);
+const SHOTS = path.join(ST, 'shots');
+const SECRET = path.join(ST, 'secret');
+const CREDS = path.join(SECRET, 'creds.json');
+fs.mkdirSync(SHOTS, { recursive: true });
+fs.mkdirSync(SECRET, { recursive: true, mode: 0o700 });
+
+const t0 = Date.now();
+const log = (...m) => console.log(`[${((Date.now() - t0) / 1000).toFixed(1)}s] ${who} ${cmd}:`, ...m);
+const first = (s, n = 160) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, n);
+const result = { cmd, who, ok: false, shots: [] };
+let shotN = 0;
+
+const PIXEL = (() => { const d = { ...devices['Pixel 7'] }; delete d.defaultBrowserType; return d; })();
+const WHO = {
+  phone: { engine: 'chromium', opts: PIXEL },
+  'phone-c': { engine: 'chromium', opts: PIXEL },
+  'phone-f': {
+    engine: 'firefox',
+    // Firefox has no mobile emulation in Playwright: the phone's size and touch, Firefox's own UA. The shipped
+    // pref that mattered on 3 Dec: ICE never uses loopback candidates (Firefox's default; Playwright keeps it).
+    opts: { viewport: { width: 412, height: 839 }, deviceScaleFactor: 2.625, hasTouch: true },
+    prefs: { 'media.peerconnection.ice.loopback': false },
+  },
+  laptop: { engine: 'chromium', opts: { viewport: { width: 1280, height: 800 } } },
+};
+
+// ---------------------------------------------------------------------------------------------- the account
+const readCreds = () => JSON.parse(fs.readFileSync(CREDS, 'utf8'));
+const writeCreds = (c) => { fs.writeFileSync(CREDS, JSON.stringify(c, null, 1), { mode: 0o600 }); fs.chmodSync(CREDS, 0o600); };
+function b32decode(s) {
+  const A = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  let bits = 0, val = 0; const out = [];
+  for (const ch of s.replace(/[\s=]/g, '').toUpperCase()) { val = (val << 5) | A.indexOf(ch); bits += 5; if (bits >= 8) { out.push((val >>> (bits - 8)) & 255); bits -= 8; } }
+  return Buffer.from(out);
+}
+const codeAt = (secret, step) => {
+  const buf = Buffer.alloc(8); buf.writeBigUInt64BE(BigInt(step));
+  const mac = crypto.createHmac('sha1', b32decode(secret)).update(buf).digest();
+  const off = mac[19] & 15;
+  return String((mac.readUInt32BE(off) & 0x7fffffff) % 1000000).padStart(6, '0');
+};
+// The authenticator app: the trunk takes each 30 s step once, ±1 step (idp/totp.rs). The next code is the
+// first step after the last one used, never older than now; when that is more than one step ahead, wait.
+async function nextCode() {
+  const c = readCreds();
+  for (;;) {
+    const now = Math.floor(Date.now() / 30000);
+    const step = Math.max((c.last_step || 0) + 1, now);
+    if (step <= now + 1) {
+      c.last_step = step; writeCreds(c);
+      if (step !== now) log(`authenticator: the code of the next 30 s step (this one was used)`);
+      return codeAt(c.totp_secret, step);
+    }
+    log('authenticator: waiting for a new 30 s step'); await new Promise((r) => setTimeout(r, 1000));
+  }
+}
+
+// ---------------------------------------------------------------------------------------------- the browser
+async function open() {
+  const w = WHO[who];
+  if (!w) throw new Error(`who: ${Object.keys(WHO).join('|')}`);
+  const dir = path.join(ST, 'browsers', who);
+  fs.mkdirSync(dir, { recursive: true });
+  const engine = w.engine === 'firefox' ? firefox : chromium;
+  const opts = { ...w.opts, ignoreHTTPSErrors: false, acceptDownloads: false };
+  if (w.prefs) opts.firefoxUserPrefs = w.prefs;
+  return engine.launchPersistentContext(dir, opts);
+}
+async function shot(page, what) {
+  shotN += 1;
+  const f = path.join(SHOTS, `${TAG}-${who}-${shotN}-${what}.png`);
+  await page.screenshot({ path: f, fullPage: false }).catch(() => {});
+  result.shots.push(path.relative(ST, f));
+  return f;
+}
+const visible = (page, sel, ms = 15000) => page.waitForSelector(sel, { state: 'visible', timeout: ms }).then(() => true, () => false);
+const textOf = async (page) => first(await page.locator('body').innerText().catch(() => ''), 2000);
+// the first of several selectors to become visible (or null)
+async function firstVisible(page, sels, ms) {
+  const until = Date.now() + ms;
+  while (Date.now() < until) {
+    for (const s of sels) if (await page.locator(s).first().isVisible().catch(() => false)) return s;
+    await page.waitForTimeout(200);
+  }
+  return null;
+}
+// the merged app may land on /roots until a computer is picked: pick ours
+async function pickRoot(page) {
+  await page.waitForTimeout(800);
+  if (new URL(page.url()).pathname === '/roots') {
+    const name = process.env.WALK_ROOT_NAME || '';
+    const b = name ? page.getByRole('button', { name: new RegExp(name) }).first() : page.getByRole('button').first();
+    if (await b.isVisible().catch(() => false)) { log(`on /roots: picking "${name}"`); await b.click(); await page.waitForTimeout(800); }
+  }
+}
+
+// ---------------------------------------------------------------------------------------------- the commands
+const C = {};
+
+C.open = async (page, url) => {
+  const r = await page.goto(url, { waitUntil: 'domcontentloaded' });
+  await page.waitForLoadState('networkidle', { timeout: 8000 }).catch(() => {});
+  await page.waitForTimeout(1500);
+  result.status = r && r.status();
+  result.landed = page.url().replace(ORIGIN, '');
+  result.text = await textOf(page);
+  result.approve_visible = await page.locator('#c-approve').isVisible().catch(() => false);
+  result.err_text = first(await page.locator('#c-wait-err').innerText().catch(() => ''), 600);
+  await shot(page, 'open');
+  log(`→ ${result.status} ${result.landed} · "${first(result.err_text || result.text, 200)}"`);
+  result.ok = true;
+};
+
+C.claim = async (page, link) => {
+  const origin = new URL(link).origin;
+  const email = `owner-${crypto.randomBytes(3).toString('hex')}@walk.test`;
+  const password = 'walk ' + crypto.randomBytes(12).toString('base64url') + ' 7';
+  const r0 = await page.goto(link, { waitUntil: 'domcontentloaded' });
+  log('opened the claim link →', r0 && r0.status());
+  if (!(await visible(page, '#c-approve'))) { await shot(page, 'no-approve'); throw new Error(`no Approve step: "${first(await textOf(page), 300)}"`); }
+  await shot(page, 'approve');
+  await page.click('#c-approve-btn');
+  if (!(await visible(page, '#c-signup'))) { await shot(page, 'no-signup'); throw new Error(`no account step: "${first(await textOf(page), 300)}"`); }
+  await page.fill('#c-email', email);
+  await page.fill('#c-password', password);
+  await shot(page, 'account');
+  await page.click('#c-signup-btn');
+  if (!(await visible(page, '#c-totp'))) { await shot(page, 'no-totp'); throw new Error(`no authenticator step: "${first(await textOf(page), 300)}"`); }
+  await page.click('details.manual summary').catch(() => {});
+  const secret = ((await page.textContent('#c-secret')) || '').replace(/\s/g, '');
+  if (!/^[A-Z2-7]{16,}$/i.test(secret)) throw new Error('no authenticator secret on the page');
+  writeCreds({ origin, email, password, totp_secret: secret, last_step: 0 });
+  log('account made (email + password) → authenticator');
+  await page.fill('#c-code', await nextCode());
+  await shot(page, 'authenticator');
+  await page.click('#c-totp-btn');
+  if (!(await visible(page, '#c-codes'))) { await shot(page, 'no-codes'); throw new Error(`authenticator not accepted: "${first(await textOf(page), 300)}"`); }
+  const codes = (((await page.textContent('#c-codes-grid').catch(() => '')) || (await page.textContent('#c-codes')) || '').trim())
+    .split(/\s+/).filter((w) => /\d/.test(w) && w.length >= 8);
+  writeCreds({ ...readCreds(), recovery_codes: codes, claimed_at: Date.now() });
+  await shot(page, 'codes');
+  await page.click('#c-done');
+  await page.waitForURL((u) => u.origin === origin && !u.pathname.startsWith('/claim'), { timeout: 15000 });
+  const st = await page.evaluate(async () => (await fetch('/t/state', { cache: 'no-store' })).json());
+  result.state = st; result.landed = page.url().replace(origin, '');
+  await shot(page, 'claimed');
+  log(`claimed: landed on ${result.landed}; /t/state ${JSON.stringify(st)}`);
+  result.ok = st.claimed === true;
+};
+
+C.approve = async (page, url) => {
+  const r0 = await page.goto(url, { waitUntil: 'domcontentloaded' });
+  log('opened the approval link →', r0 && r0.status());
+  const s = await firstVisible(page, ['#r-card', '#r-over', '#r-find', '#l-form'], 15000);
+  if (s !== '#r-card') { await shot(page, 'no-card'); throw new Error(`no "connect this computer?" card (${s || 'nothing'}): "${first(await textOf(page), 300)}"`); }
+  result.card = {
+    host: first(await page.textContent('#r-host')), system: first(await page.textContent('#r-sys')),
+    needs_code: await page.locator('#r-code-field').isVisible().catch(() => false),
+  };
+  await shot(page, 'card');
+  log(`card: ${JSON.stringify(result.card)}`);
+  if (result.card.needs_code) throw new Error('the card asks for the code on the computer\'s screen');
+  await page.click('#r-connect');
+  let s2 = await firstVisible(page, ['#r-done', '#r-stepup', '#r-err', '#r-over'], 15000);
+  if (s2 === '#r-stepup') {
+    result.step_up = true;
+    log('"confirm it\'s you" → the authenticator code');
+    await page.fill('#r-stepup-code', await nextCode());
+    await shot(page, 'stepup');
+    await page.locator('#r-stepup-form button[type=submit]').click();
+    s2 = await firstVisible(page, ['#r-done', '#r-err', '#r-stepup-err', '#r-over'], 15000);
+  }
+  await shot(page, 'after');
+  if (s2 !== '#r-done') throw new Error(`not connected (${s2 || 'nothing'}): "${first(await textOf(page), 300)}"`);
+  result.name = first(await page.textContent('#r-done-name'));
+  log(`connected: ${result.name}`);
+  result.ok = true;
+};
+
+C.login = async (page, url) => {
+  const r0 = await page.goto(url, { waitUntil: 'domcontentloaded' });
+  await page.waitForTimeout(1200);
+  result.first_landed = page.url().replace(ORIGIN, '');
+  log(`opened ${url.replace(ORIGIN, '') || '/'} → ${r0 && r0.status()} · landed on ${result.first_landed}`);
+  await shot(page, 'landed');
+  if (!new URL(page.url()).pathname.startsWith('/login')) {
+    result.signed_in_before = true; result.ok = true; log('already signed in'); return;
+  }
+  const c = readCreds();
+  if (!(await visible(page, '#l-email'))) throw new Error('no sign-in form');
+  await page.fill('#l-email', c.email);
+  await page.fill('#l-password', c.password);
+  await page.fill('#l-code', await nextCode());
+  await shot(page, 'signin');
+  await page.click('#l-btn');
+  const ok = await page.waitForURL((u) => !u.pathname.startsWith('/login'), { timeout: 20000 }).then(() => true, () => false);
+  await page.waitForLoadState('domcontentloaded').catch(() => {});
+  result.landed = page.url().replace(ORIGIN, '');
+  await shot(page, 'signed-in');
+  if (!ok) throw new Error(`still on /login: "${first(await page.locator('#l-err').innerText().catch(() => ''), 200)}"`);
+  log(`signed in (email + password + authenticator code) → ${result.landed}`);
+  result.ok = true;
+};
+
+// what the page's own fetch gets for an /api path: in trunk mode lib/pinned.ts carries it over the pinned channel
+const pageGet = (page, p, ms = 8000) => page.evaluate(async ([p, ms]) => {
+  const t = performance.now();
+  try {
+    const r = await fetch(p, { cache: 'no-store', signal: AbortSignal.timeout(ms) });
+    const body = await r.text();
+    return { s: r.status, ct: r.headers.get('content-type') || '', via: r.headers.get('x-bifrost-via') || '', ms: Math.round(performance.now() - t), body: body.slice(0, 400) };
+  } catch (e) { return { s: 0, ct: '', via: String((e && e.name) || e), ms: Math.round(performance.now() - t), body: '' }; }
+}, [p, ms]);
+
+// the door served the APP's page (not cc-live's JSON "not allowed" — 1.1.0): an HTML document with the pin indicator
+// (a 304 from the cache is the app's page too)
+const doorIsApp = (page) => page.waitForFunction(() => document.contentType === 'text/html' && !!document.querySelector('[data-testid="pin-state"]'),
+  null, { timeout: 8000 }).then(() => true, () => false);
+
+C.line = async (page) => {
+  const r0 = await page.goto(ORIGIN + '/', { waitUntil: 'domcontentloaded', timeout: 30000 });
+  result.door = { status: r0 && r0.status(), ct: r0 && r0.headers()['content-type'] };
+  await pickRoot(page);
+  result.door_app = await doorIsApp(page);
+  const tPin = Date.now();
+  const pinned = await page.waitForSelector('[data-testid="pin-state"][data-state="pinned"]', { timeout: 20000 }).then(() => true, () => false);
+  result.pin_ms = Date.now() - tPin;
+  result.pin_state = await page.getAttribute('[data-testid="pin-state"]', 'data-state', { timeout: 1000 }).catch(() => '(no indicator)');
+  result.onboard = await pageGet(page, '/api/onboard');
+  delete result.onboard.body;
+  await shot(page, pinned ? 'pinned' : 'not-pinned');
+  log(`GET / → ${result.door.status} ${result.door.ct} · pin-state ${result.pin_state} (${pinned ? `pinned in ${(result.pin_ms / 1000).toFixed(1)} s` : 'never pinned in 20 s'}) · loadBox() GET /api/onboard → ${result.onboard.s} in ${result.onboard.ms} ms`);
+  result.ok = pinned && result.onboard.s === 200;
+};
+
+C.use = async (page, word) => {
+  const r0 = await page.goto(ORIGIN + '/', { waitUntil: 'domcontentloaded', timeout: 30000 });
+  result.door = { status: r0 && r0.status(), ct: r0 && r0.headers()['content-type'] };
+  await pickRoot(page);
+  result.door_app = await doorIsApp(page);
+  result.pinned = await page.waitForSelector('[data-testid="pin-state"][data-state="pinned"]', { timeout: 12000 }).then(() => true, () => false);
+  // break #1 (1.1.0): the door must reach the APP, never cc-live ({"error": "not allowed"} on the app's port)
+  const b = await pageGet(page, '/api/build');
+  let j = null; try { j = JSON.parse(b.body); } catch (e) { /* not json */ }
+  result.build = { s: b.s, ct: b.ct, via: b.via, ms: b.ms, id: j && j.id, auth: j && j.auth, first: first(b.body, 120) };
+  result.app_answers = b.s === 200 && !!j && j.auth === 'trunk' && !!j.id && b.via === 'pinned';   // over the pinned channel, as the spec says
+  log(`/api/build → ${b.s} ${b.ct} via ${b.via || '(not the pinned channel)'} · ${result.app_answers ? `the app (build ${j.id})` : `NOT the app over the channel: ${first(b.body, 120)}`}`);
+  result.turn = false;
+  if (!result.pinned) {
+    result.turn_error = 'not tried: the pinned channel never opened (the door carries no /api without it)';
+    log(result.turn_error); await shot(page, 'no-channel'); result.ok = false; return;
+  }
+  try {
+    // a person's way in: the door (hold the tree → language → style → the brain → enter) → MAIN's first-turn card
+    const tree = page.getByTestId('tree-first');
+    if (await tree.isVisible().catch(() => false)) {
+      const b = await tree.boundingBox();
+      await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+      await page.mouse.down(); await page.waitForTimeout(400); await page.mouse.up();
+      await page.getByTestId('door-lang-en').click({ timeout: 10000 });
+      await page.getByTestId('door-style-short').click({ timeout: 10000 });
+      await page.waitForSelector('[data-testid="door"][data-step="brain"]', { timeout: 15000 });
+      result.door_brain = first(await page.getByTestId('door-brain').innerText().catch(() => ''), 160);
+      await shot(page, 'door-brain');
+      await page.getByTestId('door-enter').click({ timeout: 15000 });
+      log(`the door: held the tree → english → short → "${first(result.door_brain, 80)}" → enter`);
+    } else {
+      await page.goto(ORIGIN + '/session/main', { waitUntil: 'domcontentloaded' });
+    }
+    await page.waitForURL(/\/session\//, { timeout: 20000 });
+    const card = page.getByTestId('first-turn');
+    if (await card.isVisible().catch(() => false) && (await card.getAttribute('data-state')) === 'mic') {
+      await page.getByTestId('first-allow-mic').click().catch(() => {});
+    }
+    const box = page.locator('textarea').first();
+    await box.waitFor({ state: 'visible', timeout: 15000 });
+    await box.fill(`Reply with exactly: ${word}`);
+    await shot(page, 'typed');
+    const tSend = Date.now();
+    await page.getByRole('button', { name: 'send', exact: true }).click();   // the composer's → (aria-label send)
+    await page.getByText(word, { exact: true }).first().waitFor({ state: 'visible', timeout: 30000 });
+    result.reply_ms = Date.now() - tSend;
+    result.turn = true;
+    log(`typed "Reply with exactly: ${word}" → the computer answered "${word}" in ${(result.reply_ms / 1000).toFixed(1)} s`);
+  } catch (e) {
+    result.turn_error = first(e.message.split('\n')[0], 200);
+    // what the phone shows instead of an answer (the app's "no reply — …" line)
+    const said = (await page.locator('body').innerText().catch(() => '')).split('\n').find((l) => /no reply|failed|error/i.test(l));
+    if (said) result.turn_error = `the phone shows: "${first(said, 260)}"`;
+    log('no answer:', result.turn_error);
+  }
+  await shot(page, result.turn ? 'answered' : 'no-answer');
+  result.ok = result.app_answers && result.turn;
+};
+
+async function rows(page) {
+  return page.$$eval('.root-row', (rs) => rs.map((r) => ({ id: r.getAttribute('data-id'), text: (r.innerText || '').replace(/\s+/g, ' ').trim() })));
+}
+C.devices = async (page) => {
+  await page.goto(ORIGIN + '/devices', { waitUntil: 'domcontentloaded' });
+  await visible(page, '.root-row', 15000);
+  result.roots = (await rows(page)).map((r) => ({ ...r, online: /\bonline\b/i.test(r.text) && !/\boffline\b/i.test(r.text) }));
+  await shot(page, 'devices');
+  log(`devices page: ${result.roots.map((r) => `${r.id} "${first(r.text, 60)}"`).join(' · ') || 'no computers'}`);
+  result.ok = true;
+};
+
+async function stepUpIfAsked(page, ms) {
+  const s = await firstVisible(page, ['#d-stepup'], ms);
+  if (!s) return false;
+  log('"needs a fresh code" → the authenticator code');
+  await page.fill('#d-stepup-code', await nextCode());
+  await shot(page, 'fresh-code');
+  await page.locator('#d-stepup-form button[type=submit]').click();
+  return true;
+}
+C.remove = async (page, id) => {
+  await page.goto(ORIGIN + '/devices', { waitUntil: 'domcontentloaded' });
+  const row = `.root-row[data-id="${id}"]`;
+  if (!(await visible(page, row, 15000))) throw new Error(`the devices page does not list ${id}`);
+  result.row = first(await page.locator(row).innerText());
+  await page.locator(`${row} button.danger`).click();
+  if (!(await visible(page, '#d-sheet', 5000))) throw new Error('no Remove sheet');
+  result.sheet = first(await page.locator('#d-sheet').innerText(), 400);
+  await shot(page, 'sheet');
+  await page.click('#d-sheet-yes');
+  result.step_up = await stepUpIfAsked(page, 2500);
+  const gone = await page.locator(row).waitFor({ state: 'detached', timeout: 10000 }).then(() => true, () => false);
+  await shot(page, gone ? 'removed' : 'still-there');
+  log(`Remove "${first(result.row, 60)}" → ${gone ? 'the row is gone' : 'the row is STILL there'}`);
+  result.ok = gone;
+};
+
+C.unclaim = async (page) => {
+  await page.goto(ORIGIN + '/devices', { waitUntil: 'domcontentloaded' });
+  if (!(await visible(page, '#d-unclaim-open', 15000))) throw new Error('no unclaim button (danger zone)');
+  await page.click('#d-unclaim-open');
+  if (!(await visible(page, '#d-unclaim-sheet', 5000))) throw new Error('no unclaim sheet');
+  const host = first(await page.textContent('#d-uc-host'));
+  await page.fill('#d-uc-name', host);
+  await page.fill('#d-uc-code', await nextCode());
+  result.sheet = first(await page.locator('#d-unclaim-sheet').innerText(), 400);
+  await shot(page, 'unclaim');
+  await page.click('#d-uc-yes');
+  const ok = await page.waitForURL(/\/claim/, { timeout: 20000 }).then(() => true, () => false);
+  const st = await page.evaluate(async () => (await fetch('/t/state', { cache: 'no-store' })).json()).catch(() => null);
+  result.state = st; result.landed = page.url().replace(ORIGIN, '');
+  await shot(page, 'after');
+  log(`unclaim (host "${host}" typed + a fresh code) → ${result.landed}; /t/state ${JSON.stringify(st)}`);
+  if (!ok) result.err = first(await page.locator('#d-uc-err').innerText().catch(() => ''), 200);
+  result.ok = ok && st && st.claimed === false;
+};
+
+// ---------------------------------------------------------------------------------------------- run
+(async () => {
+  if (!C[cmd]) { console.error('commands: ' + Object.keys(C).join(' ')); process.exit(64); }
+  let ctx = null, rc = 1;
+  try {
+    ctx = await open();
+    const page = ctx.pages()[0] || (await ctx.newPage());
+    const problems = [];
+    page.on('pageerror', (e) => problems.push(first(e.message, 160)));
+    await C[cmd](page, ...args);
+    if (problems.length) result.page_errors = problems.slice(0, 5);
+    rc = result.ok ? 0 : 1;
+  } catch (e) {
+    result.error = first(String(e && e.message).split('\n')[0], 300);
+    log('ERROR', result.error);
+    try { const p = ctx && ctx.pages()[0]; if (p) await shot(p, 'error'); } catch (x) { /* best effort */ }
+  }
+  result.ms = Date.now() - t0;
+  console.log('RESULT ' + JSON.stringify(result));
+  if (ctx) await ctx.close().catch(() => {});
+  process.exit(rc);
+})();
