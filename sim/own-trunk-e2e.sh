@@ -400,6 +400,27 @@ if stage a; then
   D2=$(door_get / 30); echo "h1w: door / $D2" >>"$STATE/log/checks.log"
   check h1x "the door: GET https://$A/ as the signed-in device → 200 text/html (the app's page)" \
     bash -c "case '${D2//\'/}' in '200 text/html '*) ;; *) exit 1 ;; esac"
+  # ---- the brain answers a typed turn (12-03 break #10: root.sh never wrote the model key into brain.env, so every
+  # message got "upstream 400 … x-api-key header missing"; the mock model checks the key as the real API does)
+  brain_turn() { # → "TEXT:<the reply's text>" or what came back instead
+    homesh 'p=$(sed -n "s/^BRAIN_PORT=//p" ~/.local/share/yggdrasil-root/root.conf | tail -1); python3 - "$p" <<"PY" 2>&1
+import json, sys, urllib.request, urllib.error
+base = "http://127.0.0.1:%s" % sys.argv[1]
+def req(m, path, body=None):
+    r = urllib.request.Request(base + path, data=json.dumps(body).encode() if body is not None else None, method=m, headers={"content-type": "application/json"})
+    try:
+        return json.load(urllib.request.urlopen(r, timeout=90))
+    except urllib.error.HTTPError as e:
+        return {"http": e.code, "body": e.read().decode(errors="replace")[:300]}
+sid = req("POST", "/session", {"title": "own-trunk model turn"})["id"]
+r = req("POST", "/session/%s/message" % sid, {"parts": [{"type": "text", "text": "reply with exactly: MODEL-KEY-OK"}]})
+t = "".join(p.get("text", "") for p in (r.get("parts") or []) if p.get("type") == "text").strip()
+print("TEXT:" + t if t else json.dumps(r)[:400])
+PY'; }
+  T1=$(brain_turn); echo "h1m: $T1" >>"$STATE/log/checks.log"
+  check h1m "the root's brain answers a typed turn with the model it was installed with (brain.env carries the key: the mock model refuses a request without x-api-key)" \
+    bash -c "[ '${T1//\'/}' = 'TEXT:MODEL-KEY-OK' ] && docker exec -u $HU ot-home grep -qx 'YGG_UPSTREAM_API_KEY=mock' $HH/.local/share/yggdrasil-root/brain.env && \
+      [ \"\$(docker exec -u $HU ot-home stat -c %a $HH/.local/share/yggdrasil-root/brain.env)\" = 600 ] && ! grep -q 'YGG_UPSTREAM_API_KEY=mock' '$STATE/log/h1-root.log'"
   # ---- the phone's direct channel (12-03 break #4), stand-alone: the trunk owns :443 and the root's /offer answer
   # names $A:443 for ICE over TCP. v1.1.2's trunk handed every :443 connection to TLS: the channel never opened.
   ICE_A=$(outside "python3 /sim/v1-agent.py ice --url https://$A --cookies /sim/cookies-a.json --cacert /sim/trunk-a.pem" 2>&1); echo "h1i: $ICE_A" >>"$STATE/log/checks.log"
@@ -490,6 +511,9 @@ print(1 if "'"$NEW_ROOT"'" in r and r["'"$NEW_ROOT"'"].get("online") and "'"$OLD
   D5=$(door_get /api/build); PA=$(ports_apart); echo "h5w: door $D5 · ports $PA" >>"$STATE/log/checks.log"
   check h5w "a v1.1.0-laid-out root after --rejoin -y: the door reaches the app (auth trunk), nine ports apart" \
     bash -c "[ -n '$PA' ] && grep -q 'ports: one per piece.*moved:.*cc-live' '$STATE/log/h5-rejoin.log' && case '${D5//\'/}' in '200 application/json '*'\"auth\":\"trunk\"'*) ;; *) exit 1 ;; esac"
+  T5=$(brain_turn); echo "h5m: $T5" >>"$STATE/log/checks.log"
+  check h5m "after the --rejoin (no model given), the brain still answers a typed turn: brain.env kept the key" \
+    bash -c "[ '${T5//\'/}' = 'TEXT:MODEL-KEY-OK' ]"
   ROOT_ID=$NEW_ROOT   # the later checks (--update keeps the DTLS pin, --uninstall) are about the live root
 
   # dtls_fp: the directory pin of the really-installed root is the bridge's actual certificate

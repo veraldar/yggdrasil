@@ -448,7 +448,13 @@ elif [ -z "${YGG_UPSTREAM_BASE_URL:-}" ] && ! grep -q '^YGG_UPSTREAM_BASE_URL=.'
   model_need_terminal "$ASK_CMD" || exit 64
   model_step home || die "no model chosen" 64
 fi
-unset YGG_UPSTREAM_API_KEY   # from here on it lives only in $DIR/brain.env (600)
+# The model key (typed at the menu, YGG_UPSTREAM_API_KEY in the environment for --model-provider, or a line of
+# --upstream-env): from here on only in MODEL_KEY — a shell variable never exported, so nothing this script starts
+# (the enrollment helper, the services) gets it in its environment — until brain.env (600) is written, then gone.
+# Until 1.1.2 it was unset HERE and brain.env was written from that same, now empty, variable: no root ever had
+# its key ("no reply — upstream 400 … x-api-key header missing", the onboarding walk 12-03, break #10).
+unset MODEL_KEY; MODEL_KEY=${YGG_UPSTREAM_API_KEY:-}
+unset YGG_UPSTREAM_API_KEY
 
 # ------------------------------------------------------------------- ports (loopback, none shared)
 # Nine loopback ports, each used by ONE thing: the brain, the app, the librarian, cc-live, and the bridge's
@@ -628,7 +634,7 @@ else mv -f "$DIR/wg.toml.new" "$DIR/wg.toml"; CHANGED=1; fi
   [ -n "${YGG_UPSTREAM_BASE_URL:-}" ] && printf 'YGG_UPSTREAM_BASE_URL=%s\n' "$YGG_UPSTREAM_BASE_URL"
   [ -n "${YGG_UPSTREAM_STYLE:-}" ] && printf 'YGG_UPSTREAM_STYLE=%s\n' "$YGG_UPSTREAM_STYLE"
   [ -n "${YGG_UPSTREAM_MODEL:-}" ] && printf 'YGG_UPSTREAM_MODEL=%s\n' "$YGG_UPSTREAM_MODEL"
-  [ -n "${YGG_UPSTREAM_API_KEY:-}" ] && printf 'YGG_UPSTREAM_API_KEY=%s\n' "$YGG_UPSTREAM_API_KEY"
+  [ -n "$MODEL_KEY" ] && printf 'YGG_UPSTREAM_API_KEY=%s\n' "$MODEL_KEY"
   [ -n "${YGG_MAX_TOKENS:-}" ] && printf 'YGG_MAX_TOKENS=%s\n' "$YGG_MAX_TOKENS"
   echo ""
   echo "YGG_LISTEN=127.0.0.1:$BRAIN_PORT"
@@ -667,6 +673,9 @@ PYEOF
 else
   mv -f "$DIR/brain.env.new" "$DIR/brain.env"; CHANGED=1
 fi
+# (no new key: the merge above kept the one already in brain.env — a re-run never drops it)
+chmod 600 "$DIR/brain.env"
+unset MODEL_KEY
 # cc-live's token (fresh each install; the brain and the app read the file)
 if [ ! -s "$RUN/cclive.token" ]; then
   (umask 077; head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$RUN/cclive.token")

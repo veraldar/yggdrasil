@@ -24,8 +24,18 @@
 #      written, no banner, the exact `curl … | bash -s -- --rejoin -y` line
 #   k  removed while it was off (the file still says "up" from before): the bridge is refused after the start →
 #      exit 7, no banner (the old "up" never counts)
+# The model key (break #10, the onboarding walk 12-03: root.sh unset the key before writing brain.env, so no root
+# ever had one — "upstream 400 … x-api-key header missing"). A random key each time:
+#   e  --upstream-env FILE: brain.env (600) carries the key, the installer's output never shows it, the brain's
+#      process has it and nothing else this install started does; a re-run with no model given keeps it
+#   z  --model-provider zai + YGG_UPSTREAM_API_KEY in the environment: the same (and the supervisor and services,
+#      started from that environment, do not inherit it)
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+# never this machine's own YGG_*: run from a brain, the environment carries the live model and its KEY, and root.sh
+# takes them as given (a re-run with no model argument would write them into the case's brain.env). Only what a
+# case sets exists.
+for _v in $(compgen -e | grep '^YGG_'); do unset "$_v"; done
 if [ -z "${RPU_IN_NS:-}" ]; then
   command -v unshare >/dev/null || { echo "needs unshare (util-linux)"; exit 2; }
   TMPDIR=${TMPDIR:-$HOME/.cache/trunk-v1/tmp/install}; mkdir -p "$TMPDIR"
@@ -34,7 +44,7 @@ if [ -z "${RPU_IN_NS:-}" ]; then
   if [ -n "${OLD_ROOT_SH:-}" ]; then cp "$OLD_ROOT_SH" "$W/root-old.sh"
   else git -C "$ROOT" show v1.1.0:root/install/root.sh >"$W/root-old.sh" 2>/dev/null || rm -f "$W/root-old.sh"; fi
   fail=0
-  for c in ${RPU_CASES:-f h r b l s n v k}; do
+  for c in ${RPU_CASES:-f h r b l s n v k e z}; do
     RPU_IN_NS=1 RPU_W=$W RPU_ROOT=$ROOT unshare -rn bash "$0" "$c"; rc=$?
     [ $rc = 0 ] || fail=$((fail + rc))
   done
@@ -149,10 +159,31 @@ PY
 printf 'YGG_UPSTREAM_BASE_URL=http://127.0.0.1:9\nYGG_UPSTREAM_STYLE=anthropic\nYGG_UPSTREAM_API_KEY=unit\nYGG_UPSTREAM_MODEL=unit\n' >"$C/model.env"
 run() { # WHICH(new|old) DIR ARGS… — root.sh of a fake release, bounded, no terminal
   local which=$1 d=$2; shift 2
+  # the model: RPU_MODEL_FILE unset → --upstream-env model.env; a path → that file; '' → no model argument at all
+  local ma=(--upstream-env "${RPU_MODEL_FILE-$C/model.env}"); [ -n "${RPU_MODEL_FILE-x}" ] || ma=()
   [ -d "$C/rel-$which" ] || rel "$C/rel-$which" "$W/root-$which.sh"
   ( cd "$C" && HOME="$C/home" XDG_CONFIG_HOME="$C/home/.config" XDG_DATA_HOME="$C/home/.local/share" YGG_ROOT_APP_WAIT=20 \
-      RPU_LINK="${RPU_LINK:-up 0.3}" YGG_ROOT_LINK_WAIT="${RPU_LINK_WAIT:-30}" \
-      timeout 200 bash "$C/rel-$which/root/install/root.sh" --dir "$d" --trunk http://127.0.0.1:9 --upstream-env "$C/model.env" -y "$@" ) </dev/null
+      RPU_LINK="${RPU_LINK:-up 0.3}" YGG_ROOT_LINK_WAIT="${RPU_LINK_WAIT:-30}" YGG_UPSTREAM_API_KEY="${YGG_UPSTREAM_API_KEY:-}" \
+      timeout 200 bash "$C/rel-$which/root/install/root.sh" --dir "$d" --trunk http://127.0.0.1:9 ${ma[@]+"${ma[@]}"} -y "$@" ) </dev/null
+}
+# the model key: where it is (KEY DIR LOG LABEL) — brain.env 600, not in the output, only in the brain's process
+key_where() {
+  local key=$1 d=$2 log=$3 what=$4 p env brain=0 others=''
+  if grep -qx "YGG_UPSTREAM_API_KEY=$key" "$d/brain.env" 2>/dev/null && [ "$(stat -c %a "$d/brain.env")" = 600 ]; then
+    ok "$what: brain.env (600) carries the key"
+  else bad "$what: brain.env has no YGG_UPSTREAM_API_KEY=<the key> ($(grep -c '^YGG_UPSTREAM_API_KEY=' "$d/brain.env" 2>/dev/null) key lines, mode $(stat -c %a "$d/brain.env" 2>/dev/null))"; fi
+  if grep -qaF "$key" "$log"; then bad "$what: the key is in the installer's output"; else ok "$what: the installer's output never shows the key"; fi
+  for _ in $(seq 20); do pgrep -f "$d/bin/yggdrasil" >/dev/null && break; sleep 0.25; done
+  for p in $(grep -l -a -F "$d/" /proc/[0-9]*/cmdline 2>/dev/null | cut -d/ -f3); do
+    env=$( { tr '\0' '\n' <"/proc/$p/environ"; } 2>/dev/null ) || continue   # (a process that ended meanwhile)
+    if tr '\0' ' ' <"/proc/$p/cmdline" 2>/dev/null | grep -q "$d/bin/yggdrasil"; then
+      printf '%s\n' "$env" | grep -qx "YGG_UPSTREAM_API_KEY=$key" && brain=1
+    elif printf '%s\n' "$env" | grep -qF "$key"; then
+      others="$others $(tr '\0' ' ' <"/proc/$p/cmdline" | cut -c1-60)"
+    fi
+  done
+  [ $brain = 1 ] && ok "$what: the brain runs with its key" || bad "$what: the brain's process has no YGG_UPSTREAM_API_KEY=<the key>"
+  [ -z "$others" ] && ok "$what: no other process of this install has it in its environment" || bad "$what: the key leaked into:$others"
 }
 sup_pid() { local p; p=$(cat "$1/run/supervise.pid" 2>/dev/null) && kill -0 "$p" 2>/dev/null && echo "$p"; }
 stop_sup() { # DIR — stop the root's supervisor and its children, as the computer being off would
@@ -289,6 +320,23 @@ case $CASE in
         ok "nothing was started and nothing written (no supervisor, root.conf/bridge.toml/brain.env/app.env unchanged)" ||
         bad "a removed computer's re-run started or wrote something (supervisor ${started:-none}; files $( [ "$(sums)" = "$before" ] && echo same || echo changed))"
     fi
+    ;;
+  e)
+    KEY=sk-unit-$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')
+    printf 'YGG_UPSTREAM_BASE_URL=http://127.0.0.1:9\nYGG_UPSTREAM_STYLE=anthropic\nYGG_UPSTREAM_API_KEY=%s\nYGG_UPSTREAM_MODEL=unit\n' "$KEY" >"$C/key.env"
+    RPU_MODEL_FILE="$C/key.env" run new "$C/d1" >"$C/e.log" 2>&1 || bad "the install failed: $(tail -3 "$C/e.log" | tr '\n' ' ')"
+    key_where "$KEY" "$C/d1" "$C/e.log" "fresh install, --upstream-env FILE"
+    RPU_MODEL_FILE='' run new "$C/d1" >"$C/e2.log" 2>&1 || bad "the re-run failed: $(tail -3 "$C/e2.log" | tr '\n' ' ')"
+    key_where "$KEY" "$C/d1" "$C/e2.log" "a re-run with no model given"
+    printf 'YGG_UPSTREAM_BASE_URL=http://127.0.0.1:9\nYGG_UPSTREAM_STYLE=anthropic\nYGG_UPSTREAM_MODEL=unit\n' >"$C/nokey.env"
+    RPU_MODEL_FILE="$C/nokey.env" run new "$C/d1" >"$C/e3.log" 2>&1 || bad "the re-run failed: $(tail -3 "$C/e3.log" | tr '\n' ' ')"
+    key_where "$KEY" "$C/d1" "$C/e3.log" "a re-run with --upstream-env holding no key line"
+    ;;
+  z)
+    KEY=sk-unit-$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')
+    YGG_UPSTREAM_API_KEY=$KEY RPU_MODEL_FILE='' run new "$C/d1" --model-provider zai >"$C/z.log" 2>&1 || bad "the install failed: $(tail -3 "$C/z.log" | tr '\n' ' ')"
+    key_where "$KEY" "$C/d1" "$C/z.log" "fresh install, --model-provider zai + YGG_UPSTREAM_API_KEY"
+    grep -q '^YGG_UPSTREAM_BASE_URL=https://api.z.ai' "$C/d1/brain.env" && ok "--model-provider zai: z.ai's address in brain.env" || bad "--model-provider zai: $(grep '^YGG_UPSTREAM_BASE_URL' "$C/d1/brain.env")"
     ;;
 esac
 exit $fail
