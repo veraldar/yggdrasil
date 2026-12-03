@@ -1,0 +1,299 @@
+import { execSync } from 'child_process';
+import { type Page, expect, test } from '@playwright/test';
+
+/**
+ * A COMPUTER'S PAGE WEARS ITS WORLD FROM THE FIRST FRAME (owner 12-03 10:01, filmed on the phone:
+ * main-omarchy-lab painted home's world first, then swapped to the lab's once the data came —
+ * "only the theme of the omarchy lab should be loaded and shown").
+ *
+ * On the root-home-layout rig (sim/root-home-layout-e2e.sh: home, lab, old; the app's world =
+ * utopia), lab's world picked = terminus. Every frame the browser renders is sampled
+ * (requestAnimationFrame from the document's start: <html data-theme> + theme-color), while the
+ * page's own GET /api/roots and /api/tree are HELD for HOLD_MS — so no frame can owe its world to
+ * those fetches: only the server's word in the page (lib/world-seed.ts) can paint it.
+ *   1. lab's page, settings, artifacts and a session living on lab: lab's world on every frame,
+ *      the first one included — with no cache on the phone, and with a stale one (server wins)
+ *   2. home's pages (its root page, MAIN, the tree, /settings) keep the app's world on every frame
+ *   3. in the app: lab's page → its MAIN (no cache, fetches held: the world comes with the page)
+ *      → back → the tree: lab's world on every lab frame, the app's on every frame after leaving;
+ *      next-themes' stored choice is never written
+ *   4. the brain does not answer (stopped): the page goes out without the world, and the phone's
+ *      last word paints it from the first frame; the page settles once the brain is back
+ */
+const HOME = process.env.PW_HOME_BRAIN || '';
+const LAB = process.env.PW_LAB_BRAIN || '';
+const TOKEN = process.env.PW_DEVICE_TOKEN || '';
+const LIVE = /:(4096|4100|4101|4191|4310|4501|4502|4503|8080|8090|8101|8191|8443|8447)\b/;
+
+test.skip(
+  !HOME || !LAB || !TOKEN || [HOME, LAB, process.env.PW_BASE_URL || ''].some((u) => LIVE.test(u)),
+  'needs its own rig (sim/root-home-layout-e2e.sh) — never a live brain'
+);
+test.describe.configure({ mode: 'serial' });
+// the app's /api calls must reach page.route: no service worker in between
+test.use({ serviceWorkers: 'block' });
+
+const APP_WORLD = 'utopia';
+const LAB_WORLD = 'terminus';
+const HOLD_MS = 2500;
+const LAB_MAIN = '/session/main-lab'; // "[MAIN] lab", home's mirror of lab's MAIN (card.root = lab)
+
+type Frame = { t: number; path: string; theme: string | null; meta: string | null };
+
+// every rendered frame from the document's start, and every write to data-theme
+const RECORDER = `(() => {
+  const f = (window.__frames = []);
+  const tick = (t) => {
+    const h = document.documentElement;
+    if (h)
+      f.push({
+        t: Math.round(t),
+        path: location.pathname,
+        theme: h.getAttribute('data-theme'),
+        meta: document.querySelector('meta[name="theme-color"]')?.getAttribute('content') ?? null,
+      });
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+})();`;
+
+async function paired(page: Page) {
+  const base = new URL(test.info().project.use.baseURL || 'http://127.0.0.1:18560');
+  await page
+    .context()
+    .addCookies([
+      { name: 'bifrost_device', value: TOKEN, domain: base.hostname, path: '/', httpOnly: true },
+    ]);
+}
+
+/** the page's own reads of the tree answer only after HOLD_MS */
+async function holdFetches(page: Page) {
+  await page.route(/\/api\/(roots|tree)(\/[^/?]+)?(\?|$)/, async (route) => {
+    await new Promise((ok) => setTimeout(ok, HOLD_MS));
+    await route.continue().catch(() => {});
+  });
+}
+
+const frames = (page: Page) =>
+  page.evaluate(() => (window as unknown as { __frames: Frame[] }).__frames);
+const clearFrames = (page: Page) =>
+  page.evaluate(() => ((window as unknown as { __frames: Frame[] }).__frames.length = 0));
+
+/** a world's --oz-bg as tokens.css paints it (what theme-color must carry) */
+const bgOf = (page: Page, world: string) =>
+  page.evaluate((w) => {
+    const el = document.createElement('div');
+    el.setAttribute('data-theme', w);
+    document.body.append(el);
+    const bg = getComputedStyle(el).getPropertyValue('--oz-bg').trim();
+    el.remove();
+    return bg;
+  }, world);
+
+/** every frame on `path` wore `world` — theme-color too, unless `meta` is false — and there were
+ *  frames to judge. (Home's pages: theme-color is the build's static one until ThemeColor runs on
+ *  hydration — as before this change, not what this spec is about.) */
+async function expectFrames(page: Page, path: string, world: string, label: string, meta = true) {
+  const all = await frames(page);
+  const mine = all.filter((f) => f.path === path);
+  expect(mine.length, `${label}: frames were rendered on ${path}`).toBeGreaterThan(5);
+  const wrong = mine.filter((f) => f.theme !== world);
+  expect(
+    wrong,
+    `${label}: every frame on ${path} wears ${world} (first: ${JSON.stringify(mine[0])})`
+  ).toEqual([]);
+  if (meta) {
+    const bg = await bgOf(page, world);
+    const wrongMeta = mine.filter((f) => f.meta !== bg);
+    expect(wrongMeta, `${label}: theme-color is ${world}'s ${bg} on every frame`).toEqual([]);
+  }
+  return mine;
+}
+
+/** opens `path` as a fresh load, the page's fetches held: lab's world must be on before they answer */
+async function load(page: Page, path: string) {
+  await page.addInitScript(RECORDER);
+  await holdFetches(page);
+  const t0 = Date.now();
+  await page.goto(path, { waitUntil: 'commit' });
+  // most of the hold: everything rendered so far painted without the fetches' answer
+  await page.waitForTimeout(HOLD_MS - 600);
+  expect(Date.now() - t0, 'still inside the hold').toBeLessThan(HOLD_MS + 1500);
+}
+
+test.beforeAll(async ({ request }) => {
+  test.setTimeout(120_000);
+  // lab's world, picked through the app (as the settings tab does) — idempotent
+  const r = await request.put('/api/roots/lab/theme', {
+    data: { theme: LAB_WORLD },
+    headers: { Cookie: `bifrost_device=${TOKEN}` },
+  });
+  expect(r.status(), await r.text()).toBe(200);
+  await expect
+    .poll(async () => {
+      const t = await (await request.get(`${HOME}/root`)).json();
+      const lab = (t.roots ?? []).find((x: { name: string }) => x.name === 'lab');
+      return [lab?.theme, (lab?.theme_rev ?? 0) > 0];
+    })
+    .toEqual([LAB_WORLD, true]);
+  // home mirrors lab's MAIN once it has seen lab (a fresh rig: some seconds after it is up)
+  await expect
+    .poll(
+      async () => {
+        const tree = await (await request.get(`${HOME}/tree`)).json();
+        return tree.some(
+          (r: { title?: string; card?: { root?: string } }) =>
+            r.title === '[MAIN] lab' && r.card?.root === 'lab'
+        );
+      },
+      { message: "home's tree carries lab's MAIN, living on lab", timeout: 90_000 }
+    )
+    .toBe(true);
+});
+
+test.beforeEach(async ({ page }) => paired(page));
+
+for (const path of ['/roots/lab', '/roots/lab/settings', '/roots/lab/artifacts', LAB_MAIN]) {
+  test(`1. ${path}: lab's world from the first frame, before the fetches answer — no cache on the phone`, async ({
+    page,
+  }) => {
+    await load(page, path);
+    const mine = await expectFrames(page, path, LAB_WORLD, 'cold phone');
+    // after the hold: the fetched truth agrees, nothing flips
+    await page.waitForTimeout(1500);
+    await expectFrames(page, path, LAB_WORLD, 'after the fetches');
+    expect(await page.evaluate(() => localStorage.getItem('theme'))).toBe(APP_WORLD);
+    test.info().annotations.push({
+      type: 'frames',
+      description: `${path}: first frame at ${mine[0].t} ms = ${mine[0].theme}; ${mine.length} frames inside the hold`,
+    });
+  });
+}
+
+test('1b. a stale cache on the phone paints nothing the server does not say: server wins', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    if (sessionStorage.getItem('seeded')) return;
+    sessionStorage.setItem('seeded', '1');
+    localStorage.setItem('oz-root-worlds', JSON.stringify({ lab: 'drift' }));
+    localStorage.setItem('oz-session-roots', JSON.stringify({ 'main-lab': 'old' }));
+  });
+  await load(page, LAB_MAIN);
+  await expectFrames(page, LAB_MAIN, LAB_WORLD, 'stale cache');
+  await page.waitForTimeout(1500);
+  // the server's word replaced the phone's
+  expect(
+    await page.evaluate(() => JSON.parse(localStorage.getItem('oz-root-worlds') || '{}').lab)
+  ).toBe(LAB_WORLD);
+  expect(
+    await page.evaluate(
+      () => JSON.parse(localStorage.getItem('oz-session-roots') || '{}')['main-lab']
+    )
+  ).toBe('lab');
+});
+
+for (const path of ['/roots/home', '/session/main', '/roots', '/settings']) {
+  test(`2. ${path}: home keeps the app's world on every frame`, async ({ page }) => {
+    // even with lab's world (and a bogus one for home) in the cache
+    await page.addInitScript(() =>
+      localStorage.setItem('oz-root-worlds', JSON.stringify({ lab: 'terminus', home: 'drift' }))
+    );
+    await load(page, path);
+    await page.waitForTimeout(1500);
+    await expectFrames(page, path, APP_WORLD, 'home', false);
+  });
+}
+
+test('3. in the app: lab → its MAIN → back → the tree — lab on every lab frame, the app world after', async ({
+  page,
+}) => {
+  await page.addInitScript(RECORDER);
+  await page.goto('/roots/lab');
+  await expect(page.getByTestId('root-view')).toHaveAttribute('data-root-theme', LAB_WORLD, {
+    timeout: 20_000,
+  });
+  const main = page.getByTestId('root-main').getByRole('button');
+  await expect(main).toBeEnabled({ timeout: 20_000 });
+  // nothing on the phone knows where lab's MAIN lives, and the fetches that would say are held:
+  // the world can only come with the page itself (the session layout's seed)
+  await page.evaluate(() => {
+    localStorage.removeItem('oz-root-worlds');
+    localStorage.removeItem('oz-session-roots');
+  });
+  await holdFetches(page);
+  await clearFrames(page);
+  await main.click();
+  await page.waitForURL((u) => u.pathname === LAB_MAIN, { timeout: 20_000 });
+  await page.waitForTimeout(HOLD_MS - 500);
+  await expectFrames(page, LAB_MAIN, LAB_WORLD, 'in-app into lab MAIN');
+  expect(
+    (await frames(page)).filter((f) => f.path === '/roots/lab' && f.theme !== LAB_WORLD)
+  ).toEqual([]);
+
+  await clearFrames(page);
+  await page.goBack();
+  await page.waitForURL((u) => u.pathname === '/roots/lab');
+  await page.waitForTimeout(1500);
+  await expectFrames(page, '/roots/lab', LAB_WORLD, 'back to lab');
+
+  // leaving lab for a home page gives the app's world back
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
+  await clearFrames(page);
+  await page.getByTestId('roots-key').click();
+  await page.waitForURL((u) => u.pathname === '/roots', { timeout: 20_000 });
+  await page.waitForTimeout(1500);
+  // (the tree's status bar is white by design — app/roots/page.tsx — so only: never lab's)
+  const left = await expectFrames(page, '/roots', APP_WORLD, 'left lab', false);
+  const labBg = await bgOf(page, LAB_WORLD);
+  expect(
+    left.filter((f) => f.meta === labBg),
+    "theme-color keeps nothing of lab's"
+  ).toEqual([]);
+  expect(
+    await page.evaluate(() => localStorage.getItem('theme')),
+    "next-themes' choice untouched"
+  ).toBe(APP_WORLD);
+});
+
+/** the pid of the rig's home brain (started by the rig, i.e. by this run) */
+function homeBrainPid(): number {
+  const port = new URL(HOME).port;
+  const out = execSync(`ss -ltnpH "sport = :${port}"`).toString();
+  const m = out.match(/pid=(\d+)/);
+  if (!m) throw new Error(`no listener on ${port}: ${out}`);
+  return Number(m[1]);
+}
+
+test("4. the brain does not answer: the phone's last word paints from the first frame", async ({
+  page,
+}) => {
+  // the phone has been here before
+  await page.addInitScript(() => {
+    if (sessionStorage.getItem('seeded')) return;
+    sessionStorage.setItem('seeded', '1');
+    localStorage.setItem('oz-root-worlds', JSON.stringify({ lab: 'terminus' }));
+    localStorage.setItem('oz-session-roots', JSON.stringify({ 'main-lab': 'lab' }));
+  });
+  await page.addInitScript(RECORDER);
+  const pid = homeBrainPid();
+  process.kill(pid, 'SIGSTOP');
+  try {
+    for (const path of [LAB_MAIN, '/roots/lab']) {
+      const t0 = Date.now();
+      const resp = await page.goto(path, { waitUntil: 'commit' });
+      expect(resp?.status()).toBe(200);
+      // the page did not wait for the brain longer than its bound (lib/root-world.ts WAIT_MS)
+      expect(Date.now() - t0, `${path} went out without the brain`).toBeLessThan(3000);
+      const html = await resp!.text();
+      expect(html, 'the page went out without the world').not.toContain('"world":"');
+      expect(html).not.toContain('"world":null');
+      await page.waitForTimeout(1500);
+      await expectFrames(page, path, LAB_WORLD, `brain away, ${path}`);
+    }
+  } finally {
+    process.kill(pid, 'SIGCONT');
+  }
+  await page.waitForTimeout(2000);
+  await expectFrames(page, '/roots/lab', LAB_WORLD, 'brain back');
+});
