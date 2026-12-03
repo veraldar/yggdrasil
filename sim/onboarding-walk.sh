@@ -102,13 +102,25 @@ if [ $INNER = 0 ]; then
     cp "$0" "$STATE/code/sim/onboarding-walk.sh" && cp -r "$SRC/." "$STATE/code/sim/onboarding-walk/"
   echo "$ROOT" >"$STATE/code/REPO"
   git -C "$ROOT" rev-parse HEAD >"$STATE/code/COMMIT" 2>/dev/null || true
-  setsid bash "$STATE/code/sim/onboarding-walk.sh" --inner --state "$STATE" "${ORIG_ARGS[@]}" &
+  # A clean environment: our shells carry the live brain's model key and every other YGG_* — none of it may reach a
+  # test box or a log. The walk runs on an allowlist only.
+  CLEAN=(HOME="$HOME" PATH="$PATH" USER="${USER:-}" LOGNAME="${LOGNAME:-}" LANG="${LANG:-C.UTF-8}" TERM="${TERM:-dumb}")
+  for v in SSH_AUTH_SOCK XDG_RUNTIME_DIR DOCKER_HOST WALK_HOME WALK_TIMEOUT WALK_NODE_MODULES PLAYWRIGHT_BROWSERS_PATH; do
+    [ -n "${!v:-}" ] && CLEAN+=("$v=${!v}")
+  done
+  setsid env -i "${CLEAN[@]}" bash "$STATE/code/sim/onboarding-walk.sh" --inner --state "$STATE" "${ORIG_ARGS[@]}" &
   PID=$!
   ( trap 'kill $s 2>/dev/null; exit 0' TERM; sleep "$WALK_TIMEOUT" & s=$!; wait $s
     kill -0 "$PID" 2>/dev/null && { echo "TIMEOUT" >"$STATE/TIMEOUT"; kill -TERM -- "-$PID"; } ) >/dev/null 2>&1 &
   WD=$!
   wait "$PID"; rc=$?
   kill "$WD" 2>/dev/null; wait "$WD" 2>/dev/null
+  # the proof: the live model key (when this shell has one) appears nowhere in what the walk wrote
+  if [ -n "${YGG_UPSTREAM_API_KEY:-}" ] && [ ${#YGG_UPSTREAM_API_KEY} -ge 8 ]; then
+    if grep -rqF -- "$YGG_UPSTREAM_API_KEY" "$STATE" 2>/dev/null; then
+      echo "!! the live model key appears in $STATE — the walk leaked it (files: $(grep -rlF -- "$YGG_UPSTREAM_API_KEY" "$STATE" | head -3 | tr '\n' ' '))"; rc=1
+    else echo "    hygiene: the live model key appears nowhere in $STATE"; fi
+  fi
   if [ -f "$STATE/TIMEOUT" ]; then
     echo "!! the walk passed its ${WALK_TIMEOUT}s budget — stopped (self-timeout)"
     python3 -I "$SRC/result.py" finish "$STATE" timeout "$UNTIL" upto || true
@@ -118,6 +130,8 @@ if [ $INNER = 0 ]; then
   exit $rc
 fi
 ROOT=$(cat "$STATE/code/REPO")   # the repo (for the vps-443 kit); helpers come from the frozen copy
+LEAK=$(env | cut -d= -f1 | grep -E '^YGG_|_API_KEY$|^ANTHROPIC|^OPENAI|^ZAI' | tr '\n' ' ')
+[ -z "$LEAK" ] || { echo "xx the walk inherited $LEAK— it runs only on its clean environment"; exit 2; }
 HERE=$STATE/code/sim/onboarding-walk
 cd "$STATE" || exit 2
 
@@ -568,12 +582,13 @@ if want 8; then
     # #10 (found by this walk, 3 Dec): root.sh:433 unsets YGG_UPSTREAM_API_KEY before :618 writes brain.env — the
     # computer's brain never has its model key, so no message is ever answered (every v1 release)
     KEYED=$(home "grep -c '^YGG_UPSTREAM_API_KEY=.' ~/.local/share/yggdrasil-root/brain.env" 2>/dev/null | head -1)
+    MOCKKEY=$(home "grep -cx 'YGG_UPSTREAM_API_KEY=mock' ~/.local/share/yggdrasil-root/brain.env" 2>/dev/null | head -1)
     br=''   # what blocked the turn first (#1 the door is not the app, #4 no channel), and #10 whenever the key is missing
     if [ "$(pj door_app)" != true ]; then br=1; elif [ "$(pj pinned)" != true ]; then br=4; fi
     if [ "${KEYED:-0}" = 0 ] || pj turn_error | grep -qiE 'x-api-key|api key|unauthori[sz]ed'; then br=${br:+$br,}10; fi
     check 8 "8.turn.$sfx" "$([ "$(pj turn)" = true ] && echo green || echo red)" "$br" \
       "$eng: a message typed on the phone is answered by the computer (the scripted model)" \
-      "$(pj error)$( [ "$(pj turn)" = true ] && echo "\"$WORD\" answered in $(pj reply_ms) ms" || echo "$(pj turn_error)") · the computer's brain.env holds a model key: $([ "${KEYED:-0}" -ge 1 ] 2>/dev/null && echo yes || echo NO)" \
+      "$(pj error)$( [ "$(pj turn)" = true ] && echo "\"$WORD\" answered in $(pj reply_ms) ms" || echo "$(pj turn_error)") · the computer's brain.env holds a model key: $([ "${KEYED:-0}" -ge 1 ] 2>/dev/null && { [ "${MOCKKEY:-0}" -ge 1 ] && echo 'yes (the walk'"'"'s mock key)' || echo 'yes, NOT the mock key'; } || echo NO)" \
       "log/8-$w.log" $(pj shots | tr -d '[],"')
   done
   step_end

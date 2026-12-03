@@ -90,7 +90,7 @@ def main(a):
                     "dns": "docker network aliases; every party has its own address (never 127.0.0.1 between parties)",
                     "model": "root/mock/mock_upstream.py at model.walk.test:18397, given by --upstream-env",
                     "phone": "Playwright Chromium 153 (Pixel 7) and Firefox 155 at phone size; no iPhone",
-                    "authenticator": "TOTP computed in the test; the trunk's check is real",
+                    "authenticator": "TOTP computed in the test; the trunk's check is real (each 30 s code once, ±1 step): the walk uses the oldest free step and waits when none is",
                     "clock": "the 600 s claim link is aged in the trunk's own database, never waited out",
                     "screen": "the computer's xdg-open records what it opens (no browser runs there)",
                     "home_supervisor": "the computer runs root.sh's nohup supervisor (no systemd --user in the box)"}}

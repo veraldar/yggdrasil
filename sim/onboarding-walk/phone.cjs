@@ -71,16 +71,19 @@ const codeAt = (secret, step) => {
   const off = mac[19] & 15;
   return String((mac.readUInt32BE(off) & 0x7fffffff) % 1000000).padStart(6, '0');
 };
-// The authenticator app: the trunk takes each 30 s step once, ±1 step (idp/totp.rs). The next code is the
-// first step after the last one used, never older than now; when that is more than one step ahead, wait.
+// The authenticator: the trunk takes each 30 s step's code ONCE, from one step back to one step ahead of its clock
+// (idp/totp.rs verify: now ±1, newer than the last used). The walk signs in more often than a person does, so it takes the
+// oldest step still free — the previous one only with ≥ 3 s of this window left (never a code that expires in flight) —
+// and waits for a new window when none is free. The trunk's check itself is untouched.
 async function nextCode() {
   const c = readCreds();
   for (;;) {
-    const now = Math.floor(Date.now() / 30000);
-    const step = Math.max((c.last_step || 0) + 1, now);
+    const ms = Date.now(), now = Math.floor(ms / 30000), left = 30000 - (ms % 30000);
+    const floor = left >= 3000 ? now - 1 : now;
+    const step = Math.max((c.last_step || 0) + 1, floor);
     if (step <= now + 1) {
       c.last_step = step; writeCreds(c);
-      if (step !== now) log(`authenticator: the code of the next 30 s step (this one was used)`);
+      if (step !== now) log(`authenticator: the code of step ${step - now > 0 ? 'now+1' : 'now-1'} (the trunk takes each step once, ±1)`);
       return codeAt(c.totp_secret, step);
     }
     log('authenticator: waiting for a new 30 s step'); await new Promise((r) => setTimeout(r, 1000));
