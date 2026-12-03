@@ -178,6 +178,7 @@ cleanup() {
   [ -n "$STEP" ] && return
   docker rm -f "${ALL[@]}" >/dev/null 2>&1 || true
   docker network rm "$NET" "$LAN" >/dev/null 2>&1 || true
+  rm -rf "$STATE/files/releases"   # the dist's copy for the fake GitHub (the dist itself stays where it is)
 }
 [ "$CLEANUP_ONLY" = 1 ] && { KEEP=0; STEP=''; cleanup; exit 0; }
 
@@ -262,7 +263,9 @@ world_up() {
 
   # fake GitHub: the dist as release v$VER (and as "latest"), the scripted model on :18397
   mkdir -p "$STATE/files/releases/download/v$VER" "$STATE/files/releases/latest/download" "$STATE/phone" "$STATE/screen"
-  cp "$DIST"/* "$STATE/files/releases/download/v$VER/" && cp "$DIST"/* "$STATE/files/releases/latest/download/"
+  for d in download/v$VER latest/download; do   # hard links when they can be (a release is ~250 MB), else copies
+    cp -l "$DIST"/* "$STATE/files/releases/$d/" 2>/dev/null || cp "$DIST"/* "$STATE/files/releases/$d/" || exit 2
+  done
   cp "$ROOT/root/mock/mock_upstream.py" "$STATE/files/mock_upstream.py"
   chmod -R a+rX "$STATE/files"
   docker run -d --name ow-files --hostname files --network "$NET" --ip "$IP_FILES" --network-alias files.walk.test \
