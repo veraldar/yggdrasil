@@ -115,6 +115,25 @@ const first = (s, n = 120) => String(s).replace(/\s+/g, ' ').slice(0, n);
       const isApp = b.s === 200 && /"auth":"trunk"/.test(b.t) && !/not allowed/.test(b.t + body);
       log(`${label}: verdict → ${isApp ? 'the APP answers the door' : 'NOT the app'}`);
       if (!isApp) rc = 1;
+      // 12-03: the door's own /api calls ride the pinned channel (lib/pinned.ts, trunk mode: never the trunk's
+      // TLS). GET / and /api/build above pass without it — the owner's door still said "your computer did not
+      // answer" because the root's only reachable candidate (tcp <trunk>:443) went to another ICE-TCP backend.
+      // The channel must pin, and the door's loadBox() (GET /api/onboard, 8 s) must answer over it.
+      const pinned = await page.waitForSelector('[data-testid="pin-state"][data-state="pinned"]', { timeout: 20000 })
+        .then(() => true, () => false);
+      const st = await page.getAttribute('[data-testid="pin-state"]', 'data-state').catch(() => '(no indicator)');
+      const box = await page.evaluate(async () => {
+        const t0 = performance.now();
+        try {
+          const r = await fetch('/api/onboard', { signal: AbortSignal.timeout(8000) });
+          return { s: r.status, via: r.headers.get('x-bifrost-via') || '', ms: Math.round(performance.now() - t0) };
+        } catch (e) { return { s: 0, via: String(e && e.name), ms: Math.round(performance.now() - t0) }; }
+      });
+      log(`${label}: pinned channel → ${st}; the door's loadBox() GET /api/onboard → ${box.s} in ${box.ms} ms`);
+      const channelOk = pinned && box.s === 200;
+      log(`${label}: verdict → ${channelOk ? 'the pinned channel opens and carries the door'
+        : 'the pinned channel NEVER opens: ICE-TCP at the trunk\'s :443 does not reach this trunk (sni-443 v2 ice_owner + listen_ice) — the door says "your computer did not answer"'}`);
+      if (!channelOk) rc = 1;
       await ctx.storageState({ path: STATE }); fs.chmodSync(STATE, 0o600);
     } else {
       console.error('usage: claim|approve|door …'); rc = 64;
