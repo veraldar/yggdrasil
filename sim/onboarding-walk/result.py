@@ -27,7 +27,7 @@ BREAKS = {  # spec rev 2 §2, and what the walk found since
     "7": "with a screen, the installer opens the computer's own browser; no QR to the phone (known gap)",
     "8": "passkey account asked for 6 digits it never had (parked)",
     "9": "phone lost its sign-in after pairing (observe only)",
-    "10": "NEW (walk, 3 Dec): root.sh:433 unsets YGG_UPSTREAM_API_KEY before :618 writes brain.env — the brain has no model key, no message is ever answered (every v1 release)",
+    "10": "NEW (walk, 3 Dec): root.sh:433 unsets YGG_UPSTREAM_API_KEY before :618 writes brain.env — the brain has no model key, no message is ever answered (step 8; 1.1.0, 1.1.1, 1.1.2)",
 }
 
 
@@ -76,10 +76,12 @@ def main(a):
     cmd = a[0]
     if cmd == "init":
         st, dist, ver, router, hand, targs, commit = a[1:8]
-        files = {f: sha(os.path.join(dist, f)) for f in sorted(os.listdir(dist)) if os.path.isfile(os.path.join(dist, f))}
+        targs_default = (a[8] if len(a) > 8 else "1") == "1"
+        files = {f: sha(os.path.join(dist, f)) for f in sorted(os.listdir(dist))
+                 if os.path.isfile(os.path.join(dist, f)) and not f.startswith("walk-result.json")}
         meta = {"version": ver, "dist": dist, "dist_sha256": files, "sni_443": {"file": router, "sha256": sha(router),
                 "is_dist_copy": files.get("sni-443.py") == sha(router)},
-                "replay_hand_ice": hand == "1", "trunk_args": targs, "walk_commit": commit,
+                "replay_hand_ice": hand == "1", "trunk_args": targs, "trunk_args_default": targs_default, "walk_commit": commit,
                 "known_gaps": gaps(), "breaks": BREAKS, "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                 "fakes": {
                     "github": "a local file server with the dist's files (TRUNK_RELEASES / YGG_RELEASES point at it)",
@@ -196,14 +198,18 @@ def main(a):
         print("ONBOARDING WALK: %s%s" % (res["verdict"], "" if ok else "  (red: %s)" % ", ".join(red)))
         return 0 if ok else 1
     if cmd == "replay":
-        p, name, cid = a[1:4]
+        p, name, cids = a[1:4]
         try:
             r = json.load(open(p))
-            c = next((c for s in r["steps"] for c in s["checks"] if c["id"] == cid), None)
+            allc = {c["id"]: c for s in r["steps"] for c in s["checks"]}
         except (OSError, ValueError):
-            r, c = None, None
-        print(json.dumps({"replay": name, "check": cid, "status": c and c["status"], "detail": c and c["detail"],
-                          "seen_red": bool(c and c["status"] == "red"), "result": p,
+            r, allc = None, {}
+        seen = []
+        for cid in cids.split(","):
+            c = allc.get(cid)
+            seen.append({"check": cid, "status": c and c["status"], "breaks": c and c["breaks"], "detail": c and c["detail"],
+                         "evidence": c and c["evidence"], "seen_red": bool(c and c["status"] == "red")})
+        print(json.dumps({"replay": name, "expected_red": seen, "seen_red": all(x["seen_red"] for x in seen), "result": p,
                           "verdict": r and r.get("verdict"), "red_checks": r and r.get("red_checks")}))
         return 0
     if cmd == "replay-summary":

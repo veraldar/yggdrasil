@@ -9,6 +9,7 @@ ship, with no hands. Spec: `artifacts/onboarding-simulator.md` rev 2 (root-coord
     sim/onboarding-walk.sh --release v1.1.2 --keep           # keep the world; then:
     sim/onboarding-walk.sh --step 7                          #   re-check one step on it (seconds)
     sim/onboarding-walk.sh --replay                          # old releases / old router: each break check seen red
+    scripts/publish.sh 1.1.3 --dry-run                       # the gate: refuses a dist without a green walk-result.json
 
 Needs docker, gh, zbarimg, Playwright 1.63 browsers (`~/.cache/ms-playwright`) and `~/Work/tree-next/branch/node_modules`
 (`WALK_NODE_MODULES` to change). State, logs, screenshots and `result.json`: `~/.cache/onboarding-walk/run-*`.
@@ -33,6 +34,14 @@ remote ICE-TCP candidate on a private address below port 1024, 443 included. The
 `ice_owner` line, Caddy with the `ljoolq-phase1.caddy` block and a Pebble certificate, the trunk in its own box installed
 by `curl … trunk.sh | bash` with ljoolq-provision's arguments. The phone reaches the server's :443 and nothing else.
 
+## The gate
+
+A complete run with `--dist DIR` (all nine steps, no replay knob) writes `DIR/walk-result.json`. `scripts/publish.sh
+VERSION` is the only way a v1.x release reaches GitHub: it refuses unless that result is green apart from the owner's
+known gaps, its sha256s are exactly the dist's signed `SHA256SUMS`, the signature is the REAL key's and the tag is on
+origin; then draft → download back and check → Latest → `releases/latest` redirects. Its refusals are proven by
+`scripts/publish-test.sh REAL_DIST TEST_DIST` (dry-run only).
+
 ## Breaks and where they are checked
 
 | # | check | red on |
@@ -45,7 +54,7 @@ by `curl … trunk.sh | bash` with ljoolq-provision's arguments. The phone reach
 | 6 | `7.firefox` | v1.1.1 (replay, `--hand-ice`) |
 | 7 | `3.qr`, `5.qr`: a QR from the computer to the phone — **known gap** | every release |
 | 9 | `6.obs9`: observe only | — |
-| 10 | `8.turn.*`: a typed message is answered — found by the walk: root.sh:433 drops the model key | every v1 release |
+| 10 | `8.turn.*` (step 8): a typed message is answered — found by the walk: root.sh:433 unsets the model key before :618 writes brain.env | 1.1.0, 1.1.1, 1.1.2 (replays; on 1.1.0 the door itself is #1, the evidence line shows brain.env without a key) |
 
 `--hand-ice` (replays only) applies the 3 Dec hand edit of ljoolq after trunk.sh (`listen_ice`, `ice_owner_from`), so
 the older breaks are seen behind a working line. A gating run never edits what the installers wrote.

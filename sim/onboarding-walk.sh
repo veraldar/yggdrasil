@@ -68,16 +68,17 @@ if [ $REPLAY = 1 ]; then
   R=$BASE/replays/$(date +%Y%m%d-%H%M%S); mkdir -p "$R"
   OLD_ROUTER=$R/sni-443-v1-fb189bee.py
   git -C "$ROOT" show fb189bee:trunk/deploy/sni-443.py >"$OLD_ROUTER" || { echo "no fb189bee in this repo"; exit 2; }
-  run_replay() { # NAME EXPECT_CHECK -- walk args…
+  run_replay() { # NAME EXPECT_CHECK[,CHECK…] -- walk args…
     local name=$1 expect=$2; shift 3
     echo "=== replay $name: $* (expect $expect red)"
     WALK_HOME=$BASE "$0" --state "$R/$name" --no-live "$@" >"$R/$name.log" 2>&1
     python3 -I "$SRC/result.py" replay "$R/$name/result.json" "$name" "$expect" >>"$R/replay.jsonl"
     tail -1 "$R/replay.jsonl"
   }
-  run_replay v1.1.0-hand-ice 8.app -- --release v1.1.0 --hand-ice --until 8
-  run_replay v1.1.1-hand-ice 7.firefox -- --release v1.1.1 --hand-ice --until 7
-  run_replay v1.1.2-hand-ice-old-router 7.chromium -- --release v1.1.2 --hand-ice --router "$OLD_ROUTER" --until 7
+  run_replay v1.1.0-hand-ice 8.app -- --release v1.1.0 --hand-ice --until 8                                    # #1
+  run_replay v1.1.1-hand-ice 7.firefox,8.turn.chromium -- --release v1.1.1 --hand-ice --until 8                  # #6, #10
+  run_replay v1.1.2-hand-ice-old-router 7.chromium,7.firefox -- --release v1.1.2 --hand-ice --router "$OLD_ROUTER" --until 7   # #4
+  run_replay v1.1.2-hand-ice 8.turn.chromium,8.turn.firefox -- --release v1.1.2 --hand-ice --until 8           # #10
   python3 -I "$SRC/result.py" replay-summary "$R/replay.jsonl" >"$R/replay.json"
   cat "$R/replay.json"
   python3 -I -c 'import json,sys; sys.exit(0 if all(r["seen_red"] for r in json.load(open(sys.argv[1]))["replays"]) else 1)' "$R/replay.json"
@@ -133,7 +134,8 @@ HOST_NAME=debian-box HU=ana HH=/home/ana
 ALL=(ow-files ow-pebble ow-vps ow-box ow-home ow-phone)
 # The owner's ljoolq install (trunk/deploy/ljoolq-provision.sh INSTALLER_ARGS): the trunk in its own box behind the
 # server's :443 (sni-443 → Caddy → the box's :8080), the box's address bound, the server trusted for X-Forwarded-For.
-TRUNK_ARGS=${TRUNK_ARGS_SET:-"--name $TRUNK_NAME --rp-id $DOMAIN --behind-proxy --bind $LIP_BOX --trusted-proxy $LIP_VPS/32 --self-signed --no-firewall --no-auto-updates -y"}
+TRUNK_ARGS_DEFAULT="--name $TRUNK_NAME --rp-id $DOMAIN --behind-proxy --bind $LIP_BOX --trusted-proxy $LIP_VPS/32 --self-signed --no-firewall --no-auto-updates -y"
+TRUNK_ARGS=${TRUNK_ARGS_SET:-$TRUNK_ARGS_DEFAULT}
 # Budgets (spec §4), seconds
 declare -A BUDGET=([sig]=10 [1]=40 [2]=10 [3]=70 [4]=5 [5]=5 [6]=20 [7]=20 [8]=15 [9]=30 [live]=5)
 declare -A TITLE=([sig]="signatures" [1]="trunk" [2]="claim" [3]="computer" [4]="honest status" [5]="hand-off"
@@ -208,7 +210,8 @@ ROUTER=$ROUTER
 HAND_ICE=$HAND_ICE
 TRUNK_ARGS="$TRUNK_ARGS"
 EOF
-  python3 -I "$HERE/result.py" init "$STATE" "$DIST" "$VER" "$ROUTER" "$HAND_ICE" "$TRUNK_ARGS" "$(cat "$STATE/code/COMMIT" 2>/dev/null)"
+  python3 -I "$HERE/result.py" init "$STATE" "$DIST" "$VER" "$ROUTER" "$HAND_ICE" "$TRUNK_ARGS" "$(cat "$STATE/code/COMMIT" 2>/dev/null)" \
+    "$([ "$TRUNK_ARGS" = "$TRUNK_ARGS_DEFAULT" ] && echo 1 || echo 0)"
   [ "$KEEP" = 1 ] && ln -sfn "$STATE" "$BASE/world"
 else
   # shellcheck disable=SC1091
@@ -264,7 +267,9 @@ world_up() {
   # fake GitHub: the dist as release v$VER (and as "latest"), the scripted model on :18397
   mkdir -p "$STATE/files/releases/download/v$VER" "$STATE/files/releases/latest/download" "$STATE/phone" "$STATE/screen"
   for d in download/v$VER latest/download; do   # hard links when they can be (a release is ~250 MB), else copies
-    cp -l "$DIST"/* "$STATE/files/releases/$d/" 2>/dev/null || cp "$DIST"/* "$STATE/files/releases/$d/" || exit 2
+    for f in SHA256SUMS SHA256SUMS.sig $(awk '{print $2}' "$DIST/SHA256SUMS"); do
+      cp -l "$DIST/$f" "$STATE/files/releases/$d/" 2>/dev/null || cp "$DIST/$f" "$STATE/files/releases/$d/" || exit 2
+    done
   done
   cp "$ROOT/root/mock/mock_upstream.py" "$STATE/files/mock_upstream.py"
   chmod -R a+rX "$STATE/files"
@@ -562,10 +567,14 @@ if want 8; then
       "$why$(pj error)door $(pj door.status) $(pj door.ct) · /api/build → $(pj build.s) $(pj build.ct) via $(pj build.via) · $(pj build.first)" "log/8-$w.log"
     # #10 (found by this walk, 3 Dec): root.sh:433 unsets YGG_UPSTREAM_API_KEY before :618 writes brain.env — the
     # computer's brain never has its model key, so no message is ever answered (every v1 release)
-    br=10; [ "$(pj pinned)" = true ] || br=4
+    KEYED=$(home "grep -c '^YGG_UPSTREAM_API_KEY=.' ~/.local/share/yggdrasil-root/brain.env" 2>/dev/null | head -1)
+    br=''   # what blocked the turn first (#1 the door is not the app, #4 no channel), and #10 whenever the key is missing
+    if [ "$(pj door_app)" != true ]; then br=1; elif [ "$(pj pinned)" != true ]; then br=4; fi
+    if [ "${KEYED:-0}" = 0 ] || pj turn_error | grep -qiE 'x-api-key|api key|unauthori[sz]ed'; then br=${br:+$br,}10; fi
     check 8 "8.turn.$sfx" "$([ "$(pj turn)" = true ] && echo green || echo red)" "$br" \
       "$eng: a message typed on the phone is answered by the computer (the scripted model)" \
-      "$(pj error)$( [ "$(pj turn)" = true ] && echo "\"$WORD\" answered in $(pj reply_ms) ms" || echo "$(pj turn_error)")" "log/8-$w.log" $(pj shots | tr -d '[],"')
+      "$(pj error)$( [ "$(pj turn)" = true ] && echo "\"$WORD\" answered in $(pj reply_ms) ms" || echo "$(pj turn_error)") · the computer's brain.env holds a model key: $([ "${KEYED:-0}" -ge 1 ] 2>/dev/null && echo yes || echo NO)" \
+      "log/8-$w.log" $(pj shots | tr -d '[],"')
   done
   step_end
   if [ "$LIVE" = 1 ] && [ -z "$STEP" ]; then
@@ -637,5 +646,12 @@ vps "journalctl -u yggdrasil-sni-443 -o short-iso --no-pager" >"$STATE/log/sni-4
 box "journalctl -u yggdrasil-trunk -o short-iso --no-pager" >"$STATE/log/trunk.journal" 2>&1
 python3 -I "$HERE/result.py" finish "$STATE" done "${STEP:-$UNTIL}" "$([ -n "$STEP" ] && echo one || echo upto)" "$WALK_T0" "$(now)"
 rc=$?
+# scripts/publish.sh reads DIST/walk-result.json: written only by a complete run (all nine steps, no replay knob,
+# the dist's own router, the default installer line) — green or red, it is the dist's last word
+if [ -z "$STEP" ] && [ "$UNTIL" = 9 ] && [ "$HAND_ICE" = 0 ] && [ "$ROUTER" = "$DIST/sni-443.py" ] && [ "$TRUNK_ARGS" = "$TRUNK_ARGS_DEFAULT" ]; then
+  if cp "$STATE/result.json" "$DIST/walk-result.json.new" 2>/dev/null && mv -f "$DIST/walk-result.json.new" "$DIST/walk-result.json"; then
+    note "walk-result.json → $DIST (scripts/publish.sh $VER reads it)"
+  else note "!! could not write $DIST/walk-result.json"; fi
+fi
 cleanup
 exit $rc
