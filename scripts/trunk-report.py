@@ -44,6 +44,8 @@ LOCAL = dt.datetime.now().astimezone().tzinfo
 # reported worse when its p95 is 1.5× and ≥ FB_MIN_MS slower
 FB_MIN_N = 20
 FB_MIN_MS = 100
+# a refresh at most this late (s) was a page in use meeting the expiry; later = the phone came back
+LATE_IN_USE_S = 60
 
 
 # ---------------------------------------------------------------- reading -------------------
@@ -233,11 +235,25 @@ def analyze(obs, start, end):
     # -- the phone channel (pinned peers)
     opens = k("peer.open")
     cuts = [e for e in k("cut") if e.get("src") == "bridge"]
+    # a peer cut for its expired token whose device had opened a newer one since: left behind by
+    # a page that had gone (a navigation, a tab the phone reloaded). The bridge holds such a peer
+    # until its token runs out — 12-02: 46 of the 61 "token expired" cuts; the other 15 were the
+    # newest peer of a phone that was not using it (a page in use meets the expiry first: its
+    # requests are refused, the page refreshes, the refresh rebinds the peer — no cut).
+    opened_at = {}
+    for e in opens:
+        opened_at.setdefault(e.get("device"), []).append(e["ts"])
+
+    def left_behind(c):
+        born = c["ts"] - (c.get("life_s") or 0) * 1000  # life_s is whole seconds: born ≤ 1 s earlier
+        own = [t for t in opened_at.get(c.get("device"), []) if born - 1000 <= t <= c["ts"]]
+        return bool(own) and any(min(own) < t < c["ts"] for t in opened_at.get(c.get("device"), []))
     R["peers"] = {
         "offers": csum(br, "peer.offer"), "offers_ok": csum(br, "peer.offer.ok"), "offers_denied": csum(br, "peer.offer.denied"),
         "opened": len(opens), "open_p50_ms": pct([e["ms"] for e in opens], 50), "open_p95_ms": pct([e["ms"] for e in opens], 95),
         "path": {p: sum(1 for e in opens if e.get("path") == p) for p in ("udp", "tcp")},
         "cuts": {w: sum(1 for e in cuts if e.get("why") == w) for w in {e.get("why") for e in cuts}},
+        "cuts_left_behind": sum(1 for e in cuts if e.get("why") == "token expired" and left_behind(e)),
         "dtls_drops": csum(br, "peer.dtls.rxq_full"),
         "dtls_minutes": sum(1 for l in br if (l.get("c") or {}).get("peer.dtls.rxq_full")),
         "dtls_peak_min": max([((l.get("c") or {}).get("peer.dtls.rxq_full", 0), l["ts"]) for l in br] or [(0, 0)]),
@@ -266,6 +282,11 @@ def analyze(obs, start, end):
         "refresh_ok": sum(1 for e in app_ref + br_ref if e.get("ok")),
         "refresh_denied": {w: sum(1 for e in app_ref + br_ref if not e.get("ok") and e.get("why") == w) for w in {e.get("why") for e in app_ref + br_ref if not e.get("ok")}},
         "refresh_late": sum(1 for x in leads if x < 0),
+        # after the expiry by at most LATE_IN_USE_S: a page in use met it (it polls every few
+        # seconds); later = the phone came back to a token that ran out while it slept (tokens
+        # live 15 min — by design). Counted once per refresh: the app's own record when it has one.
+        "refresh_late_in_use": sum(1 for e in (app_ref or br_ref)
+                                   if e.get("ok") and e.get("lead_s") is not None and -LATE_IN_USE_S <= e["lead_s"] < 0),
         "lead_p5": pct(leads, 5), "lead_p50": pct(leads, 50),
         "races": sum(1 for r in reuses if not r.get("theft")), "thefts": [r for r in reuses if r.get("theft")],
         "revokes": {w: sum(1 for r in revokes if r.get("why") == w) for w in {r.get("why") for r in revokes}},
@@ -424,13 +445,10 @@ def flags(R):
         amber.append(f"the channel dropped {len(downs)}× ({', '.join(sorted({str(d['why']) for d in downs}))})")
     elif R["minutes"]["bridge"]:
         green.append("the channel stayed up")
-    if T["refresh_late"]:
-        amber.append(f"{T['refresh_late']} refreshes came after the token had expired")
+    if T["refresh_late_in_use"]:
+        amber.append(f"{T['refresh_late_in_use']} refresh(es) came after the token had expired while the phone was in use")
     if T["interruptions"]["qr"]:
         amber.append(f"{T['interruptions']['qr']} QR scan(s) needed to get back in")
-    cuts_exp = peers["cuts"].get("token expired", 0)
-    if cuts_exp:
-        amber.append(f"{cuts_exp} phone channel(s) cut for an expired token")
     if R["polling_pct"] and R["polling_pct"] >= 80:
         amber.append(f"{R['polling_pct']} % of requests are the phone polling")
     if not red and not amber and R["minutes"]["bridge"]:
@@ -565,7 +583,9 @@ def page(day, R):
         ("connects", f"{peers['opened']} opened · {peers['offers_ok']}/{peers['offers']} offers ok · {peers['offers_denied']} refused"),
         ("open in", f"p50 {ms_s(peers['open_p50_ms'])} · p95 {ms_s(peers['open_p95_ms'])}"),
         ("path", f"UDP {peers['path']['udp']} · ICE-TCP via :443 {peers['path']['tcp']}"),
-        ("cut", ", ".join(f"{k}: {v}" for k, v in peers["cuts"].items()) or "none"),
+        ("cut", ", ".join(f"{k}: {v}" + (f" ({peers['cuts_left_behind']} left behind by a page that had gone)"
+                                         if k == "token expired" and peers["cuts_left_behind"] else "")
+                          for k, v in peers["cuts"].items()) or "none"),
         ("tunnel first byte", f"typical {ms_s((peers['tunnel_ttfb'] or {}).get('p50'))} · worst minute p95 {ms_s((peers['tunnel_ttfb'] or {}).get('p95_worst'))}"),
         ("queues", f"tunnel backlog peak {peers['backlog_peak']} frames · loop lag peak {peers['loop_lag_peak_us'] / 1000:.1f} ms"),
         ("log", f"{peers['warn_lines']:,} warnings counted · {peers['suppressed']:,} repeats not printed"),
@@ -588,7 +608,8 @@ def page(day, R):
     o.append(kv_rows([
         ("pairing", f"{T['codes']} codes · {T['claims_ok']} claimed · {T['repairs']} were re-pairs" + (" · failed: " + ", ".join(f"{k} {v}" for k, v in T["claims_failed"].items()) if T["claims_failed"] else "")),
         ("refresh", f"{T['refresh_ok']} ok" + (" · refused: " + ", ".join(f"{k} {v}" for k, v in T["refresh_denied"].items()) if T["refresh_denied"] else "")),
-        ("how early", f"p50 {T['lead_p50']} s before expiry · p5 {T['lead_p5']} s · {T['refresh_late']} after expiry" if T["lead_p50"] is not None else "—"),
+        ("how early", f"p50 {T['lead_p50']} s before expiry · p5 {T['lead_p5']} s · {T['refresh_late']} after expiry"
+                      f" ({T['refresh_late_in_use']} while in use, the rest when the phone came back)" if T["lead_p50"] is not None else "—"),
         ("reuse", f"{T['races']} harmless races · {len(T['thefts'])} theft signals"),
         ("back in", f"{I['n']} interruptions · {I['silent']} silent (p50 {ms_s(I['silent_p50_ms'])}) · {I['qr']} QR · {I['not_back']} not back"),
         ("QR because", ", ".join(f"{k}: {v}" for k, v in I["qr_causes"].items()) or "—"),
