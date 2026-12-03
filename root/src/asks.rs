@@ -139,12 +139,31 @@ pub struct Facts {
     pub now: u64,
 }
 
+/// The question a reply asks, from its first line that BEGINS with `QUESTION:` (markdown bullets
+/// and bold around it allowed): the text after the marker to the end of the reply. `None` when
+/// the marker only appears inside a line — a report that quotes or mentions it ("no `QUESTION:`
+/// line") asks nothing (12-03: one such sentence held a finished review's card `blocked` for 16 h
+/// and woke MAIN to tell the owner a live fix was "never merged"). The one rule for the tree's
+/// cards (tree.rs) and the asks board.
+pub fn question_in(text: &str) -> Option<&str> {
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        let lead = line.len() - line.trim_start_matches([' ', '\t', '*', '_', '-', '#']).len();
+        if line[lead..].starts_with("QUESTION:") {
+            let rest = &text[at + lead + "QUESTION:".len()..];
+            return Some(rest.trim_start_matches(['*', '_']));
+        }
+        at += line.len();
+    }
+    None
+}
+
 /// A report that asks the owner something or says it is blocked.
 pub fn report_blocks(report: &str, needs: &str) -> bool {
     if !needs.trim().is_empty() {
         return true;
     }
-    if report.lines().any(|l| l.trim_start().starts_with("QUESTION:")) {
+    if question_in(report).is_some() {
         return true;
     }
     // "says blocked" = a line that opens with it ("Blocked: rig lock"); a status that merely

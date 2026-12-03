@@ -1033,16 +1033,16 @@ fn fact_status(f: &Facts) -> &'static str {
     match f.outcome {
         "failed" => "failed",
         "aborted" => "aborted",
-        _ if f.reply.contains("QUESTION:") => "blocked",
+        _ if crate::asks::question_in(&f.reply).is_some() => "blocked",
         _ if f.running_kids > 0 => "working",
         _ => "done",
     }
 }
 
 /// The card + event for one finished turn. Deterministic facts override the model:
-/// a failed run is failed, `QUESTION:` is blocked, running sub-sessions mean working.
+/// a failed run is failed, a line that begins with `QUESTION:` is blocked, running sub-sessions mean working.
 async fn digest(st: &AppState, sid: &str, f: &Facts) -> Value {
-    let question = f.reply.find("QUESTION:").map(|i| one_line(&f.reply[i + 9..], 300));
+    let question = crate::asks::question_in(&f.reply).map(|q| one_line(q, 300));
     let mut status = fact_status(f).to_string();
     let first = f.reply.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("(no reply)");
     let mut headline = one_line(first, 140);
@@ -2098,6 +2098,39 @@ mod tests {
         assert!(relays_approval(brief), "second-hand authorization must be detected");
         let clean = "Build the importer in work/import; run the tests; report when done.";
         assert!(!relays_approval(clean));
+    }
+
+    fn turn_facts(reply: &str) -> Facts {
+        Facts {
+            title: "t".into(),
+            profile: "review".into(),
+            brief: String::new(),
+            prev: String::new(),
+            asked: String::new(),
+            reply: reply.into(),
+            tools: Vec::new(),
+            running_kids: 0,
+            outcome: "ok",
+        }
+    }
+
+    /// 12-03 eval R5: a review that quoted the integrator ("no `QUESTION:` line and no \"may I\"")
+    /// was filed `blocked`, its needs the sentence's tail, and stayed so for 16 h; at 03:50 MAIN
+    /// told the owner a live fix was "never merged". Only a line that begins with QUESTION: asks.
+    #[test]
+    fn only_a_line_that_begins_with_question_blocks() {
+        let quoted = "2. **The trigger words came from the brain's digest model, not the integrator.** The integrator wrote \
+            \"If you say yes, I'll make that edit\", with no `QUESTION:` line and no \"may I\" or \"approve\".";
+        assert_eq!(fact_status(&turn_facts(quoted)), "done", "a mention of the marker asks nothing");
+        assert_eq!(crate::asks::question_in(quoted), None);
+        assert_eq!(fact_status(&turn_facts("Report: the prompt says \"QUESTION: X? I suggest Y\".")), "done");
+        for asks in ["all fine\nQUESTION: ship it? I suggest yes", "Done.\n\n**QUESTION:** ship it? I suggest yes", "Done.\n- QUESTION: ship it? I suggest yes", "QUESTION: ship it? I suggest yes"] {
+            assert_eq!(fact_status(&turn_facts(asks)), "blocked", "{asks:?}");
+            assert_eq!(crate::asks::question_in(asks).map(str::trim), Some("ship it? I suggest yes"), "{asks:?}");
+        }
+        // the asks board and the tree read one rule
+        assert!(!crate::asks::report_blocks(quoted, ""));
+        assert!(crate::asks::report_blocks("Done.\n**QUESTION:** ship it?", ""));
     }
 
     /// G3: a wake's digest hint names the reports, and a station digest built from it carries
