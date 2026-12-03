@@ -40,7 +40,20 @@ const CONNECT_MS = 8_000;
 /** after a lost channel: the first retry, and the most it waits between two */
 const RETRY_FIRST_MS = 500;
 const RETRY_MAX_MS = 8_000;
-const REFRESH_EVERY_MS = 12 * 60_000; // access tokens live 15 min (lib/devices.ts)
+/** The bridge binds a peer to the access token its /offer carried (tokens live 15 min,
+ *  lib/devices.ts): from that token's expiry it refuses the peer's requests (401 expired), 30 s
+ *  later it severs the peer. So the page renews RENEW_LEAD_MS (or a fifth of the token's life,
+ *  when shorter) before the token its peer holds runs out — a timer set for that moment, and a
+ *  look every RENEW_CHECK_MS besides. Not "every 12 min from the page's start" (live 12-02: the
+ *  phone loads a new page every few minutes, each went out with the token it found, and one that
+ *  started with 2 min left met the expiry first — its requests refused, then a refresh). */
+const RENEW_LEAD_MS = 3 * 60_000;
+const RENEW_CHECK_MS = 20_000;
+/** after a refused or failed refresh: the next try (the app's own 401 → /pair path decides) */
+const RENEW_RETRY_MS = 60_000;
+/** when the access token in the cookie is due for renewal (this phone's clock, ms) — every page
+ *  of the app reads it: the cookie is httpOnly, only pairing and refresh answers say (`expiresIn`) */
+const RENEW_KEY = 'bifrost.access-renew-at';
 /** A channel can stall and still say "open": live 12-01 21:22:56–21:23:16Z it carried nothing
  *  back for ~20 s before Chrome closed it (ICE consent takes ~20–30 s). Every request meanwhile
  *  waited out the service worker's 4 s and took the trunk's TLS; the voice signal has no such
@@ -91,7 +104,9 @@ class Link {
 
   constructor(
     readonly pc: RTCPeerConnection,
-    private dc: RTCDataChannel
+    private dc: RTCDataChannel,
+    /** when the token this peer is bound to is due for renewal (0: not known — at once) */
+    public renewAt: number
   ) {
     dc.binaryType = 'arraybuffer';
     dc.onmessage = (e) => {
@@ -183,8 +198,11 @@ class Link {
     };
   }
 
-  auth(token: string) {
+  /** rebind the box's peer to a fresh token (due for renewal at `renewAt`) */
+  auth(token: string, renewAt: number) {
+    if (this.dc.readyState !== 'open') return;
     this.send(frame(AUTH, 0, enc.encode(token)));
+    this.renewAt = renewAt;
   }
 
   close() {
@@ -205,6 +223,68 @@ const waiting = () => state === 'connecting' || state === 'reconnecting';
 const listeners = new Set<(s: PinState, why: string) => void>();
 const waiters: Array<() => void> = [];
 let origFetch: typeof fetch | null = null;
+
+// ---- keeping the peer's credential fresh (RENEW_LEAD_MS above) -----------------------------
+
+/** a pairing or refresh answer: when its access token is due for renewal, for every page */
+function noteToken(body: unknown): number {
+  const s = (body as { expiresIn?: unknown } | null)?.expiresIn;
+  if (typeof s !== 'number' || !(s > 0)) return 0;
+  const life = s * 1000;
+  const at = Date.now() + life - Math.min(RENEW_LEAD_MS, life / 5);
+  try {
+    localStorage.setItem(RENEW_KEY, String(at));
+  } catch {
+    /* no storage: this page still knows */
+  }
+  return at;
+}
+
+function storedRenewAt(): number {
+  try {
+    return Number(localStorage.getItem(RENEW_KEY)) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+let renewing: Promise<void> | null = null;
+let renewAfter = 0;
+let renewTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** one refresh at a time; its fresh token → this page's peer */
+function renew(): Promise<void> {
+  renewing ??= (async () => {
+    try {
+      const r = await origFetch!('/api/pair/refresh', { method: 'POST' });
+      const b = r.ok ? await r.json().catch(() => null) : null;
+      const at = noteToken(b);
+      if (typeof b?.accessToken === 'string' && at) link?.auth(b.accessToken, at);
+      else renewAfter = Date.now() + RENEW_RETRY_MS;
+    } catch {
+      renewAfter = Date.now() + RENEW_RETRY_MS;
+    } finally {
+      renewing = null;
+      scheduleRenew();
+    }
+  })();
+  return renewing;
+}
+
+/** renew when this page's peer needs it (its timer, the RENEW_CHECK_MS look, the channel up) */
+function keepFresh() {
+  const now = Date.now();
+  if (state === 'pinned' && link?.up && !renewing && now >= renewAfter && now >= link.renewAt)
+    void renew();
+}
+
+/** the timer for the moment this page's peer is due (a page the phone froze runs it when back) */
+function scheduleRenew() {
+  clearTimeout(renewTimer);
+  if (!link) return;
+  const wait = Math.max(0, link.renewAt - Date.now(), renewAfter - Date.now());
+  renewTimer = setTimeout(keepFresh, wait);
+}
 
 function setState(s: PinState, w = '') {
   state = s;
@@ -288,6 +368,7 @@ async function openLink(pin: Pin): Promise<Link> {
         throw new BoxRefused(`the box refused this phone (${hint?.why || 401})`);
       const f = await origFetch!('/api/pair/refresh', { method: 'POST', signal: ac.signal });
       if (!f.ok) throw new BoxRefused('the box refused this phone (refresh)');
+      noteToken(await f.json().catch(() => null));
       r = await post();
       if (r.status === 401) throw new BoxRefused('the box refused this phone');
     }
@@ -306,7 +387,8 @@ async function openLink(pin: Pin): Promise<Link> {
         done();
       };
     });
-    return new Link(pc, dc);
+    // the peer is bound to the token the /offer carried: the one in the cookie now
+    return new Link(pc, dc, storedRenewAt());
   } catch (e) {
     pc.close();
     throw e;
@@ -333,6 +415,7 @@ function connect(pin: Pin): Promise<void> {
       wasPinned = true;
       retryMs = RETRY_FIRST_MS;
       setState('pinned');
+      scheduleRenew(); // a page that starts with little left on the token renews at once
     } catch (e) {
       link = null;
       const w = e instanceof Error ? e.message : String(e);
@@ -831,8 +914,12 @@ function watchTokens(orig: typeof fetch): typeof fetch {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
       const p = new URL(url, location.href).pathname;
       if (res.ok && (p === '/api/pair/refresh' || p === '/api/pair/claim')) {
-        const t = (await res.clone().json())?.accessToken;
-        if (typeof t === 'string' && link) link.auth(t);
+        const b = await res.clone().json();
+        const at = noteToken(b);
+        if (typeof b?.accessToken === 'string' && link) {
+          link.auth(b.accessToken, at);
+          scheduleRenew();
+        }
       }
     } catch {
       /* not ours to read */
@@ -916,14 +1003,9 @@ export function bootPinned(): void {
     }
   });
   void connect(pin);
-  // keep the box's peer credential fresh (the bridge severs a lapsed one)
-  setInterval(() => {
-    if (state === 'pinned')
-      void origFetch!('/api/pair/refresh', { method: 'POST' }).then(async (r) => {
-        const t = r.ok ? (await r.json().catch(() => null))?.accessToken : null;
-        if (typeof t === 'string' && link) link.auth(t);
-      });
-  }, REFRESH_EVERY_MS);
+  // keep the box's peer credential fresh (the bridge refuses, then severs, a lapsed one): the
+  // timer scheduleRenew() sets, and a look every RENEW_CHECK_MS in case a clock jumped
+  setInterval(keepFresh, RENEW_CHECK_MS);
 }
 
 /** what the pinned peer connection selected (the indicator's detail; tests) */
