@@ -192,3 +192,91 @@ test('another session keeps its "(← MAIN)" turns in the transcript; no session
   await expect(row(page, OK)).toBeVisible();
   await expect(page.getByTestId('session-activity')).toHaveCount(0);
 });
+
+/** Owner 12-03 14:53: "the button to access artifacts on MAIN is gone from the header" — the 12-02
+ *  calm-header change had put it behind the list button. MAIN's artifacts key (with its unseen
+ *  badge, as home's) sits in the header row itself; the list button still hides only the full log
+ *  and the card, and session activity still shows only in the full log. */
+test('MAIN header: the artifacts key + badge show without the list button; the full log stays behind it', async ({
+  page,
+}) => {
+  const now = Date.now();
+  const arts = [1, 2, 3].map((i) => ({
+    name: `a${i}.html`,
+    mtime: now - i * 1000,
+    size: 10,
+    ext: 'html',
+    type: 'html',
+  }));
+  await mockApp(page, { id: 'ses_main', title: '[MAIN]' }, 'main', () => MAIN_TRANSCRIPT, [INBOX]);
+  await page
+    .context()
+    .route('**/api/artifact', (route) =>
+      route.request().method() === 'GET' ? route.fulfill(json(arts)) : route.fallback()
+    );
+  // this phone has opened none of the three: the badge counts them (home's rule)
+  await page.addInitScript(() => localStorage.setItem('oz-artifact-init', '1'));
+  await page.goto('/session/main');
+  await expect(row(page, OWNER)).toBeVisible({ timeout: 20_000 });
+
+  // closed header: the key is there, in the header row, with its badge — nothing opened
+  const head = page.locator('header.oz-head');
+  const toggle = page.getByTestId('head-toggle');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByTestId('head-more')).toHaveCount(0);
+  const key = head.getByTestId('artifacts-key');
+  await expect(key).toBeVisible();
+  await expect(key).toHaveAttribute('href', '/artifacts?from=main');
+  await expect(key.getByTestId('artifact-badge')).toHaveText('3', { timeout: 15_000 });
+  // the full log and the session activity stay behind the list button / the log
+  await expect(page.getByRole('button', { name: 'show the full log' })).toHaveCount(0);
+  for (const s of [LJOOLQ, ASYNC, LAB]) await expect(row(page, s)).toHaveCount(0);
+  // one row with the other header keys, and nothing spills sideways at 412 px or 360 px
+  const [k, t] = await Promise.all([key.boundingBox(), toggle.boundingBox()]);
+  expect(k && t && Math.abs(k.y + k.height / 2 - (t.y + t.height / 2))).toBeLessThan(4);
+  const fits = () =>
+    page.evaluate(() => {
+      const h = document.querySelector('header.oz-head') as HTMLElement;
+      return (
+        h.scrollWidth <= h.clientWidth + 1 && document.documentElement.scrollWidth <= innerWidth
+      );
+    });
+  expect(await fits()).toBe(true);
+  await page.screenshot({ path: 'test-results/session-noise/3-main-header-artifacts.png' });
+  await page.setViewportSize({ width: 360, height: 780 });
+  await expect(key).toBeVisible();
+  expect(await fits()).toBe(true);
+  await page.screenshot({ path: 'test-results/session-noise/4-main-header-artifacts-360.png' });
+
+  // opening the block adds the full log, never a second artifacts key; the activity stays out
+  await toggle.tap();
+  await expect(page.getByTestId('head-more')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'show the full log' })).toBeVisible();
+  await expect(page.getByTestId('artifacts-key')).toHaveCount(1);
+  await expect(page.getByTestId('head-more').getByTestId('artifacts-key')).toHaveCount(0);
+  for (const s of [LJOOLQ, ASYNC, LAB]) await expect(row(page, s)).toHaveCount(0);
+  await page.getByRole('button', { name: 'show the full log' }).tap();
+  await expect(row(page, LJOOLQ).getByTestId('msg-from')).toHaveText(
+    '(← ljoolq friction forensics)'
+  );
+  // closed again: the log key hides, the artifacts key stays
+  await page.getByRole('button', { name: 'hide the full log' }).tap();
+  await toggle.tap();
+  await expect(page.getByTestId('head-more')).toHaveCount(0);
+  await expect(key).toBeVisible();
+});
+
+test('a session on home has no artifacts key, open or closed (only MAIN and other roots carry one)', async ({
+  page,
+}) => {
+  const ASK = turn('user', 'Reply with exactly: worker-ok', {
+    from: { session: 'ses_main', title: '[MAIN]' },
+  });
+  await mockApp(page, { id: 'ses_worker', title: 'worker' }, 'worker', () => [ASK]);
+  await page.goto('/session/worker?id=ses_worker');
+  await expect(row(page, ASK)).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId('artifacts-key')).toHaveCount(0);
+  await page.getByTestId('head-toggle').tap();
+  await expect(page.getByTestId('head-more')).toBeVisible();
+  await expect(page.getByTestId('artifacts-key')).toHaveCount(0);
+});

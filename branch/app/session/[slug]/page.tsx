@@ -484,7 +484,8 @@ export default function SessionView({
   // turns ([inbox] wakes, automation) and each tool call — muted; the clean
   // conversation stays the default
   const [logOn, setLogOn] = useState(false);
-  // the block under the header (artifacts key, full log, card): closed until the list button opens it
+  // the block under the header (full log, card): closed until the list button opens it — the
+  // artifacts key stays in the header row itself (owner 12-03)
   const [headOpen, setHeadOpen] = useState(false);
   const logRef = useRef(false);
   logRef.current = logOn;
@@ -3435,8 +3436,13 @@ export default function SessionView({
             test room ✕
           </button>
         )}
-        {/* the list button reveals / hides what sits under the header: the artifacts key, the full
-            log and the session card (owner 12-02: a calm header, closed by default) */}
+        {/* MAIN's header carries the artifacts key as home's does: same look, badge, target — and
+            a session on another root carries that root's (its files, served from there). Always in
+            the header row, never behind the list button (owner 12-03: "the button to access
+            artifacts on MAIN is gone from the header") */}
+        {artifactsHref && <ArtifactsKey href={artifactsHref} unseen={unseenArts} />}
+        {/* the list button reveals / hides what sits under the header: the full log and the
+            session card (owner 12-02: a calm header, closed by default) */}
         <button
           aria-label={headOpen ? 'hide details' : 'show details'}
           aria-pressed={headOpen}
@@ -3478,9 +3484,6 @@ export default function SessionView({
           its question for you, then the summary (tap: the whole of it) */}
       {headOpen && (
         <div data-testid="head-more" className="flex items-center gap-2 pt-2">
-          {/* MAIN's header carries the artifacts key as home's does: same look, badge, target — and
-            a session on another root carries that root's (its files, served from there) */}
-          {artifactsHref && <ArtifactsKey href={artifactsHref} unseen={unseenArts} />}
           {/* the full log — internal turns + tool calls, muted; tap again for
               the clean conversation */}
           <button

@@ -47,10 +47,13 @@ test('MAIN header: artifacts key, badge = home, opens artifacts, back → MAIN, 
     if (OUT) await page.screenshot({ path: join(OUT, 'before-5-main-header.png') });
     return;
   }
-  await expect(page.getByTestId('artifacts-key')).toHaveCount(0); // closed until the list button opens it
-  await page.getByTestId('head-toggle').tap();
-  const key = page.getByTestId('artifacts-key');
+  // in the header row itself, the list button closed (owner 12-03: "the button to access
+  // artifacts on MAIN is gone from the header"); the full log stays behind the list button
+  await expect(page.getByTestId('head-toggle')).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByTestId('head-more')).toHaveCount(0);
+  const key = page.locator('header.oz-head').getByTestId('artifacts-key');
   await expect(key).toBeVisible();
+  await expect(page.getByRole('button', { name: 'show the full log' })).toHaveCount(0);
   await expect(page.getByTestId('artifact-badge')).toHaveText('3');
   await noOverflow(page);
   if (OUT) await page.screenshot({ path: join(OUT, 'after-5-main-header.png') });
@@ -59,14 +62,15 @@ test('MAIN header: artifacts key, badge = home, opens artifacts, back → MAIN, 
   await expect(page.getByTestId('artifacts-view')).toBeVisible();
   await page.getByTestId('artifacts-back').tap();
   await page.waitForURL(/\/session\/main/, { timeout: 15_000 });
-  await page.getByTestId('head-toggle').tap();
   await expect(page.getByTestId('artifacts-key')).toBeVisible();
-  // another session has none
+  // another session has none, closed or open
   const other = `x-${Date.now() % 100000}`;
   await request.post(`${HOME}/session`, { data: { title: other } });
   await page.goto(`/session/${other}`);
   await expect(page.locator('header.oz-head')).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId('artifacts-key')).toHaveCount(0);
   await page.getByTestId('head-toggle').tap();
+  await expect(page.getByTestId('head-more')).toBeVisible();
   await expect(page.getByTestId('artifacts-key')).toHaveCount(0);
 });
 
@@ -135,8 +139,9 @@ test("a session on another root: its header carries that root's artifacts key", 
     await page.goto(`/session/${n}?id=${row.id}`);
     await expect(page.locator('header.oz-head')).toBeVisible({ timeout: 20_000 });
     await expect(page.getByTestId('session-root-tag')).toHaveCount(0); // the root chip is gone (12-02)
-    await page.getByTestId('head-toggle').tap();
-    const key = page.getByTestId('artifacts-key');
+    // in the header row, the list button closed (owner 12-03)
+    await expect(page.getByTestId('head-toggle')).toHaveAttribute('aria-expanded', 'false');
+    const key = page.locator('header.oz-head').getByTestId('artifacts-key');
     await expect(key, `${n}: that root's artifacts key`).toBeVisible({ timeout: 20_000 });
     await expect(key).toHaveAttribute('href', `/roots/lab/artifacts?from=${n}`);
     await expect(page.getByTestId('artifact-badge')).toHaveText('2', { timeout: 20_000 });
@@ -148,7 +153,6 @@ test("a session on another root: its header carries that root's artifacts key", 
   }
   // the lab MAIN's key: lab's files, listed and served from lab; back → that session
   await page.goto(`/session/main-lab?id=${labMain!.id}`);
-  await page.getByTestId('head-toggle').tap();
   await page.getByTestId('artifacts-key').tap();
   await page.waitForURL(/\/roots\/lab\/artifacts/, { timeout: 15_000 });
   const view = page.getByTestId('artifacts-view');
@@ -160,6 +164,5 @@ test("a session on another root: its header carries that root's artifacts key", 
   if (OUT) await page.screenshot({ path: join(OUT, 'after-8-remote-artifacts.png') });
   await page.getByTestId('artifacts-back').tap();
   await page.waitForURL(/\/session\/main-lab/, { timeout: 15_000 });
-  await page.getByTestId('head-toggle').tap();
   await expect(page.getByTestId('artifacts-key')).toBeVisible();
 });

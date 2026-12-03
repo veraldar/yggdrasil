@@ -190,6 +190,9 @@ test('home: API-made nesting (no cards) renders, swipe deletes the whole family'
 
 test('MAIN: a route tag links to its session; the child shows its card line', async ({ page }) => {
   await page.goto('/session/main?id=ses_t2emain');
+  // MAIN's artifacts key sits in the header row, the list button closed (owner 12-03)
+  await expect(page.getByTestId('head-more')).toHaveCount(0);
+  await expect(page.locator('header.oz-head').getByTestId('artifacts-key')).toBeVisible();
   const link = page.locator('a[data-route]', { hasText: 'Static recipe site' });
   await expect(link).toHaveCount(1); // the one in `code` stays code
   await expect(link).toHaveAttribute('href', '/session/static-recipe-site?id=ses_t2erecipesite');
@@ -224,6 +227,7 @@ test('session header: calm by default — no root chip, no card, no artifacts ke
   await expect(page.getByTestId('session-root-tag')).toHaveCount(0);
   await expect(page.getByTestId('session-card')).toHaveCount(0);
   await expect(page.getByTestId('head-more')).toHaveCount(0);
+  await expect(page.getByTestId('artifacts-key')).toHaveCount(0); // a home session has none (only MAIN / other roots)
   await toggle.tap();
   await expect(toggle).toHaveAttribute('aria-expanded', 'true');
   await expect(page.getByTestId('session-card')).toBeVisible();
