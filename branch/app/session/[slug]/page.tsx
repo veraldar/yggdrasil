@@ -10,7 +10,7 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
-import { useRouter } from 'next/navigation';
+import { useParams, useRouter } from 'next/navigation';
 import { Room, RoomEvent, Track, createAudioAnalyser } from 'livekit-client';
 import Link from 'next/link';
 import { LineIcon, StopSquare } from '@/components/line-icon';
@@ -96,8 +96,10 @@ import { voiceRoom } from '@/lib/voice-tts';
 import { HOME_ROOT_KEY, type Tree as RootsTree } from '@/components/roots-sheet';
 import {
   type WorldId,
+  cacheSessionRoot,
   cacheTreeThemes,
   cachedRootTheme,
+  cachedSessionRoot,
   chosenWorld,
   useScopedTheme,
 } from '@/lib/worlds';
@@ -345,6 +347,8 @@ export default function SessionView({
 }) {
   const router = useRouter();
   const [slug, setSlug] = useState('');
+  // the route's own slug, there at the first render (`slug` waits for the params promise)
+  const routeSlug = useParams<{ slug?: string }>()?.slug ?? '';
   // the artifacts key in MAIN's header: what this phone has not opened (as home counts it)
   const [unseenArts, setUnseenArts] = useState(0);
   const onMain = isMainSlug(slug);
@@ -472,6 +476,9 @@ export default function SessionView({
   // line under the header) and, in MAIN, the sessions its `→ <title>` route
   // tags link to. Re-read as the transcript grows and runs start/end
   const [tree, setTree] = useState<TreeRow[]>([]);
+  // the slug `tree` was fetched for ('' = none yet): until then the session's computer is the
+  // server's word at load (the remote world below)
+  const [treeSlug, setTreeSlug] = useState('');
   const [cardOpen, setCardOpen] = useState(false);
   // the full log (header key): everything the brain recorded — internal
   // turns ([inbox] wakes, automation) and each tool call — muted; the clean
@@ -873,7 +880,9 @@ export default function SessionView({
     fetch('/api/tree', { cache: 'no-store', signal: AbortSignal.timeout(10_000) })
       .then((r) => (r.ok ? r.json() : null))
       .then((rows) => {
-        if (live && Array.isArray(rows)) setTree(rows as TreeRow[]);
+        if (!live || !Array.isArray(rows)) return;
+        setTree(rows as TreeRow[]);
+        setTreeSlug(slug);
       })
       .catch(() => {}); // no tree (opencode, old brain): nothing new shows
     return () => {
@@ -891,7 +900,8 @@ export default function SessionView({
   // Decision 3: a session that lives on another computer names it, and wears its world when one
   // was picked for it (none picked: the app's own world, like every page — lib/worlds.ts)
   const [homeRoot, setHomeRoot] = useState('');
-  const [remoteWorld, setRemoteWorld] = useState<WorldId | null>(null);
+  // undefined until the first layout effect: the pre-paint's world stays (lib/worlds.ts)
+  const [remoteWorld, setRemoteWorld] = useState<WorldId | null | undefined>(undefined);
   useEffect(() => {
     try {
       setHomeRoot(localStorage.getItem(HOME_ROOT_KEY) || '');
@@ -900,12 +910,21 @@ export default function SessionView({
     }
   }, []);
   const sessionRoot = me?.card?.root && me.card.root !== homeRoot ? me.card.root : null;
-  useEffect(() => {
-    if (!sessionRoot) {
-      setRemoteWorld(null);
+  // until this view's own /api/tree answer, the computer it lives on is the server's word at load
+  // (app/session/[slug]/layout.tsx seeds it; the route's slug is there at once, `slug` only after
+  // the params promise): its world is on from the first paint, never home's first (owner 12-03)
+  const treeHere = !!slug && treeSlug === slug;
+  useLayoutEffect(() => {
+    if (!treeHere) {
+      const r = cachedSessionRoot(routeSlug);
+      setRemoteWorld(r ? cachedRootTheme(r) : null);
       return;
     }
-    setRemoteWorld(cachedRootTheme(sessionRoot));
+    cacheSessionRoot(slug, sessionRoot);
+    setRemoteWorld(sessionRoot ? cachedRootTheme(sessionRoot) : null);
+  }, [treeHere, routeSlug, slug, sessionRoot]);
+  useEffect(() => {
+    if (!sessionRoot) return;
     let live = true;
     fetch('/api/roots', { cache: 'no-store' })
       .then((r) => (r.ok ? (r.json() as Promise<RootsTree>) : null))
