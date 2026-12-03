@@ -2916,6 +2916,36 @@ mod dtls_load {
         open: bool,
         got: Vec<u8>,
         closed: bool,
+        /// Firefox's default (`media.peerconnection.ice.loopback=false`): a binding success whose
+        /// XOR-MAPPED-ADDRESS is loopback is dropped, so that check never succeeds
+        drop_loopback_mapped: bool,
+        /// the XOR-MAPPED-ADDRESS of every binding success the bridge sent over ICE-TCP
+        mapped: Vec<SocketAddr>,
+    }
+
+    /// The XOR-MAPPED-ADDRESS of a STUN binding success (RFC 8489 §14.2), if `f` is one.
+    fn stun_mapped(f: &[u8]) -> Option<SocketAddr> {
+        if f.len() < 20 || f[0..2] != [0x01, 0x01] || f[4..8] != [0x21, 0x12, 0xA4, 0x42] {
+            return None;
+        }
+        let end = (20 + u16::from_be_bytes([f[2], f[3]]) as usize).min(f.len());
+        let mut p = 20;
+        while p + 4 <= end {
+            let (t, l) = (u16::from_be_bytes([f[p], f[p + 1]]), u16::from_be_bytes([f[p + 2], f[p + 3]]) as usize);
+            let v = f.get(p + 4..p + 4 + l)?;
+            if t == 0x0020 && l >= 8 {
+                let port = u16::from_be_bytes([v[2], v[3]]) ^ 0x2112;
+                // the address is XORed with the magic cookie (v4) or cookie + transaction id (v6)
+                let ip = match v[1] {
+                    1 => IpAddr::from(std::array::from_fn::<u8, 4, _>(|i| v[4 + i] ^ f[4 + i])),
+                    2 if l >= 20 => IpAddr::from(std::array::from_fn::<u8, 16, _>(|i| v[4 + i] ^ f[4 + i])),
+                    _ => return None,
+                };
+                return Some(SocketAddr::new(ip, port));
+            }
+            p += 4 + l.div_ceil(4) * 4;
+        }
+        None
     }
 
     impl Phone {
@@ -2946,7 +2976,18 @@ mod dtls_load {
             assert!(status.starts_with('2'), "offer refused: {status} {body}");
             let answer: str0m::change::SdpAnswer = serde_json::from_str(&body).unwrap();
             rtc.sdp_api().accept_answer(pending, answer).unwrap();
-            Phone { rtc, wire, local, buf: vec![0u8; 65536], tun, open: false, got: vec![], closed: false }
+            Phone {
+                rtc,
+                wire,
+                local,
+                buf: vec![0u8; 65536],
+                tun,
+                open: false,
+                got: vec![],
+                closed: false,
+                drop_loopback_mapped: false,
+                mapped: vec![],
+            }
         }
 
         fn pump(&mut self) {
@@ -2970,7 +3011,14 @@ mod dtls_load {
                         if rbuf.len() < 2 + n {
                             break;
                         }
-                        inputs.push((Protocol::Tcp, *advertised, rbuf.drain(..2 + n).skip(2).collect()));
+                        let f: Vec<u8> = rbuf.drain(..2 + n).skip(2).collect();
+                        if let Some(m) = stun_mapped(&f) {
+                            self.mapped.push(m);
+                            if self.drop_loopback_mapped && m.ip().is_loopback() {
+                                continue;
+                            }
+                        }
+                        inputs.push((Protocol::Tcp, *advertised, f));
                     }
                 }
             }
@@ -3039,6 +3087,21 @@ mod dtls_load {
     /// Returns the seconds it took and the DTLS records the bridge refused meanwhile.
     fn run(upload: bool, tcp: bool) -> (f64, u64) {
         count_dtls_refusals();
+        let (h, tok, dir, advertised) = rig(tcp);
+        let wire = tcp.then(|| (h.ice_listen.expect("the bridge's ICE-TCP listener"), advertised));
+        let mut phone = Phone::connect(h.http, &tok, wire);
+        let t_open = Instant::now();
+        while !phone.open {
+            assert!(t_open.elapsed() < Duration::from_secs(15), "the tun channel never opened");
+            phone.pump();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        load(phone, upload, tcp, dir)
+    }
+
+    /// A bridge with one device token (an upstream that counts / serves TOTAL bytes), its ICE-TCP
+    /// listener on when `tcp`: (the bridge, the token, its temp dir, the advertised ICE-TCP address).
+    fn rig(tcp: bool) -> (BridgeHandle, String, std::path::PathBuf, SocketAddr) {
         let up = upstream();
         let dir = std::env::temp_dir().join(format!("bfn-dtls-load-{}", uuid_like()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -3090,15 +3153,11 @@ mod dtls_load {
             tunnel: Some(dial),
         })
         .unwrap();
-        let wire = tcp.then(|| (h.ice_listen.expect("the bridge's ICE-TCP listener"), advertised));
-        let mut phone = Phone::connect(h.http, &tok, wire);
-        let t_open = Instant::now();
-        while !phone.open {
-            assert!(t_open.elapsed() < Duration::from_secs(15), "the tun channel never opened");
-            phone.pump();
-            std::thread::sleep(Duration::from_millis(2));
-        }
+        (h, tok, dir, advertised)
+    }
 
+    /// TOTAL bytes up (`upload`) or down through an open channel: (seconds, DTLS records refused).
+    fn load(mut phone: Phone, upload: bool, tcp: bool, dir: std::path::PathBuf) -> (f64, u64) {
         let head = if upload {
             format!("POST /upload HTTP/1.1\r\nHost: box\r\nContent-Length: {TOTAL}\r\n\r\n")
         } else {
@@ -3155,6 +3214,50 @@ mod dtls_load {
         let _one = serial();
         let (_, refused) = run(false, false);
         assert_eq!(refused, 0, "the bridge's DTLS engine refused {refused} records under load");
+    }
+
+    /// ljoolq 12-03: relayed ICE-TCP reaches the bridge from a LOOPBACK socket (the trunk link, the
+    /// ap dial-out). A bridge that answers the binding request with that socket as XOR-MAPPED-ADDRESS
+    /// loses every Firefox: its default (`media.peerconnection.ice.loopback=false`) drops the answer,
+    /// the check never succeeds and the pinned channel never opens ("your computer did not answer").
+    #[test]
+    fn a_firefox_like_phone_opens_the_channel_over_ice_tcp() {
+        let _one = serial();
+        let (h, tok, dir, advertised) = rig(true);
+        let mut phone = Phone::connect(h.http, &tok, Some((h.ice_listen.expect("the ICE-TCP listener"), advertised)));
+        phone.drop_loopback_mapped = true;
+        let t_open = Instant::now();
+        while !phone.open {
+            assert!(
+                t_open.elapsed() < Duration::from_secs(15),
+                "the tun channel never opened for a Firefox-like phone; the bridge reported {:?}",
+                phone.mapped
+            );
+            phone.pump();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(!phone.mapped.is_empty(), "no binding success crossed ICE-TCP");
+        assert!(phone.mapped.iter().all(|a| !a.ip().is_loopback()), "a loopback XOR-MAPPED-ADDRESS: {:?}", phone.mapped);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A bridge for a REAL browser (`sim/ice-tcp-browser-e2e.sh`): `rig(true)` kept up for
+    /// $BFN_RIG_SECS seconds (default 120); its addresses and device token go to $BFN_RIG_OUT (JSON).
+    #[test]
+    #[ignore]
+    fn browser_rig() {
+        let (h, tok, dir, advertised) = rig(true);
+        let out = std::env::var("BFN_RIG_OUT").expect("BFN_RIG_OUT: where the rig's addresses go");
+        let j = serde_json::json!({
+            "http": h.http.to_string(),
+            "ice": h.ice_listen.expect("the ICE-TCP listener").to_string(),
+            "advertised": advertised.to_string(),
+            "token": tok,
+        });
+        std::fs::write(&out, j.to_string()).unwrap();
+        let secs = std::env::var("BFN_RIG_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(120);
+        std::thread::sleep(Duration::from_secs(secs));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
