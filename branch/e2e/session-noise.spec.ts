@@ -4,9 +4,11 @@ import { type Page, devices, expect, test } from '@playwright/test';
  *  showed up in MAIN's chat on ap.veraldar.org: what a session sends the coordinator is work
  *  traffic, not the owner's conversation. MAIN shows the owner's own turns and the coordinator's
  *  replies; a turn another session wrote ("(← title)", here or on another root) or one the brain
- *  relayed ("(auto)": ASYNC-DONE) is hidden until the owner taps "session activity" — nothing is
- *  deleted, the key shows it again. Other sessions keep their "(← MAIN)" turns (they are the
- *  work those sessions do). Fully hermetic: every API call the page makes is mocked here.
+ *  relayed ("(auto)": ASYNC-DONE) stays out of the transcript and shows only in the full log
+ *  (owner 12-03: "hide it by default, and only if I click on [the log button] — this is part of
+ *  the logs for me"): no key of its own anywhere, nothing deleted. Other sessions keep their
+ *  "(← MAIN)" turns (they are the work those sessions do). Fully hermetic: every API call the
+ *  page makes is mocked here.
  *  Run: npx playwright test -c playwright.session-noise.config.ts */
 test.use({ ...devices['Pixel 7'] });
 
@@ -20,6 +22,7 @@ type T = {
   from?: { session: string; title: string; root?: string };
   auto?: boolean;
   done?: boolean;
+  internal?: boolean;
 };
 
 const T0 = Date.now() - 60 * 60_000;
@@ -58,6 +61,8 @@ const LAB = turn('user', '[lead] lab report: the theme route is in.', {
 });
 const LAB_ANSWER = turn('assistant', 'The lab has the theme route now.', { parent: LAB.id });
 const MAIN_TRANSCRIPT = [OWNER, ACK, LJOOLQ, ANSWER, ASYNC, ASYNC_ANSWER, LAB, LAB_ANSWER];
+// what only the full log carries (?log=1 → the brain's ?internal=1): an [inbox] wake
+const INBOX = turn('user', '[inbox] 1 report waiting', { auto: true, internal: true });
 
 const json = (body: unknown, status = 200) => ({
   status,
@@ -65,12 +70,20 @@ const json = (body: unknown, status = 200) => ({
   body: JSON.stringify(body),
 });
 
-/** the page's world: a session record, its transcript (swappable), a catch-all */
-async function mockApp(page: Page, record: { id: string; title: string }, slug: string, list: () => T[]) {
+/** the page's world: a session record, its transcript (swappable; `log` = what ?log=1 adds),
+ *  a catch-all */
+async function mockApp(
+  page: Page,
+  record: { id: string; title: string },
+  slug: string,
+  list: () => T[],
+  log: T[] = []
+) {
   await page.context().route('**/api/**', (route) => route.fulfill(json({})));
   await page.context().route('**/api/session/*/messages*', (route) => {
     if (route.request().method() !== 'GET') return route.fulfill(json({ queued: true }));
-    const l = list();
+    const full = new URL(route.request().url()).searchParams.get('log') === '1';
+    const l = full ? [...list(), ...log].sort((a, b) => a.time - b.time) : list();
     const last = l[l.length - 1];
     return route.fulfill({
       headers: {
@@ -90,8 +103,8 @@ async function mockApp(page: Page, record: { id: string; title: string }, slug: 
 
 const row = (page: Page, t: T) => page.locator(`[data-mid="${t.id}"]`);
 
-test('MAIN hides what sessions send; the coordinator replies stay; one key shows them', async ({ page }) => {
-  await mockApp(page, { id: 'ses_main', title: '[MAIN]' }, 'main', () => MAIN_TRANSCRIPT);
+test('MAIN keeps what sessions send out of the transcript; only the full log shows it', async ({ page }) => {
+  await mockApp(page, { id: 'ses_main', title: '[MAIN]' }, 'main', () => MAIN_TRANSCRIPT, [INBOX]);
   await page.goto('/session/main');
 
   // the owner's conversation: their turn and every coordinator reply
@@ -102,30 +115,36 @@ test('MAIN hides what sessions send; the coordinator replies stay; one key shows
   for (const s of [LJOOLQ, ASYNC, LAB]) await expect(row(page, s)).toHaveCount(0);
   await expect(page.getByTestId('msg-from')).toHaveCount(0);
   await expect(page.getByText('INTERIM — retry is ready')).toHaveCount(0);
+  // no key of its own (owner 12-03): the 12-02 "session activity N" pill is gone
+  await expect(page.getByTestId('session-activity')).toHaveCount(0);
+  await expect(page.getByText(/session activity/i)).toHaveCount(0);
   await page.screenshot({ path: 'test-results/session-noise/1-main-default.png' });
 
-  // the key says how much is hidden; a tap shows it, in place, with its sender
-  const key = page.getByTestId('session-activity');
-  await expect(key).toBeVisible();
-  await expect(key).toHaveAttribute('aria-pressed', 'false');
-  await expect(key).toContainText('3');
-  await key.tap();
-  await expect(key).toHaveAttribute('aria-pressed', 'true');
+  // the list button opens the header block: still no pill, no per-writer strip (owner 11-20) —
+  // and the activity stays out until the log itself is open
+  await page.getByTestId('head-toggle').tap();
+  await expect(page.getByTestId('head-more')).toBeVisible();
+  await expect(page.getByText(/session activity/i)).toHaveCount(0);
+  await expect(page.getByTestId('who-filter')).toHaveCount(0);
+  for (const s of [LJOOLQ, ASYNC, LAB]) await expect(row(page, s)).toHaveCount(0);
+
+  // the full log: the brain's whole record — the activity with its sender, in transcript order
+  const logKey = page.getByRole('button', { name: 'show the full log' });
+  await logKey.tap();
+  await expect(row(page, INBOX)).toBeVisible(); // the log view is what is on screen
   await expect(row(page, LJOOLQ).getByTestId('msg-from')).toHaveText('(← ljoolq friction forensics)');
   await expect(row(page, LAB).getByTestId('msg-from')).toHaveText('(← lead · omarchy-lab)');
   await expect(row(page, ASYNC).locator('.oz-who')).toContainText('(auto)');
-  // in transcript order: the report sits right above the answer to it
   const order = await page.locator('[data-mid]').evaluateAll((els) => els.map((e) => e.getAttribute('data-mid')));
-  expect(order).toEqual(MAIN_TRANSCRIPT.map((t) => t.id));
-  await page.screenshot({ path: 'test-results/session-noise/2-main-revealed.png' });
+  expect(order).toEqual([...MAIN_TRANSCRIPT, INBOX].sort((a, b) => a.time - b.time).map((t) => t.id));
+  await page.screenshot({ path: 'test-results/session-noise/2-main-full-log.png' });
 
-  // tap again: back to the owner's conversation
-  await key.tap();
-  await expect(key).toHaveAttribute('aria-pressed', 'false');
+  // the log closed: back to the owner's conversation
+  await page.getByRole('button', { name: 'hide the full log' }).tap();
+  await expect(row(page, INBOX)).toHaveCount(0);
   for (const s of [LJOOLQ, ASYNC, LAB]) await expect(row(page, s)).toHaveCount(0);
   await expect(row(page, ANSWER)).toBeVisible();
-  // MAIN still has no per-writer strip (owner 11-20)
-  await expect(page.getByTestId('who-filter')).toHaveCount(0);
+  await expect(page.getByText(/session activity/i)).toHaveCount(0);
 });
 
 test('a session arriving while the owner reads up rings no "new messages" — a reply does', async ({ page }) => {
@@ -162,7 +181,7 @@ test('a session arriving while the owner reads up rings no "new messages" — a 
   await expect(page.getByTestId('new-below')).toBeVisible({ timeout: 10_000 });
 });
 
-test('another session keeps its "(← MAIN)" turns and has no session-activity key', async ({ page }) => {
+test('another session keeps its "(← MAIN)" turns in the transcript; no session-activity key', async ({ page }) => {
   const ASK = turn('user', 'Reply with exactly: worker-ok', {
     from: { session: 'ses_main', title: '[MAIN]' },
   });
