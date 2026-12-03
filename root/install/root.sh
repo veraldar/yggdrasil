@@ -36,7 +36,9 @@
 #                           with no version given, is the LATEST PUBLISHED release)
 #   --yes / -y              do not ask (approval on the phone is still needed)
 #
-# Exit: 0 joined and running · 3 refused · 4 expired · 64 usage · 1 anything else.
+# Exit: 0 joined, running and linked to the trunk · 3 refused · 4 expired · 7 this computer was removed from
+#       the trunk (nothing started: run --rejoin) · 8 joined and started, but the link to the trunk is not up
+#       within 30 s (YGG_ROOT_LINK_WAIT) · 64 usage · 1 anything else.
 set -euo pipefail
 umask 077
 
@@ -59,7 +61,7 @@ TRUNK_KEY_BAKED='@TRUNK_KEY@'
 say()  { printf '\033[1m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m!!\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[1;31mxx\033[0m  %s\n' "$1" >&2; exit "${2:-1}"; }
-usage() { sed -n '2,42p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,44p' "$0" | sed 's/^# \{0,1\}//'; }
 
 ARGS=("$@")
 # Hard guard: this script re-execs itself at most twice (into the unpacked release, then --update into
@@ -394,6 +396,22 @@ case $TRUNK in *[!A-Za-z0-9:/._~%@+-]*) die "--trunk: unexpected characters in $
 if [ $JOINED = 1 ] && [ "$TRUNK" != "$(confget TRUNK)" ]; then
   die "this root belongs to $(confget TRUNK) — to join $TRUNK instead, first: bash root.sh --uninstall" 64
 fi
+# The command that runs this installer again, as most people got it: piped from the trunk. Never `bash root.sh`
+# or `bash "$0"`: after `curl … | bash` there is no root.sh in their folder, and $0 is the unpacked release's copy.
+# -y: a piped script has no terminal to ask on (--rejoin and --uninstall ask first).
+again() { printf 'curl -fsSL %s/install/root.sh | bash%s' "$TRUNK" "${1:+ -s -- $*}"; }
+# A computer the trunk removed (the bridge's own word, trunk-state.json link.state = revoked): the trunk refuses
+# its keys for good. Stop here — before anything is written or started — and say the one command that works.
+removed() { # [WHEN] — the removed computer's words, then exit 7
+  printf '\033[1;31mxx\033[0m  %s\n' "this computer was removed from $TRUNK${1:+ $1} — the trunk refuses its old keys, so it cannot come back as root $(confget ROOT_ID)." >&2
+  printf '    %s\n' "To join again as a new root (you approve it on your phone; this computer's data and model key stay):" "" \
+    "    $(again --rejoin -y)" "" >&2
+  exit 7
+}
+if [ $JOINED = 1 ] && [ $REJOIN = 0 ] &&
+   [ "$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["link"]["state"])' "$STATEF" 2>/dev/null || true)" = revoked ]; then
+  removed "(nothing was started)"
+fi
 HOSTN=${HOSTNAME:-$(uname -n)}; HOSTN=${HOSTN%%.*}
 [ -n "$NAME" ] || NAME=$(confget NAME)
 [ -n "$NAME" ] || NAME=$(printf '%s' "$HOSTN" | tr -c 'A-Za-z0-9._-' '-' | cut -c1-48)
@@ -537,13 +555,8 @@ HELPER=$BIN/rootjoin-v1.py
 copy "$HERE/rootjoin-v1.py" "$HELPER" 755
 
 if [ $JOINED = 1 ]; then
-  # the bridge's own word on the link (trunk-state.json, link.state): revoked = the trunk removed us
-  LINK_STATE=$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["link"]["state"])' "$STATEF" 2>/dev/null || true)
-  if [ "$LINK_STATE" = revoked ]; then
-    say "this computer was removed from $TRUNK — to join again: bash root.sh --rejoin"
-  else
-    say "already joined: root $(confget ROOT_ID) of $TRUNK (no new enrollment; --uninstall to leave; if the trunk removed this computer: bash root.sh --rejoin)"
-  fi
+  # (a removed computer stopped above, before anything was written)
+  say "already joined: root $(confget ROOT_ID) of $TRUNK (no new enrollment; --uninstall to leave; if the trunk removed this computer: $(again --rejoin -y))"
 else
   say "asking $TRUNK to let this computer join as \"$NAME\" ($OS, host $HOSTN)"
   "$PY" "$HELPER" enroll --state "$DIR" --trunk "$TRUNK" --name "$NAME" --os "$OS" --host "$HOSTN" \
@@ -904,6 +917,8 @@ start_all() {
 # a root whose pieces shared a port (1.1.0: cc-live on the app's): stop them all first, so the app finds
 # its port free when everything starts again
 if [ $START = 1 ] && [ -n "$PORTS_MOVED" ] && [ -f "$DIR/root.json" ]; then stop_services; fi
+# the link line below believes only what the bridge wrote from here on (ms; an old file may still say "up")
+T_START=$("$PY" -c 'import time; print(int(time.time() * 1000))')
 start_all
 
 # ------------------------------------------------------------------------- 7. health
@@ -912,7 +927,6 @@ if [ $START = 1 ]; then
   wait_http() { local c=000 u=$1; for _ in $(seq "${2:-30}"); do c=$(curl -s -o /dev/null -m 3 -w '%{http_code}' "$u" 2>/dev/null || true); [ "$c" = 200 ] && break; sleep 1; done; echo "$c"; }
   if [ "$(wait_http "http://127.0.0.1:$BRAIN_PORT/root" 30)" = 200 ]; then say "  brain   http://127.0.0.1:$BRAIN_PORT/root → 200"
   else warn "  brain   not answering yet (model set? $DIR/brain.env)"; fi
-  [ -f "$STATEF" ] && say "  trunk   link $(sed -n 's/.*"state": *"\([a-z]*\)".*/\1/p' "$STATEF" | head -1) (trunk-state.json)"
   if have app; then
     # The app's port is what the trunk relays your phone to (bridge.toml upstream). Only the app's own
     # answer counts: /api/build naming THIS install's build. Anything else there (cc-live's 401 "not
@@ -945,15 +959,64 @@ if [ $START = 1 ]; then
         printf '    %s\n' "Your phone would get that answer, not the app. Free that port, or give the app another one:" \
           "bash root.sh --app-port <a free port>   (this root's other ports: brain $BRAIN_PORT, librarian $LIB_PORT, cc-live $CCLIVE_PORT, bridge $BRIDGE_PORT-$((BRIDGE_PORT + 4)))" >&2
       fi
-      printf '    %s\n' "The join is kept (root $ROOT_ID); run root.sh again once it is fixed." >&2
+      printf '    %s\n' "The join is kept (root $ROOT_ID); once it is fixed, run the installer again: $(again)" >&2
       exit 1
     fi
   fi
+  # The link to the trunk: the bridge's own word (trunk-state.json, rewritten on every change and at least
+  # every 10 s), read until it is "up" or "revoked", for YGG_ROOT_LINK_WAIT s (default 30). Only what the
+  # bridge wrote after this run started counts: a restarted bridge begins at "down", but its old file may still
+  # say "up" (3 Dec: "link connecting…" read once, a second before the link came up). Only "up" earns the banner.
+  link_now() { # → "STATE SECONDS-IN-IT" written at or after T_START · "stale 0" (not since) · "none 0" (no file)
+    "$PY" - "$STATEF" "$T_START" <<'PY' 2>/dev/null || echo "none 0"
+import json, sys, time
+try:
+    link = json.load(open(sys.argv[1]))["link"]
+except Exception:
+    print("none 0"); sys.exit()
+if int(link.get("written") or 0) < int(sys.argv[2]):
+    print("stale 0"); sys.exit()
+print("%s %d" % (link.get("state") or "none", max(0, time.time() - int(link.get("since") or 0) / 1000)))
+PY
+  }
+  LINK=none LINK_FOR=0 LINK_WAIT=${YGG_ROOT_LINK_WAIT:-30}
+  for _ in $(seq "$LINK_WAIT"); do
+    read -r LINK LINK_FOR < <(link_now)
+    case $LINK in up|revoked) break ;; esac
+    sleep 1
+  done
+  [ "$LINK" = up ] || { read -r LINK LINK_FOR < <(link_now); }
+  case $LINK in
+    up) say "  trunk   link up to $TRUNK (trunk-state.json)" ;;
+    revoked) removed "(its bridge was refused just now)" ;;
+    *)
+      case $LINK in
+        none) WHY="the bridge has written no trunk-state.json ($STATEF)" ;;
+        stale) WHY="the bridge has not written trunk-state.json since it was started (is it running?)" ;;
+        *) WHY="the bridge says \"$LINK\" (for $LINK_FOR s)" ;;
+      esac
+      if [ "$SUP" = systemd ]; then BLOG="journalctl --user -u yggdrasil-root-bridge -n 30"; LAST=$(journalctl --user -u yggdrasil-root-bridge -n 200 -o cat --no-pager 2>/dev/null | grep 'trunk:' | tail -1 || true)
+      else BLOG="tail -n 30 $LOG/bridge.log"; LAST=$(grep 'trunk:' "$LOG/bridge.log" 2>/dev/null | tail -1 || true); fi
+      printf '\033[1;31mxx\033[0m  %s\n' "joined and started, but the link to $TRUNK is not up after $LINK_WAIT s: $WHY." >&2
+      [ -n "$LAST" ] && printf '    %s\n' "the bridge's last word: ${LAST#"${LAST%%[![:space:]]*}"}" >&2
+      printf '    %s\n' "Your phone cannot reach this computer until it is. The bridge keeps trying by itself." \
+        "Check: does the trunk answer from here?   curl -sS -o /dev/null -w '%{http_code}\\n' $TRUNK/t/state   (200)" \
+        "       the bridge's log:                  $BLOG" \
+        "The join is kept (root $ROOT_ID). Once the link is up, the installer says so: $(again)" >&2
+      exit 8
+      ;;
+  esac
 fi
 
 # ------------------------------------------------------------------------------- the end
 line() { printf '%s\n' "────────────────────────────────────────────────────────────────────────────────"; }
 line
+if [ $START = 0 ]; then   # nothing runs, so nothing is linked: no "This computer is a root" banner
+  printf ' %s\n' "Written, not started (--no-start): root $ROOT_ID of $TRUNK, in $DIR." \
+    "Start it with $BIN/start, then check the link: $(again)"
+  line
+  exit 0
+fi
 cat <<EOF
  This computer is a root of your tree: $TRUNK
 

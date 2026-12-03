@@ -15,6 +15,15 @@
 #   r  the same 1.1.0 install, healed by `root.sh --rejoin -y` (the owner's morning path)
 #   b  fresh install while 4180 and 4182 are busy (another program): ports still all different
 #   l  --app-port on a port another program answers: exit 1, says so, no "This computer is a root"
+# The installer's honesty about the link (12-03 ljoolq breaks #2 and #3). The fake bridge writes trunk-state.json
+# the way the real one does (v1/state.rs: "down" at its start, then "connecting", then RPU_LINK's state; rewritten
+# every second, `written` in ms), so root.sh reads exactly what it reads on a real root:
+#   s  the link comes up 3 s after the start: root.sh waits for it, says "link up", exit 0 + the banner
+#   n  the link never comes up: exit 8 within YGG_ROOT_LINK_WAIT, the state named, what to do, no banner
+#   v  a removed computer (trunk-state.json says revoked) re-runs root.sh: exit 7 before anything is started or
+#      written, no banner, the exact `curl … | bash -s -- --rejoin -y` line
+#   k  removed while it was off (the file still says "up" from before): the bridge is refused after the start →
+#      exit 7, no banner (the old "up" never counts)
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 if [ -z "${RPU_IN_NS:-}" ]; then
@@ -25,7 +34,7 @@ if [ -z "${RPU_IN_NS:-}" ]; then
   if [ -n "${OLD_ROOT_SH:-}" ]; then cp "$OLD_ROOT_SH" "$W/root-old.sh"
   else git -C "$ROOT" show v1.1.0:root/install/root.sh >"$W/root-old.sh" 2>/dev/null || rm -f "$W/root-old.sh"; fi
   fail=0
-  for c in ${RPU_CASES:-f h r b l}; do
+  for c in ${RPU_CASES:-f h r b l s n v k}; do
     RPU_IN_NS=1 RPU_W=$W RPU_ROOT=$ROOT unshare -rn bash "$0" "$c"; rc=$?
     [ $rc = 0 ] || fail=$((fail + rc))
   done
@@ -72,7 +81,8 @@ case ${1:-} in
   root-key) [ -f "$2" ] || echo rk >"$2"; echo 'public_key = "unit-root-pub"' ;;
   wg-key) [ -f "$2" ] || echo wgpriv >"$2"; echo 'public_key = "unit-wg-pub"' ;;
   dtls-id) [ -f "$2" ] || echo '{}' >"$2"; echo 'fingerprint = "sha-256 AA:BB"' ;;
-  bridge|wg) exec sleep 100000 ;;
+  bridge) exec python3 @FAKE_BRIDGE@ "$@" ;;
+  wg) exec sleep 100000 ;;
   *) echo "usage: bifrost-net <cmd>"; exit 2 ;;
 esac
 SH
@@ -107,6 +117,33 @@ class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 HTTPServer((os.environ.get("HOST", "127.0.0.1"), int(os.environ["PORT"])), H).serve_forever()
 PY
+  cat >"$R/bin/fake-bridge.py" <<'PY'
+#!/usr/bin/env python3
+# stub bridge: trunk-state.json as the real bridge writes it (v1/state.rs) — "down" at once, "connecting",
+# then RPU_LINK = "STATE [AFTER_S]" (up | connecting | down | revoked); rewritten every second, atomically.
+import json, os, re, sys, time
+toml = open(sys.argv[sys.argv.index("-c") + 1]).read()
+path = re.search(r'^state_file = "(.*)"$', toml, re.M).group(1)
+want = (os.environ.get("RPU_LINK") or "up 0.3").split()
+target, after = want[0], float(want[1]) if len(want) > 1 else 0.0
+ms = lambda: int(time.time() * 1000)
+cur = {"state": "down", "since": ms()}
+def write():
+    d = {"version": 1, "trunk": {"url": "http://127.0.0.1:9", "trunk_id": "", "trunk_key": "unit-trunk-key"},
+         "root": {"id": "rt_unitports", "name": ""}, "link": dict(cur, written=ms()), "keys": [], "kill_epoch": 0,
+         "lockdown": False, "deny": [], "directory": None, "vapid_public": None}
+    open(path + ".tmp", "w").write(json.dumps(d, indent=2) + "\n"); os.replace(path + ".tmp", path)
+def go(state):
+    if cur["state"] != state: cur.update(state=state, since=ms())
+    write()
+t0 = time.time()
+go("down"); time.sleep(0.1); go("connecting")
+while True:
+    if time.time() - t0 >= after: go(target)
+    else: write()
+    time.sleep(1 if time.time() - t0 >= after else 0.1)
+PY
+  sed -i "s|@FAKE_BRIDGE@|'$R/bin/fake-bridge.py'|" "$R/bin/bifrost-net"
   chmod 755 "$R/bin/"* "$R/root/install/rootjoin-v1.py"
 }
 printf 'YGG_UPSTREAM_BASE_URL=http://127.0.0.1:9\nYGG_UPSTREAM_STYLE=anthropic\nYGG_UPSTREAM_API_KEY=unit\nYGG_UPSTREAM_MODEL=unit\n' >"$C/model.env"
@@ -114,8 +151,26 @@ run() { # WHICH(new|old) DIR ARGS… — root.sh of a fake release, bounded, no 
   local which=$1 d=$2; shift 2
   [ -d "$C/rel-$which" ] || rel "$C/rel-$which" "$W/root-$which.sh"
   ( cd "$C" && HOME="$C/home" XDG_CONFIG_HOME="$C/home/.config" XDG_DATA_HOME="$C/home/.local/share" YGG_ROOT_APP_WAIT=20 \
+      RPU_LINK="${RPU_LINK:-up 0.3}" YGG_ROOT_LINK_WAIT="${RPU_LINK_WAIT:-30}" \
       timeout 200 bash "$C/rel-$which/root/install/root.sh" --dir "$d" --trunk http://127.0.0.1:9 --upstream-env "$C/model.env" -y "$@" ) </dev/null
 }
+sup_pid() { local p; p=$(cat "$1/run/supervise.pid" 2>/dev/null) && kill -0 "$p" 2>/dev/null && echo "$p"; }
+stop_sup() { # DIR — stop the root's supervisor and its children, as the computer being off would
+  local p; p=$(sup_pid "$1") && kill "$p" 2>/dev/null
+  for _ in $(seq 20); do sup_pid "$1" >/dev/null || break; sleep 0.2; done
+  for p in $(grep -l -a -F "$1/" /proc/[0-9]*/cmdline 2>/dev/null | cut -d/ -f3); do [ "$p" != $$ ] && kill "$p" 2>/dev/null; done
+  sleep 0.5
+}
+set_link() { # DIR STATE — trunk-state.json's link.state, as the bridge last wrote it (before this run)
+  python3 - "$1/trunk-state.json" "$2" <<'PY'
+import json, sys, time
+d = json.load(open(sys.argv[1])); d["link"].update(state=sys.argv[2], since=int(time.time() * 1000) - 60000, written=int(time.time() * 1000) - 5000)
+open(sys.argv[1], "w").write(json.dumps(d, indent=2) + "\n")
+PY
+}
+REJOIN_LINE='curl -fsSL http://127.0.0.1:9/install/root.sh | bash -s -- --rejoin -y'
+BANNER='This computer is a root of your tree'
+
 cget() { sed -n "s/^$2=//p" "$1/root.conf" | tail -1; }
 door() { # PORT — what the trunk's door would get from this port: "app <id>" | "HTTP <code> <body>"
   python3 - "$1" <<'PY'
@@ -202,6 +257,38 @@ case $CASE in
     if [ $rc = 1 ] && grep -q "something else answers on the app's port 127.0.0.1:4182 (HTTP 401" "$C/l.log" && ! grep -q 'This computer is a root of your tree' "$C/l.log"; then
       ok "another program on --app-port: exit 1, '$(grep -a -o "something else answers[^(]*" "$C/l.log")…', no success banner"
     else bad "another program on --app-port: rc $rc — $(grep -a -e 'app ' -e 'This computer' "$C/l.log" | tr '\n' ' ')"; fi
+    ;;
+  s)
+    RPU_LINK="up 3" run new "$C/d1" >"$C/s.log" 2>&1; rc=$?
+    if [ $rc = 0 ] && grep -q 'trunk   link up to http://127.0.0.1:9' "$C/s.log" && grep -q "$BANNER" "$C/s.log"; then
+      ok "the link comes up 3 s after the start: root.sh waited, 'link up', exit 0 + the banner"
+    else bad "link up after 3 s: rc $rc — $(grep -a -e 'link' -e "$BANNER" "$C/s.log" | tr '\n' ' ')"; fi
+    ;;
+  n)
+    t0=$(date +%s); RPU_LINK=connecting RPU_LINK_WAIT=5 run new "$C/d1" >"$C/n.log" 2>&1; rc=$?; dt=$(( $(date +%s) - t0 ))
+    if [ $rc = 8 ] && grep -q 'the link to http://127.0.0.1:9 is not up after 5 s: the bridge says "connecting"' "$C/n.log" &&
+       grep -q 'curl -fsSL http://127.0.0.1:9/install/root.sh | bash$' "$C/n.log" && grep -q '/t/state' "$C/n.log" && ! grep -q "$BANNER" "$C/n.log"; then
+      ok "the link never comes up: exit 8 after ${dt} s, '$(grep -a -o 'the bridge says "[a-z]*"' "$C/n.log")', what to check, no banner"
+    else bad "link never up: rc $rc after ${dt} s — $(grep -a -e 'xx' -e 'link' -e "$BANNER" "$C/n.log" | tr '\n' ' ')"; fi
+    ;;
+  v|k)
+    run new "$C/d1" >"$C/first.log" 2>&1 || bad "the first install failed: $(tail -3 "$C/first.log" | tr '\n' ' ')"
+    stop_sup "$C/d1"
+    if [ "$CASE" = v ]; then set_link "$C/d1" revoked; what="a removed computer (trunk-state.json: revoked)"
+    else set_link "$C/d1" up; what="removed while off (the old file says up; the bridge is refused after the start)"; fi
+    sums() { (cd "$C/d1" && md5sum root.conf bridge.toml brain.env app.env bin/supervise 2>/dev/null); }
+    before=$(sums)
+    RPU_LINK="revoked 1" run new "$C/d1" >"$C/$CASE.log" 2>&1; rc=$?
+    started=$(sup_pid "$C/d1" || true)
+    if [ $rc = 7 ] && grep -q 'this computer was removed from http://127.0.0.1:9' "$C/$CASE.log" &&
+       grep -qF "$REJOIN_LINE" "$C/$CASE.log" && ! grep -q "$BANNER" "$C/$CASE.log" && ! grep -q 'bash root.sh --rejoin' "$C/$CASE.log"; then
+      ok "$what: exit 7, 'this computer was removed…', the line '$REJOIN_LINE', no banner"
+    else bad "$what: rc $rc — $(grep -a -e 'removed' -e 'rejoin' -e "$BANNER" -e 'started' "$C/$CASE.log" | tr '\n' ' ')"; fi
+    if [ "$CASE" = v ]; then
+      [ -z "$started" ] && ! grep -q -e 'supervisor started' -e 'started yggdrasil' "$C/$CASE.log" && [ "$(sums)" = "$before" ] &&
+        ok "nothing was started and nothing written (no supervisor, root.conf/bridge.toml/brain.env/app.env unchanged)" ||
+        bad "a removed computer's re-run started or wrote something (supervisor ${started:-none}; files $( [ "$(sums)" = "$before" ] && echo same || echo changed))"
+    fi
     ;;
 esac
 exit $fail

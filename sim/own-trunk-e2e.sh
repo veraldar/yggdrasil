@@ -426,15 +426,25 @@ if stage a; then
   MODEL_BEFORE=$(homesh "grep -E '^YGG_(UPSTREAM|MAX_TOKENS)' $DH/brain.env | LC_ALL=C sort | sha256sum | cut -c1-64")
   vps ot-vps-a "trunk-ctl roots revoke $OLD_ROOT --why e2e-remove" >"$STATE/log/h4-remove.log" 2>&1
   for _ in $(seq 30); do homesh "grep -q '\"state\": *\"revoked\"' $DH/trunk-state.json" && break; sleep 1; done
-  homesh "cd ~ && $HREL bash root.sh --upstream-env ~/model.env" >"$STATE/log/h4-removed-rerun.log" 2>&1 </dev/null; rc=$?
-  check h4 "R2 without the flag on a removed computer: exit 0, 'this computer was removed from https://$A — to join again: bash root.sh --rejoin'" \
-    bash -c "[ $rc = 0 ] && grep -q 'this computer was removed from https://$A — to join again: bash root.sh --rejoin' '$STATE/log/h4-removed-rerun.log'"
+  # the owner's 12-03 evening: the installer piped from the trunk again on the removed computer. It must stop before
+  # starting anything (exit 7, no success banner) and print the one line that works for a piped install.
+  SUP0=$(homesh "cat $DH/run/supervise.pid 2>/dev/null")
+  homesh "cd ~ && curl -fsSL https://$A/install/root.sh | $HREL bash -s -- --upstream-env ~/model.env" >"$STATE/log/h4-removed-rerun.log" 2>&1 </dev/null; rc=$?
+  SUP1=$(homesh "cat $DH/run/supervise.pid 2>/dev/null")
+  REJOIN_LINE="curl -fsSL https://$A/install/root.sh | bash -s -- --rejoin -y"
+  echo "h4: rc $rc · supervisor $SUP0 → $SUP1" >>"$STATE/log/checks.log"
+  check h4 "R2 \`curl … | bash\` on a removed computer: exit 7 before anything starts, 'this computer was removed from https://$A', the line '$REJOIN_LINE', no success banner" \
+    bash -c "[ $rc = 7 ] && grep -q 'this computer was removed from https://$A' '$STATE/log/h4-removed-rerun.log' && \
+      grep -qF '$REJOIN_LINE' '$STATE/log/h4-removed-rerun.log' && ! grep -q 'bash root.sh --rejoin' '$STATE/log/h4-removed-rerun.log' && \
+      ! grep -q 'This computer is a root of your tree' '$STATE/log/h4-removed-rerun.log' && \
+      ! grep -q -e 'supervisor started' -e 'started yggdrasil' '$STATE/log/h4-removed-rerun.log' && [ '$SUP0' = '$SUP1' ]"
   homesh "cd ~ && $HREL bash root.sh --rejoin --upstream-env ~/model.env" >"$STATE/log/h4q-noy.log" 2>&1 </dev/null; rc=$?
   homesh "cd ~ && $HREL bash root.sh --rejoin --update -y" >"$STATE/log/h4u-upd.log" 2>&1 </dev/null; rc2=$?
   check h4q "R2.6 --rejoin without -y and without a terminal: exit 64, root.key still there; --rejoin --update: exit 64" \
     bash -c "[ $rc = 64 ] && [ $rc2 = 64 ] && docker exec -u $HU ot-home test -f $DH/root.key && docker exec -u $HU ot-home test -f $DH/root.json"
   as_v110 >"$STATE/log/h5b-v110.log" 2>&1   # the owner's 12-03 morning: a v1.1.0 root, removed, comes back with --rejoin
-  homesh "cd ~ && $HREL bash root.sh --rejoin -y --upstream-env ~/model.env" >"$STATE/log/h5-rejoin.log" 2>&1 </dev/null &
+  # exactly the line h4 printed (piped from the trunk), only this rig's release mirror + test signers in front of bash
+  homesh "cd ~ && ${REJOIN_LINE/| bash/| $HREL bash}" >"$STATE/log/h5-rejoin.log" 2>&1 </dev/null &
   ROOT_PID=$!
   outside "python3 /sim/v1-agent.py approve --url https://$A --cookies /sim/cookies-a.json --name home-pc --timeout 120 --cacert /sim/trunk-a.pem" >"$STATE/log/h5-approve.log" 2>&1; appr_rc=$?
   wait "$ROOT_PID"; root_rc=$?
@@ -450,7 +460,7 @@ except Exception: r={}
 print(1 if "'"$NEW_ROOT"'" in r and r["'"$NEW_ROOT"'"].get("online") and "'"$OLD_ROOT"'" not in r else 0)' 2>/dev/null || echo 0)
   UPNOW=$(homesh "grep -c '\"state\": *\"up\"' $DH/trunk-state.json || true" 2>/dev/null | head -1)
   NAMEOK=$(homesh "grep -cx 'YGG_ROOT_NAME=$NEW_ROOT' $DH/brain.env || true" 2>/dev/null | head -1)
-  check h5 "R2.1 --rejoin -y: a new enrollment approved → exit 0, NEW root id (the old stays revoked), NEW root + WireGuard keys, link up, online" \
+  check h5 "R2.1 the printed '$REJOIN_LINE': a new enrollment approved → exit 0, NEW root id (the old stays revoked), NEW root + WireGuard keys, link up, online" \
     bash -c "[ $appr_rc = 0 ] && [ $root_rc = 0 ] && [ -n '$NEW_ROOT' ] && [ '$NEW_ROOT' != '$OLD_ROOT' ] && \
       [ -n '$NEW_WG' ] && [ '$NEW_WG' != '$OLD_WG' ] && [ -n '$NEW_RK' ] && [ '$NEW_RK' != '$OLD_RK' ] && \
       [ '$UPNOW' -ge 1 ] && [ '$NAMEOK' = 1 ] && [ '$ROOTS_OK' = 1 ]"
