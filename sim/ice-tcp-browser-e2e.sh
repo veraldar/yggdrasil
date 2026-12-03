@@ -13,12 +13,13 @@ NM=${PW_NODE_MODULES:-$ROOT/branch/node_modules}
 [ -d "$NM/playwright" ] || { echo "no playwright (set PW_NODE_MODULES)"; exit 2; }
 STATE=$(mktemp -d "${TMPDIR:-/tmp}/ice-tcp-e2e.XXXXXX"); trap 'rm -rf "$STATE"' EXIT
 cd "$ROOT/trunk"
-BIN=$(cargo test --release --bin bifrost-net --no-run --message-format=json 2>/dev/null \
+# the bin target's test executable (named bifrost-net on v1.x, trunk on tree-next)
+BIN=$(cargo test --release --bins --no-run --message-format=json 2>/dev/null \
   | python3 -c 'import json,sys
 for l in sys.stdin:
     try: m=json.loads(l)
     except Exception: continue
-    if m.get("reason")=="compiler-artifact" and m.get("executable") and m.get("profile",{}).get("test"): print(m["executable"])' | tail -1)
+    if m.get("reason")=="compiler-artifact" and m.get("executable") and m.get("profile",{}).get("test") and "bin" in m.get("target",{}).get("kind",[]): print(m["executable"])' | tail -1)
 [ -x "$BIN" ] || { echo "the test binary did not build"; exit 2; }
 BFN_RIG_OUT=$STATE/rig.json BFN_RIG_SECS=${BFN_RIG_SECS:-150} "$BIN" bridge::dtls_load::browser_rig --ignored --exact --nocapture >"$STATE/rig.log" 2>&1 &
 RIG=$!
