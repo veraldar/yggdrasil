@@ -56,7 +56,7 @@ if [ -z "${RPU_IN_NS:-}" ]; then
   if [ -n "${V111_ROOT_SH:-}" ]; then cp "$V111_ROOT_SH" "$W/root-v111.sh"
   else git -C "$ROOT" show v1.1.1:root/install/root.sh >"$W/root-v111.sh" 2>/dev/null || rm -f "$W/root-v111.sh"; fi
   fail=0
-  for c in ${RPU_CASES:-f h r b l s n v k e z m t u w q}; do
+  for c in ${RPU_CASES:-f h r b l s n v k e z m t u w q y}; do
     RPU_IN_NS=1 RPU_W=$W RPU_ROOT=$ROOT unshare -rn bash "$0" "$c"; rc=$?
     [ $rc = 0 ] || fail=$((fail + rc))
   done
@@ -89,6 +89,11 @@ rel() { # DEST ROOT_SH [VER] — a release tree whose root/install/root.sh is RO
   cp "$ROOT/root/cc-live/"*.py "$R/root/cc-live/"
   cp "$ROOT/root/extensions/librarian/librarian.py" "$R/root/extensions/librarian/"
   echo "unit-build-$CASE" >"$R/branch/.next/BUILD_ID"; echo '// stub' >"$R/branch/server.mjs"
+  # voice: the agent's source (its deps come from a fake `uv` on PATH) and the speech server's files
+  mkdir -p "$R/branch/voice" "$R/edge"
+  printf '[project]\nname = "unit-agent"\nversion = "0"\ndependencies = [\n    "livekit-agents~=1.2",\n]\n' >"$R/branch/voice/pyproject.toml"
+  echo 'import sys; sys.exit(0)' >"$R/branch/voice/agent.py"
+  cp "$ROOT/edge/voice_server.py" "$ROOT/edge/get_models.sh" "$ROOT/edge/requirements.txt" "$R/edge/"
   cat >"$R/root/install/rootjoin-v1.py" <<'PY'
 #!/usr/bin/env python3
 # stub enroll helper: "approved" at once
@@ -165,6 +170,10 @@ while True:
     else: write()
     time.sleep(1 if time.time() - t0 >= after else 0.1)
 PY
+  cat >"$R/bin/livekit-server" <<'SH'
+#!/bin/sh
+exec sleep 100000
+SH
   sed -i "s|@FAKE_BRIDGE@|'$R/bin/fake-bridge.py'|" "$R/bin/bifrost-net"
   chmod 755 "$R/bin/"* "$R/root/install/rootjoin-v1.py"
 }
@@ -174,7 +183,8 @@ run() { # WHICH(new|old) DIR ARGS… — root.sh of a fake release, bounded, no 
   # the model: RPU_MODEL_FILE unset → --upstream-env model.env; a path → that file; '' → no model argument at all
   local ma=(--upstream-env "${RPU_MODEL_FILE-$C/model.env}"); [ -n "${RPU_MODEL_FILE-x}" ] || ma=()
   [ -d "$C/rel-$which" ] || rel "$C/rel-$which" "$W/root-$which.sh"
-  ( cd "$C" && HOME="$C/home" XDG_CONFIG_HOME="$C/home/.config" XDG_DATA_HOME="$C/home/.local/share" YGG_ROOT_APP_WAIT=20 \
+  mkdir -p "$C/fakebin"; printf '#!/bin/sh\nexit 0\n' >"$C/fakebin/uv"; chmod 755 "$C/fakebin/uv"
+  ( cd "$C" && PATH="$C/fakebin:$PATH" HOME="$C/home" XDG_CONFIG_HOME="$C/home/.config" XDG_DATA_HOME="$C/home/.local/share" YGG_ROOT_APP_WAIT=20 YGG_ROOT_VOICE_WAIT=2 \
       RPU_LINK="${RPU_LINK:-up 0.3}" YGG_ROOT_LINK_WAIT="${RPU_LINK_WAIT:-30}" YGG_UPSTREAM_API_KEY="${YGG_UPSTREAM_API_KEY:-}" \
       timeout 200 bash "$C/rel-$which/root/install/root.sh" --dir "$d" --trunk http://127.0.0.1:9 ${ma[@]+"${ma[@]}"} -y "$@" ) </dev/null
 }
@@ -960,6 +970,177 @@ PY
        grep -qx 'YGG_UPSTREAM_API_KEY=rate-limit-key' "$C/d6/brain.env"; then
       ok "pty + genuine 429 rate limit (1302): not misclassified as balance/plan, continues exit 0"
     else bad "pty + genuine 429 rate limit: rc=$rc — $(tail -6 "$C/q6.log" | tr '\n' ' ')"; fi
+    ;;
+  y)
+    # Voice onboarding prompt + --voice-url wiring + idempotence + --rejoin preservation + --no-voice
+    rel "$C/rel-new" "$W/root-new.sh"
+    # 1. Interactive PTY (no -y): voice prompt appears, answering 'n' records VOICE_ENABLED=0 and omits LiveKit/SPEACHES
+    python3 - "$C/rel-new/root/install/root.sh" "$C/d1" "$C/home" "$C/model.env" "$C/y1.log" <<'PY'
+import os, pty, re, select, sys, time
+root_sh, d, home, menv, logp = sys.argv[1:6]
+env = {k: v for k, v in os.environ.items() if not k.startswith("YGG_")}
+env.update(HOME=home, XDG_CONFIG_HOME=home + "/.config", XDG_DATA_HOME=home + "/.local/share",
+           YGG_ROOT_APP_WAIT="20", RPU_LINK="up 0.3", YGG_ROOT_LINK_WAIT="30")
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvpe("bash", ["bash", "-c", 'printf "" | exec bash "$1" --dir "$2" --trunk http://127.0.0.1:9 --upstream-env "$3"', "x", root_sh, d, menv], env)
+buf, sent, t0 = b"", False, time.time()
+while time.time() - t0 < 120:
+    r, _, _ = select.select([fd], [], [], 0.5)
+    if r:
+        try: chunk = os.read(fd, 4096)
+        except OSError: break
+        if not chunk: break
+        buf += chunk
+        txt = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", buf.decode(errors="replace")).replace("\r", "")
+        if not sent and re.search(r"Install voice\? \[Y/n\]: $", txt[-300:]):
+            time.sleep(0.15); os.write(fd, b"n\n"); sent = True
+_, st = os.waitpid(pid, 0)
+open(logp, "wb").write(buf)
+sys.exit(os.waitstatus_to_exitcode(st) if sent else 99)
+PY
+    rc=$?
+    if [ $rc = 0 ] && [ "$(cget "$C/d1" VOICE_ENABLED)" = 0 ] &&
+       grep -qai "Whisper listens, Piper speaks" "$C/y1.log" && grep -qaE "About 1 GB.*download of about [0-9]+ MB" "$C/y1.log" &&
+       grep -qx 'BIFROST_PUBLIC_URL=http://127.0.0.1:9' "$C/d1/app.env" &&
+       ! grep -q '^livekit =' "$C/d1/bridge.toml" && ! grep -q '^LIVEKIT_URL=' "$C/d1/app.env" && ! grep -q '^SPEACHES_URL=' "$C/d1/app.env"; then
+      ok "pty voice prompt 'n': recorded VOICE_ENABLED=0, BIFROST_PUBLIC_URL set, no livekit/SPEACHES"
+    else bad "pty voice prompt 'n': rc=$rc VOICE_ENABLED=$(cget "$C/d1" VOICE_ENABLED) — $(tail -5 "$C/y1.log" | tr '\n' ' ')"; fi
+
+    # 1b. Interactive PTY re-run on d1 remembers VOICE_ENABLED=0 (does NOT re-prompt)
+    python3 - "$C/rel-new/root/install/root.sh" "$C/d1" "$C/home" "$C/y1b.log" <<'PY'
+import os, pty, select, sys, time
+root_sh, d, home, logp = sys.argv[1:5]
+env = {k: v for k, v in os.environ.items() if not k.startswith("YGG_")}
+env.update(HOME=home, XDG_CONFIG_HOME=home + "/.config", XDG_DATA_HOME=home + "/.local/share",
+           YGG_ROOT_APP_WAIT="20", RPU_LINK="up 0.3", YGG_ROOT_LINK_WAIT="30")
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvpe("bash", ["bash", "-c", 'printf "" | exec bash "$1" --dir "$2" --trunk http://127.0.0.1:9', "x", root_sh, d], env)
+buf, t0 = b"", time.time()
+while time.time() - t0 < 120:
+    r, _, _ = select.select([fd], [], [], 0.5)
+    if r:
+        try: chunk = os.read(fd, 4096)
+        except OSError: break
+        if not chunk: break
+        buf += chunk
+_, st = os.waitpid(pid, 0)
+open(logp, "wb").write(buf)
+sys.exit(os.waitstatus_to_exitcode(st))
+PY
+    rc=$?
+    if [ $rc = 0 ] && ! grep -qai "Install voice\?" "$C/y1b.log" && [ "$(cget "$C/d1" VOICE_ENABLED)" = 0 ]; then
+      ok "pty re-run remembered VOICE_ENABLED=0 without re-prompting"
+    else bad "pty re-run remembered VOICE_ENABLED=0: rc=$rc — $(tail -5 "$C/y1b.log" | tr '\n' ' ')"; fi
+
+    # 1c. A run nobody could be asked in (no terminal, -y) remembers nothing: the next run at a terminal still asks
+    run new "$C/d4" >"$C/y4.log" 2>&1; rc=$?
+    if [ $rc = 0 ] && [ -z "$(cget "$C/d4" VOICE_ENABLED)" ] && grep -qa -- "--voice" "$C/y4.log" && ! grep -qaE "^ *voice: +ready" "$C/y4.log"; then
+      ok "no terminal: VOICE_ENABLED stays unset (not a decision), the last word names the --voice command"
+    else bad "no terminal: rc=$rc VOICE_ENABLED='$(cget "$C/d4" VOICE_ENABLED)' — $(tail -4 "$C/y4.log" | tr '\n' ' ')"; fi
+    python3 - "$C/rel-new/root/install/root.sh" "$C/d4" "$C/home" "$C/y4b.log" <<'PY'
+import os, pty, re, select, sys, time
+root_sh, d, home, logp = sys.argv[1:5]
+env = {k: v for k, v in os.environ.items() if not k.startswith("YGG_")}
+env.update(HOME=home, XDG_CONFIG_HOME=home + "/.config", XDG_DATA_HOME=home + "/.local/share",
+           YGG_ROOT_APP_WAIT="20", RPU_LINK="up 0.3", YGG_ROOT_LINK_WAIT="30")
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvpe("bash", ["bash", "-c", 'printf "" | exec bash "$1" --dir "$2" --trunk http://127.0.0.1:9', "x", root_sh, d], env)
+buf, sent, t0 = b"", False, time.time()
+while time.time() - t0 < 120:
+    r, _, _ = select.select([fd], [], [], 0.5)
+    if r:
+        try: chunk = os.read(fd, 4096)
+        except OSError: break
+        if not chunk: break
+        buf += chunk
+        txt = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", buf.decode(errors="replace")).replace("\r", "")
+        if not sent and re.search(r"Install voice\? \[Y/n\]: $", txt[-300:]):
+            time.sleep(0.15); os.write(fd, b"n\n"); sent = True
+_, st = os.waitpid(pid, 0)
+open(logp, "wb").write(buf)
+sys.exit(os.waitstatus_to_exitcode(st) if sent else 99)
+PY
+    rc=$?
+    if [ $rc = 0 ] && [ "$(cget "$C/d4" VOICE_ENABLED)" = 0 ]; then ok "the terminal run after it asked, and 'n' is remembered as a decision"
+    else bad "terminal run after an unasked one: rc=$rc (99 = it never asked) VOICE_ENABLED='$(cget "$C/d4" VOICE_ENABLED)'"; fi
+
+    # 2. Interactive PTY (no -y): Enter (default Y) chooses voice; the pip index is unreachable (PIP_NO_INDEX), so the install
+    #    cannot complete: it is said, nothing is wired (no dead mic), and the last word is not "ready"
+    python3 - "$C/rel-new/root/install/root.sh" "$C/d2" "$C/home" "$C/model.env" "$C/y2.log" <<'PY'
+import os, pty, re, select, sys, time
+root_sh, d, home, menv, logp = sys.argv[1:6]
+env = {k: v for k, v in os.environ.items() if not k.startswith("YGG_")}
+env.update(HOME=home, XDG_CONFIG_HOME=home + "/.config", XDG_DATA_HOME=home + "/.local/share",
+           YGG_ROOT_APP_WAIT="20", RPU_LINK="up 0.3", YGG_ROOT_LINK_WAIT="30", PIP_NO_INDEX="1")
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvpe("bash", ["bash", "-c", 'printf "" | exec bash "$1" --dir "$2" --trunk http://127.0.0.1:9 --upstream-env "$3"', "x", root_sh, d, menv], env)
+buf, sent, t0 = b"", False, time.time()
+while time.time() - t0 < 120:
+    r, _, _ = select.select([fd], [], [], 0.5)
+    if r:
+        try: chunk = os.read(fd, 4096)
+        except OSError: break
+        if not chunk: break
+        buf += chunk
+        txt = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", buf.decode(errors="replace")).replace("\r", "")
+        if not sent and re.search(r"Install voice\? \[Y/n\]: $", txt[-300:]):
+            time.sleep(0.15); os.write(fd, b"\n"); sent = True
+_, st = os.waitpid(pid, 0)
+open(logp, "wb").write(buf)
+sys.exit(os.waitstatus_to_exitcode(st) if sent else 99)
+PY
+    rc=$?
+    if [ $rc = 0 ] && [ "$(cget "$C/d2" VOICE_ENABLED)" = 1 ] &&
+       ! grep -q '^livekit =' "$C/d2/bridge.toml" && ! grep -q '^LIVEKIT_URL=' "$C/d2/app.env" && ! grep -q '^SPEACHES_URL=' "$C/d2/app.env" &&
+       grep -qaE "^ *voice: +not installed" "$C/y2.log" && ! grep -qaE "^ *voice: +ready" "$C/y2.log" &&
+       grep -qa -- "--voice" "$C/y2.log"; then
+      ok "pty voice prompt Enter (Y), install cannot finish: VOICE_ENABLED=1, nothing wired, the last word says not installed + the command"
+    else bad "pty voice prompt Enter: rc=$rc VOICE_ENABLED=$(cget "$C/d2" VOICE_ENABLED) — $(tail -8 "$C/y2.log" | tr '\n' ' ')"; fi
+
+    # 3. --voice-url http://127.0.0.1:18000/v1 (non-interactive): wires SPEACHES_URL + LIVEKIT + bridge.toml, idempotent on re-run
+    run new "$C/d3" --voice-url http://127.0.0.1:18000/v1 >"$C/y3.log" 2>&1; rc=$?
+    lk_port=$(cget "$C/d3" LK_PORT)
+    lk_tcp=$(cget "$C/d3" LK_TCP)
+    if [ $rc = 0 ] && [ "$(cget "$C/d3" VOICE_ENABLED)" = 1 ] && [ "$(cget "$C/d3" VOICE_URL)" = "http://127.0.0.1:18000/v1" ] &&
+       grep -qx 'SPEACHES_URL=http://127.0.0.1:18000/v1' "$C/d3/app.env" &&
+       grep -qx 'BIFROST_PUBLIC_URL=http://127.0.0.1:9' "$C/d3/app.env" &&
+       grep -qx 'BIFROST_TRUNK_ICE=auto' "$C/d3/app.env" &&
+       grep -qx 'LIVEKIT_URL=wss://127.0.0.1:9' "$C/d3/app.env" &&
+       grep -qx "LIVEKIT_API_URL=http://127.0.0.1:$lk_port" "$C/d3/app.env" &&
+       grep -q '^LIVEKIT_API_KEY=API' "$C/d3/app.env" &&
+       grep -q '^LIVEKIT_API_SECRET=' "$C/d3/app.env" &&
+       grep -qx "livekit = \"127.0.0.1:$lk_port\"" "$C/d3/bridge.toml" &&
+       grep -q "^tcp = { livekit-ice = \".*:$lk_tcp\" }$" "$C/d3/bridge.toml" &&
+       grep -q "loop livekit '$C/d3/bin/run-livekit'" "$C/d3/bin/supervise"; then
+      ok "--voice-url: wired SPEACHES_URL + BIFROST_PUBLIC_URL + BIFROST_TRUNK_ICE + LIVEKIT_* + bridge.toml + supervise"
+    else bad "--voice-url: rc=$rc — $(tail -6 "$C/y3.log" | tr '\n' ' ')"; fi
+
+    # 3b. Re-run with no voice flags: idempotent (same keys, ports, bridge.toml, app.env, root.conf)
+    before=$(sha256sum "$C/d3/livekit.env" "$C/d3/livekit.yaml" "$C/d3/bridge.toml" "$C/d3/app.env" "$C/d3/root.conf")
+    RPU_MODEL_FILE='' run new "$C/d3" >"$C/y3b.log" 2>&1; rc=$?
+    after=$(sha256sum "$C/d3/livekit.env" "$C/d3/livekit.yaml" "$C/d3/bridge.toml" "$C/d3/app.env" "$C/d3/root.conf")
+    if [ $rc = 0 ] && [ "$before" = "$after" ]; then
+      ok "--voice-url re-run is idempotent (livekit.env, livekit.yaml, bridge.toml, app.env, root.conf unchanged)"
+    else bad "--voice-url re-run changed files: rc=$rc"; fi
+
+    # 3c. --rejoin preserves VOICE_ENABLED, VOICE_URL, and $DIR/voice/models
+    mkdir -p "$C/d3/voice/models" && echo "sentinel-model" >"$C/d3/voice/models/sentinel.onnx"
+    RPU_MODEL_FILE='' run new "$C/d3" --rejoin >"$C/y3c.log" 2>&1; rc=$?
+    if [ $rc = 0 ] && [ "$(cget "$C/d3" VOICE_ENABLED)" = 1 ] && [ "$(cget "$C/d3" VOICE_URL)" = "http://127.0.0.1:18000/v1" ] &&
+       [ -f "$C/d3/voice/models/sentinel.onnx" ] && grep -qx 'SPEACHES_URL=http://127.0.0.1:18000/v1' "$C/d3/app.env"; then
+      ok "--rejoin preserved VOICE_ENABLED, VOICE_URL, and voice/models/"
+    else bad "--rejoin voice preservation: rc=$rc VOICE_ENABLED=$(cget "$C/d3" VOICE_ENABLED)"; fi
+
+    # 3d. --no-voice turns voice off cleanly
+    RPU_MODEL_FILE='' run new "$C/d3" --no-voice >"$C/y3d.log" 2>&1; rc=$?
+    if [ $rc = 0 ] && [ "$(cget "$C/d3" VOICE_ENABLED)" = 0 ] &&
+       ! grep -q '^livekit =' "$C/d3/bridge.toml" && ! grep -q '^SPEACHES_URL=' "$C/d3/app.env" && ! grep -q '^LIVEKIT_URL=' "$C/d3/app.env"; then
+      ok "--no-voice disabled voice cleanly (removed livekit/SPEACHES from bridge.toml & app.env)"
+    else bad "--no-voice: rc=$rc VOICE_ENABLED=$(cget "$C/d3" VOICE_ENABLED)"; fi
     ;;
 esac
 exit $fail

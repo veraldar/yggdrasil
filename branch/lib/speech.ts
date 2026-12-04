@@ -20,6 +20,8 @@ export type SpeechState = {
   /** rough total estimate, seconds (text-length based) */
   totalEstSec: number;
   rate: number;
+  /** a reply could not be spoken (the speech server is missing or silent): said once, in text, then gone */
+  failed?: boolean;
 };
 
 /** ECHO LEDGER (pwa-flow-fix, 11-03): the phone's own voice, on record.
@@ -157,6 +159,7 @@ let abort: AbortController | null = null;
 // the mic hostage until the user fled the page
 let stallTimer: ReturnType<typeof setTimeout> | null = null;
 let gen = 0;
+let failedTimer: ReturnType<typeof setTimeout> | null = null;
 let msgLang: 'fr' | 'en' = 'fr';
 let curSlug = '';
 
@@ -464,7 +467,7 @@ async function run(text: string, myGen: number): Promise<void> {
   } catch (e) {
     if (gen !== myGen) return; // superseded by a newer start / deliberate stop
     console.warn(`tts stream failed: ${String(e)}`); // diag
-    stopSpeech();
+    giveUp();
   }
 }
 
@@ -500,6 +503,15 @@ function appendPcm(int16: Int16Array, myGen: number): void {
 }
 
 /** Start speaking `text` from the beginning (stops any current playback). */
+/** a reply that cannot be spoken (no speech server, or it never answers): stop, and say so once —
+ *  never a silent dead end (the owner's 4 Dec: "TTS back to him doesn't work", with nothing on screen) */
+function giveUp(): void {
+  stopSpeech();
+  set({ failed: true });
+  if (failedTimer) clearTimeout(failedTimer);
+  failedTimer = setTimeout(() => set({ failed: false }), 10_000);
+}
+
 export function startSpeech(text: string, slug = ''): void {
   const clean = stripMarkers(text)
     .replace(/```[\s\S]*?```/g, ' (code block) ')
@@ -532,7 +544,7 @@ export function startSpeech(text: string, slug = ''): void {
   pendingLen = 0;
   totalReceived = 0;
   const totalEstSec = Math.max(3, clean.length * SEC_PER_CHAR);
-  set({ phase: 'loading', progress: 0, positionSec: 0, receivedSec: 0, totalEstSec });
+  set({ phase: 'loading', progress: 0, positionSec: 0, receivedSec: 0, totalEstSec, failed: false });
   if (tickTimer) clearInterval(tickTimer);
   tickTimer = setInterval(() => tick(), 500); // drives position/progress UI
   const myGen = gen; // run() captured the same value
@@ -543,7 +555,7 @@ export function startSpeech(text: string, slug = ''): void {
     // means nothing ever arrived (seek-back-into-loading has audio already)
     if (gen !== myGen || state.phase !== 'loading' || startedAt === 0) return;
     console.warn(`tts: no first audio after ${Date.now() - startedAt}ms — giving up`); // diag
-    stopSpeech();
+    giveUp();
   }, 20_000);
   void run(clean, gen);
 }

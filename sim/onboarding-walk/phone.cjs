@@ -112,7 +112,12 @@ async function open() {
   fs.mkdirSync(dir, { recursive: true });
   const engine = w.engine === 'firefox' ? firefox : chromium;
   const opts = { ...w.opts, ignoreHTTPSErrors: false, acceptDownloads: false };
-  if (w.prefs) opts.firefoxUserPrefs = w.prefs;
+  // the microphone: a fake device (no hardware in a container) that plays a short test WAV, and no browser prompt —
+  // the page's own "allow the mic" step still runs (permissions.query stays 'prompt'). Firefox's fake device is a
+  // sine tone, not a file: it can open the mic but never say words (what cannot be simulated).
+  if (w.engine === 'chromium') opts.args = ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream',
+    `--use-file-for-fake-audio-capture=${path.join(__dirname, 'voice-hello.wav')}`];
+  if (w.prefs) opts.firefoxUserPrefs = { ...w.prefs, 'media.navigator.streams.fake': true, 'media.navigator.permission.disabled': true };
   return engine.launchPersistentContext(dir, opts);
 }
 async function shot(page, what) {
@@ -327,6 +332,15 @@ C.use = async (page, word, timeoutMs) => {
     }
     await page.waitForURL(/\/session\//, { timeout: 20000 });
     const card = page.getByTestId('first-turn');
+    // what the first card says about voice (the owner's 4 Dec: a struck mic and "type instead", no way out)
+    await page.waitForFunction(() => !!document.querySelector('[data-testid="first-voice-na"], [data-testid="first-allow-mic"], [data-testid="first-ways"]'),
+      null, { timeout: 8000 }).catch(() => {});
+    await page.waitForTimeout(1500);   // the voice probe (GET /api/token) lands a moment after the card
+    result.voice_note = first(await page.getByTestId('first-voice-na').innerText().catch(() => ''), 200);
+    result.voice_lead = first(await page.getByTestId('voice-fix-lead').innerText().catch(() => ''), 200);
+    result.voice_fix = first(await page.getByTestId('voice-fix-cmd').innerText().catch(() => ''), 300);
+    result.card_state = await card.getAttribute('data-state').catch(() => '');
+    if (result.voice_note) await shot(page, 'voice-note');
     if (await card.isVisible().catch(() => false) && (await card.getAttribute('data-state')) === 'mic') {
       await page.getByTestId('first-allow-mic').click().catch(() => {});
     }
@@ -349,6 +363,117 @@ C.use = async (page, word, timeoutMs) => {
   }
   await shot(page, result.turn ? 'answered' : 'no-answer');
   result.ok = result.app_answers && result.turn;
+};
+
+// the voice steps of the walk: the mic, hold to talk, the computer's answer, the reply's audio.
+//   voice <who>   (Chromium: a fake mic plays voice-hello.wav "good morning everyone"; Firefox: a sine tone only)
+C.voice = async (page) => {
+  const words = who === 'phone-f' ? null : /morning/i;      // Firefox's fake mic cannot say words
+  const vlog = [];
+  page.on('console', (m) => { if (vlog.length < 40 && /voice|livekit|token|rtc|ptt|mic|err|fail|warn/i.test(m.text())) vlog.push(`${m.type()}: ${first(m.text(), 180)}`); });
+  page.on('pageerror', (e) => { if (vlog.length < 40) vlog.push(`pageerror: ${first(String(e), 180)}`); });
+  await page.goto(ORIGIN + '/', { waitUntil: 'domcontentloaded', timeout: 30000 });
+  await pickRoot(page);
+  result.pinned = await page.waitForSelector('[data-testid="pin-state"][data-state="pinned"]', { timeout: 20000 }).then(() => true, () => false);
+  if (!result.pinned) { result.error = 'the pinned channel never opened'; return; }
+  const enter = page.getByTestId('door-enter');
+  const tree = page.getByTestId('tree-first');
+  if (await tree.isVisible().catch(() => false)) {      // a profile that never walked the door
+    const b = await tree.boundingBox();
+    await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2); await page.mouse.down(); await page.waitForTimeout(400); await page.mouse.up();
+    await page.getByTestId('door-lang-en').click({ timeout: 10000 }); await page.getByTestId('door-style-short').click({ timeout: 10000 });
+    await enter.click({ timeout: 15000 });
+  } else await page.goto(ORIGIN + '/session/main', { waitUntil: 'domcontentloaded' });
+  await page.waitForURL(/\/session\//, { timeout: 20000 });
+  // 1. is voice on for this computer? (the mic is not dimmed, and the page says nothing about "set up")
+  const mic = page.getByTestId('composer-mic');
+  await mic.waitFor({ state: 'visible', timeout: 20000 });
+  await page.waitForTimeout(2500);                      // the voice probe lands
+  result.voice_off = (await page.getByTestId('first-voice-na').count()) > 0 || (await mic.getAttribute('data-voice')) === 'unavailable';
+  const tok = await pageGet(page, '/api/token', 8000, 300);
+  result.token = { s: tok.s, body: first(tok.body, 160) };
+  // the card's own mic step, when this profile has not walked it: the browser's one question, one tap
+  const card = page.getByTestId('first-turn');
+  if (await card.isVisible().catch(() => false) && (await card.getAttribute('data-state')) === 'mic') {
+    result.mic_moment = true; await page.getByTestId('first-allow-mic').click().catch(() => {});
+  }
+  await shot(page, result.voice_off ? 'voice-off' : 'voice-on');
+  if (result.voice_off) { result.error = `voice is off on this computer: /api/token ${tok.s} ${first(tok.body, 120)}`; return; }
+  // 2. hold to talk: the mic connects, glows amber (.heard), the fake device speaks, the computer hears, answers, and speaks back
+  const autoHttp = []; const diagSeen = [];
+  page.on('request', (rq) => { try { if (rq.url().includes('/api/diag')) diagSeen.push(first(rq.postData() || '', 220)); } catch { /* ignore */ } });
+  page.on('response', (r) => {
+    try {
+      if (new URL(r.url()).pathname === '/api/tts/stream' && r.request().method() === 'POST') {
+        autoHttp.push({ s: r.status(), rate: r.headers()['x-sample-rate'] || '' });
+      }
+    } catch { /* ignore */ }
+  });
+  await page.evaluate(() => {
+    window.__walkTts = { bytes: 0, nonzero: 0, rate: 0, chunks: 0 };
+    window.__bifrostTtsTap = (chunk, rate) => {
+      window.__walkTts.bytes += chunk.byteLength;
+      window.__walkTts.rate = rate || window.__walkTts.rate;
+      window.__walkTts.chunks += 1;
+      for (let i = 0; i < chunk.byteLength; i += 97) if (chunk[i] !== 0) window.__walkTts.nonzero += 1;
+    };
+  });
+  const bb = await mic.boundingBox();
+  const tHold = Date.now();
+  await page.mouse.move(bb.x + bb.width / 2, bb.y + bb.height / 2);
+  await page.mouse.down();
+  // Wait for the held mic to connect and glow amber (.heard = "you are heard"), then speak one full WAV pass
+  const heardGlow = await page.waitForSelector('[data-testid="composer-mic"].heard', { timeout: 20000 }).then(() => true, () => false);
+  result.mic_live = heardGlow;
+  await page.waitForTimeout(words ? 4500 : 3000);
+  await page.mouse.up();
+  result.hold_ms = Date.now() - tHold;
+  await shot(page, 'released');
+  if (words) {
+    result.transcript = await page.waitForFunction(() => {
+      const m = document.body.innerText.match(/[^\n]*morning[^\n]*/ig); return m ? m[m.length - 1] : false;
+    }, null, { timeout: 20000 }).then((h) => h.jsonValue(), () => '');
+    result.transcript = first(result.transcript, 200);
+    result.reply = await page.waitForFunction(() => {
+      const m = document.body.innerText.match(/MOCK-REPLY:[^\n]*morning[^\n]*/i); return m ? m[0] : false;
+    }, null, { timeout: 45000 }).then((h) => h.jsonValue(), () => '');
+    result.reply = first(result.reply, 240);
+    result.reply_ms = Date.now() - tHold;
+    result.heard = !!result.transcript;
+    result.answered = /morning/i.test(result.reply);
+    // Wait briefly for the real UI's auto-spoken reply (LiveKit DTLS byte stream via __bifrostTtsTap, or /api/tts/stream fallback)
+    await page.waitForFunction(() => window.__walkTts && window.__walkTts.bytes > 20000, null, { timeout: 30000 }).catch(() => {});
+    const autoRoom = await page.evaluate(() => window.__walkTts || { bytes: 0, nonzero: 0, rate: 0, chunks: 0 }).catch(() => ({ bytes: 0, nonzero: 0, rate: 0, chunks: 0 }));
+    result.auto_tts = autoRoom.bytes > 0
+      ? { via: 'room', ...autoRoom }
+      : autoHttp.length
+        ? { via: 'http', s: autoHttp[0].s, rate: autoHttp[0].rate, bytes: 0, nonzero: 0, chunks: 0 }
+        : { via: 'none', bytes: 0, nonzero: 0, rate: 0, chunks: 0 };
+    result.auto_tts_ok = (autoRoom.bytes > 20000 && autoRoom.nonzero > 100) || autoHttp.some((x) => x.s === 200);
+    result.listen_chip = (await page.getByTestId('listen-chip').count()) > 0;
+    result.diag = diagSeen.filter((x) => /voice|held|tts|speech/i.test(x)).slice(-12);
+    await shot(page, 'after-reply');
+  } else {
+    // Firefox: a tone is not speech — what can be seen is that the mic opened and the room carried it
+    result.heard = false; result.answered = false;
+    result.mic_opened = await page.evaluate(() => navigator.mediaDevices.enumerateDevices().then((d) => d.some((x) => x.kind === 'audioinput'))).catch(() => false);
+  }
+  // 3. the reply's audio: the speech server's bytes, over the pinned channel, as the page asks for them
+  result.tts = await page.evaluate(async () => {
+    const t = performance.now();
+    try {
+      const r = await fetch('/api/tts/stream', { method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ text: 'Good morning. This is the computer speaking.', lang: 'en' }), signal: AbortSignal.timeout(60000) });
+      const buf = new Uint8Array(await r.arrayBuffer());
+      let nz = 0; for (let i = 0; i < buf.length; i += 97) if (buf[i] !== 0) nz++;
+      return { s: r.status, ct: r.headers.get('content-type') || '', rate: r.headers.get('x-sample-rate') || '', bytes: buf.length, nonzero: nz, ms: Math.round(performance.now() - t) };
+    } catch (e) { return { s: 0, ct: '', rate: '', bytes: 0, nonzero: 0, ms: Math.round(performance.now() - t), err: String(e && e.name) }; }
+  });
+  result.tts_ok = result.tts.s === 200 && result.tts.bytes > 20000 && result.tts.nonzero > 100;
+  result.tts_failed_note = (await page.getByTestId('tts-failed').count()) > 0;
+  if (vlog.length) result.vlog = vlog;
+  log(`mic: ${result.mic_moment ? 'asked once' : 'already allowed'} · live=${result.mic_live} · held ${(result.hold_ms / 1000).toFixed(1)} s · heard "${result.transcript || '-'}" · answer "${result.reply || '-'}" · auto_tts=${result.auto_tts ? `${result.auto_tts.via}:${result.auto_tts.bytes}B` : '-'} · tts ${result.tts.s} ${result.tts.bytes} B ${result.tts.ct}`);
+  result.ok = words ? (result.mic_live && result.heard && result.answered && result.auto_tts_ok && result.tts_ok) : (result.mic_opened && result.tts_ok);
 };
 
 // Desktop door hand-off: walk the tree door on a desktop browser (fine pointer, no touch), wait for

@@ -23,6 +23,18 @@ export const VOICE_OFF_NOTE = {
   fr: "La voix n'est pas installée sur votre ordinateur — écrivez plutôt",
 } as const;
 
+/** voice is installed but a reply could not be spoken (the speech server is down or silent) */
+export const TTS_FAILED_NOTE = {
+  en: "couldn't speak that reply — the speech server on your computer isn't answering. it stays text",
+  fr: "impossible de dire cette réponse à voix haute — le serveur de voix de votre ordinateur ne répond pas. elle reste en texte",
+} as const;
+
+/** what voice-missing says when the computer can be told what to run: the one way out */
+export const VOICE_FIX_NOTE = {
+  en: 'to add voice (about 1 GB, a few minutes), run this on your home computer:',
+  fr: 'pour ajouter la voix (environ 1 Go, quelques minutes), lancez ceci sur votre ordinateur :',
+} as const;
+
 export type VoiceToken = {
   serverUrl: string;
   roomName: string;
@@ -33,10 +45,13 @@ export type VoiceToken = {
 
 export class VoiceUnavailable extends Error {
   readonly why: string;
-  constructor(why: string) {
+  /** the command that installs voice on the computer, when voice is simply not installed there */
+  readonly fix: string;
+  constructor(why: string, fix = '') {
     super(VOICE_UNAVAILABLE);
     this.name = 'VoiceUnavailable';
     this.why = why;
+    this.fix = fix;
   }
 }
 
@@ -62,7 +77,7 @@ export function voiceProbe(): Promise<boolean> {
     .then(async (r) => {
       const d = parse(await r.text().catch(() => ''));
       if (d?.error !== VOICE_UNAVAILABLE) return true;
-      off ??= new VoiceUnavailable(String(d.why || ''));
+      off ??= new VoiceUnavailable(String(d.why || ''), String(d.fix || ''));
       return false;
     })
     .catch(() => true);
@@ -92,7 +107,7 @@ export async function voiceToken(room: string): Promise<VoiceToken> {
   const text = await r.text().catch(() => '');
   const d = parse(text);
   if (d?.error === VOICE_UNAVAILABLE) {
-    off = new VoiceUnavailable(String(d.why || ''));
+    off = new VoiceUnavailable(String(d.why || ''), String(d.fix || ''));
     throw off;
   }
   if (!r.ok || typeof d?.serverUrl !== 'string' || typeof d?.participantToken !== 'string') {

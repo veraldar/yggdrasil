@@ -184,7 +184,7 @@ export class RootsLine {
         diagEvent('roots', `voice unavailable here — ${e.why || 'no reason given'}`);
         this.exitFree('voice unavailable');
         this.set({ phase: 'off' });
-        this.say(VOICE_OFF_NOTE.en, 8_000);
+        this.say(e.fix ? `${VOICE_OFF_NOTE.en} — to add it, run on your computer: ${e.fix}` : VOICE_OFF_NOTE.en, 12_000);
         return;
       }
       diagEvent('voice-fail', `roots: ${e instanceof Error ? e.message : e}`);
@@ -417,7 +417,7 @@ export class RootsLine {
               this.exitFree('voice unavailable');
               this.endCycle();
               this.set({ phase: 'off' });
-              this.say(VOICE_OFF_NOTE.en, 8_000);
+              this.say(e.fix ? `${VOICE_OFF_NOTE.en} — to add it, run on your computer: ${e.fix}` : VOICE_OFF_NOTE.en, 12_000);
               return;
             }
             this.reconnectFails += 1;

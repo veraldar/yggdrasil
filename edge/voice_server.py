@@ -129,8 +129,22 @@ def _resample(x: np.ndarray, src: int, dst: int) -> np.ndarray:
     return x[idx].astype(np.float32)
 
 
+def _missing_models() -> list[str]:
+    missing: list[str] = []
+    stt_dir = MODELS / "sherpa-onnx-whisper-tiny.en"
+    if not (stt_dir / "tiny.en-encoder.int8.onnx").is_file() or not (stt_dir / "tiny.en-decoder.int8.onnx").is_file():
+        missing.append("sherpa-onnx-whisper-tiny.en")
+    for lang, name in _TTS.LANGS.items():
+        if not list((MODELS / name).glob("*.onnx")):
+            missing.append(name)
+    return missing
+
+
 @app.get("/healthz")
 def healthz():
+    missing = _missing_models()
+    if missing:
+        return JSONResponse({"ok": False, "models": str(MODELS), "missing": missing}, status_code=503)
     return {"ok": True, "models": str(MODELS), "langs": list(_TTS.LANGS)}
 
 

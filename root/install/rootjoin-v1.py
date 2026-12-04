@@ -2,7 +2,7 @@
 """rootjoin-v1 — the v1 enrollment helper root.sh runs (no deps, stdlib only).
 
   rootjoin-v1.py enroll --state DIR --trunk URL --name N --os OS --host H --arch A
-                        --root-pub KEY --wg-pub KEY --dtls-fp "sha-256 AB:…" --brain-port P --app-port P --bridge-port P
+                        --root-pub KEY --wg-pub KEY --dtls-fp "sha-256 AB:…" --brain-port P --app-port P --bridge-port P [--has-voice 0|1]
                         [--qr-png FILE]
 
 The trunk's enrollment API (WIRE.md):
@@ -364,7 +364,7 @@ def cmd_enroll(o):
     body = {
         "name": o.name, "hostname": o.host, "os": o.os, "arch": o.arch,
         "version": "1.0.0", "build_id": build_id(),
-        "has_app": True, "has_voice": True,
+        "has_app": True, "has_voice": o.has_voice == "1",
         "root_pub": o.root_pub, "wg_pub": o.wg_pub, "dtls_fp": o.dtls_fp,
     }
     if pend:
@@ -581,6 +581,7 @@ def main(argv):
     e.add_argument("--brain-port", type=int, default=4180)
     e.add_argument("--app-port", type=int, default=4182)
     e.add_argument("--bridge-port", type=int, default=4190)
+    e.add_argument("--has-voice", default="0", choices=["0", "1"])  # root.sh: voice is installed and runs here (the trunk lists it)
     e.add_argument("--qr-png", help="also write the QR as a PNG (the Windows installer shows a BMP built from it)")
     o = ap.parse_args(argv)
     return {"enroll": cmd_enroll}[o.cmd](o)
