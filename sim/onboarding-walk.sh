@@ -341,7 +341,7 @@ world_up() {
   cp "$ROOT/root/mock/mock_upstream.py" "$STATE/files/mock_upstream.py"
   chmod -R a+rX "$STATE/files"
   docker run -d --name ow-files --hostname files --network "$NET" --ip "$IP_FILES" --network-alias files.walk.test \
-    --network-alias model.walk.test -v "$STATE/files:/files:ro" -v "$HERE:/walk:ro" node:24-bookworm \
+    --network-alias model.walk.test --network-alias api.z.ai -v "$STATE/files:/files:ro" -v "$HERE:/walk:ro" node:24-bookworm \
     sh -c 'python3 /walk/model.py /files/mock_upstream.py 18397 >/tmp/model.log 2>&1 & exec python3 -m http.server 8000 -d /files' >/dev/null
   docker network connect --ip "$LIP_FILES" --alias files.walk.test "$LAN" ow-files
   cat >"$STATE/pebble.json" <<'JSON'
@@ -388,7 +388,54 @@ JSON
   # the computer: the owner's user, the model's address (the scripted model, outside), the test signers + pty helper
   docker cp "$STATE/signers" ow-home:/opt/test-signers >/dev/null && dx ow-home chmod 644 /opt/test-signers
   docker cp "$HERE/pty-run.py" ow-home:/opt/pty-run.py >/dev/null && dx ow-home chmod 644 /opt/pty-run.py
-  home "printf 'YGG_UPSTREAM_BASE_URL=http://model.walk.test:18397\nYGG_UPSTREAM_STYLE=anthropic\nYGG_UPSTREAM_API_KEY=mock\nYGG_UPSTREAM_MODEL=mock\n' >~/model.env"
+  if [ -n "${FROM_VER:-}" ]; then
+    # Upgrade mode simulates a real v1.1.1 Z AI box (https://api.z.ai/api/anthropic): serve model.py over TLS :443
+    # on ow-files (--network-alias api.z.ai) with a local test CA trusted by ow-home.
+    mkdir -p "$STATE/zai-tls"
+    openssl req -x509 -newkey rsa:2048 -nodes -keyout "$STATE/zai-tls/ca.key" -out "$STATE/zai-tls/ca.crt" \
+      -days 1 -subj "/CN=Walk ZAI Mock CA" -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign" >/dev/null 2>&1
+    openssl req -newkey rsa:2048 -nodes -keyout "$STATE/zai-tls/srv.key" -out "$STATE/zai-tls/srv.csr" -subj "/CN=api.z.ai" >/dev/null 2>&1
+    printf 'basicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:api.z.ai\n' >"$STATE/zai-tls/srv.ext"
+    openssl x509 -req -in "$STATE/zai-tls/srv.csr" -CA "$STATE/zai-tls/ca.crt" -CAkey "$STATE/zai-tls/ca.key" -CAcreateserial \
+      -out "$STATE/zai-tls/srv.crt" -days 1 -extfile "$STATE/zai-tls/srv.ext" >/dev/null 2>&1
+    docker cp "$STATE/zai-tls/ca.crt" ow-home:/usr/local/share/ca-certificates/zai-mock-ca.crt >/dev/null && dx ow-home update-ca-certificates >/dev/null 2>&1
+    docker cp "$STATE/zai-tls/srv.crt" ow-files:/tmp/zai.crt >/dev/null && docker cp "$STATE/zai-tls/srv.key" ow-files:/tmp/zai.key >/dev/null
+    dx ow-files sh -c 'cat >/tmp/zai-tls.py <<"PY"
+import socket, ssl, threading
+ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+ctx.load_cert_chain("/tmp/zai.crt", "/tmp/zai.key")
+srv = socket.create_server(("0.0.0.0", 443))
+def pipe(a, b):
+    try:
+        while True:
+            d = a.recv(8192)
+            if not d: break
+            b.sendall(d)
+    except Exception: pass
+    finally:
+        for s in (a, b):
+            try: s.shutdown(socket.SHUT_WR)
+            except Exception: pass
+def handle(c):
+    try:
+        tls = ctx.wrap_socket(c, server_side=True)
+        up = socket.create_connection(("127.0.0.1", 18397))
+        threading.Thread(target=pipe, args=(tls, up), daemon=True).start()
+        pipe(up, tls)
+    except Exception: pass
+    finally:
+        try: c.close()
+        except Exception: pass
+while True:
+    c, _ = srv.accept()
+    threading.Thread(target=handle, args=(c,), daemon=True).start()
+PY
+nohup python3 /tmp/zai-tls.py >/tmp/zai-tls.log 2>&1 </dev/null &
+for _ in $(seq 30); do python3 -c "import socket; s=socket.create_connection((\"127.0.0.1\",443),1); s.close()" 2>/dev/null && break; sleep 0.1; done'
+    home "printf 'YGG_UPSTREAM_BASE_URL=https://api.z.ai/api/anthropic\nYGG_UPSTREAM_STYLE=anthropic\nYGG_UPSTREAM_API_KEY=mock\nYGG_UPSTREAM_MODEL=mock\n' >~/model.env"
+  else
+    home "printf 'YGG_UPSTREAM_BASE_URL=http://model.walk.test:18397\nYGG_UPSTREAM_STYLE=anthropic\nYGG_UPSTREAM_API_KEY=mock\nYGG_UPSTREAM_MODEL=mock\n' >~/model.env"
+  fi
 
   for c in ow-vps ow-box; do
     for _ in $(seq 60); do s=$(dx "$c" systemctl is-system-running 2>/dev/null || true); case $s in running|degraded) break ;; esac; sleep 0.5; done
@@ -787,7 +834,7 @@ fi
 if want_u A; then
   step_begin A
   note "Path A (phone-only repair on v$FROM_VER): the computer is untouched; every step is a tap on Chromium (Pixel 7)"
-  phone A-add add-provider phone-c zai zai http://model.walk.test:18397 mock-phone mock; rc_add=$?
+  phone A-add add-provider phone-c zai zai https://api.z.ai/api/anthropic mock-phone mock; rc_add=$?
   PFILE_OK=0 PFILE_MODE=''
   PFILE_MODE=$(home "stat -c '%a' ~/.config/yggdrasil/providers.json 2>/dev/null" || true)
   home "grep -q '\"zai\"' ~/.config/yggdrasil/providers.json 2>/dev/null" && PFILE_OK=1
