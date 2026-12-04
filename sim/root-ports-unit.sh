@@ -56,7 +56,7 @@ if [ -z "${RPU_IN_NS:-}" ]; then
   if [ -n "${V111_ROOT_SH:-}" ]; then cp "$V111_ROOT_SH" "$W/root-v111.sh"
   else git -C "$ROOT" show v1.1.1:root/install/root.sh >"$W/root-v111.sh" 2>/dev/null || rm -f "$W/root-v111.sh"; fi
   fail=0
-  for c in ${RPU_CASES:-f h r b l s n v k e z m t u w}; do
+  for c in ${RPU_CASES:-f h r b l s n v k e z m t u w q}; do
     RPU_IN_NS=1 RPU_W=$W RPU_ROOT=$ROOT unshare -rn bash "$0" "$c"; rc=$?
     [ $rc = 0 ] || fail=$((fail + rc))
   done
@@ -780,6 +780,186 @@ PY
     if [ $rc = 0 ] && grep -qai "unknown to" "$C/w3-oai.log" && grep -qx 'YGG_UPSTREAM_MODEL=good-oai' "$C/d6/brain.env"; then
       ok "pty live check (openai): model_not_found -> re-asked -> good-oai accepted"
     else bad "pty live check (openai): rc=$rc model=$(grep '^YGG_UPSTREAM_MODEL=' "$C/d6/brain.env" 2>/dev/null) — $(tail -6 "$C/w3-oai.log" | tr '\n' ' ')"; fi
+    ;;
+  q)
+    # break #14: key refused for money/plan (z.ai 429/1113, anthropic 400 billing, openai insufficient_quota)
+    # vs genuine rate limit (429/1302). Plain warning pointing at key/account, never "could not verify model".
+    # At a terminal: ask for another key or Enter to keep. Without a terminal: warn loudly, don't block.
+    rel "$C/rel-new" "$W/root-new.sh"
+    MPORT=19314
+    python3 - "$MPORT" <<'PY' >/dev/null 2>&1 &
+import json, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+port = int(sys.argv[1])
+class H(BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        key = self.headers.get("x-api-key") or (self.headers.get("Authorization") or "").removeprefix("Bearer ").strip()
+        if key == "zai-empty-key":
+            self.reply(429, {"type": "error", "error": {"type": "rate_limit_error", "code": "1113", "message": "[Insufficient balance or no resource package. Please recharge.]"}})
+            return
+        if key == "ant-empty-key":
+            self.reply(400, {"type": "error", "error": {"type": "invalid_request_error", "message": "Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits."}})
+            return
+        if key == "oai-empty-key":
+            self.reply(429, {"error": {"message": "You exceeded your current quota, please check your plan and billing details.", "type": "insufficient_quota", "param": None, "code": "insufficient_quota"}})
+            return
+        if key == "rate-limit-key":
+            self.reply(429, {"type": "error", "error": {"type": "rate_limit_error", "code": "1302", "message": "High concurrency"}})
+            return
+        if self.path.endswith("/v1/messages"):
+            self.reply(200, {"id": "msg_1", "type": "message", "content": [{"type": "text", "text": "ok"}]})
+        else:
+            self.reply(200, {"choices": [{"message": {"role": "assistant", "content": "ok"}}]})
+    def reply(self, code, obj):
+        raw = json.dumps(obj).encode()
+        self.send_response(code); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(raw))); self.end_headers(); self.wfile.write(raw)
+    def log_message(self, *a): pass
+HTTPServer(("127.0.0.1", port), H).serve_forever()
+PY
+    FOREIGN+=($!)
+    for _ in $(seq 40); do python3 -c "import socket; s=socket.create_connection(('127.0.0.1',$MPORT),0.2); s.close()" 2>/dev/null && break; sleep 0.1; done
+
+    # 1. No tty + z.ai 429/1113: warn loudly about balance/plan & recharge/another key, never "could not verify model", don't block (exit 0)
+    printf 'YGG_UPSTREAM_BASE_URL=http://127.0.0.1:%s\nYGG_UPSTREAM_STYLE=anthropic\nYGG_UPSTREAM_MODEL=glm-5.3-flash\nYGG_UPSTREAM_API_KEY=zai-empty-key\n' "$MPORT" >"$C/zai1113.env"
+    RPU_MODEL_FILE="$C/zai1113.env" run new "$C/d1" >"$C/q1.log" 2>&1; rc=$?
+    if [ $rc = 0 ] && grep -qi "no balance or plan" "$C/q1.log" && grep -qi "recharge" "$C/q1.log" &&
+       ! grep -qi "could not verify model" "$C/q1.log" && grep -qx 'YGG_UPSTREAM_API_KEY=zai-empty-key' "$C/d1/brain.env" &&
+       ! grep -qF 'zai-empty-key' "$C/q1.log"; then
+      ok "no tty + 429/1113: warned loudly (no balance or plan), did not point at model, did not block (exit 0), key hidden"
+    else bad "no tty + 429/1113: rc=$rc — $(grep -iE 'balance|verify|refused|recharge' "$C/q1.log" | tr '\n' ' ')"; fi
+
+    # 2. No tty + anthropic 400 credit balance & openai 429 insufficient_quota: same loud warning, don't block
+    printf 'YGG_UPSTREAM_BASE_URL=http://127.0.0.1:%s\nYGG_UPSTREAM_STYLE=anthropic\nYGG_UPSTREAM_MODEL=claude-fable-5-2\nYGG_UPSTREAM_API_KEY=ant-empty-key\n' "$MPORT" >"$C/ant.env"
+    RPU_MODEL_FILE="$C/ant.env" run new "$C/d2" >"$C/q2.log" 2>&1; rc=$?
+    if [ $rc = 0 ] && grep -qi "no balance or plan" "$C/q2.log" && ! grep -qi "could not verify model" "$C/q2.log"; then
+      ok "no tty + anthropic 400 billing: warned loudly (no balance or plan), exit 0"
+    else bad "no tty + anthropic 400 billing: rc=$rc — $(grep -iE 'balance|verify|refused' "$C/q2.log" | tr '\n' ' ')"; fi
+
+    printf 'YGG_UPSTREAM_BASE_URL=http://127.0.0.1:%s\nYGG_UPSTREAM_STYLE=openai\nYGG_UPSTREAM_MODEL=gpt-4o-mini\nYGG_UPSTREAM_API_KEY=oai-empty-key\n' "$MPORT" >"$C/oai.env"
+    RPU_MODEL_FILE="$C/oai.env" run new "$C/d3" >"$C/q3.log" 2>&1; rc=$?
+    if [ $rc = 0 ] && grep -qi "no balance or plan" "$C/q3.log" && ! grep -qi "could not verify model" "$C/q3.log"; then
+      ok "no tty + openai insufficient_quota: warned loudly (no balance or plan), exit 0"
+    else bad "no tty + openai insufficient_quota: rc=$rc — $(grep -iE 'balance|verify|refused' "$C/q3.log" | tr '\n' ' ')"; fi
+
+    # 3. With pty + 429/1113 -> asks for another key (or Enter to keep) -> user supplies funded key -> verified & written
+    GOOD_KEY=sk-unit-$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')
+    python3 - "$C/rel-new/root/install/root.sh" "$C/d4" "$C/home" "$MPORT" "$GOOD_KEY" "$C/q4.log" <<'PY'
+import os, pty, re, select, sys, time
+root_sh, d, home, mport, gkey, logp = sys.argv[1:7]
+env = {k: v for k, v in os.environ.items() if not k.startswith("YGG_")}
+env.update(HOME=home, XDG_CONFIG_HOME=home + "/.config", XDG_DATA_HOME=home + "/.local/share",
+           YGG_ROOT_APP_WAIT="20", RPU_LINK="up 0.3", YGG_ROOT_LINK_WAIT="30")
+answers = [
+    (r"Choose \[1\]: $", "5\n"),
+    (r"Address: $", f"http://127.0.0.1:{mport}\n"),
+    (r"Kind openai\|anthropic \[openai\]: $", "anthropic\n"),
+    (r"Model: $", "glm-5.3-flash\n"),
+    (r"Key \(not shown.*: $", "zai-empty-key\n"),
+    # 429/1113 -> warns about balance/plan and asks for another key (Enter to keep)
+    (r"Enter to keep.*: $", gkey + "\n"),
+]
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvpe("bash", ["bash", "-c", 'printf "" | exec bash "$1" --dir "$2" --trunk http://127.0.0.1:9 -y', "x", root_sh, d], env)
+buf, i, t0 = b"", 0, time.time()
+while time.time() - t0 < 120:
+    r, _, _ = select.select([fd], [], [], 0.5)
+    if r:
+        try: chunk = os.read(fd, 4096)
+        except OSError: break
+        if not chunk: break
+        buf += chunk
+        txt = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", buf.decode(errors="replace")).replace("\r", "")
+        if i < len(answers) and re.search(answers[i][0], txt[-300:]):
+            time.sleep(0.15); os.write(fd, answers[i][1].encode()); i += 1
+_, st = os.waitpid(pid, 0)
+open(logp, "wb").write(buf)
+sys.exit(os.waitstatus_to_exitcode(st) if i == len(answers) else 99)
+PY
+    rc=$?
+    if [ $rc = 0 ] && grep -qai "no balance or plan" "$C/q4.log" && grep -qai "recharge" "$C/q4.log" &&
+       ! grep -qai "could not verify model" "$C/q4.log" && ! grep -qF "zai-empty-key" "$C/q4.log"; then
+      ok "pty + 429/1113 -> replaced with funded key: warned plainly, re-asked, accepted new key"
+    else bad "pty + 429/1113 replace: rc=$rc — $(tail -6 "$C/q4.log" | tr '\n' ' ')"; fi
+    key_where "$GOOD_KEY" "$C/d4" "$C/q4.log" "pty + 429/1113 replaced key"
+
+    # 4. With pty + 429/1113 -> user presses Enter to keep current key -> continues exit 0, key kept
+    python3 - "$C/rel-new/root/install/root.sh" "$C/d5" "$C/home" "$MPORT" "$C/q5.log" <<'PY'
+import os, pty, re, select, sys, time
+root_sh, d, home, mport, logp = sys.argv[1:6]
+env = {k: v for k, v in os.environ.items() if not k.startswith("YGG_")}
+env.update(HOME=home, XDG_CONFIG_HOME=home + "/.config", XDG_DATA_HOME=home + "/.local/share",
+           YGG_ROOT_APP_WAIT="20", RPU_LINK="up 0.3", YGG_ROOT_LINK_WAIT="30")
+answers = [
+    (r"Choose \[1\]: $", "5\n"),
+    (r"Address: $", f"http://127.0.0.1:{mport}\n"),
+    (r"Kind openai\|anthropic \[openai\]: $", "anthropic\n"),
+    (r"Model: $", "glm-5.3-flash\n"),
+    (r"Key \(not shown.*: $", "zai-empty-key\n"),
+    (r"Enter to keep.*: $", "\n"),
+]
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvpe("bash", ["bash", "-c", 'printf "" | exec bash "$1" --dir "$2" --trunk http://127.0.0.1:9 -y', "x", root_sh, d], env)
+buf, i, t0 = b"", 0, time.time()
+while time.time() - t0 < 120:
+    r, _, _ = select.select([fd], [], [], 0.5)
+    if r:
+        try: chunk = os.read(fd, 4096)
+        except OSError: break
+        if not chunk: break
+        buf += chunk
+        txt = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", buf.decode(errors="replace")).replace("\r", "")
+        if i < len(answers) and re.search(answers[i][0], txt[-300:]):
+            time.sleep(0.15); os.write(fd, answers[i][1].encode()); i += 1
+_, st = os.waitpid(pid, 0)
+open(logp, "wb").write(buf)
+sys.exit(os.waitstatus_to_exitcode(st) if i == len(answers) else 99)
+PY
+    rc=$?
+    if [ $rc = 0 ] && grep -qai "no balance or plan" "$C/q5.log" && grep -qai "keeping" "$C/q5.log" &&
+       grep -qx 'YGG_UPSTREAM_API_KEY=zai-empty-key' "$C/d5/brain.env" && ! grep -qF "zai-empty-key" "$C/q5.log"; then
+      ok "pty + 429/1113 -> Enter keeps current key: warned plainly, kept key, exit 0"
+    else bad "pty + 429/1113 keep: rc=$rc — $(tail -6 "$C/q5.log" | tr '\n' ' ')"; fi
+
+    # 5. With pty + genuine 429 rate limit (1302): NOT treated as no balance/plan, does NOT re-ask for key, continues exit 0
+    python3 - "$C/rel-new/root/install/root.sh" "$C/d6" "$C/home" "$MPORT" "$C/q6.log" <<'PY'
+import os, pty, re, select, sys, time
+root_sh, d, home, mport, logp = sys.argv[1:6]
+env = {k: v for k, v in os.environ.items() if not k.startswith("YGG_")}
+env.update(HOME=home, XDG_CONFIG_HOME=home + "/.config", XDG_DATA_HOME=home + "/.local/share",
+           YGG_ROOT_APP_WAIT="20", RPU_LINK="up 0.3", YGG_ROOT_LINK_WAIT="30")
+answers = [
+    (r"Choose \[1\]: $", "5\n"),
+    (r"Address: $", f"http://127.0.0.1:{mport}\n"),
+    (r"Kind openai\|anthropic \[openai\]: $", "anthropic\n"),
+    (r"Model: $", "glm-5.3-flash\n"),
+    (r"Key \(not shown.*: $", "rate-limit-key\n"),
+]
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvpe("bash", ["bash", "-c", 'printf "" | exec bash "$1" --dir "$2" --trunk http://127.0.0.1:9 -y', "x", root_sh, d], env)
+buf, i, t0 = b"", 0, time.time()
+while time.time() - t0 < 120:
+    r, _, _ = select.select([fd], [], [], 0.5)
+    if r:
+        try: chunk = os.read(fd, 4096)
+        except OSError: break
+        if not chunk: break
+        buf += chunk
+        txt = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", buf.decode(errors="replace")).replace("\r", "")
+        if i < len(answers) and re.search(answers[i][0], txt[-300:]):
+            time.sleep(0.15); os.write(fd, answers[i][1].encode()); i += 1
+_, st = os.waitpid(pid, 0)
+open(logp, "wb").write(buf)
+sys.exit(os.waitstatus_to_exitcode(st) if i == len(answers) else 99)
+PY
+    rc=$?
+    if [ $rc = 0 ] && ! grep -qai "no balance or plan" "$C/q6.log" && ! grep -qai "Enter to keep" "$C/q6.log" &&
+       grep -qx 'YGG_UPSTREAM_API_KEY=rate-limit-key' "$C/d6/brain.env"; then
+      ok "pty + genuine 429 rate limit (1302): not misclassified as balance/plan, continues exit 0"
+    else bad "pty + genuine 429 rate limit: rc=$rc — $(tail -6 "$C/q6.log" | tr '\n' ' ')"; fi
     ;;
 esac
 exit $fail

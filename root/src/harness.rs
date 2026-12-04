@@ -407,6 +407,7 @@ pub fn is_quota_error(msg: &str) -> bool {
         "exhausted your capacity",
         "capacity exhausted",
         "insufficient balance",
+        "no balance or plan",
         "credit balance",
         "billing_hard_limit_reached",
         "billing limit",

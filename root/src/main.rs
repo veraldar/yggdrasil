@@ -5245,7 +5245,9 @@ async fn send_with_retry(req: &reqwest::RequestBuilder, retries: &mut u32) -> Re
             let low = body.to_lowercase();
             // z.ai words its plan limits "[1310] … Limit Exhausted" / "[1308] Usage limit reached":
             // the same quota a harness reports — no backoff, the chain takes over at once
-            let quota = ["balance", "quota", "insufficient", "billing", "exceeded your"].iter().any(|k| low.contains(k)) || harness::is_quota_error(&body);
+            let quota = ["balance", "quota", "insufficient", "billing", "exceeded your"].iter().any(|k| low.contains(k))
+                || provider::is_key_balance(429, &body)
+                || harness::is_quota_error(&body);
             if quota || attempt >= BACKOFF_MS.len() {
                 return Err(format!("upstream 429 Too Many Requests: {body}"));
             }
@@ -5458,6 +5460,22 @@ fn ups_for(st: &AppState, model: &str) -> Result<Vec<Up>, String> {
     if live.is_empty() {
         let first = routes.first().and_then(|r| ps.health.cooling(&r.provider, now));
         return Err(match first {
+            Some(e) if provider::is_key_balance(e.status.unwrap_or(0), &e.body) => {
+                let label = routes
+                    .first()
+                    .map(|r| {
+                        if r.provider != provider::ENV_PROVIDER {
+                            match r.provider.as_str() {
+                                "zai" | "zai-coding-plan" => "z.ai".into(),
+                                other => other.into(),
+                            }
+                        } else {
+                            provider::label_for_url(&r.base_url)
+                        }
+                    })
+                    .unwrap_or_else(|| "this provider".into());
+                provider::key_balance_message(&label)
+            }
             Some(e) => format!("{} — {}", e.line(), e.headline(now)),
             None => format!("no provider serves {model}"),
         });
@@ -5478,12 +5496,19 @@ fn ups_for(st: &AppState, model: &str) -> Result<Vec<Up>, String> {
         .collect())
 }
 
-/// A provider route's failure before the reply, classified; unknown-model rejections become a
-/// plain sentence (no raw 400) for every upstream.
+/// A provider route's failure before the reply, classified; unknown-model and no-balance/plan
+/// rejections become a plain sentence (no raw HTTP error) for every upstream.
 fn classify(up: &Up, status: Option<(u16, &reqwest::header::HeaderMap, &str)>, line: &str) -> RelayErr {
-    let msg = match status {
-        Some((code, _, body)) if provider::is_unknown_model(code, body) => {
+    let resp_pair = match status {
+        Some((code, _, body)) => Some((code, body)),
+        None => line.strip_prefix("upstream 429 Too Many Requests: ").map(|body| (429, body)),
+    };
+    let msg = match resp_pair {
+        Some((code, body)) if provider::is_unknown_model(code, body) => {
             provider::unknown_model_message(&up.model, &up.provider_label())
+        }
+        Some((code, body)) if provider::is_key_balance(code, body) => {
+            provider::key_balance_message(&up.provider_label())
         }
         _ => line.to_string(),
     };
@@ -5706,6 +5731,9 @@ async fn relay_anthropic(
             let s = v.to_string();
             if provider::is_unknown_model(200, &s) {
                 return Err(provider::unknown_model_message(&up.model, &up.provider_label()).into());
+            }
+            if provider::is_key_balance(200, &s) {
+                return Err(provider::key_balance_message(&up.provider_label()).into());
             }
             return Err(format!("upstream error: {}", v["error"]).into());
         }
@@ -8940,6 +8968,164 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         let raw = format!("upstream 404 Not Found: {path_body}");
         let e = classify(&make_up("https://api.anthropic.com", Dialect::Anthropic, "claude-fable-5-2"), Some((404, &h, path_body)), &raw);
         assert_eq!(e.msg, raw);
+    }
+
+    #[test]
+    fn key_balance_error_is_plain_words() {
+        let h = reqwest::header::HeaderMap::new();
+        let make_up = |base: &str, dialect: Dialect, model: &str, prov: &str| Up {
+            base_url: base.into(),
+            key: Some("k".into()),
+            dialect,
+            model: model.into(),
+            max_tokens: 1024,
+            route: Some(provider::Route {
+                provider: prov.into(),
+                model: model.into(),
+                dialect: match dialect {
+                    Dialect::Anthropic => provider::Dialect::Anthropic,
+                    Dialect::OpenAi => provider::Dialect::OpenAi,
+                },
+                base_url: base.into(),
+                key: Some("k".into()),
+                key_source: "env:YGG_UPSTREAM_API_KEY".into(),
+                max_tokens: None,
+                reset_offset_min: 0,
+            }),
+        };
+
+        // z.ai 429 rate_limit_error code 1113 (exact live error 15:05, break #14):
+        // arrives through send_with_retry as status=None, line="upstream 429 Too Many Requests: {body}"
+        let zai_1113 = r#"{"type":"error","error":{"type":"rate_limit_error","code":"1113","message":"[Insufficient balance or no resource package. Please recharge.]"}}"#;
+        let raw_429 = format!("upstream 429 Too Many Requests: {zai_1113}");
+        let up_zai = make_up("https://api.z.ai/api/anthropic", Dialect::Anthropic, "glm-5.3-flash", "yggdrasil");
+        let e = classify(&up_zai, None, &raw_429);
+        assert_eq!(
+            e.msg,
+            "z.ai refused this computer's key: its account has no balance or plan; recharge, or give this computer another key in its settings"
+        );
+        assert!(!e.msg.contains("upstream 429"));
+        assert_eq!(e.upstream.as_ref().unwrap().kind, provider::Kind::Quota);
+        assert!(harness::is_quota_error(&e.msg));
+
+        // Direct HTTP 429 path produces the same plain message and Quota kind
+        let e_direct = classify(&up_zai, Some((429, &h, zai_1113)), &raw_429);
+        assert_eq!(e_direct.msg, e.msg);
+        assert_eq!(e_direct.upstream.as_ref().unwrap().kind, provider::Kind::Quota);
+
+        // Anthropic 400 credit balance error
+        let ant_credit = r#"{"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits."}}"#;
+        let up_ant = make_up("https://api.anthropic.com", Dialect::Anthropic, "claude-fable-5-2", "yggdrasil");
+        let e = classify(&up_ant, Some((400, &h, ant_credit)), &format!("upstream 400 Bad Request: {ant_credit}"));
+        assert_eq!(
+            e.msg,
+            "Anthropic refused this computer's key: its account has no balance or plan; recharge, or give this computer another key in its settings"
+        );
+        assert_eq!(e.upstream.as_ref().unwrap().kind, provider::Kind::Quota);
+
+        // Anthropic 400 billing_error (even with sparse message)
+        let ant_bill = r#"{"type":"error","error":{"type":"billing_error","message":"Account suspended"}}"#;
+        let e = classify(&up_ant, Some((400, &h, ant_bill)), &format!("upstream 400 Bad Request: {ant_bill}"));
+        assert_eq!(
+            e.msg,
+            "Anthropic refused this computer's key: its account has no balance or plan; recharge, or give this computer another key in its settings"
+        );
+        assert_eq!(e.upstream.as_ref().unwrap().kind, provider::Kind::Quota);
+
+        // OpenAI 429 insufficient_quota (via send_with_retry None path)
+        let oai_quota = r#"{"error":{"message":"You exceeded your current quota, please check your plan and billing details.","type":"insufficient_quota","param":null,"code":"insufficient_quota"}}"#;
+        let up_oai = make_up("https://api.openai.com/v1", Dialect::OpenAi, "gpt-4o-mini", "yggdrasil");
+        let e = classify(&up_oai, None, &format!("upstream 429 Too Many Requests: {oai_quota}"));
+        assert_eq!(
+            e.msg,
+            "OpenAI refused this computer's key: its account has no balance or plan; recharge, or give this computer another key in its settings"
+        );
+        assert_eq!(e.upstream.as_ref().unwrap().kind, provider::Kind::Quota);
+
+        // OpenRouter 402 insufficient credits
+        let or_402 = r#"{"error":{"code":402,"message":"Insufficient credits"}}"#;
+        let up_or = make_up("https://openrouter.ai/api/v1", Dialect::OpenAi, "openai/gpt-4o-mini", "yggdrasil");
+        let e = classify(&up_or, Some((402, &h, or_402)), &format!("upstream 402 Payment Required: {or_402}"));
+        assert_eq!(
+            e.msg,
+            "OpenRouter refused this computer's key: its account has no balance or plan; recharge, or give this computer another key in its settings"
+        );
+        assert_eq!(e.upstream.as_ref().unwrap().kind, provider::Kind::Quota);
+
+        // Short rate limit is NOT rewritten as no balance/plan and stays Kind::RateLimit
+        let zai_rate = r#"{"type":"error","error":{"type":"rate_limit_error","code":"1302","message":"High concurrency"}}"#;
+        let raw_rate = format!("upstream 429 Too Many Requests: {zai_rate}");
+        let e = classify(&up_zai, None, &raw_rate);
+        assert_eq!(e.msg, raw_rate);
+        assert_eq!(e.upstream.as_ref().unwrap().kind, provider::Kind::RateLimit);
+
+        let ant_rate = r#"{"type":"error","error":{"type":"rate_limit_error","message":"Number of request tokens has exceeded your per-minute rate limit"}}"#;
+        let raw_ant_rate = format!("upstream 429 Too Many Requests: {ant_rate}");
+        let e = classify(&up_ant, None, &raw_ant_rate);
+        assert_eq!(e.msg, raw_ant_rate);
+        assert_eq!(e.upstream.as_ref().unwrap().kind, provider::Kind::RateLimit);
+
+        // Periodic reset quota (z.ai 1310) is NOT rewritten to "no balance or plan; recharge"
+        let zai_1310 = r#"{"type":"error","error":{"type":"rate_limit_error","code":"1310","message":"[1310][Weekly/Monthly Limit Exhausted. Your limit will reset at 2026-10-29 03:44:03][id]"}}"#;
+        let raw_1310 = format!("upstream 429 Too Many Requests: {zai_1310}");
+        let e = classify(&up_zai, None, &raw_1310);
+        assert_eq!(e.msg, raw_1310);
+        assert_eq!(e.upstream.as_ref().unwrap().kind, provider::Kind::Quota);
+
+        // 401 auth error is NOT rewritten as no balance/plan and stays Kind::Auth
+        let auth_body = r#"{"type":"error","error":{"type":"authentication_error","message":"invalid api key"}}"#;
+        let raw_auth = format!("upstream 401 Unauthorized: {auth_body}");
+        let e = classify(&up_zai, Some((401, &h, auth_body)), &raw_auth);
+        assert_eq!(e.msg, raw_auth);
+        assert_eq!(e.upstream.as_ref().unwrap().kind, provider::Kind::Auth);
+    }
+
+    #[tokio::test]
+    async fn key_balance_429_does_not_retry_as_rate_limit() {
+        use axum::{Router, http::StatusCode, routing::post};
+        let app = Router::new().route(
+            "/v1/messages",
+            post(|| async {
+                (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    r#"{"type":"error","error":{"type":"rate_limit_error","code":"1113","message":"[Insufficient balance or no resource package. Please recharge.]"}}"#,
+                )
+            }),
+        );
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let srv = tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        let http = reqwest::Client::new();
+        let req = http.post(format!("http://{addr}/v1/messages")).json(&json!({"model": "glm-5.3-flash"}));
+        let mut retries = 0;
+        let t0 = std::time::Instant::now();
+        let err = send_with_retry(&req, &mut retries).await.unwrap_err();
+        assert_eq!(retries, 0, "429/1113 must fail immediately without rate-limit retry");
+        assert!(t0.elapsed() < Duration::from_secs(2), "429/1113 must not sleep for rate-limit backoff");
+        let up = Up {
+            base_url: "https://api.z.ai/api/anthropic".into(),
+            key: Some("k".into()),
+            dialect: Dialect::Anthropic,
+            model: "glm-5.3-flash".into(),
+            max_tokens: 1024,
+            route: Some(provider::Route {
+                provider: "yggdrasil".into(),
+                model: "glm-5.3-flash".into(),
+                dialect: provider::Dialect::Anthropic,
+                base_url: "https://api.z.ai/api/anthropic".into(),
+                key: Some("k".into()),
+                key_source: "env:YGG_UPSTREAM_API_KEY".into(),
+                max_tokens: None,
+                reset_offset_min: 480,
+            }),
+        };
+        let r = classify(&up, None, &err);
+        assert_eq!(
+            r.msg,
+            "z.ai refused this computer's key: its account has no balance or plan; recharge, or give this computer another key in its settings"
+        );
+        assert_eq!(r.upstream.as_ref().unwrap().kind, provider::Kind::Quota);
+        srv.abort();
     }
 }
 

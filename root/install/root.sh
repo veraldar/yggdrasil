@@ -586,6 +586,25 @@ if [ -n "$EFF_KEY" ] && [ -n "$EFF_URL" ] && [ -n "$EFF_MODEL" ]; then
           exit 64
         fi
         ;;
+      5) # key refused for balance / plan / billing (z.ai 1113, anthropic billing, openai insufficient_quota, 402)
+        if model_input; then
+          warn "$EFF_LABEL refused this key: its account has no balance or plan. Recharge at $EFF_LABEL or give another key."
+          read -r -s -u "$MODEL_FD" -p "New $EFF_LABEL API key (not shown; Enter to keep current key): " _new_key || { unset EFF_KEY YGG_UPSTREAM_API_KEY _new_key; die "no model key entered" 64; }; echo
+          _new_key=${_new_key%$'\r'}
+          if [ -z "$_new_key" ]; then
+            warn "keeping the current key — the brain will not answer until the $EFF_LABEL account has balance or a plan."
+            unset _new_key
+            break
+          fi
+          YGG_UPSTREAM_API_KEY=$_new_key
+          EFF_KEY=$_new_key
+          unset _new_key
+        else
+          warn "$EFF_LABEL refused this key: its account has no balance or plan. Recharge at $EFF_LABEL or give another key."
+          warn "continuing without a terminal — the brain will not answer until the $EFF_LABEL account is recharged or you set another key."
+          break
+        fi
+        ;;
       *) # network / timeout / 429 / 5xx — warn and continue, never block
         warn "could not verify model '$EFF_MODEL' with $EFF_LABEL (${MODEL_PROBE_ERR:-unreachable}) — continuing"
         break

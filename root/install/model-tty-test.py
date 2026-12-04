@@ -145,6 +145,30 @@ class ProbeH(http.server.BaseHTTPRequestHandler):
         if key == "bad-key":
             self.reply(401, {"type": "error", "error": {"type": "authentication_error", "message": "invalid api key"}})
             return
+        if key == "zai-1113":
+            self.reply(429, {"type": "error", "error": {"type": "rate_limit_error", "code": "1113", "message": "[Insufficient balance or no resource package. Please recharge.]"}})
+            return
+        if key == "ant-credit":
+            self.reply(400, {"type": "error", "error": {"type": "invalid_request_error", "message": "Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits."}})
+            return
+        if key == "ant-billing":
+            self.reply(400, {"type": "error", "error": {"type": "billing_error", "message": "Account suspended"}})
+            return
+        if key == "oai-quota":
+            self.reply(429, {"error": {"message": "You exceeded your current quota, please check your plan and billing details.", "type": "insufficient_quota", "param": None, "code": "insufficient_quota"}})
+            return
+        if key == "or-402":
+            self.reply(402, {"error": {"code": 402, "message": "Insufficient credits"}})
+            return
+        if key == "zai-rate":
+            self.reply(429, {"type": "error", "error": {"type": "rate_limit_error", "code": "1302", "message": "High concurrency"}})
+            return
+        if key == "ant-rate":
+            self.reply(429, {"type": "error", "error": {"type": "rate_limit_error", "message": "Number of request tokens has exceeded your per-minute rate limit"}})
+            return
+        if key == "oai-rate":
+            self.reply(429, {"error": {"type": "requests", "code": "rate_limit_exceeded", "message": "Rate limit reached for gpt-4o-mini. Please try again in 20s."}})
+            return
         m = body.get("model")
         if self.path.endswith("/v1/messages"):
             if m == "glm-5.3-flash":
@@ -188,6 +212,38 @@ rc, out_s = run_probe(u_mock, "openai", "gpt-missing", KEY)
 check("model_probe: openai model_not_found -> 2", rc == 2, f"rc={rc}")
 rc, out_s = run_probe("http://127.0.0.1:9", "anthropic", "glm-5.3-flash", KEY)
 check("model_probe: unreachable network -> 4 (warn & continue)", rc == 4, f"rc={rc}")
+
+# 8. break #14: key refused for money/plan (5) vs genuine rate limit (4)
+for label, style, model, key, want in [
+    ("z.ai 429 code 1113 -> 5 (no balance/plan)", "anthropic", "glm-5.3-flash", "zai-1113", 5),
+    ("anthropic 400 credit balance -> 5 (no balance/plan)", "anthropic", "glm-5.3-flash", "ant-credit", 5),
+    ("anthropic 400 billing_error -> 5 (no balance/plan)", "anthropic", "glm-5.3-flash", "ant-billing", 5),
+    ("openai 429 insufficient_quota -> 5 (no balance/plan)", "openai", "gpt-ok", "oai-quota", 5),
+    ("openrouter 402 insufficient credits -> 5 (no balance/plan)", "openai", "gpt-ok", "or-402", 5),
+    ("z.ai 429 code 1302 rate limit -> 4 (transient, not balance)", "anthropic", "glm-5.3-flash", "zai-rate", 4),
+    ("anthropic 429 per-minute rate limit -> 4 (transient, not balance)", "anthropic", "glm-5.3-flash", "ant-rate", 4),
+    ("openai 429 rate_limit_exceeded -> 4 (transient, not balance)", "openai", "gpt-ok", "oai-rate", 4),
+]:
+    rc, out_s = run_probe(u_mock, style, model, key)
+    check(f"model_probe: {label}", rc == want and key not in out_s, f"rc={rc} want={want} out={out_s!r}")
+
+# shell fallback (no python3): same classification for 1113, billing, insufficient_quota, rate limit
+def run_probe_nopy(url, style, model, key):
+    p = subprocess.run(
+        ["bash", "-c", 'command() { [ "$1" = -v ] && [ "$2" = python3 ] && return 1; builtin command "$@"; }; . "$1" && model_probe "$2" "$3" "$4" "$5"',
+         "x", STEP, url, style, model, key],
+        capture_output=True, text=True, env=ENV, timeout=15,
+    )
+    return p.returncode, p.stdout + p.stderr
+
+for label, style, model, key, want in [
+    ("nopy z.ai 429/1113 -> 5", "anthropic", "glm-5.3-flash", "zai-1113", 5),
+    ("nopy anthropic credit balance -> 5", "anthropic", "glm-5.3-flash", "ant-credit", 5),
+    ("nopy openai insufficient_quota -> 5", "openai", "gpt-ok", "oai-quota", 5),
+    ("nopy z.ai 1302 rate limit -> 4", "anthropic", "glm-5.3-flash", "zai-rate", 4),
+]:
+    rc, out_s = run_probe_nopy(u_mock, style, model, key)
+    check(f"model_probe: {label}", rc == want and key not in out_s, f"rc={rc} want={want} out={out_s!r}")
 srv.shutdown()
 
 print("\nin step" if fails == 0 else f"\n{fails} failed")

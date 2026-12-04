@@ -677,6 +677,75 @@ pub fn unknown_model_message(model: &str, provider: &str) -> String {
     format!("the model '{model}' is unknown to {provider}; pick another in this computer's settings, or run the installer again")
 }
 
+/// True when an upstream error response refuses the key for lack of balance, credits, or plan
+/// (z.ai 1113/1309, Anthropic billing / credit balance errors, OpenAI insufficient_quota / billing,
+/// OpenRouter 402 insufficient credits) — distinct from a short per-minute rate limit.
+pub fn is_key_balance(status: u16, body: &str) -> bool {
+    if status == 401 || status == 403 {
+        return false;
+    }
+    let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    let err = if v["error"].is_object() { &v["error"] } else { &v };
+    let code = str_or_num(&err["code"]).or_else(|| str_or_num(&v["code"]));
+    let etype = err["type"].as_str().unwrap_or_default().to_ascii_lowercase();
+    if matches!(etype.as_str(), "authentication_error" | "permission_error")
+        || matches!(code.as_deref(), Some("invalid_api_key" | "authentication_error"))
+    {
+        return false;
+    }
+    if status == 402 {
+        return true;
+    }
+    if let Some(c) = code.as_deref()
+        && matches!(
+            c.to_ascii_lowercase().as_str(),
+            "1113" | "1309" | "insufficient_quota" | "billing_hard_limit_reached" | "billing_not_active" | "billing_error"
+        )
+    {
+        return true;
+    }
+    if matches!(
+        etype.as_str(),
+        "insufficient_quota" | "billing_error" | "billing_hard_limit_reached" | "billing_not_active"
+    ) {
+        return true;
+    }
+    let raw_msg = err["message"]
+        .as_str()
+        .or_else(|| v["error"].as_str())
+        .or_else(|| v["message"].as_str())
+        .unwrap_or(body);
+    let lower = raw_msg.to_ascii_lowercase();
+    const BALANCE_WORDS: &[&str] = &[
+        "insufficient balance",
+        "no resource package",
+        "please recharge",
+        "package expired",
+        "package has expired",
+        "credit balance",
+        "insufficient credits",
+        "requires more credits",
+        "insufficient_quota",
+        "exceeded your current quota",
+        "billing_hard_limit",
+        "billing hard limit",
+        "plans & billing",
+        "plan and billing",
+        "billing error",
+        "billing",
+        "purchase credits",
+        "out of credits",
+        "[1113]",
+        "code 1113",
+    ];
+    BALANCE_WORDS.iter().any(|w| lower.contains(w))
+}
+
+/// Plain-English reply error when an upstream refuses the key for lack of balance or plan (break #14).
+pub fn key_balance_message(provider: &str) -> String {
+    format!("{provider} refused this computer's key: its account has no balance or plan; recharge, or give this computer another key in its settings")
+}
+
 /// z.ai wraps messages as `[1310][Weekly/Monthly Limit Exhausted. ...][request id]`:
 /// the longest bracket segment is the sentence.
 fn clean_message(m: &str) -> String {
@@ -719,7 +788,7 @@ impl UpstreamError {
         let code_is = |set: &[&str]| code.as_deref().is_some_and(|c| set.contains(&c));
         let kind = if status == 401 || status == 403 || etype == "authentication_error" || etype == "permission_error" {
             Kind::Auth
-        } else if status == 402 || code_is(QUOTA_CODES) || QUOTA_WORDS.iter().any(|w| lower.contains(w)) {
+        } else if status == 402 || is_key_balance(status, body) || code_is(QUOTA_CODES) || QUOTA_WORDS.iter().any(|w| lower.contains(w)) {
             Kind::Quota
         } else if status == 429 || etype == "rate_limit_error" || code_is(RATE_CODES) {
             Kind::RateLimit
@@ -1899,6 +1968,9 @@ mod tests {
         let k = |s: u16, b: &str| UpstreamError::from_response(&r, s, &h, b, 0).kind;
         assert_eq!(k(429, r#"{"error":{"code":"1113","message":"Insufficient balance or no resource package. Please recharge."}}"#), Kind::Quota);
         assert_eq!(k(429, r#"{"error":{"type":"insufficient_quota","code":"insufficient_quota","message":"You exceeded your current quota"}}"#), Kind::Quota);
+        assert_eq!(k(400, r#"{"type":"error","error":{"type":"billing_error","message":"Account suspended"}}"#), Kind::Quota);
+        assert_eq!(k(400, r#"{"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits."}}"#), Kind::Quota);
+        assert_eq!(k(402, r#"{"error":{"code":402,"message":"Insufficient credits"}}"#), Kind::Quota);
         assert_eq!(k(429, r#"{"type":"error","error":{"type":"rate_limit_error","message":"Number of request tokens has exceeded your per-minute rate limit"}}"#), Kind::RateLimit);
         assert_eq!(k(429, r#"{"error":{"code":"1302","message":"High concurrency"}}"#), Kind::RateLimit);
         assert_eq!(k(401, r#"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#), Kind::Auth);

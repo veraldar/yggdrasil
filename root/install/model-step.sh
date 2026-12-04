@@ -27,6 +27,7 @@
 #   model_ask_model [PROVIDER]  ask for a model name (normalizes, refuses spaces/brackets) -> YGG_UPSTREAM_MODEL
 #   model_probe URL STYLE MODEL KEY  minimal live check (key via curl -K - stdin, never in argv/logs/screen):
 #                               0 ok · 2 unknown model · 3 auth refused · 4 network/timeout/transient (warn & go)
+#                               5 key refused for balance/plan/billing (no balance or plan)
 # The key is read without echo, kept in a variable, and written by the caller only to the brain's env file
 # (mode 600). Nothing here prints it or logs it.
 
@@ -203,8 +204,8 @@ except Exception:
 if not isinstance(v, dict):
     v = {}
 err = v.get("error") if isinstance(v.get("error"), dict) else v
-ecode = str(err.get("code") if err.get("code") is not None else (v.get("code") if v.get("code") is not None else ""))
-etype = str(err.get("type") or "")
+ecode = str(err.get("code") if err.get("code") is not None else (v.get("code") if v.get("code") is not None else "")).lower()
+etype = str(err.get("type") or "").lower()
 raw_msg = (err.get("message") if isinstance(err.get("message"), str)
            else v.get("error") if isinstance(v.get("error"), str)
            else v.get("message") if isinstance(v.get("message"), str)
@@ -214,11 +215,22 @@ if 200 <= code < 300 and v.get("type") != "error":
     sys.exit(0)
 if code in (401, 403) or etype in ("authentication_error", "permission_error") or ecode in ("invalid_api_key", "authentication_error"):
     sys.exit(3)
-if (ecode == "1211" or ecode == "model_not_found" or etype == "model_not_found"
+if (ecode in ("1211", "model_not_found") or etype == "model_not_found"
         or (etype == "not_found_error" and "model" in low)
         or (code in (400, 404) and "model" in low and any(w in low for w in (
             "unknown model", "not found", "does not exist", "not a valid model", "no such model")))):
     sys.exit(2)
+if (code == 402
+        or ecode in ("1113", "1309", "insufficient_quota", "billing_hard_limit_reached", "billing_not_active", "billing_error")
+        or etype in ("insufficient_quota", "billing_error", "billing_hard_limit_reached", "billing_not_active")
+        or any(w in low for w in (
+            "insufficient balance", "no resource package", "please recharge",
+            "package expired", "package has expired", "credit balance",
+            "insufficient credits", "requires more credits", "insufficient_quota",
+            "exceeded your current quota", "billing_hard_limit", "billing hard limit",
+            "plans & billing", "plan and billing", "billing error", "billing",
+            "purchase credits", "out of credits", "[1113]", "code 1113"))):
+    sys.exit(5)
 if code == 429 or code >= 500 or code == 0:
     sys.exit(4)
 sys.exit(0)
@@ -236,8 +248,18 @@ sys.exit(0)
     *'"not_found_error"'*) case $low in *model*) return 2 ;; esac ;;
   esac
   case $code in
-    2??) return 0 ;;
+    402) return 5 ;;
     400|404) case $low in *model*'not found'*|*model*'does not exist'*|*model*'not a valid model'*|*model*'no such model'*) return 2 ;; esac ;;
+  esac
+  case $low in
+    *'"1113"'*|*':1113'*|*'[1113]'*|*'code 1113'*|*'"1309"'*|*':1309'*|\
+    *'"insufficient_quota"'*|*'insufficient_quota'*|*'"billing_error"'*|*'"billing_hard_limit_reached"'*|*'"billing_not_active"'*|\
+    *'insufficient balance'*|*'no resource package'*|*'please recharge'*|*'package expired'*|*'package has expired'*|\
+    *'credit balance'*|*'insufficient credits'*|*'requires more credits'*|*'exceeded your current quota'*|\
+    *'billing hard limit'*|*'billing'*|*'purchase credits'*|*'out of credits'*) return 5 ;;
+  esac
+  case $code in
+    2??) return 0 ;;
     429|5??|0|'') MODEL_PROBE_ERR="HTTP ${code:-0}"; return 4 ;;
   esac
   return 0
