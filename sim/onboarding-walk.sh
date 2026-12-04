@@ -953,13 +953,13 @@ fi
 
 if want_u B.update; then
   step_begin B.update
-  if [ -n "${UPDATE_CMD:-}" ]; then
-    UCMD=$UPDATE_CMD
-  elif [ "$REALSTAMP" = 0 ]; then
+  if [ "$REALSTAMP" = 0 ]; then
     # Published vOLD root.sh trusts only the real release key and refuses YGG_RELEASE_TEST_SIGNERS; for a
     # test-signed candidate use its own piped root.sh --update from ow-files (:8000, unaffected by the :443 hold).
     # Real-signed releases (REALSTAMP=1) run vOLD's exact documented update line below.
     UCMD="curl -fsSL $FILES/releases/download/v$VER/root.sh | bash -s -- --update"
+  elif [ -n "${UPDATE_CMD:-}" ]; then
+    UCMD=$UPDATE_CMD
   else
     UCMD="bash \"$HH/.local/share/yggdrasil/release/$FROM_VER/root/install/root.sh\" --update"
   fi
