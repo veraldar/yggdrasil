@@ -66,7 +66,7 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-case $UPGRADE_PATH in all|phone|update) ;; *) echo "--upgrade-path: all | phone | update (got $UPGRADE_PATH)" >&2; exit 64 ;; esac
+case $UPGRADE_PATH in all|phone|update|rejoin) ;; *) echo "--upgrade-path: all | phone | update | rejoin (got $UPGRADE_PATH)" >&2; exit 64 ;; esac
 
 # ------------------------------------------------------------------------------------------------ --replay
 if [ $REPLAY = 1 ]; then
@@ -159,11 +159,12 @@ ALL=(ow-files ow-pebble ow-vps ow-box ow-home ow-phone)
 TRUNK_ARGS_DEFAULT="--name $TRUNK_NAME --rp-id $DOMAIN --behind-proxy --bind $LIP_BOX --trusted-proxy $LIP_VPS/32 --self-signed --no-firewall --no-auto-updates -y"
 TRUNK_ARGS=${TRUNK_ARGS_SET:-$TRUNK_ARGS_DEFAULT}
 # Budgets (spec §4), seconds
-declare -A BUDGET=([sig]=10 [1]=40 [2]=10 [3]=70 [4]=5 [5]=5 [6]=20 [7]=20 [8]=15 [9]=30 [live]=5
-  [morning]=60 [A]=45 [B.update]=70 [B.line]=20 [B.use]=20)
+declare -A BUDGET=([sig]=10 [1]=40 [2]=10 [3]=70 [4]=5 [5]=5 [6]=20 [7]=20 [8]=75 [9]=30 [live]=5
+  [morning]=60 [A]=45 [B.update]=70 [B.line]=20 [B.use]=20 [R.rejoin]=120 [R.signin]=20)
 declare -A TITLE=([sig]="signatures" [1]="trunk" [2]="claim" [3]="computer" [4]="honest status" [5]="hand-off"
   [6]="account" [7]="phone's line" [8]="real use" [9]="leave and come back" [live]="live match"
-  [morning]="morning state" [A]="phone-only repair" [B.update]="box update" [B.line]="after update: line" [B.use]="after update: use")
+  [morning]="morning state" [A]="phone-only repair" [B.update]="box update" [B.line]="after update: line" [B.use]="after update: use"
+  [R.rejoin]="unclaim, claim afresh, piped --rejoin -y" [R.signin]="phones sign in again")
 
 say()  { printf '\033[1m==>\033[0m %s\n' "$*"; }
 note() { printf '    %s\n' "$*"; }
@@ -243,6 +244,9 @@ if [ -z "$STEP" ]; then
       all) UPGRADE_STEPS="$UPGRADE_STEPS,A,B.update,B.line,B.use" ;;
       phone) UPGRADE_STEPS="$UPGRADE_STEPS,A" ;;
       update) UPGRADE_STEPS="$UPGRADE_STEPS,B.update,B.line,B.use" ;;
+      # the owner's 4 Dec path: the trunk is unclaimed (the computer is revoked), the phone claims afresh, the computer
+      # runs the trunk's own piped root.sh with --rejoin -y in a terminal, types its key, the phone approves
+      rejoin) UPGRADE_STEPS="$UPGRADE_STEPS,R.rejoin,R.signin,B.line,B.use" ;;
     esac
   fi
   cat >"$STATE/world.env" <<EOF
@@ -341,7 +345,7 @@ world_up() {
   cp "$ROOT/root/mock/mock_upstream.py" "$STATE/files/mock_upstream.py"
   chmod -R a+rX "$STATE/files"
   docker run -d --name ow-files --hostname files --network "$NET" --ip "$IP_FILES" --network-alias files.walk.test \
-    --network-alias model.walk.test -v "$STATE/files:/files:ro" -v "$HERE:/walk:ro" node:24-bookworm \
+    --network-alias model.walk.test --network-alias api.z.ai -v "$STATE/files:/files:ro" -v "$HERE:/walk:ro" node:24-bookworm \
     sh -c 'python3 /walk/model.py /files/mock_upstream.py 18397 >/tmp/model.log 2>&1 & exec python3 -m http.server 8000 -d /files' >/dev/null
   docker network connect --ip "$LIP_FILES" --alias files.walk.test "$LAN" ow-files
   cat >"$STATE/pebble.json" <<'JSON'
@@ -383,12 +387,59 @@ JSON
   cp "$STATE/ca.pem" "$STATE/phone/ca.pem"
   dx ow-phone sh -c 'mkdir -p $HOME/.pki/nssdb && certutil -d sql:$HOME/.pki/nssdb -N --empty-password &&
     certutil -d sql:$HOME/.pki/nssdb -A -t "C,," -n walk-test-ca -i /walk/state/ca.pem &&
-    for p in phone-f; do d=/walk/state/browsers/$p; mkdir -p $d && certutil -d sql:$d -N --empty-password &&
+    for p in phone-f phone-hf; do d=/walk/state/browsers/$p; mkdir -p $d && certutil -d sql:$d -N --empty-password &&
       certutil -d sql:$d -A -t "C,," -n walk-test-ca -i /walk/state/ca.pem; done' || { echo "phone CA failed"; exit 2; }
   # the computer: the owner's user, the model's address (the scripted model, outside), the test signers + pty helper
   docker cp "$STATE/signers" ow-home:/opt/test-signers >/dev/null && dx ow-home chmod 644 /opt/test-signers
   docker cp "$HERE/pty-run.py" ow-home:/opt/pty-run.py >/dev/null && dx ow-home chmod 644 /opt/pty-run.py
-  home "printf 'YGG_UPSTREAM_BASE_URL=http://model.walk.test:18397\nYGG_UPSTREAM_STYLE=anthropic\nYGG_UPSTREAM_API_KEY=mock\nYGG_UPSTREAM_MODEL=mock\n' >~/model.env"
+  if [ -n "${FROM_VER:-}" ]; then
+    # Upgrade mode simulates a real v1.1.1 Z AI box (https://api.z.ai/api/anthropic): serve model.py over TLS :443
+    # on ow-files (--network-alias api.z.ai) with a local test CA trusted by ow-home.
+    mkdir -p "$STATE/zai-tls"
+    openssl req -x509 -newkey rsa:2048 -nodes -keyout "$STATE/zai-tls/ca.key" -out "$STATE/zai-tls/ca.crt" \
+      -days 1 -subj "/CN=Walk ZAI Mock CA" -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign" >/dev/null 2>&1
+    openssl req -newkey rsa:2048 -nodes -keyout "$STATE/zai-tls/srv.key" -out "$STATE/zai-tls/srv.csr" -subj "/CN=api.z.ai" >/dev/null 2>&1
+    printf 'basicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:api.z.ai\n' >"$STATE/zai-tls/srv.ext"
+    openssl x509 -req -in "$STATE/zai-tls/srv.csr" -CA "$STATE/zai-tls/ca.crt" -CAkey "$STATE/zai-tls/ca.key" -CAcreateserial \
+      -out "$STATE/zai-tls/srv.crt" -days 1 -extfile "$STATE/zai-tls/srv.ext" >/dev/null 2>&1
+    docker cp "$STATE/zai-tls/ca.crt" ow-home:/usr/local/share/ca-certificates/zai-mock-ca.crt >/dev/null && dx ow-home update-ca-certificates >/dev/null 2>&1
+    docker cp "$STATE/zai-tls/srv.crt" ow-files:/tmp/zai.crt >/dev/null && docker cp "$STATE/zai-tls/srv.key" ow-files:/tmp/zai.key >/dev/null
+    dx ow-files sh -c 'cat >/tmp/zai-tls.py <<"PY"
+import socket, ssl, threading
+ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+ctx.load_cert_chain("/tmp/zai.crt", "/tmp/zai.key")
+srv = socket.create_server(("0.0.0.0", 443))
+def pipe(a, b):
+    try:
+        while True:
+            d = a.recv(8192)
+            if not d: break
+            b.sendall(d)
+    except Exception: pass
+    finally:
+        for s in (a, b):
+            try: s.shutdown(socket.SHUT_WR)
+            except Exception: pass
+def handle(c):
+    try:
+        tls = ctx.wrap_socket(c, server_side=True)
+        up = socket.create_connection(("127.0.0.1", 18397))
+        threading.Thread(target=pipe, args=(tls, up), daemon=True).start()
+        pipe(up, tls)
+    except Exception: pass
+    finally:
+        try: c.close()
+        except Exception: pass
+while True:
+    c, _ = srv.accept()
+    threading.Thread(target=handle, args=(c,), daemon=True).start()
+PY
+nohup python3 /tmp/zai-tls.py >/tmp/zai-tls.log 2>&1 </dev/null &
+for _ in $(seq 30); do python3 -c "import socket; s=socket.create_connection((\"127.0.0.1\",443),1); s.close()" 2>/dev/null && break; sleep 0.1; done'
+    home "printf 'YGG_UPSTREAM_BASE_URL=https://api.z.ai/api/anthropic\nYGG_UPSTREAM_STYLE=anthropic\nYGG_UPSTREAM_API_KEY=mock\nYGG_UPSTREAM_MODEL=mock\n' >~/model.env"
+  else
+    home "printf 'YGG_UPSTREAM_BASE_URL=http://model.walk.test:18397\nYGG_UPSTREAM_STYLE=anthropic\nYGG_UPSTREAM_API_KEY=mock\nYGG_UPSTREAM_MODEL=mock\n' >~/model.env"
+  fi
 
   for c in ow-vps ow-box; do
     for _ in $(seq 60); do s=$(dx "$c" systemctl is-system-running 2>/dev/null || true); case $s in running|degraded) break ;; esac; sleep 0.5; done
@@ -450,7 +501,9 @@ want_u() { # UPGRADE STEP — run it?
   case $1 in
     morning) return 0 ;;
     A) [ "$UPGRADE_PATH" = all ] || [ "$UPGRADE_PATH" = phone ] ;;
-    B.*) [ "$UPGRADE_PATH" = all ] || [ "$UPGRADE_PATH" = update ] ;;
+    B.update) [ "$UPGRADE_PATH" = all ] || [ "$UPGRADE_PATH" = update ] ;;
+    B.line|B.use) [ "$UPGRADE_PATH" = all ] || [ "$UPGRADE_PATH" = update ] || [ "$UPGRADE_PATH" = rejoin ] ;;
+    R.*) [ "$UPGRADE_PATH" = rejoin ] ;;
     *) return 1 ;;
   esac
 }
@@ -686,6 +739,61 @@ if want 8; then
       "$(pj error)$( [ "$(pj turn)" = true ] && echo "\"$WORD\" answered in $(pj reply_ms) ms" || echo "$(pj turn_error)") · the computer's brain.env holds a model key: $([ "${KEYED:-0}" -ge 1 ] 2>/dev/null && { [ "${MOCKKEY:-0}" -ge 1 ] && echo 'yes (the walk'"'"'s mock key)' || echo 'yes, NOT the mock key'; } || echo NO)" \
       "log/8-$w.log" $(pj shots | tr -d '[],"')
   done
+  # break #13 (4 Dec owner live test): desktop walks the tree door → "continue here" QR → phone scans it
+  # and MUST land in a live session with no /login prompt (single-use, member role, no escalation; existing
+  # admin phone keeps admin role).
+  phone 8-desktop-login login desktop "$ORIGIN/"; rc_dl=$?
+  phone 8-door-qr1 door-qr desktop; rc_q1=$?
+  QR1_PNG=$(pj qr_png); QR1_URL=''
+  [ -n "$QR1_PNG" ] && [ -f "$STATE/phone/$QR1_PNG" ] && QR1_URL=$(zbarimg --raw -q "$STATE/phone/$QR1_PNG" 2>/dev/null | tr -d '\r\n')
+  st=red
+  if [ "$rc_dl" = 0 ] && [ "$rc_q1" = 0 ] && printf '%s' "$QR1_URL" | grep -qE "^$ORIGIN/pair#.*t=bfnp-.*door=v1\.en\.short"; then st=green; fi
+  QR1_SAFE=$(printf '%s' "$QR1_URL" | sed 's/t=bfnp-[^&]*/t=bfnp-<redacted>/')
+  check 8 8.handoff.qr "$st" 13 \
+    "desktop door's 'continue here' QR carries a single-use hand-off token + door answers (/pair#v=2&t=bfnp-…&door=v1.en.short)" \
+    "desktop login=$rc_dl · qr=$rc_q1 · decoded=${QR1_SAFE:-(none)}" log/8-door-qr1.log ${QR1_PNG:+phone/$QR1_PNG}
+  if [ -n "$QR1_URL" ]; then
+    phone 8-scan-c scan-handoff phone-h "$QR1_URL" fresh; rc_sc=$?
+    check 8 8.handoff.chromium "$([ $rc_sc = 0 ] && echo green || echo red)" 13 \
+      "Chromium (Pixel 7) scans the desktop door QR → lands signed in (member, no /login, no escalation, pinned → MAIN)" \
+      "$(pj error)landed=$(pj landed) · hit_login=$(pj hit_login) · role=$(pj me.device.role) · esc=$(pj escalation) · pinned=$(pj pinned) · main=$(pj reached_main)" \
+      log/8-scan-c.log $(pj shots | tr -d '[],"')
+    # Single-use: a second scan of the same QR must be rejected (410 used, no cookie)
+    phone 8-scan-reuse scan-handoff phone-h2 "$QR1_URL" reuse; rc_re=$?
+    check 8 8.handoff.reuse "$([ $rc_re = 0 ] && echo green || echo red)" 13 \
+      "a second scan of the same door hand-off QR is refused (410 used, no session cookie)" \
+      "$(pj error)redeem=$(pj redeem.status)/$(pj redeem.body.why) · burned=$(pj burned) · cookie=$(pj has_device_cookie)" \
+      log/8-scan-reuse.log $(pj shots | tr -d '[],"')
+  else
+    check 8 8.handoff.chromium red 13 "Chromium (Pixel 7) scans the desktop door QR → lands signed in (no /login)" "no QR decoded from desktop door" log/8-door-qr1.log
+    check 8 8.handoff.reuse red 13 "a second scan of the same door hand-off QR is refused (410 used)" "no QR decoded from desktop door" log/8-door-qr1.log
+  fi
+  # Fresh Firefox phone scan on a newly minted desktop door QR
+  phone 8-door-qr2 door-qr desktop; rc_q2=$?
+  QR2_PNG=$(pj qr_png); QR2_URL=''
+  [ -n "$QR2_PNG" ] && [ -f "$STATE/phone/$QR2_PNG" ] && QR2_URL=$(zbarimg --raw -q "$STATE/phone/$QR2_PNG" 2>/dev/null | tr -d '\r\n')
+  if [ -n "$QR2_URL" ]; then
+    phone 8-scan-f scan-handoff phone-hf "$QR2_URL" fresh; rc_sf=$?
+    check 8 8.handoff.firefox "$([ $rc_sf = 0 ] && echo green || echo red)" 13 \
+      "Firefox (phone size) scans the desktop door QR → lands signed in (member, no /login, no escalation, pinned → MAIN)" \
+      "$(pj error)landed=$(pj landed) · hit_login=$(pj hit_login) · role=$(pj me.device.role) · esc=$(pj escalation) · pinned=$(pj pinned) · main=$(pj reached_main)" \
+      log/8-scan-f.log $(pj shots | tr -d '[],"')
+  else
+    check 8 8.handoff.firefox red 13 "Firefox (phone size) scans the desktop door QR → lands signed in (no /login)" "no QR decoded from desktop door" log/8-door-qr2.log
+  fi
+  # Already-signed-in owner phone (admin from step 2) scans a desktop door QR → no /login, keeps admin role, token consumed
+  phone 8-door-qr3 door-qr desktop; rc_q3=$?
+  QR3_PNG=$(pj qr_png); QR3_URL=''
+  [ -n "$QR3_PNG" ] && [ -f "$STATE/phone/$QR3_PNG" ] && QR3_URL=$(zbarimg --raw -q "$STATE/phone/$QR3_PNG" 2>/dev/null | tr -d '\r\n')
+  if [ -n "$QR3_URL" ]; then
+    phone 8-scan-existing scan-handoff phone "$QR3_URL" existing; rc_ex=$?
+    check 8 8.handoff.existing "$([ $rc_ex = 0 ] && echo green || echo red)" 13 \
+      "an already-signed-in owner phone scans the door QR → no /login, keeps its existing admin session (not downgraded)" \
+      "$(pj error)landed=$(pj landed) · hit_login=$(pj hit_login) · role=$(pj me.device.role) · same_device=$(pj same_device) · already=$(pj already_signed_in)" \
+      log/8-scan-existing.log $(pj shots | tr -d '[],"')
+  else
+    check 8 8.handoff.existing red 13 "an already-signed-in owner phone scans the door QR → keeps its existing admin session" "no QR decoded from desktop door" log/8-door-qr3.log
+  fi
   step_end
   if [ "$LIVE" = 1 ] && [ -z "$STEP" ]; then
     step_begin live
@@ -787,7 +895,7 @@ fi
 if want_u A; then
   step_begin A
   note "Path A (phone-only repair on v$FROM_VER): the computer is untouched; every step is a tap on Chromium (Pixel 7)"
-  phone A-add add-provider phone-c zai zai http://model.walk.test:18397 mock-phone mock; rc_add=$?
+  phone A-add add-provider phone-c zai zai https://api.z.ai/api/anthropic mock-phone mock; rc_add=$?
   PFILE_OK=0 PFILE_MODE=''
   PFILE_MODE=$(home "stat -c '%a' ~/.config/yggdrasil/providers.json 2>/dev/null" || true)
   home "grep -q '\"zai\"' ~/.config/yggdrasil/providers.json 2>/dev/null" && PFILE_OK=1
@@ -845,13 +953,13 @@ fi
 
 if want_u B.update; then
   step_begin B.update
-  if [ -n "${UPDATE_CMD:-}" ]; then
-    UCMD=$UPDATE_CMD
-  elif [ "$REALSTAMP" = 0 ]; then
+  if [ "$REALSTAMP" = 0 ]; then
     # Published vOLD root.sh trusts only the real release key and refuses YGG_RELEASE_TEST_SIGNERS; for a
     # test-signed candidate use its own piped root.sh --update from ow-files (:8000, unaffected by the :443 hold).
     # Real-signed releases (REALSTAMP=1) run vOLD's exact documented update line below.
     UCMD="curl -fsSL $FILES/releases/download/v$VER/root.sh | bash -s -- --update"
+  elif [ -n "${UPDATE_CMD:-}" ]; then
+    UCMD=$UPDATE_CMD
   else
     UCMD="bash \"$HH/.local/share/yggdrasil/release/$FROM_VER/root/install/root.sh\" --update"
   fi
@@ -921,6 +1029,113 @@ d=json.load(sys.stdin); print(1 if any(r.get("id")==sys.argv[1] and r.get("onlin
   step_end
 fi
 
+if want_u R.rejoin; then
+  step_begin R.rejoin
+  AFTER="after the rejoin"; save AFTER "$AFTER"
+  OLD_ROOT=$ROOT_ID; save OLD_ROOT "$OLD_ROOT"
+  WANT_BUILD=$(tar -xzOf "$DIST/yggdrasil-$VER-linux-x86_64.tar.gz" "yggdrasil-$VER/branch/.next/BUILD_ID" 2>/dev/null | tr -d '\n')
+  save WANT_BUILD "$WANT_BUILD"
+  # 2. the server's console unclaims (ljoolq 4 Dec 10:54): the computer is revoked, every device signed out
+  box "trunk-ctl unclaim --yes" >"$STATE/log/R-unclaim.log" 2>&1; urc=$?
+  DH=$HH/.local/share/yggdrasil-root
+  for _ in $(seq 60); do home "grep -q '\"state\": *\"revoked\"' $DH/trunk-state.json" 2>/dev/null && break; sleep 0.25; done
+  LST=$(home "grep -o '\"state\": *\"[a-z]*\"' $DH/trunk-state.json | head -1" 2>/dev/null)
+  check R.rejoin R.unclaim "$([ $urc = 0 ] && echo green || echo red)" "" \
+    "the server's console unclaims the trunk (trunk-ctl unclaim --yes): the v$FROM_VER computer is revoked" \
+    "exit $urc · the computer's link: ${LST:-?}" log/R-unclaim.log
+  # 3. a fresh claim link (QR on the console's screen); the phone claims afresh: a NEW account
+  dx ow-box trunk-ctl claim-link --qr >"$STATE/log/R-link.log" 2>&1
+  RLINK=$(qr_of "$STATE/log/R-link.log" | grep "^$ORIGIN/claim#" | tail -1)
+  phone R-claim claim phone "${RLINK:-$ORIGIN/claim}"; rc=$?
+  check R.rejoin R.claim "$([ $rc = 0 ] && echo green || echo red)" "" \
+    "the phone claims afresh from the console's QR: a new account, email + password + authenticator code" \
+    "$(pj error)$( [ $rc = 0 ] && echo "claimed, landed on $(pj landed)")" log/R-claim.log log/R-link.log $(pj shots | tr -d '[],"')
+  # 4. the owner's exact line, in a terminal (pty), the key typed when asked; 5. the phone approves
+  RCMD="curl -fsSL $ORIGIN/install/root.sh | bash -s -- --rejoin -y"
+  note "pasted on the computer (as $HU, in a terminal, with a screen): $RCMD"
+  : >"$STATE/screen/opened.log"; chmod 666 "$STATE/screen/opened.log"
+  rm -f "$STATE/log/R-rejoin.done"
+  ( docker exec -u "$HU" -e DISPLAY=:0 -e "YGG_RELEASES=$FILES/releases" -e "YGG_TRUNK_PIN=$PIN" -e PTY_TIMEOUT=300 \
+      -e "PTY_INPUTS=mock"$'\n'"END" ${TSENV:+-e "$TSENV"} ow-home \
+      python3 /opt/pty-run.py /tmp/R-rejoin.log /tmp/R-rejoin.meta.json -- bash -c "cd ~ && $RCMD"
+    touch "$STATE/log/R-rejoin.done" ) &
+  RINST=$!
+  # the held-back link (#3): from the NEW root.json until 3 s after the new bridge starts
+  ( for _ in $(seq 1500); do
+      NR=$(home "sed -n 's/.*\"root_id\": *\"\([^\"]*\)\".*/\1/p' $DH/root.json 2>/dev/null")
+      [ -n "$NR" ] && [ "$NR" != "$OLD_ROOT" ] && break
+      [ -f "$STATE/log/R-rejoin.done" ] && exit 0; sleep 0.2
+    done
+    OLD_BR=$(dx ow-home pgrep -f 'bifrost-net.*bridge' 2>/dev/null | tr '\n' ' ')
+    vps "iptables -I INPUT -s $IP_HOME -p tcp --dport 443 --tcp-flags SYN,ACK SYN -j DROP" && echo "$(date +%T.%N | cut -c1-12) hold: new :443 connections dropped (new root $NR)"
+    for _ in $(seq 600); do
+      NB=$(dx ow-home pgrep -f 'bifrost-net.*bridge' 2>/dev/null | while read -r p; do case " $OLD_BR " in *" $p "*) ;; *) echo "$p" ;; esac; done | head -1)
+      [ -n "$NB" ] && break; [ -f "$STATE/log/R-rejoin.done" ] && break; sleep 0.1
+    done
+    echo "$(date +%T.%N | cut -c1-12) hold: new bridge ${NB:-?}; 3 s more"; sleep 3
+    vps "iptables -D INPUT -s $IP_HOME -p tcp --dport 443 --tcp-flags SYN,ACK SYN -j DROP"; echo "$(date +%T.%N | cut -c1-12) hold: released"
+  ) >"$STATE/log/R-hold.log" 2>&1 &
+  RHOLD=$!
+  APPROVE=''
+  for _ in $(seq 900); do
+    docker cp ow-home:/tmp/R-rejoin.log "$STATE/log/R-rejoin.log" >/dev/null 2>&1
+    QRA=$(qr_of "$STATE/log/R-rejoin.log" | grep "^$ORIGIN/" | tail -1)
+    OPENED=$(sed 's/\x1b\[[0-9;]*m//g; s/\r//g' "$STATE/log/R-rejoin.log" 2>/dev/null | sed -n "s|.*opening \($ORIGIN/[^ ]*\) in your browser.*|\1|p" | tail -1)
+    [ -n "$QRA" ] && { APPROVE=$QRA; break; }; [ -n "$OPENED" ] && { APPROVE=$OPENED; break; }
+    [ -f "$STATE/log/R-rejoin.done" ] && break; sleep 0.3
+  done
+  SCREEN=$(cut -d' ' -f2- "$STATE/screen/opened.log" | tail -1)
+  if [ -n "${QRA:-}" ]; then check R.rejoin R.qr green 7 "the computer shows a QR that takes the phone to its approval" "QR → $QRA" log/R-rejoin.log
+  else check R.rejoin R.qr red 7 "the computer shows a QR that takes the phone to its approval" \
+    "no QR; it opened its own browser at ${SCREEN:-(nothing)} — carrying on with the link it printed: ${OPENED:-(none)}" log/R-rejoin.log screen/opened.log; fi
+  if [ -n "$APPROVE" ]; then phone R-approve approve phone "$APPROVE"; prc=$?; else prc=1; PR='{"error":"no approval link on the computer'"'"'s screen"}'; fi
+  check R.rejoin R.approve "$([ $prc = 0 ] && echo green || echo red)" "" \
+    "the phone approves the rejoining computer on the page it named (Connect root → confirm it's you)" \
+    "$(pj error)$( [ $prc = 0 ] && echo "connected $(pj name)$( [ "$(pj step_up)" = true ] && echo ' (after an authenticator code)')")" log/R-approve.log $(pj shots | tr -d '[],"')
+  for _ in $(seq 900); do [ -f "$STATE/log/R-rejoin.done" ] && break; sleep 0.3; done
+  wait $RHOLD 2>/dev/null; kill $RINST 2>/dev/null
+  vps "while iptables -D INPUT -s $IP_HOME -p tcp --dport 443 --tcp-flags SYN,ACK SYN -j DROP 2>/dev/null; do :; done" >/dev/null 2>&1 || true
+  docker cp ow-home:/tmp/R-rejoin.log "$STATE/log/R-rejoin.log" >/dev/null 2>&1
+  docker cp ow-home:/tmp/R-rejoin.meta.json "$STATE/log/R-rejoin.meta.json" >/dev/null 2>&1 || echo '{"rc":-1}' >"$STATE/log/R-rejoin.meta.json"
+  sed 's/^/    hold /' "$STATE/log/R-hold.log"
+  sed 's/\x1b\[[0-9;]*m//g; s/\r//g' "$STATE/log/R-rejoin.log" | grep -v '^\s*$' | sed 's/^/    | /' | cut -c1-200 | grep -vE '^    \| [ ▀▄█]+$' | tail -40
+  mj() { python3 -I -c 'import json,sys; v=json.load(open(sys.argv[1])).get(sys.argv[2]); print(json.dumps(v) if isinstance(v,(list,dict)) else v)' "$STATE/log/R-rejoin.meta.json" "$1"; }
+  RRC=$(mj rc); RSENT=$(mj sent); RECHO=$(mj echoed); RPROMPTS=$(mj prompts)
+  NEW_ROOT=$(home "sed -n 's/^ROOT_ID=//p' $DH/root.conf 2>/dev/null"); NEW_VER=$(home "sed -n 's/^VERSION=//p' $DH/root.conf 2>/dev/null")
+  ROOT_ID=$NEW_ROOT; save ROOT_ID "$ROOT_ID"
+  st=red; printf '%s' "$RPROMPTS" | grep -q 'API key (not shown)' && [ "$RSENT" = 1 ] && [ "$RECHO" = False ] && st=green
+  check R.rejoin R.key "$st" 10b "the rejoin asks for the missing model key at the terminal (#10b), the typed key is never echoed" \
+    "prompts=$RPROMPTS · sent=$RSENT · echoed=$RECHO" log/R-rejoin.log log/R-rejoin.meta.json
+  st=red; [ "$RRC" = 0 ] && [ -n "$NEW_ROOT" ] && [ "$NEW_ROOT" != "$OLD_ROOT" ] && [ "$NEW_VER" = "$VER" ] && st=green
+  check R.rejoin R.rc "$st" "" "the piped --rejoin -y upgrades v$FROM_VER → v$VER and rejoins as a NEW root (exit 0)" \
+    "exit $RRC · root $OLD_ROOT → ${NEW_ROOT:-(none)} · version ${NEW_VER:-?} (want $VER)" log/R-rejoin.log
+  P=$(sed 's/\x1b\[[0-9;]*m//g; s/\r//g' "$STATE/log/R-rejoin.log")
+  BANNER=0; printf '%s' "$P" | grep -q 'This computer is a root of your tree' && BANNER=1
+  LASTLINK=$(printf '%s\n' "$P" | grep -iE '(^|[^a-z])link([^a-z]|$)' | grep -viE 'https?://[^ ]*link' | tail -1 | sed 's/^ *//')
+  WORD=$(printf '%s' "$LASTLINK" | grep -oiE '\b(online|up|connecting|offline|down|revoked|refused|not up|not online|waiting)\b' | head -1 | tr A-Z a-z)
+  SAYS_ON=0; case $WORD in online|up) SAYS_ON=1 ;; esac
+  phone R-devices devices phone; ON=$(printf '%s' "$PR" | python3 -I -c 'import json,sys
+d=json.load(sys.stdin); print(1 if any(r.get("id")==sys.argv[1] and r.get("online") for r in d.get("roots") or []) else 0)' "${ROOT_ID:-none}")
+  if [ "$RRC" = 0 ]; then st=red; [ $BANNER = 1 ] && [ $SAYS_ON = 1 ] && st=green; else st=red; [ $BANNER = 0 ] && [ $SAYS_ON = 0 ] && st=green; fi
+  check R.rejoin R.honest "$st" 3 "with the link held back ~3 s, the rejoin's last word on the link is true" \
+    "exit $RRC · banner $BANNER · last link line: \"${LASTLINK:-(none)}\"" log/R-rejoin.log log/R-hold.log
+  st=red; [ "$RRC" = 0 ] && [ $SAYS_ON = 1 ] && [ "$ON" = 1 ] && st=green
+  check R.rejoin R.agree "$st" 3 "the installer and the trunk agree: online (the phone's devices page)" \
+    "installer: ${WORD:-?} · trunk (devices page): $([ "$ON" = 1 ] && echo online || echo 'not online')" log/R-devices.log $(pj shots | tr -d '[],"')
+  step_end
+fi
+
+if want_u R.signin; then
+  step_begin R.signin
+  for w in phone-c phone-f; do
+    phone "R-signin-$w" login "$w" "$ORIGIN/"; rc=$?
+    check R.signin "R.signin.$([ $w = phone-f ] && echo firefox || echo chromium)" "$([ $rc = 0 ] && echo green || echo red)" "" \
+      "the phone's browser ($w) signs in again with the new account (the unclaim signed every device out)" \
+      "$(pj error)$( [ $rc = 0 ] && echo "landed first on $(pj first_landed), signed in → $(pj landed)")" "log/R-signin-$w.log" $(pj shots | tr -d '[],"')
+  done
+  step_end
+fi
+
 if want_u B.line; then
   step_begin B.line
   for w in phone-c phone-f; do
@@ -928,7 +1143,7 @@ if want_u B.line; then
     if [ $w = phone-f ]; then id=B.line.firefox br="4,6" eng="Firefox (phone size, shipped prefs)"; else id=B.line.chromium br=4 eng="Chromium (Pixel 7)"; fi
     [ "$(pj door_app)" = true ] || br="1,$br"
     check B.line "$id" "$([ $rc = 0 ] && echo green || echo red)" "$br" \
-      "after update to v$VER, $eng: the phone's direct line opens through :443 and /api/onboard answers (Firefox must now pin: #6 fixed)" \
+      "${AFTER:-after update} to v$VER, $eng: the phone's direct line opens through :443 and /api/onboard answers (Firefox must now pin: #6 fixed)" \
       "$(pj error)door $(pj door.status) · pin-state $(pj pin_state) in $(pj pin_ms) ms · /api/onboard $(pj onboard.s) in $(pj onboard.ms) ms" \
       "log/B-line-$w.log" $(pj shots | tr -d '[],"')
   done
@@ -952,8 +1167,9 @@ if want_u B.use; then
     if [ "$(pj app_answers)" != true ] && [ "$(pj door_app)" = true ] && [ "$(pj pinned)" != true ]; then
       br=4 why="blocked: the app's page loaded but its pinned channel never opened (B.line) · "
     fi
-    check B.use "B.app.$sfx" "$([ "$(pj app_answers)" = true ] && echo green || echo red)" "$br" \
-      "after update, $eng: /api/build answers over the pinned channel" \
+    st=red; [ "$(pj app_answers)" = true ] && { [ -z "${WANT_BUILD:-}" ] || [ "$(pj build.id)" = "$WANT_BUILD" ]; } && st=green
+    check B.use "B.app.$sfx" "$st" "$br" \
+      "${AFTER:-after update}, $eng: /api/build answers over the pinned channel (app build $(pj build.id), want ${WANT_BUILD:-?})" \
       "$why$(pj error)door $(pj door.status) $(pj door.ct) · /api/build → $(pj build.s) $(pj build.ct) via $(pj build.via) · $(pj build.first)" "log/B-use-$w.log"
     br=''
     if [ "$(pj door_app)" != true ]; then br=1; elif [ "$(pj pinned)" != true ]; then br=4; fi
@@ -961,7 +1177,7 @@ if want_u B.use; then
     st=red
     [ "$(pj turn)" = true ] && [ "${MOCKKEY:-0}" -ge 1 ] && [ "$KEY_MODE" = 600 ] && [ "$KA" -gt "$KB" ] && st=green
     check B.use "B.turn.$sfx" "$st" "$br" \
-      "after update to v$VER, $eng: a typed message is answered and brain.env (600) holds the mock key" \
+      "${AFTER:-after update} to v$VER, $eng: a typed message is answered and brain.env (600) holds the mock key" \
       "$(pj error)$([ "$(pj turn)" = true ] && echo "\"$WORD\" answered in $(pj reply_ms) ms" || echo "$(pj turn_error)") · brain.env mode ${KEY_MODE:-?} key: $([ "${KEYED:-0}" -ge 1 ] 2>/dev/null && { [ "${MOCKKEY:-0}" -ge 1 ] && echo 'yes (mock)' || echo 'yes, NOT mock'; } || echo NO) · mock calls $KB→$KA" \
       "log/B-use-$w.log" $(pj shots | tr -d '[],"')
   done

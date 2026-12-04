@@ -55,6 +55,14 @@ const WHO = {
     opts: { viewport: { width: 412, height: 839 }, deviceScaleFactor: 2.625, hasTouch: true },
     prefs: { 'media.peerconnection.ice.loopback': false },
   },
+  desktop: { engine: 'chromium', opts: { viewport: { width: 1280, height: 800 } } },
+  'phone-h': { engine: 'chromium', opts: PIXEL },
+  'phone-h2': { engine: 'chromium', opts: PIXEL },
+  'phone-hf': {
+    engine: 'firefox',
+    opts: { viewport: { width: 412, height: 839 }, deviceScaleFactor: 2.625, hasTouch: true },
+    prefs: { 'media.peerconnection.ice.loopback': false },
+  },
   laptop: { engine: 'chromium', opts: { viewport: { width: 1280, height: 800 } } },
 };
 
@@ -329,6 +337,177 @@ C.use = async (page, word, timeoutMs) => {
   }
   await shot(page, result.turn ? 'answered' : 'no-answer');
   result.ok = result.app_answers && result.turn;
+};
+
+// Desktop door hand-off: walk the tree door on a desktop browser (fine pointer, no touch), wait for
+// the "continue here" QR image to paint, and save its PNG pixels so the host decodes it with zbarimg.
+C['door-qr'] = async (page) => {
+  await page.goto(ORIGIN + '/', { waitUntil: 'domcontentloaded', timeout: 30000 });
+  await pickRoot(page);
+  result.door_app = await doorIsApp(page);
+  result.pinned = await page.waitForSelector('[data-testid="pin-state"][data-state="pinned"]', { timeout: 20000 }).then(() => true, () => false);
+  const tree = page.getByTestId('tree-first');
+  if (!(await tree.isVisible().catch(() => false))) {
+    await page.evaluate(() => { localStorage.removeItem('bifrost-door'); });
+    await page.goto(ORIGIN + '/', { waitUntil: 'domcontentloaded', timeout: 30000 });
+    await page.waitForSelector('[data-testid="pin-state"][data-state="pinned"]', { timeout: 20000 }).catch(() => {});
+  }
+  await tree.waitFor({ state: 'visible', timeout: 15000 });
+  const b = await tree.boundingBox();
+  await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+  await page.mouse.down(); await page.waitForTimeout(400); await page.mouse.up();
+  await page.getByTestId('door-lang-en').click({ timeout: 10000 });
+  await page.getByTestId('door-style-short').click({ timeout: 10000 });
+  await page.waitForSelector('[data-testid="door"][data-step="brain"]', { timeout: 15000 });
+  const img = page.locator('[data-testid="door-qr"] img');
+  await img.waitFor({ state: 'visible', timeout: 15000 });
+  const src = await img.getAttribute('src');
+  if (!src || !src.startsWith('data:image/png;base64,')) throw new Error(`unexpected door-qr img src: ${first(src, 80)}`);
+  const qrPath = path.join(SHOTS, `${TAG}-door-qr.png`);
+  fs.writeFileSync(qrPath, Buffer.from(src.slice('data:image/png;base64,'.length), 'base64'));
+  result.qr_png = path.relative(ST, qrPath);
+  result.qr_mode = await page.locator('[data-testid="door-qr"]').getAttribute('data-qr-mode').catch(() => null);
+  await shot(page, 'door-qr');
+  log(`desktop door reached brain step · saved QR PNG ${result.qr_png} (mode=${result.qr_mode || 'none'})`);
+  result.ok = true;
+};
+
+// Phone scans the decoded desktop door QR URL.
+// mode = 'fresh' (no cookies on this trunk → lands signed in as member, no /login, carried door → MAIN, no escalation)
+//      | 'existing' (already signed in as admin → no /login, keeps admin role, already_signed_in=true)
+//      | 'reuse' (second scan of a consumed QR → 410 used, #p-burned, no cookie issued)
+C['scan-handoff'] = async (page, url, mode = 'fresh') => {
+  let hitLogin = false;
+  const visited = [];
+  let redeemInfo = null;
+  page.on('framenavigated', (f) => {
+    if (f !== page.mainFrame()) return;
+    const p = f.url().replace(ORIGIN, '');
+    visited.push(p);
+    if (p.startsWith('/login')) hitLogin = true;
+  });
+  page.on('response', async (r) => {
+    try {
+      if (new URL(r.url()).pathname === '/t/pair/redeem') {
+        const j = await r.json().catch(() => null);
+        redeemInfo = { status: r.status(), body: j };
+      }
+    } catch { /* ignore */ }
+  });
+
+  // Record existing device id if already signed in
+  let prevMe = null;
+  if (mode === 'existing') {
+    await page.goto(ORIGIN + '/devices', { waitUntil: 'domcontentloaded', timeout: 20000 });
+    prevMe = await page.evaluate(async () => {
+      const r = await fetch('/t/me', { cache: 'no-store' });
+      return r.ok ? r.json() : null;
+    });
+  }
+
+  await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+
+  if (mode === 'reuse') {
+    const burned = await visible(page, '#p-burned', 10000);
+    await page.waitForTimeout(500);
+    const cookies = await page.context().cookies();
+    const hasDev = cookies.some((c) => c.name === 'bifrost_device' && c.value);
+    result.burned = burned;
+    result.redeem = redeemInfo;
+    result.has_device_cookie = hasDev;
+    result.landed = page.url().replace(ORIGIN, '');
+    await shot(page, 'reuse');
+    log(`reuse scan → redeem=${redeemInfo && redeemInfo.status} (${redeemInfo && redeemInfo.body && redeemInfo.body.why}) · burned=${burned} · cookie=${hasDev}`);
+    result.ok = burned && !!redeemInfo && redeemInfo.status === 410 && redeemInfo.body?.why === 'used' && !hasDev;
+    return;
+  }
+
+  // Wait for /pair (if visited) to finish redeeming and redirect to /#door=...
+  const settled = await page.waitForURL((u) => {
+    if (u.origin !== ORIGIN) return false;
+    return !u.pathname.startsWith('/pair');
+  }, { timeout: 15000 }).then(() => true, () => false);
+  await page.waitForLoadState('domcontentloaded').catch(() => {});
+  await page.waitForTimeout(800);
+  if (new URL(page.url()).pathname.startsWith('/login')) hitLogin = true;
+
+  result.settled = settled;
+  result.hit_login = hitLogin;
+  result.visited = visited;
+  result.redeem = redeemInfo;
+  result.landed = page.url().replace(ORIGIN, '');
+  await shot(page, hitLogin ? 'hit-login' : 'landed');
+
+  if (hitLogin) {
+    result.error = `phone hit /login after scanning the door QR (visited: ${visited.join(' → ')})`;
+    log('FAIL:', result.error);
+    result.ok = false;
+    return;
+  }
+
+  const me = await page.evaluate(async () => {
+    const r = await fetch('/t/me', { cache: 'no-store' });
+    return { status: r.status, body: await r.json().catch(() => null) };
+  });
+  result.me = { status: me.status, device: me.body?.device ? { id: me.body.device.id, role: me.body.device.role, created_via: me.body.device.created_via } : null };
+
+  if (mode === 'existing') {
+    const sameId = !!prevMe?.device?.id && me.body?.device?.id === prevMe.device.id;
+    const stillAdmin = me.body?.device?.role === 'admin';
+    const already = redeemInfo?.status === 200 && redeemInfo?.body?.already_signed_in === true;
+    result.prev_device_id = prevMe?.device?.id || null;
+    result.same_device = sameId;
+    result.still_admin = stillAdmin;
+    result.already_signed_in = already;
+    log(`existing-admin scan → landed=${result.landed} · role=${me.body?.device?.role} · same_device=${sameId} · already=${already} · hit_login=${hitLogin}`);
+    result.ok = !hitLogin && me.status === 200 && sameId && stillAdmin && already;
+    return;
+  }
+
+  // mode === 'fresh': must be member, cannot escalate (cannot mint handoff or approve a root),
+  // must pin over WebRTC, and must skip straight to brain via carried #door=v1.en.short → MAIN
+  const esc = await page.evaluate(async () => {
+    const h = await fetch('/t/pair/handoff', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    const a = await fetch('/t/roots/enroll/enr_fake/approve', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    return { handoff: h.status, approve: a.status };
+  });
+  result.escalation = esc;
+
+  await pickRoot(page);
+  result.door_app = await doorIsApp(page);
+  result.pinned = await page.waitForSelector('[data-testid="pin-state"][data-state="pinned"]', { timeout: 20000 }).then(() => true, () => false);
+  result.onboard = await pageGet(page, '/api/onboard');
+  delete result.onboard.body;
+
+  // Verify carried answers (#door=v1.en.short) skip lang & style straight to brain → enter → MAIN
+  let skippedToBrain = false;
+  let reachedMain = false;
+  if (result.pinned) {
+    const tree = page.getByTestId('tree-first');
+    if (await tree.isVisible().catch(() => false)) {
+      const b = await tree.boundingBox();
+      await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+      await page.mouse.down(); await page.waitForTimeout(400); await page.mouse.up();
+      skippedToBrain = await page.waitForSelector('[data-testid="door"][data-step="brain"]', { timeout: 10000 }).then(() => true, () => false);
+      if (skippedToBrain) {
+        await page.getByTestId('door-enter').click({ timeout: 10000 });
+        reachedMain = await page.waitForURL(/\/session\/main/, { timeout: 15000 }).then(() => true, () => false);
+      }
+    }
+  }
+  result.skipped_to_brain = skippedToBrain;
+  result.reached_main = reachedMain;
+  await shot(page, reachedMain ? 'main' : 'not-main');
+  log(`fresh scan → landed=${result.landed} · role=${me.body?.device?.role} · esc=${JSON.stringify(esc)} · pinned=${result.pinned} · skipped=${skippedToBrain} · main=${reachedMain}`);
+  result.ok = !hitLogin
+    && me.status === 200
+    && me.body?.device?.role === 'member'
+    && esc.handoff === 403
+    && esc.approve === 403
+    && result.pinned
+    && result.onboard.s === 200
+    && skippedToBrain
+    && reachedMain;
 };
 
 // Phone-only repair (morning path A): add a model provider ONLY by tapping the real app from MAIN.
