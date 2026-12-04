@@ -436,15 +436,24 @@ if [ -n "$UPSTREAM_FILE" ]; then
     printf -v "$k" '%s' "$v"
   done <"$UPSTREAM_FILE"
 fi
-brain_env_val() { # KEY FILE — last value in FILE (quotes/CR stripped)
+brain_env_raw() { # KEY FILE — last raw value in FILE (only CR stripped; preserves quotes for healing)
   local v
   v=$(sed -n "s/^$1=//p" "$2" 2>/dev/null | tail -1 || true)
-  v=${v%$'\r'}
+  printf '%s' "${v%$'\r'}"
+}
+brain_env_val() { # KEY FILE — last value in FILE (quotes/CR stripped)
+  local v
+  v=$(brain_env_raw "$1" "$2")
   case $v in \"*\") v=${v#\"}; v=${v%\"} ;; \'*\') v=${v#\'}; v=${v%\'} ;; esac
   printf '%s' "$v"
 }
 brain_env_has_key() { local v; v=$(brain_env_val YGG_UPSTREAM_API_KEY "$1"); [ -n "$v" ]; }
-BRAIN_URL=''; [ -f "$DIR/brain.env" ] && BRAIN_URL=$(brain_env_val YGG_UPSTREAM_BASE_URL "$DIR/brain.env")
+BRAIN_URL='' BRAIN_STYLE='' BRAIN_MODEL_RAW=''
+if [ -f "$DIR/brain.env" ]; then
+  BRAIN_URL=$(brain_env_val YGG_UPSTREAM_BASE_URL "$DIR/brain.env")
+  BRAIN_STYLE=$(brain_env_val YGG_UPSTREAM_STYLE "$DIR/brain.env")
+  BRAIN_MODEL_RAW=$(brain_env_raw YGG_UPSTREAM_MODEL "$DIR/brain.env")
+fi
 if [ "$MODEL_PROVIDER_ARG" = same ]; then
   die "--model-provider same was a v0.9 idea: pick zai, openrouter, anthropic, openai or other" 64
 elif [ -n "$MODEL_PROVIDER_ARG" ]; then
@@ -481,6 +490,110 @@ elif [ -z "${YGG_UPSTREAM_API_KEY:-}" ] && ! brain_env_has_key "$DIR/brain.env" 
     exit 64
   fi
 fi
+# Break #12: normalize & heal model names (e.g. `[glm-5.3-flash]` typed at an earlier menu and kept in brain.env),
+# then live-check model + key against the chosen upstream whenever a key is known — before changing any files.
+EFF_URL=${YGG_UPSTREAM_BASE_URL:-$BRAIN_URL}
+EFF_KEY=${YGG_UPSTREAM_API_KEY:-}
+if [ -z "$EFF_KEY" ] && [ -f "$DIR/brain.env" ]; then
+  EFF_KEY=$(brain_env_val YGG_UPSTREAM_API_KEY "$DIR/brain.env")
+fi
+EFF_PROVIDER=other; EFF_LABEL=''; _def_style=openai
+if [ -n "$EFF_URL" ]; then
+  if model_provider_of_url "$EFF_URL"; then EFF_PROVIDER=$MODEL_PROVIDER; EFF_LABEL=$P_LABEL; _def_style=$P_STYLE
+  else model_label_of_url "$EFF_URL"; EFF_LABEL=$MODEL_LABEL; fi
+fi
+EFF_STYLE=${YGG_UPSTREAM_STYLE:-${BRAIN_STYLE:-$_def_style}}
+EFF_MODEL=''
+if [ -n "${YGG_UPSTREAM_MODEL:-}" ]; then
+  RAW_MODEL=$YGG_UPSTREAM_MODEL; EFF_MODEL_SRC=new
+else
+  RAW_MODEL=$BRAIN_MODEL_RAW; EFF_MODEL_SRC=env
+fi
+if [ -n "$RAW_MODEL" ]; then
+  model_normalize "$RAW_MODEL"
+  if [ "$MODEL_NORM" != "$RAW_MODEL" ] && model_name_ok "$MODEL_NORM"; then
+    [ "$EFF_MODEL_SRC" = env ] && say "model name fixed: $RAW_MODEL → $MODEL_NORM"
+    YGG_UPSTREAM_MODEL=$MODEL_NORM
+    EFF_MODEL=$MODEL_NORM
+  elif model_name_ok "$MODEL_NORM"; then
+    EFF_MODEL=$MODEL_NORM
+  else
+    if model_input; then
+      warn "model name '$RAW_MODEL' is not valid (no spaces or brackets) — pick another."
+      model_ask_model "$EFF_PROVIDER" || { unset EFF_KEY YGG_UPSTREAM_API_KEY; die "no model chosen" 64; }
+      EFF_MODEL=$YGG_UPSTREAM_MODEL
+    else
+      if [ $REJOIN = 1 ]; then ASK_FIX_CMD=$(again --rejoin -y); _rejoin_opt=" --rejoin -y"
+      else ASK_FIX_CMD=$(again); _rejoin_opt=''; fi
+      {
+        printf '\033[1;31mxx\033[0m  %s\n' "model name '$RAW_MODEL' is not valid (no spaces or brackets)."
+        printf '    %s\n' "Nothing was changed. There is no terminal here to ask you for another model." \
+          "Run this where you can type:" \
+          "  $ASK_FIX_CMD" \
+          "(or set a valid model up front: --model-provider ${EFF_PROVIDER:-zai} --model <model>$_rejoin_opt  or  --upstream-env FILE)"
+      } >&2
+      unset EFF_KEY YGG_UPSTREAM_API_KEY
+      exit 64
+    fi
+  fi
+fi
+if [ -n "$EFF_KEY" ] && [ -n "$EFF_URL" ] && [ -n "$EFF_MODEL" ]; then
+  while :; do
+    probe_rc=0
+    model_probe "$EFF_URL" "$EFF_STYLE" "$EFF_MODEL" "$EFF_KEY" || probe_rc=$?
+    case $probe_rc in
+      0) break ;;
+      2) # unknown model
+        if model_input; then
+          warn "the model '$EFF_MODEL' is unknown to $EFF_LABEL — pick another."
+          model_ask_model "$EFF_PROVIDER" || { unset EFF_KEY YGG_UPSTREAM_API_KEY; die "no model chosen" 64; }
+          EFF_MODEL=$YGG_UPSTREAM_MODEL
+        else
+          if [ $REJOIN = 1 ]; then ASK_FIX_CMD=$(again --rejoin -y); _rejoin_opt=" --rejoin -y"
+          else ASK_FIX_CMD=$(again); _rejoin_opt=''; fi
+          {
+            printf '\033[1;31mxx\033[0m  %s\n' "the model '$EFF_MODEL' is unknown to $EFF_LABEL."
+            printf '    %s\n' "Nothing was changed. There is no terminal here to ask you for another model." \
+              "Run this where you can type:" \
+              "  $ASK_FIX_CMD" \
+              "(or set a valid model up front: --model-provider ${EFF_PROVIDER:-zai} --model <model>$_rejoin_opt  or  --upstream-env FILE)"
+          } >&2
+          unset EFF_KEY YGG_UPSTREAM_API_KEY
+          exit 64
+        fi
+        ;;
+      3) # auth refused
+        if model_input; then
+          warn "the key was refused by $EFF_LABEL — enter it again."
+          if [ "$EFF_PROVIDER" != other ]; then
+            model_ask_key "$EFF_PROVIDER" || { unset EFF_KEY YGG_UPSTREAM_API_KEY; die "no model key entered" 64; }
+          else
+            read -r -s -u "$MODEL_FD" -p "Key (not shown; empty for a model on your own network): " YGG_UPSTREAM_API_KEY || { unset EFF_KEY YGG_UPSTREAM_API_KEY; die "no model key entered" 64; }; echo
+            YGG_UPSTREAM_API_KEY=${YGG_UPSTREAM_API_KEY%$'\r'}
+          fi
+          EFF_KEY=${YGG_UPSTREAM_API_KEY:-}
+          [ -n "$EFF_KEY" ] || break
+        else
+          if [ $REJOIN = 1 ]; then ASK_FIX_CMD=$(again --rejoin -y); _rejoin_opt=" --rejoin -y"
+          else ASK_FIX_CMD=$(again); _rejoin_opt=''; fi
+          {
+            printf '\033[1;31mxx\033[0m  %s\n' "the key was refused by $EFF_LABEL."
+            printf '    %s\n' "Nothing was changed. There is no terminal here to ask you for it." \
+              "Run this where you can type:" \
+              "  $ASK_FIX_CMD"
+          } >&2
+          unset EFF_KEY YGG_UPSTREAM_API_KEY
+          exit 64
+        fi
+        ;;
+      *) # network / timeout / 429 / 5xx — warn and continue, never block
+        warn "could not verify model '$EFF_MODEL' with $EFF_LABEL (${MODEL_PROBE_ERR:-unreachable}) — continuing"
+        break
+        ;;
+    esac
+  done
+fi
+unset EFF_KEY
 # The model key (typed at the menu, YGG_UPSTREAM_API_KEY in the environment for --model-provider, or a line of
 # --upstream-env): from here on only in MODEL_KEY — a shell variable never exported, so nothing this script starts
 # (the enrollment helper, the services) gets it in its environment — until brain.env (600) is written, then gone.
