@@ -28,6 +28,7 @@ BREAKS = {  # spec rev 2 §2, and what the walk found since
     "8": "passkey account asked for 6 digits it never had (parked)",
     "9": "phone lost its sign-in after pairing (observe only)",
     "10": "NEW (walk, 3 Dec): root.sh:433 unsets YGG_UPSTREAM_API_KEY before :618 writes brain.env — the brain has no model key, no message is ever answered (step 8; 1.1.0, 1.1.1, 1.1.2)",
+    "10b": "root.sh:441 skips the model step on re-run/--update when brain.env already has a base URL without a key — a 1.1.1 box updated to 1.1.3 still has no key (step B.use; 1.1.3)",
 }
 
 
@@ -77,6 +78,8 @@ def main(a):
     if cmd == "init":
         st, dist, ver, router, hand, targs, commit = a[1:8]
         targs_default = (a[8] if len(a) > 8 else "1") == "1"
+        from_ver = a[9] if len(a) > 9 else ""
+        upgrade_path = a[10] if len(a) > 10 else ""
         files = {f: sha(os.path.join(dist, f)) for f in sorted(os.listdir(dist))
                  if os.path.isfile(os.path.join(dist, f)) and not f.startswith("walk-result.json")}
         meta = {"version": ver, "dist": dist, "dist_sha256": files, "sni_443": {"file": router, "sha256": sha(router),
@@ -94,6 +97,9 @@ def main(a):
                     "clock": "the 600 s claim link is aged in the trunk's own database, never waited out",
                     "screen": "the computer's xdg-open records what it opens (no browser runs there)",
                     "home_supervisor": "the computer runs root.sh's nohup supervisor (no systemd --user in the box)"}}
+        if from_ver:
+            meta["from_version"] = from_ver
+            meta["upgrade_path"] = upgrade_path or "all"
         os.makedirs(st, exist_ok=True)
         json.dump(meta, open(os.path.join(st, "meta.json"), "w"), indent=1)
         for f in ("checks.jsonl", "steps.jsonl"):
@@ -149,6 +155,8 @@ def main(a):
             steps[r["step"]] = r
         if scope == "one":
             expected = [n]
+        elif scope == "list":
+            expected = [x for x in n.split(",") if x]
         else:
             expected = [s for s in STEPS if s in ("sig", "live") or (s.isdigit() and int(s) <= int(n))]
             if "live" not in steps and not any(c["step"] == "live" for c in checks.values()):
@@ -172,7 +180,8 @@ def main(a):
                 status = "red"
             else:
                 status = "green"
-            breaks = sorted({b for c in cs for b in c.get("breaks", [])}, key=lambda x: int(x) if x.isdigit() else 99)
+            breaks = sorted({b for c in cs for b in c.get("breaks", [])},
+                            key=lambda x: (int("".join(ch for ch in x if ch.isdigit()) or 99), x))
             out_steps.append({"id": s, "title": (steps.get(s) or {}).get("title", s), "status": status,
                               "gating": s not in NON_GATING,
                               "seconds": (steps.get(s) or {}).get("seconds"), "budget": (steps.get(s) or {}).get("budget"),
@@ -189,9 +198,9 @@ def main(a):
                "steps": out_steps}
         json.dump(res, open(os.path.join(st, "result.json"), "w"), indent=1)
         print()
-        print("%-6s %-22s %-10s %8s %7s  %s" % ("STEP", "", "STATUS", "SECONDS", "BUDGET", "BREAKS"))
+        print("%-9s %-24s %-10s %8s %7s  %s" % ("STEP", "", "STATUS", "SECONDS", "BUDGET", "BREAKS"))
         for x in out_steps:
-            print("%-6s %-22s %-19s %8s %7s  %s" % (x["id"], x["title"][:22], color(x["status"]),
+            print("%-9s %-24s %-19s %8s %7s  %s" % (x["id"], x["title"][:24], color(x["status"]),
                   "-" if x["seconds"] is None else x["seconds"], x["budget"] or "-", ",".join("#" + b for b in x["breaks"])))
         print("world %s s · steps %s s · total %s s" % (meta.get("world_seconds"), res["seconds_steps"], total))
         print("result: %s" % os.path.join(st, "result.json"))

@@ -6,6 +6,8 @@ ship, with no hands. Spec: `artifacts/onboarding-simulator.md` rev 2 (root-coord
     bash sim/onboarding-walk/images/build.sh                 # once: ow-server:12 (+ Caddy 2.11), ow-home:12, ow-phone:1
     sim/onboarding-walk.sh --release v1.1.2                  # a published release (real signatures)
     sim/onboarding-walk.sh --dist DIR --signers FILE         # a test-signed candidate (or --dist-key KEY)
+    sim/onboarding-walk.sh --dist DIR --from v1.1.1          # upgrade mode: computer on v1.1.1 → A (phone-only) + B (--update)
+    sim/onboarding-walk.sh --dist DIR --from v1.1.1 --upgrade-path update   # upgrade mode: only B (--update)
     sim/onboarding-walk.sh --release v1.1.2 --keep           # keep the world; then:
     sim/onboarding-walk.sh --step 7                          #   re-check one step on it (seconds)
     sim/onboarding-walk.sh --replay                          # old releases / old router: each break check seen red
@@ -24,6 +26,7 @@ Needs docker, gh, zbarimg, Playwright 1.63 browsers (`~/.cache/ms-playwright`) a
 | `known-gaps.txt` | reds that do not fail the walk. **Only the owner adds a line** (today: #7) |
 | `qr-decode.py` | a terminal QR → zbarimg (copy of `sim/own-trunk/qr-decode.py`) |
 | `model.py` | the scripted model (`root/mock/mock_upstream.py`, unchanged) served outside the computer |
+| `pty-run.py` | runs `root.sh --update` on a real pty (so `/dev/tty` key prompts work) and checks the key never echoes |
 | `images/` | the boxes: a systemd Debian 12 server, a clean Debian 12 computer with a recorded "screen", the phone |
 
 ## The world
@@ -55,6 +58,7 @@ origin; then draft → download back and check → Latest → `releases/latest` 
 | 7 | `3.qr`, `5.qr`: a QR from the computer to the phone — **known gap** | every release |
 | 9 | `6.obs9`: observe only | — |
 | 10 | `8.turn.*` (step 8): a typed message is answered — found by the walk: root.sh:433 unsets the model key before :618 writes brain.env | 1.1.0, 1.1.1, 1.1.2 (replays; on 1.1.0 the door itself is #1, the evidence line shows brain.env without a key) |
+| 10b | `B.turn.*` (`--from v1.1.1`): after `root.sh --update` on a box with a base URL and no key, brain.env still has no key (root.sh:441 skips the model step) | 1.1.3 (`--from v1.1.1`) |
 
 `--hand-ice` (replays only) applies the 3 Dec hand edit of ljoolq after trunk.sh (`listen_ice`, `ice_owner_from`), so
 the older breaks are seen behind a working line. A gating run never edits what the installers wrote.

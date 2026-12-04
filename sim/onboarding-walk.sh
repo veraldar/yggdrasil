@@ -4,6 +4,9 @@
 #   sim/onboarding-walk.sh --release v1.1.2           a published release (gh release download; real signatures)
 #   sim/onboarding-walk.sh --dist DIR [--signers F]   a test-signed candidate (scripts/release.sh with a throwaway key;
 #                                                      --signers: its allowed_signers line, or --dist-key KEY)
+#   sim/onboarding-walk.sh --dist DIR --from v1.1.1   upgrade mode: computer starts on vOLD against the dist's trunk;
+#                                                      walks A (phone-only repair on vOLD) + B (box --update to dist).
+#                                                      Add --upgrade-path all|phone|update to run one path (default: all)
 #   sim/onboarding-walk.sh --step N [--state DIR]     re-check one step on the kept world (default: the last --keep run)
 #   sim/onboarding-walk.sh --replay                   the old releases and the old router, each check seen red where it
 #                                                      should be (#1 on 1.1.0, #6 on 1.1.1, #4 on sni-443 v1)
@@ -37,7 +40,7 @@ WALK_TIMEOUT=${WALK_TIMEOUT:-540}
 
 # ------------------------------------------------------------------------------------------------ arguments
 REL='' DIST='' SIGNERS='' DIST_KEY='' KEEP=0 STEP='' UNTIL=9 LIVE=1 STATE='' HAND_ICE=0 ROUTER='' REPLAY=0 INNER=0 CLEANUP_ONLY=0
-TRUNK_ARGS_SET=''
+TRUNK_ARGS_SET='' FROM_REL='' UPGRADE_PATH=all
 ORIG_ARGS=("$@")
 while [ $# -gt 0 ]; do
   case $1 in
@@ -45,6 +48,8 @@ while [ $# -gt 0 ]; do
     --dist) DIST=$2; shift ;;
     --signers) SIGNERS=$2; shift ;;
     --dist-key) DIST_KEY=$2; shift ;;
+    --from) FROM_REL=$2; shift ;;
+    --upgrade-path) UPGRADE_PATH=$2; shift ;;
     --keep) KEEP=1 ;;
     --step) STEP=$2; shift ;;
     --until) UNTIL=$2; shift ;;
@@ -56,11 +61,12 @@ while [ $# -gt 0 ]; do
     --replay) REPLAY=1 ;;
     --inner) INNER=1 ;;
     --cleanup-only) CLEANUP_ONLY=1 ;;
-    -h|--help) sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,35p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option: $1 (see --help)" >&2; exit 64 ;;
   esac
   shift
 done
+case $UPGRADE_PATH in all|phone|update) ;; *) echo "--upgrade-path: all | phone | update (got $UPGRADE_PATH)" >&2; exit 64 ;; esac
 
 # ------------------------------------------------------------------------------------------------ --replay
 if [ $REPLAY = 1 ]; then
@@ -123,7 +129,9 @@ if [ $INNER = 0 ]; then
   fi
   if [ -f "$STATE/TIMEOUT" ]; then
     echo "!! the walk passed its ${WALK_TIMEOUT}s budget — stopped (self-timeout)"
-    python3 -I "$SRC/result.py" finish "$STATE" timeout "$UNTIL" upto || true
+    US=$(sed -n "s/^UPGRADE_STEPS='*\([^']*\)'*\$/\1/p" "$STATE/world.env" 2>/dev/null | tail -1)
+    if [ -n "$US" ]; then python3 -I "$SRC/result.py" finish "$STATE" timeout "$US" list || true
+    else python3 -I "$SRC/result.py" finish "$STATE" timeout "$UNTIL" upto || true; fi
     bash "$STATE/code/sim/onboarding-walk.sh" --inner --state "$STATE" --cleanup-only 2>/dev/null || true
     rc=1
   fi
@@ -151,9 +159,11 @@ ALL=(ow-files ow-pebble ow-vps ow-box ow-home ow-phone)
 TRUNK_ARGS_DEFAULT="--name $TRUNK_NAME --rp-id $DOMAIN --behind-proxy --bind $LIP_BOX --trusted-proxy $LIP_VPS/32 --self-signed --no-firewall --no-auto-updates -y"
 TRUNK_ARGS=${TRUNK_ARGS_SET:-$TRUNK_ARGS_DEFAULT}
 # Budgets (spec §4), seconds
-declare -A BUDGET=([sig]=10 [1]=40 [2]=10 [3]=70 [4]=5 [5]=5 [6]=20 [7]=20 [8]=15 [9]=30 [live]=5)
+declare -A BUDGET=([sig]=10 [1]=40 [2]=10 [3]=70 [4]=5 [5]=5 [6]=20 [7]=20 [8]=15 [9]=30 [live]=5
+  [morning]=60 [A]=45 [B.update]=70 [B.line]=20 [B.use]=20)
 declare -A TITLE=([sig]="signatures" [1]="trunk" [2]="claim" [3]="computer" [4]="honest status" [5]="hand-off"
-  [6]="account" [7]="phone's line" [8]="real use" [9]="leave and come back" [live]="live match")
+  [6]="account" [7]="phone's line" [8]="real use" [9]="leave and come back" [live]="live match"
+  [morning]="morning state" [A]="phone-only repair" [B.update]="box update" [B.line]="after update: line" [B.use]="after update: use")
 
 say()  { printf '\033[1m==>\033[0m %s\n' "$*"; }
 note() { printf '    %s\n' "$*"; }
@@ -216,6 +226,25 @@ if [ -z "$STEP" ]; then
   REALSTAMP=1; grep -q "^YGG_RELEASE_TEST='1'" "$DIST/root.sh" && REALSTAMP=0
   ROUTER=${ROUTER:-$DIST/sni-443.py}
   ROUTER=$(cd "$(dirname "$ROUTER")" && pwd)/$(basename "$ROUTER")
+  FROM_DIST='' FROM_VER='' UPGRADE_STEPS=''
+  if [ -n "$FROM_REL" ]; then
+    case $FROM_REL in v*) ;; *) FROM_REL=v$FROM_REL ;; esac
+    FROM_DIST=$BASE/releases/$FROM_REL
+    if [ ! -f "$FROM_DIST/SHA256SUMS.sig" ]; then
+      say "gh release download $FROM_REL (--from)"
+      rm -rf "$FROM_DIST.tmp" && mkdir -p "$FROM_DIST.tmp" && gh release download "$FROM_REL" -R veraldar/yggdrasil -D "$FROM_DIST.tmp" >/dev/null &&
+        mv "$FROM_DIST.tmp" "$FROM_DIST" || { echo "cannot download $FROM_REL"; exit 2; }
+    fi
+    FROM_VER=$(sed -n "s/^YGG_RELEASE='\(.*\)'\$/\1/p" "$FROM_DIST/root.sh" | head -1)
+    [ -n "$FROM_VER" ] || { echo "$FROM_DIST/root.sh carries no YGG_RELEASE stamp"; exit 2; }
+    [ "$FROM_VER" != "$VER" ] || { echo "--from $FROM_REL must be a different release than the dist under test ($VER)"; exit 64; }
+    UPGRADE_STEPS="sig,1,2,3,6,morning"
+    case $UPGRADE_PATH in
+      all) UPGRADE_STEPS="$UPGRADE_STEPS,A,B.update,B.line,B.use" ;;
+      phone) UPGRADE_STEPS="$UPGRADE_STEPS,A" ;;
+      update) UPGRADE_STEPS="$UPGRADE_STEPS,B.update,B.line,B.use" ;;
+    esac
+  fi
   cat >"$STATE/world.env" <<EOF
 VER=$VER
 DIST=$DIST
@@ -223,9 +252,14 @@ REALSTAMP=$REALSTAMP
 ROUTER=$ROUTER
 HAND_ICE=$HAND_ICE
 TRUNK_ARGS="$TRUNK_ARGS"
+FROM_REL=$FROM_REL
+FROM_DIST=$FROM_DIST
+FROM_VER=$FROM_VER
+UPGRADE_PATH=$UPGRADE_PATH
+UPGRADE_STEPS=$UPGRADE_STEPS
 EOF
   python3 -I "$HERE/result.py" init "$STATE" "$DIST" "$VER" "$ROUTER" "$HAND_ICE" "$TRUNK_ARGS" "$(cat "$STATE/code/COMMIT" 2>/dev/null)" \
-    "$([ "$TRUNK_ARGS" = "$TRUNK_ARGS_DEFAULT" ] && echo 1 || echo 0)"
+    "$([ "$TRUNK_ARGS" = "$TRUNK_ARGS_DEFAULT" ] && echo 1 || echo 0)" "$FROM_VER" "$UPGRADE_PATH"
   [ "$KEEP" = 1 ] && ln -sfn "$STATE" "$BASE/world"
 else
   # shellcheck disable=SC1091
@@ -260,8 +294,21 @@ if [ -z "$STEP" ]; then
   st=red; [ $SIGOK = 1 ] && [ $SUMOK = 1 ] && [ $KEYOK = 1 ] && st=green
   check sig sig "$st" "" "SHA256SUMS signed by the key the installers embed ($([ "$REALSTAMP" = 1 ] && echo 'the real release key' || echo 'a throwaway test key')); every file matches" \
     "signature $SIGOK · sums $SUMOK · key $KEYOK (v$VER, $(wc -l <"$DIST/SHA256SUMS") files)" log/sig.log
+  st_from=green
+  if [ -n "$FROM_DIST" ]; then
+    FSIG=0 FSUM=0
+    ssh-keygen -Y verify -f "$ROOT/allowed_signers" -I release@yggdrasil -n yggdrasil-release -s "$FROM_DIST/SHA256SUMS.sig" \
+      <"$FROM_DIST/SHA256SUMS" >"$STATE/log/sig-from.log" 2>&1 && FSIG=1
+    (cd "$FROM_DIST" && sha256sum -c --quiet SHA256SUMS) >>"$STATE/log/sig-from.log" 2>&1 && FSUM=1
+    st_from=red; [ $FSIG = 1 ] && [ $FSUM = 1 ] && st_from=green
+    check sig sig.from "$st_from" "" "--from v$FROM_VER: SHA256SUMS verifies with the repo's real allowed_signers; every file matches" \
+      "signature $FSIG · sums $FSUM (v$FROM_VER, $(wc -l <"$FROM_DIST/SHA256SUMS") files)" log/sig-from.log
+  fi
   step_end
-  [ "$st" = green ] || { python3 -I "$HERE/result.py" finish "$STATE" done 0 upto; exit 1; }
+  if [ "$st" != green ] || [ "$st_from" != green ]; then
+    if [ -n "$UPGRADE_STEPS" ]; then python3 -I "$HERE/result.py" finish "$STATE" done "$UPGRADE_STEPS" list; else python3 -I "$HERE/result.py" finish "$STATE" done 0 upto; fi
+    exit 1
+  fi
 fi
 
 # ================================================================================================ the world
@@ -278,13 +325,19 @@ world_up() {
   docker network rm "$NET" "$LAN" >/dev/null 2>&1 || true
   docker network create --subnet "$S.0/24" "$NET" >/dev/null && docker network create --subnet "$L.0/24" "$LAN" >/dev/null || exit 2
 
-  # fake GitHub: the dist as release v$VER (and as "latest"), the scripted model on :18397
+  # fake GitHub: the dist as release v$VER (and as "latest"), plus --from v$FROM_VER if set; scripted model on :18397
   mkdir -p "$STATE/files/releases/download/v$VER" "$STATE/files/releases/latest/download" "$STATE/phone" "$STATE/screen"
   for d in download/v$VER latest/download; do   # hard links when they can be (a release is ~250 MB), else copies
     for f in SHA256SUMS SHA256SUMS.sig $(awk '{print $2}' "$DIST/SHA256SUMS"); do
       cp -l "$DIST/$f" "$STATE/files/releases/$d/" 2>/dev/null || cp "$DIST/$f" "$STATE/files/releases/$d/" || exit 2
     done
   done
+  if [ -n "${FROM_DIST:-}" ]; then
+    mkdir -p "$STATE/files/releases/download/v$FROM_VER"
+    for f in SHA256SUMS SHA256SUMS.sig $(awk '{print $2}' "$FROM_DIST/SHA256SUMS"); do
+      cp -l "$FROM_DIST/$f" "$STATE/files/releases/download/v$FROM_VER/" 2>/dev/null || cp "$FROM_DIST/$f" "$STATE/files/releases/download/v$FROM_VER/" || exit 2
+    done
+  fi
   cp "$ROOT/root/mock/mock_upstream.py" "$STATE/files/mock_upstream.py"
   chmod -R a+rX "$STATE/files"
   docker run -d --name ow-files --hostname files --network "$NET" --ip "$IP_FILES" --network-alias files.walk.test \
@@ -332,8 +385,9 @@ JSON
     certutil -d sql:$HOME/.pki/nssdb -A -t "C,," -n walk-test-ca -i /walk/state/ca.pem &&
     for p in phone-f; do d=/walk/state/browsers/$p; mkdir -p $d && certutil -d sql:$d -N --empty-password &&
       certutil -d sql:$d -A -t "C,," -n walk-test-ca -i /walk/state/ca.pem; done' || { echo "phone CA failed"; exit 2; }
-  # the computer: the owner's user, the model's address (the scripted model, outside), the test signers if any
+  # the computer: the owner's user, the model's address (the scripted model, outside), the test signers + pty helper
   docker cp "$STATE/signers" ow-home:/opt/test-signers >/dev/null && dx ow-home chmod 644 /opt/test-signers
+  docker cp "$HERE/pty-run.py" ow-home:/opt/pty-run.py >/dev/null && dx ow-home chmod 644 /opt/pty-run.py
   home "printf 'YGG_UPSTREAM_BASE_URL=http://model.walk.test:18397\nYGG_UPSTREAM_STYLE=anthropic\nYGG_UPSTREAM_API_KEY=mock\nYGG_UPSTREAM_MODEL=mock\n' >~/model.env"
 
   for c in ow-vps ow-box; do
@@ -384,8 +438,21 @@ front_up() {
 if [ -z "$STEP" ]; then world_up; fi
 # shellcheck disable=SC1091
 . "$STATE/world.env"
-want() { # STEP — run it? (a full walk up to --until, or exactly --step N)
-  if [ -n "$STEP" ]; then [ "$STEP" = "$1" ]; else [ "$1" -le "$UNTIL" ]; fi
+want() { # STEP — run it? (a full walk up to --until, upgrade-mode setup steps, or exactly --step N)
+  if [ -n "$STEP" ]; then [ "$STEP" = "$1" ]
+  elif [ -n "${FROM_VER:-}" ]; then
+    case $1 in 1|2|3|6) return 0 ;; *) return 1 ;; esac
+  else [ "$1" -le "$UNTIL" ]; fi
+}
+want_u() { # UPGRADE STEP — run it?
+  [ -n "${FROM_VER:-}" ] || return 1
+  if [ -n "$STEP" ]; then [ "$STEP" = "$1" ]; return; fi
+  case $1 in
+    morning) return 0 ;;
+    A) [ "$UPGRADE_PATH" = all ] || [ "$UPGRADE_PATH" = phone ] ;;
+    B.*) [ "$UPGRADE_PATH" = all ] || [ "$UPGRADE_PATH" = update ] ;;
+    *) return 1 ;;
+  esac
 }
 save() { printf '%s=%q\n' "$1" "$2" >>"$STATE/world.env"; printf -v "$1" '%s' "$2"; }
 
@@ -432,22 +499,33 @@ fi
 # ================================================================================================ 3 computer (+ 4's held-back link)
 if want 3; then
   step_begin 3
-  ROOT_CMD="curl -fsSL $ORIGIN/install/root.sh | bash -s -- --upstream-env ~/model.env"
-  note "pasted on the computer (as $HU, with a screen): $ROOT_CMD"
-  : >"$STATE/screen/opened.log"; chmod 666 "$STATE/screen/opened.log"
-  ( docker exec -u "$HU" -e DISPLAY=:0 -e "YGG_RELEASES=$FILES/releases" -e "YGG_TRUNK_PIN=$PIN" ${TSENV:+-e "$TSENV"} ow-home \
-      bash -c "cd ~ && $ROOT_CMD" >"$STATE/log/3-root.log" 2>&1; echo $? >"$STATE/log/3-root.rc" ) &
-  INST=$!
-  # The held-back link (break #3): from the moment the approval lands on the computer (root.json) until 3 s after its
-  # bridge starts, the server drops the computer's new connections to :443 — the root link comes up ~3 s late.
-  ( DH=$HH/.local/share/yggdrasil-root
-    for _ in $(seq 600); do dx ow-home test -f "$DH/root.json" && break; kill -0 $INST 2>/dev/null || exit 0; sleep 0.2; done
-    vps "iptables -I INPUT -s $IP_HOME -p tcp --dport 443 --tcp-flags SYN,ACK SYN -j DROP" && echo "$(date +%T.%N | cut -c1-12) hold: the computer's new connections to :443 dropped"
-    for _ in $(seq 300); do dx ow-home pgrep -f 'bifrost-net.*bridge' >/dev/null && break; sleep 0.1; done
-    echo "$(date +%T.%N | cut -c1-12) hold: the bridge runs; 3 s more"; sleep 3
-    vps "iptables -D INPUT -s $IP_HOME -p tcp --dport 443 --tcp-flags SYN,ACK SYN -j DROP"; echo "$(date +%T.%N | cut -c1-12) hold: released"
-  ) >"$STATE/log/3-hold.log" 2>&1 &
-  HOLD=$!
+  if [ -n "${FROM_VER:-}" ]; then
+    ROOT_CMD="curl -fsSL $FILES/releases/download/v$FROM_VER/root.sh | bash -s -- --trunk $ORIGIN --upstream-env ~/model.env"
+    note "upgrade mode (--from v$FROM_VER): installing the computer with published v$FROM_VER against the v$VER trunk"
+    note "pasted on the computer (as $HU, with a screen): $ROOT_CMD"
+    : >"$STATE/screen/opened.log"; chmod 666 "$STATE/screen/opened.log"
+    ( docker exec -u "$HU" -e DISPLAY=:0 -e "YGG_RELEASES=$FILES/releases" -e "YGG_TRUNK_PIN=$PIN" ow-home \
+        bash -c "cd ~ && $ROOT_CMD" >"$STATE/log/3-root.log" 2>&1; echo $? >"$STATE/log/3-root.rc" ) &
+    INST=$!
+    HOLD=''
+  else
+    ROOT_CMD="curl -fsSL $ORIGIN/install/root.sh | bash -s -- --upstream-env ~/model.env"
+    note "pasted on the computer (as $HU, with a screen): $ROOT_CMD"
+    : >"$STATE/screen/opened.log"; chmod 666 "$STATE/screen/opened.log"
+    ( docker exec -u "$HU" -e DISPLAY=:0 -e "YGG_RELEASES=$FILES/releases" -e "YGG_TRUNK_PIN=$PIN" ${TSENV:+-e "$TSENV"} ow-home \
+        bash -c "cd ~ && $ROOT_CMD" >"$STATE/log/3-root.log" 2>&1; echo $? >"$STATE/log/3-root.rc" ) &
+    INST=$!
+    # The held-back link (break #3): from the moment the approval lands on the computer (root.json) until 3 s after its
+    # bridge starts, the server drops the computer's new connections to :443 — the root link comes up ~3 s late.
+    ( DH=$HH/.local/share/yggdrasil-root
+      for _ in $(seq 600); do dx ow-home test -f "$DH/root.json" && break; kill -0 $INST 2>/dev/null || exit 0; sleep 0.2; done
+      vps "iptables -I INPUT -s $IP_HOME -p tcp --dport 443 --tcp-flags SYN,ACK SYN -j DROP" && echo "$(date +%T.%N | cut -c1-12) hold: the computer's new connections to :443 dropped"
+      for _ in $(seq 300); do dx ow-home pgrep -f 'bifrost-net.*bridge' >/dev/null && break; sleep 0.1; done
+      echo "$(date +%T.%N | cut -c1-12) hold: the bridge runs; 3 s more"; sleep 3
+      vps "iptables -D INPUT -s $IP_HOME -p tcp --dport 443 --tcp-flags SYN,ACK SYN -j DROP"; echo "$(date +%T.%N | cut -c1-12) hold: released"
+    ) >"$STATE/log/3-hold.log" 2>&1 &
+    HOLD=$!
+  fi
   # the computer's screen: a QR for the phone (gap #7), or what it opened in its own browser, or a code to type
   APPROVE='' SEEN='' t=0
   for _ in $(seq 240); do
@@ -474,16 +552,33 @@ if want 3; then
   APR=$PR
   for _ in $(seq 480); do [ -f "$STATE/log/3-root.rc" ] && break; sleep 0.25; done
   ROOT_RC=$(cat "$STATE/log/3-root.rc" 2>/dev/null || echo timeout)
-  wait $HOLD 2>/dev/null; kill $INST 2>/dev/null
-  sed 's/^/    hold /' "$STATE/log/3-hold.log"
+  [ -n "$HOLD" ] && wait $HOLD 2>/dev/null
+  kill $INST 2>/dev/null
+  [ -f "$STATE/log/3-hold.log" ] && sed 's/^/    hold /' "$STATE/log/3-hold.log"
   sed 's/\x1b\[[0-9;]*m//g' "$STATE/log/3-root.log" | tail -14 | sed 's/^/    | /' | cut -c1-200
   ROOT_ID=$(home "sed -n 's/^ROOT_ID=//p' ~/.local/share/yggdrasil-root/root.conf 2>/dev/null")
+  ROOT_VER=$(home "sed -n 's/^VERSION=//p' ~/.local/share/yggdrasil-root/root.conf 2>/dev/null")
   save ROOT_ID "$ROOT_ID"; save ROOT_RC "$ROOT_RC"
+  if [ -n "${FROM_VER:-}" ]; then
+    # the exact Update: line vOLD printed at the end of its own install (what a person runs in Path B)
+    UPDATE_CMD=$(sed 's/\x1b\[[0-9;]*m//g' "$STATE/log/3-root.log" | sed -n 's/^ *Update: *//p' | sed 's/ *(a major:.*//' | tail -1)
+    save UPDATE_CMD "$UPDATE_CMD"
+    save HANDOFF "$ORIGIN/"
+    # wait for the vOLD bridge link to come up (v1.1.1 exits before the link is up — break #3)
+    for _ in $(seq 40); do home "grep -q '\"state\": *\"up\"' ~/.local/share/yggdrasil-root/trunk-state.json" 2>/dev/null && break; sleep 0.5; done
+  fi
   PR=$APR
   check 3 3.approve "$([ $prc = 0 ] && echo green || echo red)" "" "the phone approves the computer on the page the computer named (Connect root → confirm it's you)" \
     "$(pj error)$( [ $prc = 0 ] && echo "connected $(pj name)$( [ "$(pj step_up)" = true ] && echo ' (after an authenticator code)')")" log/3-approve.log $(pj shots | tr -d '[],"')
-  st=red; [ "$ROOT_RC" = 0 ] && [ -n "$ROOT_ID" ] && st=green
-  check 3 3.joined "$st" "" "the computer's installer ends: exit 0, joined as a root" "exit $ROOT_RC · root ${ROOT_ID:-(none)}" log/3-root.log
+  st=red
+  if [ -n "${FROM_VER:-}" ]; then
+    [ "$ROOT_RC" = 0 ] && [ -n "$ROOT_ID" ] && [ "$ROOT_VER" = "$FROM_VER" ] && st=green
+    check 3 3.joined "$st" "" "the computer is installed with v$FROM_VER and joined as a root" \
+      "exit $ROOT_RC · root ${ROOT_ID:-(none)} · version ${ROOT_VER:-(none)} · update line: ${UPDATE_CMD:-(none)}" log/3-root.log
+  else
+    [ "$ROOT_RC" = 0 ] && [ -n "$ROOT_ID" ] && st=green
+    check 3 3.joined "$st" "" "the computer's installer ends: exit 0, joined as a root" "exit $ROOT_RC · root ${ROOT_ID:-(none)}" log/3-root.log
+  fi
   step_end
 fi
 
@@ -657,13 +752,234 @@ print(1 if any(r.get("id")==sys.argv[1] for r in json.load(sys.stdin).get("roots
   step_end
 fi
 
+# ================================================================================================ upgrade mode (--from vOLD)
+model_key_count() { # KEY — how many requests mock_upstream.py saw with that key
+  dx ow-files curl -s http://127.0.0.1:18397/keys 2>/dev/null | python3 -I -c 'import json,sys
+try: print(int(json.load(sys.stdin).get(sys.argv[1], 0)))
+except Exception: print(0)' "$1"
+}
+
+if want_u morning; then
+  step_begin morning
+  phone morning-line-c line phone-c; rc_c=$?
+  check morning morning.chromium "$([ $rc_c = 0 ] && echo green || echo red)" 4 \
+    "on v$FROM_VER before any fix: Chromium (Pixel 7) pins over the v$VER trunk" \
+    "$(pj error)door $(pj door.status) · pin-state $(pj pin_state) in $(pj pin_ms) ms · /api/onboard $(pj onboard.s)" \
+    log/morning-line-c.log $(pj shots | tr -d '[],"')
+  phone morning-line-f line phone-f; rc_f=$?
+  check morning morning.firefox observed 6 \
+    "observe on v$FROM_VER before update (#6): Firefox cannot pin until the box updates" \
+    "pin-state $(pj pin_state) in $(pj pin_ms) ms · /api/onboard $(pj onboard.s)" \
+    log/morning-line-f.log $(pj shots | tr -d '[],"')
+  WORD0=WALK0$(date +%s%N | cut -c9-14)
+  phone morning-use-c use phone-c "$WORD0" 10000
+  HAS_URL=$(home "grep -c '^YGG_UPSTREAM_BASE_URL=.' ~/.local/share/yggdrasil-root/brain.env" 2>/dev/null | head -1)
+  HAS_KEY=$(home "grep -c '^YGG_UPSTREAM_API_KEY=.' ~/.local/share/yggdrasil-root/brain.env" 2>/dev/null | head -1)
+  check morning morning.broken observed 10 \
+    "observe on v$FROM_VER before repair (#10): brain.env has a base URL but no key, so a message gets upstream 400" \
+    "brain.env base_url=${HAS_URL:-0} key=${HAS_KEY:-0} · turn=$(pj turn) · $(pj turn_error)" \
+    log/morning-use-c.log $(pj shots | tr -d '[],"')
+  # snapshot vOLD brain data before Path A so Path B starts from the exact untouched morning state
+  home "rm -rf ~/.local/share/yggdrasil-root/data.pre-A && cp -a ~/.local/share/yggdrasil-root/data ~/.local/share/yggdrasil-root/data.pre-A"
+  step_end
+fi
+
+if want_u A; then
+  step_begin A
+  note "Path A (phone-only repair on v$FROM_VER): the computer is untouched; every step is a tap on Chromium (Pixel 7)"
+  phone A-add add-provider phone-c zai zai http://model.walk.test:18397 mock-phone mock; rc_add=$?
+  PFILE_OK=0 PFILE_MODE=''
+  PFILE_MODE=$(home "stat -c '%a' ~/.config/yggdrasil/providers.json 2>/dev/null" || true)
+  home "grep -q '\"zai\"' ~/.config/yggdrasil/providers.json 2>/dev/null" && PFILE_OK=1
+  BACK_GRP=$(pj back_shows_group); KEY_ECHO=$(pj provider_get.key_echoed); ADD_TAPS=$(pj taps)
+  st=red; [ $rc_add = 0 ] && [ $PFILE_OK = 1 ] && [ "$PFILE_MODE" = 600 ] && [ "$KEY_ECHO" = false ] && st=green
+  check A A.provider "$st" "" \
+    "from MAIN → settings → roles → add provider (PUT /api/provider): writes providers.json (600) and never echoes the key" \
+    "$(pj error)saved=$(pj saved_msg) · providers.json=$PFILE_OK (mode ${PFILE_MODE:-none}) · key_echoed=$KEY_ECHO · back_shows_group=$BACK_GRP · taps=$ADD_TAPS" \
+    log/A-add.log $(pj shots | tr -d '[],"')
+  # Does the 1.1.1 brain use the new provider automatically via fallback, without switching MAIN's model?
+  WORD_FB=WALKFB$(date +%s%N | cut -c9-14)
+  phone A-fallback use phone-c "$WORD_FB" 10000
+  check A A.fallback observed "" \
+    "observe: after adding the provider alone (without picking its model), does MAIN fall back to it?" \
+    "turn=$(pj turn) · $([ "$(pj turn)" = true ] && echo "answered in $(pj reply_ms) ms" || echo "$(pj turn_error)")" \
+    log/A-fallback.log $(pj shots | tr -d '[],"')
+  # Pick the new provider's model on MAIN via real taps (/session/main/settings → runs on → zai → mock)
+  phone A-pick pick-model phone-c zai mock; rc_pick=$?
+  check A A.pick "$([ $rc_pick = 0 ] && echo green || echo red)" "" \
+    "on /session/main/settings, under \"runs on\" → zai → tap \"mock\" (switches MAIN onto zai/mock)" \
+    "$(pj error)reachable=$(pj reachable) · label=\"$(pj model_label)\" · session_model=$(pj session_model) · taps=$(pj taps)" \
+    log/A-pick.log $(pj shots | tr -d '[],"')
+  # Send a message on MAIN and verify the vOLD computer answers using the phone-added key (mock-phone)
+  K_BEFORE=$(model_key_count mock-phone)
+  WORD_A=WALKA$(date +%s%N | cut -c9-14)
+  phone A-turn use phone-c "$WORD_A" 20000; rc_turn=$?
+  K_AFTER=$(model_key_count mock-phone)
+  STILL_VER=$(home "sed -n 's/^VERSION=//p' ~/.local/share/yggdrasil-root/root.conf 2>/dev/null")
+  st=red
+  [ $rc_turn = 0 ] && [ "$(pj turn)" = true ] && [ "$K_AFTER" -gt "$K_BEFORE" ] && [ "$STILL_VER" = "$FROM_VER" ] && st=green
+  check A A.turn "$st" "" \
+    "phone-only repair works on v$FROM_VER: a typed message on MAIN is answered using the phone-added provider key" \
+    "$(pj error)$([ "$(pj turn)" = true ] && echo "\"$WORD_A\" answered in $(pj reply_ms) ms" || echo "$(pj turn_error)") · mock-phone calls $K_BEFORE→$K_AFTER · computer still v${STILL_VER:-?}" \
+    log/A-turn.log $(pj shots | tr -d '[],"')
+  step_end
+  # Restore untouched vOLD morning state before Path B so B proves the real update path without Path A's providers.json
+  if [ "$UPGRADE_PATH" = all ] && [ -z "$STEP" ]; then
+    note "restoring pre-A v$FROM_VER state before Path B (removing providers.json + resetting MAIN session data)"
+    PRE_SUP=$(home "cat ~/.local/share/yggdrasil-root/run/supervise.pid 2>/dev/null" || true)
+    home "~/.local/share/yggdrasil-root/bin/stop >/dev/null 2>&1 || true"
+    if [ -n "$PRE_SUP" ]; then
+      for _ in $(seq 30); do dx ow-home awk '/^State:/{exit ($2=="Z")}' "/proc/$PRE_SUP/status" 2>/dev/null || break; sleep 0.2; done
+    fi
+    home "rm -f ~/.config/yggdrasil/providers.json ~/.local/share/yggdrasil-root/run/supervise.pid
+      rm -rf ~/.local/share/yggdrasil-root/data && cp -a ~/.local/share/yggdrasil-root/data.pre-A ~/.local/share/yggdrasil-root/data
+      ~/.local/share/yggdrasil-root/bin/start >/dev/null 2>&1"
+    for _ in $(seq 40); do
+      home "curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:4180/root" 2>/dev/null | grep -q 200 && \
+        home "curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:4182/api/build" 2>/dev/null | grep -q 200 && \
+        home "grep -q '\"state\": *\"up\"' ~/.local/share/yggdrasil-root/trunk-state.json" 2>/dev/null && break
+      sleep 0.5
+    done
+  fi
+fi
+
+if want_u B.update; then
+  step_begin B.update
+  if [ -n "${UPDATE_CMD:-}" ]; then
+    UCMD=$UPDATE_CMD
+  elif [ "$REALSTAMP" = 0 ]; then
+    # Published vOLD root.sh trusts only the real release key and refuses YGG_RELEASE_TEST_SIGNERS; for a
+    # test-signed candidate use its own piped root.sh --update from ow-files (:8000, unaffected by the :443 hold).
+    # Real-signed releases (REALSTAMP=1) run vOLD's exact documented update line below.
+    UCMD="curl -fsSL $FILES/releases/download/v$VER/root.sh | bash -s -- --update"
+  else
+    UCMD="bash \"$HH/.local/share/yggdrasil/release/$FROM_VER/root/install/root.sh\" --update"
+  fi
+  note "Path B (box update v$FROM_VER → v$VER): running on a pty: $UCMD"
+  OLD_SUP=$(home "cat ~/.local/share/yggdrasil-root/run/supervise.pid 2>/dev/null" || true)
+  OLD_BR=$(dx ow-home pgrep -f 'bifrost-net.*bridge' 2>/dev/null | head -1 || true)
+  rm -f "$STATE/log/B-update.done"
+  # Hold back the computer's new connections to :443 for ~3 s once the new bridge spawns (#3).
+  # Inserting the SYN-only DROP rule BEFORE starting --update avoids racing the fast bridge reconnect (only
+  # NEW connections to :443 are dropped; downloads come from ow-files:8000, and the old link stays open until
+  # root.sh stops it). Note: ow-home's PID 1 is `sleep infinity`, so exited processes stay zombies (<defunct>).
+  vps "iptables -I INPUT -s $IP_HOME -p tcp --dport 443 --tcp-flags SYN,ACK SYN -j DROP" >/dev/null 2>&1
+  echo "$(date +%T.%N | cut -c1-12) hold: new :443 connections dropped before update" >"$STATE/log/B-hold.log"
+  ( docker exec -u "$HU" -e DISPLAY=:0 -e "YGG_RELEASES=$FILES/releases" -e "YGG_TRUNK_PIN=$PIN" \
+      -e "PTY_INPUTS=mock"$'\n'"END" ${TSENV:+-e "$TSENV"} ow-home \
+      python3 /opt/pty-run.py /tmp/B-update.log /tmp/B-update.meta.json -- bash -c "cd ~ && $UCMD"
+    touch "$STATE/log/B-update.done" ) &
+  UINST=$!
+  ( for _ in $(seq 600); do
+      NB=$(dx ow-home pgrep -f 'bifrost-net.*bridge' 2>/dev/null | grep -vx "${OLD_BR:-0}" | head -1 || true)
+      [ -n "$NB" ] && break
+      [ -f "$STATE/log/B-update.done" ] && break
+      sleep 0.1
+    done
+    if [ -n "${NB:-}" ]; then
+      echo "$(date +%T.%N | cut -c1-12) hold: new bridge runs (pid $NB); 3 s more"; sleep 3
+    fi
+    vps "iptables -D INPUT -s $IP_HOME -p tcp --dport 443 --tcp-flags SYN,ACK SYN -j DROP" 2>/dev/null || true
+    echo "$(date +%T.%N | cut -c1-12) hold: released"
+  ) >>"$STATE/log/B-hold.log" 2>&1 &
+  UHOLD=$!
+  wait $UINST 2>/dev/null; wait $UHOLD 2>/dev/null
+  # Belt-and-suspenders: never leave a DROP rule behind
+  vps "while iptables -D INPUT -s $IP_HOME -p tcp --dport 443 --tcp-flags SYN,ACK SYN -j DROP 2>/dev/null; do :; done" >/dev/null 2>&1 || true
+  docker cp ow-home:/tmp/B-update.log "$STATE/log/B-update.log" >/dev/null 2>&1 || : >"$STATE/log/B-update.log"
+  docker cp ow-home:/tmp/B-update.meta.json "$STATE/log/B-update.meta.json" >/dev/null 2>&1 || echo '{"rc":-1}' >"$STATE/log/B-update.meta.json"
+  home "tail -40 ~/.local/share/yggdrasil-root/log/app.log" >"$STATE/log/B-app.log" 2>&1 || true
+  [ -f "$STATE/log/B-hold.log" ] && sed 's/^/    hold /' "$STATE/log/B-hold.log"
+  sed 's/\x1b\[[0-9;]*m//g; s/\r//g' "$STATE/log/B-update.log" | tail -16 | sed 's/^/    | /' | cut -c1-200
+  UPD_RC=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("rc",-1))' "$STATE/log/B-update.meta.json")
+  UPD_SENT=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("sent",0))' "$STATE/log/B-update.meta.json")
+  UPD_ECHO=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("echoed",False))' "$STATE/log/B-update.meta.json")
+  UPD_PROMPTS=$(python3 -I -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1])).get("prompts",[])))' "$STATE/log/B-update.meta.json")
+  NEW_VER=$(home "sed -n 's/^VERSION=//p' ~/.local/share/yggdrasil-root/root.conf 2>/dev/null")
+  st=red; [ "$UPD_RC" = 0 ] && [ "$NEW_VER" = "$VER" ] && [ "$UPD_ECHO" = False ] && st=green
+  check B.update B.update.rc "$st" "" \
+    "the documented update line upgrades v$FROM_VER → v$VER on a pty (exit 0; typed key never echoed)" \
+    "exit $UPD_RC · version ${NEW_VER:-(none)} (want $VER) · prompts=$UPD_PROMPTS · sent=$UPD_SENT · echoed=$UPD_ECHO" \
+    log/B-update.log log/B-update.meta.json
+  # Honest status (step 4 equivalent, #3)
+  P=$(sed 's/\x1b\[[0-9;]*m//g; s/\r//g' "$STATE/log/B-update.log")
+  BANNER=0; printf '%s' "$P" | grep -q 'This computer is a root of your tree' && BANNER=1
+  LASTLINK=$(printf '%s\n' "$P" | grep -iE '(^|[^a-z])link([^a-z]|$)' | grep -viE 'https?://[^ ]*link' | tail -1 | sed 's/^ *//')
+  WORD=$(printf '%s' "$LASTLINK" | grep -oiE '\b(online|up|connecting|offline|down|revoked|refused|not up|not online|waiting)\b' | head -1 | tr A-Z a-z)
+  SAYS_ON=0; case $WORD in online|up) SAYS_ON=1 ;; esac
+  phone B-devices devices phone; ON=$(printf '%s' "$PR" | python3 -I -c 'import json,sys
+d=json.load(sys.stdin); print(1 if any(r.get("id")==sys.argv[1] and r.get("online") for r in d.get("roots") or []) else 0)' "${ROOT_ID:-none}")
+  if [ "$UPD_RC" = 0 ]; then st=red; [ $BANNER = 1 ] && [ $SAYS_ON = 1 ] && st=green
+  else st=red; [ $BANNER = 0 ] && [ $SAYS_ON = 0 ] && st=green; fi
+  check B.update B.honest "$st" 3 \
+    "after update with the link held back ~3 s, the installer's last word on the link is true" \
+    "exit $UPD_RC · banner $BANNER · last link line: \"${LASTLINK:-(none)}\"" log/B-update.log log/B-hold.log
+  st=red; [ "$UPD_RC" = 0 ] && [ $SAYS_ON = 1 ] && [ "$ON" = 1 ] && st=green
+  check B.update B.agree "$st" 3 \
+    "the updated installer and the trunk agree: online (devices page lists the computer online)" \
+    "installer: ${WORD:-?} · trunk (devices page): $([ "$ON" = 1 ] && echo online || echo 'not online')" log/B-devices.log $(pj shots | tr -d '[],"')
+  step_end
+fi
+
+if want_u B.line; then
+  step_begin B.line
+  for w in phone-c phone-f; do
+    phone "B-line-$w" line "$w"; rc=$?
+    if [ $w = phone-f ]; then id=B.line.firefox br="4,6" eng="Firefox (phone size, shipped prefs)"; else id=B.line.chromium br=4 eng="Chromium (Pixel 7)"; fi
+    [ "$(pj door_app)" = true ] || br="1,$br"
+    check B.line "$id" "$([ $rc = 0 ] && echo green || echo red)" "$br" \
+      "after update to v$VER, $eng: the phone's direct line opens through :443 and /api/onboard answers (Firefox must now pin: #6 fixed)" \
+      "$(pj error)door $(pj door.status) · pin-state $(pj pin_state) in $(pj pin_ms) ms · /api/onboard $(pj onboard.s) in $(pj onboard.ms) ms" \
+      "log/B-line-$w.log" $(pj shots | tr -d '[],"')
+  done
+  vps "journalctl -u yggdrasil-sni-443 -o cat --no-pager | tail -40" >"$STATE/log/B-sni-443.log" 2>&1
+  box "journalctl -u yggdrasil-trunk -o cat --no-pager | grep -iE 'ice|offer' | tail -40" >"$STATE/log/B-trunk-ice.log" 2>&1
+  step_end
+fi
+
+if want_u B.use; then
+  step_begin B.use
+  KEY_MODE=$(home "stat -c '%a' ~/.local/share/yggdrasil-root/brain.env 2>/dev/null" || true)
+  KEYED=$(home "grep -c '^YGG_UPSTREAM_API_KEY=.' ~/.local/share/yggdrasil-root/brain.env" 2>/dev/null | head -1)
+  MOCKKEY=$(home "grep -cx 'YGG_UPSTREAM_API_KEY=mock' ~/.local/share/yggdrasil-root/brain.env" 2>/dev/null | head -1)
+  for w in phone-c phone-f; do
+    KB=$(model_key_count mock)
+    WORD=WALKB$(date +%s%N | cut -c9-14)$([ $w = phone-f ] && echo F || echo C)
+    phone "B-use-$w" use "$w" "$WORD"; rc=$?
+    KA=$(model_key_count mock)
+    eng=$([ $w = phone-f ] && echo Firefox || echo Chromium); sfx=$([ $w = phone-f ] && echo firefox || echo chromium)
+    br=1 why=''
+    if [ "$(pj app_answers)" != true ] && [ "$(pj door_app)" = true ] && [ "$(pj pinned)" != true ]; then
+      br=4 why="blocked: the app's page loaded but its pinned channel never opened (B.line) · "
+    fi
+    check B.use "B.app.$sfx" "$([ "$(pj app_answers)" = true ] && echo green || echo red)" "$br" \
+      "after update, $eng: /api/build answers over the pinned channel" \
+      "$why$(pj error)door $(pj door.status) $(pj door.ct) · /api/build → $(pj build.s) $(pj build.ct) via $(pj build.via) · $(pj build.first)" "log/B-use-$w.log"
+    br=''
+    if [ "$(pj door_app)" != true ]; then br=1; elif [ "$(pj pinned)" != true ]; then br=4; fi
+    if [ "${KEYED:-0}" = 0 ] || pj turn_error | grep -qiE 'x-api-key|api key|unauthori[sz]ed'; then br=${br:+$br,}10b; fi
+    st=red
+    [ "$(pj turn)" = true ] && [ "${MOCKKEY:-0}" -ge 1 ] && [ "$KEY_MODE" = 600 ] && [ "$KA" -gt "$KB" ] && st=green
+    check B.use "B.turn.$sfx" "$st" "$br" \
+      "after update to v$VER, $eng: a typed message is answered and brain.env (600) holds the mock key" \
+      "$(pj error)$([ "$(pj turn)" = true ] && echo "\"$WORD\" answered in $(pj reply_ms) ms" || echo "$(pj turn_error)") · brain.env mode ${KEY_MODE:-?} key: $([ "${KEYED:-0}" -ge 1 ] 2>/dev/null && { [ "${MOCKKEY:-0}" -ge 1 ] && echo 'yes (mock)' || echo 'yes, NOT mock'; } || echo NO) · mock calls $KB→$KA" \
+      "log/B-use-$w.log" $(pj shots | tr -d '[],"')
+  done
+  step_end
+fi
+
 vps "journalctl -u yggdrasil-sni-443 -o short-iso --no-pager" >"$STATE/log/sni-443.journal" 2>&1
 box "journalctl -u yggdrasil-trunk -o short-iso --no-pager" >"$STATE/log/trunk.journal" 2>&1
-python3 -I "$HERE/result.py" finish "$STATE" done "${STEP:-$UNTIL}" "$([ -n "$STEP" ] && echo one || echo upto)" "$WALK_T0" "$(now)"
-rc=$?
-# scripts/publish.sh reads DIST/walk-result.json: written only by a complete run (all nine steps, no replay knob,
-# the dist's own router, the default installer line) — green or red, it is the dist's last word
-if [ -z "$STEP" ] && [ "$UNTIL" = 9 ] && [ "$HAND_ICE" = 0 ] && [ "$ROUTER" = "$DIST/sni-443.py" ] && [ "$TRUNK_ARGS" = "$TRUNK_ARGS_DEFAULT" ]; then
+if [ -n "${FROM_VER:-}" ]; then
+  python3 -I "$HERE/result.py" finish "$STATE" done "${STEP:-$UPGRADE_STEPS}" "$([ -n "$STEP" ] && echo one || echo list)" "$WALK_T0" "$(now)"
+  rc=$?
+else
+  python3 -I "$HERE/result.py" finish "$STATE" done "${STEP:-$UNTIL}" "$([ -n "$STEP" ] && echo one || echo upto)" "$WALK_T0" "$(now)"
+  rc=$?
+fi
+# scripts/publish.sh reads DIST/walk-result.json: written only by a complete normal run (all nine steps, no --from,
+# no replay knob, the dist's own router, the default installer line) — green or red, it is the dist's last word
+if [ -z "$STEP" ] && [ -z "${FROM_VER:-}" ] && [ "$UNTIL" = 9 ] && [ "$HAND_ICE" = 0 ] && [ "$ROUTER" = "$DIST/sni-443.py" ] && [ "$TRUNK_ARGS" = "$TRUNK_ARGS_DEFAULT" ]; then
   if cp "$STATE/result.json" "$DIST/walk-result.json.new" 2>/dev/null && mv -f "$DIST/walk-result.json.new" "$DIST/walk-result.json"; then
     note "walk-result.json → $DIST (scripts/publish.sh $VER reads it)"
   else note "!! could not write $DIST/walk-result.json"; fi

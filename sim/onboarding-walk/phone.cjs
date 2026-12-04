@@ -12,7 +12,9 @@
 //         approve   <url>               the computer's approval page → Connect root (→ "confirm it's you")
 //         login     <url>               open the url; on /login: email + password + authenticator code
 //         line                          the tree on this phone: the pinned channel opens, the door's loadBox() answers
-//         use       <word>              /api/build over the channel is the app's own; a typed message is answered
+//         use       <word> [ms]         /api/build over the channel is the app's own; a typed message is answered
+//         add-provider <n> <t> <u> <k> <m>  from MAIN → settings → roles → add provider (real UI taps only)
+//         pick-model <provider> <model> from MAIN → settings → runs on → tap provider's model chip → back
 //         devices                       the devices page: the computers listed (name, id, online)
 //         remove    <root id>           devices page → Remove → the sheet → confirm (→ a fresh code when asked)
 //         unclaim                       devices page → danger zone → unclaim: host name typed + a fresh code → /claim
@@ -238,14 +240,14 @@ C.login = async (page, url) => {
 };
 
 // what the page's own fetch gets for an /api path: in trunk mode lib/pinned.ts carries it over the pinned channel
-const pageGet = (page, p, ms = 8000) => page.evaluate(async ([p, ms]) => {
+const pageGet = (page, p, ms = 8000, maxBytes = 400) => page.evaluate(async ([p, ms, maxBytes]) => {
   const t = performance.now();
   try {
     const r = await fetch(p, { cache: 'no-store', signal: AbortSignal.timeout(ms) });
     const body = await r.text();
-    return { s: r.status, ct: r.headers.get('content-type') || '', via: r.headers.get('x-bifrost-via') || '', ms: Math.round(performance.now() - t), body: body.slice(0, 400) };
+    return { s: r.status, ct: r.headers.get('content-type') || '', via: r.headers.get('x-bifrost-via') || '', ms: Math.round(performance.now() - t), body: body.slice(0, maxBytes) };
   } catch (e) { return { s: 0, ct: '', via: String((e && e.name) || e), ms: Math.round(performance.now() - t), body: '' }; }
-}, [p, ms]);
+}, [p, ms, maxBytes]);
 
 // the door served the APP's page (not cc-live's JSON "not allowed" — 1.1.0): an HTML document with the pin indicator
 // (a 304 from the cache is the app's page too)
@@ -268,7 +270,8 @@ C.line = async (page) => {
   result.ok = pinned && result.onboard.s === 200;
 };
 
-C.use = async (page, word) => {
+C.use = async (page, word, timeoutMs) => {
+  const replyWait = Number(timeoutMs) || 30000;
   const r0 = await page.goto(ORIGIN + '/', { waitUntil: 'domcontentloaded', timeout: 30000 });
   result.door = { status: r0 && r0.status(), ct: r0 && r0.headers()['content-type'] };
   await pickRoot(page);
@@ -313,19 +316,148 @@ C.use = async (page, word) => {
     await shot(page, 'typed');
     const tSend = Date.now();
     await page.getByRole('button', { name: 'send', exact: true }).click();   // the composer's → (aria-label send)
-    await page.getByText(word, { exact: true }).first().waitFor({ state: 'visible', timeout: 30000 });
+    await page.getByText(word, { exact: true }).first().waitFor({ state: 'visible', timeout: replyWait });
     result.reply_ms = Date.now() - tSend;
     result.turn = true;
     log(`typed "Reply with exactly: ${word}" → the computer answered "${word}" in ${(result.reply_ms / 1000).toFixed(1)} s`);
   } catch (e) {
     result.turn_error = first(e.message.split('\n')[0], 200);
-    // what the phone shows instead of an answer (the app's "no reply — …" line)
-    const said = (await page.locator('body').innerText().catch(() => '')).split('\n').find((l) => /no reply|failed|error/i.test(l));
+    // what the phone shows instead of an answer (the latest "no reply — …" line on the page)
+    const said = (await page.locator('body').innerText().catch(() => '')).split('\n').filter((l) => /no reply|failed|error/i.test(l)).pop();
     if (said) result.turn_error = `the phone shows: "${first(said, 260)}"`;
     log('no answer:', result.turn_error);
   }
   await shot(page, result.turn ? 'answered' : 'no-answer');
   result.ok = result.app_answers && result.turn;
+};
+
+// Phone-only repair (morning path A): add a model provider ONLY by tapping the real app from MAIN.
+C['add-provider'] = async (page, name, ptype, baseURL, apiKey, model) => {
+  const taps = [];
+  await page.goto(ORIGIN + '/session/main', { waitUntil: 'domcontentloaded', timeout: 30000 });
+  await pickRoot(page);
+  await page.waitForSelector('[data-testid="pin-state"][data-state="pinned"]', { timeout: 15000 });
+  await page.locator('textarea').first().waitFor({ state: 'visible', timeout: 15000 });
+
+  // 1. tap MAIN in the chat header → /session/main/settings
+  const hdr = page.getByRole('link', { name: 'session settings' });
+  await hdr.waitFor({ state: 'visible', timeout: 10000 });
+  await hdr.click(); taps.push('tap MAIN (header) → /session/main/settings');
+  await page.waitForURL(/\/session\/main\/settings/, { timeout: 15000 });
+
+  // 2. tap "roles ›" → /agents (where ProvidersBlock lives)
+  const rolesLink = page.getByRole('link', { name: /roles/i });
+  await rolesLink.waitFor({ state: 'visible', timeout: 15000 });
+  await rolesLink.click(); taps.push('tap "roles ›" → /agents');
+  await page.waitForURL(/\/agents$/, { timeout: 15000 });
+  await page.waitForSelector('[data-testid="providers-block"]', { timeout: 15000 });
+  await page.waitForSelector('[data-testid="add-provider-btn"]', { timeout: 15000 });
+  result.before_providers = await page.locator('[data-testid="provider-row"]').evaluateAll(
+    (els) => els.map((e) => e.getAttribute('data-provider'))
+  ).catch(() => []);
+  await shot(page, 'agents-before');
+
+  // 3. tap "+ add provider", fill the form (manual model id: z.ai has no /v1/models discovery)
+  await page.getByTestId('add-provider-btn').click(); taps.push('tap "+ add provider"');
+  await page.waitForSelector('[data-testid="provider-form"]', { timeout: 10000 });
+  await page.getByLabel('provider name').fill(name);
+  await page.getByLabel('provider type').selectOption(ptype);
+  await page.getByLabel('provider base URL').fill(baseURL);
+  await page.getByLabel('provider API key').fill(apiKey);
+  await page.locator('[data-testid="provider-form"]').getByRole('button', { name: 'manual', exact: true }).click();
+  await page.getByLabel('manual model list').fill(model);
+  taps.push(`fill name=${name}, type=${ptype}, baseURL=${baseURL}, key, models=manual (${model})`);
+  await shot(page, 'provider-form');
+
+  // 4. tap "save" → PUT /api/provider
+  await page.getByTestId('provider-save').click(); taps.push('tap "save"');
+  const outcome = await firstVisible(page, ['[data-testid="provider-saved"]', '[data-testid="provider-error"]'], 15000);
+  await shot(page, outcome === '[data-testid="provider-saved"]' ? 'provider-saved' : 'provider-error');
+  if (outcome !== '[data-testid="provider-saved"]') {
+    const errText = first(await page.locator('[data-testid="provider-error"]').innerText().catch(() => ''), 260);
+    throw new Error(`save provider failed: ${errText || 'no confirmation'}`);
+  }
+  result.saved_msg = first(await page.getByTestId('provider-saved').innerText(), 120);
+
+  // Check GET /api/provider over the pinned channel: provider listed, key resolved, raw key NEVER echoed
+  const pg = await pageGet(page, '/api/provider', 8000, 65536);
+  result.provider_get = { s: pg.s, via: pg.via, key_echoed: pg.body.includes(apiKey) };
+  try {
+    const pd = JSON.parse(pg.body);
+    const hit = (pd.providers || []).find((p) => p.id === name);
+    result.provider_row = hit ? { id: hit.id, type: hit.type, models: hit.models, key: hit.key, reachable: hit.reachable } : null;
+  } catch (e) { result.provider_row = null; }
+
+  // 5. Check whether tapping "← back" from /agents refreshes /session/main/settings with the new provider group
+  await page.getByRole('button', { name: /back/i }).click(); taps.push('tap "← back" → /session/main/settings');
+  await page.waitForURL(/\/session\/main\/settings/, { timeout: 15000 });
+  result.back_shows_group = await visible(page, `[data-testid="runs-on-group-${name}"]`, 8000);
+  await shot(page, 'back-to-settings');
+
+  result.taps = taps;
+  log(`added provider "${name}" (${ptype}, model ${model}) → ${result.saved_msg}; back_shows_group=${result.back_shows_group}; key_echoed=${result.provider_get.key_echoed}`);
+  result.ok = !!result.provider_row && result.provider_get.s === 200 && !result.provider_get.key_echoed;
+};
+
+// Phone-only repair (morning path A): pick the added provider's model on MAIN by tapping the real UI.
+C['pick-model'] = async (page, providerId, modelId) => {
+  const taps = [];
+  await page.goto(ORIGIN + '/session/main', { waitUntil: 'domcontentloaded', timeout: 30000 });
+  await pickRoot(page);
+  await page.waitForSelector('[data-testid="pin-state"][data-state="pinned"]', { timeout: 15000 });
+  await page.locator('textarea').first().waitFor({ state: 'visible', timeout: 15000 });
+
+  // 1. tap MAIN in the chat header → /session/main/settings
+  const hdr = page.getByRole('link', { name: 'session settings' });
+  await hdr.waitFor({ state: 'visible', timeout: 10000 });
+  await hdr.click(); taps.push('tap MAIN (header) → /session/main/settings');
+  await page.waitForURL(/\/session\/main\/settings/, { timeout: 15000 });
+
+  const grpSel = `[data-testid="runs-on-group-${providerId}"]`;
+  if (!(await visible(page, grpSel, 15000))) {
+    await shot(page, 'no-provider-group');
+    throw new Error(`no runs-on group for provider "${providerId}" on /session/main/settings`);
+  }
+  const grp = page.locator(grpSel);
+  result.reachable = await grp.getAttribute('data-reachable');
+  await shot(page, 'settings-before');
+
+  // 2. under "runs on" → <provider> → tap the model chip
+  const chip = grp.getByRole('button', { name: new RegExp(`^${modelId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\b|$)`) }).first();
+  await chip.waitFor({ state: 'visible', timeout: 10000 });
+  const disabled = await chip.isDisabled();
+  if (disabled) {
+    await shot(page, 'chip-disabled');
+    throw new Error(`model chip "${modelId}" under ${providerId} is disabled (reachable=${result.reachable})`);
+  }
+  await chip.click(); taps.push(`under "runs on" → ${providerId} → tap "${modelId}"`);
+
+  // Wait for the model picker label to reflect the new provider (proves PATCH /api/session/main settled in UI)
+  const pressed = await page.waitForFunction(
+    ([pid]) => {
+      const el = document.querySelector('.oz-pick');
+      return !!el && (el.textContent || '').includes(`${pid}/`);
+    },
+    [providerId],
+    { timeout: 10000 }
+  ).then(() => true, () => false);
+  const refusal = first(await page.locator('[role="alert"]').first().innerText().catch(() => ''), 200);
+  result.pressed = pressed;
+  result.refusal = refusal || null;
+  result.model_label = first(await page.locator('.oz-pick').first().innerText().catch(() => ''), 120);
+  await shot(page, pressed ? 'model-picked' : 'model-not-picked');
+  if (!pressed) throw new Error(`picking ${providerId}/${modelId} did not stick${refusal ? `: ${refusal}` : ''}`);
+
+  // Verify the session record on the brain reflects the picked model
+  const sg = await pageGet(page, '/api/session/main', 8000, 65536);
+  try { result.session_model = JSON.parse(sg.body).model; } catch (e) { result.session_model = null; }
+
+  // 3. system back → /session/main
+  await page.goBack({ waitUntil: 'domcontentloaded' }); taps.push('back → /session/main');
+  await page.waitForURL(/\/session\/main$/, { timeout: 15000 });
+  result.taps = taps;
+  log(`picked ${providerId}/${modelId} on MAIN (reachable=${result.reachable}, label="${result.model_label}")`);
+  result.ok = pressed && !refusal && result.session_model && result.session_model.providerID === providerId;
 };
 
 async function rows(page) {
