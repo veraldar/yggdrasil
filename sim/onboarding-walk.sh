@@ -60,12 +60,16 @@ while [ $# -gt 0 ]; do
     --trunk-args) TRUNK_ARGS_SET=$2; shift ;;
     --replay) REPLAY=1 ;;
     --inner) INNER=1 ;;
+    --legacy) LEGACY=1 ;;   # the pre-rev-6 walk (the phone claims and approves); the default is sim/onboarding-walk/journey.sh
     --cleanup-only) CLEANUP_ONLY=1 ;;
     -h|--help) sed -n '2,35p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option: $1 (see --help)" >&2; exit 64 ;;
   esac
   shift
 done
+# rev 6 (v1.1.7): the journey of artifacts/onboarding-target-spec.md is the default walk (sim/onboarding-walk/journey.sh);
+# the old phone-claim walk stays for --legacy, --from, the replays (--hand-ice, --until) and --step on a legacy world
+JOURNEY=1; { [ "${LEGACY:-0}" = 1 ] || [ -n "$FROM_REL" ] || [ "$HAND_ICE" = 1 ] || [ "$UNTIL" != 9 ]; } && JOURNEY=0
 case $UPGRADE_PATH in all|phone|update|rejoin) ;; *) echo "--upgrade-path: all | phone | update | rejoin (got $UPGRADE_PATH)" >&2; exit 64 ;; esac
 
 # ------------------------------------------------------------------------------------------------ --replay
@@ -392,7 +396,7 @@ JSON
   # the computer: the owner's user, the model's address (the scripted model, outside), the test signers + pty helper
   docker cp "$STATE/signers" ow-home:/opt/test-signers >/dev/null && dx ow-home chmod 644 /opt/test-signers
   docker cp "$HERE/pty-run.py" ow-home:/opt/pty-run.py >/dev/null && dx ow-home chmod 644 /opt/pty-run.py
-  if [ -n "${FROM_VER:-}" ]; then
+  if [ -n "${FROM_VER:-}" ] || [ "$JOURNEY" = 1 ]; then
     # Upgrade mode simulates a real v1.1.1 Z AI box (https://api.z.ai/api/anthropic): serve model.py over TLS :443
     # on ow-files (--network-alias api.z.ai) with a local test CA trusted by ow-home.
     mkdir -p "$STATE/zai-tls"
@@ -486,9 +490,11 @@ front_up() {
   note "front: sni-443 ($(sha256sum <"$ROUTER" | cut -c1-12)) on :443 → Caddy (Pebble cert) → $LIP_BOX:8080 · pin sha-256 ${PIN:0:23}…"
 }
 
-if [ -z "$STEP" ]; then world_up; fi
+if [ -z "$STEP" ]; then world_up; printf 'JOURNEY=%s\n' "$JOURNEY" >>"$STATE/world.env"; fi
 # shellcheck disable=SC1091
 . "$STATE/world.env"
+# shellcheck disable=SC1091
+if [ "${JOURNEY:-0}" = 1 ]; then . "$HERE/journey.sh"; fi   # the rev 6 journey runs to its end and exits
 want() { # STEP — run it? (a full walk up to --until, upgrade-mode setup steps, or exactly --step N)
   if [ -n "$STEP" ]; then [ "$STEP" = "$1" ]
   elif [ -n "${FROM_VER:-}" ]; then
