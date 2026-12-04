@@ -66,7 +66,7 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-case $UPGRADE_PATH in all|phone|update) ;; *) echo "--upgrade-path: all | phone | update (got $UPGRADE_PATH)" >&2; exit 64 ;; esac
+case $UPGRADE_PATH in all|phone|update|rejoin) ;; *) echo "--upgrade-path: all | phone | update | rejoin (got $UPGRADE_PATH)" >&2; exit 64 ;; esac
 
 # ------------------------------------------------------------------------------------------------ --replay
 if [ $REPLAY = 1 ]; then
@@ -160,10 +160,11 @@ TRUNK_ARGS_DEFAULT="--name $TRUNK_NAME --rp-id $DOMAIN --behind-proxy --bind $LI
 TRUNK_ARGS=${TRUNK_ARGS_SET:-$TRUNK_ARGS_DEFAULT}
 # Budgets (spec §4), seconds
 declare -A BUDGET=([sig]=10 [1]=40 [2]=10 [3]=70 [4]=5 [5]=5 [6]=20 [7]=20 [8]=15 [9]=30 [live]=5
-  [morning]=60 [A]=45 [B.update]=70 [B.line]=20 [B.use]=20)
+  [morning]=60 [A]=45 [B.update]=70 [B.line]=20 [B.use]=20 [R.rejoin]=120 [R.signin]=20)
 declare -A TITLE=([sig]="signatures" [1]="trunk" [2]="claim" [3]="computer" [4]="honest status" [5]="hand-off"
   [6]="account" [7]="phone's line" [8]="real use" [9]="leave and come back" [live]="live match"
-  [morning]="morning state" [A]="phone-only repair" [B.update]="box update" [B.line]="after update: line" [B.use]="after update: use")
+  [morning]="morning state" [A]="phone-only repair" [B.update]="box update" [B.line]="after update: line" [B.use]="after update: use"
+  [R.rejoin]="unclaim, claim afresh, piped --rejoin -y" [R.signin]="phones sign in again")
 
 say()  { printf '\033[1m==>\033[0m %s\n' "$*"; }
 note() { printf '    %s\n' "$*"; }
@@ -243,6 +244,9 @@ if [ -z "$STEP" ]; then
       all) UPGRADE_STEPS="$UPGRADE_STEPS,A,B.update,B.line,B.use" ;;
       phone) UPGRADE_STEPS="$UPGRADE_STEPS,A" ;;
       update) UPGRADE_STEPS="$UPGRADE_STEPS,B.update,B.line,B.use" ;;
+      # the owner's 4 Dec path: the trunk is unclaimed (the computer is revoked), the phone claims afresh, the computer
+      # runs the trunk's own piped root.sh with --rejoin -y in a terminal, types its key, the phone approves
+      rejoin) UPGRADE_STEPS="$UPGRADE_STEPS,R.rejoin,R.signin,B.line,B.use" ;;
     esac
   fi
   cat >"$STATE/world.env" <<EOF
@@ -497,7 +501,9 @@ want_u() { # UPGRADE STEP — run it?
   case $1 in
     morning) return 0 ;;
     A) [ "$UPGRADE_PATH" = all ] || [ "$UPGRADE_PATH" = phone ] ;;
-    B.*) [ "$UPGRADE_PATH" = all ] || [ "$UPGRADE_PATH" = update ] ;;
+    B.update) [ "$UPGRADE_PATH" = all ] || [ "$UPGRADE_PATH" = update ] ;;
+    B.line|B.use) [ "$UPGRADE_PATH" = all ] || [ "$UPGRADE_PATH" = update ] || [ "$UPGRADE_PATH" = rejoin ] ;;
+    R.*) [ "$UPGRADE_PATH" = rejoin ] ;;
     *) return 1 ;;
   esac
 }
@@ -968,6 +974,113 @@ d=json.load(sys.stdin); print(1 if any(r.get("id")==sys.argv[1] and r.get("onlin
   step_end
 fi
 
+if want_u R.rejoin; then
+  step_begin R.rejoin
+  AFTER="after the rejoin"; save AFTER "$AFTER"
+  OLD_ROOT=$ROOT_ID; save OLD_ROOT "$OLD_ROOT"
+  WANT_BUILD=$(tar -xzOf "$DIST/yggdrasil-$VER-linux-x86_64.tar.gz" "yggdrasil-$VER/branch/.next/BUILD_ID" 2>/dev/null | tr -d '\n')
+  save WANT_BUILD "$WANT_BUILD"
+  # 2. the server's console unclaims (ljoolq 4 Dec 10:54): the computer is revoked, every device signed out
+  box "trunk-ctl unclaim --yes" >"$STATE/log/R-unclaim.log" 2>&1; urc=$?
+  DH=$HH/.local/share/yggdrasil-root
+  for _ in $(seq 60); do home "grep -q '\"state\": *\"revoked\"' $DH/trunk-state.json" 2>/dev/null && break; sleep 0.25; done
+  LST=$(home "grep -o '\"state\": *\"[a-z]*\"' $DH/trunk-state.json | head -1" 2>/dev/null)
+  check R.rejoin R.unclaim "$([ $urc = 0 ] && echo green || echo red)" "" \
+    "the server's console unclaims the trunk (trunk-ctl unclaim --yes): the v$FROM_VER computer is revoked" \
+    "exit $urc · the computer's link: ${LST:-?}" log/R-unclaim.log
+  # 3. a fresh claim link (QR on the console's screen); the phone claims afresh: a NEW account
+  dx ow-box trunk-ctl claim-link --qr >"$STATE/log/R-link.log" 2>&1
+  RLINK=$(qr_of "$STATE/log/R-link.log" | grep "^$ORIGIN/claim#" | tail -1)
+  phone R-claim claim phone "${RLINK:-$ORIGIN/claim}"; rc=$?
+  check R.rejoin R.claim "$([ $rc = 0 ] && echo green || echo red)" "" \
+    "the phone claims afresh from the console's QR: a new account, email + password + authenticator code" \
+    "$(pj error)$( [ $rc = 0 ] && echo "claimed, landed on $(pj landed)")" log/R-claim.log log/R-link.log $(pj shots | tr -d '[],"')
+  # 4. the owner's exact line, in a terminal (pty), the key typed when asked; 5. the phone approves
+  RCMD="curl -fsSL $ORIGIN/install/root.sh | bash -s -- --rejoin -y"
+  note "pasted on the computer (as $HU, in a terminal, with a screen): $RCMD"
+  : >"$STATE/screen/opened.log"; chmod 666 "$STATE/screen/opened.log"
+  rm -f "$STATE/log/R-rejoin.done"
+  ( docker exec -u "$HU" -e DISPLAY=:0 -e "YGG_RELEASES=$FILES/releases" -e "YGG_TRUNK_PIN=$PIN" -e PTY_TIMEOUT=300 \
+      -e "PTY_INPUTS=mock"$'\n'"END" ${TSENV:+-e "$TSENV"} ow-home \
+      python3 /opt/pty-run.py /tmp/R-rejoin.log /tmp/R-rejoin.meta.json -- bash -c "cd ~ && $RCMD"
+    touch "$STATE/log/R-rejoin.done" ) &
+  RINST=$!
+  # the held-back link (#3): from the NEW root.json until 3 s after the new bridge starts
+  ( for _ in $(seq 1500); do
+      NR=$(home "sed -n 's/.*\"root_id\": *\"\([^\"]*\)\".*/\1/p' $DH/root.json 2>/dev/null")
+      [ -n "$NR" ] && [ "$NR" != "$OLD_ROOT" ] && break
+      [ -f "$STATE/log/R-rejoin.done" ] && exit 0; sleep 0.2
+    done
+    OLD_BR=$(dx ow-home pgrep -f 'bifrost-net.*bridge' 2>/dev/null | tr '\n' ' ')
+    vps "iptables -I INPUT -s $IP_HOME -p tcp --dport 443 --tcp-flags SYN,ACK SYN -j DROP" && echo "$(date +%T.%N | cut -c1-12) hold: new :443 connections dropped (new root $NR)"
+    for _ in $(seq 600); do
+      NB=$(dx ow-home pgrep -f 'bifrost-net.*bridge' 2>/dev/null | while read -r p; do case " $OLD_BR " in *" $p "*) ;; *) echo "$p" ;; esac; done | head -1)
+      [ -n "$NB" ] && break; [ -f "$STATE/log/R-rejoin.done" ] && break; sleep 0.1
+    done
+    echo "$(date +%T.%N | cut -c1-12) hold: new bridge ${NB:-?}; 3 s more"; sleep 3
+    vps "iptables -D INPUT -s $IP_HOME -p tcp --dport 443 --tcp-flags SYN,ACK SYN -j DROP"; echo "$(date +%T.%N | cut -c1-12) hold: released"
+  ) >"$STATE/log/R-hold.log" 2>&1 &
+  RHOLD=$!
+  APPROVE=''
+  for _ in $(seq 900); do
+    docker cp ow-home:/tmp/R-rejoin.log "$STATE/log/R-rejoin.log" >/dev/null 2>&1
+    QRA=$(qr_of "$STATE/log/R-rejoin.log" | grep "^$ORIGIN/" | tail -1)
+    OPENED=$(sed 's/\x1b\[[0-9;]*m//g; s/\r//g' "$STATE/log/R-rejoin.log" 2>/dev/null | sed -n "s|.*opening \($ORIGIN/[^ ]*\) in your browser.*|\1|p" | tail -1)
+    [ -n "$QRA" ] && { APPROVE=$QRA; break; }; [ -n "$OPENED" ] && { APPROVE=$OPENED; break; }
+    [ -f "$STATE/log/R-rejoin.done" ] && break; sleep 0.3
+  done
+  SCREEN=$(cut -d' ' -f2- "$STATE/screen/opened.log" | tail -1)
+  if [ -n "${QRA:-}" ]; then check R.rejoin R.qr green 7 "the computer shows a QR that takes the phone to its approval" "QR → $QRA" log/R-rejoin.log
+  else check R.rejoin R.qr red 7 "the computer shows a QR that takes the phone to its approval" \
+    "no QR; it opened its own browser at ${SCREEN:-(nothing)} — carrying on with the link it printed: ${OPENED:-(none)}" log/R-rejoin.log screen/opened.log; fi
+  if [ -n "$APPROVE" ]; then phone R-approve approve phone "$APPROVE"; prc=$?; else prc=1; PR='{"error":"no approval link on the computer'"'"'s screen"}'; fi
+  check R.rejoin R.approve "$([ $prc = 0 ] && echo green || echo red)" "" \
+    "the phone approves the rejoining computer on the page it named (Connect root → confirm it's you)" \
+    "$(pj error)$( [ $prc = 0 ] && echo "connected $(pj name)$( [ "$(pj step_up)" = true ] && echo ' (after an authenticator code)')")" log/R-approve.log $(pj shots | tr -d '[],"')
+  for _ in $(seq 900); do [ -f "$STATE/log/R-rejoin.done" ] && break; sleep 0.3; done
+  wait $RHOLD 2>/dev/null; kill $RINST 2>/dev/null
+  vps "while iptables -D INPUT -s $IP_HOME -p tcp --dport 443 --tcp-flags SYN,ACK SYN -j DROP 2>/dev/null; do :; done" >/dev/null 2>&1 || true
+  docker cp ow-home:/tmp/R-rejoin.log "$STATE/log/R-rejoin.log" >/dev/null 2>&1
+  docker cp ow-home:/tmp/R-rejoin.meta.json "$STATE/log/R-rejoin.meta.json" >/dev/null 2>&1 || echo '{"rc":-1}' >"$STATE/log/R-rejoin.meta.json"
+  sed 's/^/    hold /' "$STATE/log/R-hold.log"
+  sed 's/\x1b\[[0-9;]*m//g; s/\r//g' "$STATE/log/R-rejoin.log" | grep -v '^\s*$' | sed 's/^/    | /' | cut -c1-200 | grep -vE '^    \| [ ▀▄█]+$' | tail -40
+  mj() { python3 -I -c 'import json,sys; v=json.load(open(sys.argv[1])).get(sys.argv[2]); print(json.dumps(v) if isinstance(v,(list,dict)) else v)' "$STATE/log/R-rejoin.meta.json" "$1"; }
+  RRC=$(mj rc); RSENT=$(mj sent); RECHO=$(mj echoed); RPROMPTS=$(mj prompts)
+  NEW_ROOT=$(home "sed -n 's/^ROOT_ID=//p' $DH/root.conf 2>/dev/null"); NEW_VER=$(home "sed -n 's/^VERSION=//p' $DH/root.conf 2>/dev/null")
+  ROOT_ID=$NEW_ROOT; save ROOT_ID "$ROOT_ID"
+  st=red; printf '%s' "$RPROMPTS" | grep -q 'API key (not shown)' && [ "$RSENT" = 1 ] && [ "$RECHO" = False ] && st=green
+  check R.rejoin R.key "$st" 10b "the rejoin asks for the missing model key at the terminal (#10b), the typed key is never echoed" \
+    "prompts=$RPROMPTS · sent=$RSENT · echoed=$RECHO" log/R-rejoin.log log/R-rejoin.meta.json
+  st=red; [ "$RRC" = 0 ] && [ -n "$NEW_ROOT" ] && [ "$NEW_ROOT" != "$OLD_ROOT" ] && [ "$NEW_VER" = "$VER" ] && st=green
+  check R.rejoin R.rc "$st" "" "the piped --rejoin -y upgrades v$FROM_VER → v$VER and rejoins as a NEW root (exit 0)" \
+    "exit $RRC · root $OLD_ROOT → ${NEW_ROOT:-(none)} · version ${NEW_VER:-?} (want $VER)" log/R-rejoin.log
+  P=$(sed 's/\x1b\[[0-9;]*m//g; s/\r//g' "$STATE/log/R-rejoin.log")
+  BANNER=0; printf '%s' "$P" | grep -q 'This computer is a root of your tree' && BANNER=1
+  LASTLINK=$(printf '%s\n' "$P" | grep -iE '(^|[^a-z])link([^a-z]|$)' | grep -viE 'https?://[^ ]*link' | tail -1 | sed 's/^ *//')
+  WORD=$(printf '%s' "$LASTLINK" | grep -oiE '\b(online|up|connecting|offline|down|revoked|refused|not up|not online|waiting)\b' | head -1 | tr A-Z a-z)
+  SAYS_ON=0; case $WORD in online|up) SAYS_ON=1 ;; esac
+  phone R-devices devices phone; ON=$(printf '%s' "$PR" | python3 -I -c 'import json,sys
+d=json.load(sys.stdin); print(1 if any(r.get("id")==sys.argv[1] and r.get("online") for r in d.get("roots") or []) else 0)' "${ROOT_ID:-none}")
+  if [ "$RRC" = 0 ]; then st=red; [ $BANNER = 1 ] && [ $SAYS_ON = 1 ] && st=green; else st=red; [ $BANNER = 0 ] && [ $SAYS_ON = 0 ] && st=green; fi
+  check R.rejoin R.honest "$st" 3 "with the link held back ~3 s, the rejoin's last word on the link is true" \
+    "exit $RRC · banner $BANNER · last link line: \"${LASTLINK:-(none)}\"" log/R-rejoin.log log/R-hold.log
+  st=red; [ "$RRC" = 0 ] && [ $SAYS_ON = 1 ] && [ "$ON" = 1 ] && st=green
+  check R.rejoin R.agree "$st" 3 "the installer and the trunk agree: online (the phone's devices page)" \
+    "installer: ${WORD:-?} · trunk (devices page): $([ "$ON" = 1 ] && echo online || echo 'not online')" log/R-devices.log $(pj shots | tr -d '[],"')
+  step_end
+fi
+
+if want_u R.signin; then
+  step_begin R.signin
+  for w in phone-c phone-f; do
+    phone "R-signin-$w" login "$w" "$ORIGIN/"; rc=$?
+    check R.signin "R.signin.$([ $w = phone-f ] && echo firefox || echo chromium)" "$([ $rc = 0 ] && echo green || echo red)" "" \
+      "the phone's browser ($w) signs in again with the new account (the unclaim signed every device out)" \
+      "$(pj error)$( [ $rc = 0 ] && echo "landed first on $(pj first_landed), signed in → $(pj landed)")" "log/R-signin-$w.log" $(pj shots | tr -d '[],"')
+  done
+  step_end
+fi
+
 if want_u B.line; then
   step_begin B.line
   for w in phone-c phone-f; do
@@ -975,7 +1088,7 @@ if want_u B.line; then
     if [ $w = phone-f ]; then id=B.line.firefox br="4,6" eng="Firefox (phone size, shipped prefs)"; else id=B.line.chromium br=4 eng="Chromium (Pixel 7)"; fi
     [ "$(pj door_app)" = true ] || br="1,$br"
     check B.line "$id" "$([ $rc = 0 ] && echo green || echo red)" "$br" \
-      "after update to v$VER, $eng: the phone's direct line opens through :443 and /api/onboard answers (Firefox must now pin: #6 fixed)" \
+      "${AFTER:-after update} to v$VER, $eng: the phone's direct line opens through :443 and /api/onboard answers (Firefox must now pin: #6 fixed)" \
       "$(pj error)door $(pj door.status) · pin-state $(pj pin_state) in $(pj pin_ms) ms · /api/onboard $(pj onboard.s) in $(pj onboard.ms) ms" \
       "log/B-line-$w.log" $(pj shots | tr -d '[],"')
   done
@@ -999,8 +1112,9 @@ if want_u B.use; then
     if [ "$(pj app_answers)" != true ] && [ "$(pj door_app)" = true ] && [ "$(pj pinned)" != true ]; then
       br=4 why="blocked: the app's page loaded but its pinned channel never opened (B.line) · "
     fi
-    check B.use "B.app.$sfx" "$([ "$(pj app_answers)" = true ] && echo green || echo red)" "$br" \
-      "after update, $eng: /api/build answers over the pinned channel" \
+    st=red; [ "$(pj app_answers)" = true ] && { [ -z "${WANT_BUILD:-}" ] || [ "$(pj build.id)" = "$WANT_BUILD" ]; } && st=green
+    check B.use "B.app.$sfx" "$st" "$br" \
+      "${AFTER:-after update}, $eng: /api/build answers over the pinned channel (app build $(pj build.id), want ${WANT_BUILD:-?})" \
       "$why$(pj error)door $(pj door.status) $(pj door.ct) · /api/build → $(pj build.s) $(pj build.ct) via $(pj build.via) · $(pj build.first)" "log/B-use-$w.log"
     br=''
     if [ "$(pj door_app)" != true ]; then br=1; elif [ "$(pj pinned)" != true ]; then br=4; fi
@@ -1008,7 +1122,7 @@ if want_u B.use; then
     st=red
     [ "$(pj turn)" = true ] && [ "${MOCKKEY:-0}" -ge 1 ] && [ "$KEY_MODE" = 600 ] && [ "$KA" -gt "$KB" ] && st=green
     check B.use "B.turn.$sfx" "$st" "$br" \
-      "after update to v$VER, $eng: a typed message is answered and brain.env (600) holds the mock key" \
+      "${AFTER:-after update} to v$VER, $eng: a typed message is answered and brain.env (600) holds the mock key" \
       "$(pj error)$([ "$(pj turn)" = true ] && echo "\"$WORD\" answered in $(pj reply_ms) ms" || echo "$(pj turn_error)") · brain.env mode ${KEY_MODE:-?} key: $([ "${KEYED:-0}" -ge 1 ] 2>/dev/null && { [ "${MOCKKEY:-0}" -ge 1 ] && echo 'yes (mock)' || echo 'yes, NOT mock'; } || echo NO) · mock calls $KB→$KA" \
       "log/B-use-$w.log" $(pj shots | tr -d '[],"')
   done
