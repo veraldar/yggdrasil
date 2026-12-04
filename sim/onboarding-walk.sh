@@ -349,6 +349,9 @@ world_up() {
     [ -s "$VM/$f" ] || curl -fsSL --retry 3 -o "$VM/$f" "https://github.com/k2-fsa/sherpa-onnx/releases/download/$f" || rm -f "$VM/$f"
   done
   mkdir -p "$STATE/files/voice-models"; cp -rl "$VM/." "$STATE/files/voice-models/" 2>/dev/null || cp -r "$VM/." "$STATE/files/voice-models/"
+  # …and its python packages ("PyPI" + get-pip.py): the computer has no way out, a person's has
+  WALK_REPO=$ROOT "$HERE/voice-wheels.sh" "$BASE/voice-wheels" >/dev/null || echo "!! no voice wheelhouse: the voice step will be red"
+  mkdir -p "$STATE/files/voice-wheels"; cp -rl "$BASE/voice-wheels/." "$STATE/files/voice-wheels/" 2>/dev/null || cp -r "$BASE/voice-wheels/." "$STATE/files/voice-wheels/"
   chmod -R a+rX "$STATE/files"
   docker run -d --name ow-files --hostname files --network "$NET" --ip "$IP_FILES" --network-alias files.walk.test \
     --network-alias model.walk.test --network-alias api.z.ai -v "$STATE/files:/files:ro" -v "$HERE:/walk:ro" node:24-bookworm \
@@ -839,11 +842,12 @@ fi
 # hears (a fake mic plays voice-hello.wav), answers, and the reply's audio comes from the speech server.
 if want 8v; then
   step_begin 8v
-  ROOT_PREP="curl -fsSL $ORIGIN/install/root.sh | YGG_VOICE_MODELS_URL=$FILES/voice-models bash"
+  VENV="YGG_VOICE_MODELS_URL=$FILES/voice-models YGG_GET_PIP_URL=$FILES/voice-wheels/get-pip.py PIP_FIND_LINKS=$FILES/voice-wheels PIP_NO_INDEX=1"
+  ROOT_PREP="curl -fsSL $ORIGIN/install/root.sh | bash"
   note "a person runs it again at a terminal: $ROOT_PREP — and presses Enter at the voice question"
   PTY_ENTER=$'\n\nEND'; T_V0=$(now)
   dx -u "$HU" -e DISPLAY=:0 -e "YGG_RELEASES=$FILES/releases" -e "YGG_TRUNK_PIN=$PIN" -e "PTY_INPUTS=${PTY_ENTER}" -e PTY_TIMEOUT=600 ${TSENV:+-e "$TSENV"} ow-home \
-    python3 /opt/pty-run.py /tmp/V-install.log /tmp/V-install.meta.json -- bash -c "cd ~ && YGG_VOICE_MODELS_URL=$FILES/voice-models bash -c 'curl -fsSL $ORIGIN/install/root.sh | bash'" >/dev/null 2>&1
+    python3 /opt/pty-run.py /tmp/V-install.log /tmp/V-install.meta.json -- bash -c "cd ~ && $VENV bash -c 'curl -fsSL $ORIGIN/install/root.sh | bash'" >/dev/null 2>&1
   T_V1=$(now); VSECS=$(python3 -c "print(round($T_V1-$T_V0))")
   docker cp ow-home:/tmp/V-install.log "$STATE/log/8v-install.log" >/dev/null 2>&1; docker cp ow-home:/tmp/V-install.meta.json "$STATE/log/8v-install.meta.json" >/dev/null 2>&1
   VT=$(sed 's/\x1b\[[0-9;]*[A-Za-z]//g; s/\r//g' "$STATE/log/8v-install.log" 2>/dev/null)
@@ -859,7 +863,7 @@ if want 8v; then
   LPORT=$(home "sed -n 's/^LK_PORT=//p' ~/.local/share/yggdrasil-root/root.conf 2>/dev/null")
   VUP=$([ -n "$VPORT" ] && home "curl -fsS -m 3 http://127.0.0.1:$VPORT/healthz" 2>/dev/null | head -c 80)
   LUP=$([ -n "$LPORT" ] && home "curl -fsS -m 3 http://127.0.0.1:$LPORT/" 2>/dev/null | head -c 20)
-  AUP=$(home "pgrep -f 'agent.py start' >/dev/null && echo up" 2>/dev/null)
+  AUP=$(home "pgrep -f '[a]gent/venv/bin/python agent.py start' >/dev/null && echo up" 2>/dev/null)
   st=red; [ -n "$VUP" ] && [ -n "$LUP" ] && [ "$AUP" = up ] && st=green
   check 8v 8v.services "$st" "" "the speech server, LiveKit and the voice agent run on the computer" \
     "speech server :${VPORT:-?} ${VUP:-down} · livekit :${LPORT:-?} ${LUP:-down} · agent ${AUP:-down}" log/8v-install.log

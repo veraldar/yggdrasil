@@ -941,11 +941,12 @@ EOF
         if [ ! -f "$ADIR/venv/.installed-pyproject" ] || ! cmp -s "$ADIR/src/pyproject.toml" "$ADIR/venv/.installed-pyproject"; then
           say "voice   installing livekit-agents into $ADIR/venv"
           AGENT_DEPS=0
-          if command -v uv >/dev/null 2>&1; then
-            (cd "$ADIR/src" && UV_PROJECT_ENVIRONMENT="$ADIR/venv" uv sync --frozen --no-dev) && AGENT_DEPS=1
-          else
-            mapfile -t _adeps < <(sed -n '/^dependencies = \[/,/^\]/p' "$ADIR/src/pyproject.toml" | sed -n 's/^ *"\(.*\)",\{0,1\}$/\1/p')
-            [ ${#_adeps[@]} -gt 0 ] && "$ADIR/venv/bin/pip" install --disable-pip-version-check -q "${_adeps[@]}" && AGENT_DEPS=1
+          # the agent's dependencies as pyproject.toml lists them, minus the turn-detector plugin (agent.py never loads it,
+          # and it pulls a transformer): ~83 packages, 580 MB. uv when there is one, else the venv's own pip.
+          mapfile -t _adeps < <(sed -n '/^dependencies = \[/,/^\]/p' "$ADIR/src/pyproject.toml" | sed -n 's/^ *"\(.*\)",\{0,1\}$/\1/p' | sed 's/,turn-detector//; s/\[turn-detector,/[/')
+          if [ ${#_adeps[@]} -gt 0 ]; then
+            if command -v uv >/dev/null 2>&1; then uv pip install -q --python "$ADIR/venv/bin/python" "${_adeps[@]}" && AGENT_DEPS=1
+            else "$ADIR/venv/bin/pip" install --disable-pip-version-check -q "${_adeps[@]}" && AGENT_DEPS=1; fi
           fi
           if [ $AGENT_DEPS = 1 ]; then
             (cd "$ADIR/src" && "$ADIR/venv/bin/python" agent.py download-files) || warn "voice agent: model pre-download failed — it retries on start"
