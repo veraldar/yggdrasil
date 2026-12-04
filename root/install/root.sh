@@ -652,6 +652,7 @@ CONF_VOICE=$(confget VOICE_ENABLED)
 CONF_VOICE_URL=$(confget VOICE_URL)
 VOICE_ENABLED=0
 VOICE_URL=''
+VOICE_DEFAULT_ANSWER=y   # the ONE constant: Enter at the voice question = y (install) or n (skip)
 VOICE_ASKED=1   # 0 = nobody was asked (no terminal, -y): nothing is remembered, the next run at a terminal asks
 if [ "$VOICE_FLAG" = no ]; then
   VOICE_ENABLED=0
@@ -672,11 +673,14 @@ elif [ $YES = 0 ] && model_input; then
   echo "    About 1 GB on disk, a download of about 450 MB, 3 to 8 minutes."
   echo "    Without it you type, and replies stay text. Later, any time:  $(again --voice)"
   _va=''
-  read -r -u "$MODEL_FD" -p "  Install voice? [Y/n]: " _va || _va='n'
+  # VOICE_DEFAULT_ANSWER: what Enter means. y = yes by default (the brief); owner decisions 5/7 (spec rev 4) may flip it to n.
+  if [ "$VOICE_DEFAULT_ANSWER" = y ]; then _hint='[Y/n]'; else _hint='[y/N]'; fi
+  read -r -u "$MODEL_FD" -p "  Install voice? $_hint: " _va || _va=n
   _va=${_va%$'\r'}
   case $_va in
-    ''|y|Y|yes|YES|Yes) VOICE_ENABLED=1 ;;
-    *) VOICE_ENABLED=0 ;;
+    y|Y|yes|YES|Yes) VOICE_ENABLED=1 ;;
+    n|N|no|NO|No) VOICE_ENABLED=0 ;;
+    *) [ "$VOICE_DEFAULT_ANSWER" = y ] && VOICE_ENABLED=1 || VOICE_ENABLED=0 ;;
   esac
 else
   VOICE_ENABLED=0 VOICE_ASKED=0
