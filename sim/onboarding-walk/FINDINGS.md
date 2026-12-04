@@ -40,3 +40,11 @@ Finding 3, proposed improvement (New work, pitch first, nothing built):
 - **Owner's design note:** "the simulator is not fully simulated — it must also simulate the real upstream (model-name validation), so this class of bug dies in the sim."
 - Why the walk missed it: it sets the model with `--upstream-env` against a mock that accepts any model, and never types at the model menu.
 - Proposed (New work, pitch first, not built): the walk's upstream mock behaves like the real providers. It validates model names and keys with the real error shapes (z.ai 1211, anthropic not_found_error, openai model_not_found), and the walk drives the model menu at a pty the way a person types, including the shown default with its brackets.
+
+## 2026-12-04 15:05: break #14, a refused key spoken as a raw 429
+- Live, after the 2nd reset and rejoin (root rt_xPeUYD-boWbVdfbx, 1.1.5, model healed to `glm-5.3-flash`): every model call from the root fails with z.ai `429 … code 1113 [Insufficient balance or no resource package. Please recharge.]`.
+- The key the owner typed at the rejoin prompt belongs to a z.ai account with no balance or plan. The home brain's key on the same endpoint and model answers 200.
+- What the owner saw:
+  - the installer: `!! could not verify model 'glm-5.3-flash' with Z AI (HTTP 429)`, which wrongly suggests a model problem;
+  - the reply: a raw `upstream 429 Too Many Requests …`.
+- Fix (broken, plain words): the installer's live check and the brain's reply error say "Z AI refused this key: its account has no balance or plan (1113). Recharge at z.ai, or give this computer another key". The installer asks for a key again at a terminal.
