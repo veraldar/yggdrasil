@@ -4280,6 +4280,29 @@ fn earliest_reset(st: &AppState, prof: &profiles::Profile, home: &Target) -> Opt
     all.iter().map(|t| target_avail(st, t)).filter(|a| !a.clears()).fold(None, |e, a| earliest_of(e, a.resets_at()))
 }
 
+/// The engine of the role's list that runs again by evidence newer than `since` (the newest usage
+/// numbers, a turn that went through since): its home engine no longer out, or — a role that may
+/// move — an entry of its chain that clears. A reset time is a ceiling, not a promise: a plan
+/// upgraded or reset early ends a wait or a pause before it (12-04: claude "out until 22:40"
+/// held every claude session after the owner's upgrade at ~21:00). Reads stale numbers again in
+/// the background (`target_avail`), so asking once a minute keeps them fresh.
+fn engine_back_since(st: &AppState, prof: &profiles::Profile, home: &Target, hold_only: bool, since: u64) -> Option<Target> {
+    let back = |t: &Target, room: fn(&usage::Avail) -> bool| room(&target_avail(st, t)) && usage::back_since(&usage_key(t), since, Some(&t.model));
+    if back(home, |a| !a.out()) {
+        return Some(home.clone());
+    }
+    if hold_only {
+        return None;
+    }
+    effective_chain(st, prof, home).into_iter().find(|t| back(t, usage::Avail::clears))
+}
+
+/// How often a held turn — one that waits for a reset, a paused session — asks whether an engine
+/// is back before it (`YGG_FALLBACK_RECHECK_MS`, default a minute).
+fn fallback_recheck_ms() -> u64 {
+    std::env::var("YGG_FALLBACK_RECHECK_MS").ok().and_then(|v| v.trim().parse::<u64>().ok()).filter(|v| *v > 0).unwrap_or(60_000)
+}
+
 /// How long an owner's turn may wait for an engine to come back (`YGG_FALLBACK_WAIT_MAX_MIN`,
 /// default 6 h total across the whole turn; 0 = never wait, fail the turn with the reset time instead).
 fn fallback_wait_cap_ms() -> u64 {
@@ -4351,7 +4374,10 @@ fn hold_line(cur: &Target, a: &usage::Avail) -> String {
 /// per-turn wait cap, keeping the run alive), then the caller resumes with done-state from the top
 /// of the list; a turn nobody is watching (auto/heartbeat) or a child sub-session pauses until
 /// then and ends at once so it never wedges a run slot; with no reset time known, or one beyond
-/// the cap, the turn fails and says when.
+/// the cap, the turn fails and says when. `back` says, once a minute, whether an engine of the list
+/// runs again by evidence newer than the wait (the newest numbers): then the wait ends before the
+/// reset it named.
+#[allow(clippy::too_many_arguments)]
 async fn wait_for_reset(
     st: &AppState,
     id: &str,
@@ -4361,6 +4387,7 @@ async fn wait_for_reset(
     waits: &mut u32,
     waited_ms: &mut u64,
     run: &mut Run,
+    back: &(dyn Fn(u64) -> Option<Target> + Sync),
 ) -> Result<(), String> {
     let now = now_ms();
     let Some(t) = resets.filter(|t| *t > now) else { return Err(line.to_string()) };
@@ -4368,7 +4395,8 @@ async fn wait_for_reset(
     if no_wait {
         with_session(st, id, |s| {
             if s.info["paused"]["until"].as_u64() != Some(t) {
-                s.info["paused"] = json!({ "until": t, "told": false });
+                // `at`: evidence newer than this lifts the pause before `until` (lift_stale_pauses)
+                s.info["paused"] = json!({ "until": t, "told": false, "at": now });
             }
         });
         return Err(format!("{PAUSED_PREFIX} {when} — {line}"));
@@ -4383,12 +4411,76 @@ async fn wait_for_reset(
     let note = format!("↪ every engine is out — waiting until {when}, then this turn goes on");
     run.push_part(notice_part(&note));
     replace_message(st, id, &run.msg);
+    let every = fallback_recheck_ms();
     while now_ms() < t {
         publish(st, "session.status", json!({ "sessionID": id, "status": { "type": "busy" } }));
-        tokio::time::sleep(Duration::from_millis(t.saturating_sub(now_ms()).clamp(50, 60_000))).await;
+        tokio::time::sleep(Duration::from_millis(t.saturating_sub(now_ms()).min(every).max(50))).await;
+        if now_ms() >= t {
+            break;
+        }
+        if let Some(b) = back(now) {
+            eprintln!("FALLBACK-WAIT-END session={id} {} is back before {when}", b.show());
+            run.push_part(notice_part(&format!("↪ {} is back before {when} — this turn goes on", b.show())));
+            replace_message(st, id, &run.msg);
+            break;
+        }
     }
     *waited_ms = waited_ms.saturating_add(now_ms().saturating_sub(now));
     Ok(())
+}
+
+/// A paused session (`wait_for_reset` with nobody waiting) whose engine is back before the reset
+/// it was paused for — by evidence newer than the pause — is held no more: the pause is lifted and
+/// its manager, told the old time once, hears once that it can go on (12-04: a plan upgraded
+/// at ~21:00 left sessions "held until 22:40"). The reset itself needs no word: the time the
+/// manager was told is right then. Asked once a minute (`fallback_recheck_ms`); returns the
+/// sessions it freed.
+async fn lift_stale_pauses(st: &AppState) -> Vec<String> {
+    let now = now_ms();
+    let held: Vec<(String, Value)> = {
+        let sessions = st.sessions.lock().unwrap();
+        let running = st.running.lock().unwrap();
+        sessions
+            .iter()
+            .filter(|(id, s)| !running.contains_key(id.as_str()) && s.info["paused"]["until"].as_u64().is_some_and(|t| t > now))
+            .map(|(id, s)| (id.clone(), s.info.clone()))
+            .collect()
+    };
+    let mut freed = Vec::new();
+    for (id, info) in held {
+        let home = current_target(st, &id, &info);
+        if home.engine.is_none() {
+            continue;
+        }
+        let prof = profile_of(st, &info);
+        let hold_only = prof.fallback_off || prof.force;
+        // a pause from before `at` was stamped: any evidence the cache holds is newer
+        let since = info["paused"]["at"].as_u64().unwrap_or(0);
+        let Some(back) = engine_back_since(st, &prof, &home, hold_only, since) else { continue };
+        let until = info["paused"]["until"].as_u64().unwrap_or(0);
+        // only the pause looked at (a new one since is another pause)
+        let lifted = with_session(st, &id, |s| {
+            if s.info["paused"]["until"].as_u64() != Some(until) {
+                return None;
+            }
+            // `told`: its manager heard the old time (pause_already_told)
+            let told = s.info["paused"]["told"] == true;
+            if let Some(o) = s.info.as_object_mut() {
+                o.remove("paused");
+            }
+            Some((s.info.clone(), told))
+        })
+        .flatten();
+        let Some((info, told)) = lifted else { continue };
+        publish(st, "session.updated", json!({ "info": info }));
+        let line = format!("{} is back before {} — its paused turn did not run: send it again to go on", back.show(), usage::short_time(until));
+        eprintln!("PAUSE-LIFT session={id} {line}");
+        if told {
+            tree::report_line(st, &id, "ready", &line).await;
+        }
+        freed.push(id);
+    }
+    freed
 }
 
 /// A paused session's turn ended by `wait_for_reset`: its manager is told ONCE per pause.
@@ -4737,6 +4829,8 @@ async fn run_turn_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_
     // a harness role with `fallback: "none"` (the architect: claude fable only) never moves: when
     // its engine is out on quota the turn HOLDS, visibly, until the reset
     let hold_only = first.engine.is_some() && !pinned && (prof.fallback_off || forced);
+    // a wait for a reset ends early when the newest numbers say an engine of the list is back
+    let back = |since: u64| engine_back_since(st, &prof, &first, hold_only, since);
     let served_engine: Mutex<Option<harness::Kind>> = Mutex::new(first.engine);
     let mut fallback_used: Option<FallbackPlan> = None;
     let mut fb_steps: Vec<Value> = Vec::new();
@@ -4832,7 +4926,7 @@ async fn run_turn_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_
                     // holds only for a quota error it really got)
                     if hold_only && a.out() && !(forced && !a.from_error()) {
                         let line = hold_line(&cur, &a);
-                        wait_for_reset(st, id, no_wait, &line, a.resets_at(), &mut waits, &mut waited_ms, &mut run).await?;
+                        wait_for_reset(st, id, no_wait, &line, a.resets_at(), &mut waits, &mut waited_ms, &mut run, &back).await?;
                         last_engine = cur.engine;
                         after_wait = true;
                         restore_home(st, id);
@@ -4857,7 +4951,7 @@ async fn run_turn_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_
                                 // owner: never the root, never a silent switch — hold until one of them is back
                                 // (an owner turn waits; a child / auto turn pauses, visibly), the named line says why
                                 let line = both_failed_message(&first, &[], &said);
-                                wait_for_reset(st, id, no_wait, &line, earliest_of(resets, a.resets_at()), &mut waits, &mut waited_ms, &mut run).await?;
+                                wait_for_reset(st, id, no_wait, &line, earliest_of(resets, a.resets_at()), &mut waits, &mut waited_ms, &mut run, &back).await?;
                                 last_engine = cur.engine;
                                 after_wait = true;
                                 restore_home(st, id);
@@ -4876,7 +4970,7 @@ async fn run_turn_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_
                                         hops += 1;
                                     } else {
                                         let line = format!("{}: {} — {line}", cur.show(), a.say());
-                                        wait_for_reset(st, id, no_wait, &line, soon, &mut waits, &mut waited_ms, &mut run).await?;
+                                        wait_for_reset(st, id, no_wait, &line, soon, &mut waits, &mut waited_ms, &mut run, &back).await?;
                                         last_engine = cur.engine;
                                         after_wait = true;
                                         restore_home(st, id);
@@ -4884,7 +4978,7 @@ async fn run_turn_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_
                                     }
                                 } else {
                                     let line = format!("{}: {} — {line}", cur.show(), a.say());
-                                    wait_for_reset(st, id, no_wait, &line, soon, &mut waits, &mut waited_ms, &mut run).await?;
+                                    wait_for_reset(st, id, no_wait, &line, soon, &mut waits, &mut waited_ms, &mut run, &back).await?;
                                     last_engine = cur.engine;
                                     after_wait = true;
                                     restore_home(st, id);
@@ -4942,7 +5036,7 @@ async fn run_turn_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_
                     }
                     if hold_only && quota {
                         let line = hold_line(&cur, &target_avail(st, &cur));
-                        wait_for_reset(st, id, no_wait, &line, earliest_reset(st, &prof, &first), &mut waits, &mut waited_ms, &mut run).await?;
+                        wait_for_reset(st, id, no_wait, &line, earliest_reset(st, &prof, &first), &mut waits, &mut waited_ms, &mut run, &back).await?;
                         last_engine = cur.engine;
                         after_wait = true;
                         restore_home(st, id);
@@ -4967,7 +5061,7 @@ async fn run_turn_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_
                                 return Err(line);
                             }
                             // hold until one is back (visible), never a switch to the root
-                            wait_for_reset(st, id, no_wait, &line, earliest_reset(st, &prof, &first), &mut waits, &mut waited_ms, &mut run).await?;
+                            wait_for_reset(st, id, no_wait, &line, earliest_reset(st, &prof, &first), &mut waits, &mut waited_ms, &mut run, &back).await?;
                             last_engine = cur.engine;
                             after_wait = true;
                             restore_home(st, id);
@@ -4978,7 +5072,7 @@ async fn run_turn_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_
                             if !quota {
                                 return Err(line);
                             }
-                            wait_for_reset(st, id, no_wait, &line, earliest_reset(st, &prof, &first), &mut waits, &mut waited_ms, &mut run).await?;
+                            wait_for_reset(st, id, no_wait, &line, earliest_reset(st, &prof, &first), &mut waits, &mut waited_ms, &mut run, &back).await?;
                             last_engine = cur.engine;
                             after_wait = true;
                             restore_home(st, id);
@@ -4992,7 +5086,7 @@ async fn run_turn_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_
                             }
                             // every engine of the list is out: wait for the earliest reset, then
                             // the whole list again from its top (the home engine first)
-                            wait_for_reset(st, id, no_wait, &line, earliest_reset(st, &prof, &first), &mut waits, &mut waited_ms, &mut run).await?;
+                            wait_for_reset(st, id, no_wait, &line, earliest_reset(st, &prof, &first), &mut waits, &mut waited_ms, &mut run, &back).await?;
                             last_engine = cur.engine;
                             after_wait = true;
                             restore_home(st, id);
@@ -5005,7 +5099,7 @@ async fn run_turn_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_
                             if !quota || tried.len() < 2 {
                                 return Err(line);
                             }
-                            wait_for_reset(st, id, no_wait, &line, earliest_reset(st, &prof, &first), &mut waits, &mut waited_ms, &mut run).await?;
+                            wait_for_reset(st, id, no_wait, &line, earliest_reset(st, &prof, &first), &mut waits, &mut waited_ms, &mut run, &back).await?;
                             last_engine = cur.engine;
                             after_wait = true;
                             restore_home(st, id);
@@ -6669,6 +6763,16 @@ async fn main() {
     // prompt promises exactly this): real messages sent again, wakes rebuilt from the inbox; a
     // second cut is only reported to the parent (tree::recover, below)
     let resumed = resume_interrupted(&state, &interrupted);
+    // a pause ends when its engine is back by the newest numbers, not only at the reset it named
+    {
+        let st = state.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_millis(fallback_recheck_ms())).await;
+                lift_stale_pauses(&st).await;
+            }
+        });
+    }
     let interrupted: Vec<String> = interrupted.into_iter().map(|(sid, _)| sid).filter(|sid| !resumed.contains(sid)).collect();
     let app = Router::new()
         .route("/session", get(list_sessions).post(create_session))
@@ -9772,6 +9876,70 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         unsafe { std::env::set_var("YGG_FALLBACK_WAIT_MAX_MIN", "0") };
         clear_usage();
 
+        // 6c'. 12-04: claude AND agy out for an hour, the owner's turn waits — then the plan is
+        //      upgraded and the numbers read since say 3%: the wait ends then (one re-check later),
+        //      not at the reset an hour on. (The re-check runs every 50 ms here, a minute live.)
+        unsafe { std::env::set_var("YGG_FALLBACK_WAIT_MAX_MIN", "360") };
+        unsafe { std::env::set_var("YGG_FALLBACK_RECHECK_MS", "50") };
+        let notices = |m: &Value| -> Vec<String> { m["parts"].as_array().unwrap().iter().filter(|p| p["notice"] == true).map(|p| p["text"].as_str().unwrap().to_string()).collect() };
+        let numbers = |pct: u8| vec![usage::Window { label: "5-hour".into(), pct, resets_at: Some(now_ms() + 5 * 3_600_000), model: None }];
+        let (r0, c0, a0) = (seen_models.lock().unwrap().len(), hits(&claude_hits), hits(&agy_hits));
+        let hour = Some(now_ms() + 3_600_000);
+        usage::mark_out("claude", hour, "hit your limit");
+        usage::mark_out("antigravity", hour, "quota");
+        usage::set_for_test("root", vec![]);
+        let upgrade = async {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            usage::read_for_test("claude", numbers(3), now_ms() + usage::OUT_SETTLE_MS + 1);
+        };
+        let t0 = std::time::Instant::now();
+        let ((res, _), ()) = tokio::join!(run_one(st.clone(), "Architect, plan upgraded", "architect", None, "please review while out"), upgrade);
+        let msg = res.expect("the turn goes on as soon as claude is back");
+        assert_eq!(message_text(&msg), "CLAUDE-OK");
+        assert!(t0.elapsed() >= Duration::from_millis(350) && t0.elapsed() < Duration::from_secs(20), "it waited, then went on long before the reset: {:?}", t0.elapsed());
+        let n = notices(&msg);
+        assert!(n.iter().any(|n| n.contains("waiting until")) && n.iter().any(|n| n.starts_with("↪ claude/") && n.contains("is back before")), "{n:?}");
+        assert_eq!((seen_models.lock().unwrap().len(), hits(&claude_hits), hits(&agy_hits)), (r0, c0 + 1, a0), "claude once, never agy, never the root");
+        clear_usage();
+        //      ... numbers that say full, or read right after the hold began (they may predate it),
+        //      end nothing: it waits for the reset it named
+        let soon = Some(now_ms() + 1_500);
+        usage::mark_out("claude", soon, "hit your limit");
+        usage::mark_out("antigravity", soon, "quota");
+        usage::set_for_test("root", vec![]);
+        let not_back = async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            usage::read_for_test("antigravity", numbers(3), now_ms());
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            usage::read_for_test("claude", numbers(100), now_ms() + usage::OUT_SETTLE_MS + 1);
+        };
+        let t0 = std::time::Instant::now();
+        let ((res, _), ()) = tokio::join!(run_one(st.clone(), "Architect, still out", "architect", None, "please review while out"), not_back);
+        let msg = res.expect("the turn goes on at the reset");
+        assert!(t0.elapsed() >= Duration::from_millis(1_000), "no early end: {:?}", t0.elapsed());
+        assert!(!notices(&msg).iter().any(|n| n.contains("is back before")), "{:?}", notices(&msg));
+        assert_eq!(seen_models.lock().unwrap().len(), r0, "never the root");
+        clear_usage();
+        // 6d'. the same for a role that only holds (`fallback: "none"`): back by the newest numbers,
+        //      it goes on on claude — never agy, never the root
+        let (r0, c0, a0) = (seen_models.lock().unwrap().len(), hits(&claude_hits), hits(&agy_hits));
+        usage::mark_out("claude", Some(now_ms() + 3_600_000), "hit your limit");
+        usage::set_for_test("root", vec![]);
+        let upgrade = async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            usage::read_for_test("claude", numbers(3), now_ms() + usage::OUT_SETTLE_MS + 1);
+        };
+        let t0 = std::time::Instant::now();
+        let ((res, _), ()) = tokio::join!(run_one(st.clone(), "Architect holds, plan upgraded", "holdrole", None, "please review"), upgrade);
+        let msg = res.expect("back before the reset");
+        assert_eq!(message_text(&msg), "CLAUDE-OK");
+        assert!(t0.elapsed() < Duration::from_secs(20), "{:?}", t0.elapsed());
+        assert!(notices(&msg).iter().any(|n| n.starts_with("↪ claude/fable is back before")), "{:?}", notices(&msg));
+        assert_eq!((hits(&claude_hits), hits(&agy_hits), seen_models.lock().unwrap().len()), (c0 + 1, a0, r0));
+        unsafe { std::env::remove_var("YGG_FALLBACK_RECHECK_MS") };
+        unsafe { std::env::set_var("YGG_FALLBACK_WAIT_MAX_MIN", "0") };
+        clear_usage();
+
         // 6d. THE ARCHITECT: claude fable ONLY (`fallback: "none"`). Out on quota it HOLDS, visibly,
         //     until the reset and then runs on claude — never antigravity, never the root.
         unsafe { std::env::set_var("YGG_FALLBACK_WAIT_MAX_MIN", "360") };
@@ -10331,6 +10499,60 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"REPLY-'$n
         let m2 = r2.expect("the queued message runs next").unwrap().expect("turn 2 ok");
         assert_eq!(message_text(&m2), "REPLY-2");
         assert!(stopped, "the harness was stopped with SIGTERM and stopped its background task");
+    }
+
+    /// 12-04: a sub-session paused until 22:40 (claude and agy out) whose engine is back early —
+    /// the owner upgraded the plan, the numbers read since say 3% — is held no more: the re-check
+    /// lifts the pause and its manager, told the old time once, hears once that it can go on.
+    /// Numbers read right after the pause, or no record at all (a restart's empty cache), lift
+    /// nothing; a turn that went through on a chain engine since does.
+    #[tokio::test]
+    async fn a_pause_ends_when_its_engine_is_back_not_only_at_its_reset() {
+        let _path_guard = harness::TEST_PATH_LOCK.lock().await;
+        let r = role_rig("pause-lift").await;
+        let st = &r.st;
+        let sid = new_session(st, "fix while out", Some(&r.main), Some("fix"), None, None)["id"].as_str().unwrap().to_string();
+        let hour = now_ms() + 3_600_000;
+        usage::mark_out("claude", Some(hour), "You've hit your 5-hour limit");
+        usage::mark_out("antigravity", Some(hour), "Individual quota reached");
+        let (res, info) = r.turn(&sid, "go").await;
+        assert!(res.as_ref().is_err_and(|e| e.starts_with(PAUSED_PREFIX)), "a child pauses: {res:?}");
+        assert!(!pause_already_told(st, &sid, &res), "its manager hears the pause once");
+        let until = info["paused"]["until"].as_u64().expect("paused");
+        assert!(until >= hour - 5_000 && info["paused"]["at"].as_u64().is_some(), "{}", info["paused"]);
+        let held = |st: &AppState| held_until(&st.sessions.lock().unwrap()[&sid].info, false);
+        let reports = |st: &AppState| st.sessions.lock().unwrap()[&r.main].inbox.iter().filter(|e| e["from"] == sid.as_str() && e["status"] == "ready").cloned().collect::<Vec<_>>();
+        let numbers = |pct: u8| vec![usage::Window { label: "5-hour".into(), pct, resets_at: Some(now_ms() + 5 * 3_600_000), model: None }];
+        assert!(lift_stale_pauses(st).await.is_empty(), "still out");
+        // numbers read right after the pause (a read in flight, a counter catching up): nothing
+        usage::read_for_test("claude", numbers(3), now_ms());
+        assert!(lift_stale_pauses(st).await.is_empty() && held(st) == Some(until));
+        // the plan upgraded: numbers read well after the pause say 3% -> lifted, its manager told once
+        usage::read_for_test("claude", numbers(3), now_ms() + usage::OUT_SETTLE_MS + 1);
+        assert_eq!(lift_stale_pauses(st).await, vec![sid.clone()]);
+        assert!(held(st).is_none() && st.sessions.lock().unwrap()[&sid].info.get("paused").is_none());
+        assert!(!tree::card_line(st, &sid, &st.sessions.lock().unwrap()[&sid], 0).contains("held (quota)"));
+        let got = reports(st);
+        assert_eq!(got.len(), 1, "{got:?}");
+        let line = got[0]["headline"].as_str().unwrap();
+        assert!(line.starts_with("claude/claude-opus-5-5 is back before ") && line.contains("send it again"), "{line}");
+        assert!(lift_stale_pauses(st).await.is_empty() && reports(st).len() == 1, "once");
+        // a restart: the pause is on disk, the cache is empty — no record is no evidence
+        let at = now_ms();
+        with_session(st, &sid, |s| s.info["paused"] = json!({ "until": hour, "told": true, "at": at }));
+        clear_usage();
+        assert!(lift_stale_pauses(st).await.is_empty() && held(st) == Some(hour), "a restart lifts nothing");
+        // a turn went through on agy (its chain) since the pause: back
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        usage::mark_ok("antigravity");
+        assert_eq!(lift_stale_pauses(st).await, vec![sid.clone()]);
+        let got = reports(st);
+        assert!(got.len() == 2 && got[1]["headline"].as_str().unwrap().starts_with("antigravity/gemini-4-neon-high is back before"), "{got:?}");
+        // a pause nobody was told about is lifted without a word
+        with_session(st, &sid, |s| s.info["paused"] = json!({ "until": hour, "told": false, "at": now_ms() - 1 }));
+        usage::mark_ok("claude");
+        assert_eq!(lift_stale_pauses(st).await, vec![sid.clone()]);
+        assert_eq!(reports(st).len(), 2);
     }
 
     /// THE CANARY, and the junior with antigravity passed: root · glm-5.3-flash both times, and its

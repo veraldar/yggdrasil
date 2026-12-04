@@ -256,6 +256,8 @@ struct Cache {
     fetching: HashSet<String>,
     /// a quota error a turn hit: until when, its words, and when it was seen
     out: HashMap<String, (u64, String, u64)>,
+    /// when a turn last went through on it (`mark_ok`)
+    ok: HashMap<String, u64>,
 }
 
 static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Mutex::default);
@@ -353,7 +355,19 @@ pub fn mark_out(key: &str, until: Option<u64>, why: &str) {
 
 /// A turn on `key` went through: whatever error was seen is over.
 pub fn mark_ok(key: &str) {
-    CACHE.lock().unwrap().out.remove(key);
+    let mut c = CACHE.lock().unwrap();
+    c.out.remove(key);
+    c.ok.insert(key.to_string(), now_ms());
+}
+
+/// Evidence newer than `since` (ms) that `key` runs again for `model`: a turn went through on it
+/// since, or numbers read well after it (`OUT_SETTLE_MS`) show room (below `HIGH`). No record
+/// either way — a restart emptied the cache, an engine with no numbers — is no evidence. (Whether
+/// it is out NOW is `avail`'s to say; a held turn needs both.)
+pub fn back_since(key: &str, since: u64, model: Option<&str>) -> bool {
+    let c = CACHE.lock().unwrap();
+    c.ok.get(key).is_some_and(|t| *t > since)
+        || c.read.get(key).map(Usage::live).is_some_and(|u| u.at > since.saturating_add(OUT_SETTLE_MS) && u.binding(model).is_some_and(|(p, _, _)| p < HIGH))
 }
 
 /// The quota error seen on `key` that has not reset: (until, its words, seen at).
@@ -497,6 +511,7 @@ pub fn clear_for_test(key: &str) {
     c.read.remove(key);
     c.failed.remove(key);
     c.out.remove(key);
+    c.ok.remove(key);
     c.fetching.remove(key);
 }
 
@@ -662,6 +677,30 @@ mod tests {
         assert!(out_until(k).unwrap().0 > now_ms() + 3_600_000 * 2);
         mark_ok(k);
         assert!(out_until(k).is_none());
+        clear_for_test(k);
+    }
+
+    /// What ends a held turn early: evidence newer than the hold, never the mere absence of a record.
+    #[test]
+    fn back_since_needs_evidence_newer_than_the_hold() {
+        let k = "test-back-since";
+        clear_for_test(k);
+        let since = now_ms();
+        let win = |p: u8| vec![Window { label: "5-hour".into(), pct: p, resets_at: None, model: None }];
+        assert!(!back_since(k, since, None), "no record (a restart, an engine with no numbers) is no evidence");
+        read_for_test(k, win(3), since + 2_000);
+        assert!(!back_since(k, since, None), "read right after the hold: may predate it");
+        read_for_test(k, win(95), since + OUT_SETTLE_MS + 1);
+        assert!(!back_since(k, since, None), "high");
+        read_for_test(k, win(3), since - 1);
+        assert!(!back_since(k, since, None), "older than the hold");
+        read_for_test(k, win(3), since + OUT_SETTLE_MS + 1);
+        assert!(back_since(k, since, None), "newer numbers with room");
+        assert!(!back_since(k, since + OUT_SETTLE_MS + 1, None), "...but not newer than a later hold");
+        // a turn that went through since
+        clear_for_test(k);
+        mark_ok(k);
+        assert!(back_since(k, since.saturating_sub(1), None) && !back_since(k, now_ms() + 1, None));
         clear_for_test(k);
     }
 
