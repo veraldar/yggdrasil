@@ -623,6 +623,60 @@ fn str_or_num(v: &Value) -> Option<String> {
     }
 }
 
+/// Human-readable provider name derived from an upstream base URL (for plain error text).
+pub fn label_for_url(base_url: &str) -> String {
+    if let Some((host, _)) = host_port(base_url) {
+        let h = host.to_ascii_lowercase();
+        if h == "z.ai" || h.ends_with(".z.ai") || h == "bigmodel.cn" || h.ends_with(".bigmodel.cn") {
+            return "z.ai".into();
+        }
+        if h == "openrouter.ai" || h.ends_with(".openrouter.ai") {
+            return "OpenRouter".into();
+        }
+        if h == "anthropic.com" || h.ends_with(".anthropic.com") {
+            return "Anthropic".into();
+        }
+        if h == "openai.com" || h.ends_with(".openai.com") {
+            return "OpenAI".into();
+        }
+        return host;
+    }
+    "this provider".into()
+}
+
+/// True when an upstream error response specifically rejects the requested model name
+/// (z.ai 1211, Anthropic `not_found_error` on a model, OpenAI `model_not_found`, OpenRouter/Ollama/vLLM).
+pub fn is_unknown_model(status: u16, body: &str) -> bool {
+    let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    let err = if v["error"].is_object() { &v["error"] } else { &v };
+    let code = str_or_num(&err["code"]).or_else(|| str_or_num(&v["code"]));
+    let etype = err["type"].as_str().unwrap_or_default();
+    let raw_msg = err["message"]
+        .as_str()
+        .or_else(|| v["error"].as_str())
+        .or_else(|| v["message"].as_str())
+        .unwrap_or(body);
+    let lower = raw_msg.to_ascii_lowercase();
+    if code.as_deref() == Some("1211") || code.as_deref() == Some("model_not_found") || etype == "model_not_found" {
+        return true;
+    }
+    if etype == "not_found_error" && lower.contains("model") {
+        return true;
+    }
+    (status == 400 || status == 404)
+        && lower.contains("model")
+        && (lower.contains("unknown model")
+            || lower.contains("not found")
+            || lower.contains("does not exist")
+            || lower.contains("not a valid model")
+            || lower.contains("no such model"))
+}
+
+/// Plain-English reply error when an upstream rejects the configured model name (break #12).
+pub fn unknown_model_message(model: &str, provider: &str) -> String {
+    format!("the model '{model}' is unknown to {provider}; pick another in this computer's settings, or run the installer again")
+}
+
 /// z.ai wraps messages as `[1310][Weekly/Monthly Limit Exhausted. ...][request id]`:
 /// the longest bracket segment is the sentence.
 fn clean_message(m: &str) -> String {
@@ -671,7 +725,7 @@ impl UpstreamError {
             Kind::RateLimit
         } else if status == 529 || status == 503 || etype == "overloaded_error" || code.as_deref() == Some("1305") {
             Kind::Overloaded
-        } else if status == 404 || etype == "not_found_error" {
+        } else if status == 404 || etype == "not_found_error" || is_unknown_model(status, body) {
             Kind::Unavailable
         } else if status >= 500 {
             Kind::Server
@@ -1850,6 +1904,8 @@ mod tests {
         assert_eq!(k(401, r#"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#), Kind::Auth);
         assert_eq!(k(529, r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#), Kind::Overloaded);
         assert_eq!(k(404, r#"{"error":"model 'qwen3' not found, try pulling it first"}"#), Kind::Unavailable);
+        assert_eq!(k(400, r#"{"type":"error","error":{"type":"invalid_request_error","code":"1211","message":"[Unknown Model, please check the model code.]"}}"#), Kind::Unavailable);
+        assert_eq!(k(400, r#"{"error":{"code":"model_not_found","message":"The model `foo` does not exist"}}"#), Kind::Unavailable);
         assert_eq!(k(502, "bad gateway"), Kind::Server);
         assert_eq!(k(400, r#"{"error":{"message":"messages: roles must alternate"}}"#), Kind::Request);
         assert!(!Kind::Request.degrades() && !Kind::Stream.degrades() && Kind::Quota.degrades());

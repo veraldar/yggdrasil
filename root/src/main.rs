@@ -5414,6 +5414,17 @@ impl Up {
     fn show(&self) -> String {
         self.route.as_ref().map_or_else(|| self.model.clone(), provider::Route::show)
     }
+    fn provider_label(&self) -> String {
+        if let Some(r) = &self.route
+            && r.provider != provider::ENV_PROVIDER
+        {
+            return match r.provider.as_str() {
+                "zai" | "zai-coding-plan" => "z.ai".into(),
+                other => other.into(),
+            };
+        }
+        provider::label_for_url(&self.base_url)
+    }
 }
 
 /// A failed call; `upstream` = classified (provider.rs) when it came from a provider route
@@ -5467,8 +5478,15 @@ fn ups_for(st: &AppState, model: &str) -> Result<Vec<Up>, String> {
         .collect())
 }
 
-/// A provider route's failure before the reply, classified; the env upstream's stays a line.
+/// A provider route's failure before the reply, classified; unknown-model rejections become a
+/// plain sentence (no raw 400) for every upstream.
 fn classify(up: &Up, status: Option<(u16, &reqwest::header::HeaderMap, &str)>, line: &str) -> RelayErr {
+    let msg = match status {
+        Some((code, _, body)) if provider::is_unknown_model(code, body) => {
+            provider::unknown_model_message(&up.model, &up.provider_label())
+        }
+        _ => line.to_string(),
+    };
     let upstream = up.route.as_ref().map(|r| match status {
         Some((code, headers, body)) => provider::UpstreamError::from_response(r, code, headers, body, provider::now_ms()),
         None => match line.strip_prefix("upstream 429 Too Many Requests: ") {
@@ -5476,7 +5494,7 @@ fn classify(up: &Up, status: Option<(u16, &reqwest::header::HeaderMap, &str)>, l
             None => provider::UpstreamError::network(r, line),
         },
     });
-    RelayErr { msg: line.to_string(), upstream }
+    RelayErr { msg, upstream }
 }
 
 /// The OpenAI wire: `{base}/chat/completions`, the key as bearer.
@@ -5685,6 +5703,10 @@ async fn relay_anthropic(
     if is_json {
         let v: Value = resp.json().await.map_err(|e| format!("bad json: {e}"))?;
         if v["type"] == "error" {
+            let s = v.to_string();
+            if provider::is_unknown_model(200, &s) {
+                return Err(provider::unknown_model_message(&up.model, &up.provider_label()).into());
+            }
             return Err(format!("upstream error: {}", v["error"]).into());
         }
         let (text, calls, stop) = anthropic::parse_message(&v);
@@ -8873,6 +8895,51 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         assert!(all.as_array().unwrap().iter().any(|a| a["name"] == "build" && a["fallback"] == json!(["root/glm-5.3", "claude/sonnet"])));
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&sdir);
+    }
+
+    #[test]
+    fn unknown_model_error_is_plain_words() {
+        let h = reqwest::header::HeaderMap::new();
+        let make_up = |base: &str, dialect: Dialect, model: &str| Up {
+            base_url: base.into(),
+            key: Some("k".into()),
+            dialect,
+            model: model.into(),
+            max_tokens: 1024,
+            route: None,
+        };
+        // z.ai 400 code 1211 (exact live ljoolq error from break #12)
+        let zai_body = r#"{"type":"error","error":{"type":"invalid_request_error","code":"1211","message":"[Unknown Model, please check the model code.]"}}"#;
+        let e = classify(&make_up("https://api.z.ai/api/anthropic", Dialect::Anthropic, "[glm-5.3-flash]"), Some((400, &h, zai_body)), &format!("upstream 400 Bad Request: {zai_body}"));
+        assert_eq!(e.msg, "the model '[glm-5.3-flash]' is unknown to z.ai; pick another in this computer's settings, or run the installer again");
+        assert!(!e.msg.contains("upstream 400"));
+
+        // Anthropic 404 not_found_error on model
+        let ant_body = r#"{"type":"error","error":{"type":"not_found_error","message":"model: claude-nope"}}"#;
+        let e = classify(&make_up("https://api.anthropic.com", Dialect::Anthropic, "claude-nope"), Some((404, &h, ant_body)), &format!("upstream 404 Not Found: {ant_body}"));
+        assert_eq!(e.msg, "the model 'claude-nope' is unknown to Anthropic; pick another in this computer's settings, or run the installer again");
+
+        // OpenAI 404 model_not_found
+        let oai_body = r#"{"error":{"code":"model_not_found","type":"invalid_request_error","message":"The model `gpt-99` does not exist"}}"#;
+        let e = classify(&make_up("https://api.openai.com/v1", Dialect::OpenAi, "gpt-99"), Some((404, &h, oai_body)), &format!("upstream 404 Not Found: {oai_body}"));
+        assert_eq!(e.msg, "the model 'gpt-99' is unknown to OpenAI; pick another in this computer's settings, or run the installer again");
+
+        // OpenRouter 400 not a valid model ID
+        let or_body = r#"{"error":{"code":400,"message":"bad/model is not a valid model ID"}}"#;
+        let e = classify(&make_up("https://openrouter.ai/api/v1", Dialect::OpenAi, "bad/model"), Some((400, &h, or_body)), &format!("upstream 400 Bad Request: {or_body}"));
+        assert_eq!(e.msg, "the model 'bad/model' is unknown to OpenRouter; pick another in this computer's settings, or run the installer again");
+
+        // Unrelated 400 is NOT rewritten as unknown model
+        let req_body = r#"{"type":"error","error":{"type":"invalid_request_error","message":"messages: roles must alternate"}}"#;
+        let raw = format!("upstream 400 Bad Request: {req_body}");
+        let e = classify(&make_up("https://api.z.ai/api/anthropic", Dialect::Anthropic, "glm-5.3-flash"), Some((400, &h, req_body)), &raw);
+        assert_eq!(e.msg, raw);
+
+        // Anthropic not_found_error for a non-model path is NOT rewritten
+        let path_body = r#"{"type":"error","error":{"type":"not_found_error","message":"/v1/typo"}}"#;
+        let raw = format!("upstream 404 Not Found: {path_body}");
+        let e = classify(&make_up("https://api.anthropic.com", Dialect::Anthropic, "claude-fable-5-2"), Some((404, &h, path_body)), &raw);
+        assert_eq!(e.msg, raw);
     }
 }
 

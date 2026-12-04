@@ -50,12 +50,13 @@ if [ -z "${RPU_IN_NS:-}" ]; then
   TMPDIR=${TMPDIR:-$HOME/.cache/trunk-v1/tmp/install}; mkdir -p "$TMPDIR"
   W=$(mktemp -d "$TMPDIR/rootports.XXXXXX"); trap 'rm -rf "$W"' EXIT
   cp "${ROOT_SH:-$ROOT/root/install/root.sh}" "$W/root-new.sh"
+  cp "${MODEL_STEP_SH:-$ROOT/root/install/model-step.sh}" "$W/model-step-new.sh"
   if [ -n "${OLD_ROOT_SH:-}" ]; then cp "$OLD_ROOT_SH" "$W/root-old.sh"
   else git -C "$ROOT" show v1.1.0:root/install/root.sh >"$W/root-old.sh" 2>/dev/null || rm -f "$W/root-old.sh"; fi
   if [ -n "${V111_ROOT_SH:-}" ]; then cp "$V111_ROOT_SH" "$W/root-v111.sh"
   else git -C "$ROOT" show v1.1.1:root/install/root.sh >"$W/root-v111.sh" 2>/dev/null || rm -f "$W/root-v111.sh"; fi
   fail=0
-  for c in ${RPU_CASES:-f h r b l s n v k e z m t u}; do
+  for c in ${RPU_CASES:-f h r b l s n v k e z m t u w}; do
     RPU_IN_NS=1 RPU_W=$W RPU_ROOT=$ROOT unshare -rn bash "$0" "$c"; rc=$?
     [ $rc = 0 ] || fail=$((fail + rc))
   done
@@ -84,7 +85,7 @@ rel() { # DEST ROOT_SH [VER] — a release tree whose root/install/root.sh is RO
   mkdir -p "$R/bin" "$R/root/install" "$R/root/cc-live" "$R/root/extensions/librarian" "$R/branch/.next"
   echo "yggdrasil $V" >"$R/RELEASE"
   cp "$2" "$R/root/install/root.sh"
-  cp "$ROOT/root/install/model-step.sh" "$R/root/install/"
+  cp "$W/model-step-new.sh" "$R/root/install/model-step.sh"
   cp "$ROOT/root/cc-live/"*.py "$R/root/cc-live/"
   cp "$ROOT/root/extensions/librarian/librarian.py" "$R/root/extensions/librarian/"
   echo "unit-build-$CASE" >"$R/branch/.next/BUILD_ID"; echo '// stub' >"$R/branch/server.mjs"
@@ -542,6 +543,243 @@ PY
       ok "curl … | bash -s -- --update (pty): terminal survived, asked for key, exit 0"
     else bad "curl | bash --update: rc=$rc — $(tail -6 "$C/u2.log" | tr '\n' ' ')"; fi
     key_where "$KEY2" "$C/d1" "$C/u2.log" "curl | bash -s -- --update via pty"
+    ;;
+  w)
+    # break #12: model name normalization at pty menu, healing existing brain.env on re-run / --rejoin / --update,
+    # and live check against a local validating mock upstream (pty re-ask vs no-tty stop before writing anything).
+    rel "$C/rel-new" "$W/root-new.sh"
+    # 1. Typed `[glm-5.3-flash]` at the pty menu (after invalid names refused) -> brain.env `glm-5.3-flash`
+    KEY1=sk-unit-$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')
+    python3 - "$C/rel-new/root/install/root.sh" "$C/d1" "$C/home" "$KEY1" "$C/w1.log" <<'PY'
+import os, pty, re, select, sys, time
+root_sh, d, home, key, logp = sys.argv[1:6]
+env = {k: v for k, v in os.environ.items() if not k.startswith("YGG_")}
+env.update(HOME=home, XDG_CONFIG_HOME=home + "/.config", XDG_DATA_HOME=home + "/.local/share",
+           YGG_ROOT_APP_WAIT="20", RPU_LINK="up 0.3", YGG_ROOT_LINK_WAIT="30")
+answers = [
+    (r"Choose \[1\]: $", "\n"),
+    (r"Z AI API key \(not shown\): $", key + "\n"),
+    (r"Model \[glm-5\.3-flash\].*: $", "bad model\n"),
+    (r"Model \[glm-5\.3-flash\].*: $", "[[glm-5.3-flash]]\n"),
+    (r"Model \[glm-5\.3-flash\].*: $", "[glm-5.3-flash]\n"),
+]
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvpe("bash", ["bash", "-c", 'printf "" | exec bash "$1" --dir "$2" --trunk http://127.0.0.1:9 -y', "x", root_sh, d], env)
+buf, i, t0 = b"", 0, time.time()
+while time.time() - t0 < 120:
+    r, _, _ = select.select([fd], [], [], 0.5)
+    if r:
+        try: chunk = os.read(fd, 4096)
+        except OSError: break
+        if not chunk: break
+        buf += chunk
+        txt = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", buf.decode(errors="replace")).replace("\r", "")
+        if i < len(answers) and re.search(answers[i][0], txt[-300:]):
+            time.sleep(0.15); os.write(fd, answers[i][1].encode()); i += 1
+_, st = os.waitpid(pid, 0)
+open(logp, "wb").write(buf)
+sys.exit(os.waitstatus_to_exitcode(st) if i == len(answers) else 99)
+PY
+    rc=$?
+    if [ $rc = 0 ] && grep -qx 'YGG_UPSTREAM_MODEL=glm-5.3-flash' "$C/d1/brain.env"; then
+      ok "pty menu: refused invalid names and normalized [glm-5.3-flash] -> glm-5.3-flash"
+    else bad "pty menu [glm-5.3-flash]: rc=$rc model=$(grep '^YGG_UPSTREAM_MODEL=' "$C/d1/brain.env" 2>/dev/null) — $(tail -5 "$C/w1.log" | tr '\n' ' ')"; fi
+    key_where "$KEY1" "$C/d1" "$C/w1.log" "pty menu [glm-5.3-flash]"
+
+    # 2. Heal existing brain.env with brackets/quotes on plain re-run, --rejoin -y, and --update
+    #    Use a fresh root d1h (so even on v1.1.4 where w1 fails, w2 tests healing independently)
+    YGG_UPSTREAM_API_KEY=$KEY1 RPU_MODEL_FILE='' run new "$C/d1h" --model-provider zai --model glm-5.3-flash >"$C/w2-init.log" 2>&1 || bad "w2 init failed"
+    sed -i 's|^YGG_UPSTREAM_MODEL=.*|YGG_UPSTREAM_MODEL=[glm-5.3-flash]|' "$C/d1h/brain.env"
+    RPU_MODEL_FILE='' run new "$C/d1h" >"$C/w2-rerun.log" 2>&1; rc=$?
+    if [ $rc = 0 ] && grep -qF 'model name fixed: [glm-5.3-flash] → glm-5.3-flash' "$C/w2-rerun.log" &&
+       grep -qx 'YGG_UPSTREAM_MODEL=glm-5.3-flash' "$C/d1h/brain.env"; then
+      ok "re-run healed brain.env [glm-5.3-flash] → glm-5.3-flash"
+    else bad "re-run heal: rc=$rc model=$(grep '^YGG_UPSTREAM_MODEL=' "$C/d1h/brain.env") — $(tail -5 "$C/w2-rerun.log" | tr '\n' ' ')"; fi
+
+    sed -i 's|^YGG_UPSTREAM_MODEL=.*|YGG_UPSTREAM_MODEL="glm-5.3"|' "$C/d1h/brain.env"
+    RPU_MODEL_FILE='' run new "$C/d1h" --rejoin >"$C/w2-rejoin.log" 2>&1; rc=$?
+    if [ $rc = 0 ] && grep -qF 'model name fixed: "glm-5.3" → glm-5.3' "$C/w2-rejoin.log" &&
+       grep -qx 'YGG_UPSTREAM_MODEL=glm-5.3' "$C/d1h/brain.env"; then
+      ok "--rejoin -y healed brain.env \"glm-5.3\" → glm-5.3"
+    else bad "--rejoin heal: rc=$rc model=$(grep '^YGG_UPSTREAM_MODEL=' "$C/d1h/brain.env") — $(tail -5 "$C/w2-rejoin.log" | tr '\n' ' ')"; fi
+
+    # --update heal via a fake signed release served on loopback
+    V_NEW=1.1.5-unit UPORT=19295
+    rel "$C/stage/yggdrasil-$V_NEW-linux-x86_64" "$W/root-new.sh" "$V_NEW"
+    sed -i "s/^YGG_RELEASE='[^']*'/YGG_RELEASE='$V_NEW'/; s/^YGG_RELEASE_TEST='[^']*'/YGG_RELEASE_TEST='1'/" "$C/stage/yggdrasil-$V_NEW-linux-x86_64/root/install/root.sh"
+    mkdir -p "$C/usrv/download/v$V_NEW" "$C/usrv/latest"
+    ln -s "../download/v$V_NEW" "$C/usrv/latest/download"
+    tar -czf "$C/usrv/download/v$V_NEW/yggdrasil-$V_NEW-linux-x86_64.tar.gz" -C "$C/stage" "yggdrasil-$V_NEW-linux-x86_64"
+    cp "$C/stage/yggdrasil-$V_NEW-linux-x86_64/bin/bifrost-net" "$C/usrv/download/v$V_NEW/bifrost-net-$V_NEW-linux-x86_64"
+    cp "$W/root-new.sh" "$C/usrv/root.sh"
+    sed -i "s/^YGG_RELEASE='[^']*'/YGG_RELEASE=''/; s/^YGG_RELEASE_TEST='[^']*'/YGG_RELEASE_TEST='1'/" "$C/usrv/root.sh"
+    ssh-keygen -q -t ed25519 -N '' -C release@yggdrasil -f "$C/relkey" </dev/null
+    printf 'release@yggdrasil namespaces="yggdrasil-release" %s\n' "$(cut -d' ' -f1-2 "$C/relkey.pub")" >"$C/signers"
+    ( cd "$C/usrv/download/v$V_NEW" && sha256sum -- * >SHA256SUMS && ssh-keygen -q -Y sign -f "$C/relkey" -n yggdrasil-release SHA256SUMS ) || { bad "failed signing fake release"; exit 1; }
+    ( cd "$C/usrv" && exec python3 -m http.server "$UPORT" --bind 127.0.0.1 ) >/dev/null 2>&1 & FOREIGN+=($!)
+    for _ in $(seq 40); do curl -fs "http://127.0.0.1:$UPORT/latest/download/SHA256SUMS" >/dev/null && break; sleep 0.1; done
+    sed -i 's|^YGG_UPSTREAM_MODEL=.*|YGG_UPSTREAM_MODEL=[glm-5.3-flash]|' "$C/d1h/brain.env"
+    ( cd "$C" && HOME="$C/home" XDG_CONFIG_HOME="$C/home/.config" XDG_DATA_HOME="$C/home/.local/share" \
+        YGG_RELEASES="http://127.0.0.1:$UPORT" YGG_RELEASE_TEST_SIGNERS="$C/signers" \
+        YGG_ROOT_APP_WAIT=20 RPU_LINK="up 0.3" YGG_ROOT_LINK_WAIT=30 \
+        timeout 120 bash -c "curl -fsSL http://127.0.0.1:$UPORT/root.sh | bash -s -- --update --dir '$C/d1h' -y" ) >"$C/w2-update.log" 2>&1 </dev/null; rc=$?
+    if [ $rc = 0 ] && [ "$(cget "$C/d1h" VERSION)" = "$V_NEW" ] &&
+       grep -qF 'model name fixed: [glm-5.3-flash] → glm-5.3-flash' "$C/w2-update.log" &&
+       grep -qx 'YGG_UPSTREAM_MODEL=glm-5.3-flash' "$C/d1h/brain.env"; then
+      ok "--update healed brain.env [glm-5.3-flash] → glm-5.3-flash (VERSION=$V_NEW)"
+    else bad "--update heal: rc=$rc VERSION=$(cget "$C/d1h" VERSION) model=$(grep '^YGG_UPSTREAM_MODEL=' "$C/d1h/brain.env") — $(tail -5 "$C/w2-update.log" | tr '\n' ' ')"; fi
+
+    # 3. Validating mock upstream inside this namespace (for unit test only — never touches onboarding-walk):
+    #    rejects unknown models (z.ai 1211 on /v1/messages, OpenAI model_not_found on /chat/completions) and bad-key (401)
+    MPORT=19312
+    python3 - "$MPORT" "$C/mock-reqs.jsonl" <<'PY' >/dev/null 2>&1 &
+import json, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+port, logp = int(sys.argv[1]), sys.argv[2]
+class H(BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        key = self.headers.get("x-api-key") or (self.headers.get("Authorization") or "").removeprefix("Bearer ").strip()
+        with open(logp, "a") as f:
+            f.write(json.dumps({"path": self.path, "model": body.get("model"), "has_key": bool(key)}) + "\n")
+        if key == "bad-key":
+            self.reply(401, {"type": "error", "error": {"type": "authentication_error", "message": "invalid api key"}})
+            return
+        m = body.get("model")
+        if self.path.endswith("/v1/messages"):
+            if m in ("good-model", "glm-5.3-flash"):
+                self.reply(200, {"id": "msg_1", "type": "message", "content": [{"type": "text", "text": "ok"}]})
+            else:
+                self.reply(400, {"type": "error", "error": {"type": "invalid_request_error", "code": "1211", "message": "[Unknown Model, please check the model code.]"}})
+        elif self.path.endswith("/chat/completions"):
+            if m == "good-oai":
+                self.reply(200, {"choices": [{"message": {"role": "assistant", "content": "ok"}}]})
+            else:
+                self.reply(404, {"error": {"code": "model_not_found", "type": "invalid_request_error", "message": f"The model `{m}` does not exist"}})
+        else:
+            self.reply(404, {"error": "not found"})
+    def reply(self, code, obj):
+        raw = json.dumps(obj).encode()
+        self.send_response(code); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(raw))); self.end_headers(); self.wfile.write(raw)
+    def log_message(self, *a): pass
+HTTPServer(("127.0.0.1", port), H).serve_forever()
+PY
+    FOREIGN+=($!)
+    for _ in $(seq 40); do python3 -c "import socket; s=socket.create_connection(('127.0.0.1',$MPORT),0.2); s.close()" 2>/dev/null && break; sleep 0.1; done
+
+    GOOD_KEY=sk-unit-$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')
+    # 3a. No tty + unknown model (fresh --upstream-env): stop 64 BEFORE writing anything
+    printf 'YGG_UPSTREAM_BASE_URL=http://127.0.0.1:%s\nYGG_UPSTREAM_STYLE=anthropic\nYGG_UPSTREAM_MODEL=bogus-model\nYGG_UPSTREAM_API_KEY=%s\n' "$MPORT" "$GOOD_KEY" >"$C/bad.env"
+    RPU_MODEL_FILE="$C/bad.env" run new "$C/d2" >"$C/w3-bad-fresh.log" 2>&1; rc=$?
+    if [ $rc = 64 ] && [ ! -e "$C/d2/brain.env" ] && [ ! -e "$C/d2/root.conf" ] &&
+       grep -qi "unknown to" "$C/w3-bad-fresh.log" && grep -qF 'curl -fsSL http://127.0.0.1:9/install/root.sh | bash' "$C/w3-bad-fresh.log" &&
+       ! grep -q "$BANNER" "$C/w3-bad-fresh.log" && ! grep -qF "$GOOD_KEY" "$C/w3-bad-fresh.log"; then
+      ok "unknown model, no tty (fresh): exit 64 before writing anything, exact line, key never printed"
+    else bad "unknown model no tty (fresh): rc=$rc exists=$([ -e "$C/d2/brain.env" ] && echo yes || echo no) — $(tail -5 "$C/w3-bad-fresh.log" | tr '\n' ' ')"; fi
+
+    # 3b. No tty + refused key (fresh --upstream-env): stop 64 BEFORE writing anything
+    printf 'YGG_UPSTREAM_BASE_URL=http://127.0.0.1:%s\nYGG_UPSTREAM_STYLE=anthropic\nYGG_UPSTREAM_MODEL=good-model\nYGG_UPSTREAM_API_KEY=bad-key\n' "$MPORT" >"$C/badkey.env"
+    RPU_MODEL_FILE="$C/badkey.env" run new "$C/d3" >"$C/w3-badkey.log" 2>&1; rc=$?
+    if [ $rc = 64 ] && [ ! -e "$C/d3/brain.env" ] && grep -qi "key was refused" "$C/w3-badkey.log" && ! grep -q "$BANNER" "$C/w3-badkey.log"; then
+      ok "refused key, no tty (fresh): exit 64 before writing anything, says key was refused"
+    else bad "refused key no tty: rc=$rc — $(tail -4 "$C/w3-badkey.log" | tr '\n' ' ')"; fi
+
+    # 3c. Existing root with unknown model (no tty): re-run and --rejoin -y stop 64 BEFORE changing anything or stopping supervisor
+    printf 'YGG_UPSTREAM_BASE_URL=http://127.0.0.1:%s\nYGG_UPSTREAM_STYLE=anthropic\nYGG_UPSTREAM_MODEL=good-model\nYGG_UPSTREAM_API_KEY=%s\n' "$MPORT" "$GOOD_KEY" >"$C/good.env"
+    RPU_MODEL_FILE="$C/good.env" run new "$C/d4" >"$C/w3-d4-ok.log" 2>&1 || bad "d4 setup failed: $(tail -3 "$C/w3-d4-ok.log" | tr '\n' ' ')"
+    sed -i 's|^YGG_UPSTREAM_MODEL=.*|YGG_UPSTREAM_MODEL=bogus-model|' "$C/d4/brain.env"
+    sup0=$(sup_pid "$C/d4" || true)
+    before=$(sha256sum "$C/d4/brain.env" "$C/d4/root.key" "$C/d4/root.json" "$C/d4/root.conf" 2>/dev/null)
+    RPU_MODEL_FILE='' run new "$C/d4" --rejoin >"$C/w3-d4-rejoin.log" 2>&1; rc=$?
+    sup1=$(sup_pid "$C/d4" || true)
+    after=$(sha256sum "$C/d4/brain.env" "$C/d4/root.key" "$C/d4/root.json" "$C/d4/root.conf" 2>/dev/null)
+    if [ $rc = 64 ] && [ -n "$sup0" ] && [ "$sup0" = "$sup1" ] && [ "$before" = "$after" ] &&
+       grep -qF 'curl -fsSL http://127.0.0.1:9/install/root.sh | bash -s -- --rejoin -y' "$C/w3-d4-rejoin.log"; then
+      ok "unknown model, no tty (--rejoin -y): exit 64 before stop_services or deleting keys"
+    else bad "unknown model --rejoin no tty: rc=$rc sup=$sup0->$sup1 — $(tail -5 "$C/w3-d4-rejoin.log" | tr '\n' ' ')"; fi
+
+    # 3d. With pty: refused key -> asked again ("the key was refused"); unknown model -> asked again -> accepted
+    GOOD_KEY2=sk-unit-$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')
+    python3 - "$C/rel-new/root/install/root.sh" "$C/d5" "$C/home" "$MPORT" "$GOOD_KEY2" "$C/w3-pty.log" <<'PY'
+import os, pty, re, select, sys, time
+root_sh, d, home, mport, gkey, logp = sys.argv[1:7]
+env = {k: v for k, v in os.environ.items() if not k.startswith("YGG_")}
+env.update(HOME=home, XDG_CONFIG_HOME=home + "/.config", XDG_DATA_HOME=home + "/.local/share",
+           YGG_ROOT_APP_WAIT="20", RPU_LINK="up 0.3", YGG_ROOT_LINK_WAIT="30")
+answers = [
+    (r"Choose \[1\]: $", "5\n"),
+    (r"Address: $", f"http://127.0.0.1:{mport}\n"),
+    (r"Kind openai\|anthropic \[openai\]: $", "anthropic\n"),
+    (r"Model: $", "bogus-model\n"),
+    (r"Key \(not shown.*: $", "bad-key\n"),
+    # 401 auth error -> asks for key again
+    (r"Key \(not shown.*: $", gkey + "\n"),
+    # 400 code 1211 unknown model -> asks for model again
+    (r"Model: $", "good-model\n"),
+]
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvpe("bash", ["bash", "-c", 'printf "" | exec bash "$1" --dir "$2" --trunk http://127.0.0.1:9 -y', "x", root_sh, d], env)
+buf, i, t0 = b"", 0, time.time()
+while time.time() - t0 < 120:
+    r, _, _ = select.select([fd], [], [], 0.5)
+    if r:
+        try: chunk = os.read(fd, 4096)
+        except OSError: break
+        if not chunk: break
+        buf += chunk
+        txt = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", buf.decode(errors="replace")).replace("\r", "")
+        if i < len(answers) and re.search(answers[i][0], txt[-300:]):
+            time.sleep(0.15); os.write(fd, answers[i][1].encode()); i += 1
+_, st = os.waitpid(pid, 0)
+open(logp, "wb").write(buf)
+sys.exit(os.waitstatus_to_exitcode(st) if i == len(answers) else 99)
+PY
+    rc=$?
+    if [ $rc = 0 ] && grep -qai 'key was refused' "$C/w3-pty.log" && grep -qai "unknown to" "$C/w3-pty.log" &&
+       grep -qx 'YGG_UPSTREAM_MODEL=good-model' "$C/d5/brain.env"; then
+      ok "pty live check (anthropic): refused key -> re-asked; unknown model (1211) -> re-asked -> good-model accepted"
+    else bad "pty live check (anthropic): rc=$rc model=$(grep '^YGG_UPSTREAM_MODEL=' "$C/d5/brain.env" 2>/dev/null) — $(tail -6 "$C/w3-pty.log" | tr '\n' ' ')"; fi
+    key_where "$GOOD_KEY2" "$C/d5" "$C/w3-pty.log" "pty live check (anthropic)"
+
+    # 3e. With pty (OpenAI style): model_not_found -> asked again -> good-oai accepted
+    python3 - "$C/rel-new/root/install/root.sh" "$C/d6" "$C/home" "$MPORT" "$GOOD_KEY2" "$C/w3-oai.log" <<'PY'
+import os, pty, re, select, sys, time
+root_sh, d, home, mport, gkey, logp = sys.argv[1:7]
+env = {k: v for k, v in os.environ.items() if not k.startswith("YGG_")}
+env.update(HOME=home, XDG_CONFIG_HOME=home + "/.config", XDG_DATA_HOME=home + "/.local/share",
+           YGG_ROOT_APP_WAIT="20", RPU_LINK="up 0.3", YGG_ROOT_LINK_WAIT="30")
+answers = [
+    (r"Choose \[1\]: $", "5\n"),
+    (r"Address: $", f"http://127.0.0.1:{mport}\n"),
+    (r"Kind openai\|anthropic \[openai\]: $", "openai\n"),
+    (r"Model: $", "bad-oai\n"),
+    (r"Key \(not shown.*: $", gkey + "\n"),
+    (r"Model: $", "good-oai\n"),
+]
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvpe("bash", ["bash", "-c", 'printf "" | exec bash "$1" --dir "$2" --trunk http://127.0.0.1:9 -y', "x", root_sh, d], env)
+buf, i, t0 = b"", 0, time.time()
+while time.time() - t0 < 120:
+    r, _, _ = select.select([fd], [], [], 0.5)
+    if r:
+        try: chunk = os.read(fd, 4096)
+        except OSError: break
+        if not chunk: break
+        buf += chunk
+        txt = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", buf.decode(errors="replace")).replace("\r", "")
+        if i < len(answers) and re.search(answers[i][0], txt[-300:]):
+            time.sleep(0.15); os.write(fd, answers[i][1].encode()); i += 1
+_, st = os.waitpid(pid, 0)
+open(logp, "wb").write(buf)
+sys.exit(os.waitstatus_to_exitcode(st) if i == len(answers) else 99)
+PY
+    rc=$?
+    if [ $rc = 0 ] && grep -qai "unknown to" "$C/w3-oai.log" && grep -qx 'YGG_UPSTREAM_MODEL=good-oai' "$C/d6/brain.env"; then
+      ok "pty live check (openai): model_not_found -> re-asked -> good-oai accepted"
+    else bad "pty live check (openai): rc=$rc model=$(grep '^YGG_UPSTREAM_MODEL=' "$C/d6/brain.env" 2>/dev/null) — $(tail -6 "$C/w3-oai.log" | tr '\n' ' ')"; fi
     ;;
 esac
 exit $fail

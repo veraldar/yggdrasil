@@ -20,6 +20,13 @@
 #                               or its default, the key from YGG_UPSTREAM_API_KEY. Returns 1 with MODEL_ERR set.
 #   model_provider_of_url URL   match URL against the providers that need a key (not other); sets MODEL_PROVIDER + P_*
 #   model_ask_key PROVIDER      ask for PROVIDER's API key only (same words as model_step; shell var, not exported)
+#   model_normalize RAW         trim + strip ONE surrounding pair of [], "", '' or `` -> MODEL_NORM
+#   model_name_ok NAME          returns 0 iff NAME is non-empty and free of spaces/tabs/brackets
+#   model_in_list MODEL LIST    returns 0 iff MODEL is one of the space-separated names in LIST
+#   model_label_of_url URL      human provider name for messages -> MODEL_LABEL
+#   model_ask_model [PROVIDER]  ask for a model name (normalizes, refuses spaces/brackets) -> YGG_UPSTREAM_MODEL
+#   model_probe URL STYLE MODEL KEY  minimal live check (key via curl -K - stdin, never in argv/logs/screen):
+#                               0 ok · 2 unknown model · 3 auth refused · 4 network/timeout/transient (warn & go)
 # The key is read without echo, kept in a variable, and written by the caller only to the brain's env file
 # (mode 600). Nothing here prints it or logs it.
 
@@ -40,17 +47,57 @@ model_preset() {
   esac
 }
 
+model_normalize() { # RAW -> MODEL_NORM (trimmed; ONE surrounding pair of [], "", '' or `` stripped)
+  local s=$1
+  s=${s%$'\r'}
+  while :; do case $s in ' '*|$'\t'*) s=${s#?} ;; *) break ;; esac; done
+  while :; do case $s in *' '|*$'\t') s=${s%?} ;; *) break ;; esac; done
+  case $s in
+    '['*']') s=${s#\[}; s=${s%\]} ;;
+    '"'*'"') s=${s#\"}; s=${s%\"} ;;
+    "'"*"'") s=${s#\'}; s=${s%\'} ;;
+    '`'*'`') s=${s#\`}; s=${s%\`} ;;
+  esac
+  while :; do case $s in ' '*|$'\t'*) s=${s#?} ;; *) break ;; esac; done
+  while :; do case $s in *' '|*$'\t') s=${s%?} ;; *) break ;; esac; done
+  MODEL_NORM=$s
+}
+
+model_name_ok() { # NAME — 0 iff non-empty and free of whitespace and brackets
+  [ -n "${1:-}" ] || return 1
+  case $1 in *' '*|*$'\t'*|*'['*|*']'*) return 1 ;; esac
+  return 0
+}
+
+model_in_list() { # MODEL LIST — 0 iff MODEL is one of the space-separated names in LIST
+  local m=$1 x
+  [ -n "${2:-}" ] || return 1
+  for x in $2; do [ "$x" = "$m" ] && return 0; done
+  return 1
+}
+
 model_from_provider() { # PROVIDER [MODEL]
   MODEL_ERR=''
   model_preset "$1" || { MODEL_ERR="--model-provider: same, zai, openrouter, anthropic, openai or other (got $1)"; return 1; }
   MODEL_PROVIDER=$1
   if [ "$1" = other ]; then
     [ -n "${YGG_UPSTREAM_BASE_URL:-}" ] || { MODEL_ERR="--model-provider other needs its address: --upstream-env FILE (YGG_UPSTREAM_BASE_URL, _STYLE, _MODEL, _API_KEY lines)"; return 1; }
-    [ -z "${2:-}" ] || YGG_UPSTREAM_MODEL=$2
+    if [ -n "${2:-}" ]; then
+      model_normalize "$2"
+      model_name_ok "$MODEL_NORM" || { MODEL_ERR="--model: invalid model name '$2' (no spaces or brackets)"; return 1; }
+      YGG_UPSTREAM_MODEL=$MODEL_NORM
+    fi
     return 0
   fi
   [ -n "${YGG_UPSTREAM_API_KEY:-}" ] || { MODEL_ERR="--model-provider $1 needs the $P_LABEL API key: YGG_UPSTREAM_API_KEY in the environment (never on the command line)"; return 1; }
-  YGG_UPSTREAM_BASE_URL=$P_URL; YGG_UPSTREAM_STYLE=$P_STYLE; YGG_UPSTREAM_MODEL=${2:-$P_MODEL}
+  YGG_UPSTREAM_BASE_URL=$P_URL; YGG_UPSTREAM_STYLE=$P_STYLE
+  if [ -n "${2:-}" ]; then
+    model_normalize "$2"
+    model_name_ok "$MODEL_NORM" || { MODEL_ERR="--model: invalid model name '$2' (no spaces or brackets)"; return 1; }
+    YGG_UPSTREAM_MODEL=$MODEL_NORM
+  else
+    YGG_UPSTREAM_MODEL=$P_MODEL
+  fi
 }
 
 model_provider_of_url() { # URL — match a preset provider that needs a key (not other); sets MODEL_PROVIDER + P_*
@@ -64,6 +111,20 @@ model_provider_of_url() { # URL — match a preset provider that needs a key (no
   return 1
 }
 
+model_label_of_url() { # URL -> MODEL_LABEL (preset label, else host, else "this provider")
+  local h
+  if model_provider_of_url "$1"; then
+    MODEL_LABEL=$P_LABEL
+    return 0
+  fi
+  h=${1#*://}; h=${h%%/*}; h=${h#*@}
+  case $h in
+    '['*']'*) h=${h#\[}; h=${h%%\]*} ;;
+    *:*) h=${h%:*} ;;
+  esac
+  MODEL_LABEL=${h:-this provider}
+}
+
 model_ask_key() { # PROVIDER — ask for PROVIDER's API key only (same words as model_step; shell var, not exported)
   model_preset "$1" || return 1
   model_input || return 1
@@ -72,6 +133,114 @@ model_ask_key() { # PROVIDER — ask for PROVIDER's API key only (same words as 
     YGG_UPSTREAM_API_KEY=${YGG_UPSTREAM_API_KEY%$'\r'}
     [ -n "$YGG_UPSTREAM_API_KEY" ] && break
   done
+}
+
+model_ask_model() { # [PROVIDER] — ask for a model name, normalize it, refuse spaces/brackets -> YGG_UPSTREAM_MODEL
+  local prov=${1:-other} also p raw trim
+  model_input || return 1
+  if [ "$prov" != other ] && model_preset "$prov"; then
+    also=''; for p in $P_MODELS; do [ "$p" = "$P_MODEL" ] || also="$also${also:+, }$p"; done
+    while :; do
+      read -r -u "$MODEL_FD" -p "Model [$P_MODEL]${also:+ (or $also)}: " raw || return 1
+      raw=${raw%$'\r'}
+      trim=$raw
+      while :; do case $trim in ' '*|$'\t'*) trim=${trim#?} ;; *) break ;; esac; done
+      if [ -z "$trim" ]; then YGG_UPSTREAM_MODEL=$P_MODEL; return 0; fi
+      model_normalize "$raw"
+      if model_name_ok "$MODEL_NORM"; then YGG_UPSTREAM_MODEL=$MODEL_NORM; return 0; fi
+      echo "  Model name cannot be empty or contain spaces or brackets."
+    done
+  else
+    while :; do
+      read -r -u "$MODEL_FD" -p "Model: " raw || return 1
+      model_normalize "$raw"
+      if model_name_ok "$MODEL_NORM"; then YGG_UPSTREAM_MODEL=$MODEL_NORM; return 0; fi
+      echo "  Model name cannot be empty or contain spaces or brackets."
+    done
+  fi
+}
+
+model_probe() { # URL STYLE MODEL KEY — minimal live check (key via curl -K - stdin, never in argv/logs/screen)
+  local url=$1 style=${2:-openai} model=$3 key=$4
+  local base ep em payload ek out rc code body low
+  MODEL_PROBE_ERR=''
+  [ -n "$url" ] && [ -n "$model" ] && [ -n "$key" ] || return 0
+  command -v curl >/dev/null 2>&1 || { MODEL_PROBE_ERR='curl not found'; return 4; }
+  base=${url%/}
+  if [ "$style" = anthropic ]; then
+    case $base in */v1) ep="$base/messages" ;; *) ep="$base/v1/messages" ;; esac
+  else
+    ep="$base/chat/completions"
+  fi
+  em=${model//\\/\\\\}; em=${em//\"/\\\"}
+  payload="{\"model\":\"$em\",\"max_tokens\":1,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}"
+  ek=${key//$'\r'/}; ek=${ek//$'\n'/}; ek=${ek//\\/\\\\}; ek=${ek//\"/\\\"}
+  rc=0
+  if [ "$style" = anthropic ]; then
+    out=$(printf 'header = "x-api-key: %s"\nheader = "Authorization: Bearer %s"\nheader = "anthropic-version: 2023-06-01"\nheader = "Content-Type: application/json"\n' "$ek" "$ek" |
+      curl -s --connect-timeout 5 --max-time 15 -K - -w $'\n%{http_code}' -d "$payload" "$ep" 2>/dev/null) || rc=$?
+  else
+    out=$(printf 'header = "Authorization: Bearer %s"\nheader = "Content-Type: application/json"\n' "$ek" |
+      curl -s --connect-timeout 5 --max-time 15 -K - -w $'\n%{http_code}' -d "$payload" "$ep" 2>/dev/null) || rc=$?
+  fi
+  unset ek
+  if [ "$rc" -ne 0 ]; then
+    MODEL_PROBE_ERR="network error or timeout"
+    return 4
+  fi
+  code=${out##*$'\n'}
+  body=${out%$'\n'*}
+  if command -v python3 >/dev/null 2>&1; then
+    rc=0
+    printf '%s' "$body" | python3 -I -c '
+import json, sys
+code = int(sys.argv[1]) if sys.argv[1].isdigit() else 0
+body = sys.stdin.read()
+try:
+    v = json.loads(body) if body.strip() else {}
+except Exception:
+    v = {}
+if not isinstance(v, dict):
+    v = {}
+err = v.get("error") if isinstance(v.get("error"), dict) else v
+ecode = str(err.get("code") if err.get("code") is not None else (v.get("code") if v.get("code") is not None else ""))
+etype = str(err.get("type") or "")
+raw_msg = (err.get("message") if isinstance(err.get("message"), str)
+           else v.get("error") if isinstance(v.get("error"), str)
+           else v.get("message") if isinstance(v.get("message"), str)
+           else body[:300])
+low = raw_msg.lower()
+if 200 <= code < 300 and v.get("type") != "error":
+    sys.exit(0)
+if code in (401, 403) or etype in ("authentication_error", "permission_error") or ecode in ("invalid_api_key", "authentication_error"):
+    sys.exit(3)
+if (ecode == "1211" or ecode == "model_not_found" or etype == "model_not_found"
+        or (etype == "not_found_error" and "model" in low)
+        or (code in (400, 404) and "model" in low and any(w in low for w in (
+            "unknown model", "not found", "does not exist", "not a valid model", "no such model")))):
+    sys.exit(2)
+if code == 429 or code >= 500 or code == 0:
+    sys.exit(4)
+sys.exit(0)
+' "$code" || rc=$?
+    [ "$rc" -eq 4 ] && MODEL_PROBE_ERR="HTTP ${code:-0}"
+    return "$rc"
+  fi
+  low=$(printf '%s' "$body" | tr '[:upper:]' '[:lower:]')
+  case $code in
+    401|403) return 3 ;;
+  esac
+  case $low in
+    *'"authentication_error"'*|*'"permission_error"'*|*'"invalid_api_key"'*) return 3 ;;
+    *'"1211"'*|*':1211'*|*'"model_not_found"'*|*'unknown model'*) return 2 ;;
+    *'"not_found_error"'*) case $low in *model*) return 2 ;; esac ;;
+  esac
+  case $code in
+    2??) return 0 ;;
+    400|404) case $low in *model*'not found'*|*model*'does not exist'*|*model*'not a valid model'*|*model*'no such model'*) return 2 ;; esac ;;
+    429|5??|0|'') MODEL_PROBE_ERR="HTTP ${code:-0}"; return 4 ;;
+  esac
+  return 0
 }
 
 MODEL_FD=''
@@ -105,12 +274,12 @@ model_menu() { # home|join [nohome] — prints the menu; sets MODEL_LIST (the na
 }
 
 model_step() { # home|join [nohome]
-  local i p a also
+  local i p a
   model_input || return 1
   model_menu "$@"
   while :; do
     read -r -u "$MODEL_FD" -p "Choose [1]: " a || return 1
-    a=${a:-1}
+    a=${a%$'\r'}; a=${a:-1}
     case $a in [0-9]|[0-9][0-9]) a=$((10#$a)); if [ "$a" -ge 1 ] && [ "$a" -le "$MODEL_N" ]; then break; fi ;; esac
   done
   MODEL_PROVIDER=''
@@ -120,18 +289,19 @@ model_step() { # home|join [nohome]
   if [ "$MODEL_PROVIDER" = other ]; then
     while :; do
       read -r -u "$MODEL_FD" -p "Address: " YGG_UPSTREAM_BASE_URL || return 1
+      YGG_UPSTREAM_BASE_URL=${YGG_UPSTREAM_BASE_URL%$'\r'}
       case $YGG_UPSTREAM_BASE_URL in http://?*|https://?*) break ;; esac
       echo "  The address starts with https:// (or http:// for a model on your own network)."
     done
     read -r -u "$MODEL_FD" -p "Kind openai|anthropic [openai]: " YGG_UPSTREAM_STYLE || return 1
+    YGG_UPSTREAM_STYLE=${YGG_UPSTREAM_STYLE%$'\r'}
     case $YGG_UPSTREAM_STYLE in anthropic) ;; *) YGG_UPSTREAM_STYLE=openai ;; esac
-    while :; do read -r -u "$MODEL_FD" -p "Model: " YGG_UPSTREAM_MODEL || return 1; [ -n "$YGG_UPSTREAM_MODEL" ] && break; done
+    model_ask_model other || return 1
     read -r -s -u "$MODEL_FD" -p "Key (not shown; empty for a model on your own network): " YGG_UPSTREAM_API_KEY || return 1; echo
+    YGG_UPSTREAM_API_KEY=${YGG_UPSTREAM_API_KEY%$'\r'}
     return 0
   fi
   YGG_UPSTREAM_BASE_URL=$P_URL; YGG_UPSTREAM_STYLE=$P_STYLE
   model_ask_key "$MODEL_PROVIDER" || return 1
-  also=''; for p in $P_MODELS; do [ "$p" = "$P_MODEL" ] || also="$also${also:+, }$p"; done
-  read -r -u "$MODEL_FD" -p "Model [$P_MODEL]${also:+ (or $also)}: " YGG_UPSTREAM_MODEL || return 1
-  YGG_UPSTREAM_MODEL=${YGG_UPSTREAM_MODEL:-$P_MODEL}
+  model_ask_model "$MODEL_PROVIDER" || return 1
 }

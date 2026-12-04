@@ -3,11 +3,11 @@
 Drives root.sh / model-step.sh through a pty (stdin = a pipe, the pty is only the controlling terminal) and
 through no terminal at all. Made-up keys only. Run: python3 -I root/install/model-tty-test.py  (exit 0 = all pass)
 """
-import os, pty, re, select, subprocess, sys, tempfile, time
+import http.server, json, os, pty, re, select, subprocess, sys, tempfile, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-STEP = os.path.join(HERE, "model-step.sh")
-ROOT = os.path.join(HERE, "root.sh")
+STEP = os.environ.get("MODEL_STEP_SH") or os.path.join(HERE, "model-step.sh")
+ROOT = os.environ.get("ROOT_SH") or os.path.join(HERE, "root.sh")
 KEY = "sk-test-FAKEKEY-123456"
 ENV = {k: v for k, v in os.environ.items() if not k.startswith("YGG_")}
 
@@ -103,6 +103,92 @@ check("root.sh, no terminal: exit 64 + the command (bash <(curl -fsSL https://tr
       p.returncode == 64 and "bash <(curl -fsSL https://trunk.example/install/root.sh)" in p.stderr, f"rc={p.returncode} {p.stderr[-300:]}")
 files = [f for _, _, fs in os.walk(d) for f in fs]
 check("root.sh, no terminal: no file written (no brain.env, no root.conf)", files == [], str(files))
+
+# 6. break #12: typing [glm-5.3-flash] (the shown default with brackets) normalizes to glm-5.3-flash;
+#    spaces or inner brackets are refused and asked again; quotes/backticks are stripped
+out = os.path.join(tmp, "f.env")
+rc, txt, n = run_pty(
+    ["bash", "-c", HARNESS, "x", STEP, "home", "", out],
+    [
+        (r"Choose \[1\]: $", "\n"),
+        (r"API key \(not shown\): $", KEY + "\n"),
+        (r"Model \[glm-5.3-flash\].*: $", "bad model\n"),
+        (r"Model \[glm-5.3-flash\].*: $", "[[glm-5.3-flash]]\n"),
+        (r"Model \[glm-5.3-flash\].*: $", "  [glm-5.3-flash]  \n"),
+    ],
+)
+e = envfile(out) if os.path.exists(out) else {}
+check("typed [glm-5.3-flash] after invalid names: normalized to glm-5.3-flash",
+      rc == 0 and n == 5 and e.get("YGG_UPSTREAM_MODEL") == "glm-5.3-flash" and KEY not in txt,
+      f"rc={rc} n={n} model={e.get('YGG_UPSTREAM_MODEL')!r}")
+
+for label, raw, want in [
+    ("double-quoted model", '"glm-5.3"', "glm-5.3"),
+    ("single-quoted model", "'glm-5.2'", "glm-5.2"),
+    ("backticked model", "`glm-5.3-flash`", "glm-5.3-flash"),
+]:
+    out = os.path.join(tmp, f"q-{label.replace(' ', '_')}.env")
+    rc, txt, n = run_pty(
+        ["bash", "-c", HARNESS, "x", STEP, "home", "", out],
+        [(r"Choose \[1\]: $", "\n"), (r"API key \(not shown\): $", KEY + "\n"), (r"Model \[glm-5.3-flash\].*: $", raw + "\n")],
+    )
+    e = envfile(out) if os.path.exists(out) else {}
+    check(f"{label}: {raw} -> {want}", rc == 0 and e.get("YGG_UPSTREAM_MODEL") == want, f"rc={rc} got={e.get('YGG_UPSTREAM_MODEL')!r}")
+
+# 7. break #12: model_probe against a local validating mock (Anthropic 1211 / not_found_error, OpenAI model_not_found, 401, network error)
+probe_seen = []
+class ProbeH(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        key = self.headers.get("x-api-key") or (self.headers.get("Authorization") or "").removeprefix("Bearer ").strip()
+        probe_seen.append((self.path, key, body.get("model")))
+        if key == "bad-key":
+            self.reply(401, {"type": "error", "error": {"type": "authentication_error", "message": "invalid api key"}})
+            return
+        m = body.get("model")
+        if self.path.endswith("/v1/messages"):
+            if m == "glm-5.3-flash":
+                self.reply(200, {"id": "msg_1", "type": "message", "content": [{"type": "text", "text": "ok"}]})
+            elif m == "ant-missing":
+                self.reply(404, {"type": "error", "error": {"type": "not_found_error", "message": "model: ant-missing"}})
+            else:
+                self.reply(400, {"type": "error", "error": {"type": "invalid_request_error", "code": "1211", "message": "[Unknown Model]"}})
+        elif self.path.endswith("/chat/completions"):
+            if m == "gpt-ok":
+                self.reply(200, {"choices": [{"message": {"role": "assistant", "content": "ok"}}]})
+            else:
+                self.reply(404, {"error": {"code": "model_not_found", "type": "invalid_request_error", "message": f"The model `{m}` does not exist"}})
+        else:
+            self.reply(404, {"error": "not found"})
+    def reply(self, code, obj):
+        raw = json.dumps(obj).encode()
+        self.send_response(code); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(raw))); self.end_headers(); self.wfile.write(raw)
+    def log_message(self, *a): pass
+
+srv = http.server.HTTPServer(("127.0.0.1", 0), ProbeH)
+pport = srv.server_address[1]
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+def run_probe(url, style, model, key):
+    p = subprocess.run(["bash", "-c", '. "$1" && model_probe "$2" "$3" "$4" "$5"', "x", STEP, url, style, model, key],
+                       capture_output=True, text=True, env=ENV, timeout=15)
+    return p.returncode, p.stdout + p.stderr
+
+u_mock = f"http://127.0.0.1:{pport}"
+rc, out_s = run_probe(u_mock, "anthropic", "glm-5.3-flash", KEY)
+check("model_probe: anthropic ok -> 0, key not printed", rc == 0 and KEY not in out_s, f"rc={rc} out={out_s!r}")
+rc, out_s = run_probe(u_mock, "anthropic", "[glm-5.3-flash]", KEY)
+check("model_probe: z.ai 400 code 1211 -> 2 (unknown model)", rc == 2 and KEY not in out_s, f"rc={rc} out={out_s!r}")
+rc, out_s = run_probe(u_mock, "anthropic", "ant-missing", KEY)
+check("model_probe: anthropic 404 not_found_error on model -> 2", rc == 2, f"rc={rc}")
+rc, out_s = run_probe(u_mock, "anthropic", "glm-5.3-flash", "bad-key")
+check("model_probe: 401 auth -> 3 (key refused)", rc == 3, f"rc={rc}")
+rc, out_s = run_probe(u_mock, "openai", "gpt-ok", KEY)
+check("model_probe: openai ok -> 0", rc == 0, f"rc={rc}")
+rc, out_s = run_probe(u_mock, "openai", "gpt-missing", KEY)
+check("model_probe: openai model_not_found -> 2", rc == 2, f"rc={rc}")
+rc, out_s = run_probe("http://127.0.0.1:9", "anthropic", "glm-5.3-flash", KEY)
+check("model_probe: unreachable network -> 4 (warn & continue)", rc == 4, f"rc={rc}")
+srv.shutdown()
 
 print("\nin step" if fails == 0 else f"\n{fails} failed")
 sys.exit(1 if fails else 0)
