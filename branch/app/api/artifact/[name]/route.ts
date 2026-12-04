@@ -71,6 +71,7 @@ async function serve(
     dest === 'document' ||
     (dest !== 'iframe' && (!dest || dest === 'empty') && accept.includes('text/html'));
   const html = type.startsWith('text/html');
+  const svg = type.startsWith('image/svg+xml');
   const md = type.startsWith('text/markdown');
   if (md && doc) {
     try {
@@ -128,10 +129,10 @@ async function serve(
     // long enough to cache during a chat, short enough to pick up rewrites
     'Cache-Control': 'no-store',
     'X-Artifact-Source': source,
-    // an html page opened on its own (gallery tap, new tab) renders
+    // an html page opened on its own (gallery tap, new tab) — and any svg — renders
     // as sandboxed as the chat's frames (allow-same-origin, no allow-scripts):
     // no scripts, and the origin stays so its media rides the SW's pinned channel
-    ...(html && doc ? { 'Content-Security-Policy': 'sandbox allow-same-origin' } : {}),
+    ...((html && doc) || svg ? { 'Content-Security-Policy': 'sandbox allow-same-origin' } : {}),
   };
   if (stream) {
     return new Response(stream(), { headers });

@@ -3,8 +3,8 @@ import { unlink, writeFile } from 'fs/promises';
 import path from 'path';
 import { gotoHome } from './home';
 
-// the artifacts dir the pwa serves from (playwright cwd = branch/)
-const DIR = path.join(process.cwd(), '..', 'artifacts');
+// the artifacts dir the pwa serves from (playwright cwd = branch/; E2E_ARTIFACTS_DIR overrides on twins)
+const DIR = process.env.E2E_ARTIFACTS_DIR || path.join(process.cwd(), '..', 'artifacts');
 
 const made: string[] = [];
 afterAll(async () => {
@@ -144,10 +144,40 @@ test('md opened directly gets the black page, fetched stays raw', async ({ page,
   // bifrost black — the .md became a real page, by construction
   const nav = await page.goto(`/api/artifact/${hn}`);
   expect(nav?.headers()['content-type']).toContain('text/html');
+  expect(nav?.headers()['content-security-policy']).toBe('sandbox allow-same-origin');
   expect(await page.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe(
     'rgb(8, 8, 16)'
   );
   await expect(page.getByRole('heading', { name: 'black bg spec' })).toBeVisible();
+});
+
+test('svg artifact serves with sandbox CSP and blocks inline scripts while img renders', async ({
+  page,
+}) => {
+  const sn = `e2e-svg-csp-${Date.now().toString(36)}.svg`;
+  made.push(sn);
+  await writeFile(
+    path.join(DIR, sn),
+    '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80">' +
+      '<rect width="120" height="80" fill="#22c55e"/>' +
+      '<script>localStorage.setItem("e2e-svg-pwned","1");document.documentElement.setAttribute("data-pwned","1");</script>' +
+      '</svg>'
+  );
+  await page.goto('/artifacts');
+  await page.evaluate(() => localStorage.removeItem('e2e-svg-pwned'));
+  const nav = await page.goto(`/api/artifact/${sn}`);
+  expect(nav?.headers()['content-type']).toContain('image/svg+xml');
+  expect(nav?.headers()['content-security-policy']).toBe('sandbox allow-same-origin');
+  expect(await page.evaluate(() => document.documentElement.getAttribute('data-pwned'))).toBeNull();
+  expect(await page.evaluate(() => localStorage.getItem('e2e-svg-pwned'))).toBeNull();
+
+  // gallery "all" view still renders the SVG cleanly via <img>
+  await page.goto('/artifacts');
+  await page.getByRole('button', { name: /^all( \d+)?$/ }).click();
+  await page.getByRole('button', { name: new RegExp(sn) }).click();
+  const img = page.locator(`img[alt="${sn}"]`);
+  await expect(img).toBeVisible();
+  await expect.poll(() => img.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBe(120);
 });
 
 test('api: artifact list is newest-first, names stay sanitized', async ({ request }) => {
