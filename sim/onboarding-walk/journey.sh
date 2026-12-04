@@ -12,10 +12,36 @@
 #   S9/S10 door → MAIN → a typed message in both browsers (Firefox joins by /trunk → Pair a phone)
 #   S11 voice (hook: journey_voice_s11)   S12 /trunk: nav from the phone's roots page, remove a device, kill, pair
 #   S13 remove the computer → re-run exits 7 → --rejoin (approval + "add your phone" again) → unclaim → dead links
+# S11 voice [phone]: the mic, hold to talk, the computer hears and answers, the reply's audio (the voice branch's phone part;
+# the install itself was S4/S5). Chromium plays voice-hello.wav through a fake mic; Firefox's fake mic is a tone only.
+journey_voice_s11() {
+  step_begin S11
+  for w in phone-c phone-f; do
+    phone "S11-voice-$w" voice "$w"; rc=$?
+    eng=$([ $w = phone-f ] && echo Firefox || echo Chromium); sfx=$([ $w = phone-f ] && echo firefox || echo chromium)
+    if [ $w = phone-f ]; then
+      check S11 "S11.mic.$sfx" "$([ "$(pj mic_opened)" = true ] && [ "$(pj voice_off)" != true ] && echo green || echo red)" D6 \
+        "[phone] $eng: voice is on for the phone and the browser gives it a microphone (a tone only: Firefox cannot play a WAV, so no transcript here)" \
+        "$(pj error)voice_off=$(pj voice_off) · mic device=$(pj mic_opened) · /api/token $(pj token.s)" "log/S11-voice-$w.log" $(shots)
+    else
+      check S11 "S11.mic.$sfx" "$([ "$(pj mic_live)" = true ] && [ "$(pj heard)" = true ] && [ "$(pj answered)" = true ] && echo green || echo red)" D6 \
+        "[phone] $eng: hold the mic, say \"good morning everyone\" (fake mic + WAV): it glows, the phone shows what it heard, the computer answers (S11)" \
+        "$(pj error)heard \"$(pj transcript)\" · answer \"$(pj reply | cut -c1-80)\" in $(pj reply_ms) ms · /api/token $(pj token.s)" "log/S11-voice-$w.log" $(shots)
+    fi
+    ok=red
+    if [ $w = phone-f ]; then [ "$(pj tts_ok)" = true ] && [ "$(pj tts_failed_note)" != true ] && ok=green
+    else [ "$(pj auto_tts_ok)" = true ] && [ "$(pj tts_ok)" = true ] && ok=green; fi
+    check S11 "S11.tts.$sfx" "$ok" D6 \
+      "[phone] $eng: the reply is heard — audio bytes from the computer's speech server$([ $w = phone-f ] || echo ', auto-spoken by the app')" \
+      "auto $(pj auto_tts.via):$(pj auto_tts.bytes)B · /api/tts/stream $(pj tts.s) $(pj tts.bytes) B rate $(pj tts.rate)" "log/S11-voice-$w.log"
+  done
+  step_end
+}
+
 J_STEPS="sig,S1,S2,S3,S4,S6,S8,S7,S9,S10,S12,S13"   # S9: the line + the door in both phones; S10: the typed message
 { declare -F journey_voice_s5 >/dev/null || [ -d "$STATE/files/voice-models" ]; } && J_STEPS=${J_STEPS/S4,/S4,S5,}
 declare -F journey_voice_s11 >/dev/null && J_STEPS=${J_STEPS/S10,/S10,S11,}
-BUDGET+=([S1]=40 [S2]=15 [S3]=5 [S4]=60 [S5]=60 [S6]=15 [S7]=30 [S8]=70 [S9]=35 [S10]=40 [S11]=60 [S12]=60 [S13]=70)
+BUDGET+=([S1]=40 [S2]=15 [S3]=5 [S4]=240 [S5]=60 [S6]=15 [S7]=30 [S8]=70 [S9]=35 [S10]=40 [S11]=100 [S12]=60 [S13]=70)
 TITLE+=([S1]="trunk" [S2]="claim on the PC" [S3]="the install line" [S4]="install + model" [S5]="voice"
   [S6]="approve on the PC" [S7]="honest status" [S8]="the phone joins" [S9]="the door" [S10]="a typed message"
   [S11]="voice" [S12]="manage (/trunk)" [S13]="leave and return")
