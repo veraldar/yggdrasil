@@ -10,6 +10,7 @@ import { artifactName, artifactRefs, openLabel } from '@/lib/artifact-refs';
 import { useCopyLink } from '@/lib/copy-link';
 import { type FileChip, fmtSize } from '@/lib/file-ref';
 import { type RouteTarget, linkRouteTags } from '@/lib/route-tags';
+import { stripMoodTags } from '@/lib/mood-tags';
 import { slugify } from '@/lib/slug';
 import { useSwipeX } from '@/lib/use-swipe-x';
 
@@ -318,6 +319,7 @@ export function SessionMessage({
   q = '',
   routes,
   onOpenHistory,
+  raw,
 }: {
   m: Msg;
   queued?: boolean;
@@ -330,6 +332,8 @@ export function SessionMessage({
   q?: string;
   /** sessions a `→ <title>` route tag in an assistant reply links to */
   routes?: RouteTarget[];
+  /** the full-log view: the reply exactly as written, [mood] tags visible */
+  raw?: boolean;
   /** horizontal swipe on the message: 'older' = dragged right (into the
    *  past), 'newer' = dragged left (back toward the present) */
   onOpenHistory?: (mi: number, dir: 'older' | 'newer') => void;
@@ -423,7 +427,12 @@ export function SessionMessage({
         // mic meter) no transition ever commits — 11-30 empty "(agent)" bubbles. The app
         // gets whole texts by polling; only a reply still running keeps streaming mode.
         <Streamdown components={MD} mode={m.done === false ? 'streaming' : 'static'}>
-          {routes ? linkRouteTags(m.text, routes) : m.text}
+          {(() => {
+            // mood tags never show as brackets in the chat; the raw text stays in m.text (the
+            // speech deck reads it) and in the full-log view (raw)
+            const shown = raw ? m.text : stripMoodTags(m.text, { streaming: m.done === false });
+            return routes ? linkRouteTags(shown, routes) : shown;
+          })()}
         </Streamdown>
       )}
 
