@@ -1,6 +1,6 @@
 /** What the speech deck sends to the voice, built from a reply's text (pure; tested).
  *  The voice gets the reply with its [mood] tags stripped — never a "bracket proud". */
-import { parseMoodTags } from '@/lib/mood-tags';
+import { type Segment, parseMoodTags } from '@/lib/mood-tags';
 
 export const SPEECH_MAX_CHARS = 4000;
 
@@ -18,7 +18,9 @@ export function cleanForSpeech(s: string): string {
     .trim();
 }
 
-export function buildSpeechRequest(textNoMarkers: string): { text: string } {
+/** `text` goes to the voice; `segments` (charStart indexes `text`) feed the skin's mood queue and are never sent */
+export function buildSpeechRequest(textNoMarkers: string): { text: string; segments: Segment[] } {
   const p = parseMoodTags(textNoMarkers, { clean: cleanForSpeech });
-  return { text: p.speech.slice(0, SPEECH_MAX_CHARS).trim() };
+  const text = p.speech.slice(0, SPEECH_MAX_CHARS).trim();
+  return { text, segments: p.segments.filter((s) => s.charStart < text.length) };
 }
