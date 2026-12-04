@@ -24,6 +24,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { YggTree } from '@/components/ygg';
+import { buildReady, isTrunk } from '@/lib/auth-mode';
 import { diagEvent } from '@/lib/diag';
 import {
   type SayResult,
@@ -147,6 +148,7 @@ export function Door() {
   const [desktop, setDesktop] = useState(false);
   const [qr, setQr] = useState('');
   const [qrHost, setQrHost] = useState('');
+  const [qrMode, setQrMode] = useState<'plain' | 'handoff'>('plain');
   const [leaving, setLeaving] = useState(false);
   const [names, setNames] = useState(false); // "why these names?" open
   const [film, setFilm] = useState(false);
@@ -158,6 +160,9 @@ export function Door() {
   const shown: VoiceState = voice === 'idle' && boxWait ? 'loading' : voice;
   const filmRef = useRef<HTMLIFrameElement>(null);
   const mainRef = useRef<Promise<{ id: string }> | null>(null);
+  const handoffIdRef = useRef<string | null>(null);
+  const handoffTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const qrSeqRef = useRef(0);
   const pressAt = useRef(0);
   const t0 = useRef(0);
   const langRef = useRef<Lang>('en');
@@ -190,6 +195,9 @@ export function Door() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // burn any unconsumed door hand-off token if the tab leaves the door
+  useEffect(() => () => burnHandoff(), []);
+
   // ── history: back/forward lands on a door step, or on the page before it
   useEffect(() => {
     function onPop() {
@@ -210,12 +218,14 @@ export function Door() {
       if (carry?.style) setStyle(carry.style);
       diagEvent('door', `history → ${at ?? 'tree'}`);
       if (!at) {
+        burnHandoff();
         setStep('idle');
       } else if (at === 'brain' && s) {
         setStep('brain');
         if (!mainRef.current) seedMain({ lang: langRef.current, style: s });
         void openBrain([], s);
       } else {
+        burnHandoff();
         const back = at === 'brain' ? 'style' : at;
         setStep(back);
         void speak([back]);
@@ -364,17 +374,109 @@ export function Door() {
     void speak([...first, brainLine, ...(desk ? ['pair'] : [])]);
   }
 
-  /** desktop: the phone scans its way in — the computer's tailnet address,
-   *  with the answers in the fragment, so the phone's door skips straight on */
+  function burnHandoff() {
+    if (handoffTimerRef.current) {
+      clearTimeout(handoffTimerRef.current);
+      handoffTimerRef.current = null;
+    }
+    const id = handoffIdRef.current;
+    handoffIdRef.current = null;
+    if (id) {
+      void fetch(`/t/pair/qr/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        keepalive: true,
+      }).catch(() => {});
+    }
+  }
+
+  async function mintHandoff(): Promise<{ id: string; token: string; expires_in: number } | null> {
+    try {
+      const post = () =>
+        fetch('/t/pair/handoff', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: '{}',
+          signal: AbortSignal.timeout(8_000),
+        });
+      let r = await post();
+      if (r.status === 401) {
+        const hint = (await r.json().catch(() => null)) as { reauth?: string } | null;
+        if (hint?.reauth === 'refresh') {
+          const ref = await fetch('/t/auth/refresh', { method: 'POST' }).catch(() => null);
+          if (ref?.ok) r = await post();
+        }
+      }
+      if (!r.ok) return null;
+      const d = (await r.json().catch(() => null)) as {
+        id?: string;
+        token?: string;
+        expires_in?: number;
+      } | null;
+      if (!d?.id || !d?.token) return null;
+      return {
+        id: d.id,
+        token: d.token,
+        expires_in: typeof d.expires_in === 'number' && d.expires_in > 0 ? d.expires_in : 120,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /** desktop: the phone scans its way in — on a trunk, carries a short-lived
+   *  single-use hand-off token (/pair#v=2&t=…&door=v1.<lang>.<style>) so the
+   *  phone lands signed in without a login prompt; outside trunk mode, the
+   *  computer's tailnet address with the answers in the fragment. */
   async function makeQr(b: BoxInfo, s: Style) {
+    const my = ++qrSeqRef.current;
+    if (handoffTimerRef.current) {
+      clearTimeout(handoffTimerRef.current);
+      handoffTimerRef.current = null;
+    }
     try {
       const base = (b.publicUrl || window.location.origin).replace(/\/$/, '');
-      const url = `${base}/${doorHash({ lang: langRef.current, style: s })}`;
+      const build = await Promise.race([
+        buildReady(),
+        new Promise<null>((r) => setTimeout(() => r(null), 3_000)),
+      ]);
+      if (qrSeqRef.current !== my) return;
+      let url = `${base}/${doorHash({ lang: langRef.current, style: s })}`;
+      let mode: 'plain' | 'handoff' = 'plain';
+      if (isTrunk(build)) {
+        const h = await mintHandoff();
+        if (qrSeqRef.current !== my) {
+          if (h) {
+            void fetch(`/t/pair/qr/${encodeURIComponent(h.id)}`, {
+              method: 'DELETE',
+              keepalive: true,
+            }).catch(() => {});
+          }
+          return;
+        }
+        if (h) {
+          handoffIdRef.current = h.id;
+          const door = `v1.${langRef.current}.${s}`;
+          url = `${base}/pair#v=2&t=${encodeURIComponent(h.token)}&door=${door}`;
+          mode = 'handoff';
+          const waitMs = Math.max(10, h.expires_in - 15) * 1000;
+          handoffTimerRef.current = setTimeout(() => {
+            if (live.current.step === 'brain' && live.current.desktop) {
+              void makeQr(b, s);
+            }
+          }, waitMs);
+        }
+      }
       const QR = await import('qrcode');
-      setQr(await QR.toDataURL(url, { margin: 1, width: 360, errorCorrectionLevel: 'M' }));
+      const dataUrl = await QR.toDataURL(url, { margin: 1, width: 360, errorCorrectionLevel: 'M' });
+      if (qrSeqRef.current !== my) return;
+      setQr(dataUrl);
       setQrHost(new URL(base).host);
+      setQrMode(mode);
     } catch {
-      setQr('');
+      if (qrSeqRef.current === my) {
+        setQr('');
+        setQrMode('plain');
+      }
     }
   }
 
@@ -440,6 +542,7 @@ export function Door() {
   async function enter() {
     if (leaving) return;
     setLeaving(true);
+    burnHandoff();
     stopLine();
     chain.current++;
     void say('planted', lang);
@@ -602,7 +705,7 @@ export function Door() {
                 <dd>{style === 'detail' ? ui.detail : ui.short}</dd>
               </dl>
               {desktop && qr && (
-                <figure className="pair" data-testid="door-qr">
+                <figure className="pair" data-testid="door-qr" data-qr-mode={qrMode}>
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img src={qr} alt="QR — open bifrost on your phone, answers included" />
                   <figcaption>{qrHost}</figcaption>

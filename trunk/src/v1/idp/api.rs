@@ -276,6 +276,10 @@ pub async fn handle(st: Arc<State>, mut inc: Incoming) {
             Ok(w) => pair::mint_http(&st, &w, ip),
             Err(r) => r,
         },
+        ("POST", "/t/pair/handoff") => match session::who(&st, &inc) {
+            Ok(w) => pair::mint_handoff(&st, &w, ip),
+            Err(r) => r,
+        },
         ("POST", p) if p.starts_with("/t/pair/qr/") && p.ends_with("/regenerate") => {
             let id = &p["/t/pair/qr/".len()..p.len() - "/regenerate".len()];
             if id.is_empty() || id.contains('/') {
@@ -303,7 +307,8 @@ pub async fn handle(st: Arc<State>, mut inc: Incoming) {
         }
         ("POST", "/t/pair/redeem") => {
             let tok = opt(&body, "token").or_else(|| opt(&body, "t")).unwrap_or("");
-            pair::redeem(&st, tok, opt(&body, "name"), ip, &ua)
+            let existing = session::who(&st, &inc).ok();
+            pair::redeem(&st, tok, opt(&body, "name"), existing.as_ref(), ip, &ua)
         }
         ("GET" | "HEAD", "/t/audit") => match session::who(&st, &inc) {
             Ok(w) if w.role == "admin" => {
@@ -330,7 +335,7 @@ const KNOWN: &[&str] = &[
     "/t/state", "/t/claim/begin", "/t/claim/ticket", "/t/claim/approve", "/t/claim/refuse", "/t/auth/signup",
     "/t/auth/totp/confirm", "/t/auth/login", "/t/auth/mfa", "/t/auth/refresh", "/t/auth/step-up", "/t/auth/logout",
     "/t/me", "/t/account", "/t/account/password", "/t/account/totp/reset", "/t/account/totp/confirm",
-    "/t/account/recovery/regenerate", "/t/devices", "/t/kill", "/t/pair/qr", "/t/pair/redeem", "/t/audit",
+    "/t/account/recovery/regenerate", "/t/devices", "/t/kill", "/t/pair/qr", "/t/pair/handoff", "/t/pair/redeem", "/t/audit",
     "/t/claim/totp", "/t/auth/passkey/begin", "/t/auth/passkey/finish", "/t/passkey/options", "/t/passkey/verify",
     "/t/auth/mfa/options", "/t/account/passkeys", "/t/account/passkeys/begin", "/t/account/passkeys/finish",
     "/t/account/passkeys/options", "/t/claim/passkey/begin", "/t/claim/passkey/finish", "/t/auth/recovery",
