@@ -842,7 +842,7 @@ fi
 # hears (a fake mic plays voice-hello.wav), answers, and the reply's audio comes from the speech server.
 if want 8v; then
   step_begin 8v
-  VENV="YGG_VOICE_MODELS_URL=$FILES/voice-models YGG_GET_PIP_URL=$FILES/voice-wheels/get-pip.py PIP_FIND_LINKS=$FILES/voice-wheels PIP_NO_INDEX=1"
+  VENV="YGG_VOICE_MODELS_URL=$FILES/voice-models YGG_GET_PIP_URL=$FILES/voice-wheels/get-pip.py PIP_FIND_LINKS=$FILES/voice-wheels PIP_NO_INDEX=1 PIP_TRUSTED_HOST=files.walk.test"
   ROOT_PREP="curl -fsSL $ORIGIN/install/root.sh | bash"
   note "a person runs it again at a terminal: $ROOT_PREP — and presses Enter at the voice question"
   PTY_ENTER=$'\n\nEND'; T_V0=$(now)

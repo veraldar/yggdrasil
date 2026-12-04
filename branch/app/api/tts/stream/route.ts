@@ -137,6 +137,7 @@ export async function POST(req: Request) {
         signal: AbortSignal.any([req.signal, AbortSignal.timeout(600_000)]),
       });
       if (!up.ok || !up.body) {
+        release(); // upstream failed before a body existed — free the lock immediately
         const detail = await up.text().catch(() => '');
         return NextResponse.json(
           { error: `tts upstream ${up.status}${detail ? `: ${detail.slice(0, 120)}` : ''}` },

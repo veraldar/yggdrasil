@@ -17,7 +17,14 @@ fetch() { # url
   echo "get $f"
   curl -fL --retry 3 -o "$f" "$1"
   case "$f" in
-    *.tar.bz2) tar xjf "$f" && rm "$f" ;;
+    *.tar.bz2)
+      # Minimal Linux images (Debian 12, etc.) often lack the bzip2 binary; Python's stdlib bz2 works everywhere.
+      if command -v bzip2 >/dev/null 2>&1; then
+        tar xjf "$f" && rm -f "$f" || { rm -rf "${f%.tar.bz2}" "$f"; return 1; }
+      else
+        python3 -c 'import sys, tarfile; tarfile.open(sys.argv[1], "r:bz2").extractall(".")' "$f" && rm -f "$f" || { rm -rf "${f%.tar.bz2}" "$f"; return 1; }
+      fi
+      ;;
   esac
 }
 

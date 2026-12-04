@@ -420,7 +420,7 @@ C.voice = async (page) => {
     }, null, { timeout: 15000 }).then((h) => h.jsonValue(), () => '');
     result.transcript = first(result.transcript, 200);
     result.reply = await page.waitForFunction(() => {
-      const m = document.body.innerText.match(/MOCK-REPLY: you said [^\n]*/i); return m ? m[0] : false;
+      const m = document.body.innerText.match(/MOCK-REPLY:[^\n]*morning[^\n]*/i); return m ? m[0] : false;
     }, null, { timeout: 45000 }).then((h) => h.jsonValue(), () => '');
     result.reply = first(result.reply, 240);
     result.reply_ms = Date.now() - tHold;
