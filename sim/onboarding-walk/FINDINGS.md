@@ -34,3 +34,9 @@ Finding 3, proposed improvement (New work, pitch first, nothing built):
 - Opening it on the phone signs the phone in with an admin choice and continues the onboarding there: no email, password or 2FA retyped.
 - Open question for the pitch: the 2FA bar for an admin hand-off (fresh second factor on the computer within N minutes?).
 - Walk check, if approved: after the door on the computer, scan its QR with the phone. The phone lands in MAIN signed in, with no `/login`.
+
+## 2026-12-04: break #12, the model name, and the owner's design note
+- Live: on the rejoined box (1.1.4), MAIN's first "yo" got z.ai `400 … code 1211 Unknown Model`. The brain was configured with `[glm-5.3-flash]` (brackets typed at the model menu, kept across re-runs). z.ai serves `glm-5.3-flash` (200) and rejects `[glm-5.3-flash]` (400 1211). The fix ships as 1.1.5 (branch fix-model-name).
+- **Owner's design note:** "the simulator is not fully simulated — it must also simulate the real upstream (model-name validation), so this class of bug dies in the sim."
+- Why the walk missed it: it sets the model with `--upstream-env` against a mock that accepts any model, and never types at the model menu.
+- Proposed (New work, pitch first, not built): the walk's upstream mock behaves like the real providers. It validates model names and keys with the real error shapes (z.ai 1211, anthropic not_found_error, openai model_not_found), and the walk drives the model menu at a pty the way a person types, including the shown default with its brackets.
