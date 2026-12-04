@@ -14,7 +14,7 @@ const { stripMoodTags } = await import('./mood-tags.ts');
 
 test('REGRESSION: `[proud] shipped it` — the TTS request body and the chat bubble carry no tag', () => {
   const raw = '[proud] shipped it';
-  const body = JSON.stringify({ ...buildSpeechRequest(raw), lang: 'en' }); // what speech.ts posts
+  const body = JSON.stringify({ text: buildSpeechRequest(raw).text, lang: 'en' }); // what speech.ts posts (the segments stay in the app)
   assert.equal(buildSpeechRequest(raw).text, 'shipped it');
   assert.doesNotMatch(body, /\[|proud/i); // nothing spoken as a tag
   assert.equal(stripMoodTags(raw), 'shipped it'); // the chat bubble

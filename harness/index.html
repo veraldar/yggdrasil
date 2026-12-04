@@ -1,0 +1,102 @@
+<!doctype html><meta charset=utf-8><title>mood queue proof</title>
+<style>
+  html,body{margin:0;background:#0b0d12;color:#dfe6f2;font:15px/1.35 "Commit Mono",ui-monospace,monospace}
+  #w{width:512px;margin:0 auto;padding:10px 0}
+  canvas{display:block;width:384px;height:384px;margin:0 auto;border:1px solid #1f2633}
+  #cap{height:26px;margin:10px 16px 2px;font-size:18px;color:#ffd27a;white-space:nowrap;overflow:hidden}
+  #src{margin:0 16px;color:#8aa0c0;font-size:13px;height:18px}
+  #css{margin:0 16px;color:#6f86a8;font-size:12px;height:16px}
+  #bars{display:flex;gap:6px;margin:8px 16px;height:46px;align-items:flex-end}
+  #bars div{flex:1;text-align:center;font-size:9px;color:#8aa0c0}
+  #bars i{display:block;background:#4aa3ff;height:2px;margin-bottom:2px}
+  #note{margin:2px 16px;color:#8aa0c0;font-size:12px;height:30px}
+</style>
+<div id=w><canvas id=c width=384 height=384></canvas>
+<div id=cap>&nbsp;</div><div id=src></div><div id=css></div><div id=bars></div><div id=note></div></div>
+<script type=module>
+import { MoodQueue, domSink } from './dist/mood-queue.js';
+import { estimateItems, tableItems } from './dist/mood-sources.js';
+import { parseMoodTags, EMOS } from './dist/mood-tags.js';
+
+const NAMES = ['calm','curious','focused','determined','frustrated','proud','happy'];
+const imgs = await Promise.all(NAMES.map((n, i) => new Promise((r) => { const im = new Image(); im.onload = () => r(im); im.src = `faces/face_a_${i}_${n}.png`; })));
+const cv = document.getElementById('c'), g = cv.getContext('2d');
+const cap = document.getElementById('cap'), srcEl = document.getElementById('src'), cssEl = document.getElementById('css'), note = document.getElementById('note');
+const bars = document.getElementById('bars');
+bars.innerHTML = NAMES.map((n) => `<div><i></i>${n.slice(0, 4)}</div>`).join('');
+const barEls = [...bars.querySelectorAll('i')];
+
+let q, part = '', t0 = 0, mouthSeed = 0;
+const fmt = (n) => n.toFixed(2);
+const sink = {
+  fire(e) {
+    domSink.fire(e);
+    cap.textContent = `t=${fmt(e.t)}s → ${e.emo} · ${e.ms} ms`;
+    cssEl.textContent = `--emo: ${document.documentElement.style.getPropertyValue('--emo')}   --mood: ${document.documentElement.style.getPropertyValue('--mood')}`;
+  },
+  end() { domSink.end(); },
+};
+
+// the skin: the weights are the ONLY input (plus the mouth level); a blink and breathing sit on top
+let blinkAt = 1.3;
+function draw(now, w, mouth) {
+  g.clearRect(0, 0, 384, 384);
+  g.save();
+  const br = Math.sin(now * 1.6) * 0.5 + 0.5; // breathing
+  g.translate(192, 200); g.scale(1 + br * 0.012, 1 + br * 0.012); g.translate(-192, -200 + br * -2);
+  let cum = 0;
+  EMOS.forEach((e, i) => { // weighted average of the painted faces: alpha = w / (sum so far)
+    const wi = w[NAMES[i]]; if (wi <= 0.001) return;
+    cum += wi; g.globalAlpha = i === 0 || cum === wi ? 1 : wi / cum; g.drawImage(imgs[i], 0, 0);
+  });
+  g.globalAlpha = 1;
+  // blink: the cheek skin tone slides over the eyes for ~140 ms every ~3.1 s
+  const bt = now - blinkAt;
+  if (bt > 0 && bt < 0.14) {
+    const a = Math.sin((bt / 0.14) * Math.PI);
+    g.fillStyle = `rgba(206,160,150,${0.96 * a})`;
+    for (const x of [160, 227]) { g.beginPath(); g.ellipse(x, 166, 17, 8 * a + 1, 0, 0, 7); g.fill(); }
+  } else if (bt >= 0.14) blinkAt = now + 3.1 + (Math.sin(now * 12.9) + 1) * 0.5;
+  // mouth opening from the amplitude level
+  if (mouth > 0.02) { g.fillStyle = `rgba(60,20,30,${0.55 * Math.min(1, mouth * 1.4)})`; g.beginPath(); g.ellipse(193, 233, 13, 1.5 + mouth * 9, 0, 0, 7); g.fill(); }
+  g.restore();
+  NAMES.forEach((n, i) => (barEls[i].style.height = 2 + w[n] * 38 + 'px'));
+}
+
+window.startPart = (which) => {
+  part = which; t0 = performance.now() / 1000; blinkAt = 1.3;
+  q = new MoodQueue(sink); q.clear(); cap.innerHTML = '&nbsp;'; cssEl.textContent = '';
+  if (which === 'a') {
+    srcEl.textContent = 'source (a): fixed event table';
+    note.textContent = 'queue of {at_media_seconds, emo, ms} — nothing else reaches the skin';
+    q.enqueue(tableItems([[0.6, 'curious'], [2.0, 'focused'], [3.4, 'excited'], [4.6, 'proud', 250], [6.2, 'frustrated', 400], [7.6, 'determined'], [9.0, 'happy']]));
+    window.__noteAt = [[3.4, 'unknown emo "excited": held, no throw'], [0, '']];
+  } else {
+    const reply = '[curious] Let me check the whole log carefully before I say a single word about the cause. [determined] The cache returns stale entries, so I am adding a test for it right now. [proud] Both pieces are done, the test passes and the build is finally green. [happy] Thanks for waiting, everything is merged and ready for the next job.';
+    const p = parseMoodTags(reply);
+    window.__p = p; window.__chars = p.speech.length;
+    srcEl.textContent = 'source (b): character-share estimate of a parsed reply (14 chars/s assumed)';
+    note.textContent = `${p.segments.length} segments, ${p.speech.length} chars → assumed ${(p.speech.length / 14).toFixed(1)} s; tags never shown`;
+    q.enqueue(estimateItems(p.segments, p.speech.length));
+    window.__noteAt = [[3.0, 'real length known: 9.0 s → unfired tags re-anchored']];
+    window.__real = 9.0; window.__realDone = false;
+  }
+};
+const T = () => performance.now() / 1000 - t0;
+let mouthPhase = 0;
+function frame() {
+  if (q) {
+    const t = T();
+    if (part === 'b' && !window.__realDone && t >= 3.0) { window.__realDone = true; q.replaceUnfired(estimateItems(window.__p.segments, window.__chars, { durationSec: window.__real })); note.textContent = window.__noteAt[0][1]; }
+    if (part === 'a' && t >= 3.4 && t < 3.5) note.textContent = window.__noteAt[0][1];
+    // a speech-like mouth level (the app derives it from PCM RMS): bursts with pauses
+    const lv = t > 0.4 ? Math.max(0, Math.sin(t * 13) * Math.sin(t * 2.3)) ** 1.2 : 0;
+    q.setMouth(t > 9.3 && part === 'a' ? 0 : lv);
+    const r = q.tick(t);
+    draw(t, r.weights, r.mouth);
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+window.__ready = true;
+</script>
