@@ -112,6 +112,9 @@ pub struct Hub {
     pub wg_tap: Mutex<Option<Vec<Vec<u8>>>>,
     pub wg_relayed: AtomicU64,
     pub wg_dropped: AtomicU64,
+    /// the page a person gets while a root is linked but its app is not answering yet (`relay::hub` renders it
+    /// once in the trunk's own frame; without it a plain fallback page)
+    starting_page: std::sync::OnceLock<crate::v1::http::Resp>,
 }
 
 fn count(name: &str) {
@@ -179,7 +182,30 @@ impl Hub {
             wg_tap: Mutex::new(None),
             wg_relayed: AtomicU64::new(0),
             wg_dropped: AtomicU64::new(0),
+            starting_page: std::sync::OnceLock::new(),
         })
+    }
+
+    /// The "your computer is starting…" page (once; the trunk's shell frame, see `relay::hub`).
+    pub fn set_starting_page(&self, page: crate::v1::http::Resp) {
+        let _ = self.starting_page.set(page);
+    }
+
+    /// What a client gets instead of the root bridge's bare `502 bifrost: upstream …` (its app not answering
+    /// yet, the window right after the root's link comes up): a person the starting page, which asks every
+    /// second and opens the app the moment it answers; anything else an honest 503 + JSON reason + Retry-After.
+    fn starting_reply(&self, page: bool, head_only: bool) -> Vec<u8> {
+        use crate::v1::http::Resp;
+        let r = if page {
+            self.starting_page.get().cloned().unwrap_or_else(|| {
+                Resp::html(503, "<!doctype html><title>starting</title><p>Your computer is starting. Reload in a moment.</p>\n")
+                    .header("Retry-After", "2")
+            })
+        } else {
+            Resp::json(503, &json!({ "error": "your computer is starting: its app is not answering yet", "why": "starting", "retry_after": 2 }))
+                .header("Retry-After", "2")
+        };
+        r.bytes(head_only)
     }
 
     pub fn registry(&self) -> &Arc<dyn Registry> {
@@ -490,6 +516,17 @@ impl Hub {
                 return io.shutdown().await;
             }
         }
+        // who is asking: a person's page load, or a script / an API client / a websocket (the starting window)
+        let (wants_page, head_only, upgrade) = match wsio::parse_head(head) {
+            Ok(h) => (
+                matches!(h.method.as_str(), "GET" | "HEAD")
+                    && (h.header("sec-fetch-dest").is_some_and(|d| d == "document")
+                        || h.header("accept").is_some_and(|a| a.contains("text/html"))),
+                h.method == "HEAD",
+                h.header("upgrade").is_some(),
+            ),
+            Err(_) => (false, false, false),
+        };
         // the flow log's `door` line (super::super::obs), written when the exchange ends — any return
         let mut door = DoorLog::new(root, head, did);
         let Some(link) = self.link_of(root) else {
@@ -527,18 +564,51 @@ impl Hub {
             let _ = up.send((OP_BIN, proto::mux(proto::CLOSE, id, &[])));
         });
         let mut pending: Option<Vec<u8>> = hsts.map(|_| vec![]);
-        while let Some(Some(chunk)) = rx.recv().await {
-            door.saw(&chunk);
-            if let (Some(mut hb), Some(h)) = (pending.take(), hsts) {
-                hb.extend_from_slice(&chunk);
-                match stamp_hsts(&hb, h) {
-                    Some(out) => wr.write_all(&out).await?,
-                    None if hb.len() > wsio::MAX_HEAD => wr.write_all(&hb).await?,
-                    None => pending = Some(hb),
-                }
-                continue;
+        // The root's first answer bytes are held until its status line + the start of its body are in: the
+        // bridge's own "app not answering" (502 `bifrost: upstream …`, the app starting right after the link) is
+        // replaced; everything else goes on unchanged. A websocket upgrade is never touched.
+        let mut probe: Option<Vec<u8>> = (!upgrade).then(Vec::new);
+        loop {
+            let (chunk, ended) = match rx.recv().await {
+                Some(Some(c)) => (c, false),
+                _ => (vec![], true),
+            };
+            if !chunk.is_empty() {
+                door.saw(&chunk);
             }
-            if wr.write_all(&chunk).await.is_err() {
+            let chunk = match probe.take() {
+                Some(mut pb) => {
+                    pb.extend_from_slice(&chunk);
+                    match bridge_app_down(&pb, ended) {
+                        None => {
+                            probe = Some(pb);
+                            continue;
+                        }
+                        Some(true) => {
+                            count("relay.starting");
+                            door.st = 503;
+                            door.why = "starting";
+                            let _ = wr.write_all(&self.starting_reply(wants_page, head_only)).await;
+                            break;
+                        }
+                        Some(false) => pb,
+                    }
+                }
+                None => chunk,
+            };
+            if !chunk.is_empty() {
+                if let (Some(mut hb), Some(h)) = (pending.take(), hsts) {
+                    hb.extend_from_slice(&chunk);
+                    match stamp_hsts(&hb, h) {
+                        Some(out) => wr.write_all(&out).await?,
+                        None if hb.len() > wsio::MAX_HEAD => wr.write_all(&hb).await?,
+                        None => pending = Some(hb),
+                    }
+                } else if wr.write_all(&chunk).await.is_err() {
+                    break;
+                }
+            }
+            if ended {
                 break;
             }
         }
@@ -865,6 +935,26 @@ pub fn stun_receiver_ufrag(msg: &[u8]) -> Option<String> {
 }
 
 /// Insert HSTS after the status line once the response head is complete.
+/// Is this the root bridge's own answer for "the app does not answer" (ap.rs: `502 Bad Gateway`, body
+/// `bifrost: upstream <addr>: <error>`)? `None` = not enough bytes yet to tell (and the stream goes on).
+fn bridge_app_down(buf: &[u8], ended: bool) -> Option<bool> {
+    const MARK: &[u8] = b"bifrost: upstream ";
+    let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
+        return (ended || buf.len() > wsio::MAX_HEAD).then_some(false);
+    };
+    if !(buf.starts_with(b"HTTP/1.") && buf.get(8..13) == Some(b" 502 ")) {
+        return Some(false);
+    }
+    let body = &buf[end + 4..];
+    if body.len() >= MARK.len() {
+        Some(body.starts_with(MARK))
+    } else if ended {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 fn stamp_hsts(head: &[u8], hsts: &str) -> Option<Vec<u8>> {
     let end = head.windows(4).position(|w| w == b"\r\n\r\n")?;
     let line = head.windows(2).position(|w| w == b"\r\n")?;
