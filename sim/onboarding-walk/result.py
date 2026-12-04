@@ -29,6 +29,7 @@ BREAKS = {  # spec rev 2 §2, and what the walk found since
     "9": "phone lost its sign-in after pairing (observe only)",
     "10": "NEW (walk, 3 Dec): root.sh:433 unsets YGG_UPSTREAM_API_KEY before :618 writes brain.env — the brain has no model key, no message is ever answered (step 8; 1.1.0, 1.1.1, 1.1.2)",
     "10b": "root.sh:441 skips the model step on re-run/--update when brain.env already has a base URL without a key — a 1.1.1 box updated to 1.1.3 still has no key (step B.use; 1.1.3)",
+    "13": "the desktop door's 'continue here' QR carries no session hand-off token — scanning it on a phone hits /login instead of landing signed in (step 8; 1.1.4)",
 }
 
 

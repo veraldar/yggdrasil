@@ -159,7 +159,7 @@ ALL=(ow-files ow-pebble ow-vps ow-box ow-home ow-phone)
 TRUNK_ARGS_DEFAULT="--name $TRUNK_NAME --rp-id $DOMAIN --behind-proxy --bind $LIP_BOX --trusted-proxy $LIP_VPS/32 --self-signed --no-firewall --no-auto-updates -y"
 TRUNK_ARGS=${TRUNK_ARGS_SET:-$TRUNK_ARGS_DEFAULT}
 # Budgets (spec §4), seconds
-declare -A BUDGET=([sig]=10 [1]=40 [2]=10 [3]=70 [4]=5 [5]=5 [6]=20 [7]=20 [8]=15 [9]=30 [live]=5
+declare -A BUDGET=([sig]=10 [1]=40 [2]=10 [3]=70 [4]=5 [5]=5 [6]=20 [7]=20 [8]=75 [9]=30 [live]=5
   [morning]=60 [A]=45 [B.update]=70 [B.line]=20 [B.use]=20 [R.rejoin]=120 [R.signin]=20)
 declare -A TITLE=([sig]="signatures" [1]="trunk" [2]="claim" [3]="computer" [4]="honest status" [5]="hand-off"
   [6]="account" [7]="phone's line" [8]="real use" [9]="leave and come back" [live]="live match"
@@ -387,7 +387,7 @@ JSON
   cp "$STATE/ca.pem" "$STATE/phone/ca.pem"
   dx ow-phone sh -c 'mkdir -p $HOME/.pki/nssdb && certutil -d sql:$HOME/.pki/nssdb -N --empty-password &&
     certutil -d sql:$HOME/.pki/nssdb -A -t "C,," -n walk-test-ca -i /walk/state/ca.pem &&
-    for p in phone-f; do d=/walk/state/browsers/$p; mkdir -p $d && certutil -d sql:$d -N --empty-password &&
+    for p in phone-f phone-hf; do d=/walk/state/browsers/$p; mkdir -p $d && certutil -d sql:$d -N --empty-password &&
       certutil -d sql:$d -A -t "C,," -n walk-test-ca -i /walk/state/ca.pem; done' || { echo "phone CA failed"; exit 2; }
   # the computer: the owner's user, the model's address (the scripted model, outside), the test signers + pty helper
   docker cp "$STATE/signers" ow-home:/opt/test-signers >/dev/null && dx ow-home chmod 644 /opt/test-signers
@@ -739,6 +739,61 @@ if want 8; then
       "$(pj error)$( [ "$(pj turn)" = true ] && echo "\"$WORD\" answered in $(pj reply_ms) ms" || echo "$(pj turn_error)") · the computer's brain.env holds a model key: $([ "${KEYED:-0}" -ge 1 ] 2>/dev/null && { [ "${MOCKKEY:-0}" -ge 1 ] && echo 'yes (the walk'"'"'s mock key)' || echo 'yes, NOT the mock key'; } || echo NO)" \
       "log/8-$w.log" $(pj shots | tr -d '[],"')
   done
+  # break #13 (4 Dec owner live test): desktop walks the tree door → "continue here" QR → phone scans it
+  # and MUST land in a live session with no /login prompt (single-use, member role, no escalation; existing
+  # admin phone keeps admin role).
+  phone 8-desktop-login login desktop "$ORIGIN/"; rc_dl=$?
+  phone 8-door-qr1 door-qr desktop; rc_q1=$?
+  QR1_PNG=$(pj qr_png); QR1_URL=''
+  [ -n "$QR1_PNG" ] && [ -f "$STATE/phone/$QR1_PNG" ] && QR1_URL=$(zbarimg --raw -q "$STATE/phone/$QR1_PNG" 2>/dev/null | tr -d '\r\n')
+  st=red
+  if [ "$rc_dl" = 0 ] && [ "$rc_q1" = 0 ] && printf '%s' "$QR1_URL" | grep -qE "^$ORIGIN/pair#.*t=bfnp-.*door=v1\.en\.short"; then st=green; fi
+  QR1_SAFE=$(printf '%s' "$QR1_URL" | sed 's/t=bfnp-[^&]*/t=bfnp-<redacted>/')
+  check 8 8.handoff.qr "$st" 13 \
+    "desktop door's 'continue here' QR carries a single-use hand-off token + door answers (/pair#v=2&t=bfnp-…&door=v1.en.short)" \
+    "desktop login=$rc_dl · qr=$rc_q1 · decoded=${QR1_SAFE:-(none)}" log/8-door-qr1.log ${QR1_PNG:+phone/$QR1_PNG}
+  if [ -n "$QR1_URL" ]; then
+    phone 8-scan-c scan-handoff phone-h "$QR1_URL" fresh; rc_sc=$?
+    check 8 8.handoff.chromium "$([ $rc_sc = 0 ] && echo green || echo red)" 13 \
+      "Chromium (Pixel 7) scans the desktop door QR → lands signed in (member, no /login, no escalation, pinned → MAIN)" \
+      "$(pj error)landed=$(pj landed) · hit_login=$(pj hit_login) · role=$(pj me.device.role) · esc=$(pj escalation) · pinned=$(pj pinned) · main=$(pj reached_main)" \
+      log/8-scan-c.log $(pj shots | tr -d '[],"')
+    # Single-use: a second scan of the same QR must be rejected (410 used, no cookie)
+    phone 8-scan-reuse scan-handoff phone-h2 "$QR1_URL" reuse; rc_re=$?
+    check 8 8.handoff.reuse "$([ $rc_re = 0 ] && echo green || echo red)" 13 \
+      "a second scan of the same door hand-off QR is refused (410 used, no session cookie)" \
+      "$(pj error)redeem=$(pj redeem.status)/$(pj redeem.body.why) · burned=$(pj burned) · cookie=$(pj has_device_cookie)" \
+      log/8-scan-reuse.log $(pj shots | tr -d '[],"')
+  else
+    check 8 8.handoff.chromium red 13 "Chromium (Pixel 7) scans the desktop door QR → lands signed in (no /login)" "no QR decoded from desktop door" log/8-door-qr1.log
+    check 8 8.handoff.reuse red 13 "a second scan of the same door hand-off QR is refused (410 used)" "no QR decoded from desktop door" log/8-door-qr1.log
+  fi
+  # Fresh Firefox phone scan on a newly minted desktop door QR
+  phone 8-door-qr2 door-qr desktop; rc_q2=$?
+  QR2_PNG=$(pj qr_png); QR2_URL=''
+  [ -n "$QR2_PNG" ] && [ -f "$STATE/phone/$QR2_PNG" ] && QR2_URL=$(zbarimg --raw -q "$STATE/phone/$QR2_PNG" 2>/dev/null | tr -d '\r\n')
+  if [ -n "$QR2_URL" ]; then
+    phone 8-scan-f scan-handoff phone-hf "$QR2_URL" fresh; rc_sf=$?
+    check 8 8.handoff.firefox "$([ $rc_sf = 0 ] && echo green || echo red)" 13 \
+      "Firefox (phone size) scans the desktop door QR → lands signed in (member, no /login, no escalation, pinned → MAIN)" \
+      "$(pj error)landed=$(pj landed) · hit_login=$(pj hit_login) · role=$(pj me.device.role) · esc=$(pj escalation) · pinned=$(pj pinned) · main=$(pj reached_main)" \
+      log/8-scan-f.log $(pj shots | tr -d '[],"')
+  else
+    check 8 8.handoff.firefox red 13 "Firefox (phone size) scans the desktop door QR → lands signed in (no /login)" "no QR decoded from desktop door" log/8-door-qr2.log
+  fi
+  # Already-signed-in owner phone (admin from step 2) scans a desktop door QR → no /login, keeps admin role, token consumed
+  phone 8-door-qr3 door-qr desktop; rc_q3=$?
+  QR3_PNG=$(pj qr_png); QR3_URL=''
+  [ -n "$QR3_PNG" ] && [ -f "$STATE/phone/$QR3_PNG" ] && QR3_URL=$(zbarimg --raw -q "$STATE/phone/$QR3_PNG" 2>/dev/null | tr -d '\r\n')
+  if [ -n "$QR3_URL" ]; then
+    phone 8-scan-existing scan-handoff phone "$QR3_URL" existing; rc_ex=$?
+    check 8 8.handoff.existing "$([ $rc_ex = 0 ] && echo green || echo red)" 13 \
+      "an already-signed-in owner phone scans the door QR → no /login, keeps its existing admin session (not downgraded)" \
+      "$(pj error)landed=$(pj landed) · hit_login=$(pj hit_login) · role=$(pj me.device.role) · same_device=$(pj same_device) · already=$(pj already_signed_in)" \
+      log/8-scan-existing.log $(pj shots | tr -d '[],"')
+  else
+    check 8 8.handoff.existing red 13 "an already-signed-in owner phone scans the door QR → keeps its existing admin session" "no QR decoded from desktop door" log/8-door-qr3.log
+  fi
   step_end
   if [ "$LIVE" = 1 ] && [ -z "$STEP" ]; then
     step_begin live
