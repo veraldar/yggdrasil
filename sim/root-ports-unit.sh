@@ -1034,6 +1034,39 @@ PY
       ok "pty re-run remembered VOICE_ENABLED=0 without re-prompting"
     else bad "pty re-run remembered VOICE_ENABLED=0: rc=$rc — $(tail -5 "$C/y1b.log" | tr '\n' ' ')"; fi
 
+    # 1c. A run nobody could be asked in (no terminal, -y) remembers nothing: the next run at a terminal still asks
+    run new "$C/d4" >"$C/y4.log" 2>&1; rc=$?
+    if [ $rc = 0 ] && [ -z "$(cget "$C/d4" VOICE_ENABLED)" ] && grep -qa -- "--voice" "$C/y4.log" && ! grep -qaE "^ *voice: +ready" "$C/y4.log"; then
+      ok "no terminal: VOICE_ENABLED stays unset (not a decision), the last word names the --voice command"
+    else bad "no terminal: rc=$rc VOICE_ENABLED='$(cget "$C/d4" VOICE_ENABLED)' — $(tail -4 "$C/y4.log" | tr '\n' ' ')"; fi
+    python3 - "$C/rel-new/root/install/root.sh" "$C/d4" "$C/home" "$C/y4b.log" <<'PY'
+import os, pty, re, select, sys, time
+root_sh, d, home, logp = sys.argv[1:5]
+env = {k: v for k, v in os.environ.items() if not k.startswith("YGG_")}
+env.update(HOME=home, XDG_CONFIG_HOME=home + "/.config", XDG_DATA_HOME=home + "/.local/share",
+           YGG_ROOT_APP_WAIT="20", RPU_LINK="up 0.3", YGG_ROOT_LINK_WAIT="30")
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvpe("bash", ["bash", "-c", 'printf "" | exec bash "$1" --dir "$2" --trunk http://127.0.0.1:9', "x", root_sh, d], env)
+buf, sent, t0 = b"", False, time.time()
+while time.time() - t0 < 120:
+    r, _, _ = select.select([fd], [], [], 0.5)
+    if r:
+        try: chunk = os.read(fd, 4096)
+        except OSError: break
+        if not chunk: break
+        buf += chunk
+        txt = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", buf.decode(errors="replace")).replace("\r", "")
+        if not sent and re.search(r"Install voice\? \[Y/n\]: $", txt[-300:]):
+            time.sleep(0.15); os.write(fd, b"n\n"); sent = True
+_, st = os.waitpid(pid, 0)
+open(logp, "wb").write(buf)
+sys.exit(os.waitstatus_to_exitcode(st) if sent else 99)
+PY
+    rc=$?
+    if [ $rc = 0 ] && [ "$(cget "$C/d4" VOICE_ENABLED)" = 0 ]; then ok "the terminal run after it asked, and 'n' is remembered as a decision"
+    else bad "terminal run after an unasked one: rc=$rc (99 = it never asked) VOICE_ENABLED='$(cget "$C/d4" VOICE_ENABLED)'"; fi
+
     # 2. Interactive PTY (no -y): Enter (default Y) chooses voice; the pip index is unreachable (PIP_NO_INDEX), so the install
     #    cannot complete: it is said, nothing is wired (no dead mic), and the last word is not "ready"
     python3 - "$C/rel-new/root/install/root.sh" "$C/d2" "$C/home" "$C/model.env" "$C/y2.log" <<'PY'

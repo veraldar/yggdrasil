@@ -652,6 +652,7 @@ CONF_VOICE=$(confget VOICE_ENABLED)
 CONF_VOICE_URL=$(confget VOICE_URL)
 VOICE_ENABLED=0
 VOICE_URL=''
+VOICE_ASKED=1   # 0 = nobody was asked (no terminal, -y): nothing is remembered, the next run at a terminal asks
 if [ "$VOICE_FLAG" = no ]; then
   VOICE_ENABLED=0
   SKIP="${SKIP}voice,livekit,agent,"
@@ -678,7 +679,7 @@ elif [ $YES = 0 ] && model_input; then
     *) VOICE_ENABLED=0 ;;
   esac
 else
-  VOICE_ENABLED=0
+  VOICE_ENABLED=0 VOICE_ASKED=0
   say "voice not installed (no terminal to ask in) — to add it: $(again --voice)"
 fi
 [ "${MODEL_FD:-}" = 8 ] && { exec 8<&-; MODEL_FD=''; }
@@ -1323,7 +1324,7 @@ SUP=$(pick_supervisor)
   echo "# yggdrasil-root — written by root.sh; re-runs read it (pass an option to change a value)"
   echo "TRUNK=$TRUNK"; echo "PIN=$PIN"; echo "NAME=$NAME"; echo "ROOT_ID=$ROOT_ID"; echo "BRAIN_PORT=$BRAIN_PORT"
   echo "APP_PORT=$APP_PORT"; echo "BRIDGE_PORT=$BRIDGE_PORT"; echo "LIB_PORT=$LIB_PORT"; echo "CCLIVE_PORT=$CCLIVE_PORT"
-  echo "VOICE_ENABLED=$VOICE_ENABLED"
+  if [ "$VOICE_ASKED" = 1 ] || [ -n "${CONF_VOICE:-}" ]; then echo "VOICE_ENABLED=$VOICE_ENABLED"; else echo "VOICE_ENABLED="; fi
   if [ "$VOICE_ENABLED" = 1 ]; then
     [ -n "$VOICE_URL" ] && echo "VOICE_URL=$VOICE_URL"
     echo "VOICE_PORT=$VOICE_PORT"; echo "AGENT_PORT=$AGENT_PORT"
