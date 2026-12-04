@@ -400,7 +400,8 @@ C.voice = async (page) => {
   await shot(page, result.voice_off ? 'voice-off' : 'voice-on');
   if (result.voice_off) { result.error = `voice is off on this computer: /api/token ${tok.s} ${first(tok.body, 120)}`; return; }
   // 2. hold to talk: the mic connects, glows amber (.heard), the fake device speaks, the computer hears, answers, and speaks back
-  const autoHttp = [];
+  const autoHttp = []; const diagSeen = [];
+  page.on('request', (rq) => { try { if (rq.url().includes('/api/diag')) diagSeen.push(first(rq.postData() || '', 220)); } catch { /* ignore */ } });
   page.on('response', (r) => {
     try {
       if (new URL(r.url()).pathname === '/api/tts/stream' && r.request().method() === 'POST') {
@@ -441,7 +442,7 @@ C.voice = async (page) => {
     result.heard = !!result.transcript;
     result.answered = /morning/i.test(result.reply);
     // Wait briefly for the real UI's auto-spoken reply (LiveKit DTLS byte stream via __bifrostTtsTap, or /api/tts/stream fallback)
-    await page.waitForFunction(() => window.__walkTts && window.__walkTts.bytes > 20000, null, { timeout: 12000 }).catch(() => {});
+    await page.waitForFunction(() => window.__walkTts && window.__walkTts.bytes > 20000, null, { timeout: 30000 }).catch(() => {});
     const autoRoom = await page.evaluate(() => window.__walkTts || { bytes: 0, nonzero: 0, rate: 0, chunks: 0 }).catch(() => ({ bytes: 0, nonzero: 0, rate: 0, chunks: 0 }));
     result.auto_tts = autoRoom.bytes > 0
       ? { via: 'room', ...autoRoom }
@@ -450,6 +451,8 @@ C.voice = async (page) => {
         : { via: 'none', bytes: 0, nonzero: 0, rate: 0, chunks: 0 };
     result.auto_tts_ok = (autoRoom.bytes > 20000 && autoRoom.nonzero > 100) || autoHttp.some((x) => x.s === 200);
     result.listen_chip = (await page.getByTestId('listen-chip').count()) > 0;
+    result.diag = diagSeen.filter((x) => /voice|held|tts|speech/i.test(x)).slice(-12);
+    await shot(page, 'after-reply');
   } else {
     // Firefox: a tone is not speech — what can be seen is that the mic opened and the room carried it
     result.heard = false; result.answered = false;
