@@ -861,12 +861,13 @@ if want 8v; then
     "rc $VRC · $(printf '%s' "$VT" | grep -m1 -E '^ *voice: ' | cut -c1-140 || true)" log/8v-install.log
   VPORT=$(home "sed -n 's/^VOICE_PORT=//p' ~/.local/share/yggdrasil-root/root.conf 2>/dev/null")
   LPORT=$(home "sed -n 's/^LK_PORT=//p' ~/.local/share/yggdrasil-root/root.conf 2>/dev/null")
+  APORT=$(home "sed -n 's/^AGENT_PORT=//p' ~/.local/share/yggdrasil-root/root.conf 2>/dev/null")
   VUP=$([ -n "$VPORT" ] && home "curl -fsS -m 3 http://127.0.0.1:$VPORT/healthz" 2>/dev/null | head -c 80)
   LUP=$([ -n "$LPORT" ] && home "curl -fsS -m 3 http://127.0.0.1:$LPORT/" 2>/dev/null | head -c 20)
-  AUP=$(home "pgrep -f '[a]gent/venv/bin/python agent.py start' >/dev/null && echo up" 2>/dev/null)
-  st=red; [ -n "$VUP" ] && [ -n "$LUP" ] && [ "$AUP" = up ] && st=green
+  AUP=$([ -n "$APORT" ] && home "curl -fsS -m 3 http://127.0.0.1:$APORT/" 2>/dev/null | head -c 20)
+  st=red; [ -n "$VUP" ] && [ -n "$LUP" ] && [ -n "$AUP" ] && st=green
   check 8v 8v.services "$st" "" "the speech server, LiveKit and the voice agent run on the computer" \
-    "speech server :${VPORT:-?} ${VUP:-down} · livekit :${LPORT:-?} ${LUP:-down} · agent ${AUP:-down}" log/8v-install.log
+    "speech server :${VPORT:-?} ${VUP:-down} · livekit :${LPORT:-?} ${LUP:-down} · agent :${APORT:-?} ${AUP:-down}" log/8v-install.log
   for w in phone-c phone-f; do
     phone "8v-$w" voice "$w"; rc=$?
     eng=$([ $w = phone-f ] && echo Firefox || echo Chromium); sfx=$([ $w = phone-f ] && echo firefox || echo chromium)
@@ -883,6 +884,9 @@ if want 8v; then
     check 8v "8v.tts.$sfx" "$([ "$(pj tts_ok)" = true ] && [ "$(pj tts_failed_note)" != true ] && echo green || echo red)" "" \
       "$eng: a reply's audio comes from the computer's speech server (POST /api/tts/stream: audio bytes over the pinned channel)" \
       "status $(pj tts.s) · $(pj tts.ct) · $(pj tts.bytes) bytes · rate $(pj tts.rate) · $(pj tts.ms) ms" "log/8v-$w.log"
+  done
+  for _lf in voice agent livekit app bridge; do
+    home "cat ~/.local/share/yggdrasil-root/log/$_lf.log 2>/dev/null" >"$STATE/log/8v-home-$_lf.log" || true
   done
   step_end
 fi

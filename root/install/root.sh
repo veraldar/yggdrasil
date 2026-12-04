@@ -973,6 +973,7 @@ OPENCODE_URL=http://127.0.0.1:$BRAIN_PORT
 SPEACHES_URL=${SPEACHES_URL:-http://127.0.0.1:$VOICE_PORT/v1}
 APP_URL=http://127.0.0.1:$APP_PORT
 AGENT_HTTP_PORT=$AGENT_PORT
+AGENT_TTS=off
 EOF
         AGENT_SVC_ON=1
       fi
@@ -1544,15 +1545,16 @@ if [ $START = 0 ]; then   # nothing runs, so nothing is linked: no "This compute
   line
   exit 0
 fi
-# voice: the last word is true too — "ready" only when the speech server and LiveKit answer
+# voice: the last word is true too — "ready" only when speech server, LiveKit, and the registered voice agent all answer
 VOICE_LINE="not installed — to add it (about 1 GB, a few minutes): $(again --voice)"
 if [ "$VOICE_READY" = 1 ]; then
   VOICE_LINE="installed, still starting — the phone's mic works once it answers (logs: $LOG)"
-  for _i in $(seq 1 30); do
-    _vs=0 _ls=0
+  for _i in $(seq 1 "${YGG_ROOT_VOICE_WAIT:-45}"); do
+    _vs=0 _ls=0 _as=0
     if [ -n "$VOICE_URL" ]; then _vs=1; elif curl -fsS -m 2 -o /dev/null "http://127.0.0.1:$VOICE_PORT/healthz" 2>/dev/null; then _vs=1; fi
     curl -fsS -m 2 -o /dev/null "http://127.0.0.1:$LK_PORT/" 2>/dev/null && _ls=1
-    [ $_vs = 1 ] && [ $_ls = 1 ] && { VOICE_LINE="ready — press and hold the mic on your phone. Whisper listens and Piper speaks, here on this computer"; break; }
+    curl -fsS -m 2 -o /dev/null "http://127.0.0.1:$AGENT_PORT/" 2>/dev/null && _as=1
+    [ $_vs = 1 ] && [ $_ls = 1 ] && [ $_as = 1 ] && { VOICE_LINE="ready — press and hold the mic on your phone. Whisper listens and Piper speaks, here on this computer"; break; }
     sleep 1
   done
 elif [ "$VOICE_ENABLED" = 1 ]; then

@@ -184,7 +184,7 @@ run() { # WHICH(new|old) DIR ARGS… — root.sh of a fake release, bounded, no 
   local ma=(--upstream-env "${RPU_MODEL_FILE-$C/model.env}"); [ -n "${RPU_MODEL_FILE-x}" ] || ma=()
   [ -d "$C/rel-$which" ] || rel "$C/rel-$which" "$W/root-$which.sh"
   mkdir -p "$C/fakebin"; printf '#!/bin/sh\nexit 0\n' >"$C/fakebin/uv"; chmod 755 "$C/fakebin/uv"
-  ( cd "$C" && PATH="$C/fakebin:$PATH" HOME="$C/home" XDG_CONFIG_HOME="$C/home/.config" XDG_DATA_HOME="$C/home/.local/share" YGG_ROOT_APP_WAIT=20 \
+  ( cd "$C" && PATH="$C/fakebin:$PATH" HOME="$C/home" XDG_CONFIG_HOME="$C/home/.config" XDG_DATA_HOME="$C/home/.local/share" YGG_ROOT_APP_WAIT=20 YGG_ROOT_VOICE_WAIT=2 \
       RPU_LINK="${RPU_LINK:-up 0.3}" YGG_ROOT_LINK_WAIT="${RPU_LINK_WAIT:-30}" YGG_UPSTREAM_API_KEY="${YGG_UPSTREAM_API_KEY:-}" \
       timeout 200 bash "$C/rel-$which/root/install/root.sh" --dir "$d" --trunk http://127.0.0.1:9 ${ma[@]+"${ma[@]}"} -y "$@" ) </dev/null
 }

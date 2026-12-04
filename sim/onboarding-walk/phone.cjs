@@ -369,6 +369,9 @@ C.use = async (page, word, timeoutMs) => {
 //   voice <who>   (Chromium: a fake mic plays voice-hello.wav "good morning everyone"; Firefox: a sine tone only)
 C.voice = async (page) => {
   const words = who === 'phone-f' ? null : /morning/i;      // Firefox's fake mic cannot say words
+  const vlog = [];
+  page.on('console', (m) => { if (vlog.length < 40 && /voice|livekit|token|rtc|ptt|mic|err|fail|warn/i.test(m.text())) vlog.push(`${m.type()}: ${first(m.text(), 180)}`); });
+  page.on('pageerror', (e) => { if (vlog.length < 40) vlog.push(`pageerror: ${first(String(e), 180)}`); });
   await page.goto(ORIGIN + '/', { waitUntil: 'domcontentloaded', timeout: 30000 });
   await pickRoot(page);
   result.pinned = await page.waitForSelector('[data-testid="pin-state"][data-state="pinned"]', { timeout: 20000 }).then(() => true, () => false);
@@ -444,6 +447,7 @@ C.voice = async (page) => {
   });
   result.tts_ok = result.tts.s === 200 && result.tts.bytes > 20000 && result.tts.nonzero > 100;
   result.tts_failed_note = (await page.getByTestId('tts-failed').count()) > 0;
+  if (vlog.length) result.vlog = vlog;
   log(`mic: ${result.mic_moment ? 'asked once' : 'already allowed'} · held ${(result.hold_ms / 1000).toFixed(1)} s · heard "${result.transcript || '-'}" · answer "${result.reply || '-'}" · tts ${result.tts.s} ${result.tts.bytes} B ${result.tts.ct}`);
   result.ok = words ? (result.heard && result.answered && result.tts_ok) : (result.mic_opened && result.tts_ok);
 };
