@@ -845,8 +845,17 @@ fi
 
 if want_u B.update; then
   step_begin B.update
-  UCMD=${UPDATE_CMD:-bash "$HH/.local/share/yggdrasil/release/$FROM_VER/root/install/root.sh" --update}
-  note "Path B (box update v$FROM_VER → v$VER): running the documented update line on a pty: $UCMD"
+  if [ -n "${UPDATE_CMD:-}" ]; then
+    UCMD=$UPDATE_CMD
+  elif [ "$REALSTAMP" = 0 ]; then
+    # Published vOLD root.sh trusts only the real release key and refuses YGG_RELEASE_TEST_SIGNERS; for a
+    # test-signed candidate use its own piped root.sh --update from ow-files (:8000, unaffected by the :443 hold).
+    # Real-signed releases (REALSTAMP=1) run vOLD's exact documented update line below.
+    UCMD="curl -fsSL $FILES/releases/download/v$VER/root.sh | bash -s -- --update"
+  else
+    UCMD="bash \"$HH/.local/share/yggdrasil/release/$FROM_VER/root/install/root.sh\" --update"
+  fi
+  note "Path B (box update v$FROM_VER → v$VER): running on a pty: $UCMD"
   OLD_SUP=$(home "cat ~/.local/share/yggdrasil-root/run/supervise.pid 2>/dev/null" || true)
   OLD_BR=$(dx ow-home pgrep -f 'bifrost-net.*bridge' 2>/dev/null | head -1 || true)
   rm -f "$STATE/log/B-update.done"
