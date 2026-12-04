@@ -53,6 +53,7 @@ import {
   parseDoorHash,
   parseDoorStep,
 } from '@/lib/tree-first';
+import { voiceOff, voiceProbe } from '@/lib/voice-token';
 
 type Step = 'idle' | DoorStep | 'down';
 
@@ -79,6 +80,7 @@ const UI = {
     here: 'continue here',
     retry: 'hold the tree to try again',
     opening: 'opening main…',
+    plantedNoVoice: 'ready. this is main, your main conversation. type below.',
     why: 'why these names?',
     hear: 'hear it',
     watch: 'watch it · 15 s',
@@ -111,6 +113,7 @@ const UI = {
     here: 'continuer ici',
     retry: "maintenez l'arbre pour réessayer",
     opening: 'ouverture de main…',
+    plantedNoVoice: "c'est prêt. voici main, votre conversation principale. écrivez en dessous.",
     why: 'pourquoi ces noms ?',
     hear: 'écouter',
     watch: 'voir · 15 s',
@@ -369,6 +372,7 @@ export function Door() {
     }
     const brainLine = brainLineOf(b);
     warmLines([brainLine, 'pair', 'planted'], langRef.current);
+    void voiceProbe();
     const desk = live.current.desktop;
     if (desk) void makeQr(b, s);
     void speak([...first, brainLine, ...(desk ? ['pair'] : [])]);
@@ -545,8 +549,12 @@ export function Door() {
     burnHandoff();
     stopLine();
     chain.current++;
-    void say('planted', lang);
-    setSay1(line('planted', lang));
+    if (voiceOff()) {
+      setSay1(UI[lang].plantedNoVoice);
+    } else {
+      void say('planted', lang);
+      setSay1(line('planted', lang));
+    }
     try {
       if (!mainRef.current) seedMain({ lang, style: style || 'short' });
       const { id } = await mainRef.current!;

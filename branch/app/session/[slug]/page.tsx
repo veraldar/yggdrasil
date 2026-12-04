@@ -3452,11 +3452,18 @@ export default function SessionView({
         </div>
       )}
 
-      {speech.failed && (
-        <p className="mt-2 text-xs text-[var(--oz-dim)]" data-testid="tts-failed" role="status">
-          {TTS_FAILED_NOTE[firstLang]}
-        </p>
-      )}
+      {speech.failed &&
+        (voiceNa ? (
+          <VoiceOffNote
+            lang={firstLang}
+            testId="tts-failed"
+            className="mt-2 space-y-1 text-xs text-[var(--oz-dim)]"
+          />
+        ) : (
+          <p className="mt-2 text-xs text-[var(--oz-dim)]" data-testid="tts-failed" role="status">
+            {TTS_FAILED_NOTE[firstLang]}
+          </p>
+        ))}
 
       {speech.phase === 'loading' && (
         <div className="oz-deck oz-tick oz-fade">

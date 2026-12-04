@@ -877,13 +877,19 @@ if want 8v; then
         "$eng: voice is on for the phone and the browser gives it a microphone (a tone only: Firefox cannot play a WAV, so no transcript here)" \
         "$(pj error)voice_off=$(pj voice_off) · mic device=$(pj mic_opened) · /api/token $(pj token.s)" "log/8v-$w.log" $(pj shots | tr -d '[],"')
     else
-      check 8v "8v.mic.$sfx" "$([ "$(pj heard)" = true ] && [ "$(pj answered)" = true ] && echo green || echo red)" "" \
-        "$eng: hold the mic, say \"good morning everyone\" (fake mic + WAV): the phone shows what it heard and the computer answers" \
-        "$(pj error)heard \"$(pj transcript)\" · answer \"$(pj reply)\" in $(pj reply_ms) ms · /api/token $(pj token.s)" "log/8v-$w.log" $(pj shots | tr -d '[],"')
+      check 8v "8v.mic.$sfx" "$([ "$(pj mic_live)" = true ] && [ "$(pj heard)" = true ] && [ "$(pj answered)" = true ] && echo green || echo red)" "" \
+        "$eng: hold the mic, say \"good morning everyone\" (fake mic + WAV): the mic glows heard, the phone shows what it heard, and the computer answers" \
+        "$(pj error)live=$(pj mic_live) · heard \"$(pj transcript)\" · answer \"$(pj reply)\" in $(pj reply_ms) ms · /api/token $(pj token.s)" "log/8v-$w.log" $(pj shots | tr -d '[],"')
     fi
-    check 8v "8v.tts.$sfx" "$([ "$(pj tts_ok)" = true ] && [ "$(pj tts_failed_note)" != true ] && echo green || echo red)" "" \
-      "$eng: a reply's audio comes from the computer's speech server (POST /api/tts/stream: audio bytes over the pinned channel)" \
-      "status $(pj tts.s) · $(pj tts.ct) · $(pj tts.bytes) bytes · rate $(pj tts.rate) · $(pj tts.ms) ms" "log/8v-$w.log"
+    if [ $w = phone-f ]; then
+      check 8v "8v.tts.$sfx" "$([ "$(pj tts_ok)" = true ] && [ "$(pj tts_failed_note)" != true ] && echo green || echo red)" "" \
+        "$eng: a reply's audio comes from the computer's speech server (POST /api/tts/stream: audio bytes over the pinned channel)" \
+        "status $(pj tts.s) · $(pj tts.ct) · $(pj tts.bytes) bytes · rate $(pj tts.rate) · $(pj tts.ms) ms" "log/8v-$w.log"
+    else
+      check 8v "8v.tts.$sfx" "$([ "$(pj auto_tts_ok)" = true ] && [ "$(pj tts_ok)" = true ] && [ "$(pj tts_failed_note)" != true ] && echo green || echo red)" "" \
+        "$eng: the spoken answer is auto-spoken by the app (over the voice room or /api/tts/stream) with real PCM audio bytes" \
+        "auto=$(pj auto_tts.via):$(pj auto_tts.bytes)B · direct=$(pj tts.s) $(pj tts.ct) $(pj tts.bytes)B · rate $(pj tts.rate) · $(pj tts.ms) ms" "log/8v-$w.log"
+    fi
   done
   for _lf in voice agent livekit app bridge; do
     home "cat ~/.local/share/yggdrasil-root/log/$_lf.log 2>/dev/null" >"$STATE/log/8v-home-$_lf.log" || true

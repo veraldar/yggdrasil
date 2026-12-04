@@ -84,6 +84,15 @@ function withTtsGenerationLock(
 }
 
 const BASE = process.env.SPEACHES_URL || '';
+
+function installCmd(): string {
+  const trunk = (process.env.BIFROST_TRUNK_URL || process.env.BIFROST_PUBLIC_URL || '')
+    .trim()
+    .replace(/\/+$/, '');
+  return trunk
+    ? `curl -fsSL ${trunk}/install/root.sh | bash -s -- --voice`
+    : 'bash root.sh --voice';
+}
 const MODEL_FR = process.env.TTS_MODEL_FR || 'mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-bf16';
 const VOICE_FR = process.env.TTS_VOICE_FR || 'serena';
 // English: Kokoro-82M — native English female/male voices (lang codes are
@@ -93,7 +102,16 @@ const VOICE_EN = process.env.TTS_VOICE_EN || 'af_heart';
 const LANG_EN = process.env.TTS_LANG_EN || 'a';
 
 export async function POST(req: Request) {
-  if (!BASE) return NextResponse.json({ error: 'SPEACHES_URL not configured' }, { status: 500 });
+  if (!BASE) {
+    return NextResponse.json(
+      {
+        error: 'voice-unavailable',
+        why: 'voice is not installed on this computer',
+        fix: installCmd(),
+      },
+      { status: 503, headers: { 'Cache-Control': 'no-store' } }
+    );
+  }
   try {
     const { text, lang, seed, sid } = (await req.json()) as {
       text?: string;
