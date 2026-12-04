@@ -268,7 +268,7 @@ copy() { # copy SRC DEST MODE
   if [ -f "$2" ] && cmp -s "$1" "$2"; then return 0; fi
   cp "$1" "$2.new.$$"; chmod "$3" "$2.new.$$"; mv -f "$2.new.$$" "$2"; CHANGED=1
 }
-pid_alive() { [ -n "${1:-}" ] && kill -0 "$1" 2>/dev/null; }
+pid_alive() { [ -n "${1:-}" ] && kill -0 "$1" 2>/dev/null && ! grep -q '^State:[[:space:]]*Z' "/proc/$1/status" 2>/dev/null; }
 proc_args() { if [ -r "/proc/$1/cmdline" ]; then tr '\0' ' ' <"/proc/$1/cmdline"; else ps -p "$1" -o args= 2>/dev/null; fi; }
 
 # ------------------------------------------------------------------------------------ --update
@@ -833,7 +833,7 @@ loop wg '$BIN/run-wg'
 $(have app && echo "loop app '$BIN/run-app'")
 $(have librarian && echo "loop librarian '$BIN/run-librarian'")
 $(have cclive && echo "loop cclive '$BIN/run-cclive'")
-trap 'kill \$pids 2>/dev/null; rm -f "$RUN/supervise.pid"; exit 0' TERM INT HUP
+trap 'kill \$pids 2>/dev/null; [ "\$(cat "$RUN/supervise.pid" 2>/dev/null)" = "\$\$" ] && rm -f "$RUN/supervise.pid"; exit 0' TERM INT HUP
 wait
 EOF
 put "$BIN/start" 755 <<EOF
@@ -950,12 +950,17 @@ start_all() {
       say "started (launchd)"
       ;;
     nohup)
-      local p; p=$(cat "$RUN/supervise.pid" 2>/dev/null || true)
+      local p setsid_bin; p=$(cat "$RUN/supervise.pid" 2>/dev/null || true)
       if pid_alive "$p" && proc_args "$p" | grep -q "$BIN/supervise" && [ $CHANGED = 0 ]; then
         say "supervisor already running (pid $p)"
       else
-        [ -n "$p" ] && kill -TERM "$p" 2>/dev/null || true
-        nohup "$BIN/supervise" >/dev/null 2>&1 </dev/null &
+        if pid_alive "$p" && proc_args "$p" | grep -q "$BIN/supervise"; then
+          kill -TERM "$p" 2>/dev/null || true
+          for _ in $(seq 30); do pid_alive "$p" || break; sleep 0.1; done
+        fi
+        rm -f "$RUN/supervise.pid"
+        setsid_bin=$(command -v setsid 2>/dev/null || true)
+        nohup ${setsid_bin:+"$setsid_bin"} "$BIN/supervise" >/dev/null 2>&1 </dev/null &
         for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$RUN/supervise.pid" ] && break; sleep 0.2; done
         say "supervisor started (pid $(cat "$RUN/supervise.pid" 2>/dev/null || echo '?'), logs in $LOG)"
         [ $OS = wsl ] || warn "no systemd user session: after a reboot run $BIN/start (or root.sh again)"

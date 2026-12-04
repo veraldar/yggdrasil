@@ -433,6 +433,16 @@ PY
     key_where "$KEY" "$C/d1" "$C/t.log" "keyless Z AI healed via pty"
     grep -qx 'YGG_UPSTREAM_MODEL=glm-5.3' "$C/d1/brain.env" && grep -qx 'YGG_UPSTREAM_BASE_URL=https://api.z.ai/api/anthropic' "$C/d1/brain.env" &&
       ok "pty heal kept the existing model (glm-5.3) and provider URL" || bad "model lines changed: $(grep '^YGG_UPSTREAM_' "$C/d1/brain.env" | tr '\n' ' ')"
+    sleep 0.3
+    SUP_PID=$(cat "$C/d1/run/supervise.pid" 2>/dev/null || true)
+    SUP_SID=$([ -n "$SUP_PID" ] && ps -o sid= -p "$SUP_PID" 2>/dev/null | tr -d ' ' || true)
+    if [ -n "$SUP_PID" ] && kill -0 "$SUP_PID" 2>/dev/null && ! grep -q '^State:[[:space:]]*Z' "/proc/$SUP_PID/status" 2>/dev/null &&
+       [ "$SUP_SID" = "$SUP_PID" ] && grep -qa "supervisor started (pid $SUP_PID," "$C/t.log" &&
+       ! grep -q 'exited (129)' "$C/d1/log/"*.log 2>/dev/null; then
+      ok "nohup supervisor runs in its own session (pid=sid=$SUP_PID, no SIGHUP 129, pidfile intact)"
+    else
+      bad "nohup supervisor after pty close: pid=${SUP_PID:-?} sid=${SUP_SID:-?} log=$(grep 'supervisor started' "$C/t.log" | tail -1 | tr -d '\r') sighup=$(grep -c 'exited (129)' "$C/d1/log/"*.log 2>/dev/null | tr '\n' ' ')"
+    fi
     RPU_MODEL_FILE='' run new "$C/d1" >"$C/t2.log" 2>&1; rc=$?
     [ $rc = 0 ] && key_where "$KEY" "$C/d1" "$C/t2.log" "plain re-run after pty heal (no tty) keeps key" || bad "follow-up re-run failed (rc $rc)"
     ;;
