@@ -123,10 +123,7 @@ const subs = new Set<() => void>();
 import { ttsStream } from '@/lib/voice-tts';
 import { diagEvent } from '@/lib/diag';
 import { stripMarkers } from '@/lib/tree-first';
-import { type Segment } from '@/lib/mood-tags';
-import { MarkTable, dispatchMood, endMood, moodEvent } from '@/lib/mood-sync';
 import { buildSpeechRequest } from '@/lib/speech-request';
-import { FrameDecoder, FRAMING } from '@/lib/tts-frames';
 function set(patch: Partial<SpeechState>) {
   state = { ...state, ...patch };
   subs.forEach((f) => f());
@@ -175,59 +172,6 @@ let streamDone = false;
 let pendingSkip: number | null = null; // seek target beyond received audio
 let tickTimer: ReturnType<typeof setInterval> | null = null;
 let startedAt = 0;
-
-// ---- mood marks (vanta emotion sync): tags pinned to the audio, fired from the PLAYING element's
-// media clock. Sources: wrapper MARK frames (sample-exact) or the character-share estimate.
-const marks = new MarkTable();
-let moodSegs: Segment[] = []; // the reply's segments (the estimate needs their char offsets)
-let moodChars = 0; // length of the spoken text
-let moodEstSamples = 0; // the initial audio length guess, samples
-let framed = false; // this reply's body is v1 frames (a MARK source exists)
-let moodRaf = 0;
-let moodLeadSec = 0; // per-device output latency constant (localStorage oz-mood-lead-ms), default 0
-
-function moodLead(): number {
-  try {
-    const v = Number(localStorage.getItem('oz-mood-lead-ms'));
-    return Number.isFinite(v) && v > 0 && v < 2000 ? v / 1000 : 0;
-  } catch {
-    return 0;
-  }
-}
-
-/** the character-share estimate of every tag's place, against the audio length known so far */
-function reestimateMarks(): void {
-  if (framed || !moodSegs.length) return;
-  const total = streamDone ? totalReceived : Math.max(moodEstSamples, totalReceived);
-  marks.estimate(moodSegs, moodChars, total);
-}
-
-function moodLoop(): void {
-  moodRaf = 0;
-  if (state.phase === 'idle') return;
-  if (els && curIdx >= 0 && pieces[curIdx] && (state.phase === 'playing' || state.phase === 'paused')) {
-    const el = els[activeEl];
-    for (const m of marks.due(pieces, curIdx, el.currentTime, SAMPLE_RATE, moodLeadSec)) {
-      dispatchMood(moodEvent(m, SAMPLE_RATE, (pieces[curIdx].startSample + el.currentTime * SAMPLE_RATE) / SAMPLE_RATE));
-    }
-  }
-  if (typeof requestAnimationFrame === 'function') moodRaf = requestAnimationFrame(moodLoop);
-}
-
-function startMoodLoop(): void {
-  if (!moodRaf && marks.marks.length && typeof requestAnimationFrame === 'function') {
-    moodRaf = requestAnimationFrame(moodLoop);
-  }
-}
-
-function stopMoods(reason: string): void {
-  if (moodRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(moodRaf);
-  moodRaf = 0;
-  marks.clear();
-  moodSegs = [];
-  framed = false;
-  endMood(reason);
-}
 
 function setPhase(p: SpeechPhase) {
   if (state.phase !== p) set({ phase: p });
@@ -388,7 +332,6 @@ function playPiece(idx: number, offsetSec = 0): void {
     return;
   }
   void e0.play().then(() => {
-    startMoodLoop();
     if (state.phase === 'loading') {
       setPhase('playing');
       if (startedAt) {
@@ -482,28 +425,21 @@ function positionSamples(): number {
   return Math.round(state.positionSec * SAMPLE_RATE);
 }
 
-async function run(req: ReturnType<typeof buildSpeechRequest>, myGen: number): Promise<void> {
+async function run(text: string, myGen: number): Promise<void> {
   // any stream failure must land in stopSpeech, never strand 'loading':
   // the route holds the connection up to 10 min, a mid-stream death
   // otherwise looked exactly like the eternal "synthesizing…" of 09-30
   try {
     // over the trunk the reply's sound rides the voice room (lib/voice-tts.ts), else https
-    const res = await ttsStream(
-      { text: req.text, lang: msgLang, ...(req.segments ? { segments: req.segments, frames: true } : {}) },
-      abort!.signal
-    );
+    const res = await ttsStream({ text, lang: msgLang }, abort!.signal);
     if (!res.ok) throw new Error(`tts ${res.status}: ${(await res.text()).slice(0, 120)}`);
     SAMPLE_RATE = Number(res.headers.get('X-Sample-Rate')) || 24000;
     const reader = res.body!.getReader();
-    // a framed body (the wrapper understood `frames`): MARK frames place the tags in the audio
-    const decoder = req.segments && res.headers.get('X-Tts-Framing') === FRAMING ? new FrameDecoder() : null;
-    framed = !!decoder;
-    if (framed) marks.clear(); // sample-exact marks replace the guesses (nothing has played yet)
-    if (req.segments) {
-      diagEvent('tts', decoder ? 'mood marks: wrapper frames' : 'mood marks: character-share estimate (no frames)');
-    }
     let carry = new Uint8Array(0);
-    const feed = (value: Uint8Array) => {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (gen !== myGen) return;
+      if (done) break;
       const all = new Uint8Array(carry.length + value.length);
       all.set(carry);
       all.set(value, carry.length);
@@ -511,25 +447,8 @@ async function run(req: ReturnType<typeof buildSpeechRequest>, myGen: number): P
       carry = all.slice(usable);
       const int16 = new Int16Array(all.buffer, 0, usable / 2);
       if (int16.length) appendPcm(int16, myGen);
-    };
-    while (true) {
-      const { done, value } = await reader.read();
-      if (gen !== myGen) return;
-      if (done) break;
-      if (!decoder) {
-        feed(value);
-        continue;
-      }
-      for (const f of decoder.push(value)) {
-        if (f.type === 'pcm') feed(f.data);
-        else {
-          marks.add(f.mark.i, f.mark.sample, f.mark.emo, 'wrapper');
-          startMoodLoop();
-        }
-      }
     }
     streamDone = true;
-    reestimateMarks(); // the audio length is known now: re-anchor the estimates that have not fired
     if (pendingLen > 0) {
       const start = totalReceived - pendingLen;
       enqueuePiece(start, pendingLen);
@@ -578,14 +497,13 @@ function appendPcm(int16: Int16Array, myGen: number): void {
     enqueuePiece(start, pendingLen);
     pendingFloat = null;
     pendingLen = 0;
-    reestimateMarks(); // a piece is in: the estimate is corrected against the audio length known so far
   }
 }
 
 /** Start speaking `text` from the beginning (stops any current playback). */
 export function startSpeech(text: string, slug = ''): void {
-  const req = buildSpeechRequest(stripMarkers(text));
-  const clean = req.text;
+  // [mood] tags are never spoken: the voice gets the stripped text (lib/speech-request.ts)
+  const clean = buildSpeechRequest(stripMarkers(text)).text;
   if (!clean) return;
   stopSpeech();
   curSlug = slug;
@@ -606,14 +524,6 @@ export function startSpeech(text: string, slug = ''): void {
   pendingLen = 0;
   totalReceived = 0;
   const totalEstSec = Math.max(3, clean.length * SEC_PER_CHAR);
-  // the tags of this reply, pinned to its audio as marks arrive (wrapper frames) or by estimate
-  marks.clear();
-  moodSegs = req.segments ? req.parsed : [];
-  moodChars = clean.length;
-  moodEstSamples = Math.round(totalEstSec * SAMPLE_RATE);
-  moodLeadSec = moodLead();
-  framed = false;
-  reestimateMarks();
   set({ phase: 'loading', progress: 0, positionSec: 0, receivedSec: 0, totalEstSec });
   if (tickTimer) clearInterval(tickTimer);
   tickTimer = setInterval(() => tick(), 500); // drives position/progress UI
@@ -627,7 +537,7 @@ export function startSpeech(text: string, slug = ''): void {
     console.warn(`tts: no first audio after ${Date.now() - startedAt}ms — giving up`); // diag
     stopSpeech();
   }, 20_000);
-  void run(req, gen);
+  void run(clean, gen);
 }
 
 export function pauseSpeech(): void {
@@ -678,7 +588,6 @@ export function seekSpeech(fraction: number): void {
   if (idx >= 0) {
     pendingSkip = null;
     const wasPaused = userPaused || state.phase === 'paused';
-    marks.rearm(target);
     playPiece(idx, (target - pieces[idx].startSample) / SAMPLE_RATE);
     if (wasPaused) {
       userPaused = true;
@@ -727,7 +636,6 @@ export function applyVoiceCommand(cmd: string): boolean {
 /** Kill everything. */
 export function stopSpeech(): void {
   gen++;
-  stopMoods('stop'); // barge-in, stop or end: the table dies with the audio
   abort?.abort();
   abort = null;
   clearSpokenLedger(); // echo evidence dies with the audio

@@ -882,16 +882,10 @@ async def entrypoint(ctx: JobContext) -> None:
             sid, text, lang = str(req["id"])[:64], str(req["text"]), str(req.get("lang") or "")
         except Exception:  # noqa: BLE001
             return json.dumps({"status": 0, "why": "bad-payload"})
-        # a reply with [mood] tags (vanta emotion sync): the phone sends the cut points and asks for
-        # the framed stream (lib/tts-frames.ts). The app validates them; the bytes pass through as is.
-        tts_body = {"text": text, "lang": lang}
-        if req.get("frames") is True and isinstance(req.get("segments"), list):
-            tts_body["segments"] = req["segments"]
-            tts_body["frames"] = True
         client = httpx.AsyncClient(timeout=httpx.Timeout(600.0, connect=5.0))
         try:
             r = await client.send(
-                client.build_request("POST", f"{APP_URL}/api/tts/stream", json=tts_body),
+                client.build_request("POST", f"{APP_URL}/api/tts/stream", json={"text": text, "lang": lang}),
                 stream=True,
             )
         except Exception as e:  # noqa: BLE001
@@ -902,13 +896,7 @@ async def entrypoint(ctx: JobContext) -> None:
             await client.aclose()
             return json.dumps({"status": r.status_code})
         asyncio.ensure_future(_tts_pump(sid, client, r, data.caller_identity))
-        return json.dumps(
-            {
-                "status": 200,
-                "rate": int(r.headers.get("x-sample-rate") or 24000),
-                "framing": r.headers.get("x-tts-framing") or "",  # "v1" only when the stream is framed
-            }
-        )
+        return json.dumps({"status": 200, "rate": int(r.headers.get("x-sample-rate") or 24000)})
 
     ctx.room.local_participant.register_rpc_method("tts_stream", _tts_stream_rpc)
     ctx.room.local_participant.register_rpc_method("deck_state", _deck_state_rpc)

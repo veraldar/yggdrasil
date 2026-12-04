@@ -14,43 +14,23 @@ const { stripMoodTags } = await import('./mood-tags.ts');
 
 test('REGRESSION: `[proud] shipped it` — the TTS request body and the chat bubble carry no tag', () => {
   const raw = '[proud] shipped it';
-  const req = buildSpeechRequest(raw);
-  const { parsed: _p, ...body } = req;
-  const sent = JSON.stringify(body);
-  assert.equal(body.text, 'shipped it');
-  assert.doesNotMatch(body.text, /\[|proud/i); // nothing spoken as a tag
-  assert.doesNotMatch(sent, /\[proud\]|\[calm\]/i);
-  assert.doesNotMatch(sent.replace(/"emo":"proud"/g, ''), /proud/); // `proud` only as the emo field, never in text
+  const body = JSON.stringify({ ...buildSpeechRequest(raw), lang: 'en' }); // what speech.ts posts
+  assert.equal(buildSpeechRequest(raw).text, 'shipped it');
+  assert.doesNotMatch(body, /\[|proud/i); // nothing spoken as a tag
   assert.equal(stripMoodTags(raw), 'shipped it'); // the chat bubble
-  assert.deepEqual(body.segments, [{ emo: 'proud', mood: 'done', charStart: 0 }]);
-  assert.equal(body.frames, true);
 });
 
-test('a reply with several tags: every segment cut sits inside the stripped text', () => {
+test('several tags, any case: none reaches the voice', () => {
   const long = 'This is a sentence that is long enough to stand on its own as one spoken segment.';
-  const req = buildSpeechRequest(`[curious] ${long} [Frustrated] ${long} [happy] ${long}`);
-  assert.doesNotMatch(req.text, /\[|curious|frustrated|happy/i);
-  assert.equal(req.segments.length, 3);
-  for (const s of req.segments) assert.ok(s.charStart >= 0 && s.charStart < req.text.length);
-  assert.equal(req.text.slice(req.segments[1].charStart, req.segments[1].charStart + 8), 'This is ');
+  const t = buildSpeechRequest(`[curious] ${long} [Frustrated] ${long} [happy] ${long}`).text;
+  assert.doesNotMatch(t, /\[|curious|frustrated|happy/i);
 });
 
-test('no tag: the request is exactly what it was — text only, no segments, no frames', () => {
-  const req = buildSpeechRequest('Just a plain reply with [a link](http://x) and `code`.');
-  assert.equal(req.text, 'Just a plain reply with a link and code.');
-  assert.equal(req.segments, undefined);
-  assert.equal(req.frames, undefined);
+test('no tag: text as before; code and unknown brackets are spoken as text', () => {
+  assert.equal(buildSpeechRequest('Just a plain reply with [a link](http://x) and `code`.').text, 'Just a plain reply with a link and code.');
+  assert.equal(buildSpeechRequest('use `[proud]` and [excited] here').text, 'use [proud] and [excited] here');
 });
 
-test('tags inside code are never read, and unknown brackets are spoken as text', () => {
-  const req = buildSpeechRequest('use `[proud]` and [excited] here');
-  assert.equal(req.segments, undefined);
-  assert.equal(req.text, 'use [proud] and [excited] here');
-});
-
-test('the 4000-character cap keeps segments inside the text', () => {
-  const para = 'Word '.repeat(300);
-  const req = buildSpeechRequest(`[calm] ${para} [proud] ${para} [happy] ${para} [calm] ${para}`);
-  assert.ok(req.text.length <= 4000);
-  for (const s of req.segments) assert.ok(s.charStart < req.text.length);
+test('the 4000-character cap holds', () => {
+  assert.ok(buildSpeechRequest(`[calm] ${'Word '.repeat(2000)}`).text.length <= 4000);
 });

@@ -54,35 +54,21 @@ function agentOf(r: Room): string | null {
 type Tap = (chunk: Uint8Array, rate: number) => void;
 const tap = () => (globalThis as unknown as { __bifrostTtsTap?: Tap }).__bifrostTtsTap;
 
-/** the request: the words, and — for a reply with [mood] tags — the cut points and the ask for frames */
-export type TtsBody = {
-  text: string;
-  lang?: string;
-  segments?: { emo: string | null; mood: string | null; charStart: number }[];
-  frames?: boolean;
-};
-
 async function overRoom(
-  body: TtsBody,
+  body: { text: string; lang?: string },
   signal: AbortSignal
 ): Promise<Response | null> {
   const r = room;
   const agent = r && r.state === 'connected' ? agentOf(r) : null;
   if (!r || !agent || !trunkActive()) return null;
   const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-  const payload = JSON.stringify({
-    id,
-    text: body.text,
-    lang: body.lang || '',
-    ...(body.frames && body.segments ? { segments: body.segments, frames: true } : {}),
-  });
+  const payload = JSON.stringify({ id, text: body.text, lang: body.lang || '' });
   if (payload.length > MAX_RPC) return null;
   // the stream may open the moment the agent answers: listen before asking
   let open: (r: ByteStreamReader | null) => void = () => {};
   const opened = new Promise<ByteStreamReader | null>((done) => (open = done));
   waiting.set(id, (reader) => open(reader));
   let rate = 0;
-  let framing = '';
   try {
     const answer = JSON.parse(
       await r.localParticipant.performRpc({
@@ -91,10 +77,9 @@ async function overRoom(
         payload,
         responseTimeout: SYNTH_MS,
       })
-    ) as { status?: number; rate?: number; framing?: string };
+    ) as { status?: number; rate?: number };
     if (answer.status !== 200) throw new Error(`agent tts ${answer.status}`);
     rate = Number(answer.rate) || 24000;
-    framing = String(answer.framing || ''); // 'v1' only when the box's wrapper framed the stream
   } catch {
     waiting.delete(id);
     return null; // an agent without tts_stream, gone, or its TTS failed: https
@@ -122,17 +107,13 @@ async function overRoom(
   });
   return new Response(stream, {
     status: 200,
-    headers: {
-      'X-Sample-Rate': String(got.rate),
-      'X-Bifrost-Tts': 'room',
-      ...(framing ? { 'X-Tts-Framing': framing } : {}),
-    },
+    headers: { 'X-Sample-Rate': String(got.rate), 'X-Bifrost-Tts': 'room' },
   });
 }
 
 /** the reply's PCM stream (int16 LE, X-Sample-Rate): over the voice room when it can, else https */
 export async function ttsStream(
-  body: TtsBody,
+  body: { text: string; lang?: string },
   signal: AbortSignal
 ): Promise<Response> {
   const viaRoom = await overRoom(body, signal).catch(() => null);
