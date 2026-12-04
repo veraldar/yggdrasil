@@ -58,6 +58,10 @@ const WHO = {
   desktop: { engine: 'chromium', opts: { viewport: { width: 1280, height: 800 } } },
   'phone-h': { engine: 'chromium', opts: PIXEL },
   'phone-h2': { engine: 'chromium', opts: PIXEL },
+  'phone-p': { engine: 'chromium', opts: PIXEL },
+  'phone-p2': { engine: 'chromium', opts: PIXEL },
+  'phone-p3': { engine: 'chromium', opts: PIXEL },
+  'phone-rp': { engine: 'chromium', opts: PIXEL },
   'phone-hf': {
     engine: 'firefox',
     opts: { viewport: { width: 412, height: 839 }, deviceScaleFactor: 2.625, hasTouch: true },
@@ -215,10 +219,18 @@ C.approve = async (page, url) => {
     await page.locator('#r-stepup-form button[type=submit]').click();
     s2 = await firstVisible(page, ['#r-done', '#r-err', '#r-stepup-err', '#r-over'], 15000);
   }
-  await shot(page, 'after');
-  if (s2 !== '#r-done') throw new Error(`not connected (${s2 || 'nothing'}): "${first(await textOf(page), 300)}"`);
+  if (s2 !== '#r-done') { await shot(page, 'after'); throw new Error(`not connected (${s2 || 'nothing'}): "${first(await textOf(page), 300)}"`); }
   result.name = first(await page.textContent('#r-done-name'));
-  log(`connected: ${result.name}`);
+  const hasPairQr = await visible(page, '#r-pair-qr svg', 10000);
+  result.pair_qr_visible = hasPairQr;
+  if (hasPairQr) {
+    const qrPath = path.join(SHOTS, `${TAG}-approve-pair-qr.png`);
+    await page.locator('#r-pair-qr').screenshot({ path: qrPath });
+    result.pair_qr_png = path.relative(ST, qrPath);
+    log(`#r-done add-your-phone QR visible · saved ${result.pair_qr_png}`);
+  }
+  await shot(page, 'after');
+  log(`connected: ${result.name} · pair_qr=${hasPairQr}`);
   result.ok = true;
 };
 
@@ -398,7 +410,7 @@ C['scan-handoff'] = async (page, url, mode = 'fresh') => {
   // Record existing device id if already signed in
   let prevMe = null;
   if (mode === 'existing') {
-    await page.goto(ORIGIN + '/devices', { waitUntil: 'domcontentloaded', timeout: 20000 });
+    await page.goto(ORIGIN + '/trunk', { waitUntil: 'domcontentloaded', timeout: 20000 });
     prevMe = await page.evaluate(async () => {
       const r = await fetch('/t/me', { cache: 'no-store' });
       return r.ok ? r.json() : null;
@@ -643,12 +655,195 @@ async function rows(page) {
   return page.$$eval('.root-row', (rs) => rs.map((r) => ({ id: r.getAttribute('data-id'), text: (r.innerText || '').replace(/\s+/g, ' ').trim() })));
 }
 C.devices = async (page) => {
-  await page.goto(ORIGIN + '/devices', { waitUntil: 'domcontentloaded' });
+  await page.goto(ORIGIN + '/trunk', { waitUntil: 'domcontentloaded' });
   await visible(page, '.root-row', 15000);
   result.roots = (await rows(page)).map((r) => ({ ...r, online: /\bonline\b/i.test(r.text) && !/\boffline\b/i.test(r.text) }));
-  await shot(page, 'devices');
-  log(`devices page: ${result.roots.map((r) => `${r.id} "${first(r.text, 60)}"`).join(' · ') || 'no computers'}`);
+  await shot(page, 'trunk');
+  log(`trunk page: ${result.roots.map((r) => `${r.id} "${first(r.text, 60)}"`).join(' · ') || 'no computers'}`);
   result.ok = true;
+};
+
+// Verify /devices -> 302 /trunk and /roots -> [data-testid="trunk-link"] -> /trunk (#4)
+C['trunk-nav'] = async (page) => {
+  let redir = null;
+  const onResp = (r) => {
+    try {
+      if (new URL(r.url()).pathname === '/devices' && !redir) {
+        redir = { status: r.status(), location: r.headers()['location'] || '' };
+      }
+    } catch { /* ignore */ }
+  };
+  page.on('response', onResp);
+  await page.goto(ORIGIN + '/devices', { waitUntil: 'domcontentloaded', timeout: 20000 });
+  page.off('response', onResp);
+  result.devices_redirect = redir;
+  result.devices_landed = page.url().replace(ORIGIN, '');
+
+  // a returning user has walked the door; a fresh browser context has not, and /roots would bounce it to /
+  await page.evaluate(() => { try { localStorage.setItem('bifrost-door', '1'); } catch { /* ignore */ } });
+  await page.goto(ORIGIN + '/roots', { waitUntil: 'domcontentloaded', timeout: 20000 });
+  const link = page.getByTestId('trunk-link');
+  const linkVis = await link.waitFor({ state: 'visible', timeout: 15000 }).then(() => true, () => false);
+  const href = linkVis ? await link.getAttribute('href') : null;
+  result.roots_link_visible = linkVis;
+  result.roots_link_href = href;
+  await shot(page, 'roots');
+  let landedTrunk = false;
+  let hasList = false;
+  if (linkVis) {
+    await link.click();
+    landedTrunk = await page.waitForURL((u) => u.origin === ORIGIN && u.pathname === '/trunk', { timeout: 15000 }).then(() => true, () => false);
+    hasList = await visible(page, '#d-list .dev-row', 15000);
+    await shot(page, 'trunk-from-roots');
+  }
+  result.landed_trunk = landedTrunk;
+  result.has_list = hasList;
+  log(`/devices -> ${redir && redir.status} ${redir && redir.location} (landed ${result.devices_landed}) · /roots trunk-link=${linkVis} href=${href} -> trunk=${landedTrunk} list=${hasList}`);
+  result.ok = !!redir && redir.status === 302 && redir.location === '/trunk'
+    && result.devices_landed === '/trunk' && linkVis && href === '/trunk' && landedTrunk && hasList;
+};
+
+// Admin clicks "Pair a phone" from /trunk -> /pair (with inline step-up if asked) -> screenshots QR PNG
+C['pair-mint'] = async (page) => {
+  await page.goto(ORIGIN + '/trunk', { waitUntil: 'domcontentloaded', timeout: 20000 });
+  if (!(await visible(page, '#d-pair', 15000))) throw new Error('no #d-pair link on /trunk');
+  await page.click('#d-pair');
+  await page.waitForURL((u) => u.origin === ORIGIN && u.pathname === '/pair', { timeout: 15000 });
+  const s = await firstVisible(page, ['#p-qr-img svg', '#p-stepup', '#p-msg'], 15000);
+  if (s === '#p-stepup') {
+    result.step_up = true;
+    log('/pair asked for inline step-up -> authenticator code');
+    await page.fill('#p-stepup-code', await nextCode());
+    await shot(page, 'pair-stepup');
+    await page.locator('#p-stepup-form button[type=submit]').click();
+  }
+  const hasQr = await visible(page, '#p-qr-img svg', 15000);
+  result.landed = page.url().replace(ORIGIN, '');
+  result.qr_visible = hasQr;
+  if (!hasQr) { await shot(page, 'no-pair-qr'); throw new Error(`no QR on /pair (landed ${result.landed})`); }
+  const qrPath = path.join(SHOTS, `${TAG}-pair-qr.png`);
+  await page.locator('#p-qr-img').screenshot({ path: qrPath });
+  result.qr_png = path.relative(ST, qrPath);
+  await shot(page, 'pair-qr');
+  log(`/pair minted QR -> saved ${result.qr_png} (step_up=${!!result.step_up})`);
+  result.ok = true;
+};
+
+// Fresh phone scans a pairing QR (/pair#v=2&t=bfnp-...) -> joins as member -> returns device id
+C['pair-scan'] = async (page, url) => {
+  let hitLogin = false;
+  let redeemInfo = null;
+  page.on('framenavigated', (f) => {
+    if (f !== page.mainFrame()) return;
+    if (f.url().replace(ORIGIN, '').startsWith('/login')) hitLogin = true;
+  });
+  page.on('response', async (r) => {
+    try {
+      if (new URL(r.url()).pathname === '/t/pair/redeem') {
+        redeemInfo = { status: r.status(), body: await r.json().catch(() => null) };
+      }
+    } catch { /* ignore */ }
+  });
+  await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+  const joined = await visible(page, '#p-joined', 10000);
+  await page.waitForURL((u) => u.origin === ORIGIN && !u.pathname.startsWith('/pair'), { timeout: 15000 }).catch(() => {});
+  if (new URL(page.url()).pathname.startsWith('/login')) hitLogin = true;
+  const me = await page.evaluate(async () => {
+    const r = await fetch('/t/me', { cache: 'no-store' });
+    return { status: r.status, body: await r.json().catch(() => null) };
+  });
+  result.hit_login = hitLogin;
+  result.joined_banner = joined;
+  result.redeem = redeemInfo;
+  result.me_status = me.status;
+  result.device_id = me.body?.device?.id || '';
+  result.device_name = me.body?.device?.name || '';
+  result.role = me.body?.device?.role || '';
+  result.landed = page.url().replace(ORIGIN, '');
+  await shot(page, 'pair-scanned');
+  log(`pair-scan -> redeem=${redeemInfo && redeemInfo.status} · me=${me.status} id=${result.device_id} role=${result.role} hit_login=${hitLogin}`);
+  result.ok = !hitLogin && redeemInfo?.status === 200 && me.status === 200 && result.role === 'member' && !!result.device_id;
+};
+
+// Direct GET /t/me navigation using this browser's cookies (no /login JS clearing them)
+C['check-me'] = async (page) => {
+  const r = await page.goto(ORIGIN + '/t/me', { waitUntil: 'domcontentloaded', timeout: 15000 });
+  result.status = r ? r.status() : 0;
+  let j = null;
+  try { j = await r.json(); } catch { /* not json */ }
+  result.body = j;
+  result.why = j?.why || '';
+  log(`GET /t/me -> ${result.status} ${JSON.stringify(j)}`);
+  result.ok = true;
+};
+
+// Admin removes a paired device on /trunk (#1): immediate detach, visible #d-msg, count decrement, stays gone after reload
+C['remove-device'] = async (page, targetId) => {
+  await page.goto(ORIGIN + '/trunk', { waitUntil: 'domcontentloaded', timeout: 20000 });
+  const rowSel = `.dev-row[data-id="${targetId}"]:not([data-self="1"])`;
+  if (!(await visible(page, rowSel, 15000))) throw new Error(`device ${targetId} not listed as non-self on /trunk`);
+  const beforeCount = await page.locator('#d-list .dev-row').count();
+  result.before_count = beforeCount;
+  await page.locator(`${rowSel} button.danger`).click();
+  if (!(await visible(page, '#d-sheet', 5000))) throw new Error('no remove confirm sheet');
+  await shot(page, 'remove-dev-sheet');
+  await page.click('#d-sheet-yes');
+  result.step_up = await stepUpIfAsked(page, 2000);
+  const detached = await page.locator(rowSel).waitFor({ state: 'detached', timeout: 10000 }).then(() => true, () => false);
+  const msgVis = await visible(page, '#d-msg', 5000);
+  const msgText = msgVis ? first(await page.locator('#d-msg').innerText(), 200) : '';
+  const countAfter = first(await page.locator('#d-count').innerText().catch(() => ''), 20);
+  await shot(page, 'remove-dev-after');
+  // Fresh reload of /trunk: removed device must STAY gone
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await visible(page, '#d-list .dev-row', 15000);
+  const stillThere = await page.locator(`.dev-row[data-id="${targetId}"]`).count();
+  const reloadCount = await page.locator('#d-list .dev-row').count();
+  await shot(page, 'remove-dev-reload');
+  result.detached = detached;
+  result.msg = msgText;
+  result.count_after = countAfter;
+  result.reload_still_there = stillThere;
+  result.reload_count = reloadCount;
+  log(`remove-device ${targetId}: detached=${detached} · msg="${msgText}" · count ${beforeCount}->${countAfter} · after reload still_there=${stillThere} total=${reloadCount}`);
+  result.ok = detached && msgVis && /removed/i.test(msgText) && Number(countAfter) === beforeCount - 1 && stillThere === 0 && reloadCount === beforeCount - 1;
+};
+
+// Admin pulls "Kill every device" on /trunk (#2) -> redirected to /login with killed banner
+C.kill = async (page) => {
+  await page.goto(ORIGIN + '/trunk', { waitUntil: 'domcontentloaded', timeout: 20000 });
+  if (!(await visible(page, '#d-kill-open', 15000))) throw new Error('no #d-kill-open on /trunk');
+  await visible(page, '#d-list .dev-row', 10000);
+  const beforeCount = await page.locator('#d-list .dev-row').count();
+  result.before_count = beforeCount;
+  await page.click('#d-kill-open');
+  result.step_up = await stepUpIfAsked(page, 2500);
+  if (!(await visible(page, '#d-kill-sheet', 10000))) throw new Error('no #d-kill-sheet');
+  await shot(page, 'kill-sheet');
+  await page.click('#d-kill-yes');
+  const landedLogin = await page.waitForURL(/\/login/, { timeout: 15000 }).then(() => true, () => false);
+  const bannerVis = await visible(page, '#l-info', 8000);
+  const banner = bannerVis ? first(await page.locator('#l-info').innerText(), 200) : '';
+  result.landed = page.url().replace(ORIGIN, '');
+  result.banner = banner;
+  await shot(page, 'kill-after');
+  log(`kill (before=${beforeCount}): landed=${result.landed} · banner="${banner}"`);
+  result.ok = beforeCount >= 2 && landedLogin && bannerVis && /every device was signed out/i.test(banner);
+};
+
+// After signing back in post-kill (#2): /trunk lists ONLY the newly signed-in admin device (count = 1)
+C['verify-only-self'] = async (page) => {
+  await page.goto(ORIGIN + '/trunk', { waitUntil: 'domcontentloaded', timeout: 20000 });
+  await visible(page, '#d-list .dev-row', 15000);
+  const devs = await page.$$eval('#d-list .dev-row', (rs) => rs.map((r) => ({
+    id: r.getAttribute('data-id'), self: r.getAttribute('data-self'), text: (r.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 80),
+  })));
+  const countText = first(await page.locator('#d-count').innerText().catch(() => ''), 20);
+  result.devices = devs;
+  result.count_text = countText;
+  await shot(page, 'only-self');
+  log(`verify-only-self: count=${devs.length} (#d-count="${countText}") · ${JSON.stringify(devs)}`);
+  result.ok = devs.length === 1 && devs[0].self === '1' && countText === '1';
 };
 
 async function stepUpIfAsked(page, ms) {
@@ -661,9 +856,9 @@ async function stepUpIfAsked(page, ms) {
   return true;
 }
 C.remove = async (page, id) => {
-  await page.goto(ORIGIN + '/devices', { waitUntil: 'domcontentloaded' });
+  await page.goto(ORIGIN + '/trunk', { waitUntil: 'domcontentloaded' });
   const row = `.root-row[data-id="${id}"]`;
-  if (!(await visible(page, row, 15000))) throw new Error(`the devices page does not list ${id}`);
+  if (!(await visible(page, row, 15000))) throw new Error(`the trunk page does not list ${id}`);
   result.row = first(await page.locator(row).innerText());
   await page.locator(`${row} button.danger`).click();
   if (!(await visible(page, '#d-sheet', 5000))) throw new Error('no Remove sheet');
@@ -678,7 +873,7 @@ C.remove = async (page, id) => {
 };
 
 C.unclaim = async (page) => {
-  await page.goto(ORIGIN + '/devices', { waitUntil: 'domcontentloaded' });
+  await page.goto(ORIGIN + '/trunk', { waitUntil: 'domcontentloaded' });
   if (!(await visible(page, '#d-unclaim-open', 15000))) throw new Error('no unclaim button (danger zone)');
   await page.click('#d-unclaim-open');
   if (!(await visible(page, '#d-unclaim-sheet', 5000))) throw new Error('no unclaim sheet');

@@ -142,7 +142,7 @@ test('trunk pages: no token → 302 /login (no-store); expired/region → the pa
 
 test('trunk: what moved to the trunk (and the trunk’s own paths) answers 404 here, signed in or not', async () => {
   mode('trunk');
-  const pages = ['/pair', '/pair/x', '/devices', '/join', '/login', '/account', '/add-root', '/auth/root', '/audit', '/offline', '/claim', '/t/auth/refresh'];
+  const pages = ['/pair', '/pair/x', '/devices', '/trunk', '/join', '/login', '/account', '/add-root', '/auth/root', '/audit', '/offline', '/claim', '/t/auth/refresh'];
   for (const p of pages) {
     for (const cookie of [undefined, token()]) {
       const r = await gate.pageGate(req(p, { cookie }));

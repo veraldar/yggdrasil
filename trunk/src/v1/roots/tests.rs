@@ -424,6 +424,87 @@ fn a_standalone_trunks_tls_port_carries_a_phones_ice_tcp() {
     let _ = std::fs::remove_dir_all(&t.dir);
 }
 
+/// A raw request through the trunk: the status line, the head (lowercased) and the body.
+fn raw_req(addr: SocketAddr, method: &str, path: &str, tok: &str, extra: &str) -> (u16, String, String) {
+    let mut s = TcpStream::connect(addr).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    s.write_all(format!("{method} {path} HTTP/1.1\r\nHost: trunk.test\r\nCookie: bifrost_device={tok}\r\n{extra}\r\n").as_bytes()).unwrap();
+    let mut out = vec![];
+    let _ = s.read_to_end(&mut out);
+    let text = String::from_utf8_lossy(&out).to_string();
+    let st = text.split(' ').nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
+    let (head, body) = text.split_once("\r\n\r\n").map(|(h, b)| (h.to_ascii_lowercase(), b.to_string())).unwrap_or_default();
+    (st, head, body)
+}
+
+/// D13 (onboarding target rev 5): the 'add your phone' QR shows right after Connect root, so the phone can arrive
+/// while the computer's link is up but its app is still starting (root.sh starts both and waits for the app only
+/// afterwards). Until fix-trunk-ux the phone then got the root bridge's bare text `502 bifrost: upstream …`, no retry.
+/// Now a person's page load gets "your computer is starting…" (503 + Retry-After, the trunk's own frame, a script
+/// that asks every second and reloads the same address); a script or API client gets an honest 503 with a JSON
+/// reason; a websocket upgrade and any other root answer pass unchanged; once the app answers, the door is the app.
+#[test]
+fn a_linked_root_whose_app_is_still_starting_shows_a_starting_page_not_a_bare_502() {
+    let t = trunk();
+    let admin = t.token("dev_admin", "admin");
+    let a = installer();
+    let (_, start) = t.call("POST", "/t/roots/enroll", Some(&enroll_body(&a, "slow-box", true)), None, false);
+    let (eid, secret) = (start["id"].as_str().unwrap().to_string(), start["poll_secret"].as_str().unwrap().to_string());
+    assert_eq!(t.call("POST", &format!("/t/roots/enroll/{eid}/approve"), Some(&json!({})), Some(&admin), true).0, 200);
+    let (_, result) = t.call("POST", &format!("/t/roots/enroll/{eid}/poll"), Some(&json!({ "secret": secret })), None, false);
+    // the app's port, with nothing listening on it yet (the app is "starting")
+    let app_addr = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let (la, _) = link(&t, &result, &a.root_key, app_addr);
+    wait("the root linked (its app not up)", || la.is_up());
+
+    // a person opens the door (the phone right after the QR): the starting page, never the bridge's text 502
+    let html = "Accept: text/html,application/xhtml+xml\r\nSec-Fetch-Dest: document\r\n";
+    let (st, head, body) = raw_req(t.addr, "GET", "/", &admin, html);
+    assert_eq!(st, 503, "{head}\n{body}");
+    assert!(head.contains("content-type: text/html") && head.contains("retry-after: 2"), "{head}");
+    assert!(body.contains("your computer is starting") && body.contains("data-page=\"starting\"") && body.contains("/t/s/shell.js"), "{body}");
+    assert!(!body.contains("bifrost: upstream"), "the bridge's words never reach a person: {body}");
+    assert!(head.contains("content-security-policy: default-src 'self'"), "the trunk's page CSP: {head}");
+    let (st, head, body) = raw_req(t.addr, "HEAD", "/", &admin, html);
+    assert_eq!((st, body.as_str()), (503, ""), "HEAD: the head only — {head}");
+
+    // a script / API client (the starting page's own poll): an honest 503 with a JSON reason
+    let (st, head, body) = raw_req(t.addr, "GET", "/api/build", &admin, "Accept: application/json\r\n");
+    assert_eq!(st, 503, "{head}\n{body}");
+    assert!(head.contains("content-type: application/json") && head.contains("retry-after: 2"), "{head}");
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!((v["why"].as_str(), v["retry_after"].as_i64()), (Some("starting"), Some(2)), "{v}");
+
+    // a websocket upgrade is never rewritten: the root's own answer passes
+    let (st, _, body) = raw_req(t.addr, "GET", "/somews", &admin, "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n");
+    assert_eq!(st, 502, "an upgrade keeps the root's answer: {body}");
+
+    // the app comes up: the very same requests reach it
+    let srv = tiny_http::Server::http(app_addr).unwrap();
+    std::thread::spawn(move || {
+        for rq in srv.incoming_requests() {
+            let (code, ct, b) = if rq.url() == "/bad" {
+                (502, "text/plain", "the app's own 502".to_string())
+            } else if rq.url().starts_with("/api/") {
+                (200, "application/json", json!({ "app": "slow", "id": "b1" }).to_string())
+            } else {
+                (200, "text/html", "<!doctype html><p>the door</p>".to_string())
+            };
+            let r = tiny_http::Response::from_string(b).with_status_code(code);
+            let _ = rq.respond(r.with_header(tiny_http::Header::from_bytes(&b"Content-Type"[..], ct.as_bytes()).unwrap()));
+        }
+    });
+    let (st, _, body) = raw_req(t.addr, "GET", "/api/build", &admin, "Accept: application/json\r\n");
+    assert_eq!((st, serde_json::from_str::<Value>(&body).unwrap()["app"].as_str()), (200, Some("slow")), "{body}");
+    let (st, _, body) = raw_req(t.addr, "GET", "/", &admin, html);
+    assert_eq!(st, 200, "{body}");
+    assert!(body.contains("the door"), "{body}");
+    // an app's own 502 (its business, not the bridge's) is passed on as it is
+    let (st, _, body) = raw_req(t.addr, "GET", "/bad", &admin, html);
+    assert_eq!((st, body.as_str()), (502, "the app's own 502"));
+    let _ = std::fs::remove_dir_all(&t.dir);
+}
+
 #[test]
 fn enroll_limits_and_input_cleaning() {
     let t = trunk();

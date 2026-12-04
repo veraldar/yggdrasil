@@ -51,6 +51,16 @@
   <div>
     <p class="lead"><b id="r-done-name"></b> is a root of this trunk now. Its installer finishes on its own and the computer dials out.</p>
     <a class="oz-k ok full" href="/">open the tree</a>
+    <div id="r-pair" hidden>
+      <p class="sep">add your phone</p>
+      <p class="lead">Scan with your phone's camera or the Bifrost app to add your phone. One QR pairs one phone — it dies on first scan.</p>
+      <div class="pair-qr" id="r-pair-box"><div class="qr" id="r-pair-qr"></div><p class="dim small" id="r-pair-count"></p></div>
+      <div class="row" id="r-pair-acts">
+        <button class="oz-k grow" id="r-pair-regen" type="button">Regenerate</button>
+      </div>
+      <a class="oz-k full" id="r-pair-link" href="/pair" hidden>Pair a phone</a>
+      <p class="msg" id="r-pair-msg" hidden></p>
+    </div>
   </div>
 </section>
 

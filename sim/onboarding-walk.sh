@@ -159,8 +159,8 @@ ALL=(ow-files ow-pebble ow-vps ow-box ow-home ow-phone)
 TRUNK_ARGS_DEFAULT="--name $TRUNK_NAME --rp-id $DOMAIN --behind-proxy --bind $LIP_BOX --trusted-proxy $LIP_VPS/32 --self-signed --no-firewall --no-auto-updates -y"
 TRUNK_ARGS=${TRUNK_ARGS_SET:-$TRUNK_ARGS_DEFAULT}
 # Budgets (spec §4), seconds
-declare -A BUDGET=([sig]=10 [1]=40 [2]=10 [3]=70 [4]=5 [5]=5 [6]=20 [7]=20 [8]=75 [9]=30 [live]=5
-  [morning]=60 [A]=45 [B.update]=70 [B.line]=20 [B.use]=20 [R.rejoin]=120 [R.signin]=20)
+declare -A BUDGET=([sig]=10 [1]=40 [2]=10 [3]=80 [4]=5 [5]=5 [6]=20 [7]=20 [8]=75 [9]=90 [live]=5
+  [morning]=60 [A]=45 [B.update]=70 [B.line]=20 [B.use]=20 [R.rejoin]=150 [R.signin]=20)
 declare -A TITLE=([sig]="signatures" [1]="trunk" [2]="claim" [3]="computer" [4]="honest status" [5]="hand-off"
   [6]="account" [7]="phone's line" [8]="real use" [9]="leave and come back" [live]="live match"
   [morning]="morning state" [A]="phone-only repair" [B.update]="box update" [B.line]="after update: line" [B.use]="after update: use"
@@ -623,6 +623,20 @@ if want 3; then
   PR=$APR
   check 3 3.approve "$([ $prc = 0 ] && echo green || echo red)" "" "the phone approves the computer on the page the computer named (Connect root → confirm it's you)" \
     "$(pj error)$( [ $prc = 0 ] && echo "connected $(pj name)$( [ "$(pj step_up)" = true ] && echo ' (after an authenticator code)')")" log/3-approve.log $(pj shots | tr -d '[],"')
+  # #3: add-your-phone QR on /auth/root #r-done -> zbarimg decode -> fresh phone scans -> member
+  APR_QR_PNG=$(pj pair_qr_png); APR_QR_VIS=$(pj pair_qr_visible); APR_QR_URL=''
+  [ -n "$APR_QR_PNG" ] && [ -f "$STATE/phone/$APR_QR_PNG" ] && APR_QR_URL=$(zbarimg --raw -q "$STATE/phone/$APR_QR_PNG" 2>/dev/null | tr -d '\r\n')
+  APR_QR_SAFE=$(printf '%s' "$APR_QR_URL" | sed 's/t=bfnp-[^&]*/t=bfnp-<redacted>/')
+  if [ -n "$APR_QR_URL" ] && printf '%s' "$APR_QR_URL" | grep -qE "^$ORIGIN/pair#.*t=bfnp-"; then
+    phone 3-pair-scan pair-scan phone-p "$APR_QR_URL"; psc=$?
+    check 3 3.pair-qr "$([ $psc = 0 ] && echo green || echo red)" "" \
+      "after approving the computer on /auth/root (#r-done), an 'add your phone' QR is shown, decodes to /pair#…t=bfnp-…, and a fresh phone scans it → member" \
+      "decoded=${APR_QR_SAFE} · scan=$psc role=$(pj role) id=$(pj device_id) hit_login=$(pj hit_login)" log/3-approve.log log/3-pair-scan.log ${APR_QR_PNG:+phone/$APR_QR_PNG} $(pj shots | tr -d '[],"')
+  else
+    check 3 3.pair-qr red "" \
+      "after approving the computer on /auth/root (#r-done), an 'add your phone' QR is shown, decodes to /pair#…t=bfnp-…, and a fresh phone scans it → member" \
+      "pair_qr_visible=${APR_QR_VIS:-false} · decoded=${APR_QR_SAFE:-(none)}" log/3-approve.log ${APR_QR_PNG:+phone/$APR_QR_PNG}
+  fi
   st=red
   if [ -n "${FROM_VER:-}" ]; then
     [ "$ROOT_RC" = 0 ] && [ -n "$ROOT_ID" ] && [ "$ROOT_VER" = "$FROM_VER" ] && st=green
@@ -653,8 +667,8 @@ d=json.load(sys.stdin); print(1 if any(r.get("id")==sys.argv[1] and r.get("onlin
   check 4 4.honest "$st" 3 "with the root link held back ~3 s, the installer's last word on the link is true: the success banner only with the link online, else non-zero" \
     "exit ${ROOT_RC:-?} · banner $BANNER · last link line: \"${LASTLINK:-(none)}\"" log/3-root.log log/3-hold.log
   st=red; [ "${ROOT_RC:-x}" = 0 ] && [ $SAYS_ON = 1 ] && [ "$ON" = 1 ] && st=green
-  check 4 4.agree "$st" 3 "the installer and the trunk agree: online (the phone's devices page lists the computer online)" \
-    "installer: ${WORD:-?} · trunk (devices page): $([ "$ON" = 1 ] && echo online || echo 'not online')" log/4-devices.log $(pj shots | tr -d '[],"')
+  check 4 4.agree "$st" 3 "the installer and the trunk agree: online (the phone's trunk page lists the computer online)" \
+    "installer: ${WORD:-?} · trunk (/trunk): $([ "$ON" = 1 ] && echo online || echo 'not online')" log/4-devices.log $(pj shots | tr -d '[],"')
   step_end
 fi
 
@@ -809,15 +823,71 @@ fi
 # ================================================================================================ 9 leave and come back
 if want 9; then
   step_begin 9
-  phone 9-signin login laptop "$ORIGIN/devices"; rc=$?
+  phone 9-signin login laptop "$ORIGIN/trunk"; rc=$?
   check 9 9.signin "$([ $rc = 0 ] && echo green || echo red)" "" "a second browser signs in: email + password + authenticator code" \
     "$(pj error)$( [ $rc = 0 ] && echo "→ $(pj landed)")" log/9-signin.log $(pj shots | tr -d '[],"')
+  # #4: /devices redirects 302 -> /trunk; /roots links directly to /trunk
+  phone 9-trunk-nav trunk-nav laptop; rc_nav=$?
+  check 9 9.trunk-nav "$([ $rc_nav = 0 ] && echo green || echo red)" "" \
+    "/devices redirects 302 → /trunk, and /roots has a direct clickable link to /trunk" \
+    "$(pj error)/devices=$(pj devices_redirect) landed=$(pj devices_landed) · /roots link=$(pj roots_link_visible) href=$(pj roots_link_href) → trunk=$(pj landed_trunk) list=$(pj has_list)" \
+    log/9-trunk-nav.log $(pj shots | tr -d '[],"')
+  # #3: "Pair a phone" (/pair) directly from /trunk mints a scannable QR; a fresh phone joins as member
+  phone 9-pair-mint pair-mint laptop; rc_pm=$?
+  PQR_PNG=$(pj qr_png); PQR_URL=''
+  [ -n "$PQR_PNG" ] && [ -f "$STATE/phone/$PQR_PNG" ] && PQR_URL=$(zbarimg --raw -q "$STATE/phone/$PQR_PNG" 2>/dev/null | tr -d '\r\n')
+  PQR_SAFE=$(printf '%s' "$PQR_URL" | sed 's/t=bfnp-[^&]*/t=bfnp-<redacted>/')
+  DEV_P2_ID=''
+  if [ "$rc_pm" = 0 ] && printf '%s' "$PQR_URL" | grep -qE "^$ORIGIN/pair#.*t=bfnp-"; then
+    phone 9-pair-scan pair-scan phone-p2 "$PQR_URL"; rc_ps=$?
+    DEV_P2_ID=$(pj device_id)
+    check 9 9.pair "$([ $rc_ps = 0 ] && echo green || echo red)" "" \
+      "/trunk → 'Pair a phone' (/pair) mints a scannable QR and pairs a phone as member" \
+      "decoded=${PQR_SAFE} · scan=$rc_ps role=$(pj role) id=${DEV_P2_ID:-(none)}" log/9-pair-mint.log log/9-pair-scan.log ${PQR_PNG:+phone/$PQR_PNG} $(pj shots | tr -d '[],"')
+  else
+    check 9 9.pair red "" "/trunk → 'Pair a phone' (/pair) mints a scannable QR and pairs a phone as member" \
+      "mint=$rc_pm · decoded=${PQR_SAFE:-(none)}" log/9-pair-mint.log ${PQR_PNG:+phone/$PQR_PNG}
+  fi
+  # #1: Remove device on /trunk detaches immediately, shows confirmation, stays gone after reload, and revokes the phone (401 revoked)
+  if [ -n "$DEV_P2_ID" ]; then
+    phone 9-remove-device remove-device laptop "$DEV_P2_ID"; rc_rd=$?
+    RD_DET=$(pj detached); RD_MSG=$(pj msg); RD_CNT="$(pj before_count)→$(pj count_after)"; RD_REL=$(pj reload_still_there); RD_SHOTS=$(pj shots | tr -d '[],"')
+    phone 9-removed-dead check-me phone-p2
+    DEAD_ST=$(pj status); DEAD_WHY=$(pj why)
+    st=red; [ "$rc_rd" = 0 ] && [ "$DEAD_ST" = 401 ] && [ "$DEAD_WHY" = revoked ] && st=green
+    check 9 9.remove-device "$st" "" \
+      "Remove device on /trunk detaches immediately, shows visible confirmation, stays gone after reload, and kills the phone (401 revoked)" \
+      "detached=$RD_DET · msg=\"$RD_MSG\" · count=$RD_CNT · after_reload_still_there=$RD_REL · phone /t/me=${DEAD_ST} (${DEAD_WHY})" \
+      log/9-remove-device.log log/9-removed-dead.log $RD_SHOTS
+  else
+    check 9 9.remove-device red "" "Remove device on /trunk detaches immediately, stays gone after reload, and kills the phone (401 revoked)" \
+      "no paired phone id from 9.pair" log/9-pair-mint.log
+  fi
+  # #2: Kill every device on /trunk -> redirected to /login with killed banner, paired phone is 401, sign back in -> /trunk shows ONLY self (count=1)
+  phone 9-pair-mint2 pair-mint laptop; rc_pm2=$?
+  PQR2_PNG=$(pj qr_png); PQR2_URL=''
+  [ -n "$PQR2_PNG" ] && [ -f "$STATE/phone/$PQR2_PNG" ] && PQR2_URL=$(zbarimg --raw -q "$STATE/phone/$PQR2_PNG" 2>/dev/null | tr -d '\r\n')
+  if [ "$rc_pm2" = 0 ] && printf '%s' "$PQR2_URL" | grep -qE "^$ORIGIN/pair#.*t=bfnp-"; then
+    phone 9-pair-scan2 pair-scan phone-p3 "$PQR2_URL" >/dev/null 2>&1 || true
+  fi
+  phone 9-kill kill laptop; rc_k=$?
+  K_BEFORE=$(pj before_count); K_LAND=$(pj landed); K_BANNER=$(pj banner); K_SHOTS=$(pj shots | tr -d '[],"')
+  phone 9-killed-dead check-me phone-p3
+  KD_ST=$(pj status); KD_WHY=$(pj why)
+  phone 9-resignin login laptop "$ORIGIN/trunk"; rc_rs=$?
+  phone 9-only-self verify-only-self laptop; rc_os=$?
+  OS_CNT=$(pj count_text); OS_DEVS=$(pj devices); OS_SHOTS=$(pj shots | tr -d '[],"')
+  st=red; [ "$rc_k" = 0 ] && [ "$KD_ST" = 401 ] && [ "$rc_rs" = 0 ] && [ "$rc_os" = 0 ] && st=green
+  check 9 9.kill "$st" "" \
+    "Kill every device signs everyone out (/login killed banner, phone 401) and after signing back in /trunk lists only the 1 new admin device" \
+    "before=$K_BEFORE · landed=$K_LAND · banner=\"$K_BANNER\" · phone /t/me=${KD_ST} (${KD_WHY}) · resignin=$rc_rs · after_kill_count=$OS_CNT devices=$OS_DEVS" \
+    log/9-kill.log log/9-killed-dead.log log/9-resignin.log log/9-only-self.log $K_SHOTS $OS_SHOTS
   phone 9-devices devices laptop
   LISTED=$(printf '%s' "$PR" | python3 -I -c 'import json,sys
 print(1 if any(r.get("id")==sys.argv[1] for r in json.load(sys.stdin).get("roots") or []) else 0)' "${ROOT_ID:-none}")
   phone 9-remove remove laptop "${ROOT_ID:-none}"; rc=$?
   check 9 9.remove "$([ "$LISTED" = 1 ] && [ $rc = 0 ] && echo green || echo red)" "" \
-    "it sees the computer on the devices page and removes it (Remove → the sheet → confirm)" \
+    "it sees the computer on the trunk page and removes it (Remove → the sheet → confirm)" \
     "listed $LISTED · $(pj error)$( [ $rc = 0 ] && echo 'the row is gone')$( [ "$(pj step_up)" = true ] && echo ' (after a fresh code)')" log/9-remove.log $(pj shots | tr -d '[],"')
   DH=$HH/.local/share/yggdrasil-root
   for _ in $(seq 60); do home "grep -q '\"state\": *\"revoked\"' $DH/trunk-state.json" 2>/dev/null && break; sleep 0.25; done
@@ -1092,6 +1162,20 @@ if want_u R.rejoin; then
   check R.rejoin R.approve "$([ $prc = 0 ] && echo green || echo red)" "" \
     "the phone approves the rejoining computer on the page it named (Connect root → confirm it's you)" \
     "$(pj error)$( [ $prc = 0 ] && echo "connected $(pj name)$( [ "$(pj step_up)" = true ] && echo ' (after an authenticator code)')")" log/R-approve.log $(pj shots | tr -d '[],"')
+  # #3: verify #r-done add-your-phone QR works on rejoin too
+  R_QR_PNG=$(pj pair_qr_png); R_QR_VIS=$(pj pair_qr_visible); R_QR_URL=''
+  [ -n "$R_QR_PNG" ] && [ -f "$STATE/phone/$R_QR_PNG" ] && R_QR_URL=$(zbarimg --raw -q "$STATE/phone/$R_QR_PNG" 2>/dev/null | tr -d '\r\n')
+  R_QR_SAFE=$(printf '%s' "$R_QR_URL" | sed 's/t=bfnp-[^&]*/t=bfnp-<redacted>/')
+  if [ -n "$R_QR_URL" ] && printf '%s' "$R_QR_URL" | grep -qE "^$ORIGIN/pair#.*t=bfnp-"; then
+    phone R-pair-scan pair-scan phone-rp "$R_QR_URL"; rpsc=$?
+    check R.rejoin R.pair-qr "$([ $rpsc = 0 ] && echo green || echo red)" "" \
+      "on rejoin, /auth/root #r-done shows an 'add your phone' QR that decodes to /pair#…t=bfnp-… and pairs a fresh phone as member" \
+      "decoded=${R_QR_SAFE} · scan=$rpsc role=$(pj role) id=$(pj device_id) hit_login=$(pj hit_login)" log/R-approve.log log/R-pair-scan.log ${R_QR_PNG:+phone/$R_QR_PNG} $(pj shots | tr -d '[],"')
+  else
+    check R.rejoin R.pair-qr red "" \
+      "on rejoin, /auth/root #r-done shows an 'add your phone' QR that decodes to /pair#…t=bfnp-… and pairs a fresh phone as member" \
+      "pair_qr_visible=${R_QR_VIS:-false} · decoded=${R_QR_SAFE:-(none)}" log/R-approve.log ${R_QR_PNG:+phone/$R_QR_PNG}
+  fi
   for _ in $(seq 900); do [ -f "$STATE/log/R-rejoin.done" ] && break; sleep 0.3; done
   wait $RHOLD 2>/dev/null; kill $RINST 2>/dev/null
   vps "while iptables -D INPUT -s $IP_HOME -p tcp --dport 443 --tcp-flags SYN,ACK SYN -j DROP 2>/dev/null; do :; done" >/dev/null 2>&1 || true
