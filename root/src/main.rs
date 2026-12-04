@@ -9673,6 +9673,8 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
             ("all up", Box::new(|| {}), "please review", false),
             ("claude out", Box::new(move || usage::mark_out("claude", out_in_2h, "hit your limit")), "please review", true),
             ("claude 95%", Box::new(move || usage::set_for_test("claude", win(95))), "please review", false),
+            // 12-04: out until its reset, then the plan was upgraded and the numbers read since say 3%
+            ("claude out, newer numbers 3%", Box::new(move || { usage::mark_out("claude", out_in_2h, "hit your limit"); usage::read_for_test("claude", win(3), now_ms() + usage::OUT_SETTLE_MS + 1); }), "please review", false),
             ("claude quota mid-turn", Box::new(|| {}), "QUOTA_BOUNCE review", true),
             ("claude out + root up, agy out", Box::new(move || { usage::mark_out("claude", out_in_2h, "hit your limit"); usage::mark_out("antigravity", out_in_2h, "quota"); }), "please review", false),
             ("claude quota + agy quota + root up", Box::new(|| {}), "QUOTA_BOUNCE AGY_QUOTA review", false),
@@ -9689,7 +9691,7 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
             let (tx, _rx) = mpsc::channel(64);
             let res = run_turn(&st, &sid, &tx, 0, false, &tid).await;
             let fin = st.sessions.lock().unwrap().get(&sid).unwrap().info.clone();
-            let claude_up = name == "all up" || name == "claude 95%"; // 95% used is not out: it stays on claude
+            let claude_up = name == "all up" || name == "claude 95%" || name == "claude out, newer numbers 3%"; // 95% used is not out: it stays on claude
             let served = match &res {
                 Ok(m) => Some((m["info"]["meta"]["engine"].as_str().unwrap_or("?").to_string(), m["info"]["meta"]["model"].as_str().unwrap_or("?").to_string())),
                 Err(e) => { assert!(e.starts_with("engine policy: ") || e.contains("claude"), "{name}: {e}"); assert!(!e.contains("glm") || e.contains("never falls back to glm"), "{name}: {e}"); None }

@@ -35,6 +35,10 @@ pub const TTL_MS: u64 = 5 * 60_000;
 pub const OUT_BACKOFF_MS: u64 = 15 * 60_000;
 /// A failed read is not retried sooner than this.
 const FAIL_TTL_MS: u64 = 60_000;
+/// Numbers read this soon after a quota error was seen may predate it (a read in flight when the
+/// error came, a plan's counter catching up): they never overrule the error. Later numbers that
+/// show room do — the plan changed (an upgrade, an early reset).
+pub const OUT_SETTLE_MS: u64 = 60_000;
 
 pub const CLAUDE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
 
@@ -250,8 +254,8 @@ struct Cache {
     read: HashMap<String, Usage>,
     failed: HashMap<String, (u64, String)>,
     fetching: HashSet<String>,
-    /// a quota error a turn hit: until when, and its words
-    out: HashMap<String, (u64, String)>,
+    /// a quota error a turn hit: until when, its words, and when it was seen
+    out: HashMap<String, (u64, String, u64)>,
 }
 
 static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Mutex::default);
@@ -332,13 +336,14 @@ pub fn usage_pct(key: &str) -> Option<(u8, Option<u64>)> {
 }
 
 /// A turn on `key` hit a hard quota: skip it until `until` (else the binding window's reset when
-/// the numbers say it is full, else `OUT_BACKOFF_MS`); the numbers are read again soon.
+/// the numbers say it is full, else `OUT_BACKOFF_MS`) — unless numbers read after it say there is
+/// room again (`judge`); the numbers are read again soon.
 pub fn mark_out(key: &str, until: Option<u64>, why: &str) {
     let now = now_ms();
     let mut c = CACHE.lock().unwrap();
     let from_numbers = c.read.get(key).and_then(|u| u.binding(None)).filter(|(p, _, _)| *p >= HIGH).and_then(|(_, r, _)| r);
     let until = until.or(from_numbers).filter(|t| *t > now).unwrap_or(now + OUT_BACKOFF_MS);
-    c.out.insert(key.to_string(), (until, why.chars().take(200).collect()));
+    c.out.insert(key.to_string(), (until, why.chars().take(200).collect(), now));
     // the numbers that let it run are old news now
     if let Some(u) = c.read.get_mut(key) {
         u.at = 0;
@@ -351,10 +356,11 @@ pub fn mark_ok(key: &str) {
     CACHE.lock().unwrap().out.remove(key);
 }
 
-pub fn out_until(key: &str) -> Option<(u64, String)> {
+/// The quota error seen on `key` that has not reset: (until, its words, seen at).
+pub fn out_until(key: &str) -> Option<(u64, String, u64)> {
     let now = now_ms();
     let c = CACHE.lock().unwrap();
-    c.out.get(key).filter(|(t, _)| *t > now).cloned()
+    c.out.get(key).filter(|(t, _, _)| *t > now).cloned()
 }
 
 /// What the walk sees for one engine + model.
@@ -411,9 +417,23 @@ pub fn short_time(t: u64) -> String {
     }
 }
 
-/// Pure: what `usage` + a seen error mean for `model`.
-pub fn judge(usage: Option<&Usage>, out: Option<(u64, String)>, model: Option<&str>) -> Avail {
-    if let Some((until, why)) = out {
+/// Numbers read well after a quota error was seen (`OUT_SETTLE_MS`) whose binding window for
+/// `model` is below `HIGH`: the plan has room again (12-04: claude "out until 22:40" kept every
+/// claude session held after the owner upgraded the plan and the numbers said 3%). Older, lagging,
+/// high or full numbers — or none — leave the error standing.
+fn numbers_overrule(u: &Usage, seen_at: u64, model: Option<&str>) -> Option<u8> {
+    if u.at <= seen_at.saturating_add(OUT_SETTLE_MS) {
+        return None;
+    }
+    u.binding(model).map(|(p, _, _)| p).filter(|p| *p < HIGH)
+}
+
+/// Pure: what `usage` + a seen error (until, words, seen at) mean for `model`.
+pub fn judge(usage: Option<&Usage>, out: Option<(u64, String, u64)>, model: Option<&str>) -> Avail {
+    if let Some((until, why, seen_at)) = out {
+        if let Some(p) = usage.and_then(|u| numbers_overrule(u, seen_at, model)) {
+            return Avail::Clear(Some(p));
+        }
         return Avail::Out { why: format!("hit its limit ({})", why.trim()), resets_at: Some(until) };
     }
     match usage.and_then(|u| u.binding(model)) {
@@ -442,8 +462,12 @@ pub fn row(key: &str, src: &Source, u: Option<&Usage>) -> Value {
         v["windows"] = json!(u.windows.iter().map(|w| json!({ "label": w.label, "pct": w.pct, "resets_at": w.resets_at, "model": w.model })).collect::<Vec<_>>());
         v["checked_at"] = json!(u.at);
     }
-    if let Some((until, why)) = out_until(key) {
-        v["out"] = json!({ "until": until, "why": why });
+    if let Some((until, why, seen_at)) = out_until(key) {
+        v["out"] = json!({ "until": until, "why": why, "seen_at": seen_at });
+        // newer numbers with room: the walk tries it again (judge)
+        if u.is_some_and(|u| numbers_overrule(&u.live(), seen_at, None).is_some()) {
+            v["out"]["overruled"] = json!(true);
+        }
     }
     if let Some(e) = last_error(key) {
         v["error"] = json!(e);
@@ -457,6 +481,14 @@ pub fn set_for_test(key: &str, windows: Vec<Window>) {
     c.read.insert(key.to_string(), Usage { windows, source: "test", at: now_ms() });
     c.failed.remove(key);
     c.out.remove(key);
+}
+
+/// Numbers read at `at`, leaving a seen quota error in place.
+#[cfg(test)]
+pub fn read_for_test(key: &str, windows: Vec<Window>, at: u64) {
+    let mut c = CACHE.lock().unwrap();
+    c.read.insert(key.to_string(), Usage { windows, source: "test", at });
+    c.failed.remove(key);
 }
 
 #[cfg(test)]
@@ -533,8 +565,79 @@ mod tests {
         assert!(matches!(judge(Some(&w(90)), None, None), Avail::High { pct: 90, .. }));
         assert!(judge(Some(&w(100)), None, None).out());
         assert_eq!(judge(None, None, None), Avail::Clear(None), "no numbers = it gets its try");
-        assert!(judge(Some(&w(10)), Some((9, "5-hour limit".into())), None).out(), "a seen quota error wins over old numbers");
+        assert!(judge(Some(&w(10)), Some((9, "5-hour limit".into(), 1)), None).out(), "a seen quota error wins over old numbers");
         assert!(Avail::Clear(None).clears() && !judge(Some(&w(95)), None, None).clears());
+    }
+
+    /// 12-04: claude hit its 5-hour limit ("out until 22:40"), the owner upgraded the plan, the
+    /// numbers said 3% — and the walk kept skipping claude until 22:40 on the old error.
+    #[test]
+    fn newer_numbers_with_room_overrule_a_seen_quota_error() {
+        let seen = 1_000_000;
+        let err = || Some((seen + 3_600_000, "You've hit your 5-hour limit".to_string(), seen));
+        let at = |at: u64, p: u8| Usage { windows: vec![Window { label: "5-hour".into(), pct: p, resets_at: None, model: None }], source: "t", at };
+        let later = seen + OUT_SETTLE_MS + 1;
+        // (1) stale entry + fresh numbers with room -> the numbers win
+        assert_eq!(judge(Some(&at(later, 3)), err(), None), Avail::Clear(Some(3)));
+        assert_eq!(judge(Some(&at(later, 89)), err(), Some("claude-opus-5-5")), Avail::Clear(Some(89)));
+        // (2) the error stands: numbers older than it, read right after it, high or full
+        for (u, why) in [
+            (at(seen - 1, 3), "numbers older than the error"),
+            (at(0, 3), "numbers mark_out made old"),
+            (at(seen, 3), "read the same instant"),
+            (at(seen + OUT_SETTLE_MS, 3), "read right after it (may predate it)"),
+            (at(later, HIGH), "high"),
+            (at(later, 100), "full"),
+        ] {
+            let a = judge(Some(&u), err(), None);
+            assert!(a.out() && a.from_error(), "{why}: {a:?}");
+            assert_eq!(a.resets_at(), Some(seen + 3_600_000), "{why}: the error's reset");
+            assert!(a.say().starts_with("hit its limit (You've hit your 5-hour limit)"), "{why}: {}", a.say());
+        }
+        // (3) no numbers, or none for this model -> Out as before
+        assert!(judge(None, err(), None).from_error());
+        assert!(judge(Some(&Usage { windows: vec![], source: "t", at: later }), err(), None).from_error());
+        // a week scoped to one model: full for that model, room for the others
+        let fable = Usage { windows: vec![
+            Window { label: "5-hour".into(), pct: 3, resets_at: None, model: None },
+            Window { label: "week (fable)".into(), pct: 100, resets_at: None, model: Some("fable".into()) },
+        ], source: "t", at: later };
+        assert!(judge(Some(&fable), err(), Some("claude-fable-5-2")).from_error());
+        assert_eq!(judge(Some(&fable), err(), Some("claude-opus-5-5")), Avail::Clear(Some(3)));
+    }
+
+    /// The same through the cache: `mark_out` stamps when the error was seen, the walk's `avail`
+    /// and GET /usage's row follow the numbers read after it.
+    #[test]
+    fn cache_numbers_after_a_quota_error() {
+        let k = "test-out-overruled";
+        clear_for_test(k);
+        let http = reqwest::Client::new();
+        let win = |p: u8| vec![Window { label: "5-hour".into(), pct: p, resets_at: Some(now_ms() + 3 * 3_600_000), model: None }];
+        read_for_test(k, win(100), now_ms());
+        mark_out(k, Some(now_ms() + 3_600_000), "You've hit your 5-hour limit");
+        let (_, _, seen) = out_until(k).unwrap();
+        assert!(avail(&http, k, &Source::None, Some("claude-opus-5-5")).from_error(), "the numbers it ran on are old news");
+        // a read in flight when the error came: still out
+        read_for_test(k, win(3), seen + 2_000);
+        assert!(avail(&http, k, &Source::None, Some("claude-opus-5-5")).from_error());
+        let u = CACHE.lock().unwrap().read.get(k).cloned();
+        let r = row(k, &Source::None, u.as_ref());
+        assert_eq!((r["out"]["seen_at"].as_u64(), r["out"].get("overruled")), (Some(seen), None), "{r}");
+        // still full a minute later: still out
+        read_for_test(k, win(100), seen + OUT_SETTLE_MS + 1);
+        assert!(avail(&http, k, &Source::None, Some("claude-opus-5-5")).from_error());
+        // the plan was upgraded: 3% a minute later -> it gets its try again
+        read_for_test(k, win(3), seen + OUT_SETTLE_MS + 1);
+        assert_eq!(avail(&http, k, &Source::None, Some("claude-opus-5-5")), Avail::Clear(Some(3)));
+        let u = CACHE.lock().unwrap().read.get(k).cloned();
+        let r = row(k, &Source::None, u.as_ref());
+        assert_eq!(r["out"]["why"], "You've hit your 5-hour limit", "the out row keeps its shape: {r}");
+        assert_eq!(r["out"]["overruled"], true, "{r}");
+        // the next error re-arms it
+        mark_out(k, None, "You've hit your 5-hour limit");
+        assert!(avail(&http, k, &Source::None, Some("claude-opus-5-5")).from_error());
+        clear_for_test(k);
     }
 
     #[test]
@@ -550,8 +653,9 @@ mod tests {
         let k = "test-mark-out";
         clear_for_test(k);
         mark_out(k, None, "You've hit your 5-hour limit");
-        let (until, why) = out_until(k).unwrap();
+        let (until, why, seen_at) = out_until(k).unwrap();
         assert!(until > now_ms() + OUT_BACKOFF_MS - 5_000 && why.contains("5-hour"));
+        assert!(seen_at <= now_ms() && seen_at + 5_000 > now_ms(), "stamped when it was seen");
         // numbers that say full give the reset instead of the backoff
         set_for_test(k, vec![Window { label: "5-hour".into(), pct: 100, resets_at: Some(now_ms() + 3_600_000 * 3), model: None }]);
         mark_out(k, None, "limit");
