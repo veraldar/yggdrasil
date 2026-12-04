@@ -3655,7 +3655,7 @@ export default function SessionView({
           </div>
         )}
         {logOn &&
-          logMsgs?.map((m, i) => <SessionMessage key={`log${i}`} m={m} routes={routes} />)}
+          logMsgs?.map((m, i) => <SessionMessage key={`log${i}`} m={m} routes={routes} raw />)}
         {!(logOn && logMsgs) && msgs.map((m, i) => (whoOn !== 'all' && writers.keys[i] !== whoOn) || (hideActivity && isSessionActivity(m)) ? null : (
           <SessionMessage
             key={msgKey(m, i)}

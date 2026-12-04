@@ -1,0 +1,41 @@
+// harness/record.mjs — record the queue proof (no audio): table (a) 10 s, then estimate (b) 10 s.
+//   node record.mjs <out.mp4>
+import fs from 'node:fs';
+import path from 'node:path';
+import http from 'node:http';
+import { execFileSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+const here = path.dirname(new URL(import.meta.url).pathname);
+const { chromium } = createRequire(path.join(here, '../branch/package.json'))('playwright-core');
+const out = process.argv[2] || path.join(here, 'queue-proof.mp4');
+const srv = http.createServer((req, res) => {
+  const f = path.join(here, decodeURIComponent(new URL(req.url, 'http://x').pathname).replace(/^\/$/, '/index.html'));
+  if (!f.startsWith(here) || !fs.existsSync(f)) return res.writeHead(404).end();
+  const ct = { '.html': 'text/html', '.js': 'text/javascript', '.png': 'image/png' }[path.extname(f)] || 'application/octet-stream';
+  res.writeHead(200, { 'content-type': ct }).end(fs.readFileSync(f));
+});
+await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+const url = `http://127.0.0.1:${srv.address().port}/`;
+const vdir = path.join(here, 'video');
+fs.rmSync(vdir, { recursive: true, force: true });
+const browser = await chromium.launch({ args: ['--no-sandbox'] });
+const ctx = await browser.newContext({ viewport: { width: 512, height: 640 }, recordVideo: { dir: vdir, size: { width: 512, height: 640 } } });
+const page = await ctx.newPage();
+page.on('pageerror', (e) => console.log('pageerror', String(e)));
+await page.goto(url);
+await page.waitForFunction(() => window.__ready);
+const log = [];
+await page.exposeFunction('__log', (s) => log.push(s));
+await page.evaluate(() => { window.addEventListener('ygg:mood', (e) => window.__log(JSON.stringify(e.detail))); window.addEventListener('ygg:mood-end', () => window.__log('end')); });
+await page.waitForTimeout(500);
+await page.evaluate(() => window.startPart('a'));
+await page.waitForTimeout(10000);
+await page.evaluate(() => window.startPart('b'));
+await page.waitForTimeout(10500);
+await ctx.close();
+await browser.close();
+srv.close();
+const webm = fs.readdirSync(vdir).find((f) => f.endsWith('.webm'));
+execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-i', path.join(vdir, webm), '-ss', '0.4', '-t', '20.5', '-c:v', 'libx264', '-preset', 'slow', '-crf', '30', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', '-an', out]);
+console.log('events:', log.length); console.log(log.join('\n'));
+console.log(out, fs.statSync(out).size, 'bytes');

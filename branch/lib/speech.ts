@@ -123,6 +123,10 @@ const subs = new Set<() => void>();
 import { ttsStream } from '@/lib/voice-tts';
 import { diagEvent } from '@/lib/diag';
 import { stripMarkers } from '@/lib/tree-first';
+import { buildSpeechRequest } from '@/lib/speech-request';
+import { type Segment } from '@/lib/mood-tags';
+import { moodQueue } from '@/lib/skin/mood-queue';
+import { estimateItems, mouthAt, mouthLevels } from '@/lib/skin/mood-sources';
 function set(patch: Partial<SpeechState>) {
   state = { ...state, ...patch };
   subs.forEach((f) => f());
@@ -160,7 +164,7 @@ let gen = 0;
 let msgLang: 'fr' | 'en' = 'fr';
 let curSlug = '';
 
-type Piece = { url: string; startSample: number; samples: number };
+type Piece = { url: string; startSample: number; samples: number; levels?: Float32Array };
 let pieces: Piece[] = []; // every piece, in order — kept for seeks
 let curIdx = -1; // piece loaded in the active element
 let userPaused = false;
@@ -171,6 +175,32 @@ let streamDone = false;
 let pendingSkip: number | null = null; // seek target beyond received audio
 let tickTimer: ReturnType<typeof setInterval> | null = null;
 let startedAt = 0;
+
+// ---- the skin's mood queue (lib/skin): the app feeds it, on the PLAYING element's media clock.
+// Tags are placed by character share of the audio (corrected when the stream ends); the mouth is the
+// RMS of the PCM we already hold. Nothing here touches the audio path.
+let moodSegs: Segment[] = [];
+let moodChars = 0;
+let skinRaf = 0;
+
+function skinLoop(): void {
+  skinRaf = 0;
+  if (state.phase === 'idle') return;
+  if (els && curIdx >= 0 && pieces[curIdx]) {
+    const el = els[activeEl];
+    const pc = pieces[curIdx];
+    moodQueue.tick(pc.startSample / SAMPLE_RATE + el.currentTime);
+    moodQueue.setMouth(state.phase === 'playing' && pc.levels ? mouthAt(pc.levels, el.currentTime) : 0);
+  }
+  if (typeof requestAnimationFrame === 'function') skinRaf = requestAnimationFrame(skinLoop);
+}
+
+function stopSkin(): void {
+  if (skinRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(skinRaf);
+  skinRaf = 0;
+  moodSegs = [];
+  moodQueue.clear(); // stop, end or barge-in: the brain's own state rules again
+}
 
 function setPhase(p: SpeechPhase) {
   if (state.phase !== p) set({ phase: p });
@@ -331,6 +361,7 @@ function playPiece(idx: number, offsetSec = 0): void {
     return;
   }
   void e0.play().then(() => {
+    if (!skinRaf && moodSegs.length && typeof requestAnimationFrame === 'function') skinRaf = requestAnimationFrame(skinLoop);
     if (state.phase === 'loading') {
       setPhase('playing');
       if (startedAt) {
@@ -381,7 +412,7 @@ function wavBlob(f32: Float32Array, len: number): Blob {
 
 function enqueuePiece(startSample: number, len: number): void {
   const url = URL.createObjectURL(wavBlob(pendingFloat!, len));
-  pieces.push({ url, startSample, samples: len });
+  pieces.push({ url, startSample, samples: len, levels: mouthLevels(pendingFloat!.subarray(0, len), SAMPLE_RATE) });
   const idx = pieces.length - 1;
   // start playback if the player is waiting for this piece — but prebuffer
   // TWO pieces (20s of audio) first: the stream synths 3× faster than
@@ -448,6 +479,10 @@ async function run(text: string, myGen: number): Promise<void> {
       if (int16.length) appendPcm(int16, myGen);
     }
     streamDone = true;
+    if (moodSegs.length) {
+      // the real length is known: re-anchor the tags that have not fired
+      moodQueue.replaceUnfired(estimateItems(moodSegs, moodChars, { durationSec: totalReceived / SAMPLE_RATE }));
+    }
     if (pendingLen > 0) {
       const start = totalReceived - pendingLen;
       enqueuePiece(start, pendingLen);
@@ -501,17 +536,9 @@ function appendPcm(int16: Int16Array, myGen: number): void {
 
 /** Start speaking `text` from the beginning (stops any current playback). */
 export function startSpeech(text: string, slug = ''): void {
-  const clean = stripMarkers(text)
-    .replace(/```[\s\S]*?```/g, ' (code block) ')
-    .replace(/`([^`]+)`/g, '$1')
-    .replace(/!?\[([^\]]*)\]\(([^)]*)\)/g, '$1')
-    .replace(/^\s{0,3}#{1,6}\s+/gm, '')
-    .replace(/(\*\*|__|\*|_|~~)/g, '')
-    .replace(/^\s*\|.*\|\s*$/gm, ' (table) ')
-    .replace(/^\s*[-*+]\s+/gm, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 4000);
+  // [mood] tags are never spoken: the voice gets the stripped text (lib/speech-request.ts)
+  const req = buildSpeechRequest(stripMarkers(text));
+  const clean = req.text;
   if (!clean) return;
   stopSpeech();
   curSlug = slug;
@@ -545,6 +572,11 @@ export function startSpeech(text: string, slug = ''): void {
     console.warn(`tts: no first audio after ${Date.now() - startedAt}ms — giving up`); // diag
     stopSpeech();
   }, 20_000);
+  if (req.segments.some((x) => x.emo)) {
+    moodSegs = req.segments;
+    moodChars = clean.length;
+    moodQueue.enqueue(estimateItems(moodSegs, moodChars, { charsPerSec: 1 / SEC_PER_CHAR }));
+  }
   void run(clean, gen);
 }
 
@@ -644,6 +676,7 @@ export function applyVoiceCommand(cmd: string): boolean {
 /** Kill everything. */
 export function stopSpeech(): void {
   gen++;
+  stopSkin();
   abort?.abort();
   abort = null;
   clearSpokenLedger(); // echo evidence dies with the audio
