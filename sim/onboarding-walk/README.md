@@ -29,6 +29,32 @@ Needs docker, gh, zbarimg, Playwright 1.63 browsers (`~/.cache/ms-playwright`) a
 | `pty-run.py` | runs `root.sh --update` on a real pty (so `/dev/tty` key prompts work) and checks the key never echoes |
 | `images/` | the boxes: a systemd Debian 12 server, a clean Debian 12 computer with a recorded "screen", the phone |
 
+## The default walk: the rev 6 journey (since v1.1.7)
+
+`sim/onboarding-walk.sh --dist DIR` walks `artifacts/onboarding-target-spec.md` rev 6 (`journey.sh` + `journey.cjs`);
+`--legacy` keeps the phone-claim walk below (also used by `--from`, the replays and `--until`). Every check names where it
+acts: `[trunk]` the server's terminal, `[pc-browser]` the home PC's browser (desktop Chromium), `[pc-terminal]` the home PC's
+terminal (a pty), `[phone]` Chromium Pixel 7 and Firefox at phone size.
+
+| step | checks | where |
+|---|---|---|
+| S1 trunk | `S1.install`, `S1.link` | trunk |
+| S2 claim | `S2.claim` (TOTP computed = the phone's authenticator app, S2d) | pc-browser |
+| S3 install line | `S3.line`, `S3.no-phone` (observe, D3) | pc-browser |
+| S4 install + model | `S4.model` (provider list, key never shown, model; on a pty) | pc-terminal |
+| S5 voice | hook `journey_voice_s5` (voice branch) | pc-terminal |
+| S6 approve | `S6.opened` (the installer opens the PC's browser), `S6.approve` (one click), `S6.pair-qr` (D4) | pc-browser |
+| S8 the phone joins | `S8.joined` (D4), `S8.d13` (scan at once; the app held starting until 20 s after link-up: never a bare 502) | phone |
+| S7 honest status | `S7.honest`, `S7.agree` (#3), `S7.phone-words` (observe, D2) | pc-terminal |
+| S9 the door | `S9.line.chromium`, `S9.line.firefox` (Firefox joins by /trunk → Pair a phone) | phone |
+| S10 a typed message | `S10.app.*`, `S10.turn.*` | phone |
+| S11 voice | hook `journey_voice_s11` (voice branch) | phone |
+| S12 manage | `S12.trunk-nav` (phone), `S12.remove-device`, `S12.kill`, `S12.kill-after`, `S12.pair` (D7–D11) | phone, pc-browser |
+| S13 leave and return | `S13.remove`, `S13.rerun` (#2), `S13.rejoin`, `S13.unclaim`, `S2y.replaced`, `S2x.expired` (#5) | pc-browser, pc-terminal |
+
+Run it under the shared world lock (the voice build uses the same `ow-*` world):
+`flock -w 2400 ~/.cache/onboarding-walk/world.lock env -u YGG_UPSTREAM_API_KEY -u YGG_UPSTREAM_BASE_URL sim/onboarding-walk.sh …`
+
 ## The world
 
 Docker, prefix `ow-`. "The internet" is 203.0.113.0/24 (TEST-NET-3): the server must look public — Chromium drops a
