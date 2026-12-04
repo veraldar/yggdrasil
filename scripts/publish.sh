@@ -75,7 +75,13 @@ if r.get("synthetic"):
         bad.append("a SYNTHETIC result (%s fixture), not a walk" % r["synthetic"])
 if r.get("version") != version:
     bad.append("the walk walked %r, not %s" % (r.get("version"), version))
-if r.get("mode") != "done" or r.get("scope") != "upto":
+# the gate is the rev 6 journey (sim/onboarding-walk/journey.sh, the default walk since v1.1.7); the legacy nine
+# steps still count for a dist walked before it
+JOURNEY = ["sig", "S1", "S2", "S3", "S4", "S6", "S7", "S8", "S9", "S10", "S12", "S13"]
+LEGACY = ["sig"] + [str(i) for i in range(1, 10)]
+ids = [s.get("id") for s in r.get("steps", [])]
+need_steps = JOURNEY if "S1" in ids else LEGACY
+if r.get("mode") != "done" or r.get("scope") != ("list" if need_steps is JOURNEY else "upto"):
     bad.append("not a complete run (mode %r, scope %r)" % (r.get("mode"), r.get("scope")))
 if r.get("replay_hand_ice"):
     bad.append("a replay run (--hand-ice): the trunk was edited by hand after its installer")
@@ -84,7 +90,7 @@ if not (r.get("sni_443") or {}).get("is_dist_copy"):
 if r.get("trunk_args_default") is not True:
     bad.append("the trunk was not installed with the walk's default line (or the result predates that field: walk again)")
 steps = {s["id"]: s for s in r.get("steps", [])}
-for need in ["sig"] + [str(i) for i in range(1, 10)]:
+for need in need_steps:
     if need not in steps:
         bad.append("step %s is missing from the result" % need)
 # 2. every gating check green; a red only for the owner's known gaps
