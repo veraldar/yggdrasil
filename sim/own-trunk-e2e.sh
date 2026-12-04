@@ -539,6 +539,108 @@ print(" ".join(r.get("dtls_fp","") for r in d if r.get("id")=="'$ROOT_ID'" or r.
     skip h3 "root.sh --update --major gate" "needs OT_DIST_KEY"
   fi
 
+  # ---- break #10b: a v1.1.1 root (Z AI, keyless because of #10) runs v1.1.1's `root.sh --update` to $VER
+  # under a pty, enters its key, and the brain answers a typed turn against https://api.z.ai/api/anthropic.
+  if git -C "$ROOT" cat-file -e v1.1.1:root/install/root.sh 2>/dev/null; then
+    V_OLD=1.1.1
+    [ "$(printf '%s\n%s\n' "1.1.1" "${VER%%-*}" | sort -V | tail -1)" = "${VER%%-*}" ] && [ "${VER%%-*}" != "1.1.1" ] || V_OLD=1.0.0-alpha.0
+    openssl req -x509 -newkey rsa:2048 -nodes -keyout "$STATE/sim/zai-ca.key" -out "$STATE/sim/zai-ca.crt" \
+      -days 1 -subj "/CN=Own-Trunk Mock CA" \
+      -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign" >/dev/null 2>&1
+    openssl req -newkey rsa:2048 -nodes -keyout "$STATE/sim/zai.key" -out "$STATE/sim/zai.csr" \
+      -subj "/CN=api.z.ai" >/dev/null 2>&1
+    printf 'basicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:api.z.ai\n' >"$STATE/sim/zai.ext"
+    openssl x509 -req -in "$STATE/sim/zai.csr" -CA "$STATE/sim/zai-ca.crt" -CAkey "$STATE/sim/zai-ca.key" -CAcreateserial \
+      -out "$STATE/sim/zai.crt" -days 1 -extfile "$STATE/sim/zai.ext" >/dev/null 2>&1
+    docker cp "$STATE/sim/zai-ca.crt" ot-home:/usr/local/share/ca-certificates/zai-mock-ca.crt >/dev/null
+    dx ot-home bash -c 'update-ca-certificates >/dev/null 2>&1 && (grep -q "api.z.ai" /etc/hosts || echo "127.0.0.1 api.z.ai" >>/etc/hosts)'
+    dx ot-home bash -c 'cat >/tmp/zai-tls.py <<"PY"
+import socket, ssl, threading
+ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+ctx.load_cert_chain("/sim/zai.crt", "/sim/zai.key")
+srv = socket.create_server(("127.0.0.1", 443))
+def pipe(a, b):
+    try:
+        while True:
+            d = a.recv(8192)
+            if not d: break
+            b.sendall(d)
+    except Exception: pass
+    finally:
+        for s in (a, b):
+            try: s.shutdown(socket.SHUT_WR)
+            except Exception: pass
+def handle(c):
+    try:
+        tls = ctx.wrap_socket(c, server_side=True)
+        up = socket.create_connection(("127.0.0.1", 18397))
+        threading.Thread(target=pipe, args=(tls, up), daemon=True).start()
+        pipe(up, tls)
+    except Exception: pass
+    finally:
+        try: c.close()
+        except Exception: pass
+while True:
+    c, _ = srv.accept()
+    threading.Thread(target=handle, args=(c,), daemon=True).start()
+PY
+setsid nohup python3 /tmp/zai-tls.py >/tmp/zai-tls.log 2>&1 </dev/null &
+for _ in $(seq 30); do python3 -c "import socket; s=socket.create_connection((\"127.0.0.1\",443),1); s.close()" 2>/dev/null && break; sleep 0.1; done'
+    git -C "$ROOT" show v1.1.1:root/install/root.sh >"$STATE/sim/root-v111.sh"
+    sed -i "s/^YGG_RELEASE=''/YGG_RELEASE='$V_OLD'/; s/^YGG_RELEASE_TEST=''/YGG_RELEASE_TEST='1'/" "$STATE/sim/root-v111.sh"
+    homesh "rm -rf ~/.local/share/yggdrasil/release/$V_OLD && cp -a ~/.local/share/yggdrasil/release/$VER ~/.local/share/yggdrasil/release/$V_OLD && \
+      rm -rf ~/.local/share/yggdrasil/release/$VER && \
+      echo 'yggdrasil $V_OLD' >~/.local/share/yggdrasil/release/$V_OLD/RELEASE && \
+      cp /sim/root-v111.sh ~/.local/share/yggdrasil/release/$V_OLD/root/install/root.sh && \
+      rm -f $DH/brain.env && \
+      cd ~ && $HREL YGG_UPSTREAM_API_KEY=mock-dropped-111 bash ~/.local/share/yggdrasil/release/$V_OLD/root/install/root.sh --model-provider zai -y" \
+      >"$STATE/log/h3k-v111.log" 2>&1 </dev/null
+    T_BEFORE=$(brain_turn); echo "h3b: before --update: $T_BEFORE" >>"$STATE/log/checks.log"
+    check h3b "precondition: v1.1.1 root.sh installed Z AI without its key (VERSION=$V_OLD, 0 key lines), so a turn gets upstream 400 (x-api-key missing)" \
+      bash -c "docker exec -u $HU ot-home grep -qx 'YGG_UPSTREAM_BASE_URL=https://api.z.ai/api/anthropic' $DH/brain.env && \
+        ! docker exec -u $HU ot-home grep -q '^YGG_UPSTREAM_API_KEY=' $DH/brain.env && \
+        [ \"\$(docker exec -u $HU ot-home sed -n 's/^VERSION=//p' $DH/root.conf | tail -1)\" = '$V_OLD' ] && \
+        printf '%s' '${T_BEFORE//\'/}' | grep -qi 'x-api-key\|400'"
+    cat >"$STATE/sim/pty-update.py" <<'PY'
+import os, pty, re, select, sys, time
+v_old, rels, ts, realstamp = sys.argv[1:5]
+old_sh = os.path.expanduser(f"~/.local/share/yggdrasil/release/{v_old}/root/install/root.sh")
+env = {k: v for k, v in os.environ.items() if not k.startswith("YGG_")}
+env["YGG_RELEASES"] = rels
+if realstamp != "1": env["YGG_RELEASE_TEST_SIGNERS"] = ts
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvpe("bash", ["bash", "-c", 'printf "" | exec bash "$1" --update -y', "x", old_sh], env)
+buf, sent, t0 = b"", False, time.time()
+while time.time() - t0 < 180:
+    r, _, _ = select.select([fd], [], [], 0.5)
+    if r:
+        try: d = os.read(fd, 4096)
+        except OSError: break
+        if not d: break
+        buf += d
+        txt = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", buf.decode(errors="replace")).replace("\r", "")
+        if not sent and re.search(r"Z AI API key \(not shown\): $", txt[-300:]):
+            time.sleep(0.15); os.write(fd, b"mock-10b-key\n"); sent = True
+_, st = os.waitpid(pid, 0)
+sys.stdout.buffer.write(buf)
+sys.exit(os.waitstatus_to_exitcode(st) if sent else 99)
+PY
+    homesh "python3 /sim/pty-update.py '$V_OLD' '$FILES_URL/releases' '$TS' '$REALSTAMP'" >"$STATE/log/h3k-update.log" 2>&1; rc=$?
+    T_AFTER=$(brain_turn); echo "h3k: rc=$rc after --update: $T_AFTER" >>"$STATE/log/checks.log"
+    check h3k "v1.1.1 keyless root --update to $VER (pty): asks only for Z AI key, writes brain.env (600, never printed), brain answers a turn" \
+      bash -c "[ $rc = 0 ] && grep -qa 'Z AI API key (not shown):' '$STATE/log/h3k-update.log' && \
+        ! grep -qa 'Model provider' '$STATE/log/h3k-update.log' && \
+        ! grep -qa 'mock-10b-key' '$STATE/log/h3k-update.log' && \
+        docker exec -u $HU ot-home grep -qx 'YGG_UPSTREAM_API_KEY=mock-10b-key' $DH/brain.env && \
+        docker exec -u $HU ot-home grep -qx 'YGG_UPSTREAM_BASE_URL=https://api.z.ai/api/anthropic' $DH/brain.env && \
+        [ \"\$(docker exec -u $HU ot-home stat -c %a $DH/brain.env)\" = 600 ] && \
+        [ \"\$(docker exec -u $HU ot-home sed -n 's/^VERSION=//p' $DH/root.conf | tail -1)\" = '$VER' ] && \
+        [ '${T_AFTER//\'/}' = 'TEXT:MODEL-KEY-OK' ]"
+  else
+    skip h3k "v1.1.1 keyless --update via pty" "no v1.1.1 tag in git"
+  fi
+
   # ---------------------------------------------------------------------- weekly update + --major gate
   say "stage a: weekly update — nothing newer; newer 1.0.1-test; forged; broken rollback; 2.0.0 --major gate"
   vps ot-vps-a 'systemctl start yggdrasil-trunk-update.service; journalctl -u yggdrasil-trunk-update -o cat --no-pager' >"$STATE/log/a7-update-none.log" 2>&1

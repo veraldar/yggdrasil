@@ -3,6 +3,7 @@
 # branch ONCE (the re-exec carries neither --update nor --major), and the re-exec guard must stop a loop.
 # Fake signed release (throwaway key) served by python on 127.0.0.1:19290. No network, no root.
 set -u
+for _v in $(compgen -e | grep '^YGG_'); do unset "$_v"; done
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 TMPDIR=${TMPDIR:-$HOME/.cache/trunk-v1/tmp/install}; mkdir -p "$TMPDIR"
 W=$(mktemp -d "$TMPDIR/rootupd.XXXXXX"); PORT=19290; SRV=''

@@ -30,6 +30,15 @@
 #      process has it and nothing else this install started does; a re-run with no model given keeps it
 #   z  --model-provider zai + YGG_UPSTREAM_API_KEY in the environment: the same (and the supervisor and services,
 #      started from that environment, do not inherit it)
+# Keyless 1.1.0–1.1.2 root healing (break #10b: brain.env has a keyed provider URL like Z AI, but no key):
+#   m  no terminal: plain re-run and --rejoin -y stop with exit 64 before changing anything (saying no key + exact
+#      line to run); openrouter/anthropic/openai stop too; "other" (local URL) is left alone; --upstream-env FILE
+#      and --model-provider + env both heal it
+#   t  with a pty (piped stdin + /dev/tty, as under `curl … | bash`): asks only `Z AI API key (not shown): `, keeps
+#      the existing model, writes brain.env (600), restarts the brain with the key, never echoes it
+#   u  --update re-exec: v1.1.1 root.sh (keyless install) `--update` re-execs into the new release's root.sh under
+#      a pty, keeps the terminal across the re-execs, asks for the key, writes brain.env (600); and `curl … | bash
+#      -s -- --update` with the new root.sh works under a pty too
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 # never this machine's own YGG_*: run from a brain, the environment carries the live model and its KEY, and root.sh
@@ -43,8 +52,10 @@ if [ -z "${RPU_IN_NS:-}" ]; then
   cp "${ROOT_SH:-$ROOT/root/install/root.sh}" "$W/root-new.sh"
   if [ -n "${OLD_ROOT_SH:-}" ]; then cp "$OLD_ROOT_SH" "$W/root-old.sh"
   else git -C "$ROOT" show v1.1.0:root/install/root.sh >"$W/root-old.sh" 2>/dev/null || rm -f "$W/root-old.sh"; fi
+  if [ -n "${V111_ROOT_SH:-}" ]; then cp "$V111_ROOT_SH" "$W/root-v111.sh"
+  else git -C "$ROOT" show v1.1.1:root/install/root.sh >"$W/root-v111.sh" 2>/dev/null || rm -f "$W/root-v111.sh"; fi
   fail=0
-  for c in ${RPU_CASES:-f h r b l s n v k e z}; do
+  for c in ${RPU_CASES:-f h r b l s n v k e z m t u}; do
     RPU_IN_NS=1 RPU_W=$W RPU_ROOT=$ROOT unshare -rn bash "$0" "$c"; rc=$?
     [ $rc = 0 ] || fail=$((fail + rc))
   done
@@ -68,10 +79,10 @@ stop_all() { # every process this case started (by PID: the supervisor first, th
 trap stop_all EXIT
 
 # the fake release (what an unpacked yggdrasil-X-linux-x86_64.tar.gz looks like to root.sh)
-rel() { # DEST ROOT_SH — a release tree whose root/install/root.sh is ROOT_SH
-  local R=$1
+rel() { # DEST ROOT_SH [VER] — a release tree whose root/install/root.sh is ROOT_SH
+  local R=$1 V=${3:-1.1.1-unit}
   mkdir -p "$R/bin" "$R/root/install" "$R/root/cc-live" "$R/root/extensions/librarian" "$R/branch/.next"
-  echo "yggdrasil 1.1.1-unit" >"$R/RELEASE"
+  echo "yggdrasil $V" >"$R/RELEASE"
   cp "$2" "$R/root/install/root.sh"
   cp "$ROOT/root/install/model-step.sh" "$R/root/install/"
   cp "$ROOT/root/cc-live/"*.py "$R/root/cc-live/"
@@ -337,6 +348,190 @@ case $CASE in
     YGG_UPSTREAM_API_KEY=$KEY RPU_MODEL_FILE='' run new "$C/d1" --model-provider zai >"$C/z.log" 2>&1 || bad "the install failed: $(tail -3 "$C/z.log" | tr '\n' ' ')"
     key_where "$KEY" "$C/d1" "$C/z.log" "fresh install, --model-provider zai + YGG_UPSTREAM_API_KEY"
     grep -q '^YGG_UPSTREAM_BASE_URL=https://api.z.ai' "$C/d1/brain.env" && ok "--model-provider zai: z.ai's address in brain.env" || bad "--model-provider zai: $(grep '^YGG_UPSTREAM_BASE_URL' "$C/d1/brain.env")"
+    ;;
+  m)
+    # break #10b, no terminal: keyless brain.env with a keyed provider must stop (64) before changing anything
+    KEY0=sk-unit-$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')
+    YGG_UPSTREAM_API_KEY=$KEY0 RPU_MODEL_FILE='' run new "$C/d1" --model-provider zai >"$C/m0.log" 2>&1 || bad "setup failed: $(tail -3 "$C/m0.log" | tr '\n' ' ')"
+    sed -i '/^YGG_UPSTREAM_API_KEY=/d' "$C/d1/brain.env"
+    sums() { (cd "$C/d1" && md5sum root.conf bridge.toml brain.env app.env root.key wg.key root.json 2>/dev/null); }
+    before=$(sums); sup0=$(sup_pid "$C/d1" || true)
+    # plain re-run without terminal
+    RPU_MODEL_FILE='' run new "$C/d1" >"$C/m1.log" 2>&1; rc=$?
+    sup1=$(sup_pid "$C/d1" || true)
+    if [ $rc = 64 ] && grep -qi 'no Z AI API key' "$C/m1.log" && grep -qi 'brain cannot answer' "$C/m1.log" &&
+       grep -qF 'curl -fsSL http://127.0.0.1:9/install/root.sh | bash' "$C/m1.log" && ! grep -q "$BANNER" "$C/m1.log" &&
+       [ "$(sums)" = "$before" ] && [ -n "$sup0" ] && [ "$sup0" = "$sup1" ]; then
+      ok "keyless Z AI, no terminal, re-run: exit 64, plain reason + exact line, nothing changed"
+    else bad "keyless Z AI re-run (no tty): rc=$rc sup=$sup0->$sup1 same=$([ "$(sums)" = "$before" ] && echo yes || echo no) — $(tail -5 "$C/m1.log" | tr '\n' ' ')"; fi
+    # --rejoin -y without terminal: must stop BEFORE stop_services or deleting root.key/wg.key/root.json
+    RPU_MODEL_FILE='' run new "$C/d1" --rejoin >"$C/m2.log" 2>&1; rc=$?
+    sup2=$(sup_pid "$C/d1" || true)
+    if [ $rc = 64 ] && grep -qi 'no Z AI API key' "$C/m2.log" &&
+       grep -qF "$REJOIN_LINE" "$C/m2.log" && ! grep -q "$BANNER" "$C/m2.log" &&
+       [ -f "$C/d1/root.key" ] && [ -f "$C/d1/root.json" ] && [ "$(sums)" = "$before" ] && [ "$sup0" = "$sup2" ]; then
+      ok "keyless Z AI, no terminal, --rejoin -y: exit 64, '$REJOIN_LINE', root.key/services untouched"
+    else bad "keyless Z AI --rejoin (no tty): rc=$rc sup=$sup0->$sup2 same=$([ "$(sums)" = "$before" ] && echo yes || echo no) — $(tail -5 "$C/m2.log" | tr '\n' ' ')"; fi
+    # openrouter, anthropic, openai keyless without terminal: each stops 64 naming its provider
+    for pair in "https://openrouter.ai/api/v1|OpenRouter" "https://api.anthropic.com|Anthropic" "https://api.openai.com/v1|OpenAI"; do
+      u=${pair%|*}; lbl=${pair#*|}
+      sed -i "s|^YGG_UPSTREAM_BASE_URL=.*|YGG_UPSTREAM_BASE_URL=$u|" "$C/d1/brain.env"
+      RPU_MODEL_FILE='' run new "$C/d1" >"$C/m-$lbl.log" 2>&1; rc=$?
+      [ $rc = 64 ] && grep -qi "no $lbl API key" "$C/m-$lbl.log" && ! grep -q "$BANNER" "$C/m-$lbl.log" &&
+        ok "keyless $lbl, no terminal: exit 64" || bad "keyless $lbl (no tty): rc=$rc — $(tail -3 "$C/m-$lbl.log" | tr '\n' ' ')"
+    done
+    # "other" provider (local model) keyless without terminal: left alone, exit 0
+    sed -i 's|^YGG_UPSTREAM_BASE_URL=.*|YGG_UPSTREAM_BASE_URL=http://127.0.0.1:11434/v1|' "$C/d1/brain.env"
+    RPU_MODEL_FILE='' run new "$C/d1" >"$C/m-other.log" 2>&1; rc=$?
+    [ $rc = 0 ] && ! grep -q '^YGG_UPSTREAM_API_KEY=' "$C/d1/brain.env" &&
+      ok "keyless 'other' (local URL), no terminal: left alone (exit 0)" || bad "keyless other: rc=$rc — $(tail -3 "$C/m-other.log" | tr '\n' ' ')"
+    # heal keyless Z AI without terminal via --upstream-env FILE and via --model-provider zai + env
+    sed -i 's|^YGG_UPSTREAM_BASE_URL=.*|YGG_UPSTREAM_BASE_URL=https://api.z.ai/api/anthropic|' "$C/d1/brain.env"
+    KEY1=sk-unit-$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')
+    printf 'YGG_UPSTREAM_API_KEY=%s\n' "$KEY1" >"$C/onlykey.env"
+    RPU_MODEL_FILE="$C/onlykey.env" run new "$C/d1" >"$C/m-file.log" 2>&1; rc=$?
+    [ $rc = 0 ] && key_where "$KEY1" "$C/d1" "$C/m-file.log" "keyless Z AI healed by --upstream-env FILE" || bad "heal via --upstream-env failed (rc $rc)"
+    sed -i '/^YGG_UPSTREAM_API_KEY=/d' "$C/d1/brain.env"
+    KEY2=sk-unit-$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')
+    YGG_UPSTREAM_API_KEY=$KEY2 RPU_MODEL_FILE='' run new "$C/d1" --model-provider zai >"$C/m-prov.log" 2>&1; rc=$?
+    [ $rc = 0 ] && key_where "$KEY2" "$C/d1" "$C/m-prov.log" "keyless Z AI healed by --model-provider zai + env" || bad "heal via --model-provider failed (rc $rc)"
+    ;;
+  t)
+    # break #10b, with a pty (piped stdin + /dev/tty, as under `curl … | bash`)
+    KEY0=sk-unit-$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')
+    YGG_UPSTREAM_API_KEY=$KEY0 RPU_MODEL_FILE='' run new "$C/d1" --model-provider zai --model glm-5.3 >"$C/t0.log" 2>&1 || bad "setup failed: $(tail -3 "$C/t0.log" | tr '\n' ' ')"
+    sed -i '/^YGG_UPSTREAM_API_KEY=/d' "$C/d1/brain.env"
+    KEY=sk-unit-$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')
+    python3 - "$C/rel-new/root/install/root.sh" "$C/d1" "$C/home" "$KEY" "$C/t.log" <<'PY'
+import os, pty, re, select, sys, time
+root_sh, d, home, key, logp = sys.argv[1:6]
+env = {k: v for k, v in os.environ.items() if not k.startswith("YGG_")}
+env.update(HOME=home, XDG_CONFIG_HOME=home + "/.config", XDG_DATA_HOME=home + "/.local/share",
+           YGG_ROOT_APP_WAIT="20", RPU_LINK="up 0.3", YGG_ROOT_LINK_WAIT="30")
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvpe("bash", ["bash", "-c", 'printf "" | exec bash "$1" --dir "$2" --trunk http://127.0.0.1:9 -y', "x", root_sh, d], env)
+buf, sent, t0 = b"", False, time.time()
+while time.time() - t0 < 120:
+    r, _, _ = select.select([fd], [], [], 0.5)
+    if r:
+        try: chunk = os.read(fd, 4096)
+        except OSError: break
+        if not chunk: break
+        buf += chunk
+        txt = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", buf.decode(errors="replace")).replace("\r", "")
+        if not sent and re.search(r"Z AI API key \(not shown\): $", txt[-300:]):
+            time.sleep(0.15); os.write(fd, (key + "\n").encode()); sent = True
+_, st = os.waitpid(pid, 0)
+open(logp, "wb").write(buf)
+sys.exit(os.waitstatus_to_exitcode(st) if sent else 99)
+PY
+    rc=$?
+    if [ $rc = 0 ] && grep -qa 'Z AI API key (not shown):' "$C/t.log" && ! grep -qa 'Model provider' "$C/t.log"; then
+      ok "keyless Z AI, pty (piped stdin): asked only 'Z AI API key (not shown): ', exit 0"
+    else bad "keyless Z AI pty: rc=$rc — $(tail -5 "$C/t.log" | tr '\n' ' ')"; fi
+    key_where "$KEY" "$C/d1" "$C/t.log" "keyless Z AI healed via pty"
+    grep -qx 'YGG_UPSTREAM_MODEL=glm-5.3' "$C/d1/brain.env" && grep -qx 'YGG_UPSTREAM_BASE_URL=https://api.z.ai/api/anthropic' "$C/d1/brain.env" &&
+      ok "pty heal kept the existing model (glm-5.3) and provider URL" || bad "model lines changed: $(grep '^YGG_UPSTREAM_' "$C/d1/brain.env" | tr '\n' ' ')"
+    RPU_MODEL_FILE='' run new "$C/d1" >"$C/t2.log" 2>&1; rc=$?
+    [ $rc = 0 ] && key_where "$KEY" "$C/d1" "$C/t2.log" "plain re-run after pty heal (no tty) keeps key" || bad "follow-up re-run failed (rc $rc)"
+    ;;
+  u)
+    # break #10b, --update re-exec: v1.1.1 root.sh (keyless install) -> new root.sh under a pty, plus `curl | bash -s -- --update`
+    [ -f "$W/root-v111.sh" ] || { echo "skip $CASE: no v1.1.1 root.sh (set V111_ROOT_SH)"; exit 0; }
+    V_OLD=1.1.1 V_NEW=1.1.4-unit PORT=19291
+    RELH="$C/home/.local/share/yggdrasil/release"
+    # 1. fake signed release for V_NEW (served on 127.0.0.1:$PORT)
+    rel "$C/stage/yggdrasil-$V_NEW-linux-x86_64" "$W/root-new.sh" "$V_NEW"
+    sed -i "s/^YGG_RELEASE='[^']*'/YGG_RELEASE='$V_NEW'/; s/^YGG_RELEASE_TEST='[^']*'/YGG_RELEASE_TEST='1'/" "$C/stage/yggdrasil-$V_NEW-linux-x86_64/root/install/root.sh"
+    mkdir -p "$C/srv/download/v$V_NEW" "$C/srv/latest"
+    ln -s "../download/v$V_NEW" "$C/srv/latest/download"
+    tar -czf "$C/srv/download/v$V_NEW/yggdrasil-$V_NEW-linux-x86_64.tar.gz" -C "$C/stage" "yggdrasil-$V_NEW-linux-x86_64"
+    cp "$C/stage/yggdrasil-$V_NEW-linux-x86_64/bin/bifrost-net" "$C/srv/download/v$V_NEW/bifrost-net-$V_NEW-linux-x86_64"
+    cp "$W/root-new.sh" "$C/srv/root.sh"
+    sed -i "s/^YGG_RELEASE='[^']*'/YGG_RELEASE=''/; s/^YGG_RELEASE_TEST='[^']*'/YGG_RELEASE_TEST='1'/" "$C/srv/root.sh"
+    ssh-keygen -q -t ed25519 -N '' -C release@yggdrasil -f "$C/relkey" </dev/null
+    printf 'release@yggdrasil namespaces="yggdrasil-release" %s\n' "$(cut -d' ' -f1-2 "$C/relkey.pub")" >"$C/signers"
+    ( cd "$C/srv/download/v$V_NEW" && sha256sum -- * >SHA256SUMS && ssh-keygen -q -Y sign -f "$C/relkey" -n yggdrasil-release SHA256SUMS ) || { bad "failed signing fake release"; exit 1; }
+    ( cd "$C/srv" && exec python3 -m http.server "$PORT" --bind 127.0.0.1 ) >/dev/null 2>&1 & FOREIGN+=($!)
+    for _ in $(seq 40); do curl -fs "http://127.0.0.1:$PORT/latest/download/SHA256SUMS" >/dev/null && break; sleep 0.1; done
+    # 2. install a real v1.1.1 root with --model-provider zai (v1.1.1 drops the key!)
+    rel "$RELH/$V_OLD" "$W/root-v111.sh" "$V_OLD"
+    sed -i "s/^YGG_RELEASE=''/YGG_RELEASE='$V_OLD'/; s/^YGG_RELEASE_TEST=''/YGG_RELEASE_TEST='1'/" "$RELH/$V_OLD/root/install/root.sh"
+    touch "$RELH/$V_OLD/.verified"
+    ( cd "$C" && HOME="$C/home" XDG_CONFIG_HOME="$C/home/.config" XDG_DATA_HOME="$C/home/.local/share" YGG_ROOT_APP_WAIT=20 \
+        RPU_LINK="up 0.3" YGG_ROOT_LINK_WAIT=30 YGG_UPSTREAM_API_KEY="sk-dropped-by-111" \
+        timeout 200 bash "$RELH/$V_OLD/root/install/root.sh" --dir "$C/d1" --trunk http://127.0.0.1:9 --model-provider zai -y ) >"$C/u0.log" 2>&1 </dev/null
+    if grep -qx 'YGG_UPSTREAM_BASE_URL=https://api.z.ai/api/anthropic' "$C/d1/brain.env" && ! grep -q '^YGG_UPSTREAM_API_KEY=' "$C/d1/brain.env" &&
+       [ "$(cget "$C/d1" VERSION)" = "$V_OLD" ]; then
+      ok "precondition: v1.1.1 installed Z AI without its key (VERSION=$V_OLD, 0 key lines)"
+    else bad "precondition failed: VERSION=$(cget "$C/d1" VERSION) brain.env=$(grep '^YGG_UPSTREAM' "$C/d1/brain.env" | tr '\n' ' ')"; fi
+    # 3. run OLD v1.1.1 root.sh --update under a pty (piped stdin + /dev/tty): must re-exec into V_NEW and ask for key
+    KEY1=sk-unit-$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')
+    python3 - "$RELH/$V_OLD/root/install/root.sh" "$C/d1" "$C/home" "$PORT" "$C/signers" "$KEY1" "$C/u1.log" <<'PY'
+import os, pty, re, select, sys, time
+old_sh, d, home, port, signers, key, logp = sys.argv[1:8]
+env = {k: v for k, v in os.environ.items() if not k.startswith("YGG_")}
+env.update(HOME=home, XDG_CONFIG_HOME=home + "/.config", XDG_DATA_HOME=home + "/.local/share",
+           YGG_RELEASES=f"http://127.0.0.1:{port}", YGG_RELEASE_TEST_SIGNERS=signers,
+           YGG_ROOT_APP_WAIT="20", RPU_LINK="up 0.3", YGG_ROOT_LINK_WAIT="30")
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvpe("bash", ["bash", "-c", 'printf "" | exec bash "$1" --update --dir "$2" -y', "x", old_sh, d], env)
+buf, sent, t0 = b"", False, time.time()
+while time.time() - t0 < 120:
+    r, _, _ = select.select([fd], [], [], 0.5)
+    if r:
+        try: chunk = os.read(fd, 4096)
+        except OSError: break
+        if not chunk: break
+        buf += chunk
+        txt = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", buf.decode(errors="replace")).replace("\r", "")
+        if not sent and re.search(r"Z AI API key \(not shown\): $", txt[-300:]):
+            time.sleep(0.15); os.write(fd, (key + "\n").encode()); sent = True
+_, st = os.waitpid(pid, 0)
+open(logp, "wb").write(buf)
+sys.exit(os.waitstatus_to_exitcode(st) if sent else 99)
+PY
+    rc=$?
+    if [ $rc = 0 ] && [ "$(cget "$C/d1" VERSION)" = "$V_NEW" ] && grep -qa 'Z AI API key (not shown):' "$C/u1.log"; then
+      ok "v1.1.1 root.sh --update (pty, piped stdin): re-execed into $V_NEW, terminal survived, asked for key, exit 0"
+    else bad "v1.1.1 --update: rc=$rc VERSION=$(cget "$C/d1" VERSION) — $(tail -6 "$C/u1.log" | tr '\n' ' ')"; fi
+    key_where "$KEY1" "$C/d1" "$C/u1.log" "v1.1.1 -> $V_NEW --update via pty"
+    # 4. `curl … | bash -s -- --update` with the new root.sh under a pty (where $0 is "bash")
+    sed -i '/^YGG_UPSTREAM_API_KEY=/d' "$C/d1/brain.env"
+    KEY2=sk-unit-$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')
+    python3 - "$C/d1" "$C/home" "$PORT" "$C/signers" "$KEY2" "$C/u2.log" <<'PY'
+import os, pty, re, select, sys, time
+d, home, port, signers, key, logp = sys.argv[1:7]
+env = {k: v for k, v in os.environ.items() if not k.startswith("YGG_")}
+env.update(HOME=home, XDG_CONFIG_HOME=home + "/.config", XDG_DATA_HOME=home + "/.local/share",
+           YGG_RELEASES=f"http://127.0.0.1:{port}", YGG_RELEASE_TEST_SIGNERS=signers,
+           YGG_ROOT_APP_WAIT="20", RPU_LINK="up 0.3", YGG_ROOT_LINK_WAIT="30")
+pid, fd = pty.fork()
+if pid == 0:
+    cmd = f'curl -fsSL http://127.0.0.1:{port}/root.sh | bash -s -- --update --dir "{d}" -y'
+    os.execvpe("bash", ["bash", "-c", cmd], env)
+buf, sent, t0 = b"", False, time.time()
+while time.time() - t0 < 120:
+    r, _, _ = select.select([fd], [], [], 0.5)
+    if r:
+        try: chunk = os.read(fd, 4096)
+        except OSError: break
+        if not chunk: break
+        buf += chunk
+        txt = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", buf.decode(errors="replace")).replace("\r", "")
+        if not sent and re.search(r"Z AI API key \(not shown\): $", txt[-300:]):
+            time.sleep(0.15); os.write(fd, (key + "\n").encode()); sent = True
+_, st = os.waitpid(pid, 0)
+open(logp, "wb").write(buf)
+sys.exit(os.waitstatus_to_exitcode(st) if sent else 99)
+PY
+    rc=$?
+    if [ $rc = 0 ] && grep -qa 'Z AI API key (not shown):' "$C/u2.log"; then
+      ok "curl … | bash -s -- --update (pty): terminal survived, asked for key, exit 0"
+    else bad "curl | bash --update: rc=$rc — $(tail -6 "$C/u2.log" | tr '\n' ' ')"; fi
+    key_where "$KEY2" "$C/d1" "$C/u2.log" "curl | bash -s -- --update via pty"
     ;;
 esac
 exit $fail

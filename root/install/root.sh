@@ -287,15 +287,20 @@ if [ $UPDATE = 1 ]; then
     die "update: v$HAVE → v$NEWV crosses a MAJOR version (v$(major_of "$HAVE") → v$(major_of "$NEWV")).
     Read the new release notes, then: bash root.sh --update --major" 64
   fi
-  rm -rf "$REL_DIR"
+  rm -rf "$REL_DIR"; REL_DIR=''
   # re-run as a plain run of the new version: --update/--major/--version must not come along, or the
-  # new process takes this very branch again.
+  # new process takes this very branch again. Call bootstrap directly rather than `exec bash "$0"`, so
+  # `curl … | bash -s -- --update` works too (there $0 is "bash", not a script file) and the controlling
+  # terminal stays attached across the exec into the new release's root.sh.
   REARGS=(); skip_next=0
   for a in ${ARGS[@]+"${ARGS[@]}"}; do
     if [ $skip_next = 1 ]; then skip_next=0; continue; fi
     case $a in --update|--major) ;; --version) skip_next=1 ;; *) REARGS+=("$a") ;; esac
   done
-  WANT_VERSION=$NEWV exec bash "$0" --version "v$NEWV" ${REARGS[@]+"${REARGS[@]}"}
+  UPDATE=0; WANT_VERSION=$NEWV; ARGS=(--version "v$NEWV" ${REARGS[@]+"${REARGS[@]}"})
+  if [ $IN_CHECKOUT = 0 ] || [ "$(sed -n '1s/^yggdrasil //p' "$REPO/RELEASE" 2>/dev/null)" != "$NEWV" ]; then
+    bootstrap "update to v$NEWV"
+  fi
 fi
 
 # ------------------------------------------------------------------------ --stop / --uninstall
@@ -371,14 +376,12 @@ if [ $REJOIN = 1 ]; then
     read -r -p "rejoin? [y/N] " a
     case $a in y|Y|yes|YES) ;; *) die "nothing changed" ;; esac
   fi
-  stop_services
-  rm -f "$DIR/root.key" "$DIR/wg.key" "$DIR/root.json" "$DIR/pending.json"
+  # stop_services + deleting root.key/wg.key/root.json/pending.json wait until after the model check, so a
+  # keyless re-run without a terminal stops before changing anything.
 fi
 
 # ---------------------------------------------------------------------- the trunk we join
-mkdir -p "$DIR" "$BIN" "$LOG" "$RUN" "$DIR/data"
-chmod 700 "$DIR"
-JOINED=0; [ -f "$DIR/root.json" ] && JOINED=1
+JOINED=0; [ $REJOIN = 0 ] && [ -f "$DIR/root.json" ] && JOINED=1
 TRUNK=${TRUNK:-$(confget TRUNK)}
 if [ -z "$TRUNK" ]; then
   if [ -n "$TRUNK_URL_BAKED" ] && [ "$TRUNK_URL_BAKED" != '@TRUNK_URL@' ]; then TRUNK=$TRUNK_URL_BAKED
@@ -422,6 +425,7 @@ HOSTN=${HOSTNAME:-$(uname -n)}; HOSTN=${HOSTN%%.*}
 # model-step.sh: the same choices and words as install.sh and the Windows installer (E8).
 # shellcheck source=root/install/model-step.sh
 . "$HERE/model-step.sh"
+export -n YGG_UPSTREAM_API_KEY 2>/dev/null || true
 if [ -n "$UPSTREAM_FILE" ]; then
   [ -r "$UPSTREAM_FILE" ] || die "--upstream-env $UPSTREAM_FILE: not readable"
   while IFS= read -r l || [ -n "$l" ]; do
@@ -432,13 +436,22 @@ if [ -n "$UPSTREAM_FILE" ]; then
     printf -v "$k" '%s' "$v"
   done <"$UPSTREAM_FILE"
 fi
+brain_env_val() { # KEY FILE — last value in FILE (quotes/CR stripped)
+  local v
+  v=$(sed -n "s/^$1=//p" "$2" 2>/dev/null | tail -1 || true)
+  v=${v%$'\r'}
+  case $v in \"*\") v=${v#\"}; v=${v%\"} ;; \'*\') v=${v#\'}; v=${v%\'} ;; esac
+  printf '%s' "$v"
+}
+brain_env_has_key() { local v; v=$(brain_env_val YGG_UPSTREAM_API_KEY "$1"); [ -n "$v" ]; }
+BRAIN_URL=''; [ -f "$DIR/brain.env" ] && BRAIN_URL=$(brain_env_val YGG_UPSTREAM_BASE_URL "$DIR/brain.env")
 if [ "$MODEL_PROVIDER_ARG" = same ]; then
   die "--model-provider same was a v0.9 idea: pick zai, openrouter, anthropic, openai or other" 64
 elif [ -n "$MODEL_PROVIDER_ARG" ]; then
   model_from_provider "$MODEL_PROVIDER_ARG" "$MODEL_ARG" || die "$MODEL_ERR" 64
 elif [ -n "$MODEL_ARG" ]; then
   die "--model goes with --model-provider" 64
-elif [ -z "${YGG_UPSTREAM_BASE_URL:-}" ] && ! grep -q '^YGG_UPSTREAM_BASE_URL=.' "$DIR/brain.env" 2>/dev/null; then
+elif [ -z "${YGG_UPSTREAM_BASE_URL:-}" ] && [ -z "$BRAIN_URL" ]; then
   # Asked at the terminal — also under `curl … | bash` (stdin is the pipe: the answers come from /dev/tty). No
   # terminal at all: say what to run instead and stop, before anything is written (never a silent default).
   if [ -n "${YGG_UPSTREAM_API_KEY:-}" ] && ! model_input; then
@@ -447,6 +460,26 @@ elif [ -z "${YGG_UPSTREAM_BASE_URL:-}" ] && ! grep -q '^YGG_UPSTREAM_BASE_URL=.'
   if [ -n "$TRUNK" ]; then ASK_CMD="bash <(curl -fsSL $TRUNK/install/root.sh)"; else ASK_CMD="bash root.sh"; fi
   model_need_terminal "$ASK_CMD" || exit 64
   model_step home || die "no model chosen" 64
+elif [ -z "${YGG_UPSTREAM_API_KEY:-}" ] && ! brain_env_has_key "$DIR/brain.env" &&
+     model_provider_of_url "${YGG_UPSTREAM_BASE_URL:-$BRAIN_URL}"; then
+  # Break #10b: roots installed by 1.1.0–1.1.2 have brain.env with a provider base URL but no API key (break #10
+  # unset it before writing brain.env). A provider that needs a key (zai, openrouter, anthropic, openai) cannot
+  # answer without one; "other" (e.g. a local model) is left alone.
+  if model_input; then
+    warn "this computer has no $P_LABEL API key in $DIR/brain.env — without it the brain cannot answer."
+    model_ask_key "$MODEL_PROVIDER" || die "no model key entered" 64
+  else
+    if [ $REJOIN = 1 ]; then ASK_KEY_CMD=$(again --rejoin -y); _rejoin_opt=" --rejoin -y"
+    else ASK_KEY_CMD=$(again); _rejoin_opt=''; fi
+    {
+      printf '\033[1;31mxx\033[0m  %s\n' "this computer has no $P_LABEL API key in $DIR/brain.env, so the brain cannot answer."
+      printf '    %s\n' "Nothing was changed. There is no terminal here to ask you for it." \
+        "Run this where you can type (it asks only for your $P_LABEL API key):" \
+        "  $ASK_KEY_CMD" \
+        "(or without a terminal: curl -fsSL $TRUNK/install/root.sh | YGG_UPSTREAM_API_KEY=<key> bash -s -- --model-provider $MODEL_PROVIDER$_rejoin_opt  or  --upstream-env FILE)"
+    } >&2
+    exit 64
+  fi
 fi
 # The model key (typed at the menu, YGG_UPSTREAM_API_KEY in the environment for --model-provider, or a line of
 # --upstream-env): from here on only in MODEL_KEY — a shell variable never exported, so nothing this script starts
@@ -455,6 +488,13 @@ fi
 # its key ("no reply — upstream 400 … x-api-key header missing", the onboarding walk 12-03, break #10).
 unset MODEL_KEY; MODEL_KEY=${YGG_UPSTREAM_API_KEY:-}
 unset YGG_UPSTREAM_API_KEY
+[ "${MODEL_FD:-}" = 8 ] && { exec 8<&-; MODEL_FD=''; }
+if [ $REJOIN = 1 ]; then
+  stop_services
+  rm -f "$DIR/root.key" "$DIR/wg.key" "$DIR/root.json" "$DIR/pending.json"
+fi
+mkdir -p "$DIR" "$BIN" "$LOG" "$RUN" "$DIR/data"
+chmod 700 "$DIR"
 
 # ------------------------------------------------------------------- ports (loopback, none shared)
 # Nine loopback ports, each used by ONE thing: the brain, the app, the librarian, cc-live, and the bridge's

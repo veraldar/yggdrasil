@@ -18,6 +18,8 @@
 #                               comes first, and is the default.
 #   model_from_provider PROVIDER [MODEL]   no terminal (--model-provider): the provider's address and kind, MODEL
 #                               or its default, the key from YGG_UPSTREAM_API_KEY. Returns 1 with MODEL_ERR set.
+#   model_provider_of_url URL   match URL against the providers that need a key (not other); sets MODEL_PROVIDER + P_*
+#   model_ask_key PROVIDER      ask for PROVIDER's API key only (same words as model_step; shell var, not exported)
 # The key is read without echo, kept in a variable, and written by the caller only to the brain's env file
 # (mode 600). Nothing here prints it or logs it.
 
@@ -49,6 +51,27 @@ model_from_provider() { # PROVIDER [MODEL]
   fi
   [ -n "${YGG_UPSTREAM_API_KEY:-}" ] || { MODEL_ERR="--model-provider $1 needs the $P_LABEL API key: YGG_UPSTREAM_API_KEY in the environment (never on the command line)"; return 1; }
   YGG_UPSTREAM_BASE_URL=$P_URL; YGG_UPSTREAM_STYLE=$P_STYLE; YGG_UPSTREAM_MODEL=${2:-$P_MODEL}
+}
+
+model_provider_of_url() { # URL — match a preset provider that needs a key (not other); sets MODEL_PROVIDER + P_*
+  local u=${1%/} p
+  [ -n "$u" ] || return 1
+  for p in $MODEL_PROVIDERS; do
+    [ "$p" = other ] && continue
+    model_preset "$p"
+    if [ "$u" = "${P_URL%/}" ]; then MODEL_PROVIDER=$p; return 0; fi
+  done
+  return 1
+}
+
+model_ask_key() { # PROVIDER — ask for PROVIDER's API key only (same words as model_step; shell var, not exported)
+  model_preset "$1" || return 1
+  model_input || return 1
+  while :; do
+    read -r -s -u "$MODEL_FD" -p "$P_LABEL API key (not shown): " YGG_UPSTREAM_API_KEY || return 1; echo
+    YGG_UPSTREAM_API_KEY=${YGG_UPSTREAM_API_KEY%$'\r'}
+    [ -n "$YGG_UPSTREAM_API_KEY" ] && break
+  done
 }
 
 MODEL_FD=''
@@ -107,10 +130,7 @@ model_step() { # home|join [nohome]
     return 0
   fi
   YGG_UPSTREAM_BASE_URL=$P_URL; YGG_UPSTREAM_STYLE=$P_STYLE
-  while :; do
-    read -r -s -u "$MODEL_FD" -p "$P_LABEL API key (not shown): " YGG_UPSTREAM_API_KEY || return 1; echo
-    [ -n "$YGG_UPSTREAM_API_KEY" ] && break
-  done
+  model_ask_key "$MODEL_PROVIDER" || return 1
   also=''; for p in $P_MODELS; do [ "$p" = "$P_MODEL" ] || also="$also${also:+, }$p"; done
   read -r -u "$MODEL_FD" -p "Model [$P_MODEL]${also:+ (or $also)}: " YGG_UPSTREAM_MODEL || return 1
   YGG_UPSTREAM_MODEL=${YGG_UPSTREAM_MODEL:-$P_MODEL}
