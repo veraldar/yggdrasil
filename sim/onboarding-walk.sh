@@ -31,12 +31,12 @@
 #
 # Writes $STATE/result.json (dist sha256s, sni-443 sha, per step: id, status green|red|known-gap, seconds, evidence,
 # breaks) and exits 0 only when every gating check is green. A red listed in sim/onboarding-walk/known-gaps.txt is
-# "known-gap" (only the owner adds a line). Self-timeout: 9 minutes.
+# "known-gap" (only the owner adds a line). Self-timeout: 15 minutes (the voice step installs ~450 MB).
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 SRC=$ROOT/sim/onboarding-walk
 BASE=${WALK_HOME:-$HOME/.cache/onboarding-walk}
-WALK_TIMEOUT=${WALK_TIMEOUT:-540}
+WALK_TIMEOUT=${WALK_TIMEOUT:-900}
 
 # ------------------------------------------------------------------------------------------------ arguments
 REL='' DIST='' SIGNERS='' DIST_KEY='' KEEP=0 STEP='' UNTIL=9 LIVE=1 STATE='' HAND_ICE=0 ROUTER='' REPLAY=0 INNER=0 CLEANUP_ONLY=0
