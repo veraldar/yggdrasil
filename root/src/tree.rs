@@ -1369,6 +1369,25 @@ fn notice_of(ev: &Value, m: &Value) -> Value {
     })
 }
 
+/// One line about `sid` for its manager when no turn ended and there is nothing to digest (a
+/// paused session whose engine is back early): filed and carried like a report, waking it per its
+/// profile. `false`: nobody manages it.
+pub async fn report_line(st: &AppState, sid: &str, status: &str, line: &str) -> bool {
+    let Some(target) = report_target(st, sid, None) else { return false };
+    let Some((title, profile)) = st.sessions.lock().unwrap().get(sid).map(|s| (title_of(s), crate::profile_name_of(st, &s.info))) else { return false };
+    let ev = json!({
+        "id": new_id("evt"), "at": now_ms(), "from": sid, "title": title, "profile": profile,
+        "status": status, "headline": one_line(line, 200), "summary": one_line(line, 450), "needs": "",
+        "relevance": "worth_knowing", "body": line, "delivered": false,
+    });
+    eprintln!("TREE {sid} -> {}: {status} — {line}", match &target { Target::Local(p) => p.clone(), Target::Peer { root, proxy } => format!("{root}/{proxy}") });
+    match target {
+        Target::Local(p) => deliver(st, &p, ev),
+        Target::Peer { root, proxy } => crate::peers::report(st, &root, &proxy, ev).await,
+    }
+    true
+}
+
 /// Files an event in `parent`'s inbox and wakes it per its profile.
 pub fn deliver(st: &AppState, parent: &str, ev: Value) {
     let filed = with_session(st, parent, |s| {
