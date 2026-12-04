@@ -1360,8 +1360,10 @@ async function devicesPage() {
 // ---- /pair: the phone's side (a fragment to redeem) or the admin's side (mint) --------------
 
 async function pairPage() {
-  const tok = new URLSearchParams(location.hash.slice(1)).get('t');
-  if (tok) return pairRedeem(tok);
+  const hp = new URLSearchParams(location.hash.slice(1));
+  const tok = hp.get('t');
+  const door = hp.get('door');
+  if (tok) return pairRedeem(tok, door);
   let id = null;
   let timer = null;
   let closed = false;
@@ -1511,9 +1513,10 @@ async function auditPage() {
 // how long the phone shows "joined" before it opens BIFROST by itself
 const PAIR_LANDING_MS = 1500;
 
-async function pairRedeem(tok) {
+async function pairRedeem(tok, door) {
   const sections = ['p-qr', 'p-joined', 'p-burned'];
   const only = (...ids) => sections.forEach((x) => show($(x), ids.includes(x)));
+  const safeDoor = typeof door === 'string' && /^v1\.(en|fr)(?:\.(short|detail))?$/.test(door) ? door : '';
   // B4: the token never stays in the address bar (the history cannot hold it)
   history.replaceState(null, '', '/pair');
   only('p-qr');
@@ -1522,12 +1525,15 @@ async function pairRedeem(tok) {
   const r = await post('/t/pair/redeem', { token: tok });
   if (r.status === 200) {
     only('p-joined');
-    $('p-joined-role').textContent = (r.data.device && r.data.device.role) || 'member';
-    $('p-joined-line').textContent = 'joined: ' + ((r.data.device && r.data.device.name) || 'phone') + ' · ' + ((r.data.device && r.data.device.role) || 'member') + ' — opening BIFROST…';
+    const devRole = (r.data.device && r.data.device.role) || 'member';
+    const devName = (r.data.device && r.data.device.name) || 'phone';
+    $('p-joined-role').textContent = devRole;
+    $('p-joined-line').textContent = (r.data.already_signed_in ? 'signed in: ' : 'joined: ') + devName + ' · ' + devRole + ' — opening BIFROST…';
     // F5 step 3: the phone goes where a fresh sign-in goes — the door (its first contact is the
-    // tree door, S8) or /offline; the trunk names it. "joined" stays up a moment first (tapping
-    // BIFROST or "Open" goes at once; the same place either way).
-    const next = typeof r.data.next === 'string' && /^\/(?!\/)[^\\\s\u0000-\u001f\u007f]*$/.test(r.data.next) && !r.data.next.startsWith('/t/') ? r.data.next : '/';
+    // tree door, S8) or /offline; the trunk names it. When the QR came from the computer's door,
+    // carry its answers in the fragment so the phone skips straight on.
+    let next = typeof r.data.next === 'string' && /^\/(?!\/)[^\\\s\u0000-\u001f\u007f]*$/.test(r.data.next) && !r.data.next.startsWith('/t/') ? r.data.next : '/';
+    if (safeDoor && next === '/') next = '/#door=' + safeDoor;
     $('p-open').href = next;
     setTimeout(() => location.replace(next), PAIR_LANDING_MS);
     return;

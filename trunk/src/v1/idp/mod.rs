@@ -47,6 +47,8 @@ pub struct Timers {
     pub limits_idle_ms: i64,
     pub pair_ttl_ms: i64,
     pub pair_used_keep_ms: i64,
+    /// door onboarding QR hand-off: short-lived, single-use member session hand-off
+    pub handoff_ttl_ms: i64,
     /// an OAuth flow, start → callback (state, PKCE verifier, nonce)
     pub oauth_ttl_ms: i64,
     /// a WebAuthn ceremony, begin → finish
@@ -75,6 +77,7 @@ impl Timers {
             limits_idle_ms: 86_400_000,
             pair_ttl_ms: 300_000,
             pair_used_keep_ms: 3_600_000,
+            handoff_ttl_ms: 120_000,
             oauth_ttl_ms: 600_000,
             passkey_ttl_ms: 120_000,
             recover_ms: 600_000,
@@ -99,6 +102,7 @@ impl Timers {
             limits_idle_ms: 120_000,
             pair_ttl_ms: 15_000,
             pair_used_keep_ms: 60_000,
+            handoff_ttl_ms: 15_000,
             oauth_ttl_ms: 60_000,
             passkey_ttl_ms: 30_000,
             recover_ms: 60_000,
