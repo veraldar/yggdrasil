@@ -131,7 +131,7 @@ cd "$B"
 SPECS=("$@")
 [ ${#SPECS[@]} -gt 0 ] || SPECS=(e2e/artifact-tap.spec.ts)
 set +e
-AT_DOOR="https://$LAN:$AP" AT_BASE="http://127.0.0.1:$APP" AT_STATE="$STATE" AT_ARTIFACTS="$ART" \
+AT_DOOR="https://$LAN:$AP" AT_BASE="http://127.0.0.1:$APP" AT_STATE="$STATE" AT_ARTIFACTS="$ART" AT_APP_DIR="$APP_DIR" \
   E2E_OC_URL="http://127.0.0.1:$YGG" PW_BASE_URL="http://127.0.0.1:$APP" E2E_ARTIFACTS_DIR="$ART" \
   npx playwright test -c "${AT_CONFIG:-playwright.artifact-tap.config.ts}" "${SPECS[@]}" 2>&1 | tee "$STATE/e2e.log"
 rc=${PIPESTATUS[0]}

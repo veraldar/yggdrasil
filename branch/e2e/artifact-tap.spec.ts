@@ -1,5 +1,5 @@
 import { execFileSync } from 'child_process';
-import { writeFileSync } from 'fs';
+import { readFileSync, readdirSync, writeFileSync } from 'fs';
 import path from 'path';
 import { crc32, deflateSync } from 'zlib';
 import {
@@ -73,6 +73,37 @@ function png(w: number, h: number): Buffer {
 }
 
 const SHOWN = 'at-tap-shown.png';
+const BIG = 'at-tap-big-page.html';
+
+/** a page the size of the owner's skins-pitch.html (53 KB, ~16 KB gzipped): an inline style, a
+ *  dozen sections of varied words (gzip keeps a third), and its LAST element marks "all of it came" */
+function bigPage(): string {
+  const words =
+    'tree root skin theme branch leaf voice phone pitch door channel pinned box file page'.split(
+      ' '
+    );
+  let seed = 7;
+  const rnd = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+  const para = (n: number) =>
+    Array.from({ length: n }, () =>
+      rnd() < 0.3 ? Math.floor(rnd() * 1e6).toString(36) : words[Math.floor(rnd() * words.length)]
+    ).join(' ');
+  const css = Array.from(
+    { length: 120 },
+    (_, i) =>
+      `.s${i}{color:#${Math.floor(rnd() * 0xffffff)
+        .toString(16)
+        .padStart(6, '0')};margin:${i % 7}px}`
+  ).join('');
+  const sections = Array.from(
+    { length: 12 },
+    (_, i) => `<section class="s${i}"><h2>${i + 1}. ${para(4)}</h2><p>${para(720)}</p></section>`
+  ).join('');
+  return (
+    `<!doctype html><html><head><meta charset="utf-8"><title>big page</title><style>${css}</style></head>` +
+    `<body><h1 id="page-top">the top of the page</h1>${sections}<p id="page-end">the end of the page</p></body></html>`
+  );
+}
 const PAGE = 'at-tap-page.html';
 const NOTE = 'at-tap-note.md';
 const FILM = 'at-tap-film.mp4';
@@ -85,6 +116,7 @@ test.beforeAll(() => {
     '<!doctype html><meta charset="utf-8"><h1 id="page-proof">the page itself</h1>'
   );
   writeFileSync(path.join(ARTS, NOTE), '# a note\n\nthe note itself\n');
+  writeFileSync(path.join(ARTS, BIG), bigPage());
   // a one-second film: VP9 in mp4 (the store serves .mp4; Chromium here plays no H.264)
   execFileSync('ffmpeg', [
     '-loglevel',
@@ -327,4 +359,133 @@ test('a stranger through the door: the pair page, never the file, never a JSON l
   const fetched = await ctx.request.get(ART, { headers: { accept: '*/*' } });
   expect(fetched.status()).toBe(401);
   expect(await fetched.json()).toMatchObject({ error: 'device token required', why: 'missing' });
+});
+
+/**
+ * THE OWNER'S OPEN (12-04 08:09:13, phone diag 4715b5e7 on the public door): the gallery's corner key
+ * "open skins-pitch.html" (53 KB) — nothing showed for 12.6 s, then back (08:09:26 the gallery loads
+ * again). The bridge meter: one `api.artifact` stream, 16 322 B (the whole gzipped page), 456 ms, ttfb
+ * 3 ms, `via tunnel` — and in the same millisecond `peer.end … why: gone`: the phone's pinned channel.
+ * The service worker carried the navigation over the pinned channel of the very window the navigation
+ * replaces; the answer's body is a stream that window feeds, and the navigation commits on the head —
+ * the window unloads, its channel closes, the body never completes. A ~70 B page (the test above)
+ * rides in with the head, which is why nothing caught it. The page must paint WHOLE, fast.
+ */
+/** the phone is not on the box's loopback: every packet to or from the door's address (the phone ⇄ ap
+ *  hop, the bridge ⇄ ap hop, the pinned channel's media path) waits `ms` each way — a WAN's round trip.
+ *  In the rig's own network namespace only (AT_NETNS: sim/artifact-tap-e2e.sh runs us as its root). */
+function wan(ms: number): () => void {
+  if (process.env.AT_NETNS !== '1') return () => {};
+  const tc = (...a: string[]) => execFileSync('tc', a, { stdio: 'ignore' });
+  tc('qdisc', 'add', 'dev', 'lo', 'root', 'handle', '1:', 'prio');
+  tc('qdisc', 'add', 'dev', 'lo', 'parent', '1:3', 'handle', '30:', 'netem', 'delay', `${ms}ms`);
+  tc(
+    'filter',
+    'add',
+    'dev',
+    'lo',
+    'protocol',
+    'ip',
+    'parent',
+    '1:0',
+    'prio',
+    '3',
+    'u32',
+    'match',
+    'ip',
+    'dst',
+    `${new URL(DOOR).hostname}/32`,
+    'flowid',
+    '1:3'
+  );
+  return () => {
+    try {
+      tc('qdisc', 'del', 'dev', 'lo', 'root');
+    } catch {
+      /* already gone */
+    }
+  };
+}
+
+test('a big html page opened in place from the gallery paints whole over the pinned channel (owner 12-04 08:09)', async ({
+  playwright,
+}) => {
+  // the door's certificate is the rig's own: Chromium registers no service worker on a certificate
+  // error, so no other test here runs the worker that carries the phone's requests — this one does
+  const browser = await playwright.chromium.launch({ args: ['--ignore-certificate-errors'] });
+  // the owner's phone: 4G/Wi-Fi to the VPS, the VPS to the box — 120 ms round trips, not loopback's
+  // zero, at which the whole page arrives with its head and the fault hides
+  const lan = wan(60);
+  try {
+    // paired the phone's way: the QR's address (its fragment pins the box key) opened through the door
+    const desk = await browser.newContext();
+    const minted = await (await desk.request.post(`${BASE}/api/pair/code`)).json();
+    await desk.close();
+    expect(String(minted.url), 'the QR pins the box key').toContain('fp=');
+    const phone = await browser.newContext(PHONE);
+    const page = await phone.newPage();
+    await page.goto(String(minted.url));
+    await page.waitForURL((u) => u.pathname !== '/pair', { timeout: 30_000 });
+    await page.goto(`${DOOR}/artifacts`);
+    await expect(page.getByTestId('pin-state')).toHaveAttribute('data-state', 'pinned', {
+      timeout: 45_000,
+    });
+    // the worker carries the page's requests (the phone's case: the bridge meter said `via tunnel`)
+    await expect
+      .poll(() => page.evaluate(() => !!navigator.serviceWorker?.controller), {
+        message: 'the service worker controls the page',
+      })
+      .toBe(true);
+    const key = page.getByRole('button', { name: `open ${BIG}`, exact: true });
+    await expect(key).toBeVisible({ timeout: 30_000 });
+    const t0 = Date.now();
+    await key.tap();
+    await expect(page).toHaveURL(new RegExp(`/api/artifact/${BIG}$`), { timeout: 10_000 });
+    await expect(page.locator('#page-top')).toBeVisible({ timeout: 15_000 });
+    const firstMs = Date.now() - t0;
+    await expect(page.locator('#page-end'), 'the last element of the page arrives').toHaveText(
+      'the end of the page',
+      { timeout: 15_000 }
+    );
+    const wholeMs = Date.now() - t0;
+    console.log(`[open] ${BIG}: top painted ${firstMs} ms, whole page ${wholeMs} ms after the tap`);
+    test
+      .info()
+      .annotations.push({ type: 'open-ms', description: `top ${firstMs} · whole ${wholeMs}` });
+    expect(wholeMs, 'the whole page is there within 5 s of the tap').toBeLessThan(5_000);
+    await page.goBack();
+    await expect(page).toHaveURL(/\/artifacts$/);
+    // and the next time it does not open, the logs say why: the app's line for the request (status,
+    // bytes, time, page or fetch, the pinned channel or not, which door) …
+    const served = new RegExp(
+      `\\[artifact\\] \\S+ GET /api/artifact/${BIG} 200 \\d+B \\d+ms dest=document via=pinned door=public`
+    );
+    await expect
+      .poll(() => readFileSync(path.join(STATE, 'app.log'), 'utf8').match(served)?.[0] || '', {
+        message: "the app's log has the open",
+      })
+      .not.toBe('');
+    // … and the phone's: what the service worker did with the page (its diag log on the box), handed
+    // to the app's next page — this run's line (its own time after the tap), not an older one
+    const diag = path.join(process.env.AT_APP_DIR || process.cwd(), '.diag');
+    const sw = new RegExp(
+      `\\[sw\\] \\([^)]*\\) (\\S+) doc /api/artifact/${BIG} 200 \\d+ B via pinned: head \\d+ ms, whole \\d+ ms`,
+      'g'
+    );
+    await expect
+      .poll(
+        () =>
+          readdirSync(diag)
+            .filter((f) => f.startsWith('diag-'))
+            .flatMap((f) => [...readFileSync(path.join(diag, f), 'utf8').matchAll(sw)])
+            .filter((m) => Date.parse(m[1]) >= t0)
+            .map((m) => m[0])
+            .join(''),
+        { message: "the phone's diag log has the worker's line for this open", timeout: 30_000 }
+      )
+      .not.toBe('');
+  } finally {
+    lan();
+    await browser.close();
+  }
 });

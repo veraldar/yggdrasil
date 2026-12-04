@@ -196,6 +196,18 @@ export function initDiag(): void {
     `${navigator.userAgent} · ${screen.width}x${screen.height} · ${Intl.DateTimeFormat().resolvedOptions().timeZone}`
   );
 
+  // what the service worker did with the documents it carried (public/sw.js note()), each line with
+  // its own time — the owner's "the artifact never opened" (12-04) left no line on the phone's side.
+  // The worker keeps them until a page asks, once it listens: here, and when a new worker takes over.
+  const sw = navigator.serviceWorker;
+  sw?.addEventListener('message', (e) => {
+    const n = (e.data as { bifrostSwNotes?: unknown } | null)?.bifrostSwNotes;
+    if (Array.isArray(n)) for (const line of n) if (typeof line === 'string') push('sw', line);
+  });
+  const askNotes = () => sw?.controller?.postMessage({ bifrostSwNotesPlease: true });
+  askNotes();
+  sw?.addEventListener('controllerchange', askNotes);
+
   setInterval(() => void flush('timer'), FLUSH_MS);
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) flushBeacon();

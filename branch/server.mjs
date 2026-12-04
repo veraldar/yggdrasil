@@ -55,6 +55,45 @@ const app = next({ dev: false, hostname: nextHostname, port });
 const handle = app.getRequestHandler();
 await app.prepare();
 
+// One line per artifact file asked for (owner 12-04: "the artifact never opened" — this log said
+// nothing about it): when, which file, the status, the bytes that left, how long until the last one
+// (or "aborted" when the client went away first), opened as a page or fetched (dest), over the
+// phone's pinned channel (the service worker stamps x-bifrost-dest on what it tunnels) or not, which
+// door. The list's 10 s poll (GET /api/artifact) stays out.
+const DOOR =
+  process.env.BIFROST_AUTH === 'devices' ? 'public' : process.env.BIFROST_AUTH || 'tailnet';
+function logArtifact(req, res) {
+  const t0 = Date.now();
+  let bytes = 0;
+  const count = (chunk) => {
+    if (chunk && typeof chunk !== 'function') bytes += Buffer.byteLength(chunk);
+  };
+  const write = res.write;
+  const end = res.end;
+  res.write = function (chunk, ...rest) {
+    count(chunk);
+    return write.call(this, chunk, ...rest);
+  };
+  res.end = function (chunk, ...rest) {
+    count(chunk);
+    return end.call(this, chunk, ...rest);
+  };
+  let said = false;
+  const say = (how) => {
+    if (said) return;
+    said = true;
+    const tunnelled = req.headers['x-bifrost-dest'];
+    const dest = tunnelled || req.headers['sec-fetch-dest'] || '-';
+    console.log(
+      `[artifact] ${new Date(t0).toISOString()} ${req.method} ${req.url} ${res.statusCode} ` +
+        `${bytes}B ${Date.now() - t0}ms${how} dest=${dest} via=${tunnelled ? 'pinned' : 'direct'} ` +
+        `door=${DOOR} peer=${req.headers['x-bifrost-peer'] || '-'}`
+    );
+  };
+  res.on('finish', () => say(''));
+  res.on('close', () => say(res.writableFinished ? '' : ' aborted'));
+}
+
 const server = createServer((req, res) => {
   const forwarded = trustProxy
     ? String(req.headers['x-forwarded-for'] || '')
@@ -64,6 +103,7 @@ const server = createServer((req, res) => {
   delete req.headers['x-bifrost-peer'];
   if (!trustProxy) delete req.headers['x-forwarded-for'];
   req.headers['x-bifrost-peer'] = forwarded || req.socket.remoteAddress || '';
+  if (req.url?.startsWith('/api/artifact/')) logArtifact(req, res);
   handle(req, res);
 });
 // The trunk's bridge half-closes its side of the connection once a request is sent (one request

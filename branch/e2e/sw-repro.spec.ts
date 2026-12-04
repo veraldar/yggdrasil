@@ -334,7 +334,7 @@ test("a phone that cached yesterday's worker gets the new one on its next wake (
   page.on('load', () => loads++);
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   try {
-    await expect.poll(() => swVersion(page), { timeout: 20_000 }).toBe('2026-11-29.2');
+    await expect.poll(() => swVersion(page), { timeout: 20_000 }).toBe('2026-12-04.1');
   } finally {
     if (process.env.SWFIX_DEBUG) {
       console.log(JSON.stringify((await flapLog()).filter((l) => /sw\.js|build/.test(l.req))));
@@ -607,7 +607,7 @@ test("(d) a phone that loaded YESTERDAY's build (the deployed 2311 release) pick
   // the old bundle's own check reloads it onto the new bundle; the new bundle then steps aside
   // for the new worker (lib/sw-swap.ts): no tap, a reload or two
   await expect.poll(() => pageBuild(page), { timeout: 40_000 }).toBe(newBuild);
-  await expect.poll(() => swVersion(page), { timeout: 40_000 }).toBe('2026-11-29.2');
+  await expect.poll(() => swVersion(page), { timeout: 40_000 }).toBe('2026-12-04.1');
   expect(loads).toBeLessThanOrEqual(2);
   await expect(page.getByRole('textbox', { name: 'message' })).toBeVisible();
   // and the new worker carries a body through the lying carrier (yesterday's could not)

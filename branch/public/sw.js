@@ -8,7 +8,7 @@
  * A new sw.js takes over AT ONCE — skipWaiting + clients.claim below, registered with
  * updateViaCache 'none' (the browser fetches sw.js past its HTTP cache on every page load and
  * every update() the app's FreshReload asks for). */
-const SW_VERSION = '2026-11-29.2';
+const SW_VERSION = '2026-12-04.1';
 
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil((async () => {
@@ -52,6 +52,11 @@ function saveMode(on) {
 self.addEventListener('message', (e) => {
   if (e.data && e.data.bifrostSwVersion && e.ports && e.ports[0]) {
     e.ports[0].postMessage(SW_VERSION);
+    return;
+  }
+  // a page of the app is up and listening (lib/diag.ts): what this worker noted since
+  if (e.data && e.data.bifrostSwNotesPlease && e.source) {
+    e.waitUntil(deliverNotes(e.source));
     return;
   }
   // a page stepping aside for this worker (lib/sw-swap.ts): take over now
@@ -226,15 +231,32 @@ async function viaPinned(e) {
     ch.port1.onmessage = (m) => done(m.data);
     setTimeout(() => done({ state: 'no-answer' }), 4_000);
   });
+  const t0 = Date.now();
   c.postMessage({ bifrostTunnel: { method: e.request.method, url: u.pathname + u.search, headers, body } }, [
     ch.port2,
   ]);
   const a = await answer;
+  const doc = e.request.mode === 'navigate' && e.request.destination === 'document';
   if (a && typeof a.status === 'number') {
-    return new Response(a.body || null, { status: a.status, statusText: a.statusText || '', headers: a.headers });
+    const init = { status: a.status, statusText: a.statusText || '', headers: a.headers };
+    if (doc && a.body) {
+      const head = Date.now() - t0;
+      const bytes = await whole(a.body, DOC_BODY_MS);
+      if (!bytes) {
+        await note(`doc ${u.pathname} ${a.status}: the pinned channel did not bring the whole body (head ${head} ms, ${Date.now() - t0} ms) — the browser's own load`);
+        return ownNavigation(u);
+      }
+      await note(`doc ${u.pathname} ${a.status} ${bytes.byteLength} B via pinned: head ${head} ms, whole ${Date.now() - t0} ms`);
+      return new Response(bytes, init);
+    }
+    return new Response(a.body || null, init);
   }
   if (a && a.state === 'refused') return refused('the box key did not match the pairing QR');
   if (a && a.state === 'reconnecting') return reconnecting();
+  if (doc) {
+    await note(`doc ${u.pathname}: the pinned channel did not answer (${a && a.state}, ${Date.now() - t0} ms) — the browser's own load`);
+    return ownNavigation(u);
+  }
   // the channel could not carry it: the trunk's TLS, as before — the same request id with it
   if (idem && e.request.mode !== 'navigate') {
     const h = new Headers(e.request.headers);
@@ -242,6 +264,88 @@ async function viaPinned(e) {
     return fetch(new Request(e.request, { headers: h }));
   }
   return fetch(e.request);
+}
+
+/* A TOP-LEVEL DOCUMENT is answered only once its body is here WHOLE (owner 12-04 08:09:13: the
+ * gallery's "open skins-pitch.html", 53 KB, never came up; the bridge meter: the page streamed in
+ * 456 ms `via tunnel`, and in the same millisecond the phone's pinned channel ended). The carrier
+ * is a window holding the pinned channel — when the tap was in that window (every in-place open:
+ * the gallery's and the chat's corner keys, a chat link), the navigation REPLACES the carrier. A
+ * navigation commits on its answer's head: the carrier unloads, closes its channel, and the body —
+ * a stream it was still feeding — never completes. Read here, whole, while the carrier still lives
+ * (nothing commits before this answers), then answered: the document no longer depends on it.
+ * A ~70 B page rode in with its head, which is why only big pages hung. */
+const DOC_BODY_MS = 20_000;
+async function whole(body, ms) {
+  const reader = body.getReader();
+  const parts = [];
+  let n = 0;
+  let timer;
+  const late = new Promise((done) => (timer = setTimeout(() => done('late'), ms)));
+  try {
+    for (;;) {
+      const r = await Promise.race([reader.read(), late]);
+      if (r === 'late') {
+        reader.cancel().catch(() => {});
+        return null;
+      }
+      if (r.done) break;
+      parts.push(r.value);
+      n += r.value.byteLength;
+    }
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+  const out = new Uint8Array(n);
+  let at = 0;
+  for (const p of parts) {
+    out.set(p, at);
+    at += p.byteLength;
+  }
+  return out;
+}
+
+/* what this worker did with a document it was asked for, for the phone's diag log (lib/diag.ts
+ * writes it; the box keeps it under .diag/): the next "it never opened" reads from there. Kept here
+ * — and in the cache: an idle worker is stopped — until a page of the app asks for them (diag's
+ * init): the window that tapped is leaving, and what it sends on its way out rides the very channel
+ * it is closing. Each carries its own time. */
+const NOTES_KEY = '/__bifrost/notes';
+let notes = null;
+async function loadNotes() {
+  if (notes) return notes;
+  try {
+    const r = await (await caches.open('bifrost-pin')).match(NOTES_KEY);
+    notes = r ? await r.json() : [];
+  } catch {
+    notes = [];
+  }
+  return notes;
+}
+function saveNotes() {
+  const copy = JSON.stringify(notes || []);
+  caches.open('bifrost-pin').then((c) => c.put(NOTES_KEY, new Response(copy))).catch(() => {});
+}
+async function note(text) {
+  const n = await loadNotes();
+  n.push(`${new Date().toISOString()} ${text}`);
+  if (n.length > 20) n.splice(0, n.length - 20);
+  saveNotes();
+}
+async function deliverNotes(c) {
+  const n = await loadNotes();
+  if (!n.length) return;
+  c.postMessage({ bifrostSwNotes: n.splice(0) });
+  saveNotes();
+}
+
+/* the browser's own navigation, which carries the page's cookie (a synthetic fetch from here never
+ * does: the gate answers 401): the stale ids go, so the retry is not intercepted again */
+function ownNavigation(u) {
+  for (const cid of [...pinnedIds]) pinnedIds.delete(cid);
+  return Response.redirect(new URL(u.pathname + u.search, self.location.origin).href, 302);
 }
 
 function newIdem() {
