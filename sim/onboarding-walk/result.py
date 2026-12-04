@@ -15,7 +15,7 @@ A red check whose breaks include one in known-gaps.txt (next to this file) is "k
 import hashlib, json, os, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-STEPS = ["sig", "1", "2", "3", "4", "5", "6", "7", "8", "live", "9"]
+STEPS = ["sig", "1", "2", "3", "4", "5", "6", "7", "8", "8v", "live", "9"]
 NON_GATING = {"live"}
 BREAKS = {  # spec rev 2 §2, and what the walk found since
     "1": "the door reached cc-live, not the app (two parts on one port) — fixed in 1.1.1",
@@ -159,7 +159,7 @@ def main(a):
         elif scope == "list":
             expected = [x for x in n.split(",") if x]
         else:
-            expected = [s for s in STEPS if s in ("sig", "live") or (s.isdigit() and int(s) <= int(n))]
+            expected = [s for s in STEPS if s in ("sig", "live") or (s.isdigit() and int(s) <= int(n)) or (s == "8v" and int(n) >= 8)]
             if "live" not in steps and not any(c["step"] == "live" for c in checks.values()):
                 expected = [s for s in expected if s != "live"]
         out_steps = []

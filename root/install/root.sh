@@ -29,8 +29,12 @@
 #   --upstream-env FILE     the model as YGG_UPSTREAM_BASE_URL/_API_KEY/_MODEL/_STYLE lines
 #   --model M               with --model-provider: another model than the provider's default
 #   --skip brain|app|bridge|livekit|voice|agent|cclive|librarian    leave components out (default: all in)
+#   --voice                 install/enable local voice stack (Whisper STT + Piper TTS + LiveKit + agent)
+#   --no-voice              skip voice stack without asking (same as --skip voice,livekit,agent)
+#   --voice-url URL         use an existing/remote OpenAI-compatible Speaches URL (skips local voice server)
 #   --no-start              write everything, start nothing
 #   --brain-port P / --app-port P / --bridge-port P    loopback ports (defaults: first free of 4180/4182/4190)
+#   --voice-port P / --livekit-port P                  voice server / LiveKit ports (defaults: 4186 / 7880)
 #   --project-dir DIR       where the brain's tools work (default: your home)
 #   --version vX.Y.Z        another release than this script's own (env: YGG_VERSION; the default,
 #                           with no version given, is the LATEST PUBLISHED release)
@@ -61,7 +65,7 @@ TRUNK_KEY_BAKED='@TRUNK_KEY@'
 say()  { printf '\033[1m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m!!\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[1;31mxx\033[0m  %s\n' "$1" >&2; exit "${2:-1}"; }
-usage() { sed -n '2,44p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,46p' "$0" | sed 's/^# \{0,1\}//'; }
 
 ARGS=("$@")
 # Hard guard: this script re-execs itself at most twice (into the unpacked release, then --update into
@@ -69,7 +73,8 @@ ARGS=("$@")
 YGG_ROOT_REEXEC=$(( ${YGG_ROOT_REEXEC:-0} + 1 )); export YGG_ROOT_REEXEC
 [ "$YGG_ROOT_REEXEC" -le 4 ] || { printf 'xx  root.sh re-executed itself %s times — a bug; stopping (args: %s)\n' "$YGG_ROOT_REEXEC" "$*" >&2; exit 70; }
 TRUNK='' PIN='' NAME='' DIR='' SKIP='' WANT_VERSION='' UPSTREAM_FILE='' QR_PNG='' MODEL_PROVIDER_ARG='' MODEL_ARG=''
-BRAIN_PORT='' APP_PORT='' BRIDGE_PORT='' PROJECT_DIR='' START=1 YES=0 UPDATE=0 STOP=0 UNINSTALL=0 MAJOR=0 REJOIN=0
+BRAIN_PORT='' APP_PORT='' BRIDGE_PORT='' VOICE_PORT='' LK_PORT='' PROJECT_DIR='' START=1 YES=0 UPDATE=0 STOP=0 UNINSTALL=0 MAJOR=0 REJOIN=0
+VOICE_FLAG='' VOICE_URL_ARG=''
 need() { [ $# -ge 2 ] && [ -n "$2" ] || die "$1 needs a value" 64; }
 while [ $# -gt 0 ]; do
   case $1 in
@@ -82,9 +87,14 @@ while [ $# -gt 0 ]; do
     --model-provider) need "$@"; MODEL_PROVIDER_ARG=$2; shift ;;
     --model) need "$@"; MODEL_ARG=$2; shift ;;
     --skip) need "$@"; SKIP="$SKIP$2,"; shift ;;
+    --voice) [ "$VOICE_FLAG" = no ] && die "--voice and --no-voice cannot be used together" 64; VOICE_FLAG=yes ;;
+    --no-voice) [ "$VOICE_FLAG" = yes ] && die "--voice and --no-voice cannot be used together" 64; VOICE_FLAG=no ;;
+    --voice-url) need "$@"; VOICE_URL_ARG=$2; shift ;;
     --brain-port) need "$@"; BRAIN_PORT=$2; shift ;;
     --app-port) need "$@"; APP_PORT=$2; shift ;;
     --bridge-port) need "$@"; BRIDGE_PORT=$2; shift ;;
+    --voice-port) need "$@"; VOICE_PORT=$2; shift ;;
+    --livekit-port) need "$@"; LK_PORT=$2; shift ;;
     --project-dir) need "$@"; PROJECT_DIR=$2; shift ;;
     --version) need "$@"; WANT_VERSION=${2#v}; shift ;;
     --major) MAJOR=1 ;;
@@ -102,6 +112,18 @@ done
 if [ $REJOIN = 1 ] && [ $UPDATE = 1 -o $STOP = 1 -o $UNINSTALL = 1 ]; then
   die "--rejoin goes alone (not with --update, --stop or --uninstall)" 64
 fi
+if [ "$VOICE_FLAG" = no ] && [ -n "$VOICE_URL_ARG" ]; then
+  die "--no-voice and --voice-url cannot be used together" 64
+fi
+if [ -n "$VOICE_URL_ARG" ]; then
+  VOICE_URL_ARG=${VOICE_URL_ARG%/}
+  case $VOICE_URL_ARG in
+    https://*|http://*) ;;
+    *) die "--voice-url must start with http:// or https:// (got '$VOICE_URL_ARG')" 64 ;;
+  esac
+  case $VOICE_URL_ARG in *[!A-Za-z0-9:/._~%@+-]*) die "--voice-url: unexpected characters in $VOICE_URL_ARG" 64 ;; esac
+fi
+have() { case ",$SKIP," in *",$1,"*) return 1 ;; esac; return 0; }
 
 # ------------------------------------------------------------------------------- the machine
 case $(uname -s) in
@@ -307,8 +329,10 @@ fi
 UNIT_DIR=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
 AGENT_DIR=$HOME/Library/LaunchAgents
 LABEL=org.veraldar.yggdrasil-root
-UNITS=(yggdrasil-root-brain.service yggdrasil-root-bridge.service yggdrasil-root-app.service)
-UNITS+=(yggdrasil-root-wg.service yggdrasil-root-librarian.service yggdrasil-root-cclive.service)
+ALL_SERVICES=(brain bridge app wg librarian cclive voice livekit agent)
+ALL_UNITS=(yggdrasil-root-brain.service yggdrasil-root-bridge.service yggdrasil-root-app.service)
+ALL_UNITS+=(yggdrasil-root-wg.service yggdrasil-root-librarian.service yggdrasil-root-cclive.service)
+ALL_UNITS+=(yggdrasil-root-voice.service yggdrasil-root-livekit.service yggdrasil-root-agent.service)
 systemd_sees() {
   local real; real=$(getent passwd "$(id -un)" 2>/dev/null | cut -d: -f6 || true); real=${real:-$HOME}
   [ "$UNIT_DIR" = "$real/.config/systemd/user" ] && command -v systemctl >/dev/null \
@@ -318,10 +342,10 @@ pick_supervisor() {
   if [ $OS = macos ]; then echo launchd; elif systemd_sees; then echo systemd; else echo nohup; fi
 }
 stop_services() {
-  local sup p u; sup=$(confget SUPERVISOR)
+  local sup p u s; sup=$(confget SUPERVISOR)
   case $sup in
-    systemd) systemctl --user disable --now ${UNITS[@]+"${UNITS[@]}"} >/dev/null 2>&1 || true ;;
-    launchd) for s in brain bridge app wg librarian cclive; do launchctl bootout "gui/$(id -u)/$LABEL.$s" 2>/dev/null || true; done ;;
+    systemd) systemctl --user disable --now ${ALL_UNITS[@]+"${ALL_UNITS[@]}"} >/dev/null 2>&1 || true ;;
+    launchd) for s in "${ALL_SERVICES[@]}"; do launchctl bootout "gui/$(id -u)/$LABEL.$s" 2>/dev/null || true; done ;;
   esac
   p=$(cat "$RUN/supervise.pid" 2>/dev/null || true)
   if pid_alive "$p" && proc_args "$p" | grep -q "$BIN/supervise"; then
@@ -337,8 +361,8 @@ if [ $STOP = 1 ]; then
 fi
 if [ $UNINSTALL = 1 ]; then
   GONE=()
-  for u in ${UNITS[@]+"${UNITS[@]}"}; do [ -e "$UNIT_DIR/$u" ] && GONE+=("$UNIT_DIR/$u  (unit)"); done
-  for s in brain bridge app wg librarian cclive; do [ -e "$AGENT_DIR/$LABEL.$s.plist" ] && GONE+=("$AGENT_DIR/$LABEL.$s.plist"); done
+  for u in ${ALL_UNITS[@]+"${ALL_UNITS[@]}"}; do [ -e "$UNIT_DIR/$u" ] && GONE+=("$UNIT_DIR/$u  (unit)"); done
+  for s in "${ALL_SERVICES[@]}"; do [ -e "$AGENT_DIR/$LABEL.$s.plist" ] && GONE+=("$AGENT_DIR/$LABEL.$s.plist"); done
   [ -e "$DIR" ] && GONE+=("$DIR/  (this root: its join, keys, model key, brain data, logs)")
   OWN_REL=0
   [ -d "$REL_HOME" ] && [ ! -d "${XDG_CONFIG_HOME:-$HOME/.config}/bifrost" ] && OWN_REL=1 && GONE+=("$REL_HOME/  (the unpacked releases)")
@@ -351,9 +375,9 @@ if [ $UNINSTALL = 1 ]; then
     case $a in y|Y|yes|YES) ;; *) die "nothing removed" ;; esac
   fi
   [ -f "$CONF" ] && stop_services
-  for u in ${UNITS[@]+"${UNITS[@]}"}; do rm -f "$UNIT_DIR/$u"; done
+  for u in ${ALL_UNITS[@]+"${ALL_UNITS[@]}"}; do rm -f "$UNIT_DIR/$u"; done
   systemd_sees && systemctl --user daemon-reload
-  for s in brain bridge app wg librarian cclive; do rm -f "$AGENT_DIR/$LABEL.$s.plist"; done
+  for s in "${ALL_SERVICES[@]}"; do rm -f "$AGENT_DIR/$LABEL.$s.plist"; done
   rm -rf "$DIR"
   if [ $OWN_REL = 1 ]; then rm -rf "$REL_HOME"; rmdir "$(dirname "$REL_HOME")" 2>/dev/null || true; fi
   say "removed. On your trunk: revoke this root from a device (/roots, hold to remove) if it should not come back."
@@ -370,7 +394,7 @@ if [ $REJOIN = 1 ]; then
     || die "nothing to rejoin: this computer never joined a trunk ($CONF) — to join: bash root.sh" 64
   echo "This computer leaves its old place in $(confget TRUNK) and asks to join again as a new root."
   echo "    removed:  root.key  wg.key  root.json  pending.json   (in $DIR)"
-  echo "    kept:     bridge-dtls.json, the data folder, the model key, the unpacked releases"
+  echo "    kept:     bridge-dtls.json, the data folder, the model key, the voice models, the unpacked releases"
   if [ $YES = 0 ]; then
     [ -t 0 ] || die "--rejoin asks first: add -y to go on without a question" 64
     read -r -p "rejoin? [y/N] " a
@@ -620,6 +644,43 @@ unset EFF_KEY
 # its key ("no reply — upstream 400 … x-api-key header missing", the onboarding walk 12-03, break #10).
 unset MODEL_KEY; MODEL_KEY=${YGG_UPSTREAM_API_KEY:-}
 unset YGG_UPSTREAM_API_KEY
+
+# --------------------------------------------------------------------------------- voice
+# Propose installing default local voice models (~200 MB: Whisper tiny STT + Piper EN/FR TTS + LiveKit)
+# once on an interactive terminal, unless the user already chose via flags, --skip voice, or root.conf.
+CONF_VOICE=$(confget VOICE_ENABLED)
+CONF_VOICE_URL=$(confget VOICE_URL)
+VOICE_ENABLED=0
+VOICE_URL=''
+if [ "$VOICE_FLAG" = no ]; then
+  VOICE_ENABLED=0
+  SKIP="${SKIP}voice,livekit,agent,"
+elif [ -n "$VOICE_URL_ARG" ]; then
+  VOICE_ENABLED=1
+  VOICE_URL=$VOICE_URL_ARG
+elif [ "$VOICE_FLAG" = yes ]; then
+  VOICE_ENABLED=1
+elif ! have voice; then
+  VOICE_ENABLED=0
+elif [ -n "$CONF_VOICE" ]; then
+  VOICE_ENABLED=$CONF_VOICE
+  [ "$VOICE_ENABLED" = 1 ] && VOICE_URL=$CONF_VOICE_URL
+elif [ $YES = 0 ] && model_input; then
+  echo "Voice: talk to your computer and hear it answer. Install it now?"
+  echo "    It runs here: Whisper listens, Piper speaks, nothing leaves this computer."
+  echo "    About 1 GB on disk, a download of about 450 MB, 3 to 8 minutes."
+  echo "    Without it you type, and replies stay text. Later, any time:  $(again --voice)"
+  _va=''
+  read -r -u "$MODEL_FD" -p "  Install voice? [Y/n]: " _va || _va='n'
+  _va=${_va%$'\r'}
+  case $_va in
+    ''|y|Y|yes|YES|Yes) VOICE_ENABLED=1 ;;
+    *) VOICE_ENABLED=0 ;;
+  esac
+else
+  VOICE_ENABLED=0
+  say "voice not installed (no terminal to ask in) — to add it: $(again --voice)"
+fi
 [ "${MODEL_FD:-}" = 8 ] && { exec 8<&-; MODEL_FD=''; }
 if [ $REJOIN = 1 ]; then
   stop_services
@@ -684,10 +745,30 @@ fi
 WG_UDP=$((BRIDGE_PORT + 1))    # the wg node's own udp; the bridge's relay is its +2
 WG_RELAY=$((BRIDGE_PORT + 2))
 WG_HTTP=$((BRIDGE_PORT + 3))
+AGENT_PORT='' LK_TCP='' LK_UDP=''
+if [ "$VOICE_ENABLED" = 1 ]; then
+  for _pn in VOICE_PORT LK_PORT; do
+    _pv=${!_pn}; [ -n "$_pv" ] || continue
+    case $_pv in *[!0-9]*) die "$_pn must be a number (got '$_pv')" 64 ;; esac
+    span_planned "$_pv" 1 && die "the ports given overlap: $_pn=$_pv" 64
+    plan_add "$_pv" 1
+  done
+  for _pn in VOICE_PORT AGENT_PORT LK_PORT LK_TCP LK_UDP; do
+    [ -z "${!_pn}" ] || continue
+    _pv=$(confget "$_pn"); [ -n "$_pv" ] || continue
+    case $_pv in *[!0-9]*) warn "root.conf: $_pn=$_pv is not a port — picking another"; continue ;; esac
+    if span_planned "$_pv" 1; then continue; fi
+    printf -v "$_pn" '%s' "$_pv"; plan_add "$_pv" 1
+  done
+  if [ -z "$VOICE_PORT" ]; then pick_port 4186 1; VOICE_PORT=$PICKED; fi
+  if [ -z "$AGENT_PORT" ]; then pick_port 4188 1; AGENT_PORT=$PICKED; fi
+  if [ -z "$LK_PORT" ]; then pick_port 7880 1; LK_PORT=$PICKED; fi
+  if [ -z "$LK_TCP" ]; then pick_port $((LK_PORT + 1)) 1; LK_TCP=$PICKED; fi
+  if [ -z "$LK_UDP" ]; then pick_port $((LK_PORT + 2)) 1; LK_UDP=$PICKED; fi
+fi
 
 # --------------------------------------------------------------------------- the binaries
 REL_BIN=/nonexistent; [ -f "$REPO/RELEASE" ] && [ -d "$REPO/bin" ] && REL_BIN=$REPO/bin   # an unpacked release
-have() { case ",$SKIP," in *",$1,"*) return 1 ;; esac; return 0; }
 need_brain=1; have brain || need_brain=0
 if [ $IN_CHECKOUT = 1 ] && [ ! -x "$REL_BIN/yggdrasil" ]; then
   # a checkout with no release: use its build if there is one, else say what to do
@@ -726,6 +807,185 @@ DTLS_FILE=$DIR/bridge-dtls.json
 DTLS_FP=$("$BIN/bifrost-net" dtls-id "$DTLS_FILE" | sed -n 's/^fingerprint = "\(.*\)"$/\1/p')
 [ -n "$DTLS_FP" ] || die "bifrost-net dtls-id made no identity ($DTLS_FILE)"
 
+# ------------------------------------------------- 1b. voice stack (optional: LiveKit, speech server, agent)
+# Before the enrollment: the question was asked with the model's, the long download happens while no approval
+# code is waiting, and the trunk is told the truth about voice (--has-voice) when the computer asks to join.
+LAN=${BIFROST_LAN_IP:-}
+if [ -z "$LAN" ]; then
+  if command -v ip >/dev/null 2>&1; then
+    LAN=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.*src \([0-9.]*\).*/\1/p' | head -1 || true)
+  fi
+  [ -n "$LAN" ] || LAN=127.0.0.1
+fi
+TRUNK_HOSTPORT=${TRUNK#http://}
+TRUNK_HOSTPORT=${TRUNK_HOSTPORT#https://}
+TRUNK_HOSTPORT=${TRUNK_HOSTPORT%%/*}
+rand_hex() { head -c "$1" /dev/urandom | od -An -tx1 | tr -d ' \n'; }
+# mkvenv DIR — a python venv with pip in DIR, or fail. Debian/Ubuntu ship python3 without ensurepip (the
+# python3-venv package): then a venv without pip, and pip from the PyPI's own get-pip.py — no sudo, no apt.
+mkvenv() {
+  [ -x "$1/bin/pip" ] && return 0
+  rm -rf "$1"
+  "$PY" -m venv "$1" >/dev/null 2>&1 && [ -x "$1/bin/pip" ] && return 0
+  rm -rf "$1"
+  "$PY" -m venv --without-pip "$1" >/dev/null 2>&1 || { rm -rf "$1"; return 1; }
+  if curl -fsSL "${YGG_GET_PIP_URL:-https://bootstrap.pypa.io/get-pip.py}" -o "$1/get-pip.py" \
+     && "$1/bin/python" "$1/get-pip.py" -q --disable-pip-version-check >/dev/null 2>&1; then rm -f "$1/get-pip.py"; return 0; fi
+  rm -rf "$1"; return 1
+}
+LIVEKIT_CONFIGURED=0 LIVEKIT_SVC_ON=0 VOICE_SVC_ON=0 AGENT_SVC_ON=0
+LK_KEY='' LK_SECRET='' SPEACHES_URL=''
+if [ "$VOICE_ENABLED" = 1 ]; then
+  # LiveKit (transport for mic/STT + voice room)
+  if have livekit; then
+    if [ -f "$DIR/livekit.env" ]; then
+      LK_KEY=$(brain_env_val LIVEKIT_API_KEY "$DIR/livekit.env")
+      LK_SECRET=$(brain_env_val LIVEKIT_API_SECRET "$DIR/livekit.env")
+    fi
+    [ -n "$LK_KEY" ] || LK_KEY="API$(rand_hex 8)"
+    [ -n "$LK_SECRET" ] || LK_SECRET="$(rand_hex 24)"
+    put "$DIR/livekit.env" 600 <<EOF
+# GENERATED by root.sh — LiveKit API credentials. Mode 600.
+LIVEKIT_API_KEY=$LK_KEY
+LIVEKIT_API_SECRET=$LK_SECRET
+EOF
+    put "$DIR/livekit.yaml" 600 <<YAML
+# GENERATED by root.sh — LiveKit server config. Mode 600: holds the API secret.
+port: $LK_PORT
+bind_addresses:
+  - 0.0.0.0
+rtc:
+  tcp_port: $LK_TCP
+  udp_port: $LK_UDP
+  use_external_ip: false
+keys:
+  $LK_KEY: $LK_SECRET
+logging:
+  level: info
+YAML
+    LIVEKIT_CONFIGURED=1
+    LK_SRC=''
+    for _cand in "$REL_BIN/livekit-server" "$REPO/bin/livekit-server" "$BIN/livekit-server"; do
+      if [ -x "$_cand" ]; then LK_SRC=$_cand; break; fi
+    done
+    if [ -n "$LK_SRC" ]; then
+      [ "$LK_SRC" = "$BIN/livekit-server" ] || copy "$LK_SRC" "$BIN/livekit-server" 755
+      LIVEKIT_SVC_ON=1
+    else
+      warn "voice: livekit-server binary not found in $REL_BIN — LiveKit service will not start (use a release tarball for local LiveKit)"
+    fi
+  fi
+
+  # Speech server (STT + TTS): remote --voice-url or local sherpa-onnx + Piper
+  if [ -n "$VOICE_URL" ]; then
+    SPEACHES_URL=$VOICE_URL
+    say "voice   using external speech server: $SPEACHES_URL (skipping local voice server)"
+  elif have voice; then
+    if [ -f "$REPO/edge/voice_server.py" ] && [ -f "$REPO/edge/get_models.sh" ] && [ -f "$REPO/edge/requirements.txt" ]; then
+      VDIR=$DIR/voice
+      mkdir -p "$VDIR"
+      copy "$REPO/edge/voice_server.py" "$VDIR/voice_server.py" 644
+      copy "$REPO/edge/requirements.txt" "$VDIR/requirements.txt" 644
+      copy "$REPO/edge/get_models.sh" "$VDIR/get_models.sh" 755
+      VOICE_OK=1
+      if [ ! -x "$VDIR/venv/bin/python" ]; then
+        if ! mkvenv "$VDIR/venv"; then
+          VOICE_OK=0
+          warn "voice: could not make a python environment (python3 -m venv failed, and so did fetching pip)"
+        fi
+      fi
+      if [ $VOICE_OK = 1 ]; then
+        if [ ! -f "$VDIR/venv/.installed-requirements" ] || ! cmp -s "$VDIR/requirements.txt" "$VDIR/venv/.installed-requirements"; then
+          say "voice   installing sherpa-onnx + speech server deps into $VDIR/venv"
+          if "$VDIR/venv/bin/pip" install --disable-pip-version-check -q -r "$VDIR/requirements.txt"; then
+            cp "$VDIR/requirements.txt" "$VDIR/venv/.installed-requirements"
+            CHANGED=1
+          else
+            VOICE_OK=0
+            warn "voice: pip could not install voice server deps — brain and app will still run (fix and re-run with --voice)"
+          fi
+        fi
+      fi
+      if [ $VOICE_OK = 1 ]; then
+        say "voice   checking default local voice models (~200 MB: Whisper tiny + Piper EN/FR)"
+        "$VDIR/get_models.sh" || warn "voice: model download did not finish — will retry when the voice service starts"
+        put "$DIR/voice.env" 600 <<EOF
+# GENERATED by root.sh — local voice server (sherpa-onnx STT + Piper TTS).
+EDGE_PORT=$VOICE_PORT
+EDGE_MODELS=$VDIR/models
+EOF
+        VOICE_SVC_ON=1
+        SPEACHES_URL="http://127.0.0.1:$VOICE_PORT/v1"
+      fi
+    else
+      warn "voice: edge voice server files not found in $REPO/edge — skipping local voice server"
+    fi
+  fi
+
+  # Voice agent (LiveKit worker: speech in -> brain -> speech out)
+  if have agent && [ "$LIVEKIT_CONFIGURED" = 1 ]; then
+    if [ -f "$REPO/branch/voice/pyproject.toml" ] && [ -f "$REPO/branch/voice/agent.py" ]; then
+      ADIR=$DIR/agent
+      mkdir -p "$ADIR/src"
+      (cd "$REPO/branch/voice" && find . -path ./.venv -prune -o -name __pycache__ -prune -o -path ./tests -prune -o -type f -print0 |
+        tar --null -cf - -T -) | tar -xf - -C "$ADIR/src"
+      AGENT_OK=1
+      if [ ! -x "$ADIR/venv/bin/python" ]; then
+        if ! mkvenv "$ADIR/venv"; then
+          AGENT_OK=0
+          warn "voice agent: could not make a python environment (python3 -m venv failed, and so did fetching pip)"
+        fi
+      fi
+      if [ $AGENT_OK = 1 ]; then
+        if [ ! -f "$ADIR/venv/.installed-pyproject" ] || ! cmp -s "$ADIR/src/pyproject.toml" "$ADIR/venv/.installed-pyproject"; then
+          say "voice   installing livekit-agents into $ADIR/venv"
+          AGENT_DEPS=0
+          if command -v uv >/dev/null 2>&1; then
+            (cd "$ADIR/src" && UV_PROJECT_ENVIRONMENT="$ADIR/venv" uv sync --frozen --no-dev) && AGENT_DEPS=1
+          else
+            mapfile -t _adeps < <(sed -n '/^dependencies = \[/,/^\]/p' "$ADIR/src/pyproject.toml" | sed -n 's/^ *"\(.*\)",\{0,1\}$/\1/p')
+            [ ${#_adeps[@]} -gt 0 ] && "$ADIR/venv/bin/pip" install --disable-pip-version-check -q "${_adeps[@]}" && AGENT_DEPS=1
+          fi
+          if [ $AGENT_DEPS = 1 ]; then
+            (cd "$ADIR/src" && "$ADIR/venv/bin/python" agent.py download-files) || warn "voice agent: model pre-download failed — it retries on start"
+            cp "$ADIR/src/pyproject.toml" "$ADIR/venv/.installed-pyproject"
+            CHANGED=1
+          else
+            AGENT_OK=0
+            warn "voice agent: could not install livekit-agents — brain and app will still run (fix and re-run with --voice)"
+          fi
+        fi
+      fi
+      if [ $AGENT_OK = 1 ]; then
+        put "$DIR/agent.env" 600 <<EOF
+# GENERATED by root.sh — LiveKit voice agent. Mode 600.
+LIVEKIT_URL=ws://127.0.0.1:$LK_PORT
+LIVEKIT_API_KEY=$LK_KEY
+LIVEKIT_API_SECRET=$LK_SECRET
+OPENCODE_URL=http://127.0.0.1:$BRAIN_PORT
+SPEACHES_URL=${SPEACHES_URL:-http://127.0.0.1:$VOICE_PORT/v1}
+APP_URL=http://127.0.0.1:$APP_PORT
+AGENT_HTTP_PORT=$AGENT_PORT
+EOF
+        AGENT_SVC_ON=1
+      fi
+    fi
+  fi
+fi
+
+# Ready = all three parts stand: the transport (LiveKit), the speech server (or a --voice-url), the agent.
+# A half-installed stack is switched off whole: a mic that connects to nothing is the dead button we remove.
+VOICE_READY=0 VOICE_WHY=''
+if [ "$VOICE_ENABLED" = 1 ]; then
+  if [ "$LIVEKIT_SVC_ON" = 1 ] && [ "$AGENT_SVC_ON" = 1 ] && { [ "$VOICE_SVC_ON" = 1 ] || [ -n "$VOICE_URL" ]; }; then
+    VOICE_READY=1
+  else
+    VOICE_WHY="LiveKit $([ "$LIVEKIT_SVC_ON" = 1 ] && echo ok || echo missing), speech server $({ [ "$VOICE_SVC_ON" = 1 ] || [ -n "$VOICE_URL" ]; } && echo ok || echo missing), agent $([ "$AGENT_SVC_ON" = 1 ] && echo ok || echo missing)"
+    warn "voice is not complete ($VOICE_WHY) — left off, so no mic button points at nothing"
+    LIVEKIT_CONFIGURED=0 LIVEKIT_SVC_ON=0 VOICE_SVC_ON=0 AGENT_SVC_ON=0 SPEACHES_URL=''
+  fi
+fi
+
 # --------------------------------------------------------- 2. enroll: POST /t/roots/enroll
 # The enrollment helper (python, no deps): makes the DTLS identity, calls the trunk, shows the code
 # and the QR, polls every 2 s, writes root.json + bridge.toml + brain.env when approved.
@@ -739,7 +999,7 @@ else
   say "asking $TRUNK to let this computer join as \"$NAME\" ($OS, host $HOSTN)"
   "$PY" "$HELPER" enroll --state "$DIR" --trunk "$TRUNK" --name "$NAME" --os "$OS" --host "$HOSTN" \
     --arch "$ARCH" --root-pub "$ROOT_PUB" --wg-pub "$WG_PUB" --dtls-fp "$DTLS_FP" --brain-port "$BRAIN_PORT" \
-    --app-port "$APP_PORT" --bridge-port "$BRIDGE_PORT" ${QR_PNG:+--qr-png "$QR_PNG"} \
+    --app-port "$APP_PORT" --bridge-port "$BRIDGE_PORT" --has-voice "$VOICE_READY" ${QR_PNG:+--qr-png "$QR_PNG"} \
     || exit $?
 fi
 [ -f "$DIR/root.json" ] || die "no root.json — the enrollment did not complete"
@@ -782,6 +1042,9 @@ upstream = "127.0.0.1:$APP_PORT"
 wg_relay = "127.0.0.1:$WG_RELAY"
 wg_local = "127.0.0.1:$WG_UDP"
 TOML
+if [ "$LIVEKIT_CONFIGURED" = 1 ]; then
+  printf 'livekit = "127.0.0.1:%s"\ntcp = { livekit-ice = "%s:%s" }\n' "$LK_PORT" "$LAN" "$LK_TCP" >>"$DIR/bridge.toml.new"
+fi
 chmod 600 "$DIR/bridge.toml.new"
 if [ -f "$DIR/bridge.toml" ] && cmp -s "$DIR/bridge.toml.new" "$DIR/bridge.toml"; then rm -f "$DIR/bridge.toml.new"
 else mv -f "$DIR/bridge.toml.new" "$DIR/bridge.toml"; CHANGED=1; fi
@@ -866,20 +1129,29 @@ if have app; then
   fi
   NODE=$DIR/bin/node; copy "$REL_BIN/node" "$NODE" 755
   copy "$REPO/branch/server.mjs" "$APP_DIR/server.mjs" 644 2>/dev/null || true
-  cat >"$DIR/app.env.new" <<EOF
-PORT=$APP_PORT
-HOST=127.0.0.1
-NODE_ENV=production
-OPENCODE_URL=http://127.0.0.1:$BRAIN_PORT
-BIFROST_AUTH=trunk
-BIFROST_TRUNK_STATE=$STATEF
-BIFROST_TRUNK_URL=$TRUNK
-BIFROST_TRUST_PROXY=1
-BIFROST_BRIDGE_URL=http://127.0.0.1:$BRIDGE_PORT
-CC_LIVE_URL=http://127.0.0.1:$CCLIVE_PORT
-CC_LIVE_TOKEN_FILE=$RUN/cclive.token
-ARTIFACTS_DIR=$HOME/artifacts
-EOF
+  {
+    echo "PORT=$APP_PORT"
+    echo "HOST=127.0.0.1"
+    echo "NODE_ENV=production"
+    echo "OPENCODE_URL=http://127.0.0.1:$BRAIN_PORT"
+    echo "BIFROST_AUTH=trunk"
+    echo "BIFROST_TRUNK_STATE=$STATEF"
+    echo "BIFROST_TRUNK_URL=$TRUNK"
+    echo "BIFROST_PUBLIC_URL=$TRUNK"
+    echo "BIFROST_TRUST_PROXY=1"
+    echo "BIFROST_BRIDGE_URL=http://127.0.0.1:$BRIDGE_PORT"
+    echo "CC_LIVE_URL=http://127.0.0.1:$CCLIVE_PORT"
+    echo "CC_LIVE_TOKEN_FILE=$RUN/cclive.token"
+    echo "ARTIFACTS_DIR=$HOME/artifacts"
+    [ -n "$SPEACHES_URL" ] && echo "SPEACHES_URL=$SPEACHES_URL"
+    if [ "$LIVEKIT_CONFIGURED" = 1 ]; then
+      echo "BIFROST_TRUNK_ICE=auto"
+      echo "LIVEKIT_URL=wss://$TRUNK_HOSTPORT"
+      echo "LIVEKIT_API_URL=http://127.0.0.1:$LK_PORT"
+      echo "LIVEKIT_API_KEY=$LK_KEY"
+      echo "LIVEKIT_API_SECRET=$LK_SECRET"
+    fi
+  } >"$DIR/app.env.new"
   chmod 600 "$DIR/app.env.new"
   if [ -f "$DIR/app.env" ] && cmp -s "$DIR/app.env.new" "$DIR/app.env"; then rm -f "$DIR/app.env.new"
   else mv -f "$DIR/app.env.new" "$DIR/app.env"; CHANGED=1; fi
@@ -928,6 +1200,38 @@ put "$BIN/run-cclive" 755 <<EOF
 # yggdrasil-root: cc-live (the owner's terminal sessions, live on the phone) (generated by root.sh)
 exec '$PY' '$DIR/cclive/cc_live.py' --port $CCLIVE_PORT --token-file '$RUN/cclive.token' --live-file '$RUN/harness-live.json' --claude claude
 EOF
+if [ "$LIVEKIT_SVC_ON" = 1 ]; then
+  put "$BIN/run-livekit" 755 <<EOF
+#!/bin/sh
+# yggdrasil-root: LiveKit server (voice transport) (generated by root.sh)
+exec '$BIN/livekit-server' --config '$DIR/livekit.yaml' --node-ip '$LAN'
+EOF
+fi
+if [ "$VOICE_SVC_ON" = 1 ]; then
+  put "$BIN/run-voice" 755 <<EOF
+#!/bin/sh
+# yggdrasil-root: local voice server (sherpa-onnx STT + Piper TTS) (generated by root.sh)
+while IFS= read -r l || [ -n "\$l" ]; do
+  # shellcheck disable=SC2163
+  case \$l in ''|'#'*) ;; *=*) export "\$l" ;; esac
+done < '$DIR/voice.env'
+'$DIR/voice/get_models.sh' || true
+cd '$DIR/voice' || exit 1
+exec '$DIR/voice/venv/bin/python' -m uvicorn voice_server:app --host 127.0.0.1 --port "\$EDGE_PORT"
+EOF
+fi
+if [ "$AGENT_SVC_ON" = 1 ]; then
+  put "$BIN/run-agent" 755 <<EOF
+#!/bin/sh
+# yggdrasil-root: LiveKit voice agent (speech in -> brain -> speech out) (generated by root.sh)
+while IFS= read -r l || [ -n "\$l" ]; do
+  # shellcheck disable=SC2163
+  case \$l in ''|'#'*) ;; *=*) export "\$l" ;; esac
+done < '$DIR/agent.env'
+cd '$DIR/agent/src' || exit 1
+exec '$DIR/agent/venv/bin/python' agent.py start
+EOF
+fi
 # cc-live + librarian: from the release (E7 fix: they are part of every root install now)
 if have librarian && [ -f "$REPO/root/extensions/librarian/librarian.py" ]; then
   mkdir -p "$DIR/librarian"
@@ -941,10 +1245,21 @@ if have cclive && [ -f "$REPO/root/cc-live/cc_live.py" ]; then
   done
 fi
 
+# active services for this install
+ACTIVE_SERVICES=(brain bridge wg)
+have app && ACTIVE_SERVICES+=(app)
+have librarian && ACTIVE_SERVICES+=(librarian)
+have cclive && ACTIVE_SERVICES+=(cclive)
+[ "$LIVEKIT_SVC_ON" = 1 ] && ACTIVE_SERVICES+=(livekit)
+[ "$VOICE_SVC_ON" = 1 ] && ACTIVE_SERVICES+=(voice)
+[ "$AGENT_SVC_ON" = 1 ] && ACTIVE_SERVICES+=(agent)
+ACTIVE_UNITS=()
+for _s in "${ACTIVE_SERVICES[@]}"; do ACTIVE_UNITS+=("yggdrasil-root-$_s.service"); done
+
 # the nohup supervisor (no systemd / launchd): restarts each piece 5 s after it exits
 put "$BIN/supervise" 755 <<EOF
 #!/bin/sh
-# yggdrasil-root: keeps the brain, bridge, wg node, app, librarian, cc-live alive (generated by root.sh)
+# yggdrasil-root: keeps the root services alive (generated by root.sh)
 echo \$\$ > '$RUN/supervise.pid'
 pids=
 loop() { # loop NAME CMD... — restart CMD 5 s after it exits
@@ -965,6 +1280,9 @@ loop wg '$BIN/run-wg'
 $(have app && echo "loop app '$BIN/run-app'")
 $(have librarian && echo "loop librarian '$BIN/run-librarian'")
 $(have cclive && echo "loop cclive '$BIN/run-cclive'")
+$([ "$LIVEKIT_SVC_ON" = 1 ] && echo "loop livekit '$BIN/run-livekit'")
+$([ "$VOICE_SVC_ON" = 1 ] && echo "loop voice '$BIN/run-voice'")
+$([ "$AGENT_SVC_ON" = 1 ] && echo "loop agent '$BIN/run-agent'")
 trap 'kill \$pids 2>/dev/null; [ "\$(cat "$RUN/supervise.pid" 2>/dev/null)" = "\$\$" ] && rm -f "$RUN/supervise.pid"; exit 0' TERM INT HUP
 wait
 EOF
@@ -974,8 +1292,8 @@ put "$BIN/start" 755 <<EOF
 ours() { [ -n "\$1" ] && [ "\$1" != "\$\$" ] && kill -0 "\$1" 2>/dev/null || return 1
   { tr '\\0' ' ' <"/proc/\$1/cmdline" 2>/dev/null || ps -p "\$1" -o args= 2>/dev/null; } | grep -q -e "\$2" -e "\${3:-\$2}"; }
 $(case $(pick_supervisor 2>/dev/null || echo nohup) in
-  systemd) echo "systemctl --user start ${UNITS[*]}" ;;
-  launchd) echo "for s in brain bridge app wg librarian cclive; do launchctl kickstart gui/\$(id -u)/$LABEL.\$s; done" ;;
+  systemd) echo "systemctl --user start ${ACTIVE_UNITS[*]}" ;;
+  launchd) echo "for s in ${ACTIVE_SERVICES[*]}; do launchctl kickstart gui/\$(id -u)/$LABEL.\$s; done" ;;
   *) echo "p=\$(cat '$RUN/supervise.pid' 2>/dev/null); ours \"\$p\" '$BIN/supervise' || { nohup $(command -v setsid || echo '') '$BIN/supervise' >/dev/null 2>&1 </dev/null & }" ;;
 esac)
 [ "\${1:-}" = --hold ] || exit 0
@@ -991,8 +1309,8 @@ put "$BIN/stop" 755 <<EOF
 ours() { [ -n "\$1" ] && [ "\$1" != "\$\$" ] && kill -0 "\$1" 2>/dev/null || return 1
   { tr '\\0' ' ' <"/proc/\$1/cmdline" 2>/dev/null || ps -p "\$1" -o args= 2>/dev/null; } | grep -q -e "\$2" -e "\${3:-\$2}"; }
 $(case $(pick_supervisor 2>/dev/null || echo nohup) in
-  systemd) echo "systemctl --user stop ${UNITS[*]}" ;;
-  launchd) echo "for s in brain bridge app wg librarian cclive; do launchctl bootout gui/\$(id -u)/$LABEL.\$s; done" ;;
+  systemd) echo "systemctl --user stop ${ALL_UNITS[*]} >/dev/null 2>&1 || true" ;;
+  launchd) echo "for s in ${ALL_SERVICES[*]}; do launchctl bootout gui/\$(id -u)/$LABEL.\$s 2>/dev/null || true; done" ;;
   *) echo "p=\$(cat '$RUN/supervise.pid' 2>/dev/null); ours \"\$p\" '$BIN/supervise' && kill \"\$p\"" ;;
 esac)
 h=\$(cat '$RUN/hold.pid' 2>/dev/null); ours "\$h" 'sleep infinity' 'start --hold' && kill "\$h" 2>/dev/null; rm -f '$RUN/hold.pid'
@@ -1005,11 +1323,17 @@ SUP=$(pick_supervisor)
   echo "# yggdrasil-root — written by root.sh; re-runs read it (pass an option to change a value)"
   echo "TRUNK=$TRUNK"; echo "PIN=$PIN"; echo "NAME=$NAME"; echo "ROOT_ID=$ROOT_ID"; echo "BRAIN_PORT=$BRAIN_PORT"
   echo "APP_PORT=$APP_PORT"; echo "BRIDGE_PORT=$BRIDGE_PORT"; echo "LIB_PORT=$LIB_PORT"; echo "CCLIVE_PORT=$CCLIVE_PORT"
+  echo "VOICE_ENABLED=$VOICE_ENABLED"
+  if [ "$VOICE_ENABLED" = 1 ]; then
+    [ -n "$VOICE_URL" ] && echo "VOICE_URL=$VOICE_URL"
+    echo "VOICE_PORT=$VOICE_PORT"; echo "AGENT_PORT=$AGENT_PORT"
+    echo "LK_PORT=$LK_PORT"; echo "LK_TCP=$LK_TCP"; echo "LK_UDP=$LK_UDP"
+  fi
   echo "PROJECT_DIR=$PROJECT_DIR"
   echo "SUPERVISOR=$SUP"; echo "VERSION=${YGG_RELEASE:-$(unpacked | tail -1)}"
 } | put "$CONF" 600
 
-unit() { # unit NAME SCRIPT DESC AFTER
+unit() { # unit NAME SCRIPT DESC AFTER [EXTRA_SERVICE_LINE]
   put "$UNIT_DIR/yggdrasil-root-$1.service" 644 <<EOF
 # yggdrasil-root: $4 (generated by root.sh)
 [Unit]
@@ -1019,6 +1343,7 @@ $([ -n "${4:-}" ] && echo "After=$4" && echo "Wants=$4")
 [Service]
 Type=exec
 ExecStart=$BIN/$2
+${5:-}
 Restart=always
 RestartSec=3
 StartLimitIntervalSec=0
@@ -1050,6 +1375,12 @@ if [ "$SUP" = systemd ]; then
   have app && unit app run-app "the app (door)" yggdrasil-root-brain.service
   have librarian && unit librarian run-librarian "the librarian" yggdrasil-root-brain.service
   have cclive && unit cclive run-cclive "cc-live" ""
+  if [ "$LIVEKIT_SVC_ON" = 1 ]; then unit livekit run-livekit "LiveKit voice transport" ""
+  else systemctl --user disable --now yggdrasil-root-livekit.service >/dev/null 2>&1 || true; rm -f "$UNIT_DIR/yggdrasil-root-livekit.service"; fi
+  if [ "$VOICE_SVC_ON" = 1 ]; then unit voice run-voice "local voice server" "" "TimeoutStartSec=20min"
+  else systemctl --user disable --now yggdrasil-root-voice.service >/dev/null 2>&1 || true; rm -f "$UNIT_DIR/yggdrasil-root-voice.service"; fi
+  if [ "$AGENT_SVC_ON" = 1 ]; then unit agent run-agent "voice agent" yggdrasil-root-brain.service
+  else systemctl --user disable --now yggdrasil-root-agent.service >/dev/null 2>&1 || true; rm -f "$UNIT_DIR/yggdrasil-root-agent.service"; fi
 elif [ "$SUP" = launchd ]; then
   mkdir -p "$AGENT_DIR"
   plist brain true '' "$BIN/run-brain"
@@ -1058,6 +1389,9 @@ elif [ "$SUP" = launchd ]; then
   have app && plist app true '' "$BIN/run-app"
   have librarian && plist librarian true '' "$BIN/run-librarian"
   have cclive && plist cclive true '' "$BIN/run-cclive"
+  [ "$LIVEKIT_SVC_ON" = 1 ] && plist livekit true '' "$BIN/run-livekit"
+  [ "$VOICE_SVC_ON" = 1 ] && plist voice true '' "$BIN/run-voice"
+  [ "$AGENT_SVC_ON" = 1 ] && plist agent true '' "$BIN/run-agent"
 fi
 start_all() {
   [ $START = 1 ] || return 0
@@ -1065,14 +1399,14 @@ start_all() {
   case $SUP in
     systemd)
       systemctl --user daemon-reload
-      systemctl --user enable --quiet ${UNITS[@]+"${UNITS[@]}"}
+      systemctl --user enable --quiet ${ACTIVE_UNITS[@]+"${ACTIVE_UNITS[@]}"}
       if [ $CHANGED = 1 ] || ! systemctl --user is-active --quiet yggdrasil-root-brain.service; then
-        systemctl --user restart ${UNITS[@]+"${UNITS[@]}"}; say "started ${UNITS[*]}"
+        systemctl --user restart ${ACTIVE_UNITS[@]+"${ACTIVE_UNITS[@]}"}; say "started ${ACTIVE_UNITS[*]}"
       else say "running (unchanged)"
       fi
       ;;
     launchd)
-      for s in brain bridge wg $(have app && echo app) $(have librarian && echo librarian) $(have cclive && echo cclive); do
+      for s in "${ACTIVE_SERVICES[@]}"; do
         if launchctl print "$dom/$LABEL.$s" >/dev/null 2>&1; then
           [ $CHANGED = 0 ] && continue
           launchctl bootout "$dom/$LABEL.$s" 2>/dev/null || true
@@ -1203,12 +1537,27 @@ if [ $START = 0 ]; then   # nothing runs, so nothing is linked: no "This compute
   line
   exit 0
 fi
+# voice: the last word is true too — "ready" only when the speech server and LiveKit answer
+VOICE_LINE="not installed — to add it (about 1 GB, a few minutes): $(again --voice)"
+if [ "$VOICE_READY" = 1 ]; then
+  VOICE_LINE="installed, still starting — the phone's mic works once it answers (logs: $LOG)"
+  for _i in $(seq 1 30); do
+    _vs=0 _ls=0
+    if [ -n "$VOICE_URL" ]; then _vs=1; elif curl -fsS -m 2 -o /dev/null "http://127.0.0.1:$VOICE_PORT/healthz" 2>/dev/null; then _vs=1; fi
+    curl -fsS -m 2 -o /dev/null "http://127.0.0.1:$LK_PORT/" 2>/dev/null && _ls=1
+    [ $_vs = 1 ] && [ $_ls = 1 ] && { VOICE_LINE="ready — press and hold the mic on your phone. Whisper listens and Piper speaks, here on this computer"; break; }
+    sleep 1
+  done
+elif [ "$VOICE_ENABLED" = 1 ]; then
+  VOICE_LINE="not installed ($VOICE_WHY) — fix it, then: $(again --voice)"
+fi
 cat <<EOF
  This computer is a root of your tree: $TRUNK
 
   root id:   $ROOT_ID (name: $NAME)
   model:     ${YGG_UPSTREAM_BASE_URL:-kept from the earlier run (to change it: bash "$0" --model-provider zai|openrouter|anthropic|openai|other)}
-  What runs: the brain (:$BRAIN_PORT), the bridge (dials the trunk), the wg node$( [ -d "$APP_DIR" ] && echo ", the app (:$APP_PORT)")$( have librarian && echo ", the librarian")$( have cclive && echo ", cc-live")
+  What runs: the brain (:$BRAIN_PORT), the bridge (dials the trunk), the wg node$( [ -d "$APP_DIR" ] && echo ", the app (:$APP_PORT)")$( have librarian && echo ", the librarian")$( have cclive && echo ", cc-live")$( [ "$LIVEKIT_SVC_ON" = 1 ] && echo ", livekit (:$LK_PORT)")$( [ "$VOICE_SVC_ON" = 1 ] && echo ", voice (:$VOICE_PORT)")$( [ "$AGENT_SVC_ON" = 1 ] && echo ", voice-agent")
+  voice:     $VOICE_LINE
   Reach it from your phone at $TRUNK — sign in there, this root appears under roots.
 
  Stop / start / remove:   $BIN/stop · $BIN/start · bash "$0" --uninstall

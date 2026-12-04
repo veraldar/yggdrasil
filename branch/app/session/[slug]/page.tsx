@@ -13,6 +13,7 @@ import {
 import { useRouter } from 'next/navigation';
 import { Room, RoomEvent, Track, createAudioAnalyser } from 'livekit-client';
 import Link from 'next/link';
+import { VoiceOffNote } from '@/components/voice-off-note';
 import { LineIcon, StopSquare } from '@/components/line-icon';
 import { ArtifactsKey } from '@/components/app/home-parts';
 import { countUnseen, seenInit } from '@/lib/artifact-read';
@@ -79,7 +80,7 @@ import {
   voiceTestRedirect,
 } from '@/lib/voice-test';
 import {
-  VOICE_OFF_NOTE,
+  TTS_FAILED_NOTE,
   isVoiceUnavailable,
   voiceOff,
   voiceProbe,
@@ -3296,13 +3297,11 @@ export default function SessionView({
         </div>
       )}
       {voiceNaNote && first === 'off' && (
-        <p
+        <VoiceOffNote
+          lang={firstLang}
+          testId="voice-unavailable"
           className="mt-2 text-xs text-[var(--oz-dim)]"
-          data-testid="voice-unavailable"
-          role="status"
-        >
-          {VOICE_OFF_NOTE[firstLang]}
-        </p>
+        />
       )}
 
       {/* who wrote it: one writer's messages and the replies to them (only when there are several;
@@ -3453,6 +3452,12 @@ export default function SessionView({
         </div>
       )}
 
+      {speech.failed && (
+        <p className="mt-2 text-xs text-[var(--oz-dim)]" data-testid="tts-failed" role="status">
+          {TTS_FAILED_NOTE[firstLang]}
+        </p>
+      )}
+
       {speech.phase === 'loading' && (
         <div className="oz-deck oz-tick oz-fade">
           {/* a stalled synthesis must be user-stoppable (the Mac once never
@@ -3587,11 +3592,7 @@ export default function SessionView({
             </ol>
           )}
           {/* voice cannot ride this connection (the trunk): said once, here — its ways are struck */}
-          {voiceNa && (
-            <p className="sub" data-testid="first-voice-na">
-              {VOICE_OFF_NOTE[firstLang]}
-            </p>
-          )}
+          {voiceNa && <VoiceOffNote lang={firstLang} />}
           {first === 'practice' && way === 'type' && (
             <>
               <button type="button" className="ty" data-testid="first-type" onClick={firstType}>

@@ -4,8 +4,12 @@ set -euo pipefail
 cd "$(dirname "$0")"
 mkdir -p models && cd models
 
-asr="https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models"
-tts="https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models"
+# YGG_VOICE_MODELS_URL: another place for the same files (a mirror, or the onboarding walk's offline world);
+# it holds asr-models/ and tts-models/ like the GitHub release does. Default: sherpa-onnx's own releases.
+base="${YGG_VOICE_MODELS_URL:-https://github.com/k2-fsa/sherpa-onnx/releases/download}"
+base="${base%/}"
+asr="$base/asr-models"
+tts="$base/tts-models"
 
 fetch() { # url
   local f; f="$(basename "$1")"

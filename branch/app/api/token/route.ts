@@ -43,7 +43,22 @@ const TOKEN_TTL_MS = 15 * 60 * 1000;
  *  app shows one calm line and stops asking. Always JSON — an empty 500 used
  *  to surface on the phone as "Unexpected end of JSON input". */
 function unavailable(why: string) {
-  return NextResponse.json({ error: 'voice-unavailable', why }, { status: 503, headers: NO_STORE });
+  // `fix`: where voice is simply not installed on this computer, the one command that installs it
+  const fix = !LIVEKIT_URL || !API_KEY || !API_SECRET ? installCmd() : undefined;
+  return NextResponse.json(
+    { error: 'voice-unavailable', why, ...(fix ? { fix } : {}) },
+    { status: 503, headers: NO_STORE }
+  );
+}
+
+/** `… | bash -s -- --voice`: the trunk's own installer, asked for voice only (root.sh --voice) */
+function installCmd(): string {
+  const trunk = (process.env.BIFROST_TRUNK_URL || process.env.BIFROST_PUBLIC_URL || '')
+    .trim()
+    .replace(/\/+$/, '');
+  return trunk
+    ? `curl -fsSL ${trunk}/install/root.sh | bash -s -- --voice`
+    : 'bash root.sh --voice';
 }
 
 // devices (v0.9) or trunk (v1): the public door, where a signed-in DEVICE is the gate
@@ -63,7 +78,7 @@ function whyUnavailable(): string | null {
     return `voice needs BIFROST_AUTH=tailnet or devices (now: ${process.env.BIFROST_AUTH || 'unset'})`;
   }
   if (!LIVEKIT_URL || !API_KEY || !API_SECRET) {
-    return 'no LiveKit on this computer (LIVEKIT_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET unset)';
+    return 'voice is not installed on this computer';
   }
   return null;
 }

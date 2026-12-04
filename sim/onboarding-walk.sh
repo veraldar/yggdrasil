@@ -159,10 +159,10 @@ ALL=(ow-files ow-pebble ow-vps ow-box ow-home ow-phone)
 TRUNK_ARGS_DEFAULT="--name $TRUNK_NAME --rp-id $DOMAIN --behind-proxy --bind $LIP_BOX --trusted-proxy $LIP_VPS/32 --self-signed --no-firewall --no-auto-updates -y"
 TRUNK_ARGS=${TRUNK_ARGS_SET:-$TRUNK_ARGS_DEFAULT}
 # Budgets (spec §4), seconds
-declare -A BUDGET=([sig]=10 [1]=40 [2]=10 [3]=80 [4]=5 [5]=5 [6]=20 [7]=20 [8]=75 [9]=90 [live]=5
+declare -A BUDGET=([sig]=10 [1]=40 [2]=10 [3]=80 [4]=5 [5]=5 [6]=20 [7]=20 [8]=75 [8v]=420 [9]=90 [live]=5
   [morning]=60 [A]=45 [B.update]=70 [B.line]=20 [B.use]=20 [R.rejoin]=150 [R.signin]=20)
 declare -A TITLE=([sig]="signatures" [1]="trunk" [2]="claim" [3]="computer" [4]="honest status" [5]="hand-off"
-  [6]="account" [7]="phone's line" [8]="real use" [9]="leave and come back" [live]="live match"
+  [6]="account" [7]="phone's line" [8]="real use" [8v]="voice" [9]="leave and come back" [live]="live match"
   [morning]="morning state" [A]="phone-only repair" [B.update]="box update" [B.line]="after update: line" [B.use]="after update: use"
   [R.rejoin]="unclaim, claim afresh, piped --rejoin -y" [R.signin]="phones sign in again")
 
@@ -343,6 +343,12 @@ world_up() {
     done
   fi
   cp "$ROOT/root/mock/mock_upstream.py" "$STATE/files/mock_upstream.py"
+  # the voice step's speech models, served by "GitHub" (YGG_VOICE_MODELS_URL): fetched once into $BASE/voice-models
+  VM=$BASE/voice-models; mkdir -p "$VM/asr-models" "$VM/tts-models"
+  for f in asr-models/sherpa-onnx-whisper-tiny.en.tar.bz2 asr-models/silero_vad.onnx tts-models/vits-piper-fr_FR-siwis-low.tar.bz2 tts-models/vits-piper-en_US-lessac-low.tar.bz2; do
+    [ -s "$VM/$f" ] || curl -fsSL --retry 3 -o "$VM/$f" "https://github.com/k2-fsa/sherpa-onnx/releases/download/$f" || rm -f "$VM/$f"
+  done
+  mkdir -p "$STATE/files/voice-models"; cp -rl "$VM/." "$STATE/files/voice-models/" 2>/dev/null || cp -r "$VM/." "$STATE/files/voice-models/"
   chmod -R a+rX "$STATE/files"
   docker run -d --name ow-files --hostname files --network "$NET" --ip "$IP_FILES" --network-alias files.walk.test \
     --network-alias model.walk.test --network-alias api.z.ai -v "$STATE/files:/files:ro" -v "$HERE:/walk:ro" node:24-bookworm \
@@ -491,6 +497,7 @@ if [ -z "$STEP" ]; then world_up; fi
 . "$STATE/world.env"
 want() { # STEP — run it? (a full walk up to --until, upgrade-mode setup steps, or exactly --step N)
   if [ -n "$STEP" ]; then [ "$STEP" = "$1" ]
+  elif [ "$1" = 8v ]; then [ -z "${FROM_VER:-}" ] && [ "$UNTIL" -ge 8 ]   # voice: after real use, before the computer leaves
   elif [ -n "${FROM_VER:-}" ]; then
     case $1 in 1|2|3|6) return 0 ;; *) return 1 ;; esac
   else [ "$1" -le "$UNTIL" ]; fi
@@ -752,6 +759,11 @@ if want 8; then
       "$eng: a message typed on the phone is answered by the computer (the scripted model)" \
       "$(pj error)$( [ "$(pj turn)" = true ] && echo "\"$WORD\" answered in $(pj reply_ms) ms" || echo "$(pj turn_error)") · the computer's brain.env holds a model key: $([ "${KEYED:-0}" -ge 1 ] 2>/dev/null && { [ "${MOCKKEY:-0}" -ge 1 ] && echo 'yes (the walk'"'"'s mock key)' || echo 'yes, NOT the mock key'; } || echo NO)" \
       "log/8-$w.log" $(pj shots | tr -d '[],"')
+    # the owner's 4 Dec: a computer with no voice must say so on the first card AND say how to add it (the one command)
+    ok=red; case "$(pj voice_fix)" in *"--voice"*) ok=green ;; esac
+    check 8 "8.voice-guidance.$sfx" "$ok" "" \
+      "$eng: with no voice on the computer, the first card says so and shows the one command that adds it (never a dead mic and \"type instead\" alone)" \
+      "the card said: \"$(pj voice_note)\" · command shown: \"$(pj voice_fix)\"" "log/8-$w.log" $(pj shots | tr -d '[],"')
   done
   # break #13 (4 Dec owner live test): desktop walks the tree door → "continue here" QR → phone scans it
   # and MUST land in a live session with no /login prompt (single-use, member role, no escalation; existing
@@ -818,6 +830,57 @@ if want 8; then
       "read only: the live server's :443 router is the dist's sni-443.py (ssh veraldar sha256sum)" "dist ${WANT:0:12} · live ${GOT:0:12}" log/live.log
     step_end
   fi
+fi
+
+# ================================================================================================ 8v voice
+# The owner's 4 Dec report: "voice is dead on arrival in both directions". The computer was installed the way
+# step 3 does it (no terminal to ask in); here a person at a terminal runs the installer again and the
+# installer proposes voice (size, time, yes by default). Then the phone holds the mic and talks; the computer
+# hears (a fake mic plays voice-hello.wav), answers, and the reply's audio comes from the speech server.
+if want 8v; then
+  step_begin 8v
+  ROOT_PREP="curl -fsSL $ORIGIN/install/root.sh | YGG_VOICE_MODELS_URL=$FILES/voice-models bash"
+  note "a person runs it again at a terminal: $ROOT_PREP — and presses Enter at the voice question"
+  PTY_ENTER=$'\n\nEND'; T_V0=$(now)
+  dx -u "$HU" -e DISPLAY=:0 -e "YGG_RELEASES=$FILES/releases" -e "YGG_TRUNK_PIN=$PIN" -e "PTY_INPUTS=${PTY_ENTER}" -e PTY_TIMEOUT=600 ${TSENV:+-e "$TSENV"} ow-home \
+    python3 /opt/pty-run.py /tmp/V-install.log /tmp/V-install.meta.json -- bash -c "cd ~ && YGG_VOICE_MODELS_URL=$FILES/voice-models bash -c 'curl -fsSL $ORIGIN/install/root.sh | bash'" >/dev/null 2>&1
+  T_V1=$(now); VSECS=$(python3 -c "print(round($T_V1-$T_V0))")
+  docker cp ow-home:/tmp/V-install.log "$STATE/log/8v-install.log" >/dev/null 2>&1; docker cp ow-home:/tmp/V-install.meta.json "$STATE/log/8v-install.meta.json" >/dev/null 2>&1
+  VT=$(sed 's/\x1b\[[0-9;]*[A-Za-z]//g; s/\r//g' "$STATE/log/8v-install.log" 2>/dev/null)
+  VRC=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("rc","?"))' "$STATE/log/8v-install.meta.json" 2>/dev/null || echo ?)
+  sed 's/\x1b\[[0-9;]*[A-Za-z]//g; s/\r//g' "$STATE/log/8v-install.log" 2>/dev/null | tail -12 | sed 's/^/    | /' | cut -c1-200
+  st=red; printf '%s' "$VT" | grep -q 'Install voice' && printf '%s' "$VT" | grep -qE '[0-9]+ ?(MB|GB)' && printf '%s' "$VT" | grep -q '\[Y/n\]' && st=green
+  check 8v 8v.prompt "$st" "" "at a terminal the installer proposes voice: what it is, its size and time, and Y as the default" \
+    "$(printf '%s' "$VT" | grep -m1 -E 'Install it now|Install voice' | cut -c1-120 || true)$(printf '%s' "$VT" | grep -q 'Install voice' || echo '(no voice question in the installer)')" log/8v-install.log
+  st=red; [ "$VRC" = 0 ] && printf '%s' "$VT" | grep -qE '^ *voice: +ready' && st=green
+  check 8v 8v.installed "$st" "" "voice installs from that one answer and the installer's last word says ready (rc 0), in ${VSECS} s" \
+    "rc $VRC · $(printf '%s' "$VT" | grep -m1 -E '^ *voice: ' | cut -c1-140 || true)" log/8v-install.log
+  VPORT=$(home "sed -n 's/^VOICE_PORT=//p' ~/.local/share/yggdrasil-root/root.conf 2>/dev/null")
+  LPORT=$(home "sed -n 's/^LK_PORT=//p' ~/.local/share/yggdrasil-root/root.conf 2>/dev/null")
+  VUP=$([ -n "$VPORT" ] && home "curl -fsS -m 3 http://127.0.0.1:$VPORT/healthz" 2>/dev/null | head -c 80)
+  LUP=$([ -n "$LPORT" ] && home "curl -fsS -m 3 http://127.0.0.1:$LPORT/" 2>/dev/null | head -c 20)
+  AUP=$(home "pgrep -f 'agent.py start' >/dev/null && echo up" 2>/dev/null)
+  st=red; [ -n "$VUP" ] && [ -n "$LUP" ] && [ "$AUP" = up ] && st=green
+  check 8v 8v.services "$st" "" "the speech server, LiveKit and the voice agent run on the computer" \
+    "speech server :${VPORT:-?} ${VUP:-down} · livekit :${LPORT:-?} ${LUP:-down} · agent ${AUP:-down}" log/8v-install.log
+  for w in phone-c phone-f; do
+    phone "8v-$w" voice "$w"; rc=$?
+    eng=$([ $w = phone-f ] && echo Firefox || echo Chromium); sfx=$([ $w = phone-f ] && echo firefox || echo chromium)
+    if [ $w = phone-f ]; then
+      # Firefox's fake microphone is a sine tone, never a file: it cannot say words, so no transcript to wait for
+      check 8v "8v.mic.$sfx" "$([ "$(pj mic_opened)" = true ] && [ "$(pj voice_off)" != true ] && echo green || echo red)" "" \
+        "$eng: voice is on for the phone and the browser gives it a microphone (a tone only: Firefox cannot play a WAV, so no transcript here)" \
+        "$(pj error)voice_off=$(pj voice_off) · mic device=$(pj mic_opened) · /api/token $(pj token.s)" "log/8v-$w.log" $(pj shots | tr -d '[],"')
+    else
+      check 8v "8v.mic.$sfx" "$([ "$(pj heard)" = true ] && [ "$(pj answered)" = true ] && echo green || echo red)" "" \
+        "$eng: hold the mic, say \"good morning everyone\" (fake mic + WAV): the phone shows what it heard and the computer answers" \
+        "$(pj error)heard \"$(pj transcript)\" · answer \"$(pj reply)\" in $(pj reply_ms) ms · /api/token $(pj token.s)" "log/8v-$w.log" $(pj shots | tr -d '[],"')
+    fi
+    check 8v "8v.tts.$sfx" "$([ "$(pj tts_ok)" = true ] && [ "$(pj tts_failed_note)" != true ] && echo green || echo red)" "" \
+      "$eng: a reply's audio comes from the computer's speech server (POST /api/tts/stream: audio bytes over the pinned channel)" \
+      "status $(pj tts.s) · $(pj tts.ct) · $(pj tts.bytes) bytes · rate $(pj tts.rate) · $(pj tts.ms) ms" "log/8v-$w.log"
+  done
+  step_end
 fi
 
 # ================================================================================================ 9 leave and come back
