@@ -109,3 +109,32 @@ French voice = Elise. English voice = base clone of `ref_voice.wav`.
 - Speed: `audio.playbackRate` — applies live to the current piece.
 - Prebuffer: playback starts after 2 pieces (~20s audio) — absorbs network
   hiccups; later boundary stalls show `synthesizing` and resume in place.
+
+## Mood tags and marks (vanta emotion sync, 12-05)
+
+A reply may carry `[calm|curious|focused|determined|frustrated|proud|happy]` (any case; other brackets and
+tags in code stay plain text). `lib/mood-tags.ts` parses it once: **display** (chat, tags gone — the full-log
+view passes `raw` and keeps them), **speech** (what the voice gets, tags gone), **segments**
+`[{text, emo, mood, charStart}]` (mid-sentence tag → next sentence start; under 60 chars → merged forward,
+first tag kept; untagged lead = `emo: null`).
+
+- Request: `POST /api/tts/stream {text, lang, segments:[{emo,mood,charStart}], frames:true}`; `segments` and
+  `frames` appear only for a reply that has a tag. `text` is tag-free; `segments` are cut points into it.
+- Answer: `X-Tts-Framing: v1` → a framed body, else the raw PCM stream as always (old wrapper, no tags).
+  Frame = `type u8 | length u32 LE | payload`; `0x01` PCM (int16 LE), `0x02` MARK
+  (`{"i","emo","mood","sample"}`, `sample` = int16 samples already emitted; the MARK precedes its segment's
+  PCM); unknown types are skipped. Same bytes over https and the LiveKit byte stream (the agent's RPC
+  `tts_stream` forwards `segments`/`frames` and answers `framing`).
+- `lib/speech.ts` keeps a mark table (`lib/mood-sync.ts`): `(piece, offset)`; a requestAnimationFrame loop
+  fires a mark when the PLAYING element's `currentTime >= offset - lead` (media time: pause and
+  playbackRate cannot skew it; `lead` = localStorage `oz-mood-lead-ms`, default 0). Without frames the
+  marks are estimated by character share of the audio length known so far, re-anchored at every 10 s piece
+  and when the stream ends. Seek re-arms; stop/end/barge-in clears the table.
+- Output: `window` CustomEvent `ygg:mood` `{emo, mood, source:'tag', t, ms:250, via:'wrapper'|'estimate', ct, at}`
+  and `--emo` / `--mood` set on `document.documentElement` (every skin below inherits them); `ygg:mood-end`
+  (and the two properties removed) when the reply ends or is stopped.
+- Wrapper (`trunk/deploy/mlx_wrapper.py`, repo copy): with `frames:true` + `segments` one `generate()` per
+  segment, same voice/model/options, the seed set again before each, one MARK before each segment. Test:
+  `trunk/deploy/mlx_wrapper_frames_test.py` (mocked generate). **The deployed wrapper on the Mac is a copy of
+  this file and has not been updated.**
+- Timing proof rig (headless Chromium, local Kokoro audio, fake wrapper): `sim/mood-sync/`.
