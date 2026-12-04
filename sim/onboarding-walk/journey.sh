@@ -13,9 +13,9 @@
 #   S11 voice (hook: journey_voice_s11)   S12 /trunk: nav from the phone's roots page, remove a device, kill, pair
 #   S13 remove the computer → re-run exits 7 → --rejoin (approval + "add your phone" again) → unclaim → dead links
 J_STEPS="sig,S1,S2,S3,S4,S6,S8,S7,S9,S10,S12,S13"   # S9: the line + the door in both phones; S10: the typed message
-declare -F journey_voice_s5 >/dev/null && J_STEPS=${J_STEPS/S4,/S4,S5,}
+{ declare -F journey_voice_s5 >/dev/null || [ -d "$STATE/files/voice-models" ]; } && J_STEPS=${J_STEPS/S4,/S4,S5,}
 declare -F journey_voice_s11 >/dev/null && J_STEPS=${J_STEPS/S10,/S10,S11,}
-BUDGET+=([S1]=40 [S2]=15 [S3]=5 [S4]=60 [S5]=60 [S6]=15 [S7]=30 [S8]=70 [S9]=20 [S10]=40 [S11]=60 [S12]=60 [S13]=70)
+BUDGET+=([S1]=40 [S2]=15 [S3]=5 [S4]=60 [S5]=60 [S6]=15 [S7]=30 [S8]=70 [S9]=35 [S10]=40 [S11]=60 [S12]=60 [S13]=70)
 TITLE+=([S1]="trunk" [S2]="claim on the PC" [S3]="the install line" [S4]="install + model" [S5]="voice"
   [S6]="approve on the PC" [S7]="honest status" [S8]="the phone joins" [S9]="the door" [S10]="a typed message"
   [S11]="voice" [S12]="manage (/trunk)" [S13]="leave and return")
@@ -70,8 +70,8 @@ app_hold_release() { # (background) after the link is up + 20 s: SIGCONT
 }
 pty_bg() { # TAG INPUTS CMD — the PC's terminal: CMD on a pty in the background; sets PTY_PID
   rm -f "$STATE/log/$1.done"
-  ( docker exec -u "$HU" -e DISPLAY=:0 -e "YGG_RELEASES=$FILES/releases" -e "YGG_TRUNK_PIN=$PIN" -e PTY_TIMEOUT=300 \
-      -e "PTY_INPUTS=$2"$'\n'"END" ${TSENV:+-e "$TSENV"} ow-home \
+  ( docker exec -u "$HU" -e DISPLAY=:0 -e "YGG_RELEASES=$FILES/releases" -e "YGG_TRUNK_PIN=$PIN" \
+      -e "PTY_INPUTS=$2"$'\n'"END" -e "PTY_TIMEOUT=${PTY_SECS:-300}" ${TSENV:+-e "$TSENV"} ow-home \
       python3 /opt/pty-run.py "/tmp/$1.log" "/tmp/$1.meta.json" -- bash -c "cd ~ && $3"
     touch "$STATE/log/$1.done" ) >/dev/null 2>&1 &
   PTY_PID=$!
@@ -138,7 +138,14 @@ if want_j S4; then
   WKEY=walk-$(head -c 6 /dev/urandom | od -An -tx1 | tr -d ' \n'); save WKEY "$WKEY"
   note "[pc-terminal] pasted: $LINE · the model step answered at the terminal: Z AI (1) · a key · the default model"
   app_hold_arm
-  pty_bg S4-root "1"$'\n'"$WKEY"$'\n' "$LINE"; INST=$PTY_PID; save INST_LOG S4-root
+  # S5 (voice, the voice branch): where the world carries its speech models and wheels, the same terminal answers the
+  # installer's "Install voice?" with Enter (yes) from those mirrors; elsewhere that 4th answer is never asked for
+  VCMD=$LINE PTY_SECS=300
+  if [ -d "$STATE/files/voice-models" ] && [ -d "$STATE/files/voice-wheels" ]; then
+    VCMD="YGG_VOICE_MODELS_URL=$FILES/voice-models YGG_GET_PIP_URL=$FILES/voice-wheels/get-pip.py PIP_FIND_LINKS=$FILES/voice-wheels PIP_NO_INDEX=1 PIP_TRUSTED_HOST=files.walk.test bash -c '$LINE'"
+    PTY_SECS=600
+  fi
+  pty_bg S4-root "1"$'\n'"$WKEY"$'\n'$'\n' "$VCMD"; INST=$PTY_PID; save INST_LOG S4-root
   link_hold none >"$STATE/log/S4-hold.log" 2>&1 & HOLD=$!
   app_hold_release >"$STATE/log/S4-apphold.log" 2>&1 & AHOLD=$!
   wait_opened S4-root
@@ -199,6 +206,12 @@ if want_j S7; then
     [ "$ECHO" = 0 ] && [ "${KEYED:-0}" -ge 1 ] && st=green
   check S4 S4.model "$st" "" "[pc-terminal] the model step at the terminal: provider list, the key (never shown), the model; brain.env holds the key (S4b–S4d)" \
     "prompts $P · the key on the terminal: $ECHO times · in brain.env: ${KEYED:-0}" log/S4-root.log
+  if printf '%s' "$P" | grep -q 'Install voice'; then   # S5, from the voice branch's installer
+    VT=$(sed 's/\x1b\[[0-9;]*[A-Za-z]//g; s/\r//g' "$STATE/log/S4-root.log")
+    st=red; printf '%s' "$VT" | grep -qE '[0-9]+ ?(MB|GB)' && [ "$RC" = 0 ] && st=green
+    check S5 S5.voice "$st" D6 "[pc-terminal] the install has its voice moment: asked with its size, Enter installs it (S5)" \
+      "$(printf '%s' "$VT" | grep -E 'Voice|voice' | tail -3 | tr '\n' ' ' | cut -c1-200)" log/S4-root.log
+  fi
   ROOT_ID=$(home "sed -n 's/^ROOT_ID=//p' $DH/root.conf 2>/dev/null"); save ROOT_ID "$ROOT_ID"
   sed 's/\x1b\[[0-9;]*m//g; s/\r//g' "$STATE/log/S4-root.log" | grep -v '^\s*$' | grep -vE '^[ ▀▄█]+$' | tail -12 | sed 's/^/    | /' | cut -c1-200
   last_word "$STATE/log/S4-root.log"
