@@ -950,6 +950,26 @@ async function emptyPage() {
   setTimeout(poll, 3000);
 }
 
+// The root is linked but its app is not answering yet (it starts with the link): ask every second, and reload
+// this very address — a door fragment (#door=…) comes along — the moment the app answers.
+async function startingPage() {
+  const t0 = Date.now();
+  $('s-retry').addEventListener('click', (ev) => { ev.preventDefault(); location.reload(); });
+  const tick = async () => {
+    let st = 0;
+    try {
+      const r = await fetch('/api/build', { credentials: 'same-origin', cache: 'no-store', headers: { accept: 'application/json' } });
+      st = r.status;
+    } catch (e) { st = 0; }
+    if (st && st !== 502 && st !== 503) { location.reload(); return; }
+    const s = Math.round((Date.now() - t0) / 1000);
+    $('s-status').textContent = s < 60 ? 'checking every second · ' + s + ' s'
+      : 'still starting after ' + Math.floor(s / 60) + ' min — if it stays like this, check the computer: is its app running?';
+    setTimeout(tick, 1000);
+  };
+  setTimeout(tick, 1000);
+}
+
 async function offlinePage() {
   whoami();
   // back to the door as soon as one answers (the trunk sends us here again while none does)
@@ -1641,6 +1661,6 @@ async function pairRedeem(tok, door) {
   $('p-burned-line').textContent = r.data && r.data.error ? r.data.error : 'This QR is not valid any more.';
 }
 
-const pages = { claim: claimPage, login: loginPage, account: accountPage, empty: emptyPage, offline: offlinePage, devices: devicesPage, trunk: devicesPage, pair: pairPage, audit: auditPage };
+const pages = { claim: claimPage, login: loginPage, account: accountPage, empty: emptyPage, offline: offlinePage, starting: startingPage, devices: devicesPage, trunk: devicesPage, pair: pairPage, audit: auditPage };
 const run = pages[document.body.dataset.page];
 if (run) run();

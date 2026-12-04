@@ -38,6 +38,7 @@ const CLAIMED: &str = include_str!("assets/claimed.html");
 const LOGIN: &str = include_str!("assets/login.html");
 const ACCOUNT: &str = include_str!("assets/account.html");
 const OFFLINE: &str = include_str!("assets/offline.html");
+const STARTING: &str = include_str!("assets/starting.html");
 const EMPTY: &str = include_str!("assets/empty.html");
 
 /// `GET /t/s/<name>`
@@ -81,6 +82,14 @@ pub fn document(st: &State, page: &str, title: &str, body: &str) -> String {
 
 fn html(st: &State, status: u16, page: &str, title: &str, body: &str) -> Resp {
     Resp::html(status, document(st, page, title, body))
+}
+
+/// "Your computer is starting…": the root is linked but its app does not answer yet (it starts with the link,
+/// root.sh). The relay serves it in place of the root bridge's bare 502 for a person's page load — a 503 with
+/// Retry-After, so the status stays honest — and its script asks every second and reloads the very same
+/// address (a door fragment `#door=…` comes along) as soon as the app answers.
+pub fn starting_page(st: &State) -> Resp {
+    html(st, 503, "starting", "BIFROST · your computer is starting", STARTING).header("Retry-After", "2")
 }
 
 /// The empty-trunk page, the offline page … for a signed-in device.
@@ -178,7 +187,7 @@ mod tests {
     /// The CSP allows no inline script, no inline style, nothing from elsewhere.
     #[test]
     fn pages_have_no_inline_script_style_or_third_party() {
-        for (name, body) in [("claim", CLAIM), ("claimed", CLAIMED), ("login", LOGIN), ("account", ACCOUNT), ("offline", OFFLINE), ("empty", EMPTY), ("devices", DEVICES), ("pair", PAIR), ("audit", AUDIT)] {
+        for (name, body) in [("claim", CLAIM), ("claimed", CLAIMED), ("login", LOGIN), ("account", ACCOUNT), ("offline", OFFLINE), ("starting", STARTING), ("empty", EMPTY), ("devices", DEVICES), ("pair", PAIR), ("audit", AUDIT)] {
             let low = body.to_lowercase();
             assert!(!low.contains("<script"), "{name}: inline script");
             assert!(!low.contains("style="), "{name}: inline style");

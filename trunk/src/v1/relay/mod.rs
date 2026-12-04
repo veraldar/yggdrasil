@@ -63,7 +63,9 @@ pub fn landing(st: &State) -> &'static str {
 pub fn hub(st: &Arc<State>) -> &Arc<Hub> {
     st.relay.hub.get_or_init(|| {
         let key = Arc::new(super::proto::SignKey::from_seed(st.trunk_key.seed()).expect("the trunk key's seed"));
-        Hub::new(&st.trunk_id, key, Arc::new(roots::DbRegistry::new(st)), Arc::new(roots::DbAuthority { st: Arc::downgrade(st) }))
+        let h = Hub::new(&st.trunk_id, key, Arc::new(roots::DbRegistry::new(st)), Arc::new(roots::DbAuthority { st: Arc::downgrade(st) }));
+        h.set_starting_page(super::shell::starting_page(st));
+        h
     })
 }
 
