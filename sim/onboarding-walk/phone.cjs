@@ -679,6 +679,8 @@ C['trunk-nav'] = async (page) => {
   result.devices_redirect = redir;
   result.devices_landed = page.url().replace(ORIGIN, '');
 
+  // a returning user has walked the door; a fresh browser context has not, and /roots would bounce it to /
+  await page.evaluate(() => { try { localStorage.setItem('bifrost-door', '1'); } catch { /* ignore */ } });
   await page.goto(ORIGIN + '/roots', { waitUntil: 'domcontentloaded', timeout: 20000 });
   const link = page.getByTestId('trunk-link');
   const linkVis = await link.waitFor({ state: 'visible', timeout: 15000 }).then(() => true, () => false);
