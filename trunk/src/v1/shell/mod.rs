@@ -10,7 +10,7 @@ use crate::v1::paseto::Why;
 use crate::v1::server::{Incoming, State};
 
 /// Every page name the trunk answers itself (never relayed). M3/M4 fill in the rest.
-pub const PAGES: &[&str] = &["/login", "/claim", "/account", "/offline", "/devices", "/pair", "/add-root", "/auth/root", "/audit"];
+pub const PAGES: &[&str] = &["/login", "/claim", "/account", "/offline", "/devices", "/trunk", "/pair", "/add-root", "/auth/root", "/audit"];
 
 pub fn is_page(p: &str) -> bool {
     PAGES.iter().any(|x| p == *x || p.strip_prefix(x).is_some_and(|r| r.starts_with('/')))
@@ -88,32 +88,37 @@ pub fn empty_trunk(st: &State) -> Resp {
     html(st, 200, "empty", "BIFROST · install a root", EMPTY)
 }
 
-pub async fn page(st: Arc<State>, inc: Incoming) {
-    let route = inc.req.route().trim_end_matches('/').to_string();
-    let access = st.check_access(&inc.req, inc.ip);
+fn route_page(st: &State, route: &str, access: Result<crate::v1::paseto::Claims, Why>) -> Resp {
     // a token that only needs a refresh still gets the page (its script refreshes)
     let signed_in = matches!(access, Ok(_) | Err(Why::Expired) | Err(Why::Region));
     let claimed = st.claimed();
-    let r = match route.as_str() {
-        "/claim" if claimed => html(&st, 410, "claimed", "BIFROST · claimed", CLAIMED),
-        "/claim" => html(&st, 200, "claim", "BIFROST · claim this trunk", CLAIM),
+    match route {
+        "/claim" if claimed => html(st, 410, "claimed", "BIFROST · claimed", CLAIMED),
+        "/claim" => html(st, 200, "claim", "BIFROST · claim this trunk", CLAIM),
         _ if !claimed => Resp::redirect("/claim"),
         "/login" if access.is_ok() => Resp::redirect("/"),
-        "/login" => html(&st, 200, "login", "BIFROST · sign in", LOGIN),
-        "/account" if signed_in => html(&st, 200, "account", "BIFROST · account", ACCOUNT),
+        "/login" => html(st, 200, "login", "BIFROST · sign in", LOGIN),
+        "/account" if signed_in => html(st, 200, "account", "BIFROST · account", ACCOUNT),
         "/account" => Resp::redirect("/login?next=/account"),
-        "/offline" if signed_in => html(&st, 200, "offline", "BIFROST · offline", OFFLINE),
+        "/offline" if signed_in => html(st, 200, "offline", "BIFROST · offline", OFFLINE),
         "/offline" => Resp::redirect("/login"),
-        "/devices" if signed_in => html(&st, 200, "devices", "BIFROST · devices", DEVICES),
-        "/devices" => Resp::redirect("/login?next=/devices"),
+        "/trunk" if signed_in => html(st, 200, "trunk", "BIFROST · trunk", DEVICES),
+        "/trunk" => Resp::redirect("/login?next=/trunk"),
+        "/devices" => Resp::redirect("/trunk"),
         // the phone's side of the QR: anyone with the fragment (minted by an admin)
-        "/pair" if access.is_ok() => html(&st, 200, "pair", "BIFROST · pair a phone", PAIR),
-        "/pair" => html(&st, 200, "pair", "BIFROST · pair a phone", PAIR),
-        "/audit" if signed_in && access.as_ref().is_ok_and(|c| c.role == "admin") => html(&st, 200, "audit", "BIFROST · audit", AUDIT),
+        "/pair" if access.is_ok() => html(st, 200, "pair", "BIFROST · pair a phone", PAIR),
+        "/pair" => html(st, 200, "pair", "BIFROST · pair a phone", PAIR),
+        "/audit" if signed_in && access.as_ref().is_ok_and(|c| c.role == "admin") => html(st, 200, "audit", "BIFROST · audit", AUDIT),
         "/audit" if signed_in => Resp::redirect("/"),
         "/audit" => Resp::redirect("/login?next=/audit"),
         _ => Resp::text(404, "not here yet\n"),
-    };
+    }
+}
+
+pub async fn page(st: Arc<State>, inc: Incoming) {
+    let route = inc.req.route().trim_end_matches('/').to_string();
+    let access = st.check_access(&inc.req, inc.ip);
+    let r = route_page(&st, &route, access);
     inc.answer(r).await
 }
 
@@ -194,7 +199,36 @@ mod tests {
 
     #[test]
     fn is_page_and_escape() {
-        assert!(is_page("/login") && is_page("/claim") && is_page("/auth/root") && !is_page("/loginx") && !is_page("/"));
+        assert!(is_page("/login") && is_page("/claim") && is_page("/auth/root") && is_page("/trunk") && is_page("/devices") && !is_page("/loginx") && !is_page("/"));
         assert_eq!(esc("<a href=\"x\">&'"), "&lt;a href=&quot;x&quot;&gt;&amp;&#39;");
+    }
+
+    #[test]
+    fn trunk_route_and_devices_redirect() {
+        let (st, dir) = crate::v1::idp::session::tests::test_state(false);
+        st.db.meta_set("claimed_at", "1").unwrap();
+        fn loc(r: &Resp) -> Option<&str> {
+            r.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("location")).map(|(_, v)| v.as_str())
+        }
+
+        // Signed out: /trunk -> 302 /login?next=/trunk; /devices -> 302 /trunk
+        let r_out = route_page(&st, "/trunk", Err(Why::Missing));
+        assert_eq!(r_out.status, 302);
+        assert_eq!(loc(&r_out), Some("/login?next=/trunk"));
+        let r_dev_out = route_page(&st, "/devices", Err(Why::Missing));
+        assert_eq!(r_dev_out.status, 302);
+        assert_eq!(loc(&r_dev_out), Some("/trunk"));
+
+        // Signed in (expired token still gets the page so shell.js can refresh): /trunk -> 200; /devices -> 302 /trunk
+        let r_in = route_page(&st, "/trunk", Err(Why::Expired));
+        assert_eq!(r_in.status, 200);
+        let html_body = std::str::from_utf8(&r_in.body).unwrap();
+        assert!(html_body.contains("data-page=\"trunk\""));
+        assert!(html_body.contains("BIFROST · trunk"));
+        let r_dev_in = route_page(&st, "/devices", Err(Why::Expired));
+        assert_eq!(r_dev_in.status, 302);
+        assert_eq!(loc(&r_dev_in), Some("/trunk"));
+
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

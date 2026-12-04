@@ -837,6 +837,7 @@ mod tests {
     #[test]
     fn next_paths_stay_on_this_origin() {
         assert_eq!(safe_next("/devices").as_deref(), Some("/devices"));
+        assert_eq!(safe_next("/trunk").as_deref(), Some("/trunk"));
         for bad in ["//evil.example", "https://evil.example", "/t/auth/refresh", "/a\\b", "x", "/a#b", "/\t/evil.example", "/\n/evil.example", "/ /evil.example"] {
             assert!(safe_next(bad).is_none(), "{bad}");
         }

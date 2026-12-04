@@ -489,6 +489,9 @@ async function loginPage() {
     const f = await post('/t/auth/refresh');
     if (f.status === 200) { location.replace(nextPath()); return; }
   }
+  if (new URLSearchParams(location.search).get('killed') === '1') {
+    say($('l-info'), 'Every device was signed out. Sign in again on the devices you keep.', 'ok');
+  }
   let mode = 'totp';
   const setMode = (m) => {
     mode = m;
@@ -953,7 +956,7 @@ async function offlinePage() {
   setTimeout(() => location.replace('/'), 10000);
 }
 
-// ---- /devices -------------------------------------------------------------------------------
+// ---- /trunk (and /devices) ------------------------------------------------------------------
 
 async function devicesPage() {
   let me = null;
@@ -964,7 +967,7 @@ async function devicesPage() {
     title: $('d-sheet-title'), body: $('d-sheet-body'), kv: $('d-sheet-kv'), yes: $('d-sheet-yes'),
     pending: null,
   };
-  const say2 = (text, kind) => say($('p-msg') || $('d-empty'), text, kind);
+  const say2 = (text, kind) => say($('d-msg'), text, kind);
   // `rows` = [[key, value, bad?]] shown above the text (the remove sheet of a computer, frame 7b)
   const ask = (title, body, action, opts) => {
     opts = opts || {};
@@ -992,16 +995,21 @@ async function devicesPage() {
   $('d-sheet-yes').addEventListener('click', async () => {
     const fn = sheet.pending;
     sheet.pending = null;
-    show($('d-sheet'), false);
-    if (fn) await fn();
-    await load();
+    busy($('d-sheet-yes'), true);
+    try {
+      if (fn) await fn();
+    } finally {
+      busy($('d-sheet-yes'), false);
+      show($('d-sheet'), false);
+    }
   });
 
-  const guarded = async (fn) => {
+  const guarded = async (fn, again) => {
     const r = await fn();
     if (r && r.status === 403 && r.data && r.data.step_up) {
       show($('d-stepup'));
-      stepUp.pending = fn;
+      stepUp.pending = again || fn;
+      $('d-stepup-code').focus();
       window.scrollTo(0, 0);
       return null;
     }
@@ -1053,7 +1061,8 @@ async function devicesPage() {
     me = { device: { id: d.self_id, role: d.role, fresh: d.fresh } };
     const mi = (d.devices || []).find((x) => x.id === d.self_id);
     if (mi) me.device = Object.assign(me.device, mi);
-    devs = (d.devices || []).filter((x) => !x.revoked);
+    const activeDevs = (d.devices || []).filter((x) => !x.revoked_at);
+    devs = activeDevs;
     const ar = await authed('GET', '/t/account');
     if (ar && ar.status === 200) {
       acct = ar.data;
@@ -1071,9 +1080,9 @@ async function devicesPage() {
     }
     const list = $('d-list');
     list.textContent = '';
-    show($('d-empty'), !d.devices.length);
-    $('d-count').textContent = devs.length ? String(devs.length) : '';
-    for (const dev of d.devices) {
+    show($('d-empty'), !activeDevs.length);
+    $('d-count').textContent = activeDevs.length ? String(activeDevs.length) : '';
+    for (const dev of activeDevs) {
       list.appendChild(deviceRow(dev));
     }
     // roots (from WIRE's /t/roots): the list for everyone who may read it; buttons for admins
@@ -1096,9 +1105,12 @@ async function devicesPage() {
   }
 
   function deviceRow(dev) {
+    const revoked = !!dev.revoked_at;
     const row = document.createElement('div');
-    row.className = 'dev-row' + (dev.revoked ? ' gone' : '');
+    row.className = 'dev-row' + (revoked ? ' gone' : '');
+    row.dataset.id = dev.id;
     const you = me && me.device && dev.id === me.device.id;
+    if (you) row.dataset.self = '1';
     const hd = document.createElement('div');
     hd.className = 'head';
     const n = document.createElement('span');
@@ -1120,7 +1132,7 @@ async function devicesPage() {
       meta.append(sp);
     }
     row.append(meta);
-    if (!dev.revoked) {
+    if (!revoked) {
       const acts = document.createElement('div');
       acts.className = 'acts';
       const rename = document.createElement('div');
@@ -1151,14 +1163,26 @@ async function devicesPage() {
         roleBtn.textContent = dev.role === 'admin' ? '→ member' : '→ admin';
         roleBtn.addEventListener('click', async () => {
           const target = dev.role === 'admin' ? 'member' : 'admin';
-          const r = await guarded(() => authed('PATCH', '/t/devices/' + encodeURIComponent(dev.id), { role: target }));
-          if (!r) return;
-          if (r.status === 200) { await load(); return; }
-          if (r.status === 403 && r.data && r.data.why === '2fa-on-device') {
-            say2(r.data.error, 'err');
-            return;
+          const doRole = async () => {
+            const r = await guarded(() => authed('PATCH', '/t/devices/' + encodeURIComponent(dev.id), { role: target }), doRole);
+            if (!r) return;
+            if (r.status === 200) { await load(); return; }
+            if (r.status === 403 && r.data && (r.data.why === '2fa-on-device' || r.data.why === 'no-2fa-on-device')) {
+              say2(r.data.error, 'err');
+              return;
+            }
+            say2(errText(r), 'err');
+          };
+          if (you && target === 'member') {
+            ask(
+              'step down to member on this device?',
+              'You will lose admin controls on this device until you sign in again as admin.',
+              doRole,
+              { yes: 'Step down' }
+            );
+          } else {
+            await doRole();
           }
-          say2(errText(r), 'err');
         });
         acts.append(roleBtn);
         const rm = document.createElement('button');
@@ -1166,14 +1190,25 @@ async function devicesPage() {
         rm.type = 'button';
         rm.textContent = 'Remove';
         rm.addEventListener('click', () => {
+          const doRemove = async () => {
+            const r = await guarded(() => authed('DELETE', '/t/devices/' + encodeURIComponent(dev.id), {}), doRemove);
+            if (!r) return;
+            if (r.status === 200) {
+              if (you) { location.replace('/login'); return; }
+              row.remove();
+              devs = devs.filter((x) => x.id !== dev.id);
+              $('d-count').textContent = devs.length ? String(devs.length) : '';
+              show($('d-empty'), !devs.length);
+              say2('Removed ' + dev.name + ' — disconnected.', 'ok');
+              await load();
+              return;
+            }
+            say2(errText(r), 'err');
+          };
           ask('remove ' + dev.name + '?',
               you ? 'This is the device you are using — you sign out of it now.'
                   : 'Its sessions, routes and voice die with it. It signs in again with email + 2FA.',
-              async () => {
-                const r = await authed('DELETE', '/t/devices/' + encodeURIComponent(dev.id), {});
-                if (!r) return;
-                if (r.status !== 200) { say2(errText(r), 'err'); }
-              });
+              doRemove);
         });
         acts.append(rm);
       } else if (you) {
@@ -1182,7 +1217,10 @@ async function devicesPage() {
         rm.type = 'button';
         rm.textContent = 'Sign out';
         rm.addEventListener('click', () => ask('sign out ' + dev.name + '?', 'This device signs out.', async () => {
-          await authed('DELETE', '/t/devices/' + encodeURIComponent(dev.id), {});
+          const r = await authed('DELETE', '/t/devices/' + encodeURIComponent(dev.id), {});
+          if (!r) return;
+          if (r.status === 200) { location.replace('/login'); return; }
+          say2(errText(r), 'err');
         }));
         acts.append(rm);
       }
@@ -1233,13 +1271,19 @@ async function devicesPage() {
       rm.type = 'button';
       rm.textContent = 'Remove';
       rm.addEventListener('click', () => {
+        const doRemoveRoot = async () => {
+          const r = await guarded(() => authed('DELETE', '/t/roots/' + encodeURIComponent(rt.id), {}), doRemoveRoot);
+          if (!r) return;
+          if (r.status === 200) {
+            row.remove();
+            await load();
+            return;
+          }
+          say2(errText(r), 'err');
+        };
         ask('remove ' + rt.name + '?',
             'It disconnects now and its key is refused for good. To add it back later, run on that computer: bash root.sh --rejoin',
-            async () => {
-              const r = await authed('DELETE', '/t/roots/' + encodeURIComponent(rt.id), {});
-              if (!r) return;
-              if (r.status !== 200) { say2(errText(r), 'err'); }
-            },
+            doRemoveRoot,
             { yes: 'Remove ' + rt.name, tag: 'immediate', rows: [['computer', rt.name]].concat(rt.wg_fp ? [['tunnel key', String(rt.wg_fp)]] : [], [['effect', 'disconnects now · key refused for good', true]]) });
       });
       row.append(rm);
@@ -1288,12 +1332,23 @@ async function devicesPage() {
   });
   $('d-kill-no').addEventListener('click', () => show($('d-kill-sheet'), false));
   $('d-kill-yes').addEventListener('click', async () => {
-    show($('d-kill-sheet'), false);
-    const lockdown = $('d-kill-lockdown').checked;
-    const r = await authed('POST', '/t/kill', { lockdown });
-    if (!r) return;
-    if (r.status === 200) { location.replace('/login'); return; }
-    say2(errText(r), 'err');
+    busy($('d-kill-yes'), true);
+    try {
+      const lockdown = $('d-kill-lockdown').checked;
+      const r = await authed('POST', '/t/kill', { lockdown });
+      if (!r) return;
+      if (r.status === 200) {
+        show($('d-kill-sheet'), false);
+        $('d-list').textContent = '';
+        $('d-count').textContent = '';
+        location.replace('/login?killed=1');
+        return;
+      }
+      show($('d-kill-sheet'), false);
+      say2(errText(r), 'err');
+    } finally {
+      busy($('d-kill-yes'), false);
+    }
   });
 
   // U1: unclaim — the name typed, a second factor given just now (code or passkey), then POST /t/unclaim
@@ -1372,6 +1427,42 @@ async function pairPage() {
     putSvg($('p-qr-img'), qr.qr_svg);
     $('p-qr-count').textContent = 'expires in ' + mmss(qr.expires_in);
   };
+  const proofBody = (v) => (/^[\d ]+$/.test(v) && v.replace(/\D/g, '').length >= 6 ? { totp: v.replace(/\D/g, '') } : { recovery: v });
+  const loadStepUpMethods = async () => {
+    const ar = await authed('GET', '/t/account');
+    if (!ar || ar.status !== 200) return;
+    const a = ar.data;
+    const hasTotp = !!(a.totp && a.totp.enrolled);
+    const hasPk = (a.passkeys || []).length > 0 && hasWebAuthn();
+    show($('p-stepup-passkey'), hasPk);
+    $('p-stepup-lead').textContent = hasTotp
+      ? 'Pairing a phone needs a fresh code from your authenticator (good for 10 minutes on this device).'
+      : 'Pairing a phone needs a fresh confirmation: your passkey, or a recovery code (good for 10 minutes on this device).';
+    $('p-stepup-hint').textContent = hasTotp ? 'Lost the authenticator? A recovery code works here too.' : 'Type one of your recovery codes, or use the passkey.';
+    $('p-stepup-code').placeholder = hasTotp ? '000000' : 'XXXX-XXXX-XXXX-XXXX';
+  };
+  const afterStepUp = async () => {
+    say($('p-stepup-err'), '');
+    $('p-stepup-code').value = '';
+    show($('p-stepup'), false);
+    show($('p-qr'), true);
+    await mint(false);
+  };
+  $('p-stepup-form').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const r = await authed('POST', '/t/auth/step-up', proofBody($('p-stepup-code').value.trim()));
+    if (!r) return;
+    if (r.status !== 200) { say($('p-stepup-err'), errText(r), 'err'); return; }
+    await afterStepUp();
+  });
+  $('p-stepup-passkey').addEventListener('click', async () => {
+    busy($('p-stepup-passkey'), true);
+    const r = await passkeyUse('step-up', {}, authed);
+    busy($('p-stepup-passkey'), false);
+    if (!r) return;
+    if (r.status !== 200) { say($('p-stepup-err'), r.status === 0 ? r.data.error : errText(r, 'that passkey was not accepted'), 'err'); return; }
+    await afterStepUp();
+  });
   const tick = async () => {
     if (!id || closed) return;
     const r = await authed('GET', '/t/pair/qr/' + encodeURIComponent(id));
@@ -1397,7 +1488,7 @@ async function pairPage() {
     show($('p-qr'), false);
     $('p-burned-line').textContent = (r.data && r.data.status === 'burned')
       ? 'This QR was cancelled (regenerated or closed).'
-      : 'This QR expired or was used — mint a new one on your devices page.';
+      : 'This QR expired or was used — mint a new one on your trunk page.';
     show($('p-burned'));
   };
   const mint = async (regen) => {
@@ -1405,9 +1496,17 @@ async function pairPage() {
       ? await authed('POST', '/t/pair/qr/' + encodeURIComponent(id) + '/regenerate', {})
       : await authed('POST', '/t/pair/qr', {});
     if (!r) return;
-    if (r.status === 403 && r.data && r.data.step_up) { location.replace('/account?step-up=1'); return; }
+    if (r.status === 403 && r.data && r.data.step_up) {
+      show($('p-qr'), false);
+      show($('p-stepup'), true);
+      await loadStepUpMethods();
+      $('p-stepup-code').focus();
+      return;
+    }
     if (r.status !== 200) { say($('p-msg'), errText(r), 'err'); return; }
     say($('p-msg'), '');
+    show($('p-stepup'), false);
+    show($('p-qr'), true);
     id = r.data.id;
     draw(r.data);
     clearTimer();
@@ -1422,7 +1521,7 @@ async function pairPage() {
       await authed('DELETE', '/t/pair/qr/' + encodeURIComponent(id), {});
       history.replaceState(null, '', '/pair');
     }
-    location.replace('/devices');
+    location.replace('/trunk');
   });
   await mint(false);
 }
@@ -1514,7 +1613,7 @@ async function auditPage() {
 const PAIR_LANDING_MS = 1500;
 
 async function pairRedeem(tok, door) {
-  const sections = ['p-qr', 'p-joined', 'p-burned'];
+  const sections = ['p-stepup', 'p-qr', 'p-joined', 'p-burned'];
   const only = (...ids) => sections.forEach((x) => show($(x), ids.includes(x)));
   const safeDoor = typeof door === 'string' && /^v1\.(en|fr)(?:\.(short|detail))?$/.test(door) ? door : '';
   // B4: the token never stays in the address bar (the history cannot hold it)
@@ -1542,6 +1641,6 @@ async function pairRedeem(tok, door) {
   $('p-burned-line').textContent = r.data && r.data.error ? r.data.error : 'This QR is not valid any more.';
 }
 
-const pages = { claim: claimPage, login: loginPage, account: accountPage, empty: emptyPage, offline: offlinePage, devices: devicesPage, pair: pairPage, audit: auditPage };
+const pages = { claim: claimPage, login: loginPage, account: accountPage, empty: emptyPage, offline: offlinePage, devices: devicesPage, trunk: devicesPage, pair: pairPage, audit: auditPage };
 const run = pages[document.body.dataset.page];
 if (run) run();

@@ -902,7 +902,11 @@ test('G3.6 storyboard end to end (15 steps)', async ({ browser, request }) => {
     const aCtx = await browser.newContext({ ...PHONE, baseURL: BASE });
     await aCtx.addCookies([{ name: 'bifrost_device', value: adminCookie, domain: u.hostname, path: '/', httpOnly: true }]);
     const ap = await aCtx.newPage();
-    await ap.goto('/devices');
+    // /devices redirects 302 → /trunk for compatibility
+    const redir = await request.get(`${BASE}/devices`, { headers: adminHdr, maxRedirects: 0 });
+    expect(redir.status(), '/devices redirects 302 → /trunk').toBe(302);
+    expect(redir.headers().location).toBe('/trunk');
+    await ap.goto('/trunk');
     await expect(ap.locator('#d-danger')).toBeVisible({ timeout: 15_000 });
     await expect(ap.locator('.root-row').first()).toBeVisible({ timeout: 15_000 });
     // R1.5 / 7a: the pill, the block order, the danger zone, a row per live root
@@ -963,7 +967,7 @@ test('G3.6 storyboard end to end (15 steps)', async ({ browser, request }) => {
     const redeemed = await redeemIn(mem, tokenOfQrUrl(memQr.url), 'v11-member');
     expect(redeemed.status()).toBe(200);
     const mp = await mem.newPage();
-    await mp.goto('/devices');
+    await mp.goto('/trunk');
     await expect(mp.locator('.root-row').first()).toBeVisible({ timeout: 15_000 });
     await expect(mp.locator('#d-danger')).toBeHidden();
     expect(await mp.locator('.root-row button').count(), 'a member sees no buttons on a computer').toBe(0);
@@ -1140,17 +1144,17 @@ test('v1.1 pages — passkey claim, recovery, recover link, password claim (own 
       await expect(out.page.locator('#a-pw-add')).toBeVisible();
       await expect(out.page.locator('#a-pw-form')).toBeHidden(); // M5.7
       await expect(out.page.locator('#a-admin')).toHaveText('trunk admin');
-      expect(await out.page.locator('#a-admin').getAttribute('href')).toBe('/devices');
+      expect(await out.page.locator('#a-admin').getAttribute('href')).toBe('/trunk');
       await shot(out.page, 'account-passkey-only');
       // M2.7: after a reload the greeting is gone
       await out.page.reload();
       await expect(out.page.locator('#a-email')).toHaveText('owner');
       await expect(out.page.locator('#a-recovered')).toBeHidden();
-      // M5.5 / R1.5: the empty-trunk page — "owner" and the link "admin" → /devices
+      // M5.5 / R1.5: the empty-trunk page — "owner" and the link "admin" → /trunk
       await out.page.goto('/');
       await expect(out.page.locator('#e-email')).toHaveText('owner', { timeout: 15_000 });
       await expect(out.page.locator('#e-admin')).toHaveText('admin');
-      expect(await out.page.locator('#e-admin').getAttribute('href')).toBe('/devices');
+      expect(await out.page.locator('#e-admin').getAttribute('href')).toBe('/trunk');
       // M5.5: the audit page and the root approve card say owner too
       await out.page.goto('/audit');
       await expect(out.page.locator('#a-email')).toHaveText('owner', { timeout: 15_000 });
@@ -1172,7 +1176,7 @@ test('v1.1 pages — passkey claim, recovery, recover link, password claim (own 
       const again = await request.post(`${PT_URL}/t/auth/recovery`, { headers: { origin: PT_URL }, data: { code: typed } });
       expect(again.status(), 'a recovery code works once').toBe(401);
       // M5.5 / R1.5 on the admin page of a passkey-only account
-      await out.page.goto('/devices');
+      await out.page.goto('/trunk');
       await expect(out.page.locator('#d-danger')).toBeVisible({ timeout: 15_000 });
       await expect(out.page.locator('#d-email')).toHaveText('owner');
       await shot(out.page, '7a-admin-passkey-only');
@@ -1222,7 +1226,7 @@ test('v1.1 pages — passkey claim, recovery, recover link, password claim (own 
       await adm.page.goto('/login');
       await expect(adm.page.locator('#l-passkey')).toBeVisible({ timeout: 15_000 });
       await Promise.all([adm.page.waitForURL(`${PT_URL}/`, { timeout: 20_000 }), adm.page.locator('#l-passkey').click()]);
-      await adm.page.goto('/devices');
+      await adm.page.goto('/trunk');
       await expect(adm.page.locator('#d-unclaim-open')).toBeVisible({ timeout: 15_000 });
       // M5.4: once the 10-minute window has passed (rig timers are seconds) the admin page asks for a step-up:
       // the passkey button is there, the words say passkey / recovery code, and a recovery code works
@@ -1275,7 +1279,7 @@ test('v1.1 pages — passkey claim, recovery, recover link, password claim (own 
       // back in with the passkey for the unclaim
       await adm.page.goto('/login');
       await Promise.all([adm.page.waitForURL(`${PT_URL}/`, { timeout: 20_000 }), adm.page.locator('#l-passkey').click()]);
-      await adm.page.goto('/devices');
+      await adm.page.goto('/trunk');
       await expect(adm.page.locator('#d-unclaim-open')).toBeVisible({ timeout: 15_000 });
       await adm.page.locator('#d-unclaim-open').click();
       await expect(adm.page.locator('#d-uc-yes')).toBeDisabled();

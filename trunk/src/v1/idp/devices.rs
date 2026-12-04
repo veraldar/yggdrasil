@@ -52,7 +52,7 @@ fn device_row_json(r: &rusqlite::Row<'_>, self_id: &str) -> rusqlite::Result<Val
 
 const DEV_COLS: &str = "id, name, role, created_via, created_at, last_seen, first_region, last_region, moved_count, last_2fa_at, door_root, ua_family, revoked_at, revoked_by, revoked_why";
 
-/// GET /t/devices — admin sees all devices of the account (active + revoked); member sees only self.
+/// GET /t/devices — admin sees active devices of the account; member sees only self.
 pub fn list(st: &State, who: &Who) -> Resp {
     let is_admin = who.role == "admin";
     let devices: Vec<Value> = st
@@ -60,7 +60,7 @@ pub fn list(st: &State, who: &Who) -> Resp {
         .with(|c| {
             if is_admin {
                 let mut s = c.prepare(&format!(
-                    "SELECT {DEV_COLS} FROM devices WHERE account_id = ?1 ORDER BY (revoked_at IS NOT NULL), last_seen DESC, created_at DESC"
+                    "SELECT {DEV_COLS} FROM devices WHERE account_id = ?1 AND revoked_at IS NULL ORDER BY last_seen DESC, created_at DESC"
                 ))?;
                 let v = s.query_map([&who.account], |r| device_row_json(r, &who.did))?.collect::<Result<Vec<_>, _>>()?;
                 Ok(v)
@@ -387,4 +387,69 @@ pub fn console_roots_revoke(st: &Arc<State>, id: &str, why: Option<&str>) -> Res
     super::audit(st, Entry::new("root.revoke").target("root", id).detail(json!({ "why": why, "via": "console" })));
     relay::hub(st).root_revoked(id);
     Ok(format!("root {id} revoked ({why})"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::v1::idp::session::tests::test_state;
+
+    fn body(r: &Resp) -> Value {
+        serde_json::from_slice(&r.body).unwrap_or(Value::Null)
+    }
+
+    fn who_for(st: &State, did: &str, ip: IpAddr) -> Who {
+        let issued = session::issue(st, did, ip).unwrap();
+        let req = crate::v1::http::parse_head(format!("GET /t/devices HTTP/1.1\r\nCookie: bifrost_device={}\r\n\r\n", issued.access).as_bytes()).unwrap();
+        let claims = st.check_access(&req, ip).unwrap();
+        session::who_claims(st, &claims).unwrap()
+    }
+
+    #[test]
+    fn list_hides_revoked_and_killed_devices_while_console_keeps_forensics() {
+        let (st, dir) = test_state(false);
+        let st = Arc::new(st);
+        let ip: IpAddr = "203.0.113.5".parse().unwrap();
+        st.db
+            .with(|c| c.execute("INSERT INTO accounts (id, email, pw_hash, role, created_at) VALUES ('acc_o', 'o@example.org', 'x', 'admin', 0)", []))
+            .unwrap();
+        st.db.meta_set("claimed_at", "1").unwrap();
+
+        let admin_id = session::create_device(&st, "acc_o", "admin", "claim", ip, "Mozilla/5.0 Firefox/130 Linux", true).unwrap();
+        let phone1_id = session::create_device(&st, "acc_o", "member", "qr", ip, "Mozilla/5.0 Android Pixel 7", false).unwrap();
+        let phone2_id = session::create_device(&st, "acc_o", "member", "qr", ip, "Mozilla/5.0 Android Pixel 8", false).unwrap();
+        let admin = who_for(&st, &admin_id, ip);
+
+        // Initially all 3 active devices appear in GET /t/devices
+        let before = body(&list(&st, &admin));
+        let before_ids: Vec<&str> = before["devices"].as_array().unwrap().iter().map(|d| d["id"].as_str().unwrap()).collect();
+        assert_eq!(before_ids.len(), 3);
+        assert!(before_ids.contains(&phone1_id.as_str()));
+
+        // Revoke phone1 (DELETE /t/devices/:id) → disappears from GET /t/devices, still in console_list
+        let del = revoke(&st, &admin, &phone1_id, ip);
+        assert_eq!(del.status, 200);
+        let after_del = body(&list(&st, &admin));
+        let after_del_ids: Vec<&str> = after_del["devices"].as_array().unwrap().iter().map(|d| d["id"].as_str().unwrap()).collect();
+        assert_eq!(after_del_ids.len(), 2);
+        assert!(!after_del_ids.contains(&phone1_id.as_str()));
+        assert!(after_del_ids.contains(&admin_id.as_str()));
+        assert!(after_del_ids.contains(&phone2_id.as_str()));
+        let forensic = console_list(&st);
+        assert_eq!(forensic.len(), 3);
+        assert!(forensic.iter().find(|d| d["id"] == phone1_id).unwrap()["revoked_at"].is_i64());
+
+        // Kill every device (POST /t/kill) → after signing back in as a new admin device, ONLY the new admin appears
+        let k = kill_http(&st, &admin, false, ip);
+        assert_eq!(k.status, 200);
+        let admin2_id = session::create_device(&st, "acc_o", "admin", "login", ip, "Mozilla/5.0 Firefox/131 Linux", true).unwrap();
+        let admin2 = who_for(&st, &admin2_id, ip);
+        let after_kill = body(&list(&st, &admin2));
+        let after_kill_ids: Vec<&str> = after_kill["devices"].as_array().unwrap().iter().map(|d| d["id"].as_str().unwrap()).collect();
+        assert_eq!(after_kill_ids, vec![admin2_id.as_str()]);
+        // Console forensics still retain all 4 rows (3 revoked + 1 active)
+        assert_eq!(console_list(&st).len(), 4);
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

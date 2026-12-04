@@ -53,7 +53,7 @@ test('RESERVED lists every top-level route and public file of the app, and the t
   for (const e of readdirSync(new URL('public/', here))) tops.add(e);
   const missing = [...tops].filter((n) => !RESERVED.has(n.toLowerCase()));
   assert.deepEqual(missing, [], 'add to RESERVED (lib/home-path-of.ts)');
-  for (const n of ['login', 'claim', 'add-root', 'offer', 'rtc', 'account', 'auth', 'audit', 'offline', 't', 'install']) {
+  for (const n of ['login', 'claim', 'add-root', 'offer', 'rtc', 'account', 'auth', 'audit', 'offline', 't', 'install', 'trunk']) {
     assert.ok(RESERVED.has(n), n);
     assert.equal(homePathOf(n), `/roots/${n}`);
   }

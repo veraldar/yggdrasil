@@ -16,7 +16,7 @@ export const RESERVED = new Set([
   'lk-logo-dark.svg', 'lk-logo.svg',
   'lk-wordmark.svg', 'manifest.json', 'opengraph-image-bg.png', 'sw.js', 'user-agi.wav',
   // the v1 trunk's own
-  'login', 'claim', 'account', 'offline', 'audit', 'auth', 'add-root', 't', 'install',
+  'login', 'claim', 'account', 'offline', 'audit', 'auth', 'add-root', 't', 'install', 'trunk',
   // the bridge's listener
   'offer', 'rtc', 'branch', 'identity',
 ]);

@@ -57,7 +57,7 @@ const tooMany = (retryAfter: number) =>
  * and never a redirect to /login, which would loop: /login is one of them).
  */
 const TRUNK_API = /^\/api\/(pair|roots\/join)(\/|$)/;
-const TRUNK_PAGE = /^\/(pair|devices|join|login|claim|account|add-root|auth|audit|offline|install|t)(\/|$)/;
+const TRUNK_PAGE = /^\/(pair|devices|trunk|join|login|claim|account|add-root|auth|audit|offline|install|t)(\/|$)/;
 export const servedByTrunk = (path: string) => TRUNK_API.test(path) || TRUNK_PAGE.test(path);
 
 const notHere = () =>

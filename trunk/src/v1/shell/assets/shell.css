@@ -164,7 +164,10 @@ input.os-r { position: absolute; opacity: 0; pointer-events: none; }
 .oauth-btn { cursor: pointer; text-align: left; }
 .oauth-btn:disabled { opacity: .6; cursor: default; }
 #l-passkey { margin-top: 8px; }
-#l-mfa-passkey, #a-stepup-passkey { margin-top: 8px; }
+#l-mfa-passkey, #a-stepup-passkey, #d-stepup-passkey, #p-stepup-passkey, #r-stepup-passkey { margin-top: 8px; }
+#d-msg { margin: 0 0 10px; }
+#l-info { margin: 0 0 10px; }
+#r-pair-link { margin-top: 10px; }
 .pk-list { display: grid; gap: 8px; margin: 0 0 10px; }
 .pk-list:empty { display: none; }
 .pk-row { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--oz-border); background: var(--oz-bg); }

@@ -1,4 +1,18 @@
-<header class="oz-head"><a class="oz-brand" href="/">BIFROST</a><span class="head-r"><a class="pill" href="/devices">devices</a></span></header>
+<header class="oz-head"><a class="oz-brand" href="/">BIFROST</a><span class="head-r"><a class="pill" href="/trunk">trunk</a></span></header>
+
+<section class="oz-blk" id="p-stepup" hidden>
+  <h2>confirm it's you<span class="r warn">step-up</span></h2>
+  <div>
+    <p class="lead" id="p-stepup-lead">Pairing a phone needs a fresh code from your authenticator.</p>
+    <form class="row" id="p-stepup-form">
+      <input class="oz-field code grow" id="p-stepup-code" inputmode="numeric" autocomplete="one-time-code" maxlength="19" placeholder="000000" aria-label="6-digit code or a recovery code" required>
+      <button class="oz-k ok" type="submit">Confirm</button>
+    </form>
+    <button class="oz-k full" id="p-stepup-passkey" type="button" hidden>Confirm with a passkey</button>
+    <p class="dim small" id="p-stepup-hint">Lost the authenticator? A recovery code works here too.</p>
+    <p class="msg err" id="p-stepup-err" hidden></p>
+  </div>
+</section>
 
 <section class="oz-blk" id="p-qr">
   <h2>pair your phone<span class="r">one scan · member</span></h2>
@@ -25,6 +39,6 @@
   <h2>pairing stopped</h2>
   <div>
     <p class="lead" id="p-burned-line"></p>
-    <a class="oz-k full" href="/devices">Back to devices</a>
+    <a class="oz-k full" href="/trunk">Back to trunk</a>
   </div>
 </section>

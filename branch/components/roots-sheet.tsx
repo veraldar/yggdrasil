@@ -380,6 +380,11 @@ export function RootsSheet({
         <h2 className="min-w-0 flex-1 truncate text-[13px] font-medium" data-testid="roots-title">
           roots
         </h2>
+        {trunk && (
+          <a href="/trunk" className="oz-k sm" data-testid="trunk-link">
+            trunk
+          </a>
+        )}
       </header>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2">
