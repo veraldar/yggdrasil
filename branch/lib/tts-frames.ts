@@ -32,7 +32,7 @@ export function encodeMark(m: WireMark): Uint8Array {
 
 /** Incremental reader: push network chunks (any split), get whole frames. Throws on a corrupt header. */
 export class FrameDecoder {
-  private buf = new Uint8Array(0);
+  private buf: Uint8Array = new Uint8Array(0);
 
   push(chunk: Uint8Array): Frame[] {
     if (this.buf.length) {

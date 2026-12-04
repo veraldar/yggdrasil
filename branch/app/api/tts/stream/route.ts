@@ -83,6 +83,24 @@ function withTtsGenerationLock(
     .finally(() => clearTimeout(capTimer));
 }
 
+/** The reply's mood cut points (lib/speech-request.ts): `[{emo, mood, charStart}]`, ascending, inside the
+ *  text. Anything malformed is dropped (the reply then streams raw, as before). */
+function cleanSegments(v: unknown, len: number) {
+  if (!Array.isArray(v) || v.length === 0 || v.length > 64) return null;
+  const out: { emo: string | null; mood: string | null; charStart: number }[] = [];
+  let last = -1;
+  for (const s of v) {
+    const c = Number((s as { charStart?: unknown })?.charStart);
+    const emo = (s as { emo?: unknown })?.emo;
+    const mood = (s as { mood?: unknown })?.mood;
+    if (!Number.isInteger(c) || c <= last || c >= len) return null;
+    if (emo !== null && (typeof emo !== 'string' || emo.length > 20)) return null;
+    out.push({ emo: emo as string | null, mood: typeof mood === 'string' ? mood.slice(0, 20) : null, charStart: c });
+    last = c;
+  }
+  return out[0].charStart === 0 ? out : null;
+}
+
 const BASE = process.env.SPEACHES_URL || '';
 const MODEL_FR = process.env.TTS_MODEL_FR || 'mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-bf16';
 const VOICE_FR = process.env.TTS_VOICE_FR || 'serena';
@@ -95,13 +113,18 @@ const LANG_EN = process.env.TTS_LANG_EN || 'a';
 export async function POST(req: Request) {
   if (!BASE) return NextResponse.json({ error: 'SPEACHES_URL not configured' }, { status: 500 });
   try {
-    const { text, lang, seed, sid } = (await req.json()) as {
+    const { text, lang, seed, sid, segments, frames } = (await req.json()) as {
       text?: string;
       lang?: 'fr' | 'en';
       seed?: number;
       sid?: string;
+      segments?: unknown;
+      frames?: boolean;
     };
     const input = (text || '').slice(0, 4000);
+    // framed stream (lib/tts-frames.ts): only when the client asks AND sent usable cut points
+    const segs = frames === true ? cleanSegments(segments, input.length) : null;
+    const framing = segs ? { segments: segs, frames: true } : {};
     if (!input.trim()) return NextResponse.json({ error: 'empty text' }, { status: 400 });
     const french = lang === 'fr' ? true : lang === 'en' ? false : true; // franglais → French
     const body = french
@@ -115,6 +138,7 @@ export async function POST(req: Request) {
           streaming_interval: 4.0,
           seed: typeof seed === 'number' ? seed : undefined,
           input,
+          ...framing,
         }
       : {
           model: MODEL_EN,
@@ -125,6 +149,7 @@ export async function POST(req: Request) {
           repetition_penalty: 1.3,
           streaming_interval: 4.0,
           input,
+          ...framing,
         };
     return withTtsGenerationLock(req, async (queuedMs, release) => {
       // req.signal: the phone disconnecting (stopSpeech abort, page nav) must
@@ -148,6 +173,9 @@ export async function POST(req: Request) {
         'Cache-Control': 'no-store',
         'X-Sample-Rate': up.headers.get('X-Sample-Rate') || '24000',
       };
+      // an old wrapper ignores `frames` and answers raw PCM: no header, no framing — the client
+      // reads the header, so the same bytes mean the same thing on both sides
+      if (segs && up.headers.get('X-Tts-Framing') === 'v1') headers['X-Tts-Framing'] = 'v1';
       const spk = up.headers.get('X-Spk-Emb');
       if (spk) headers['X-Spk-Emb'] = spk;
       if (sid) headers['X-Tts-Sid'] = sid;
@@ -176,6 +204,7 @@ export async function POST(req: Request) {
           ts: new Date().toISOString(),
           sid: sid || '-',
           lang: lang || 'auto',
+          framed: headers['X-Tts-Framing'] ? 1 : 0, // bytes then include 5 B per frame: audioSec reads high
           chars: input.length,
           bytes,
           audioSec,

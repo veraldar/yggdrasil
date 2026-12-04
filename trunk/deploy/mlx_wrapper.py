@@ -13,6 +13,7 @@ Generation is serialized (MLX single-device semantics).
 import os
 import tempfile
 import glob
+import struct
 import threading
 import time
 
@@ -65,6 +66,7 @@ ANCHOR_DIR = os.path.expanduser("~/voice-stack/anchors")
 os.makedirs(ANCHOR_DIR, exist_ok=True)
 
 import base64
+import json
 import wave as _wave
 
 import numpy as np
@@ -230,46 +232,137 @@ def speech(body: dict):
     return Response(content=data, media_type="audio/wav", headers=headers)
 
 
+# ---- framed stream (vanta emotion sync) ------------------------------------------------------------
+# A request with  "frames": true  and  "segments": [{"emo","mood","charStart"}, ...]  (cut points into
+# "input") is answered with FRAMES instead of raw PCM, header  X-Tts-Framing: v1:
+#     frame = type u8 | length u32 little-endian | payload
+#     0x01 PCM   int16 LE mono samples (even length)
+#     0x02 MARK  UTF-8 JSON {"i": segment index, "emo", "mood", "sample": samples already emitted}
+# A MARK precedes the PCM of its segment, so the phone knows the exact sample where each mood starts.
+# Each segment is ONE generate() call with the same voice, model, options and seed — still one request,
+# one response. Without "frames" (old clients, the app's default) the raw stream below is unchanged.
+FRAME_PCM = 1
+FRAME_MARK = 2
+
+
+def _frame(kind: int, payload: bytes) -> bytes:
+    return struct.pack("<BI", kind, len(payload)) + payload
+
+
+def _segment_texts(text: str, segments) -> list:
+    """[(i, emo, mood, segment text)] from the cut points; [] when they are unusable (raw stream then).
+    Empty segments are skipped but keep their index, so `i` is the app's own segment number."""
+    if not isinstance(segments, list) or not segments or len(segments) > 64:
+        return []
+    cuts = []
+    last = -1
+    for s in segments:
+        try:
+            c = int(s.get("charStart"))
+        except Exception:  # noqa: BLE001
+            return []
+        if c <= last or c >= len(text):
+            return []
+        cuts.append((c, s.get("emo"), s.get("mood")))
+        last = c
+    if cuts[0][0] != 0:
+        return []
+    out = []
+    for i, (c, emo, mood) in enumerate(cuts):
+        end = cuts[i + 1][0] if i + 1 < len(cuts) else len(text)
+        seg = text[c:end].strip()
+        if seg:
+            out.append((i, emo, mood, seg))
+    return out
+
+
+def _pcm_of(res) -> bytes:
+    a = np.clip(np.array(res.audio, dtype=np.float32), -1.0, 1.0)
+    return (a * 32767).astype(np.int16).tobytes()
+
+
+def framed_stream(gen_model, texts: list, kw: dict, seed=None):
+    """Yield v1 frames: per segment a MARK (sample = int16 samples emitted so far), then its PCM frames."""
+    emitted = 0
+    for i, emo, mood, seg in texts:
+        yield _frame(FRAME_MARK, json.dumps({"i": i, "emo": emo, "mood": mood, "sample": emitted}).encode())
+        if seed is not None:
+            mx.random.seed(int(seed) % (2**31))  # the same seed at every seam: one voice
+        for res in gen_model.generate(text=seg, **kw):
+            pcm = _pcm_of(res)
+            if pcm:
+                emitted += len(pcm) // 2
+                yield _frame(FRAME_PCM, pcm)
+
+
+def _tts_kwargs(body: dict, model: str) -> dict:
+    return dict(
+        voice=body.get("voice") or "af_heart",
+        instruct=body.get("instruct") or (DEFAULT_INSTRUCT if "voicedesign" in model.lower() else None),
+        lang_code=body.get("lang_code") or "auto",
+        ref_audio=REF_AUDIO if "base" in model.lower() else None,
+        ref_text=REF_TEXT if "base" in model.lower() else None,
+        temperature=float(body.get("temperature") or 0.3),
+        top_k=int(body.get("top_k") or 20),
+        repetition_penalty=float(body.get("repetition_penalty") or 1.3),
+        stream=True,
+        streaming_interval=float(body.get("streaming_interval") or 4.0),
+        verbose=False,
+    )
+
+
 @app.post("/v1/audio/speech_stream")
 def speech_stream(body: dict):
     """Raw PCM stream (int16 LE, 24kHz mono) — ONE continuous generation for
     the whole text (stream=True), so the voice is physically constant from
-    start to end; pieces arrive every ~streaming_interval of audio."""
+    start to end; pieces arrive every ~streaming_interval of audio.
+    With "frames": true + "segments" the answer is v1 frames instead (see above)."""
     text = (body.get("input") or "").strip()
     if not text:
         return JSONResponse({"error": "empty input"}, status_code=400)
     model = body.get("model") or DEFAULT_TTS
-    voice = body.get("voice") or "af_heart"
     t0 = time.time()
+    texts = _segment_texts(text, body.get("segments")) if body.get("frames") is True else []
     try:
         gen_model = _cached_model(model)
         # pin the RNG: same seed + same text = identical audio. The client
         # keeps one seed per session so the voice never re-rolls.
         if body.get("seed") is not None:
             mx.random.seed(int(body["seed"]) % (2**31))
-        results = gen_model.generate(
-            text=text,
-            voice=voice,
-            instruct=body.get("instruct") or (DEFAULT_INSTRUCT if "voicedesign" in model.lower() else None),
-            lang_code=body.get("lang_code") or "auto",
-            ref_audio=REF_AUDIO if "base" in model.lower() else None,
-            ref_text=REF_TEXT if "base" in model.lower() else None,
-            temperature=float(body.get("temperature") or 0.3),
-            top_k=int(body.get("top_k") or 20),
-            repetition_penalty=float(body.get("repetition_penalty") or 1.3),
-            stream=True,
-            streaming_interval=float(body.get("streaming_interval") or 4.0),
-            verbose=False,
-        )
+        kw = _tts_kwargs(body, model)
+        results = None if texts else gen_model.generate(text=text, **kw)
     except Exception as e:  # noqa: BLE001
         return JSONResponse({"error": f"tts: {e}"}, status_code=500)
+
+    if texts:
+
+        def framed():
+            total = 0
+            try:
+                for fr in framed_stream(gen_model, texts, kw, body.get("seed")):
+                    total += len(fr)
+                    yield fr
+            finally:
+                print(
+                    f"[tts-stream] {time.time()-t0:.2f}s model={model} chars={len(text)} segments={len(texts)} -> {total}b framed",
+                    flush=True,
+                )
+
+        return StreamingResponse(
+            framed(),
+            media_type="application/octet-stream",
+            headers={
+                "X-Sample-Rate": str(int(gen_model.sample_rate)),
+                "X-Tts-Framing": "v1",
+                "Cache-Control": "no-store",
+            },
+        )
 
     def pcm():
         total = 0
         try:
             for res in results:
-                a = np.clip(np.array(res.audio, dtype=np.float32), -1.0, 1.0)
-                pcm = (a * 32767).astype(np.int16).tobytes()
+                pcm = _pcm_of(res)
                 total += len(pcm)
                 yield pcm
         finally:
