@@ -9,8 +9,9 @@
  *  repo's renderer runs the same code (3d/runtime/player/views.js; format in its VIEWS.md). Lazy chunk. */
 import {
   type AnimationClip,
+  Box2,
   BufferAttribute,
-  type BufferGeometry,
+  BufferGeometry,
   Camera,
   Color,
   DataTexture,
@@ -52,6 +53,9 @@ export const VDT_DEFAULTS = {
   /** the views a fragment blends at most: the best `pick` that see it, each weighing what it has over
    *  the next best (0 = all; the 3D lead 12-05: 3, a phone's cost) */
   pick: 3,
+  /** a view fades out where its texels would be stretched — (n·eye)/(n·dir) between these (n = the
+   *  drawn surface's normal); 1 at its own camera, so the drawn views stay exact. [0, 0] = off */
+  stretch: [2, 4] as readonly [number, number],
 } as const;
 /** the bone whose rotation carries the eye into drawing space when the bundle does not say: the head
  *  for head-ish materials, the chest for the rest */
@@ -88,6 +92,8 @@ export type ViewsBundle = {
   fallback?: number;
   depth_scale?: number;
   filter?: 'linear' | 'nearest';
+  pick?: number;
+  stretch?: [number, number];
 };
 export type AtlasSource =
   { data: Uint8Array; width: number; height: number } | ImageBitmap | HTMLImageElement;
@@ -144,17 +150,22 @@ const PATCH = new WeakMap<
 >();
 
 const DRAW_POS = 'vdtDrawPos';
+const DRAW_NRM = 'vdtDrawNormal';
 const VERT_PARS = `
 attribute vec3 vdtDrawPos;
+attribute vec3 vdtDrawNormal;
 varying vec3 vVdtPos;
+varying vec3 vVdtNormal;
 `;
 const VERT_MAIN = `
   vVdtPos = vdtDrawPos;
+  vVdtNormal = vdtDrawNormal;
 `;
 const FRAG_PARS = (N: number, PICK: number) => `
 #define VDT_N ${N}
 #define VDT_PICK ${PICK}
 varying vec3 vVdtPos;
+varying vec3 vVdtNormal;
 uniform sampler2D vdtAtlas;
 uniform sampler2D vdtDepth;
 uniform mat4 vdtM[ VDT_N ];
@@ -171,6 +182,7 @@ uniform float vdtK;
 uniform float vdtEps;
 uniform float vdtFallback;
 uniform float vdtCutout;
+uniform vec2 vdtStretch;
 
 vec4 vdtShade( const in vec4 baked ) {
   vec3 eyeV = isOrthographic ? vec3( 0.0, 0.0, 1.0 ) : normalize( vViewPosition );
@@ -178,6 +190,10 @@ vec4 vdtShade( const in vec4 baked ) {
   // derivatives once, in uniform control flow: the views below are skipped per fragment
   vec3 dPx = dFdx( vVdtPos );
   vec3 dPy = dFdy( vVdtPos );
+  // the surface as drawn: a texel drawn foreshortened (small n·dir) and seen squarely (large n·eye) stretches by
+  // (n·eye) / (n·dir) — a view fades out between vdtStretch.x and .y of that (1 at its own camera: exact there)
+  vec3 nD = normalize( vVdtNormal );
+  float nE = max( dot( nD, eyeD ), 0.0 );
   // pass 1: the views that see this point (angle weight, inside the drawing, not occluded), the best VDT_PICK of
   // them kept, and the next best (bw[ VDT_PICK ])
   int bi[ VDT_PICK + 1 ];
@@ -189,6 +205,7 @@ vec4 vdtShade( const in vec4 baked ) {
     int i = vdtOrder[ j ];
     // the angle weight before any fetch
     float w = vdtPrio[ i ] * pow( max( dot( eyeD, vdtDir[ i ] ), 0.0 ), vdtK );
+    if ( vdtStretch.y > 0.0 ) w *= 1.0 - smoothstep( vdtStretch.x, vdtStretch.y, nE / max( dot( nD, vdtDir[ i ] ), 1e-3 ) );
     if ( w < 1e-4 || w <= bw[ VDT_PICK ] ) continue;
     vec4 q = vdtM[ i ] * vec4( vVdtPos, 1.0 );
     vec2 uv = q.xy / q.w;
@@ -457,6 +474,14 @@ export function installViews(
       arr[i * 3 + 2] = v3.z;
     }
     mesh.geometry.setAttribute(DRAW_POS, new BufferAttribute(arr, 3));
+    // the drawn surface's own normals (smooth, from drawPos and the triangles): how squarely each view saw a point
+    const g = new BufferGeometry();
+    g.setAttribute('position', new BufferAttribute(arr, 3));
+    if (mesh.geometry.index) g.setIndex(mesh.geometry.index);
+    g.computeVertexNormals();
+    mesh.geometry.setAttribute(DRAW_NRM, g.getAttribute('normal'));
+    g.setIndex(null);
+    g.dispose();
   }
   const follow = new Map<string, { node: Object3D; draw: Matrix4; uniform: IUniform<Matrix3> }>();
   for (const m of mats) {
@@ -492,12 +517,32 @@ export function installViews(
   const ds = Math.min(1, Math.max(0.125, o.depth_scale));
   const DW = Math.max(1, Math.round(AW * ds));
   const DH = Math.max(1, Math.round(AH * ds));
+  // the atlas keeps no depth buffer: each view draws into a scratch target (with one) the size of the largest
+  // view, then its pixels are copied into place — the depth buffer lives only while the maps are drawn
   const rt = new WebGLRenderTarget(DW, DH, {
     minFilter: NearestFilter,
     magFilter: NearestFilter,
     generateMipmaps: false,
-    depthBuffer: true,
+    depthBuffer: false,
   });
+  const sizes = views.map((v) => {
+    const [x, y, w, h] = v.rect;
+    const cx = Math.round(x * ds);
+    const cw = Math.max(1, Math.round((x + w) * ds) - cx);
+    const top = Math.round(y * ds);
+    const ch = Math.max(1, Math.round((y + h) * ds) - top);
+    return { cx, cw, ch, cy: DH - top - ch };
+  });
+  const scratch = new WebGLRenderTarget(
+    Math.max(...sizes.map((z) => z.cw)),
+    Math.max(...sizes.map((z) => z.ch)),
+    {
+      minFilter: NearestFilter,
+      magFilter: NearestFilter,
+      generateMipmaps: false,
+      depthBuffer: true,
+    }
+  );
   const r = host.renderer;
   const saved = {
     target: r.getRenderTarget(),
@@ -516,27 +561,27 @@ export function installViews(
   const prevOverride = host.scene.overrideMaterial;
   host.scene.overrideMaterial = depthMat;
   r.autoClear = false;
-  r.setRenderTarget(rt);
   r.setClearColor(0xffffff, 1);
-  r.clear(true, true, false);
+  r.setRenderTarget(rt);
+  r.clear(true, false, false);
   const drect: Vector4[] = [];
+  const region = new Box2();
+  const at = new Vector2();
   for (let k = 0; k < views.length; k++) {
-    const [x, y, w, h] = views[k].rect;
-    const cx = Math.round(x * ds);
-    const cw = Math.max(1, Math.round((x + w) * ds) - cx);
-    const top = Math.round(y * ds);
-    const ch = Math.max(1, Math.round((y + h) * ds) - top);
-    const cy = DH - top - ch;
-    rt.viewport.set(cx, cy, cw, ch);
-    rt.scissor.set(cx, cy, cw, ch);
-    rt.scissorTest = true;
-    r.setRenderTarget(rt);
+    // the view's rect in GL rows (bottom-up); integer pixels so the viewport and the sampling agree
+    const { cx, cy, cw, ch } = sizes[k];
+    scratch.viewport.set(0, 0, cw, ch);
+    scratch.scissor.set(0, 0, cw, ch);
+    scratch.scissorTest = true;
+    r.setRenderTarget(scratch);
+    r.clear(true, true, false);
     r.render(host.scene, depthCamera(M[k], ranges[k][0], ranges[k][1]));
+    region.min.set(0, 0);
+    region.max.set(cw, ch);
+    r.copyTextureToTexture(scratch.texture, rt.texture, region, at.set(cx, cy));
     drect.push(new Vector4(cx / DW, cy / DH, cw / DW, ch / DH));
   }
-  rt.scissorTest = false;
-  rt.viewport.set(0, 0, DW, DH);
-  rt.scissor.set(0, 0, DW, DH);
+  scratch.dispose();
   host.scene.overrideMaterial = prevOverride;
   for (const o of hiddenParts) o.visible = true;
   depthMat.dispose();
@@ -553,6 +598,7 @@ export function installViews(
     vdtK: { value: o.k },
     vdtEps: { value: o.depth_eps_m },
     vdtFallback: { value: o.fallback },
+    vdtStretch: { value: new Vector2(...(Array.isArray(o.stretch) ? o.stretch : [0, 0])) },
   };
   const rect = views.map(
     (v) => new Vector4(v.rect[0] / AW, v.rect[1] / AH, v.rect[2] / AW, v.rect[3] / AH)
@@ -594,7 +640,7 @@ export function installViews(
       hidden.push(m);
     }
 
-  const gpuBytes = Math.round((AW * AH * 4 * (nearest ? 3 : 4)) / 3 + DW * DH * 8);
+  const gpuBytes = Math.round((AW * AH * 4 * (nearest ? 3 : 4)) / 3 + DW * DH * 4);
   const m4 = new Matrix4();
   const inv = new Matrix4();
   const eye = new Vector3();
@@ -658,7 +704,10 @@ export function installViews(
         m.needsUpdate = true;
         PATCH.delete(m);
       }
-      for (const g of geoms) g.deleteAttribute(DRAW_POS);
+      for (const g of geoms) {
+        g.deleteAttribute(DRAW_POS);
+        g.deleteAttribute(DRAW_NRM);
+      }
       for (const m of hidden) m.visible = true;
       tex.dispose();
       rt.dispose();
