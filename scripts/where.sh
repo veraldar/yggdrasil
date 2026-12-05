@@ -79,8 +79,7 @@ do_next() {
   grep -E '^\| [0-9]{2}-[0-9]{2} \|' "$t" | tail -1 | awk -F' \\| ' '{printf "  %s %s | %s => %s\n", $1,$2,substr($3,1,110),substr($4,1,60)}' | sed 's/^  | /  /'
   echo "open URD rows (the tests still owed):"
   awk '/^## Open tests/{f=1;next} f&&/^\| [0-9]{2}-[0-9]{2} /' "$t" | awk -F' \\| ' '{printf "  %s %s %s\n", $1,$2,substr($3,1,120)}' | sed 's/^  | /  /'
-  echo "claims in flight (docs/claims.md '- [ ]', $(grep -cE '^- \[ \]' docs/claims.md) total; first 6):"
-  grep -E '^- \[ \]' docs/claims.md | sed -E 's/^- \[ \] ([^:]*):.*/  \1/' | head -6
+  [ -f docs/claims.md ] && echo "claims in flight (docs/claims.md)"
   echo "run it against the sandbox (never plain 'npx playwright test' — that targets live :8080):"
   echo "  cd $SANDBOX/branch && PW_BASE_URL=http://127.0.0.1:8090 npx playwright test e2e/<spec>"
   echo "  jitless session (cat /proc/self/cgroup shows lk-yggdrasil)? see $SANDBOX/AGENTS.md"
