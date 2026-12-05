@@ -331,7 +331,10 @@ export class VantaPlayer {
   }
 
   bindClipJSON(json: Parameters<typeof AnimationClip.parse>[0]): AnimationClip {
-    const clip = AnimationClip.parse(json);
+    // parse() takes the uuid from the JSON: without one every parsed clip has uuid undefined and the mixer (which
+    // caches actions by uuid) plays the first clip for all of them (3d-runtime 24d4f1a). A new clip gets its own.
+    const parsed = AnimationClip.parse(json);
+    const clip = new AnimationClip(parsed.name, parsed.duration, parsed.tracks, parsed.blendMode);
     const vrm = this.need();
     const h = vrm.humanoid,
       em = vrm.expressionManager;
