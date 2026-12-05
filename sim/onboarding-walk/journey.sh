@@ -109,7 +109,7 @@ except Exception: v=None
 print(json.dumps(v) if isinstance(v,(list,dict)) else ("" if v is None else v))' "$STATE/log/$1.meta.json" "$2"; }
 wait_opened() { # TAG — the URL the installer opened in the PC's browser (xdg-open, S6a), or a QR on its screen
   OPENED=''
-  for _ in $(seq 600); do
+  for _ in $(seq 1600); do
     OPENED=$(cut -d' ' -f2- "$STATE/screen/opened.log" 2>/dev/null | tail -1)
     [ -n "$OPENED" ] && return 0
     [ -f "$STATE/log/$1.done" ] && return 1; sleep 0.25
