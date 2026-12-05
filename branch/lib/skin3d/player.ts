@@ -29,6 +29,7 @@ import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.j
 import { type GLTF, GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { type VRM, VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
 import { type FacesHandle, installFaces } from './faces';
+import { type InkFadeOptions, headForward, patchInkFade } from './inkfade';
 import { PART_SLOTS, type PartHandle, type PartSlot, attachPart, loadPart } from './parts';
 import { type AtlasSource, type ViewsBundle, type ViewsHandle, installViews } from './views';
 
@@ -94,6 +95,8 @@ type PlayerOptions = {
   idleAfterMs?: number;
   /** keep each mesh's glTF mesh/primitive + a source→loaded vertex map (the renderer's landmarks) */
   sourceInfo?: boolean;
+  /** a face part's jaw-ink fade (inkfade.ts): {f0, f1} over INK_FADE */
+  inkFade?: InkFadeOptions;
 };
 
 type Rest = [Object3D, Vector3, Quaternion, Vector3];
@@ -113,6 +116,11 @@ export class VantaPlayer {
   viewsArgs: [ViewsBundle, AtlasSource] | null = null;
   /** the parts on the body (parts.ts) */
   parts: Partial<Record<PartSlot, PartHandle | null>> = {};
+  /** meshes wearing a FaceJawInk layer (inkfade.ts) */
+  inkFade = 0;
+  private inkFadeOpts: InkFadeOptions = {};
+  private inkHead: Object3D | null = null;
+  private inkFwd: Vector3 | null = null;
   mixer: AnimationMixer | null = null;
   action: AnimationAction | null = null;
   springs = true;
@@ -155,6 +163,7 @@ export class VantaPlayer {
     this.scene.add(this.light, this.light.target);
     this.idleAfterMs = o.idleAfterMs ?? 20000;
     this.sourceInfo = !!o.sourceInfo;
+    this.inkFadeOpts = o.inkFade ?? {};
   }
 
   /** Load a .vrm from a URL or an ArrayBuffer. Resolves with a short description of the model. */
@@ -192,6 +201,10 @@ export class VantaPlayer {
     if (vrm.lookAt) vrm.lookAt.autoUpdate = false; // we drive yaw/pitch (or the camera) ourselves
     // face cells cross-fade instead of sliding (faces.ts)
     this.faces = installFaces(vrm);
+    // a face's jaw ink fades with the view angle (inkfade.ts): the head's front is taken now, at rest
+    this.inkHead = vrm.humanoid?.getRawBoneNode('head') ?? null;
+    this.inkFwd = headForward(this.inkHead);
+    this.inkFade = patchInkFade(vrm.scene, this.inkHead, this.inkFwd, this.inkFadeOpts);
     this.vrm = vrm;
     this.scene.add(vrm.scene);
     this.mixer = new AnimationMixer(vrm.scene);
@@ -595,6 +608,9 @@ export class VantaPlayer {
     this.parts[slot]?.detach();
     this.parts[slot] = null;
     if (gltf) this.parts[slot] = attachPart(this, gltf, slot);
+    // attachPart moved the part's meshes into the body's scene: its jaw ink (if any) fades too
+    if (this.vrm)
+      this.inkFade = patchInkFade(this.vrm.scene, this.inkHead, this.inkFwd, this.inkFadeOpts);
     if (views) this.views = installViews(this, views[0], views[1], forEachWorldVertex);
     this.resetState();
     this.markActive();
