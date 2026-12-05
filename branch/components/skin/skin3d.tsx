@@ -294,6 +294,11 @@ export default function Skin3D(props: Skin3DProps) {
         }
         refreshKnown(); // a rigged face brings its own expression names
         partsLine = `head:${r.head.id ?? '-'},hair:${r.hair.id ?? '-'},face:${r.face.id ?? '-'}`;
+        // what the slot wears, once it does (tests and film rigs wait on this, not on a timer); a slot
+        // whose swap failed reads `?`
+        const worn = (slot: 'head' | 'hair' | 'face') =>
+          wearing[slot] === (want[slot]?.hash ?? null) ? (r[slot].id ?? '-') : '?';
+        canvas.dataset.parts = `head:${worn('head')},hair:${worn('hair')},face:${worn('face')}`;
       };
       await applyParts();
       if (disposed || fell) return;
@@ -333,6 +338,8 @@ export default function Skin3D(props: Skin3DProps) {
               loaded.sort((x, y) => (filmShown.get(x) ?? 0) - (filmShown.get(y) ?? 0));
               while (faces.loaded().length > FILMS_KEPT && loaded.length)
                 faces.removeFilm(loaded.shift()!);
+              // the strips on the GPU now (tests wait on this, not on a timer)
+              canvas.dataset.films = faces.loaded().join(',');
             })
             .catch((e) => {
               if (!disposed)
