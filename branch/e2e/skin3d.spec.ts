@@ -147,11 +147,16 @@ test('a pack installed: poster first, then the 3D fades in; diag line; SW cache;
     fs.rmSync(dir, { recursive: true, force: true });
   }
 
-  // off again: nothing drawn
+  // off again: nothing drawn — once the root says so (a slow machine read the installed stage before)
   pack('off');
+  await expect
+    .poll(async () => (await (await page.request.get('/api/skin')).json()).skin, {
+      timeout: 30_000,
+    })
+    .toBeNull();
   await page.goto('about:blank');
   await page.goto('/skin');
-  await expect(page.getByTestId('skin-none')).toBeVisible();
+  await expect(page.getByTestId('skin-none')).toBeVisible({ timeout: 60_000 });
   await expect(page.getByTestId('skin-slot')).toHaveCount(0);
 });
 
@@ -327,7 +332,7 @@ test("parts: the composer offers the pack's parts, a tap swaps the hair live and
   );
   pack('install', PARTS_PACK, '--over-budget');
   // a real pack runs at a few fps on SwiftShader: hold the frame-rate watchdog off (it would fall to 2D)
-  await page.addInitScript(() => localStorage.setItem('oz-skin3d-no-watchdog', '1'));
+  await page.addInitScript(() => localStorage.setItem('skin3d.e2e.noWatchdog', '1'));
   await request.put('/api/skin/parts', { data: {} });
   expect((await (await request.get('/api/skin')).json()).parts).toEqual({});
   // canvas snapshots (kept here: a reload clears the page); a diff counts pixels moved > 40 levels
@@ -469,7 +474,7 @@ test('a rigged face part (plan rev 3): picked on the root, its own expressions t
   const rigId = faceIds.find((id) => typeof P.face![id] === 'string')!;
   test.skip(!rigId, 'the parts pack has no rigged face');
   pack('install', PARTS_PACK, '--over-budget');
-  await page.addInitScript(() => localStorage.setItem('oz-skin3d-no-watchdog', '1'));
+  await page.addInitScript(() => localStorage.setItem('skin3d.e2e.noWatchdog', '1'));
   const grab = async (chain: string, waitFor?: string) => {
     await page.goto('about:blank');
     const got = waitFor

@@ -49,6 +49,9 @@ export const VDT_DEFAULTS = {
   fallback: 0.05,
   depth_scale: 1,
   filter: 'linear',
+  /** the views a fragment blends at most: the best `pick` that see it, each weighing what it has over
+   *  the next best (0 = all; the 3D lead 12-05: 3, a phone's cost) */
+  pick: 3,
 } as const;
 /** the bone whose rotation carries the eye into drawing space when the bundle does not say: the head
  *  for head-ish materials, the chest for the rest */
@@ -136,6 +139,7 @@ const PATCH = new WeakMap<
     own: Uniforms;
     base: Patchable['onBeforeCompile'];
     baseKey: Patchable['customProgramCacheKey'];
+    pick: number;
   }
 >();
 
@@ -147,8 +151,9 @@ varying vec3 vVdtPos;
 const VERT_MAIN = `
   vVdtPos = vdtDrawPos;
 `;
-const FRAG_PARS = (N: number) => `
+const FRAG_PARS = (N: number, PICK: number) => `
 #define VDT_N ${N}
+#define VDT_PICK ${PICK}
 varying vec3 vVdtPos;
 uniform sampler2D vdtAtlas;
 uniform sampler2D vdtDepth;
@@ -173,16 +178,18 @@ vec4 vdtShade( const in vec4 baked ) {
   // derivatives once, in uniform control flow: the views below are skipped per fragment
   vec3 dPx = dFdx( vVdtPos );
   vec3 dPy = dFdy( vVdtPos );
-  vec3 rgb = vec3( 0.0 );
-  float a = 0.0;
-  float wsum = 0.0;
+  // pass 1: the views that see this point (angle weight, inside the drawing, not occluded), the best VDT_PICK of
+  // them kept, and the next best (bw[ VDT_PICK ])
+  int bi[ VDT_PICK + 1 ];
+  float bw[ VDT_PICK + 1 ];
+  for ( int t = 0; t <= VDT_PICK; t ++ ) { bi[ t ] = -1; bw[ t ] = 0.0; }
   for ( int j = 0; j < VDT_N; j ++ ) {
     // the player lists the views that can matter from this camera first (vdtActive of them): the rest never run
     if ( j >= vdtActive ) break;
     int i = vdtOrder[ j ];
     // the angle weight before any fetch
     float w = vdtPrio[ i ] * pow( max( dot( eyeD, vdtDir[ i ] ), 0.0 ), vdtK );
-    if ( w < 1e-4 ) continue;
+    if ( w < 1e-4 || w <= bw[ VDT_PICK ] ) continue;
     vec4 q = vdtM[ i ] * vec4( vVdtPos, 1.0 );
     vec2 uv = q.xy / q.w;
     if ( uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 ) continue;
@@ -190,6 +197,30 @@ vec4 vdtShade( const in vec4 baked ) {
     float zmap = unpackRGBAToDepth( textureLod( vdtDepth, clamp( ds, vdtDRect[ i ].xy, vdtDRect[ i ].xy + vdtDRect[ i ].zw ), 0.0 ) );
     float z = ( q.z / q.w - vdtDRange[ i ].x ) * vdtDRange[ i ].y;
     if ( z > zmap + vdtEps * vdtDRange[ i ].y ) continue;
+    // into the sorted list
+    int k = VDT_PICK;
+    for ( int t = VDT_PICK; t > 0; t -- ) {
+      if ( bw[ t - 1 ] >= w ) break;
+      bw[ t ] = bw[ t - 1 ];
+      bi[ t ] = bi[ t - 1 ];
+      k = t - 1;
+    }
+    bw[ k ] = w;
+    bi[ k ] = i;
+  }
+  // pass 2: their drawings, each weighing what it has over the best one left out, so a view fades out as it falls
+  // to that rank (no pop); with VDT_PICK or fewer views seeing the point the weights are the plain ones
+  float floorW = bw[ VDT_PICK ];
+  vec3 rgb = vec3( 0.0 );
+  float a = 0.0;
+  float wsum = 0.0;
+  for ( int t = 0; t < VDT_PICK; t ++ ) {
+    int i = bi[ t ];
+    if ( i < 0 ) break;
+    float w = bw[ t ] - floorW;
+    if ( w < 1e-6 ) continue;
+    vec4 q = vdtM[ i ] * vec4( vVdtPos, 1.0 );
+    vec2 uv = q.xy / q.w;
     vec2 s = vdtRect[ i ].xy + uv * vdtRect[ i ].zw;
     mat3 L = mat3( vdtM[ i ] );
     vec4 c = textureGrad( vdtAtlas, clamp( s, vdtRect[ i ].xy + 0.5 * vdtTexel, vdtRect[ i ].xy + vdtRect[ i ].zw - 0.5 * vdtTexel ), ( L * dPx ).xy * vdtRect[ i ].zw, ( L * dPy ).xy * vdtRect[ i ].zw );
@@ -215,7 +246,11 @@ const FRAG_OUT = `  {
 `;
 
 /** Patch MToon's shaders for VDT (N views). Throws when MToon's sources moved (a three-vrm upgrade). */
-export function vdtInject(shader: { vertexShader: string; fragmentShader: string }, N: number) {
+export function vdtInject(
+  shader: { vertexShader: string; fragmentShader: string },
+  N: number,
+  PICK: number = N
+) {
   const once = (
     src: string,
     find: string,
@@ -231,7 +266,13 @@ export function vdtInject(shader: { vertexShader: string; fragmentShader: string
   let f = shader.fragmentShader;
   v = once(v, 'void main() {', (x) => VERT_PARS + x, false, 'vertex');
   v = once(v, '#include <begin_vertex>', (x) => x + VERT_MAIN, false, 'vertex');
-  f = once(f, 'void main() {', (x) => FRAG_PARS(N) + x, false, 'fragment');
+  f = once(
+    f,
+    'void main() {',
+    (x) => FRAG_PARS(N, Math.max(1, Math.min(PICK, N))) + x,
+    false,
+    'fragment'
+  );
   f = once(f, '#include <alphatest_fragment>', () => FRAG_BAKED, false, 'fragment');
   f = once(
     f,
@@ -244,28 +285,29 @@ export function vdtInject(shader: { vertexShader: string; fragmentShader: string
   shader.fragmentShader = f;
 }
 
-function patch(m: Patchable, N: number, shared: Uniforms, own: Uniforms) {
+function patch(m: Patchable, N: number, shared: Uniforms, own: Uniforms, pick: number = N) {
   const base = m.onBeforeCompile;
   const baseKey = m.customProgramCacheKey;
+  const P = pick > 0 ? Math.min(pick, N) : N;
   m.onBeforeCompile = function (shader, renderer) {
     base.call(this, shader, renderer);
-    vdtInject(shader, N);
+    vdtInject(shader, N, P);
     Object.assign(shader.uniforms, shared, own);
   };
   m.customProgramCacheKey = function () {
-    return `${baseKey.call(this)}|vdt${N}`;
+    return `${baseKey.call(this)}|vdt${N}p${P}`;
   };
   // three keeps one uniforms object per material (its last compile): drop the cached programs so a
   // re-install never draws with stale textures
   m.dispose();
   m.needsUpdate = true;
-  PATCH.set(m, { N, shared, own, base, baseKey });
+  PATCH.set(m, { N, shared, own, base, baseKey, pick });
 }
 
 /** A clone of a VDT material gets the same patch, sharing the same textures. */
 export function vdtAdopt(src: Material, clone: Material) {
   const p = PATCH.get(src);
-  if (p) patch(clone as Patchable, p.N, p.shared, p.own);
+  if (p) patch(clone as Patchable, p.N, p.shared, p.own, p.pick);
 }
 
 function depthCamera(M: Matrix4, dmin: number, dmax: number) {
@@ -543,7 +585,7 @@ export function installViews(
       vdtOrder: { value: idx.map((_, j) => j) },
       vdtActive: { value: idx.length },
     };
-    patch(m, idx.length, shared, own);
+    patch(m, idx.length, shared, own, o.pick);
     patched.push({ m, views: idx.map((k) => views[k].name), follow: fb, own, idx });
   }
   for (const m of outlines)
