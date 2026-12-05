@@ -137,6 +137,7 @@ ARCH=$(uname -m); case $ARCH in amd64) ARCH=x86_64 ;; arm64) ARCH=aarch64 ;; esa
 [ $OS = macos ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] && ARCH=aarch64
 case $OS/$ARCH in   # the release archive for this machine ('' = none: build from a checkout)
   linux/x86_64|wsl/x86_64) PLAT=linux-x86_64 ;;
+  linux/aarch64|wsl/aarch64) PLAT=linux-aarch64 ;;   # Raspberry Pi OS (64-bit) and other arm64 Linux
   macos/aarch64) PLAT=macos-aarch64 ;;
   *) PLAT='' ;;
 esac

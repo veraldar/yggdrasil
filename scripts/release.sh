@@ -3,6 +3,7 @@
 #
 #   scripts/release.sh 0.9.0             build from HEAD (the tree must be clean), stage, sign
 #   scripts/release.sh 0.9.0 --no-build  re-stage + re-sign from the last build of this very HEAD
+#   scripts/release.sh 1.2.0 --no-arm64  skip the linux-aarch64 asset (cross-built in docker, ~4 min on a cold cache)
 #   scripts/release.sh 0.9.1 --mac-host mac   also build the macOS arm64 brain + node ON that Mac (ssh), pull
 #                                        them back, and sign them with the rest (the key never leaves here)
 #
@@ -28,6 +29,9 @@
 #   sni-443.py                              the :443 router trunk.sh --behind-proxy installs
 #   yggdrasil-VERSION-macos-aarch64.tar.gz  (--mac-host) a joined root on an Apple-silicon Mac: bin/ yggdrasil ·
 #       trunk-root, root/install/, trunk/scripts/root-dial.py, RELEASE, RELEASE-KEY.pub, allowed_signers
+#   yggdrasil-VERSION-linux-aarch64.tar.gz  a joined root on a Raspberry Pi / any arm64 Linux with glibc 2.31+
+#       (Pi OS Bullseye..Trixie 64-bit): the macOS layout (bin/ yggdrasil · trunk-root, root/install/, RELEASE …),
+#       cross-compiled in docker (gcc-aarch64-linux-gnu on rust:1-bullseye) and smoke-run under qemu-user
 #   Veraldar-Setup-VERSION.exe              the Windows installer (scripts/build-win.sh; embeds this join.sh)
 #   SHA256SUMS · SHA256SUMS.sig             an OpenSSH signature (ssh-keygen -Y sign -n yggdrasil-release)
 #
@@ -48,13 +52,14 @@ say()  { printf '\033[1m==>\033[0m %s\n' "$*"; }
 die()  { printf '\033[1;31mxx\033[0m  %s\n' "$*" >&2; exit 1; }
 warn() { printf '\033[1;33m!!\033[0m  %s\n' "$*" >&2; }
 
-VERSION='' DIRTY=0 BUILD=1 MAC_HOST=''
+VERSION='' DIRTY=0 BUILD=1 MAC_HOST='' ARM64=1
 while [ $# -gt 0 ]; do
   case $1 in
     --dirty) DIRTY=1 ;;
     --mac-host) [ -n "${2:-}" ] || die "--mac-host needs an ssh host"; MAC_HOST=$2; shift ;;
     --no-build) BUILD=0 ;;
-    -h|--help) sed -n '2,48p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --no-arm64) ARM64=0 ;;
+    -h|--help) sed -n '2,52p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) die "unknown option $1 (see --help)" ;;
     *) VERSION=${1#v} ;;
   esac
@@ -254,6 +259,41 @@ fi
 MAC_OK=0
 [ -x "$MAC/yggdrasil" ] && [ -x "$MAC/trunk-root" ] && [ "$(cat "$MAC/commit" 2>/dev/null)" = "$(cat "$CACHE/commit")" ] && MAC_OK=1
 
+# linux aarch64 (Raspberry Pi OS, any arm64 Linux with glibc 2.31+): the brain and the node's root build, cross-compiled
+# from the same sources in docker (Debian 11 + gcc-aarch64-linux-gnu: glibc 2.31 headers, so it runs on Debian 11..13).
+# Nothing but docker is new here; the smoke run uses the host's qemu-aarch64-static when there is one.
+A64=$CACHE/linux-aarch64 A64T=$CACHE/target-bullseye-arm64
+A64_IMAGE=ygg-release-build:bullseye-arm64
+if [ $BUILD = 1 ]; then rm -rf "$A64"; fi
+if [ $ARM64 = 1 ] && [ "$(cat "$A64/commit" 2>/dev/null)" != "$(cat "$CACHE/commit")" ]; then
+  [ -d "$SRC" ] || die "no sources for the linux-aarch64 build"
+  say "linux aarch64: yggdrasil + trunk (root build) — docker rust:1-bullseye + gcc-aarch64-linux-gnu"
+  rm -rf "$A64"; mkdir -p "$A64" "$A64T"
+  printf 'FROM rust:1-bullseye\nRUN apt-get update -qq && apt-get install -y -qq --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross >/dev/null && rm -rf /var/lib/apt/lists/* && rustup target add aarch64-unknown-linux-gnu\n' |
+    docker build -q -t "$A64_IMAGE" - >/dev/null || die "could not build the aarch64 cross image"
+  [ -e "$CACHE/build-env" ] || : >"$CACHE/build-env"
+  docker run --rm -v "$SRC:/src" -v "$CACHE/cargo:/usr/local/cargo/registry" -v "$A64T:/target" -v "$A64:/out" \
+    --env-file "$CACHE/build-env" -e CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
+    -e CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc -e AR_aarch64_unknown_linux_gnu=aarch64-linux-gnu-ar "$A64_IMAGE" bash -c "
+      set -e; rc=0
+      { (cd /src/root && cargo build --release --locked -q --target aarch64-unknown-linux-gnu --target-dir /target/root) &&
+        (cd /src/trunk && cargo build --release --locked -q --no-default-features --target aarch64-unknown-linux-gnu --target-dir /target/trunk-root) &&
+        cp /target/root/aarch64-unknown-linux-gnu/release/yggdrasil /out/yggdrasil &&
+        cp /target/trunk-root/aarch64-unknown-linux-gnu/release/trunk /out/trunk-root &&
+        aarch64-linux-gnu-strip /out/trunk-root &&
+        cp -a /usr/aarch64-linux-gnu /out/sysroot && rustc --version >/out/rustc-version; } || rc=\$?
+      chown -R $UIDGID /target /out /usr/local/cargo/registry; exit \$rc" || die "the linux-aarch64 cargo build failed"
+  for b in yggdrasil trunk-root; do
+    case $(file -b "$A64/$b") in
+      ELF\ 64-bit*ARM\ aarch64*) ;;
+      *) die "linux-aarch64 $b is not an ELF aarch64 binary: $(file -b "$A64/$b")" ;;
+    esac
+  done
+  cat "$CACHE/commit" >"$A64/commit"
+fi
+A64_OK=0
+[ $ARM64 = 1 ] && [ -x "$A64/yggdrasil" ] && [ -x "$A64/trunk-root" ] && [ "$(cat "$A64/commit" 2>/dev/null)" = "$(cat "$CACHE/commit")" ] && A64_OK=1
+
 # node: the newest 24.x (or NODE_VERSION), checked against nodejs.org's SHASUMS256.txt
 NODE_VERSION=${NODE_VERSION:-$(curl -fsSL https://nodejs.org/dist/index.json | python3 -c \
   'import json,sys; print(next(r["version"] for r in json.load(sys.stdin) if r["version"].startswith("v24.")))')}
@@ -363,6 +403,50 @@ built on macOS $(cat "$MAC/macos-version") arm64 with $(cat "$MAC/rustc-version"
 EOF
 fi
 
+# the linux-aarch64 stage: the same layout as the macOS one (a joined root: no app, no voice)
+ASTAGE=$CACHE/stage-linux-aarch64/yggdrasil-$VERSION
+rm -rf "$CACHE/stage-linux-aarch64"
+if [ $A64_OK = 1 ]; then
+  say "stage $ASTAGE (linux aarch64)"
+  mkdir -p "$ASTAGE"/{bin,root/install,trunk/scripts}
+  install -m 755 "$A64/yggdrasil" "$ASTAGE/bin/yggdrasil"
+  install -m 755 "$A64/trunk-root" "$ASTAGE/bin/trunk-root"
+  cp -a "$STAGE/root/install/." "$ASTAGE/root/install/"
+  install -m 755 "$STAGE/trunk/scripts/root-dial.py" "$ASTAGE/trunk/scripts/root-dial.py"
+  install -m 644 "$STAGE/LICENSE" "$STAGE/RELEASE-KEY.pub" "$STAGE/allowed_signers" "$ASTAGE/"
+  cat >"$ASTAGE/RELEASE" <<EOF
+yggdrasil $VERSION
+source $DESCRIBE (commit $(cat "$CACHE/commit"))
+built cross-compiled aarch64-unknown-linux-gnu on rust:1-bullseye (glibc 2.31: Debian 11+ / Raspberry Pi OS Bullseye..Trixie) with $(cat "$A64/rustc-version") (cargo --release; node: --no-default-features)
+EOF
+  # the glibc the arm64 binaries ask for must not exceed what the installers promise
+  for f in "$ASTAGE/bin/yggdrasil" "$ASTAGE/bin/trunk-root"; do
+    g=$(readelf --version-info "$f" 2>/dev/null | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -Vu | tail -1 || true)
+    [ -z "$g" ] || [ "$(printf '%s\n%s\n' "$g" "$MIN_GLIBC" | sort -V | tail -1)" = "$MIN_GLIBC" ] ||
+      die "linux-aarch64 ${f##*/} needs glibc $g, newer than the $MIN_GLIBC the installers promise"
+  done
+  # smoke: the binaries RUN (arm64 under qemu-user). Never the live environment: env -i, a scratch data dir, a free port.
+  if command -v qemu-aarch64-static >/dev/null; then
+    smoke=$(mktemp -d "$TMPDIR/a64smoke.XXXXXX"); port=$((20000 + RANDOM % 20000))
+    out=$(env -i PATH=/usr/bin:/bin qemu-aarch64-static -L "$A64/sysroot" "$ASTAGE/bin/trunk-root" 2>&1 || true)
+    case $out in *'usage (the root build)'*) ;; *) die "linux-aarch64 trunk-root did not run under qemu: ${out:0:200}" ;; esac
+    env -i PATH=/usr/bin:/bin HOME="$smoke" YGG_DATA_DIR="$smoke/data" YGG_LISTEN="127.0.0.1:$port" YGG_ROOT_NAME=a64smoke \
+      YGG_UPSTREAM_BASE_URL=http://127.0.0.1:9 YGG_UPSTREAM_STYLE=openai YGG_UPSTREAM_MODEL=none \
+      qemu-aarch64-static -L "$A64/sysroot" "$ASTAGE/bin/yggdrasil" >"$smoke/brain.log" 2>&1 &
+    spid=$!; ok=0
+    for _ in $(seq 1 60); do
+      if curl -fsS -m 2 "http://127.0.0.1:$port/root" -o "$smoke/root.json" 2>/dev/null; then ok=1; break; fi
+      kill -0 $spid 2>/dev/null || break; sleep 0.5
+    done
+    kill $spid 2>/dev/null || true; wait $spid 2>/dev/null || true
+    [ $ok = 1 ] || { tail -5 "$smoke/brain.log" >&2; die "linux-aarch64 yggdrasil did not answer GET /root under qemu"; }
+    say "linux-aarch64 smoke: trunk-root usage ok · yggdrasil under qemu answers GET /root: $(head -c 160 "$smoke/root.json")"
+    rm -rf "$smoke"
+  else
+    warn "no qemu-aarch64-static here: the linux-aarch64 binaries are not smoke-run (pacman -S qemu-user-static / apt install qemu-user-static)"
+  fi
+fi
+
 # ------------------------------------------------------------------------------- dist/VERSION
 say "dist $OUT"
 rm -rf "$OUT"; mkdir -p "$OUT"
@@ -380,6 +464,12 @@ if [ $MAC_OK = 1 ]; then
     gzip -n -6 >"$OUT/yggdrasil-$VERSION-macos-aarch64.tar.gz"
 else
   warn "no macOS asset in this release (build it with --mac-host <ssh host of an Apple-silicon Mac>)"
+fi
+if [ $A64_OK = 1 ]; then
+  tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$EPOCH" -C "$(dirname "$ASTAGE")" -cf - "yggdrasil-$VERSION" |
+    gzip -n -6 >"$OUT/yggdrasil-$VERSION-linux-aarch64.tar.gz"
+else
+  warn "no linux-aarch64 asset in this release (--no-arm64, or the build is not from this commit)"
 fi
 # Windows: the installer embeds this release's stamped join.sh, so it is built here, before SHA256SUMS is signed
 if [ -x "$ROOT/scripts/build-win.sh" ]; then
