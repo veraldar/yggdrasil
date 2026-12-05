@@ -28,6 +28,7 @@ import {
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { type GLTF, GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { type VRM, VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
+import { cellSwapNames } from './cells';
 
 export type LightSpec = {
   space: 'camera' | 'world';
@@ -98,6 +99,8 @@ export class VantaPlayer {
   light = new DirectionalLight(0xffffff, Math.PI);
   lightSpec: LightSpec = { ...DEFAULT_LIGHT };
   vrm: VRM | null = null;
+  /** expressions made binary because they swap face cells (cells.ts) */
+  cellSwaps: string[] = [];
   mixer: AnimationMixer | null = null;
   action: AnimationAction | null = null;
   springs = true;
@@ -175,6 +178,15 @@ export class VantaPlayer {
       o.frustumCulled = false;
     });
     if (vrm.lookAt) vrm.lookAt.autoUpdate = false; // we drive yaw/pitch (or the camera) ourselves
+    // face-cell swaps cannot blend: binary, so the mood fade swaps the cell at its middle (cells.ts)
+    this.cellSwaps = [];
+    for (const name of cellSwapNames(gltf.parser.json)) {
+      const x = vrm.expressionManager?.getExpression(name);
+      if (x) {
+        x.isBinary = true;
+        this.cellSwaps.push(name);
+      }
+    }
     this.vrm = vrm;
     this.scene.add(vrm.scene);
     this.mixer = new AnimationMixer(vrm.scene);
@@ -202,6 +214,7 @@ export class VantaPlayer {
       humanBones: Object.keys(vrm.humanoid?.humanBones ?? {}),
       springJoints: vrm.springBoneManager ? vrm.springBoneManager.joints.size : 0,
       materials: (vrm.materials ?? []).map((m) => m.name),
+      cellSwaps: this.cellSwaps,
     };
   }
 
