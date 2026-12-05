@@ -48,7 +48,7 @@ for _v in $(compgen -e | grep '^YGG_'); do unset "$_v"; done
 if [ -z "${RPU_IN_NS:-}" ]; then
   command -v unshare >/dev/null || { echo "needs unshare (util-linux)"; exit 2; }
   TMPDIR=${TMPDIR:-$HOME/.cache/trunk-v1/tmp/install}; mkdir -p "$TMPDIR"
-  W=$(mktemp -d "$TMPDIR/rootports.XXXXXX"); trap 'rm -rf "$W"' EXIT
+  W=$(mktemp -d "$TMPDIR/rootports.XXXXXX"); trap '[ -n "${RPU_KEEP:-}" ] || rm -rf "$W"' EXIT
   cp "${ROOT_SH:-$ROOT/root/install/root.sh}" "$W/root-new.sh"
   cp "${MODEL_STEP_SH:-$ROOT/root/install/model-step.sh}" "$W/model-step-new.sh"
   if [ -n "${OLD_ROOT_SH:-}" ]; then cp "$OLD_ROOT_SH" "$W/root-old.sh"
@@ -576,7 +576,7 @@ answers = [
 pid, fd = pty.fork()
 if pid == 0:
     os.execvpe("bash", ["bash", "-c", 'printf "" | exec bash "$1" --dir "$2" --trunk http://127.0.0.1:9 -y', "x", root_sh, d], env)
-buf, i, t0 = b"", 0, time.time()
+buf, i, t0, mark = b"", 0, time.time(), 0
 while time.time() - t0 < 120:
     r, _, _ = select.select([fd], [], [], 0.5)
     if r:
@@ -585,8 +585,10 @@ while time.time() - t0 < 120:
         if not chunk: break
         buf += chunk
         txt = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", buf.decode(errors="replace")).replace("\r", "")
-        if i < len(answers) and re.search(answers[i][0], txt[-300:]):
-            time.sleep(0.15); os.write(fd, answers[i][1].encode()); i += 1
+        # only OUTPUT AFTER the previous answer counts: a stale prompt still at the end of the buffer (a chunk that
+        # arrived before the re-ask) must not fire the next answer early, while the tty still echoes (the 12-05 flake)
+        if i < len(answers) and re.search(answers[i][0], txt[mark:][-300:]):
+            time.sleep(0.15); os.write(fd, answers[i][1].encode()); i += 1; mark = len(txt)
 _, st = os.waitpid(pid, 0)
 open(logp, "wb").write(buf)
 sys.exit(os.waitstatus_to_exitcode(st) if i == len(answers) else 99)
@@ -731,7 +733,7 @@ answers = [
 pid, fd = pty.fork()
 if pid == 0:
     os.execvpe("bash", ["bash", "-c", 'printf "" | exec bash "$1" --dir "$2" --trunk http://127.0.0.1:9 -y', "x", root_sh, d], env)
-buf, i, t0 = b"", 0, time.time()
+buf, i, t0, mark = b"", 0, time.time(), 0
 while time.time() - t0 < 120:
     r, _, _ = select.select([fd], [], [], 0.5)
     if r:
@@ -740,8 +742,10 @@ while time.time() - t0 < 120:
         if not chunk: break
         buf += chunk
         txt = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", buf.decode(errors="replace")).replace("\r", "")
-        if i < len(answers) and re.search(answers[i][0], txt[-300:]):
-            time.sleep(0.15); os.write(fd, answers[i][1].encode()); i += 1
+        # only OUTPUT AFTER the previous answer counts: a stale prompt still at the end of the buffer (a chunk that
+        # arrived before the re-ask) must not fire the next answer early, while the tty still echoes (the 12-05 flake)
+        if i < len(answers) and re.search(answers[i][0], txt[mark:][-300:]):
+            time.sleep(0.15); os.write(fd, answers[i][1].encode()); i += 1; mark = len(txt)
 _, st = os.waitpid(pid, 0)
 open(logp, "wb").write(buf)
 sys.exit(os.waitstatus_to_exitcode(st) if i == len(answers) else 99)
@@ -771,7 +775,7 @@ answers = [
 pid, fd = pty.fork()
 if pid == 0:
     os.execvpe("bash", ["bash", "-c", 'printf "" | exec bash "$1" --dir "$2" --trunk http://127.0.0.1:9 -y', "x", root_sh, d], env)
-buf, i, t0 = b"", 0, time.time()
+buf, i, t0, mark = b"", 0, time.time(), 0
 while time.time() - t0 < 120:
     r, _, _ = select.select([fd], [], [], 0.5)
     if r:
@@ -780,8 +784,10 @@ while time.time() - t0 < 120:
         if not chunk: break
         buf += chunk
         txt = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", buf.decode(errors="replace")).replace("\r", "")
-        if i < len(answers) and re.search(answers[i][0], txt[-300:]):
-            time.sleep(0.15); os.write(fd, answers[i][1].encode()); i += 1
+        # only OUTPUT AFTER the previous answer counts: a stale prompt still at the end of the buffer (a chunk that
+        # arrived before the re-ask) must not fire the next answer early, while the tty still echoes (the 12-05 flake)
+        if i < len(answers) and re.search(answers[i][0], txt[mark:][-300:]):
+            time.sleep(0.15); os.write(fd, answers[i][1].encode()); i += 1; mark = len(txt)
 _, st = os.waitpid(pid, 0)
 open(logp, "wb").write(buf)
 sys.exit(os.waitstatus_to_exitcode(st) if i == len(answers) else 99)
@@ -872,7 +878,7 @@ answers = [
 pid, fd = pty.fork()
 if pid == 0:
     os.execvpe("bash", ["bash", "-c", 'printf "" | exec bash "$1" --dir "$2" --trunk http://127.0.0.1:9 -y', "x", root_sh, d], env)
-buf, i, t0 = b"", 0, time.time()
+buf, i, t0, mark = b"", 0, time.time(), 0
 while time.time() - t0 < 120:
     r, _, _ = select.select([fd], [], [], 0.5)
     if r:
@@ -881,8 +887,10 @@ while time.time() - t0 < 120:
         if not chunk: break
         buf += chunk
         txt = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", buf.decode(errors="replace")).replace("\r", "")
-        if i < len(answers) and re.search(answers[i][0], txt[-300:]):
-            time.sleep(0.15); os.write(fd, answers[i][1].encode()); i += 1
+        # only OUTPUT AFTER the previous answer counts: a stale prompt still at the end of the buffer (a chunk that
+        # arrived before the re-ask) must not fire the next answer early, while the tty still echoes (the 12-05 flake)
+        if i < len(answers) and re.search(answers[i][0], txt[mark:][-300:]):
+            time.sleep(0.15); os.write(fd, answers[i][1].encode()); i += 1; mark = len(txt)
 _, st = os.waitpid(pid, 0)
 open(logp, "wb").write(buf)
 sys.exit(os.waitstatus_to_exitcode(st) if i == len(answers) else 99)
@@ -912,7 +920,7 @@ answers = [
 pid, fd = pty.fork()
 if pid == 0:
     os.execvpe("bash", ["bash", "-c", 'printf "" | exec bash "$1" --dir "$2" --trunk http://127.0.0.1:9 -y', "x", root_sh, d], env)
-buf, i, t0 = b"", 0, time.time()
+buf, i, t0, mark = b"", 0, time.time(), 0
 while time.time() - t0 < 120:
     r, _, _ = select.select([fd], [], [], 0.5)
     if r:
@@ -921,8 +929,10 @@ while time.time() - t0 < 120:
         if not chunk: break
         buf += chunk
         txt = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", buf.decode(errors="replace")).replace("\r", "")
-        if i < len(answers) and re.search(answers[i][0], txt[-300:]):
-            time.sleep(0.15); os.write(fd, answers[i][1].encode()); i += 1
+        # only OUTPUT AFTER the previous answer counts: a stale prompt still at the end of the buffer (a chunk that
+        # arrived before the re-ask) must not fire the next answer early, while the tty still echoes (the 12-05 flake)
+        if i < len(answers) and re.search(answers[i][0], txt[mark:][-300:]):
+            time.sleep(0.15); os.write(fd, answers[i][1].encode()); i += 1; mark = len(txt)
 _, st = os.waitpid(pid, 0)
 open(logp, "wb").write(buf)
 sys.exit(os.waitstatus_to_exitcode(st) if i == len(answers) else 99)
@@ -950,7 +960,7 @@ answers = [
 pid, fd = pty.fork()
 if pid == 0:
     os.execvpe("bash", ["bash", "-c", 'printf "" | exec bash "$1" --dir "$2" --trunk http://127.0.0.1:9 -y', "x", root_sh, d], env)
-buf, i, t0 = b"", 0, time.time()
+buf, i, t0, mark = b"", 0, time.time(), 0
 while time.time() - t0 < 120:
     r, _, _ = select.select([fd], [], [], 0.5)
     if r:
@@ -959,8 +969,10 @@ while time.time() - t0 < 120:
         if not chunk: break
         buf += chunk
         txt = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", buf.decode(errors="replace")).replace("\r", "")
-        if i < len(answers) and re.search(answers[i][0], txt[-300:]):
-            time.sleep(0.15); os.write(fd, answers[i][1].encode()); i += 1
+        # only OUTPUT AFTER the previous answer counts: a stale prompt still at the end of the buffer (a chunk that
+        # arrived before the re-ask) must not fire the next answer early, while the tty still echoes (the 12-05 flake)
+        if i < len(answers) and re.search(answers[i][0], txt[mark:][-300:]):
+            time.sleep(0.15); os.write(fd, answers[i][1].encode()); i += 1; mark = len(txt)
 _, st = os.waitpid(pid, 0)
 open(logp, "wb").write(buf)
 sys.exit(os.waitstatus_to_exitcode(st) if i == len(answers) else 99)

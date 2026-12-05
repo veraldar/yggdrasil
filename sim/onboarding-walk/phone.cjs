@@ -336,16 +336,19 @@ C.use = async (page, word, timeoutMs) => {
     await page.waitForFunction(() => !!document.querySelector('[data-testid="first-voice-na"], [data-testid="first-allow-mic"], [data-testid="first-ways"]'),
       null, { timeout: 8000 }).catch(() => {});
     await page.waitForTimeout(1500);   // the voice probe (GET /api/token) lands a moment after the card
-    result.voice_note = first(await page.getByTestId('first-voice-na').innerText().catch(() => ''), 200);
-    result.voice_lead = first(await page.getByTestId('voice-fix-lead').innerText().catch(() => ''), 200);
-    result.voice_fix = first(await page.getByTestId('voice-fix-cmd').innerText().catch(() => ''), 300);
-    result.card_state = await card.getAttribute('data-state').catch(() => '');
+    result.voice_note = first(await page.getByTestId('first-voice-na').innerText({ timeout: 1000 }).catch(() => ''), 200);
+    result.voice_lead = first(await page.getByTestId('voice-fix-lead').innerText({ timeout: 1000 }).catch(() => ''), 200);
+    result.voice_fix = first(await page.getByTestId('voice-fix-cmd').innerText({ timeout: 1000 }).catch(() => ''), 300);
+    result.card_state = await card.getAttribute('data-state', { timeout: 1000 }).catch(() => '');
     if (result.voice_note) await shot(page, 'voice-note');
     if (await card.isVisible().catch(() => false) && (await card.getAttribute('data-state')) === 'mic') {
       await page.getByTestId('first-allow-mic').click().catch(() => {});
     }
     const box = page.locator('textarea').first();
+    const tIn = Date.now();
     await box.waitFor({ state: 'visible', timeout: 15000 });
+    result.input_ms = Date.now() - tIn;   // the composer is usable this long after the card settled (voice never in its way)
+    log(`the composer is usable ${result.input_ms} ms after the card`);
     await box.fill(`Reply with exactly: ${word}`);
     await shot(page, 'typed');
     const tSend = Date.now();
