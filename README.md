@@ -114,7 +114,7 @@ Each machine runs one script from a signed release (`v0.9.2`). No Docker, no com
 | Run your own trunk on a VPS | [Your own trunk](./docs/own-trunk.md) |
 | Check security, trust boundaries & revocation | [Security model](./SECURITY.md) · [Pairing spec](./docs/spec-pairing.md) · [Multi-root join spec](./docs/spec-join.md) |
 | Configure voice & extensions | [Voice & TTS](./docs/tts-voice.md) · [Extensions protocol](./root/extensions/README.md) · [Plugins](./docs/plugins.md) |
-| Understand the architecture & releases | [Repo map](./docs/REPO-MAP.md) · [Coordinator model](./root/ROOT-COORD.md) · [Changelog](./VERSIONS.md) |
+| Understand the architecture & releases | [Coordinator model](./root/ROOT-COORD.md) · [Changelog](./VERSIONS.md) |
 
 ## Honest scope & verification
 
