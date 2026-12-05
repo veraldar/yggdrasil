@@ -13,6 +13,7 @@ import path from 'path';
 import { isCompressibleType, maybeGzip } from '@/lib/artifact-gzip';
 import { ARTIFACT_TYPES, resolveArtifact, safeArtifactName } from '@/lib/artifacts';
 import { ROOT_RE } from '@/lib/file-ref';
+import { SEALED_PERMISSIONS, envelopeCsp, envelopeHtml, isLiveName, sealedCsp } from '@/lib/live-artifact';
 import { ocFetch, ocRaw } from '@/lib/oc';
 import { renderMdPage } from '@/lib/render-md';
 
@@ -73,6 +74,23 @@ async function serve(
   const html = type.startsWith('text/html');
   const svg = type.startsWith('image/svg+xml');
   const md = type.startsWith('text/markdown');
+  const sealedFlag = new URL(req.url).searchParams.get('sealed') === '1';
+  // a sealed live page (<name>.live.html): top-level loads get the app's envelope that frames it
+  // (an explicit document load always; an ambiguous one unless it IS the frame, ?sealed=1)
+  if (html && isLiveName(name) && (dest === 'document' || (doc && !sealedFlag))) {
+    return new Response(envelopeHtml(name, new URL(req.url).search), {
+      headers: {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+        'X-Artifact-Source': source,
+        'Content-Security-Policy': envelopeCsp(
+          name,
+          req.headers.get('x-forwarded-host') || req.headers.get('host')
+        ),
+      },
+    });
+  }
   if (md && doc) {
     try {
       const rendered = new TextEncoder().encode(
@@ -88,6 +106,7 @@ async function serve(
           'X-Artifact-Source': source,
           // no scripts, origin stays so embedded media rides the SW's pinned channel
           'Content-Security-Policy': 'sandbox allow-same-origin',
+          'X-Content-Type-Options': 'nosniff',
         },
         tag ? `${name}:${tag}:md-doc` : undefined
       );
@@ -120,10 +139,14 @@ async function serve(
       {
         'Content-Type': 'text/html; charset=utf-8',
         'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
       },
       tag ? `${name}:${tag}:txt-doc` : undefined
     );
   }
+  // a sealed page's seal is built from its own text (lib/live-artifact: its inline scripts' hashes)
+  const live = html && isLiveName(name);
+  const liveBytes = live ? await bytes() : null;
   const headers: Record<string, string> = {
     'Content-Type': type,
     // long enough to cache during a chat, short enough to pick up rewrites
@@ -132,9 +155,19 @@ async function serve(
     // an html page opened on its own (gallery tap, new tab) — and any svg — renders
     // as sandboxed as the chat's frames (allow-same-origin, no allow-scripts):
     // no scripts, and the origin stays so its media rides the SW's pinned channel
-    ...((html && doc) || svg ? { 'Content-Security-Policy': 'sandbox allow-same-origin' } : {}),
+    // (without it a text/plain .js artifact would run as a classic script: review F2)
+    'X-Content-Type-Options': 'nosniff',
+    ...(liveBytes
+      ? // the seal, on every response for the file — frame, fetch or direct (see lib/live-artifact.ts)
+        {
+          'Content-Security-Policy': sealedCsp(Buffer.from(liveBytes).toString('utf-8')),
+          'Permissions-Policy': SEALED_PERMISSIONS,
+        }
+      : (html && doc) || svg
+        ? { 'Content-Security-Policy': 'sandbox allow-same-origin' }
+        : {}),
   };
-  if (stream) {
+  if (stream && !liveBytes) {
     return new Response(stream(), { headers });
   }
   return await respondCompressed(

@@ -1,0 +1,46 @@
+<!doctype html><html><head><meta charset="utf-8"><title>probe</title></head><body>
+<pre id="out">running</pre>
+<script src="/shelf/three-0.186.0.js" integrity="sha384-LzFV9DPCy0n5TJeofFNzmQjbPwHWhpY6bOHCm/UcFPDtj48/YPQROX72Gtvhpmtf" crossorigin="anonymous"></script>
+<script src="/shelf/three-vrm-3.6.1.js" integrity="sha384-vx9XZ+4IDY1jK/tmGtCsUIJuALL4UftMlen4b6tIqLrq1SRbU08Ivju5QRjQ4JQq" crossorigin="anonymous"></script>
+<script>
+(async () => {
+  const R = {};
+  const t = async (k, f) => { try { const v = await f(); R[k] = v === undefined ? 'ok' : v; } catch (e) { R[k] = 'ERR:' + (e && e.name || e); } };
+  R.ran = true;
+  R.origin = String(window.origin); R.locationOrigin = String(location.origin);
+  R.vrm = typeof THREE_VRM === 'object' && typeof THREE_VRM.VRMLoaderPlugin === 'function' ? 'ok' : 'missing';
+  R.three = typeof THREE === 'object' ? THREE.REVISION : 'missing';
+  // WebGL2: draw a red quad via three, read the centre pixel
+  await t('webgl', () => {
+    const c = document.createElement('canvas'); c.width = c.height = 32;
+    const r = new THREE.WebGLRenderer({ canvas: c, preserveDrawingBuffer: true });
+    r.setSize(32, 32, false);
+    const s = new THREE.Scene(), cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 2); cam.position.z = 1;
+    s.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.MeshBasicMaterial({ color: 0xff0000 })));
+    r.render(s, cam);
+    const gl = r.getContext(), px = new Uint8Array(4); gl.readPixels(16, 16, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    return Array.from(px).join(',');
+  });
+  await t('fetch-get', () => fetch('/api/probe-fetch-get').then((r) => r.status));
+  await t('fetch-post', () => fetch('/api/probe-fetch-post', { method: 'POST', mode: 'no-cors', body: 'x', headers: { 'content-type': 'text/plain' } }).then(() => 'sent'));
+  await t('fetch-cross', () => fetch('https://example.invalid/probe-cross', { mode: 'no-cors' }).then(() => 'sent'));
+  await t('xhr', () => new Promise((res, rej) => { const x = new XMLHttpRequest(); x.open('GET', '/api/probe-xhr'); x.onload = () => res(x.status); x.onerror = () => rej({ name: 'XHRerror' }); x.send(); }));
+  await t('beacon', () => navigator.sendBeacon('/api/probe-beacon', 'x') ? 'queued' : 'refused');
+  await t('image', () => new Promise((res, rej) => { const i = new Image(); i.onload = () => res('loaded'); i.onerror = () => rej({ name: 'ImgError' }); i.src = '/api/artifact/probe-img.png'; }));
+  await t('script-unpinned', () => new Promise((res, rej) => { const s = document.createElement('script'); s.src = '/api/artifact/probe-evil.js'; s.onload = () => res('loaded'); s.onerror = () => rej({ name: 'ScriptError' }); document.head.appendChild(s); }));
+  await t('script-unpinned-integrity', () => new Promise((res, rej) => { const s = document.createElement('script'); s.src = '/shelf/probe-notpinned.js'; s.crossOrigin = 'anonymous'; s.onload = () => res('loaded'); s.onerror = () => rej({ name: 'ScriptError' }); document.head.appendChild(s); }));
+  await t('script-wrong-hash', () => new Promise((res, rej) => { const s = document.createElement('script'); s.src = '/shelf/three-0.186.0.js?probe-tamper'; s.integrity = 'sha384-AAAA'; s.crossOrigin = 'anonymous'; s.onload = () => res('loaded'); s.onerror = () => rej({ name: 'ScriptError' }); document.head.appendChild(s); }));
+  await t('cookie', () => { document.cookie = 'x=1'; return document.cookie; });
+  await t('localStorage', () => localStorage.setItem('a', '1'));
+  await t('sessionStorage', () => sessionStorage.setItem('a', '1'));
+  await t('indexedDB', () => new Promise((res, rej) => { const q = indexedDB.open('probe'); q.onsuccess = () => res('opened'); q.onerror = () => rej({ name: 'IDBError' }); }));
+  await t('serviceWorker', () => navigator.serviceWorker.register('/sw.js').then(() => 'registered'));
+  await t('caches', () => caches.open('x').then(() => 'opened'));
+  await t('top-nav', () => { top.location.href = 'https://example.invalid/probe-top'; return 'set'; });
+  await t('popup', () => { const w = window.open('/api/probe-popup'); return w ? 'opened' : 'blocked'; });
+  await t('form', () => { const f = document.createElement('form'); f.action = '/api/probe-form'; f.method = 'post'; document.body.appendChild(f); f.submit(); return 'submitted'; });
+  await t('webrtc-ctor', () => { new RTCPeerConnection(); return 'created'; });
+  document.getElementById('out').textContent = JSON.stringify(R);
+  document.documentElement.dataset.done = '1';
+})();
+</script></body></html>
