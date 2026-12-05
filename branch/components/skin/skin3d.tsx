@@ -430,10 +430,18 @@ export default function Skin3D(props: Skin3DProps) {
         firstFrameMs = t0 ? Math.round(performance.now() - t0) : null;
         status('live');
         timers.push(setTimeout(() => diagMaybe('live'), DIAG_AFTER_MS));
+        // tests on a software renderer (SwiftShader: a real pack runs at ~2 fps there) hold the watchdog off
+        const watchdog = (() => {
+          try {
+            return localStorage.getItem('oz-skin3d-no-watchdog') !== '1';
+          } catch {
+            return true;
+          }
+        })();
         timers.push(
           setInterval(() => {
             const s = player?.stats();
-            if (!s || document.hidden || s.frames < 60 || s.fps_p5 == null) return;
+            if (!watchdog || !s || document.hidden || s.frames < 60 || s.fps_p5 == null) return;
             lowFps = s.fps_p5 < FPS_FLOOR ? lowFps + 1 : 0;
             if (lowFps >= 2) fail(`slow fps_p5=${s.fps_p5}`);
           }, 5000)

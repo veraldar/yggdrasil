@@ -24,6 +24,21 @@ const FILMS_PACK = process.env.SKIN3D_FILMS_PACK || '';
 /** a pack with parts (tools/testpack-parts.mjs: a body VRM, heads a/b, a dark "test" hair; defaults
  *  head a, no hair) */
 const PARTS_PACK = process.env.SKIN3D_PARTS_PACK || '';
+/** the parts pack's own description (its ids and defaults): the synthetic test pack, or a real one
+ *  (tools/pack.mjs --part …), whose tests are generic (chips from its ids, pixel changes) */
+type PartsSrc = {
+  skin: string;
+  parts: {
+    head?: Record<string, string>;
+    hair?: Record<string, string>;
+    face?: Record<string, string | object>;
+    defaults?: { head?: string | null; hair?: string | null; face?: string | null };
+  };
+};
+const partsSrc: PartsSrc | null = PARTS_PACK
+  ? JSON.parse(fs.readFileSync(PARTS_PACK, 'utf8'))
+  : null;
+const SYNTH_PARTS = partsSrc?.skin === 'vanta3d-parts-test';
 const pack = (...a: string[]) =>
   execFileSync(
     process.execPath,
@@ -111,7 +126,16 @@ test('a pack installed: poster first, then the 3D fades in; diag line; SW cache;
     fs.writeFileSync(path.join(dir, 'broken.vrm'), Buffer.from('not a vrm at all'));
     fs.writeFileSync(
       path.join(dir, 'pack.src.json'),
-      JSON.stringify({ ...src, skin: 'broken-test', model: 'broken.vrm', clips: undefined })
+      // posters + 2D loops + a broken model only (a real pack's views, parts and films stay out)
+      JSON.stringify({
+        ...src,
+        skin: 'broken-test',
+        model: 'broken.vrm',
+        clips: undefined,
+        views: undefined,
+        parts: undefined,
+        face_films: undefined,
+      })
     );
     pack('install', path.join(dir, 'pack.src.json'), '--over-budget');
     await page.goto('about:blank');
@@ -302,6 +326,8 @@ test("parts: the composer offers the pack's parts, a tap swaps the hair live and
     'SKIN3D_PARTS_PACK not set (tools/testpack-parts.mjs in the private repo)'
   );
   pack('install', PARTS_PACK, '--over-budget');
+  // a real pack runs at a few fps on SwiftShader: hold the frame-rate watchdog off (it would fall to 2D)
+  await page.addInitScript(() => localStorage.setItem('oz-skin3d-no-watchdog', '1'));
   await request.put('/api/skin/parts', { data: {} });
   expect((await (await request.get('/api/skin')).json()).parts).toEqual({});
   // canvas snapshots (kept here: a reload clears the page); a diff counts pixels moved > 40 levels
@@ -354,8 +380,18 @@ test("parts: the composer offers the pack's parts, a tap swaps the hair live and
   await page.goto('/skin');
   const slot = page.getByTestId('skin-slot');
   await expect(slot).toHaveAttribute('data-skin', 'live', { timeout: 120_000 });
-  await expect(page.getByTestId('skin-part-hair').getByRole('button')).toHaveText(['none', 'test']);
-  await expect(page.getByTestId('skin-part-head').getByRole('button')).toHaveText(['a', 'b']);
+  const P = partsSrc!.parts;
+  const hairIds = Object.keys(P.hair ?? {});
+  const headIds = Object.keys(P.head ?? {});
+  const defHead = P.defaults?.head ?? null;
+  const defFace = P.defaults?.face ?? null;
+  // the tap: a hair when the pack wears none by default, else none
+  const tapHair = P.defaults?.hair ? null : hairIds[0];
+  await expect(page.getByTestId('skin-part-hair').getByRole('button')).toHaveText([
+    'none',
+    ...hairIds,
+  ]);
+  await expect(page.getByTestId('skin-part-head').getByRole('button')).toHaveText(headIds);
   await page.waitForTimeout(500);
   await snap('a0');
   await page.waitForTimeout(500);
@@ -364,7 +400,10 @@ test("parts: the composer offers the pack's parts, a tap swaps the hair live and
   const saved = page.waitForResponse(
     (r) => r.url().includes('/api/skin/parts') && r.request().method() === 'PUT'
   );
-  await page.getByTestId('skin-part-hair').getByRole('button', { name: 'test' }).click();
+  await page
+    .getByTestId('skin-part-hair')
+    .getByRole('button', { name: tapHair ?? 'none', exact: true })
+    .click();
   expect((await saved).ok()).toBe(true);
   // the click scrolled the chip into view: back to the top, so the canvas sits where a reload puts it
   // (a few CSS px at a 2.625 device ratio shift its screenshot by a device pixel)
@@ -376,12 +415,17 @@ test("parts: the composer offers the pack's parts, a tap swaps the hair live and
   test
     .info()
     .annotations.push({ type: 'changed px', description: `still ${still}, hair on ${changed}` });
-  expect(still).toBeLessThan(20);
-  expect(changed).toBeGreaterThan(150);
+  if (SYNTH_PARTS) {
+    expect(still).toBeLessThan(20);
+    expect(changed).toBeGreaterThan(150);
+  } else {
+    // a real pack moves (its idle loop): the swap must stand well above that motion
+    expect(changed).toBeGreaterThan(Math.max(150, 4 * still));
+  }
   expect((await (await request.get('/api/skin')).json()).parts).toEqual({
-    head: 'a',
-    hair: 'test',
-    face: null,
+    head: defHead,
+    hair: tapHair,
+    face: defFace,
   });
   // a reload wears the saved pick (the same picture); the diag line names the parts
   await page.goto('about:blank');
@@ -391,7 +435,8 @@ test("parts: the composer offers the pack's parts, a tap swaps the hair live and
   await snap('reloaded');
   const reloaded = await diff('hair', 'reloaded');
   test.info().annotations.push({ type: 'reload px', description: `${reloaded}` });
-  expect(reloaded).toBeLessThan(30);
+  // the same picture (a real pack's idle loop moves on: there the saved pick and the diag line say it)
+  if (SYNTH_PARTS) expect(reloaded).toBeLessThan(30);
   await page.evaluate(() => {
     Object.defineProperty(document, 'hidden', { value: true, configurable: true });
     document.dispatchEvent(new Event('visibilitychange'));
@@ -403,12 +448,14 @@ test("parts: the composer offers the pack's parts, a tap swaps the hair live and
       .join('\n')
   );
   test.info().annotations.push({ type: 'skin3d', description: line });
-  expect(line).toContain('parts=head:a,hair:test,face:-');
+  expect(line).toContain(
+    `parts=head:${defHead ?? '-'},hair:${tapHair ?? '-'},face:${defFace ?? '-'}`
+  );
   await request.put('/api/skin/parts', { data: {} });
   pack('off');
 });
 
-test('a rigged face part (plan rev 3): picked on the root, its own expressions take the [mood] tags; plate goes back', async ({
+test('a rigged face part (plan rev 3): picked on the root, its own expressions take the [mood] tags; plate goes back; its extras load lazily', async ({
   page,
   request,
 }) => {
@@ -416,19 +463,31 @@ test('a rigged face part (plan rev 3): picked on the root, its own expressions t
     !PARTS_PACK,
     'SKIN3D_PARTS_PACK not set (tools/testpack-parts.mjs in the private repo)'
   );
+  const P = partsSrc!.parts;
+  const faceIds = Object.keys(P.face ?? {});
+  // the rigged face: a part file (a films face is {bundle, strips})
+  const rigId = faceIds.find((id) => typeof P.face![id] === 'string')!;
+  test.skip(!rigId, 'the parts pack has no rigged face');
   pack('install', PARTS_PACK, '--over-budget');
-  // the rig's face quad: base cream (235,215,190), its happy cell yellow (240,215,30); counted on the canvas
-  const count = async (chain: string, t: number) => {
+  await page.addInitScript(() => localStorage.setItem('oz-skin3d-no-watchdog', '1'));
+  const grab = async (chain: string, waitFor?: string) => {
     await page.goto('about:blank');
-    await page.goto(`/skin?t=${t}#chain=${chain}`);
+    const got = waitFor
+      ? page.waitForResponse((r) => r.url().includes(waitFor), { timeout: 60_000 })
+      : null;
+    await page.goto(`/skin?t=1#chain=${chain}`);
     await expect(page.getByTestId('skin-slot')).toHaveAttribute('data-skin', 'live', {
       timeout: 120_000,
     });
-    await page.waitForTimeout(600);
-    const shot = (await page.getByTestId('skin3d-canvas').screenshot()).toString('base64');
-    return page.evaluate(async (b64) => {
+    if (got) await got;
+    await page.waitForTimeout(1200);
+    return (await page.getByTestId('skin3d-canvas').screenshot()).toString('base64');
+  };
+  /** per shot: [pixels like the synthetic rig's yellow happy cell, its cream base, its cyan extra] */
+  const colours = (b64: string) =>
+    page.evaluate(async (x) => {
       const img = new Image();
-      img.src = `data:image/png;base64,${b64}`;
+      img.src = `data:image/png;base64,${x}`;
       await img.decode();
       const c = document.createElement('canvas');
       c.width = img.width;
@@ -438,78 +497,103 @@ test('a rigged face part (plan rev 3): picked on the root, its own expressions t
       const d = g.getImageData(0, 0, img.width, img.height).data;
       let yellow = 0;
       let cream = 0;
+      let cyan = 0;
       for (let i = 0; i < d.length; i += 4) {
         if (d[i] > 170 && d[i + 1] > 150 && d[i + 2] < 90) yellow++;
         if (d[i] > 170 && d[i + 1] > 150 && d[i + 2] > 120 && d[i] > d[i + 2] + 25) cream++;
+        if (d[i] < 80 && d[i + 1] > 170 && d[i + 2] > 190) cyan++;
       }
-      return { yellow, cream };
-    }, shot);
-  };
-  await request.put('/api/skin/parts', { data: { face: 'rig' } });
+      return { yellow, cream, cyan };
+    }, b64);
+  /** pixels moved > 40 levels between two shots */
+  const moved = (a: string, b: string) =>
+    page.evaluate(
+      async ([x, y]) => {
+        const px = async (b64: string) => {
+          const img = new Image();
+          img.src = `data:image/png;base64,${b64}`;
+          await img.decode();
+          const c = document.createElement('canvas');
+          c.width = img.width;
+          c.height = img.height;
+          const g = c.getContext('2d')!;
+          g.drawImage(img, 0, 0);
+          return g.getImageData(0, 0, img.width, img.height).data;
+        };
+        const A = await px(x);
+        const B = await px(y);
+        let n = 0;
+        for (let i = 0; i < Math.min(A.length, B.length); i += 4)
+          if (
+            Math.max(
+              Math.abs(A[i] - B[i]),
+              Math.abs(A[i + 1] - B[i + 1]),
+              Math.abs(A[i + 2] - B[i + 2])
+            ) > 40
+          )
+            n++;
+        return n;
+      },
+      [a, b] as const
+    );
+  await request.put('/api/skin/parts', { data: { face: rigId } });
   await page.goto('/skin');
-  await expect(page.getByTestId('skin-part-face').getByRole('button')).toHaveText(['plate', 'rig']);
-  const calm = await count('calm/idle', 1);
-  const happy = await count('happy/idle', 1);
+  await expect(page.getByTestId('skin-part-face').getByRole('button')).toHaveText([
+    'plate',
+    ...faceIds,
+  ]);
+  const calm = await grab('calm/idle');
+  const happy = await grab('happy/idle');
   await request.put('/api/skin/parts', { data: { face: null } });
-  const plate = await count('happy/idle', 1);
+  const plate = await grab('happy/idle');
+  const tagMoved = await moved(calm, happy);
+  const plateMoved = await moved(happy, plate);
   test.info().annotations.push({
-    type: 'yellow / cream px',
-    description: `rig calm ${JSON.stringify(calm)}, rig happy ${JSON.stringify(happy)}, plate happy ${JSON.stringify(plate)}`,
+    type: 'face',
+    description: `${rigId}: calm → happy moves ${tagMoved} px; rig → plate (happy) ${plateMoved} px`,
   });
-  expect(calm.cream).toBeGreaterThan(300); // the rig's base cell
-  expect(calm.yellow).toBeLessThan(20);
-  expect(happy.yellow).toBeGreaterThan(300); // [happy] → the rig's own happy expression (its cell)
-  expect(plate.yellow).toBeLessThan(20); // face null: the head's own plate, no rig
-  // the rig's lazy extras (face.rig.extras.json): greed's strip is fetched only when greed first shows,
-  // then paints the rig cyan (20,210,230); calm never fetches it
-  await request.put('/api/skin/parts', { data: { face: 'rig' } });
+  if (SYNTH_PARTS) {
+    // the synthetic rig: base cream (235,215,190), its happy cell yellow (240,215,30)
+    const [c, h, pl] = [await colours(calm), await colours(happy), await colours(plate)];
+    expect(c.cream).toBeGreaterThan(300);
+    expect(c.yellow).toBeLessThan(20);
+    expect(h.yellow).toBeGreaterThan(300); // [happy] → the rig's own happy expression (its cell)
+    expect(pl.yellow).toBeLessThan(20); // face null: the head's own plate, no rig
+  } else {
+    expect(tagMoved).toBeGreaterThan(20); // [happy] changes the face
+    expect(plateMoved).toBeGreaterThan(20); // the plate is another face
+  }
+  // the rig's lazy extras (<face file>.extras.json): an extra face's strip is fetched only when that face
+  // first shows; calm never fetches it
+  const faceFile = path.join(path.dirname(PARTS_PACK), P.face![rigId] as string);
+  const exFile = faceFile.replace(/\.(vrm|glb)$/i, '.extras.json');
+  if (!fs.existsSync(exFile))
+    return void test.info().annotations.push({ type: 'extras', description: 'none' });
+  const ex = JSON.parse(fs.readFileSync(exFile, 'utf8')) as {
+    films: Record<string, { strip: string }>;
+  };
+  const extra = 'greed' in ex.films ? 'greed' : Object.keys(ex.films)[0];
   const strip = crypto
     .createHash('sha256')
-    .update(fs.readFileSync(path.join(path.dirname(PARTS_PACK), 'face.rig.extras.greed.webp')))
+    .update(fs.readFileSync(path.join(path.dirname(exFile), ex.films[extra].strip)))
     .digest('hex');
+  await request.put('/api/skin/parts', { data: { face: rigId } });
   const asked: string[] = [];
   page.on('request', (r) => {
     if (r.url().includes(strip)) asked.push(r.url());
   });
-  const cyan = async (chain: string, strip_?: string) => {
-    await page.goto('about:blank');
-    // the lazy strip: wait for it to arrive (a fixed wait lost the race on a loaded machine)
-    const got = strip_
-      ? page.waitForResponse((r) => r.url().includes(strip_), { timeout: 60_000 })
-      : null;
-    await page.goto(`/skin?t=1#chain=${chain}`);
-    await expect(page.getByTestId('skin-slot')).toHaveAttribute('data-skin', 'live', {
-      timeout: 120_000,
-    });
-    if (got) await got;
-    await page.waitForTimeout(1200);
-    const shot = (await page.getByTestId('skin3d-canvas').screenshot()).toString('base64');
-    return page.evaluate(async (b64) => {
-      const img = new Image();
-      img.src = `data:image/png;base64,${b64}`;
-      await img.decode();
-      const c = document.createElement('canvas');
-      c.width = img.width;
-      c.height = img.height;
-      const g = c.getContext('2d')!;
-      g.drawImage(img, 0, 0);
-      const d = g.getImageData(0, 0, img.width, img.height).data;
-      let n = 0;
-      for (let i = 0; i < d.length; i += 4) if (d[i] < 80 && d[i + 1] > 170 && d[i + 2] > 190) n++;
-      return n;
-    }, shot);
-  };
-  const calmCyan = await cyan('calm/idle');
+  const calm2 = await grab('calm/idle');
   const calmAsked = asked.length;
-  const greedCyan = await cyan('greed/idle', strip);
+  const shown = await grab(`${extra}/idle`, strip);
+  const extraMoved = await moved(calm2, shown);
   test.info().annotations.push({
     type: 'extras',
-    description: `calm: cyan ${calmCyan}, strip asked ${calmAsked}; greed: cyan ${greedCyan}, strip asked ${asked.length}`,
+    description: `${extra}: strip asked ${calmAsked} under calm, ${asked.length} once it shows; calm → ${extra} moves ${extraMoved} px`,
   });
   expect(calmAsked).toBe(0);
-  expect(calmCyan).toBeLessThan(20);
   expect(asked.length).toBeGreaterThan(0);
-  expect(greedCyan).toBeGreaterThan(300);
+  if (SYNTH_PARTS) expect((await colours(shown)).cyan).toBeGreaterThan(300);
+  else expect(extraMoved).toBeGreaterThan(20);
   await request.put('/api/skin/parts', { data: {} });
   pack('off');
 });
