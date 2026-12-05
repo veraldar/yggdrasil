@@ -16,6 +16,7 @@ import {
   faceWeights,
   packUrl,
   resolveParts,
+  tagTable,
 } from '@/lib/skin3d/pack';
 import { VantaPlayer } from '@/lib/skin3d/player';
 import { type ClipLib, type Route, clipLib, route } from '@/lib/skin3d/router';
@@ -217,6 +218,12 @@ export default function Skin3D(props: Skin3DProps) {
       await p.load(packUrl(pack.model), { signal: ac.signal });
       if (disposed || fell) return;
       let known = new Set(p.describe().expressions);
+      // the tag table for the face that is on (the pack's own, else derived from the face's names)
+      let live = { ...pack, expressions: tagTable(pack, (n) => known.has(n)) };
+      const refreshKnown = () => {
+        known = new Set([...p.describe().expressions, ...(p.faces?.faces ?? [])]);
+        live = { ...pack, expressions: tagTable(pack, (n) => known.has(n)) };
+      };
       // the face films (bundle now; each strip when its face first shows, the atlas cell until then)
       const filmUrls = new Map<string, string>();
       const filmLoading = new Set<string>();
@@ -239,14 +246,20 @@ export default function Skin3D(props: Skin3DProps) {
             diag('films', String((e as Error)?.message || e).slice(0, 80));
           }
         }
-        known = new Set([...p.describe().expressions, ...p.faces.faces]);
+        refreshKnown();
       };
       // the parts (plan rev 2 §7): the user's pick or the pack's defaults; a change swaps only that slot
-      const wearing: { head?: string | null; hair?: string | null; face?: string | null } = {};
+      const wearing: {
+        head?: string | null;
+        hair?: string | null;
+        face?: string | null;
+        films?: string | null;
+      } = {};
       const applyParts = async () => {
         const r = resolveParts(pack, latest.current.parts);
-        for (const slot of ['head', 'hair'] as const) {
-          const file = r[slot].file;
+        const want = { head: r.head.file, hair: r.hair.file, face: r.face.rig };
+        for (const slot of ['head', 'hair', 'face'] as const) {
+          const file = want[slot];
           const key = file?.hash ?? null;
           if (key === wearing[slot]) continue;
           try {
@@ -259,10 +272,11 @@ export default function Skin3D(props: Skin3DProps) {
           if (disposed || fell) return;
         }
         const fkey = r.face.file?.bundle.hash ?? null;
-        if (fkey !== wearing.face) {
+        if (fkey !== wearing.films) {
           await setFace(r.face.file);
-          wearing.face = fkey;
+          wearing.films = fkey;
         }
+        refreshKnown(); // a rigged face brings its own expression names
         partsLine = `head:${r.head.id ?? '-'},hair:${r.hair.id ?? '-'},face:${r.face.id ?? '-'}`;
       };
       await applyParts();
@@ -385,7 +399,7 @@ export default function Skin3D(props: Skin3DProps) {
           drive(body, segs, !bodyRoute || local >= bodyRoute.settle);
         }
         // faces only: talking stays the 2D films' job (owner, 12-05), so no mouth morph is driven
-        p.setExpressions(faceWeights(pack, face, (n) => known.has(n), faces));
+        p.setExpressions(faceWeights(live, face, (n) => known.has(n), faces));
         loadFilms();
       };
       p.onFrame = () => {

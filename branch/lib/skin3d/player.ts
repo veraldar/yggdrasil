@@ -544,6 +544,7 @@ export class VantaPlayer {
    *  name, or null to take the slot off; the other parts stay; the drawn views are put on again. */
   async setPart(slot: PartSlot, src: string | ArrayBuffer | GLTF | null, signal?: AbortSignal) {
     if (!PART_SLOTS.includes(slot)) throw new Error(`parts: slot ${slot}`);
+    if (src == null && !this.parts[slot]) return null; // nothing on, nothing to take off
     const gltf =
       src == null
         ? null

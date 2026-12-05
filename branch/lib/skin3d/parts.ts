@@ -5,14 +5,28 @@
  *  stand for the body's raw bone; each skinned mesh gets a skeleton of those bones (own inverse binds
  *  kept) and moves to the body's root; the part's own nodes under such a node (hair chain, colliders,
  *  ornaments) move under the body bone; VRMC_springBone joints join the body's spring manager; a
- *  material named "Face" joins the face plate. Detaching removes all of it. The private repo's
+ *  material named "Face" joins the face plate; a part's VRM expressions (a rigged face, plan rev 3)
+ *  join the body's expression manager, replacing the body's of the same names while it is on, so the
+ *  [mood] tags and clips that address expressions by name drive whichever face is on. A VRM part binds
+ *  through its own humanoid map, a plain glTF through node names. Detaching removes all of it and puts
+ *  the body's replaced expressions back. The private repo's
  *  renderer runs the same code (3d/runtime/player/parts.js; contract in its PARTS.md). Lazy chunk. */
-import { type Material, type Object3D, Skeleton, type SkinnedMesh, Vector3 } from 'three';
+import {
+  type AnimationMixer,
+  type Material,
+  type Object3D,
+  Skeleton,
+  type SkinnedMesh,
+  Vector3,
+} from 'three';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { type GLTF, GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import {
   MToonMaterialLoaderPlugin,
   type VRM,
+  type VRMExpression,
+  VRMExpressionLoaderPlugin,
+  VRMExpressionManager,
   type VRMHumanBoneName,
   type VRMSpringBoneJoint,
   VRMSpringBoneLoaderPlugin,
@@ -21,7 +35,7 @@ import {
 } from '@pixiv/three-vrm';
 import type { FacesHandle } from './faces';
 
-export const PART_SLOTS = ['head', 'hair'] as const;
+export const PART_SLOTS = ['head', 'hair', 'face'] as const;
 export type PartSlot = (typeof PART_SLOTS)[number];
 export type PartInfo = {
   slot: PartSlot;
@@ -32,23 +46,48 @@ export type PartInfo = {
   spring_joints: number;
   colliders: number;
   face_plates: string[];
+  expressions: number;
+  replaced: string[];
 };
 export type PartHandle = { info: PartInfo; detach(): void };
-type Host = { vrm: VRM | null; faces: FacesHandle | null };
+type Host = { vrm: VRM | null; faces: FacesHandle | null; mixer: AnimationMixer | null };
 const FACE_MATERIAL = /^face$/i;
 
-/** a part file (URL or ArrayBuffer) → the parsed glTF, with MToon materials and its spring bones */
+/** a part file (URL or ArrayBuffer) → the parsed glTF, with MToon materials, its spring bones, its
+ *  VRM expressions and, for a VRM, its humanoid map (userData.vantaHumanoid: node → bone name) */
 export async function loadPart(src: string | ArrayBuffer, signal?: AbortSignal): Promise<GLTF> {
   const loader = new GLTFLoader();
   loader.setMeshoptDecoder(MeshoptDecoder);
   loader.register((parser) => new MToonMaterialLoaderPlugin(parser));
   loader.register((parser) => new VRMSpringBoneLoaderPlugin(parser));
+  loader.register((parser) => new VRMExpressionLoaderPlugin(parser));
+  let gltf: GLTF;
   if (typeof src === 'string') {
     const res = await fetch(src, { signal });
     if (!res.ok) throw new Error(`part ${res.status}`);
-    return loader.parseAsync(await res.arrayBuffer(), src.replace(/[^/]*$/, ''));
-  }
-  return loader.parseAsync(src, '');
+    gltf = await loader.parseAsync(await res.arrayBuffer(), src.replace(/[^/]*$/, ''));
+  } else gltf = await loader.parseAsync(src, '');
+  gltf.userData.vantaHumanoid = await humanoidOf(gltf);
+  return gltf;
+}
+
+/** VRM 1.0 (VRMC_vrm.humanoid.humanBones {name: {node}}) or 0.x (VRM.humanoid.humanBones
+ *  [{bone, node}]) → node → bone name */
+async function humanoidOf(gltf: GLTF): Promise<Map<Object3D, string>> {
+  type Ext = {
+    VRMC_vrm?: { humanoid?: { humanBones?: Record<string, { node?: number }> } };
+    VRM?: { humanoid?: { humanBones?: { bone: string; node?: number }[] } };
+  };
+  const ext = (gltf.parser.json.extensions ?? {}) as Ext;
+  const v1 = ext.VRMC_vrm?.humanoid?.humanBones;
+  const pairs: [string, number | undefined][] = v1
+    ? Object.entries(v1).map(([name, b]) => [name, b?.node])
+    : (ext.VRM?.humanoid?.humanBones ?? []).map((b) => [b.bone, b.node]);
+  const map = new Map<Object3D, string>();
+  for (const [name, node] of pairs)
+    if (Number.isInteger(node))
+      map.set((await gltf.parser.getDependency('node', node as number)) as Object3D, name);
+  return map;
 }
 
 /** Attach a parsed part to the body (at rest). */
@@ -67,12 +106,14 @@ export function attachPart(host: Host, gltf: GLTF, slot: PartSlot): PartHandle {
   gltf.scene.updateMatrixWorld(true);
   vrm.scene.updateMatrixWorld(true);
 
+  // by the part's humanoid map, else by node name
+  const human = (gltf.userData.vantaHumanoid as Map<Object3D, string> | undefined) ?? new Map();
   const mapped = new Map<Object3D, Object3D>();
   let bindDelta = 0;
   const a = new Vector3();
   const b = new Vector3();
   gltf.scene.traverse((o) => {
-    const bone = byName.get((o.name || '').toLowerCase());
+    const bone = byName.get((human.get(o) ?? o.name ?? '').toLowerCase());
     if (!bone || o === gltf.scene) return;
     mapped.set(o, bone);
     bindDelta = Math.max(bindDelta, o.getWorldPosition(a).distanceTo(bone.getWorldPosition(b)));
@@ -98,8 +139,10 @@ export function attachPart(host: Host, gltf: GLTF, slot: PartSlot): PartHandle {
       bone.add(c);
       added.push(c);
     }
+  const pem = gltf.userData.vrmExpressionManager as VRMExpressionManager | null | undefined;
+  const partExprs: VRMExpression[] = pem ? pem.expressions : [];
   for (const c of [...gltf.scene.children]) {
-    if (mapped.has(c)) continue;
+    if (mapped.has(c) || partExprs.includes(c as VRMExpression)) continue;
     let holdsMapped = false;
     c.traverse((o) => {
       if (mapped.has(o)) holdsMapped = true;
@@ -114,10 +157,16 @@ export function attachPart(host: Host, gltf: GLTF, slot: PartSlot): PartHandle {
       const m = x as Object3D & { isMesh?: boolean; material: Material | Material[] };
       if (m.isMesh) {
         m.frustumCulled = false;
-        m.userData.vantaPart = slot; // views.ts: a part the drawn views do not paint is no occluder
+        m.userData.vantaPart = slot; // views.ts: a hair the drawn views do not paint is no occluder
         meshes.push(m);
       }
     });
+  // the part's MToon materials join vrm.materials while it is on (VRM.update calls their update())
+  const vmats = (vrm as { materials?: Material[] }).materials;
+  const partMats = [
+    ...new Set(meshes.flatMap((m) => ([] as Material[]).concat(m.material))),
+  ].filter((m) => (m as Material & { isMToonMaterial?: boolean }).isMToonMaterial);
+  if (Array.isArray(vmats)) for (const m of partMats) if (!vmats.includes(m)) vmats.push(m);
 
   const sbm = gltf.userData.vrmSpringBoneManager as VRMSpringBoneManager | null | undefined;
   const joints: VRMSpringBoneJoint[] = sbm ? [...sbm.joints] : [];
@@ -142,6 +191,36 @@ export function attachPart(host: Host, gltf: GLTF, slot: PartSlot): PartHandle {
         faceMats.push(mat);
   for (const mat of faceMats) host.faces?.attachMaterial(mat);
 
+  // expressions (a rigged face): into the body's manager, replacing the body's of the same names
+  const replaced: [VRMExpression, Object3D | null][] = [];
+  let ownManager = false;
+  const uncache = () => {
+    const mx = host.mixer;
+    if (mx) mx.uncacheRoot(mx.getRoot() as Object3D); // clips bound before re-bind to the faces now on
+  };
+  if (partExprs.length) {
+    if (!vrm.expressionManager) {
+      (vrm as { expressionManager?: VRMExpressionManager }).expressionManager =
+        new VRMExpressionManager();
+      ownManager = true;
+    }
+    const em = vrm.expressionManager!;
+    for (const ex of partExprs) {
+      const prev = em.getExpression(ex.expressionName);
+      if (prev) {
+        prev.weight = 0;
+        prev.clearAppliedWeight();
+        em.unregisterExpression(prev);
+        replaced.push([prev, prev.parent]);
+        prev.parent?.remove(prev);
+      }
+      em.registerExpression(ex);
+      vrm.scene.add(ex); // clips find an expression by its object's name under the scene
+    }
+    host.faces?.addExpressions(partExprs);
+    uncache();
+  }
+
   return {
     info: {
       slot,
@@ -154,9 +233,33 @@ export function attachPart(host: Host, gltf: GLTF, slot: PartSlot): PartHandle {
       spring_joints: joints.length,
       colliders,
       face_plates: faceMats.map((m) => m.name),
+      expressions: partExprs.length,
+      replaced: replaced.map(([e]) => e.expressionName),
     },
     detach() {
+      if (partExprs.length) {
+        const em = vrm.expressionManager;
+        host.faces?.releaseExpressions(partExprs);
+        for (const ex of partExprs) {
+          ex.weight = 0;
+          ex.clearAppliedWeight();
+          if (em?.getExpression(ex.expressionName) === ex) em.unregisterExpression(ex);
+          ex.parent?.remove(ex);
+        }
+        for (const [prev, parent] of replaced) {
+          em?.registerExpression(prev);
+          parent?.add(prev);
+        }
+        if (ownManager && em && !em.expressions.length)
+          (vrm as { expressionManager?: VRMExpressionManager }).expressionManager = undefined;
+        uncache();
+      }
       for (const mat of faceMats) host.faces?.detachMaterial(mat);
+      if (Array.isArray(vmats))
+        for (const m of partMats) {
+          const i = vmats.indexOf(m);
+          if (i >= 0) vmats.splice(i, 1);
+        }
       for (const j of joints) vrm.springBoneManager?.deleteJoint(j);
       for (const o of added) o.parent?.remove(o);
       for (const o of added) VRMUtils.deepDispose(o);

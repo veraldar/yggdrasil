@@ -426,11 +426,11 @@ export function installViews(
     if (!node) throw new Error(`VDT: no humanoid bone "${b}" (follow for ${m.name})`);
     follow.set(b, { node, draw: node.matrixWorld.clone(), uniform: { value: new Matrix3() } });
   }
-  // the depth maps' occluders: the body's own meshes and the meshes the bundle paints. A part the bundle does not paint
-  // (a swapped hair) is not in the drawings: it neither hides the painted surface nor moves the depth ranges, so putting
-  // it on changes only its own pixels (PARTS.md).
+  // the depth maps' occluders: everything but a hair part the bundle does not paint. A swapped hair is not
+  // the drawn surface: it neither hides the painted surface nor moves the depth ranges, so putting it on
+  // changes only its own pixels; head and face parts are the drawn surface (PARTS.md).
   const painted = new Set<Object3D>(targets.map(([mesh]) => mesh as unknown as Object3D));
-  const occludes = (o: Object3D) => !o.userData?.vantaPart || painted.has(o);
+  const occludes = (o: Object3D) => o.userData?.vantaPart !== 'hair' || painted.has(o);
   const ranges = M.map(() => [Infinity, -Infinity]);
   forEachWorldVertex(vrm.scene, (p, o) => {
     if (!occludes(o)) return;

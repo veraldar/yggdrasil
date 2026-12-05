@@ -307,6 +307,18 @@ test("parts: the composer offers the pack's parts, a tap swaps the hair live and
   const shots: Record<string, string> = {};
   const snap = async (name: string) => {
     shots[name] = (await page.getByTestId('skin3d-canvas').screenshot()).toString('base64');
+    // SKIN3D_DUMP=<dir>: keep the snapshots as files (debugging a diff)
+    if (process.env.SKIN3D_DUMP) {
+      fs.writeFileSync(
+        `${process.env.SKIN3D_DUMP}/${name}.png`,
+        Buffer.from(shots[name], 'base64')
+      );
+      const box = await page.getByTestId('skin3d-canvas').evaluate((c: HTMLCanvasElement) => {
+        const r = c.getBoundingClientRect();
+        return { x: r.x, y: r.y, w: r.width, h: r.height, bw: c.width, bh: c.height };
+      });
+      fs.appendFileSync(`${process.env.SKIN3D_DUMP}/boxes.txt`, `${name} ${JSON.stringify(box)}\n`);
+    }
   };
   const diff = (a: string, b: string) =>
     page.evaluate(
@@ -353,6 +365,9 @@ test("parts: the composer offers the pack's parts, a tap swaps the hair live and
   );
   await page.getByTestId('skin-part-hair').getByRole('button', { name: 'test' }).click();
   expect((await saved).ok()).toBe(true);
+  // the click scrolled the chip into view: back to the top, so the canvas sits where a reload puts it
+  // (a few CSS px at a 2.625 device ratio shift its screenshot by a device pixel)
+  await page.evaluate(() => window.scrollTo(0, 0));
   await page.waitForTimeout(1500);
   await snap('hair');
   const still = await diff('a0', 'a1');
@@ -388,6 +403,62 @@ test("parts: the composer offers the pack's parts, a tap swaps the hair live and
   );
   test.info().annotations.push({ type: 'skin3d', description: line });
   expect(line).toContain('parts=head:a,hair:test,face:-');
+  await request.put('/api/skin/parts', { data: {} });
+  pack('off');
+});
+
+test('a rigged face part (plan rev 3): picked on the root, its own expressions take the [mood] tags; plate goes back', async ({
+  page,
+  request,
+}) => {
+  test.skip(
+    !PARTS_PACK,
+    'SKIN3D_PARTS_PACK not set (tools/testpack-parts.mjs in the private repo)'
+  );
+  pack('install', PARTS_PACK, '--over-budget');
+  // the rig's face quad: base cream (235,215,190), its happy cell yellow (240,215,30); counted on the canvas
+  const count = async (chain: string, t: number) => {
+    await page.goto('about:blank');
+    await page.goto(`/skin?t=${t}#chain=${chain}`);
+    await expect(page.getByTestId('skin-slot')).toHaveAttribute('data-skin', 'live', {
+      timeout: 120_000,
+    });
+    await page.waitForTimeout(600);
+    const shot = (await page.getByTestId('skin3d-canvas').screenshot()).toString('base64');
+    return page.evaluate(async (b64) => {
+      const img = new Image();
+      img.src = `data:image/png;base64,${b64}`;
+      await img.decode();
+      const c = document.createElement('canvas');
+      c.width = img.width;
+      c.height = img.height;
+      const g = c.getContext('2d')!;
+      g.drawImage(img, 0, 0);
+      const d = g.getImageData(0, 0, img.width, img.height).data;
+      let yellow = 0;
+      let cream = 0;
+      for (let i = 0; i < d.length; i += 4) {
+        if (d[i] > 170 && d[i + 1] > 150 && d[i + 2] < 90) yellow++;
+        if (d[i] > 170 && d[i + 1] > 150 && d[i + 2] > 120 && d[i] > d[i + 2] + 25) cream++;
+      }
+      return { yellow, cream };
+    }, shot);
+  };
+  await request.put('/api/skin/parts', { data: { face: 'rig' } });
+  await page.goto('/skin');
+  await expect(page.getByTestId('skin-part-face').getByRole('button')).toHaveText(['plate', 'rig']);
+  const calm = await count('calm/idle', 1);
+  const happy = await count('happy/idle', 1);
+  await request.put('/api/skin/parts', { data: { face: null } });
+  const plate = await count('happy/idle', 1);
+  test.info().annotations.push({
+    type: 'yellow / cream px',
+    description: `rig calm ${JSON.stringify(calm)}, rig happy ${JSON.stringify(happy)}, plate happy ${JSON.stringify(plate)}`,
+  });
+  expect(calm.cream).toBeGreaterThan(300); // the rig's base cell
+  expect(calm.yellow).toBeLessThan(20);
+  expect(happy.yellow).toBeGreaterThan(300); // [happy] → the rig's own happy expression (its cell)
+  expect(plate.yellow).toBeLessThan(20); // face null: the head's own plate, no rig
   await request.put('/api/skin/parts', { data: {} });
   pack('off');
 });

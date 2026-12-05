@@ -200,3 +200,71 @@ test('parts: heads / hairs (glTF) and faces (bundles) by id, defaults must exist
   const plain = resolveParts(good(), { head: 'a' });
   assert.deepEqual([plain.head.file, plain.hair.file, plain.face.file], [null, null, null]);
 });
+
+test('parts: a face is films or a rigged face part (glTF, plan rev 3); the pick resolves to one kind, never both', async () => {
+  const { resolveParts, isFaceRig } = await import('./pack.ts');
+  const glb = (c) => f(c, 700_000, 'model/gltf-binary');
+  const films = { bundle: f('4', 2000, 'application/json'), strips: { neutral: f('5') } };
+  const p = {
+    ...good(),
+    face_films: { bundle: f('6', 2000, 'application/json'), strips: { happy: f('7') } },
+    parts: { face: { f14: glb('8'), plate: films }, defaults: { face: 'f14' } },
+  };
+  assert.deepEqual(validatePack(p).errors, []);
+  const hs = packHashes(p, h('0'));
+  for (const c of ['4', '5', '8']) assert.ok(hs.has(h(c)), c);
+  assert.ok(
+    validatePack({ ...p, parts: { face: { f14: f('8') } } }).errors.length,
+    'a rigged face is a glTF'
+  );
+  const r0 = resolveParts(p, {});
+  assert.deepEqual([r0.face.id, r0.face.rig?.hash, r0.face.file], ['f14', h('8'), null]);
+  assert.ok(isFaceRig(p.parts.face.f14) && !isFaceRig(films));
+  const r1 = resolveParts(p, { face: 'plate' });
+  assert.deepEqual([r1.face.id, r1.face.rig, r1.face.file.bundle.hash], ['plate', null, h('4')]);
+  // face null = the head's own face (the pack's films), even when the default is a rigged face
+  const rn = resolveParts(p, { face: null });
+  assert.deepEqual([rn.face.id, rn.face.rig, rn.face.file.bundle.hash], [null, null, h('6')]);
+  // no face part: the pack's own films
+  const r2 = resolveParts({ ...p, parts: {} }, {});
+  assert.deepEqual([r2.face.id, r2.face.rig, r2.face.file.bundle.hash], [null, null, h('6')]);
+});
+
+test("tagTable: the pack's own table wins; else the 7 tags by name, else per tag the 2D's drawn face (focused = the determined face), else the presets", async () => {
+  const { tagTable } = await import('./pack.ts');
+  const has = (names) => (n) => names.includes(n);
+  // the pack gives one: kept as is
+  assert.deepEqual(tagTable(good(), has([])), good().expressions);
+  const auto = { expressions: {} };
+  // a face named after the 7 tags
+  const tags = ['calm', 'curious', 'focused', 'determined', 'frustrated', 'proud', 'happy'];
+  assert.deepEqual(tagTable(auto, has(tags)).determined, { determined: 1 });
+  // the face part (f14): the 2D's cell names; `determined` is the focused face, smug the determined tag
+  const f14 = [
+    'neutral',
+    'happy',
+    'angry',
+    'sad',
+    'skeptical',
+    'determined',
+    'smug',
+    'pride',
+    'relaxed',
+    'surprised',
+  ];
+  assert.deepEqual(tagTable(auto, has(f14)), {
+    calm: { neutral: 1 },
+    curious: { skeptical: 1 },
+    focused: { determined: 1 },
+    determined: { smug: 1 },
+    frustrated: { angry: 1 },
+    proud: { pride: 1 },
+    happy: { happy: 1 },
+  });
+  // an older model names that face `serious`
+  assert.deepEqual(tagTable(auto, has([...f14, 'serious'])).focused, { serious: 1 });
+  // presets only (a plate model): the blends, unknown names left out
+  const presets = tagTable(auto, has(['neutral', 'happy', 'angry', 'surprised']));
+  assert.deepEqual(presets.curious, { surprised: 0.5 });
+  assert.deepEqual(presets.proud, { happy: 0.5 });
+});

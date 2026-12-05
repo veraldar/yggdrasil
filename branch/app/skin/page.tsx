@@ -171,13 +171,13 @@ export default function SkinComposer() {
                   aria-label={slot}
                   data-testid={`skin-part-${slot}`}
                 >
-                  {slot === 'hair' && (
+                  {(slot === 'hair' || slot === 'face') && (
                     <button
                       type="button"
-                      aria-pressed={!parts?.hair}
-                      onClick={() => wear('hair', null)}
+                      aria-pressed={!parts?.[slot]}
+                      onClick={() => wear(slot, null)}
                     >
-                      none
+                      {slot === 'hair' ? 'none' : 'plate'}
                     </button>
                   )}
                   {offer[slot].map((id) => (

@@ -23,7 +23,7 @@ import {
   type WebGLProgramParametersWithUniforms,
   type WebGLRenderer,
 } from 'three';
-import type { VRM } from '@pixiv/three-vrm';
+import type { VRM, VRMExpression } from '@pixiv/three-vrm';
 
 const BASE = '(base)';
 type Cell = { offset: Vector2; scale: Vector2 };
@@ -73,6 +73,10 @@ export type FacesHandle = {
   readonly info: FacesInfo;
   attachMaterial(m: Material): void;
   detachMaterial(m: Material): void;
+  /** a rigged face part's expressions joined the manager: their texture cells become the handle's */
+  addExpressions(exs: VRMExpression[]): void;
+  /** …and left: their cells go, and plates only they had are let go */
+  releaseExpressions(exs: VRMExpression[]): void;
   readonly state: FacesState;
   readonly faces: string[];
   readonly filmBytes: number;
@@ -228,60 +232,44 @@ type LoadedFilm = FaceFilm & {
 };
 
 /** Take the faces over from three-vrm (see the module comment). The handle exists for every VRM: a
- *  head part's face material can join later (attachMaterial); faces without expressions come by
- *  name, as films. */
+ *  head part's face material can join later (attachMaterial), a rigged face part's expressions too
+ *  (addExpressions); faces without expressions come by name, as films. A cell belongs to its
+ *  expression: while another expression of that name is on (a face part replaced the body's), the
+ *  cell rests and its material shows its base. */
 export function installFaces(vrm: VRM): FacesHandle {
-  const em = vrm.expressionManager;
-  const mats = new Map<Patchable, { cells: Map<string, Cell>; base: Cell }>();
-  for (const ex of em?.expressions ?? []) {
-    for (const b of [...ex.binds]) {
-      if (!isCellBind(b)) continue;
-      b.clearAppliedWeight();
-      const m = b.material as Patchable;
-      let e = mats.get(m);
-      if (!e) {
-        const p = b._properties.find((x) => x.name === 'map') ?? b._properties[0];
-        e = {
-          cells: new Map(),
-          base: {
-            offset: p ? p.initialOffset.clone() : new Vector2(),
-            scale: p ? p.initialScale.clone() : new Vector2(1, 1),
-          },
-        };
-        mats.set(m, e);
-      }
-      e.cells.set(ex.expressionName, { offset: b.offset.clone(), scale: b.scale.clone() });
-      ex.deleteBind(b);
-    }
-  }
+  const emOf = () => vrm.expressionManager;
+  type Found = { cells: Map<string, Cell>; owner: Map<string, VRMExpression>; base: Cell };
   type Plate = {
     m: Patchable;
-    cells: string[];
     cellMtx: Map<string, Matrix3>;
+    owner: Map<string, VRMExpression>;
     uniforms: Record<string, IUniform> & {
       faceA: IUniform<Matrix3>;
       faceB: IUniform<Matrix3>;
       faceT: IUniform<number>;
     };
     sides: [Side, Side];
+    /** a rigged face's plate: its cells only, no films */
+    rig: boolean;
   };
   const list: Plate[] = [];
-  /** a face plate: the material's own texture is its base cell; its cells (if any) the expressions' */
-  const plate = (m: Patchable, e: { cells: Map<string, Cell>; base: Cell }) => {
+  const matrixOf = (m: Patchable, c: Cell) => {
     const tex = m.map;
-    const matrixOf = (c: Cell) =>
-      new Matrix3().setUvTransform(
-        c.offset.x,
-        c.offset.y,
-        c.scale.x,
-        c.scale.y,
-        tex?.rotation ?? 0,
-        tex?.center?.x ?? 0,
-        tex?.center?.y ?? 0
-      );
+    return new Matrix3().setUvTransform(
+      c.offset.x,
+      c.offset.y,
+      c.scale.x,
+      c.scale.y,
+      tex?.rotation ?? 0,
+      tex?.center?.x ?? 0,
+      tex?.center?.y ?? 0
+    );
+  };
+  /** a face plate: the material's own texture is its base cell; its cells (if any) the expressions' */
+  const plate = (m: Patchable, e: Found, rig: boolean) => {
     const cellMtx = new Map<string, Matrix3>([
-      [BASE, matrixOf(e.base)],
-      ...[...e.cells].map(([n, c]) => [n, matrixOf(c)] as [string, Matrix3]),
+      [BASE, matrixOf(m, e.base)],
+      ...[...e.cells].map(([n, c]) => [n, matrixOf(m, c)] as [string, Matrix3]),
     ]);
     const side = (): Side => ({
       film: { value: empty() },
@@ -305,9 +293,62 @@ export function installFaces(vrm: VRM): FacesHandle {
       faceTexelB: B.texel,
     };
     patch(m, uniforms);
-    list.push({ m, cells: [...e.cells.keys()], cellMtx, uniforms, sides: [A, B] });
+    list.push({ m, cellMtx, owner: new Map(e.owner), uniforms, sides: [A, B], rig });
   };
-  for (const [m, e] of mats) plate(m, e);
+  /** take the texture cells of these expressions over: their materials become (or join) plates */
+  const adopt = (exs: VRMExpression[], rig: boolean) => {
+    const mats = new Map<Patchable, Found>();
+    for (const ex of exs) {
+      for (const b of [...ex.binds]) {
+        if (!isCellBind(b)) continue;
+        b.clearAppliedWeight();
+        const m = b.material as Patchable;
+        let e = mats.get(m);
+        if (!e) {
+          const p = b._properties.find((x) => x.name === 'map') ?? b._properties[0];
+          e = {
+            cells: new Map(),
+            owner: new Map(),
+            base: {
+              offset: p ? p.initialOffset.clone() : new Vector2(),
+              scale: p ? p.initialScale.clone() : new Vector2(1, 1),
+            },
+          };
+          mats.set(m, e);
+        }
+        e.cells.set(ex.expressionName, { offset: b.offset.clone(), scale: b.scale.clone() });
+        e.owner.set(ex.expressionName, ex);
+        ex.deleteBind(b);
+      }
+    }
+    for (const [m, e] of mats) {
+      const x = list.find((y) => y.m === m);
+      if (!x) {
+        plate(m, e, rig);
+        continue;
+      }
+      for (const [n, c] of e.cells) {
+        x.cellMtx.set(n, matrixOf(m, c));
+        x.owner.set(n, e.owner.get(n)!);
+      }
+    }
+  };
+  /** a plate's cell of that name counts while its own expression is the one on */
+  const cellOk = (x: Plate, n: string) =>
+    x.cellMtx.has(n) &&
+    (n === BASE || !x.owner.has(n) || emOf()?.getExpression(n) === x.owner.get(n));
+  const cellsOf = (x: Plate) => [...x.cellMtx.keys()].filter((n) => n !== BASE && cellOk(x, n));
+  const unpatch = (m: Patchable) => {
+    const p = PATCH.get(m);
+    if (p) {
+      m.onBeforeCompile = p.base;
+      m.customProgramCacheKey = p.baseKey;
+      m.dispose();
+      m.needsUpdate = true;
+      PATCH.delete(m);
+    }
+  };
+  adopt(emOf()?.expressions ?? [], false);
 
   let filmsDecl: Record<string, FaceFilm> = {};
   let faceOf: Record<string, string> = {};
@@ -317,8 +358,8 @@ export function installFaces(vrm: VRM): FacesHandle {
   const clocks = new Map<string, number>();
   const lastW = new Map<string, number>();
   let fixedTimes: number | Record<string, number> | null = null;
-  const exprNames = new Set((em?.expressions ?? []).map((x) => x.expressionName));
-  const isCell = (n: string) => list.some((x) => x.cellMtx.has(n));
+  const exprNames = () => (emOf()?.expressions ?? []).map((x) => x.expressionName);
+  const isCell = (n: string) => list.some((x) => cellOk(x, n));
   const faceOfExpr = (n: string) => faceOf[n] ?? n;
   const state: FacesState = {
     a: BASE,
@@ -333,10 +374,10 @@ export function installFaces(vrm: VRM): FacesHandle {
   const faceWeights = () => {
     const w = new Map<string, number>();
     let sum = 0;
-    for (const n of exprNames) {
+    for (const n of exprNames()) {
       const f = faceOfExpr(n);
       if (!isCell(n) && !films.has(f) && !(f in filmsDecl)) continue;
-      const x = Math.max(0, Math.min(1, em?.getExpression(n)?.weight ?? 0));
+      const x = Math.max(0, Math.min(1, emOf()?.getExpression(n)?.weight ?? 0));
       if (!x) continue;
       w.set(f, (w.get(f) ?? 0) + x);
       sum += x;
@@ -352,9 +393,9 @@ export function installFaces(vrm: VRM): FacesHandle {
     return w;
   };
   const cellFor = (x: Plate, face: string) => {
-    if (x.cellMtx.has(face)) return x.cellMtx.get(face)!;
-    for (const n of exprNames)
-      if (faceOfExpr(n) === face && x.cellMtx.has(n)) return x.cellMtx.get(n)!;
+    if (cellOk(x, face)) return x.cellMtx.get(face)!;
+    for (const n of exprNames())
+      if (faceOfExpr(n) === face && cellOk(x, n)) return x.cellMtx.get(n)!;
     return x.cellMtx.get(BASE)!;
   };
   const timeOf = (face: string) =>
@@ -368,33 +409,48 @@ export function installFaces(vrm: VRM): FacesHandle {
     get info() {
       return {
         materials: list.map((x) => x.m.name),
-        cells: [...new Set(list.flatMap((x) => x.cells))].sort(),
+        cells: [...new Set(list.flatMap(cellsOf))].sort(),
       };
+    },
+    addExpressions(exs) {
+      adopt(exs, true);
+    },
+    releaseExpressions(exs) {
+      for (let i = list.length - 1; i >= 0; i--) {
+        const x = list[i];
+        for (const [n, ex] of [...x.owner])
+          if (exs.includes(ex)) {
+            x.owner.delete(n);
+            x.cellMtx.delete(n);
+          }
+        if (x.rig && x.cellMtx.size === 1) {
+          unpatch(x.m);
+          list.splice(i, 1);
+        }
+      }
     },
     attachMaterial(mat) {
       const m = mat as Patchable;
       if (list.some((x) => x.m === m)) return;
       const t = m.map;
-      plate(m, {
-        cells: new Map(),
-        base: {
-          offset: t ? t.offset.clone() : new Vector2(),
-          scale: t ? t.repeat.clone() : new Vector2(1, 1),
+      plate(
+        m,
+        {
+          cells: new Map(),
+          owner: new Map(),
+          base: {
+            offset: t ? t.offset.clone() : new Vector2(),
+            scale: t ? t.repeat.clone() : new Vector2(1, 1),
+          },
         },
-      });
+        false
+      );
     },
     detachMaterial(mat) {
       const m = mat as Patchable;
       const i = list.findIndex((x) => x.m === m);
       if (i < 0) return;
-      const p = PATCH.get(m);
-      if (p) {
-        m.onBeforeCompile = p.base;
-        m.customProgramCacheKey = p.baseKey;
-        m.dispose();
-        m.needsUpdate = true;
-        PATCH.delete(m);
-      }
+      unpatch(m);
       list.splice(i, 1);
     },
     get state() {
@@ -402,7 +458,7 @@ export function installFaces(vrm: VRM): FacesHandle {
     },
     get faces() {
       return [
-        ...new Set([...list.flatMap((x) => x.cells).map(faceOfExpr), ...Object.keys(filmsDecl)]),
+        ...new Set([...list.flatMap(cellsOf).map(faceOfExpr), ...Object.keys(filmsDecl)]),
       ].sort();
     },
     get filmBytes() {
@@ -463,7 +519,7 @@ export function installFaces(vrm: VRM): FacesHandle {
       for (const [f, x] of Object.entries(weights ?? {})) if (x > 0) extra.set(f, Math.min(1, x));
     },
     isFilmOnly(name) {
-      return !exprNames.has(name) && name in filmsDecl;
+      return !emOf()?.getExpression(name) && name in filmsDecl;
     },
     setTimes(t) {
       fixedTimes = t ?? null;
@@ -485,7 +541,7 @@ export function installFaces(vrm: VRM): FacesHandle {
       for (const x of list) {
         [p.a, p.b].forEach((face, k) => {
           const s = x.sides[k];
-          const film = films.get(face);
+          const film = x.rig ? undefined : films.get(face); // films play on plates; a rig has cells
           (k ? x.uniforms.faceB : x.uniforms.faceA).value.copy(cellFor(x, face));
           if (film) {
             const i = frameAt(film, timeOf(face));

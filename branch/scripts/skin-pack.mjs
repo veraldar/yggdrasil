@@ -14,7 +14,8 @@
 //     "views": { "bundle": "views.bundle.json", "atlas": "views.atlas.webp" },   ← the drawn views (optional)
 //     "face_films": { "bundle": "face-films.bundle.json", "strips": { "happy": "face-film-happy.webp", … } },
 //     "parts": { "head": { "a": "head.a.glb" }, "hair": { "ponytail-r4": "hair.ponytail-r4.glb" },
-//                "face": { "<id>": { "bundle": …, "strips": { … } } }, "defaults": { "head": "a", "hair": null } } }
+//                "face": { "<id>": { "bundle": …, "strips": { … } }, "<id>": "face.<id>.vrm" },
+//                "defaults": { "head": "a", "hair": null } } }   (a face: films, or a rigged face part file)
 // Every file goes up through the brain's piece upload (POST /file/upload, PUT pieces ≤ 1 MiB) into
 // data/files/blobs/<sha256>; the manifest (pack.json, the hashes) goes up the same way; then
 // PUT /root/skin {id, pack: <manifest sha256>} — loopback only, so run it on the root's own computer.
@@ -120,7 +121,7 @@ export function planPack(srcFile, { over = false } = {}) {
     };
   }
   if (src.parts) {
-    // swappable parts: heads / hairs (glTF) and faces (face-films bundles) by id, and the defaults
+    // swappable parts: heads / hairs (glTF) and faces (face-films bundles or rigged face parts) by id
     const P = src.parts;
     manifest.parts = {};
     for (const slot of ['head', 'hair'])
@@ -135,15 +136,17 @@ export function planPack(srcFile, { over = false } = {}) {
       manifest.parts.face = Object.fromEntries(
         Object.entries(P.face).map(([id, ff]) => [
           id,
-          {
-            bundle: add(ff.bundle, `parts.face.${id}.bundle`, BUDGET.filmsBundle),
-            strips: Object.fromEntries(
-              Object.entries(ff.strips).map(([f, rel]) => [
-                f,
-                add(rel, `parts.face.${id}.strips.${f}`, BUDGET.filmStrip),
-              ])
-            ),
-          },
+          typeof ff === 'string'
+            ? add(ff, `parts.face.${id}`, BUDGET.part)
+            : {
+                bundle: add(ff.bundle, `parts.face.${id}.bundle`, BUDGET.filmsBundle),
+                strips: Object.fromEntries(
+                  Object.entries(ff.strips).map(([f, rel]) => [
+                    f,
+                    add(rel, `parts.face.${id}.strips.${f}`, BUDGET.filmStrip),
+                  ])
+                ),
+              },
         ])
       );
     if (P.defaults) manifest.parts.defaults = P.defaults;

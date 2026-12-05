@@ -25,7 +25,8 @@ export type PackManifest = {
   posters: Partial<Record<SkinState, PackFile>>;
   /** the 2D look when 3D cannot run (animated WebP loops), one per state */
   fallback2d?: Partial<Record<SkinState, PackFile>>;
-  /** tag → VRM expression weights (the face cells live in the model) */
+  /** tag → VRM expression weights (the face cells live in the model); empty = derived from the face
+   *  that is on (tagTable), so a pack with face parts follows the face */
   expressions: Partial<Record<Emo, Record<string, number>>>;
   /** the drawn views of the head and hair (view-dependent texturing, lib/skin3d/views.ts): the
    *  bundle (matrices, atlas rects, materials) and its atlas image */
@@ -34,8 +35,9 @@ export type PackManifest = {
    *  (grids, fps, uv matrices) and one frame strip per face, loaded when that face first shows */
   face_films?: { bundle: PackFile; strips: Record<string, PackFile> };
   /** swappable parts (plan rev 2 §7; lib/skin3d/parts.ts): heads and hairs (glTF on the body model's
-   *  bones by humanoid bone name) and faces (face-films bundles), by id; the defaults a user who picked
-   *  nothing gets (hair null = none) */
+   *  bones by humanoid bone name) and faces — face-films bundles (on the head's plate) or rigged face
+   *  parts (a VRM with its own expressions, plan rev 3) — by id; the defaults a user who picked nothing
+   *  gets (hair null = none) */
   parts?: PackParts;
   /** the expression the loudness mouth drives (default `aa`) */
   mouth?: string;
@@ -48,10 +50,13 @@ export type PackManifest = {
   };
 };
 export type PackFaceFilms = { bundle: PackFile; strips: Record<string, PackFile> };
+/** a face part: films on the head's plate, or a rigged face (a glTF / VRM file with its own expressions) */
+export type PackFace = PackFaceFilms | PackFile;
+export const isFaceRig = (f: PackFace | null | undefined): f is PackFile => !!f && 'hash' in f;
 export type PackParts = {
   head?: Record<string, PackFile>;
   hair?: Record<string, PackFile>;
-  face?: Record<string, PackFaceFilms>;
+  face?: Record<string, PackFace>;
   defaults?: { head?: string | null; hair?: string | null; face?: string | null };
 };
 /** the user's pick (the root setting `skinParts`): a part id per slot, null = none; unset = default */
@@ -161,11 +166,15 @@ export function validatePack(x: unknown): { pack: PackManifest | null; errors: s
             else checkFile(f, `parts.${slot}.${id}`, CAPS.part, errors, /^model\/gltf-binary$/);
       }
       if (parts.face !== undefined) {
-        if (!isObj(parts.face)) errors.push('parts.face: {id: {bundle, strips}}');
+        if (!isObj(parts.face)) errors.push('parts.face: {id: {bundle, strips} | file}');
         else
           for (const [id, ff] of Object.entries(parts.face)) {
+            if (ID.test(id) && isObj(ff) && 'hash' in ff) {
+              checkFile(ff, `parts.face.${id}`, CAPS.part, errors, /^model\/gltf-binary$/);
+              continue;
+            }
             if (!ID.test(id) || !isObj(ff) || !isObj(ff.strips)) {
-              errors.push(`parts.face.${id}: {bundle, strips}`);
+              errors.push(`parts.face.${id}: {bundle, strips} | a glTF file`);
               continue;
             }
             checkFile(
@@ -232,6 +241,10 @@ export function packHashes(pack: PackManifest, manifestHash: string): Set<string
   for (const f of Object.values(pack.parts?.head ?? {})) out.add(f.hash);
   for (const f of Object.values(pack.parts?.hair ?? {})) out.add(f.hash);
   for (const ff of Object.values(pack.parts?.face ?? {})) {
+    if (isFaceRig(ff)) {
+      out.add(ff.hash);
+      continue;
+    }
     out.add(ff.bundle.hash);
     for (const f of Object.values(ff.strips)) out.add(f.hash);
   }
@@ -239,13 +252,14 @@ export function packHashes(pack: PackManifest, manifestHash: string): Set<string
 }
 
 /** The parts to wear: the user's pick (an id the pack lacks → the default), else the pack's default.
- *  head / hair → a glTF file or null; face → a face-films bundle (the pack's own face_films when no
- *  face part is picked or defaulted). */
+ *  head / hair → a glTF file or null; face → `rig` (a rigged face part's file) or `file` (a face-films
+ *  bundle; the pack's own face_films when no face part is picked or defaulted), never both. */
 export function resolveParts(pack: PackManifest, pick?: SkinParts | null) {
   const P = pack.parts ?? {};
   const choose = <T>(slot: 'head' | 'hair' | 'face', m: Record<string, T> | undefined) => {
     const want = pick && slot in pick ? pick[slot] : undefined;
-    if (want === null && slot === 'hair') return { id: null, file: null };
+    // hair null = none; face null = the head's own face (its plate, the pack's face films)
+    if (want === null && (slot === 'hair' || slot === 'face')) return { id: null, file: null };
     if (typeof want === 'string' && m && want in m) return { id: want, file: m[want] };
     const d = P.defaults?.[slot];
     if (typeof d === 'string' && m && d in m) return { id: d, file: m[d] };
@@ -254,11 +268,57 @@ export function resolveParts(pack: PackManifest, pick?: SkinParts | null) {
   const head = choose('head', P.head);
   const hair = choose('hair', P.hair);
   const face = choose('face', P.face);
+  const ff = face.file;
   return {
     head,
     hair,
-    face: face.file ? face : { id: null, file: pack.face_films ?? null },
+    face: isFaceRig(ff)
+      ? { id: face.id, file: null, rig: ff }
+      : ff
+        ? { id: face.id, file: ff, rig: null }
+        : { id: null, file: pack.face_films ?? null, rig: null },
   };
+}
+
+/** the 2D's tag → drawn face (vanta tools/pack_expr.py): focused is the "Serious / Determined" face
+ *  (`determined` on the face part, `serious` on older models), the tag determined the smug face */
+export const TAG_FACES: Record<Emo, string[]> = {
+  calm: ['neutral'],
+  curious: ['skeptical'],
+  focused: ['serious', 'determined'],
+  determined: ['smug'],
+  frustrated: ['angry'],
+  proud: ['pride'],
+  happy: ['happy'],
+};
+/** with only VRM presets: a blend that reads as the tag */
+export const TAG_PRESETS: Record<Emo, Record<string, number>> = {
+  calm: { neutral: 1 },
+  curious: { surprised: 0.5 },
+  focused: { angry: 0.25 },
+  determined: { happy: 0.3, angry: 0.3 },
+  frustrated: { angry: 1 },
+  proud: { happy: 0.5, relaxed: 0.5 },
+  happy: { happy: 1 },
+};
+
+/** The tag table for the face that is on: the pack's own when it gives one; else from the names the
+ *  face has — the 7 tags by name when it has all of them, else per tag the 2D's drawn face, else the
+ *  presets' blend. A face swap changes the names, so the [mood] tags drive whichever face is on. */
+export function tagTable(
+  pack: Pick<PackManifest, 'expressions'>,
+  has: (name: string) => boolean
+): Partial<Record<Emo, Record<string, number>>> {
+  if (Object.keys(pack.expressions ?? {}).length) return pack.expressions;
+  if (EMOS.every((t) => has(t))) return Object.fromEntries(EMOS.map((t) => [t, { [t]: 1 }]));
+  const out: Partial<Record<Emo, Record<string, number>>> = {};
+  for (const t of EMOS) {
+    const f = TAG_FACES[t].find(has);
+    out[t] = f
+      ? { [f]: 1 }
+      : Object.fromEntries(Object.entries(TAG_PRESETS[t]).filter(([n]) => has(n)));
+  }
+  return out;
 }
 
 /** Emotion weights (the mood queue's, summing to 1) → VRM expression weights via the pack's table.
