@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import './_hooks.mjs';
 
-const { route, clipLib, EMPTY_LIB } = await import('./router.ts');
+const { route, clipLib, EMPTY_LIB, JOIN_WAIT_MAX } = await import('./router.ts');
 const { timeline, frameAt, durations } = await import('./scheduler.ts');
 const { parseChain } = await import('./chain.ts');
 const { SKIN_STATES, ENTER_AT } = await import('./types.ts');
@@ -199,50 +199,78 @@ const JLIB = clipLib(
   }
 );
 
-test('router: a movie transfer waits for its join key in A, the loop after it starts at its join in B', () => {
-  // forward: from A's last movie key (1.5 s); A is 0.4 s in → wait 1.1 s; B's loop from key 0
-  const f = route('work', 'deleg', JLIB, { phase: 0.4 });
-  assert.deepEqual([f.segments[0].at, f.settle, f.loopFrom], [1.1, 2.0, 0]);
-  // past the key (1.8 s, in the closing blend): the next pass's key, 1.7 s away
-  assert.equal(+route('work', 'deleg', JLIB, { phase: 1.8 }).segments[0].at.toFixed(6), 1.7);
-  // the phase wraps (a loop several passes in)
-  assert.equal(+route('work', 'deleg', JLIB, { phase: 4.4 }).segments[0].at.toFixed(6), 1.1);
-  // reverse: from A's key 0 (0.5 s away at 1.5 s), B's loop from its last movie key
-  const r = route('deleg', 'work', JLIB, { phase: 1.5 });
-  assert.deepEqual([+r.segments[0].at.toFixed(6), r.loopFrom], [0.5, 1.5]);
+test('router: a movie transfer waits for its join key in A (≤ 0.4 s, else it cross-fades at once); the loop after it starts at its join in B', () => {
+  // forward: from A's last movie key (1.5 s); A is 1.2 s in → wait 0.3 s; B's loop from key 0
+  const f = route('work', 'deleg', JLIB, { phase: 1.2 });
+  assert.deepEqual([+f.segments[0].at.toFixed(6), +f.settle.toFixed(6), f.loopFrom], [0.3, 1.2, 0]);
+  // the key 1.1 s away (A 0.4 s in): too far for a state change, start now
+  assert.equal(JOIN_WAIT_MAX, 0.4);
+  assert.equal(route('work', 'deleg', JLIB, { phase: 0.4 }).segments[0].at, 0);
+  // past the key (1.8 s, in the closing blend): the next pass's key is 1.7 s away → now
+  assert.equal(route('work', 'deleg', JLIB, { phase: 1.8 }).segments[0].at, 0);
+  // the phase wraps (a loop several passes in): 5.2 s = 1.2 s into a pass → 0.3 s
+  assert.equal(+route('work', 'deleg', JLIB, { phase: 5.2 }).segments[0].at.toFixed(6), 0.3);
+  // reverse: from A's key 0 (0.3 s away at 1.7 s), B's loop from its last movie key
+  const r = route('deleg', 'work', JLIB, { phase: 1.7 });
+  assert.deepEqual([+r.segments[0].at.toFixed(6), r.loopFrom], [0.3, 1.5]);
+  // a reverse whose key is too far still ends where B's loop goes on
+  assert.deepEqual(
+    [
+      route('deleg', 'work', JLIB, { phase: 0.5 }).segments[0].at,
+      route('deleg', 'work', JLIB, { phase: 0.5 }).loopFrom,
+    ],
+    [0, 1.5]
+  );
   // on the key: no wait; phase unknown: no wait
   assert.equal(route('work', 'deleg', JLIB, { phase: 1.5 }).segments[0].at, 0);
   assert.equal(route('work', 'deleg', JLIB).segments[0].at, 0);
   // a pack without keys: no wait (as before)
-  assert.equal(route('work', 'deleg', LIB, { phase: 0.4 }).segments[0].at, 0);
+  assert.equal(route('work', 'deleg', LIB, { phase: 1.2 }).segments[0].at, 0);
+  // several start keys in A (a loop with join keys every 0.5 s): the nearest one ahead
+  const multi = clipLib(names, dur, { keys: KEYS, joins: { 'work>deleg': [[0.5, 1.0, 1.5], 0] } });
+  assert.equal(+route('work', 'deleg', multi, { phase: 0.4 }).segments[0].at.toFixed(6), 0.1);
+  assert.equal(+route('work', 'deleg', multi, { phase: 1.1 }).segments[0].at.toFixed(6), 0.4);
+  assert.equal(
+    route('work', 'deleg', multi, { phase: 1.55 }).segments[0].at,
+    0,
+    'next key 0.95 s away'
+  );
 });
 
-test("router: exits start on A's key 0, enters from idle too; a once-state (in / out) is held on its last key: no wait", () => {
-  const x = route('done', 'err', JLIB, { phase: 0.5 });
+test("router: exits start on A's key 0, enters from idle too (within 0.4 s); a once-state (in / out) is held on its last key: no wait", () => {
+  const x = route('done', 'err', JLIB, { phase: 1.8 });
   assert.deepEqual(
     x.segments.map((s) => [s.kind, +s.at.toFixed(6)]),
     [
-      ['exit', 1.5],
-      ['enter', +(1.5 + ENTER_AT * 0.8).toFixed(6)],
+      ['exit', 0.2],
+      ['enter', +(0.2 + ENTER_AT * 0.8).toFixed(6)],
     ]
   );
+  assert.equal(
+    route('done', 'err', JLIB, { phase: 0.5 }).segments[0].at,
+    0,
+    'key 0 is 1.5 s away: now'
+  );
   assert.deepEqual(
-    route('idle', 'err', JLIB, { phase: 1.25 }).segments.map((s) => +s.at.toFixed(6)),
-    [0.75]
+    route('idle', 'err', JLIB, { phase: 1.75 }).segments.map((s) => +s.at.toFixed(6)),
+    [0.25]
   );
   assert.equal(route('in', 'err', JLIB, { phase: 0.3 }).segments[0].at, 0);
   assert.equal(route('out', 'idle', JLIB, { phase: 0.3 }).segments[0].at, 0);
   assert.equal(JLIB.accent.happy, 'A_happy');
 });
 
-test('scheduler: a chain keeps the loop phase, so its transfers start on their join keys; frames carry loopTime', () => {
-  // idle 1.0 s hold (from t 0, idle loop at 0) → work: the idle>work transfer waits for idle's last key (1.5 s)
-  const tl = timeline(parseChain('calm/idle@1s,calm/work@3s,calm/deleg').chain, JLIB);
+test('scheduler: a chain keeps the loop phase, so its transfers start on their join keys when close; frames carry loopTime', () => {
+  // idle 1.2 s hold (from t 0, idle loop at 0) → work: the idle>work transfer waits 0.3 s for idle's last key (1.5 s)
+  const tl = timeline(parseChain('calm/idle@1.2s,calm/work@3.2s,calm/deleg').chain, JLIB);
   const s1 = tl.first.steps[1];
-  assert.deepEqual([s1.start, s1.route.segments[0].at], [1, 0.5]); // 1.0 s in → 0.5 s to the key
-  // work's loop starts on arrival at key 0; 3.0 s later (1.0 s into its second pass) work>deleg waits 0.5 s
+  assert.deepEqual([s1.start, +s1.route.segments[0].at.toFixed(6)], [1.2, 0.3]);
+  // work's loop starts on arrival at key 0; 3.2 s later (1.2 s into its second pass) work>deleg waits 0.3 s
   const s2 = tl.first.steps[2];
-  assert.equal(+s2.route.segments[0].at.toFixed(6), 0.5);
+  assert.equal(+s2.route.segments[0].at.toFixed(6), 0.3);
   const f = frameAt(tl, s1.arrive + 0.25);
   assert.equal(+f.loopTime.toFixed(6), 0.25);
+  // every route of the chain starts within 0.4 s of its step
+  for (const s of tl.first.steps)
+    for (const g of s.route.segments.slice(0, 1)) assert.ok(g.at <= 0.4 + 1e-9);
 });

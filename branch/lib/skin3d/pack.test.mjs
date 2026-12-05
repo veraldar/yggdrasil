@@ -311,4 +311,13 @@ test("clips: the router's join keys (loops' last movie keys, transfers' joins) a
     validatePack({ ...ok, clips: { ...ok.clips, joins: { 'work>deleg': [0.79] } } }).errors.length
   );
   assert.ok(validatePack({ ...ok, clips: { ...ok.clips, joins: { work: [0, 0] } } }).errors.length);
+  // several start keys
+  assert.deepEqual(
+    validatePack({ ...ok, clips: { ...ok.clips, joins: { 'work>deleg': [[0.29, 0.79], 0] } } })
+      .errors,
+    []
+  );
+  assert.ok(
+    validatePack({ ...ok, clips: { ...ok.clips, joins: { 'work>deleg': [[], 0] } } }).errors.length
+  );
 });

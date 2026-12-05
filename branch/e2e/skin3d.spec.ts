@@ -471,12 +471,17 @@ test('a rigged face part (plan rev 3): picked on the root, its own expressions t
   page.on('request', (r) => {
     if (r.url().includes(strip)) asked.push(r.url());
   });
-  const cyan = async (chain: string) => {
+  const cyan = async (chain: string, strip_?: string) => {
     await page.goto('about:blank');
+    // the lazy strip: wait for it to arrive (a fixed wait lost the race on a loaded machine)
+    const got = strip_
+      ? page.waitForResponse((r) => r.url().includes(strip_), { timeout: 60_000 })
+      : null;
     await page.goto(`/skin?t=1#chain=${chain}`);
     await expect(page.getByTestId('skin-slot')).toHaveAttribute('data-skin', 'live', {
       timeout: 120_000,
     });
+    if (got) await got;
     await page.waitForTimeout(1200);
     const shot = (await page.getByTestId('skin3d-canvas').screenshot()).toString('base64');
     return page.evaluate(async (b64) => {
@@ -496,7 +501,7 @@ test('a rigged face part (plan rev 3): picked on the root, its own expressions t
   };
   const calmCyan = await cyan('calm/idle');
   const calmAsked = asked.length;
-  const greedCyan = await cyan('greed/idle');
+  const greedCyan = await cyan('greed/idle', strip);
   test.info().annotations.push({
     type: 'extras',
     description: `calm: cyan ${calmCyan}, strip asked ${calmAsked}; greed: cyan ${greedCyan}, strip asked ${asked.length}`,

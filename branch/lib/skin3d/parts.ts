@@ -43,6 +43,7 @@ export type PartInfo = {
   materials: string[];
   bones: string[];
   bind_delta_m: number;
+  bind_delta_bone: string | null;
   spring_joints: number;
   colliders: number;
   face_plates: string[];
@@ -104,20 +105,35 @@ export function attachPart(host: Host, gltf: GLTF, slot: PartSlot): PartHandle {
     nameOf.set(raw, name);
   }
   gltf.scene.updateMatrixWorld(true);
+  // the bind contract is measured at rest: the body may be posed when a part goes on
+  const posed = vrm.humanoid.getNormalizedPose();
+  vrm.humanoid.resetNormalizedPose();
+  vrm.humanoid.update();
   vrm.scene.updateMatrixWorld(true);
 
   // by the part's humanoid map, else by node name
   const human = (gltf.userData.vantaHumanoid as Map<Object3D, string> | undefined) ?? new Map();
   const mapped = new Map<Object3D, Object3D>();
   let bindDelta = 0;
+  let bindBone: string | null = null;
   const a = new Vector3();
   const b = new Vector3();
   gltf.scene.traverse((o) => {
-    const bone = byName.get((human.get(o) ?? o.name ?? '').toLowerCase());
+    // a mesh never stands for a bone (a head mesh named "Head" is not the bone "head")
+    const bone = (o as { isMesh?: boolean }).isMesh
+      ? undefined
+      : byName.get((human.get(o) ?? o.name ?? '').toLowerCase());
     if (!bone || o === gltf.scene) return;
     mapped.set(o, bone);
-    bindDelta = Math.max(bindDelta, o.getWorldPosition(a).distanceTo(bone.getWorldPosition(b)));
+    const d = o.getWorldPosition(a).distanceTo(bone.getWorldPosition(b));
+    if (d > bindDelta) {
+      bindDelta = d;
+      bindBone = nameOf.get(bone) ?? null;
+    }
   });
+  vrm.humanoid.setNormalizedPose(posed);
+  vrm.humanoid.update();
+  vrm.scene.updateMatrixWorld(true);
   if (!mapped.size) throw new Error(`parts: ${slot} has no node named like a humanoid bone`);
 
   const added: Object3D[] = [];
@@ -230,6 +246,7 @@ export function attachPart(host: Host, gltf: GLTF, slot: PartSlot): PartHandle {
       ],
       bones: [...new Set([...mapped.values()].map((x) => nameOf.get(x) ?? ''))].sort(),
       bind_delta_m: +bindDelta.toFixed(5),
+      bind_delta_bone: bindBone,
       spring_joints: joints.length,
       colliders,
       face_plates: faceMats.map((m) => m.name),

@@ -7,7 +7,10 @@
  *  - A movie transfer starts at its join in A (A's last movie key, or key 0 for a reversed one) and
  *    leaves B's loop at its join in B (key 0, or B's last movie key for a reversed one): `loopFrom`.
  *  - An exit starts at A's key 0; an enter ends on B's key 0.
- *  So the route waits (`at` of its first clip) until A's loop, `phase` seconds in now, reaches the key.
+ *  So the route waits (`at` of its first clip) until A's loop, `phase` seconds in now, reaches the key,
+ *  but only when that is at most JOIN_WAIT_MAX away: a state change shows within 0.4 s (the 3D lead,
+ *  12-05: responsiveness beats the smoother switch); else the clip starts now, cross-fading from the
+ *  pose the body has.
  *  A once-state (in / out) is held on its last key: nothing to wait for.
  *  Accents (`accent:<emo>`): additive layers (blend mode 2501) weighted by the emotion.
  *  Pure: times in seconds from the transfer's start. */
@@ -25,9 +28,12 @@ export type ClipLib = {
   dur: Record<string, number>;
   /** loop clip name → its last movie key (seconds; the closing blend back to key 0 follows) */
   keys: Record<string, number>;
-  /** `${a}>${b}` → [where in A's loop it starts, where in B's loop it ends] (seconds) */
-  joins: Record<string, [number, number]>;
+  /** `${a}>${b}` → [where in A's loop it may start (one key or several), where in B's loop it ends] */
+  joins: Record<string, Join>;
 };
+
+/** a transfer's join: its start key(s) in A's loop, its end key in B's loop (seconds) */
+export type Join = [number | number[], number];
 
 export type Segment = { clip: string; kind: 'exit' | 'enter' | 'direct'; at: number; dur: number };
 /** `loopFrom`: where B's loop starts once the clips are done (seconds into it) */
@@ -54,9 +60,12 @@ const dur = (lib: ClipLib, clip: string | undefined) =>
   clip && lib.dur[clip] > 0 ? lib.dur[clip] : 0;
 
 /** seconds until A's loop, `phase` seconds in, reaches `key` (0 when unknown or A does not loop) */
+/** the longest a route waits for a join key (seconds); further away, the clip starts at once */
+export const JOIN_WAIT_MAX = 0.4;
+
 export function waitFor(
   from: SkinState,
-  key: number,
+  key: number | number[],
   phase: number | null | undefined,
   lib: ClipLib
 ): number {
@@ -64,8 +73,13 @@ export function waitFor(
   const d = dur(lib, loop);
   if (phase == null || !Number.isFinite(phase) || ONCE_STATES.has(from) || !d || !loop) return 0;
   if (!(loop in lib.keys)) return 0; // a pack without join keys: start now (as before)
-  const w = (((key - phase) % d) + d) % d;
-  return w > d - 1e-3 ? 0 : w;
+  // the nearest of the keys ahead (a loop may offer several), if it comes within JOIN_WAIT_MAX
+  let best = Infinity;
+  for (const k of ([] as number[]).concat(key)) {
+    const w = (((k - phase) % d) + d) % d;
+    best = Math.min(best, w > d - 1e-3 ? 0 : w);
+  }
+  return best > JOIN_WAIT_MAX + 1e-9 ? 0 : best;
 }
 
 export function route(
@@ -114,7 +128,7 @@ export function route(
 export function clipLib(
   names: Record<string, string> | undefined,
   durations: Record<string, number> | undefined,
-  more: { keys?: Record<string, number>; joins?: Record<string, [number, number]> } = {}
+  more: { keys?: Record<string, number>; joins?: Record<string, Join> } = {}
 ): ClipLib {
   const lib: ClipLib = {
     loop: {},

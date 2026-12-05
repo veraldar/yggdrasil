@@ -17,7 +17,7 @@ export type PackClips = PackFile & {
   /** loop clip name → its last movie key (seconds), and `a>b` → [its join in A, its join in B]: the
    *  router starts a clip where A's loop is (lib/skin3d/router.ts); absent = start at once */
   keys?: Record<string, number>;
-  joins?: Record<string, [number, number]>;
+  joins?: Record<string, [number | number[], number]>;
 };
 export type PackManifest = {
   format: 1;
@@ -127,7 +127,12 @@ export function validatePack(x: unknown): { pack: PackManifest | null; errors: s
       c.joins !== undefined &&
       (!isObj(c.joins) ||
         !Object.entries(c.joins).every(
-          ([k, v]) => /^\w+>\w+$/.test(k) && Array.isArray(v) && v.length === 2 && v.every(secs)
+          ([k, v]) =>
+            /^\w+>\w+$/.test(k) &&
+            Array.isArray(v) &&
+            v.length === 2 &&
+            secs(v[1]) &&
+            (secs(v[0]) || (Array.isArray(v[0]) && v[0].length > 0 && v[0].every(secs)))
         ))
     )
       errors.push('clips.joins: {"a>b": [seconds, seconds]}');
