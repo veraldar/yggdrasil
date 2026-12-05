@@ -39,5 +39,35 @@ export const config = {
 };
 
 export async function middleware(req: NextRequest) {
-  return req.nextUrl.pathname.startsWith('/api/') ? deviceGate(req) : pageGate(req);
+  const res = req.nextUrl.pathname.startsWith('/api/')
+    ? await deviceGate(req)
+    : await pageGate(req);
+  if (req.body && goesOn(res)) await bodyIn(req);
+  return res;
+}
+
+/** the request goes on to a route (it is not answered here) */
+function goesOn(res: Response): boolean {
+  return res.headers.has('x-middleware-next') || res.headers.has('x-middleware-rewrite');
+}
+
+/** Next 15 runs this middleware on a COPY of the request body, and swaps that copy in for the
+ *  route only once the original body has ended — without waiting for it (next-server.js
+ *  runMiddleware: `finally { requestData.body.finalize() }`, no await; Next 16 awaits it). The
+ *  device gate awaits the registry on disk, and meanwhile the copy reads whatever body has come in.
+ *  A body still coming in when we returned (the trunk's bridge relays a pinned-channel body in
+ *  pieces) then reached its route half-read: "Response body object should not be disturbed or
+ *  locked", a 500 and the body lost (12-04 14:35:50Z, the phone's POST /api/diag). Reading our copy
+ *  to its end means the original has ended too, so the swap is done before the route reads. A
+ *  client that goes away mid-body ends the wait (req.signal). Upload pieces never come here
+ *  (config.matcher); a copy stops at Next's 10 MB, so a bigger body would still race. */
+function bodyIn(req: NextRequest): Promise<void> {
+  return new Promise((resolve) => {
+    if (req.signal.aborted) return resolve();
+    req.signal.addEventListener('abort', () => resolve(), { once: true });
+    req.arrayBuffer().then(
+      () => resolve(),
+      () => resolve()
+    );
+  });
 }
