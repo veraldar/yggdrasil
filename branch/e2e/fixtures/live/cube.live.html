@@ -3,8 +3,9 @@
 <title>cube</title>
 <style>html,body{margin:0;height:100%;background:#080810;color:#fff;font:13px ui-monospace,monospace}canvas{display:block;width:100%;height:100%}#msg{position:fixed;left:8px;top:8px;opacity:.7}</style>
 </head><body>
-<noscript><p style="padding:16px">cube.live.html — a spinning cube (3D page; needs scripts).</p></noscript>
+<noscript><div id="still" style="display:grid;place-items:center;height:100vh;font-size:22px">▣ cube · still image</div></noscript>
 <div id="msg">three.js r186, sealed</div>
+<button id="wave" style="position:fixed;right:8px;bottom:8px;padding:10px 16px" onclick="document.documentElement.dataset.waved='1';document.getElementById('msg').textContent='waved'">wave</button>
 <script src="/shelf/three-0.186.0.js" integrity="sha384-LzFV9DPCy0n5TJeofFNzmQjbPwHWhpY6bOHCm/UcFPDtj48/YPQROX72Gtvhpmtf" crossorigin="anonymous"></script>
 <script>
 const r = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
@@ -18,6 +19,7 @@ function size() { r.setSize(innerWidth, innerHeight); cam.aspect = innerWidth / 
 addEventListener('resize', size); size();
 let t = 0;
 r.setAnimationLoop(() => { t += 0.016; cube.rotation.set(t * 0.7, t, 0); r.render(scene, cam); });
+addEventListener("pointerdown",()=>{document.documentElement.dataset.touched="1"});
 document.documentElement.dataset.drawn = '1';
 </script>
 </body></html>

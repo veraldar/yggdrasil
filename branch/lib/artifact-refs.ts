@@ -94,3 +94,6 @@ export function artifactRefs(text: string): ArtifactRef[] {
   }
   return out;
 }
+
+/** a sealed live page (<name>.live.html — lib/live-artifact.ts): its preview is a still, it runs only when opened */
+export const isLiveArtifact = (name: string) => /\.live\.html$/i.test(name);

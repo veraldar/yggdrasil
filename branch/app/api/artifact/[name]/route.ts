@@ -173,7 +173,7 @@ async function serve(
   return await respondCompressed(
     req,
     type,
-    await bytes(),
+    liveBytes ?? (await bytes()), // a remote body can be read once
     headers,
     tag ? `${name}:${tag}:raw` : undefined
   );

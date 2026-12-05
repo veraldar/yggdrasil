@@ -23,6 +23,7 @@ import { goBackTo } from '@/lib/back-nav';
 import { Streamdown } from 'streamdown';
 import { LineIcon } from '@/components/line-icon';
 import { HOME_ROOT_KEY } from '@/components/roots-sheet';
+import { isLiveArtifact } from '@/lib/artifact-refs';
 import { glyphOf, kindOf } from '@/lib/artifact-kind';
 import {
   countUnseen,
@@ -234,6 +235,14 @@ function HtmlThumb({ name, src }: { name: string; src: string }) {
       data-thumb-mounted={mounted ? '1' : '0'}
       className="relative aspect-[3/2] w-full overflow-hidden bg-[var(--oz-surface-hover)]"
     >
+      {isLiveArtifact(name) && (
+        <span
+          data-testid="artifact-still"
+          className="pointer-events-none absolute bottom-1 left-1 z-10 bg-black/70 px-1 text-[10px] text-white"
+        >
+          still · live
+        </span>
+      )}
       {mounted && (
         <iframe
           sandbox="allow-same-origin"

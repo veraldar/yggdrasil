@@ -6,7 +6,7 @@ import { Streamdown } from 'streamdown';
 import { LineIcon } from '@/components/line-icon';
 import { Marked } from '@/components/marked';
 import { inSideScroller } from '@/lib/swipe-guard';
-import { artifactName, artifactRefs, openLabel } from '@/lib/artifact-refs';
+import { artifactName, artifactRefs, isLiveArtifact, openLabel } from '@/lib/artifact-refs';
 import { useCopyLink } from '@/lib/copy-link';
 import { type FileChip, fmtSize } from '@/lib/file-ref';
 import { type RouteTarget, linkRouteTags } from '@/lib/route-tags';
@@ -176,6 +176,14 @@ function ArtifactView({
             className="block h-64 w-full border border-[var(--oz-border)] bg-white"
           />
           <OpenLink src={src} name={name} className="absolute top-1.5 right-1.5 z-10" />
+          {isLiveArtifact(name) && (
+            <span
+              data-testid="artifact-still"
+              className="pointer-events-none absolute bottom-1.5 left-1.5 z-10 border border-[var(--oz-border)] bg-black/70 px-1.5 py-0.5 text-[11px] text-white"
+            >
+              still · runs when you open it
+            </span>
+          )}
         </div>
         <CopyLinkBar src={src} name={name} />
       </>

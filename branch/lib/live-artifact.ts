@@ -125,10 +125,11 @@ export function envelopeHtml(name: string, search: string): string {
     `body{display:flex;flex-direction:column;font:13px/1.4 "Commit Mono",ui-monospace,Menlo,monospace}` +
     `header{display:flex;align-items:center;gap:10px;padding:8px 12px;border-bottom:1px solid #ffffff22}` +
     `header a{color:#fff;text-decoration:none;padding:4px 10px;border:1px solid #ffffff44;border-radius:6px}` +
+    `header em{margin-left:auto;font-style:normal;font-size:11px;opacity:.6;white-space:nowrap}` +
     `header span{opacity:.6;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}` +
     `iframe{flex:1;width:100%;border:0;background:#080810}` +
     `</style>` +
-    `<header><a id="b" href="/" aria-label="back">←</a><span>${esc(name)} · sealed</span></header>` +
+    `<header><a id="b" href="/" aria-label="back">←</a><span>${esc(name)}</span><em>runs code · offline</em></header>` +
     `<iframe sandbox="allow-scripts" allow="" referrerpolicy="no-referrer" src="${esc(src)}" title="${esc(name)}"></iframe>` +
     `<script>${BACK_JS}</script></html>`
   );
