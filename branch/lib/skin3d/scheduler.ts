@@ -19,8 +19,12 @@ export type TimedStep = {
   fade: number;
   arrive: number;
   end: number;
+  /** the loop of step.state: started at loopT0 (seconds into the cycle) loopOff seconds in */
+  loopT0: number;
+  loopOff: number;
 };
-export type Cycle = { steps: TimedStep[]; total: number };
+/** endPhase: how far into its loop the last state is when the cycle ends */
+export type Cycle = { steps: TimedStep[]; total: number; endPhase: number };
 export type Timeline = {
   chain: Chain;
   first: Cycle;
@@ -39,6 +43,9 @@ export type Frame = {
   from: SkinState;
   /** clips playing now, with their local time */
   segments: (Segment & { local: number })[];
+  /** seconds into the state's loop (once arrived; null when unknown): where a loop starting now
+   *  starts, so the clips stay on the timeline's join keys */
+  loopTime: number | null;
   weights: Weights;
   /** the drawn faces of steps that name one; such a step's emotion shows no face of its own, so
    *  Σ weights + Σ faces = 1 */
@@ -67,25 +74,45 @@ function cycle(
   steps: Step[],
   start: { state: SkinState; emo: Emo; face?: Face },
   lib: ClipLib | null,
-  fadeMs: number
+  fadeMs: number,
+  startPhase = 0
 ): Cycle {
   const out: TimedStep[] = [];
   let t = 0;
   let from = start.state;
   let fromEmo = start.emo;
   let fromFace: Face | null = start.face ?? null;
+  // the loop the body is in: started at loopT0, loopOff seconds in (the route waits for its join key)
+  let loopT0 = 0;
+  let loopOff = startPhase;
   for (const step of steps) {
-    const r = route(from, step.state, lib);
+    const r = route(from, step.state, lib, { phase: t - loopT0 + loopOff });
     const fade = step.emo === fromEmo && (step.face ?? null) === fromFace ? 0 : fadeMs / 1000;
     const arrive = t + Math.max(r.settle, fade);
     const end = arrive + step.holdMs / 1000;
-    out.push({ step, from, fromEmo, fromFace, start: t, route: r, fade, arrive, end });
+    if (from !== step.state) {
+      loopT0 = arrive;
+      loopOff = r.loopFrom;
+    }
+    out.push({
+      step,
+      from,
+      fromEmo,
+      fromFace,
+      start: t,
+      route: r,
+      fade,
+      arrive,
+      end,
+      loopT0,
+      loopOff,
+    });
     t = end;
     from = step.state;
     fromEmo = step.emo;
     fromFace = step.face ?? null;
   }
-  return { steps: out, total: t };
+  return { steps: out, total: t, endPhase: t - loopT0 + loopOff };
 }
 
 export function timeline(
@@ -99,7 +126,13 @@ export function timeline(
   const last = chain.steps[chain.steps.length - 1];
   const later =
     chain.loop && last
-      ? cycle(chain.steps, { state: last.state, emo: last.emo, face: last.face }, lib, fadeMs)
+      ? cycle(
+          chain.steps,
+          { state: last.state, emo: last.emo, face: last.face },
+          lib,
+          fadeMs,
+          first.endPhase
+        )
       : null;
   return { chain, first, later, initial, fadeMs };
 }
@@ -114,6 +147,7 @@ export function frameAt(tl: Timeline, t: number): Frame {
       state: tl.initial.state,
       from: tl.initial.state,
       segments: [],
+      loopTime: null,
       weights: tl.initial.face ? noEmo() : oneHot(tl.initial.emo),
       faces: oneFace(tl.initial.face),
       local: 0,
@@ -139,6 +173,7 @@ export function frameAt(tl: Timeline, t: number): Frame {
       state: s.step.state,
       from: s.from,
       segments: [],
+      loopTime: tt - s.loopT0 + s.loopOff,
       weights: s.step.face ? noEmo() : oneHot(s.step.emo),
       faces: oneFace(s.step.face),
       local: s.end - s.start,
@@ -172,6 +207,7 @@ export function frameAt(tl: Timeline, t: number): Frame {
     state: s.step.state,
     from: s.from,
     segments,
+    loopTime: arrived ? tt - s.loopT0 + s.loopOff : null,
     weights,
     faces,
     local,

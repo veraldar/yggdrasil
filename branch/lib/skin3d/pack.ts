@@ -14,6 +14,10 @@ export type PackClips = PackFile & {
   names?: Record<string, string>;
   /** clip name → seconds */
   durations?: Record<string, number>;
+  /** loop clip name → its last movie key (seconds), and `a>b` → [its join in A, its join in B]: the
+   *  router starts a clip where A's loop is (lib/skin3d/router.ts); absent = start at once */
+  keys?: Record<string, number>;
+  joins?: Record<string, [number, number]>;
 };
 export type PackManifest = {
   format: 1;
@@ -115,6 +119,18 @@ export function validatePack(x: unknown): { pack: PackManifest | null; errors: s
   if (x.clips !== undefined) {
     if (checkFile(x.clips, 'clips', CAPS.clips, errors) && (x.clips as PackClips).kind !== 'json')
       errors.push('clips.kind: json');
+    const c = x.clips as PackClips;
+    const secs = (v: unknown) => typeof v === 'number' && Number.isFinite(v) && v >= 0;
+    if (c.keys !== undefined && (!isObj(c.keys) || !Object.values(c.keys).every(secs)))
+      errors.push('clips.keys: {clip: seconds}');
+    if (
+      c.joins !== undefined &&
+      (!isObj(c.joins) ||
+        !Object.entries(c.joins).every(
+          ([k, v]) => /^\w+>\w+$/.test(k) && Array.isArray(v) && v.length === 2 && v.every(secs)
+        ))
+    )
+      errors.push('clips.joins: {"a>b": [seconds, seconds]}');
   }
   for (const [key, cap] of [
     ['posters', CAPS.poster],

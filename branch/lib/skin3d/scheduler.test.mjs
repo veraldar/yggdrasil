@@ -77,6 +77,7 @@ test("router: A→B = A's exit, B's enter at 60 %; hub cases; direct transfers w
     to: 'done',
     segments: [],
     settle: 0,
+    loopFrom: 0,
   });
   assert.deepEqual(route('work', 'done', null).segments, []);
 });
@@ -183,4 +184,65 @@ test('a face change fades like an emotion change (250 ms smoothstep); frames car
   assert.deepEqual(frameAt(tl, 3).faces, {}); // back to the emotion's own face
   assert.equal(frameAt(tl, 3).weights.calm, 1);
   assert.deepEqual(frameAt(tl, 99).faces, {});
+});
+
+// join keys (the motion session's rules, 3d/clips/body/manifest.json): loops 2 s whose last movie key is
+// at 1.5 s; work>deleg is a forward movie transfer (A's last key → B's key 0), deleg>work its reverse
+// (A's key 0 → B's last key)
+const KEYS = Object.fromEntries(SKIN_STATES.map((s) => [`L_${s}`, 1.5]));
+const JLIB = clipLib(
+  { ...names, 'deleg>work': 'D_deleg_work', 'accent:happy': 'A_happy' },
+  { ...dur, D_deleg_work: 0.9, A_happy: 0.5 },
+  {
+    keys: KEYS,
+    joins: { 'work>deleg': [1.5, 0], 'deleg>work': [0, 1.5], 'idle>work': [1.5, 0] },
+  }
+);
+
+test('router: a movie transfer waits for its join key in A, the loop after it starts at its join in B', () => {
+  // forward: from A's last movie key (1.5 s); A is 0.4 s in → wait 1.1 s; B's loop from key 0
+  const f = route('work', 'deleg', JLIB, { phase: 0.4 });
+  assert.deepEqual([f.segments[0].at, f.settle, f.loopFrom], [1.1, 2.0, 0]);
+  // past the key (1.8 s, in the closing blend): the next pass's key, 1.7 s away
+  assert.equal(+route('work', 'deleg', JLIB, { phase: 1.8 }).segments[0].at.toFixed(6), 1.7);
+  // the phase wraps (a loop several passes in)
+  assert.equal(+route('work', 'deleg', JLIB, { phase: 4.4 }).segments[0].at.toFixed(6), 1.1);
+  // reverse: from A's key 0 (0.5 s away at 1.5 s), B's loop from its last movie key
+  const r = route('deleg', 'work', JLIB, { phase: 1.5 });
+  assert.deepEqual([+r.segments[0].at.toFixed(6), r.loopFrom], [0.5, 1.5]);
+  // on the key: no wait; phase unknown: no wait
+  assert.equal(route('work', 'deleg', JLIB, { phase: 1.5 }).segments[0].at, 0);
+  assert.equal(route('work', 'deleg', JLIB).segments[0].at, 0);
+  // a pack without keys: no wait (as before)
+  assert.equal(route('work', 'deleg', LIB, { phase: 0.4 }).segments[0].at, 0);
+});
+
+test("router: exits start on A's key 0, enters from idle too; a once-state (in / out) is held on its last key: no wait", () => {
+  const x = route('done', 'err', JLIB, { phase: 0.5 });
+  assert.deepEqual(
+    x.segments.map((s) => [s.kind, +s.at.toFixed(6)]),
+    [
+      ['exit', 1.5],
+      ['enter', +(1.5 + ENTER_AT * 0.8).toFixed(6)],
+    ]
+  );
+  assert.deepEqual(
+    route('idle', 'err', JLIB, { phase: 1.25 }).segments.map((s) => +s.at.toFixed(6)),
+    [0.75]
+  );
+  assert.equal(route('in', 'err', JLIB, { phase: 0.3 }).segments[0].at, 0);
+  assert.equal(route('out', 'idle', JLIB, { phase: 0.3 }).segments[0].at, 0);
+  assert.equal(JLIB.accent.happy, 'A_happy');
+});
+
+test('scheduler: a chain keeps the loop phase, so its transfers start on their join keys; frames carry loopTime', () => {
+  // idle 1.0 s hold (from t 0, idle loop at 0) → work: the idle>work transfer waits for idle's last key (1.5 s)
+  const tl = timeline(parseChain('calm/idle@1s,calm/work@3s,calm/deleg').chain, JLIB);
+  const s1 = tl.first.steps[1];
+  assert.deepEqual([s1.start, s1.route.segments[0].at], [1, 0.5]); // 1.0 s in → 0.5 s to the key
+  // work's loop starts on arrival at key 0; 3.0 s later (1.0 s into its second pass) work>deleg waits 0.5 s
+  const s2 = tl.first.steps[2];
+  assert.equal(+s2.route.segments[0].at.toFixed(6), 0.5);
+  const f = frameAt(tl, s1.arrive + 0.25);
+  assert.equal(+f.loopTime.toFixed(6), 0.25);
 });

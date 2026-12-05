@@ -98,6 +98,9 @@ export function planPack(srcFile, { over = false } = {}) {
       kind: 'json',
       ...(src.clips.names ? { names: src.clips.names } : {}),
       ...(src.clips.durations ? { durations: src.clips.durations } : {}),
+      // the router's join keys (lib/skin3d/router.ts): loops' last movie keys, transfers' joins
+      ...(src.clips.keys ? { keys: src.clips.keys } : {}),
+      ...(src.clips.joins ? { joins: src.clips.joins } : {}),
     };
   }
   for (const [s, rel] of Object.entries(src.posters ?? {}))

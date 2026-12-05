@@ -292,3 +292,23 @@ test("tagTable: the pack's own table wins; else the 7 tags by name, else per tag
   assert.deepEqual(presets.curious, { surprised: 0.5 });
   assert.deepEqual(presets.proud, { happy: 0.5 });
 });
+
+test("clips: the router's join keys (loops' last movie keys, transfers' joins) are checked", () => {
+  const clips = {
+    ...f('c', 280_000, 'application/json'),
+    kind: 'json',
+    names: { 'loop:work': 'state_work' },
+  };
+  const ok = {
+    ...good(),
+    clips: { ...clips, keys: { state_work: 0.79167 }, joins: { 'work>deleg': [0.79167, 0] } },
+  };
+  assert.deepEqual(validatePack(ok).errors, []);
+  assert.ok(
+    validatePack({ ...ok, clips: { ...ok.clips, keys: { state_work: -1 } } }).errors.length
+  );
+  assert.ok(
+    validatePack({ ...ok, clips: { ...ok.clips, joins: { 'work>deleg': [0.79] } } }).errors.length
+  );
+  assert.ok(validatePack({ ...ok, clips: { ...ok.clips, joins: { work: [0, 0] } } }).errors.length);
+});

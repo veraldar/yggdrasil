@@ -31,3 +31,5 @@ export const DEFAULT_HOLD_MS = 1500;
 export const FADE_MS = 250;
 /** in a transfer A → B, B's enter clip starts when A's exit is this far along (plan §5) */
 export const ENTER_AT = 0.6;
+/** states whose clip plays once and holds its last key (the 2D's in / out) */
+export const ONCE_STATES: ReadonlySet<SkinState> = new Set<SkinState>(['in', 'out']);

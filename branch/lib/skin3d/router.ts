@@ -1,8 +1,17 @@
-/** State transfers (plan §5). idle is the hub: every state has an enter clip (from idle) and an exit
- *  clip (back to idle). A → B plays A's exit; B's enter starts when the exit is ENTER_AT done. A
- *  transfer the movie shows directly (a `direct` clip `a>b`) is played instead. A missing clip is
- *  skipped (an instant cut). Pure: times in seconds from the transfer's start. */
-import { ENTER_AT, type SkinState } from './types';
+/** State transfers (plan §5; the motion session's switching rules, 3d/clips/body/manifest.json). idle
+ *  is the hub: every state has an enter clip (from idle) and an exit clip (back to idle). A → B plays
+ *  A's exit; B's enter starts when the exit is ENTER_AT done. A transfer the movie shows directly (a
+ *  `direct` clip `a>b`) is played instead. A missing clip is skipped (an instant cut).
+ *
+ *  Join keys (packs that carry them, `keys` + `joins`): a clip starts where A's loop is.
+ *  - A movie transfer starts at its join in A (A's last movie key, or key 0 for a reversed one) and
+ *    leaves B's loop at its join in B (key 0, or B's last movie key for a reversed one): `loopFrom`.
+ *  - An exit starts at A's key 0; an enter ends on B's key 0.
+ *  So the route waits (`at` of its first clip) until A's loop, `phase` seconds in now, reaches the key.
+ *  A once-state (in / out) is held on its last key: nothing to wait for.
+ *  Accents (`accent:<emo>`): additive layers (blend mode 2501) weighted by the emotion.
+ *  Pure: times in seconds from the transfer's start. */
+import { ENTER_AT, ONCE_STATES, type SkinState } from './types';
 
 export type ClipLib = {
   loop: Partial<Record<SkinState, string>>;
@@ -10,50 +19,117 @@ export type ClipLib = {
   exit: Partial<Record<SkinState, string>>;
   /** `${a}>${b}` → clip name */
   direct: Record<string, string>;
+  /** emotion → its additive accent clip */
+  accent: Record<string, string>;
   /** clip name → seconds */
   dur: Record<string, number>;
+  /** loop clip name → its last movie key (seconds; the closing blend back to key 0 follows) */
+  keys: Record<string, number>;
+  /** `${a}>${b}` → [where in A's loop it starts, where in B's loop it ends] (seconds) */
+  joins: Record<string, [number, number]>;
 };
 
 export type Segment = { clip: string; kind: 'exit' | 'enter' | 'direct'; at: number; dur: number };
-export type Route = { from: SkinState; to: SkinState; segments: Segment[]; settle: number };
+/** `loopFrom`: where B's loop starts once the clips are done (seconds into it) */
+export type Route = {
+  from: SkinState;
+  to: SkinState;
+  segments: Segment[];
+  settle: number;
+  loopFrom: number;
+};
 
-export const EMPTY_LIB: ClipLib = { loop: {}, enter: {}, exit: {}, direct: {}, dur: {} };
+export const EMPTY_LIB: ClipLib = {
+  loop: {},
+  enter: {},
+  exit: {},
+  direct: {},
+  accent: {},
+  dur: {},
+  keys: {},
+  joins: {},
+};
 
 const dur = (lib: ClipLib, clip: string | undefined) =>
   clip && lib.dur[clip] > 0 ? lib.dur[clip] : 0;
 
-export function route(from: SkinState, to: SkinState, lib: ClipLib | null | undefined): Route {
+/** seconds until A's loop, `phase` seconds in, reaches `key` (0 when unknown or A does not loop) */
+export function waitFor(
+  from: SkinState,
+  key: number,
+  phase: number | null | undefined,
+  lib: ClipLib
+): number {
+  const loop = lib.loop[from];
+  const d = dur(lib, loop);
+  if (phase == null || !Number.isFinite(phase) || ONCE_STATES.has(from) || !d || !loop) return 0;
+  if (!(loop in lib.keys)) return 0; // a pack without join keys: start now (as before)
+  const w = (((key - phase) % d) + d) % d;
+  return w > d - 1e-3 ? 0 : w;
+}
+
+export function route(
+  from: SkinState,
+  to: SkinState,
+  lib: ClipLib | null | undefined,
+  opts: { phase?: number | null } = {}
+): Route {
   const L = lib ?? EMPTY_LIB;
-  if (from === to) return { from, to, segments: [], settle: 0 };
+  if (from === to) return { from, to, segments: [], settle: 0, loopFrom: 0 };
+  const loopA = L.loop[from];
+  const lastA = loopA && loopA in L.keys ? L.keys[loopA] : null;
   const direct = L.direct[`${from}>${to}`];
   if (direct && dur(L, direct) > 0) {
     const d = dur(L, direct);
-    return { from, to, segments: [{ clip: direct, kind: 'direct', at: 0, dur: d }], settle: d };
+    const join = L.joins[`${from}>${to}`];
+    const at = waitFor(from, join ? join[0] : (lastA ?? 0), opts.phase, L);
+    return {
+      from,
+      to,
+      segments: [{ clip: direct, kind: 'direct', at, dur: d }],
+      settle: at + d,
+      loopFrom: join ? join[1] : 0,
+    };
   }
   const segments: Segment[] = [];
+  let t0 = 0;
   let enterAt = 0;
   const exit = from !== 'idle' ? L.exit[from] : undefined;
   if (exit && dur(L, exit) > 0) {
-    segments.push({ clip: exit, kind: 'exit', at: 0, dur: dur(L, exit) });
-    enterAt = to === 'idle' ? dur(L, exit) : ENTER_AT * dur(L, exit);
+    t0 = waitFor(from, 0, opts.phase, L);
+    segments.push({ clip: exit, kind: 'exit', at: t0, dur: dur(L, exit) });
+    enterAt = t0 + (to === 'idle' ? dur(L, exit) : ENTER_AT * dur(L, exit));
+  } else if (from === 'idle') {
+    enterAt = waitFor(from, 0, opts.phase, L);
   }
   const enter = to !== 'idle' ? L.enter[to] : undefined;
   if (enter && dur(L, enter) > 0)
     segments.push({ clip: enter, kind: 'enter', at: enterAt, dur: dur(L, enter) });
   const settle = segments.reduce((m, s) => Math.max(m, s.at + s.dur), 0);
-  return { from, to, segments, settle };
+  return { from, to, segments, settle, loopFrom: 0 };
 }
 
-/** The clip library a pack describes (`clips.names` + `clips.durations`), with names like
- *  `loop:idle`, `enter:work`, `exit:work`, `idle>work`. */
+/** The clip library a pack describes (`clips.names` + `durations` + `keys` + `joins`), with names
+ *  like `loop:idle`, `enter:work`, `exit:work`, `idle>work`, `accent:happy`. */
 export function clipLib(
   names: Record<string, string> | undefined,
-  durations: Record<string, number> | undefined
+  durations: Record<string, number> | undefined,
+  more: { keys?: Record<string, number>; joins?: Record<string, [number, number]> } = {}
 ): ClipLib {
-  const lib: ClipLib = { loop: {}, enter: {}, exit: {}, direct: {}, dur: { ...(durations ?? {}) } };
+  const lib: ClipLib = {
+    loop: {},
+    enter: {},
+    exit: {},
+    direct: {},
+    accent: {},
+    dur: { ...(durations ?? {}) },
+    keys: { ...(more.keys ?? {}) },
+    joins: { ...(more.joins ?? {}) },
+  };
   for (const [key, clip] of Object.entries(names ?? {})) {
-    const m = /^(loop|enter|exit):(\w+)$/.exec(key);
-    if (m) (lib[m[1] as 'loop' | 'enter' | 'exit'] as Record<string, string>)[m[2]] = clip;
+    const m = /^(loop|enter|exit|accent):(\w+)$/.exec(key);
+    if (m)
+      (lib[m[1] as 'loop' | 'enter' | 'exit' | 'accent'] as Record<string, string>)[m[2]] = clip;
     else if (/^\w+>\w+$/.test(key)) lib.direct[key] = clip;
   }
   return lib;

@@ -394,7 +394,8 @@ export class VantaPlayer {
       loop = true,
       fade = 0.25,
       timeScale = 1,
-    }: { loop?: boolean; fade?: number; timeScale?: number } = {}
+      from = 0,
+    }: { loop?: boolean; fade?: number; timeScale?: number; from?: number } = {}
   ) {
     if (!this.mixer) throw new Error('no model loaded');
     const prev = this.action;
@@ -403,6 +404,9 @@ export class VantaPlayer {
     a.setLoop(loop ? LoopRepeat : LoopOnce, Infinity);
     a.clampWhenFinished = !loop;
     a.timeScale = timeScale;
+    // where to start (seconds): a loop wraps, a once-clip holds its last key
+    const d = clip.duration;
+    if (from > 0 && d > 0) a.time = loop ? from % d : Math.min(from, d);
     a.play();
     if (prev && prev !== a && fade > 0) prev.crossFadeTo(a, fade, false);
     else if (prev && prev !== a) prev.stop();
@@ -414,6 +418,38 @@ export class VantaPlayer {
   stopClip() {
     this.mixer?.stopAllAction();
     this.action = null;
+    this.accents.clear();
+  }
+
+  /** Where the current clip is (the router's phase): seconds into it, and whether it loops. */
+  clipTime(): { time: number; loop: boolean } | null {
+    const a = this.action;
+    return a ? { time: a.time, loop: a.loop === LoopRepeat } : null;
+  }
+
+  private accents = new Map<AnimationClip, AnimationAction>();
+  /** An additive accent (a blend mode 2501 clip, lib/skin3d/router.ts): played once from its start when
+   *  its weight rises from 0, then held on its last key, weighing `weight` (its emotion's); 0 stops it. */
+  setAccent(clip: AnimationClip, weight: number) {
+    if (!this.mixer) return;
+    let a = this.accents.get(clip);
+    if (weight <= 1e-3) {
+      if (a) {
+        a.stop();
+        this.accents.delete(clip);
+      }
+      return;
+    }
+    if (!a) {
+      a = this.mixer.clipAction(clip);
+      a.reset();
+      a.setLoop(LoopOnce, 1);
+      a.clampWhenFinished = true;
+      a.play();
+      this.accents.set(clip, a);
+      this.markActive();
+    }
+    a.setEffectiveWeight(Math.min(1, weight));
   }
 
   /** Put the current clip at time t (seconds) exactly. */
@@ -429,7 +465,7 @@ export class VantaPlayer {
   ) {
     const vrm = this.vrm;
     if (!vrm) return;
-    if (advanceClip && this.mixer && this.action) this.mixer.update(dt);
+    if (advanceClip && this.mixer && (this.action || this.accents.size)) this.mixer.update(dt);
     vrm.humanoid.update();
     if (vrm.lookAt) {
       if (this.lookTarget === 'camera') vrm.lookAt.lookAt(this.camera.getWorldPosition(_v));

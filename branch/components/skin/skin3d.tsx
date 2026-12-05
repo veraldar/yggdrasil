@@ -21,7 +21,7 @@ import {
 import { VantaPlayer } from '@/lib/skin3d/player';
 import { type ClipLib, type Route, clipLib, route } from '@/lib/skin3d/router';
 import { type FaceWeights, type Timeline, frameAt, oneHot, timeline } from '@/lib/skin3d/scheduler';
-import type { Chain, SkinState } from '@/lib/skin3d/types';
+import { type Chain, ONCE_STATES, type SkinState } from '@/lib/skin3d/types';
 import type { ViewsBundle } from '@/lib/skin3d/views';
 import type { Tick } from '@/lib/skin/mood-queue';
 import type { SkinHost } from './skin-host';
@@ -52,7 +52,6 @@ export type Skin3DProps = {
 const DIAG_EVERY_MS = 5 * 60_000;
 const DIAG_AFTER_MS = 30_000;
 const FPS_FLOOR = 15;
-const ONCE: ReadonlySet<SkinState> = new Set(['in', 'out']);
 
 export default function Skin3D(props: Skin3DProps) {
   const host = useRef<HTMLDivElement>(null);
@@ -196,21 +195,37 @@ export default function Skin3D(props: Skin3DProps) {
     let tlKey: unknown = undefined;
     let chainT0 = 0;
 
-    const play = (clip: string | undefined, loop: boolean) => {
+    const play = (clip: string | undefined, loop: boolean, from = 0) => {
       if (!player || !clip || clip === playing) return;
       const c = clips.get(clip);
       if (!c) return;
-      player.playClip(c, { loop, fade: 0.2 });
+      player.playClip(c, { loop, fade: 0.2, from });
       playing = clip;
     };
+    // `from`: where the state's loop starts (a reversed transfer ends on its last movie key; a chain
+    // keeps its loops on the timeline's phase)
     const drive = (
       target: SkinState,
       segs: { clip: string; at: number }[] | null,
-      settled: boolean
+      settled: boolean,
+      from = 0
     ) => {
       if (!lib) return;
       if (segs && segs.length) play(segs[segs.length - 1].clip, false);
-      else if (settled) play(lib.loop[target], !ONCE.has(target));
+      else if (settled) play(lib.loop[target], !ONCE_STATES.has(target), from);
+    };
+    // where the body's loop is now (the router waits for a transfer's join key from there)
+    const phaseOf = (state: SkinState) => {
+      const t = player?.clipTime();
+      return lib && t && playing && playing === lib.loop[state] ? t.time : null;
+    };
+    // the accents: each emotion's additive layer, weighing the emotion
+    const accents = (w: Partial<Record<Emo, number>>) => {
+      if (!lib || !player) return;
+      for (const [emo, name] of Object.entries(lib.accent)) {
+        const c = clips.get(name);
+        if (c) player.setAccent(c, w[emo as Emo] ?? 0);
+      }
     };
 
     (async () => {
@@ -359,7 +374,10 @@ export default function Skin3D(props: Skin3DProps) {
             clips.set(name, c);
             dur[name] ??= c.duration;
           }
-          lib = clipLib(pack.clips.names, dur);
+          lib = clipLib(pack.clips.names, dur, {
+            keys: pack.clips.keys,
+            joins: pack.clips.joins,
+          });
         } catch (e) {
           diag('clips', String((e as Error)?.message || e).slice(0, 80));
         }
@@ -382,13 +400,13 @@ export default function Skin3D(props: Skin3DProps) {
           const fr = frameAt(tl, P.clock ?? (performance.now() - chainT0) / 1000);
           face = fr.weights;
           faces = fr.faces;
-          drive(fr.state, fr.segments, fr.arrived);
+          drive(fr.state, fr.segments, fr.arrived, fr.loopTime ?? 0);
           p.markActive();
         } else {
           tl = null;
           face = tick?.weights ?? oneHot('calm');
           if (P.state !== body) {
-            bodyRoute = route(body, P.state, lib);
+            bodyRoute = route(body, P.state, lib, { phase: phaseOf(body) });
             routeAt = performance.now();
             body = P.state;
             p.markActive();
@@ -397,10 +415,11 @@ export default function Skin3D(props: Skin3DProps) {
           const segs = bodyRoute
             ? bodyRoute.segments.filter((s) => local >= s.at && local < s.at + s.dur)
             : [];
-          drive(body, segs, !bodyRoute || local >= bodyRoute.settle);
+          drive(body, segs, !bodyRoute || local >= bodyRoute.settle, bodyRoute?.loopFrom ?? 0);
         }
         // faces only: talking stays the 2D films' job (owner, 12-05), so no mouth morph is driven
         p.setExpressions(faceWeights(live, face, (n) => known.has(n), faces));
+        accents(face);
         loadFilms();
       };
       p.onFrame = () => {
