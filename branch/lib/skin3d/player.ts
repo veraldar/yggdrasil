@@ -412,11 +412,13 @@ export class VantaPlayer {
     vrm.humanoid.update();
     vrm.scene.updateMatrixWorld(true);
     vrm.springBoneManager?.reset();
-    if (!this.springs) {
-      this.update(0, { advanceClip: false, materials: false });
-      return;
-    }
-    for (let i = 0; i < steps; i++) this.update(dt, { advanceClip: false, materials: false });
+    if (!this.springs) this.update(0, { advanceClip: false, materials: false });
+    else for (let i = 0; i < steps; i++) this.update(dt, { advanceClip: false, materials: false });
+    // MToon copies texture offset/repeat (what textureTransformBinds expressions set: the face-cell
+    // swaps) into its UV-transform uniforms only in material.update(); dt 0 advances no UV animation,
+    // so a still stays deterministic (3d-runtime c88206a, found by the model session)
+    for (const m of vrm.materials ?? [])
+      (m as Material & { update?: (d: number) => void }).update?.(0);
   }
 
   // ---------- light ----------
