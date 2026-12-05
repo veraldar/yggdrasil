@@ -277,6 +277,7 @@ export default function Skin3D(props: Skin3DProps) {
           p.setLook(pack.view?.look ?? null);
           p.settleSprings();
           playing = null;
+          resize(); // fit the new look, as a reload would
         });
       };
       const loadFilms = () => {

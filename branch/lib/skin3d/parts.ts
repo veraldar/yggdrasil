@@ -114,6 +114,7 @@ export function attachPart(host: Host, gltf: GLTF, slot: PartSlot): PartHandle {
       const m = x as Object3D & { isMesh?: boolean; material: Material | Material[] };
       if (m.isMesh) {
         m.frustumCulled = false;
+        m.userData.vantaPart = slot; // views.ts: a part the drawn views do not paint is no occluder
         meshes.push(m);
       }
     });

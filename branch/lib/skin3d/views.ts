@@ -338,7 +338,7 @@ export function installViews(
   host: Host,
   bundle: ViewsBundle,
   atlas: AtlasSource,
-  forEachWorldVertex: (root: Object3D, fn: (p: Vector3) => void) => void
+  forEachWorldVertex: (root: Object3D, fn: (p: Vector3, o: Object3D) => void) => void
 ): ViewsHandle {
   const vrm = host.vrm;
   if (!vrm) throw new Error('VDT: load a model first');
@@ -426,8 +426,14 @@ export function installViews(
     if (!node) throw new Error(`VDT: no humanoid bone "${b}" (follow for ${m.name})`);
     follow.set(b, { node, draw: node.matrixWorld.clone(), uniform: { value: new Matrix3() } });
   }
+  // the depth maps' occluders: the body's own meshes and the meshes the bundle paints. A part the bundle does not paint
+  // (a swapped hair) is not in the drawings: it neither hides the painted surface nor moves the depth ranges, so putting
+  // it on changes only its own pixels (PARTS.md).
+  const painted = new Set<Object3D>(targets.map(([mesh]) => mesh as unknown as Object3D));
+  const occludes = (o: Object3D) => !o.userData?.vantaPart || painted.has(o);
   const ranges = M.map(() => [Infinity, -Infinity]);
-  forEachWorldVertex(vrm.scene, (p) => {
+  forEachWorldVertex(vrm.scene, (p, o) => {
+    if (!occludes(o)) return;
     for (let k = 0; k < views.length; k++) {
       const e = M[k].elements;
       const d = e[2] * p.x + e[6] * p.y + e[10] * p.z + e[14];
@@ -458,6 +464,13 @@ export function installViews(
     color: r.getClearColor(new Color()),
   };
   const depthMat = new MeshDepthMaterial({ depthPacking: RGBADepthPacking, side: DoubleSide });
+  const hiddenParts: Object3D[] = [];
+  vrm.scene.traverse((o) => {
+    if ((o as MeshLike).isMesh && o.visible && !occludes(o)) {
+      o.visible = false;
+      hiddenParts.push(o);
+    }
+  });
   const prevOverride = host.scene.overrideMaterial;
   host.scene.overrideMaterial = depthMat;
   r.autoClear = false;
@@ -483,6 +496,7 @@ export function installViews(
   rt.viewport.set(0, 0, DW, DH);
   rt.scissor.set(0, 0, DW, DH);
   host.scene.overrideMaterial = prevOverride;
+  for (const o of hiddenParts) o.visible = true;
   depthMat.dispose();
   r.setRenderTarget(saved.target);
   r.setClearColor(saved.color, saved.alpha);
