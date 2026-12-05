@@ -16,6 +16,8 @@ import { chainHash, parseChain } from '@/lib/skin3d/chain';
 import {
   type Chain,
   DEFAULT_HOLD_MS,
+  EXTRA_FACES,
+  type Face,
   SKIN_STATES,
   type SkinState,
   type Step,
@@ -45,7 +47,11 @@ export default function SkinComposer() {
   const homeHref = useHomeHref();
   const [steps, setSteps] = useState<Step[]>([]);
   const [loop, setLoop] = useState(false);
-  const [pick, setPick] = useState<{ state: SkinState; emo: Emo }>({ state: 'idle', emo: 'calm' });
+  const [pick, setPick] = useState<{ state: SkinState; emo: Emo; face: Face | null }>({
+    state: 'idle',
+    emo: 'calm',
+    face: null,
+  });
   const [playing, setPlaying] = useState<Chain | null>(null);
   const [playKey, setPlayKey] = useState(0);
   const [errors, setErrors] = useState<string[]>([]);
@@ -153,6 +159,29 @@ export default function SkinComposer() {
       </section>
 
       <section className="oz-blk">
+        <h2>face</h2>
+        <div className="oz-chips" role="group" aria-label="face">
+          <button
+            type="button"
+            aria-pressed={pick.face === null}
+            onClick={() => setPick((p) => ({ ...p, face: null }))}
+          >
+            the emotion&apos;s
+          </button>
+          {EXTRA_FACES.map((f) => (
+            <button
+              key={f}
+              type="button"
+              aria-pressed={pick.face === f}
+              onClick={() => setPick((p) => ({ ...p, face: f }))}
+            >
+              {f.replace('_', ' ')}
+            </button>
+          ))}
+        </div>
+      </section>
+
+      <section className="oz-blk">
         <h2>chain</h2>
         <div className="oz-chips" data-testid="skin-steps">
           {steps.map((st, i) => (
@@ -163,7 +192,7 @@ export default function SkinComposer() {
               onClick={() => setSteps((x) => x.filter((_, j) => j !== i))}
             >
               <span className="b">{i + 1}</span>
-              {EMO_WORD[st.emo]} / {STATE_WORD[st.state]} ×
+              {st.face ? st.face.replace('_', ' ') : EMO_WORD[st.emo]} / {STATE_WORD[st.state]} ×
             </button>
           ))}
           {!steps.length && <span>no steps yet</span>}
@@ -172,7 +201,17 @@ export default function SkinComposer() {
           <button
             type="button"
             data-testid="skin-add"
-            onClick={() => setSteps((x) => [...x, { ...pick, holdMs: DEFAULT_HOLD_MS }])}
+            onClick={() =>
+              setSteps((x) => [
+                ...x,
+                {
+                  state: pick.state,
+                  emo: pick.emo,
+                  holdMs: DEFAULT_HOLD_MS,
+                  ...(pick.face ? { face: pick.face } : {}),
+                },
+              ])
+            }
           >
             add step
           </button>

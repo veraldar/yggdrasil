@@ -159,3 +159,28 @@ test('scheduler: an empty chain holds the initial look', () => {
   assert.equal(f.phase, 'empty');
   assert.equal(f.weights.calm, 1);
 });
+
+test('a face change fades like an emotion change (250 ms smoothstep); frames carry the face weights', () => {
+  const tl = timeline(parseChain('greed/idle@1s,wrath/idle@1s,calm/idle@1s').chain, null);
+  assert.deepEqual(
+    tl.first.steps.map((s) => [s.fade, s.arrive, s.end]),
+    [
+      [0.25, 0.25, 1.25],
+      [0.25, 1.5, 2.5],
+      [0.25, 2.75, 3.75],
+    ]
+  );
+  assert.deepEqual(frameAt(tl, 0.125).faces, { greed: 0.5 }); // calm → greed, half way
+  assert.equal(frameAt(tl, 0.125).weights.calm, 0.5); // the other half: calm's own face
+  assert.equal(
+    frameAt(tl, 1).weights.calm,
+    0,
+    'a step with a face shows no emotion face of its own'
+  );
+  assert.deepEqual(frameAt(tl, 1).faces, { greed: 1 });
+  const mid = frameAt(tl, 1.375).faces; // greed → wrath
+  assert.ok(Math.abs(mid.greed - 0.5) < 1e-9 && Math.abs(mid.wrath - 0.5) < 1e-9);
+  assert.deepEqual(frameAt(tl, 3).faces, {}); // back to the emotion's own face
+  assert.equal(frameAt(tl, 3).weights.calm, 1);
+  assert.deepEqual(frameAt(tl, 99).faces, {});
+});

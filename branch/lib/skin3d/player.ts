@@ -28,7 +28,7 @@ import {
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { type GLTF, GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { type VRM, VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
-import { cellSwapNames } from './cells';
+import { type FacesHandle, installFaces } from './faces';
 import { type AtlasSource, type ViewsBundle, type ViewsHandle, installViews } from './views';
 
 export type LightSpec = {
@@ -102,8 +102,8 @@ export class VantaPlayer {
   light = new DirectionalLight(0xffffff, Math.PI);
   lightSpec: LightSpec = { ...DEFAULT_LIGHT };
   vrm: VRM | null = null;
-  /** expressions made binary because they swap face cells (cells.ts) */
-  cellSwaps: string[] = [];
+  /** the face cells, cross-faded (faces.ts), when the model has any */
+  faces: FacesHandle | null = null;
   /** view-dependent texturing (views.ts), when the pack has drawn views */
   views: ViewsHandle | null = null;
   mixer: AnimationMixer | null = null;
@@ -183,15 +183,8 @@ export class VantaPlayer {
       o.frustumCulled = false;
     });
     if (vrm.lookAt) vrm.lookAt.autoUpdate = false; // we drive yaw/pitch (or the camera) ourselves
-    // face-cell swaps cannot blend: binary, so the mood fade swaps the cell at its middle (cells.ts)
-    this.cellSwaps = [];
-    for (const name of cellSwapNames(gltf.parser.json)) {
-      const x = vrm.expressionManager?.getExpression(name);
-      if (x) {
-        x.isBinary = true;
-        this.cellSwaps.push(name);
-      }
-    }
+    // face cells cross-fade instead of sliding (faces.ts)
+    this.faces = installFaces(vrm);
     this.vrm = vrm;
     this.scene.add(vrm.scene);
     this.mixer = new AnimationMixer(vrm.scene);
@@ -219,7 +212,7 @@ export class VantaPlayer {
       humanBones: Object.keys(vrm.humanoid?.humanBones ?? {}),
       springJoints: vrm.springBoneManager ? vrm.springBoneManager.joints.size : 0,
       materials: (vrm.materials ?? []).map((m) => m.name),
-      cellSwaps: this.cellSwaps,
+      faces: this.faces?.info ?? null,
       views: this.views?.info ?? null,
     };
   }
@@ -525,6 +518,7 @@ export class VantaPlayer {
 
   render(camera: Camera = this.camera) {
     this.syncLight();
+    this.faces?.sync();
     this.views?.sync(camera);
     this.renderer.render(this.scene, camera);
   }

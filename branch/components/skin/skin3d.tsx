@@ -11,7 +11,7 @@ import type { Emo } from '@/lib/mood-tags';
 import { type PackManifest, faceWeights, packUrl } from '@/lib/skin3d/pack';
 import { VantaPlayer } from '@/lib/skin3d/player';
 import { type ClipLib, type Route, clipLib, route } from '@/lib/skin3d/router';
-import { type Timeline, frameAt, oneHot, timeline } from '@/lib/skin3d/scheduler';
+import { type FaceWeights, type Timeline, frameAt, oneHot, timeline } from '@/lib/skin3d/scheduler';
 import type { Chain, SkinState } from '@/lib/skin3d/types';
 import type { ViewsBundle } from '@/lib/skin3d/views';
 import type { Tick } from '@/lib/skin/mood-queue';
@@ -240,6 +240,7 @@ export default function Skin3D(props: Skin3DProps) {
       p.beforeFrame = () => {
         const P = latest.current;
         let face: Partial<Record<Emo, number>>;
+        let faces: FaceWeights = {};
         if (P.chain && P.chain.steps.length) {
           const key = `${P.chainKey ?? 0}`;
           if (!tl || tlKey !== key || tl.chain !== P.chain) {
@@ -249,6 +250,7 @@ export default function Skin3D(props: Skin3DProps) {
           }
           const fr = frameAt(tl, P.clock ?? (performance.now() - chainT0) / 1000);
           face = fr.weights;
+          faces = fr.faces;
           drive(fr.state, fr.segments, fr.arrived);
           p.markActive();
         } else {
@@ -266,7 +268,7 @@ export default function Skin3D(props: Skin3DProps) {
             : [];
           drive(body, segs, !bodyRoute || local >= bodyRoute.settle);
         }
-        p.setExpressions(faceWeights(pack, face, (n) => known.has(n)));
+        p.setExpressions(faceWeights(pack, face, (n) => known.has(n), faces));
         p.setMouth(P.chain ? 0 : (tick?.mouth ?? 0), pack.mouth ?? 'aa');
       };
       p.onFrame = () => {

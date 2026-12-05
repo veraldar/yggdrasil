@@ -97,3 +97,23 @@ test('format is canonical and round-trips', () => {
     'chain=happy/work,curious/idle,frustrated/idle'
   );
 });
+
+test('drawn faces beyond the tags are called by name (greed, envy-glare), round-trip, one per step', () => {
+  assert.deepEqual(readToken('greed'), { kind: 'face', face: 'greed' });
+  assert.deepEqual(readToken('Envy-Glare'), { kind: 'face', face: 'envy_glare' });
+  assert.equal(
+    readToken('angry').kind,
+    'emo',
+    'a tag word stays a tag (its face comes through the table)'
+  );
+  const { chain, errors } = parseChain('greed/work,happy/sloth/idle@2s,surprised');
+  assert.deepEqual(errors, []);
+  assert.deepEqual(chain.steps, [
+    { state: 'work', emo: 'calm', holdMs: 1500, face: 'greed' },
+    { state: 'idle', emo: 'happy', holdMs: 2000, face: 'sloth' },
+    { state: 'idle', emo: 'calm', holdMs: 1500, face: 'surprised' },
+  ]);
+  assert.equal(formatChain(chain), 'chain=greed/work,happy/sloth/idle@2s,surprised/idle');
+  assert.deepEqual(parseChain(formatChain(chain)).chain, chain);
+  assert.match(parseChain('greed/wrath/work').errors.join(), /two faces/);
+});

@@ -14,6 +14,9 @@ const PACK = process.env.SKIN3D_PACK || '';
 /** a pack with drawn views (view-dependent texturing): the private repo's tools/testpack-vdt.mjs — a
  *  synthetic sphere whose front drawing is red and side drawing blue */
 const VDT_PACK = process.env.SKIN3D_VDT_PACK || '';
+/** a pack whose model has face cells (the private repo's tools/testpack-cells.mjs: a sphere with a
+ *  2×2 cell atlas — neutral base, happy, angry, sad — one expression per cell) */
+const CELLS_PACK = process.env.SKIN3D_CELLS_PACK || '';
 const pack = (...a: string[]) =>
   execFileSync(
     process.execPath,
@@ -171,6 +174,55 @@ test('a pack with drawn views: the head wears the drawings (VDT), views_mb on th
   );
   expect(cached.some((u) => u.includes(m.views.atlas.hash))).toBe(true);
   expect(cached.some((u) => u.includes(m.views.bundle.hash))).toBe(true);
+  pack('off');
+});
+
+test('face cells cross-fade: a chain face by name (sad) is half way at 125 ms, between the base face and sad', async ({
+  page,
+}) => {
+  test.skip(
+    !CELLS_PACK,
+    'SKIN3D_CELLS_PACK not set (tools/testpack-cells.mjs in the private repo)'
+  );
+  pack('install', CELLS_PACK, '--over-budget');
+  const centreAt = async (t: number) => {
+    await page.goto('about:blank');
+    await page.goto(`/skin?t=${t}#chain=sad/idle`);
+    await expect(page.getByTestId('skin-slot')).toHaveAttribute('data-skin', 'live', {
+      timeout: 120_000,
+    });
+    await page.waitForTimeout(400);
+    const shot = (await page.getByTestId('skin3d-canvas').screenshot()).toString('base64');
+    return page.evaluate(async (b64) => {
+      const img = new Image();
+      img.src = `data:image/png;base64,${b64}`;
+      await img.decode();
+      const c = document.createElement('canvas');
+      c.width = img.width;
+      c.height = img.height;
+      const g = c.getContext('2d')!;
+      g.drawImage(img, 0, 0);
+      return [...g.getImageData(img.width >> 1, img.height >> 1, 1, 1).data.slice(0, 3)];
+    }, shot);
+  };
+  const base = await centreAt(0);
+  const mid = await centreAt(0.125);
+  const sad = await centreAt(1);
+  test
+    .info()
+    .annotations.push({
+      type: 'centre base / mid / sad',
+      description: `${base} / ${mid} / ${sad}`,
+    });
+  expect(sad[1] - base[1]).toBeGreaterThan(20); // sad is the green cell
+  for (let k = 0; k < 3; k++) {
+    const lo = Math.min(base[k], sad[k]);
+    const hi = Math.max(base[k], sad[k]);
+    if (hi - lo > 20) {
+      expect(mid[k]).toBeGreaterThan(lo + 5);
+      expect(mid[k]).toBeLessThan(hi - 5);
+    }
+  }
   pack('off');
 });
 

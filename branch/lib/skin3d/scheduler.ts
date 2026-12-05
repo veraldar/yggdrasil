@@ -4,13 +4,16 @@
  *  same call. A looping chain's later cycles start from its last step, the first from `initial`. */
 import { EMOS, type Emo } from '../mood-tags';
 import { type ClipLib, type Route, type Segment, route } from './router';
-import { type Chain, FADE_MS, type SkinState, type Step } from './types';
+import { type Chain, FADE_MS, type Face, type SkinState, type Step } from './types';
 
 export type Weights = Record<Emo, number>;
+/** a step's drawn face (beyond the tags) fading in / out with the emotion */
+export type FaceWeights = Partial<Record<Face, number>>;
 export type TimedStep = {
   step: Step;
   from: SkinState;
   fromEmo: Emo;
+  fromFace: Face | null;
   start: number;
   route: Route;
   fade: number;
@@ -22,7 +25,7 @@ export type Timeline = {
   chain: Chain;
   first: Cycle;
   later: Cycle | null;
-  initial: { state: SkinState; emo: Emo };
+  initial: { state: SkinState; emo: Emo; face?: Face };
   fadeMs: number;
 };
 
@@ -37,6 +40,9 @@ export type Frame = {
   /** clips playing now, with their local time */
   segments: (Segment & { local: number })[];
   weights: Weights;
+  /** the drawn faces of steps that name one; such a step's emotion shows no face of its own, so
+   *  Σ weights + Σ faces = 1 */
+  faces: FaceWeights;
   /** seconds since this step started */
   local: number;
   cycle: number;
@@ -50,9 +56,16 @@ export function oneHot(emo: Emo): Weights {
   return w;
 }
 
+const oneFace = (f: Face | null | undefined): FaceWeights => (f ? { [f]: 1 } : {});
+const noEmo = (): Weights => {
+  const w = {} as Weights;
+  for (const e of EMOS) w[e] = 0;
+  return w;
+};
+
 function cycle(
   steps: Step[],
-  start: { state: SkinState; emo: Emo },
+  start: { state: SkinState; emo: Emo; face?: Face },
   lib: ClipLib | null,
   fadeMs: number
 ): Cycle {
@@ -60,15 +73,17 @@ function cycle(
   let t = 0;
   let from = start.state;
   let fromEmo = start.emo;
+  let fromFace: Face | null = start.face ?? null;
   for (const step of steps) {
     const r = route(from, step.state, lib);
-    const fade = step.emo === fromEmo ? 0 : fadeMs / 1000;
+    const fade = step.emo === fromEmo && (step.face ?? null) === fromFace ? 0 : fadeMs / 1000;
     const arrive = t + Math.max(r.settle, fade);
     const end = arrive + step.holdMs / 1000;
-    out.push({ step, from, fromEmo, start: t, route: r, fade, arrive, end });
+    out.push({ step, from, fromEmo, fromFace, start: t, route: r, fade, arrive, end });
     t = end;
     from = step.state;
     fromEmo = step.emo;
+    fromFace = step.face ?? null;
   }
   return { steps: out, total: t };
 }
@@ -76,15 +91,15 @@ function cycle(
 export function timeline(
   chain: Chain,
   lib: ClipLib | null = null,
-  opts: { fadeMs?: number; initial?: { state: SkinState; emo: Emo } } = {}
+  opts: { fadeMs?: number; initial?: { state: SkinState; emo: Emo; face?: Face } } = {}
 ): Timeline {
   const fadeMs = opts.fadeMs ?? FADE_MS;
-  const initial = opts.initial ?? { state: 'idle', emo: 'calm' };
+  const initial: Timeline['initial'] = opts.initial ?? { state: 'idle', emo: 'calm' };
   const first = cycle(chain.steps, initial, lib, fadeMs);
   const last = chain.steps[chain.steps.length - 1];
   const later =
     chain.loop && last
-      ? cycle(chain.steps, { state: last.state, emo: last.emo }, lib, fadeMs)
+      ? cycle(chain.steps, { state: last.state, emo: last.emo, face: last.face }, lib, fadeMs)
       : null;
   return { chain, first, later, initial, fadeMs };
 }
@@ -99,7 +114,8 @@ export function frameAt(tl: Timeline, t: number): Frame {
       state: tl.initial.state,
       from: tl.initial.state,
       segments: [],
-      weights: oneHot(tl.initial.emo),
+      weights: tl.initial.face ? noEmo() : oneHot(tl.initial.emo),
+      faces: oneFace(tl.initial.face),
       local: 0,
       cycle: 0,
     };
@@ -123,7 +139,8 @@ export function frameAt(tl: Timeline, t: number): Frame {
       state: s.step.state,
       from: s.from,
       segments: [],
-      weights: oneHot(s.step.emo),
+      weights: s.step.face ? noEmo() : oneHot(s.step.emo),
+      faces: oneFace(s.step.face),
       local: s.end - s.start,
       cycle: n,
     };
@@ -133,10 +150,16 @@ export function frameAt(tl: Timeline, t: number): Frame {
   const s = c.steps[i];
   const local = tt - s.start;
   const p = s.fade > 0 ? ease(local / s.fade) : 1;
-  const from = oneHot(s.fromEmo),
-    to = oneHot(s.step.emo);
-  const weights = {} as Weights;
-  for (const e of EMOS) weights[e] = from[e] * (1 - p) + to[e] * p;
+  // each side of the fade shows its face: a named drawn face, else its emotion's own
+  const weights = noEmo();
+  const faces: FaceWeights = {};
+  const look = (emo: Emo, face: Face | null | undefined, w: number) => {
+    if (w <= 0) return;
+    if (face) faces[face] = (faces[face] ?? 0) + w;
+    else weights[emo] += w;
+  };
+  look(s.fromEmo, s.fromFace, 1 - p);
+  look(s.step.emo, s.step.face, p);
   const arrived = tt >= s.arrive;
   const segments = s.route.segments
     .filter((g) => local >= g.at && local < g.at + g.dur)
@@ -150,6 +173,7 @@ export function frameAt(tl: Timeline, t: number): Frame {
     from: s.from,
     segments,
     weights,
+    faces,
     local,
     cycle: n,
   };

@@ -1,10 +1,11 @@
 /** `#chain=happy/work,confused/idle,angry/idle` ⇄ a Chain.
- *  A step is tokens joined by `/` (an emotion and/or a state, any order, owner words allowed) with an
+ *  A step is tokens joined by `/` (an emotion, a state and/or a drawn face such as `greed`, any order,
+ *  owner words allowed) with an
  *  optional hold: `@2s`, `@1500ms` or `@2` (seconds). A step without a state keeps the previous one
  *  (idle at first); without an emotion it is calm. `&loop=1` loops. */
 import type { Emo } from '../mood-tags';
 import { readToken } from './aliases';
-import { type Chain, DEFAULT_HOLD_MS, type SkinState, type Step } from './types';
+import { type Chain, DEFAULT_HOLD_MS, type Face, type SkinState, type Step } from './types';
 
 export type ParsedChain = { chain: Chain; errors: string[] };
 
@@ -56,6 +57,7 @@ export function parseChain(input: string): ParsedChain {
         );
     }
     let emo: Emo = 'calm';
+    let face: Face | null = null;
     let gotState = false;
     let gotEmo = false;
     for (const w of body
@@ -63,8 +65,11 @@ export function parseChain(input: string): ParsedChain {
       .map((x) => x.trim())
       .filter(Boolean)) {
       const t = readToken(w);
-      if (!t) errors.push(`"${w}" is neither a state nor an emotion`);
-      else if (t.kind === 'state') {
+      if (!t) errors.push(`"${w}" is neither a state, an emotion nor a face`);
+      else if (t.kind === 'face') {
+        if (face) errors.push(`"${raw}": two faces`);
+        face = t.face;
+      } else if (t.kind === 'state') {
         if (gotState) errors.push(`"${raw}": two states`);
         state = t.state;
         gotState = true;
@@ -74,17 +79,20 @@ export function parseChain(input: string): ParsedChain {
         gotEmo = true;
       }
     }
-    if (!gotState && !gotEmo) continue;
-    steps.push({ state, emo, holdMs });
+    if (!gotState && !gotEmo && !face) continue;
+    steps.push(face ? { state, emo, holdMs, face } : { state, emo, holdMs });
   }
   return { chain: { steps, loop }, errors };
 }
 
-/** Canonical text: `emo/state` per step, the hold only when not the default. */
+/** Canonical text: `emo/state` per step (a face: `face/state`, or `emo/face/state` when the emotion
+ *  is not calm), the hold only when not the default. */
 export function formatChain(c: Chain): string {
+  const mood = (st: Step) =>
+    st.face ? (st.emo === 'calm' ? st.face : `${st.emo}/${st.face}`) : st.emo;
   const steps = c.steps.map(
     (st) =>
-      `${st.emo}/${st.state}${st.holdMs !== DEFAULT_HOLD_MS ? `@${+(st.holdMs / 1000).toFixed(3)}s` : ''}`
+      `${mood(st)}/${st.state}${st.holdMs !== DEFAULT_HOLD_MS ? `@${+(st.holdMs / 1000).toFixed(3)}s` : ''}`
   );
   return `chain=${steps.join(',')}${c.loop ? '&loop=1' : ''}`;
 }

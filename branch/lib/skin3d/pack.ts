@@ -4,7 +4,7 @@
  *  is served under its hash (`/api/file/<hash>`, immutable) and cached by the service worker
  *  (`?cache=skin`). Nothing of a pack is ever in this repo. Pure apart from fetch/localStorage/caches. */
 import { EMOS, type Emo } from '../mood-tags';
-import { SKIN_STATES, type SkinState } from './types';
+import { EXTRA_FACES, SKIN_STATES, type SkinState } from './types';
 
 export type PackFile = { hash: string; bytes: number; mime: string };
 export type PackClips = PackFile & {
@@ -146,20 +146,27 @@ export function packHashes(pack: PackManifest, manifestHash: string): Set<string
 }
 
 /** Emotion weights (the mood queue's, summing to 1) → VRM expression weights via the pack's table.
- *  Every expression the table names is set (0 when unused), so a fading face never sticks. */
+ *  Every expression the table names is set (0 when unused), so a fading face never sticks. `faces`:
+ *  a chain's drawn faces by expression name (the scheduler gives Σ emotions + Σ faces = 1); a face
+ *  the model does not have shows the base face for its share. */
 export function faceWeights(
   pack: PackManifest,
   emo: Partial<Record<Emo, number>>,
-  known?: (name: string) => boolean
+  known?: (name: string) => boolean,
+  faces?: Partial<Record<string, number>>
 ): Record<string, number> {
   const out: Record<string, number> = {};
   for (const table of Object.values(pack.expressions))
     for (const n of Object.keys(table ?? {})) if (!known || known(n)) out[n] = 0;
+  // the drawn faces the model has are set too (0 when not shown), so a chain's face never sticks
+  if (known) for (const n of EXTRA_FACES) if (known(n)) out[n] = 0;
   for (const [e, w] of Object.entries(emo)) {
     if (!w) continue;
     for (const [n, v] of Object.entries(pack.expressions[e as Emo] ?? {}))
       if (n in out) out[n] = Math.min(1, out[n] + w * v);
   }
+  for (const [n, w] of Object.entries(faces ?? {}))
+    if ((w ?? 0) > 0 && (!known || known(n))) out[n] = Math.min(1, (out[n] ?? 0) + (w ?? 0));
   return out;
 }
 

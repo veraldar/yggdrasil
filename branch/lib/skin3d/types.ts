@@ -5,8 +5,25 @@ import type { Emo } from '../mood-tags';
 export const SKIN_STATES = ['idle', 'work', 'deleg', 'done', 'err', 'in', 'out'] as const;
 export type SkinState = (typeof SKIN_STATES)[number];
 
-/** One chain step: a state, an emotion and how long to hold once both have arrived. */
-export type Step = { state: SkinState; emo: Emo; holdMs: number };
+/** The drawn faces beyond the 7 mood tags (3d/EXPRESSIONS.md): VRM expression names a pack's model may
+ *  carry, called by name in a chain (`greed/work`). The tags' own faces come through the pack's table. */
+export const EXTRA_FACES = [
+  'surprised',
+  'sad',
+  'exhausted',
+  'greed',
+  'lust',
+  'envy',
+  'envy_glare',
+  'gluttony',
+  'wrath',
+  'sloth',
+] as const;
+export type Face = (typeof EXTRA_FACES)[number];
+
+/** One chain step: a state, an emotion and how long to hold once both have arrived; `face` shows
+ *  that drawn face instead of the emotion's own (the emotion still names the mood). */
+export type Step = { state: SkinState; emo: Emo; holdMs: number; face?: Face };
 export type Chain = { steps: Step[]; loop: boolean };
 
 export const DEFAULT_HOLD_MS = 1500;

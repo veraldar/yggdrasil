@@ -74,7 +74,7 @@ test('face: emotion weights mix the pack table; every named expression is set; u
   });
   assert.deepEqual(faceWeights(p, { frustrated: 1 }), { neutral: 0, happy: 0, angry: 0.8 });
   assert.deepEqual(
-    faceWeights(p, { happy: 1 }, (n) => n !== 'neutral'),
+    faceWeights(p, { happy: 1 }, (n) => n === 'happy' || n === 'angry'),
     { happy: 1, angry: 0 }
   );
 });
@@ -115,4 +115,30 @@ test('views: bundle (json) + atlas (image), capped, kept in the SW cache', () =>
     e.some((x) => x.startsWith('views.bundle.mime')) && e.some((x) => x.startsWith('views.atlas:'))
   );
   assert.ok(validatePack({ ...good(), views: 'x' }).errors.includes('views: {bundle, atlas}'));
+});
+
+test('faceWeights: a chain face adds to the table (the scheduler splits the share); unknown faces show the base; faces never stick', () => {
+  const p = good();
+  const known = (n) => ['neutral', 'happy', 'angry', 'greed'].includes(n);
+  assert.deepEqual(faceWeights(p, { happy: 0.75 }, known, { greed: 0.25 }), {
+    neutral: 0,
+    happy: 0.75,
+    angry: 0,
+    greed: 0.25,
+  });
+  assert.deepEqual(faceWeights(p, {}, known, { greed: 1 }), {
+    neutral: 0,
+    happy: 0,
+    angry: 0,
+    greed: 1,
+  });
+  // the model has no "sloth": its share shows the base face (every expression 0)
+  assert.deepEqual(faceWeights(p, {}, known, { sloth: 1 }), {
+    neutral: 0,
+    happy: 0,
+    angry: 0,
+    greed: 0,
+  });
+  // no faces: greed (a face the model has) is set back to 0, so a chain's face never sticks
+  assert.equal(faceWeights(p, { happy: 1 }, known).greed, 0);
 });
