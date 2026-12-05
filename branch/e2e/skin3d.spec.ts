@@ -147,9 +147,12 @@ test('a pack with drawn views: the head wears the drawings (VDT), views_mb on th
     return [...g.getImageData(img.width >> 1, img.height >> 1, 1, 1).data.slice(0, 3)];
   }, shot);
   test.info().annotations.push({ type: 'centre rgb', description: rgb.join(',') });
-  expect(rgb[0]).toBeGreaterThan(200);
-  expect(rgb[1]).toBeLessThan(40);
-  expect(rgb[2]).toBeLessThan(60);
+  // the sphere pack's front drawing is red; a real pack (SKIN3D_VDT_RGB=any) only has to load its views
+  if (process.env.SKIN3D_VDT_RGB !== 'any') {
+    expect(rgb[0]).toBeGreaterThan(200);
+    expect(rgb[1]).toBeLessThan(40);
+    expect(rgb[2]).toBeLessThan(60);
+  }
   await page.evaluate(() => {
     Object.defineProperty(document, 'hidden', { value: true, configurable: true });
     document.dispatchEvent(new Event('visibilitychange'));
