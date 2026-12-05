@@ -840,6 +840,8 @@ struct AppState {
     relay: Arc<relay::Relay>,
     /// package 2: uploads in progress and pulls from other roots (files.rs)
     files: Arc<files::Files>,
+    /// what this brain knows of each engine's plan: numbers read, quota errors its turns hit (usage.rs)
+    usage: Arc<usage::Cache>,
 }
 
 #[derive(Deserialize)]
@@ -4150,7 +4152,7 @@ fn usage_source(st: &AppState, key: &str) -> usage::Source {
 /// What the usage check says about `t` right now (cached numbers + quota errors seen; never waits).
 fn target_avail(st: &AppState, t: &Target) -> usage::Avail {
     let key = usage_key(t);
-    usage::avail(&st.http, &key, &usage_source(st, &key), Some(&t.model))
+    st.usage.avail(&st.http, &key, &usage_source(st, &key), Some(&t.model))
 }
 
 /// Minutes east of UTC for reset times the root's upstream prints without a zone (z.ai: +08:00;
@@ -4174,10 +4176,10 @@ async fn get_usage(State(st): State<AppState>) -> Json<Value> {
     }
     let reads = keys.into_iter().map(|k| {
         let src = usage_source(&st, &k);
-        let http = st.http.clone();
+        let (http, cache) = (st.http.clone(), st.usage.clone());
         async move {
-            let u = usage::read(&http, &k, &src).await;
-            let row = usage::row(&k, &src, u.as_ref());
+            let u = cache.read(&http, &k, &src).await;
+            let row = cache.row(&k, &src, u.as_ref());
             (k, row)
         }
     });
@@ -4373,7 +4375,7 @@ fn earliest_reset(st: &AppState, prof: &profiles::Profile, home: &Target) -> Opt
 /// held every claude session after the owner's upgrade at ~21:00). Reads stale numbers again in
 /// the background (`target_avail`), so asking once a minute keeps them fresh.
 fn engine_back_since(st: &AppState, prof: &profiles::Profile, home: &Target, hold_only: bool, since: u64) -> Option<Target> {
-    let back = |t: &Target, room: fn(&usage::Avail) -> bool| room(&target_avail(st, t)) && usage::back_since(&usage_key(t), since, Some(&t.model));
+    let back = |t: &Target, room: fn(&usage::Avail) -> bool| room(&target_avail(st, t)) && st.usage.back_since(&usage_key(t), since, Some(&t.model));
     if back(home, |a| !a.out()) {
         return Some(home.clone());
     }
@@ -5091,7 +5093,7 @@ async fn run_turn_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_
                     };
                     let e = match r {
                         Ok(()) => {
-                            usage::mark_ok(&usage_key(&cur));
+                            st.usage.mark_ok(&usage_key(&cur));
                             return Ok(());
                         }
                         Err(e) => e,
@@ -5103,7 +5105,7 @@ async fn run_turn_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_
                         // ("resets 6:10pm") — an engine with no hint is skipped for a short while
                         let off = if cur.engine.is_none() { root_reset_offset(st) } else { 0 };
                         let until = provider::reset_hint(&e, off, provider::now_ms());
-                        usage::mark_out(&usage_key(&cur), until, e.lines().next().unwrap_or_default());
+                        st.usage.mark_out(&usage_key(&cur), until, e.lines().next().unwrap_or_default());
                     }
                     failures.push(format!("{} failed ({})", cur.show(), e.lines().next().unwrap_or_default().chars().take(160).collect::<String>()));
                     let decorate = |e: String, cur: &Target| {
@@ -6832,6 +6834,7 @@ async fn main() {
         draining: Arc::default(),
         relay: Arc::default(),
         files: Arc::default(),
+        usage: Arc::default(),
         harness_labels: Arc::new(Mutex::new(HashMap::from([
             (
                 "claude".to_string(),
@@ -7918,6 +7921,7 @@ mod image_tests {
             draining: Arc::default(),
             relay: Arc::default(),
             files: Arc::default(),
+            usage: Arc::default(),
         };
         (st, dir)
     }
@@ -8253,6 +8257,7 @@ mod context_tests {
             draining: Arc::default(),
             relay: Arc::default(),
             files: Arc::default(),
+            usage: Arc::default(),
         };
         (st, dir)
     }
@@ -8484,6 +8489,7 @@ mod c5_tests {
             draining: Arc::default(),
             relay: Arc::default(),
             files: Arc::default(),
+            usage: Arc::default(),
         };
         (st, dir)
     }
@@ -9119,6 +9125,7 @@ mod fallback_tests {
             draining: Arc::default(),
             relay: Arc::default(),
             files: Arc::default(),
+            usage: Arc::default(),
         };
         (st, dir)
     }
@@ -9140,9 +9147,9 @@ mod fallback_tests {
 
     const KEYS: &[&str] = &["claude", "antigravity", "opencode", "codex", "root"];
 
-    fn clear_usage() {
+    fn clear_usage(st: &AppState) {
         for k in KEYS {
-            usage::clear_for_test(k);
+            st.usage.clear_for_test(k);
         }
     }
 
@@ -9183,7 +9190,6 @@ mod fallback_tests {
     #[test]
     fn the_walk_follows_the_chain_and_skips_what_is_used_up() {
         let _g = harness::TEST_PATH_LOCK.blocking_lock();
-        clear_usage();
         let (dir, mut ps) = agents(
             "walk",
             r#"{"agent":{
@@ -9211,42 +9217,42 @@ mod fallback_tests {
         // nothing known: the first entry takes it
         assert_eq!(walk_chain(&st, &get("two"), &from, &[from.clone()]), Walk::Take(t(agy, "gemini-4-neon-high"), vec![]));
         // agy hit its limit earlier (it has no numbers, only errors): skipped, root next
-        usage::mark_out("antigravity", None, "RESOURCE_EXHAUSTED: quota exceeded");
+        st.usage.mark_out("antigravity", None, "RESOURCE_EXHAUSTED: quota exceeded");
         let Walk::Take(to, skipped) = walk_chain(&st, &get("two"), &from, &[from.clone()]) else { panic!("sonnet must take it") };
         assert_eq!(to, sonnet);
         assert_eq!(skipped[0]["entry"], "antigravity/gemini-4-neon-high");
         assert!(skipped[0]["skipped"].as_str().unwrap().contains("hit its limit"), "{skipped:?}");
         // root at 92% of its 5-hour window: skipped too -> everything out, one line
-        usage::set_for_test("claude", vec![usage::Window { label: "5-hour".into(), pct: 92, resets_at: None, model: None }]);
+        st.usage.set_for_test("claude", vec![usage::Window { label: "5-hour".into(), pct: 92, resets_at: None, model: None }]);
         let Walk::AllOut(line, skipped, _) = walk_chain(&st, &get("two"), &from, &[from.clone()]) else { panic!("all out") };
         assert!(line.contains("no fallback clears") && line.contains("92% of its 5-hour window") && line.contains("next turn checks again"), "{line}");
         assert_eq!(skipped.len(), 2);
         // 89% clears again
-        usage::set_for_test("claude", vec![usage::Window { label: "5-hour".into(), pct: 89, resets_at: None, model: None }]);
+        st.usage.set_for_test("claude", vec![usage::Window { label: "5-hour".into(), pct: 89, resets_at: None, model: None }]);
         assert!(matches!(walk_chain(&st, &get("two"), &from, &[from.clone()]), Walk::Take(ref x, _) if *x == sonnet.clone()));
         // one try per entry per turn: a tried entry is not walked again
         assert_eq!(walk_chain(&st, &get("two"), &from, &[from.clone(), sonnet.clone()]), Walk::AllOut(
             "no fallback clears: antigravity/gemini-4-neon-high (hit its limit (RESOURCE_EXHAUSTED: quota exceeded), resets ".to_string()
-                + &usage::short_time(usage::out_until("antigravity").unwrap().0) + ") — the next turn checks again",
-            vec![json!({"entry": "antigravity/gemini-4-neon-high", "skipped": usage::judge(None, usage::out_until("antigravity"), None).say()})],
-            Some(usage::out_until("antigravity").unwrap().0)
+                + &usage::short_time(st.usage.out_until("antigravity").unwrap().0) + ") — the next turn checks again",
+            vec![json!({"entry": "antigravity/gemini-4-neon-high", "skipped": usage::judge(None, st.usage.out_until("antigravity"), None).say()})],
+            Some(st.usage.out_until("antigravity").unwrap().0)
         ));
         // claude/sonnet shares Claude's plan: a Claude quota error rules it out with opus
-        usage::mark_ok("antigravity");
-        usage::mark_out("claude", None, "You've hit your 5-hour limit");
+        st.usage.mark_ok("antigravity");
+        st.usage.mark_out("claude", None, "You've hit your 5-hour limit");
         let lead_from = from.clone();
         // (its agy entry names no model: agy's default, "default" here)
         let tried = [lead_from.clone(), t(agy, "default")];
         assert!(matches!(walk_chain(&st, &get("lead"), &lead_from, &tried), Walk::AllOut(ref l, _, _) if l.contains("claude/sonnet (hit its limit")));
         // but a week scoped to Fable leaves sonnet free (proactive check, numbers only)
-        usage::mark_ok("claude");
-        usage::set_for_test("claude", vec![
+        st.usage.mark_ok("claude");
+        st.usage.set_for_test("claude", vec![
             usage::Window { label: "5-hour".into(), pct: 40, resets_at: None, model: None },
             usage::Window { label: "week (fable)".into(), pct: 97, resets_at: None, model: Some("fable".into()) },
         ]);
         assert!(target_avail(&st, &t(claude, "fable")).out() || !target_avail(&st, &t(claude, "fable")).clears());
         assert!(target_avail(&st, &t(claude, "sonnet")).clears());
-        clear_usage();
+        clear_usage(&st);
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&sdir);
     }
@@ -9323,13 +9329,13 @@ mod fallback_tests {
         assert_eq!(effective_chain(&st, &get("review"), &from), vec![t(Some(harness::Kind::Antigravity), "gemini-4-neon-high")]);
         // claude-fails -> neon takes it; neon out too -> nothing (the turn stops with an error)
         let _g = harness::TEST_PATH_LOCK.blocking_lock();
-        clear_usage();
+        clear_usage(&st);
         assert_eq!(walk_chain(&st, &get("review"), &from, &[from.clone()]), Walk::Take(t(Some(harness::Kind::Antigravity), "gemini-4-neon-high"), vec![]));
-        usage::mark_out("antigravity", None, "RESOURCE_EXHAUSTED: quota exceeded");
+        st.usage.mark_out("antigravity", None, "RESOURCE_EXHAUSTED: quota exceeded");
         assert!(matches!(walk_chain(&st, &get("review"), &from, &[from.clone()]), Walk::AllOut(..)));
         let msg = both_failed_message(&from, &["claude/claude-opus-5-5 failed (hit your limit)".into()], &["antigravity/gemini-4-neon-high (quota)".into()]);
         assert_eq!(msg, "engine policy: claude/claude-opus-5-5 failed (hit your limit) AND antigravity/gemini-4-neon-high (quota) — not run; this session never falls back to glm");
-        clear_usage();
+        clear_usage(&st);
         // coordinator: glm on the root even when claude is asked, and it never moves
         let main = new_session_on(&st, "[MAIN]", None, None, Some("claude"), None, None);
         assert_eq!(main["engine"], "root");
@@ -9375,13 +9381,37 @@ mod fallback_tests {
         assert_eq!(takeover_transcript(&hist[..1], "m1"), "", "a first message has nothing earlier");
     }
 
+    /// 12-05 gate flakes: each brain keeps its own usage table, shared by the clones of its state.
+    /// With one table per process, a good turn on one brain (`mark_ok`) cleared the quota error a
+    /// turn on another had just hit, and one brain's quota error refused a start on another — in
+    /// the unit tests, many brains at once: "the root is out: not called", and a 409 "antigravity
+    /// … is out" on a test's lab root.
+    #[test]
+    fn each_brain_keeps_its_own_usage_table() {
+        let models = || vec!["glm-5.3-flash".to_string(), "glm-5.3".to_string()];
+        let (a, adir) = fb_app("http://127.0.0.1:1".into(), profiles::Profiles::load(None), models());
+        let (b, bdir) = fb_app("http://127.0.0.1:1".into(), profiles::Profiles::load(None), models());
+        let (root, agy) = (t(None, "glm-5.3-flash"), t(Some(harness::Kind::Antigravity), "gemini-4-neon-high"));
+        a.usage.mark_out("root", Some(now_ms() + 3_600_000), "root: quota (test)");
+        b.usage.mark_ok("root");
+        assert!(target_avail(&a, &root).out(), "another brain's good turn leaves this one's quota error");
+        assert!(target_avail(&b, &root).clears(), "…and this one's error never reached it");
+        b.usage.mark_out("antigravity", Some(now_ms() + 6_000_000), "quota");
+        assert!(target_avail(&a, &agy).clears(), "another brain's quota error never reaches this one");
+        assert!(target_avail(&b, &agy).out());
+        // the clones of one brain's state (every handler, every turn) share its table
+        a.clone().usage.mark_ok("root");
+        assert!(target_avail(&a, &root).clears(), "a turn that went through on a clone clears it");
+        let _ = std::fs::remove_dir_all(&adir);
+        let _ = std::fs::remove_dir_all(&bdir);
+    }
+
     /// The proposal's walk, 4 engines: every try starts from the top of the role's list and takes
     /// the first engine not known to be out; one that resets is taken again; all out = the
     /// earliest reset says when.
     #[test]
     fn every_try_starts_from_the_top_of_the_list() {
         let _g = harness::TEST_PATH_LOCK.blocking_lock();
-        clear_usage();
         let (dir, mut ps) = agents(
             "top",
             r#"{"agent":{"four":{"harness":"opencode","model":"default","fallback":["agy/gemini-4-neon-high","codex","claude/sonnet"]}}}"#,
@@ -9405,28 +9435,28 @@ mod fallback_tests {
         };
         let in_min = |m: u64| Some(now_ms() + m * 60_000);
         assert_eq!(pick(), Ok(home.clone()), "nothing out: the home engine");
-        usage::mark_out("opencode", in_min(300), "hit your limit");
+        st.usage.mark_out("opencode", in_min(300), "hit your limit");
         assert_eq!(pick(), Ok(agy.clone()), "1 out: engine 2");
-        usage::mark_out("antigravity", in_min(100), "quota");
+        st.usage.mark_out("antigravity", in_min(100), "quota");
         assert_eq!(pick(), Ok(root.clone()), "2 out: looks at 1 again, still out, so 3");
-        usage::mark_ok("opencode");
+        st.usage.mark_ok("opencode");
         assert_eq!(pick(), Ok(home.clone()), "1 reset meanwhile: back on 1, never stays lower");
-        usage::mark_out("opencode", in_min(300), "hit your limit");
-        usage::mark_ok("antigravity");
+        st.usage.mark_out("opencode", in_min(300), "hit your limit");
+        st.usage.mark_ok("antigravity");
         assert_eq!(pick(), Ok(agy.clone()), "1 out again, 2 reset: 2");
-        usage::mark_out("antigravity", in_min(100), "quota");
-        usage::mark_out("codex", in_min(200), "429");
-        usage::mark_out("claude", in_min(250), "quota");
+        st.usage.mark_out("antigravity", in_min(100), "quota");
+        st.usage.mark_out("codex", in_min(200), "429");
+        st.usage.mark_out("claude", in_min(250), "quota");
         let Err(Some(at)) = pick() else { panic!("all out") };
-        let want = usage::out_until("antigravity").unwrap().0;
+        let want = st.usage.out_until("antigravity").unwrap().0;
         assert_eq!(at, want, "all out: wait for the EARLIEST reset (agy, 100 min), not the first or last");
         // a window that has reset since it was read is not full any more
-        clear_usage();
-        usage::set_for_test("opencode", vec![usage::Window { label: "5-hour".into(), pct: 96, resets_at: Some(now_ms() - 1000), model: None }]);
+        clear_usage(&st);
+        st.usage.set_for_test("opencode", vec![usage::Window { label: "5-hour".into(), pct: 96, resets_at: Some(now_ms() - 1000), model: None }]);
         assert_eq!(pick(), Ok(home.clone()), "the 90% read before its reset no longer counts");
-        usage::set_for_test("opencode", vec![usage::Window { label: "5-hour".into(), pct: 96, resets_at: Some(now_ms() + 3_600_000), model: None }]);
+        st.usage.set_for_test("opencode", vec![usage::Window { label: "5-hour".into(), pct: 96, resets_at: Some(now_ms() + 3_600_000), model: None }]);
         assert_eq!(pick(), Ok(agy.clone()));
-        clear_usage();
+        clear_usage(&st);
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&sdir);
     }
@@ -9468,7 +9498,6 @@ mod fallback_tests {
     #[tokio::test]
     async fn a_voice_reply_is_said_once_when_the_cap_refuses_the_first_start() {
         let _path_guard = harness::TEST_PATH_LOCK.lock().await;
-        clear_usage();
         const ASK: &str = "I asked earlier to find the artifacts for the voice lab and the hardware lab and send them to the omarchy lab. What happened there?";
         const LINE: &str = "You're right to push, the copy never happened. The fix session from this morning died before doing any of it, and the lab's artifact store is empty. Starting a new fix session now.";
         const FREE: &str = "The session cap is full, freeing a slot by archiving a finished one, then starting the copy session.";
@@ -9544,7 +9573,6 @@ mod fallback_tests {
     #[tokio::test]
     async fn run_turn_walks_the_chain_end_to_end() {
         let _path_guard = harness::TEST_PATH_LOCK.lock().await;
-        clear_usage();
         let orig_path = std::env::var("PATH").unwrap_or_default();
 
         // in-process OpenAI-compatible mock root upstream that records requested models + system msgs
@@ -9725,7 +9753,7 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         assert_eq!(fb["chain"][0]["from"], "claude/claude-opus-5-5");
         assert!(fb["chain"][0]["reason"].as_str().unwrap().starts_with("quota: claude: You've hit your 5-hour limit"));
         assert!(seen_models.lock().unwrap().is_empty(), "root never called");
-        usage::clear_for_test("claude");
+        st.usage.clear_for_test("claude");
 
         // 2. owner policy (11-29): claude AND agy both fail -> a clean error naming each provider,
         //    never a drop to the root's glm (this used to end on root/glm-5.3: "Coordinator
@@ -9736,7 +9764,7 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         assert!(err.contains("never falls back to glm"), "{err}");
         assert!(seen_models.lock().unwrap().is_empty(), "root never called");
         assert_eq!(info["engine"], "claude", "home engine kept");
-        clear_usage();
+        clear_usage(&st);
 
         // 3. 0 tools on a role without a chain: the policy chain is the same agy neon (no automatic root)
         let (res, info) = run_one(st.clone(), "Fix auth", "fixer", None, "QUOTA_BOUNCE please fix").await;
@@ -9746,7 +9774,7 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         assert_eq!((info["card"]["engine"].as_str(), info["card"]["model"].as_str()), (Some("antigravity"), Some("gemini-4-neon-high")));
         assert!(last_agy_in().contains(&fallback_takeover_note(Some(harness::Kind::Claude), Why::Quota, &(0, vec![], vec![]))), "{}", last_agy_in());
         assert!(seen_models.lock().unwrap().is_empty(), "root never called");
-        clear_usage();
+        clear_usage(&st);
 
         // 2b. CONTINUATION (the 11-29 report: a follow-up session_send showed glm-5.3 on a session
         //     pinned to claude-opus-5-5): the same session, three turns. While claude is out each turn
@@ -9777,7 +9805,7 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         assert_eq!(pin(&info), want_pin, "the continuation keeps the pin");
         assert_eq!((info["card"]["engine"].as_str(), info["card"]["model"].as_str()), (Some("antigravity"), Some("gemini-4-neon-high")), "the card names who served");
         assert!(seen_models.lock().unwrap().is_empty(), "root never called on a continuation");
-        clear_usage();
+        clear_usage(&st);
         let argv0 = std::fs::read_to_string(&claude_argv).unwrap_or_default().lines().count();
         // (a session stamped with the alias before the policy: it still runs the pinned model)
         with_session(&st, &sid, |s| s.info["model"] = json!({ "id": "opus", "providerID": "claude" }));
@@ -9787,14 +9815,14 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         let argv = std::fs::read_to_string(&claude_argv).unwrap_or_default();
         let last = argv.lines().nth(argv0).unwrap_or_default();
         assert!(last.contains("--model claude-opus-5-5"), "claude ran with the pinned model: {last}");
-        clear_usage();
+        clear_usage(&st);
 
         // 2b'. not only claude: an agy role whose chain names the root stops with the named error
         let (res, _) = run_one(st.clone(), "Agy role", "agyrole", None, "AGY_QUOTA please").await;
         let err = res.expect_err("agy out, glm not allowed");
         assert!(err.starts_with("engine policy: ") && err.contains("antigravity/gemini-4-neon-high"), "{err}");
         assert!(seen_models.lock().unwrap().is_empty(), "root never called for a non-coordinator role");
-        clear_usage();
+        clear_usage(&st);
 
         // 2d. every other door to glm is shut: a stale root/glm session of a non-coordinator role
         //     stops at its turn with the named error (root never called), a model switch to glm is
@@ -9834,12 +9862,12 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         let res = run_turn(&st, &main_id, &tx, 0, false, &tid).await.expect("the coordinator runs on the root");
         assert!(message_text(&res).starts_with("SERVED-BY-ROOT:glm"), "{}", message_text(&res));
         seen_models.lock().unwrap().clear();
-        clear_usage();
+        clear_usage(&st);
 
         // 2e. 11-30 "Update other roots 2": a claude-default role (lead) started with engine=antigravity
         //     hit agy's quota and was held for days — the role's DEFAULT engine was never tried. It is
         //     the fallback of a session that runs on another engine: agy out -> claude (the role's own).
-        usage::mark_ok("claude");
+        st.usage.mark_ok("claude");
         let (res, info) = run_one(st.clone(), "Lead on agy", "unforced", Some("antigravity"), "AGY_QUOTA please go").await;
         let msg = res.expect("agy out: the role's default engine (claude) takes the turn");
         assert_eq!(message_text(&msg), "CLAUDE-OK");
@@ -9847,13 +9875,13 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         let notice: Vec<&str> = msg["parts"].as_array().unwrap().iter().filter(|p| p["notice"] == true).map(|p| p["text"].as_str().unwrap()).collect();
         assert!(notice[0].contains("antigravity/") && notice[0].contains("continues on claude/"), "{notice:?}");
         assert!(seen_models.lock().unwrap().is_empty(), "never the root");
-        clear_usage();
+        clear_usage(&st);
         // both out: the named error / hold, never the root
         let (res, _) = run_one(st.clone(), "Lead on agy, both out", "unforced", Some("antigravity"), "QUOTA_BOUNCE AGY_QUOTA please go").await;
         let err = res.expect_err("agy and claude both out");
         assert!(err.contains("engine policy: ") && err.contains("antigravity/") && err.contains("claude/"), "{err}");
         assert!(seen_models.lock().unwrap().is_empty());
-        clear_usage();
+        clear_usage(&st);
 
         // 2c. EVERY provider state, one claude-pinned review session each (explicit model, the
         //     11-29 case: "claude requested + opus unavailable"): whatever is up or down, the root
@@ -9861,21 +9889,21 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         //     names a glm model; claude out -> agy neon, both out -> the named error.
         let out_in_2h = Some(now_ms() + 7_200_000);
         let win = move |pct: u8| vec![usage::Window { label: "5-hour".into(), pct, resets_at: out_in_2h, model: None }];
-        type Prep = Box<dyn Fn()>;
+        type Prep = Box<dyn Fn(&usage::Cache)>;
         let states: Vec<(&str, Prep, &str, bool)> = vec![
-            ("all up", Box::new(|| {}), "please review", false),
-            ("claude out", Box::new(move || usage::mark_out("claude", out_in_2h, "hit your limit")), "please review", true),
-            ("claude 95%", Box::new(move || usage::set_for_test("claude", win(95))), "please review", false),
+            ("all up", Box::new(|_| {}), "please review", false),
+            ("claude out", Box::new(move |u: &usage::Cache| u.mark_out("claude", out_in_2h, "hit your limit")), "please review", true),
+            ("claude 95%", Box::new(move |u: &usage::Cache| u.set_for_test("claude", win(95))), "please review", false),
             // 12-04: out until its reset, then the plan was upgraded and the numbers read since say 3%
-            ("claude out, newer numbers 3%", Box::new(move || { usage::mark_out("claude", out_in_2h, "hit your limit"); usage::read_for_test("claude", win(3), now_ms() + usage::OUT_SETTLE_MS + 1); }), "please review", false),
-            ("claude quota mid-turn", Box::new(|| {}), "QUOTA_BOUNCE review", true),
-            ("claude out + root up, agy out", Box::new(move || { usage::mark_out("claude", out_in_2h, "hit your limit"); usage::mark_out("antigravity", out_in_2h, "quota"); }), "please review", false),
-            ("claude quota + agy quota + root up", Box::new(|| {}), "QUOTA_BOUNCE AGY_QUOTA review", false),
-            ("claude out + agy 100% + root 0%", Box::new(move || { usage::mark_out("claude", out_in_2h, "hit your limit"); usage::set_for_test("antigravity", win(100)); usage::set_for_test("root", vec![]); }), "please review", false),
+            ("claude out, newer numbers 3%", Box::new(move |u: &usage::Cache| { u.mark_out("claude", out_in_2h, "hit your limit"); u.read_for_test("claude", win(3), now_ms() + usage::OUT_SETTLE_MS + 1); }), "please review", false),
+            ("claude quota mid-turn", Box::new(|_| {}), "QUOTA_BOUNCE review", true),
+            ("claude out + root up, agy out", Box::new(move |u: &usage::Cache| { u.mark_out("claude", out_in_2h, "hit your limit"); u.mark_out("antigravity", out_in_2h, "quota"); }), "please review", false),
+            ("claude quota + agy quota + root up", Box::new(|_| {}), "QUOTA_BOUNCE AGY_QUOTA review", false),
+            ("claude out + agy 100% + root 0%", Box::new(move |u: &usage::Cache| { u.mark_out("claude", out_in_2h, "hit your limit"); u.set_for_test("antigravity", win(100)); u.set_for_test("root", vec![]); }), "please review", false),
         ];
         for (name, prep, text, agy_serves) in states {
-            clear_usage();
-            prep();
+            clear_usage(&st);
+            prep(&st.usage);
             let info = new_session_on(&st, "Matrix", None, Some("review"), Some("claude"), Some("claude-opus-5-5"), None);
             let sid = info["id"].as_str().unwrap().to_string();
             let umsg = make_message(&sid, "user", vec![text_part(text)]);
@@ -9898,7 +9926,7 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
             assert_eq!((fin["engine"].as_str(), fin["model"]["id"].as_str()), (Some("claude"), Some("claude-opus-5-5")), "{name}: pin kept");
             assert!(seen_models.lock().unwrap().is_empty(), "{name}: the root was called");
         }
-        clear_usage();
+        clear_usage(&st);
 
         // 4. pinned role -> never falls back
         let calls = seen_models.lock().unwrap().len();
@@ -9906,7 +9934,7 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         assert!(res.is_err(), "pinned role must not fall back");
         assert_eq!(info["engine"], "claude");
         assert_eq!(seen_models.lock().unwrap().len(), calls);
-        clear_usage();
+        clear_usage(&st);
 
         // 5. an explicit one-entry chain that is out as well: tried once, never a third engine
         let agy0 = hits(&agy_hits);
@@ -9915,11 +9943,11 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         assert!(err.contains("claude/claude-opus-5-5 failed") && err.contains("antigravity/gemini-4-neon-high failed"), "{err}");
         assert_eq!(hits(&agy_hits), agy0 + 1, "the fallback is tried exactly once");
         assert_eq!(seen_models.lock().unwrap().len(), calls, "never chains past the role's own list");
-        clear_usage();
+        clear_usage(&st);
 
         // 6. claude's window is FULL (100%, a real "out") before the turn -> agy takes it, Claude never runs
         let c0 = hits(&claude_hits);
-        usage::set_for_test("claude", vec![usage::Window { label: "5-hour".into(), pct: 100, resets_at: Some(now_ms() + 7_200_000), model: None }]);
+        st.usage.set_for_test("claude", vec![usage::Window { label: "5-hour".into(), pct: 100, resets_at: Some(now_ms() + 7_200_000), model: None }]);
         let (res, msg_info) = run_one(st.clone(), "Fix early", "fix", None, "please fix early").await;
         let msg = res.expect("switches before the turn");
         assert_eq!(message_text(&msg), "AGY-TOOK-OVER");
@@ -9927,13 +9955,13 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         assert_eq!(msg_info["engine"], "claude");
         let notice: Vec<&str> = msg["parts"].as_array().unwrap().iter().filter(|p| p["notice"] == true).map(|p| p["text"].as_str().unwrap()).collect();
         assert!(notice[0].contains("is out until"), "an out engine is said to be out: {notice:?}");
-        clear_usage();
+        clear_usage(&st);
 
         // 6b. THE 11-29 18:50 RECURRENCE: an architect (claude/fable, no chain of its own), claude
         //     98% used = 2% left = NOT out. It must stay on claude: no "out until" claim, no root/glm,
         //     no switch at all.
         let (r0, c0, a0) = (seen_models.lock().unwrap().len(), hits(&claude_hits), hits(&agy_hits));
-        usage::set_for_test("claude", vec![usage::Window { label: "week".into(), pct: 98, resets_at: Some(now_ms() + 7_200_000), model: None }]);
+        st.usage.set_for_test("claude", vec![usage::Window { label: "week".into(), pct: 98, resets_at: Some(now_ms() + 7_200_000), model: None }]);
         let (res, info) = run_one(st.clone(), "Architect review", "architect", None, "please review the flow").await;
         let msg = res.expect("claude with 2% left serves the turn");
         assert_eq!(message_text(&msg), "CLAUDE-OK");
@@ -9941,19 +9969,19 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         assert_eq!((hits(&claude_hits), hits(&agy_hits), seen_models.lock().unwrap().len()), (c0 + 1, a0, r0));
         assert_eq!((info["card"]["engine"].as_str(), info["card"]["model"].as_str()), (Some("claude"), Some("fable")));
         // ... and with agy up as well it still stays (98% is not a reason to leave)
-        usage::mark_ok("antigravity");
+        st.usage.mark_ok("antigravity");
         let (res, _) = run_one(st.clone(), "Architect review 2", "architect", None, "again").await;
         assert_eq!(message_text(&res.expect("stays on claude")), "CLAUDE-OK");
-        clear_usage();
+        clear_usage(&st);
 
         // 6c. claude really out AND agy out, root idle and clear: the architect HOLDS (waits, visibly)
         //     until claude is back — it does not move to the root. (reset in ~1.5 s here)
         unsafe { std::env::set_var("YGG_FALLBACK_WAIT_MAX_MIN", "360") };
         let (r0, c0) = (seen_models.lock().unwrap().len(), hits(&claude_hits));
         let soon = Some(now_ms() + 1_500);
-        usage::mark_out("claude", soon, "hit your limit");
-        usage::mark_out("antigravity", soon, "quota");
-        usage::set_for_test("root", vec![]);
+        st.usage.mark_out("claude", soon, "hit your limit");
+        st.usage.mark_out("antigravity", soon, "quota");
+        st.usage.set_for_test("root", vec![]);
         let t0 = std::time::Instant::now();
         let (res, _) = run_one(st.clone(), "Architect held", "architect", None, "please review while out").await;
         let msg = res.expect("the turn goes on once claude is back");
@@ -9963,7 +9991,7 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         assert!(notice.iter().any(|n| n.contains("waiting until")), "the wait is visible: {notice:?}");
         assert_eq!((seen_models.lock().unwrap().len(), hits(&claude_hits)), (r0, c0 + 1), "the root was never called");
         unsafe { std::env::set_var("YGG_FALLBACK_WAIT_MAX_MIN", "0") };
-        clear_usage();
+        clear_usage(&st);
 
         // 6c'. 12-04: claude AND agy out for an hour, the owner's turn waits — then the plan is
         //      upgraded and the numbers read since say 3%: the wait ends then (one re-check later),
@@ -9974,12 +10002,12 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         let numbers = |pct: u8| vec![usage::Window { label: "5-hour".into(), pct, resets_at: Some(now_ms() + 5 * 3_600_000), model: None }];
         let (r0, c0, a0) = (seen_models.lock().unwrap().len(), hits(&claude_hits), hits(&agy_hits));
         let hour = Some(now_ms() + 3_600_000);
-        usage::mark_out("claude", hour, "hit your limit");
-        usage::mark_out("antigravity", hour, "quota");
-        usage::set_for_test("root", vec![]);
+        st.usage.mark_out("claude", hour, "hit your limit");
+        st.usage.mark_out("antigravity", hour, "quota");
+        st.usage.set_for_test("root", vec![]);
         let upgrade = async {
             tokio::time::sleep(Duration::from_millis(400)).await;
-            usage::read_for_test("claude", numbers(3), now_ms() + usage::OUT_SETTLE_MS + 1);
+            st.usage.read_for_test("claude", numbers(3), now_ms() + usage::OUT_SETTLE_MS + 1);
         };
         let t0 = std::time::Instant::now();
         let ((res, _), ()) = tokio::join!(run_one(st.clone(), "Architect, plan upgraded", "architect", None, "please review while out"), upgrade);
@@ -9989,18 +10017,18 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         let n = notices(&msg);
         assert!(n.iter().any(|n| n.contains("waiting until")) && n.iter().any(|n| n.starts_with("↪ claude/") && n.contains("is back before")), "{n:?}");
         assert_eq!((seen_models.lock().unwrap().len(), hits(&claude_hits), hits(&agy_hits)), (r0, c0 + 1, a0), "claude once, never agy, never the root");
-        clear_usage();
+        clear_usage(&st);
         //      ... numbers that say full, or read right after the hold began (they may predate it),
         //      end nothing: it waits for the reset it named
         let soon = Some(now_ms() + 1_500);
-        usage::mark_out("claude", soon, "hit your limit");
-        usage::mark_out("antigravity", soon, "quota");
-        usage::set_for_test("root", vec![]);
+        st.usage.mark_out("claude", soon, "hit your limit");
+        st.usage.mark_out("antigravity", soon, "quota");
+        st.usage.set_for_test("root", vec![]);
         let not_back = async {
             tokio::time::sleep(Duration::from_millis(200)).await;
-            usage::read_for_test("antigravity", numbers(3), now_ms());
+            st.usage.read_for_test("antigravity", numbers(3), now_ms());
             tokio::time::sleep(Duration::from_millis(200)).await;
-            usage::read_for_test("claude", numbers(100), now_ms() + usage::OUT_SETTLE_MS + 1);
+            st.usage.read_for_test("claude", numbers(100), now_ms() + usage::OUT_SETTLE_MS + 1);
         };
         let t0 = std::time::Instant::now();
         let ((res, _), ()) = tokio::join!(run_one(st.clone(), "Architect, still out", "architect", None, "please review while out"), not_back);
@@ -10008,15 +10036,15 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         assert!(t0.elapsed() >= Duration::from_millis(1_000), "no early end: {:?}", t0.elapsed());
         assert!(!notices(&msg).iter().any(|n| n.contains("is back before")), "{:?}", notices(&msg));
         assert_eq!(seen_models.lock().unwrap().len(), r0, "never the root");
-        clear_usage();
+        clear_usage(&st);
         // 6d'. the same for a role that only holds (`fallback: "none"`): back by the newest numbers,
         //      it goes on on claude — never agy, never the root
         let (r0, c0, a0) = (seen_models.lock().unwrap().len(), hits(&claude_hits), hits(&agy_hits));
-        usage::mark_out("claude", Some(now_ms() + 3_600_000), "hit your limit");
-        usage::set_for_test("root", vec![]);
+        st.usage.mark_out("claude", Some(now_ms() + 3_600_000), "hit your limit");
+        st.usage.set_for_test("root", vec![]);
         let upgrade = async {
             tokio::time::sleep(Duration::from_millis(300)).await;
-            usage::read_for_test("claude", numbers(3), now_ms() + usage::OUT_SETTLE_MS + 1);
+            st.usage.read_for_test("claude", numbers(3), now_ms() + usage::OUT_SETTLE_MS + 1);
         };
         let t0 = std::time::Instant::now();
         let ((res, _), ()) = tokio::join!(run_one(st.clone(), "Architect holds, plan upgraded", "holdrole", None, "please review"), upgrade);
@@ -10027,15 +10055,15 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         assert_eq!((hits(&claude_hits), hits(&agy_hits), seen_models.lock().unwrap().len()), (c0 + 1, a0, r0));
         unsafe { std::env::remove_var("YGG_FALLBACK_RECHECK_MS") };
         unsafe { std::env::set_var("YGG_FALLBACK_WAIT_MAX_MIN", "0") };
-        clear_usage();
+        clear_usage(&st);
 
         // 6d. THE ARCHITECT: claude fable ONLY (`fallback: "none"`). Out on quota it HOLDS, visibly,
         //     until the reset and then runs on claude — never antigravity, never the root.
         unsafe { std::env::set_var("YGG_FALLBACK_WAIT_MAX_MIN", "360") };
         let (r0, c0, a0) = (seen_models.lock().unwrap().len(), hits(&claude_hits), hits(&agy_hits));
-        usage::mark_out("claude", Some(now_ms() + 1_500), "hit your limit");
-        usage::mark_ok("antigravity");
-        usage::set_for_test("root", vec![]);
+        st.usage.mark_out("claude", Some(now_ms() + 1_500), "hit your limit");
+        st.usage.mark_ok("antigravity");
+        st.usage.set_for_test("root", vec![]);
         let t0 = std::time::Instant::now();
         let (res, info) = run_one(st.clone(), "Architect holds", "holdrole", None, "please review").await;
         let msg = res.expect("the turn goes on once claude is back");
@@ -10045,34 +10073,34 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         assert!(notice.iter().any(|n| n.contains("waiting until")), "the wait is visible: {notice:?}");
         assert_eq!((hits(&claude_hits), hits(&agy_hits), seen_models.lock().unwrap().len()), (c0 + 1, a0, r0), "claude once, never agy, never the root");
         assert_eq!((info["card"]["engine"].as_str(), info["card"]["model"].as_str()), (Some("claude"), Some("fable")));
-        clear_usage();
+        clear_usage(&st);
         // cap 0: it says when, with the honest line, and still never moves
         unsafe { std::env::set_var("YGG_FALLBACK_WAIT_MAX_MIN", "0") };
-        usage::mark_out("claude", Some(now_ms() + 7_200_000), "hit your limit");
+        st.usage.mark_out("claude", Some(now_ms() + 7_200_000), "hit your limit");
         let (res, _) = run_one(st.clone(), "Architect says when", "holdrole", None, "please review").await;
         let err = res.expect_err("cap 0: says when instead of waiting");
         assert!(err.contains("claude/fable is out until") && err.contains("this role has no fallback, it waits") && err.contains("the earliest comes back at"), "{err}");
         assert_eq!((hits(&agy_hits), seen_models.lock().unwrap().len()), (a0, r0));
-        clear_usage();
+        clear_usage(&st);
         // a quota error DURING the turn holds the same way (cap 0 here): no hop to agy / root
         let (res, _) = run_one(st.clone(), "Architect mid-turn", "holdrole", None, "QUOTA_BOUNCE review").await;
         let err = res.expect_err("quota mid-turn: held, not moved");
         assert!(err.contains("this role has no fallback, it waits"), "{err}");
         assert_eq!((hits(&agy_hits), seen_models.lock().unwrap().len()), (a0, r0));
-        clear_usage();
+        clear_usage(&st);
         // 98% used is not out: no hold, it just runs
-        usage::set_for_test("claude", vec![usage::Window { label: "week".into(), pct: 98, resets_at: Some(now_ms() + 7_200_000), model: None }]);
+        st.usage.set_for_test("claude", vec![usage::Window { label: "week".into(), pct: 98, resets_at: Some(now_ms() + 7_200_000), model: None }]);
         let (res, _) = run_one(st.clone(), "Architect 98", "holdrole", None, "please review").await;
         assert_eq!(message_text(&res.expect("2% left is not out")), "CLAUDE-OK");
-        clear_usage();
+        clear_usage(&st);
 
         // 6e. FORCE FINISH: a forced role runs its HOME engine despite the usage gate (spend what is
         //     left before the reset); it never hops, and a real quota error still holds it.
         unsafe { std::env::set_var("YGG_FALLBACK_WAIT_MAX_MIN", "0") };
         let full = |pct: u8| vec![usage::Window { label: "week".into(), pct, resets_at: Some(now_ms() + 7_200_000), model: None }];
         for pct in [95u8, 100] {
-            clear_usage();
-            usage::set_for_test("claude", full(pct));
+            clear_usage(&st);
+            st.usage.set_for_test("claude", full(pct));
             let (r0, c0, a0) = (seen_models.lock().unwrap().len(), hits(&claude_hits), hits(&agy_hits));
             let (res, info) = run_one(st.clone(), "Forced", "forcerole", None, "please finish").await;
             let msg = res.unwrap_or_else(|e| panic!("forced at {pct}% must run: {e}"));
@@ -10082,16 +10110,16 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
             assert_eq!((info["card"]["engine"].as_str(), info["card"]["model"].as_str()), (Some("claude"), Some("claude-opus-5-5")));
         }
         // the same state, NOT forced: a full window moves it to its chain (agy); 95% still runs on claude
-        clear_usage();
-        usage::set_for_test("claude", full(100));
+        clear_usage(&st);
+        st.usage.set_for_test("claude", full(100));
         let (res, _) = run_one(st.clone(), "Unforced", "unforced", None, "please finish").await;
         assert_eq!(message_text(&res.expect("unforced full window moves to agy")), "AGY-TOOK-OVER");
-        clear_usage();
+        clear_usage(&st);
         // the unforced fallback-none role (the architect) still HOLDS (cap 0: says when) at a full window
-        usage::set_for_test("claude", full(100));
+        st.usage.set_for_test("claude", full(100));
         let (res, _) = run_one(st.clone(), "Held", "holdrole", None, "please finish").await;
         assert!(res.expect_err("unforced none holds").contains("this role has no fallback, it waits"));
-        clear_usage();
+        clear_usage(&st);
         // forced + a REAL quota error (claude exhausted for real): not bypassed — it holds, never hops
         let a0 = hits(&agy_hits);
         let (res, _) = run_one(st.clone(), "Forced quota", "forcerole", None, "QUOTA_BOUNCE finish").await;
@@ -10101,20 +10129,20 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         let (res, _) = run_one(st.clone(), "Forced after quota", "forcerole", None, "please finish").await;
         assert!(res.expect_err("error-out is not a threshold").contains("this role has no fallback, it waits"));
         assert_eq!(hits(&agy_hits), a0);
-        clear_usage();
+        clear_usage(&st);
 
         // 7. everything out (Claude used up, agy's error seen, root at 97%): one line, nothing runs
         let (c0, a0, r0) = (hits(&claude_hits), hits(&agy_hits), seen_models.lock().unwrap().len());
-        usage::set_for_test("claude", vec![usage::Window { label: "5-hour".into(), pct: 100, resets_at: None, model: None }]);
-        usage::mark_out("antigravity", None, "RESOURCE_EXHAUSTED");
-        usage::set_for_test("root", vec![usage::Window { label: "5-hour".into(), pct: 97, resets_at: None, model: None }]);
+        st.usage.set_for_test("claude", vec![usage::Window { label: "5-hour".into(), pct: 100, resets_at: None, model: None }]);
+        st.usage.mark_out("antigravity", None, "RESOURCE_EXHAUSTED");
+        st.usage.set_for_test("root", vec![usage::Window { label: "5-hour".into(), pct: 97, resets_at: None, model: None }]);
         let (res, info) = run_one(st.clone(), "Fix late", "fix", None, "please fix late").await;
         let err = res.expect_err("all out");
         assert!(err.starts_with("engine policy: claude/claude-opus-5-5 (its 5-hour window is used up) AND antigravity/gemini-4-neon-high (hit its limit"), "{err}");
         assert!(!err.contains("root/glm") && err.contains("never falls back to glm"), "{err}");
         assert_eq!((hits(&claude_hits), hits(&agy_hits), seen_models.lock().unwrap().len()), (c0, a0, r0));
         assert_eq!(info["engine"], "claude", "nothing moved");
-        clear_usage();
+        clear_usage(&st);
 
         // 8. set_engine clears stashed info.home so restore_home never reverts a manual switch
         let sid_sw = new_id("ses");
@@ -10148,9 +10176,9 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         //    (no hours-long wait, no ~92% root "high" fallback to glm)
         // (a 2 h hold is longer than the cap here — cap 0 says when instead of waiting; 6c proves the hold)
         unsafe { std::env::set_var("YGG_FALLBACK_WAIT_MAX_MIN", "0") };
-        usage::set_for_test("claude", vec![usage::Window { label: "5-hour".into(), pct: 100, resets_at: Some(now_ms() + 7_200_000), model: None }]);
-        usage::mark_out("antigravity", Some(now_ms() + 7_200_000), "Individual quota reached. Resets in 2h.");
-        usage::set_for_test("root", vec![usage::Window { label: "5-hour".into(), pct: 92, resets_at: Some(now_ms() + 7_200_000), model: None }]);
+        st.usage.set_for_test("claude", vec![usage::Window { label: "5-hour".into(), pct: 100, resets_at: Some(now_ms() + 7_200_000), model: None }]);
+        st.usage.mark_out("antigravity", Some(now_ms() + 7_200_000), "Individual quota reached. Resets in 2h.");
+        st.usage.set_for_test("root", vec![usage::Window { label: "5-hour".into(), pct: 92, resets_at: Some(now_ms() + 7_200_000), model: None }]);
         let r0 = seen_models.lock().unwrap().len();
         let t0 = std::time::Instant::now();
         let (res, info) = run_one(st.clone(), "Serve on high", "fix", None, "serve on high fallback").await;
@@ -10158,7 +10186,7 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         assert!(err.starts_with("engine policy: claude/claude-opus-5-5") && err.contains("antigravity/gemini-4-neon-high") && err.contains("the earliest comes back at"), "{err}");
         assert!(t0.elapsed() < Duration::from_secs(5) && seen_models.lock().unwrap().len() == r0);
         assert_eq!(info["engine"], "claude");
-        clear_usage();
+        clear_usage(&st);
 
         // 10. Child session (parentID set) pauses immediately instead of holding a run slot waiting
         let child_id = new_id("ses");
@@ -10179,8 +10207,8 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
             );
         }
         let child_tid = st.sessions.lock().unwrap().get(&child_id).unwrap().messages[0]["info"]["id"].as_str().unwrap().to_string();
-        usage::set_for_test("claude", vec![usage::Window { label: "5-hour".into(), pct: 100, resets_at: Some(now_ms() + 3_600_000), model: None }]);
-        usage::mark_out("antigravity", Some(now_ms() + 3_600_000), "Individual quota reached. Resets in 1h.");
+        st.usage.set_for_test("claude", vec![usage::Window { label: "5-hour".into(), pct: 100, resets_at: Some(now_ms() + 3_600_000), model: None }]);
+        st.usage.mark_out("antigravity", Some(now_ms() + 3_600_000), "Individual quota reached. Resets in 1h.");
         let (tx_c, _rx_c) = mpsc::channel(8);
         let t0 = std::time::Instant::now();
         let child_res = run_turn(&st, &child_id, &tx_c, 0, false, &child_tid).await;
@@ -10189,7 +10217,7 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         // and no named cause; now it pauses VISIBLY (until the reset) with the providers named
         let child_err = child_res.expect_err("child must pause when both engines are out");
         assert!(child_err.starts_with(PAUSED_PREFIX) && child_err.contains("engine policy: ") && child_err.contains("claude/claude-opus-5-5") && child_err.contains("antigravity/gemini-4-neon-high"), "{child_err}");
-        clear_usage();
+        clear_usage(&st);
 
         unsafe { std::env::remove_var("YGG_FALLBACK_WAIT_MAX_MIN") };
         unsafe { std::env::set_var("PATH", orig_path) };
@@ -10408,7 +10436,6 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
 
     impl Drop for RoleRig {
         fn drop(&mut self) {
-            clear_usage();
             // SAFETY: the test holds harness::TEST_PATH_LOCK while the rig lives
             unsafe { std::env::set_var("PATH", &self.orig_path) };
             unsafe { std::env::remove_var("YGG_FALLBACK_WAIT_MAX_MIN") };
@@ -10419,9 +10446,8 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         }
     }
 
-    /// Call with harness::TEST_PATH_LOCK held (PATH and the usage table are process-wide).
+    /// Call with harness::TEST_PATH_LOCK held (PATH is process-wide; the usage table is the rig's own).
     async fn role_rig(tag: &str) -> RoleRig {
-        clear_usage();
         let orig_path = std::env::var("PATH").unwrap_or_default();
         let seen: Arc<Mutex<Vec<String>>> = Arc::default();
         let sm = seen.clone();
@@ -10602,8 +10628,8 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"REPLY-'$n
         let st = &r.st;
         let sid = new_session(st, "fix while out", Some(&r.main), Some("fix"), None, None)["id"].as_str().unwrap().to_string();
         let hour = now_ms() + 3_600_000;
-        usage::mark_out("claude", Some(hour), "You've hit your 5-hour limit");
-        usage::mark_out("antigravity", Some(hour), "Individual quota reached");
+        st.usage.mark_out("claude", Some(hour), "You've hit your 5-hour limit");
+        st.usage.mark_out("antigravity", Some(hour), "Individual quota reached");
         let (res, info) = r.turn(&sid, "go").await;
         assert!(res.as_ref().is_err_and(|e| e.starts_with(PAUSED_PREFIX)), "a child pauses: {res:?}");
         assert!(!pause_already_told(st, &sid, &res), "its manager hears the pause once");
@@ -10614,10 +10640,10 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"REPLY-'$n
         let numbers = |pct: u8| vec![usage::Window { label: "5-hour".into(), pct, resets_at: Some(now_ms() + 5 * 3_600_000), model: None }];
         assert!(lift_stale_pauses(st).await.is_empty(), "still out");
         // numbers read right after the pause (a read in flight, a counter catching up): nothing
-        usage::read_for_test("claude", numbers(3), now_ms());
+        st.usage.read_for_test("claude", numbers(3), now_ms());
         assert!(lift_stale_pauses(st).await.is_empty() && held(st) == Some(until));
         // the plan upgraded: numbers read well after the pause say 3% -> lifted, its manager told once
-        usage::read_for_test("claude", numbers(3), now_ms() + usage::OUT_SETTLE_MS + 1);
+        st.usage.read_for_test("claude", numbers(3), now_ms() + usage::OUT_SETTLE_MS + 1);
         assert_eq!(lift_stale_pauses(st).await, vec![sid.clone()]);
         assert!(held(st).is_none() && st.sessions.lock().unwrap()[&sid].info.get("paused").is_none());
         assert!(!tree::card_line(st, &sid, &st.sessions.lock().unwrap()[&sid], 0).contains("held (quota)"));
@@ -10629,17 +10655,17 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"REPLY-'$n
         // a restart: the pause is on disk, the cache is empty — no record is no evidence
         let at = now_ms();
         with_session(st, &sid, |s| s.info["paused"] = json!({ "until": hour, "told": true, "at": at }));
-        clear_usage();
+        clear_usage(&st);
         assert!(lift_stale_pauses(st).await.is_empty() && held(st) == Some(hour), "a restart lifts nothing");
         // a turn went through on agy (its chain) since the pause: back
         tokio::time::sleep(Duration::from_millis(5)).await;
-        usage::mark_ok("antigravity");
+        st.usage.mark_ok("antigravity");
         assert_eq!(lift_stale_pauses(st).await, vec![sid.clone()]);
         let got = reports(st);
         assert!(got.len() == 2 && got[1]["headline"].as_str().unwrap().starts_with("antigravity/gemini-4-neon-high is back before"), "{got:?}");
         // a pause nobody was told about is lifted without a word
         with_session(st, &sid, |s| s.info["paused"] = json!({ "until": hour, "told": false, "at": now_ms() - 1 }));
-        usage::mark_ok("claude");
+        st.usage.mark_ok("claude");
         assert_eq!(lift_stale_pauses(st).await, vec![sid.clone()]);
         assert_eq!(reports(st).len(), 2);
     }
@@ -10724,23 +10750,23 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"REPLY-'$n
         let r = role_rig("chain").await;
         let (out, jfb) = r.start(json!({ "title": "junior with a chain", "agent": "junior_fb", "engine": "claude", "brief": "x" })).await;
         assert_eq!(on(&jfb), pair("root", "glm-5.3-flash"), "{out}");
-        usage::mark_out("root", Some(now_ms() + 3_600_000), "root: quota (test)");
+        r.st.usage.mark_out("root", Some(now_ms() + 3_600_000), "root: quota (test)");
         let (res, info) = r.turn(jfb["id"].as_str().unwrap(), "go").await;
         assert_eq!(message_text(&res.expect("the chain serves while the root is out")), "AGY-SERVED");
         assert!(r.seen.lock().unwrap().is_empty(), "the root is out: not called");
         assert_eq!(on(&info), pair("root", "glm-5.3-flash"), "home engine kept");
         assert_eq!(info["card"]["engine"], "antigravity", "the card names who served");
-        clear_usage();
+        clear_usage(&r.st);
         // the root back: the junior is served by it again (the walk starts from the top)
         let (res, _) = r.turn(jfb["id"].as_str().unwrap(), "again").await;
         assert_eq!(message_text(&res.expect("root back")), "SERVED-BY-ROOT:glm-5.3-flash");
         let (out, fix) = r.start(json!({ "title": "fix asked on agy", "agent": "fix", "engine": "antigravity", "brief": "x" })).await;
         assert_eq!(fix["engine"], "claude", "{out}");
-        usage::mark_out("claude", Some(now_ms() + 3_600_000), "claude: You've hit your 5-hour limit (test)");
+        r.st.usage.mark_out("claude", Some(now_ms() + 3_600_000), "claude: You've hit your 5-hour limit (test)");
         let (res, info) = r.turn(fix["id"].as_str().unwrap(), "go").await;
         assert_eq!(message_text(&res.expect("agy serves while claude is out")), "AGY-SERVED");
         assert_eq!((info["engine"].as_str(), info["card"]["engine"].as_str()), (Some("claude"), Some("antigravity")));
-        clear_usage();
+        clear_usage(&r.st);
         let (res, _) = r.turn(fix["id"].as_str().unwrap(), "again").await;
         assert_eq!(message_text(&res.expect("claude back")), "CLAUDE-SERVED");
     }
@@ -10927,7 +10953,7 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"REPLY-'$n
         let r = role_rig("ri-start").await;
         let count = |st: &AppState| st.sessions.lock().unwrap().len();
         // integrator: no engine in this file → Antigravity, no chain; Antigravity out until 12-08
-        usage::mark_out("antigravity", Some(now_ms() + 3 * 86_400_000), "antigravity: quota exhausted (test)");
+        r.st.usage.mark_out("antigravity", Some(now_ms() + 3 * 86_400_000), "antigravity: quota exhausted (test)");
         let before = count(&r.st);
         let (out, info) = r.start(json!({ "title": "release 1.1.8", "agent": "integrator", "brief": "cut it" })).await;
         assert!(out.starts_with("NOT STARTED, no session was made: the integrator role runs on antigravity"), "{out}");
@@ -10940,11 +10966,11 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"REPLY-'$n
         // ... the owner's own start from the app is theirs
         assert_eq!(r.post(json!({ "title": "owner integrator", "agent": "integrator" })).await["engine"], "antigravity");
         // fix: claude with Antigravity as its fallback — claude out, Antigravity out too: refused
-        usage::mark_out("claude", Some(now_ms() + 3_600_000), "claude: You've hit your 5-hour limit (test)");
+        r.st.usage.mark_out("claude", Some(now_ms() + 3_600_000), "claude: You've hit your 5-hour limit (test)");
         let (out, _) = r.start(json!({ "title": "fix both out", "agent": "fix", "brief": "x" })).await;
         assert!(out.contains("its fallback is out too: antigravity/"), "{out}");
         // Antigravity back: the fix starts (its turn moves there while claude is out)
-        usage::clear_for_test("antigravity");
+        r.st.usage.clear_for_test("antigravity");
         let (out, info) = r.start(json!({ "title": "fix agy back", "agent": "fix", "brief": "x" })).await;
         assert!(out.starts_with("STARTED"), "{out}");
         assert_eq!(info["engine"], "claude");

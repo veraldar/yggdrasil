@@ -587,6 +587,23 @@ def main():
         check("no duplicate session for the follow-up", sum(1 for k in tree(HOME_PORT) if k.startswith("alpha")) == 1)
 
         # 4. close a family
+        # …once its work is done. The grandchild's report wakes the lead 600 ms later, and a family
+        # with a turn running is refused a close without cancel (4b, tree.rs `close`). Step 3 ends
+        # ~0.5 s after that report, so a close sent at once landed on the lead's wake turn (12-05:
+        # red in 7 of 10 runs under load).
+        # Settled = lead and grandchild idle, the lead's inbox taken by its wake, and the lead's last
+        # message a finished reply — twice, 0.3 s apart (no read between the wake taking its
+        # reports and its turn starting).
+        def family_settled():
+            t = tree(HOME_PORT)
+            if t["beta"]["busy"] or t["beta-1"]["busy"] or t["beta"]["inbox"]:
+                return False
+            last = req(HOME_PORT, "GET", f"/session/{t['beta']['id']}/message?internal=1")[-1]["info"]
+            return last["role"] == "assistant" and isinstance((last.get("time") or {}).get("completed"), (int, float))
+        settled = wait(lambda: family_settled() and (time.sleep(0.3) or family_settled()), 30)
+        t = tree(HOME_PORT)
+        check("the lead's family settles before the close (its wake on the grandchild's report ran and ended)", bool(settled),
+              {k: (t[k]["busy"], t[k]["inbox"]) for k in ("beta", "beta-1")})
         r = say(tool([["session_close", {"id": "beta", "reason": "e2e"}]]))
         t = tree(HOME_PORT)
         check("session_close archives the family", t["beta"]["archived"] and t["beta-1"]["archived"], (t["beta"]["archived"], t["beta-1"]["archived"]))

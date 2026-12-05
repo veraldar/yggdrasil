@@ -2433,6 +2433,7 @@ mod tests {
             draining: Arc::default(),
             relay: Arc::default(),
             files: Arc::default(),
+            usage: Arc::default(),
         }
     }
 
