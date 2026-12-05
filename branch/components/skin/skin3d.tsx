@@ -1,0 +1,283 @@
+'use client';
+
+/** The live 3D skin (lazy chunk: three + three-vrm + the player). Only components/skin/skin-slot.tsx
+ *  imports it, through next/dynamic with ssr:false, so no route's first load grows.
+ *  Face = the mood queue's ticks (or a chain's clock), mouth = the speech loop's level, body = the
+ *  session state routed through the pack's clips. Any failure → onStatus('fallback') and the slot
+ *  shows the 2D loops; a skin never breaks the voice (it only reads the mood queue). */
+import { useEffect, useRef } from 'react';
+import type { AnimationClip } from 'three';
+import type { Emo } from '@/lib/mood-tags';
+import { type PackManifest, faceWeights, packUrl } from '@/lib/skin3d/pack';
+import { VantaPlayer } from '@/lib/skin3d/player';
+import { type ClipLib, type Route, clipLib, route } from '@/lib/skin3d/router';
+import { type Timeline, frameAt, oneHot, timeline } from '@/lib/skin3d/scheduler';
+import type { Chain, SkinState } from '@/lib/skin3d/types';
+import type { Tick } from '@/lib/skin/mood-queue';
+import type { SkinHost } from './skin-host';
+
+export type Skin3DStatus = 'loading' | 'live' | 'fallback';
+export type Skin3DProps = {
+  /** the app's speech loop, mood queue and diagnostics (components/skin/skin-host.ts) */
+  host: SkinHost;
+  pack: PackManifest;
+  /** sha256 of the pack manifest (the diag line names it) */
+  packHash: string;
+  state: SkinState;
+  /** scripted mode: plays this chain instead of the live feeds */
+  chain?: Chain | null;
+  /** a new key restarts the chain clock */
+  chainKey?: number;
+  /** a fixed chain time in seconds (tests, the twin rig): no wall clock */
+  clock?: number | null;
+  timing?: { mountedAt: number; posterMs: number | null };
+  onStatus?: (s: Skin3DStatus, detail?: string) => void;
+};
+
+const DIAG_EVERY_MS = 5 * 60_000;
+const DIAG_AFTER_MS = 30_000;
+const FPS_FLOOR = 15;
+const ONCE: ReadonlySet<SkinState> = new Set(['in', 'out']);
+
+export default function Skin3D(props: Skin3DProps) {
+  const host = useRef<HTMLDivElement>(null);
+  const latest = useRef(props);
+  useEffect(() => {
+    latest.current = props;
+  });
+
+  const { pack, packHash } = props;
+  useEffect(() => {
+    const el = host.current;
+    if (!el) return;
+    const status = (s: Skin3DStatus, d?: string) => latest.current.onStatus?.(s, d);
+    let disposed = false;
+    let fell = false;
+    let shown = false;
+    let firstFrameMs: number | null = null;
+    let lastDiag = -Infinity; // performance.now() starts at the page load: 0 would mute the first 5 minutes
+    let lowFps = 0;
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    const ac = new AbortController();
+    const canvas = document.createElement('canvas');
+    canvas.setAttribute('data-testid', 'skin3d-canvas');
+    canvas.style.cssText =
+      'position:absolute;inset:0;width:100%;height:100%;opacity:0;transition:opacity .25s ease';
+    el.appendChild(canvas);
+
+    let player: VantaPlayer | null = null;
+    let offTick: (() => void) | null = null;
+    let mounted = false;
+    const ro = new ResizeObserver(() => resize());
+    const io = new IntersectionObserver((es) => {
+      const vis = es.some((e) => e.isIntersecting);
+      if (!player?.vrm) return;
+      if (vis && !player.running) player.start();
+      else if (!vis && player.running) player.stop();
+    });
+
+    const diag = (why: string, reason?: string) => {
+      const s = player?.stats();
+      const t = latest.current.timing;
+      const parts = [
+        `${why}`,
+        `load_ms=${firstFrameMs ?? 'none'}`,
+        `first_paint_ms=${t?.posterMs ?? 'none'}`,
+        s ? `fps_med=${s.fps_med} fps_p5=${s.fps_p5} frames=${s.frames}` : '',
+        s
+          ? `gpu="${s.gpu.replace(/"/g, "'")}" tex_mb=${s.tex_mb} tris=${s.triangles} calls=${s.draw_calls}`
+          : '',
+        `dpr=${typeof devicePixelRatio === 'number' ? Math.min(devicePixelRatio, 2) : 1}`,
+        `pack=${packHash.slice(0, 8)} model_kb=${pack.model.bytes >> 10}`,
+        reason ? `reason=${reason}` : '',
+      ];
+      latest.current.host.diag(parts.filter(Boolean).join(' '));
+      lastDiag = performance.now();
+    };
+    const diagMaybe = (why: string) => {
+      if (shown && !fell && performance.now() - lastDiag > DIAG_EVERY_MS) diag(why);
+    };
+    const onHide = () => {
+      if (document.hidden) diagMaybe('hidden');
+    };
+
+    const teardown = () => {
+      for (const t of timers) {
+        clearTimeout(t);
+        clearInterval(t);
+      }
+      ro.disconnect();
+      io.disconnect();
+      document.removeEventListener('visibilitychange', onHide);
+      offTick?.();
+      offTick = null;
+      if (mounted) latest.current.host.setSkinMounted(false);
+      mounted = false;
+      ac.abort();
+      try {
+        player?.dispose();
+      } catch {
+        /* already gone */
+      }
+      player = null;
+      canvas.remove();
+    };
+    const fail = (reason: string) => {
+      if (fell || disposed) return;
+      fell = true;
+      diag('fallback', reason.replace(/\s+/g, '_').slice(0, 120));
+      status('fallback', reason);
+      teardown();
+    };
+
+    function resize() {
+      if (!player?.vrm) return;
+      const r = el!.getBoundingClientRect();
+      if (r.width < 2 || r.height < 2) return;
+      player.setSize(Math.round(r.width), Math.round(r.height));
+      player.frameFullBody({ fov: pack.view?.fov, margin: pack.view?.margin });
+    }
+
+    try {
+      player = new VantaPlayer({ canvas, antialias: true, alpha: true });
+    } catch (e) {
+      fail(`webgl: ${String((e as Error)?.message || e)}`);
+      return () => teardown();
+    }
+    if (!player.renderer.capabilities.isWebGL2) {
+      fail('no webgl2');
+      return () => teardown();
+    }
+    canvas.addEventListener('webglcontextlost', (e) => {
+      e.preventDefault();
+      fail('webgl context lost');
+    });
+    status('loading');
+    let tick: Tick | null = null;
+    offTick = latest.current.host.onTick((t) => {
+      tick = t;
+    });
+    latest.current.host.setSkinMounted(true);
+    mounted = true;
+    document.addEventListener('visibilitychange', onHide);
+
+    // the body: clips by name, the route the body is on, the clip playing
+    const clips = new Map<string, AnimationClip>();
+    let lib: ClipLib | null = null;
+    let body: SkinState = 'idle';
+    let bodyRoute: Route | null = null;
+    let routeAt = 0;
+    let playing: string | null = null;
+    let tl: Timeline | null = null;
+    let tlKey: unknown = undefined;
+    let chainT0 = 0;
+
+    const play = (clip: string | undefined, loop: boolean) => {
+      if (!player || !clip || clip === playing) return;
+      const c = clips.get(clip);
+      if (!c) return;
+      player.playClip(c, { loop, fade: 0.2 });
+      playing = clip;
+    };
+    const drive = (
+      target: SkinState,
+      segs: { clip: string; at: number }[] | null,
+      settled: boolean
+    ) => {
+      if (!lib) return;
+      if (segs && segs.length) play(segs[segs.length - 1].clip, false);
+      else if (settled) play(lib.loop[target], !ONCE.has(target));
+    };
+
+    (async () => {
+      const p = player!;
+      await p.load(packUrl(pack.model), { signal: ac.signal });
+      if (disposed || fell) return;
+      const known = new Set(p.describe().expressions);
+      p.setPose(pack.view?.pose ?? 'apose');
+      p.setLook(pack.view?.look ?? null);
+      p.settleSprings();
+      if (pack.clips) {
+        try {
+          const res = await fetch(packUrl(pack.clips), { signal: ac.signal });
+          const j = (await res.json()) as {
+            clips?: Record<string, Parameters<VantaPlayer['bindClipJSON']>[0]>;
+          };
+          const dur: Record<string, number> = { ...(pack.clips.durations ?? {}) };
+          for (const [name, cj] of Object.entries(j.clips ?? {})) {
+            const c = p.bindClipJSON(cj);
+            clips.set(name, c);
+            dur[name] ??= c.duration;
+          }
+          lib = clipLib(pack.clips.names, dur);
+        } catch (e) {
+          diag('clips', String((e as Error)?.message || e).slice(0, 80));
+        }
+      }
+      if (disposed || fell) return;
+      resize();
+      ro.observe(el);
+      io.observe(el);
+      p.beforeFrame = () => {
+        const P = latest.current;
+        let face: Partial<Record<Emo, number>>;
+        if (P.chain && P.chain.steps.length) {
+          const key = `${P.chainKey ?? 0}`;
+          if (!tl || tlKey !== key || tl.chain !== P.chain) {
+            tl = timeline(P.chain, lib);
+            tlKey = key;
+            chainT0 = performance.now();
+          }
+          const fr = frameAt(tl, P.clock ?? (performance.now() - chainT0) / 1000);
+          face = fr.weights;
+          drive(fr.state, fr.segments, fr.arrived);
+          p.markActive();
+        } else {
+          tl = null;
+          face = tick?.weights ?? oneHot('calm');
+          if (P.state !== body) {
+            bodyRoute = route(body, P.state, lib);
+            routeAt = performance.now();
+            body = P.state;
+            p.markActive();
+          }
+          const local = (performance.now() - routeAt) / 1000;
+          const segs = bodyRoute
+            ? bodyRoute.segments.filter((s) => local >= s.at && local < s.at + s.dur)
+            : [];
+          drive(body, segs, !bodyRoute || local >= bodyRoute.settle);
+        }
+        p.setExpressions(faceWeights(pack, face, (n) => known.has(n)));
+        p.setMouth(P.chain ? 0 : (tick?.mouth ?? 0), pack.mouth ?? 'aa');
+      };
+      p.onFrame = () => {
+        if (shown) return;
+        shown = true;
+        canvas.style.opacity = '1';
+        const t0 = latest.current.timing?.mountedAt;
+        firstFrameMs = t0 ? Math.round(performance.now() - t0) : null;
+        status('live');
+        timers.push(setTimeout(() => diagMaybe('live'), DIAG_AFTER_MS));
+        timers.push(
+          setInterval(() => {
+            const s = player?.stats();
+            if (!s || document.hidden || s.frames < 60 || s.fps_p5 == null) return;
+            lowFps = s.fps_p5 < FPS_FLOOR ? lowFps + 1 : 0;
+            if (lowFps >= 2) fail(`slow fps_p5=${s.fps_p5}`);
+          }, 5000)
+        );
+      };
+      p.start();
+    })().catch((e) => {
+      if (!disposed) fail(`load: ${String((e as Error)?.message || e)}`);
+    });
+
+    return () => {
+      disposed = true;
+      diagMaybe('unmount');
+      teardown();
+    };
+  }, [pack, packHash]);
+
+  return <div ref={host} className="absolute inset-0" data-testid="skin3d" />;
+}

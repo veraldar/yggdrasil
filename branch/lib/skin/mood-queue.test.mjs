@@ -160,3 +160,28 @@ test('mouth: setMouth clamps; PCM RMS over 40 ms windows', () => {
   assert.ok(mouthAt(lv, 0.75) > 0.8);
   assert.equal(mouthAt(lv, 5), 0);
 });
+
+test('onTick: listeners get every tick and the clear; a throwing listener never breaks speech', () => {
+  const q = new MoodQueue(null);
+  const seen = [];
+  const off = q.onTick((t) => seen.push([t.active, Math.round(t.weights.happy * 100), t.mouth]));
+  q.onTick(() => {
+    throw new Error('a broken skin');
+  });
+  q.enqueue([{ at_media_seconds: 0.5, emo: 'happy' }]);
+  q.setMouth(0.4);
+  const r1 = q.tick(0.4);
+  q.tick(0.5);
+  q.tick(0.9);
+  q.clear();
+  assert.equal(r1.active, null, 'tick() still returns its Tick');
+  assert.deepEqual(seen, [
+    [null, 0, 0.4],
+    ['happy', 0, 0.4],
+    ['happy', 100, 0.4],
+    [null, 0, 0],
+  ]);
+  off();
+  q.tick(1);
+  assert.equal(seen.length, 4, 'no ticks after unsubscribe');
+});

@@ -43,6 +43,10 @@ import { engineWord } from '@/lib/agents';
 import { CARD_ST, cardLine, type TreeRow } from '@/lib/card';
 import { slugify } from '@/lib/slug';
 import { diagEvent } from '@/lib/diag';
+import { artifactRefs } from '@/lib/artifact-refs';
+import { LazySkinSlot } from '@/components/skin/lazy-slot';
+import { skinHost } from '@/components/skin/skin-host';
+import { useSkinState } from '@/components/skin/use-skin-state';
 import {
   FILES_PER_MESSAGE,
   type FileChip,
@@ -2120,6 +2124,27 @@ export default function SessionView({
   // synchronous mirror: the escape timer's callback must see the CURRENT
   // cycle, not the one the timeout was armed from (busyRef pattern)
   const freeCycleRef = useRef(freeCycle);
+  // the skin's body state (components/skin): what this session is doing. Files out = artifact
+  // links in replies that arrived after the page opened (history never plays the "out" clip)
+  const skinSince = useRef(Date.now());
+  const skinFilesOut = useMemo(
+    () =>
+      msgs.reduce(
+        (n, m) =>
+          m.role === 'assistant' && m.time >= skinSince.current
+            ? n + artifactRefs(m.text).length
+            : n,
+        0
+      ),
+    [msgs]
+  );
+  const skinState = useSkinState({
+    busy,
+    processing: mode === 'free' && freeCycle === 'processing',
+    error: !!errorDetail,
+    filesIn: attachments.length,
+    filesOut: skinFilesOut,
+  });
   freeCycleRef.current = freeCycle;
 
   // ── echo gate (UX-BATCH #4, 10-23; narrowed pwa-flow-fix 11-03): door
@@ -3408,6 +3433,8 @@ export default function SessionView({
 
   return (
     <main className="relative mx-auto flex h-dvh max-w-md flex-col overflow-hidden px-3">
+      {/* hands-free: the skin behind everything (nothing at all when no skin pack is installed) */}
+      {mode === 'free' && <LazySkinSlot host={skinHost} state={skinState} className="-z-10" />}
       {/* header — the slug is the way into session settings (name / model /
           think / agent); the working dot is green and breathes */}
       <header className="oz-head">

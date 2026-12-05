@@ -167,12 +167,108 @@ pub fn set_local_theme(st: &AppState, theme: &str) -> Result<(String, u64), Stri
         *g = (theme.to_string(), rev);
         rev
     };
-    let path = look_file(st);
-    let tmp = path.with_extension("json.tmp");
-    let body = serde_json::to_vec_pretty(&json!({ "theme": theme, "rev": next_rev })).unwrap_or_default();
-    std::fs::write(&tmp, body).and_then(|_| std::fs::rename(&tmp, &path)).map_err(|e| format!("could not save root.json: {e}"))?;
+    // keep every other key of root.json (the skin): read, change, write back
+    edit_root_json(st, |o| {
+        o.insert("theme".into(), json!(theme));
+        o.insert("rev".into(), json!(next_rev));
+    })?;
     publish(st, "root.updated", json!({ "root": st.config.peers.me, "theme": theme, "rev": next_rev }));
     Ok((theme.to_string(), next_rev))
+}
+
+/// One writer of `data/root.json` at a time, each keeping the keys it does not own.
+static ROOT_JSON: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn read_root_json(st: &AppState) -> serde_json::Map<String, Value> {
+    std::fs::read(look_file(st))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default()
+}
+
+fn edit_root_json(st: &AppState, change: impl FnOnce(&mut serde_json::Map<String, Value>)) -> Result<(), String> {
+    let _g = ROOT_JSON.lock().unwrap_or_else(|e| e.into_inner());
+    let mut o = read_root_json(st);
+    change(&mut o);
+    let path = look_file(st);
+    let tmp = path.with_extension("json.tmp");
+    let body = serde_json::to_vec_pretty(&Value::Object(o)).unwrap_or_default();
+    std::fs::write(&tmp, body).and_then(|_| std::fs::rename(&tmp, &path)).map_err(|e| format!("could not save root.json: {e}"))
+}
+
+// ---- the skin this root's app wears (an avatar pack in the file store) ---------------------
+
+fn valid_skin_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 32 && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// `{id, pack, at}` from `data/root.json` (pack = sha256 of the pack manifest in this root's file
+/// store), or null: no skin, the app as it is.
+pub fn current_skin(st: &AppState) -> Value {
+    let o = read_root_json(st);
+    match o.get("skin") {
+        Some(s) if s["id"].as_str().is_some_and(valid_skin_id) && s["pack"].as_str().is_some_and(crate::files::valid_hash) => s.clone(),
+        _ => Value::Null,
+    }
+}
+
+/// Sets (`Some((id, pack))`) or removes (`None`) the skin. The pack must already be in the file store.
+pub fn set_local_skin(st: &AppState, skin: Option<(&str, &str)>) -> Result<Value, String> {
+    let value = match skin {
+        Some((id, pack)) => {
+            if !valid_skin_id(id) {
+                return Err(format!("skin id {id:?}: 1-32 of a-z 0-9 -"));
+            }
+            if !crate::files::valid_hash(pack) {
+                return Err("pack: the sha256 of the pack manifest (64 hex)".into());
+            }
+            if crate::files::size_of(st, pack).is_none() {
+                return Err(format!("pack {pack} is not in this root's file store: upload it first"));
+            }
+            json!({ "id": id, "pack": pack, "at": now_ms() })
+        }
+        None => Value::Null,
+    };
+    edit_root_json(st, |o| {
+        if value.is_null() {
+            o.remove("skin");
+        } else {
+            o.insert("skin".into(), value.clone());
+        }
+    })?;
+    publish(st, "root.updated", json!({ "root": st.config.peers.me, "skin": value }));
+    Ok(value)
+}
+
+/// `GET /root/skin` → `{root, skin: {id, pack, at} | null}`.
+pub async fn get_self_skin(State(st): State<AppState>) -> Response {
+    Json(json!({ "root": st.config.peers.me, "skin": current_skin(&st) })).into_response()
+}
+
+/// `PUT /root/skin {id, pack}` (or `{skin: null}` to take it off) — from this computer only: the pack
+/// installer or the app, never a peer.
+pub async fn put_self_skin(
+    State(st): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    if !addr.ip().is_loopback() || peers::from_peer(&headers) {
+        return err(StatusCode::FORBIDDEN, "only this computer changes its skin");
+    }
+    let skin = if body.get("skin").is_some_and(Value::is_null) {
+        None
+    } else {
+        match (body["id"].as_str(), body["pack"].as_str()) {
+            (Some(id), Some(pack)) => Some((id.trim(), pack.trim())),
+            _ => return err(StatusCode::BAD_REQUEST, "{id, pack} or {skin: null}"),
+        }
+    };
+    match set_local_skin(&st, skin) {
+        Ok(v) => Json(json!({ "root": st.config.peers.me, "skin": v })).into_response(),
+        Err(e) => err(StatusCode::BAD_REQUEST, &e),
+    }
 }
 
 fn snapshot_dir(st: &AppState) -> std::path::PathBuf {
@@ -1012,6 +1108,7 @@ pub async fn get_settings(State(st): State<AppState>, Path(name): Path<String>) 
             "seen": now_ms(),
             "theme": theme,
             "theme_rev": theme_rev,
+            "skin": current_skin(&st),
             "hardware": desc["hardware"],
             "models": models,
             "roles": roles,
@@ -1376,6 +1473,37 @@ mod tests {
 
     fn info(st: &AppState, id: &str) -> Value {
         st.sessions.lock().unwrap()[id].info.clone()
+    }
+
+    /// root.json has two writers now (theme, skin): each keeps the other's key; a skin needs its pack
+    /// in the file store; an old brain's {theme, rev} file simply has no skin.
+    #[test]
+    fn skin_and_theme_keep_each_other_in_root_json() {
+        let st = state("skin", peers_of("home", "", None));
+        let path = st.data_dir.join("root.json");
+        std::fs::write(&path, r#"{"theme":"drift","rev":3}"#).unwrap();
+        assert!(current_skin(&st).is_null(), "an old root.json has no skin");
+        let absent = "a".repeat(64);
+        assert!(set_local_skin(&st, Some(("vanta3d", &absent))).unwrap_err().contains("not in this root's file store"));
+        let pack = crate::files::put_bytes(&st, br#"{"skin":"vanta3d"}"#).unwrap();
+        assert!(set_local_skin(&st, Some(("Vanta 3D", &pack))).is_err(), "ids are a-z 0-9 -");
+        assert!(set_local_skin(&st, Some(("vanta3d", "xyz"))).is_err());
+        set_local_skin(&st, Some(("vanta3d", &pack))).unwrap();
+        let on_disk: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!((on_disk["theme"].as_str(), on_disk["rev"].as_u64()), (Some("drift"), Some(3)), "the skin write kept the theme");
+        // a theme change used to rewrite the file as {theme, rev}: the skin must survive it
+        set_local_theme(&st, "control").unwrap();
+        let on_disk: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(on_disk["theme"], "control");
+        assert_eq!(on_disk["skin"]["pack"].as_str(), Some(pack.as_str()), "{on_disk}");
+        assert_eq!(current_skin(&st)["id"], "vanta3d");
+        set_local_skin(&st, None).unwrap();
+        let on_disk: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(on_disk.get("skin").is_none() && on_disk["theme"] == "control", "{on_disk}");
+        assert!(current_skin(&st).is_null());
+        // a hand-broken entry reads as no skin
+        std::fs::write(&path, r#"{"theme":"control","rev":4,"skin":{"id":"x","pack":"nope"}}"#).unwrap();
+        assert!(current_skin(&st).is_null());
     }
 
     #[test]

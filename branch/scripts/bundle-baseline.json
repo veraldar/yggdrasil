@@ -1,0 +1,34 @@
+{
+ "made_from": "2c5a5fb5b1e9f511669ea916ce80f827b6c2754f",
+ "made": "2026-12-05",
+ "note": "gzip -9 bytes of first-load JS per route, without the webpack runtime (scripts/bundle-check.mjs)",
+ "runtime": {
+  "bytes": 7802,
+  "chunks": 389
+ },
+ "routes": {
+  "/_not-found/page": 115129,
+  "/[home]/page": 152766,
+  "/agents/[name]/page": 123400,
+  "/agents/page": 127227,
+  "/artifacts/page": 345414,
+  "/bridge/page": 118770,
+  "/cc/[id]/page": 342716,
+  "/devices/page": 119989,
+  "/join/page": 120737,
+  "/p2p/page": 121387,
+  "/pair/page": 120222,
+  "/page": 152764,
+  "/providers/page": 122258,
+  "/requests/page": 120835,
+  "/roots/page": 124979,
+  "/settings/page": 135040,
+  "/settings/profiles/[id]/page": 119546,
+  "/settings/profiles/page": 124567,
+  "/roots/[root]/artifacts/page": 347251,
+  "/roots/[root]/page": 146907,
+  "/roots/[root]/settings/page": 139137,
+  "/session/[slug]/settings/page": 137493,
+  "/session/[slug]/page": 534128
+ }
+}

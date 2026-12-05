@@ -6905,6 +6905,7 @@ async fn main() {
         .route("/file/{hash}", get(files::get_file))
         .route("/file/{hash}/info", get(files::file_info))
         .route("/root/theme", axum::routing::put(roots::put_self_theme))
+        .route("/root/skin", get(roots::get_self_skin).put(roots::put_self_skin))
         .route("/root/{name}/theme", axum::routing::put(roots::put_peer_theme))
         .route("/root/{name}/settings", get(roots::get_settings))
         .route("/root/{name}/agent/{agent}", axum::routing::put(roots::put_root_agent))

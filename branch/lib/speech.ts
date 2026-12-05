@@ -125,7 +125,7 @@ import { diagEvent } from '@/lib/diag';
 import { stripMarkers } from '@/lib/tree-first';
 import { buildSpeechRequest } from '@/lib/speech-request';
 import { type Segment } from '@/lib/mood-tags';
-import { moodQueue } from '@/lib/skin/mood-queue';
+import { moodQueue, type Tick } from '@/lib/skin/mood-queue';
 import { estimateItems, mouthAt, mouthLevels } from '@/lib/skin/mood-sources';
 function set(patch: Partial<SpeechState>) {
   state = { ...state, ...patch };
@@ -182,6 +182,18 @@ let startedAt = 0;
 let moodSegs: Segment[] = [];
 let moodChars = 0;
 let skinRaf = 0;
+// a mounted skin (components/skin) wants the loop for EVERY reply: untagged ones move the mouth too
+let skinMounted = 0;
+
+/** The skin listens to the mood queue's ticks through here (one importer keeps the queue inlined). */
+export const onSkinTick = (fn: (t: Tick) => void) => moodQueue.onTick(fn);
+
+/** The 3D skin mounts/unmounts: while one is up the skin loop runs for every playing reply. */
+export function setSkinMounted(on: boolean): void {
+  skinMounted = Math.max(0, skinMounted + (on ? 1 : -1));
+  if (on && !skinRaf && state.phase !== 'idle' && typeof requestAnimationFrame === 'function')
+    skinRaf = requestAnimationFrame(skinLoop);
+}
 
 function skinLoop(): void {
   skinRaf = 0;
@@ -361,7 +373,7 @@ function playPiece(idx: number, offsetSec = 0): void {
     return;
   }
   void e0.play().then(() => {
-    if (!skinRaf && moodSegs.length && typeof requestAnimationFrame === 'function') skinRaf = requestAnimationFrame(skinLoop);
+    if (!skinRaf && (moodSegs.length || skinMounted) && typeof requestAnimationFrame === 'function') skinRaf = requestAnimationFrame(skinLoop);
     if (state.phase === 'loading') {
       setPhase('playing');
       if (startedAt) {

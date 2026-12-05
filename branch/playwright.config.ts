@@ -9,7 +9,8 @@ export default defineConfig({
   // ux-calm-teach talks for real (STT on the Mac) — playwright.ux-calm.config.ts
   // fix-it-session is fully self-mocked (own config, own server)
   // brain-drain-send needs an app whose brain is its in-spec fake — playwright.brain-drain.config.ts
-  testIgnore: /(watchdog-zombie|tree-first|first-turn-voice|site-door|voice-wait|door-repro|stt-phone|herdr-sim|ux-calm-teach|fix-it-session|brain-drain-send)\.spec\.ts/,
+  // skin3d needs this tree's brain + a private skin pack — playwright.skin3d.config.ts
+  testIgnore: /(watchdog-zombie|tree-first|first-turn-voice|site-door|voice-wait|door-repro|stt-phone|herdr-sim|ux-calm-teach|fix-it-session|brain-drain-send|skin3d)\.spec\.ts/,
   timeout: 120_000,
   expect: { timeout: 20_000 },
   workers: 1, // sessions are shared server state — never parallel

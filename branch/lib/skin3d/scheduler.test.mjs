@@ -1,0 +1,161 @@
+// Router + scheduler (one clock, arrival, hold, loop, seek). Run: node --test lib/skin3d/scheduler.test.mjs
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import './_hooks.mjs';
+
+const { route, clipLib, EMPTY_LIB } = await import('./router.ts');
+const { timeline, frameAt, durations } = await import('./scheduler.ts');
+const { parseChain } = await import('./chain.ts');
+const { SKIN_STATES, ENTER_AT } = await import('./types.ts');
+
+// a full clip set: enter/exit for every non-idle state (1.0 s / 0.8 s), loops, two direct transfers
+const names = {},
+  dur = {};
+for (const s of SKIN_STATES) {
+  names[`loop:${s}`] = `L_${s}`;
+  dur[`L_${s}`] = 2;
+  if (s !== 'idle') {
+    names[`enter:${s}`] = `E_${s}`;
+    dur[`E_${s}`] = 1.0;
+    names[`exit:${s}`] = `X_${s}`;
+    dur[`X_${s}`] = 0.8;
+  }
+}
+names['idle>work'] = 'D_idle_work';
+dur.D_idle_work = 1.25;
+names['work>deleg'] = 'D_work_deleg';
+dur.D_work_deleg = 0.9;
+const LIB = clipLib(names, dur);
+
+test('router: every ordered pair of the 7 states resolves; settle = when the last clip ends', () => {
+  let pairs = 0;
+  for (const a of SKIN_STATES)
+    for (const b of SKIN_STATES) {
+      if (a === b) {
+        assert.deepEqual(route(a, b, LIB).segments, []);
+        continue;
+      }
+      pairs++;
+      const r = route(a, b, LIB);
+      assert.ok(r.segments.length >= 1, `${a}>${b}`);
+      assert.equal(r.settle, Math.max(...r.segments.map((s) => s.at + s.dur)));
+      for (const s of r.segments) assert.ok(s.dur > 1 / 60, 'no clip shorter than a frame');
+    }
+  assert.equal(pairs, 42);
+});
+
+test("router: A→B = A's exit, B's enter at 60 %; hub cases; direct transfers win", () => {
+  const r = route('work', 'done', LIB);
+  assert.deepEqual(
+    r.segments.map((s) => [s.kind, s.clip, s.at]),
+    [
+      ['exit', 'X_work', 0],
+      ['enter', 'E_done', ENTER_AT * 0.8],
+    ]
+  );
+  assert.equal(r.settle, ENTER_AT * 0.8 + 1.0);
+  assert.deepEqual(
+    route('idle', 'err', LIB).segments.map((s) => [s.kind, s.at]),
+    [['enter', 0]]
+  );
+  assert.deepEqual(
+    route('err', 'idle', LIB).segments.map((s) => [s.kind, s.at]),
+    [['exit', 0]]
+  );
+  assert.deepEqual(
+    route('idle', 'work', LIB).segments.map((s) => s.clip),
+    ['D_idle_work']
+  );
+  assert.deepEqual(
+    route('work', 'deleg', LIB).segments.map((s) => s.clip),
+    ['D_work_deleg']
+  );
+  assert.equal(route('deleg', 'work', LIB).segments[0].kind, 'exit', 'a direct clip is one-way');
+  // no clips at all (a pack without motion yet): instant cuts
+  assert.deepEqual(route('work', 'done', EMPTY_LIB), {
+    from: 'work',
+    to: 'done',
+    segments: [],
+    settle: 0,
+  });
+  assert.deepEqual(route('work', 'done', null).segments, []);
+});
+
+test('scheduler: arrival = max(route, fade), then the hold, then the next step', () => {
+  const { chain } = parseChain('happy/work,confused/idle,angry/idle');
+  const tl = timeline(chain, LIB);
+  const [a, b, c] = tl.first.steps;
+  assert.equal(a.arrive, 1.25, 'idle>work direct (1.25 s) outlasts the 0.25 s fade');
+  assert.equal(a.end, 2.75);
+  assert.equal(b.start, 2.75);
+  assert.equal(b.arrive, 2.75 + 0.8, 'exit work back to idle');
+  assert.equal(c.arrive - c.start, 0.25, 'same state: only the face fades');
+  assert.equal(tl.first.total, c.end);
+  const f = frameAt(tl, 0.1);
+  assert.equal(f.phase, 'moving');
+  assert.deepEqual(
+    f.segments.map((s) => [s.clip, +s.local.toFixed(3)]),
+    [['D_idle_work', 0.1]]
+  );
+  assert.ok(
+    f.weights.happy > 0 &&
+      f.weights.calm > 0 &&
+      Math.abs(f.weights.happy + f.weights.calm - 1) < 1e-9
+  );
+  assert.equal(frameAt(tl, 0.3).weights.happy, 1, 'the fade is done at 250 ms');
+  assert.equal(frameAt(tl, 2).phase, 'holding');
+  assert.equal(frameAt(tl, 1e9).phase, 'done');
+  assert.equal(frameAt(tl, 1e9).weights.frustrated, 1);
+});
+
+test('scheduler: without clips a step arrives when its face has faded', () => {
+  const tl = timeline(parseChain('happy/work,happy/done@1s').chain, null);
+  assert.deepEqual(
+    tl.first.steps.map((s) => [s.arrive - s.start, s.end - s.start]),
+    [
+      [0.25, 1.75],
+      [0, 1],
+    ]
+  );
+});
+
+test('scheduler: seeking is a pure function of t (forward, back, any order)', () => {
+  const tl = timeline(parseChain('proud/done,frustrated/err@0.5s,calm/idle').chain, LIB);
+  const ts = Array.from({ length: 200 }, (_, i) => i * 0.037);
+  const forward = ts.map((t) => frameAt(tl, t));
+  const back = [...ts]
+    .reverse()
+    .map((t) => frameAt(tl, t))
+    .reverse();
+  assert.deepEqual(back, forward);
+  // stepping a clock from 0 with 1/60 s lands on the same frames as jumping there
+  let t = 0;
+  for (let i = 0; i < 300; i++) t += 1 / 60;
+  assert.deepEqual(frameAt(tl, t), frameAt(tl, 300 / 60 + (t - 300 / 60)));
+});
+
+test('scheduler: a loop starts its later passes from the last step', () => {
+  const tl = timeline(parseChain('happy/work,angry/err&loop=1').chain, LIB);
+  const { first, later } = durations(tl);
+  assert.ok(later > 0 && first > 0);
+  assert.equal(tl.later.steps[0].from, 'err', 'the second pass comes from err, not idle');
+  assert.equal(tl.first.steps[0].from, 'idle');
+  const f1 = frameAt(tl, first + 0.01),
+    f2 = frameAt(tl, first + later + 0.01);
+  assert.equal(f1.cycle, 1);
+  assert.equal(f2.cycle, 2);
+  const round = (f) =>
+    JSON.parse(
+      JSON.stringify({ ...f, cycle: 0 }, (k, v) =>
+        typeof v === 'number' ? Math.round(v * 1e9) / 1e9 : v
+      )
+    );
+  assert.deepEqual(round(f1), round(f2), 'every later pass is the same (to 1e-9 s)');
+  assert.notEqual(frameAt(tl, 1e6).phase, 'done');
+});
+
+test('scheduler: an empty chain holds the initial look', () => {
+  const f = frameAt(timeline({ steps: [], loop: true }), 5);
+  assert.equal(f.phase, 'empty');
+  assert.equal(f.weights.calm, 1);
+});

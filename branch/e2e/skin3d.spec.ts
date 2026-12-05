@@ -1,0 +1,145 @@
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { expect, test } from '@playwright/test';
+
+/** The 3D skin, end to end on this tree's brain + app (playwright.skin3d.config.ts):
+ *  no pack → the app as without skins; a pack installed through the brain's file store → the poster
+ *  first, then the 3D canvas fades in (SwiftShader), the [skin3d] diag line, the service worker keeps
+ *  the files under their hashes; a broken model → the 2D loop; skin off → nothing again.
+ *  The pack (SKIN3D_PACK) is private: the owner's art never enters this repo. */
+const BRAIN = process.env.SKIN3D_BRAIN_URL || 'http://127.0.0.1:4271';
+const PACK = process.env.SKIN3D_PACK || '';
+const pack = (...a: string[]) =>
+  execFileSync(
+    process.execPath,
+    ['--no-warnings', 'scripts/skin-pack.mjs', ...a, '--brain', BRAIN],
+    { encoding: 'utf8' }
+  );
+
+test.describe.configure({ mode: 'serial' });
+
+test('no skin pack: /api/skin is null and nothing is drawn', async ({ page, request }) => {
+  pack('off');
+  expect(await (await request.get('/api/skin')).json()).toEqual({ skin: null });
+  await page.goto('/skin#chain=happy/work,confused/idle,angry/idle');
+  await expect(page.getByTestId('skin-none')).toBeVisible();
+  await expect(page.getByTestId('skin-slot')).toHaveCount(0);
+  await expect(page.locator('canvas')).toHaveCount(0);
+  // the composer still parsed the owner's chain (aliases: confused → curious, angry → frustrated)
+  await expect(page.getByTestId('skin-steps')).toContainText('happy / working');
+  await expect(page.getByTestId('skin-steps')).toContainText('confused / idle');
+  await expect(page.getByTestId('skin-steps')).toContainText('angry / idle');
+});
+
+test('a pack installed: poster first, then the 3D fades in; diag line; SW cache; 2D loop on a broken model', async ({
+  page,
+  request,
+}) => {
+  test.skip(!PACK, 'SKIN3D_PACK not set (a private skin pack description)');
+  const out = pack('install', PACK, '--over-budget');
+  const manifest = /manifest ([a-f0-9]{64})/.exec(out)![1];
+  const skin = (await (await request.get('/api/skin')).json()).skin;
+  expect(skin.pack).toBe(manifest);
+  const m = await (await request.get(`/api/file/${manifest}?mime=application/json`)).json();
+  expect(m.format).toBe(1);
+
+  // first visit: the manifest comes over the network, the poster paints, then the 3D
+  await page.goto('/skin#chain=happy/work,confused/idle,angry/idle');
+  const slot = page.getByTestId('skin-slot');
+  await expect(page.getByTestId('skin-poster')).toBeVisible();
+  await expect(slot).toHaveAttribute('data-skin', /loading|live/);
+  await expect(slot).toHaveAttribute('data-skin', 'live', { timeout: 120_000 });
+  await expect(page.getByTestId('skin3d-canvas')).toHaveCSS('opacity', '1');
+  await page.screenshot({ path: test.info().outputPath('live.png') });
+
+  // the [skin3d] line: hiding the page sends it (lib/diag.ts ring → /api/diag)
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  const line = await page.evaluate(() => {
+    const ring = JSON.parse(localStorage.getItem('oz-diag') || '[]') as {
+      kind: string;
+      msg: string;
+    }[];
+    return ring.filter((e) => e.kind === 'skin3d').map((e) => e.msg);
+  });
+  expect(line.join('\n')).toMatch(
+    /hidden load_ms=\d+ first_paint_ms=\d+ fps_med=[\d.]+ fps_p5=[\d.]+ frames=\d+ gpu="[^"]+" tex_mb=[\d.]+/
+  );
+  test.info().annotations.push({ type: 'skin3d', description: line.join(' | ') });
+
+  // second visit: the manifest is cached (no round trip before the poster) and the SW holds the files
+  await page.goto('about:blank');
+  await page.goto('/skin');
+  await expect(page.getByTestId('skin-poster')).toBeVisible();
+  const ms = Number(await page.getByTestId('skin-stage').getAttribute('data-poster-ms'));
+  test.info().annotations.push({ type: 'poster-ms (warm)', description: String(ms) });
+  expect(ms).toBeLessThan(300);
+  await expect(slot).toHaveAttribute('data-skin', 'live', { timeout: 120_000 });
+  const cached = await page.evaluate(async () =>
+    (await (await caches.open('ygg-skin-v1')).keys()).map((r) => r.url)
+  );
+  expect(cached.some((u) => u.includes(m.model.hash))).toBe(true);
+  expect(cached.some((u) => u.includes(m.posters.idle.hash))).toBe(true);
+
+  // a model that is not a VRM: the slot shows the pack's 2D loop instead, never an error
+  const dir = fs.mkdtempSync(path.join(os.homedir(), '.cache', 'skin3d-e2e-broken-'));
+  try {
+    const src = JSON.parse(fs.readFileSync(PACK, 'utf8'));
+    const from = path.dirname(PACK);
+    for (const f of [
+      ...Object.values(src.posters),
+      ...Object.values(src.fallback2d ?? {}),
+    ] as string[])
+      fs.copyFileSync(path.join(from, f), path.join(dir, f));
+    fs.writeFileSync(path.join(dir, 'broken.vrm'), Buffer.from('not a vrm at all'));
+    fs.writeFileSync(
+      path.join(dir, 'pack.src.json'),
+      JSON.stringify({ ...src, skin: 'broken-test', model: 'broken.vrm', clips: undefined })
+    );
+    pack('install', path.join(dir, 'pack.src.json'), '--over-budget');
+    await page.goto('about:blank');
+    await page.goto('/skin');
+    await expect(slot).toHaveAttribute('data-skin', 'fallback', { timeout: 60_000 });
+    await expect(page.getByTestId('skin-fallback')).toBeVisible();
+    await expect(page.getByTestId('skin3d-canvas')).toHaveCount(0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // off again: nothing drawn
+  pack('off');
+  await page.goto('about:blank');
+  await page.goto('/skin');
+  await expect(page.getByTestId('skin-none')).toBeVisible();
+  await expect(page.getByTestId('skin-slot')).toHaveCount(0);
+});
+
+test('a session in text mode is untouched even with a pack installed: no slot, no skin request', async ({
+  page,
+}) => {
+  test.skip(!PACK, 'SKIN3D_PACK not set (a private skin pack description)');
+  pack('install', PACK, '--over-budget');
+  const skinCalls: string[] = [];
+  page.on('request', (r) => {
+    if (/\/api\/skin|cache=skin/.test(r.url())) skinCalls.push(r.url());
+  });
+  const r = await page.request.post('/api/session', {
+    data: { name: `e2e-skin3d-${Date.now().toString(36)}` },
+  });
+  expect(r.ok(), await r.text()).toBeTruthy();
+  const s = (await r.json()) as { id: string; title: string };
+  try {
+    await page.goto(`/session/${encodeURIComponent(s.title)}?id=${s.id}`);
+    await expect(page.getByRole('textbox', { name: 'message' })).toBeVisible();
+    await page.waitForTimeout(1500);
+    await expect(page.getByTestId('skin-slot')).toHaveCount(0);
+    expect(skinCalls, 'the skin loads only on the hands-free screen').toEqual([]);
+  } finally {
+    await page.request.delete(`/api/session/${s.id}`).catch(() => {});
+    pack('off');
+  }
+});

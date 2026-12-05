@@ -1,0 +1,100 @@
+// Pack manifest + face mixing + session feeds. Run: node --test lib/skin3d/pack.test.mjs
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import './_hooks.mjs';
+
+const { validatePack, packUrl, posterFor, fallbackFor, packHashes, faceWeights, CAPS } =
+  await import('./pack.ts');
+const { skinStateOf, nextChangeIn, HOLD } = await import('./feeds.ts');
+
+const h = (c) => c.repeat(64);
+const f = (c, bytes = 1000, mime = 'image/webp') => ({ hash: h(c), bytes, mime });
+const good = () => ({
+  format: 1,
+  skin: 'vanta3d',
+  version: '2026-12-05.1',
+  model: f('a', 2_400_000, 'model/gltf-binary'),
+  posters: { idle: f('b', 50_000), work: f('c', 52_000) },
+  fallback2d: { idle: f('d', 300_000) },
+  expressions: { calm: { neutral: 1 }, happy: { happy: 1 }, frustrated: { angry: 0.8 } },
+});
+
+test('a good manifest passes; every field is checked', () => {
+  assert.deepEqual(validatePack(good()).errors, []);
+  const bad = good();
+  bad.format = 2;
+  bad.skin = 'Vanta 3D';
+  bad.model.hash = 'x';
+  bad.posters.sleepy = f('e');
+  bad.expressions.sad = { sad: 1 };
+  bad.expressions.happy = { happy: 2 };
+  const { pack, errors } = validatePack(bad);
+  assert.equal(pack, null);
+  for (const want of [
+    'format',
+    'skin',
+    'model.hash',
+    'posters.sleepy',
+    'expressions.sad',
+    'expressions.happy',
+  ])
+    assert.ok(
+      errors.some((e) => e.startsWith(want)),
+      want
+    );
+  const big = good();
+  big.model.bytes = CAPS.model + 1;
+  assert.ok(validatePack(big).errors[0].includes('over'));
+  const mime = good();
+  mime.posters.idle.mime = 'text/html';
+  assert.ok(validatePack(mime).errors.some((e) => e.startsWith('posters.idle.mime')));
+  assert.deepEqual(validatePack(null).errors, ['not an object']);
+});
+
+test('urls, posters, fallbacks, hashes', () => {
+  const p = validatePack(good()).pack;
+  assert.equal(packUrl(p.model), `/api/file/${h('a')}?mime=model%2Fgltf-binary&cache=skin`);
+  assert.equal(posterFor(p, 'work').hash, h('c'));
+  assert.equal(posterFor(p, 'err').hash, h('b'), 'a state without its poster shows idle');
+  assert.equal(fallbackFor(p, 'done').hash, h('d'));
+  assert.equal(fallbackFor({ ...p, fallback2d: undefined }, 'idle'), null);
+  assert.deepEqual(
+    [...packHashes(p, h('f'))].sort(),
+    [h('a'), h('b'), h('c'), h('d'), h('f')].sort()
+  );
+});
+
+test('face: emotion weights mix the pack table; every named expression is set; unknown ones are left out', () => {
+  const p = validatePack(good()).pack;
+  assert.deepEqual(faceWeights(p, { calm: 1 }), { neutral: 1, happy: 0, angry: 0 });
+  assert.deepEqual(faceWeights(p, { calm: 0.5, happy: 0.5 }), {
+    neutral: 0.5,
+    happy: 0.5,
+    angry: 0,
+  });
+  assert.deepEqual(faceWeights(p, { frustrated: 1 }), { neutral: 0, happy: 0, angry: 0.8 });
+  assert.deepEqual(
+    faceWeights(p, { happy: 1 }, (n) => n !== 'neutral'),
+    { happy: 1, angry: 0 }
+  );
+});
+
+test('session → body: error > file in > file out > work > done > idle, with holds', () => {
+  const now = 100_000;
+  assert.equal(skinStateOf({ busy: false, now }), 'idle');
+  assert.equal(skinStateOf({ busy: true, now }), 'work');
+  assert.equal(skinStateOf({ busy: false, processing: true, now }), 'work');
+  assert.equal(skinStateOf({ busy: false, doneAt: now - 500, now }), 'done');
+  assert.equal(skinStateOf({ busy: false, doneAt: now - HOLD.done - 1, now }), 'idle');
+  assert.equal(
+    skinStateOf({ busy: true, doneAt: now - 10, now }),
+    'work',
+    'a new turn beats the done hold'
+  );
+  assert.equal(skinStateOf({ busy: true, inAt: now - 10, now }), 'in');
+  assert.equal(skinStateOf({ busy: true, outAt: now - 10, inAt: now - 10, now }), 'in');
+  assert.equal(skinStateOf({ busy: true, error: true, inAt: now, now }), 'err');
+  assert.equal(skinStateOf({ busy: false, errorAt: now - 1000, now }), 'err');
+  assert.equal(nextChangeIn({ busy: false, doneAt: now - 500, inAt: now - 2000, now }), 500);
+  assert.equal(nextChangeIn({ busy: false, now }), null);
+});

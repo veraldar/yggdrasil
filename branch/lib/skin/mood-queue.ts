@@ -9,6 +9,7 @@
  *    clear()                reply stopped / barged in: queue empty, back to neutral, `ygg:mood-end`
  *    tick(now)              fires what is due, returns { weights, active, lastFired, mouth }
  *    setMouth(level 0..1)   the app's amplitude estimate; the skin only reads it back from tick()
+ *    onTick(fn)             listen to every tick (the 3D skin), never a second tick() caller
  *
  *  weights: one number per emotion, 0..1, summing to 1; calm = 1 is the neutral pose. A fired item cross-fades
  *  from the weights AT ITS OWN TIME to a single emotion over `ms` (default 250, smoothstep in-out); a new item
@@ -70,6 +71,7 @@ export class MoodQueue {
   private level = 0;
 
   private sink: Sink | null;
+  private listeners = new Set<(t: Tick) => void>();
 
   constructor(sink: Sink | null = domSink) {
     this.sink = sink;
@@ -113,6 +115,26 @@ export class MoodQueue {
     this.last = null;
     this.level = 0;
     this.sink?.end();
+    this.emit({ weights: neutral(), active: null, lastFired: null, mouth: 0 });
+  }
+
+  /** Every tick() (and clear()) is also handed to these: the 3D skin reads the speech loop's own
+   *  ticks instead of calling tick() on a clock of its own (tick fires items and seeks: one caller). */
+  onTick(fn: (t: Tick) => void): () => void {
+    this.listeners.add(fn);
+    return () => {
+      this.listeners.delete(fn);
+    };
+  }
+
+  private emit(t: Tick): void {
+    for (const fn of this.listeners) {
+      try {
+        fn(t);
+      } catch {
+        /* a skin never breaks speech */
+      }
+    }
   }
 
   setMouth(level: number): void {
@@ -161,7 +183,14 @@ export class MoodQueue {
       }
     }
     this.lastNow = t;
-    return { weights: this.at(t), active: this.last?.emo ?? null, lastFired: this.last, mouth: this.level };
+    const out: Tick = {
+      weights: this.at(t),
+      active: this.last?.emo ?? null,
+      lastFired: this.last,
+      mouth: this.level,
+    };
+    if (this.listeners.size) this.emit(out);
+    return out;
   }
 }
 

@@ -8,7 +8,7 @@
  * A new sw.js takes over AT ONCE — skipWaiting + clients.claim below, registered with
  * updateViaCache 'none' (the browser fetches sw.js past its HTTP cache on every page load and
  * every update() the app's FreshReload asks for). */
-const SW_VERSION = '2026-12-04.1';
+const SW_VERSION = '2026-12-05.1';
 
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil((async () => {
@@ -16,8 +16,8 @@ self.addEventListener('activate', (e) => e.waitUntil((async () => {
   // this SW never caches the app shell — so any cache left by an older
   // SW (a precache era) is stale weight: purge everything that isn't ours
   try {
-    const keep = 'bifrost-pin';
-    await Promise.all((await caches.keys()).filter((k) => k !== keep).map((k) => caches.delete(k)));
+    const keep = ['bifrost-pin', SKIN_CACHE];
+    await Promise.all((await caches.keys()).filter((k) => !keep.includes(k)).map((k) => caches.delete(k)));
   } catch {}
 })()));
 
@@ -83,6 +83,24 @@ self.addEventListener('message', (e) => {
   if (s === 'pinned') for (const w of pinWaiters.get('*') || []) w();
   if (s === 'pinned') pinWaiters.delete('*');
 });
+
+/* The skin's pack files (components/skin): /api/file/<sha256>?…&cache=skin. The hash names the
+ * bytes, so they are kept for good, cache-first: the second open of the skin needs no network, and
+ * a 2.5 MB model never rides the pinned channel twice. lib/skin3d/pack.ts prunes the files a new
+ * pack no longer names. Nothing else is cached by this worker. */
+const SKIN_CACHE = 'ygg-skin-v1';
+const SKIN_FILE = /^\/api\/file\/[0-9a-f]{64}$/;
+
+async function viaSkinCache(e) {
+  const c = await caches.open(SKIN_CACHE).catch(() => null);
+  const hit = c && (await c.match(e.request.url).catch(() => null));
+  if (hit) return hit;
+  const res = await viaPinned(e);
+  if (c && res.status === 200 && !res.headers.get('content-range')) {
+    e.waitUntil(c.put(e.request.url, res.clone()).catch(() => {}));
+  }
+  return res;
+}
 
 const tunnelled = (p) =>
   (p.startsWith('/api/') && !p.startsWith('/api/pair')) || p === '/rtc' || p.startsWith('/rtc/');
@@ -374,6 +392,8 @@ self.addEventListener('fetch', (e) => {
       return e.respondWith(refused('the box key did not match the pairing QR'));
     if (!pinnedIds.size) return;
   }
+  if (e.request.method === 'GET' && SKIN_FILE.test(u.pathname) && u.searchParams.get('cache') === 'skin')
+    return e.respondWith(viaSkinCache(e));
   e.respondWith(viaPinned(e));
 });
 
