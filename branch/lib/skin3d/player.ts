@@ -777,6 +777,8 @@ export function gpuName(renderer: WebGLRenderer): string {
 }
 
 /** Rough GPU bytes of every texture in the scene (RGBA8, + 1/3 for mipmaps). */
+/** three's Nearest/Linear MipmapNearest/MipmapLinear min filters */
+const MIPMAP_MIN = new Set<number>([1004, 1005, 1007, 1008]);
 export function estimateTextureBytes(root: Object3D): number {
   const seen = new Set<string>();
   let bytes = 0;
@@ -784,17 +786,23 @@ export function estimateTextureBytes(root: Object3D): number {
     const mat = (o as Mesh).material;
     const mats = mat ? (Array.isArray(mat) ? mat : [mat]) : [];
     for (const m of mats) {
+      // the drawn views' and the face films' textures sit in the uniforms too: stats() counts them apart
       const u = (m as Material & { uniforms?: Record<string, { value: unknown }> }).uniforms;
-      const vals: unknown[] = u ? Object.values(u).map((x) => x.value) : Object.values(m);
+      const vals: unknown[] = u
+        ? Object.entries(u)
+            .filter(([k]) => !/^(vdt|faceFilm)/.test(k))
+            .map(([, x]) => x.value)
+        : Object.values(m);
       for (const v of vals) {
         const t = v as Texture | null;
-        if (!t || !(t as Texture).isTexture) continue;
+        if (!t || !(t as Texture).isTexture || t.isRenderTargetTexture) continue;
         const id = t.source?.uuid ?? t.uuid;
         if (seen.has(id)) continue;
         seen.add(id);
         const img = t.image as { width?: number; height?: number } | undefined;
-        bytes +=
-          (img?.width || 0) * (img?.height || 0) * 4 * (t.generateMipmaps === false ? 1 : 4 / 3);
+        // three builds mipmaps only for a mipmap min filter (the models' samplers are LINEAR: none)
+        const mips = t.generateMipmaps !== false && MIPMAP_MIN.has(t.minFilter);
+        bytes += (img?.width || 0) * (img?.height || 0) * 4 * (mips ? 4 / 3 : 1);
       }
     }
   });
