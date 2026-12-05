@@ -164,3 +164,39 @@ test('face_films: a bundle (json) and a strip (image) per face, capped, kept in 
       .length
   );
 });
+
+test('parts: heads / hairs (glTF) and faces (bundles) by id, defaults must exist; the pick resolves with fallbacks', async () => {
+  const { resolveParts } = await import('./pack.ts');
+  const glb = (c) => f(c, 300_000, 'model/gltf-binary');
+  const p = {
+    ...good(),
+    parts: {
+      head: { a: glb('1'), b: glb('2') },
+      hair: { 'ponytail-r4': glb('3') },
+      face: { calm: { bundle: f('4', 2000, 'application/json'), strips: { neutral: f('5') } } },
+      defaults: { head: 'a', hair: 'ponytail-r4', face: null },
+    },
+  };
+  assert.deepEqual(validatePack(p).errors, []);
+  const hs = packHashes(p, h('0'));
+  for (const c of ['1', '2', '3', '4', '5']) assert.ok(hs.has(h(c)), c);
+  assert.ok(
+    validatePack({ ...p, parts: { ...p.parts, defaults: { head: 'zzz' } } }).errors.some((e) =>
+      e.includes('not one of')
+    )
+  );
+  assert.ok(
+    validatePack({ ...p, parts: { head: { a: f('1') } } }).errors.length,
+    'a head is a glTF'
+  );
+  // nothing picked → the defaults; a pick wins; an unknown id → the default; hair null = none
+  const r0 = resolveParts(p, {});
+  assert.deepEqual([r0.head.id, r0.hair.id, r0.face.id], ['a', 'ponytail-r4', null]);
+  const r1 = resolveParts(p, { head: 'b', hair: null, face: 'calm' });
+  assert.deepEqual([r1.head.id, r1.hair.id, r1.face.id], ['b', null, 'calm']);
+  assert.equal(r1.head.file.hash, h('2'));
+  assert.equal(resolveParts(p, { head: 'gone' }).head.id, 'a');
+  // no parts in the pack: nothing to attach, the face is the pack's own face films
+  const plain = resolveParts(good(), { head: 'a' });
+  assert.deepEqual([plain.head.file, plain.hair.file, plain.face.file], [null, null, null]);
+});

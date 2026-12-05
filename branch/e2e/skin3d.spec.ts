@@ -20,6 +20,9 @@ const CELLS_PACK = process.env.SKIN3D_CELLS_PACK || '';
 /** a pack with face films (tools/testpack-films.mjs: the cell sphere, a red happy cell, and a green
  *  "happy" film + a grey "neutral" film) */
 const FILMS_PACK = process.env.SKIN3D_FILMS_PACK || '';
+/** a pack with parts (tools/testpack-parts.mjs: a body VRM, heads a/b, a dark "test" hair; defaults
+ *  head a, no hair) */
+const PARTS_PACK = process.env.SKIN3D_PARTS_PACK || '';
 const pack = (...a: string[]) =>
   execFileSync(
     process.execPath,
@@ -31,7 +34,7 @@ test.describe.configure({ mode: 'serial' });
 
 test('no skin pack: /api/skin is null and nothing is drawn', async ({ page, request }) => {
   pack('off');
-  expect(await (await request.get('/api/skin')).json()).toEqual({ skin: null });
+  expect(await (await request.get('/api/skin')).json()).toEqual({ skin: null, parts: {} });
   await page.goto('/skin#chain=happy/work,confused/idle,angry/idle');
   await expect(page.getByTestId('skin-none')).toBeVisible();
   await expect(page.getByTestId('skin-slot')).toHaveCount(0);
@@ -286,6 +289,106 @@ test('face films: the happy film loads when happy first shows and plays on the p
     (await (await caches.open('ygg-skin-v1')).keys()).map((r) => r.url)
   );
   expect(cached.some((u) => u.includes(m.face_films.strips.happy.hash))).toBe(true);
+  pack('off');
+});
+
+test("parts: the composer offers the pack's parts, a tap swaps the hair live and saves the pick on the root", async ({
+  page,
+  request,
+}) => {
+  test.skip(
+    !PARTS_PACK,
+    'SKIN3D_PARTS_PACK not set (tools/testpack-parts.mjs in the private repo)'
+  );
+  pack('install', PARTS_PACK, '--over-budget');
+  await request.put('/api/skin/parts', { data: {} });
+  expect((await (await request.get('/api/skin')).json()).parts).toEqual({});
+  // canvas snapshots (kept here: a reload clears the page); a diff counts pixels moved > 40 levels
+  const shots: Record<string, string> = {};
+  const snap = async (name: string) => {
+    shots[name] = (await page.getByTestId('skin3d-canvas').screenshot()).toString('base64');
+  };
+  const diff = (a: string, b: string) =>
+    page.evaluate(
+      async ([x, y]) => {
+        const px = async (b64: string) => {
+          const img = new Image();
+          img.src = `data:image/png;base64,${b64}`;
+          await img.decode();
+          const c = document.createElement('canvas');
+          c.width = img.width;
+          c.height = img.height;
+          const g = c.getContext('2d')!;
+          g.drawImage(img, 0, 0);
+          return g.getImageData(0, 0, img.width, img.height).data;
+        };
+        const A = await px(x);
+        const B = await px(y);
+        let n = 0;
+        for (let i = 0; i < Math.min(A.length, B.length); i += 4)
+          if (
+            Math.max(
+              Math.abs(A[i] - B[i]),
+              Math.abs(A[i + 1] - B[i + 1]),
+              Math.abs(A[i + 2] - B[i + 2])
+            ) > 40
+          )
+            n++;
+        return n;
+      },
+      [shots[a], shots[b]] as const
+    );
+  await page.goto('/skin');
+  const slot = page.getByTestId('skin-slot');
+  await expect(slot).toHaveAttribute('data-skin', 'live', { timeout: 120_000 });
+  await expect(page.getByTestId('skin-part-hair').getByRole('button')).toHaveText(['none', 'test']);
+  await expect(page.getByTestId('skin-part-head').getByRole('button')).toHaveText(['a', 'b']);
+  await page.waitForTimeout(500);
+  await snap('a0');
+  await page.waitForTimeout(500);
+  await snap('a1');
+  // a tap: the hair goes on without a reload, and the pick is saved on the root
+  const saved = page.waitForResponse(
+    (r) => r.url().includes('/api/skin/parts') && r.request().method() === 'PUT'
+  );
+  await page.getByTestId('skin-part-hair').getByRole('button', { name: 'test' }).click();
+  expect((await saved).ok()).toBe(true);
+  await page.waitForTimeout(1500);
+  await snap('hair');
+  const still = await diff('a0', 'a1');
+  const changed = await diff('a0', 'hair');
+  test
+    .info()
+    .annotations.push({ type: 'changed px', description: `still ${still}, hair on ${changed}` });
+  expect(still).toBeLessThan(20);
+  expect(changed).toBeGreaterThan(150);
+  expect((await (await request.get('/api/skin')).json()).parts).toEqual({
+    head: 'a',
+    hair: 'test',
+    face: null,
+  });
+  // a reload wears the saved pick (the same picture); the diag line names the parts
+  await page.goto('about:blank');
+  await page.goto('/skin');
+  await expect(slot).toHaveAttribute('data-skin', 'live', { timeout: 120_000 });
+  await page.waitForTimeout(1500);
+  await snap('reloaded');
+  const reloaded = await diff('hair', 'reloaded');
+  test.info().annotations.push({ type: 'reload px', description: `${reloaded}` });
+  expect(reloaded).toBeLessThan(30);
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  const line = await page.evaluate(() =>
+    (JSON.parse(localStorage.getItem('oz-diag') || '[]') as { kind: string; msg: string }[])
+      .filter((e) => e.kind === 'skin3d')
+      .map((e) => e.msg)
+      .join('\n')
+  );
+  test.info().annotations.push({ type: 'skin3d', description: line });
+  expect(line).toContain('parts=head:a,hair:test,face:-');
+  await request.put('/api/skin/parts', { data: {} });
   pack('off');
 });
 

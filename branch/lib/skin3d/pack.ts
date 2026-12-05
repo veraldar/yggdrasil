@@ -33,6 +33,10 @@ export type PackManifest = {
   /** the face films (expressions as the 2D's films on the face plate, lib/skin3d/faces.ts): the bundle
    *  (grids, fps, uv matrices) and one frame strip per face, loaded when that face first shows */
   face_films?: { bundle: PackFile; strips: Record<string, PackFile> };
+  /** swappable parts (plan rev 2 §7; lib/skin3d/parts.ts): heads and hairs (glTF on the body model's
+   *  bones by humanoid bone name) and faces (face-films bundles), by id; the defaults a user who picked
+   *  nothing gets (hair null = none) */
+  parts?: PackParts;
   /** the expression the loudness mouth drives (default `aa`) */
   mouth?: string;
   /** how the phone frames her */
@@ -43,6 +47,15 @@ export type PackManifest = {
     pose?: 'rest' | 'apose' | { apose_deg: number };
   };
 };
+export type PackFaceFilms = { bundle: PackFile; strips: Record<string, PackFile> };
+export type PackParts = {
+  head?: Record<string, PackFile>;
+  hair?: Record<string, PackFile>;
+  face?: Record<string, PackFaceFilms>;
+  defaults?: { head?: string | null; hair?: string | null; face?: string | null };
+};
+/** the user's pick (the root setting `skinParts`): a part id per slot, null = none; unset = default */
+export type SkinParts = { head?: string | null; hair?: string | null; face?: string | null };
 export type SkinPointer = { id: string; pack: string };
 
 export const HASH_RE = /^[a-f0-9]{64}$/;
@@ -58,6 +71,7 @@ export const CAPS = {
   viewsAtlas: 8 << 20,
   filmsBundle: 256 << 10,
   filmStrip: 4 << 20,
+  part: 8 << 20,
 } as const;
 
 const isObj = (x: unknown): x is Record<string, unknown> =>
@@ -132,6 +146,54 @@ export function validatePack(x: unknown): { pack: PackManifest | null; errors: s
         else checkFile(file, `face_films.strips.${f}`, CAPS.filmStrip, errors, /^image\//);
     }
   }
+  if (x.parts !== undefined) {
+    const ID = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+    if (!isObj(x.parts)) errors.push('parts: {head?, hair?, face?, defaults?}');
+    else {
+      const parts = x.parts;
+      for (const slot of ['head', 'hair'] as const) {
+        const m = parts[slot];
+        if (m === undefined) continue;
+        if (!isObj(m)) errors.push(`parts.${slot}: {id: file}`);
+        else
+          for (const [id, f] of Object.entries(m))
+            if (!ID.test(id)) errors.push(`parts.${slot}.${id}: a part id`);
+            else checkFile(f, `parts.${slot}.${id}`, CAPS.part, errors, /^model\/gltf-binary$/);
+      }
+      if (parts.face !== undefined) {
+        if (!isObj(parts.face)) errors.push('parts.face: {id: {bundle, strips}}');
+        else
+          for (const [id, ff] of Object.entries(parts.face)) {
+            if (!ID.test(id) || !isObj(ff) || !isObj(ff.strips)) {
+              errors.push(`parts.face.${id}: {bundle, strips}`);
+              continue;
+            }
+            checkFile(
+              ff.bundle,
+              `parts.face.${id}.bundle`,
+              CAPS.filmsBundle,
+              errors,
+              /^application\/json$/
+            );
+            for (const [f, file] of Object.entries(ff.strips))
+              checkFile(file, `parts.face.${id}.strips.${f}`, CAPS.filmStrip, errors, /^image\//);
+          }
+      }
+      if (parts.defaults !== undefined) {
+        if (!isObj(parts.defaults)) errors.push('parts.defaults: {head?, hair?, face?}');
+        else
+          for (const [slot, id] of Object.entries(parts.defaults)) {
+            const m = (parts as Record<string, unknown>)[slot];
+            if (!['head', 'hair', 'face'].includes(slot))
+              errors.push(`parts.defaults.${slot}: a slot`);
+            else if (id !== null && !(isObj(m) && typeof id === 'string' && id in m))
+              errors.push(
+                `parts.defaults.${slot}: ${String(id)} is not one of the pack's ${slot} parts`
+              );
+          }
+      }
+    }
+  }
   if (!isObj(x.expressions)) errors.push('expressions: missing');
   else
     for (const [e, w] of Object.entries(x.expressions)) {
@@ -167,7 +229,36 @@ export function packHashes(pack: PackManifest, manifestHash: string): Set<string
   }
   for (const m of [pack.posters, pack.fallback2d ?? {}])
     for (const f of Object.values(m)) if (f) out.add(f.hash);
+  for (const f of Object.values(pack.parts?.head ?? {})) out.add(f.hash);
+  for (const f of Object.values(pack.parts?.hair ?? {})) out.add(f.hash);
+  for (const ff of Object.values(pack.parts?.face ?? {})) {
+    out.add(ff.bundle.hash);
+    for (const f of Object.values(ff.strips)) out.add(f.hash);
+  }
   return out;
+}
+
+/** The parts to wear: the user's pick (an id the pack lacks → the default), else the pack's default.
+ *  head / hair → a glTF file or null; face → a face-films bundle (the pack's own face_films when no
+ *  face part is picked or defaulted). */
+export function resolveParts(pack: PackManifest, pick?: SkinParts | null) {
+  const P = pack.parts ?? {};
+  const choose = <T>(slot: 'head' | 'hair' | 'face', m: Record<string, T> | undefined) => {
+    const want = pick && slot in pick ? pick[slot] : undefined;
+    if (want === null && slot === 'hair') return { id: null, file: null };
+    if (typeof want === 'string' && m && want in m) return { id: want, file: m[want] };
+    const d = P.defaults?.[slot];
+    if (typeof d === 'string' && m && d in m) return { id: d, file: m[d] };
+    return { id: null, file: null };
+  };
+  const head = choose('head', P.head);
+  const hair = choose('hair', P.hair);
+  const face = choose('face', P.face);
+  return {
+    head,
+    hair,
+    face: face.file ? face : { id: null, file: pack.face_films ?? null },
+  };
 }
 
 /** Emotion weights (the mood queue's, summing to 1) → VRM expression weights via the pack's table.
@@ -218,21 +309,31 @@ function writeCachedSkin(v: { pointer: SkinPointer; pack: PackManifest } | null)
   }
 }
 
-export type SkinLookup = { pointer: SkinPointer | null; pack: PackManifest | null; error?: string };
+export type SkinLookup = {
+  pointer: SkinPointer | null;
+  pack: PackManifest | null;
+  /** the user's pick of parts (the root setting `skinParts`) */
+  parts?: SkinParts;
+  error?: string;
+};
 
 /** The skin this app wears: the home root's setting (`GET /api/skin`) and its manifest. No skin → nulls
  *  (and the cache is cleared): the app looks exactly as without skins. */
 export async function fetchSkin(signal?: AbortSignal): Promise<SkinLookup> {
   const r = await fetch('/api/skin', { cache: 'no-store', signal });
   if (!r.ok) return { pointer: null, pack: null, error: `skin ${r.status}` };
-  const d = (await r.json().catch(() => null)) as { skin?: SkinPointer | null } | null;
+  const d = (await r.json().catch(() => null)) as {
+    skin?: SkinPointer | null;
+    parts?: SkinParts | null;
+  } | null;
   const ptr = d?.skin;
+  const parts = isObj(d?.parts) ? (d.parts as SkinParts) : {};
   if (!ptr || typeof ptr.pack !== 'string' || !HASH_RE.test(ptr.pack)) {
     writeCachedSkin(null);
     return { pointer: null, pack: null };
   }
   const cached = readCachedSkin();
-  if (cached && cached.pointer.pack === ptr.pack) return cached;
+  if (cached && cached.pointer.pack === ptr.pack) return { ...cached, parts };
   const m = await fetch(packUrl({ hash: ptr.pack, mime: 'application/json' }), { signal });
   if (!m.ok) return { pointer: ptr, pack: null, error: `pack manifest ${m.status}` };
   const { pack, errors } = validatePack(await m.json().catch(() => null));
@@ -241,7 +342,7 @@ export async function fetchSkin(signal?: AbortSignal): Promise<SkinLookup> {
   const v = { pointer: { id: ptr.id, pack: ptr.pack }, pack };
   writeCachedSkin(v);
   void pruneSkinCache(packHashes(pack, ptr.pack));
-  return v;
+  return { ...v, parts };
 }
 
 /** Drops cached skin files no longer in the current pack. */

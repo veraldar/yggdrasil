@@ -13,6 +13,7 @@ import { SkinSlot, type SkinSlotStatus } from '@/components/skin/skin-slot';
 import { useHomeHref } from '@/lib/home-path';
 import { EMOS, type Emo } from '@/lib/mood-tags';
 import { chainHash, parseChain } from '@/lib/skin3d/chain';
+import { type SkinParts, fetchSkin, resolveParts } from '@/lib/skin3d/pack';
 import {
   type Chain,
   DEFAULT_HOLD_MS,
@@ -59,6 +60,37 @@ export default function SkinComposer() {
   const [posterMs, setPosterMs] = useState<number | null>(null);
   const [clock, setClock] = useState<number | null>(null);
   const [copied, setCopied] = useState(false);
+  // the parts the pack offers and the user's pick (the root's skinParts; a tap saves it)
+  const [offer, setOffer] = useState<{ head: string[]; hair: string[]; face: string[] } | null>(
+    null
+  );
+  const [parts, setParts] = useState<SkinParts | null>(null);
+  useEffect(() => {
+    const ac = new AbortController();
+    fetchSkin(ac.signal)
+      .then((r) => {
+        const P = r.pack?.parts;
+        if (!P) return;
+        setOffer({
+          head: Object.keys(P.head ?? {}),
+          hair: Object.keys(P.hair ?? {}),
+          face: Object.keys(P.face ?? {}),
+        });
+        const res = r.pack ? resolveParts(r.pack, r.parts) : null;
+        if (res) setParts({ head: res.head.id, hair: res.hair.id, face: res.face.id });
+      })
+      .catch(() => {});
+    return () => ac.abort();
+  }, []);
+  const wear = (slot: 'head' | 'hair' | 'face', id: string | null) => {
+    const next = { ...(parts ?? {}), [slot]: id };
+    setParts(next);
+    void fetch('/api/skin/parts', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(next),
+    });
+  };
 
   // the address is the chain: read it on open and when it changes (a link from MAIN)
   useEffect(() => {
@@ -113,6 +145,7 @@ export default function SkinComposer() {
             chain={playing}
             chainKey={playKey}
             clock={clock}
+            parts={parts}
             onStatus={(s, d) => (s === 'poster' ? setPosterMs(Number(d)) : setStatus(s))}
           />
           {status === 'none' && (
@@ -125,6 +158,42 @@ export default function SkinComposer() {
           )}
         </div>
       </section>
+
+      {offer &&
+        (['head', 'face', 'hair'] as const).map(
+          (slot) =>
+            (offer[slot].length > 0 || slot === 'hair') && (
+              <section className="oz-blk" key={slot}>
+                <h2>{slot}</h2>
+                <div
+                  className="oz-chips"
+                  role="group"
+                  aria-label={slot}
+                  data-testid={`skin-part-${slot}`}
+                >
+                  {slot === 'hair' && (
+                    <button
+                      type="button"
+                      aria-pressed={!parts?.hair}
+                      onClick={() => wear('hair', null)}
+                    >
+                      none
+                    </button>
+                  )}
+                  {offer[slot].map((id) => (
+                    <button
+                      key={id}
+                      type="button"
+                      aria-pressed={parts?.[slot] === id}
+                      onClick={() => wear(slot, id)}
+                    >
+                      {id}
+                    </button>
+                  ))}
+                </div>
+              </section>
+            )
+        )}
 
       <section className="oz-blk">
         <h2>state</h2>

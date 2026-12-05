@@ -241,9 +241,70 @@ pub fn set_local_skin(st: &AppState, skin: Option<(&str, &str)>) -> Result<Value
     Ok(value)
 }
 
-/// `GET /root/skin` → `{root, skin: {id, pack, at} | null}`.
+/// The parts the user picked for the skin (plan rev 2 §7): `{head, hair, face}` → a part id of the
+/// pack, or null (no hair); a slot left out takes the pack's default. `{}` when none was picked.
+pub fn current_skin_parts(st: &AppState) -> Value {
+    match read_root_json(st).get("skinParts") {
+        Some(Value::Object(o)) if valid_skin_parts(o).is_ok() => Value::Object(o.clone()),
+        _ => json!({}),
+    }
+}
+
+fn valid_part_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+fn valid_skin_parts(o: &serde_json::Map<String, Value>) -> Result<(), String> {
+    for (slot, v) in o {
+        if !matches!(slot.as_str(), "head" | "hair" | "face") {
+            return Err(format!("skinParts.{slot}: the slots are head, hair, face"));
+        }
+        match v {
+            Value::Null => {}
+            Value::String(id) if valid_part_id(id) => {}
+            _ => return Err(format!("skinParts.{slot}: a part id (1-64 of a-z 0-9 - _ .) or null")),
+        }
+    }
+    Ok(())
+}
+
+/// Sets the picked parts (the whole object; `{}` clears them). Part ids are the pack's own: an id the
+/// pack lacks falls back to the pack's default in the app.
+pub fn set_local_skin_parts(st: &AppState, parts: &Value) -> Result<Value, String> {
+    let Value::Object(o) = parts else { return Err("skinParts: {head?, hair?, face?}".into()) };
+    valid_skin_parts(o)?;
+    let value = Value::Object(o.clone());
+    edit_root_json(st, |r| {
+        if o.is_empty() {
+            r.remove("skinParts");
+        } else {
+            r.insert("skinParts".into(), value.clone());
+        }
+    })?;
+    publish(st, "root.updated", json!({ "root": st.config.peers.me, "skinParts": value }));
+    Ok(value)
+}
+
+/// `GET /root/skin` → `{root, skin: {id, pack, at} | null, skinParts: {head?, hair?, face?}}`.
 pub async fn get_self_skin(State(st): State<AppState>) -> Response {
-    Json(json!({ "root": st.config.peers.me, "skin": current_skin(&st) })).into_response()
+    Json(json!({ "root": st.config.peers.me, "skin": current_skin(&st), "skinParts": current_skin_parts(&st) })).into_response()
+}
+
+/// `PUT /root/skin/parts {head?, hair?, face?}` — the user's pick of parts, from this computer only
+/// (the app on it, never a peer).
+pub async fn put_self_skin_parts(
+    State(st): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    if !addr.ip().is_loopback() || peers::from_peer(&headers) {
+        return err(StatusCode::FORBIDDEN, "only this computer changes its skin");
+    }
+    match set_local_skin_parts(&st, &body) {
+        Ok(v) => Json(json!({ "root": st.config.peers.me, "skinParts": v })).into_response(),
+        Err(e) => err(StatusCode::BAD_REQUEST, &e),
+    }
 }
 
 /// `PUT /root/skin {id, pack}` (or `{skin: null}` to take it off) — from this computer only: the pack
@@ -1504,6 +1565,35 @@ mod tests {
         // a hand-broken entry reads as no skin
         std::fs::write(&path, r#"{"theme":"control","rev":4,"skin":{"id":"x","pack":"nope"}}"#).unwrap();
         assert!(current_skin(&st).is_null());
+    }
+
+    /// The picked parts sit next to the skin and the theme; slots and ids are checked; {} clears them.
+    #[test]
+    fn skin_parts_keep_their_neighbours_and_are_checked() {
+        let st = state("skinparts", peers_of("home", "", None));
+        let path = st.data_dir.join("root.json");
+        std::fs::write(&path, r#"{"theme":"drift","rev":3}"#).unwrap();
+        assert_eq!(current_skin_parts(&st), json!({}));
+        let pack = crate::files::put_bytes(&st, br#"{"skin":"vanta3d"}"#).unwrap();
+        set_local_skin(&st, Some(("vanta3d", &pack))).unwrap();
+        set_local_skin_parts(&st, &json!({"head": "a", "hair": "ponytail-r4", "face": null})).unwrap();
+        let on_disk: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(on_disk["theme"], "drift");
+        assert_eq!(on_disk["skin"]["pack"].as_str(), Some(pack.as_str()));
+        assert_eq!(on_disk["skinParts"], json!({"head": "a", "hair": "ponytail-r4", "face": null}));
+        assert_eq!(current_skin_parts(&st)["hair"], "ponytail-r4");
+        assert!(set_local_skin_parts(&st, &json!({"tail": "x"})).unwrap_err().contains("head, hair, face"));
+        assert!(set_local_skin_parts(&st, &json!({"hair": "Pony Tail"})).is_err());
+        assert!(set_local_skin_parts(&st, &json!(["hair"])).is_err());
+        // a skin change keeps the parts; {} clears them
+        set_local_skin(&st, None).unwrap();
+        assert_eq!(current_skin_parts(&st)["head"], "a");
+        set_local_skin_parts(&st, &json!({})).unwrap();
+        let on_disk: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(on_disk.get("skinParts").is_none() && on_disk["theme"] == "drift", "{on_disk}");
+        // a hand-broken entry reads as none picked
+        std::fs::write(&path, r#"{"skinParts":{"head":7}}"#).unwrap();
+        assert_eq!(current_skin_parts(&st), json!({}));
     }
 
     #[test]

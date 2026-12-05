@@ -12,7 +12,9 @@
 //     "posters": { "idle": "poster-idle.webp", … }, "fallback2d": { "idle": "loop-idle.webp", … },
 //     "expressions": { "calm": { "neutral": 1 }, … }, "mouth": "aa", "view": { "pose": { "apose_deg": 70 } },
 //     "views": { "bundle": "views.bundle.json", "atlas": "views.atlas.webp" },   ← the drawn views (optional)
-//     "face_films": { "bundle": "face-films.bundle.json", "strips": { "happy": "face-film-happy.webp", … } } }
+//     "face_films": { "bundle": "face-films.bundle.json", "strips": { "happy": "face-film-happy.webp", … } },
+//     "parts": { "head": { "a": "head.a.glb" }, "hair": { "ponytail-r4": "hair.ponytail-r4.glb" },
+//                "face": { "<id>": { "bundle": …, "strips": { … } } }, "defaults": { "head": "a", "hair": null } } }
 // Every file goes up through the brain's piece upload (POST /file/upload, PUT pieces ≤ 1 MiB) into
 // data/files/blobs/<sha256>; the manifest (pack.json, the hashes) goes up the same way; then
 // PUT /root/skin {id, pack: <manifest sha256>} — loopback only, so run it on the root's own computer.
@@ -34,6 +36,7 @@ export const BUDGET = {
   viewsAtlas: 1.5 * 1024 * 1024,
   filmsBundle: 64 * 1024,
   filmStrip: 600 * 1024,
+  part: 1.5 * 1024 * 1024,
 };
 const MIME = {
   '.vrm': 'model/gltf-binary',
@@ -115,6 +118,35 @@ export function planPack(srcFile, { over = false } = {}) {
         ])
       ),
     };
+  }
+  if (src.parts) {
+    // swappable parts: heads / hairs (glTF) and faces (face-films bundles) by id, and the defaults
+    const P = src.parts;
+    manifest.parts = {};
+    for (const slot of ['head', 'hair'])
+      if (P[slot])
+        manifest.parts[slot] = Object.fromEntries(
+          Object.entries(P[slot]).map(([id, rel]) => [
+            id,
+            add(rel, `parts.${slot}.${id}`, BUDGET.part),
+          ])
+        );
+    if (P.face)
+      manifest.parts.face = Object.fromEntries(
+        Object.entries(P.face).map(([id, ff]) => [
+          id,
+          {
+            bundle: add(ff.bundle, `parts.face.${id}.bundle`, BUDGET.filmsBundle),
+            strips: Object.fromEntries(
+              Object.entries(ff.strips).map(([f, rel]) => [
+                f,
+                add(rel, `parts.face.${id}.strips.${f}`, BUDGET.filmStrip),
+              ])
+            ),
+          },
+        ])
+      );
+    if (P.defaults) manifest.parts.defaults = P.defaults;
   }
   if (src.fallback2d) {
     manifest.fallback2d = {};

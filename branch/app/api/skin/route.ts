@@ -1,5 +1,6 @@
 /**
- * GET → the skin this app wears: the home root's `skin` setting `{id, pack}` (pack = sha256 of the
+ * GET → the skin this app wears: the home root's `skin` setting `{id, pack}` and the user's pick of
+ * its parts (`parts`: {head?, hair?, face?}, the root's `skinParts`) (pack = sha256 of the
  * pack manifest in the root's file store, served by /api/file/<hash>), or `{skin: null}` — no skin
  * installed, or a brain older than the setting (404): the app looks exactly as without skins.
  * Set by the pack installer on this computer (`PUT /root/skin` on the brain, loopback only).
@@ -24,9 +25,9 @@ export async function GET() {
     );
   if (res.status === 404)
     return NextResponse.json({ skin: null }, { status: 200, headers: NO_STORE });
-  const d = (await res.json().catch(() => ({}))) as { skin?: unknown };
+  const d = (await res.json().catch(() => ({}))) as { skin?: unknown; skinParts?: unknown };
   return NextResponse.json(
-    { skin: d.skin ?? null },
+    { skin: d.skin ?? null, parts: d.skinParts ?? {} },
     { status: res.ok ? 200 : res.status, headers: NO_STORE }
   );
 }

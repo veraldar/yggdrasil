@@ -8,6 +8,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
 import {
   type PackManifest,
+  type SkinParts,
   fallbackFor,
   fetchSkin,
   packUrl,
@@ -28,6 +29,7 @@ export function SkinSlot({
   chain = null,
   chainKey = 0,
   clock = null,
+  parts: partsOverride,
   className,
   onStatus,
 }: {
@@ -37,10 +39,13 @@ export function SkinSlot({
   chain?: Chain | null;
   chainKey?: number;
   clock?: number | null;
+  /** the parts to wear now (the composer's pick); otherwise the root's setting */
+  parts?: SkinParts | null;
   className?: string;
   onStatus?: (s: SkinSlotStatus, detail?: string) => void;
 }) {
   const [skin, setSkin] = useState<{ pack: PackManifest; hash: string } | null>(null);
+  const [picked, setPicked] = useState<SkinParts>({});
   const [mode, setMode] = useState<'poster' | 'loading' | 'live' | 'fallback'>('poster');
   const timing = useRef({ mountedAt: 0, posterMs: null as number | null });
   const report = useRef(onStatus);
@@ -58,6 +63,7 @@ export function SkinSlot({
         if (r.pack && r.pointer) {
           const hash = r.pointer.pack;
           setSkin((s) => (s?.hash === hash ? s : { pack: r.pack!, hash }));
+          setPicked(r.parts ?? {});
         } else if (!r.error) {
           setSkin(null);
           report.current?.('none');
@@ -122,6 +128,7 @@ export function SkinSlot({
           chain={chain}
           chainKey={chainKey}
           clock={clock}
+          parts={partsOverride ?? picked}
           timing={timing.current}
           onStatus={(s, d) => {
             setMode(s);

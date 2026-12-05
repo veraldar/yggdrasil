@@ -9,7 +9,14 @@ import { useEffect, useRef } from 'react';
 import type { AnimationClip } from 'three';
 import type { Emo } from '@/lib/mood-tags';
 import type { FaceFilmsBundle } from '@/lib/skin3d/faces';
-import { type PackManifest, faceWeights, packUrl } from '@/lib/skin3d/pack';
+import {
+  type PackFaceFilms,
+  type PackManifest,
+  type SkinParts,
+  faceWeights,
+  packUrl,
+  resolveParts,
+} from '@/lib/skin3d/pack';
 import { VantaPlayer } from '@/lib/skin3d/player';
 import { type ClipLib, type Route, clipLib, route } from '@/lib/skin3d/router';
 import { type FaceWeights, type Timeline, frameAt, oneHot, timeline } from '@/lib/skin3d/scheduler';
@@ -36,6 +43,8 @@ export type Skin3DProps = {
   /** a fixed chain time in seconds (tests, the twin rig): no wall clock */
   clock?: number | null;
   timing?: { mountedAt: number; posterMs: number | null };
+  /** the user's pick of parts (head / hair / face ids); unset slots take the pack's defaults */
+  parts?: SkinParts | null;
   onStatus?: (s: Skin3DStatus, detail?: string) => void;
 };
 
@@ -52,6 +61,11 @@ export default function Skin3D(props: Skin3DProps) {
   });
 
   const { pack, packHash } = props;
+  const applyPartsRef = useRef<(() => void) | null>(null);
+  const partsKey = JSON.stringify(props.parts ?? {});
+  useEffect(() => {
+    applyPartsRef.current?.();
+  }, [partsKey]);
   useEffect(() => {
     const el = host.current;
     if (!el) return;
@@ -81,6 +95,9 @@ export default function Skin3D(props: Skin3DProps) {
       else if (!vis && player.running) player.stop();
     });
 
+    let partsLine = '';
+    let applyPartsLive: (() => void) | null = null;
+    applyPartsRef.current = () => applyPartsLive?.();
     const diag = (why: string, reason?: string) => {
       const s = player?.stats();
       const t = latest.current.timing;
@@ -94,6 +111,7 @@ export default function Skin3D(props: Skin3DProps) {
           : '',
         `dpr=${typeof devicePixelRatio === 'number' ? Math.min(devicePixelRatio, 2) : 1}`,
         `pack=${packHash.slice(0, 8)} model_kb=${pack.model.bytes >> 10}`,
+        partsLine ? `parts=${partsLine}` : '',
         reason ? `reason=${reason}` : '',
       ];
       latest.current.host.diag(parts.filter(Boolean).join(' '));
@@ -203,21 +221,64 @@ export default function Skin3D(props: Skin3DProps) {
       const filmUrls = new Map<string, string>();
       const filmLoading = new Set<string>();
       const filmShown = new Map<string, number>();
-      if (pack.face_films && p.faces) {
-        try {
-          const bundle = (await (
-            await fetch(packUrl(pack.face_films.bundle), { signal: ac.signal })
-          ).json()) as FaceFilmsBundle;
-          if (disposed || fell) return;
-          p.faces.setFilms(bundle);
-          for (const [f, file] of Object.entries(pack.face_films.strips))
-            filmUrls.set(f, packUrl(file));
-          known = new Set([...known, ...p.faces.faces]);
-        } catch (e) {
-          if (disposed || fell) return;
-          diag('films', String((e as Error)?.message || e).slice(0, 80));
+      const setFace = async (ff: PackFaceFilms | null) => {
+        filmUrls.clear();
+        if (!p.faces) return;
+        if (!ff) {
+          p.faces.setFilms(null);
+        } else {
+          try {
+            const bundle = (await (
+              await fetch(packUrl(ff.bundle), { signal: ac.signal })
+            ).json()) as FaceFilmsBundle;
+            if (disposed || fell) return;
+            p.faces.setFilms(bundle);
+            for (const [f, file] of Object.entries(ff.strips)) filmUrls.set(f, packUrl(file));
+          } catch (e) {
+            if (disposed || fell) return;
+            diag('films', String((e as Error)?.message || e).slice(0, 80));
+          }
         }
-      }
+        known = new Set([...p.describe().expressions, ...p.faces.faces]);
+      };
+      // the parts (plan rev 2 §7): the user's pick or the pack's defaults; a change swaps only that slot
+      const wearing: { head?: string | null; hair?: string | null; face?: string | null } = {};
+      const applyParts = async () => {
+        const r = resolveParts(pack, latest.current.parts);
+        for (const slot of ['head', 'hair'] as const) {
+          const file = r[slot].file;
+          const key = file?.hash ?? null;
+          if (key === wearing[slot]) continue;
+          try {
+            await p.setPart(slot, file ? packUrl(file) : null, ac.signal);
+            wearing[slot] = key;
+          } catch (e) {
+            if (disposed || fell) return;
+            diag('parts', `${slot} ${String((e as Error)?.message || e).slice(0, 70)}`);
+          }
+          if (disposed || fell) return;
+        }
+        const fkey = r.face.file?.bundle.hash ?? null;
+        if (fkey !== wearing.face) {
+          await setFace(r.face.file);
+          wearing.face = fkey;
+        }
+        partsLine = `head:${r.head.id ?? '-'},hair:${r.hair.id ?? '-'},face:${r.face.id ?? '-'}`;
+      };
+      await applyParts();
+      if (disposed || fell) return;
+      let partsQueue: Promise<void> = Promise.resolve();
+      applyPartsLive = () => {
+        partsQueue = partsQueue.then(async () => {
+          await applyParts();
+          if (disposed || fell) return;
+          // a swap puts the body at rest: pose, look and the playing clip again
+          p.setPose(pack.view?.pose ?? 'apose');
+          p.setLook(pack.view?.look ?? null);
+          p.settleSprings();
+          playing = null;
+        });
+      };
       const loadFilms = () => {
         const faces = p.faces;
         if (!faces || !filmUrls.size) return;

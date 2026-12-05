@@ -29,6 +29,7 @@ import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.j
 import { type GLTF, GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { type VRM, VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
 import { type FacesHandle, installFaces } from './faces';
+import { PART_SLOTS, type PartHandle, type PartSlot, attachPart, loadPart } from './parts';
 import { type AtlasSource, type ViewsBundle, type ViewsHandle, installViews } from './views';
 
 export type LightSpec = {
@@ -108,6 +109,10 @@ export class VantaPlayer {
   faces: FacesHandle | null = null;
   /** view-dependent texturing (views.ts), when the pack has drawn views */
   views: ViewsHandle | null = null;
+  /** the views' bundle + atlas, to put them on again after a part swap */
+  viewsArgs: [ViewsBundle, AtlasSource] | null = null;
+  /** the parts on the body (parts.ts) */
+  parts: Partial<Record<PartSlot, PartHandle | null>> = {};
   mixer: AnimationMixer | null = null;
   action: AnimationAction | null = null;
   springs = true;
@@ -218,6 +223,9 @@ export class VantaPlayer {
         ? { ...this.faces.info, faces: this.faces.faces, films: this.faces.loaded() }
         : null,
       views: this.views?.info ?? null,
+      parts: Object.fromEntries(
+        Object.entries(this.parts).flatMap(([k, p]) => (p ? [[k, p.info]] : []))
+      ),
     };
   }
 
@@ -225,6 +233,8 @@ export class VantaPlayer {
     if (!this.vrm) return;
     this.stopClip();
     this.clearViews();
+    for (const p of Object.values(this.parts)) p?.detach();
+    this.parts = {};
     this.scene.remove(this.vrm.scene);
     VRMUtils.deepDispose(this.vrm.scene);
     this.vrm = null;
@@ -266,21 +276,20 @@ export class VantaPlayer {
     { reset = false }: { reset?: boolean } = {}
   ) {
     const em = this.need().expressionManager;
-    if (!em) return;
-    if (reset) em.resetValues();
+    if (reset) em?.resetValues();
     const filmOnly: Record<string, number> = {};
     for (const [name, w] of Object.entries(weights || {})) {
-      if (!em.getExpression(name)) {
+      if (!em?.getExpression(name)) {
         // a face that is a film only (faces.ts): weighted by name like an expression
         if (this.faces?.isFilmOnly(name)) {
           filmOnly[name] = clamp01(+w);
           continue;
         }
         throw new Error(
-          `unknown expression "${name}"; model has: ${em.expressions.map((e) => e.expressionName).join(', ')}`
+          `unknown expression "${name}"; model has: ${(em?.expressions ?? []).map((e) => e.expressionName).join(', ')}`
         );
       }
-      em.setValue(name, clamp01(+w));
+      em?.setValue(name, clamp01(+w));
     }
     this.faces?.setExtra(filmOnly);
   }
@@ -520,6 +529,7 @@ export class VantaPlayer {
   setViews(bundle: ViewsBundle, atlas: AtlasSource) {
     this.clearViews();
     this.views = installViews(this, bundle, atlas, forEachWorldVertex);
+    this.viewsArgs = [bundle, atlas];
     this.markActive();
     return this.views.info;
   }
@@ -527,6 +537,31 @@ export class VantaPlayer {
   clearViews() {
     this.views?.dispose();
     this.views = null;
+    this.viewsArgs = null;
+  }
+
+  /** Parts (parts.ts): a head or hair glTF (URL, ArrayBuffer or parsed) on the body by humanoid bone
+   *  name, or null to take the slot off; the other parts stay; the drawn views are put on again. */
+  async setPart(slot: PartSlot, src: string | ArrayBuffer | GLTF | null, signal?: AbortSignal) {
+    if (!PART_SLOTS.includes(slot)) throw new Error(`parts: slot ${slot}`);
+    const gltf =
+      src == null
+        ? null
+        : typeof src === 'object' && 'scene' in src
+          ? src
+          : await loadPart(src, signal);
+    const views = this.viewsArgs;
+    this.views?.dispose();
+    this.views = null;
+    this.stopClip();
+    this.resetState();
+    this.parts[slot]?.detach();
+    this.parts[slot] = null;
+    if (gltf) this.parts[slot] = attachPart(this, gltf, slot);
+    if (views) this.views = installViews(this, views[0], views[1], forEachWorldVertex);
+    this.resetState();
+    this.markActive();
+    return this.parts[slot]?.info ?? null;
   }
 
   render(camera: Camera = this.camera) {
