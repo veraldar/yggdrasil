@@ -652,6 +652,33 @@ pub async fn share_artifact(State(st): State<AppState>, Json(b): Json<Value>) ->
     }
 }
 
+/// Every `/api/artifact/<name>` link in `text` (with its `?root=…&session=…` when it has one), in
+/// order, each once — a sentence's full stop is not part of the name.
+pub fn artifact_links(text: &str) -> Vec<String> {
+    const AT: &str = "/api/artifact/";
+    let mut out: Vec<String> = Vec::new();
+    let mut rest = text;
+    while let Some(i) = rest.find(AT) {
+        let tail = &rest[i + AT.len()..];
+        let n = tail.find(|c: char| !(c.is_ascii_alphanumeric() || "._-".contains(c))).unwrap_or(tail.len());
+        let name = tail[..n].trim_end_matches('.');
+        let mut link = format!("{AT}{name}");
+        let after = &tail[n..];
+        if let Some(q) = after.strip_prefix('?') {
+            let m = q.find(|c: char| !(c.is_ascii_alphanumeric() || "._-=&%".contains(c))).unwrap_or(q.len());
+            let q = q[..m].trim_end_matches('.');
+            if !q.is_empty() {
+                link = format!("{link}?{q}");
+            }
+        }
+        if !name.is_empty() && !out.contains(&link) {
+            out.push(link);
+        }
+        rest = after;
+    }
+    out
+}
+
 /// `/api/artifact/<name>` links in a reply that came from `root`'s session `rid`: they get
 /// `?root=<root>&session=<rid>`, so the phone's tap opens the file where it was made.
 pub fn point_artifact_links(text: &str, root: &str, rid: &str) -> String {
@@ -909,6 +936,14 @@ mod tests {
         let t = "/api/artifact/x.html?root=mac";
         assert_eq!(point_artifact_links(t, "lab", "s"), t);
         assert_eq!(point_artifact_links("no links", "lab", "s"), "no links");
+    }
+
+    #[test]
+    fn artifact_links_are_listed_once_each() {
+        let t = "rev 4: /api/artifact/spec.html. Frames [f](/api/artifact/f.png) and again /api/artifact/spec.html; \
+                 lab copy /api/artifact/x.html?root=lab&session=ses_1.";
+        assert_eq!(artifact_links(t), vec!["/api/artifact/spec.html", "/api/artifact/f.png", "/api/artifact/x.html?root=lab&session=ses_1"]);
+        assert!(artifact_links("no links, and /api/artifact/ alone").is_empty());
     }
 
     #[test]

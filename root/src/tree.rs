@@ -552,6 +552,10 @@ fn start(st: &AppState, caller: &str, input: &Value) -> Out {
     if profile == "coordinator" {
         return err("there is one coordinator; pick another agent".into());
     }
+    // RI (eval 12-05): no engine of the role runs now — said plainly, and no session is made
+    if let Some(why) = crate::start_exhausted(st, &profile) {
+        return err(why);
+    }
     let title = {
         let sessions = st.sessions.lock().unwrap();
         let d = depth(&sessions, caller) + 1;
@@ -833,10 +837,38 @@ fn close(st: &AppState, caller: &str, input: &Value) -> Out {
         return err(format!("\"{title}\" is still running — leave it; close it only if the user wants it cancelled (cancel=true)"));
     }
     let n = archive_family(st, &target, input["reason"].as_str().unwrap_or("closed")).unwrap_or(1);
-    ok(format!("closed \"{title}\"{}", if n > 1 { format!(" and {} sub-session(s)", n - 1) } else { String::new() }))
+    ok(format!(
+        "closed \"{title}\"{}{}",
+        if n > 1 { format!(" and {} sub-session(s)", n - 1) } else { String::new() },
+        if busy { "; its run was cancelled and every message still queued for it is dropped — none of them will run" } else { "" }
+    ))
 }
 
-/// Archives `id` and everything under it, aborting their runs. Returns how many closed.
+// RE (eval 12-05): a close is final for what was queued before it. MAIN's own second
+// close-with-cancel at 02:48:19 aborted a release session's turn, and the next message in its
+// queue — MAIN's own 02:42 rollback order, countermanded since — ran at once: Latest flipped to
+// v1.1.6 and the claimed snapshot came back. Every turn takes a mark when it is queued, every
+// close one when it is made (before it aborts anything); a turn whose mark is older than its
+// session's last close never runs. Process-wide: a queue does not outlive the process (a
+// restart's resend skips closed sessions, `resume_interrupted`).
+static TURN_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+static CLOSED_AT: std::sync::LazyLock<std::sync::Mutex<HashMap<String, u64>>> = std::sync::LazyLock::new(Default::default);
+
+/// What a dropped turn's caller gets back.
+pub(crate) const DROPPED: &str = "dropped: its session was closed before this message ran — it never will";
+
+/// A turn's place in this process's order (taken when it is queued).
+pub(crate) fn queue_mark() -> u64 {
+    TURN_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+}
+
+/// `id` was closed after the turn marked `mark` was queued: that turn must not run.
+pub(crate) fn closed_since(id: &str, mark: u64) -> bool {
+    CLOSED_AT.lock().unwrap().get(id).is_some_and(|c| *c > mark)
+}
+
+/// Archives `id` and everything under it, aborting their runs and dropping every turn queued for
+/// them. Returns how many closed.
 pub fn archive_family(st: &AppState, id: &str, reason: &str) -> Option<usize> {
     let family = {
         let sessions = st.sessions.lock().unwrap();
@@ -848,6 +880,8 @@ pub fn archive_family(st: &AppState, id: &str, reason: &str) -> Option<usize> {
         fam
     };
     for sid in &family {
+        // the mark first: the turn queued behind the one aborted here takes the slot at once
+        CLOSED_AT.lock().unwrap().insert(sid.clone(), queue_mark());
         if let Some(n) = st.running.lock().unwrap().get(sid).cloned() {
             n.notify_one();
         }
@@ -1115,13 +1149,23 @@ async fn digest(st: &AppState, sid: &str, f: &Facts) -> Value {
         Ok(Err(e)) => eprintln!("digest {sid}: {e}; deterministic card"),
         Err(_) => eprintln!("digest {sid}: timeout; deterministic card"),
     }
+    // RH (eval 12-05): a card asks the user something only when the session itself asked — a line
+    // that begins with `QUESTION:`, or a blocked status. The model filled `needs` from a done reply
+    // that asked nothing ("One point stands for the record…" became "ratify or revert?"), [tree]
+    // printed that NEEDS on every MAIN turn for 23.5 h and MAIN put it to the owner 10 times.
+    if question.is_none() && status != "blocked" {
+        needs.clear();
+    }
+    let links = crate::files::artifact_links(&f.reply);
     // facts over the model's taste: an outcome (done/failed/aborted) is never noise — the
     // person asked for that work (sim away-back 11-12: two finished builds filed as routine,
-    // the door never woke); only in-progress turns may be routine
+    // the door never woke); only in-progress turns may be routine — and not one that hands over
+    // a file (RF, eval 12-05: a lead's rev-4 wireframe link stayed `working` while its voice child
+    // ran, so it never reached MAIN and the owner got no link)
     if status == "blocked" || !needs.is_empty() {
         relevance = "needs_you".into();
     } else if status == "working" {
-        relevance = "routine".into();
+        relevance = if links.is_empty() { "routine" } else { "worth_knowing" }.into();
     } else if relevance == "routine" {
         relevance = "worth_knowing".into();
     }
@@ -1146,6 +1190,9 @@ async fn digest(st: &AppState, sid: &str, f: &Facts) -> Value {
         "status": status, "headline": headline, "summary": summary, "needs": needs, "relevance": relevance,
         "body": clip(&f.reply, 2500), "delivered": false,
     });
+    if !links.is_empty() {
+        ev["links"] = json!(links);
+    }
     if let Some(e) = served_engine {
         ev["engine"] = json!(e);
     }
@@ -1231,6 +1278,7 @@ pub fn accept_report(st: &AppState, proxy: &str, mut ev: Value) -> bool {
     };
     // home holds a copy of this work (placed between two other roots): it gets the report too
     crate::roots::forward_home(st, proxy, &ev);
+    settle_peer_event(&mut ev, crate::peers::remote_of(st, proxy));
     ev["from"] = json!(proxy);
     ev["title"] = json!(title);
     ev["delivered"] = json!(false);
@@ -1247,6 +1295,46 @@ pub fn accept_report(st: &AppState, proxy: &str, mut ev: Value) -> bool {
         }
     }
     true
+}
+
+/// RH at load: a question a card holds that its session never asked — the card is not blocked
+/// and the reply it was filed for has no `QUESTION:` line — is one the digest made up before
+/// 12-05; it leaves the card (MAIN's own still said "keep or revert the broken-vs-new rule?").
+pub(crate) fn drop_invented_needs(s: &mut Session) -> bool {
+    let card = &s.info["card"];
+    if card["status"] == "blocked" || !card["needs"].as_str().is_some_and(|n| !n.is_empty()) {
+        return false;
+    }
+    let last = s.messages.iter().rev().find(|m| m["info"]["role"] == "assistant" && m["info"]["time"]["completed"].is_number());
+    if last.is_some_and(|m| crate::asks::question_in(&message_text(m)).is_some()) {
+        return false;
+    }
+    s.info["card"]["needs"] = json!("");
+    true
+}
+
+/// A report from another root (a joined root may run an older brain): the same two rules as
+/// `digest` — `needs` only when that session asked (a `QUESTION:` line, or blocked; RH), and a
+/// `working` report that hands over a file is no noise (RF). Its links open on that root.
+fn settle_peer_event(ev: &mut Value, remote: Option<(String, String)>) {
+    let body = ev["body"].as_str().unwrap_or_default().to_string();
+    if ev["status"] != "blocked" && crate::asks::question_in(&body).is_none() && ev["needs"].as_str().is_some_and(|n| !n.is_empty()) {
+        ev["needs"] = json!("");
+        if ev["relevance"] == "needs_you" {
+            ev["relevance"] = json!("worth_knowing");
+        }
+    }
+    let mut links = crate::files::artifact_links(&body);
+    if links.is_empty() {
+        return;
+    }
+    if let Some((root, rid)) = remote {
+        links = links.iter().map(|l| crate::files::point_artifact_links(l, &root, &rid)).collect();
+    }
+    if ev["status"] == "working" && ev["relevance"] == "routine" {
+        ev["relevance"] = json!("worth_knowing");
+    }
+    ev["links"] = json!(links);
 }
 
 /// A turn of `sid` ended: digest it, card it, file the event with `parent`, wake per policy.
@@ -1551,6 +1639,10 @@ pub(crate) fn refile_cut_wake(st: &AppState, parent: &str, wake: &Value) -> usiz
 /// (quiet) answer to it once.
 pub const OUTCOME_ASK: &str = "Finished, failed, blocked or stalled work above is what the user is waiting for: tell them now — the result and its evidence, in one to four sentences (a stalled session: first send it what it waits for, or ask it to finish).";
 
+/// How a door wake ends when work still in progress handed over a file (RF, eval 12-05): no
+/// (quiet) offered either — the run loop retries a (quiet) answer to it once.
+pub const LINK_ASK: &str = "A session above handed over a file while its work goes on: give the user its link now, in one or two sentences, and say what is still running.";
+
 /// G3: the content a wake carries, as one `"title" (status): headline` line per event (at most
 /// 3, each ≤90 chars) — stored as `meta.digest_hint`, so the station digest says what happened,
 /// not just that something did.
@@ -1600,11 +1692,18 @@ fn door_wake_text(events: &[Value]) -> String {
                 t.push_str(&format!("  report: {body}\n"));
             }
         }
+        // RF: the files it handed over, each a link the user can open (a report's body may be cut)
+        if let Some(links) = e["links"].as_array().filter(|l| !l.is_empty()) {
+            let links: Vec<&str> = links.iter().filter_map(Value::as_str).collect();
+            t.push_str(&format!("  links: {}\n", links.join(" ")));
+        }
     }
     // facts override the model: an outcome is what the user waits for, so (quiet) is not offered
     // (11-13: a MAIN whose history held a run of quiet replies kept answering a finished build with it)
     if events.iter().any(|e| matches!(e["status"].as_str(), Some("done" | "failed" | "blocked" | "stalled"))) {
         t.push_str(OUTCOME_ASK);
+    } else if events.iter().any(|e| e["links"].as_array().is_some_and(|l| !l.is_empty())) {
+        t.push_str(LINK_ASK);
     } else {
         t.push_str("Tell the user what matters to them now, or reply exactly (quiet).");
     }
@@ -1629,13 +1728,16 @@ fn lead_wake_text(events: &[Value]) -> String {
 /// The one line an inbox event renders as (shared by the owner turn and the G1 preview — one
 /// format, so a preview reads exactly like the real next turn will).
 pub(crate) fn inbox_line(e: &Value) -> String {
+    // RF: the files it handed over ride the line too — the owner's turn may take the report first
+    let links: Vec<&str> = e["links"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
     format!(
-        "\"{}\" ({}, {}): {}{}",
+        "\"{}\" ({}, {}): {}{}{}",
         e["title"].as_str().unwrap_or("?"),
         e["status"].as_str().unwrap_or("?"),
         e["relevance"].as_str().unwrap_or("?"),
         e["headline"].as_str().unwrap_or_default(),
-        e["needs"].as_str().filter(|n| !n.is_empty()).map(|n| format!(" — asks: {n}")).unwrap_or_default()
+        e["needs"].as_str().filter(|n| !n.is_empty()).map(|n| format!(" — asks: {n}")).unwrap_or_default(),
+        if links.is_empty() { String::new() } else { format!(" — links: {}", links.join(" ")) }
     )
 }
 
@@ -2279,12 +2381,17 @@ mod tests {
 
     /// A brain state for the tree tests: a temp data dir, no upstream, the built-in roles.
     fn tree_state(tag: &str) -> AppState {
+        tree_state_at(tag, "http://127.0.0.1:1")
+    }
+
+    /// The same, its upstream (the digest model's too) at `base_url`.
+    fn tree_state_at(tag: &str, base_url: &str) -> AppState {
         use std::sync::{Arc, Mutex};
         let dir = std::env::temp_dir().join(format!("ygg-tree-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::create_dir_all(dir.join("session"));
         let config = crate::Config {
-            base_url: "http://127.0.0.1:1".into(),
+            base_url: base_url.into(),
             dialect: crate::Dialect::OpenAi,
             max_tokens: 1024,
             api_key: None,
@@ -2468,6 +2575,162 @@ mod tests {
         assert!(body[0].starts_with("- \"newer\"") && body[1].starts_with("- \"proj\"") && body[2].starts_with("  - \"part\""), "{v}");
         assert!(v.contains("— 2 open directly under you (limit 24;"), "{v}");
         assert!(!v.contains("more open sub-session"), "{v}");
+    }
+
+    /// A digest model that answers every card with `card` (set per case); returns its base URL.
+    async fn digest_mock(card: std::sync::Arc<std::sync::Mutex<Value>>) -> String {
+        use axum::{Json, Router, routing::post};
+        let app = Router::new().route(
+            "/chat/completions",
+            post(move |Json(_): Json<Value>| {
+                let card = card.clone();
+                async move {
+                    let c = card.lock().unwrap().to_string();
+                    Json(json!({ "choices": [{ "message": { "role": "assistant", "content": c } }] }))
+                }
+            }),
+        );
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        format!("http://{addr}")
+    }
+
+    fn facts(reply: &str, outcome: &'static str, running_kids: usize) -> Facts {
+        Facts {
+            title: "Coordinator evaluation".into(),
+            profile: "review".into(),
+            brief: "evaluate MAIN".into(),
+            prev: String::new(),
+            asked: "evaluate the window".into(),
+            reply: reply.into(),
+            tools: Vec::new(),
+            running_kids,
+            outcome,
+        }
+    }
+
+    /// RH (eval 12-05): the evaluation's reply asked nothing ("One point stands for the record…"),
+    /// yet the digest model filed `needs: ratify or revert?` on its done card, [tree] printed
+    /// NEEDS on every MAIN turn for 23.5 h and MAIN asked the owner 10 times. A card asks only
+    /// what its session asked: a `QUESTION:` line, or a blocked status.
+    #[tokio::test]
+    async fn a_card_asks_only_what_its_session_asked() {
+        let card = std::sync::Arc::new(std::sync::Mutex::new(json!({})));
+        let st = tree_state_at("rh-digest", &digest_mock(card.clone()).await);
+        let invented = "Keep or revert the broken-vs-new rule in AGENTS.md?";
+        let said = "Evaluation written: /api/artifact/coordinator-evaluation.md (2.0/5).\nOne point stands for the record: the AGENTS.md rule was added on MAIN's own call.";
+        *card.lock().unwrap() = json!({"status": "done", "headline": "eval 2.0/5", "summary": "written", "needs": invented, "relevance": "needs_you"});
+        let ev = digest(&st, "s1", &facts(said, "ok", 0)).await;
+        assert_eq!((ev["status"].as_str(), ev["needs"].as_str(), ev["relevance"].as_str()), (Some("done"), Some(""), Some("worth_knowing")), "{ev}");
+        // a failed run that asked nothing: no question either
+        let ev = digest(&st, "s1", &facts("error: build broke", "failed", 0)).await;
+        assert_eq!((ev["status"].as_str(), ev["needs"].as_str()), (Some("failed"), Some("")), "{ev}");
+        // the session's own question: a line that begins with QUESTION:
+        let ev = digest(&st, "s1", &facts("Rule drafted.\nQUESTION: keep the rule in AGENTS.md? I suggest keep.", "ok", 0)).await;
+        assert_eq!((ev["status"].as_str(), ev["needs"].as_str(), ev["relevance"].as_str()), (Some("blocked"), Some("keep the rule in AGENTS.md? I suggest keep."), Some("needs_you")), "{ev}");
+        // ... or its reply blocked on the user (the model reads a clean run as blocked): its words stay
+        *card.lock().unwrap() = json!({"status": "blocked", "headline": "waits", "summary": "waits", "needs": "Which port should the twin use?", "relevance": "needs_you"});
+        let ev = digest(&st, "s1", &facts("I cannot go on until I know which port the twin should use.", "ok", 0)).await;
+        assert_eq!((ev["status"].as_str(), ev["needs"].as_str()), (Some("blocked"), Some("Which port should the twin use?")), "{ev}");
+        let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+    }
+
+    /// RH, the cards written before: a question the session never asked leaves at load; a blocked
+    /// card's, or one its last reply put on a `QUESTION:` line, stays. The same rule on a report
+    /// from another root (a joined root may run an older brain).
+    #[test]
+    fn invented_questions_leave_cards_and_peer_reports() {
+        let reply = |sid: &str, t: &str| {
+            let mut m = crate::make_message(sid, "assistant", vec![text_part(t)]);
+            m["info"]["time"]["completed"] = json!(now_ms());
+            m
+        };
+        let (_, mut main) = sess("m", "[MAIN]", None, json!({"status": "done", "needs": "Also: keep or revert the broken-vs-new rule in AGENTS.md?"}));
+        main.messages.push(reply("m", "Claim link sent. Also: keep or revert the broken-vs-new rule in AGENTS.md?"));
+        assert!(drop_invented_needs(&mut main));
+        assert_eq!(main.info["card"]["needs"], "");
+        assert!(!drop_invented_needs(&mut main), "once");
+        let (_, mut blocked) = sess("b", "lead", None, json!({"status": "blocked", "needs": "Please claim ljoolq"}));
+        assert!(!drop_invented_needs(&mut blocked));
+        let (_, mut asked) = sess("a", "lead", None, json!({"status": "failed", "needs": "retry on agy?"}));
+        asked.messages.push(reply("a", "claude is out.\nQUESTION: retry on agy?"));
+        assert!(!drop_invented_needs(&mut asked));
+        assert_eq!(asked.info["card"]["needs"], "retry on agy?");
+
+        let mut ev = json!({"status": "done", "needs": "ratify or revert?", "relevance": "needs_you", "body": "done, nothing asked"});
+        settle_peer_event(&mut ev, Some(("lab".into(), "ses_9".into())));
+        assert_eq!((ev["needs"].as_str(), ev["relevance"].as_str()), (Some(""), Some("worth_knowing")), "{ev}");
+        let mut ev = json!({"status": "blocked", "needs": "which port?", "relevance": "needs_you", "body": "waiting"});
+        settle_peer_event(&mut ev, None);
+        assert_eq!(ev["needs"], "which port?");
+        // RF on a peer's report: a working one that hands over a file is delivered, its link opens there
+        let mut ev = json!({"status": "working", "needs": "", "relevance": "routine", "body": "rev 4: /api/artifact/w.html, voice check runs"});
+        settle_peer_event(&mut ev, Some(("lab".into(), "ses_9".into())));
+        assert_eq!(ev["relevance"], "worth_knowing");
+        assert_eq!(ev["links"], json!(["/api/artifact/w.html?root=lab&session=ses_9"]));
+    }
+
+    /// RF (eval 12-05): the lead finished wireframe rev 4 at 19:13 but stayed `working` (its voice
+    /// child ran), so the digest filed it `routine` and it never reached MAIN — the owner got no
+    /// link. A working turn that hands over an artifact is delivered as working, with its links.
+    #[tokio::test]
+    async fn a_working_turn_with_an_artifact_link_is_delivered() {
+        let card = std::sync::Arc::new(std::sync::Mutex::new(json!({"status": "working", "headline": "rev 4 up", "summary": "voice check runs", "needs": "", "relevance": "routine"})));
+        let st = tree_state_at("rf-deliver", &digest_mock(card.clone()).await);
+        {
+            let mut m = st.sessions.lock().unwrap();
+            let (k, mut main) = sess("main", "[MAIN]", None, json!({}));
+            main.info["agent"] = json!("coordinator");
+            m.insert(k, main);
+            for (id, title, parent, card) in [("lead", "Onboarding spec lead", "main", json!({"status": "working"})), ("voice", "voice check", "lead", json!({"status": "working"}))] {
+                let (k, mut s) = sess(id, title, Some(parent), card);
+                s.info["agent"] = json!("lead");
+                m.insert(k, s);
+            }
+        }
+        let with_link = "Rev 4 is up: /api/artifact/onboarding-target-wireframe.html (60 frames). The voice check still runs.";
+        let ev = digest(&st, "lead", &facts(with_link, "ok", 1)).await;
+        assert_eq!((ev["status"].as_str(), ev["relevance"].as_str()), (Some("working"), Some("worth_knowing")), "{ev}");
+        assert_eq!(ev["links"], json!(["/api/artifact/onboarding-target-wireframe.html"]));
+        let plain = digest(&st, "lead", &facts("Half way through the frames; the voice check runs.", "ok", 1)).await;
+        assert_eq!((plain["status"].as_str(), plain["relevance"].as_str()), (Some("working"), Some("routine")), "{plain}");
+        assert!(plain["links"].is_null());
+        // the whole path: the turn ends, the report lands in MAIN's inbox
+        let turn_end = |text: &str| {
+            let mut m = crate::make_message("lead", "assistant", vec![text_part(text)]);
+            m["info"]["time"]["completed"] = json!(now_ms());
+            m
+        };
+        let inbox = |st: &AppState| st.sessions.lock().unwrap().get("main").unwrap().inbox.clone();
+        let runs = |st: &AppState| st.sessions.lock().unwrap().get("lead").unwrap().info["card"]["runs"].as_u64().unwrap_or(0);
+        on_turn_end(&st, "lead", Target::Local("main".into()), Ok(turn_end("Half way through the frames.")));
+        for _ in 0..100 {
+            if runs(&st) >= 1 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(runs(&st), 1, "carded");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(inbox(&st).is_empty(), "progress noise stays out of MAIN's inbox");
+        on_turn_end(&st, "lead", Target::Local("main".into()), Ok(turn_end(with_link)));
+        for _ in 0..100 {
+            if !inbox(&st).is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let got = inbox(&st);
+        assert_eq!(got.len(), 1, "delivered: {got:?}");
+        assert_eq!((got[0]["status"].as_str(), got[0]["relevance"].as_str()), (Some("working"), Some("worth_knowing")));
+        // MAIN's wake names the link and asks it to pass it on (no (quiet) offered)
+        let wake = door_wake_text(&got);
+        assert!(wake.contains("links: /api/artifact/onboarding-target-wireframe.html"), "{wake}");
+        assert!(wake.contains(LINK_ASK) && !wake.contains("(quiet)"), "{wake}");
+        // ... and so does the line the owner's own turn carries, should it take the report first
+        assert!(inbox_line(&got[0]).ends_with(" — links: /api/artifact/onboarding-target-wireframe.html"), "{}", inbox_line(&got[0]));
+        let _ = std::fs::remove_dir_all(st.data_dir.as_path());
     }
 
     /// G7.2: brain-marked test sessions are hidden from the tree.

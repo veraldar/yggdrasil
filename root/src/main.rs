@@ -1016,8 +1016,9 @@ fn load_sessions(dir: &std::path::Path) -> HashMap<String, Session> {
         }) {
             Ok(mut s) => match s.info["id"].as_str().map(String::from) {
                 Some(id) => {
-                    // a session saved on Gemini CLI (gone 11-14) continues on Antigravity
-                    if harness::migrate_session(&mut s.info) {
+                    // a session saved on Gemini CLI (gone 11-14) continues on Antigravity; a card
+                    // question its session never asked leaves (RH, eval 12-05)
+                    if harness::migrate_session(&mut s.info) | tree::drop_invented_needs(&mut s) {
                         persist(dir, &id, &s);
                     }
                     out.insert(id, s);
@@ -1104,25 +1105,7 @@ fn new_session_on(st: &AppState, title: &str, parent: Option<&str>, agent: Optio
     info["agent"] = json!(pname);
     let prof = crate::agent(st, &pname);
     let prof = prof.as_ref();
-    let kind = if pname == "coordinator" {
-        None
-    } else {
-        match engine.or(legacy).and_then(profiles::engine_name) {
-            Some(e) => harness::Kind::parse(e),
-            None => prof.and_then(|p| p.harness.as_deref()).and_then(harness::Kind::parse),
-        }
-    };
-    let mut model_id = engine_model(st, prof, kind, model, engine.is_some() || legacy.is_some());
-    // glm is the coordinator's — and a role's whose own settings name the root (the junior, 11-30):
-    // a role left on the built-in root default starts on Antigravity neon instead (an explicit
-    // engine=root request for a barred role is refused by the callers)
-    let kind = if kind.is_none() && root_barred_for_role(st, &pname) {
-        eprintln!("engine policy: role {pname} defaulted to the root ({model_id}) — starting it on antigravity");
-        model_id = engine_model(st, prof, Some(harness::Kind::Antigravity), None, true);
-        Some(harness::Kind::Antigravity)
-    } else {
-        kind
-    };
+    let (kind, model_id) = start_pick(st, &pname, prof, engine.or(legacy), model, engine.is_some() || legacy.is_some(), true);
     info["engine"] = json!(engine_word(kind));
     match kind {
         None => {
@@ -1150,6 +1133,65 @@ fn new_session_on(st: &AppState, title: &str, parent: Option<&str>, agent: Optio
     }
     publish(st, "session.created", json!({ "info": info }));
     info
+}
+
+/// The engine and model a new session of role `pname` starts on: the engine asked for, else the
+/// role's; MAIN runs on the root. `log`: say it when a role left on the root default moves.
+fn start_pick(st: &AppState, pname: &str, prof: Option<&profiles::Profile>, engine: Option<&str>, model: Option<&str>, engine_asked: bool, log: bool) -> (Option<harness::Kind>, String) {
+    let kind = if pname == "coordinator" {
+        None
+    } else {
+        match engine.and_then(profiles::engine_name) {
+            Some(e) => harness::Kind::parse(e),
+            None => prof.and_then(|p| p.harness.as_deref()).and_then(harness::Kind::parse),
+        }
+    };
+    let model_id = engine_model(st, prof, kind, model, engine_asked);
+    // glm is the coordinator's — and a role's whose own settings name the root (the junior, 11-30):
+    // a role left on the built-in root default starts on Antigravity neon instead (an explicit
+    // engine=root request for a barred role is refused by the callers)
+    if kind.is_none() && root_barred_for_role(st, pname) {
+        if log {
+            eprintln!("engine policy: role {pname} defaulted to the root ({model_id}) — starting it on antigravity");
+        }
+        return (Some(harness::Kind::Antigravity), engine_model(st, prof, Some(harness::Kind::Antigravity), None, true));
+    }
+    (kind, model_id)
+}
+
+/// RI (eval 12-05): a session of `role`, started by another session, would begin on an engine that
+/// is out with nothing in its fallback chain that runs — the start is refused and no session is
+/// made (`integrator` had no engine in this root's agents file, started on Antigravity — out until
+/// 12-08, no chain — and every "STARTED" was a session paused for days). `None`: it runs now (its
+/// engine, or an entry of its chain, clears or is only nearly used up). No usage record (a restart
+/// emptied the cache) is no evidence: the start goes ahead and its first turn finds out.
+pub(crate) fn start_exhausted(st: &AppState, role: &str) -> Option<String> {
+    let prof = agent(st, role)?;
+    if prof.name == "coordinator" {
+        return None;
+    }
+    let (engine, model) = start_pick(st, &prof.name, Some(&prof), None, None, false, false);
+    let home = Target { engine, model, variant: None };
+    let a = target_avail(st, &home);
+    if !a.out() {
+        return None;
+    }
+    let (chain, back) = match walk_chain_opt(st, &prof, &home, std::slice::from_ref(&home), true) {
+        Walk::Take(..) => return None,
+        Walk::AllOut(_, skipped, earliest) => {
+            let said: Vec<String> = skipped.iter().map(|s| format!("{} ({})", s["entry"].as_str().unwrap_or("?"), s["skipped"].as_str().unwrap_or("out"))).collect();
+            (format!("its fallback is out too: {}", said.join("; ")), earliest_of(a.resets_at(), earliest))
+        }
+        Walk::Nothing => ("it has no fallback engine".to_string(), a.resets_at()),
+    };
+    let back = back.map(|t| format!(" The first engine back: {}.", usage::short_time(t))).unwrap_or_default();
+    Some(format!(
+        "NOT STARTED, no session was made: the {} role runs on {}, which is out ({}), and {chain}.{back} \
+         Tell the user this work waits for an engine of that role; only the owner can give the role another engine (its settings in the app). Do not start it again before then.",
+        prof.name,
+        home.show(),
+        a.say()
+    ))
 }
 
 /// `POST /session` — body `{title?, parentID?, agent?, engine?, model?, variant?}` (opencode accepts an
@@ -1194,6 +1236,18 @@ async fn create_session(State(st): State<AppState>, body: Option<Json<Value>>) -
     }
     if let Some(e) = start_glm_refusal(&st, title, agent_asked, engine, model) {
         return bad_request(&e);
+    }
+    // RI: a session or another root asking for work whose role cannot run anywhere now gets a
+    // clear no, not a session paused for days (the owner's own start from the app is theirs)
+    let asked_by_session = body["parentID"].as_str().is_some_and(|p| !p.is_empty()) || body["report_to"]["root"].is_string();
+    if asked_by_session && engine.is_none() && !is_main_title(title) {
+        let role = match agent_asked.map(profiles::Profiles::resolve) {
+            Some(r) => r.to_string(),
+            None => st.config.profiles.read().unwrap().default_agent.clone(),
+        };
+        if let Some(why) = start_exhausted(&st, &role) {
+            return (StatusCode::CONFLICT, Json(json!({ "error": why }))).into_response();
+        }
     }
     let mut info = new_session_on(&st, title, body["parentID"].as_str(), agent_asked, engine, model, body["variant"].as_str());
     // deploy-rule pinning: a pinned session never falls back to another harness on quota
@@ -3192,6 +3246,8 @@ fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
     }
 
     let enqueued = std::time::Instant::now(); // LAT queue_ms: enqueue → run slot
+    // RE: its place in the order — a close made after this point drops it (tree::closed_since)
+    let queued_mark = tree::queue_mark();
     let gate = st.run_locks.lock().unwrap().entry(id.to_string()).or_default().clone();
     let ticket = gate.ticket(auto_turn);
     let (tx, rx) = mpsc::channel::<Event>(64);
@@ -3199,6 +3255,14 @@ fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
     let (st, id, turn_id) = (st.clone(), id.to_string(), user_msg["info"]["id"].as_str().unwrap_or_default().to_string());
     tokio::spawn(async move {
         let result = match gate.admit(&ticket).await {
+            // RE (eval 12-05): the session was closed while this waited — a cancel aborted the run
+            // ahead of it, and an order given before the close must not run after it
+            gate::Admit::Go(mut permit) if tree::closed_since(&id, queued_mark) => {
+                let result: Result<Value, String> = Err(tree::DROPPED.into());
+                permit.finish(&result);
+                let _ = done_tx.send(result.clone());
+                result
+            }
             gate::Admit::Go(mut permit) => {
                 roots::start_turn(&st, &id, turn_hops);
                 let queue_ms = enqueued.elapsed().as_millis() as u64;
@@ -3216,6 +3280,10 @@ fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
             }
         };
         drop(ticket);
+        if matches!(&result, Err(e) if e == tree::DROPPED) {
+            drop_queued_turn(&st, &id, &turn_id);
+            return; // closed on purpose: nobody is told about a turn that never ran
+        }
         // root-coord: a session under a manager reports into its inbox (digest + card + wake);
         // a plain async origin outside the tree keeps the 11-12 completion turn
         // the asker on another root always hears back; the session's own manager too (when another)
@@ -3240,6 +3308,24 @@ fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
         }
     });
     Ok((user_msg, rx, done_rx))
+}
+
+/// RE: a message whose session was closed before it ran leaves the model's view for good (a
+/// session opened again by a later send must not take up the order the close cancelled), and a
+/// restart never sends it again (`resume_interrupted` skips retired messages).
+fn drop_queued_turn(st: &AppState, id: &str, turn_id: &str) {
+    eprintln!("TREE {id}: queued turn {turn_id} dropped — its session was closed before it ran");
+    let info = with_session(st, id, |s| {
+        if let Some(m) = s.messages.iter_mut().rev().find(|m| m["info"]["id"].as_str() == Some(turn_id)) {
+            m["info"]["meta"]["retired"] = json!(tree::DROPPED);
+            return Some(m["info"].clone());
+        }
+        None
+    })
+    .flatten();
+    if let Some(info) = info {
+        publish(st, "message.updated", json!({ "info": info }));
+    }
 }
 
 /// The end of a turn nobody manages is carded all the same: else the card stays {} and the
@@ -5525,7 +5611,7 @@ async fn agent_loop(
         // root-coord: a door answering an outcome wake with (quiet) is retried ONCE — the user is
         // waiting for that result (11-13: a MAIN whose history held a run of quiet replies kept
         // drifting into it even when the wake no longer offered it)
-        if calls.is_empty() && !quiet_nudged && is_quiet(&run.text) && last_user_has(&convo, tree::OUTCOME_ASK) {
+        if calls.is_empty() && !quiet_nudged && is_quiet(&run.text) && (last_user_has(&convo, tree::OUTCOME_ASK) || last_user_has(&convo, tree::LINK_ASK)) {
             quiet_nudged = true;
             eprintln!("TREE quiet-on-outcome session={id} — retrying once");
             run.text.clear();
@@ -6592,12 +6678,15 @@ async fn main() {
     // a fresh root (no agents file before this boot), once: each role's engine and model where this
     // root provides them — the engine's program is installed here and offers the model —, its
     // engine left unset where not (owner 12-02: a root with only glm gets no claude assignment)
-    profiles.seed_fresh(|engine, m| match engine {
-        "root" => *m == model || models.iter().any(|x| x == m),
+    let provides = |engine: &str, m: &str| match engine {
+        "root" => m == model || models.iter().any(|x| x == m),
         "claude" => on_path("claude") && CLAUDE_MODELS.contains(&m),
         "antigravity" => on_path("agy"),
         other => on_path(other),
-    });
+    };
+    profiles.seed_fresh(provides);
+    // RI: a built-in role a later release added gets the engine a fresh root would give it
+    profiles.seed_missing_roles(provides);
     eprintln!("profiles: {} (default {})", profiles.by_name.keys().cloned().collect::<Vec<_>>().join(", "), profiles.default_agent);
     let catalog = if std::env::var("YGG_CATALOG").is_ok() { load_catalog(&model) } else { models_catalog(&model, &models, &tiers) };
     let tree_cfg = tree::TreeCfg {
@@ -10789,6 +10878,146 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"REPLY-'$n
         //    ... a reset that is past is no hold
         with_session(&st, &fx, |s| s.info["paused"] = json!({ "until": now_ms() - 1, "told": true }));
         assert!(row(&st, &fx).await.0.get("held_until").is_none());
+        let _ = std::fs::remove_dir_all(&adir);
+        let _ = std::fs::remove_dir_all(&sdir);
+    }
+
+    /// RI (eval 12-05): `integrator` came in a release after this root's agents file existed, so
+    /// the file gave it no engine; it started on Antigravity (the built-in root default is barred),
+    /// out until 12-08 with no chain, and every start "STARTED" a session paused for days. A load
+    /// gives every built-in role the file leaves without an engine what a fresh root would; the
+    /// owner's picks (the root included) and removed roles stay as they are.
+    #[test]
+    fn built_in_roles_with_no_engine_get_the_fresh_default() {
+        let (dir, mut ps) = agents(
+            "ri-seed",
+            r#"{"agent":{"build":{"harness":"claude","model":"sonnet"},"research":{"harness":"root","model":"glm-5.3-flash"},
+                "lead":{"description":"saved without an engine"}},"removed":["marketer"]}"#,
+        );
+        assert_eq!(ps.home_harness(ps.get("integrator").unwrap()).as_deref(), Some("antigravity"), "before: the barred root default");
+        let set = ps.seed_missing_roles(|e, m| e == "claude" && m == "opus");
+        assert_eq!(set, vec!["lead claude/opus", "fix claude/opus", "review claude/opus", "integrator claude/opus"]);
+        let integ = ps.get("integrator").unwrap();
+        assert_eq!((integ.harness.as_deref(), integ.model.as_deref()), (Some("claude"), Some("opus")));
+        assert_eq!(ps.get("build").unwrap().model.as_deref(), Some("sonnet"), "the owner's model stays");
+        assert!(ps.runs_on_root("research"), "the owner's root stays");
+        assert!(ps.get("marketer").is_none(), "removed stays removed");
+        // written: the next load reads it, and finds nothing more to do
+        let again = profiles::Profiles::load(dir.join("agents.json").to_str());
+        assert_eq!(again.get("integrator").unwrap().harness.as_deref(), Some("claude"));
+        let file: Value = serde_json::from_slice(&std::fs::read(dir.join("agents.json")).unwrap()).unwrap();
+        assert_eq!(file["agent"]["integrator"], json!({ "harness": "claude", "model": "opus" }));
+        assert_eq!(file["agent"]["lead"]["description"], "saved without an engine", "the rest of an entry stays");
+        let mut again = again;
+        assert!(again.seed_missing_roles(|_, _| true).is_empty(), "once");
+        // a root that does not provide the engine: left unset, as a fresh root does
+        let (dir2, mut bare) = agents("ri-bare", r#"{"agent":{}}"#);
+        assert!(bare.seed_missing_roles(|_, _| false).is_empty());
+        assert!(bare.get("integrator").unwrap().harness.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir2);
+    }
+
+    /// RI: a start whose role cannot run anywhere now — its engine out, nothing in its chain that
+    /// runs — is refused with the reason and the first reset, and no session is made. One engine
+    /// of the list back is enough to start.
+    #[tokio::test]
+    async fn a_start_is_refused_when_every_engine_of_the_role_is_out() {
+        let _path_guard = harness::TEST_PATH_LOCK.lock().await;
+        let r = role_rig("ri-start").await;
+        let count = |st: &AppState| st.sessions.lock().unwrap().len();
+        // integrator: no engine in this file → Antigravity, no chain; Antigravity out until 12-08
+        usage::mark_out("antigravity", Some(now_ms() + 3 * 86_400_000), "antigravity: quota exhausted (test)");
+        let before = count(&r.st);
+        let (out, info) = r.start(json!({ "title": "release 1.1.8", "agent": "integrator", "brief": "cut it" })).await;
+        assert!(out.starts_with("NOT STARTED, no session was made: the integrator role runs on antigravity"), "{out}");
+        assert!(out.contains("its fallback is out too: antigravity/gemini-4-neon-high") && out.contains("The first engine back:"), "{out}");
+        assert!(info.is_null() && count(&r.st) == before, "no session made");
+        // a session asking over HTTP (a lead on a harness) gets the same no
+        let resp = create_session(State(r.st.clone()), Some(Json(json!({ "title": "rel via http", "agent": "integrator", "parentID": r.main })))).await;
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        assert_eq!(count(&r.st), before);
+        // ... the owner's own start from the app is theirs
+        assert_eq!(r.post(json!({ "title": "owner integrator", "agent": "integrator" })).await["engine"], "antigravity");
+        // fix: claude with Antigravity as its fallback — claude out, Antigravity out too: refused
+        usage::mark_out("claude", Some(now_ms() + 3_600_000), "claude: You've hit your 5-hour limit (test)");
+        let (out, _) = r.start(json!({ "title": "fix both out", "agent": "fix", "brief": "x" })).await;
+        assert!(out.contains("its fallback is out too: antigravity/"), "{out}");
+        // Antigravity back: the fix starts (its turn moves there while claude is out)
+        usage::clear_for_test("antigravity");
+        let (out, info) = r.start(json!({ "title": "fix agy back", "agent": "fix", "brief": "x" })).await;
+        assert!(out.starts_with("STARTED"), "{out}");
+        assert_eq!(info["engine"], "claude");
+    }
+
+    /// RE (eval 12-05): MAIN's second close-with-cancel aborted a release session's turn, and the
+    /// next message in its queue — MAIN's own rollback order, countermanded since — ran at once.
+    /// A close drops every turn queued before it: none of them reaches a model, none comes back
+    /// after a restart; a message sent after the close is a new order and runs.
+    #[tokio::test]
+    async fn a_cancel_close_drops_the_turns_queued_behind_the_run() {
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let sm = seen.clone();
+        let mock = Router::new().route(
+            "/chat/completions",
+            post(move |Json(body): Json<Value>| {
+                let sm = sm.clone();
+                async move {
+                    let msgs = body["messages"].as_array().cloned().unwrap_or_default();
+                    if msgs.first().and_then(|m| m["content"].as_str()).is_some_and(|c| c.starts_with("You file a status card")) {
+                        return Json(json!({ "choices": [{ "message": { "role": "assistant", "content": "{\"status\":\"done\",\"headline\":\"h\",\"summary\":\"s\",\"needs\":\"\",\"relevance\":\"routine\"}" } }] }));
+                    }
+                    let last = msgs.iter().rev().find(|m| m["role"] == "user").map(|m| m["content"].to_string()).unwrap_or_default();
+                    sm.lock().unwrap().push(last.clone());
+                    if last.contains("FIRST") {
+                        tokio::time::sleep(Duration::from_secs(30)).await;
+                    }
+                    Json(json!({ "choices": [{ "message": { "role": "assistant", "content": "SERVED" } }] }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+        let (adir, ps) = agents("re-close", r#"{"agent":{"junior":{"harness":"root","model":"glm-5.3-flash"}}}"#);
+        let (st, sdir) = fb_app(format!("http://{addr}"), ps, vec!["glm-5.3-flash".into()]);
+        let main = new_session(&st, "[MAIN]", None, None, None, None)["id"].as_str().unwrap().to_string();
+        let sid = new_session(&st, "release 1.1.7", Some(&main), Some("junior"), None, None)["id"].as_str().unwrap().to_string();
+        let turn = |text: &str| Turn { parts: vec![text_part(text)], modality: None, auto_turn: false, internal: false, origin: Some(main.clone()), completes: None, from: None, digest_hint: None };
+        let (_, _, first) = submit(&st, &sid, turn("FIRST: publish 1.1.7")).map_err(|_| "submit").unwrap();
+        for _ in 0..100 {
+            if !seen.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(seen.lock().unwrap().len(), 1, "the first turn is at the model");
+        let (queued_msg, _, queued) = submit(&st, &sid, turn("ROLLBACK to 1.1.6 now")).map_err(|_| "submit").unwrap();
+        let out = tree::run(&st, &main, "session_close", &json!({ "id": sid, "cancel": true, "reason": "countermanded" })).await;
+        assert!(out.output.contains("dropped — none of them will run"), "{}", out.output);
+        let r1 = tokio::time::timeout(Duration::from_secs(10), first).await.expect("the run ends").unwrap();
+        assert_eq!(r1.expect("an aborted reply")["info"]["error"]["name"], "MessageAbortedError");
+        let r2 = tokio::time::timeout(Duration::from_secs(10), queued).await.expect("the queued turn ends").unwrap();
+        assert_eq!(r2.expect_err("never ran"), tree::DROPPED);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!seen.lock().unwrap().iter().any(|m| m.contains("ROLLBACK")), "the cancelled order never reached a model: {:?}", seen.lock().unwrap());
+        let qid = queued_msg["info"]["id"].clone();
+        let stored = st.sessions.lock().unwrap().get(&sid).unwrap().messages.iter().find(|m| m["info"]["id"] == qid).cloned().unwrap();
+        assert_eq!(stored["info"]["meta"]["retired"], tree::DROPPED, "out of the model's view, and no restart resends it");
+        // a message sent after the close is the caller's new order: the session opens and runs it,
+        // and the dropped order is not in what the model reads
+        let out = tree::run(&st, &main, "session_send", &json!({ "id": sid, "message": "NEW: publish 1.1.8" })).await;
+        assert!(out.output.starts_with("SENT"), "{}", out.output);
+        for _ in 0..200 {
+            if seen.lock().unwrap().iter().any(|m| m.contains("NEW")) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(seen.lock().unwrap().iter().any(|m| m.contains("NEW")), "the new order runs");
+        let up = serde_json::to_string(&upstream_history(&st.sessions.lock().unwrap().get(&sid).unwrap().messages)).unwrap();
+        assert!(!up.contains("ROLLBACK"), "{up}");
+        srv.abort();
         let _ = std::fs::remove_dir_all(&adir);
         let _ = std::fs::remove_dir_all(&sdir);
     }

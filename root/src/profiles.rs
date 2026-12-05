@@ -891,6 +891,46 @@ impl Profiles {
         set
     }
 
+    /// RI (eval 12-05), on every load: a built-in role this root's agents file gives no engine — one
+    /// a later release added (`integrator`, 12-02, after this root's file existed), never saved
+    /// in the settings — gets its FRESH_ROLE_ENGINES engine and model where this root provides
+    /// them, exactly as a fresh root would. Left unset it started on Antigravity (the built-in root
+    /// default is barred), out until 12-08 with no chain: every integrator start paused for days.
+    /// A role the owner gave an engine (any, the root included) or removed is never touched.
+    /// Returns what it set (`role engine/model`).
+    pub fn seed_missing_roles(&mut self, provides: impl Fn(&str, &str) -> bool) -> Vec<String> {
+        if self.path.is_none() {
+            return Vec::new();
+        }
+        let mut set = Vec::new();
+        for (role, engine, model) in FRESH_ROLE_ENGINES {
+            if self.engine_set(role) {
+                continue;
+            }
+            let Some(p) = self.by_name.get_mut(*role) else { continue }; // removed by the owner
+            if p.harness.is_some() || !provides(engine, model) {
+                continue;
+            }
+            p.harness = Some(engine.to_string());
+            p.model = Some(model.to_string());
+            let e = &mut self.raw["agent"][*role];
+            if !e.is_object() {
+                *e = json!({});
+            }
+            e["harness"] = json!(engine);
+            e["model"] = json!(model);
+            set.push(format!("{role} {engine}/{model}"));
+        }
+        if set.is_empty() {
+            return set;
+        }
+        match self.write() {
+            Ok(()) => eprintln!("agents file: built-in roles with no engine set — {}", set.join(", ")),
+            Err(e) => eprintln!("agents file: roles with no engine set in memory only ({}) — {e}", set.join(", ")),
+        }
+        set
+    }
+
     /// Roles rework (11-22), once per agents file: the old engine-agents (`claude`, `agy`, `AGI`)
     /// leave it — their models are the engines' defaults now —, a lead already on Claude Code takes
     /// fable (the owner's L19: lead and design work on Fable 5.2), and a coordinator prompt pinned in
