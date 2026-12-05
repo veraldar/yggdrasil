@@ -245,8 +245,13 @@ def analyze(obs, start, end, skip=()):
                  "routes": {r: {"n": len(v), "p95": pct(v, 95)} for r, v in own.items()}}
     # a 5xx is an answer of 500 or more; "no answer" (st 0) is a stream that ended before any answer
     # came: mostly the client leaving (the phone asleep, a page navigated away), sometimes a hang
-    R["errors"] = {"5xx": sum(1 for s in streams if s.get("st", 0) >= 500), "no_answer": sum(1 for s in streams if s.get("st", 0) == 0),
-                   "4xx": sum(1 for s in streams if 400 <= s.get("st", 0) < 500)}
+    fails = lambda ss: {"5xx": sum(1 for s in ss if s.get("st", 0) >= 500), "no_answer": sum(1 for s in ss if s.get("st", 0) == 0),
+                        "4xx": sum(1 for s in ss if 400 <= s.get("st", 0) < 500)}
+    R["errors"] = fails(streams)
+    # one source for release-check's counts: the bridge writes one record per request at home; the
+    # VPS (ap.rs) writes its own for the same requests once its numbers come home, which would count
+    # a failure twice — and only in the hours that have them
+    R["errors_bridge"] = fails([s for s in streams if s["_proc"] == "bridge"])
     polling = sum(1 for s in streams if s.get("route") in ("api.session", "api.session.messages"))
     R["polling_pct"] = round(100 * polling / len(streams)) if streams else None
     R["per_hour"] = {"streams": [0] * 24, "dtls": [0] * 24, "probe_fail": [0] * 24}
@@ -938,12 +943,13 @@ def cmd_release_check(a):
         if x >= least and x / span_a > 1.5 * b / span_b:
             worse.append(label)
 
-    count("5xx", before["errors"]["5xx"], after["errors"]["5xx"], RC_MIN_5XX)
-    count("no answer (the client left first)", before["errors"]["no_answer"], after["errors"]["no_answer"], RC_MIN_NO_ANSWER)
+    eb, ea = before["errors_bridge"], after["errors_bridge"]
+    count("5xx", eb["5xx"], ea["5xx"], RC_MIN_5XX)
+    count("no answer (the client left first)", eb["no_answer"], ea["no_answer"], RC_MIN_NO_ANSWER)
     count("failed test requests", before["probe"]["sent"] - before["probe"]["ok"], after["probe"]["sent"] - after["probe"]["ok"], RC_MIN_PROBE_FAIL)
     count("DTLS drops", before["peers"]["dtls_drops"], after["peers"]["dtls_drops"], RC_MIN_DTLS)
     cmp("revoke → cut max", before["tokens"]["revoke_cut_max"], after["tokens"]["revoke_cut_max"], fmt=ms_s)
-    restart = bounce["errors"]["5xx"] + bounce["errors"]["no_answer"]
+    restart = bounce["errors_bridge"]["5xx"] + bounce["errors_bridge"]["no_answer"]
     rows.append(f"its first {(x1 - x0) / 1000:.0f} s (the units restarting, not counted): {restart} failed")
     if span_a < RC_MIN_SPAN_MS:
         rows.append(f"the next release came {round((a1 - x0) / 60_000)} min later: counts not compared")

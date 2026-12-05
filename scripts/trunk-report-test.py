@@ -52,11 +52,10 @@ def obs_dir(tmp, streams):
     os.makedirs(d, exist_ok=True)
     day = dt.datetime.fromtimestamp(DEPLOY / 1000, dt.timezone.utc).date().isoformat()
     with open(os.path.join(d, f"bridge-min-{day}.jsonl"), "w") as f:  # the meter's minutes: a baseline exists
-        for m in range(-60, 63):
-            f.write(json.dumps({"ts": DEPLOY + m * 60_000, "c": {}, "g": {"link": 1}, "h": {}}) + "\n")
-    with open(os.path.join(d, f"bridge-events-{day}.jsonl"), "w") as f:
-        for s in sorted(streams, key=lambda s: s["ts"]):
-            s["t"] = dt.datetime.fromtimestamp(s["ts"] / 1000, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        f.writelines(json.dumps({"ts": DEPLOY + m * 60_000, "c": {}, "g": {"link": 1}, "h": {}}) + "\n" for m in range(-60, 63))
+    for s in sorted(streams, key=lambda s: s["ts"]):
+        s["t"] = dt.datetime.fromtimestamp(s["ts"] / 1000, dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with open(os.path.join(d, f"{s.pop('_src', 'bridge')}-events-{day}.jsonl"), "a") as f:  # _src ap = the VPS's own
             f.write(json.dumps(s) + "\n")
     return d
 
@@ -74,7 +73,7 @@ def release_check(streams, deploys=REC):
             with open(rec, "w") as f:
                 f.write("".join(json.dumps(x) + "\n" for x in deploys))
         r = subprocess.run([sys.executable, "-I", TOOL, "--obs", d, "--out", os.path.join(tmp, "art"), "--deploys", rec,
-                            "release-check", "test-rel", str(DEPLOY)], capture_output=True, text=True, timeout=60)
+                            "release-check", "test-rel", str(DEPLOY)], capture_output=True, text=True, timeout=60, check=False)
         return (r.stdout + r.stderr).strip()
 
 
@@ -208,9 +207,19 @@ check("a newer release that failed and came back: its restart skipped, this one'
 out = release_check(calm(rng) + back + three, REC_BACK)
 check("…and a real rise in that hour is still worse", "! worse after release test-rel: 5xx" in out, out)
 
+# 13. same source: the VPS's own records of the same failed requests (once its numbers come home,
+# here only in the hour after) are not counted again
+rng = random.Random(13)
+vps_copy = [dict(f, _src="ap", via="edge") for f in three]
+out = release_check(calm(rng) + three[:2] + [dict(f, _src="ap", via="edge") for f in three[:2]])
+check("the VPS's copy of the same 2 failures does not make them 4 (bridge records only)",
+      out.startswith("[trunk] ✓") and "5xx per hour: 0 → 2" in out, out)
+out = release_check(calm(rng) + three + vps_copy)
+check("…and 3 real ones are still 3, worse", "! worse after release test-rel: 5xx" in out and "5xx per hour: 0 → 3" in out, out)
+
 # 11. hub-units.sh writes the record this script reads (the same fields, one JSON line per switch)
 with tempfile.TemporaryDirectory() as tmp:
-    fn = subprocess.run(["sed", "-n", "/^deploy_record()/,/^}/p", os.path.join(HERE, "hub-units.sh")], capture_output=True, text=True).stdout
+    fn = subprocess.run(["sed", "-n", "/^deploy_record()/,/^}/p", os.path.join(HERE, "hub-units.sh")], capture_output=True, text=True, check=True).stdout
     subprocess.run(["bash", "-c", fn + '\nset -euo pipefail; LOGS="$1"; deploy_record 20261205-1758-f33c52c7 1796489891182 true "deploy: hub-app hub-app-tailnet"',
                     "_", tmp], check=True, timeout=10)
     import importlib.util
