@@ -2,8 +2,8 @@
 
 /** The live 3D skin (lazy chunk: three + three-vrm + the player). Only components/skin/skin-slot.tsx
  *  imports it, through next/dynamic with ssr:false, so no route's first load grows.
- *  Face = the mood queue's ticks (or a chain's clock), mouth = the speech loop's level, body = the
- *  session state routed through the pack's clips. Any failure → onStatus('fallback') and the slot
+ *  Face = the mood queue's ticks (or a chain's clock) through the drawn face cells, body = the
+ *  session state routed through the pack's clips (no mouth: talking is the 2D films' job). Any failure → onStatus('fallback') and the slot
  *  shows the 2D loops; a skin never breaks the voice (it only reads the mood queue). */
 import { useEffect, useRef } from 'react';
 import type { AnimationClip } from 'three';
@@ -268,8 +268,8 @@ export default function Skin3D(props: Skin3DProps) {
             : [];
           drive(body, segs, !bodyRoute || local >= bodyRoute.settle);
         }
+        // faces only: talking stays the 2D films' job (owner, 12-05), so no mouth morph is driven
         p.setExpressions(faceWeights(pack, face, (n) => known.has(n), faces));
-        p.setMouth(P.chain ? 0 : (tick?.mouth ?? 0), pack.mouth ?? 'aa');
       };
       p.onFrame = () => {
         if (shown) return;

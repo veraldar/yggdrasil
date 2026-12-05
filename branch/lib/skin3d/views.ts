@@ -198,7 +198,8 @@ vec4 vdtShade( const in vec4 baked ) {
     wsum += w;
   }
   vec3 col = mix( baked.rgb, rgb / max( a, 1e-8 ), smoothstep( 0.0, vdtFallback, a ) );
-  float alpha = wsum > 0.0 ? a / wsum : baked.a;
+  // the cut-out fades to the material's own alpha as the views fall away (no jump where the last weight drops out)
+  float alpha = mix( baked.a, a / max( wsum, 1e-8 ), smoothstep( 0.0, vdtFallback, wsum ) );
   return vec4( col, alpha );
 }
 `;

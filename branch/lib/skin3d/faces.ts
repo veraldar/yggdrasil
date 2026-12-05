@@ -4,9 +4,8 @@
  *  three-vrm keeps the expressions (weights are set by name as before) but no longer moves any UV;
  *  every frame the two strongest cells (the base cell counts with weight 1 − Σ cells) and their mix go
  *  to a small patch of the material's shader, which samples both cells and blends them. The private
- *  repo's renderer runs the same code (3d/runtime/player/faces.js). Lazy chunk only.
- *  Speech, later: a mouth-open morph (an expression with morph binds, still three-vrm's) and a
- *  mouth-interior cell would ride the same mix as a third sample. */
+ *  repo's renderer runs the same code (3d/runtime/player/faces.js). Lazy chunk only. Talking stays
+ *  the 2D films' job (owner, 12-05): no mouth morph is driven. */
 import {
   type IUniform,
   type Material,
