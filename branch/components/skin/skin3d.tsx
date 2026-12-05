@@ -8,6 +8,7 @@
 import { useEffect, useRef } from 'react';
 import type { AnimationClip } from 'three';
 import type { Emo } from '@/lib/mood-tags';
+import type { FaceFilmsBundle } from '@/lib/skin3d/faces';
 import { type PackManifest, faceWeights, packUrl } from '@/lib/skin3d/pack';
 import { VantaPlayer } from '@/lib/skin3d/player';
 import { type ClipLib, type Route, clipLib, route } from '@/lib/skin3d/router';
@@ -16,6 +17,9 @@ import type { Chain, SkinState } from '@/lib/skin3d/types';
 import type { ViewsBundle } from '@/lib/skin3d/views';
 import type { Tick } from '@/lib/skin/mood-queue';
 import type { SkinHost } from './skin-host';
+
+/** face-film strips kept on the GPU at once (each ~7–8 MB at half resolution) */
+const FILMS_KEPT = 3;
 
 export type Skin3DStatus = 'loading' | 'live' | 'fallback';
 export type Skin3DProps = {
@@ -86,7 +90,7 @@ export default function Skin3D(props: Skin3DProps) {
         `first_paint_ms=${t?.posterMs ?? 'none'}`,
         s ? `fps_med=${s.fps_med} fps_p5=${s.fps_p5} frames=${s.frames}` : '',
         s
-          ? `gpu="${s.gpu.replace(/"/g, "'")}" tex_mb=${s.tex_mb}${s.views_mb != null ? ` views_mb=${s.views_mb}` : ''} tris=${s.triangles} calls=${s.draw_calls}`
+          ? `gpu="${s.gpu.replace(/"/g, "'")}" tex_mb=${s.tex_mb}${s.views_mb != null ? ` views_mb=${s.views_mb}` : ''}${s.films_mb != null ? ` films_mb=${s.films_mb}` : ''} tris=${s.triangles} calls=${s.draw_calls}`
           : '',
         `dpr=${typeof devicePixelRatio === 'number' ? Math.min(devicePixelRatio, 2) : 1}`,
         `pack=${packHash.slice(0, 8)} model_kb=${pack.model.bytes >> 10}`,
@@ -194,7 +198,57 @@ export default function Skin3D(props: Skin3DProps) {
       const p = player!;
       await p.load(packUrl(pack.model), { signal: ac.signal });
       if (disposed || fell) return;
-      const known = new Set(p.describe().expressions);
+      let known = new Set(p.describe().expressions);
+      // the face films (bundle now; each strip when its face first shows, the atlas cell until then)
+      const filmUrls = new Map<string, string>();
+      const filmLoading = new Set<string>();
+      const filmShown = new Map<string, number>();
+      if (pack.face_films && p.faces) {
+        try {
+          const bundle = (await (
+            await fetch(packUrl(pack.face_films.bundle), { signal: ac.signal })
+          ).json()) as FaceFilmsBundle;
+          if (disposed || fell) return;
+          p.faces.setFilms(bundle);
+          for (const [f, file] of Object.entries(pack.face_films.strips))
+            filmUrls.set(f, packUrl(file));
+          known = new Set([...known, ...p.faces.faces]);
+        } catch (e) {
+          if (disposed || fell) return;
+          diag('films', String((e as Error)?.message || e).slice(0, 80));
+        }
+      }
+      const loadFilms = () => {
+        const faces = p.faces;
+        if (!faces || !filmUrls.size) return;
+        const now = performance.now();
+        for (const f of faces.showing()) filmShown.set(f, now);
+        for (const f of faces.wanted()) {
+          const url = filmUrls.get(f);
+          if (!url || filmLoading.has(f)) continue;
+          filmLoading.add(f);
+          fetch(url, { signal: ac.signal })
+            .then((r) => r.blob())
+            .then((b) =>
+              createImageBitmap(b, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' })
+            )
+            .then((bmp) => {
+              if (disposed || fell) return;
+              faces.addFilm(f, bmp);
+              // at most FILMS_KEPT strips on the GPU: the least recently shown goes
+              const showing = new Set(faces.showing());
+              const loaded = faces.loaded().filter((x) => !showing.has(x));
+              loaded.sort((x, y) => (filmShown.get(x) ?? 0) - (filmShown.get(y) ?? 0));
+              while (faces.loaded().length > FILMS_KEPT && loaded.length)
+                faces.removeFilm(loaded.shift()!);
+            })
+            .catch((e) => {
+              if (!disposed)
+                diag('films', `${f} ${String((e as Error)?.message || e).slice(0, 60)}`);
+            })
+            .finally(() => filmLoading.delete(f));
+        }
+      };
       if (pack.views) {
         // the drawn views on the head and hair; without them the model's own textures show
         try {
@@ -270,6 +324,7 @@ export default function Skin3D(props: Skin3DProps) {
         }
         // faces only: talking stays the 2D films' job (owner, 12-05), so no mouth morph is driven
         p.setExpressions(faceWeights(pack, face, (n) => known.has(n), faces));
+        loadFilms();
       };
       p.onFrame = () => {
         if (shown) return;

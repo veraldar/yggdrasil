@@ -1,17 +1,25 @@
-/** Face cells, cross-faded (3d/EXPRESSIONS.md). A drawn face is a cell of the Face material's atlas; a
- *  VRM expression shows it with textureTransformBinds. Left to three-vrm, a weight between 0 and 1
- *  slides the UVs part way — a mosaic of two cells. So at load the player takes those binds over:
- *  three-vrm keeps the expressions (weights are set by name as before) but no longer moves any UV;
- *  every frame the two strongest cells (the base cell counts with weight 1 − Σ cells) and their mix go
- *  to a small patch of the material's shader, which samples both cells and blends them. The private
- *  repo's renderer runs the same code (3d/runtime/player/faces.js). Lazy chunk only. Talking stays
- *  the 2D films' job (owner, 12-05): no mouth morph is driven. */
+/** Faces on the face plate (3d/EXPRESSIONS.md; owner steer 2: expressions ship as FILMS). The plate
+ *  shows a mix of the two strongest faces; each side is the face's 2D film (frames tiled in a strip, at
+ *  that film's own time, through its uv matrix) or, while no film is loaded for it, the face's cell of
+ *  the Face atlas (a VRM expression's textureTransformBinds). At load the player takes the cells'
+ *  binds over (expressions are still set by name; no UV slides) and patches the material's shader to
+ *  sample both sides and blend them. A face's weight comes from its expression (bundle.faces may map
+ *  one to another, calm → neutral) or, for faces that are films only, from weights set by that name;
+ *  the base face takes 1 − Σ. A film's clock starts at frame 0 (= the sheet cell) when its face rises
+ *  from 0. The private repo's renderer runs the same code (3d/runtime/player/faces.js). Lazy chunk.
+ *  Talking stays the 2D films' job: no mouth morph is driven. */
 import {
+  DataTexture,
   type IUniform,
+  LinearFilter,
   type Material,
   Matrix3,
-  type Texture,
+  RGBAFormat,
+  SRGBColorSpace,
+  Texture,
+  UnsignedByteType,
   Vector2,
+  Vector4,
   type WebGLProgramParametersWithUniforms,
   type WebGLRenderer,
 } from 'three';
@@ -32,16 +40,58 @@ type Patchable = Material & {
   onBeforeCompile: (shader: WebGLProgramParametersWithUniforms, renderer: WebGLRenderer) => void;
   customProgramCacheKey: () => string;
 };
+/** one film in a face-films bundle (the private repo's tools/face-films.mjs) */
+export type FaceFilm = {
+  strip: string;
+  frames: number;
+  fps: number;
+  cols: number;
+  rows: number;
+  w: number;
+  h: number;
+  /** row-major 3×3: plate uv (u, v, 1) → the film frame's uv */
+  uv_matrix: number[];
+  loop?: boolean;
+};
+export type FaceFilmsBundle = {
+  format: 1;
+  base?: string;
+  faces?: Record<string, string>;
+  films: Record<string, FaceFilm>;
+};
 export type FacesInfo = { materials: string[]; cells: string[] };
+export type FacesState = {
+  a: string;
+  b: string;
+  t: number;
+  film_a: string | null;
+  film_b: string | null;
+  frame_a: number | null;
+  frame_b: number | null;
+};
 export type FacesHandle = {
   info: FacesInfo;
-  readonly state: { a: string; b: string; t: number };
+  readonly state: FacesState;
+  readonly faces: string[];
+  readonly filmBytes: number;
+  setFilms(bundle: FaceFilmsBundle | null): void;
+  addFilm(
+    face: string,
+    image: ImageBitmap | { data: Uint8Array; width: number; height: number }
+  ): void;
+  removeFilm(face: string): void;
+  wanted(): string[];
+  showing(): string[];
+  loaded(): string[];
+  setExtra(weights: Record<string, number>): void;
+  isFilmOnly(name: string): boolean;
+  setTimes(t: number | Record<string, number> | null): void;
+  tick(dt: number): void;
   sync(): void;
 };
 
 const PATCH = new WeakMap<Material, Record<string, IUniform>>();
 
-/** a three-vrm texture-transform bind (duck-typed: the class is not exported) */
 const isCellBind = (b: unknown): b is CellBind => {
   const x = b as Partial<CellBind> | null;
   return (
@@ -64,29 +114,53 @@ export function pickCells(entries: { key: string; w: number }[]) {
   return { a: a.key, b: b.key, t: b === a ? 0 : b.w / (a.w + b.w) };
 }
 
+/** a film's frame at time t (seconds): looping, or held on its last frame */
+export const frameAt = (film: { frames: number; fps: number; loop?: boolean }, t: number) => {
+  const i = Math.floor(Math.max(0, t) * film.fps + 1e-6);
+  return film.loop === false ? Math.min(i, film.frames - 1) : i % film.frames;
+};
+
 const FRAG_PARS = `
 uniform mat3 faceA;
 uniform mat3 faceB;
 uniform float faceT;
+uniform sampler2D faceFilmA;
+uniform sampler2D faceFilmB;
+uniform mat3 faceFilmMatA;
+uniform mat3 faceFilmMatB;
+uniform vec4 faceTileA;
+uniform vec4 faceTileB;
+uniform vec2 faceTexelA;
+uniform vec2 faceTexelB;
+vec4 faceSide( sampler2D cellMap, mat3 cell, sampler2D film, mat3 fm, vec4 tile, vec2 texel, vec2 uv0 ) {
+  if ( tile.z > 0.0 ) {
+    vec2 f = clamp( ( fm * vec3( uv0, 1.0 ) ).xy, 0.0, 1.0 );
+    vec2 s = tile.xy + f * tile.zw;
+    return texture2D( film, clamp( s, tile.xy + 0.5 * texel, tile.xy + tile.zw - 0.5 * texel ) );
+  }
+  return texture2D( cellMap, ( cell * vec3( uv0, 1.0 ) ).xy );
+}
 `;
 
-/** Patch MToon's fragment shader: the map and the shade texture sample two cells and mix; the other
- *  textures of the material follow the stronger cell. Throws when MToon's sources moved. */
+/** Patch MToon's fragment shader: the map and the shade texture take the two sides and mix; the
+ *  other textures of the material follow the stronger cell. Throws when MToon's sources moved. */
 export function faceInject(shader: { fragmentShader: string }) {
   let f = shader.fragmentShader;
   const swap = (find: string, put: string) => {
     const i = f.indexOf(find);
-    if (i < 0) throw new Error(`face cells: MToon fragment has no "${find}" (three-vrm changed?)`);
+    if (i < 0) throw new Error(`faces: MToon fragment has no "${find}" (three-vrm changed?)`);
     f = f.slice(0, i) + put + f.slice(i + find.length);
   };
+  const both = (tex: string) =>
+    `mix( faceSide( ${tex}, faceA, faceFilmA, faceFilmMatA, faceTileA, faceTexelA, uv ), faceSide( ${tex}, faceB, faceFilmB, faceFilmMatB, faceTileB, faceTexelB, uv ), faceT )`;
   swap('void main() {', FRAG_PARS + 'void main() {');
   swap(
     'vec4 sampledDiffuseColor = texture2D( map, mapUv );',
-    'vec4 sampledDiffuseColor = mix( texture2D( map, ( faceA * vec3( uv, 1 ) ).xy ), texture2D( map, ( faceB * vec3( uv, 1 ) ).xy ), faceT );'
+    `vec4 sampledDiffuseColor = ${both('map')};`
   );
   swap(
     'material.shadeColor *= texture2D( shadeMultiplyTexture, shadeMultiplyTextureUv ).rgb;',
-    'material.shadeColor *= mix( texture2D( shadeMultiplyTexture, ( faceA * vec3( uv, 1 ) ).xy ), texture2D( shadeMultiplyTexture, ( faceB * vec3( uv, 1 ) ).xy ), faceT ).rgb;'
+    `material.shadeColor *= ${both('shadeMultiplyTexture')}.rgb;`
   );
   for (const t of ['normalMap', 'emissiveMap', 'rimMultiplyTexture'])
     f = f.split(`( ${t}UvTransform * vec3( uv, 1 ) )`).join('( faceA * vec3( uv, 1 ) )');
@@ -102,20 +176,49 @@ function patch(m: Patchable, uniforms: Record<string, IUniform>) {
     Object.assign(shader.uniforms, uniforms);
   };
   m.customProgramCacheKey = function () {
-    return `${baseKey.call(this)}|facecells`;
+    return `${baseKey.call(this)}|faces2`;
   };
   m.dispose();
   m.needsUpdate = true;
   PATCH.set(m, uniforms);
 }
 
-/** a clone of a face material keeps the cross-fade, sharing the uniforms */
+/** a clone of a face material keeps the faces, sharing the uniforms */
 export function faceAdopt(src: Material, clone: Material) {
   const u = PATCH.get(src);
   if (u) patch(clone as Patchable, u);
 }
 
-/** Take the face cells over from three-vrm (see the module comment). null when the model has none. */
+let EMPTY: DataTexture | null = null;
+const empty = () => {
+  if (!EMPTY) {
+    EMPTY = new DataTexture(
+      new Uint8Array([255, 255, 255, 255]),
+      1,
+      1,
+      RGBAFormat,
+      UnsignedByteType
+    );
+    EMPTY.needsUpdate = true;
+  }
+  return EMPTY;
+};
+
+type Side = {
+  film: IUniform<Texture>;
+  mat: IUniform<Matrix3>;
+  tile: IUniform<Vector4>;
+  texel: IUniform<Vector2>;
+};
+type LoadedFilm = FaceFilm & {
+  tex: Texture;
+  SW: number;
+  SH: number;
+  matrix: Matrix3;
+  bytes: number;
+};
+
+/** Take the faces over from three-vrm (see the module comment). null when the model has no face cells. */
 export function installFaces(vrm: VRM): FacesHandle | null {
   const em = vrm.expressionManager;
   if (!em) return null;
@@ -145,8 +248,13 @@ export function installFaces(vrm: VRM): FacesHandle | null {
   const list: {
     m: Patchable;
     cells: string[];
-    mtx: Map<string, Matrix3>;
-    uniforms: { faceA: IUniform<Matrix3>; faceB: IUniform<Matrix3>; faceT: IUniform<number> };
+    cellMtx: Map<string, Matrix3>;
+    uniforms: Record<string, IUniform> & {
+      faceA: IUniform<Matrix3>;
+      faceB: IUniform<Matrix3>;
+      faceT: IUniform<number>;
+    };
+    sides: [Side, Side];
   }[] = [];
   for (const [m, e] of mats) {
     const tex = m.map;
@@ -160,20 +268,91 @@ export function installFaces(vrm: VRM): FacesHandle | null {
         tex?.center?.x ?? 0,
         tex?.center?.y ?? 0
       );
-    const mtx = new Map<string, Matrix3>([
+    const cellMtx = new Map<string, Matrix3>([
       [BASE, matrixOf(e.base)],
       ...[...e.cells].map(([n, c]) => [n, matrixOf(c)] as [string, Matrix3]),
     ]);
+    const side = (): Side => ({
+      film: { value: empty() },
+      mat: { value: new Matrix3() },
+      tile: { value: new Vector4(0, 0, 0, 0) },
+      texel: { value: new Vector2(1, 1) },
+    });
+    const A = side();
+    const B = side();
     const uniforms = {
-      faceA: { value: mtx.get(BASE)!.clone() },
-      faceB: { value: mtx.get(BASE)!.clone() },
+      faceA: { value: cellMtx.get(BASE)!.clone() },
+      faceB: { value: cellMtx.get(BASE)!.clone() },
       faceT: { value: 0 },
+      faceFilmA: A.film,
+      faceFilmB: B.film,
+      faceFilmMatA: A.mat,
+      faceFilmMatB: B.mat,
+      faceTileA: A.tile,
+      faceTileB: B.tile,
+      faceTexelA: A.texel,
+      faceTexelB: B.texel,
     };
     patch(m, uniforms);
-    list.push({ m, cells: [...e.cells.keys()], mtx, uniforms });
+    list.push({ m, cells: [...e.cells.keys()], cellMtx, uniforms, sides: [A, B] });
   }
-  const state = { a: BASE, b: BASE, t: 0 };
-  return {
+
+  let filmsDecl: Record<string, FaceFilm> = {};
+  let faceOf: Record<string, string> = {};
+  let baseFace = 'neutral';
+  const films = new Map<string, LoadedFilm>();
+  const extra = new Map<string, number>();
+  const clocks = new Map<string, number>();
+  const lastW = new Map<string, number>();
+  let fixedTimes: number | Record<string, number> | null = null;
+  const exprNames = new Set(em.expressions.map((x) => x.expressionName));
+  const isCell = (n: string) => list.some((x) => x.cellMtx.has(n));
+  const faceOfExpr = (n: string) => faceOf[n] ?? n;
+  const state: FacesState = {
+    a: BASE,
+    b: BASE,
+    t: 0,
+    film_a: null,
+    film_b: null,
+    frame_a: null,
+    frame_b: null,
+  };
+
+  const faceWeights = () => {
+    const w = new Map<string, number>();
+    let sum = 0;
+    for (const n of exprNames) {
+      const f = faceOfExpr(n);
+      if (!isCell(n) && !films.has(f) && !(f in filmsDecl)) continue;
+      const x = Math.max(0, Math.min(1, em.getExpression(n)?.weight ?? 0));
+      if (!x) continue;
+      w.set(f, (w.get(f) ?? 0) + x);
+      sum += x;
+    }
+    for (const [f, x] of extra)
+      if (x > 0) {
+        w.set(f, (w.get(f) ?? 0) + x);
+        sum += x;
+      }
+    const rest = Math.max(0, 1 - sum);
+    const key = baseFace in filmsDecl || films.has(baseFace) ? baseFace : BASE;
+    if (rest > 0) w.set(key, (w.get(key) ?? 0) + rest);
+    return w;
+  };
+  const cellFor = (x: (typeof list)[number], face: string) => {
+    if (x.cellMtx.has(face)) return x.cellMtx.get(face)!;
+    for (const n of exprNames)
+      if (faceOfExpr(n) === face && x.cellMtx.has(n)) return x.cellMtx.get(n)!;
+    return x.cellMtx.get(BASE)!;
+  };
+  const timeOf = (face: string) =>
+    fixedTimes == null
+      ? (clocks.get(face) ?? 0)
+      : typeof fixedTimes === 'number'
+        ? fixedTimes
+        : (fixedTimes[face] ?? 0);
+
+  const handle: FacesHandle = {
     info: {
       materials: list.map((x) => x.m.name),
       cells: [...new Set(list.flatMap((x) => x.cells))].sort(),
@@ -181,21 +360,123 @@ export function installFaces(vrm: VRM): FacesHandle | null {
     get state() {
       return { ...state };
     },
-    sync() {
-      for (const x of list) {
-        let sum = 0;
-        const entries = x.cells.map((n) => {
-          const w = Math.max(0, Math.min(1, em.getExpression(n)?.weight ?? 0));
-          sum += w;
-          return { key: n, w };
-        });
-        entries.push({ key: BASE, w: Math.max(0, 1 - sum) });
-        const p = pickCells(entries);
-        x.uniforms.faceA.value.copy(x.mtx.get(p.a)!);
-        x.uniforms.faceB.value.copy(x.mtx.get(p.b)!);
-        x.uniforms.faceT.value = p.t;
-        Object.assign(state, p);
+    get faces() {
+      return [
+        ...new Set([...list.flatMap((x) => x.cells).map(faceOfExpr), ...Object.keys(filmsDecl)]),
+      ].sort();
+    },
+    get filmBytes() {
+      let s = 0;
+      for (const f of films.values()) s += f.bytes;
+      return s;
+    },
+    setFilms(bundle) {
+      filmsDecl = { ...(bundle?.films ?? {}) };
+      faceOf = { ...(bundle?.faces ?? {}) };
+      baseFace = bundle?.base ?? 'neutral';
+      for (const f of [...films.keys()]) if (!(f in filmsDecl)) handle.removeFilm(f);
+    },
+    addFilm(face, image) {
+      const d = filmsDecl[face];
+      if (!d) throw new Error(`faces: no film "${face}" declared`);
+      handle.removeFilm(face);
+      const tex =
+        'data' in image
+          ? new DataTexture(image.data, image.width, image.height, RGBAFormat, UnsignedByteType)
+          : new Texture(image);
+      tex.colorSpace = SRGBColorSpace;
+      tex.flipY = false;
+      tex.generateMipmaps = false;
+      tex.minFilter = LinearFilter;
+      tex.magFilter = LinearFilter;
+      tex.needsUpdate = true;
+      const SW = d.cols * d.w;
+      const SH = d.rows * d.h;
+      const um = d.uv_matrix;
+      films.set(face, {
+        ...d,
+        tex,
+        SW,
+        SH,
+        matrix: new Matrix3().set(um[0], um[1], um[2], um[3], um[4], um[5], um[6], um[7], um[8]),
+        bytes: SW * SH * 4,
+      });
+    },
+    removeFilm(face) {
+      const f = films.get(face);
+      if (f) {
+        f.tex.dispose();
+        films.delete(face);
       }
     },
+    wanted() {
+      return [...faceWeights().keys()].filter((f) => f in filmsDecl && !films.has(f));
+    },
+    showing() {
+      return [...faceWeights().keys()];
+    },
+    loaded() {
+      return [...films.keys()];
+    },
+    setExtra(weights) {
+      extra.clear();
+      for (const [f, x] of Object.entries(weights ?? {})) if (x > 0) extra.set(f, Math.min(1, x));
+    },
+    isFilmOnly(name) {
+      return !exprNames.has(name) && name in filmsDecl;
+    },
+    setTimes(t) {
+      fixedTimes = t ?? null;
+    },
+    tick(dt) {
+      const w = faceWeights();
+      for (const f of new Set([...w.keys(), ...lastW.keys()])) {
+        const now = w.get(f) ?? 0;
+        const before = lastW.get(f) ?? 0;
+        if (now > 0) clocks.set(f, before > 0 ? (clocks.get(f) ?? 0) + dt : 0);
+        else clocks.delete(f);
+      }
+      lastW.clear();
+      for (const [f, x] of w) lastW.set(f, x);
+    },
+    sync() {
+      const w = faceWeights();
+      const p = pickCells([...w].map(([key, x]) => ({ key, w: x })));
+      for (const x of list) {
+        [p.a, p.b].forEach((face, k) => {
+          const s = x.sides[k];
+          const film = films.get(face);
+          (k ? x.uniforms.faceB : x.uniforms.faceA).value.copy(cellFor(x, face));
+          if (film) {
+            const i = frameAt(film, timeOf(face));
+            const col = i % film.cols;
+            const row = Math.floor(i / film.cols);
+            s.film.value = film.tex;
+            s.mat.value.copy(film.matrix);
+            s.tile.value.set(
+              (col * film.w) / film.SW,
+              (row * film.h) / film.SH,
+              film.w / film.SW,
+              film.h / film.SH
+            );
+            s.texel.value.set(1 / film.SW, 1 / film.SH);
+            if (k) state.frame_b = i;
+            else state.frame_a = i;
+          } else {
+            s.film.value = empty();
+            s.tile.value.set(0, 0, 0, 0);
+            if (k) state.frame_b = null;
+            else state.frame_a = null;
+          }
+          if (k) state.film_b = film ? face : null;
+          else state.film_a = film ? face : null;
+        });
+        x.uniforms.faceT.value = p.t;
+      }
+      state.a = p.a;
+      state.b = p.b;
+      state.t = p.t;
+    },
   };
+  return handle;
 }

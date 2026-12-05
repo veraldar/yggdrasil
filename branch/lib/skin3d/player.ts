@@ -58,6 +58,8 @@ export type PlayerStats = {
   tex_mb: number;
   /** the drawn views' atlas + depth maps (view-dependent texturing), when a pack has them */
   views_mb: number | null;
+  /** the face films' strips loaded now, when a pack has them */
+  films_mb: number | null;
   draw_calls: number;
   triangles: number;
 };
@@ -102,7 +104,7 @@ export class VantaPlayer {
   light = new DirectionalLight(0xffffff, Math.PI);
   lightSpec: LightSpec = { ...DEFAULT_LIGHT };
   vrm: VRM | null = null;
-  /** the face cells, cross-faded (faces.ts), when the model has any */
+  /** the faces on the face plate: films or cells, cross-faded (faces.ts), when the model has cells */
   faces: FacesHandle | null = null;
   /** view-dependent texturing (views.ts), when the pack has drawn views */
   views: ViewsHandle | null = null;
@@ -212,7 +214,9 @@ export class VantaPlayer {
       humanBones: Object.keys(vrm.humanoid?.humanBones ?? {}),
       springJoints: vrm.springBoneManager ? vrm.springBoneManager.joints.size : 0,
       materials: (vrm.materials ?? []).map((m) => m.name),
-      faces: this.faces?.info ?? null,
+      faces: this.faces
+        ? { ...this.faces.info, faces: this.faces.faces, films: this.faces.loaded() }
+        : null,
       views: this.views?.info ?? null,
     };
   }
@@ -264,13 +268,21 @@ export class VantaPlayer {
     const em = this.need().expressionManager;
     if (!em) return;
     if (reset) em.resetValues();
+    const filmOnly: Record<string, number> = {};
     for (const [name, w] of Object.entries(weights || {})) {
-      if (!em.getExpression(name))
+      if (!em.getExpression(name)) {
+        // a face that is a film only (faces.ts): weighted by name like an expression
+        if (this.faces?.isFilmOnly(name)) {
+          filmOnly[name] = clamp01(+w);
+          continue;
+        }
         throw new Error(
           `unknown expression "${name}"; model has: ${em.expressions.map((e) => e.expressionName).join(', ')}`
         );
+      }
       em.setValue(name, clamp01(+w));
     }
+    this.faces?.setExtra(filmOnly);
   }
 
   /** Loudness mouth (today's app signal, 0..1) on the `aa` viseme (or `name`). Visemes replace it at M6. */
@@ -420,6 +432,7 @@ export class VantaPlayer {
     if (materials)
       for (const m of vrm.materials ?? [])
         (m as Material & { update?: (d: number) => void }).update?.(dt);
+    if (materials) this.faces?.tick(dt); // the face films' clocks (not while springs settle)
   }
 
   /** Reset the springs to the authored rest under the current pose, then run `steps` fixed steps. */
@@ -594,7 +607,13 @@ export class VantaPlayer {
       frames: f.length,
       gpu: gpuName(this.renderer),
       tex_mb:
-        Math.round((estimateTextureBytes(this.scene) + (this.views?.gpuBytes ?? 0)) / 1e5) / 10,
+        Math.round(
+          (estimateTextureBytes(this.scene) +
+            (this.views?.gpuBytes ?? 0) +
+            (this.faces?.filmBytes ?? 0)) /
+            1e5
+        ) / 10,
+      films_mb: this.faces?.loaded().length ? Math.round(this.faces.filmBytes / 1e5) / 10 : null,
       views_mb: this.views ? Math.round(this.views.gpuBytes / 1e5) / 10 : null,
       draw_calls: this.renderer.info.render.calls,
       triangles: this.renderer.info.render.triangles,

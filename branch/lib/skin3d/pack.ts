@@ -30,6 +30,9 @@ export type PackManifest = {
   /** the drawn views of the head and hair (view-dependent texturing, lib/skin3d/views.ts): the
    *  bundle (matrices, atlas rects, materials) and its atlas image */
   views?: { bundle: PackFile; atlas: PackFile };
+  /** the face films (expressions as the 2D's films on the face plate, lib/skin3d/faces.ts): the bundle
+   *  (grids, fps, uv matrices) and one frame strip per face, loaded when that face first shows */
+  face_films?: { bundle: PackFile; strips: Record<string, PackFile> };
   /** the expression the loudness mouth drives (default `aa`) */
   mouth?: string;
   /** how the phone frames her */
@@ -53,6 +56,8 @@ export const CAPS = {
   fallback: 8 << 20,
   viewsBundle: 256 << 10,
   viewsAtlas: 8 << 20,
+  filmsBundle: 256 << 10,
+  filmStrip: 4 << 20,
 } as const;
 
 const isObj = (x: unknown): x is Record<string, unknown> =>
@@ -111,6 +116,22 @@ export function validatePack(x: unknown): { pack: PackManifest | null; errors: s
       checkFile(x.views.atlas, 'views.atlas', CAPS.viewsAtlas, errors, /^image\//);
     }
   }
+  if (x.face_films !== undefined) {
+    if (!isObj(x.face_films) || !isObj(x.face_films.strips))
+      errors.push('face_films: {bundle, strips: {face: file}}');
+    else {
+      checkFile(
+        x.face_films.bundle,
+        'face_films.bundle',
+        CAPS.filmsBundle,
+        errors,
+        /^application\/json$/
+      );
+      for (const [f, file] of Object.entries(x.face_films.strips))
+        if (!/^[a-z][a-z0-9_]*$/.test(f)) errors.push(`face_films.strips.${f}: a face name`);
+        else checkFile(file, `face_films.strips.${f}`, CAPS.filmStrip, errors, /^image\//);
+    }
+  }
   if (!isObj(x.expressions)) errors.push('expressions: missing');
   else
     for (const [e, w] of Object.entries(x.expressions)) {
@@ -140,6 +161,10 @@ export function packHashes(pack: PackManifest, manifestHash: string): Set<string
   const out = new Set([manifestHash, pack.model.hash]);
   if (pack.clips) out.add(pack.clips.hash);
   if (pack.views) out.add(pack.views.bundle.hash).add(pack.views.atlas.hash);
+  if (pack.face_films) {
+    out.add(pack.face_films.bundle.hash);
+    for (const f of Object.values(pack.face_films.strips)) out.add(f.hash);
+  }
   for (const m of [pack.posters, pack.fallback2d ?? {}])
     for (const f of Object.values(m)) if (f) out.add(f.hash);
   return out;

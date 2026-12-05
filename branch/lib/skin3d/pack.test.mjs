@@ -142,3 +142,25 @@ test('faceWeights: a chain face adds to the table (the scheduler splits the shar
   // no faces: greed (a face the model has) is set back to 0, so a chain's face never sticks
   assert.equal(faceWeights(p, { happy: 1 }, known).greed, 0);
 });
+
+test('face_films: a bundle (json) and a strip (image) per face, capped, kept in the SW cache', () => {
+  const p = {
+    ...good(),
+    face_films: {
+      bundle: f('7', 3000, 'application/json'),
+      strips: { happy: f('8', 200_000), envy_glare: f('6', 180_000) },
+    },
+  };
+  assert.deepEqual(validatePack(p).errors, []);
+  const hs = packHashes(p, h('0'));
+  assert.ok(hs.has(h('7')) && hs.has(h('8')) && hs.has(h('6')));
+  const bad = {
+    ...good(),
+    face_films: { bundle: f('7', 3000, 'application/json'), strips: { 'Bad Name': f('8') } },
+  };
+  assert.ok(validatePack(bad).errors.some((e) => e.includes('a face name')));
+  assert.ok(
+    validatePack({ ...good(), face_films: { bundle: f('7', 3000, 'application/json') } }).errors
+      .length
+  );
+});

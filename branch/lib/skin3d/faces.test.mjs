@@ -40,3 +40,14 @@ test('the two strongest cells and the mix; the base cell weighs 1 − Σ cells; 
   );
   assert.deepEqual(r, { a: 'angry', b: 'happy', t: 0.5 });
 });
+
+test('a film frame at a time: 10 fps from frame 0, looping or held on the last frame', async () => {
+  const { frameAt } = await import('./faces.ts');
+  const f = { frames: 6, fps: 10 };
+  assert.deepEqual(
+    [0, 0.05, 0.1, 0.59, 0.6, 1.25].map((t) => frameAt(f, t)),
+    [0, 0, 1, 5, 0, 0]
+  );
+  assert.equal(frameAt({ ...f, loop: false }, 2), 5);
+  assert.equal(frameAt(f, -1), 0);
+});

@@ -17,6 +17,9 @@ const VDT_PACK = process.env.SKIN3D_VDT_PACK || '';
 /** a pack whose model has face cells (the private repo's tools/testpack-cells.mjs: a sphere with a
  *  2×2 cell atlas — neutral base, happy, angry, sad — one expression per cell) */
 const CELLS_PACK = process.env.SKIN3D_CELLS_PACK || '';
+/** a pack with face films (tools/testpack-films.mjs: the cell sphere, a red happy cell, and a green
+ *  "happy" film + a grey "neutral" film) */
+const FILMS_PACK = process.env.SKIN3D_FILMS_PACK || '';
 const pack = (...a: string[]) =>
   execFileSync(
     process.execPath,
@@ -208,12 +211,10 @@ test('face cells cross-fade: a chain face by name (sad) is half way at 125 ms, b
   const base = await centreAt(0);
   const mid = await centreAt(0.125);
   const sad = await centreAt(1);
-  test
-    .info()
-    .annotations.push({
-      type: 'centre base / mid / sad',
-      description: `${base} / ${mid} / ${sad}`,
-    });
+  test.info().annotations.push({
+    type: 'centre base / mid / sad',
+    description: `${base} / ${mid} / ${sad}`,
+  });
   expect(sad[1] - base[1]).toBeGreaterThan(20); // sad is the green cell
   for (let k = 0; k < 3; k++) {
     const lo = Math.min(base[k], sad[k]);
@@ -223,6 +224,68 @@ test('face cells cross-fade: a chain face by name (sad) is half way at 125 ms, b
       expect(mid[k]).toBeLessThan(hi - 5);
     }
   }
+  pack('off');
+});
+
+test('face films: the happy film loads when happy first shows and plays on the plate instead of the cell', async ({
+  page,
+}) => {
+  test.skip(
+    !FILMS_PACK,
+    'SKIN3D_FILMS_PACK not set (tools/testpack-films.mjs in the private repo)'
+  );
+  const out = pack('install', FILMS_PACK, '--over-budget');
+  const manifest = /manifest ([a-f0-9]{64})/.exec(out)![1];
+  const m = await (await page.request.get(`/api/file/${manifest}?mime=application/json`)).json();
+  const strips: string[] = [];
+  page.on('request', (r) => {
+    for (const [f, file] of Object.entries(m.face_films.strips as Record<string, { hash: string }>))
+      if (r.url().includes(file.hash)) strips.push(f);
+  });
+  await page.goto('/skin#chain=happy/idle@60s');
+  await expect(page.getByTestId('skin-slot')).toHaveAttribute('data-skin', 'live', {
+    timeout: 120_000,
+  });
+  const centre = async () => {
+    const shot = (await page.getByTestId('skin3d-canvas').screenshot()).toString('base64');
+    return page.evaluate(async (b64) => {
+      const img = new Image();
+      img.src = `data:image/png;base64,${b64}`;
+      await img.decode();
+      const c = document.createElement('canvas');
+      c.width = img.width;
+      c.height = img.height;
+      const g = c.getContext('2d')!;
+      g.drawImage(img, 0, 0);
+      return [...g.getImageData(img.width >> 1, img.height >> 1, 1, 1).data.slice(0, 3)];
+    }, shot);
+  };
+  // the strip is fetched when happy first shows (no screenshots while waiting: a capture stalls the
+  // software renderer's loop and its frame-rate watchdog would fall back to the 2D)
+  await expect.poll(() => strips.includes('happy'), { timeout: 30_000 }).toBe(true);
+  await page.waitForTimeout(1500);
+  // the film's frames are green; the happy cell is red
+  const rgb = await centre();
+  expect(rgb[1]).toBeGreaterThan(120);
+  test.info().annotations.push({ type: 'centre rgb', description: rgb.join(',') });
+  expect(rgb[0]).toBeLessThan(80);
+  expect(strips).toContain('happy');
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  const line = await page.evaluate(() =>
+    (JSON.parse(localStorage.getItem('oz-diag') || '[]') as { kind: string; msg: string }[])
+      .filter((e) => e.kind === 'skin3d')
+      .map((e) => e.msg)
+      .join('\n')
+  );
+  test.info().annotations.push({ type: 'skin3d', description: line });
+  expect(line).toMatch(/films_mb=[\d.]+/);
+  const cached = await page.evaluate(async () =>
+    (await (await caches.open('ygg-skin-v1')).keys()).map((r) => r.url)
+  );
+  expect(cached.some((u) => u.includes(m.face_films.strips.happy.hash))).toBe(true);
   pack('off');
 });
 

@@ -11,7 +11,8 @@
 //     "clips": { "file": "clips.json", "names": { "loop:idle": "idle", "enter:work": "…" }, "durations": { … } },
 //     "posters": { "idle": "poster-idle.webp", … }, "fallback2d": { "idle": "loop-idle.webp", … },
 //     "expressions": { "calm": { "neutral": 1 }, … }, "mouth": "aa", "view": { "pose": { "apose_deg": 70 } },
-//     "views": { "bundle": "views.bundle.json", "atlas": "views.atlas.webp" } }   ← the drawn views (optional)
+//     "views": { "bundle": "views.bundle.json", "atlas": "views.atlas.webp" },   ← the drawn views (optional)
+//     "face_films": { "bundle": "face-films.bundle.json", "strips": { "happy": "face-film-happy.webp", … } } }
 // Every file goes up through the brain's piece upload (POST /file/upload, PUT pieces ≤ 1 MiB) into
 // data/files/blobs/<sha256>; the manifest (pack.json, the hashes) goes up the same way; then
 // PUT /root/skin {id, pack: <manifest sha256>} — loopback only, so run it on the root's own computer.
@@ -31,6 +32,8 @@ export const BUDGET = {
   poster: 60 * 1024,
   viewsBundle: 64 * 1024,
   viewsAtlas: 1.5 * 1024 * 1024,
+  filmsBundle: 64 * 1024,
+  filmStrip: 600 * 1024,
 };
 const MIME = {
   '.vrm': 'model/gltf-binary',
@@ -99,6 +102,18 @@ export function planPack(srcFile, { over = false } = {}) {
     manifest.views = {
       bundle: add(src.views.bundle, 'views.bundle', BUDGET.viewsBundle),
       atlas: add(src.views.atlas, 'views.atlas', BUDGET.viewsAtlas),
+    };
+  }
+  if (src.face_films) {
+    // the face films: the bundle (grids, fps, uv matrices) and one frame strip per face
+    manifest.face_films = {
+      bundle: add(src.face_films.bundle, 'face_films.bundle', BUDGET.filmsBundle),
+      strips: Object.fromEntries(
+        Object.entries(src.face_films.strips).map(([f, rel]) => [
+          f,
+          add(rel, `face_films.strips.${f}`, BUDGET.filmStrip),
+        ])
+      ),
     };
   }
   if (src.fallback2d) {
