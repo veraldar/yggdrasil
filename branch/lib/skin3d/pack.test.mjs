@@ -218,10 +218,34 @@ test('parts: a face is films or a rigged face part (glTF, plan rev 3); the pick 
     'a rigged face is a glTF'
   );
   const r0 = resolveParts(p, {});
-  assert.deepEqual([r0.face.id, r0.face.rig?.hash, r0.face.file], ['f14', h('8'), null]);
+  assert.deepEqual(
+    [r0.face.id, r0.face.rig?.hash, r0.face.file, r0.face.on],
+    ['f14', h('8'), null, 'rig']
+  );
+  // a rig's lazy extras: validated, cached, and the films to play on the rig
+  const extras = { bundle: f('9', 500, 'application/json'), strips: { greed: f('a') } };
+  const px = {
+    ...p,
+    parts: { ...p.parts, face: { ...p.parts.face, f14: { ...glb('8'), extras } } },
+  };
+  assert.deepEqual(validatePack(px).errors, []);
+  assert.ok(packHashes(px, h('0')).has(h('9')) && packHashes(px, h('0')).has(h('a')));
+  const rx = resolveParts(px, {});
+  assert.deepEqual(
+    [rx.face.rig.hash, rx.face.file.bundle.hash, rx.face.on],
+    [h('8'), h('9'), 'rig']
+  );
+  assert.ok(
+    validatePack({ ...px, parts: { face: { f14: { ...glb('8'), extras: { bundle: f('9') } } } } })
+      .errors.length,
+    'extras: {bundle (json), strips}'
+  );
   assert.ok(isFaceRig(p.parts.face.f14) && !isFaceRig(films));
   const r1 = resolveParts(p, { face: 'plate' });
-  assert.deepEqual([r1.face.id, r1.face.rig, r1.face.file.bundle.hash], ['plate', null, h('4')]);
+  assert.deepEqual(
+    [r1.face.id, r1.face.rig, r1.face.file.bundle.hash, r1.face.on],
+    ['plate', null, h('4'), 'plate']
+  );
   // face null = the head's own face (the pack's films), even when the default is a rigged face
   const rn = resolveParts(p, { face: null });
   assert.deepEqual([rn.face.id, rn.face.rig, rn.face.file.bundle.hash], [null, null, h('6')]);

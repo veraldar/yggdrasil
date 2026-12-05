@@ -15,6 +15,7 @@
 //     "face_films": { "bundle": "face-films.bundle.json", "strips": { "happy": "face-film-happy.webp", … } },
 //     "parts": { "head": { "a": "head.a.glb" }, "hair": { "ponytail-r4": "hair.ponytail-r4.glb" },
 //                "face": { "<id>": { "bundle": …, "strips": { … } }, "<id>": "face.<id>.vrm" },
+//                (a rigged face's lazy extras: face.<id>.extras.json next to it, found by name)
 //                "defaults": { "head": "a", "hair": null } } }   (a face: films, or a rigged face part file)
 // Every file goes up through the brain's piece upload (POST /file/upload, PUT pieces ≤ 1 MiB) into
 // data/files/blobs/<sha256>; the manifest (pack.json, the hashes) goes up the same way; then
@@ -120,6 +121,27 @@ export function planPack(srcFile, { over = false } = {}) {
       ),
     };
   }
+  // a rigged face part and its lazy extras (face.<id>.extras.json next to it: a face-films bundle, one
+  // strip per face, fetched when that face first shows)
+  const rigFace = (id, rel) => {
+    const f = add(rel, `parts.face.${id}`, BUDGET.part);
+    const ex = rel.replace(/\.(vrm|glb)$/i, '.extras.json');
+    if (!fs.existsSync(path.resolve(dir, ex))) return f;
+    const b = JSON.parse(fs.readFileSync(path.resolve(dir, ex), 'utf8'));
+    const exDir = path.dirname(ex);
+    return {
+      ...f,
+      extras: {
+        bundle: add(ex, `parts.face.${id}.extras`, BUDGET.filmsBundle),
+        strips: Object.fromEntries(
+          Object.entries(b.films ?? {}).map(([face, v]) => [
+            face,
+            add(path.join(exDir, v.strip), `parts.face.${id}.extras.${face}`, BUDGET.filmStrip),
+          ])
+        ),
+      },
+    };
+  };
   if (src.parts) {
     // swappable parts: heads / hairs (glTF) and faces (face-films bundles or rigged face parts) by id
     const P = src.parts;
@@ -137,7 +159,7 @@ export function planPack(srcFile, { over = false } = {}) {
         Object.entries(P.face).map(([id, ff]) => [
           id,
           typeof ff === 'string'
-            ? add(ff, `parts.face.${id}`, BUDGET.part)
+            ? rigFace(id, ff)
             : {
                 bundle: add(ff.bundle, `parts.face.${id}.bundle`, BUDGET.filmsBundle),
                 strips: Object.fromEntries(

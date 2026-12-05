@@ -50,9 +50,12 @@ export type PackManifest = {
   };
 };
 export type PackFaceFilms = { bundle: PackFile; strips: Record<string, PackFile> };
-/** a face part: films on the head's plate, or a rigged face (a glTF / VRM file with its own expressions) */
-export type PackFace = PackFaceFilms | PackFile;
-export const isFaceRig = (f: PackFace | null | undefined): f is PackFile => !!f && 'hash' in f;
+/** a rigged face part: a glTF / VRM with its own expressions, and its lazy extras (the faces beyond the
+ *  celled ones as films on the rig, fetched when each first shows: face.<id>.extras.json) */
+export type PackFaceRig = PackFile & { extras?: PackFaceFilms };
+/** a face part: films on the head's plate, or a rigged face */
+export type PackFace = PackFaceFilms | PackFaceRig;
+export const isFaceRig = (f: PackFace | null | undefined): f is PackFaceRig => !!f && 'hash' in f;
 export type PackParts = {
   head?: Record<string, PackFile>;
   hair?: Record<string, PackFile>;
@@ -171,6 +174,28 @@ export function validatePack(x: unknown): { pack: PackManifest | null; errors: s
           for (const [id, ff] of Object.entries(parts.face)) {
             if (ID.test(id) && isObj(ff) && 'hash' in ff) {
               checkFile(ff, `parts.face.${id}`, CAPS.part, errors, /^model\/gltf-binary$/);
+              const ex = ff.extras;
+              if (ex !== undefined) {
+                if (!isObj(ex) || !isObj(ex.strips)) {
+                  errors.push(`parts.face.${id}.extras: {bundle, strips}`);
+                  continue;
+                }
+                checkFile(
+                  ex.bundle,
+                  `parts.face.${id}.extras.bundle`,
+                  CAPS.filmsBundle,
+                  errors,
+                  /^application\/json$/
+                );
+                for (const [f, file] of Object.entries(ex.strips))
+                  checkFile(
+                    file,
+                    `parts.face.${id}.extras.strips.${f}`,
+                    CAPS.filmStrip,
+                    errors,
+                    /^image\//
+                  );
+              }
               continue;
             }
             if (!ID.test(id) || !isObj(ff) || !isObj(ff.strips)) {
@@ -243,6 +268,10 @@ export function packHashes(pack: PackManifest, manifestHash: string): Set<string
   for (const ff of Object.values(pack.parts?.face ?? {})) {
     if (isFaceRig(ff)) {
       out.add(ff.hash);
+      if (ff.extras) {
+        out.add(ff.extras.bundle.hash);
+        for (const f of Object.values(ff.extras.strips)) out.add(f.hash);
+      }
       continue;
     }
     out.add(ff.bundle.hash);
@@ -252,8 +281,9 @@ export function packHashes(pack: PackManifest, manifestHash: string): Set<string
 }
 
 /** The parts to wear: the user's pick (an id the pack lacks → the default), else the pack's default.
- *  head / hair → a glTF file or null; face → `rig` (a rigged face part's file) or `file` (a face-films
- *  bundle; the pack's own face_films when no face part is picked or defaulted), never both. */
+ *  head / hair → a glTF file or null; face → `rig` (a rigged face part) and `file` the films to play
+ *  `on` it (its extras), or no rig and `file` the plate's films (a face-films part, else the pack's own
+ *  face_films). */
 export function resolveParts(pack: PackManifest, pick?: SkinParts | null) {
   const P = pack.parts ?? {};
   const choose = <T>(slot: 'head' | 'hair' | 'face', m: Record<string, T> | undefined) => {
@@ -273,10 +303,10 @@ export function resolveParts(pack: PackManifest, pick?: SkinParts | null) {
     head,
     hair,
     face: isFaceRig(ff)
-      ? { id: face.id, file: null, rig: ff }
+      ? { id: face.id, file: ff.extras ?? null, rig: ff as PackFile, on: 'rig' as const }
       : ff
-        ? { id: face.id, file: ff, rig: null }
-        : { id: null, file: pack.face_films ?? null, rig: null },
+        ? { id: face.id, file: ff, rig: null, on: 'plate' as const }
+        : { id: null, file: pack.face_films ?? null, rig: null, on: 'plate' as const },
   };
 }
 

@@ -80,7 +80,8 @@ export type FacesHandle = {
   readonly state: FacesState;
   readonly faces: string[];
   readonly filmBytes: number;
-  setFilms(bundle: FaceFilmsBundle | null): void;
+  /** on: 'plate' (a head's face plate) or 'rig' (a rigged face part's extras, on its own materials) */
+  setFilms(bundle: FaceFilmsBundle | null, opts?: { on?: 'plate' | 'rig' }): void;
   addFilm(
     face: string,
     image: ImageBitmap | { data: Uint8Array; width: number; height: number }
@@ -353,6 +354,7 @@ export function installFaces(vrm: VRM): FacesHandle {
   let filmsDecl: Record<string, FaceFilm> = {};
   let faceOf: Record<string, string> = {};
   let baseFace = 'neutral';
+  let filmsOn: 'plate' | 'rig' = 'plate';
   const films = new Map<string, LoadedFilm>();
   const extra = new Map<string, number>();
   const clocks = new Map<string, number>();
@@ -466,7 +468,8 @@ export function installFaces(vrm: VRM): FacesHandle {
       for (const f of films.values()) s += f.bytes;
       return s;
     },
-    setFilms(bundle) {
+    setFilms(bundle, opts) {
+      filmsOn = opts?.on === 'rig' ? 'rig' : 'plate';
       filmsDecl = { ...(bundle?.films ?? {}) };
       faceOf = { ...(bundle?.faces ?? {}) };
       baseFace = bundle?.base ?? 'neutral';
@@ -541,7 +544,8 @@ export function installFaces(vrm: VRM): FacesHandle {
       for (const x of list) {
         [p.a, p.b].forEach((face, k) => {
           const s = x.sides[k];
-          const film = x.rig ? undefined : films.get(face); // films play on plates; a rig has cells
+          // the plate's films on plates, a rig's extras on the rig
+          const film = x.rig === (filmsOn === 'rig') ? films.get(face) : undefined;
           (k ? x.uniforms.faceB : x.uniforms.faceA).value.copy(cellFor(x, face));
           if (film) {
             const i = frameAt(film, timeOf(face));

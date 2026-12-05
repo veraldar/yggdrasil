@@ -228,7 +228,7 @@ export default function Skin3D(props: Skin3DProps) {
       const filmUrls = new Map<string, string>();
       const filmLoading = new Set<string>();
       const filmShown = new Map<string, number>();
-      const setFace = async (ff: PackFaceFilms | null) => {
+      const setFace = async (ff: PackFaceFilms | null, on: 'plate' | 'rig' = 'plate') => {
         filmUrls.clear();
         if (!p.faces) return;
         if (!ff) {
@@ -239,7 +239,7 @@ export default function Skin3D(props: Skin3DProps) {
               await fetch(packUrl(ff.bundle), { signal: ac.signal })
             ).json()) as FaceFilmsBundle;
             if (disposed || fell) return;
-            p.faces.setFilms(bundle);
+            p.faces.setFilms(bundle, { on });
             for (const [f, file] of Object.entries(ff.strips)) filmUrls.set(f, packUrl(file));
           } catch (e) {
             if (disposed || fell) return;
@@ -271,9 +271,10 @@ export default function Skin3D(props: Skin3DProps) {
           }
           if (disposed || fell) return;
         }
-        const fkey = r.face.file?.bundle.hash ?? null;
+        // the films: a rig's extras (on the rig) or the plate's (on the head's plate)
+        const fkey = r.face.file ? `${r.face.on}:${r.face.file.bundle.hash}` : null;
         if (fkey !== wearing.films) {
-          await setFace(r.face.file);
+          await setFace(r.face.file, r.face.on);
           wearing.films = fkey;
         }
         refreshKnown(); // a rigged face brings its own expression names

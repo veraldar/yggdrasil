@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -459,6 +460,51 @@ test('a rigged face part (plan rev 3): picked on the root, its own expressions t
   expect(calm.yellow).toBeLessThan(20);
   expect(happy.yellow).toBeGreaterThan(300); // [happy] → the rig's own happy expression (its cell)
   expect(plate.yellow).toBeLessThan(20); // face null: the head's own plate, no rig
+  // the rig's lazy extras (face.rig.extras.json): greed's strip is fetched only when greed first shows,
+  // then paints the rig cyan (20,210,230); calm never fetches it
+  await request.put('/api/skin/parts', { data: { face: 'rig' } });
+  const strip = crypto
+    .createHash('sha256')
+    .update(fs.readFileSync(path.join(path.dirname(PARTS_PACK), 'face.rig.extras.greed.webp')))
+    .digest('hex');
+  const asked: string[] = [];
+  page.on('request', (r) => {
+    if (r.url().includes(strip)) asked.push(r.url());
+  });
+  const cyan = async (chain: string) => {
+    await page.goto('about:blank');
+    await page.goto(`/skin?t=1#chain=${chain}`);
+    await expect(page.getByTestId('skin-slot')).toHaveAttribute('data-skin', 'live', {
+      timeout: 120_000,
+    });
+    await page.waitForTimeout(1200);
+    const shot = (await page.getByTestId('skin3d-canvas').screenshot()).toString('base64');
+    return page.evaluate(async (b64) => {
+      const img = new Image();
+      img.src = `data:image/png;base64,${b64}`;
+      await img.decode();
+      const c = document.createElement('canvas');
+      c.width = img.width;
+      c.height = img.height;
+      const g = c.getContext('2d')!;
+      g.drawImage(img, 0, 0);
+      const d = g.getImageData(0, 0, img.width, img.height).data;
+      let n = 0;
+      for (let i = 0; i < d.length; i += 4) if (d[i] < 80 && d[i + 1] > 170 && d[i + 2] > 190) n++;
+      return n;
+    }, shot);
+  };
+  const calmCyan = await cyan('calm/idle');
+  const calmAsked = asked.length;
+  const greedCyan = await cyan('greed/idle');
+  test.info().annotations.push({
+    type: 'extras',
+    description: `calm: cyan ${calmCyan}, strip asked ${calmAsked}; greed: cyan ${greedCyan}, strip asked ${asked.length}`,
+  });
+  expect(calmAsked).toBe(0);
+  expect(calmCyan).toBeLessThan(20);
+  expect(asked.length).toBeGreaterThan(0);
+  expect(greedCyan).toBeGreaterThan(300);
   await request.put('/api/skin/parts', { data: {} });
   pack('off');
 });

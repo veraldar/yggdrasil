@@ -18,7 +18,8 @@
 //    chunk anywhere adds an entry. It may grow by RUNTIME_PER_CHUNK bytes per added chunk, no more.
 // 3. The 3D skin's cost: every file its dynamic imports load (react-loadable-manifest.json entries from
 //    components/skin/ and lib/skin3d/) and every chunk holding three.js / three-vrm code, minus what the
-//    hands-free page loaded already: gzip ≤ 280 KB together (plan §4). None of it in any route's first load.
+//    hands-free page loaded already: gzip ≤ 255 KB together (plan §4, lowered from 280 by the 3D lead 12-05).
+//    None of it in any route's first load.
 // 4. No avatar art: no *.vrm / *.vrma / *.glb or vanta* image tracked by git, under public/,
 //    artifacts-builtin/ or in .next/static.
 import { execFileSync } from 'node:child_process';
@@ -30,7 +31,7 @@ import zlib from 'node:zlib';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const APP = path.join(HERE, '..');
 const BASELINE = path.join(HERE, 'bundle-baseline.json');
-const VANTA_BUDGET = 280 * 1024;
+const VANTA_BUDGET = 255 * 1024;
 /** route → bytes of first-load growth allowed (null = any: a route the skin adds) */
 const ALLOW = { '/session/[slug]/page': 1024, '/skin/page': null };
 const ROUTE_SLACK = 64;
