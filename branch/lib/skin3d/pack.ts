@@ -27,6 +27,9 @@ export type PackManifest = {
   fallback2d?: Partial<Record<SkinState, PackFile>>;
   /** tag → VRM expression weights (the face cells live in the model) */
   expressions: Partial<Record<Emo, Record<string, number>>>;
+  /** the drawn views of the head and hair (view-dependent texturing, lib/skin3d/views.ts): the
+   *  bundle (matrices, atlas rects, materials) and its atlas image */
+  views?: { bundle: PackFile; atlas: PackFile };
   /** the expression the loudness mouth drives (default `aa`) */
   mouth?: string;
   /** how the phone frames her */
@@ -48,6 +51,8 @@ export const CAPS = {
   clips: 8 << 20,
   poster: 1 << 20,
   fallback: 8 << 20,
+  viewsBundle: 256 << 10,
+  viewsAtlas: 8 << 20,
 } as const;
 
 const isObj = (x: unknown): x is Record<string, unknown> =>
@@ -99,6 +104,13 @@ export function validatePack(x: unknown): { pack: PackManifest | null; errors: s
       else checkFile(f, `${key}.${s}`, cap, errors, /^image\//);
     }
   }
+  if (x.views !== undefined) {
+    if (!isObj(x.views)) errors.push('views: {bundle, atlas}');
+    else {
+      checkFile(x.views.bundle, 'views.bundle', CAPS.viewsBundle, errors, /^application\/json$/);
+      checkFile(x.views.atlas, 'views.atlas', CAPS.viewsAtlas, errors, /^image\//);
+    }
+  }
   if (!isObj(x.expressions)) errors.push('expressions: missing');
   else
     for (const [e, w] of Object.entries(x.expressions)) {
@@ -127,6 +139,7 @@ export function fallbackFor(pack: PackManifest, state: SkinState): PackFile | nu
 export function packHashes(pack: PackManifest, manifestHash: string): Set<string> {
   const out = new Set([manifestHash, pack.model.hash]);
   if (pack.clips) out.add(pack.clips.hash);
+  if (pack.views) out.add(pack.views.bundle.hash).add(pack.views.atlas.hash);
   for (const m of [pack.posters, pack.fallback2d ?? {}])
     for (const f of Object.values(m)) if (f) out.add(f.hash);
   return out;

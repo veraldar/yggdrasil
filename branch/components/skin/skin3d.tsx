@@ -13,6 +13,7 @@ import { VantaPlayer } from '@/lib/skin3d/player';
 import { type ClipLib, type Route, clipLib, route } from '@/lib/skin3d/router';
 import { type Timeline, frameAt, oneHot, timeline } from '@/lib/skin3d/scheduler';
 import type { Chain, SkinState } from '@/lib/skin3d/types';
+import type { ViewsBundle } from '@/lib/skin3d/views';
 import type { Tick } from '@/lib/skin/mood-queue';
 import type { SkinHost } from './skin-host';
 
@@ -85,7 +86,7 @@ export default function Skin3D(props: Skin3DProps) {
         `first_paint_ms=${t?.posterMs ?? 'none'}`,
         s ? `fps_med=${s.fps_med} fps_p5=${s.fps_p5} frames=${s.frames}` : '',
         s
-          ? `gpu="${s.gpu.replace(/"/g, "'")}" tex_mb=${s.tex_mb} tris=${s.triangles} calls=${s.draw_calls}`
+          ? `gpu="${s.gpu.replace(/"/g, "'")}" tex_mb=${s.tex_mb}${s.views_mb != null ? ` views_mb=${s.views_mb}` : ''} tris=${s.triangles} calls=${s.draw_calls}`
           : '',
         `dpr=${typeof devicePixelRatio === 'number' ? Math.min(devicePixelRatio, 2) : 1}`,
         `pack=${packHash.slice(0, 8)} model_kb=${pack.model.bytes >> 10}`,
@@ -194,6 +195,24 @@ export default function Skin3D(props: Skin3DProps) {
       await p.load(packUrl(pack.model), { signal: ac.signal });
       if (disposed || fell) return;
       const known = new Set(p.describe().expressions);
+      if (pack.views) {
+        // the drawn views on the head and hair; without them the model's own textures show
+        try {
+          const [bundle, atlas] = await Promise.all([
+            fetch(packUrl(pack.views.bundle), { signal: ac.signal }).then((r) => r.json()),
+            fetch(packUrl(pack.views.atlas), { signal: ac.signal })
+              .then((r) => r.blob())
+              .then((b) =>
+                createImageBitmap(b, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' })
+              ),
+          ]);
+          if (disposed || fell) return;
+          p.setViews(bundle as ViewsBundle, atlas);
+        } catch (e) {
+          if (disposed || fell) return;
+          diag('views', String((e as Error)?.message || e).slice(0, 80));
+        }
+      }
       p.setPose(pack.view?.pose ?? 'apose');
       p.setLook(pack.view?.look ?? null);
       p.settleSprings();

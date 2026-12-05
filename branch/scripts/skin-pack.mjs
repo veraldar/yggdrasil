@@ -10,7 +10,8 @@
 //   { "skin": "vanta3d", "version": "2026-12-05.1", "model": "vanta.vrm",
 //     "clips": { "file": "clips.json", "names": { "loop:idle": "idle", "enter:work": "…" }, "durations": { … } },
 //     "posters": { "idle": "poster-idle.webp", … }, "fallback2d": { "idle": "loop-idle.webp", … },
-//     "expressions": { "calm": { "neutral": 1 }, … }, "mouth": "aa", "view": { "pose": { "apose_deg": 70 } } }
+//     "expressions": { "calm": { "neutral": 1 }, … }, "mouth": "aa", "view": { "pose": { "apose_deg": 70 } },
+//     "views": { "bundle": "views.bundle.json", "atlas": "views.atlas.webp" } }   ← the drawn views (optional)
 // Every file goes up through the brain's piece upload (POST /file/upload, PUT pieces ≤ 1 MiB) into
 // data/files/blobs/<sha256>; the manifest (pack.json, the hashes) goes up the same way; then
 // PUT /root/skin {id, pack: <manifest sha256>} — loopback only, so run it on the root's own computer.
@@ -24,7 +25,13 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 await import(path.join(HERE, '..', 'lib', 'skin3d', '_hooks.mjs'));
 const { validatePack } = await import(path.join(HERE, '..', 'lib', 'skin3d', 'pack.ts'));
 
-export const BUDGET = { model: 2.5 * 1024 * 1024, clips: 400 * 1024, poster: 60 * 1024 };
+export const BUDGET = {
+  model: 2.5 * 1024 * 1024,
+  clips: 400 * 1024,
+  poster: 60 * 1024,
+  viewsBundle: 64 * 1024,
+  viewsAtlas: 1.5 * 1024 * 1024,
+};
 const MIME = {
   '.vrm': 'model/gltf-binary',
   '.glb': 'model/gltf-binary',
@@ -87,6 +94,13 @@ export function planPack(srcFile, { over = false } = {}) {
   }
   for (const [s, rel] of Object.entries(src.posters ?? {}))
     manifest.posters[s] = add(rel, `posters.${s}`, BUDGET.poster);
+  if (src.views) {
+    // the drawn views (view-dependent texturing): the bundle (matrices, atlas rects) and its atlas image
+    manifest.views = {
+      bundle: add(src.views.bundle, 'views.bundle', BUDGET.viewsBundle),
+      atlas: add(src.views.atlas, 'views.atlas', BUDGET.viewsAtlas),
+    };
+  }
   if (src.fallback2d) {
     manifest.fallback2d = {};
     for (const [s, rel] of Object.entries(src.fallback2d))

@@ -29,6 +29,7 @@ import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.j
 import { type GLTF, GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { type VRM, VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
 import { cellSwapNames } from './cells';
+import { type AtlasSource, type ViewsBundle, type ViewsHandle, installViews } from './views';
 
 export type LightSpec = {
   space: 'camera' | 'world';
@@ -55,6 +56,8 @@ export type PlayerStats = {
   frames: number;
   gpu: string;
   tex_mb: number;
+  /** the drawn views' atlas + depth maps (view-dependent texturing), when a pack has them */
+  views_mb: number | null;
   draw_calls: number;
   triangles: number;
 };
@@ -101,6 +104,8 @@ export class VantaPlayer {
   vrm: VRM | null = null;
   /** expressions made binary because they swap face cells (cells.ts) */
   cellSwaps: string[] = [];
+  /** view-dependent texturing (views.ts), when the pack has drawn views */
+  views: ViewsHandle | null = null;
   mixer: AnimationMixer | null = null;
   action: AnimationAction | null = null;
   springs = true;
@@ -215,12 +220,14 @@ export class VantaPlayer {
       springJoints: vrm.springBoneManager ? vrm.springBoneManager.joints.size : 0,
       materials: (vrm.materials ?? []).map((m) => m.name),
       cellSwaps: this.cellSwaps,
+      views: this.views?.info ?? null,
     };
   }
 
   unload() {
     if (!this.vrm) return;
     this.stopClip();
+    this.clearViews();
     this.scene.remove(this.vrm.scene);
     VRMUtils.deepDispose(this.vrm.scene);
     this.vrm = null;
@@ -503,8 +510,22 @@ export class VantaPlayer {
     }
   }
 
+  /** The drawings on the head and hair (views.ts). Returns what it set up. */
+  setViews(bundle: ViewsBundle, atlas: AtlasSource) {
+    this.clearViews();
+    this.views = installViews(this, bundle, atlas, forEachWorldVertex);
+    this.markActive();
+    return this.views.info;
+  }
+
+  clearViews() {
+    this.views?.dispose();
+    this.views = null;
+  }
+
   render(camera: Camera = this.camera) {
     this.syncLight();
+    this.views?.sync(camera);
     this.renderer.render(this.scene, camera);
   }
 
@@ -578,7 +599,9 @@ export class VantaPlayer {
       fps_p5: fps(q(0.95)), // the worst 5 % of frames
       frames: f.length,
       gpu: gpuName(this.renderer),
-      tex_mb: Math.round(estimateTextureBytes(this.scene) / 1e5) / 10,
+      tex_mb:
+        Math.round((estimateTextureBytes(this.scene) + (this.views?.gpuBytes ?? 0)) / 1e5) / 10,
+      views_mb: this.views ? Math.round(this.views.gpuBytes / 1e5) / 10 : null,
       draw_calls: this.renderer.info.render.calls,
       triangles: this.renderer.info.render.triangles,
     };

@@ -11,6 +11,9 @@ import { expect, test } from '@playwright/test';
  *  The pack (SKIN3D_PACK) is private: the owner's art never enters this repo. */
 const BRAIN = process.env.SKIN3D_BRAIN_URL || 'http://127.0.0.1:4271';
 const PACK = process.env.SKIN3D_PACK || '';
+/** a pack with drawn views (view-dependent texturing): the private repo's tools/testpack-vdt.mjs — a
+ *  synthetic sphere whose front drawing is red and side drawing blue */
+const VDT_PACK = process.env.SKIN3D_VDT_PACK || '';
 const pack = (...a: string[]) =>
   execFileSync(
     process.execPath,
@@ -116,6 +119,56 @@ test('a pack installed: poster first, then the 3D fades in; diag line; SW cache;
   await page.goto('/skin');
   await expect(page.getByTestId('skin-none')).toBeVisible();
   await expect(page.getByTestId('skin-slot')).toHaveCount(0);
+});
+
+test('a pack with drawn views: the head wears the drawings (VDT), views_mb on the diag line, SW keeps them', async ({
+  page,
+}) => {
+  test.skip(!VDT_PACK, 'SKIN3D_VDT_PACK not set (tools/testpack-vdt.mjs in the private repo)');
+  const out = pack('install', VDT_PACK, '--over-budget');
+  const manifest = /manifest ([a-f0-9]{64})/.exec(out)![1];
+  const m = await (await page.request.get(`/api/file/${manifest}?mime=application/json`)).json();
+  expect(m.views.atlas.mime).toBe('image/webp');
+  await page.goto('/skin');
+  const slot = page.getByTestId('skin-slot');
+  await expect(slot).toHaveAttribute('data-skin', 'live', { timeout: 120_000 });
+  await page.waitForTimeout(500);
+  // the canvas centre: the sphere seen from the front wears the front drawing (red), not its grey
+  const shot = (await page.getByTestId('skin3d-canvas').screenshot()).toString('base64');
+  const rgb = await page.evaluate(async (b64) => {
+    const img = new Image();
+    img.src = `data:image/png;base64,${b64}`;
+    await img.decode();
+    const c = document.createElement('canvas');
+    c.width = img.width;
+    c.height = img.height;
+    const g = c.getContext('2d')!;
+    g.drawImage(img, 0, 0);
+    return [...g.getImageData(img.width >> 1, img.height >> 1, 1, 1).data.slice(0, 3)];
+  }, shot);
+  test.info().annotations.push({ type: 'centre rgb', description: rgb.join(',') });
+  expect(rgb[0]).toBeGreaterThan(200);
+  expect(rgb[1]).toBeLessThan(40);
+  expect(rgb[2]).toBeLessThan(60);
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  const line = await page.evaluate(() =>
+    (JSON.parse(localStorage.getItem('oz-diag') || '[]') as { kind: string; msg: string }[])
+      .filter((e) => e.kind === 'skin3d')
+      .map((e) => e.msg)
+      .join('\n')
+  );
+  test.info().annotations.push({ type: 'skin3d', description: line });
+  expect(line).toMatch(/views_mb=[\d.]+/);
+  expect(line).not.toMatch(/^views /m);
+  const cached = await page.evaluate(async () =>
+    (await (await caches.open('ygg-skin-v1')).keys()).map((r) => r.url)
+  );
+  expect(cached.some((u) => u.includes(m.views.atlas.hash))).toBe(true);
+  expect(cached.some((u) => u.includes(m.views.bundle.hash))).toBe(true);
+  pack('off');
 });
 
 test('a session in text mode is untouched even with a pack installed: no slot, no skin request', async ({

@@ -98,3 +98,21 @@ test('session → body: error > file in > file out > work > done > idle, with ho
   assert.equal(nextChangeIn({ busy: false, doneAt: now - 500, inAt: now - 2000, now }), 500);
   assert.equal(nextChangeIn({ busy: false, now }), null);
 });
+
+test('views: bundle (json) + atlas (image), capped, kept in the SW cache', () => {
+  const p = {
+    ...good(),
+    views: { bundle: f('e', 4000, 'application/json'), atlas: f('9', 900_000) },
+  };
+  assert.deepEqual(validatePack(p).errors, []);
+  assert.ok(packHashes(p, h('0')).has(h('e')) && packHashes(p, h('0')).has(h('9')));
+  const bad = {
+    ...good(),
+    views: { bundle: f('e', 4000, 'image/webp'), atlas: f('9', CAPS.viewsAtlas + 1) },
+  };
+  const e = validatePack(bad).errors;
+  assert.ok(
+    e.some((x) => x.startsWith('views.bundle.mime')) && e.some((x) => x.startsWith('views.atlas:'))
+  );
+  assert.ok(validatePack({ ...good(), views: 'x' }).errors.includes('views: {bundle, atlas}'));
+});
