@@ -423,6 +423,15 @@ tailnet_back() {
   wait_http http://127.0.0.1:8101/api/build && echo "rc-preview-pwa back on :8101"
 }
 
+# one line per switch in $LOGS/deploys.jsonl: when `current` moved (switch_ms) and when the units
+# answered the health check again (up_ms, now). The release check (trunk-report.py) cuts every
+# switch→up out of the hours it compares: requests refused while units restart are no regression.
+deploy_record() {
+  local id=$1 switch_ms=$2 ok=$3 what=$4
+  mkdir -p "$LOGS" 2>/dev/null || true
+  printf '{"id":"%s","switch_ms":%s,"up_ms":%s,"ok":%s,"what":"%s"}\n' "$id" "$switch_ms" "$(date +%s%3N)" "$ok" "$what" >>"$LOGS/deploys.jsonl" || true
+}
+
 # a new release behind every hub unit that is running: `current` moves, the units restart, and if
 # an app does not answer `current` goes back (the brain is preview-up.sh's, until stage B)
 deploy() {
@@ -468,12 +477,15 @@ deploy() {
     fi
     for u in $running; do systemctl --user restart "$u" || true; done
     health || echo "!! the previous release does not pass the health check either"
+    deploy_record "$id" "$t_deploy" false "deploy failed, back to ${prev##*/}:$running"
     exit 1
   fi
+  deploy_record "$id" "$t_deploy" true "deploy:$running"
   echo "== deploy $id: done"
-  # the release check (report only): its first 15 minutes against the hour before, into MAIN's inbox
+  # the release check (report only): its first hour after the units answered again against the
+  # hour before the switch, into MAIN's inbox
   if [ -f "$HUB/current/scripts/trunk-report.py" ]; then
-    systemd-run --user -q --on-active=16min --unit="hub-trunk-release-check-$(date +%s)" \
+    systemd-run --user -q --on-active=62min --unit="hub-trunk-release-check-$(date +%s)" \
       /usr/bin/python3 "$HUB/current/scripts/trunk-report.py" release-check "$id" "$t_deploy" --post || true
   fi
   status || true
@@ -516,12 +528,15 @@ rollback() {
   [ -s "$bk/sessions.tgz" ] || die "no sessions.tgz in $bk"
   detach rollback "$id" "$bk"
   ln -sfn "$HUB/releases/$id" "$HUB/current"
+  local t_switch
+  t_switch=$(date +%s%3N)
   render
   systemctl --user stop 'hub-trunk-release-check-*.timer' 2>/dev/null || true
   systemctl --user stop hub-brain
   restore_data "$bk" || { echo "!! data not restored: hub-brain stays stopped — look at $PV/data"; exit 1; }
   for u in $ALL hub-wg; do systemctl --user is-enabled -q "$u" 2>/dev/null && systemctl --user restart "$u"; done
   health || echo "!! the health check fails on $id too"
+  deploy_record "$id" "$t_switch" true "rollback"
   echo "== rollback to $id: done"
   status || true
 }

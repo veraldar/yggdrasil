@@ -14,8 +14,9 @@ revocations, cuts …). This script only reads them:
                                     down > 2 min, a stolen refresh token, a revocation that took
                                     > 5 s to cut → one line in MAIN's inbox (once per incident)
   release-check <id> <deploy_ms> [--post]
-                                    15 min after a deploy vs the hour before it (report only;
-                                    first byte = your devices' requests, route by route)
+                                    the hour after a deploy answered again vs the hour before it
+                                    (report only; restarts cut out; first byte = your devices'
+                                    requests, route by route; counts an hour's, never × 4)
   json [--day …]                    the day's numbers as JSON (for MAIN or a test)
 
 Posts to MAIN are automation posts (meta.auto): filed in its inbox, never a transcript turn —
@@ -46,6 +47,26 @@ FB_MIN_N = 20
 FB_MIN_MS = 100
 # a refresh at most this late (s) was a page in use meeting the expiry; later = the phone came back
 LATE_IN_USE_S = 60
+# release-check: the hour after a release against the hour before it. 12-05 (20261205-1758) read
+# "5xx per hour: 1 → 12": 2 × 502 in the second the app units restarted plus 1 phone diag ping
+# that never got its answer (the phone slept), × 4 from 15 minutes. Now the hour after starts when
+# the deploy's health check passed (deploys.jsonl, written by hub-units.sh) + RC_SETTLE_MS, every
+# deploy's restart is cut out of both hours, the counts are an hour's (no × 4), "no answer" is its
+# own row, and a count is worse when the hour after holds at least RC_MIN_<kind> of them and 1.5×
+# the hour before (the owner's devices see 0–2 real 5xx and 0–6 no-answers an hour, 11-23..12-05).
+DEPLOYS = os.environ.get("TRUNK_DEPLOYS") or f"{HOME}/.local/share/yggdrasil/hub/logs/deploys.jsonl"
+RC_HOUR_MS = 3600_000
+RC_SETTLE_MS = 10_000
+# no record of when the deploy answered again: brain deploys answered 63–70 s after the switch
+# (once 155 s), app-only ones 2–3 s
+RC_SETTLE_FALLBACK_MS = 180_000
+# a window another deploy cut shorter than this: its counts are not compared (no extrapolation)
+RC_MIN_SPAN_MS = 30 * 60_000
+RC_FIRST_BYTE_MS = 15 * 60_000
+RC_MIN_5XX = 3
+RC_MIN_NO_ANSWER = 10
+RC_MIN_PROBE_FAIL = 2
+RC_MIN_DTLS = 3
 
 
 # ---------------------------------------------------------------- reading -------------------
@@ -143,9 +164,11 @@ def hist_typical(lines, name, proc=None):
 
 # ---------------------------------------------------------------- the day's numbers ---------
 
-def analyze(obs, start, end):
-    mins = read_lines(obs, "min", start, end)
-    evs = read_lines(obs, "events", start, end)
+def analyze(obs, start, end, skip=()):
+    """The numbers of [start, end), less every [from, to) in `skip` (release-check: restarts)."""
+    out = lambda v: any(a <= v.get("ts", 0) < b for a, b in skip)
+    mins = [l for l in read_lines(obs, "min", start, end) if not out(l)]
+    evs = [e for e in read_lines(obs, "events", start, end) if not out(e)]
     k = lambda kind: [e for e in evs if e.get("kind") == kind]
     br = [l for l in mins if l["_proc"] == "bridge"]
     ap = [l for l in mins if l["_proc"] == "ap"]
@@ -220,7 +243,10 @@ def analyze(obs, start, end):
     tt = [v for vals in own.values() for v in vals]
     R["ttfb"] = {"p50": pct(tt, 50), "p95": pct(tt, 95), "n": len(tt),
                  "routes": {r: {"n": len(v), "p95": pct(v, 95)} for r, v in own.items()}}
-    R["errors"] = {"5xx": sum(1 for s in streams if s.get("st", 0) >= 500 or s.get("st", 0) == 0), "4xx": sum(1 for s in streams if 400 <= s.get("st", 0) < 500)}
+    # a 5xx is an answer of 500 or more; "no answer" (st 0) is a stream that ended before any answer
+    # came: mostly the client leaving (the phone asleep, a page navigated away), sometimes a hang
+    R["errors"] = {"5xx": sum(1 for s in streams if s.get("st", 0) >= 500), "no_answer": sum(1 for s in streams if s.get("st", 0) == 0),
+                   "4xx": sum(1 for s in streams if 400 <= s.get("st", 0) < 500)}
     polling = sum(1 for s in streams if s.get("route") in ("api.session", "api.session.messages"))
     R["polling_pct"] = round(100 * polling / len(streams)) if streams else None
     R["per_hour"] = {"streams": [0] * 24, "dtls": [0] * 24, "probe_fail": [0] * 24}
@@ -438,8 +464,9 @@ def flags(R):
         red.append(f"a refresh token was used again after it was replaced (theft signal) — device {T['thefts'][0].get('device')} revoked")
     if T["revoke_cut_max"] is not None and T["revoke_cut_max"] > 5000:
         red.append(f"a revocation took {T['revoke_cut_max'] / 1000:.1f} s to cut (target ≤ 1.1 s)")
-    if R["errors"]["5xx"]:
-        amber.append(f"{R['errors']['5xx']} answers failed (5xx or no answer)")
+    failed = R["errors"]["5xx"] + R["errors"]["no_answer"]
+    if failed:
+        amber.append(f"{failed} answers failed (5xx or no answer)")
     downs = [d for d in R["link"]["downs"]]
     if downs:
         amber.append(f"the channel dropped {len(downs)}× ({', '.join(sorted({str(d['why']) for d in downs}))})")
@@ -800,10 +827,69 @@ def cmd_watch(a):
             post_main(line)
 
 
+def read_deploys(path):
+    """hub-units.sh's record of each deploy: {id, switch_ms, up_ms, …}, oldest first."""
+    out = []
+    try:
+        with open(path) as fh:
+            for raw in fh:
+                try:
+                    d = json.loads(raw)
+                except ValueError:
+                    continue
+                if isinstance(d, dict) and isinstance(d.get("switch_ms"), int):
+                    out.append(d)
+    except OSError:
+        pass
+    return sorted(out, key=lambda d: d["switch_ms"])
+
+
+def settled_at(d):
+    """When the traffic after deploy `d` counts: its health check passed, + RC_SETTLE_MS."""
+    up = d.get("up_ms")
+    return (up if isinstance(up, int) and up >= d["switch_ms"] else d["switch_ms"] + RC_SETTLE_FALLBACK_MS) + RC_SETTLE_MS
+
+
+def rc_windows(t, deploys, now):
+    """The windows of the release switched at `t`: (before, skip, after, bounce). before = the hour
+    before the switch, less every other deploy's restart in it (`skip`); after = the hour from when
+    this deploy answered again, up to the next release's switch (a deploy that failed and went back
+    is a restart in it, skipped too); bounce = this deploy's own restart [t, settled)."""
+    me = next((d for d in deploys if d["switch_ms"] == t), {"switch_ms": t})
+    settle = settled_at(me)
+    b0, a0, a1 = t - RC_HOUR_MS, settle, settle + RC_HOUR_MS
+    skip = []
+    for d in deploys:
+        if d is me or d["switch_ms"] == t:
+            continue
+        x0, x1 = d["switch_ms"], settled_at(d)
+        if x1 > b0 and x0 < t:
+            skip.append((max(x0, b0), min(x1, t)))  # an earlier restart: not in the baseline
+        elif a0 <= x0 < a1:
+            if d.get("ok") is False:
+                skip.append((x0, min(x1, a1)))  # a newer release that went back to this one
+            else:
+                a1 = x0  # the next release took over: this one's hour ends there
+    return (b0, t), skip, (a0, max(a0, min(a1, now))), (t, settle)
+
+
+def span(w, skip):
+    """How long [w) is, less what `skip` takes out of it."""
+    return (w[1] - w[0]) - sum(max(0, min(b, w[1]) - max(a, w[0])) for a, b in skip)
+
+
 def cmd_release_check(a):
     t = int(a.deploy_ms)
-    before = analyze(a.obs, t - 3600_000, t)
-    after = analyze(a.obs, t, t + 15 * 60_000)
+    now = int(dt.datetime.now().timestamp() * 1000)
+    (b0, b1), skip, (a0, a1), (x0, x1) = rc_windows(t, read_deploys(a.deploys), now)
+    before = analyze(a.obs, b0, b1, skip)
+    after = analyze(a.obs, a0, a1, skip)
+    bounce = analyze(a.obs, x0, x1)
+    # first byte keeps its window as it was: the first 15 minutes from the switch. Over the hour
+    # more routes pass FB_MIN_N (catch-alls like api.other, whose p95 follows their own mix), and
+    # moved 76 s past a brain restart the window caught a gallery's burst of 14 artifact loads —
+    # replay of 49 deploys (11-23..12-05): 4 and 1 new first-byte flags, none a regression
+    early = analyze(a.obs, t, t + RC_FIRST_BYTE_MS)
     if before["minutes"]["bridge"] < 30:
         line = (f"[trunk] release {a.release}: no baseline to compare with (the meter has "
                 f"{before['minutes']['bridge']} minutes from the hour before it) — report only")
@@ -811,9 +897,6 @@ def cmd_release_check(a):
         if a.post:
             post_main(line)
         return
-
-    def per_min(R, key):
-        return R[key]
 
     rows = []
     worse = []
@@ -828,7 +911,7 @@ def cmd_release_check(a):
     # transcript polls reads "2× slower" with every route as fast as before. A route is compared
     # when both windows hold FB_MIN_N of its requests; it is worse when its p95 is 1.5× AND
     # FB_MIN_MS slower (a p95 of a few dozen requests moves tens of ms on its own).
-    bt, at = before["ttfb"], after["ttfb"]
+    bt, at = before["ttfb"], early["ttfb"]
     both = sorted((r for r, v in bt["routes"].items() if v["n"] >= FB_MIN_N and at["routes"].get(r, {}).get("n", 0) >= FB_MIN_N),
                   key=lambda r: -at["routes"][r]["n"])
     pair = lambda r: f"{r} {ms_s(bt['routes'][r]['p95'])} → {ms_s(at['routes'][r]['p95'])}"
@@ -839,11 +922,33 @@ def cmd_release_check(a):
                 + ")")
     if slower:
         worse.append("first byte p95 (" + ", ".join(pair(r) for r in slower) + ")")
-    cmp("5xx per hour", before["errors"]["5xx"], after["errors"]["5xx"] * 4)
-    cmp("failed test requests", before["probe"]["sent"] - before["probe"]["ok"], (after["probe"]["sent"] - after["probe"]["ok"]) * 4)
-    cmp("DTLS drops per hour", before["peers"]["dtls_drops"], after["peers"]["dtls_drops"] * 4)
+
+    # counts: an hour's against an hour's, never a short window multiplied up. Worse = at least
+    # `least` of them after AND 1.5× the hour before (per hour, when another deploy cut a window).
+    span_b, span_a = span((b0, b1), skip), span((a0, a1), skip)
+    full = min(span_b, span_a) >= RC_HOUR_MS - 2 * 60_000  # an hour, less a restart or two: "per hour"
+
+    def count(label, b, x, least):
+        if full:
+            rows.append(f"{label} per hour: {b} → {x}")
+        else:
+            rows.append(f"{label}: {b} in {round(span_b / 60_000)} min → {x} in {round(span_a / 60_000)} min")
+        if span_a < RC_MIN_SPAN_MS:
+            return  # cut short by the next release: told, not compared
+        if x >= least and x / span_a > 1.5 * b / span_b:
+            worse.append(label)
+
+    count("5xx", before["errors"]["5xx"], after["errors"]["5xx"], RC_MIN_5XX)
+    count("no answer (the client left first)", before["errors"]["no_answer"], after["errors"]["no_answer"], RC_MIN_NO_ANSWER)
+    count("failed test requests", before["probe"]["sent"] - before["probe"]["ok"], after["probe"]["sent"] - after["probe"]["ok"], RC_MIN_PROBE_FAIL)
+    count("DTLS drops", before["peers"]["dtls_drops"], after["peers"]["dtls_drops"], RC_MIN_DTLS)
     cmp("revoke → cut max", before["tokens"]["revoke_cut_max"], after["tokens"]["revoke_cut_max"], fmt=ms_s)
-    verdict = ("! worse after release " + a.release + ": " + ", ".join(worse)) if worse else ("✓ release " + a.release + ": no worse in its first 15 minutes")
+    restart = bounce["errors"]["5xx"] + bounce["errors"]["no_answer"]
+    rows.append(f"its first {(x1 - x0) / 1000:.0f} s (the units restarting, not counted): {restart} failed")
+    if span_a < RC_MIN_SPAN_MS:
+        rows.append(f"the next release came {round((a1 - x0) / 60_000)} min later: counts not compared")
+    when = "first hour" if a1 - a0 >= RC_HOUR_MS else f"first {round((a1 - a0) / 60_000)} minutes"
+    verdict = ("! worse after release " + a.release + ": " + ", ".join(worse)) if worse else ("✓ release " + a.release + f": no worse in its {when}")
     line = f"[trunk] {verdict} ({'; '.join(rows)}) — report only"
     print(line)
     if a.post:
@@ -854,6 +959,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--obs", default=OBS)
     ap.add_argument("--out", default=ART)
+    ap.add_argument("--deploys", default=DEPLOYS, help="hub-units.sh's deploy record (release-check)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     d = sub.add_parser("day")
     d.add_argument("--day")

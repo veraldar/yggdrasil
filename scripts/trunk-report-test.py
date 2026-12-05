@@ -52,7 +52,7 @@ def obs_dir(tmp, streams):
     os.makedirs(d, exist_ok=True)
     day = dt.datetime.fromtimestamp(DEPLOY / 1000, dt.timezone.utc).date().isoformat()
     with open(os.path.join(d, f"bridge-min-{day}.jsonl"), "w") as f:  # the meter's minutes: a baseline exists
-        for m in range(-60, 15):
+        for m in range(-60, 63):
             f.write(json.dumps({"ts": DEPLOY + m * 60_000, "c": {}, "g": {"link": 1}, "h": {}}) + "\n")
     with open(os.path.join(d, f"bridge-events-{day}.jsonl"), "w") as f:
         for s in sorted(streams, key=lambda s: s["ts"]):
@@ -61,10 +61,19 @@ def obs_dir(tmp, streams):
     return d
 
 
-def release_check(streams):
+UP = DEPLOY + 2500  # an app-only deploy answers its health check ~2.5 s after the switch
+REC = [{"id": "test-rel", "switch_ms": DEPLOY, "up_ms": UP, "ok": True}]
+
+
+def release_check(streams, deploys=REC):
+    """`deploys` = hub-units.sh's deploys.jsonl (None: no file at all, an older hub-units.sh)."""
     with tempfile.TemporaryDirectory() as tmp:
         d = obs_dir(tmp, streams)
-        r = subprocess.run([sys.executable, "-I", TOOL, "--obs", d, "--out", os.path.join(tmp, "art"),
+        rec = os.path.join(tmp, "deploys.jsonl")
+        if deploys is not None:
+            with open(rec, "w") as f:
+                f.write("".join(json.dumps(x) + "\n" for x in deploys))
+        r = subprocess.run([sys.executable, "-I", TOOL, "--obs", d, "--out", os.path.join(tmp, "art"), "--deploys", rec,
                             "release-check", "test-rel", str(DEPLOY)], capture_output=True, text=True, timeout=60)
         return (r.stdout + r.stderr).strip()
 
@@ -107,6 +116,110 @@ out = release_check(owner(rng, *BEFORE, busy) + refusals(rng, *BEFORE, 1170, 429
                     + owner(rng, *AFTER, {"api.diag": 3, "api.session.messages": 4}, slow=3.0))
 check("too few of the owner's requests after it: not compared, not flagged",
       out.startswith("[trunk] ✓") and "no route with 20+" in out, out)
+
+# ---- failed answers (12-05, release 20261205-1758 read "5xx per hour: 1 → 12": 2 × 502 in the
+# second the app units restarted + 1 diag ping a sleeping phone never read, × 4 from 15 minutes)
+
+def failed(ts, st, route="api.artifact", ms=0, via="tunnel", device=DEV):
+    """A stream that failed: st ≥ 500 = answered with an error, st 0 = ended before any answer."""
+    return {"kind": "stream", "via": via, "route": route, "target": "app", "st": st, "in": 0, "out": 0,
+            "ttfb_ms": 0, "ms": ms, "gate": "ok", "device": device, "ts": ts}
+
+
+MINUTE = 60_000
+HOUR_AFTER = (UP + 10_000, UP + 10_000 + 3600_000)
+calm = lambda rng: owner(rng, *BEFORE, quiet) + owner(rng, *HOUR_AFTER, quiet)
+
+# 6. the 12-05 hour as the meter wrote it
+rng = random.Random(6)
+s = calm(rng) + [failed(DEPLOY - 7 * MINUTE, 0, ms=3443, via="edge"),          # the hour before: 1 no answer
+                 failed(DEPLOY + 881, 502), failed(DEPLOY + 881, 502),         # the restart second
+                 failed(DEPLOY + 7 * MINUTE, 0, route="api.diag", ms=63917)]  # the phone slept
+out = release_check(s)
+check("12-05: 2 × 502 while the app restarted + 1 phone asleep is no worse", out.startswith("[trunk] ✓"), out)
+check("…the restart's failures are told, not counted", "(the units restarting, not counted): 2 failed" in out
+      and "5xx per hour: 0 → 0" in out, out)
+check("…'no answer' is its own row, never a 5xx", "no answer (the client left first) per hour: 1 → 1" in out, out)
+check("…an hour against an hour, never × 4", "first hour" in out and "→ 12" not in out, out)
+out = release_check(s, None)
+check("no deploy record (an older hub-units.sh): the restart second is still skipped", out.startswith("[trunk] ✓"), out)
+
+# 7. a brain deploy: the app answers 503 (draining) and 502 while the brain restarts (~65 s)
+REC_BRAIN = [{"id": "test-rel", "switch_ms": DEPLOY, "up_ms": DEPLOY + 65_000, "ok": True}]
+rng = random.Random(7)
+restart = [failed(DEPLOY + i * 2000, 503 if i % 2 else 502, route="api.session.messages") for i in range(30)]
+out = release_check(calm(rng) + restart, REC_BRAIN)
+check("a brain restart's 30 × 502/503 (before it answered again) are no regression", out.startswith("[trunk] ✓"), out)
+
+# 8. real regressions stay loud
+rng = random.Random(8)
+late = [failed(DEPLOY + 2 * MINUTE + i * MINUTE, 503, route="api.session.messages") for i in range(30)]
+out = release_check(calm(rng) + late, REC_BRAIN)
+check("the same 30 × 503 AFTER the deploy answered again: worse", "! worse after release test-rel: 5xx" in out
+      and "5xx per hour: 0 → 30" in out, out)
+rng = random.Random(81)
+three = [failed(UP + (10 + 15 * i) * MINUTE, 500, route="api.artifact") for i in range(3)]
+out = release_check(calm(rng) + three)
+check("three real 500s in the hour after, none before: worse", "! worse after release test-rel: 5xx" in out, out)
+rng = random.Random(82)
+out = release_check(calm(rng) + three[:2])
+check("…two: below the floor (the owner's devices see 0–2 an hour), not flagged", out.startswith("[trunk] ✓")
+      and "5xx per hour: 0 → 2" in out, out)
+rng = random.Random(83)
+already = [failed(DEPLOY - (5 + 10 * i) * MINUTE, 500) for i in range(4)] + [failed(UP + (5 + 10 * i) * MINUTE, 500) for i in range(5)]
+out = release_check(calm(rng) + already)
+check("5 after against 4 before (not 1.5×): not flagged", out.startswith("[trunk] ✓") and "5xx per hour: 4 → 5" in out, out)
+rng = random.Random(84)
+hang = [failed(DEPLOY - 30 * MINUTE, 0, ms=40_000), failed(DEPLOY - 10 * MINUTE, 0, ms=40_000)] \
+    + [failed(UP + MINUTE + i * 2 * MINUTE, 0, route="api.session.messages", ms=60_000) for i in range(25)]
+out = release_check(calm(rng) + hang)
+check("a release whose answers never come (25 no-answers against 2): worse, as 'no answer'",
+      "! worse after release test-rel: no answer" in out and "5xx" not in out.split("(")[0], out)
+
+# 9. the next release 20 minutes later: this one's counts are told, not compared, never × 3
+REC2 = REC + [{"id": "next", "switch_ms": DEPLOY + 20 * MINUTE, "up_ms": DEPLOY + 20 * MINUTE + 2500, "ok": True}]
+rng = random.Random(9)
+out = release_check(calm(rng) + [failed(DEPLOY + 5 * MINUTE + i * 1000, 500) for i in range(2)]
+                    + [failed(DEPLOY + 20 * MINUTE + 900, 502)] * 2, REC2)
+check("replaced after 20 min: counts told, not compared", out.startswith("[trunk] ✓") and "counts not compared" in out
+      and "5xx: 0 in 60 min → 2 in 20 min" in out, out)
+
+# 10. an earlier release's restart inside the hour before is cut out of the baseline
+REC0 = [{"id": "prev", "switch_ms": DEPLOY - 40 * MINUTE, "up_ms": DEPLOY - 40 * MINUTE + 65_000, "ok": True}] + REC
+rng = random.Random(10)
+prev_restart = [failed(DEPLOY - 40 * MINUTE + i * 2000, 503) for i in range(30)]
+out = release_check(calm(rng) + prev_restart + three, REC0)
+check("an earlier restart's 30 × 503 do not raise the baseline: 3 real 500s after are still worse",
+      "! worse after release test-rel: 5xx" in out and "5xx per hour: 0 → 3" in out, out)
+# …and a release 4 minutes after the one before still has its hour before (11-23 1538 → 1639)
+REC4 = [{"id": "prev", "switch_ms": DEPLOY - 4 * MINUTE, "up_ms": DEPLOY - 4 * MINUTE + 2500, "ok": True}] + REC
+rng = random.Random(101)
+out = release_check(calm(rng) + three, REC4)
+check("a release 4 min after the one before: compared against the hour before, less that restart",
+      "no baseline" not in out and "! worse after release test-rel: 5xx" in out, out)
+
+# 12. a newer release that failed and went back to this one is a restart inside its hour, not its end
+REC_BACK = REC + [{"id": "newer", "switch_ms": DEPLOY + 30 * MINUTE, "up_ms": DEPLOY + 31 * MINUTE, "ok": False}]
+rng = random.Random(12)
+back = [failed(DEPLOY + 30 * MINUTE + i * 2000, 502) for i in range(20)]
+out = release_check(calm(rng) + back, REC_BACK)
+check("a newer release that failed and came back: its restart skipped, this one's hour still whole",
+      out.startswith("[trunk] ✓") and "first hour" in out and "5xx per hour: 0 → 0" in out, out)
+out = release_check(calm(rng) + back + three, REC_BACK)
+check("…and a real rise in that hour is still worse", "! worse after release test-rel: 5xx" in out, out)
+
+# 11. hub-units.sh writes the record this script reads (the same fields, one JSON line per switch)
+with tempfile.TemporaryDirectory() as tmp:
+    fn = subprocess.run(["sed", "-n", "/^deploy_record()/,/^}/p", os.path.join(HERE, "hub-units.sh")], capture_output=True, text=True).stdout
+    subprocess.run(["bash", "-c", fn + '\nset -euo pipefail; LOGS="$1"; deploy_record 20261205-1758-f33c52c7 1796489891182 true "deploy: hub-app hub-app-tailnet"',
+                    "_", tmp], check=True, timeout=10)
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("trunk_report", TOOL)
+    tr = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tr)
+    got = tr.read_deploys(os.path.join(tmp, "deploys.jsonl"))
+    check("hub-units.sh's deploy record is read back (id, switch, up)", len(got) == 1 and got[0]["id"] == "20261205-1758-f33c52c7"
+          and got[0]["switch_ms"] == 1796489891182 and isinstance(got[0]["up_ms"], int) and got[0]["up_ms"] > got[0]["switch_ms"], str(got))
 
 # ---- the day report: tokens and the phone channel (12-02: "20 refreshes came after the token had
 # expired" and "61 phone channel(s) cut for an expired token", both amber, both by design but 3)
