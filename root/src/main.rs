@@ -10423,7 +10423,7 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
     /// engine, model or old engine word a calling session names is ignored (said in the tool's answer
     /// and logged); when the role's engine is out its chain takes the turn; the owner's own picks (the
     /// app's POST /session, a session's engine switch, a role's settings) stay theirs.
-    /// The rig: a mock root upstream (records the models it serves), fake `agy` and `claude` that
+    /// The rig: a mock root upstream (records the models it serves a turn), fake `agy` and `claude` that
     /// answer, the roles of the owner's file, and MAIN to call `session_start` from.
     struct RoleRig {
         st: AppState,
@@ -10457,7 +10457,13 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
                 let sm = sm.clone();
                 async move {
                     let m = body["model"].as_str().unwrap_or_default().to_string();
-                    sm.lock().unwrap().push(m.clone());
+                    // `seen` = the turns the root served. The card digest of every finished child
+                    // turn goes to the root's model too, by design (tree.rs `digest`), and is no
+                    // turn: counted, it raced the turn under test (12-05 gate flake: a brief turn
+                    // that ended first had its digest land before "the root is out: not called").
+                    if body["messages"][0]["content"] != tree::DIGEST_SYSTEM {
+                        sm.lock().unwrap().push(m.clone());
+                    }
                     Json(json!({ "choices": [{ "message": { "role": "assistant", "content": format!("SERVED-BY-ROOT:{m}") } }] }))
                 }
             }),

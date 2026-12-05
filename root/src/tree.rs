@@ -1003,7 +1003,7 @@ pub fn snapshot(st: &AppState, caller: &str) -> String {
 
 // ── digest + inbox + wake ────────────────────────────────────────────────────
 
-const DIGEST_SYSTEM: &str = "You file a status card for a work session, for the manager above it. \
+pub(crate) const DIGEST_SYSTEM: &str = "You file a status card for a work session, for the manager above it. \
 Reply with ONLY one JSON object, no prose: {\"status\": \"done|working|blocked|failed\", \
 \"headline\": \"<=140 chars: what happened this turn, concrete (files, numbers, test results)\", \
 \"summary\": \"<=450 chars: where the session stands now — what exists, how it was verified, what is next\", \
