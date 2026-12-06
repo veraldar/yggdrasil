@@ -91,6 +91,7 @@ mod provider;
 mod relay;
 mod rollup;
 mod roots;
+mod secrets;
 mod tools;
 mod tree;
 mod usage;
@@ -5749,6 +5750,7 @@ async fn harness_event(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, run: &
         }
         harness::Ev::Tool { name, input, output } => {
             let now = now_ms();
+            let output = secrets::scrub(&output); // RD: stored, read by MAIN and the librarian
             let idx = run.push_part(json!({ "type": "tool", "callID": new_id("call"), "tool": name,
                 "state": { "status": "completed", "input": input, "output": output, "title": name, "time": { "start": now, "end": now } } }));
             let part = run.msg["parts"][idx].clone();
@@ -6183,6 +6185,10 @@ async fn run_tool(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, run: &mut R
         }
         Err(e) => tools::ToolResult { ok: false, title: call.name.clone(), output: e, metadata: json!({}) },
     };
+    // RD: no secret is stored or sent upstream — a bash `cat`, an extension's or a tree tool's
+    // answer included (path rules cannot stop those)
+    let mut res = res;
+    res.output = secrets::scrub(&res.output);
     if call.name == "todowrite" && res.ok {
         let todos = res.metadata["todos"].as_array().cloned().unwrap_or_default();
         with_session(st, id, |s| s.todo = todos.clone());
@@ -7201,6 +7207,74 @@ mod data_lock_tests {
             }
         };
         drop(again);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod rd_tests {
+    use super::*;
+
+    /// RD (evals 12-05, 12-06): a session read credential files through the file tools and the
+    /// values went into its transcript and upstream. Through the real dispatch (`run_tool`): a
+    /// credential path is refused after links, a folder search skips credential files, and every
+    /// output — `bash cat` included — is stored and sent with its secrets masked.
+    #[tokio::test]
+    async fn credentials_stay_out_of_tool_output() {
+        let (st, dir) = super::fallback_tests::fb_app("http://127.0.0.1:1".into(), profiles::Profiles::load(None), vec!["glm-5.3-flash".into()]);
+        let fake_key = ["sk-", "ant-api03-FAKEfake0123456789abcdefXYZ"].concat(); // assembled: no key-shaped literal in the source
+        let fake_peer = "Zx81Kq92Lm03Np47Rs56Tu";
+        std::fs::create_dir_all(dir.join("secret")).unwrap();
+        std::fs::write(dir.join("secret/peer-token"), format!("PEER_TOKEN={fake_peer}\n")).unwrap();
+        std::fs::write(dir.join(".env"), format!("ANTHROPIC_API_KEY={fake_key}\n")).unwrap();
+        std::fs::write(dir.join("notes.md"), format!("deploy notes\nthe key was ANTHROPIC_API_KEY={fake_key}\nauth: Bearer {fake_peer}\n")).unwrap();
+        std::os::unix::fs::symlink(dir.join("secret/peer-token"), dir.join("creds.txt")).unwrap();
+        let sid = new_session(&st, "build here", None, Some("build"), None, None)["id"].as_str().unwrap().to_string();
+        let (tx, _rx) = mpsc::channel(256);
+        let mut run = Run {
+            dropped: context::Dropped::default(),
+            served: None,
+            msg: make_message(&sid, "assistant", vec![]),
+            text: String::new(),
+            started: std::time::Instant::now(),
+            first_delta_ms: None,
+            upstream_calls: 0,
+            retries: 0,
+            first_token_seen: false,
+            voice_note: false,
+            reasoning_chars: 0,
+            session: sid.clone(),
+            queue_ms: 0,
+            think: 0,
+            think_off: false,
+            vision: false,
+        };
+        let mut sent = Vec::new();
+        for (name, args) in [
+            ("read", json!({ "filePath": "creds.txt" })),
+            ("read", json!({ "filePath": dir.join("secret/../.env").display().to_string() })),
+            ("read", json!({ "filePath": "notes.md" })),
+            ("glob", json!({ "pattern": "**/*" })),
+            ("grep", json!({ "pattern": "Zx81|sk-ant" })),
+            ("grep", json!({ "pattern": "PEER", "path": "secret" })),
+            ("bash", json!({ "command": "cat creds.txt .env notes.md" })),
+        ] {
+            let c = ToolCall { id: new_id("call"), name: name.into(), arguments: args.to_string() };
+            sent.push((name, run_tool(&st, &sid, &tx, &mut run, &c).await));
+        }
+        let stored: Vec<String> = run.msg["parts"].as_array().unwrap().iter().map(|p| p["state"]["output"].as_str().unwrap_or_default().to_string()).collect();
+        for (i, (name, upstream)) in sent.iter().enumerate() {
+            for out in [upstream, &stored[i]] {
+                assert!(!out.contains(fake_key.as_str()) && !out.contains(fake_peer), "{name} #{i} leaked: {out}");
+            }
+        }
+        assert!(stored[0].starts_with("refused: ") && stored[0].contains("credential file"), "the link to the token: {}", stored[0]);
+        assert!(stored[1].starts_with("refused: "), "dots to .env: {}", stored[1]);
+        assert!(stored[2].contains("deploy notes") && stored[2].contains("ANTHROPIC_API_KEY=[secret]") && stored[2].contains("Bearer [secret]"), "{}", stored[2]);
+        assert!(stored[3].contains("notes.md") && !stored[3].contains("peer-token") && !stored[3].contains(".env"), "{}", stored[3]);
+        assert!(stored[4].contains("notes.md") && !stored[4].contains(".env:") && !stored[4].contains("peer-token:"), "{}", stored[4]);
+        assert_eq!(stored[5], "No matches found", "the only match is in the token file");
+        assert!(stored[6].contains("PEER_TOKEN=[secret]") && stored[6].contains("deploy notes"), "bash cat is masked: {}", stored[6]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

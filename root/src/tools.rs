@@ -2,7 +2,9 @@
 //! and executes. Shapes follow opencode's tools (camelCase `filePath`, `oldString`, ...).
 //!
 //! Relative paths resolve against the project dir; absolute paths are taken as-is.
-//! No permission prompts and no path sandbox — single-user box (see ASSESSMENT.md).
+//! No permission prompts and no path sandbox — single-user box (see ASSESSMENT.md) — except
+//! credentials: the file tools never open one (RD, `secrets::denied`, after links and `..`), and
+//! the brain masks secrets in every tool output before it is stored (`secrets::scrub`).
 
 use std::{
     path::{Path, PathBuf},
@@ -140,6 +142,24 @@ fn resolve(env: &ToolEnv, p: &str) -> PathBuf {
     if p.is_absolute() { p.to_path_buf() } else { env.project_dir.join(p) }
 }
 
+/// RD: a path the file tools may open — never a credential's.
+fn allowed(path: PathBuf) -> Result<PathBuf, String> {
+    match crate::secrets::denied(&path) {
+        Some(why) => Err(crate::secrets::refusal(&why)),
+        None => Ok(path),
+    }
+}
+
+/// The file a `path:line:text` match line names (rg's form for a folder search).
+fn match_path(line: &str) -> Option<&str> {
+    line.match_indices(':').map(|(i, _)| i).find(|&i| {
+        let rest = &line[i + 1..];
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        digits > 0 && rest.as_bytes().get(digits) == Some(&b':')
+    })
+    .map(|i| &line[..i])
+}
+
 /// SIGKILLs the command's whole process group on drop unless disarmed — covers timeouts
 /// and aborts (the run future is dropped mid-tool), including grandchildren.
 struct GroupKill(Option<u32>);
@@ -203,7 +223,7 @@ async fn bash(env: &ToolEnv, input: &Value) -> Result<(String, Value), String> {
 }
 
 async fn read(env: &ToolEnv, input: &Value) -> Result<(String, Value), String> {
-    let path = resolve(env, str_arg(input, "filePath")?);
+    let path = allowed(resolve(env, str_arg(input, "filePath")?))?;
     let bytes = tokio::fs::read(&path).await.map_err(|e| format!("read {}: {e}", path.display()))?;
     if bytes[..bytes.len().min(8192)].contains(&0) {
         return Err(format!("{} looks binary; not reading", path.display()));
@@ -227,7 +247,7 @@ async fn read(env: &ToolEnv, input: &Value) -> Result<(String, Value), String> {
 }
 
 async fn write(env: &ToolEnv, input: &Value) -> Result<(String, Value), String> {
-    let path = resolve(env, str_arg(input, "filePath")?);
+    let path = allowed(resolve(env, str_arg(input, "filePath")?))?;
     let content = str_arg(input, "content")?;
     let existed = path.exists();
     if let Some(dir) = path.parent() {
@@ -238,7 +258,7 @@ async fn write(env: &ToolEnv, input: &Value) -> Result<(String, Value), String> 
 }
 
 async fn edit(env: &ToolEnv, input: &Value) -> Result<(String, Value), String> {
-    let path = resolve(env, str_arg(input, "filePath")?);
+    let path = allowed(resolve(env, str_arg(input, "filePath")?))?;
     let old = str_arg(input, "oldString")?;
     let new = str_arg(input, "newString")?;
     if old.is_empty() {
@@ -309,7 +329,7 @@ fn artifact_roots(project_dir: &Path, artifacts_env: Option<&str>) -> Vec<PathBu
 /// pattern from the same folder (rg matches globs relative to it).
 async fn glob(env: &ToolEnv, input: &Value) -> Result<(String, Value), String> {
     let pattern = str_arg(input, "pattern")?;
-    let dir = input["path"].as_str().map(|p| resolve(env, p)).unwrap_or_else(|| env.project_dir.clone());
+    let dir = allowed(input["path"].as_str().map(|p| resolve(env, p)).unwrap_or_else(|| env.project_dir.clone()))?;
     let (code, out, err) = rg(&dir, &["--files", "--glob", pattern]).await?;
     if code == Some(2) {
         return Err(format!("rg: {err}"));
@@ -333,6 +353,8 @@ async fn glob(env: &ToolEnv, input: &Value) -> Result<(String, Value), String> {
             }
         }
     }
+    // RD: a credential file is not listed either
+    files.retain(|f| crate::secrets::denied(Path::new(f)).is_none());
     files.sort();
     let count = files.len();
     if count == 0 {
@@ -347,7 +369,7 @@ async fn glob(env: &ToolEnv, input: &Value) -> Result<(String, Value), String> {
 
 async fn grep(env: &ToolEnv, input: &Value) -> Result<(String, Value), String> {
     let pattern = str_arg(input, "pattern")?;
-    let path = input["path"].as_str().map(|p| resolve(env, p)).unwrap_or_else(|| env.project_dir.clone());
+    let path = allowed(input["path"].as_str().map(|p| resolve(env, p)).unwrap_or_else(|| env.project_dir.clone()))?;
     let path_s = path.display().to_string();
     let mut args = vec!["-n", "--no-heading", "--color", "never", "--max-columns", "2000"];
     if let Some(inc) = input["include"].as_str() {
@@ -355,9 +377,11 @@ async fn grep(env: &ToolEnv, input: &Value) -> Result<(String, Value), String> {
     }
     args.extend(["-e", pattern, "--", &path_s]);
     let (code, out, err) = rg(&env.project_dir, &args).await?;
+    // RD: no match from a credential file (a folder search names the file on every line)
+    let kept: Vec<&str> = out.lines().filter(|l| match_path(l).is_none_or(|f| crate::secrets::denied(Path::new(f)).is_none())).collect();
     match code {
-        Some(0) => Ok((out.trim_end().to_string(), json!({ "matches": out.lines().count() }))),
-        Some(1) => Ok(("No matches found".into(), json!({ "matches": 0 }))),
+        Some(0) if !kept.is_empty() => Ok((kept.join("\n"), json!({ "matches": kept.len() }))),
+        Some(0 | 1) => Ok(("No matches found".into(), json!({ "matches": 0 }))),
         _ => Err(format!("rg: {}", err.trim())),
     }
 }
