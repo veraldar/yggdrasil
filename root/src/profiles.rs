@@ -666,6 +666,12 @@ const ROLES_MIGRATION: &str = "roles-1122";
 /// The read-only agent: every read tool, a read-only shell allowlist, and writes only into the
 /// artifacts folder (YGG_ARTIFACTS_DIR — the folder the phone's /api/artifact serves).
 fn review_profile() -> Profile {
+    review_profile_in(std::env::var("YGG_ARTIFACTS_DIR").ok().as_deref())
+}
+
+/// The folder passed in, as `marketer_profile_in` (a test that set YGG_ARTIFACTS_DIR raced the
+/// tests building every built-in role: the marketer's prompt changed between two reads).
+fn review_profile_in(artifacts_dir: Option<&str>) -> Profile {
     let mut rules = vec![rule("*", "*", false)];
     for t in ["read", "glob", "grep", "webfetch", "todowrite", "sessions_find", "session_read"] {
         rules.push(rule(t, "*", true));
@@ -679,7 +685,7 @@ fn review_profile() -> Profile {
     for cmd in ["* -delete*", "* -exec*", "* -execdir*", "* -fprint*", "* -fls *", "*--output*", "sort * -o*", "sort -o*"] {
         rules.push(rule("bash", cmd, false));
     }
-    if let Ok(dir) = std::env::var("YGG_ARTIFACTS_DIR") {
+    if let Some(dir) = artifacts_dir {
         let dir = dir.trim_end_matches('/');
         if !dir.is_empty() {
             rules.push(rule("write", &format!("{dir}/*"), true));
@@ -691,8 +697,8 @@ fn review_profile() -> Profile {
         description: "read-only: analyses and reviews; its only write is a report in the artifacts".into(),
         mode: "primary".into(),
         // where its one writable folder is, so the report lands there on the first try
-        prompt: match std::env::var("YGG_ARTIFACTS_DIR") {
-            Ok(d) if !d.trim().is_empty() => format!("{REVIEW_PROMPT} The artifacts folder: {}/", d.trim_end_matches('/')),
+        prompt: match artifacts_dir {
+            Some(d) if !d.trim().is_empty() => format!("{REVIEW_PROMPT} The artifacts folder: {}/", d.trim_end_matches('/')),
             _ => REVIEW_PROMPT.into(),
         },
         model: None,
@@ -1771,9 +1777,8 @@ mod tests {
 
     #[test]
     fn review_reads_everything_and_writes_only_its_reports() {
-        // SAFETY: test-only; no other test reads YGG_ARTIFACTS_DIR concurrently in a way it could race on
-        unsafe { std::env::set_var("YGG_ARTIFACTS_DIR", "/home/u/Work/bifrost/artifacts") };
-        let r = review_profile();
+        // the folder passed in, never set in the env: other tests build the built-in roles meanwhile
+        let r = review_profile_in(Some("/home/u/Work/bifrost/artifacts"));
         let ok = |t: &str, i: Value| r.check(t, &i).is_ok();
         assert!(ok("read", json!({"filePath": "/home/u/Work/x.py"})));
         assert!(ok("bash", json!({"command": "git log --oneline -5 | head -3"})));

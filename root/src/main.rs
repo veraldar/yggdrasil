@@ -7190,7 +7190,16 @@ mod data_lock_tests {
         assert_eq!(std::fs::read_to_string(dir.join(".lock")).unwrap(), holder, "the refused one leaves the holder's line");
         assert_eq!(std::fs::read_to_string(dir.join(".booted")).unwrap(), "boot_first");
         drop(first);
-        let again = lock_data_dir(&dir).expect("free again once the first is gone");
+        // a parallel test's fork holds a copy of every fd until its exec closes it (close-on-exec):
+        // in this busy test process the lock may stay held for that moment
+        let t0 = std::time::Instant::now();
+        let again = loop {
+            match lock_data_dir(&dir) {
+                Ok(f) => break f,
+                Err(e) if t0.elapsed() > Duration::from_secs(3) => panic!("free again once the first is gone: {e}"),
+                Err(_) => std::thread::sleep(Duration::from_millis(20)),
+            }
+        };
         drop(again);
         let _ = std::fs::remove_dir_all(&dir);
     }
