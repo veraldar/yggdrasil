@@ -391,6 +391,7 @@ export default function Skin3D(props: Skin3DProps) {
           lib = clipLib(pack.clips.names, dur, {
             keys: pack.clips.keys,
             joins: pack.clips.joins,
+            leads: pack.clips.leads,
           });
         } catch (e) {
           diag('clips', String((e as Error)?.message || e).slice(0, 80));

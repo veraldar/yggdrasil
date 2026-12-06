@@ -4,6 +4,7 @@
  *  is served under its hash (`/api/file/<hash>`, immutable) and cached by the service worker
  *  (`?cache=skin`). Nothing of a pack is ever in this repo. Pure apart from fetch/localStorage/caches. */
 import { EMOS, type Emo } from '../mood-tags';
+import type { Leads } from './router';
 import { EXTRA_FACES, SKIN_STATES, type SkinState } from './types';
 
 export type PackFile = { hash: string; bytes: number; mime: string };
@@ -18,6 +19,9 @@ export type PackClips = PackFile & {
    *  router starts a clip where A's loop is (lib/skin3d/router.ts); absent = start at once */
   keys?: Record<string, number>;
   joins?: Record<string, [number | number[], number]>;
+  /** the motion's join keys + lead-ins (router.ts `Leads`): a route waits for the nearest join key and
+   *  plays the lead-in from it to its start key */
+  leads?: Leads;
 };
 export type PackManifest = {
   format: 1;
@@ -136,6 +140,30 @@ export function validatePack(x: unknown): { pack: PackManifest | null; errors: s
         ))
     )
       errors.push('clips.joins: {"a>b": [seconds, seconds]}');
+    if (c.leads !== undefined) {
+      const L = c.leads as Leads;
+      const leadMap = (m: unknown) =>
+        isObj(m) &&
+        Object.entries(m).every(
+          ([k, v]) => /^\d+\.\d{3}>\d+\.\d{3}$/.test(k) && typeof v === 'string'
+        );
+      const ok =
+        isObj(L) &&
+        (L.loops === undefined ||
+          (isObj(L.loops) &&
+            Object.values(L.loops).every(
+              (l) => isObj(l) && Array.isArray(l.joins) && l.joins.every(secs) && leadMap(l.lead)
+            ))) &&
+        (L.once === undefined ||
+          (isObj(L.once) &&
+            Object.values(L.once).every((o) => isObj(o) && secs(o.held) && leadMap(o.lead)))) &&
+        (L.routes === undefined ||
+          (isObj(L.routes) &&
+            Object.values(L.routes).every(
+              (r) => Array.isArray(r) && r.length === 2 && secs(r[0]) && secs(r[1])
+            )));
+      if (!ok) errors.push('clips.leads: {loops: {joins, lead}, once: {held, lead}, routes}');
+    }
   }
   for (const [key, cap] of [
     ['posters', CAPS.poster],
