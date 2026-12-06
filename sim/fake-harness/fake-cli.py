@@ -20,7 +20,9 @@ Hits are appended to $FAKE_CLI_LOG (name + prompt head) when set.
 import json, os, re, sys, time, urllib.request
 
 NAME = os.path.basename(sys.argv[0])
-API = os.environ.get("YGG_E2E_API", "")
+# the brain to call (tree-e2e sets it on the brain, which passes it down). Not a YGG_* name: a brain
+# starts its harnesses without its own YGG_* settings (RN 12-06); the old name serves older brains.
+API = os.environ.get("E2E_BRAIN_API") or os.environ.get("YGG_E2E_API", "")
 
 
 def api(method, path, body=None):

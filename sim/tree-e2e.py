@@ -501,7 +501,7 @@ def main():
             # home reads Claude Code's sessions from a scratch config dir (one fake terminal session)
             extra = {"YGG_EXTENSIONS": f"librarian=http://127.0.0.1:{LIB_PORT}", "CLAUDE_CONFIG_DIR": os.path.join(tmp, "claude"),
                      "YGG_HARNESS_HELPER": f"http://127.0.0.1:{HELPER_PORT}", "YGG_HARNESS_HELPER_TOKEN": "helper-token"} if name == "home" else {}
-            unit(f"{pre}-{name}", [a.bin], dict(base, PATH=FAKE_BIN + ":" + os.environ["PATH"], YGG_E2E_API=f"http://127.0.0.1:{port}", YGG_LISTEN=f"127.0.0.1:{port}", YGG_DATA_DIR=os.path.join(d, "data"), YGG_PROFILES=os.path.join(d, "agents.json"),
+            unit(f"{pre}-{name}", [a.bin], dict(base, PATH=FAKE_BIN + ":" + os.environ["PATH"], E2E_BRAIN_API=f"http://127.0.0.1:{port}", YGG_LISTEN=f"127.0.0.1:{port}", YGG_DATA_DIR=os.path.join(d, "data"), YGG_PROFILES=os.path.join(d, "agents.json"),
                  YGG_PROJECT_DIR=os.path.join(d, "work"), YGG_ROOT_NAME=name, YGG_PEERS=f"{other}=http://127.0.0.1:{oport}", **extra))
         check("brains up", wait(lambda: req(HOME_PORT, "GET", "/root") and req(LAB_PORT, "GET", "/root"), 10))
         main_id = req(HOME_PORT, "POST", "/session", {"title": "[MAIN]"})["id"]
