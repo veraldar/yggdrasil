@@ -60,7 +60,7 @@ pub fn schemas() -> Value {
           json!({ "filePath": s("path to the file"), "oldString": s("exact text to replace"),
                   "newString": s("replacement text"), "replaceAll": { "type": "boolean" } }),
           &["filePath", "oldString", "newString"]),
-        f("glob", "List files matching a glob pattern (gitignore-aware).",
+        f("glob", "List files matching a glob pattern (gitignore-aware; when nothing matches, hidden, gitignored and linked files are searched too).",
           json!({ "pattern": s("glob, e.g. **/*.rs"), "path": s("directory to search (default: project dir)") }), &["pattern"]),
         f("grep", "Search file contents with a regex (ripgrep). Returns path:line:text.",
           json!({ "pattern": s("regex"), "path": s("file or directory (default: project dir)"),
@@ -330,6 +330,10 @@ fn artifact_roots(project_dir: &Path, artifacts_env: Option<&str>) -> Vec<PathBu
 async fn glob(env: &ToolEnv, input: &Value) -> Result<(String, Value), String> {
     let pattern = str_arg(input, "pattern")?;
     let dir = allowed(input["path"].as_str().map(|p| resolve(env, p)).unwrap_or_else(|| env.project_dir.clone()))?;
+    // a missing folder is said as such: rg spawned in it failed as "ripgrep required" (12-06)
+    if !dir.is_dir() {
+        return Err(format!("{}: no such folder", dir.display()));
+    }
     let (code, out, err) = rg(&dir, &["--files", "--glob", pattern]).await?;
     if code == Some(2) {
         return Err(format!("rg: {err}"));
@@ -355,6 +359,10 @@ async fn glob(env: &ToolEnv, input: &Value) -> Result<(String, Value), String> {
     }
     // RD: a credential file is not listed either
     files.retain(|f| crate::secrets::denied(Path::new(f)).is_none());
+    if files.is_empty() {
+        files = glob_everything(&dir, pattern).await?;
+        files.retain(|f| crate::secrets::denied(Path::new(f)).is_none());
+    }
     files.sort();
     let count = files.len();
     if count == 0 {
@@ -365,6 +373,52 @@ async fn glob(env: &ToolEnv, input: &Value) -> Result<(String, Value), String> {
         text.push_str(&format!("\n\n({count} files, first {LIST_LIMIT} shown; narrow the pattern)"));
     }
     Ok((text, json!({ "count": count })))
+}
+
+/// Where a glob pattern can match: the folder its leading plain segments name (never the last
+/// segment), and how many levels below it a match lies (`None`: any depth — `**`, or a pattern
+/// with no `/`, which matches a name in any folder).
+fn glob_reach(pattern: &str) -> (Option<String>, Option<usize>) {
+    let wild = |s: &str| s.contains(['*', '?', '[', ']', '{', '}', '\\', '!']) || s == "..";
+    let segs: Vec<&str> = pattern.split('/').filter(|s| !s.is_empty() && *s != ".").collect();
+    let plain = segs.iter().take(segs.len().saturating_sub(1)).take_while(|s| !wild(s)).count();
+    let base = (plain > 0).then(|| segs[..plain].join("/"));
+    let rest = &segs[plain..];
+    let depth = if !pattern.trim_start_matches('/').contains('/') || rest.iter().any(|s| s.contains("**")) { None } else { Some(rest.len()) };
+    (base, depth)
+}
+
+/// RO, second half (12-06 evening, live 0923): the gitignore-aware listing skips hidden folders
+/// and linked files, so MAIN still got "No files found" for files that were there —
+/// `.cache/vanta-3d-lead/at2105/*` from home (hidden), `*/.git/HEAD` from ~/Work (hidden),
+/// `**/*.mp4` in owner-vid2 (every video a symlink). When that listing finds nothing, the same
+/// pattern is listed again with hidden, gitignored and linked files, walking only the folder the
+/// pattern names, no deeper than it can match — a blind walk of home with `--no-ignore` does not
+/// finish in 30 s. "No files found" then means none exist; a walk that cannot finish says so.
+async fn glob_everything(dir: &Path, pattern: &str) -> Result<Vec<String>, String> {
+    let (base, depth) = glob_reach(pattern);
+    if base.as_ref().is_some_and(|b| !dir.join(b).is_dir()) {
+        return Ok(Vec::new());
+    }
+    let depth_s = depth.map(|d| d.to_string());
+    let mut args = vec!["--files", "--hidden", "--no-ignore", "--follow", "--glob", pattern];
+    if let Some(d) = depth_s.as_deref() {
+        args.extend(["--max-depth", d]);
+    }
+    if let Some(b) = base.as_deref() {
+        args.extend(["--", b]);
+    }
+    match rg(dir, &args).await {
+        // 1: no match; 2: some folder could not be read (a dead link, no permission) — keep what was listed
+        Ok((Some(0 | 1 | 2), out, _)) => Ok(out.lines().map(|l| dir.join(l).display().to_string()).collect()),
+        Ok((_, _, err)) => Err(format!("rg: {}", err.trim())),
+        Err(e) if e.contains("timed out") => Err(format!(
+            "No files found by the gitignore-aware listing, and the full listing (hidden, gitignored and linked files too) of {} did not finish in {} s — not proof that none exist: give a narrower path or pattern.",
+            dir.display(),
+            RG_TIMEOUT.as_secs()
+        )),
+        Err(e) => Err(e),
+    }
 }
 
 async fn grep(env: &ToolEnv, input: &Value) -> Result<(String, Value), String> {
@@ -531,6 +585,73 @@ mod tests {
         let (out, meta) = glob(&env, &json!({ "pattern": "**/*nothing*" })).await.unwrap();
         assert_eq!((out.as_str(), meta["count"].as_u64()), ("No files found", Some(0)));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// RO, second half (12-06 evening, live 0923): MAIN got "No files found" for files that were
+    /// there — in a hidden folder (`.cache/…/at2105/*` from home, `*/.git/HEAD` from ~/Work) and
+    /// behind symlinks (`owner-vid2/**/*.mp4`). When the gitignore-aware listing finds nothing,
+    /// hidden, gitignored and linked files are listed too; credentials still never are.
+    #[tokio::test]
+    async fn glob_finds_hidden_ignored_and_linked_files_before_saying_none() {
+        let root = std::env::temp_dir().join(format!("ygg-glob-hidden-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for d in [".git", ".cache/lead/at2105", "Work/repo/.git", "vid2", "store", "ignored", "src"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        std::fs::write(root.join(".gitignore"), "/ignored/\n/store/\n").unwrap();
+        for f in [".cache/lead/at2105/1-runtime.txt", ".cache/lead/.env", "Work/repo/.git/HEAD", "store/gemini_video.mp4", "ignored/notes.md", "ignored/old.rs", "src/main.rs"] {
+            std::fs::write(root.join(f), "x").unwrap();
+        }
+        std::os::unix::fs::symlink(root.join("store/gemini_video.mp4"), root.join("vid2/e31464f3.mp4")).unwrap();
+        let env = env_at(&root);
+        let at = |sub: &str| root.join(sub).display().to_string();
+        let names = |out: &str, base: &str| -> Vec<String> {
+            out.lines().filter_map(|l| l.strip_prefix(&format!("{base}/"))).map(String::from).collect()
+        };
+        let top = root.display().to_string();
+        // a hidden folder named in the pattern, from above it
+        let (out, meta) = glob(&env, &json!({ "pattern": ".cache/lead/at2105/*" })).await.unwrap();
+        assert_eq!((names(&out, &top), meta["count"].as_u64()), (vec![".cache/lead/at2105/1-runtime.txt".to_string()], Some(1)), "{out}");
+        // hidden folders inside the pattern
+        let (out, _) = glob(&env, &json!({ "pattern": "*/.git/HEAD", "path": at("Work") })).await.unwrap();
+        assert_eq!(names(&out, &at("Work")), vec!["repo/.git/HEAD"], "{out}");
+        // linked files
+        let (out, _) = glob(&env, &json!({ "pattern": "**/*.mp4", "path": at("vid2") })).await.unwrap();
+        assert_eq!(names(&out, &at("vid2")), vec!["e31464f3.mp4"], "{out}");
+        // a gitignored folder
+        let (out, _) = glob(&env, &json!({ "pattern": "ignored/*.md" })).await.unwrap();
+        assert_eq!(names(&out, &top), vec!["ignored/notes.md"], "{out}");
+        // a credential file is still not listed
+        let (out, _) = glob(&env, &json!({ "pattern": ".cache/lead/**" })).await.unwrap();
+        assert_eq!(names(&out, &top), vec![".cache/lead/at2105/1-runtime.txt"], "{out}");
+        // when the gitignore-aware listing finds something, it stays the answer
+        let (out, _) = glob(&env, &json!({ "pattern": "**/*.rs" })).await.unwrap();
+        assert_eq!(names(&out, &top), vec!["src/main.rs"], "{out}");
+        // nothing anywhere: an honest "No files found"; a missing folder is named
+        let (out, meta) = glob(&env, &json!({ "pattern": "**/*nothing*" })).await.unwrap();
+        assert_eq!((out.as_str(), meta["count"].as_u64()), ("No files found", Some(0)));
+        let (out, _) = glob(&env, &json!({ "pattern": ".cache/nowhere/*" })).await.unwrap();
+        assert_eq!(out, "No files found");
+        let err = glob(&env, &json!({ "pattern": "*", "path": at("Users/dweeb/Work") })).await.unwrap_err();
+        assert!(err.ends_with("Users/dweeb/Work: no such folder"), "{err}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The second listing walks only the folder the pattern names, no deeper than it can match.
+    #[test]
+    fn glob_reach_is_the_plain_folder_and_the_depth() {
+        let r = |p: &str| glob_reach(p);
+        let s = |b: &str| Some(b.to_string());
+        assert_eq!(r(".cache/vanta-3d-lead/at2105/*"), (s(".cache/vanta-3d-lead/at2105"), Some(1)));
+        assert_eq!(r("*/.git/HEAD"), (None, Some(3)));
+        assert_eq!(r("artifacts/*.html"), (s("artifacts"), Some(1)));
+        assert_eq!(r("./artifacts/sub/x.md"), (s("artifacts/sub"), Some(1)));
+        assert_eq!(r("a/**/b.txt"), (s("a"), None));
+        assert_eq!(r("a/{b,c}/d.txt"), (s("a"), Some(2)));
+        assert_eq!(r("../x/*"), (None, Some(3)));
+        for any in ["**/*.mp4", "*.mp4", "notes.md", "**"] {
+            assert_eq!(r(any), (None, None), "{any}");
+        }
     }
 
     /// YGG_ARTIFACTS_DIR names the folders (`:`-separated); missing ones and repeats drop out.
