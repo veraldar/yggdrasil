@@ -1758,19 +1758,7 @@ fn resume_interrupted(st: &AppState, cuts: &[(String, Vec<String>)]) -> Vec<Stri
                     plan.second = true;
                     continue;
                 }
-                let parts: Vec<Value> = m["parts"]
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|p| p["type"] == "text" || (p["type"] == "file" && p["url"].is_string()))
-                    .map(|mut p| {
-                        if let Some(o) = p.as_object_mut() {
-                            o.remove("internal");
-                        }
-                        p
-                    })
-                    .collect();
+                let parts = resendable_parts(m);
                 if !parts.is_empty() {
                     plan.resend.push((parts, id.to_string(), meta["from"].clone(), meta["origin"].as_str().map(String::from), meta["internal"] == true));
                 }
@@ -1798,42 +1786,14 @@ fn resume_interrupted(st: &AppState, cuts: &[(String, Vec<String>)]) -> Vec<Stri
                 }
             });
         }
-        // 2. real messages, once, from the same sender
+        // 2. real messages, once, from the same sender (`meta.resent_of` keeps the second-cut rule)
         let mut sent = 0;
-        for (mut parts, pid, from, origin, internal) in plan.resend {
-            // the prefix rides the FIRST text part; `meta.resent_of` keeps the second-cut rule
-            if let Some(p) = parts.iter_mut().find(|p| p["type"] == "text") {
-                let t = p["text"].as_str().unwrap_or_default();
-                if !t.starts_with(resent_marker()) {
-                    p["text"] = json!(format!("{}{}", resent_marker(), t));
-                }
-            }
-            let turn = Turn {
-                parts,
-                modality: None,
-                auto_turn: false,
-                internal,
-                // the same sender and the same report target as the message it copies
-                origin: origin.filter(|o| st.sessions.lock().unwrap().contains_key(o)),
-                completes: None,
-                from: from.is_object().then_some(from),
-                digest_hint: None,
-            };
-            match submit(st, sid, turn) {
-                Ok((msg, _, _)) => {
-                    let mid = msg["info"]["id"].as_str().unwrap_or_default().to_string();
-                    with_session(st, sid, |s| {
-                        if let Some(m) = s.messages.iter_mut().rev().find(|m| m["info"]["id"].as_str() == Some(mid.as_str())) {
-                            m["info"]["meta"]["resent_of"] = json!(pid);
-                        }
-                        if s.info["card"]["status"].is_string() && !is_main_title(s.info["title"].as_str().unwrap_or_default()) {
-                            s.info["card"]["status"] = json!("working");
-                        }
-                    });
-                    sent += 1;
-                    eprintln!("RESTART-RESEND {sid}: sent {pid} again once");
-                }
-                Err(_) => eprintln!("RESTART-RESEND {sid}: session gone, dropped"),
+        for (parts, pid, from, origin, internal) in plan.resend {
+            if send_again(st, sid, parts, &pid, from, origin, internal, resent_marker(), "resent_of") {
+                sent += 1;
+                eprintln!("RESTART-RESEND {sid}: sent {pid} again once");
+            } else {
+                eprintln!("RESTART-RESEND {sid}: session gone, dropped");
             }
         }
         // 3. one fresh wake from the inbox as it is now — when there is something in it to say
@@ -1875,6 +1835,156 @@ fn resume_interrupted(st: &AppState, cuts: &[(String, Vec<String>)]) -> Vec<Stri
         }
     }
     handled
+}
+
+/// What of a stored message goes out again: its text and its files (by url), not internal marks.
+fn resendable_parts(m: &Value) -> Vec<Value> {
+    m["parts"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|p| p["type"] == "text" || (p["type"] == "file" && p["url"].is_string()))
+        .map(|mut p| {
+            if let Some(o) = p.as_object_mut() {
+                o.remove("internal");
+            }
+            p
+        })
+        .collect()
+}
+
+/// Sends a stored message `pid` again into its own session, from the same sender and with the
+/// same report target, `marker` leading its first text part, `meta[key] = pid` on the copy; the
+/// card goes back to working. false = the session is gone.
+#[allow(clippy::too_many_arguments)]
+fn send_again(st: &AppState, sid: &str, mut parts: Vec<Value>, pid: &str, from: Value, origin: Option<String>, internal: bool, marker: &str, key: &str) -> bool {
+    if let Some(p) = parts.iter_mut().find(|p| p["type"] == "text") {
+        let t = p["text"].as_str().unwrap_or_default();
+        if !t.starts_with(marker) {
+            p["text"] = json!(format!("{marker}{t}"));
+        }
+    }
+    let turn = Turn {
+        parts,
+        modality: None,
+        auto_turn: false,
+        internal,
+        origin: origin.filter(|o| st.sessions.lock().unwrap().contains_key(o)),
+        completes: None,
+        from: from.is_object().then_some(from),
+        digest_hint: None,
+    };
+    let Ok((msg, _, _)) = submit(st, sid, turn) else { return false };
+    let mid = msg["info"]["id"].as_str().unwrap_or_default().to_string();
+    with_session(st, sid, |s| {
+        if let Some(m) = s.messages.iter_mut().rev().find(|m| m["info"]["id"].as_str() == Some(mid.as_str())) {
+            m["info"]["meta"][key] = json!(pid);
+        }
+        if s.info["card"]["status"].is_string() && !is_main_title(s.info["title"].as_str().unwrap_or_default()) {
+            s.info["card"]["status"] = json!("working");
+        }
+    });
+    true
+}
+
+fn resumed_marker() -> &'static str {
+    "[sent again after the quota reset] "
+}
+
+/// RJ (eval 12-06): a turn paused for a quota reset (`wait_for_reset` with nobody waiting on it: a
+/// sub-session's, an automatic one) runs again at that reset, by itself. Its pause line says so,
+/// its card reads "held (quota) until …", and its manager was told that time; on 12-05 MAIN
+/// promised the owner a 21:50 restart five times and nothing ran, because nothing re-ran a paused
+/// turn. The pause and the messages it held are on the session (`info.paused.turns`, persisted),
+/// so neither the turn's end nor a brain restart in between loses them: the once-a-minute re-check
+/// takes them up after the reset.
+/// - The pause is taken once, whatever comes of its turns; a turn that pauses again makes a new one.
+/// - A real message goes out again once (`meta.resumed_of`), from the same sender.
+/// - A paused wake is never sent again as its old text: the reports it carried go back in the
+///   inbox while they still hold, and a wake is built from the inbox as it is then (as after a
+///   restart: `tree::refile_cut_wake`).
+/// - Left alone: a message answered since, retired, or in a closed session; a pause from before
+///   the turns were recorded (nothing to send); a session with a run in flight (next minute).
+/// Returns the sessions taken up.
+fn resume_paused(st: &AppState) -> Vec<String> {
+    let now = now_ms();
+    let due: Vec<String> = {
+        let sessions = st.sessions.lock().unwrap();
+        let running = st.running.lock().unwrap();
+        sessions
+            .iter()
+            .filter(|(id, s)| {
+                !running.contains_key(id.as_str())
+                    && s.info["paused"]["until"].as_u64().is_some_and(|t| t <= now)
+                    && s.info["paused"]["turns"].as_array().is_some_and(|t| !t.is_empty())
+            })
+            .map(|(id, _)| id.clone())
+            .collect()
+    };
+    let mut taken = Vec::new();
+    for sid in due {
+        let took = with_session(st, &sid, |s| {
+            let turns: Vec<String> = s.info["paused"]["turns"].as_array().map(|t| t.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
+            if let Some(o) = s.info.as_object_mut() {
+                o.remove("paused");
+            }
+            (turns, s.info["archived"] == true)
+        });
+        let Some((turns, archived)) = took else { continue };
+        if archived {
+            eprintln!("PAUSE-RESUME {sid}: closed since its pause — nothing sent");
+            continue;
+        }
+        type Resend = (Vec<Value>, String, Value, Option<String>, bool);
+        let (resend, wakes): (Vec<Resend>, Vec<Value>) = {
+            let sessions = st.sessions.lock().unwrap();
+            let Some(s) = sessions.get(&sid) else { continue };
+            let ms = &s.messages;
+            let (mut resend, mut wakes) = (Vec::new(), Vec::new());
+            for tid in &turns {
+                let Some(m) = ms.iter().find(|m| m["info"]["id"].as_str() == Some(tid.as_str())) else { continue };
+                let meta = &m["info"]["meta"];
+                let answered = ms.iter().any(|r| {
+                    r["info"]["role"] == "assistant" && r["info"]["parentID"].as_str() == Some(tid.as_str()) && r["info"]["time"]["completed"].is_number() && r["info"]["error"].is_null()
+                });
+                let again = ms.iter().any(|x| x["info"]["meta"]["resumed_of"].as_str() == Some(tid.as_str()));
+                if answered || again || !meta["retired"].is_null() {
+                    continue;
+                }
+                if meta["auto"] == true {
+                    if is_wake(m) {
+                        wakes.push(m.clone());
+                    }
+                    continue;
+                }
+                let parts = resendable_parts(m);
+                if !parts.is_empty() {
+                    resend.push((parts, tid.clone(), meta["from"].clone(), meta["origin"].as_str().map(String::from), meta["internal"] == true));
+                }
+            }
+            (resend, wakes)
+        };
+        let mut sent = 0;
+        for (parts, pid, from, origin, internal) in resend {
+            if send_again(st, &sid, parts, &pid, from, origin, internal, resumed_marker(), "resumed_of") {
+                sent += 1;
+            }
+        }
+        let mut back = 0;
+        for w in &wakes {
+            back += tree::refile_cut_wake(st, &sid, w);
+        }
+        let pending = !wakes.is_empty() && st.sessions.lock().unwrap().get(&sid).is_some_and(|s| s.inbox.iter().any(|e| e["delivered"] != true));
+        if pending {
+            tree::schedule_wake(st, &sid, st.config.tree.wake_debounce_ms);
+        }
+        eprintln!("PAUSE-RESUME {sid}: its reset passed — {sent} message(s) sent again, {} paused wake(s): {back} report(s) back in the inbox{}", wakes.len(), if pending { ", woken" } else { "" });
+        if sent > 0 || pending {
+            taken.push(sid);
+        }
+    }
+    taken
 }
 
 /// `GET /session/{id}/context` (G1) — what this session's model was last sent, or what the next
@@ -4481,13 +4591,22 @@ async fn wait_for_reset(
     let Some(t) = resets.filter(|t| *t > now) else { return Err(line.to_string()) };
     let when = usage::short_time(t);
     if no_wait {
+        // RJ (eval 12-06): the message this turn answers runs again at the reset (`resume_paused`)
+        let turn = run.msg["info"]["parentID"].as_str().unwrap_or_default().to_string();
         with_session(st, id, |s| {
             if s.info["paused"]["until"].as_u64() != Some(t) {
                 // `at`: evidence newer than this lifts the pause before `until` (lift_stale_pauses)
-                s.info["paused"] = json!({ "until": t, "told": false, "at": now });
+                s.info["paused"] = json!({ "until": t, "told": false, "at": now, "turns": [] });
+            }
+            if !s.info["paused"]["turns"].is_array() {
+                s.info["paused"]["turns"] = json!([]);
+            }
+            let turns = s.info["paused"]["turns"].as_array_mut().expect("an array");
+            if !turn.is_empty() && !turns.iter().any(|x| x.as_str() == Some(turn.as_str())) {
+                turns.push(json!(turn));
             }
         });
-        return Err(format!("{PAUSED_PREFIX} {when} — {line}"));
+        return Err(format!("{PAUSED_PREFIX} {when} — {line} — it runs again by itself at {when}"));
     }
     // Total wait cap across the whole turn (not per wait), plus at most 3 wait attempts.
     let need = t.saturating_sub(now);
@@ -6855,13 +6974,15 @@ async fn main() {
     // prompt promises exactly this): real messages sent again, wakes rebuilt from the inbox; a
     // second cut is only reported to the parent (tree::recover, below)
     let resumed = resume_interrupted(&state, &interrupted);
-    // a pause ends when its engine is back by the newest numbers, not only at the reset it named
+    // a pause ends when its engine is back by the newest numbers, not only at the reset it named;
+    // at the reset its turns run again (RJ: also after a restart — the pause is on disk)
     {
         let st = state.clone();
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(Duration::from_millis(fallback_recheck_ms())).await;
                 lift_stale_pauses(&st).await;
+                resume_paused(&st);
             }
         });
     }
@@ -10674,6 +10795,78 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"REPLY-'$n
         st.usage.mark_ok("claude");
         assert_eq!(lift_stale_pauses(st).await, vec![sid.clone()]);
         assert_eq!(reports(st).len(), 2);
+    }
+
+    /// RJ (eval 12-06): "paused until 21:50" was a promise nothing kept — at 21:50 no paused turn
+    /// ran, and the owner had to ask. A sub-session's brief paused for a quota reset runs again at
+    /// the reset, by itself, once, from its sender; the pause survives the turn's end and a restart
+    /// (it is on disk, the minute re-check reads it there); a pause from before the turns were
+    /// recorded, a closed session and a message answered since send nothing.
+    #[tokio::test]
+    async fn a_paused_turn_runs_again_by_itself_at_its_reset() {
+        let _path_guard = harness::TEST_PATH_LOCK.lock().await;
+        let r = role_rig("pause-resume").await;
+        let st = &r.st;
+        let sid = new_session(st, "live artifacts release", Some(&r.main), Some("fix"), None, None)["id"].as_str().unwrap().to_string();
+        let reset = now_ms() + 2_500;
+        st.usage.mark_out("claude", Some(reset), "You've hit your 5-hour limit");
+        st.usage.mark_out("antigravity", Some(reset), "Individual quota reached");
+        // MAIN's brief, as session_send stores it
+        let mut brief = make_message(&sid, "user", vec![text_part("ship the live artifacts release")]);
+        brief["info"]["meta"]["from"] = json!({ "session": r.main, "title": "[MAIN]" });
+        let tid = brief["info"]["id"].as_str().unwrap().to_string();
+        with_session(st, &sid, |s| s.messages.push(brief));
+        let (tx, _rx) = mpsc::channel(64);
+        let res = run_turn(st, &sid, &tx, 0, false, &tid).await;
+        let err = res.expect_err("a child with every engine out pauses");
+        assert!(err.starts_with(PAUSED_PREFIX) && err.ends_with(&format!("it runs again by itself at {}", usage::short_time(reset))), "{err}");
+        let paused = st.sessions.lock().unwrap()[&sid].info["paused"].clone();
+        assert_eq!(paused["turns"], json!([tid]), "{paused}");
+        assert!(resume_paused(st).is_empty(), "nothing before the reset");
+        // a restart in between: the pause and its turn are on disk, the usage cache is empty
+        let on_disk = load_sessions(&st.data_dir);
+        assert_eq!(on_disk[&sid].info["paused"]["turns"], json!([tid]), "persisted");
+        clear_usage(st);
+        while now_ms() <= reset {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(resume_paused(st), vec![sid.clone()], "the reset passed: taken up");
+        assert!(st.sessions.lock().unwrap()[&sid].info.get("paused").is_none(), "the pause is taken once");
+        let copy = |st: &AppState| st.sessions.lock().unwrap()[&sid].messages.iter().find(|m| m["info"]["meta"]["resumed_of"] == tid.as_str()).cloned();
+        let c = copy(st).expect("the brief went out again");
+        assert_eq!(message_text(&c), format!("{}ship the live artifacts release", resumed_marker()));
+        assert_eq!(c["info"]["meta"]["from"]["session"], r.main.as_str(), "from MAIN, not as the owner's words");
+        let cid = c["info"]["id"].as_str().unwrap().to_string();
+        let t0 = std::time::Instant::now();
+        let answered = |st: &AppState| {
+            st.sessions.lock().unwrap()[&sid]
+                .messages
+                .iter()
+                .any(|m| m["info"]["parentID"] == cid.as_str() && m["info"]["time"]["completed"].is_number() && message_text(m) == "CLAUDE-SERVED")
+        };
+        while !answered(st) && t0.elapsed() < Duration::from_secs(20) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(answered(st), "it ran: {:?}", st.sessions.lock().unwrap()[&sid].messages.iter().map(message_text).collect::<Vec<_>>());
+        assert!(resume_paused(st).is_empty(), "once");
+        let copies = st.sessions.lock().unwrap()[&sid].messages.iter().filter(|m| !m["info"]["meta"]["resumed_of"].is_null()).count();
+        assert_eq!(copies, 1);
+        // left alone: a pause from before the turns were recorded, a closed session, an answered message
+        let past = now_ms() - 1;
+        with_session(st, &sid, |s| s.info["paused"] = json!({ "until": past, "told": true, "at": past - 10 }));
+        assert!(resume_paused(st).is_empty());
+        with_session(st, &sid, |s| s.info["paused"] = json!({ "until": past, "told": true, "at": past - 10, "turns": [cid] }));
+        assert!(resume_paused(st).is_empty(), "answered since");
+        let other = new_session(st, "closed meanwhile", Some(&r.main), Some("fix"), None, None)["id"].as_str().unwrap().to_string();
+        let m = make_message(&other, "user", vec![text_part("x")]);
+        let mid = m["info"]["id"].clone();
+        with_session(st, &other, |s| {
+            s.messages.push(m);
+            s.info["archived"] = json!(true);
+            s.info["paused"] = json!({ "until": past, "told": true, "at": past - 10, "turns": [mid] });
+        });
+        assert!(resume_paused(st).is_empty());
+        assert!(st.sessions.lock().unwrap()[&other].messages.len() == 1, "nothing sent into a closed session");
     }
 
     /// THE CANARY, and the junior with antigravity passed: root · glm-5.3-flash both times, and its
