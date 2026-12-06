@@ -1149,11 +1149,13 @@ async fn digest(st: &AppState, sid: &str, f: &Facts) -> Value {
         Ok(Err(e)) => eprintln!("digest {sid}: {e}; deterministic card"),
         Err(_) => eprintln!("digest {sid}: timeout; deterministic card"),
     }
-    // RH (eval 12-05): a card asks the user something only when the session itself asked — a line
-    // that begins with `QUESTION:`, or a blocked status. The model filled `needs` from a done reply
-    // that asked nothing ("One point stands for the record…" became "ratify or revert?"), [tree]
-    // printed that NEEDS on every MAIN turn for 23.5 h and MAIN put it to the owner 10 times.
-    if question.is_none() && status != "blocked" {
+    // RH (eval 12-05): a card asks the user something only when the session itself asked. The
+    // model filled `needs` from a done reply that asked nothing ("One point stands for the
+    // record…" became "ratify or revert?"), [tree] printed that NEEDS on every MAIN turn for 23.5 h
+    // and MAIN put it to the owner 10 times. RL (eval 12-06): a blocked status the model chose is
+    // no question either — it wrote "claim the root on your phone" for a lead that asked nothing,
+    // and the owner got ten claim-link messages. Only a line that begins with `QUESTION:` asks.
+    if question.is_none() {
         needs.clear();
     }
     let links = crate::files::artifact_links(&f.reply);
@@ -1162,14 +1164,14 @@ async fn digest(st: &AppState, sid: &str, f: &Facts) -> Value {
     // the door never woke); only in-progress turns may be routine — and not one that hands over
     // a file (RF, eval 12-05: a lead's rev-4 wireframe link stayed `working` while its voice child
     // ran, so it never reached MAIN and the owner got no link)
-    if status == "blocked" || !needs.is_empty() {
+    if !needs.is_empty() {
         relevance = "needs_you".into();
     } else if status == "working" {
         relevance = if links.is_empty() { "routine" } else { "worth_knowing" }.into();
     } else if relevance == "routine" {
         relevance = "worth_knowing".into();
     }
-    if status != "blocked" && question.is_none() && relevance == "needs_you" && needs.is_empty() {
+    if question.is_none() && relevance == "needs_you" {
         relevance = "worth_knowing".into();
     }
     let (served_engine, served_model) = {
@@ -1297,12 +1299,13 @@ pub fn accept_report(st: &AppState, proxy: &str, mut ev: Value) -> bool {
     true
 }
 
-/// RH at load: a question a card holds that its session never asked — the card is not blocked
-/// and the reply it was filed for has no `QUESTION:` line — is one the digest made up before
-/// 12-05; it leaves the card (MAIN's own still said "keep or revert the broken-vs-new rule?").
+/// RH at load: a question a card holds that its session never asked — the reply it was filed for
+/// has no `QUESTION:` line — is one the digest made up; it leaves the card (MAIN's own still said
+/// "keep or revert the broken-vs-new rule?"). RL: a blocked card too (12-05 "claim on your phone").
+/// The brain's own word (the wake budget) stays.
 pub(crate) fn drop_invented_needs(s: &mut Session) -> bool {
     let card = &s.info["card"];
-    if card["status"] == "blocked" || !card["needs"].as_str().is_some_and(|n| !n.is_empty()) {
+    if !card["needs"].as_str().is_some_and(|n| !n.is_empty()) || card["needs"] == WAKE_BUDGET_NEEDS {
         return false;
     }
     let last = s.messages.iter().rev().find(|m| m["info"]["role"] == "assistant" && m["info"]["time"]["completed"].is_number());
@@ -1515,6 +1518,9 @@ fn take_events(st: &AppState, parent: &str, door: bool) -> Vec<Value> {
     .unwrap_or_default()
 }
 
+/// The brain's own ask on a session whose wakes ran out (no session wrote it).
+pub(crate) const WAKE_BUDGET_NEEDS: &str = "wake budget spent — a person should look at this session";
+
 /// One pending wake per session; it collects whatever is undelivered when it fires.
 pub(crate) fn schedule_wake(st: &AppState, parent: &str, delay_ms: u64) {
     if !st.wakes.lock().unwrap().insert(parent.to_string()) {
@@ -1541,13 +1547,16 @@ fn wake(st: &AppState, parent: &str) {
         eprintln!("TREE wake budget spent for {parent} ({wakes}); reports stay in its inbox");
         with_session(st, parent, |s| {
             s.info["card"]["status"] = json!("blocked");
-            s.info["card"]["needs"] = json!("wake budget spent — a person should look at this session");
+            s.info["card"]["needs"] = json!(WAKE_BUDGET_NEEDS);
         });
         return;
     }
-    let events = take_events(st, parent, door);
+    let mut events = take_events(st, parent, door);
     if events.is_empty() {
         return;
+    }
+    if door {
+        mark_repeat_asks(st, parent, &mut events);
     }
     let text = if door { door_wake_text(&events) } else { lead_wake_text(&events) };
     // L6: the wake carries the highest hop count of what it reports
@@ -1572,6 +1581,32 @@ fn wake(st: &AppState, parent: &str) {
         }
         Err(_) => eprintln!("TREE wake of {parent} failed"),
     }
+}
+
+/// RL (eval 12-06): a question the door was already given — the same session's same `needs`, in
+/// a report delivered before — is no new ask: the wake shows it, but does not make MAIN put it
+/// to the user again (12-05: one lead's waiting state reached the owner ten times).
+fn mark_repeat_asks(st: &AppState, parent: &str, events: &mut [Value]) {
+    let sessions = st.sessions.lock().unwrap();
+    let Some(s) = sessions.get(parent) else { return };
+    for e in events.iter_mut() {
+        let Some(n) = e["needs"].as_str().filter(|n| !n.is_empty()) else { continue };
+        let at = e["at"].as_u64().unwrap_or(u64::MAX);
+        let before = s.inbox.iter().any(|o| {
+            o["id"] != e["id"] && o["delivered"] == true && o["from"] == e["from"] && o["needs"].as_str() == Some(n) && o["at"].as_u64().unwrap_or(u64::MAX) < at
+        });
+        if before {
+            e["asked_before"] = json!(true);
+        }
+    }
+}
+
+/// A report that makes the door answer: a result (done, failed), or a question its session asked
+/// (a `QUESTION:` line: `needs`) that the door was not given before. A stalled or blocked card with
+/// no question of its own offers (quiet) (RL, eval 12-06: MAIN's (quiet) was refused five times
+/// for a lead that only waited on its own timer and on the owner).
+fn makes_door_answer(e: &Value) -> bool {
+    matches!(e["status"].as_str(), Some("done" | "failed")) || (e["needs"].as_str().is_some_and(|n| !n.is_empty()) && e["asked_before"] != true)
 }
 
 /// C5, a wake cut by a restart (lead 11-19): its text is never sent again — at 20:58 that handed
@@ -1637,7 +1672,7 @@ pub(crate) fn refile_cut_wake(st: &AppState, parent: &str, wake: &Value) -> usiz
 
 /// How a door wake that carries an outcome ends — no (quiet) offered; the run loop retries a
 /// (quiet) answer to it once.
-pub const OUTCOME_ASK: &str = "Finished, failed, blocked or stalled work above is what the user is waiting for: tell them now — the result and its evidence, in one to four sentences (a stalled session: first send it what it waits for, or ask it to finish).";
+pub const OUTCOME_ASK: &str = "Finished or failed work, or a session's new question above, is what the user is waiting for: tell them now — the result and its evidence, or the question with the session's suggestion, in one to four sentences.";
 
 /// How a door wake ends when work still in progress handed over a file (RF, eval 12-05): no
 /// (quiet) offered either — the run loop retries a (quiet) answer to it once.
@@ -1677,7 +1712,11 @@ fn door_wake_text(events: &[Value]) -> String {
             e["title"].as_str().unwrap_or("?"),
             e["status"].as_str().unwrap_or("?"),
             e["headline"].as_str().unwrap_or_default(),
-            e["needs"].as_str().filter(|n| !n.is_empty()).map(|n| format!(" — QUESTION for the user: {n}")).unwrap_or_default(),
+            e["needs"]
+                .as_str()
+                .filter(|n| !n.is_empty())
+                .map(|n| if e["asked_before"] == true { format!(" — QUESTION for the user (already put to them): {n}") } else { format!(" — QUESTION for the user: {n}") })
+                .unwrap_or_default(),
             e["from"].as_str().unwrap_or("?"),
         ));
         if let Some(s) = e["summary"].as_str().filter(|s| !s.is_empty()) {
@@ -1700,10 +1739,12 @@ fn door_wake_text(events: &[Value]) -> String {
     }
     // facts override the model: an outcome is what the user waits for, so (quiet) is not offered
     // (11-13: a MAIN whose history held a run of quiet replies kept answering a finished build with it)
-    if events.iter().any(|e| matches!(e["status"].as_str(), Some("done" | "failed" | "blocked" | "stalled"))) {
+    if events.iter().any(makes_door_answer) {
         t.push_str(OUTCOME_ASK);
     } else if events.iter().any(|e| e["links"].as_array().is_some_and(|l| !l.is_empty())) {
         t.push_str(LINK_ASK);
+    } else if events.iter().any(|e| matches!(e["status"].as_str(), Some("stalled" | "blocked"))) {
+        t.push_str("A session above stopped without asking anything new: send it what it waits for, or ask it to finish. Tell the user only what they must act on, or reply exactly (quiet).");
     } else {
         t.push_str("Tell the user what matters to them now, or reply exactly (quiet).");
     }
@@ -2121,8 +2162,43 @@ mod tests {
         assert!(!door_wake_text(&[done.clone()]).contains("(quiet)"));
         assert!(door_wake_text(&[moving.clone()]).contains("(quiet)"));
         assert!(!door_wake_text(&[moving, done]).contains("(quiet)"), "one outcome is enough");
+        // RL (eval 12-06): a stalled or blocked card with no question of its own asks the user
+        // nothing — (quiet) is offered, the run loop forces no answer
         let stalled = json!({"title": "readme", "status": "stalled", "headline": "waiting for inv.py", "from": "ses_2"});
-        assert!(!door_wake_text(&[stalled]).contains("(quiet)"), "a stalled session is an outcome");
+        let t = door_wake_text(&[stalled.clone()]);
+        assert!(t.contains("(quiet)") && !t.contains(OUTCOME_ASK) && t.contains("send it what it waits for"), "{t}");
+        let blocked = json!({"title": "trunk 1.1.7", "status": "blocked", "headline": "waits for the claim", "needs": "", "from": "ses_3"});
+        assert!(!door_wake_text(&[blocked.clone()]).contains(OUTCOME_ASK));
+        // a question its session asked does make MAIN answer — once
+        let asks = json!({"title": "trunk 1.1.7", "status": "blocked", "headline": "waits", "needs": "claim from the Debian box? I suggest yes", "from": "ses_3"});
+        let t = door_wake_text(&[asks.clone()]);
+        assert!(t.contains(OUTCOME_ASK) && !t.contains("(quiet)") && t.contains("QUESTION for the user: claim from"), "{t}");
+        let mut again = asks.clone();
+        again["asked_before"] = json!(true);
+        let t = door_wake_text(&[again, stalled]);
+        assert!(t.contains("(quiet)") && !t.contains(OUTCOME_ASK) && t.contains("(already put to them): claim from"), "{t}");
+    }
+
+    /// RL: the door's wake marks a question it was already given (the same session's same
+    /// `needs`, delivered before) — that one makes no forced answer; a new one does.
+    #[test]
+    fn a_question_already_put_to_the_door_is_no_new_ask() {
+        let st = tree_state("rl-repeat");
+        let ev = |id: &str, at: u64, needs: &str, delivered: bool| {
+            json!({"id": id, "at": at, "from": "ses_lead", "title": "trunk 1.1.7", "status": "blocked", "headline": "waits", "needs": needs, "relevance": "needs_you", "delivered": delivered})
+        };
+        {
+            let mut m = st.sessions.lock().unwrap();
+            let (k, mut main) = sess("main", "[MAIN]", None, json!({}));
+            main.inbox = vec![ev("e1", 100, "claim from the Debian box?", true), ev("e2", 200, "claim from the Debian box?", false), ev("e3", 300, "which port?", false)];
+            m.insert(k, main);
+        }
+        let mut events = vec![ev("e2", 200, "claim from the Debian box?", true), ev("e3", 300, "which port?", true)];
+        mark_repeat_asks(&st, "main", &mut events);
+        assert_eq!((events[0]["asked_before"].clone(), events[1]["asked_before"].clone()), (json!(true), Value::Null));
+        assert!(door_wake_text(&events).contains(OUTCOME_ASK), "the new question asks");
+        assert!(!door_wake_text(&events[..1]).contains(OUTCOME_ASK), "the old one alone does not");
+        let _ = std::fs::remove_dir_all(st.data_dir.as_path());
     }
 
     fn sess(id: &str, title: &str, parent: Option<&str>, card: Value) -> (String, Session) {
@@ -2630,16 +2706,20 @@ mod tests {
         // the session's own question: a line that begins with QUESTION:
         let ev = digest(&st, "s1", &facts("Rule drafted.\nQUESTION: keep the rule in AGENTS.md? I suggest keep.", "ok", 0)).await;
         assert_eq!((ev["status"].as_str(), ev["needs"].as_str(), ev["relevance"].as_str()), (Some("blocked"), Some("keep the rule in AGENTS.md? I suggest keep."), Some("needs_you")), "{ev}");
-        // ... or its reply blocked on the user (the model reads a clean run as blocked): its words stay
-        *card.lock().unwrap() = json!({"status": "blocked", "headline": "waits", "summary": "waits", "needs": "Which port should the twin use?", "relevance": "needs_you"});
-        let ev = digest(&st, "s1", &facts("I cannot go on until I know which port the twin should use.", "ok", 0)).await;
-        assert_eq!((ev["status"].as_str(), ev["needs"].as_str()), (Some("blocked"), Some("Which port should the twin use?")), "{ev}");
+        // RL (eval 12-06): a blocked status the model chose is no question: it keeps the status, its
+        // `needs` goes. 12-05 17:18, the lead's reply asked nothing and said "Debian computer";
+        // the digest wrote "claim the root on your phone" and the owner got ten messages.
+        *card.lock().unwrap() = json!({"status": "blocked", "headline": "waits for the claim", "summary": "waits", "needs": "Claim the root on your phone", "relevance": "needs_you"});
+        let ev = digest(&st, "s1", &facts("Link minted. Checked as a phone and as a computer: open it on the Debian computer, as you decided.", "ok", 0)).await;
+        assert_eq!((ev["status"].as_str(), ev["needs"].as_str(), ev["relevance"].as_str()), (Some("blocked"), Some(""), Some("worth_knowing")), "{ev}");
+        assert!(!door_wake_text(&[ev.clone()]).contains("QUESTION for the user") && !door_wake_text(&[ev]).contains(OUTCOME_ASK));
         let _ = std::fs::remove_dir_all(st.data_dir.as_path());
     }
 
-    /// RH, the cards written before: a question the session never asked leaves at load; a blocked
-    /// card's, or one its last reply put on a `QUESTION:` line, stays. The same rule on a report
-    /// from another root (a joined root may run an older brain).
+    /// RH, the cards written before: a question the session never asked leaves at load — a blocked
+    /// card's too since RL; one its last reply put on a `QUESTION:` line stays, and the brain's own
+    /// wake-budget word. A report from another root keeps the RH rule (a joined root may run an
+    /// older brain; its body is clipped, so a QUESTION line may not travel with it).
     #[test]
     fn invented_questions_leave_cards_and_peer_reports() {
         let reply = |sid: &str, t: &str| {
@@ -2653,7 +2733,11 @@ mod tests {
         assert_eq!(main.info["card"]["needs"], "");
         assert!(!drop_invented_needs(&mut main), "once");
         let (_, mut blocked) = sess("b", "lead", None, json!({"status": "blocked", "needs": "Please claim ljoolq"}));
-        assert!(!drop_invented_needs(&mut blocked));
+        blocked.messages.push(reply("b", "Link minted; open it on the Debian computer."));
+        assert!(drop_invented_needs(&mut blocked), "RL: blocked asks nothing without a QUESTION line");
+        assert_eq!((blocked.info["card"]["status"].as_str(), blocked.info["card"]["needs"].as_str()), (Some("blocked"), Some("")));
+        let (_, mut spent) = sess("w", "lead", None, json!({"status": "blocked", "needs": WAKE_BUDGET_NEEDS}));
+        assert!(!drop_invented_needs(&mut spent), "the brain's own word stays");
         let (_, mut asked) = sess("a", "lead", None, json!({"status": "failed", "needs": "retry on agy?"}));
         asked.messages.push(reply("a", "claude is out.\nQUESTION: retry on agy?"));
         assert!(!drop_invented_needs(&mut asked));
