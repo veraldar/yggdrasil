@@ -13,7 +13,7 @@ import {
 } from 'three';
 import './_hooks.mjs';
 
-const { INK_FADE, headForward, inkFadeAlpha, inkFadeShader, patchInkFade } =
+const { INK_FADE, headForward, inkFadeAlpha, inkFadeShader, inkYawAlpha, patchInkFade } =
   await import('./inkfade.ts');
 
 test('the rule: opaque up to f0 over the drawn view, gone from f1, either face of the layer', () => {
@@ -23,6 +23,19 @@ test('the rule: opaque up to f0 over the drawn view, gone from f1, either face o
   assert.ok(Math.abs(inkFadeAlpha(0.8 + (INK_FADE.f0 + INK_FADE.f1) / 2, 0.8) - 0.5) < 1e-9);
   assert.equal(inkFadeAlpha(0.3, 0.9), 1);
   assert.equal(inkFadeAlpha(-0.95, 0.6), inkFadeAlpha(0.95, 0.6));
+});
+
+test('the turn: the whole line stays up to ~50° of head turn and is gone past ~70° (either way; facing away: none)', () => {
+  const c = (deg) => Math.cos((deg * Math.PI) / 180);
+  for (const y of [0, 20, 40, 49]) assert.equal(inkYawAlpha(c(y)), 1, `yaw ${y}`);
+  for (const y of [71, 90, 135]) assert.equal(inkYawAlpha(c(y)), 0, `yaw ${y}`);
+  assert.equal(inkYawAlpha(-c(30)), 0);
+  let last = 1;
+  for (let y = 0; y <= 90; y += 1) {
+    const a = inkYawAlpha(c(y));
+    assert.ok(a <= last + 1e-12);
+    last = a;
+  }
 });
 
 test("the patch: only FaceJawInk, once, chaining the mesh's own hook; inert without the layer", () => {
