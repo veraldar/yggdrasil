@@ -62,6 +62,7 @@ export function SkinSlot({
     if (cached) {
       wearing.current = cached.pointer.pack;
       setSkin({ pack: cached.pack, hash: cached.pointer.pack });
+      setPicked(cached.parts ?? {});
     }
     const ac = new AbortController();
     // the cached skin shows meanwhile; a failed lookup is asked again (3 s, 6 s, 9 s) so a passing

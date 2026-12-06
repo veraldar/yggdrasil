@@ -509,18 +509,52 @@ test('a rigged face part (plan rev 3): picked on the root, its own expressions t
   const rigId = faceIds.find((id) => typeof P.face![id] === 'string')!;
   test.skip(!rigId, 'the parts pack has no rigged face');
   pack('install', PARTS_PACK, '--over-budget');
+  // five page loads: on a loaded machine each can take a minute
+  test.setTimeout(420_000);
   await page.addInitScript(() => localStorage.setItem('skin3d.e2e.noWatchdog', '1'));
-  const grab = async (chain: string, waitFor?: string, film?: string) => {
+  /** a shot of the slot on a fixed clock, once it wears `face` (the rig's id, or null: the head's plate) */
+  const grab = async (chain: string, face: string | null, waitFor?: string, film?: string) => {
     await page.goto('about:blank');
+    const seen: string[] = [];
+    const onReq = (r: { url(): string }) => {
+      if (waitFor && r.url().includes(waitFor)) seen.push('asked');
+    };
+    const onFail = (r: { url(): string; failure(): { errorText: string } | null }) => {
+      if (waitFor && r.url().includes(waitFor)) seen.push(`failed ${r.failure()?.errorText}`);
+    };
+    page.on('request', onReq);
+    page.on('requestfailed', onFail);
     const got = waitFor
-      ? // the wait starts before the page: it covers going live (up to 120 s on a loaded machine) too
-        page.waitForResponse((r) => r.url().includes(waitFor), { timeout: 180_000 })
+      ? // the wait starts before the page: it covers going live too
+        page
+          .waitForResponse((r) => r.url().includes(waitFor), { timeout: 150_000 })
+          .then(() => 'ok')
+          .catch(() => 'none')
       : null;
     await page.goto(`/skin?t=1#chain=${chain}`);
     await expect(page.getByTestId('skin-slot')).toHaveAttribute('data-skin', 'live', {
       timeout: 120_000,
     });
-    if (got) await got;
+    await wearing(page, 'face', face);
+    if (got && (await got) !== 'ok') {
+      // say what the slot was doing instead of a bare timeout
+      const state = await page.evaluate(() => {
+        const c = document.querySelector('[data-testid=skin3d-canvas]');
+        return {
+          skin: document.querySelector('[data-testid=skin-slot]')?.getAttribute('data-skin'),
+          parts: c?.getAttribute('data-parts'),
+          films: c?.getAttribute('data-films'),
+          diag: (JSON.parse(localStorage.getItem('oz-diag') || '[]') as { msg: string }[])
+            .slice(-6)
+            .map((e) => e.msg),
+        };
+      });
+      throw new Error(
+        `no answer for ${waitFor} (${seen.join(', ') || 'never asked'}): ${JSON.stringify(state)}`
+      );
+    }
+    page.off('request', onReq);
+    page.off('requestfailed', onFail);
     if (film) await filmIn(page, film);
     await page.waitForTimeout(1200);
     return (await page.getByTestId('skin3d-canvas').screenshot()).toString('base64');
@@ -584,10 +618,10 @@ test('a rigged face part (plan rev 3): picked on the root, its own expressions t
     'plate',
     ...faceIds,
   ]);
-  const calm = await grab('calm/idle');
-  const happy = await grab('happy/idle');
+  const calm = await grab('calm/idle', rigId);
+  const happy = await grab('happy/idle', rigId);
   await request.put('/api/skin/parts', { data: { face: null } });
-  const plate = await grab('happy/idle');
+  const plate = await grab('happy/idle', null);
   const tagMoved = await moved(calm, happy);
   const plateMoved = await moved(happy, plate);
   test.info().annotations.push({
@@ -624,9 +658,9 @@ test('a rigged face part (plan rev 3): picked on the root, its own expressions t
   page.on('request', (r) => {
     if (r.url().includes(strip)) asked.push(r.url());
   });
-  const calm2 = await grab('calm/idle');
+  const calm2 = await grab('calm/idle', rigId);
   const calmAsked = asked.length;
-  const shown = await grab(`${extra}/idle`, strip, extra);
+  const shown = await grab(`${extra}/idle`, rigId, strip, extra);
   const extraMoved = await moved(calm2, shown);
   test.info().annotations.push({
     type: 'extras',

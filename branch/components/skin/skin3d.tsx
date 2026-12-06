@@ -97,7 +97,12 @@ export default function Skin3D(props: Skin3DProps) {
 
     let partsLine = '';
     let applyPartsLive: (() => void) | null = null;
-    applyPartsRef.current = () => applyPartsLive?.();
+    // a pick that changes while the model is still loading must not be lost: noted, applied after the load
+    let partsChangedEarly = false;
+    applyPartsRef.current = () => {
+      if (applyPartsLive) applyPartsLive();
+      else partsChangedEarly = true;
+    };
     const diag = (why: string, reason?: string) => {
       const s = player?.stats();
       const t = latest.current.timing;
@@ -315,6 +320,8 @@ export default function Skin3D(props: Skin3DProps) {
           resize(); // fit the new look, as a reload would
         });
       };
+      // the pick changed during the first load (the page's own lookup answering meanwhile): wear it now
+      if (partsChangedEarly) applyPartsLive();
       const loadFilms = () => {
         const faces = p.faces;
         if (!faces || !filmUrls.size) return;

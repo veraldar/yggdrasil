@@ -399,19 +399,28 @@ export function faceWeights(
 
 // ---- the pointer + manifest, cached so the poster paints before any round trip ----
 
-export function readCachedSkin(): { pointer: SkinPointer; pack: PackManifest } | null {
+/** the cached pointer + manifest, and the user's pick of parts with them: a warm visit starts the 3D on the
+ *  parts the user wears, not the pack's defaults (which it would swap away a moment later) */
+export function readCachedSkin(): {
+  pointer: SkinPointer;
+  pack: PackManifest;
+  parts?: SkinParts;
+} | null {
   try {
     const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(LS_KEY) : null;
     if (!raw) return null;
-    const v = JSON.parse(raw) as { pointer?: SkinPointer; pack?: unknown };
+    const v = JSON.parse(raw) as { pointer?: SkinPointer; pack?: unknown; parts?: unknown };
     const { pack } = validatePack(v.pack);
-    return pack && v.pointer && HASH_RE.test(v.pointer.pack) ? { pointer: v.pointer, pack } : null;
+    if (!pack || !v.pointer || !HASH_RE.test(v.pointer.pack)) return null;
+    return { pointer: v.pointer, pack, parts: isObj(v.parts) ? (v.parts as SkinParts) : {} };
   } catch {
     return null;
   }
 }
 
-function writeCachedSkin(v: { pointer: SkinPointer; pack: PackManifest } | null) {
+function writeCachedSkin(
+  v: { pointer: SkinPointer; pack: PackManifest; parts?: SkinParts } | null
+) {
   try {
     if (v) localStorage.setItem(LS_KEY, JSON.stringify(v));
     else localStorage.removeItem(LS_KEY);
@@ -444,14 +453,18 @@ export async function fetchSkin(signal?: AbortSignal): Promise<SkinLookup> {
     return { pointer: null, pack: null };
   }
   const cached = readCachedSkin();
-  if (cached && cached.pointer.pack === ptr.pack) return { ...cached, parts };
+  if (cached && cached.pointer.pack === ptr.pack) {
+    if (JSON.stringify(cached.parts ?? {}) !== JSON.stringify(parts))
+      writeCachedSkin({ ...cached, parts });
+    return { ...cached, parts };
+  }
   const m = await fetch(packUrl({ hash: ptr.pack, mime: 'application/json' }), { signal });
   if (!m.ok) return { pointer: ptr, pack: null, error: `pack manifest ${m.status}` };
   const { pack, errors } = validatePack(await m.json().catch(() => null));
   if (!pack)
     return { pointer: ptr, pack: null, error: `pack manifest: ${errors.slice(0, 3).join('; ')}` };
   const v = { pointer: { id: ptr.id, pack: ptr.pack }, pack };
-  writeCachedSkin(v);
+  writeCachedSkin({ ...v, parts });
   void pruneSkinCache(packHashes(pack, ptr.pack));
   return { ...v, parts };
 }
