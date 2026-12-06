@@ -513,7 +513,8 @@ test('a rigged face part (plan rev 3): picked on the root, its own expressions t
   const grab = async (chain: string, waitFor?: string, film?: string) => {
     await page.goto('about:blank');
     const got = waitFor
-      ? page.waitForResponse((r) => r.url().includes(waitFor), { timeout: 60_000 })
+      ? // the wait starts before the page: it covers going live (up to 120 s on a loaded machine) too
+        page.waitForResponse((r) => r.url().includes(waitFor), { timeout: 180_000 })
       : null;
     await page.goto(`/skin?t=1#chain=${chain}`);
     await expect(page.getByTestId('skin-slot')).toHaveAttribute('data-skin', 'live', {

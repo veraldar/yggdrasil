@@ -49,6 +49,9 @@ export function SkinSlot({
   const [mode, setMode] = useState<'poster' | 'loading' | 'live' | 'fallback'>('poster');
   const timing = useRef({ mountedAt: 0, posterMs: null as number | null });
   const report = useRef(onStatus);
+  // the pack the slot wears right now (null: none), set as soon as that is known — a 3D child's late
+  // report (its first frame landing before React drops it) must not undo a 'none'
+  const wearing = useRef<string | null>(null);
   useEffect(() => {
     report.current = onStatus;
   });
@@ -56,23 +59,44 @@ export function SkinSlot({
   useLayoutEffect(() => {
     timing.current = { mountedAt: performance.now(), posterMs: null };
     const cached = readCachedSkin();
-    if (cached) setSkin({ pack: cached.pack, hash: cached.pointer.pack });
+    if (cached) {
+      wearing.current = cached.pointer.pack;
+      setSkin({ pack: cached.pack, hash: cached.pointer.pack });
+    }
     const ac = new AbortController();
-    fetchSkin(ac.signal)
-      .then((r) => {
-        if (r.pack && r.pointer) {
-          const hash = r.pointer.pack;
-          setSkin((s) => (s?.hash === hash ? s : { pack: r.pack!, hash }));
-          setPicked(r.parts ?? {});
-        } else if (!r.error) {
-          setSkin(null);
-          report.current?.('none');
-        } else if (!cached) report.current?.('none', r.error);
-      })
-      .catch(() => {
-        if (!cached) report.current?.('none', 'offline');
-      });
-    return () => ac.abort();
+    // the cached skin shows meanwhile; a failed lookup is asked again (3 s, 6 s, 9 s) so a passing
+    // error does not keep a skin the root has changed or taken off until the next visit
+    let tries = 0;
+    let again: ReturnType<typeof setTimeout> | undefined;
+    const retry = () => {
+      if (cached && tries < 3 && !ac.signal.aborted) again = setTimeout(lookup, 3000 * ++tries);
+    };
+    const lookup = () =>
+      fetchSkin(ac.signal)
+        .then((r) => {
+          if (r.pack && r.pointer) {
+            const hash = r.pointer.pack;
+            wearing.current = hash;
+            setSkin((s) => (s?.hash === hash ? s : { pack: r.pack!, hash }));
+            setPicked(r.parts ?? {});
+          } else if (!r.error) {
+            wearing.current = null;
+            setSkin(null);
+            report.current?.('none');
+          } else {
+            if (!cached) report.current?.('none', r.error);
+            retry();
+          }
+        })
+        .catch(() => {
+          if (!cached) report.current?.('none', 'offline');
+          retry();
+        });
+    void lookup();
+    return () => {
+      ac.abort();
+      clearTimeout(again);
+    };
   }, []);
 
   // a new pack starts over: its poster first, then its 3D (a fallback was the old pack's)
@@ -131,6 +155,7 @@ export function SkinSlot({
           parts={partsOverride ?? picked}
           timing={timing.current}
           onStatus={(s, d) => {
+            if (wearing.current !== skin.hash) return; // a pack the slot no longer wears
             setMode(s);
             report.current?.(s, d);
           }}
