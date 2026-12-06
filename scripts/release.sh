@@ -327,7 +327,9 @@ livekit-server $LIVEKIT_VERSION (github.com/livekit/livekit, sha256 checked)
 built rust:1-bullseye (glibc 2.31: Debian 11+, Ubuntu 20.04+) · node:24-bookworm (Next standalone)
 EOF
 # what runs must run: the binaries start, node runs the app's server module far enough to load Next
-"$STAGE/bin/yggdrasil" --version >/dev/null 2>&1 || "$STAGE/bin/yggdrasil" --help >/dev/null 2>&1 || true
+# (RN 12-06: never in the caller's env — from a session's shell that env named the live brain's data
+# folder, and a brain before `--version` existed booted on it; env -i keeps any binary off it)
+env -i "$STAGE/bin/yggdrasil" --version | grep -q '^yggdrasil ' || die "bin/yggdrasil does not run (--version)"
 "$STAGE/bin/node" --version | grep -q "^$NODE_VERSION\$" || die "bin/node is not $NODE_VERSION"
 "$STAGE/bin/livekit-server" --version | grep -q "$LIVEKIT_VERSION" || die "bin/livekit-server is not $LIVEKIT_VERSION"
 [ -f "$STAGE/branch/.next/BUILD_ID" ] && [ -d "$STAGE/branch/node_modules/next" ] || die "the app build is incomplete"

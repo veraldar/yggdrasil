@@ -3577,6 +3577,63 @@ fn mark_boot(data_dir: &std::path::Path) {
     let _ = std::fs::write(data_dir.join(".booted"), boot_id());
 }
 
+/// RN (eval 12-06): a build session's `yggdrasil --version` (twice, once from release.sh) booted a
+/// whole brain on the live folder its shell's env named: it closed the live brain's runs as its
+/// own cuts, resent them, rewrote `.booted` and swept the uploads in progress, then failed to bind.
+/// `--version` / `--help` answer (code 0); any other argument is refused (code 2); no argument
+/// boots (None). The text goes to stdout for 0, stderr otherwise.
+fn cli_flag(args: &[String]) -> Option<(i32, String)> {
+    let a = args.first()?;
+    Some(match a.as_str() {
+        "--version" | "-V" => (0, format!("yggdrasil {} ({}, {})", env!("CARGO_PKG_VERSION"), peers::BUILD_ID, env!("YGG_STAMP_DESCRIBE"))),
+        "--help" | "-h" => (
+            0,
+            "yggdrasil — the brain. No argument: serve on YGG_LISTEN with the data in YGG_DATA_DIR (one brain per folder).\n\
+             yggdrasil provider <list|check|status|use|fallback|add|remove>   the provider registry\n\
+             yggdrasil --version | --help"
+                .to_string(),
+        ),
+        other => (2, format!("yggdrasil: unknown argument {other:?} — nothing started (`yggdrasil --help`)")),
+    })
+}
+
+/// RN: one brain per data folder. An exclusive `flock` on `<data>/.lock`, taken before anything
+/// reads or writes the folder and held for the life of the process (the kernel lets go when it
+/// ends, however it ends; the file is opened close-on-exec, so no harness child keeps it). A
+/// second brain on a held folder stops with the holder's pid and address, having touched nothing.
+fn lock_data_dir(dir: &std::path::Path) -> Result<std::fs::File, String> {
+    use std::io::{Read, Seek, Write};
+    use std::os::fd::AsRawFd;
+    std::fs::create_dir_all(dir).map_err(|e| format!("YGG_DATA_DIR {}: {e}", dir.display()))?;
+    let path = dir.join(".lock");
+    let mut f = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    // SAFETY: flock(2) on a descriptor this process just opened
+    if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() != Some(libc::EWOULDBLOCK) {
+            return Err(format!("{}: cannot lock: {err}", path.display()));
+        }
+        let mut holder = String::new();
+        let _ = f.read_to_string(&mut holder);
+        let holder = holder.trim();
+        return Err(format!(
+            "another brain holds the data folder {} ({}) — this one did not start: two brains on one folder close and resend each other's turns, rewrite .booted and sweep the uploads in progress. Give it its own YGG_DATA_DIR.",
+            dir.display(),
+            if holder.is_empty() { "holder unknown" } else { holder }
+        ));
+    }
+    let _ = f.set_len(0);
+    let _ = f.seek(std::io::SeekFrom::Start(0));
+    let _ = write!(f, "pid {} on {}", std::process::id(), std::env::var("YGG_LISTEN").unwrap_or_else(|_| "127.0.0.1:4096".into()));
+    Ok(f)
+}
+
 /// Rebuilds the upstream conversation from stored messages. Assistant messages replay
 /// their steps: text, then the step's tool calls, then one `tool` message per result —
 /// a tool part closes a step, the next text part opens a new one. Unfinished tool parts
@@ -6721,6 +6778,17 @@ async fn main() {
     if argv.get(1).map(String::as_str) == Some("provider") {
         std::process::exit(provider::cli(argv[2..].to_vec()).await);
     }
+    // RN (eval 12-06): `--version` booted a whole brain — on the live data folder from a session's
+    // shell (release.sh's smoke). A flag answers and exits before any env is read; anything else
+    // the brain does not know stops it.
+    if let Some((code, text)) = cli_flag(&argv[1..]) {
+        if code == 0 {
+            println!("{text}");
+        } else {
+            eprintln!("{text}");
+        }
+        std::process::exit(code);
+    }
     for k in ["YGG_CLOCK_EPOCH_MS", "YGG_CLOCK_SHIFT_SECS"] {
         if std::env::var_os(k).is_some() {
             eprintln!("WARNING: {k} is set — TEST/SIM ONLY; it writes synthetic times into stored message `created`. Unset it in production.");
@@ -6791,6 +6859,12 @@ async fn main() {
     };
     let _ = PROVIDERS.set(registry);
     let data_dir = PathBuf::from(std::env::var("YGG_DATA_DIR").unwrap_or_else(|_| "./data".into()));
+    // RN: one brain per data folder, held before anything here reads or writes it (the restart's
+    // close and resend, `.booted`, the upload sweep, the agents file); kept for the whole process
+    let _data_lock = lock_data_dir(&data_dir).unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(2);
+    });
     let profiles_path = std::env::var("YGG_PROFILES")
         .ok()
         .filter(|v| !v.trim().is_empty())
@@ -7064,6 +7138,46 @@ async fn main() {
     let listener = tokio::net::TcpListener::bind(&listen).await.expect("bind");
     eprintln!("yggdrasil listening on {listen}");
     axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).await.unwrap();
+}
+
+#[cfg(test)]
+mod data_lock_tests {
+    use super::*;
+
+    /// RN (eval 12-06): `--version` booted a brain on the live data. Flags answer, unknown
+    /// arguments are refused, no argument boots.
+    #[test]
+    fn flags_answer_and_unknown_arguments_start_nothing() {
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(cli_flag(&args(&[])), None, "no argument: the brain boots");
+        let (code, text) = cli_flag(&args(&["--version"])).unwrap();
+        assert!(code == 0 && text.starts_with(&format!("yggdrasil {} (", env!("CARGO_PKG_VERSION"))), "{text}");
+        assert_eq!(cli_flag(&args(&["-V"])).unwrap().0, 0);
+        let (code, text) = cli_flag(&args(&["--help"])).unwrap();
+        assert!(code == 0 && text.contains("YGG_DATA_DIR") && text.contains("provider"), "{text}");
+        let (code, text) = cli_flag(&args(&["--smoke"])).unwrap();
+        assert!(code == 2 && text.contains("unknown argument \"--smoke\"") && text.contains("nothing started"), "{text}");
+    }
+
+    /// RN: one brain per data folder. The second is refused, names the holder and writes nothing;
+    /// once the first is gone the folder is free again.
+    #[test]
+    fn a_second_brain_on_a_held_data_folder_is_refused() {
+        let dir = std::env::temp_dir().join(format!("ygg-data-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let first = lock_data_dir(&dir).expect("the first brain takes the folder (made if missing)");
+        let holder = std::fs::read_to_string(dir.join(".lock")).unwrap();
+        assert!(holder.starts_with(&format!("pid {} on ", std::process::id())), "{holder}");
+        std::fs::write(dir.join(".booted"), "boot_first").unwrap();
+        let err = lock_data_dir(&dir).expect_err("a second brain on the same folder");
+        assert!(err.starts_with(&format!("another brain holds the data folder {}", dir.display())) && err.contains(&holder) && err.contains("did not start"), "{err}");
+        assert_eq!(std::fs::read_to_string(dir.join(".lock")).unwrap(), holder, "the refused one leaves the holder's line");
+        assert_eq!(std::fs::read_to_string(dir.join(".booted")).unwrap(), "boot_first");
+        drop(first);
+        let again = lock_data_dir(&dir).expect("free again once the first is gone");
+        drop(again);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[cfg(test)]

@@ -638,6 +638,18 @@ pub const LINGER_MAX: Duration = Duration::from_secs(50 * 60);
 /// How long a harness asked to stop (SIGTERM) gets before it is killed.
 const STOP_GRACE: Duration = Duration::from_secs(5);
 
+/// RN (eval 12-06): a harness's shells run without the brain's own `YGG_*` settings, as the
+/// native bash tool's do (tools.rs). With them a build session's `yggdrasil --version` found
+/// YGG_DATA_DIR + YGG_LISTEN of the live brain and booted on its data, and every harness shell
+/// held the upstream key, the peer token and the helper token.
+fn strip_brain_env(cmd: &mut tokio::process::Command) {
+    for (k, _) in std::env::vars_os() {
+        if k.to_str().is_some_and(|k| k.starts_with("YGG_")) {
+            cmd.env_remove(k);
+        }
+    }
+}
+
 /// Runs one turn. `on` sees every event as it arrives (stream text, store tools). The child is
 /// stopped when the returned future is dropped (an abort drops it). `wrap_up` (see `drive`) says
 /// when a harness that has answered but is still running should be stopped.
@@ -660,6 +672,7 @@ pub async fn run<W: Future<Output = ()>>(
         .stdin(if stdin_prompt { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    strip_brain_env(&mut cmd);
     // opencode keeps its conversations under XDG_DATA_HOME: a brain whose own XDG folders are
     // elsewhere (the preview's sandbox) shares the owner's (YGG_OPENCODE_XDG_DATA / _CONFIG), so
     // the terminal's opencode and this one see the same conversations, both ways
@@ -1282,6 +1295,45 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"CONTINUED
         let err = run(Kind::Antigravity, None, Some("c1"), &dir, "hi", None, Attach::default(), std::future::pending::<()>, |_| {}).await.err();
         assert_eq!(err.as_deref(), Some(ANTIGRAVITY_SIGNED_OUT));
         unsafe { std::env::set_var("PATH", orig_path) };
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// RN (eval 12-06): a harness's shell carried the live brain's YGG_DATA_DIR and YGG_LISTEN (a
+    /// build session's `yggdrasil --version` booted on the live data) and its upstream key and
+    /// tokens. run() starts the harness without any `YGG_*`; the rest of the env goes through.
+    #[tokio::test]
+    async fn a_harness_runs_without_the_brains_own_settings() {
+        let dir = std::env::temp_dir().join(format!("ygg-harness-env-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("claude");
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\ncat >/dev/null\nenv > '{}/env'\necho '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"OK\",\"session_id\":\"cc-env\"}}'\n", dir.display()),
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _path_guard = TEST_PATH_LOCK.lock().await;
+        let orig_path = std::env::var("PATH").unwrap_or_default();
+        // SAFETY: serialized by TEST_PATH_LOCK; the probe names are this test's own
+        unsafe {
+            std::env::set_var("PATH", format!("{}:{}", dir.display(), orig_path));
+            std::env::set_var("YGG_ENV_PROBE_DATA_DIR", "/live/data");
+            std::env::set_var("YGG_ENV_PROBE_API_KEY", "sk-probe-secret");
+            std::env::set_var("ENV_PROBE_PLAIN", "kept");
+        }
+        let out = run(Kind::Claude, None, None, &dir, "hi", None, Attach::default(), std::future::pending::<()>, |_| {}).await;
+        unsafe {
+            std::env::set_var("PATH", orig_path);
+            for k in ["YGG_ENV_PROBE_DATA_DIR", "YGG_ENV_PROBE_API_KEY", "ENV_PROBE_PLAIN"] {
+                std::env::remove_var(k);
+            }
+        }
+        assert_eq!(out.unwrap().text, "OK");
+        let env = std::fs::read_to_string(dir.join("env")).unwrap();
+        let leaked: Vec<&str> = env.lines().filter(|l| l.starts_with("YGG_")).map(|l| l.split('=').next().unwrap_or(l)).collect();
+        assert!(leaked.is_empty(), "the brain's settings reached the harness: {leaked:?}");
+        assert!(env.lines().any(|l| l == "ENV_PROBE_PLAIN=kept") && env.lines().any(|l| l.starts_with("PATH=")), "the rest goes through: {env}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
