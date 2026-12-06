@@ -1906,8 +1906,12 @@ fn resumed_marker() -> &'static str {
 ///   restart: `tree::refile_cut_wake`).
 /// - Left alone: a message answered since, retired, or in a closed session; a pause from before
 ///   the turns were recorded (nothing to send); a session with a run in flight (next minute).
+/// - Not while a drain holds new turns (a deploy): the pause stays on disk for the next process.
 /// Returns the sessions taken up.
 fn resume_paused(st: &AppState) -> Vec<String> {
+    if is_draining(st) {
+        return Vec::new();
+    }
     let now = now_ms();
     let due: Vec<String> = {
         let sessions = st.sessions.lock().unwrap();
@@ -4649,21 +4653,33 @@ async fn wait_for_reset(
     let when = usage::short_time(t);
     if no_wait {
         // RJ (eval 12-06): the message this turn answers runs again at the reset (`resume_paused`)
+        // when it is a real message or a wake; another automatic turn (a completion, an
+        // automation's post) is not sent again, and its line promises nothing
         let turn = run.msg["info"]["parentID"].as_str().unwrap_or_default().to_string();
-        with_session(st, id, |s| {
+        let again = with_session(st, id, |s| {
             if s.info["paused"]["until"].as_u64() != Some(t) {
                 // `at`: evidence newer than this lifts the pause before `until` (lift_stale_pauses)
                 s.info["paused"] = json!({ "until": t, "told": false, "at": now, "turns": [] });
+            }
+            let resumable = s.messages.iter().find(|m| m["info"]["id"].as_str() == Some(turn.as_str())).is_some_and(|m| m["info"]["meta"]["auto"] != true || is_wake(m));
+            if !resumable {
+                return false;
             }
             if !s.info["paused"]["turns"].is_array() {
                 s.info["paused"]["turns"] = json!([]);
             }
             let turns = s.info["paused"]["turns"].as_array_mut().expect("an array");
-            if !turn.is_empty() && !turns.iter().any(|x| x.as_str() == Some(turn.as_str())) {
+            if !turns.iter().any(|x| x.as_str() == Some(turn.as_str())) {
                 turns.push(json!(turn));
             }
+            true
+        })
+        .unwrap_or(false);
+        return Err(if again {
+            format!("{PAUSED_PREFIX} {when} — {line} — it runs again by itself at {when}")
+        } else {
+            format!("{PAUSED_PREFIX} {when} — {line} — not sent again by itself")
         });
-        return Err(format!("{PAUSED_PREFIX} {when} — {line} — it runs again by itself at {when}"));
     }
     // Total wait cap across the whole turn (not per wait), plus at most 3 wait attempts.
     let need = t.saturating_sub(now);
@@ -10944,6 +10960,10 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"REPLY-'$n
         while now_ms() <= reset {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
+        // a deploy's drain holds new turns: the pause waits on disk for the next process
+        st.draining.store(now_ms() + 60_000, std::sync::atomic::Ordering::Relaxed);
+        assert!(resume_paused(st).is_empty() && st.sessions.lock().unwrap()[&sid].info["paused"]["turns"] == json!([tid]), "kept through a drain");
+        st.draining.store(0, std::sync::atomic::Ordering::Relaxed);
         assert_eq!(resume_paused(st), vec![sid.clone()], "the reset passed: taken up");
         assert!(st.sessions.lock().unwrap()[&sid].info.get("paused").is_none(), "the pause is taken once");
         let copy = |st: &AppState| st.sessions.lock().unwrap()[&sid].messages.iter().find(|m| m["info"]["meta"]["resumed_of"] == tid.as_str()).cloned();
@@ -10981,6 +11001,19 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"REPLY-'$n
         });
         assert!(resume_paused(st).is_empty());
         assert!(st.sessions.lock().unwrap()[&other].messages.len() == 1, "nothing sent into a closed session");
+        // an automatic turn that is no wake (a completion, an automation's post) is not sent again:
+        // its line promises nothing, and the pause holds no turn
+        let auto = new_session(st, "completion target", Some(&r.main), Some("fix"), None, None)["id"].as_str().unwrap().to_string();
+        let later = now_ms() + 600_000;
+        st.usage.mark_out("claude", Some(later), "You've hit your 5-hour limit");
+        st.usage.mark_out("antigravity", Some(later), "Individual quota reached");
+        let mut post = make_message(&auto, "user", vec![text_part("async ses_x done: B1-DONE")]);
+        post["info"]["meta"]["auto"] = json!(true);
+        let aid = post["info"]["id"].as_str().unwrap().to_string();
+        with_session(st, &auto, |s| s.messages.push(post));
+        let err = run_turn(st, &auto, &tx, 0, true, &aid).await.expect_err("paused");
+        assert!(err.starts_with(PAUSED_PREFIX) && err.ends_with("— not sent again by itself") && !err.contains("runs again"), "{err}");
+        assert_eq!(st.sessions.lock().unwrap()[&auto].info["paused"]["turns"], json!([]));
     }
 
     /// THE CANARY, and the junior with antigravity passed: root · glm-5.3-flash both times, and its
