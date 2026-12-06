@@ -942,17 +942,24 @@ def main():
         # extensions: discovered from the manifest, offered to MAIN (scope self), run outside the core
         ext = lambda: (req(HOME_PORT, "GET", "/extensions") or [{}])[0]
         check("the librarian extension is discovered", wait(lambda: ext().get("up"), 20), ext())
-        check("its tools are listed with their scope", [t["name"] for t in ext().get("tools", [])] == ["search", "recent", "remember", "recall"], ext().get("tools"))
+        check("its tools are listed with their scope", [t["name"] for t in ext().get("tools", [])] == ["search", "recent", "remember", "recall", "supersede", "forget"], ext().get("tools"))
         sysx = req(HOME_PORT, "GET", "/agent/build")["system"][0]["text"]
         check("the extension's prompt joins the shared prompt", "[extensions]\n- librarian:" in sysx, sysx[-300:])
         time.sleep(2)  # one index pass (poll 1 s) after the last turns
         r = say(tool([["librarian_search", {"query": "ALPHA-DONE"}]]))
         out = [p for p in r["parts"] if p["type"] == "tool"][0]["state"]
         check("MAIN searches every session through the extension", out["status"] == "completed" and "alpha" in out["output"], out.get("output", "")[:200])
-        say(tool([["librarian_remember", {"topic": "e2e", "fact": "the sky is teal"}]]))
+        tool_out = lambda r: [p for p in r["parts"] if p["type"] == "tool"][0]["state"].get("output", "")
+        old = tool_out(say(tool([["librarian_remember", {"topic": "e2e", "fact": "the sky is teal"}]])))
         r = say(tool([["librarian_recall", {"topic": "e2e"}]]))
-        out = [p for p in r["parts"] if p["type"] == "tool"][0]["state"]["output"]
+        out = tool_out(r)
         check("remember → recall through the extension", "the sky is teal" in out, out[:200])
+        # RM (eval 12-06): an out-of-date fact is superseded and recall stops showing it
+        new = tool_out(say(tool([["librarian_remember", {"topic": "e2e", "fact": "the sky is violet since 12-06"}]])))
+        ids = [int(x.rsplit("#", 1)[-1]) if "#" in x else 0 for x in (old, new)]
+        sup = tool_out(say(tool([["librarian_supersede", {"id": ids[0], "by": ids[1]}]])))
+        out = tool_out(say(tool([["librarian_recall", {"topic": "e2e"}]])))
+        check("supersede → recall shows the newer fact only", f"superseded by #{ids[1]}" in sup and "violet" in out and "teal" not in out and "superseded or forgotten" in out, (old, new, sup, out[:200]))
         r = say(tool([["librarian_recent", {"minutes": 10}]]))
         out = [p for p in r["parts"] if p["type"] == "tool"][0]["state"]["output"]
         check("recent lists what changed, with keywords", "session(s) changed" in out and "keywords:" in out, out[:300])
