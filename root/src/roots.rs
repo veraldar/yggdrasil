@@ -1258,7 +1258,7 @@ mod tests {
             catalog: json!({"default": {"yggdrasil": {}}}),
             max_steps: 5,
             profiles: std::sync::RwLock::new(profiles::Profiles::load(None)),
-            tree: tree::TreeCfg { max_depth: 12, max_children: 24, digest_model: None, wake_debounce_ms: 400, max_wakes: 60 },
+            tree: tree::TreeCfg { max_depth: 12, max_children: 24, digest_model: None, wake_debounce_ms: 400, max_wakes: 60, wake_refill_ms: 3_600_000 },
             context_files: Vec::new(),
             peers,
             ext: ext::Extensions::load(),
