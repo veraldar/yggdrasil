@@ -27,8 +27,12 @@ pub struct TreeCfg {
     /// one-shot digest model (thinking off); `None` = the brain's default model
     pub digest_model: Option<String>,
     pub wake_debounce_ms: u64,
-    /// internal wake turns one session may receive before the tree stops waking it
+    /// internal wake turns one session may receive before the tree stops waking it, counted since
+    /// a person last looked in: the owner's own message, or the door's, gives the whole budget back
     pub max_wakes: u64,
+    /// one spent wake comes back every this many ms (0 = never): a long orchestration slows to one
+    /// wake per period, carrying all that waited, instead of going deaf
+    pub wake_refill_ms: u64,
 }
 
 const INBOX_CAP: usize = 300;
@@ -715,12 +719,19 @@ fn send(st: &AppState, caller: &str, input: &Value) -> Out {
         }
         mark_working(&mut s.info);
     });
-    let turn = Turn { parts, modality: None, auto_turn: false, internal: false, origin: Some(caller.to_string()), completes: None, from: Some(crate::sender_here(st, caller)), digest_hint: None };
+    let from = crate::sender_here(st, caller);
+    let person = person_looking_in(st, Some(&from));
+    let turn = Turn { parts, modality: None, auto_turn: false, internal: false, origin: Some(caller.to_string()), completes: None, from: Some(from), digest_hint: None };
     match crate::submit(st, &target, turn) {
-        Ok(_) => ok(format!(
+        Ok(_) => {
+            if let Some(by) = person {
+                refill_wakes(st, &target, by);
+            }
+            ok(format!(
             "SENT, NOT DONE YET: \"{title}\" (id={target}){} has your instruction and reports back when finished. Tell the user it is on its way (→ {title}); never say it is done.",
             if busy { ", queued behind its current work" } else { "" }
-        )),
+            ))
+        }
         Err(e) => err(format!("send failed ({:?})", e.status())),
     }
 }
@@ -1534,20 +1545,125 @@ pub(crate) fn schedule_wake(st: &AppState, parent: &str, delay_ms: u64) {
     });
 }
 
+/// The wakes a session has used (`card.wakes`) once the slow refill is counted: one comes back
+/// every `refill_ms` since `card.wakes_at`. Returns the count and the refill clock to store (`None`
+/// = nothing used, no clock; a card from before the refill starts its clock `now`).
+pub(crate) fn wakes_used(card: &Value, now: u64, refill_ms: u64) -> (u64, Option<u64>) {
+    let used = card["wakes"].as_u64().unwrap_or(0);
+    let at = card["wakes_at"].as_u64();
+    if used == 0 {
+        return (0, None);
+    }
+    if refill_ms == 0 {
+        return (used, at);
+    }
+    let Some(at) = at else { return (used, Some(now)) };
+    let back = now.saturating_sub(at) / refill_ms;
+    let left = used.saturating_sub(back);
+    (left, (left > 0).then_some(at + back * refill_ms))
+}
+
+/// A person looking in on a session — the owner's own message (no sender), or the door's (the
+/// coordinator here) — is the answer the wake budget's needs line asks for. Another session's
+/// message is not: a loop between sessions stays capped. `None` = no person.
+pub(crate) fn person_looking_in(st: &AppState, from: Option<&Value>) -> Option<&'static str> {
+    let Some(f) = from else { return Some("the owner") };
+    if f["root"].is_string() {
+        return None;
+    }
+    let sender = f["session"].as_str()?;
+    let sessions = st.sessions.lock().unwrap();
+    let door = sessions.get(sender).is_some_and(|s| crate::profile_name_of(st, &s.info) == "coordinator");
+    door.then_some("the door")
+}
+
+/// The owner or the door wrote to `sid` (`person_looking_in`): its wake budget is whole again, the
+/// budget's block on its card is lifted, and the reports that waited in its inbox are delivered by a
+/// wake that runs after the message (an auto turn waits behind it). The door has no budget. Returns
+/// whether anything was given back.
+pub(crate) fn refill_wakes(st: &AppState, sid: &str, by: &str) -> bool {
+    let due = {
+        let sessions = st.sessions.lock().unwrap();
+        sessions.get(sid).is_some_and(|s| {
+            let card = &s.info["card"];
+            crate::profile_name_of(st, &s.info) != "coordinator" && (card["wakes"].as_u64().unwrap_or(0) > 0 || card["needs"] == WAKE_BUDGET_NEEDS)
+        })
+    };
+    if !due {
+        return false;
+    }
+    let done = with_session(st, sid, |s| {
+        let spent = s.info["card"]["wakes"].as_u64().unwrap_or(0);
+        let card = &mut s.info["card"];
+        card["wakes"] = json!(0);
+        if let Some(c) = card.as_object_mut() {
+            c.remove("wakes_at");
+        }
+        if card["needs"] == WAKE_BUDGET_NEEDS {
+            card["needs"] = json!("");
+            if card["status"] == "blocked" {
+                card["status"] = json!("working");
+            }
+        }
+        (spent, s.inbox.iter().any(|e| e["delivered"] != true), s.info.clone())
+    });
+    let Some((spent, waiting, info)) = done else { return false };
+    eprintln!("TREE wake budget of {sid} given back by {by} ({spent} used){}", if waiting { "; what waited is delivered next" } else { "" });
+    crate::publish(st, "session.updated", json!({ "info": info }));
+    if waiting {
+        schedule_wake(st, sid, 600);
+    }
+    true
+}
+
+/// The slow refill at work (main.rs runs it every minute): a session the budget held back — spent
+/// as stored, reports waiting — is woken once a wake has come back. A held session hears nothing
+/// new otherwise when its sub-sessions all wait on it (they reported and stopped). The door has no
+/// budget. Returns the sessions woken.
+pub fn refill_sweep(st: &AppState) -> Vec<String> {
+    let (now, max, refill) = (now_ms(), st.config.tree.max_wakes, st.config.tree.wake_refill_ms);
+    if refill == 0 {
+        return Vec::new();
+    }
+    let due: Vec<String> = {
+        let sessions = st.sessions.lock().unwrap();
+        sessions
+            .iter()
+            .filter(|(_, s)| !is_archived(s) && s.info["card"]["wakes"].as_u64().unwrap_or(0) >= max)
+            .filter(|(_, s)| wakes_used(&s.info["card"], now, refill).0 < max && s.inbox.iter().any(|e| e["delivered"] != true))
+            .filter(|(_, s)| crate::profile_name_of(st, &s.info) != "coordinator")
+            .map(|(id, _)| id.clone())
+            .collect()
+    };
+    for id in &due {
+        eprintln!("TREE a wake came back to {id}: what waited is delivered");
+        schedule_wake(st, id, 0);
+    }
+    due
+}
+
 fn wake(st: &AppState, parent: &str) {
-    let (door, wakes) = {
+    let now = now_ms();
+    let (door, wakes, clock) = {
         let sessions = st.sessions.lock().unwrap();
         let Some(s) = sessions.get(parent) else { return };
         if is_archived(s) {
             return;
         }
-        (crate::profile_name_of(st, &s.info) == "coordinator", s.info["card"]["wakes"].as_u64().unwrap_or(0))
+        let door = crate::profile_name_of(st, &s.info) == "coordinator";
+        // the door has no budget: its count is only a count
+        let (used, clock) = if door { (s.info["card"]["wakes"].as_u64().unwrap_or(0), None) } else { wakes_used(&s.info["card"], now, st.config.tree.wake_refill_ms) };
+        (door, used, clock)
     };
     if !door && wakes >= st.config.tree.max_wakes {
-        eprintln!("TREE wake budget spent for {parent} ({wakes}); reports stay in its inbox");
+        eprintln!("TREE wake budget spent for {parent} ({wakes}); reports stay in its inbox until a wake comes back or a person writes to it");
         with_session(st, parent, |s| {
             s.info["card"]["status"] = json!("blocked");
             s.info["card"]["needs"] = json!(WAKE_BUDGET_NEEDS);
+            s.info["card"]["wakes"] = json!(wakes);
+            if let Some(at) = clock {
+                s.info["card"]["wakes_at"] = json!(at);
+            }
         });
         return;
     }
@@ -1563,6 +1679,10 @@ fn wake(st: &AppState, parent: &str) {
     let hops = events.iter().filter_map(|e| e["hops"].as_u64()).max().unwrap_or(0);
     with_session(st, parent, |s| {
         s.info["card"]["wakes"] = json!(wakes + 1);
+        if !door {
+            // the refill clock runs from the first wake taken out of a whole budget
+            s.info["card"]["wakes_at"] = json!(clock.unwrap_or(now));
+        }
         s.info["wake_hops"] = json!(hops);
     });
     let turn = Turn { parts: vec![text_part(&text)], modality: None, auto_turn: true, internal: true, origin: None, completes: None, from: None, digest_hint: Some(digest_hint_of(&events)) };
@@ -1751,9 +1871,21 @@ fn door_wake_text(events: &[Value]) -> String {
     t
 }
 
+/// How many of a session's older reports a wake names (one line each) under its newest.
+const OLDER_REPORTS_SHOWN: usize = 5;
+
+/// A sub-session's newest report in full; when the wake carries several of its reports (a backlog
+/// held while the wake budget was spent — 12-06: 243 reports, 236 KB), the older ones as one
+/// headline line each, newest first. One report per session reads exactly as before.
 fn lead_wake_text(events: &[Value]) -> String {
     let mut t = String::from("[inbox] Your sub-sessions reported:\n");
-    for e in events {
+    let from = |e: &Value| e["from"].as_str().map(String::from);
+    let newest: HashMap<String, usize> = events.iter().enumerate().filter_map(|(i, e)| Some((from(e)?, i))).collect();
+    for (i, e) in events.iter().enumerate() {
+        let sender = from(e);
+        if sender.as_ref().is_some_and(|f| newest[f] != i) {
+            continue; // named under its session's newest report
+        }
         t.push_str(&format!(
             "\n### \"{}\" — {} (id={})\n{}\n",
             e["title"].as_str().unwrap_or("?"),
@@ -1761,6 +1893,19 @@ fn lead_wake_text(events: &[Value]) -> String {
             e["from"].as_str().unwrap_or("?"),
             e["body"].as_str().unwrap_or_default()
         ));
+        let older: Vec<&Value> = match &sender {
+            Some(f) => events[..i].iter().filter(|o| from(o).as_ref() == Some(f)).collect(),
+            None => Vec::new(),
+        };
+        if !older.is_empty() {
+            t.push_str(&format!("Its {} earlier report(s) since you last heard from it, newest first:\n", older.len()));
+            for o in older.iter().rev().take(OLDER_REPORTS_SHOWN) {
+                t.push_str(&format!("- {}: {}\n", o["status"].as_str().unwrap_or("?"), o["headline"].as_str().unwrap_or_default()));
+            }
+            if older.len() > OLDER_REPORTS_SHOWN {
+                t.push_str(&format!("- (+{} older; session_read it for its card)\n", older.len() - OLDER_REPORTS_SHOWN));
+            }
+        }
     }
     t.push_str("\nVerify what they claim, send fixes or next steps with session_send, start what is still missing, and when the whole goal is met, give your final report.");
     t
@@ -2155,6 +2300,38 @@ async fn start_from(st: &AppState, caller: &str, input: &Value, from: &str) -> O
 mod tests {
     use super::*;
 
+    /// 12-06: a wake after a spent budget carried a backlog of 243 reports (236 KB of bodies). Each
+    /// sub-session's newest report is in full; its older ones are one headline line each. A wake
+    /// with one report per session reads byte for byte as before.
+    #[test]
+    fn a_backlog_wake_gives_each_session_its_newest_report_in_full() {
+        let ev = |n: u32, from: &str, title: &str| {
+            json!({ "id": format!("e{n}"), "from": from, "title": title, "status": "working", "headline": format!("{title} step {n}"), "body": format!("BODY {title} {n}") })
+        };
+        let before = |events: &[Value]| {
+            let mut t = String::from("[inbox] Your sub-sessions reported:\n");
+            for e in events {
+                t.push_str(&format!("\n### \"{}\" — {} (id={})\n{}\n", e["title"].as_str().unwrap(), e["status"].as_str().unwrap(), e["from"].as_str().unwrap(), e["body"].as_str().unwrap()));
+            }
+            t.push_str("\nVerify what they claim, send fixes or next steps with session_send, start what is still missing, and when the whole goal is met, give your final report.");
+            t
+        };
+        let one = vec![ev(1, "ses_a", "hair"), ev(2, "ses_b", "face")];
+        assert_eq!(lead_wake_text(&one), before(&one));
+        // a backlog: hair reported 9 times, face once in between
+        let mut backlog: Vec<Value> = (1..=5).map(|n| ev(n, "ses_a", "hair")).collect();
+        backlog.push(ev(6, "ses_b", "face"));
+        backlog.extend((7..=10).map(|n| ev(n, "ses_a", "hair")));
+        let t = lead_wake_text(&backlog);
+        assert!(t.contains("BODY hair 10") && t.contains("BODY face 6"), "{t}");
+        assert_eq!(t.matches("BODY ").count(), 2, "one full report per session: {t}");
+        assert_eq!(t.matches("### ").count(), 2);
+        assert!(t.find("### \"face\"").unwrap() < t.find("### \"hair\"").unwrap(), "in the order of each session's newest report");
+        assert!(t.contains("Its 8 earlier report(s) since you last heard from it, newest first:\n- working: hair step 9\n- working: hair step 8\n- working: hair step 7\n- working: hair step 5\n- working: hair step 4\n- (+3 older; session_read it for its card)\n"), "{t}");
+        assert!(!t.contains("hair step 3"), "{t}");
+        assert!(t.ends_with("give your final report."));
+    }
+
     #[test]
     fn an_outcome_wake_offers_no_quiet() {
         let done = json!({"title": "hi", "status": "done", "headline": "built, 1 passed", "from": "ses_1"});
@@ -2476,7 +2653,7 @@ mod tests {
             catalog: json!({"default": {"yggdrasil": {}}}),
             max_steps: 20,
             profiles: std::sync::RwLock::new(crate::profiles::Profiles::load(None)),
-            tree: TreeCfg { max_depth: 12, max_children: 24, digest_model: None, wake_debounce_ms: 4000, max_wakes: 60 },
+            tree: TreeCfg { max_depth: 12, max_children: 24, digest_model: None, wake_debounce_ms: 4000, max_wakes: 60, wake_refill_ms: 3_600_000 },
             context_files: Vec::new(),
             peers: crate::peers::Peers::load(),
             ext: crate::ext::Extensions::load(),

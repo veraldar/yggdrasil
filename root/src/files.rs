@@ -982,7 +982,7 @@ mod tests {
             catalog: json!({"default": {"yggdrasil": {}}}),
             max_steps: 20,
             profiles: std::sync::RwLock::new(crate::profiles::Profiles::load(None)),
-            tree: crate::tree::TreeCfg { max_depth: 12, max_children: 24, digest_model: None, wake_debounce_ms: 4000, max_wakes: 60 },
+            tree: crate::tree::TreeCfg { max_depth: 12, max_children: 24, digest_model: None, wake_debounce_ms: 4000, max_wakes: 60, wake_refill_ms: 3_600_000 },
             context_files: Vec::new(),
             peers: crate::peers::Peers::load(),
             ext: crate::ext::Extensions::load(),

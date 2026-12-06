@@ -3173,11 +3173,16 @@ async fn post_message(
             return (StatusCode::FORBIDDEN, Json(json!({ "error": tree::RELAY_REFUSED }))).into_response();
         }
     }
+    // the owner's own message (or the door's, posted here): a person looked in (tree wake budget)
+    let person = if auto_turn || internal { None } else { tree::person_looking_in(&st, from.as_ref()) };
     let turn = Turn { parts, modality: body.modality, auto_turn, internal, origin: origin.clone(), completes: None, from, digest_hint: None };
     let (user_msg, rx, done_rx) = match submit(&st, &id, turn) {
         Ok(t) => t,
         Err(r) => return r,
     };
+    if let Some(by) = person {
+        tree::refill_wakes(&st, &id, by);
+    }
     if let Some(k) = key {
         // not part of what the model reads (cache law holds)
         let mid = user_msg["info"]["id"].clone();
@@ -6912,6 +6917,8 @@ async fn main() {
         digest_model: std::env::var("YGG_DIGEST_MODEL").ok().filter(|m| !m.is_empty()),
         wake_debounce_ms: env_num("YGG_WAKE_DEBOUNCE_MS", 4000),
         max_wakes: env_num("YGG_TREE_MAX_WAKES", 60).max(1),
+        // one spent wake back per this many minutes (0 = never refills; a person's message still does)
+        wake_refill_ms: env_num("YGG_TREE_WAKE_REFILL_MIN", 60).saturating_mul(60_000),
     };
     let config = Config {
         default_variant,
@@ -7079,6 +7086,16 @@ async fn main() {
                 tokio::time::sleep(Duration::from_millis(fallback_recheck_ms())).await;
                 lift_stale_pauses(&st).await;
                 resume_paused(&st);
+            }
+        });
+    }
+    // a spent wake budget comes back slowly: a session it held is woken with what waited
+    if state.config.tree.wake_refill_ms > 0 {
+        let st = state.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+                tree::refill_sweep(&st);
             }
         });
     }
@@ -8219,7 +8236,7 @@ mod image_tests {
             catalog: json!({"default": {"yggdrasil": {}}}),
             max_steps: 20,
             profiles: std::sync::RwLock::new(profiles),
-            tree: tree::TreeCfg { max_depth: 12, max_children: 24, digest_model: None, wake_debounce_ms: 4000, max_wakes: 60 },
+            tree: tree::TreeCfg { max_depth: 12, max_children: 24, digest_model: None, wake_debounce_ms: 4000, max_wakes: 60, wake_refill_ms: 3_600_000 },
             context_files: Vec::new(),
             peers: peers::Peers::load(),
             ext: ext::Extensions::load(),
@@ -8558,7 +8575,7 @@ mod context_tests {
             catalog: json!({"default": {"yggdrasil": {}}}),
             max_steps: 20,
             profiles: std::sync::RwLock::new(profiles),
-            tree: tree::TreeCfg { max_depth: 12, max_children: 24, digest_model: None, wake_debounce_ms: 4000, max_wakes: 60 },
+            tree: tree::TreeCfg { max_depth: 12, max_children: 24, digest_model: None, wake_debounce_ms: 4000, max_wakes: 60, wake_refill_ms: 3_600_000 },
             context_files: Vec::new(),
             peers: peers::Peers::load(),
             ext: ext::Extensions::load(),
@@ -8790,7 +8807,7 @@ mod c5_tests {
             catalog: json!({"default": {"yggdrasil": {}}}),
             max_steps: 5,
             profiles: std::sync::RwLock::new(profiles),
-            tree: tree::TreeCfg { max_depth: 12, max_children: 24, digest_model: None, wake_debounce_ms: 4000, max_wakes: 60 },
+            tree: tree::TreeCfg { max_depth: 12, max_children: 24, digest_model: None, wake_debounce_ms: 4000, max_wakes: 60, wake_refill_ms: 3_600_000 },
             context_files: Vec::new(),
             peers: peers::Peers::load(),
             ext: ext::Extensions::load(),
@@ -9317,6 +9334,152 @@ mod c5_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// 12-06 "Vanta 3D build": a lead spent its 60 wakes in ~33 h of real orchestration; its
+    /// children's reports piled up (243) and it stayed deaf even after the door wrote to it. A
+    /// message from the door (or the owner) is the person looking in that the needs line asks
+    /// for: the budget is full again, the block is lifted and the waiting reports are delivered.
+    #[tokio::test]
+    async fn a_spent_wake_budget_comes_back_when_the_door_writes() {
+        let (st, dir) = c5_app();
+        let max = st.config.tree.max_wakes;
+        let main = new_session(&st, "[MAIN]", None, None, None, None)["id"].as_str().unwrap().to_string();
+        let lead = new_session(&st, "lead", Some(&main), None, None, None)["id"].as_str().unwrap().to_string();
+        let kid = new_session(&st, "kid", Some(&lead), None, None, None)["id"].as_str().unwrap().to_string();
+        with_session(&st, &lead, |s| s.info["card"] = json!({ "status": "working", "wakes": max }));
+        let report = |n: u64| json!({ "id": format!("evt_{n}"), "at": now_ms(), "from": kid, "title": "kid", "status": "done", "headline": format!("part {n} done"), "body": format!("part {n} done"), "relevance": "worth_knowing", "delivered": false });
+        tree::deliver(&st, &lead, report(1));
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        {
+            let s = &st.sessions.lock().unwrap()[&lead];
+            assert_eq!(s.info["card"]["status"], json!("blocked"), "spent: the tree stops waking it");
+            assert_eq!(s.info["card"]["needs"], json!(tree::WAKE_BUDGET_NEEDS));
+            assert!(s.inbox.iter().all(|e| e["delivered"] != true), "the report waits in its inbox");
+        }
+        // the door looks in
+        let out = tree::run(&st, &main, "session_send", &json!({ "id": lead, "message": "status?" })).await;
+        assert!(out.ok, "{}", out.output);
+        {
+            let card = &st.sessions.lock().unwrap()[&lead].info["card"];
+            assert_eq!(card["wakes"], json!(0), "the door's message gives the whole budget back: {card}");
+            assert_ne!(card["needs"], json!(tree::WAKE_BUDGET_NEEDS), "the budget's ask is answered");
+            assert_ne!(card["status"], json!("blocked"));
+        }
+        assert!(st.wakes.lock().unwrap().contains(&lead), "the reports that waited are on their way");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The owner's own message refills it too; a message from another session (a sub-session
+    /// writing up to its lead) does not — a loop between sessions stays capped. The door has no
+    /// budget to give back.
+    #[tokio::test]
+    async fn only_the_owner_or_the_door_refills_a_wake_budget() {
+        let (st, dir) = c5_app();
+        let max = st.config.tree.max_wakes;
+        let main = new_session(&st, "[MAIN]", None, None, None, None)["id"].as_str().unwrap().to_string();
+        let lead = new_session(&st, "lead", Some(&main), None, None, None)["id"].as_str().unwrap().to_string();
+        let kid = new_session(&st, "kid", Some(&lead), None, None, None)["id"].as_str().unwrap().to_string();
+        let spent = json!({ "status": "blocked", "needs": tree::WAKE_BUDGET_NEEDS, "wakes": max, "wakes_at": now_ms() });
+        with_session(&st, &lead, |s| s.info["card"] = spent.clone());
+        let post = |sid: &str, body: Value| {
+            let (st, sid) = (st.clone(), sid.to_string());
+            async move {
+                let q = HashMap::from([("async".to_string(), "1".to_string())]);
+                let body: PostMessage = serde_json::from_value(body).unwrap();
+                post_message(State(st), Path(sid), Query(q), HeaderMap::new(), Json(body)).await.status()
+            }
+        };
+        // the sub-session writes up (meta.from, a session here that is not the door): still spent
+        let r = post(&lead, json!({ "parts": [{ "type": "text", "text": "hair r60 is in" }], "meta": { "from": { "session": kid, "title": "kid" } } })).await;
+        assert_eq!(r, StatusCode::OK);
+        assert_eq!(tree::person_looking_in(&st, Some(&sender_here(&st, &kid))), None);
+        assert_eq!(st.sessions.lock().unwrap()[&lead].info["card"]["wakes"], json!(max), "another session gives nothing back");
+        with_session(&st, &kid, |s| s.info["card"] = spent.clone());
+        let out = tree::run(&st, &lead, "session_send", &json!({ "id": kid, "message": "next round" })).await;
+        assert!(out.ok, "{}", out.output);
+        assert_eq!(st.sessions.lock().unwrap()[&kid].info["card"]["wakes"], json!(max), "a lead is no person to its sub-session");
+        // automation posting as the owner's session (meta.auto / internal) is no person either
+        let r = post(&lead, json!({ "parts": [{ "type": "text", "text": "watcher: build green" }], "meta": { "auto": true } })).await;
+        assert_eq!(r, StatusCode::OK);
+        assert_eq!(st.sessions.lock().unwrap()[&lead].info["card"]["wakes"], json!(max));
+        // the owner, from the phone (no sender): whole again
+        let r = post(&lead, json!({ "parts": [{ "type": "text", "text": "where are we?" }] })).await;
+        assert_eq!(r, StatusCode::OK);
+        {
+            let card = &st.sessions.lock().unwrap()[&lead].info["card"];
+            assert_eq!(card["wakes"], json!(0), "{card}");
+            assert!(card["wakes_at"].is_null(), "no refill clock on a whole budget: {card}");
+        }
+        // and the budget's block lifted (checked on its own: a turn that ends rewrites the card)
+        with_session(&st, &lead, |s| s.info["card"] = spent.clone());
+        assert_eq!(tree::person_looking_in(&st, None), Some("the owner"));
+        assert!(tree::refill_wakes(&st, &lead, "the owner"));
+        {
+            let card = &st.sessions.lock().unwrap()[&lead].info["card"];
+            assert_eq!((card["wakes"].clone(), card["needs"].clone(), card["status"].clone()), (json!(0), json!(""), json!("working")), "{card}");
+        }
+        // a question the session asked itself is not the budget's to clear
+        with_session(&st, &lead, |s| s.info["card"] = json!({ "status": "blocked", "needs": "May I push?", "wakes": 3 }));
+        assert!(tree::refill_wakes(&st, &lead, "the owner"));
+        let card = st.sessions.lock().unwrap()[&lead].info["card"].clone();
+        assert_eq!((card["wakes"].clone(), card["status"].clone(), card["needs"].clone()), (json!(0), json!("blocked"), json!("May I push?")));
+        // the door: no budget, its card untouched
+        with_session(&st, &main, |s| s.info["card"] = json!({ "status": "idle", "wakes": 1198 }));
+        assert!(!tree::refill_wakes(&st, &main, "the owner"));
+        assert_eq!(st.sessions.lock().unwrap()[&main].info["card"]["wakes"], json!(1198));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The slow refill: one wake comes back per `wake_refill_ms`. A session the budget held is woken
+    /// by the minute sweep once one is back, and that wake delivers what waited; a held session
+    /// with nothing waiting, an archived one and the door are left alone.
+    #[tokio::test]
+    async fn a_spent_wake_budget_refills_slowly() {
+        let (st, dir) = c5_app();
+        let (max, refill) = (st.config.tree.max_wakes, st.config.tree.wake_refill_ms);
+        // the arithmetic
+        let t = 50 * refill;
+        assert_eq!(tree::wakes_used(&json!({}), t, refill), (0, None));
+        assert_eq!(tree::wakes_used(&json!({ "wakes": 60 }), t, refill), (60, Some(t)), "a card from before starts its clock now");
+        assert_eq!(tree::wakes_used(&json!({ "wakes": 60, "wakes_at": t - refill + 1 }), t, refill), (60, Some(t - refill + 1)));
+        assert_eq!(tree::wakes_used(&json!({ "wakes": 60, "wakes_at": t - refill - 7 }), t, refill), (59, Some(t - 7)), "the clock keeps its remainder");
+        assert_eq!(tree::wakes_used(&json!({ "wakes": 60, "wakes_at": t - 3 * refill }), t, refill), (57, Some(t)));
+        assert_eq!(tree::wakes_used(&json!({ "wakes": 2, "wakes_at": t - 9 * refill }), t, refill), (0, None), "never below zero");
+        assert_eq!(tree::wakes_used(&json!({ "wakes": 60, "wakes_at": 1 }), t, 0), (60, Some(1)), "0 = no refill");
+        // the sweep
+        let main = new_session(&st, "[MAIN]", None, None, None, None)["id"].as_str().unwrap().to_string();
+        let mk = |title: &str| new_session(&st, title, Some(&main), None, None, None)["id"].as_str().unwrap().to_string();
+        let (held, fresh, quiet, gone) = (mk("held"), mk("held, no hour yet"), mk("held, nothing waiting"), mk("archived"));
+        let kid = new_session(&st, "kid", Some(&held), None, None, None)["id"].as_str().unwrap().to_string();
+        let now = now_ms();
+        let waiting = json!({ "id": "evt_w", "at": now - 10, "from": kid, "title": "kid", "status": "done", "headline": "round 61 done", "body": "round 61 done", "relevance": "worth_knowing", "delivered": false });
+        for (sid, at, inbox) in [(&held, now - refill - 5, true), (&fresh, now - 5, true), (&quiet, now - refill - 5, false), (&gone, now - refill - 5, true)] {
+            with_session(&st, sid, |s| {
+                s.info["card"] = json!({ "status": "blocked", "needs": tree::WAKE_BUDGET_NEEDS, "wakes": max, "wakes_at": at });
+                s.inbox = if inbox { vec![waiting.clone()] } else { vec![] };
+            });
+        }
+        with_session(&st, &gone, |s| s.info["archived"] = json!(true));
+        with_session(&st, &main, |s| {
+            s.info["card"] = json!({ "status": "idle", "wakes": 1198 });
+            s.inbox = vec![waiting.clone()];
+        });
+        assert_eq!(tree::refill_sweep(&st), vec![held.clone()]);
+        for _ in 0..50 {
+            if st.sessions.lock().unwrap()[&held].inbox[0]["delivered"] == true {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let s = st.sessions.lock().unwrap()[&held].clone();
+        assert_eq!(s.inbox[0]["delivered"], json!(true), "the wake that came back delivered what waited");
+        assert_eq!(s.info["card"]["wakes"], json!(max), "one back, one used: {}", s.info["card"]);
+        assert_eq!(s.info["card"]["wakes_at"], json!(now - 5), "the clock runs on from the hour it gave back");
+        assert!(s.messages.iter().any(|m| m["info"]["meta"]["auto"] == true && message_text(m).contains("round 61 done")), "a wake turn carries it");
+        // nothing waits now, and the budget is spent again: the sweep leaves it
+        assert!(tree::refill_sweep(&st).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A drain that no restart follows ends by itself, and `cancel` ends it at once.
     #[tokio::test]
     async fn drain_runs_out_and_can_be_cancelled() {
@@ -9426,7 +9589,7 @@ mod fallback_tests {
             catalog: json!({"default": {"yggdrasil": {}}}),
             max_steps: 5,
             profiles: std::sync::RwLock::new(profiles),
-            tree: tree::TreeCfg { max_depth: 12, max_children: 24, digest_model: None, wake_debounce_ms: 4000, max_wakes: 60 },
+            tree: tree::TreeCfg { max_depth: 12, max_children: 24, digest_model: None, wake_debounce_ms: 4000, max_wakes: 60, wake_refill_ms: 3_600_000 },
             context_files: Vec::new(),
             peers: peers::Peers::load(),
             ext: ext::Extensions::load(),
