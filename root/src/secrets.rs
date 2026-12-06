@@ -157,8 +157,18 @@ fn known() -> &'static [(String, String)] {
     })
 }
 
+/// A value that names a file or folder on this machine is a path, not a secret, whatever its
+/// variable is called. 12-06: the shell's own `PWD` (key-like by name, "pwd") held the home folder,
+/// so every path in every tool output read `[secret:PWD]/Work/…` and MAIN went on to guess paths
+/// (`/Users/dweeb/…`). The same holds for `PASSWORD_STORE_DIR`, `GOOGLE_APPLICATION_CREDENTIALS`
+/// and the like: the file they name is guarded by `denied`, its path is no secret.
+fn names_a_path(val: &str) -> bool {
+    let p = Path::new(val);
+    p.is_absolute() && p.exists()
+}
+
 fn known_list(mut v: Vec<(String, String)>) -> Vec<(String, String)> {
-    v.retain(|(val, _)| val.len() >= 12 && !val.contains(char::is_whitespace));
+    v.retain(|(val, _)| val.len() >= 12 && !val.contains(char::is_whitespace) && !names_a_path(val));
     v.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then(a.1.cmp(&b.1)));
     v.dedup_by(|a, b| a.0 == b.0);
     v
@@ -354,6 +364,22 @@ mod tests {
         let known = k(&[(&zai, "YGG_UPSTREAM_API_KEY"), ("tok-peer-0123456789ab", "peer-token"), ("short", "X_TOKEN")]);
         let s = format!("key: {zai} and tok-peer-0123456789ab; short stays");
         assert_eq!(scrub_with(&s, &known), "key: [secret:YGG_UPSTREAM_API_KEY] and [secret:peer-token]; short stays");
+    }
+
+    /// 12-06 (live 0923): `PWD` is key-like by name and held the home folder, so every path in
+    /// every tool output came back as `[secret:PWD]/…`. A value naming a real path is not a secret;
+    /// a key that only looks like a path (base64 may start with `/`) still is.
+    #[test]
+    fn a_variable_that_names_a_path_is_not_a_secret() {
+        let home = std::env::temp_dir().join(format!("ygg-secrets-pwd-{}", std::process::id()));
+        std::fs::create_dir_all(home.join("Work/root-coord-pwa/artifacts")).unwrap();
+        let home_s = home.display().to_string();
+        let b64 = j(&["/w8Xk2Lq9Zp4", "Rt7Vn1Bc5Md3Fg6"]);
+        let known = k(&[(&home_s, "PWD"), (&home_s, "OLDPWD"), (&b64, "YGG_PEER_TOKEN")]);
+        assert_eq!(known, vec![(b64.clone(), "YGG_PEER_TOKEN".to_string())]);
+        let listing = format!("{home_s}/Work/root-coord-pwa/artifacts/vanta-3d-handoff.html\ntoken {b64}");
+        assert_eq!(scrub_with(&listing, &known), format!("{home_s}/Work/root-coord-pwa/artifacts/vanta-3d-handoff.html\ntoken [secret:YGG_PEER_TOKEN]"));
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
