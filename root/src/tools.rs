@@ -288,6 +288,25 @@ async fn rg(dir: &Path, args: &[&str]) -> Result<(Option<i32>, String, String), 
     ))
 }
 
+/// The folders the owner's pages are published in: YGG_ARTIFACTS_DIR (`:`-separated) and the
+/// project's `artifacts/` — existing ones, resolved.
+fn artifact_roots(project_dir: &Path, artifacts_env: Option<&str>) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = artifacts_env.unwrap_or_default().split(':').map(str::trim).filter(|s| !s.is_empty()).map(PathBuf::from).collect();
+    v.push(project_dir.join("artifacts"));
+    let mut out: Vec<PathBuf> = Vec::new();
+    for p in v.into_iter().filter_map(|p| p.canonicalize().ok()).filter(|p| p.is_dir()) {
+        if !out.contains(&p) {
+            out.push(p);
+        }
+    }
+    out
+}
+
+/// RO (eval 12-06): published artifacts are always listed. The glob is gitignore-aware, and the
+/// owner's artifacts folder is gitignored (root-coord-pwa's `.gitignore`: `/artifacts/`), so a
+/// glob from above it answered "No files found" for pages that were there (12-05 23:14, 22 calls).
+/// An artifacts folder below the searched folder is listed again with `--no-ignore`, the same
+/// pattern from the same folder (rg matches globs relative to it).
 async fn glob(env: &ToolEnv, input: &Value) -> Result<(String, Value), String> {
     let pattern = str_arg(input, "pattern")?;
     let dir = input["path"].as_str().map(|p| resolve(env, p)).unwrap_or_else(|| env.project_dir.clone());
@@ -296,6 +315,24 @@ async fn glob(env: &ToolEnv, input: &Value) -> Result<(String, Value), String> {
         return Err(format!("rg: {err}"));
     }
     let mut files: Vec<String> = out.lines().map(|l| dir.join(l).display().to_string()).collect();
+    let base = dir.canonicalize().unwrap_or_else(|_| dir.clone());
+    let hidden: Vec<String> = artifact_roots(&env.project_dir, std::env::var("YGG_ARTIFACTS_DIR").ok().as_deref())
+        .into_iter()
+        .filter(|r| *r != base)
+        .filter_map(|r| r.strip_prefix(&base).ok().map(|rel| rel.display().to_string()))
+        .collect();
+    if !hidden.is_empty() {
+        let mut args = vec!["--files", "--no-ignore", "--glob", pattern, "--"];
+        args.extend(hidden.iter().map(String::as_str));
+        if let Ok((Some(0), out, _)) = rg(&dir, &args).await {
+            for l in out.lines() {
+                let f = dir.join(l).display().to_string();
+                if !files.contains(&f) {
+                    files.push(f);
+                }
+            }
+        }
+    }
     files.sort();
     let count = files.len();
     if count == 0 {
@@ -425,4 +462,63 @@ fn todowrite(input: &Value) -> Result<(String, Value), String> {
     let open = clean.iter().filter(|t| t["status"] != "completed" && t["status"] != "cancelled").count();
     let out = format!("{open} todos\n{}", serde_json::to_string_pretty(&clean).unwrap());
     Ok((out, json!({ "todos": clean })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env_at(dir: &Path) -> ToolEnv {
+        ToolEnv { project_dir: dir.to_path_buf(), bash_timeout: Duration::from_secs(5), http: reqwest::Client::new() }
+    }
+
+    /// RO (eval 12-06): MAIN globbed 22 times for the Vanta pages from above the artifacts folder
+    /// and got "No files found" — root-coord-pwa's `.gitignore` hides `/artifacts/`. Published
+    /// artifacts are listed whatever the ignore files say; everything else stays gitignore-aware.
+    #[tokio::test]
+    async fn glob_lists_published_artifacts_in_a_gitignored_folder() {
+        let root = std::env::temp_dir().join(format!("ygg-glob-artifacts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for d in [".git", "artifacts/sub", "src", "target"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        std::fs::write(root.join(".gitignore"), "/artifacts/\n/target/\n").unwrap();
+        for f in ["artifacts/vanta-3d-showcase.html", "artifacts/sub/vanta-rev2.html", "src/vanta.rs", "target/vanta-build.html"] {
+            std::fs::write(root.join(f), "x").unwrap();
+        }
+        let env = env_at(&root);
+        let names = |out: &str| -> Vec<String> {
+            out.lines().filter_map(|l| l.strip_prefix(&format!("{}/", root.display()))).map(String::from).collect()
+        };
+        // from above the artifacts folder: the pages are there
+        let (out, meta) = glob(&env, &json!({ "pattern": "**/*vanta*.html" })).await.unwrap();
+        assert_eq!(names(&out), vec!["artifacts/sub/vanta-rev2.html", "artifacts/vanta-3d-showcase.html"], "{out}");
+        assert_eq!(meta["count"], 2);
+        // a pattern naming the folder, as MAIN typed it
+        let (out, _) = glob(&env, &json!({ "pattern": "artifacts/*.html" })).await.unwrap();
+        assert_eq!(names(&out), vec!["artifacts/vanta-3d-showcase.html"], "{out}");
+        // the rest stays gitignore-aware: target/ is not listed, src/ is
+        let (out, _) = glob(&env, &json!({ "pattern": "**/*vanta*" })).await.unwrap();
+        assert_eq!(names(&out), vec!["artifacts/sub/vanta-rev2.html", "artifacts/vanta-3d-showcase.html", "src/vanta.rs"], "{out}");
+        // from inside the folder and from a path argument: the same pages, once each
+        let (out, meta) = glob(&env, &json!({ "pattern": "**/*.html", "path": root.join("artifacts").display().to_string() })).await.unwrap();
+        assert_eq!(meta["count"], 2, "{out}");
+        // nothing there: still an honest "No files found"
+        let (out, meta) = glob(&env, &json!({ "pattern": "**/*nothing*" })).await.unwrap();
+        assert_eq!((out.as_str(), meta["count"].as_u64()), ("No files found", Some(0)));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// YGG_ARTIFACTS_DIR names the folders (`:`-separated); missing ones and repeats drop out.
+    #[test]
+    fn artifact_roots_are_the_env_folders_and_the_projects_own() {
+        let root = std::env::temp_dir().join(format!("ygg-artifact-roots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("pub")).unwrap();
+        std::fs::create_dir_all(root.join("proj/artifacts")).unwrap();
+        let env = format!("{}: /nowhere/at/all :{}", root.join("pub").display(), root.join("proj/artifacts").display());
+        let got = artifact_roots(&root.join("proj"), Some(&env));
+        assert_eq!(got, vec![root.join("pub").canonicalize().unwrap(), root.join("proj/artifacts").canonicalize().unwrap()]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
