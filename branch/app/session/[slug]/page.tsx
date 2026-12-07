@@ -14,6 +14,7 @@ import { useParams, useRouter } from 'next/navigation';
 import { Room, RoomEvent, Track, createAudioAnalyser } from 'livekit-client';
 import Link from 'next/link';
 import { LineIcon, StopSquare } from '@/components/line-icon';
+import { SpeechCaption } from '@/components/speech-caption';
 import { ArtifactsKey } from '@/components/app/home-parts';
 import { countUnseen, forRoot, seenInit } from '@/lib/artifact-read';
 import { ContextSheet } from '@/components/context-sheet';
@@ -3877,7 +3878,12 @@ export default function SessionView({
       )}
 
       {(speech.phase === 'playing' || speech.phase === 'paused') && (
-        <div className={`oz-deck oz-tick ${speech.phase === 'paused' ? 'paused' : ''}`}>
+        <div
+          className={`oz-deck oz-tick ${speech.phase === 'paused' ? 'paused' : ''}`}
+          data-emo={speech.emo ?? undefined}
+          data-mood={speech.mood ?? undefined}
+          data-stance={speech.emo ? speech.stance ?? 'sincere' : undefined}
+        >
           {/* the ONE stop (req 09-30 live pass): red ■ in the corner — stops
               the speech and a working run behind it in one tap; the mic
               comes back and the user can talk or leave hands-free */}
@@ -3899,11 +3905,13 @@ export default function SessionView({
               <div className="l1">
                 {speech.phase === 'paused'
                   ? `paused · ${Math.round(speech.positionSec)}s / ${Math.round(speech.receivedSec)}s`
-                  : `speaking · last reply · ${Math.round(speech.positionSec)}s / ~${Math.round(speech.totalEstSec)}s`}
+                  : `${speech.stance && speech.stance !== 'sincere' ? speech.stance : speech.emo ?? 'speaking'} · last reply · ${Math.round(speech.positionSec)}s / ~${Math.round(speech.totalEstSec)}s`}
               </div>
               <div className="l2">{Math.round(speech.receivedSec)}s synthesized</div>
             </div>
           </div>
+          {/* the sentence being said, its word lit (voice cursor): its own subscription, per word */}
+          <SpeechCaption />
           {/* seek bar — drag anywhere: back/within-cache is instant, forward
               into un-synthesized text synthesizes first (stripes = not ready) */}
           <div

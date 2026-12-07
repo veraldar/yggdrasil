@@ -85,6 +85,16 @@ function findTags(s: string): Hit[] {
   return hits;
 }
 
+/** [start, end) of every code region (fenced, an unclosed fence to the end; inline spans) */
+export function codeSpans(s: string): [number, number][] {
+  return typeof s === 'string' && s.includes('`') ? codeRanges(s) : [];
+}
+
+/** every tag outside code, in order: [start, end) in `s` and its emotion (the feel plan reads them as cues) */
+export function moodTagHits(s: string): { start: number; end: number; emo: Emo }[] {
+  return typeof s === 'string' && s.includes('[') ? findTags(s) : [];
+}
+
 /** s minus the tag spans; the space a tag leaves behind is closed ("a [calm] b" → "a b"). */
 function removeSpans(s: string, hits: Hit[]): string {
   let out = '';

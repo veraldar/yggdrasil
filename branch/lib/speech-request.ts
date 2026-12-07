@@ -1,8 +1,11 @@
 /** What the speech deck sends to the voice, built from a reply's text (pure; tested).
- *  The voice gets the reply with its [mood] tags stripped — never a "bracket proud". */
-import { type Segment, parseMoodTags } from '@/lib/mood-tags';
+ *  The voice gets the reply's words only: its feel plan (lib/feel-plan.ts) and any legacy [mood] tag
+ *  are never spoken — never a "bracket proud". The plan's cues come back beside the words. */
+import { type Cue, dedupe, feelBlocks, parseFeelBlock, placeCues, stripFeel } from '@/lib/feel-plan';
+import { moodOf, moodTagHits } from '@/lib/mood-tags';
 
 export const SPEECH_MAX_CHARS = 4000;
+const MARK = '\uE000'; // a legacy tag's place, carried through the cleaning (private use: never in a reply)
 
 /** the markdown the voice must not read aloud (code, links, tables, emphasis) */
 export function cleanForSpeech(s: string): string {
@@ -18,9 +21,57 @@ export function cleanForSpeech(s: string): string {
     .trim();
 }
 
-/** `text` goes to the voice; `segments` (charStart indexes `text`) feed the skin's mood queue and are never sent */
-export function buildSpeechRequest(textNoMarkers: string): { text: string; segments: Segment[] } {
-  const p = parseMoodTags(textNoMarkers, { clean: cleanForSpeech });
-  const text = p.speech.slice(0, SPEECH_MAX_CHARS).trim();
-  return { text, segments: p.segments.filter((s) => s.charStart < text.length) };
+export type SpeechRequest = {
+  /** the words the voice says */
+  text: string;
+  /** the feeling track on `text` (charStart = UTF-16 index): the <feel> plan, else the legacy tags at
+   *  their exact word (never moved, never merged); empty = no plan, today's look */
+  cues: Cue[];
+  /** plan lines or quotes that were dropped (the deck logs them) */
+  dropped: string[];
+};
+
+export function buildSpeechRequest(textNoMarkers: string): SpeechRequest {
+  const raw = typeof textNoMarkers === 'string' ? textNoMarkers : '';
+  const blocks = feelBlocks(raw);
+  const body = stripFeel(raw);
+  // legacy tags: their place survives the cleaning as a mark, the tag itself is never spoken
+  const hits = moodTagHits(body);
+  let marked = '';
+  let pos = 0;
+  for (const h of hits) {
+    marked += body.slice(pos, h.start) + MARK;
+    pos = h.end;
+  }
+  marked += body.slice(pos);
+  const cleaned = cleanForSpeech(marked);
+  let text = '';
+  const tagAt: number[] = [];
+  for (let i = 0; i < cleaned.length; i++) {
+    if (cleaned[i] !== MARK) {
+      text += cleaned[i];
+      continue;
+    }
+    tagAt.push(text.length);
+    if (cleaned[i + 1] === ' ' && (!text || text.endsWith(' '))) i++; // "a [calm] b" reads "a b"
+  }
+  const lead = text.length - text.trimStart().length;
+  text = text.slice(0, SPEECH_MAX_CHARS).trim();
+  let cues: Cue[] = [];
+  let dropped: string[] = [];
+  if (blocks.length) {
+    const plan = parseFeelBlock(blocks[blocks.length - 1].body);
+    const placed = placeCues(text, plan.lines);
+    cues = placed.cues;
+    dropped = [...plan.dropped.map((l) => `plan line "${l}"`), ...placed.dropped];
+  } else if (hits.length) {
+    cues = dedupe(
+      hits.map((h, k) => {
+        let at = Math.max(0, tagAt[k] - lead);
+        while (at < text.length && text[at] === ' ') at++; // the tag's word
+        return { charStart: at, emo: h.emo, mood: moodOf(h.emo)!, stance: 'sincere' as const };
+      })
+    );
+  }
+  return { text, cues: cues.filter((c) => c.charStart < text.length), dropped };
 }

@@ -16,7 +16,7 @@ export function tableItems(rows: [number, string, number?][]): QueueItem[] {
 /** (b) one item per tagged segment. `durationSec` = the real length once known (the app re-calls this and
  *  hands the result to MoodQueue.replaceUnfired); without it the assumed rate stands. */
 export function estimateItems(
-  segs: Pick<Segment, 'emo' | 'charStart'>[],
+  segs: (Pick<Segment, 'emo' | 'charStart'> & { stance?: string })[],
   totalChars: number,
   opts: { durationSec?: number; charsPerSec?: number } = {}
 ): QueueItem[] {
@@ -25,7 +25,7 @@ export function estimateItems(
   const out: QueueItem[] = [];
   for (const s of segs) {
     if (!s.emo) continue; // an untagged lead keeps the neutral pose
-    out.push({ at_media_seconds: (s.charStart / totalChars) * dur, emo: s.emo });
+    out.push({ at_media_seconds: (s.charStart / totalChars) * dur, emo: s.emo, ...(s.stance ? { stance: s.stance } : {}) });
   }
   return out;
 }

@@ -31,7 +31,7 @@ import {
   stopSpeech,
   subscribeSpeech,
 } from '@/lib/speech';
-import { stripMoodTags } from '@/lib/mood-tags';
+import { chatText } from '@/lib/feel-plan';
 import { isOnboardPrompt, stripMarkers } from '@/lib/tree-first';
 import { ECHO_TAIL_MS, agentInRoom, releaseMicDevice, servingAgent, tellDeckState } from '@/lib/voice-room';
 import { SignalFailed, signal, watchChannel } from '@/lib/voice-channel';
@@ -89,7 +89,7 @@ function setMode(m: 'text' | 'free') {
 
 /** the first sentence-ish of a reply, for the roots' one line */
 function firstWords(text: string): string {
-  return stripMoodTags(stripMarkers(text)).replace(/\s+/g, ' ').trim().slice(0, 160);
+  return chatText(stripMarkers(text)).replace(/\s+/g, ' ').trim().slice(0, 160);
 }
 
 export class RootsLine {

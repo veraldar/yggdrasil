@@ -572,19 +572,39 @@
   .oz-htime { align-self: center; font-size: 11px; color: var(--oz-dim); font-variant-numeric: tabular-nums; }
 
   /* ── tts deck ── */
-  .oz-deck { position: relative; margin-bottom: 10px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--oz-success) 50%, transparent); background: var(--oz-surface); }
+  /* the card's colour (--mc) follows the feeling in force (voice cursor spec rev 4: data-mood = the
+     emotion's group, data-stance; the root's own theme tokens; 250 ms like the mood queue's fade).
+     No plan = today's green. Deadpan flattens it to the dim grey. */
+  .oz-deck { --mc: var(--oz-success); position: relative; margin-bottom: 10px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--mc) 50%, transparent); background: var(--oz-surface); transition: border-color .25s ease-in-out; }
+  .oz-deck[data-mood='work'] { --mc: var(--oz-info); }
+  .oz-deck[data-mood='deleg'] { --mc: var(--oz-active); }
+  .oz-deck[data-mood='err'] { --mc: var(--oz-danger); }
+  .oz-deck[data-stance='deadpan'] { --mc: var(--oz-dim); }
   .oz-deck .x { position: absolute; right: 8px; top: 8px; }
   .oz-dk1 { display: flex; align-items: center; gap: 10px; padding-right: 40px; }
-  .oz-dk1 .l1 { font-size: 11px; color: var(--oz-success); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .oz-dk1 .l1 { font-size: 11px; color: var(--mc); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: color .25s ease-in-out; }
   .oz-dk1 .l2 { font-size: 10px; color: var(--oz-dim); }
   .oz-deck.paused .l1 { color: var(--oz-dim); }
   .oz-eq { display: flex; align-items: flex-end; gap: 2px; height: 14px; flex: none; }
-  .oz-eq i { width: 3px; background: var(--oz-success); animation: oz-eq .9s ease-in-out infinite; transform-origin: bottom; }
+  .oz-eq i { width: 3px; background: var(--mc, var(--oz-success)); animation: oz-eq .9s ease-in-out infinite; transform-origin: bottom; transition: background-color .25s ease-in-out; }
   .oz-eq i:nth-child(1) { height: 6px; }
   .oz-eq i:nth-child(2) { height: 12px; animation-delay: .15s; }
   .oz-eq i:nth-child(3) { height: 8px; animation-delay: .3s; }
   .oz-eq i:nth-child(4) { height: 13px; animation-delay: .45s; }
   .oz-eq-paused i { animation-play-state: paused; opacity: .4; }
+  /* the caption: the sentence being said, ≤ 2 lines; said = ink, lit = the feeling's mark (sarcastic:
+     a wavy line under it — the words are not meant), to come = dim */
+  .oz-caption { margin-top: 8px; font-size: clamp(11px, 3.05vw, 13px); line-height: 1.5; height: 3em; overflow: hidden; color: var(--oz-text); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
+  .oz-caption .oz-mark { color: var(--mc); background: color-mix(in srgb, var(--mc) 22%, transparent); padding: 0 2px; margin: 0 -2px; transition: color .25s ease-in-out, background-color .25s ease-in-out; }
+  /* sarcastic: a wavy line under the lit word, in the feeling's colour. Drawn inside the word's own box (a
+     masked strip), not as text-decoration: an underline below the second line would be cut by the 2-line clip */
+  .oz-deck[data-stance='sarcastic'] .oz-caption .oz-mark { position: relative; }
+  .oz-deck[data-stance='sarcastic'] .oz-caption .oz-mark::after {
+    content: ''; position: absolute; left: 0; right: 0; bottom: -1px; height: 4px; background: var(--mc); pointer-events: none;
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='4'%3E%3Cpath d='M0 3 Q2 0.4 4 2 T8 1' fill='none' stroke='%23000' stroke-width='1.5'/%3E%3C/svg%3E") repeat-x left bottom / 8px 4px;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='4'%3E%3Cpath d='M0 3 Q2 0.4 4 2 T8 1' fill='none' stroke='%23000' stroke-width='1.5'/%3E%3C/svg%3E") repeat-x left bottom / 8px 4px;
+  }
+  .oz-caption .tc { color: var(--oz-dim); opacity: .6; }
   .oz-seek { position: relative; height: 18px; display: flex; align-items: center; margin-top: 8px; touch-action: none; }
   .oz-seek-track { position: relative; flex: 1; height: 2px; background: color-mix(in srgb, var(--oz-success) 20%, transparent); }
   .oz-seek-fill { position: absolute; inset: 0 auto 0 0; background: var(--oz-success); }

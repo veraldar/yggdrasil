@@ -10,7 +10,7 @@ import { artifactName, artifactRefs, openLabel } from '@/lib/artifact-refs';
 import { useCopyLink } from '@/lib/copy-link';
 import { type FileChip, fmtSize } from '@/lib/file-ref';
 import { type RouteTarget, linkRouteTags } from '@/lib/route-tags';
-import { stripMoodTags } from '@/lib/mood-tags';
+import { chatText } from '@/lib/feel-plan';
 import { slugify } from '@/lib/slug';
 import { useSwipeX } from '@/lib/use-swipe-x';
 
@@ -430,7 +430,7 @@ export function SessionMessage({
           {(() => {
             // mood tags never show as brackets in the chat; the raw text stays in m.text (the
             // speech deck reads it) and in the full-log view (raw)
-            const shown = raw ? m.text : stripMoodTags(m.text, { streaming: m.done === false });
+            const shown = raw ? m.text : chatText(m.text, { streaming: m.done === false });
             return routes ? linkRouteTags(shown, routes) : shown;
           })()}
         </Streamdown>

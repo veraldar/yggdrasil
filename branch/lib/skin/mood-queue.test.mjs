@@ -160,3 +160,22 @@ test('mouth: setMouth clamps; PCM RMS over 40 ms windows', () => {
   assert.ok(mouthAt(lv, 0.75) > 0.8);
   assert.equal(mouthAt(lv, 5), 0);
 });
+
+test('stance rides each item (spec rev 4): sincere by default, sarcastic/deadpan kept, junk = sincere; seek replays it', () => {
+  const fired = [];
+  const q = new MoodQueue({ fire: (e) => fired.push([e.emo, e.stance, +e.t.toFixed(2)]), end() {} });
+  q.enqueue([
+    { at_media_seconds: 0, emo: 'calm' },
+    { at_media_seconds: 1, emo: 'frustrated', stance: 'sarcastic' },
+    { at_media_seconds: 2, emo: 'determined', stance: 'Deadpan' },
+    { at_media_seconds: 3, emo: 'proud', stance: 'ironic' },
+  ]);
+  for (let t = 0; t <= 3.5; t += 0.25) q.tick(t);
+  assert.deepEqual(fired, [
+    ['calm', 'sincere', 0],
+    ['frustrated', 'sarcastic', 1],
+    ['determined', 'deadpan', 2],
+    ['proud', 'sincere', 3],
+  ]);
+  assert.equal(q.tick(1.5).lastFired.stance, 'sarcastic'); // a seek back: the stance in force there
+});

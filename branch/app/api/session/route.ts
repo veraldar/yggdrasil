@@ -15,6 +15,7 @@
 import { NextResponse } from 'next/server';
 import { engineOf } from '@/lib/agents';
 import type { Runs } from '@/lib/card';
+import { chatText } from '@/lib/feel-plan';
 import { cleanRefs } from '@/lib/file-ref';
 import { FixError, KEY_RE, createBriefed, sweepOrphans } from '@/lib/fixit';
 import { bustCache, cacheGen, getCache, setCache } from '@/lib/oc-cache';
@@ -145,7 +146,7 @@ export async function GET() {
             );
           const userAt = mine?.info?.time?.created || s.time?.user || s.time?.created || 0;
           const lastRole = last?.info?.role || '';
-          const lastText = textOf(last?.parts);
+          const lastText = chatText(textOf(last?.parts)); // the words only: no feel plan (lib/feel-plan.ts)
           // mid-run detection on the RAW last message (may be a tool-only
           // step with no text): user msg last, or assistant step still
           // streaming (no completed time) — a run is in flight even when a
