@@ -1,0 +1,12 @@
+I went through the voice path tonight and the marks now travel with the audio. Nothing about the sound changed, and the old door still works the way it did. Each sentence carries its own start, so the caption knows where it is. Inside a sentence the phone spreads the words by their length, which is close enough to follow along; a long sentence like this one keeps its lit word on screen while the rest of it waits, dimmed, for its turn to be said out loud. One test still fails on the room road, the agent drops the flag. I traced it twice, and both times the request left the phone with the ask but arrived at the app without it, which is just wonderful. Everything else is green, and the voice sounds exactly the same. The café test with an emoji 😀 passes too, because every index is counted the way the phone counts it. Thanks for waiting, you can listen to the next reply whenever you like.
+
+<feel>
+calm
+"Each sentence": focused
+"a long sentence like this one": curious
+"One test still fails": frustrated
+"which is just wonderful": frustrated sarcastic
+"Everything else is green": proud
+"The café test": happy deadpan
+"Thanks for waiting": calm
+</feel>

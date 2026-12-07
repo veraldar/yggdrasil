@@ -1,0 +1,9 @@
+The voice path is done and the marks now travel with the audio. Then the room road test failed again, which is just great. I'll fix it tonight, and after that everything is green.
+
+<feel>
+calm
+"Then the room road": frustrated
+"just great": frustrated sarcastic
+"I'll fix": determined
+"everything is green": proud
+</feel>

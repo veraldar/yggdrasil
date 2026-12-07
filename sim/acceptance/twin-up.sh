@@ -2,7 +2,8 @@
 # twin-up.sh <run> [bin] — the acceptance twin (plan §5.1): a full copy of the real system from
 # the CANDIDATE build, beside the live one, never touching it.
 #   brain :4250 (sim/brain-up.sh acc-<run>, real upstream, SIM_HARNESS=1 unless TWIN_HARNESS=0) · librarian :4251
-#   app   :8250 (next start, the worktree build, OPENCODE_URL=:4250, BIFROST_AUTH=tailnet)
+#   app   :8250 (next start, the worktree build, OPENCODE_URL=:4250, BIFROST_AUTH=tailnet;
+#         TWIN_SPEACHES_URL=<url>: its speech door, e.g. a fake one — never the live Mac :8001)
 #   tap   :4252 (optional, TWIN_TAP=1: sim/voice/upstream_tap.py → <twin>/tap.jsonl)
 # Everything lives in ~/.cache/root-sim/acc-<run>/.   twin-up.sh <run> down  — stop the units.
 # The runner deletes the twin's Claude Code conversations by recorded id (teardown): they land in
@@ -63,6 +64,7 @@ NODE=$(command -v node)
 systemd-run --user --unit acc-$RUN-app --collect -q --working-directory="$ROOT/branch" \
   -E NODE_ENV=production -E PORT=8250 -E HOST=127.0.0.1 -E BIFROST_AUTH=tailnet \
   -E OPENCODE_URL="$BR" -E ARTIFACTS_DIR="$T/artifacts" -E BIFROST_MAIN_TITLE='[MAIN]' \
+  ${TWIN_SPEACHES_URL:+-E SPEACHES_URL="$TWIN_SPEACHES_URL"} \
   -p StandardOutput=append:"$T/app.log" -p StandardError=append:"$T/app.log" \
   "$NODE" node_modules/next/dist/bin/next start -p 8250 -H 127.0.0.1 >/dev/null
 for _ in $(seq 1 60); do curl -sf -m 2 http://127.0.0.1:8250/ >/dev/null && break; sleep 0.5; done
