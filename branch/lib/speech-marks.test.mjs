@@ -297,3 +297,29 @@ test('real-Kokoro pause pattern (12-07 fixture): the long pause wins over a stop
   const w = m1.words[m1.wordAt(1.55 * R)];
   assert.equal(t1.slice(w.start, w.end), 'done'); // during the breath, the word before it stays lit
 });
+
+test('a piece that ends in silence (e.g. 0.45 s padding before the next piece): its words stay on its speech', async () => {
+  const { VoiceMap } = await import('./speech-marks.ts');
+  const R = 24000;
+  const text = 'One two three four five. Six seven.';
+  const second = text.indexOf('Six');
+  // piece 0: 2 s of voice then 0.45 s of zeros; piece 1 starts at 2.45 s
+  const pcm = new Int16Array(Math.round(3.45 * R));
+  for (const [a, b] of [[0, 2.0], [2.45, 3.4]]) for (let i = Math.round(a * R); i < Math.round(b * R); i++) pcm[i] = Math.round(8000 * Math.sin(i / 3));
+  const v = new VoiceMap(R);
+  v.push(pcm);
+  v.finish();
+  const m = new SpeechMarks(text);
+  m.setVoice(v);
+  m.addPiece({ charStart: 0, charEnd: second - 1, sample: 0 });
+  m.addPiece({ charStart: second, charEnd: text.length, sample: Math.round(2.45 * R) });
+  m.setReceived(pcm.length, true);
+  // "five." is the last 4 letters of 19 in piece 0: it starts at 15/19 of its 2 s of voice, not of 2.45 s
+  near(m.sampleOf(text.indexOf('five')) / R, (15 / 19) * 2.0, 0.021);
+  const lit = (sec) => {
+    const w = m.words[m.wordAt(sec * R)];
+    return text.slice(w.start, w.end);
+  };
+  assert.equal(lit(2.3), 'five.'); // the silence holds the last word
+  assert.equal(lit(2.45), 'Six'); // the next piece's first sample: exact
+});
