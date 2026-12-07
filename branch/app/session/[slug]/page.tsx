@@ -228,6 +228,19 @@ async function rearmAgent(room: Room, ms: number) {
   return agentInRoom(room, ms);
 }
 
+/** resolves once the page is on screen (at once when it already is) */
+function whenOnScreen(): Promise<void> {
+  if (!document.hidden) return Promise.resolve();
+  return new Promise((done) => {
+    const seen = () => {
+      if (document.hidden) return;
+      document.removeEventListener('visibilitychange', seen);
+      done();
+    };
+    document.addEventListener('visibilitychange', seen);
+  });
+}
+
 /** Live mic equalizer — 5 voice-band bars (100Hz–2kHz) from the published
  *  mic track's FFT. Shared by the PTT hold pill and the hands-free strip;
  *  the track may not exist yet (dial still in progress), so poll for it and
@@ -1419,13 +1432,29 @@ export default function SessionView({
         } catch {
           /* private mode */
         }
-        if (wantFree && modeRef.current === 'text' && !unmountedRef.current) {
+        // Android Chrome refuses the mic to a page that is not on screen:
+        // NotAllowedError with the permission granted (live 12-07 18:51 — a
+        // refresh, then the other window while voice connected: hands-free
+        // fell to the keyboard and 'text' was stored for good). So the mic is
+        // asked for on screen only, and a refusal that lands while the page
+        // is off screen is that rule, not the owner's: ask again once back.
+        for (
+          let tries = 0;
+          wantFree && modeRef.current === 'text' && !unmountedRef.current;
+          tries++
+        ) {
+          if (document.hidden) {
+            diagEvent('voice', 'hands-free restore waits until the page is on screen');
+            await whenOnScreen();
+            if (unmountedRef.current || modeRef.current !== 'text') break;
+          }
           try {
             modeRef.current = 'free';
             setMode('free');
             setFreeCycle('listening');
             await mic(true);
             diagEvent('voice', 'hands-free restored after refresh');
+            break;
           } catch (e) {
             modeRef.current = 'text';
             setMode('text');
@@ -1435,8 +1464,17 @@ export default function SessionView({
             // the next session/refresh retries hands-free on its own
             // (req 09-30: the mode must survive moving between sessions)
             const denied =
-              e instanceof DOMException && (e.name === 'NotAllowedError' || e.name === 'SecurityError');
-            if (denied) {
+              e instanceof DOMException &&
+              (e.name === 'NotAllowedError' || e.name === 'SecurityError');
+            const offScreen = document.hidden;
+            if (denied && offScreen && tries < 2) {
+              diagEvent(
+                'voice',
+                'hands-free restore: mic refused off screen — again once on screen'
+              );
+              continue;
+            }
+            if (denied && !offScreen) {
               try {
                 localStorage.setItem('oz-mode', 'text');
               } catch {
@@ -1444,6 +1482,7 @@ export default function SessionView({
               }
             }
             setError('hands-free needs one tap after a refresh — tap the mic button');
+            break;
           }
         }
       } catch {

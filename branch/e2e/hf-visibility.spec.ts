@@ -195,3 +195,150 @@ test('HF-8: "stop" during a backlog ends it — nothing more said, nothing left 
   await page.waitForTimeout(4_000);
   expect(mine().length, '"catch up" after "stop" has nothing to read').toBe(settled);
 });
+
+/** Android Chrome's rule, as the phone showed it (live 12-07 18:51:52, mic permission "granted"):
+ *  a page that is not on screen gets NotAllowedError from getUserMedia. The page's visibility is
+ *  the test's to flip (window.__setVis); every getUserMedia records the visibility it was asked in. */
+async function offScreenRule(page: Page, start: 'visible' | 'hidden') {
+  await page.addInitScript((start) => {
+    const w = window as unknown as {
+      __vis: string;
+      __setVis: (v: string) => void;
+      __gum: string[];
+    };
+    w.__vis = start;
+    w.__gum = [];
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => w.__vis });
+    Object.defineProperty(document, 'hidden', {
+      configurable: true,
+      get: () => w.__vis !== 'visible',
+    });
+    w.__setVis = (v) => {
+      w.__vis = v;
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+    const md = navigator.mediaDevices;
+    const real = md.getUserMedia.bind(md);
+    md.getUserMedia = (c) => {
+      w.__gum.push(w.__vis);
+      if (w.__vis !== 'visible')
+        return Promise.reject(new DOMException('Permission denied', 'NotAllowedError'));
+      return real(c);
+    };
+  }, start);
+  // the refresh: hands-free was on when the page reloaded (seeded once, before the page reads it)
+  await page.addInitScript(() => {
+    if (sessionStorage.getItem('hf9-seeded')) return;
+    localStorage.setItem('oz-mode', 'free');
+    sessionStorage.setItem('hf9-seeded', '1');
+  });
+}
+
+test('HF-9: refresh with hands-free on, the window off screen until voice is ready → hands-free is back on screen, no tap', async ({
+  page,
+}) => {
+  // live 12-07 18:51: the owner refreshed, switched to the other window while voice connected
+  // (~5 s); the restore asked for the mic off screen → "hands-free needs one tap after a refresh",
+  // and oz-mode was rewritten to "text", so the next refresh did not even try
+  await recordSpeech(page);
+  await offScreenRule(page, 'hidden');
+  const token = page.waitForResponse('**/api/token');
+  await page.goto(`${app.base}/session/main`);
+  await token;
+  const mic = page.getByRole('button', { name: 'push to talk' });
+  await expect(mic, 'voice ready while the window is off screen').not.toHaveClass(/opacity-50/, {
+    timeout: 30_000,
+  });
+  await page.waitForTimeout(3_000); // the old restore failed within ~0.3 s of ready
+  await expect(page.getByText('hands-free needs one tap after a refresh')).toHaveCount(0);
+  expect(
+    await page.evaluate(() => localStorage.getItem('oz-mode')),
+    'hands-free stays the stored mode'
+  ).toBe('free');
+  // the owner comes back to this window: hands-free on, the mic asked for on screen, no tap
+  await page.evaluate(() =>
+    (window as unknown as { __setVis: (v: string) => void }).__setVis('visible')
+  );
+  await expect(page.getByTestId('free-phase'), 'hands-free back without a tap').toBeVisible({
+    timeout: 10_000,
+  });
+  await expect
+    .poll(
+      () =>
+        page.evaluate(() => (window as unknown as { __gum: string[] }).__gum.includes('visible')),
+      {
+        timeout: 15_000,
+        message: 'the mic is asked for once the window is on screen',
+      }
+    )
+    .toBe(true);
+  await expect(page.getByText('hands-free needs one tap after a refresh')).toHaveCount(0);
+  expect(await page.evaluate(() => localStorage.getItem('oz-mode'))).toBe('free');
+});
+
+test('HF-9b: the window goes off screen while the restore asks for the mic → it asks again on screen', async ({
+  page,
+}) => {
+  await recordSpeech(page);
+  await offScreenRule(page, 'visible');
+  // the owner switches away at the very moment the mic is asked for: that one call is refused
+  await page.addInitScript(() => {
+    const w = window as unknown as { __vis: string; __setVis: (v: string) => void };
+    const md = navigator.mediaDevices;
+    const ask = md.getUserMedia.bind(md);
+    let once = true;
+    md.getUserMedia = (c) => {
+      if (once) {
+        once = false;
+        w.__setVis('hidden');
+      }
+      return ask(c);
+    };
+  });
+  const token = page.waitForResponse('**/api/token');
+  await page.goto(`${app.base}/session/main`);
+  await token;
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as { __gum: string[] }).__gum.length), {
+      timeout: 30_000,
+      message: 'the restore asked for the mic',
+    })
+    .toBeGreaterThan(0);
+  await page.waitForTimeout(1_500);
+  await expect(page.getByText('hands-free needs one tap after a refresh')).toHaveCount(0);
+  expect(await page.evaluate(() => localStorage.getItem('oz-mode'))).toBe('free');
+  await page.evaluate(() =>
+    (window as unknown as { __setVis: (v: string) => void }).__setVis('visible')
+  );
+  await expect(page.getByTestId('free-phase'), 'hands-free back without a tap').toBeVisible({
+    timeout: 10_000,
+  });
+  await expect
+    .poll(
+      () =>
+        page.evaluate(() => (window as unknown as { __gum: string[] }).__gum.includes('visible')),
+      {
+        timeout: 15_000,
+      }
+    )
+    .toBe(true);
+});
+
+test('HF-9c: a real refusal on screen still falls back to the keyboard and says so', async ({
+  page,
+}) => {
+  await recordSpeech(page);
+  await offScreenRule(page, 'visible');
+  await page.addInitScript(() => {
+    navigator.mediaDevices.getUserMedia = () =>
+      Promise.reject(new DOMException('Permission denied', 'NotAllowedError'));
+  });
+  await page.goto(`${app.base}/session/main`);
+  await expect(page.getByText('hands-free needs one tap after a refresh')).toBeVisible({
+    timeout: 30_000,
+  });
+  await expect(page.getByTestId('free-phase')).toHaveCount(0);
+  expect(await page.evaluate(() => localStorage.getItem('oz-mode')), 'a refusal is sticky').toBe(
+    'text'
+  );
+});
