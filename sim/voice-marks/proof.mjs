@@ -152,10 +152,25 @@ async function scenario(browser, sc) {
         window.__sp.pauseSpeech();
         return { abs: window.__abs(), cap: window.__log.cap.length, mood: window.__log.mood.length, emo: window.__sp.getSpeech().emo };
       });
-      await page.waitForTimeout(1500);
-      const r2 = await page.evaluate(() => ({ abs: window.__abs(), cap: window.__log.cap.length, mood: window.__log.mood.length, emo: window.__sp.getSpeech().emo, ph: window.__sp.getSpeech().phase, c: window.__sp.getCaption() }));
+      // the element settles on the sample it really stopped at (Chromium may move currentTime by a few
+      // tens of ms after pause()): the caption may follow that once; from then on nothing moves
+      await page.waitForTimeout(200);
+      const snap = () =>
+        page.evaluate(() => ({ abs: window.__abs(), cap: window.__log.cap.length, mood: window.__log.mood.length, emo: window.__sp.getSpeech().emo, ph: window.__sp.getSpeech().phase, c: window.__sp.getCaption() }));
+      const r1 = await snap();
+      await page.waitForTimeout(1300);
+      const r2 = await snap();
       await page.evaluate(() => window.__sp.resumeSpeech());
-      done.push({ kind: 'pause', at: r.abs, held: r2.cap === r.cap && r2.mood === r.mood && r2.emo === r.emo && Math.abs(r2.abs - r.abs) < 0.001 && r2.ph === 'paused' && !!r2.c, emo: r.emo });
+      const settle = { ms: +((r1.abs - r.abs) * 1000).toFixed(1), caps: r1.cap - r.cap, moods: r1.mood - r.mood };
+      done.push({
+        kind: 'pause',
+        at: r.abs,
+        settle,
+        held:
+          r2.cap === r1.cap && r2.mood === r1.mood && r2.emo === r1.emo && Math.abs(r2.abs - r1.abs) < 0.001 && r2.ph === 'paused' && !!r2.c &&
+          Math.abs(settle.ms) < 100 && settle.caps <= 1 && settle.moods === 0 && r1.emo === r.emo,
+        emo: r.emo,
+      });
     } else {
       const r = await page.evaluate((to) => {
         const st = window.__sp.getSpeech();
@@ -315,7 +330,8 @@ function judge(sc, truth, log, done, errors, req) {
   if (!(sc.acts || []).some((a) => a.kind === 'seek')) check(`the caption lit the words (${(coverage * 100).toFixed(0)}%)`, coverage >= 0.95);
 
   // pauses: everything held
-  for (const d of done.filter((x) => x.kind === 'pause')) check(`pause at ${d.at.toFixed(2)}s holds word + mood (${d.emo})`, d.held);
+  for (const d of done.filter((x) => x.kind === 'pause'))
+    check(`pause at ${d.at.toFixed(2)}s holds word + mood (${d.emo}; settled ${d.settle.ms} ms, ${d.settle.caps} caption step)`, d.held, JSON.stringify(d.settle));
   // seeks: the first caption after the seek is the word at the target; the mood is the one in force there
   for (const d of done.filter((x) => x.kind === 'seek')) {
     const tw = [...truth.words].reverse().find((w) => w.start <= d.to + 1e-6) || truth.words[0];
