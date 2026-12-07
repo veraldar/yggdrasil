@@ -189,7 +189,7 @@ test('the example: the caption follows, the feeling names and colours the card, 
   const ok = await token(page, '--oz-success');
   const danger = await token(page, '--oz-danger');
   const active = await token(page, '--oz-active');
-  let s = await capture(page, 'calm', { emo: 'calm', stance: 'sincere' });
+  let s = await capture(page, 'calm', { emo: 'calm', stance: 'sincere', word: /\w/ });
   expect(s.color).toBe(ok);
 
   // performance: per word, only the caption renders; the page (its deck header) keeps its 500 ms tick.

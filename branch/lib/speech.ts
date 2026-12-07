@@ -193,7 +193,8 @@ export function getSpeechServer(): SpeechState {
 /** THE CAPTION (voice cursor, 12-07): the sentence being said and its lit word, on the playing audio's
  *  clock. Its own tiny store, written from the deck's animation-frame loop only when the word changes,
  *  so a subscriber (the card's caption) re-renders per word and the session page not at all. */
-export type Caption = { text: string; sentence: Span; word: Span; /** media seconds it was read at */ at: number };
+/** `word` null = the sentence ahead, nothing heard yet (the reply's lead-in before its first word) */
+export type Caption = { text: string; sentence: Span; word: Span | null; /** media seconds it was read at */ at: number };
 let caption: Caption | null = null;
 const capSubs = new Set<() => void>();
 export function subscribeCaption(f: () => void): () => void {
@@ -209,7 +210,13 @@ export function getCaptionServer(): Caption | null {
 function setCaption(c: Caption | null): void {
   if (c === caption) return;
   caption = c;
-  capSubs.forEach((f) => f());
+  capSubs.forEach((f) => {
+    try {
+      f();
+    } catch (e) {
+      console.warn('caption subscriber failed:', String(e)); // a view never stops the deck's loop
+    }
+  });
 }
 
 let els: [HTMLAudioElement, HTMLAudioElement] | null = null;
@@ -245,7 +252,7 @@ let skinRaf = 0;
 let marks: SpeechMarks | null = null; // this reply's text ↔ audio map (lib/speech-marks.ts)
 let voice: VoiceMap | null = null; // where the reply's voice pauses (the cursor holds there)
 let framed = false; // this reply's body is v1 frames: PIECE marks exist
-let capWord = -1;
+let capWord = -2; // the word last shown (-1: the first sentence, nothing heard yet; -2: nothing shown)
 // a seek lands when the element has loaded the piece (its currentTime reads 0 until then): until it
 // does, the deck's position is the target, so neither the caption nor the mood flicks to the piece start
 let seekHold: { el: HTMLAudioElement; sample: number } | null = null;
@@ -269,9 +276,10 @@ function skinLoop(): void {
       const w = marks.wordAt(sample);
       if (w !== capWord) {
         capWord = w;
-        const si = marks.sentenceOfWord(w);
+        // before the first word is heard: the first sentence, all still to come
+        const si = marks.sentenceOfWord(w < 0 && marks.words.length ? 0 : w);
         setCaption(
-          w < 0 || si < 0 ? null : { text: marks.text, sentence: marks.sentences[si], word: marks.words[w], at: sample / SAMPLE_RATE }
+          si < 0 ? null : { text: marks.text, sentence: marks.sentences[si], word: w < 0 ? null : marks.words[w], at: sample / SAMPLE_RATE }
         );
       }
     }
@@ -301,7 +309,7 @@ function stopSkin(): void {
   marks = null;
   voice = null;
   framed = false;
-  capWord = -1;
+  capWord = -2;
   seekHold = null;
   setCaption(null);
   moodQueue.clear(); // stop, end or barge-in: the brain's own state rules again

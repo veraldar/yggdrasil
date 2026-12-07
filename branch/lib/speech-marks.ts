@@ -58,6 +58,26 @@ function lastAtOrBefore(spans: Span[], c: number): number {
   return best;
 }
 
+/** THE VOICE ONSET (lead 12-08, spec rule 2: the word follows what is HEARD): a piece's first word is
+ *  said after a lead-in silence (Kokoro: ~0.28 s). The onset = the start of the first `winMs` window
+ *  whose RMS reaches `thr` (of full scale), at most `capSec` into the piece (a quiet first word cannot
+ *  push it late); none in reach = the piece's first sample. Offsets in samples from the slice start. */
+export const ONSET = { winMs: 10, thr: 0.012, capSec: 0.6 };
+
+export function onsetIn(pcm: ArrayLike<number>, rate: number, opts: Partial<typeof ONSET> = {}): number {
+  const o = { ...ONSET, ...opts };
+  const w = Math.max(1, Math.round((rate * o.winMs) / 1000));
+  const cap = Math.min(pcm.length, Math.round(o.capSec * rate));
+  const thr2 = (o.thr * 32768) ** 2;
+  for (let a = 0; a < cap; a += w) {
+    let e = 0;
+    const b = Math.min(pcm.length, a + w);
+    for (let i = a; i < b; i++) e += pcm[i] * pcm[i];
+    if (e / (b - a) >= thr2) return a;
+  }
+  return 0;
+}
+
 /** Where the voice is silent, from the PCM as it arrives: windows of `winMs`, a window is silent when its
  *  RMS is under `thr` (of full scale); only runs of at least `minSilenceMs` count as a pause (a stop
  *  consonant is not one). `voicedTo(s)` = voiced samples in [0, s). */
@@ -72,6 +92,13 @@ export class VoiceMap {
   private run = 0; // silent windows at the tail, not yet confirmed as a pause
   private readonly thr2: number;
   private readonly minRun: number;
+  // the onset track: loud (1) or not per ONSET.winMs window, on the reply's own grid
+  readonly onWin: number;
+  private on = new Uint8Array(2048);
+  private onN = 0;
+  private onAcc = 0;
+  private onAccN = 0;
+  private readonly onThr2: number;
 
   constructor(rate: number, opts: { winMs?: number; thr?: number; minSilenceMs?: number } = {}) {
     this.rate = rate;
@@ -79,6 +106,28 @@ export class VoiceMap {
     const thr = (opts.thr ?? 0.012) * 32768;
     this.thr2 = thr * thr;
     this.minRun = Math.max(1, Math.round((opts.minSilenceMs ?? 100) / (opts.winMs ?? 20)));
+    this.onWin = Math.max(1, Math.round((rate * ONSET.winMs) / 1000));
+    this.onThr2 = (ONSET.thr * 32768) ** 2;
+  }
+
+  private closeOn(loud: boolean): void {
+    if (this.onN >= this.on.length) {
+      const o = new Uint8Array(this.on.length * 2);
+      o.set(this.on);
+      this.on = o;
+    }
+    this.on[this.onN++] = loud ? 1 : 0;
+  }
+
+  /** the voice onset of a piece that starts at `start` (see onsetIn), searched up to `capEnd` (its cap,
+   *  or its end when that comes first). `final` = decided (the window was found, or the audio up to
+   *  `capEnd` is all in); else `at` is how far it is known NOT to have started yet. */
+  onsetAfter(start: number, capEnd: number): { at: number; final: boolean } {
+    const k0 = Math.ceil(start / this.onWin);
+    const k1 = Math.ceil(capEnd / this.onWin);
+    for (let k = k0; k < Math.min(k1, this.onN); k++) if (this.on[k]) return { at: k * this.onWin, final: true };
+    if (this.onN >= k1) return { at: start, final: true }; // all quiet in reach: the piece's first sample
+    return { at: Math.max(start, this.onN * this.onWin), final: false };
   }
 
   private grow(): void {
@@ -108,11 +157,18 @@ export class VoiceMap {
   /** int16 PCM, in order (any chunking) */
   push(pcm: Int16Array): void {
     for (let i = 0; i < pcm.length; i++) {
-      this.acc += pcm[i] * pcm[i];
+      const e = pcm[i] * pcm[i];
+      this.acc += e;
       if (++this.accN === this.win) {
         this.close(this.acc / this.win >= this.thr2);
         this.acc = 0;
         this.accN = 0;
+      }
+      this.onAcc += e;
+      if (++this.onAccN === this.onWin) {
+        this.closeOn(this.onAcc / this.onWin >= this.onThr2);
+        this.onAcc = 0;
+        this.onAccN = 0;
       }
     }
   }
@@ -122,6 +178,9 @@ export class VoiceMap {
     if (this.accN > 0) this.close(this.acc / this.accN >= this.thr2);
     this.acc = 0;
     this.accN = 0;
+    if (this.onAccN > 0) this.closeOn(this.onAcc / this.onAccN >= this.onThr2);
+    this.onAcc = 0;
+    this.onAccN = 0;
   }
 
   /** the silent runs (pauses) in [a, b): [start, end) in samples, the ones touching a or b left out */
@@ -238,6 +297,7 @@ export class SpeechMarks {
   private readonly assumedSpc: number;
   private voice: VoiceMap | null = null;
   private anchorCache = new Map<number, Anchor[]>();
+  private onsetCache = new Map<number, number>();
   /** letters (and digits) in text[0, i): the voiced share of a stretch of text — spaces and
    *  punctuation take no voiced time */
   private readonly lw: Int32Array;
@@ -265,7 +325,10 @@ export class SpeechMarks {
     const last = this.pieces[this.pieces.length - 1];
     if (!Number.isFinite(p.sample) || p.sample < 0) return false;
     if (last && (p.sample < last.sample || cs < last.charStart)) return false;
-    if (!last) this.anchorCache.clear(); // nothing cached for the whole-text stand-in may outlive it
+    if (!last) {
+      this.anchorCache.clear(); // nothing cached for the whole-text stand-in may outlive it
+      this.onsetCache.clear();
+    }
     this.pieces.push({ charStart: cs, charEnd: ce, sample: p.sample });
     return true;
   }
@@ -307,12 +370,27 @@ export class SpeechMarks {
     return p.sample + Math.max(this.received - p.sample, (p.charEnd - p.charStart) * spc);
   }
 
-  /** the character the voice is at, at sample s (a fractional UTF-16 index) */
+  /** where piece k's voice begins (its first word is heard): the onset in its PCM, else its first sample */
+  private startOf(t: MarkPiece[], k: number): number {
+    const p = t[k];
+    const v = this.voice;
+    if (!v) return p.sample;
+    const hit = this.onsetCache.get(k);
+    if (hit !== undefined) return hit;
+    const capEnd = Math.min(p.sample + ONSET.capSec * v.rate, k + 1 < t.length ? t[k + 1].sample : this.done ? this.received : Infinity);
+    const r = v.onsetAfter(p.sample, capEnd);
+    if (r.final) this.onsetCache.set(k, r.at);
+    return r.at;
+  }
+
+  /** the character the voice is at, at sample s (a fractional UTF-16 index); -1 before the reply's first
+   *  word is heard. During a piece's lead-in silence the previous piece's last word stays lit. */
   charAt(s: number): number {
     const t = this.table();
     let k = 0;
     while (k + 1 < t.length && t[k + 1].sample <= s) k++;
     const p = t[k];
+    if (s < this.startOf(t, k)) return k === 0 ? -1 : t[k - 1].charEnd - 1e-3;
     const chars = p.charEnd - p.charStart;
     if (s <= p.sample || chars <= 0) return p.charStart;
     const end = this.endOf(t, k, this.samplesPerChar());
@@ -388,7 +466,7 @@ export class SpeechMarks {
         pp.map(([a, b]) => (b - a) / v.rate)
       ).map(([i, j]) => ({ c: bb[i].c, s: pp[j][1] }));
     };
-    const outer: Anchor[] = [{ c: p.charStart, s: p.sample }, ...[], { c: p.charEnd, s: end }];
+    const outer: Anchor[] = [{ c: p.charStart, s: this.startOf(t, k) }, ...[], { c: p.charEnd, s: end }];
     const sent = [outer[0], ...matchIn(outer[0], outer[1], (b) => b.strong), outer[1]];
     const two: Anchor[] = [sent[0]];
     for (let q = 0; q + 1 < sent.length; q++) two.push(...matchIn(sent[q], sent[q + 1], (b) => !b.strong), sent[q + 1]);
@@ -430,7 +508,7 @@ export class SpeechMarks {
     const spc = this.samplesPerChar();
     const end = this.endOf(t, k, spc);
     const chars = p.charEnd - p.charStart;
-    if (c <= p.charStart || chars <= 0) return p.sample;
+    if (c <= p.charStart || chars <= 0) return this.startOf(t, k);
     if (c >= p.charEnd) {
       // text past the last piece the stream has named: after its end, at the measured rate
       return k + 1 < t.length ? end : end + (c - p.charEnd) * spc;
@@ -450,10 +528,12 @@ export class SpeechMarks {
     return p.sample + ((c - p.charStart) / chars) * (end - p.sample);
   }
 
-  /** the word lit at sample s (index into `words`, -1 before the first): the last word started */
+  /** the word lit at sample s (index into `words`; -1 before the first word is heard): the last word started */
   wordAt(s: number): number {
     if (!this.words.length) return -1;
-    return Math.max(0, lastAtOrBefore(this.words, Math.floor(this.charAt(s) + 1e-6)));
+    const c = this.charAt(s);
+    if (c < 0) return -1;
+    return Math.max(0, lastAtOrBefore(this.words, Math.floor(c + 1e-6)));
   }
 
   /** the sentence holding word w (index into `sentences`) */
@@ -462,12 +542,16 @@ export class SpeechMarks {
     return Math.max(0, lastAtOrBefore(this.sentences, this.words[w].start));
   }
 
-  /** the sample of the start of piece that begins at char c (spaces between ignored), else null */
+  /** when a cue on the first word of a piece fires (spaces between ignored), else null: at the piece's
+   *  voice onset — with its word, as heard. The reply's first piece: at its first sample, so the card opens
+   *  with the planned feeling instead of "speaking" for the lead-in (nothing was heard before it). */
   pieceStartAt(c: number): number | null {
-    for (const p of this.pieces) {
+    const t = this.pieces;
+    for (let k = 0; k < t.length; k++) {
+      const p = t[k];
       const a = Math.min(c, p.charStart);
       const b = Math.max(c, p.charStart);
-      if (a === b || !/\S/.test(this.text.slice(a, b))) return p.sample;
+      if (a === b || !/\S/.test(this.text.slice(a, b))) return k === 0 ? p.sample : this.startOf(t, k);
       if (p.charStart > c) break;
     }
     return null;

@@ -99,7 +99,7 @@ async function scenario(browser, sc) {
     window.__arm = (sp) => {
       sp.subscribeCaption(() => {
         const c = sp.getCaption();
-        window.__log.cap.push({ abs: window.__abs(), ft: document.timeline.currentTime, at: c ? c.at : null, w: c ? [c.word.start, c.word.end] : null, s: c ? [c.sentence.start, c.sentence.end] : null, ph: sp.getSpeech().phase });
+        window.__log.cap.push({ abs: window.__abs(), ft: document.timeline.currentTime, at: c ? c.at : null, w: c && c.word ? [c.word.start, c.word.end] : null, s: c ? [c.sentence.start, c.sentence.end] : null, ph: sp.getSpeech().phase });
       });
       let emo = null;
       let stance = null;
@@ -207,12 +207,15 @@ function judge(sc, truth, log, done, errors, req) {
   const frames = log.frames.filter((f) => f.ph === 'playing');
   const firstLit = new Map(); // word charStart → first abs it was lit naturally
   const firstFt = new Map(); // … and the animation frame it happened in
-  let prevAbs = -1;
+  // the first caption after each seek lands mid-word by design: not a natural switch (by the seek's own
+  // frame time, not a guess from the gap — a lead-in silence makes long natural gaps)
+  const seekAt = done.filter((d) => d.kind === 'seek').map((d) => d.ft);
+  let prevFt = -Infinity;
   for (const c of log.cap) {
-    if (!c.w || c.abs === null) continue;
-    const jumped = c.abs < prevAbs - 0.05 || c.abs > prevAbs + 1.0; // a seek: not a natural switch
-    prevAbs = c.abs;
-    if (jumped && log.cap.indexOf(c) > 0) continue;
+    if (c.abs === null) continue;
+    const jumped = seekAt.some((ft) => ft > prevFt && ft <= c.ft);
+    prevFt = c.ft;
+    if (!c.w || jumped) continue;
     if (!firstLit.has(c.w[0])) firstLit.set(c.w[0], c.abs), firstFt.set(c.w[0], c.ft);
   }
   // animation frames that already played at/after the boundary before the one that switched (by the
@@ -236,19 +239,33 @@ function judge(sc, truth, log, done, errors, req) {
   check('request asks for frames, words only', req.frames === true && req.segments === undefined && !/<feel>|sarcastic/.test(req.text), JSON.stringify({ frames: req.frames, segs: req.segments }));
   check('no page errors', errors.length === 0, errors.join(' | '));
 
-  // piece starts (framed): lit at the first frame at/after the boundary
+  // piece starts (framed): a piece's first word lights at its VOICE ONSET (the door's onset, by the deck's
+  // rule), at the first animation frame at/after it — never earlier; the lead-in before it changes nothing
   const pieceRows = [];
-  const exact = truth.framed && !sc.estimate; // the door cut a piece at every segment start
+  const exact = truth.framed && !sc.estimate; // the door says where each piece starts
   if (exact) {
+    const natural = log.cap.filter((c, k) => c.abs !== null && !seekAt.some((ft) => ft > (k > 0 ? log.cap[k - 1].ft : -Infinity) && ft <= c.ft));
     for (const p of truth.pieces) {
       const w = truth.words.find((x) => x.charStart >= p.charStart);
-      const b = p.sample / R;
+      const b = p.onset / R;
       const at = firstLit.get(w.charStart);
       if (at === undefined) continue; // skipped by a seek
-      pieceRows.push({ at: b, errMs: +((at - b) * 1000).toFixed(1), late: framesLate(b, firstFt.get(w.charStart)), word: text.slice(w.charStart, w.charEnd) });
+      // in the lead-in: a later piece keeps the previous word (no change at all); the reply's first piece
+      // may only show its first sentence with nothing lit yet
+      const first = p === truth.pieces[0];
+      const leadIn = natural.filter((c) => c.abs >= p.sample / R + 0.0005 && c.abs < b - 0.0005 && (!first || c.w)).length;
+      pieceRows.push({
+        at: b,
+        leadMs: +(((p.onset - p.sample) / R) * 1000).toFixed(0),
+        heardMs: +((b - w.start) * 1000).toFixed(0), // onset − the word's true start (reported)
+        errMs: +((at - b) * 1000).toFixed(1),
+        late: framesLate(b, firstFt.get(w.charStart)),
+        leadIn,
+        word: text.slice(w.charStart, w.charEnd),
+      });
     }
-    const bad = pieceRows.filter((r) => r.errMs < -0.5 || r.late > 0);
-    check(`piece starts: lit at the first frame (${pieceRows.length} judged)`, pieceRows.length >= Math.min(3, truth.pieces.length) && bad.length === 0, JSON.stringify(bad));
+    const bad = pieceRows.filter((r) => r.errMs < -0.5 || r.late > 0 || r.leadIn > 0);
+    check(`piece starts: lit at the voice onset's first frame, nothing new in the lead-in (${pieceRows.length} judged)`, pieceRows.length >= Math.min(3, truth.pieces.length) && bad.length === 0, JSON.stringify(bad));
   }
   out.pieceRows = pieceRows;
 
@@ -262,10 +279,13 @@ function judge(sc, truth, log, done, errors, req) {
       const [a, b] = [Math.min(p.charStart, c), Math.max(p.charStart, c)];
       return !/\S/.test(text.slice(a, b));
     });
+  // a cue on a piece's first word fires at that piece's voice onset; on the reply's first word, at the
+  // reply's first sample (the card opens with the planned feeling)
   const cueAt = (c) => {
     const p = truth.framed && !sc.estimate ? startsPiece(c.charStart) : null;
     const w = truth.words.find((x) => x.charStart >= c.charStart);
-    return { exact: !!p, t: p ? p.sample / R : w.start, word: text.slice(w.charStart, w.charEnd) };
+    const t = p ? (p === truth.pieces[0] ? p.sample : p.onset) / R : w.start;
+    return { exact: !!p, t, word: text.slice(w.charStart, w.charEnd) };
   };
   const emoRows = [];
   for (const c of cues) {
@@ -364,7 +384,12 @@ for (const sc of SCENARIOS) {
   results.push(r);
   console.log(`\n== ${r.name}: ${r.pass ? 'PASS' : 'FAIL'}   (${r.framed ? 'framed' : 'raw'}, ${r.pieces} pieces, ${r.words} words, frame ${r.frameMs} ms media; ${r.diag.join('; ')})`);
   for (const c of r.checks) console.log(`  ${c.ok ? 'ok  ' : 'FAIL'} ${c.name}${c.ok || !c.detail ? '' : `  — ${c.detail.slice(0, 300)}`}`);
-  if (r.pieceRows.length) console.log(`  piece starts (ms after the boundary / frames late): ${r.pieceRows.map((x) => `${x.word}@${x.at.toFixed(2)} +${x.errMs}/${x.late}`).join('  ')}`);
+  if (r.pieceRows.length)
+    console.log(
+      `  piece starts (lead-in ms · lit ms after the onset / frames late · onset − true word start ms): ${r.pieceRows
+        .map((x) => `${x.word}@${x.at.toFixed(2)} lead ${x.leadMs} · +${x.errMs}/${x.late} · ${x.heardMs}`)
+        .join('  ')}`
+    );
   if (r.emoRows.length)
     console.log(
       `  cues (ms after the word: event / card / frames late; * = at a piece start): ${r.emoRows

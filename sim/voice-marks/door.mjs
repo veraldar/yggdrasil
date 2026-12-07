@@ -100,6 +100,28 @@ function synthPiece(text, cs, ce, rand) {
   return { pcm, words };
 }
 
+/** each piece's voice onset, by the deck's rule (lib/speech-marks.ts onsetIn, written again here): the
+ *  first 10 ms window of the REPLY's grid at/after the piece's first sample whose RMS reaches 0.012 of
+ *  full scale, at most 0.6 s in (or the piece's end); none = the piece's first sample */
+export function withOnsets(reply) {
+  const w = Math.round(reply.rate * 0.01);
+  const thr2 = (0.012 * 32768) ** 2;
+  for (const p of reply.pieces) {
+    const cap = Math.min(p.sample + 0.6 * reply.rate, p.sample + p.samples);
+    p.onset = p.sample;
+    for (let k = Math.ceil(p.sample / w); k < Math.ceil(cap / w); k++) {
+      let e = 0;
+      const b = Math.min(reply.pcm.length, (k + 1) * w);
+      for (let i = k * w; i < b; i++) e += reply.pcm[i] * reply.pcm[i];
+      if (b > k * w && e / (b - k * w) >= thr2) {
+        p.onset = k * w;
+        break;
+      }
+    }
+  }
+  return reply;
+}
+
 /** one reply as the door speaks it: pieces (sample = first sample), word times (seconds), PCM */
 export function makeReply(text, segStarts, mode = 'framed', seed = 7) {
   const rand = rng(seed);
@@ -220,6 +242,7 @@ export function door({ mode = 'framed', speed = 4 } = {}) {
       return;
     }
     const raw = st.mode === 'raw' || (fixture && fixture[1]);
+    withOnsets(reply);
     st.truth = { text: reply.text, pieces: reply.pieces, words: reply.words, rate: reply.rate, framed: framedAsk && !raw };
     return streamReply(res, reply, { framed: st.truth.framed, speed: st.speed });
   }

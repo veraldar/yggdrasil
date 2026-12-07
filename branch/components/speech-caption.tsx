@@ -40,10 +40,12 @@ export function SpeechCaption() {
     return () => ro.disconnect();
   }, []);
 
+  // nothing heard yet (the reply's lead-in): the first sentence, all still to come
+  const at = c ? (c.word ?? { start: c.sentence.start, end: c.sentence.start }) : null;
   let start = -1;
-  if (c) {
+  if (c && at) {
     const prev = shown.current.sentence === c.sentence.start ? shown.current.start : -1;
-    start = captionWindow(c.text, c.sentence, c.word, budget, Math.max(prev, nudge <= c.word.start ? nudge : -1));
+    start = captionWindow(c.text, c.sentence, at, budget, Math.max(prev, nudge <= at.start ? nudge : -1));
     shown.current = { sentence: c.sentence.start, start };
   }
 
@@ -51,12 +53,19 @@ export function SpeechCaption() {
   useLayoutEffect(() => {
     const el = box.current;
     const w = lit.current;
-    if (!c || !el || !w) return;
+    if (!c?.word || !el || !w) return;
     if (w.getBoundingClientRect().bottom > el.getBoundingClientRect().bottom + 1 && start < c.word.start) setNudge(c.word.start);
   });
 
-  if (!c) return <div ref={box} className="oz-caption" aria-hidden="true" />;
+  if (!c || !at) return <div ref={box} className="oz-caption" aria-hidden="true" />;
   const cut = start > c.sentence.start;
+  if (!c.word) {
+    return (
+      <div ref={box} className="oz-caption" aria-hidden="true" data-testid="speech-caption">
+        <span className="tc">{c.text.slice(c.sentence.start, c.sentence.end)}</span>
+      </div>
+    );
+  }
   // the mark holds the word itself: its trailing stop or comma (not said) stays with the dim rest
   const word = c.text.slice(c.word.start, c.word.end);
   const tail = /[.,;:!?…"'’”)\]]+$/.exec(word)?.[0] ?? '';

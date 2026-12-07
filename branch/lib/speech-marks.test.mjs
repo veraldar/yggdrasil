@@ -223,10 +223,11 @@ test('voiced mapping: the cursor holds through a pause and the next sentence lig
     m.addPiece({ charStart: 0, charEnd: text.length, sample: 0 });
     m.setReceived(pcm.length, true);
     const at = (sec) => {
-      const w = m.words[m.wordAt(sec * R)];
-      return text.slice(w.start, w.end);
+      const i = m.wordAt(sec * R);
+      return i < 0 ? null : text.slice(m.words[i].start, m.words[i].end);
     };
-    assert.equal(at(0), 'One'); // the piece's first sample: its first word
+    assert.equal(at(0), null); // the reply's lead-in: nothing heard, nothing lit
+    assert.equal(at(0.11), 'One'); // the voice onset (0.10 s): its first word
     assert.equal(at(2.05), 'four.');
     assert.equal(at(2.6), 'four.'); // the pause: no drift into the next sentence
     assert.equal(at(3.08), 'four.');
@@ -322,4 +323,73 @@ test('a piece that ends in silence (e.g. 0.45 s padding before the next piece): 
   };
   assert.equal(lit(2.3), 'five.'); // the silence holds the last word
   assert.equal(lit(2.45), 'Six'); // the next piece's first sample: exact
+});
+
+test('onsetIn: the first 10 ms window above the threshold; no lead-in = 0; all quiet or too late = 0 (the first sample)', async () => {
+  const { onsetIn } = await import('./speech-marks.ts');
+  const R = 24000;
+  const voice = (n, from = 0) => Int16Array.from({ length: n }, (_, i) => (i >= from ? Math.round(8000 * Math.sin(i / 3)) : 0));
+  assert.equal(onsetIn(voice(R, Math.round(0.28 * R)), R), Math.round(0.28 * R)); // Kokoro's lead-in
+  assert.equal(onsetIn(voice(R, 0), R), 0); // no silence
+  assert.equal(onsetIn(new Int16Array(R), R), 0); // all quiet: the first sample
+  assert.equal(onsetIn(Int16Array.from({ length: R }, (_, i) => (i % 2 ? 60 : -60)), R), 0); // a hiss under the threshold
+  assert.equal(onsetIn(voice(R, Math.round(0.8 * R)), R), 0); // past the 0.6 s cap: a quiet word cannot push it late
+  // inside the cap but mid-window: the window holding the first loud samples (10 ms granularity)
+  const at = onsetIn(voice(R, 1234), R);
+  assert.ok(at <= 1234 && 1234 - at < 240, String(at));
+});
+
+test('a piece starts when its voice does: the previous word holds through the lead-in, the cue fires with the word', async () => {
+  const { VoiceMap } = await import('./speech-marks.ts');
+  const R = 24000;
+  const text = 'One two three. Four five six.';
+  const second = text.indexOf('Four');
+  // piece 0: lead-in 0.28 s, voice to 1.5 s; piece 1 from 1.5 s: lead-in 0.28 s, voice to 3.0 s
+  const pcm = new Int16Array(Math.round(3.0 * R));
+  for (const [a, b] of [[0.28, 1.5], [1.78, 3.0]]) for (let i = Math.round(a * R); i < Math.round(b * R); i++) pcm[i] = Math.round(8000 * Math.sin(i / 3));
+  const v = new VoiceMap(R);
+  v.push(pcm);
+  v.finish();
+  const m = new SpeechMarks(text);
+  m.setVoice(v);
+  m.addPiece({ charStart: 0, charEnd: second - 1, sample: 0 });
+  m.addPiece({ charStart: second, charEnd: text.length, sample: Math.round(1.5 * R) });
+  m.setReceived(pcm.length, true);
+  const lit = (sec) => {
+    const i = m.wordAt(Math.round(sec * R));
+    return i < 0 ? null : text.slice(m.words[i].start, m.words[i].end);
+  };
+  assert.equal(lit(0.1), null); // the reply's own lead-in: nothing lit yet
+  assert.equal(lit(0.28), 'One'); // its onset
+  assert.equal(lit(1.5), 'three.'); // piece 2 has started, its voice has not: the previous word holds
+  assert.equal(lit(1.77), 'three.');
+  assert.equal(lit(1.78), 'Four'); // the onset, 0.28 s into the piece
+  near(m.sampleOf(second) / R, 1.78, 1e-6);
+  // cues: on piece 2's first word at its onset; on the reply's first word at the first sample (the card
+  // opens with the planned feeling, no "speaking" flash)
+  assert.deepEqual(
+    m.cueSamples([{ charStart: 0, emo: 'calm' }, { charStart: second, emo: 'proud' }]).map((g) => [+(g.sample / R).toFixed(3), g.exact]),
+    [[0, true], [1.78, true]]
+  );
+});
+
+test('the onset is decided only when its audio is in: a streaming piece does not light early', async () => {
+  const { VoiceMap } = await import('./speech-marks.ts');
+  const R = 24000;
+  const text = 'One two. Three four.';
+  const second = text.indexOf('Three');
+  const v = new VoiceMap(R);
+  const m = new SpeechMarks(text);
+  m.setVoice(v);
+  m.addPiece({ charStart: 0, charEnd: second - 1, sample: 0 });
+  v.push(Int16Array.from({ length: R }, (_, i) => Math.round(8000 * Math.sin(i / 3))));
+  m.addPiece({ charStart: second, charEnd: text.length, sample: R });
+  v.push(new Int16Array(Math.round(0.1 * R))); // piece 2's first 0.1 s: quiet so far
+  m.setReceived(Math.round(1.1 * R));
+  const w = m.words[m.wordAt(Math.round(1.05 * R))];
+  assert.equal(text.slice(w.start, w.end), 'two.'); // not "Three": its voice has not been heard
+  v.push(Int16Array.from({ length: R }, (_, i) => Math.round(8000 * Math.sin(i / 3)))); // the voice comes at 1.1 s
+  m.setReceived(Math.round(2.1 * R), true);
+  v.finish();
+  near(m.sampleOf(second) / R, 1.1, 0.011);
 });
