@@ -11,6 +11,7 @@ import { NextResponse } from 'next/server';
 import { readFile, stat } from 'fs/promises';
 import path from 'path';
 import { isCompressibleType, maybeGzip } from '@/lib/artifact-gzip';
+import { bytesWithRoot, linksRoot } from '@/lib/artifact-root-links';
 import { ARTIFACT_TYPES, resolveArtifact, safeArtifactName } from '@/lib/artifacts';
 import { ROOT_RE } from '@/lib/file-ref';
 import { SEALED_PERMISSIONS, envelopeCsp, envelopeHtml, isLiveName, sealedCsp } from '@/lib/live-artifact';
@@ -230,14 +231,17 @@ async function remote(req: Request, name: string, type: string, root: string, se
   }
   if (!r.ok || !r.body) return notFound();
   const body = r.body as unknown as ReadableStream<Uint8Array>;
-  return serve(
-    req,
-    name,
-    type,
-    async () => new Uint8Array(await r.arrayBuffer()),
-    () => body,
-    root
-  );
+  // a page from that root: its links to its own files carry the root (lib/artifact-root-links),
+  // so it is read whole; the body is read once, however often serve() asks for the bytes
+  const pageLinks = linksRoot(type);
+  let read: Promise<Uint8Array> | null = null;
+  const bytes = () =>
+    (read ??= r
+      .arrayBuffer()
+      .then((b) =>
+        pageLinks ? bytesWithRoot(new Uint8Array(b), root, session) : new Uint8Array(b)
+      ));
+  return serve(req, name, type, bytes, pageLinks ? null : () => body, root);
 }
 
 export async function GET(req: Request, ctx: { params: Promise<{ name: string }> }) {
