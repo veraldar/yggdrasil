@@ -130,7 +130,10 @@ today's PCM (the Mac cuts its own sentence pieces only).
   (`.diag/tts-*.log`) count PCM payload bytes only and add `framed: 1, pieces: N`.
 - **Decoder** `lib/tts-frames.ts` (`FrameDecoder`: any chunk split, PCM handed on as it arrives).
 - **Marks** `lib/speech-marks.ts` (pure): the piece table maps media sample ↔ character ↔ word/sentence.
-  Piece starts are exact. Inside a finished piece the place is linear by characters over its VOICED time
+  A piece's first word lights at its voice ONSET (the first 10 ms window over 0.012 FS, ≤ 0.6 s into the
+  piece, else its first sample; Kokoro's lead-in is ~0.3 s): during the lead-in the previous word stays
+  lit, before the reply's first word nothing is (the first sentence shows, all to come). Inside a
+  finished piece the place is linear by characters over its VOICED time
   between anchors: the text's breaks (sentence ends, commas) matched in order to the pauses heard in the PCM
   (`VoiceMap`: 20 ms RMS windows, a pause = ≥ 100 ms under 0.012 of full scale; a small DP aligns them), so
   the cursor holds through a pause and the next word lights when the voice comes back. The piece still
@@ -145,8 +148,9 @@ today's PCM (the Mac cuts its own sentence pieces only).
   bubble, the session list preview, the roots voice line and the speech (`chatText`, `buildSpeechRequest`);
   the full log keeps it. Legacy inline `[mood]` tags are cues at their exact word (never moved, never merged)
   when there is no plan. Cues carry `charStart` on the SPOKEN (cleaned) text.
-- **Cue timing**: each cue at the sample where its word is said — a piece's first sample when a piece starts
-  at its word (exact), else the marks' estimate inside the piece. They feed the `moodQueue` (media clock)
+- **Cue timing**: each cue at the sample where its word is said — the piece's voice onset when a piece
+  starts at its word (exact; the reply's first piece: its first sample, so the card opens with the planned
+  feeling), else the marks' estimate inside the piece. They feed the `moodQueue` (media clock)
   with their stance; unframed replies start from the character-share guess and are re-placed when the
   stream ends. `ygg:mood` detail and `--stance` carry the stance; `ygg:mood-end` clears all three.
 - **The card** (`app/session/[slug]/page.tsx` `.oz-deck`, `components/speech-caption.tsx`): the caption
