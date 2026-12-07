@@ -22,7 +22,7 @@ function pinAt(state) {
 }
 
 function deps({ pin, room, agentPresent = false, agentAfterRearm = true }) {
-  const calls = { look: 0, rearm: 0, rearmAt: [] };
+  const calls = { look: 0, rearm: 0, rearmAt: [], refresh: 0, refreshAt: [] };
   let cur = room;
   return {
     calls,
@@ -32,11 +32,12 @@ function deps({ pin, room, agentPresent = false, agentAfterRearm = true }) {
       room: () => cur,
       agentIn: async () => (calls.look++, agentPresent),
       rearm: async () => (calls.rearm++, calls.rearmAt.push(Date.now()), agentAfterRearm),
+      refresh: async () => (calls.refresh++, calls.refreshAt.push(Date.now())),
     },
   };
 }
 
-const FAST = { pin: 20_000, look: 1, rearm: 1 };
+const FAST = { pin: 20_000, look: 1, rearm: 1, grace: 3_000 };
 
 test('the 12-07 case: the channel comes back, the room is connected, no agent → re-armed at once', async () => {
   mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 });
@@ -77,10 +78,74 @@ test('no voice room on this page: nothing to do', async () => {
   assert.equal(calls.look + calls.rearm, 0);
 });
 
-test('a room that is not connected is left to its own reconnect (no dispatch race)', async () => {
-  const { d, calls } = deps({ pin: pinAt('pinned'), room: { state: 'reconnecting' } });
+test('a room CONNECTING (a fresh connect on its way) is left alone — no dispatch, no refresh', async () => {
+  const { d, calls } = deps({ pin: pinAt('pinned'), room: { state: 'connecting' } });
   assert.equal(await R.ensureAgentOnReturn(d, FAST), 'not-connected');
-  assert.equal(calls.rearm, 0);
+  assert.equal(calls.rearm + calls.refresh, 0);
+});
+
+test('the 21:03 probe: pin back at once, the room still RECONNECTING (LiveKit backoff ~21 s) → dropped after the 3 s grace, not 21 s', async () => {
+  mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 });
+  try {
+    const pin = pinAt('reconnecting');
+    const room = { state: 'reconnecting' };
+    const { d, calls } = deps({ pin, room });
+    const p = R.ensureAgentOnReturn(d, FAST);
+    mock.timers.tick(400);
+    pin.set('pinned'); // re-pinned +0.4 s (the kick)
+    for (let t = 0; t < 40; t++) {
+      mock.timers.tick(200);
+      await Promise.resolve();
+    }
+    assert.equal(await p, 'refreshed');
+    assert.equal(calls.refresh, 1);
+    const at = calls.refreshAt[0] - 1_000_000;
+    assert.ok(
+      at >= 3_400 && at <= 3_700,
+      `dropped ${at} ms after coming on screen (the backoff ran ~21 s)`
+    );
+    assert.equal(calls.rearm, 0, 'no dispatch into a dead room: the fresh connect mints its own');
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('a short background: the room reconnects by itself within the grace → only the agent check runs', async () => {
+  mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 });
+  try {
+    const room = { state: 'reconnecting' };
+    const { d, calls } = deps({ pin: pinAt('pinned'), room, agentPresent: true });
+    const p = R.ensureAgentOnReturn(d, FAST);
+    mock.timers.tick(1_000);
+    room.state = 'connected';
+    for (let t = 0; t < 10; t++) {
+      mock.timers.tick(200);
+      await Promise.resolve();
+    }
+    assert.equal(await p, 'present');
+    assert.equal(calls.refresh, 0, 'a room that came back is never dropped');
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('a room that reconnects within the grace but lost its agent → re-armed', async () => {
+  mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 });
+  try {
+    const room = { state: 'signalReconnecting' };
+    const { d, calls } = deps({ pin: pinAt('pinned'), room });
+    const p = R.ensureAgentOnReturn(d, FAST);
+    mock.timers.tick(600);
+    room.state = 'connected';
+    for (let t = 0; t < 10; t++) {
+      mock.timers.tick(200);
+      await Promise.resolve();
+    }
+    assert.equal(await p, 'rearmed');
+    assert.equal(calls.refresh, 0);
+  } finally {
+    mock.timers.reset();
+  }
 });
 
 test('the channel never comes back: after the wait the check still runs (the tailnet has no pin)', async () => {

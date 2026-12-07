@@ -1411,6 +1411,14 @@ export default function SessionView({
         room: () => (unmountedRef.current ? null : roomRef.current),
         agentIn: agentInRoom,
         rearm: rearmAgent,
+        // a room still reconnecting after a long background cannot win its backoff (the server
+        // dropped the phone): disconnect it while it is still the CURRENT room, so the page's own
+        // Disconnected handler connects a fresh one (new token + dispatch) — ~20 s sooner
+        refresh: async (room) => {
+          if (roomRef.current !== room || unmountedRef.current) return;
+          diagEvent('voice', `back on screen: the room is still ${room.state} — a fresh connect now`);
+          await room.disconnect();
+        },
       })
         .then((r) => {
           if (r === 'rearmed' || r === 'missing')
