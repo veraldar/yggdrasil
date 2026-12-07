@@ -1005,7 +1005,7 @@ mod tests {
             data_dir: Arc::new(dir),
             config: Arc::new(config),
             http: reqwest::Client::new(),
-            tools: Arc::new(crate::tools::ToolEnv { project_dir: std::env::temp_dir(), bash_timeout: Duration::from_secs(1), http: reqwest::Client::new() }),
+            tools: Arc::new(crate::tools::ToolEnv { project_dir: std::env::temp_dir(), home: None, bash_timeout: Duration::from_secs(1), http: reqwest::Client::new() }),
             upstream: Arc::new(tokio::sync::Semaphore::new(2)),
             wakes: Arc::default(),
             harness_slots: Arc::new(tokio::sync::Semaphore::new(2)),

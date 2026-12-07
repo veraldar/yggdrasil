@@ -720,7 +720,7 @@ fn send(st: &AppState, caller: &str, input: &Value) -> Out {
         mark_working(&mut s.info);
     });
     let from = crate::sender_here(st, caller);
-    let person = person_looking_in(st, Some(&from));
+    let person = person_looking_in(st, Some(&from), false);
     let turn = Turn { parts, modality: None, auto_turn: false, internal: false, origin: Some(caller.to_string()), completes: None, from: Some(from), digest_hint: None };
     match crate::submit(st, &target, turn) {
         Ok(_) => {
@@ -1563,11 +1563,13 @@ pub(crate) fn wakes_used(card: &Value, now: u64, refill_ms: u64) -> (u64, Option
     (left, (left > 0).then_some(at + back * refill_ms))
 }
 
-/// A person looking in on a session — the owner's own message (no sender), or the door's (the
-/// coordinator here) — is the answer the wake budget's needs line asks for. Another session's
-/// message is not: a loop between sessions stays capped. `None` = no person.
-pub(crate) fn person_looking_in(st: &AppState, from: Option<&Value>) -> Option<&'static str> {
-    let Some(f) = from else { return Some("the owner") };
+/// A person looking in on a session — the owner's own message, or the door's (the coordinator
+/// here) — is the answer the wake budget's needs line asks for. Another session's message is not:
+/// a loop between sessions stays capped. A message with no sender is the owner's only when it
+/// carries the door's mark (`owner_marked`): a session's self-wake timer or a script posts with no
+/// sender too (RQ, eval 12-07). `None` = no person.
+pub(crate) fn person_looking_in(st: &AppState, from: Option<&Value>, owner_marked: bool) -> Option<&'static str> {
+    let Some(f) = from else { return owner_marked.then_some("the owner") };
     if f["root"].is_string() {
         return None;
     }
@@ -2676,7 +2678,7 @@ mod tests {
             data_dir: Arc::new(dir),
             config: Arc::new(config),
             http: reqwest::Client::new(),
-            tools: Arc::new(crate::tools::ToolEnv { project_dir: std::env::temp_dir(), bash_timeout: std::time::Duration::from_secs(1), http: reqwest::Client::new() }),
+            tools: Arc::new(crate::tools::ToolEnv { project_dir: std::env::temp_dir(), home: None, bash_timeout: std::time::Duration::from_secs(1), http: reqwest::Client::new() }),
             upstream: Arc::new(tokio::sync::Semaphore::new(2)),
             wakes: Arc::default(),
             harness_slots: Arc::new(tokio::sync::Semaphore::new(2)),
