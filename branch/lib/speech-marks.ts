@@ -62,6 +62,7 @@ function lastAtOrBefore(spans: Span[], c: number): number {
  *  RMS is under `thr` (of full scale); only runs of at least `minSilenceMs` count as a pause (a stop
  *  consonant is not one). `voicedTo(s)` = voiced samples in [0, s). */
 export class VoiceMap {
+  readonly rate: number;
   readonly win: number;
   private v = new Uint8Array(1024); // per window: 1 voiced
   private sums = new Int32Array(1025); // sums[k] = voiced windows in [0, k)
@@ -73,6 +74,7 @@ export class VoiceMap {
   private readonly minRun: number;
 
   constructor(rate: number, opts: { winMs?: number; thr?: number; minSilenceMs?: number } = {}) {
+    this.rate = rate;
     this.win = Math.max(1, Math.round((rate * (opts.winMs ?? 20)) / 1000));
     const thr = (opts.thr ?? 0.012) * 32768;
     this.thr2 = thr * thr;
@@ -181,33 +183,36 @@ function breaks(text: string, cs: number, ce: number): { c: number; strong: bool
   return out;
 }
 
-/** match breaks (char fractions) to pauses (voiced fractions) in order, least total cost: a match costs
- *  the distance; leaving a break unmatched costs a little (commas are often said without a pause), a
- *  pause unmatched a little more (a pause the text does not explain) */
-function align(fb: number[], strong: boolean[], fp: number[]): [number, number][] {
+/** match breaks (char fractions) to pauses (voiced fractions, lengths in seconds) in order, least total
+ *  cost: a match costs the distance, plus a little when a sentence end meets a short gap; leaving a break
+ *  unmatched costs a little (commas are often said without a pause; a sentence end rarely is); leaving a
+ *  pause unmatched costs by its length (a 0.1 s stop between two words is nothing, a 0.6 s silence is a
+ *  sentence end the text must explain — real Kokoro, 12-07: "just great. I'll" vs the stop inside it) */
+function align(fb: number[], strong: boolean[], fp: number[], len: number[] = []): [number, number][] {
   const n = fb.length;
   const m = fp.length;
   const W = m + 1;
   const cost = new Float64Array((n + 1) * W).fill(Infinity);
   const from = new Int8Array((n + 1) * W); // 1 skip break, 2 skip pause, 3 match
   cost[0] = 0;
-  const SKIP_PAUSE = 0.05;
-  const MATCH_MAX = 0.12;
+  const skipPause = (j: number) => 0.04 + 0.3 * Math.max(0, (len[j] ?? 0.2) - 0.12);
+  const MATCH_MAX = 0.15;
   for (let i = 0; i <= n; i++) {
     for (let j = 0; j <= m; j++) {
       const here = cost[i * W + j];
       if (here === Infinity) continue;
       if (i < n) {
-        const c = here + (strong[i] ? 0.05 : 0.02);
+        const c = here + (strong[i] ? 0.08 : 0.05);
         if (c < cost[(i + 1) * W + j]) (cost[(i + 1) * W + j] = c), (from[(i + 1) * W + j] = 1);
       }
       if (j < m) {
-        const c = here + SKIP_PAUSE;
+        const c = here + skipPause(j);
         if (c < cost[i * W + j + 1]) (cost[i * W + j + 1] = c), (from[i * W + j + 1] = 2);
       }
       if (i < n && j < m) {
         const d = Math.abs(fb[i] - fp[j]);
-        if (d <= MATCH_MAX && here + d < cost[(i + 1) * W + j + 1]) (cost[(i + 1) * W + j + 1] = here + d), (from[(i + 1) * W + j + 1] = 3);
+        const c = here + d + (strong[i] && (len[j] ?? 1) < 0.25 ? 0.06 : 0);
+        if (d <= MATCH_MAX && c < cost[(i + 1) * W + j + 1]) (cost[(i + 1) * W + j + 1] = c), (from[(i + 1) * W + j + 1] = 3);
       }
     }
   }
@@ -233,6 +238,9 @@ export class SpeechMarks {
   private readonly assumedSpc: number;
   private voice: VoiceMap | null = null;
   private anchorCache = new Map<number, Anchor[]>();
+  /** letters (and digits) in text[0, i): the voiced share of a stretch of text — spaces and
+   *  punctuation take no voiced time */
+  private readonly lw: Int32Array;
 
   /** the reply's pauses (the deck feeds the same PCM it plays) */
   setVoice(v: VoiceMap | null): void {
@@ -244,6 +252,8 @@ export class SpeechMarks {
     this.text = text;
     this.words = wordSpans(text);
     this.sentences = sentenceSpans(text);
+    this.lw = new Int32Array(text.length + 1);
+    for (let i = 0; i < text.length; i++) this.lw[i + 1] = this.lw[i] + (/[\p{L}\p{N}]/u.test(text[i]) ? 1 : 0);
     this.assumedSpc = opts.samplesPerChar && opts.samplesPerChar > 0 ? opts.samplesPerChar : 1800;
   }
 
@@ -317,10 +327,35 @@ export class SpeechMarks {
       const all = v.voicedTo(B.s) - v.voicedTo(A.s);
       const f = all > 0 ? Math.min(1, (v.voicedTo(s) - v.voicedTo(A.s)) / all) : 0;
       // inside a pause before an anchor, the word before it stays lit
-      return Math.min(A.c + f * (B.c - A.c), j + 2 < an.length ? B.c - 1e-3 : B.c);
+      return Math.min(this.charOfShare(A.c, B.c, f), j + 2 < an.length ? B.c - 1e-3 : B.c);
     }
     const f = end > p.sample ? Math.min(1, (s - p.sample) / (end - p.sample)) : 1;
     return p.charStart + f * chars;
+  }
+
+  /** the voiced share of text[a, c) in text[a, b): by letters (by characters when the stretch has none) */
+  private shareOf(a: number, b: number, c: number): number {
+    const L = this.lw[b] - this.lw[a];
+    if (L <= 0) return b > a ? (c - a) / (b - a) : 0;
+    return (this.lw[Math.max(a, Math.min(b, Math.floor(c)))] - this.lw[a]) / L;
+  }
+
+  /** the character at voiced share f of text[a, b) (the inverse of shareOf, fractional inside a letter) */
+  private charOfShare(a: number, b: number, f: number): number {
+    const L = this.lw[b] - this.lw[a];
+    if (L <= 0) return a + f * (b - a);
+    const want = this.lw[a] + f * L;
+    let lo = a;
+    let hi = b; // the first i with lw[i] ≥ want
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (this.lw[mid] >= want) hi = mid;
+      else lo = mid + 1;
+    }
+    if (lo <= a) return a;
+    // inside the letter that ends at lo: its own share of it
+    const below = this.lw[lo - 1];
+    return lo - 1 + Math.min(1, Math.max(0, want - below));
   }
 
   /** piece k's anchors once its end and its audio are known: its start, each text break matched to a
@@ -336,15 +371,47 @@ export class SpeechMarks {
     if (all <= 0 || p.charEnd <= p.charStart) return null;
     const bs = breaks(this.text, p.charStart, p.charEnd);
     const ps = v.pauses(p.sample, end);
-    const chars = p.charEnd - p.charStart;
-    const pairs = align(
-      bs.map((b) => (b.c - p.charStart) / chars),
-      bs.map((b) => b.strong),
-      ps.map(([a]) => (v.voicedTo(a) - v0) / all)
-    );
-    const an: Anchor[] = [{ c: p.charStart, s: p.sample }];
-    for (const [i, j] of pairs) an.push({ c: bs[i].c, s: ps[j][1] });
-    an.push({ c: p.charEnd, s: end });
+    // two levels: sentence ends against the pauses over the whole piece, then the commas inside each
+    // span between those anchors, with fractions of that span (a sentence said faster or slower than
+    // the piece's average does not throw its commas off)
+    const matchIn = (A: Anchor, B: Anchor, which: (b: { strong: boolean }) => boolean): Anchor[] => {
+      const vA = v.voicedTo(A.s);
+      const span = v.voicedTo(B.s) - vA;
+      const cs = B.c - A.c;
+      const bb = bs.filter((b) => which(b) && b.c > A.c && b.c < B.c);
+      const pp = ps.filter(([a, b]) => a > A.s && b < B.s);
+      if (!bb.length || !pp.length || span <= 0 || cs <= 0) return [];
+      return align(
+        bb.map((b) => this.shareOf(A.c, B.c, b.c)),
+        bb.map((b) => b.strong),
+        pp.map(([a]) => (v.voicedTo(a) - vA) / span),
+        pp.map(([a, b]) => (b - a) / v.rate)
+      ).map(([i, j]) => ({ c: bb[i].c, s: pp[j][1] }));
+    };
+    const outer: Anchor[] = [{ c: p.charStart, s: p.sample }, ...[], { c: p.charEnd, s: end }];
+    const sent = [outer[0], ...matchIn(outer[0], outer[1], (b) => b.strong), outer[1]];
+    const two: Anchor[] = [sent[0]];
+    for (let q = 0; q + 1 < sent.length; q++) two.push(...matchIn(sent[q], sent[q + 1], (b) => !b.strong), sent[q + 1]);
+    // a long pause the text does not explain (a breath with no comma) still sits between two words: the
+    // word nearest to where the voice is when it falls silent starts when the voice comes back
+    const an: Anchor[] = [two[0]];
+    for (let q = 0; q + 1 < two.length; q++) {
+      const A = two[q];
+      const B = two[q + 1];
+      const vA = v.voicedTo(A.s);
+      const span = v.voicedTo(B.s) - vA;
+      for (const [a, b] of ps) {
+        if (a <= A.s || b >= B.s || b - a < 0.2 * v.rate || span <= 0) continue;
+        const at = this.charOfShare(A.c, B.c, (v.voicedTo(a) - vA) / span);
+        let best = -1;
+        for (const w of this.words) {
+          if (w.start <= an[an.length - 1].c || w.start >= B.c) continue;
+          if (best < 0 || Math.abs(w.start - at) < Math.abs(best - at)) best = w.start;
+        }
+        if (best > an[an.length - 1].c && b > an[an.length - 1].s) an.push({ c: best, s: b });
+      }
+      an.push(B);
+    }
     if (end <= v.samples) this.anchorCache.set(k, an); // final: the piece's audio is all in
     return an;
   }
@@ -378,7 +445,7 @@ export class SpeechMarks {
       const v = this.voice!;
       const a = v.voicedTo(A.s);
       const all = v.voicedTo(B.s) - a;
-      return Math.min(B.s, Math.max(A.s, v.sampleAtVoiced(a + ((c - A.c) / (B.c - A.c)) * all)));
+      return Math.min(B.s, Math.max(A.s, v.sampleAtVoiced(a + this.shareOf(A.c, B.c, c) * all)));
     }
     return p.sample + ((c - p.charStart) / chars) * (end - p.sample);
   }

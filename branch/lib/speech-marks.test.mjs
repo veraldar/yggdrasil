@@ -259,3 +259,41 @@ test('a cue inside one piece (French) lands where the voice resumes after its se
   assert.equal(g.exact, false);
   near(g.sample / R, 2.3, 0.021);
 });
+
+test('real-Kokoro pause pattern (12-07 fixture): the long pause wins over a stop gap; a breath with no comma anchors its word', async () => {
+  const { VoiceMap } = await import('./speech-marks.ts');
+  const R = 24000;
+  // piece 2 of the spec example, its voiced spans and silences as the Mac's Kokoro made them (seconds from
+  // the piece start): lead-in to 0.27, comma pause before "which", a 0.10 s stop inside "just great",
+  // the 0.58 s pause after "great.", a comma pause before "and", a 0.12 s gap later
+  const text = "Then the room road test failed again, which is just great. I'll fix it tonight, and after that everything is green.";
+  const voiced = [[0.27, 2.30], [2.46, 2.96], [3.06, 3.36], [3.94, 4.74], [5.06, 5.58], [5.70, 7.10]];
+  const pcm = new Int16Array(Math.round(7.2 * R));
+  for (const [a, b] of voiced) for (let i = Math.round(a * R); i < Math.round(b * R); i++) pcm[i] = Math.round(8000 * Math.sin(i / 3));
+  const v = new VoiceMap(R);
+  v.push(pcm);
+  v.finish();
+  const m = new SpeechMarks(text);
+  m.setVoice(v);
+  m.addPiece({ charStart: 0, charEnd: text.length, sample: 0 });
+  m.setReceived(pcm.length, true);
+  const at = (w) => m.sampleOf(text.indexOf(w)) / R;
+  near(at("I'll"), 3.94, 0.021); // the 0.58 s pause, not the stop inside "just great"
+  near(at('which'), 2.46, 0.021); // the comma, in its own sentence's span
+  near(at('and after'), 5.06, 0.021);
+
+  // piece 1: "…is done and the marks…" — a 0.30 s breath with no comma anchors "and"
+  const t1 = 'The voice path is done and the marks now travel with the audio.';
+  const p1 = new Int16Array(Math.round(4.0 * R));
+  for (const [a, b] of [[0.28, 1.40], [1.70, 3.85]]) for (let i = Math.round(a * R); i < Math.round(b * R); i++) p1[i] = Math.round(8000 * Math.sin(i / 3));
+  const v1 = new VoiceMap(R);
+  v1.push(p1);
+  v1.finish();
+  const m1 = new SpeechMarks(t1);
+  m1.setVoice(v1);
+  m1.addPiece({ charStart: 0, charEnd: t1.length, sample: 0 });
+  m1.setReceived(p1.length, true);
+  near(m1.sampleOf(t1.indexOf('and')) / R, 1.70, 0.021);
+  const w = m1.words[m1.wordAt(1.55 * R)];
+  assert.equal(t1.slice(w.start, w.end), 'done'); // during the breath, the word before it stays lit
+});
