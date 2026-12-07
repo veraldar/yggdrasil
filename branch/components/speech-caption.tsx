@@ -57,14 +57,18 @@ export function SpeechCaption() {
 
   if (!c) return <div ref={box} className="oz-caption" aria-hidden="true" />;
   const cut = start > c.sentence.start;
+  // the mark holds the word itself: its trailing stop or comma (not said) stays with the dim rest
+  const word = c.text.slice(c.word.start, c.word.end);
+  const tail = /[.,;:!?…"'’”)\]]+$/.exec(word)?.[0] ?? '';
+  const markEnd = tail.length < word.length ? c.word.end - tail.length : c.word.end;
   return (
     <div ref={box} className="oz-caption" aria-hidden="true" data-testid="speech-caption">
       {cut && '… '}
       <span className="said">{c.text.slice(start, c.word.start)}</span>
       <mark ref={lit} className="oz-mark">
-        {c.text.slice(c.word.start, c.word.end)}
+        {c.text.slice(c.word.start, markEnd)}
       </mark>
-      <span className="tc">{c.text.slice(c.word.end, c.sentence.end)}</span>
+      <span className="tc">{c.text.slice(markEnd, c.sentence.end)}</span>
     </div>
   );
 }

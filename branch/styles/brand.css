@@ -603,9 +603,9 @@
      masked strip), not as text-decoration: an underline below the second line would be cut by the 2-line clip */
   .oz-deck[data-stance='sarcastic'] .oz-caption .oz-mark { position: relative; }
   .oz-deck[data-stance='sarcastic'] .oz-caption .oz-mark::after {
-    content: ''; position: absolute; left: 0; right: 0; bottom: -1px; height: 4px; background: var(--mc); pointer-events: none;
-    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='4'%3E%3Cpath d='M0 3 Q2 0.4 4 2 T8 1' fill='none' stroke='%23000' stroke-width='1.5'/%3E%3C/svg%3E") repeat-x left bottom / 8px 4px;
-    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='4'%3E%3Cpath d='M0 3 Q2 0.4 4 2 T8 1' fill='none' stroke='%23000' stroke-width='1.5'/%3E%3C/svg%3E") repeat-x left bottom / 8px 4px;
+    content: ''; position: absolute; left: 0; right: 0; bottom: -1px; height: 5px; background: var(--mc); pointer-events: none;
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='5'%3E%3Cpath d='M0 3.8 Q2.5 0.6 5 2.5 T10 1.2' fill='none' stroke='%23000' stroke-width='1.9'/%3E%3C/svg%3E") repeat-x left bottom / 10px 5px;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='5'%3E%3Cpath d='M0 3.8 Q2.5 0.6 5 2.5 T10 1.2' fill='none' stroke='%23000' stroke-width='1.9'/%3E%3C/svg%3E") repeat-x left bottom / 10px 5px;
   }
   .oz-caption .tc { color: var(--oz-dim); opacity: .6; }
   .oz-seek { position: relative; height: 18px; display: flex; align-items: center; margin-top: 8px; touch-action: none; }

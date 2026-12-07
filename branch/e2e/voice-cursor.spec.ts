@@ -230,22 +230,23 @@ test('the example: the caption follows, the feeling names and colours the card, 
 
   // S4a: mid-sentence, the words say "just great", the plan says frustrated + sarcastic: red, `sarcastic`,
   // "great" lit with a wavy underline
-  s = await capture(page, 'sarcastic', { emo: 'frustrated', stance: 'sarcastic', word: /^great\.?$/ });
+  s = await capture(page, 'sarcastic', { emo: 'frustrated', stance: 'sarcastic', word: /^great$/ });
   expect(s.l1).toMatch(/^sarcastic · last reply · /);
   expect(s.l1Color).toBe(danger);
   expect(s.color).toBe(danger);
+  expect(s.word, 'the mark holds "great"; its stop stays with the dim rest').toBe('great');
   expect(s.wave, 'a wavy line under "great", in the danger colour').toBe(danger);
   expect(s.waveClipped, 'the wave is inside the caption, not cut by its 2-line clip').toBe(false);
 
   // S4b: "I'll fix it tonight": determined, sincere again — the wavy line is gone
-  s = await capture(page, 'determined', { emo: 'determined', stance: 'sincere', word: /^(fix|it|tonight,)$/ });
+  s = await capture(page, 'determined', { emo: 'determined', stance: 'sincere', word: /^(fix|it|tonight)$/ });
   expect(s.mood).toBe('deleg');
   expect(s.l1).toMatch(/^determined · /);
   expect(s.color).toBe(active);
   expect(s.wave).toBe('');
 
   // S4c: "everything is green": proud, the card's green
-  s = await capture(page, 'proud', { emo: 'proud', stance: 'sincere', word: /^(everything|is|green\.)$/ });
+  s = await capture(page, 'proud', { emo: 'proud', stance: 'sincere', word: /^(everything|is|green)$/ });
   expect(s.mood).toBe('done');
   expect(s.color).toBe(ok);
 
@@ -291,7 +292,7 @@ test('S4a-v: the same words planned deadpan — flat grey, `deadpan`, no wavy li
   await open(page, 'deadpan');
   await speak(page, DEADPAN);
   await expect(deck(page)).toBeVisible({ timeout: 30_000 });
-  const s = await capture(page, 'deadpan', { emo: 'frustrated', stance: 'deadpan', word: /^great\.?$/ }, DEADPAN);
+  const s = await capture(page, 'deadpan', { emo: 'frustrated', stance: 'deadpan', word: /^great$/ }, DEADPAN);
   expect(s.l1).toMatch(/^deadpan · last reply · /);
   const dim = await token(page, '--oz-dim');
   expect(s.color).toBe(dim);
