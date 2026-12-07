@@ -583,6 +583,9 @@
   .oz-deck .x { position: absolute; right: 8px; top: 8px; }
   .oz-dk1 { display: flex; align-items: center; gap: 10px; padding-right: 40px; }
   .oz-dk1 .l1 { font-size: 11px; color: var(--mc); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: color .25s ease-in-out; }
+  .oz-dk1 .l1:has(.lr) { display: flex; }
+  .oz-dk1 .l1 > span { flex: none; white-space: pre; }
+  .oz-dk1 .l1 > .lr { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .oz-dk1 .l2 { font-size: 10px; color: var(--oz-dim); }
   .oz-deck.paused .l1 { color: var(--oz-dim); }
   .oz-eq { display: flex; align-items: flex-end; gap: 2px; height: 14px; flex: none; }

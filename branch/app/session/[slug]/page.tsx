@@ -3905,7 +3905,15 @@ export default function SessionView({
               <div className="l1">
                 {speech.phase === 'paused'
                   ? `paused · ${Math.round(speech.positionSec)}s / ${Math.round(speech.receivedSec)}s`
-                  : `${speech.stance && speech.stance !== 'sincere' ? speech.stance : speech.emo ?? 'speaking'} · last reply · ${Math.round(speech.positionSec)}s / ~${Math.round(speech.totalEstSec)}s`}
+                  : (
+                    // the feeling word and the times always show; "last reply" gives way first on a
+                    // narrow phone ("frustrated", "determined" are long words)
+                    <>
+                      <span>{speech.stance && speech.stance !== 'sincere' ? speech.stance : (speech.emo ?? 'speaking')}</span>
+                      <span className="lr"> · last reply</span>
+                      <span>{` · ${Math.round(speech.positionSec)}s / ~${Math.round(speech.totalEstSec)}s`}</span>
+                    </>
+                  )}
               </div>
               <div className="l2">{Math.round(speech.receivedSec)}s synthesized</div>
             </div>
