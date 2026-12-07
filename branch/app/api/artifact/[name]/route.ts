@@ -167,6 +167,35 @@ async function serve(
         ? { 'Content-Security-Policy': 'sandbox allow-same-origin' }
         : {}),
   };
+  // media: iOS Safari's <video>/<audio> probes with `Range: bytes=0-1` and refuses to play
+  // anything that is not a 206 with Content-Range — answer ranges for audio/video
+  if (!liveBytes && (type.startsWith('video/') || type.startsWith('audio/'))) {
+    const all = await bytes();
+    const size = all.byteLength;
+    headers['Accept-Ranges'] = 'bytes';
+    const m = /^bytes=(\d*)-(\d*)$/.exec((req.headers.get('range') || '').trim());
+    if (m && (m[1] || m[2])) {
+      const start = m[1] ? Number(m[1]) : Math.max(0, size - Number(m[2]));
+      const end = m[1] && m[2] ? Math.min(Number(m[2]), size - 1) : size - 1;
+      if (start >= size || start > end) {
+        return new Response(null, {
+          status: 416,
+          headers: { ...headers, 'Content-Range': `bytes */${size}` },
+        });
+      }
+      const part = all.slice(start, end + 1);
+      return new Response(new Uint8Array(part).buffer as ArrayBuffer, {
+        status: 206,
+        headers: {
+          ...headers,
+          'Content-Range': `bytes ${start}-${end}/${size}`,
+          'Content-Length': String(part.byteLength),
+        },
+      });
+    }
+    headers['Content-Length'] = String(size);
+    return new Response(new Uint8Array(all).buffer as ArrayBuffer, { headers });
+  }
   if (stream && !liveBytes) {
     return new Response(stream(), { headers });
   }
