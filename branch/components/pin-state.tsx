@@ -7,10 +7,27 @@
  * Hidden when there is no pin (the box's own network, the tailnet).
  */
 import { useEffect, useState } from 'react';
-import { type PinState, bootPinned, onPinState, pinState } from '@/lib/pinned';
+import { diagEvent } from '@/lib/diag';
+import { type PinState, RELOAD_KEY, bootPinned, onPinState, pinState } from '@/lib/pinned';
 
 // as early as the page's code runs: requests wait for the channel instead of leaking ahead of it
-if (typeof window !== 'undefined') bootPinned();
+if (typeof window !== 'undefined') {
+  bootPinned();
+  // the channel's story in the phone's diagnostics: live 12-07 14:49–15:09Z it sat 20 min in
+  // "reconnecting" and nothing said why (every retry's reason is the state's `why`)
+  let last = '';
+  onPinState((s, why) => {
+    const line = why ? `${s} — ${why}` : s;
+    if (line !== last) diagEvent('pin', line);
+    last = line;
+  });
+  try {
+    const r = JSON.parse(localStorage.getItem(RELOAD_KEY) || '{}');
+    if (r.at && Date.now() - r.at < 60_000) diagEvent('pin', `reloaded by itself: ${r.why}`);
+  } catch {
+    /* nothing to say */
+  }
+}
 
 const SAY: Record<PinState, string> = {
   off: '',

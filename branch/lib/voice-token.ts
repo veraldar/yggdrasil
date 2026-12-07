@@ -80,16 +80,33 @@ function parse(text: string): Record<string, unknown> | null {
   }
 }
 
+/** how long a voice token may take: the minting is ~0.2–2.5 s, and a page whose channel is still
+ *  opening has its request held by the service worker up to ~20 s (public/sw.js waitState) */
+export const TOKEN_MS = 25_000;
+
 /** mint the room's join token — throws VoiceUnavailable (remembered) when
  *  voice cannot work on this connection */
-export async function voiceToken(room: string): Promise<VoiceToken> {
+export async function voiceToken(room: string, ms = TOKEN_MS): Promise<VoiceToken> {
   if (off) throw off;
-  const r = await fetch('/api/token', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ room }),
-  });
-  const text = await r.text().catch(() => '');
+  // bounded: live 12-07 14:49:29Z this request hung 136 s on a lost pinned channel (the service
+  // worker's network detour went into a dead connection) while the owner spoke into a mic that
+  // was going nowhere — then "Failed to fetch". Now the hold says so within `ms`.
+  const signal = AbortSignal.timeout(ms);
+  let r: Response;
+  let text: string;
+  try {
+    r = await fetch('/api/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ room }),
+      signal,
+    });
+    text = await r.text().catch(() => '');
+  } catch (e) {
+    if (signal.aborted)
+      throw new Error(`no voice token (the link to home did not answer in ${ms / 1000} s)`);
+    throw e;
+  }
   const d = parse(text);
   if (d?.error === VOICE_UNAVAILABLE) {
     off = new VoiceUnavailable(String(d.why || ''));
