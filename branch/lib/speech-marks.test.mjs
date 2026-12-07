@@ -1,0 +1,261 @@
+// Speech marks (voice cursor 12-07): samples ↔ characters ↔ words, from the Mac's pieces.
+// Run: node --test lib/speech-marks.test.mjs
+import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
+import { test } from 'node:test';
+
+registerHooks({
+  resolve(spec, ctx, next) {
+    if (spec.startsWith('@/lib/')) return next(new URL(`./${spec.slice(6)}.ts`, import.meta.url).href, ctx);
+    if (spec === '../mood-tags') return next(new URL('./mood-tags.ts', import.meta.url).href, ctx);
+    return next(spec, ctx);
+  },
+});
+const { SpeechMarks, wordSpans, sentenceSpans } = await import('./speech-marks.ts');
+const { buildSpeechRequest } = await import('./speech-request.ts');
+const { MoodQueue } = await import('./skin/mood-queue.ts');
+
+const near = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) <= eps, `${a} !~ ${b}`);
+const TEXT = 'The build is done. All tests pass.'; // the plan's wire example
+const word = (m, s) => {
+  const w = m.words[m.wordAt(s)];
+  return m.text.slice(w.start, w.end);
+};
+
+test('words and sentences of a text', () => {
+  assert.deepEqual(
+    wordSpans(TEXT).map((w) => TEXT.slice(w.start, w.end)),
+    ['The', 'build', 'is', 'done.', 'All', 'tests', 'pass.']
+  );
+  assert.deepEqual(sentenceSpans(TEXT).map((s) => TEXT.slice(s.start, s.end)), ['The build is done.', 'All tests pass.']);
+  assert.deepEqual(
+    sentenceSpans('Is it? Yes! "Done." Then… more').map((s) => s.start),
+    [0, 7, 12, 20, 26] // an ellipsis then a space ends a sentence, as in lib/mood-tags.ts
+  );
+});
+
+test('two finished pieces: each piece start is exact, inside linear by characters', () => {
+  const m = new SpeechMarks(TEXT);
+  m.addPiece({ charStart: 0, charEnd: 18, sample: 0 });
+  m.addPiece({ charStart: 19, charEnd: 34, sample: 31200 });
+  m.setReceived(31200 + 15 * 2000, true); // piece 1: 15 chars over 30000 samples
+  assert.equal(m.charAt(0), 0);
+  assert.equal(m.charAt(31200), 19); // the exact switch
+  assert.equal(word(m, 31199), 'done.');
+  assert.equal(word(m, 31200), 'All'); // lit at the piece's first sample, not a frame later
+  near(m.charAt(15600), 9); // half of piece 0 = half of its 18 chars
+  near(m.sampleOf(9), 15600);
+  near(m.sampleOf(23), 31200 + 4 * 2000); // 'tests' starts 4 chars into piece 1
+  assert.equal(m.sampleOf(19), 31200);
+  assert.equal(m.sampleOf(18.5), 31200); // the space between pieces belongs to the next start
+  assert.equal(word(m, 61199), 'pass.');
+  assert.equal(m.sentences[m.sentenceOfWord(m.wordAt(40000))].start, 19);
+});
+
+test('the piece still streaming: measured rate so far, never less than what came, corrected at the next PIECE', () => {
+  const m = new SpeechMarks(TEXT, { samplesPerChar: 1000 });
+  m.addPiece({ charStart: 0, charEnd: 18, sample: 0 });
+  m.setReceived(9000); // nothing measured yet: the assumed rate (18 × 1000 = 18000 samples)
+  near(m.charAt(9000), 9);
+  m.setReceived(24000); // more audio than the guess: the piece is at least this long
+  near(m.charAt(12000), 9);
+  m.addPiece({ charStart: 19, charEnd: 34, sample: 36000 }); // the real end of piece 0 → 2000/char
+  m.setReceived(40000);
+  near(m.charAt(18000), 9);
+  near(m.samplesPerChar(), 2000);
+  // piece 1 streams with the measured 2000/char: 15 chars ≈ 30000 samples
+  near(m.charAt(36000 + 15000), 19 + 7.5);
+  m.setReceived(36000 + 20000, true); // it ended early: 20000 samples for 15 chars
+  near(m.charAt(36000 + 10000), 19 + 7.5);
+});
+
+test('no pieces (an old door, unframed): one piece over the whole text, estimate then exact length', () => {
+  const m = new SpeechMarks(TEXT, { samplesPerChar: 1000 });
+  m.setReceived(5000);
+  near(m.charAt(17000), 17); // assumed rate
+  m.setReceived(68000, true); // the real length: 2000 samples per char
+  near(m.charAt(34000), 17);
+  near(m.sampleOf(17), 34000);
+});
+
+test('UTF-16 end to end: "é" is one unit, 😀 is two; word spans and pieces agree', () => {
+  const text = 'Café 😀 prêt. Ça marche bien 😀 ok.';
+  assert.equal(text.indexOf('prêt'), 8); // 'Café ' = 5, '😀' = 2 units, ' ' = 1
+  const m = new SpeechMarks(text);
+  assert.deepEqual(
+    m.words.map((w) => text.slice(w.start, w.end)),
+    ['Café', '😀', 'prêt.', 'Ça', 'marche', 'bien', '😀', 'ok.']
+  );
+  const second = text.indexOf('Ça');
+  m.addPiece({ charStart: 0, charEnd: second - 1, sample: 0 });
+  m.addPiece({ charStart: second, charEnd: text.length, sample: 24000 });
+  m.setReceived(48000, true);
+  assert.equal(word(m, 24000), 'Ça');
+  assert.equal(word(m, 23999), 'prêt.');
+  // a cue at "Ça" lands on piece 1's first sample, exactly
+  assert.deepEqual(
+    m.cueSamples([{ charStart: second, emo: 'proud' }]).map((g) => [g.sample, g.cue.emo, g.exact]),
+    [[24000, 'proud', true]]
+  );
+  // the lit word never splits a surrogate pair: every lit span is a whole word
+  for (let s = 0; s < 48000; s += 97) {
+    const w = m.words[m.wordAt(s)];
+    assert.ok(!/[\uD800-\uDBFF]$/.test(text.slice(w.start, w.end)));
+  }
+});
+
+test('the spec example: cue times from the pieces (exact at a piece start, estimated inside) through the queue', () => {
+  const WORDS =
+    "The voice path is done and the marks now travel with the audio. Then the room road test failed again, which is just great. I'll fix it tonight, and after that everything is green.";
+  const req = buildSpeechRequest(
+    `${WORDS}\n<feel>\ncalm\n"Then the room road": frustrated\n"just great": frustrated sarcastic\n"I'll fix": determined\n"everything is green": proud\n</feel>`
+  );
+  assert.equal(req.text, WORDS);
+  // the door's natural cuts: sentence 1 alone, sentences 2–3 in one piece
+  const m = new SpeechMarks(req.text);
+  const s2 = WORDS.indexOf('Then');
+  m.addPiece({ charStart: 0, charEnd: s2 - 1, sample: 0, via: 'cpu' });
+  m.addPiece({ charStart: s2, charEnd: WORDS.length, sample: 96000, via: 'cpu' });
+  m.setReceived(96000 + (WORDS.length - s2) * 1500, true);
+  const got = m.cueSamples(req.cues);
+  assert.deepEqual(got.map((g) => [g.cue.emo, g.cue.stance, g.exact]), [
+    ['calm', 'sincere', true],
+    ['frustrated', 'sincere', true],
+    ['frustrated', 'sarcastic', false],
+    ['determined', 'sincere', false],
+    ['proud', 'sincere', false],
+  ]);
+  assert.equal(got[1].sample, 96000); // "Then the room road" starts piece 2: exact
+  near(got[2].sample, 96000 + (WORDS.indexOf('just great') - s2) * 1500, 1e-6); // inside: by the word's place
+  // through the real queue on the media clock: each cue fires at its sample, stance with it
+  const fired = [];
+  const q = new MoodQueue({ fire: (e) => fired.push([e.emo, e.stance, e.t]), end() {} });
+  q.enqueue(got.map((g) => ({ at_media_seconds: g.sample / 24000, emo: g.cue.emo, stance: g.cue.stance })));
+  for (let t = 0; t < 12; t += 1 / 60) q.tick(t);
+  assert.deepEqual(fired.map((f) => f.slice(0, 2)), [
+    ['calm', 'sincere'],
+    ['frustrated', 'sincere'],
+    ['frustrated', 'sarcastic'],
+    ['determined', 'sincere'],
+    ['proud', 'sincere'],
+  ]);
+  fired.forEach((f, k) => near(f[2], got[k].sample / 24000));
+});
+
+test('a cue with no piece at its start (French in one piece): estimated inside the piece', () => {
+  const m = new SpeechMarks(TEXT);
+  m.addPiece({ charStart: 0, charEnd: TEXT.length, sample: 0 });
+  m.setReceived(34 * 2000, true);
+  const [g] = m.cueSamples([{ charStart: 19, emo: 'proud' }]);
+  assert.equal(g.exact, false);
+  near(g.sample, 19 * 2000);
+});
+
+test('out-of-order or backwards pieces are dropped', () => {
+  const m = new SpeechMarks(TEXT);
+  assert.equal(m.addPiece({ charStart: 0, charEnd: 18, sample: 0 }), true);
+  assert.equal(m.addPiece({ charStart: 19, charEnd: 34, sample: 100 }), true);
+  assert.equal(m.addPiece({ charStart: 0, charEnd: 5, sample: 200 }), false);
+  assert.equal(m.addPiece({ charStart: 25, charEnd: 30, sample: 50 }), false);
+  assert.equal(m.pieceCount, 2);
+});
+
+test('the caption window: a short sentence whole; a long one pages and keeps the lit word inside the budget', async () => {
+  const { captionWindow } = await import('./speech-marks.ts');
+  const text =
+    'Each sentence carries its own start so the caption knows where it is even when the reply is very long and keeps going past two lines on a phone.';
+  const m = new SpeechMarks(text);
+  const sent = m.sentences[0];
+  assert.equal(captionWindow(text, sent, m.words[3], 400), 0); // fits
+  const budget = 60;
+  let prev = -1;
+  const starts = new Set();
+  for (const w of m.words) {
+    const s = captionWindow(text, sent, w, budget, prev);
+    assert.ok(s <= w.start, 'the lit word is never before the window');
+    assert.ok(w.end - s <= budget, `the lit word fits: ${w.end - s} ≤ ${budget}`);
+    assert.ok(s === 0 || /\s/.test(text[s - 1]), 'the window starts on a word');
+    starts.add(s);
+    prev = s;
+  }
+  assert.ok(starts.size >= 2 && starts.size <= 4, `pages, not a shift per word (${starts.size} windows)`);
+  // a seek back to the first word: back to the sentence start
+  assert.equal(captionWindow(text, sent, m.words[0], budget, prev), 0);
+});
+
+test('VoiceMap: pauses from the PCM (≥ 100 ms of quiet), short gaps stay voice; any chunking', async () => {
+  const { VoiceMap } = await import('./speech-marks.ts');
+  const R = 24000;
+  const tone = (sec) => Int16Array.from({ length: Math.round(sec * R) }, (_, i) => Math.round(8000 * Math.sin(i / 3)));
+  const quiet = (sec) => new Int16Array(Math.round(sec * R));
+  const parts = [tone(1), quiet(0.4), tone(0.5), quiet(0.06), tone(0.5), quiet(0.2)];
+  const all = new Int16Array(parts.reduce((a, p) => a + p.length, 0));
+  let o = 0;
+  for (const p of parts) all.set(p, (o += p.length) - p.length);
+  for (const chunk of [all.length, 4800, 479, 1]) {
+    const v = new VoiceMap(R);
+    for (let k = 0; k < all.length; k += chunk) v.push(all.subarray(k, k + chunk));
+    v.finish();
+    near(v.voicedTo(R) / R, 1, 1e-3); // the first second is voice
+    near(v.voicedTo(1.4 * R) / R, 1, 0.021); // …then 0.4 s of pause adds nothing
+    near(v.voicedTo(1.9 * R) / R, 1.5, 0.021);
+    near(v.voicedTo(2.46 * R) / R, 2.06, 0.021); // a 60 ms gap counts as voice
+    near(v.sampleAtVoiced(1.2 * R) / R, 1.6, 0.021); // 0.2 s into the second burst
+  }
+});
+
+test('voiced mapping: the cursor holds through a pause and the next sentence lights when the voice comes back', async () => {
+  const { VoiceMap } = await import('./speech-marks.ts');
+  const R = 24000;
+  // one piece, two sentences: 2 s of voice, a 1 s pause, 2 s of voice; 0.1 s lead and tail silence
+  const text = 'One two three, four. Five six seven, eight.';
+  const six = text.indexOf('Five');
+  const segs = [[0.1, 2.1], [3.1, 5.1]];
+  const pcm = new Int16Array(Math.round(5.2 * R));
+  for (const [a, b] of segs) for (let i = Math.round(a * R); i < Math.round(b * R); i++) pcm[i] = Math.round(8000 * Math.sin(i / 3));
+  for (const chunked of [false, true]) {
+    const m = new SpeechMarks(text);
+    const v = new VoiceMap(R);
+    if (chunked) for (let k = 0; k < pcm.length; k += 1000) v.push(pcm.subarray(k, k + 1000));
+    else v.push(pcm);
+    v.finish();
+    m.setVoice(v);
+    m.addPiece({ charStart: 0, charEnd: text.length, sample: 0 });
+    m.setReceived(pcm.length, true);
+    const at = (sec) => {
+      const w = m.words[m.wordAt(sec * R)];
+      return text.slice(w.start, w.end);
+    };
+    assert.equal(at(0), 'One'); // the piece's first sample: its first word
+    assert.equal(at(2.05), 'four.');
+    assert.equal(at(2.6), 'four.'); // the pause: no drift into the next sentence
+    assert.equal(at(3.08), 'four.');
+    assert.equal(at(3.11), 'Five'); // …which lights when the voice comes back
+    near(m.sampleOf(six) / R, 3.1, 0.021);
+    assert.equal(at(5.15), 'eight.');
+  }
+  // time-linear (no voice map) would have lit "Five" inside the pause
+  const lin = new SpeechMarks(text);
+  lin.addPiece({ charStart: 0, charEnd: text.length, sample: 0 });
+  lin.setReceived(pcm.length, true);
+  assert.ok(lin.sampleOf(six) / R < 2.6);
+});
+
+test('a cue inside one piece (French) lands where the voice resumes after its sentence break', async () => {
+  const { VoiceMap } = await import('./speech-marks.ts');
+  const R = 24000;
+  const text = 'Le build est fini. Tous les tests passent.';
+  const at = text.indexOf('Tous');
+  const pcm = new Int16Array(4 * R);
+  for (const [a, b] of [[0.05, 1.6], [2.3, 3.9]]) for (let i = Math.round(a * R); i < Math.round(b * R); i++) pcm[i] = Math.round(8000 * Math.sin(i / 3));
+  const m = new SpeechMarks(text);
+  const v = new VoiceMap(R);
+  v.push(pcm);
+  v.finish();
+  m.setVoice(v);
+  m.addPiece({ charStart: 0, charEnd: text.length, sample: 0 });
+  m.setReceived(pcm.length, true);
+  const [g] = m.cueSamples([{ charStart: at, emo: 'proud' }]);
+  assert.equal(g.exact, false);
+  near(g.sample / R, 2.3, 0.021);
+});
