@@ -158,13 +158,13 @@ let hangOffers = 0;
 let offers = [];
 const fakeFetch = async (input, init) => {
   const url = String(typeof input === 'string' ? input : input.url);
+  if (url.endsWith('/offer')) offers.push(Date.now());
   if (url.endsWith('/offer') && hangOffers > 0) {
     hangOffers--;
     return new Promise((_, fail) =>
       init?.signal?.addEventListener('abort', () => fail(new DOMException('aborted', 'AbortError')))
     );
   }
-  if (url.endsWith('/offer')) offers.push(Date.now());
   if (url.endsWith('/offer') && failOffers) return new Response('bad gateway', { status: 502 });
   if (url.endsWith('/offer'))
     return new Response(
@@ -379,5 +379,40 @@ test(
     await run(20_000);
     assert.equal(P.pinState().state, 'fallback');
     failOffers = false;
+  })
+);
+
+test(
+  'back on screen while an attempt from the background hangs (its offer stuck): a fresh attempt goes at once (live 12-07 18:50:13Z: 14 s)',
+  timed(async () => {
+    const { P, states } = await lost();
+    hangOffers = 100; // every offer hangs until its 8 s abort, like the phone's frozen network
+    // the page keeps trying in the background: wait for an attempt whose offer has hung 2.5 s
+    // (it would hang until its 8 s abort; the live one was older still)
+    const mark = offers.length;
+    await run(
+      30_000,
+      () => offers.length > mark && Date.now() - offers[offers.length - 1] >= 2_500
+    );
+    const age = Date.now() - offers[offers.length - 1];
+    assert.ok(
+      offers.length > mark && age >= 2_500 && age < 8_000,
+      `an attempt in flight, ${age} ms old`
+    );
+    hangOffers = 0; // the network is back with the screen
+    const t0 = Date.now();
+    P._visibleForTests();
+    await run(5_000, () => P.pinState().state === 'pinned');
+    assert.equal(P.pinState().state, 'pinned');
+    const ms = Date.now() - t0;
+    assert.ok(
+      ms <= 1_500,
+      `pinned again ${ms} ms after coming on screen (the stale attempt is not waited out)`
+    );
+    assert.match(
+      P.pinState().why,
+      /again after \d+ attempt\(s\), \d+ s/,
+      'the diagnostics say how long it took'
+    );
   })
 );

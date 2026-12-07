@@ -79,6 +79,7 @@ import { say, stopLine, unlockLines, useVoiceState, warmLines } from '@/lib/onbo
 import { ECHO_TAIL_MS, agentInRoom, releaseMicDevice, tellDeckState, servingAgent } from '@/lib/voice-room';
 import { SignalFailed, signal, watchChannel } from '@/lib/voice-channel';
 import { pinSource } from '@/lib/pinned';
+import { ensureAgentOnReturn } from '@/lib/voice-return';
 import {
   VOICE_TEST_SLUG,
   setVoiceTest,
@@ -1396,6 +1397,33 @@ export default function SessionView({
     }, 1000);
     return () => clearInterval(t);
   }, [busy, slug]);
+
+  // back on screen: the voice room's agent must be there before the owner speaks — after a long
+  // background the pinned channel was lost and the agent left the empty room; nothing else brings
+  // it back until a hold (live 12-07 18:50: 22 s, the owner's words went nowhere). lib/voice-return.ts
+  useEffect(() => {
+    let running = false;
+    const onVisible = () => {
+      if (document.hidden || running || !roomRef.current) return;
+      running = true;
+      void ensureAgentOnReturn({
+        pin: pinSource,
+        room: () => (unmountedRef.current ? null : roomRef.current),
+        agentIn: agentInRoom,
+        rearm: rearmAgent,
+      })
+        .then((r) => {
+          if (r === 'rearmed' || r === 'missing')
+            diagEvent('voice', `back on screen: the room's agent ${r === 'rearmed' ? 'came back (re-armed)' : 'is missing'}`);
+        })
+        .catch(() => {})
+        .finally(() => {
+          running = false;
+        });
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, []);
 
   // disconnect voice when leaving the page
   useEffect(() => {

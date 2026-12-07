@@ -81,6 +81,11 @@ const STUCK_MS = 45_000;
 const VISIBLE_GRACE_MS = 15_000;
 const RELOAD_EVERY_MS = 10 * 60_000;
 const STUCK_CHECK_MS = 5_000;
+/** Back on screen while an attempt is in flight that is older than this: it was most likely started
+ *  while the phone held the page in the background (its /offer stuck behind a frozen network), so it
+ *  is given up and a fresh one goes at once. Live 12-07 18:50:13Z: on screen again, the page waited
+ *  for such an attempt to time out — re-pinned only 14 s later, the voice room meanwhile dead. */
+const KICK_STALE_MS = 1_500;
 /** the last self-reload ({at, why}): its guard, and the next page says it in the diagnostics */
 export const RELOAD_KEY = 'bifrost.pin-reload';
 
@@ -240,6 +245,12 @@ let retryTimer: ReturnType<typeof setTimeout> | undefined;
 /** when this page lost its channel (0: not lost now), and when it last became visible */
 let lostAt = 0;
 let visibleAt = 0;
+/** the attempt in flight (openLink): when it started, how to give it up; a kick retries at once */
+let attemptAt = 0;
+let attemptAbort: ((why: string) => void) | null = null;
+let kickNow = false;
+/** attempts since the channel was lost (for the "pinned again" line) */
+let attempts = 0;
 const waiting = () => state === 'connecting' || state === 'reconnecting';
 const listeners = new Set<(s: PinState, why: string) => void>();
 const waiters: Array<() => void> = [];
@@ -381,10 +392,18 @@ async function openLink(pin: Pin): Promise<Link> {
       fail(new Error(`the pinned channel did not open in ${OPEN_MS / 1000} s`));
     }, OPEN_MS);
   });
+  const kicked = new Promise<never>((_, fail) => {
+    attemptAbort = (why) => {
+      late = true;
+      fail(new Error(why));
+    };
+  });
+  attemptAt = Date.now();
+  attempts++;
   const attempt = openLinkSteps(pin, pc, dc, ac, () => late);
   attempt.catch(() => {}); // after the limit, its own end is nobody's
   try {
-    return await Promise.race([attempt, limit]);
+    return await Promise.race([attempt, limit, kicked]);
   } catch (e) {
     ac.abort();
     pc.close();
@@ -392,6 +411,7 @@ async function openLink(pin: Pin): Promise<Link> {
   } finally {
     clearTimeout(bound);
     clearTimeout(hard);
+    attemptAbort = null;
   }
 }
 
@@ -464,9 +484,11 @@ function connect(pin: Pin): Promise<void> {
         clearTimeout(retryTimer);
         retryTimer = setTimeout(() => void connect(pin), retryMs);
       };
+      const back = lostAt ? `again after ${attempts} attempt(s), ${Math.round((Date.now() - lostAt) / 1000)} s` : '';
       wasPinned = true;
       retryMs = RETRY_FIRST_MS;
-      setState('pinned');
+      attempts = 0;
+      setState('pinned', back);
       scheduleRenew(); // a page that starts with little left on the token renews at once
     } catch (e) {
       link = null;
@@ -477,7 +499,8 @@ function connect(pin: Pin): Promise<void> {
         setState('reconnecting', w);
         retryMs = Math.min(RETRY_MAX_MS, retryMs * 2);
         clearTimeout(retryTimer);
-        retryTimer = setTimeout(() => void connect(pin), retryMs);
+        retryTimer = setTimeout(() => void connect(pin), kickNow ? 0 : retryMs);
+        kickNow = false;
       } else setState('fallback', w);
     } finally {
       opening = null;
@@ -1044,10 +1067,16 @@ function lastReload(): number {
  *  the phone froze it may still be minutes away */
 function onVisible(pin: Pin) {
   visibleAt = Date.now();
-  if (state === 'reconnecting' && !opening) {
+  if (state !== 'reconnecting') return;
+  if (!opening) {
     clearTimeout(retryTimer);
     retryMs = RETRY_FIRST_MS;
     void connect(pin);
+  } else if (attemptAbort && Date.now() - attemptAt > KICK_STALE_MS) {
+    // an attempt from the background (its offer behind a frozen network): a fresh one, now
+    kickNow = true;
+    retryMs = RETRY_FIRST_MS;
+    attemptAbort('back on screen: a fresh attempt');
   }
 }
 
