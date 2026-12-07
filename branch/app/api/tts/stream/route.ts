@@ -1,8 +1,10 @@
 /**
  * Streaming TTS: POST { text, lang } → raw PCM stream (int16 LE, X-Sample-Rate
  * header, 24kHz). ONE continuous generation on the Mac for the whole message
- * (wrapper /v1/audio/speech_stream) — the speaker is physically constant, no
- * chunk boundaries. Pure pass-through; the phone never touches the LAN.
+ * (wrapper /v1/audio/speech_stream, or an OpenAI-style server's /audio/speech
+ * with stream:true — oMLX since the Mac's 12-06 rebuild; lib/speech-upstream.ts
+ * picks the door and strips oMLX's WAV header) — the speaker is physically
+ * constant, no chunk boundaries. Pass-through; the phone never touches the LAN.
  *
  * Stutter diagnostics (M0): the pass-through is tapped — every chunk's
  * arrival gap (Mac→box) and write time (box→phone) is recorded; one JSON
@@ -14,6 +16,7 @@ import { NextResponse } from 'next/server';
 import { appendFile, mkdir } from 'fs/promises';
 import os from 'os';
 import path from 'path';
+import { openSpeechStream } from '@/lib/speech-upstream';
 
 export const dynamic = 'force-dynamic';
 
@@ -130,14 +133,13 @@ export async function POST(req: Request) {
       // req.signal: the phone disconnecting (stopSpeech abort, page nav) must
       // cancel the upstream generation NOW — otherwise it holds the lock for
       // the full synthesis while the next queued reply waits behind a corpse
-      const up = await fetch(`${BASE}/audio/speech_stream`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-        signal: AbortSignal.any([req.signal, AbortSignal.timeout(600_000)]),
-      });
-      if (!up.ok || !up.body) {
-        const detail = await up.text().catch(() => '');
+      const up = await openSpeechStream(
+        BASE,
+        body,
+        AbortSignal.any([req.signal, AbortSignal.timeout(600_000)])
+      );
+      if (!up.ok) {
+        const detail = up.detail;
         return NextResponse.json(
           { error: `tts upstream ${up.status}${detail ? `: ${detail.slice(0, 120)}` : ''}` },
           { status: 502 }
@@ -146,10 +148,9 @@ export async function POST(req: Request) {
       const headers: Record<string, string> = {
         'Content-Type': 'application/octet-stream',
         'Cache-Control': 'no-store',
-        'X-Sample-Rate': up.headers.get('X-Sample-Rate') || '24000',
+        'X-Sample-Rate': up.sampleRate,
       };
-      const spk = up.headers.get('X-Spk-Emb');
-      if (spk) headers['X-Spk-Emb'] = spk;
+      if (up.spkEmb) headers['X-Spk-Emb'] = up.spkEmb;
       if (sid) headers['X-Tts-Sid'] = sid;
       // ---- pass-through with metrics; the lock holds until the BODY ends ----
       const t0 = performance.now();
@@ -157,7 +158,7 @@ export async function POST(req: Request) {
       let last = 0;
       let bytes = 0;
       const gaps: number[] = [];
-      const reader = up.body!.getReader();
+      const reader = up.body.getReader();
       let closed = false;
       const logSummary = () => {
         if (closed) return;

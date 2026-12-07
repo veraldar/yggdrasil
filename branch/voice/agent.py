@@ -33,6 +33,10 @@ SPEACHES_URL = os.environ.get("SPEACHES_URL", "http://127.0.0.1:8000/v1")
 STT_MODEL = os.environ.get("STT_MODEL", "Systran/faster-whisper-small")
 TTS_MODEL = os.environ.get("TTS_MODEL", "speaches-ai/Kokoro-82M-v1.0-ONNX")
 TTS_VOICE = os.environ.get("TTS_VOICE", "af_heart")
+# A speech server that wants a key (oMLX on the Mac since its 12-06 rebuild: "Authorization: Bearer
+# <key>", 401 without one). Empty = a server that takes none (the old :8001 wrapper, the local one).
+# Until 12-07 the agent always sent "not-needed", so moving SPEACHES_URL to oMLX could never work.
+SPEACHES_API_KEY = os.environ.get("SPEACHES_API_KEY", "").strip()
 # the app on loopback (http://127.0.0.1:<port>): its /api/tts/stream is the phone's TTS. Set, the
 # phone may ask for a reply's speech over the ROOM (RPC "tts_stream") instead of over https — over
 # the trunk that keeps the spoken reply on the encrypted media path (phone ↔ box), off the VPS.
@@ -545,7 +549,7 @@ server = AgentServer()
 
 @server.rtc_session(agent_name=os.environ.get("AGENT_NAME", "bifrost"))
 async def entrypoint(ctx: JobContext) -> None:
-    _api_key = "not-needed"
+    _api_key = SPEACHES_API_KEY or "not-needed"
     # interaction mode published by the phone as participant metadata
     # ('text' | 'free') — req 10-02 mode awareness
     mode_state = {"mode": "text"}

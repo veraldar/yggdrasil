@@ -11,6 +11,7 @@
  * chunks long texts into sequential requests itself (pseudo-streaming).
  */
 import { NextResponse } from 'next/server';
+import { openAiSpeechBody, speechHeaders } from '@/lib/speech-upstream';
 
 export const dynamic = 'force-dynamic';
 
@@ -128,10 +129,11 @@ export async function POST(req: Request) {
       body.ref_emb = spkEmb.trim();
       body.emb_thresh = 0.93;
     }
+    // the key when the server wants one (oMLX); `language` beside the wrapper's `lang_code`
     const up = await fetch(`${BASE}/audio/speech`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
+      headers: speechHeaders(),
+      body: JSON.stringify(openAiSpeechBody(body)),
       signal: AbortSignal.timeout(300_000),
     });
     if (!up.ok) {
