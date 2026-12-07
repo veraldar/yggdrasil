@@ -20,7 +20,7 @@ const TOPIC = 'bifrost.tts';
 // seconds before its first byte — over https the deck waits that long too); then its stream opens
 const SYNTH_MS = 60_000;
 const OPEN_MS = 5_000;
-const MAX_RPC = 14_000; // LiveKit RPC payloads stop at 15 KiB
+const MAX_RPC = 14_000; // LiveKit RPC payloads stop at 15 KiB (UTF-8 bytes)
 
 type Waiter = (reader: ByteStreamReader) => void;
 let room: Room | null = null;
@@ -54,21 +54,28 @@ function agentOf(r: Room): string | null {
 type Tap = (chunk: Uint8Array, rate: number) => void;
 const tap = () => (globalThis as unknown as { __bifrostTtsTap?: Tap }).__bifrostTtsTap;
 
-async function overRoom(
-  body: { text: string; lang?: string },
-  signal: AbortSignal
-): Promise<Response | null> {
+/** the request: the words and the ask for piece marks (lib/tts-frames.ts) */
+export type TtsBody = { text: string; lang?: string; sid?: string; frames?: boolean };
+
+/** the RPC payload, within LiveKit's cap (UTF-8 bytes); null = too big for the room, https takes it */
+export function roomPayload(id: string, body: TtsBody): string | null {
+  const p = JSON.stringify({ id, text: body.text, lang: body.lang || '', ...(body.frames ? { frames: true } : {}) });
+  return new TextEncoder().encode(p).length <= MAX_RPC ? p : null;
+}
+
+async function overRoom(body: TtsBody, signal: AbortSignal): Promise<Response | null> {
   const r = room;
   const agent = r && r.state === 'connected' ? agentOf(r) : null;
   if (!r || !agent || !trunkActive()) return null;
   const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-  const payload = JSON.stringify({ id, text: body.text, lang: body.lang || '' });
-  if (payload.length > MAX_RPC) return null;
+  const payload = roomPayload(id, body);
+  if (!payload) return null;
   // the stream may open the moment the agent answers: listen before asking
   let open: (r: ByteStreamReader | null) => void = () => {};
   const opened = new Promise<ByteStreamReader | null>((done) => (open = done));
   waiting.set(id, (reader) => open(reader));
   let rate = 0;
+  let framing = '';
   try {
     const answer = JSON.parse(
       await r.localParticipant.performRpc({
@@ -77,9 +84,10 @@ async function overRoom(
         payload,
         responseTimeout: SYNTH_MS,
       })
-    ) as { status?: number; rate?: number };
+    ) as { status?: number; rate?: number; framing?: string };
     if (answer.status !== 200) throw new Error(`agent tts ${answer.status}`);
     rate = Number(answer.rate) || 24000;
+    framing = typeof answer.framing === 'string' ? answer.framing : ''; // 'v1' only when the stream is framed
   } catch {
     waiting.delete(id);
     return null; // an agent without tts_stream, gone, or its TTS failed: https
@@ -107,15 +115,17 @@ async function overRoom(
   });
   return new Response(stream, {
     status: 200,
-    headers: { 'X-Sample-Rate': String(got.rate), 'X-Bifrost-Tts': 'room' },
+    headers: {
+      'X-Sample-Rate': String(got.rate),
+      'X-Bifrost-Tts': 'room',
+      ...(framing ? { 'X-Tts-Framing': framing } : {}),
+    },
   });
 }
 
-/** the reply's PCM stream (int16 LE, X-Sample-Rate): over the voice room when it can, else https */
-export async function ttsStream(
-  body: { text: string; lang?: string },
-  signal: AbortSignal
-): Promise<Response> {
+/** the reply's PCM stream (int16 LE, X-Sample-Rate; framed when X-Tts-Framing says so): over the voice
+ *  room when it can, else https */
+export async function ttsStream(body: TtsBody, signal: AbortSignal): Promise<Response> {
   const viaRoom = await overRoom(body, signal).catch(() => null);
   if (viaRoom) return viaRoom;
   return fetch('/api/tts/stream', {

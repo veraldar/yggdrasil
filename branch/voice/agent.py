@@ -543,6 +543,23 @@ class OpenCodeStream(LLMStream):
 server = AgentServer()
 
 
+def tts_request(req: dict, text: str, lang: str) -> dict:
+    """The app route's request for a phone's tts_stream RPC: the words, and the phone's ask for piece
+    marks (`frames: true`, lib/tts-frames.ts) when it made it. The bytes come back untouched."""
+    body = {"text": text, "lang": lang}
+    if req.get("frames") is True:
+        body["frames"] = True
+    return body
+
+
+def tts_answer(headers) -> dict:
+    """The RPC answer: the stream's rate, and `framing: "v1"` only when the route framed it."""
+    out = {"status": 200, "rate": int(headers.get("x-sample-rate") or 24000)}
+    if (headers.get("x-tts-framing") or "") == "v1":
+        out["framing"] = "v1"
+    return out
+
+
 @server.rtc_session(agent_name=os.environ.get("AGENT_NAME", "bifrost"))
 async def entrypoint(ctx: JobContext) -> None:
     _api_key = "not-needed"
@@ -885,7 +902,7 @@ async def entrypoint(ctx: JobContext) -> None:
         client = httpx.AsyncClient(timeout=httpx.Timeout(600.0, connect=5.0))
         try:
             r = await client.send(
-                client.build_request("POST", f"{APP_URL}/api/tts/stream", json={"text": text, "lang": lang}),
+                client.build_request("POST", f"{APP_URL}/api/tts/stream", json=tts_request(req, text, lang)),
                 stream=True,
             )
         except Exception as e:  # noqa: BLE001
@@ -896,7 +913,7 @@ async def entrypoint(ctx: JobContext) -> None:
             await client.aclose()
             return json.dumps({"status": r.status_code})
         asyncio.ensure_future(_tts_pump(sid, client, r, data.caller_identity))
-        return json.dumps({"status": 200, "rate": int(r.headers.get("x-sample-rate") or 24000)})
+        return json.dumps(tts_answer(r.headers))
 
     ctx.room.local_participant.register_rpc_method("tts_stream", _tts_stream_rpc)
     ctx.room.local_participant.register_rpc_method("deck_state", _deck_state_rpc)
