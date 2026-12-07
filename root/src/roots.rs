@@ -1281,7 +1281,7 @@ mod tests {
             data_dir: Arc::new(dir.clone()),
             config: Arc::new(config),
             http: http.clone(),
-            tools: Arc::new(tools::ToolEnv { project_dir: dir, bash_timeout: Duration::from_secs(1), http }),
+            tools: Arc::new(tools::ToolEnv { project_dir: dir, home: None, bash_timeout: Duration::from_secs(1), http }),
             upstream: Arc::new(tokio::sync::Semaphore::new(2)),
             wakes: Arc::default(),
             harness_slots: Arc::new(tokio::sync::Semaphore::new(2)),
@@ -1777,6 +1777,51 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         assert!(home.sessions.lock().unwrap()[&home_main].inbox.iter().any(|e| e["from"] == p.as_str()), "home's MAIN heard back: {:?}", home.sessions.lock().unwrap()[&home_main].inbox);
+    }
+
+    /// RQ (eval 12-07): the relay mints a key for every post it carries, so on the other root a
+    /// key proves nothing. The owner's mark rides as `meta.person`: the phone's send through the
+    /// proxy refills a spent wake budget there, a script's bare post through the same proxy does not.
+    #[tokio::test]
+    async fn only_the_owner_through_a_proxy_refills_a_wake_budget_there() {
+        let (home, lab) = two_roots().await;
+        let info0 = create_remote(&home, "lab", "lab lead", None, None).await.unwrap();
+        let (p, rid) = (info0["id"].as_str().unwrap().to_string(), info0["remote"]["id"].as_str().unwrap().to_string());
+        let max = lab.config.tree.max_wakes;
+        let spent = json!({ "status": "blocked", "needs": tree::WAKE_BUDGET_NEEDS, "wakes": max, "wakes_at": crate::now_ms() });
+        let users = |lab: &AppState| lab.sessions.lock().unwrap()[&rid].messages.iter().filter(|m| m["info"]["role"] == "user").count();
+        let send = |body: Value| {
+            let (home, p) = (home.clone(), p.clone());
+            async move {
+                let q = HashMap::from([("async".to_string(), "1".to_string()), ("origin".to_string(), "none".to_string())]);
+                let body: crate::PostMessage = serde_json::from_value(body).unwrap();
+                crate::post_message(State(home), Path(p), axum::extract::Query(q), HeaderMap::new(), Json(body)).await.status()
+            }
+        };
+        for (what, body, refills) in [
+            ("a script's bare post", json!({ "parts": [{ "type": "text", "text": "[self-wake] judge moved" }] }), false),
+            ("the phone's send", json!({ "parts": [{ "type": "text", "text": "where are we?" }], "meta": { "key": "3c1cabaa33ec4980908476c6b1a02ef8" } }), true),
+        ] {
+            crate::with_session(&lab, &rid, |s| s.info["card"] = spent.clone());
+            let before = users(&lab);
+            assert_eq!(send(body).await, StatusCode::OK, "{what}");
+            for _ in 0..50 {
+                if users(&lab) > before {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            assert!(users(&lab) > before, "{what} reached lab");
+            // the refill follows the message's submit: give it the moment it takes either way
+            for _ in 0..10 {
+                if info(&lab, &rid)["card"]["wakes"] == json!(0) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            let wakes = info(&lab, &rid)["card"]["wakes"].clone();
+            assert_eq!(wakes, json!(if refills { 0 } else { max }), "{what}: {}", info(&lab, &rid)["card"]);
+        }
     }
 
     /// A joined root's WireGuard door in miniature (trunk/src/wg.rs `serve_inbound` →

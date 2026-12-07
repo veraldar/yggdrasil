@@ -3096,6 +3096,10 @@ async fn post_message(
         if body.internal {
             meta["internal"] = json!(true);
         }
+        // RQ: the other root sees only the key its relay mints; the owner's mark rides explicitly
+        if body.meta.as_ref().and_then(|m| sender_of(&m["from"])).is_none() && owner_marked(body.meta.as_ref(), body.modality.as_deref(), peers::from_peer(&headers)) {
+            meta["person"] = json!("owner");
+        }
         with_session(&st, &id, |s| tree::mark_working(&mut s.info));
         let wants = if is_async { relay::Wants::Async } else if want_sse { relay::Wants::Sse } else { relay::Wants::Plain };
         return match relay::forward(&st, &id, &root, &rid, parts, body.modality, meta, wants).await {
@@ -3174,7 +3178,8 @@ async fn post_message(
         }
     }
     // the owner's own message (or the door's, posted here): a person looked in (tree wake budget)
-    let person = if auto_turn || internal { None } else { tree::person_looking_in(&st, from.as_ref()) };
+    let marked = owner_marked(body.meta.as_ref(), body.modality.as_deref(), peers::from_peer(&headers));
+    let person = if auto_turn || internal { None } else { tree::person_looking_in(&st, from.as_ref(), marked) };
     let turn = Turn { parts, modality: body.modality, auto_turn, internal, origin: origin.clone(), completes: None, from, digest_hint: None };
     let (user_msg, rx, done_rx) = match submit(&st, &id, turn) {
         Ok(t) => t,
@@ -3206,6 +3211,22 @@ async fn post_message(
         Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))).into_response(),
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "run task died" }))).into_response(),
     }
+}
+
+/// RQ (eval 12-07): the door's mark on a message the owner sent. The app tags every send it makes
+/// for the owner with its send key (`meta.key`: the session page, fix-it, its queue), the voice
+/// agent's hands-free speech rides as `modality: voice`, and a root that relays the owner's
+/// message says so (`meta.person: "owner"`, added in `post_message`'s proxy branch). A bare post —
+/// a session's self-wake timer (`…/message?async=1&origin=none`, no meta), a script, a watcher —
+/// carries none of them: the 00:01 fix took those for the owner, and a lead with a timer refilled
+/// its own wake budget (12 times overnight). A call from another root (`peers::from_peer`) carries
+/// a key its relay minted for every post, so there only `meta.person` counts.
+fn owner_marked(meta: Option<&Value>, modality: Option<&str>, from_peer: bool) -> bool {
+    let m = meta.unwrap_or(&Value::Null);
+    if m["person"] == "owner" {
+        return true;
+    }
+    !from_peer && (m["key"].as_str().is_some_and(|k| !k.is_empty() && k.len() <= 64) || modality == Some("voice"))
 }
 
 /// The async callback target: an explicit origin must exist and differ from the target;
@@ -6958,6 +6979,7 @@ async fn main() {
     let http = reqwest::Client::new();
     let tool_env = tools::ToolEnv {
         project_dir,
+        home: std::env::var_os("HOME").map(PathBuf::from).filter(|h| !h.as_os_str().is_empty()),
         bash_timeout: Duration::from_millis(env_num("YGG_BASH_TIMEOUT_MS", 120_000)),
         http: http.clone(),
     };
@@ -8259,7 +8281,7 @@ mod image_tests {
             data_dir: Arc::new(dir.clone()),
             config: Arc::new(config),
             http: http.clone(),
-            tools: Arc::new(tools::ToolEnv { project_dir: dir.clone(), bash_timeout: Duration::from_secs(1), http }),
+            tools: Arc::new(tools::ToolEnv { project_dir: dir.clone(), home: None, bash_timeout: Duration::from_secs(1), http }),
             upstream: Arc::new(tokio::sync::Semaphore::new(2)),
             wakes: Arc::default(),
             harness_slots: Arc::new(tokio::sync::Semaphore::new(2)),
@@ -8598,7 +8620,7 @@ mod context_tests {
             data_dir: Arc::new(dir.clone()),
             config: Arc::new(config),
             http: http.clone(),
-            tools: Arc::new(tools::ToolEnv { project_dir: dir.clone(), bash_timeout: Duration::from_secs(1), http }),
+            tools: Arc::new(tools::ToolEnv { project_dir: dir.clone(), home: None, bash_timeout: Duration::from_secs(1), http }),
             upstream: Arc::new(tokio::sync::Semaphore::new(2)),
             wakes: Arc::default(),
             harness_slots: Arc::new(tokio::sync::Semaphore::new(2)),
@@ -8830,7 +8852,7 @@ mod c5_tests {
             data_dir: Arc::new(dir.clone()),
             config: Arc::new(config),
             http: http.clone(),
-            tools: Arc::new(tools::ToolEnv { project_dir: dir.clone(), bash_timeout: Duration::from_secs(1), http }),
+            tools: Arc::new(tools::ToolEnv { project_dir: dir.clone(), home: None, bash_timeout: Duration::from_secs(1), http }),
             upstream: Arc::new(tokio::sync::Semaphore::new(2)),
             wakes: Arc::default(),
             harness_slots: Arc::new(tokio::sync::Semaphore::new(2)),
@@ -9391,7 +9413,7 @@ mod c5_tests {
         // the sub-session writes up (meta.from, a session here that is not the door): still spent
         let r = post(&lead, json!({ "parts": [{ "type": "text", "text": "hair r60 is in" }], "meta": { "from": { "session": kid, "title": "kid" } } })).await;
         assert_eq!(r, StatusCode::OK);
-        assert_eq!(tree::person_looking_in(&st, Some(&sender_here(&st, &kid))), None);
+        assert_eq!(tree::person_looking_in(&st, Some(&sender_here(&st, &kid)), true), None);
         assert_eq!(st.sessions.lock().unwrap()[&lead].info["card"]["wakes"], json!(max), "another session gives nothing back");
         with_session(&st, &kid, |s| s.info["card"] = spent.clone());
         let out = tree::run(&st, &lead, "session_send", &json!({ "id": kid, "message": "next round" })).await;
@@ -9401,8 +9423,8 @@ mod c5_tests {
         let r = post(&lead, json!({ "parts": [{ "type": "text", "text": "watcher: build green" }], "meta": { "auto": true } })).await;
         assert_eq!(r, StatusCode::OK);
         assert_eq!(st.sessions.lock().unwrap()[&lead].info["card"]["wakes"], json!(max));
-        // the owner, from the phone (no sender): whole again
-        let r = post(&lead, json!({ "parts": [{ "type": "text", "text": "where are we?" }] })).await;
+        // the owner, from the phone (no sender; the app's send key): whole again
+        let r = post(&lead, json!({ "parts": [{ "type": "text", "text": "where are we?" }], "meta": { "key": "5299efa0c7ef479c8ac10b0f467c40f7" } })).await;
         assert_eq!(r, StatusCode::OK);
         {
             let card = &st.sessions.lock().unwrap()[&lead].info["card"];
@@ -9411,7 +9433,8 @@ mod c5_tests {
         }
         // and the budget's block lifted (checked on its own: a turn that ends rewrites the card)
         with_session(&st, &lead, |s| s.info["card"] = spent.clone());
-        assert_eq!(tree::person_looking_in(&st, None), Some("the owner"));
+        assert_eq!(tree::person_looking_in(&st, None, true), Some("the owner"));
+        assert_eq!(tree::person_looking_in(&st, None, false), None, "no sender and no mark: a timer, a script");
         assert!(tree::refill_wakes(&st, &lead, "the owner"));
         {
             let card = &st.sessions.lock().unwrap()[&lead].info["card"];
@@ -9426,6 +9449,66 @@ mod c5_tests {
         with_session(&st, &main, |s| s.info["card"] = json!({ "status": "idle", "wakes": 1198 }));
         assert!(!tree::refill_wakes(&st, &main, "the owner"));
         assert_eq!(st.sessions.lock().unwrap()[&main].info["card"]["wakes"], json!(1198));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// RQ (eval 12-07): the 00:01 fix took any post with no sender for the owner, and the Vanta
+    /// lead's own self-wake timers (`POST …/message?async=1&origin=none`, a text part, no meta)
+    /// gave its budget back 12 times overnight. Only a post that carries the door's mark is the
+    /// owner: the app's send key (`meta.key`: the phone, fix-it, the queue), hands-free speech
+    /// (`modality: voice`), or a relaying root's `meta.person`. A call from another root carries a
+    /// key its relay minted, so there only `meta.person` counts.
+    #[tokio::test]
+    async fn a_timer_or_script_never_refills_a_wake_budget() {
+        let (st, dir) = c5_app();
+        let max = st.config.tree.max_wakes;
+        let main = new_session(&st, "[MAIN]", None, None, None, None)["id"].as_str().unwrap().to_string();
+        let lead = new_session(&st, "lead", Some(&main), None, None, None)["id"].as_str().unwrap().to_string();
+        let spent = json!({ "status": "blocked", "needs": tree::WAKE_BUDGET_NEEDS, "wakes": max, "wakes_at": now_ms() });
+        let post = |query: &[(&str, &str)], headers: &[(&'static str, &'static str)], body: Value| {
+            let (st, sid) = (st.clone(), lead.clone());
+            let q: HashMap<String, String> = query.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            let mut h = HeaderMap::new();
+            for (k, v) in headers {
+                h.insert(*k, v.parse().unwrap());
+            }
+            async move {
+                let body: PostMessage = serde_json::from_value(body).unwrap();
+                post_message(State(st), Path(sid), Query(q), h, Json(body)).await.status()
+            }
+        };
+        let card = || st.sessions.lock().unwrap()[&lead].info["card"].clone();
+        let text = |t: &str| json!([{ "type": "text", "text": t }]);
+        // async, as every one of them posts (a post that waits for the answer queues behind the
+        // turn before it; the sync shape is in only_the_owner_or_the_door_refills_a_wake_budget)
+        let selfwake = [("async", "1"), ("origin", "none")];
+        let not_a_person: [(&str, &[(&str, &str)], &[(&'static str, &'static str)], Value); 5] = [
+            // the lead's own timer, byte for byte the shape of ~/.cache/vanta-3d-lead/selfwake.py
+            ("a self-wake timer", &selfwake, &[], json!({ "parts": text("[self-wake] p12-f107 and p12-f95 junction runs finished") })),
+            ("a script's bare post", &selfwake, &[], json!({ "parts": text("[auto: notice-8447.sh] == DEPLOY: RED") })),
+            ("a watcher naming itself", &selfwake, &[], json!({ "parts": text("night watchdog 03:10: your lanes went quiet"), "meta": { "from": { "session": "watcher-vanta-night-guard", "title": "Vanta night guard" } } })),
+            ("another root's relay with its own key", &selfwake, &[("x-ygg-peer", "t0ken")], json!({ "parts": text("[self-wake] relayed"), "meta": { "key": "0123456789abcdef0123456789abcdef" } })),
+            ("a trunk door call with a key", &selfwake, &[("x-ygg-via", "wg")], json!({ "parts": text("scripted"), "meta": { "key": "fedcba9876543210fedcba9876543210" } })),
+        ];
+        for (what, q, h, body) in not_a_person {
+            with_session(&st, &lead, |s| s.info["card"] = spent.clone());
+            assert_eq!(post(q, h, body).await, StatusCode::OK, "{what}");
+            let c = card();
+            assert_eq!(c["wakes"], json!(max), "{what} is no person: {c}");
+        }
+        let owner: [(&str, &[(&str, &str)], &[(&'static str, &'static str)], Value); 3] = [
+            // app/api/session/[id]/messages → lib/oc-forward.ts: { parts, meta: { key } }
+            ("the phone", &selfwake, &[], json!({ "parts": text("where are we?"), "meta": { "key": "b2d67b5f5c4f42e49d5ef0001cac2dce" } })),
+            // voice/agent.py: { parts, modality: "voice" }, no meta
+            ("hands-free speech", &selfwake, &[], json!({ "parts": text("what is the lead doing"), "modality": "voice" })),
+            ("the owner through another root's relay", &selfwake, &[("x-ygg-peer", "t0ken")], json!({ "parts": text("go on"), "meta": { "key": "aaaabbbbccccddddeeeeffff00001111", "person": "owner" } })),
+        ];
+        for (what, q, h, body) in owner {
+            with_session(&st, &lead, |s| s.info["card"] = spent.clone());
+            assert_eq!(post(q, h, body).await, StatusCode::OK, "{what}");
+            let c = card();
+            assert_eq!(c["wakes"], json!(0), "{what} gives the budget back: {c}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -9612,7 +9695,7 @@ mod fallback_tests {
             data_dir: Arc::new(dir.clone()),
             config: Arc::new(config),
             http: http.clone(),
-            tools: Arc::new(tools::ToolEnv { project_dir: dir.clone(), bash_timeout: Duration::from_secs(1), http }),
+            tools: Arc::new(tools::ToolEnv { project_dir: dir.clone(), home: None, bash_timeout: Duration::from_secs(1), http }),
             upstream: Arc::new(tokio::sync::Semaphore::new(2)),
             wakes: Arc::default(),
             harness_slots: Arc::new(tokio::sync::Semaphore::new(2)),

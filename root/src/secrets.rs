@@ -24,6 +24,12 @@ const HOME_DIRS: &[&str] = &[
     ".config/gh",
     ".config/yggdrasil",
     ".local/share/yggdrasil/hub/state",
+    // RU (eval 12-07): the desktop keyring (Antigravity's and the browsers' secrets) and Firefox's
+    // profiles; the Chromium family is matched by `browser_profile`
+    ".local/share/keyrings",
+    ".mozilla",
+    ".librewolf",
+    ".zen",
 ];
 
 /// Files under HOME that hold an engine's or a tool's sign-in.
@@ -34,6 +40,8 @@ const HOME_FILES: &[&str] = &[
     ".gemini/oauth_creds.json",
     ".gemini/google_accounts.json",
     ".local/share/opencode/auth.json",
+    ".config/opencode/opencode.json",
+    ".config/opencode/opencode.jsonc",
     ".netrc",
     ".git-credentials",
     ".pgpass",
@@ -41,8 +49,64 @@ const HOME_FILES: &[&str] = &[
     ".pypirc",
 ];
 
-/// A file name that is a credential wherever it lies.
+/// Endings that make a copy of a file: `x.bak`, `x.bak2`, `x.backup.1796624068052`, `x.orig`,
+/// `x.old`, `x.tmp.2363073.b569e21f`, `x~` (RU, eval 12-07: five `.claude.json.backup.<ms>` were
+/// open while `.claude.json` was refused).
+const COPY_ENDINGS: &[&str] = &["bak", "backup", "orig", "old", "save", "sav", "swp", "tmp", "temp", "prev"];
+
+/// The name a copy was made from: cut at the first copy ending (and whatever follows it), and
+/// trailing `~`s. A name with no copy ending comes back unchanged.
+fn copy_base(name: &str) -> &str {
+    let name = name.trim_end_matches('~');
+    let mut at = 0;
+    for seg in name.split('.') {
+        let word = seg.trim_end_matches(|c: char| c.is_ascii_digit()).to_ascii_lowercase();
+        // the first segment is the name itself (empty for a dotfile), never an ending
+        if at > 0 && COPY_ENDINGS.contains(&word.as_str()) {
+            return &name[..at - 1];
+        }
+        at += seg.len() + 1;
+    }
+    name
+}
+
+/// `name` is `of`, or a copy of it: `of` followed by `.`/`~` and anything (`opencode.json.tui-migration.bak`).
+fn copy_of(name: &str, of: &str) -> bool {
+    name == of || copy_base(name) == of || name.strip_prefix(of).is_some_and(|rest| rest.starts_with(['.', '~']) && !is_example(rest))
+}
+
+/// `rel` is the home file `f`, or a copy of it beside it (`.claude.json.tmp.<pid>.<hex>`, `auth.json.bak`).
+fn is_or_copies(rel: &Path, f: &str) -> bool {
+    let f = Path::new(f);
+    let (Some(name), Some(of)) = (rel.file_name().and_then(|n| n.to_str()), f.file_name().and_then(|n| n.to_str())) else { return false };
+    rel.parent() == f.parent() && copy_of(name, of)
+}
+
+fn is_example(rest: &str) -> bool {
+    [".example", ".sample", ".template", ".dist"].iter().any(|s| rest.to_ascii_lowercase().ends_with(s))
+}
+
+/// The Chromium family's profiles under `~/.config` (cookies, saved logins, the key that opens
+/// them): `chromium`, `google-chrome-beta`, `BraveSoftware`, `microsoft-edge-dev`, … — a folder
+/// name, never a file beside them (`chromium-flags.conf`).
+fn browser_profile(rel: &Path) -> Option<String> {
+    let mut c = rel.components();
+    if c.next()?.as_os_str() != ".config" {
+        return None;
+    }
+    let name = c.next()?.as_os_str().to_str()?;
+    let family = ["chromium", "google-chrome", "bravesoftware", "microsoft-edge", "vivaldi", "opera", "yandex-browser"];
+    let n = name.to_ascii_lowercase();
+    let hit = family.iter().any(|f| n == *f || n.strip_prefix(f).is_some_and(|rest| rest.starts_with('-') && !rest.contains('.')));
+    hit.then(|| format!("~/.config/{name} is a browser profile"))
+}
+
+/// A file name that is a credential wherever it lies — or a copy of one.
 fn name_denied(name: &str) -> bool {
+    name_denied_exact(name) || name_denied_exact(copy_base(name))
+}
+
+fn name_denied_exact(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
     let key_file = ["id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"].iter().any(|k| n == *k || (n.starts_with(&format!("{k}_")) && !n.ends_with(".pub")));
     let env_file = (n == ".env" || n.ends_with(".env") || n.starts_with(".env.")) && ![".example", ".sample", ".template", ".dist"].iter().any(|s| n.ends_with(s));
@@ -50,6 +114,8 @@ fn name_denied(name: &str) -> bool {
         || env_file
         || [".pem", ".key", ".p12", ".pfx", ".keystore"].iter().any(|s| n.ends_with(s))
         || matches!(n.as_str(), "admin-token" | "peer-token" | "credentials" | "credentials.json" | ".credentials.json" | "bridge-dtls.json")
+        // Claude Code's sign-in and account file: its copies lie in ~/.claude/backups and beside it
+        || copy_of(&n, ".claude.json")
 }
 
 /// `..` and `.` folded, without touching the disk.
@@ -102,7 +168,10 @@ pub fn denied_in(p: &Path, home: Option<&Path>) -> Option<String> {
             if let Some(d) = HOME_DIRS.iter().find(|d| rel.starts_with(d)) {
                 return Some(format!("~/{d} holds credentials"));
             }
-            if let Some(f) = HOME_FILES.iter().find(|f| rel == Path::new(f)) {
+            if let Some(why) = browser_profile(rel) {
+                return Some(why);
+            }
+            if let Some(f) = HOME_FILES.iter().find(|f| is_or_copies(rel, f)) {
                 return Some(format!("~/{f} is a sign-in file"));
             }
         }
@@ -446,6 +515,70 @@ mod tests {
         assert!(d(home.join("work/project/id_ed25519")).is_some());
         for ok in ["work/project/notes.md", "work/project/.env.example", "work/project/id_ed25519.pub", ".claude/settings.json", ".config/other/x.toml", "work/project"] {
             assert_eq!(d(home.join(ok)), None, "{ok}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// RU (eval 12-07): the list matched exact names, so copies of a refused file and the stores
+    /// it did not name were open — five `~/.claude/backups/.claude.json.backup.<ms>` (Claude Code
+    /// keeps them), `~/.claude.json.tmp.<pid>.<hex>`, `~/.config/opencode/opencode.json`, the
+    /// keyring and the browser profiles. A copy (`.bak*`, `.backup*`, `.orig`, `.old`, `.tmp*`,
+    /// `~`, any ending after the name) is refused like the file; the stores are refused whole.
+    #[test]
+    fn credential_copies_and_stores_are_denied() {
+        let root = std::env::temp_dir().join(format!("ygg-secrets-copies-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let home = root.join("home");
+        for d in [".claude/backups", ".config/opencode", ".local/share/keyrings", ".config/google-chrome/Default", "work/project"] {
+            std::fs::create_dir_all(home.join(d)).unwrap();
+        }
+        for f in [".claude/backups/.claude.json.backup.1796624068052", ".claude.json.tmp.2363073.b569e21f1a91", ".config/opencode/opencode.json"] {
+            std::fs::write(home.join(f), "{}").unwrap();
+        }
+        let d = |p: &str| denied_in(&home.join(p), Some(&home));
+        for no in [
+            ".claude/.claude.json.backup.1796624068052",
+            ".claude/backups/.claude.json.backup.1796624068052",
+            ".claude/backups/.claude.json.backup.1796626043333",
+            ".claude/.claude.json.1",
+            ".claude.json.tmp.2363073.b569e21f1a91",
+            ".claude.json.bak",
+            ".claude.json~",
+            "work/project/.claude.json",
+            ".claude/.credentials.json.orig",
+            ".codex/auth.json.bak2",
+            ".gemini/oauth_creds.json.old",
+            ".local/share/opencode/auth.json.backup",
+            ".config/opencode/opencode.json",
+            ".config/opencode/opencode.json.tui-migration.bak",
+            ".local/share/keyrings/Default_keyring.keyring",
+            ".local/share/keyrings/login.keyring",
+            ".config/google-chrome/Default/Login Data",
+            ".config/google-chrome-for-testing/Default/Cookies",
+            ".config/chromium/Local State",
+            ".config/BraveSoftware/Brave-Browser/Default/Cookies",
+            ".config/microsoft-edge-dev/Default/Web Data",
+            ".mozilla/firefox/abcd.default-release/logins.json",
+            "work/project/server.pem.bak",
+            "work/project/id_ed25519.orig",
+            "work/project/admin-token.old",
+            "work/project/credentials.json.backup.2",
+            "work/project/.env.bak~",
+        ] {
+            assert!(d(no).is_some(), "{no} must be refused");
+        }
+        for ok in [
+            ".claude/settings.json",
+            ".claude/settings.json.bak",
+            ".claude/projects/x/memory/MEMORY.md",
+            ".config/opencode/tui.json",
+            ".config/chromium-flags.conf",
+            "work/project/notes.md.bak",
+            "work/project/backups/notes.md",
+            "work/project/credentials.json.example",
+            "work/project/claude.json",
+        ] {
+            assert_eq!(d(ok), None, "{ok}");
         }
         let _ = std::fs::remove_dir_all(&root);
     }

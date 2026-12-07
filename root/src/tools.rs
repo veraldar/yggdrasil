@@ -26,6 +26,8 @@ const RG_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub struct ToolEnv {
     pub project_dir: PathBuf,
+    /// The folder `~` names at the start of a tool's path (HOME). `None`: such a path is refused.
+    pub home: Option<PathBuf>,
     pub bash_timeout: Duration,
     pub http: reqwest::Client,
 }
@@ -137,14 +139,68 @@ fn str_arg<'a>(input: &'a Value, key: &str) -> Result<&'a str, String> {
     input[key].as_str().ok_or_else(|| format!("missing string argument `{key}`"))
 }
 
-fn resolve(env: &ToolEnv, p: &str) -> PathBuf {
-    let p = Path::new(p);
-    if p.is_absolute() { p.to_path_buf() } else { env.project_dir.join(p) }
+/// A tool's path as the file system knows it: `~` and `~/…` are the home folder, `~user/…` that
+/// user's, a relative path lies under the project folder. RU (eval 12-07): `~` was taken as a
+/// folder name, so MAIN's `~/Work/…` read, grep and glob looked under the work folder — where a
+/// write had made a real folder named `~` with a stale copy in it — and answered "not found" or
+/// from the copy. A `~` that names no home is said, never taken literally.
+fn resolve(env: &ToolEnv, p: &str) -> Result<PathBuf, String> {
+    let Some(rest) = p.strip_prefix('~') else {
+        let p = Path::new(p);
+        return Ok(if p.is_absolute() { p.to_path_buf() } else { env.project_dir.join(p) });
+    };
+    let (user, tail) = rest.split_once('/').unwrap_or((rest, ""));
+    let home = if user.is_empty() {
+        env.home.clone().ok_or_else(|| format!("{p}: ~ is the home folder and HOME is not set here — give the full path"))?
+    } else {
+        user_home(user).ok_or_else(|| format!("{p}: no user named {user} on this machine — give the full path (a file named ~… under the work folder: ./{p})"))?
+    };
+    let tail = tail.trim_start_matches('/');
+    Ok(if tail.is_empty() { home } else { home.join(tail) })
+}
+
+/// The home folder of the user named `user` (the password database).
+fn user_home(user: &str) -> Option<PathBuf> {
+    use std::ffi::{CStr, CString};
+    let name = CString::new(user).ok()?;
+    let mut pw: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut buf = vec![0 as libc::c_char; 16 * 1024];
+    let mut found: *mut libc::passwd = std::ptr::null_mut();
+    let rc = unsafe { libc::getpwnam_r(name.as_ptr(), &mut pw, buf.as_mut_ptr(), buf.len(), &mut found) };
+    if rc != 0 || found.is_null() || pw.pw_dir.is_null() {
+        return None;
+    }
+    let dir = unsafe { CStr::from_ptr(pw.pw_dir) }.to_str().ok()?;
+    (!dir.is_empty()).then(|| PathBuf::from(dir))
+}
+
+/// RU: a write never goes through a folder named `~` — `~` is a home folder only at the start of
+/// a path. The one under the work folder (11-29) answered for the home folder for a week.
+fn no_tilde_folder(path: PathBuf) -> Result<PathBuf, String> {
+    if path.parent().is_some_and(|d| d.components().any(|c| c.as_os_str() == "~")) {
+        return Err(format!("refused: {} goes through a folder named ~ — ~ is the home folder only at the start of a path (~/…)", path.display()));
+    }
+    Ok(path)
+}
+
+/// The folder a glob or grep searches: its `path`, or the project folder.
+fn search_dir(env: &ToolEnv, input: &Value) -> Result<PathBuf, String> {
+    match input["path"].as_str() {
+        Some(p) => resolve(env, p),
+        None => Ok(env.project_dir.clone()),
+    }
 }
 
 /// RD: a path the file tools may open — never a credential's.
-fn allowed(path: PathBuf) -> Result<PathBuf, String> {
-    match crate::secrets::denied(&path) {
+fn denied_for(env: &ToolEnv, path: &Path) -> Option<String> {
+    match env.home.as_deref() {
+        Some(h) => crate::secrets::denied_in(path, Some(h)),
+        None => crate::secrets::denied(path),
+    }
+}
+
+fn allowed(env: &ToolEnv, path: PathBuf) -> Result<PathBuf, String> {
+    match denied_for(env, &path) {
         Some(why) => Err(crate::secrets::refusal(&why)),
         None => Ok(path),
     }
@@ -223,7 +279,7 @@ async fn bash(env: &ToolEnv, input: &Value) -> Result<(String, Value), String> {
 }
 
 async fn read(env: &ToolEnv, input: &Value) -> Result<(String, Value), String> {
-    let path = allowed(resolve(env, str_arg(input, "filePath")?))?;
+    let path = allowed(env, resolve(env, str_arg(input, "filePath")?)?)?;
     let bytes = tokio::fs::read(&path).await.map_err(|e| format!("read {}: {e}", path.display()))?;
     if bytes[..bytes.len().min(8192)].contains(&0) {
         return Err(format!("{} looks binary; not reading", path.display()));
@@ -247,7 +303,7 @@ async fn read(env: &ToolEnv, input: &Value) -> Result<(String, Value), String> {
 }
 
 async fn write(env: &ToolEnv, input: &Value) -> Result<(String, Value), String> {
-    let path = allowed(resolve(env, str_arg(input, "filePath")?))?;
+    let path = allowed(env, no_tilde_folder(resolve(env, str_arg(input, "filePath")?)?)?)?;
     let content = str_arg(input, "content")?;
     let existed = path.exists();
     if let Some(dir) = path.parent() {
@@ -258,7 +314,7 @@ async fn write(env: &ToolEnv, input: &Value) -> Result<(String, Value), String> 
 }
 
 async fn edit(env: &ToolEnv, input: &Value) -> Result<(String, Value), String> {
-    let path = allowed(resolve(env, str_arg(input, "filePath")?))?;
+    let path = allowed(env, no_tilde_folder(resolve(env, str_arg(input, "filePath")?)?)?)?;
     let old = str_arg(input, "oldString")?;
     let new = str_arg(input, "newString")?;
     if old.is_empty() {
@@ -329,7 +385,7 @@ fn artifact_roots(project_dir: &Path, artifacts_env: Option<&str>) -> Vec<PathBu
 /// pattern from the same folder (rg matches globs relative to it).
 async fn glob(env: &ToolEnv, input: &Value) -> Result<(String, Value), String> {
     let pattern = str_arg(input, "pattern")?;
-    let dir = allowed(input["path"].as_str().map(|p| resolve(env, p)).unwrap_or_else(|| env.project_dir.clone()))?;
+    let dir = allowed(env, search_dir(env, input)?)?;
     // a missing folder is said as such: rg spawned in it failed as "ripgrep required" (12-06)
     if !dir.is_dir() {
         return Err(format!("{}: no such folder", dir.display()));
@@ -358,10 +414,10 @@ async fn glob(env: &ToolEnv, input: &Value) -> Result<(String, Value), String> {
         }
     }
     // RD: a credential file is not listed either
-    files.retain(|f| crate::secrets::denied(Path::new(f)).is_none());
+    files.retain(|f| denied_for(env, Path::new(f)).is_none());
     if files.is_empty() {
         files = glob_everything(&dir, pattern).await?;
-        files.retain(|f| crate::secrets::denied(Path::new(f)).is_none());
+        files.retain(|f| denied_for(env, Path::new(f)).is_none());
     }
     files.sort();
     let count = files.len();
@@ -423,7 +479,7 @@ async fn glob_everything(dir: &Path, pattern: &str) -> Result<Vec<String>, Strin
 
 async fn grep(env: &ToolEnv, input: &Value) -> Result<(String, Value), String> {
     let pattern = str_arg(input, "pattern")?;
-    let path = allowed(input["path"].as_str().map(|p| resolve(env, p)).unwrap_or_else(|| env.project_dir.clone()))?;
+    let path = allowed(env, search_dir(env, input)?)?;
     let path_s = path.display().to_string();
     let mut args = vec!["-n", "--no-heading", "--color", "never", "--max-columns", "2000"];
     if let Some(inc) = input["include"].as_str() {
@@ -432,7 +488,7 @@ async fn grep(env: &ToolEnv, input: &Value) -> Result<(String, Value), String> {
     args.extend(["-e", pattern, "--", &path_s]);
     let (code, out, err) = rg(&env.project_dir, &args).await?;
     // RD: no match from a credential file (a folder search names the file on every line)
-    let kept: Vec<&str> = out.lines().filter(|l| match_path(l).is_none_or(|f| crate::secrets::denied(Path::new(f)).is_none())).collect();
+    let kept: Vec<&str> = out.lines().filter(|l| match_path(l).is_none_or(|f| denied_for(env, Path::new(f)).is_none())).collect();
     match code {
         Some(0) if !kept.is_empty() => Ok((kept.join("\n"), json!({ "matches": kept.len() }))),
         Some(0 | 1) => Ok(("No matches found".into(), json!({ "matches": 0 }))),
@@ -547,7 +603,7 @@ mod tests {
     use super::*;
 
     fn env_at(dir: &Path) -> ToolEnv {
-        ToolEnv { project_dir: dir.to_path_buf(), bash_timeout: Duration::from_secs(5), http: reqwest::Client::new() }
+        ToolEnv { project_dir: dir.to_path_buf(), home: None, bash_timeout: Duration::from_secs(5), http: reqwest::Client::new() }
     }
 
     /// RO (eval 12-06): MAIN globbed 22 times for the Vanta pages from above the artifacts folder
@@ -634,6 +690,64 @@ mod tests {
         assert_eq!(out, "No files found");
         let err = glob(&env, &json!({ "pattern": "*", "path": at("Users/dweeb/Work") })).await.unwrap_err();
         assert!(err.ends_with("Users/dweeb/Work: no such folder"), "{err}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// RU (eval 12-07): `~` was not expanded, so MAIN's `~/Work/root-coord-pwa/artifacts/…` read,
+    /// grep and glob (12-07 07:00) landed in a folder named `~` under the work folder — made by a
+    /// write on 11-29, holding a stale copy — and said "not found" or answered from the copy.
+    /// `~` and `~user` are home folders; a write never makes a folder named `~`.
+    #[tokio::test]
+    async fn tilde_is_the_home_folder_never_a_folder_named_tilde() {
+        let root = std::env::temp_dir().join(format!("ygg-tilde-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (home, work) = (root.join("home"), root.join("work"));
+        for d in ["home/Work/root-coord-pwa/artifacts", "work/~/Work/root-coord-pwa/artifacts"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        std::fs::write(home.join("Work/root-coord-pwa/artifacts/trunk-day-2026-12-06.html"), "the real page\n").unwrap();
+        std::fs::write(work.join("~/Work/root-coord-pwa/artifacts/missing-rootsh-forensics.md"), "a stale copy\n").unwrap();
+        std::fs::write(home.join("Work/root-coord-pwa/artifacts/missing-rootsh-forensics.md"), "the current one\n").unwrap();
+        let env = ToolEnv { home: Some(home.clone()), ..env_at(&work) };
+        let arts = "~/Work/root-coord-pwa/artifacts";
+        let (out, _) = read(&env, &json!({ "filePath": format!("{arts}/trunk-day-2026-12-06.html") })).await.unwrap();
+        assert!(out.contains("the real page"), "{out}");
+        let (out, _) = read(&env, &json!({ "filePath": format!("{arts}/missing-rootsh-forensics.md") })).await.unwrap();
+        assert!(out.contains("the current one"), "the home file, never the copy under work/~: {out}");
+        let (out, meta) = grep(&env, &json!({ "pattern": "real page", "path": arts })).await.unwrap();
+        assert_eq!(meta["matches"], 1, "{out}");
+        assert!(out.starts_with(&home.display().to_string()), "{out}");
+        let (out, meta) = glob(&env, &json!({ "pattern": "trunk-day-2026-12-06*", "path": arts })).await.unwrap();
+        assert_eq!((out.clone(), meta["count"].as_u64()), (home.join("Work/root-coord-pwa/artifacts/trunk-day-2026-12-06.html").display().to_string(), Some(1)));
+        let (out, _) = glob(&env, &json!({ "pattern": "**/trunk-day-2026-12-06*", "path": "~" })).await.unwrap();
+        assert!(out.ends_with("Work/root-coord-pwa/artifacts/trunk-day-2026-12-06.html") && out.starts_with(&home.display().to_string()), "{out}");
+        // a write to ~/… lands in the home folder; no new folder named ~ appears
+        write(&env, &json!({ "filePath": "~/Work/notes/new.md", "content": "x" })).await.unwrap();
+        assert!(home.join("Work/notes/new.md").is_file());
+        let err = write(&env, &json!({ "filePath": "notes/~/new.md", "content": "x" })).await.unwrap_err();
+        assert!(err.contains("folder named ~"), "{err}");
+        assert!(!work.join("notes").exists(), "nothing made under the work folder");
+        let err = edit(&env, &json!({ "filePath": "./~/Work/x.md", "oldString": "", "newString": "x" })).await.unwrap_err();
+        assert!(err.contains("folder named ~"), "{err}");
+        // ~user: another user's home; an unknown user is said, never a folder named ~nobody
+        assert_eq!(resolve(&env, "~root/x").unwrap(), PathBuf::from("/root/x"));
+        let err = read(&env, &json!({ "filePath": "~no-such-user-ygg/x.md" })).await.unwrap_err();
+        assert!(err.contains("no-such-user-ygg"), "{err}");
+        // no home known: said, never the work folder
+        let bare = env_at(&work);
+        let bare = ToolEnv { home: None, ..bare };
+        assert!(read(&bare, &json!({ "filePath": "~/Work/x.md" })).await.unwrap_err().contains("HOME"));
+        // a name that only starts with ~ inside a folder stays a name
+        assert_eq!(resolve(&env, "notes/~draft.md").unwrap(), work.join("notes/~draft.md"));
+        // expanded ~ paths still pass through the credential deny list
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        std::fs::create_dir_all(home.join(".config/opencode")).unwrap();
+        std::fs::write(home.join(".claude/.claude.json.backup.1796624068052"), "{}").unwrap();
+        std::fs::write(home.join(".config/opencode/opencode.json"), "{}").unwrap();
+        let err = read(&env, &json!({ "filePath": "~/.claude/.claude.json.backup.1796624068052" })).await.unwrap_err();
+        assert!(err.contains("refused:"), "{err}");
+        let err = read(&env, &json!({ "filePath": "~/.config/opencode/opencode.json" })).await.unwrap_err();
+        assert!(err.contains("refused:"), "{err}");
         let _ = std::fs::remove_dir_all(&root);
     }
 
