@@ -59,6 +59,15 @@ while [ $# -gt 0 ]; do
   esac
 done
 case "$SCENARIO" in rtc | s16 | films | pinframe | pinstall) ;; *) echo "unknown scenario $SCENARIO (rtc|s16|films|pinframe|pinstall)"; exit 2 ;; esac
+# The whole world in a memory-capped scope with no swap (TRUNK_RTC_MEM, 6G; a run peaks ~2 GB):
+# live 12-07 a runaway in it (sim/trunk-rtc/vps-eye.py, +80 MB/s) is the likely cause of omarchy freezing
+# solid for 48 min (zram swap at swappiness 150: no OOM kill, no log). Capped, a runaway is OOM-killed
+# inside the scope and the run goes RED. No user systemd (a VM, sim/vm/run-in-vm.sh): the VM is the cap.
+if [ -z "${TRUNK_RTC_NS:-}" ] && [ -z "${TRUNK_RTC_CAPPED:-}" ] && command -v systemd-run >/dev/null &&
+  systemctl --user show-environment >/dev/null 2>&1; then
+  exec systemd-run --user --scope --quiet -p MemoryMax="${TRUNK_RTC_MEM:-6G}" -p MemorySwapMax=0 \
+    env TRUNK_RTC_CAPPED=1 TRUNK_RTC_SCENARIO="$SCENARIO" "$0"
+fi
 if [ -z "${TRUNK_RTC_NS:-}" ]; then
   exec unshare --user --map-root-user --net --mount --pid --fork --mount-proc \
     env TRUNK_RTC_NS=1 TRUNK_RTC_SCENARIO="$SCENARIO" "$0"
@@ -388,6 +397,11 @@ else
   fails=1
 fi
 echo "state + logs: $STATE"
+# a rig fault, not the app's: the VPS relay's event loop froze (sim/trunk-rtc/vps-eye.py heartbeat)
+if [ -s "$STATE/eye.jsonl.stack" ]; then
+  echo "RIG FAULT: the VPS relay (vps-eye) froze — every request through the VPS went silent; its stack:"
+  sed 's/^/    /' "$STATE/eye.jsonl.stack" | head -40
+fi
 if [ "$rc" != 0 ] || [ "$fails" != 0 ]; then
   echo "TRUNK-RTC[$SCENARIO]: RED ($fails failed step(s), driver exit $rc)"
   exit 1

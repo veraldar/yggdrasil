@@ -16,6 +16,7 @@ must refuse the pinned channel (lib/pinned.ts), and send nothing.
 sni-443.py routes the ap's name here with `proxy`: the PROXY v1 line comes first, and is passed on.
 """
 import asyncio
+import faulthandler
 import base64
 import json
 import os
@@ -33,6 +34,56 @@ def parse(a):
     return h, int(p)
 
 
+async def pipe(r, w, write, mitm_file, cid, who, src, d, rewrite, first=b""):
+    """One direction of one connection, every decrypted byte logged (`write`).
+
+    A stream that died ends the pipe — including one that died with a TIMEOUT. Since Python 3.11
+    asyncio.TimeoutError IS the builtin TimeoutError (an OSError): asyncio's TLS layer delivers one
+    when a shutdown never completes (30 s after the phone dropped a connection at a reload). The
+    old loop took it for its own 0.03 s mitm read timeout and `continue`d; the dead stream re-raised
+    it at once, never yielding: 100% CPU, the ONE event loop of every connection frozen (the whole
+    "VPS" silent: the pinstall rig's V3 reload failed with net::ERR_TIMED_OUT, its offers got no
+    answer), and the re-raised exception's traceback growing ~80 MB/s (4.9 GB in 54 s in a VM, live
+    12-07; on omarchy, the likely cause of the 17:31 freeze)."""
+    carry = b""
+    if first:
+        write(cid, who, d, first, src)
+        w.write(first)
+    while True:
+        try:
+            if rewrite and carry:
+                try:
+                    b = await asyncio.wait_for(r.read(65536), 0.03)
+                except TimeoutError:
+                    if r.exception() is not None:  # the STREAM timed out: it is over
+                        break
+                    w.write(carry)  # our own short wait: quiet — flush what was held back
+                    carry = b""
+                    continue
+            else:
+                b = await r.read(65536)
+        except (OSError, ssl.SSLError):  # TimeoutError included: a dead stream ends the pipe
+            break
+        if not b:
+            break
+        write(cid, who, d, b, src)
+        if rewrite and os.path.exists(mitm_file):
+            b = FP.sub(lambda m: m.group(1) + FAKE, carry + b)
+            carry, b = b[-120:], b[:-120]  # a fingerprint may straddle two reads
+        if b:
+            w.write(b)
+        try:
+            await w.drain()
+        except (OSError, ssl.SSLError):
+            break
+    try:
+        if carry:
+            w.write(carry)
+        w.close()
+    except (OSError, ssl.SSLError, RuntimeError):
+        pass
+
+
 def main(listen, ap, cert, key, logpath, mitm_file):
     log = open(logpath, "a")
     sctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -48,39 +99,6 @@ def main(listen, ap, cert, key, logpath, mitm_file):
         log.write(json.dumps({"t": int(time.time() * 1000), "conn": cid, "who": who, "src": src, "dir": d,
                               "b64": base64.b64encode(b).decode()}) + "\n")
         log.flush()
-
-    async def pipe(r, w, cid, who, src, d, rewrite, first=b""):
-        carry = b""
-        if first:
-            write(cid, who, d, first, src)
-            w.write(first)
-        while True:
-            try:
-                b = await asyncio.wait_for(r.read(65536), 0.03) if (rewrite and carry) else await r.read(65536)
-            except asyncio.TimeoutError:  # quiet: flush what was held back
-                w.write(carry)
-                carry = b""
-                continue
-            except (OSError, ssl.SSLError):
-                break
-            if not b:
-                break
-            write(cid, who, d, b, src)
-            if rewrite and os.path.exists(mitm_file):
-                b = FP.sub(lambda m: m.group(1) + FAKE, carry + b)
-                carry, b = b[-120:], b[:-120]  # a fingerprint may straddle two reads
-            if b:
-                w.write(b)
-            try:
-                await w.drain()
-            except (OSError, ssl.SSLError):
-                break
-        try:
-            if carry:
-                w.write(carry)
-            w.close()
-        except (OSError, ssl.SSLError, RuntimeError):
-            pass
 
     async def one(r, w):
         try:
@@ -101,10 +119,24 @@ def main(listen, ap, cert, key, logpath, mitm_file):
         who = "bridge" if first.startswith(b"GET /ap ") else "root" if first.startswith(b"GET /rootlink") else "phone"
         parts = line.split()
         src = parts[2].decode() if len(parts) >= 6 and parts[0] == b"PROXY" else ""
-        await asyncio.gather(pipe(r, uw, cid, who, src, "c2s", False, first),
-                             pipe(ur, w, cid, who, src, "s2c", who == "phone"))
+        await asyncio.gather(pipe(r, uw, write, mitm_file, cid, who, src, "c2s", False, first),
+                             pipe(ur, w, write, mitm_file, cid, who, src, "s2c", who == "phone"))
+
+    # ONE event loop carries every connection, the home bridge's link included. Live 12-07 (and
+    # ~1 in 6-25 pinstall runs since 12-01) it froze, spinning at 100% CPU: the whole "VPS" went
+    # silent, the bridge and the ap each saw the other silent, and the phone's next reload failed
+    # with net::ERR_TIMED_OUT / its offers got no answer (a rig fault that looked like the app's).
+    # A loop that stops ticking for 5 s leaves every thread's stack in <log>.stack (faulthandler's
+    # own C thread: it needs no GIL, so a spin inside the ssl module is caught too).
+    stack = open(logpath + ".stack", "a")
+
+    async def heartbeat():
+        while True:
+            faulthandler.dump_traceback_later(5, file=stack)
+            await asyncio.sleep(0.5)
 
     async def run():
+        asyncio.get_running_loop().create_task(heartbeat())
         srv = await asyncio.start_server(one, *parse(listen))
         print(f"vps-eye: {listen} → {ap}, decrypted bytes → {logpath}", flush=True)
         async with srv:
