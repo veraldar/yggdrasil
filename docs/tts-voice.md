@@ -109,3 +109,57 @@ French voice = Elise. English voice = base clone of `ref_voice.wav`.
 - Speed: `audio.playbackRate` — applies live to the current piece.
 - Prebuffer: playback starts after 2 pieces (~20s audio) — absorbs network
   hiccups; later boundary stalls show `synthesizing` and resume in place.
+
+## Piece marks, the caption cursor and the feeling track (voice cursor, 12-07)
+
+Spec: artifacts `voice-cursor-spec.md` rev 4 (what the card shows), plan `voice-emotion-plan.md` slice 1 (the
+wire). The voice does not change: a client that does not ask gets today's bytes, and a framed answer's PCM is
+today's PCM (the Mac cuts its own sentence pieces only).
+
+- **Request** (one shape on every hop: phone → app → Mac, and phone → agent → app → Mac):
+  `{text, lang, sid?, frames: true}` — the words only. The deck always asks for frames; the route forwards
+  `frames` to the Mac's `/audio/speech_stream` (`input` = text). Over the room the deck puts it into the
+  `tts_stream` RPC (UTF-8 cap 14 KB, else https); the agent forwards it to the route and answers
+  `"framing": "v1"` when the route's answer had the header. Nothing about the feeling leaves the phone (a
+  `segments` field from an older phone is never forwarded).
+- **Answer**: `X-Tts-Framing: v1` (room: RPC `framing`) → `type u8 | length u32 LE | payload` frames:
+  `0x01` PCM (int16 LE mono), `0x03` PIECE `{"i","charStart","charEnd","sample","via"}` before that piece's
+  PCM (`sample` = PCM samples already sent = the piece's first sample; a piece ends at the next PIECE's
+  `sample` or the stream's end; char offsets in UTF-16 units), `0x02` MARK accepted and ignored, other types
+  skipped (`0x04` kept for word times). No header → raw PCM, as before. The route's metrics
+  (`.diag/tts-*.log`) count PCM payload bytes only and add `framed: 1, pieces: N`.
+- **Decoder** `lib/tts-frames.ts` (`FrameDecoder`: any chunk split, PCM handed on as it arrives).
+- **Marks** `lib/speech-marks.ts` (pure): the piece table maps media sample ↔ character ↔ word/sentence.
+  Piece starts are exact. Inside a finished piece the place is linear by characters over its VOICED time
+  between anchors: the text's breaks (sentence ends, commas) matched in order to the pauses heard in the PCM
+  (`VoiceMap`: 20 ms RMS windows, a pause = ≥ 100 ms under 0.012 of full scale; a small DP aligns them), so
+  the cursor holds through a pause and the next word lights when the voice comes back. The piece still
+  streaming uses the reply's samples per character so far, else the voice's pace learned on this device
+  (`localStorage oz-tts-spc`, per language, from finished replies), else 0.075 s/char. No pieces (old door,
+  old agent) = one piece over the whole text.
+- **The feeling track** `lib/feel-plan.ts` (pure): MAIN writes a `<feel>` block after its words (the brain's
+  `VOICE_TURN_NOTE` on voice turns, the agent's `CTX_TAG` for other brains, ask for it): a line without
+  quotes = the feeling from the first word, then `"exact words": emotion [stance]`, each quote searched
+  forward from the previous cue. 7 emotions, 3 stances (sincere default, sarcastic, deadpan); other lines and
+  quotes not in the reply are dropped (diag `feel plan: dropped …`). The block is stripped from the chat
+  bubble, the session list preview, the roots voice line and the speech (`chatText`, `buildSpeechRequest`);
+  the full log keeps it. Legacy inline `[mood]` tags are cues at their exact word (never moved, never merged)
+  when there is no plan. Cues carry `charStart` on the SPOKEN (cleaned) text.
+- **Cue timing**: each cue at the sample where its word is said — a piece's first sample when a piece starts
+  at its word (exact), else the marks' estimate inside the piece. They feed the `moodQueue` (media clock)
+  with their stance; unframed replies start from the character-share guess and are re-placed when the
+  stream ends. `ygg:mood` detail and `--stance` carry the stance; `ygg:mood-end` clears all three.
+- **The card** (`app/session/[slug]/page.tsx` `.oz-deck`, `components/speech-caption.tsx`): the caption
+  `.oz-caption` between the header and the seek bar (≤ 2 lines; said = ink, lit = `mark.oz-mark` in the
+  feeling's colour, to come = `.tc` dim; a long sentence pages with a leading "…"), the first line names the
+  emotion, or the stance when not sincere, instead of "speaking"; `data-emo` / `data-mood` / `data-stance`
+  on the card; colour `--mc` from the theme (`work` info, `deleg` active, `err` danger, else success;
+  deadpan = dim; 250 ms). Sarcastic: a wavy line under the lit word (a masked strip inside the word's box —
+  a text-decoration wave under line 2 is cut by the 2-line clip). The caption store (`subscribeCaption`) is
+  written by the deck's animation-frame loop only when the word changes: per word only the caption renders.
+- **Rigs**: `sim/voice-marks/` — `door.mjs` (fake Mac door: a synthetic voice with known word times, or the
+  Mac builder's real Kokoro fixture; also a twin's `SPEACHES_URL`), `server.mjs` + `proof.mjs` (the real
+  `lib/speech.ts` in headless Chromium: piece starts and cues at the first animation frame, in-piece words
+  and cues ≤ 0.3 s, pause/seek, old door, one piece), `room-road.sh` (private LiveKit + the real agent:
+  room bytes = https bytes; old agent → raw), `bundle-size.mjs`. Phone width: `e2e/voice-cursor.spec.ts`
+  (`playwright.voice-cursor.config.ts`, twin with `TWIN_SPEACHES_URL`).
