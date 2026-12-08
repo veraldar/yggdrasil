@@ -27,7 +27,7 @@ import { privateLiveKit, serveApp, touchTap } from './fixtures/visibility-rig';
  *         "catch up"
  *   RS-10 the root is mid-job on arrival (S2a): its line first; "working…" stays; its answer is said
  *         when it lands
- *   RS-11 the reconnect is slow: a line that lands at 1.7 s (after 1.5 s, before the room) is said
+ *   RS-11 the reconnect is slow: a line that lands at 1.7 s (before the room) is said at once
  *   RS-12 held mic, keyboard mode (B1: C1 after commit_turn "ok"): an off root → the notice and the
  *         held turn's "working…" undone at once; thor → the jump, the line said, no C2
  *   RS-13 C3 says the root is dead (502 without root_status — home's flag lagged): back to MAIN's
@@ -486,7 +486,7 @@ test('RS-10: thor mid-job on arrival — its line first, then its answer when th
   await diag(page, 'RS-10');
 });
 
-test('RS-11: a slow reconnect — a line landing at 1.7 s is still said (window: room back, ≤ 2.0 s)', async ({
+test('RS-11: a slow reconnect never holds the line — it lands at 1.7 s and is said then', async ({
   page,
 }) => {
   home.lines[PROXY.thor] = { delay: 1_700, status: 200, line: THOR_LINE };
