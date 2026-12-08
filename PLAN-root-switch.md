@@ -69,6 +69,20 @@ status/error text if it already differs only by these fields). The agent maps a 
 `code=root_unreachable, sent=false` to C1 `{"cmd":"switch_dropped","root":"thor"}`. `sent:false` only when
 the brain KNOWS nothing reached the root (the spec says "that was not sent").
 
+**C5 · phone → agent, RPC `phone_mode`** (added 12-08 after B4's acceptance dry run): `{"mode":"free"|"text"}`.
+The agent's `mode_state["mode"]` starts "text" and the app never set the participant metadata the agent reads
+(no token grants `canUpdateOwnMetadata`), so in every fresh room — hands-free start and after EVERY jump —
+"switch to …" and the bare "yes" were ignored until one "… over". The phone sends `phone_mode` once the
+agent is in the room (and again on every hands-free on/off), on the session page and on the roots bar. The agent
+sets its mode from it (answers "ok"). Belt: an ARMED `expect_yes` acts whatever the mode (only a hold blocks it) —
+the phone arms it only in hands-free. Old agent → the RPC fails → harmless.
+
+**C3 says the root is dead (12-08, B4 step 10):** home's `reachable` flag can stay true ~30 s after a root dies,
+so the agent sends `reachable:true` and the phone jumps. When C3 answers 502/503 WITHOUT `root_status` (the root
+did not answer; 404 from an older root carries `root_status:404`; 504 = late), the phone goes back to where the
+owner was and speaks the S5a notice ("‹Root› isn't answering — you're still on ‹current›."). 504 / `root_status:404`
+→ the fallback line, as before.
+
 ## The phone's flow (S1c–S6) — build B3
 
 1. C1 `switch` arrives → the phase line under the dock shows `→ "switch to tour" · thor` (S1c).
