@@ -469,6 +469,7 @@ pub fn spoken(line: &str) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use axum::http::StatusCode;
     use std::{
         collections::HashMap,
         sync::{Arc, Mutex},
@@ -508,15 +509,20 @@ pub(crate) mod tests {
 
     /// A brain named `me` with its upstream at `base_url`, a temp data dir, no peers.
     pub(crate) fn brain(tag: &str, me: &str, base_url: &str) -> AppState {
+        brain_on(tag, me, base_url, crate::Dialect::OpenAi)
+    }
+
+    /// The same, its upstream speaking `dialect`.
+    fn brain_on(tag: &str, me: &str, base_url: &str, dialect: crate::Dialect) -> AppState {
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!("ygg-switch-{tag}-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("session")).unwrap();
         let config = crate::Config {
             base_url: base_url.into(),
-            dialect: crate::Dialect::OpenAi,
+            dialect,
             max_tokens: 1024,
-            api_key: None,
+            api_key: Some("test-key".into()),
             model: "glm-5.3-flash".into(),
             models: vec!["glm-5.3-flash".into()],
             catalog: json!({"default": {"yggdrasil": {}}}),
@@ -818,5 +824,100 @@ pub(crate) mod tests {
         with_session(&st, &work, |s| s.info["remote"] = json!({ "root": "lab", "id": "ses_x" }));
         assert_eq!(call(&st, &work, json!({})).await.0, 400);
         assert_eq!(st.sessions.lock().unwrap()[&work].messages.len(), 0);
+    }
+
+    /// A strict upstream (as root/mock/mock_upstream.py): the first message after the system text
+    /// must be the user's, or 400 "messages: first message must use the user role". Answers both
+    /// dialects, not streamed; keeps every body it was sent.
+    async fn strict_upstream() -> (String, Arc<Mutex<Vec<Value>>>) {
+        let seen: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let first_is_user = |b: &Value| b["messages"].as_array().and_then(|ms| ms.iter().find(|m| m["role"] != "system")).is_some_and(|m| m["role"] == "user");
+        let refuse = || (StatusCode::BAD_REQUEST, Json(json!({ "type": "error", "error": { "type": "invalid_request_error", "message": "messages: first message must use the user role" } }))).into_response();
+        let (s1, s2) = (seen.clone(), seen.clone());
+        let app = axum::Router::new()
+            .route(
+                "/chat/completions",
+                axum::routing::post(move |Json(b): Json<Value>| {
+                    let ok = first_is_user(&b);
+                    s1.lock().unwrap().push(b);
+                    async move { if ok { Json(json!({ "choices": [{ "message": { "role": "assistant", "content": "Here is the summary." } }] })).into_response() } else { refuse() } }
+                }),
+            )
+            .route(
+                "/v1/messages",
+                axum::routing::post(move |Json(b): Json<Value>| {
+                    let ok = first_is_user(&b);
+                    s2.lock().unwrap().push(b);
+                    async move {
+                        if ok {
+                            Json(json!({ "type": "message", "role": "assistant", "content": [{ "type": "text", "text": "Here is the summary." }], "stop_reason": "end_turn", "usage": { "input_tokens": 10, "output_tokens": 5 } })).into_response()
+                        } else {
+                            refuse()
+                        }
+                    }
+                }),
+            );
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        (url, seen)
+    }
+
+    /// The history a model reads never opens with its own words: a switch line first gets
+    /// "(the owner switched here)" ahead of it, anything else of the model's "(continued)";
+    /// a history that opens with the user is untouched. Never stored.
+    #[test]
+    fn a_history_that_opens_with_the_model_gets_a_user_turn_ahead() {
+        let line = msg("assistant", "[calm] Lab here. Anything for me?", 100, json!({ "switch_line": true }));
+        let yes = msg("user", "yes", 200, json!({}));
+        let up = crate::upstream_history(&[line.clone(), yes.clone()]);
+        assert_eq!(up.iter().map(|m| m["role"].as_str().unwrap()).collect::<Vec<_>>(), vec!["user", "assistant", "user"]);
+        assert_eq!(up[0]["content"], crate::SWITCH_LEAD);
+        assert!(up[0].get("_ts").is_none(), "no clock header rides on it");
+        // only the line so far (the line said, nothing answered yet)
+        assert_eq!(crate::upstream_history(&[line.clone()])[0]["content"], crate::SWITCH_LEAD);
+        // another opening of the model's own
+        let note = msg("assistant", "an old note", 100, json!({}));
+        assert_eq!(crate::upstream_history(&[note, yes.clone()])[0]["content"], "(continued)");
+        // a history that opens with the user: as it was
+        let up = crate::upstream_history(&[yes.clone(), line.clone()]);
+        assert_eq!((up.len(), up[0]["content"].as_str()), (2, Some("yes")));
+        // an inbox record the model never reads is no opening
+        let filed = msg("user", "[inbox] x", 50, json!({ "inbox": true }));
+        assert_eq!(crate::upstream_history(&[filed, line.clone(), yes])[0]["content"], crate::SWITCH_LEAD);
+        // the stored session never holds it
+        assert!(crate::message_text(&line).contains("Lab here"));
+    }
+
+    /// The case B4 found (12-08): a brand-new MAIN whose only message is its switch line, then the
+    /// owner's "yes". On both dialects the request opens with a user turn and a strict upstream
+    /// answers it.
+    #[tokio::test]
+    async fn a_fresh_main_that_spoke_first_still_answers_on_a_strict_upstream() {
+        for dialect in [crate::Dialect::OpenAi, crate::Dialect::Anthropic] {
+            let (url, seen) = strict_upstream().await;
+            let st = brain_on("strict", "lab", &url, dialect);
+            let main = main_of(&st);
+            let (code, v) = call(&st, &main, json!({ "budget_ms": 1500 })).await;
+            assert_eq!(code, 200, "{v}");
+            assert_eq!(st.sessions.lock().unwrap()[&main].messages.len(), 1, "a fresh MAIN: the line is its only message");
+            let body: crate::PostMessage = serde_json::from_value(json!({ "parts": [{ "type": "text", "text": "yes" }], "modality": "voice" })).unwrap();
+            let r = crate::post_message(State(st.clone()), Path(main.clone()), axum::extract::Query(HashMap::new()), axum::http::HeaderMap::new(), Json(body)).await;
+            let status = r.status().as_u16();
+            let reply: Value = serde_json::from_slice(&axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap()).unwrap_or(Value::Null);
+            assert_eq!(status, 200, "{dialect:?}: {reply}");
+            assert_eq!(crate::message_text(&reply), "Here is the summary.", "{dialect:?}: {reply}");
+            // the turn's request: the lead-in first, then the line, then the owner's yes
+            let sent = seen.lock().unwrap().last().cloned().unwrap();
+            let turns: Vec<&Value> = sent["messages"].as_array().unwrap().iter().filter(|m| m["role"] != "system").collect();
+            let text = |m: &Value| m["content"].as_str().map(String::from).unwrap_or_else(|| m["content"][0]["text"].as_str().unwrap_or_default().to_string());
+            assert_eq!((turns[0]["role"].as_str(), text(turns[0])), (Some("user"), crate::SWITCH_LEAD.to_string()), "{dialect:?}: {sent}");
+            assert_eq!(turns[1]["role"], "assistant", "{dialect:?}");
+            assert!(text(turns[1]).contains("Lab"), "{dialect:?}: {}", text(turns[1]));
+            assert!(text(turns[2]).contains("yes"), "{dialect:?}: {}", text(turns[2]));
+            // nothing of it was stored: the line, the yes, the reply
+            let roles: Vec<String> = st.sessions.lock().unwrap()[&main].messages.iter().map(|m| m["info"]["role"].as_str().unwrap().to_string()).collect();
+            assert_eq!(roles, vec!["assistant", "user", "assistant"], "{dialect:?}");
+        }
     }
 }

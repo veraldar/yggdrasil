@@ -173,6 +173,12 @@ pub fn convert(convo: &[Value]) -> (String, Vec<Value>) {
             out.pop();
         }
     }
+    // the API wants the user first ("messages: first message must use the user role"): a
+    // conversation that opens with the model's own words gets a minimal user turn ahead of it
+    // (main.rs upstream_history already says why; this guards every other caller)
+    if out.first().is_some_and(|m| m["role"] == "assistant") {
+        out.insert(0, json!({ "role": "user", "content": [{ "type": "text", "text": "(continued)" }] }));
+    }
     (system.join("\n\n"), out)
 }
 
@@ -295,6 +301,18 @@ impl SseLines {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The API wants the user first: a conversation that opens with the model's own words gets a
+    /// minimal user turn ahead of it.
+    #[test]
+    fn a_conversation_never_opens_with_the_model() {
+        let (sys, m) = convert(&[json!({"role":"system","content":"[sys]"}), json!({"role":"assistant","content":"Lab here. Anything for me?"}), json!({"role":"user","content":"yes"})]);
+        assert_eq!(sys, "[sys]");
+        assert_eq!(m.iter().map(|x| x["role"].as_str().unwrap()).collect::<Vec<_>>(), vec!["user", "assistant", "user"]);
+        assert_eq!(m[0]["content"], json!([{ "type": "text", "text": "(continued)" }]));
+        let (_, m) = convert(&[json!({"role":"user","content":"hi"}), json!({"role":"assistant","content":"hello"})]);
+        assert_eq!(m.len(), 2, "a conversation that opens with the user is untouched");
+    }
 
     #[test]
     fn url() {

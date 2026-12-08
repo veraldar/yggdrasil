@@ -4043,7 +4043,27 @@ fn upstream_history(messages: &[Value]) -> Vec<Value> {
         }
         flush(&mut out, &mut text, &mut calls, &mut results);
     }
+    lead_with_user(&mut out, &messages[start..]);
     out
+}
+
+/// What stands ahead of a history that starts with the session's own words: a MAIN whose first
+/// message is the line it said at a switch (C3). A strict upstream refuses a conversation whose
+/// first message is not the user's (the mock's "messages: first message must use the user role";
+/// z.ai lets it pass). Never stored: a pure function of the history, so its bytes never change.
+pub(crate) const SWITCH_LEAD: &str = "(the owner switched here)";
+const CONTINUED_LEAD: &str = "(continued)";
+
+/// Puts a minimal user turn ahead of a history whose first turn (after any system text) is the
+/// model's own: `SWITCH_LEAD` when that turn is a switch line, `CONTINUED_LEAD` otherwise.
+fn lead_with_user(out: &mut Vec<Value>, stored: &[Value]) {
+    let Some(at) = out.iter().position(|m| m["role"] != "system") else { return };
+    if out[at]["role"] == "user" {
+        return;
+    }
+    let first = stored.iter().find(|m| m["info"]["meta"]["inbox"] != true && m["info"]["meta"]["retired"].is_null() && m["info"]["meta"]["folded"] != true);
+    let lead = if first.is_some_and(switch::is_switch_line) { SWITCH_LEAD } else { CONTINUED_LEAD };
+    out.insert(at, json!({ "role": "user", "content": lead }));
 }
 
 /// Station turns (auto user message + its reply) kept verbatim in the upstream view.
