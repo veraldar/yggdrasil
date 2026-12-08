@@ -41,6 +41,7 @@ import {
   providerForModel,
   usageTone,
 } from '@/lib/providers';
+import { type RootSettings, remoteRoster } from '@/lib/session-root';
 import { slugify } from '@/lib/slug';
 import { isMainSlug } from '@/lib/tree-first';
 
@@ -65,6 +66,9 @@ type SessionInfo = {
   defaultModel?: ModelRef | null;
   /** what runs it: root · claude · antigravity · opencode · codex */
   engine?: string;
+  /** the root this session lives on (null = this home root): its roles, engines and models are
+   *  that root's, never home's */
+  root?: string | null;
   /** a session on another harness: which one, its conversation there, and
    * whether it continues the owner's own terminal conversation (no role) */
   harness?: { kind: string | null; id: string | null; attached: boolean };
@@ -199,13 +203,34 @@ export default function SessionSettingsView() {
       grab<unknown>('/api/provider'),
       grab<unknown>('/api/usage'),
     ]);
-    if ('data' in er && Array.isArray(er.data) && er.data.length) setEngines(er.data);
-    if ('data' in pr) setRootProviders(normalizeProvidersResponse(pr.data).providers);
-    if ('data' in ur) setUsage(normalizeUsageResponse(ur.data));
-    if ('data' in hr) {
-      const d = hr.data || {};
-      setHarnessModels(d.models_by_harness || {});
-      setModelLabels(d.model_labels || {});
+    // a session on another root: that root's roles, engines and models (12-08 loki read home's
+    // Claude Code, Antigravity and z.ai glm roster); home's usage and providers are not its own
+    const root = 'data' in sr ? sr.data.root || null : null;
+    const there = root
+      ? await grab<RootSettings>(`/api/roots/${encodeURIComponent(root)}/settings`)
+      : null;
+    if (root && there) {
+      if ('data' in there) {
+        const r = remoteRoster(root, there.data);
+        setEngines(r.engines);
+        setRootProviders(r.rootProviders);
+        setProviders(r.providers);
+        setAgents(r.agents);
+      }
+      setUsage(null);
+      setHarnessModels({});
+      setModelLabels({});
+    } else {
+      if ('data' in er && Array.isArray(er.data) && er.data.length) setEngines(er.data);
+      if ('data' in pr) setRootProviders(normalizeProvidersResponse(pr.data).providers);
+      if ('data' in ur) setUsage(normalizeUsageResponse(ur.data));
+      if ('data' in hr) {
+        const d = hr.data || {};
+        setHarnessModels(d.models_by_harness || {});
+        setModelLabels(d.model_labels || {});
+      }
+      if ('data' in mr) setProviders(mr.data);
+      if ('data' in ar) setAgents(ar.data);
     }
     if ('data' in sr) {
       setInfo(sr.data);
@@ -213,12 +238,11 @@ export default function SessionSettingsView() {
       // must never clobber a value the user already started typing
       setNameInput((prev) => (prev === slug ? sr.data.title || slug : prev));
     }
-    if ('data' in mr) setProviders(mr.data);
-    if ('data' in ar) setAgents(ar.data);
+    const theirs = there && 'err' in there ? `${root}: ${there.err}` : null;
     setLoadErr({
       ...('err' in sr && { session: sr.err }),
-      ...('err' in mr && { models: mr.err }),
-      ...('err' in ar && { agents: ar.err }),
+      ...(root ? theirs && { models: theirs, agents: theirs } : 'err' in mr && { models: mr.err }),
+      ...(!root && 'err' in ar && { agents: ar.err }),
     });
   }, [slug]);
 
@@ -257,9 +281,20 @@ export default function SessionSettingsView() {
   }, [slug]);
 
   const model = info?.model ?? null;
+  // a session on another root that names no model and whose root reported none yet runs its role's
+  // default THERE: that root's role model, else its engine's (never home's — 12-08 loki)
+  const rootRoleDefault = ((): ModelRef | null => {
+    if (!info?.root || model || info.defaultModel) return null;
+    const r = (agents || []).find((a) => a.name === roleOf(info.agent));
+    const e = r?.harness || 'root';
+    const m = r?.model || engines?.find((x) => x.name === e)?.model;
+    return m
+      ? { providerID: e === 'root' ? 'yggdrasil' : e, modelID: m, variant: null, variants: [] }
+      : null;
+  })();
   // the model turns actually run on: the session's own pick, else the
   // brain's default — shown AS the default ('shown, not asked', like the door)
-  const run = model ?? info?.defaultModel ?? null;
+  const run = model ?? info?.defaultModel ?? rootRoleDefault ?? null;
   const onDefault = !!info && !model;
   // the role (the brain's `agent`; an old root's `claude` / `agy` read as build)
   const agent = info?.agent ? roleOf(info.agent) : '';
@@ -617,7 +652,15 @@ export default function SessionSettingsView() {
             {isMain ? (
               <Link href="/agents">roles ›</Link>
             ) : (
-              <Link href={`/agents/${agent}`}>customize {agent} ›</Link>
+              <Link
+                href={
+                  info?.root
+                    ? `/roots/${encodeURIComponent(info.root)}/settings`
+                    : `/agents/${agent}`
+                }
+              >
+                customize {agent} ›
+              </Link>
             )}
           </p>
         )}
