@@ -8,6 +8,7 @@ import { Marked } from '@/components/marked';
 import { inSideScroller } from '@/lib/swipe-guard';
 import { artifactName, artifactRefs, openLabel } from '@/lib/artifact-refs';
 import { useCopyLink } from '@/lib/copy-link';
+import { useQueuedMount } from '@/lib/use-queued-mount';
 import { type FileChip, fmtSize } from '@/lib/file-ref';
 import { type RouteTarget, linkRouteTags } from '@/lib/route-tags';
 import { chatText } from '@/lib/feel-plan';
@@ -133,6 +134,44 @@ function CopyLinkBar({ src, name }: { src: string; name: string }) {
   );
 }
 
+/** An html artifact in the chat: the page in a scriptless frame. The frame loads only near the
+ *  screen, 4 at a time across the page (useQueuedMount, the gallery's rule): every frame of the last
+ *  60 messages loaded at once, each with every picture its page names — 23 frames on MAIN on 12-08
+ *  12:13, nine of a page naming 150 pictures — and that flood spent the phone's request budget (the
+ *  voice token then answered 429). Until then an empty box of the frame's size holds its place. */
+function HtmlPreview({ src, name }: { src: string; name: string }) {
+  const { hostRef, mounted, finish } = useQueuedMount<HTMLDivElement>();
+  return (
+    <>
+      <div
+        ref={hostRef}
+        data-testid="artifact-preview"
+        data-artifact-kind="html"
+        data-frame-mounted={mounted ? '1' : '0'}
+        className="relative mt-1"
+      >
+        {mounted ? (
+          <iframe
+            // allow-same-origin (11-24): the load must ride the pinned channel —
+            // a fully sandboxed iframe is opaque-origin, invisible to sw.js, and
+            // went straight to the edge relay. allow-scripts stays off.
+            sandbox="allow-same-origin"
+            src={src}
+            title={name}
+            onLoad={finish}
+            onError={finish}
+            className="block h-64 w-full border border-[var(--oz-border)] bg-white"
+          />
+        ) : (
+          <div className="block h-64 w-full border border-[var(--oz-border)] bg-white" />
+        )}
+        <OpenLink src={src} name={name} className="absolute top-1.5 right-1.5 z-10" />
+      </div>
+      <CopyLinkBar src={src} name={name} />
+    </>
+  );
+}
+
 /** Inline viewer for one artifact reference. md/text are fetched and shown
  *  (md via markdown); html/audio/pdf/image/video get native-ish embeds — an image
  *  taps open in the chat's own full-screen view (`onZoom`). Silent while the
@@ -162,25 +201,7 @@ function ArtifactView({
     };
   }, [src, needsText]);
 
-  if (kind === 'html') {
-    return (
-      <>
-        <div data-testid="artifact-preview" data-artifact-kind="html" className="relative mt-1">
-          <iframe
-            // allow-same-origin (11-24): the load must ride the pinned channel —
-            // a fully sandboxed iframe is opaque-origin, invisible to sw.js, and
-            // went straight to the edge relay. allow-scripts stays off.
-            sandbox="allow-same-origin"
-            src={src}
-            title={name}
-            className="block h-64 w-full border border-[var(--oz-border)] bg-white"
-          />
-          <OpenLink src={src} name={name} className="absolute top-1.5 right-1.5 z-10" />
-        </div>
-        <CopyLinkBar src={src} name={name} />
-      </>
-    );
-  }
+  if (kind === 'html') return <HtmlPreview src={src} name={name} />;
   if (kind === 'image') {
     // a picture the agent linked shows in the chat (owner 12-02: "png in session should display");
     // its load rides the page's own credential (the pinned channel / the cookie), as the html frame's

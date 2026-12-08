@@ -76,3 +76,36 @@ test('a request that carries no credential at all to another artifact answers 40
   assert.equal(r.status, 401);
   assert.equal((await r.json()).why, 'missing');
 });
+
+// 12-08 12:13 (owner's phone on MAIN): the chat showed nine frames of one html artifact that names
+// 150 pictures — ~1,400 artifact reads in seconds. They drew from the device's ONE bucket, so the
+// voice token, the speech, the transcript, the run events and the diag itself answered 429 for a
+// minute: "voice connect failed: no voice token (429 — rate limited)". A file of an artifact (a
+// document's own pictures, a frame) draws from its own bucket now.
+test("a document pulling its pictures never starves the device's other calls (voice token 429)", async () => {
+  const { mintDevice } = await import('@/lib/devices');
+  const { regionOfReq } = await import('@/lib/region');
+  const dev = await mintDevice('phone', regionOfReq(req('/api/token')));
+  const auth = { authorization: `Bearer ${dev.accessToken}` };
+  let refusedAt = 0;
+  for (let i = 1; i <= 400 && !refusedAt; i++) {
+    const r = await deviceGate(req(`/api/artifact/heavy-${i % 150}.jpg`, { headers: auth }));
+    if (r.status === 429) refusedAt = i;
+  }
+  assert.ok(refusedAt > 250, `a flood of artifact reads still meets a limit (refused at ${refusedAt})`);
+  for (const [method, p] of [
+    ['POST', '/api/token'],
+    ['POST', '/api/tts/stream'],
+    ['GET', '/api/session/main/messages?limit=60'],
+    ['GET', '/api/run-events'],
+    ['GET', '/api/artifact'],
+    ['POST', '/api/diag'],
+  ]) {
+    const r = await deviceGate(req(p, { method, headers: auth }));
+    assert.ok(pass(r), `${method} ${p} must pass after an artifact flood (got ${r.status})`);
+  }
+  // the files' own bucket is still spent: the next picture waits, and says how long
+  const more = await deviceGate(req('/api/artifact/heavy-1.jpg', { headers: auth }));
+  assert.equal(more.status, 429);
+  assert.ok(Number(more.headers.get('retry-after')) >= 1);
+});

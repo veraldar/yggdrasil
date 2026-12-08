@@ -33,7 +33,7 @@ import {
   seenInit,
 } from '@/lib/artifact-read';
 import { openLabel } from '@/lib/artifact-refs';
-import { type ThumbTicket, thumbQueue } from '@/lib/thumb-queue';
+import { useQueuedMount } from '@/lib/use-queued-mount';
 import { useCopyLink } from '@/lib/copy-link';
 import { useRootWorld } from '@/lib/worlds';
 
@@ -177,55 +177,7 @@ function Viewer({ file, src }: { file: Entry; src: string }) {
  *  sandbox="allow-same-origin" keeps scripts off while letting sw.js carry the
  *  load over the pinned channel end-to-end. */
 function HtmlThumb({ name, src }: { name: string; src: string }) {
-  const hostRef = useRef<HTMLDivElement | null>(null);
-  const ticketRef = useRef<ThumbTicket | null>(null);
-  const grantedRef = useRef(false);
-  const [mounted, setMounted] = useState(false);
-
-  useEffect(() => {
-    if (mounted) return;
-    const el = hostRef.current;
-    const enqueue = () => {
-      if (ticketRef.current || grantedRef.current) return;
-      ticketRef.current = thumbQueue.request(() => {
-        grantedRef.current = true;
-        setMounted(true);
-      });
-    };
-    const dequeue = () => {
-      if (!ticketRef.current || grantedRef.current) return;
-      ticketRef.current.cancel();
-      ticketRef.current = null;
-    };
-    if (!el || typeof IntersectionObserver === 'undefined') {
-      enqueue();
-      return dequeue;
-    }
-    const io = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((e) => e.isIntersecting)) enqueue();
-        else dequeue();
-      },
-      { rootMargin: '120px 0px' }
-    );
-    io.observe(el);
-    return () => {
-      io.disconnect();
-      dequeue();
-    };
-  }, [mounted]);
-
-  useEffect(() => {
-    return () => {
-      ticketRef.current?.cancel();
-      ticketRef.current = null;
-    };
-  }, []);
-
-  const finish = () => {
-    ticketRef.current?.done();
-    ticketRef.current = null;
-  };
+  const { hostRef, mounted, finish } = useQueuedMount<HTMLDivElement>();
 
   return (
     <div

@@ -108,8 +108,20 @@ export async function deviceGate(req: NextRequest): Promise<NextResponse> {
       { status: 401 }
     );
   }
-  const rl = rateTake(`dev:${gate.device.id}`);
+  const rl = rateTake(`${artifactFileRead(req) ? 'art' : 'dev'}:${gate.device.id}`);
   return rl.ok ? NextResponse.next() : tooMany(rl.retryAfter);
+}
+
+/** A file of an artifact (a frame, a picture a document names) draws from its own bucket. One html
+ *  page can name 150 pictures and the chat may show it several times: on 12-08 12:13 those reads
+ *  spent the device's one bucket in seconds, and the voice token, the speech, the transcript and the
+ *  diag answered 429 for a minute ("voice connect failed: no voice token"). The list (/api/artifact)
+ *  stays with the app's own calls. */
+const ARTIFACT_FILE_RE = /^\/api\/artifact\/[^/]/;
+function artifactFileRead(req: NextRequest): boolean {
+  return (
+    (req.method === 'GET' || req.method === 'HEAD') && ARTIFACT_FILE_RE.test(req.nextUrl.pathname)
+  );
 }
 
 /** A path's class for the meter: a fixed name, never ids or a query (trunk meter.rs route_class). */

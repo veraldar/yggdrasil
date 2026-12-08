@@ -15,7 +15,7 @@ process.env.E2E_OC_URL ||= BRAIN;
 export default defineConfig({
   ...base,
   testIgnore: undefined,
-  testMatch: /artifact-preview-open-tab\.spec\.ts/,
+  testMatch: /(artifact-preview-open-tab|chat-frame-flood)\.spec\.ts/,
   timeout: 120_000,
   outputDir: 'test-results/artifact-preview',
   use: {
