@@ -116,6 +116,50 @@ out = release_check(owner(rng, *BEFORE, busy) + refusals(rng, *BEFORE, 1170, 429
 check("too few of the owner's requests after it: not compared, not flagged",
       out.startswith("[trunk] ✓") and "no route with 20+" in out, out)
 
+# 6. 12-08, release 20261208-1355: the integrator's door check paired a throwaway device 2 min after
+# the switch, opened MAIN in a fresh browser and revoked it 48 s later. Its chat frame of
+# vanta-3d-hunyuan.html pulled 150 pictures twice, ~160 a second (first byte ~250 ms each, queued),
+# while the phone read no artifact at all in those 15 minutes: "api.artifact 404 ms → 614 ms".
+# A twin A/B of both app builds served the same bursts as fast. A test pairing is not the owner.
+PROBE = "dev_8f2c72c6"
+
+
+def test_pairing(rng, paired, life_ms, bursts):
+    """A throwaway pairing: claimed at `paired`, revoked `life_ms` later (app events), and between
+    them `bursts` × 160 artifact reads in a second each, queued (first byte ~250 ms, tail ~650)."""
+    ev = [{"_src": "app", "kind": "pair.claim", "door": "public", "ok": True, "device": PROBE, "ts": paired},
+          {"_src": "app", "kind": "revoke", "door": "public", "device": PROBE, "why": "revoked from the device list",
+           "ts": paired + life_ms}]
+    for b in range(bursts):
+        t = paired + 30_000 + b * 10_000
+        ev += [{"kind": "stream", "via": "tunnel", "route": "api.artifact", "target": "app", "st": 200, "in": 300,
+                "out": 27000, "ttfb_ms": int(min(660, rng.lognormvariate(0, 0.6) * 260)), "ms": 0, "gate": "ok",
+                "device": PROBE, "ts": t + rng.randrange(0, 1000)} for _ in range(160)]
+    return ev
+
+
+art_before = {"api.session.messages": 170, "api.diag": 60, "api.artifact": 300, "static": 20}
+art_after = {"api.session.messages": 40, "api.diag": 20}
+rng = random.Random(6)
+out = release_check(owner(rng, *BEFORE, art_before) + owner(rng, *AFTER, art_after)
+                    + test_pairing(rng, DEPLOY + 123_000, 48_000, 2))
+check("a door check's throwaway pairing is not the owner's first byte (12-08, 1355)", out.startswith("[trunk] ✓"), out)
+check("…and the line says how many requests of a test pairing it left out", "320 of a test pairing not counted" in out, out)
+
+# 7. …but a real regression with a door check in the same 15 minutes is still caught
+rng = random.Random(7)
+out = release_check(owner(rng, *BEFORE, busy) + owner(rng, *AFTER, after_mix, slow=2.0)
+                    + test_pairing(rng, DEPLOY + 123_000, 48_000, 2))
+check("a slower release is still reported when a door check ran in its first 15 minutes",
+      "worse after release test-rel: first byte" in out and "api.session.messages" in out, out)
+
+# 8. a device the owner used for a while and then revoked (a re-pair, a lost phone) stays the owner's
+rng = random.Random(8)
+out = release_check(owner(rng, *BEFORE, art_before) + owner(rng, *AFTER, art_after)
+                    + test_pairing(rng, DEPLOY + 123_000, 40 * 60_000, 2))
+check("a device revoked 40 min after its pairing is still counted (its slow reads flag the release)",
+      "worse after release test-rel: first byte" in out and "api.artifact" in out, out)
+
 # ---- failed answers (12-05, release 20261205-1758 read "5xx per hour: 1 → 12": 2 × 502 in the
 # second the app units restarted + 1 diag ping a sleeping phone never read, × 4 from 15 minutes)
 
