@@ -29,7 +29,9 @@ log, both brains' MAIN transcripts, the mock's call log):
      agent still said reachable — a jump, C3 refused, back home and the notice (lead 12-08). Home's live
      event feed to lab notices a STOPPED brain within ms, so here C1 mostly says reachable=False already.
      --no-grade-10 only records it
-  11 (info) lab HANGS (SIGSTOP on its unit, no connection reset): what the owner hears is recorded
+  11 lab HANGS (SIGSTOP on its unit, no connection reset — a sleeping Mac): the phone jumps on C1, home's C3
+     504 (~3 s) is the dead-root verdict → back home + the S5a notice ≤ 3.5 s after C1, no line, no fallback
+     (plan amendment 4851b828); --no-grade-11 only records it
 A fresh stack per run. Output: OUT/run-N/{report.json,report.md,audio/,logs/} and OUT/summary.md.
 Exit 0 = every step of every run green, 1 = a red, 3 = rig error (never a pass).
 Env: VSIM_SPEACHES_URL / VSIM_STT_MODEL (the box's speech; default this host's speaches on :8000 —
@@ -60,6 +62,8 @@ VOICE = {"voice": "am_adam", "speed": 1.0}
 LINE_ASK_MAX_S = float(os.environ.get("RSA_LINE_ASK_MAX_S", "2.3"))
 AGENT_MAX_S = float(os.environ.get("RSA_AGENT_MAX_S", "5"))  # C1 → the agent armed in the new room
 S10_STOP_AFTER_S = float(os.environ.get("RSA_S10_STOP_AFTER_S", "0.8"))  # speech end → lab stopped (step 10)
+# a hung root: home's C3 504 comes ~3 s after C1 (B2: budget − hop + HOP_WAIT); the notice is asked at that verdict
+S11_VERDICT_MAX_S = float(os.environ.get("RSA_S11_VERDICT_MAX_S", "3.5"))
 URL_MAX_S = float(os.environ.get("RSA_URL_MAX_S", "2.0"))  # C1 at the phone → the URL moved
 
 
@@ -822,41 +826,66 @@ class Run:
         self.wait_reachable(True, 60)
 
     def s11(self, rec):
-        """info: lab HANGS (its brain frozen with SIGSTOP — no connection reset, like a root that sleeps or
-        lost its link silently): home's flag stays true, the phone jumps, C3 waits out its budget. Recorded,
-        never graded: the plan's rule makes a late C3 (504) the fallback line, a refused one the notice."""
+        """lab HANGS (its brain frozen with SIGSTOP: no connection reset, like a sleeping Mac or a link that died
+        silently): home's flag stays true, C1 says reachable, the phone jumps; home's C3 answers 504 "did not
+        answer in time" (~3 s after C1). Plan amendment 12-08 (root-switch 4851b828): a brain 504 = dead → back
+        where the owner was + the S5a notice, said at the verdict, never held back by the transcript poll; no
+        line, no fallback. --no-grade-11 only records it."""
         if not self.root_entry().get("reachable"):
             stackmod.brain_start(self.lab)
             self.wait_reachable(True, 60)
+        st0 = self.page()
         unit = f"rootsim-{self.lab['sim']}.service"
         subprocess.run(["systemctl", "--user", "kill", "--signal=SIGSTOP", unit], capture_output=True)
         try:
             r = self.say("Switch to lab.")
-            # whatever the phone says about it, up to 30 s (a hung root: when does anything come?)
-            end = time.time() + 30
-            while time.time() < end and not self.since(r["t1"])["tts"]:
-                time.sleep(0.5)
-            time.sleep(2)
+            entry, onset, last, _ = self.wait_spoken(r["t1"], r"isn.?t answering|not answering", 30)
+            heard = self.hear(rec["step"], onset - 300, last + 400) if onset else ""
+            time.sleep(3)  # anything said after the notice (a late line or fallback) counts too
             s = self.since(r["t0"])
             st = self.page()
             c1 = self.agent_find(r["t0"] - 500, r"voice command \(switch")
-            said = [(round((x["t"] - r["t1"]) / 1000, 2), x.get("text")) for x in s["tts"]]
-            moves = [(round((n["t"] - r["t1"]) / 1000, 2), n["href"]) for n in st["nav"] if n["t"] >= r["t0"]]
-            rec["evidence"].update({"c1": c1 and c1[1], "said (s after speech)": said, "moves": moves, "url": st["href"],
-                                    "home_flag_after": self.root_entry().get("reachable"),
-                                    "diag": [d["msg"] for d in s["diag"]][-15:]})
-            log(f"[run {self.k}]    (info) frozen lab · C1: {c1 and c1[1]} · moves: {moves} · said: {said}")
         finally:
             subprocess.run(["systemctl", "--user", "kill", "--signal=SIGCONT", unit], capture_output=True)
+        line = (entry or {}).get("text", "")
+        said = [(round((x["t"] - r["t1"]) / 1000, 2), x.get("text")) for x in s["tts"]]
+        moves = [(round((n["t"] - r["t1"]) / 1000, 2), n["href"]) for n in st["nav"] if n["t"] >= r["t0"]]
+        rec["evidence"].update({"c1": c1 and c1[1], "said (s after speech)": said, "moves": moves, "url": st["href"], "heard": heard,
+                                "diag": [d["msg"] for d in s["diag"]][-20:]})
+        log(f"[run {self.k}]    frozen lab · C1: {c1 and c1[1]} · moves: {moves} · said: {said}")
+        if c1 and "reachable=False" in c1[1]:
+            rec["evidence"]["note"] = "home already knew lab was not there (C1 reachable=False): no jump case"
+        tim = rec["timings"]
+        if c1 and entry:
+            tim["C1→notice asked (verdict)"] = f"{(entry['t'] - c1[0]) / 1000:.2f}s"
+        if c1 and moves:
+            back = [n for n in st["nav"] if n["t"] >= r["t0"] and self.on_home(n["href"])]
+            if back:
+                tim["C1→back home"] = f"{(back[-1]['t'] - c1[0]) / 1000:.2f}s"
+        if onset:
+            tim["said→notice heard"] = f"{(onset - r['t1']) / 1000:.2f}s"
+        if self.a.grade_11:
+            self.check(rec, "the agent sent C1 (switch → omarchy-lab)", c1, c1[1] if c1 else "no C1")
+            self.check(rec, "the notice said (Omarchy-lab isn't answering — you're still on omarchy.)",
+                       entry and re.search(r"omarchy[- ]lab isn.?t answering", line, re.I) and re.search(r"still on omarchy", line, re.I), line)
+            self.check(rec, "… and heard", entry and overlap(line, heard) >= 0.6, heard)
+            self.check(rec, f"the verdict within {S11_VERDICT_MAX_S:.1f} s of the command (C1 → notice asked)",
+                       c1 and entry and (entry["t"] - c1[0]) / 1000 <= S11_VERDICT_MAX_S,
+                       tim.get("C1→notice asked (verdict)", "no notice"))
+            others = [t for _, t in said if not re.search(r"isn.?t answering", t or "", re.I)]
+            self.check(rec, "nothing else said (no switch line, no fallback)", not others, json.dumps(others, ensure_ascii=False))
+            self.check(rec, "back on home's MAIN page", self.on_home(st["href"]) and self.on_home(st0["href"]), st["href"])
+            self.check(rec, "no reload (the window marker survived)", st["mark"] == self.mark, f"marker {st['mark']!r}")
+            ui = self.settle(15)
+            self.check(rec, "hands-free goes on (listening)", ui.startswith("listening"), ui)
         self.wait_reachable(True, 60)
-        rec["ok"] = None
 
     STEPS = {"1": ("switch to lab, hands-free", "s1"), "2": ("\"yes\" answers lab's line", "s2"), "3": ("a normal turn on lab", "s3"),
              "4": ("switch to main, waiting count", "s4"), "5": ("switch to lab, then already there", "s5"),
              "6": ("a dead root: notice, no jump", "s6"), "7": ("lab drops after the jump: notice, yes → home", "s7"),
              "8": ("switch to dark mode = words", "s8"), "9": ("held mic: acts on release", "s9"),
              "10": ("a root that JUST stopped: back + notice", "s10"),
-             "11": ("(info) a root that HANGS (frozen brain): what is heard", "s11")}
+             "11": ("a root that HANGS (frozen brain): back + notice", "s11")}
 
     def go(self, steps):
         for sid in steps:
@@ -865,7 +894,8 @@ class Run:
             # gets there first (a red earlier must not hide the later steps)
             self.place_for(sid)
             rec = self.step(sid, title, getattr(self, fn))
-            if (sid == "11" or (sid == "10" and not self.a.grade_10)) and not any(c["name"] == "step ran" for c in rec["checks"]):
+            if ((sid == "11" and not self.a.grade_11) or (sid == "10" and not self.a.grade_10)) \
+                    and not any(c["name"] == "step ran" for c in rec["checks"]):
                 rec["ok"] = None  # recorded, not graded
 
     def place_for(self, sid):
@@ -929,6 +959,8 @@ def main():
     ap.add_argument("--real-upstream", action="store_true", help="the brains' real model (keep it to ≤ 10 calls)")
     ap.add_argument("--fresh-mains", action="store_true",
                     help="no earlier exchange in lab's MAIN (a brand-new MAIN: its first message is the switch line)")
+    ap.add_argument("--no-grade-11", dest="grade_11", action="store_false",
+                    help="record step 11 (a hung root) without grading it (plan amendment 4851b828 grades it)")
     ap.add_argument("--no-grade-10", dest="grade_10", action="store_false",
                     help="record step 10 (a root that just stopped) without grading it (lead ruling 12-08 grades it)")
     a = ap.parse_args()
