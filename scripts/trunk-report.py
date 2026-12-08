@@ -16,7 +16,8 @@ revocations, cuts …). This script only reads them:
   release-check <id> <deploy_ms> [--post]
                                     the hour after a deploy answered again vs the hour before it
                                     (report only; restarts cut out; first byte = your devices'
-                                    requests, route by route; counts an hour's, never × 4)
+                                    requests, route by route, less a check's throwaway pairing;
+                                    counts an hour's, never × 4)
   json [--day …]                    the day's numbers as JSON (for MAIN or a test)
 
 Posts to MAIN are automation posts (meta.auto): filed in its inbox, never a transcript turn —
@@ -45,6 +46,12 @@ LOCAL = dt.datetime.now().astimezone().tzinfo
 # reported worse when its p95 is 1.5× and ≥ FB_MIN_MS slower
 FB_MIN_N = 20
 FB_MIN_MS = 100
+# a device paired and revoked within this long is a check's throwaway pairing (the integrator's
+# door check after a deploy: 6 s–3 min, 62 of them 11-30..12-08), never one of the owner's devices.
+# 12-08 release 20261208-1355 read "api.artifact 404 ms → 614 ms": 369 of the 379 artifact reads
+# in its first 15 minutes were one such pairing's, 343 of them in two 1-second bursts of a frame's
+# 150 pictures; the phone read none, and a twin A/B served both builds' bursts as fast
+TEST_PAIR_MS = 10 * 60_000
 # a refresh at most this late (s) was a page in use meeting the expiry; later = the phone came back
 LATE_IN_USE_S = 60
 # release-check: the hour after a release against the hour before it. 12-05 (20261205-1758) read
@@ -164,6 +171,14 @@ def hist_typical(lines, name, proc=None):
 
 # ---------------------------------------------------------------- the day's numbers ---------
 
+def test_pairings(obs, start, end):
+    """Devices claimed and revoked within TEST_PAIR_MS of each other, around [start, end)."""
+    evs = read_lines(obs, "events", start - TEST_PAIR_MS, end + TEST_PAIR_MS)
+    claimed = {e["device"]: e["ts"] for e in evs if e.get("kind") == "pair.claim" and e.get("ok") and e.get("device")}
+    return {e["device"] for e in evs if e.get("kind") == "revoke" and e.get("device") in claimed
+            and 0 <= e["ts"] - claimed[e["device"]] <= TEST_PAIR_MS}
+
+
 def analyze(obs, start, end, skip=()):
     """The numbers of [start, end), less every [from, to) in `skip` (release-check: restarts)."""
     out = lambda v: any(a <= v.get("ts", 0) < b for a, b in skip)
@@ -236,12 +251,16 @@ def analyze(obs, start, end, skip=()):
     # root's poller, a 429 burst), and its share swings by the hour: 12-02 a 429 burst (16:42-17:51,
     # ~1,170 at ~4 ms) was 60 % of the hour before release 20261202-1809, and release-check read
     # "first byte p95 199 ms → 475 ms" with every route as fast as before.
-    own = {}
+    # A check's throwaway pairing (test_pairings) is not the owner either.
+    own, tests, left_out = {}, test_pairings(obs, start, end), 0
     for s in streams:
         if s.get("device") and s.get("ttfb_ms") is not None and s.get("st") != 101 and s.get("route") != "api.run-events":
+            if s["device"] in tests:
+                left_out += 1
+                continue
             own.setdefault(s.get("route", "?"), []).append(s["ttfb_ms"])
     tt = [v for vals in own.values() for v in vals]
-    R["ttfb"] = {"p50": pct(tt, 50), "p95": pct(tt, 95), "n": len(tt),
+    R["ttfb"] = {"p50": pct(tt, 50), "p95": pct(tt, 95), "n": len(tt), "test_pairing": left_out,
                  "routes": {r: {"n": len(v), "p95": pct(v, 95)} for r, v in own.items()}}
     # a 5xx is an answer of 500 or more; "no answer" (st 0) is a stream that ended before any answer
     # came: mostly the client leaving (the phone asleep, a page navigated away), sometimes a hang
@@ -922,9 +941,10 @@ def cmd_release_check(a):
     pair = lambda r: f"{r} {ms_s(bt['routes'][r]['p95'])} → {ms_s(at['routes'][r]['p95'])}"
     slower = [r for r in both if at["routes"][r]["p95"] > 1.5 * bt["routes"][r]["p95"]
               and at["routes"][r]["p95"] - bt["routes"][r]["p95"] >= FB_MIN_MS]
+    tests = (f"; {at['test_pairing']} of a test pairing not counted" if at["test_pairing"] else "")
     rows.append(f"first byte p95, your devices: {ms_s(bt['p95'])} → {ms_s(at['p95'])} ("
                 + (", ".join(pair(r) for r in both[:3]) if both else f"no route with {FB_MIN_N}+ of them on both sides")
-                + ")")
+                + tests + ")")
     if slower:
         worse.append("first byte p95 (" + ", ".join(pair(r) for r in slower) + ")")
 
