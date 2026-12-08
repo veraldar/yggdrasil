@@ -1169,6 +1169,28 @@ fn relabel_session(info: &mut Value, profiles: &profiles::Profiles) -> bool {
     changed
 }
 
+/// A session on this root's engine pinned to an upstream model the root no longer serves (its
+/// upstream changed: loki went z.ai glm → Ollama qwen3.8 → oMLX qwen4 on 12-07/08) takes the
+/// root's default. Its turns already ran on that default (`root_serves` swaps an unserved pin),
+/// but every view — the phone's model block, the card, the tree — kept naming the old model.
+/// Only the env upstream's pins (`providerID` = `yggdrasil`): a provider's model (`omlx/…`) may
+/// come back with its file, a harness or another root's session is not this upstream's. The
+/// thinking level stays. Returns the old model id when it moved.
+fn repin_unserved(info: &mut Value, serves: impl Fn(&str) -> bool, default: &str) -> Option<String> {
+    if info["remote"].is_object() || info["engine"].as_str().is_some_and(|e| e != "root") {
+        return None;
+    }
+    if info["model"]["providerID"].as_str() != Some(provider::ENV_PROVIDER) {
+        return None;
+    }
+    let old = info["model"]["id"].as_str()?.to_string();
+    if old == default || serves(split_think(&old).0) {
+        return None;
+    }
+    info["model"]["id"] = json!(default);
+    Some(old)
+}
+
 fn load_sessions(dir: &std::path::Path) -> HashMap<String, Session> {
     let mut out = HashMap::new();
     let Ok(entries) = std::fs::read_dir(dir.join("session")) else { return out };
@@ -7321,6 +7343,16 @@ async fn main() {
             eprintln!("roles: {moved} session(s) took their role or their engine");
         }
     }
+    // a pin to a model this upstream no longer serves names what runs it: the root's default
+    {
+        let serves = |m: &str| config.models.iter().any(|x| x == m) || routed_provider(m).is_some();
+        for (id, s) in sessions.iter_mut() {
+            if let Some(old) = repin_unserved(&mut s.info, serves, &config.model) {
+                eprintln!("model: {id} was pinned to {old}, which this root no longer serves — now {}", config.model);
+                persist(&data_dir, id, s);
+            }
+        }
+    }
     // root-coord migration: MAIN carries its profile explicitly (the phone shows the registry
     // default for unpinned sessions, and that default is `build` again)
     let door_model = config.profiles.read().unwrap().get("coordinator").and_then(|p| p.model.clone()).filter(|m| config.models.contains(m));
@@ -9146,6 +9178,43 @@ mod image_tests {
         with_session(&st, &t, |s| s.info["harness"] = json!({ "kind": "claude", "id": "u-1", "attached": true }));
         assert!(set_engine(&st, &t, "root", None).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 12-08 loki moved its upstream (Ollama qwen3.8-27b → oMLX qwen4-35b): a root session pinned
+    /// to the old model takes the root's default at boot — its thinking level kept — while a pin
+    /// this root still serves, a provider's model, a harness session, another root's proxy and a
+    /// derived think id of a served model stay as they are.
+    #[test]
+    fn a_pin_to_a_model_the_root_no_longer_serves_takes_its_default() {
+        let serves = |m: &str| m == "qwen4-35b-uncensored" || m == "glm-5.3";
+        let def = "qwen4-35b-uncensored";
+        let root = |m: &str| json!({ "title": "[MAIN]", "engine": "root", "model": { "id": m, "providerID": "yggdrasil", "variant": "off" } });
+        // loki's MAIN after the switch: the old Ollama model moves, its variant stays
+        let mut main = root("qwen3.8-27b-uncensored");
+        assert_eq!(repin_unserved(&mut main, serves, def).as_deref(), Some("qwen3.8-27b-uncensored"));
+        assert_eq!(main["model"], json!({ "id": "qwen4-35b-uncensored", "providerID": "yggdrasil", "variant": "off" }));
+        assert_eq!(repin_unserved(&mut main, serves, def), None, "once");
+        // a model still served, and a derived think id of one, stay
+        for keep in ["glm-5.3", "glm-5.3-think-high"] {
+            let mut s = root(keep);
+            assert_eq!(repin_unserved(&mut s, serves, def), None, "{keep}");
+            assert_eq!(s["model"]["id"], keep);
+        }
+        // no engine word yet (an old session) is on the root too
+        let mut old = json!({ "model": { "id": "glm-5.3-flash", "providerID": "yggdrasil" } });
+        assert_eq!(repin_unserved(&mut old, serves, def).as_deref(), Some("glm-5.3-flash"));
+        // not this upstream's pins: a provider's model, a harness, another root's proxy, no model
+        let untouched = [
+            json!({ "engine": "root", "model": { "id": "omlx/elephant", "providerID": "omlx" } }),
+            json!({ "engine": "claude", "model": { "id": "opus", "providerID": "claude" } }),
+            json!({ "engine": "root", "remote": { "root": "loki", "id": "ses_x" }, "model": { "id": "qwen3.8-27b-uncensored", "providerID": "yggdrasil" } }),
+            json!({ "engine": "root" }),
+        ];
+        for u in untouched {
+            let mut v = u.clone();
+            assert_eq!(repin_unserved(&mut v, serves, def), None, "{u}");
+            assert_eq!(v, u);
+        }
     }
 
     /// The one-time relabel (roles-cleanup §8): the owner's table, else build; same engine, same
