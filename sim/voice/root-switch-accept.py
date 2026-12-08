@@ -825,7 +825,11 @@ class Run:
         subprocess.run(["systemctl", "--user", "kill", "--signal=SIGSTOP", unit], capture_output=True)
         try:
             r = self.say("Switch to lab.")
-            time.sleep(14)
+            # whatever the phone says about it, up to 30 s (a hung root: when does anything come?)
+            end = time.time() + 30
+            while time.time() < end and not self.since(r["t1"])["tts"]:
+                time.sleep(0.5)
+            time.sleep(2)
             s = self.since(r["t0"])
             st = self.page()
             c1 = self.agent_find(r["t0"] - 500, r"voice command \(switch")
