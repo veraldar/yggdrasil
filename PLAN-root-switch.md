@@ -82,6 +82,13 @@ so the agent sends `reachable:true` and the phone jumps. When C3 answers 502/503
 did not answer; 404 from an older root carries `root_status:404`; 504 = late), the phone goes back to where the
 owner was and speaks the S5a notice ("‹Root› isn't answering — you're still on ‹current›."). 504 / `root_status:404`
 → the fallback line, as before.
+**Amended 12-08 20:2x after B4's step 11 (a hung root, e.g. a sleeping Mac):** a 504 FROM THE BRAIN also means dead
+— a live root always answers C3 by its own deadline (200 with `fallback:true` when its model is late), so home's 504
+"‹root› did not answer in time" (≈3 s after C1) is a root that is not there. Only 404-from-an-older-root
+(`root_status:404`) and the app route's OWN failures (marked as such, not the brain's) give the fallback line.
+And the line / notice / fallback is never held back waiting for the new page's first transcript poll (that poll
+goes through home to the root and can hang 20 s): whatever is to be said is said by the 2.0 s cap (or at the
+dead-root verdict).
 
 ## The phone's flow (S1c–S6) — build B3
 
@@ -142,3 +149,13 @@ A generic fuzzy match (phonetic + edit distance on the live names) only when it 
 ## Out of scope
 
 S8 (sticky root on the home bar, hidden hand-off note). Pairing. Any re-point of the app at another root.
+
+## Lead decision 12-08 20:5x — the line window (supersedes step 5's 1.5–2.0 s window)
+A live root always answers C3 by its own deadline (budget − 250 ms hop): its model's line, or the brain-written
+fallback (`fallback:true`), at ≈1.6–1.8 s after the command. Home answers 504 only for a root that does not answer
+at all (≈3.05 s: its deadline + 1.5 s hop wait). So the phone says C3's line whenever it lands, waits for home's
+verdict while C3 is pending, and says its own fallback only when nothing at all came by 3.5 s
+(`LINE_VERDICT_MAX_MS`). A phone-side fallback at 2.0 s would only ever have fired for a dead root, saying
+"‹Root› here…" right before "‹Root› isn't answering". Cost: a live root on a hop slower than ~2 s is silent until
+its line lands (≤ ~3.1 s). (B3 rs-app-2 3b37378f.)
+

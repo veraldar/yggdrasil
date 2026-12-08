@@ -9,9 +9,10 @@
  *     "Loki isn't answering — you're still on omarchy." No jump; hands-free goes on.
  *   · else the jump: home's MAIN page, or the root's MAIN proxy page (the URL the roots page opens
  *     by hand, `openRemoteMain`), client-side — and at once the ask for that root's own switch line
- *     (C3: POST /api/session/<id>/switch-line). The line is said if it lands in time (1.5 s after
- *     the command, or once the new voice room is back if that is later, never past 2.0 s); else
- *     the phone's own fallback "Thor here. Anything for me?".
+ *     (C3: POST /api/session/<id>/switch-line). The line is said the moment it lands; a root that
+ *     is not there (C3: 502/503/504 without root_status) sends the owner back with the S5a notice;
+ *     the phone's own fallback "Thor here. Anything for me?" only for a refusal that is no verdict
+ *     or no answer at all within 3.5 s.
  *  A switch in flight lives in this module's memory (it survives the client-side jump) until the
  *  target page says its line.
  *
@@ -22,14 +23,16 @@ import { slugify } from './slug';
 
 export type Lang = 'en' | 'fr';
 
-/** the line must land within this of the command, else the phone's own fallback (spec) */
-export const LINE_BUDGET_MS = 1_500;
-/** …or until the new page's voice room is back, if that is later — never past this (lead ruling
- *  12-08, plan step 5: the model answers in p50 1.15 s / p90 1.3 s, a joined root's hop adds more;
- *  a flat 1.5 s left most roots on the fallback, against "no canned template as the main path") */
-export const LINE_MAX_MS = 2_000;
-/** what C3 is given (the brain keeps its own hop margin inside it) */
+/** what C3 is given (lead ruling 12-08: the model answers in p50 1.15 s / p90 1.3 s; the brain keeps
+ *  its own hop margin inside it). A LIVE root always answers by this deadline — 200 with its own
+ *  fallback when its model is late — so its answer reaches the phone by ~2 s */
 export const BRAIN_BUDGET_MS = 1_800;
+/** how long the phone waits for C3's answer before its own fallback. Past ~2 s an unanswered C3 is
+ *  a root that is not there: home answers 504 "did not answer in time" at its own deadline (budget
+ *  + its 1.5 s hop wait ≈ 3.1 s after C1) and the phone goes back with the S5a notice — no fallback
+ *  said first (plan amendment 4851b828, B4 step 11: a hung root). So the wait covers home's verdict;
+ *  only no answer at all by then gives the fallback. (Was: fallback at 1.5–2.0 s, room-ready window.) */
+export const LINE_VERDICT_MAX_MS = 3_500;
 /** C2: how long a bare "yes"/"no" acts without "over" */
 export const YES_TTL_MS = 20_000;
 /** a switch whose page never came is forgotten */
@@ -241,7 +244,7 @@ export function dropped(cmd: SwitchCmd, tree: RootsTree | null, homeName = '') {
 /** C2 after a switch line: a bare "yes"/"no" goes to the MAIN that asked */
 export const YES_SEND = { then: 'send', ttl_ms: YES_TTL_MS } as const;
 
-// ── C3: the root's own line, raced against 1.5–2.0 s ─────────────────────────
+// ── C3: the root's own line, its verdict, or the fallback ───────────────────
 
 export type LineAnswer = {
   line: string;
@@ -285,7 +288,14 @@ export async function askLine(
     const d = (await r.json().catch(() => null)) as Record<string, unknown> | null;
     if (!r.ok) {
       // the root itself did not answer — an older root says root_status (404), a late one is 504
-      const dead = (r.status === 502 || r.status === 503) && d?.root_status === undefined;
+      // a live root always answers by its own deadline (200, fallback:true when its model is late):
+      // home's 502/503/504 WITHOUT root_status is a root that is not there (a hung one: a sleeping
+      // Mac, a silent cut → 504 after ~3 s). An older root says root_status (404); the app route's
+      // own failures say via:"app" — both give the fallback line (plan amendment 4851b828)
+      const dead =
+        (r.status === 502 || r.status === 503 || r.status === 504) &&
+        d?.root_status === undefined &&
+        d?.via !== 'app';
       return dead ? { line: '', fallback: true, waiting: 0, dead: true } : null;
     }
     const line = typeof d?.line === 'string' ? d.line.trim() : '';
@@ -301,10 +311,9 @@ export async function askLine(
   }
 }
 
-/** the line to say: C3's when it lands in time, else — late, refused, failed — the phone's
- *  fallback for `root`. In time = before the LATER of `budgetMs` after the command (`at`) and
- *  `ready` (the new page's voice room is back), and never past `maxMs` after the command. A refusal
- *  or failure says the fallback at once. */
+/** the line to say: C3's line the moment it lands; a dead root (C3's verdict) → the S5a notice; a
+ *  refusal that is no verdict (an older root, the app's own failure, 400) → the phone's fallback at
+ *  once; no answer at all within `maxMs` of the command (`at`) → the fallback. */
 export function raceLine(
   answer: Promise<LineAnswer | null>,
   o: {
@@ -313,8 +322,6 @@ export function raceLine(
     at: number;
     /** where the owner came from (the S5a notice of a dead root names it) */
     from?: string;
-    ready?: Promise<unknown>;
-    budgetMs?: number;
     maxMs?: number;
     now?: () => number;
   }
@@ -328,10 +335,7 @@ export function raceLine(
   const timers: ReturnType<typeof setTimeout>[] = [];
   const after = (ms: number) =>
     new Promise<void>((done) => timers.push(setTimeout(done, Math.max(0, o.at + ms - now()))));
-  const late = Promise.race([
-    after(o.maxMs ?? LINE_MAX_MS),
-    Promise.all([after(o.budgetMs ?? LINE_BUDGET_MS), o.ready ?? Promise.resolve()]),
-  ]).then(fb);
+  const late = after(o.maxMs ?? LINE_VERDICT_MAX_MS).then(fb);
   const said = answer.then(
     (a): Line =>
       a?.dead
@@ -384,10 +388,8 @@ export type Pending = {
   /** this device's heard watermark for the target before the switch: replies after it are
    *  counted ("catch up" reads them), never read out on arrival */
   heardBefore: number;
-  /** what to say on arrival (the race: 1.5 s, or the room's return, ≤ 2.0 s) */
+  /** what to say on arrival: C3's line, a dead root's notice, or the fallback (≤ 3.5 s) */
   line: Promise<Line>;
-  /** the page it landed on has its voice room back (the race may end) */
-  roomReady: () => void;
   /** the root the owner came from, and the page (path + query) to go back to if the root is dead */
   from: string;
   back: Back;
@@ -418,8 +420,6 @@ export function startSwitch(
     },
     deps.fetch
   ).then((a) => (a?.dead && t.home ? null : a));
-  let roomReady: () => void = () => {};
-  const ready = new Promise<void>((done) => (roomReady = done));
   const p: Pending = {
     root: t.root,
     home: t.home,
@@ -429,8 +429,7 @@ export function startSwitch(
     heard: cmd.heard,
     at,
     heardBefore,
-    line: raceLine(answer, { root: t.root, lang: cmd.lang, at, from, ready, now: deps.now }),
-    roomReady,
+    line: raceLine(answer, { root: t.root, lang: cmd.lang, at, from, now: deps.now }),
     from,
     back: deps.back ?? { path: '' },
     answer,

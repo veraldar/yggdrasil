@@ -1,0 +1,185 @@
+// 12-08 — a session on another root shows THAT root's roles, engines and models.
+// Run: node --test lib/session-root.test.mjs   (node ≥ 23.6 strips the .ts types itself)
+// The owner's screenshot: a session on loki (only Ollama qwen3.8-27b-uncensored) read home's
+// "root 30% · Claude Code 84% · Antigravity", home's z.ai group of ten glm models and "the
+// coordinator's default: root · glm-5.3-flash".
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { remoteDefault, remoteRoster } from './session-root.ts';
+
+// loki's GET /root/loki/settings once its brain offers only what its host can run (the Pi has no
+// claude, agy, opencode or codex), its oMLX provider parked
+const LOKI = {
+  root: 'loki',
+  home: false,
+  reachable: true,
+  models: ['qwen3.8-27b-uncensored'],
+  roles: [
+    {
+      name: 'build',
+      description: 'does one concrete task fully',
+      harness: null,
+      model: null,
+      mode: 'primary',
+      fallback: 'none',
+      pinned: false,
+    },
+    {
+      name: 'coordinator',
+      description: "the user's entry point",
+      harness: null,
+      model: null,
+      mode: 'primary',
+      fallback: 'none',
+      pinned: true,
+    },
+    { name: 'title', description: 'utility', mode: 'primary' },
+  ],
+  engines: [
+    {
+      name: 'root',
+      label: 'root',
+      word: null,
+      model: 'qwen3.8-27b-uncensored',
+      models: ['qwen3.8-27b-uncensored'],
+      labels: {},
+      more: false,
+    },
+  ],
+};
+
+test("loki's session: its roles, the root alone, its one model — nothing of home's", () => {
+  const r = remoteRoster('loki', LOKI);
+  assert.deepEqual(
+    r.agents.map((a) => a.name),
+    ['build', 'coordinator'],
+    'utility prompts are no roles'
+  );
+  assert.deepEqual(r.agents[1], {
+    name: 'coordinator',
+    description: "the user's entry point",
+    harness: null,
+    model: null,
+    fallback: 'none',
+    pinned: true,
+  });
+  assert.deepEqual(
+    r.engines.map((e) => [e.name, e.model]),
+    [['root', 'qwen3.8-27b-uncensored']]
+  );
+  assert.deepEqual(r.providers, [
+    {
+      id: 'yggdrasil',
+      name: 'loki',
+      models: [{ id: 'qwen3.8-27b-uncensored', name: 'qwen3.8-27b-uncensored', variants: [] }],
+    },
+  ]);
+  assert.equal(r.rootProviders.length, 1);
+  assert.deepEqual(
+    [
+      r.rootProviders[0].id,
+      r.rootProviders[0].name,
+      r.rootProviders[0].models,
+      r.rootProviders[0].reachable,
+    ],
+    ['yggdrasil', 'loki', ['qwen3.8-27b-uncensored'], true]
+  );
+  const all = JSON.stringify(r);
+  for (const home of [
+    'glm',
+    'z.ai',
+    'Claude Code',
+    'Antigravity',
+    'claude',
+    'antigravity',
+    'omlx',
+  ]) {
+    assert.ok(!all.includes(home), `nothing of home's: ${home}`);
+  }
+});
+
+test("a root's coordinator default reads from its own engines (what the page's note shows)", () => {
+  const r = remoteRoster('loki', LOKI);
+  const role = r.agents.find((a) => a.name === 'coordinator');
+  const e = role.harness || 'root';
+  const model = role.model || r.engines.find((x) => x.name === e)?.model;
+  assert.equal(`${e} · ${model}`, 'root · qwen3.8-27b-uncensored');
+});
+
+test('a root whose engines are not known (off, never polled): the root on its listed models', () => {
+  const r = remoteRoster('thor', {
+    root: 'thor',
+    reachable: false,
+    models: ['glm-5.3-flash', 'glm-5.3'],
+    roles: [],
+  });
+  assert.deepEqual(r.engines, [
+    {
+      name: 'root',
+      label: 'root',
+      word: null,
+      model: 'glm-5.3-flash',
+      models: ['glm-5.3-flash', 'glm-5.3'],
+      labels: {},
+      more: false,
+    },
+  ]);
+  assert.equal(r.rootProviders[0].reachable, false);
+  assert.deepEqual(r.agents, []);
+});
+
+test('an older root that still lists every engine: shown as it says (its brain decides what it offers)', () => {
+  const r = remoteRoster('lab', {
+    models: [{ id: 'glm-5.3-flash' }],
+    engines: [
+      { name: 'root', model: 'glm-5.3-flash', models: ['glm-5.3-flash'] },
+      {
+        name: 'claude',
+        label: 'Claude Code',
+        word: 'claude',
+        model: 'opus',
+        models: ['opus'],
+        more: false,
+      },
+    ],
+  });
+  assert.deepEqual(
+    r.engines.map((e) => e.name),
+    ['root', 'claude']
+  );
+  assert.deepEqual(
+    r.providers[0].models.map((m) => m.id),
+    ['glm-5.3-flash']
+  );
+});
+
+test('garbage in: no throw, empty roster', () => {
+  const r = remoteRoster('x', { roles: 'no', engines: [null, 3, {}], models: null });
+  assert.deepEqual(r.agents, []);
+  assert.deepEqual(
+    r.engines.map((e) => e.name),
+    ['root']
+  );
+  assert.deepEqual(r.providers, []);
+  assert.deepEqual(r.rootProviders, []);
+});
+
+test("a remote session's default model is what its root says runs it — never home's", () => {
+  // home's /session row for [MAIN] loki after the fix: runs = the card's served pair
+  assert.deepEqual(
+    remoteDefault({
+      runs: { role: 'coordinator', engine: 'root', model: 'qwen3.8-27b-uncensored' },
+    }),
+    {
+      providerID: 'yggdrasil',
+      modelID: 'qwen3.8-27b-uncensored',
+    }
+  );
+  assert.deepEqual(remoteDefault({ runs: { engine: 'claude', model: 'opus' } }), {
+    providerID: 'claude',
+    modelID: 'opus',
+  });
+  // a root that has not said: unknown, not home's glm-5.3-flash
+  assert.equal(remoteDefault({ runs: { engine: 'root', model: null } }), null);
+  assert.equal(remoteDefault({}), null);
+});
