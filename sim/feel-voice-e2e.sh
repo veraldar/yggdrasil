@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# feel-voice-e2e.sh [BIN] — the gate for "all I see is green" (owner 12-08): a spoken reply keeps its
+# feeling plan through the brain. A REAL voice turn (modality voice, YGG_VOICE=1 — brain-up.sh sets it) on
+# the sim's MAIN (the coordinator: the root engine, Run::flush_text's speech shaping) is answered by the
+# mock upstream with words + a <feel> plan; e2e/feel-voice.spec.ts at 360 px then checks the stored reply
+# keeps the plan verbatim, the bubble and the voice never show or say it, and the card wears ≥ 3 feeling
+# colours at the planned words. Everything is its own: brain, mock upstream, fake framed speech door
+# (sim/voice-marks/door.mjs), app (the worktree's build) — never the live brain, never the Mac's :8001.
+#   BIN            the brain (default root/target/release/yggdrasil); OLD_BIN-style A/B: pass an older one
+#   FV_PORT_BASE   brain N, mock N+1, door N+2, app N+3 (default 27760)
+#   FV_THEME       the world the shots wear (default utopia, the owner's; "" = the app default)
+#   FV_OUT         where logs, shots and the stored reply go (default ~/.cache/feel-voice-e2e/<stamp>)
+#   FV_MODE=before capture the look of a brain WITHOUT the fix (bubble + the card's colours over the reply),
+#                  no assertions: the "before" picture (pass the release's brain as BIN)
+# The verdict is the last line: "== FEEL VOICE: GREEN|RED".
+set -uo pipefail
+HERE=$(cd "$(dirname "$0")" && pwd)
+ROOT=$(cd "$HERE/.." && pwd)
+BIN=$(readlink -f "${1:-$ROOT/root/target/release/yggdrasil}")
+P=${FV_PORT_BASE:-27760}
+BRAINP=$P MOCKP=$((P + 1)) DOORP=$((P + 2)) APPP=$((P + 3))
+NAME=feelvoice-$P
+OUT=${FV_OUT:-$HOME/.cache/feel-voice-e2e/$(date +%Y%m%d-%H%M%S)}
+mkdir -p "$OUT/artifacts"
+for d in "$HOME/.local/share/mise/installs/node/latest/bin"; do [ -d "$d" ] && PATH="$d:$PATH"; done
+NODE=$(command -v node)
+red() { echo "$1"; echo "== FEEL VOICE: RED $(date +%T)"; exit 1; }
+[ -x "$BIN" ] || red "no brain binary: $BIN"
+[ -f "$ROOT/branch/.next/BUILD_ID" ] || red "no app build in $ROOT/branch (npm run build)"
+for p in $BRAINP $MOCKP $DOORP $APPP; do ss -ltn "sport = :$p" | grep -q LISTEN && red ":$p is taken (FV_PORT_BASE=…)"; done
+echo "== brain $BIN ($(grep -a -c 'put back VERBATIM\|feel_sanitize' "$BIN" >/dev/null && echo has-fix-strings || echo -)) · out $OUT · $(date +%T)"
+
+units=()
+stop() {
+  for u in "${units[@]}"; do systemctl --user stop "$u" 2>/dev/null; done
+  bash "$ROOT/sim/brain-up.sh" "$NAME" down 2>/dev/null
+}
+trap stop EXIT
+run_unit() { # <unit> <log> <cmd…>
+  local u=$1 log=$2
+  shift 2
+  systemctl --user reset-failed "$u" 2>/dev/null
+  systemd-run --user --unit "$u" --collect -q -p StandardOutput="append:$log" -p StandardError="append:$log" "$@" && units+=("$u")
+}
+run_unit "$NAME-mock" "$OUT/mock.log" "$(command -v python3)" "$ROOT/root/mock/mock_upstream.py" "$MOCKP" || red "mock did not start"
+run_unit "$NAME-door" "$OUT/door.log" "$NODE" "$ROOT/sim/voice-marks/door.mjs" "$DOORP" framed || red "door did not start"
+for _ in $(seq 40); do curl -s -m 1 -o /dev/null "http://127.0.0.1:$DOORP/truth" && break; sleep 0.25; done
+
+# the brain: brain-up.sh's sandboxed scratch brain, YGG_VOICE=1, upstream = the mock, no harnesses —
+# from a clean data dir every run (an earlier run's MAIN would still hold its reply)
+case "$NAME" in feelvoice-[0-9]*) rm -rf "$HOME/.cache/root-sim/$NAME" ;; esac
+SIM_HARNESS=0 SIM_UPSTREAM_BASE_URL="http://127.0.0.1:$MOCKP" bash "$ROOT/sim/brain-up.sh" "$NAME" "$BRAINP" "$BIN" || red "brain did not come up"
+
+# the app: the worktree's build, tailnet mode, its speech door = the fake framed door
+systemctl --user reset-failed "$NAME-app" 2>/dev/null
+systemd-run --user --unit "$NAME-app" --collect -q --working-directory="$ROOT/branch" \
+  -E NODE_ENV=production -E PORT="$APPP" -E HOST=127.0.0.1 -E BIFROST_AUTH=tailnet \
+  -E OPENCODE_URL="http://127.0.0.1:$BRAINP" -E ARTIFACTS_DIR="$OUT/artifacts" -E BIFROST_MAIN_TITLE='[MAIN]' \
+  -E SPEACHES_URL="http://127.0.0.1:$DOORP" \
+  -p StandardOutput="append:$OUT/app.log" -p StandardError="append:$OUT/app.log" \
+  "$NODE" node_modules/next/dist/bin/next start -p "$APPP" -H 127.0.0.1 && units+=("$NAME-app")
+for _ in $(seq 60); do curl -sf -m 2 -o /dev/null "http://127.0.0.1:$APPP/" && break; sleep 0.5; done
+MAIN=$(curl -sf -m 20 -X POST "http://127.0.0.1:$APPP/api/onboard" -H 'content-type: application/json' -d '{"step":"main"}') || red "no MAIN"
+SID=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["id"])' "$MAIN")
+SLUG=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("slug") or "main")' "$MAIN")
+echo "== MAIN $SID ($SLUG) · brain :$BRAINP · app :$APPP · door :$DOORP · mock :$MOCKP"
+
+cd "$ROOT/branch" || red "no branch dir"
+PW_BASE_URL="http://127.0.0.1:$APPP" FV_BRAIN="http://127.0.0.1:$BRAINP" FV_DOOR="http://127.0.0.1:$DOORP" \
+  FV_SESSION="$SID" FV_SLUG="$SLUG" FV_THEME="${FV_THEME-utopia}" FV_SHOTS="$OUT/shots" FV_MODE="${FV_MODE:-gate}" \
+  timeout 600 npx playwright test -c playwright.feel-voice.config.ts --output="$OUT/pw"
+rc=$?
+echo "== shots + stored reply: $OUT/shots"
+if [ "${FV_MODE:-gate}" = before ]; then
+  [ $rc = 0 ] && echo "== FEEL VOICE: BEFORE CAPTURED $(date +%T)" || echo "== FEEL VOICE: capture failed $(date +%T)"
+  exit $rc
+fi
+[ $rc = 0 ] && echo "== FEEL VOICE: GREEN $(date +%T)" || echo "== FEEL VOICE: RED $(date +%T)"
+exit $rc
