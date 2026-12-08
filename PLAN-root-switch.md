@@ -149,3 +149,13 @@ A generic fuzzy match (phonetic + edit distance on the live names) only when it 
 ## Out of scope
 
 S8 (sticky root on the home bar, hidden hand-off note). Pairing. Any re-point of the app at another root.
+
+## Lead decision 12-08 20:5x — the line window (supersedes step 5's 1.5–2.0 s window)
+A live root always answers C3 by its own deadline (budget − 250 ms hop): its model's line, or the brain-written
+fallback (`fallback:true`), at ≈1.6–1.8 s after the command. Home answers 504 only for a root that does not answer
+at all (≈3.05 s: its deadline + 1.5 s hop wait). So the phone says C3's line whenever it lands, waits for home's
+verdict while C3 is pending, and says its own fallback only when nothing at all came by 3.5 s
+(`LINE_VERDICT_MAX_MS`). A phone-side fallback at 2.0 s would only ever have fired for a dead root, saying
+"‹Root› here…" right before "‹Root› isn't answering". Cost: a live root on a hop slower than ~2 s is silent until
+its line lands (≤ ~3.1 s). (B3 rs-app-2 3b37378f.)
+
