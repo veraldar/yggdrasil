@@ -3713,6 +3713,62 @@ mod tests {
         }
     }
 
+    /// RT proof on real data (not in the gate): every wake in MAIN's record between RT_FROM and RT_TO
+    /// (ms), replayed with the reports it carried and what was delivered before it — does it force
+    /// an answer, before (any done/failed, any new question) and now (`makes_door_answer`)?
+    /// `RT_REPLAY_FILE=<copy of MAIN's json> RT_FROM=… RT_TO=… cargo test --release rt_replay -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn rt_replay_on_real_wakes() {
+        let Ok(file) = std::env::var("RT_REPLAY_FILE") else { return };
+        let main: Session = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        let num = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<u64>().ok());
+        let (from, to) = (num("RT_FROM").unwrap_or(0), num("RT_TO").unwrap_or(u64::MAX));
+        let created = |m: &Value| m["info"]["time"]["created"].as_u64().unwrap_or(0);
+        let wakes: Vec<&Value> = main.messages.iter().filter(|m| m["info"]["meta"]["events"].as_array().is_some_and(|e| !e.is_empty())).collect();
+        let by_id: HashMap<String, Value> = main.inbox.iter().filter_map(|e| Some((e["id"].as_str()?.to_string(), e.clone()))).collect();
+        let st = tree_state("rt-replay");
+        let (mut n, mut old_forced, mut new_forced, mut live_forced) = (0, 0, 0, 0);
+        let mut quieted: Vec<String> = Vec::new();
+        let mut delivered: HashSet<String> = HashSet::new();
+        for w in &wakes {
+            let ids: Vec<String> = w["info"]["meta"]["events"].as_array().unwrap().iter().filter_map(|v| v.as_str().map(String::from)).collect();
+            let t = created(w);
+            if t < from || t > to || !ids.iter().all(|i| by_id.contains_key(i)) {
+                delivered.extend(ids);
+                continue;
+            }
+            delivered.extend(ids.iter().cloned());
+            let mut s = main.clone();
+            s.messages.retain(|m| created(m) <= t);
+            for e in s.inbox.iter_mut() {
+                e["delivered"] = json!(e["id"].as_str().is_some_and(|i| delivered.contains(i)));
+            }
+            st.sessions.lock().unwrap().insert("main".into(), s);
+            let mut evs: Vec<Value> = ids.iter().map(|i| { let mut e = by_id[i].clone(); e["delivered"] = json!(true); e }).collect();
+            mark_repeat_asks(&st, "main", &mut evs);
+            let old = evs.iter().any(|e| matches!(e["status"].as_str(), Some("done" | "failed")) || (e["needs"].as_str().is_some_and(|n| !n.is_empty()) && e["asked_before"] != true));
+            let new = evs.iter().any(makes_door_answer);
+            n += 1;
+            old_forced += old as usize;
+            new_forced += new as usize;
+            live_forced += message_text(w).contains(OUTCOME_ASK) as usize;
+            if std::env::var("RT_VERBOSE").is_ok() && new {
+                let what: Vec<String> = evs.iter().map(|e| format!("\"{}\" {}{}{}", e["title"].as_str().unwrap_or("?"), e["status"].as_str().unwrap_or("?"), e["needs"].as_str().filter(|n| !n.is_empty()).map(|_| " +Q").unwrap_or(""), if e["asked_before"] == true { " (asked before)" } else { "" })).collect();
+                eprintln!("  still forced: {} {}", crate::usage::short_time(t), what.join("; "));
+            }
+            if old && !new {
+                let what: Vec<String> = evs.iter().map(|e| format!("\"{}\" {}{}", e["title"].as_str().unwrap_or("?"), e["status"].as_str().unwrap_or("?"), if e["told_before"] == true { " (told before)" } else { "" })).collect();
+                quieted.push(format!("{} {}", crate::usage::short_time(t), what.join("; ")));
+            }
+        }
+        eprintln!("RT replay: {n} wakes; forced an answer — live text {live_forced}, old rule {old_forced}, new rule {new_forced}");
+        for q in &quieted {
+            eprintln!("  now (quiet) offered: {q}");
+        }
+        let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+    }
+
     /// G7.2: brain-marked test sessions are hidden from the tree.
     #[test]
     fn test_sessions_are_hidden_from_snapshot_and_find() {
