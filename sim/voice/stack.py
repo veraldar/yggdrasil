@@ -13,7 +13,8 @@ share the LiveKit without colliding. Nothing here touches the live or preview un
 
 Ports for base P (default 4170), root i: brain P+i · app P+4000+i · agent http P+14000+i ·
 LiveKit P+3800 (rtc tcp +1, udp P+47930..+47990).
-Env: VSIM_SPEACHES_URL (agent STT + app TTS; default: the preview agent's SPEACHES_URL),
+Env: VSIM_SPEACHES_URL (agent STT + app TTS; default: the preview agent's SPEACHES_URL), VSIM_TTS_PCM_DOOR
+(a plain speaches there: the Kokoro model the gate turns the app's speech_stream into, see speech_gate.py),
 VSIM_STT_MODEL, VSIM_BRAIN_BIN, VSIM_APP_DIR (a built branch/), VSIM_VOICE_DIR (the agent's dir, with
 its .venv — an A/B against a snapshot), SIM_* passed to brain-up.sh.
 """
@@ -117,7 +118,8 @@ def up(name, roots, port=4170, brain_env=None, peers_net=True, auth="tailnet"):
     gate_port = port + 10
     stt_dump = os.path.join(st_dir, "stt")
     shutil.rmtree(stt_dump, ignore_errors=True)
-    unit(f"vsim-gate-{name}", [sys.executable, os.path.join(HERE, "speech_gate.py"), "--upstream", upstream, "--port", str(gate_port), "--dump", stt_dump],
+    door = ["--pcm-door", os.environ["VSIM_TTS_PCM_DOOR"]] if os.environ.get("VSIM_TTS_PCM_DOOR") else []
+    unit(f"vsim-gate-{name}", [sys.executable, os.path.join(HERE, "speech_gate.py"), "--upstream", upstream, "--port", str(gate_port), "--dump", stt_dump, *door],
          HERE, {"PATH": os.environ.get("PATH", "")}, os.path.join(st_dir, "gate.log"))
     spe = f"http://127.0.0.1:{gate_port}/v1"
     if not wait_http(spe.rsplit("/v1", 1)[0] + "/health", 20):
@@ -144,6 +146,7 @@ def up(name, roots, port=4170, brain_env=None, peers_net=True, auth="tailnet"):
         if len(roots) > 1 and peers_net:
             env.update(YGG_ROOT_NAME=r["name"], YGG_PEER_TOKEN=token, YGG_ROOT_NOTE=r.get("note", ""),
                        YGG_PEERS=",".join(f"{o['name']}=http://127.0.0.1:{port + j}" for j, o in enumerate(roots) if o is not r))
+        extra = {k: v for k, v in env.items() if os.environ.get(k) != v}  # what this root's brain got on top
         upb = subprocess.run([os.path.join(SIM, "brain-up.sh"), sim, str(bport), bbin], env=env, capture_output=True, text=True)
         if upb.returncode:
             raise RuntimeError(f"brain {sim}: {upb.stdout} {upb.stderr}")
@@ -173,7 +176,8 @@ def up(name, roots, port=4170, brain_env=None, peers_net=True, auth="tailnet"):
         alog = os.path.join(st_dir, f"agent-{r['name']}.log")
         unit(f"vsim-agent-{name}-{r['name']}", [vpy, "agent.py", "start"], vdir, ag_env, alog)
         out["roots"].append({"name": r["name"], "sim": sim, "brain": f"http://127.0.0.1:{bport}", "app": f"http://127.0.0.1:{aport}",
-                             "agent": agent, "agent_log": alog, "work": os.path.join(rdir, "work")})
+                             "agent": agent, "agent_log": alog, "work": os.path.join(rdir, "work"),
+                             "brain_port": bport, "brain_bin": bbin, "brain_env": extra})
     for r in out["roots"]:
         if not wait_http(r["app"] + "/api/token", 90, ok=(200, 503)):
             raise RuntimeError(f"app for {r['name']} did not come up")
@@ -216,6 +220,21 @@ def warm(app, spe, stt):
             log(f"box STT warm in {time.time() - t:.1f}s: {resp.read()[:80]!r}")
     except Exception as e:  # noqa: BLE001
         log(f"stt warm-up: {e}")
+
+
+def brain_stop(root):
+    """stop one root's brain (its own unit rootsim-‹sim›), its data kept: a root that went off"""
+    subprocess.run([os.path.join(SIM, "brain-up.sh"), root["sim"], "down"], capture_output=True)
+
+
+def brain_start(root):
+    """start a root's brain again as `up` started it (same port, data, peers): the root is back"""
+    env = dict(os.environ, **root.get("brain_env", {}))
+    r = subprocess.run([os.path.join(SIM, "brain-up.sh"), root["sim"], str(root["brain_port"]), root["brain_bin"]],
+                       env=env, capture_output=True, text=True)
+    if r.returncode:
+        raise RuntimeError(f"brain {root['sim']}: {r.stdout} {r.stderr}")
+    return r.stdout.strip()
 
 
 def sims_of(name, roots):
