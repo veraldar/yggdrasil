@@ -376,7 +376,7 @@ export class RootsLine {
     // C5: an agent that joins later learns the mode too
     room.on(RoomEvent.ParticipantConnected, (p) => {
       if (p.isAgent || p.identity.startsWith('agent-'))
-        void tellPhoneMode(room, this.snap.free ? 'free' : 'text', 3_000);
+        void tellPhoneMode(room, this.snap.free ? 'free' : 'text');
     });
     await signal(room, d.serverUrl, d.participantToken);
     voiceRoom(room); // the reply's sound may ride this room (lib/voice-tts.ts)

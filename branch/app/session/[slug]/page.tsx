@@ -1808,7 +1808,7 @@ export default function SessionView({
       // C5: an agent that joins (first dispatch, a re-arm, a replacement) learns the phone's mode
       room.on(RoomEvent.ParticipantConnected, (p) => {
         if (p.isAgent || p.identity.startsWith('agent-'))
-          void tellPhoneMode(room, modeRef.current === 'free' ? 'free' : 'text', 3_000);
+          void tellPhoneMode(room, modeRef.current === 'free' ? 'free' : 'text');
       });
       room.on(RoomEvent.ParticipantDisconnected, lastEvt);
       room.on(RoomEvent.ActiveSpeakersChanged, lastEvt);
