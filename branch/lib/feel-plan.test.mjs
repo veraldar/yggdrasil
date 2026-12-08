@@ -66,7 +66,7 @@ test('a plan inside code is text, not a plan', () => {
 
 test('plan lines: the first emotion and stance count, any other word is dropped and named; a stance alone keeps the emotion', () => {
   const { lines, dropped } = parseFeelBlock(
-    'Calm\n“just great”: Frustrated Sarcastic\n"x": angry\n"y": proud ironic\nhello world\n"z": deadpan\n"w": happy deadpan\n"v": informative, sincere'
+    'Calm\n“just great”: Frustrated Sarcastic\n"x": grumpy\n"y": proud wry\nhello world\n"z": deadpan\n"w": happy deadpan\n"v": chatty, sincere'
   );
   assert.deepEqual(lines, [
     { quote: null, emo: 'calm', stance: 'sincere' },
@@ -76,7 +76,7 @@ test('plan lines: the first emotion and stance count, any other word is dropped 
     { quote: 'w', emo: 'happy', stance: 'deadpan' },
     { quote: 'v', emo: null, stance: 'sincere' },
   ]);
-  assert.deepEqual(dropped, ['word "angry"', '"x": angry', 'word "ironic"', 'word "hello"', 'word "world"', 'hello world', 'word "informative"']);
+  assert.deepEqual(dropped, ['word "grumpy"', '"x": grumpy', 'word "wry"', 'word "hello"', 'word "world"', 'hello world', 'word "chatty"']);
   // placed: a stance alone keeps the emotion before it; with none before it, it is dropped
   const t = 'x y z w v';
   const placed = placeCues(t, lines.slice(2));
@@ -168,7 +168,8 @@ const FLAT = [
     words:
       'No, it is not built yet. What exists is the design only. I read switch from main to main as moving your chat to another computer. Today that works by hand. Your yes starts it.',
     tail: 'feel calm "No, it is not built yet": sincere "What exists is the design only": informative, sincere "I read switch from main to main as moving your chat": informative "Today that works by hand": informative "Your yes starts it": determined, inviting /feel',
-    cues: [['No, it is ', 'calm', 'sincere'], ['What exist', 'calm', 'sincere'], ['Your yes s', 'determined', 'sincere']],
+    // "informative" is a word for calm (spec rev 6 synonyms): its lines are calm cues, no longer dropped
+    cues: [['No, it is ', 'calm', 'sincere'], ['What exist', 'calm', 'sincere'], ['I read swi', 'calm', 'sincere'], ['Today that', 'calm', 'sincere'], ['Your yes s', 'determined', 'sincere']],
   },
   {
     words: 'Today the emotion work went live in your voice app, and the dark slot that hid her lips is gone.',
@@ -197,7 +198,8 @@ test('a flattened plan is still read as the plan it was: its cues, unknown words
       f.cues.map(([w, e, s]) => [f.words.slice(f.words.indexOf(w), f.words.indexOf(w) + 10), e, s]),
       f.tail
     );
-    assert.ok(r.dropped.some((d) => /word "(informative|inviting)"|is not in the reply/.test(d)) || !/informative|inviting/.test(f.tail));
+    assert.ok(r.dropped.some((d) => /word "inviting"|is not in the reply/.test(d)) || !/inviting/.test(f.tail));
+    assert.ok(!r.dropped.some((d) => /informative/.test(d)), 'informative is read as calm');
   }
 });
 

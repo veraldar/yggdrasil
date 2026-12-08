@@ -8,13 +8,13 @@
  *    "just great": frustrated sarcastic      ← …searched forward from the previous cue; a stance may follow
  *    </feel>
  *
- *  Seven emotions (lib/mood-tags.ts EMOS), three stances (sincere = default, sarcastic, deadpan); any
- *  other line, or a quote that is not in the reply, is dropped and reported. A cue lasts until the next.
+ *  Seven emotions (lib/mood-tags.ts EMOS), three stances (sincere = default, sarcastic, deadpan), and the
+ *  words that mean one of them (EMO_SYNONYMS: "playful" is happy); any other line, or a quote that is not
+ *  in the reply, is dropped and reported. A cue lasts until the next.
  *  Pure module: the chat (strip), the speech deck (parse + place) and the tests share it. */
-import { EMOS, type Emo, type Mood, codeSpans, moodOf, stripMoodTags } from '@/lib/mood-tags';
+import { type Emo, type Mood, type Stance, codeSpans, emoOf, moodOf, stanceOf, stripMoodTags } from '@/lib/mood-tags';
 
-export const STANCES = ['sincere', 'sarcastic', 'deadpan'] as const;
-export type Stance = (typeof STANCES)[number];
+export { STANCES, type Stance } from '@/lib/mood-tags';
 /** a cue on the spoken text: from `charStart` (UTF-16 index into the speech text) on, until the next */
 export type Cue = { charStart: number; emo: Emo; mood: Mood; stance: Stance };
 /** emo null = a stance change only: the feeling keeps the previous cue's emotion */
@@ -153,9 +153,6 @@ export function chatText(text: string, opts: { streaming?: boolean } = {}): stri
   return stripMoodTags(stripFeel(text, opts), opts);
 }
 
-const isEmo = (w: string): w is Emo => (EMOS as readonly string[]).includes(w);
-const isStance = (w: string): w is Stance => (STANCES as readonly string[]).includes(w);
-
 /** the plan's lines; anything that is not `[“words”:] emotion [stance]` is dropped (and named) */
 export function parseFeelBlock(body: string): { lines: PlanLine[]; dropped: string[] } {
   const lines: PlanLine[] = [];
@@ -166,11 +163,17 @@ export function parseFeelBlock(body: string): { lines: PlanLine[]; dropped: stri
     const q = /^["“„«](.+?)["”“»]\s*:?\s*(.*)$/.exec(line);
     const quote = q ? q[1].trim() : null;
     const words = (q ? q[2] : line).toLowerCase().replace(/[,;.]+/g, ' ').split(/\s+/).filter(Boolean);
-    // the first emotion and the first stance count; any other word is dropped (and named): glm writes
-    // "informative", "inviting"… — never spoken, never a cue of its own
-    const emo = words.find(isEmo) ?? null;
-    const stance = words.find(isStance) ?? null;
-    for (const w of words) if (w !== emo && w !== stance) dropped.push(`word "${w}"`);
+    // the first emotion and the first stance count (a synonym is read as its emotion: "informative" is
+    // calm); any other word is dropped (and named): glm writes "inviting"… — never spoken, never a cue
+    let emo: Emo | null = null;
+    let stance: Stance | null = null;
+    for (const w of words) {
+      const e = emoOf(w);
+      const st = stanceOf(w);
+      if (e && !emo) emo = e;
+      else if (st && !stance) stance = st;
+      else dropped.push(`word "${w}"`);
+    }
     if ((!emo && !stance) || (q && !quote)) {
       dropped.push(line);
       continue;
