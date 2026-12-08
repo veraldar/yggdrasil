@@ -11,7 +11,8 @@
 #   FV_THEME       the world the shots wear (default utopia, the owner's; "" = the app default)
 #   FV_OUT         where logs, shots and the stored reply go (default ~/.cache/feel-voice-e2e/<stamp>)
 #   FV_MODE=before capture the look of a brain WITHOUT the fix (bubble + the card's colours over the reply),
-#                  no assertions: the "before" picture (pass the release's brain as BIN)
+#                  no assertions: the "before" picture (pass the release's brain as BIN); FV_REPLY_FILE=<f>
+#                  answers with that text instead (a live reply as stored, to show it as the owner saw it)
 # The verdict is the last line: "== FEEL VOICE: GREEN|RED".
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -68,6 +69,7 @@ echo "== MAIN $SID ($SLUG) · brain :$BRAINP · app :$APPP · door :$DOORP · mo
 cd "$ROOT/branch" || red "no branch dir"
 PW_BASE_URL="http://127.0.0.1:$APPP" FV_BRAIN="http://127.0.0.1:$BRAINP" FV_DOOR="http://127.0.0.1:$DOORP" \
   FV_SESSION="$SID" FV_SLUG="$SLUG" FV_THEME="${FV_THEME-utopia}" FV_SHOTS="$OUT/shots" FV_MODE="${FV_MODE:-gate}" \
+  FV_REPLY_FILE="${FV_REPLY_FILE:-}" \
   timeout 600 npx playwright test -c playwright.feel-voice.config.ts --output="$OUT/pw"
 rc=$?
 echo "== shots + stored reply: $OUT/shots"

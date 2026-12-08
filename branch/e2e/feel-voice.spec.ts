@@ -27,7 +27,8 @@ calm
 "just great": frustrated sarcastic
 "I'll fix": determined
 </feel>`;
-const REPLY = `${WORDS}\n\n${PLAN}`;
+// FV_REPLY_FILE (before mode): answer with that text instead — e.g. a live reply as it was stored
+const REPLY = process.env.FV_REPLY_FILE ? fs.readFileSync(process.env.FV_REPLY_FILE, 'utf8') : `${WORDS}\n\n${PLAN}`;
 
 test.beforeEach(async ({ page }) => {
   if (THEME) await page.addInitScript((t) => localStorage.setItem('theme', t), THEME);
@@ -98,7 +99,7 @@ async function capture(page: Page, name: string, want: { emo: string; stance: st
 async function captureBefore(page: Page) {
   await page.goto(`/session/${SLUG}`);
   if (THEME) await expect(page.locator('html')).toHaveAttribute('data-theme', THEME);
-  await expect(page.getByText('which is just great.', { exact: false }).first()).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText(REPLY.slice(0, 40), { exact: false }).first()).toBeVisible({ timeout: 30_000 });
   await page.screenshot({ path: path.join(SHOTS, 'before-bubble.png') });
   await play(page);
   await expect(deck(page)).toBeVisible({ timeout: 30_000 });
@@ -109,7 +110,7 @@ async function captureBefore(page: Page) {
     const s = await look(page).catch(() => null);
     if (!s) break;
     if (s.word && (!seen.length || seen[seen.length - 1].word !== s.word)) seen.push({ word: s.word, color: s.color, l1: s.l1, emo: s.emo });
-    if (!shot && /^(failed|again|just|great)$/.test(s.word)) {
+    if (!shot && (/^(failed|again|just|great)$/.test(s.word) || (process.env.FV_REPLY_FILE && seen.length > 12))) {
       await page.screenshot({ path: path.join(SHOTS, 'before-card-page.png') });
       await deck(page).screenshot({ path: path.join(SHOTS, 'before-card.png') }).catch(() => {});
       shot = true;
