@@ -2929,8 +2929,20 @@ fn engine_label(name: &str) -> &'static str {
     profiles::ENGINES.iter().find(|(n, _, _)| *n == name).map_or("that engine", |(_, l, _)| l)
 }
 
+/// Can this host run `engine`: the root always (it is this brain), a harness when its program is
+/// installed here. 12-08, the owner's screenshot: loki (a Pi with none of the four programs) offered
+/// Claude Code and Antigravity in its "runs on" — an engine this root cannot start is not offered.
+fn engine_installed(engine: &str) -> bool {
+    match engine {
+        "root" => true,
+        "antigravity" => on_path("agy"),
+        other => on_path(other),
+    }
+}
+
+/// The engines this root offers, in the pickers' order: the root, then each harness installed here.
 pub(crate) fn engines_json(st: &AppState) -> Value {
-    Value::Array(profiles::ENGINES.iter().map(|(n, _, _)| engine_row(st, n)).collect())
+    Value::Array(profiles::ENGINES.iter().filter(|(n, _, _)| engine_installed(n)).map(|(n, _, _)| engine_row(st, n)).collect())
 }
 
 /// `GET /engine` — the engines a session can run on, each with its default model and its choices
@@ -5197,12 +5209,15 @@ fn takeover_transcript(history: &[Value], turn_id: &str) -> String {
     format!("<earlier_conversation>\nThis session ran on another engine until now. Its conversation so far, oldest first:\n\n{}\n</earlier_conversation>\n\n", kept.join("\n\n"))
 }
 
-/// Records which harness/engine + model actually served the turn on the session's card (non-MAIN
-/// sessions only, so MAIN stays card-free). Fallback provenance stays on internal message metadata,
-/// never as user-facing card annotations.
+/// Records which harness/engine + model actually served the turn on the session's card. A MAIN
+/// without a card stays card-free; a MAIN WITH one (its digest wrote it; a joined root's MAIN
+/// reports it home) gets it too — 12-08 loki: its MAIN's card kept glm-5.3-flash from before the
+/// root moved to qwen3.8-27b-uncensored, every report carried it home, and the phone read
+/// "coordinator · glm-5.3-flash" for a MAIN that ran qwen. Fallback provenance stays on internal
+/// message metadata, never as user-facing card annotations.
 fn record_serving_engine(st: &AppState, id: &str, served_engine: &str, served_model: &str) {
     let updated = with_session(st, id, |s| {
-        if is_main_title(s.info["title"].as_str().unwrap_or_default()) {
+        if is_main_title(s.info["title"].as_str().unwrap_or_default()) && !s.info["card"].is_object() {
             return None;
         }
         if !s.info["card"].is_object() {
@@ -10459,6 +10474,68 @@ mod fallback_tests {
 
     fn t(engine: Option<harness::Kind>, model: &str) -> Target {
         Target { engine, model: model.into(), variant: None }
+    }
+
+    /// 12-08 loki: a root offers the engines it can start — the root, and each harness whose program
+    /// is installed on its host. A Pi with none of them offers the root alone (no Claude Code, no
+    /// Antigravity in its "runs on"); a host with all four offers all five, in the pickers' order.
+    #[test]
+    fn a_root_offers_only_the_engines_installed_on_its_host() {
+        use std::os::unix::fs::PermissionsExt;
+        let _g = harness::TEST_PATH_LOCK.blocking_lock();
+        let (st, sdir) = fb_app("http://127.0.0.1:1".into(), profiles::Profiles::load(None), vec!["qwen3.8-27b-uncensored".into()]);
+        let bin = sdir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let orig = std::env::var("PATH").unwrap_or_default();
+        let names = |path: &std::path::Path| {
+            // SAFETY: serialized by harness::TEST_PATH_LOCK
+            unsafe { std::env::set_var("PATH", path) };
+            let v = engines_json(&st);
+            unsafe { std::env::set_var("PATH", &orig) };
+            v.as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+        };
+        // none installed (loki): the root alone, on its own model
+        assert_eq!(names(&bin), ["root"]);
+        assert_eq!(engines_json(&st)[0]["model"], "qwen3.8-27b-uncensored");
+        // a file that is not executable is not a program
+        std::fs::write(bin.join("claude"), "#!/bin/sh\n").unwrap();
+        assert_eq!(names(&bin), ["root"], "claude not executable");
+        // agy alone: Antigravity, under its engine name
+        std::fs::write(bin.join("agy"), "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(bin.join("agy"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(names(&bin), ["root", "antigravity"]);
+        // all four: all five, in order (opencode and Codex still behind the fold)
+        for p in ["claude", "opencode", "codex"] {
+            std::fs::write(bin.join(p), "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(bin.join(p), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert_eq!(names(&bin), ["root", "claude", "antigravity", "opencode", "codex"]);
+        let _ = std::fs::remove_dir_all(&sdir);
+    }
+
+    /// 12-08 loki: its MAIN's card kept glm-5.3-flash (from before the root moved to qwen) because
+    /// a MAIN's card never took what served its turns — and its reports carried that home. A MAIN
+    /// with a card now names what served it; a MAIN without one stays card-free.
+    #[test]
+    fn a_main_card_names_the_model_that_served_it() {
+        let (st, sdir) = fb_app("http://127.0.0.1:1".into(), profiles::Profiles::load(None), vec!["qwen3.8-27b-uncensored".into()]);
+        let main = new_session(&st, "[MAIN]", None, None, None, None)["id"].as_str().unwrap().to_string();
+        let info = |st: &AppState| st.sessions.lock().unwrap()[&main].info.clone();
+        with_session(&st, &main, |s| {
+            s.info.as_object_mut().unwrap().remove("card");
+        });
+        record_serving_engine(&st, &main, "root", "qwen3.8-27b-uncensored");
+        assert!(info(&st)["card"].is_null(), "a card-free MAIN stays card-free: {}", info(&st)["card"]);
+        with_session(&st, &main, |s| s.info["card"] = json!({ "status": "done", "headline": "h", "engine": "root", "model": "glm-5.3-flash" }));
+        record_serving_engine(&st, &main, "root", "qwen3.8-27b-uncensored");
+        let card = info(&st)["card"].clone();
+        assert_eq!((card["engine"].as_str(), card["model"].as_str(), card["status"].as_str()), (Some("root"), Some("qwen3.8-27b-uncensored"), Some("done")));
+        let runs = {
+            let g = st.sessions.lock().unwrap();
+            runs_view(&st, &g[&main], false)
+        };
+        assert_eq!((runs["role"].as_str(), runs["model"].as_str()), (Some("coordinator"), Some("qwen3.8-27b-uncensored")), "{runs}");
+        let _ = std::fs::remove_dir_all(&sdir);
     }
 
     const KEYS: &[&str] = &["claude", "antigravity", "opencode", "codex", "root"];
