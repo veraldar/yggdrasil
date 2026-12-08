@@ -300,7 +300,7 @@ async fn run_remote(st: &AppState, caller: &str, name: &str, input: &Value) -> O
         if brief.trim().is_empty() {
             return Some(err("brief required".into()));
         }
-        if relays_approval(brief) {
+        if relays_unquoted_approval(st, caller, brief) {
             return Some(err(RELAY_REFUSED.into()));
         }
         let hops = crate::roots::hops_here(st, caller) + 1;
@@ -334,7 +334,7 @@ async fn run_remote(st: &AppState, caller: &str, name: &str, input: &Value) -> O
             if msg.trim().is_empty() && input["attach"] != true {
                 return Some(err("message required".into()));
             }
-            if relays_approval(msg) {
+            if relays_unquoted_approval(st, caller, msg) {
                 return Some(err(RELAY_REFUSED.into()));
             }
             let hops = crate::roots::hops_here(st, caller) + 1;
@@ -345,12 +345,12 @@ async fn run_remote(st: &AppState, caller: &str, name: &str, input: &Value) -> O
                 Ok(p) => p,
                 Err(o) => return Some(o),
             };
+            let kept = hand_over(st, caller, &target, msg);
             with_session(st, &target, |s| {
-                mark_working(&mut s.info);
                 s.info["asked_by"] = json!(caller); // a proxy with no parent: its answer goes to the asker
             });
             match crate::peers::send(st, &target, &root, &rid, parts, caller, hops).await {
-                Ok(()) => ok(format!("SENT, NOT DONE YET: id={target} on root {root} reports back when finished. Tell the user it is on its way; never say it is done.")),
+                Ok(()) => ok(format!("SENT, NOT DONE YET: id={target} on root {root} reports back when finished. Tell the user it is on its way; never say it is done.{}", if kept { KEPT_QUESTION } else { "" })),
                 Err(e) => err(e),
             }
         }
@@ -416,6 +416,83 @@ pub(crate) fn mark_working(info: &mut Value) {
     if info["card"]["needs"].is_string() {
         info["card"]["needs"] = json!("");
     }
+    if let Some(c) = info["card"].as_object_mut() {
+        for k in ["needs_at", "asked_at", "answered_without_owner"] {
+            c.remove(k);
+        }
+    }
+}
+
+/// RY (eval 12-08): a session's QUESTION for the user stays the user's. `send()` → `mark_working`
+/// cleared it on ANY send, so MAIN's own "YES" erased Thor's owner-held question from its card
+/// (#4749) and nobody asked the owner. A coordinator's send to a session whose card holds a
+/// question keeps it unless the send QUOTES an owner message written after the question was
+/// asked (the owner's literal words, in quotes); the card then carries
+/// `answered_without_owner`, and the next wake says so. Returns whether it was kept.
+fn hand_over(st: &AppState, caller: &str, target: &str, message: &str) -> bool {
+    let keep = {
+        let sessions = st.sessions.lock().unwrap();
+        let (Some(t), Some(door)) = (sessions.get(target), sessions.get(caller)) else { return false };
+        let card = &t.info["card"];
+        let q = card["needs"].as_str().unwrap_or_default();
+        let since = card["needs_at"].as_u64().or(card["updated"].as_u64()).unwrap_or(0);
+        !q.is_empty() && q != WAKE_BUDGET_NEEDS && crate::profile_name_of(st, &door.info) == "coordinator" && !quotes_owner(&door.messages, message, since)
+    };
+    let by = st.sessions.lock().unwrap().get(caller).map(title_of).unwrap_or_default();
+    with_session(st, target, |s| {
+        if is_archived(s) {
+            s.info["archived"] = json!(false);
+        }
+        let card = s.info["card"].clone();
+        mark_working(&mut s.info);
+        if keep {
+            for k in ["needs", "asked_at"] {
+                if !card[k].is_null() {
+                    s.info["card"][k] = card[k].clone();
+                }
+            }
+            // the question's own time (an older card has none: its last report's), never this send's
+            s.info["card"]["needs_at"] = card["needs_at"].as_u64().or(card["updated"].as_u64()).map_or(Value::Null, |t| json!(t));
+            s.info["card"]["answered_without_owner"] = json!({ "at": now_ms(), "by": by });
+        }
+    });
+    if keep {
+        eprintln!("TREE owner question kept on {target}: {caller} answered it without quoting the owner");
+    }
+    keep
+}
+
+/// The tool's word to the coordinator when `hand_over` kept the question.
+const KEPT_QUESTION: &str = " Its QUESTION for the user stays open: your message quotes no answer the user gave after it was asked. Put the question to the user; send their own words, in quotes, once they answer.";
+
+/// Does `message` quote the owner: a span in quotes (\"…\", “…”, «…») or a `> ` line that is part of
+/// an owner message (`asks::is_owner_turn`) written after `since`?
+pub(crate) fn quotes_owner(door_messages: &[Value], message: &str, since: u64) -> bool {
+    let norm = |t: &str| t.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
+    let owner: Vec<String> = door_messages
+        .iter()
+        .filter(|m| crate::asks::is_owner_turn(m) && m["info"]["time"]["created"].as_u64().unwrap_or(0) > since)
+        .map(|m| norm(&message_text(m)))
+        .collect();
+    if owner.is_empty() {
+        return false;
+    }
+    let mut spans: Vec<String> = Vec::new();
+    for (open, close) in [('"', '"'), ('“', '”'), ('«', '»')] {
+        let mut rest = message;
+        while let Some(i) = rest.find(open) {
+            let after = &rest[i + open.len_utf8()..];
+            let Some(j) = after.find(close) else { break };
+            spans.push(after[..j].to_string());
+            rest = &after[j + close.len_utf8()..];
+        }
+    }
+    spans.extend(message.lines().filter_map(|l| l.trim_start().strip_prefix('>')).map(String::from));
+    spans
+        .iter()
+        .map(|sp| norm(sp).trim_matches(|c: char| c.is_whitespace() || ".,;:!?…".contains(c)).to_string())
+        .filter(|sp| sp.chars().count() >= 2)
+        .any(|sp| owner.iter().any(|o| o.contains(&sp)))
 }
 
 /// The other root's turn ended (`session.idle`): a proxy card still saying `working` becomes
@@ -459,7 +536,14 @@ pub(crate) fn card_line(st: &AppState, id: &str, s: &Session, indent: usize) -> 
     let status = status_word(s, running);
     let head = card["headline"].as_str().or(card["summary"].as_str()).or(card["brief"].as_str()).unwrap_or_default();
     // a session at work again asks nothing until its next report says so
-    let needs = card["needs"].as_str().filter(|n| !n.is_empty() && !running).map(|n| format!(" NEEDS: {}", one_line(n, 160))).unwrap_or_default();
+    // RZ (eval 12-08): a question already put to the user says so (MAIN asked the owner to
+    // power-cycle a Pi six times off one NEEDS line); RY: one MAIN answered itself says that
+    let note = match (card["answered_without_owner"]["at"].as_u64(), card["asked_at"].as_u64()) {
+        (Some(at), _) => format!(" (MAIN answered this without the owner at {}: still theirs)", crate::usage::short_time(at)),
+        (None, Some(at)) => format!(" (already put to the user at {})", crate::usage::short_time(at)),
+        _ => String::new(),
+    };
+    let needs = card["needs"].as_str().filter(|n| !n.is_empty() && !running).map(|n| format!(" NEEDS: {}{note}", one_line(n, 160))).unwrap_or_default();
     // where it runs (a proxy: on that root) or who asked for it (a session another root started here)
     let on = s.info["remote"]["root"].as_str().map(|r| format!(" on {r}"))
         .or_else(|| s.info["report_to"]["root"].as_str().map(|r| format!(" for root {r}")))
@@ -543,7 +627,7 @@ fn with_files(st: &AppState, caller: &str, input: &Value, text: &str) -> Result<
 
 fn start(st: &AppState, caller: &str, input: &Value) -> Out {
     let Some(brief) = input["brief"].as_str().filter(|b| !b.trim().is_empty()) else { return err("brief required".into()) };
-    if relays_approval(brief) {
+    if relays_unquoted_approval(st, caller, brief) {
         return err(RELAY_REFUSED.into());
     }
     let raw = input["agent"].as_str().or(input["profile"].as_str()).unwrap_or("build").trim();
@@ -691,7 +775,12 @@ pub(crate) const RELAY_REFUSED: &str = "never pass on the user's approval second
 /// yes\"" — the rest bug reports, specs and policy lines MAIN then had to paraphrase, against its
 /// own prompt's "relay exactly their own words").
 pub(crate) fn relays_approval(m: &str) -> bool {
-    let m = m.to_lowercase();
+    let low = m.to_lowercase();
+    grants(&low) || labels_a_grant(&low)
+}
+
+/// The grant phrases (12-03 replay: only phrases that grant, plus "approves:" / "approval:").
+fn grants(m: &str) -> bool {
     // "approves:" / "approval:" introduce the grant ("The owner approves: deploy it"); without the
     // colon the words describe ("the owner approves from the phone", "if the user approves")
     ["the user said yes", "the owner said yes", "the owner has approved", "the user has approved", "on the owner's say-so",
@@ -699,6 +788,45 @@ pub(crate) fn relays_approval(m: &str) -> bool {
         "owner's approval:", "user's approval:"]
         .iter()
         .any(|w| m.contains(w))
+}
+
+/// SA (eval 12-08): "New refresh round, owner-approved" (#4803) — a label that grants. The eval's
+/// rule: "owner-approved" never appears in a brief unless his words follow it, so a sender lets it
+/// through only with a quote of a real owner message (`relays_unquoted_approval`).
+fn labels_a_grant(m: &str) -> bool {
+    ["owner-approved", "user-approved", "approved by the owner", "approved by the user"].iter().any(|w| m.contains(w))
+        || ["owner approved", "user approved"].iter().any(|w| states_a_grant(m, w))
+}
+
+/// "the owner approved X" states a grant; "has the owner approved it?", "if the owner approved",
+/// "until the user approved" ask or wait for one.
+fn states_a_grant(m: &str, phrase: &str) -> bool {
+    const ASKS: &[&str] = &["has", "have", "if", "whether", "once", "until", "unless", "before", "when", "after"];
+    m.match_indices(phrase).any(|(i, _)| {
+        let before: Vec<&str> = m[..i].split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+        let k = before.len();
+        let word = |back: usize| if k >= back { before[k - back] } else { "" };
+        // "<ask> the owner approved", "<ask> owner approved"
+        !(ASKS.contains(&word(1)) || (word(1) == "the" && ASKS.contains(&word(2))))
+    })
+}
+
+/// The sender's check (a brief, a send to another root or a terminal): a grant phrase, or an
+/// "owner-approved" label with none of the owner's own words quoted after it — checked against the
+/// owner's messages in the caller's own record (MAIN's), so its own text never passes as his.
+pub(crate) fn relays_unquoted_approval(st: &AppState, caller: &str, m: &str) -> bool {
+    let low = m.to_lowercase();
+    if grants(&low) {
+        return true;
+    }
+    labels_a_grant(&low) && !st.sessions.lock().unwrap().get(caller).is_some_and(|s| quotes_owner(&s.messages, m, 0))
+}
+
+/// The receiving root's check on another root's message: that root's brain checked the quote
+/// against its owner's messages; here only a quote's presence can be seen.
+pub(crate) fn relays_approval_from_peer(m: &str) -> bool {
+    let low = m.to_lowercase();
+    grants(&low) || (labels_a_grant(&low) && !["\"", "“", "«"].iter().any(|q| m.contains(q)) && !m.lines().any(|l| l.trim_start().starts_with('>')))
 }
 
 fn send(st: &AppState, caller: &str, input: &Value) -> Out {
@@ -713,12 +841,7 @@ fn send(st: &AppState, caller: &str, input: &Value) -> Out {
         Err(o) => return o,
     };
     let busy = st.running.lock().unwrap().contains_key(&target);
-    with_session(st, &target, |s| {
-        if is_archived(s) {
-            s.info["archived"] = json!(false);
-        }
-        mark_working(&mut s.info);
-    });
+    let kept = hand_over(st, caller, &target, message);
     let from = crate::sender_here(st, caller);
     let person = person_looking_in(st, Some(&from), false);
     let turn = Turn { parts, modality: None, auto_turn: false, internal: false, origin: Some(caller.to_string()), completes: None, from: Some(from), digest_hint: None };
@@ -728,8 +851,9 @@ fn send(st: &AppState, caller: &str, input: &Value) -> Out {
                 refill_wakes(st, &target, by);
             }
             ok(format!(
-            "SENT, NOT DONE YET: \"{title}\" (id={target}){} has your instruction and reports back when finished. Tell the user it is on its way (→ {title}); never say it is done.",
-            if busy { ", queued behind its current work" } else { "" }
+            "SENT, NOT DONE YET: \"{title}\" (id={target}){} has your instruction and reports back when finished. Tell the user it is on its way (→ {title}); never say it is done.{}",
+            if busy { ", queued behind its current work" } else { "" },
+            if kept { KEPT_QUESTION } else { "" }
             ))
         }
         Err(e) => err(format!("send failed ({:?})", e.status())),
@@ -1205,7 +1329,7 @@ async fn digest(st: &AppState, sid: &str, f: &Facts) -> Value {
     let mut ev = json!({
         "id": new_id("evt"), "at": now_ms(), "from": sid, "title": f.title, "profile": f.profile,
         "status": status, "headline": headline, "summary": summary, "needs": needs, "relevance": relevance,
-        "body": clip(&f.reply, 2500), "delivered": false,
+        "body": clip(&f.reply, 2500), "body_chars": f.reply.chars().count(), "delivered": false,
     });
     if !links.is_empty() {
         ev["links"] = json!(links);
@@ -1225,8 +1349,23 @@ fn write_card(st: &AppState, sid: &str, ev: &Value) {
         if !card.is_object() {
             *card = json!({});
         }
+        let before = card["needs"].as_str().unwrap_or_default().to_string();
         for k in ["status", "headline", "summary", "needs"] {
             card[k] = ev[k].clone();
+        }
+        // when the question was asked (RY/RZ): a new or no question drops the old one's stamps
+        let now_q = card["needs"].as_str().unwrap_or_default().to_string();
+        if now_q != before || now_q.is_empty() {
+            if let Some(c) = card.as_object_mut() {
+                for k in ["needs_at", "asked_at", "answered_without_owner"] {
+                    c.remove(k);
+                }
+            }
+            if !now_q.is_empty() {
+                card["needs_at"] = json!(now_ms());
+            }
+        } else if let Some(a) = ev["answered_without_owner"].as_object() {
+            card["answered_without_owner"] = json!(a);
         }
         for k in ["engine", "model"] {
             if !ev[k].is_null() {
@@ -1314,6 +1453,24 @@ pub fn accept_report(st: &AppState, proxy: &str, mut ev: Value) -> bool {
     true
 }
 
+/// RY (eval 12-08): the report after MAIN answered a session's QUESTION without the owner still
+/// carries that question — unless the owner wrote to the session since, or the session asks a
+/// new one. Its wake says MAIN answered it without the owner (`door_wake_text`).
+fn keep_owner_question(st: &AppState, sid: &str, ev: &mut Value) {
+    let sessions = st.sessions.lock().unwrap();
+    let Some(s) = sessions.get(sid) else { return };
+    let card = &s.info["card"];
+    let (Some(flag), Some(q)) = (card["answered_without_owner"].as_object(), card["needs"].as_str().filter(|q| !q.is_empty())) else { return };
+    let since = card["needs_at"].as_u64().unwrap_or(0);
+    let owner_since = s.messages.iter().any(|m| crate::asks::is_owner_turn(m) && m["info"]["time"]["created"].as_u64().unwrap_or(0) > since);
+    if owner_since || ev["needs"].as_str().is_some_and(|n| !n.is_empty()) {
+        return;
+    }
+    ev["needs"] = json!(q);
+    ev["answered_without_owner"] = json!(flag);
+    ev["relevance"] = json!("needs_you");
+}
+
 /// RH at load: a question a card holds that its session never asked — the reply it was filed for
 /// has no `QUESTION:` line — is one the digest made up; it leaves the card (MAIN's own still said
 /// "keep or revert the broken-vs-new rule?"). RL: a blocked card too (12-05 "claim on your phone").
@@ -1321,6 +1478,10 @@ pub fn accept_report(st: &AppState, proxy: &str, mut ev: Value) -> bool {
 pub(crate) fn drop_invented_needs(s: &mut Session) -> bool {
     let card = &s.info["card"];
     if !card["needs"].as_str().is_some_and(|n| !n.is_empty()) || card["needs"] == WAKE_BUDGET_NEEDS {
+        return false;
+    }
+    // RY: a question MAIN answered without the owner is kept on purpose, asked or not
+    if card["answered_without_owner"].is_object() {
         return false;
     }
     let last = s.messages.iter().rev().find(|m| m["info"]["role"] == "assistant" && m["info"]["time"]["completed"].is_number());
@@ -1391,6 +1552,7 @@ pub fn on_turn_end_to(st: &AppState, sid: &str, targets: Vec<Target>, forced: bo
             }
         });
         let mut ev = digest(&st, &sid, &f).await;
+        keep_owner_question(&st, &sid, &mut ev);
         write_card(&st, &sid, &ev);
         // L6: the hop count rides with the report, so the wake it causes keeps counting
         let hops = crate::roots::hops_here(&st, &sid);
@@ -1679,6 +1841,7 @@ fn wake(st: &AppState, parent: &str) {
     }
     if door {
         mark_repeat_asks(st, parent, &mut events);
+        stamp_put_to_user(st, &events);
     }
     let text = if door { door_wake_text(&events) } else { lead_wake_text(&events) };
     // L6: the wake carries the highest hop count of what it reports
@@ -1712,12 +1875,29 @@ fn wake(st: &AppState, parent: &str) {
 /// RL (eval 12-06): a question the door was already given — the same session's same `needs`, in
 /// a report delivered before — is no new ask: the wake shows it, but does not make MAIN put it
 /// to the user again (12-05: one lead's waiting state reached the owner ten times).
+///
+/// RT (eval 12-07/12-08): a RESULT the door was already told — a `done` or `failed` from a
+/// session whose last report it was given had the same status, and the owner has written nothing
+/// since — is `told_before`: one forced answer per change of state. (12-06 night: the Hub session
+/// filed `done` six times in 17 minutes and each forced a message to a sleeping owner; 12-08: 12
+/// forced `(quiet)` retries in one window.)
 fn mark_repeat_asks(st: &AppState, parent: &str, events: &mut [Value]) {
     let sessions = st.sessions.lock().unwrap();
     let Some(s) = sessions.get(parent) else { return };
+    let owner_since = |t: u64| s.messages.iter().any(|m| crate::asks::is_owner_turn(m) && m["info"]["time"]["created"].as_u64().unwrap_or(0) > t);
     for e in events.iter_mut() {
-        let Some(n) = e["needs"].as_str().filter(|n| !n.is_empty()) else { continue };
         let at = e["at"].as_u64().unwrap_or(u64::MAX);
+        if matches!(e["status"].as_str(), Some("done" | "failed")) {
+            let last = s
+                .inbox
+                .iter()
+                .filter(|o| o["id"] != e["id"] && o["delivered"] == true && o["from"] == e["from"] && o["at"].as_u64().unwrap_or(u64::MAX) < at)
+                .max_by_key(|o| o["at"].as_u64().unwrap_or(0));
+            if last.is_some_and(|o| o["status"] == e["status"] && !owner_since(o["at"].as_u64().unwrap_or(0))) {
+                e["told_before"] = json!(true);
+            }
+        }
+        let Some(n) = e["needs"].as_str().filter(|n| !n.is_empty()) else { continue };
         let before = s.inbox.iter().any(|o| {
             o["id"] != e["id"] && o["delivered"] == true && o["from"] == e["from"] && o["needs"].as_str() == Some(n) && o["at"].as_u64().unwrap_or(u64::MAX) < at
         });
@@ -1727,12 +1907,52 @@ fn mark_repeat_asks(st: &AppState, parent: &str, events: &mut [Value]) {
     }
 }
 
-/// A report that makes the door answer: a result (done, failed), or a question its session asked
-/// (a `QUESTION:` line: `needs`) that the door was not given before. A stalled or blocked card with
-/// no question of its own offers (quiet) (RL, eval 12-06: MAIN's (quiet) was refused five times
-/// for a lead that only waited on its own timer and on the owner).
+/// A report that makes the door answer: a result (done, failed) it was not told before (RT), or a
+/// question its session asked (a `QUESTION:` line: `needs`) that the door was not given before,
+/// or one MAIN answered without the owner that the door was not yet told about (RY). A stalled or
+/// blocked card with no question of its own offers (quiet) (RL, eval 12-06: MAIN's (quiet) was
+/// refused five times for a lead that only waited on its own timer and on the owner). A watcher's
+/// routine "✓" line is no result to force (RT).
 fn makes_door_answer(e: &Value) -> bool {
-    matches!(e["status"].as_str(), Some("done" | "failed")) || (e["needs"].as_str().is_some_and(|n| !n.is_empty()) && e["asked_before"] != true)
+    let result = matches!(e["status"].as_str(), Some("done" | "failed")) && e["told_before"] != true && !routine_check_line(e);
+    let question = e["needs"].as_str().is_some_and(|n| !n.is_empty()) && e["asked_before"] != true;
+    result || question || answered_untold(e)
+}
+
+/// An automation's "✓ …" report (the trunk watcher's "✓ release 2331"): routine, never forced.
+fn routine_check_line(e: &Value) -> bool {
+    e["from"] == "external" && [&e["body"], &e["title"]].iter().any(|v| v.as_str().is_some_and(|t| t.trim_start().starts_with('✓')))
+}
+
+/// A question MAIN answered without the owner whose wake has not said so yet.
+fn answered_untold(e: &Value) -> bool {
+    e["answered_without_owner"].is_object() && e["answered_without_owner"]["told_at"].is_null()
+}
+
+/// What a door wake hands MAIN to put to the user, stamped on the asking session's card: its
+/// question `asked_at` (RZ: `card_line` says "already put to the user at HH:MM"), and a question
+/// MAIN answered without the owner `told_at` (RY: said once, not on every report after).
+fn stamp_put_to_user(st: &AppState, events: &[Value]) {
+    let now = now_ms();
+    for e in events {
+        let (Some(from), Some(n)) = (e["from"].as_str().filter(|f| *f != "external"), e["needs"].as_str().filter(|n| !n.is_empty())) else { continue };
+        let fresh = e["asked_before"] != true || answered_untold(e);
+        if !fresh {
+            continue;
+        }
+        with_session(st, from, |s| {
+            let card = &mut s.info["card"];
+            if card["needs"].as_str() != Some(n) {
+                return;
+            }
+            if card["asked_at"].is_null() {
+                card["asked_at"] = json!(now);
+            }
+            if answered_untold(e) && card["answered_without_owner"].is_object() {
+                card["answered_without_owner"]["told_at"] = json!(now);
+            }
+        });
+    }
 }
 
 /// C5, a wake cut by a restart (lead 11-19): its text is never sent again — at 20:58 that handed
@@ -1796,6 +2016,9 @@ pub(crate) fn refile_cut_wake(st: &AppState, parent: &str, wake: &Value) -> usiz
     back.len()
 }
 
+/// How much of a report's body a door wake carries (C6); a longer one is marked cut (RX).
+const WAKE_REPORT_CHARS: usize = 1000;
+
 /// How a door wake that carries an outcome ends — no (quiet) offered; the run loop retries a
 /// (quiet) answer to it once.
 pub const OUTCOME_ASK: &str = "Finished or failed work, or a session's new question above, is what the user is waiting for: tell them now — the result and its evidence, or the question with the session's suggestion, in one to four sentences.";
@@ -1833,16 +2056,23 @@ pub(crate) fn digest_hint_of(events: &[Value]) -> String {
 fn door_wake_text(events: &[Value]) -> String {
     let mut t = String::from("[inbox] Reports from your sessions since the user last heard from you:\n");
     for e in events {
+        let question = e["needs"].as_str().filter(|n| !n.is_empty()).map(|n| {
+            if answered_untold(e) {
+                let at = e["answered_without_owner"]["at"].as_u64().map(crate::usage::short_time).unwrap_or_default();
+                format!(" — QUESTION for the user (MAIN answered this without the owner at {at}; it is still theirs: put it to them): {n}")
+            } else if e["asked_before"] == true {
+                format!(" — QUESTION for the user (already put to them): {n}")
+            } else {
+                format!(" — QUESTION for the user: {n}")
+            }
+        });
         t.push_str(&format!(
-            "- \"{}\" ({}): {}{} (id={})\n",
+            "- \"{}\" ({}{}): {}{} (id={})\n",
             e["title"].as_str().unwrap_or("?"),
             e["status"].as_str().unwrap_or("?"),
+            if e["told_before"] == true { ", told before" } else { "" },
             e["headline"].as_str().unwrap_or_default(),
-            e["needs"]
-                .as_str()
-                .filter(|n| !n.is_empty())
-                .map(|n| if e["asked_before"] == true { format!(" — QUESTION for the user (already put to them): {n}") } else { format!(" — QUESTION for the user: {n}") })
-                .unwrap_or_default(),
+            question.unwrap_or_default(),
             e["from"].as_str().unwrap_or("?"),
         ));
         if let Some(s) = e["summary"].as_str().filter(|s| !s.is_empty()) {
@@ -1851,10 +2081,18 @@ fn door_wake_text(events: &[Value]) -> String {
         // C6: the outcome's body rides the wake (≤1000 chars), so MAIN can tell the user the
         // result without a session_read round-trip. The wake text is frozen at creation, so the
         // cache law holds.
+        // RX (eval 12-08): a cut report says so — the 12-07 evaluation's routing list sat past the
+        // 1000th character and MAIN routed only what it saw ("cut: 1000/2855 chars")
         if matches!(e["status"].as_str(), Some("done" | "failed" | "blocked")) {
-            let body = one_line(e["body"].as_str().unwrap_or_default(), 1000);
+            let full = one_line(e["body"].as_str().unwrap_or_default(), usize::MAX);
+            let body = one_line(&full, WAKE_REPORT_CHARS);
             if !body.is_empty() {
-                t.push_str(&format!("  report: {body}\n"));
+                let total = e["body_chars"].as_u64().map(|n| n as usize).unwrap_or(0).max(full.chars().count());
+                if total > WAKE_REPORT_CHARS {
+                    t.push_str(&format!("  report (cut: {WAKE_REPORT_CHARS}/{total} chars — session_read id={} for the rest): {body}\n", e["from"].as_str().unwrap_or("?")));
+                } else {
+                    t.push_str(&format!("  report: {body}\n"));
+                }
             }
         }
         // RF: the files it handed over, each a link the user can open (a report's body may be cut)
@@ -1867,7 +2105,7 @@ fn door_wake_text(events: &[Value]) -> String {
     // (11-13: a MAIN whose history held a run of quiet replies kept answering a finished build with it)
     if events.iter().any(makes_door_answer) {
         t.push_str(OUTCOME_ASK);
-    } else if events.iter().any(|e| e["links"].as_array().is_some_and(|l| !l.is_empty())) {
+    } else if events.iter().any(|e| e["told_before"] != true && e["links"].as_array().is_some_and(|l| !l.is_empty())) {
         t.push_str(LINK_ASK);
     } else if events.iter().any(|e| matches!(e["status"].as_str(), Some("stalled" | "blocked"))) {
         t.push_str("A session above stopped without asking anything new: send it what it waits for, or ask it to finish. Tell the user only what they must act on, or reply exactly (quiet).");
@@ -1935,7 +2173,9 @@ pub(crate) fn inbox_line(e: &Value) -> String {
 
 /// The door's owner turn takes every undelivered event as frozen `[inbox]` lines.
 pub fn owner_inbox_lines(st: &AppState, sid: &str) -> Vec<String> {
-    take_events(st, sid, false).iter().map(inbox_line).collect()
+    let events = take_events(st, sid, false);
+    stamp_put_to_user(st, &events);
+    events.iter().map(inbox_line).collect()
 }
 
 /// G1 (TRAP 1): the read-only twin of `owner_inbox_lines` for the context preview — the same
@@ -2156,7 +2396,7 @@ async fn run_terminal(st: &AppState, caller: &str, name: &str, input: &Value) ->
                 return None;
             }
             if let Some((kind, id)) = term_id(key) {
-                if relays_approval(message) {
+                if relays_unquoted_approval(st, caller, message) {
                     return Some(err(RELAY_REFUSED.into()));
                 }
                 // open in a terminal right now (tmux / background / a plain terminal): the user's own
@@ -3009,6 +3249,182 @@ mod tests {
         // ... and so does the line the owner's own turn carries, should it take the report first
         assert!(inbox_line(&got[0]).ends_with(" — links: /api/artifact/onboarding-target-wireframe.html"), "{}", inbox_line(&got[0]));
         let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+    }
+
+    /// SA (eval 12-08): "owner-approved" in a brief (#4803) is a relayed grant; the shapes MAIN
+    /// uses to only name or quote the owner stay allowed.
+    #[test]
+    fn owner_approved_labels_are_relayed_grants() {
+        for grant in [
+            "New refresh round, owner-approved (they flagged the \"not up to date\" badges). Same procedure as your last run.",
+            "Owner approved: refresh lab, debian-box and thor now.",
+            "This was approved by the owner at 21:36 — build slice 1.",
+            "Approved by the user: ship it.",
+            "User-approved release, go.",
+            "the owner approved the rollback",
+        ] {
+            assert!(relays_approval(grant), "a relayed grant is refused: {grant}");
+        }
+        for plain in [
+            "Ask the owner whether the rollback is approved; do not act before.",
+            "Wait for an owner approval on the phone, then report.",
+            "Has the owner approved it? Put that to them as a QUESTION: line.",
+            "List what needs owner approval before the release.",
+        ] {
+            assert!(!relays_approval(plain), "no grant: {plain}");
+        }
+    }
+
+    fn owner_msg(text: &str, at: u64) -> Value {
+        let mut m = crate::make_message("main", "user", vec![text_part(text)]);
+        m["info"]["time"]["created"] = json!(at);
+        m["info"]["meta"] = json!({ "key": "k_owner" });
+        m
+    }
+
+    /// RY: what counts as quoting the owner — his own words, in quotes or a `> ` line, from a
+    /// message written after the question; never MAIN's paraphrase, a session's words, or an older yes.
+    #[test]
+    fn quoting_the_owner_needs_his_later_words() {
+        let mut from_main = crate::make_message("main", "user", vec![text_part("yes re-pin it")]);
+        from_main["info"]["meta"] = json!({ "from": { "session": "ses_x", "title": "lead" } });
+        let msgs = vec![owner_msg("go ahead with the old re-pin", 100), owner_msg("yes, re-pin THOR tonight but keep the backup", 300), from_main];
+        assert!(quotes_owner(&msgs, "The owner: \"yes, re-pin THOR tonight but keep the backup\" — go.", 200));
+        assert!(quotes_owner(&msgs, "Owner's answer: “re-pin THOR tonight”", 200), "a part of his message, in curly quotes");
+        assert!(quotes_owner(&msgs, "From the owner:\n> yes, re-pin THOR tonight\nProceed.", 200), "a quote line");
+        assert!(!quotes_owner(&msgs, "YES — re-pin THOR tonight, the owner agrees.", 200), "a paraphrase quotes nothing");
+        assert!(!quotes_owner(&msgs, "The owner said \"go ahead with the old re-pin\".", 200), "his words from before the question");
+        assert!(!quotes_owner(&msgs, "\"yes re-pin it\"", 200), "a session's words are not his");
+        assert!(!quotes_owner(&msgs, "\"y\"", 200), "one letter is no quote");
+    }
+
+    /// RY (eval 12-08): MAIN's own YES to an owner-held question (#4749) keeps the question on the
+    /// card; the session's next report still carries it, the wake says MAIN answered it without the
+    /// owner and makes MAIN put it to him — once; the owner's quoted answer settles it.
+    #[tokio::test]
+    async fn an_owner_question_answered_by_main_stays_open() {
+        let st = tree_state("ry-keep");
+        let asked = now_ms() - 600_000;
+        {
+            let mut m = st.sessions.lock().unwrap();
+            let (k, mut main) = sess("main", "[MAIN]", None, json!({}));
+            main.info["agent"] = json!("coordinator");
+            m.insert(k, main);
+            let (k, mut thor) = sess("thor", "THOR prereg", Some("main"), json!({ "status": "blocked", "needs": "Re-pin THOR's preregistration? I suggest yes", "needs_at": asked, "updated": asked }));
+            thor.info["agent"] = json!("lead");
+            m.insert(k, thor);
+        }
+        let kept = hand_over(&st, "main", "thor", "YES — re-pin it, that's my call as coordinator.");
+        assert!(kept);
+        let card = |st: &AppState| st.sessions.lock().unwrap()["thor"].info["card"].clone();
+        assert_eq!((card(&st)["needs"].as_str(), card(&st)["needs_at"].as_u64()), (Some("Re-pin THOR's preregistration? I suggest yes"), Some(asked)));
+        // the session's next turn asks nothing new: its report still carries the owner's question
+        let mut ev = json!({ "id": "e1", "at": now_ms(), "from": "thor", "title": "THOR prereg", "status": "done", "headline": "re-pinned", "needs": "", "relevance": "worth_knowing", "delivered": false });
+        keep_owner_question(&st, "thor", &mut ev);
+        assert_eq!((ev["needs"].as_str(), ev["relevance"].as_str()), (Some("Re-pin THOR's preregistration? I suggest yes"), Some("needs_you")), "{ev}");
+        write_card(&st, "thor", &ev);
+        assert!(card(&st)["answered_without_owner"].is_object() && card(&st)["needs_at"].as_u64() == Some(asked), "{}", card(&st));
+        let mut wake = vec![ev.clone()];
+        wake[0]["asked_before"] = json!(true); // the same question was in an earlier wake
+        let t = door_wake_text(&wake);
+        assert!(t.contains("MAIN answered this without the owner at") && t.contains(OUTCOME_ASK), "{t}");
+        stamp_put_to_user(&st, &wake);
+        assert!(card(&st)["answered_without_owner"]["told_at"].is_u64() && card(&st)["asked_at"].is_u64());
+        // the next report carries it again, but the wake said it once: no second forced answer
+        let mut ev2 = json!({ "id": "e2", "at": now_ms(), "from": "thor", "title": "THOR prereg", "status": "working", "headline": "waits", "needs": "", "relevance": "routine", "delivered": false });
+        keep_owner_question(&st, "thor", &mut ev2);
+        ev2["asked_before"] = json!(true);
+        assert!(!makes_door_answer(&ev2), "{ev2}");
+        // the owner answers in MAIN's chat and MAIN quotes him: the question is settled
+        st.sessions.lock().unwrap().get_mut("main").unwrap().messages.push(owner_msg("ok re-pin it, keep the old file", now_ms()));
+        assert!(!hand_over(&st, "main", "thor", "The owner: \"ok re-pin it, keep the old file\"."));
+        assert_eq!(card(&st)["needs"], "");
+        assert!(card(&st)["answered_without_owner"].is_null());
+        // a lead's answer to its own sub-session is not checked (the rule is the door's)
+        with_session(&st, "thor", |s| s.info["card"]["needs"] = json!("which port?"));
+        assert!(!hand_over(&st, "thor", "thor", "8080"));
+        let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+    }
+
+    /// RZ (eval 12-08): a question the door was given reads "(already put to the user at HH:MM)"
+    /// on every later [tree] line; a new question starts clean.
+    #[test]
+    fn a_question_put_to_the_user_says_so_on_its_card_line() {
+        let st = tree_state("rz-asked");
+        {
+            let mut m = st.sessions.lock().unwrap();
+            let (k, main) = sess("main", "[MAIN]", None, json!({}));
+            m.insert(k, main);
+            let (k, s) = sess("loki", "Loki raspi", Some("main"), json!({ "status": "blocked", "headline": "off the network" }));
+            m.insert(k, s);
+        }
+        let ev = json!({ "id": "e1", "at": now_ms(), "from": "loki", "title": "Loki raspi", "status": "blocked", "headline": "off the network", "needs": "Power-cycle raspi1? I suggest yes", "relevance": "needs_you", "delivered": false });
+        write_card(&st, "loki", &ev);
+        let line = |st: &AppState| {
+            let s = st.sessions.lock().unwrap()["loki"].clone();
+            card_line(st, "loki", &s, 0)
+        };
+        assert!(line(&st).contains("NEEDS: Power-cycle raspi1? I suggest yes (id=") || !line(&st).contains("already put"), "{}", line(&st));
+        stamp_put_to_user(&st, &[ev.clone()]);
+        let at = crate::usage::short_time(st.sessions.lock().unwrap()["loki"].info["card"]["asked_at"].as_u64().unwrap());
+        assert!(line(&st).contains(&format!("NEEDS: Power-cycle raspi1? I suggest yes (already put to the user at {at})")), "{}", line(&st));
+        // the same question reported again keeps its first time; a new one starts clean
+        write_card(&st, "loki", &ev);
+        assert!(line(&st).contains("already put to the user"), "{}", line(&st));
+        let mut new_q = ev.clone();
+        new_q["needs"] = json!("Try mDNS first? I suggest yes");
+        write_card(&st, "loki", &new_q);
+        assert!(line(&st).contains("NEEDS: Try mDNS first?") && !line(&st).contains("already put"), "{}", line(&st));
+        let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+    }
+
+    /// RT (eval 12-07/12-08): one forced answer per change of state. A second `done` from the same
+    /// session, with no owner message since the first was given, offers (quiet); after the owner
+    /// spoke, or after another status, it forces again; a watcher's "✓" line never forces.
+    #[test]
+    fn a_result_told_before_offers_quiet() {
+        let st = tree_state("rt-once");
+        let ev = |id: &str, at: u64, status: &str, delivered: bool| {
+            json!({"id": id, "at": at, "from": "ses_hub", "title": "Hub root on Mac", "status": status, "headline": "Mac hub done", "needs": "", "relevance": "worth_knowing", "delivered": delivered})
+        };
+        {
+            let mut m = st.sessions.lock().unwrap();
+            let (k, mut main) = sess("main", "[MAIN]", None, json!({}));
+            main.inbox = vec![ev("e1", 100, "done", true), ev("e2", 200, "done", true)];
+            m.insert(k, main);
+        }
+        let mut events = vec![ev("e2", 200, "done", true)];
+        mark_repeat_asks(&st, "main", &mut events);
+        assert_eq!(events[0]["told_before"], true);
+        let t = door_wake_text(&events);
+        assert!(!t.contains(OUTCOME_ASK) && t.contains("(quiet)") && t.contains("(done, told before)"), "{t}");
+        // a change of state forces again
+        let mut failed = vec![ev("e3", 300, "failed", true)];
+        mark_repeat_asks(&st, "main", &mut failed);
+        assert!(failed[0]["told_before"].is_null() && door_wake_text(&failed).contains(OUTCOME_ASK));
+        // the owner wrote since the first done: the next done is news again
+        st.sessions.lock().unwrap().get_mut("main").unwrap().messages.push(owner_msg("did the mac hub finish?", 150));
+        let mut events = vec![ev("e2", 200, "done", true)];
+        mark_repeat_asks(&st, "main", &mut events);
+        assert!(events[0]["told_before"].is_null(), "{}", events[0]);
+        // the trunk watcher's routine "✓ release 2331" line forces nothing; its "!" line does
+        let watcher = |body: &str| json!({"id": "w", "at": 400, "from": "external", "title": body, "status": "done", "headline": "watcher", "body": body, "needs": ""});
+        assert!(!door_wake_text(&[watcher("✓ release 2331 healthy")]).contains(OUTCOME_ASK));
+        assert!(door_wake_text(&[watcher("! worse after 2139-4bcac618: api.voice p95 194 → 692 ms")]).contains(OUTCOME_ASK));
+        let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+    }
+
+    /// RX (eval 12-08): the 12-07 evaluation's reply was 2855 chars, the wake carried 1000 with no
+    /// mark, and the routing list at its end never reached MAIN. A cut report says so.
+    #[test]
+    fn a_cut_report_says_it_was_cut() {
+        let long = format!("Evaluation done. {} What MAIN should pass on: 1. claim guard 2. RT 3. RR", "x ".repeat(1400));
+        let e = json!({"title": "Coordinator evaluation", "status": "done", "headline": "2.9", "from": "ses_eval", "body": clip(&long, 2500), "body_chars": long.chars().count()});
+        let t = door_wake_text(&[e]);
+        assert!(t.contains(&format!("report (cut: 1000/{} chars — session_read id=ses_eval for the rest): Evaluation done.", long.chars().count())), "{t}");
+        let short = json!({"title": "fix", "status": "done", "headline": "ok", "from": "ses_f", "body": "All green, 302 tests."});
+        let t = door_wake_text(&[short]);
+        assert!(t.contains("  report: All green, 302 tests.") && !t.contains("cut:"), "{t}");
     }
 
     /// G7.2: brain-marked test sessions are hidden from the tree.
