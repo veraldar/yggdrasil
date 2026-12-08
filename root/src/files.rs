@@ -679,6 +679,30 @@ pub fn artifact_links(text: &str) -> Vec<String> {
     out
 }
 
+/// The `/api/artifact/` links in `text` that name no file here (RW, eval 12-08): a lead wrote
+/// "The page will be `/api/artifact/vanta-svg.html`" before it existed, the wake told MAIN "give
+/// the user its link now", and the owner opened a 404. A link to another root (`?root=<other>`) is
+/// that root's to answer and passes; a `session=` link here looks in that session's folder too.
+pub fn missing_artifact_links(st: &AppState, session: Option<&str>, text: &str) -> Vec<String> {
+    let me = st.config.peers.me.as_str();
+    artifact_links(text)
+        .into_iter()
+        .filter(|link| {
+            let (path, query) = link.split_once('?').unwrap_or((link.as_str(), ""));
+            let param = |k: &str| query.split('&').find_map(|kv| kv.strip_prefix(k).and_then(|v| v.strip_prefix('='))).filter(|v| !v.is_empty());
+            if param("root").is_some_and(|r| r != me) {
+                return false;
+            }
+            let name = path.trim_start_matches("/api/artifact/");
+            if !safe_artifact_name(name) {
+                return true;
+            }
+            let own = param("session").or(session);
+            !artifact_dirs(st, own).iter().any(|d| d.join(name).is_file())
+        })
+        .collect()
+}
+
 /// `/api/artifact/<name>` links in a reply that came from `root`'s session `rid`: they get
 /// `?root=<root>&session=<rid>`, so the phone's tap opens the file where it was made.
 pub fn point_artifact_links(text: &str, root: &str, rid: &str) -> String {

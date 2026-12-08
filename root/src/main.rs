@@ -77,6 +77,7 @@ mod asks;
 // the root-part id is computed by build.rs (it includes the same file); here only its tests run
 #[cfg(test)]
 mod build_id;
+mod claims;
 mod context;
 mod ext;
 mod files;
@@ -5807,6 +5808,10 @@ async fn agent_loop(
     let prof = session_profile(st, id);
     let max = step_cap(st, id, &prof);
     let mut quiet_nudged = false;
+    // RP/RW (evals 12-07, 12-08): the coordinator's reply is checked against its own calls
+    let door = prof.name == "coordinator";
+    let mut sent_this_turn = false;
+    let mut claim_nudged = false;
     let mut line_rule = LineRule::default();
     let mut step = 0usize;
     loop {
@@ -5840,6 +5845,28 @@ async fn agent_loop(
             convo.push(json!({ "role": "assistant", "content": "(quiet)" }));
             convo.push(json!({ "role": "user", "content": "(quiet) is not an option here: the report above is a result the user is waiting for. Tell them now — the result and its evidence, in one to four sentences." }));
             continue;
+        }
+        // RP/RW (evals 12-07, 12-08) the claim guard: a coordinator reply that says work was handed
+        // off ("dispatched → Vanta 3D build", "I've sent the session to…") with no session_send or
+        // session_start that went through in this turn, or that links an artifact that does not
+        // exist, gets ONE retry to make the call or say it plainly; a retry that still claims it is
+        // marked "(not sent yet)" / "(not published yet: …)" instead of reaching the user as fact.
+        // A voice turn is not retried (its line is spoken as it streams: SAID TWICE, 12-01): marked.
+        if calls.is_empty() && door && !is_quiet(&run.text) && !run.text.trim().is_empty() {
+            let claim = if sent_this_turn { None } else { claims::dispatch_claim(&run.text) };
+            let missing = files::missing_artifact_links(st, Some(id), &run.text);
+            if claim.is_some() || !missing.is_empty() {
+                if !claim_nudged && !run.voice_note {
+                    claim_nudged = true;
+                    eprintln!("TREE claim-without-call session={id} claim={:?} missing={missing:?} — retrying once", claim.as_deref().unwrap_or(""));
+                    let said = std::mem::take(&mut run.text);
+                    convo.push(json!({ "role": "assistant", "content": said }));
+                    convo.push(json!({ "role": "user", "content": claims::retry_text(claim.as_deref(), &missing) }));
+                    continue;
+                }
+                eprintln!("TREE claim-without-call session={id} — still unbacked after the retry: marked");
+                run.text = claims::mark_unbacked(&run.text, claim.is_some(), &missing);
+            }
         }
         if run.first_delta_ms.is_none() && calls.is_empty() {
             // SPEED LAW, loud: the final upstream step returned ZERO content
@@ -5880,6 +5907,7 @@ async fn agent_loop(
             step_calls.push((call.name.clone(), handoff_of(&call.name, &output)));
             convo.push(json!({ "role": "tool", "tool_call_id": call.id, "content": output }));
         }
+        sent_this_turn |= step_calls.iter().any(|(_, h)| *h == Handoff::Sent);
         // SPEED (voice-fixes 11-14): a provider call costs ~4 s before its first token. On a voice
         // turn the door that said its line and then only started / sent work that went through is
         // done: the second call would only say "on its way" again. Anything else (no line first, a
@@ -9727,7 +9755,7 @@ mod fallback_tests {
         (st, dir)
     }
 
-    fn agents(tag: &str, body: &str) -> (PathBuf, profiles::Profiles) {
+    pub(super) fn agents(tag: &str, body: &str) -> (PathBuf, profiles::Profiles) {
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!("ygg-fb-{tag}-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         let _ = std::fs::remove_dir_all(&dir);
@@ -11941,6 +11969,188 @@ mod turn_order_tests {
         let next = m.post("hello again", false);
         let res = tokio::time::timeout(Duration::from_secs(10), next).await.expect("the next turn runs").expect("done sent");
         assert!(res.is_ok(), "{res:?}");
+        let _ = std::fs::remove_dir_all(&m.dir);
+    }
+}
+
+/// RP/RW (evaluations 12-07, 12-08): the claim guard in `agent_loop`, driven through `submit` with a
+/// scripted root upstream — the coordinator's reply is checked against its own calls.
+#[cfg(test)]
+mod claim_guard_tests {
+    use super::*;
+    use axum::{Router, routing::post};
+
+    /// A root upstream that answers call n with `script[n]` (the last one again past the end) and
+    /// records every request's messages. The script can be set after the sessions exist.
+    struct Scripted {
+        seen: Arc<Mutex<Vec<Vec<Value>>>>,
+        script: Arc<Mutex<Vec<Value>>>,
+        st: AppState,
+        dir: PathBuf,
+    }
+
+    fn says(text: &str) -> Value {
+        json!({ "choices": [{ "message": { "role": "assistant", "content": text } }] })
+    }
+
+    fn calls(name: &str, args: Value) -> Value {
+        json!({ "choices": [{ "message": { "role": "assistant", "content": Value::Null,
+            "tool_calls": [{ "id": "call_1", "type": "function", "function": { "name": name, "arguments": args.to_string() } }] } }] })
+    }
+
+    async fn scripted() -> Scripted {
+        let seen: Arc<Mutex<Vec<Vec<Value>>>> = Arc::default();
+        let script: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let (s2, sc2) = (seen.clone(), script.clone());
+        let app = Router::new().route(
+            "/chat/completions",
+            post(move |Json(body): Json<Value>| {
+                let (seen, script) = (s2.clone(), sc2.clone());
+                async move {
+                    let msgs = body["messages"].as_array().cloned().unwrap_or_default();
+                    // a child's card digest (tree.rs) rides the same upstream: answer it, never count it
+                    if msgs.iter().any(|m| m["content"].as_str().is_some_and(|c| c.starts_with(&crate::tree::DIGEST_SYSTEM[..40]))) {
+                        return Json(says("{}"));
+                    }
+                    // only the coordinator follows the script; a child or a lead answers plainly
+                    let door = msgs.iter().any(|m| m["role"] == "system" && m["content"].as_str().is_some_and(|c| c.contains("[agent: coordinator]")));
+                    if !door {
+                        let text = if msgs.iter().any(|m| m["content"].as_str().is_some_and(|c| c.contains("LEAD-CLAIM"))) { "I've sent the sub-session to verify it." } else { "child ok" };
+                        return Json(says(text));
+                    }
+                    let n = {
+                        let mut g = seen.lock().unwrap();
+                        g.push(msgs);
+                        g.len() - 1
+                    };
+                    let sc = script.lock().unwrap();
+                    Json(sc.get(n).or(sc.last()).cloned().unwrap_or_else(|| says("ok")))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        // the children are juniors pinned to this mock root: no test ever runs a harness CLI
+        let (adir, ps) = super::fallback_tests::agents("claim", r#"{"agent":{"junior":{"harness":"root","model":"glm-5.3-flash"}}}"#);
+        let _ = std::fs::remove_dir_all(&adir);
+        let (st, dir) = super::fallback_tests::fb_app(format!("http://{addr}"), ps, vec!["glm-5.3-flash".into()]);
+        Scripted { seen, script, st, dir }
+    }
+
+    impl Scripted {
+        fn set(&self, script: Vec<Value>) {
+            *self.script.lock().unwrap() = script;
+        }
+        /// MAIN, or a junior on this mock root (never a harness CLI)
+        fn session(&self, title: &str, role: &str, parent: Option<&str>) -> String {
+            let role = if role == "coordinator" { role } else { "junior" };
+            let info = new_session_on(&self.st, title, parent, Some(role), None, None, None);
+            assert!(info["engine"] == "root" || role == "coordinator", "test sessions run on the mock root: {info}");
+            info["id"].as_str().unwrap().to_string()
+        }
+        async fn turn(&self, sid: &str, text: &str) -> Value {
+            let turn = Turn { parts: vec![text_part(text)], modality: None, auto_turn: false, internal: false, origin: None, completes: None, from: None, digest_hint: None };
+            let Ok((_, _, done)) = submit(&self.st, sid, turn) else { panic!("submit refused") };
+            tokio::time::timeout(Duration::from_secs(10), done).await.expect("turn timed out").unwrap().expect("turn failed")
+        }
+        fn n(&self) -> usize {
+            self.seen.lock().unwrap().len()
+        }
+        /// the last user message upstream call `k` was sent
+        fn last_user(&self, k: usize) -> String {
+            let g = self.seen.lock().unwrap();
+            let m = g[k].iter().rev().find(|m| m["role"] == "user").cloned().unwrap_or_default();
+            match &m["content"] {
+                Value::String(s) => s.clone(),
+                Value::Array(ps) => ps.iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n"),
+                _ => String::new(),
+            }
+        }
+    }
+
+    /// #4945, 12-07 22:29: the phantom "dispatched", twice — one retry, then the mark.
+    #[tokio::test]
+    async fn a_phantom_dispatch_is_retried_once_then_marked() {
+        let m = scripted().await;
+        m.set(vec![says(crate::claims::tests::PHANTOM_4945)]);
+        let main = m.session("[MAIN]", "coordinator", None);
+        let reply = m.turn(&main, "lead on vanta should also work on a vector animated page").await;
+        assert_eq!(m.n(), 2, "exactly one retry");
+        assert!(m.last_user(1).contains("no session_send or session_start went through"), "{}", m.last_user(1));
+        let text = message_text(&reply);
+        assert!(text.ends_with("(not sent yet)"), "{text}");
+        assert_eq!(text.matches("Second overnight lane dispatched").count(), 1, "the first try is not shown twice: {text}");
+        let _ = std::fs::remove_dir_all(&m.dir);
+    }
+
+    /// #4617 (12-06): the retry makes the call — the send goes through, and nothing is marked.
+    #[tokio::test]
+    async fn a_retry_that_makes_the_call_clears_the_claim() {
+        let m = scripted().await;
+        let main = m.session("[MAIN]", "coordinator", None);
+        let kid = m.session("Hub root on Mac", "build", Some(&main));
+        m.set(vec![
+            says(crate::claims::tests::PHANTOM_4617),
+            calls("session_send", json!({ "id": kid, "message": "deregister mac-studio" })),
+            says("→ **Hub root on Mac**: I've sent it — it deregisters mac-studio and reports back."),
+        ]);
+        let reply = m.turn(&main, "I added hub to tree").await;
+        assert!(m.n() >= 3, "claim, retry with the call, the reply");
+        assert!(m.last_user(1).contains("no session_send or session_start went through"));
+        let text = message_text(&reply);
+        assert!(!text.contains("(not sent yet)") && text.contains("I've sent it"), "{text}");
+        assert!(!text.contains("deregister it now while the approval pends"), "the unbacked first try is gone: {text}");
+        let sent = reply["parts"].as_array().unwrap().iter().any(|p| p["tool"] == "session_send" && p["state"]["output"].as_str().is_some_and(|o| o.starts_with("SENT")));
+        assert!(sent, "the send went through: {reply}");
+        let _ = std::fs::remove_dir_all(&m.dir);
+    }
+
+    /// A turn that really sent (#4621-shape) says so with no retry; a lead's claim is not checked
+    /// (the guard is the coordinator's); a reply with no claim is never retried.
+    #[tokio::test]
+    async fn a_backed_claim_and_other_roles_pass_untouched() {
+        let m = scripted().await;
+        let main = m.session("[MAIN]", "coordinator", None);
+        let kid = m.session("Vanta 3D build", "build", Some(&main));
+        m.set(vec![
+            calls("session_send", json!({ "id": kid, "message": "build the SVG page" })),
+            says("Second overnight lane dispatched → Vanta 3D build."),
+        ]);
+        let text = message_text(&m.turn(&main, "also a vector page").await);
+        assert_eq!(m.n(), 2, "no retry after a real send");
+        assert!(!text.contains("(not sent yet)"), "{text}");
+        let lead = m.session("Some junior", "junior", None);
+        let before = m.n();
+        let text = message_text(&m.turn(&lead, "LEAD-CLAIM go").await);
+        assert_eq!(m.n(), before, "another role's reply is not checked (no coordinator call)");
+        assert!(text.contains("I've sent the sub-session") && !text.contains("(not sent yet)"), "{text}");
+        m.set(vec![says("Board header declutter: done and verified, c629941b pushed.")]);
+        let before = m.n();
+        m.turn(&main, "status?").await;
+        assert_eq!(m.n(), before + 1, "no claim, no retry");
+        let _ = std::fs::remove_dir_all(&m.dir);
+    }
+
+    /// RW #5015: a link to an artifact that does not exist yet is retried once, then marked; a link
+    /// to one that exists, or to another root's, passes.
+    #[tokio::test]
+    async fn a_link_to_a_missing_artifact_is_checked() {
+        let m = scripted().await;
+        let main = m.session("[MAIN]", "coordinator", None);
+        m.set(vec![says("Here it is: /api/artifact/vanta-svg.html")]);
+        let text = message_text(&m.turn(&main, "where is the svg page?").await);
+        assert_eq!(m.n(), 2, "one retry");
+        assert!(m.last_user(1).contains("/api/artifact/vanta-svg.html, which does not exist"), "{}", m.last_user(1));
+        assert!(text.ends_with("(not published yet: vanta-svg.html)"), "{text}");
+        let arts = m.st.data_dir.join("artifacts");
+        std::fs::create_dir_all(&arts).unwrap();
+        std::fs::write(arts.join("vanta-svg.html"), "<p>v</p>").unwrap();
+        m.set(vec![says("Here it is: /api/artifact/vanta-svg.html and the lab's /api/artifact/x.html?root=lab&session=ses_1")]);
+        let before = m.n();
+        let text = message_text(&m.turn(&main, "and now?").await);
+        assert_eq!(m.n(), before + 1, "an existing file and another root's link pass");
+        assert!(!text.contains("not published"), "{text}");
         let _ = std::fs::remove_dir_all(&m.dir);
     }
 }
