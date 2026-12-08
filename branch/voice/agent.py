@@ -5,6 +5,7 @@ import json
 import os
 import re
 import time
+import uuid
 from typing import AsyncIterable
 
 import httpx
@@ -305,7 +306,12 @@ class OpenCodeLLM(llm.LLM):
 
     @staticmethod
     def _body(text: str, voice: bool) -> dict:
-        body: dict = {"parts": [{"type": "text", "text": text}]}
+        # every turn sent from here is the owner's own speech: it carries the door's send key, the
+        # mark the app's typed sends carry (meta.key) — also when it is no voice turn: an "over and
+        # out" turn answered in writing, or a turn the /tree probe could not ask about. Without a
+        # mark the brain and the app take a post for a script's, never the owner's (12-08 17:31:
+        # a bare post is not "(you)", lib/owner-turn.ts). One key per POST: it is never sent twice.
+        body: dict = {"parts": [{"type": "text", "text": text}], "meta": {"key": uuid.uuid4().hex}}
         if voice:
             body["modality"] = "voice"
         return body

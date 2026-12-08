@@ -60,6 +60,14 @@ export function message(
   };
 }
 
+/** the marks the brain stores on a turn the owner sent (lib/owner-turn.ts): the send key the app
+ *  and the voice agent put on every post (meta.key), and `modality: voice` on a spoken one. A user
+ *  turn without them is a script's, never the owner's (12-08) — the stand-in stores what they send */
+let keys = 0;
+const sendKey = () => `svkey${String(++keys).padStart(8, '0')}${Date.now().toString(16)}`;
+const typed = () => ({ meta: { key: sendKey() } });
+const spoken = () => ({ meta: { key: sendKey() }, modality: 'voice' });
+
 /** MAIN-sized turns (11-30: owner voice turns 240–650 chars, replies 300–1 800 chars of markdown):
  *  the per-frame cost of re-rendering the page depends on them — tiny rows hid the empty-bubble bug */
 function richText(i: number, role: 'user' | 'assistant'): string {
@@ -85,7 +93,7 @@ export async function standInBrain(count = 90) {
     busy: false,
     msgs: Array.from({ length: count }, (_, i) => {
       const role = i % 2 ? 'assistant' : 'user';
-      return message(i, role, richText(i, role), t0 + i * 30_000);
+      return message(i, role, richText(i, role), t0 + i * 30_000, true, role === 'user' ? spoken() : {});
     }),
   };
   const streams = new Set<http.ServerResponse>();
@@ -140,17 +148,18 @@ export async function standInBrain(count = 90) {
       emit({ type: 'message.updated', properties: { sessionID: SID, info: m?.info } });
       emit({ type: 'session.idle', properties: { sessionID: SID } });
     },
-    /** one finished exchange: a turn (the owner's, or the brain's own wake) and its one reply */
+    /** one finished exchange: a turn (the owner's — typed on the phone, with its send key — or,
+     *  with `meta`, the brain's own wake) and its one reply */
     exchange(ask: string, reply: string, meta?: Record<string, unknown>) {
       const now = stamp();
-      const q = message(state.msgs.length, 'user', ask, now, true, meta ? { meta } : {});
+      const q = message(state.msgs.length, 'user', ask, now, true, meta ? { meta } : typed());
       state.msgs.push(q);
       state.msgs.push(message(state.msgs.length, 'assistant', reply, now + 500, true, { parentID: q.info.id }));
     },
     /** what the voice agent does on a hands-free "over": the owner's words straight into the
      *  brain (never through the app), the brain not running yet */
     voiceTurn(text: string) {
-      return push(message(state.msgs.length, 'user', text, stamp(), true, { modality: 'voice' }));
+      return push(message(state.msgs.length, 'user', text, stamp(), true, spoken()));
     },
     /** a finished reply lands (several at once = several replies between two polls) */
     reply(text: string) {
