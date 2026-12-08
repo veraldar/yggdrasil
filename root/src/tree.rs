@@ -62,6 +62,7 @@ pub fn schemas(profiles: &crate::profiles::Profiles) -> Vec<Value> {
                   "brief": s("self-contained instructions: goal, constraints, paths, what done means, needed facts"),
                   "root": s("optional: another root (machine) to run it on — see the roots line of the [tree] view"),
                   "variant": s("optional thinking: high | low | off"),
+                  "related_ok": { "type": "boolean", "description": "true = start anyway after a 'related work first' refusal, when this really is new work" },
                   "attach": { "type": "boolean", "description": "true = the files in the user's current message (screenshots, documents) go to this session, unedited" },
                   "from": s("optional: start as a COPY of this conversation — a terminal session (term:…) or a session here on Claude Code/opencode/Antigravity — with its whole context; the original is never written (use it when the owner has it open in their terminal)") }), &["title", "agent", "brief"]),
         f("session_send", "Send a message or follow-up instruction to an existing session (its context is kept). It reports back when done. A terminal session (term:…) gets it typed into the owner's terminal when that is possible, else it continues here under you.",
@@ -302,6 +303,9 @@ async fn run_remote(st: &AppState, caller: &str, name: &str, input: &Value) -> O
         }
         if relays_unquoted_approval(st, caller, brief) {
             return Some(err(RELAY_REFUSED.into()));
+        }
+        if let Some(no) = related_check(&st.sessions.lock().unwrap(), caller, profile, input, brief) {
+            return Some(err(no));
         }
         let hops = crate::roots::hops_here(st, caller) + 1;
         if let Some(no) = crate::roots::hop_refusal(st, hops) {
@@ -646,6 +650,10 @@ fn start(st: &AppState, caller: &str, input: &Value) -> Out {
     }
     let title = {
         let sessions = st.sessions.lock().unwrap();
+        // RR (eval 12-07): a brief naming what an earlier session of the caller did is refused once
+        if let Some(no) = related_check(&sessions, caller, &profile, input, brief) {
+            return err(no);
+        }
         let d = depth(&sessions, caller) + 1;
         if d > st.config.tree.max_depth {
             return err(format!("tree depth limit ({}) reached — do this part yourself", st.config.tree.max_depth));
@@ -691,6 +699,174 @@ fn start(st: &AppState, caller: &str, input: &Value) -> Out {
     publish(st, "tree.updated", json!({ "sessionID": sid, "parentID": caller }));
     let note = crate::ignored_line(&picks, &profile, Some(&info));
     ok(format!("STARTED, NOT DONE YET: id={sid} \"{title}\" ({profile}{on}) is starting on it and reports back when finished. Tell the user it is on its way (→ {title}); never say it is done.{note}"))
+}
+
+// ── RR (eval 12-07): related work before a start ──────────────────────────────────────────────
+// At 22:45 on 12-06 MAIN started the six eval fixes again, 13 h after they went live — its [tree]
+// view still listed both 12-06 fix sessions. `start` checked only the brief, the role, the depth
+// and the cap; spotting a duplicate was left to the model (the prompt already forbade it twice).
+
+/// How far back a start looks for related work.
+const RELATED_MS: u64 = 72 * 3_600_000;
+/// How many of a brief's anchors one earlier session must share to be named.
+const RELATED_MIN: usize = 2;
+/// Documents every brief may name; they point at no one piece of work.
+const COMMON_DOCS: &[&str] = &["agents.md", "claude.md", "readme.md", "notes.md", "memory.md", "package.json", "cargo.toml", "changelog.md"];
+
+fn hex(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// A release id `YYYYMMDD-HHMM-<sha8>` inside a piece.
+fn release_id_in(p: &str) -> Option<&str> {
+    if p.len() < 22 {
+        return None;
+    }
+    (0..=p.len() - 22).find_map(|i| {
+        let c = p.get(i..i + 22)?;
+        let b = c.as_bytes();
+        let digits = |r: std::ops::Range<usize>| b[r].iter().all(u8::is_ascii_digit);
+        (digits(0..8) && b[8] == b'-' && digits(9..13) && b[13] == b'-' && b[14..].iter().all(u8::is_ascii_hexdigit)).then_some(c)
+    })
+}
+
+/// A commit SHA (7 hex) or a release id among the anchors.
+fn is_commit_ref(a: &str) -> bool {
+    (a.len() == 7 && hex(a)) || release_id_in(a).is_some()
+}
+
+/// The hard anchors in a brief — words that name one piece of work, not a topic: session ids
+/// (first 12 chars), release ids, commit SHAs (first 7), branch names and artifact file names.
+pub(crate) fn brief_anchors(brief: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let low = brief.to_lowercase();
+    for raw in low.split(|c: char| c.is_whitespace() || "()[]{}<>\"'`“”‘’,;!?*|=".contains(c)) {
+        let t = raw.trim_matches(|c: char| ".:/-…#".contains(c));
+        if t.is_empty() {
+            continue;
+        }
+        let mut add = |a: &str| {
+            if !a.is_empty() && !out.iter().any(|o| o == a) {
+                out.push(a.to_string());
+            }
+        };
+        if let Some(r) = release_id_in(t) {
+            add(r);
+            continue;
+        }
+        if let Some(i) = t.find("ses_") {
+            let id: String = t[i..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+            if id.len() >= 12 && hex(&id[4..12]) {
+                add(&id[..12]);
+            }
+            continue;
+        }
+        let branch = ["fix/", "fix-", "golive-", "golive/", "release-", "release/", "feat/", "feat-"].iter().any(|p| t.starts_with(p)) && t.len() >= 8;
+        if branch && !t.contains('.') {
+            add(t);
+            continue;
+        }
+        for piece in t.split('/') {
+            let piece = piece.trim_matches(|c: char| ".:-…".contains(c));
+            let is_doc = [".md", ".html", ".json", ".csv", ".pdf", ".png", ".txt", ".svg", ".mp4"].iter().any(|e| piece.ends_with(e) && piece.len() > e.len() + 3);
+            if is_doc && !COMMON_DOCS.contains(&piece) {
+                add(piece);
+            } else if (7..=40).contains(&piece.len()) && hex(piece) && piece.chars().any(|c| c.is_ascii_digit()) && piece.chars().any(|c| c.is_ascii_alphabetic()) {
+                add(&piece[..7]);
+            }
+        }
+    }
+    out
+}
+
+/// One earlier session that shares a brief's anchors.
+pub(crate) struct Related {
+    pub id: String,
+    pub title: String,
+    pub role: String,
+    pub status: String,
+    pub headline: String,
+    pub last: u64,
+    pub shared: Vec<String>,
+}
+
+/// The caller's own sessions (direct, open or closed) OF THE SAME ROLE active within `RELATED_MS`
+/// before `now` whose brief, card or words (messages up to `now`) share at least `RELATED_MIN` of
+/// the brief's anchors. Another role taking up that work (an integrator after a fix, a review
+/// after a spec) is the pipeline, not a duplicate: on MAIN's 14 days of starts, matching any role
+/// refused 163 of 324. The caller's own id is no anchor. Best match first.
+pub(crate) fn related_sessions(sessions: &HashMap<String, Session>, caller: &str, role: &str, brief: &str, now: u64) -> Vec<Related> {
+    let own: String = caller.to_lowercase().chars().take(12).collect();
+    let anchors: Vec<String> = brief_anchors(brief).into_iter().filter(|a| *a != own).collect();
+    if anchors.len() < RELATED_MIN {
+        return Vec::new();
+    }
+    let mut out: Vec<Related> = Vec::new();
+    for (id, s) in sessions.iter().filter(|(_, s)| parent_of(s).as_deref() == Some(caller) && s.info["agent"].as_str() == Some(role)) {
+        let created = s.info["time"]["created"].as_u64().unwrap_or(0);
+        if created > now {
+            continue;
+        }
+        let at = |m: &Value| m["info"]["time"]["created"].as_u64().unwrap_or(0);
+        let last = s.messages.iter().map(at).filter(|t| *t <= now).max().unwrap_or(created).max(created);
+        if last + RELATED_MS < now {
+            continue;
+        }
+        let card = &s.info["card"];
+        let mut texts: Vec<String> = ["brief", "headline", "summary", "topic"].iter().filter_map(|k| card[*k].as_str().map(str::to_lowercase)).collect();
+        for m in s.messages.iter().filter(|m| at(m) <= now) {
+            for p in m["parts"].as_array().into_iter().flatten().filter(|p| p["type"] == "text") {
+                texts.push(p["text"].as_str().unwrap_or_default().to_lowercase());
+            }
+        }
+        let shared: Vec<String> = anchors.iter().filter(|a| texts.iter().any(|t| t.contains(a.as_str()))).cloned().collect();
+        // commits and release ids alone tie fixes that only shipped in one window: one work anchor
+        // (a session id, a document, a branch) must be among them
+        if shared.len() >= RELATED_MIN && shared.iter().any(|a| !is_commit_ref(a)) {
+            out.push(Related {
+                id: id.clone(),
+                title: title_of(s),
+                role: s.info["agent"].as_str().unwrap_or("?").to_string(),
+                status: card["status"].as_str().unwrap_or(if is_archived(s) { "archived" } else { "idle" }).to_string(),
+                headline: one_line(card["headline"].as_str().unwrap_or_default(), 140),
+                last,
+                shared,
+            });
+        }
+    }
+    out.sort_by_key(|r| (std::cmp::Reverse(r.shared.len()), std::cmp::Reverse(r.last)));
+    out
+}
+
+/// `session_start`'s check: the refusal, or `None` (nothing related, or the caller said
+/// `related_ok: true` after a refusal).
+fn related_check(sessions: &HashMap<String, Session>, caller: &str, role: &str, input: &Value, brief: &str) -> Option<String> {
+    if input["related_ok"] == true {
+        return None;
+    }
+    let rel = related_sessions(sessions, caller, role, brief, now_ms());
+    let first = rel.first()?;
+    eprintln!("TREE related work for {caller}: {} session(s), first {} ({})", rel.len(), first.id, first.shared.join(","));
+    Some(related_refusal(&rel))
+}
+
+/// The refusal that names them — once: `related_ok: true` starts anyway.
+fn related_refusal(rel: &[Related]) -> String {
+    let mut t = String::from("NOT STARTED — related work first: this brief names work your sessions already did.");
+    for r in rel.iter().take(3) {
+        t.push_str(&format!(
+            "\n- \"{}\" [{}, {}, {} ago] shares {}: {} (id={})",
+            r.title,
+            r.role,
+            r.status,
+            ago(r.last),
+            r.shared.join(", "),
+            r.headline,
+            r.id
+        ));
+    }
+    t.push_str("\nRead it (session_read) and continue it there with session_send; if this is new work, call session_start again with related_ok: true.");
+    t
 }
 
 /// What the session cap counts: the caller's own open sessions, directly under it. Sessions under
@@ -3425,6 +3601,116 @@ mod tests {
         let short = json!({"title": "fix", "status": "done", "headline": "ok", "from": "ses_f", "body": "All green, 302 tests."});
         let t = door_wake_text(&[short]);
         assert!(t.contains("  report: All green, 302 tests.") && !t.contains("cut:"), "{t}");
+    }
+
+    /// RR: the anchors are the words that name one piece of work.
+    #[test]
+    fn brief_anchors_name_pieces_of_work() {
+        let a = brief_anchors(
+            "Fix the six defects in ~/Work/root-coord-pwa/artifacts/coordinator-evaluation-2026-12-06.md (research ses_5d97887696854bd2a51c593b87fde83a, \
+             ses_d22c5891…). Live: 20261206-0923-e9538593; branch fix/eval-batch-1206 at f9b6b19b. Read AGENTS.md and tree.rs:1172. \
+             See /api/artifact/coordinator-trend.html. Since 2026, 3 of 12 failed; the cafe is 0xbeef.",
+        );
+        for want in ["coordinator-evaluation-2026-12-06.md", "ses_5d978876", "ses_d22c5891", "20261206-0923-e9538593", "fix/eval-batch-1206", "f9b6b19", "coordinator-trend.html"] {
+            assert!(a.iter().any(|x| x == want), "{want} missing: {a:?}");
+        }
+        for not in ["agents.md", "e9538593", "e953859", "2026", "cafe", "tree.rs:1172"] {
+            assert!(!a.iter().any(|x| x == not), "{not} is no anchor: {a:?}");
+        }
+    }
+
+    /// RR (eval 12-07): the 12-06 22:45 shape — a brief that re-routes fixes a session of the
+    /// caller already shipped is refused once, naming it; `related_ok` starts it; an unrelated or
+    /// a one-anchor brief, or a session older than 72 h, does not count.
+    #[tokio::test]
+    async fn a_start_that_repeats_recent_work_is_refused_once() {
+        let st = tree_state("rr-related");
+        {
+            let mut m = st.sessions.lock().unwrap();
+            let (k, mut main) = sess("main", "[MAIN]", None, json!({}));
+            main.info["agent"] = json!("coordinator");
+            m.insert(k, main);
+            let (k, mut done) = sess("ses_aaaa1111bbbb", "Eval fixes Dec-06 batch", Some("main"), json!({ "status": "done", "headline": "All 4 addendum fixes committed @ e9538593", "brief": "Fix RJ/RN/RO from coordinator-evaluation-2026-12-06.md" }));
+            done.info["agent"] = json!("fix");
+            let mut reply = crate::make_message("ses_aaaa1111bbbb", "assistant", vec![text_part("Release 20261206-0923-e9538593 live on omarchy; branch fix/eval-batch-1206.")]);
+            reply["info"]["time"]["completed"] = json!(now_ms());
+            done.messages.push(reply);
+            m.insert(k, done);
+            let (k, other) = sess("ses_cccc2222dddd", "Vanta 3D build", Some("main"), json!({ "status": "working", "brief": "Build the SVG Vanta page vanta-svg.html" }));
+            m.insert(k, other);
+            let old_t = now_ms() - 80 * 3_600_000;
+            let (k, mut old) = sess("ses_eeee3333ffff", "Eval fixes Dec-03", Some("main"), json!({ "status": "done", "brief": "coordinator-evaluation-2026-12-06.md fix/eval-batch-1206" }));
+            old.info["time"] = json!({ "created": old_t, "updated": old_t });
+            m.insert(k, old);
+        }
+        let brief = "Route the Broken fix batch from coordinator-evaluation-2026-12-06.md: restore .booted before the 20261206-0923-e9538593 deploy.";
+        let out = start(&st, "main", &json!({ "title": "Eval fixes again", "agent": "fix", "brief": brief }));
+        assert!(!out.ok && out.output.starts_with("NOT STARTED — related work first"), "{}", out.output);
+        assert!(out.output.contains("\"Eval fixes Dec-06 batch\" [fix, done,") && out.output.contains("related_ok: true"), "{}", out.output);
+        assert!(out.output.contains("shares coordinator-evaluation-2026-12-06.md, 20261206-0923-e9538593:"), "{}", out.output);
+        assert!(!out.output.contains("Vanta 3D build") && !out.output.contains("Eval fixes Dec-03"), "{}", out.output);
+        let n = st.sessions.lock().unwrap().len();
+        assert_eq!(n, 4, "nothing was started");
+        // one anchor in common is a follow-up's normal shape, not a duplicate
+        let rel = related_sessions(&st.sessions.lock().unwrap(), "main", "fix", "Fix the voice drop seen after 20261206-0923-e9538593.", now_ms());
+        assert!(rel.is_empty());
+        let rel = related_sessions(&st.sessions.lock().unwrap(), "main", "fix", "Polish vanta-svg.html colours.", now_ms());
+        assert!(rel.is_empty());
+        // two commits of one release window alone tie nothing
+        let rel = related_sessions(&st.sessions.lock().unwrap(), "main", "fix", "Fix the drop after 20261206-0923-e9538593 (e9538593).", now_ms());
+        assert!(rel.is_empty());
+        // another role picking the work up (the integrator that ships the fix) is the pipeline
+        let ship = "Ship fix/eval-batch-1206 from coordinator-evaluation-2026-12-06.md as 20261206-0923-e9538593.";
+        assert!(related_sessions(&st.sessions.lock().unwrap(), "main", "integrator", ship, now_ms()).is_empty());
+        assert_eq!(related_sessions(&st.sessions.lock().unwrap(), "main", "fix", ship, now_ms()).len(), 1);
+        // MAIN says it is new work: the check lets it through (no session is started in a test:
+        // a fix role would run a real harness CLI)
+        let sessions = st.sessions.lock().unwrap();
+        assert!(related_check(&sessions, "main", "fix", &json!({ "related_ok": true }), brief).is_none());
+        assert!(related_check(&sessions, "main", "fix", &json!({}), brief).is_some());
+        drop(sessions);
+        let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+    }
+
+    /// RR proof on real data (not in the gate): every session_start MAIN made in the last 14 days,
+    /// replayed through `related_sessions` as of its own time, on a COPY of a data dir's session
+    /// files. `RR_REPLAY_DIR=<copy>/session cargo test --release rr_replay -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn rr_replay_on_real_starts() {
+        let Ok(dir) = std::env::var("RR_REPLAY_DIR") else { return };
+        let mut sessions: HashMap<String, Session> = HashMap::new();
+        for e in std::fs::read_dir(&dir).unwrap().flatten() {
+            if let Ok(s) = serde_json::from_slice::<Session>(&std::fs::read(e.path()).unwrap()) {
+                if let Some(id) = s.info["id"].as_str() {
+                    sessions.insert(id.to_string(), s);
+                }
+            }
+        }
+        let main = sessions.iter().filter(|(_, s)| title_of(s) == "[MAIN]" && s.info["parentID"].is_null()).max_by_key(|(_, s)| s.messages.len()).map(|(k, _)| k.clone()).unwrap();
+        let since = now_ms() - 14 * 86_400_000;
+        let (mut n, mut fired) = (0, Vec::new());
+        for m in sessions[&main].messages.iter() {
+            let t = m["info"]["time"]["created"].as_u64().unwrap_or(0);
+            if t < since {
+                continue;
+            }
+            for p in m["parts"].as_array().into_iter().flatten().filter(|p| p["tool"] == "session_start" && p["state"]["input"]["root"].as_str().is_none_or(|r| r.is_empty())) {
+                let brief = p["state"]["input"]["brief"].as_str().unwrap_or_default();
+                let title = p["state"]["input"]["title"].as_str().unwrap_or_default();
+                n += 1;
+                let asked = p["state"]["input"]["agent"].as_str().or(p["state"]["input"]["profile"].as_str()).unwrap_or("build");
+                let role = crate::profiles::Profiles::resolve(asked);
+                let rel = related_sessions(&sessions, &main, role, brief, t);
+                if let Some(r) = rel.first() {
+                    fired.push(format!("{} \"{title}\" ({role}) → \"{}\" [{}] shares {}", crate::usage::short_time(t), r.title, r.status, r.shared.join(", ")));
+                }
+            }
+        }
+        eprintln!("RR replay: {n} starts by MAIN in 14 days, {} refused once:", fired.len());
+        for f in &fired {
+            eprintln!("  {f}");
+        }
     }
 
     /// G7.2: brain-marked test sessions are hidden from the tree.
