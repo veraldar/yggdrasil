@@ -14,6 +14,9 @@ import {
 } from '@/lib/file-ref';
 import { ocFetch, PIN_HEADER, resolveId, sessionGone } from '@/lib/oc';
 import { hideNarration, isQuietReply, stripStationLine, stripUserMachinery } from '@/lib/station-hide';
+import { isBarePost } from '@/lib/owner-turn';
+import { isSessionActivity } from '@/lib/session-activity';
+import { isMainSlug } from '@/lib/tree-first';
 import { bustCache } from '@/lib/oc-cache';
 import { buildParts, forward, runEnded } from '@/lib/oc-forward';
 import { isRunLive, liveSince, runEndedAt } from '@/lib/oc-live';
@@ -71,8 +74,13 @@ function toolLine(p: any): string {
 }
 
 /** The sender of a user message that the owner did not write: `{ from }` (a session — its id,
- *  title, and root when another root's), `{ auto: true }` (the brain itself), else nothing. */
-function senderOf(meta: any): {
+ *  title, and root when another root's), `{ auto: true }` (the brain itself, or a `bare` post —
+ *  a timer, a script, a session's curl: no sender and no owner mark, lib/owner-turn.ts), else
+ *  nothing: the owner's own. */
+function senderOf(
+  meta: any,
+  bare = false
+): {
   from?: { session: string; title: string; root?: string };
   auto?: true;
 } {
@@ -86,7 +94,7 @@ function senderOf(meta: any): {
       },
     };
   if (typeof meta?.origin === 'string') return { from: { session: meta.origin, title: '' } };
-  if (meta?.auto === true) return { auto: true };
+  if (meta?.auto === true || bare) return { auto: true };
   return {};
 }
 
@@ -109,9 +117,18 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
       (ocFetch('/session/status') as Promise<Record<string, unknown>>).catch(() => ({})),
     ]);
     const brainBusy = !!status && typeof status === 'object' && sid in status;
+    // who typed a user turn (owner 12-08 17:31): only one with the door's mark is the owner's — a
+    // post with no sender and no mark is machine traffic (lib/owner-turn.ts); a resent copy reads
+    // as its original
+    const infoById = new Map<string, any>(msgs.map((m: any) => [m.info?.id, m.info]));
+    const bare = (m: any) => {
+      const i = m.info || {};
+      const of = i.meta?.resent_of;
+      return isBarePost(i, typeof of === 'string' ? infoById.get(of) : undefined);
+    };
     const out = msgs.map((m: any) => {
       const role = m.info?.role || m.role;
-      const sender = role === 'user' ? senderOf(m.info?.meta) : {};
+      const sender = role === 'user' ? senderOf(m.info?.meta, bare(m)) : {};
       const shown = stripStationLine(stripCtx(
         (m.parts || [])
           .filter((p: any) => p.type === 'text')
@@ -165,7 +182,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
       msgs
         .filter((m: any) => {
           if ((m.info?.role || m.role) !== 'user') return false;
-          const who = senderOf(m.info?.meta);
+          const who = senderOf(m.info?.meta, bare(m));
           return !who.from && !who.auto;
         })
         .map((m: any) => m.info?.id)
@@ -173,10 +190,15 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
     // a reply that is only "(quiet)" never reaches the owner's transcript: the brain marks it
     // internal, but replies stored before it did so for every turn carry no flag (12-08 14:00:
     // MAIN's answers to forwarded reports). The full log (?log=1) keeps them, flagged internal.
+    // MAIN is the owner's conversation with the coordinator (owner 12-03, 12-08): a turn another
+    // session wrote, the brain relayed or a script posted never reaches the phone's transcript —
+    // only the full log (?log=1) carries it, tagged. The coordinator's replies all stay.
+    const hideActivity = isMainSlug(id) && !log;
     const all = out.filter(
       (m: any) =>
         !((m.role || m.info?.role) === 'assistant' && hideNarration(m.text, ownerTurns.has(m.parent))) &&
         !(!log && (m.role || m.info?.role) === 'assistant' && isQuietReply(m.text)) &&
+        !(hideActivity && isSessionActivity(m)) &&
         (m.text || m.images.length || m.files.length || m.log?.length || m.error)
     );
     // run state for the busy indicator: opencode emits one assistant message

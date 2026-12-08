@@ -16,6 +16,7 @@ import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { slugify } from '@/lib/slug';
+import { newKey } from '@/lib/wire';
 import { LineIcon } from '@/components/line-icon';
 import { HARNESS_LABEL } from '@/components/app/continue-claude';
 import { HARNESS_TAG } from '@/lib/agents';
@@ -312,7 +313,8 @@ export default function CcLive({
     const r = await fetch(`/api/session/${slugify(b.title)}/messages`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Session-Pin': b.id },
-      body: JSON.stringify({ text, async: true }),
+      // the owner typed it: the app's send key marks it theirs (lib/owner-turn.ts), not a script's
+      body: JSON.stringify({ text, async: true, key: newKey() }),
     });
     if (!r.ok) {
       waiting.current = null;
