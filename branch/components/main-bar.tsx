@@ -30,6 +30,7 @@ import { StopSquare } from '@/components/line-icon';
 import { YggRoots } from '@/components/ygg';
 import { diagEvent } from '@/lib/diag';
 import { lastRead } from '@/lib/read';
+import { takeBackNotice } from '@/lib/root-switch';
 import type { RootsLine, RootsSnap } from '@/lib/roots-voice';
 import { slugify } from '@/lib/slug';
 import { FIRST_TURN_KEY, MAIN_SLUG, TF_SHRINK_KEY, isOnboardPrompt } from '@/lib/tree-first';
@@ -151,6 +152,16 @@ export function MainBar({
     const cic = window.cancelIdleCallback ?? window.clearTimeout;
     const id = ric(() => void loadLine().catch(() => {}), { timeout: 6_000 });
     return () => cic(id);
+  }, []);
+
+  // back here from a voice switch to a root that turned out dead (lib/root-switch.ts): the notice
+  useEffect(() => {
+    const bn = takeBackNotice({ path: window.location.pathname + window.location.search });
+    if (!bn) return;
+    setNote(`${bn.note.glyph} ${bn.note.text}`);
+    window.setTimeout(() => setNote(''), 8_000);
+    // the deck loads lazily, like the rest of the voice line (livekit never rides the first load)
+    void import('@/lib/speech').then((m) => m.startSpeech(bn.text, MAIN_SLUG));
   }, []);
 
   // the line lives with the page: leaving takes the room and the voice along

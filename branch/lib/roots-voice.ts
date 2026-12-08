@@ -54,6 +54,7 @@ import {
   releaseMicDevice,
   servingAgent,
   tellDeckState,
+  tellPhoneMode,
 } from '@/lib/voice-room';
 import { VOICE_OFF_NOTE, isVoiceUnavailable, voiceToken } from '@/lib/voice-token';
 import { voiceRoom } from '@/lib/voice-tts';
@@ -199,6 +200,7 @@ export class RootsLine {
     try {
       const room = await this.ensureRoom();
       if (!this.snap.free || this.disposed) return; // stopped while connecting
+      void tellPhoneMode(room, 'free'); // C5: hands-free with MAIN — commands act at once
       // a hold is ONE turn: the agent keeps turns manual (fire & forget)
       if (this.holding) void this.rpc(room, 'ptt_begin');
       if (!this.live) await this.micOn(room);
@@ -371,6 +373,11 @@ export class RootsLine {
       if (!this.disposed && this.snap.free) this.reconnect();
     });
     room.on(RoomEvent.MediaDevicesError, (e: Error) => diagEvent('voice-fail', `roots: ${e}`));
+    // C5: an agent that joins later learns the mode too
+    room.on(RoomEvent.ParticipantConnected, (p) => {
+      if (p.isAgent || p.identity.startsWith('agent-'))
+        void tellPhoneMode(room, this.snap.free ? 'free' : 'text', 3_000);
+    });
     await signal(room, d.serverUrl, d.participantToken);
     voiceRoom(room); // the reply's sound may ride this room (lib/voice-tts.ts)
     // the agent's keyword turn cycle: "over" → processing (mic pauses, the
@@ -557,6 +564,7 @@ export class RootsLine {
     this.live = false;
     this.stopLevels();
     if (release && this.room) releaseMicDevice(this.room);
+    void tellPhoneMode(this.room, 'text', 2_000); // C5
     diagEvent('roots', `hands-free off (${why})`);
   }
 
@@ -873,7 +881,10 @@ export class RootsLine {
     }
     if (getSpeech().phase !== 'idle') stopSpeech();
     this.endCycle();
-    startSwitch(t, c, d.from, at); // the line is asked before the page moves
+    // the line is asked before the page moves; a dead root (C3) sends the owner back here
+    startSwitch(t, c, d.from, at, {
+      back: { path: window.location.pathname + window.location.search },
+    });
     diagEvent('roots', `switch to ${t.root}: ${t.href} (${Date.now() - at} ms after the command)`);
     this.navigate(t.href);
   }

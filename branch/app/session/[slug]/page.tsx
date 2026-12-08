@@ -74,6 +74,7 @@ import {
   dropped as droppedSwitch,
   getNote as getSwitchNote,
   getNoteServer as getSwitchNoteServer,
+  goBackNotice,
   heardNote,
   noteOf,
   notice,
@@ -83,6 +84,7 @@ import {
   showNote,
   startSwitch,
   subscribeNote as subscribeSwitchNote,
+  takeBackNotice,
 } from '@/lib/root-switch';
 import { type Held, heldReply } from '@/lib/held-reply';
 import {
@@ -99,7 +101,14 @@ import {
   stripMarkers,
 } from '@/lib/tree-first';
 import { say, stopLine, unlockLines, useVoiceState, warmLines } from '@/lib/onboard-voice';
-import { ECHO_TAIL_MS, agentInRoom, releaseMicDevice, tellDeckState, servingAgent } from '@/lib/voice-room';
+import {
+  ECHO_TAIL_MS,
+  agentInRoom,
+  releaseMicDevice,
+  servingAgent,
+  tellDeckState,
+  tellPhoneMode,
+} from '@/lib/voice-room';
 import { SignalFailed, signal, watchChannel } from '@/lib/voice-channel';
 import { pinSource } from '@/lib/pinned';
 import { ensureAgentOnReturn } from '@/lib/voice-return';
@@ -1583,6 +1592,12 @@ export default function SessionView({
   useEffect(() => {
     modeRef.current = mode;
   }, [mode]);
+  // C5: the voice agent knows whether hands-free is on — in every fresh room (a switch's jump, a
+  // reconnect) and on every hands-free on/off: "switch to …" and a bare "yes" act at once
+  useEffect(() => {
+    if (voiceState === 'ready')
+      void tellPhoneMode(roomRef.current, mode === 'free' ? 'free' : 'text');
+  }, [mode, voiceState]);
 
   // --- tts deck handlers ---
   const lastAssistant = useMemo(
@@ -1788,6 +1803,11 @@ export default function SessionView({
       room.on(RoomEvent.Connected, lastEvt);
       room.on(RoomEvent.SignalConnected, lastEvt);
       room.on(RoomEvent.ParticipantConnected, lastEvt);
+      // C5: an agent that joins (first dispatch, a re-arm, a replacement) learns the phone's mode
+      room.on(RoomEvent.ParticipantConnected, (p) => {
+        if (p.isAgent || p.identity.startsWith('agent-'))
+          void tellPhoneMode(room, modeRef.current === 'free' ? 'free' : 'text', 3_000);
+      });
       room.on(RoomEvent.ParticipantDisconnected, lastEvt);
       room.on(RoomEvent.ActiveSpeakersChanged, lastEvt);
       room.on(RoomEvent.DataReceived, lastEvt);
@@ -3242,7 +3262,14 @@ export default function SessionView({
       t = { ...t, id: proxy, href: `/session/${t.slug}?id=${encodeURIComponent(proxy)}` };
     }
     if (getSpeech().phase !== 'idle') stopSpeech(); // the reply being spoken ends here
-    startSwitch(t, c, d.from, at); // the line is asked before the page moves
+    // the line is asked before the page moves; a dead root (C3's word) sends the owner back here
+    startSwitch(t, c, d.from, at, {
+      back: {
+        path: window.location.pathname + window.location.search,
+        slug: slugNowRef.current,
+        pin: pinRef.current,
+      },
+    });
     diagEvent('voice', `switch to ${t.root}: ${t.href} (${Date.now() - at} ms after the command)`);
     router.push(t.href);
   }
@@ -3286,8 +3313,57 @@ export default function SessionView({
   // the replies that waited here are counted, not read — "catch up" reads them (plan steps 5–7)
   const switchHereRef = useRef<SwitchPending | null>(null);
   const [switchSaid, setSwitchSaid] = useState<SwitchLine | null>(null);
+  const deadLeftRef = useRef(false);
+  /** C3 says the root is dead: no line here — back to the page the owner came from */
+  function leaveDeadRoot(p: SwitchPending) {
+    if (deadLeftRef.current || unmountedRef.current) return;
+    deadLeftRef.current = true;
+    switchHereRef.current = null;
+    clearPending(p);
+    if (getSpeech().phase !== 'idle') stopSpeech(); // a fallback already going is no truth
+    const back = goBackNotice(p, notice('unreachable', p.lang, p.root, p.from));
+    diagEvent(
+      'voice',
+      `switch to ${p.root}: the root did not answer (C3) — back to ${back.path || 'main'}`
+    );
+    if (back.path) router.back(); // the jump was a push: back is where the owner was
+    else router.replace(`/session/${MAIN_SLUG}`);
+  }
+  // back here from a dead root: this page says the notice (once its voice room is back, ≤ 6 s)
+  const backNoticeRef = useRef<ReturnType<typeof takeBackNotice>>(null);
+  useEffect(() => {
+    if (!backNoticeRef.current) return;
+    const bn = backNoticeRef.current;
+    let free = modeRef.current === 'free';
+    try {
+      free ||= localStorage.getItem('oz-mode') === 'free';
+    } catch {
+      /* private mode */
+    }
+    if (free && voiceState !== 'ready') {
+      const left = bn.at + 6_000 - Date.now();
+      if (left > 0) {
+        const t = setTimeout(() => setSwitchKick((k) => k + 1), left);
+        return () => clearTimeout(t);
+      }
+    }
+    backNoticeRef.current = null;
+    showNote(bn.note);
+    sayAndArm(bn.text, null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [voiceState, switchKick, slug]);
   useEffect(() => {
     if (!slug) return;
+    const bn = takeBackNotice({
+      slug,
+      pin: pinRef.current,
+      path: window.location.pathname + window.location.search,
+    });
+    if (bn) {
+      backNoticeRef.current = bn;
+      showNote(bn.note);
+      setSwitchKick((k) => k + 1);
+    }
     const p = pendingFor(slug, pinRef.current);
     switchHereRef.current = p;
     setSwitchSaid(null);
@@ -3300,8 +3376,14 @@ export default function SessionView({
     void p.line.then((l) => {
       if (live) setSwitchSaid(l);
     });
-    // C3's message, even when it came late: never auto-spoken, marked heard once it shows
+    // C3's message, even when it came late: never auto-spoken, marked heard once it shows. A dead
+    // root (C3: 502/503 without root_status — home's reachable flag lags ~30 s), in time or late:
+    // the owner goes back to where they were, and that page says "‹Root› isn't answering"
     void p.answer.then((a) => {
+      if (a?.dead) {
+        if (live) leaveDeadRoot(p);
+        return;
+      }
       if (!a?.id) return;
       switchIdsRef.current.add(a.id);
       if (live) setSwitchKick((k) => k + 1);
@@ -3336,6 +3418,7 @@ export default function SessionView({
   useEffect(() => {
     const p = switchHereRef.current;
     if (!p || !switchSaid || !lastGoodPollRef.current) return; // the real transcript first
+    if (switchSaid.dead) return; // the root is dead: leaveDeadRoot takes the owner back
     // hands-free: the new room first, so the agent knows the phone's own words are not the owner's
     // (deck_state) — at most 6 s after the command, then the line goes out anyway
     let free = modeRef.current === 'free';

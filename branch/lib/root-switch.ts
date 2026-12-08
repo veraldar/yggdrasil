@@ -243,7 +243,14 @@ export const YES_SEND = { then: 'send', ttl_ms: YES_TTL_MS } as const;
 
 // ── C3: the root's own line, raced against 1.5–2.0 s ─────────────────────────
 
-export type LineAnswer = { line: string; id?: string; fallback: boolean; waiting: number };
+export type LineAnswer = {
+  line: string;
+  id?: string;
+  fallback: boolean;
+  waiting: number;
+  /** C3 says the ROOT did not answer (502/503 without `root_status`): no line, go back (S5a) */
+  dead?: true;
+};
 export type Line = {
   text: string;
   /** brain: C3 answered in time (its own fallback included); phone: the phone's fallback */
@@ -251,6 +258,8 @@ export type Line = {
   fallback: boolean;
   /** C3's message id: marked heard, never auto-spoken */
   id?: string;
+  /** the root is dead (C3's word): `text` is the S5a notice, said where the owner came from */
+  dead?: true;
 };
 
 type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
@@ -273,8 +282,12 @@ export async function askLine(
       cache: 'no-store',
       signal: AbortSignal.timeout(8_000),
     });
-    if (!r.ok) return null;
     const d = (await r.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!r.ok) {
+      // the root itself did not answer — an older root says root_status (404), a late one is 504
+      const dead = (r.status === 502 || r.status === 503) && d?.root_status === undefined;
+      return dead ? { line: '', fallback: true, waiting: 0, dead: true } : null;
+    }
     const line = typeof d?.line === 'string' ? d.line.trim() : '';
     if (!line) return null;
     return {
@@ -298,6 +311,8 @@ export function raceLine(
     root: string;
     lang: Lang;
     at: number;
+    /** where the owner came from (the S5a notice of a dead root names it) */
+    from?: string;
     ready?: Promise<unknown>;
     budgetMs?: number;
     maxMs?: number;
@@ -319,9 +334,16 @@ export function raceLine(
   ]).then(fb);
   const said = answer.then(
     (a): Line =>
-      a
-        ? { text: a.line, from: 'brain', fallback: a.fallback, ...(a.id ? { id: a.id } : {}) }
-        : fb(),
+      a?.dead
+        ? {
+            text: notice('unreachable', o.lang, o.root, o.from || 'home'),
+            from: 'phone',
+            fallback: true,
+            dead: true,
+          }
+        : a
+          ? { text: a.line, from: 'brain', fallback: a.fallback, ...(a.id ? { id: a.id } : {}) }
+          : fb(),
     () => fb()
   );
   return Promise.race([said, late]).finally(() => timers.forEach(clearTimeout));
@@ -366,6 +388,9 @@ export type Pending = {
   line: Promise<Line>;
   /** the page it landed on has its voice room back (the race may end) */
   roomReady: () => void;
+  /** the root the owner came from, and the page (path + query) to go back to if the root is dead */
+  from: string;
+  back: Back;
   /** C3 itself, late or not: its message id is marked heard */
   answer: Promise<LineAnswer | null>;
 };
@@ -378,9 +403,10 @@ export function startSwitch(
   cmd: SwitchCmd,
   from: string,
   at: number,
-  deps: { fetch?: Fetch; now?: () => number } = {}
+  deps: { fetch?: Fetch; now?: () => number; back?: Back } = {}
 ): Pending {
   const heardBefore = lastHeard(t.slug);
+  // a dead root is only a root: home's own MAIN never sends the owner back
   const answer = askLine(
     t.id,
     {
@@ -391,7 +417,7 @@ export function startSwitch(
       budget_ms: BRAIN_BUDGET_MS,
     },
     deps.fetch
-  );
+  ).then((a) => (a?.dead && t.home ? null : a));
   let roomReady: () => void = () => {};
   const ready = new Promise<void>((done) => (roomReady = done));
   const p: Pending = {
@@ -403,8 +429,10 @@ export function startSwitch(
     heard: cmd.heard,
     at,
     heardBefore,
-    line: raceLine(answer, { root: t.root, lang: cmd.lang, at, ready, now: deps.now }),
+    line: raceLine(answer, { root: t.root, lang: cmd.lang, at, from, ready, now: deps.now }),
     roomReady,
+    from,
+    back: deps.back ?? { path: '' },
     answer,
   };
   pending = p;
@@ -422,6 +450,35 @@ export function pendingFor(slug: string, pin = '', now = Date.now()): Pending | 
   if (p.slug !== slug) return null;
   if (!p.home && pin && p.id && pin !== p.id) return null;
   return p;
+}
+
+/** a page to go back to: a session page (its slug + pinned session) or another path (the roots
+ *  bar's home screen) */
+export type Back = { path: string; slug?: string; pin?: string };
+
+type BackNotice = { text: string; note: Note; back: Back; at: number };
+let backNotice: BackNotice | null = null;
+
+/** C3 says the root is dead (plan C3 dead-root rule): the owner goes back to `back`, where this
+ *  notice is said ("‹Root› isn't answering — you're still on ‹current›.") */
+export function goBackNotice(p: Pending, text: string, now = Date.now()): Back {
+  backNotice = { text, note: noteOf('unreachable', p.root), back: p.back, at: now };
+  return p.back;
+}
+
+/** the page the owner came back to takes its notice — once, within 15 s */
+export function takeBackNotice(
+  here: { slug?: string; pin?: string; path?: string },
+  now = Date.now()
+) {
+  const b = backNotice;
+  if (!b || now - b.at > 15_000) return null;
+  const mine = b.back.slug
+    ? here.slug === b.back.slug && (!b.back.pin || !here.pin || here.pin === b.back.pin)
+    : !!here.path && here.path === b.back.path;
+  if (!mine) return null;
+  backNotice = null;
+  return b;
 }
 
 /** the page said its line (or gave up): the switch is over */
@@ -461,6 +518,7 @@ export function resetRootSwitch(): void {
   tree = null;
   treeP = null;
   pending = null;
+  backNotice = null;
   note = null;
 }
 
