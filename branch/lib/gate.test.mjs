@@ -82,11 +82,15 @@ test('a request that carries no credential at all to another artifact answers 40
 // voice token, the speech, the transcript, the run events and the diag itself answered 429 for a
 // minute: "voice connect failed: no voice token (429 — rate limited)". A file of an artifact (a
 // document's own pictures, a frame) draws from its own bucket now.
-test("a document pulling its pictures never starves the device's other calls (voice token 429)", async () => {
+// The clock stands still for the flood and the checks after it: the buckets refill 5 a second, so a
+// loaded machine (the unit suite runs its files in parallel) gave the files' bucket a token back
+// between the flood and its last read — a 200 for the 429 this test expects, 1 run in 5.
+test("a document pulling its pictures never starves the device's other calls (voice token 429)", async (t) => {
   const { mintDevice } = await import('@/lib/devices');
   const { regionOfReq } = await import('@/lib/region');
   const dev = await mintDevice('phone', regionOfReq(req('/api/token')));
   const auth = { authorization: `Bearer ${dev.accessToken}` };
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   let refusedAt = 0;
   for (let i = 1; i <= 400 && !refusedAt; i++) {
     const r = await deviceGate(req(`/api/artifact/heavy-${i % 150}.jpg`, { headers: auth }));
