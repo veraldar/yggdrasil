@@ -444,9 +444,6 @@ fn hand_over(st: &AppState, caller: &str, target: &str, message: &str) -> bool {
     };
     let by = st.sessions.lock().unwrap().get(caller).map(title_of).unwrap_or_default();
     with_session(st, target, |s| {
-        if is_archived(s) {
-            s.info["archived"] = json!(false);
-        }
         let card = s.info["card"].clone();
         mark_working(&mut s.info);
         if keep {
@@ -1017,6 +1014,11 @@ fn send(st: &AppState, caller: &str, input: &Value) -> Out {
         Err(o) => return o,
     };
     let busy = st.running.lock().unwrap().contains_key(&target);
+    with_session(st, &target, |s| {
+        if is_archived(s) {
+            s.info["archived"] = json!(false);
+        }
+    });
     let kept = hand_over(st, caller, &target, message);
     let from = crate::sender_here(st, caller);
     let person = person_looking_in(st, Some(&from), false);
@@ -1639,7 +1641,8 @@ fn keep_owner_question(st: &AppState, sid: &str, ev: &mut Value) {
     let (Some(flag), Some(q)) = (card["answered_without_owner"].as_object(), card["needs"].as_str().filter(|q| !q.is_empty())) else { return };
     let since = card["needs_at"].as_u64().unwrap_or(0);
     let owner_since = s.messages.iter().any(|m| crate::asks::is_owner_turn(m) && m["info"]["time"]["created"].as_u64().unwrap_or(0) > since);
-    if owner_since || ev["needs"].as_str().is_some_and(|n| !n.is_empty()) {
+    // a NEW question of its own is put to the owner as one; the same one asked again keeps the note
+    if owner_since || ev["needs"].as_str().is_some_and(|n| !n.is_empty() && n != q) {
         return;
     }
     ev["needs"] = json!(q);
@@ -3506,6 +3509,14 @@ mod tests {
         assert!(t.contains("MAIN answered this without the owner at") && t.contains(OUTCOME_ASK), "{t}");
         stamp_put_to_user(&st, &wake);
         assert!(card(&st)["answered_without_owner"]["told_at"].is_u64() && card(&st)["asked_at"].is_u64());
+        // the session asks the same question again: the note rides with it
+        let mut again = json!({ "id": "e1b", "at": now_ms(), "from": "thor", "title": "THOR prereg", "status": "blocked", "headline": "waits", "needs": "Re-pin THOR's preregistration? I suggest yes", "relevance": "needs_you", "delivered": false });
+        keep_owner_question(&st, "thor", &mut again);
+        assert!(again["answered_without_owner"].is_object(), "{again}");
+        // a new question of its own goes to the owner as a new question
+        let mut other = json!({ "id": "e1c", "at": now_ms(), "from": "thor", "title": "THOR prereg", "status": "blocked", "headline": "waits", "needs": "Which backup to keep?", "relevance": "needs_you", "delivered": false });
+        keep_owner_question(&st, "thor", &mut other);
+        assert!(other["answered_without_owner"].is_null() && other["needs"] == "Which backup to keep?", "{other}");
         // the next report carries it again, but the wake said it once: no second forced answer
         let mut ev2 = json!({ "id": "e2", "at": now_ms(), "from": "thor", "title": "THOR prereg", "status": "working", "headline": "waits", "needs": "", "relevance": "routine", "delivered": false });
         keep_owner_question(&st, "thor", &mut ev2);
