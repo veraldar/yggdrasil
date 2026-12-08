@@ -13,7 +13,7 @@ import {
   urlHash,
 } from '@/lib/file-ref';
 import { ocFetch, PIN_HEADER, resolveId, sessionGone } from '@/lib/oc';
-import { hideNarration, stripStationLine, stripUserMachinery } from '@/lib/station-hide';
+import { hideNarration, isQuietReply, stripStationLine, stripUserMachinery } from '@/lib/station-hide';
 import { bustCache } from '@/lib/oc-cache';
 import { buildParts, forward, runEnded } from '@/lib/oc-forward';
 import { isRunLive, liveSince, runEndedAt } from '@/lib/oc-live';
@@ -148,7 +148,8 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
         ...sender,
         ...(errors && m.info?.error && { error: String(m.info.error?.data?.message || m.info.error?.name || 'error') }),
         ...(log && {
-          internal: m.info?.meta?.internal === true ? true : undefined,
+          // a whole-"(quiet)" reply is internal even when stored without the flag (see below)
+          internal: m.info?.meta?.internal === true || (role === 'assistant' && isQuietReply(text)) ? true : undefined,
           log: (m.parts || []).filter((p: any) => p.type === 'tool').map(toolLine),
         }),
       };
@@ -169,9 +170,13 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
         })
         .map((m: any) => m.info?.id)
     );
+    // a reply that is only "(quiet)" never reaches the owner's transcript: the brain marks it
+    // internal, but replies stored before it did so for every turn carry no flag (12-08 14:00:
+    // MAIN's answers to forwarded reports). The full log (?log=1) keeps them, flagged internal.
     const all = out.filter(
       (m: any) =>
         !((m.role || m.info?.role) === 'assistant' && hideNarration(m.text, ownerTurns.has(m.parent))) &&
+        !(!log && (m.role || m.info?.role) === 'assistant' && isQuietReply(m.text)) &&
         (m.text || m.images.length || m.files.length || m.log?.length || m.error)
     );
     // run state for the busy indicator: opencode emits one assistant message
