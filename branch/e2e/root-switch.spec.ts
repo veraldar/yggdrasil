@@ -198,7 +198,7 @@ test('RS-1: switch to thor — the page moves without a reload, hands-free on, t
     lang: 'en',
     from: 'omarchy',
     heard: 'switch to tour',
-    budget_ms: 1300,
+    budget_ms: 1800,
   });
   expect(home.asked[0].at - t0).toBeLessThan(1_000);
   // the line, spoken (the tag sets the tone, never said)
@@ -565,6 +565,8 @@ test("RS-13: C3 says thor is dead — back to MAIN's page, the notice said there
     body: { error: 'thor is not answering' },
   };
   const said = await phone(page);
+  // MAIN's newest reply was never heard on this phone (hands-free was just tapped on): going back
+  // is "still on omarchy", not a fresh open — it is not read out over the notice
   await enterHandsFree(page, '/session/main', HOME, 'main');
   const before = await marker(page);
   expect(await agents.main.command(sw('thor', 'switch to thor'))).toBe('ok');

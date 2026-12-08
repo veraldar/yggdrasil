@@ -435,6 +435,8 @@ export default function SessionView({
   // never auto-spoken — the switch said them; the kick re-runs what waits on a switch
   const switchIdsRef = useRef(new Set<string>());
   const [switchKick, setSwitchKick] = useState(0);
+  // back here from a voice switch to a root that turned out dead: the notice this page says
+  const backNoticeRef = useRef<ReturnType<typeof takeBackNotice>>(null);
   const isSwitchLine = (m: Msg) => !!m.switchLine || (!!m.id && switchIdsRef.current.has(m.id));
   // the replies hands-free may say: everything but a switch's line
   const speakMsgs = useMemo(
@@ -2626,7 +2628,14 @@ export default function SessionView({
     if (mode !== 'free' || voiceState !== 'ready' || freeCycle !== 'listening' || !slug) return;
     // arrived by a voice switch: its line is said first, the waiting replies are counted, not read
     // (the switch effect below) — then this looks again (a run going here still speaks its answer)
-    if (switchHereRef.current || pendingFor(slug, pinRef.current)) return;
+    // (and a page leaving a dead root says nothing in the moment before it is gone)
+    if (
+      switchHereRef.current ||
+      backNoticeRef.current ||
+      deadLeftRef.current ||
+      pendingFor(slug, pinRef.current)
+    )
+      return;
     if (freeJustArmedRef.current) {
       // hands-free was just switched ON here — the user is about to talk,
       // not catch up: never read an old reply now (mid-run the pause below
@@ -3329,10 +3338,11 @@ export default function SessionView({
     if (back.path) router.back(); // the jump was a push: back is where the owner was
     else router.replace(`/session/${MAIN_SLUG}`);
   }
-  // back here from a dead root: this page says the notice (once its voice room is back, ≤ 6 s)
-  const backNoticeRef = useRef<ReturnType<typeof takeBackNotice>>(null);
+  // back here from a dead root: this page says the notice (once its voice room is back, ≤ 6 s).
+  // Nothing jumped, as far as the owner goes — "you're still on omarchy": what was there is not
+  // read out as on a fresh open (the on-open auto-play waits for this, then finds it opened)
   useEffect(() => {
-    if (!backNoticeRef.current) return;
+    if (!backNoticeRef.current || !lastGoodPollRef.current) return;
     const bn = backNoticeRef.current;
     let free = modeRef.current === 'free';
     try {
@@ -3348,10 +3358,12 @@ export default function SessionView({
       }
     }
     backNoticeRef.current = null;
+    openPlayedRef.current = Math.max(openPlayedRef.current, newestReplyTime(speakMsgs));
     showNote(bn.note);
     sayAndArm(bn.text, null);
+    setBacklogTick((t) => t + 1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [voiceState, switchKick, slug]);
+  }, [voiceState, switchKick, slug, msgs]);
   useEffect(() => {
     if (!slug) return;
     const bn = takeBackNotice({
