@@ -122,15 +122,18 @@ export async function GET() {
         try {
           // NOTE: /messages (plural) is the SPA catch-all HTML page, not an
           // API — r.json() throws and every session silently enriched empty
-          const msgs = (await ocFetch(`/session/${s.id}/message`)) as Array<{
+          const all = (await ocFetch(`/session/${s.id}/message`)) as Array<{
             role?: string;
             info?: {
               role?: string;
               time?: { created?: number; completed?: number };
-              meta?: { auto?: boolean; internal?: boolean; origin?: string };
+              meta?: { auto?: boolean; internal?: boolean; origin?: string; switch_line?: boolean };
             };
             parts?: Array<{ type?: string; text?: string }>;
           }>;
+          // the line said at a voice switch (C3) is no reply: never unread, never "replied", never
+          // the run's state (the brain appends it while a run may still go)
+          const msgs = all.filter((m) => m.info?.meta?.switch_line !== true);
           const last = [...msgs].reverse().find((m) => textOf(m.parts));
           // the owner's own newest message orders the list (owner 11-17): a reply, a report or
           // another session's message never moves a session up (the brain's owner_at)
@@ -188,7 +191,7 @@ export async function GET() {
             // how much transcript this session holds — surfaced on the
             // delete-undo toast so a fat session announces itself while
             // it can still be restored
-            msgs: msgs.length,
+            msgs: all.length,
             // awaiting an answer: a run is live right now (definitive, tracked
             // in-flight by the proxy — survives restarts via disk), or the
             // transcript itself shows a run in flight AND it's fresh —

@@ -157,6 +157,8 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
         done:
           (m.info?.role || m.role) === 'assistant' ? !!m.info?.time?.completed : undefined,
         autoReply: m.info?.meta?.autoReply === true ? true : undefined,
+        // the line a root's MAIN said at a voice switch (C3): shown as said then, never auto-spoken
+        switchLine: role === 'assistant' && m.info?.meta?.switch_line === true ? true : undefined,
         // a run that was stopped or failed: its text is what was there when it ended (L16: a
         // held turn's partial answer is never said aloud)
         stopped: (m.info?.role || m.role) === 'assistant' && m.info?.error ? true : undefined,
