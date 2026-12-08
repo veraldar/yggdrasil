@@ -679,6 +679,10 @@ pub fn artifact_links(text: &str) -> Vec<String> {
     out
 }
 
+/// The pages the app serves from its own `branch/artifacts-builtin/` (shipped in git, not in any
+/// folder the brain reads): they always exist. A test keeps this list equal to that folder.
+pub const APP_BUILTIN_ARTIFACTS: &[&str] = &["door-tree.html"];
+
 /// The `/api/artifact/` links in `text` that name no file here (RW, eval 12-08): a lead wrote
 /// "The page will be `/api/artifact/vanta-svg.html`" before it existed, the wake told MAIN "give
 /// the user its link now", and the owner opened a 404. A link to another root (`?root=<other>`) is
@@ -696,6 +700,9 @@ pub fn missing_artifact_links(st: &AppState, session: Option<&str>, text: &str) 
             let name = path.trim_start_matches("/api/artifact/");
             if !safe_artifact_name(name) {
                 return true;
+            }
+            if APP_BUILTIN_ARTIFACTS.contains(&name) {
+                return false;
             }
             let own = param("session").or(session);
             !artifact_dirs(st, own).iter().any(|d| d.join(name).is_file())
@@ -947,6 +954,17 @@ mod tests {
         assert_eq!(human_size(37), "37 bytes");
         assert!(valid_hash(&"a".repeat(64)) && !valid_hash(&"A".repeat(64)) && !valid_hash("abc"));
         assert!(safe_artifact_name("marker.html") && !safe_artifact_name("../x") && !safe_artifact_name(".x") && !safe_artifact_name("a/b"));
+    }
+
+    /// RW: the app's own pages count as existing, and the list is exactly that folder.
+    #[test]
+    fn the_app_builtin_artifacts_are_known() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../branch/artifacts-builtin");
+        let mut on_disk: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().filter_map(|e| e.file_name().to_str().map(String::from)).collect();
+        on_disk.sort();
+        let mut known: Vec<String> = APP_BUILTIN_ARTIFACTS.iter().map(|s| s.to_string()).collect();
+        known.sort();
+        assert_eq!(on_disk, known, "files.rs APP_BUILTIN_ARTIFACTS must list branch/artifacts-builtin/");
     }
 
     #[test]

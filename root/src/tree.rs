@@ -1169,7 +1169,11 @@ async fn digest(st: &AppState, sid: &str, f: &Facts) -> Value {
     if question.is_none() {
         needs.clear();
     }
-    let links = crate::files::artifact_links(&f.reply);
+    // RW (eval 12-08): only files that exist are handed over — a lead's "the page will be
+    // /api/artifact/vanta-svg.html" became LINK_ASK ("give the user its link now"), and the
+    // owner opened a 404 (#5015, #5016). Another root's link is that root's to answer and passes.
+    let missing = crate::files::missing_artifact_links(st, Some(sid), &f.reply);
+    let links: Vec<String> = crate::files::artifact_links(&f.reply).into_iter().filter(|l| !missing.contains(l)).collect();
     // facts over the model's taste: an outcome (done/failed/aborted) is never noise — the
     // person asked for that work (sim away-back 11-12: two finished builds filed as routine,
     // the door never woke); only in-progress turns may be routine — and not one that hands over
@@ -2954,9 +2958,19 @@ mod tests {
             }
         }
         let with_link = "Rev 4 is up: /api/artifact/onboarding-target-wireframe.html (60 frames). The voice check still runs.";
+        // RW (eval 12-08): a link hands a file over only once the file is there
+        let ev = digest(&st, "lead", &facts(with_link, "ok", 1)).await;
+        assert_eq!((ev["status"].as_str(), ev["relevance"].as_str()), (Some("working"), Some("routine")), "not there yet: {ev}");
+        assert!(ev["links"].is_null(), "{ev}");
+        std::fs::create_dir_all(st.data_dir.join("artifacts")).unwrap();
+        std::fs::write(st.data_dir.join("artifacts/onboarding-target-wireframe.html"), "<p>rev 4</p>").unwrap();
         let ev = digest(&st, "lead", &facts(with_link, "ok", 1)).await;
         assert_eq!((ev["status"].as_str(), ev["relevance"].as_str()), (Some("working"), Some("worth_knowing")), "{ev}");
         assert_eq!(ev["links"], json!(["/api/artifact/onboarding-target-wireframe.html"]));
+        // #5015: "The page will be `/api/artifact/vanta-svg.html`" before it existed — no LINK_ASK
+        let will_be = digest(&st, "lead", &facts("The page will be `/api/artifact/vanta-svg.html` — not yet published.", "ok", 1)).await;
+        assert_eq!((will_be["relevance"].as_str(), will_be["links"].is_null()), (Some("routine"), true), "{will_be}");
+        assert!(!door_wake_text(&[will_be]).contains(LINK_ASK));
         let plain = digest(&st, "lead", &facts("Half way through the frames; the voice check runs.", "ok", 1)).await;
         assert_eq!((plain["status"].as_str(), plain["relevance"].as_str()), (Some("working"), Some("routine")), "{plain}");
         assert!(plain["links"].is_null());
