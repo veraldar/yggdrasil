@@ -437,6 +437,11 @@ export default function SessionView({
   const [switchKick, setSwitchKick] = useState(0);
   // back here from a voice switch to a root that turned out dead: the notice this page says
   const backNoticeRef = useRef<ReturnType<typeof takeBackNotice>>(null);
+  // what a switch's arrival (or a return from a dead root) still has to settle once the first REAL
+  // transcript poll lands: the replies that waited (counted for "catch up", never read) and the
+  // on-open auto-play's mark — the line itself never waits for that poll (it goes through home to
+  // the root and can hang 20 s on a hung root: B4 step 11)
+  const settleOnPollRef = useRef<{ heardBefore: number | null } | null>(null);
   const isSwitchLine = (m: Msg) => !!m.switchLine || (!!m.id && switchIdsRef.current.has(m.id));
   // the replies hands-free may say: everything but a switch's line
   const speakMsgs = useMemo(
@@ -1597,8 +1602,13 @@ export default function SessionView({
   // C5: the voice agent knows whether hands-free is on — in every fresh room (a switch's jump, a
   // reconnect) and on every hands-free on/off: "switch to …" and a bare "yes" act at once
   useEffect(() => {
-    if (voiceState === 'ready')
-      void tellPhoneMode(roomRef.current, mode === 'free' ? 'free' : 'text');
+    if (voiceState !== 'ready') return;
+    const room = roomRef.current;
+    // …and what the phone is saying right now (a switch's line starts before the new room is up):
+    // its echo is not the owner's words
+    void tellPhoneMode(room, mode === 'free' ? 'free' : 'text').then(() => {
+      if (getSpeech().phase !== 'idle') tellDeckState(room, true, lastSpoken().text);
+    });
   }, [mode, voiceState]);
 
   // --- tts deck handlers ---
@@ -1808,7 +1818,9 @@ export default function SessionView({
       // C5: an agent that joins (first dispatch, a re-arm, a replacement) learns the phone's mode
       room.on(RoomEvent.ParticipantConnected, (p) => {
         if (p.isAgent || p.identity.startsWith('agent-'))
-          void tellPhoneMode(room, modeRef.current === 'free' ? 'free' : 'text');
+          void tellPhoneMode(room, modeRef.current === 'free' ? 'free' : 'text').then(() => {
+            if (getSpeech().phase !== 'idle') tellDeckState(room, true, lastSpoken().text);
+          });
       });
       room.on(RoomEvent.ParticipantDisconnected, lastEvt);
       room.on(RoomEvent.ActiveSpeakersChanged, lastEvt);
@@ -2632,6 +2644,7 @@ export default function SessionView({
     if (
       switchHereRef.current ||
       backNoticeRef.current ||
+      settleOnPollRef.current ||
       deadLeftRef.current ||
       pendingFor(slug, pinRef.current)
     )
@@ -3338,32 +3351,20 @@ export default function SessionView({
     if (back.path) router.back(); // the jump was a push: back is where the owner was
     else router.replace(`/session/${MAIN_SLUG}`);
   }
-  // back here from a dead root: this page says the notice (once its voice room is back, ≤ 6 s).
-  // Nothing jumped, as far as the owner goes — "you're still on omarchy": what was there is not
-  // read out as on a fresh open (the on-open auto-play waits for this, then finds it opened)
+  // back here from a dead root: this page says the notice AT ONCE (the room comes up after it and
+  // hears what is being said, deck_state). Nothing jumped, as far as the owner goes — "you're still
+  // on omarchy": what was there is not read out as on a fresh open (settled on the first poll)
   useEffect(() => {
-    if (!backNoticeRef.current || !lastGoodPollRef.current) return;
     const bn = backNoticeRef.current;
-    let free = modeRef.current === 'free';
-    try {
-      free ||= localStorage.getItem('oz-mode') === 'free';
-    } catch {
-      /* private mode */
-    }
-    if (free && voiceState !== 'ready') {
-      const left = bn.at + 6_000 - Date.now();
-      if (left > 0) {
-        const t = setTimeout(() => setSwitchKick((k) => k + 1), left);
-        return () => clearTimeout(t);
-      }
-    }
+    if (!bn) return;
     backNoticeRef.current = null;
-    openPlayedRef.current = Math.max(openPlayedRef.current, newestReplyTime(speakMsgs));
+    settleOnPollRef.current = { heardBefore: null };
     showNote(bn.note);
     sayAndArm(bn.text, null);
-    setBacklogTick((t) => t + 1);
+    diagEvent('voice', `back from a dead root: notice said ${Date.now() - bn.at} ms after the verdict`);
+    setSwitchKick((k) => k + 1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [voiceState, switchKick, slug, msgs]);
+  }, [switchKick, slug]);
   useEffect(() => {
     if (!slug) return;
     const bn = takeBackNotice({
@@ -3404,10 +3405,6 @@ export default function SessionView({
       live = false;
     };
   }, [slug]);
-  // the new room is back: the line's window may close (1.5 s, or the room's return, ≤ 2.0 s)
-  useEffect(() => {
-    if (slug && voiceState === 'ready') pendingFor(slug, pinRef.current)?.roomReady();
-  }, [slug, voiceState]);
   useEffect(() => {
     if (!slug || !switchIdsRef.current.size) return;
     const heard = lastHeard(slug);
@@ -3429,42 +3426,43 @@ export default function SessionView({
   }, [msgs, slug, switchKick]);
   useEffect(() => {
     const p = switchHereRef.current;
-    if (!p || !switchSaid || !lastGoodPollRef.current) return; // the real transcript first
+    if (!p || !switchSaid) return;
     if (switchSaid.dead) return; // the root is dead: leaveDeadRoot takes the owner back
-    // hands-free: the new room first, so the agent knows the phone's own words are not the owner's
-    // (deck_state) — at most 6 s after the command, then the line goes out anyway
-    let free = modeRef.current === 'free';
-    try {
-      free ||= localStorage.getItem('oz-mode') === 'free';
-    } catch {
-      /* private mode */
-    }
-    if (free && voiceState !== 'ready') {
-      const left = p.at + 6_000 - Date.now();
-      if (left > 0) {
-        const t = setTimeout(() => setSwitchKick((k) => k + 1), left);
-        return () => clearTimeout(t);
-      }
-    }
+    // said the moment it is decided — never behind the voice room or the transcript poll (that
+    // poll goes through home to the root: B4 step 11, a hung root held it 20 s). The room hears
+    // what is being said once it is up (deck_state, re-told on voice ready and on an agent joining)
     switchHereRef.current = null;
     clearPending(p);
-    const all = msgsRef.current.filter((m) => !isSwitchLine(m));
-    const waiting = planBacklog(all, p.heardBefore, Number.MAX_SAFE_INTEGER).say;
-    skippedRef.current = waiting; // "catch up" reads them, oldest first
-    noticeDueRef.current = 0; // the line itself says how many wait
-    const newest = newestReplyTime(all);
-    openPlayedRef.current = Math.max(openPlayedRef.current, newest);
-    markHeard(slug, newest);
+    settleOnPollRef.current = { heardBefore: p.heardBefore };
     diagEvent(
       'voice',
-      `switch line (${switchSaid.from}${switchSaid.fallback ? ', fallback' : ''}, ${Date.now() - p.at} ms after the command): ${waiting.length} replies wait for "catch up"`
+      `switch line (${switchSaid.from}${switchSaid.fallback ? ', fallback' : ''}, ${Date.now() - p.at} ms after the command)`
     );
     if (getSpeech().phase !== 'idle') stopSpeech();
     startSpeech(switchSaid.text, slug);
     // after the line a bare "yes"/"no" goes to this MAIN, which asked (C2 then:"send")
     void afterSpeech(getSpeech, subscribeSpeech).then(() => expectYes({ ...YES_SEND }));
+    setSwitchKick((k) => k + 1);
+  }, [switchSaid, switchKick, slug]);
+  // the first REAL poll after a switch's line (or a dead root's notice): the replies that waited
+  // are counted for "catch up", never read; the on-open auto-play finds them opened
+  useEffect(() => {
+    const c = settleOnPollRef.current;
+    if (!c || !lastGoodPollRef.current || !slug) return;
+    settleOnPollRef.current = null;
+    const all = msgsRef.current.filter((m) => !isSwitchLine(m));
+    const newest = newestReplyTime(all);
+    if (c.heardBefore !== null) {
+      const waiting = planBacklog(all, c.heardBefore, Number.MAX_SAFE_INTEGER).say;
+      skippedRef.current = waiting; // "catch up" reads them, oldest first
+      noticeDueRef.current = 0; // the line itself says how many wait
+      markHeard(slug, newest);
+      diagEvent('voice', `switch settled: ${waiting.length} replies wait for "catch up"`);
+    }
+    openPlayedRef.current = Math.max(openPlayedRef.current, newest);
     setBacklogTick((t) => t + 1); // the arrival path looks again: a run going here still speaks
-  }, [switchSaid, switchKick, voiceState, msgs, slug]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [msgs, switchKick, slug]);
   // home's root list, warm while hands-free listens: a switch decides without waiting for it
   useEffect(() => {
     if (mode === 'free' && voiceState === 'ready') void rootsTree(60_000);

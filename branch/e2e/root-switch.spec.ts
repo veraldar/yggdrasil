@@ -16,7 +16,7 @@ import { privateLiveKit, serveApp, touchTap } from './fixtures/visibility-rig';
  * room that sends C1 the way the real one will and records C2. Phone size, no service worker.
  *   RS-1  switch → the URL moves, NO reload, hands-free still on, a new room, the line asked at once
  *         and said once (mood tag never spoken), old replies not read, C2 then:"send" after it
- *   RS-2  C3 slow → the phone's fallback at ~1.5 s; the late line is never said
+ *   RS-2  C3 slow (3 s) → nothing said before it, then its own line — no fallback first
  *   RS-3  C3 refused by an older root (502 root_status:404) → the fallback at once
  *   RS-4  already there → "You're already with Thor.", no jump, no C3
  *   RS-5  a root that is off → the notice, no jump, hands-free goes on
@@ -33,6 +33,10 @@ import { privateLiveKit, serveApp, touchTap } from './fixtures/visibility-rig';
  *   RS-13 C3 says the root is dead (502 without root_status — home's flag lagged): back to MAIN's
  *         page, "Thor isn't answering — you're still on omarchy." said there, hands-free on
  *   RS-14 the same from the roots bar: back to the home screen, the notice said there
+ *   RS-15 a HUNG root (B4 step 11): C3 → home's 504 at ~3.05 s, its transcript poll hangs → back to
+ *         MAIN and only the notice, within ~3.5 s of C1 (never held behind the poll, no fallback)
+ *   RS-16 no answer at all → the phone's fallback at 3.5 s
+ *   RS-17 a live root whose transcript poll hangs: its line is said at once, not behind the poll
  * C5 (phone_mode): every fresh room's agent hears the mode (RS-1, RS-8: free; RS-12: text).
  * Needs SV_LK_* (sim/acceptance/root-switch-app-e2e.sh starts the private LiveKit); else skipped.
  */
@@ -92,6 +96,7 @@ test.afterEach(async ({ page }, info) => {
 });
 test.beforeEach(() => {
   for (const k of Object.keys(home.lines)) delete home.lines[k];
+  for (const k of Object.keys(home.hang)) delete home.hang[k];
   home.asked.length = 0;
 });
 
@@ -241,7 +246,7 @@ test('RS-1: switch to thor — the page moves without a reload, hands-free on, t
   await diag(page, 'RS-1');
 });
 
-test('RS-2: C3 slow → the phone says its fallback at ~1.5 s; the late line is never said', async ({
+test('RS-2: C3 slow (3 s, a slow hop) → nothing said before it, then its own line — no fallback first', async ({
   page,
 }) => {
   home.lines[PROXY.hub] = { delay: 3_000, status: 200, line: HUB_LINE };
@@ -252,17 +257,13 @@ test('RS-2: C3 slow → the phone says its fallback at ~1.5 s; the late line is 
   await page.waitForURL(/\/session\/main-hub\?id=/, { timeout: 5_000 });
   await expect.poll(() => said.length, { timeout: 8_000 }).toBeGreaterThan(0);
   const first = said[0];
-  expect(first.text).toBe('Hub here. Anything for me?');
   const ms = first.at - t0;
-  console.log(`RS-2: fallback said +${ms} ms`);
-  expect(ms).toBeGreaterThanOrEqual(1_400);
-  expect(ms).toBeLessThan(3_000);
-  // the late line lands in hub's transcript (said at the switch, by its label) — never out loud
-  await expect.poll(() => home.asked[0]?.id, { timeout: 6_000 }).toBeTruthy();
-  await expect(page.locator(`[data-mid="${home.asked[0].id}"]`)).toBeVisible({ timeout: 10_000 });
-  await page.waitForTimeout(4_000);
-  expect(spoken(said, 'Back to the build')).toHaveLength(0);
-  expect(said.map((s) => s.text)).toEqual(['Hub here. Anything for me?']);
+  console.log(`RS-2: line said +${ms} ms: ${first.text}`);
+  expect(first.text).toContain('Back to the build');
+  expect(ms).toBeGreaterThanOrEqual(2_900);
+  expect(ms).toBeLessThan(3_500);
+  await page.waitForTimeout(3_000);
+  expect(said.map((s) => s.text)).toHaveLength(1); // said once; the fallback never
   await diag(page, 'RS-2');
 });
 
@@ -614,4 +615,76 @@ test('RS-14: a dead root from the roots bar — back to the home screen, the not
     .toEqual(["Thor isn't answering — you're still on omarchy."]);
   await expect(page.getByTestId('roots-say')).toContainText("thor isn't answering · still here");
   expect(await marker(page)).toEqual(before);
+});
+
+test('RS-15: a hung root — home 504s at ~3.05 s, its poll hangs: back + only the notice within ~3.5 s', async ({
+  page,
+}) => {
+  // a SIGSTOP'd root (a sleeping Mac): reachable:true still, C3 → 504 at home's own deadline, and
+  // every transcript poll of its MAIN hangs (it goes through home to the root)
+  home.lines[PROXY.thor] = {
+    delay: 3_050,
+    status: 504,
+    line: '',
+    body: { error: 'thor did not answer in time' },
+  };
+  home.hang[PROXY.thor] = 8_000;
+  const said = await phone(page);
+  await enterHandsFree(page, '/session/main', HOME, 'main');
+  const before = await marker(page);
+  const t0 = Date.now();
+  expect(await agents.main.command(sw('thor', 'switch to thor'))).toBe('ok');
+  await page.waitForURL(/\/session\/main-thor\?id=/, { timeout: 5_000 });
+  await page.waitForURL(/\/session\/main$/, { timeout: 6_000 });
+  await expect.poll(() => said.length, { timeout: 6_000 }).toBeGreaterThan(0);
+  const ms = said[0].at - t0;
+  console.log(`RS-15: notice asked +${ms} ms after C1: ${said[0].text}`);
+  expect(said[0].text).toBe("Thor isn't answering — you're still on omarchy.");
+  expect(ms).toBeLessThan(3_600);
+  await page.waitForTimeout(3_000); // anything said after it (a late line, a fallback) counts too
+  expect(said.map((s) => s.text)).toEqual(["Thor isn't answering — you're still on omarchy."]);
+  expect(await marker(page)).toEqual(before);
+  await expect(page.getByTestId('free-phase')).toBeVisible();
+  await expect.poll(() => agents.main.phoneMic(), { timeout: 15_000 }).toBe(true);
+  await diag(page, 'RS-15');
+});
+
+test('RS-16: no answer at all (C3 holds past 3.5 s) → the phone says its fallback at 3.5 s', async ({
+  page,
+}) => {
+  home.lines[PROXY.hub] = { delay: 5_000, status: 200, line: HUB_LINE };
+  const said = await phone(page);
+  await enterHandsFree(page, '/session/main', HOME, 'main');
+  const t0 = Date.now();
+  expect(await agents.main.command(sw('hub', 'switch to hub'))).toBe('ok');
+  await page.waitForURL(/\/session\/main-hub\?id=/, { timeout: 5_000 });
+  await expect.poll(() => said.length, { timeout: 8_000 }).toBeGreaterThan(0);
+  const ms = said[0].at - t0;
+  console.log(`RS-16: fallback said +${ms} ms`);
+  expect(said[0].text).toBe('Hub here. Anything for me?');
+  expect(ms).toBeGreaterThanOrEqual(3_400);
+  expect(ms).toBeLessThan(4_000);
+  await page.waitForTimeout(3_000);
+  expect(spoken(said, 'Back to the build')).toHaveLength(0); // the late line is never said
+  expect(page.url()).toContain('/session/main-hub'); // no verdict: the owner stays
+});
+
+test('RS-17: a live root whose transcript poll hangs — its line is said at once, not behind the poll', async ({
+  page,
+}) => {
+  home.lines[PROXY.hub] = { delay: 300, status: 200, line: HUB_LINE };
+  home.hang[PROXY.hub] = 8_000;
+  const said = await phone(page);
+  await enterHandsFree(page, '/session/main', HOME, 'main');
+  const t0 = Date.now();
+  expect(await agents.main.command(sw('hub', 'switch to hub'))).toBe('ok');
+  await page.waitForURL(/\/session\/main-hub\?id=/, { timeout: 5_000 });
+  await expect.poll(() => spoken(said, 'Back to the build').length, { timeout: 5_000 }).toBe(1);
+  const ms = spoken(said, 'Back to the build')[0].at - t0;
+  console.log(`RS-17: line said +${ms} ms with the poll hung`);
+  expect(ms).toBeLessThan(1_500);
+  // the waiting replies are settled when the poll lands (hung here): nothing old is read meanwhile
+  await page.waitForTimeout(2_000);
+  expect(said).toHaveLength(1);
+  await diag(page, 'RS-17');
 });

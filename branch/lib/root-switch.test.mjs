@@ -252,7 +252,7 @@ function fakeC3(ms, status, body) {
   return { f, asked };
 }
 
-test('the 1.5 s race: C3 in time → its line, said as written (mood tag kept for the tone)', async () => {
+test('the race: C3 in time → its line, said as written (mood tag kept for the tone)', async () => {
   const { f } = fakeC3(200, 200, {
     line: '[calm] Thor here — two jobs running, both quiet. Want a summary?',
     root: 'thor',
@@ -278,94 +278,74 @@ test('the 1.5 s race: C3 in time → its line, said as written (mood tag kept fo
   assert.ok(Date.now() - at < 1_000, 'said as soon as it landed');
 });
 
-test("the 1.5 s race: C3 late → the phone's fallback at 1.5 s, not later", async () => {
+test('C3 past 2 s (a slow hop) is waited on, not covered by a fallback: its line said when it lands', async () => {
   const { f } = fakeC3(2_400, 200, {
-    line: 'Thor here, finally?',
+    line: 'Thor here, a bit late. Anything for me?',
     fallback: false,
     id: 'msg_late',
   });
   const at = Date.now();
+  const l = await S.raceLine(
+    S.askLine(
+      'ses_proxy_thor',
+      { heard_after: null, lang: 'en', from: 'omarchy', heard: '', budget_ms: 1800 },
+      f
+    ),
+    { root: 'thor', lang: 'en', at }
+  );
+  const took = Date.now() - at;
+  assert.deepEqual(l, {
+    text: 'Thor here, a bit late. Anything for me?',
+    from: 'brain',
+    fallback: false,
+    id: 'msg_late',
+  });
+  assert.ok(took >= 2_350 && took < 2_700, `said when it landed (took ${took} ms)`);
+});
+
+test("a hung root (B4 step 11): home's 504 at ~3.1 s is the verdict — the notice, no fallback before it", async () => {
+  const { f } = fakeC3(3_050, 504, { error: 'omarchy-lab did not answer in time' });
+  const at = Date.now();
+  const answer = S.askLine(
+    'ses_proxy_lab',
+    { heard_after: null, lang: 'en', from: 'omarchy', heard: '', budget_ms: 1800 },
+    f
+  );
+  const l = await S.raceLine(answer, { root: 'omarchy-lab', lang: 'en', at, from: 'omarchy' });
+  const took = Date.now() - at;
+  assert.deepEqual(l, {
+    text: "Omarchy-lab isn't answering — you're still on omarchy.",
+    from: 'phone',
+    fallback: true,
+    dead: true,
+  });
+  assert.ok(took >= 3_000 && took < 3_300, `at the verdict (took ${took} ms)`);
+});
+
+test('no answer at all → the fallback at 3.5 s, never later (the late answer still arrives)', async () => {
+  const { f } = fakeC3(4_200, 200, {
+    line: 'Thor here, far too late?',
+    fallback: false,
+    id: 'msg_42',
+  });
+  const at = Date.now();
   const answer = S.askLine(
     'ses_proxy_thor',
-    { heard_after: null, lang: 'en', from: 'omarchy', heard: '', budget_ms: 1300 },
+    { heard_after: null, lang: 'en', from: 'omarchy', heard: '', budget_ms: 1800 },
     f
   );
   const l = await S.raceLine(answer, { root: 'thor', lang: 'en', at });
   const took = Date.now() - at;
   assert.deepEqual(l, { text: 'Thor here. Anything for me?', from: 'phone', fallback: true });
-  assert.ok(took >= 1_450 && took < 1_800, `fallback at ~1.5 s (took ${took} ms)`);
-  // the late answer still arrives: its message is the one marked heard
-  assert.equal((await answer).id, 'msg_late');
+  assert.ok(took >= 3_450 && took < 3_800, `fallback at the 3.5 s cap (took ${took} ms)`);
+  assert.equal((await answer).id, 'msg_42', 'its message is still marked heard');
 });
 
-test('the window (lead 12-08): the room back late → a line at 1.7 s is still said', async () => {
-  const { f } = fakeC3(1_700, 200, {
-    line: 'Thor. Markets closed, nothing moved. Shall I keep watching?',
-    fallback: false,
-    id: 'msg_17',
-  });
-  const at = Date.now();
-  const ready = new Promise((r) => setTimeout(r, 1_850)); // the reconnect took 1.85 s
-  const l = await S.raceLine(
-    S.askLine(
-      'ses_proxy_thor',
-      { heard_after: null, lang: 'en', from: 'omarchy', heard: '', budget_ms: 1800 },
-      f
-    ),
-    { root: 'thor', lang: 'en', at, ready }
-  );
-  assert.equal(l.from, 'brain');
-  assert.equal(l.id, 'msg_17');
-});
-
-test('the window: the room never back → the fallback at 2.0 s, never later', async () => {
-  const { f } = fakeC3(2_600, 200, { line: 'Thor here, too late?', fallback: false, id: 'msg_26' });
-  const at = Date.now();
-  const l = await S.raceLine(
-    S.askLine(
-      'ses_proxy_thor',
-      { heard_after: null, lang: 'en', from: 'omarchy', heard: '', budget_ms: 1800 },
-      f
-    ),
-    { root: 'thor', lang: 'en', at, ready: new Promise(() => {}) }
-  );
-  const took = Date.now() - at;
-  assert.equal(l.text, 'Thor here. Anything for me?');
-  assert.ok(took >= 1_950 && took < 2_300, `fallback at the 2.0 s cap (took ${took} ms)`);
-});
-
-test("the window: the room back early → the fallback at 1.5 s (not the room's time, not 2.0 s)", async () => {
-  const { f } = fakeC3(2_600, 200, { line: 'late', fallback: false });
-  const at = Date.now();
-  const l = await S.raceLine(
-    S.askLine('x', { heard_after: null, lang: 'en', from: '', heard: '', budget_ms: 1800 }, f),
-    { root: 'hub', lang: 'en', at, ready: Promise.resolve() }
-  );
-  const took = Date.now() - at;
-  assert.equal(l.text, 'Hub here. Anything for me?');
-  assert.ok(took >= 1_450 && took < 1_800, `took ${took} ms`);
-});
-
-test('startSwitch: the target page signals its room; the line waits for it within the window', async () => {
-  const { f } = fakeC3(1_650, 200, {
-    line: 'Hub here — mirror in sync. Back to the build?',
-    fallback: false,
-    id: 'msg_hub',
-  });
-  const d = S.decide(cmd('hub'), TREE, ON_MAIN);
-  const at = Date.now();
-  const p = S.startSwitch(d.target, cmd('hub'), d.from, at, { fetch: f });
-  setTimeout(() => p.roomReady(), 1_800);
-  const l = await p.line;
-  assert.equal(l.id, 'msg_hub', 'said: the room came back after the line landed');
-  assert.ok(Date.now() - at < 1_900);
-});
-
-test('the 1.5 s race: C3 404 (an old root) or a failure → the fallback at once', async () => {
+test('the race: C3 404 (an old root) or a failure that is no verdict → the fallback at once', async () => {
   for (const [status, body] of [
     [404, { error: 'not found' }],
     [502, { error: 'an older root', root_status: 404 }],
-    [504, { error: 'late' }],
+    [504, { error: 'the brain did not answer in time', via: 'app' }],
     [200, { line: '' }],
   ]) {
     const { f } = fakeC3(30, status, body);
@@ -516,7 +496,7 @@ test('afterSpeech: waits for the deck to go quiet; nothing to say → nothing to
   assert.ok(Date.now() - at < 2_000);
 });
 
-test('C3 dead-root rule: 502/503 without root_status = the root is dead; 404-root / 504 / 400 = fallback', async () => {
+test("C3 dead-root rule: the brain's 502/503/504 without root_status = dead; 404-root / the app's own / 400 = fallback", async () => {
   const at = Date.now();
   const race = (status, body, o = {}) =>
     S.raceLine(
@@ -538,9 +518,12 @@ test('C3 dead-root rule: 502/503 without root_status = the root is dead; 404-roo
     (await race(503, { error: 'x' }, { lang: 'fr' })).text,
     'Thor ne répond pas — tu es toujours sur omarchy.'
   );
+  // 12-08 amendment (B4 step 11, a hung root): home's 504 "did not answer in time" is a dead root too
+  assert.equal((await race(504, { error: 'omarchy-lab did not answer in time' })).dead, true);
   for (const [status, body] of [
     [502, { error: 'old root', root_status: 404 }],
-    [504, { error: 'late' }],
+    [504, { error: 'the brain did not answer in time', via: 'app' }], // the app route's own failure
+    [502, { error: 'the brain did not answer: fetch failed', via: 'app' }],
     [400, { error: 'not a MAIN' }],
     [404, {}],
   ]) {
