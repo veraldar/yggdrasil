@@ -56,10 +56,10 @@ from vsim import Phone  # noqa: E402
 
 HOME, LAB = "omarchy", "omarchy-lab"
 VOICE = {"voice": "am_adam", "speed": 1.0}
-# C1 (the agent sends it) → the phone asks its TTS for the line: the plan's wait is max(1.5 s, room ready),
-# capped at 2.0 s; + RPC/route slack. The sound itself then takes this box's TTS time (reported, not graded:
-# CPU Kokoro here, ~0.5-2.5 s to first audio, is not the phone's Mac voice).
-LINE_ASK_MAX_S = float(os.environ.get("RSA_LINE_ASK_MAX_S", "2.3"))
+# C1 (the agent sends it) → the phone asks its TTS for the line: plan "the line window" (lead 12-08 20:5x) —
+# C3's line whenever it lands, the phone's own fallback only when nothing came by 3.5 s. The sound itself then
+# takes this box's TTS time (reported, not graded: CPU Kokoro here is not the phone's Mac voice).
+LINE_ASK_MAX_S = float(os.environ.get("RSA_LINE_ASK_MAX_S", "3.5"))  # plan "the line window": LINE_VERDICT_MAX_MS
 AGENT_MAX_S = float(os.environ.get("RSA_AGENT_MAX_S", "5"))  # C1 → the agent armed in the new room
 S10_STOP_AFTER_S = float(os.environ.get("RSA_S10_STOP_AFTER_S", "0.8"))  # speech end → lab stopped (step 10)
 # a hung root: home's C3 504 comes ~3 s after C1 (B2: budget − hop + HOP_WAIT); the notice is asked at that verdict
@@ -542,7 +542,7 @@ class Run:
         if entry and t_c1:
             ask = (entry["t"] - t_c1) / 1000
             tim["C1→line asked"] = f"{ask:.2f}s"
-            self.check(rec, f"the phone started the line within {LINE_ASK_MAX_S:.1f} s of the command (plan: ≤ 2.0 s)",
+            self.check(rec, f"the phone started the line within {LINE_ASK_MAX_S:.1f} s of the command (plan: the line window)",
                        ask <= LINE_ASK_MAX_S, f"{ask:.2f}s")
         if onset:
             tim["said→heard"] = f"{(onset - t_said) / 1000:.2f}s"
