@@ -1,7 +1,7 @@
 /** What the speech deck sends to the voice, built from a reply's text (pure; tested).
  *  The voice gets the reply's words only: its feel plan (lib/feel-plan.ts) and any legacy [mood] tag
  *  are never spoken — never a "bracket proud". The plan's cues come back beside the words. */
-import { type Cue, dedupe, feelBlocks, parseFeelBlock, placeCues, stripFeel } from '@/lib/feel-plan';
+import { type Cue, dedupe, degradedFeel, feelBlocks, parseFeelBlock, placeCues, stripFeel } from '@/lib/feel-plan';
 import { moodOf, moodTagHits } from '@/lib/mood-tags';
 
 export const SPEECH_MAX_CHARS = 4000;
@@ -34,7 +34,10 @@ export type SpeechRequest = {
 export function buildSpeechRequest(textNoMarkers: string): SpeechRequest {
   const raw = typeof textNoMarkers === 'string' ? textNoMarkers : '';
   const blocks = feelBlocks(raw);
-  const body = stripFeel(raw);
+  // a plan the brain's speech shaping flattened into words (stored replies before fix/feel-sanitize):
+  // never spoken, and still read as the plan it was
+  const flat = blocks.length ? null : degradedFeel(raw);
+  const body = flat ? raw.slice(0, flat.start).trimEnd() : stripFeel(raw);
   // legacy tags: their place survives the cleaning as a mark, the tag itself is never spoken
   const hits = moodTagHits(body);
   let marked = '';
@@ -59,8 +62,8 @@ export function buildSpeechRequest(textNoMarkers: string): SpeechRequest {
   text = text.slice(0, SPEECH_MAX_CHARS).trim();
   let cues: Cue[] = [];
   let dropped: string[] = [];
-  if (blocks.length) {
-    const plan = parseFeelBlock(blocks[blocks.length - 1].body);
+  if (blocks.length || flat) {
+    const plan = parseFeelBlock(flat ? flat.body : blocks[blocks.length - 1].body);
     const placed = placeCues(text, plan.lines);
     cues = placed.cues;
     dropped = [...plan.dropped.map((l) => `plan line "${l}"`), ...placed.dropped];

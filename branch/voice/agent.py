@@ -51,8 +51,8 @@ CTX_TAG = (
     "aloud — keep it short, conversational, spoken-style; after the words, plan how the reply "
     "is meant (it may differ from the words, as in sarcasm) in a <feel> block that is never shown or "
     "spoken: the emotion it starts with on its own line, then one line per change, "
-    '"exact words": emotion, optionally a stance, then </feel>; emotions calm, curious, focused, '
-    "determined, frustrated, proud, happy; stances sincere, sarcastic, deadpan]"
+    '"exact words": emotion, optionally a stance, then </feel>; only these words, no others: '
+    "emotions calm, curious, focused, determined, frustrated, proud, happy; stances sincere, sarcastic, deadpan]"
 )
 
 def _norm_words(text: str) -> str:

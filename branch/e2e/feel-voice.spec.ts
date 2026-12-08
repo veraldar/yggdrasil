@@ -27,8 +27,16 @@ calm
 "just great": frustrated sarcastic
 "I'll fix": determined
 </feel>`;
+// degraded = the plan as a stored reply holds it after the old speech shaping flattened it (unknown words
+// and a stance-only cue included): the phone must still hide it, never speak it, and read it as the plan
+const FLAT =
+  'feel calm "Each sentence": focused, informative "Then the room road": frustrated "just great": sarcastic "I\'ll fix": determined, inviting /feel';
 // FV_REPLY_FILE (before mode): answer with that text instead — e.g. a live reply as it was stored
-const REPLY = process.env.FV_REPLY_FILE ? fs.readFileSync(process.env.FV_REPLY_FILE, 'utf8') : `${WORDS}\n\n${PLAN}`;
+const REPLY = process.env.FV_REPLY_FILE
+  ? fs.readFileSync(process.env.FV_REPLY_FILE, 'utf8')
+  : MODE === 'degraded'
+    ? `${WORDS} ${FLAT}`
+    : `${WORDS}\n\n${PLAN}`;
 
 test.beforeEach(async ({ page }) => {
   if (THEME) await page.addInitScript((t) => localStorage.setItem('theme', t), THEME);
@@ -148,7 +156,8 @@ test('a voice turn on the root engine: the plan survives the brain, is never sho
   const stored = last.parts.filter((p) => p.type === 'text').map((p) => p.text).join('\n');
   fs.writeFileSync(path.join(SHOTS, 'stored-reply.txt'), stored);
   if (MODE === 'before') return captureBefore(page);
-  expect(stored, 'the plan is kept, verbatim, after the words').toContain(`\n\n${PLAN}`);
+  if (MODE === 'degraded') expect(stored, 'the stored reply holds the flattened plan').toBe(`${WORDS} ${FLAT}`);
+  else expect(stored, 'the plan is kept, verbatim, after the words').toContain(`\n\n${PLAN}`);
   expect(stored.startsWith(WORDS), 'the words, as shaped for speech').toBe(true);
 
   // 3. the phone at 360 px: the bubble shows the words, never the plan
@@ -156,7 +165,7 @@ test('a voice turn on the root engine: the plan survives the brain, is never sho
   if (THEME) await expect(page.locator('html')).toHaveAttribute('data-theme', THEME);
   await expect(page.getByText('which is just great.', { exact: false }).first()).toBeVisible({ timeout: 30_000 });
   const pageText = (await page.locator('body').innerText()).replace(/\s+/g, ' ');
-  for (const leak of ['<feel>', 'feel calm', '"Each sentence": focused', 'frustrated sarcastic', '/feel'])
+  for (const leak of ['<feel>', 'feel calm', '"Each sentence": focused', 'frustrated sarcastic', '/feel', 'informative', 'inviting'])
     expect(pageText, `the bubble never shows "${leak}"`).not.toContain(leak);
   await page.screenshot({ path: path.join(SHOTS, 'bubble.png') });
 

@@ -10,6 +10,8 @@
 #   FV_PORT_BASE   brain N, mock N+1, door N+2, app N+3 (default 27760)
 #   FV_THEME       the world the shots wear (default utopia, the owner's; "" = the app default)
 #   FV_OUT         where logs, shots and the stored reply go (default ~/.cache/feel-voice-e2e/<stamp>)
+#   FV_MODE=degraded  the reply holds a plan as the old speech shaping left it (" feel calm \"…\": focused,
+#                  informative … /feel"): the phone must hide it, never speak it, and still colour the card
 #   FV_MODE=before capture the look of a brain WITHOUT the fix (bubble + the card's colours over the reply),
 #                  no assertions: the "before" picture (pass the release's brain as BIN); FV_REPLY_FILE=<f>
 #                  answers with that text instead (a live reply as stored, to show it as the owner saw it)
