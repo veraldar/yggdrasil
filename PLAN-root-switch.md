@@ -82,6 +82,13 @@ so the agent sends `reachable:true` and the phone jumps. When C3 answers 502/503
 did not answer; 404 from an older root carries `root_status:404`; 504 = late), the phone goes back to where the
 owner was and speaks the S5a notice ("‹Root› isn't answering — you're still on ‹current›."). 504 / `root_status:404`
 → the fallback line, as before.
+**Amended 12-08 20:2x after B4's step 11 (a hung root, e.g. a sleeping Mac):** a 504 FROM THE BRAIN also means dead
+— a live root always answers C3 by its own deadline (200 with `fallback:true` when its model is late), so home's 504
+"‹root› did not answer in time" (≈3 s after C1) is a root that is not there. Only 404-from-an-older-root
+(`root_status:404`) and the app route's OWN failures (marked as such, not the brain's) give the fallback line.
+And the line / notice / fallback is never held back waiting for the new page's first transcript poll (that poll
+goes through home to the root and can hang 20 s): whatever is to be said is said by the 2.0 s cap (or at the
+dead-root verdict).
 
 ## The phone's flow (S1c–S6) — build B3
 
