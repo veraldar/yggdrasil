@@ -6,6 +6,7 @@ import os
 import re
 import time
 import unicodedata
+import uuid
 from typing import AsyncIterable, Awaitable, Callable
 
 import httpx
@@ -52,8 +53,8 @@ CTX_TAG = (
     "aloud — keep it short, conversational, spoken-style; after the words, plan how the reply "
     "is meant (it may differ from the words, as in sarcasm) in a <feel> block that is never shown or "
     "spoken: the emotion it starts with on its own line, then one line per change, "
-    '"exact words": emotion, optionally a stance, then </feel>; emotions calm, curious, focused, '
-    "determined, frustrated, proud, happy; stances sincere, sarcastic, deadpan]"
+    '"exact words": emotion, optionally a stance, then </feel>; only these words, no others: '
+    "emotions calm, curious, focused, determined, frustrated, proud, happy; stances sincere, sarcastic, deadpan]"
 )
 
 def _norm_words(text: str) -> str:
@@ -565,7 +566,12 @@ class OpenCodeLLM(llm.LLM):
 
     @staticmethod
     def _body(text: str, voice: bool) -> dict:
-        body: dict = {"parts": [{"type": "text", "text": text}]}
+        # every turn sent from here is the owner's own speech: it carries the door's send key, the
+        # mark the app's typed sends carry (meta.key) — also when it is no voice turn: an "over and
+        # out" turn answered in writing, or a turn the /tree probe could not ask about. Without a
+        # mark the brain and the app take a post for a script's, never the owner's (12-08 17:31:
+        # a bare post is not "(you)", lib/owner-turn.ts). One key per POST: it is never sent twice.
+        body: dict = {"parts": [{"type": "text", "text": text}], "meta": {"key": uuid.uuid4().hex}}
         if voice:
             body["modality"] = "voice"
         return body

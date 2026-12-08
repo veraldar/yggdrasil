@@ -56,7 +56,22 @@ pub struct Ask {
     pub latest_in_session: bool,
 }
 
-/// Is this user message something the owner said?
+/// Since the app's first keyed send (2026-11-29 11:34Z) every turn the owner sends carries the
+/// door's mark (main.rs `owner_marked`, kept on the message): the app's send key (`meta.key`),
+/// hands-free speech (`modality: voice`), a relaying root's `meta.person`. Before it, the app sent
+/// none, so an older unmarked turn keeps its old reading (the owner's).
+pub const OWNER_MARKS_SINCE: u64 = 1_795_950_000_000; // 2026-11-29T11:00:00Z
+
+/// Does a stored user message carry the door's mark of a turn the owner sent?
+pub fn owner_marked_turn(m: &Value) -> bool {
+    let i = &m["info"];
+    i["meta"]["key"].as_str().is_some_and(|k| !k.is_empty()) || i["modality"] == "voice" || i["meta"]["person"] == "owner"
+}
+
+/// Is this user message something the owner said? Not a turn another session wrote, the brain's
+/// own, a resend — nor, since the marks came in, a bare post: a timer, a script, a session's own
+/// curl to MAIN, another root's session through the root link (12-08 16:31: "ASK from thor's
+/// claude-install build session…" stood on the owner's board, and in the chat as "(you)").
 pub fn is_owner_turn(m: &Value) -> bool {
     let i = &m["info"];
     if i["role"] != "user" {
@@ -64,6 +79,9 @@ pub fn is_owner_turn(m: &Value) -> bool {
     }
     let meta = &i["meta"];
     if meta["from"].is_object() || meta["auto"] == true || meta["internal"] == true || !meta["resent_of"].is_null() {
+        return false;
+    }
+    if i["time"]["created"].as_u64().unwrap_or(0) >= OWNER_MARKS_SINCE && !owner_marked_turn(m) {
         return false;
     }
     let t = message_text(m);
@@ -406,6 +424,27 @@ mod tests {
         m.insert("ses_child".to_string(), sess(json!("ses_a"), vec![umsg("c1", "child", 200, json!({}))]));
         let asks = collect(&m, "home");
         assert_eq!(asks.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["m7", "m1"]);
+        // since the owner marks came in (11-29): only a marked turn is the owner's. The live 12-08
+        // record: 16:31 thor's ASK and 14:21 an integrator's report (no meta at all) are not asks
+        let t = OWNER_MARKS_SINCE + 1000;
+        m.insert(
+            "ses_main".to_string(),
+            sess(
+                Value::Null,
+                vec![
+                    umsg("k1", "where are we?", t, json!({ "key": "5e9d1a7c0b3f4e2a8d6c9b1f0e7a3d24" })),
+                    umsg("v1", "what is the lead doing", t + 1, json!({ "digest": "x" })),
+                    umsg("p1", "go on", t + 2, json!({ "person": "owner" })),
+                    umsg("x1", "ASK from thor's claude-install build session (raspi2).", t + 3, json!({ "digest": "x" })),
+                    umsg("x2", "[integrator keeps-roots release] Correction, with evidence", t + 4, json!({})),
+                    umsg("x3", "[self-wake] timer", t + 5, json!(null)),
+                    umsg("x4", "relayed, no person", t + 6, json!({ "from": { "session": "", "title": "a session", "root": "thor" } })),
+                ],
+            ),
+        );
+        m.get_mut("ses_main").unwrap().messages[1]["info"]["modality"] = json!("voice");
+        let main: Vec<String> = collect(&m, "home").iter().filter(|a| a.session == "ses_main").map(|a| a.id.clone()).collect();
+        assert_eq!(main, ["p1", "v1", "k1"], "the phone's key, the voice, a relay's person — nothing else");
         assert_eq!(asks[1].text, "build me a board", "exact words, trimmed");
         assert_eq!(asks[1].reply.as_deref(), Some("on it"));
         assert!(asks[0].latest_in_session && !asks[1].latest_in_session);
