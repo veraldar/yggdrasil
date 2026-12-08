@@ -57,3 +57,17 @@ test('unchanged: a completed last reply leaves the newest message as the state, 
   const ended = [user('a', 3 * min), step('done', 2 * min, 1 * min)];
   assert.equal(state(runStepMessage(ended, true, NOW)), `done|${NOW - min}|assistant`);
 });
+
+test('root switch 12-08: a switch line appended while a run goes is no turn — the run still reads as running', async () => {
+  const { runStepMessage } = await import('./run-step.ts');
+  const line = (id, ago) => ({
+    info: { id, role: 'assistant', meta: { switch_line: true }, time: { created: NOW - ago, completed: NOW - ago } },
+  });
+  const msgs = [user('a', 3 * min), step('job', 2 * min), line('said', 0.2 * min)];
+  assert.equal(state(runStepMessage(msgs, true, NOW)), 'job|0|assistant');
+  assert.equal(state(runStepMessage(msgs, false, NOW)), 'job|0|assistant', 'fresh step: running either way');
+  // nothing running: the last real message stands; a lone line is still a state
+  const idle = [user('a', 3 * min), step('done', 2 * min, 1 * min), line('said', 0.2 * min)];
+  assert.equal(state(runStepMessage(idle, false, NOW)), `done|${NOW - min}|assistant`);
+  assert.equal(state(runStepMessage([line('only', 0.1 * min)], false, NOW)), `only|${NOW - 0.1 * min}|assistant`);
+});

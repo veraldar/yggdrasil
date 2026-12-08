@@ -451,6 +451,7 @@ function tick(): void {
 }
 
 function playPiece(idx: number, offsetSec = 0): void {
+  const myGen = gen; // a play() settles later: by then another line may own the deck
   const [e0, e1] = ensureEls();
   activeEl = 0;
   const piece = pieces[idx];
@@ -478,6 +479,7 @@ function playPiece(idx: number, offsetSec = 0): void {
     return;
   }
   void e0.play().then(() => {
+    if (gen !== myGen) return; // this speech was stopped meanwhile
     startSkin();
     if (state.phase === 'loading') {
       setPhase('playing');
@@ -492,6 +494,9 @@ function playPiece(idx: number, offsetSec = 0): void {
     }
     if (pieces[idx + 1]) e1.src = pieces[idx + 1].url; // preload next
   }).catch((e) => {
+    // a stopped speech's play() rejects too ("interrupted by a call to pause()") — when a new line
+    // started right over it (two voice notices in a row), stopping here killed the NEW one
+    if (gen !== myGen) return;
     console.warn('tts audio play failed:', String(e)); // diag
     // a rejected play() (NotAllowedError…) is not a user pause: 'paused' here
     // strands the deck + mic hostage forever — close it and tell the page

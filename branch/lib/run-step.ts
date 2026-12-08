@@ -19,9 +19,12 @@ export function runStepMessage<M extends RunMsg>(
   brainBusy: boolean,
   now = Date.now()
 ): M | undefined {
-  let stateMsg = msgs[msgs.length - 1];
-  for (let i = msgs.length - 1; i >= 0 && i >= msgs.length - 8; i--) {
-    const m = msgs[i];
+  // the line said at a voice switch (C3, meta.switch_line) is no turn: the brain appends it while a
+  // run may still go — counted as the last message it read "done" and ended "working…" (12-08)
+  const all = msgs.filter((m) => m.info?.meta?.switch_line !== true);
+  let stateMsg = all[all.length - 1] ?? msgs[msgs.length - 1];
+  for (let i = all.length - 1; i >= 0 && i >= all.length - 8; i--) {
+    const m = all[i];
     if ((m.info?.role || m.role || '') !== 'assistant') continue;
     const done = m.info?.time?.completed || 0;
     if (!done && (brainBusy || (m.info?.time?.created || 0) > now - PENDING_TTL_MS)) {
@@ -35,5 +38,10 @@ export function runStepMessage<M extends RunMsg>(
 export type RunMsg = {
   role?: string;
   id?: string;
-  info?: { id?: string; role?: string; time?: { created?: number; completed?: number } };
+  info?: {
+    id?: string;
+    role?: string;
+    time?: { created?: number; completed?: number };
+    meta?: { switch_line?: unknown };
+  };
 };

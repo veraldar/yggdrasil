@@ -20,8 +20,23 @@ import { Room, RoomEvent, Track, createAudioAnalyser } from 'livekit-client';
 import type { Msg } from '@/components/session-message';
 import { shouldAutoSpeak } from '@/lib/auto-speak';
 import { diagEvent } from '@/lib/diag';
+import { chatText } from '@/lib/feel-plan';
 import { markHeard } from '@/lib/heard';
+import { pinSource } from '@/lib/pinned';
 import { markRead } from '@/lib/read';
+import {
+  MAIN_PAGE,
+  type SwitchCmd,
+  adoptMain,
+  decide,
+  dropped,
+  heardNote,
+  noteOf,
+  notice,
+  parseSwitch,
+  rootsTree,
+  startSwitch,
+} from '@/lib/root-switch';
 import { openRunEvents } from '@/lib/run-events-client';
 import {
   applyVoiceCommand,
@@ -31,11 +46,16 @@ import {
   stopSpeech,
   subscribeSpeech,
 } from '@/lib/speech';
-import { chatText } from '@/lib/feel-plan';
 import { isOnboardPrompt, stripMarkers } from '@/lib/tree-first';
-import { ECHO_TAIL_MS, agentInRoom, releaseMicDevice, servingAgent, tellDeckState } from '@/lib/voice-room';
 import { SignalFailed, signal, watchChannel } from '@/lib/voice-channel';
-import { pinSource } from '@/lib/pinned';
+import {
+  ECHO_TAIL_MS,
+  agentInRoom,
+  releaseMicDevice,
+  servingAgent,
+  tellDeckState,
+  tellPhoneMode,
+} from '@/lib/voice-room';
 import { VOICE_OFF_NOTE, isVoiceUnavailable, voiceToken } from '@/lib/voice-token';
 import { voiceRoom } from '@/lib/voice-tts';
 
@@ -124,6 +144,10 @@ export class RootsLine {
   }
   /** the run is over (spoken or not): the page refreshes MAIN's row */
   onSettled: () => void = () => {};
+  /** a voice switch opens another root's MAIN (the page's router, client-side) */
+  navigate: (href: string) => void = () => {};
+  /** C2 to arm once the line being said is over (a notice that asks a yes/no) */
+  private afterLine: Record<string, unknown> | null = null;
 
   constructor() {
     this.offSpeech = subscribeSpeech(() => this.onSpeech());
@@ -176,6 +200,7 @@ export class RootsLine {
     try {
       const room = await this.ensureRoom();
       if (!this.snap.free || this.disposed) return; // stopped while connecting
+      void tellPhoneMode(room, 'free'); // C5: hands-free with MAIN — commands act at once
       // a hold is ONE turn: the agent keeps turns manual (fire & forget)
       if (this.holding) void this.rpc(room, 'ptt_begin');
       if (!this.live) await this.micOn(room);
@@ -348,6 +373,11 @@ export class RootsLine {
       if (!this.disposed && this.snap.free) this.reconnect();
     });
     room.on(RoomEvent.MediaDevicesError, (e: Error) => diagEvent('voice-fail', `roots: ${e}`));
+    // C5: an agent that joins later learns the mode too
+    room.on(RoomEvent.ParticipantConnected, (p) => {
+      if (p.isAgent || p.identity.startsWith('agent-'))
+        void tellPhoneMode(room, this.snap.free ? 'free' : 'text');
+    });
     await signal(room, d.serverUrl, d.participantToken);
     voiceRoom(room); // the reply's sound may ride this room (lib/voice-tts.ts)
     // the agent's keyword turn cycle: "over" → processing (mic pauses, the
@@ -369,13 +399,22 @@ export class RootsLine {
       return 'ok';
     });
     room.localParticipant.registerRpcMethod('voice_command', async (data) => {
-      let cmd = '';
+      let o: { cmd?: unknown } | null = null;
       try {
-        cmd = JSON.parse(data.payload).cmd;
+        o = JSON.parse(data.payload);
       } catch {
         return 'bad-payload';
       }
+      const cmd = typeof o?.cmd === 'string' ? o.cmd : '';
       diagEvent('roots', `voice command: ${cmd}`);
+      // "switch to thor" (C1): answered at once, acted on right after (lib/root-switch.ts)
+      if (cmd === 'switch' || cmd === 'switch_dropped') {
+        const sw = parseSwitch(o);
+        if (!sw) return 'bad-payload';
+        const at = Date.now();
+        setTimeout(() => void this.onSwitch(sw, at), 0);
+        return 'ok';
+      }
       return applyVoiceCommand(cmd) ? 'ok' : 'unknown';
     });
     room.localParticipant.registerRpcMethod('end_free', async () => {
@@ -443,14 +482,14 @@ export class RootsLine {
     );
   }
 
-  private async rpc(room: Room, method: string) {
+  private async rpc(room: Room, method: string, payload = '{}') {
     const agent = servingAgent(room);
     if (!agent) return;
     await room.localParticipant
       .performRpc({
         destinationIdentity: agent.identity,
         method,
-        payload: '{}',
+        payload,
         responseTimeout: 4_000,
       })
       .catch(() => {});
@@ -525,6 +564,7 @@ export class RootsLine {
     this.live = false;
     this.stopLevels();
     if (release && this.room) releaseMicDevice(this.room);
+    void tellPhoneMode(this.room, 'text', 2_000); // C5
     diagEvent('roots', `hands-free off (${why})`);
   }
 
@@ -693,7 +733,8 @@ export class RootsLine {
     }
     let a: Msg | undefined;
     for (let i = msgs.length - 1; i > ui; i--) {
-      if (msgs[i].role === 'assistant' && msgs[i].text.trim()) {
+      // a voice switch's line (C3) is no reply to this turn
+      if (msgs[i].role === 'assistant' && msgs[i].text.trim() && !msgs[i].switchLine) {
         a = msgs[i];
         break;
       }
@@ -784,8 +825,92 @@ export class RootsLine {
     }
     this.set({ phase: 'listening' });
     const room = this.room;
-    if (room) void this.micOn(room).catch(() => this.reconnect());
+    const yes = this.afterLine;
+    this.afterLine = null;
+    if (room)
+      void this.micOn(room)
+        .then(() => {
+          if (!yes || this.room !== room || !this.snap.free) return;
+          diagEvent('roots', `expect_yes ${JSON.stringify(yes)}`);
+          return this.rpc(room, 'expect_yes', JSON.stringify(yes));
+        })
+        .catch(() => this.reconnect());
     else this.reconnect();
+  }
+
+  // ── switch roots by voice (lib/root-switch.ts; spec S6b) ─────────────────
+  /** "switch to thor" said to the roots: they talk to home's MAIN, so "main" is already here; a
+   *  root that is off gets its notice and hands-free goes on; else that root's MAIN opens, still
+   *  hands-free (the mode stays 'free': the page restores it and says the root's line) */
+  private async onSwitch(c: SwitchCmd, at: number) {
+    if (this.disposed) return;
+    const tell = (n: { glyph: string; text: string }, ms = 8_000) =>
+      this.say(`${n.glyph} ${n.text}`, ms);
+    if (c.cmd === 'switch_dropped') {
+      const d = dropped(c, await rootsTree(60_000));
+      diagEvent('roots', `switch dropped: ${c.root} stopped answering — back to ${d.yes.root}?`);
+      tell(d.note, 10_000);
+      this.sayLine(d.say, d.yes);
+      return;
+    }
+    tell(heardNote(c.heard, c.root));
+    // the warm copy decides at once; an "off" the agent's fresh list contradicts is asked again
+    let d = decide(c, await rootsTree(60_000), { slug: MAIN_PAGE });
+    if (d.kind === 'unreachable' && c.reachable)
+      d = decide(c, await rootsTree(0), { slug: MAIN_PAGE });
+    if (this.disposed) return;
+    if (d.kind !== 'jump') {
+      diagEvent(
+        'roots',
+        `switch to ${d.root}: ${d.kind === 'already' ? 'already there' : 'not answering — no jump'}`
+      );
+      tell(d.note);
+      this.sayLine(d.say, null);
+      return;
+    }
+    let t = d.target;
+    if (!t.id && t.adopt) {
+      const proxy = await adoptMain(t.root, t.adopt);
+      if (this.disposed) return;
+      if (!proxy) {
+        tell(noteOf('unreachable', t.root));
+        this.sayLine(notice('unreachable', c.lang, t.root, d.from), null);
+        return;
+      }
+      t = { ...t, id: proxy, href: `/session/${t.slug}?id=${encodeURIComponent(proxy)}` };
+    }
+    if (getSpeech().phase !== 'idle') stopSpeech();
+    this.endCycle();
+    // the line is asked before the page moves; a dead root (C3) sends the owner back here
+    startSwitch(t, c, d.from, at, {
+      back: { path: window.location.pathname + window.location.search },
+    });
+    diagEvent('roots', `switch to ${t.root}: ${t.href} (${Date.now() - at} ms after the command)`);
+    this.navigate(t.href);
+  }
+
+  /** a fixed line said here, like a reply: the mic pauses, the deck says it, the mic comes back
+   *  after the echo tail — then `yes` (C2) lets a bare yes/no answer it */
+  private sayLine(text: string, yes: Record<string, unknown> | null) {
+    if (!this.snap.free) {
+      startSpeech(text, this.slug);
+      return;
+    }
+    this.endCycle();
+    this.cycle = {
+      base: { ...this.seen },
+      speak: true,
+      idle: true,
+      landed: true,
+      stable: '',
+      replyTime: 0, // no message: nothing to mark heard
+      speaking: true,
+    };
+    this.afterLine = yes;
+    void this.micPause();
+    this.set({ phase: 'speaking', reply: firstWords(text) });
+    startSpeech(text, this.slug);
+    if (getSpeech().phase === 'idle') this.afterSpeech();
   }
 
   // ── run-events: session.idle = the whole run is over ────────────────────
@@ -812,7 +937,8 @@ export class RootsLine {
       }
     };
     this.es = openRunEvents(this.slug, (data) => onRunEvent({ data }), {
-      onReopen: (n, w) => diagEvent('roots', `run-events stream refused — reopening in ${w}ms (#${n})`),
+      onReopen: (n, w) =>
+        diagEvent('roots', `run-events stream refused — reopening in ${w}ms (#${n})`),
     });
   }
 

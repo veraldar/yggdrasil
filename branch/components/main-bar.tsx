@@ -30,6 +30,7 @@ import { StopSquare } from '@/components/line-icon';
 import { YggRoots } from '@/components/ygg';
 import { diagEvent } from '@/lib/diag';
 import { lastRead } from '@/lib/read';
+import { takeBackNotice } from '@/lib/root-switch';
 import type { RootsLine, RootsSnap } from '@/lib/roots-voice';
 import { slugify } from '@/lib/slug';
 import { FIRST_TURN_KEY, MAIN_SLUG, TF_SHRINK_KEY, isOnboardPrompt } from '@/lib/tree-first';
@@ -153,13 +154,28 @@ export function MainBar({
     return () => cic(id);
   }, []);
 
+  // back here from a voice switch to a root that turned out dead (lib/root-switch.ts): the notice
+  useEffect(() => {
+    const bn = takeBackNotice({ path: window.location.pathname + window.location.search });
+    if (!bn) return;
+    setNote(`${bn.note.glyph} ${bn.note.text}`);
+    window.setTimeout(() => setNote(''), 8_000);
+    // the deck loads lazily, like the rest of the voice line (livekit never rides the first load)
+    void import('@/lib/speech').then((m) => m.startSpeech(bn.text, MAIN_SLUG));
+  }, []);
+
   // the line lives with the page: leaving takes the room and the voice along
   useEffect(() => {
     if (!line) return;
     line.onSettled = () => settledRef.current();
+    // a voice switch (lib/root-switch.ts): another root's MAIN opens in place, still hands-free
+    line.navigate = (href) => {
+      rootRef.current?.classList.add('open');
+      router.push(href);
+    };
     line.setBars(barsRef.current);
     return () => line.dispose();
-  }, [line]);
+  }, [line, router]);
 
   // the first time, after the door: the roots grow up from the bottom edge
   // (the corner door's one-shot shrink, retargeted) — once, never again
