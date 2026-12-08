@@ -119,9 +119,13 @@ test('MAIN shows no who-filter strip (owner 11-20); a session turn shows only in
   await request.post(`${BRAIN}/session/${main.id}/message?async=1&origin=none`, {
     data: { parts: [{ type: 'text', text: `ASK from a script main-bare-${tag}` }] },
   });
-  // the phone's own payload carries neither (only the full log does)
+  // the phone's own payload carries neither turn (only the full log does; the coordinator's
+  // replies to them stay — the mock model's echo them)
   const payload = await (await request.get('/api/session/main/messages?limit=200')).json();
-  const texts = payload.map((m: { text: string }) => m.text).join('\n');
+  const texts = payload
+    .filter((m: { role: string }) => m.role === 'user')
+    .map((m: { text: string }) => m.text)
+    .join('\n');
   expect(texts).not.toContain(`main-filter-${tag}`);
   expect(texts).not.toContain(`main-bare-${tag}`);
   const full = await (await request.get('/api/session/main/messages?limit=200&log=1')).json();
@@ -138,7 +142,8 @@ test('MAIN shows no who-filter strip (owner 11-20); a session turn shows only in
   // out of the transcript, and no key of its own: the reply to it is what MAIN shows
   await expect(page.locator('[data-mi]').last()).toBeVisible({ timeout: 20_000 });
   await expect(fromSession).toHaveCount(0);
-  await expect(page.locator('[data-mi]', { hasText: `main-bare-${tag}` })).toHaveCount(0);
+  // (a user turn carries data-from; the mock model's reply echoing it is the coordinator's)
+  await expect(page.locator('[data-from]', { hasText: `main-bare-${tag}` })).toHaveCount(0);
   await expect(page.getByTestId('session-activity')).toHaveCount(0);
   await expect(page.getByTestId('who-filter')).toHaveCount(0);
   // the full log shows it, with its sender; closed again, it is gone
