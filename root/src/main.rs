@@ -729,11 +729,113 @@ fn slug(title: &str) -> String {
     if s.is_empty() { "session".into() } else { s }
 }
 
+/// The feeling plan of a spoken reply (voice cursor spec rev 4, rule 10): MAIN writes
+/// `<feel>…</feel>` after its words. It is protocol for the phone (lib/feel-plan.ts), never speech,
+/// and the speech shaping below would flatten it into words (`<` filtered, lines joined, capped:
+/// owner 12-08 "all I see is green"). So it is taken out first and put back VERBATIM after the
+/// words. A `<feel>` inside code (a fence, or a backtick span on its line) is text, not a plan.
+/// Returns (the text without its plan blocks, the blocks in order). Without a block: the text as is.
+fn split_feel_blocks(s: &str) -> (String, Vec<String>) {
+    // ASCII lowercasing keeps every byte offset, so indexes found in `lower` cut `s`
+    let lower = s.to_ascii_lowercase();
+    let mut words = String::with_capacity(s.len());
+    let mut plans = Vec::new();
+    let (mut pos, mut scan) = (0usize, 0usize);
+    while let Some(rel) = lower[scan..].find("<feel>") {
+        let at = scan + rel;
+        if in_code_at(s, at) {
+            scan = at + 6;
+            continue;
+        }
+        // an unclosed block runs to the end of the text
+        let end = lower[at + 6..].find("</feel>").map_or(s.len(), |e| at + 6 + e + 7);
+        words.push_str(&s[pos..at]);
+        words.push('\n'); // the words on both sides stay apart
+        plans.push(s[at..end].to_string());
+        pos = end;
+        scan = end;
+    }
+    if plans.is_empty() {
+        return (s.to_string(), plans);
+    }
+    words.push_str(&s[pos..]);
+    (words, plans)
+}
+
+/// Byte `at` of `s` sits inside code: an open ``` fence (a line starting with it) before it, or an
+/// odd number of backticks before it on its own line.
+fn in_code_at(s: &str, at: usize) -> bool {
+    let before = &s[..at];
+    let fences = before.lines().filter(|l| l.trim_start().starts_with("```")).count();
+    let line = &before[before.rfind('\n').map_or(0, |i| i + 1)..];
+    fences % 2 == 1 || (!line.trim_start().starts_with("```") && line.matches('`').count() % 2 == 1)
+}
+
+/// The legacy inline mood tags (lib/mood-tags.ts EMOS): read by the phone as cues at their exact word,
+/// so the speech shaping keeps them, brackets and all (they are never spoken: the phone strips them).
+const MOOD_TAGS: [&str; 7] = ["calm", "curious", "focused", "determined", "frustrated", "proud", "happy"];
+const TAG_MARK: &str = "yggmoodtag"; // + n + "x": letters and digits only, so the shaping keeps it
+
+/// Each `[calm]`-like tag (any case) becomes a placeholder token; the originals, in order.
+fn shield_mood_tags(s: &str) -> (String, Vec<String>) {
+    let mut out = String::with_capacity(s.len());
+    let mut tags = Vec::new();
+    let mut rest = s;
+    while let Some(i) = rest.find('[') {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 1..];
+        let hit = after.find(']').filter(|&j| j <= 10).and_then(|j| {
+            let word = &after[..j];
+            MOOD_TAGS.iter().any(|t| t.eq_ignore_ascii_case(word)).then_some(j)
+        });
+        match hit {
+            Some(j) => {
+                out.push_str(&format!("{TAG_MARK}{}x", tags.len()));
+                tags.push(rest[i..i + j + 2].to_string());
+                rest = &after[j + 1..];
+            }
+            None => {
+                out.push('[');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    (out, tags)
+}
+
+fn is_tag_token(t: &str, n: usize) -> bool {
+    n > 0
+        && t.strip_prefix(TAG_MARK)
+            .and_then(|r| r.strip_suffix('x'))
+            .is_some_and(|d| d.parse::<usize>().is_ok_and(|k| k < n))
+}
+
 /// Voice mode: shape model text for SPEECH — strip markdown, emoji and
 /// typographic dashes, drop "if you want more — just ask" offer sentences,
 /// cap at `max_words` on a sentence boundary. Reviewer finding: markdown and
 /// emoji were being read aloud, and a one-tip question produced a 27s monologue.
+/// The feeling plan is kept out of all of it and put back after the words (`\n\n`), verbatim; legacy
+/// mood tags are kept as written and are not words for the cap. A reply with neither: as before.
 fn sanitize_for_speech(s: &str, max_words: usize) -> String {
+    let (words, plans) = split_feel_blocks(s);
+    let (words, tags) = shield_mood_tags(&words);
+    let mut out = sanitize_words(&words, max_words, tags.len());
+    if out.is_empty() {
+        return out;
+    }
+    for (k, t) in tags.iter().enumerate().rev() {
+        out = out.replace(&format!("{TAG_MARK}{k}x"), t);
+    }
+    for p in plans {
+        out.push_str("\n\n");
+        out.push_str(&p);
+    }
+    out
+}
+
+/// The speech shaping of the words (`tags` placeholder tokens are not counted as words).
+fn sanitize_words(s: &str, max_words: usize, tags: usize) -> String {
     let mut t = String::with_capacity(s.len());
     let mut in_fence = false;
     for line in s.lines() {
@@ -770,6 +872,7 @@ fn sanitize_for_speech(s: &str, max_words: usize) -> String {
             .iter()
             .any(|p| l.contains(p))
     };
+    let count = |s: &str| s.split_whitespace().filter(|w| !is_tag_token(w, tags)).count();
     let mut out = String::new();
     let mut words = 0usize;
     for sent in t.split_inclusive(|c| c == '.' || c == '!' || c == '?') {
@@ -777,7 +880,7 @@ fn sanitize_for_speech(s: &str, max_words: usize) -> String {
         if sent.is_empty() || offer(sent) {
             continue;
         }
-        let w = sent.split_whitespace().count();
+        let w = count(sent);
         if words > 0 && words + w > max_words {
             break;
         }
@@ -787,8 +890,22 @@ fn sanitize_for_speech(s: &str, max_words: usize) -> String {
         out.push_str(sent);
         words += w;
     }
-    let mut kept: Vec<&str> = out.split_whitespace().collect();
-    kept.truncate(max_words);
+    let mut kept: Vec<&str> = Vec::new();
+    let mut n = 0usize;
+    for w in out.split_whitespace() {
+        let tag = is_tag_token(w, tags);
+        if !tag && n == max_words {
+            break;
+        }
+        if !tag {
+            n += 1;
+        }
+        kept.push(w);
+    }
+    // a tag left dangling after the last word cut has no word to mark
+    while kept.last().is_some_and(|w| is_tag_token(w, tags)) && n == max_words && kept.len() > n {
+        kept.pop();
+    }
     kept.join(" ")
 }
 
@@ -8084,6 +8201,197 @@ mod law_tests {
 
 /// voice-turn-brevity: the per-turn note is rendered from STORED modality, at
 /// the tail of the voice user message only, and never disturbs earlier bytes.
+#[cfg(test)]
+mod feel_sanitize_tests {
+    use super::*;
+
+    /// sanitize_for_speech as it was before the feeling plan (tree-next 0f681668), verbatim: the pin
+    fn before(s: &str, max_words: usize) -> String {
+        let mut t = String::with_capacity(s.len());
+        let mut in_fence = false;
+        for line in s.lines() {
+            let l = line.trim();
+            if l.starts_with("```") {
+                in_fence = !in_fence;
+                continue;
+            }
+            if in_fence {
+                continue;
+            }
+            if !t.is_empty() {
+                t.push(' ');
+            }
+            t.push_str(l);
+        }
+        let mut t = t
+            .replace('\u{2013}', " to ")
+            .replace('\u{2014}', ", ")
+            .replace(['*', '_', '`', '#', '>', '|', '[', ']'], "");
+        t = t
+            .chars()
+            .filter(|c| c.is_whitespace() || c.is_alphanumeric() || ".,'!?;:()-%\"&/+".contains(*c))
+            .collect();
+        let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
+        let offer = |s: &str| {
+            let l = s.to_lowercase();
+            ["if you want", "if you need", "let me know", "feel free", "hope this", "just ask"]
+                .iter()
+                .any(|p| l.contains(p))
+        };
+        let mut out = String::new();
+        let mut words = 0usize;
+        for sent in t.split_inclusive(|c| c == '.' || c == '!' || c == '?') {
+            let sent = sent.trim();
+            if sent.is_empty() || offer(sent) {
+                continue;
+            }
+            let w = sent.split_whitespace().count();
+            if words > 0 && words + w > max_words {
+                break;
+            }
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(sent);
+            words += w;
+        }
+        let mut kept: Vec<&str> = out.split_whitespace().collect();
+        kept.truncate(max_words);
+        kept.join(" ")
+    }
+
+    const WORDS: &str = "The voice path is done and the marks now travel with the audio. Then the room road test failed again, which is just great. I'll fix it tonight, and after that everything is green.";
+    const PLAN: &str = "<feel>\ncalm\n\"Then the room road\": frustrated\n\"just great\": frustrated sarcastic\n\"I'll fix\": determined\n\"everything is green\": proud\n</feel>";
+
+    fn fixtures() -> Vec<String> {
+        let mut v: Vec<String> = vec![
+            WORDS.into(),
+            "**Done** — the build is green ✅. Tests: 42/42 pass (100%).\n\n- one\n- two\n\n> quoted\n| a | b |".into(),
+            "Here is the fix:\n```rust\nlet x = [1, 2];\n```\nIt works – mostly. If you want more, just ask.".into(),
+            "Use `npm run build` then [the docs](http://x) # heading\n_italic_ and *bold* with a [note] and [ref].".into(),
+            "Short.".into(),
+            "Hope this helps! Let me know. The real answer is 7.".into(),
+            "Ça marche très bien 😀 — prêt à déployer & tester? Oui!".into(),
+            "".into(),
+            "   \n\n  ".into(),
+            "a < b > c and x <= y, html <b>bold</b> <br/> stays text".into(),
+        ];
+        // a long reply over the cap, on and off sentence boundaries
+        v.push(std::iter::repeat("This sentence has exactly seven words here.").take(60).collect::<Vec<_>>().join(" "));
+        v.push(std::iter::repeat("word").take(400).collect::<Vec<_>>().join(" "));
+        v
+    }
+
+    #[test]
+    fn without_a_plan_or_tags_the_output_is_byte_for_byte_as_before() {
+        for f in fixtures() {
+            for max in [5usize, 12, 300] {
+                assert_eq!(sanitize_for_speech(&f, max), before(&f, max), "fixture {f:?} max {max}");
+            }
+        }
+        // a few literal pins of today's shaping
+        assert_eq!(
+            sanitize_for_speech("**Done** — green ✅. If you want more, just ask.", 300),
+            "Done , green ." // today's shaping: the em dash becomes ", " after a space
+        );
+        assert_eq!(sanitize_for_speech("Pages 3–5 of `x`: [a] b", 300), "Pages 3 to 5 of x: a b");
+    }
+
+    #[test]
+    fn the_plan_is_kept_verbatim_after_the_words() {
+        let out = sanitize_for_speech(&format!("{WORDS}\n\n{PLAN}"), 300);
+        assert_eq!(out, format!("{}\n\n{PLAN}", before(WORDS, 300)));
+        assert!(out.ends_with("\"everything is green\": proud\n</feel>"), "newlines kept: {out:?}");
+    }
+
+    #[test]
+    fn a_plan_in_the_middle_moves_after_the_words() {
+        let (a, b) = WORDS.split_at(WORDS.find("Then").unwrap());
+        let out = sanitize_for_speech(&format!("{a}{PLAN}\n{b}"), 300);
+        assert_eq!(out, format!("{}\n\n{PLAN}", before(WORDS, 300)));
+    }
+
+    #[test]
+    fn an_unclosed_plan_runs_to_the_end_and_is_kept() {
+        let open = "<feel>\ncalm\n\"just great\": frustrated sarcastic";
+        let out = sanitize_for_speech(&format!("{WORDS}\n{open}"), 300);
+        assert_eq!(out, format!("{}\n\n{open}", before(WORDS, 300)));
+    }
+
+    #[test]
+    fn the_cap_counts_words_only_and_the_plan_never_changes_the_words() {
+        let long_plan = format!("<feel>\ncalm\n{}</feel>", "\"the voice path is done\": proud sarcastic\n".repeat(40));
+        for max in [3usize, 7, 12, 20, 300] {
+            let alone = sanitize_for_speech(WORDS, max);
+            let with = sanitize_for_speech(&format!("{WORDS}\n\n{long_plan}"), max);
+            assert_eq!(with, format!("{alone}\n\n{long_plan}"), "max {max}");
+            assert!(alone.split_whitespace().count() <= max);
+        }
+        // the plan alone (no words) is no reply to speak: nothing, as an empty reply was before
+        assert_eq!(sanitize_for_speech(PLAN, 300), "");
+    }
+
+    #[test]
+    fn two_plans_both_kept_in_order() {
+        let p2 = "<feel>\nhappy\n</feel>";
+        let out = sanitize_for_speech(&format!("One. {PLAN} Two. {p2}"), 300);
+        assert_eq!(out, format!("One. Two.\n\n{PLAN}\n\n{p2}"));
+    }
+
+    #[test]
+    fn a_plan_inside_code_is_text_not_a_plan() {
+        let inline = "Write `<feel>calm</feel>` after the words.";
+        assert_eq!(sanitize_for_speech(inline, 300), before(inline, 300));
+        let fenced = "The format:\n```\n<feel>\ncalm\n</feel>\n```\nThat is all.";
+        assert_eq!(sanitize_for_speech(fenced, 300), before(fenced, 300));
+    }
+
+    #[test]
+    fn legacy_mood_tags_are_kept_and_are_not_words() {
+        let out = sanitize_for_speech("[calm] Hello there. It broke, [Frustrated] sadly. See [note] and [ref].", 300);
+        assert_eq!(out, "[calm] Hello there. It broke, [Frustrated] sadly. See note and ref.");
+        // the cap does not count them
+        assert_eq!(sanitize_for_speech("[calm] One two three. [proud] Four five six.", 3), "[calm] One two three.");
+        assert_eq!(sanitize_for_speech("[calm] One two three. [proud] Four five six.", 6), "[calm] One two three. [proud] Four five six.");
+        // with a plan too
+        let out = sanitize_for_speech(&format!("[happy] Done — green. {PLAN}"), 300);
+        assert_eq!(out, format!("[happy] Done , green.\n\n{PLAN}"));
+    }
+
+    #[test]
+    fn em_dash_markdown_and_emoji_shaping_unchanged_around_a_plan() {
+        let w = "**Done** — 3–5 tests ✅ pass. `code` and # head.";
+        assert_eq!(sanitize_for_speech(&format!("{w}\n{PLAN}"), 300), format!("{}\n\n{PLAN}", before(w, 300)));
+    }
+
+    #[test]
+    fn flush_text_keeps_the_plan_on_a_voice_turn() {
+        // the path MAIN's voice reply takes (Run::flush_text with voice shaping on)
+        let mut run = Run {
+            dropped: context::Dropped::default(),
+            served: None,
+            msg: make_message("s", "assistant", vec![]),
+            text: format!("{WORDS}\n\n{PLAN}"),
+            started: std::time::Instant::now(),
+            first_delta_ms: None,
+            upstream_calls: 1,
+            retries: 0,
+            first_token_seen: false,
+            voice_note: true,
+            reasoning_chars: 0,
+            session: "s".into(),
+            queue_ms: 0,
+            think: 0,
+            think_off: false,
+            vision: false,
+        };
+        run.flush_text(Some((true, 300)));
+        let text = run.msg["parts"][0]["text"].as_str().unwrap().to_string();
+        assert!(text.contains("\n<feel>\ncalm\n\"Then the room road\": frustrated\n"), "{text:?}");
+        assert!(text.starts_with("The voice path is done"));
+    }
+}
+
 #[cfg(test)]
 mod voice_turn_tests {
     use super::*;
