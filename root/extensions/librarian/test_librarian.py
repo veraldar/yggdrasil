@@ -216,10 +216,71 @@ def test_rows_labelled_user_are_indexed_again():
     assert not librarian.Library(path).changed("s:ses_lead", LEAD["time"]["updated"])
 
 
+DEAD = {"id": "ses_dead", "title": "[MAIN] mac-studio", "agent": "coordinator", "time": {"updated": NOW - 30_000}, "card": {}}
+GONE_ROWS = [("an old send into a session that was deleted", "Deleted lead", "g1", "ses_gone", "user", 1)]
+
+
+class HalfDeadRoot(BaseHTTPRequestHandler):
+    """Live 12-08: two joined-root proxies (a revoked Mac, a Pi) answer 502 for their messages."""
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        path = self.path.split("?")[0]
+        if path == "/session/ses_dead/message":
+            self.send_response(502)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        body = [LEAD, DEAD, SESSIONS[0]] if path == "/session" else (LEAD_MESSAGES if "ses_lead" in path else MESSAGES.get(path.split("/")[2], []))
+        b = json.dumps(body).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+
+
+def test_one_dead_session_never_stops_the_pass():
+    """Live 12-08 (integrator): index_once raised on the first session whose messages answer 502, so
+    every pass since ended there — 13,635 'index pass failed' lines, 30 of 440 sessions re-indexed
+    after the RV backfill, search still said `(user, …)`. A failing session is skipped (and said
+    once), the rest are indexed, the dead one is tried again on the next pass."""
+    d = tempfile.mkdtemp()
+    lib = librarian.Library(os.path.join(d, "lib.db"))
+    root = serve(HalfDeadRoot)
+    assert librarian.index_once(lib, root) == 2, "the two live sessions after the dead one are indexed"
+    assert '(from "[MAIN]", ' in lib.search("SLICE GO Build"), "the lead listed before the dead one"
+    assert '"Inventory storage research"' in lib.search("teal inventory"), "the session listed after the dead one"
+    assert lib.changed("s:ses_dead", DEAD["time"]["updated"]), "the dead one is not marked: tried again next pass"
+    assert librarian.index_once(lib, root) == 0, "nothing new; the dead one fails again, quietly"
+    assert lib.failing == {"ses_dead": "HTTP Error 502: Bad Gateway"}, lib.failing
+
+
+def test_rows_of_sessions_no_longer_listed_lose_the_user_label():
+    """The RV backfill ends: rows labelled `user` that no message can relabel (a deleted session, a
+    dead proxy) become `no sender` after a full pass, so a restart does not re-index everything again."""
+    d = tempfile.mkdtemp()
+    path = os.path.join(d, "lib.db")
+    lib = librarian.Library(path)
+    with lib.lock, lib.db:
+        lib.db.executemany("INSERT INTO docs(body,title,key,session,kind,ts) VALUES(?,?,?,?,?,?)", GONE_ROWS)
+        lib.db.execute("INSERT INTO docs(body,title,key,session,kind,ts) VALUES('old words in the dead proxy','[MAIN] mac-studio','d1','ses_dead','user',2)")
+    lib = librarian.Library(path)  # `user` rows: every session is indexed again
+    librarian.index_once(lib, serve(HalfDeadRoot))
+    with lib.lock:
+        kinds = dict(lib.db.execute("SELECT key, kind FROM docs WHERE key IN ('g1','d1')").fetchall())
+    assert kinds == {"g1": "no sender", "d1": "no sender"}, kinds
+    assert "(no sender, " in lib.search("deleted send") and "(user," not in lib.search("deleted send")
+    lib2 = librarian.Library(path)
+    assert not lib2.changed("s:ses_lead", LEAD["time"]["updated"]), "no `user` row left: a restart re-indexes nothing"
+
+
 if __name__ == "__main__":
     test_all()
     test_supersede_and_forget()
     test_an_older_database_gains_the_columns()
     test_who_spoke_is_never_user()
     test_rows_labelled_user_are_indexed_again()
+    test_one_dead_session_never_stops_the_pass()
+    test_rows_of_sessions_no_longer_listed_lose_the_user_label()
     print("ok: librarian")

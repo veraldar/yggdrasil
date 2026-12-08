@@ -126,6 +126,7 @@ class Library:
     def __init__(self, path):
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.lock = threading.Lock()
+        self.failing = {}  # session id -> the error its messages answered last pass (said once)
         with self.lock:
             self.db.executescript("""
                 CREATE VIRTUAL TABLE IF NOT EXISTS docs USING fts5(
@@ -184,6 +185,13 @@ class Library:
                 sid, title, info.get("agent") or "", card.get("status") or "", card.get("headline") or "",
                 updated, ", ".join(keywords("\n".join(words)))))
             self.db.execute("INSERT OR REPLACE INTO seen VALUES(?,?)", (f"s:{sid}", updated))
+
+    def settle_unlabelled(self):
+        """After a full pass every session that could be read carries who_spoke labels; a `user` row
+        left belongs to a session no longer listed or not readable — no message says who wrote it,
+        so it says `no sender`. This ends the RV backfill: the next start finds no `user` row."""
+        with self.lock, self.db:
+            self.db.execute("UPDATE docs SET kind='no sender' WHERE kind='user'")
 
     def put_artifact(self, name, text, mtime):
         with self.lock, self.db:
@@ -307,13 +315,27 @@ def fetch(url, timeout=15):
 
 
 def index_once(lib, root, artifacts=None):
-    """One pass: every session whose update mark moved, every artifact whose mtime moved."""
+    """One pass: every session whose update mark moved, every artifact whose mtime moved. A session
+    whose messages cannot be read (live 12-08: two joined-root proxies answer 502) is skipped, said
+    once, and tried again next pass — it used to end the whole pass, every 20 s, for days."""
     n = 0
     for info in fetch(f"{root}/session"):
+        sid = info["id"]
         mark = int((info.get("time") or {}).get("updated") or 0)
-        if lib.changed(f"s:{info['id']}", mark):
-            lib.put_session(info, fetch(f"{root}/session/{info['id']}/message?internal=1", 30))
-            n += 1
+        if not lib.changed(f"s:{sid}", mark):
+            continue
+        try:
+            lib.put_session(info, fetch(f"{root}/session/{sid}/message?internal=1", 30))
+        except Exception as e:  # noqa: BLE001 — one session never stops the pass
+            err = str(e)
+            if lib.failing.get(sid) != err:
+                print(f"skipped {sid} ({info.get('title') or '?'}): {err} — tried again each pass", flush=True)
+            lib.failing[sid] = err
+            continue
+        if lib.failing.pop(sid, None) is not None:
+            print(f"{sid} reads again: indexed", flush=True)
+        n += 1
+    lib.settle_unlabelled()
     if artifacts and os.path.isdir(artifacts):
         for name in os.listdir(artifacts):
             p = os.path.join(artifacts, name)
