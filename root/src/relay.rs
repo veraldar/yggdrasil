@@ -663,10 +663,24 @@ pub fn no_answer(root: &str, e: &str) -> String {
     }
 }
 
+/// A forward that failed: its words, and whether the turn certainly never reached the other root
+/// (every try refused before anything was sent: C4's `sent: false`).
+#[derive(Debug)]
+pub struct ForwardErr {
+    pub msg: String,
+    pub not_sent: bool,
+}
+
+impl std::fmt::Display for ForwardErr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.msg)
+    }
+}
+
 /// Posts a turn to the other root's session without waiting for its end, and follows it there.
 /// `meta`: what rides along (`from`, `auto`, `internal`); a key is added, so a post sent twice
-/// runs once.
-pub async fn forward(st: &AppState, proxy: &str, root: &str, rid: &str, parts: Vec<Value>, modality: Option<String>, meta: Value, wants: Wants) -> Result<Forwarded, String> {
+/// runs once. Err says whether nothing reached that root (`not_sent`).
+pub async fn forward(st: &AppState, proxy: &str, root: &str, rid: &str, parts: Vec<Value>, modality: Option<String>, meta: Value, wants: Wants) -> Result<Forwarded, ForwardErr> {
     static TAGS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let tag = TAGS.fetch_add(1, Ordering::SeqCst);
     let (sink, stream) = match wants {
@@ -706,18 +720,22 @@ pub async fn forward(st: &AppState, proxy: &str, root: &str, rid: &str, parts: V
         body["modality"] = json!(m);
     }
     let path = format!("/session/{rid}/message?async=1&origin=none");
-    let mut r = crate::peers::call(st, root, "POST", &path, Some(body.clone()), 30).await;
+    let mut r = crate::peers::call_ms(st, root, "POST", &path, Some(body.clone()), 30_000).await;
+    // C4: nothing reached that root only when every try was refused before it was sent
+    let mut not_sent = r.as_ref().err().is_some_and(|e| e.not_sent);
     if let Err(e) = &r {
         // the post may have arrived and its answer got lost: the key makes a second one safe
-        if !e.contains(": 4") {
+        if !e.msg.contains(": 4") {
             tokio::time::sleep(Duration::from_secs(2)).await;
-            r = crate::peers::call(st, root, "POST", &path, Some(body), 30).await;
+            r = crate::peers::call_ms(st, root, "POST", &path, Some(body), 30_000).await;
+            not_sent &= r.as_ref().err().is_some_and(|e| e.not_sent);
         }
     }
+    let r = r.map_err(|e| e.msg);
     let mut after = After::default();
     let out = {
         let mut ws = st.relay.watches.lock().unwrap();
-        let Some(w) = ws.get_mut(proxy) else { return Err("the session was removed".into()) };
+        let Some(w) = ws.get_mut(proxy) else { return Err(ForwardErr { msg: "the session was removed".into(), not_sent: false }) };
         // our own turn, by its tag (two posted at once must never swap)
         let i = w.turns.iter().position(|t| t.tag == tag);
         match (&r, i) {
@@ -752,7 +770,8 @@ pub async fn forward(st: &AppState, proxy: &str, root: &str, rid: &str, parts: V
         Ok(turn_id) => Ok(Forwarded { turn_id, stream, done }),
         Err(e) => {
             card_says(st, proxy, &e);
-            Err(e)
+            // (a root that took the post but did not take the message: it reached it)
+            Err(ForwardErr { not_sent: not_sent && r.is_err(), msg: e })
         }
     }
 }

@@ -93,6 +93,7 @@ mod relay;
 mod rollup;
 mod roots;
 mod secrets;
+mod switch;
 mod tools;
 mod tree;
 mod usage;
@@ -3111,6 +3112,13 @@ async fn post_message(
         if body.meta.as_ref().and_then(|m| sender_of(&m["from"])).is_none() && owner_marked(body.meta.as_ref(), body.modality.as_deref(), peers::from_peer(&headers)) {
             meta["person"] = json!("owner");
         }
+        // C4 (root switch by voice): a message to another root's MAIN whose root does not answer
+        // is refused before anything is forwarded, and says so (the voice agent turns it into
+        // "Thor stopped answering; that was not sent")
+        let root_main = st.sessions.lock().unwrap().get(&id).is_some_and(roots::is_root_main);
+        if root_main && !roots::answers_now(&st, &root, root_probe_ms()).await {
+            return switch::root_unreachable(&root);
+        }
         with_session(&st, &id, |s| tree::mark_working(&mut s.info));
         let wants = if is_async { relay::Wants::Async } else if want_sse { relay::Wants::Sse } else { relay::Wants::Plain };
         return match relay::forward(&st, &id, &root, &rid, parts, body.modality, meta, wants).await {
@@ -3122,7 +3130,12 @@ async fn post_message(
                 Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "the session was removed" }))).into_response(),
             },
             Ok(_) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "no answer channel" }))).into_response(),
-            Err(e) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": e }))).into_response(),
+            // every try was refused before it was sent: the same refusal as above
+            Err(e) if root_main && e.not_sent => switch::root_unreachable(&root),
+            // it may have reached that root (a reply lost, a timeout): today's answer; `sent`
+            // unknown (null) on another root's MAIN
+            Err(e) if root_main => (StatusCode::BAD_GATEWAY, Json(json!({ "error": e.msg, "sent": Value::Null }))).into_response(),
+            Err(e) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": e.msg }))).into_response(),
         };
     }
     // a turn another root forwarded carries a key: sent twice (its answer got lost on the line),
@@ -4626,6 +4639,12 @@ fn engine_back_since(st: &AppState, prof: &profiles::Profile, home: &Target, hol
     effective_chain(st, prof, home).into_iter().find(|t| back(t, usage::Avail::clears))
 }
 
+/// C4: how long a message to another root's MAIN waits for that root's `GET /root` when this
+/// brain last saw it off (YGG_ROOT_PROBE_MS, default 3000).
+fn root_probe_ms() -> u64 {
+    std::env::var("YGG_ROOT_PROBE_MS").ok().and_then(|v| v.trim().parse::<u64>().ok()).filter(|v| *v > 0).unwrap_or(3000)
+}
+
 /// How often a held turn — one that waits for a reset, a paused session — asks whether an engine
 /// is back before it (`YGG_FALLBACK_RECHECK_MS`, default a minute).
 fn fallback_recheck_ms() -> u64 {
@@ -5591,8 +5610,14 @@ fn harness_prompt(history: &[Value], turn_id: &str, auto: bool) -> String {
             text.push_str(VOICE_TURN_NOTE);
         }
         // another session wrote it, not the user: the harness reads who (the terminal shows it too)
-        return match sender_label(&history[at]["info"]["meta"]["from"]) {
+        let text = match sender_label(&history[at]["info"]["meta"]["from"]) {
             Some(f) => format!("[from session {f}]\n{text}"),
+            None => text,
+        };
+        // C3: the line(s) said at a switch since its last turn — stored by the brain, never read by
+        // the harness — so a bare "yes" lands with what it answers (hidden: the prompt only)
+        return match switch::harness_note(&switch::said_before(history, at)) {
+            Some(note) => format!("{note}\n{text}"),
             None => text,
         };
     }
@@ -7196,6 +7221,7 @@ async fn main() {
         .route("/session/{id}/message", get(list_messages).post(post_message))
         .route("/session/{id}/abort", post(abort_session))
         .route("/session/{id}/todo", get(get_todo))
+        .route("/session/{id}/switch-line", post(switch::switch_line))
         .route("/api/session/{id}/model", post(switch_model))
         .route("/api/session/{id}/agent", post(switch_agent))
         .route("/api/session/{id}/engine", post(switch_engine))

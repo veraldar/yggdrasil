@@ -1663,7 +1663,8 @@ pub(crate) fn drop_invented_needs(s: &mut Session) -> bool {
     if card["answered_without_owner"].is_object() {
         return false;
     }
-    let last = s.messages.iter().rev().find(|m| m["info"]["role"] == "assistant" && m["info"]["time"]["completed"].is_number());
+    // (a line said at a switch is no reply of a turn: C3)
+    let last = s.messages.iter().rev().find(|m| m["info"]["role"] == "assistant" && m["info"]["time"]["completed"].is_number() && !crate::switch::is_switch_line(m));
     if last.is_some_and(|m| crate::asks::question_in(&message_text(m)).is_some()) {
         return false;
     }

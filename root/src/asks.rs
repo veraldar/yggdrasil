@@ -266,7 +266,7 @@ fn last_assistant_text(s: &Session) -> String {
     s.messages
         .iter()
         .rev()
-        .filter(|m| m["info"]["role"] == "assistant" && !crate::is_internal(m))
+        .filter(|m| m["info"]["role"] == "assistant" && !crate::is_internal(m) && !crate::switch::is_switch_line(m))
         .map(message_text)
         .find(|t| !t.trim().is_empty())
         .unwrap_or_default()
@@ -297,7 +297,7 @@ pub fn board(st: &AppState, limit: usize) -> Vec<Value> {
                 f.report = a.reply.clone().unwrap_or_default();
             } else {
                 f.busy = running.contains_key(&owner);
-                let last = o.messages.iter().rev().find(|m| m["info"]["role"] == "assistant");
+                let last = o.messages.iter().rev().find(|m| m["info"]["role"] == "assistant" && !crate::switch::is_switch_line(m));
                 f.replied = last.is_some_and(|m| m["info"]["time"]["created"].as_u64().unwrap_or(0) >= a.created);
                 f.report = last_assistant_text(o);
                 f.needs = o.info["card"]["needs"].as_str().unwrap_or("").to_string();
