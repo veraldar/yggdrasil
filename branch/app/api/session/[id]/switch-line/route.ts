@@ -5,9 +5,10 @@
  *   200 `{line, root, fallback, waiting, id}` — the brain's answer, passed on as it is.
  * `[id]` = home's MAIN (its id, or `main`) or a root's MAIN proxy (the brain forwards it to that
  * root). Anything but 200 goes back as the brain's own status and body: an older root (502 with
- * `root_status: 404`), a late one (504), not a MAIN (400) → the phone says its own fallback; a root
- * that did not answer (502/503 without `root_status`) → the phone goes back with the S5a notice.
- * This route's own failures (home's brain not answering) are 504. It never holds past 4 s.
+ * `root_status: 404`), not a MAIN (400) → the phone says its own fallback; a root that did not answer
+ * (502/503/504 without `root_status` — a hung root is home's 504 after ~3 s) → the phone goes back
+ * with the S5a notice. This route's own failures (home's brain not answering) are 504 marked
+ * `via: "app"` → the fallback. It never holds past 4 s.
  */
 import { NextResponse } from 'next/server';
 import { fetch as undiciFetch } from 'undici';
@@ -53,11 +54,14 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
       });
       text = await r.text();
     } catch (e) {
-      // home's own brain did not answer: 504, never 502 — the phone reads a 502/503 without
-      // `root_status` as "the ROOT is dead" (plan C3 dead-root rule) and would send the owner back
+      // home's own brain did not answer: marked via:"app" — the phone reads the BRAIN's 502/503/504
+      // without `root_status` as "the ROOT is dead" (plan C3 dead-root rule) and sends the owner back
       const late = (e as { name?: string })?.name === 'TimeoutError';
       return NextResponse.json(
-        { error: late ? 'the brain did not answer in time' : `the brain did not answer: ${e}` },
+        {
+          error: late ? 'the brain did not answer in time' : `the brain did not answer: ${e}`,
+          via: 'app',
+        },
         { status: 504 }
       );
     }
@@ -67,6 +71,6 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
       headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
     });
   } catch (e) {
-    return sessionGone(e) ?? NextResponse.json({ error: String(e) }, { status: 504 });
+    return sessionGone(e) ?? NextResponse.json({ error: String(e), via: 'app' }, { status: 504 });
   }
 }

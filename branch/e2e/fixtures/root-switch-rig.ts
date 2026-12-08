@@ -81,6 +81,8 @@ export async function standInHome() {
   const asked: LineAsk[] = [];
   const reachable: Record<RootName, boolean> = { thor: true, hub: true, loki: false };
   const busy = new Set<string>();
+  /** a session whose transcript GET hangs this long (a hung root: the poll goes through home) */
+  const hang: Record<string, number> = {};
   const streams = new Set<http.ServerResponse>();
   const emit = (o: unknown) => {
     for (const r of streams) r.write(`data: ${JSON.stringify(o)}\n\n`);
@@ -126,7 +128,13 @@ export async function standInHome() {
     }
     if (sid && msgs[sid]) {
       if (req.method === 'GET' && !tail) return json(200, { id: sid, title: TITLE[sid] });
-      if (req.method === 'GET' && tail === '/message') return json(200, msgs[sid]);
+      if (req.method === 'GET' && tail === '/message') {
+        if (hang[sid]) {
+          setTimeout(() => json(502, { error: `${WORDS[sid]} did not answer` }), hang[sid]);
+          return;
+        }
+        return json(200, msgs[sid]);
+      }
       if (req.method === 'POST' && tail === '/abort') return json(200, true);
       if (req.method === 'POST' && tail === '/switch-line') {
         let raw = '';
@@ -177,6 +185,7 @@ export async function standInHome() {
     lines,
     asked,
     reachable,
+    hang,
     /** a run starts in one MAIN that this phone did not send (its reply streams, unfinished) */
     startRun(sid: string, text: string) {
       busy.add(sid);
