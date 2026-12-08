@@ -142,6 +142,7 @@ ROOT = {"name": HOME, "roots": [{"name": n, "reachable": n != "loki"} for n in L
 BRAIN = {"root": "ok", "msg": "ok"}  # root: ok | fail | hang · msg: ok | unreachable | refuse | sent_true
 GETS: list = []
 POSTS: list = []
+MODALITY: list = []  # each POST's `modality` ("voice" = the brain answers it aloud)
 
 UNREACHABLE = {"error": "thor is not answering", "code": "root_unreachable", "root": "thor", "sent": False}
 
@@ -175,6 +176,7 @@ class Brain(BaseHTTPRequestHandler):
         if "/message" not in self.path:
             return self._json(200, {"id": "ses_x"})
         POSTS.append(" ".join(p.get("text", "") for p in body.get("parts", [])))
+        MODALITY.append(body.get("modality"))
         m = BRAIN["msg"]
         if m == "unreachable":
             return self._json(503, UNREACHABLE)
@@ -206,6 +208,7 @@ def reset_brain():
     ROOT["roots"] = [{"name": n, "reachable": n != "loki"} for n in LIVE]
     GETS.clear()
     POSTS.clear()
+    MODALITY.clear()
 
 
 # ---------------------------------------------------------------- the root list cache
@@ -374,19 +377,28 @@ class FakeLocal:
 
 
 class FakeRoom:
-    def __init__(self, name, mode):
+    """The app's room: the person's participant carries NO metadata (the app never sets it; its
+    token cannot) unless a test gives one. `present=False`: the person joins later (`join()`)."""
+
+    def __init__(self, name, metadata=None, present=True):
         self.name = name
         self.local_participant = FakeLocal()
-        human = types.SimpleNamespace(identity=f"user_{name}", sid="PA_human", metadata=json.dumps({"mode": mode}), attributes={})
-        self.remote_participants = {human.identity: human}
+        meta = json.dumps({"mode": metadata}) if metadata else ""
+        self.human = types.SimpleNamespace(identity=f"user_{name}", sid="PA_human", metadata=meta, attributes={})
+        self.remote_participants = {}
+        if present:
+            self.join()
+
+    def join(self):
+        self.remote_participants[self.human.identity] = self.human
 
     def on(self, ev, cb=None):
         return cb if cb is not None else (lambda f: f)
 
 
 class FakeCtx:
-    def __init__(self, name, mode):
-        self.room = FakeRoom(name, mode)
+    def __init__(self, name, metadata=None, present=True):
+        self.room = FakeRoom(name, metadata, present)
 
     def shutdown(self, reason=""):
         pass
@@ -399,8 +411,8 @@ class Rig:
     def say(self, text):
         self.s.emit("user_input_transcribed", types.SimpleNamespace(is_final=True, transcript=text))
 
-    async def rpc(self, method, payload=None):
-        data = types.SimpleNamespace(payload=json.dumps(payload or {}), caller_identity="user_x")
+    async def rpc(self, method, payload=None, raw=None):
+        data = types.SimpleNamespace(payload=raw if raw is not None else json.dumps(payload or {}), caller_identity="user_x")
         return await self.local.rpcs[method](data)
 
     def to_phone(self, method="voice_command"):
@@ -410,18 +422,18 @@ class Rig:
         return [json.loads(p)["state"] for m, p in self.local.sent if m == "free_state"]
 
 
-async def boot(room="main", mode="free", stream=True):
+def fakes():
     reset_brain()
     RPC_ANSWERS.clear()
-    os.environ["AGENT_STREAM_TTS"] = "1" if stream else "0"
     agent.OPENCODE_URL = BASE
     agent.AgentSession = FakeSession
     agent.silero.VAD.load = lambda **kw: None
     agent.openai.STT = lambda **kw: None
     agent.RoomOptions = lambda **kw: None
     agent.Agent = lambda **kw: None
-    ctx = FakeCtx(room, mode)
-    await agent.entrypoint(ctx)
+
+
+def rig_of(ctx):
     s = FakeSession.last
 
     async def sid():
@@ -429,6 +441,19 @@ async def boot(room="main", mode="free", stream=True):
 
     s.llm._ensure_session = sid
     return Rig(s, ctx.room.local_participant)
+
+
+async def boot(room="main", mode="free", stream=True, metadata=None):
+    """A FRESH room, as the app makes it (no metadata); `mode`: what the phone then says with the
+    phone_mode RPC (C5) — None: nothing said."""
+    fakes()
+    os.environ["AGENT_STREAM_TTS"] = "1" if stream else "0"
+    ctx = FakeCtx(room, metadata)
+    await agent.entrypoint(ctx)
+    r = rig_of(ctx)
+    if mode is not None:
+        assert await r.rpc("phone_mode", {"mode": mode}) == "ok"
+    return r
 
 
 async def settle(cond=None, timeout=3.0):
@@ -714,6 +739,111 @@ async def test_Y6_held_yes():
     r.say("yes do it")
     await r.rpc("commit_turn")
     assert POSTS == ["yes do it"], POSTS
+
+
+@room_test
+async def test_C5_fresh_room_switches_after_phone_mode():
+    """12-08 B4: in a fresh room (hands-free start, every jump) the agent's mode was "text" until
+    the first "… over" — "Switch to lab." was ordinary speech. The phone now says its mode (C5)."""
+    r = await boot(mode=None)
+    r.say("Switch to lab.")
+    await settle()
+    assert r.to_phone() == [], "no mode said yet: ordinary speech, as before"
+    assert await r.rpc("phone_mode", {"mode": "free"}) == "ok"
+    r.say("Switch to lab.")
+    assert await settle(lambda: r.to_phone())
+    assert r.to_phone() == [C1("omarchy-lab", False, True, "Switch to lab.")], r.to_phone()
+    # hands-free off, then on again
+    assert await r.rpc("phone_mode", {"mode": "text"}) == "ok"
+    r.say("switch to thor")
+    await settle()
+    assert len(r.to_phone()) == 1, r.to_phone()
+    assert await r.rpc("phone_mode", {"mode": "free"}) == "ok"
+    r.say("go to thor")
+    assert await settle(lambda: len(r.to_phone()) == 2)
+    assert r.to_phone()[1] == C1("thor", False, True, "go to thor")
+    # the words said while no command could be heard were ordinary speech: they ride the next over
+    r.say("over")
+    await settle(lambda: POSTS)
+    assert POSTS == ["Switch to lab. switch to thor"], POSTS
+    # what is no mode is refused, and changes nothing
+    assert await r.rpc("phone_mode", {"mode": "maybe"}) == "bad-payload"
+    assert await r.rpc("phone_mode", raw="not json") == "bad-payload"
+    assert await r.rpc("phone_mode", raw="[1]") == "bad-payload"
+    r.say("switch to hub")
+    assert await settle(lambda: len(r.to_phone()) == 3)
+
+
+@room_test
+async def test_C5_phone_mode_before_the_join_read_is_kept():
+    """The phone's phone_mode can land while the job still waits for the person's join; the read of
+    their (absent) metadata at the join must not turn it back to text."""
+    fakes()
+    ctx = FakeCtx("main", present=False)
+    job = asyncio.ensure_future(agent.entrypoint(ctx))
+    await asyncio.sleep(0.3)
+    assert not job.done() and "phone_mode" in ctx.room.local_participant.rpcs
+    r = rig_of(ctx)
+    assert await r.rpc("phone_mode", {"mode": "free"}) == "ok"
+    ctx.room.join()
+    await asyncio.wait_for(job, 5)
+    r.say("switch to thor")
+    assert await settle(lambda: r.to_phone())
+    assert r.to_phone() == [C1("thor", False, True, "switch to thor")]
+
+
+@room_test
+async def test_C5_metadata_mode_still_works():
+    """The old path (participant metadata {"mode":"free"}) still sets hands-free."""
+    r = await boot(mode=None, metadata="free")
+    r.say("switch to thor")
+    assert await settle(lambda: r.to_phone())
+    assert r.to_phone() == [C1("thor", False, True, "switch to thor")]
+
+
+@room_test
+async def test_C5_armed_yes_acts_in_any_mode():
+    """The phone arms a question only in hands-free: an armed yes acts even when the room never
+    heard its mode; then:"send" is an "… over" commit (hands-free from then on, processing, voice)."""
+    r = await boot(room="ses_proxy_thor", mode=None)
+    await r.rpc("expect_yes", {"then": "switch", "root": HOME, "ttl_ms": 20000})
+    r.say("Yes.")
+    assert await settle(lambda: r.to_phone())
+    assert r.to_phone() == [C1(HOME, True, True, "Yes.")], r.to_phone()
+    r = await boot(mode=None)
+    await r.rpc("expect_yes", {"then": "send", "ttl_ms": 20000})
+    r.say("Yes please.")
+    await settle(lambda: POSTS)
+    assert POSTS == ["Yes please."] and MODALITY == ["voice"], (POSTS, MODALITY)
+    assert r.s.commits == ["Yes please."] and r.states() == ["processing"], (r.s.commits, r.states())
+    r.say("switch to thor")  # hands-free now, as after any "… over"
+    assert await settle(lambda: r.to_phone())
+    # …exactly what "… over" gives
+    r = await boot(mode=None)
+    r.say("Yes please, over.")
+    await settle(lambda: POSTS)
+    assert POSTS == ["Yes please,"] and MODALITY == ["voice"] and r.states() == ["processing"], (POSTS, MODALITY, r.states())
+
+
+@room_test
+async def test_C5_a_hold_blocks_both():
+    """A hold leaves a switch command and an armed yes to its release (spec S6b), in any mode."""
+    r = await boot(mode="free")
+    await r.rpc("ptt_begin")
+    r.say("switch to thor")
+    await settle()
+    assert r.to_phone() == [], r.to_phone()
+    await r.rpc("commit_turn")
+    assert r.to_phone() == [C1("thor", False, True, "switch to thor")] and POSTS == []
+    for mode in (None, "free"):
+        r = await boot(mode=mode)
+        await r.rpc("expect_yes", {"then": "send", "ttl_ms": 20000})
+        await r.rpc("ptt_begin")
+        r.say("yes")
+        await settle()
+        assert r.s.commits == [] and POSTS == [], (mode, r.s.commits)
+        await r.rpc("commit_turn")
+        assert POSTS == ["yes"], (mode, POSTS)  # the held yes goes to the MAIN that asked, as a turn
 
 
 @room_test

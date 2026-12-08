@@ -987,25 +987,34 @@ async def entrypoint(ctx: JobContext) -> None:
     # decides whether committed turns carry the spoken-style context tag —
     # it must be readable at commit time, not guessed from the turn path
     # (PTT holds and tap-to-send commits work in BOTH modes).
-    def _phone_mode() -> str:
+    # The app never publishes that metadata (its token cannot update it): it says its mode with
+    # the `phone_mode` RPC (contract C5, below). Metadata without a mode therefore changes nothing —
+    # it used to read as "text" and would overwrite the mode the RPC had just set.
+    def _phone_mode() -> str | None:
         p = ctx.room.remote_participants.get(human_identity)
         if p is None:
-            return "text"
+            return None
         try:
-            return str((json.loads(p.metadata or "{}") or {}).get("mode") or "text")
+            m = (json.loads(p.metadata or "{}") or {}).get("mode")
         except Exception:  # noqa: BLE001 — malformed metadata must never kill a turn
-            return "text"
+            return None
+        return str(m) if m else None
+
+    def _set_mode(mode: str | None, why: str) -> None:
+        if not mode:
+            return
+        prev = mode_state["mode"]
+        mode_state["mode"] = mode
+        if mode != prev:
+            logger.info("mode → %s (%s)", mode, why)
 
     def _on_metadata_changed(participant) -> None:
         if participant.identity != human_identity:
             return
-        prev = mode_state["mode"]
-        mode_state["mode"] = _phone_mode()
-        if mode_state["mode"] != prev:
-            logger.info("mode → %s (participant metadata)", mode_state["mode"])
+        _set_mode(_phone_mode(), "participant metadata")
 
     ctx.room.on("participant_metadata_changed", _on_metadata_changed)
-    mode_state["mode"] = _phone_mode()
+    _set_mode(_phone_mode(), "participant metadata")
 
     # Commit grace: a PTT release disconnects the human BEFORE the commit's
     # opencode handoff is done (flush silence 1.5s + slow STT final + POST).
@@ -1268,6 +1277,22 @@ async def entrypoint(ctx: JobContext) -> None:
             asyncio.ensure_future(roots.refresh())  # the yes then acts from a fresh list
         return "ok"
 
+    # ---- C5 phone_mode (phone → agent): the phone's interaction mode, sent once the agent is in
+    # the room and on every hands-free on/off. Hands-free decides whether a whole utterance can be a
+    # command ("stop", "switch to thor"); a fresh room (hands-free start, every jump) knew it only
+    # after the first "… over" (12-08 B4: "Switch to lab." was ordinary speech there).
+    async def _phone_mode_rpc(data) -> str:
+        presence.touch()
+        try:
+            mode = json.loads(data.payload or "{}").get("mode")
+        except Exception:  # noqa: BLE001
+            return "bad-payload"
+        if mode not in ("free", "text"):
+            return "bad-payload"
+        _set_mode(mode, "phone_mode")
+        return "ok"
+
+    ctx.room.local_participant.register_rpc_method("phone_mode", _phone_mode_rpc)
     ctx.room.local_participant.register_rpc_method("expect_yes", _expect_yes_rpc)
     ctx.room.local_participant.register_rpc_method("tts_stream", _tts_stream_rpc)
     ctx.room.local_participant.register_rpc_method("deck_state", _deck_state_rpc)
@@ -1434,8 +1459,11 @@ async def entrypoint(ctx: JobContext) -> None:
         """One final (echo already off): an armed yes/no, a switch command, or what it was before."""
         nonlocal expect, pending
         transcript, heard, speaking, over_reply = item
-        free = mode_state["mode"] == "free" and not _holding()
-        ex = _armed() if free else None
+        held = _holding()
+        free = mode_state["mode"] == "free" and not held
+        # an armed question acts whatever the mode (the phone arms it only in hands-free; a fresh
+        # room may not know its mode yet — C5); only a hold leaves it to the release
+        ex = _armed() if not held else None
         if ex is not None and not _is_noise_turn(heard):
             yn = yes_no_of(heard)
             expect = None
@@ -1570,7 +1598,7 @@ async def entrypoint(ctx: JobContext) -> None:
         await asyncio.sleep(0.2)
     # the human may have joined after the dup check — their join carries the
     # current mode metadata; read it once now that they are in the room
-    mode_state["mode"] = _phone_mode()
+    _set_mode(_phone_mode(), "participant metadata")
 
     # (audio output is disabled — the greeting would synthesize into the
     # void; the phone's UI is the greeting now)
