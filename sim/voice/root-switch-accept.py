@@ -6,7 +6,7 @@ agent, STT, LiveKit), a Pixel-7 Chromium whose MICROPHONE gets real speech (Koko
 is recorded (sim/voice/phone.mjs), and a scripted owner. No LLM anywhere: each brain's model is
 sim/voice/rs_upstream.py (the mock + a switch line built from the facts), so every line is known.
 
-    root-switch-accept.py [--runs 3] [--port 4600] [--steps 1-9] [--out DIR] [--keep] [--headed]
+    root-switch-accept.py [--runs 3] [--port 4600] [--steps 1-10] [--out DIR] [--keep] [--headed]
     root-switch-accept.py --real-upstream --steps 1,2,4      # the brains' real model (≤ 10 calls)
 
 Steps (spec S1–S6; each graded from evidence — the phone's URL and a window marker a reload would
@@ -25,8 +25,9 @@ log, both brains' MAIN transcripts, the mock's call log):
      was not sent. Back to omarchy?" → "Yes." → home MAIN
   8  "Switch to dark mode." → no jump; the words ride the next "… over" to home's MAIN
   9  hands-free off, the mic HELD while "Switch to lab." is said → the jump comes on release
-  10 (info, not in 1-9) lab stops and "Switch to lab." comes before home's 30 s peer poll noticed:
-     what happens is recorded (spec S5a: no jump); --grade-10 grades it
+  10 lab stops and "Switch to lab." comes before home's 30 s peer poll noticed (the agent still says
+     reachable): the phone may jump, C3 fails, it goes back home and says the S5a notice (lead 12-08);
+     --no-grade-10 only records it
 A fresh stack per run. Output: OUT/run-N/{report.json,report.md,audio/,logs/} and OUT/summary.md.
 Exit 0 = every step of every run green, 1 = a red, 3 = rig error (never a pass).
 Env: VSIM_SPEACHES_URL / VSIM_STT_MODEL (the box's speech; default this host's speaches on :8000 —
@@ -133,6 +134,7 @@ class Run:
         self.wavs = {}
         self.pulled = 0
         self.last_switch = 0
+        self.last_mode_seen = 0
 
     # ── the stack ─────────────────────────────────────────────────────────────
     def up(self):
@@ -461,6 +463,8 @@ class Run:
                 time.sleep(0.25)
         heard_box = self.box_heard(t_cmd)
         rec["evidence"]["box_heard"] = heard_box
+        # C5: the phone tells a fresh room's agent its mode (phone_mode); its lines are kept as evidence
+        rec["evidence"]["mode_lines"] = [m[:120] for _, m in self.agent_lines(self.last_mode_seen) if re.search(r"phone_mode|mode →", m)][:8]
         self.check(rec, f"the agent took {words!r} as a switch to {target} (C1)", c1,
                    c1[1][:160] if c1 else f"no C1 in the agent log; the box's STT heard {heard_box}")
         # no C1: nothing can move — short waits, the reds come fast
@@ -512,6 +516,7 @@ class Run:
             if expect_waiting is not None and calls:
                 self.check(rec, f"the model was told {expect_waiting} replies wait", calls[-1]["waiting"] == expect_waiting,
                            f"waiting={calls[-1]['waiting']}")
+        self.last_mode_seen = t_cmd
         if handsfree:
             room = self.room_ready(t_cmd, 15 if c1 else 2, (self.lab_proxy if target == LAB and self.lab_proxy else (self.home_main if target == HOME else None)))
             self.check(rec, "a new voice room, the agent armed in it", room, room or "no 'room … ready' after the command")
@@ -717,28 +722,44 @@ class Run:
         self.check(rec, "nothing posted to home's MAIN", not home_after, json.dumps([m["text"][:60] for m in home_after]))
 
     def s10(self, rec):
-        """informational: lab stops and the owner speaks before home's peer poll (every 30 s) has noticed —
-        GET /root still says reachable. Spec S5a wants no jump; plan C3 says an unreachable root gets the
-        fallback line. Recorded, not graded (ok None) unless --grade-10."""
+        """lab stops and the owner speaks before home's peer poll (every 30 s) has noticed: GET /root still
+        says reachable, the agent sends reachable=True, the phone may jump. Lead ruling 12-08 (plan "C3 says
+        the root is dead"): C3 answers 502/503 without root_status → the phone goes back to where the owner
+        was and speaks the S5a notice; the fallback line is never said for a dead root."""
         if not self.root_entry().get("reachable"):
             stackmod.brain_start(self.lab)
             self.wait_reachable(True, 60)
+        st0 = self.page()
         stackmod.brain_stop(self.lab)
         t_stop = now_ms()
         r = self.say("Switch to lab.")
         flag = self.root_entry().get("reachable")
-        time.sleep(6)
+        entry, onset, last, s = self.wait_spoken(r["t1"], r"isn.?t answering|not answering", 15)
+        heard = self.hear(rec["step"], onset - 300, last + 400) if onset else ""
+        line = (entry or {}).get("text", "")
+        time.sleep(1.5)
         s = self.since(r["t0"])
         st = self.page()
         c1 = self.agent_find(r["t0"] - 500, r"voice command \(switch")
         said = [x.get("text") for x in s["tts"]]
-        jumped = any(n["t"] >= r["t0"] for n in st["nav"])
+        moves = [n["href"] for n in st["nav"] if n["t"] >= r["t0"]]
         rec["evidence"].update({"stopped→said": f"{(r['t1'] - t_stop) / 1000:.1f}s", "home_flag_at_command": flag, "c1": c1 and c1[1],
-                                "said": said, "jumped": jumped, "url": st["href"], "diag": [d["msg"] for d in s["diag"]][-15:]})
-        log(f"[run {self.k}]    (info) home's flag at the command: reachable={flag} · C1: {c1 and c1[1]} · jumped: {jumped} · said: {said}")
+                                "said": said, "heard": heard, "moves": moves, "url": st["href"],
+                                "diag": [d["msg"] for d in s["diag"]][-15:]})
+        log(f"[run {self.k}]    home's flag at the command: reachable={flag} · C1: {c1 and c1[1]} · moves: {moves} · said: {said}")
+        if c1 and "reachable=True" not in c1[1]:
+            rec["evidence"]["note"] = "home already knew (the 30 s window was missed): this ran as step 6"
         if self.a.grade_10:
-            self.check(rec, "no jump to a root that just stopped (spec S5a)", not jumped, st["href"])
-            self.check(rec, "the not-answering notice said", any(re.search(r"isn.?t answering", x or "", re.I) for x in said), json.dumps(said))
+            self.check(rec, "the notice said (… isn't answering — you're still on omarchy)",
+                       entry and re.search(r"omarchy[- ]lab isn.?t answering", line, re.I) and re.search(r"still on omarchy", line, re.I), line)
+            self.check(rec, "… and heard", entry and overlap(line, heard) >= 0.6, heard)
+            self.check(rec, "no fallback line for a dead root", not any(re.search(r"anything for me", x or "", re.I) for x in said), json.dumps(said))
+            self.check(rec, "back where the owner was (home's MAIN)", self.on_home(st["href"]) and self.on_home(st0["href"]), st["href"])
+            self.check(rec, "no reload (the window marker survived)", st["mark"] == self.mark, f"marker {st['mark']!r}")
+            if onset:
+                rec["timings"]["said→notice heard"] = f"{(onset - r['t1']) / 1000:.2f}s"
+            ui = self.settle(10)
+            self.check(rec, "hands-free goes on (listening)", ui.startswith("listening"), ui)
         stackmod.brain_start(self.lab)
         self.wait_reachable(True, 60)
 
@@ -746,7 +767,7 @@ class Run:
              "4": ("switch to main, waiting count", "s4"), "5": ("switch to lab, then already there", "s5"),
              "6": ("a dead root: notice, no jump", "s6"), "7": ("lab drops after the jump: notice, yes → home", "s7"),
              "8": ("switch to dark mode = words", "s8"), "9": ("held mic: acts on release", "s9"),
-             "10": ("(info) a root that JUST stopped, home not yet aware", "s10")}
+             "10": ("a root that JUST stopped (home not yet aware): back + notice", "s10")}
 
     def go(self, steps):
         for sid in steps:
@@ -811,13 +832,14 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--runs", type=int, default=3)
     ap.add_argument("--port", type=int, default=4600)
-    ap.add_argument("--steps", default="1-9")
+    ap.add_argument("--steps", default="1-10")
     ap.add_argument("--name", default="rsacc")
     ap.add_argument("--out", default=os.path.expanduser(f"~/.cache/rs-accept/runs/{time.strftime('%Y%m%d-%H%M%S')}"))
     ap.add_argument("--keep", action="store_true", help="leave the last stack up")
     ap.add_argument("--headed", action="store_true")
     ap.add_argument("--real-upstream", action="store_true", help="the brains' real model (keep it to ≤ 10 calls)")
-    ap.add_argument("--grade-10", action="store_true", help="grade step 10 (a root that just stopped) against spec S5a")
+    ap.add_argument("--no-grade-10", dest="grade_10", action="store_false",
+                    help="record step 10 (a root that just stopped) without grading it (lead ruling 12-08 grades it)")
     a = ap.parse_args()
     steps = steps_of(a.steps)
     os.makedirs(a.out, exist_ok=True)
