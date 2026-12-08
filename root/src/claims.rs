@@ -228,6 +228,39 @@ pub(crate) mod tests {
         }
     }
 
+    /// The replay rig (claims_ab.py) judges live-model replies with a Python mirror of
+    /// `dispatch_claim`; this checks the Rust scanner gives the same verdict on every saved reply.
+    /// `CLAIM_REPLAY_DIR=<dir of claims_ab json> cargo test --release claims_agree -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn the_replay_mirror_and_the_scanner_agree() {
+        let Ok(dir) = std::env::var("CLAIM_REPLAY_DIR") else { return };
+        let (mut n, mut bad) = (0, Vec::new());
+        for e in std::fs::read_dir(dir).unwrap().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "json")) {
+            let Ok(v) = serde_json::from_slice::<serde_json::Value>(&std::fs::read(e.path()).unwrap()) else { continue };
+            for r in v["results"].as_array().into_iter().flatten() {
+                let verdict = r["verdict"].as_str().unwrap_or_default();
+                // the first answer: the mirror stored its claim when it judged one
+                if r.get("claim").is_some() {
+                    n += 1;
+                    let rust = dispatch_claim(r["first_text"].as_str().unwrap_or_default()).is_some();
+                    if rust != r["claim"].is_string() {
+                        bad.push(format!("first: {}", r["first_text"]));
+                    }
+                }
+                // the retry's answer: "still claims" vs "rewrote it"
+                if let Some(t) = r["retry_text"].as_str().filter(|_| !verdict.contains("made the call")) {
+                    n += 1;
+                    if dispatch_claim(t).is_some() != verdict.contains("still claims") {
+                        bad.push(format!("retry: {t}"));
+                    }
+                }
+            }
+        }
+        eprintln!("claims agree: {n} replies judged, {} disagreements", bad.len());
+        assert!(bad.is_empty(), "{bad:#?}");
+    }
+
     #[test]
     fn the_mark_says_what_is_true() {
         let m = mark_unbacked("Lane dispatched → Vanta.", true, &[]);
