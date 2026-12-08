@@ -351,6 +351,30 @@ fn context_line(tokens: usize, limit: usize) -> String {
     }
 }
 
+/// "[you run on root · qwen4-35b-uncensored · no fallback]" — what serves this session's turn, so
+/// "which model are you on?" is answered from a fact, not from the root's model list or old turns.
+/// 12-08 loki: asked that, its MAIN named all three models the root listed, and after the move to
+/// oMLX it invented "qwen3.8 as the Ollama fallback" from its own earlier answers.
+fn self_line(engine: &str, model: &str, chain: &[String]) -> String {
+    if chain.is_empty() {
+        format!("[you run on {engine} · {model} · no fallback]")
+    } else {
+        format!("[you run on {engine} · {model} · if it is out: {}]", chain.join(", "))
+    }
+}
+
+/// The self line of a root session: its model this turn and the chain its role would walk.
+fn self_line_of(st: &AppState, id: &str, prof: &profiles::Profile, model: &str) -> String {
+    let info = st.sessions.lock().unwrap().get(id).map(|s| s.info.clone()).unwrap_or(Value::Null);
+    let from = Target { engine: None, model: model.to_string(), variant: None };
+    let chain: Vec<String> = if is_pinned_for_fallback(&info, prof) {
+        Vec::new()
+    } else {
+        effective_chain(st, prof, &from).iter().map(|t| format!("{}/{}", engine_word(t.engine), t.model)).collect()
+    };
+    self_line("root", model, &chain)
+}
+
 /// Puts `pre` + newline in front of a message's text (string content, or its first text part).
 fn prefix_text(m: &mut Value, pre: &str) {
     if let Some(c) = m["content"].as_str() {
@@ -6374,8 +6398,11 @@ fn assemble(st: &AppState, id: &str, messages: &[Value], mode: Mode) -> (Vec<Val
     // awareness (owner 11-13): the newest turn also says how big this session's context is, next to
     // the clock header's gap since the last user turn (only the newest: earlier turns keep their bytes)
     let tokens = rollup::est_tokens(&convo);
+    // ...and what serves it (12-08 loki: "which model are you on?" was answered from the root's
+    // model list and from old turns)
+    let me = self_line_of(st, id, &prof, &model);
     if let Some(last) = convo.iter_mut().rev().find(|m| m["role"] == "user") {
-        prefix_text(last, &context_line(tokens, st.config.rollup_tokens));
+        prefix_text(last, &format!("{} {me}", context_line(tokens, st.config.rollup_tokens)));
     }
     if mode == Mode::Preview {
         // the next owner turn, shaped as it would go out: undelivered reports frozen in front
@@ -6391,7 +6418,7 @@ fn assemble(st: &AppState, id: &str, messages: &[Value], mode: Mode) -> (Vec<Val
         text.push_str("(your next message)");
         let hdr = clock_header(clock_now_ms() / 1000, None, &[]);
         let toks = rollup::est_tokens(&[json!({ "role": "user", "content": &text })]);
-        let full = format!("{}\n{}\n{}", context_line(toks, st.config.rollup_tokens), hdr, text);
+        let full = format!("{} {me}\n{}\n{}", context_line(toks, st.config.rollup_tokens), hdr, text);
         convo.push(json!({ "role": "user", "content": full }));
     }
     (convo, dropped)
@@ -10563,6 +10590,37 @@ mod fallback_tests {
 
     fn t(engine: Option<harness::Kind>, model: &str) -> Target {
         Target { engine, model: model.into(), variant: None }
+    }
+
+    /// 12-08 loki: asked "which model are you on?", its MAIN listed every model of the root, then —
+    /// after the move to oMLX — invented "qwen3.8 as the Ollama fallback" from its own old turns.
+    /// The newest turn of a root session now says what serves it and what its role would fall back
+    /// to: the model this turn really runs on (an unserved pin shows the default that serves it).
+    #[test]
+    fn the_newest_turn_says_what_serves_the_session() {
+        let (adir, mut ps) = agents("selfline", r#"{"agent":{"junior":{"harness":"root","fallback":["agy/gemini-4-neon-high"]}}}"#);
+        ps.force_chain("junior", &["agy/gemini-4-neon-high"]);
+        let (st, sdir) = fb_app("http://127.0.0.1:1".into(), ps, vec!["qwen4-35b-uncensored".into()]);
+        let newest = |st: &AppState, id: &str| {
+            let msgs = vec![make_message(id, "user", vec![text_part("which model are you on?")])];
+            let (convo, _) = assemble(st, id, &msgs, Mode::Live);
+            let last = convo.iter().rev().find(|m| m["role"] == "user").unwrap().clone();
+            last["content"].as_str().map(String::from).unwrap_or_else(|| last["content"][0]["text"].as_str().unwrap_or_default().to_string())
+        };
+        // loki's MAIN, still pinned to the model of the old upstream: the line names what serves it
+        let main = new_session(&st, "[MAIN]", None, None, None, None)["id"].as_str().unwrap().to_string();
+        with_session(&st, &main, |s| s.info["model"] = json!({ "id": "qwen3.8-27b-uncensored", "providerID": "yggdrasil", "variant": "off" }));
+        let t = newest(&st, &main);
+        let first = t.lines().next().unwrap();
+        assert!(first.starts_with("[context ≈ ") && first.ends_with("[you run on root · qwen4-35b-uncensored · no fallback]"), "{t}");
+        assert!(!t.contains("qwen3.8"), "{t}");
+        // a role with a chain says where it would go
+        let j = new_session(&st, "junior work", None, Some("junior"), None, None)["id"].as_str().unwrap().to_string();
+        let t = newest(&st, &j);
+        assert!(t.lines().next().unwrap().ends_with("[you run on root · qwen4-35b-uncensored · if it is out: antigravity/gemini-4-neon-high]"), "{t}");
+        assert_eq!(self_line("root", "m", &[]), "[you run on root · m · no fallback]");
+        let _ = std::fs::remove_dir_all(&adir);
+        let _ = std::fs::remove_dir_all(&sdir);
     }
 
     /// 12-08 loki: a root offers the engines it can start — the root, and each harness whose program
