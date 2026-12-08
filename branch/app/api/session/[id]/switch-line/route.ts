@@ -1,0 +1,69 @@
+/**
+ * POST /api/session/[id]/switch-line → the brain's C3 (switch roots by voice, plan
+ * PLAN-root-switch.md): the target root's MAIN writes the one line said at a switch.
+ *   body `{heard_after: <ms epoch|null>, lang: "en"|"fr", from: "<root>", heard: "<words>", budget_ms}`
+ *   200 `{line, root, fallback, waiting, id}` — the brain's answer, passed on as it is.
+ * `[id]` = home's MAIN (its id, or `main`) or a root's MAIN proxy (the brain forwards it to that
+ * root). Anything but 200 (an old root's 404, a root that does not answer, a timeout) goes back
+ * as the brain's own status: the phone then says its own fallback ("‹Root› here. Anything for
+ * me?"). The phone waits 1.5 s at most; this route never holds longer than a few seconds.
+ */
+import { NextResponse } from 'next/server';
+import { fetch as undiciFetch } from 'undici';
+import { OC, PIN_HEADER, resolveId, sessionGone } from '@/lib/oc';
+
+export const dynamic = 'force-dynamic';
+
+/** a slow brain answers past the phone's 1.5 s anyway — its line is late; the request must end */
+const HOLD_MS = 4_000;
+
+/** a session id goes straight through: one less round trip inside the 1.5 s (the brain 404s an
+ *  unknown one); a slug (`main`) is looked up as everywhere else */
+const isSessionId = (s: string) => /^ses{1,2}_[A-Za-z0-9]+$/.test(s);
+
+export async function POST(req: Request, ctx: { params: Promise<{ id: string }> }) {
+  try {
+    const { id } = await ctx.params;
+    const pin = req.headers.get(PIN_HEADER);
+    const sid = isSessionId(id) && (!pin || pin === id) ? id : await resolveId(id, pin);
+    const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!body || typeof body !== 'object')
+      return NextResponse.json({ error: 'not json' }, { status: 400 });
+    // only the contract's fields reach the brain
+    const ask = {
+      heard_after:
+        typeof body.heard_after === 'number' && body.heard_after > 0 ? body.heard_after : null,
+      lang: body.lang === 'fr' ? 'fr' : 'en',
+      from: typeof body.from === 'string' ? body.from.slice(0, 64) : '',
+      heard: typeof body.heard === 'string' ? body.heard.slice(0, 200) : '',
+      budget_ms:
+        typeof body.budget_ms === 'number' && body.budget_ms > 0
+          ? Math.min(body.budget_ms, 3_000)
+          : 1_300,
+    };
+    let r: Awaited<ReturnType<typeof undiciFetch>>;
+    let text: string;
+    try {
+      r = await undiciFetch(`${OC}/session/${encodeURIComponent(sid)}/switch-line`, {
+        method: 'POST',
+        body: JSON.stringify(ask),
+        headers: { 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(HOLD_MS),
+      });
+      text = await r.text();
+    } catch (e) {
+      const late = (e as { name?: string })?.name === 'TimeoutError';
+      return NextResponse.json(
+        { error: late ? 'the brain did not answer in time' : `the brain did not answer: ${e}` },
+        { status: late ? 504 : 502 }
+      );
+    }
+    console.log(`[oc] POST /session/${sid}/switch-line → ${r.status}`);
+    return new NextResponse(text || JSON.stringify({ error: `brain ${r.status}` }), {
+      status: r.status,
+      headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
+    });
+  } catch (e) {
+    return sessionGone(e) ?? NextResponse.json({ error: String(e) }, { status: 502 });
+  }
+}

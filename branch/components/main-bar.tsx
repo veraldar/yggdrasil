@@ -157,9 +157,14 @@ export function MainBar({
   useEffect(() => {
     if (!line) return;
     line.onSettled = () => settledRef.current();
+    // a voice switch (lib/root-switch.ts): another root's MAIN opens in place, still hands-free
+    line.navigate = (href) => {
+      rootRef.current?.classList.add('open');
+      router.push(href);
+    };
     line.setBars(barsRef.current);
     return () => line.dispose();
-  }, [line]);
+  }, [line, router]);
 
   // the first time, after the door: the roots grow up from the bottom edge
   // (the corner door's one-shot shrink, retargeted) — once, never again

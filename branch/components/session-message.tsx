@@ -32,6 +32,7 @@ export type Msg = {
   stopped?: boolean; // assistant: its run was stopped or failed (what is there is partial)
   from?: Sender; // user: another session wrote it, not the owner
   auto?: boolean; // user: the brain itself (a report, a wake-up)
+  switchLine?: boolean; // assistant: the line said at a voice switch (lib/root-switch.ts) — never auto-spoken
 };
 
 /** Who wrote a message the owner did not: a session here, or on another root. */
@@ -416,6 +417,11 @@ export function SessionMessage({
                   ? 'agent'
                   : m.role}
             )
+          </span>
+        )}
+        {m.switchLine && (
+          <span data-testid="switch-line" className="text-[10px] text-[var(--oz-dim)]">
+            · said at the switch
           </span>
         )}
         {stamp && <time>{stamp}</time>}
