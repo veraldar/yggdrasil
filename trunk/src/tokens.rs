@@ -191,6 +191,12 @@ impl TokenStore {
         self.with(|s| s.revoked.get(id) == Some(&false))
     }
 
+    /// Every device that exists and is not revoked, read from the file now (never the cache):
+    /// the hub's WireGuard node takes it between two reads of roots.json (wg.rs Source::read).
+    pub fn live_devices_now(&self) -> std::collections::HashSet<String> {
+        self.with_fresh(true, |s| s.revoked.iter().filter(|(_, r)| !**r).map(|(id, _)| id.clone()).collect())
+    }
+
     /// v4 root-link: the link-token `dev` claim names a device ID (never a
     /// bearer token) — it must be a known, unrevoked device. A device paired
     /// milliseconds ago may postdate the cache: a miss re-reads the file once
