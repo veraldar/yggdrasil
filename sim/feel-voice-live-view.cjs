@@ -141,6 +141,13 @@ const log = (...a) => { const l = `[${new Date().toISOString().slice(11, 19)}] $
         }
         if (!s) { if (seen.length) break; await page.waitForTimeout(200); continue; }
         if (s.word && (!seen.length || seen[seen.length - 1].emo !== s.emo || seen[seen.length - 1].stance !== s.stance)) {
+          // the card fades to a new colour in 250 ms: read the lit word's colour once it has settled
+          await page.waitForTimeout(300);
+          const c = await page.evaluate(() => {
+            const m = document.querySelector('[data-testid="speech-caption"] .oz-mark');
+            return m ? getComputedStyle(m).color : '';
+          });
+          if (c) s.color = c;
           seen.push(s);
           await page.locator('.oz-deck:has(.oz-dk1)').screenshot({ path: path.join(OUT, `card-${n++}-${s.l1}.png`) }).catch(() => {});
         }
