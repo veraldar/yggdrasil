@@ -96,7 +96,8 @@ def unit(name, cmd, cwd, env, logf):
 
 
 def up(name, roots, port=4170, brain_env=None, peers_net=True, auth="tailnet"):
-    """roots: [{"name","note","seed":{path: content},"env":{...}}] — the first is home."""
+    """roots: [{"name","note","seed":{path: content},"env":{...},"no_ui": bool}] — the first is home.
+    no_ui: the root's brain only (no app, no voice agent): a root the phone reaches through home."""
     st_dir = os.path.join(CACHE, name)
     os.makedirs(st_dir, exist_ok=True)
     lk_port = port + 3800
@@ -152,6 +153,11 @@ def up(name, roots, port=4170, brain_env=None, peers_net=True, auth="tailnet"):
             raise RuntimeError(f"brain {sim}: {upb.stdout} {upb.stderr}")
         log(upb.stdout.strip())
         agent = f"vsim-{name}-{r['name']}"
+        if r.get("no_ui"):  # a brain only: nobody talks to this root's own app (its phone is home's)
+            out["roots"].append({"name": r["name"], "sim": sim, "brain": f"http://127.0.0.1:{bport}", "app": None, "agent": None,
+                                 "agent_log": None, "work": os.path.join(rdir, "work"), "brain_port": bport, "brain_bin": bbin,
+                                 "brain_env": extra, "no_ui": True})
+            continue
         app_env = {"NODE_ENV": "production", "PORT": str(aport), "HOST": "127.0.0.1", "BIFROST_AUTH": "tailnet",
                    "OPENCODE_URL": f"http://127.0.0.1:{bport}", "LIVEKIT_URL": f"ws://127.0.0.1:{lk_port}",
                    "LIVEKIT_API_URL": f"http://127.0.0.1:{lk_port}", "LIVEKIT_API_KEY": key, "LIVEKIT_API_SECRET": secret,
@@ -179,6 +185,8 @@ def up(name, roots, port=4170, brain_env=None, peers_net=True, auth="tailnet"):
                              "agent": agent, "agent_log": alog, "work": os.path.join(rdir, "work"),
                              "brain_port": bport, "brain_bin": bbin, "brain_env": extra})
     for r in out["roots"]:
+        if r.get("no_ui"):
+            continue
         if not wait_http(r["app"] + "/api/token", 90, ok=(200, 503)):
             raise RuntimeError(f"app for {r['name']} did not come up")
         end = time.time() + 60

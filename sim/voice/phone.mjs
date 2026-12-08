@@ -174,7 +174,11 @@ const handlers = {
       const s = await t.page.evaluate((t0) => window.__vsim.since(t0), t0);
       const bad = s.diag.find((e) => /unavailable|failed/i.test(e.msg));
       if (bad) throw new Error(`voice: ${bad.msg}`);
-      const up = s.diag.some((e) => e.msg === 'ready' || e.msg === 'room connected');
+      // the room may have connected before the tap (a page that keeps its room warm): its LATEST
+      // room event since the page loaded decides, not only events after the tap
+      const all = await t.page.evaluate(() => window.__vsim.since(0).diag);
+      const roomEv = all.filter((e) => e.msg === 'ready' || e.msg === 'room connected' || e.msg === 'room disconnected');
+      const up = roomEv.length > 0 && roomEv[roomEv.length - 1].msg !== 'room disconnected';
       if (up && s.uiState.startsWith('listening')) {
         await t.page.waitForTimeout(settle); // the agent joins and arms its keyword loop
         return { ms: Date.now() - t0, ui: s.uiState, diag: s.diag.map((e) => e.msg) };
