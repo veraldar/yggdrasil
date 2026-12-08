@@ -100,6 +100,28 @@ def keywords(text, n=6):
     return [w for w, _ in Counter(w for w in words if w not in STOP).most_common(n)]
 
 
+def who_spoke(m):
+    """Who wrote a stored message, as a search hit names it (RV, eval 12-08). The record's role said
+    `user` for anything sent INTO a session, so MAIN's own "SLICE 1: GO. Build it." stored in the
+    lead's record came back as `(user, …)` and MAIN quoted it to the owner as "your own message".
+    A session's send carries `meta.from` (title, and root when it came from another one); a wake or
+    an automation is `inbox`; the owner's own message carries the app's key, the voice modality or
+    the owner mark; anything else is `no sender` — never `user`."""
+    mi = m.get("info") or {}
+    if mi.get("role") == "assistant":
+        return "assistant"
+    meta = mi.get("meta") or {}
+    frm = meta.get("from")
+    if isinstance(frm, dict) and (frm.get("title") or frm.get("session")):
+        who = f'from "{frm.get("title") or frm.get("session")}"'
+        return who + (f" on root {frm['root']}" if frm.get("root") else "")
+    if meta.get("auto") or meta.get("internal") or meta.get("async"):
+        return "inbox"
+    if meta.get("key") or meta.get("person") == "owner" or mi.get("modality") == "voice":
+        return "owner"
+    return "no sender"
+
+
 class Library:
     def __init__(self, path):
         self.db = sqlite3.connect(path, check_same_thread=False)
@@ -121,6 +143,10 @@ class Library:
                 self.db.execute("ALTER TABLE facts ADD COLUMN superseded_by INTEGER")
             if "forgotten" not in cols:
                 self.db.execute("ALTER TABLE facts ADD COLUMN forgotten INTEGER")
+            # RV (eval 12-08): rows indexed before who_spoke say `user` for every sender — index
+            # every session again once (the next pass re-reads them)
+            if self.db.execute("SELECT 1 FROM docs WHERE kind='user' LIMIT 1").fetchone():
+                self.db.execute("DELETE FROM seen WHERE key LIKE 's:%'")
             self.db.commit()
 
     # ── indexing ──────────────────────────────────────────────────────────────────────────────
@@ -145,7 +171,7 @@ class Library:
                     parts.append(f"[tool {p.get('tool')}] {key[:300]}")
             body = "\n".join(parts).strip()
             if body:
-                rows.append((body, title, mi.get("id", ""), sid, mi.get("role", ""), int((mi.get("time") or {}).get("created") or 0)))
+                rows.append((body, title, mi.get("id", ""), sid, who_spoke(m), int((mi.get("time") or {}).get("created") or 0)))
                 words.append(body)
         cardtext = " · ".join(str(card[k]) for k in ("topic", "brief", "headline", "summary", "needs") if card.get(k))
         if cardtext:
@@ -199,7 +225,7 @@ class Library:
                 "SELECT id, title, agent, status, headline, updated, keywords FROM sessions WHERE updated >= ? "
                 "ORDER BY updated DESC LIMIT 40", (now_ms() - minutes * 60_000,)).fetchall()
             said = dict(self.db.execute(
-                "SELECT session, count(*) FROM docs WHERE kind IN ('user','assistant') AND CAST(ts AS INTEGER) >= ? "
+                "SELECT session, count(*) FROM docs WHERE kind NOT IN ('card','artifact') AND CAST(ts AS INTEGER) >= ? "
                 "GROUP BY session", (now_ms() - minutes * 60_000,)).fetchall())
         if not rows:
             return f"nothing changed in the last {minutes} minutes"

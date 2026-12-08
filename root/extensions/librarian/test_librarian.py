@@ -142,8 +142,84 @@ def test_an_older_database_gains_the_columns():
     assert "superseded by #2" in lib2.supersede(1, int(lib2.remember("garden", "tomatoes go north now").rsplit("#", 1)[1]))
 
 
+LEAD = {"id": "ses_lead", "title": "Voice cursor lead", "agent": "lead", "time": {"updated": NOW - 60_000}, "card": {"status": "working"}}
+LEAD_MESSAGES = [
+    # #4905: MAIN's own send, stored in the lead's record as a `user` message with its sender
+    {"info": {"id": "l1", "role": "user", "time": {"created": NOW - 600_000},
+              "meta": {"from": {"session": "ses_main", "title": "[MAIN]"}, "origin": "ses_main"}},
+     "parts": [{"type": "text", "text": "SLICE 1: GO. Build it. The owner's direction: cursor emotions and states."}]},
+    {"info": {"id": "l2", "role": "assistant", "time": {"created": NOW - 590_000}}, "parts": [{"type": "text", "text": "Slice 1, go? I suggest yes — the cursor build starts."}]},
+    {"info": {"id": "l3", "role": "user", "time": {"created": NOW - 500_000}, "meta": {"key": "k_owner"}},
+     "parts": [{"type": "text", "text": "the cursor storyboard qont work, emotion is a plan"}]},
+    {"info": {"id": "l4", "role": "user", "time": {"created": NOW - 400_000}, "meta": {"auto": True, "internal": True}},
+     "parts": [{"type": "text", "text": "[inbox] Your sub-sessions reported: cursor frames done"}]},
+    {"info": {"id": "l5", "role": "user", "time": {"created": NOW - 300_000}},
+     "parts": [{"type": "text", "text": "night guard nudge: cursor lane quiet for 40 min"}]},
+    {"info": {"id": "l6", "role": "user", "time": {"created": NOW - 200_000}, "modality": "voice"},
+     "parts": [{"type": "text", "text": "cursor looks good on the phone"}]},
+    {"info": {"id": "l7", "role": "user", "time": {"created": NOW - 100_000},
+              "meta": {"from": {"session": "ses_m2", "title": "[MAIN]", "root": "hub"}}},
+     "parts": [{"type": "text", "text": "hub asks: cursor build id?"}]},
+]
+
+
+class LeadRoot(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        body = [LEAD] if self.path.split("?")[0] == "/session" else LEAD_MESSAGES
+        b = json.dumps(body).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+
+
+def test_who_spoke_is_never_user():
+    """RV (eval 12-08): MAIN's "SLICE 1: GO" in the lead's record came back from search as
+    `"Voice cursor lead" (user, …)`, and MAIN told the owner it was "your own message"."""
+    d = tempfile.mkdtemp()
+    lib = librarian.Library(os.path.join(d, "lib.db"))
+    assert librarian.index_once(lib, serve(LeadRoot)) == 1
+    base = serve(librarian.handler_for(lib))
+    hit = call(base, "search", query="SLICE GO Build")["output"]
+    assert '"Voice cursor lead" (from "[MAIN]", ' in hit and "(user," not in hit, hit
+    for query, who in [("suggest yes", "assistant"), ("storyboard qont", "owner"), ("frames done", "inbox"),
+                       ("night guard nudge", "no sender"), ("looks good on the phone", "owner"),
+                       ("cursor build id", 'from "[MAIN]" on root hub')]:
+        out = call(base, "search", query=query)["output"]
+        assert f'"Voice cursor lead" ({who}, ' in out, (query, out)
+    with lib.lock:
+        kinds = {k for (k,) in lib.db.execute("SELECT kind FROM docs")}
+    assert "user" not in kinds, kinds
+    rec = call(base, "recent", minutes=60)["output"]
+    assert "7 message(s)" in rec, rec
+
+
+def test_rows_labelled_user_are_indexed_again():
+    """The live db holds rows labelled `user`: opening it once makes every session re-index."""
+    d = tempfile.mkdtemp()
+    path = os.path.join(d, "lib.db")
+    lib = librarian.Library(path)
+    with lib.lock, lib.db:
+        lib.db.execute("INSERT INTO docs(body,title,key,session,kind,ts) VALUES('SLICE 1: GO','Voice cursor lead','l1','ses_lead','user',1)")
+        lib.db.execute("INSERT INTO seen VALUES('s:ses_lead', ?)", (LEAD["time"]["updated"],))
+        lib.db.execute("INSERT INTO seen VALUES('a:report.md', 5)")
+    assert not lib.changed("s:ses_lead", LEAD["time"]["updated"])
+    lib = librarian.Library(path)
+    assert lib.changed("s:ses_lead", LEAD["time"]["updated"]) and not lib.changed("a:report.md", 5)
+    assert librarian.index_once(lib, serve(LeadRoot)) == 1
+    out = lib.search("SLICE GO")
+    assert "(from \"[MAIN]\", " in out and "(user," not in out, out
+    librarian.Library(path)  # no `user` row left: nothing is re-indexed again
+    assert not librarian.Library(path).changed("s:ses_lead", LEAD["time"]["updated"])
+
+
 if __name__ == "__main__":
     test_all()
     test_supersede_and_forget()
     test_an_older_database_gains_the_columns()
+    test_who_spoke_is_never_user()
+    test_rows_labelled_user_are_indexed_again()
     print("ok: librarian")
