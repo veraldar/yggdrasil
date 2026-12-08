@@ -225,3 +225,15 @@ test('a well-formed plan and legacy tags still work beside the flattened-form re
   const t = buildSpeechRequest('[calm] Fine. It broke, which is [frustrated] just great.');
   assert.deepEqual(t.cues.map((c) => c.emo), ['calm', 'frustrated']);
 });
+
+test('a quote abbreviated with an ellipsis still finds its words (". . ." or "…")', () => {
+  const t = 'Then the cyborg skin got the mouth fixed: the dark slot that hid her lips and the second mouth are gone.';
+  const at = t.indexOf('the dark slot');
+  assert.equal(findQuote(t, 'the dark slot that hid her lips . . . are gone'), at);
+  assert.equal(findQuote(t, 'the dark slot … are gone'), at);
+  assert.equal(findQuote(t, 'the dark slot ... are gone'), at);
+  assert.equal(findQuote(t, 'the dark slot . . . were gone'), -1); // the words after it must be there too
+  const r = buildSpeechRequest(`${t} feel calm "the dark slot that hid her lips . . . are gone": proud /feel`);
+  assert.equal(r.text, t);
+  assert.deepEqual(r.cues.map((c) => [c.charStart, c.emo]), [[0, 'calm'], [at, 'proud']]);
+});

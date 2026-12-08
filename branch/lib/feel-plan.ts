@@ -183,10 +183,16 @@ export function parseFeelBlock(body: string): { lines: PlanLine[]; dropped: stri
 /** the first place, at or after `from`, where `quote`'s words stand in `text` (case and spacing free,
  *  markdown marks ignored, starting on a word), else -1 */
 export function findQuote(text: string, quote: string, from = 0): number {
-  const words = quote.replace(/[*_`~]+/g, '').trim().split(/\s+/).filter(Boolean);
-  if (!words.length) return -1;
-  const esc = words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/['’]/g, "['’]"));
-  const re = new RegExp(`(?<![\\p{L}\\p{N}])${esc.join('\\s+')}`, 'giu');
+  // an ellipsis in a quote ("the dark slot … are gone", glm writes ". . .") skips a few words
+  const parts = quote
+    .replace(/[*_`~]+/g, '')
+    .split(/\s*(?:…|\.(?:\s*\.){2,})\s*/)
+    .map((p) => p.trim().split(/\s+/).filter(Boolean))
+    .filter((p) => p.length);
+  if (!parts.length) return -1;
+  const esc = (w: string) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/['’]/g, "['’]");
+  const body = parts.map((p) => p.map(esc).join('\\s+')).join('[\\s\\S]{1,160}?');
+  const re = new RegExp(`(?<![\\p{L}\\p{N}])${body}`, 'giu');
   re.lastIndex = Math.max(0, from);
   const m = re.exec(text);
   return m ? m.index : -1;
