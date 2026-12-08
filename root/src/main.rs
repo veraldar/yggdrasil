@@ -3843,6 +3843,35 @@ fn first_line(s: &str, max: usize) -> String {
     out
 }
 
+/// RW (eval 12-08): what a folded exchange handed off, read from its CALLS, not its words —
+/// `[sent → A; started → B] ` for every session_send / session_start that went through, or
+/// `[no call] ` when its words claim a hand-off none of its calls made. The fold kept only the
+/// reply's text, so MAIN's real send (#4941) and its phantom (#4945) folded to the same shape, and
+/// by morning its own context said the lane was "dispatched" (#5013). Empty when neither.
+fn fold_tag(messages: &[Value], replies: &[usize]) -> String {
+    let mut went: Vec<String> = Vec::new();
+    for &j in replies {
+        for p in messages[j]["parts"].as_array().into_iter().flatten().filter(|p| p["type"] == "tool") {
+            let (tool, out) = (p["tool"].as_str().unwrap_or_default(), p["state"]["output"].as_str().unwrap_or_default());
+            if !is_dispatch(tool, out) {
+                continue;
+            }
+            // SENT: `"title" (id=…)`, STARTED: `id=… "title"`; another root's send names only the id
+            let input = &p["state"]["input"];
+            let title = out.split('"').nth(1).filter(|t| !t.trim().is_empty()).or(input["title"].as_str()).or(input["id"].as_str()).unwrap_or("?");
+            let item = format!("{} → {}", if tool == "session_start" { "started" } else { "sent" }, first_line(title, 60));
+            if !went.contains(&item) {
+                went.push(item);
+            }
+        }
+    }
+    if !went.is_empty() {
+        return format!("[{}] ", went.join("; "));
+    }
+    let said: Vec<String> = replies.iter().map(|&j| message_text(&messages[j])).collect();
+    if claims::dispatch_claim(&said.join("\n")).is_some() { "[no call] ".into() } else { String::new() }
+}
+
 /// Item 2 (cache law): freeze each station turn older than the last `STATION_KEEP` into one
 /// line, stored on the user message (`info.meta.digest`) at store time. A digest is written
 /// once and never recomputed, so every later request renders the same bytes there. Owner turns
@@ -3885,8 +3914,10 @@ fn collapse_stale_station(messages: &mut [Value]) {
         let replies: Vec<usize> = (i + 1..end).filter(|&j| messages[j]["info"]["role"] == "assistant" && covers(j)).collect();
         let first_done = replies.iter().copied().find(|&j| messages[j]["info"]["time"]["completed"].is_number());
         let ask = station_ask_of(&messages[i]);
+        let tag = fold_tag(messages, &replies);
         let line = match first_done {
-            Some(j) => format!("[station turn] {ask} => {}", first_line(&message_text(&messages[j]), 160)),
+            Some(j) => format!("[station turn] {ask} => {tag}{}", first_line(&message_text(&messages[j]), 160)),
+            None if !tag.is_empty() => format!("[station turn] {ask} => {}", tag.trim_end()),
             None => format!("[station turn] {ask}"),
         };
         messages[i]["info"]["meta"]["digest"] = json!(line);
@@ -3985,9 +4016,10 @@ fn collapse_stale_owner(messages: &mut [Value]) {
             .filter(|&j| messages[j]["info"]["role"] == "assistant" && messages[j]["info"]["meta"]["autoReply"] != true)
             .collect();
         let first_done = replies.iter().copied().find(|&j| messages[j]["info"]["time"]["completed"].is_number());
+        let tag = fold_tag(messages, &replies);
         let line = match first_done {
-            Some(j) => format!("[earlier turn] {} => {}", first_line(&message_text(&messages[i]), 160), first_line(&message_text(&messages[j]), 160)),
-            None => format!("[earlier turn] {} => (no reply recorded)", first_line(&message_text(&messages[i]), 160)),
+            Some(j) => format!("[earlier turn] {} => {tag}{}", first_line(&message_text(&messages[i]), 160), first_line(&message_text(&messages[j]), 160)),
+            None => format!("[earlier turn] {} => {tag}(no reply recorded)", first_line(&message_text(&messages[i]), 160)),
         };
         messages[i]["info"]["meta"]["digest"] = json!(line);
         for j in replies {
@@ -7718,6 +7750,48 @@ mod law_tests {
         // stored transcript (UI) untouched
         assert_eq!(msgs.len(), 12);
         assert_eq!(message_text(&msgs[1]), "verdict 0");
+    }
+
+    /// RW (eval 12-08): a folded exchange keeps its calls. MAIN's real send (#4941) and its
+    /// phantom (#4945) used to fold to the same "=> … dispatched → …" shape.
+    #[test]
+    fn a_folded_turn_keeps_what_it_really_sent() {
+        let tool = |name: &str, input: Value, output: &str| json!({ "type": "tool", "callID": "c", "tool": name,
+            "state": { "status": "completed", "input": input, "output": output } });
+        let mut msgs: Vec<Value> = vec![];
+        // #4941: a real send
+        let [u, mut a] = pair(0, false);
+        a["parts"] = json!([tool("session_send", json!({ "id": "ses_v", "message": "Hunyuan sweep" }),
+            "SENT, NOT DONE YET: \"Vanta 3D build\" (id=ses_v) has your instruction and reports back when finished."),
+            text_part("First overnight lane dispatched → Vanta 3D build.")]);
+        msgs.extend([u, a]);
+        // #4945: the same words, no call
+        let [u, mut a] = pair(1, false);
+        a["parts"] = json!([text_part(crate::claims::tests::PHANTOM_4945)]);
+        msgs.extend([u, a]);
+        // a start, and a send the gate refused, in one turn
+        let [u, mut a] = pair(2, false);
+        a["parts"] = json!([tool("session_start", json!({ "title": "Fix sessions", "brief": "x" }),
+            "STARTED, NOT DONE YET: id=ses_f \"Fix sessions\" (fix) is starting on it and reports back when finished."),
+            tool("session_send", json!({ "id": "ses_x", "message": "y" }), "session limit reached"), text_part("→ Fix sessions — on its way.")]);
+        msgs.extend([u, a]);
+        // a plain answer: no tag
+        msgs.extend(pair(3, false));
+        // and a station turn with a phantom
+        let [u, mut a] = pair(4, true);
+        a["parts"] = json!([text_part(crate::claims::tests::PHANTOM_4617)]);
+        msgs.extend([u, a]);
+        for n in 5..9 {
+            msgs.extend(pair(n, n % 2 == 1));
+        }
+        fold_all(&mut msgs);
+        let h: Vec<String> = upstream_history(&msgs).iter().filter_map(|m| m["content"].as_str().map(String::from)).collect();
+        let line = |k: &str| h.iter().find(|l| l.starts_with(k)).cloned().unwrap_or_else(|| panic!("{k} missing: {h:?}"));
+        assert_eq!(line("[earlier turn] landing 0"), "[earlier turn] landing 0 => [sent → Vanta 3D build] First overnight lane dispatched → Vanta 3D build.");
+        assert!(line("[earlier turn] landing 1").starts_with("[earlier turn] landing 1 => [no call] Second overnight lane dispatched →"), "{h:?}");
+        assert_eq!(line("[earlier turn] landing 2"), "[earlier turn] landing 2 => [started → Fix sessions] → Fix sessions — on its way.");
+        assert_eq!(line("[earlier turn] landing 3"), "[earlier turn] landing 3 => verdict 3");
+        assert!(line("[station turn] landing 4").starts_with("[station turn] landing 4 => [no call] → **Hub root on Mac**"), "{h:?}");
     }
 
     #[test]
