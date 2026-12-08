@@ -2,7 +2,7 @@
 // Run: node --test lib/station-hide.test.mjs   (node ≥ 23.6 strips the .ts types itself)
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { hideNarration, stripStationLine, stripUserMachinery } from './station-hide.ts';
+import { hideNarration, isQuietReply, stripStationLine, stripUserMachinery } from './station-hide.ts';
 
 // the shape of the 23 Nov 13:30 leak: a session's final report injected as a plain user turn
 const REPORT = [
@@ -143,4 +143,19 @@ test('a pure lane ack on a turn the owner did not write stays hidden', () => {
   assert.equal(hideNarration('→ Labs lead: on its way', false), true);
   assert.equal(hideNarration('→ Labs lead: on its way'), true);
   assert.equal(hideNarration('Done — → Labs lead has it', false), false);
+});
+
+// QUIET-LEAK 12-08 14:00/14:01: MAIN answered two forwarded session reports (meta.from, no
+// meta.auto) with "(quiet)"; the brain only flagged an AUTO turn's quiet reply internal, so the
+// phone showed two "(quiet)" bubbles. The messages GET drops a whole-quiet reply whatever its flags.
+test('a whole "(quiet)" reply is recognised, as the brain\'s is_quiet does', () => {
+  for (const t of ['(quiet)', ' (quiet). ', '**(Quiet)**', '(QUIET)', '(quiet)\n', '...(quiet)...']) {
+    assert.equal(isQuietReply(t), true, JSON.stringify(t));
+  }
+});
+
+test('a real answer that mentions (quiet) stays shown', () => {
+  for (const t of ['(quiet) but done', 'Saved. (quiet)', 'quiet', '', '** (quiet) **', 'All 18 tests pass.']) {
+    assert.equal(isQuietReply(t), false, JSON.stringify(t));
+  }
 });

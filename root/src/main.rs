@@ -1532,6 +1532,16 @@ fn is_quiet(text: &str) -> bool {
     text.trim().trim_matches(|c: char| c == '.' || c == '*').eq_ignore_ascii_case("(quiet)")
 }
 
+/// A finished reply that is only "(quiet)" stays out of the owner's transcript (`meta.internal`),
+/// whatever turn it answers: an auto wake, and also a session's report forwarded with `meta.from`
+/// and no `meta.auto` (12-08 14:00: two "(quiet)" bubbles on the phone's MAIN). `autoReply` is
+/// not added here: an owner-side fold (`collapse_stale_owner`) keeps "=> (quiet)" in its digest.
+fn stamp_quiet(msg: &mut Value) {
+    if is_quiet(&message_text(msg)) {
+        msg["info"]["meta"]["internal"] = json!(true);
+    }
+}
+
 /// At most `max` bytes of `s`, cut on a character boundary (a plain `&s[..max]` panics inside a
 /// multi-byte character: the "error: …" LAT line did, 2× on the live brain.log).
 fn head_bytes(s: &str, max: usize) -> &str {
@@ -5493,14 +5503,11 @@ async fn run_turn_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_
             run.lat_log("ok");
             if auto_turn {
                 run.msg["info"]["meta"] = json!({ "autoReply": true });
-                // a woken manager with nothing worth saying stays out of the transcript
-                if is_quiet(&message_text(&run.msg)) {
-                    run.msg["info"]["meta"]["internal"] = json!(true);
-                }
             }
             if !run.msg["info"]["meta"].is_object() {
                 run.msg["info"]["meta"] = json!({});
             }
+            stamp_quiet(&mut run.msg);
             run.msg["info"]["meta"]["engine"] = json!(served_name);
             run.msg["info"]["meta"]["model"] = json!(served_model);
             if let Some(ref fb) = fallback_used {
@@ -8319,6 +8326,15 @@ mod image_tests {
     #[test]
     fn a_quiet_answer_to_an_outcome_is_recognised() {
         assert!(is_quiet(" (quiet). ") && is_quiet("**(Quiet)**") && !is_quiet("(quiet) but done"));
+        // a whole-quiet reply is stamped internal whatever turn it answers; a real one is not
+        let mut q = make_message("s", "assistant", vec![text_part("(quiet)")]);
+        q["info"]["meta"] = json!({ "engine": "root" });
+        stamp_quiet(&mut q);
+        assert_eq!(q["info"]["meta"], json!({ "engine": "root", "internal": true }));
+        let mut a = make_message("s", "assistant", vec![text_part("Saved. (quiet)")]);
+        a["info"]["meta"] = json!({});
+        stamp_quiet(&mut a);
+        assert!(!is_internal(&a));
         // a stray marker beside a real answer is dropped; a whole-quiet reply stays as it is
         assert_eq!(strip_quiet_marker("Got it, saving that: backups go to ~/backups every night.\n(quiet)"), "Got it, saving that: backups go to ~/backups every night.");
         assert_eq!(strip_quiet_marker("Saved. (quiet)"), "Saved.");
@@ -12191,6 +12207,54 @@ mod claim_guard_tests {
                 _ => String::new(),
             }
         }
+    }
+
+    /// 12-08 14:00/14:01 (MAIN msg_df7c5021…, msg_fe6a8792…): a session's report forwarded to MAIN
+    /// with `meta.from` and no `meta.auto` is a plain turn; MAIN answered it "(quiet)" and the
+    /// phone showed two "(quiet)" bubbles — only an AUTO turn's quiet reply was marked internal.
+    /// A whole-quiet reply is internal whatever it answers; a real answer to a report stays shown.
+    #[tokio::test]
+    async fn a_quiet_reply_to_a_forwarded_report_never_reaches_the_owner() {
+        let m = scripted().await;
+        let main = m.session("[MAIN]", "coordinator", None);
+        let report = |text: &str| {
+            let from = json!({ "session": "ses_4b7ea812df3948eaa4ee8d61a1170ae6", "title": "fix main 13:13:36" });
+            let turn = Turn { parts: vec![text_part(text)], modality: None, auto_turn: false, internal: false, origin: None, completes: None, from: Some(from), digest_hint: None };
+            let Ok((user, _, done)) = submit(&m.st, &main, turn) else { panic!("submit refused") };
+            (user, done)
+        };
+        // the ids GET /session/<id>/message serves: the owner's transcript, or the full log
+        async fn shown(st: &AppState, id: &str, with_internal: bool) -> Vec<String> {
+            let q = if with_internal { HashMap::from([("internal".to_string(), "1".to_string())]) } else { HashMap::new() };
+            let r = list_messages(State(st.clone()), Path(id.to_string()), Query(q)).await;
+            let body = axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap();
+            let v: Value = serde_json::from_slice(&body).unwrap();
+            v.as_array().unwrap().iter().map(|x| x["info"]["id"].as_str().unwrap_or_default().to_string()).collect()
+        }
+        async fn wait(done: oneshot::Receiver<Result<Value, String>>) -> Value {
+            tokio::time::timeout(Duration::from_secs(10), done).await.expect("turn timed out").unwrap().expect("turn failed")
+        }
+
+        m.set(vec![says("(quiet)")]);
+        let (user, done) = report("[fix main 13:13:36 → MAIN] Done, test only. The test race is fixed and the integrator has it.");
+        assert!(user["info"]["meta"]["from"].is_object() && user["info"]["meta"]["auto"].is_null(), "a forwarded report, not an auto turn: {user}");
+        let quiet = wait(done).await;
+        assert_eq!(message_text(&quiet), "(quiet)");
+        let qid = quiet["info"]["id"].as_str().unwrap().to_string();
+        let stored = m.st.sessions.lock().unwrap()[&main].messages.iter().find(|x| x["info"]["id"] == qid.as_str()).cloned().unwrap();
+        assert_eq!(stored["info"]["meta"]["internal"], true, "the stored quiet reply is internal: {}", stored["info"]["meta"]);
+        assert!(stored["info"]["meta"]["autoReply"].is_null(), "not an auto reply: the owner fold keeps \"=> (quiet)\"");
+        assert!(stored["info"]["meta"]["engine"].is_string(), "the engine stamp stays: {}", stored["info"]["meta"]);
+        assert!(!shown(&m.st, &main, false).await.contains(&qid), "the owner's transcript has no (quiet) bubble");
+        assert!(shown(&m.st, &main, true).await.contains(&qid), "the full log (?internal=1) still lists it");
+
+        m.set(vec![says("Integrator holds fix-artifact-flood-429 at the gate; nothing for you yet.")]);
+        let (_, done) = report("[integrator \"Voice cursor release Dec-08\"] fix-artifact-flood-429 @ ba152c61: HELD at the gate, no deploy yet.");
+        let real = wait(done).await;
+        let rid = real["info"]["id"].as_str().unwrap().to_string();
+        assert!(real["info"]["meta"]["internal"].is_null(), "a real answer is not internal: {}", real["info"]["meta"]);
+        assert!(shown(&m.st, &main, false).await.contains(&rid), "a real answer to a report stays in the owner's transcript");
+        let _ = std::fs::remove_dir_all(&m.dir);
     }
 
     /// #4945, 12-07 22:29: the phantom "dispatched", twice — one retry, then the mark.
