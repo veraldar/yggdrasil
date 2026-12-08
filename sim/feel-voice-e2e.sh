@@ -12,6 +12,13 @@
 #   FV_OUT         where logs, shots and the stored reply go (default ~/.cache/feel-voice-e2e/<stamp>)
 #   FV_MODE=degraded  the reply holds a plan as the old speech shaping left it (" feel calm \"…\": focused,
 #                  informative … /feel"): the phone must hide it, never speak it, and still colour the card
+#   FV_MODE=tags   spec rev 6: MAIN's reply of 12-08 18:25, one [mood:x] tag per line — the bubble and the voice
+#                  never show or say a tag, the card wears happy, proud, happy (playful), curious at their lines
+#   FV_TURN=typed  the turn is a written one (no modality: no voice note, no speech shaping — stored as
+#                  written; the owner's 18:25 turn); default voice
+#   FV_VOICE_MAX_WORDS  the brain's spoken-reply word cap (YGG_VOICE_MAX_WORDS; live: 60; default the brain's 300)
+#   FV_BRAIN_OLD=1 (tags, voice turn) BIN is a brain before fix/mood-tag-forms: it stores "mood:happy …" (the
+#                  brackets taken off) — the phone must hide and read those too
 #   FV_MODE=before capture the look of a brain WITHOUT the fix (bubble + the card's colours over the reply),
 #                  no assertions: the "before" picture (pass the release's brain as BIN); FV_REPLY_FILE=<f>
 #                  answers with that text instead (a live reply as stored, to show it as the owner saw it)
@@ -52,7 +59,8 @@ for _ in $(seq 40); do curl -s -m 1 -o /dev/null "http://127.0.0.1:$DOORP/truth"
 # the brain: brain-up.sh's sandboxed scratch brain, YGG_VOICE=1, upstream = the mock, no harnesses —
 # from a clean data dir every run (an earlier run's MAIN would still hold its reply)
 case "$NAME" in feelvoice-[0-9]*) rm -rf "$HOME/.cache/root-sim/$NAME" ;; esac
-SIM_HARNESS=0 SIM_UPSTREAM_BASE_URL="http://127.0.0.1:$MOCKP" bash "$ROOT/sim/brain-up.sh" "$NAME" "$BRAINP" "$BIN" || red "brain did not come up"
+SIM_HARNESS=0 SIM_UPSTREAM_BASE_URL="http://127.0.0.1:$MOCKP" SIM_VOICE_MAX_WORDS="${FV_VOICE_MAX_WORDS:-}" \
+  bash "$ROOT/sim/brain-up.sh" "$NAME" "$BRAINP" "$BIN" || red "brain did not come up"
 
 # the app: the worktree's build, tailnet mode, its speech door = the fake framed door
 systemctl --user reset-failed "$NAME-app" 2>/dev/null
@@ -66,12 +74,12 @@ for _ in $(seq 60); do curl -sf -m 2 -o /dev/null "http://127.0.0.1:$APPP/" && b
 MAIN=$(curl -sf -m 20 -X POST "http://127.0.0.1:$APPP/api/onboard" -H 'content-type: application/json' -d '{"step":"main"}') || red "no MAIN"
 SID=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["id"])' "$MAIN")
 SLUG=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("slug") or "main")' "$MAIN")
-echo "== MAIN $SID ($SLUG) · brain :$BRAINP · app :$APPP · door :$DOORP · mock :$MOCKP"
+echo "== MAIN $SID ($SLUG) · brain :$BRAINP · app :$APPP · door :$DOORP · mock :$MOCKP · mode ${FV_MODE:-gate} · ${FV_TURN:-voice} turn · cap ${FV_VOICE_MAX_WORDS:-300}"
 
 cd "$ROOT/branch" || red "no branch dir"
 PW_BASE_URL="http://127.0.0.1:$APPP" FV_BRAIN="http://127.0.0.1:$BRAINP" FV_DOOR="http://127.0.0.1:$DOORP" \
   FV_SESSION="$SID" FV_SLUG="$SLUG" FV_THEME="${FV_THEME-utopia}" FV_SHOTS="$OUT/shots" FV_MODE="${FV_MODE:-gate}" \
-  FV_REPLY_FILE="${FV_REPLY_FILE:-}" \
+  FV_REPLY_FILE="${FV_REPLY_FILE:-}" FV_TURN="${FV_TURN:-voice}" FV_BRAIN_OLD="${FV_BRAIN_OLD:-}" \
   timeout 600 npx playwright test -c playwright.feel-voice.config.ts --output="$OUT/pw"
 rc=$?
 echo "== shots + stored reply: $OUT/shots"

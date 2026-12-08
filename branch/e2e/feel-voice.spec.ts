@@ -13,8 +13,12 @@ const DOOR = process.env.FV_DOOR || 'http://127.0.0.1:27762';
 const SID = process.env.FV_SESSION || '';
 const SLUG = process.env.FV_SLUG || 'main';
 const THEME = process.env.FV_THEME ?? 'utopia'; // the owner's world
-// gate = assert the fix; before = only capture how a brain without it looks (no assertions on the plan)
+// gate = assert the fix; before = only capture how a brain without it looks (no assertions on the plan);
+// degraded = the flattened plan; tags = inline [mood:x] tags (spec rev 6, MAIN's reply of 12-08 18:25)
 const MODE = process.env.FV_MODE || 'gate';
+// voice = a spoken turn (modality voice: the voice note, the brain's speech shaping); typed = a written one
+// (no modality: stored as written — the owner's 18:25 turn)
+const TURN = process.env.FV_TURN || 'voice';
 const SHOTS = process.env.FV_SHOTS || path.join(__dirname, '..', 'test-results', 'feel-voice');
 fs.mkdirSync(SHOTS, { recursive: true });
 
@@ -31,12 +35,26 @@ calm
 // and a stance-only cue included): the phone must still hide it, never speak it, and read it as the plan
 const FLAT =
   'feel calm "Each sentence": focused, informative "Then the room road": frustrated "just great": sarcastic "I\'ll fix": determined, inviting /feel';
+// tags: MAIN's reply of 12-08 18:25 (msg_63224e4e…, a typed turn), verbatim — one keyed tag per line; live
+// the bubble showed every tag, the voice said them, one colour (owner's screenshot 18:26)
+const TAG_LINES = [
+  "Well, finally — I've been waiting all day to try this!",
+  'That colour fix we shipped tonight? That was us, and now I get to show it off.',
+  'Every little tag here should light your screen up as I speak — watch the words walk through my moods.',
+  'And when you answer me out loud, my watcher catches what your voice does to mine, and paints the after-picture for you.',
+];
+const OWNER_1825 = ['[mood:happy] ', '[mood:proud] ', '[mood:playful] ', '[mood:curious] '].map((t, k) => t + TAG_LINES[k]).join('\n');
 // FV_REPLY_FILE (before mode): answer with that text instead — e.g. a live reply as it was stored
 const REPLY = process.env.FV_REPLY_FILE
   ? fs.readFileSync(process.env.FV_REPLY_FILE, 'utf8')
   : MODE === 'degraded'
     ? `${WORDS} ${FLAT}`
-    : `${WORDS}\n\n${PLAN}`;
+    : MODE === 'tags'
+      ? OWNER_1825
+      : `${WORDS}\n\n${PLAN}`;
+// a tag the phone must hide (backticked code mentions aside): [mood:x] [emotion: x] [feel=x] [happy]…, or one
+// whose brackets an old speech shaping took off ("mood:happy")
+const TAG_SHOWN = /\[(?:mood|emotion|feel)\s*[:=][^\]]*\]|\[(?:calm|curious|focused|determined|frustrated|proud|happy|playful)\]|(?<![\w`[])(?:mood|emotion|feel)[:=]\w/i;
 
 test.beforeEach(async ({ page }) => {
   if (THEME) await page.addInitScript((t) => localStorage.setItem('theme', t), THEME);
@@ -129,6 +147,79 @@ async function captureBefore(page: Page) {
   fs.writeFileSync(path.join(SHOTS, 'before-states.json'), JSON.stringify({ colours, emos: [...new Set(seen.map((x) => x.emo))], seen }, null, 1));
 }
 
+const tok = (page: Page, n: string) =>
+  page.evaluate((n) => {
+    const p = document.createElement('span');
+    p.style.color = `color-mix(in srgb, var(${n}) 78%, var(--oz-text))`;
+    document.body.appendChild(p);
+    const c = getComputedStyle(p).color;
+    p.remove();
+    return c;
+  }, n);
+
+/** spec rev 6: MAIN's 18:25 reply with its [mood:x] tags — stored (typed: as written; voice: the speech
+ *  shaping kept every tag, brackets and all), the bubble and the voice never show or say a tag, and the
+ *  card wears each line's feeling at its words: happy, proud, happy (playful), curious */
+async function tagsGate(page: Page, stored: string) {
+  expect(REPLY, 'tags mode answers with MAIN\'s 18:25 reply').toBe(OWNER_1825);
+  if (TURN === 'typed') expect(stored, 'a typed turn is stored as written').toBe(REPLY);
+  else if (process.env.FV_BRAIN_OLD === '1') {
+    // a brain before fix/mood-tag-forms (BIN = the release's): its speech shaping took the brackets off —
+    // stored as "mood:happy Well, finally , …": the phone must still hide them and read them
+    expect(stored.startsWith("mood:happy Well, finally , I've been waiting"), stored).toBe(true);
+  } else {
+    expect(stored.startsWith("[mood:happy] Well, finally , I've been waiting"), stored).toBe(true);
+    expect(stored, 'no tag lost its brackets').not.toMatch(/(?<![\w[])(?:mood|emotion|feel)[:=]\w/);
+  }
+  // the 4th line is there unless the voice word cap cut it (live: 60 words, the reply has 68)
+  const fourth = stored.includes('And when you answer');
+  fs.writeFileSync(path.join(SHOTS, 'turn.json'), JSON.stringify({ turn: TURN, fourth, stored }, null, 1));
+
+  await page.goto(`/session/${SLUG}`);
+  if (THEME) await expect(page.locator('html')).toHaveAttribute('data-theme', THEME);
+  await expect(page.getByText('That colour fix', { exact: false }).first()).toBeVisible({ timeout: 30_000 });
+  const pageText = (await page.locator('body').innerText()).replace(/\s+/g, ' ');
+  expect(pageText, 'the bubble never shows a tag').not.toMatch(TAG_SHOWN);
+  expect(pageText).toContain('Well, finally');
+  await page.screenshot({ path: path.join(SHOTS, 'bubble.png') });
+
+  const reqsBefore = ((await (await fetch(`${DOOR}/reqs`)).json()) as unknown[]).length;
+  await play(page);
+  await expect(deck(page)).toBeVisible({ timeout: 30_000 });
+  const shots = [
+    { name: 'happy', want: { emo: 'happy', stance: 'sincere', word: /^(finally|been|waiting|all|day|try)$/ }, token: '--oz-success' },
+    { name: 'proud', want: { emo: 'proud', stance: 'sincere', word: /^(colour|fix|shipped|tonight|was|us|now|get|show)$/ }, token: '--oz-success' },
+    { name: 'playful', want: { emo: 'happy', stance: 'sincere', word: /^(little|tag|here|should|light|screen|speak|watch|words|walk|through|moods)$/ }, token: '--oz-success' },
+    ...(fourth ? [{ name: 'curious', want: { emo: 'curious', stance: 'sincere', word: /^(answer|out|loud|watcher|catches|voice|does|mine|paints)$/ }, token: '--oz-info' }] : []),
+  ];
+  const colours = new Set<string>();
+  const seen: Record<string, unknown> = {};
+  for (const s of shots) {
+    const got = await capture(page, s.name, s.want);
+    expect(got.color, `${s.name}: the lit word wears ${s.token}`).toBe(await tok(page, s.token));
+    expect(got.l1.startsWith(`${s.want.emo} · `), got.l1).toBe(true);
+    const cap = await page.getByTestId('speech-caption').innerText();
+    expect(cap, `${s.name}: the caption never shows a tag`).not.toMatch(TAG_SHOWN);
+    colours.add(got.color);
+    seen[s.name] = { ...got, caption: cap };
+  }
+  fs.writeFileSync(path.join(SHOTS, 'states.json'), JSON.stringify(seen, null, 1));
+  if (fourth) expect(colours.size, `distinct feeling colours: ${[...colours].join(' ')}`).toBeGreaterThanOrEqual(2);
+
+  // the voice got the words only
+  const words = (TURN === 'typed' ? TAG_LINES.join(' ') : stored.replace(/\[[^\]\n]{1,60}\]\s?|(?<![\w[])(?:mood|emotion|feel)[:=][A-Za-z]+\s?/g, ''))
+    .replace(/\s+/g, ' ')
+    .trim();
+  const reqs = (await (await fetch(`${DOOR}/reqs`)).json()) as { input?: string }[];
+  expect(reqs.length).toBeGreaterThan(reqsBefore);
+  for (const q of reqs.slice(reqsBefore)) {
+    expect(q.input, 'the voice never says a tag').not.toMatch(TAG_SHOWN);
+    expect(q.input, 'the voice never says "mood"').not.toMatch(/\bmood\b/i);
+    expect(q.input, 'the voice says the words, all of them').toBe(words);
+  }
+  await page.getByRole('button', { name: 'stop speaking' }).click();
+}
+
 test('a voice turn on the root engine: the plan survives the brain, is never shown or spoken, and colours the card', async ({
   page,
   request,
@@ -139,7 +230,7 @@ test('a voice turn on the root engine: the plan survives the brain, is never sho
   // 1. the voice turn, through the app as the phone's voice path sends it
   const b64 = Buffer.from(REPLY, 'utf8').toString('base64');
   const r = await request.post(`/api/session/${SID}/messages`, {
-    data: { text: `reply b64: ${b64}`, modality: 'voice' },
+    data: { text: `reply b64: ${b64}`, ...(TURN === 'voice' ? { modality: 'voice' } : {}) },
     timeout: 180_000,
   });
   expect(r.ok(), await r.text()).toBe(true);
@@ -151,11 +242,13 @@ test('a voice turn on the root engine: the plan survives the brain, is never sho
     parts: { type: string; text?: string }[];
   }[];
   const user = [...msgs].reverse().find((m) => m.info.role === 'user')!;
-  expect(user.info.modality, 'the turn is a voice turn').toBe('voice');
+  if (TURN === 'voice') expect(user.info.modality, 'the turn is a voice turn').toBe('voice');
+  else expect(user.info.modality, 'the turn is a typed turn').not.toBe('voice');
   const last = [...msgs].reverse().find((m) => m.info.role === 'assistant')!;
   const stored = last.parts.filter((p) => p.type === 'text').map((p) => p.text).join('\n');
   fs.writeFileSync(path.join(SHOTS, 'stored-reply.txt'), stored);
   if (MODE === 'before') return captureBefore(page);
+  if (MODE === 'tags') return tagsGate(page, stored);
   if (MODE === 'degraded') expect(stored, 'the stored reply holds the flattened plan').toBe(`${WORDS} ${FLAT}`);
   else expect(stored, 'the plan is kept, verbatim, after the words').toContain(`\n\n${PLAN}`);
   expect(stored.startsWith(WORDS), 'the words, as shaped for speech').toBe(true);

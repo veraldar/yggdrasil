@@ -4,6 +4,7 @@
 # (ProtectHome=tmpfs: only the workspace and the binary are visible under /home).
 # brain-up.sh NAME down — stop it.   State: ~/.cache/root-sim/NAME/{data,work,brain.log}
 # SIM_UPSTREAM_BASE_URL: another door to the same upstream (sim/voice/upstream_tap.py measures it)
+# SIM_VOICE_MAX_WORDS: the spoken-reply word cap (YGG_VOICE_MAX_WORDS; live 60, the brain's default 300)
 set -euo pipefail
 NAME=${1:?name}; PORT=${2:?port|down}
 ROOT="$HOME/.cache/root-sim/$NAME"; UNIT="rootsim-$NAME"
@@ -72,7 +73,7 @@ systemd-run --user --unit="$UNIT" --collect -q \
   ${YGG_ROOT_NAME:+--setenv=YGG_ROOT_NAME=$YGG_ROOT_NAME} ${YGG_PEERS:+--setenv=YGG_PEERS=$YGG_PEERS} \
   ${YGG_PEER_TOKEN:+--setenv=YGG_PEER_TOKEN=$YGG_PEER_TOKEN} ${YGG_ROOT_NOTE:+"--setenv=YGG_ROOT_NOTE=$YGG_ROOT_NOTE"} \
   ${YGG_HARNESS_HELPER:+--setenv=YGG_HARNESS_HELPER=$YGG_HARNESS_HELPER} ${YGG_HARNESS_HELPER_TOKEN:+--setenv=YGG_HARNESS_HELPER_TOKEN=$YGG_HARNESS_HELPER_TOKEN} \
-  ${YGG_HARNESS_LIVE:+--setenv=YGG_HARNESS_LIVE=$YGG_HARNESS_LIVE} \
+  ${YGG_HARNESS_LIVE:+--setenv=YGG_HARNESS_LIVE=$YGG_HARNESS_LIVE} ${SIM_VOICE_MAX_WORDS:+--setenv=YGG_VOICE_MAX_WORDS=$SIM_VOICE_MAX_WORDS} \
   --setenv=HOME="$SIMHOME" --setenv=PATH="$HPATH$HOME/.cache/root-sim/_venv/bin:/usr/local/bin:/usr/bin:/bin" --setenv=VIRTUAL_ENV="$HOME/.cache/root-sim/_venv" \
   "$ROOT/bin/yggdrasil"
 for i in $(seq 1 40); do curl -sf -m 1 "http://127.0.0.1:$PORT/session" >/dev/null && { echo "brain $NAME up on :$PORT ($ROOT)"; exit 0; }; sleep 0.25; done

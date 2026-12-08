@@ -771,36 +771,80 @@ fn in_code_at(s: &str, at: usize) -> bool {
     fences % 2 == 1 || (!line.trim_start().starts_with("```") && line.matches('`').count() % 2 == 1)
 }
 
-/// The legacy inline mood tags (lib/mood-tags.ts EMOS): read by the phone as cues at their exact word,
-/// so the speech shaping keeps them, brackets and all (they are never spoken: the phone strips them).
+/// The inline mood tags (lib/mood-tags.ts, voice cursor spec rev 6): read by the phone as cues at their
+/// exact word, so the speech shaping keeps them, brackets and all (never spoken: the phone takes them
+/// out). Before rev 6 only `[calm]`-like tags were kept, and `[mood:happy]` came out as the words
+/// "mood:happy" (owner 12-08 18:25). A bare `[word]` is a tag when its one or two words are in the
+/// vocabulary — an emotion or a word for one, then maybe a stance — so `[1]`, `[sic]`, `[note]` stay
+/// text; a KEYED one (`[mood:x]`, `[mood: x]`, `[mood=x]`, `[emotion:x]`, `[feel:x]`, a stance may follow)
+/// always is, even when x is unknown (the phone takes it out all the same). Never in code, never a link.
 const MOOD_TAGS: [&str; 7] = ["calm", "curious", "focused", "determined", "frustrated", "proud", "happy"];
+/// the words models write for the seven (lib/mood-tags.ts EMO_SYNONYMS)
+const MOOD_SYNONYMS: [&str; 31] = [
+    "playful", "excited", "joyful", "cheerful", "delighted", "glad", "warm", // happy
+    "pleased", "accomplished", "satisfied", // proud
+    "interested", "inquisitive", "wondering", // curious
+    "serious", "concentrated", "attentive", "thoughtful", // focused
+    "resolute", "eager", "motivated", "confident", // determined
+    "annoyed", "irritated", "angry", "upset", "disappointed", // frustrated
+    "relaxed", "neutral", "peaceful", "gentle", "informative", // calm
+];
+/// the stances and their words (lib/mood-tags.ts STANCES, STANCE_SYNONYMS)
+const STANCE_WORDS: [&str; 5] = ["sincere", "sarcastic", "deadpan", "ironic", "dry"];
 const TAG_MARK: &str = "yggmoodtag"; // + n + "x": letters and digits only, so the shaping keeps it
 
-/// Each `[calm]`-like tag (any case) becomes a placeholder token; the originals, in order.
+/// What stands inside `[…]` is a mood tag (see MOOD_TAGS).
+fn is_mood_tag(inner: &str) -> bool {
+    let t = inner.trim();
+    let lower = t.to_ascii_lowercase();
+    if ["mood", "emotion", "feel"].iter().any(|k| {
+        lower.strip_prefix(k).is_some_and(|r| r.trim_start().starts_with([':', '=']))
+    }) {
+        return true;
+    }
+    let words: Vec<&str> = t.split(|c: char| c.is_whitespace() || c == ',').filter(|w| !w.is_empty()).collect();
+    let is = |set: &[&str], w: &str| set.iter().any(|v| v.eq_ignore_ascii_case(w));
+    let emos = words.iter().filter(|w| is(&MOOD_TAGS, w) || is(&MOOD_SYNONYMS, w)).count();
+    let stances = words.iter().filter(|w| is(&STANCE_WORDS, w)).count();
+    (1..=2).contains(&words.len()) && emos + stances == words.len() && emos <= 1 && stances <= 1
+}
+
+/// The byte just after the `]` closing the bracket opened at `at` (60 bytes at most, one line, no `[`).
+fn bracket_end(s: &str, at: usize) -> Option<usize> {
+    let after = &s[at + 1..];
+    let j = after.find([']', '[', '\n'])?;
+    ((1..=60).contains(&j) && after.as_bytes()[j] == b']').then_some(at + j + 2)
+}
+
+/// Each mood tag (any case, outside code, not a link) becomes a placeholder token; the originals, in order.
 fn shield_mood_tags(s: &str) -> (String, Vec<String>) {
     let mut out = String::with_capacity(s.len());
     let mut tags = Vec::new();
-    let mut rest = s;
-    while let Some(i) = rest.find('[') {
-        out.push_str(&rest[..i]);
-        let after = &rest[i + 1..];
-        let hit = after.find(']').filter(|&j| j <= 10).and_then(|j| {
-            let word = &after[..j];
-            MOOD_TAGS.iter().any(|t| t.eq_ignore_ascii_case(word)).then_some(j)
-        });
-        match hit {
-            Some(j) => {
-                out.push_str(&format!("{TAG_MARK}{}x", tags.len()));
-                tags.push(rest[i..i + j + 2].to_string());
-                rest = &after[j + 1..];
-            }
-            None => {
-                out.push('[');
-                rest = after;
-            }
+    let b = s.as_bytes();
+    let (mut pos, mut scan, mut last_end) = (0usize, 0usize, usize::MAX);
+    while let Some(rel) = s[scan..].find('[') {
+        let at = scan + rel;
+        scan = at + 1;
+        let Some(end) = bracket_end(s, at) else { continue };
+        if !is_mood_tag(&s[at + 1..end - 1]) || in_code_at(s, at) {
+            continue;
         }
+        // a link is never a tag: [x](url), ![img], a reference [x][ref] — unless the next bracket is a
+        // tag too ("[calm][happy]"), or this one follows a tag
+        let next_is_tag = || bracket_end(s, end).is_some_and(|e| is_mood_tag(&s[end + 1..e - 1]));
+        if b.get(end) == Some(&b'(')
+            || (at > 0 && b[at - 1] == b'!')
+            || (b.get(end) == Some(&b'[') && !next_is_tag())
+            || (at > 0 && b[at - 1] == b']' && last_end != at)
+        {
+            continue;
+        }
+        out.push_str(&s[pos..at]);
+        out.push_str(&format!("{TAG_MARK}{}x", tags.len()));
+        tags.push(s[at..end].to_string());
+        (pos, scan, last_end) = (end, end, end);
     }
-    out.push_str(rest);
+    out.push_str(&s[pos..]);
     (out, tags)
 }
 
@@ -8379,6 +8423,103 @@ mod feel_sanitize_tests {
         // with a plan too
         let out = sanitize_for_speech(&format!("[happy] Done — green. {PLAN}"), 300);
         assert_eq!(out, format!("[happy] Done , green.\n\n{PLAN}"));
+    }
+
+    /// MAIN's reply of 12-08 18:25 (msg_63224e4e…), verbatim: one keyed tag per line
+    const OWNER_1825: &str = "[mood:happy] Well, finally \u{2014} I've been waiting all day to try this!\n[mood:proud] That colour fix we shipped tonight? That was us, and now I get to show it off.\n[mood:playful] Every little tag here should light your screen up as I speak \u{2014} watch the words walk through my moods.\n[mood:curious] And when you answer me out loud, my watcher catches what your voice does to mine, and paints the after-picture for you.";
+
+    #[test]
+    fn keyed_mood_tags_survive_a_voice_turn_verbatim() {
+        // before rev 6 the shaping took the brackets off: "mood:happy Well, finally , …" — spoken words
+        let old = before(OWNER_1825, 300);
+        assert!(old.starts_with("mood:happy Well, finally , I've"), "{old:?}");
+        let out = sanitize_for_speech(OWNER_1825, 300);
+        assert_eq!(
+            out,
+            "[mood:happy] Well, finally , I've been waiting all day to try this! [mood:proud] That colour fix we shipped tonight? That was us, and now I get to show it off. [mood:playful] Every little tag here should light your screen up as I speak , watch the words walk through my moods. [mood:curious] And when you answer me out loud, my watcher catches what your voice does to mine, and paints the after-picture for you."
+        );
+        // the words are exactly what the shaping makes of them without the tags
+        let words_only = OWNER_1825.lines().map(|l| l.split_once("] ").unwrap().1).collect::<Vec<_>>().join("\n");
+        let mut stripped = out.clone();
+        for t in ["[mood:happy] ", "[mood:proud] ", "[mood:playful] ", "[mood:curious] "] {
+            stripped = stripped.replacen(t, "", 1);
+        }
+        assert_eq!(stripped, before(&words_only, 300));
+        // the live cap (60 words) counts the words only: the tags never push a sentence out
+        let capped = sanitize_for_speech(OWNER_1825, 60);
+        assert_eq!(capped.split_whitespace().filter(|w| !w.starts_with("[mood:")).count(), before(&words_only, 60).split_whitespace().count());
+        assert!(capped.starts_with("[mood:happy] Well"));
+    }
+
+    #[test]
+    fn every_tag_form_is_kept_with_or_without_a_stance() {
+        for tag in [
+            "[happy]",
+            "[Happy]",
+            "[playful]",
+            "[mood:happy]",
+            "[mood: happy]",
+            "[mood=happy]",
+            "[mood = happy]",
+            "[MOOD:Happy]",
+            "[emotion:proud]",
+            "[emotion: curious]",
+            "[feel:focused]",
+            "[frustrated sarcastic]",
+            "[sarcastic]",
+            "[mood:frustrated sarcastic]",
+            "[mood:frustrated, sarcastic]",
+            "[emotion=annoyed, ironic]",
+            "[mood:wistful]", // unknown, keyed: kept for the phone, which takes it out (no cue)
+        ] {
+            let out = sanitize_for_speech(&format!("It works now. {tag} The build is green."), 300);
+            assert_eq!(out, format!("It works now. {tag} The build is green."), "{tag}");
+            // not a word for the cap
+            assert_eq!(sanitize_for_speech(&format!("{tag} One two three. Four."), 3), format!("{tag} One two three."), "{tag}");
+        }
+    }
+
+    #[test]
+    fn brackets_that_are_not_tags_are_shaped_as_before() {
+        for t in [
+            "See note [1] and [sic], then tick [x].",
+            "It was [wistful] at best, [a b c] and [happy calm].",
+            "Read [happy](http://x) and ![calm](cat.png) and [happy][1] first.",
+            "Use `[mood:happy]` or `[happy]` inline.",
+            "Like this:\n```\n[mood:happy] Hi\n```\nDone.",
+            "[moody: yes] and [feeling: fine] and [mood swings].",
+        ] {
+            assert_eq!(sanitize_for_speech(t, 300), before(t, 300), "{t:?}");
+        }
+        // two tags side by side are tags, not a reference link
+        assert_eq!(sanitize_for_speech("[calm][happy] Hi there.", 300), "[calm][happy] Hi there.");
+    }
+
+    #[test]
+    fn flush_text_keeps_keyed_tags_on_a_voice_turn() {
+        let mut run = Run {
+            dropped: context::Dropped::default(),
+            served: None,
+            msg: make_message("s", "assistant", vec![]),
+            text: OWNER_1825.into(),
+            started: std::time::Instant::now(),
+            first_delta_ms: None,
+            upstream_calls: 1,
+            retries: 0,
+            first_token_seen: false,
+            voice_note: true,
+            reasoning_chars: 0,
+            session: "s".into(),
+            queue_ms: 0,
+            think: 0,
+            think_off: false,
+            vision: false,
+        };
+        run.flush_text(Some((true, 60)));
+        let text = run.msg["parts"][0]["text"].as_str().unwrap().to_string();
+        assert!(text.starts_with("[mood:happy] Well, finally"), "{text:?}");
+        assert!(text.contains("[mood:proud] That colour fix"), "{text:?}");
+        assert!(!text.contains(" mood:"), "no tag lost its brackets: {text:?}");
     }
 
     #[test]
