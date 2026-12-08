@@ -598,7 +598,9 @@
   /* the caption: the sentence being said, ≤ 2 lines; said = ink, lit = the feeling's mark (sarcastic:
      a wavy line under it — the words are not meant), to come = dim */
   .oz-caption { margin-top: 8px; font-size: clamp(11px, 3.05vw, 13px); line-height: 1.5; height: 3em; overflow: hidden; color: var(--oz-text); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
-  .oz-caption .oz-mark { color: var(--mc); background: color-mix(in srgb, var(--mc) 22%, transparent); padding: 0 2px; margin: 0 -2px; transition: color .25s ease-in-out, background-color .25s ease-in-out; }
+  /* the lit word: the feeling's colour with a little ink in it, on a light tint of it — readable (≥ 4.5:1)
+     in light and dark worlds alike (measured in aether, utopia, control) */
+  .oz-caption .oz-mark { color: color-mix(in srgb, var(--mc) 78%, var(--oz-text)); background: color-mix(in srgb, var(--mc) 16%, transparent); padding: 0 2px; margin: 0 -2px; transition: color .25s ease-in-out, background-color .25s ease-in-out; }
   /* sarcastic: a wavy line under the lit word, in the feeling's colour. Drawn inside the word's own box (a
      masked strip), not as text-decoration: an underline below the second line would be cut by the 2-line clip */
   .oz-deck[data-stance='sarcastic'] .oz-caption .oz-mark { position: relative; }
@@ -607,7 +609,7 @@
     -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='5'%3E%3Cpath d='M0 3.8 Q2.5 0.6 5 2.5 T10 1.2' fill='none' stroke='%23000' stroke-width='1.9'/%3E%3C/svg%3E") repeat-x left bottom / 10px 5px;
     mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='5'%3E%3Cpath d='M0 3.8 Q2.5 0.6 5 2.5 T10 1.2' fill='none' stroke='%23000' stroke-width='1.9'/%3E%3C/svg%3E") repeat-x left bottom / 10px 5px;
   }
-  .oz-caption .tc { color: var(--oz-dim); opacity: .6; }
+  .oz-caption .tc { color: var(--oz-dim); }
   .oz-seek { position: relative; height: 18px; display: flex; align-items: center; margin-top: 8px; touch-action: none; }
   .oz-seek-track { position: relative; flex: 1; height: 2px; background: color-mix(in srgb, var(--oz-success) 20%, transparent); }
   .oz-seek-fill { position: absolute; inset: 0 auto 0 0; background: var(--oz-success); }

@@ -26,6 +26,13 @@ const DEADPAN = `${WORDS}\n\n${plan('deadpan')}`; // S4a-v: the same words, plan
 const PLAIN =
   'The build finished and all the tests are green now. Nothing about the voice changed, and the caption follows the sentence that is being said.';
 
+// the world the card is shot in (next-themes `localStorage.theme` → <html data-theme>): none = the app's
+// default (aether); the owner's home is `utopia` (light), Thor's root `control`
+const THEME = process.env.VC_THEME || '';
+test.beforeEach(async ({ page }) => {
+  if (THEME) await page.addInitScript((t) => localStorage.setItem('theme', t), THEME);
+});
+
 const made: string[] = [];
 test.afterEach(async ({ page }) => {
   await page.evaluate(() => document.querySelector<HTMLButtonElement>('[aria-label="stop speaking"]')?.click()).catch(() => {});
@@ -40,6 +47,7 @@ async function open(page: Page, tag: string) {
   const j = (await r.json()) as { id?: string };
   if (j.id) made.push(j.id);
   await page.goto(`/session/${name}${j.id ? `?id=${j.id}` : ''}`);
+  if (THEME) await expect(page.locator('html')).toHaveAttribute('data-theme', THEME);
   await page.waitForFunction(() => typeof (window as unknown as { __ozSpeak?: unknown }).__ozSpeak === 'function', null, {
     timeout: 30_000,
   });
@@ -77,6 +85,20 @@ const token = (page: Page, name: string) =>
     return c;
   }, name);
 
+/** the lit word's colour for a feeling token: that colour with a little ink in it (brand.css .oz-mark) */
+const litOf = (page: Page, name: string) =>
+  page.evaluate((n) => {
+    const probe = document.createElement('span');
+    probe.style.color = `color-mix(in srgb, var(${n}) 78%, var(--oz-text))`;
+    document.body.appendChild(probe);
+    const c = getComputedStyle(probe).color;
+    probe.remove();
+    return c;
+  }, name);
+
+/** the measured contrast floor of the card's text (WCAG, as painted) */
+const MIN_CONTRAST = 4.5;
+
 /** what the card shows right now */
 const look = (page: Page) =>
   page.evaluate(() => {
@@ -94,6 +116,50 @@ const look = (page: Page) =>
       color: ms?.color || '',
       // the sarcastic wave: a masked strip under the word, in the feeling's colour ('' = none)
       wave: m && getComputedStyle(m, '::after').content !== 'none' ? getComputedStyle(m, '::after').backgroundColor : '',
+      // WCAG contrast of what is read, as painted: each text's colour (its opacity applied) over what lies
+      // under it (the card's surface; the lit word over its own tint) — composited on a canvas
+      contrast: (() => {
+        const deck = d as HTMLElement | null;
+        if (!deck) return null;
+        const cv = document.createElement('canvas');
+        cv.width = cv.height = 1;
+        const g = cv.getContext('2d', { willReadFrequently: true })!;
+        const paint = (layers: { color: string; alpha?: number }[]) => {
+          g.globalAlpha = 1;
+          g.clearRect(0, 0, 1, 1);
+          for (const l of layers) {
+            g.globalAlpha = l.alpha ?? 1;
+            g.fillStyle = l.color;
+            g.fillRect(0, 0, 1, 1);
+          }
+          return Array.from(g.getImageData(0, 0, 1, 1).data.slice(0, 3));
+        };
+        const lum = ([r, gg, b]: number[]) => {
+          const f = (c: number) => ((c /= 255) <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+          return 0.2126 * f(r) + 0.7152 * f(gg) + 0.0722 * f(b);
+        };
+        const ratio = (a: number[], b: number[]) => {
+          const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p);
+          return +((x + 0.05) / (y + 0.05)).toFixed(2);
+        };
+        const surface = getComputedStyle(deck).backgroundColor;
+        const under = paint([{ color: surface }]);
+        const text = (el: Element | null, base = [{ color: surface }]) => {
+          if (!el) return null;
+          const cs = getComputedStyle(el);
+          return ratio(paint([...base, { color: cs.color, alpha: Number(cs.opacity) }]), paint(base));
+        };
+        const tc = deck.querySelector('[data-testid="speech-caption"] .tc');
+        const said = deck.querySelector('[data-testid="speech-caption"] .said');
+        const markBase = m ? [{ color: surface }, { color: getComputedStyle(m).backgroundColor }] : undefined;
+        return {
+          said: said && said.textContent ? text(said) : null,
+          toCome: tc && tc.textContent ? text(tc) : null,
+          lit: m ? text(m, markBase) : null,
+          line: text(l1),
+          surface: under.join(','),
+        };
+      })(),
       waveClipped: (() => {
         if (!m) return false;
         const box = m.closest('[data-testid="speech-caption"]')!.getBoundingClientRect();
@@ -125,6 +191,12 @@ async function seekTo(page: Page, frac: number) {
 
 /** wait until the card shows `want` (emotion, stance, lit word), then a screenshot while it still does; a
  *  state shorter than the shot is caught on a replay (seek back to the start, or speak `text` again) */
+/** what each shot measured, written next to the shots (contrast.json) */
+const contrasts: Record<string, Record<string, unknown> | null> = {};
+test.afterAll(() => {
+  fs.writeFileSync(path.join(SHOTS, 'contrast.json'), JSON.stringify({ theme: THEME || 'aether', ...contrasts }, null, 1));
+});
+
 async function capture(page: Page, name: string, want: { emo: string; stance: string; word?: RegExp }, text = EXAMPLE) {
   for (let attempt = 0; attempt < 3; attempt++) {
     const ok = await page
@@ -149,6 +221,10 @@ async function capture(page: Page, name: string, want: { emo: string; stance: st
         l.emo === want.emo && l.stance === want.stance && (!want.word || want.word.test(l.word));
       const before = await look(page);
       if (!holds(before)) continue;
+      contrasts[name] = before.contrast;
+      for (const [part, v] of Object.entries(before.contrast || {})) {
+        if (typeof v === 'number') expect(v, `${name}: ${part} contrast ${v} (${THEME || 'aether'})`).toBeGreaterThanOrEqual(MIN_CONTRAST);
+      }
       await page.screenshot({ path: path.join(SHOTS, `${name}.png`) });
       const after = await look(page);
       if (holds(after)) {
@@ -188,9 +264,11 @@ test('the example: the caption follows, the feeling names and colours the card, 
   expect(g.litInside).toBe(true);
   const ok = await token(page, '--oz-success');
   const danger = await token(page, '--oz-danger');
-  const active = await token(page, '--oz-active');
+  const okLit = await litOf(page, '--oz-success');
+  const dangerLit = await litOf(page, '--oz-danger');
+  const activeLit = await litOf(page, '--oz-active');
   let s = await capture(page, 'calm', { emo: 'calm', stance: 'sincere', word: /\w/ });
-  expect(s.color).toBe(ok);
+  expect(s.color).toBe(okLit);
 
   // performance: per word, only the caption renders; the page (its deck header) keeps its 500 ms tick.
   // Each React render hands an element a new props object: count them on both over 2 s of speech.
@@ -224,7 +302,7 @@ test('the example: the caption follows, the feeling names and colours the card, 
   s = await capture(page, 'frustrated', { emo: 'frustrated', stance: 'sincere', word: /^(room|road|test|failed)$/ });
   expect(s.mood).toBe('err');
   expect(s.l1).toMatch(/^frustrated · /);
-  expect(s.color).toBe(danger);
+  expect(s.color).toBe(dangerLit);
   expect(s.wave).toBe('');
   await expect(cap(page)).toContainText('Then the room road test failed again');
 
@@ -233,7 +311,7 @@ test('the example: the caption follows, the feeling names and colours the card, 
   s = await capture(page, 'sarcastic', { emo: 'frustrated', stance: 'sarcastic', word: /^great$/ });
   expect(s.l1).toMatch(/^sarcastic · last reply · /);
   expect(s.l1Color).toBe(danger);
-  expect(s.color).toBe(danger);
+  expect(s.color).toBe(dangerLit);
   expect(s.word, 'the mark holds "great"; its stop stays with the dim rest').toBe('great');
   expect(s.wave, 'a wavy line under "great", in the danger colour').toBe(danger);
   expect(s.waveClipped, 'the wave is inside the caption, not cut by its 2-line clip').toBe(false);
@@ -242,13 +320,13 @@ test('the example: the caption follows, the feeling names and colours the card, 
   s = await capture(page, 'determined', { emo: 'determined', stance: 'sincere', word: /^(fix|it|tonight)$/ });
   expect(s.mood).toBe('deleg');
   expect(s.l1).toMatch(/^determined · /);
-  expect(s.color).toBe(active);
+  expect(s.color).toBe(activeLit);
   expect(s.wave).toBe('');
 
   // S4c: "everything is green": proud, the card's green
   s = await capture(page, 'proud', { emo: 'proud', stance: 'sincere', word: /^(everything|is|green)$/ });
   expect(s.mood).toBe('done');
-  expect(s.color).toBe(ok);
+  expect(s.color).toBe(okLit);
 
   // S5a: pause in the sarcastic part — the word and the feeling hold, the line says paused
   await seekTo(page, 0.01);
@@ -260,7 +338,10 @@ test('the example: the caption follows, the feeling names and colours the card, 
   const still = await look(page);
   expect(still.word, 'pause holds the lit word').toBe(held.word);
   expect([still.emo, still.stance]).toEqual(['frustrated', 'sarcastic']);
-  expect(still.color, 'the colour stays the feeling’s').toBe(danger);
+  expect(still.color, 'the colour stays the feeling’s').toBe(dangerLit);
+  contrasts.paused = (await look(page)).contrast;
+  for (const [part, v] of Object.entries(contrasts.paused || {}))
+    if (typeof v === 'number') expect(v, `paused: ${part} contrast ${v} (${THEME || 'aether'})`).toBeGreaterThanOrEqual(MIN_CONTRAST);
   await page.screenshot({ path: path.join(SHOTS, 'paused.png') });
   await deck(page).screenshot({ path: path.join(SHOTS, 'paused-card.png') });
 
@@ -295,7 +376,7 @@ test('S4a-v: the same words planned deadpan — flat grey, `deadpan`, no wavy li
   const s = await capture(page, 'deadpan', { emo: 'frustrated', stance: 'deadpan', word: /^great$/ }, DEADPAN);
   expect(s.l1).toMatch(/^deadpan · last reply · /);
   const dim = await token(page, '--oz-dim');
-  expect(s.color).toBe(dim);
+  expect(s.color).toBe(await litOf(page, '--oz-dim'));
   expect(s.l1Color).toBe(dim);
   expect(s.wave).toBe('');
 });
@@ -311,7 +392,7 @@ test('a reply without a plan looks as today: "speaking", the card green, the cap
   const g = await captionBox(cap(page));
   expect(g.lines).toBeLessThanOrEqual(2);
   expect(g.litInside).toBe(true);
-  expect((await look(page)).color).toBe(await token(page, '--oz-success'));
+  expect((await look(page)).color).toBe(await litOf(page, '--oz-success'));
   // the card's border and line: exactly today's (the success colour, at 50 % for the border)
   const [border, l1] = await deck(page).evaluate((el) => [getComputedStyle(el).borderTopColor, getComputedStyle(el.querySelector('.l1')!).color]);
   const today = await page.evaluate(() => {
@@ -324,6 +405,9 @@ test('a reply without a plan looks as today: "speaking", the card green, the cap
   });
   expect(border).toBe(today);
   expect(l1).toBe(await token(page, '--oz-success'));
+  contrasts.neutral = (await look(page)).contrast;
+  for (const [part, v] of Object.entries(contrasts.neutral || {}))
+    if (typeof v === 'number') expect(v, `neutral: ${part} contrast ${v} (${THEME || 'aether'})`).toBeGreaterThanOrEqual(MIN_CONTRAST);
   await page.screenshot({ path: path.join(SHOTS, 'neutral.png') });
   await deck(page).screenshot({ path: path.join(SHOTS, 'neutral-card.png') });
   const reqs = (await (await fetch(`${DOOR}/reqs`)).json()) as { frames?: boolean; segments?: unknown }[];
