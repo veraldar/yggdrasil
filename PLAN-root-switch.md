@@ -80,8 +80,12 @@ the brain KNOWS nothing reached the root (the spec says "that was not sent").
    device's heard watermark for that session); jump client-side (Next router, NO reload) to
    `/session/<MAIN_SLUG>` (home) or the root's proxy page (as `openRemoteMain`). Hands-free stays on, the mic
    permission and the unlocked audio carry over; the voice room reconnects for the new session (○ ○ ○).
-5. Speak C3's line when it lands within 1.5 s of the command; else the phone's own fallback
-   "‹Root› here. Anything for me?" (FR). Mood tag → tone, never spoken. Exactly once: the line's message
+5. Speak C3's line when it lands in time; else the phone's own fallback "‹Root› here. Anything for me?" (FR).
+   **In time (lead decision 12-08, after B2 measured the real model at p50 1150 / p90 1290 ms):** the phone
+   sends `budget_ms: 1800` and waits until the LATER of (1.5 s after the command) and (the new voice room is
+   ready), never past 2.0 s after the command. The spec's reason for 1.5 s is "the jump and the reconnect
+   take that long anyway"; a flat 1.5 s would leave joined roots (budget − 250 ms hop) on the fallback most
+   of the time, against "no canned template as the main path". Mood tag → tone, never spoken. Exactly once: the line's message
    (C3 `id`) is marked heard/read so auto-speak never says it again.
 6. Old replies are NOT read out on arrival: counted only; "catch up" reads them (existing backlog command).
 7. After the line, the mic opens as today, and the phone arms C2 `{then:"send"}` so a bare "yes"/"no"
