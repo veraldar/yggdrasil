@@ -25,6 +25,8 @@ log, both brains' MAIN transcripts, the mock's call log):
      was not sent. Back to omarchy?" → "Yes." → home MAIN
   8  "Switch to dark mode." → no jump; the words ride the next "… over" to home's MAIN
   9  hands-free off, the mic HELD while "Switch to lab." is said → the jump comes on release
+  10 (info, not in 1-9) lab stops and "Switch to lab." comes before home's 30 s peer poll noticed:
+     what happens is recorded (spec S5a: no jump); --grade-10 grades it
 A fresh stack per run. Output: OUT/run-N/{report.json,report.md,audio/,logs/} and OUT/summary.md.
 Exit 0 = every step of every run green, 1 = a red, 3 = rig error (never a pass).
 Env: VSIM_SPEACHES_URL / VSIM_STT_MODEL (the box's speech; default this host's speaches on :8000 —
@@ -49,7 +51,10 @@ from vsim import Phone  # noqa: E402
 
 HOME, LAB = "omarchy", "omarchy-lab"
 VOICE = {"voice": "am_adam", "speed": 1.0}
-LINE_MAX_S = float(os.environ.get("RSA_LINE_MAX_S", "3.0"))  # C1 at the phone → the line's first sound
+# C1 (the agent sends it) → the phone asks its TTS for the line: the plan's wait is max(1.5 s, room ready),
+# capped at 2.0 s; + RPC/route slack. The sound itself then takes this box's TTS time (reported, not graded:
+# CPU Kokoro here, ~0.5-2.5 s to first audio, is not the phone's Mac voice).
+LINE_ASK_MAX_S = float(os.environ.get("RSA_LINE_ASK_MAX_S", "2.3"))
 URL_MAX_S = float(os.environ.get("RSA_URL_MAX_S", "2.0"))  # C1 at the phone → the URL moved
 
 
@@ -70,6 +75,12 @@ def ts_ms(iso):
         return int(datetime.fromisoformat(iso).timestamp() * 1000)
     except (TypeError, ValueError):
         return 0
+
+
+def slugify(title):
+    """branch/lib/slug.ts"""
+    t = re.sub(r"[^a-z0-9_-]", "", re.sub(r"\s+", "-", title.lower().strip()))[:60]
+    return t or "session"
 
 
 def norm(s):
@@ -261,6 +272,20 @@ class Run:
             time.sleep(0.4)
         return None
 
+    def box_heard(self, since):
+        """what the box's STT (the agent's) heard since a wall time: the speech gate keeps each answer"""
+        d = os.path.join(stackmod.CACHE, self.name, "stt")
+        out = []
+        try:
+            for f in sorted(os.listdir(d)):
+                if f.endswith(".json"):
+                    j = json.load(open(os.path.join(d, f)))
+                    if j.get("t", 0) * 1000 >= since:
+                        out.append(j.get("text"))
+        except OSError:
+            pass
+        return out
+
     def model_calls(self, root, since, kind=None):
         out = []
         try:
@@ -358,6 +383,14 @@ class Run:
             time.sleep(0.15)
         return None, st
 
+    def lab_url(self):
+        """lab's MAIN page as the app opens it by hand (roots/[root] openRemoteMain): the proxy's title
+        slugged — the voice room is minted from that slug (a wrong slug = a room of its own)"""
+        title = (self.hb.req("GET", f"/session/{self.lab_proxy}") or {}).get("title") or f"[MAIN] {LAB}"
+        if slugify(title) == "main":
+            title = f"[MAIN] {LAB}"
+        return self.home["app"] + f"/session/{slugify(title)}?id={self.lab_proxy}"
+
     # ── what a page is ────────────────────────────────────────────────────────
     def on_lab(self, href):
         from urllib.parse import urlparse, parse_qs
@@ -426,12 +459,16 @@ class Run:
             c1 = self.agent_find(t_cmd - 500, rf"voice command \(switch → {re.escape(target)}\b")
             if not c1:
                 time.sleep(0.25)
-        self.check(rec, f"the agent took {words!r} as a switch to {target} (C1)", c1, c1[1][:160] if c1 else "no C1 in the agent log")
-        hit, st = self.wait_url(t_cmd, on, 12)
+        heard_box = self.box_heard(t_cmd)
+        rec["evidence"]["box_heard"] = heard_box
+        self.check(rec, f"the agent took {words!r} as a switch to {target} (C1)", c1,
+                   c1[1][:160] if c1 else f"no C1 in the agent log; the box's STT heard {heard_box}")
+        # no C1: nothing can move — short waits, the reds come fast
+        hit, st = self.wait_url(t_cmd, on, 12 if c1 else 3)
         self.check(rec, f"the page moved to {target}'s MAIN", hit, st["href"] if st else "")
         self.check(rec, "no reload (the window marker survived)", st and st["mark"] == self.mark, f"marker {st and st['mark']!r}")
         root_rx = r"\bOmarchy[- ]lab\b" if target == LAB else r"\bOmarchy\b(?![- ]lab)"
-        entry, onset, last, s = self.wait_spoken(t_said, expect_line or root_rx, 25)
+        entry, onset, last, s = self.wait_spoken(t_said, expect_line or root_rx, 25 if c1 else 4)
         line = (entry or {}).get("text", "")
         heard = self.hear(rec["step"], (onset or 0) - 300, (last or 0) + 400) if onset else ""
         rec["evidence"].update({"c1": c1 and c1[1], "url": st and st["href"], "line_said": line, "heard": heard,
@@ -449,12 +486,19 @@ class Run:
             tim["said→URL"] = f"{(hit['t'] - t_said) / 1000:.2f}s"
             if t_c1:
                 tim["C1→URL"] = f"{(hit['t'] - t_c1) / 1000:.2f}s"
+                self.check(rec, f"the jump within {URL_MAX_S:.1f} s of the command (spec S2a: about 0.3 s)",
+                           (hit["t"] - t_c1) / 1000 <= URL_MAX_S, f"{(hit['t'] - t_c1) / 1000:.2f}s")
+        if entry and t_c1:
+            ask = (entry["t"] - t_c1) / 1000
+            tim["C1→line asked"] = f"{ask:.2f}s"
+            self.check(rec, f"the phone started the line within {LINE_ASK_MAX_S:.1f} s of the command (plan: ≤ 2.0 s)",
+                       ask <= LINE_ASK_MAX_S, f"{ask:.2f}s")
         if onset:
             tim["said→heard"] = f"{(onset - t_said) / 1000:.2f}s"
+            if entry:
+                tim["asked→heard (TTS)"] = f"{(onset - entry['t']) / 1000:.2f}s"
             if t_c1:
                 tim["C1→heard"] = f"{(onset - t_c1) / 1000:.2f}s"
-                self.check(rec, f"the line heard within {LINE_MAX_S:.1f} s of the command reaching the phone",
-                           (onset - t_c1) / 1000 <= LINE_MAX_S, f"{(onset - t_c1) / 1000:.2f}s")
         # stored in that MAIN, as said at the switch
         msgs = self.messages(brain, main)
         stored = [m for m in msgs if m["role"] == "assistant" and m["meta"].get("switch_line") and m["created"] >= t_cmd - 2000]
@@ -469,7 +513,7 @@ class Run:
                 self.check(rec, f"the model was told {expect_waiting} replies wait", calls[-1]["waiting"] == expect_waiting,
                            f"waiting={calls[-1]['waiting']}")
         if handsfree:
-            room = self.room_ready(t_cmd, 15, (self.lab_proxy if target == LAB and self.lab_proxy else (self.home_main if target == HOME else None)))
+            room = self.room_ready(t_cmd, 15 if c1 else 2, (self.lab_proxy if target == LAB and self.lab_proxy else (self.home_main if target == HOME else None)))
             self.check(rec, "a new voice room, the agent armed in it", room, room or "no 'room … ready' after the command")
             ui = self.settle(12)
             self.check(rec, "hands-free still on after the line (listening)", ui.startswith("listening"), ui)
@@ -501,7 +545,7 @@ class Run:
         if um:
             self.check(rec, "… as a voice turn", um["voice"], f"voice={um['voice']}")
         root_said = "Omarchy-lab" if target == LAB else "Omarchy"
-        entry, onset, last, s = self.wait_spoken(r["t1"], rf"{root_said} got it", 40)
+        entry, onset, last, s = self.wait_spoken(r["t1"], rf"{root_said} got it", 40 if um else 4)
         heard = self.hear(rec["step"], onset - 300, last + 400) if onset else ""
         line = (entry or {}).get("text", "")
         rec["evidence"].update({"user_msg": um and um["text"][:300], "reply_said": line, "heard": heard,
@@ -672,10 +716,37 @@ class Run:
         home_after = [m for m in self.messages(self.hb, self.home_main) if m["role"] == "user" and m["created"] >= t_before]
         self.check(rec, "nothing posted to home's MAIN", not home_after, json.dumps([m["text"][:60] for m in home_after]))
 
+    def s10(self, rec):
+        """informational: lab stops and the owner speaks before home's peer poll (every 30 s) has noticed —
+        GET /root still says reachable. Spec S5a wants no jump; plan C3 says an unreachable root gets the
+        fallback line. Recorded, not graded (ok None) unless --grade-10."""
+        if not self.root_entry().get("reachable"):
+            stackmod.brain_start(self.lab)
+            self.wait_reachable(True, 60)
+        stackmod.brain_stop(self.lab)
+        t_stop = now_ms()
+        r = self.say("Switch to lab.")
+        flag = self.root_entry().get("reachable")
+        time.sleep(6)
+        s = self.since(r["t0"])
+        st = self.page()
+        c1 = self.agent_find(r["t0"] - 500, r"voice command \(switch")
+        said = [x.get("text") for x in s["tts"]]
+        jumped = any(n["t"] >= r["t0"] for n in st["nav"])
+        rec["evidence"].update({"stopped→said": f"{(r['t1'] - t_stop) / 1000:.1f}s", "home_flag_at_command": flag, "c1": c1 and c1[1],
+                                "said": said, "jumped": jumped, "url": st["href"], "diag": [d["msg"] for d in s["diag"]][-15:]})
+        log(f"[run {self.k}]    (info) home's flag at the command: reachable={flag} · C1: {c1 and c1[1]} · jumped: {jumped} · said: {said}")
+        if self.a.grade_10:
+            self.check(rec, "no jump to a root that just stopped (spec S5a)", not jumped, st["href"])
+            self.check(rec, "the not-answering notice said", any(re.search(r"isn.?t answering", x or "", re.I) for x in said), json.dumps(said))
+        stackmod.brain_start(self.lab)
+        self.wait_reachable(True, 60)
+
     STEPS = {"1": ("switch to lab, hands-free", "s1"), "2": ("\"yes\" answers lab's line", "s2"), "3": ("a normal turn on lab", "s3"),
              "4": ("switch to main, waiting count", "s4"), "5": ("switch to lab, then already there", "s5"),
              "6": ("a dead root: notice, no jump", "s6"), "7": ("lab drops after the jump: notice, yes → home", "s7"),
-             "8": ("switch to dark mode = words", "s8"), "9": ("held mic: acts on release", "s9")}
+             "8": ("switch to dark mode = words", "s8"), "9": ("held mic: acts on release", "s9"),
+             "10": ("(info) a root that JUST stopped, home not yet aware", "s10")}
 
     def go(self, steps):
         for sid in steps:
@@ -683,10 +754,12 @@ class Run:
             # each step starts where the earlier ones left the phone; a step that needs another place
             # gets there first (a red earlier must not hide the later steps)
             self.place_for(sid)
-            self.step(sid, title, getattr(self, fn))
+            rec = self.step(sid, title, getattr(self, fn))
+            if sid == "10" and not self.a.grade_10 and not any(not c["ok"] for c in rec["checks"] if c["name"] == "step ran"):
+                rec["ok"] = None  # recorded, not graded
 
     def place_for(self, sid):
-        need = {"1": HOME, "2": LAB, "3": LAB, "4": LAB, "5": HOME, "6": LAB, "7": HOME, "8": HOME, "9": HOME}[sid]
+        need = {"1": HOME, "2": LAB, "3": LAB, "4": LAB, "5": HOME, "6": LAB, "7": HOME, "8": HOME, "9": HOME, "10": HOME}[sid]
         st = self.page()
         here = LAB if self.on_lab(st["href"]) else HOME if self.on_home(st["href"]) else None
         if sid in ("1", "5", "8", "9") and not self.root_entry().get("reachable"):
@@ -697,8 +770,7 @@ class Run:
             if ui.startswith("listening"):
                 return
         log(f"[run {self.k}] (placing the phone on {need} for step {sid}: it is on {st['href']}, ui {self.since(now_ms())['uiState']})")
-        url = (self.home["app"] + f"/session/main?id={self.home_main}") if need == HOME else \
-            (self.home["app"] + f"/session/{LAB}?id={self.lab_proxy}")
+        url = (self.home["app"] + f"/session/main?id={self.home_main}") if need == HOME else self.lab_url()
         self.phone.call("open", tab=self.tab, url=url, timeout=90)
         self.handsfree_on()
         self.mark = "rs-" + secrets.token_hex(6)
@@ -745,6 +817,7 @@ def main():
     ap.add_argument("--keep", action="store_true", help="leave the last stack up")
     ap.add_argument("--headed", action="store_true")
     ap.add_argument("--real-upstream", action="store_true", help="the brains' real model (keep it to ≤ 10 calls)")
+    ap.add_argument("--grade-10", action="store_true", help="grade step 10 (a root that just stopped) against spec S5a")
     a = ap.parse_args()
     steps = steps_of(a.steps)
     os.makedirs(a.out, exist_ok=True)
@@ -783,7 +856,9 @@ def main():
                 row.append("—")
             else:
                 reds = [c["name"] for c in s["checks"] if not c["ok"]]
-                row.append(("PASS" if s["ok"] else "FAIL: " + "; ".join(reds)[:200]) + ("<br>" + " · ".join(f"{k} {v}" for k, v in s["timings"].items()) if s["timings"] else ""))
+                verdict = "info: " + json.dumps({k: s["evidence"].get(k) for k in ("home_flag_at_command", "jumped", "said")})[:220] \
+                    if s["ok"] is None else ("PASS" if s["ok"] else "FAIL: " + "; ".join(reds)[:200])
+                row.append(verdict + ("<br>" + " · ".join(f"{k} {v}" for k, v in s["timings"].items()) if s["timings"] else ""))
         lines.append("| " + " | ".join(row) + " |")
     if rig_err:
         lines += ["", f"**rig error**: {rig_err}"]
