@@ -200,7 +200,7 @@ class Run:
         # an owner has heard home's MAIN before: one spoken exchange gives this device its "heard"
         # watermark there (step 4's waiting count is counted from it)
         r = self.say("Good morning. Over.")
-        entry, onset, last, _ = self.wait_spoken(r["t1"], r"Omarchy got it", 60)
+        entry, onset, last, _ = self.wait_spoken(r["t1"], self.reply_rx(HOME), 90)
         if not onset:
             raise RigError(f"setup: the morning turn's reply was never heard (said: {entry and entry.get('text')!r})")
         self.settle(30)
@@ -350,6 +350,12 @@ class Run:
                         "completed": (info.get("time") or {}).get("completed"),
                         "text": "\n".join(p.get("text", "") for p in m.get("parts", []) if p.get("type") == "text").strip()})
         return out
+
+    def reply_rx(self, root):
+        """a spoken reply of that root's MAIN: the mock's "‹Root› got it: …", the real model's anything"""
+        if self.a.real_upstream:
+            return r"\S"
+        return r"Omarchy-lab got it" if root == LAB else r"Omarchy got it"
 
     def wav(self, text):
         if text not in self.wavs:
@@ -597,8 +603,7 @@ class Run:
         self.check(rec, f"the words reached {target}'s MAIN as a turn", um, (um["text"][:120] if um else "no such user message"))
         if um:
             self.check(rec, "… as a voice turn", um["voice"], f"voice={um['voice']}")
-        root_said = "Omarchy-lab" if target == LAB else "Omarchy"
-        entry, onset, last, s = self.wait_spoken(r["t1"], rf"{root_said} got it", 40 if um else 4)
+        entry, onset, last, s = self.wait_spoken(r["t1"], self.reply_rx(target), (90 if self.a.real_upstream else 40) if um else 4)
         heard = self.hear(rec["step"], onset - 300, last + 400) if onset else ""
         line = (entry or {}).get("text", "")
         rec["evidence"].update({"user_msg": um and um["text"][:300], "reply_said": line, "heard": heard,
@@ -619,12 +624,14 @@ class Run:
 
     def s4(self, rec):
         # two replies on home while the owner is on lab: typed from another device
+        t_notes = now_ms()
         for q in ("Note one for later.", "Note two for later."):
             self.hb.req("POST", f"/session/{self.home_main}/message", {"parts": [{"type": "text", "text": q}]}, timeout=60)
         end = time.time() + 30
         done = []
         while time.time() < end:
-            done = [m for m in self.messages(self.hb, self.home_main) if m["role"] == "assistant" and m["completed"] and "Note" in m["text"]]
+            done = [m for m in self.messages(self.hb, self.home_main) if m["role"] == "assistant" and m["completed"] and m["text"]
+                    and m["created"] >= t_notes and not m["meta"].get("switch_line")]
             if len(done) >= 2:
                 break
             time.sleep(0.5)
