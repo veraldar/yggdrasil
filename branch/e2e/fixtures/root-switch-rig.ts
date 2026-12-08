@@ -33,7 +33,14 @@ const WORDS: Record<string, string> = {
 };
 
 /** what C3 answers for one session: after `delay` ms, `status`; a 200 appends `line` to that MAIN */
-export type LinePlan = { delay: number; status: number; line: string; fallback?: boolean };
+export type LinePlan = {
+  delay: number;
+  status: number;
+  line: string;
+  fallback?: boolean;
+  /** a refusal's body (B2: an older root → 502 {root_status: 404}; a dead root → 502 without it) */
+  body?: Record<string, unknown>;
+};
 export type LineAsk = { sid: string; body: Record<string, unknown>; at: number; id?: string };
 
 let n = 0;
@@ -139,7 +146,8 @@ export async function standInHome() {
             line: `${WORDS[sid]} here. Anything for me?`,
           };
           setTimeout(() => {
-            if (plan.status !== 200) return json(plan.status, { error: `stand-in ${plan.status}` });
+            if (plan.status !== 200)
+              return json(plan.status, plan.body ?? { error: `stand-in ${plan.status}` });
             const after = typeof body.heard_after === 'number' ? body.heard_after : 0;
             const waiting = msgs[sid].filter(
               (x) => x.info.role === 'assistant' && x.info.time.created > after
@@ -237,7 +245,14 @@ export async function switchAgent(
       const w = window as unknown as { __room: unknown; __calls: AgentCall[]; __seen: string[] };
       w.__calls = [];
       w.__seen = [];
-      for (const method of ['expect_yes', 'deck_state', 'ptt_begin', 'ptt_abort', 'commit_turn']) {
+      for (const method of [
+        'expect_yes',
+        'phone_mode',
+        'deck_state',
+        'ptt_begin',
+        'ptt_abort',
+        'commit_turn',
+      ]) {
         r.localParticipant.registerRpcMethod(method, async (d) => {
           w.__calls.push({ method, payload: d.payload, at: Date.now(), from: d.callerIdentity });
           return 'ok';

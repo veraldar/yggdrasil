@@ -17,7 +17,7 @@ import { privateLiveKit, serveApp, touchTap } from './fixtures/visibility-rig';
  *   RS-1  switch → the URL moves, NO reload, hands-free still on, a new room, the line asked at once
  *         and said once (mood tag never spoken), old replies not read, C2 then:"send" after it
  *   RS-2  C3 slow → the phone's fallback at ~1.5 s; the late line is never said
- *   RS-3  C3 404 (an old root) → the fallback at once
+ *   RS-3  C3 refused by an older root (502 root_status:404) → the fallback at once
  *   RS-4  already there → "You're already with Thor.", no jump, no C3
  *   RS-5  a root that is off → the notice, no jump, hands-free goes on
  *   RS-6  switch_dropped → the notice + C2 then:"switch" back home
@@ -30,6 +30,10 @@ import { privateLiveKit, serveApp, touchTap } from './fixtures/visibility-rig';
  *   RS-11 the reconnect is slow: a line that lands at 1.7 s (after 1.5 s, before the room) is said
  *   RS-12 held mic, keyboard mode (B1: C1 after commit_turn "ok"): an off root → the notice and the
  *         held turn's "working…" undone at once; thor → the jump, the line said, no C2
+ *   RS-13 C3 says the root is dead (502 without root_status — home's flag lagged): back to MAIN's
+ *         page, "Thor isn't answering — you're still on omarchy." said there, hands-free on
+ *   RS-14 the same from the roots bar: back to the home screen, the notice said there
+ * C5 (phone_mode): every fresh room's agent hears the mode (RS-1, RS-8: free; RS-12: text).
  * Needs SV_LK_* (sim/acceptance/root-switch-app-e2e.sh starts the private LiveKit); else skipped.
  */
 const LK = privateLiveKit();
@@ -209,6 +213,15 @@ test('RS-1: switch to thor — the page moves without a reload, hands-free on, t
   await expect(
     page.locator(`[data-mid="${home.asked[0].id}"] [data-testid="switch-line"]`)
   ).toHaveText('· said at the switch', { timeout: 10_000 });
+  // C5: thor's agent knows hands-free is on (a fresh room)
+  await expect
+    .poll(
+      async () => (await agents['main-thor'].calls('phone_mode')).map((c) => JSON.parse(c.payload)),
+      {
+        timeout: 10_000,
+      }
+    )
+    .toContainEqual({ mode: 'free' });
   // after the line, a bare yes/no goes to thor's MAIN (C2)
   await expect
     .poll(
@@ -253,10 +266,16 @@ test('RS-2: C3 slow → the phone says its fallback at ~1.5 s; the late line is 
   await diag(page, 'RS-2');
 });
 
-test('RS-3: C3 404 (an old root) → the fallback, without waiting out the budget', async ({
+test('RS-3: C3 refused by an older root → the fallback, without waiting out the budget', async ({
   page,
 }) => {
-  home.lines[PROXY.thor] = { delay: 20, status: 404, line: '' };
+  // B2: an older root's 404 comes back from home as 502 {root_status: 404} — the root answered
+  home.lines[PROXY.thor] = {
+    delay: 20,
+    status: 502,
+    line: '',
+    body: { error: 'root thor: 404 Not Found', root_status: 404 },
+  };
   const said = await phone(page);
   await enterHandsFree(page, '/session/main', HOME, 'main');
   const t0 = Date.now();
@@ -265,7 +284,8 @@ test('RS-3: C3 404 (an old root) → the fallback, without waiting out the budge
   await expect
     .poll(() => said.map((s) => s.text), { timeout: 8_000 })
     .toEqual(['Thor ici. Quelque chose pour moi ?']);
-  console.log(`RS-3: fallback said +${said[0].at - t0} ms (C3 404)`);
+  console.log(`RS-3: fallback said +${said[0].at - t0} ms (C3 502 root_status 404)`);
+  expect(page.url()).toContain('/session/main-thor'); // an older root is alive: no way back
   await expect(page.getByTestId('free-phase')).toBeVisible();
   await diag(page, 'RS-3');
 });
@@ -365,6 +385,7 @@ test("RS-8: the roots bar (front page) → thor's page opens, still hands-free",
   await expect(page.getByTestId('roots-hit')).toBeVisible();
   await page.evaluate(() => ((window as unknown as { __rsMarker: string }).__rsMarker = 'kept'));
   const before = await marker(page);
+  const t8 = Date.now();
   // hold the roots: hands-free with MAIN on the spot
   const b = (await page.getByTestId('roots-hit').boundingBox())!;
   await page.mouse.move(b.x + b.width * 0.4, b.y + b.height * 0.55);
@@ -386,6 +407,13 @@ test("RS-8: the roots bar (front page) → thor's page opens, still hands-free",
   await expect.poll(() => agents['main-thor'].phoneMic(), { timeout: 15_000 }).toBe(true);
   await expect.poll(() => spoken(said, 'Want a summary').length, { timeout: 10_000 }).toBe(1);
   expect(home.asked.map((a) => [a.sid, a.body.from])).toEqual([[PROXY.thor, 'omarchy']]);
+  // C5: the roots told MAIN's agent "free" at the hold; thor's fresh room hears "free" too
+  const modes = async (room: string) =>
+    (await agents[room].calls('phone_mode'))
+      .filter((c) => c.at >= t8)
+      .map((c) => JSON.parse(c.payload));
+  expect(await modes('main')).toContainEqual({ mode: 'free' });
+  await expect.poll(() => modes('main-thor'), { timeout: 10_000 }).toContainEqual({ mode: 'free' });
   await diag(page, 'RS-8');
 });
 
@@ -517,5 +545,71 @@ test('RS-12: held mic, keyboard mode — an off root undoes the held turn at onc
   await page.waitForTimeout(2_000);
   expect((await agents['main-thor'].calls('expect_yes')).filter((c) => c.at >= t0)).toHaveLength(0);
   await expect(page.getByTestId('free-phase')).toHaveCount(0);
+  // C5: thor's fresh room hears "text" — a held mic, not hands-free
+  const modes = (await agents['main-thor'].calls('phone_mode'))
+    .filter((c) => c.at >= t0)
+    .map((c) => JSON.parse(c.payload));
+  expect(modes).toContainEqual({ mode: 'text' });
+  expect(modes).not.toContainEqual({ mode: 'free' });
   await diag(page, 'RS-12');
+});
+
+test("RS-13: C3 says thor is dead — back to MAIN's page, the notice said there, hands-free on", async ({
+  page,
+}) => {
+  // home's /root still says reachable (its flag lags ~30 s); C3: 502 WITHOUT root_status
+  home.lines[PROXY.thor] = {
+    delay: 300,
+    status: 502,
+    line: '',
+    body: { error: 'thor is not answering' },
+  };
+  const said = await phone(page);
+  await enterHandsFree(page, '/session/main', HOME, 'main');
+  const before = await marker(page);
+  expect(await agents.main.command(sw('thor', 'switch to thor'))).toBe('ok');
+  await page.waitForURL(/\/session\/main-thor\?id=/, { timeout: 5_000 });
+  await page.waitForURL(/\/session\/main$/, { timeout: 5_000 }); // back where the owner was
+  await expect
+    .poll(() => said.map((s) => s.text), { timeout: 8_000 })
+    .toEqual(["Thor isn't answering — you're still on omarchy."]);
+  await expect(page.getByTestId('switch-note')).toHaveText("thor isn't answering · still here");
+  expect(await marker(page)).toEqual(before); // still no reload
+  await expect(page.getByTestId('free-phase')).toBeVisible({ timeout: 10_000 });
+  await expect.poll(() => agents.main.phoneMic(), { timeout: 15_000 }).toBe(true);
+  await page.waitForTimeout(2_000);
+  expect(spoken(said, 'Anything for me')).toHaveLength(0); // no fallback for a dead root
+  expect(said).toHaveLength(1);
+  await diag(page, 'RS-13');
+});
+
+test('RS-14: a dead root from the roots bar — back to the home screen, the notice said there', async ({
+  page,
+}) => {
+  home.lines[PROXY.thor] = {
+    delay: 300,
+    status: 503,
+    line: '',
+    body: { error: 'thor is not answering' },
+  };
+  const said = await phone(page);
+  await page.goto(`${app.base}/roots/omarchy`);
+  await expect(page.getByTestId('roots-hit')).toBeVisible({ timeout: 20_000 });
+  await page.evaluate(() => ((window as unknown as { __rsMarker: string }).__rsMarker = 'kept'));
+  const before = await marker(page);
+  const b = (await page.getByTestId('roots-hit').boundingBox())!;
+  await page.mouse.move(b.x + b.width * 0.4, b.y + b.height * 0.55);
+  await page.mouse.down();
+  await expect(page.getByTestId('root-main')).toHaveAttribute('data-phase', 'talk', {
+    timeout: 25_000,
+  });
+  await page.mouse.up();
+  expect(await agents.main.command(sw('thor', 'switch to thor'))).toBe('ok');
+  await page.waitForURL(/\/session\/main-thor\?id=/, { timeout: 8_000 });
+  await page.waitForURL(/\/roots\/omarchy$/, { timeout: 8_000 });
+  await expect
+    .poll(() => said.map((s) => s.text), { timeout: 8_000 })
+    .toEqual(["Thor isn't answering — you're still on omarchy."]);
+  await expect(page.getByTestId('roots-say')).toContainText("thor isn't answering · still here");
+  expect(await marker(page)).toEqual(before);
 });

@@ -28,14 +28,40 @@ const { markHeard } = await import('./heard.ts');
 const TREE = {
   home: { name: 'omarchy', main: 'ses_home_main' },
   roots: [
-    { id: 'thor', name: 'thor', reachable: true, main: 'ses_thor_main', main_proxy: 'ses_proxy_thor' },
+    {
+      id: 'thor',
+      name: 'thor',
+      reachable: true,
+      main: 'ses_thor_main',
+      main_proxy: 'ses_proxy_thor',
+    },
     { id: 'hub', name: 'hub', reachable: true, main: 'ses_hub_main', main_proxy: 'ses_proxy_hub' },
-    { id: 'loki', name: 'loki', reachable: false, main: 'ses_loki_main', main_proxy: 'ses_proxy_loki' },
-    { id: 'omarchy-lab', name: 'omarchy-lab', reachable: true, main: 'ses_lab_main', main_proxy: null },
+    {
+      id: 'loki',
+      name: 'loki',
+      reachable: false,
+      main: 'ses_loki_main',
+      main_proxy: 'ses_proxy_loki',
+    },
+    {
+      id: 'omarchy-lab',
+      name: 'omarchy-lab',
+      reachable: true,
+      main: 'ses_lab_main',
+      main_proxy: null,
+    },
     { id: 'debian-box', name: 'debian-box', reachable: true, main: null, main_proxy: null },
   ],
 };
-const cmd = (root, o = {}) => ({ cmd: 'switch', root, home: false, reachable: true, heard: `switch to ${root}`, lang: 'en', ...o });
+const cmd = (root, o = {}) => ({
+  cmd: 'switch',
+  root,
+  home: false,
+  reachable: true,
+  heard: `switch to ${root}`,
+  lang: 'en',
+  ...o,
+});
 const ON_MAIN = { slug: 'main', pin: 'ses_home_main' };
 const ON_THOR = { slug: 'main-thor', pin: 'ses_proxy_thor' };
 
@@ -46,8 +72,22 @@ beforeEach(() => {
 
 test('C1 parse: a switch keeps its fields, anything else is no switch', () => {
   assert.deepEqual(
-    S.parseSwitch({ cmd: 'switch', root: 'thor', home: false, reachable: true, heard: ' switch  to tour ', lang: 'en' }),
-    { cmd: 'switch', root: 'thor', home: false, reachable: true, heard: 'switch to tour', lang: 'en' }
+    S.parseSwitch({
+      cmd: 'switch',
+      root: 'thor',
+      home: false,
+      reachable: true,
+      heard: ' switch  to tour ',
+      lang: 'en',
+    }),
+    {
+      cmd: 'switch',
+      root: 'thor',
+      home: false,
+      reachable: true,
+      heard: 'switch to tour',
+      lang: 'en',
+    }
   );
   assert.equal(S.parseSwitch({ cmd: 'switch_dropped', root: 'thor', lang: 'fr' }).lang, 'fr');
   assert.equal(S.parseSwitch({ cmd: 'switch_dropped', root: 'thor' }).reachable, true);
@@ -60,16 +100,29 @@ test('C1 parse: a switch keeps its fields, anything else is no switch', () => {
 
 test('resolution: home = MAIN page; a root = its MAIN proxy page, as the roots page opens it', () => {
   assert.deepEqual(S.resolveTarget(cmd('omarchy', { home: true }), TREE), {
-    root: 'omarchy', home: true, slug: 'main', id: 'ses_home_main', href: '/session/main', reachable: true,
+    root: 'omarchy',
+    home: true,
+    slug: 'main',
+    id: 'ses_home_main',
+    href: '/session/main',
+    reachable: true,
   });
   // "main"/"home"/"back" reach the phone as the home root's name with home:true (C1)
   assert.equal(S.resolveTarget(cmd('omarchy'), TREE).home, true, 'the home name alone is home');
   assert.deepEqual(S.resolveTarget(cmd('thor'), TREE), {
-    root: 'thor', home: false, slug: 'main-thor', id: 'ses_proxy_thor',
-    href: '/session/main-thor?id=ses_proxy_thor', reachable: true,
+    root: 'thor',
+    home: false,
+    slug: 'main-thor',
+    id: 'ses_proxy_thor',
+    href: '/session/main-thor?id=ses_proxy_thor',
+    reachable: true,
   });
   assert.equal(S.resolveTarget(cmd('Thor'), TREE).root, 'thor', 'case-blind');
-  assert.equal(S.resolveTarget(cmd('omarchy-lab'), TREE).adopt, 'ses_lab_main', 'no proxy yet: adopt its MAIN');
+  assert.equal(
+    S.resolveTarget(cmd('omarchy-lab'), TREE).adopt,
+    'ses_lab_main',
+    'no proxy yet: adopt its MAIN'
+  );
   assert.equal(S.resolveTarget(cmd('omarchy-lab'), TREE).slug, 'main-omarchy-lab');
   assert.equal(S.resolveTarget(cmd('nowhere'), TREE), null);
   // no roots data: home still resolves (C1 says home), a root does not
@@ -93,15 +146,21 @@ test('already there: no jump, "You\'re already with Thor."', () => {
   assert.equal(d.say, "You're already with Thor.");
   assert.deepEqual(d.note, { glyph: '→', text: '“switch to thor” · thor · already here' });
   assert.equal(S.decide(cmd('omarchy', { home: true }), TREE, ON_MAIN).kind, 'already');
-  assert.equal(S.decide(cmd('omarchy', { home: true, lang: 'fr' }), TREE, ON_MAIN).say, 'Tu es déjà avec Omarchy.');
+  assert.equal(
+    S.decide(cmd('omarchy', { home: true, lang: 'fr' }), TREE, ON_MAIN).say,
+    'Tu es déjà avec Omarchy.'
+  );
   // MAIN's page, any other root: a jump; another session (not MAIN): "main" jumps home
   assert.equal(S.decide(cmd('thor'), TREE, ON_MAIN).kind, 'jump');
-  assert.equal(S.decide(cmd('omarchy', { home: true }), TREE, { slug: 'build-x', pin: 'ses_x' }).kind, 'jump');
+  assert.equal(
+    S.decide(cmd('omarchy', { home: true }), TREE, { slug: 'build-x', pin: 'ses_x' }).kind,
+    'jump'
+  );
   // a proxy page pinned to ANOTHER session wearing the same slug is not thor's MAIN
   assert.equal(S.decide(cmd('thor'), TREE, { slug: 'main-thor', pin: 'ses_other' }).kind, 'jump');
 });
 
-test('not answering: C1 flag or the app\'s fresh data → no jump, the notice names where you stay', () => {
+test("not answering: C1 flag or the app's fresh data → no jump, the notice names where you stay", () => {
   const off = S.decide(cmd('loki'), TREE, ON_MAIN); // the app's data says off
   assert.equal(off.kind, 'unreachable');
   assert.equal(off.say, "Loki isn't answering — you're still on omarchy.");
@@ -109,8 +168,16 @@ test('not answering: C1 flag or the app\'s fresh data → no jump, the notice na
   const flag = S.decide(cmd('hub', { reachable: false }), TREE, ON_THOR); // C1's flag says off
   assert.equal(flag.kind, 'unreachable');
   assert.equal(flag.say, "Hub isn't answering — you're still on thor.");
-  assert.equal(S.decide(cmd('debian-box'), TREE, ON_MAIN).kind, 'unreachable', 'no MAIN to land on');
-  assert.equal(S.decide(cmd('thor'), null, ON_MAIN, 'omarchy').kind, 'unreachable', 'no roots data');
+  assert.equal(
+    S.decide(cmd('debian-box'), TREE, ON_MAIN).kind,
+    'unreachable',
+    'no MAIN to land on'
+  );
+  assert.equal(
+    S.decide(cmd('thor'), null, ON_MAIN, 'omarchy').kind,
+    'unreachable',
+    'no roots data'
+  );
   assert.equal(
     S.decide(cmd('loki', { lang: 'fr' }), TREE, ON_MAIN).say,
     'Loki ne répond pas — tu es toujours sur omarchy.'
@@ -170,24 +237,59 @@ function fakeC3(ms, status, body) {
   const f = (url, init) => {
     asked.push({ url, body: JSON.parse(init.body) });
     return new Promise((done) =>
-      setTimeout(() => done(new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })), ms)
+      setTimeout(
+        () =>
+          done(
+            new Response(JSON.stringify(body), {
+              status,
+              headers: { 'content-type': 'application/json' },
+            })
+          ),
+        ms
+      )
     );
   };
   return { f, asked };
 }
 
 test('the 1.5 s race: C3 in time → its line, said as written (mood tag kept for the tone)', async () => {
-  const { f } = fakeC3(200, 200, { line: '[calm] Thor here — two jobs running, both quiet. Want a summary?', root: 'thor', fallback: false, waiting: 2, id: 'msg_line1' });
+  const { f } = fakeC3(200, 200, {
+    line: '[calm] Thor here — two jobs running, both quiet. Want a summary?',
+    root: 'thor',
+    fallback: false,
+    waiting: 2,
+    id: 'msg_line1',
+  });
   const at = Date.now();
-  const l = await S.raceLine(S.askLine('ses_proxy_thor', { heard_after: null, lang: 'en', from: 'omarchy', heard: 'switch to tour', budget_ms: 1800 }, f), { root: 'thor', lang: 'en', at });
-  assert.deepEqual(l, { text: '[calm] Thor here — two jobs running, both quiet. Want a summary?', from: 'brain', fallback: false, id: 'msg_line1' });
+  const l = await S.raceLine(
+    S.askLine(
+      'ses_proxy_thor',
+      { heard_after: null, lang: 'en', from: 'omarchy', heard: 'switch to tour', budget_ms: 1800 },
+      f
+    ),
+    { root: 'thor', lang: 'en', at }
+  );
+  assert.deepEqual(l, {
+    text: '[calm] Thor here — two jobs running, both quiet. Want a summary?',
+    from: 'brain',
+    fallback: false,
+    id: 'msg_line1',
+  });
   assert.ok(Date.now() - at < 1_000, 'said as soon as it landed');
 });
 
-test('the 1.5 s race: C3 late → the phone\'s fallback at 1.5 s, not later', async () => {
-  const { f } = fakeC3(2_400, 200, { line: 'Thor here, finally?', fallback: false, id: 'msg_late' });
+test("the 1.5 s race: C3 late → the phone's fallback at 1.5 s, not later", async () => {
+  const { f } = fakeC3(2_400, 200, {
+    line: 'Thor here, finally?',
+    fallback: false,
+    id: 'msg_late',
+  });
   const at = Date.now();
-  const answer = S.askLine('ses_proxy_thor', { heard_after: null, lang: 'en', from: 'omarchy', heard: '', budget_ms: 1300 }, f);
+  const answer = S.askLine(
+    'ses_proxy_thor',
+    { heard_after: null, lang: 'en', from: 'omarchy', heard: '', budget_ms: 1300 },
+    f
+  );
   const l = await S.raceLine(answer, { root: 'thor', lang: 'en', at });
   const took = Date.now() - at;
   assert.deepEqual(l, { text: 'Thor here. Anything for me?', from: 'phone', fallback: true });
@@ -197,10 +299,21 @@ test('the 1.5 s race: C3 late → the phone\'s fallback at 1.5 s, not later', as
 });
 
 test('the window (lead 12-08): the room back late → a line at 1.7 s is still said', async () => {
-  const { f } = fakeC3(1_700, 200, { line: 'Thor. Markets closed, nothing moved. Shall I keep watching?', fallback: false, id: 'msg_17' });
+  const { f } = fakeC3(1_700, 200, {
+    line: 'Thor. Markets closed, nothing moved. Shall I keep watching?',
+    fallback: false,
+    id: 'msg_17',
+  });
   const at = Date.now();
   const ready = new Promise((r) => setTimeout(r, 1_850)); // the reconnect took 1.85 s
-  const l = await S.raceLine(S.askLine('ses_proxy_thor', { heard_after: null, lang: 'en', from: 'omarchy', heard: '', budget_ms: 1800 }, f), { root: 'thor', lang: 'en', at, ready });
+  const l = await S.raceLine(
+    S.askLine(
+      'ses_proxy_thor',
+      { heard_after: null, lang: 'en', from: 'omarchy', heard: '', budget_ms: 1800 },
+      f
+    ),
+    { root: 'thor', lang: 'en', at, ready }
+  );
   assert.equal(l.from, 'brain');
   assert.equal(l.id, 'msg_17');
 });
@@ -208,23 +321,37 @@ test('the window (lead 12-08): the room back late → a line at 1.7 s is still s
 test('the window: the room never back → the fallback at 2.0 s, never later', async () => {
   const { f } = fakeC3(2_600, 200, { line: 'Thor here, too late?', fallback: false, id: 'msg_26' });
   const at = Date.now();
-  const l = await S.raceLine(S.askLine('ses_proxy_thor', { heard_after: null, lang: 'en', from: 'omarchy', heard: '', budget_ms: 1800 }, f), { root: 'thor', lang: 'en', at, ready: new Promise(() => {}) });
+  const l = await S.raceLine(
+    S.askLine(
+      'ses_proxy_thor',
+      { heard_after: null, lang: 'en', from: 'omarchy', heard: '', budget_ms: 1800 },
+      f
+    ),
+    { root: 'thor', lang: 'en', at, ready: new Promise(() => {}) }
+  );
   const took = Date.now() - at;
   assert.equal(l.text, 'Thor here. Anything for me?');
   assert.ok(took >= 1_950 && took < 2_300, `fallback at the 2.0 s cap (took ${took} ms)`);
 });
 
-test('the window: the room back early → the fallback at 1.5 s (not the room\'s time, not 2.0 s)', async () => {
+test("the window: the room back early → the fallback at 1.5 s (not the room's time, not 2.0 s)", async () => {
   const { f } = fakeC3(2_600, 200, { line: 'late', fallback: false });
   const at = Date.now();
-  const l = await S.raceLine(S.askLine('x', { heard_after: null, lang: 'en', from: '', heard: '', budget_ms: 1800 }, f), { root: 'hub', lang: 'en', at, ready: Promise.resolve() });
+  const l = await S.raceLine(
+    S.askLine('x', { heard_after: null, lang: 'en', from: '', heard: '', budget_ms: 1800 }, f),
+    { root: 'hub', lang: 'en', at, ready: Promise.resolve() }
+  );
   const took = Date.now() - at;
   assert.equal(l.text, 'Hub here. Anything for me?');
   assert.ok(took >= 1_450 && took < 1_800, `took ${took} ms`);
 });
 
 test('startSwitch: the target page signals its room; the line waits for it within the window', async () => {
-  const { f } = fakeC3(1_650, 200, { line: 'Hub here — mirror in sync. Back to the build?', fallback: false, id: 'msg_hub' });
+  const { f } = fakeC3(1_650, 200, {
+    line: 'Hub here — mirror in sync. Back to the build?',
+    fallback: false,
+    id: 'msg_hub',
+  });
   const d = S.decide(cmd('hub'), TREE, ON_MAIN);
   const at = Date.now();
   const p = S.startSwitch(d.target, cmd('hub'), d.from, at, { fetch: f });
@@ -235,26 +362,59 @@ test('startSwitch: the target page signals its room; the line waits for it withi
 });
 
 test('the 1.5 s race: C3 404 (an old root) or a failure → the fallback at once', async () => {
-  for (const [status, body] of [[404, { error: 'not found' }], [503, { error: 'thor is not answering' }], [200, { line: '' }]]) {
+  for (const [status, body] of [
+    [404, { error: 'not found' }],
+    [502, { error: 'an older root', root_status: 404 }],
+    [504, { error: 'late' }],
+    [200, { line: '' }],
+  ]) {
     const { f } = fakeC3(30, status, body);
     const at = Date.now();
-    const l = await S.raceLine(S.askLine('ses_proxy_thor', { heard_after: null, lang: 'fr', from: 'omarchy', heard: '', budget_ms: 1300 }, f), { root: 'thor', lang: 'fr', at });
-    assert.deepEqual(l, { text: 'Thor ici. Quelque chose pour moi ?', from: 'phone', fallback: true }, `status ${status}`);
+    const l = await S.raceLine(
+      S.askLine(
+        'ses_proxy_thor',
+        { heard_after: null, lang: 'fr', from: 'omarchy', heard: '', budget_ms: 1300 },
+        f
+      ),
+      { root: 'thor', lang: 'fr', at }
+    );
+    assert.deepEqual(
+      l,
+      { text: 'Thor ici. Quelque chose pour moi ?', from: 'phone', fallback: true },
+      `status ${status}`
+    );
     assert.ok(Date.now() - at < 500, `no wait for the budget on ${status}`);
   }
-  const thrown = await S.raceLine(S.askLine('x', { heard_after: null, lang: 'en', from: '', heard: '', budget_ms: 1 }, () => Promise.reject(new TypeError('Failed to fetch'))), { root: 'hub', lang: 'en', at: Date.now() });
+  const thrown = await S.raceLine(
+    S.askLine('x', { heard_after: null, lang: 'en', from: '', heard: '', budget_ms: 1 }, () =>
+      Promise.reject(new TypeError('Failed to fetch'))
+    ),
+    { root: 'hub', lang: 'en', at: Date.now() }
+  );
   assert.equal(thrown.text, 'Hub here. Anything for me?');
 });
 
-test('startSwitch: C3 at once, heard_after = this device\'s watermark for the TARGET page', async () => {
+test("startSwitch: C3 at once, heard_after = this device's watermark for the TARGET page", async () => {
   markHeard('main-thor', 1_765_000_000_000);
   markHeard('main', 1_765_000_999_000); // another page's mark never leaks in
-  const { f, asked } = fakeC3(10, 200, { line: 'Thor. Markets closed, nothing moved. Shall I keep watching?', fallback: false, id: 'msg_l' });
+  const { f, asked } = fakeC3(10, 200, {
+    line: 'Thor. Markets closed, nothing moved. Shall I keep watching?',
+    fallback: false,
+    id: 'msg_l',
+  });
   const d = S.decide(cmd('thor', { heard: 'switch to tour' }), TREE, ON_MAIN);
-  const p = S.startSwitch(d.target, cmd('thor', { heard: 'switch to tour' }), d.from, Date.now(), { fetch: f });
+  const p = S.startSwitch(d.target, cmd('thor', { heard: 'switch to tour' }), d.from, Date.now(), {
+    fetch: f,
+  });
   assert.equal(asked.length, 1, 'asked before any navigation');
   assert.equal(asked[0].url, '/api/session/ses_proxy_thor/switch-line');
-  assert.deepEqual(asked[0].body, { heard_after: 1_765_000_000_000, lang: 'en', from: 'omarchy', heard: 'switch to tour', budget_ms: 1800 });
+  assert.deepEqual(asked[0].body, {
+    heard_after: 1_765_000_000_000,
+    lang: 'en',
+    from: 'omarchy',
+    heard: 'switch to tour',
+    budget_ms: 1800,
+  });
   assert.equal(p.heardBefore, 1_765_000_000_000);
   assert.equal((await p.line).id, 'msg_l');
   // never heard anything there: null, not 0
@@ -273,10 +433,18 @@ test('pending: only the page the switch landed on takes it, once, and not foreve
   const d = S.decide(cmd('thor'), TREE, ON_MAIN);
   const p = S.startSwitch(d.target, cmd('thor'), d.from, Date.now(), { fetch: f });
   assert.equal(S.pendingFor('main', ''), null, 'not the page it left');
-  assert.equal(S.pendingFor('main-thor', 'ses_other'), null, 'not another session wearing the slug');
+  assert.equal(
+    S.pendingFor('main-thor', 'ses_other'),
+    null,
+    'not another session wearing the slug'
+  );
   assert.equal(S.pendingFor('main-thor', 'ses_proxy_thor'), p);
   assert.equal(S.pendingFor('main-thor', ''), p, 'pin not known yet: the slug decides');
-  assert.equal(S.pendingFor('main-thor', 'ses_proxy_thor', Date.now() + 31_000), null, 'stale after 30 s');
+  assert.equal(
+    S.pendingFor('main-thor', 'ses_proxy_thor', Date.now() + 31_000),
+    null,
+    'stale after 30 s'
+  );
   const q = S.startSwitch(d.target, cmd('thor'), d.from, Date.now(), { fetch: f });
   S.clearPending(p); // an older switch's page cannot clear the newer one
   assert.equal(S.pendingFor('main-thor'), q);
@@ -303,7 +471,11 @@ test('roots data: fresh for 15 s, one request at a time, the last good copy kept
   assert.equal(calls, 1, 'fresh: no request');
   t += 10_000;
   fail = true;
-  assert.equal((await S.rootsTree(15_000, f, now)).home.name, 'omarchy', 'a failure keeps the last copy');
+  assert.equal(
+    (await S.rootsTree(15_000, f, now)).home.name,
+    'omarchy',
+    'a failure keeps the last copy'
+  );
   assert.equal(calls, 2);
 });
 
@@ -311,7 +483,11 @@ test('the note under the dock: shown, then gone', async () => {
   const seen = [];
   const off = S.subscribeNote(() => seen.push(S.getNote()));
   S.showNote({ glyph: '→', text: '“switch to tour” · thor' }, 60);
-  assert.deepEqual(S.getNote(), { glyph: '→', text: '“switch to tour” · thor', until: S.getNote().until });
+  assert.deepEqual(S.getNote(), {
+    glyph: '→',
+    text: '“switch to tour” · thor',
+    until: S.getNote().until,
+  });
   await new Promise((r) => setTimeout(r, 120));
   assert.equal(S.getNote(), null);
   assert.equal(seen.length, 2);
@@ -338,4 +514,71 @@ test('afterSpeech: waits for the deck to go quiet; nothing to say → nothing to
   const at = Date.now();
   await S.afterSpeech(() => ({ phase }), sub);
   assert.ok(Date.now() - at < 2_000);
+});
+
+test('C3 dead-root rule: 502/503 without root_status = the root is dead; 404-root / 504 / 400 = fallback', async () => {
+  const at = Date.now();
+  const race = (status, body, o = {}) =>
+    S.raceLine(
+      S.askLine(
+        'ses_proxy_thor',
+        { heard_after: null, lang: 'en', from: 'omarchy', heard: '', budget_ms: 1800 },
+        fakeC3(20, status, body).f
+      ),
+      { root: 'thor', lang: 'en', at, from: 'omarchy', ...o }
+    );
+  assert.deepEqual(await race(502, { error: 'thor is not answering' }), {
+    text: "Thor isn't answering — you're still on omarchy.",
+    from: 'phone',
+    fallback: true,
+    dead: true,
+  });
+  assert.equal((await race(503, { error: 'x' })).dead, true);
+  assert.equal(
+    (await race(503, { error: 'x' }, { lang: 'fr' })).text,
+    'Thor ne répond pas — tu es toujours sur omarchy.'
+  );
+  for (const [status, body] of [
+    [502, { error: 'old root', root_status: 404 }],
+    [504, { error: 'late' }],
+    [400, { error: 'not a MAIN' }],
+    [404, {}],
+  ]) {
+    const l = await race(status, body);
+    assert.equal(l.dead, undefined, `${status} ${JSON.stringify(body)}`);
+    assert.equal(l.text, 'Thor here. Anything for me?');
+  }
+});
+
+test('dead root: never for home (switch to main); the back notice goes to the page the owner left', async () => {
+  const home = S.decide(cmd('omarchy', { home: true }), TREE, ON_THOR);
+  const ph = S.startSwitch(home.target, cmd('omarchy', { home: true }), home.from, Date.now(), {
+    fetch: fakeC3(10, 502, { error: 'x' }).f,
+  });
+  const lh = await ph.line;
+  assert.equal(lh.dead, undefined, 'home is never "dead": the fallback');
+  assert.equal(lh.text, 'Omarchy here. Anything for me?');
+
+  const d = S.decide(cmd('thor'), TREE, ON_MAIN);
+  const back = { path: '/session/main', slug: 'main', pin: 'ses_home_main' };
+  const p = S.startSwitch(d.target, cmd('thor'), d.from, Date.now(), {
+    fetch: fakeC3(10, 502, { error: 'x' }).f,
+    back,
+  });
+  assert.equal((await p.line).dead, true);
+  assert.deepEqual(S.goBackNotice(p, "Thor isn't answering — you're still on omarchy."), back);
+  assert.equal(
+    S.takeBackNotice({ slug: 'main-thor', pin: 'ses_proxy_thor', path: '/session/main-thor' }),
+    null,
+    'not the dead page'
+  );
+  const bn = S.takeBackNotice({ slug: 'main', pin: 'ses_home_main', path: '/session/main' });
+  assert.equal(bn.text, "Thor isn't answering — you're still on omarchy.");
+  assert.deepEqual(bn.note, { glyph: '×', text: "thor isn't answering · still here" });
+  assert.equal(S.takeBackNotice({ slug: 'main' }), null, 'once');
+  // the roots bar's home screen (no slug): matched by path; stale after 15 s
+  S.goBackNotice({ ...p, back: { path: '/roots/omarchy' } }, 'x');
+  assert.equal(S.takeBackNotice({ path: '/roots/omarchy' }, Date.now() + 16_000), null);
+  S.goBackNotice({ ...p, back: { path: '/roots/omarchy' } }, 'x');
+  assert.equal(S.takeBackNotice({ path: '/roots/omarchy' }).text, 'x');
 });
