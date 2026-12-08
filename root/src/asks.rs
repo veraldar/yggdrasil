@@ -432,7 +432,7 @@ mod tests {
             sess(
                 Value::Null,
                 vec![
-                    umsg("k1", "where are we?", t, json!({ "key": "116fe5f48d8d4c3b8a873b1bbd417f3c" })),
+                    umsg("k1", "where are we?", t, json!({ "key": "5e9d1a7c0b3f4e2a8d6c9b1f0e7a3d24" })),
                     umsg("v1", "what is the lead doing", t + 1, json!({ "digest": "x" })),
                     umsg("p1", "go on", t + 2, json!({ "person": "owner" })),
                     umsg("x1", "ASK from thor's claude-install build session (raspi2).", t + 3, json!({ "digest": "x" })),

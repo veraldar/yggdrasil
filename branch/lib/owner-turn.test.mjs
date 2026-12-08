@@ -19,7 +19,7 @@ const FIX_RELAY = { role: 'user', time: { created: 1796108380000 }, meta: { dige
 // a lead's own self-wake timer (no meta, no digest)
 const SELF_WAKE = { role: 'user', time: { created: 1796598609000 } };
 // #5245 16:48:36Z — the owner's report of the bug, sent from the phone (its send key)
-const OWNER_PHONE = { role: 'user', time: { created: 1796748516000 }, meta: { key: '116fe5f48d8d4c3b8a873b1bbd417f3c' } };
+const OWNER_PHONE = { role: 'user', time: { created: 1796748516000 }, meta: { key: '5e9d1a7c0b3f4e2a8d6c9b1f0e7a3d24' } };
 // #5222 16:25:39Z — the owner, hands-free
 const OWNER_VOICE = { role: 'user', modality: 'voice', time: { created: 1796747139000 }, meta: { digest: '…' } };
 // the owner through another root's relay (main.rs post_message's proxy branch)
