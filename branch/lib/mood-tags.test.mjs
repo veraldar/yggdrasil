@@ -26,7 +26,7 @@ test('mood table', () => {
 });
 
 test('unknown brackets stay plain text; tags in code are never read', () => {
-  const t = `see [excited] and [1] here, \`[proud]\` inline\n\`\`\`\n[happy] fenced\n\`\`\`\nend`;
+  const t = `see [wistful] and [1] here, [sic] [x] [link](https://a.b) [happy](https://c.d) [happy][ref] \`[proud]\` inline\n\`\`\`\n[happy] fenced\n\`\`\`\nend`;
   const p = parseMoodTags(t);
   assert.equal(p.display, t);
   assert.equal(p.segments.length, 1);

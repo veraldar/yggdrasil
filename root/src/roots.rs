@@ -1792,12 +1792,15 @@ mod tests {
         let user_msgs = |lab: &AppState| -> Vec<Value> {
             lab.sessions.lock().unwrap()[&lab_main].messages.iter().filter(|m| m["info"]["role"] == "user").cloned().collect()
         };
-        // the owner, from the phone: through home's proxy, async
-        let mut q = HashMap::new();
-        q.insert("async".to_string(), "1".to_string());
-        let body: crate::PostMessage = serde_json::from_value(json!({ "parts": [{ "type": "text", "text": "what machine are you on" }] })).unwrap();
-        let r = crate::post_message(State(home.clone()), Path(p.clone()), axum::extract::Query(q), HeaderMap::new(), Json(body)).await;
-        assert_eq!(r.status(), StatusCode::OK);
+        // the owner, from the phone: through home's proxy, async, with the app's send key (lib/oc-forward.ts)
+        let post = |text: &str, meta: Value| {
+            let (home, p) = (home.clone(), p.clone());
+            let mut q = HashMap::new();
+            q.insert("async".to_string(), "1".to_string());
+            let body: crate::PostMessage = serde_json::from_value(json!({ "parts": [{ "type": "text", "text": text }], "meta": meta })).unwrap();
+            async move { crate::post_message(State(home), Path(p), axum::extract::Query(q), HeaderMap::new(), Json(body)).await.status() }
+        };
+        assert_eq!(post("what machine are you on", json!({ "key": "b2d67b5f5c4f42e49d5ef0001cac2dce" })).await, StatusCode::OK);
         for _ in 0..50 {
             if !user_msgs(&lab).is_empty() {
                 break;
@@ -1807,6 +1810,17 @@ mod tests {
         let owner = user_msgs(&lab);
         assert_eq!(owner.len(), 1);
         assert!(owner[0]["info"]["meta"]["from"].is_null(), "an owner turn: {}", owner[0]);
+        // a script's bare post through the same proxy is no owner turn there (12-08 16:31): it
+        // names the root it came from
+        assert_eq!(post("[self-wake] timer", json!({})).await, StatusCode::OK);
+        for _ in 0..50 {
+            if user_msgs(&lab).len() >= 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let bare = user_msgs(&lab).last().unwrap()["info"]["meta"]["from"].clone();
+        assert!(bare["root"].is_string() && bare["session"] == "", "a bare post, named by its root: {bare}");
         // home's MAIN asks it: a turn with its sender, the proxy it came through and the hop count
         let out = tree::run(&home, &home_main, "session_send", &json!({ "id": p, "message": "what are you busy with" })).await;
         assert!(out.ok, "{}", out.output);

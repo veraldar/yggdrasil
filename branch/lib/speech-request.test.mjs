@@ -28,7 +28,7 @@ test('several tags, any case: none reaches the voice', () => {
 
 test('no tag: text as before; code and unknown brackets are spoken as text', () => {
   assert.equal(buildSpeechRequest('Just a plain reply with [a link](http://x) and `code`.').text, 'Just a plain reply with a link and code.');
-  assert.equal(buildSpeechRequest('use `[proud]` and [excited] here').text, 'use [proud] and [excited] here');
+  assert.equal(buildSpeechRequest('use `[proud]` and [wistful] here').text, 'use [proud] and [wistful] here');
 });
 
 test('the 4000-character cap holds', () => {

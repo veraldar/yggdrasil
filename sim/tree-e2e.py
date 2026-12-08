@@ -32,7 +32,7 @@ port N+5 (default 18336) over the home brain — runs the visibility checks (at 
 visibility: boot, MAIN, then only those).
 """
 import argparse
-import hashlib, random, signal, string
+import hashlib, random, signal, string, uuid
 import time, json, os, shutil, subprocess, sys, tempfile, time, urllib.request, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -518,7 +518,9 @@ def main():
             check("no switch to coordinator for a non-MAIN session", False, "accepted")
         except urllib.error.HTTPError as e:
             check("no switch to coordinator for a non-MAIN session", e.code == 400, e.code)
-        say = lambda text: req(HOME_PORT, "POST", f"/session/{main_id}/message", {"parts": [{"type": "text", "text": text}]}, 60)
+        # the owner, as the phone sends it: with the app's send key (12-08: a post with no owner mark
+        # is a script's — never "(you)", never an owner ask; lib/owner-turn.ts, asks.rs)
+        say = lambda text: req(HOME_PORT, "POST", f"/session/{main_id}/message", {"parts": [{"type": "text", "text": text}], "meta": {"key": uuid.uuid4().hex}}, 60)
         if a.app:
             # the app under test over the home brain (tailnet mode: loopback, no device gate)
             os.makedirs(os.path.join(tmp, "app-artifacts"), exist_ok=True)
