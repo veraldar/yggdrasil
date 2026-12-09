@@ -1171,7 +1171,9 @@ PY
       ok "pty --rejoin -y with unset VOICE_ENABLED takes default Y (VOICE_ENABLED=1, not 'no terminal')"
     else bad "pty --rejoin -y voice: rc=$rc VOICE_ENABLED='$(cget "$C/d5" VOICE_ENABLED)' — $(tail -5 "$C/y5b.log" | tr '\n' ' ')"; fi
 
-    # 4b. --rejoin WITHOUT -y under piped stdin + /dev/tty prompts via /dev/tty (does not die with exit 64)
+    # 4b. --rejoin WITHOUT -y under piped stdin + /dev/tty when VOICE_ENABLED is unset:
+    #     prompts BOTH "rejoin? [y/N]" AND "Install voice? [Y/n]:" via /dev/tty!
+    sed -i 's/^VOICE_ENABLED=.*/VOICE_ENABLED=/' "$C/d5/root.conf"
     python3 - "$C/rel-new/root/install/root.sh" "$C/d5" "$C/home" "$C/y5c.log" <<'PY'
 import os, pty, re, select, sys, time
 root_sh, d, home, logp = sys.argv[1:5]
@@ -1180,8 +1182,8 @@ env.update(HOME=home, XDG_CONFIG_HOME=home + "/.config", XDG_DATA_HOME=home + "/
            YGG_ROOT_APP_WAIT="20", RPU_LINK="up 0.3", YGG_ROOT_LINK_WAIT="30")
 pid, fd = pty.fork()
 if pid == 0:
-    os.execvpe("bash", ["bash", "-c", 'printf "" | exec bash "$1" --dir "$2" --rejoin --no-voice', "x", root_sh, d], env)
-buf, sent, t0 = b"", False, time.time()
+    os.execvpe("bash", ["bash", "-c", 'printf "" | exec bash "$1" --dir "$2" --rejoin', "x", root_sh, d], env)
+buf, sent_rejoin, sent_voice, t0 = b"", False, False, time.time()
 while time.time() - t0 < 120:
     r, _, _ = select.select([fd], [], [], 0.5)
     if r:
@@ -1190,16 +1192,18 @@ while time.time() - t0 < 120:
         if not chunk: break
         buf += chunk
         txt = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", buf.decode(errors="replace")).replace("\r", "")
-        if not sent and re.search(r"rejoin\? \[y/N\] $", txt[-200:]):
-            time.sleep(0.15); os.write(fd, b"y\n"); sent = True
+        if not sent_rejoin and re.search(r"rejoin\? \[y/N\] $", txt[-200:]):
+            time.sleep(0.15); os.write(fd, b"y\n"); sent_rejoin = True
+        elif sent_rejoin and not sent_voice and re.search(r"Install voice\? \[Y/n\]: $", txt[-200:]):
+            time.sleep(0.15); os.write(fd, b"n\n"); sent_voice = True
 _, st = os.waitpid(pid, 0)
 open(logp, "wb").write(buf)
-sys.exit(os.waitstatus_to_exitcode(st) if sent else 99)
+sys.exit(os.waitstatus_to_exitcode(st) if (sent_rejoin and sent_voice) else 99)
 PY
     rc=$?
     if [ $rc = 0 ] && [ "$(cget "$C/d5" VOICE_ENABLED)" = 0 ]; then
-      ok "pty piped --rejoin (no -y) asks via /dev/tty and succeeds"
-    else bad "pty piped --rejoin: rc=$rc (99 = never prompted) — $(tail -5 "$C/y5c.log" | tr '\n' ' ')"; fi
+      ok "pty piped --rejoin (no -y) asks both rejoin and Install voice? via /dev/tty and succeeds"
+    else bad "pty piped --rejoin: rc=$rc (99 = missed prompt) — $(tail -5 "$C/y5c.log" | tr '\n' ' ')"; fi
 
     # 4c. Failing `uv` during agent install does NOT abort root.sh under set -e: brain & app still run, voice left off
     mkdir -p "$C/baduv"; printf '#!/bin/sh\nexit 1\n' >"$C/baduv/uv"; chmod 755 "$C/baduv/uv"

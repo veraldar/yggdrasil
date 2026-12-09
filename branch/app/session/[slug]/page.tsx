@@ -416,6 +416,7 @@ export default function SessionView({
   // box, no fix offer, no retry
   const [voiceNa, setVoiceNa] = useState(() => !!voiceOff());
   const [voiceNaNote, setVoiceNaNote] = useState(false);
+  const [voiceNaTick, setVoiceNaTick] = useState(0);
   const [error, setError] = useState('');
   const [attachments, setAttachments] = useState<Attach[]>([]);
   // the same list, current between renders (picks and uploads finish out of step)
@@ -1574,8 +1575,10 @@ export default function SessionView({
   /** a voice control was touched where voice cannot work: the one calm line
    *  (no error box, no fix offer) — and the control stays as it was */
   function voiceNaTap(what: string) {
+    setError('');
     setVoiceNa(true);
     setVoiceNaNote(true);
+    setVoiceNaTick((n) => n + 1);
     diagEvent('voice', `${what}: voice unavailable here — type instead`);
   }
 
@@ -2396,13 +2399,6 @@ export default function SessionView({
     setFirstHint('');
     if (!on) {
       setFirst('off');
-      // Probe voice availability once per page load so the mic dims honestly when voice is off
-      // on this computer (no connecting flash on a fresh page load or after a refresh).
-      if (slug) {
-        void voiceProbe().then((ok) => {
-          if (!ok && !unmountedRef.current) setVoiceNa(true);
-        });
-      }
       return;
     }
     diagEvent(
@@ -3061,6 +3057,13 @@ export default function SessionView({
     onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => {
       e.preventDefault();
       clearHoldArm();
+      if (voiceOff() || voiceNa) {
+        // Voice is already known unavailable on this computer: surface the
+        // install banner immediately on touch — never wait 250ms and never let
+        // a slight finger drift (pointerleave/pointercancel) swallow the tap.
+        voiceNaTap('tap');
+        return;
+      }
       pttStartRef.current = { x: e.clientX, y: e.clientY };
       pressAtRef.current = performance.now();
       // physical press start — the <400ms tap reinterpret in pttUp measures
@@ -3074,9 +3077,13 @@ export default function SessionView({
     },
     onPointerUp: () => {
       unlockLines(); // a release is a gesture: the first-turn lines may play later
+      if (voiceOff() || voiceNa) return; // already surfaced on pointerdown
       // tap = the arm timer never fired → no PTT state exists at all
       if (holdArmRef.current) pressTap();
       else void pttUp();
+    },
+    onClick: (e: React.MouseEvent<HTMLButtonElement>) => {
+      if (e.detail === 0 && (voiceOff() || voiceNa)) voiceNaTap('tap');
     },
     onPointerMove: (e: React.PointerEvent<HTMLButtonElement>) => {
       if (!holding) return;
@@ -3332,13 +3339,6 @@ export default function SessionView({
           <ErrorBox error={error} onDismiss={() => setError('')} slug={slug} />
         </div>
       )}
-      {voiceNaNote && first === 'off' && (
-        <VoiceOffNote
-          lang={firstLang}
-          testId="voice-unavailable"
-          className="mt-2 text-xs text-[var(--oz-dim)]"
-        />
-      )}
 
       {/* who wrote it: one writer's messages and the replies to them (only when there are several;
           not on MAIN — there the filter has nothing to separate, owner 11-20) */}
@@ -3426,6 +3426,10 @@ export default function SessionView({
           msgs[msgs.length - 1] === lastAssistant && (
             <button
               onClick={() => {
+                if (voiceOff() || voiceNa) {
+                  voiceNaTap('listen');
+                  return;
+                }
                 // a deliberately played reply counts as heard (req 09-30):
                 // a later arrival must not auto-play it again
                 if (lastAssistant.time) markHeard(slug, lastAssistant.time);
@@ -3488,12 +3492,23 @@ export default function SessionView({
         </div>
       )}
 
+      {voiceNaNote && first === 'off' && (
+        <VoiceOffNote
+          key={voiceNaTick}
+          lang={firstLang}
+          testId="voice-unavailable"
+          onDismiss={() => setVoiceNaNote(false)}
+          className="oz-box oz-fade mb-2 space-y-1.5 bg-[var(--oz-surface)] px-3 py-2 text-xs text-[var(--oz-dim)]"
+        />
+      )}
+
       {speech.failed &&
+        !(voiceNa && voiceNaNote) &&
         (voiceNa ? (
           <VoiceOffNote
             lang={firstLang}
             testId="tts-failed"
-            className="mt-2 space-y-1 text-xs text-[var(--oz-dim)]"
+            className="oz-box oz-fade mb-2 space-y-1.5 bg-[var(--oz-surface)] px-3 py-2 text-xs text-[var(--oz-dim)]"
           />
         ) : (
           <p className="mt-2 text-xs text-[var(--oz-dim)]" data-testid="tts-failed" role="status">

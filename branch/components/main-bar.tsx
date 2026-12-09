@@ -27,6 +27,7 @@ import {
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { StopSquare } from '@/components/line-icon';
+import { VoiceOffNote } from '@/components/voice-off-note';
 import { YggRoots } from '@/components/ygg';
 import { diagEvent } from '@/lib/diag';
 import { lastRead } from '@/lib/read';
@@ -118,6 +119,7 @@ export function MainBar({
   const [armed, setArmed] = useState<Gate | 'hold' | ''>('');
   const [drop, setDrop] = useState(false);
   const [note, setNote] = useState('');
+  const [voiceNaNote, setVoiceNaNote] = useState(false);
   const [vt, setVt] = useState(false);
   // the hint ("hold to talk · tap to open") — a device that never held,
   // for its first few visits: one hold phrase per surface (tree-door.md)
@@ -229,8 +231,8 @@ export function MainBar({
     // mic prompt (GET /api/token mints nothing).
     if (voiceOff() || !(await voiceProbe())) {
       p.gate = 'na';
-      const fix = voiceOff()?.fix || '';
-      say(fix ? `${VOICE_OFF_NOTE.en} — run: ${fix}` : VOICE_OFF_NOTE.en, 10_000);
+      setVoiceNaNote(true);
+      say(VOICE_OFF_NOTE.en, 6_000);
       return;
     }
     if (perm === 'denied') {
@@ -408,9 +410,23 @@ export function MainBar({
   const showStop = snap.free || phase === 'working' || phase === 'speaking';
 
   return (
-    <div
-      ref={rootRef}
-      className="oz-roots oz-ygg"
+    <>
+      {voiceNaNote && (
+        <div
+          className="fixed right-0 left-0 z-50 mx-auto max-w-[28rem] px-3"
+          style={{ bottom: 'calc(var(--oz-roots-h) + env(safe-area-inset-bottom) + 8px)' }}
+        >
+          <VoiceOffNote
+            lang="en"
+            testId="roots-voice-unavailable"
+            onDismiss={() => setVoiceNaNote(false)}
+            className="oz-box oz-fade space-y-1.5 bg-[var(--oz-surface)] px-3 py-2 text-xs text-[var(--oz-dim)]"
+          />
+        </div>
+      )}
+      <div
+        ref={rootRef}
+        className="oz-roots oz-ygg"
       data-testid={testId}
       data-s={s}
       data-phase={phase}
@@ -509,9 +525,10 @@ export function MainBar({
           <StopSquare />
         </button>
       )}
-      <span className="sr-only" role="status" aria-live="polite" data-testid="roots-status">
-        {voiceOn || drop || note ? spoken : ''}
-      </span>
-    </div>
+        <span className="sr-only" role="status" aria-live="polite" data-testid="roots-status">
+          {voiceOn || drop || note ? spoken : ''}
+        </span>
+      </div>
+    </>
   );
 }
