@@ -214,10 +214,12 @@ test('RS-1: switch to thor — the page moves without a reload, hands-free on, t
   await expect(page.getByTestId('free-phase')).toBeVisible();
   await expect.poll(() => agents['main-thor'].phoneMic(), { timeout: 15_000 }).toBe(true);
   await expect.poll(() => agents.main.phoneIn(), { timeout: 15_000 }).toBe(false);
-  // the transcript: thor's history, the line labelled as said at the switch
-  await expect(
-    page.locator(`[data-mid="${home.asked[0].id}"] [data-testid="switch-line"]`)
-  ).toHaveText('· said at the switch', { timeout: 10_000 });
+  // the transcript: the line is spoken, never a chat bubble (owner 12-09 07:27: "said at the switch"
+  // greetings flooded MAIN) — it stays in the record and only the full log shows it
+  await expect(page.locator('[data-mid]').first()).toBeVisible({ timeout: 10_000 }); // thor's history is there
+  await page.waitForTimeout(1_500);
+  await expect(page.locator(`[data-mid="${home.asked[0].id}"]`)).toHaveCount(0);
+  await expect(page.locator('[data-testid="switch-line"]')).toHaveCount(0);
   // C5: thor's agent knows hands-free is on (a fresh room)
   await expect
     .poll(
