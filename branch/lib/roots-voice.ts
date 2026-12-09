@@ -17,6 +17,7 @@
  *  Loaded lazily by components/main-bar.tsx: livekit-client never rides the
  *  front page's first load. One instance per page, disposed on leave. */
 import { Room, RoomEvent, Track, createAudioAnalyser } from 'livekit-client';
+import { displaced } from '@/lib/voice-duplicate';
 import type { Msg } from '@/components/session-message';
 import { shouldAutoSpeak } from '@/lib/auto-speak';
 import { diagEvent } from '@/lib/diag';
@@ -361,7 +362,7 @@ export class RootsLine {
     // voice-unavailable remembered for the page (never asked again)
     const d = await voiceToken(slug);
     const room = new Room({ adaptiveStream: false });
-    room.on(RoomEvent.Disconnected, () => {
+    room.on(RoomEvent.Disconnected, (reason) => {
       diagEvent('roots', 'room disconnected');
       if (this.room === room) {
         this.room = null;
@@ -369,8 +370,9 @@ export class RootsLine {
         this.live = false;
         this.stopLevels();
       }
-      // self-heal only while hands-free still wants the mic
-      if (!this.disposed && this.snap.free) this.reconnect();
+      // self-heal only while hands-free still wants the mic, and never against another page that
+      // took the room (lib/voice-duplicate.ts)
+      if (!this.disposed && this.snap.free && !displaced(reason)) this.reconnect();
     });
     room.on(RoomEvent.MediaDevicesError, (e: Error) => diagEvent('voice-fail', `roots: ${e}`));
     // C5: an agent that joins later learns the mode too
