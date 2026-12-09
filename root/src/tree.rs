@@ -70,6 +70,8 @@ pub fn schemas(profiles: &crate::profiles::Profiles) -> Vec<Value> {
                   "attach": { "type": "boolean", "description": "true = the files in the user's current message go with it, unedited" } }), &["id", "message"]),
         f("session_read", "Read a session's card, status, last request, last reply and sub-sessions.",
           json!({ "id": s("session id (or exact title)") }), &["id"]),
+        f("switch_root", "Move the owner's phone to another root's MAIN conversation, or back home. Call it whenever the owner's message — spoken or typed, alone or inside a longer message — asks to switch / go / talk / move to another root (computer) or back to main/home: you assess the message and decide; never announce a switch in words without calling this. A spoken turn: the phone switches at once (its new root greets the owner) — then reply only (quiet). A typed turn: the phone cannot be moved from here — the answer says so.",
+          json!({ "root": s("the root's name as the owner meant it (e.g. thor, loki, hub, omarchy-lab, debian-box), or \"main\" for home") }), &["root"]),
         f("session_close", "Cancel and archive a session and its sub-sessions — only when the user cancels or drops that work. Never to tidy up: finished sessions stay in the tree.",
           json!({ "id": s("session id (or exact title)"), "reason": s("why"),
                   "cancel": { "type": "boolean", "description": "true = the user wants it stopped even though it is still running" } }), &["id"]),
@@ -77,7 +79,7 @@ pub fn schemas(profiles: &crate::profiles::Profiles) -> Vec<Value> {
 }
 
 pub fn is_tree_tool(name: &str) -> bool {
-    matches!(name, "sessions_find" | "session_start" | "session_send" | "session_read" | "session_close")
+    matches!(name, "sessions_find" | "session_start" | "session_send" | "session_read" | "session_close" | "switch_root")
 }
 
 // ── tree geometry ────────────────────────────────────────────────────────────
@@ -284,8 +286,35 @@ pub async fn run(st: &AppState, caller: &str, name: &str, input: &Value) -> Out 
         "session_send" => send(st, caller, input),
         "session_read" => read(st, caller, input),
         "session_close" => close(st, caller, input),
+        "switch_root" => switch_root(st, caller, input),
         _ => err(format!("unknown tree tool {name}")),
     }
+}
+
+/// `switch_root` (owner 12-09: "When you receive the text, you should assess the text and decide to
+/// use the tool to be able to switch"). The brain cannot move a phone itself: on a SPOKEN turn the
+/// voice agent that posted it reads this tool's completed part on its reply stream
+/// (`message.part.updated`, metadata `switch_root`) and moves the phone that spoke — the same
+/// switch the standalone command makes. A TYPED turn has no voice line to carry it: the answer says
+/// so, honestly, and the model tells the owner.
+fn switch_root(st: &AppState, caller: &str, input: &Value) -> Out {
+    let root = input["root"].as_str().map(str::trim).unwrap_or("");
+    if root.is_empty() || root.chars().count() > 60 {
+        return err("switch_root needs the root's name (e.g. thor, hub, or main for home)".into());
+    }
+    let spoken = st.sessions.lock().unwrap().get(caller).is_some_and(|s| {
+        s.messages.iter().rev().find(|m| m["info"]["role"] == "user" && !crate::is_compaction(m)).is_some_and(crate::is_voice_turn)
+    });
+    if !spoken {
+        let mut o = ok(format!(
+            "Not switched: this message was typed, and the phone only switches from a spoken turn. Tell the owner, in one short line, that saying \"switch to {root}\" by voice or tapping the roots key gets there."
+        ));
+        o.metadata = json!({ "switch_root": root, "spoken": false });
+        return o;
+    }
+    let mut o = ok(format!("The owner's phone switches to {root} now; {root}'s MAIN greets them. Reply only (quiet)."));
+    o.metadata = json!({ "switch_root": root, "spoken": true });
+    o
 }
 
 /// The tree tools on another root: start there, or act on a proxy (peers.rs). `None` = local.

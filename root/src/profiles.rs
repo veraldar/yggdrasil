@@ -1597,6 +1597,10 @@ impl Profile {
 
     /// May this profile call `tool` with `input`? `Err` carries the refusal the model reads.
     pub fn check(&self, tool: &str, input: &Value) -> Result<(), String> {
+        if tool == "switch_root" {
+            // it moves the owner's phone: MAIN's (the coordinator's) alone (tree.rs switch_root)
+            return if self.name == "coordinator" { Ok(()) } else { Err(format!("the {} profile may not move the owner's phone", self.name)) };
+        }
         if tool.starts_with("session") || tool == "inbox" {
             let read = matches!(tool, "sessions_find" | "session_read");
             return if self.sessions || (read && self.reads_tree()) {

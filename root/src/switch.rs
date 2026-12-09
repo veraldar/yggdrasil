@@ -551,7 +551,7 @@ pub(crate) mod tests {
             ext: crate::ext::Extensions::load(),
             tiers: HashMap::new(),
             vision: Vec::new(),
-            tools_enabled: false,
+            tools_enabled: tag.ends_with("+tools"), // a test that reads a session's tool list
             rollup_tokens: 100_000,
             rollup_keep_tokens: 25_000,
             voice: false,
@@ -963,5 +963,43 @@ pub(crate) mod tests {
             let roles: Vec<String> = st.sessions.lock().unwrap()[&main].messages.iter().map(|m| m["info"]["role"].as_str().unwrap().to_string()).collect();
             assert_eq!(roles, vec!["assistant", "user", "assistant"], "{dialect:?}");
         }
+    }
+
+    /// switch_root (owner 12-09: MAIN assesses the text and decides to call the tool): offered to
+    /// MAIN only; a spoken turn answers "switches now" with the root in its metadata (the voice
+    /// agent reads it off the reply stream); a typed turn answers honestly that nothing moved.
+    #[tokio::test]
+    async fn switch_root_is_mains_tool_and_tells_spoken_from_typed() {
+        let (url, _mock) = mock_upstream("unused").await;
+        let st = brain("swtool+tools", "omarchy", &url);
+        let main = main_of(&st);
+        let build = crate::new_session(&st, "a build", Some(&main), Some("build"), None, None)["id"].as_str().unwrap().to_string();
+        let names = |id: &str| -> Vec<String> {
+            crate::session_upstream(&st, id).2.map(|t| t.as_array().unwrap().iter().filter_map(|x| x["function"]["name"].as_str().map(String::from)).collect()).unwrap_or_default()
+        };
+        assert!(names(&main).contains(&"switch_root".to_string()), "{:?}", names(&main));
+        assert!(!names(&build).contains(&"switch_root".to_string()), "{:?}", names(&build));
+        let prof = |id: &str| crate::session_profile(&st, id);
+        assert!(prof(&main).check("switch_root", &json!({ "root": "thor" })).is_ok());
+        assert!(prof(&build).check("switch_root", &json!({ "root": "thor" })).is_err());
+        // a spoken turn: the phone switches; the model is told to answer (quiet)
+        let t0 = now_ms();
+        with_session(&st, &main, |s| {
+            let mut m = msg("user", "No, it's fine. Just leave it here. Can you switch me to the hub?", t0, json!({}));
+            m["info"]["modality"] = json!("voice");
+            s.messages.push(m);
+        });
+        let o = crate::tree::run(&st, &main, "switch_root", &json!({ "root": "hub" })).await;
+        assert!(o.ok, "{}", o.output);
+        assert_eq!(o.metadata, json!({ "switch_root": "hub", "spoken": true }));
+        assert!(o.output.contains("(quiet)"), "{}", o.output);
+        // a typed turn: honest — nothing moved, the model says so
+        with_session(&st, &main, |s| s.messages.push(msg("user", "switch me to thor please", t0 + 10, json!({}))));
+        let o = crate::tree::run(&st, &main, "switch_root", &json!({ "root": "thor" })).await;
+        assert!(o.ok && o.output.starts_with("Not switched"), "{}", o.output);
+        assert_eq!(o.metadata["spoken"], json!(false));
+        // a name is required
+        let o = crate::tree::run(&st, &main, "switch_root", &json!({ "root": " " })).await;
+        assert!(!o.ok);
     }
 }

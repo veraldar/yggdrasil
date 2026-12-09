@@ -215,22 +215,17 @@ def parse_switch(text: str) -> tuple[str, str] | None:
     return None
 
 
-def split_switch(text: str) -> tuple[str, str] | None:
-    """(the words before, the switch command) when an utterance ENDS with a switch command after other
-    speech, else None (a whole-utterance command is parse_switch's). Owner 12-09 15:39 on loki: "No,
-    it's fine. Just leave it here. Can you switch me to the hub?" came as ONE final — the whole
-    utterance was no command, so it went to loki's MAIN as text and nothing switched. The last
-    sentence (or, without a sentence mark, the last comma clause) decides; a switch in the MIDDLE of
-    speech ("switch to thor and ask it about the logs") stays speech."""
-    parts = [p for p in re.split(r"(?<=[.?!;])\s+", text.strip()) if _strip_edges(_fold(p).split(), SWITCH_FILLER)]
-    if not parts:
+def switch_tool_root(part) -> str | None:
+    """The root MAIN's `switch_root` tool asked for, from one `message.part.updated` part — only a
+    completed call the brain answered as a SPOKEN turn (metadata.spoken; a typed turn moves nothing)."""
+    if not isinstance(part, dict) or part.get("type") != "tool" or part.get("tool") != "switch_root":
         return None
-    if len(parts) >= 2 and parse_switch(parts[-1]) is not None:
-        return " ".join(parts[:-1]).strip(), parts[-1].strip()
-    head, comma, tail = parts[-1].rpartition(",")
-    if comma and _strip_edges(_fold(head).split(), SWITCH_FILLER) and parse_switch(tail) is not None:
-        return " ".join(parts[:-1] + [head + ","]).strip(), tail.strip()
-    return None
+    state = part.get("state") or {}
+    meta = state.get("metadata") or {}
+    if state.get("status") != "completed" or meta.get("spoken") is not True:
+        return None
+    root = meta.get("switch_root") or (state.get("input") or {}).get("root")
+    return root.strip() if isinstance(root, str) and root.strip() else None
 
 
 def _lev(a: str, b: str) -> int:
@@ -575,6 +570,9 @@ class OpenCodeLLM(llm.LLM):
         # turn the brain refused with a code (C4: `root_unreachable`, nothing sent).
         self.held_turn: Callable[[str], Awaitable[bool]] | None = None
         self.on_refused: Callable[["OpenCodeLLM.Delivered", str], None] | None = None
+        # MAIN decided to switch the phone (its `switch_root` tool, owner 12-09: "you should assess
+        # the text and decide to use the tool"): the root name it asked for → the phone (C1)
+        self.on_switch_tool: Callable[[str], None] | None = None
 
     @staticmethod
     def _slugify(title: str) -> str:
@@ -763,6 +761,14 @@ class OpenCodeLLM(llm.LLM):
                 break
             if event == "message.completed":
                 break
+            if event == "message.part.updated" and isinstance(d, dict):
+                root = switch_tool_root(d.get("part"))
+                if root and self.on_switch_tool is not None:
+                    try:
+                        self.on_switch_tool(root)
+                    except Exception as e:  # noqa: BLE001 — the reply goes on whatever happens
+                        logger.warning("switch_root tool: %s", e)
+                continue
             if isinstance(d, dict) and "text" in d and "info" not in d:
                 buf += d["text"]
                 while True:
@@ -1487,8 +1493,26 @@ async def entrypoint(ctx: JobContext) -> None:
         logger.info("turn refused: %s is not answering, nothing sent → switch_dropped (%s)", e.root, lang)
         _rpc_phone("voice_command", json.dumps({"cmd": "switch_dropped", "root": e.root, "lang": lang}, ensure_ascii=False))
 
+    def _on_switch_tool(spoken: str) -> None:
+        """MAIN's switch_root (its own decision on the owner's words): the name it gave → home's live
+        root list (the same sound match as the standalone command) → C1 to this room's phone."""
+
+        async def _go() -> None:
+            if not roots.fresh():
+                await roots.refresh()
+            name = match_root(spoken, roots.home, list(roots.roots))
+            if name is None:
+                logger.info("switch_root: no root sounds like %r — nothing sent", spoken[:60])
+                return
+            lang = guess_lang(oc_llm.last_prompt or "")
+            logger.info("switch_root from the model: %r → %s", spoken[:60], name)
+            await _send_switch(roots.entry(name, lang), f"switch to {spoken}")
+
+        asyncio.ensure_future(_go())
+
     oc_llm.held_turn = _held_turn
     oc_llm.on_refused = _on_refused
+    oc_llm.on_switch_tool = _on_switch_tool
 
     @session.on("user_state_changed")
     def _on_user_state(ev) -> None:
@@ -1569,15 +1593,6 @@ async def entrypoint(ctx: JobContext) -> None:
             pending = []
             asyncio.ensure_future(_switch_or_words(item))
             return
-        sp = split_switch(heard) if free else None
-        if sp is not None and over_reply and _fold(sp[1]) in _fold(deck.get("text") or ""):
-            # the reply being spoken says it ("…you can switch to thor."): its echo, not the person
-            logger.info("switch words inside the playing reply's own text — not a command: %r", sp[1][:60])
-            sp = None
-        if sp is not None:
-            pending = []
-            asyncio.ensure_future(_switch_after_words(item, *sp))
-            return
         _ordinary(item)
 
     async def _switch_or_words(item: tuple) -> None:
@@ -1606,29 +1621,6 @@ async def entrypoint(ctx: JobContext) -> None:
             if pending is not None:  # another candidate: the rest waits behind it
                 pending.extend(queued[i + 1 :])
                 break
-
-    async def _switch_after_words(item: tuple, before: str, cmd: str) -> None:
-        """Speech that ENDS with a switch command (split_switch): the command acts; the words before
-        it are what they would have been said apart — they join the turn and commit only if they
-        already end in "over" (else they stay in this room's buffer when the page leaves it)."""
-        transcript, heard, speaking, over_reply = item
-        try:
-            try:
-                hit = await roots.resolve(cmd)
-            except Exception as e:  # noqa: BLE001
-                logger.warning("switch: %s", e)
-                hit = None
-            if hit is None:
-                logger.info("no root sounds like %r (after other speech) — ordinary speech", cmd[:80])
-                _ordinary(item)
-                return
-            logger.info("switch command after other speech: %r (before it: %r)", cmd[:60], before[:80])
-            if before:
-                _ordinary((before, before, speaking, over_reply))
-            _clear_turn("switch command")
-            asyncio.ensure_future(_switch_then(hit, (cmd, cmd, speaking, over_reply)))
-        finally:
-            _flush_pending()
 
     async def _switch_then(hit: dict, item: tuple) -> None:
         if await _send_switch(hit, item[1]) == "unknown":

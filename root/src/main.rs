@@ -6734,7 +6734,14 @@ fn session_upstream(st: &AppState, id: &str) -> (String, String, Option<Value>) 
         }
         if prof.reads_tree() {
             let tree_tools = tree::schemas(&st.config.profiles.read().unwrap());
-            list.extend(tree_tools.into_iter().filter(|t| prof.sessions || matches!(t["function"]["name"].as_str(), Some("sessions_find" | "session_read"))));
+            list.extend(tree_tools.into_iter().filter(|t| {
+                let name = t["function"]["name"].as_str();
+                // switch_root moves the owner's phone: MAIN's (the coordinator's) alone
+                if name == Some("switch_root") {
+                    return prof.name == "coordinator";
+                }
+                prof.sessions || matches!(name, Some("sessions_find" | "session_read"))
+            }));
         }
         Value::Array(list)
     });
