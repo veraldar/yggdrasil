@@ -87,6 +87,11 @@ def test_owner_phrasings_1209():
         "switch to the main session": HOME, "switch to the home root": HOME, "switch to main omarchy": HOME,
         "switch to omarchy main": HOME, "back to the main home please": HOME, "come back to main": HOME,
         "Can you switch to Loki?": "loki", "Can you switch to Loki? Switch to Loki.": "loki",
+        # the owner's 05:47:26 turn, as the STT merged it: the same wish three times, reworded
+        "Switch to the main home. Switch to the main home. Switch to home.": HOME,
+        "Switch to thor. No, switch to loki.": None,  # a "no" sentence is no command: stays speech
+        "Switch to thor. Switch to loki.": "loki",  # the last command wins
+        "Switch to loki. And then check the build.": None,
         "could you switch to thor please": "thor", "let's go to the lab": "omarchy-lab", "please switch to hub": "hub",
         "switch to thor's": "thor", "switch to loki's main session": "loki", "switch to the lab root": "omarchy-lab",
         "switch to hub's main": "hub", "Okay. Switch to thor.": "thor", "jump to loki": "loki",
@@ -110,8 +115,7 @@ def test_no_command():
               "go to line 42", "switch to light mode", "go to the lab results", "talk to luke", "go to door",
               "thor", "switch", "switch to", "tell me about thor", "can you switch to thor and check the logs",
               "switch back to work", "move to the next step", "change to english", "jump to line 42",
-              "switch to the main menu", "go back to the main point", "can you tell me about loki",
-              "Switch to Loki. And then check the build."]:
+              "switch to the main menu", "go back to the main point", "can you tell me about loki"]:
         assert sw(t) is None, (t, sw(t))
 
 

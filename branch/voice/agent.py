@@ -177,14 +177,14 @@ def _strip_edges(words: list[str], filler: set[str]) -> list[str]:
 def parse_switch(text: str) -> tuple[str, str] | None:
     """(the spoken name, lang) when the whole utterance has the form ‹verb› ‹name›, else None.
     The name is not resolved here (match_root does that against the live list)."""
-    # "Can you switch to Loki? Switch to Loki." (one STT final, owner 12-09 05:45): every sentence the same
-    # command = that command
+    # one STT final holding the command more than once — "Can you switch to Loki? Switch to Loki." (owner
+    # 12-09 05:45) or "Switch to the main home. Switch to the main home. Switch to home." (05:47, the owner
+    # repeating and rewording it when nothing moved): every sentence a switch command = the LAST one (a
+    # correction wins); any other sentence among them = no command (it is speech that mentions a switch)
     parts = [p for p in re.split(r"[.?!]+", text) if _strip_edges(_fold(p).split(), SWITCH_FILLER)]
     if len(parts) > 1:
         each = [parse_switch(p) for p in parts]
-        if all(each) and len({e[0] for e in each}) == 1:
-            return each[-1]
-        return None
+        return each[-1] if all(each) else None
     words = _strip_edges(_fold(parts[0] if parts else text).split(), SWITCH_FILLER)
     stripped = True
     while stripped:
