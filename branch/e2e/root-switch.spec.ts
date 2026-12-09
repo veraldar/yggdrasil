@@ -35,7 +35,7 @@ import { privateLiveKit, serveApp, touchTap } from './fixtures/visibility-rig';
  *   RS-14 the same from the roots bar: back to the home screen, the notice said there
  *   RS-15 a HUNG root (B4 step 11): C3 → home's 504 at ~3.05 s, its transcript poll hangs → back to
  *         MAIN and only the notice, within ~3.5 s of C1 (never held behind the poll, no fallback)
- *   RS-16 no answer at all → the phone's fallback at 3.5 s
+ *   RS-16 no answer at all → the phone's fallback at 4.0 s
  *   RS-17 a live root whose transcript poll hangs: its line is said at once, not behind the poll
  * C5 (phone_mode): every fresh room's agent hears the mode (RS-1, RS-8: free; RS-12: text).
  * Needs SV_LK_* (sim/acceptance/root-switch-app-e2e.sh starts the private LiveKit); else skipped.
@@ -203,7 +203,7 @@ test('RS-1: switch to thor — the page moves without a reload, hands-free on, t
     lang: 'en',
     from: 'omarchy',
     heard: 'switch to tour',
-    budget_ms: 1800,
+    budget_ms: 2300,
   });
   expect(home.asked[0].at - t0).toBeLessThan(1_000);
   // the line, spoken (the tag sets the tone, never said)
@@ -649,7 +649,7 @@ test('RS-15: a hung root — home 504s at ~3.05 s, its poll hangs: back + only t
   await diag(page, 'RS-15');
 });
 
-test('RS-16: no answer at all (C3 holds past 3.5 s) → the phone says its fallback at 3.5 s', async ({
+test('RS-16: no answer at all (C3 holds past 4.0 s) → the phone says its fallback at 4.0 s', async ({
   page,
 }) => {
   home.lines[PROXY.hub] = { delay: 5_000, status: 200, line: HUB_LINE };
@@ -662,8 +662,8 @@ test('RS-16: no answer at all (C3 holds past 3.5 s) → the phone says its fallb
   const ms = said[0].at - t0;
   console.log(`RS-16: fallback said +${ms} ms`);
   expect(said[0].text).toBe('Hub here. Anything for me?');
-  expect(ms).toBeGreaterThanOrEqual(3_400);
-  expect(ms).toBeLessThan(4_000);
+  expect(ms).toBeGreaterThanOrEqual(3_900);
+  expect(ms).toBeLessThan(4_500);
   await page.waitForTimeout(3_000);
   expect(spoken(said, 'Back to the build')).toHaveLength(0); // the late line is never said
   expect(page.url()).toContain('/session/main-hub'); // no verdict: the owner stays

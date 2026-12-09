@@ -264,7 +264,7 @@ test('the race: C3 in time → its line, said as written (mood tag kept for the 
   const l = await S.raceLine(
     S.askLine(
       'ses_proxy_thor',
-      { heard_after: null, lang: 'en', from: 'omarchy', heard: 'switch to tour', budget_ms: 1800 },
+      { heard_after: null, lang: 'en', from: 'omarchy', heard: 'switch to tour', budget_ms: 2300 },
       f
     ),
     { root: 'thor', lang: 'en', at }
@@ -288,7 +288,7 @@ test('C3 past 2 s (a slow hop) is waited on, not covered by a fallback: its line
   const l = await S.raceLine(
     S.askLine(
       'ses_proxy_thor',
-      { heard_after: null, lang: 'en', from: 'omarchy', heard: '', budget_ms: 1800 },
+      { heard_after: null, lang: 'en', from: 'omarchy', heard: '', budget_ms: 2300 },
       f
     ),
     { root: 'thor', lang: 'en', at }
@@ -308,7 +308,7 @@ test("a hung root (B4 step 11): home's 504 at ~3.1 s is the verdict — the noti
   const at = Date.now();
   const answer = S.askLine(
     'ses_proxy_lab',
-    { heard_after: null, lang: 'en', from: 'omarchy', heard: '', budget_ms: 1800 },
+    { heard_after: null, lang: 'en', from: 'omarchy', heard: '', budget_ms: 2300 },
     f
   );
   const l = await S.raceLine(answer, { root: 'omarchy-lab', lang: 'en', at, from: 'omarchy' });
@@ -322,7 +322,7 @@ test("a hung root (B4 step 11): home's 504 at ~3.1 s is the verdict — the noti
   assert.ok(took >= 3_000 && took < 3_300, `at the verdict (took ${took} ms)`);
 });
 
-test('no answer at all → the fallback at 3.5 s, never later (the late answer still arrives)', async () => {
+test('no answer at all → the fallback at 4.0 s, never later (the late answer still arrives)', async () => {
   const { f } = fakeC3(4_200, 200, {
     line: 'Thor here, far too late?',
     fallback: false,
@@ -331,13 +331,13 @@ test('no answer at all → the fallback at 3.5 s, never later (the late answer s
   const at = Date.now();
   const answer = S.askLine(
     'ses_proxy_thor',
-    { heard_after: null, lang: 'en', from: 'omarchy', heard: '', budget_ms: 1800 },
+    { heard_after: null, lang: 'en', from: 'omarchy', heard: '', budget_ms: 2300 },
     f
   );
   const l = await S.raceLine(answer, { root: 'thor', lang: 'en', at });
   const took = Date.now() - at;
   assert.deepEqual(l, { text: 'Thor here. Anything for me?', from: 'phone', fallback: true });
-  assert.ok(took >= 3_450 && took < 3_800, `fallback at the 3.5 s cap (took ${took} ms)`);
+  assert.ok(took >= 3_950 && took < 4_300, `fallback at the 4.0 s cap (took ${took} ms)`);
   assert.equal((await answer).id, 'msg_42', 'its message is still marked heard');
 });
 
@@ -393,7 +393,7 @@ test("startSwitch: C3 at once, heard_after = this device's watermark for the TAR
     lang: 'en',
     from: 'omarchy',
     heard: 'switch to tour',
-    budget_ms: 1800,
+    budget_ms: 2300,
   });
   assert.equal(p.heardBefore, 1_765_000_000_000);
   assert.equal((await p.line).id, 'msg_l');
@@ -502,7 +502,7 @@ test("C3 dead-root rule: the brain's 502/503/504 without root_status = dead; 404
     S.raceLine(
       S.askLine(
         'ses_proxy_thor',
-        { heard_after: null, lang: 'en', from: 'omarchy', heard: '', budget_ms: 1800 },
+        { heard_after: null, lang: 'en', from: 'omarchy', heard: '', budget_ms: 2300 },
         fakeC3(20, status, body).f
       ),
       { root: 'thor', lang: 'en', at, from: 'omarchy', ...o }
