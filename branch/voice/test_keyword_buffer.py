@@ -162,8 +162,30 @@ async def k3():
     check("K3 two keyword turns send their own words", s.commits == ["First question over", "Second question over"], s.commits)
 
 
+async def k4():
+    """K4 the phone asks `turn_open` before it starts a reply (12-09): open = words since the last
+    "over", or the owner speaking now; closed after "over"; the phone's own voice is not a turn."""
+    s, rpc = await boot()
+    async def is_open():
+        return json.loads(await rpc["turn_open"](types.SimpleNamespace(payload="{}", caller_identity="user_main")))["open"]
+    check("K4a idle: turn closed", await is_open() is False)
+    s.emit("user_input_transcribed", said("I want to talk about the skins."))
+    await settle()
+    check("K4b words said, no over: turn open", await is_open() is True)
+    s.emit("user_input_transcribed", said("Please do it over"))
+    await settle()
+    check("K4c after over: turn closed", await is_open() is False)
+    s.emit("user_state_changed", types.SimpleNamespace(new_state="speaking"))
+    check("K4d owner speaking: turn open", await is_open() is True)
+    s.emit("user_state_changed", types.SimpleNamespace(new_state="listening"))
+    check("K4e quiet again: turn closed", await is_open() is False)
+    await rpc["deck_state"](types.SimpleNamespace(payload=json.dumps({"speaking": True, "text": "a reply"}), caller_identity="user_main"))
+    s.emit("user_state_changed", types.SimpleNamespace(new_state="speaking"))
+    check("K4f the phone's own voice is no open turn", await is_open() is False)
+
+
 async def main():
-    for part in (k1, k2, k3):
+    for part in (k1, k2, k3, k4):
         try:
             await part()
         except Exception as e:  # noqa: BLE001
