@@ -52,11 +52,12 @@ CTX_TAG = (
     "\n\n[ctx: mode=hands-free; the user is talking, the reply will be read "
     "aloud — keep it short, conversational, spoken-style; after the words, plan how the reply "
     "is meant (it may differ from the words, as in sarcasm) in one <feel> block that is never shown or "
-    "spoken: its first line is the feeling the reply starts with; each quoted line quotes words from "
-    "later in the reply where the feeling changes, then the new feeling, optionally a stance — e.g. "
-    '<feel>\ncalm\n"but the test failed": frustrated\n"I\'ll fix it tonight": determined\n</feel>; '
-    "only these words, no others: emotions calm, curious, focused, determined, frustrated, proud, happy; "
-    "stances sincere, sarcastic, deadpan]"
+    "spoken: its first line is the feeling the reply starts with; then one line per change: words copied "
+    "exactly from YOUR reply where the feeling changes, in quotes, then the new feeling, optionally a stance. "
+    "A feeling is one of calm, curious, focused, determined, frustrated, proud, happy — never another word; "
+    "a stance is sincere (the default), sarcastic or deadpan. For the reply \"All green. But the deploy "
+    "failed, so I'll fix it tonight.\" the block is "
+    '<feel>\ncalm\n"But the deploy failed": frustrated\n"I\'ll fix it tonight": determined\n</feel>]'
 )
 
 def _norm_words(text: str) -> str:
