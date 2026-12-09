@@ -91,7 +91,7 @@ test('a stance-only tag keeps the emotion before it; with none before it, it is 
 });
 
 test('a keyed tag is always taken out, even when its word is unknown (no cue, named); [mood:] too', () => {
-  for (const tag of ['[mood:wistful]', '[emotion: nostalgic]', '[feel=blue-ish]', '[mood:]', '[mood: …]']) {
+  for (const tag of ['[mood:whimsical]', '[emotion: peckish]', '[feel=blue-ish]', '[mood:]', '[mood: …]']) {
     const t = `${tag} Here it is.`;
     assert.equal(chatText(t), 'Here it is.', tag);
     const r = buildSpeechRequest(t);
@@ -100,15 +100,15 @@ test('a keyed tag is always taken out, even when its word is unknown (no cue, na
     assert.ok(r.dropped.some((d) => d.startsWith('tag word')), `${tag}: ${r.dropped}`);
   }
   // an unknown word beside a known one: the known one counts, the other is named
-  const r = buildSpeechRequest('[mood:happy wistful] Here it is.');
+  const r = buildSpeechRequest('[mood:happy whimsical] Here it is.');
   assert.deepEqual(cuesAt(r), [['Here it is.', 'happy', 'sincere']]);
-  assert.deepEqual(r.dropped, ['tag word "wistful"']);
+  assert.deepEqual(r.dropped, ['tag word "whimsical"']);
 });
 
-test('a bare [word] is a tag only when it maps: [1], [sic], [x], [wistful], links and refs stay', () => {
+test('a bare [word] is a tag only when it maps: [1], [sic], [x], [whimsical], links and refs stay', () => {
   for (const t of [
     'See note [1] and [sic], then tick [x].',
-    'It was [wistful] at best.',
+    'It was [whimsical] at best.',
     'Read [the guide](https://example.org/a) and [happy](https://example.org/b) first.',
     'A reference [happy][1] link.',
     'An image ![calm](cat.png) here.',
@@ -151,7 +151,7 @@ test('a bare mood:word left by an old speech shaping (brackets taken off) is tak
     'The feel: rough but fine.',
     'Set emotion: neutral in the config.',
     'See https://example.org/mood:happy for it.',
-    'mood: wistful today',
+    'mood: whimsical today',
     'Set emotion=happy in the config, or mood=calm.',
     'The key emotion:joy is not ours, nor feel:soft.',
   ]) {
@@ -161,7 +161,7 @@ test('a bare mood:word left by an old speech shaping (brackets taken off) is tak
   }
   // "mood:" right before a word (glm's key, the old shaping's leftover): taken out even when the word is
   // unknown (no cue); feel:/emotion: only with a word of the vocabulary
-  assert.equal(chatText('mood:wistful Here.'), 'Here.');
+  assert.equal(chatText('mood:whimsical Here.'), 'Here.');
   assert.equal(chatText('feel:playful Here.'), 'Here.');
   assert.deepEqual(cuesAt(buildSpeechRequest('feel:playful Here.')), [['Here.', 'happy', 'sincere']]);
 });
@@ -176,13 +176,22 @@ test('the synonym table (spec rev 6): the words models write map onto the seven 
     frustrated: ['annoyed', 'irritated', 'angry', 'upset', 'disappointed'],
     calm: ['relaxed', 'neutral', 'peaceful', 'gentle', 'informative'],
   };
+  // 12-09 additions (qwen4 planned in tender/sad/whimsical…)
+  for (const w of ['hopeful', 'grateful', 'amused', 'loving', 'affectionate', 'joyous', 'elated', 'enthusiastic', 'upbeat', 'cheery']) want.happy.push(w);
+  for (const w of ['triumphant', 'fulfilled']) want.proud.push(w);
+  for (const w of ['surprised', 'intrigued', 'puzzled', 'amazed', 'fascinated']) want.curious.push(w);
+  for (const w of ['analytical']) want.focused.push(w);
+  for (const w of ['resolved', 'committed', 'decisive', 'brave']) want.determined.push(w);
+  for (const w of ['worried', 'anxious', 'nervous', 'tense', 'exasperated']) want.frustrated.push(w);
+  for (const w of ['relieved', 'serene', 'tender', 'reflective', 'wistful', 'nostalgic', 'melancholy', 'melancholic', 'sad', 'somber', 'sombre', 'solemn', 'sorrowful']) want.calm.push(w);
+
   for (const [emo, words] of Object.entries(want)) for (const w of words) assert.equal(emoOf(w), emo, w);
   assert.equal(Object.keys(EMO_SYNONYMS).length, Object.values(want).flat().length);
   for (const e of EMOS) assert.equal(emoOf(e.toUpperCase()), e);
   assert.deepEqual(STANCE_SYNONYMS, { ironic: 'sarcastic', dry: 'deadpan' });
   assert.equal(stanceOf('Ironic'), 'sarcastic');
   assert.equal(stanceOf('dry'), 'deadpan');
-  for (const w of ['wistful', 'inviting', '__proto__', 'constructor', '', undefined]) {
+  for (const w of ['whimsical', 'inviting', '__proto__', 'constructor', '', undefined]) {
     assert.equal(emoOf(w), null, String(w));
     assert.equal(stanceOf(w), null, String(w));
   }

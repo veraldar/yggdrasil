@@ -103,8 +103,9 @@ test('what was read before keeps its meaning', () => {
   const t = 'Hello there. The build broke. Fixed now.';
   const r = placePlan(t, ['happy\n"The build broke": frustrated', 'calm\n"Fixed now": proud']);
   assert.deepEqual(r.cues.map((c) => [t.slice(c.charStart, c.charStart + 5), c.emo]), [['Hello', 'calm'], ['Fixed', 'proud']]);
-  // one block with two lines and no quotes: the later wins at the start, as before
-  assert.deepEqual(placePlan(t, ['calm\nproud']).cues.map((c) => [c.charStart, c.emo]), [[0, 'proud']]);
+  // one block with two lines and no quotes: CHANGED 12-09 (home MAIN on qwen4) — they share the reply like
+  // anchorless blocks; the later line no longer takes the start back
+  assert.deepEqual(placePlan(t, ['calm\nproud']).cues.map((c) => [c.charStart, c.emo]), [[0, 'calm'], [13, 'proud']]);
   // one block, one feeling: from the first word
   assert.deepEqual(placePlan(t, ['curious']).cues.map((c) => [c.charStart, c.emo]), [[0, 'curious']]);
   // a quote line with a comma between emotion and stance, no arrow: one cue, as before

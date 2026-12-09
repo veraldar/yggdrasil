@@ -147,8 +147,12 @@ today's PCM (the Mac cuts its own sentence pieces only).
   default, sarcastic, deadpan); other lines and quotes not in the reply are dropped (diag `feel plan:
   dropped …`). Read leniently (12-09, what the roots' models wrote): an arrow (`→ -> => ⇒`) wherever `:`
   stands; an in-line chain `"words": calm → proud` shares the quoted words out (feeling k from the quote's
-  sentence k, else from the clause past its share); several blocks with no quoted words share the whole
-  reply the same way (otherwise the last block counts). The block is stripped from the chat
+  sentence k, else from the clause past its share); several blocks (or lines) with no quoted words share the whole
+  reply the same way (otherwise the last block counts). A quote not in the reply word for word is read
+  loosely at the sentence holding most of its meaningful words (`looseQuoteSpan`, ≥ half, from the clause
+  of the first); a later line without quotes starts at the sentence after the previous feeling (the last
+  one when it says "at the end"), never at the first word; a feeling alone in quotes is that feeling
+  (12-09, home MAIN on qwen4: the card stayed on one feeling). The block is stripped from the chat
   bubble, the session list preview, the roots voice line and the speech (`chatText`, `buildSpeechRequest`);
   the full log keeps it. Legacy inline `[mood]` tags are cues at their exact word (never moved, never merged)
   when there is no plan. Cues carry `charStart` on the SPOKEN (cleaned) text.
