@@ -12,6 +12,7 @@ import {
 } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { Room, RoomEvent, Track, createAudioAnalyser } from 'livekit-client';
+import { displaced } from '@/lib/voice-duplicate';
 import Link from 'next/link';
 import { LineIcon, StopSquare } from '@/components/line-icon';
 import { SpeechCaption } from '@/components/speech-caption';
@@ -1716,8 +1717,8 @@ export default function SessionView({
       const room = new Room({ adaptiveStream: false });
       room.on(RoomEvent.SignalConnected, () => diagEvent('voice', 'signal connected'));
       room.on(RoomEvent.Connected, () => diagEvent('voice', 'room connected'));
-      room.on(RoomEvent.Disconnected, () => {
-        diagEvent('voice', 'room disconnected');
+      room.on(RoomEvent.Disconnected, (reason) => {
+        diagEvent('voice', `room disconnected${displaced(reason) ? ' (another page joined this room)' : ''}`);
         // NOREFRESH4 (re-review): only the CURRENT room's death may act —
         // every deliberate teardown (silence watchdog, stale-turn recovery,
         // unmount) nulls roomRef BEFORE disconnecting, so its own event
@@ -1737,6 +1738,13 @@ export default function SessionView({
         // "listening" animation kept running but nothing transcribed or sent
         // (2026-09-25 veraldar-org---home). Explicit reconnectVoice() callers
         // (stale-turn recovery in pttUp) bypass this gate on purpose.
+        // A page the server displaced (another page of the phone joined the same room) stays
+        // down: joining again would kick that page back and the two would take turns
+        // (lib/voice-duplicate.ts). The next tap or hold here joins on purpose.
+        if (displaced(reason)) {
+          if (modeRef.current === 'free') void exitFree();
+          return;
+        }
         const wantsVoice = modeRef.current !== 'text' || pttWantRef.current;
         if (!unmountedRef.current && wantsVoice) {
           if (!norefreshOnceRef.current) {
