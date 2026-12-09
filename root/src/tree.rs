@@ -738,7 +738,7 @@ fn start(st: &AppState, caller: &str, input: &Value) -> Out {
             return o;
         }
     };
-    let turn = Turn { parts, modality: None, auto_turn: false, internal: false, origin: Some(caller.to_string()), completes: None, from: Some(crate::sender_here(st, caller)), digest_hint: None };
+    let turn = Turn { parts, modality: None, auto_turn: false, internal: false, origin: Some(caller.to_string()), completes: None, from: Some(crate::sender_here(st, caller)), digest_hint: None, voice_emo: None };
     if let Err(e) = crate::submit(st, &sid, turn) {
         return err(format!("created {sid} but could not post the brief ({:?})", e.status()));
     }
@@ -1086,7 +1086,7 @@ fn send(st: &AppState, caller: &str, input: &Value) -> Out {
     let kept = hand_over(st, caller, &target, message);
     let from = crate::sender_here(st, caller);
     let person = person_looking_in(st, Some(&from), false);
-    let turn = Turn { parts, modality: None, auto_turn: false, internal: false, origin: Some(caller.to_string()), completes: None, from: Some(from), digest_hint: None };
+    let turn = Turn { parts, modality: None, auto_turn: false, internal: false, origin: Some(caller.to_string()), completes: None, from: Some(from), digest_hint: None, voice_emo: None };
     match crate::submit(st, &target, turn) {
         Ok(_) => {
             if let Some(by) = person {
@@ -2100,7 +2100,7 @@ fn wake(st: &AppState, parent: &str) {
         }
         s.info["wake_hops"] = json!(hops);
     });
-    let turn = Turn { parts: vec![text_part(&text)], modality: None, auto_turn: true, internal: true, origin: None, completes: None, from: None, digest_hint: Some(digest_hint_of(&events)) };
+    let turn = Turn { parts: vec![text_part(&text)], modality: None, auto_turn: true, internal: true, origin: None, completes: None, from: None, digest_hint: Some(digest_hint_of(&events)), voice_emo: None };
     match crate::submit(st, parent, turn) {
         Ok((msg, _, _)) => {
             // which reports it carries (C5: a wake cut by a restart puts back only the ones
@@ -2835,7 +2835,7 @@ async fn start_from(st: &AppState, caller: &str, input: &Value, from: &str) -> O
     with_session(st, &sid, |s| {
         s.info["card"] = json!({ "topic": t, "brief": clip(brief, 600), "status": "working", "by": caller, "created": now_ms(), "updated": now_ms() });
     });
-    let turn = Turn { parts: vec![text_part(brief)], modality: None, auto_turn: false, internal: false, origin: Some(caller.to_string()), completes: None, from: Some(crate::sender_here(st, caller)), digest_hint: None };
+    let turn = Turn { parts: vec![text_part(brief)], modality: None, auto_turn: false, internal: false, origin: Some(caller.to_string()), completes: None, from: Some(crate::sender_here(st, caller)), digest_hint: None, voice_emo: None };
     if let Err(e) = crate::submit(st, &sid, turn) {
         return err(format!("created {sid} but could not post the brief ({:?})", e.status()));
     }

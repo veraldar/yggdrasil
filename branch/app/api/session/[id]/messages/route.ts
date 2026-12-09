@@ -25,6 +25,7 @@ import { bustSearchResults, bustTranscript, stripCtx } from '@/lib/oc-transcript
 import { ensureWatchdog, lastEventAt } from '@/lib/oc-watchdog';
 import { runStepMessage } from '@/lib/run-step';
 import { idem } from '@/lib/idem';
+import { voiceEmoOf } from '@/lib/voice-emo';
 
 export const dynamic = 'force-dynamic';
 
@@ -150,6 +151,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
         ...fileViews(m.parts || []),
         time: m.info?.time?.created || 0,
         modality: m.info?.modality === 'voice' ? 'voice' : undefined,
+        voiceEmo: role === 'user' ? (voiceEmoOf(m.info?.meta?.voice_emo) ?? undefined) : undefined,
         firstDelta: m.info?.time?.first_delta,
         // assistant replies stream: time.completed only lands when the run
         // finished. The hands-free auto-listen must speak COMPLETE replies —
@@ -350,11 +352,14 @@ async function send(req: Request, ctx: { params: Promise<{ id: string }> }, body
         // a run is in flight: hold the message in the proxy queue. opencode's
         // own queue stalls forever after an abort — here the run's end
         // (abort included) automatically forwards the next queued message
+        const ve = voiceEmoOf(body.voiceEmo ?? body.meta?.voice_emo);
         enqueue(sid, {
           text: String(body.text || ''),
           images: body.images || [],
           files: body.files || [],
           ...(refs.length && { refs }),
+          ...(body.modality === 'voice' ? { modality: 'voice' } : {}),
+          ...(ve ? { voiceEmo: ve } : {}),
           ...(typeof body.key === 'string' && body.key ? { key: body.key } : {}),
         });
         console.log(`[queue] enqueue ${sid} (depth ${queuedItems(sid).length})`);
@@ -366,23 +371,25 @@ async function send(req: Request, ctx: { params: Promise<{ id: string }> }, body
       // fire-and-forget: reply lands via transcript polling. The POST only
       // resolves when the whole run finishes — that window IS the live-run
       // flag, and its end fires Web Push (wakes a frozen phone) + cache bust
-      forward(sid, id, body);
+      const ve = voiceEmoOf(body.voiceEmo ?? body.meta?.voice_emo);
+      forward(sid, id, { ...body, ...(ve ? { voiceEmo: ve } : {}) });
       bustCache();
       bustTranscript(sid);
       bustSearchResults();
       return NextResponse.json({ queued: true });
     }
 
+    const ve = voiceEmoOf(body.voiceEmo ?? body.meta?.voice_emo);
+    const meta: Record<string, unknown> = {};
+    if (typeof body.key === 'string' && body.key) meta.key = body.key;
+    if (req.headers.has('x-ygg-test')) meta.test = true;
+    if (ve) meta.voice_emo = ve;
     const reply = await ocFetch(`/session/${sid}/message`, {
       method: 'POST',
       body: JSON.stringify({
         parts,
         ...(body.modality === 'voice' ? { modality: 'voice' } : {}),
-        ...(typeof body.key === 'string' && body.key
-          ? { meta: { key: body.key, ...(req.headers.has('x-ygg-test') ? { test: true } : {}) } }
-          : req.headers.has('x-ygg-test')
-            ? { meta: { test: true } }
-            : {}),
+        ...(Object.keys(meta).length ? { meta } : {}),
       }),
     });
     bustCache();

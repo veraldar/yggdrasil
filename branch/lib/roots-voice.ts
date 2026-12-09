@@ -25,6 +25,7 @@ import { chatText } from '@/lib/feel-plan';
 import { markHeard } from '@/lib/heard';
 import { pinSource } from '@/lib/pinned';
 import { markRead } from '@/lib/read';
+import { emitUserMood, voiceEmoOf } from '@/lib/voice-emo';
 import {
   MAIN_PAGE,
   type SwitchCmd,
@@ -418,6 +419,17 @@ export class RootsLine {
         return 'ok';
       }
       return applyVoiceCommand(cmd) ? 'ok' : 'unknown';
+    });
+    room.localParticipant.registerRpcMethod('user_emo', async (data) => {
+      try {
+        const ve = voiceEmoOf(JSON.parse(data.payload));
+        if (!ve) return 'bad-payload';
+        emitUserMood(ve, { source: 'rpc' });
+        diagEvent('roots', `user_emo: ${ve.emo}${ve.energy ? ` (${ve.energy})` : ''}`);
+        return 'ok';
+      } catch {
+        return 'bad-payload';
+      }
     });
     room.localParticipant.registerRpcMethod('end_free', async () => {
       diagEvent('roots', 'end_free rpc — “over and out”');

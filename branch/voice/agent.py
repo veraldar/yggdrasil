@@ -20,8 +20,10 @@ from livekit.agents import (
     JobContext,
     cli,
     llm,
+    stt,
 )
 from livekit.agents.llm import ChatContext, LLMStream
+from livekit.agents.types import APIConnectOptions, DEFAULT_API_CONNECT_OPTIONS, NOT_GIVEN, NotGivenOr
 from livekit.agents.voice.room_io import RoomOptions
 from livekit.plugins import openai, silero
 
@@ -39,6 +41,259 @@ TTS_VOICE = os.environ.get("TTS_VOICE", "af_heart")
 # phone may ask for a reply's speech over the ROOM (RPC "tts_stream") instead of over https — over
 # the trunk that keeps the spoken reply on the encrypted media path (phone ↔ box), off the VPS.
 APP_URL = os.environ.get("APP_URL", "").rstrip("/")
+# Voice Lab emotion analyzer (omarchy loopback :8770, POST /analyze?speaker=owner&sr=16000):
+# reads the owner's spoken mood from the mic PCM before the turn lands on the brain. Fail-open:
+# if unreachable or slow, the spoken turn still ships without a mood tag. Set "off" to disable.
+EMO_ANALYZER_URL = os.environ.get("EMO_ANALYZER_URL", "http://127.0.0.1:8770").strip().rstrip("/")
+EMO_SPEAKER = os.environ.get("EMO_SPEAKER", "owner").strip() or "owner"
+EMO_TIMEOUT_S = float(os.environ.get("EMO_TIMEOUT_S", "2.5"))
+EMO_CONF_MIN = float(os.environ.get("EMO_CONF_MIN", "0.45"))
+EMO_SAMPLE_RATE = 16000
+EMO_MIN_BYTES = int(EMO_SAMPLE_RATE * 2 * 0.3)  # analyzer requires >= 0.3 s
+EMO_MAX_BYTES = 25 * EMO_SAMPLE_RATE * 2  # 25 s mono s16le (well under analyzer's 30 s cap)
+
+VOICE_MOOD_OF: dict[str, str] = {
+    "calm": "idle",
+    "happy": "idle",
+    "curious": "work",
+    "focused": "work",
+    "determined": "deleg",
+    "frustrated": "err",
+    "proud": "done",
+}
+LAB_TO_EMO: dict[str, str] = {
+    "neutral": "calm",
+    "calm": "calm",
+    "sad": "calm",
+    "happy": "happy",
+    "angry": "frustrated",
+    "disgust": "frustrated",
+    "fear": "frustrated",
+    "surprise": "curious",
+    "curious": "curious",
+    "focused": "focused",
+    "determined": "determined",
+    "frustrated": "frustrated",
+    "proud": "proud",
+}
+
+
+def _unit_float(v) -> float | None:
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    f = float(v)
+    if f != f:  # NaN
+        return None
+    return max(0.0, min(1.0, f))
+
+
+def map_voice_emotion(raw: dict | None, conf_min: float = EMO_CONF_MIN) -> dict | None:
+    """Map the Voice Lab analyzer response onto the canonical 7-emotion vocabulary + mood group +
+    energy bucket. Low-confidence predictions default safely to `calm` unless acoustic energy
+    (arousal, the 76-83% reliable signal) is strongly elevated."""
+    if not isinstance(raw, dict):
+        return None
+    label = str(raw.get("label") or "").strip().lower()
+    conf = _unit_float(raw.get("conf"))
+    arousal = _unit_float(raw.get("arousal"))
+    valence = _unit_float(raw.get("valence"))
+    dominance = _unit_float(raw.get("dominance"))
+    if not label and arousal is None:
+        return None
+    if label in LAB_TO_EMO and (conf is None or conf >= conf_min):
+        emo = LAB_TO_EMO[label]
+    elif arousal is not None and arousal >= 0.70:
+        if valence is not None and valence <= 0.35:
+            emo = "frustrated"
+        elif valence is not None and valence >= 0.65:
+            emo = "happy"
+        else:
+            emo = "determined"
+    else:
+        emo = "calm"
+    energy: str | None = None
+    if arousal is not None:
+        energy = "low" if arousal < 0.35 else "high" if arousal >= 0.65 else "mid"
+    out: dict = {"emo": emo, "mood": VOICE_MOOD_OF[emo]}
+    if energy is not None:
+        out["energy"] = energy
+    if label:
+        out["raw"] = label[:32]
+    if conf is not None:
+        out["conf"] = round(conf, 3)
+    if arousal is not None:
+        out["arousal"] = round(arousal, 3)
+    if valence is not None:
+        out["valence"] = round(valence, 3)
+    if dominance is not None:
+        out["dominance"] = round(dominance, 3)
+    vanta = raw.get("vanta")
+    if isinstance(vanta, str) and vanta.strip():
+        out["vanta"] = vanta.strip()[:32]
+    if isinstance(raw.get("normalised"), bool):
+        out["normalised"] = raw["normalised"]
+    return out
+
+
+def pcm16k_from_buffer(buffer) -> bytes:
+    """Convert a LiveKit AudioBuffer (single AudioFrame or sequence of frames) into 16 kHz mono
+    little-endian int16 PCM bytes for the emotion analyzer."""
+    import numpy as np
+
+    frames = list(buffer) if isinstance(buffer, (list, tuple)) else [buffer]
+    parts: list[np.ndarray] = []
+    for f in frames:
+        if f is None:
+            continue
+        raw = bytes(getattr(f, "data", b""))
+        sr = int(getattr(f, "sample_rate", EMO_SAMPLE_RATE) or EMO_SAMPLE_RATE)
+        ch = max(1, int(getattr(f, "num_channels", 1) or 1))
+        if len(raw) < 2 * ch or sr <= 0:
+            continue
+        n = (len(raw) // (2 * ch)) * ch
+        x = np.frombuffer(raw[: n * 2], dtype="<i2").astype(np.float32) / 32768.0
+        if ch > 1:
+            x = x.reshape(-1, ch).mean(axis=1)
+        if sr != EMO_SAMPLE_RATE and len(x) > 1:
+            out_n = max(1, int(round(len(x) * EMO_SAMPLE_RATE / sr)))
+            xp = np.linspace(0.0, 1.0, len(x), endpoint=False)
+            xq = np.linspace(0.0, 1.0, out_n, endpoint=False)
+            x = np.interp(xq, xp, x).astype(np.float32)
+        parts.append(x)
+    if not parts:
+        return b""
+    joined = parts[0] if len(parts) == 1 else np.concatenate(parts)
+    pcm = np.clip(np.round(joined * 32767.0), -32768, 32767).astype("<i2")
+    return pcm.tobytes()
+
+
+class TurnAudio:
+    """Bounded per-turn 16 kHz mono int16 PCM buffer (keeps the newest EMO_MAX_BYTES)."""
+
+    def __init__(self, max_bytes: int = EMO_MAX_BYTES) -> None:
+        self._max = max(2, max_bytes - (max_bytes % 2))
+        self._chunks: list[bytes] = []
+        self._total = 0
+
+    def add(self, pcm: bytes) -> None:
+        if not pcm:
+            return
+        if len(pcm) % 2:
+            pcm = pcm[:-1]
+        if not pcm:
+            return
+        self._chunks.append(pcm)
+        self._total += len(pcm)
+        while self._total > self._max and self._chunks:
+            over = self._total - self._max
+            head = self._chunks[0]
+            if len(head) <= over:
+                self._chunks.pop(0)
+                self._total -= len(head)
+            else:
+                cut = over + (over % 2)
+                self._chunks[0] = head[cut:]
+                self._total -= cut
+
+    def take(self) -> bytes:
+        if not self._chunks:
+            return b""
+        out = b"".join(self._chunks)
+        self._chunks.clear()
+        self._total = 0
+        if len(out) > self._max:
+            out = out[-self._max :]
+        return out
+
+    def clear(self) -> None:
+        self._chunks.clear()
+        self._total = 0
+
+
+class CapturingSTT(stt.STT):
+    """Wraps a batch STT to capture each VAD speech segment's PCM for spoken emotion analysis
+    without altering STT behaviour or capabilities."""
+
+    def __init__(self, inner: stt.STT, on_audio: Callable[[bytes], None]) -> None:
+        super().__init__(capabilities=inner.capabilities)
+        self._inner = inner
+        self._on_audio = on_audio
+
+    @property
+    def model(self) -> str:
+        return self._inner.model
+
+    @property
+    def provider(self) -> str:
+        return self._inner.provider
+
+    async def aclose(self) -> None:
+        await self._inner.aclose()
+
+    async def _recognize_impl(
+        self,
+        buffer,
+        *,
+        language: NotGivenOr[str] = NOT_GIVEN,
+        conn_options: APIConnectOptions = DEFAULT_API_CONNECT_OPTIONS,
+    ):
+        try:
+            pcm = pcm16k_from_buffer(buffer)
+            if pcm:
+                self._on_audio(pcm)
+        except Exception as e:  # noqa: BLE001 — audio capture must never break STT
+            logger.warning("voice emotion capture: %s", e)
+        return await self._inner._recognize_impl(buffer, language=language, conn_options=conn_options)
+
+
+async def analyze_voice_emotion(
+    pcm_16k: bytes,
+    *,
+    url: str | None = None,
+    speaker: str | None = None,
+    timeout_s: float = EMO_TIMEOUT_S,
+    update: bool = True,
+) -> dict | None:
+    """POST 16 kHz mono int16 PCM to the Voice Lab emotion analyzer and return the mapped tag
+    object, or None on disabled / too-short audio / error (strictly fail-open)."""
+    base = (EMO_ANALYZER_URL if url is None else url).strip().rstrip("/")
+    if not base or base.lower() in ("off", "none", "0", "false"):
+        return None
+    if not pcm_16k or len(pcm_16k) < EMO_MIN_BYTES:
+        return None
+    if len(pcm_16k) > EMO_MAX_BYTES:
+        pcm_16k = pcm_16k[-EMO_MAX_BYTES:]
+    spk = (EMO_SPEAKER if speaker is None else speaker).strip() or "owner"
+    params = {"speaker": spk, "sr": str(EMO_SAMPLE_RATE)}
+    if not update:
+        params["update"] = "0"
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(timeout_s, connect=min(0.8, timeout_s))) as c:
+            r = await c.post(
+                f"{base}/analyze",
+                params=params,
+                content=pcm_16k,
+                headers={"Content-Type": "audio/L16"},
+            )
+            if r.status_code != 200:
+                logger.warning("voice emotion analyzer HTTP %d", r.status_code)
+                return None
+            raw = r.json()
+    except Exception as e:  # noqa: BLE001 — fail-open: never block or drop a voice turn
+        why = (str(e).splitlines() or [""])[0][:120] or type(e).__name__
+        logger.warning("voice emotion analyzer unavailable (%s) — continuing without tag", why)
+        return None
+    mapped = map_voice_emotion(raw)
+    if mapped:
+        logger.info(
+            "voice emotion: %s (raw=%s conf=%s energy=%s ms=%s)",
+            mapped["emo"],
+            mapped.get("raw", "-"),
+            mapped.get("conf", "-"),
+            mapped.get("energy", "-"),
+            raw.get("server_ms", "-") if isinstance(raw, dict) else "-",
+        )
+    return mapped
 INSTRUCTIONS = (
     "You relay the user's spoken words to a coding assistant and speak its answers. "
     "Answers arrive as text from opencode; speak them verbatim unless asked to summarize. "
@@ -574,6 +829,11 @@ class OpenCodeLLM(llm.LLM):
         # MAIN decided to switch the phone (its `switch_root` tool, owner 12-09: "you should assess
         # the text and decide to use the tool"): the root name it asked for → the phone (C1)
         self.on_switch_tool: Callable[[str], None] | None = None
+        # Spoken emotion capture + analysis hooks (wired by entrypoint; None in bare unit tests)
+        self.take_turn_audio: Callable[[], bytes] | None = None
+        self.clear_turn_audio: Callable[[], None] | None = None
+        self.analyze_audio: Callable[[bytes], Awaitable[dict | None]] | None = None
+        self.on_user_emo: Callable[[dict], None] | None = None
 
     @staticmethod
     def _slugify(title: str) -> str:
@@ -629,18 +889,21 @@ class OpenCodeLLM(llm.LLM):
         return self._modality
 
     @staticmethod
-    def _body(text: str, voice: bool) -> dict:
+    def _body(text: str, voice: bool, voice_emo: dict | None = None) -> dict:
         # every turn sent from here is the owner's own speech: it carries the door's send key, the
         # mark the app's typed sends carry (meta.key) — also when it is no voice turn: an "over and
         # out" turn answered in writing, or a turn the /tree probe could not ask about. Without a
         # mark the brain and the app take a post for a script's, never the owner's (12-08 17:31:
         # a bare post is not "(you)", lib/owner-turn.ts). One key per POST: it is never sent twice.
-        body: dict = {"parts": [{"type": "text", "text": text}], "meta": {"key": uuid.uuid4().hex}}
+        meta: dict = {"key": uuid.uuid4().hex}
+        if voice_emo:
+            meta["voice_emo"] = voice_emo
+        body: dict = {"parts": [{"type": "text", "text": text}], "meta": meta}
         if voice:
             body["modality"] = "voice"
         return body
 
-    async def ask(self, text: str, voice: bool = False) -> str:
+    async def ask(self, text: str, voice: bool = False, voice_emo: dict | None = None) -> str:
         sid = await self._ensure_session()
         async with httpx.AsyncClient(timeout=300) as c:
             # no `model` in the body on purpose: sending one would clobber the
@@ -650,7 +913,7 @@ class OpenCodeLLM(llm.LLM):
             # creation (below), and a settings-page switch replaces it.
             r = await c.post(
                 f"{self._base}/session/{sid}/message",
-                json=self._body(text, voice),
+                json=self._body(text, voice, voice_emo=voice_emo),
             )
             try:
                 r.raise_for_status()
@@ -700,14 +963,14 @@ class OpenCodeLLM(llm.LLM):
         root = d.get("root") if isinstance(d.get("root"), str) else None
         return OpenCodeLLM.Delivered(str(d.get("error") or e)[:200], code=code, sent=sent, root=root)
 
-    async def ask_stream(self, text: str, voice: bool = False) -> AsyncIterable[str]:
+    async def ask_stream(self, text: str, voice: bool = False, voice_emo: dict | None = None) -> AsyncIterable[str]:
         """Streaming first-sound (reviewer fix 3): consume yggdrasil's SSE reply
         and yield each COMPLETED sentence as it arrives, so the TTS speaks the
         first sentence seconds before the run completes. Raises on upstream
         failure only if nothing was yielded yet."""
         sid = await self._ensure_session()
         try:
-            async for sentence in self._stream(sid, text, voice):
+            async for sentence in self._stream(sid, text, voice, voice_emo=voice_emo):
                 yield sentence
         except (httpx.ConnectError, httpx.ConnectTimeout):
             raise  # the brain was never reached: sending it again is the first time
@@ -719,12 +982,12 @@ class OpenCodeLLM(llm.LLM):
             why = "no answer in time; it may still be working" if isinstance(e, httpx.TimeoutException) else (str(e)[:200] or "the line was cut")
             raise OpenCodeLLM.Delivered(why) from e
 
-    async def _stream(self, sid: str, text: str, voice: bool) -> AsyncIterable[str]:
+    async def _stream(self, sid: str, text: str, voice: bool, voice_emo: dict | None = None) -> AsyncIterable[str]:
         async with httpx.AsyncClient(timeout=300) as c:
             async with c.stream(
                 "POST",
                 f"{self._base}/session/{sid}/message",
-                json=self._body(text, voice),
+                json=self._body(text, voice, voice_emo=voice_emo),
                 headers={"Accept": "text/event-stream"},
             ) as r:
                 try:
@@ -819,7 +1082,12 @@ class OpenCodeStream(LLMStream):
         # "over and out" (the radio exit): this turn's answer comes in writing — taken here, for
         # this turn only, whatever happens to it below
         written, self._oc.written_reply = getattr(self._oc, "written_reply", False), False
+        def _drop_audio() -> None:
+            if self._oc.clear_turn_audio is not None:
+                self._oc.clear_turn_audio()
+
         if not prompt:
+            _drop_audio()
             logger.info("opencode bridge: empty or absent user turn, skipping")
             return
         # the session can re-commit the SAME speech as a growing cumulative
@@ -834,6 +1102,7 @@ class OpenCodeStream(LLMStream):
         item = getattr(last, "id", None)
         again = item is None or item == self._oc.last_item or time.monotonic() - self._oc.last_sent_at < 2.0
         if prev and prompt == prev and again:
+            _drop_audio()
             logger.info("opencode bridge: duplicate cumulative turn, skipping")
             return
         send = prompt[len(prev) :].strip() if prev and prompt != prev and prompt.startswith(prev) else prompt
@@ -850,6 +1119,7 @@ class OpenCodeStream(LLMStream):
         # ("you", "呃") — a silent send with no real speech must not reach
         # opencode (defense in depth behind the VAD thresholds)
         if _is_noise_turn(send):
+            _drop_audio()
             logger.info("opencode bridge: dropping silent/noise turn: %r", send)
             return
         # keyword turn-taking: the commit phrase is protocol, not content —
@@ -857,6 +1127,7 @@ class OpenCodeStream(LLMStream):
         send = re.sub(r"\s*over(?:\s+and\s+out)?[\s.!?]*$", "", send, flags=re.I).strip()
         send = strip_commands(send)
         if not send:
+            _drop_audio()
             logger.info("opencode bridge: turn was only the keyword, skipping")
             return
         # a held (or tapped) turn — no curated words: the whole buffer — that is a switch command
@@ -865,10 +1136,27 @@ class OpenCodeStream(LLMStream):
         if curated is None and self._oc.held_turn is not None:
             try:
                 if await self._oc.held_turn(send):
+                    _drop_audio()
                     return
             except Exception as e:  # noqa: BLE001 — a failed check never costs the turn
                 logger.warning("held turn check: %s", e)
         spoken = send
+        # analyze the owner's spoken audio for this turn (fail-open, bounded timeout)
+        voice_emo: dict | None = None
+        if self._oc.take_turn_audio is not None:
+            pcm = self._oc.take_turn_audio()
+            if pcm:
+                fn = self._oc.analyze_audio or analyze_voice_emotion
+                try:
+                    voice_emo = await fn(pcm)
+                except Exception as e:  # noqa: BLE001
+                    logger.warning("voice emotion analysis failed: %s", e)
+                    voice_emo = None
+                if voice_emo and self._oc.on_user_emo is not None:
+                    try:
+                        self._oc.on_user_emo(voice_emo)
+                    except Exception as e:  # noqa: BLE001
+                        logger.warning("user_emo notice: %s", e)
         # mode context rides the payload (req 10-02): appended AFTER the
         # cumulative-dedup bookkeeping so last_prompt stays the raw speech
         mode = str(self._oc.mode_state.get("mode") or "text")
@@ -879,14 +1167,17 @@ class OpenCodeStream(LLMStream):
         # (an "over and out" turn is answered in writing: not a voice turn)
         voice = (not written) and await self._oc.speaks_modality()
         if mode == "free" and not voice and not written:
-            send = send + CTX_TAG
-        logger.info("turn → opencode (mode=%s)", mode)
+            if voice_emo:
+                send = send + CTX_TAG[:-1] + f"; user_mood={voice_emo['emo']}]"
+            else:
+                send = send + CTX_TAG
+        logger.info("turn → opencode (mode=%s emo=%s)", mode, voice_emo["emo"] if voice_emo else "-")
         # Streaming first-sound (AGENT_STREAM_TTS=1 default): speak sentences as
         # they arrive; AGENT_STREAM_TTS=0 restores wait-for-completion verbatim.
         if os.environ.get("AGENT_STREAM_TTS", "1") != "0":
             spoke = False
             try:
-                async for chunk in self._oc.ask_stream(send, voice):
+                async for chunk in self._oc.ask_stream(send, voice, voice_emo=voice_emo):
                     spoke = True
                     self._event_ch.send_nowait(
                         llm.ChatChunk(id="opencode", delta=llm.ChoiceDelta(content=chunk + " "))
@@ -915,7 +1206,7 @@ class OpenCodeStream(LLMStream):
                 # the POST never reached the brain (it was down): sending it now is the first time
                 logger.warning("opencode stream failed before first sentence, falling back: %s", e)
         try:
-            reply = await self._oc.ask(send, voice)
+            reply = await self._oc.ask(send, voice, voice_emo=voice_emo)
         except Exception as e:  # noqa: BLE001 - surface errors as speech
             if isinstance(e, OpenCodeLLM.Delivered):
                 self._refused(e, spoken)
@@ -951,6 +1242,18 @@ async def entrypoint(ctx: JobContext) -> None:
     # interaction mode published by the phone as participant metadata
     # ('text' | 'free') — req 10-02 mode awareness
     mode_state = {"mode": "text"}
+    # what the phone's deck is saying, and when it last stopped (the echo window)
+    deck = {"text": "", "stopped": 0.0, "seg_over": False}
+    turn_audio = TurnAudio()
+
+    def _on_segment_audio(pcm: bytes) -> None:
+        # never feed the phone's own TTS echo into the owner's emotion baseline/analyzer
+        if bool(mode_state.get("speaking")) or deck["seg_over"]:
+            return
+        turn_audio.add(pcm)
+
+    raw_stt = openai.STT(base_url=SPEACHES_URL, api_key=_api_key, model=STT_MODEL)
+    session_stt = CapturingSTT(raw_stt, _on_segment_audio) if raw_stt is not None else None
     session = AgentSession(
         # turn-taking is keyword-driven in hands-free (see below): turns never
         # auto-commit on silence — speech buffers until "over"/"over and out".
@@ -967,7 +1270,7 @@ async def entrypoint(ctx: JobContext) -> None:
         # the keyword setup below switched to manual, so speech in the first seconds after the
         # join was auto-committed AND then committed again by its "over" — a duplicate turn
         turn_handling={"endpointing": {"min_delay": 1.5}, "turn_detection": "manual"},
-        stt=openai.STT(base_url=SPEACHES_URL, api_key=_api_key, model=STT_MODEL),
+        stt=session_stt,
         llm=(oc_llm := OpenCodeLLM(OPENCODE_URL, room_key=ctx.room.name, mode_state=mode_state)),
         # AGENT_TTS=off: the phone speaks the replies (audio_enabled=False below), so the agent
         # synthesizes nothing — a TTS that only 500s made the session close as "unrecoverable"
@@ -1171,6 +1474,7 @@ async def entrypoint(ctx: JobContext) -> None:
     async def _ptt_begin_rpc(data) -> str:
         presence.touch()
         hold["at"] = time.monotonic()
+        turn_audio.clear()
         # a PTT hold must be ONE message: VAD endpointing would auto-commit
         # on every mid-sentence pause, flushing partial transcripts as
         # separate opencode messages — switch to manual turns for the hold
@@ -1243,6 +1547,7 @@ async def entrypoint(ctx: JobContext) -> None:
         # turn-taking, commit nothing — the keyword words too (they would ride the next "over")
         turn_text = ""
         hold["at"] = 0.0
+        turn_audio.clear()
         try:
             session.clear_user_turn()
         except Exception as e:  # noqa: BLE001
@@ -1253,9 +1558,6 @@ async def entrypoint(ctx: JobContext) -> None:
             except Exception:  # noqa: BLE001
                 pass
         return "ok"
-
-    # what the phone's deck is saying, and when it last stopped (the echo window)
-    deck = {"text": "", "stopped": 0.0, "seg_over": False}
 
     def _turn_is_open() -> bool:
         """The owner's turn is open: words said since the last "over" (buffered), or speaking now."""
@@ -1514,6 +1816,9 @@ async def entrypoint(ctx: JobContext) -> None:
     oc_llm.held_turn = _held_turn
     oc_llm.on_refused = _on_refused
     oc_llm.on_switch_tool = _on_switch_tool
+    oc_llm.take_turn_audio = turn_audio.take
+    oc_llm.clear_turn_audio = turn_audio.clear
+    oc_llm.on_user_emo = lambda emo: _rpc_phone("user_emo", json.dumps(emo, ensure_ascii=False))
 
     @session.on("user_state_changed")
     def _on_user_state(ev) -> None:
@@ -1529,6 +1834,7 @@ async def entrypoint(ctx: JobContext) -> None:
         # the utterance was taken (a command): if nothing else is buffered, the session's user
         # turn holds only it — clear it so the next "over" never carries it
         if not turn_text.strip():
+            turn_audio.clear()
             try:
                 session.clear_user_turn()
             except Exception as e:  # noqa: BLE001

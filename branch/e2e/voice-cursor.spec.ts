@@ -40,9 +40,9 @@ test.afterEach(async ({ page }) => {
   await fetch(`${DOOR}/mode`, { method: 'POST', body: JSON.stringify({ mode: 'framed' }) });
 });
 
-async function open(page: Page, tag: string) {
+async function open(page: Page, tag: string, extra: Record<string, unknown> = {}): Promise<{ id: string; name: string }> {
   const name = `e2e-vcursor-${tag}-${Date.now().toString(36)}`;
-  const r = await page.request.post('/api/session', { data: { name } });
+  const r = await page.request.post('/api/session', { data: { name, ...extra } });
   expect(r.ok()).toBe(true);
   const j = (await r.json()) as { id?: string };
   if (j.id) made.push(j.id);
@@ -51,6 +51,7 @@ async function open(page: Page, tag: string) {
   await page.waitForFunction(() => typeof (window as unknown as { __ozSpeak?: unknown }).__ozSpeak === 'function', null, {
     timeout: 30_000,
   });
+  return { id: j.id || name, name };
 }
 
 const speak = (page: Page, text: string) =>
@@ -586,4 +587,169 @@ test('spec rev 7: all 7 feelings + deadpan have >= 4.5:1 contrast (lit, l1, bars
   pairs.sort((x, y) => x.dE - y.dE);
   contrasts._palette = Object.fromEntries(Object.entries(palette).map(([k, v]) => [k, { hex: v.hex, ...v.contrast }]));
   contrasts._deltaE = { world, min: pairs[0], pairs };
+});
+
+// Spoken-side tags (owner voice -> analyzer -> meta.voice_emo -> rendered on (you) + persisted in log +
+// ygg:user-mood skin event): all 7 feelings render at 360 px with per-emotion colours (gold/violet/teal),
+// WCAG >= 4.5:1 contrast, pairwise OKLab ΔE, zero overflow, and survive a full page reload.
+test('owner spoken voice turns render per-emotion tags in all 7 colours, persist across reload, and emit ygg:user-mood', async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  // Twin MAIN runs on the root engine (mock_upstream.py) — the exact coordinator session the owner speaks to
+  const id = 'main';
+  const runTag = Date.now().toString(36);
+  const turns = [
+    { emo: 'calm', mood: 'idle', energy: 'low', conf: 0.72, raw: 'neutral', text: `Checking the status now (${runTag}-0).` },
+    { emo: 'happy', mood: 'idle', energy: 'high', conf: 0.81, raw: 'happy', text: `That deploy came back clean (${runTag}-1)!` },
+    { emo: 'proud', mood: 'done', energy: 'mid', conf: 0.77, raw: 'proud', text: `Every gate passed on the first run (${runTag}-2).` },
+    { emo: 'curious', mood: 'work', energy: 'mid', conf: 0.69, raw: 'surprise', text: `Wait, why did that branch diverge (${runTag}-3)?` },
+    { emo: 'focused', mood: 'work', energy: 'mid', conf: 0.75, raw: 'focused', text: `Walk me through the second trace (${runTag}-4).` },
+    { emo: 'determined', mood: 'deleg', energy: 'high', conf: 0.79, raw: 'determined', text: `Patch that race and rerun it tonight (${runTag}-5).` },
+    { emo: 'frustrated', mood: 'err', energy: 'high', conf: 0.84, raw: 'angry', text: `The same lock timed out again (${runTag}-6).` },
+  ];
+
+  // Post all 7 real spoken user turns through /api/session/main/messages with meta.voice_emo
+  for (let i = 0; i < turns.length; i++) {
+    const t = turns[i];
+    const r = await page.request.post(`/api/session/${id}/messages`, {
+      data: {
+        text: t.text,
+        modality: 'voice',
+        key: `e2e-spoken-${runTag}-${i}`,
+        voiceEmo: { emo: t.emo, energy: t.energy, conf: t.conf, raw: t.raw, normalised: true },
+      },
+    });
+    expect(r.ok(), `post spoken turn ${t.emo}: HTTP ${r.status()} ${await r.text().catch(() => '')}`).toBe(true);
+  }
+
+  // Full log (?log=1) persists voiceEmo on every spoken user turn from this run
+  const logRes = await page.request.get(`/api/session/${id}/messages?log=1`);
+  expect(logRes.ok()).toBe(true);
+  const logJson = (await logRes.json()) as Array<{
+    role?: string;
+    text?: string;
+    voiceEmo?: { emo?: string; mood?: string; energy?: string };
+  }>;
+  const logEmos = (Array.isArray(logJson) ? logJson : [])
+    .filter((m) => m.role === 'user' && (m.text || '').includes(runTag) && m.voiceEmo)
+    .map((m) => m.voiceEmo!.emo);
+  expect(logEmos).toEqual(turns.map((t) => t.emo));
+
+  // Open / reload MAIN to prove every rendered tag comes from the persisted brain log, and observe ygg:user-mood
+  // Clear bifrost-voice-test so /session/main stays on MAIN rather than redirecting to /session/voice-test
+  await page.addInitScript(() => {
+    localStorage.removeItem('bifrost-voice-test');
+    const w = window as unknown as { __userMoodEvents?: unknown[] };
+    w.__userMoodEvents = [];
+    window.addEventListener('ygg:user-mood', (ev) => w.__userMoodEvents!.push((ev as CustomEvent).detail));
+  });
+  await page.goto(`/session/${id}`);
+  if (THEME) await expect(page.locator('html')).toHaveAttribute('data-theme', THEME);
+
+  const tags = page.getByTestId('voice-emo-tag');
+  await expect
+    .poll(async () => await tags.count(), { timeout: 30_000 })
+    .toBeGreaterThanOrEqual(turns.length);
+  await expect(page.getByText(`(${runTag}-6)`, { exact: false }).first()).toBeVisible({ timeout: 30_000 });
+
+  // Measure painted contrast, accent RGB, geometry, overflow, and skin CSS vars at 360 px on this run's 7 tags
+  const measured = await page.evaluate((count) => {
+    const cv = document.createElement('canvas');
+    cv.width = cv.height = 1;
+    const g = cv.getContext('2d', { willReadFrequently: true })!;
+    const paint = (layers: { color: string; alpha?: number }[]) => {
+      g.globalAlpha = 1;
+      g.clearRect(0, 0, 1, 1);
+      for (const l of layers) {
+        g.globalAlpha = l.alpha ?? 1;
+        g.fillStyle = l.color;
+        g.fillRect(0, 0, 1, 1);
+      }
+      return Array.from(g.getImageData(0, 0, 1, 1).data.slice(0, 3));
+    };
+    const lum = ([r, gg, b]: number[]) => {
+      const f = (c: number) => ((c /= 255) <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+      return 0.2126 * f(r) + 0.7152 * f(gg) + 0.0722 * f(b);
+    };
+    const ratio = (a: number[], b: number[]) => {
+      const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p);
+      return +((x + 0.05) / (y + 0.05)).toFixed(2);
+    };
+    const pageBg = getComputedStyle(document.body).backgroundColor;
+    const els = Array.from(document.querySelectorAll('[data-testid="voice-emo-tag"]')).slice(-count);
+    const rows = els.map((el) => {
+      const cs = getComputedStyle(el);
+      const pillBg = paint([{ color: pageBg }, { color: cs.backgroundColor }]);
+      const fgRgb = paint([{ color: pageBg }, { color: cs.backgroundColor }, { color: cs.color, alpha: Number(cs.opacity) }]);
+      const probe = document.createElement('span');
+      probe.style.color = cs.getPropertyValue('--mc');
+      el.appendChild(probe);
+      const mcRgb = paint([{ color: pageBg }, { color: getComputedStyle(probe).color }]);
+      probe.remove();
+      const box = el.getBoundingClientRect();
+      return {
+        emo: el.getAttribute('data-emo'),
+        mood: el.getAttribute('data-mood'),
+        energy: el.getAttribute('data-energy'),
+        text: (el.textContent || '').trim(),
+        contrast: ratio(fgRgb, pillBg),
+        mcRgb,
+        right: Math.round(box.right),
+      };
+    });
+    const rootStyle = document.documentElement.style;
+    const w = window as unknown as { __userMoodEvents?: Array<{ emo?: string; mood?: string; energy?: string; source?: string }> };
+    return {
+      overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      viewport: document.documentElement.clientWidth,
+      userEmo: rootStyle.getPropertyValue('--user-emo').trim(),
+      userMood: rootStyle.getPropertyValue('--user-mood').trim(),
+      userEnergy: rootStyle.getPropertyValue('--user-energy').trim(),
+      events: w.__userMoodEvents || [],
+      rows,
+    };
+  }, turns.length);
+
+  expect(measured.overflow, `no horizontal overflow at 360 px (viewport=${measured.viewport})`).toBeLessThanOrEqual(0);
+  expect(measured.userEmo, '--user-emo reflects latest spoken turn').toBe('frustrated');
+  expect(measured.userMood, '--user-mood reflects latest spoken turn').toBe('err');
+  expect(measured.userEnergy, '--user-energy reflects latest spoken turn').toBe('high');
+  expect(measured.events.some((e) => e.emo === 'frustrated' && e.source === 'voice'), 'ygg:user-mood fired').toBe(true);
+
+  const byEmo: Record<string, { hex: string; rgb: number[]; contrast: number }> = {};
+  for (let i = 0; i < turns.length; i++) {
+    const t = turns[i];
+    const row = measured.rows[i];
+    expect(row.emo).toBe(t.emo);
+    expect(row.mood).toBe(t.mood);
+    expect(row.energy).toBe(t.energy);
+    expect(row.text).toBe(t.emo);
+    expect(row.right, `${t.emo} fits inside 360 px`).toBeLessThanOrEqual(measured.viewport);
+    expect(row.contrast, `${t.emo}: spoken tag contrast >= ${MIN_CONTRAST}`).toBeGreaterThanOrEqual(MIN_CONTRAST);
+    byEmo[t.emo] = { hex: rgbHex(row.mcRgb), rgb: row.mcRgb, contrast: row.contrast };
+  }
+
+  // All 7 spoken tag colours are distinct & meet the pairwise OKLab ΔE floor
+  const seven = turns.map((t) => t.emo);
+  expect(new Set(seven.map((k) => byEmo[k].hex)).size, '7 distinct spoken tag colours').toBe(7);
+  const world = THEME || 'aether';
+  const pairs: { a: string; b: string; dE: number }[] = [];
+  for (let i = 0; i < seven.length; i++) {
+    for (let j = i + 1; j < seven.length; j++) {
+      const a = seven[i];
+      const b = seven[j];
+      const dE = oklabDeltaE(byEmo[a].rgb, byEmo[b].rgb);
+      pairs.push({ a, b, dE });
+      const fixedControlPair = world === 'control' && a === 'calm' && b === 'focused';
+      const floor = fixedControlPair ? CONTROL_FIXED_MIN_DELTA_E : MIN_DELTA_E;
+      expect(dE, `${world} spoken tag: ΔE(${a} ${byEmo[a].hex}, ${b} ${byEmo[b].hex}) = ${dE} < ${floor}`).toBeGreaterThanOrEqual(floor);
+    }
+  }
+  pairs.sort((x, y) => x.dE - y.dE);
+  contrasts._spokenTags = { world, minDeltaE: pairs[0], byEmo };
+
+  // Capture a 360 px screenshot showing the spoken tags for visual inspection
+  await tags.last().scrollIntoViewIfNeeded();
+  await page.screenshot({ path: path.join(SHOTS, 'spoken-tags.png'), fullPage: true });
 });

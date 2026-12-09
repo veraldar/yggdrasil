@@ -9,6 +9,7 @@ import { abortedAt, markRunEnd, markRunStart } from './oc-live';
 import { dequeue } from './oc-queue';
 import { emitRunError } from './run-events';
 import { pushRunDone } from './push';
+import { type VoiceEmo, voiceEmoOf } from './voice-emo';
 
 export type SendBody = {
   text?: string;
@@ -17,6 +18,8 @@ export type SendBody = {
   /** files the brain keeps (uploaded through /api/file/upload): REF each */
   refs?: FileRef[];
   modality?: string;
+  /** owner's spoken emotion tag (Voice Lab analyzer -> meta.voice_emo) */
+  voiceEmo?: VoiceEmo;
   /** the phone's key for this turn: the brain runs a turn with a key it has seen once */
   key?: string;
   /** test traffic (a rig's `x-ygg-test` header): the brain keeps it out of the chat and the context */
@@ -189,13 +192,18 @@ export function forward(sid: string, slug: string, body: SendBody, isRetry = fal
           method: 'POST',
           // modality rides through when a caller tags the turn (voice-turn-brevity);
           // plain text sends carry none
-          body: JSON.stringify({
-            parts: buildParts(body),
-            ...(body.modality === 'voice' ? { modality: 'voice' } : {}),
-            ...(body.key || body.test
-              ? { meta: { ...(body.key ? { key: body.key } : {}), ...(body.test ? { test: true } : {}) } }
-              : {}),
-          }),
+          body: JSON.stringify((() => {
+            const ve = voiceEmoOf(body.voiceEmo);
+            const meta: Record<string, unknown> = {};
+            if (body.key) meta.key = body.key;
+            if (body.test) meta.test = true;
+            if (ve) meta.voice_emo = ve;
+            return {
+              parts: buildParts(body),
+              ...(body.modality === 'voice' ? { modality: 'voice' } : {}),
+              ...(Object.keys(meta).length ? { meta } : {}),
+            };
+          })()),
         })
       );
       console.log(`[oc] async prompt done ${Date.now() - t0}ms`);

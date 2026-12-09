@@ -464,6 +464,72 @@ fn is_voice_turn(msg: &Value) -> bool {
     msg["info"]["modality"] == "voice"
 }
 
+/// Canonical spoken emotion tag from the Voice Lab analyzer (`meta.voice_emo`), sanitized and
+/// bounded before storage or forwarding. Maps lab/synonym labels onto the 7 canonical feelings
+/// (`calm`, `curious`, `focused`, `determined`, `frustrated`, `proud`, `happy`) so downstream
+/// UI tags, theme colours and skins never see arbitrary strings.
+fn voice_emo_of(v: &Value) -> Option<Value> {
+    let raw_emo = v["emo"].as_str().or_else(|| v["label"].as_str())?.trim().to_ascii_lowercase();
+    let emo = match raw_emo.as_str() {
+        "calm" | "neutral" | "sad" | "relaxed" | "peaceful" => "calm",
+        "curious" | "surprise" | "surprised" | "interested" => "curious",
+        "focused" | "serious" | "attentive" | "thoughtful" => "focused",
+        "determined" | "resolute" | "confident" | "motivated" => "determined",
+        "frustrated" | "angry" | "disgust" | "fear" | "annoyed" | "irritated" | "upset" | "worried" | "anxious" => "frustrated",
+        "proud" | "pleased" | "satisfied" | "accomplished" => "proud",
+        "happy" | "playful" | "excited" | "joyful" | "cheerful" | "glad" => "happy",
+        _ => return None,
+    };
+    let mood = match emo {
+        "calm" | "happy" => "idle",
+        "curious" | "focused" => "work",
+        "determined" => "deleg",
+        "frustrated" => "err",
+        "proud" => "done",
+        _ => "idle",
+    };
+    let mut out = json!({ "emo": emo, "mood": mood });
+    if let Some(e) = v["energy"].as_str().map(|s| s.trim().to_ascii_lowercase()) {
+        if matches!(e.as_str(), "low" | "mid" | "high") {
+            out["energy"] = json!(e);
+        }
+    }
+    for k in ["conf", "arousal", "valence", "dominance"] {
+        if let Some(f) = v[k].as_f64().filter(|x| x.is_finite()) {
+            let c = (f.clamp(0.0, 1.0) * 1000.0).round() / 1000.0;
+            out[k] = json!(c);
+        }
+    }
+    for k in ["raw", "vanta"] {
+        if let Some(s) = v[k].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            out[k] = json!(s.chars().take(32).collect::<String>());
+        }
+    }
+    if let Some(b) = v["normalised"].as_bool() {
+        out["normalised"] = json!(b);
+    }
+    Some(out)
+}
+
+/// Deterministic model/skimmer note rendered from a stored user turn's frozen `info.meta.voice_emo`
+/// (cache law: pure function of stored history; empty/absent turns produce None, byte-identical).
+fn voice_emo_note(msg: &Value) -> Option<String> {
+    let ve = msg["info"]["meta"].get("voice_emo")?;
+    let emo = ve["emo"].as_str().filter(|s| !s.is_empty())?;
+    let mut extras = Vec::new();
+    if let Some(e) = ve["energy"].as_str().filter(|s| !s.is_empty()) {
+        extras.push(format!("energy={e}"));
+    }
+    if let Some(c) = ve["conf"].as_f64().filter(|x| x.is_finite()) {
+        extras.push(format!("conf={c:.2}"));
+    }
+    Some(if extras.is_empty() {
+        format!("[user voice mood: {emo}]")
+    } else {
+        format!("[user voice mood: {emo} ({})]", extras.join(", "))
+    })
+}
+
 /// QUIET-ASSESS law (owner 11-10): the turn being answered was an automated
 /// verdict request (`info.meta.auto`), so its reply is stamped `info.meta.autoReply`
 /// and the deck does not speak it (unless it carries OWNER-ACTION:).
@@ -2115,6 +2181,7 @@ fn send_again(st: &AppState, sid: &str, mut parts: Vec<Value>, pid: &str, from: 
         completes: None,
         from: from.is_object().then_some(from),
         digest_hint: None,
+        voice_emo: None,
     };
     let Ok((msg, _, _)) = submit(st, sid, turn) else { return false };
     let mid = msg["info"]["id"].as_str().unwrap_or_default().to_string();
@@ -3336,6 +3403,7 @@ async fn post_message(
     let mut parts = body.parts;
     files::strip_local(&mut parts);
     files::ingest_data_urls(&st, &mut parts);
+    let voice_emo = body.meta.as_ref().and_then(|m| voice_emo_of(&m["voice_emo"]));
     // a proxy: the turn goes to its root without waiting there for its end; that root's events
     // come back under this id, and its client here is answered like a local one (relay.rs)
     if let Some((root, rid)) = peers::remote_of(&st, &id) {
@@ -3344,6 +3412,9 @@ async fn post_message(
             if let Some(v) = body.meta.as_ref().map(|m| &m[k]).filter(|v| !v.is_null()) {
                 meta[k] = v.clone();
             }
+        }
+        if let Some(ve) = &voice_emo {
+            meta["voice_emo"] = ve.clone();
         }
         if body.internal {
             meta["internal"] = json!(true);
@@ -3460,7 +3531,7 @@ async fn post_message(
         }
     }
     let person = if auto_turn || internal { None } else { tree::person_looking_in(&st, from.as_ref(), marked) };
-    let turn = Turn { parts, modality: body.modality, auto_turn, internal, origin: origin.clone(), completes: None, from, digest_hint: None };
+    let turn = Turn { parts, modality: body.modality, auto_turn, internal, origin: origin.clone(), completes: None, from, digest_hint: None, voice_emo };
     let (user_msg, rx, done_rx) = match submit(&st, &id, turn) {
         Ok(t) => t,
         Err(r) => return r,
@@ -3544,6 +3615,9 @@ struct Turn {
     /// stored as `meta.digest_hint`, so a station digest can carry content, not just the
     /// wake's header line. `None` for turns that are not wakes.
     digest_hint: Option<String>,
+    /// Owner's spoken emotion detected by the Voice Lab analyzer, stored as `meta.voice_emo`
+    /// so it persists in the session log, renders on the voice turn, and reaches models/skins.
+    voice_emo: Option<Value>,
 }
 
 type Submitted = (Value, mpsc::Receiver<Event>, oneshot::Receiver<Result<Value, String>>);
@@ -3601,7 +3675,7 @@ fn sender_label(from: &Value) -> Option<String> {
 /// Stores the user message at once, takes a gate ticket, spawns the run. Returns the stored
 /// user message, the per-request event stream, and the run's result.
 fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
-    let Turn { parts, modality, auto_turn, internal, origin, completes, from, digest_hint } = turn;
+    let Turn { parts, modality, auto_turn, internal, origin, completes, from, digest_hint, voice_emo } = turn;
     // a session on another root asked (peers::send): this turn's answer goes back to its proxy there
     let asker = from.as_ref().and_then(|f| Some(tree::Target::Peer { root: f["root"].as_str()?.to_string(), proxy: f["proxy"].as_str()?.to_string() }));
     let from_peer = from.as_ref().is_some_and(|f| f["root"].is_string());
@@ -3651,6 +3725,10 @@ fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
     // G3: the wake's report headlines, frozen at creation (the digest renders from it — cache law)
     if let Some(h) = digest_hint.filter(|h| !h.trim().is_empty()) {
         user_msg["info"]["meta"]["digest_hint"] = json!(h);
+    }
+    // Spoken emotion tag, frozen at creation (persists in the log + cache-safe model note)
+    if let Some(ve) = voice_emo {
+        user_msg["info"]["meta"]["voice_emo"] = ve;
     }
     let prof = session_profile(st, id);
     // root-coord: the door's owner turn carries every undelivered report, frozen on the
@@ -3834,7 +3912,7 @@ fn post_completion(st: &AppState, origin: &str, target: &str, turn_id: &str, res
     let text = completion_text(target, &title, turn_id, result);
     let done = json!({ "turn_id": turn_id, "sessionID": target, "status": status, "replyID": reply_id });
     let turn = Turn { parts: vec![text_part(&text)], modality: None, auto_turn: true, internal: false, origin: None,
-        completes: Some(done.clone()), from: None, digest_hint: None };
+        completes: Some(done.clone()), from: None, digest_hint: None, voice_emo: None };
     match submit(st, origin, turn) {
         Ok((msg, _, _)) => {
             let cid = msg["info"]["id"].clone();
@@ -4065,11 +4143,17 @@ fn upstream_history(messages: &[Value]) -> Vec<Value> {
                     text.push_str(&t);
                 }
             }
-            if role == "user" && !compaction && !text.is_empty() && is_voice_turn(m) {
-                // last text block of the stored voice turn; a pure function of
-                // stored history, so earlier bytes never change (cache law)
-                text.push('\n');
-                text.push_str(VOICE_TURN_NOTE);
+            if role == "user" && !compaction && !text.is_empty() {
+                if let Some(enote) = voice_emo_note(m) {
+                    text.push('\n');
+                    text.push_str(&enote);
+                }
+                if is_voice_turn(m) {
+                    // last text block of the stored voice turn; a pure function of
+                    // stored history, so earlier bytes never change (cache law)
+                    text.push('\n');
+                    text.push_str(VOICE_TURN_NOTE);
+                }
             }
             let images: Vec<String> = if role == "user" && !compaction {
                 m["parts"]
@@ -5921,11 +6005,17 @@ fn harness_prompt(history: &[Value], turn_id: &str, auto: bool) -> String {
         // the files it carries: one line each, with a path the harness's own tools open (files.rs)
         let files = files::harness_lines(&history[at]);
         let mut text = if files.is_empty() { message_text(&history[at]) } else { format!("{}\n\n{files}", message_text(&history[at])) };
-        // a spoken turn is answered aloud (L16), on a harness too: the same note the model of a
-        // brain-native session gets, so the reply is short plain speech, not a page of markdown
-        if is_voice_turn(&history[at]) && !text.trim().is_empty() {
-            text.push_str("\n\n");
-            text.push_str(VOICE_TURN_NOTE);
+        if !text.trim().is_empty() {
+            if let Some(enote) = voice_emo_note(&history[at]) {
+                text.push_str("\n\n");
+                text.push_str(&enote);
+            }
+            // a spoken turn is answered aloud (L16), on a harness too: the same note the model of a
+            // brain-native session gets, so the reply is short plain speech, not a page of markdown
+            if is_voice_turn(&history[at]) {
+                text.push_str("\n\n");
+                text.push_str(VOICE_TURN_NOTE);
+            }
         }
         // another session wrote it, not the user: the harness reads who (the terminal shows it too)
         let text = match sender_label(&history[at]["info"]["meta"]["from"]) {
@@ -8865,6 +8955,41 @@ mod voice_turn_tests {
         let msgs = vec![stored("user", "how do I reset my router?", 1_000_000, false)];
         let c = request_for(&msgs);
         assert!(!content(&c, 1).contains("[voice turn]"));
+    }
+
+    #[test]
+    fn voice_emo_sanitizes_and_reaches_model_and_harness() {
+        // lab labels & synonyms normalize to the 7 feelings; unknown words rejected
+        let fr = voice_emo_of(&json!({ "emo": "angry", "energy": "high", "conf": 0.7824, "arousal": 1.4, "raw": "angry", "normalised": true })).unwrap();
+        assert_eq!(fr["emo"], "frustrated");
+        assert_eq!(fr["mood"], "err");
+        assert_eq!(fr["energy"], "high");
+        assert_eq!(fr["conf"], 0.782);
+        assert_eq!(fr["arousal"], 1.0);
+        assert_eq!(fr["normalised"], true);
+        assert_eq!(voice_emo_of(&json!({ "emo": "happy" })).unwrap()["mood"], "idle");
+        assert_eq!(voice_emo_of(&json!({ "emo": "proud" })).unwrap()["mood"], "done");
+        assert_eq!(voice_emo_of(&json!({ "emo": "surprise" })).unwrap()["emo"], "curious");
+        assert!(voice_emo_of(&json!({ "emo": "unknown-gibberish" })).is_none());
+
+        // voice turn with voice_emo renders deterministic mood tag BEFORE VOICE_TURN_NOTE
+        let mut spoken = stored("user", "the build broke again", 1_000_000, true);
+        spoken["info"]["meta"] = json!({ "voice_emo": fr });
+        let c = request_for(&[spoken.clone()]);
+        let u = content(&c, 1);
+        assert!(u.contains("the build broke again\n[user voice mood: frustrated (energy=high, conf=0.78)]\n[voice turn]"), "got: {u}");
+        assert!(u.ends_with(VOICE_TURN_NOTE), "VOICE_TURN_NOTE stays last: {u}");
+
+        // harness_prompt also carries the spoken mood tag before VOICE_TURN_NOTE
+        let sid = spoken["info"]["id"].as_str().unwrap().to_string();
+        let hp = harness_prompt(&[spoken.clone()], &sid, false);
+        assert!(hp.contains("the build broke again\n\n[user voice mood: frustrated (energy=high, conf=0.78)]\n\n[voice turn]"), "got: {hp}");
+        assert!(hp.ends_with(VOICE_TURN_NOTE));
+
+        // cache law: appending a follow-up turn never mutates the earlier voice_emo turn's bytes
+        let follow = stored("user", "ok checking", 1_005_000, false);
+        let c2 = request_for(&[spoken, stored("assistant", "Checking now.", 1_002_000, false), follow]);
+        assert_eq!(content(&c2, 1), u);
     }
 
     #[test]
@@ -12255,7 +12380,7 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"REPLY-'$n
         assert_eq!(lead["engine"], "claude");
         let sid = lead["id"].as_str().unwrap().to_string();
         let send = |text: &str| {
-            let turn = Turn { parts: vec![text_part(text)], modality: None, auto_turn: false, internal: false, origin: None, completes: None, from: None, digest_hint: None };
+            let turn = Turn { parts: vec![text_part(text)], modality: None, auto_turn: false, internal: false, origin: None, completes: None, from: None, digest_hint: None, voice_emo: None };
             let (_, mut rx, done) = submit(&r.st, &sid, turn).map_err(|_| "submit refused").unwrap();
             tokio::spawn(async move { while rx.recv().await.is_some() {} });
             done
@@ -12775,7 +12900,7 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"REPLY-'$n
         let (st, sdir) = fb_app(format!("http://{addr}"), ps, vec!["glm-5.3-flash".into()]);
         let main = new_session(&st, "[MAIN]", None, None, None, None)["id"].as_str().unwrap().to_string();
         let sid = new_session(&st, "release 1.1.7", Some(&main), Some("junior"), None, None)["id"].as_str().unwrap().to_string();
-        let turn = |text: &str| Turn { parts: vec![text_part(text)], modality: None, auto_turn: false, internal: false, origin: Some(main.clone()), completes: None, from: None, digest_hint: None };
+        let turn = |text: &str| Turn { parts: vec![text_part(text)], modality: None, auto_turn: false, internal: false, origin: Some(main.clone()), completes: None, from: None, digest_hint: None, voice_emo: None };
         let (_, _, first) = submit(&st, &sid, turn("FIRST: publish 1.1.7")).map_err(|_| "submit").unwrap();
         for _ in 0..100 {
             if !seen.lock().unwrap().is_empty() {
@@ -12866,7 +12991,7 @@ mod turn_order_tests {
     impl Mock {
         fn post(&self, text: &str, auto: bool) -> oneshot::Receiver<Result<Value, String>> {
             // an owner message, or a tree wake as tree.rs posts it (auto + internal)
-            let turn = Turn { parts: vec![text_part(text)], modality: None, auto_turn: auto, internal: auto, origin: None, completes: None, from: None, digest_hint: None };
+            let turn = Turn { parts: vec![text_part(text)], modality: None, auto_turn: auto, internal: auto, origin: None, completes: None, from: None, digest_hint: None, voice_emo: None };
             match submit(&self.st, &self.main, turn) {
                 Ok((_, _, done)) => done,
                 Err(_) => panic!("submit refused"),
@@ -13096,7 +13221,7 @@ mod claim_guard_tests {
             info["id"].as_str().unwrap().to_string()
         }
         async fn turn(&self, sid: &str, text: &str) -> Value {
-            let turn = Turn { parts: vec![text_part(text)], modality: None, auto_turn: false, internal: false, origin: None, completes: None, from: None, digest_hint: None };
+            let turn = Turn { parts: vec![text_part(text)], modality: None, auto_turn: false, internal: false, origin: None, completes: None, from: None, digest_hint: None, voice_emo: None };
             let Ok((_, _, done)) = submit(&self.st, sid, turn) else { panic!("submit refused") };
             tokio::time::timeout(Duration::from_secs(10), done).await.expect("turn timed out").unwrap().expect("turn failed")
         }
@@ -13125,7 +13250,7 @@ mod claim_guard_tests {
         let main = m.session("[MAIN]", "coordinator", None);
         let report = |text: &str| {
             let from = json!({ "session": "ses_4b7ea812df3948eaa4ee8d61a1170ae6", "title": "fix main 13:13:36" });
-            let turn = Turn { parts: vec![text_part(text)], modality: None, auto_turn: false, internal: false, origin: None, completes: None, from: Some(from), digest_hint: None };
+            let turn = Turn { parts: vec![text_part(text)], modality: None, auto_turn: false, internal: false, origin: None, completes: None, from: Some(from), digest_hint: None, voice_emo: None };
             let Ok((user, _, done)) = submit(&m.st, &main, turn) else { panic!("submit refused") };
             (user, done)
         };

@@ -43,6 +43,7 @@ import {
 import { shouldAutoSpeak } from '@/lib/auto-speak';
 import { engineWord } from '@/lib/agents';
 import { CARD_ST, cardLine, type TreeRow } from '@/lib/card';
+import { clearUserMood, emitUserMood, voiceEmoOf } from '@/lib/voice-emo';
 import { slugify } from '@/lib/slug';
 import { diagEvent } from '@/lib/diag';
 import {
@@ -429,6 +430,29 @@ export default function SessionView({
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const msgsRef = useRef<Msg[]>([]);
   msgsRef.current = msgs;
+  // owner's latest spoken emotion persisted on the transcript: publish for skins (ygg:user-mood +
+  // --user-emo/--user-mood/--user-energy) whenever a new tagged owner turn arrives, clear on leave
+  const lastUserEmoIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      const m = msgs[i];
+      if (m.role === 'user' && !m.from && !m.auto && m.voiceEmo) {
+        const key = m.id || `${m.time}:${m.voiceEmo.emo}`;
+        if (lastUserEmoIdRef.current !== key) {
+          lastUserEmoIdRef.current = key;
+          emitUserMood(m.voiceEmo, { messageId: m.id, source: 'voice' });
+        }
+        return;
+      }
+    }
+  }, [msgs]);
+  useEffect(() => {
+    lastUserEmoIdRef.current = null;
+    clearUserMood();
+    return () => {
+      clearUserMood();
+    };
+  }, [slug]);
   // the session for callbacks registered once per room (voice_command RPC)
   const slugNowRef = useRef('');
   slugNowRef.current = slug;
@@ -1887,6 +1911,19 @@ export default function SessionView({
           return 'ok';
         }
         return voiceCommand(cmd) ? 'ok' : 'unknown';
+      });
+      // owner's spoken emotion detected by the Voice Lab analyzer before the turn lands on the
+      // brain: emit immediately for skins (ygg:user-mood + --user-emo/--user-mood/--user-energy)
+      room.localParticipant.registerRpcMethod('user_emo', async (data) => {
+        try {
+          const ve = voiceEmoOf(JSON.parse(data.payload));
+          if (!ve) return 'bad-payload';
+          emitUserMood(ve, { source: 'rpc' });
+          diagEvent('voice', `user_emo: ${ve.emo}${ve.energy ? ` (${ve.energy})` : ''}`);
+          return 'ok';
+        } catch {
+          return 'bad-payload';
+        }
       });
       roomRef.current = room;
       roomSlugRef.current = slug;

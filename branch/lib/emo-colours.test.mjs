@@ -8,9 +8,9 @@ import { EMOS } from './mood-tags.ts';
 
 const css = fs.readFileSync(new URL('../styles/brand.css', import.meta.url), 'utf8');
 
-function extractMcRules(src) {
+function extractMcRules(src, cls = 'oz-deck') {
   const out = new Map();
-  const re = /\.oz-deck\[data-emo=['"]([a-z]+)['"]\]\s*\{\s*--mc:\s*([^;]+);/g;
+  const re = new RegExp(`\\.${cls}\\[data-emo=['"]([a-z]+)['"]\\]\\s*\\{\\s*--mc:\\s*([^;]+);`, 'g');
   let m;
   while ((m = re.exec(src))) out.set(m[1], m[2].trim());
   return out;
@@ -64,6 +64,16 @@ test('each of the 7 feelings maps data-emo to its own --mc rule (none keyed on d
   assert.equal(fbRules.get('happy'), 'var(--oz-success)');
   assert.equal(fbRules.get('proud'), 'var(--oz-success)');
   assert.equal(fbRules.get('curious'), 'var(--oz-info)');
+
+  // Spoken-side emotion tags (.oz-emo-tag) mirror .oz-deck's 7 per-emotion --mc rules & fallbacks 1-for-1
+  const tagRules = extractMcRules(split.main, 'oz-emo-tag');
+  for (const emo of EMOS) {
+    assert.equal(tagRules.get(emo), mainRules.get(emo), `.oz-emo-tag[data-emo='${emo}'] matches .oz-deck`);
+  }
+  const tagFbRules = extractMcRules(split.fallback, 'oz-emo-tag');
+  for (const emo of ['happy', 'proud', 'curious']) {
+    assert.equal(tagFbRules.get(emo), fbRules.get(emo), `@supports fallback .oz-emo-tag[data-emo='${emo}'] matches .oz-deck`);
+  }
 });
 
 test('deadpan flattens any feeling to --oz-dim and overrides all data-emo and @supports rules', () => {

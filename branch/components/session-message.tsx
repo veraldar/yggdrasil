@@ -12,6 +12,7 @@ import { useQueuedMount } from '@/lib/use-queued-mount';
 import { type FileChip, fmtSize } from '@/lib/file-ref';
 import { type RouteTarget, linkRouteTags } from '@/lib/route-tags';
 import { chatText } from '@/lib/feel-plan';
+import { type VoiceEmo, voiceEmoTitle } from '@/lib/voice-emo';
 import { slugify } from '@/lib/slug';
 import { useSwipeX } from '@/lib/use-swipe-x';
 
@@ -29,6 +30,7 @@ export type Msg = {
   id?: string;
   parent?: string; // assistant: the message it answers
   modality?: 'voice'; // user: a turn that was spoken (held or hands-free), not typed
+  voiceEmo?: VoiceEmo; // user: spoken emotion detected by the Voice Lab analyzer
   stopped?: boolean; // assistant: its run was stopped or failed (what is there is partial)
   from?: Sender; // user: another session wrote it, not the owner
   auto?: boolean; // user: the brain itself (a report, a wake-up)
@@ -417,6 +419,19 @@ export function SessionMessage({
                   ? 'agent'
                   : m.role}
             )
+          </span>
+        )}
+        {isUser && !m.from && !m.auto && m.voiceEmo && (
+          <span
+            data-testid="voice-emo-tag"
+            data-emo={m.voiceEmo.emo}
+            data-mood={m.voiceEmo.mood}
+            data-energy={m.voiceEmo.energy}
+            className="oz-emo-tag"
+            title={voiceEmoTitle(m.voiceEmo)}
+          >
+            {m.voiceEmo.emo}
+            {raw && m.voiceEmo.energy ? ` · ${m.voiceEmo.energy}` : ''}
           </span>
         )}
         {m.switchLine && (
