@@ -157,6 +157,29 @@ const tok = (page: Page, n: string) =>
     return c;
   }, n);
 
+/** lit word colour as brand.css resolves it for a deck wearing data-emo (+ optional data-stance) */
+const deckLit = (page: Page, emo: string, stance = 'sincere') =>
+  page.evaluate(
+    ({ e, st }) => {
+      const d = document.createElement('div');
+      d.className = 'oz-deck';
+      d.setAttribute('data-emo', e);
+      d.setAttribute('data-stance', st);
+      const cap = document.createElement('div');
+      cap.className = 'oz-caption';
+      const m = document.createElement('span');
+      m.className = 'oz-mark';
+      m.textContent = 'x';
+      cap.appendChild(m);
+      d.appendChild(cap);
+      document.body.appendChild(d);
+      const c = getComputedStyle(m).color;
+      d.remove();
+      return c;
+    },
+    { e: emo, st: stance }
+  );
+
 /** spec rev 6: MAIN's 18:25 reply with its [mood:x] tags — stored (typed: as written; voice: the speech
  *  shaping kept every tag, brackets and all), the bubble and the voice never show or say a tag, and the
  *  card wears each line's feeling at its words: happy, proud, happy (playful), curious */
@@ -187,16 +210,20 @@ async function tagsGate(page: Page, stored: string) {
   await play(page);
   await expect(deck(page)).toBeVisible({ timeout: 30_000 });
   const shots = [
-    { name: 'happy', want: { emo: 'happy', stance: 'sincere', word: /^(finally|been|waiting|all|day|try)$/ }, token: '--oz-success' },
-    { name: 'proud', want: { emo: 'proud', stance: 'sincere', word: /^(colour|fix|shipped|tonight|was|us|now|get|show)$/ }, token: '--oz-success' },
-    { name: 'playful', want: { emo: 'happy', stance: 'sincere', word: /^(little|tag|here|should|light|screen|speak|watch|words|walk|through|moods)$/ }, token: '--oz-success' },
-    ...(fourth ? [{ name: 'curious', want: { emo: 'curious', stance: 'sincere', word: /^(answer|out|loud|watcher|catches|voice|does|mine|paints)$/ }, token: '--oz-info' }] : []),
+    { name: 'happy', want: { emo: 'happy', stance: 'sincere', word: /^(finally|been|waiting|all|day|try)$/ } },
+    { name: 'proud', want: { emo: 'proud', stance: 'sincere', word: /^(colour|fix|shipped|tonight|was|us|now|get|show)$/ } },
+    { name: 'playful', want: { emo: 'happy', stance: 'sincere', word: /^(little|tag|here|should|light|screen|speak|watch|words|walk|through|moods)$/ } },
+    ...(fourth ? [{ name: 'curious', want: { emo: 'curious', stance: 'sincere', word: /^(answer|out|loud|watcher|catches|voice|does|mine|paints)$/ } }] : []),
   ];
   const colours = new Set<string>();
   const seen: Record<string, unknown> = {};
+  const greenLit = await tok(page, '--oz-success');
+  const infoLit = await tok(page, '--oz-info');
   for (const s of shots) {
     const got = await capture(page, s.name, s.want);
-    expect(got.color, `${s.name}: the lit word wears ${s.token}`).toBe(await tok(page, s.token));
+    expect(got.color, `${s.name}: the lit word wears ${s.want.emo}'s colour`).toBe(await deckLit(page, s.want.emo, s.want.stance));
+    expect(got.color, `${s.name}: derived colour differs from --oz-success`).not.toBe(greenLit);
+    expect(got.color, `${s.name}: derived colour differs from --oz-info`).not.toBe(infoLit);
     expect(got.l1.startsWith(`${s.want.emo} · `), got.l1).toBe(true);
     const cap = await page.getByTestId('speech-caption').innerText();
     expect(cap, `${s.name}: the caption never shows a tag`).not.toMatch(TAG_SHOWN);
@@ -204,7 +231,7 @@ async function tagsGate(page: Page, stored: string) {
     seen[s.name] = { ...got, caption: cap };
   }
   fs.writeFileSync(path.join(SHOTS, 'states.json'), JSON.stringify(seen, null, 1));
-  if (fourth) expect(colours.size, `distinct feeling colours: ${[...colours].join(' ')}`).toBeGreaterThanOrEqual(2);
+  expect(colours.size, `distinct feeling colours: ${[...colours].join(' ')}`).toBeGreaterThanOrEqual(fourth ? 3 : 2);
 
   // the voice got the words only
   const words = (TURN === 'typed' ? TAG_LINES.join(' ') : stored.replace(/\[[^\]\n]{1,60}\]\s?|(?<![\w[])(?:mood|emotion|feel)[:=][A-Za-z]+\s?/g, ''))
@@ -267,12 +294,9 @@ async function modelRun(page: Page, stored: string) {
   );
 }
 
-// the colour each feeling wears (brand.css: the mood group, deadpan dims it)
-const TOKEN: Record<string, string> = {
+// direct theme tokens (spec rev 7: happy/proud/curious are derived via relative oklch(), deadpan dims any feeling)
+const DIRECT_TOKEN: Record<string, string> = {
   calm: '--oz-success',
-  happy: '--oz-success',
-  proud: '--oz-success',
-  curious: '--oz-info',
   focused: '--oz-info',
   determined: '--oz-active',
   frustrated: '--oz-danger',
@@ -309,12 +333,22 @@ async function replayGate(page: Page, stored: string) {
       await page.waitForTimeout(250);
     }
   }
+  const replayColours = new Map<string, string>();
   for (const [k, w] of want!.entries()) {
     const got = await capture(page, `${k}-${w.emo}`, { emo: w.emo, stance: w.stance, word: new RegExp(w.word) });
-    const token = w.stance === 'deadpan' ? '--oz-dim' : TOKEN[w.emo];
-    expect(got.color, `${w.emo}: the lit word wears ${token}`).toBe(await tok(page, token));
+    if (w.stance === 'deadpan') {
+      expect(got.color, `${w.emo} deadpan: wears --oz-dim`).toBe(await tok(page, '--oz-dim'));
+    } else if (DIRECT_TOKEN[w.emo]) {
+      expect(got.color, `${w.emo}: wears ${DIRECT_TOKEN[w.emo]}`).toBe(await tok(page, DIRECT_TOKEN[w.emo]));
+    } else {
+      expect(got.color, `${w.emo}: wears its own derived colour`).toBe(await deckLit(page, w.emo, w.stance));
+      expect(got.color, `${w.emo}: differs from --oz-success`).not.toBe(await tok(page, '--oz-success'));
+      expect(got.color, `${w.emo}: differs from --oz-info`).not.toBe(await tok(page, '--oz-info'));
+    }
+    replayColours.set(w.stance === 'deadpan' ? 'deadpan' : w.emo, got.color);
     seen.push({ ...got });
   }
+  expect(new Set(replayColours.values()).size, 'every distinct feeling in replay renders a distinct colour').toBe(replayColours.size);
   fs.writeFileSync(path.join(SHOTS, 'states.json'), JSON.stringify(seen, null, 1));
 
   const reqs = (await (await fetch(`${DOOR}/reqs`)).json()) as { input?: string }[];

@@ -572,13 +572,23 @@
   .oz-htime { align-self: center; font-size: 11px; color: var(--oz-dim); font-variant-numeric: tabular-nums; }
 
   /* ── tts deck ── */
-  /* the card's colour (--mc) follows the feeling in force (voice cursor spec rev 4: data-mood = the
-     emotion's group, data-stance; the root's own theme tokens; 250 ms like the mood queue's fade).
-     No plan = today's green. Deadpan flattens it to the dim grey. */
+  /* the card's colour (--mc) follows data-emo (voice cursor spec rev 7: each of the 7 feelings has its own
+     colour from the root's theme tokens — happy = gold from active, proud = violet from info, curious = teal
+     from info — so every world stays readable, ≥ 4.5:1, and pairwise distinct; 250 ms fade).
+     No plan = today's green. Deadpan flattens any feeling to the dim grey. */
   .oz-deck { --mc: var(--oz-success); position: relative; margin-bottom: 10px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--mc) 50%, transparent); background: var(--oz-surface); transition: border-color .25s ease-in-out; }
-  .oz-deck[data-mood='work'] { --mc: var(--oz-info); }
-  .oz-deck[data-mood='deleg'] { --mc: var(--oz-active); }
-  .oz-deck[data-mood='err'] { --mc: var(--oz-danger); }
+  .oz-deck[data-emo='calm'] { --mc: var(--oz-success); }
+  .oz-deck[data-emo='happy'] { --mc: oklch(from var(--oz-active) clamp(0.42, calc(l + (l - 0.62) * 0.80), 0.89) max(c, 0.15) calc(h + 28)); }
+  .oz-deck[data-emo='proud'] { --mc: oklch(from var(--oz-info) l max(c, 0.14) calc(h + 65)); }
+  .oz-deck[data-emo='curious'] { --mc: oklch(from var(--oz-info) clamp(0.39, calc(l + (l - 0.62) * 0.85), 0.84) max(c, 0.13) calc(h - 38)); }
+  .oz-deck[data-emo='focused'] { --mc: var(--oz-info); }
+  .oz-deck[data-emo='determined'] { --mc: var(--oz-active); }
+  .oz-deck[data-emo='frustrated'] { --mc: var(--oz-danger); }
+  @supports not (color: oklch(from red l c h)) {
+    .oz-deck[data-emo='happy'] { --mc: var(--oz-success); }
+    .oz-deck[data-emo='proud'] { --mc: var(--oz-success); }
+    .oz-deck[data-emo='curious'] { --mc: var(--oz-info); }
+  }
   .oz-deck[data-stance='deadpan'] { --mc: var(--oz-dim); }
   .oz-deck .x { position: absolute; right: 8px; top: 8px; }
   .oz-dk1 { display: flex; align-items: center; gap: 10px; padding-right: 40px; }

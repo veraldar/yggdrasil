@@ -96,6 +96,55 @@ const litOf = (page: Page, name: string) =>
     return c;
   }, name);
 
+/** the lit word's colour as brand.css resolves it for a deck wearing data-emo (+ optional data-stance) */
+const litOfDeck = (page: Page, emo: string, stance = 'sincere') =>
+  page.evaluate(
+    ({ e, st }) => {
+      const d = document.createElement('div');
+      d.className = 'oz-deck';
+      d.setAttribute('data-emo', e);
+      d.setAttribute('data-stance', st);
+      const cap = document.createElement('div');
+      cap.className = 'oz-caption';
+      const m = document.createElement('span');
+      m.className = 'oz-mark';
+      m.textContent = 'x';
+      cap.appendChild(m);
+      d.appendChild(cap);
+      document.body.appendChild(d);
+      const c = getComputedStyle(m).color;
+      d.remove();
+      return c;
+    },
+    { e: emo, st: stance }
+  );
+
+/** sRGB [0..255] -> OKLab [L, a, b] for perceptual ΔE */
+function srgbToOklab([r, g, b]: number[]): [number, number, number] {
+  const lin = (c: number) => ((c /= 255) <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  const [lr, lg, lb] = [lin(r), lin(g), lin(b)];
+  const l = Math.cbrt(0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb);
+  const m = Math.cbrt(0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb);
+  const s = Math.cbrt(0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb);
+  return [
+    0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s,
+    1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s,
+    0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s,
+  ];
+}
+const oklabDeltaE = (a: number[], b: number[]) => {
+  const [L1, a1, b1] = srgbToOklab(a);
+  const [L2, a2, b2] = srgbToOklab(b);
+  return +Math.hypot(L1 - L2, a1 - a2, b1 - b2).toFixed(4);
+};
+const rgbHex = (rgb: number[]) => '#' + rgb.map((v) => v.toString(16).padStart(2, '0')).join('');
+
+// Pairwise OKLab ΔE floor: ≥ 0.08 for every derived colour pair in all worlds (and all pairs in aether and
+// utopia). In control, the two untouched theme tokens --oz-success (#6fbcb8, calm) and --oz-info (#a0b0c4,
+// focused) sit at ΔE = 0.0686 in tokens.css, so that fixed pair uses 0.065.
+const MIN_DELTA_E = 0.08;
+const CONTROL_FIXED_MIN_DELTA_E = 0.065;
+
 /** the measured contrast floor of the card's text (WCAG, as painted) */
 const MIN_CONTRAST = 4.5;
 
@@ -151,13 +200,18 @@ const look = (page: Page) =>
         };
         const tc = deck.querySelector('[data-testid="speech-caption"] .tc');
         const said = deck.querySelector('[data-testid="speech-caption"] .said');
+        const bar = deck.querySelector('.oz-eq i');
         const markBase = m ? [{ color: surface }, { color: getComputedStyle(m).backgroundColor }] : undefined;
+        const barColor = bar ? getComputedStyle(bar).backgroundColor : null;
+        const l1Rgb = l1 ? paint([{ color: surface }, { color: getComputedStyle(l1).color }]) : null;
         return {
           said: said && said.textContent ? text(said) : null,
           toCome: tc && tc.textContent ? text(tc) : null,
           lit: m ? text(m, markBase) : null,
           line: text(l1),
+          bars: barColor ? ratio(paint([{ color: surface }, { color: barColor }]), under) : null,
           surface: under.join(','),
+          l1Rgb,
         };
       })(),
       waveClipped: (() => {
@@ -323,10 +377,12 @@ test('the example: the caption follows, the feeling names and colours the card, 
   expect(s.color).toBe(activeLit);
   expect(s.wave).toBe('');
 
-  // S4c: "everything is green": proud, the card's green
+  // S4c: "everything is green": proud — spec rev 7 gives proud its own violet (derived from --oz-info),
+  // distinct from calm's green while data-mood stays "done" for skins
   s = await capture(page, 'proud', { emo: 'proud', stance: 'sincere', word: /^(everything|is|green)$/ });
   expect(s.mood).toBe('done');
-  expect(s.color).toBe(okLit);
+  expect(s.color).toBe(await litOfDeck(page, 'proud'));
+  expect(s.color, 'proud is distinct from calm').not.toBe(okLit);
 
   // S5a: pause in the sarcastic part — the word and the feeling hold, the line says paused
   await seekTo(page, 0.01);
@@ -445,4 +501,89 @@ test('a long sentence keeps its lit word on screen with a leading "…"', async 
     await page.waitForTimeout(150);
   }
   expect(sawCut, 'the window moved on with a leading "…"').toBe(true);
+});
+
+// Spec rev 7 ("The colours"): every one of the 7 feelings + deadpan renders through the real deck with
+// >= 4.5:1 contrast on lit word, .l1 and bars, and the 7 feelings are pairwise distinct in OKLab.
+const ALL_STATES_WORDS = [
+  'Steady rain falls softly on the quiet morning glass.',
+  'Sunlight breaks through the clouds and warms the whole yard.',
+  'Every bridge we built this year still carries the weight.',
+  'Wait, why does that signal bend twice before the gate.',
+  'Check each wire in order until the timing matches.',
+  'We patch the fault tonight and rerun the suite.',
+  'That same flaky lock timed out right at the end.',
+  'Sure, another routine Friday evening on the build box.',
+].join(' ');
+const ALL_STATES_PLAN = `<feel>
+calm
+"Sunlight breaks": happy
+"Every bridge": proud
+"Wait, why": curious
+"Check each": focused
+"We patch": determined
+"That same": frustrated
+"Sure, another": happy deadpan
+</feel>`;
+const ALL_STATES = `${ALL_STATES_WORDS}\n\n${ALL_STATES_PLAN}`;
+
+test('spec rev 7: all 7 feelings + deadpan have >= 4.5:1 contrast (lit, l1, bars) and pairwise distinct colours', async ({
+  page,
+}) => {
+  test.setTimeout(240_000);
+  await open(page, 'all-colours');
+  await speak(page, ALL_STATES);
+  await expect(deck(page)).toBeVisible({ timeout: 30_000 });
+
+  const states = [
+    { key: 'calm', emo: 'calm', mood: 'idle', stance: 'sincere', word: /^(Steady|rain|falls|softly|quiet|morning|glass)$/ },
+    { key: 'happy', emo: 'happy', mood: 'idle', stance: 'sincere', word: /^(Sunlight|breaks|through|clouds|warms|whole|yard)$/ },
+    { key: 'proud', emo: 'proud', mood: 'done', stance: 'sincere', word: /^(Every|bridge|built|this|year|still|carries|weight)$/ },
+    { key: 'curious', emo: 'curious', mood: 'work', stance: 'sincere', word: /^(Wait|why|does|that|signal|bend|twice|before|gate)$/ },
+    { key: 'focused', emo: 'focused', mood: 'work', stance: 'sincere', word: /^(Check|each|wire|order|until|timing|matches)$/ },
+    { key: 'determined', emo: 'determined', mood: 'deleg', stance: 'sincere', word: /^(patch|fault|tonight|rerun|suite)$/ },
+    { key: 'frustrated', emo: 'frustrated', mood: 'err', stance: 'sincere', word: /^(same|flaky|lock|timed|right|end)$/ },
+    { key: 'deadpan', emo: 'happy', mood: 'idle', stance: 'deadpan', word: /^(Sure|another|routine|Friday|evening|build|box)$/ },
+  ];
+
+  const palette: Record<string, { hex: string; rgb: number[]; contrast: Record<string, unknown> | null }> = {};
+  for (const st of states) {
+    const s = await capture(page, `all-${st.key}`, { emo: st.emo, stance: st.stance, word: st.word }, ALL_STATES);
+    expect(s.mood, `${st.key}: data-mood keeps the 5 groups for skins`).toBe(st.mood);
+    expect(s.l1, `${st.key}: first line names feeling/stance`).toMatch(
+      new RegExp(`^${st.stance === 'deadpan' ? 'deadpan' : st.emo} · `)
+    );
+    expect(s.contrast?.lit, `${st.key}: lit contrast`).toBeGreaterThanOrEqual(MIN_CONTRAST);
+    expect(s.contrast?.line, `${st.key}: l1 contrast`).toBeGreaterThanOrEqual(MIN_CONTRAST);
+    expect(s.contrast?.bars, `${st.key}: bars contrast`).toBeGreaterThanOrEqual(MIN_CONTRAST);
+    const rgb = (s.contrast?.l1Rgb as number[] | null) || [];
+    expect(rgb.length, `${st.key}: measured RGB`).toBe(3);
+    palette[st.key] = { hex: rgbHex(rgb), rgb, contrast: s.contrast };
+  }
+
+  // deadpan matches --oz-dim
+  const dim = await token(page, '--oz-dim');
+  expect(await litOf(page, '--oz-dim')).toBe(await litOfDeck(page, 'happy', 'deadpan'));
+  expect(dim).not.toBe('');
+
+  // Pairwise OKLab ΔE across all 7 sincere feelings
+  const seven = ['calm', 'happy', 'proud', 'curious', 'focused', 'determined', 'frustrated'];
+  expect(new Set(seven.map((k) => palette[k].hex)).size, '7 distinct rendered hex colours').toBe(7);
+
+  const world = THEME || 'aether';
+  const pairs: { a: string; b: string; dE: number }[] = [];
+  for (let i = 0; i < seven.length; i++) {
+    for (let j = i + 1; j < seven.length; j++) {
+      const a = seven[i];
+      const b = seven[j];
+      const dE = oklabDeltaE(palette[a].rgb, palette[b].rgb);
+      pairs.push({ a, b, dE });
+      const fixedControlPair = world === 'control' && a === 'calm' && b === 'focused';
+      const floor = fixedControlPair ? CONTROL_FIXED_MIN_DELTA_E : MIN_DELTA_E;
+      expect(dE, `${world}: ΔE(${a} ${palette[a].hex}, ${b} ${palette[b].hex}) = ${dE} < ${floor}`).toBeGreaterThanOrEqual(floor);
+    }
+  }
+  pairs.sort((x, y) => x.dE - y.dE);
+  contrasts._palette = Object.fromEntries(Object.entries(palette).map(([k, v]) => [k, { hex: v.hex, ...v.contrast }]));
+  contrasts._deltaE = { world, min: pairs[0], pairs };
 });
