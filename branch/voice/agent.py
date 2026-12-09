@@ -122,8 +122,10 @@ def _fold(text: str) -> str:
     return " ".join(re.sub(r"[^a-z0-9一-鿿]+", " ", t).split())
 
 
-_SWITCH_VERBS_EN = ["switch to", "switch over to", "talk to", "go to", "go back to", "back to", "take me to"]
-_SWITCH_VERBS_FR = ["passe à", "passe sur", "va sur", "bascule sur", "bascule vers", "parle à", "retour à", "retourne sur"]
+_SWITCH_VERBS_EN = ["switch to", "switch over to", "switch back to", "talk to", "go to", "go back to", "go over to",
+                    "back to", "take me to", "take me back to", "bring me to", "bring me back to", "move to",
+                    "jump to", "change to", "come back to", "get back to"]
+_SWITCH_VERBS_FR = ["passe à", "passe sur", "va sur", "bascule sur", "bascule vers", "parle à", "retour à", "retourne sur", "reviens sur", "reviens à", "ramène moi sur", "ramène moi à"]
 # "à le" is "au" in French: "passe au lab", "retour au main"
 _SWITCH_VERBS_FR += [v[: -len("à")] + "au" for v in _SWITCH_VERBS_FR if v.endswith(" à")]
 SWITCH_VERBS = sorted(
@@ -132,7 +134,18 @@ SWITCH_VERBS = sorted(
 )
 # whole utterances that mean the home root without a verb + name (spec rule 6: "back" is home)
 SWITCH_HOME_PHRASES = {_fold(p) for p in ("switch back", "switch back home", "go home", "go back home", "take me home", "take me back home", "back home")}
-_ARTICLES = {"en": {"the"}, "fr": {"le", "la", "l", "les"}}
+_ARTICLES = {"en": {"the", "my", "our"}, "fr": {"le", "la", "l", "les", "mon", "ma", "notre"}}
+# a polite or wanting opening before the verb ("can you switch to loki", owner 12-09 05:46) — the rest must
+# still be a whole ‹verb› ‹name› command
+_SWITCH_OPENERS = [tuple(_fold(o).split()) for o in (
+    "can you", "could you", "would you", "will you", "can we", "could we", "let's", "lets", "let us", "i want to",
+    "i'd like to", "i would like to", "i wanna", "now", "please", "peux tu", "tu peux", "est ce que tu peux",
+    "pourrais tu", "on", "je veux")]
+_SWITCH_OPENERS.sort(key=lambda o: -len(o))
+# words after a name that only say what kind of place it is: "the main home", "thor's main session",
+# "the lab root", "my home computer" — dropped before the name is resolved (an exact root name wins first)
+_PLACE_WORDS = {"root", "session", "conversation", "chat", "one", "computer", "machine", "page", "screen", "brain",
+                "server", "racine", "ordi", "ordinateur"}
 # sound-alikes, keyed by the root's NAME: used only when that name is in the live list (spec S1b)
 SWITCH_ALIASES = {
     "thor": ["tour", "tor", "four"],
@@ -164,14 +177,30 @@ def _strip_edges(words: list[str], filler: set[str]) -> list[str]:
 def parse_switch(text: str) -> tuple[str, str] | None:
     """(the spoken name, lang) when the whole utterance has the form ‹verb› ‹name›, else None.
     The name is not resolved here (match_root does that against the live list)."""
-    words = _strip_edges(_fold(text).split(), SWITCH_FILLER)
+    # "Can you switch to Loki? Switch to Loki." (one STT final, owner 12-09 05:45): every sentence the same
+    # command = that command
+    parts = [p for p in re.split(r"[.?!]+", text) if _strip_edges(_fold(p).split(), SWITCH_FILLER)]
+    if len(parts) > 1:
+        each = [parse_switch(p) for p in parts]
+        if all(each) and len({e[0] for e in each}) == 1:
+            return each[-1]
+        return None
+    words = _strip_edges(_fold(parts[0] if parts else text).split(), SWITCH_FILLER)
+    stripped = True
+    while stripped:
+        stripped = False
+        for o in _SWITCH_OPENERS:
+            if len(words) > len(o) and tuple(words[: len(o)]) == o:
+                words = _strip_edges(words[len(o) :], SWITCH_FILLER)
+                stripped = True
+                break
     if " ".join(words) in SWITCH_HOME_PHRASES:
         return "home", "en"
     for verb, lang in SWITCH_VERBS:
         if tuple(words[: len(verb)]) != verb:
             continue
         rest = words[len(verb) :]
-        if rest and rest[0] in _ARTICLES[lang]:
+        while rest and rest[0] in _ARTICLES[lang]:
             rest = rest[1:]
         if 1 <= len(rest) <= 4:
             return " ".join(_NUM_WORDS.get(w, w) for w in rest), lang
@@ -238,14 +267,19 @@ def match_root(spoken: str, home: str | None, roots: list[str]) -> str | None:
         return close[0] if len(close) == 1 else None
 
     hit = one(key, True)
-    if hit is None:  # "thor's main", "the lab main": the root, not home's MAIN
-        w = key.split()
-        if len(w) >= 2 and w[-1] == "main":
-            w = w[:-1]
-            if len(w) >= 2 and w[-1] == "s":
-                w = w[:-1]
-            hit = one(" ".join(w), True) if w else None
-    return hit
+    if hit is not None:
+        return hit
+    # "the main home", "main session", "thor's main", "the lab root", "loki's": the place words go
+    w = [x for x in key.split() if x not in _ARTICLES["en"] and x not in _ARTICLES["fr"]]
+    while len(w) >= 2 and w[-1] in _PLACE_WORDS:
+        w = w[:-1]
+    if w and home and all(x in HOME_ALIASES or x == _fold(home) for x in w):
+        return home  # every word left says home: "main home", "home main", "main omarchy" (spec rule 6)
+    if len(w) >= 2 and w[-1] == "main":  # "thor's main", "the lab main": the root, not home's MAIN
+        w = w[:-1]
+    if len(w) >= 2 and w[-1] == "s":  # "thor's" → "thor s"
+        w = w[:-1]
+    return one(" ".join(w), True) if w and " ".join(w) != key else None
 
 
 # ---- yes / no to a question the phone just said (contract C2 expect_yes): one WHOLE utterance

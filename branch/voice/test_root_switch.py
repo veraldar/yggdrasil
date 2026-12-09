@@ -77,6 +77,26 @@ def test_sound_alikes_and_names():
     assert not bad, bad
 
 
+def test_owner_phrasings_1209():
+    # the owner's own words, 12-09 05:45-05:46 (voice-agent.log): "Can you switch to Loki? Switch to Loki."
+    # worked only by luck (the second sentence), "Switch to the main home." was taken for ordinary speech
+    cases = {
+        "Switch to the main home.": HOME, "switch to the main home over": HOME, "switch to main home": HOME,
+        "switch to home main": HOME, "switch to the home": HOME, "switch to my main": HOME, "go back to the main": HOME,
+        "switch back to main": HOME, "switch back to the main home": HOME, "take me back to main": HOME,
+        "switch to the main session": HOME, "switch to the home root": HOME, "switch to main omarchy": HOME,
+        "switch to omarchy main": HOME, "back to the main home please": HOME, "come back to main": HOME,
+        "Can you switch to Loki?": "loki", "Can you switch to Loki? Switch to Loki.": "loki",
+        "could you switch to thor please": "thor", "let's go to the lab": "omarchy-lab", "please switch to hub": "hub",
+        "switch to thor's": "thor", "switch to loki's main session": "loki", "switch to the lab root": "omarchy-lab",
+        "switch to hub's main": "hub", "Okay. Switch to thor.": "thor", "jump to loki": "loki",
+        "tu peux passer sur thor": None,  # an infinitive is not one of the FR verbs: stays speech
+        "reviens sur main": HOME, "ramène-moi à la maison": HOME, "on passe sur loki": "loki",
+    }
+    bad = {t: (sw(t), want) for t, want in cases.items() if sw(t) != want}
+    assert not bad, bad
+
+
 def test_lang_of_the_verb():
     assert parse_switch("switch to tour")[1] == "en"
     assert parse_switch("Passe à Thor.")[1] == "fr"
@@ -88,7 +108,10 @@ def test_no_command():
     for t in ["switch to dark mode", "go to sleep", "talk to me", "Switch to dark mode.", "go to bed", "go to work",
               "talk to her", "back to work", "go to the store", "switch to english", "talk to thor about the build",
               "go to line 42", "switch to light mode", "go to the lab results", "talk to luke", "go to door",
-              "thor", "switch", "switch to", "tell me about thor", "can you switch to thor"]:
+              "thor", "switch", "switch to", "tell me about thor", "can you switch to thor and check the logs",
+              "switch back to work", "move to the next step", "change to english", "jump to line 42",
+              "switch to the main menu", "go back to the main point", "can you tell me about loki",
+              "Switch to Loki. And then check the build."]:
         assert sw(t) is None, (t, sw(t))
 
 
