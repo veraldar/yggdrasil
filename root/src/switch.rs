@@ -40,8 +40,10 @@ const BUDGET_CAP_MS: u64 = 2500;
 /// Home → a root and back: what the forward keeps for the line itself (the root's own deadline is
 /// the budget minus this).
 const HOP_MS: u64 = 250;
-/// How long home waits past the root's own deadline for its answer to come back.
-const HOP_WAIT_MS: u64 = 1500;
+/// How long home waits past the root's own deadline for its answer to come back (a live root answers by
+/// its deadline, its own fallback if its model is late; this only covers the trip back — 12-09: 1.5 s put a
+/// hung root's verdict at 4.0 s under load, the phone's own fallback window).
+const HOP_WAIT_MS: u64 = 800;
 /// One short line: ~25 tokens, a mood tag and a margin.
 const LINE_TOKENS: u64 = 60;
 /// Spoken words (whitespace-separated, a hyphenated word or a contraction counts once): the spec says
