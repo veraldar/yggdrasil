@@ -127,6 +127,8 @@ def plan(body):
             lines.pop(0)
             while lines and lines[0].startswith("- "):
                 lines.pop(0)
+            if lines and lines[0].startswith("[the user's message]"):  # his own words start under it
+                lines.pop(0)
         core = "\n".join(lines)
         for marker in ("\n\n[roots]", "\n\n[tree]"):
             core = core.split(marker)[0]

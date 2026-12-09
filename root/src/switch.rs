@@ -60,6 +60,9 @@ pub struct Ask {
     pub from: Option<String>,
     pub heard: Option<String>,
     pub budget_ms: u64,
+    /// Test traffic (a rig, a live check; eval 12-09 SD): the line is written and answered, but
+    /// stored `internal` + `test` — never in the owner's chat, never read by the model.
+    pub test: bool,
 }
 
 impl Ask {
@@ -71,13 +74,14 @@ impl Ask {
             from: short("from"),
             heard: short("heard"),
             budget_ms: v["budget_ms"].as_u64().unwrap_or(BUDGET_DEFAULT_MS).min(BUDGET_CAP_MS),
+            test: v["test"] == true,
         }
     }
 
     /// The same ask for the next hop, with what is left of the budget.
     fn forwarded(&self, budget_ms: u64) -> Value {
         json!({ "heard_after": self.heard_after, "lang": if self.lang == Lang::Fr { "fr" } else { "en" },
-            "from": self.from, "heard": self.heard, "budget_ms": budget_ms })
+            "from": self.from, "heard": self.heard, "budget_ms": budget_ms, "test": self.test })
     }
 }
 
@@ -363,6 +367,11 @@ fn append(st: &AppState, id: &str, line: &str, fallback: bool, ask: &Ask) -> Opt
     let mut msg = crate::make_message(id, "assistant", vec![crate::text_part(line)]);
     msg["info"]["time"]["completed"] = json!(now_ms());
     msg["info"]["meta"] = json!({ "switch_line": true, "fallback": fallback });
+    if ask.test {
+        msg["info"]["meta"]["test"] = json!(true);
+        msg["info"]["meta"]["internal"] = json!(true);
+        msg["info"]["meta"]["folded"] = json!(true);
+    }
     if let Some(f) = &ask.from {
         msg["info"]["meta"]["came_from"] = json!(f);
     }
@@ -371,7 +380,9 @@ fn append(st: &AppState, id: &str, line: &str, fallback: bool, ask: &Ask) -> Opt
     }
     let mid = msg["info"]["id"].as_str()?.to_string();
     with_session(st, id, |s| s.messages.push(msg.clone()))?;
-    publish(st, "message.updated", json!({ "info": msg["info"] }));
+    if !ask.test {
+        publish(st, "message.updated", json!({ "info": msg["info"] }));
+    }
     Some(mid)
 }
 
@@ -448,7 +459,7 @@ pub fn is_switch_line(m: &Value) -> bool {
 pub fn said_before(history: &[Value], at: usize) -> Vec<String> {
     let user_turn = |m: &Value| m["info"]["role"] == "user" && m["info"]["meta"]["auto"] != true && !crate::is_compaction(m);
     let from = history[..at].iter().rposition(user_turn).map_or(0, |i| i + 1);
-    history[from..at].iter().filter(|m| m["info"]["role"] == "assistant" && is_switch_line(m)).map(crate::message_text).collect()
+    history[from..at].iter().filter(|m| m["info"]["role"] == "assistant" && is_switch_line(m) && m["info"]["meta"]["test"] != true).map(crate::message_text).collect()
 }
 
 /// The hidden note a harness turn starts with: `[At the switch you said: «…»]` (mood tag dropped).
@@ -673,6 +684,18 @@ pub(crate) mod tests {
         assert_eq!(waiting_after(&ms, 150), 2);
         assert_eq!(waiting_after(&ms, 0), 3);
         assert_eq!(waiting_after(&ms, 250), 0);
+    }
+
+    #[test]
+    fn a_test_switch_line_is_internal_and_never_heard_by_the_harness() {
+        let ask = Ask::parse(&json!({ "test": true, "from": "omarchy" }));
+        assert!(ask.test && ask.forwarded(900)["test"] == true);
+        assert!(!Ask::parse(&json!({ "from": "omarchy" })).test);
+        let history = vec![
+            msg("assistant", "[calm] Thor here. Want a summary?", 120, json!({ "switch_line": true, "test": true, "internal": true, "folded": true })),
+            msg("user", "next", 200, json!({})),
+        ];
+        assert!(said_before(&history, 1).is_empty(), "a test line is not said");
     }
 
     /// A harness never reads what the brain appended: its next REAL turn (not a report's wake)

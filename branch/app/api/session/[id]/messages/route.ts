@@ -317,6 +317,8 @@ async function send(req: Request, ctx: { params: Promise<{ id: string }> }, body
     if (!body || typeof body !== 'object')
       return NextResponse.json({ error: 'not json' }, { status: 400 });
     const async = body.async === true;
+    // a rig's header marks test traffic: the brain keeps it out of the chat and the context
+    if (req.headers.has('x-ygg-test')) body.test = true;
     // files the brain keeps ride as REFs (uploaded first, /api/file/upload)
     const refs = cleanRefs(body.refs);
     if (!refs) {
@@ -367,7 +369,11 @@ async function send(req: Request, ctx: { params: Promise<{ id: string }> }, body
       body: JSON.stringify({
         parts,
         ...(body.modality === 'voice' ? { modality: 'voice' } : {}),
-        ...(typeof body.key === 'string' && body.key ? { meta: { key: body.key } } : {}),
+        ...(typeof body.key === 'string' && body.key
+          ? { meta: { key: body.key, ...(req.headers.has('x-ygg-test') ? { test: true } : {}) } }
+          : req.headers.has('x-ygg-test')
+            ? { meta: { test: true } }
+            : {}),
       }),
     });
     bustCache();
