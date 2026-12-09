@@ -168,7 +168,12 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
         ...(errors && m.info?.error && { error: String(m.info.error?.data?.message || m.info.error?.name || 'error') }),
         ...(log && {
           // a whole-"(quiet)" reply is internal even when stored without the flag (see below)
-          internal: m.info?.meta?.internal === true || (role === 'assistant' && isQuietReply(text)) ? true : undefined,
+          internal:
+            m.info?.meta?.internal === true ||
+            m.info?.meta?.switch_line === true ||
+            (role === 'assistant' && isQuietReply(text))
+              ? true
+              : undefined,
           log: (m.parts || []).filter((p: any) => p.type === 'tool').map(toolLine),
         }),
       };
@@ -201,6 +206,10 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
         !((m.role || m.info?.role) === 'assistant' && hideNarration(m.text, ownerTurns.has(m.parent))) &&
         !(!log && (m.role || m.info?.role) === 'assistant' && isQuietReply(m.text)) &&
         !(hideActivity && isSessionActivity(m)) &&
+        // the line said at a voice switch is spoken, not chat (owner 12-09 07:27: five "said at the
+        // switch" greetings in two minutes flooded MAIN): it stays in the record — the root's model
+        // knows what a "yes" answers — and only the full log (?log=1) shows it, muted
+        !(!log && m.switchLine) &&
         (m.text || m.images.length || m.files.length || m.log?.length || m.error)
     );
     // run state for the busy indicator: opencode emits one assistant message
