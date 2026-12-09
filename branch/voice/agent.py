@@ -126,8 +126,13 @@ def _fold(text: str) -> str:
 
 _SWITCH_VERBS_EN = ["switch to", "switch over to", "switch back to", "talk to", "go to", "go back to", "go over to",
                     "back to", "take me to", "take me back to", "bring me to", "bring me back to", "move to",
-                    "jump to", "change to", "come back to", "get back to"]
-_SWITCH_VERBS_FR = ["passe à", "passe sur", "va sur", "bascule sur", "bascule vers", "parle à", "retour à", "retourne sur", "reviens sur", "reviens à", "ramène moi sur", "ramène moi à"]
+                    "jump to", "change to", "come back to", "get back to",
+                    # owner 12-09 15:39 "Can you switch me to the hub?" (went to loki as text)
+                    "switch me to", "switch me back to", "switch me over to", "switch us to", "move me to",
+                    "send me to", "send me back to", "put me on", "put me back on", "take us to", "connect me to",
+                    "get me to", "get me back to"]
+_SWITCH_VERBS_FR = ["passe à", "passe sur", "va sur", "bascule sur", "bascule vers", "parle à", "retour à", "retourne sur", "reviens sur", "reviens à", "ramène moi sur", "ramène moi à",
+                    "mets moi sur", "remets moi sur", "envoie moi sur", "connecte moi à", "bascule moi sur", "passe moi sur"]
 # "à le" is "au" in French: "passe au lab", "retour au main"
 _SWITCH_VERBS_FR += [v[: -len("à")] + "au" for v in _SWITCH_VERBS_FR if v.endswith(" à")]
 SWITCH_VERBS = sorted(
@@ -210,6 +215,24 @@ def parse_switch(text: str) -> tuple[str, str] | None:
     return None
 
 
+def split_switch(text: str) -> tuple[str, str] | None:
+    """(the words before, the switch command) when an utterance ENDS with a switch command after other
+    speech, else None (a whole-utterance command is parse_switch's). Owner 12-09 15:39 on loki: "No,
+    it's fine. Just leave it here. Can you switch me to the hub?" came as ONE final — the whole
+    utterance was no command, so it went to loki's MAIN as text and nothing switched. The last
+    sentence (or, without a sentence mark, the last comma clause) decides; a switch in the MIDDLE of
+    speech ("switch to thor and ask it about the logs") stays speech."""
+    parts = [p for p in re.split(r"(?<=[.?!;])\s+", text.strip()) if _strip_edges(_fold(p).split(), SWITCH_FILLER)]
+    if not parts:
+        return None
+    if len(parts) >= 2 and parse_switch(parts[-1]) is not None:
+        return " ".join(parts[:-1]).strip(), parts[-1].strip()
+    head, comma, tail = parts[-1].rpartition(",")
+    if comma and _strip_edges(_fold(head).split(), SWITCH_FILLER) and parse_switch(tail) is not None:
+        return " ".join(parts[:-1] + [head + ","]).strip(), tail.strip()
+    return None
+
+
 def _lev(a: str, b: str) -> int:
     prev = list(range(len(b) + 1))
     for i, ca in enumerate(a, 1):
@@ -277,6 +300,12 @@ def match_root(spoken: str, home: str | None, roots: list[str]) -> str | None:
         w = w[:-1]
     if w and home and all(x in HOME_ALIASES or x == _fold(home) for x in w):
         return home  # every word left says home: "main home", "home main", "main omarchy" (spec rule 6)
+    if home and any(x in HOME_ALIASES for x in w):
+        # "the main O'Marchi" (owner 12-09 15:45, the STT's spelling of omarchy): the home words off,
+        # what is left still sounds like home
+        rest = [x for x in w if x not in HOME_ALIASES]
+        if rest and one(" ".join(rest), False) == home:
+            return home
     if len(w) >= 2 and w[-1] == "main":  # "thor's main", "the lab main": the root, not home's MAIN
         w = w[:-1]
     if len(w) >= 2 and w[-1] == "s":  # "thor's" → "thor s"
@@ -1540,6 +1569,15 @@ async def entrypoint(ctx: JobContext) -> None:
             pending = []
             asyncio.ensure_future(_switch_or_words(item))
             return
+        sp = split_switch(heard) if free else None
+        if sp is not None and over_reply and _fold(sp[1]) in _fold(deck.get("text") or ""):
+            # the reply being spoken says it ("…you can switch to thor."): its echo, not the person
+            logger.info("switch words inside the playing reply's own text — not a command: %r", sp[1][:60])
+            sp = None
+        if sp is not None:
+            pending = []
+            asyncio.ensure_future(_switch_after_words(item, *sp))
+            return
         _ordinary(item)
 
     async def _switch_or_words(item: tuple) -> None:
@@ -1558,12 +1596,39 @@ async def entrypoint(ctx: JobContext) -> None:
                 _clear_turn("switch command")
                 asyncio.ensure_future(_switch_then(hit, item))
         finally:
-            queued, pending = pending or [], None
-            for i, it in enumerate(queued):
-                _take(it)
-                if pending is not None:  # another candidate: the rest waits behind it
-                    pending.extend(queued[i + 1 :])
-                    break
+            _flush_pending()
+
+    def _flush_pending() -> None:
+        nonlocal pending
+        queued, pending = pending or [], None
+        for i, it in enumerate(queued):
+            _take(it)
+            if pending is not None:  # another candidate: the rest waits behind it
+                pending.extend(queued[i + 1 :])
+                break
+
+    async def _switch_after_words(item: tuple, before: str, cmd: str) -> None:
+        """Speech that ENDS with a switch command (split_switch): the command acts; the words before
+        it are what they would have been said apart — they join the turn and commit only if they
+        already end in "over" (else they stay in this room's buffer when the page leaves it)."""
+        transcript, heard, speaking, over_reply = item
+        try:
+            try:
+                hit = await roots.resolve(cmd)
+            except Exception as e:  # noqa: BLE001
+                logger.warning("switch: %s", e)
+                hit = None
+            if hit is None:
+                logger.info("no root sounds like %r (after other speech) — ordinary speech", cmd[:80])
+                _ordinary(item)
+                return
+            logger.info("switch command after other speech: %r (before it: %r)", cmd[:60], before[:80])
+            if before:
+                _ordinary((before, before, speaking, over_reply))
+            _clear_turn("switch command")
+            asyncio.ensure_future(_switch_then(hit, (cmd, cmd, speaking, over_reply)))
+        finally:
+            _flush_pending()
 
     async def _switch_then(hit: dict, item: tuple) -> None:
         if await _send_switch(hit, item[1]) == "unknown":

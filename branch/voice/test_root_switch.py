@@ -31,7 +31,7 @@ if os.environ.get("AGENT_DIR"):
 os.environ["AGENT_TTS"] = "off"
 
 import agent  # noqa: E402
-from agent import RootList, guess_lang, match_root, parse_switch, strip_echo, yes_no_of  # noqa: E402
+from agent import RootList, guess_lang, match_root, parse_switch, split_switch, strip_echo, yes_no_of  # noqa: E402
 from livekit.agents.llm import ChatContext  # noqa: E402
 from livekit.agents.types import APIConnectOptions  # noqa: E402
 
@@ -100,6 +100,29 @@ def test_owner_phrasings_1209():
     }
     bad = {t: (sw(t), want) for t, want in cases.items() if sw(t) != want}
     assert not bad, bad
+
+
+def test_owner_mid_conversation_1209():
+    # 12-09 15:39 on loki: one final, the command at its END → loki's MAIN got it as text, no switch
+    def mid(t):
+        sp = split_switch(t)
+        return (sp[0], match_root(parse_switch(sp[1])[0], HOME, LIVE)) if sp else None
+
+    assert mid("No, it's fine. Just leave it here. Can you switch me to the hub?") == ("No, it's fine. Just leave it here.", "hub")
+    assert mid("That's all for now. Switch to Thor. Over.") == ("That's all for now.", "thor")
+    assert mid("ok so that answers it, switch to the main home") == ("ok so that answers it,", HOME)
+    assert mid("Thanks. Go back to main.") is None and sw("Thanks. Go back to main.") == HOME  # filler: a whole command
+    # a switch in the MIDDLE or a question about switching stays speech
+    for t in ["Switch to thor and ask it about the logs.", "Should I switch to thor? I am not sure.",
+              "I tried to switch to loki yesterday. It worked.", "Switch to Loki. And then check the build.",
+              "Switch to thor.", "switch to dark mode, please make it blue", "Tell me, switch to dark mode"]:
+        assert mid(t) is None or mid(t)[1] is None, (t, mid(t))
+    # the owner's other misses today: "switch me to", "the main O'Marchi" (the STT's omarchy)
+    assert sw("Can you switch me to the hub?") == "hub"
+    assert sw("Switch to the main O'Marchi.") == HOME
+    assert sw("Put me on thor.") == "thor"
+    assert sw("Mets-moi sur loki.") == "loki"
+    assert sw("switch me to the main") == HOME
 
 
 def test_lang_of_the_verb():
@@ -522,6 +545,51 @@ async def test_S1_hands_free_switch_sends_C1():
     await settle(lambda: POSTS)
     assert POSTS == ["next question"], POSTS  # the command never rides the next "over"
     assert r.s.commits == ["next question over"], r.s.commits
+
+
+@room_test
+async def test_S1_switch_at_the_end_of_other_speech():
+    """12-09 15:39: "No, it's fine. Just leave it here. Can you switch me to the hub?" as ONE final →
+    C1 hub (heard = the command); the words before it are not posted (no "over")."""
+    r = await boot()
+    r.say("No, it's fine. Just leave it here. Can you switch me to the hub?")
+    assert await settle(lambda: r.to_phone())
+    assert r.to_phone() == [C1("hub", False, True, "Can you switch me to the hub?")], r.to_phone()
+    await asyncio.sleep(0.3)
+    assert POSTS == [], POSTS
+
+
+@room_test
+async def test_S1_words_with_over_then_a_switch():
+    """"That's all, over. Switch to thor." → the turn before it is committed as said, then C1 thor."""
+    r = await boot()
+    r.say("That's all for today over. Switch to thor.")
+    assert await settle(lambda: r.to_phone() and POSTS)
+    assert r.to_phone() == [C1("thor", False, True, "Switch to thor.")], r.to_phone()
+    assert POSTS == ["That's all for today"], POSTS
+
+
+@room_test
+async def test_S1_the_reply_saying_switch_is_not_a_command():
+    """While a reply that itself says "switch to thor" plays, its echo ending in those words is no command."""
+    r = await boot()
+    await r.rpc("deck_state", {"speaking": True, "text": "All quiet here, nothing running. If you want, switch to thor."})
+    r.say("Nothing running. Switch to thor.")  # the speaker's echo, partly stripped
+    await asyncio.sleep(0.5)
+    assert r.to_phone() == [], r.to_phone()
+    # …while the person's own different command over the same reply still acts
+    r.say("Okay, stop that. Switch to loki.")
+    assert await settle(lambda: r.to_phone())
+    assert [c["root"] for c in r.to_phone()] == ["loki"], r.to_phone()
+
+
+@room_test
+async def test_S1_switch_in_the_middle_stays_speech():
+    r = await boot()
+    r.say("Switch to thor and ask it about the logs over")
+    await settle(lambda: POSTS)
+    assert r.to_phone() == [], r.to_phone()
+    assert POSTS == ["Switch to thor and ask it about the logs"], POSTS
 
 
 @room_test
