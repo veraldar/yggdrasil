@@ -5,8 +5,8 @@
 //! - `{id}` is a MAIN here: one fast, tool-less model call (`upstream_once`, thinking off) writes
 //!   the line from the facts (root, busy, running sub-sessions, replies waiting since the phone's
 //!   `heard_after`, language, where the owner came from, MAIN's flavour), inside `budget_ms`
-//!   (default 1300, at most 2000). The line is checked (one line, names the root, ends with "?",
-//!   ≤ 16 words, an optional mood tag, no order); a late, failed or bad line is the fixed fallback
+//!   (default 1300, at most 2500). The line is checked (one line, names the root, ends with "?",
+//!   ≤ 18 spoken words, an optional mood tag, no order); a late, failed or bad line is the fixed fallback
 //!   "‹Root› here. Anything for me?" (FR "‹Root› ici. Quelque chose pour moi ?").
 //! - Either way the line is APPENDED to that MAIN as an assistant message `meta.switch_line`: no
 //!   turn, no run, no card, no digest, no report, no idle (so no push). A harness engine (claude,
@@ -36,15 +36,20 @@ use crate::{AppState, now_ms, publish, with_session};
 pub const MOODS: &[&str] = &["calm", "curious", "focused", "determined", "frustrated", "proud", "happy"];
 
 const BUDGET_DEFAULT_MS: u64 = 1300;
-const BUDGET_CAP_MS: u64 = 2000;
+const BUDGET_CAP_MS: u64 = 2500;
 /// Home → a root and back: what the forward keeps for the line itself (the root's own deadline is
 /// the budget minus this).
 const HOP_MS: u64 = 250;
-/// How long home waits past the root's own deadline for its answer to come back.
-const HOP_WAIT_MS: u64 = 1500;
+/// How long home waits past the root's own deadline for its answer to come back (a live root answers by
+/// its deadline, its own fallback if its model is late; this only covers the trip back — 12-09: 1.5 s put a
+/// hung root's verdict at 4.0 s under load, the phone's own fallback window).
+const HOP_WAIT_MS: u64 = 800;
 /// One short line: ~25 tokens, a mood tag and a margin.
 const LINE_TOKENS: u64 = 60;
-const MAX_WORDS: usize = 16;
+/// Spoken words (whitespace-separated, a hyphenated word or a contraction counts once): the spec says
+/// "about 12 words at most"; the model is told 12 and writes 13–17 natural ones ("seven sub-sessions
+/// humming along", 12-09 live: 3 of 5 home lines refused at 17–19 split words) — the cap catches lists.
+const MAX_WORDS: usize = 18;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Lang {
@@ -127,7 +132,7 @@ fn gives_an_order(text: &str) -> bool {
 }
 
 /// The model's line, if it keeps the rules: one line, an optional leading mood tag from the list
-/// (written back lowercase), names `root`, ends with "?", at most 16 words, no order. `None` →
+/// (written back lowercase), names `root`, ends with "?", at most 18 spoken words, no order. `None` →
 /// the fallback.
 pub fn check(raw: &str, root: &str) -> Option<String> {
     let quotes: &[char] = &['"', '\'', '“', '”', '«', '»', '`'];
@@ -150,7 +155,8 @@ pub fn check(raw: &str, root: &str) -> Option<String> {
         return None;
     }
     let ws = words(rest);
-    if ws.len() < 2 || ws.len() > MAX_WORDS {
+    let spoken = rest.split_whitespace().filter(|w| w.chars().any(char::is_alphanumeric)).count();
+    if ws.len() < 2 || spoken > MAX_WORDS {
         return None;
     }
     let name = words(root);
@@ -640,9 +646,24 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn natural_lines_of_12_09_pass_the_check() {
+        // home's own lines refused live on 12-09 ("breaks the rules"): 17–19 words once "sub-sessions" and
+        // "they're" were split — spoken, they are 14–16 words
+        for line in [
+            "[happy] Omarchy here, all quiet while my seven sub-sessions keep humming. Shall I walk you through them?",
+            "[happy] Omarchy here, all quiet — seven sub-sessions humming along, nothing waiting. Shall I give you a rundown?",
+            "[happy] Omarchy here, nice and free — seven little sessions humming along. Shall we peek at what they're up to?",
+        ] {
+            assert!(check(line, "omarchy").is_some(), "{line}");
+        }
+        // a list is still too long
+        assert!(check("Omarchy here: thor, loki, hub, lab, debian and seven sub-sessions all running, three replies waiting, two builds queued. Catch up?", "omarchy").is_none());
+    }
+
+    #[test]
     fn the_ask_is_read_leniently_and_the_budget_capped() {
         let a = Ask::parse(&json!({ "heard_after": 1765200000000u64, "lang": "fr", "from": "omarchy", "heard": "passe à thor", "budget_ms": 9000 }));
-        assert_eq!((a.heard_after, a.lang, a.from.as_deref(), a.heard.as_deref(), a.budget_ms), (Some(1765200000000), Lang::Fr, Some("omarchy"), Some("passe à thor"), 2000));
+        assert_eq!((a.heard_after, a.lang, a.from.as_deref(), a.heard.as_deref(), a.budget_ms), (Some(1765200000000), Lang::Fr, Some("omarchy"), Some("passe à thor"), 2500));
         let a = Ask::parse(&json!({ "heard_after": null }));
         assert_eq!((a.heard_after, a.lang, a.budget_ms), (None, Lang::En, 1300));
         assert_eq!(Ask::parse(&json!({ "heard_after": 1765200000000.0 })).heard_after, Some(1765200000000));

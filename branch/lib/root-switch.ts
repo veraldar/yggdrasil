@@ -12,7 +12,7 @@
  *     (C3: POST /api/session/<id>/switch-line). The line is said the moment it lands; a root that
  *     is not there (C3: 502/503/504 without root_status) sends the owner back with the S5a notice;
  *     the phone's own fallback "Thor here. Anything for me?" only for a refusal that is no verdict
- *     or no answer at all within 3.5 s.
+ *     or no answer at all within 4.0 s.
  *  A switch in flight lives in this module's memory (it survives the client-side jump) until the
  *  target page says its line.
  *
@@ -25,14 +25,15 @@ export type Lang = 'en' | 'fr';
 
 /** what C3 is given (lead ruling 12-08: the model answers in p50 1.15 s / p90 1.3 s; the brain keeps
  *  its own hop margin inside it). A LIVE root always answers by this deadline — 200 with its own
- *  fallback when its model is late — so its answer reaches the phone by ~2 s */
-export const BRAIN_BUDGET_MS = 1_800;
+ *  fallback when its model is late — so its answer reaches the phone by ~2.5 s. 12-09: 1.8 s left the
+ *  roots 1.55 s and glm was over it on many live legs (fallback said); the brain caps at 2.5 s */
+export const BRAIN_BUDGET_MS = 2_300;
 /** how long the phone waits for C3's answer before its own fallback. Past ~2 s an unanswered C3 is
  *  a root that is not there: home answers 504 "did not answer in time" at its own deadline (budget
- *  + its 1.5 s hop wait ≈ 3.1 s after C1) and the phone goes back with the S5a notice — no fallback
+ *  + its 1.5 s hop wait ≈ 3.6 s after C1 at a 2.3 s budget) and the phone goes back with the S5a notice — no fallback
  *  said first (plan amendment 4851b828, B4 step 11: a hung root). So the wait covers home's verdict;
  *  only no answer at all by then gives the fallback. (Was: fallback at 1.5–2.0 s, room-ready window.) */
-export const LINE_VERDICT_MAX_MS = 3_500;
+export const LINE_VERDICT_MAX_MS = 4_000;
 /** C2: how long a bare "yes"/"no" acts without "over" */
 export const YES_TTL_MS = 20_000;
 /** a switch whose page never came is forgotten */
@@ -388,7 +389,7 @@ export type Pending = {
   /** this device's heard watermark for the target before the switch: replies after it are
    *  counted ("catch up" reads them), never read out on arrival */
   heardBefore: number;
-  /** what to say on arrival: C3's line, a dead root's notice, or the fallback (≤ 3.5 s) */
+  /** what to say on arrival: C3's line, a dead root's notice, or the fallback (≤ 4.0 s) */
   line: Promise<Line>;
   /** the root the owner came from, and the page (path + query) to go back to if the root is dead */
   from: string;
