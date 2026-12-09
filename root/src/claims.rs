@@ -143,6 +143,96 @@ pub fn dispatch_claim(text: &str) -> Option<String> {
     None
 }
 
+// ── G2 (eval 12-09 SB): "done / live / works" said about a session that has not reported it ──
+//
+// 12-08 17:56 MAIN told the owner "Root-switch by voice is done — every spoken check green … now
+// works" while the lead's card said the app build and the spoken end-to-end test were still
+// running (live 3.5 h later); 17:50 "passed every gate and is deploying" with the integrator
+// "NOT STARTED". The hand-off guard above checks `session_send`s, not "done". This one is tied to
+// the topic: a sentence that says finished / live / works AND names an open session of the
+// coordinator (its title's own words) must have that session's `done` report behind it.
+
+/// Words that say work is finished, working or in production.
+const DONE_WORDS: &[&str] = &["done", "live", "shipped", "deployed", "finished", "complete", "completed", "verified", "green", "fixed", "works", "working"];
+/// "…now works", "passed every gate", "is deploying" — phrases that say it too.
+const DONE_PHRASES: &[&[&str]] = &[&["now", "work"], &["now", "works"], &["every", "gate"], &["all", "gates"], &["is", "deploying"], &["are", "deploying"], &["went", "out"], &["is", "ready"]];
+/// A sentence with one of these is not a claim ("not done yet", "once it is live", "will ship").
+const HEDGE_WORDS: &[&str] = &[
+    "not", "isn't", "aren't", "never", "yet", "still", "once", "when", "until", "will", "won't", "would", "if", "waiting", "pending", "unless", "before", "after", "should", "can't", "cannot", "wasn't", "hasn't", "haven't",
+    "running", "building", "started", "starting", "progress",
+];
+/// Words a title shares with every session; they bind no topic.
+const GENERIC_TITLE_WORDS: &[&str] = &[
+    "lead", "build", "builder", "fix", "fixes", "session", "release", "integrator", "research", "review", "main", "with", "from", "that", "this", "your", "the", "and", "for", "voice-agent", "plan", "check", "test", "tests",
+    "report", "work", "task", "new", "root", "hub", "home", "ses",
+];
+
+fn title_words(title: &str) -> Vec<String> {
+    let mut v: Vec<String> = words(title).into_iter().filter(|w| w.chars().count() >= 3 && !GENERIC_TITLE_WORDS.contains(&w.as_str())).collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
+/// The sentences of a reply (lines, then `.`/`!`/`;` ends); a question is no claim.
+fn sentences(text: &str) -> Vec<String> {
+    text.lines().flat_map(|l| l.split_inclusive(['.', '!', '?', ';'])).map(str::trim).filter(|s| !s.is_empty() && !s.ends_with('?')).map(String::from).collect()
+}
+
+/// The sentence that says a session is finished / live / working, the session it is about and what
+/// that session's card says. `sessions`: (title, status) of the coordinator's open sessions. A
+/// sentence counts when it says done (or the like), carries no hedge, and its best-matching session
+/// (title words shared: two, or the only distinctive one) has not reported `done`.
+pub fn done_claim(text: &str, sessions: &[(String, String)]) -> Option<(String, String, String)> {
+    for sent in sentences(text) {
+        let w = words(&sent);
+        if w.iter().any(|x| HEDGE_WORDS.contains(&x.as_str())) {
+            continue;
+        }
+        let says = w.iter().any(|x| DONE_WORDS.contains(&x.as_str())) || (0..w.len()).any(|i| DONE_PHRASES.iter().any(|p| phrase_at(&w, i, p)));
+        if !says {
+            continue;
+        }
+        // the words of the sentence, plus the halves of its hyphenated words ("root-switch")
+        let mut sw: Vec<String> = w.iter().flat_map(|x| x.split('-').map(String::from).collect::<Vec<_>>()).chain(w.iter().cloned()).collect();
+        sw.sort();
+        sw.dedup();
+        // the session the sentence is about: most title words shared; on a tie, one that is done
+        // (a finished lead beside its still-running integrator is the topic of "all gates green")
+        let mut best: Option<(usize, bool, &(String, String))> = None;
+        for sess in sessions {
+            let tw = title_words(&sess.0);
+            let shared = tw.iter().filter(|t| sw.contains(t)).count();
+            let long_one = shared == 1 && tw.iter().any(|t| sw.contains(t) && t.chars().count() >= 7);
+            if !(shared >= 2 || (tw.len() == 1 && shared == 1) || long_one) {
+                continue;
+            }
+            let done = sess.1 == "done";
+            if best.is_none_or(|(n, d, _)| (shared, done) > (n, d)) {
+                best = Some((shared, done, sess));
+            }
+        }
+        if let Some((_, false, (title, status))) = best {
+            return Some((sent.chars().take(160).collect(), title.clone(), status.clone()));
+        }
+    }
+    None
+}
+
+/// What the loop says, once, when a reply calls a session finished that its card does not.
+pub fn done_retry_text(sentence: &str, title: &str, status: &str) -> String {
+    format!(
+        "(Checked before it reaches the user: your reply says \"{sentence}\", but the session \"{title}\" is still {status} — no done report from it is behind that. \
+         Say what its last report actually says (what is built, what still runs), or do not say it is finished, live or working. \
+         If you mean an earlier, separate piece of work that did finish, name that piece.)"
+    )
+}
+
+/// The reply as the user gets it when the retry still says it: the sentence stays, the mark says what is true.
+pub fn mark_unreported(text: &str, title: &str, status: &str) -> String {
+    format!("{}\n\n(not confirmed: \"{title}\" is still {status})", text.trim_end())
+}
+
 /// What the loop says to the coordinator, once, when the reply's claim has nothing behind it.
 pub fn retry_text(claim: Option<&str>, missing: &[String]) -> String {
     let mut t = String::from("(Checked before it reaches the user:");
@@ -259,6 +349,57 @@ pub(crate) mod tests {
         }
         eprintln!("claims agree: {n} replies judged, {} disagreements", bad.len());
         assert!(bad.is_empty(), "{bad:#?}");
+    }
+
+    // eval 12-09 SB: the three 12-08 sentences, word for word (#5265, #5250, #5254)
+    const SAID_5265: &str = "Root-switch by voice is done — every spoken check green, including the live end-to-end run, so telling your assistant to jump between roots now works.";
+    const SAID_5250: &str = "Your green-emotion fix passed every gate and is deploying to the live brain now. (quiet on the rest)";
+    const SAID_5254: &str = "Your mood-colour fix is now fully verified — all three gates green — and the integrator is shipping it to the live brain.";
+
+    fn s(t: &str, st: &str) -> (String, String) {
+        (t.to_string(), st.to_string())
+    }
+
+    #[test]
+    fn done_said_of_a_session_that_has_not_reported_it_is_caught() {
+        let tree = [s("Root switch by voice · RS lead", "working"), s("Mood colour fix · lead", "done"), s("Mood colour integrator", "working"), s("Vanta clips", "running")];
+        let got = done_claim(SAID_5265, &tree).expect("#5265 is an unreported done");
+        assert_eq!((got.1.as_str(), got.2.as_str()), ("Root switch by voice · RS lead", "working"), "{got:?}");
+        let tree = [s("Green emotion fix · integrator", "idle"), s("Vanta clips", "running")];
+        assert!(done_claim(SAID_5250, &tree).is_some(), "#5250: passed every gate, deploying — the integrator never started");
+        // #5254 was true: the lead (done) is the topic, its integrator only ties on the words
+        let tree = [s("Mood colour fix · lead", "done"), s("Mood colour integrator", "working")];
+        assert!(done_claim(SAID_5254, &tree).is_none(), "#5254 passes: the lead's gates were green");
+    }
+
+    #[test]
+    fn done_claims_need_a_topic_and_no_hedge() {
+        let tree = [s("Root switch by voice · RS lead", "working")];
+        for t in [
+            "(quiet)",
+            "",
+            // not about that session
+            "The video check is done and the Vanta clips are live.",
+            // a hedge: not a claim
+            "Root-switch by voice is not done yet — the app build is still running.",
+            "Once root switching is live on your phone I will tell you.",
+            "The voice switch will work after the release.",
+            "Is the root switch by voice done?",
+        ] {
+            assert!(done_claim(t, &tree).is_none(), "no claim: {t}");
+        }
+        // one session done: nothing to catch
+        assert!(done_claim(SAID_5265, &[s("Root switch by voice · RS lead", "done")]).is_none());
+        // a title's one long distinctive word binds the topic alone
+        assert!(done_claim("Hunyuan is done.", &[s("Hunyuan sweep", "working")]).is_some());
+    }
+
+    #[test]
+    fn the_done_retry_and_mark_say_what_is_true() {
+        let r = done_retry_text("Root-switch by voice is done", "RS lead", "working");
+        assert!(r.contains("still working") && r.contains("no done report"), "{r}");
+        let m = mark_unreported("Root-switch by voice is done.", "RS lead", "working");
+        assert!(m.starts_with("Root-switch by voice is done.") && m.ends_with("(not confirmed: \"RS lead\" is still working)"), "{m}");
     }
 
     #[test]

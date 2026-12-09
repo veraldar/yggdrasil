@@ -53,7 +53,7 @@ def note(rec):
 
 def words_of(turn):
     """the owner's own words in a voice turn: no framing lines before, no note after"""
-    lines = [l for l in text_of(turn).split("\n") if not l.startswith(("[context ", "[clock", "[inbox since", "- ", "[gap"))]
+    lines = [l for l in text_of(turn).split("\n") if not l.startswith(("[context ", "[clock", "[inbox since", "[the user's message]", "- ", "[gap"))]
     core = "\n".join(lines)
     for marker in ("[voice turn]", "\n\n[roots]", "\n\n[tree]", "\n[roots]", "\n[tree]"):
         core = core.split(marker)[0]

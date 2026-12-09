@@ -55,7 +55,8 @@ let context = null;
 
 async function ctxFor() {
   if (context) return context;
-  context = await browser.newContext({ ...dev, permissions: ['microphone'] });
+  // eval 12-09 SD: a rig is test traffic — the brain keeps what it writes out of the owner's chat
+  context = await browser.newContext({ ...dev, permissions: ['microphone'], extraHTTPHeaders: { 'x-ygg-test': '1' } });
   await context.addInitScript(bridge);
   return context;
 }

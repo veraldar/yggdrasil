@@ -458,6 +458,30 @@ def visibility(main_id, say, app_port):
     check("v4 the app shows it — never hidden as narration", bool(shown), [(m.get("role"), (m.get("text") or "")[:50]) for m in msgs[-3:]])
 
 
+def test_traffic(main_id, app_port=None):
+    """eval 12-09 SD (owner: "all of this for tests, should not be here, it's polluting context"): agent/test
+    traffic aimed at the owner's MAIN — a turn posted `meta.test`, a root-switch line asked `test:true` — is
+    stored but never in the owner's transcript (brain list, and the app's), and the full log keeps it."""
+    def texts(path):
+        return [(m.get("info") or {}).get("role", "") + ":" + text_of(m) for m in (req(HOME_PORT, "GET", path) or [])]
+    tag = "TESTTRAFFIC-" + uuid.uuid4().hex[:6]
+    r = req(HOME_PORT, "POST", f"/session/{main_id}/message", {"parts": [{"type": "text", "text": f"live check {tag}: say hello"}], "meta": {"test": True}}, timeout=90)
+    check("t1 a turn posted as test is answered", bool(r), str(r)[:120])
+    line = req(HOME_PORT, "POST", f"/session/{main_id}/switch-line", {"lang": "en", "from": "lab", "heard": f"switch {tag}", "budget_ms": 1500, "test": True})
+    check("t2 a test switch line is answered (the rig still gets its line)", bool(line and line.get("line")), line)
+    shown = texts(f"/session/{main_id}/message")
+    check("t3 …none of it is in the owner's transcript (brain)", not any(tag in t for t in shown) and not any(line["line"] in t for t in shown if line), [t[:60] for t in shown[-4:]])
+    full = texts(f"/session/{main_id}/message?internal=1")
+    check("t4 …the full log keeps the turn and the line", any(tag in t for t in full) and any(line["line"] in t for t in full), [t[:60] for t in full[-5:]])
+    if app_port:
+        _, msgs = app_messages(app_port)
+        check("t5 …and the app's transcript of MAIN shows none of it", not any(tag in (m.get("text") or "") or (m.get("text") or "") == line["line"] for m in msgs), [(m.get("role"), (m.get("text") or "")[:40]) for m in msgs[-4:]])
+    # a real turn right after is unharmed and the same traffic WITHOUT the mark would have shown
+    real = req(HOME_PORT, "POST", f"/session/{main_id}/message", {"parts": [{"type": "text", "text": f"owner words {tag}"}], "meta": {"key": "k" + tag}}, timeout=90)
+    shown = texts(f"/session/{main_id}/message")
+    check("t6 the owner's own turn shows", any(f"owner words {tag}" in t for t in shown), [t[:60] for t in shown[-3:]])
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin", default=os.path.join(YGG, "target", "release", "yggdrasil"))
@@ -965,6 +989,7 @@ def main():
         r = say(tool([["librarian_recent", {"minutes": 10}]]))
         out = [p for p in r["parts"] if p["type"] == "tool"][0]["state"]["output"]
         check("recent lists what changed, with keywords", "session(s) changed" in out and "keywords:" in out, out[:300])
+        test_traffic(main_id, APP_PORT if a.app else None)
         if a.app:
             visibility(main_id, say, APP_PORT)
         reach(a, tmp, main_id, say, units[2])

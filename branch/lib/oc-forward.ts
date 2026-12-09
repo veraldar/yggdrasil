@@ -19,6 +19,8 @@ export type SendBody = {
   modality?: string;
   /** the phone's key for this turn: the brain runs a turn with a key it has seen once */
   key?: string;
+  /** test traffic (a rig's `x-ygg-test` header): the brain keeps it out of the chat and the context */
+  test?: boolean;
 };
 
 export function buildParts(body: SendBody): any[] {
@@ -190,7 +192,9 @@ export function forward(sid: string, slug: string, body: SendBody, isRetry = fal
           body: JSON.stringify({
             parts: buildParts(body),
             ...(body.modality === 'voice' ? { modality: 'voice' } : {}),
-            ...(body.key ? { meta: { key: body.key } } : {}),
+            ...(body.key || body.test
+              ? { meta: { ...(body.key ? { key: body.key } : {}), ...(body.test ? { test: true } : {}) } }
+              : {}),
           }),
         })
       );

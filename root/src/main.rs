@@ -1735,6 +1735,20 @@ async fn close_session(State(st): State<AppState>, Path(id): Path<String>, body:
     }
 }
 
+/// A turn posted as test traffic (`post_message`): its parts carry `test`.
+fn parts_are_test(parts: &Value) -> bool {
+    parts.as_array().is_some_and(|ps| ps.iter().any(|p| p["test"] == true))
+}
+
+/// A stored message of test traffic: the turn, or the reply to it.
+fn is_test_traffic(m: &Value) -> bool {
+    m["info"]["meta"]["test"] == true
+}
+
+/// The line that opens the owner's own words in a turn that also carries inbox reports: what
+/// follows it is his message, verbatim, and the last thing in the turn.
+pub(crate) const USER_MESSAGE_LINE: &str = "[the user's message]";
+
 /// A woken manager's "nothing worth saying" reply.
 fn is_quiet(text: &str) -> bool {
     text.trim().trim_matches(|c: char| c == '.' || c == '*').eq_ignore_ascii_case("(quiet)")
@@ -3382,7 +3396,17 @@ async fn post_message(
         return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({ "draining": true, "retry_after": 5 }))).into_response();
     }
     let auto_turn = body.meta.as_ref().is_some_and(|m| m["auto"] == true);
-    let internal = body.internal
+    // eval 12-09 SD: test traffic (a rig, a live check) says so — `meta.test` or the `x-ygg-test`
+    // header. It is stored `meta.test` + `meta.internal`: never in the owner's chat, never in what
+    // the model reads on a later turn, and no person looking in.
+    let test_turn = body.meta.as_ref().is_some_and(|m| m["test"] == true) || headers.contains_key("x-ygg-test");
+    if test_turn {
+        for p in parts.iter_mut() {
+            p["test"] = json!(true);
+        }
+    }
+    let internal = test_turn
+        || body.internal
         || body.meta.as_ref().is_some_and(|m| m["internal"] == true)
         || parts.iter().any(|p| p["internal"] == true);
     // root-coord: automation posting to the door (watcher landings, lane verdict requests)
@@ -3603,6 +3627,10 @@ fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
     if internal {
         user_msg["info"]["meta"]["internal"] = json!(true);
     }
+    if parts_are_test(&user_msg["parts"]) {
+        user_msg["info"]["meta"]["test"] = json!(true);
+        user_msg["info"]["meta"]["internal"] = json!(true);
+    }
     if let Some(o) = &origin {
         user_msg["info"]["meta"]["origin"] = json!(o);
     }
@@ -3625,6 +3653,10 @@ fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
         let lines = tree::owner_inbox_lines(st, id);
         if !lines.is_empty() {
             user_msg["info"]["meta"]["inbox_lines"] = json!(lines);
+            // the owner's words come last under their own line (eval 12-09 SE): reports that landed
+            // a second before his 8 words were taken for his message. Only turns stored from now
+            // on carry the line — older turns keep their bytes (cache law).
+            user_msg["info"]["meta"]["inbox_marked"] = json!(true);
         }
     }
     let stored = with_session(st, id, |s| {
@@ -3983,6 +4015,11 @@ fn upstream_history(messages: &[Value]) -> Vec<Value> {
         if m["info"]["meta"]["inbox"] == true || m["info"]["meta"]["retired"].is_string() {
             continue;
         }
+        // test traffic (eval 12-09 SD) never reaches the model on a later turn; the turn being
+        // answered now (the newest user message) is the one exception — it has to run
+        if is_test_traffic(m) && (role == "assistant" || messages[i + 1..].iter().any(|n| n["info"]["role"] == "user" && !is_compaction(n))) {
+            continue;
+        }
         if role == "user" && !compaction {
             skip_reply = false;
             if let Some(d) = m["info"]["meta"]["digest"].as_str() {
@@ -4003,6 +4040,10 @@ fn upstream_history(messages: &[Value]) -> Vec<Value> {
                     let mut pre = String::from("[inbox since your last turn]\n");
                     for l in lines.iter().filter_map(|l| l.as_str()) {
                         pre.push_str(&format!("- {l}\n"));
+                    }
+                    if m["info"]["meta"]["inbox_marked"] == true {
+                        pre.push_str(USER_MESSAGE_LINE);
+                        pre.push('\n');
                     }
                     text = format!("{pre}{text}");
                 }
@@ -5792,6 +5833,11 @@ async fn run_turn_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_
                 run.msg["info"]["meta"] = json!({});
             }
             stamp_quiet(&mut run.msg);
+            // the reply to a test turn is test traffic too (eval 12-09 SD)
+            if history.iter().any(|m| m["info"]["id"].as_str() == Some(turn_id) && is_test_traffic(m)) {
+                run.msg["info"]["meta"]["test"] = json!(true);
+                run.msg["info"]["meta"]["internal"] = json!(true);
+            }
             run.msg["info"]["meta"]["engine"] = json!(served_name);
             run.msg["info"]["meta"]["model"] = json!(served_model);
             if let Some(ref fb) = fallback_used {
@@ -6184,17 +6230,32 @@ async fn agent_loop(
         if calls.is_empty() && door && !is_quiet(&run.text) && !run.text.trim().is_empty() {
             let claim = if sent_this_turn { None } else { claims::dispatch_claim(&run.text) };
             let missing = files::missing_artifact_links(st, Some(id), &run.text);
-            if claim.is_some() || !missing.is_empty() {
+            // G2 (eval 12-09 SB): "done / live / works" about a session whose card has not said done
+            let unreported = claims::done_claim(&run.text, &tree::open_sessions(st, id));
+            if claim.is_some() || !missing.is_empty() || unreported.is_some() {
                 if !claim_nudged && !run.voice_note {
                     claim_nudged = true;
-                    eprintln!("TREE claim-without-call session={id} claim={:?} missing={missing:?} — retrying once", claim.as_deref().unwrap_or(""));
+                    eprintln!(
+                        "TREE claim-without-call session={id} claim={:?} missing={missing:?} unreported={:?} — retrying once",
+                        claim.as_deref().unwrap_or(""),
+                        unreported.as_ref().map(|u| &u.1)
+                    );
                     let said = std::mem::take(&mut run.text);
                     convo.push(json!({ "role": "assistant", "content": said }));
-                    convo.push(json!({ "role": "user", "content": claims::retry_text(claim.as_deref(), &missing) }));
+                    let mut ask = claims::retry_text(claim.as_deref(), &missing);
+                    if let Some((sent, title, status)) = &unreported {
+                        ask = if claim.is_some() || !missing.is_empty() { format!("{ask} {}", claims::done_retry_text(sent, title, status)) } else { claims::done_retry_text(sent, title, status) };
+                    }
+                    convo.push(json!({ "role": "user", "content": ask }));
                     continue;
                 }
                 eprintln!("TREE claim-without-call session={id} — still unbacked after the retry: marked");
-                run.text = claims::mark_unbacked(&run.text, claim.is_some(), &missing);
+                if claim.is_some() || !missing.is_empty() {
+                    run.text = claims::mark_unbacked(&run.text, claim.is_some(), &missing);
+                }
+                if let Some((_, title, status)) = &unreported {
+                    run.text = claims::mark_unreported(&run.text, title, status);
+                }
             }
         }
         if run.first_delta_ms.is_none() && calls.is_empty() {
@@ -6414,6 +6475,8 @@ fn assemble(st: &AppState, id: &str, messages: &[Value], mode: Mode) -> (Vec<Val
             for l in &lines {
                 text.push_str(&format!("- {l}\n"));
             }
+            text.push_str(USER_MESSAGE_LINE);
+            text.push('\n');
         }
         text.push_str("(your next message)");
         let hdr = clock_header(clock_now_ms() / 1000, None, &[]);
@@ -8221,6 +8284,43 @@ mod law_tests {
         assert_eq!(h[2]["content"], json!("[earlier turn] queued 2 => (no reply recorded)"));
         assert_eq!(h[3]["content"], json!("queued 3"));
         assert!(msgs[3]["info"]["meta"]["digest"].is_null());
+    }
+
+    /// eval 12-09 SE: reports frozen in front of the owner's turn end in a line that says where
+    /// his own words start; his words stay verbatim and last. A turn stored before keeps its bytes.
+    #[test]
+    fn the_owners_words_come_last_under_their_own_line() {
+        let mut marked = make_message("s", "user", vec![text_part("it should be ollama qwen4 unsensord")]);
+        marked["info"]["meta"]["inbox_lines"] = json!(["\"lead\" (done): built", "\"fix\" (done): green"]);
+        marked["info"]["meta"]["inbox_marked"] = json!(true);
+        let mut old = make_message("s", "user", vec![text_part("before the marker")]);
+        old["info"]["meta"]["inbox_lines"] = json!(["\"lead\" (done): built"]);
+        let h = upstream_history(&[marked, old]);
+        let text = h[0]["content"].as_str().unwrap();
+        let (inbox, mine) = text.split_once(USER_MESSAGE_LINE).expect("the owner's line is there");
+        assert!(inbox.starts_with("[inbox since your last turn]\n- ") && inbox.contains("\"fix\" (done): green"), "{text}");
+        assert_eq!(mine.trim_start_matches('\n').lines().last(), Some("it should be ollama qwen4 unsensord"), "{text}");
+        assert!(text.trim_end().ends_with("it should be ollama qwen4 unsensord"), "his words are last: {text}");
+        assert!(!h[1]["content"].as_str().unwrap().contains(USER_MESSAGE_LINE), "an older turn keeps its bytes");
+    }
+
+    /// eval 12-09 SD: test traffic is out of the owner's transcript and out of what the model reads
+    /// later; the newest turn (the one being answered) still runs.
+    #[test]
+    fn test_traffic_is_hidden_and_never_read_back() {
+        let mut t = make_message("s", "user", vec![text_part("live check: Omarchy here?")]);
+        t["info"]["meta"] = json!({ "test": true, "internal": true });
+        let mut r = make_message("s", "assistant", vec![text_part("Omarchy here. Anything for me?")]);
+        r["info"]["meta"] = json!({ "test": true, "internal": true });
+        r["info"]["time"]["completed"] = json!(5);
+        let real = make_message("s", "user", vec![text_part("hello")]);
+        assert_eq!(transcript(&[t.clone(), r.clone(), real.clone()], false).len(), 1, "the owner's transcript holds only his turn");
+        assert_eq!(transcript(&[t.clone(), r.clone(), real.clone()], true).len(), 3, "the full log keeps it");
+        let h = upstream_history(&[t.clone(), r.clone(), real]);
+        assert_eq!(h.len(), 1, "{h:?}");
+        assert_eq!(h[0]["content"], json!("hello"));
+        assert_eq!(upstream_history(&[t]).len(), 1, "the test turn being answered still runs");
+        assert!(parts_are_test(&json!([{ "type": "text", "text": "x", "test": true }])) && !parts_are_test(&json!([{ "type": "text", "text": "x" }])));
     }
 
     #[test]

@@ -42,6 +42,8 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
         typeof body.budget_ms === 'number' && body.budget_ms > 0
           ? Math.min(body.budget_ms, 3_000)
           : 1_800,
+      // test traffic (a rig sends `x-ygg-test`; eval 12-09 SD): stored internal, never in the chat
+      ...(body.test === true || req.headers.has('x-ygg-test') ? { test: true } : {}),
     };
     let r: Awaited<ReturnType<typeof undiciFetch>>;
     let text: string;
