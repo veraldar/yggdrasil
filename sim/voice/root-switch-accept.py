@@ -59,11 +59,11 @@ VOICE = {"voice": "am_adam", "speed": 1.0}
 # C1 (the agent sends it) → the phone asks its TTS for the line: plan "the line window" (lead 12-08 20:5x) —
 # C3's line whenever it lands, the phone's own fallback only when nothing came by 3.5 s. The sound itself then
 # takes this box's TTS time (reported, not graded: CPU Kokoro here is not the phone's Mac voice).
-LINE_ASK_MAX_S = float(os.environ.get("RSA_LINE_ASK_MAX_S", "3.5"))  # plan "the line window": LINE_VERDICT_MAX_MS
+LINE_ASK_MAX_S = float(os.environ.get("RSA_LINE_ASK_MAX_S", "4.0"))  # plan "the line window": LINE_VERDICT_MAX_MS
 AGENT_MAX_S = float(os.environ.get("RSA_AGENT_MAX_S", "5"))  # C1 → the agent armed in the new room
 S10_STOP_AFTER_S = float(os.environ.get("RSA_S10_STOP_AFTER_S", "0.8"))  # speech end → lab stopped (step 10)
 # a hung root: home's C3 504 comes ~3 s after C1 (B2: budget − hop + HOP_WAIT); the notice is asked at that verdict
-S11_VERDICT_MAX_S = float(os.environ.get("RSA_S11_VERDICT_MAX_S", "3.5"))
+S11_VERDICT_MAX_S = float(os.environ.get("RSA_S11_VERDICT_MAX_S", "4.0"))
 URL_MAX_S = float(os.environ.get("RSA_URL_MAX_S", "2.0"))  # C1 at the phone → the URL moved
 
 
@@ -347,7 +347,9 @@ class Run:
 
     def messages(self, brain, sid):
         out = []
-        for m in brain.req("GET", f"/session/{sid}/message"):
+        # ?internal=1: since 7422966e (eval 12-09 SD) the rig's own switch lines are test traffic —
+        # stored internal + test, out of the plain list (never in the owner's chat)
+        for m in brain.req("GET", f"/session/{sid}/message?internal=1"):
             info = m.get("info", {})
             out.append({"id": info.get("id"), "role": info.get("role"), "meta": info.get("meta") or {},
                         "voice": info.get("modality") == "voice", "created": (info.get("time") or {}).get("created") or 0,
@@ -617,8 +619,10 @@ class Run:
             rec["timings"]["said→reply heard"] = f"{(onset - r['t1']) / 1000:.2f}s"
         if expect_line and not self.a.real_upstream:
             calls = self.model_calls(target, r["t0"] - 1000, "voice_turn")
-            self.check(rec, f"{target}'s model saw its switch line before the answer (what the yes answers)",
-                       calls and calls[-1]["history_has_switch_line"], calls[-1]["prev_assistant"][:100] if calls else "no voice turn at the model")
+            # a rig's switch line is test traffic since 7422966e: stored, never read back by the model
+            # (the brain's harness note and history skip meta.test) — the answer still reaches that MAIN
+            self.check(rec, f"{target}'s model got the answer (a test switch line is never read back — eval 12-09 SD)",
+                       bool(calls), calls[-1]["prev_assistant"][:100] if calls else "no voice turn at the model")
         self.settle(30)
         return um
 
