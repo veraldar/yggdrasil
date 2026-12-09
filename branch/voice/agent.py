@@ -1219,6 +1219,15 @@ async def entrypoint(ctx: JobContext) -> None:
     # what the phone's deck is saying, and when it last stopped (the echo window)
     deck = {"text": "", "stopped": 0.0, "seg_over": False}
 
+    def _turn_is_open() -> bool:
+        """The owner's turn is open: words said since the last "over" (buffered), or speaking now."""
+        return bool(turn_text.strip()) or bool(mode_state.get("user_speaking"))
+
+    async def _turn_open_rpc(data) -> str:
+        # the phone asks before it starts a reply: none starts into the owner's open turn (12-09)
+        presence.touch()
+        return json.dumps({"open": _turn_is_open()})
+
     async def _deck_state_rpc(data) -> str:
         presence.touch()
         # the phone says when its deck speaks a reply (keywords-only window) and when it stops —
@@ -1336,6 +1345,7 @@ async def entrypoint(ctx: JobContext) -> None:
     ctx.room.local_participant.register_rpc_method("expect_yes", _expect_yes_rpc)
     ctx.room.local_participant.register_rpc_method("tts_stream", _tts_stream_rpc)
     ctx.room.local_participant.register_rpc_method("deck_state", _deck_state_rpc)
+    ctx.room.local_participant.register_rpc_method("turn_open", _turn_open_rpc)
     ctx.room.local_participant.register_rpc_method("ptt_begin", _ptt_begin_rpc)
     ctx.room.local_participant.register_rpc_method("ptt_abort", _ptt_abort_rpc)
     ctx.room.local_participant.register_rpc_method("commit_turn", _commit_turn_rpc)
@@ -1451,6 +1461,9 @@ async def entrypoint(ctx: JobContext) -> None:
 
     @session.on("user_state_changed")
     def _on_user_state(ev) -> None:
+        mode_state["user_speaking"] = ev.new_state == "speaking" and not (
+            bool(mode_state.get("speaking")) or time.monotonic() - deck["stopped"] < ECHO_TAIL_S
+        )  # the phone's own voice is never the owner's open turn
         # a segment that STARTS over the reply is speech over the reply until its final, even when
         # the final lands after the reply ended (the echo held the segment open to its end)
         if ev.new_state == "speaking":

@@ -61,7 +61,7 @@ import { PENDING_TTL_MS } from '@/lib/pending-ttl';
 import { openRunEvents } from '@/lib/run-events-client';
 import { markRead } from '@/lib/read';
 import { lastHeard, markHeard } from '@/lib/heard';
-import { newestReplyTime, planBacklog, skippedLine } from '@/lib/unheard';
+import { newestReplyTime, nextUnheard, planBacklog, skippedLine } from '@/lib/unheard';
 import {
   type SwitchCmd,
   type Line as SwitchLine,
@@ -2370,6 +2370,25 @@ export default function SessionView({
   const catchupRef = useRef<Msg[]>([]);
   const sayRef = useRef<{ text: string; time: number; autoReply?: boolean } | null>(null);
   const [backlogTick, setBacklogTick] = useState(0);
+  const turnGateRef = useRef({ ok: false, at: 0, busy: false });
+  /** the agent says whether the owner's turn is open (words since the last "over", or speaking);
+   *  no agent / no answer = closed, a reply is never held hostage */
+  async function askTurnOpen(): Promise<boolean> {
+    try {
+      const room = roomRef.current;
+      const agent = room && servingAgent(room);
+      if (!room || !agent) return false;
+      const res = await room.localParticipant.performRpc({
+        destinationIdentity: agent.identity,
+        method: 'turn_open',
+        payload: '{}',
+        responseTimeout: 2_000,
+      });
+      return !!JSON.parse(res).open;
+    } catch {
+      return false;
+    }
+  }
   // armed by a tap IN this session (switchMode 'free'), not by an arrival —
   // auto-play of old replies is for ARRIVALS only (req 09-30 live pass:
   // 'only when I enter, not if I am in it')
@@ -2456,10 +2475,10 @@ export default function SessionView({
     // message polls recreate objects — the SAME message must not restart
     // (a second startSpeech stops the first one mid-playback)
     if (freeSpokeMsgRef.current === a.time) return;
-    // MAIN's own report (a wake's reply) landing while a reply is still out loud or
-    // paused never cuts it: the cycle ends with that reply, the mic comes back, and the
-    // arrival path speaks the unheard report then (voice-fixes 11-14: stop/pause hold)
-    if (a.autoReply && freeSpokeMsgRef.current && getSpeech().phase !== 'idle') return;
+    // ONE reply at a time (30 Nov rule, kept 12-09): while any reply is out loud, loading or
+    // paused, every other waiting reply waits — a report AND an answer. The cycle ends with the
+    // playing reply, the mic comes back, and the arrival path speaks the next unheard one then.
+    if (freeSpokeMsgRef.current && getSpeech().phase !== 'idle') return;
     freeSpokeMsgRef.current = a.time;
     sayRef.current = null; // a pick is said once
     // the echo's answer is never spoken (pwa-flow-fix 11-03): the reply to a
@@ -2498,7 +2517,12 @@ export default function SessionView({
       freeSpokeRef.current = true;
       // real audio went out — this reply counts as heard (req 09-30): a
       // later arrival in this session must not auto-play it again
-      if (freeSpokeMsgRef.current) markHeard(slug, freeSpokeMsgRef.current);
+      if (freeSpokeMsgRef.current) {
+        markHeard(slug, freeSpokeMsgRef.current);
+        // something was played here: the next waiting replies follow oldest first — never the
+        // "newest only" of a freshly opened page, which would skip a middle reply (12-09)
+        openPlayedRef.current = Math.max(openPlayedRef.current, freeSpokeMsgRef.current);
+      }
       // barge-in window (pwa-flow-fix 11-03): the mic comes back while the
       // reply plays — speech over it pauses the deck (the watcher below);
       // deck-echo is discarded by match, not by mute
@@ -2679,6 +2703,34 @@ export default function SessionView({
     if (!lastGoodPollRef.current) return;
     const newest = lastAssistant;
     if (!newest || newest.done === false) return;
+    // never into the owner's open turn (12-09): words said since the last "over", or speaking now,
+    // hold the arrival until "over" — the agent knows, this asks it (fail-open: no answer = go)
+    if (
+      catchupRef.current.length ||
+      noticeDueRef.current ||
+      nextUnheard(speakMsgs, Math.max(openPlayedRef.current, lastHeard(slug)))
+    ) {
+      const g = turnGateRef.current;
+      if (g.ok && Date.now() - g.at < 3000) {
+        g.ok = false; // consumed: the next arrival asks again
+      } else {
+        if (!g.busy) {
+          g.busy = true;
+          void askTurnOpen().then((open) => {
+            g.busy = false;
+            if (open) {
+              diagEvent('voice', 'reply waits: your turn is open');
+              setTimeout(() => setBacklogTick((t) => t + 1), 800);
+            } else {
+              g.ok = true;
+              g.at = Date.now();
+              setBacklogTick((t) => t + 1);
+            }
+          });
+        }
+        return;
+      }
+    }
     // inside a hands-free stretch (something was played or armed here): every unheard reply, oldest
     // first (11-30: two replies in one wait — the older one was never said), at most the 5 most
     // recent; then the count of the older ones, which "catch up" reads (MAIN 11-30). Opening the
@@ -3180,14 +3232,24 @@ export default function SessionView({
     if (busyRef.current) void abortGeneration();
   }
 
-  /** A stop (said or tapped) ends the backlog: replies still waiting count as heard, the skipped ones
-   *  and a running "catch up" are cleared. */
+  /** A stop (said or tapped) ends the reply playing — the replies still waiting are NOT dropped:
+   *  they move to the "catch up" list and one line says how many (12-09; a stop used to mark them
+   *  heard without a word — a reply was lost that way). */
   function dropBacklog() {
-    markHeard(slugNowRef.current, newestReplyTime(msgsRef.current));
-    skippedRef.current = [];
+    const slugNow = slugNowRef.current;
+    // the stopped reply (and what is older) is heard; the replies still waiting are not marked —
+    // they go to the "catch up" list and the arrival path names their count once
+    markHeard(slugNow, Math.max(freeSpokeMsgRef.current || 0, lastHeard(slugNow)));
+    const waiting = msgsRef.current.filter(
+      (m) => !isSwitchLine(m) && m.role === 'assistant' && m.done !== false && !!m.text.trim() && m.time > lastHeard(slugNow)
+    );
     catchupRef.current = [];
     noticeDueRef.current = 0;
     sayRef.current = null;
+    if (waiting.length) {
+      noteSkipped(waiting); // keeps them (deduped), counts them, and moves the played mark past them
+      setBacklogTick((t) => t + 1);
+    }
   }
 
   /** a capped backlog's older replies: kept (deduped) for "catch up", named once the 5 are said */

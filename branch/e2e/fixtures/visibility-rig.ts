@@ -253,12 +253,26 @@ export async function standInAgent(browser: Browser, lk: NonNullable<ReturnType<
       const LK = (window as unknown as { LivekitClient: typeof import('livekit-client') }).LivekitClient;
       const r = new LK.Room();
       await r.connect(url, token);
-      (window as unknown as { __room: unknown }).__room = r;
+      // the real agent's turn_open RPC (12-09): is the owner's turn open? the test flips __turnOpen
+      const w = window as unknown as { __room: unknown; __turnOpen: boolean; __turnAsks: number };
+      w.__turnOpen = false;
+      w.__turnAsks = 0;
+      r.localParticipant.registerRpcMethod('turn_open', async () => {
+        w.__turnAsks++;
+        if ((window as unknown as { __turnFail?: boolean }).__turnFail) throw new Error('agent has no turn_open');
+        return JSON.stringify({ open: w.__turnOpen });
+      });
+      w.__room = r;
     },
     { url: lk.url, token }
   );
   return {
     close: () => ctx.close(),
+    /** the owner's turn is open (said words, no "over" yet) or closed — what the agent answers */
+    setTurnOpen: (open: boolean) => page.evaluate((o) => ((window as unknown as { __turnOpen: boolean }).__turnOpen = o), open),
+    /** the agent errors on turn_open (an older agent / a lost RPC): the page must not hold a reply */
+    setTurnFail: (f: boolean) => page.evaluate((o) => ((window as unknown as { __turnFail: boolean }).__turnFail = o), f),
+    turnAsks: () => page.evaluate(() => (window as unknown as { __turnAsks: number }).__turnAsks),
     /** what the voice agent does when it hears a deck command ("stop", "catch up" …): the phone's
      *  voice_command RPC */
     command: (cmd: string) =>

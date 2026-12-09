@@ -22,7 +22,8 @@ import {
  *         every answer is spoken while hands-free is on)
  *   HF-7  …but a long backlog is capped (MAIN 11-30): 8 waiting → the 5 most recent, oldest first,
  *         then "3 older replies skipped — say 'catch up' to hear all"; "catch up" reads those 3
- *   HF-8  "stop" (the agent's voice command) ends the backlog: nothing more is said, nothing to catch up
+ *   HF-8  "stop" ends the reply playing; the waiting ones are kept for "catch up" (one count line)
+ *   HF-6b/HF-10 (12-09 voice review) one reply at a time to its end; none starts into the owner's open turn
  * Needs the private LiveKit of sim/acceptance/visibility-e2e.sh (SV_LK_*); without it: skipped.
  * The voice agent is a silent stand-in participant; TTS is answered here (silent PCM) and recorded.
  */
@@ -53,10 +54,15 @@ test.afterAll(async () => {
   brain?.close();
 });
 
-/** every TTS request the deck makes: its text, answered with 0.4 s of silence (int16 LE, 24 kHz) */
-async function recordSpeech(page: Page) {
+/** every TTS request the deck makes: its text, answered with `secs` of silence (int16 LE, 24 kHz).
+ *  Real replies last many seconds — 0.4 s hid the cut-by-the-next-reply bug (review 12-09), so the
+ *  one-at-a-time scenarios use ≥ 5 s; `at` holds the request time of each. */
+async function recordSpeech(page: Page, secs = 0.4) {
   const said: string[] = [];
+  const at: number[] = [];
+  (said as unknown as { at: number[] }).at = at;
   await page.route('**/api/tts/stream', async (route) => {
+    at.push(Date.now());
     try {
       said.push(String(JSON.parse(route.request().postData() || '{}').text || ''));
     } catch {
@@ -65,7 +71,7 @@ async function recordSpeech(page: Page) {
     await route.fulfill({
       status: 200,
       headers: { 'content-type': 'application/octet-stream', 'x-sample-rate': '24000' },
-      body: Buffer.alloc(24_000 * 2 * 0.4),
+      body: Buffer.alloc(Math.round(24_000 * 2 * secs)),
     });
   });
   return said;
@@ -144,8 +150,11 @@ test('HF-5: hands-free never re-renders the transcript every frame; a reply that
   }
 });
 
-test('HF-6: two replies landing together are BOTH spoken, oldest first', async ({ page }) => {
-  const said = await recordSpeech(page);
+const timesOf = (said: string[]) => (said as unknown as { at: number[] }).at;
+
+test('HF-6: two replies landing together are BOTH spoken, oldest first — each to its END before the next starts', async ({ page }) => {
+  const SECS = 5;
+  const said = await recordSpeech(page, SECS);
   await enterHandsFree(page);
   const before = said.length;
   // two finished replies between two polls (15:36:47 + 15:38:18 on 11-30: only the newest spoke)
@@ -153,13 +162,57 @@ test('HF-6: two replies landing together are BOTH spoken, oldest first', async (
   brain.reply('HF-6 second reply B: the handoff doc is ready.');
   await expect
     .poll(() => said.slice(before).filter((t) => t.includes('HF-6')).length, {
-      timeout: 25_000,
+      timeout: 40_000,
       message: 'both replies spoken',
     })
     .toBe(2);
-  const order = said.slice(before).filter((t) => t.includes('HF-6'));
-  expect(order[0]).toContain('first reply A');
-  expect(order[1]).toContain('second reply B');
+  const idx = said.map((t, i) => (t.includes('HF-6') ? i : -1)).filter((i) => i >= before);
+  expect(said[idx[0]]).toContain('first reply A');
+  expect(said[idx[1]]).toContain('second reply B');
+  // the 5 s reply A must have PLAYED to its end: B's request comes ≥ ~5 s after A's (old build: ≤ 2.5 s)
+  const gap = timesOf(said)[idx[1]] - timesOf(said)[idx[0]];
+  expect(gap, `reply B started ${gap} ms after A began (A lasts ${SECS} s) — a cut`).toBeGreaterThanOrEqual(SECS * 1000 - 600);
+});
+
+test('HF-6b: three replies waiting (a middle one too) are all heard in order, none cut', async ({ page }) => {
+  const SECS = 5;
+  const said = await recordSpeech(page, SECS);
+  await enterHandsFree(page);
+  const before = said.length;
+  brain.reply('HF-6b reply 1 of 3.');
+  brain.reply('HF-6b reply 2 of 3.');
+  brain.reply('HF-6b reply 3 of 3.');
+  await expect.poll(() => said.slice(before).filter((t) => t.includes('HF-6b')).length, { timeout: 60_000 }).toBe(3);
+  const idx = said.map((t, i) => (t.includes('HF-6b') ? i : -1)).filter((i) => i >= before);
+  expect(idx.map((i) => said[i].match(/reply (\d) of 3/)?.[1])).toEqual(['1', '2', '3']);
+  const ts = timesOf(said);
+  for (let k = 1; k < idx.length; k++)
+    expect(ts[idx[k]] - ts[idx[k - 1]], `reply ${k + 1} began before reply ${k} ended`).toBeGreaterThanOrEqual(SECS * 1000 - 600);
+});
+
+test('HF-10 (guard 2): a reply landing while the owner\'s turn is open waits for "over", then plays', async ({ page }) => {
+  const said = await recordSpeech(page, 2);
+  await enterHandsFree(page);
+  const before = said.length;
+  await agent!.setTurnOpen(true); // words said, no "over" yet
+  brain.reply('HF-9 reply: the lab is up.');
+  await page.waitForTimeout(8_000);
+  expect(said.slice(before).filter((t) => t.includes('HF-9')), 'nothing starts into the open turn').toHaveLength(0);
+  expect(await agent!.turnAsks(), 'the page asked the agent').toBeGreaterThan(0);
+  await agent!.setTurnOpen(false); // "over"
+  await expect.poll(() => said.slice(before).filter((t) => t.includes('HF-9')).length, { timeout: 20_000 }).toBe(1);
+});
+
+test('HF-10b: an agent whose turn_open fails never holds a reply hostage (fail open)', async ({ page }) => {
+  const said = await recordSpeech(page, 1);
+  await enterHandsFree(page);
+  const before = said.length;
+  await agent!.setTurnFail(true);
+  await agent!.setTurnOpen(true);
+  brain.reply('HF-10b reply.');
+  await expect.poll(() => said.slice(before).filter((t) => t.includes('HF-10b')).length, { timeout: 20_000 }).toBe(1);
+  await agent!.setTurnFail(false);
+  await agent!.setTurnOpen(false);
 });
 
 test('HF-7: a backlog of 8 → the 5 most recent (oldest first) + the count line; "catch up" reads the 3 older', async ({ page }) => {
@@ -179,21 +232,22 @@ test('HF-7: a backlog of 8 → the 5 most recent (oldest first) + the count line
   expect(mine().slice(6).map((t) => t.match(/reply (\d) of 8/)?.[1])).toEqual(['1', '2', '3']);
 });
 
-test('HF-8: "stop" during a backlog ends it — nothing more said, nothing left to catch up', async ({ page }) => {
-  const said = await recordSpeech(page);
+test('HF-8: "stop" ends the reply playing; the waiting ones are KEPT for "catch up" (one count line, none silently heard)', async ({ page }) => {
+  const said = await recordSpeech(page, 5);
   await enterHandsFree(page);
   const before = said.length;
-  for (let i = 1; i <= 8; i++) brain.reply(`HF-8 reply ${i} of 8.`);
+  for (let i = 1; i <= 4; i++) brain.reply(`HF-8 reply ${i} of 4.`);
   const mine = () => said.slice(before).filter((t) => t.includes('HF-8') || t.includes('older repl'));
   await expect.poll(() => mine().length, { timeout: 30_000 }).toBeGreaterThanOrEqual(1);
   await agent!.command('stop');
+  await expect.poll(() => mine().some((t) => t.includes('older repl')), { timeout: 15_000, message: 'one count line' }).toBe(true);
+  await page.waitForTimeout(3_000);
   const atStop = mine().length;
-  await page.waitForTimeout(4_000);
-  expect(mine().length, 'nothing more after "stop" (one in flight may finish)').toBeLessThanOrEqual(atStop + 1);
-  const settled = mine().length;
+  expect(mine().filter((t) => t.includes('older repl')), 'said once').toHaveLength(1);
+  expect(mine().filter((t) => t.includes('HF-8')), 'only the stopped one was said').toHaveLength(1);
   await agent!.command('catchup');
-  await page.waitForTimeout(4_000);
-  expect(mine().length, '"catch up" after "stop" has nothing to read').toBe(settled);
+  await expect.poll(() => mine().length, { timeout: 40_000, message: '"catch up" reads the 3 kept' }).toBe(atStop + 3);
+  expect(mine().slice(atStop).map((t) => t.match(/reply (\d) of 4/)?.[1])).toEqual(['2', '3', '4']);
 });
 
 /** Android Chrome's rule, as the phone showed it (live 12-07 18:51:52, mic permission "granted"):
