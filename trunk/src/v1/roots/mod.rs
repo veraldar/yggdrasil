@@ -107,6 +107,12 @@ impl Registry for DbRegistry {
             let _ = st.db.with(|c| c.execute("UPDATE roots SET last_seen = ?1 WHERE id = ?2", params![now as i64, id]));
         }
     }
+
+    fn set_voice(&self, id: &str, has_voice: bool) {
+        if let Some(st) = self.st.upgrade() {
+            let _ = st.db.with(|c| c.execute("UPDATE roots SET has_voice = ?1 WHERE id = ?2 AND has_voice != ?1", params![has_voice as i64, id]));
+        }
+    }
 }
 
 /// What the roots learn of the identity side: the token keys, the kill switch, the deny-list

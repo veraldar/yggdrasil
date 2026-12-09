@@ -1141,6 +1141,75 @@ PY
        ! grep -q '^livekit =' "$C/d3/bridge.toml" && ! grep -q '^SPEACHES_URL=' "$C/d3/app.env" && ! grep -q '^LIVEKIT_URL=' "$C/d3/app.env"; then
       ok "--no-voice disabled voice cleanly (removed livekit/SPEACHES from bridge.toml & app.env)"
     else bad "--no-voice: rc=$rc VOICE_ENABLED=$(cget "$C/d3" VOICE_ENABLED)"; fi
+
+    # 4. --rejoin -y on an interactive PTY when VOICE_ENABLED is unset (pre-v1.1.7 root or prior -y run):
+    #    must take VOICE_DEFAULT_ANSWER=y (VOICE_ENABLED=1), NOT silently say "(no terminal to ask in)"!
+    run new "$C/d5" >"$C/y5a.log" 2>&1; rc=$?
+    python3 - "$C/rel-new/root/install/root.sh" "$C/d5" "$C/home" "$C/y5b.log" <<'PY'
+import os, pty, select, sys, time
+root_sh, d, home, logp = sys.argv[1:5]
+env = {k: v for k, v in os.environ.items() if not k.startswith("YGG_")}
+env.update(HOME=home, XDG_CONFIG_HOME=home + "/.config", XDG_DATA_HOME=home + "/.local/share",
+           YGG_ROOT_APP_WAIT="20", RPU_LINK="up 0.3", YGG_ROOT_LINK_WAIT="30", PIP_NO_INDEX="1")
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvpe("bash", ["bash", "-c", 'printf "" | exec bash "$1" --dir "$2" --rejoin -y', "x", root_sh, d], env)
+buf, t0 = b"", time.time()
+while time.time() - t0 < 120:
+    r, _, _ = select.select([fd], [], [], 0.5)
+    if r:
+        try: chunk = os.read(fd, 4096)
+        except OSError: break
+        if not chunk: break
+        buf += chunk
+_, st = os.waitpid(pid, 0)
+open(logp, "wb").write(buf)
+sys.exit(os.waitstatus_to_exitcode(st))
+PY
+    rc=$?
+    if [ $rc = 0 ] && [ "$(cget "$C/d5" VOICE_ENABLED)" = 1 ] && ! grep -qai "no terminal to ask in" "$C/y5b.log"; then
+      ok "pty --rejoin -y with unset VOICE_ENABLED takes default Y (VOICE_ENABLED=1, not 'no terminal')"
+    else bad "pty --rejoin -y voice: rc=$rc VOICE_ENABLED='$(cget "$C/d5" VOICE_ENABLED)' — $(tail -5 "$C/y5b.log" | tr '\n' ' ')"; fi
+
+    # 4b. --rejoin WITHOUT -y under piped stdin + /dev/tty prompts via /dev/tty (does not die with exit 64)
+    python3 - "$C/rel-new/root/install/root.sh" "$C/d5" "$C/home" "$C/y5c.log" <<'PY'
+import os, pty, re, select, sys, time
+root_sh, d, home, logp = sys.argv[1:5]
+env = {k: v for k, v in os.environ.items() if not k.startswith("YGG_")}
+env.update(HOME=home, XDG_CONFIG_HOME=home + "/.config", XDG_DATA_HOME=home + "/.local/share",
+           YGG_ROOT_APP_WAIT="20", RPU_LINK="up 0.3", YGG_ROOT_LINK_WAIT="30")
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvpe("bash", ["bash", "-c", 'printf "" | exec bash "$1" --dir "$2" --rejoin --no-voice', "x", root_sh, d], env)
+buf, sent, t0 = b"", False, time.time()
+while time.time() - t0 < 120:
+    r, _, _ = select.select([fd], [], [], 0.5)
+    if r:
+        try: chunk = os.read(fd, 4096)
+        except OSError: break
+        if not chunk: break
+        buf += chunk
+        txt = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", buf.decode(errors="replace")).replace("\r", "")
+        if not sent and re.search(r"rejoin\? \[y/N\] $", txt[-200:]):
+            time.sleep(0.15); os.write(fd, b"y\n"); sent = True
+_, st = os.waitpid(pid, 0)
+open(logp, "wb").write(buf)
+sys.exit(os.waitstatus_to_exitcode(st) if sent else 99)
+PY
+    rc=$?
+    if [ $rc = 0 ] && [ "$(cget "$C/d5" VOICE_ENABLED)" = 0 ]; then
+      ok "pty piped --rejoin (no -y) asks via /dev/tty and succeeds"
+    else bad "pty piped --rejoin: rc=$rc (99 = never prompted) — $(tail -5 "$C/y5c.log" | tr '\n' ' ')"; fi
+
+    # 4c. Failing `uv` during agent install does NOT abort root.sh under set -e: brain & app still run, voice left off
+    mkdir -p "$C/baduv"; printf '#!/bin/sh\nexit 1\n' >"$C/baduv/uv"; chmod 755 "$C/baduv/uv"
+    ( cd "$C" && PATH="$C/baduv:$PATH" HOME="$C/home" XDG_CONFIG_HOME="$C/home/.config" XDG_DATA_HOME="$C/home/.local/share" \
+        YGG_ROOT_APP_WAIT=20 YGG_ROOT_VOICE_WAIT=2 RPU_LINK="up 0.3" YGG_ROOT_LINK_WAIT=30 \
+        timeout 200 bash "$C/rel-new/root/install/root.sh" --dir "$C/d6" --trunk http://127.0.0.1:9 \
+        --upstream-env "$C/model.env" --voice-url http://127.0.0.1:18000/v1 -y ) </dev/null >"$C/y6.log" 2>&1; rc=$?
+    if [ $rc = 0 ] && grep -qai "could not install livekit-agents" "$C/y6.log" && ! grep -q '^LIVEKIT_URL=' "$C/d6/app.env"; then
+      ok "failing uv pip install degrades gracefully (no set -e crash, brain+app run, no dead mic)"
+    else bad "failing uv graceful degrade: rc=$rc — $(tail -5 "$C/y6.log" | tr '\n' ' ')"; fi
     ;;
 esac
 exit $fail

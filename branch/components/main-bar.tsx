@@ -226,11 +226,11 @@ export function MainBar({
     if (pressRef.current !== p) return;
     // voice cannot work on this connection (the trunk): say so, never ask for
     // the mic, never load the room — a tap still opens MAIN. Asked before any
-    // mic prompt (GET /api/token mints nothing); a granted mic goes straight on
-    // and the mint itself answers
-    if (voiceOff() || (perm !== 'granted' && perm !== 'unknown' && !(await voiceProbe()))) {
+    // mic prompt (GET /api/token mints nothing).
+    if (voiceOff() || !(await voiceProbe())) {
       p.gate = 'na';
-      say(VOICE_OFF_NOTE.en, 8_000);
+      const fix = voiceOff()?.fix || '';
+      say(fix ? `${VOICE_OFF_NOTE.en} — run: ${fix}` : VOICE_OFF_NOTE.en, 10_000);
       return;
     }
     if (perm === 'denied') {

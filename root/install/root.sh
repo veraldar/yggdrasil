@@ -396,8 +396,14 @@ if [ $REJOIN = 1 ]; then
   echo "    removed:  root.key  wg.key  root.json  pending.json   (in $DIR)"
   echo "    kept:     bridge-dtls.json, the data folder, the model key, the voice models, the unpacked releases"
   if [ $YES = 0 ]; then
-    [ -t 0 ] || die "--rejoin asks first: add -y to go on without a question" 64
-    read -r -p "rejoin? [y/N] " a
+    if [ -t 0 ]; then
+      read -r -p "rejoin? [y/N] " a || a=n
+    elif [ ! /dev/stdin -ef /dev/null ] && ( : </dev/tty ) 2>/dev/null; then
+      read -r -p "rejoin? [y/N] " a </dev/tty || a=n
+    else
+      die "--rejoin asks first: add -y to go on without a question" 64
+    fi
+    a=${a%$'\r'}
     case $a in y|Y|yes|YES) ;; *) die "nothing changed" ;; esac
   fi
   # stop_services + deleting root.key/wg.key/root.json/pending.json wait until after the model check, so a
@@ -682,6 +688,16 @@ elif [ $YES = 0 ] && model_input; then
     n|N|no|NO|No) VOICE_ENABLED=0 ;;
     *) [ "$VOICE_DEFAULT_ANSWER" = y ] && VOICE_ENABLED=1 || VOICE_ENABLED=0 ;;
   esac
+elif [ $YES = 1 ] && model_input; then
+  # -y at an interactive terminal (e.g. `curl … | bash -s -- --rejoin -y`, which removed() prints):
+  # take the prompt's default (VOICE_DEFAULT_ANSWER) rather than silently leaving voice off.
+  if [ "$VOICE_DEFAULT_ANSWER" = y ]; then
+    VOICE_ENABLED=1
+    say "voice   installing local voice stack (-y; pass --no-voice to skip)"
+  else
+    VOICE_ENABLED=0 VOICE_ASKED=0
+    say "voice not installed (-y) — to add it: $(again --voice)"
+  fi
 else
   VOICE_ENABLED=0 VOICE_ASKED=0
   say "voice not installed (no terminal to ask in) — to add it: $(again --voice)"
@@ -954,8 +970,11 @@ EOF
           # and it pulls a transformer): ~83 packages, 580 MB. uv when there is one, else the venv's own pip.
           mapfile -t _adeps < <(sed -n '/^dependencies = \[/,/^\]/p' "$ADIR/src/pyproject.toml" | sed -n 's/^ *"\(.*\)",\{0,1\}$/\1/p' | sed 's/,turn-detector//; s/\[turn-detector,/[/')
           if [ ${#_adeps[@]} -gt 0 ]; then
-            if command -v uv >/dev/null 2>&1; then uv pip install -q --python "$ADIR/venv/bin/python" "${_adeps[@]}" && AGENT_DEPS=1
-            else "$ADIR/venv/bin/pip" install --disable-pip-version-check -q "${_adeps[@]}" && AGENT_DEPS=1; fi
+            if command -v uv >/dev/null 2>&1; then
+              if uv pip install -q --python "$ADIR/venv/bin/python" "${_adeps[@]}"; then AGENT_DEPS=1; fi
+            else
+              if "$ADIR/venv/bin/pip" install --disable-pip-version-check -q "${_adeps[@]}"; then AGENT_DEPS=1; fi
+            fi
           fi
           if [ $AGENT_DEPS = 1 ]; then
             (cd "$ADIR/src" && "$ADIR/venv/bin/python" agent.py download-files) || warn "voice agent: model pre-download failed — it retries on start"

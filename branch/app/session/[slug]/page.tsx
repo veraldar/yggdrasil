@@ -1611,6 +1611,18 @@ export default function SessionView({
     diagEvent('voice', 'released (over and out) — mic device released, room stays warm');
   }
 
+  function micErrorText(e: unknown): string {
+    const name = e instanceof Error ? e.name : '';
+    const msg = e instanceof Error ? e.message : String(e);
+    if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || /denied|not allowed/i.test(msg))
+      return 'microphone blocked — allow it in browser site settings (lock icon)';
+    if (name === 'NotFoundError' || name === 'DevicesNotFoundError')
+      return 'no microphone found on this device';
+    if (name === 'NotReadableError' || name === 'TrackStartError')
+      return 'microphone is busy in another app';
+    return msg || 'could not open the microphone';
+  }
+
   async function switchMode(next: Mode) {
     if (next === mode) return;
     if (next === 'free' && voiceOff()) {
@@ -1633,6 +1645,7 @@ export default function SessionView({
     } catch {
       /* private mode — restore just won't happen */
     }
+    let connected = false;
     try {
       if (next === 'text') {
         // Keyboard mode releases the CAPTURE DEVICE, not the room: tearing
@@ -1659,6 +1672,7 @@ export default function SessionView({
         // pass: 'only when I enter, not if I am in it')
         freeJustArmedRef.current = true;
         const room = await ensureVoice();
+        connected = true;
         await mic(true);
         // honesty check: hands-free renders "listening" from local mic levels
         // alone — if the voice agent never joined (lk-agent down, dispatch
@@ -1677,17 +1691,21 @@ export default function SessionView({
         }, 10_000);
       }
     } catch (e) {
-      setMode('text'); // connect/mic failed (error surfaced by ensureVoice)
+      setMode('text'); // connect/mic failed
+      modeRef.current = 'text';
       if (isVoiceUnavailable(e)) {
         // learned on this very tap: back to the keyboard, for good — a reload
         // must not try to restore a hands-free that cannot work here
-        modeRef.current = 'text';
         try {
           localStorage.setItem('oz-mode', 'text');
         } catch {
           /* private mode */
         }
         voiceNaTap('hands-free');
+      } else if (connected) {
+        const why = micErrorText(e);
+        diagEvent('voice-fail', `hands-free mic: ${why}`);
+        setError(why);
       }
     }
   }
@@ -1725,9 +1743,11 @@ export default function SessionView({
     // stay flat until the room + mic track are actually live
     setHolding(true);
     if (e) pttStartRef.current = { x: e.clientX, y: e.clientY };
+    let connected = false;
     try {
       // lazily connect from any mode (first press pays the connect cost)
       const room = await ensureVoice();
+      connected = true;
       if (!pttWantRef.current) {
         // finger lifted before the room was ready — mic was never enabled,
         // so nothing was captured: the spoken words are gone. Never silent
@@ -1763,12 +1783,21 @@ export default function SessionView({
         } catch {
           /* no haptics: the words + amber carry it */
         }
+      } else if (modeRef.current !== 'free') {
+        // finger lifted or browser permission dialog fired pointercancel while
+        // getUserMedia was awaiting: never leave the capture device hot
+        releaseMicDevice(room);
       }
     } catch (err) {
-      setHolding(false); // connect/mic failed — error already surfaced by ensureVoice
+      setHolding(false);
       if (isVoiceUnavailable(err)) {
         pttWantRef.current = false; // the release has nothing to send or blame
         voiceNaTap('hold');
+      } else if (connected) {
+        pttWantRef.current = false;
+        const why = micErrorText(err);
+        diagEvent('voice-fail', `ptt mic: ${why}`);
+        setError(why);
       }
     }
   }
@@ -2367,6 +2396,13 @@ export default function SessionView({
     setFirstHint('');
     if (!on) {
       setFirst('off');
+      // Probe voice availability once per page load so the mic dims honestly when voice is off
+      // on this computer (no connecting flash on a fresh page load or after a refresh).
+      if (slug) {
+        void voiceProbe().then((ok) => {
+          if (!ok && !unmountedRef.current) setVoiceNa(true);
+        });
+      }
       return;
     }
     diagEvent(

@@ -566,9 +566,10 @@ impl Link {
         // 1. hello
         let hello = recv_ctrl(&mut rd).await?;
         let (trunk_id, trunk_nonce) = proto::check_hello(&hello, &self.cfg.trunk_key).map_err(|e| format!("handshake: {e}"))?;
-        // 2. auth
+        // 2. auth (report current voice capability so `root.sh --voice` / `--no-voice` updates the trunk)
         let root_nonce = proto::nonce();
-        let auth = proto::auth(&self.cfg.root_key, &self.cfg.root_id, &trunk_id, &trunk_nonce, &root_nonce);
+        let mut auth = proto::auth(&self.cfg.root_key, &self.cfg.root_id, &trunk_id, &trunk_nonce, &root_nonce);
+        auth["has_voice"] = json!(self.cfg.dial.livekit.is_some());
         wsio::ws_send(&mut wr, OP_BIN, &proto::ctrl(&auth), true).await.map_err(|e| e.to_string())?;
         // 3. welcome (or a signed refusal)
         let welcome = recv_ctrl(&mut rd).await?;

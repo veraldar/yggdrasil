@@ -110,11 +110,41 @@ function kvPriv(out: string): string {
 }
 
 async function noOverflow360(page: Page, label: string) {
-  const { sw, cw } = await page.evaluate(() => ({
-    sw: document.documentElement.scrollWidth,
-    cw: document.documentElement.clientWidth,
-  }));
+  const { sw, cw, overlaps, overflows } = await page.evaluate(() => {
+    const overlaps: string[] = [];
+    const overflows: string[] = [];
+    for (const row of document.querySelectorAll('.dev-row')) {
+      const rr = row.getBoundingClientRect();
+      const els = Array.from(row.querySelectorAll('.acts input, .acts button, .head .rename input, .head .rename button'))
+        .filter((el) => {
+          const b = el.getBoundingClientRect();
+          return b.width > 0 && b.height > 0;
+        });
+      for (let i = 0; i < els.length; i++) {
+        const a = els[i].getBoundingClientRect();
+        if (a.right > rr.right + 1 || a.left < rr.left - 1) {
+          overflows.push(`${els[i].tagName}:${els[i].textContent?.trim() || 'input'}`);
+        }
+        for (let j = i + 1; j < els.length; j++) {
+          const b = els[j].getBoundingClientRect();
+          const ox = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+          const oy = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+          if (ox > 0.5 && oy > 0.5) {
+            overlaps.push(`${els[i].textContent?.trim() || 'input'}↔${els[j].textContent?.trim() || 'input'} (${Math.round(ox)}x${Math.round(oy)})`);
+          }
+        }
+      }
+    }
+    return {
+      sw: document.documentElement.scrollWidth,
+      cw: document.documentElement.clientWidth,
+      overlaps,
+      overflows,
+    };
+  });
   expect(sw, `${label}: no horizontal overflow at 360px`).toBeLessThanOrEqual(cw);
+  expect(overlaps, `${label}: no overlapping controls in .dev-row`).toEqual([]);
+  expect(overflows, `${label}: no controls overflowing .dev-row`).toEqual([]);
 }
 
 async function waitFor(fn: () => Promise<boolean>, timeoutMs = 20_000, stepMs = 200): Promise<boolean> {

@@ -572,3 +572,50 @@ fn unclaim_cuts_a_live_root_for_good_and_its_keys_stay_refused() {
     assert_eq!(why, "trunk unclaimed");
     let _ = std::fs::remove_dir_all(&t.dir);
 }
+
+#[test]
+fn link_syncs_has_voice_when_root_enables_or_disables_voice_after_enroll() {
+    // A root that enrolled with has_voice=false and later runs `root.sh --voice` (JOINED=1)
+    // updates the trunk's roots.has_voice and directory as soon as its bridge connects with livekit.
+    let t = trunk();
+    let admin = t.token("dev_admin", "admin");
+    let a = installer();
+    let (_, start) = t.call("POST", "/t/roots/enroll", Some(&enroll_body(&a, "voice-box", true)), None, false);
+    let (eid, secret) = (start["id"].as_str().unwrap().to_string(), start["poll_secret"].as_str().unwrap().to_string());
+    assert_eq!(t.call("POST", &format!("/t/roots/enroll/{eid}/approve"), Some(&json!({ "name": "VoiceBox" })), Some(&admin), true).0, 200);
+    let (_, result) = t.call("POST", &format!("/t/roots/enroll/{eid}/poll"), Some(&json!({ "secret": secret })), None, false);
+
+    // Enrolled with has_voice: false
+    let (_, rows) = t.call("GET", "/t/me/roots", None, Some(&admin), false);
+    assert_eq!(rows[0]["has_voice"], json!(false), "{rows}");
+
+    // Link WITH livekit configured → trunk updates has_voice to true
+    let id = result["root_id"].as_str().unwrap();
+    let trunk_key = result["trunk"]["trunk_key"].as_str().unwrap();
+    let url = format!("http://{}", t.addr);
+    let app = fake_app("voice");
+    let spawn_with = |lk: Option<String>| {
+        let state = TrunkState::open(Some(t.dir.join(format!("{id}-{}.json", lk.is_some()))), &url, trunk_key, id);
+        let tokens = Arc::new(crate::tokens::TokenStore::open_trunk(state.clone()));
+        let dial = Arc::new(crate::ap::DialConfig {
+            url: url.clone(), pin: String::new(), token: String::new(), upstream: app.to_string(),
+            livekit: lk, tcp: HashMap::new(), rootlink: None, branch: None, tokens, ice_demux: None, trunk_link: None,
+        });
+        Link::spawn(LinkConfig { url: url.clone(), pin: None, trunk_key: trunk_key.into(), root_id: id.into(), root_key: a.root_key.clone(), state, dial, wg: None, ufrags: Arc::default() }).unwrap()
+    };
+
+    let l1 = spawn_with(Some("127.0.0.1:7880".into()));
+    wait("linked with livekit", || l1.is_up());
+    let (_, me1) = t.call("GET", "/t/me/roots", None, Some(&admin), false);
+    let (_, all1) = t.call("GET", "/t/roots", None, Some(&admin), false);
+    assert_eq!((me1[0]["has_voice"].clone(), all1[0]["has_voice"].clone()), (json!(true), json!(true)), "me={me1} all={all1}");
+
+    // Re-link WITHOUT livekit (`root.sh --no-voice`) → trunk updates has_voice back to false
+    let l2 = spawn_with(None);
+    wait("re-linked without livekit", || l2.is_up());
+    let (_, me2) = t.call("GET", "/t/me/roots", None, Some(&admin), false);
+    let (_, all2) = t.call("GET", "/t/roots", None, Some(&admin), false);
+    assert_eq!((me2[0]["has_voice"].clone(), all2[0]["has_voice"].clone()), (json!(false), json!(false)), "me={me2} all={all2}");
+
+    let _ = std::fs::remove_dir_all(&t.dir);
+}

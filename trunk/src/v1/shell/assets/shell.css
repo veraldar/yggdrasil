@@ -129,9 +129,10 @@ input.os-r { position: absolute; opacity: 0; pointer-events: none; }
 .dev-row .role.you { color: var(--oz-success); }
 .dev-row .meta { font-size: 11px; color: var(--oz-dim); margin: 4px 0 0; display: flex; flex-wrap: wrap; gap: 2px 12px; }
 .dev-row .meta .off { color: var(--oz-active); }
-.dev-row .acts { display: flex; gap: 6px; margin-top: 8px; align-items: center; }
-.dev-row .acts .rename { display: flex; gap: 6px; flex: 1 1 130px; min-width: 0; }
-.dev-row .acts input { height: var(--oz-key); font-family: var(--mono); font-size: 12px; }
+.dev-row .acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; align-items: center; }
+.dev-row .acts .rename { display: flex; gap: 6px; flex: 1 1 200px; min-width: 0; }
+.dev-row .acts input { flex: 1 1 0; min-width: 0; width: 0; height: var(--oz-key); padding: 0 10px; border: 1px solid var(--oz-border); background: var(--oz-surface); color: var(--oz-text); font-family: var(--mono); font-size: 12px; }
+.dev-row .acts .oz-k { flex: none; white-space: nowrap; }
 .dev-row.gone { opacity: .55; }
 .dev-row.gone .n::after { content: " · revoked"; color: var(--oz-active); font-size: 11px; }
 .tag { display: inline-block; font-size: 10px; color: var(--oz-dim); border: 1px solid var(--oz-border); padding: 0 4px; }
@@ -192,8 +193,9 @@ input.os-r { position: absolute; opacity: 0; pointer-events: none; }
 .d-links { margin-top: 8px; }
 .d-links .oz-k { display: grid; place-items: center; text-decoration: none; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .root-row .link-name { background: none; border: 0; padding: 0; color: var(--oz-text); font-size: 13.5px; text-align: left; cursor: pointer; text-decoration: underline dotted var(--oz-dim); text-underline-offset: 3px; min-width: 0; overflow-wrap: anywhere; }
-.root-row .head .rename { display: flex; gap: 6px; flex: 1 1 auto; min-width: 0; }
-.root-row .head .rename input { flex: 1 1 auto; min-width: 0; height: var(--oz-key); font-family: var(--mono); font-size: 12px; }
+.root-row .head .rename { display: flex; gap: 6px; flex: 1 1 100%; min-width: 0; }
+.root-row .head .rename input { flex: 1 1 0; min-width: 0; width: 0; height: var(--oz-key); padding: 0 10px; border: 1px solid var(--oz-border); background: var(--oz-surface); color: var(--oz-text); font-family: var(--mono); font-size: 12px; }
+.root-row .head .rename .oz-k { flex: none; white-space: nowrap; }
 .sheet { max-height: 100vh; overflow-y: auto; }
 .sheet .f-stack { margin: 8px 0 0; }
 .sheet .msg { margin-top: 8px; }

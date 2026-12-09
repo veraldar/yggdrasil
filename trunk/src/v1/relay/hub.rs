@@ -64,6 +64,8 @@ pub trait Registry: Send + Sync {
     fn roots(&self) -> Vec<RootRec>;
     /// The root's link came up / is still up (last_seen).
     fn seen(&self, _id: &str, _now: u64) {}
+    /// The root reported its current voice capability on link (from bridge.toml `livekit`).
+    fn set_voice(&self, _id: &str, _has_voice: bool) {}
 }
 
 /// What the roots must know of the identity side (the IDP owns it): the token keys, the kill
@@ -759,6 +761,9 @@ impl Hub {
                 return Ok(());
             }
         };
+        if let Some(hv) = auth["has_voice"].as_bool() {
+            self.reg.set_voice(&root_id, hv);
+        }
         let rec = self.reg.root(&root_id).expect("checked above");
         // 3. welcome — then the signed authority messages (the welcome's own copies only tighten)
         let (epoch_k, lockdown) = self.auth.kill();
