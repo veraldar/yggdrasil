@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# feel-voice-roots.sh [BIN] — replay the five roots' stored replies of 12-09 (sim/feel-voice-roots/<root>.txt:
+# feel-voice-roots.sh [BIN] — replay the five roots' stored replies of 12-09 (and home MAIN's on qwen4, 15:48) (sim/feel-voice-roots/<root>.txt:
 # one voice turn per root's MAIN, the integrator's check) through sim/feel-voice-e2e.sh FV_MODE=replay, as
 # typed turns (stored as written): the card must show expect.json's feelings, in order, at their words; the
 # bubble and the voice never the plan. One root at a time (playback timing). Verdict on the last line:
-# "== FEEL ROOTS: GREEN|RED (n/5)".   FV_ROOTS="thor loki" to pick; FV_OUT_BASE for the outputs.
+# "== FEEL ROOTS: GREEN|RED (n/6)".   FV_ROOTS="thor loki" to pick; FV_OUT_BASE for the outputs.
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 BIN=${1:-}
 BASE=${FV_OUT_BASE:-$HOME/.cache/feel-voice-e2e/roots-$(date +%Y%m%d-%H%M%S)}
 mkdir -p "$BASE"
 ok=0 n=0
-for r in ${FV_ROOTS:-hub thor loki omarchy-lab debian-box}; do
+for r in ${FV_ROOTS:-hub thor loki omarchy-lab debian-box home-qwen4}; do
   n=$((n + 1))
   exp=$(python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))[sys.argv[2]]))' "$HERE/feel-voice-roots/expect.json" "$r")
   FV_MODE=replay FV_TURN=typed FV_REPLY_FILE="$HERE/feel-voice-roots/$r.txt" FV_EXPECT="$exp" FV_OUT="$BASE/$r" \

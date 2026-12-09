@@ -1,17 +1,69 @@
 {
-  "_": "12-09: the stored replies of one voice turn per root's MAIN (integrator check, ~/.cache/golive-1209-roots), and the feelings the card must show at their words, in order (FV_MODE=replay). Word = the lit word while that feeling holds.",
-  "hub": [{ "emo": "proud", "stance": "sincere", "word": "^(Pixel3D|already|working|body|right|now|way|soon)$" }],
+  "_": "12-09: the stored replies of one voice turn per root's MAIN (integrator check, ~/.cache/golive-1209-roots), and the feelings the card must show at their words, in order (FV_MODE=replay). Word = the lit word while that feeling holds. home-qwen4: home MAIN on omlx/qwen4-35b-uncensored, 12-09 15:48 (owner: \"the cursor stays green\") — it copied the note example's quotes and closed with a free line.",
+  "hub": [
+    {
+      "emo": "proud",
+      "stance": "sincere",
+      "word": "^(Pixel3D|already|working|body|right|now|way|soon)$"
+    }
+  ],
   "thor": [
-    { "emo": "calm", "stance": "sincere", "word": "^(quiet|holding|steady|proposal|written|backups|verified)$" },
-    { "emo": "proud", "stance": "sincere", "word": "^(foundations|laid|carried|whole|thing|slept|proud|machine)$" }
+    {
+      "emo": "calm",
+      "stance": "sincere",
+      "word": "^(quiet|holding|steady|proposal|written|backups|verified)$"
+    },
+    {
+      "emo": "proud",
+      "stance": "sincere",
+      "word": "^(foundations|laid|carried|whole|thing|slept|proud|machine)$"
+    }
   ],
   "loki": [
-    { "emo": "calm", "stance": "sincere", "word": "^(calm|steady|here)$" },
-    { "emo": "proud", "stance": "sincere", "word": "^(everything|built|running|proudly|own|hardware)$" }
+    {
+      "emo": "calm",
+      "stance": "sincere",
+      "word": "^(calm|steady|here)$"
+    },
+    {
+      "emo": "proud",
+      "stance": "sincere",
+      "word": "^(everything|built|running|proudly|own|hardware)$"
+    }
   ],
   "omarchy-lab": [],
   "debian-box": [
-    { "emo": "calm", "stance": "sincere", "word": "^(Since|last|talk|whole|system|settled|calmly|place|every|root|runs|exactly|should)$" },
-    { "emo": "proud", "stance": "sincere", "word": "^(build|honestly|proud)$" }
+    {
+      "emo": "calm",
+      "stance": "sincere",
+      "word": "^(Since|last|talk|whole|system|settled|calmly|place|every|root|runs|exactly|should)$"
+    },
+    {
+      "emo": "proud",
+      "stance": "sincere",
+      "word": "^(build|honestly|proud)$"
+    }
+  ],
+  "home-qwen4": [
+    {
+      "emo": "calm",
+      "stance": "sincere",
+      "word": "^(small|story|mostly|true|this|just|another|morning|box)$"
+    },
+    {
+      "emo": "frustrated",
+      "stance": "sincere",
+      "word": "^(test|fails|frustrated|same|passed|yesterday|mocking)$"
+    },
+    {
+      "emo": "determined",
+      "stance": "sincere",
+      "word": "^(fix|proud|ships|clean|green|chart|flat|along|nobody|noticed|asked)$"
+    },
+    {
+      "emo": "happy",
+      "stance": "deadpan",
+      "word": "^(Want|keep|narrating|day|voices|carry|emotions)$"
+    }
   ]
 }

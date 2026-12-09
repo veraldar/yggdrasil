@@ -4,6 +4,8 @@
 # (ProtectHome=tmpfs: only the workspace and the binary are visible under /home).
 # brain-up.sh NAME down — stop it.   State: ~/.cache/root-sim/NAME/{data,work,brain.log}
 # SIM_UPSTREAM_BASE_URL: another door to the same upstream (sim/voice/upstream_tap.py measures it)
+# SIM_UPSTREAM_STYLE / SIM_UPSTREAM_KEY_FILE: another upstream's dialect and key file (e.g. the Mac's oMLX:
+#   openai + ~/.config/yggdrasil/omlx.key, with SIM_UPSTREAM_BASE_URL and SIM_MODEL)
 # SIM_VOICE_MAX_WORDS: the spoken-reply word cap (YGG_VOICE_MAX_WORDS; live 60, the brain's default 300)
 set -euo pipefail
 NAME=${1:?name}; PORT=${2:?port|down}
@@ -22,6 +24,7 @@ the commands you ran and what they printed.
 MD
 set -a; . "$HOME/.config/yggdrasil/yggdrasil.env"; set +a
 # an agents file inside the root stays writable (the agent editor saves there); outside it, read-only
+UPKEY=$YGG_UPSTREAM_API_KEY; [ -n "${SIM_UPSTREAM_KEY_FILE:-}" ] && UPKEY=$(cat "$SIM_UPSTREAM_KEY_FILE")
 RO_PROFILES=""; case "${SIM_PROFILES:-}" in "") ;; "$ROOT"/*) ;; *) RO_PROFILES=" $SIM_PROFILES" ;; esac
 # SIM_HARNESS=1: harness sessions (claude/opencode/codex/antigravity) need their logins + binaries
 # inside the sandbox; opencode gets its own data dir (never the live opencode.db), auth copied in;
@@ -62,8 +65,8 @@ systemd-run --user --unit="$UNIT" --collect -q \
   -p ProtectHome=tmpfs -p "BindPaths=$ROOT" -p "BindReadOnlyPaths=$HOME/.cache/root-sim/_venv$RO_PROFILES" "${HARNESS_PROPS[@]}" \
   --setenv=XDG_DATA_HOME="$ROOT/xdg" \
   -p StandardOutput="append:$ROOT/brain.log" -p StandardError="append:$ROOT/brain.log" \
-  --setenv=YGG_UPSTREAM_BASE_URL="${SIM_UPSTREAM_BASE_URL:-$YGG_UPSTREAM_BASE_URL}" --setenv=YGG_UPSTREAM_API_KEY="$YGG_UPSTREAM_API_KEY" \
-  --setenv=YGG_UPSTREAM_STYLE="${YGG_UPSTREAM_STYLE:-anthropic}" --setenv=YGG_UPSTREAM_MODEL="${SIM_MODEL:-glm-5.3-flash}" \
+  --setenv=YGG_UPSTREAM_BASE_URL="${SIM_UPSTREAM_BASE_URL:-$YGG_UPSTREAM_BASE_URL}" --setenv=YGG_UPSTREAM_API_KEY="$UPKEY" \
+  --setenv=YGG_UPSTREAM_STYLE="${SIM_UPSTREAM_STYLE:-${YGG_UPSTREAM_STYLE:-anthropic}}" --setenv=YGG_UPSTREAM_MODEL="${SIM_MODEL:-glm-5.3-flash}" \
   --setenv=YGG_MODELS="${SIM_MODELS:-glm-5.3-flash,glm-5.3,glm-5.2}" --setenv=YGG_VISION_MODELS="${SIM_VISION:-glm-5.3-flash}" --setenv=YGG_ARTIFACTS_DIR="$ROOT/work/artifacts" \
   --setenv=YGG_MAX_TOKENS="${YGG_MAX_TOKENS:-16384}" --setenv=YGG_THINK_HIGH="${YGG_THINK_HIGH:-8192}" \
   --setenv=YGG_DEFAULT_VARIANT="${SIM_VARIANT:-high}" --setenv=YGG_VOICE=1 \

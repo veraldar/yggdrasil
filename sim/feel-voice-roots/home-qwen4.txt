@@ -1,0 +1,8 @@
+Here, a small story, mostly true. Calm, this is just another morning on the box. And then, the test fails, and I am frustrated, the same test that passed yesterday, mocking me. So I get determined, I dig in, I find the root cause, a units bug, milliseconds on a seconds scale, naturally. I fix it, and I am proud of the fix, it ships clean, all green. And then, deadpan: the chart was flat all along and nobody noticed until you asked. Want me to keep narrating my day, or should the voices carry the emotions too?
+
+<feel>
+calm
+"but the test failed": frustrated
+"I'll fix it tonight": determined
+happy at the end, deadpan as the close
+</feel>

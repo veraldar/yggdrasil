@@ -17,6 +17,12 @@
 #   FV_MODE=replay FV_REPLY_FILE=<reply> FV_EXPECT='[{"emo","stance","word"}…]': a stored reply as written (use
 #                  FV_TURN=typed) — never its plan in the bubble or the voice, the card shows those feelings in
 #                  order ([] = none); sim/feel-voice-roots.sh replays the five roots' replies of 12-09
+#   FV_MODE=model  a REAL model answers a real voice prompt (FV_PROMPT) on the sim MAIN — no mock: what that
+#                  engine's plan looks like, and what the card makes of it (model-result.json; no cue is asserted,
+#                  only that the plan is never shown or spoken). The upstream: FV_UPSTREAM_URL (unset = the sim's
+#                  default, z.ai), FV_UPSTREAM_STYLE (anthropic|openai), FV_UPSTREAM_MODEL, FV_UPSTREAM_KEY_FILE —
+#                  e.g. the Mac's oMLX qwen4: http://192.168.50.1:8000/v1 openai qwen4-35b-uncensored
+#                  ~/.config/yggdrasil/omlx.key (home MAIN's engine since 12-09)
 #   FV_TURN=typed  the turn is a written one (no modality: no voice note, no speech shaping — stored as
 #                  written; the owner's 18:25 turn); default voice
 #   FV_VOICE_MAX_WORDS  the brain's spoken-reply word cap (YGG_VOICE_MAX_WORDS; live: 60; default the brain's 300)
@@ -55,14 +61,21 @@ run_unit() { # <unit> <log> <cmd…>
   systemctl --user reset-failed "$u" 2>/dev/null
   systemd-run --user --unit "$u" --collect -q -p StandardOutput="append:$log" -p StandardError="append:$log" "$@" && units+=("$u")
 }
-run_unit "$NAME-mock" "$OUT/mock.log" "$(command -v python3)" "$ROOT/root/mock/mock_upstream.py" "$MOCKP" || red "mock did not start"
+UP=(SIM_UPSTREAM_BASE_URL="http://127.0.0.1:$MOCKP")
+if [ "${FV_MODE:-gate}" = model ]; then
+  UP=(SIM_UPSTREAM_BASE_URL="${FV_UPSTREAM_URL:-}" SIM_UPSTREAM_STYLE="${FV_UPSTREAM_STYLE:-}" SIM_UPSTREAM_KEY_FILE="${FV_UPSTREAM_KEY_FILE:-}"
+    SIM_MODEL="${FV_UPSTREAM_MODEL:-glm-5.3-flash}" SIM_MODELS="${FV_UPSTREAM_MODEL:-glm-5.3-flash}")
+  echo "== model ${FV_UPSTREAM_MODEL:-glm-5.3-flash} at ${FV_UPSTREAM_URL:-the default sim upstream (z.ai)}"
+else
+  run_unit "$NAME-mock" "$OUT/mock.log" "$(command -v python3)" "$ROOT/root/mock/mock_upstream.py" "$MOCKP" || red "mock did not start"
+fi
 run_unit "$NAME-door" "$OUT/door.log" "$NODE" "$ROOT/sim/voice-marks/door.mjs" "$DOORP" framed || red "door did not start"
 for _ in $(seq 40); do curl -s -m 1 -o /dev/null "http://127.0.0.1:$DOORP/truth" && break; sleep 0.25; done
 
 # the brain: brain-up.sh's sandboxed scratch brain, YGG_VOICE=1, upstream = the mock, no harnesses —
 # from a clean data dir every run (an earlier run's MAIN would still hold its reply)
 case "$NAME" in feelvoice-[0-9]*) rm -rf "$HOME/.cache/root-sim/$NAME" ;; esac
-SIM_HARNESS=0 SIM_UPSTREAM_BASE_URL="http://127.0.0.1:$MOCKP" SIM_VOICE_MAX_WORDS="${FV_VOICE_MAX_WORDS:-}" \
+env SIM_HARNESS=0 "${UP[@]}" SIM_VOICE_MAX_WORDS="${FV_VOICE_MAX_WORDS:-}" \
   bash "$ROOT/sim/brain-up.sh" "$NAME" "$BRAINP" "$BIN" || red "brain did not come up"
 
 # the app: the worktree's build, tailnet mode, its speech door = the fake framed door
@@ -83,6 +96,7 @@ cd "$ROOT/branch" || red "no branch dir"
 PW_BASE_URL="http://127.0.0.1:$APPP" FV_BRAIN="http://127.0.0.1:$BRAINP" FV_DOOR="http://127.0.0.1:$DOORP" \
   FV_SESSION="$SID" FV_SLUG="$SLUG" FV_THEME="${FV_THEME-utopia}" FV_SHOTS="$OUT/shots" FV_MODE="${FV_MODE:-gate}" \
   FV_REPLY_FILE="${FV_REPLY_FILE:-}" FV_TURN="${FV_TURN:-voice}" FV_BRAIN_OLD="${FV_BRAIN_OLD:-}" FV_EXPECT="${FV_EXPECT:-}" \
+  FV_PROMPT="${FV_PROMPT:-}" FV_MODEL="${FV_UPSTREAM_MODEL:-glm-5.3-flash}" \
   timeout 600 npx playwright test -c playwright.feel-voice.config.ts --output="$OUT/pw"
 rc=$?
 echo "== shots + stored reply: $OUT/shots"

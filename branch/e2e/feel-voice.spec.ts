@@ -220,6 +220,53 @@ async function tagsGate(page: Page, stored: string) {
   await page.getByRole('button', { name: 'stop speaking' }).click();
 }
 
+/** 12-09 (home MAIN on qwen4: "the cursor stays green"): what a REAL model's reply to FV_PROMPT looks like on
+ *  the card — its plan never shown or spoken; every feeling the card takes while it plays, with its word and
+ *  colour, into model-result.json (no cue asserted: the model decides; the summary compares engines) */
+async function modelRun(page: Page, stored: string) {
+  const plan = [...stored.matchAll(/<feel>([\s\S]*?)(?:<\/feel>|$)/gi)].flatMap((m) => m[1].split('\n').map((l) => l.trim()).filter((l) => l.length > 5));
+  await page.goto(`/session/${SLUG}`);
+  if (THEME) await expect(page.locator('html')).toHaveAttribute('data-theme', THEME);
+  const lead = stored.replace(/\s+/g, ' ').trim().split(' ').slice(0, 4).join(' ').replace(/[*_`#]/g, '');
+  await expect(page.getByText(lead, { exact: false }).first()).toBeVisible({ timeout: 30_000 });
+  const pageText = (await page.locator('body').innerText()).replace(/\s+/g, ' ');
+  expect(pageText, 'the bubble never shows a plan').not.toMatch(/<\/?feel>/i);
+  for (const l of plan) expect(pageText, `the bubble never shows "${l}"`).not.toContain(l.replace(/\s+/g, ' '));
+  await page.screenshot({ path: path.join(SHOTS, 'bubble.png') });
+  const reqsBefore = ((await (await fetch(`${DOOR}/reqs`)).json()) as unknown[]).length;
+  await play(page);
+  await expect(deck(page)).toBeVisible({ timeout: 30_000 });
+  const seen: { emo: string | null; stance: string | null; word: string; color: string; l1: string }[] = [];
+  const end = Date.now() + 150_000;
+  while (Date.now() < end) {
+    if (!(await deck(page).count())) break;
+    const s = await look(page).catch(() => null);
+    if (!s) break;
+    const last = seen[seen.length - 1];
+    if (s.word && (!last || last.emo !== s.emo || last.stance !== s.stance)) {
+      await page.waitForTimeout(300); // the card's 250 ms fade
+      const settled = await look(page).catch(() => s);
+      seen.push({ emo: s.emo, stance: s.stance, word: s.word, color: settled.color || s.color, l1: s.l1.split(' · ')[0] });
+      await deck(page).screenshot({ path: path.join(SHOTS, `feel-${seen.length - 1}-${s.emo || 'none'}.png`) }).catch(() => {});
+    }
+    await page.waitForTimeout(100);
+  }
+  const reqs = (await (await fetch(`${DOOR}/reqs`)).json()) as { input?: string }[];
+  expect(reqs.length).toBeGreaterThan(reqsBefore);
+  for (const q of reqs.slice(reqsBefore)) {
+    expect(q.input, 'the voice never says the plan').not.toMatch(/<\/?feel>/i);
+    for (const l of plan) expect(q.input, `the voice never says "${l}"`).not.toContain(l);
+  }
+  fs.writeFileSync(
+    path.join(SHOTS, 'model-result.json'),
+    JSON.stringify(
+      { model: process.env.FV_MODEL || '', prompt: process.env.FV_PROMPT || '', turn: TURN, reply: stored, plan, seen, feelings: seen.map((x) => `${x.emo}/${x.stance}@${x.word}`), colours: [...new Set(seen.map((x) => x.color))] },
+      null,
+      1
+    )
+  );
+}
+
 // the colour each feeling wears (brand.css: the mood group, deadpan dims it)
 const TOKEN: Record<string, string> = {
   calm: '--oz-success',
@@ -280,14 +327,14 @@ test('a voice turn on the root engine: the plan survives the brain, is never sho
   page,
   request,
 }) => {
-  test.setTimeout(240_000);
+  test.setTimeout(MODE === 'model' ? 420_000 : 240_000);
   expect(SID, 'FV_SESSION (the sim MAIN id)').not.toBe('');
 
   // 1. the voice turn, through the app as the phone's voice path sends it
   const b64 = Buffer.from(REPLY, 'utf8').toString('base64');
   const r = await request.post(`/api/session/${SID}/messages`, {
-    data: { text: `reply b64: ${b64}`, ...(TURN === 'voice' ? { modality: 'voice' } : {}) },
-    timeout: 180_000,
+    data: { text: MODE === 'model' ? process.env.FV_PROMPT || '' : `reply b64: ${b64}`, ...(TURN === 'voice' ? { modality: 'voice' } : {}) },
+    timeout: MODE === 'model' ? 360_000 : 180_000,
   });
   expect(r.ok(), await r.text()).toBe(true);
 
@@ -306,6 +353,7 @@ test('a voice turn on the root engine: the plan survives the brain, is never sho
   if (MODE === 'before') return captureBefore(page);
   if (MODE === 'tags') return tagsGate(page, stored);
   if (MODE === 'replay') return replayGate(page, stored);
+  if (MODE === 'model') return modelRun(page, stored);
   if (MODE === 'degraded') expect(stored, 'the stored reply holds the flattened plan').toBe(`${WORDS} ${FLAT}`);
   else expect(stored, 'the plan is kept, verbatim, after the words').toContain(`\n\n${PLAN}`);
   expect(stored.startsWith(WORDS), 'the words, as shaped for speech').toBe(true);
