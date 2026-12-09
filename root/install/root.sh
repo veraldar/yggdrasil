@@ -1028,8 +1028,8 @@ if [ $JOINED = 1 ]; then
   say "already joined: root $(confget ROOT_ID) of $TRUNK (no new enrollment; --uninstall to leave; if the trunk removed this computer: $(again --rejoin -y))"
 else
   say "asking $TRUNK to let this computer join as \"$NAME\" ($OS, host $HOSTN)"
-  "$PY" "$HELPER" enroll --state "$DIR" --trunk "$TRUNK" --name "$NAME" --os "$OS" --host "$HOSTN" \
-    --arch "$ARCH" --root-pub "$ROOT_PUB" --wg-pub "$WG_PUB" --dtls-fp "$DTLS_FP" --brain-port "$BRAIN_PORT" \
+  "$PY" "$HELPER" enroll --state "$DIR" --trunk "$TRUNK" --name="$NAME" --os "$OS" --host "$HOSTN" \
+    --arch "$ARCH" --root-pub="$ROOT_PUB" --wg-pub="$WG_PUB" --dtls-fp="$DTLS_FP" --brain-port "$BRAIN_PORT" \
     --app-port "$APP_PORT" --bridge-port "$BRIDGE_PORT" --has-voice "$VOICE_READY" ${QR_PNG:+--qr-png "$QR_PNG"} \
     || exit $?
 fi
