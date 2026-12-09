@@ -458,7 +458,7 @@ fn resolve_variant(raw: &str) -> Result<String, String> {
 /// conversation is built. Never in the system prompt / position 0 (cache law:
 /// text turns and the cached prefix stay byte-identical). Independent of the
 /// brain-wide YGG_VOICE / VOICE_PROMPT path below. Editing resets caches once.
-const VOICE_TURN_NOTE: &str = "[voice turn] This reply will be spoken aloud: plain speech, leading with the answer, with no lists, bullets, tables, headers, markdown, or code. Keep it to a few short, concrete sentences — unless the user asked for more (a story, details, something read out): then give what they asked for. They can say stop, pause, faster or slower while it plays. Their words came through speech recognition, which loses case and punctuation: a folder, file or project name you heard is a guess — use the existing one that matches, else lowercase with hyphens (notes-api), and say the exact name you used. A word that makes no sense where it stands was most likely misheard (\"add a delight command\" for a notes tool → delete): act on the word that fits and say in a few words which you understood. Starting or sending work: say your one short line first, then call the tool — that line is the whole reply. After your words, plan how the reply is meant — it may differ from the words, as in sarcasm — in a block that is never shown or spoken: <feel>, then the emotion it starts with on its own line, then one line per change, \"exact words\": emotion, optionally followed by a stance, then </feel>. Use only these words, no others — emotions: calm, curious, focused, determined, frustrated, proud, happy; stances: sincere (the default), sarcastic, deadpan.";
+const VOICE_TURN_NOTE: &str = "[voice turn] This reply will be spoken aloud: plain speech, leading with the answer, with no lists, bullets, tables, headers, markdown, or code. Keep it to a few short, concrete sentences — unless the user asked for more (a story, details, something read out): then give what they asked for. They can say stop, pause, faster or slower while it plays. Their words came through speech recognition, which loses case and punctuation: a folder, file or project name you heard is a guess — use the existing one that matches, else lowercase with hyphens (notes-api), and say the exact name you used. A word that makes no sense where it stands was most likely misheard (\"add a delight command\" for a notes tool → delete): act on the word that fits and say in a few words which you understood. Starting or sending work: say your one short line first, then call the tool — that line is the whole reply. After your words, plan how the reply is meant — it may differ from the words, as in sarcasm — in one block that is never shown or spoken. Its first line is the feeling the reply starts with; each quoted line quotes words from later in the reply where the feeling changes, then the new feeling, optionally a stance:\n<feel>\ncalm\n\"but the test failed\": frustrated\n\"I'll fix it tonight\": determined\n</feel>\nUse only these words, no others — emotions: calm, curious, focused, determined, frustrated, proud, happy; stances: sincere (the default), sarcastic, deadpan.";
 
 fn is_voice_turn(msg: &Value) -> bool {
     msg["info"]["modality"] == "voice"
@@ -8713,9 +8713,19 @@ mod voice_turn_tests {
     #[test]
     fn voice_note_asks_for_the_feel_plan_in_its_format() {
         // voice cursor spec rev 4, rule 10: MAIN plans the feeling next to its words, as its own block
-        for part in ["<feel>", "</feel>", "\"exact words\": emotion", "never shown or spoken", "sarcasm"] {
+        for part in ["<feel>", "</feel>", "never shown or spoken", "sarcasm", "one block"] {
             assert!(VOICE_TURN_NOTE.contains(part), "the note names {part:?}");
         }
+        // 12-09 (4 of 5 roots' models missed the format): the clause and ONE worked example, verbatim
+        assert!(VOICE_TURN_NOTE.contains(
+            "Its first line is the feeling the reply starts with; each quoted line quotes words from later in the reply where the feeling changes"
+        ));
+        assert!(VOICE_TURN_NOTE.contains(
+            "<feel>\ncalm\n\"but the test failed\": frustrated\n\"I'll fix it tonight\": determined\n</feel>\n"
+        ));
+        assert_eq!(VOICE_TURN_NOTE.matches("<feel>").count(), 1, "one example, no more");
+        // it sits in every voice turn: keep it short
+        assert!(VOICE_TURN_NOTE.len() < 1800, "note is {} bytes", VOICE_TURN_NOTE.len());
         for e in ["calm", "curious", "focused", "determined", "frustrated", "proud", "happy"] {
             assert!(VOICE_TURN_NOTE.contains(e), "emotion {e}");
         }
