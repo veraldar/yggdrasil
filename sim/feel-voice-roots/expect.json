@@ -1,0 +1,17 @@
+{
+  "_": "12-09: the stored replies of one voice turn per root's MAIN (integrator check, ~/.cache/golive-1209-roots), and the feelings the card must show at their words, in order (FV_MODE=replay). Word = the lit word while that feeling holds.",
+  "hub": [{ "emo": "proud", "stance": "sincere", "word": "^(Pixel3D|already|working|body|right|now|way|soon)$" }],
+  "thor": [
+    { "emo": "calm", "stance": "sincere", "word": "^(quiet|holding|steady|proposal|written|backups|verified)$" },
+    { "emo": "proud", "stance": "sincere", "word": "^(foundations|laid|carried|whole|thing|slept|proud|machine)$" }
+  ],
+  "loki": [
+    { "emo": "calm", "stance": "sincere", "word": "^(calm|steady|here)$" },
+    { "emo": "proud", "stance": "sincere", "word": "^(everything|built|running|proudly|own|hardware)$" }
+  ],
+  "omarchy-lab": [],
+  "debian-box": [
+    { "emo": "calm", "stance": "sincere", "word": "^(Since|last|talk|whole|system|settled|calmly|place|every|root|runs|exactly|should)$" },
+    { "emo": "proud", "stance": "sincere", "word": "^(build|honestly|proud)$" }
+  ]
+}

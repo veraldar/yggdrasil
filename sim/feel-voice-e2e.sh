@@ -14,6 +14,9 @@
 #                  informative … /feel"): the phone must hide it, never speak it, and still colour the card
 #   FV_MODE=tags   spec rev 6: MAIN's reply of 12-08 18:25, one [mood:x] tag per line — the bubble and the voice
 #                  never show or say a tag, the card wears happy, proud, happy (playful), curious at their lines
+#   FV_MODE=replay FV_REPLY_FILE=<reply> FV_EXPECT='[{"emo","stance","word"}…]': a stored reply as written (use
+#                  FV_TURN=typed) — never its plan in the bubble or the voice, the card shows those feelings in
+#                  order ([] = none); sim/feel-voice-roots.sh replays the five roots' replies of 12-09
 #   FV_TURN=typed  the turn is a written one (no modality: no voice note, no speech shaping — stored as
 #                  written; the owner's 18:25 turn); default voice
 #   FV_VOICE_MAX_WORDS  the brain's spoken-reply word cap (YGG_VOICE_MAX_WORDS; live: 60; default the brain's 300)
@@ -79,7 +82,7 @@ echo "== MAIN $SID ($SLUG) · brain :$BRAINP · app :$APPP · door :$DOORP · mo
 cd "$ROOT/branch" || red "no branch dir"
 PW_BASE_URL="http://127.0.0.1:$APPP" FV_BRAIN="http://127.0.0.1:$BRAINP" FV_DOOR="http://127.0.0.1:$DOORP" \
   FV_SESSION="$SID" FV_SLUG="$SLUG" FV_THEME="${FV_THEME-utopia}" FV_SHOTS="$OUT/shots" FV_MODE="${FV_MODE:-gate}" \
-  FV_REPLY_FILE="${FV_REPLY_FILE:-}" FV_TURN="${FV_TURN:-voice}" FV_BRAIN_OLD="${FV_BRAIN_OLD:-}" \
+  FV_REPLY_FILE="${FV_REPLY_FILE:-}" FV_TURN="${FV_TURN:-voice}" FV_BRAIN_OLD="${FV_BRAIN_OLD:-}" FV_EXPECT="${FV_EXPECT:-}" \
   timeout 600 npx playwright test -c playwright.feel-voice.config.ts --output="$OUT/pw"
 rc=$?
 echo "== shots + stored reply: $OUT/shots"

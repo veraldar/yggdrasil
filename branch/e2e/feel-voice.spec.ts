@@ -220,6 +220,62 @@ async function tagsGate(page: Page, stored: string) {
   await page.getByRole('button', { name: 'stop speaking' }).click();
 }
 
+// the colour each feeling wears (brand.css: the mood group, deadpan dims it)
+const TOKEN: Record<string, string> = {
+  calm: '--oz-success',
+  happy: '--oz-success',
+  proud: '--oz-success',
+  curious: '--oz-info',
+  focused: '--oz-info',
+  determined: '--oz-active',
+  frustrated: '--oz-danger',
+};
+
+/** 12-09: a root's stored reply as the phone gets it (FV_REPLY_FILE, a typed turn: stored as written) —
+ *  the bubble and the voice never show or say its plan, and the card shows the feelings of FV_EXPECT
+ *  (JSON [{emo, stance, word}], in order; [] = no plan: the card stays "speaking") at their words */
+async function replayGate(page: Page, stored: string) {
+  const want = JSON.parse(process.env.FV_EXPECT || 'null') as { emo: string; stance: string; word: string }[] | null;
+  expect(want, 'FV_EXPECT').not.toBeNull();
+  expect(stored, 'a typed turn is stored as written').toBe(REPLY);
+  const plan = [...REPLY.matchAll(/<feel>([\s\S]*?)(?:<\/feel>|$)/gi)].flatMap((m) => m[1].split('\n').map((l) => l.trim()).filter((l) => l.length > 5));
+  const words = REPLY.replace(/\s*<feel>[\s\S]*$/i, '').replace(/\s+/g, ' ').trim();
+
+  await page.goto(`/session/${SLUG}`);
+  if (THEME) await expect(page.locator('html')).toHaveAttribute('data-theme', THEME);
+  await expect(page.getByText(words.slice(0, 30), { exact: false }).first()).toBeVisible({ timeout: 30_000 });
+  const pageText = (await page.locator('body').innerText()).replace(/\s+/g, ' ');
+  expect(pageText, 'the bubble never shows a plan').not.toMatch(/<\/?feel>/i);
+  for (const l of plan) expect(pageText, `the bubble never shows "${l}"`).not.toContain(l.replace(/\s+/g, ' '));
+  await page.screenshot({ path: path.join(SHOTS, 'bubble.png') });
+
+  const reqsBefore = ((await (await fetch(`${DOOR}/reqs`)).json()) as unknown[]).length;
+  await play(page);
+  await expect(deck(page)).toBeVisible({ timeout: 30_000 });
+  const seen: Record<string, unknown>[] = [];
+  if (!want!.length) {
+    // no plan: today's look — the card never takes a feeling while the reply plays
+    for (let i = 0; i < 20; i++) {
+      const s = await look(page);
+      expect(s.emo, 'no feeling without a plan').toBeNull();
+      if (i === 5) await deck(page).screenshot({ path: path.join(SHOTS, 'speaking-card.png') }).catch(() => {});
+      await page.waitForTimeout(250);
+    }
+  }
+  for (const [k, w] of want!.entries()) {
+    const got = await capture(page, `${k}-${w.emo}`, { emo: w.emo, stance: w.stance, word: new RegExp(w.word) });
+    const token = w.stance === 'deadpan' ? '--oz-dim' : TOKEN[w.emo];
+    expect(got.color, `${w.emo}: the lit word wears ${token}`).toBe(await tok(page, token));
+    seen.push({ ...got });
+  }
+  fs.writeFileSync(path.join(SHOTS, 'states.json'), JSON.stringify(seen, null, 1));
+
+  const reqs = (await (await fetch(`${DOOR}/reqs`)).json()) as { input?: string }[];
+  expect(reqs.length).toBeGreaterThan(reqsBefore);
+  for (const q of reqs.slice(reqsBefore)) expect(q.input, 'the voice says the words, and only them').toBe(words);
+  await page.getByRole('button', { name: 'stop speaking' }).click();
+}
+
 test('a voice turn on the root engine: the plan survives the brain, is never shown or spoken, and colours the card', async ({
   page,
   request,
@@ -249,6 +305,7 @@ test('a voice turn on the root engine: the plan survives the brain, is never sho
   fs.writeFileSync(path.join(SHOTS, 'stored-reply.txt'), stored);
   if (MODE === 'before') return captureBefore(page);
   if (MODE === 'tags') return tagsGate(page, stored);
+  if (MODE === 'replay') return replayGate(page, stored);
   if (MODE === 'degraded') expect(stored, 'the stored reply holds the flattened plan').toBe(`${WORDS} ${FLAT}`);
   else expect(stored, 'the plan is kept, verbatim, after the words').toContain(`\n\n${PLAN}`);
   expect(stored.startsWith(WORDS), 'the words, as shaped for speech').toBe(true);
