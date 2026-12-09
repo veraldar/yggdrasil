@@ -2,7 +2,7 @@
  *  The voice gets the reply's words only: its feel plan (lib/feel-plan.ts) and any inline tag —
  *  [proud], [mood:happy], [emotion: curious], a bare mood:happy (lib/mood-tags.ts) — are never spoken,
  *  never a "bracket proud" or "mood happy". The cues come back beside the words. */
-import { type Cue, dedupe, degradedFeel, feelBlocks, parseFeelBlock, placeCues, stripFeel } from '@/lib/feel-plan';
+import { type Cue, dedupe, degradedFeel, feelBlocks, placePlan, stripFeel } from '@/lib/feel-plan';
 import { type Emo, moodOf, moodTagHits } from '@/lib/mood-tags';
 
 export const SPEECH_MAX_CHARS = 4000;
@@ -64,10 +64,9 @@ export function buildSpeechRequest(textNoMarkers: string): SpeechRequest {
   let cues: Cue[] = [];
   let dropped: string[] = [];
   if (blocks.length || flat) {
-    const plan = parseFeelBlock(flat ? flat.body : blocks[blocks.length - 1].body);
-    const placed = placeCues(text, plan.lines);
+    const placed = placePlan(text, flat ? [flat.body] : blocks.map((b) => b.body));
     cues = placed.cues;
-    dropped = [...plan.dropped.map((l) => `plan line "${l}"`), ...placed.dropped];
+    dropped = placed.dropped;
   } else if (hits.length) {
     // each tag is a cue at its exact word; a stance alone keeps the emotion before it; a tag that names
     // nothing known is only taken out (and named)

@@ -17,8 +17,13 @@ import { type Emo, type Mood, type Stance, codeSpans, emoOf, moodOf, stanceOf, s
 export { STANCES, type Stance } from '@/lib/mood-tags';
 /** a cue on the spoken text: from `charStart` (UTF-16 index into the speech text) on, until the next */
 export type Cue = { charStart: number; emo: Emo; mood: Mood; stance: Stance };
-/** emo null = a stance change only: the feeling keeps the previous cue's emotion */
-export type PlanLine = { quote: string | null; emo: Emo | null; stance: Stance };
+/** emo null = a stance change only: the feeling keeps the previous cue's emotion. `then`: the later
+ *  feelings of an in-line chain (`"words": calm → proud`), shared out over the quoted words */
+export type PlanLine = { quote: string | null; emo: Emo | null; stance: Stance; then?: Feeling[] };
+type Feeling = { emo: Emo | null; stance: Stance };
+
+// an arrow stands wherever ":" does (thor writes `"words" → calm`), and chains feelings (`calm → proud`)
+const ARROW = /\s*(?:→|->|=>|⇒|⟶)\s*/;
 
 const BLOCK = /<feel>([\s\S]*?)(?:<\/feel>|$)/gi;
 
@@ -153,32 +158,39 @@ export function chatText(text: string, opts: { streaming?: boolean } = {}): stri
   return stripMoodTags(stripFeel(text, opts), opts);
 }
 
-/** the plan's lines; anything that is not `[“words”:] emotion [stance]` is dropped (and named) */
+/** the plan's lines; anything that is not `[“words”: | →] emotion [stance] [→ emotion [stance]]…` is
+ *  dropped (and named) */
 export function parseFeelBlock(body: string): { lines: PlanLine[]; dropped: string[] } {
   const lines: PlanLine[] = [];
   const dropped: string[] = [];
   for (const rawLine of String(body || '').split('\n')) {
     const line = rawLine.trim();
     if (!line) continue;
-    const q = /^["“„«](.+?)["”“»]\s*:?\s*(.*)$/.exec(line);
+    const q = /^["“„«](.+?)["”“»]\s*(?::|→|->|=>|⇒|⟶)?\s*(.*)$/.exec(line);
     const quote = q ? q[1].trim() : null;
-    const words = (q ? q[2] : line).toLowerCase().replace(/[,;.]+/g, ' ').split(/\s+/).filter(Boolean);
     // the first emotion and the first stance count (a synonym is read as its emotion: "informative" is
-    // calm); any other word is dropped (and named): glm writes "inviting"… — never spoken, never a cue
-    let emo: Emo | null = null;
-    let stance: Stance | null = null;
-    for (const w of words) {
-      const e = emoOf(w);
-      const st = stanceOf(w);
-      if (e && !emo) emo = e;
-      else if (st && !stance) stance = st;
-      else dropped.push(`word "${w}"`);
+    // calm); any other word is dropped (and named): glm writes "inviting"… — never spoken, never a cue.
+    // An arrow chains feelings: each part is read so
+    const feelings: Feeling[] = [];
+    for (const part of (q ? q[2] : line).split(ARROW)) {
+      const words = part.toLowerCase().replace(/[,;.]+/g, ' ').split(/\s+/).filter(Boolean);
+      let emo: Emo | null = null;
+      let stance: Stance | null = null;
+      for (const w of words) {
+        const e = emoOf(w);
+        const st = stanceOf(w);
+        if (e && !emo) emo = e;
+        else if (st && !stance) stance = st;
+        else dropped.push(`word "${w}"`);
+      }
+      if (emo || stance) feelings.push({ emo, stance: stance ?? 'sincere' });
     }
-    if ((!emo && !stance) || (q && !quote)) {
+    if (!feelings.length || (q && !quote)) {
       dropped.push(line);
       continue;
     }
-    lines.push({ quote, emo, stance: stance ?? 'sincere' });
+    const [first, ...then] = feelings;
+    lines.push(then.length ? { quote, ...first, then } : { quote, ...first });
   }
   return { lines, dropped };
 }
@@ -186,48 +198,128 @@ export function parseFeelBlock(body: string): { lines: PlanLine[]; dropped: stri
 /** the first place, at or after `from`, where `quote`'s words stand in `text` (case and spacing free,
  *  markdown marks ignored, starting on a word), else -1 */
 export function findQuote(text: string, quote: string, from = 0): number {
+  return findQuoteSpan(text, quote, from)?.[0] ?? -1;
+}
+
+/** findQuote's [start, end) in `text`, or null */
+export function findQuoteSpan(text: string, quote: string, from = 0): [number, number] | null {
   // an ellipsis in a quote ("the dark slot … are gone", glm writes ". . .") skips a few words
   const parts = quote
     .replace(/[*_`~]+/g, '')
     .split(/\s*(?:…|\.(?:\s*\.){2,})\s*/)
     .map((p) => p.trim().split(/\s+/).filter(Boolean))
     .filter((p) => p.length);
-  if (!parts.length) return -1;
+  if (!parts.length) return null;
   const esc = (w: string) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/['’]/g, "['’]");
   const body = parts.map((p) => p.map(esc).join('\\s+')).join('[\\s\\S]{1,160}?');
   const re = new RegExp(`(?<![\\p{L}\\p{N}])${body}`, 'giu');
   re.lastIndex = Math.max(0, from);
   const m = re.exec(text);
-  return m ? m.index : -1;
+  return m ? [m.index, m.index + m[0].length] : null;
+}
+
+const SENTENCE = /(?:[.!?…]["'’”)\]*_]*\s+|\n\s*)(?=["'“(]?[\p{L}\p{N}])/gu;
+const CLAUSE = /(?:[,;:]["'’”)]*\s+|\s+(?:—|–|--|-)\s+|—|–)(?=["'“(]?[\p{L}\p{N}])/gu;
+
+/** every match end of `re` in (s, e) */
+function startsIn(text: string, re: RegExp, s: number, e: number): number[] {
+  const out: number[] = [];
+  re.lastIndex = s;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) && m.index < e) {
+    const at = m.index + m[0].length;
+    if (at > s && at < e) out.push(at);
+  }
+  return out;
+}
+
+/** Where n feelings start in text[s, e): the first at s; then sentence k when the span has enough
+ *  sentences; else each at the first clause start (after , ; : or a dash) at or past its share of the
+ *  span (k/n) — no such clause: the last one before it, then the word the share falls in. Fewer than
+ *  n places when the span is too short (the caller drops what has no room). */
+export function sharePoints(text: string, s: number, e: number, n: number): number[] {
+  if (n <= 1) return [s];
+  const sentences = startsIn(text, SENTENCE, s, e);
+  if (sentences.length >= n - 1) return [s, ...sentences.slice(0, n - 1)];
+  const clauses = [...new Set([...sentences, ...startsIn(text, CLAUSE, s, e)])].sort((a, b) => a - b);
+  const out = [s];
+  for (let k = 1; k < n; k++) {
+    const prev = out[out.length - 1];
+    const share = s + ((e - s) * k) / n;
+    const after = clauses.filter((c) => c > prev);
+    let at = after.find((c) => c >= share) ?? after.filter((c) => c < share).pop();
+    if (at === undefined) {
+      // the word the share falls in (or the next one): never at or before the previous place
+      let w = Math.floor(share);
+      while (w > prev + 1 && !/\s/.test(text[w - 1])) w--;
+      if (w <= prev || /\s/.test(text[w] ?? ' ') || !/\s/.test(text[w - 1] ?? ' ')) {
+        const next = /(?<=\s)\S/g;
+        next.lastIndex = Math.max(prev + 1, Math.floor(share));
+        const m = next.exec(text);
+        w = m ? m.index : e;
+      }
+      at = w < e ? w : undefined;
+    }
+    if (at === undefined) break;
+    out.push(at);
+  }
+  return out;
 }
 
 /** the plan's cues on the spoken text: a line without quotes at 0, each quote searched forward from
- *  the previous cue; a quote not in the text is dropped. One cue per place (the later line wins). */
+ *  the previous cue; a quote not in the text is dropped. One cue per place (the later line wins). An
+ *  in-line chain (`"words": calm → proud`, debian-box 12-09) shares the quoted words out (sharePoints);
+ *  unquoted, the whole reply. */
 export function placeCues(speech: string, lines: PlanLine[]): { cues: Cue[]; dropped: string[] } {
   const cues: Cue[] = [];
   const dropped: string[] = [];
   let from = 0;
   let lastEmo: Emo | null = null;
-  for (const l of lines) {
+  const put = (at: number, f: Feeling, where: string) => {
     // a stance alone changes how the words are meant, not the emotion (none before it: nothing to keep)
-    const emo: Emo | null = l.emo ?? lastEmo;
+    const emo: Emo | null = f.emo ?? lastEmo;
     if (!emo) {
-      dropped.push(`${l.quote === null ? 'the start' : `"${l.quote}"`}: a stance with no emotion before it`);
-      continue;
+      dropped.push(`${where}: a stance with no emotion before it`);
+      return;
     }
-    let at = 0;
+    cues.push({ charStart: at, emo, mood: moodOf(emo)!, stance: f.stance });
+    lastEmo = emo;
+  };
+  for (const l of lines) {
+    const where = l.quote === null ? 'the start' : `"${l.quote}"`;
+    let span: [number, number] = [0, speech.length];
     if (l.quote !== null) {
-      at = findQuote(speech, l.quote, from);
-      if (at < 0) {
+      const q = findQuoteSpan(speech, l.quote, from);
+      if (!q) {
         dropped.push(`"${l.quote}" is not in the reply`);
         continue;
       }
-      from = at + 1;
+      span = q;
+      from = q[0] + 1;
     }
-    cues.push({ charStart: at, emo, mood: moodOf(emo)!, stance: l.stance });
-    lastEmo = emo;
+    const chain = [l, ...(l.then || [])];
+    const at = chain.length > 1 ? sharePoints(speech, span[0], span[1], chain.length) : [span[0]];
+    chain.forEach((f, k) => (k < at.length ? put(at[k], f, where) : dropped.push(`${where}: no room for feeling ${k + 1}`)));
   }
   return { cues: dedupe(cues), dropped };
+}
+
+/** The cues of a reply's plan blocks. The last block counts (a plan is one block) — unless no block
+ *  quotes any words and they name several feelings (loki 12-09: `<feel>calm</feel><feel>proud</feel>`):
+ *  then the feelings share the reply out in order, feeling k from sentence k (sharePoints). */
+export function placePlan(speech: string, bodies: string[]): { cues: Cue[]; dropped: string[] } {
+  const plans = bodies.map(parseFeelBlock);
+  const lines = plans.flatMap((p) => p.lines);
+  const anchored = lines.some((l) => l.quote !== null);
+  const feelings = lines.flatMap((l) => [l as Feeling, ...(l.then || [])]);
+  if (anchored || feelings.length < 2 || plans.length < 2) {
+    const last = plans[plans.length - 1] ?? { lines: [], dropped: [] };
+    const placed = placeCues(speech, last.lines);
+    return { cues: placed.cues, dropped: [...last.dropped.map((l) => `plan line "${l}"`), ...placed.dropped] };
+  }
+  // read as one unquoted chain over the whole reply
+  const placed = placeCues(speech, [{ quote: null, ...feelings[0], then: feelings.slice(1) }]);
+  return { cues: placed.cues, dropped: [...plans.flatMap((p) => p.dropped).map((l) => `plan line "${l}"`), ...placed.dropped] };
 }
 
 /** ascending, one per place: the later of two cues on the same word wins */

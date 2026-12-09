@@ -143,8 +143,12 @@ today's PCM (the Mac cuts its own sentence pieces only).
 - **The feeling track** `lib/feel-plan.ts` (pure): MAIN writes a `<feel>` block after its words (the brain's
   `VOICE_TURN_NOTE` on voice turns, the agent's `CTX_TAG` for other brains, ask for it): a line without
   quotes = the feeling from the first word, then `"exact words": emotion [stance]`, each quote searched
-  forward from the previous cue. 7 emotions, 3 stances (sincere default, sarcastic, deadpan); other lines and
-  quotes not in the reply are dropped (diag `feel plan: dropped …`). The block is stripped from the chat
+  forward from the previous cue. 7 emotions (and the words for them, `EMO_SYNONYMS`), 3 stances (sincere
+  default, sarcastic, deadpan); other lines and quotes not in the reply are dropped (diag `feel plan:
+  dropped …`). Read leniently (12-09, what the roots' models wrote): an arrow (`→ -> => ⇒`) wherever `:`
+  stands; an in-line chain `"words": calm → proud` shares the quoted words out (feeling k from the quote's
+  sentence k, else from the clause past its share); several blocks with no quoted words share the whole
+  reply the same way (otherwise the last block counts). The block is stripped from the chat
   bubble, the session list preview, the roots voice line and the speech (`chatText`, `buildSpeechRequest`);
   the full log keeps it. Legacy inline `[mood]` tags are cues at their exact word (never moved, never merged)
   when there is no plan. Cues carry `charStart` on the SPOKEN (cleaned) text.
