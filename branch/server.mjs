@@ -21,7 +21,7 @@
  * Env: PORT (8095), HOST (0.0.0.0), BIFROST_TRUST_PROXY.
  */
 import next from 'next';
-import { existsSync, readFileSync } from 'node:fs';
+import { createReadStream, existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import path from 'node:path';
 
@@ -54,6 +54,157 @@ process.env.BIFROST_PEER_STAMP = 'server.mjs';
 const app = next({ dev: false, hostname: nextHostname, port });
 const handle = app.getRequestHandler();
 await app.prepare();
+
+// Previous-release static chunk continuity (owner 12-10 07:57 white screen): after a deploy swaps
+// `current → releases/<new>`, a phone holding 20+ Chrome tabs or restoring a page from history/cache
+// can still request a previous release's content-hashed `/_next/static/chunks/...` or `.css`. Next
+// answers 404 → ChunkLoadError during hydration before React effects run → Next's white-screen error
+// boundary. Because `/_next/static/*` assets are immutable content-hashed build outputs, serving a
+// missing hash from recent sibling releases lets the tab boot cleanly and hand off to FreshReload.
+const STATIC_PREFIX = '/_next/static/';
+const STATIC_MIME = {
+  '.js': 'application/javascript; charset=UTF-8',
+  '.mjs': 'application/javascript; charset=UTF-8',
+  '.css': 'text/css; charset=UTF-8',
+  '.map': 'application/json; charset=UTF-8',
+  '.json': 'application/json; charset=UTF-8',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.otf': 'font/otf',
+  '.ttf': 'font/ttf',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+};
+const OWN_STATIC_DIR = path.resolve(process.cwd(), '.next', 'static');
+const FALLBACK_STATIC_DIRS = (() => {
+  const dirs = [];
+  if (process.env.BIFROST_STATIC_FALLBACK_DIRS) {
+    for (const raw of process.env.BIFROST_STATIC_FALLBACK_DIRS.split(':')) {
+      const p = raw.trim();
+      if (!p) continue;
+      const resolved = path.resolve(p);
+      if (existsSync(resolved)) dirs.push({ id: path.basename(path.dirname(path.dirname(resolved))) || 'fallback', dir: resolved });
+    }
+    return dirs;
+  }
+  try {
+    const realCwd = realpathSync(process.cwd());
+    const relDir = path.dirname(realCwd);
+    const releasesDir = path.dirname(relDir);
+    if (path.basename(realCwd) === 'app' && path.basename(releasesDir) === 'releases') {
+      const ownRel = path.basename(relDir);
+      const entries = readdirSync(releasesDir)
+        .filter((name) => name !== ownRel && !name.startsWith('.'))
+        .sort()
+        .reverse();
+      for (const name of entries) {
+        if (dirs.length >= 12) break;
+        const candidate = path.resolve(releasesDir, name, 'app', '.next', 'static');
+        if (existsSync(candidate)) dirs.push({ id: name, dir: candidate });
+      }
+    }
+  } catch {
+    /* non-release layout (dev/test): no sibling releases */
+  }
+  return dirs;
+})();
+
+function safeStaticFile(baseDir, relPath) {
+  if (!relPath || relPath.includes('\0') || relPath.includes('\\') || relPath.startsWith('/')) return null;
+  const full = path.resolve(baseDir, relPath);
+  if (!full.startsWith(baseDir + path.sep)) return null;
+  try {
+    const st = statSync(full);
+    return st.isFile() ? { full, size: st.size } : null;
+  } catch {
+    return null;
+  }
+}
+
+function tryStaticFallback(req, res) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return false;
+  if (!FALLBACK_STATIC_DIRS.length) return false;
+  const rawUrl = req.url || '';
+  const q = rawUrl.indexOf('?');
+  const rawPath = q === -1 ? rawUrl : rawUrl.slice(0, q);
+  if (!rawPath.startsWith(STATIC_PREFIX)) return false;
+  let rel;
+  try {
+    rel = decodeURIComponent(rawPath.slice(STATIC_PREFIX.length));
+  } catch {
+    return false;
+  }
+  // If the current release has this asset, let Next.js serve it directly.
+  if (safeStaticFile(OWN_STATIC_DIR, rel)) return false;
+  for (const { id, dir } of FALLBACK_STATIC_DIRS) {
+    const hit = safeStaticFile(dir, rel);
+    if (!hit) continue;
+    const ext = path.extname(hit.full).toLowerCase();
+    const ct = STATIC_MIME[ext] || 'application/octet-stream';
+    console.log(`[static-fallback] ${rawPath} ← ${id}`);
+    res.writeHead(200, {
+      'Content-Type': ct,
+      'Content-Length': String(hit.size),
+      'Cache-Control': 'public, max-age=31536000, immutable',
+      'X-Bifrost-Static-Fallback': id,
+    });
+    if (req.method === 'HEAD') res.end();
+    else createReadStream(hit.full).pipe(res);
+    return true;
+  }
+  return false;
+}
+
+// Prerendered Next.js pages (/, /roots, /artifacts, /settings, …) default to
+// `Cache-Control: s-maxage=31536000` with no `no-store`. Mobile Chrome can restore cached HTML from
+// an older release referencing chunks that have since changed, triggering a ChunkLoadError white
+// screen. Force `no-store` on all HTML and RSC page responses while leaving immutable static assets
+// and /api/* responses untouched.
+const NO_STORE_PAGE = 'private, no-cache, no-store, max-age=0, must-revalidate';
+function enforceNoStorePages(req, res) {
+  const url = req.url || '';
+  if (
+    url.startsWith('/_next/static/') ||
+    url.startsWith('/api/') ||
+    url.startsWith('/shelf/') ||
+    url.startsWith('/onboarding/')
+  ) {
+    return;
+  }
+  const origWriteHead = res.writeHead;
+  res.writeHead = function (statusCode, ...args) {
+    let headersIdx = -1;
+    if (args.length === 1 && args[0] && typeof args[0] === 'object' && !Array.isArray(args[0])) {
+      headersIdx = 0;
+    } else if (args.length >= 2 && args[1] && typeof args[1] === 'object' && !Array.isArray(args[1])) {
+      headersIdx = 1;
+    }
+    const headersObj = headersIdx >= 0 ? args[headersIdx] : null;
+    let ct = String(res.getHeader('content-type') || '');
+    if (headersObj) {
+      for (const [k, v] of Object.entries(headersObj)) {
+        if (k.toLowerCase() === 'content-type' && v != null) ct = String(v);
+      }
+    }
+    const lowerCt = ct.toLowerCase();
+    if (lowerCt.startsWith('text/html') || lowerCt.startsWith('text/x-component')) {
+      res.setHeader('Cache-Control', NO_STORE_PAGE);
+      if (headersObj) {
+        const nextHeaders = { ...headersObj };
+        for (const k of Object.keys(nextHeaders)) {
+          if (k.toLowerCase() === 'cache-control') delete nextHeaders[k];
+        }
+        nextHeaders['Cache-Control'] = NO_STORE_PAGE;
+        args[headersIdx] = nextHeaders;
+      }
+    }
+    return origWriteHead.call(this, statusCode, ...args);
+  };
+}
 
 // One line per artifact file asked for (owner 12-04: "the artifact never opened" — this log said
 // nothing about it): when, which file, the status, the bytes that left, how long until the last one
@@ -104,6 +255,8 @@ const server = createServer((req, res) => {
   if (!trustProxy) delete req.headers['x-forwarded-for'];
   req.headers['x-bifrost-peer'] = forwarded || req.socket.remoteAddress || '';
   if (req.url?.startsWith('/api/artifact/')) logArtifact(req, res);
+  if (tryStaticFallback(req, res)) return;
+  enforceNoStorePages(req, res);
   handle(req, res);
 });
 // The trunk's bridge half-closes its side of the connection once a request is sent (one request

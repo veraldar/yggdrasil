@@ -6,6 +6,7 @@ import { DiagBoot } from '@/components/diag-boot';
 import { FreshReload } from '@/components/fresh-reload';
 import { PinStateLine } from '@/components/pin-state';
 import { ThemeColor } from '@/components/theme-color';
+import { BOOT_CHUNK_GUARD } from '@/lib/chunk-recover';
 import { DOOR_KEY } from '@/lib/tree-first';
 import '@/styles/globals.css';
 
@@ -48,6 +49,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <html lang="en" className={commitMono.variable} suppressHydrationWarning>
       <head>
         <script dangerouslySetInnerHTML={{ __html: BOOT }} />
+        <script dangerouslySetInnerHTML={{ __html: BOOT_CHUNK_GUARD }} />
       </head>
       <body className="oz">
         <ThemeProvider

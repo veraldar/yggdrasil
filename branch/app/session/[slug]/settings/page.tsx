@@ -229,8 +229,8 @@ export default function SessionSettingsView() {
         setHarnessModels(d.models_by_harness || {});
         setModelLabels(d.model_labels || {});
       }
-      if ('data' in mr) setProviders(mr.data);
-      if ('data' in ar) setAgents(ar.data);
+      if ('data' in mr && Array.isArray(mr.data)) setProviders(mr.data);
+      if ('data' in ar && Array.isArray(ar.data)) setAgents(ar.data);
     }
     if ('data' in sr) {
       setInfo(sr.data);

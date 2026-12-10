@@ -444,7 +444,7 @@ export default function SessionsPage() {
     // first run after this feature ships: everything already on disk counts
     // as seen — a bell opening at "167" helps nobody
     const arts = await artsP;
-    if (arts) {
+    if (Array.isArray(arts)) {
       seenInit(arts);
       setUnseenArts(countUnseen(arts));
     }
