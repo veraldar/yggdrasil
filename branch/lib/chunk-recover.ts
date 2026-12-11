@@ -6,6 +6,17 @@
  * unmounts RootLayout and renders its default white error screen with zero
  * diagnostics and zero recovery.
  *
+ * Owner 12-11 20:35 (second shape, same screen): the back press from an opened
+ * artifact re-loads the app document fresh (no bfcache — the service worker
+ * controls the page), and the flaky pinned channel died mid-body: the document's
+ * inline flight stream errored ("Connection closed") inside the router root,
+ * ABOVE every app boundary, so Next's internal fallback painted the default
+ * "Application error: a client-side exception…" screen. The boot guard's
+ * chunk-only matchers let it through, and DiagBoot never mounted, so the crash
+ * left no diag line. The guard now also matches stream-death messages, and a
+ * probe reloads a page whose app never mounted within BOOT_PROBE_MS — the same
+ * one-shot, 60 s-cooldown reload as the chunk path.
+ *
  * Shared by:
  *   - inline <head> boot script (app/layout.tsx): runs before any Next chunk
  *   - app/error.tsx & app/global-error.tsx: replace the white screen, persist
@@ -36,7 +47,13 @@ export function isChunkError(err: unknown): boolean {
     /Loading (?:CSS )?chunk \S+ failed/i.test(msg) ||
     /Failed to fetch dynamically imported module/i.test(msg) ||
     /Importing a module script failed/i.test(msg) ||
-    /Cannot read properties of undefined \(reading 'call'\)/i.test(msg)
+    /Cannot read properties of undefined \(reading 'call'\)/i.test(msg) ||
+    // the document's own flight stream died mid-body (owner 12-11 20:35: the back
+    // press from an artifact re-loaded the app doc while the pinned channel was
+    // down — the stream errored and Next's router-root fallback painted the
+    // default white "Application error" screen no boundary of ours could catch)
+    /^Connection closed\.?$/i.test(msg) ||
+    /The connection to the page was unexpectedly closed/i.test(msg)
   );
 }
 
@@ -98,7 +115,15 @@ export function reportCrash(kind: string, detail: string): void {
 }
 
 /** Inline <head> boot guard: runs before Next.js chunk scripts execute, catching
- *  404/network errors on `/_next/static/*` resources and ChunkLoadError before
- *  React hydration unmounts RootLayout. Rate-limited to at most one reload per
- *  60 s via sessionStorage so it can never loop. */
-export const BOOT_CHUNK_GUARD = `(function(){var K='${CHUNK_RELOAD_KEY}',CD=${CHUNK_RELOAD_COOLDOWN_MS};function rec(k,m){try{var ev={t:Date.now(),kind:k,msg:String(m).slice(0,2000)},id=localStorage.getItem('${DIAG_ID_KEY}')||'anon',a=JSON.parse(localStorage.getItem('${DIAG_KEY}')||'[]');if(!Array.isArray(a))a=[];a.push(ev);localStorage.setItem('${DIAG_KEY}',JSON.stringify(a.slice(-${DIAG_MAX})));if(navigator.sendBeacon)navigator.sendBeacon('/api/diag',JSON.stringify({client:id,page:location.pathname,reason:'crash',events:[ev]}));}catch(e){}}function kick(why){rec('crash','boot-chunk: '+why);try{if(navigator.onLine===false)return;var last=Number(sessionStorage.getItem(K)||0);if(last>0&&Date.now()-last<CD)return;sessionStorage.setItem(K,String(Date.now()));location.reload();}catch(e){}}function isC(m,n){return n==='ChunkLoadError'||/ChunkLoadError|Loading (?:CSS )?chunk \\S+ failed|Failed to fetch dynamically imported module|Importing a module script failed|Cannot read properties of undefined \\(reading 'call'\\)/i.test(String(m||''));}window.addEventListener('error',function(e){var t=e&&e.target;if(t&&t!==window&&(t.tagName==='SCRIPT'||t.tagName==='LINK')){var u=t.src||t.href||'';if(u.indexOf('/_next/static/')!==-1)kick('asset '+u);return;}if(e&&isC(e.message,e.error&&e.error.name))kick(e.message||'ChunkLoadError');},true);window.addEventListener('unhandledrejection',function(e){var r=e&&e.reason;if(isC(r&&r.message?r.message:r,r&&r.name))kick(String(r&&r.message?r.message:r));});})();`;
+ *  404/network errors on `/_next/static/*` resources, ChunkLoadError, and the
+ *  document's own flight stream dying mid-body ("Connection closed" — owner
+ *  12-11 20:35: back from an artifact re-loaded the app doc while the pinned
+ *  channel was down; the stream error landed in the router root, above every
+ *  app boundary, and Next's internal fallback painted the default white
+ *  "Application error" screen) before React hydration unmounts RootLayout.
+ *  A probe also kicks a page whose app never mounted within BOOT_PROBE_MS of
+ *  load (the doc died so early that no error even reached a listener). All
+ *  paths are rate-limited to at most one reload per 60 s via sessionStorage so
+ *  they can never loop. */
+export const BOOT_PROBE_MS = 12_000;
+export const BOOT_CHUNK_GUARD = `(function(){var K='${CHUNK_RELOAD_KEY}',CD=${CHUNK_RELOAD_COOLDOWN_MS},PB=${BOOT_PROBE_MS},OK=false;function rec(k,m){try{var ev={t:Date.now(),kind:k,msg:String(m).slice(0,2000)},id=localStorage.getItem('${DIAG_ID_KEY}')||'anon',a=JSON.parse(localStorage.getItem('${DIAG_KEY}')||'[]');if(!Array.isArray(a))a=[];a.push(ev);localStorage.setItem('${DIAG_KEY}',JSON.stringify(a.slice(-${DIAG_MAX})));if(navigator.sendBeacon)navigator.sendBeacon('/api/diag',JSON.stringify({client:id,page:location.pathname,reason:'crash',events:[ev]}));}catch(e){}}function kick(why){rec('crash','boot-chunk: '+why);try{if(navigator.onLine===false)return;var last=Number(sessionStorage.getItem(K)||0);if(last>0&&Date.now()-last<CD)return;sessionStorage.setItem(K,String(Date.now()));location.reload();}catch(e){}}function live(){OK=true}function isC(m,n){return n==='ChunkLoadError'||/ChunkLoadError|Loading (?:CSS )?chunk \\S+ failed|Failed to fetch dynamically imported module|Importing a module script failed|Cannot read properties of undefined \\(reading 'call'\\)|^Connection closed\\.?$|The connection to the page was unexpectedly closed/i.test(String(m||''));}window.addEventListener('error',function(e){var t=e&&e.target;if(t&&t!==window&&(t.tagName==='SCRIPT'||t.tagName==='LINK')){var u=t.src||t.href||'';if(u.indexOf('/_next/static/')!==-1)kick('asset '+u);return;}if(e&&isC(e.message,e.error&&e.error.name))kick(e.message||'ChunkLoadError');},true);window.addEventListener('unhandledrejection',function(e){var r=e&&e.reason;if(isC(r&&r.message?r.message:r,r&&r.name))kick(String(r&&r.message?r.message:r));});setTimeout(function(){if(OK)return;var m=/M(oz-diag-boot|ounted)/;var mounted=false;try{mounted=!!(document.querySelector('[data-testid]')||document.querySelector('main'))&&!!(window.__next_f&&window.__next_f.length)&&document.readyState==='complete';}catch(e){}if(!mounted)return;rec('crash','boot-probe: the app never mounted '+PB+' ms after load (a back-restored document whose body died mid-flight)');kick('boot probe');},PB);if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',live);else live();document.addEventListener('visibilitychange',function(){if(!document.hidden)live()});})();`;
