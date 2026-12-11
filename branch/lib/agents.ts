@@ -377,3 +377,23 @@ export function fallbackStepsEqual(a: FallbackStep[], b: FallbackStep[]): boolea
   if (a.length !== b.length) return false;
   return a.every((x, i) => x.engine === b[i].engine && (x.model || null) === (b[i].model || null));
 }
+
+/** What a save answer may touch in the draft: only the fields the save wrote — and a field the
+ *  user edited while the answer was in the air keeps the user's value (owner 12-11: a tool ticked
+ *  during a model save must survive the answer landing). `base` is the draft the save was made
+ *  from; a wrote field whose current value still equals base's takes the server's `fresh` value
+ *  (it may have moved server-side — another device, the server's own normalization), one that
+ *  differs is the user's unsaved edit and stays. Without `base` (no snapshot to compare), the
+ *  server's value wins for the wrote fields. */
+export function mergeSaved<D extends object>(cur: D, fresh: D, wrote: string[], base?: D): D {
+  const f = fresh as Record<string, unknown>;
+  const c = cur as Record<string, unknown>;
+  const b = base === undefined ? undefined : (base as Record<string, unknown>);
+  const taken = Object.fromEntries(
+    wrote
+      .filter((k) => k in f)
+      .filter((k) => b === undefined || JSON.stringify(c[k]) === JSON.stringify(b[k]))
+      .map((k) => [k, f[k]])
+  );
+  return { ...cur, ...taken };
+}

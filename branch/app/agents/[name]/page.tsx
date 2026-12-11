@@ -22,6 +22,7 @@ import {
   noChainLine,
   formatFallbackStep,
   harnessLabel,
+  mergeSaved,
   parseFallbackChain,
 } from '@/lib/agents';
 import {
@@ -328,6 +329,9 @@ export default function AgentEditor() {
 
   async function save() {
     if (!draft) return;
+    // the draft this save was made from — edits made while the answer is in the air are
+    // `cur` values that differ from `base`, and mergeSaved keeps them (owner 12-11)
+    const base = draft;
     const moved = isNew || draft.harness !== (detail?.harness || 'root');
     const body: Record<string, unknown> = moved ? { harness: draft.harness } : {};
     for (const f of FIELDS) {
@@ -355,13 +359,21 @@ export default function AgentEditor() {
         setRefused(d.error || `save failed (${r.status})`);
         return;
       }
-      setDetail(d);
-      setDraft(draftOf(d));
-      setModels(d.models || models);
-      setSaved(true);
-      if (isNew) {
-        setIsNew(false);
-        router.replace(`/agents/${name}`);
+      // a save answer never clobbers the screen: edits made while it was in the air (a tool
+      // tick during a model save) survive it, and a late answer never paints a role the
+      // user has already navigated to (owner 12-11: tools cleared after a model change)
+      const wrote = Object.keys(body);
+      const stillHere = window.location.pathname === `/agents/${encodeURIComponent(name)}`;
+      if (stillHere) {
+        setDetail(d);
+        const fresh = draftOf(d);
+        setDraft((cur) => (cur ? mergeSaved(cur, fresh, wrote, base) : cur));
+        setModels(d.models || models);
+        setSaved(true);
+        if (isNew) {
+          setIsNew(false);
+          router.replace(`/agents/${name}`);
+        }
       }
     } finally {
       setSaving(false);
