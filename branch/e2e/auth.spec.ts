@@ -149,6 +149,128 @@ test.describe('S1 full semantics', () => {
     expect(r2.status()).toBe(401);
   });
 
+  test('a refresh replayed inside the race grace re-rotates (not theft)', async ({ request }) => {
+    const mint = await (
+      await request.post('/api/pair', {
+        data: { name: 'grace-probe' },
+        headers: authHeaders(ADMIN),
+      })
+    ).json();
+    const rot = await (
+      await request.post('/api/pair/refresh', { data: { refreshToken: mint.refreshToken } })
+    ).json();
+    // inside the grace (2 s here, 10 min live): a second surface presenting
+    // the token the first one just rotated away is a race, not a thief
+    await new Promise((r) => setTimeout(r, 300));
+    const replay = await request.post('/api/pair/refresh', {
+      data: { refreshToken: mint.refreshToken },
+    });
+    expect(replay.status()).toBe(200);
+    // the lineage lives on: the token the first rotation minted still works
+    expect((await request.get('/api/ping', { headers: authHeaders(rot.accessToken) })).status()).toBe(
+      200
+    );
+  });
+
+  test('several 401s on one page fire ONE refresh, and the rotated cookie keeps working', async ({
+    page,
+    request,
+  }) => {
+    const mint = await (
+      await request.post('/api/pair', {
+        data: { name: 'single-flight-probe' },
+        headers: authHeaders(ADMIN),
+      })
+    ).json();
+    const LAN = process.env.PW_LAN_URL || '';
+    await page.context().addCookies([
+      { name: 'bifrost_device', value: mint.accessToken, domain: '192.168.77.2', path: '/' },
+      {
+        name: 'bifrost_refresh',
+        value: mint.refreshToken,
+        domain: '192.168.77.2',
+        path: '/api/pair',
+      },
+    ]);
+    let refreshes = 0;
+    await page.route('**/api/pair/refresh', async (route) => {
+      refreshes += 1;
+      await route.continue();
+    });
+    await page.goto(`${LAN}/settings`);
+    await page.waitForTimeout(500);
+    refreshes = 0; // the page load's own region re-auth has settled; count only the storm
+    // three stale endpoints at once — the shape that killed devices live
+    // (four rotations in 1.8 s): one page, many 401s, ONE refresh POST
+    await page.evaluate(async () => {
+      await Promise.all([
+        fetch('/api/ping', { headers: { authorization: 'Bearer bfnd-stale-token-not-real' } }),
+        fetch('/api/build', { headers: { authorization: 'Bearer bfnd-stale-token-not-real' } }),
+        fetch('/api/session', { headers: { authorization: 'Bearer bfnd-stale-token-not-real' } }),
+      ]);
+    });
+    await page.waitForTimeout(300);
+    expect(refreshes).toBe(1);
+    // the rotation landed in order: the cookie the page now holds is the
+    // registry's newest hash, and plain (cookie-carried) calls work
+    const ok = await page.evaluate(async () => (await fetch('/api/ping')).status);
+    expect(ok).toBe(200);
+  });
+
+  test('two surfaces refreshing together leave the newest cookie in the jar (no theft)', async ({
+    context,
+    request,
+  }) => {
+    test.setTimeout(60_000);
+    const mint = await (
+      await request.post('/api/pair', {
+        data: { name: 'two-surface-probe' },
+        headers: authHeaders(ADMIN),
+      })
+    ).json();
+    const LAN = process.env.PW_LAN_URL || '';
+    const cookie = (name: string, value: string, path: string) => ({
+      name,
+      value,
+      domain: '192.168.77.2',
+      path,
+    });
+    // two same-origin surfaces: one browser — one cookie jar, one lock table
+    const pages = await Promise.all([
+      context.newPage(),
+      context.newPage(),
+      context.newPage(),
+    ]);
+    await context.addCookies([
+      cookie('bifrost_device', mint.accessToken, '/'),
+      cookie('bifrost_refresh', mint.refreshToken, '/api/pair'),
+    ]);
+    // each surface storms several stale endpoints at once
+    await Promise.all(
+      pages.map(async (page) => {
+        await page.goto(`${LAN}/settings`);
+        return page.evaluate(async () => {
+          await Promise.all([
+            fetch('/api/ping', { headers: { authorization: 'Bearer bfnd-stale-token-not-real' } }),
+            fetch('/api/build', { headers: { authorization: 'Bearer bfnd-stale-token-not-real' } }),
+          ]);
+        });
+      })
+    );
+    // past the lab grace (2 s): a surface still holding a rotated-away cookie
+    // now reads as theft. With rotations serialized (Web Lock), the jar's
+    // last-applied Set-Cookie is always the registry's newest hash — nobody is
+    // stale. Unordered, this exact sequence revoked devices live (12-12).
+    await new Promise((r) => setTimeout(r, 2_300));
+    const late = await pages[0].evaluate(async () => (await fetch('/api/ping')).status);
+    expect(late).toBe(200);
+    const list = await (await request.get('/api/pair', { headers: authHeaders(ADMIN) })).json();
+    expect(list.devices.find((d: { id: string }) => d.id === mint.id)).toMatchObject({
+      revoked: false,
+    });
+    await Promise.all(pages.map((p) => p.close()));
+  });
+
   test('access tokens are short-lived: expiry answers reauth=refresh', async ({ request }) => {
     test.setTimeout(90_000);
     const { accessToken, refreshToken } = await (

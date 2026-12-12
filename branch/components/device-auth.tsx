@@ -15,18 +15,35 @@
  */
 import { useEffect } from 'react';
 
-const inflight = new Map<string, Promise<boolean>>();
+let inflight: Promise<boolean> | null = null;
+
+/** One refresh per page — and across surfaces (a second tab, the SW, the PWA
+ * window) the POSTs serialize on the origin's Web Lock, so rotations land in
+ * server order: the last Set-Cookie a browser applies is then always the
+ * newest hash. That is the invariant the registry's theft guard leans on —
+ * keyed-per-endpoint inflights let four surfaces rotate at once (seen live:
+ * four rotations in 1.8 s, 12-12), the browser applies their responses out of
+ * order, and the loser cookie reads as a replayed token 15 minutes later →
+ * the device is revoked as theft. No Web Locks (old iOS): one per page still,
+ * the server's rotate grace absorbs the rest.
+ */
+type Locks = { request: (name: string, cb: () => Promise<boolean>) => Promise<boolean> };
 
 function refreshOnce(orig: typeof fetch, url: string): Promise<boolean> {
-  let p = inflight.get(url);
-  if (!p) {
-    p = orig(url, { method: 'POST' })
-      .then((r) => r.ok)
-      .catch(() => false)
-      .finally(() => setTimeout(() => inflight.delete(url), 0));
-    inflight.set(url, p);
-  }
-  return p;
+  inflight ??= (async (): Promise<boolean> => {
+    // cast through unknown: lib.dom's own LockManager would intersect into the way
+    const locks = (navigator as unknown as { locks?: Locks }).locks;
+    try {
+      return locks
+        ? await locks.request(url, async () => orig(url, { method: 'POST' }).then((r) => r.ok))
+        : await orig(url, { method: 'POST' }).then((r) => r.ok);
+    } catch {
+      return false;
+    } finally {
+      setTimeout(() => (inflight = null), 0);
+    }
+  })();
+  return inflight;
 }
 
 /** A v1 (C3) 401 body: {why, reauth} and nothing else. */
