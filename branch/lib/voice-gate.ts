@@ -16,7 +16,7 @@ import { signedInDevice } from '@/lib/admin';
 
 export const NO_STORE = { 'Cache-Control': 'no-store' };
 
-export const devicesMode = () => process.env.BIFROST_AUTH === 'devices';
+export const devicesMode = () => process.env.BIFROST_AUTH === 'devices' || process.env.BIFROST_AUTH === 'trunk';
 
 /** why this server serves no voice in its auth mode, or null when it may */
 export function voiceModeWhy(): string | null {
