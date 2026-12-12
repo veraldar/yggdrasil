@@ -9,7 +9,7 @@
  */
 import { useEffect, useState } from 'react';
 
-export type BuildInfo = { id?: string; ttsVoice?: string; auth?: string };
+export type BuildInfo = { id?: string; ttsVoice?: string; auth?: string; trunkUrl?: string };
 
 let known: BuildInfo | null = null;
 let settle: (b: BuildInfo) => void = () => {};
@@ -22,6 +22,13 @@ export function publishBuild(b: BuildInfo): void {
 }
 
 export const isTrunk = (b: BuildInfo | null) => b?.auth === 'trunk';
+
+/** the roots sheet's trunk key target (owner 12-12: reachable from every computer). Trunk mode
+ *  serves the app from the trunk itself — same-origin /trunk (the onboarding walk pins this exact
+ *  href); else the door's known trunk address (BIFROST_TRUNK_URL via /api/build). Neither → ''
+ *  (no key: a devices/tailnet door with no trunk configured has nothing to open). */
+export const trunkHref = (mode: boolean, trunkUrl?: string): string =>
+  mode ? '/trunk' : trunkUrl ? `${trunkUrl.replace(/\/+$/, '')}/trunk` : '';
 
 /** resolves once FreshReload has published /api/build (used by non-React modules such as lib/pinned.ts). */
 export const buildReady = (): Promise<BuildInfo> => ready;
@@ -37,4 +44,18 @@ export function useTrunkMode(): boolean {
     };
   }, []);
   return trunk;
+}
+
+/** the whole /api/build answer FreshReload published (trunkUrl among it) — resolved once, like
+ *  useTrunkMode: these fields are static per door. */
+export function useBuildInfo(): BuildInfo {
+  const [b, setB] = useState<BuildInfo | null>(() => known);
+  useEffect(() => {
+    let live = true;
+    void ready.then((x) => live && setB(x));
+    return () => {
+      live = false;
+    };
+  }, []);
+  return b ?? {};
 }

@@ -16,9 +16,7 @@ export const dynamic = 'force-dynamic';
 export async function GET() {
   let id = 'unknown';
   try {
-    id = (
-      await fs.readFile(path.join(process.cwd(), '.next', 'BUILD_ID'), 'utf8')
-    ).trim();
+    id = (await fs.readFile(path.join(process.cwd(), '.next', 'BUILD_ID'), 'utf8')).trim();
   } catch {
     /* keep 'unknown' */
   }
@@ -27,5 +25,11 @@ export async function GET() {
     ttsVoice: process.env.TTS_VOICE_FR || 'serena',
     // v1: the trunk-only UI switches on this (lib/auth-mode.ts); absent in tailnet / devices mode
     ...(process.env.BIFROST_AUTH === 'trunk' ? { auth: 'trunk' } : {}),
+    // the trunk's own address (BIFROST_TRUNK_URL, e.g. https://ljoolq.veraldar.org): the roots
+    // sheet's trunk key opens it from every computer (owner 12-12) — a plain same-origin link is
+    // only right when the app is served from the trunk itself (trunk mode)
+    ...(process.env.BIFROST_TRUNK_URL
+      ? { trunkUrl: process.env.BIFROST_TRUNK_URL.replace(/\/+$/, '') }
+      : {}),
   });
 }

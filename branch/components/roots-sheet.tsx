@@ -10,12 +10,13 @@
  *    hold   (not home) → "Remove <name>?" · Remove / Keep
  *  Labels and state only (the owner's rule: no help text). */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useRouter } from 'next/navigation';
 import { useTheme } from 'next-themes';
+import { useRouter } from 'next/navigation';
 import { LineIcon } from '@/components/line-icon';
-import { useTrunkMode } from '@/lib/auth-mode';
+import { trunkHref, useBuildInfo, useTrunkMode } from '@/lib/auth-mode';
 import { HOME_ROOT_KEY, homePathOf } from '@/lib/home-path';
 import { cacheTreeThemes, chosenWorld, isWorld } from '@/lib/worlds';
+
 /** a press this long on a row (not home) asks to remove it */
 const HOLD_MS = 500;
 export { HOME_ROOT_KEY };
@@ -101,7 +102,9 @@ export function pendingFromTrunk(list: unknown): PendingJoin[] {
       wg_fp: p.wg_fp ?? p.fingerprint ?? null,
       status: 'pending',
       expires_at:
-        typeof p.expires_at === 'number' ? new Date(p.expires_at).toISOString() : String(p.expires_at || ''),
+        typeof p.expires_at === 'number'
+          ? new Date(p.expires_at).toISOString()
+          : String(p.expires_at || ''),
       approve_url: `/auth/root?e=${encodeURIComponent(p.id!)}`,
       trunk: true,
     }));
@@ -151,8 +154,13 @@ export function RootsSheet({
   const held = useRef(false);
   const treeCb = useRef(onTree);
   treeCb.current = onTree;
-  // v1: behind a trunk the pending roots and the remove go to the trunk (pendingFromTrunk above)
+  // v1: behind a trunk the pending roots and the remove go to the trunk (pendingFromTrunk above);
+  // the trunk key (owner 12-12: from every computer) targets the trunk's own address when the door
+  // knows it (BIFROST_TRUNK_URL via /api/build), else same-origin /trunk (trunk mode: the app is
+  // served from the trunk itself). Without either, no key — devices/tailnet doors have no trunk.
   const trunk = useTrunkMode();
+  const { trunkUrl } = useBuildInfo();
+  const href = trunkHref(trunk, trunkUrl);
   const trunkRef = useRef(trunk);
   trunkRef.current = trunk;
 
@@ -175,7 +183,10 @@ export function RootsSheet({
 
   const loadPending = useCallback(async () => {
     try {
-      const r = await fetch('/t/roots/pending', { cache: 'no-store', signal: AbortSignal.timeout(10_000) });
+      const r = await fetch('/t/roots/pending', {
+        cache: 'no-store',
+        signal: AbortSignal.timeout(10_000),
+      });
       if (r.ok) setJoins(pendingFromTrunk(await r.json()));
     } catch {
       /* transient — keep the last answer */
@@ -206,7 +217,9 @@ export function RootsSheet({
       setFailed('');
       if (j.trunk) {
         try {
-          const r = await fetch(`/t/roots/enroll/${encodeURIComponent(j.req)}/refuse`, { method: 'POST' });
+          const r = await fetch(`/t/roots/enroll/${encodeURIComponent(j.req)}/refuse`, {
+            method: 'POST',
+          });
           if (!r.ok) setFailed(r.status === 403 ? 'the admin refuses roots' : 'refuse failed');
           else setJoins((js) => js.filter((x) => x.req !== j.req));
           void loadPending();
@@ -323,7 +336,9 @@ export function RootsSheet({
     if (!m.ok) return { ok: false, status: m.status };
     const list = (await m.json().catch(() => [])) as Array<{ id?: string; name?: string }>;
     const hit = Array.isArray(list)
-      ? list.find((x) => typeof x?.name === 'string' && names.has(x.name) && typeof x.id === 'string')
+      ? list.find(
+          (x) => typeof x?.name === 'string' && names.has(x.name) && typeof x.id === 'string'
+        )
       : undefined;
     if (!hit?.id || !TRUNK_ID.test(hit.id)) return { ok: false, status: 404 };
     const r = await fetch(`/t/roots/${encodeURIComponent(hit.id)}`, { method: 'DELETE' });
@@ -380,8 +395,8 @@ export function RootsSheet({
         <h2 className="min-w-0 flex-1 truncate text-[13px] font-medium" data-testid="roots-title">
           roots
         </h2>
-        {trunk && (
-          <a href="/trunk" className="oz-k sm" data-testid="trunk-link">
+        {href && (
+          <a href={href} className="oz-k sm" data-testid="trunk-link">
             trunk
           </a>
         )}
@@ -489,7 +504,11 @@ export function RootsSheet({
                   data-state={on ? 'on' : 'off'}
                   data-root-theme={theme ?? undefined}
                   data-theme={page ? rowWorld : undefined}
-                  style={{ ...NO_SELECT, ...(page ? { color: 'var(--oz-text)' } : {}), ...grey(on) }}
+                  style={{
+                    ...NO_SELECT,
+                    ...(page ? { color: 'var(--oz-text)' } : {}),
+                    ...grey(on),
+                  }}
                   onPointerDown={(e) => down(e, r)}
                   onPointerUp={up}
                   onPointerCancel={up}

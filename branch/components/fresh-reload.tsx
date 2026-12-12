@@ -73,9 +73,14 @@ export function FreshReload() {
           cache: 'no-store',
           signal: AbortSignal.timeout(5000),
         });
-        const d = (await r.json()) as { id?: string; ttsVoice?: string; auth?: string };
+        const d = (await r.json()) as {
+          id?: string;
+          ttsVoice?: string;
+          auth?: string;
+          trunkUrl?: string;
+        };
         if (!r.ok || !d.id) throw new Error(`build ${r.status}`);
-        publishBuild({ id: d.id, ttsVoice: d.ttsVoice, auth: d.auth }); // the door's auth mode (lib/auth-mode.ts)
+        publishBuild({ id: d.id, ttsVoice: d.ttsVoice, auth: d.auth, trunkUrl: d.trunkUrl }); // the door's auth mode (lib/auth-mode.ts)
         if (d.ttsVoice) sessionStorage.setItem('oz-tts-voice', d.ttsVoice);
         if (d.id === 'unknown') return;
         const runs = BOOT || sessionStorage.getItem(key);
