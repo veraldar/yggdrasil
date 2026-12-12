@@ -333,6 +333,10 @@ async fn run_remote(st: &AppState, caller: &str, name: &str, input: &Value) -> O
         if relays_unquoted_approval(st, caller, brief) {
             return Some(err(RELAY_REFUSED.into()));
         }
+        // TB: work the owner stopped stays stopped, here and on the other root
+        if let Some(no) = refuse_owner_stop(st, caller, brief, &[]) {
+            return Some(err(no));
+        }
         if let Some(no) = related_check(&st.sessions.lock().unwrap(), caller, profile, input, brief) {
             return Some(err(no));
         }
@@ -369,6 +373,11 @@ async fn run_remote(st: &AppState, caller: &str, name: &str, input: &Value) -> O
             }
             if relays_unquoted_approval(st, caller, msg) {
                 return Some(err(RELAY_REFUSED.into()));
+            }
+            // TB: an order against the owner's fresh stop is refused
+            let also = [target.clone()];
+            if let Some(no) = refuse_owner_stop(st, caller, msg, &also) {
+                return Some(err(no));
             }
             let hops = crate::roots::hops_here(st, caller) + 1;
             if let Some(no) = crate::roots::hop_refusal(st, hops) {
@@ -679,6 +688,10 @@ fn start(st: &AppState, caller: &str, input: &Value) -> Out {
     let Some(brief) = input["brief"].as_str().filter(|b| !b.trim().is_empty()) else { return err("brief required".into()) };
     if relays_unquoted_approval(st, caller, brief) {
         return err(RELAY_REFUSED.into());
+    }
+    // TB (eval 12-12): work the owner stopped stays stopped — a new start against his stop is refused
+    if let Some(no) = refuse_owner_stop(st, caller, brief, &[]) {
+        return err(no);
     }
     let raw = input["agent"].as_str().or(input["profile"].as_str()).unwrap_or("build").trim();
     let Some(prof) = crate::agent(st, raw) else {
@@ -1073,6 +1086,11 @@ fn send(st: &AppState, caller: &str, input: &Value) -> Out {
         Err(o) => return o,
     };
     let title = st.sessions.lock().unwrap().get(&target).map(title_of).unwrap_or_default();
+    // TB (eval 12-12): an order against the owner's fresh stop is refused (a "continue" must quote his words)
+    let also = [target.clone(), title.clone()];
+    if let Some(no) = refuse_owner_stop(st, caller, message, &also) {
+        return err(no);
+    }
     let parts = match with_files(st, caller, input, message) {
         Ok(p) => p,
         Err(o) => return o,
@@ -1084,18 +1102,37 @@ fn send(st: &AppState, caller: &str, input: &Value) -> Out {
         }
     });
     let kept = hand_over(st, caller, &target, message);
+    // TS (eval 12-12): a stop addressed at work in flight must reach the session holding the
+    // work, not only its lead — MAIN's stop to a running integrator went to the lead only, and
+    // the owner had to say "continue" before the stop propagated (12-09 20:04). A coordinator's
+    // send that reads as a stop order is delivered to every running session under the target as
+    // well: the same words, each as its own turn, so the executor stops even if the lead sits on it.
+    let mut also: Vec<String> = Vec::new();
+    let door_send = st.sessions.lock().unwrap().get(caller).is_some_and(|s| crate::profile_name_of(st, &s.info) == "coordinator");
+    if door_send && reads_as_stop(message) {
+        let running = st.running.lock().unwrap();
+        let sessions = st.sessions.lock().unwrap();
+        also = descendants(&sessions, &target).into_iter().filter(|id| running.contains_key(id)).collect();
+    }
     let from = crate::sender_here(st, caller);
     let person = person_looking_in(st, Some(&from), false);
-    let turn = Turn { parts, modality: None, auto_turn: false, internal: false, origin: Some(caller.to_string()), completes: None, from: Some(from), digest_hint: None };
+    let turn = Turn { parts: parts.clone(), modality: None, auto_turn: false, internal: false, origin: Some(caller.to_string()), completes: None, from: Some(from.clone()), digest_hint: None };
+    for id in &also {
+        let stop_turn = Turn { parts: parts.clone(), modality: None, auto_turn: false, internal: false, origin: Some(caller.to_string()), completes: None, from: Some(from.clone()), digest_hint: None };
+        if crate::submit(st, id, stop_turn).is_ok() {
+            eprintln!("TREE stop reaches the executor: {id} (work in flight under {target})");
+        }
+    }
     match crate::submit(st, &target, turn) {
         Ok(_) => {
             if let Some(by) = person {
                 refill_wakes(st, &target, by);
             }
             ok(format!(
-            "SENT, NOT DONE YET: \"{title}\" (id={target}){} has your instruction and reports back when finished. Tell the user it is on its way (→ {title}); never say it is done.{}",
+            "SENT, NOT DONE YET: \"{title}\" (id={target}){} has your instruction and reports back when finished. Tell the user it is on its way (→ {title}); never say it is done.{}{}",
             if busy { ", queued behind its current work" } else { "" },
-            if kept { KEPT_QUESTION } else { "" }
+            if kept { KEPT_QUESTION } else { "" },
+            if also.is_empty() { String::new() } else { format!("; the stop was also sent to the session(s) holding the work: {}", also.join(", ")) }
             ))
         }
         Err(e) => err(format!("send failed ({:?})", e.status())),
@@ -1218,6 +1255,156 @@ fn close(st: &AppState, caller: &str, input: &Value) -> Out {
         "closed \"{title}\"{}{}",
         if n > 1 { format!(" and {} sub-session(s)", n - 1) } else { String::new() },
         if busy { "; its run was cancelled and every message still queued for it is dropped — none of them will run" } else { "" }
+    ))
+}
+
+// ── TB (eval 12-12): a stop order gets the tripwire an approval has ───────────────────────────
+// The 12-08 approval guard (relays_unquoted_approval) catches a relayed yes; nothing caught a
+// relayed NO. At 15:29 on 12-10 the owner stopped the root-engine work ("Don't change code —
+// only storyboard", #5910); MAIN sent the stop to the review session and started a code-fix
+// session the same minute anyway — the owner learned of it when it reported green. The brain
+// marks the owner's stop: an owner turn whose words read as one records {at, target} on MAIN's
+// card, and any session_start brief or session_send message naming that target within the hour
+// is refused with "the owner stopped this at HH:MM" until he re-opens it (his own words, in
+// quotes) or the hour passes.
+
+/// How long a stop holds: one hour.
+pub(crate) const STOP_TTL_MS: u64 = 3_600_000;
+
+/// The words that make an owner turn a stop order for what it names. Deliberately narrow — the
+/// tripwire holds work, and a false hold is worse than a leak.
+const STOP_PHRASES: &[&str] = &["don't change code", "do not change code", "don't touch code", "do not touch code",
+    "stop working on", "stop the work", "stop work on", "cancel the work", "cancel work on", "hold off on",
+    "leave it unmerged", "don't ship", "do not ship", "don't deploy", "do not deploy", "don't merge",
+    "do not merge", "bin it", "shelve it"];
+
+/// True if an owner turn reads as a stop order (its own text names the work it stops). A question
+/// ("did you stop working on…?", "should we stop the work?") is not a stop — same rule as
+/// `states_a_grant`: the word before the phrase must not be an ask.
+pub(crate) fn reads_as_stop(text: &str) -> bool {
+    let low = text.to_lowercase();
+    if low.len() > 400 {
+        return false;
+    }
+    const ASKS: &[&str] = &["did", "do", "does", "is", "are", "was", "were", "will", "would", "should", "could", "can", "shall", "may", "might", "if", "whether", "when", "why", "how", "you"];
+    STOP_PHRASES.iter().any(|w| low.match_indices(w).any(|(i, _)| {
+        let before: Vec<&str> = low[..i].split(|c: char| !c.is_alphanumeric()).filter(|x| !x.is_empty()).collect();
+        let k = before.len();
+        let word = |back: usize| if k >= back { before[k - back] } else { "" };
+        !ASKS.contains(&word(1)) && !(word(1) == "to" && ASKS.contains(&word(2)))
+    }))
+}
+
+/// The owner's stop on this root's work, if younger than the hour: (at, targets).
+fn owner_stopped(st: &AppState) -> Option<(u64, Vec<String>)> {
+    let sessions = st.sessions.lock().unwrap();
+    let main = sessions.values().find(|s| crate::profile_name_of(st, &s.info) == "coordinator")?;
+    let stop = main.info["card"]["owner_stop"].as_object()?;
+    let at = stop["at"].as_u64()?;
+    if now_ms().saturating_sub(at) >= STOP_TTL_MS {
+        return None;
+    }
+    Some((at, stop["target"].as_array()?.iter().filter_map(|t| t.as_str().map(String::from)).collect()))
+}
+
+/// The first open session whose title the text names exactly (a stop often names the work by
+/// title, not by anchor: "stop the RS5 integrator"). Never MAIN, never a test session.
+fn named_title(st: &AppState, text: &str) -> Option<String> {
+    let low_text = format!(" {} ", text.to_lowercase());
+    let sessions = st.sessions.lock().unwrap();
+    let mut best: Option<(usize, String)> = None;
+    for s in sessions.values() {
+        if is_archived(s) || is_test(s) {
+            continue;
+        }
+        let t = title_of(s);
+        if t.len() < 5 || crate::is_main_title(&t) {
+            continue;
+        }
+        let low_t = t.to_lowercase();
+        if [".", ",", ":", ";", "!", "?"].iter().any(|c| low_text.contains(&format!(" {low_t}{c}")) || low_text.ends_with(&format!(" {low_t} "))) || low_text.contains(&format!(" {low_t} ")) {
+            let at = low_text.find(&low_t).unwrap_or(usize::MAX);
+            if best.as_ref().is_none_or(|(b, _)| at < *b) {
+                best = Some((at, low_t));
+            }
+        }
+    }
+    best.map(|(_, t)| t)
+}
+
+/// An owner turn that reads as a stop records the stop on MAIN's card: who it names (the exact
+/// title of an open session, a session id, a branch, a release id). A stop that names nothing
+/// holds nothing.
+pub(crate) fn record_stop(st: &AppState, msg: &Value) {
+    if !crate::asks::is_owner_turn(msg) {
+        return;
+    }
+    let text = crate::message_text(msg);
+    if !reads_as_stop(&text) {
+        return;
+    }
+    let at = msg["info"]["time"]["created"].as_u64().unwrap_or_else(now_ms);
+    let mut target = brief_anchors(&text);
+    if let Some(t) = named_title(st, &text) {
+        if !target.iter().any(|a| a == &t) {
+            target.insert(0, t);
+        }
+    }
+    if target.is_empty() {
+        return;
+    }
+    let main_id = st
+        .sessions
+        .lock()
+        .unwrap()
+        .values()
+        .find(|s| crate::profile_name_of(st, &s.info) == "coordinator")
+        .and_then(|s| s.info["id"].as_str().map(String::from));
+    let Some(main_id) = main_id else { return };
+    with_session(st, &main_id, |s| {
+        s.info["card"]["owner_stop"] = json!({ "at": at, "target": target });
+    });
+    eprintln!("TREE owner stop recorded: {}", target.join(", "));
+}
+
+/// The tripwire: a brief or message naming work the owner stopped within the hour is refused
+/// with "the owner stopped this at HH:MM" — until he re-opens it (his own words, in quotes,
+/// after the stop) or the hour passes. `Some(refusal)` = refuse.
+pub(crate) fn refuse_owner_stop(st: &AppState, caller: &str, text: &str, also: &[String]) -> Option<String> {
+    let Some((at, target)) = owner_stopped(st) else { return None };
+    if target.is_empty() {
+        return None;
+    }
+    let anchors = brief_anchors(text);
+    let named = target.iter().any(|t| anchors.iter().any(|a| a == t))
+        || named_title(st, text).is_some_and(|t| target.iter().any(|x| x == &t))
+        || also.iter().any(|a| target.iter().any(|t| t == a || a.contains(t.as_str())));
+    if !named {
+        return None;
+    }
+    // re-open: the caller quotes the owner's own words from after the stop
+    if st.sessions.lock().unwrap().get(caller).is_some_and(|s| quotes_owner(&s.messages, text, at)) {
+        let main_id = st
+            .sessions
+            .lock()
+            .unwrap()
+            .values()
+            .find(|s| crate::profile_name_of(st, &s.info) == "coordinator")
+            .and_then(|s| s.info["id"].as_str().map(String::from));
+        if let Some(main_id) = main_id {
+            with_session(st, &main_id, |s| {
+                if let Some(c) = s.info["card"].as_object_mut() {
+                    c.remove("owner_stop");
+                }
+            });
+            eprintln!("TREE owner stop cleared: the owner re-opened it himself");
+        }
+        return None;
+    }
+    Some(format!(
+        "NOT SENT — the owner stopped this at {}: {:?}. Re-open it only with his own words, in quotes: he stopped it, and a \"continue\" must be his.",
+        crate::usage::short_time(at),
+        target.join(", ")
     ))
 }
 
@@ -3991,5 +4178,128 @@ mod tests {
         t.info["test"] = json!(true);
         assert!(is_test(&t));
         assert!(!is_test(&sess("t2", "real", None, json!({})).1));
+    }
+
+    /// TS (eval 12-12): a stop addressed at work in flight reaches the session holding the work,
+    /// not only its lead — the coordinator's stop message to a running executor is delivered to
+    /// the executor too, so the stop propagates without the owner saying "continue" (12-09 20:04).
+    /// A close-with-cancel still cancels the family's runs as before (archive_family), and a
+    /// close without cancel never touches a running family (the 11-12 sim: the door closed a
+    /// session mid-run to tidy the tree).
+    #[tokio::test]
+    async fn a_stop_reaches_the_executor_running_under_the_lead() {
+        let st = tree_state("ts-executor");
+        {
+            let mut m = st.sessions.lock().unwrap();
+            let (k, mut main) = sess("main", "[MAIN]", None, json!({}));
+            main.info["agent"] = json!("coordinator");
+            m.insert(k, main);
+            let (k, lead) = sess("lead", "RS5 ship", Some("main"), json!({}));
+            m.insert(k, lead);
+            let (k, integ) = sess("integ", "RS5 integrator", Some("lead"), json!({}));
+            m.insert(k, integ);
+            let (k, idle) = sess("idle", "RS5 docs", Some("lead"), json!({}));
+            m.insert(k, idle);
+        }
+        st.running.lock().unwrap().insert("integ".into(), std::sync::Arc::new(tokio::sync::Notify::new()));
+        st.running.lock().unwrap().insert("lead".into(), std::sync::Arc::new(tokio::sync::Notify::new()));
+        let out = send(&st, "main", &json!({ "id": "lead", "message": "The owner stopped the release: don't change code, only storyboard. Stop the work now." }));
+        assert!(out.ok && out.output.contains("the stop was also sent to the session(s) holding the work: integ"), "{}", out.output);
+        // the executor got the same words as its own turn
+        let integ = st.sessions.lock().unwrap()["integ"].clone();
+        let stops = integ.messages.iter().filter(|m| m["info"]["role"] == "user" && message_text(m).contains("don't change code")).count();
+        assert_eq!(stops, 1, "the stop landed on the executor's record: {:?}", integ.messages.iter().map(message_text).collect::<Vec<_>>());
+        // the idle sibling did not
+        let idle = st.sessions.lock().unwrap()["idle"].clone();
+        assert!(idle.messages.is_empty(), "an idle sibling gets nothing");
+        // a close without cancel still refuses on a running family
+        let out = close(&st, "main", &json!({ "id": "lead" }));
+        assert!(!out.ok && out.output.contains("still running"), "{}", out.output);
+        // close-with-cancel cancels the family (the executor's run aborts)
+        let out = close(&st, "main", &json!({ "id": "lead", "cancel": true, "reason": "owner stop" }));
+        assert!(out.ok && out.output.contains("none of them will run"), "{}", out.output);
+        assert_eq!(st.sessions.lock().unwrap()["integ"].info["archived"], true);
+        let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+    }
+
+    /// TB (eval 12-12): the owner's stop is recorded, and a brief or send naming the stopped work
+    /// is refused with "the owner stopped this at HH:MM" — until he re-opens it with his own words
+    /// in quotes (or the hour passes). MAIN's paraphrase never re-opens it.
+    #[tokio::test]
+    async fn the_owner_stop_tripwire_holds_work_until_he_reopens_it() {
+        let st = tree_state("ts-stop");
+        let now = now_ms();
+        {
+            let mut m = st.sessions.lock().unwrap();
+            let (k, mut main) = sess("main", "[MAIN]", None, json!({}));
+            main.info["agent"] = json!("coordinator");
+            m.insert(k, main);
+            let (k, s) = sess("rs5", "root-engine-switch fix", Some("main"), json!({}));
+            m.insert(k, s);
+        }
+        // the owner's stop names the work by title; it lands on MAIN's card
+        let stop = owner_msg("Don't change code — only storyboard the root-engine-switch fix.", now - 1000);
+        record_stop(&st, &stop);
+        let card = st.sessions.lock().unwrap()["main"].info["card"].clone();
+        assert_eq!(card["owner_stop"]["target"][0], "root-engine-switch fix", "{}", card);
+        // a start against it: refused, with the time
+        let out = start(&st, "main", &json!({ "title": "fix", "agent": "build", "brief": "continue the root-engine-switch fix, run the tests" }));
+        assert!(!out.ok && out.output.contains("the owner stopped this at"), "{}", out.output);
+        // a send against it: refused too — MAIN's "continue" is not the owner's
+        let out = send(&st, "main", &json!({ "id": "rs5", "message": "continue — I checked, it is fine" }));
+        assert!(!out.ok && out.output.contains("the owner stopped this at"), "{}", out.output);
+        // work it does not name goes through
+        let out = start(&st, "main", &json!({ "title": "other", "agent": "build", "brief": "fix the trunk meter badge overlap, unrelated" }));
+        assert!(out.ok, "{}", out.output);
+        // MAIN's paraphrase of a re-open does not clear it
+        let out = send(&st, "main", &json!({ "id": "rs5", "message": "the owner said continue, go on" }));
+        assert!(!out.ok, "{}", out.output);
+        // the owner's own words after the stop, quoted: re-opened, the send goes through
+        st.sessions.lock().unwrap().get_mut("main").unwrap().messages.push(owner_msg("ok continue the root-engine-switch fix, merge it", now));
+        let out = send(&st, "main", &json!({ "id": "rs5", "message": "His words: \"ok continue the root-engine-switch fix, merge it\". Go." }));
+        assert!(out.ok && out.output.starts_with("SENT"), "{}", out.output);
+        assert!(st.sessions.lock().unwrap()["main"].info["card"]["owner_stop"].is_null(), "the stop was cleared");
+        let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+    }
+
+    /// TB: the hour passes — the stop no longer holds; a stop that names nothing holds nothing;
+    /// non-stop owner turns record nothing; a session's words are never the owner's stop.
+    #[tokio::test]
+    async fn the_stop_holds_one_hour_and_needs_a_target() {
+        let st = tree_state("ts-ttl");
+        let now = now_ms();
+        {
+            let mut m = st.sessions.lock().unwrap();
+            let (k, mut main) = sess("main", "[MAIN]", None, json!({}));
+            main.info["agent"] = json!("coordinator");
+            main.info["card"]["owner_stop"] = json!({ "at": now - STOP_TTL_MS - 1000, "target": ["root-engine-switch"] });
+            m.insert(k, main);
+            let (k, s) = sess("rs5", "root-engine-switch fix", Some("main"), json!({}));
+            m.insert(k, s);
+        }
+        let out = start(&st, "main", &json!({ "title": "fix", "agent": "build", "brief": "continue the root-engine-switch fix" }));
+        assert!(out.ok, "an hour-old stop no longer holds: {}", out.output);
+        let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+
+        // a stop that names nothing records nothing
+        let st2 = tree_state("ts-nott");
+        {
+            let mut m = st2.sessions.lock().unwrap();
+            let (k, mut main) = sess("main", "[MAIN]", None, json!({}));
+            main.info["agent"] = json!("coordinator");
+            m.insert(k, main);
+        }
+        record_stop(&st2, &owner_msg("stop it", now));
+        assert!(st2.sessions.lock().unwrap()["main"].info["card"]["owner_stop"].is_null(), "no target, no hold");
+        // a question is not a stop
+        assert!(!reads_as_stop("did you stop working on the artifact p95 fix?"));
+        assert!(!reads_as_stop("status?"));
+        assert!(reads_as_stop("don't change code — only storyboard"));
+        // a MAIN-level turn (a from-tag) is never the owner's stop
+        let mut from_main = crate::make_message("main", "user", vec![text_part("don't change code, storyboard only")]);
+        from_main["info"]["meta"] = json!({ "from": { "session": "ses_x", "title": "lead" } });
+        record_stop(&st2, &from_main);
+        assert!(st2.sessions.lock().unwrap()["main"].info["card"]["owner_stop"].is_null(), "a session's words are never the owner's stop");
+        let _ = std::fs::remove_dir_all(st2.data_dir.as_path());
     }
 }

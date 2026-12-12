@@ -3465,6 +3465,10 @@ async fn post_message(
         Ok(t) => t,
         Err(r) => return r,
     };
+    // TB (eval 12-12): the owner's own turn can be a stop order — record it before anything runs on it
+    if marked && !auto_turn && !internal {
+        tree::record_stop(&st, &user_msg);
+    }
     if let Some(by) = person {
         tree::refill_wakes(&st, &id, by);
     }
