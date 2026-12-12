@@ -316,12 +316,10 @@ export default function SessionSettingsView() {
   // the engines in the brain's order; opencode and Codex behind a fold unless it runs on one
   const engineNames = engines?.map((e) => e.name) || [...ENGINES];
   const isMore = (n: string) => engineRow(n)?.more ?? MORE_ENGINES.has(n);
-  // glm serves the coordinator ONLY (owner policy 11-29): another role's session is never offered the
-  // root (its z.ai glm models) — the brain refuses it too; a session still on it can only move off
-  const rootBarred = !isMain;
-  const engineChips = engineNames.filter(
-    (n) => (!isMore(n) || n === engine) && !(rootBarred && n === 'root' && engine !== 'root')
-  );
+  // every role's session may tap the root and run its providers' models (owner 12-12: "every
+  // session of any role be able to tap 'root' and run on root models from root providers" — the
+  // 11-29 coordinator-only bar is lifted, in the app and in the brain's guards with it)
+  const engineChips = engineNames.filter((n) => !isMore(n) || n === engine);
   const moreChips = engineNames.filter((n) => isMore(n) && n !== engine);
   const engineLocked = isMain || attached;
   // the role's default: its engine · its model (else that engine's default)
@@ -754,7 +752,7 @@ export default function SessionSettingsView() {
                             key={`${p.id}/${m}`}
                             type="button"
                             aria-pressed={active}
-                            disabled={!info || unreachable || rootBarred || (engineLocked && engine !== 'root')}
+                            disabled={!info || unreachable || (engineLocked && engine !== 'root')}
                             onClick={() => {
                               if (engine !== 'root') {
                                 void pickEngine('root');

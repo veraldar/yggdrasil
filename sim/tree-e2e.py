@@ -685,12 +685,15 @@ def main():
         made = req(HOME_PORT, "PUT", "/agent/reader", {"description": "reads only", "tools": {"read": True}, "model": "sonnet"})
         check("create an agent (owner policy 11-29: a new role runs on Claude Code by default, never the root)",
               made["harness"] == "claude" and made["model"] == "sonnet", (made.get("harness"), made.get("model")))
-        for bad_chain, why in ((["root/mock"], "only the coordinator runs on the root"), (["claude/sonnet"], "crosses engine families")):
-            try:
-                req(HOME_PORT, "PUT", "/agent/reader", {"fallback": bad_chain})
-                check(f"a chain with {bad_chain[0]} is refused", False, "accepted")
-            except urllib.error.HTTPError as e:
-                check(f"a chain with {bad_chain[0]} is refused (named policy error)", e.code == 400 and why in e.read().decode(), e.code)
+        # owner 12-12 lifted the 11-29 root bar: a root entry in a chain is fine for any role now;
+        # mixing engine families is still refused
+        ok_root = req(HOME_PORT, "PUT", "/agent/reader", {"fallback": ["root/mock", "agy/gemini-4-neon-high"]})
+        check("a chain naming the root is accepted for any role (owner 12-12)", ok_root["fallback"] == ["root/mock", "antigravity/gemini-4-neon-high"], ok_root.get("fallback"))
+        try:
+            req(HOME_PORT, "PUT", "/agent/reader", {"fallback": ["claude/sonnet"]})
+            check("a chain crossing engine families is refused", False, "accepted")
+        except urllib.error.HTTPError as e:
+            check("a chain crossing engine families is refused (named policy error)", e.code == 400 and "crosses engine families" in e.read().decode(), e.code)
         try:
             req(HOME_PORT, "PUT", "/agent/reader", {"model": "gpt-nope"})
             check("a model this root does not serve is refused", False, "accepted")
@@ -703,12 +706,10 @@ def main():
         info = req(HOME_PORT, "GET", f"/session/{sid}")
         check("switching takes the agent's model (the session is on the role's own engine)", info["agent"] == "reader" and info["model"] == {"id": "sonnet", "providerID": "claude"}, info["model"])
         # (the old "the switched agent's tools are enforced" check ran a bash call on a ROOT session of that role;
-        # only the coordinator runs on the root now, and its denial is checked above: "coordinator denied bash")
-        try:
-            req(HOME_PORT, "POST", f"/api/session/{sid}/engine", {"engine": "root"})
-            check("a non-coordinator session cannot be moved onto the root (glm)", False, "accepted")
-        except urllib.error.HTTPError as e:
-            check("a non-coordinator session cannot be moved onto the root (glm)", e.code == 400 and "only the coordinator runs on the root" in e.read().decode(), e.code)
+        # its denial is checked above: "coordinator denied bash")
+        # owner 12-12 lifted the 11-29 root bar: any session may be moved onto the root now
+        onto_root = req(HOME_PORT, "POST", f"/api/session/{sid}/engine", {"engine": "root"})
+        check("a session of any role can be moved onto the root (owner 12-12)", onto_root["engine"] == "root", onto_root.get("engine"))
         req(HOME_PORT, "POST", f"/api/session/{sid}/engine", {"engine": "claude"})
         info = req(HOME_PORT, "GET", f"/session/{sid}")
         check("switching the engine moves the session onto Claude Code, its role unchanged",
@@ -722,12 +723,14 @@ def main():
             check("MAIN stays on the root", False, "accepted")
         except urllib.error.HTTPError as e:
             check("MAIN stays on the root", e.code == 400, e.code)
-        # 11-30: MAIN never picks an engine — the role's settings do. A lead it asks onto the root starts
-        # on the lead's own engine (never glm), and MAIN is told what it named was ignored
+        # 11-30 became: MAIN never picks an engine — the role's settings do, and what MAIN names is
+        # ignored and said back. Owner 12-12 lifted the ROOT bar only (a lead asked onto the root
+        # explicitly would run there), but a session_start from MAIN still takes the ROLE's engine
+        # (the caller-pick lockout is untouched): the lead runs on Claude Code.
         r = say(tool([["session_start", {"title": "lead on the root", "agent": "lead", "engine": "root", "brief": "Reply with exactly: ROOT-LEAD"}]]))
         out = [p for p in r["parts"] if p["type"] == "tool"][0]["state"]["output"]
         lr = next((x for x in req(HOME_PORT, "GET", "/session") if x["title"] == "lead on the root"), {})
-        check("MAIN's session_start of a lead on the root runs it on the lead's own engine, never the root (engine=root ignored, said back)",
+        check("MAIN's session_start of a lead on the root runs it on the lead's own engine (caller picks ignored, said back)",
               out.startswith("STARTED") and "engine=root ignored" in out and lr.get("agent") == "lead" and lr.get("engine") == "claude", (out, lr.get("agent"), lr.get("engine")))
         # the junior canary (11-30): a role the owner set on the root runs there even when MAIN names antigravity
         jr_made = req(HOME_PORT, "PUT", "/agent/junior", {"description": "small jobs", "harness": "root", "model": "mock"})
