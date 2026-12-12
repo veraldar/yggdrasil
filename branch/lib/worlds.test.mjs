@@ -1,7 +1,17 @@
 // FIX-ROOT-DETAIL-THEME — unit tests for the per-computer world rule (lib/worlds.ts).
 // Run: node --test lib/worlds.test.mjs   (node ≥ 23.6 strips the .ts types itself)
 import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
 import { beforeEach, test } from 'node:test';
+
+// worlds.ts takes the world list from its server half (lib/world-seed.ts)
+registerHooks({
+  resolve(spec, ctx, next) {
+    if (spec === '@/lib/world-seed')
+      return next(new URL('./world-seed.ts', import.meta.url).href, ctx);
+    return next(spec, ctx);
+  },
+});
 
 // a phone's localStorage
 const store = new Map();
@@ -10,7 +20,15 @@ globalThis.localStorage = {
   setItem: (k, v) => store.set(k, String(v)),
   removeItem: (k) => store.delete(k),
 };
-const { cacheRootTheme, cacheTreeThemes, cachedRootTheme, chosenWorld } = await import('./worlds.ts');
+const {
+  cacheRootTheme,
+  cacheSeed,
+  cacheSessionRoot,
+  cacheTreeThemes,
+  cachedRootTheme,
+  cachedSessionRoot,
+  chosenWorld,
+} = await import('./worlds.ts');
 
 // GET /api/roots on the live home root, 11-23 22:20 (release 20261123-2204-491aa2e7): the owner
 // had re-picked utopia for home at 22:18 (rev 1); debian-box and omarchy-lab never had a world
@@ -76,4 +94,43 @@ test('a pick a computer could not take (an older brain) leaves nothing behind', 
   cacheRootTheme('debian-box', 'drift');
   cacheTreeThemes(LIVE_TREE);
   assert.equal(cachedRootTheme('debian-box'), null);
+});
+
+// the pre-paint (12-03): what the server said at load becomes this phone's word before a page
+// reads it — the session page and the root pages take their first world from here
+test('the server’s word at load lands in the cache: what it knew overwrites, what it could not tell stays', () => {
+  cacheRootTheme('omarchy-lab', 'drift'); // an older visit
+  cacheSeed({ slug: 'main-omarchy-lab', root: 'omarchy-lab', world: 'terminus' });
+  assert.equal(cachedSessionRoot('main-omarchy-lab'), 'omarchy-lab');
+  assert.equal(cachedRootTheme('omarchy-lab'), 'terminus'); // server wins over the stale cache
+
+  cacheSeed({ root: 'omarchy-lab', world: null }); // un-picked meanwhile
+  assert.equal(cachedRootTheme('omarchy-lab'), null);
+
+  cacheRootTheme('omarchy-lab', 'control');
+  cacheSeed({ root: 'omarchy-lab' }); // the brain was slow: no world in the seed
+  assert.equal(cachedRootTheme('omarchy-lab'), 'control');
+  cacheSeed({ slug: 'main-omarchy-lab' }); // nor a root
+  assert.equal(cachedSessionRoot('main-omarchy-lab'), 'omarchy-lab');
+
+  cacheSeed({ slug: 'main-omarchy-lab', root: null, world: null }); // it lives on home now
+  assert.equal(cachedSessionRoot('main-omarchy-lab'), null);
+  assert.equal(cachedRootTheme('omarchy-lab'), 'control'); // home's session says nothing of lab
+});
+
+test('slug → computer: kept for another computer only, the newest 200', () => {
+  cacheSessionRoot('build-x', 'omarchy-lab');
+  assert.equal(cachedSessionRoot('build-x'), 'omarchy-lab');
+  cacheSessionRoot('build-x', null);
+  assert.equal(cachedSessionRoot('build-x'), null);
+  assert.equal(cachedSessionRoot(''), null);
+  for (let i = 0; i < 205; i++) cacheSessionRoot(`s-${i}`, 'debian-box');
+  cacheSessionRoot('s-0', 'debian-box'); // opened again: the newest now (it had been dropped)
+  const kept = JSON.parse(store.get('oz-session-roots'));
+  assert.equal(Object.keys(kept).length, 200);
+  assert.equal(kept['s-0'], 'debian-box');
+  assert.equal(kept['s-5'], undefined); // the oldest went
+  assert.equal(kept['s-204'], 'debian-box');
+  store.set('oz-session-roots', '{not json');
+  assert.equal(cachedSessionRoot('s-0'), null); // a broken cache is no cache
 });

@@ -16,7 +16,7 @@
 #     key → POST /api/roots/join → poll),         relay) → app (devices mode, the join routes) ·
 #     its brain on its own mock, its              LiveKit (/rtc + ICE-TCP) · the voice agent ·
 #     WireGuard node (the ROOT build of           speech (edge/voice_server.py: whisper-tiny.en +
-#     bifrost-net), root-dial.py → wss            piper) · the hub brain "home" (learns the roots
+#     trunk), root-dial.py → wss            piper) · the hub brain "home" (learns the roots
 #     ap.tree.test/rootlink                       from its node) · the hub's WireGuard node
 #
 # Firewalls (nftables, per namespace): phone, home, mac and lab may send ONLY tcp to
@@ -43,8 +43,8 @@ if [ -z "${TRUNK_E2E_NS:-}" ]; then
     env TRUNK_E2E_NS=1 "$0" "$@"
 fi
 
-BIN=${BIFROST_NET_BIN:-$ROOT/trunk/target/release/bifrost-net}
-ROOT_BIN=${ROOT_NET_BIN:-$ROOT/trunk/target/root/release/bifrost-net}
+BIN=${TRUNK_BIN:-$ROOT/trunk/target/release/trunk}
+ROOT_BIN=${ROOT_NET_BIN:-$ROOT/trunk/target/root/release/trunk}
 YGG_BIN=${YGG_BIN:-$ROOT/root/target/release/yggdrasil}
 CACHE=${TRUNK_RTC_CACHE:-$HOME/.cache/trunk-rtc}
 LK_BIN=${LIVEKIT_BIN:-$CACHE/livekit-server}
@@ -284,9 +284,9 @@ on home bash "$STATE/home/hub.sh" start wg
     LIVEKIT_URL="wss://$AP_HOST" LIVEKIT_API_URL="http://127.0.0.1:$LKP" \
     LIVEKIT_API_KEY="$LK_KEY" LIVEKIT_API_SECRET="$LK_SECRET" BIFROST_TRUNK_ICE=auto \
     SPEACHES_URL="http://127.0.0.1:$VOICEP/v1" TTS_MODEL_EN=local-vits-en-lessac TTS_VOICE_EN=en_lessac \
-    BIFROST_NET_BIN="$BIN" BIFROST_BRIDGE_CONFIG="$STATE/home/bridge.toml" \
+    TRUNK_BIN="$BIN" BIFROST_BRIDGE_CONFIG="$STATE/home/bridge.toml" \
     BIFROST_ROOTLINK_URL="wss://$AP_HOST/rootlink" YGG_PEER_TOKEN="$PEER" \
-    BIFROST_WG_PUB_FILE="$STATE/home/hub-wg.key.pub" \
+    TRUNK_WG_PUB_FILE="$STATE/home/hub-wg.key.pub" \
     node server.mjs
 ) >"$STATE/app.log" 2>&1 &
 pids+=($!)

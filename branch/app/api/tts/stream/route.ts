@@ -1,6 +1,11 @@
 /**
  * Streaming TTS: POST { text, lang } → raw PCM stream (int16 LE, X-Sample-Rate
- * header, 24kHz). ONE continuous generation on the Mac for the whole message
+ * header, 24kHz). With `frames: true` the ask goes on to the Mac's door; a
+ * door that frames answers `X-Tts-Framing: v1` and the body is v1 frames
+ * (lib/tts-frames.ts: PCM + PIECE marks of its own sentence pieces), passed
+ * through untouched with that header. An old door ignores the ask and answers
+ * raw PCM: no header, as before. Only words go to the voice: the reply's
+ * feeling track stays on the phone (spec rev 4). ONE continuous generation on the Mac for the whole message
  * (wrapper /v1/audio/speech_stream) — the speaker is physically constant, no
  * chunk boundaries. Pure pass-through; the phone never touches the LAN.
  *
@@ -14,6 +19,7 @@ import { NextResponse } from 'next/server';
 import { appendFile, mkdir } from 'fs/promises';
 import os from 'os';
 import path from 'path';
+import { FrameDecoder, FRAMING } from '@/lib/tts-frames';
 
 export const dynamic = 'force-dynamic';
 
@@ -113,13 +119,16 @@ export async function POST(req: Request) {
     );
   }
   try {
-    const { text, lang, seed, sid } = (await req.json()) as {
+    const { text, lang, seed, sid, frames } = (await req.json()) as {
       text?: string;
       lang?: 'fr' | 'en';
       seed?: number;
       sid?: string;
+      frames?: unknown;
     };
     const input = (text || '').slice(0, 4000);
+    // piece marks (lib/tts-frames.ts): only when the phone asks
+    const framing = frames === true ? { frames: true } : {};
     if (!input.trim()) return NextResponse.json({ error: 'empty text' }, { status: 400 });
     const french = lang === 'fr' ? true : lang === 'en' ? false : true; // franglais → French
     const body = french
@@ -133,6 +142,7 @@ export async function POST(req: Request) {
           streaming_interval: 4.0,
           seed: typeof seed === 'number' ? seed : undefined,
           input,
+          ...framing,
         }
       : {
           model: MODEL_EN,
@@ -143,6 +153,7 @@ export async function POST(req: Request) {
           repetition_penalty: 1.3,
           streaming_interval: 4.0,
           input,
+          ...framing,
         };
     return withTtsGenerationLock(req, async (queuedMs, release) => {
       // req.signal: the phone disconnecting (stopSpeech abort, page nav) must
@@ -167,6 +178,12 @@ export async function POST(req: Request) {
         'Cache-Control': 'no-store',
         'X-Sample-Rate': up.headers.get('X-Sample-Rate') || '24000',
       };
+      // a door that framed says so; the phone reads the header, so the same bytes mean the same
+      // thing on both sides (an old door: no header, raw PCM, as before)
+      const framed = up.headers.get('X-Tts-Framing') === FRAMING;
+      if (framed) headers['X-Tts-Framing'] = FRAMING;
+      let frameCount = framed ? new FrameDecoder() : null; // metrics: PCM payload bytes only
+      let pieces = 0;
       const spk = up.headers.get('X-Spk-Emb');
       if (spk) headers['X-Spk-Emb'] = spk;
       if (sid) headers['X-Tts-Sid'] = sid;
@@ -195,6 +212,7 @@ export async function POST(req: Request) {
           ts: new Date().toISOString(),
           sid: sid || '-',
           lang: lang || 'auto',
+          ...(framed ? { framed: 1, pieces } : {}),
           chars: input.length,
           bytes,
           audioSec,
@@ -235,7 +253,17 @@ export async function POST(req: Request) {
               gaps.push(Math.round(now - last));
             }
             last = now;
-            bytes += value.byteLength;
+            if (frameCount) {
+              try {
+                const before = frameCount.pcmBytes;
+                frameCount.push(value);
+                bytes += frameCount.pcmBytes - before;
+                pieces = frameCount.pieces;
+              } catch {
+                frameCount = null; // not v1 after all: count the rest whole, pass it on as is
+                bytes += value.byteLength;
+              }
+            } else bytes += value.byteLength;
             controller.enqueue(value);
           } catch (e) {
             release(); // upstream died/reset — free the slot, log what arrived

@@ -96,7 +96,54 @@ const CONNECT_MS = 8_000;
 /** after a lost channel: the first retry, and the most it waits between two */
 const RETRY_FIRST_MS = 500;
 const RETRY_MAX_MS = 8_000;
-const REFRESH_EVERY_MS = 12 * 60_000; // access tokens live 15 min (lib/devices.ts)
+/** The bridge binds a peer to the access token its /offer carried (tokens live 15 min,
+ *  lib/devices.ts): from that token's expiry it refuses the peer's requests (401 expired), 30 s
+ *  later it severs the peer. So the page renews RENEW_LEAD_MS (or a fifth of the token's life,
+ *  when shorter) before the token its peer holds runs out — a timer set for that moment, and a
+ *  look every RENEW_CHECK_MS besides. Not "every 12 min from the page's start" (live 12-02: the
+ *  phone loads a new page every few minutes, each went out with the token it found, and one that
+ *  started with 2 min left met the expiry first — its requests refused, then a refresh). */
+const RENEW_LEAD_MS = 3 * 60_000;
+const RENEW_CHECK_MS = 20_000;
+/** after a refused or failed refresh: the next try (the app's own 401 → /pair path decides) */
+const RENEW_RETRY_MS = 60_000;
+/** when the access token in the cookie is due for renewal (this phone's clock, ms) — every page
+ *  of the app reads it: the cookie is httpOnly, only pairing and refresh answers say (`expiresIn`) */
+const RENEW_KEY = 'bifrost.access-renew-at';
+/** A channel can stall and still say "open": live 12-01 21:22:56–21:23:16Z it carried nothing
+ *  back for ~20 s before Chrome closed it (ICE consent takes ~20–30 s). Every request meanwhile
+ *  waited out the service worker's 4 s and took the trunk's TLS; the voice signal has no such
+ *  detour. So the page watches it: a request that waits STALL_MS for its first byte while
+ *  nothing at all moves on the channel (no byte in, our own send queue not draining) sends one
+ *  small PROBE; when that gets nothing back in PROBE_MS either, the channel is ended and opened
+ *  again. An idle channel is never probed; a slow answer on a live one is answered around by
+ *  the probe; a big upload drains its queue, which counts as moving. */
+const STALL_MS = 3_000;
+const PROBE_MS = 3_000;
+const WATCH_MS = 500;
+const PROBE_PATH = '/api/build'; // the app's cheapest answer (a build id), no brain behind it
+/** One reconnect attempt as a whole (offer, answer, the channel opening) ends within OPEN_MS.
+ *  Only its /offer fetch was bounded: a peer whose createOffer / setRemoteDescription never
+ *  settles held `opening` — and with it every later retry — for good. */
+const OPEN_MS = 2 * CONNECT_MS + 2_000;
+/** A lost channel that a VISIBLE page cannot get back gets one reload: live 12-07 14:49–15:09Z
+ *  the owner's phone sat 20 min in "pin-reconnecting" (every request 503, the voice token hung
+ *  136 s, "my spoken message did not go through") until they killed the page and refreshed —
+ *  then it was pinned again within 2 s. The page now does that itself: lost for STUCK_MS, the
+ *  page visible for VISIBLE_GRACE_MS (back from the background, it first gets its own try), at
+ *  most once per RELOAD_EVERY_MS, never with unsent text in a box, never offline. A reloaded
+ *  page that finds no channel falls back (lib/pinned.ts connect), so this cannot loop. */
+const STUCK_MS = 45_000;
+const VISIBLE_GRACE_MS = 15_000;
+const RELOAD_EVERY_MS = 10 * 60_000;
+const STUCK_CHECK_MS = 5_000;
+/** Back on screen while an attempt is in flight that is older than this: it was most likely started
+ *  while the phone held the page in the background (its /offer stuck behind a frozen network), so it
+ *  is given up and a fresh one goes at once. Live 12-07 18:50:13Z: on screen again, the page waited
+ *  for such an attempt to time out — re-pinned only 14 s later, the voice room meanwhile dead. */
+const KICK_STALE_MS = 1_500;
+/** the last self-reload ({at, why}): its guard, and the next page says it in the diagnostics */
+export const RELOAD_KEY = 'bifrost.pin-reload';
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -124,16 +171,28 @@ class Link {
   private streams = new Map<number, Sink>();
   private next = 1;
   onClose: (why: string) => void = () => {};
+  /** streams still waiting for their first byte from the box → when they went out */
+  private waiting = new Map<number, number>();
+  /** the last time the channel showed life: a byte in, or our send queue draining */
+  private moved = Date.now();
+  private buffered = 0;
+  /** when the probe went out (0: none in flight) */
+  private probedAt = 0;
+  private watch: ReturnType<typeof setInterval>;
 
   constructor(
     readonly pc: RTCPeerConnection,
-    private dc: RTCDataChannel
+    private dc: RTCDataChannel,
+    /** when the token this peer is bound to is due for renewal (0: not known — at once) */
+    public renewAt: number
   ) {
     dc.binaryType = 'arraybuffer';
     dc.onmessage = (e) => {
+      this.moved = Date.now();
       const b = new Uint8Array(e.data as ArrayBuffer);
       if (b.length < 5) return;
       const id = new DataView(b.buffer, b.byteOffset).getUint32(1);
+      this.waiting.delete(id);
       const s = this.streams.get(id);
       if (!s) return;
       if (b[0] === DATA) s.data(b.subarray(5));
@@ -147,18 +206,51 @@ class Link {
     pc.addEventListener('connectionstatechange', () => {
       if (['failed', 'closed'].includes(pc.connectionState)) this.end(`peer ${pc.connectionState}`);
     });
+    this.watch = setInterval(() => this.check(), WATCH_MS);
   }
 
   get up() {
     return this.dc.readyState === 'open';
   }
 
+  /** the stall watch (STALL_MS above): runs every WATCH_MS while the link lives */
+  private check() {
+    if (this.ended) return;
+    const now = Date.now();
+    const b = this.dc.bufferedAmount;
+    if (b < this.buffered) this.moved = now; // our own bytes are leaving: the channel moves
+    this.buffered = b;
+    let oldest = Infinity;
+    for (const t of this.waiting.values()) oldest = Math.min(oldest, t);
+    const stalled = now - oldest >= STALL_MS && now - this.moved >= STALL_MS;
+    if (!stalled) {
+      this.probedAt = 0;
+      return;
+    }
+    if (!this.probedAt) {
+      this.probedAt = now;
+      const head = headOf({ method: 'GET', url: PROBE_PATH, headers: [], body: null });
+      this.stream(head, { data: () => {}, close: () => {} });
+    } else if (now - this.probedAt >= PROBE_MS && this.moved < this.probedAt) {
+      this.end(`stalled: no answer for ${Math.round((now - oldest) / 1000)} s`);
+    }
+  }
+
   private ended = false;
   private end(why: string) {
     if (this.ended) return;
     this.ended = true;
+    clearInterval(this.watch);
+    this.waiting.clear();
     for (const s of this.streams.values()) s.close();
     this.streams.clear();
+    // a stalled peer still says connected: close it, or it goes on (ICE consent, a peer the
+    // bridge keeps) beside the new one
+    try {
+      this.pc.close();
+    } catch {
+      /* already closed */
+    }
     this.onClose(why);
   }
 
@@ -170,6 +262,7 @@ class Link {
   stream(head: Uint8Array, sink: Sink) {
     const id = this.next++;
     this.streams.set(id, sink);
+    this.waiting.set(id, Date.now());
     this.send(frame(OPEN, id, head));
     return {
       write: (b: Uint8Array) => {
@@ -177,13 +270,17 @@ class Link {
           this.send(frame(DATA, id, b.subarray(o, o + CHUNK)));
       },
       abort: () => {
+        this.waiting.delete(id);
         if (this.streams.delete(id)) this.send(frame(CLOSE, id));
       },
     };
   }
 
-  auth(token: string) {
+  /** rebind the box's peer to a fresh token (due for renewal at `renewAt`) */
+  auth(token: string, renewAt: number) {
+    if (this.dc.readyState !== 'open') return;
     this.send(frame(AUTH, 0, enc.encode(token)));
+    this.renewAt = renewAt;
   }
 
   close() {
@@ -200,6 +297,16 @@ let opening: Promise<void> | null = null;
 /** this page had the channel up once: a later failure is a loss (reconnecting), never a fallback */
 let wasPinned = false;
 let retryMs = RETRY_FIRST_MS;
+let retryTimer: ReturnType<typeof setTimeout> | undefined;
+/** when this page lost its channel (0: not lost now), and when it last became visible */
+let lostAt = 0;
+let visibleAt = 0;
+/** the attempt in flight (openLink): when it started, how to give it up; a kick retries at once */
+let attemptAt = 0;
+let attemptAbort: ((why: string) => void) | null = null;
+let kickNow = false;
+/** attempts since the channel was lost (for the "pinned again" line) */
+let attempts = 0;
 const waiting = () => state === 'connecting' || state === 'reconnecting';
 const listeners = new Set<(s: PinState, why: string) => void>();
 const waiters: Array<() => void> = [];
@@ -210,16 +317,86 @@ const OFF: PinSnap = { state: 'off', why: '' };
 /** the current state as one object, replaced on every change (a stable snapshot for React) */
 let snap: PinSnap = OFF;
 
+// ---- keeping the peer's credential fresh (RENEW_LEAD_MS above) -----------------------------
+
+/** a pairing or refresh answer: when its access token is due for renewal, for every page */
+function noteToken(body: unknown): number {
+  const s = (body as { expiresIn?: unknown } | null)?.expiresIn;
+  if (typeof s !== 'number' || !(s > 0)) return 0;
+  const life = s * 1000;
+  const at = Date.now() + life - Math.min(RENEW_LEAD_MS, life / 5);
+  try {
+    localStorage.setItem(RENEW_KEY, String(at));
+  } catch {
+    /* no storage: this page still knows */
+  }
+  return at;
+}
+
+let renewing: Promise<void> | null = null;
+let renewAfter = 0;
+let renewTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** one refresh at a time; its fresh token → this page's peer */
+function renew(): Promise<void> {
+  renewing ??= (async () => {
+    try {
+      const r = await origFetch!('/api/pair/refresh', { method: 'POST' });
+      const b = r.ok ? await r.json().catch(() => null) : null;
+      const at = noteToken(b);
+      if (typeof b?.accessToken === 'string' && at) link?.auth(b.accessToken, at);
+      else renewAfter = Date.now() + RENEW_RETRY_MS;
+    } catch {
+      renewAfter = Date.now() + RENEW_RETRY_MS;
+    } finally {
+      renewing = null;
+      scheduleRenew();
+    }
+  })();
+  return renewing;
+}
+
+/** renew when this page's peer needs it (its timer, the RENEW_CHECK_MS look, the channel up) */
+function keepFresh() {
+  const now = Date.now();
+  if (state === 'pinned' && link?.up && !renewing && now >= renewAfter && now >= link.renewAt)
+    void renew();
+}
+
+/** the timer for the moment this page's peer is due (a page the phone froze runs it when back) */
+function scheduleRenew() {
+  clearTimeout(renewTimer);
+  if (!link) return;
+  const wait = Math.max(0, link.renewAt - Date.now(), renewAfter - Date.now());
+  renewTimer = setTimeout(keepFresh, wait);
+}
+
+function storedRenewAt(): number {
+  try {
+    return Number(localStorage.getItem(RENEW_KEY)) || 0;
+  } catch {
+    return 0;
+  }
+}
+
 function setState(s: PinState, w = '') {
   // P11: `refused` is terminal for this page — nothing moves it (a retry timer of an earlier loss,
   // a held boot letting its requests go): the page sends the box's data nowhere from then on
   if (state === 'refused' && s !== 'refused') return;
+  if (s === 'reconnecting') lostAt ||= Date.now();
+  else lostAt = 0;
   state = s;
   why = w;
   snap = { state, why };
   for (const l of listeners) l(s, w);
   if (s !== 'connecting' && s !== 'reconnecting') waiters.splice(0).forEach((f) => f());
   tellWorker();
+  // requests waiting out a loss (lib/wire.ts) go again the moment the channel is back
+  try {
+    window.dispatchEvent(new CustomEvent('bifrost-pin', { detail: s }));
+  } catch {
+    /* no window (tests) */
+  }
 }
 
 /** the same object until the state changes */
@@ -228,6 +405,8 @@ export function onPinState(f: (s: PinState, why: string) => void): () => void {
   listeners.add(f);
   return () => listeners.delete(f);
 }
+/** the channel as voice watches it through a connect (lib/voice-channel.ts) */
+export const pinSource = { state: () => state as string, on: (f: (s: string) => void) => onPinState(f) };
 
 const subscribePin = (cb: () => void) => {
   const off = onPinState(() => cb());
@@ -281,6 +460,49 @@ class BoxRefused extends Error {}
 async function openLink(pin: Pin, opts?: { trunk?: boolean }): Promise<Link> {
   const pc = new RTCPeerConnection({ iceServers: [] });
   const dc = pc.createDataChannel('tun', { ordered: true });
+  // the signaling is bounded too: an offer sent into a connection that never answers (rig 12-02:
+  // 28 s, then "Failed to fetch"; a mobile network can hold one for minutes) stopped every retry
+  const ac = new AbortController();
+  const bound = setTimeout(() => ac.abort(new Error('the offer got no answer')), CONNECT_MS);
+  // and the attempt as a whole (OPEN_MS above): whatever step never settles, the retry goes on
+  let late = false;
+  let hard: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<never>((_, fail) => {
+    hard = setTimeout(() => {
+      late = true;
+      fail(new Error(`the pinned channel did not open in ${OPEN_MS / 1000} s`));
+    }, OPEN_MS);
+  });
+  const kicked = new Promise<never>((_, fail) => {
+    attemptAbort = (why) => {
+      late = true;
+      fail(new Error(why));
+    };
+  });
+  attemptAt = Date.now();
+  attempts++;
+  const attempt = openLinkSteps(pin, pc, dc, ac, () => late);
+  attempt.catch(() => {}); // after the limit, its own end is nobody's
+  try {
+    return await Promise.race([attempt, limit, kicked]);
+  } catch (e) {
+    ac.abort();
+    pc.close();
+    throw e;
+  } finally {
+    clearTimeout(bound);
+    clearTimeout(hard);
+    attemptAbort = null;
+  }
+}
+
+async function openLinkSteps(
+  pin: Pin,
+  pc: RTCPeerConnection,
+  dc: RTCDataChannel,
+  ac: AbortController,
+  late: () => boolean
+): Promise<Link> {
   try {
     await pc.setLocalDescription(await pc.createOffer());
     await gathered(pc, 1_500);
@@ -290,6 +512,7 @@ async function openLink(pin: Pin, opts?: { trunk?: boolean }): Promise<Link> {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(pc.localDescription),
         credentials: 'same-origin',
+        signal: ac.signal,
       });
     let r = await post();
     if (r.status === 401) {
@@ -297,10 +520,12 @@ async function openLink(pin: Pin, opts?: { trunk?: boolean }): Promise<Link> {
       const hint = await r.json().catch(() => ({}));
       if (hint?.reauth !== 'refresh')
         throw new BoxRefused(`the box refused this phone (${hint?.why || 401})`);
-      const f = await origFetch!(opts?.trunk ? '/t/auth/refresh' : '/api/pair/refresh', {
-        method: 'POST',
-      });
+      const f = await origFetch!(
+        opts?.trunk ? '/t/auth/refresh' : '/api/pair/refresh',
+        { method: 'POST', signal: ac.signal }
+      );
       if (!f.ok) throw new BoxRefused('the box refused this phone (refresh)');
+      noteToken(await f.json().catch(() => null));
       r = await post();
       if (r.status === 401) throw new BoxRefused('the box refused this phone');
     }
@@ -318,7 +543,9 @@ async function openLink(pin: Pin, opts?: { trunk?: boolean }): Promise<Link> {
         done();
       };
     });
-    return new Link(pc, dc);
+    if (late()) throw new Error('opened after the attempt was given up');
+    // the peer is bound to the token the /offer carried: the one in the cookie now
+    return new Link(pc, dc, storedRenewAt());
   } catch (e) {
     pc.close();
     throw e;
@@ -338,11 +565,15 @@ function connect(pin: Pin, opts?: { trunk?: boolean }): Promise<void> {
         // offer is refused): open it again; meanwhile nothing goes to the trunk's TLS
         setState('reconnecting', w);
         retryMs = RETRY_FIRST_MS;
-        setTimeout(() => void connect(pin, opts), retryMs);
+        clearTimeout(retryTimer);
+        retryTimer = setTimeout(() => void connect(pin, opts), retryMs);
       };
+      const back = lostAt ? `again after ${attempts} attempt(s), ${Math.round((Date.now() - lostAt) / 1000)} s` : '';
       wasPinned = true;
       retryMs = RETRY_FIRST_MS;
-      setState('pinned');
+      attempts = 0;
+      setState('pinned', back);
+      scheduleRenew(); // a page that starts with little left on the token renews at once
     } catch (e) {
       link = null;
       const w = e instanceof Error ? e.message : String(e);
@@ -352,7 +583,9 @@ function connect(pin: Pin, opts?: { trunk?: boolean }): Promise<void> {
         // keep trying (backoff), keep the trunk's TLS out of it
         setState('reconnecting', w);
         retryMs = Math.min(RETRY_MAX_MS, retryMs * 2);
-        setTimeout(() => void connect(pin, opts), retryMs);
+        clearTimeout(retryTimer);
+        retryTimer = setTimeout(() => void connect(pin, opts), kickNow ? 0 : retryMs);
+        kickNow = false;
       } else setState('fallback', w);
     } finally {
       opening = null;
@@ -845,9 +1078,14 @@ function watchTokens(orig: typeof fetch): typeof fetch {
         res.ok &&
         (p === '/api/pair/refresh' || p === '/api/pair/claim' || p === '/t/auth/refresh')
       ) {
-        const d = await res.clone().json();
-        const t = d?.access_token ?? d?.accessToken;
-        if (typeof t === 'string' && link) link.auth(t);
+        const b = await res.clone().json();
+        const at = noteToken(b);
+        const t = b?.access_token ?? b?.accessToken;
+        if (typeof t === 'string' && link) {
+          link.auth(t, at);
+          scheduleRenew();
+        }
+      }
       }
     } catch {
       /* not ours to read */
@@ -887,6 +1125,65 @@ function patchBeacon() {
  *  holds the next page's requests until that page's channel is up */
 export function pinSaved(): void {
   if (state === 'off') setState('connecting', 'paired — opening the pinned channel');
+}
+
+// ---- a lost channel the page cannot get back (STUCK_MS above) -------------------------------
+
+const visible = () => typeof document === 'undefined' || document.visibilityState === 'visible';
+
+/** typed words the reload would lose */
+function unsentText(): boolean {
+  if (typeof document === 'undefined') return false;
+  for (const el of Array.from(document.querySelectorAll('textarea, input[type="text"]'))) {
+    if ((el as HTMLTextAreaElement | HTMLInputElement).value.trim()) return true;
+  }
+  return false;
+}
+
+/** the page's way out (tests replace `reload`) */
+export const pinRecovery = {
+  reload: (_why: string) => location.reload(),
+};
+
+function lastReload(): number {
+  try {
+    return Number(JSON.parse(localStorage.getItem(RELOAD_KEY) || '{}').at) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+/** back on screen: a page that lost its channel tries again NOW — the backoff timer it set before
+ *  the phone froze it may still be minutes away */
+function onVisible(pin: Pin) {
+  visibleAt = Date.now();
+  if (state !== 'reconnecting') return;
+  if (!opening) {
+    clearTimeout(retryTimer);
+    retryMs = RETRY_FIRST_MS;
+    void connect(pin);
+  } else if (attemptAbort && Date.now() - attemptAt > KICK_STALE_MS) {
+    // an attempt from the background (its offer behind a frozen network): a fresh one, now
+    kickNow = true;
+    retryMs = RETRY_FIRST_MS;
+    attemptAbort('back on screen: a fresh attempt');
+  }
+}
+
+/** lost for STUCK_MS while on screen: reload once (the owner's own fix, done for them) */
+function checkStuck() {
+  if (state !== 'reconnecting' || !lostAt || !visible()) return;
+  const now = Date.now();
+  if (now - lostAt < STUCK_MS || now - visibleAt < VISIBLE_GRACE_MS) return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+  if (now - lastReload() < RELOAD_EVERY_MS || unsentText()) return;
+  const w = `the pinned channel was lost ${Math.round((now - lostAt) / 1000)} s ago (${why || 'no reason'})`;
+  try {
+    localStorage.setItem(RELOAD_KEY, JSON.stringify({ at: now, why: w }));
+  } catch {
+    /* no storage: the 10 min guard is this page's own then */
+  }
+  pinRecovery.reload(w);
 }
 
 let booted = false;
@@ -1061,15 +1358,28 @@ export function bootPinned(): void {
       /* the worker is gone too */
     }
   });
+  visibleAt = Date.now();
+  // a page this one's self-reload made (checkStuck) HAD the channel: it never falls back to the
+  // trunk's TLS (the box down for minutes must not turn "nothing sent" into "sent via the VPS")
+  if (Date.now() - lastReload() < 60_000) wasPinned = true;
+  try {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') onVisible(pin);
+    });
+  } catch {
+    /* no document (tests): onVisible is driven directly */
+  }
+  setInterval(checkStuck, STUCK_CHECK_MS);
   void connect(pin);
-  // keep the box's peer credential fresh (the bridge severs a lapsed one)
-  setInterval(() => {
-    if (state === 'pinned')
-      void origFetch!('/api/pair/refresh', { method: 'POST' }).then(async (r) => {
-        const t = r.ok ? (await r.json().catch(() => null))?.accessToken : null;
-        if (typeof t === 'string' && link) link.auth(t);
-      });
-  }, REFRESH_EVERY_MS);
+  // keep the box's peer credential fresh (the bridge refuses, then severs, a lapsed one): the
+  // timer scheduleRenew() sets, and a look every RENEW_CHECK_MS in case a clock jumped
+  setInterval(keepFresh, RENEW_CHECK_MS);
+}
+
+/** tests: the page came back on screen (a document fires visibilitychange instead) */
+export function _visibleForTests(): void {
+  const pin = loadPin();
+  if (pin) onVisible(pin);
 }
 
 /** what the pinned peer connection selected (the indicator's detail; tests) */

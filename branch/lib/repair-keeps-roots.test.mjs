@@ -26,7 +26,7 @@ registerHooks({
 const home = mkdtempSync(path.join(tmpdir(), 'repair-keeps-roots-'));
 const stateDir = path.join(home, 'state');
 mkdirSync(stateDir, { recursive: true });
-const stubBin = path.join(home, 'bifrost-net-stub');
+const stubBin = path.join(home, 'trunk-stub');
 writeFileSync(
   stubBin,
   `#!/usr/bin/env node
@@ -45,9 +45,9 @@ const DEVICES = path.join(stateDir, 'devices.json');
 const ROOTS = path.join(stateDir, 'roots.json');
 process.env.BIFROST_DEVICES_FILE = DEVICES;
 process.env.BIFROST_ROOTS_FILE = ROOTS;
-process.env.BIFROST_NET_BIN = stubBin;
+process.env.TRUNK_BIN = stubBin;
 process.env.BIFROST_ROOTLINK_SECRET_FILE = secretFile;
-process.env.BIFROST_WG_PUB_FILE = wgPubHub;
+process.env.TRUNK_WG_PUB_FILE = wgPubHub;
 process.env.BIFROST_AUTH = 'devices';
 process.env.YGG_ROOT_NAME = 'home';
 process.env.OPENCODE_URL = 'http://127.0.0.1:1'; // unreachable: the brain is never asked
@@ -169,25 +169,37 @@ test('a first pairing (no old cookie) hands nothing over', async () => {
 
 test('no instant of the re-pair shows the hub a root whose approver is not live', async () => {
   // a second thread reads the files the way the hub's WireGuard node does every second
-  // (roots.json, then devices.json) as fast as it can, while the phone re-pairs 25 times
+  // (trunk/src/wg.rs Source::read) as fast as it can, while the phone re-pairs 25 times: roots.json,
+  // then devices.json, then roots.json again — a pair counts only if roots.json held still, else it
+  // reads again (3 tries, then the hub keeps its peers for that second). 12-08: a hub that read
+  // roots.json then devices.json, and nothing more, could straddle the repoint → revoke step when
+  // its thread was put off the CPU between the two reads (6 of 10 runs on one busy core).
   const p0 = await pair('Android');
   await joinRoot('watched', p0.id);
   const watcher = new Worker(
     `const { readFileSync } = require('node:fs');
      const { parentPort, workerData: { roots, devices } } = require('node:worker_threads');
-     let stop = false, seen = 0, gaps = [];
+     let stop = false, seen = 0, kept = 0, gaps = [];
      parentPort.on('message', () => { stop = true; });
      (function loop() {
        for (let i = 0; i < 200 && !stop; i++) {
-         let r, d;
-         try { r = JSON.parse(readFileSync(roots, 'utf8')); d = JSON.parse(readFileSync(devices, 'utf8')); }
-         catch { continue; } // a torn read cannot happen (atomic rename), but never count one
-         const rec = r.roots.find((x) => x.id === 'watched');
+         let text, d, held = false;
+         try {
+           text = readFileSync(roots, 'utf8');
+           for (let t = 1; t <= 3 && !held; t++) {
+             d = JSON.parse(readFileSync(devices, 'utf8'));
+             const again = readFileSync(roots, 'utf8');
+             if (again === text) held = true;
+             else text = again;
+           }
+         } catch { continue; } // a torn read cannot happen (atomic rename), but never count one
+         if (!held) { kept++; continue; }
+         const rec = JSON.parse(text).roots.find((x) => x.id === 'watched');
          const dev = d.devices.find((x) => x.id === rec.dev);
          seen++;
          if (!dev || dev.revoked) gaps.push(rec.dev);
        }
-       if (stop) parentPort.postMessage({ seen, gaps }); else setImmediate(loop);
+       if (stop) parentPort.postMessage({ seen, kept, gaps }); else setImmediate(loop);
      })();`,
     { eval: true, workerData: { roots: ROOTS, devices: DEVICES } }
   );
@@ -202,7 +214,7 @@ test('no instant of the re-pair shows the hub a root whose approver is not live'
   assert.deepEqual(
     out.gaps,
     [],
-    `the hub would have dropped the root ${out.gaps.length}× of ${out.seen}`
+    `the hub would have dropped the root ${out.gaps.length}× of ${out.seen} (${out.kept} kept)`
   );
   assert.equal(rootById('watched').dev, p.id);
 });

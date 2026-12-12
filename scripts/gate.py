@@ -337,7 +337,7 @@ def check_exposure():
 
 def check_strays():
     rel = LIVE.resolve() if LIVE.is_symlink() else None
-    pat = re.compile(r"(next-server|next start|agent\.py (start|dev)|/yggdrasil( |$)|bifrost-net |server\.mjs|voice_server)")
+    pat = re.compile(r"(next-server|next start|agent\.py (start|dev)|/yggdrasil( |$)|/trunk |server\.mjs|voice_server)")
     strays = []
     host, host_pid = f"{brain_unit()}.service", unit(brain_unit(), "MainPID")
     for p in pathlib.Path("/proc").iterdir():
@@ -447,7 +447,7 @@ asyncio.run(main())
 # Lab specs gate their own rung, not the live line: they need a lab service live
 # never runs. They run when that service is up, else SKIP loudly (WARN, not FAIL).
 LAB_SPECS = {  # spec title (grep) -> (port the lab service listens on, what it is)
-    "pair → data-channel session": (18080, "dev bifrost-net bridge (v0.8/v0.9 lane)"),
+    "pair → data-channel session": (18080, "dev trunk bridge (v0.8/v0.9 lane)"),
 }
 
 

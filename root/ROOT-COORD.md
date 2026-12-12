@@ -19,7 +19,7 @@ you ⇄ [MAIN] coordinator            the transcript you read: only you + MAIN
 
 - **Agent = what a session is**: role prompt (+ a short one for lite models), tool permissions
   (opencode ruleset, enforced at dispatch), model, thinking level, step cap, fold, `sessions`
-  (manages others), `harness`. Built in: coordinator · lead · build · fix · research · review · marketer.
+  (manages others), `harness`. Built in: coordinator · lead · integrator · build · fix · research · review · marketer.
   `YGG_PROFILES` overlays fields and adds agents. Model and thinking: the agent's default, the
   session's explicit choice wins, stamped at creation (the agent too — the list shows `[BUI]`, `[FIX]`…).
 - **One shared prompt, stored once**: every agent reads the same shared system prompt first — the
@@ -46,7 +46,7 @@ you ⇄ [MAIN] coordinator            the transcript you read: only you + MAIN
   root is a proxy here and real there; the peer digests its own turns and POSTs
   `/tree/report` home; reading or talking to the proxy (tree tools or the phone) forwards.
   `GET /root` describes a root; the door's `[roots]` view lists them so work goes where the
-  hardware fits. Transport-agnostic: tailnet, an SSH line, or the bifrost-net trunk.
+  hardware fits. Transport-agnostic: tailnet, an SSH line, or the yggdrasil trunk.
 - **Harness sessions**: the turn runs `claude -p` / `opencode run` / `codex exec` / `agy`
   non-interactively, resuming the harness's own session (`info.harness.id`).
 

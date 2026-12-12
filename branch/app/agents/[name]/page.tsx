@@ -5,10 +5,11 @@
  *  is the engine its sessions start on (a session can still take another in its own settings).
  *  On the root: description, model + thinking, instructions, tools, steps, manages sessions. On
  *  a harness (Claude Code / Antigravity / opencode / Codex): less — the harness brings its own
- *  tools. Save = PUT (creates a new one); the brain's refusal is said inline. A custom role
- *  deletes in two taps. */
-import { useEffect, useState } from 'react';
+ *  tools. Save = PUT (creates a new one); the brain's refusal is said inline. A role the brain
+ *  calls `removable` (one you made; a built-in but the coordinator and build) deletes in two taps. */
+import { useEffect, useMemo, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
+import OzPicker, { type OzPickItem, OzPickList } from '@/components/app/oz-picker';
 import { LineIcon } from '@/components/line-icon';
 import {
   type AgentDetail,
@@ -18,8 +19,10 @@ import {
   MAX_FALLBACK_CHAIN,
   TOOLS,
   fallbackStepsEqual,
+  noChainLine,
   formatFallbackStep,
   harnessLabel,
+  mergeSaved,
   parseFallbackChain,
 } from '@/lib/agents';
 import {
@@ -28,7 +31,6 @@ import {
   normalizeProvidersResponse,
   normalizeUsageResponse,
   providerForModel,
-  usageTone,
 } from '@/lib/providers';
 
 type Draft = Pick<
@@ -66,6 +68,7 @@ export default function AgentEditor() {
   const [rootModels, setRootModels] = useState<{ id: string; name: string; variants: string[]; providerID: string }[]>([]);
   const [usage, setUsage] = useState<UsageState | null>(null);
   const [addFallbackOpen, setAddFallbackOpen] = useState(false);
+  const [modelPickOpen, setModelPickOpen] = useState(false);
   const [isNew, setIsNew] = useState(false);
   const [err, setErr] = useState('');
   const [refused, setRefused] = useState('');
@@ -184,8 +187,151 @@ export default function AgentEditor() {
     setAddFallbackOpen(false);
   };
 
+  // the model picker's rows — on the root everything the brain serves, the session picker's
+  // way: every provider of the served catalog (base + think entries), then the providers only
+  // GET /provider knows (a Mac's models with no /api/models row); elsewhere the harness's own
+  // list with its labels. Keying stays as-is: yggdrasil/zai bare, every other provider
+  // prefixed, variants -think-<v> suffixed.
+  const modelItems: OzPickItem[] = useMemo(() => {
+    const cur = draft?.model || 'default';
+    let items: OzPickItem[] = [];
+    if (h === 'root' && rootModels.length > 0) {
+      const seenProviders = new Set<string>();
+      for (const m of rootModels) {
+        const baseKey =
+          m.providerID === 'yggdrasil' || m.providerID === 'zai' ? m.id : `${m.providerID}/${m.id}`;
+        const p = providers.find((x) => x.id === m.providerID);
+        const unreachable = p?.reachable === false;
+        const sub =
+          [p?.lan && 'LAN', p?.noQuota && 'no quota', unreachable && 'unreachable']
+            .filter(Boolean)
+            .join(' · ') || undefined;
+        items.push({ key: baseKey, label: baseKey, sub, disabled: unreachable });
+        for (const v of m.variants)
+          items.push({
+            key: `${baseKey}-think-${v}`,
+            label: `${baseKey}-think-${v}`,
+            sub,
+            disabled: unreachable,
+          });
+        seenProviders.add(m.providerID);
+      }
+      // providers with no served-catalog row at all: their plain model ids
+      for (const p of providers) {
+        if (seenProviders.has(p.id)) continue;
+        const sub =
+          [p.lan && 'LAN', p.noQuota && 'no quota', p.reachable === false && 'unreachable']
+            .filter(Boolean)
+            .join(' · ') || undefined;
+        for (const id of p.models)
+          items.push({
+            key: `${p.id}/${id}`,
+            label: `${p.id}/${id}`,
+            sub,
+            disabled: p.reachable === false,
+          });
+      }
+    } else {
+      const list = byHarness[h] || models;
+      items = list.map((id) => ({ key: id, label: id, sub: labels[h]?.[id] }));
+    }
+    // 'default' and a stale saved model stay selectable (the old select's extra <option>)
+    if (!items.some((it) => it.key === cur)) items.unshift({ key: cur, label: cur });
+    return items.map((it) => ({ ...it, active: it.key === cur }));
+  }, [draft?.model, h, rootModels, providers, byHarness, models, labels]);
+
+  // the add-fallback rows: the root's served catalog first (provider tags as dim subs), then
+  // each harness's own models; every key maps to the FallbackStep its pick adds
+  const { items: fallbackItems, stepByKey: fallbackStepByKey } = useMemo(() => {
+    const stepByKey = new Map<string, FallbackStep>();
+    const items: OzPickItem[] = [];
+    const seenProviders = new Set<string>();
+    if (rootModels.length > 0) {
+      for (const m of rootModels) {
+        const pid = m.providerID;
+        const p = providers.find((x) => x.id === pid);
+        const isDefaultEnv = pid === 'yggdrasil' || pid === 'zai';
+        const ids = [m.id, ...m.variants.map((v) => `${m.id}-think-${v}`)];
+
+        for (const id of ids) {
+          const lvl =
+            id === m.id ? null : m.variants.find((v) => id === `${m.id}-think-${v}`) || null;
+          const stepModel = isDefaultEnv ? id : `${pid}/${id}`;
+          const sub =
+            [
+              p?.lan && 'LAN',
+              p?.noQuota && 'no quota',
+              p?.reachable === false && 'unreachable',
+              isDefaultEnv && usage?.byEngine.root?.pct != null
+                ? `${usage.byEngine.root.pct}%`
+                : '',
+            ]
+              .filter(Boolean)
+              .join(' · ') || undefined;
+          stepByKey.set(stepModel, { engine: 'root', model: stepModel });
+          items.push({
+            key: stepModel,
+            label: `root · ${p?.name || pid} / ${lvl ? `${m.id} (think ${lvl})` : m.name || m.id}`,
+            sub,
+            disabled:
+              draft?.fallback.some((s) => s.engine === 'root' && s.model === stepModel) ||
+              p?.reachable === false,
+          });
+        }
+        seenProviders.add(pid);
+      }
+      // providers with no served-catalog row at all: their plain model ids as extra rows
+      for (const p of providers) {
+        if (seenProviders.has(p.id)) continue;
+        const sub =
+          [p.lan && 'LAN', p.noQuota && 'no quota', p.reachable === false && 'unreachable']
+            .filter(Boolean)
+            .join(' · ') || undefined;
+        for (const id of p.models) {
+          stepByKey.set(`${p.id}/${id}`, { engine: 'root', model: `${p.id}/${id}` });
+          items.push({
+            key: `${p.id}/${id}`,
+            label: `root · ${p.name || p.id} / ${id}`,
+            sub,
+            disabled:
+              draft?.fallback.some((s) => s.engine === 'root' && s.model === `${p.id}/${id}`) ||
+              p.reachable === false,
+          });
+        }
+      }
+    } else if (models.length > 0) {
+      for (const m of models) {
+        stepByKey.set(m, { engine: 'root', model: m });
+        items.push({
+          key: m,
+          label: `root / ${m}`,
+          disabled: draft?.fallback.some((s) => s.engine === 'root' && s.model === m),
+        });
+      }
+    }
+    for (const eng of ['antigravity', 'claude', 'opencode', 'codex'] as const) {
+      const list = (byHarness[eng] || []).filter((m) => m !== 'default');
+      const choices = list.length > 0 ? list : ['default'];
+      for (const m of choices) {
+        const modelVal = m === 'default' ? null : m;
+        const key = `${eng}/${m}`;
+        stepByKey.set(key, { engine: eng, model: modelVal });
+        items.push({
+          key,
+          label: `${harnessLabel(eng)} / ${m}`,
+          sub: usage?.byEngine[eng]?.pct != null ? `${usage.byEngine[eng].pct}%` : undefined,
+          disabled: draft?.fallback.some((s) => s.engine === eng && (s.model || null) === modelVal),
+        });
+      }
+    }
+    return { items, stepByKey };
+  }, [draft?.fallback, rootModels, providers, byHarness, models, usage]);
+
   async function save() {
     if (!draft) return;
+    // the draft this save was made from — edits made while the answer is in the air are
+    // `cur` values that differ from `base`, and mergeSaved keeps them (owner 12-11)
+    const base = draft;
     const moved = isNew || draft.harness !== (detail?.harness || 'root');
     const body: Record<string, unknown> = moved ? { harness: draft.harness } : {};
     for (const f of FIELDS) {
@@ -213,13 +359,21 @@ export default function AgentEditor() {
         setRefused(d.error || `save failed (${r.status})`);
         return;
       }
-      setDetail(d);
-      setDraft(draftOf(d));
-      setModels(d.models || models);
-      setSaved(true);
-      if (isNew) {
-        setIsNew(false);
-        router.replace(`/agents/${name}`);
+      // a save answer never clobbers the screen: edits made while it was in the air (a tool
+      // tick during a model save) survive it, and a late answer never paints a role the
+      // user has already navigated to (owner 12-11: tools cleared after a model change)
+      const wrote = Object.keys(body);
+      const stillHere = window.location.pathname === `/agents/${encodeURIComponent(name)}`;
+      if (stillHere) {
+        setDetail(d);
+        const fresh = draftOf(d);
+        setDraft((cur) => (cur ? mergeSaved(cur, fresh, wrote, base) : cur));
+        setModels(d.models || models);
+        setSaved(true);
+        if (isNew) {
+          setIsNew(false);
+          router.replace(`/agents/${name}`);
+        }
       }
     } finally {
       setSaving(false);
@@ -348,7 +502,10 @@ export default function AgentEditor() {
                   </ul>
                 ) : (
                   <p className="note pt-3!" data-testid="fallback-empty">
-                    none set — automatic fallback
+                    {detail &&
+                    fallbackStepsEqual(draft.fallback, parseFallbackChain(detail.fallback))
+                      ? noChainLine(detail.fallback, detail.fallback_effective)
+                      : 'automatic fallback'}
                   </p>
                 )}
 
@@ -367,140 +524,11 @@ export default function AgentEditor() {
 
                     {addFallbackOpen && (
                       <div className="mt-2.5 flex flex-col gap-2" data-testid="fallback-picker">
-                        {/* Root providers grouped by provider (GET /provider, or root models fallback on 404) */}
-                        {rootModels.length > 0 ? (
-                          // the root's served catalog, provider by provider: each base model with
-                          // its think levels (the session picker's own pattern — never a local list)
-                          Object.entries(
-                            rootModels.reduce<Record<string, { id: string; name: string; variants: string[]; providerID: string }[]>>((g, m) => {
-                              (g[m.providerID] ||= []).push(m);
-                              return g;
-                            }, {})
-                          ).map(([pid, ms]) => {
-                            const p = providers.find((x) => x.id === pid);
-                            const isDefaultEnv = pid === 'yggdrasil' || pid === 'zai';
-                            const zaiPct = isDefaultEnv ? usage?.byEngine.root?.pct : null;
-                            return (
-                              <div
-                                key={pid}
-                                className="oz-pgrp"
-                                data-testid={`fallback-group-${pid}`}
-                              >
-                                <div className="oz-pl">
-                                  <span>root · {p?.name || pid}</span>
-                                  {p?.lan && <span className="oz-ptag">LAN</span>}
-                                  {p?.noQuota && <span className="oz-ptag">no quota</span>}
-                                  {p?.reachable === true && (
-                                    <span className="oz-ptag ok">reachable</span>
-                                  )}
-                                  {p?.reachable === false && (
-                                    <span className="oz-ptag bad">unreachable</span>
-                                  )}
-                                  {zaiPct != null && (
-                                    <span className={`oz-ptag ${usageTone(zaiPct)}`}>{zaiPct}%</span>
-                                  )}
-                                </div>
-                                <div className="oz-chips">
-                                  {ms.flatMap((m) => {
-                                    // the base id, then its think entries — the catalog names
-                                    // them "glm-5.3 (think high)"; the id carries the level
-                                    const ids = [m.id, ...m.variants.map((v) => `${m.id}-think-${v}`)];
-                                    return ids.map((id) => {
-                                      const stepModel = isDefaultEnv ? id : `${pid}/${id}`;
-                                      const already = draft.fallback.some(
-                                        (s) => s.engine === 'root' && s.model === stepModel
-                                      );
-                                      const lvl = id === m.id ? null : m.variants.find((v) => id === `${m.id}-think-${v}`) || null;
-                                      return (
-                                        <button
-                                          key={`${pid}/${id}`}
-                                          type="button"
-                                          disabled={already || p?.reachable === false}
-                                          onClick={() =>
-                                            addFallbackStep({ engine: 'root', model: stepModel })
-                                          }
-                                        >
-                                          {id === m.id ? m.name || m.id : `${m.id} (think ${lvl})`}
-                                          {p?.lan && <small>LAN</small>}
-                                          {p?.reachable === false && <small>unreachable</small>}
-                                        </button>
-                                      );
-                                    });
-                                  })}
-                                </div>
-                              </div>
-                            );
-                          })
-                        ) : models.length > 0 ? (
-                          <div className="oz-pgrp" data-testid="fallback-group-root">
-                            <div className="oz-pl">
-                              <span>root</span>
-                              {usage?.byEngine.root?.pct != null && (
-                                <span className={`oz-ptag ${usageTone(usage.byEngine.root.pct)}`}>
-                                  {usage.byEngine.root.pct}%
-                                </span>
-                              )}
-                            </div>
-                            <div className="oz-chips">
-                              {models.map((m) => {
-                                const already = draft.fallback.some(
-                                  (s) => s.engine === 'root' && s.model === m
-                                );
-                                return (
-                                  <button
-                                    key={m}
-                                    type="button"
-                                    disabled={already}
-                                    onClick={() => addFallbackStep({ engine: 'root', model: m })}
-                                  >
-                                    root <em>{m}</em>
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        ) : null}
-
-                        {/* Harness groups (Antigravity, Claude Code, opencode, Codex) */}
-                        {(['antigravity', 'claude', 'opencode', 'codex'] as const).map((eng) => {
-                          const list = (byHarness[eng] || []).filter((m) => m !== 'default');
-                          const choices = list.length > 0 ? list : ['default'];
-                          const engPct = usage?.byEngine[eng]?.pct;
-                          return (
-                            <div
-                              key={eng}
-                              className="oz-pgrp"
-                              data-testid={`fallback-group-${eng}`}
-                            >
-                              <div className="oz-pl">
-                                <span>{harnessLabel(eng)}</span>
-                                {engPct != null && (
-                                  <span className={`oz-ptag ${usageTone(engPct)}`}>{engPct}%</span>
-                                )}
-                              </div>
-                              <div className="oz-chips">
-                                {choices.map((m) => {
-                                  const modelVal = m === 'default' ? null : m;
-                                  const already = draft.fallback.some(
-                                    (s) => s.engine === eng && (s.model || null) === modelVal
-                                  );
-                                  return (
-                                    <button
-                                      key={`${eng}/${m}`}
-                                      type="button"
-                                      disabled={already}
-                                      onClick={() =>
-                                        addFallbackStep({ engine: eng, model: modelVal })
-                                      }
-                                    >
-                                      {harnessLabel(eng)} <em>{m}</em>
-                                    </button>
-                                  );
-                                })}
-                              </div>
-                            </div>
-                          );
-                        })}
+                        <OzPickList
+                          items={fallbackItems}
+                          onPick={(it) => addFallbackStep(fallbackStepByKey.get(it.key)!)}
+                          empty="nothing to add — no models served"
+                        />
                       </div>
                     )}
                   </div>
@@ -532,69 +560,19 @@ export default function AgentEditor() {
           {shows('model') && (
             <section className="oz-blk">
               <h2>model</h2>
-              {(() => {
-                // a picker, never free text: the models this harness actually offers — on the
-                // root the served catalog (base + think entries, same source as the fallback picker)
-                const list =
-                  h === 'root' && rootModels.length > 0
-                    ? rootModels.flatMap((m) =>
-                        m.providerID === 'yggdrasil' || m.providerID === 'zai'
-                          ? [m.id, ...m.variants.map((v) => `${m.id}-think-${v}`)]
-                          : [`${m.providerID}/${m.id}`, ...m.variants.map((v) => `${m.providerID}/${m.id}-think-${v}`)]
-                      )
-                    : byHarness[h] || models;
-                const cur = draft.model || 'default';
-                return list.length <= 8 ? (
-                  <div className="oz-chips">
-                    {list.map((m) => (
-                      <button
-                        key={m}
-                        aria-pressed={cur === m}
-                        disabled={!can('model')}
-                        onClick={() => set({ model: m === 'default' ? null : m })}
-                      >
-                        {m}
-                      </button>
-                    ))}
-                  </div>
-                ) : (
-                  <div>
-                    <select
-                      value={list.includes(cur) ? cur : ''}
-                      disabled={!can('model')}
-                      onChange={(e) =>
-                        set({ model: e.target.value === 'default' ? null : e.target.value || null })
-                      }
-                      aria-label="model"
-                      className="oz-field"
-                    >
-                      {!list.includes(cur) && <option value="">{cur}</option>}
-                      {/* opencode ids are provider/model: grouped by provider */}
-                      {Object.entries(
-                        list.reduce<Record<string, string[]>>((g, m) => {
-                          const k = m.includes('/') ? m.split('/')[0] : '';
-                          (g[k] ||= []).push(m);
-                          return g;
-                        }, {})
-                      ).map(([g, ms]) => {
-                        const opts = ms.map((m) => (
-                          <option key={m} value={m}>
-                            {g ? m.slice(g.length + 1) : m}
-                            {labels[h]?.[m] ? ` — ${labels[h][m]}` : ''}
-                          </option>
-                        ));
-                        return g ? (
-                          <optgroup key={g} label={g}>
-                            {opts}
-                          </optgroup>
-                        ) : (
-                          opts
-                        );
-                      })}
-                    </select>
-                  </div>
-                );
-              })()}
+              <OzPicker
+                value={draft.model || 'default'}
+                open={modelPickOpen}
+                onToggle={() => setModelPickOpen((o) => !o)}
+                items={modelItems}
+                onPick={(it) => {
+                  set({ model: it.key === 'default' ? null : it.key });
+                  setModelPickOpen(false);
+                }}
+                disabled={!can('model')}
+                ariaLabel="model"
+                testId="model-pick"
+              />
               {shows('variant') && (
                 <>
                   <div className="oz-chips pt-0">
@@ -725,7 +703,7 @@ export default function AgentEditor() {
             {saved && <p className="text-[11px] text-[var(--oz-success)]">saved</p>}
           </div>
 
-          {detail && !detail.builtin && !isNew && (
+          {detail && (detail.removable ?? !detail.builtin) && !isNew && (
             <section className="oz-blk danger">
               <h2>role</h2>
               <div>

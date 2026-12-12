@@ -4,7 +4,8 @@
 #   one from before PUT /root/theme, OLD_BIN) — lab and old run their own MAIN
 #   (YGG_ROOT_MAIN=1, YGG_HOME_ROOT=home), all static peers of home, one peer token →
 #   this tree's app (next start, BIFROST_AUTH=devices, one seeded device; roots.json names lab
-#   and old as joined roots) → Playwright at 360 px with touch: branch/e2e/root-home-layout.spec.ts.
+#   and old as joined roots) → Playwright at 360 px with touch: branch/e2e/root-home-layout.spec.ts
+#   and branch/e2e/root-world-prepaint.spec.ts (a computer's world from the first frame).
 # Needs: root/target/release/yggdrasil and branch/.next (npm run build) of this tree.
 #   OLD_BIN=<an older yggdrasil>   default: the 20261123-2004-2044afb1 release's, when it is there;
 #                                  without one the rig has no "old" and the spec skips its steps.

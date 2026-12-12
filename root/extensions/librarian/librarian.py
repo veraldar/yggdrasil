@@ -10,7 +10,11 @@ served through the extension interface (yggdrasil src/ext.rs), all scope "self":
   recent(minutes)                      what happened lately: every session that changed, its agent,
                                        status, headline and keywords
   remember(topic, fact)                keep a fact for later (a decision, a preference, a path)
-  recall(topic)                        the facts kept for a topic, newest first
+  recall(topic)                        the facts kept for a topic, newest first, each with its #id;
+                                       superseded and forgotten ones are not shown
+  supersede(id, by)                    fact #id is out of date: fact #by replaces it
+  forget(id)                           fact #id was wrong: it is not recalled any more
+                                       (both keep the row, marked, for the record)
 
 Run:   python3 librarian.py --root http://127.0.0.1:4101 --port 4310 --db librarian.db \
            [--artifacts DIR] [--poll 20] [--seed seed.json]
@@ -51,7 +55,7 @@ MANIFEST = {
              "limit": {"type": "integer", "description": "max hits (default 8)"},
              "since_minutes": {"type": "integer", "description": "only what was said in the last N minutes"},
              # the brain handles it (ext.rs fan-out): the librarian never sees `roots`
-             "roots": {"type": "string", "description": "\"all\" = also search the other computers in the tree"}},
+             "roots": {"type": "string", "description": "\"all\" = also search the other roots in the tree"}},
              "required": ["query"]}},
         {"name": "recent", "scope": "self",
          "description": "What happened lately: every session that changed in the last N minutes with its agent, status, headline and keywords.",
@@ -62,9 +66,18 @@ MANIFEST = {
          "parameters": {"type": "object", "properties": {
              "topic": {"type": "string"}, "fact": {"type": "string"}}, "required": ["topic", "fact"]}},
         {"name": "recall", "scope": "self",
-         "description": "The facts kept for a topic (or containing the words), newest first.",
+         "description": "The facts kept for a topic (or containing the words), newest first, each with its #id. Facts superseded or forgotten are not shown.",
          "parameters": {"type": "object", "properties": {
              "topic": {"type": "string"}}, "required": ["topic"]}},
+        {"name": "supersede", "scope": "self",
+         "description": "A kept fact is out of date: fact `id` is replaced by the newer fact `by` (remember the new one first; both are #ids from recall). recall stops showing the old one.",
+         "parameters": {"type": "object", "properties": {
+             "id": {"type": "integer", "description": "the out-of-date fact's #id"},
+             "by": {"type": "integer", "description": "the #id of the fact that replaces it"}}, "required": ["id", "by"]}},
+        {"name": "forget", "scope": "self",
+         "description": "A kept fact was wrong and nothing replaces it: recall stops showing fact `id` (kept, marked, for the record).",
+         "parameters": {"type": "object", "properties": {
+             "id": {"type": "integer", "description": "the wrong fact's #id"}}, "required": ["id"]}},
     ],
 }
 
@@ -87,10 +100,33 @@ def keywords(text, n=6):
     return [w for w, _ in Counter(w for w in words if w not in STOP).most_common(n)]
 
 
+def who_spoke(m):
+    """Who wrote a stored message, as a search hit names it (RV, eval 12-08). The record's role said
+    `user` for anything sent INTO a session, so MAIN's own "SLICE 1: GO. Build it." stored in the
+    lead's record came back as `(user, …)` and MAIN quoted it to the owner as "your own message".
+    A session's send carries `meta.from` (title, and root when it came from another one); a wake or
+    an automation is `inbox`; the owner's own message carries the app's key, the voice modality or
+    the owner mark; anything else is `no sender` — never `user`."""
+    mi = m.get("info") or {}
+    if mi.get("role") == "assistant":
+        return "assistant"
+    meta = mi.get("meta") or {}
+    frm = meta.get("from")
+    if isinstance(frm, dict) and (frm.get("title") or frm.get("session")):
+        who = f'from "{frm.get("title") or frm.get("session")}"'
+        return who + (f" on root {frm['root']}" if frm.get("root") else "")
+    if meta.get("auto") or meta.get("internal") or meta.get("async"):
+        return "inbox"
+    if meta.get("key") or meta.get("person") == "owner" or mi.get("modality") == "voice":
+        return "owner"
+    return "no sender"
+
+
 class Library:
     def __init__(self, path):
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.lock = threading.Lock()
+        self.failing = {}  # session id -> the error its messages answered last pass (said once)
         with self.lock:
             self.db.executescript("""
                 CREATE VIRTUAL TABLE IF NOT EXISTS docs USING fts5(
@@ -101,6 +137,18 @@ class Library:
                 CREATE TABLE IF NOT EXISTS facts(id INTEGER PRIMARY KEY, topic TEXT, fact TEXT,
                     ts INTEGER, session TEXT);
             """)
+            # RM (eval 12-06): a fact can be replaced or withdrawn — `remember` only added rows, so
+            # "NEVER run scripts" (facts 235, 239) still led recall after the owner's yes (241)
+            cols = {r[1] for r in self.db.execute("PRAGMA table_info(facts)")}
+            if "superseded_by" not in cols:
+                self.db.execute("ALTER TABLE facts ADD COLUMN superseded_by INTEGER")
+            if "forgotten" not in cols:
+                self.db.execute("ALTER TABLE facts ADD COLUMN forgotten INTEGER")
+            # RV (eval 12-08): rows indexed before who_spoke say `user` for every sender — index
+            # every session again once (the next pass re-reads them)
+            if self.db.execute("SELECT 1 FROM docs WHERE kind='user' LIMIT 1").fetchone():
+                self.db.execute("DELETE FROM seen WHERE key LIKE 's:%'")
+            self.db.commit()
 
     # ── indexing ──────────────────────────────────────────────────────────────────────────────
     def changed(self, key, mark):
@@ -124,7 +172,7 @@ class Library:
                     parts.append(f"[tool {p.get('tool')}] {key[:300]}")
             body = "\n".join(parts).strip()
             if body:
-                rows.append((body, title, mi.get("id", ""), sid, mi.get("role", ""), int((mi.get("time") or {}).get("created") or 0)))
+                rows.append((body, title, mi.get("id", ""), sid, who_spoke(m), int((mi.get("time") or {}).get("created") or 0)))
                 words.append(body)
         cardtext = " · ".join(str(card[k]) for k in ("topic", "brief", "headline", "summary", "needs") if card.get(k))
         if cardtext:
@@ -137,6 +185,13 @@ class Library:
                 sid, title, info.get("agent") or "", card.get("status") or "", card.get("headline") or "",
                 updated, ", ".join(keywords("\n".join(words)))))
             self.db.execute("INSERT OR REPLACE INTO seen VALUES(?,?)", (f"s:{sid}", updated))
+
+    def settle_unlabelled(self):
+        """After a full pass every session that could be read carries who_spoke labels; a `user` row
+        left belongs to a session no longer listed or not readable — no message says who wrote it,
+        so it says `no sender`. This ends the RV backfill: the next start finds no `user` row."""
+        with self.lock, self.db:
+            self.db.execute("UPDATE docs SET kind='no sender' WHERE kind='user'")
 
     def put_artifact(self, name, text, mtime):
         with self.lock, self.db:
@@ -178,7 +233,7 @@ class Library:
                 "SELECT id, title, agent, status, headline, updated, keywords FROM sessions WHERE updated >= ? "
                 "ORDER BY updated DESC LIMIT 40", (now_ms() - minutes * 60_000,)).fetchall()
             said = dict(self.db.execute(
-                "SELECT session, count(*) FROM docs WHERE kind IN ('user','assistant') AND CAST(ts AS INTEGER) >= ? "
+                "SELECT session, count(*) FROM docs WHERE kind NOT IN ('card','artifact') AND CAST(ts AS INTEGER) >= ? "
                 "GROUP BY session", (now_ms() - minutes * 60_000,)).fetchall())
         if not rows:
             return f"nothing changed in the last {minutes} minutes"
@@ -193,17 +248,52 @@ class Library:
         if not topic or not fact:
             return "need a topic and a fact"
         with self.lock, self.db:
-            self.db.execute("INSERT INTO facts(topic,fact,ts,session) VALUES(?,?,?,?)", (topic, fact, now_ms(), session))
-        return f"kept under {topic!r}"
+            cur = self.db.execute("INSERT INTO facts(topic,fact,ts,session) VALUES(?,?,?,?)", (topic, fact, now_ms(), session))
+        return f"kept under {topic!r} as #{cur.lastrowid}"
 
     def recall(self, topic):
         t = f"%{(topic or '').strip()}%"
         with self.lock:
-            rows = self.db.execute("SELECT topic, fact, ts FROM facts WHERE topic LIKE ? OR fact LIKE ? "
-                                   "ORDER BY ts DESC LIMIT 20", (t, t)).fetchall()
+            rows = self.db.execute("SELECT id, topic, fact, ts FROM facts WHERE (topic LIKE ? OR fact LIKE ?) "
+                                   "AND superseded_by IS NULL AND forgotten IS NULL ORDER BY ts DESC LIMIT 20", (t, t)).fetchall()
+            hidden = self.db.execute("SELECT count(*) FROM facts WHERE (topic LIKE ? OR fact LIKE ?) "
+                                     "AND (superseded_by IS NOT NULL OR forgotten IS NOT NULL)", (t, t)).fetchone()[0]
+        note = f"\n({hidden} older fact(s) superseded or forgotten — not shown)" if hidden else ""
         if not rows:
-            return f"no facts kept for {topic!r} — try search for what was said about it"
-        return "\n".join(f"- [{tp}] {fact} ({ago(ts)})" for tp, fact, ts in rows)
+            return f"no facts kept for {topic!r} — try search for what was said about it" + note
+        return "\n".join(f"- #{i} [{tp}] {fact} ({ago(ts)})" for i, tp, fact, ts in rows) + note
+
+    def _fact(self, fid):
+        return self.db.execute("SELECT id, superseded_by, forgotten FROM facts WHERE id=?", (fid,)).fetchone()
+
+    def supersede(self, fid, by):
+        try:
+            fid, by = int(fid), int(by)
+        except (TypeError, ValueError):
+            return "need two fact #ids: id (out of date) and by (the newer one)"
+        if fid == by:
+            return "a fact cannot replace itself"
+        with self.lock, self.db:
+            old, new = self._fact(fid), self._fact(by)
+            if not old:
+                return f"no fact #{fid}"
+            if not new:
+                return f"no fact #{by} — remember the newer fact first, then supersede with its #id"
+            if new[1] is not None or new[2] is not None:
+                return f"fact #{by} is itself superseded or forgotten — pick the current one"
+            self.db.execute("UPDATE facts SET superseded_by=? WHERE id=?", (by, fid))
+        return f"#{fid} superseded by #{by}: recall shows #{by} only"
+
+    def forget(self, fid):
+        try:
+            fid = int(fid)
+        except (TypeError, ValueError):
+            return "need the wrong fact's #id"
+        with self.lock, self.db:
+            if not self._fact(fid):
+                return f"no fact #{fid}"
+            self.db.execute("UPDATE facts SET forgotten=? WHERE id=?", (now_ms(), fid))
+        return f"#{fid} forgotten: recall no longer shows it (kept, marked, for the record)"
 
     def seed(self, path):
         """Past memory for simulations: {"facts": [{topic, fact, days_ago}], "docs": [{title, body, days_ago}]}."""
@@ -225,13 +315,27 @@ def fetch(url, timeout=15):
 
 
 def index_once(lib, root, artifacts=None):
-    """One pass: every session whose update mark moved, every artifact whose mtime moved."""
+    """One pass: every session whose update mark moved, every artifact whose mtime moved. A session
+    whose messages cannot be read (live 12-08: two joined-root proxies answer 502) is skipped, said
+    once, and tried again next pass — it used to end the whole pass, every 20 s, for days."""
     n = 0
     for info in fetch(f"{root}/session"):
+        sid = info["id"]
         mark = int((info.get("time") or {}).get("updated") or 0)
-        if lib.changed(f"s:{info['id']}", mark):
-            lib.put_session(info, fetch(f"{root}/session/{info['id']}/message?internal=1", 30))
-            n += 1
+        if not lib.changed(f"s:{sid}", mark):
+            continue
+        try:
+            lib.put_session(info, fetch(f"{root}/session/{sid}/message?internal=1", 30))
+        except Exception as e:  # noqa: BLE001 — one session never stops the pass
+            err = str(e)
+            if lib.failing.get(sid) != err:
+                print(f"skipped {sid} ({info.get('title') or '?'}): {err} — tried again each pass", flush=True)
+            lib.failing[sid] = err
+            continue
+        if lib.failing.pop(sid, None) is not None:
+            print(f"{sid} reads again: indexed", flush=True)
+        n += 1
+    lib.settle_unlabelled()
     if artifacts and os.path.isdir(artifacts):
         for name in os.listdir(artifacts):
             p = os.path.join(artifacts, name)
@@ -294,6 +398,10 @@ def handler_for(lib):
                     out = lib.remember(a.get("topic", ""), a.get("fact", ""), body.get("session", ""))
                 elif tool == "recall":
                     out = lib.recall(a.get("topic", ""))
+                elif tool == "supersede":
+                    out = lib.supersede(a.get("id"), a.get("by"))
+                elif tool == "forget":
+                    out = lib.forget(a.get("id"))
                 else:
                     return self.send(200, {"error": f"no tool {tool}"})
                 self.send(200, {"output": out})

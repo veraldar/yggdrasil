@@ -190,6 +190,9 @@ test('home: API-made nesting (no cards) renders, swipe deletes the whole family'
 
 test('MAIN: a route tag links to its session; the child shows its card line', async ({ page }) => {
   await page.goto('/session/main?id=ses_t2emain');
+  // MAIN's artifacts key sits in the header row, the list button closed (owner 12-03)
+  await expect(page.getByTestId('head-more')).toHaveCount(0);
+  await expect(page.locator('header.oz-head').getByTestId('artifacts-key')).toBeVisible();
   const link = page.locator('a[data-route]', { hasText: 'Static recipe site' });
   await expect(link).toHaveCount(1); // the one in `code` stays code
   await expect(link).toHaveAttribute('href', '/session/static-recipe-site?id=ses_t2erecipesite');
@@ -200,10 +203,12 @@ test('MAIN: a route tag links to its session; the child shows its card line', as
   await expect(
     page.locator('[data-streamdown="inline-code"]', { hasText: '→ Static recipe site' })
   ).toBeVisible();
+  await page.getByTestId('head-toggle').tap();
   await expect(page.getByTestId('session-card')).toHaveCount(0); // MAIN: nothing new
 
   await link.tap();
   await expect(page).toHaveURL(/\/session\/static-recipe-site\?id=ses_t2erecipesite$/);
+  await page.getByTestId('head-toggle').tap();
   const card = page.getByTestId('session-card');
   await expect(card).toContainText('lead · glm-5.3-flash · working');
   await expect(card).toHaveAttribute('aria-expanded', 'false');
@@ -212,8 +217,32 @@ test('MAIN: a route tag links to its session; the child shows its card line', as
   await expect(card).toContainText('a last pass over the shared stylesheet and a link check');
 });
 
+test('session header: calm by default — no root chip, no card, no artifacts key; the list button opens and closes them', async ({
+  page,
+}) => {
+  await page.goto('/session/recipe-photos?id=ses_t2erecipephotos');
+  await expect(page.locator('header.oz-head')).toBeVisible();
+  const toggle = page.getByTestId('head-toggle');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByTestId('session-root-tag')).toHaveCount(0);
+  await expect(page.getByTestId('session-card')).toHaveCount(0);
+  await expect(page.getByTestId('head-more')).toHaveCount(0);
+  await expect(page.getByTestId('artifacts-key')).toHaveCount(0); // a home session has none (only MAIN / other roots)
+  await toggle.tap();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.getByTestId('session-card')).toBeVisible();
+  await expect(page.getByTestId('head-more')).toBeVisible();
+  await expect(page.getByTestId('session-root-tag')).toHaveCount(0);
+  // 360 px: the header fits, nothing scrolls sideways
+  const w = await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
+  expect(w).toBe(true);
+  await toggle.tap();
+  await expect(page.getByTestId('session-card')).toHaveCount(0);
+});
+
 test('child page: a blocked card asks its question under the header', async ({ page }) => {
   await page.goto('/session/recipe-photos?id=ses_t2erecipephotos');
+  await page.getByTestId('head-toggle').tap();
   const card = page.getByTestId('session-card');
   await expect(card).toContainText('research · glm-5.3-flash · blocked');
   await expect(card).toContainText('asks: Which photo licence is OK — CC-BY or only CC0?');
@@ -318,6 +347,7 @@ for (const [theme, name] of [
     await page.waitForTimeout(600);
     await page.screenshot({ path: `${dir}/root-coord-pwa-home-${name}.png` });
     await page.goto(`${base}/session/static-recipe-site?id=ses_t2erecipesite`);
+    await page.getByTestId('head-toggle').tap();
     await page.getByTestId('session-card').tap();
     await page.waitForTimeout(600);
     await page.screenshot({ path: `${dir}/root-coord-pwa-child-${name}.png` });

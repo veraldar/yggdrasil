@@ -5,7 +5,13 @@ import { OC } from './brain';
 
 /** Inline chat artifact previews (html, md, text) each carry a small,
  *  thumb-sized top-right corner button at 360px that opens the artifact URL
- *  in a new browser tab — matching the artifacts list page's corner button. */
+ *  full screen — matching the artifacts list page's corner button — in the
+ *  app's OWN window, back returning to the chat: never a new tab (owner 12-02:
+ *  on the phone a new tab is a browsing context without the app's cookies, and
+ *  the tap read {"error":"device token required"} — e2e/artifact-tap.spec.ts).
+ *  Seeds with "reply verbatim:" — a real model reads it the same, and the mock
+ *  (root/mock/mock_upstream.py) returns the whole line (its "reply with
+ *  exactly:" keeps one word). */
 test.use({
   viewport: { width: 360, height: 780 },
   deviceScaleFactor: 3,
@@ -40,7 +46,7 @@ async function seedSessionWithReply(title: string, replyText: string): Promise<s
   const msg = await fetch(`${OC}/session/${id}/message`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ parts: [{ type: 'text', text: `reply with exactly: ${replyText}` }] }),
+    body: JSON.stringify({ parts: [{ type: 'text', text: `reply verbatim: ${replyText}` }] }),
   });
   expect(msg.ok, `seed message → ${msg.status}`).toBe(true);
   return `/session/${title}?id=${id}`;
@@ -74,7 +80,7 @@ async function assertTopRightThumbButton(page: Page, preview: Locator, btn: Loca
   expect(overflow).toBeLessThanOrEqual(1);
 }
 
-test('html inline preview at 360px: corner button visible and opens artifact in new tab', async ({
+test('html inline preview at 360px: corner button visible and opens artifact in place', async ({
   page,
 }) => {
   const name = `e2e-inline-${Date.now().toString(36)}.html`;
@@ -95,25 +101,23 @@ test('html inline preview at 360px: corner button visible and opens artifact in 
   const iframe = preview.locator('iframe');
   await expect(iframe).toHaveAttribute('src', `/api/artifact/${name}`);
 
-  const openBtn = preview.getByRole('link', { name: `open ${name} in new tab` });
+  const openBtn = preview.getByRole('link', { name: `open ${name}`, exact: true });
   await assertTopRightThumbButton(page, preview, openBtn);
   await expect(openBtn).toHaveAttribute('href', `/api/artifact/${name}`);
-  await expect(openBtn).toHaveAttribute('target', '_blank');
-  await expect(openBtn).toHaveAttribute('rel', /noopener/);
+  await expect(openBtn).not.toHaveAttribute('target');
 
   await page.screenshot({ path: 'test-results/artifact-preview-html-360.png' });
 
-  const [popup] = await Promise.all([page.waitForEvent('popup'), openBtn.click()]);
-  await popup.waitForLoadState();
-  await expect(popup).toHaveURL(new RegExp(`/api/artifact/${name}$`));
-  await expect(popup.locator('#inline-html')).toHaveText('Inline HTML Artifact');
-  await popup.close();
+  await openBtn.click();
+  await expect(page).toHaveURL(new RegExp(`/api/artifact/${name}$`));
+  await expect(page.locator('#inline-html')).toHaveText('Inline HTML Artifact');
+  await page.goBack();
 
-  // Original chat tab stays on the session
+  // back is the chat again
   await expect(page).toHaveURL(/\/session\//);
 });
 
-test('md inline preview at 360px: scrolls, keeps top-right button visible, opens rendered page in new tab', async ({
+test('md inline preview at 360px: scrolls, keeps top-right button visible, opens rendered page in place', async ({
   page,
 }) => {
   const name = `e2e-very-long-inline-markdown-artifact-name-${Date.now().toString(36)}.md`;
@@ -143,10 +147,10 @@ test('md inline preview at 360px: scrolls, keeps top-right button visible, opens
   }));
   expect(scrollMetrics.scrollHeight).toBeGreaterThan(scrollMetrics.clientHeight);
 
-  const openBtn = preview.getByRole('link', { name: `open ${name} in new tab` });
+  const openBtn = preview.getByRole('link', { name: `open ${name}`, exact: true });
   await assertTopRightThumbButton(page, preview, openBtn);
   await expect(openBtn).toHaveAttribute('href', `/api/artifact/${name}`);
-  await expect(openBtn).toHaveAttribute('target', '_blank');
+  await expect(openBtn).not.toHaveAttribute('target');
 
   // Scroll the inline preview down — top-right button stays visible and pinned
   await scroller.evaluate((el) => {
@@ -155,15 +159,14 @@ test('md inline preview at 360px: scrolls, keeps top-right button visible, opens
   await expect(openBtn).toBeVisible();
   await page.screenshot({ path: 'test-results/artifact-preview-md-360.png' });
 
-  const [popup] = await Promise.all([page.waitForEvent('popup'), openBtn.click()]);
-  await popup.waitForLoadState();
-  await expect(popup).toHaveURL(new RegExp(`/api/artifact/${name}$`));
-  await expect(popup.getByRole('heading', { name: 'Inline Markdown Report' })).toBeVisible();
-  await popup.close();
+  await openBtn.click();
+  await expect(page).toHaveURL(new RegExp(`/api/artifact/${name}$`));
+  await expect(page.getByRole('heading', { name: 'Inline Markdown Report' })).toBeVisible();
+  await page.goBack();
   await expect(page).toHaveURL(/\/session\//);
 });
 
-test('text inline preview at 360px: corner button visible and opens artifact in new tab', async ({
+test('text inline preview at 360px: corner button visible and opens artifact in place', async ({
   page,
 }) => {
   const name = `e2e-inline-log-${Date.now().toString(36)}.txt`;
@@ -188,17 +191,16 @@ test('text inline preview at 360px: corner button visible and opens artifact in 
   }));
   expect(scrollMetrics.scrollHeight).toBeGreaterThan(scrollMetrics.clientHeight);
 
-  const openBtn = preview.getByRole('link', { name: `open ${name} in new tab` });
+  const openBtn = preview.getByRole('link', { name: `open ${name}`, exact: true });
   await assertTopRightThumbButton(page, preview, openBtn);
   await expect(openBtn).toHaveAttribute('href', `/api/artifact/${name}`);
-  await expect(openBtn).toHaveAttribute('target', '_blank');
+  await expect(openBtn).not.toHaveAttribute('target');
 
   await page.screenshot({ path: 'test-results/artifact-preview-txt-360.png' });
 
-  const [popup] = await Promise.all([page.waitForEvent('popup'), openBtn.click()]);
-  await popup.waitForLoadState();
-  await expect(popup).toHaveURL(new RegExp(`/api/artifact/${name}$`));
-  await expect(popup.getByText('line 60: build output')).toBeVisible();
-  await popup.close();
+  await openBtn.click();
+  await expect(page).toHaveURL(new RegExp(`/api/artifact/${name}$`));
+  await expect(page.getByText('line 60: build output')).toBeVisible();
+  await page.goBack();
   await expect(page).toHaveURL(/\/session\//);
 });

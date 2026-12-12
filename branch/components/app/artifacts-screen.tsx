@@ -32,7 +32,8 @@ import {
   markSeen,
   seenInit,
 } from '@/lib/artifact-read';
-import { type ThumbTicket, thumbQueue } from '@/lib/thumb-queue';
+import { openLabel } from '@/lib/artifact-refs';
+import { useQueuedMount } from '@/lib/use-queued-mount';
 import { useCopyLink } from '@/lib/copy-link';
 import { useRootWorld } from '@/lib/worlds';
 
@@ -125,9 +126,22 @@ function Viewer({ file, src }: { file: Entry; src: string }) {
   if (kind === 'audio') {
     return <audio controls src={src} className="w-full" preload="metadata" />;
   }
+  if (kind === 'video') {
+    // a film plays here (it fell to the text path: "loading…" for ever — owner 12-02, "so do other artifacts")
+    return (
+      <video
+        controls
+        playsInline
+        preload="metadata"
+        src={src}
+        className="max-h-[calc(100dvh-10rem)] w-full border border-[var(--oz-border)]"
+      />
+    );
+  }
   if (kind === 'pdf') {
     return (
-      <a href={src} target="_blank" rel="noreferrer" className="oz-chip text-[var(--oz-info)]">
+      // in this window: a new tab on the phone holds none of the app's cookies (owner 12-02)
+      <a href={src} className="oz-chip text-[var(--oz-info)]">
         <LineIcon name="artifact" size={13} />
         {file.name} — tap to view
       </a>
@@ -163,55 +177,7 @@ function Viewer({ file, src }: { file: Entry; src: string }) {
  *  sandbox="allow-same-origin" keeps scripts off while letting sw.js carry the
  *  load over the pinned channel end-to-end. */
 function HtmlThumb({ name, src }: { name: string; src: string }) {
-  const hostRef = useRef<HTMLDivElement | null>(null);
-  const ticketRef = useRef<ThumbTicket | null>(null);
-  const grantedRef = useRef(false);
-  const [mounted, setMounted] = useState(false);
-
-  useEffect(() => {
-    if (mounted) return;
-    const el = hostRef.current;
-    const enqueue = () => {
-      if (ticketRef.current || grantedRef.current) return;
-      ticketRef.current = thumbQueue.request(() => {
-        grantedRef.current = true;
-        setMounted(true);
-      });
-    };
-    const dequeue = () => {
-      if (!ticketRef.current || grantedRef.current) return;
-      ticketRef.current.cancel();
-      ticketRef.current = null;
-    };
-    if (!el || typeof IntersectionObserver === 'undefined') {
-      enqueue();
-      return dequeue;
-    }
-    const io = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((e) => e.isIntersecting)) enqueue();
-        else dequeue();
-      },
-      { rootMargin: '120px 0px' }
-    );
-    io.observe(el);
-    return () => {
-      io.disconnect();
-      dequeue();
-    };
-  }, [mounted]);
-
-  useEffect(() => {
-    return () => {
-      ticketRef.current?.cancel();
-      ticketRef.current = null;
-    };
-  }, []);
-
-  const finish = () => {
-    ticketRef.current?.done();
-    ticketRef.current = null;
-  };
+  const { hostRef, mounted, finish } = useQueuedMount<HTMLDivElement>();
 
   return (
     <div
@@ -248,9 +214,13 @@ function RootWorld({ root }: { root: string }) {
 }
 
 function Gallery({ root }: { root: string }) {
-  // opened from MAIN's header key (`?from=main`): back returns there, not to the home screen
-  const [fromMain, setFromMain] = useState(false);
-  useEffect(() => setFromMain(new URLSearchParams(window.location.search).get('from') === 'main'), []);
+  // opened from a session header's key (`?from=main`, `?from=<a session's slug>` — a session on
+  // another root, 12-01): back returns to that session, not to the home screen or the root's page
+  const [fromSession, setFromSession] = useState('');
+  useEffect(() => {
+    const f = new URLSearchParams(window.location.search).get('from') || '';
+    setFromSession(/^[a-z0-9_-]{1,60}$/.test(f) ? f : '');
+  }, []);
   const homeHref = useHomeHref();
   const router = useRouter();
   const cacheKey = root ? `${CACHE_KEY}:${root}` : CACHE_KEY;
@@ -344,7 +314,11 @@ function Gallery({ root }: { root: string }) {
     if (kindOf(f.name) === 'html') window.location.assign(srcOf(f.name));
     else setOpen(f);
   };
-  const backHref = root ? `/roots/${encodeURIComponent(root)}` : fromMain ? '/session/main' : homeHref;
+  const backHref = fromSession
+    ? `/session/${fromSession}`
+    : root
+      ? `/roots/${encodeURIComponent(root)}`
+      : homeHref;
   const seen = forRoot(there, files);
   const unread = countUnseen(seen);
   const isHtml = (f: Entry) => kindOf(f.name) === 'html';
@@ -453,16 +427,17 @@ function Gallery({ root }: { root: string }) {
                   <SourceTag f={f} />
                 </div>
               </button>
-              {/* tap = here; corner keys = new tab, copy link. Sibling overlays —
-                  nested buttons are invalid and break the tap */}
+              {/* tap = here; corner keys = the file itself full screen (this window — a new tab
+                  on the phone holds none of the app's cookies, owner 12-02), copy link. Sibling
+                  overlays — nested buttons are invalid and break the tap */}
               <div className="absolute top-1.5 right-1.5 z-10 flex gap-1">
                 <button
                   onClick={() => {
                     markSeen(seenName(f.name), f.mtime);
                     touch();
-                    window.open(srcOf(f.name), '_blank', 'noopener');
+                    window.location.assign(srcOf(f.name));
                   }}
-                  aria-label={`open ${f.name} in new tab`}
+                  aria-label={openLabel(f.name)}
                   className="oz-k sm text-[var(--oz-text)]"
                 >
                   <LineIcon name="external" size={12} />

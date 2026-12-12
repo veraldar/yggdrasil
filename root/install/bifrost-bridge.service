@@ -1,8 +1,8 @@
-# bifrost bridge — pairing identity + P2P transport (bifrost-net), systemd user unit.
+# bifrost bridge — pairing identity + P2P transport (trunk), systemd user unit.
 # install.sh fills in the @…@ paths. Its config (@CONF@/bridge.toml, mode 600) holds
 # the node's private key; tokens_file is the SAME devices.json the app writes.
 [Unit]
-Description=bifrost bridge — pairing identity + P2P transport (bifrost-net)
+Description=bifrost bridge — pairing identity + P2P transport (trunk)
 After=network-online.target
 Wants=network-online.target
 
@@ -10,7 +10,7 @@ Wants=network-online.target
 Type=exec
 WorkingDirectory=@STATE@
 Environment=BIFROST_DEVICES_FILE=@STATE@/devices.json
-ExecStart=@BIN@/bifrost-net bridge -c @CONF@/bridge.toml
+ExecStart=@BIN@/trunk bridge -c @CONF@/bridge.toml
 Restart=on-failure
 RestartSec=3
 UMask=0077

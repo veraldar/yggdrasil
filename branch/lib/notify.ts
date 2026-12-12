@@ -64,7 +64,7 @@ function urlBase64ToUint8Array(b64: string): Uint8Array<ArrayBuffer> {
 async function subscribePush(): Promise<void> {
   try {
     if (!('serviceWorker' in navigator) || !('PushManager' in window)) return;
-    const reg = await navigator.serviceWorker.register('/sw.js');
+    const reg = await navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' });
     const r = await fetch('/api/push', { signal: AbortSignal.timeout(10_000) });
     if (!r.ok) return;
     const { publicKey } = await r.json();
@@ -92,7 +92,9 @@ async function subscribePush(): Promise<void> {
 export async function notifyReply(slug: string): Promise<void> {
   if (typeof window === 'undefined' || !('Notification' in window)) return;
   if (Notification.permission !== 'granted') return;
-  const d = (await fetch(`/api/notify?slug=${encodeURIComponent(slug)}&notice=1`, { cache: 'no-store' })
+  const d = (await fetch(`/api/notify?slug=${encodeURIComponent(slug)}&notice=1`, {
+    cache: 'no-store',
+  })
     .then((r) => r.json())
     .catch(() => null)) as { on?: boolean; notice?: { title: string; body: string } } | null;
   if (d?.on !== true) return;

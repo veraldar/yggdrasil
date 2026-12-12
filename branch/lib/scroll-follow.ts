@@ -31,6 +31,16 @@ export function lastKey(list: Keyed[]): string {
   return m ? m.id || `${m.role || ''}-${m.time}` : '';
 }
 
+/** a message arrived at the end since the previous poll (`prevTail` = that poll's lastKey) — by
+ *  key, never by count: a poll returns at most `limit` messages, so on a session longer than the
+ *  window the count never grows (11-30: MAIN at ~1950 messages, window 60 — a hands-free "over"
+ *  the voice agent committed never armed "working…", a backgrounded reply never notified). The
+ *  first poll of a page (no previous tail) is never an arrival. */
+export function arrivedAtTail(prevTail: string, list: Keyed[]): boolean {
+  const t = lastKey(list);
+  return !!prevTail && !!t && t !== prevTail;
+}
+
 /** the reader's place: a message id and where its top sits below the scroller's top (px) */
 export type Anchor = { id: string; y: number };
 

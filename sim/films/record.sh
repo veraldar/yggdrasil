@@ -3,7 +3,7 @@
 #   sim/films/record.sh                 → ~/.cache/p5-films/<date-time>/{talk,tree,file}.{mp4,webm,jpg} + -sheet.jpg
 #   FILMS_ONLY=talk sim/films/record.sh    one film
 # The world is sim/trunk-rtc-e2e.sh --scenario films (private namespaces: nothing live is touched).
-# Needs what that rig needs: this tree's root/target/release/yggdrasil, trunk/target/release/bifrost-net,
+# Needs what that rig needs: this tree's root/target/release/yggdrasil, trunk/target/release/trunk,
 # branch built (npm run build), ~/.cache/trunk-rtc (sim/trunk-rtc/setup.sh), ffmpeg.
 # Exit 0 = every film recorded AND passed cut.py's checks. Then look at each <name>-sheet.jpg by eye.
 set -euo pipefail

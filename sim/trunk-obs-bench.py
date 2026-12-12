@@ -5,7 +5,7 @@ ap's CPU time. Loopback only, its own processes (killed by PID).   trunk-obs-ben
 import hashlib, json, os, random, socket, ssl, statistics, subprocess, sys, tempfile, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HERE = os.path.dirname(os.path.abspath(__file__))
-BIN = os.environ.get("BIN") or os.path.join(HERE, "..", "trunk", "target", "release", "bifrost-net")
+BIN = os.environ.get("BIN") or os.path.join(HERE, "..", "trunk", "target", "release", "trunk")
 N = int(sys.argv[1]) if len(sys.argv) > 1 else 1500
 ROUNDS = int(sys.argv[2]) if len(sys.argv) > 2 else 3
 

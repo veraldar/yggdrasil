@@ -9,6 +9,12 @@ agents) untouched. Loopback only.
 
     speech_gate.py --upstream http://<speech-server>/v1 --port 4180 [--dump DIR]
 
+--pcm-door MODEL: the upstream has no /audio/speech_stream (a plain speaches, e.g. this box's own on
+:8000 — so a sim never queues behind the Mac the live voice speaks with): a speech_stream ask is
+sent as /audio/speech {response_format: pcm, stream: true} on MODEL (a Kokoro), its voice kept when
+it is a Kokoro voice (French: ff_siwis), and answered as the Mac door answers: raw int16 PCM with
+X-Sample-Rate 24000.
+
 --dump DIR: every transcription the agents ask for is kept — the audio segment exactly as the box's
 STT received it (NNNN.wav) and its answer (NNNN.json): a lost word is then either in the audio
 (the voice path cut it) or in the answer (the STT engine dropped it).
@@ -17,7 +23,18 @@ import argparse, http.server, itertools, json, os, socketserver, sys, threading,
 
 LOCK = threading.Lock()
 DUMP = None
+PCM_DOOR = None
 SEQ = itertools.count(1)
+
+
+def pcm_ask(body):
+    """a speech_stream body (the app's) as a speaches /audio/speech body (raw PCM, streamed)"""
+    j = json.loads(body or b"{}")
+    fr = str(j.get("lang_code") or "").lower().startswith("f")
+    v = str(j.get("voice") or "")
+    voice = "ff_siwis" if fr else (v if v[:3] in ("af_", "am_", "bf_", "bm_") else "af_heart")
+    return json.dumps({"model": PCM_DOOR, "voice": voice, "input": j.get("input", ""), "response_format": "pcm",
+                       "stream": True, "speed": j.get("speed", 1.0)}).encode()
 
 
 def dump_stt(body, ctype, answer, ms):
@@ -53,6 +70,9 @@ class H(http.server.BaseHTTPRequestHandler):
         url = self.upstream + self.path  # the upstream's origin + the same path
         hdr = {k: v for k, v in self.headers.items() if k.lower() not in ("host", "content-length", "connection")}
         stream = path.startswith("/audio/speech_stream")
+        if stream and PCM_DOOR:
+            body = pcm_ask(body)
+            url = self.upstream + "/v1/audio/speech"
         t_req = time.time()
         if stream:
             t = time.time()
@@ -70,6 +90,8 @@ class H(http.server.BaseHTTPRequestHandler):
             for k, v in up.headers.items():
                 if k.lower() not in ("transfer-encoding", "connection", "content-length"):
                     self.send_header(k, v)
+            if stream and PCM_DOOR:
+                self.send_header("X-Sample-Rate", "24000")
             self.send_header("transfer-encoding", "chunked")
             self.end_headers()
             stt = DUMP and path.startswith("/audio/transcriptions")
@@ -107,7 +129,9 @@ if __name__ == "__main__":
     ap.add_argument("--upstream", required=True)
     ap.add_argument("--port", type=int, required=True)
     ap.add_argument("--dump")
+    ap.add_argument("--pcm-door")
     a = ap.parse_args()
+    PCM_DOOR = a.pcm_door
     if a.dump:
         os.makedirs(a.dump, exist_ok=True)
         DUMP = a.dump

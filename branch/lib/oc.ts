@@ -32,14 +32,22 @@ export async function ocFetch(path: string, init?: RequestInit) {
   if (!r.ok) {
     // the brain says why ({error}): kept on the error for whoever shows it (a failed run's reason,
     // e.g. "Antigravity is not signed in"); the message stays the same for everything else
-    const why = await r
-      .json()
-      .then((d) => {
-        const e = (d as { error?: unknown } | null)?.error;
-        return typeof e === 'string' ? e : '';
-      })
-      .catch(() => '');
-    throw Object.assign(new Error(`opencode ${r.status} on ${path}`), { brainError: why });
+    const d = (await r.json().catch(() => null)) as {
+      error?: unknown;
+      draining?: unknown;
+      retry_after?: unknown;
+    } | null;
+    const why = typeof d?.error === 'string' ? d.error : '';
+    // "brain", never "opencode": OC is the root brain (:4101) — 11-23 a deploy's drain read
+    // "opencode 503" and was taken for MAIN being wired to the opencode engine.
+    // status/draining/retryAfter: the brain's C5 drain (503 {draining, retry_after}) is a wait,
+    // not a failure — forward() holds the turn through it
+    throw Object.assign(new Error(`brain ${r.status} on ${path}`), {
+      brainError: why,
+      status: r.status,
+      draining: r.status === 503 && d?.draining === true,
+      retryAfter: Number(d?.retry_after) || 0,
+    });
   }
   // 204s (v2 switch endpoints) have no body — null, not a JSON parse error
   const text = await r.text();

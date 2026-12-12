@@ -11,128 +11,80 @@
  *  that from becoming a spawn/validate token spiral (user req 10-01): one
  *  ask max, anything-but-APPROVE leaves the patch uncommitted, and a fix
  *  session never validates another fix session. */
-
 import { useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { slugify } from '@/lib/slug';
 import { diagDump } from '@/lib/diag';
+import { type ErrorDetail, fixJob, sendFix } from '@/lib/fixit-client';
+import { slugify } from '@/lib/slug';
+import { type OutboxJob } from '@/lib/wire';
 
-type FixCfg = { id?: string; title?: string };
+const WAITS = 'the bug report waits for the connection — it goes out by itself';
+
+export type { ErrorDetail };
 
 export function ErrorBox({
   error,
   onDismiss,
   slug,
+  detail,
+  parentId,
 }: {
   error: string;
   onDismiss: () => void;
   slug?: string;
+  detail?: ErrorDetail | null;
+  /** the errored session's id, as the page holds it (no network call before the report is
+   *  safe in the outbox) */
+  parentId?: string;
 }) {
   const router = useRouter();
   const reportingRef = useRef(false);
-  const [phase, setPhase] = useState<'idle' | 'sending' | Error>('idle');
+  /** this error's one report: a second tap sends THE SAME job again (same key, same session) */
+  const jobRef = useRef<OutboxJob | null>(null);
+  const [phase, setPhase] = useState<'idle' | 'sending' | 'waiting' | Error>('idle');
 
   async function fixWithSession() {
     if (reportingRef.current) return;
     reportingRef.current = true;
     setPhase('sending');
     try {
-      // the errored session: who rules on the fix (its id + title)
-      const cfg: FixCfg | null = slug
-        ? await fetch(`/api/session/${slug}`, { cache: 'no-store' })
-            .then((r) => (r.ok ? r.json() : null))
-            .catch(() => null)
-        : null;
-      const report = [
-        'A frontend error occurred in the voice PWA — context below. You are in',
-        'charge of this fix session; the workflow after the context is a suggestion,',
-        'adapt it if your judgment says otherwise.',
-        '',
-        `error: ${error}`,
-        `page: ${location.pathname}${location.search}`,
-        ...(slug
-          ? [
-              `parent session (the one the error happened in): slug ${slug}, title`,
-              `"${cfg?.title || slug}"${cfg?.id ? `, opencode id ${cfg.id}` : ''}.`,
-              'It knows what it was doing when the error hit — it rules on your fix.',
-            ]
-          : []),
-        `time: ${new Date().toISOString()}`,
-        `ua: ${navigator.userAgent}`,
-        '',
-        'recent diagnostics (last events):',
-        diagDump().split('\n').slice(-12).join('\n'),
-        '',
-        'Suggested flow: find the root cause in ~/Work/bifrost/branch, fix it, and',
-        'verify with `cd branch && npx playwright test`. Then get the commit decision',
-        'from the PARENT session, agent to agent. The user is NOT part of this:',
-        "they pressed 'fix this' and moved on — never wait on them, never ask",
-        'them to review a diff.',
-        ...(cfg?.id
-          ? [
-              '',
-              'Ask the parent with ONE blocking call — it returns the parent\'s reply:',
-              `  curl -s --max-time 600 -X POST http://127.0.0.1:4096/session/${cfg.id}/message \\`,
-              "    -H 'Content-Type: application/json' \\",
-              '    -d \'{"parts":[{"type":"text","text":"<root cause + summary of the',
-              '    diff + test evidence +: Reply APPROVE or REJECT with a one-line',
-              "    reason. Do not edit code, do not spawn fix sessions.'\">}]}'",
-            ]
-          : []),
-        '',
-        'Hard loop-guards — breaking these burns tokens in a spawn/validate spiral:',
-        '- Ask the parent AT MOST ONCE. One message in, one verdict out.',
-        '- Only an explicit APPROVE commits or pushes. REJECT, a vague reply, a',
-        '  timeout or an error all mean the same thing: do NOT commit, do NOT',
-        '  re-ask, do NOT spawn anything — leave the patch uncommitted (git diff',
-        '  is the record) and write up root cause + patch + evidence here.',
-        ...(cfg?.title
-          ? [
-              `- If the parent's title starts with 'fix' it is itself a spawned fix`,
-              '  session: never ask it to validate — stop at the uncommitted patch',
-              '  and report.',
-            ]
-          : []),
-        ...(cfg?.id
-          ? []
-          : [
-              '- No parent session is known: leave the fix uncommitted and report',
-              '  it here — never commit without a ruling.',
-            ]),
-        '- On APPROVE: stage only the files you changed (parallel sessions may',
-        '  hold unrelated dirty files — docs/claims.md + git status tell you),',
-        '  commit with a req-linked message, push to GitHub. If push fails,',
-        '  propose the fix as a GitHub issue (`gh issue create` in',
-        '~/Work/bifrost) with the error, root cause, patch and test evidence,',
-        'so the dev team can land it.',
-      ].join('\n');
-      const name = `fix ${slug || location.pathname} ${new Date().toLocaleTimeString()}`;
-      const cr = await fetch('/api/session', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name }),
+      // the report is in the outbox BEFORE any request (11-29 10:01: the page reloaded 3 s after
+      // the tap and everything still in its memory was gone): built from what the page holds,
+      // written to localStorage in this same tick
+      if (!jobRef.current) jobRef.current = buildJob();
+      const r = await sendFix(jobRef.current, {
+        untilMs: 10 * 60_000,
+        onWait: () => setPhase('waiting'),
       });
-      const s = await cr.json();
-      if (!s.id) throw new Error(s.error || 'session create failed');
-      // the fix agent, on its own default model (switching stamps it)
-      await fetch(`/api/session/${slugify(s.title)}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ agent: 'fix' }),
-      });
-      const pr = await fetch(`/api/session/${slugify(s.title)}/messages`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: report, async: true }),
-        signal: AbortSignal.timeout(30_000),
-      });
-      if (!pr.ok) throw new Error(`prompt failed (${pr.status})`);
-      router.push(`/session/${slugify(s.title)}?id=${s.id}`);
+      const s = (await r.json().catch(() => null)) as {
+        id?: string;
+        title?: string;
+        error?: string;
+      } | null;
+      if (!r.ok || !s?.id) {
+        throw new Error(r.status >= 500 ? WAITS : s?.error || `bug report failed (${r.status})`);
+      }
+      router.push(`/session/${slugify(s.title || '')}?id=${s.id}`);
     } catch (e) {
-      setPhase(e instanceof Error ? e : new Error(String(e)));
+      setPhase(
+        e instanceof TypeError ? new Error(WAITS) : e instanceof Error ? e : new Error(String(e))
+      );
     } finally {
       reportingRef.current = false;
     }
+  }
+
+  function buildJob(): OutboxJob {
+    return fixJob({
+      error,
+      detail,
+      slug,
+      // the errored session: who rules on the fix — its id as the page holds it (or the url's)
+      parentId: parentId || new URLSearchParams(location.search).get('id') || '',
+      page: `${location.pathname}${location.search}`,
+      ua: navigator.userAgent,
+      diag: diagDump(),
+    });
   }
 
   return (
@@ -143,10 +95,12 @@ export function ErrorBox({
     >
       {phase === 'sending'
         ? 'sending bug report…'
-        : phase instanceof Error
-          ? `bug report failed: ${phase.message} — `
-          : ''}
-      {phase !== 'sending' && (
+        : phase === 'waiting'
+          ? 'bug report waits for the connection…'
+          : phase instanceof Error
+            ? `bug report failed: ${phase.message} — `
+            : ''}
+      {phase !== 'sending' && phase !== 'waiting' && (
         <>
           {error}{' '}
           <button onClick={() => void fixWithSession()} className="underline">

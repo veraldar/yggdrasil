@@ -13,7 +13,7 @@
  *  computer cannot take says so in one line, never a bare error: a computer whose brain is
  *  older than the setting reads "<name> needs an update for this" (lib/root-outdated), and the
  *  pick goes back to what it was. */
-import { use, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { use, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTheme } from 'next-themes';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -185,10 +185,12 @@ function RootSettings({ rootId }: { rootId: string }) {
   // the home root is always here; another computer is on once it says so
   const reachable = isHome ? true : (settings?.reachable ?? false);
 
-  // this computer's own world: only one picked for it (paint cache first, server always wins);
-  // null = none picked → the page wears the app's world. Home's world IS the app's.
-  const [world, setWorld] = useState<WorldId | null>(null);
-  useEffect(() => {
+  // this computer's own world: only one picked for it (paint cache first — the server's word at
+  // load, seeded by app/roots/[root]/layout.tsx — server always wins); null = none picked → the
+  // page wears the app's world. Home's world IS the app's. undefined until the first layout
+  // effect: the pre-paint's world stays (lib/worlds.ts useScopedTheme)
+  const [world, setWorld] = useState<WorldId | null | undefined>(undefined);
+  useLayoutEffect(() => {
     setWorld(isHome ? null : cachedRootTheme(rootId));
   }, [rootId, isHome]);
   useScopedTheme(world);
@@ -265,7 +267,7 @@ function RootSettings({ rootId }: { rootId: string }) {
   // home: the app's world (as /settings does); another computer: its own world
   const pickWorld = async (next: WorldId) => {
     if (!reachable || busy) return;
-    const prev = world;
+    const prev = world ?? null;
     const prevApp = appTheme;
     if (isHome) setHomeTheme(next);
     else {
@@ -537,7 +539,7 @@ function RootSettings({ rootId }: { rootId: string }) {
 
       {/* world (saved for that computer) */}
       <section className={`oz-blk ${reachable ? '' : 'oz-gone'}`} data-testid="root-world-block">
-        <h2>world</h2>
+        <h2>theme</h2>
         <WorldPicker current={current} disabled={!reachable} onPick={(w) => void pickWorld(w)} />
       </section>
 
@@ -738,7 +740,7 @@ function RootSettings({ rootId }: { rootId: string }) {
 
       {/* this computer */}
       <section className="oz-blk" data-testid="root-info-block">
-        <h2>this computer</h2>
+        <h2>this host</h2>
         <ul className="oz-kv">
           <li>
             <span>state</span>

@@ -1,0 +1,20 @@
+# The PRIVATE LiveKit of root-switch-app-e2e.sh — never the live one (deploy/livekit.yaml: :7880/:7881,
+# udp 50000-50100) and not visibility-e2e.sh's (:17880): loopback only, its own ports and a test-only
+# key, so nothing live can be dispatched into it and both rigs can run side by side.
+port: 17980
+bind_addresses:
+  - 127.0.0.1
+rtc:
+  tcp_port: 17981
+  port_range_start: 18000
+  port_range_end: 18020
+  use_external_ip: false
+  enable_loopback_candidate: true
+  node_ip: 127.0.0.1
+  ips:
+    includes:
+      - 127.0.0.1/32
+keys:
+  rskey: rs-rig-secret-0123456789abcdef0123456789
+logging:
+  level: warn

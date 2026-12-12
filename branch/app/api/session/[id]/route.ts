@@ -4,6 +4,7 @@ import { brainDefault } from '@/lib/brain-default';
 import { OC, ocFetch, resolveId } from '@/lib/oc';
 import { bustCache } from '@/lib/oc-cache';
 import { purgeQueue } from '@/lib/oc-queue';
+import { remoteDefault } from '@/lib/session-root';
 import { slugify } from '@/lib/slug';
 import { MAIN_SLUG } from '@/lib/tree-first';
 
@@ -79,6 +80,10 @@ type BrainSession = {
   model?: { id?: string; modelID?: string; providerID: string } | null;
   harness?: { kind?: string | null; id?: string | null; attached?: boolean } | null;
   card?: { root?: string | null; kind?: string | null } | null;
+  /** a session on another root: which one and its id there */
+  remote?: { root?: string | null } | null;
+  /** what effectively runs it, as the brain says on every row (the card's served pair) */
+  runs?: { engine?: string | null; model?: string | null } | null;
   instructions?: unknown;
   agent_was?: unknown;
 };
@@ -86,13 +91,20 @@ type BrainSession = {
 async function summary(s: BrainSession) {
   const raw = s.model ? s.model.id || s.model.modelID : null;
   const model = raw && s.model ? await modelRef(s.model.providerID, raw) : null;
-  const d = model ? null : await brainDefault();
+  // the computer this session lives on (null = this home root); a session there has no model of
+  // its own here: what THAT root says runs it, never home's default (12-08 loki read home's glm)
+  const root =
+    typeof s.card?.root === 'string' && s.card.root
+      ? s.card.root
+      : typeof s.remote?.root === 'string' && s.remote.root
+        ? s.remote.root
+        : null;
+  const d = model ? null : root ? remoteDefault(s) : await brainDefault();
   return {
     id: s.id,
     title: s.title || s.id,
     agent: s.agent || null,
-    // the computer this session lives on (null = this home root)
-    root: typeof s.card?.root === 'string' && s.card.root ? s.card.root : null,
+    root,
     // the step cap of this session's turns; null = none (the default)
     steps: typeof s.steps === 'number' && s.steps > 0 ? s.steps : null,
     model,

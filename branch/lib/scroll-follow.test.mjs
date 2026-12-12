@@ -58,3 +58,21 @@ test('the shift puts the anchor back where it sat', () => {
   assert.equal(anchorShift(a, 300), 214); // something grew above: scroll down
   assert.equal(anchorShift(a, null), 0); // the message left the window: leave the view alone
 });
+
+// SESSION-VISIBILITY 11-30: the poll's "something new arrived" test was `fresh.length >
+// seen` — but a poll returns at most `limit` (60) messages, so on MAIN (~1950) the count never
+// grows: the hands-free "over" the voice agent committed never armed "working…" (15:28:22,
+// 15:30:36, 15:33:06 — no [busy] arm in the phone diag) and a backgrounded reply never notified.
+test('arrivedAtTail: a new message in a FULL window is an arrival (count stays 60)', async () => {
+  const { arrivedAtTail, lastKey } = await import('./scroll-follow.ts');
+  const win = (from) =>
+    Array.from({ length: 60 }, (_, i) => ({ id: `m${from + i}`, time: 1000 + from + i, role: 'assistant' }));
+  const before = win(0);
+  const after = win(1); // one arrived, the oldest slid out: same length
+  after[59] = { id: 'm60', time: 1060, role: 'user' };
+  assert.equal(after.length, before.length);
+  assert.equal(arrivedAtTail(lastKey(before), after), true);
+  assert.equal(arrivedAtTail(lastKey(after), after), false, 'the same poll again: nothing new');
+  assert.equal(arrivedAtTail('', after), false, 'the first poll of a page is never an arrival');
+  assert.equal(arrivedAtTail(lastKey(before), []), false);
+});

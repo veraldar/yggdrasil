@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# bifrost-net M1 verification — one command, one verifiable output.
+# trunk M1 verification — one command, one verifiable output.
 # Slices: config/keys, mesh service (timers+rekey+chaos), webrtc relay
 # (signaling+cross-forward), serve boot. Refuses to lie: exits non-zero on any FAIL.
 set -uo pipefail
@@ -9,9 +9,9 @@ PASS=0; TOTAL=0
 ok()   { echo "  [PASS] $1"; PASS=$((PASS+1)); }
 fail() { echo "  [FAIL] $1"; }
 
-echo "== bifrost-net M1 =="
+echo "== trunk M1 =="
 cargo build --release -q || { echo "build failed"; exit 1; }
-BIN=./target/release/bifrost-net
+BIN=./target/release/trunk
 
 # 1. config + keys
 TOTAL=$((TOTAL+1))
@@ -20,7 +20,7 @@ PRIV=$(echo "$KP" | grep private | sed 's/.*"\(.*\)"/\1/')
 PUB=$(echo "$KP" | grep public | sed 's/.*"\(.*\)".*/\1/')
 TMP=$(mktemp -d)
 MPORT=$((21000 + RANDOM % 18000))
-sed -e "s|REPLACE_WITH_bifrost-net_keygen_OUTPUT|$PRIV|" -e "s|REPLACE_WITH_PEER_PUBLIC_KEY|$PUB|" \
+sed -e "s|REPLACE_WITH_trunk_keygen_OUTPUT|$PRIV|" -e "s|REPLACE_WITH_PEER_PUBLIC_KEY|$PUB|" \
   -e "s|0.0.0.0:51820|127.0.0.1:$MPORT|" \
   config.example.toml > "$TMP/cfg.toml"
 if "$BIN" check -c "$TMP/cfg.toml" | grep -q "VALID" && \

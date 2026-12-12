@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# bifrost-net M0 verification — one command, one verifiable output.
+# trunk M0 verification — one command, one verifiable output.
 # Refuses to lie: a FAIL or a missing line exits non-zero.
 set -euo pipefail
 cd "$(dirname "$0")"
 
-echo "== bifrost-net M0 =="
+echo "== trunk M0 =="
 cargo build --release
 
-OUT="$(./target/release/bifrost-net selftest m0)"
+OUT="$(./target/release/trunk selftest m0)"
 echo "$OUT"
 
 echo "$OUT" | grep -q "M0.1 PASS" || { echo "VERIFY: FAIL (mesh)"; exit 1; }

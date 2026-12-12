@@ -409,6 +409,9 @@ struct Source {
     follows_hub: bool,
     /// a joined node: the hub's last directory (when it came, the roots in it, its version)
     directory: Dir,
+    /// tests: the app writing between the hub's first read of roots.json and its devices read
+    #[cfg(test)]
+    between: Option<Box<dyn FnMut() + Send>>,
     /// trunk v1: trunk-state.json and the key its directory must be signed with
     trunk: Option<TrunkSource>,
 }
@@ -550,7 +553,33 @@ impl Source {
             }
             return (addr, peers);
         };
-        let Ok(text) = std::fs::read_to_string(&path) else { return (addr, peers) };
+        let Ok(mut text) = std::fs::read_to_string(&path) else { return (addr, peers) };
+        // A re-pair writes two files, one after the other (the app's lib/devices.ts claimPairCode):
+        // the new device live, then roots.json names it, then the old device revoked. Read one
+        // after the other, they can straddle that step — roots.json from before it, devices.json
+        // from after — and show a root whose approver is gone: its streams are reset and it is
+        // told it is out (12-08, the app's lib/repair-keeps-roots.test.mjs under load). So the
+        // devices are read between two reads of roots.json, and the pair counts only if roots.json
+        // held still meanwhile — what both files said at one instant.
+        let mut live = None;
+        if let Some(d) = &self.devices {
+            for tries in 1.. {
+                #[cfg(test)]
+                if let Some(f) = self.between.as_mut() {
+                    f();
+                }
+                let now = d.live_devices_now();
+                match std::fs::read_to_string(&path) {
+                    Ok(again) if again == text => {
+                        live = Some(now);
+                        break;
+                    }
+                    Ok(again) if tries < 3 => text = again,
+                    _ => return (addr, peers), // the file kept moving: keep what we have
+                }
+            }
+        }
+        let _ = live;
         let Ok(v) = serde_json::from_str::<Value>(&text) else {
             self.warn(format!("{}: not JSON — keeping no roots", path.display()));
             return (addr, peers);
@@ -578,7 +607,11 @@ impl Source {
                 continue;
             }
             let dev = r["dev"].as_str().unwrap_or_default();
-            if let Some(d) = &self.devices {
+            if let Some(live) = &live {
+                if !live.contains(dev) {
+                    continue;
+                }
+            } else if let Some(d) = &self.devices {
                 if !d.device_live(dev) {
                     continue;
                 }
@@ -1849,6 +1882,8 @@ pub fn start(cfg: NodeConfig) -> Result<NodeHandle, String> {
         me: *public.as_bytes(),
         follows_hub,
         directory: directory.clone(),
+        #[cfg(test)]
+        between: None,
         trunk,
     };
     let brain = cfg.brain.clone().map(|b| b.trim_end_matches('/').to_string());
@@ -2351,4 +2386,72 @@ mod tests {
         assert!(in_net(Ipv4Addr::new(10, 9, 8, 77), (Ipv4Addr::new(10, 9, 8, 0), 24)));
         assert!(!in_net(Ipv4Addr::new(10, 9, 9, 1), (Ipv4Addr::new(10, 9, 8, 0), 24)));
     }
+
+    /// The hub's pinned roots, read from `dir`'s roots.json + devices.json, with `between` run
+    /// each time right after a read of roots.json and before the devices read (the app writing
+    /// meanwhile). Ours: read() answers a tuple (the trunk mode's reads never fail this way).
+    #[cfg(test)]
+    fn hub_pins(dir: &std::path::Path, between: impl FnMut() + Send + 'static) -> Vec<String> {
+        #[allow(unused_mut)]
+        let mut src = Source {
+            statics: vec![],
+            address: None,
+            roots_file: Some(dir.join("roots.json")),
+            devices: Some(crate::tokens::TokenStore::open(dir.join("devices.json"))),
+            warned: Default::default(),
+            me: [0u8; 32],
+            follows_hub: false,
+            directory: Dir::default(),
+            #[cfg(test)]
+            between: Some(Box::new(between)),
+            trunk: None,
+        };
+        let (_, peers) = src.read();
+        peers.into_iter().map(|p| p.id).collect()
+    }
+
+    fn roots_naming(dev: &str) -> String {
+        json!({ "version": 1, "wg": { "net": "10.77.4.0/24" },
+            "roots": [{ "id": "mac-studio", "dev": dev, "wg_pub": B64.encode([5u8; 32]), "wg_ip": "10.77.4.2" }] })
+            .to_string()
+    }
+
+    fn devices_with(a_revoked: bool) -> String {
+        json!({ "version": 2, "devices": [
+            { "id": "dev_a", "revoked": a_revoked },
+            { "id": "dev_b", "revoked": false } ] })
+            .to_string()
+    }
+
+    #[test]
+    fn a_re_pair_landing_between_the_hubs_two_reads_keeps_the_root_pinned() {
+        // the app's re-pair (lib/devices.ts claimPairCode): B is written live, then roots.json
+        // names B, then A is revoked. 12-08: the hub read roots.json (A), the last two writes
+        // landed, then it read devices.json (A revoked) — and cut mac-studio for a second.
+        let dir = std::env::temp_dir().join(format!("wg-src-{}", OsRng.next_u32()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("roots.json"), roots_naming("dev_a")).unwrap();
+        std::fs::write(dir.join("devices.json"), devices_with(false)).unwrap();
+        assert_eq!(hub_pins(&dir, || {}), vec!["mac-studio".to_string()]);
+
+        let d = dir.clone();
+        let mut once = true;
+        let pins = hub_pins(&dir, move || {
+            if std::mem::take(&mut once) {
+                std::fs::write(d.join("roots.json"), roots_naming("dev_b")).unwrap();
+                std::fs::write(d.join("devices.json"), devices_with(true)).unwrap();
+            }
+        });
+        assert_eq!(pins, vec!["mac-studio".to_string()], "the re-pair cut the root");
+
+        // a revoke landing between the reads (the device list; or an app that revoked before it
+        // handed over) still cuts it at once: the hub masks no real gap
+        std::fs::write(dir.join("roots.json"), roots_naming("dev_a")).unwrap();
+        std::fs::write(dir.join("devices.json"), devices_with(false)).unwrap();
+        let d = dir.clone();
+        let pins = hub_pins(&dir, move || std::fs::write(d.join("devices.json"), devices_with(true)).unwrap());
+        assert_eq!(pins, Vec::<String>::new());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
 }

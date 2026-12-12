@@ -10,18 +10,21 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
-import { useRouter } from 'next/navigation';
+import { useParams, useRouter } from 'next/navigation';
 import { Room, RoomEvent, Track, createAudioAnalyser } from 'livekit-client';
+import { displaced } from '@/lib/voice-duplicate';
 import Link from 'next/link';
 import { VoiceOffNote } from '@/components/voice-off-note';
 import { LineIcon, StopSquare } from '@/components/line-icon';
+import { SpeechCaption } from '@/components/speech-caption';
 import { ArtifactsKey } from '@/components/app/home-parts';
-import { countUnseen, seenInit } from '@/lib/artifact-read';
+import { countUnseen, forRoot, seenInit } from '@/lib/artifact-read';
 import { ContextSheet } from '@/components/context-sheet';
 import { type Msg, SessionMessage, senderName, userProse } from '@/components/session-message';
 import { MessageHistory } from '@/components/message-history';
 import { useSwipeX } from '@/lib/use-swipe-x';
-import { type Anchor, anchorShift, atBottom, lastKey, msgKey, pickAnchor } from '@/lib/scroll-follow';
+import { type Anchor, anchorShift, arrivedAtTail, atBottom, lastKey, msgKey, pickAnchor } from '@/lib/scroll-follow';
+import { isSessionActivity, shownTurns } from '@/lib/session-activity';
 import { ErrorBox } from '@/components/app/error-box';
 import {
   getSpeech,
@@ -40,7 +43,7 @@ import {
 } from '@/lib/speech';
 import { shouldAutoSpeak } from '@/lib/auto-speak';
 import { engineWord } from '@/lib/agents';
-import { CARD_ST, type TreeRow } from '@/lib/card';
+import { CARD_ST, cardLine, type TreeRow } from '@/lib/card';
 import { slugify } from '@/lib/slug';
 import { diagEvent } from '@/lib/diag';
 import {
@@ -52,11 +55,39 @@ import {
   urlHash,
 } from '@/lib/file-ref';
 import { uploadFile } from '@/lib/file-upload';
+import { newKey, patientFetch } from '@/lib/wire';
+import { type ErrorDetail } from '@/components/app/error-box';
 import '@/lib/labmic';
 import { clearAsked, ensureNotifyPermission, markAsked, notifyReply } from '@/lib/notify';
 import { PENDING_TTL_MS } from '@/lib/pending-ttl';
+import { openRunEvents } from '@/lib/run-events-client';
 import { markRead } from '@/lib/read';
 import { lastHeard, markHeard } from '@/lib/heard';
+import { newestReplyTime, nextUnheard, planBacklog, skippedLine } from '@/lib/unheard';
+import {
+  type SwitchCmd,
+  type Line as SwitchLine,
+  type Pending as SwitchPending,
+  YES_SEND,
+  adoptMain,
+  afterSpeech,
+  clearPending,
+  decide as decideSwitch,
+  dropped as droppedSwitch,
+  getNote as getSwitchNote,
+  getNoteServer as getSwitchNoteServer,
+  goBackNotice,
+  heardNote,
+  noteOf,
+  notice,
+  parseSwitch,
+  pendingFor,
+  rootsTree,
+  showNote,
+  startSwitch,
+  subscribeNote as subscribeSwitchNote,
+  takeBackNotice,
+} from '@/lib/root-switch';
 import { type Held, heldReply } from '@/lib/held-reply';
 import {
   DOOR_KEY,
@@ -72,7 +103,17 @@ import {
   stripMarkers,
 } from '@/lib/tree-first';
 import { say, stopLine, unlockLines, useVoiceState, warmLines } from '@/lib/onboard-voice';
-import { ECHO_TAIL_MS, agentInRoom, releaseMicDevice, tellDeckState, withTimeout, servingAgent } from '@/lib/voice-room';
+import {
+  ECHO_TAIL_MS,
+  agentInRoom,
+  releaseMicDevice,
+  servingAgent,
+  tellDeckState,
+  tellPhoneMode,
+} from '@/lib/voice-room';
+import { SignalFailed, signal, watchChannel } from '@/lib/voice-channel';
+import { pinSource } from '@/lib/pinned';
+import { ensureAgentOnReturn } from '@/lib/voice-return';
 import {
   VOICE_TEST_SLUG,
   setVoiceTest,
@@ -90,8 +131,10 @@ import { voiceRoom } from '@/lib/voice-tts';
 import { HOME_ROOT_KEY, type Tree as RootsTree } from '@/components/roots-sheet';
 import {
   type WorldId,
+  cacheSessionRoot,
   cacheTreeThemes,
   cachedRootTheme,
+  cachedSessionRoot,
   chosenWorld,
   useScopedTheme,
 } from '@/lib/worlds';
@@ -180,6 +223,10 @@ type Attach = {
   mime: string;
   preview?: string; // an image's thumbnail (object URL)
   ref?: FileRef;
+  /** the bytes, kept until the brain has them: a failed upload is one tap from a retry */
+  blob?: Blob;
+  /** the upload gave up: the chip stays, a tap sends it again (owner 11-29: never vanish) */
+  failed?: boolean;
 };
 
 const ATTACH_ONLY = '(📎 attachment)';
@@ -216,6 +263,19 @@ async function rearmAgent(room: Room, ms: number) {
   return agentInRoom(room, ms);
 }
 
+/** resolves once the page is on screen (at once when it already is) */
+function whenOnScreen(): Promise<void> {
+  if (!document.hidden) return Promise.resolve();
+  return new Promise((done) => {
+    const seen = () => {
+      if (document.hidden) return;
+      document.removeEventListener('visibilitychange', seen);
+      done();
+    };
+    document.addEventListener('visibilitychange', seen);
+  });
+}
+
 /** Live mic equalizer — 5 voice-band bars (100Hz–2kHz) from the published
  *  mic track's FFT. Shared by the PTT hold pill and the hands-free strip;
  *  the track may not exist yet (dial still in progress), so poll for it and
@@ -226,6 +286,7 @@ function useMicLevels(active: boolean, roomRef: RefObject<Room | null>) {
     if (!active) return;
     let cancelled = false;
     let raf = 0;
+    let closeAnalyser: (() => Promise<void>) | null = null;
     const tick = (
       analyser: AnalyserNode,
       bins: Uint8Array<ArrayBuffer>,
@@ -250,7 +311,8 @@ function useMicLevels(active: boolean, roomRef: RefObject<Room | null>) {
       const pub = room?.localParticipant.getTrackPublication(Track.Source.Microphone);
       if (!room || !pub?.audioTrack) return;
       clearInterval(findTrack);
-      const { analyser } = createAudioAnalyser(pub.audioTrack);
+      const { analyser, cleanup } = createAudioAnalyser(pub.audioTrack);
+      closeAnalyser = cleanup;
       const bins = new Uint8Array(analyser.frequencyBinCount);
       const nyquist = analyser.context.sampleRate / 2;
       const binOf = (hz: number) =>
@@ -264,9 +326,27 @@ function useMicLevels(active: boolean, roomRef: RefObject<Room | null>) {
       cancelled = true;
       clearInterval(findTrack);
       cancelAnimationFrame(raf);
+      void closeAnalyser?.(); // its AudioContext — the bars now remount per turn
     };
   }, [active, roomRef]);
   return levels;
+}
+
+/** The equalizer bars. They own the per-frame level state, so an animation
+ *  frame re-renders these nine bars, never the session page. (11-30: the
+ *  levels lived in SessionView, so hands-free re-rendered the whole transcript
+ *  every frame; React serves that default-lane work before any transition,
+ *  Streamdown's blocks never committed, and every new "(agent)" bubble — and
+ *  its md artifact card — stayed empty until hands-free was left.) */
+function MicBars({ active, roomRef }: { active: boolean; roomRef: RefObject<Room | null> }) {
+  const levels = useMicLevels(active, roomRef);
+  return (
+    <span className="oz-bars">
+      {levels.map((l, i) => (
+        <i key={i} style={{ height: `${Math.min(22, Math.max(3, Math.round(l * 22)))}px` }} />
+      ))}
+    </span>
+  );
 }
 
 /** Downscale to max 1568px and re-encode JPEG unless it's already small (what the model is
@@ -315,6 +395,8 @@ export default function SessionView({
 }) {
   const router = useRouter();
   const [slug, setSlug] = useState('');
+  // the route's own slug, there at the first render (`slug` waits for the params promise)
+  const routeSlug = useParams<{ slug?: string }>()?.slug ?? '';
   // the artifacts key in MAIN's header: what this phone has not opened (as home counts it)
   const [unseenArts, setUnseenArts] = useState(0);
   const onMain = isMainSlug(slug);
@@ -341,11 +423,34 @@ export default function SessionView({
   }, [onMain]);
   // tts deck store (speak-last-reply dock) + seek-bar drag state
   const speech = useSyncExternalStore(subscribeSpeech, getSpeech, getSpeechServer);
+  // the line under the dock after a voice switch (lib/root-switch.ts) — it outlives the jump
+  const switchNote = useSyncExternalStore(subscribeSwitchNote, getSwitchNote, getSwitchNoteServer);
   const [seekFrac, setSeekFrac] = useState<number | null>(null);
   const seekRef = useRef<HTMLDivElement>(null);
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const msgsRef = useRef<Msg[]>([]);
   msgsRef.current = msgs;
+  // the session for callbacks registered once per room (voice_command RPC)
+  const slugNowRef = useRef('');
+  slugNowRef.current = slug;
+  // switch roots by voice (lib/root-switch.ts): the lines said at a switch (C3's message ids) are
+  // never auto-spoken — the switch said them; the kick re-runs what waits on a switch
+  const switchIdsRef = useRef(new Set<string>());
+  const [switchKick, setSwitchKick] = useState(0);
+  // back here from a voice switch to a root that turned out dead: the notice this page says
+  const backNoticeRef = useRef<ReturnType<typeof takeBackNotice>>(null);
+  // what a switch's arrival (or a return from a dead root) still has to settle once the first REAL
+  // transcript poll lands: the replies that waited (counted for "catch up", never read) and the
+  // on-open auto-play's mark — the line itself never waits for that poll (it goes through home to
+  // the root and can hang 20 s on a hung root: B4 step 11)
+  const settleOnPollRef = useRef<{ heardBefore: number | null } | null>(null);
+  const isSwitchLine = (m: Msg) => !!m.switchLine || (!!m.id && switchIdsRef.current.has(m.id));
+  // the replies hands-free may say: everything but a switch's line
+  const speakMsgs = useMemo(
+    () => msgs.filter((m) => !isSwitchLine(m)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [msgs, switchKick]
+  );
   // who wrote what: 'you', a session's id, or 'auto' (the brain) — a reply belongs to the message
   // it answers. The filter shows one writer's messages and the replies to them ('all' = no filter)
   const [who, setWho] = useState('all');
@@ -401,6 +506,15 @@ export default function SessionView({
   const [mode, setMode] = useState<Mode>('text');
   const [busy, setBusy] = useState(false);
   const [busySecs, setBusySecs] = useState(0);
+  // the brain runs a turn here that this page did not send (an inbox report woke the
+  // coordinator, a hands-free "over" the voice agent committed, another device): poll
+  // header X-Run-Busy. DISPLAY ONLY — "● working…" — never the busy machinery (its
+  // wedge guards abort, its arrival path pauses the hands-free mic). Owner 11-30: "I don't
+  // see if you are working" during a 5-minute inbox-woken turn that showed nothing.
+  const [brainBusy, setBrainBusy] = useState(false);
+  const [brainSecs, setBrainSecs] = useState(0);
+  const brainBusyRef = useRef(false);
+  const brainSinceRef = useRef(0);
   const [holding, setHolding] = useState(false);
   // the held mic is really capturing (UX-BATCH #3, 10-23): "heard" is said
   // only from here — the device re-acquire + track unmute take 200-600 ms
@@ -418,6 +532,9 @@ export default function SessionView({
   const [voiceNaNote, setVoiceNaNote] = useState(false);
   const [voiceNaTick, setVoiceNaTick] = useState(0);
   const [error, setError] = useState('');
+  // the failing turn (its text + the files that rode it): what "fix this" hands
+  // the fix session, so it starts knowing the bug (owner 11-28: it arrived empty)
+  const [errorDetail, setErrorDetail] = useState<ErrorDetail | null>(null);
   const [attachments, setAttachments] = useState<Attach[]>([]);
   // the same list, current between renders (picks and uploads finish out of step)
   const attachmentsRef = useRef<Attach[]>([]);
@@ -428,14 +545,28 @@ export default function SessionView({
   // line under the header) and, in MAIN, the sessions its `→ <title>` route
   // tags link to. Re-read as the transcript grows and runs start/end
   const [tree, setTree] = useState<TreeRow[]>([]);
+  // the slug `tree` was fetched for ('' = none yet): until then the session's computer is the
+  // server's word at load (the remote world below)
+  const [treeSlug, setTreeSlug] = useState('');
   const [cardOpen, setCardOpen] = useState(false);
   // the full log (header key): everything the brain recorded — internal
   // turns ([inbox] wakes, automation) and each tool call — muted; the clean
   // conversation stays the default
   const [logOn, setLogOn] = useState(false);
+  // the block under the header (full log, card): closed until the list button opens it — the
+  // artifacts key stays in the header row itself (owner 12-03)
+  const [headOpen, setHeadOpen] = useState(false);
   const logRef = useRef(false);
   logRef.current = logOn;
   const [logMsgs, setLogMsgs] = useState<Msg[] | null>(null);
+  // MAIN is the owner's conversation with the coordinator (owner 12-02, after the 19:04
+  // "(← ljoolq friction forensics)" turn): what a session sent it, or the brain relayed, is
+  // session activity — kept out of the transcript and shown only in the full log (owner 12-03:
+  // "hide it by default, and only if I click on [the log button] — this is part of the logs for
+  // me"). The log view renders the brain's whole record (logMsgs), these turns included
+  const hideActivity = onMain && !(logOn && logMsgs);
+  // the transcript as it reads on screen — swipe-history steps through these, not the hidden ones
+  const shownMsgs = useMemo(() => shownTurns(msgs, hideActivity), [msgs, hideActivity]);
   const [loadingOlder, setLoadingOlder] = useState(false);
   // transcript search — an overlay, NOT a mode: text/hands-free keep running
   // underneath; the bar filters nothing, it rings matches and jumps between them
@@ -448,10 +579,11 @@ export default function SessionView({
     if (!searchOpen || !q) return [];
     const out: number[] = [];
     msgs.forEach((m, i) => {
+      if (hideActivity && isSessionActivity(m)) return; // not on screen: nothing to ring
       if (m.text.toLowerCase().includes(q)) out.push(i);
     });
     return out;
-  }, [searchOpen, query, msgs]);
+  }, [searchOpen, query, msgs, hideActivity]);
   // modulo-wrap so ↓ at the last match lands back on the first
   const safeIdx = matches.length
     ? ((matchIdx % matches.length) + matches.length) % matches.length
@@ -488,6 +620,9 @@ export default function SessionView({
   }, [matches, safeIdx]);
 
   const roomRef = useRef<Room | null>(null);
+  // the session the room was made for: a page that moves to another session without a remount
+  // leaves that room and makes its own (a switch's client-side jump)
+  const roomSlugRef = useRef('');
   // keywords-only while the deck speaks: the voice agent hears when it starts and stops
   const deckSpeaking = speech.phase !== 'idle';
   const deckText = deckSpeaking ? lastSpoken().text : '';
@@ -511,6 +646,9 @@ export default function SessionView({
   const echoesRef = useRef<Msg[]>([]);
   const lastSendRef = useRef({ sig: '', at: 0 });
   const seenRef = useRef(0);
+  // the previous poll's newest message (lastKey): "something arrived" is told by key — the
+  // poll window is capped at `limit`, its length never grows on a long session (arrivedAtTail)
+  const pollTailRef = useRef('');
   const pollInFlightRef = useRef(false);
   // identity pin (herdr §1.4): the session id this view opened. Every call
   // carries it, so a session wearing the same slug — a duplicate name, or
@@ -738,6 +876,7 @@ export default function SessionView({
       setSlug(p.slug);
       echoesRef.current = [];
       seenRef.current = 0;
+      pollTailRef.current = '';
       stickRef.current = true;
       anchorRef.current = null;
       lastKeyRef.current = '';
@@ -752,6 +891,8 @@ export default function SessionView({
       // fresh view: the previous session's run tracking must not leak in —
       // the first poll below may restore busy if a run is live here
       setBusy(false);
+      brainBusyRef.current = false;
+      setBrainBusy(false);
       setError('');
       runStateRef.current = '';
       runStreakRef.current = 0;
@@ -812,7 +953,9 @@ export default function SessionView({
     fetch('/api/tree', { cache: 'no-store', signal: AbortSignal.timeout(10_000) })
       .then((r) => (r.ok ? r.json() : null))
       .then((rows) => {
-        if (live && Array.isArray(rows)) setTree(rows as TreeRow[]);
+        if (!live || !Array.isArray(rows)) return;
+        setTree(rows as TreeRow[]);
+        setTreeSlug(slug);
       })
       .catch(() => {}); // no tree (opencode, old brain): nothing new shows
     return () => {
@@ -830,7 +973,8 @@ export default function SessionView({
   // Decision 3: a session that lives on another computer names it, and wears its world when one
   // was picked for it (none picked: the app's own world, like every page — lib/worlds.ts)
   const [homeRoot, setHomeRoot] = useState('');
-  const [remoteWorld, setRemoteWorld] = useState<WorldId | null>(null);
+  // undefined until the first layout effect: the pre-paint's world stays (lib/worlds.ts)
+  const [remoteWorld, setRemoteWorld] = useState<WorldId | null | undefined>(undefined);
   useEffect(() => {
     try {
       setHomeRoot(localStorage.getItem(HOME_ROOT_KEY) || '');
@@ -839,12 +983,23 @@ export default function SessionView({
     }
   }, []);
   const sessionRoot = me?.card?.root && me.card.root !== homeRoot ? me.card.root : null;
-  useEffect(() => {
-    if (!sessionRoot) {
-      setRemoteWorld(null);
+  const sessionRootRef = useRef<string | null>(null);
+  sessionRootRef.current = sessionRoot;
+  // until this view's own /api/tree answer, the computer it lives on is the server's word at load
+  // (app/session/[slug]/layout.tsx seeds it; the route's slug is there at once, `slug` only after
+  // the params promise): its world is on from the first paint, never home's first (owner 12-03)
+  const treeHere = !!slug && treeSlug === slug;
+  useLayoutEffect(() => {
+    if (!treeHere) {
+      const r = cachedSessionRoot(routeSlug);
+      setRemoteWorld(r ? cachedRootTheme(r) : null);
       return;
     }
-    setRemoteWorld(cachedRootTheme(sessionRoot));
+    cacheSessionRoot(slug, sessionRoot);
+    setRemoteWorld(sessionRoot ? cachedRootTheme(sessionRoot) : null);
+  }, [treeHere, routeSlug, slug, sessionRoot]);
+  useEffect(() => {
+    if (!sessionRoot) return;
     let live = true;
     fetch('/api/roots', { cache: 'no-store' })
       .then((r) => (r.ok ? (r.json() as Promise<RootsTree>) : null))
@@ -865,6 +1020,40 @@ export default function SessionView({
     };
   }, [sessionRoot]);
   useScopedTheme(remoteWorld);
+  // a session that lives on another root carries THAT root's artifacts key (12-01: the header of
+  // main-omarchy-lab had none — only home's MAIN had one): its files, its unseen count
+  // (lib/artifact-read forRoot), back from there returns here
+  useEffect(() => {
+    if (!sessionRoot || isMainSlug(slug)) return;
+    let live = true;
+    const enc = encodeURIComponent(sessionRoot);
+    const load = () =>
+      fetch(`/api/roots/${enc}/artifacts`, {
+        cache: 'no-store',
+        signal: AbortSignal.timeout(10_000),
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((a: { home?: boolean; artifacts?: { name: string; mtime: number }[] } | null) => {
+          if (!live || !a || !Array.isArray(a.artifacts)) return;
+          const seen = forRoot(a.home === true ? null : sessionRoot, a.artifacts);
+          seenInit(seen);
+          setUnseenArts(countUnseen(seen));
+        })
+        .catch(() => {});
+    void load();
+    const t = setInterval(() => {
+      if (!document.hidden) void load();
+    }, 10_000);
+    return () => {
+      live = false;
+      clearInterval(t);
+    };
+  }, [sessionRoot, slug]);
+  const artifactsHref = isMainSlug(slug)
+    ? '/artifacts?from=main'
+    : sessionRoot
+      ? `/roots/${encodeURIComponent(sessionRoot)}/artifacts?from=${encodeURIComponent(slug)}`
+      : null;
   const routes = useMemo(
     () => (isMainSlug(slug) ? tree.map((r) => ({ id: r.id, title: r.title || '' })) : undefined),
     [slug, tree]
@@ -935,13 +1124,27 @@ export default function SessionView({
           totalRef.current = totalCount;
           const st = r.headers.get('X-Run-State') || '';
           liveRef.current = r.headers.get('X-Run-Live') === '1';
+          const brainNow = r.headers.get('X-Run-Busy') === '1';
+          if (brainNow !== brainBusyRef.current) {
+            brainBusyRef.current = brainNow;
+            if (brainNow) {
+              // the run's own start when the transcript shows it (its un-completed step)
+              const stepId = (r.headers.get('X-Run-State') || '').split('|')[0];
+              const step = fresh.find((m) => m.id === stepId && m.role === 'assistant');
+              brainSinceRef.current = Math.min(Date.now(), step?.time || Date.now());
+              setBrainSecs(Math.max(0, Math.round((Date.now() - brainSinceRef.current) / 1000)));
+            }
+            diagEvent('busy', `${slug} brain run ${brainNow ? 'seen' : 'over'} (page busy=${busyRef.current ? 'yes' : 'no'})`);
+            setBrainBusy(brainNow);
+          }
           const liveSinceMs = Number(r.headers.get('X-Run-Live-Since') || 0);
           runEndedRef.current = Number(r.headers.get('X-Run-Ended') || 0);
           runLastEventRef.current = Number(r.headers.get('X-Run-Last-Event') || 0);
           // "id|completed|lastRole" — completed=0 while a step runs or the
           // last raw message is the user's own prompt
           const [, done] = st.split('|');
-          const lastRaw = fresh[fresh.length - 1];
+          // a voice switch's line is no turn: the brain appends it while a run may still go
+          const lastRaw = [...fresh].reverse().find((m) => !isSwitchLine(m));
           quietPollsRef.current =
             !liveRef.current && lastRaw?.role === 'assistant' && lastRaw.done === true
               ? quietPollsRef.current + 1
@@ -990,6 +1193,8 @@ export default function SessionView({
           // backgrounded + the run's final answer landed = notify (a bare
           // assistant message is not enough — steps land mid-run)
           const lastFresh = fresh[fresh.length - 1];
+          const arrived = arrivedAtTail(pollTailRef.current, fresh);
+          pollTailRef.current = lastKey(fresh);
           // hands-free has no local send: the agent commits turns itself, so
           // the poll must arm the working indicator when new user speech
           // lands — otherwise nothing on screen reacts until a page reload.
@@ -999,7 +1204,7 @@ export default function SessionView({
           if (
             modeRef.current === 'free' &&
             !busyRef.current &&
-            fresh.length > seenRef.current &&
+            arrived &&
             lastFresh?.role === 'user'
           ) {
             if (isEchoTranscript(lastFresh.text)) {
@@ -1014,7 +1219,7 @@ export default function SessionView({
             document.hidden &&
             runStreakRef.current >= 1 &&
             lastFresh?.role === 'assistant' &&
-            fresh.length > seenRef.current
+            arrived
           ) {
             void notifyReply(slug);
           }
@@ -1074,7 +1279,9 @@ export default function SessionView({
     // everything on screen counts as read — the list drops its unread badge
     const lastT = msgs.length ? msgs[msgs.length - 1].time : 0;
     if (slug && lastT) markRead(slug, lastT);
-    const last = lastKey(msgs);
+    // MAIN: a turn only session activity added is nothing new to read — the pill waits for the
+    // coordinator's reply to it (by the page, not the log view: opening the log is no arrival)
+    const last = lastKey(shownTurns(msgs, onMain));
     const arrived = !!lastKeyRef.current && !!last && last !== lastKeyRef.current;
     lastKeyRef.current = last;
     if (!stickRef.current) {
@@ -1096,7 +1303,7 @@ export default function SessionView({
     requestAnimationFrame(() => snap());
     const t = setTimeout(() => snap(), 300);
     return () => clearTimeout(t);
-  }, [msgs]);
+  }, [msgs, onMain]);
   // scrolled up: the message the reader was on goes back to the exact spot, before paint
   useLayoutEffect(() => {
     const a = anchorRef.current;
@@ -1113,6 +1320,16 @@ export default function SessionView({
     const el = scrollRef.current;
     if (logMsgs && el && stickRef.current) el.scrollTop = el.scrollHeight;
   }, [logMsgs]);
+
+  // "working… Ns" for a run this page did not send — the busy ticker below only runs for its own
+  useEffect(() => {
+    if (!brainBusy || busy) return;
+    const t = setInterval(
+      () => setBrainSecs(Math.max(0, Math.round((Date.now() - brainSinceRef.current) / 1000))),
+      1000
+    );
+    return () => clearInterval(t);
+  }, [brainBusy, busy]);
 
   useEffect(() => {
     if (!busy) return;
@@ -1177,6 +1394,7 @@ export default function SessionView({
         ) {
           arrivedBusyRef.current = false;
           freeWaitSinceRef.current = 0;
+          speakFloorRef.current = openPlayedRef.current;
           runIdleRef.current = true;
           setIdleTick((t) => t + 1);
           armFreeEscape(15_000, 'arrival busy-clear: no speech started in 15s');
@@ -1191,11 +1409,17 @@ export default function SessionView({
       // Poll-freshness gate: a frozen |0|user from FAILED polls is not
       // evidence (2026-09-29: flaky link froze the state, the guard
       // aborted a healthy 5-minute run) — only abort on fresh proof.
+      // Not while the brain says it runs this session (X-Run-Busy): then the
+      // runner HAS it — the prompt waits behind a turn (12-02 19:59: MAIN's
+      // prompt behind a lead's hour-long turn; the owner opened the page and
+      // this guard aborted the live turn). A dead run there is the corpse
+      // escape's below (no stream event for the stall window).
       if (
         !wedgeFiredRef.current &&
         sec >= 30 &&
         Date.now() - lastGoodPollRef.current < 15_000 &&
         !liveRef.current &&
+        !brainBusyRef.current &&
         runStateRef.current.endsWith('|0|user')
       ) {
         wedgeFiredRef.current = true;
@@ -1235,6 +1459,41 @@ export default function SessionView({
     return () => clearInterval(t);
   }, [busy, slug]);
 
+  // back on screen: the voice room's agent must be there before the owner speaks — after a long
+  // background the pinned channel was lost and the agent left the empty room; nothing else brings
+  // it back until a hold (live 12-07 18:50: 22 s, the owner's words went nowhere). lib/voice-return.ts
+  useEffect(() => {
+    let running = false;
+    const onVisible = () => {
+      if (document.hidden || running || !roomRef.current) return;
+      running = true;
+      void ensureAgentOnReturn({
+        pin: pinSource,
+        room: () => (unmountedRef.current ? null : roomRef.current),
+        agentIn: agentInRoom,
+        rearm: rearmAgent,
+        // a room still reconnecting after a long background cannot win its backoff (the server
+        // dropped the phone): disconnect it while it is still the CURRENT room, so the page's own
+        // Disconnected handler connects a fresh one (new token + dispatch) — ~20 s sooner
+        refresh: async (room) => {
+          if (roomRef.current !== room || unmountedRef.current) return;
+          diagEvent('voice', `back on screen: the room is still ${room.state} — a fresh connect now`);
+          await room.disconnect();
+        },
+      })
+        .then((r) => {
+          if (r === 'rearmed' || r === 'missing')
+            diagEvent('voice', `back on screen: the room's agent ${r === 'rearmed' ? 'came back (re-armed)' : 'is missing'}`);
+        })
+        .catch(() => {})
+        .finally(() => {
+          running = false;
+        });
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, []);
+
   // disconnect voice when leaving the page
   useEffect(() => {
     return () => {
@@ -1258,6 +1517,17 @@ export default function SessionView({
     // runs when the slug lands (and on a slug change): preconnecting with an
     // empty slug minted a random fallback room — see ensureVoice's guard
     if (!slug) return;
+    // the same component, another session (a client-side jump that kept it): the old session's
+    // room is left cleanly — its agent serves THAT session — and this one gets its own
+    const old = roomRef.current;
+    if (old && roomSlugRef.current && roomSlugRef.current !== slug) {
+      diagEvent('voice', `room ${roomSlugRef.current} left for ${slug}`);
+      roomRef.current = null;
+      voicePromiseRef.current = null;
+      roomSlugRef.current = '';
+      setVoiceState('off');
+      void old.disconnect();
+    }
     void (async () => {
       try {
         await ensureVoice();
@@ -1270,13 +1540,29 @@ export default function SessionView({
         } catch {
           /* private mode */
         }
-        if (wantFree && modeRef.current === 'text' && !unmountedRef.current) {
+        // Android Chrome refuses the mic to a page that is not on screen:
+        // NotAllowedError with the permission granted (live 12-07 18:51 — a
+        // refresh, then the other window while voice connected: hands-free
+        // fell to the keyboard and 'text' was stored for good). So the mic is
+        // asked for on screen only, and a refusal that lands while the page
+        // is off screen is that rule, not the owner's: ask again once back.
+        for (
+          let tries = 0;
+          wantFree && modeRef.current === 'text' && !unmountedRef.current;
+          tries++
+        ) {
+          if (document.hidden) {
+            diagEvent('voice', 'hands-free restore waits until the page is on screen');
+            await whenOnScreen();
+            if (unmountedRef.current || modeRef.current !== 'text') break;
+          }
           try {
             modeRef.current = 'free';
             setMode('free');
             setFreeCycle('listening');
             await mic(true);
             diagEvent('voice', 'hands-free restored after refresh');
+            break;
           } catch (e) {
             modeRef.current = 'text';
             setMode('text');
@@ -1286,8 +1572,17 @@ export default function SessionView({
             // the next session/refresh retries hands-free on its own
             // (req 09-30: the mode must survive moving between sessions)
             const denied =
-              e instanceof DOMException && (e.name === 'NotAllowedError' || e.name === 'SecurityError');
-            if (denied) {
+              e instanceof DOMException &&
+              (e.name === 'NotAllowedError' || e.name === 'SecurityError');
+            const offScreen = document.hidden;
+            if (denied && offScreen && tries < 2) {
+              diagEvent(
+                'voice',
+                'hands-free restore: mic refused off screen — again once on screen'
+              );
+              continue;
+            }
+            if (denied && !offScreen) {
               try {
                 localStorage.setItem('oz-mode', 'text');
               } catch {
@@ -1295,6 +1590,7 @@ export default function SessionView({
               }
             }
             setError('hands-free needs one tap after a refresh — tap the mic button');
+            break;
           }
         }
       } catch {
@@ -1306,11 +1602,22 @@ export default function SessionView({
   useEffect(() => {
     modeRef.current = mode;
   }, [mode]);
+  // C5: the voice agent knows whether hands-free is on — in every fresh room (a switch's jump, a
+  // reconnect) and on every hands-free on/off: "switch to …" and a bare "yes" act at once
+  useEffect(() => {
+    if (voiceState !== 'ready') return;
+    const room = roomRef.current;
+    // …and what the phone is saying right now (a switch's line starts before the new room is up):
+    // its echo is not the owner's words
+    void tellPhoneMode(room, mode === 'free' ? 'free' : 'text').then(() => {
+      if (getSpeech().phase !== 'idle') tellDeckState(room, true, lastSpoken().text);
+    });
+  }, [mode, voiceState]);
 
   // --- tts deck handlers ---
   const lastAssistant = useMemo(
-    () => [...msgs].reverse().find((m) => m.role === 'assistant' && m.text.trim()),
-    [msgs]
+    () => [...speakMsgs].reverse().find((m) => m.role === 'assistant' && m.text.trim()),
+    [speakMsgs]
   );
 
   function seekFracFromEvent(e: React.PointerEvent): number {
@@ -1389,7 +1696,10 @@ export default function SessionView({
     watchTimerRef.current = null;
   }
 
-  async function connectVoice(): Promise<Room> {
+  async function connectVoice(again = false): Promise<Room> {
+    // the signal rides the pinned channel on the trunk: a stall or loss of it is waited out
+    // (lib/voice-channel.ts, live 12-01 21:23 "signal timeout (12s)")
+    const channel = watchChannel(pinSource);
     try {
       try {
         const p = await navigator.permissions.query({ name: 'microphone' as PermissionName });
@@ -1409,8 +1719,8 @@ export default function SessionView({
       const room = new Room({ adaptiveStream: false });
       room.on(RoomEvent.SignalConnected, () => diagEvent('voice', 'signal connected'));
       room.on(RoomEvent.Connected, () => diagEvent('voice', 'room connected'));
-      room.on(RoomEvent.Disconnected, () => {
-        diagEvent('voice', 'room disconnected');
+      room.on(RoomEvent.Disconnected, (reason) => {
+        diagEvent('voice', `room disconnected${displaced(reason) ? ' (another page joined this room)' : ''}`);
         // NOREFRESH4 (re-review): only the CURRENT room's death may act —
         // every deliberate teardown (silence watchdog, stale-turn recovery,
         // unmount) nulls roomRef BEFORE disconnecting, so its own event
@@ -1430,6 +1740,13 @@ export default function SessionView({
         // "listening" animation kept running but nothing transcribed or sent
         // (2026-09-25 veraldar-org---home). Explicit reconnectVoice() callers
         // (stale-turn recovery in pttUp) bypass this gate on purpose.
+        // A page the server displaced (another page of the phone joined the same room) stays
+        // down: joining again would kick that page back and the two would take turns
+        // (lib/voice-duplicate.ts). The next tap or hold here joins on purpose.
+        if (displaced(reason)) {
+          if (modeRef.current === 'free') void exitFree();
+          return;
+        }
         const wantsVoice = modeRef.current !== 'text' || pttWantRef.current;
         if (!unmountedRef.current && wantsVoice) {
           if (!norefreshOnceRef.current) {
@@ -1508,12 +1825,20 @@ export default function SessionView({
       room.on(RoomEvent.Connected, lastEvt);
       room.on(RoomEvent.SignalConnected, lastEvt);
       room.on(RoomEvent.ParticipantConnected, lastEvt);
+      // C5: an agent that joins (first dispatch, a re-arm, a replacement) learns the phone's mode
+      room.on(RoomEvent.ParticipantConnected, (p) => {
+        if (p.isAgent || p.identity.startsWith('agent-'))
+          void tellPhoneMode(room, modeRef.current === 'free' ? 'free' : 'text').then(() => {
+            if (getSpeech().phase !== 'idle') tellDeckState(room, true, lastSpoken().text);
+          });
+      });
       room.on(RoomEvent.ParticipantDisconnected, lastEvt);
       room.on(RoomEvent.ActiveSpeakersChanged, lastEvt);
       room.on(RoomEvent.DataReceived, lastEvt);
       armWatch();
       diagEvent('voice', 'connecting signal…');
-      await withTimeout(room.connect(d.serverUrl, d.participantToken), 12_000, 'signal');
+      await signal(room, d.serverUrl, d.participantToken);
+      channel.stop();
       voiceRoom(room); // the reply's sound may ride this room (lib/voice-tts.ts)
       diagEvent('voice', 'connected, mic stays muted until a mode/handler turns it on');
       // the agent calls this on "over and out": leave hands-free, teardown
@@ -1546,20 +1871,38 @@ export default function SessionView({
       // voice commands (owner 11-13): "stop" / "faster" / "slower" said over a reply — the agent
       // recognizes the whole utterance and the deck does what its buttons do (never a message)
       room.localParticipant.registerRpcMethod('voice_command', async (data) => {
-        let cmd = '';
+        let o: { cmd?: unknown } | null = null;
         try {
-          cmd = JSON.parse(data.payload).cmd;
+          o = JSON.parse(data.payload);
         } catch {
           return 'bad-payload';
         }
+        const cmd = typeof o?.cmd === 'string' ? o.cmd : '';
         diagEvent('voice', `voice command: ${cmd}`);
-        return applyVoiceCommand(cmd) ? 'ok' : 'unknown';
+        // "switch to thor" (C1, lib/root-switch.ts): answered at once (the agent waits for the
+        // answer), acted on right after — the jump leaves this room
+        if (cmd === 'switch' || cmd === 'switch_dropped') {
+          const sw = parseSwitch(o);
+          if (!sw) return 'bad-payload';
+          const at = Date.now();
+          setTimeout(() => switchRef.current(sw, at), 0);
+          return 'ok';
+        }
+        return voiceCommand(cmd) ? 'ok' : 'unknown';
       });
       roomRef.current = room;
+      roomSlugRef.current = slug;
       setVoiceState('ready');
       diagEvent('voice', 'ready');
       return room;
     } catch (e) {
+      if (e instanceof SignalFailed) diagEvent('voice-fail', `signal: ${e.message}`);
+      // the channel's failure, not voice's: once it is back, one more connect (fresh token)
+      if (!again && (await channel.back(e)) && !unmountedRef.current) {
+        diagEvent('voice', 'the pinned channel is back — connecting again');
+        return connectVoice(true);
+      }
+      channel.stop();
       if (isVoiceUnavailable(e)) {
         diagEvent('voice', `voice unavailable here — ${e.why || 'no reason given'}`);
         setVoiceNa(true);
@@ -1926,6 +2269,8 @@ export default function SessionView({
     stickRef.current = true;
     setBusy(true); // cleared when the run state settles (see poller)
     armRunWatch();
+    // the agent may turn this hold into a voice command (a switch): onSwitch undoes the turn's wait
+    commitRef.current = { at: Date.now(), total: totalRef.current, held: modeRef.current !== 'free' };
     try {
       // the agent may still be joining (press right after a page reload) —
       // wait it out instead of dropping the commit into an empty room
@@ -1984,8 +2329,6 @@ export default function SessionView({
     if (modeRef.current !== 'free') releaseMicDevice(room);
   }
 
-  // live mic equalizer (PTT pill + hands-free strip) — see useMicLevels
-  const pttLevels = useMicLevels(holding, roomRef);
   // hands-free turn cycle, driven by the agent's free_state RPCs: "over"
   // mutes the mic while the reply is generated + spoken ("processing"),
   // then the mic comes back ("listening") for the next turn
@@ -1994,7 +2337,6 @@ export default function SessionView({
   // cycle, not the one the timeout was armed from (busyRef pattern)
   const freeCycleRef = useRef(freeCycle);
   freeCycleRef.current = freeCycle;
-  const freeLevels = useMicLevels(mode === 'free' && voiceState === 'ready', roomRef);
 
   // ── echo gate (UX-BATCH #4, 10-23; narrowed pwa-flow-fix 11-03): door
   // lines (short status speech) still mute the published mic track — nothing
@@ -2045,6 +2387,10 @@ export default function SessionView({
   // still fail), only real audio playback counts. The agent never speaks
   // over the room.
   const freeWaitSinceRef = useRef(0); // Date.now() when "over" committed
+  // the oldest reply the free cycle may say (11-30, L16 — every unheard reply, oldest first): its own
+  // wait = replies since "over" (−20 s grace); an arrival = the reply the arrival path picked; 0 = no
+  // stretch yet on this page → the newest only, as before (an old backlog is never read out)
+  const speakFloorRef = useRef(0);
   const freeSpokeMsgRef = useRef(0); // time of the message we auto-started
   const freeSpokeRef = useRef(false); // real playback happened (phase=playing)
   const runIdleRef = useRef(false); // session.idle nudge seen — run fully over
@@ -2057,6 +2403,33 @@ export default function SessionView({
   // on-open autoplay bookkeeping: the last reply we already ATTEMPTED to
   // auto-play on arrival (a TTS failure must not loop on every poll)
   const openPlayedRef = useRef(0);
+  // the backlog cap (MAIN 11-30: at most 5 replies said in a row, the older ones named): replies
+  // skipped and waiting for "catch up", the count line still to say, the "catch up" queue, and the
+  // arrival path's explicit pick for the speak effect (a catch-up reply or the count line)
+  const skippedRef = useRef<Msg[]>([]);
+  const noticeDueRef = useRef(0);
+  const catchupRef = useRef<Msg[]>([]);
+  const sayRef = useRef<{ text: string; time: number; autoReply?: boolean } | null>(null);
+  const [backlogTick, setBacklogTick] = useState(0);
+  const turnGateRef = useRef({ ok: false, at: 0, busy: false });
+  /** the agent says whether the owner's turn is open (words since the last "over", or speaking);
+   *  no agent / no answer = closed, a reply is never held hostage */
+  async function askTurnOpen(): Promise<boolean> {
+    try {
+      const room = roomRef.current;
+      const agent = room && servingAgent(room);
+      if (!room || !agent) return false;
+      const res = await room.localParticipant.performRpc({
+        destinationIdentity: agent.identity,
+        method: 'turn_open',
+        payload: '{}',
+        responseTimeout: 2_000,
+      });
+      return !!JSON.parse(res).open;
+    } catch {
+      return false;
+    }
+  }
   // armed by a tap IN this session (switchMode 'free'), not by an arrival —
   // auto-play of old replies is for ARRIVALS only (req 09-30 live pass:
   // 'only when I enter, not if I am in it')
@@ -2093,6 +2466,7 @@ export default function SessionView({
         resumeRef.current = false;
       } else {
         freeWaitSinceRef.current = Date.now();
+        speakFloorRef.current = Date.now() - 20_000;
         freeSpokeMsgRef.current = 0;
         freeSpokeRef.current = false;
         runIdleRef.current = false;
@@ -2115,11 +2489,26 @@ export default function SessionView({
     // step lands 10-20s later (req 09-28: audio restarted from the start).
     // Speak only once the run is fully over (session.idle nudge).
     if (!runIdleRef.current) return;
-    const a = lastAssistant;
+    // the OLDEST unheard finished reply first (L16, 11-30): replies that landed in one wait are said
+    // one after another — the newest alone left the others unspoken.
     // a.time is the message CREATED time: a fast run creates the reply before
     // the client stamps "over" (data-channel latency), so allow a grace and
     // gate on the heard-watermark instead — else the reply is never spoken
-    if (!a || a.time <= freeWaitSinceRef.current - 20_000 || a.time <= lastHeard(slug)) return;
+    const pick = sayRef.current;
+    if (lastAssistant?.done === false && !pick) return;
+    const heard = lastHeard(slug);
+    let a: { text: string; time: number; done?: boolean; autoReply?: boolean } | undefined;
+    if (pick) {
+      a = pick; // the arrival path's pick: a "catch up" reply, or the skipped-count line
+    } else if (speakFloorRef.current) {
+      // capped (MAIN 11-30): the 5 most recent, oldest first; the older ones wait for "catch up"
+      const plan = planBacklog(speakMsgs, Math.max(heard, speakFloorRef.current));
+      noteSkipped(plan.skipped);
+      a = plan.say[0];
+    } else {
+      a = lastAssistant && lastAssistant.time > heard ? lastAssistant : undefined;
+    }
+    if (!a) return;
     // the reply streams: opencode creates the assistant message the moment
     // the run starts — speaking it then would read out a growing fragment.
     // Only a completed reply (time.completed) may be spoken.
@@ -2127,11 +2516,12 @@ export default function SessionView({
     // message polls recreate objects — the SAME message must not restart
     // (a second startSpeech stops the first one mid-playback)
     if (freeSpokeMsgRef.current === a.time) return;
-    // MAIN's own report (a wake's reply) landing while a reply is still out loud or
-    // paused never cuts it: the cycle ends with that reply, the mic comes back, and the
-    // arrival path speaks the unheard report then (voice-fixes 11-14: stop/pause hold)
-    if (a.autoReply && freeSpokeMsgRef.current && getSpeech().phase !== 'idle') return;
+    // ONE reply at a time (30 Nov rule, kept 12-09): while any reply is out loud, loading or
+    // paused, every other waiting reply waits — a report AND an answer. The cycle ends with the
+    // playing reply, the mic comes back, and the arrival path speaks the next unheard one then.
+    if (freeSpokeMsgRef.current && getSpeech().phase !== 'idle') return;
     freeSpokeMsgRef.current = a.time;
+    sayRef.current = null; // a pick is said once
     // the echo's answer is never spoken (pwa-flow-fix 11-03): the reply to a
     // discarded echo prompt — the user message right before it — stays silent
     const ai = msgs.findIndex((m) => m.role === 'assistant' && m.time === a.time);
@@ -2168,7 +2558,12 @@ export default function SessionView({
       freeSpokeRef.current = true;
       // real audio went out — this reply counts as heard (req 09-30): a
       // later arrival in this session must not auto-play it again
-      if (freeSpokeMsgRef.current) markHeard(slug, freeSpokeMsgRef.current);
+      if (freeSpokeMsgRef.current) {
+        markHeard(slug, freeSpokeMsgRef.current);
+        // something was played here: the next waiting replies follow oldest first — never the
+        // "newest only" of a freshly opened page, which would skip a middle reply (12-09)
+        openPlayedRef.current = Math.max(openPlayedRef.current, freeSpokeMsgRef.current);
+      }
       // barge-in window (pwa-flow-fix 11-03): the mic comes back while the
       // reply plays — speech over it pauses the deck (the watcher below);
       // deck-echo is discarded by match, not by mute
@@ -2214,7 +2609,7 @@ export default function SessionView({
     };
     w.__ozSpeak = (t: string) => startSpeech(t, slug);
     // what the agent's 'voice_command' RPC does — sim rooms have no agent
-    w.__ozVoiceCommand = (cmd: string) => applyVoiceCommand(cmd);
+    w.__ozVoiceCommand = (cmd: string) => voiceCommand(cmd);
   }, [slug]);
 
   // run-completion + failure channel, subscribed for the WHOLE session in
@@ -2239,8 +2634,10 @@ export default function SessionView({
   }, []);
   useEffect(() => {
     if (!slug) return;
-    const es = new EventSource(`/api/run-events?slug=${encodeURIComponent(slug)}`);
-    es.onmessage = (ev) => {
+    // openRunEvents, not a bare EventSource: a reconnect the worker answers
+    // 503 (pinned channel coming back) CLOSES an EventSource for good — on
+    // 11-30 the page then had no run-events from 15:24 on (lib/run-events-client.ts)
+    const onRunEvent = (ev: { data: string }) => {
       // failure channel: a dead run must never hold "working…" while the
       // server already knows (2026-09-30: 15 minutes of held busy state)
       if (ev.data.startsWith('error|')) {
@@ -2269,6 +2666,7 @@ export default function SessionView({
         if (arrivedBusyRef.current) {
           arrivedBusyRef.current = false;
           freeWaitSinceRef.current = 0;
+          speakFloorRef.current = openPlayedRef.current;
         }
         void loadMsgsRef.current(); // pull the completed reply instantly
         runIdleRef.current = true;
@@ -2290,7 +2688,10 @@ export default function SessionView({
         void loadMsgsRef.current();
       }
     };
-    return () => es.close();
+    const sub = openRunEvents(slug, (data) => onRunEvent({ data }), {
+      onReopen: (n, w) => diagEvent('voice', `run-events stream refused — reopening in ${w}ms (#${n})`),
+    });
+    return () => sub.close();
   }, [slug]);
 
   // on-arrival voice cycle (req 09-30): entering a session hands-free must
@@ -2302,6 +2703,17 @@ export default function SessionView({
   //  · idle + everything heard → listening immediately, mic hot, talk away
   useEffect(() => {
     if (mode !== 'free' || voiceState !== 'ready' || freeCycle !== 'listening' || !slug) return;
+    // arrived by a voice switch: its line is said first, the waiting replies are counted, not read
+    // (the switch effect below) — then this looks again (a run going here still speaks its answer)
+    // (and a page leaving a dead root says nothing in the moment before it is gone)
+    if (
+      switchHereRef.current ||
+      backNoticeRef.current ||
+      settleOnPollRef.current ||
+      deadLeftRef.current ||
+      pendingFor(slug, pinRef.current)
+    )
+      return;
     if (freeJustArmedRef.current) {
       // hands-free was just switched ON here — the user is about to talk,
       // not catch up: never read an old reply now (mid-run the pause below
@@ -2330,20 +2742,74 @@ export default function SessionView({
     // stale sessionStorage paint must never speak: wait for the first real
     // poll (a mid-run step message can sit completed in the cache)
     if (!lastGoodPollRef.current) return;
-    const a = lastAssistant;
-    if (!a || a.done === false) return;
-    if (a.time <= openPlayedRef.current || a.time <= lastHeard(slug)) return;
-    openPlayedRef.current = a.time;
+    const newest = lastAssistant;
+    if (!newest || newest.done === false) return;
+    // never into the owner's open turn (12-09): words said since the last "over", or speaking now,
+    // hold the arrival until "over" — the agent knows, this asks it (fail-open: no answer = go)
+    if (
+      catchupRef.current.length ||
+      noticeDueRef.current ||
+      nextUnheard(speakMsgs, Math.max(openPlayedRef.current, lastHeard(slug)))
+    ) {
+      const g = turnGateRef.current;
+      if (g.ok && Date.now() - g.at < 3000) {
+        g.ok = false; // consumed: the next arrival asks again
+      } else {
+        if (!g.busy) {
+          g.busy = true;
+          void askTurnOpen().then((open) => {
+            g.busy = false;
+            if (open) {
+              diagEvent('voice', 'reply waits: your turn is open');
+              setTimeout(() => setBacklogTick((t) => t + 1), 800);
+            } else {
+              g.ok = true;
+              g.at = Date.now();
+              setBacklogTick((t) => t + 1);
+            }
+          });
+        }
+        return;
+      }
+    }
+    // inside a hands-free stretch (something was played or armed here): every unheard reply, oldest
+    // first (11-30: two replies in one wait — the older one was never said), at most the 5 most
+    // recent; then the count of the older ones, which "catch up" reads (MAIN 11-30). Opening the
+    // page: the newest only, as before — an old backlog is never read out.
+    let a: Msg | undefined;
+    let line = '';
+    if (catchupRef.current.length) {
+      a = catchupRef.current.shift();
+      sayRef.current = a ? { text: a.text, time: a.time, autoReply: a.autoReply } : null;
+    } else if (openPlayedRef.current) {
+      const plan = planBacklog(speakMsgs, Math.max(openPlayedRef.current, lastHeard(slug)));
+      noteSkipped(plan.skipped);
+      a = plan.say[0];
+      if (!a && noticeDueRef.current) {
+        line = skippedLine(noticeDueRef.current);
+        noticeDueRef.current = 0;
+        sayRef.current = { text: line, time: -Date.now() }; // its own unique stamp, never "heard"
+      }
+      if (a && (a.time <= openPlayedRef.current || a.time <= lastHeard(slug))) return;
+      if (a) openPlayedRef.current = a.time;
+    } else {
+      a = newest;
+      if (a.time <= lastHeard(slug)) return;
+      openPlayedRef.current = a.time;
+    }
+    if (!a && !line) return;
     freeWaitSinceRef.current = 0; // the heard-watermark gates, not "over"
+    // say exactly the reply picked here (then the next one) — a pick in sayRef needs no floor
+    if (a && !sayRef.current) speakFloorRef.current = a.time - 1;
     runIdleRef.current = true; // pretend the idle nudge arrived
     resumeRef.current = true; // entering processing must not wipe the flags
     void mic(false); // the playback holds the mic, same as every other cycle
     setFreeCycle('processing');
     setIdleTick((t) => t + 1);
     armFreeEscape(15_000, 'on-open unheard reply: no speech started in 15s');
-    diagEvent('voice', 'on-open unheard reply — auto-play');
+    diagEvent('voice', line ? `backlog: ${line}` : 'on-open unheard reply — auto-play');
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, voiceState, busy, freeCycle, lastAssistant, slug]);
+  }, [mode, voiceState, busy, freeCycle, lastAssistant, slug, backlogTick]);
 
   // ── first turn: the door ends on the walk-through in MAIN ─────────────
   // (the door walked, nothing heard from this device yet) → the card: type,
@@ -2803,8 +3269,307 @@ export default function SessionView({
    *  hands the mic back, and the user can talk or leave hands-free. */
   function stopSpeechAndWork() {
     stopSpeech();
+    dropBacklog();
     if (busyRef.current) void abortGeneration();
   }
+
+  /** A stop (said or tapped) ends the reply playing — the replies still waiting are NOT dropped:
+   *  they move to the "catch up" list and one line says how many (12-09; a stop used to mark them
+   *  heard without a word — a reply was lost that way). */
+  function dropBacklog() {
+    const slugNow = slugNowRef.current;
+    // the stopped reply (and what is older) is heard; the replies still waiting are not marked —
+    // they go to the "catch up" list and the arrival path names their count once
+    markHeard(slugNow, Math.max(freeSpokeMsgRef.current || 0, lastHeard(slugNow)));
+    const waiting = msgsRef.current.filter(
+      (m) => !isSwitchLine(m) && m.role === 'assistant' && m.done !== false && !!m.text.trim() && m.time > lastHeard(slugNow)
+    );
+    catchupRef.current = [];
+    noticeDueRef.current = 0;
+    sayRef.current = null;
+    if (waiting.length) {
+      noteSkipped(waiting); // keeps them (deduped), counts them, and moves the played mark past them
+      setBacklogTick((t) => t + 1);
+    }
+  }
+
+  /** a capped backlog's older replies: kept (deduped) for "catch up", named once the 5 are said */
+  function noteSkipped(skipped: Msg[]) {
+    if (!skipped.length) return;
+    const have = new Set(skippedRef.current.map((m) => m.time));
+    skippedRef.current = [...skippedRef.current, ...skipped.filter((m) => !have.has(m.time))];
+    noticeDueRef.current = skippedRef.current.length;
+    openPlayedRef.current = Math.max(openPlayedRef.current, skipped[skipped.length - 1].time);
+    diagEvent('voice', `backlog capped: ${skippedRef.current.length} older replies wait for "catch up"`);
+  }
+
+  /** the deck's voice commands (the agent recognizes them), plus the page's own: "stop" also ends
+   *  the backlog; "catch up" reads the skipped replies, oldest first */
+  function voiceCommand(cmd: string): boolean {
+    if (cmd === 'catchup') {
+      catchupRef.current = [...catchupRef.current, ...skippedRef.current];
+      skippedRef.current = [];
+      noticeDueRef.current = 0;
+      diagEvent('voice', `catch up: ${catchupRef.current.length} older replies`);
+      setBacklogTick((t) => t + 1);
+      return true;
+    }
+    if (cmd === 'stop') dropBacklog();
+    return applyVoiceCommand(cmd);
+  }
+
+  // ── switch roots by voice (lib/root-switch.ts; spec root-switch-spec.md rev 4, S1–S6) ──────
+  // registered once per room: the RPC calls the current render's handler
+  const switchRef = useRef<(c: SwitchCmd, at: number) => void>(() => {});
+  switchRef.current = (c, at) => void onSwitch(c, at);
+  // the last hold/tap this page committed, and the last switch command it got
+  const commitRef = useRef<{ at: number; total: number; held: boolean } | null>(null);
+  const switchSeenRef = useRef(0);
+
+  /** B1: a held (or tapped) turn the agent turned into a switch answered commit_turn "ok" — no turn
+   *  lands and no reply comes: its "working…", its held-reply mark and the processing wait go */
+  function undoSwitchCommit() {
+    const c = commitRef.current;
+    commitRef.current = null;
+    if (!c || Date.now() - c.at > 20_000 || totalRef.current > c.total) return;
+    diagEvent('voice', 'the committed turn was a switch — no turn, no reply to wait for');
+    if (c.held) heldRef.current = heldRef.current.slice(0, -1);
+    if (!liveRef.current && !brainBusyRef.current) setBusy(false);
+    if (freeCycleRef.current === 'processing') freeMicGiveBack();
+  }
+
+  /** C1: what the agent heard ("switch to tour"). Already there, or the root is off: a fixed
+   *  notice, no jump, hands-free goes on here. Else the reply being spoken ends, the root's line is
+   *  asked at once (C3) and the page moves to that root's MAIN — client-side, never a reload: the
+   *  mic stays allowed and the sound unlocked; the new page says the line (the effect below). */
+  async function onSwitch(c: SwitchCmd, at: number) {
+    if (unmountedRef.current) return;
+    switchSeenRef.current = at;
+    undoSwitchCommit();
+    if (c.cmd === 'switch_dropped') {
+      // S5b: what was said on that root never got there. Home asks; a "yes" takes you back (C2)
+      const d = droppedSwitch(c, await rootsTree(60_000), homeRoot);
+      diagEvent('voice', `switch dropped: ${c.root} stopped answering — back to ${d.yes.root}?`);
+      showNote(d.note, 10_000);
+      // the refused turn left the cycle waiting for a reply that never comes: the mic comes back
+      if (freeCycleRef.current === 'processing') freeMicGiveBack();
+      sayAndArm(d.say, d.yes);
+      return;
+    }
+    showNote(heardNote(c.heard, c.root)); // S1c: what was heard, where it leads — at once
+    const here = { slug: slugNowRef.current, pin: pinRef.current, root: sessionRootRef.current };
+    // the warm copy of home's root list decides at once (the line's 1.5 s run from the command);
+    // a copy that says "off" while the agent's own fresh list says reachable is asked again
+    let d = decideSwitch(c, await rootsTree(60_000), here, homeRoot);
+    if (d.kind === 'unreachable' && c.reachable)
+      d = decideSwitch(c, await rootsTree(0), here, homeRoot);
+    if (unmountedRef.current) return;
+    if (d.kind !== 'jump') {
+      diagEvent(
+        'voice',
+        `switch to ${d.root}: ${d.kind === 'already' ? 'already there' : 'not answering — no jump'}`
+      );
+      showNote(d.note);
+      sayAndArm(d.say, null);
+      return;
+    }
+    let t = d.target;
+    if (!t.id && t.adopt) {
+      // a root whose MAIN home never stood in for yet (the roots page's adoptIfNeeded)
+      const proxy = await adoptMain(t.root, t.adopt);
+      if (unmountedRef.current) return;
+      if (!proxy) {
+        diagEvent('voice', `switch to ${t.root}: no MAIN to land on — no jump`);
+        showNote(noteOf('unreachable', t.root));
+        sayAndArm(notice('unreachable', c.lang, t.root, d.from), null);
+        return;
+      }
+      t = { ...t, id: proxy, href: `/session/${t.slug}?id=${encodeURIComponent(proxy)}` };
+    }
+    if (getSpeech().phase !== 'idle') stopSpeech(); // the reply being spoken ends here
+    // the line is asked before the page moves; a dead root (C3's word) sends the owner back here
+    startSwitch(t, c, d.from, at, {
+      back: {
+        path: window.location.pathname + window.location.search,
+        slug: slugNowRef.current,
+        pin: pinRef.current,
+      },
+    });
+    diagEvent('voice', `switch to ${t.root}: ${t.href} (${Date.now() - at} ms after the command)`);
+    router.push(t.href);
+  }
+
+  /** a fixed notice, said by the phone at once (the deck, like a reply); then, hands-free, one bare
+   *  yes/no may answer it without "over" (C2) */
+  function sayAndArm(text: string, yes: Record<string, unknown> | null) {
+    startSpeech(text, slugNowRef.current);
+    if (yes) void afterSpeech(getSpeech, subscribeSpeech).then(() => expectYes(yes));
+  }
+
+  /** C2 (phone → agent): the next whole utterance that is a bare yes/no acts, for ttl_ms */
+  async function expectYes(payload: Record<string, unknown>) {
+    // a page a switch just opened restores hands-free once its room is up: wait for it a little
+    for (let i = 0; i < 25 && modeRef.current !== 'free' && !unmountedRef.current; i++) {
+      let want = false;
+      try {
+        want = localStorage.getItem('oz-mode') === 'free';
+      } catch {
+        /* private mode */
+      }
+      if (!want) return;
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    const room = roomRef.current;
+    if (!room || modeRef.current !== 'free' || unmountedRef.current) return;
+    const agent = await agentInRoom(room, 4_000);
+    if (!agent || roomRef.current !== room || unmountedRef.current) return;
+    diagEvent('voice', `expect_yes ${JSON.stringify(payload)}`);
+    await room.localParticipant
+      .performRpc({
+        destinationIdentity: agent.identity,
+        method: 'expect_yes',
+        payload: JSON.stringify(payload),
+        responseTimeout: 4_000,
+      })
+      .catch((e) => diagEvent('voice', `expect_yes: ${e instanceof Error ? e.message : e}`));
+  }
+
+  // a switch landed on this page: say its line once (C3's, else the phone's fallback at 1.5 s);
+  // the replies that waited here are counted, not read — "catch up" reads them (plan steps 5–7)
+  const switchHereRef = useRef<SwitchPending | null>(null);
+  const [switchSaid, setSwitchSaid] = useState<SwitchLine | null>(null);
+  const deadLeftRef = useRef(false);
+  /** C3 says the root is dead: no line here — back to the page the owner came from */
+  function leaveDeadRoot(p: SwitchPending) {
+    if (deadLeftRef.current || unmountedRef.current) return;
+    deadLeftRef.current = true;
+    switchHereRef.current = null;
+    clearPending(p);
+    if (getSpeech().phase !== 'idle') stopSpeech(); // a fallback already going is no truth
+    const back = goBackNotice(p, notice('unreachable', p.lang, p.root, p.from));
+    diagEvent(
+      'voice',
+      `switch to ${p.root}: the root did not answer (C3) — back to ${back.path || 'main'}`
+    );
+    if (back.path) router.back(); // the jump was a push: back is where the owner was
+    else router.replace(`/session/${MAIN_SLUG}`);
+  }
+  // back here from a dead root: this page says the notice AT ONCE (the room comes up after it and
+  // hears what is being said, deck_state). Nothing jumped, as far as the owner goes — "you're still
+  // on omarchy": what was there is not read out as on a fresh open (settled on the first poll)
+  useEffect(() => {
+    const bn = backNoticeRef.current;
+    if (!bn) return;
+    backNoticeRef.current = null;
+    settleOnPollRef.current = { heardBefore: null };
+    showNote(bn.note);
+    sayAndArm(bn.text, null);
+    diagEvent('voice', `back from a dead root: notice said ${Date.now() - bn.at} ms after the verdict`);
+    setSwitchKick((k) => k + 1);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [switchKick, slug]);
+  useEffect(() => {
+    if (!slug) return;
+    const bn = takeBackNotice({
+      slug,
+      pin: pinRef.current,
+      path: window.location.pathname + window.location.search,
+    });
+    if (bn) {
+      backNoticeRef.current = bn;
+      showNote(bn.note);
+      setSwitchKick((k) => k + 1);
+    }
+    const p = pendingFor(slug, pinRef.current);
+    switchHereRef.current = p;
+    setSwitchSaid(null);
+    if (!p) return;
+    diagEvent(
+      'voice',
+      `arrived by a switch to ${p.root} (${Date.now() - p.at} ms after the command)`
+    );
+    let live = true;
+    void p.line.then((l) => {
+      if (live) setSwitchSaid(l);
+    });
+    // C3's message, even when it came late: never auto-spoken, marked heard once it shows. A dead
+    // root (C3: 502/503 without root_status — home's reachable flag lags ~30 s), in time or late:
+    // the owner goes back to where they were, and that page says "‹Root› isn't answering"
+    void p.answer.then((a) => {
+      if (a?.dead) {
+        if (live) leaveDeadRoot(p);
+        return;
+      }
+      if (!a?.id) return;
+      switchIdsRef.current.add(a.id);
+      if (live) setSwitchKick((k) => k + 1);
+    });
+    return () => {
+      live = false;
+    };
+  }, [slug]);
+  useEffect(() => {
+    if (!slug || !switchIdsRef.current.size) return;
+    const heard = lastHeard(slug);
+    for (const m of msgs) {
+      if (!m.id || !switchIdsRef.current.has(m.id) || m.time <= heard) continue;
+      // the watermark goes by creation time: marking the line must never swallow a reply that
+      // started before it and is not said yet (a run going when the switch landed — its answer is
+      // said when it ends, S2a); the line is marked once that one is
+      const unsaid = msgs.some(
+        (x) =>
+          x.role === 'assistant' &&
+          !isSwitchLine(x) &&
+          x.time < m.time &&
+          x.time > heard &&
+          !!x.text.trim()
+      );
+      if (!unsaid) markHeard(slug, m.time);
+    }
+  }, [msgs, slug, switchKick]);
+  useEffect(() => {
+    const p = switchHereRef.current;
+    if (!p || !switchSaid) return;
+    if (switchSaid.dead) return; // the root is dead: leaveDeadRoot takes the owner back
+    // said the moment it is decided — never behind the voice room or the transcript poll (that
+    // poll goes through home to the root: B4 step 11, a hung root held it 20 s). The room hears
+    // what is being said once it is up (deck_state, re-told on voice ready and on an agent joining)
+    switchHereRef.current = null;
+    clearPending(p);
+    settleOnPollRef.current = { heardBefore: p.heardBefore };
+    diagEvent(
+      'voice',
+      `switch line (${switchSaid.from}${switchSaid.fallback ? ', fallback' : ''}, ${Date.now() - p.at} ms after the command)`
+    );
+    if (getSpeech().phase !== 'idle') stopSpeech();
+    startSpeech(switchSaid.text, slug);
+    // after the line a bare "yes"/"no" goes to this MAIN, which asked (C2 then:"send")
+    void afterSpeech(getSpeech, subscribeSpeech).then(() => expectYes({ ...YES_SEND }));
+    setSwitchKick((k) => k + 1);
+  }, [switchSaid, switchKick, slug]);
+  // the first REAL poll after a switch's line (or a dead root's notice): the replies that waited
+  // are counted for "catch up", never read; the on-open auto-play finds them opened
+  useEffect(() => {
+    const c = settleOnPollRef.current;
+    if (!c || !lastGoodPollRef.current || !slug) return;
+    settleOnPollRef.current = null;
+    const all = msgsRef.current.filter((m) => !isSwitchLine(m));
+    const newest = newestReplyTime(all);
+    if (c.heardBefore !== null) {
+      const waiting = planBacklog(all, c.heardBefore, Number.MAX_SAFE_INTEGER).say;
+      skippedRef.current = waiting; // "catch up" reads them, oldest first
+      noticeDueRef.current = 0; // the line itself says how many wait
+      markHeard(slug, newest);
+      diagEvent('voice', `switch settled: ${waiting.length} replies wait for "catch up"`);
+    }
+    openPlayedRef.current = Math.max(openPlayedRef.current, newest);
+    setBacklogTick((t) => t + 1); // the arrival path looks again: a run going here still speaks
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [msgs, switchKick, slug]);
+  // home's root list, warm while hands-free listens: a switch decides without waiting for it
+  useEffect(() => {
+    if (mode === 'free' && voiceState === 'ready') void rootsTree(60_000);
+  }, [mode, voiceState]);
 
   /** Picked (or pasted) files: each goes to the brain at once, in pieces; the chip breathes
    *  until the brain has all of it. A file the brain refuses (over the limit) is dropped with
@@ -2828,20 +3593,44 @@ export default function SessionView({
       }
       const key = ++attachKeyRef.current;
       const preview = isImageMime(mime) ? URL.createObjectURL(blob) : undefined;
-      attachmentsRef.current = [...attachmentsRef.current, { key, name, mime, preview }];
+      attachmentsRef.current = [...attachmentsRef.current, { key, name, mime, preview, blob }];
       setAttachments(attachmentsRef.current);
-      void uploadFile(blob, name, mime).then((res) => {
-        if ('error' in res) {
-          setError(res.error);
-          dropAttachment(key);
-          return;
-        }
-        attachmentsRef.current = attachmentsRef.current.map((a) =>
-          a.key === key ? { ...a, ref: res.ref } : a
-        );
-        setAttachments(attachmentsRef.current);
-      });
+      startUpload(key);
     }
+  }
+
+  /** one chip's bytes to the brain (lib/file-upload: it waits out a channel that is down). A
+   *  failure that a retry can mend keeps the chip — marked, its bytes kept — so one tap sends it
+   *  again; the error box says why and offers "fix this" (owner 11-29: an attachment never
+   *  vanishes). Only the brain's own refusal (over the limit) takes the chip away. */
+  function startUpload(key: number) {
+    const a = attachmentsRef.current.find((x) => x.key === key);
+    if (!a?.blob || a.ref) return;
+    const { blob, name, mime } = a;
+    const mark = (patch: Partial<Attach>) => {
+      attachmentsRef.current = attachmentsRef.current.map((x) => (x.key === key ? { ...x, ...patch } : x));
+      setAttachments(attachmentsRef.current);
+    };
+    mark({ failed: false });
+    void uploadFile(blob, name, mime).then((res) => {
+      if (!attachmentsRef.current.some((x) => x.key === key)) return; // removed meanwhile
+      if ('error' in res) {
+        setErrorDetail({ text: input.trim(), lostFile: `${name} (${mime})` });
+        setError(res.error);
+        // the brain refused it in its own words (over the limit): sending it again cannot help —
+        // the chip goes, the words stay. Anything else: the chip stays, one tap from a retry
+        if (res.refused) dropAttachment(key);
+        else mark({ failed: true });
+        return;
+      }
+      mark({ ref: res.ref, blob: undefined, failed: false });
+    });
+  }
+
+  function retryAttachment(key: number) {
+    setError('');
+    setErrorDetail(null);
+    startUpload(key);
   }
 
   function dropAttachment(key: number) {
@@ -2902,15 +3691,22 @@ export default function SessionView({
     setBusy(true);
     armRunWatch();
     try {
-      const r = await fetch(`/api/session/${slug}/messages`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...pinHeaders() },
-        body: JSON.stringify({ text, refs, async: true }),
-        // a hung radio/socket must surface as an error, not a silent stuck send
-        signal: AbortSignal.timeout(30_000),
-      });
+      // the channel can be down (11-29 10:01: "503 pin-reconnecting", "Failed to fetch"): the
+      // send waits it out and goes again when it is back (lib/wire.ts) — under ONE key, so a
+      // try whose answer was lost is not a second turn (the app and the brain take a key once).
+      // A hung try still ends at 30 s and is tried again; the send gives up after 10 minutes.
+      const r = await patientFetch(
+        `/api/session/${slug}/messages`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...pinHeaders() },
+          body: JSON.stringify({ text, refs, async: true, key: newKey() }),
+        },
+        { untilMs: 10 * 60_000, tryMs: 30_000 }
+      );
       if (!r.ok) {
         const d = await r.json().catch(() => ({}));
+        setErrorDetail({ text, refs: refs });
         setError(d.code === 'session_gone' ? GONE : d.error || `send failed (${r.status})`);
         setInput((prev) => (prev.trim() ? prev : text)); // draft back, no clobber
         restoreAttachments(sent);
@@ -2921,6 +3717,7 @@ export default function SessionView({
       }
       await loadMsgs();
     } catch {
+      setErrorDetail({ text, refs: refs });
       setError('send failed');
       setInput((prev) => (prev.trim() ? prev : text)); // draft back, no clobber
       restoreAttachments(sent);
@@ -2990,6 +3787,8 @@ export default function SessionView({
     stickRef.current = true;
     setBusy(true); // cleared when the run state settles (see poller)
     armRunWatch();
+    commitRef.current = { at: Date.now(), total: totalRef.current, held: false };
+    const tapAt = Date.now();
     try {
       let agent = await agentInRoom(room, 4_000);
       if (!agent) {
@@ -3016,6 +3815,8 @@ export default function SessionView({
       // only sends free_state processing on the KEYWORD path; a tapped
       // commit would otherwise leave the equalizer bouncing and the mic hot
       // straight through the whole run, with the reply never spoken.
+      // the agent turned the words into a switch (C1 came while this waited): no turn, no reply
+      if (switchSeenRef.current >= tapAt) return;
       setFreeCycle('processing');
       await mic(false);
       firstFreeRef.current(); // the walk's hands-free way: the bars tapped
@@ -3173,21 +3974,12 @@ export default function SessionView({
           className="min-w-0 flex-1 truncate text-[13px] hover:opacity-80"
         >
           {slug}
-          {busy && (
+          {(busy || brainBusy) && (
             <span className="oz-breathe ml-2 text-[var(--oz-success)]" aria-label="working">
               ●
             </span>
           )}
         </Link>
-        {sessionRoot && (
-          <Link
-            href={`/roots/${encodeURIComponent(sessionRoot)}`}
-            className="oz-subs"
-            data-testid="session-root-tag"
-          >
-            {sessionRoot}
-          </Link>
-        )}
         {voiceTest && (
           <button
             type="button"
@@ -3201,20 +3993,20 @@ export default function SessionView({
             test room ✕
           </button>
         )}
-        {/* MAIN's header carries the artifacts key as home's does: same look, badge, target */}
-        {isMainSlug(slug) && <ArtifactsKey href="/artifacts?from=main" unseen={unseenArts} />}
-        {/* the full log — internal turns + tool calls, muted; tap again for
-            the clean conversation */}
+        {/* MAIN's header carries the artifacts key as home's does: same look, badge, target — and
+            a session on another root carries that root's (its files, served from there). Always in
+            the header row, never behind the list button (owner 12-03: "the button to access
+            artifacts on MAIN is gone from the header") */}
+        {artifactsHref && <ArtifactsKey href={artifactsHref} unseen={unseenArts} />}
+        {/* the list button reveals / hides what sits under the header: the full log and the
+            session card (owner 12-02: a calm header, closed by default) */}
         <button
-          aria-label={logOn ? 'hide the full log' : 'show the full log'}
-          aria-pressed={logOn}
-          onClick={() => {
-            logRef.current = !logOn;
-            setLogOn(!logOn);
-            if (logOn) setLogMsgs(null);
-            else void loadMsgs();
-          }}
-          className={`oz-k sm ${logOn ? 'on' : ''}`}
+          aria-label={headOpen ? 'hide details' : 'show details'}
+          aria-pressed={headOpen}
+          aria-expanded={headOpen}
+          data-testid="head-toggle"
+          onClick={() => setHeadOpen((o) => !o)}
+          className={`oz-k sm ${headOpen ? 'on' : ''}`}
         >
           <LineIcon name="log" size={14} />
         </button>
@@ -3247,8 +4039,37 @@ export default function SessionView({
 
       {/* a managed session's card: who works it, on what, how it stands —
           its question for you, then the summary (tap: the whole of it) */}
-      {me && card && (() => {
-        const engText = engineWord(card.engine || me.engine || '');
+      {headOpen && (
+        <div data-testid="head-more" className="flex items-center gap-2 pt-2">
+          {/* the full log — internal turns + tool calls, muted; tap again for
+              the clean conversation */}
+          <button
+            aria-label={logOn ? 'hide the full log' : 'show the full log'}
+            aria-pressed={logOn}
+            onClick={() => {
+              logRef.current = !logOn;
+              setLogOn(!logOn);
+              if (logOn) setLogMsgs(null);
+              else void loadMsgs();
+            }}
+            className={`oz-k sm ${logOn ? 'on' : ''}`}
+          >
+            full log
+          </button>
+        </div>
+      )}
+      {headOpen && me && card && (() => {
+        // what effectively runs it (12-01: never a proxy's stand-in stamp, never the home model
+        // beside the engine that served) — and "held" while a quota reset holds its turn
+        const line = cardLine(me);
+        const engText = engineWord(line.engine);
+        const heldAt = line.held
+          ? new Date(line.held).toLocaleString([], {
+              weekday: 'short',
+              hour: '2-digit',
+              minute: '2-digit',
+            })
+          : '';
         return (
           <button
             type="button"
@@ -3257,10 +4078,17 @@ export default function SessionView({
             onClick={() => setCardOpen((o) => !o)}
             className="oz-card"
           >
-            <span>
-              {[me.agent, me.model?.id].filter(Boolean).join(' · ')}
-              {(me.agent || me.model?.id) && ' · '}
-              <b style={{ color: CARD_ST[card.status || '']?.c }}>{card.status}</b>
+            <span data-testid="card-runs">
+              {[line.role, line.model].filter(Boolean).join(' · ')}
+              {(line.role || line.model) && ' · '}
+              <b style={{ color: CARD_ST[line.status]?.c }}>{line.status}</b>
+              {line.held && (
+                <span data-testid="card-held">
+                  {' until '}
+                  {heldAt}
+                  {' (quota)'}
+                </span>
+              )}
               {engText && (
                 <span data-testid="card-engine" className="opacity-70">
                   {' · '}
@@ -3336,13 +4164,14 @@ export default function SessionView({
 
       {error && (
         <div className="mt-2">
-          <ErrorBox error={error} onDismiss={() => setError('')} slug={slug} />
+          <ErrorBox error={error} onDismiss={() => { setError(''); setErrorDetail(null); }} slug={slug} detail={errorDetail} parentId={pinRef.current} />
         </div>
       )}
 
       {/* who wrote it: one writer's messages and the replies to them (only when there are several;
-          not on MAIN — there the filter has nothing to separate, owner 11-20) */}
-      {writers.names.length > 1 && !isMainSlug(slug) && !(logOn && logMsgs) && (
+          not on MAIN — there the filter has nothing to separate, owner 11-20; hidden with the rest of the
+          header block until the list button opens it, owner 12-02) */}
+      {headOpen && writers.names.length > 1 && !isMainSlug(slug) && !(logOn && logMsgs) && (
         <div className="oz-chips pt-2" data-testid="who-filter">
           {[['all', 'all'] as [string, string], ...writers.names].map(([k, n]) => (
             <button key={k} aria-pressed={whoOn === k} data-who={k} onClick={() => setWho(k)}>
@@ -3374,8 +4203,8 @@ export default function SessionView({
           </div>
         )}
         {logOn &&
-          logMsgs?.map((m, i) => <SessionMessage key={`log${i}`} m={m} routes={routes} />)}
-        {!(logOn && logMsgs) && msgs.map((m, i) => whoOn !== 'all' && writers.keys[i] !== whoOn ? null : (
+          logMsgs?.map((m, i) => <SessionMessage key={`log${i}`} m={m} routes={routes} raw />)}
+        {!(logOn && logMsgs) && msgs.map((m, i) => (whoOn !== 'all' && writers.keys[i] !== whoOn) || (hideActivity && isSessionActivity(m)) ? null : (
           <SessionMessage
             key={msgKey(m, i)}
             m={m}
@@ -3390,8 +4219,9 @@ export default function SessionView({
             // one); swipe ← back toward the present. Out-of-bounds swipes
             // are "already there" no-ops (newest ← = still no message)
             onOpenHistory={(mi, dir) => {
-              const next = dir === 'older' ? mi - 1 : mi + 1;
-              if (next < 0 || next >= msgs.length) return;
+              const at = shownMsgs.indexOf(msgs[mi]);
+              const next = dir === 'older' ? at - 1 : at + 1;
+              if (at < 0 || next < 0 || next >= shownMsgs.length) return;
               setHistIdx(next);
             }}
           />
@@ -3399,10 +4229,10 @@ export default function SessionView({
         {/* the cancel only when NO deck is up (req 09-30 live pass): while
             speech plays, the deck's red corner ■ already stops work + audio —
             one stop, not two */}
-        {busy && speech.phase === 'idle' && (
-          <div className="oz-work oz-fade">
+        {(busy || brainBusy) && speech.phase === 'idle' && (
+          <div className="oz-work oz-fade" data-testid="working-row">
             <span className="oz-breathe">
-              ● working… <span className="tabular-nums">{busySecs}s</span>
+              ● working… <span className="tabular-nums">{busy ? busySecs : brainSecs}s</span>
             </span>
             <button onClick={abortGeneration} className="oz-k sm">
               <StopSquare size={8} /> cancel
@@ -3420,6 +4250,7 @@ export default function SessionView({
             waiting on its reply (processing) speaks it by itself: no chip. */}
         {speech.phase === 'idle' &&
           !busy &&
+          !brainBusy &&
           !(mode === 'free' && freeCycle === 'processing') &&
           lastAssistant &&
           msgs.length > 0 &&
@@ -3457,9 +4288,9 @@ export default function SessionView({
       </div>
 
       {/* swipe-history browser — fixed overlay, one message at a time */}
-      {histIdx !== null && msgs.length > 0 && (
+      {histIdx !== null && shownMsgs.length > 0 && (
         <MessageHistory
-          msgs={msgs}
+          msgs={shownMsgs}
           index={histIdx}
           onIndex={setHistIdx}
           onClose={() => setHistIdx(null)}
@@ -3472,14 +4303,24 @@ export default function SessionView({
             <span
               key={a.key}
               data-testid="attachment"
-              data-state={a.ref ? 'ready' : 'sending'}
-              className={`oz-box flex items-center gap-1.5 px-2 py-1 text-xs ${a.ref ? '' : 'oz-breathe'}`}
+              data-state={a.ref ? 'ready' : a.failed ? 'failed' : 'sending'}
+              className={`oz-box flex items-center gap-1.5 px-2 py-1 text-xs ${a.ref || a.failed ? '' : 'oz-breathe'}`}
+              style={a.failed ? { borderColor: 'var(--oz-danger)' } : undefined}
             >
               {a.preview && (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img src={a.preview} alt="" className="h-6 w-6 object-cover" />
               )}
               <span className="max-w-28 truncate text-[var(--oz-dim)]">{a.name}</span>
+              {a.failed && (
+                <button
+                  aria-label={`retry ${a.name}`}
+                  onClick={() => retryAttachment(a.key)}
+                  className="text-[var(--oz-danger)] hover:text-[var(--oz-text)]"
+                >
+                  <LineIcon name="refresh" size={10} />
+                </button>
+              )}
               <button
                 aria-label={`remove ${a.name}`}
                 onClick={() => dropAttachment(a.key)}
@@ -3537,7 +4378,12 @@ export default function SessionView({
       )}
 
       {(speech.phase === 'playing' || speech.phase === 'paused') && (
-        <div className={`oz-deck oz-tick ${speech.phase === 'paused' ? 'paused' : ''}`}>
+        <div
+          className={`oz-deck oz-tick ${speech.phase === 'paused' ? 'paused' : ''}`}
+          data-emo={speech.emo ?? undefined}
+          data-mood={speech.mood ?? undefined}
+          data-stance={speech.emo ? speech.stance ?? 'sincere' : undefined}
+        >
           {/* the ONE stop (req 09-30 live pass): red ■ in the corner — stops
               the speech and a working run behind it in one tap; the mic
               comes back and the user can talk or leave hands-free */}
@@ -3559,11 +4405,21 @@ export default function SessionView({
               <div className="l1">
                 {speech.phase === 'paused'
                   ? `paused · ${Math.round(speech.positionSec)}s / ${Math.round(speech.receivedSec)}s`
-                  : `speaking · last reply · ${Math.round(speech.positionSec)}s / ~${Math.round(speech.totalEstSec)}s`}
+                  : (
+                    // the feeling word and the times always show; "last reply" gives way first on a
+                    // narrow phone ("frustrated", "determined" are long words)
+                    <>
+                      <span>{speech.stance && speech.stance !== 'sincere' ? speech.stance : (speech.emo ?? 'speaking')}</span>
+                      <span className="lr"> · last reply</span>
+                      <span>{` · ${Math.round(speech.positionSec)}s / ~${Math.round(speech.totalEstSec)}s`}</span>
+                    </>
+                  )}
               </div>
               <div className="l2">{Math.round(speech.receivedSec)}s synthesized</div>
             </div>
           </div>
+          {/* the sentence being said, its word lit (voice cursor): its own subscription, per word */}
+          <SpeechCaption />
           {/* seek bar — drag anywhere: back/within-cache is instant, forward
               into un-synthesized text synthesizes first (stripes = not ready) */}
           <div
@@ -3760,11 +4616,7 @@ export default function SessionView({
             ) : (
               /* playback keeps the mic hot (barge-in): the bars live again —
                  the deck itself says "speaking", the strip stays wordless */
-              <span className="oz-bars">
-                {freeLevels.map((l, i) => (
-                  <i key={i} style={{ height: `${Math.min(22, Math.max(3, Math.round(l * 22)))}px` }} />
-                ))}
-              </span>
+              <MicBars active={mode === 'free' && voiceState === 'ready'} roomRef={roomRef} />
             )}
           </button>
           <span aria-label="hands-free duration" className="oz-htime sr-only">
@@ -3842,11 +4694,7 @@ export default function SessionView({
                   <>
                     {/* the drop zone is said by the line ("delete") and the red */}
                     <span role="timer" aria-label={`hold ${pttSecs}s`} />
-                    <span className="oz-bars">
-                      {pttLevels.map((l, i) => (
-                        <i key={i} style={{ height: `${Math.min(22, Math.max(3, Math.round(l * 22)))}px` }} />
-                      ))}
-                    </span>
+                    <MicBars active={holding} roomRef={roomRef} />
                   </>
                 )}
               </div>
@@ -3971,10 +4819,20 @@ export default function SessionView({
       <p
         role="status"
         className="oz-phase"
-        data-s={tone}
-        aria-label={words || undefined}
+        data-s={switchNote ? (switchNote.glyph === '×' ? 'drop' : 'heard') : tone}
+        aria-label={switchNote ? `${switchNote.glyph} ${switchNote.text}` : words || undefined}
         {...(mode === 'free' ? { 'data-testid': 'free-phase', 'data-cycle': freeCycle } : {})}
-      />
+      >
+        {/* a voice switch (spec S1c/S5): what was heard and where it leads, for a few seconds */}
+        {switchNote && (
+          <>
+            <span className="g" aria-hidden>
+              {switchNote.glyph}
+            </span>
+            <span data-testid="switch-note">{switchNote.text}</span>
+          </>
+        )}
+      </p>
     </main>
   );
 }

@@ -14,7 +14,10 @@ revocations, cuts …). This script only reads them:
                                     down > 2 min, a stolen refresh token, a revocation that took
                                     > 5 s to cut → one line in MAIN's inbox (once per incident)
   release-check <id> <deploy_ms> [--post]
-                                    15 min after a deploy vs the hour before it (report only)
+                                    the hour after a deploy answered again vs the hour before it
+                                    (report only; restarts cut out; first byte = your devices'
+                                    requests, route by route, less a check's throwaway pairing;
+                                    counts an hour's, never × 4)
   json [--day …]                    the day's numbers as JSON (for MAIN or a test)
 
 Posts to MAIN are automation posts (meta.auto): filed in its inbox, never a transcript turn —
@@ -39,6 +42,38 @@ OBS = os.environ.get("BIFROST_OBS_DIR") or f"{HOME}/.local/share/yggdrasil/hub/o
 ART = os.environ.get("TRUNK_REPORT_ART") or f"{HOME}/Work/root-coord-pwa/artifacts"
 BRAIN = os.environ.get("TRUNK_REPORT_BRAIN") or "http://127.0.0.1:4101"
 LOCAL = dt.datetime.now().astimezone().tzinfo
+# release-check's first byte: a route is compared with ≥ FB_MIN_N requests on both sides, and
+# reported worse when its p95 is 1.5× and ≥ FB_MIN_MS slower
+FB_MIN_N = 20
+FB_MIN_MS = 100
+# a device paired and revoked within this long is a check's throwaway pairing (the integrator's
+# door check after a deploy: 6 s–3 min, 62 of them 11-30..12-08), never one of the owner's devices.
+# 12-08 release 20261208-1355 read "api.artifact 404 ms → 614 ms": 369 of the 379 artifact reads
+# in its first 15 minutes were one such pairing's, 343 of them in two 1-second bursts of a frame's
+# 150 pictures; the phone read none, and a twin A/B served both builds' bursts as fast
+TEST_PAIR_MS = 10 * 60_000
+# a refresh at most this late (s) was a page in use meeting the expiry; later = the phone came back
+LATE_IN_USE_S = 60
+# release-check: the hour after a release against the hour before it. 12-05 (20261205-1758) read
+# "5xx per hour: 1 → 12": 2 × 502 in the second the app units restarted plus 1 phone diag ping
+# that never got its answer (the phone slept), × 4 from 15 minutes. Now the hour after starts when
+# the deploy's health check passed (deploys.jsonl, written by hub-units.sh) + RC_SETTLE_MS, every
+# deploy's restart is cut out of both hours, the counts are an hour's (no × 4), "no answer" is its
+# own row, and a count is worse when the hour after holds at least RC_MIN_<kind> of them and 1.5×
+# the hour before (the owner's devices see 0–2 real 5xx and 0–6 no-answers an hour, 11-23..12-05).
+DEPLOYS = os.environ.get("TRUNK_DEPLOYS") or f"{HOME}/.local/share/yggdrasil/hub/logs/deploys.jsonl"
+RC_HOUR_MS = 3600_000
+RC_SETTLE_MS = 10_000
+# no record of when the deploy answered again: brain deploys answered 63–70 s after the switch
+# (once 155 s), app-only ones 2–3 s
+RC_SETTLE_FALLBACK_MS = 180_000
+# a window another deploy cut shorter than this: its counts are not compared (no extrapolation)
+RC_MIN_SPAN_MS = 30 * 60_000
+RC_FIRST_BYTE_MS = 15 * 60_000
+RC_MIN_5XX = 3
+RC_MIN_NO_ANSWER = 10
+RC_MIN_PROBE_FAIL = 2
+RC_MIN_DTLS = 3
 
 
 # ---------------------------------------------------------------- reading -------------------
@@ -136,9 +171,19 @@ def hist_typical(lines, name, proc=None):
 
 # ---------------------------------------------------------------- the day's numbers ---------
 
-def analyze(obs, start, end):
-    mins = read_lines(obs, "min", start, end)
-    evs = read_lines(obs, "events", start, end)
+def test_pairings(obs, start, end):
+    """Devices claimed and revoked within TEST_PAIR_MS of each other, around [start, end)."""
+    evs = read_lines(obs, "events", start - TEST_PAIR_MS, end + TEST_PAIR_MS)
+    claimed = {e["device"]: e["ts"] for e in evs if e.get("kind") == "pair.claim" and e.get("ok") and e.get("device")}
+    return {e["device"] for e in evs if e.get("kind") == "revoke" and e.get("device") in claimed
+            and 0 <= e["ts"] - claimed[e["device"]] <= TEST_PAIR_MS}
+
+
+def analyze(obs, start, end, skip=()):
+    """The numbers of [start, end), less every [from, to) in `skip` (release-check: restarts)."""
+    out = lambda v: any(a <= v.get("ts", 0) < b for a, b in skip)
+    mins = [l for l in read_lines(obs, "min", start, end) if not out(l)]
+    evs = [e for e in read_lines(obs, "events", start, end) if not out(e)]
     k = lambda kind: [e for e in evs if e.get("kind") == kind]
     br = [l for l in mins if l["_proc"] == "bridge"]
     ap = [l for l in mins if l["_proc"] == "ap"]
@@ -201,9 +246,31 @@ def analyze(obs, start, end):
             r["ttfb"].append(s["ttfb_ms"])
     R["routes"] = {k_: {"n": v["n"], "p50": pct(v["ttfb"], 50), "p95": pct(v["ttfb"], 95), "5xx": v["5xx"], "4xx": v["4xx"],
                         "mb": round((v["in"] + v["out"]) / 1e6, 2)} for k_, v in sorted(routes.items(), key=lambda x: -x[1]["n"])}
-    tt = [s["ttfb_ms"] for s in streams if s.get("ttfb_ms") is not None and s.get("st") != 101 and s.get("route") != "api.run-events"]
-    R["ttfb"] = {"p50": pct(tt, 50), "p95": pct(tt, 95), "n": len(tt)}
-    R["errors"] = {"5xx": sum(1 for s in streams if s.get("st", 0) >= 500 or s.get("st", 0) == 0), "4xx": sum(1 for s in streams if 400 <= s.get("st", 0) < 500)}
+    # first byte = how fast the trunk answers the OWNER: requests a paired device made (the gate
+    # stamps `device`). A device-less stream is mostly a refusal answered in a few ms (an un-paired
+    # root's poller, a 429 burst), and its share swings by the hour: 12-02 a 429 burst (16:42-17:51,
+    # ~1,170 at ~4 ms) was 60 % of the hour before release 20261202-1809, and release-check read
+    # "first byte p95 199 ms → 475 ms" with every route as fast as before.
+    # A check's throwaway pairing (test_pairings) is not the owner either.
+    own, tests, left_out = {}, test_pairings(obs, start, end), 0
+    for s in streams:
+        if s.get("device") and s.get("ttfb_ms") is not None and s.get("st") != 101 and s.get("route") != "api.run-events":
+            if s["device"] in tests:
+                left_out += 1
+                continue
+            own.setdefault(s.get("route", "?"), []).append(s["ttfb_ms"])
+    tt = [v for vals in own.values() for v in vals]
+    R["ttfb"] = {"p50": pct(tt, 50), "p95": pct(tt, 95), "n": len(tt), "test_pairing": left_out,
+                 "routes": {r: {"n": len(v), "p95": pct(v, 95)} for r, v in own.items()}}
+    # a 5xx is an answer of 500 or more; "no answer" (st 0) is a stream that ended before any answer
+    # came: mostly the client leaving (the phone asleep, a page navigated away), sometimes a hang
+    fails = lambda ss: {"5xx": sum(1 for s in ss if s.get("st", 0) >= 500), "no_answer": sum(1 for s in ss if s.get("st", 0) == 0),
+                        "4xx": sum(1 for s in ss if 400 <= s.get("st", 0) < 500)}
+    R["errors"] = fails(streams)
+    # one source for release-check's counts: the bridge writes one record per request at home; the
+    # VPS (ap.rs) writes its own for the same requests once its numbers come home, which would count
+    # a failure twice — and only in the hours that have them
+    R["errors_bridge"] = fails([s for s in streams if s["_proc"] == "bridge"])
     polling = sum(1 for s in streams if s.get("route") in ("api.session", "api.session.messages"))
     R["polling_pct"] = round(100 * polling / len(streams)) if streams else None
     R["per_hour"] = {"streams": [0] * 24, "dtls": [0] * 24, "probe_fail": [0] * 24}
@@ -218,11 +285,25 @@ def analyze(obs, start, end):
     # -- the phone channel (pinned peers)
     opens = k("peer.open")
     cuts = [e for e in k("cut") if e.get("src") == "bridge"]
+    # a peer cut for its expired token whose device had opened a newer one since: left behind by
+    # a page that had gone (a navigation, a tab the phone reloaded). The bridge holds such a peer
+    # until its token runs out — 12-02: 46 of the 61 "token expired" cuts; the other 15 were the
+    # newest peer of a phone that was not using it (a page in use meets the expiry first: its
+    # requests are refused, the page refreshes, the refresh rebinds the peer — no cut).
+    opened_at = {}
+    for e in opens:
+        opened_at.setdefault(e.get("device"), []).append(e["ts"])
+
+    def left_behind(c):
+        born = c["ts"] - (c.get("life_s") or 0) * 1000  # life_s is whole seconds: born ≤ 1 s earlier
+        own = [t for t in opened_at.get(c.get("device"), []) if born - 1000 <= t <= c["ts"]]
+        return bool(own) and any(min(own) < t < c["ts"] for t in opened_at.get(c.get("device"), []))
     R["peers"] = {
         "offers": csum(br, "peer.offer"), "offers_ok": csum(br, "peer.offer.ok"), "offers_denied": csum(br, "peer.offer.denied"),
         "opened": len(opens), "open_p50_ms": pct([e["ms"] for e in opens], 50), "open_p95_ms": pct([e["ms"] for e in opens], 95),
         "path": {p: sum(1 for e in opens if e.get("path") == p) for p in ("udp", "tcp")},
         "cuts": {w: sum(1 for e in cuts if e.get("why") == w) for w in {e.get("why") for e in cuts}},
+        "cuts_left_behind": sum(1 for e in cuts if e.get("why") == "token expired" and left_behind(e)),
         "dtls_drops": csum(br, "peer.dtls.rxq_full"),
         "dtls_minutes": sum(1 for l in br if (l.get("c") or {}).get("peer.dtls.rxq_full")),
         "dtls_peak_min": max([((l.get("c") or {}).get("peer.dtls.rxq_full", 0), l["ts"]) for l in br] or [(0, 0)]),
@@ -251,6 +332,11 @@ def analyze(obs, start, end):
         "refresh_ok": sum(1 for e in app_ref + br_ref if e.get("ok")),
         "refresh_denied": {w: sum(1 for e in app_ref + br_ref if not e.get("ok") and e.get("why") == w) for w in {e.get("why") for e in app_ref + br_ref if not e.get("ok")}},
         "refresh_late": sum(1 for x in leads if x < 0),
+        # after the expiry by at most LATE_IN_USE_S: a page in use met it (it polls every few
+        # seconds); later = the phone came back to a token that ran out while it slept (tokens
+        # live 15 min — by design). Counted once per refresh: the app's own record when it has one.
+        "refresh_late_in_use": sum(1 for e in (app_ref or br_ref)
+                                   if e.get("ok") and e.get("lead_s") is not None and -LATE_IN_USE_S <= e["lead_s"] < 0),
         "lead_p5": pct(leads, 5), "lead_p50": pct(leads, 50),
         "races": sum(1 for r in reuses if not r.get("theft")), "thefts": [r for r in reuses if r.get("theft")],
         "revokes": {w: sum(1 for r in revokes if r.get("why") == w) for w in {r.get("why") for r in revokes}},
@@ -402,20 +488,18 @@ def flags(R):
         red.append(f"a refresh token was used again after it was replaced (theft signal) — device {T['thefts'][0].get('device')} revoked")
     if T["revoke_cut_max"] is not None and T["revoke_cut_max"] > 5000:
         red.append(f"a revocation took {T['revoke_cut_max'] / 1000:.1f} s to cut (target ≤ 1.1 s)")
-    if R["errors"]["5xx"]:
-        amber.append(f"{R['errors']['5xx']} answers failed (5xx or no answer)")
+    failed = R["errors"]["5xx"] + R["errors"]["no_answer"]
+    if failed:
+        amber.append(f"{failed} answers failed (5xx or no answer)")
     downs = [d for d in R["link"]["downs"]]
     if downs:
         amber.append(f"the channel dropped {len(downs)}× ({', '.join(sorted({str(d['why']) for d in downs}))})")
     elif R["minutes"]["bridge"]:
         green.append("the channel stayed up")
-    if T["refresh_late"]:
-        amber.append(f"{T['refresh_late']} refreshes came after the token had expired")
+    if T["refresh_late_in_use"]:
+        amber.append(f"{T['refresh_late_in_use']} refresh(es) came after the token had expired while the phone was in use")
     if T["interruptions"]["qr"]:
         amber.append(f"{T['interruptions']['qr']} QR scan(s) needed to get back in")
-    cuts_exp = peers["cuts"].get("token expired", 0)
-    if cuts_exp:
-        amber.append(f"{cuts_exp} phone channel(s) cut for an expired token")
     if R["polling_pct"] and R["polling_pct"] >= 80:
         amber.append(f"{R['polling_pct']} % of requests are the phone polling")
     if not red and not amber and R["minutes"]["bridge"]:
@@ -519,7 +603,7 @@ def page(day, R):
     tiles = [
         ("up (test requests)", f"{P['up_pct']} %" if P["up_pct"] is not None else "—", f"{P['ok']}/{P['sent']} · typical {ms_s(P['p50_ms'])}"),
         ("through the trunk", f"{R['streams']['n']:,}", f"requests · {R['streams']['tunnel']:,} on the phone channel"),
-        ("first byte", ms_s(R["ttfb"]["p50"]), f"p50 · p95 {ms_s(R['ttfb']['p95'])}"),
+        ("first byte", ms_s(R["ttfb"]["p50"]), f"p50 · p95 {ms_s(R['ttfb']['p95'])} · your devices"),
         ("phone channel drops", f"{peers['dtls_drops']:,}", f"DTLS queue full · {peers['dtls_minutes']} min"),
         ("channel to the VPS", "up" if L["now_up"] else "down", f"{len(L['downs'])} drops · ping {ms_s((L['rtt'] or {}).get('p50'))}"),
         ("tokens", f"{T['refresh_ok']} refreshes", f"{T['interruptions']['silent']} silent · {T['interruptions']['qr']} QR"),
@@ -550,7 +634,9 @@ def page(day, R):
         ("connects", f"{peers['opened']} opened · {peers['offers_ok']}/{peers['offers']} offers ok · {peers['offers_denied']} refused"),
         ("open in", f"p50 {ms_s(peers['open_p50_ms'])} · p95 {ms_s(peers['open_p95_ms'])}"),
         ("path", f"UDP {peers['path']['udp']} · ICE-TCP via :443 {peers['path']['tcp']}"),
-        ("cut", ", ".join(f"{k}: {v}" for k, v in peers["cuts"].items()) or "none"),
+        ("cut", ", ".join(f"{k}: {v}" + (f" ({peers['cuts_left_behind']} left behind by a page that had gone)"
+                                         if k == "token expired" and peers["cuts_left_behind"] else "")
+                          for k, v in peers["cuts"].items()) or "none"),
         ("tunnel first byte", f"typical {ms_s((peers['tunnel_ttfb'] or {}).get('p50'))} · worst minute p95 {ms_s((peers['tunnel_ttfb'] or {}).get('p95_worst'))}"),
         ("queues", f"tunnel backlog peak {peers['backlog_peak']} frames · loop lag peak {peers['loop_lag_peak_us'] / 1000:.1f} ms"),
         ("log", f"{peers['warn_lines']:,} warnings counted · {peers['suppressed']:,} repeats not printed"),
@@ -573,7 +659,8 @@ def page(day, R):
     o.append(kv_rows([
         ("pairing", f"{T['codes']} codes · {T['claims_ok']} claimed · {T['repairs']} were re-pairs" + (" · failed: " + ", ".join(f"{k} {v}" for k, v in T["claims_failed"].items()) if T["claims_failed"] else "")),
         ("refresh", f"{T['refresh_ok']} ok" + (" · refused: " + ", ".join(f"{k} {v}" for k, v in T["refresh_denied"].items()) if T["refresh_denied"] else "")),
-        ("how early", f"p50 {T['lead_p50']} s before expiry · p5 {T['lead_p5']} s · {T['refresh_late']} after expiry" if T["lead_p50"] is not None else "—"),
+        ("how early", f"p50 {T['lead_p50']} s before expiry · p5 {T['lead_p5']} s · {T['refresh_late']} after expiry"
+                      f" ({T['refresh_late_in_use']} while in use, the rest when the phone came back)" if T["lead_p50"] is not None else "—"),
         ("reuse", f"{T['races']} harmless races · {len(T['thefts'])} theft signals"),
         ("back in", f"{I['n']} interruptions · {I['silent']} silent (p50 {ms_s(I['silent_p50_ms'])}) · {I['qr']} QR · {I['not_back']} not back"),
         ("QR because", ", ".join(f"{k}: {v}" for k, v in I["qr_causes"].items()) or "—"),
@@ -764,10 +851,69 @@ def cmd_watch(a):
             post_main(line)
 
 
+def read_deploys(path):
+    """hub-units.sh's record of each deploy: {id, switch_ms, up_ms, …}, oldest first."""
+    out = []
+    try:
+        with open(path) as fh:
+            for raw in fh:
+                try:
+                    d = json.loads(raw)
+                except ValueError:
+                    continue
+                if isinstance(d, dict) and isinstance(d.get("switch_ms"), int):
+                    out.append(d)
+    except OSError:
+        pass
+    return sorted(out, key=lambda d: d["switch_ms"])
+
+
+def settled_at(d):
+    """When the traffic after deploy `d` counts: its health check passed, + RC_SETTLE_MS."""
+    up = d.get("up_ms")
+    return (up if isinstance(up, int) and up >= d["switch_ms"] else d["switch_ms"] + RC_SETTLE_FALLBACK_MS) + RC_SETTLE_MS
+
+
+def rc_windows(t, deploys, now):
+    """The windows of the release switched at `t`: (before, skip, after, bounce). before = the hour
+    before the switch, less every other deploy's restart in it (`skip`); after = the hour from when
+    this deploy answered again, up to the next release's switch (a deploy that failed and went back
+    is a restart in it, skipped too); bounce = this deploy's own restart [t, settled)."""
+    me = next((d for d in deploys if d["switch_ms"] == t), {"switch_ms": t})
+    settle = settled_at(me)
+    b0, a0, a1 = t - RC_HOUR_MS, settle, settle + RC_HOUR_MS
+    skip = []
+    for d in deploys:
+        if d is me or d["switch_ms"] == t:
+            continue
+        x0, x1 = d["switch_ms"], settled_at(d)
+        if x1 > b0 and x0 < t:
+            skip.append((max(x0, b0), min(x1, t)))  # an earlier restart: not in the baseline
+        elif a0 <= x0 < a1:
+            if d.get("ok") is False:
+                skip.append((x0, min(x1, a1)))  # a newer release that went back to this one
+            else:
+                a1 = x0  # the next release took over: this one's hour ends there
+    return (b0, t), skip, (a0, max(a0, min(a1, now))), (t, settle)
+
+
+def span(w, skip):
+    """How long [w) is, less what `skip` takes out of it."""
+    return (w[1] - w[0]) - sum(max(0, min(b, w[1]) - max(a, w[0])) for a, b in skip)
+
+
 def cmd_release_check(a):
     t = int(a.deploy_ms)
-    before = analyze(a.obs, t - 3600_000, t)
-    after = analyze(a.obs, t, t + 15 * 60_000)
+    now = int(dt.datetime.now().timestamp() * 1000)
+    (b0, b1), skip, (a0, a1), (x0, x1) = rc_windows(t, read_deploys(a.deploys), now)
+    before = analyze(a.obs, b0, b1, skip)
+    after = analyze(a.obs, a0, a1, skip)
+    bounce = analyze(a.obs, x0, x1)
+    # first byte keeps its window as it was: the first 15 minutes from the switch. Over the hour
+    # more routes pass FB_MIN_N (catch-alls like api.other, whose p95 follows their own mix), and
+    # moved 76 s past a brain restart the window caught a gallery's burst of 14 artifact loads —
+    # replay of 49 deploys (11-23..12-05): 4 and 1 new first-byte flags, none a regression
+    early = analyze(a.obs, t, t + RC_FIRST_BYTE_MS)
     if before["minutes"]["bridge"] < 30:
         line = (f"[trunk] release {a.release}: no baseline to compare with (the meter has "
                 f"{before['minutes']['bridge']} minutes from the hour before it) — report only")
@@ -775,9 +921,6 @@ def cmd_release_check(a):
         if a.post:
             post_main(line)
         return
-
-    def per_min(R, key):
-        return R[key]
 
     rows = []
     worse = []
@@ -787,12 +930,51 @@ def cmd_release_check(a):
         if b is not None and x is not None and higher_is_worse and x > b * 1.5 and x - b > 0:
             worse.append(label)
 
-    cmp("first byte p95", before["ttfb"]["p95"], after["ttfb"]["p95"], fmt=ms_s)
-    cmp("5xx per hour", before["errors"]["5xx"], after["errors"]["5xx"] * 4)
-    cmp("failed test requests", before["probe"]["sent"] - before["probe"]["ok"], (after["probe"]["sent"] - after["probe"]["ok"]) * 4)
-    cmp("DTLS drops per hour", before["peers"]["dtls_drops"], after["peers"]["dtls_drops"] * 4)
+    # first byte, like with like: route by route over the owner's requests (analyze). One p95 over
+    # all routes follows the MIX — an hour of 5 ms artifact reads against 15 minutes of ~150 ms
+    # transcript polls reads "2× slower" with every route as fast as before. A route is compared
+    # when both windows hold FB_MIN_N of its requests; it is worse when its p95 is 1.5× AND
+    # FB_MIN_MS slower (a p95 of a few dozen requests moves tens of ms on its own).
+    bt, at = before["ttfb"], early["ttfb"]
+    both = sorted((r for r, v in bt["routes"].items() if v["n"] >= FB_MIN_N and at["routes"].get(r, {}).get("n", 0) >= FB_MIN_N),
+                  key=lambda r: -at["routes"][r]["n"])
+    pair = lambda r: f"{r} {ms_s(bt['routes'][r]['p95'])} → {ms_s(at['routes'][r]['p95'])}"
+    slower = [r for r in both if at["routes"][r]["p95"] > 1.5 * bt["routes"][r]["p95"]
+              and at["routes"][r]["p95"] - bt["routes"][r]["p95"] >= FB_MIN_MS]
+    tests = (f"; {at['test_pairing']} of a test pairing not counted" if at["test_pairing"] else "")
+    rows.append(f"first byte p95, your devices: {ms_s(bt['p95'])} → {ms_s(at['p95'])} ("
+                + (", ".join(pair(r) for r in both[:3]) if both else f"no route with {FB_MIN_N}+ of them on both sides")
+                + tests + ")")
+    if slower:
+        worse.append("first byte p95 (" + ", ".join(pair(r) for r in slower) + ")")
+
+    # counts: an hour's against an hour's, never a short window multiplied up. Worse = at least
+    # `least` of them after AND 1.5× the hour before (per hour, when another deploy cut a window).
+    span_b, span_a = span((b0, b1), skip), span((a0, a1), skip)
+    full = min(span_b, span_a) >= RC_HOUR_MS - 2 * 60_000  # an hour, less a restart or two: "per hour"
+
+    def count(label, b, x, least):
+        if full:
+            rows.append(f"{label} per hour: {b} → {x}")
+        else:
+            rows.append(f"{label}: {b} in {round(span_b / 60_000)} min → {x} in {round(span_a / 60_000)} min")
+        if span_a < RC_MIN_SPAN_MS:
+            return  # cut short by the next release: told, not compared
+        if x >= least and x / span_a > 1.5 * b / span_b:
+            worse.append(label)
+
+    eb, ea = before["errors_bridge"], after["errors_bridge"]
+    count("5xx", eb["5xx"], ea["5xx"], RC_MIN_5XX)
+    count("no answer (the client left first)", eb["no_answer"], ea["no_answer"], RC_MIN_NO_ANSWER)
+    count("failed test requests", before["probe"]["sent"] - before["probe"]["ok"], after["probe"]["sent"] - after["probe"]["ok"], RC_MIN_PROBE_FAIL)
+    count("DTLS drops", before["peers"]["dtls_drops"], after["peers"]["dtls_drops"], RC_MIN_DTLS)
     cmp("revoke → cut max", before["tokens"]["revoke_cut_max"], after["tokens"]["revoke_cut_max"], fmt=ms_s)
-    verdict = ("! worse after release " + a.release + ": " + ", ".join(worse)) if worse else ("✓ release " + a.release + ": no worse in its first 15 minutes")
+    restart = bounce["errors_bridge"]["5xx"] + bounce["errors_bridge"]["no_answer"]
+    rows.append(f"its first {(x1 - x0) / 1000:.0f} s (the units restarting, not counted): {restart} failed")
+    if span_a < RC_MIN_SPAN_MS:
+        rows.append(f"the next release came {round((a1 - x0) / 60_000)} min later: counts not compared")
+    when = "first hour" if a1 - a0 >= RC_HOUR_MS else f"first {round((a1 - a0) / 60_000)} minutes"
+    verdict = ("! worse after release " + a.release + ": " + ", ".join(worse)) if worse else ("✓ release " + a.release + f": no worse in its {when}")
     line = f"[trunk] {verdict} ({'; '.join(rows)}) — report only"
     print(line)
     if a.post:
@@ -803,6 +985,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--obs", default=OBS)
     ap.add_argument("--out", default=ART)
+    ap.add_argument("--deploys", default=DEPLOYS, help="hub-units.sh's deploy record (release-check)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     d = sub.add_parser("day")
     d.add_argument("--day")

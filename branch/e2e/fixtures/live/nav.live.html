@@ -1,0 +1,8 @@
+<!doctype html><html><head><meta charset="utf-8"></head><body><pre id="out">nav</pre>
+<script>
+// the frame navigating ITSELF: a same-origin target, and an outside one, a data: and a javascript: one
+const mode = new URLSearchParams(location.search).get('mode');
+const to = { app: '/api/probe-nav-self', out: 'https://example.invalid/probe-nav-out', data: 'data:text/html,<p>probe-nav-data', js: 'javascript:document.title=1' }[mode];
+document.documentElement.dataset.started = '1';
+setTimeout(() => { location.href = to; }, 1500);
+</script></body></html>

@@ -131,16 +131,16 @@ if [ $UNINSTALL = 1 ]; then
   BF_STATE=$STATE_HOME/bifrost
   UN=() UNITS_GONE=()
   for u in "$UNIT_DIR"/yggdrasil.service "$UNIT_DIR"/bifrost-*.service; do [ -e "$u" ] && UNITS_GONE+=("$(basename "$u")") && UN+=("$u  (unit)"); done
-  for f in "$BIN_DIR/yggdrasil" "$BIN_DIR/bifrost-net" "$BIN_DIR/livekit-server"; do [ -e "$f" ] && UN+=("$f"); done
+  for f in "$BIN_DIR/yggdrasil" "$BIN_DIR/trunk" "$BIN_DIR/livekit-server"; do [ -e "$f" ] && UN+=("$f"); done
   for d in "$CONFIG_HOME/bifrost:config, keys, admin token" "$CONF_DIR:the brain's config and your model key" \
            "$DATA_DIR:your chats (sessions)" "$REL_HOME:the unpacked release — the app, its Node, these scripts — goes too" \
            "$DATA_HOME/bifrost:voice models, the agent's venv" "$BF_STATE:paired phones, the bridge + WireGuard keys, logs"; do
     [ -e "${d%%:*}" ] && UN+=("${d%%:*}/  (${d#*:})")
   done
   if [ ${#UN[@]} = 0 ]; then say "nothing of yggdrasil's here — nothing to remove"; exit 0; fi
-  echo "This removes yggdrasil from this computer:"
+  echo "This removes yggdrasil from this host:"
   printf '    %s\n' "${UN[@]}"
-  [ -d "$DATA_HOME/yggdrasil-root" ] && echo "    (not this computer's join to another tree, $DATA_HOME/yggdrasil-root: join.sh --uninstall)"
+  [ -d "$DATA_HOME/yggdrasil-root" ] && echo "    (not this root's join to another tree, $DATA_HOME/yggdrasil-root: join.sh --uninstall)"
   if [ $YES = 0 ]; then
     [ -t 0 ] || die "--uninstall asks first: add -y to remove without a question" 64
     read -r -p "remove all of this — including your chats and paired phones? [y/N] " a
@@ -150,7 +150,7 @@ if [ $UNINSTALL = 1 ]; then
   for p in "$BF_STATE"/run/*.pid; do [ -f "$p" ] && { kill -- "-$(cat "$p")" 2>/dev/null || kill "$(cat "$p")" 2>/dev/null || true; }; done
   for u in "${UNITS_GONE[@]}"; do rm -f "$UNIT_DIR/$u"; done
   [ $SYSTEMD_SEES = 1 ] && { systemctl --user daemon-reload; systemctl --user reset-failed >/dev/null 2>&1 || true; }
-  rm -f "$BIN_DIR/yggdrasil" "$BIN_DIR/bifrost-net" "$BIN_DIR/livekit-server"
+  rm -f "$BIN_DIR/yggdrasil" "$BIN_DIR/trunk" "$BIN_DIR/livekit-server"
   rm -rf "$CONFIG_HOME/bifrost" "$CONF_DIR" "$DATA_DIR" "$DATA_HOME/bifrost" "$BF_STATE"
   say "removed. On your trunk (if you had one): sudo bash trunk.sh --uninstall"
   exit 0
@@ -217,7 +217,7 @@ pkg_line() { # Debian package names → the line that installs them here
   else echo "install: ${out[*]}"; fi
 }
 glibc_of() { ldd --version 2>&1 | head -1 | grep -o '[0-9][0-9]*\.[0-9][0-9]*$' || true; }
-preflight() { # what this computer needs for the release, all checked BEFORE anything is downloaded
+preflight() { # what this host needs for the release, all checked BEFORE anything is downloaded
   local need=() why=() g free_mb want_mb d py
   case $(uname -s)/$(uname -m) in
     Linux/x86_64|Linux/amd64) ;;
@@ -264,7 +264,7 @@ bootstrap() { # the signed release (--version, else max(this script's, the newes
     if [ -n "$newest" ] && { [ -z "$want" ] || newer "$newest" "$want"; }; then want=$newest; fi
   fi
   if [ -n "$want" ] && [ -f "$REL_HOME/$want/.verified" ]; then run_release "$want"; fi
-  preflight   # a download is next: everything this computer needs is checked first
+  preflight   # a download is next: everything this host needs is checked first
   base=$(release_base "$want")
   release_sums "$base"
   [ -n "$want" ] || want=$(sed -n 's/^[0-9a-f]\{64\}  yggdrasil-\([0-9][0-9A-Za-z.+-]*\)-linux-x86_64\.tar\.gz$/\1/p' "$REL_DIR/SHA256SUMS" | head -1)
@@ -314,9 +314,9 @@ brain_src() { # the yggdrasil binary to install: given, next to this script, the
     [ -n "$c" ] && [ -x "$c" ] && { echo "$c"; return; }
   done; return 0
 }
-net_src() { # the bifrost-net binary (bridge + WireGuard node), the same way
+net_src() { # the trunk binary (bridge + WireGuard node), the same way
   local c
-  for c in "${BRIDGE_BINARY:-}" "$HERE/bifrost-net" "$ROOT/bin/bifrost-net" "$ROOT/trunk/target/release/bifrost-net"; do
+  for c in "${BRIDGE_BINARY:-}" "$HERE/trunk" "$ROOT/bin/trunk" "$ROOT/trunk/target/release/trunk"; do
     [ -n "$c" ] && [ -x "$c" ] && { echo "$c"; return; }
   done; return 0
 }
@@ -333,7 +333,7 @@ if [ $IN_RELEASE = 0 ] && [ $FROM_SOURCE = 0 ]; then
   MISSING=()
   [ -n "$(brain_src)" ] || MISSING+=(yggdrasil)
   if [ $MODE = full ]; then
-    on bridge && [ -z "$(net_src)" ] && MISSING+=(bifrost-net)
+    on bridge && [ -z "$(net_src)" ] && MISSING+=(trunk)
     on app && ! app_built && MISSING+=("the app")
   fi
   if [ ${#MISSING[@]} -gt 0 ]; then
@@ -361,7 +361,7 @@ fi
 # shellcheck source=root/install/model-step.sh
 . "$HERE/model-step.sh"
 if [ "$MODEL_PROVIDER_ARG" = same ]; then
-  die "--model-provider same is for a computer that joins (join.sh): this is the home root — zai, openrouter, anthropic, openai or other" 64
+  die "--model-provider same is for a root that joins (join.sh): this is the home root — zai, openrouter, anthropic, openai or other" 64
 elif [ -n "$MODEL_PROVIDER_ARG" ]; then
   model_from_provider "$MODEL_PROVIDER_ARG" "$MODEL_ARG" || die "$MODEL_ERR" 64
 elif [ -n "$MODEL_ARG" ]; then
@@ -668,21 +668,21 @@ fi
 if on bridge; then
   SRC=$(net_src)
   if [ -z "$SRC" ]; then
-    [ $FROM_SOURCE = 1 ] || die "no prebuilt bifrost-net here — use the release installer, or --from-source in a checkout"
+    [ $FROM_SOURCE = 1 ] || die "no prebuilt trunk here — use the release installer, or --from-source in a checkout"
     # shellcheck disable=SC1091
     command -v cargo >/dev/null || { [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"; }
     command -v cargo >/dev/null || die "--from-source: no cargo (install Rust with your package manager, e.g. pacman -S rust) and re-run"
     say "building the bridge (cargo build --release --locked)"
     cargo build --release --locked --manifest-path "$ROOT/trunk/Cargo.toml"
-    SRC=$ROOT/trunk/target/release/bifrost-net
-    NET+=("crates.io (cargo build of bifrost-net)")
+    SRC=$ROOT/trunk/target/release/trunk
+    NET+=("crates.io (cargo build of trunk)")
   fi
   need_libs "$SRC"
-  install_bin "$SRC" bifrost-net bifrost-bridge.service
-  FILES+=("$BIN_DIR/bifrost-net  755  bridge binary")
+  install_bin "$SRC" trunk bifrost-bridge.service
+  FILES+=("$BIN_DIR/trunk  755  bridge binary")
   KEY=$(sed -n 's/^private_key = "\(.*\)"/\1/p' "$BF_CONF/bridge.toml" 2>/dev/null | head -1 || true)
-  [ -n "$KEY" ] || KEY=$("$BIN_DIR/bifrost-net" keygen | sed -n 's/^private_key = "\(.*\)"/\1/p')
-  [ -n "$KEY" ] || die "bifrost-net keygen produced no key"
+  [ -n "$KEY" ] || KEY=$("$BIN_DIR/trunk" keygen | sed -n 's/^private_key = "\(.*\)"/\1/p')
+  [ -n "$KEY" ] || die "trunk keygen produced no key"
   cat >"$BF_CONF/bridge.toml.new" <<TOML
 # GENERATED by install.sh from bifrost.env (the private key is kept across runs). Mode 600.
 [node]
@@ -735,8 +735,8 @@ TOML
     # paired (devices.json) — revoking the phone cuts their tunnels
     WG_KEY=$BF_STATE/hub-wg.key
     [ -s "$WG_KEY" ] && [ -s "$WG_KEY.pub" ] || say "wg      new key $WG_KEY"
-    WG_FP=$("$BIN_DIR/bifrost-net" wg-key "$WG_KEY" | sed -n 's/^fingerprint = "\(.*\)"$/\1/p')
-    [ -n "$WG_FP" ] || die "bifrost-net wg-key made no key ($WG_KEY)"
+    WG_FP=$("$BIN_DIR/trunk" wg-key "$WG_KEY" | sed -n 's/^fingerprint = "\(.*\)"$/\1/p')
+    [ -n "$WG_FP" ] || die "trunk wg-key made no key ($WG_KEY)"
     cat >"$BF_CONF/wg-hub.toml.new" <<TOML
 # GENERATED by install.sh — the hub's WireGuard node. No secret inside (the key is $WG_KEY, mode 600).
 [wg]
@@ -793,11 +793,11 @@ if on app; then
     if [ -n "$TRUNK" ]; then
       echo "BIFROST_PUBLIC_URL=$T_PUBLIC"
       echo "BIFROST_TRUST_PROXY=1"
-      echo "BIFROST_NET_BIN=$BIN_DIR/bifrost-net"
+      echo "TRUNK_BIN=$BIN_DIR/trunk"
       echo "BIFROST_BRIDGE_CONFIG=$BF_CONF/bridge.toml"
       echo "BIFROST_ROOTLINK_URL=wss://$T_HOSTPORT/rootlink"
       # approvals hand joining roots the hub's WireGuard key (their tunnel's one peer)
-      on bridge && echo "BIFROST_WG_PUB_FILE=$BF_STATE/hub-wg.key.pub"
+      on bridge && echo "TRUNK_WG_PUB_FILE=$BF_STATE/hub-wg.key.pub"
       echo "YGG_PEER_TOKEN=$PEER_TOKEN"
       [ -n "$ROOT_NAME" ] && echo "YGG_ROOT_NAME=$ROOT_NAME"
       # the phone lands on the brain's coordinator: only a session titled [MAIN] may start work on other roots
@@ -1093,9 +1093,9 @@ bifrost is installed, connected to your trunk $T_PUBLIC.  Config: $BF_ENV  ·  b
 $( [ $BRAIN_READY = 1 ] || printf '\n  FIRST: the model — run %s again in a terminal (it asks; the key is not shown),\n         or set YGG_UPSTREAM_BASE_URL + YGG_UPSTREAM_API_KEY in %s\n' "bash $LAUNCHER" "$ENV_FILE")
   1. Pair your phone:   bash $LAUNCHER pair      (a QR code appears right here)
   2. Scan it with the phone's camera — Wi-Fi or mobile data, from anywhere. The phone opens
-     $T_PUBLIC and pairs itself: the first time it walks you through the door, then your sessions.
+     $T_PUBLIC and pairs itself: the first time it walks you through the first-run walk-through, then your sessions.
      Add it to the home screen. Hold the tree to talk: voice rides the trunk's port 443 too.
-  3. More computers:    on each, download join.sh from the same release, then: bash join.sh --hub $T_PUBLIC
+  3. More roots:        on each, download join.sh from the same release, then: bash join.sh --hub $T_PUBLIC
   Lost a phone?         bash $LAUNCHER pair --list   ·   bash $LAUNCHER pair --revoke NAME
   Update / remove:      bash $LAUNCHER --update   ·   bash $LAUNCHER --uninstall
 EOF
@@ -1107,7 +1107,7 @@ $( [ $BRAIN_READY = 1 ] || printf '\n  FIRST: the model — run %s again in a te
      headless box? from your laptop: ssh -L $APP_PORT:127.0.0.1:$APP_PORT <box>, then open the same URL
   2. Scan the QR with your phone's camera (same Wi-Fi). The phone opens
      http://$LAN:$APP_PORT and pairs itself — no typing. The first time it walks you through
-     the door, then your sessions.
+     the first-run walk-through, then your sessions.
   3. Add it to the home screen from the browser menu.
   Update / remove:      bash $LAUNCHER --update   ·   bash $LAUNCHER --uninstall
 EOF

@@ -6,7 +6,7 @@
  * already-paired phone and approves. Approval:
  *   - assigns a root id (a unique slug of the name — never `local`/`join`,
  *     never an id any device allowlist already names),
- *   - mints link tokens with the trunk's own CLI (`bifrost-net rootlink
+ *   - mints link tokens with the trunk's own CLI (`trunk rootlink
  *     mint`, so the capsule format can never drift from the bridge's opener):
  *     dev claim = the approving device, roots claim = [root id],
  *   - creates the root's long-lived credential (only its sha256 is stored, in
@@ -20,8 +20,8 @@
  *     code pins the key): roots.json gets `wg_pub` + a tunnel address `wg_ip`
  *     from this tree's own small range (`wg.net`, a random 10.x.y.0/24 chosen at
  *     the first such approval), and the result hands back the hub's public key
- *     (BIFROST_WG_PUB_FILE) and the addresses. The hub's WireGuard node
- *     (bifrost-net wg, trunk/src/wg.rs) reads roots.json: brain calls between
+ *     (TRUNK_WG_PUB_FILE) and the addresses. The hub's WireGuard node
+ *     (trunk wg, trunk/src/wg.rs) reads roots.json: brain calls between
  *     roots ride that tunnel; the bridge and the access point see ciphertext.
  *
  * At rest: hashes only (join secret, root secret). Raw link tokens and the
@@ -37,17 +37,17 @@
  * handed out again) and the hub brain forgets it (DELETE /root/peers/<id>).
  *
  * Env: BIFROST_ROOTS_FILE (default: roots.json beside BIFROST_DEVICES_FILE),
- * BIFROST_NET_BIN (default `bifrost-net` on PATH), BIFROST_ROOTLINK_SECRET_FILE
+ * TRUNK_BIN (default: `trunk` beside a pre-rename BIFROST_NET_BIN, else on PATH), BIFROST_ROOTLINK_SECRET_FILE
  * or BIFROST_BRIDGE_CONFIG (its `root_link_secret`), BIFROST_ROOTLINK_URL,
  * YGG_PEER_TOKEN, BIFROST_PUBLIC_URL, OPENCODE_URL (the hub brain: its GET /root
- * names it) or YGG_ROOT_NAME, BIFROST_WG_PUB_FILE (the hub node's public key); tuning BIFROST_JOIN_TTL_S (600),
+ * names it) or YGG_ROOT_NAME, TRUNK_WG_PUB_FILE (the hub node's public key; was BIFROST_WG_PUB_FILE); tuning BIFROST_JOIN_TTL_S (600),
  * BIFROST_JOIN_LIMIT / BIFROST_JOIN_WINDOW_S (5 per 600 s per client address),
  * BIFROST_ROOT_REFILL_LIMIT / BIFROST_ROOT_REFILL_WINDOW_S (6 per 3600 s per root).
  */
 import { execFile } from 'child_process';
 import { createHash, randomBytes, randomInt, timingSafeEqual } from 'crypto';
-import { readFileSync, statSync } from 'fs';
-import { chmod, readFile, rename, writeFile } from 'fs/promises';
+import { existsSync, readFileSync, statSync } from 'fs';
+import { chmod, mkdir, readFile, readdir, rename, unlink, writeFile } from 'fs/promises';
 import { dirname, join } from 'path';
 import { fetch as undiciFetch } from 'undici';
 import { promisify } from 'util';
@@ -63,6 +63,9 @@ export const ROOTS_FILE =
 const num = (v: string | undefined, d: number) => (Number(v) > 0 ? Number(v) : d);
 export const JOIN_TTL_S = num(process.env.BIFROST_JOIN_TTL_S, 600);
 export const LINK_TOKENS_PER_BATCH = 20;
+/** an invite (a phone-minted, pre-approved join): single use, short-lived */
+export const INVITE_TTL_S = num(process.env.BIFROST_INVITE_TTL_S, 900);
+const INVITE_MAX_LIVE = num(process.env.BIFROST_INVITE_MAX_LIVE, 5);
 const JOIN_LIMIT = num(process.env.BIFROST_JOIN_LIMIT, 5);
 /** pending joins held at once, all clients together (memory stays bounded) */
 const JOIN_MAX_PENDING = num(process.env.BIFROST_JOIN_MAX_PENDING, 32);
@@ -373,20 +376,22 @@ export function wgKey(v: unknown): string {
 }
 
 /** The short fingerprint both screens show: sha256(raw key)[0..6], hex, `xxxx-xxxx-xxxx`
- *  (the same as `bifrost-net wg-key` and the joiner print). */
+ *  (the same as `trunk wg-key` and the joiner print). */
 export function wgFingerprint(key: string): string {
   const h = createHash('sha256').update(Buffer.from(key, 'base64')).digest('hex').slice(0, 12);
   return `${h.slice(0, 4)}-${h.slice(4, 8)}-${h.slice(8, 12)}`;
 }
 
-/** the hub node's public key (BIFROST_WG_PUB_FILE, written by `bifrost-net wg-key`), or '' */
+/** the hub node's public key (TRUNK_WG_PUB_FILE, written by `trunk wg-key`), or ''.
+ *  BIFROST_WG_PUB_FILE is its name before the bifrost-net -> trunk rename: hub configs written then
+ *  still carry it, and nothing rewrites them on deploy. */
 async function hubWgKey(): Promise<string> {
-  const file = process.env.BIFROST_WG_PUB_FILE;
+  const file = process.env.TRUNK_WG_PUB_FILE || process.env.BIFROST_WG_PUB_FILE;
   if (!file) return '';
   try {
     return wgKey((await readFile(file, 'utf8')).trim());
   } catch (e) {
-    console.warn(`join: BIFROST_WG_PUB_FILE unreadable: ${(e as Error).message}`);
+    console.warn(`join: TRUNK_WG_PUB_FILE unreadable: ${(e as Error).message}`);
     return '';
   }
 }
@@ -521,9 +526,23 @@ async function rootLinkSecret(): Promise<string> {
 
 export class MintError extends Error {}
 
+/** the trunk CLI: TRUNK_BIN; else, for a hub configured before the bifrost-net -> trunk rename
+ *  (BIFROST_NET_BIN=<release>/bin/bifrost-net, a file no release ships any more), the `trunk` beside
+ *  it; else `trunk` on PATH. Without the middle step every refill failed "spawn trunk ENOENT" (12-03). */
+export function trunkBin(): string {
+  if (process.env.TRUNK_BIN) return process.env.TRUNK_BIN;
+  const old = process.env.BIFROST_NET_BIN;
+  if (old) {
+    const renamed = join(dirname(old), 'trunk');
+    if (existsSync(renamed)) return renamed;
+    if (existsSync(old)) return old;
+  }
+  return 'trunk';
+}
+
 /** `n` single-use link tokens for `root`, dev claim `dev`, roots claim [root]. */
 export async function mintLinkTokens(root: string, dev: string, n: number): Promise<string[]> {
-  const bin = process.env.BIFROST_NET_BIN || 'bifrost-net';
+  const bin = trunkBin();
   let secret = '';
   try {
     secret = await rootLinkSecret();
@@ -1127,4 +1146,70 @@ export async function removeRoot(
   if (known || (brain >= 200 && brain < 300)) return { http: 200, body: { ok: true } };
   if (brain === 404) return { http: 404, body: { error: `no root ${id}` } };
   return { http: 502, body: { error: 'the brain did not answer' } };
+}
+
+/* ---------------- invites: scan-to-join (a pre-approved join) ---------------- */
+// A paired device mints an invite; a new machine presents it with its join request
+// (`join.sh --invite`), and the request is approved on the spot as that device — no second
+// tap. At rest: one file per invite, named by the sha256 of the token (mode 600, beside
+// roots.json: both app processes see it). Consuming = an atomic rename to `.used`, so exactly
+// one caller wins even across the two processes; an expired or reused token is refused alike.
+
+const INVITES_DIR = join(dirname(ROOTS_FILE), 'invites');
+const INVITE_TOKEN = /^[A-Za-z0-9_-]{20,64}$/;
+
+export async function mintInvite(
+  device: string
+): Promise<
+  | { http: 200; body: { invite: string; expires_in: number } }
+  | { http: 429; body: { error: string } }
+> {
+  await mkdir(INVITES_DIR, { recursive: true, mode: 0o700 });
+  const now = Date.now();
+  let live = 0;
+  for (const f of await readdir(INVITES_DIR).catch(() => [] as string[])) {
+    const fp = join(INVITES_DIR, f);
+    try {
+      const rec = JSON.parse(await readFile(fp, 'utf8')) as { exp?: number; device?: string };
+      if (f.endsWith('.used') || !(Number(rec.exp) > now)) {
+        // spent or expired: keep a spent one a minute so a late reuse still reads "used", then drop
+        if (!(Number(rec.exp) > now - 60_000)) await unlink(fp).catch(() => {});
+      } else if (rec.device === device) {
+        live += 1;
+      }
+    } catch {
+      /* not ours */
+    }
+  }
+  if (live >= INVITE_MAX_LIVE) {
+    return { http: 429, body: { error: 'too many open invites — use or wait out one first' } };
+  }
+  const invite = randomBytes(18).toString('base64url');
+  const fp = join(INVITES_DIR, `${sha256(invite)}.json`);
+  const tmp = `${fp}.${process.pid}.tmp`;
+  await writeFile(
+    tmp,
+    JSON.stringify({ device, created: now, exp: now + INVITE_TTL_S * 1000 }) + '\n',
+    { mode: 0o600 }
+  );
+  await rename(tmp, fp);
+  return { http: 200, body: { invite, expires_in: INVITE_TTL_S } };
+}
+
+/** The approving device of a good invite, burning it; null: unknown, used or expired. */
+export async function consumeInvite(token: unknown): Promise<string | null> {
+  if (typeof token !== 'string' || !INVITE_TOKEN.test(token)) return null;
+  const fp = join(INVITES_DIR, `${sha256(token)}.json`);
+  const used = fp.replace(/\.json$/, '.used');
+  try {
+    await rename(fp, used); // the one winner
+  } catch {
+    return null;
+  }
+  try {
+    const rec = JSON.parse(await readFile(used, 'utf8')) as { exp?: number; device?: string };
+    return Number(rec.exp) > Date.now() && rec.device ? rec.device : null;
+  } catch {
+    return null;
+  }
 }

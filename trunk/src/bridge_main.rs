@@ -68,7 +68,7 @@ pub fn run(path: &str) -> Result<(), String> {
         .with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr).with_filter(OncePerMinute))
         .try_init();
     let loaded = config::load(path)?;
-    println!("bifrost-net bridge '{}' (config: {})", loaded.config.node.name, loaded.path);
+    println!("trunk bridge '{}' (config: {})", loaded.config.node.name, loaded.path);
     let cfg = loaded
         .config
         .bridge

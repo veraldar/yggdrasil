@@ -1,5 +1,5 @@
 /**
- * S1 seam (v0.9 no-tailscale): the device registry surface.
+ * S1 seam (v0.9 no-VPN): the device registry surface.
  *
  * POST { name } → direct mint for CLI/headless devices (admin only: the box
  *        console or BIFROST_ADMIN_TOKEN) → { id, accessToken, refreshToken,

@@ -8,11 +8,12 @@
 import { NextResponse } from 'next/server';
 import { NO_STORE } from '@/lib/pairing';
 import { refillTokens } from '@/lib/roots';
+import { idem } from '@/lib/idem';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
-export async function POST(req: Request, ctx: { params: Promise<{ root: string }> }) {
+async function post(req: Request, ctx: { params: Promise<{ root: string }> }) {
   const { root } = await ctx.params;
   const out = await refillTokens(
     root,
@@ -22,3 +23,6 @@ export async function POST(req: Request, ctx: { params: Promise<{ root: string }
   if ('retryAfter' in out && out.retryAfter) headers['Retry-After'] = String(out.retryAfter);
   return NextResponse.json(out.body, { status: out.http, headers });
 }
+
+/** a request the phone's worker sent twice (tunnel, then TLS) runs once (lib/idem.ts) */
+export const POST = idem(post);

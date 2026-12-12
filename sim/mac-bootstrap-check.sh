@@ -36,12 +36,12 @@ echo "macOS $(sw_vers -productVersion) $(uname -m) · join.sh exit $rc (expected
 t "signature checked against the key join.sh embeds" grep -q 'release: signature OK' <<<"$L"
 t "the macOS archive picked, sha256 checked, unpacked" grep -q "release: $V unpacked in $T/share/yggdrasil/release/$V (signature + sha256 checked)" <<<"$L"
 t "stopped only where it asks the hub" grep -q 'cannot reach the hub' <<<"$L"
-for b in yggdrasil bifrost-net; do
+for b in yggdrasil trunk; do
   f=$T/root/bin/$b
   t "$b: Mach-O arm64, no quarantine flag, ad-hoc signed" bash -c "file -b '$f' | grep -q 'Mach-O 64-bit executable arm64' && ! xattr -p com.apple.quarantine '$f' && codesign -dv '$f' 2>&1 | grep -q 'Signature=adhoc'"
 done
 t "the brain starts (asks for its model, as it must without one)" bash -c "'$T/root/bin/yggdrasil' 2>&1 | grep -q 'YGG_UPSTREAM_BASE_URL is required'"
-t "the node starts (its usage)" bash -c "'$T/root/bin/bifrost-net' 2>&1 | grep -q '^usage'"
+t "the node starts (its usage)" bash -c "'$T/root/bin/trunk' 2>&1 | grep -q '^usage'"
 t "the WireGuard key made, mode 600" bash -c "[ \"\$(stat -f %Lp '$T/root/wg.key')\" = 600 ]"
 t "RELEASE names v$V, built on macOS" bash -c "grep -qx 'yggdrasil $V' '$T/share/yggdrasil/release/$V/RELEASE' && grep -q '^built on macOS' '$T/share/yggdrasil/release/$V/RELEASE'"
 t "nothing outside the test folder: LaunchAgents unchanged" bash -c "[ \"\$(ls ~/Library/LaunchAgents | wc -l)\" = \"\$(cat '$T/agents-before')\" ]"

@@ -28,6 +28,9 @@ bash "$HERE/twin-up.sh" "$RUN" || { echo "== VERIFY: RED (the twin did not come 
 
 cd "$ROOT/branch" || { echo "== VERIFY: RED"; exit 1; }
 rc=0
+echo "== visibility acceptance (hands-free 11-30: own rig, private LiveKit) $(date +%T)"
+bash "$HERE/visibility-e2e.sh" "$ROOT/branch" || rc=1
+
 echo "== twin suites (write, on the twin) $(date +%T)"
 TMPDIR=${VERIFY_TMPDIR:-$HOME/.cache/tmp} PW_BASE_URL=$BASE E2E_OC_URL=http://127.0.0.1:4250 TS_BRAIN=http://127.0.0.1:4250 \
   timeout 1200 npx playwright test e2e/list-order.spec.ts e2e/notify-per-session.spec.ts \

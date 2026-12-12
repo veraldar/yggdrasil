@@ -2,7 +2,7 @@
  * Network region — the coarse "where is this device" bucket an access token
  * is bound to (S1: token bound to first-seen network region, re-auth on
  * region change). No GeoIP: the region is the network a request arrives from.
- * Mirrored 1:1 by lab/bifrost-net/src/region.rs — change both or neither.
+ * Mirrored 1:1 by trunk/src/region.rs — change both or neither.
  *
  *   loopback               127/8, ::1 (the box's own console)
  *   lan:a.b.c.0/24         RFC1918 10/8, 172.16/12, 192.168/16 — per /24

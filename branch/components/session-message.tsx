@@ -5,10 +5,13 @@ import Link from 'next/link';
 import { Streamdown } from 'streamdown';
 import { LineIcon } from '@/components/line-icon';
 import { Marked } from '@/components/marked';
-import { artifactName, artifactRefs, openInNewTabLabel } from '@/lib/artifact-refs';
+import { inSideScroller } from '@/lib/swipe-guard';
+import { artifactName, artifactRefs, openLabel } from '@/lib/artifact-refs';
 import { useCopyLink } from '@/lib/copy-link';
+import { useQueuedMount } from '@/lib/use-queued-mount';
 import { type FileChip, fmtSize } from '@/lib/file-ref';
 import { type RouteTarget, linkRouteTags } from '@/lib/route-tags';
+import { chatText } from '@/lib/feel-plan';
 import { slugify } from '@/lib/slug';
 import { useSwipeX } from '@/lib/use-swipe-x';
 
@@ -29,6 +32,7 @@ export type Msg = {
   stopped?: boolean; // assistant: its run was stopped or failed (what is there is partial)
   from?: Sender; // user: another session wrote it, not the owner
   auto?: boolean; // user: the brain itself (a report, a wake-up)
+  switchLine?: boolean; // assistant: the line said at a voice switch (lib/root-switch.ts) — never auto-spoken
 };
 
 /** Who wrote a message the owner did not: a session here, or on another root. */
@@ -42,7 +46,12 @@ export function senderName(f: Sender): string {
 
 /** Markdown links: a session of this box (`/session/…`, the route tags)
  *  opens in place — the phone app never spawns a browser tab for its own
- *  pages; any other link keeps Streamdown's own look and opens outside. */
+ *  pages. Nor for its own files: an address of this box (`/api/artifact/…`)
+ *  opens in this window too, where the device cookie and the pinned channel
+ *  are. A new tab is a browsing context the phone may hand to a browser that
+ *  holds none of the app's cookies — the owner's 12-02 18:17 tap opened
+ *  `{"error":"device token required"}` there (e2e/artifact-tap.spec.ts).
+ *  Any other link keeps Streamdown's own look and opens outside. */
 function MdLink({ href, children, className, ...rest }: ComponentProps<'a'> & { node?: unknown }) {
   delete rest.node;
   if (href?.startsWith('/session/')) {
@@ -52,6 +61,7 @@ function MdLink({ href, children, className, ...rest }: ComponentProps<'a'> & { 
       </Link>
     );
   }
+  const own = !!href && href.startsWith('/') && !href.startsWith('//');
   return (
     <a
       {...rest}
@@ -60,7 +70,7 @@ function MdLink({ href, children, className, ...rest }: ComponentProps<'a'> & { 
       data-incomplete={href === 'streamdown:incomplete-link'}
       data-streamdown="link"
       rel="noreferrer"
-      target="_blank"
+      target={own ? undefined : '_blank'}
     >
       {children}
     </a>
@@ -76,10 +86,12 @@ function htmlBlocks(text: string): string[] {
   return out;
 }
 
-/** Small corner button inside an inline artifact preview that opens the
- *  artifact in a new browser tab — matches the artifacts list page's corner
- *  button (components/app/artifacts-screen.tsx). */
-function OpenTabLink({
+/** Small corner key inside an inline artifact preview that opens the artifact
+ *  full screen — in this window (back = the chat), never a new tab: on the phone
+ *  a new tab is a browsing context without the app's cookies (the owner's 12-02
+ *  tap read `{"error":"device token required"}` there). Matches the artifacts
+ *  list page's corner key (components/app/artifacts-screen.tsx). */
+function OpenLink({
   src,
   name,
   className = '',
@@ -88,14 +100,12 @@ function OpenTabLink({
   name: string;
   className?: string;
 }) {
-  const label = openInNewTabLabel(name);
+  const label = openLabel(name);
   return (
     <a
       href={src}
-      target="_blank"
-      rel="noopener noreferrer"
       data-artifact-open=""
-      data-testid="artifact-open-tab"
+      data-testid="artifact-open"
       onPointerDown={(e) => e.stopPropagation()}
       aria-label={label}
       title={label}
@@ -125,12 +135,60 @@ function CopyLinkBar({ src, name }: { src: string; name: string }) {
   );
 }
 
+/** An html artifact in the chat: the page in a scriptless frame. The frame loads only near the
+ *  screen, 4 at a time across the page (useQueuedMount, the gallery's rule): every frame of the last
+ *  60 messages loaded at once, each with every picture its page names — 23 frames on MAIN on 12-08
+ *  12:13, nine of a page naming 150 pictures — and that flood spent the phone's request budget (the
+ *  voice token then answered 429). Until then an empty box of the frame's size holds its place. */
+function HtmlPreview({ src, name }: { src: string; name: string }) {
+  const { hostRef, mounted, finish } = useQueuedMount<HTMLDivElement>();
+  return (
+    <>
+      <div
+        ref={hostRef}
+        data-testid="artifact-preview"
+        data-artifact-kind="html"
+        data-frame-mounted={mounted ? '1' : '0'}
+        className="relative mt-1"
+      >
+        {mounted ? (
+          <iframe
+            // allow-same-origin (11-24): the load must ride the pinned channel —
+            // a fully sandboxed iframe is opaque-origin, invisible to sw.js, and
+            // went straight to the edge relay. allow-scripts stays off.
+            sandbox="allow-same-origin"
+            src={src}
+            title={name}
+            onLoad={finish}
+            onError={finish}
+            className="block h-64 w-full border border-[var(--oz-border)] bg-white"
+          />
+        ) : (
+          <div className="block h-64 w-full border border-[var(--oz-border)] bg-white" />
+        )}
+        <OpenLink src={src} name={name} className="absolute top-1.5 right-1.5 z-10" />
+      </div>
+      <CopyLinkBar src={src} name={name} />
+    </>
+  );
+}
+
 /** Inline viewer for one artifact reference. md/text are fetched and shown
- *  (md via markdown); html/audio/pdf get native-ish embeds. Silent while the
+ *  (md via markdown); html/audio/pdf/image/video get native-ish embeds — an image
+ *  taps open in the chat's own full-screen view (`onZoom`). Silent while the
  *  file is missing (agent may still be writing it mid-stream). */
-function ArtifactView({ src, kind }: { src: string; kind: string }) {
+function ArtifactView({
+  src,
+  kind,
+  onZoom,
+}: {
+  src: string;
+  kind: string;
+  onZoom?: (src: string) => void;
+}) {
   const name = artifactName(src);
   const [text, setText] = useState<string | null>(null);
+  const [missing, setMissing] = useState(false);
   const needsText = kind === 'md' || kind === 'text';
   useEffect(() => {
     if (!needsText) return;
@@ -144,20 +202,29 @@ function ArtifactView({ src, kind }: { src: string; kind: string }) {
     };
   }, [src, needsText]);
 
-  if (kind === 'html') {
+  if (kind === 'html') return <HtmlPreview src={src} name={name} />;
+  if (kind === 'image') {
+    // a picture the agent linked shows in the chat (owner 12-02: "png in session should display");
+    // its load rides the page's own credential (the pinned channel / the cookie), as the html frame's
+    if (missing) return null;
     return (
       <>
-        <div data-testid="artifact-preview" data-artifact-kind="html" className="relative mt-1">
-          <iframe
-            // allow-same-origin (11-24): the load must ride the pinned channel —
-            // a fully sandboxed iframe is opaque-origin, invisible to sw.js, and
-            // went straight to the edge relay. allow-scripts stays off.
-            sandbox="allow-same-origin"
-            src={src}
-            title={name}
-            className="block h-64 w-full border border-[var(--oz-border)] bg-white"
-          />
-          <OpenTabLink src={src} name={name} className="absolute top-1.5 right-1.5 z-10" />
+        <div data-testid="artifact-preview" data-artifact-kind="image" className="relative mt-1">
+          <button
+            type="button"
+            onClick={() => onZoom?.(src)}
+            aria-label={`view ${name}`}
+            className="block"
+          >
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={src}
+              alt={name}
+              onError={() => setMissing(true)}
+              className="max-h-64 max-w-full border border-[var(--oz-border)]"
+            />
+          </button>
+          <OpenLink src={src} name={name} className="absolute top-1.5 right-1.5 z-10" />
         </div>
         <CopyLinkBar src={src} name={name} />
       </>
@@ -171,15 +238,27 @@ function ArtifactView({ src, kind }: { src: string; kind: string }) {
       </>
     );
   }
+  if (kind === 'video') {
+    // nothing loads until play (the route serves no ranges: a film is one whole answer)
+    return (
+      <>
+        <video
+          controls
+          playsInline
+          preload="none"
+          src={src}
+          data-testid="artifact-preview"
+          data-artifact-kind="video"
+          className="mt-1 max-h-64 w-full border border-[var(--oz-border)]"
+        />
+        <CopyLinkBar src={src} name={name} />
+      </>
+    );
+  }
   if (kind === 'pdf') {
     return (
       <>
-        <a
-          href={src}
-          target="_blank"
-          rel="noreferrer"
-          className="oz-chip mt-1 text-[var(--oz-info)]"
-        >
+        <a href={src} className="oz-chip mt-1 text-[var(--oz-info)]">
           <LineIcon name="artifact" size={13} />
           {name} — tap to view
         </a>
@@ -199,11 +278,11 @@ function ArtifactView({ src, kind }: { src: string; kind: string }) {
         <div className="flex min-w-0 items-center gap-1.5 text-[10px] text-[var(--oz-dim)]">
           <LineIcon name="attach" size={11} className="shrink-0" />
           <span className="min-w-0 flex-1 truncate">{name}</span>
-          <OpenTabLink src={src} name={name} className="shrink-0" />
+          <OpenLink src={src} name={name} className="shrink-0" />
         </div>
         {kind === 'md' ? (
           <div className="mt-1 max-h-96 overflow-auto">
-            <Streamdown>{body}</Streamdown>
+            <Streamdown mode="static">{body}</Streamdown>
           </div>
         ) : (
           <pre className="mt-1 max-h-64 overflow-auto text-[10px] whitespace-pre-wrap text-[var(--oz-dim)]">
@@ -262,6 +341,7 @@ export function SessionMessage({
   q = '',
   routes,
   onOpenHistory,
+  raw,
 }: {
   m: Msg;
   queued?: boolean;
@@ -274,6 +354,8 @@ export function SessionMessage({
   q?: string;
   /** sessions a `→ <title>` route tag in an assistant reply links to */
   routes?: RouteTarget[];
+  /** the full-log view: the reply exactly as written, [mood] tags visible */
+  raw?: boolean;
   /** horizontal swipe on the message: 'older' = dragged right (into the
    *  past), 'newer' = dragged left (back toward the present) */
   onOpenHistory?: (mi: number, dir: 'older' | 'newer') => void;
@@ -291,7 +373,8 @@ export function SessionMessage({
       if (onOpenHistory && mi !== undefined) onOpenHistory(mi, dir);
     },
     ignoreStart: (t) =>
-      !!(t instanceof Element && t.closest('[data-lightbox], [data-artifact-open]')),
+      !!(t instanceof Element && t.closest('[data-lightbox], [data-artifact-open]')) ||
+      inSideScroller(t),
   });
 
   return (
@@ -300,7 +383,8 @@ export function SessionMessage({
       data-mi={mi}
       // the message's id: the transcript keeps a scrolled-up reader's place by it
       data-mid={m.id}
-      style={{ touchAction: 'pan-y' }}
+      // pan-x too: an ancestor's pan-y would forbid a code block's own sideways pan
+      style={{ touchAction: 'pan-x pan-y' }}
       data-from={isUser ? (m.from ? m.from.session : m.auto ? 'auto' : 'you') : undefined}
       className={`scroll-mt-24 text-[13.5px] leading-relaxed break-words ${hit ? 'oz-hit' : ''} ${m.internal ? 'oz-internal' : ''} ${isUser && m.from ? 'oz-from' : ''} ${isUser && m.auto && !m.from ? 'oz-auto' : ''}`}
     >
@@ -335,6 +419,11 @@ export function SessionMessage({
             )
           </span>
         )}
+        {m.switchLine && (
+          <span data-testid="switch-line" className="text-[10px] text-[var(--oz-dim)]">
+            · said at the switch
+          </span>
+        )}
         {stamp && <time>{stamp}</time>}
         {queued && (
           <span className="oz-breathe text-[10px] text-[var(--oz-success)]">● queued</span>
@@ -360,7 +449,18 @@ export function SessionMessage({
           )
         )
       ) : (
-        <Streamdown components={MD}>{routes ? linkRouteTags(m.text, routes) : m.text}</Streamdown>
+        // a finished reply renders static: streaming mode shows NOTHING until its
+        // startTransition commits, and while the page re-renders every frame (hands-free
+        // mic meter) no transition ever commits — 11-30 empty "(agent)" bubbles. The app
+        // gets whole texts by polling; only a reply still running keeps streaming mode.
+        <Streamdown components={MD} mode={m.done === false ? 'streaming' : 'static'}>
+          {(() => {
+            // mood tags never show as brackets in the chat; the raw text stays in m.text (the
+            // speech deck reads it) and in the full-log view (raw)
+            const shown = raw ? m.text : chatText(m.text, { streaming: m.done === false });
+            return routes ? linkRouteTags(shown, routes) : shown;
+          })()}
+        </Streamdown>
       )}
 
       {/* full log: the tool calls this message made, compact and muted */}
@@ -398,7 +498,9 @@ export function SessionMessage({
       {/* artifact files the agent linked — every file type arrives through
           the chat (html frame, rendered md, text, pdf card, audio player) */}
       {!isUser &&
-        artifactRefs(m.text).map((a) => <ArtifactView key={a.src} src={a.src} kind={a.kind} />)}
+        artifactRefs(m.text).map((a) => (
+          <ArtifactView key={a.src} src={a.src} kind={a.kind} onZoom={setLightbox} />
+        ))}
 
       {m.images?.map((src, j) =>
         src ? (
@@ -413,12 +515,13 @@ export function SessionMessage({
         ) : null
       )}
 
-      {/* files the brain keeps: a tap opens the file (a new tab — the pdf card's way) */}
+      {/* files the brain keeps: a tap opens the file in this window (the pdf card's way — a new
+          tab on the phone holds none of the app's cookies) */}
       {m.files?.map((f, j) => (
         <a
           key={`f${j}`}
           href={f.url}
-          target="_blank"
+          target={f.url.startsWith('/') && !f.url.startsWith('//') ? undefined : '_blank'}
           rel="noreferrer"
           data-testid="msg-file"
           className="oz-chip mt-1 mr-1 max-w-full text-[var(--oz-info)]"

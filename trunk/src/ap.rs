@@ -1439,6 +1439,48 @@ pub fn door_artifact_exempt(method: &str, raw: &str) -> bool {
 /// The S1 gate, on the bridge: /api/* needs a live device token issued in the
 /// region of the client's REAL address (as the ap saw it). /api/pair mints.
 /// Ok(true) = gated and allowed, Ok(false) = not a gated path.
+/// Where a refused page load is sent upstream instead (the app gate's toPair: lib/gate.ts).
+const PAIR_IN_PLACE: &str = "/pair?unpaired=1";
+
+/// A browser loading this address as a page (a tapped link, a new tab, the address bar) — the app
+/// gate's rule, word for word (branch/lib/gate.ts isNavigation), so the phone meets one law at both
+/// doors: a GET whose Sec-Fetch-Dest is document or whose Sec-Fetch-Mode is navigate; with neither
+/// (no Sec-Fetch-* over plain http, a destination blanked by a service worker) an Accept that opens
+/// with text/html. Never a script's fetch (Accept */*: it reads the 401 line it acts on), never an
+/// upgrade.
+fn is_navigation(req: &Req) -> bool {
+    if req.method != "GET" || req.header("upgrade").is_some() {
+        return false;
+    }
+    let dest = req.header("sec-fetch-dest").unwrap_or("");
+    if dest == "document" || req.header("sec-fetch-mode") == Some("navigate") {
+        return true;
+    }
+    (dest.is_empty() || dest == "empty") && req.header("accept").unwrap_or("").starts_with("text/html")
+}
+
+/// The head of the /pair page served in place of a refused address: never kept under that address
+/// (the app gate's toPair sends Cache-Control: no-store too). The upstream's own caching headers —
+/// /pair is a static page there — are dropped.
+fn no_store_head(head: &[u8]) -> Vec<u8> {
+    const DROP: &[&str] = &["cache-control", "etag", "last-modified", "expires"];
+    let text = String::from_utf8_lossy(head);
+    let mut out = String::with_capacity(head.len() + 32);
+    for (i, line) in text.split("\r\n").filter(|l| !l.is_empty()).enumerate() {
+        let name = line.split(':').next().unwrap_or("").trim().to_ascii_lowercase();
+        if i > 0 && DROP.contains(&name.as_str()) {
+            continue;
+        }
+        out.push_str(line);
+        out.push_str("\r\n");
+        if i == 0 {
+            out.push_str("Cache-Control: no-store\r\n");
+        }
+    }
+    out.push_str("\r\n");
+    out.into_bytes()
+}
+
 fn gate(tokens: &TokenStore, req: &Req, ip: IpAddr) -> Result<bool, Deny> {
     // the door's film opens with no device credential, in every mode (tonight's fix);
     // then v1 (trunk mode): joining moved to the trunk — nothing else is exempt
@@ -1651,11 +1693,11 @@ async fn serve_stream_via(
     let Some(ip) = std::str::from_utf8(&open[..nl]).ok().and_then(|s| s.parse::<IpAddr>().ok()) else {
         return reply(&rec, vec![]);
     };
-    let req = match parse_head(&open[nl + 1..]) {
+    let mut req = match parse_head(&open[nl + 1..]) {
         Ok(r) => r,
         Err(e) => return reply(&rec, http_response(400, "Bad Request", "text/plain", &format!("{e}\n"))),
     };
-    let p = req.path.split('?').next().unwrap_or("");
+    let p = req.path.split('?').next().unwrap_or("").to_string();
     rec.route = meter::route_class(&req.path);
     // a test request: this bridge's own (home → VPS → here) is answered at once; anyone
     // else's `/_probe` learns nothing
@@ -1680,6 +1722,8 @@ async fn serve_stream_via(
     if np == "/_root" || np.starts_with("/_root/") || np == "/_roots" || np.starts_with("/_roots/") {
         return reply(&rec, http_response(404, "Not Found", "text/plain", "not here\n"));
     }
+    // a page load the gate refuses gets the /pair page in its place (below), never a JSON line
+    let mut pair_in_place = false;
     if rootlink.is_none() {
         match gate(&cfg.tokens, &req, ip) {
             Ok(true) => {
@@ -1693,15 +1737,26 @@ async fn serve_stream_via(
                 let device = credential(&req).and_then(|raw| cfg.tokens.device_of(&raw));
                 count_deny(d, "bridge", rec.route, device.as_deref(), &region_of(ip));
                 rec.device = device;
-                let body = serde_json::json!({ "error": "device token required", "why": d.why(), "reauth": d.reauth() }).to_string();
-                return reply(&rec, http_response(401, "Unauthorized", "application/json", &body));
+                // a link tapped open, a new tab, the address bar: a JSON 401 there is a dead end
+                // (the owner's 12-02 18:17 artifact tap read {"error":"device token required",…}
+                // through this edge — the app's own rescue for it, lib/gate.ts toPair, sits behind
+                // this gate and never ran). The app's rule, at this door too: the /pair page IN PLACE
+                // of the address asked for — the upstream is asked for /pair, which anyone may load,
+                // so nothing of the refused address reaches it or the client. /pair asks the box
+                // again from inside the site (the refresh cookie rides) and loads the address again.
+                if !is_navigation(&req) {
+                    let body = serde_json::json!({ "error": "device token required", "why": d.why(), "reauth": d.reauth() }).to_string();
+                    return reply(&rec, http_response(401, "Unauthorized", "application/json", &body));
+                }
+                req.path = PAIR_IN_PLACE.to_string();
+                pair_in_place = true;
             }
         }
     }
     // the voice path's signaling (LiveKit /rtc): a paired device only — its
     // LiveKit JWT alone is not enough over the edge — and the stream stays
     // accountable to that device: revoked (or the kill epoch moves) = cut
-    let livekit = cfg.livekit.as_ref().filter(|_| rootlink.is_none() && (p == "/rtc" || p.starts_with("/rtc/")));
+    let livekit = cfg.livekit.as_ref().filter(|_| rootlink.is_none() && (p.as_str() == "/rtc" || p.starts_with("/rtc/")));
     let voice_grant = match livekit {
         None => None,
         Some(_) => {
@@ -1736,7 +1791,7 @@ async fn serve_stream_via(
     let branch = cfg
         .branch
         .as_ref()
-        .filter(|_| rootlink.is_none() && matches!(p, "/branch" | "/offer" | "/identity"));
+        .filter(|_| rootlink.is_none() && matches!(p.as_str(), "/branch" | "/offer" | "/identity"));
     let target = match (rootlink, livekit) {
         (Some(rl), _) => rl.clone(),
         (None, _) if branch.is_some() => branch.cloned().unwrap_or_default(),
@@ -1777,6 +1832,8 @@ async fn serve_stream_via(
         tokio::spawn(async move {
             let mut buf = vec![0u8; 16384];
             let mut first = true;
+            // the /pair page in place: its head is held until whole, then sent as never-to-keep
+            let mut held: Option<Vec<u8>> = pair_in_place.then(Vec::new);
             loop {
                 match ur.read(&mut buf).await {
                     Ok(0) | Err(_) => break,
@@ -1787,11 +1844,31 @@ async fn serve_stream_via(
                             let _ = switched_tx.send(true);
                         }
                         first = false;
-                        if out2.send(mux(DATA, id, &buf[..n])).is_err() {
+                        let fixed = if let Some(h) = held.as_mut() {
+                            h.extend_from_slice(&buf[..n]);
+                            match h.windows(4).position(|w| w == b"\r\n\r\n") {
+                                Some(e) => {
+                                    let mut v = no_store_head(&h[..e + 4]);
+                                    v.extend_from_slice(&h[e + 4..]);
+                                    Some(v)
+                                }
+                                None if h.len() > MAX_HEAD => Some(std::mem::take(h)),
+                                None => continue,
+                            }
+                        } else {
+                            None
+                        };
+                        if fixed.is_some() {
+                            held = None;
+                        }
+                        if out2.send(mux(DATA, id, fixed.as_deref().unwrap_or(&buf[..n]))).is_err() {
                             break;
                         }
                     }
                 }
+            }
+            if let Some(h) = held.filter(|h| !h.is_empty()) {
+                let _ = out2.send(mux(DATA, id, &h));
             }
             let _ = out2.send(mux(CLOSE, id, &[]));
         })
@@ -2629,4 +2706,37 @@ mod door_artifact_tests {
         assert!(!door_artifact_exempt("GET", "/api/ping"));
         assert!(!door_artifact_exempt("GET", "/"));
     }
+    #[test]
+    fn a_page_load_is_told_from_a_scripts_fetch() {
+        let nav = |l: &[&str]| is_navigation(&head(l));
+        // Chromium over https: a tapped link, a new tab, the address bar
+        assert!(nav(&["GET /api/artifact/q.png HTTP/1.1", "Sec-Fetch-Dest: document", "Sec-Fetch-Mode: navigate"]));
+        assert!(nav(&["GET /api/artifact/q.png HTTP/1.1", "sec-fetch-mode: navigate"]));
+        // no Sec-Fetch-* (plain http, a service worker's load): the page's own Accept tells
+        assert!(nav(&["GET /api/artifact/q.png HTTP/1.1", "Accept: text/html,application/xhtml+xml,*/*;q=0.8"]));
+        assert!(nav(&["GET /api/artifact/q.png HTTP/1.1", "Sec-Fetch-Dest: empty", "Accept: text/html"]));
+        // a script's fetch reads the 401 line it acts on: never rescued
+        assert!(!nav(&["GET /api/artifact/q.png HTTP/1.1", "Sec-Fetch-Dest: empty", "Sec-Fetch-Mode: cors", "Accept: */*"]));
+        assert!(!nav(&["GET /api/session HTTP/1.1", "Accept: application/json"]));
+        assert!(!nav(&["GET /api/artifact/q.png HTTP/1.1"]));
+        // an image or a script inside a page asks as itself
+        assert!(!nav(&["GET /api/artifact/q.png HTTP/1.1", "Sec-Fetch-Dest: image", "Accept: image/avif,image/webp,*/*"]));
+        // a write or an upgrade is never a page load
+        assert!(!nav(&["POST /api/artifact/q.png HTTP/1.1", "Sec-Fetch-Dest: document", "Sec-Fetch-Mode: navigate"]));
+        assert!(!nav(&["GET /api/x HTTP/1.1", "Upgrade: websocket", "Accept: text/html"]));
+    }
+
+    /// The /pair page served in place of a refused address is never kept under that address.
+    #[test]
+    fn the_page_in_place_is_never_kept() {
+        let up = b"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: s-maxage=31536000\r\nETag: \"abc\"\r\nlast-modified: Tue, 01 Dec 2026 10:00:00 GMT\r\nVary: RSC, Accept-Encoding\r\nContent-Length: 5\r\n\r\n";
+        let out = String::from_utf8(no_store_head(up)).unwrap();
+        assert_eq!(
+            out,
+            "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Type: text/html; charset=utf-8\r\nVary: RSC, Accept-Encoding\r\nContent-Length: 5\r\n\r\n"
+        );
+        assert_eq!(status_of(out.as_bytes()), Some(200));
+        assert_eq!(PAIR_IN_PLACE, "/pair?unpaired=1");
+    }
+
 }

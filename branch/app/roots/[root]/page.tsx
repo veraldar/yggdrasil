@@ -15,7 +15,7 @@
  *  the app's world unless one was picked for this computer (lib/worlds.ts).
  *  A computer that is off keeps its world, its last known rows (greyed, read-only) and says
  *  when it was last seen in its MAIN bar. Nothing is queued. */
-import { use, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { use, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTheme } from 'next-themes';
 import { useRouter } from 'next/navigation';
 import { HomeBand, HomeHead } from '@/components/app/home-parts';
@@ -151,11 +151,13 @@ function RootHome({ rootId }: { rootId: string }) {
   const homeName = tree?.home?.name || cachedHome;
   const isHome = !!homeName && homeName === rootId;
 
-  // this computer's own world: only one picked for it (paint cache first, server always wins);
-  // null = none picked → the page wears the app's world like every other page. Home's world
-  // IS the app's (the home screen and /settings keep them one), so home never paints over it.
-  const [world, setWorld] = useState<WorldId | null>(null);
-  useEffect(() => {
+  // this computer's own world: only one picked for it (paint cache first — the server's word at
+  // load, seeded by app/roots/[root]/layout.tsx — server always wins); null = none picked → the
+  // page wears the app's world like every other page. Home's world IS the app's (the home screen
+  // and /settings keep them one), so home never paints over it. undefined until the first layout
+  // effect: the pre-paint's world stays (lib/worlds.ts useScopedTheme), never a frame of another
+  const [world, setWorld] = useState<WorldId | null | undefined>(undefined);
+  useLayoutEffect(() => {
     setWorld(isHome ? null : cachedRootTheme(rootId));
   }, [rootId, isHome]);
   useScopedTheme(world);

@@ -2,7 +2,7 @@
 """repair-keeps-roots-e2e.py — a phone re-pair never cuts the roots it approved.
 
 The REAL app (node server.mjs on a `next build`, devices mode) and a REAL hub WireGuard node
-(`bifrost-net wg` reading the app's roots.json + devices.json, the way hub-wg does), on a
+(`trunk wg` reading the app's roots.json + devices.json, the way hub-wg does), on a
 throwaway state dir and free loopback ports — never the live hub's files or ports.
 
   1. a phone pairs (POST /api/pair/code from the console, POST /api/pair/claim)
@@ -71,13 +71,13 @@ def cookie(headers, name):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--app", default=os.path.join(REPO, "branch"), help="the branch dir holding a `next build`")
-    ap.add_argument("--bin-trunk", default=os.path.expanduser("~/.local/share/yggdrasil/hub/current/bin/bifrost-net"))
+    ap.add_argument("--bin-trunk", default=os.path.expanduser("~/.local/share/yggdrasil/hub/current/bin/trunk"))
     ap.add_argument("--keep", action="store_true", help="keep the state dir and logs")
     a = ap.parse_args()
     if not os.path.isfile(os.path.join(a.app, ".next", "BUILD_ID")):
         sys.exit("no `next build` in %s — run npm run build there first" % a.app)
     if not os.access(a.bin_trunk, os.X_OK):
-        sys.exit("no bifrost-net at %s (--bin-trunk)" % a.bin_trunk)
+        sys.exit("no trunk at %s (--bin-trunk)" % a.bin_trunk)
 
     tmp = tempfile.mkdtemp(prefix="repair-keeps-roots-", dir=os.path.expanduser("~/.cache"))
     procs, logs = [], {}
@@ -115,8 +115,8 @@ def main():
 
         env = {k: v for k, v in os.environ.items() if not k.startswith(("BIFROST_", "YGG_", "OPENCODE_"))}
         env.update(PORT=str(app_p), HOST="127.0.0.1", NODE_ENV="production", BIFROST_AUTH="devices",
-                   BIFROST_DEVICES_FILE=devices, BIFROST_ROOTS_FILE=roots, BIFROST_NET_BIN=a.bin_trunk,
-                   BIFROST_ROOTLINK_SECRET_FILE=secret, BIFROST_WG_PUB_FILE=os.path.join(tmp, "hub.key.pub"),
+                   BIFROST_DEVICES_FILE=devices, BIFROST_ROOTS_FILE=roots, TRUNK_BIN=a.bin_trunk,
+                   BIFROST_ROOTLINK_SECRET_FILE=secret, TRUNK_WG_PUB_FILE=os.path.join(tmp, "hub.key.pub"),
                    BIFROST_ROOTLINK_URL="wss://127.0.0.1:1/rootlink", YGG_ROOT_NAME="home",
                    OPENCODE_URL="http://127.0.0.1:1", BIFROST_BRIDGE_URL="http://127.0.0.1:1",
                    NEXT_TELEMETRY_DISABLED="1")

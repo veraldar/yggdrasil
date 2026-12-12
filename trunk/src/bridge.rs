@@ -1,4 +1,4 @@
-//! v0.9 bridge — the phone's DIRECT path to the tree (no tailscale).
+//! v0.9 bridge — the phone's DIRECT path to the tree (no VPN client).
 //!
 //! Token-gated WebRTC signaling + peers. Over the `app` data channel: JSON
 //! request/response mirroring the PWA proxy's session surface. Over the audio

@@ -13,14 +13,18 @@ import {
   urlHash,
 } from '@/lib/file-ref';
 import { ocFetch, PIN_HEADER, resolveId, sessionGone } from '@/lib/oc';
-import { hideNarration, stripStationLine, stripUserMachinery } from '@/lib/station-hide';
+import { hideNarration, isQuietReply, stripStationLine, stripUserMachinery } from '@/lib/station-hide';
+import { isBarePost } from '@/lib/owner-turn';
+import { isSessionActivity } from '@/lib/session-activity';
+import { isMainSlug } from '@/lib/tree-first';
 import { bustCache } from '@/lib/oc-cache';
 import { buildParts, forward, runEnded } from '@/lib/oc-forward';
 import { isRunLive, liveSince, runEndedAt } from '@/lib/oc-live';
 import { enqueue, queuedItems } from '@/lib/oc-queue';
 import { bustSearchResults, bustTranscript, stripCtx } from '@/lib/oc-transcript';
 import { ensureWatchdog, lastEventAt } from '@/lib/oc-watchdog';
-import { PENDING_TTL_MS } from '@/lib/pending-ttl';
+import { runStepMessage } from '@/lib/run-step';
+import { idem } from '@/lib/idem';
 
 export const dynamic = 'force-dynamic';
 
@@ -70,8 +74,13 @@ function toolLine(p: any): string {
 }
 
 /** The sender of a user message that the owner did not write: `{ from }` (a session — its id,
- *  title, and root when another root's), `{ auto: true }` (the brain itself), else nothing. */
-function senderOf(meta: any): {
+ *  title, and root when another root's), `{ auto: true }` (the brain itself, or a `bare` post —
+ *  a timer, a script, a session's curl: no sender and no owner mark, lib/owner-turn.ts), else
+ *  nothing: the owner's own. */
+function senderOf(
+  meta: any,
+  bare = false
+): {
   from?: { session: string; title: string; root?: string };
   auto?: true;
 } {
@@ -85,7 +94,7 @@ function senderOf(meta: any): {
       },
     };
   if (typeof meta?.origin === 'string') return { from: { session: meta.origin, title: '' } };
-  if (meta?.auto === true) return { auto: true };
+  if (meta?.auto === true || bare) return { auto: true };
   return {};
 }
 
@@ -100,10 +109,26 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
     // ?errors=1: a turn that failed is listed too, with the brain's reason (`error`) — the live
     // page of a terminal's conversation says why a message sent from it never got there
     const errors = new URL(req.url).searchParams.get('errors') === '1';
-    const msgs = await ocFetch(`/session/${sid}/message${log ? '?internal=1' : ''}`);
+    // the brain's own run map, read beside the transcript: it lists EVERY run in flight — the
+    // ones an inbox report woke, a voice turn the agent committed, another device's — which the
+    // proxy's tracker (X-Run-Live) never sees. A failed read only means "not known busy"
+    const [msgs, status] = await Promise.all([
+      ocFetch(`/session/${sid}/message${log ? '?internal=1' : ''}`),
+      (ocFetch('/session/status') as Promise<Record<string, unknown>>).catch(() => ({})),
+    ]);
+    const brainBusy = !!status && typeof status === 'object' && sid in status;
+    // who typed a user turn (owner 12-08 17:31): only one with the door's mark is the owner's — a
+    // post with no sender and no mark is machine traffic (lib/owner-turn.ts); a resent copy reads
+    // as its original
+    const infoById = new Map<string, any>(msgs.map((m: any) => [m.info?.id, m.info]));
+    const bare = (m: any) => {
+      const i = m.info || {};
+      const of = i.meta?.resent_of;
+      return isBarePost(i, typeof of === 'string' ? infoById.get(of) : undefined);
+    };
     const out = msgs.map((m: any) => {
       const role = m.info?.role || m.role;
-      const sender = role === 'user' ? senderOf(m.info?.meta) : {};
+      const sender = role === 'user' ? senderOf(m.info?.meta, bare(m)) : {};
       const shown = stripStationLine(stripCtx(
         (m.parts || [])
           .filter((p: any) => p.type === 'text')
@@ -132,6 +157,8 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
         done:
           (m.info?.role || m.role) === 'assistant' ? !!m.info?.time?.completed : undefined,
         autoReply: m.info?.meta?.autoReply === true ? true : undefined,
+        // the line a root's MAIN said at a voice switch (C3): shown as said then, never auto-spoken
+        switchLine: role === 'assistant' && m.info?.meta?.switch_line === true ? true : undefined,
         // a run that was stopped or failed: its text is what was there when it ended (L16: a
         // held turn's partial answer is never said aloud)
         stopped: (m.info?.role || m.role) === 'assistant' && m.info?.error ? true : undefined,
@@ -140,7 +167,13 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
         ...sender,
         ...(errors && m.info?.error && { error: String(m.info.error?.data?.message || m.info.error?.name || 'error') }),
         ...(log && {
-          internal: m.info?.meta?.internal === true ? true : undefined,
+          // a whole-"(quiet)" reply is internal even when stored without the flag (see below)
+          internal:
+            m.info?.meta?.internal === true ||
+            m.info?.meta?.switch_line === true ||
+            (role === 'assistant' && isQuietReply(text))
+              ? true
+              : undefined,
           log: (m.parts || []).filter((p: any) => p.type === 'tool').map(toolLine),
         }),
       };
@@ -151,9 +184,32 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
       const titles = new Map(list.map((x: any) => [x.id, x.title || '']));
       for (const m of out) if (m.from && !m.from.title) m.from.title = titles.get(m.from.session) || '';
     }
+    // the owner's own turns (no sender, not the brain's): a reply to one is never hidden as narration
+    const ownerTurns = new Set(
+      msgs
+        .filter((m: any) => {
+          if ((m.info?.role || m.role) !== 'user') return false;
+          const who = senderOf(m.info?.meta, bare(m));
+          return !who.from && !who.auto;
+        })
+        .map((m: any) => m.info?.id)
+    );
+    // a reply that is only "(quiet)" never reaches the owner's transcript: the brain marks it
+    // internal, but replies stored before it did so for every turn carry no flag (12-08 14:00:
+    // MAIN's answers to forwarded reports). The full log (?log=1) keeps them, flagged internal.
+    // MAIN is the owner's conversation with the coordinator (owner 12-03, 12-08): a turn another
+    // session wrote, the brain relayed or a script posted never reaches the phone's transcript —
+    // only the full log (?log=1) carries it, tagged. The coordinator's replies all stay.
+    const hideActivity = isMainSlug(id) && !log;
     const all = out.filter(
       (m: any) =>
-        !((m.role || m.info?.role) === 'assistant' && hideNarration(m.text)) &&
+        !((m.role || m.info?.role) === 'assistant' && hideNarration(m.text, ownerTurns.has(m.parent))) &&
+        !(!log && (m.role || m.info?.role) === 'assistant' && isQuietReply(m.text)) &&
+        !(hideActivity && isSessionActivity(m)) &&
+        // the line said at a voice switch is spoken, not chat (owner 12-09 07:27: five "said at the
+        // switch" greetings in two minutes flooded MAIN): it stays in the record — the root's model
+        // knows what a "yes" answers — and only the full log (?log=1) shows it, muted
+        !(!log && m.switchLine) &&
         (m.text || m.images.length || m.files.length || m.log?.length || m.error)
     );
     // run state for the busy indicator: opencode emits one assistant message
@@ -172,19 +228,8 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
     // assistant message: fresh and un-completed means a run is genuinely in
     // progress and IT is the true run state (|0|assistant). Stale debris
     // (crashed opencode) stays out via the same TTL the client arms with.
-    let stateMsg = msgs[msgs.length - 1];
-    for (let i = msgs.length - 1; i >= 0 && i >= msgs.length - 8; i--) {
-      const m = msgs[i];
-      if ((m.info?.role || m.role || '') !== 'assistant') continue;
-      const done = m.info?.time?.completed || 0;
-      if (
-        !done &&
-        (m.info?.time?.created || 0) > Date.now() - PENDING_TTL_MS
-      ) {
-        stateMsg = m;
-      }
-      break; // the LAST assistant message decides — older ones are history
-    }
+    // (while the brain says it runs this session, the step counts whatever its age: lib/run-step)
+    const stateMsg = runStepMessage(msgs, brainBusy);
     const lastRole = stateMsg?.info?.role || stateMsg?.role || '';
     const lastDone = lastRole === 'assistant' ? stateMsg?.info?.time?.completed || 0 : 0;
     const runState = `${stateMsg?.info?.id || stateMsg?.id || 'none'}|${lastDone}|${lastRole}`;
@@ -224,6 +269,10 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
         'X-Run-Live': isRunLive(sid) ? '1' : '0',
         // epoch ms the live run started (true elapsed across page refreshes)
         'X-Run-Live-Since': String(liveSince(sid) || 0),
+        // the brain is running a turn for this session right now, whoever started it
+        // (owner 11-30: "I don't see if you are working" — an inbox-woken 5-minute turn
+        // showed nothing on the phone, the page only knew the runs it sent itself)
+        'X-Run-Busy': brainBusy ? '1' : '0',
         // epoch ms the last run finished — an authoritative "the run you are
         // waiting on is over" even when opencode leaves completed=0 behind
         'X-Run-Ended': String(runEndedAt(sid) || 0),
@@ -242,13 +291,43 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
   }
 }
 
-export async function POST(req: Request, ctx: { params: Promise<{ id: string }> }) {
+/** a send the phone made again because the channel ate its answer (11-29 10:01): its key was
+ *  seen — it gets the first answer, the turn is not sent a second time */
+const g = globalThis as unknown as {
+  __ozSendKeys?: Map<string, { at: number; out: Promise<Response> }>;
+};
+const SENT = (g.__ozSendKeys ??= new Map());
+const SEND_KEY = /^[A-Za-z0-9_-]{8,64}$/;
+
+async function post(req: Request, ctx: { params: Promise<{ id: string }> }) {
+  const body = await req.json().catch(() => null);
+  const key = typeof body?.key === 'string' && SEND_KEY.test(body.key) ? `${body.key}` : '';
+  if (!key) return send(req, ctx, body);
+  const now = Date.now();
+  for (const [k, v] of SENT) if (now - v.at > 30 * 60_000) SENT.delete(k);
+  const seen = SENT.get(key);
+  if (seen) {
+    console.log(`[send] again key=${key.slice(0, 8)}: the first answer, not a second turn`);
+    return (await seen.out).clone();
+  }
+  const out = send(req, ctx, body);
+  SENT.set(key, { at: now, out });
+  const r = await out;
+  // a send that did not happen (refused, failed) may be tried again under its key
+  if (!r.ok) SENT.delete(key);
+  return r.clone();
+}
+
+async function send(req: Request, ctx: { params: Promise<{ id: string }> }, body: any) {
   try {
     ensureWatchdog(); // global-guarded across module graphs (oc-watchdog)
     const { id } = await ctx.params;
     const sid = await resolveId(id, req.headers.get(PIN_HEADER));
-    const body = await req.json();
+    if (!body || typeof body !== 'object')
+      return NextResponse.json({ error: 'not json' }, { status: 400 });
     const async = body.async === true;
+    // a rig's header marks test traffic: the brain keeps it out of the chat and the context
+    if (req.headers.has('x-ygg-test')) body.test = true;
     // files the brain keeps ride as REFs (uploaded first, /api/file/upload)
     const refs = cleanRefs(body.refs);
     if (!refs) {
@@ -276,6 +355,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
           images: body.images || [],
           files: body.files || [],
           ...(refs.length && { refs }),
+          ...(typeof body.key === 'string' && body.key ? { key: body.key } : {}),
         });
         console.log(`[queue] enqueue ${sid} (depth ${queuedItems(sid).length})`);
         bustCache();
@@ -298,6 +378,11 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
       body: JSON.stringify({
         parts,
         ...(body.modality === 'voice' ? { modality: 'voice' } : {}),
+        ...(typeof body.key === 'string' && body.key
+          ? { meta: { key: body.key, ...(req.headers.has('x-ygg-test') ? { test: true } : {}) } }
+          : req.headers.has('x-ygg-test')
+            ? { meta: { test: true } }
+            : {}),
       }),
     });
     bustCache();
@@ -313,3 +398,6 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
     return sessionGone(e) ?? NextResponse.json({ error: String(e) }, { status: 500 });
   }
 }
+
+/** a request the phone's worker sent twice (tunnel, then TLS) runs once (lib/idem.ts) */
+export const POST = idem(post);

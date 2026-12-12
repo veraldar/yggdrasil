@@ -1,6 +1,6 @@
 //! Roots (root-coord, 11-12): several yggdrasil roots — on one machine or many — work as one
 //! tree. A peer is just another root's HTTP API, reached over whatever private line carries it
-//! (the trunk: tailnet today, an SSH or bifrost-net line to the VPS). Nothing here knows the
+//! (the trunk: tailnet today, an SSH or `trunk` line to the VPS). Nothing here knows the
 //! transport; a peer is `name=url`.
 //!
 //! - A session started on a peer is a PROXY here (`info.remote = {root, id}`) under the asking
@@ -226,6 +226,13 @@ impl Peers {
         }
     }
 
+    /// Is `from` (a door's `x-ygg-from`) this root's home? A joined root's doors name the hub's
+    /// tunnel [`HUB_DOOR_NAME`], never its root id, so that name is home as well as home's id.
+    /// False when no home is set (this root is home, or the home is unknown).
+    pub fn is_home(&self, from: &str) -> bool {
+        self.home.as_deref().is_some_and(|h| from == h || from == HUB_DOOR_NAME)
+    }
+
     /// The call carries a peer token this root accepts: the sending root's own (its hash named by
     /// the trunk's directory, the root named by the WireGuard door) — or this root's shared one
     /// (none configured = never).
@@ -272,6 +279,11 @@ pub fn root_token_hashes(v: &Value) -> HashMap<String, String> {
         })
         .collect()
 }
+
+/// The name a joined root's doors give the hub's tunnel in `x-ygg-from`: its WireGuard node pins
+/// the hub as peer `local` (wg.toml, written by join.sh; trunk/src/wg.rs), and the switchboard
+/// marks the hub's calls `local` too (trunk/src/switch.rs). The trunk lets no root take that name.
+pub const HUB_DOOR_NAME: &str = "local";
 
 /// Did this call come from another root? The trunk's doors mark every call they perform
 /// (`x-ygg-via`, trunk/src/switch.rs), and a peer's own call carries `x-ygg-peer`.
@@ -351,6 +363,39 @@ pub fn proves_line_up(status: u16) -> bool {
 
 /// One call to a peer root. `timeout` covers the whole exchange.
 pub async fn call(st: &AppState, root: &str, method: &str, path: &str, body: Option<Value>, timeout: u64) -> Result<Value, String> {
+    call_ms(st, root, method, path, body, timeout.saturating_mul(1000)).await.map_err(|e| e.msg)
+}
+
+/// A call to a peer that failed: its words, its HTTP status if one came back, and whether the
+/// request certainly never reached that root's brain (C4: "that was not sent").
+#[derive(Debug, Clone)]
+pub struct CallErr {
+    pub msg: String,
+    pub status: Option<u16>,
+    pub not_sent: bool,
+    /// the deadline passed with no answer
+    pub timed_out: bool,
+}
+
+/// Does a gateway's refusal prove the request never reached the root's brain? Only the doors'
+/// refusals made BEFORE they sent anything: the switchboard's `root 'x' not linked` / `root 'x'
+/// unreachable: …` (502, trunk/src/switch.rs), the WireGuard door's `no tunnel to root 'x'` (504
+/// after its connect wait, trunk/src/wg.rs), a far node's `local brain unreachable` (502), and any
+/// 503 (a door or brain refusing new calls: the tunnel engine, too many calls, a brain draining
+/// stores nothing). A reset or a timeout after the request went out (`went away mid-call`, `did
+/// not answer in`) proves nothing.
+pub fn refused_unsent(status: u16, body: &str) -> bool {
+    match status {
+        503 => true,
+        // (the switchboard's own words only: the WireGuard door's "root 'x': <reset>" can come
+        // after the request went out, whatever the reset says)
+        502 | 504 => ["not linked", "no tunnel to root", "' unreachable: ", "local brain unreachable"].iter().any(|w| body.contains(w)),
+        _ => false,
+    }
+}
+
+/// [`call`] with a deadline in milliseconds and a typed error.
+pub async fn call_ms(st: &AppState, root: &str, method: &str, path: &str, body: Option<Value>, timeout_ms: u64) -> Result<Value, CallErr> {
     let p = &st.config.peers;
     let mut base = p.url(root);
     if base.is_none() && p.from.is_some() {
@@ -360,7 +405,7 @@ pub async fn call(st: &AppState, root: &str, method: &str, path: &str, body: Opt
         }
         base = p.url(root);
     }
-    let base = base.ok_or_else(|| unknown_root(root, &p.names()))?;
+    let base = base.ok_or_else(|| CallErr { msg: unknown_root(root, &p.names()), status: None, not_sent: true, timed_out: false })?;
     let mut req = match method {
         "GET" => st.http.get(format!("{base}{path}")),
         "PUT" => st.http.put(format!("{base}{path}")),
@@ -368,7 +413,7 @@ pub async fn call(st: &AppState, root: &str, method: &str, path: &str, body: Opt
         "DELETE" => st.http.delete(format!("{base}{path}")),
         _ => st.http.post(format!("{base}{path}")),
     }
-    .timeout(Duration::from_secs(timeout));
+    .timeout(Duration::from_millis(timeout_ms.max(1)));
     if let Some(t) = &p.token {
         req = req.header("x-ygg-peer", t);
     }
@@ -379,7 +424,8 @@ pub async fn call(st: &AppState, root: &str, method: &str, path: &str, body: Opt
         Ok(r) => r,
         Err(e) => {
             p.failed.lock().unwrap().insert(root.to_string(), now_ms());
-            return Err(format!("root {root} unreachable: {e}"));
+            // a connection that never opened carried nothing; a timeout may have
+            return Err(CallErr { msg: format!("root {root} unreachable: {e}"), status: None, not_sent: e.is_connect(), timed_out: e.is_timeout() });
         }
     };
     let status = resp.status();
@@ -391,9 +437,14 @@ pub async fn call(st: &AppState, root: &str, method: &str, path: &str, body: Opt
     } else {
         p.failed.lock().unwrap().insert(root.to_string(), now_ms());
     }
-    let text = resp.text().await.map_err(|e| e.to_string())?;
+    let text = resp.text().await.map_err(|e| CallErr { msg: e.to_string(), status: Some(status.as_u16()), not_sent: false, timed_out: e.is_timeout() })?;
     if !status.is_success() {
-        return Err(format!("root {root}: {status} {}", text.chars().take(200).collect::<String>()));
+        return Err(CallErr {
+            msg: format!("root {root}: {status} {}", text.chars().take(200).collect::<String>()),
+            status: Some(status.as_u16()),
+            not_sent: refused_unsent(status.as_u16(), &text),
+            timed_out: false,
+        });
     }
     Ok(serde_json::from_str(&text).unwrap_or(Value::Null))
 }
@@ -561,7 +612,7 @@ pub fn remote_of(st: &AppState, sid: &str) -> Option<(String, String)> {
 pub async fn send(st: &AppState, proxy: &str, root: &str, rid: &str, parts: Vec<Value>, caller: &str, hops: u64) -> Result<(), String> {
     let title = st.sessions.lock().unwrap().get(caller).map(|s| s.info["title"].as_str().unwrap_or_default().to_string()).unwrap_or_default();
     let from = json!({ "session": caller, "title": title, "root": st.config.peers.me, "proxy": proxy, "hops": hops });
-    crate::relay::forward(st, proxy, root, rid, parts, None, json!({ "from": from }), crate::relay::Wants::Async).await.map(|_| ())
+    crate::relay::forward(st, proxy, root, rid, parts, None, json!({ "from": from }), crate::relay::Wants::Async).await.map(|_| ()).map_err(|e| e.msg)
 }
 
 /// Makes the real session on `root` and its proxy here (`parent`: the asking session; None = a
@@ -676,6 +727,22 @@ mod tests {
         assert!(p.token_ok(&hm(&[("x-ygg-peer", "mine")])));
         assert!(!p.token_ok(&hm(&[("x-ygg-peer", "nope")])));
         assert!(p.knows_root_token("rt_a") && !p.knows_root_token("rt_b"));
+    }
+
+    /// C4: only a door's refusal made before it sent anything proves the message never got there.
+    #[test]
+    fn only_a_refusal_before_sending_proves_nothing_was_sent() {
+        assert!(refused_unsent(502, r#"{"error":"root 'thor' not linked"}"#));
+        assert!(refused_unsent(502, r#"{"error":"root 'thor' unreachable: broken pipe"}"#));
+        assert!(refused_unsent(502, r#"{"error":"local brain unreachable: connection refused"}"#));
+        assert!(refused_unsent(504, r#"{"error":"no tunnel to root 'thor' (no answer inside WireGuard in 10s: not linked, or its key is not approved)"}"#));
+        assert!(refused_unsent(503, r#"{"draining":true,"retry_after":5}"#));
+        assert!(!refused_unsent(502, r#"{"error":"root 'thor' went away mid-call"}"#));
+        assert!(!refused_unsent(504, r#"{"error":"root 'thor' did not answer in 120s"}"#));
+        assert!(!refused_unsent(502, r#"{"error":"root 'thor': connection reset"}"#));
+        assert!(!refused_unsent(502, r#"{"error":"root 'thor': network unreachable"}"#));
+        assert!(!refused_unsent(404, ""));
+        assert!(!refused_unsent(500, "unreachable"));
     }
 
     #[test]

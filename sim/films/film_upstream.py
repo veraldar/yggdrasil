@@ -30,7 +30,7 @@ def text_of(content):
 
 def words_of(turn):
     """the owner's own words in a turn: without the brain's framing lines before and after"""
-    lines = [l for l in text_of(turn).split("\n") if not l.startswith(("[context ", "[clock", "[inbox since", "- "))]
+    lines = [l for l in text_of(turn).split("\n") if not l.startswith(("[context ", "[clock", "[inbox since", "[the user's message]", "- "))]
     core = "\n".join(lines)
     for marker in ("\n\n[roots]", "\n\n[tree]", "\n[roots]", "\n[tree]"):
         core = core.split(marker)[0]

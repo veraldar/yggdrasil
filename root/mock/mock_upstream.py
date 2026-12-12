@@ -5,8 +5,10 @@ message) as SSE chunks.
 Slow mode: if the last user message starts with "slow" (or "count from 1 to"), the reply is
 long and each chunk is delayed 0.2s (~10s total) so clients can abort mid-stream.
 Slice 3 (bifrost e2e prompts): "sleep N" anywhere delays the first chunk N seconds
-(stands in for a long tool run); "reply with exactly: X" makes the whole reply X
-(echo of the instruction, as a compliant model would answer).
+(stands in for a long tool run); "reply with exactly: X" makes the whole reply X (one word)
+(echo of the instruction, as a compliant model would answer); "reply verbatim: <rest of the line>"
+makes it the whole rest of the line; "reply b64: <base64>" makes it the decoded UTF-8 text, newlines
+and all (a multi-line reply, e.g. words plus a <feel> plan: sim/feel-voice-e2e.sh).
 Cut mode: a last user message starting with "cut" streams half its reply, then the mock
 drops the connection with no end marker (no [DONE] / message_stop) — a provider dying mid-reply.
 MOCK_LATENCY=<seconds> (env, default 0) delays every first chunk like a real provider's
@@ -125,10 +127,12 @@ def plan(body):
             lines.pop(0)
             while lines and lines[0].startswith("- "):
                 lines.pop(0)
+            if lines and lines[0].startswith("[the user's message]"):  # his own words start under it
+                lines.pop(0)
         core = "\n".join(lines)
         for marker in ("\n\n[roots]", "\n\n[tree]"):
             core = core.split(marker)[0]
-        if core.startswith("tool:") or re.search(r"reply with exactly:", core, re.I):
+        if core.startswith("tool:") or re.search(r"reply (?:with exactly|verbatim|b64):", core, re.I):
             msgs[users[-1]] = dict(msgs[users[-1]], content=core)
             scripted = True
         elif NL_DELEGATE.search(core) and "session_start" in json.dumps(body.get("tools") or []):
@@ -177,9 +181,18 @@ def plan(body):
     reply = f"MOCK-REPLY: you said '{last}' ({len(msgs)} msgs)"
     slow = last.startswith("slow") or bool(re.match(r"count from 1 to", last, re.I))
     cut = last.startswith("cut")
-    exact = re.search(r"reply(?: with exactly)?:[ \t]*([^\n]+)", last, re.I)
-    if exact:
-        reply = exact.group(1).strip().rstrip(".")
+    exact = re.search(r"reply(?: with exactly)?:\s*(\S+)", last, re.I)
+    # "reply verbatim: <the rest of the line>" — a whole sentence, e.g. a "→ <session>: …" relay line
+    # (sim/tree-e2e.py visibility: the app must show it when it answers the owner's own turn)
+    verbatim = re.search(r"reply verbatim:\s*(.+)", last, re.I)
+    b64 = re.search(r"reply b64:\s*([A-Za-z0-9+/=]+)", last)
+    if b64:
+        import base64
+        reply = base64.b64decode(b64.group(1)).decode("utf-8")
+    elif verbatim:
+        reply = verbatim.group(1).strip()
+    elif exact:
+        reply = exact.group(1).rstrip(".")
     nap = re.search(r"\bsleep (\d+)", last)
     if slow:
         reply += " " + "lorem ipsum " * 30 + "SLOW-END"

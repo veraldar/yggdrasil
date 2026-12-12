@@ -13,6 +13,7 @@
 # TWIN_VOICE_AGENT=1 (with TWIN_LIVEKIT=1): the voice agent beside that LiveKit (for the PTT / hands-free specs).
 # TWIN_ARTIFACTS_DIR: the app's artifacts dir (default <twin>/artifacts); the worktree's artifacts/ for
 #   specs that drop files there (artifacts, chat-files).
+# TWIN_SPEACHES_URL: the app's speech door (SPEACHES_URL), e.g. a fake one — never the live Mac :8001.
 # Everything lives in ~/.cache/root-sim/acc-<run>/.   twin-up.sh <run> down  — stop the units.
 # The runner deletes the twin's Claude Code conversations by recorded id (teardown): they land in
 # ~/.claude/projects/<mangled twin cwd>/, a folder of their own.
@@ -128,7 +129,7 @@ if [ "${TWIN_VOICE_AGENT:-0}" = 1 ]; then
   systemd-run --user --unit acc-$RUN-agent --collect -q --working-directory="$ROOT/branch/voice" \
     -E HF_HUB_OFFLINE=1 -E TRANSFORMERS_OFFLINE=1 -E LIVEKIT_URL="ws://127.0.0.1:$LK_PORT" \
     -E LIVEKIT_API_KEY=devkey -E LIVEKIT_API_SECRET=secret -E OPENCODE_URL="$BR" \
-    -E SPEACHES_URL="http://127.0.0.1:1/v1" -E AGENT_HTTP_PORT=$AG_PORT -E AGENT_TTS=off \
+    ${TWIN_SPEACHES_URL:+-E SPEACHES_URL="$TWIN_SPEACHES_URL"} -E AGENT_HTTP_PORT=$AG_PORT -E AGENT_TTS=off \
     -E APP_URL="http://127.0.0.1:8250" -E AGENT_LOAD_THRESHOLD=inf -E AGENT_LOAD=off \
     -p StandardOutput=append:"$T/agent.log" -p StandardError=append:"$T/agent.log" \
     "$AGENT_VENV/bin/python" agent.py start >/dev/null

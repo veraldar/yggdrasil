@@ -4,10 +4,10 @@
  *  tree (docs/spec-join.md). The machine shows this URL as a QR plus a code;
  *  the phone shows the same code — compare them, then add or refuse. Needs a
  *  paired device: without one the phone is sent to pair first. */
-import { useHomeHref } from '@/lib/home-path';
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { LineIcon } from '@/components/line-icon';
+import { useHomeHref } from '@/lib/home-path';
 
 type View = {
   req: string;
@@ -70,7 +70,7 @@ export default function JoinPage() {
     const id = new URLSearchParams(location.search).get('r') || '';
     setReq(id);
     if (id) void load(id);
-    else setStatus('no join request in this link — scan the QR on the machine');
+    else setStatus('');
     // once, on mount: the request id comes from the URL
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -100,6 +100,31 @@ export default function JoinPage() {
   }
 
   const pending = view?.status === 'pending';
+
+  // scan-to-join: an invite a NEW machine can use without the second tap (POST /api/roots/invite)
+  const [inv, setInv] = useState<{ url: string; command: string; qr: string; exp: string } | null>(
+    null
+  );
+  async function makeInvite() {
+    setBusy(true);
+    setStatus('making an invite…');
+    const r = await fetch('/api/roots/invite', { method: 'POST' });
+    const out = await r.json().catch(() => ({}));
+    setBusy(false);
+    if (!r.ok) {
+      setStatus(out.error || 'could not make an invite');
+      return;
+    }
+    const QR = await import('qrcode');
+    const qr = await QR.toDataURL(out.url, { margin: 1, width: 360, errorCorrectionLevel: 'M' });
+    setInv({
+      url: out.url,
+      command: out.command,
+      qr,
+      exp: new Date(Date.now() + out.expires_in * 1000).toLocaleTimeString(),
+    });
+    setStatus('');
+  }
 
   return (
     <main className="mx-auto flex min-h-dvh max-w-md flex-col px-3 pb-6">
@@ -180,6 +205,34 @@ export default function JoinPage() {
                 </button>
               </div>
             </>
+          )}
+        </section>
+      )}
+
+      {!req && (
+        <section className="oz-blk">
+          <h2>add a new root without a second tap</h2>
+          {inv ? (
+            <>
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                data-testid="invite-qr"
+                src={inv.qr}
+                alt="invite QR"
+                className="mx-auto my-3 w-56"
+              />
+              <p className="note">
+                on the new machine: <span className="font-mono break-all">{inv.command}</span>
+              </p>
+              <p className="note">
+                single use · expires {inv.exp} · anyone holding this can add one machine to your
+                tree until then — do not share or save it
+              </p>
+            </>
+          ) : (
+            <button className="oz-k" data-testid="invite-make" disabled={busy} onClick={makeInvite}>
+              Make an invite
+            </button>
           )}
         </section>
       )}

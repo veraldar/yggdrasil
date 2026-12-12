@@ -12,11 +12,17 @@
  *   next to the code, and approving pins it (lib/roots.ts). `model: "home"` =
  *   "Same as the home root": the approve page says so, and approving it lets
  *   the home brain hand this machine its model settings inside the tunnel.
+ *
+ * `invite` (optional, scan-to-join): a single-use token a paired device minted (POST
+ * /api/roots/invite). A good one approves this request on the spot as that device, so the
+ * joiner's next poll collects its credentials and `approved: true` is in the 201; a bad,
+ * used or expired one is 403 and creates nothing. An older hub ignores the field (the
+ * machine then falls back to the QR + approval).
  */
 import { NextResponse } from 'next/server';
 import { NO_STORE } from '@/lib/pairing';
 import { peerOf } from '@/lib/region';
-import { clean, createJoin, joinLimit, wgKey } from '@/lib/roots';
+import { approveJoin, clean, consumeInvite, createJoin, joinLimit, wgKey } from '@/lib/roots';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -45,6 +51,14 @@ export async function POST(req: Request) {
   }
   // "Same as the home root" (L15): the machine asks for the home root's model settings
   const model = body?.model === 'home' ? ('home' as const) : undefined;
+  const hasInvite = body?.invite !== undefined && body?.invite !== null && body?.invite !== '';
+  const inviter = hasInvite ? await consumeInvite(body.invite) : null;
+  if (hasInvite && !inviter) {
+    return NextResponse.json(
+      { error: 'this invite is not valid (used, expired or unknown) — ask for a new one' },
+      { status: 403, headers: NO_STORE }
+    );
+  }
   const base = (process.env.BIFROST_PUBLIC_URL || new URL(req.url).origin).replace(/\/$/, '');
   const j = createJoin(
     { name: name || host, os, host, wgPub, model, approveBase: base },
@@ -56,8 +70,17 @@ export async function POST(req: Request) {
       { status: 503, headers: { 'Retry-After': '60', ...NO_STORE } }
     );
   }
+  let approved = false;
+  if (inviter) {
+    const out = await approveJoin(j.req, inviter);
+    if (out.http !== 200) {
+      return NextResponse.json(out.body, { status: out.http, headers: NO_STORE });
+    }
+    approved = true;
+  }
   return NextResponse.json(
     {
+      ...(approved ? { approved: true } : {}),
       req: j.req,
       secret: j.secret,
       code: j.code,

@@ -439,9 +439,11 @@ pub fn mask(s: &str) -> String {
     let chars: Vec<char> = s.chars().collect();
     let mut out = String::with_capacity(s.len());
     let mut i = 0usize;
+    // The whole prefix must fit in what is left: zip alone stops at the shorter side, so a lone
+    // trailing "b" used to match "bfnp-" and the slice after it read past the end.
     let starts = |chars: &[char], i: usize, p: &str| {
-        let len = p.chars().count();
-        chars.len().saturating_sub(i) >= len && p.chars().zip(chars[i..].iter()).all(|(a, b)| a == *b)
+        let rest = &chars[i..];
+        rest.len() >= p.chars().count() && p.chars().zip(rest.iter()).all(|(a, b)| a == *b)
     };
     while i < chars.len() {
         // data:image/…;base64,DATA → [image N KB]
@@ -551,17 +553,27 @@ mod tests {
         // the assignment pattern inside the URL still hides the value part after /key= … acceptable:
         // the host and path stay visible
         assert!(url.starts_with("read https://example.com/"), "{url}");
-        // trailing prefix chars (e.g. a 36-char UUID ending in 'b', 'B', 's', 'd') must never panic
-        for s in [
-            "00000000-0000-0000-0000-00000000000b",
-            "ends-with-bf",
-            "ends-with-B",
-            "ends-with-Bear",
-            "ends-with-sk",
-            "ends-with-data:",
-        ] {
-            assert_eq!(mask(s), s);
+    }
+
+    /// Live 12-01/12-02: a harness conversation id (a uuid) ending in "b" crashed every turn of
+    /// its session — the last char matched "bfnp-" on its own and `chars[i..i + 5]` read past
+    /// the end (context.rs:475 "range end index 40 out of range for slice of length 36").
+    #[test]
+    fn mask_never_matches_a_prefix_longer_than_the_tail() {
+        let id = "4f0c2d8e-9b1a-4c3e-8f2d-6e7b5ca85a1b";
+        assert_eq!(id.len(), 36);
+        assert_eq!(mask(id), id);
+        assert_eq!(mask(&format!("--resume {id}")), format!("--resume {id}"));
+        // every prefix of every pattern, alone at the end of the text, passes through unchanged
+        for p in ["bfnp-", "bfnr-", "bfnd-", "Bearer ", "sk-", "data:image/", "key", "token", "secret", "password"] {
+            for n in 1..p.len() {
+                let s = format!("x {}", &p[..n]);
+                assert_eq!(mask(&s), s, "tail {:?}", &p[..n]);
+            }
         }
+        // a whole prefix at the very end still masks without reading past it
+        assert_eq!(mask("t bfnp-"), "t bfnp-…");
+        assert_eq!(mask("auth Bearer "), "auth Bearer …");
     }
 
     #[test]

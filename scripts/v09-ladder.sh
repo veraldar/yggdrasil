@@ -4,13 +4,13 @@
 # can touch a host port or a live service. Then the pairing specs.
 #
 #   mock upstream → yggdrasil (root/) → the app (`node server.mjs`, BIFROST_AUTH=devices)
-#   → the v0.9 bifrost-net bridge (/identity, DTLS key the QR pins; root-link dial-in
+#   → the v0.9 trunk bridge (/identity, DTLS key the QR pins; root-link dial-in
 #   plane on loopback for join.spec) → playwright:
 #   branch/e2e/auth.spec.ts, pair-ladder.spec.ts, bridge.spec.ts (or the specs you name)
 #
-#   scripts/v09-ladder.sh [spec...]          (BIFROST_NET_BIN overrides the bridge binary)
+#   scripts/v09-ladder.sh [spec...]          (TRUNK_BIN overrides the bridge binary)
 #
-# Needs: branch built (npm run build), trunk/target/release/bifrost-net (cd trunk && cargo build
+# Needs: branch built (npm run build), trunk/target/release/trunk (cd trunk && cargo build
 # --release — the merged v0.9 bridge: /identity, the v2 registry), root/target/release/yggdrasil
 # (YGG_BIN), zbarimg, playwright's chromium.
 # State + logs: V09_STATE (default: a fresh mktemp dir, printed at the end).
@@ -20,10 +20,10 @@ if [ -z "${V09_NETNS:-}" ]; then
   exec unshare -rn env V09_NETNS=1 "$0" "$@"
 fi
 
-BIN=${BIFROST_NET_BIN:-$ROOT/trunk/target/release/bifrost-net}
+BIN=${TRUNK_BIN:-$ROOT/trunk/target/release/trunk}
 YGG_BIN=${YGG_BIN:-$ROOT/root/target/release/yggdrasil}
 B=$ROOT/branch
-[ -x "$BIN" ] || { echo "build the bridge first: (cd trunk && cargo build --release), or set BIFROST_NET_BIN"; exit 2; }
+[ -x "$BIN" ] || { echo "build the bridge first: (cd trunk && cargo build --release), or set TRUNK_BIN"; exit 2; }
 [ -x "$YGG_BIN" ] || { echo "build the brain first: (cd root && cargo build --release)"; exit 2; }
 [ -f "$B/.next/BUILD_ID" ] || { echo "build the app first: (cd branch && npm run build)"; exit 2; }
 command -v zbarimg >/dev/null || { echo "zbarimg missing (zbar) — pair-ladder decodes the QR"; exit 2; }
@@ -125,7 +125,7 @@ fi
     OPENCODE_URL="http://127.0.0.1:$YGG" ARTIFACTS_DIR="$STATE/artifacts-app" ARTIFACTS_MAIN_DIR= \
     BIFROST_ACCESS_TTL_S=30 BIFROST_PAIR_TTL_S=20 BIFROST_ROTATE_GRACE_S=2 \
     BIFROST_RATE_BURST=120 BIFROST_RATE_PER_SEC=2 PORT="$APP" HOST=0.0.0.0 \
-    BIFROST_NET_BIN="$BIN" BIFROST_BRIDGE_CONFIG="$STATE/bridge.toml" \
+    TRUNK_BIN="$BIN" BIFROST_BRIDGE_CONFIG="$STATE/bridge.toml" \
     BIFROST_ROOTLINK_URL="ws://127.0.0.1:$RL/rootlink" YGG_PEER_TOKEN="$PEER" BIFROST_JOIN_TTL_S=20 \
     node server.mjs
 ) >"$STATE/app.log" 2>&1 &

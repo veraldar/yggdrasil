@@ -5,13 +5,13 @@ Does what root/install/join.sh does on a machine that joins a hub's tree, agains
 PUBLIC URL (the access point, https, a self-signed test cert trusted with --cafile), from its
 own address (--from):
 
-  0. its WireGuard key: `bifrost-net wg-key wg.key` (mode 600, never leaves this machine)
+  0. its WireGuard key: `trunk wg-key wg.key` (mode 600, never leaves this machine)
   1. POST <hub>/api/roots/join {name, os, host, wg_pub} → join.json (req, code, approve_url, …,
      wg_pub, wg_fp — the fingerprint it prints next to the code, as join.sh would)
      + approve-qr.png (qrencode, as join.sh shows it on the machine's screen)
   2. poll <poll_url> with x-join-secret every 2 s    → root.json (root_id, rootlink_url, hub,
      peer_token, wg: the hub's key + the tunnel addresses) + link.tokens (20, mode 600)
-  3. start this root's WireGuard node (bifrost-net wg: peer `local` = the hub's key), its brain
+  3. start this root's WireGuard node (trunk wg: peer `local` = the hub's key), its brain
      (yggdrasil on the mock: YGG_ROOT_NAME = the root id, YGG_PEERS <hub>=http://127.0.0.1:<wg
      port>/_wg/local — inside the tunnel; `hub` is the hub brain's root name, from the join
      answer) and trunk/scripts/root-dial.py dialing the rootlink_url it was handed (wss through
@@ -24,7 +24,7 @@ points at sim/reach/cc_model.py — the namespace has no model upstream).
 
     trunk-full-joiner.py --state DIR --hub https://ap.tree.test --cafile cert.pem --from 203.0.113.9
         --name mac --brain-bin yggdrasil --mock-url http://127.0.0.1:P --brain-port P --peer-port P
-        --net-bin bifrost-net --wg-port P --wg-udp P --wg-pipe P
+        --net-bin trunk --wg-port P --wg-udp P --wg-pipe P
 """
 import argparse, http.client, json, os, signal, ssl, subprocess, sys, time, urllib.parse
 
@@ -76,7 +76,7 @@ def main():
     ap.add_argument("--mock-url", required=True)
     ap.add_argument("--brain-port", type=int, required=True)
     ap.add_argument("--peer-port", type=int, required=True)
-    ap.add_argument("--net-bin", required=True, help="bifrost-net (the WireGuard node)")
+    ap.add_argument("--net-bin", required=True, help="trunk (the WireGuard node)")
     ap.add_argument("--wg-port", type=int, required=True, help="the node's front door")
     ap.add_argument("--wg-udp", type=int, required=True, help="the node's udp")
     ap.add_argument("--wg-pipe", type=int, required=True, help="the dialer's udp for the node")

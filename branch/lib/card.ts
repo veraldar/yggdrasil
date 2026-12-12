@@ -31,7 +31,71 @@ export type TreeRow = {
   archived?: boolean;
   busy?: boolean;
   depth?: number;
+  /** what effectively runs it, as the brain says (12-01) */
+  runs?: Runs | null;
 };
+
+/** what runs a session, as the brain answers it on every /tree and /session row (12-01):
+ *  the role, the engine and model that EFFECTIVELY serve it — the pair that served its latest
+ *  turn, or what its own root reported for a proxy — and `held_until` while its turn waits for
+ *  a quota reset. Never the stand-in stamp of a proxy (the lab's MAIN read "build ·
+ *  gemini-4-neon-high · working" while it ran root · glm-5.3-flash) */
+export type Runs = {
+  role?: string | null;
+  engine?: string | null;
+  model?: string | null;
+  held_until?: number | null;
+};
+
+type RowLike = {
+  agent?: string | null;
+  engine?: string | null;
+  model?: { id?: string } | null;
+  card?: Card | null;
+  runs?: Runs | null;
+  pending?: boolean;
+  busy?: boolean;
+  archived?: boolean;
+};
+
+const heldOf = (runs: Runs | null | undefined, now: number) =>
+  runs?.held_until && runs.held_until > now ? runs.held_until : null;
+
+/** the session card's line: role · model · status · engine — what runs it. A brain that answers
+ *  `runs` says it; an older one: the card's pair (who served the latest turn), and a proxy of
+ *  another root's MAIN is its coordinator, never this root's stand-in role or model */
+export function cardLine(row: RowLike, now = Date.now()) {
+  const card = row.card || null;
+  const held = heldOf(row.runs, now);
+  const status = held ? 'held' : card?.status || '';
+  if (row.runs) {
+    return {
+      role: row.runs.role || row.agent || '',
+      model: row.runs.model || '',
+      engine: row.runs.engine || '',
+      status,
+      held,
+    };
+  }
+  const rootMain = card?.kind === 'root-main';
+  const pair = !!card?.engine || rootMain;
+  return {
+    role: rootMain ? 'coordinator' : row.agent || '',
+    model: pair ? card?.model || '' : row.model?.id || '',
+    engine: pair ? card?.engine || '' : row.engine || '',
+    status,
+    held,
+  };
+}
+
+/** a list row's state: working (a run in flight, or the card says so and nothing holds it) and
+ *  the CARD_ST key its dot wears — `held` while a quota reset holds its turn */
+export function rowState(row: RowLike, now = Date.now()) {
+  const held = !row.pending && !row.busy && heldOf(row.runs, now);
+  const working = !!row.pending || !!row.busy || (!held && row.card?.status === 'working');
+  const key = row.archived ? 'archived' : held ? 'held' : row.card?.status || '';
+  return { working, key, held: held || null };
+}
 
 /** card.status → its color and word. Working is the state law's green
  *  breath (no word on a row); blocked is amber and asks for you; stalled
@@ -42,6 +106,8 @@ export const CARD_ST: Record<string, { c: string; w: string; dot?: boolean }> = 
   blocked: { c: 'var(--oz-active)', w: 'needs you', dot: true },
   stalled: { c: 'var(--oz-active)', w: 'stalled', dot: true },
   failed: { c: 'var(--oz-danger)', w: 'failed', dot: true },
+  // its turn waits for a quota reset: not working, and not a failure (12-01)
+  held: { c: 'var(--oz-active)', w: 'held', dot: true },
   done: { c: 'var(--oz-dim)', w: 'done' },
   aborted: { c: 'var(--oz-dim)', w: 'stopped' },
   archived: { c: 'var(--oz-dim)', w: 'closed' },

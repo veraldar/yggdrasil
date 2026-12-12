@@ -3,7 +3,7 @@
 # FROZEN release folder (~/.local/share/yggdrasil/hub/current → releases/<id>), never a git worktree:
 # a dev build can never swap what serves ap.veraldar.org or :8447.
 #
-#   hub-units.sh release            build this tree into releases/<id> (brain, bifrost-net, app, librarian,
+#   hub-units.sh release            build this tree into releases/<id> (brain, trunk, app, librarian,
 #                                   cc-live, voice agent source); prints the id. `current` is not moved.
 #   hub-units.sh render             write the unit files into ~/.config/systemd/user (nothing started)
 #   hub-units.sh public-up          stage A: the public door (hub-app :4502 + hub-bridge) from `current`,
@@ -94,13 +94,13 @@ die() { echo "hub-units: $*" >&2; exit 1; }
 release() {
   local b="$TREE/branch" id r
   [ -x "$TREE/root/target/release/yggdrasil" ] || die "build the brain first: (cd $TREE/root && cargo build --release)"
-  [ -x "$TREE/trunk/target/release/bifrost-net" ] || die "build the trunk first: (cd $TREE/trunk && cargo build --release)"
+  [ -x "$TREE/trunk/target/release/trunk" ] || die "build the trunk first: (cd $TREE/trunk && cargo build --release)"
   [ -f "$b/.next/standalone/server.js" ] || die "build the app first: (cd $b && npm ci && NEXT_OUTPUT=standalone npx next build)"
   id=$(date +%Y%m%d-%H%M)-$(git -C "$TREE" rev-parse --short=8 HEAD)
   r=$HUB/releases/$id
   [ -e "$r" ] && die "$r exists"
   mkdir -p "$r/bin" "$r/app/.next"
-  install -m755 "$TREE/root/target/release/yggdrasil" "$TREE/trunk/target/release/bifrost-net" "$r/bin/"
+  install -m755 "$TREE/root/target/release/yggdrasil" "$TREE/trunk/target/release/trunk" "$r/bin/"
   cp -a "$b/.next/standalone/." "$r/app/"
   cp -a "$b/.next/static" "$r/app/.next/static"
   cp -a "$b/public" "$b/artifacts-builtin" "$b/server.mjs" "$r/app/"
@@ -142,7 +142,7 @@ Description=yggdrasil home root: the bridge to the trunk (ap.veraldar.org) — a
 After=network-online.target $P-app.service
 
 [Service]$bridge_binds
-ExecStart=$HUB/current/bin/bifrost-net bridge -c $CONF/bridge-public.toml
+ExecStart=$HUB/current/bin/trunk bridge -c $CONF/bridge-public.toml
 Restart=on-failure
 RestartSec=3
 StandardOutput=append:$LOGS/bridge.log
@@ -158,7 +158,7 @@ Description=yggdrasil home root: its WireGuard node (brain-to-brain calls betwee
 After=$P-bridge.service
 
 [Service]
-ExecStart=$HUB/current/bin/bifrost-net wg -c $CONF/wg-hub.toml
+ExecStart=$HUB/current/bin/trunk wg -c $CONF/wg-hub.toml
 Restart=on-failure
 RestartSec=3
 StandardOutput=append:$LOGS/wg.log
@@ -468,6 +468,15 @@ tailnet_back() {
   wait_http http://127.0.0.1:8101/api/build && echo "rc-preview-pwa back on :8101"
 }
 
+# one line per switch in $LOGS/deploys.jsonl: when `current` moved (switch_ms) and when the units
+# answered the health check again (up_ms, now). The release check (trunk-report.py) cuts every
+# switch→up out of the hours it compares: requests refused while units restart are no regression.
+deploy_record() {
+  local id=$1 switch_ms=$2 ok=$3 what=$4
+  mkdir -p "$LOGS" 2>/dev/null || true
+  printf '{"id":"%s","switch_ms":%s,"up_ms":%s,"ok":%s,"what":"%s"}\n' "$id" "$switch_ms" "$(date +%s%3N)" "$ok" "$what" >>"$LOGS/deploys.jsonl" || true
+}
+
 # a new release behind every hub unit that is running: `current` moves, the units restart, and if
 # an app does not answer `current` goes back (the brain is preview-up.sh's, until stage B)
 deploy() {
@@ -513,12 +522,15 @@ deploy() {
     fi
     for u in $running; do systemctl --user restart "$u" || true; done
     health || echo "!! the previous release does not pass the health check either"
+    deploy_record "$id" "$t_deploy" false "deploy failed, back to ${prev##*/}:$running"
     exit 1
   fi
+  deploy_record "$id" "$t_deploy" true "deploy:$running"
   echo "== deploy $id: done"
-  # the release check (report only): its first 15 minutes against the hour before, into MAIN's inbox
+  # the release check (report only): its first hour after the units answered again against the
+  # hour before the switch, into MAIN's inbox
   if [ -f "$HUB/current/scripts/trunk-report.py" ]; then
-    systemd-run --user -q --on-active=16min --unit="$P-trunk-release-check-$(date +%s)" \
+    systemd-run --user -q --on-active=62min --unit="$P-trunk-release-check-$(date +%s)" \
       /usr/bin/python3 "$HUB/current/scripts/trunk-report.py" release-check "$id" "$t_deploy" --post || true
   fi
   status || true
@@ -588,7 +600,7 @@ setenv() {
 wg_files() {
   local roots=$HUB/state/roots.json
   umask 077 # brain.env holds the model key: its rewritten copy is never readable by others, not for a moment
-  [ -f "$CONF/wg-hub.key" ] || "$HUB/current/bin/bifrost-net" wg-key "$CONF/wg-hub.key" >/dev/null || return 1
+  [ -f "$CONF/wg-hub.key" ] || "$HUB/current/bin/trunk" wg-key "$CONF/wg-hub.key" >/dev/null || return 1
   chmod 600 "$CONF/wg-hub.key"
   [ -s "$CONF/wg-hub.key.pub" ] || return 1
   cat >"$CONF/wg-hub.toml" <<EOF
@@ -640,7 +652,7 @@ wg_restore() {
 
 wg_on() {
   local b f p bad=0
-  [ -x "$HUB/current/bin/bifrost-net" ] || die "no release in $HUB/current"
+  [ -x "$HUB/current/bin/trunk" ] || die "no release in $HUB/current"
   for f in $WG_FILES; do [ -f "$CONF/$f" ] || die "no $CONF/$f"; done
   grep -q '^\[bridge\.root-link\]' "$CONF/bridge-public.toml" || die "bridge-public.toml has no [bridge.root-link]"
   if ! systemctl --user is-active -q $P-wg; then
@@ -672,7 +684,7 @@ wg_on() {
     health || echo "!! the old settings do not pass the health check either"
     exit 1
   fi
-  echo "== wg-on: done — the home node's key: $(sed -n 's/^fingerprint = "\(.*\)"/\1/p' <<<"$("$HUB/current/bin/bifrost-net" wg-key "$CONF/wg-hub.key" 2>/dev/null)")"
+  echo "== wg-on: done — the home node's key: $(sed -n 's/^fingerprint = "\(.*\)"/\1/p' <<<"$("$HUB/current/bin/trunk" wg-key "$CONF/wg-hub.key" 2>/dev/null)")"
   status || true
 }
 
@@ -777,7 +789,7 @@ switch_v1_prepare() {
     shift
   done
   rel=$HUB/releases/$id
-  [ -x "$rel/bin/bifrost-net" ] || die "no release $id"
+  [ -x "$rel/bin/trunk" ] || die "no release $id"
   [ -n "$url" ] && [ -n "$key" ] && [ -n "$rid" ] || die "switch-v1 --prepare $id --trunk-url URL --trunk-key KEY --root-id ID (the trunk's key and omarchy's id: trunk-ctl import-v0)"
   case $url in https://?*) ;; *) die "--trunk-url: https://…" ;; esac
   case $key$rid in *[!A-Za-z0-9_-]*) die "--trunk-key / --root-id: b64url and rt_… only" ;; esac
@@ -787,7 +799,7 @@ switch_v1_prepare() {
   umask 077
   mkdir -p "$CONF/v1" && chmod 700 "$CONF/v1"
   # omarchy's v1 root key (spec §11 step 2): made once, kept (bifrost-net root-key FILE → FILE + FILE.pub, like wg-key)
-  if [ ! -s "$CONF/v1/root.key" ]; then "$rel/bin/bifrost-net" root-key "$CONF/v1/root.key" >/dev/null || die "bifrost-net root-key failed"; fi
+  if [ ! -s "$CONF/v1/root.key" ]; then "$rel/bin/trunk" root-key "$CONF/v1/root.key" >/dev/null || die "bifrost-net root-key failed"; fi
   chmod 600 "$CONF/v1/root.key"
   st=$HUB/state/trunk-state.json
   # the public app checks the trunk's tokens (C6); the tailnet app is untouched (W2)
@@ -878,7 +890,7 @@ switch_v1() {
   if [ "${1:-}" = --prepare ]; then shift; switch_v1_prepare "$@"; return; fi
   local id=${1:?switch-v1 <v1-release> (after switch-v1 --prepare)} prev rel bk dbk f u bad=0
   rel=$HUB/releases/$id
-  [ -x "$rel/bin/yggdrasil" ] && [ -x "$rel/bin/bifrost-net" ] || die "no release $id"
+  [ -x "$rel/bin/yggdrasil" ] && [ -x "$rel/bin/trunk" ] || die "no release $id"
   for f in $V1_FILES; do [ -s "$CONF/v1/$f" ] || die "no $CONF/v1/$f — switch-v1 --prepare $id … first"; done
   grep -qx 'BIFROST_AUTH=trunk' "$CONF/v1/app-public.env" || die "$CONF/v1/app-public.env is not v1's (BIFROST_AUTH=trunk)"
   [ "$(health_profile)" = v0 ] || die "the hub already runs v1"

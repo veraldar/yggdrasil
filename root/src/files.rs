@@ -277,6 +277,23 @@ pub async fn upload_start(State(st): State<AppState>, Json(b): Json<Value>) -> R
     Json(json!({ "upload": id, "piece": PIECE })).into_response()
 }
 
+/// `GET /file/upload/{id}` → `{have, size, file?}` — where an upload stands. The
+/// phone's channel flaps (the owner's 11-28 hang: every piece answer was lost
+/// while the pieces themselves landed, and the client gave up on a file the
+/// brain actually had). This is the "go on from where it is" ask: a lost
+/// answer is a GET away, instead of a restart that re-sends everything.
+pub async fn upload_status(State(st): State<AppState>, UrlPath(id): UrlPath<String>) -> Response {
+    let ups = st.files.uploads.lock().unwrap();
+    let Some(u) = ups.get(&id) else {
+        return err(StatusCode::NOT_FOUND, "no such upload (it may have expired: start it again)");
+    };
+    let mut out = json!({ "have": u.have, "size": u.size });
+    if let Some(f) = &u.file {
+        out["file"] = f.clone();
+    }
+    Json(out).into_response()
+}
+
 /// `PUT /file/upload/{id}?offset=N` — one piece, in order. A piece sent again is acknowledged;
 /// a gap answers 409 `{have}` (go on from there). The last piece answers `{have, file}`.
 pub async fn upload_piece(State(st): State<AppState>, UrlPath(id): UrlPath<String>, Query(q): Query<HashMap<String, String>>, body: Bytes) -> Response {
@@ -635,6 +652,64 @@ pub async fn share_artifact(State(st): State<AppState>, Json(b): Json<Value>) ->
     }
 }
 
+/// Every `/api/artifact/<name>` link in `text` (with its `?root=…&session=…` when it has one), in
+/// order, each once — a sentence's full stop is not part of the name.
+pub fn artifact_links(text: &str) -> Vec<String> {
+    const AT: &str = "/api/artifact/";
+    let mut out: Vec<String> = Vec::new();
+    let mut rest = text;
+    while let Some(i) = rest.find(AT) {
+        let tail = &rest[i + AT.len()..];
+        let n = tail.find(|c: char| !(c.is_ascii_alphanumeric() || "._-".contains(c))).unwrap_or(tail.len());
+        let name = tail[..n].trim_end_matches('.');
+        let mut link = format!("{AT}{name}");
+        let after = &tail[n..];
+        if let Some(q) = after.strip_prefix('?') {
+            let m = q.find(|c: char| !(c.is_ascii_alphanumeric() || "._-=&%".contains(c))).unwrap_or(q.len());
+            let q = q[..m].trim_end_matches('.');
+            if !q.is_empty() {
+                link = format!("{link}?{q}");
+            }
+        }
+        if !name.is_empty() && !out.contains(&link) {
+            out.push(link);
+        }
+        rest = after;
+    }
+    out
+}
+
+/// The pages the app serves from its own `branch/artifacts-builtin/` (shipped in git, not in any
+/// folder the brain reads): they always exist. A test keeps this list equal to that folder.
+pub const APP_BUILTIN_ARTIFACTS: &[&str] = &["door-tree.html"];
+
+/// The `/api/artifact/` links in `text` that name no file here (RW, eval 12-08): a lead wrote
+/// "The page will be `/api/artifact/vanta-svg.html`" before it existed, the wake told MAIN "give
+/// the user its link now", and the owner opened a 404. A link to another root (`?root=<other>`) is
+/// that root's to answer and passes; a `session=` link here looks in that session's folder too.
+pub fn missing_artifact_links(st: &AppState, session: Option<&str>, text: &str) -> Vec<String> {
+    let me = st.config.peers.me.as_str();
+    artifact_links(text)
+        .into_iter()
+        .filter(|link| {
+            let (path, query) = link.split_once('?').unwrap_or((link.as_str(), ""));
+            let param = |k: &str| query.split('&').find_map(|kv| kv.strip_prefix(k).and_then(|v| v.strip_prefix('='))).filter(|v| !v.is_empty());
+            if param("root").is_some_and(|r| r != me) {
+                return false;
+            }
+            let name = path.trim_start_matches("/api/artifact/");
+            if !safe_artifact_name(name) {
+                return true;
+            }
+            if APP_BUILTIN_ARTIFACTS.contains(&name) {
+                return false;
+            }
+            let own = param("session").or(session);
+            !artifact_dirs(st, own).iter().any(|d| d.join(name).is_file())
+        })
+        .collect()
+}
+
 /// `/api/artifact/<name>` links in a reply that came from `root`'s session `rid`: they get
 /// `?root=<root>&session=<rid>`, so the phone's tap opens the file where it was made.
 pub fn point_artifact_links(text: &str, root: &str, rid: &str) -> String {
@@ -881,6 +956,17 @@ mod tests {
         assert!(safe_artifact_name("marker.html") && !safe_artifact_name("../x") && !safe_artifact_name(".x") && !safe_artifact_name("a/b"));
     }
 
+    /// RW: the app's own pages count as existing, and the list is exactly that folder.
+    #[test]
+    fn the_app_builtin_artifacts_are_known() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../branch/artifacts-builtin");
+        let mut on_disk: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().filter_map(|e| e.file_name().to_str().map(String::from)).collect();
+        on_disk.sort();
+        let mut known: Vec<String> = APP_BUILTIN_ARTIFACTS.iter().map(|s| s.to_string()).collect();
+        known.sort();
+        assert_eq!(on_disk, known, "files.rs APP_BUILTIN_ARTIFACTS must list branch/artifacts-builtin/");
+    }
+
     #[test]
     fn artifact_links_point_at_their_root() {
         let t = "see /api/artifact/report.html and [x](/api/artifact/a.png). Done /api/artifact/b.md.";
@@ -892,6 +978,14 @@ mod tests {
         let t = "/api/artifact/x.html?root=mac";
         assert_eq!(point_artifact_links(t, "lab", "s"), t);
         assert_eq!(point_artifact_links("no links", "lab", "s"), "no links");
+    }
+
+    #[test]
+    fn artifact_links_are_listed_once_each() {
+        let t = "rev 4: /api/artifact/spec.html. Frames [f](/api/artifact/f.png) and again /api/artifact/spec.html; \
+                 lab copy /api/artifact/x.html?root=lab&session=ses_1.";
+        assert_eq!(artifact_links(t), vec!["/api/artifact/spec.html", "/api/artifact/f.png", "/api/artifact/x.html?root=lab&session=ses_1"]);
+        assert!(artifact_links("no links, and /api/artifact/ alone").is_empty());
     }
 
     #[test]
@@ -913,5 +1007,111 @@ mod tests {
         assert_eq!(clean_mime(Some("<script>"), "x.pdf"), "application/pdf");
         assert_eq!(clean_mime(None, "notes.md"), "text/plain");
         assert_eq!(clean_mime(Some(""), "a.weird"), "application/octet-stream");
+    }
+
+    /// A brain state for the file tests (a temp data dir, no upstream).
+    fn files_state(tag: &str) -> AppState {
+        let dir = std::env::temp_dir().join(format!("ygg-files-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(dir.join("session"));
+        let config = crate::Config {
+            base_url: "http://127.0.0.1:1".into(),
+            dialect: crate::Dialect::OpenAi,
+            max_tokens: 1024,
+            api_key: None,
+            model: "glm-5.3".into(),
+            models: vec!["glm-5.3".into()],
+            catalog: json!({"default": {"yggdrasil": {}}}),
+            max_steps: 20,
+            profiles: std::sync::RwLock::new(crate::profiles::Profiles::load(None)),
+            tree: crate::tree::TreeCfg { max_depth: 12, max_children: 24, digest_model: None, wake_debounce_ms: 4000, max_wakes: 60, wake_refill_ms: 3_600_000 },
+            context_files: Vec::new(),
+            peers: crate::peers::Peers::load(),
+            ext: crate::ext::Extensions::load(),
+            tiers: HashMap::new(),
+            vision: Vec::new(),
+            tools_enabled: false,
+            rollup_tokens: 100_000,
+            rollup_keep_tokens: 25_000,
+            voice: false,
+            voice_max_words: 300,
+            default_variant: "high".into(),
+            think_high: 4096,
+        };
+        AppState {
+            sessions: Arc::default(),
+            running: Arc::default(),
+            turn_tasks: Arc::default(),
+            run_locks: Arc::default(),
+            bus: tokio::sync::broadcast::channel(16).0,
+            data_dir: Arc::new(dir),
+            config: Arc::new(config),
+            http: reqwest::Client::new(),
+            tools: Arc::new(crate::tools::ToolEnv { project_dir: std::env::temp_dir(), home: None, bash_timeout: Duration::from_secs(1), http: reqwest::Client::new() }),
+            upstream: Arc::new(tokio::sync::Semaphore::new(2)),
+            wakes: Arc::default(),
+            harness_slots: Arc::new(tokio::sync::Semaphore::new(2)),
+            harness_models: Arc::new(Mutex::new(HashMap::new())),
+            harness_labels: Arc::new(Mutex::new(HashMap::new())),
+            ctx: Arc::new(Mutex::new(crate::context::Store::default())),
+            draining: Arc::default(),
+            relay: Arc::default(),
+            files: Arc::default(),
+            usage: Arc::default(),
+        }
+    }
+
+    /// The owner's 11-28 hang, at the brain: pieces land (200 each) while every
+    /// answer is lost on the flapping channel — the status route then tells the
+    /// client where the upload stands, and a last piece sent again still hands
+    /// back the REF it stored.
+    #[tokio::test]
+    async fn upload_status_reports_progress_and_a_settled_ref() {
+        let st = files_state("status");
+        let body = b"picture!!".to_vec();
+        // start
+        let r = upload_start(
+            axum::extract::State(st.clone()),
+            Json(json!({ "name": "picture.jpg", "mime": "image/jpeg", "size": body.len() })),
+        ).await;
+        let started = axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap();
+        let started: Value = serde_json::from_slice(&started).unwrap();
+        let id = started["upload"].as_str().unwrap().to_string();
+        assert!(started["piece"].as_u64().is_some());
+        // the piece "lands but its answer is lost": the phone asks where things stand
+        let have_before = { st.files.uploads.lock().unwrap().get(&id).unwrap().have };
+        assert_eq!(have_before, 0);
+        std::fs::create_dir_all(root_dir(&st).join("up")).unwrap();
+        std::fs::write(root_dir(&st).join("up").join(&id), &body).unwrap();
+        st.files.uploads.lock().unwrap().get_mut(&id).unwrap().have = body.len() as u64;
+        let r = upload_status(axum::extract::State(st.clone()), UrlPath(id.clone())).await;
+        let status = axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap();
+        let status: Value = serde_json::from_slice(&status).unwrap();
+        assert_eq!(status["have"].as_u64(), Some(body.len() as u64));
+        assert_eq!(status["size"].as_u64(), Some(body.len() as u64));
+        // not settled yet: no REF in the answer
+        assert!(status.get("file").is_none());
+        // the client re-PUTs; the brain settles and answers the REF
+        { let mut ups = st.files.uploads.lock().unwrap(); let u = ups.get_mut(&id).unwrap(); u.have = 0; }
+        std::fs::write(root_dir(&st).join("up").join(&id), b"").unwrap();
+        let r = upload_piece(
+            axum::extract::State(st.clone()),
+            UrlPath(id.clone()),
+            Query(HashMap::from([("offset".to_string(), "0".to_string())])),
+            body.into(),
+        ).await;
+        let done = axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap();
+        let done: Value = serde_json::from_slice(&done).unwrap();
+        let f = done["file"].as_object().expect("the settled REF rides the answer");
+        assert_eq!(f["name"].as_str(), Some("picture.jpg"));
+        assert_eq!(f["hash"].as_str().map(str::len), Some(64));
+        // and a STILL lost answer: the status route now hands the REF out too
+        let r = upload_status(axum::extract::State(st.clone()), UrlPath(id)).await;
+        let status = axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap();
+        let status: Value = serde_json::from_slice(&status).unwrap();
+        assert!(status["file"].is_object(), "a settled upload's REF comes with the status");
+        // an unknown upload is a plain 404, never a 500
+        let r = upload_status(axum::extract::State(st.clone()), UrlPath("up_nope".to_string())).await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
     }
 }

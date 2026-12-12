@@ -9,11 +9,12 @@ import { NextResponse } from 'next/server';
 import { deviceOf } from '@/lib/admin';
 import { NO_STORE } from '@/lib/pairing';
 import { approveJoin } from '@/lib/roots';
+import { idem } from '@/lib/idem';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
-export async function POST(req: Request, ctx: { params: Promise<{ req: string }> }) {
+async function post(req: Request, ctx: { params: Promise<{ req: string }> }) {
   const dev = await deviceOf(req);
   if (!dev) {
     return NextResponse.json(
@@ -24,3 +25,6 @@ export async function POST(req: Request, ctx: { params: Promise<{ req: string }>
   const out = await approveJoin((await ctx.params).req, dev.id);
   return NextResponse.json(out.body, { status: out.http, headers: NO_STORE });
 }
+
+/** a request the phone's worker sent twice (tunnel, then TLS) runs once (lib/idem.ts) */
+export const POST = idem(post);

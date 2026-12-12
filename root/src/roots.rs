@@ -77,9 +77,13 @@ pub fn ensure_main_proxy(st: &AppState, root: &str, rid: Option<&str>) -> Option
         (main_proxy_in(&sessions, root).map(|id| (id.clone(), sessions[&id].info.clone())), main_in(&sessions))
     };
     if let Some((id, info)) = existing {
-        let stale = info["remote"]["id"] != rid || info["archived"] == true || (mine.is_some() && info["parentID"].as_str() != mine.as_deref());
+        // a stand-in stamp left by an earlier release (12-01: "build · gemini-4-neon-high" on the
+        // lab's MAIN) goes: nothing of this root runs it
+        let stamped = ["engine", "model", "harness"].iter().any(|k| info.get(*k).is_some());
+        let stale = stamped || info["remote"]["id"] != rid || info["archived"] == true || (mine.is_some() && info["parentID"].as_str() != mine.as_deref());
         if stale {
             with_session(st, &id, |s| {
+                no_stand_in(&mut s.info);
                 s.info["remote"]["id"] = json!(rid);
                 if s.info["archived"] == true {
                     s.info["archived"] = json!(false);
@@ -99,6 +103,7 @@ pub fn ensure_main_proxy(st: &AppState, root: &str, rid: Option<&str>) -> Option
     let id = info["id"].as_str()?.to_string();
     with_session(st, &id, |s| {
         s.info["remote"] = json!({ "root": root, "id": rid });
+        no_stand_in(&mut s.info);
         s.info["card"] = json!({ "kind": "root-main", "topic": format!("{root}'s MAIN"), "root": root, "status": "idle",
             "created": now_ms(), "updated": now_ms() });
     });
@@ -235,8 +240,14 @@ fn update_snapshot(st: &AppState, name: &str, f: impl FnOnce(&mut Value)) {
     let dir = snapshot_dir(st);
     let _ = std::fs::create_dir_all(&dir);
     let path = snapshot_file(st, name);
-    let tmp = path.with_extension("json.tmp");
+    // a temp file of its own per write: two polls writing at once shared "<name>.json.tmp", so the
+    // second rename found it gone (ENOENT — 58 "could not write" lines on the live brain.log) and the
+    // file could keep the older copy
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("json.{}.{n}.tmp", std::process::id()));
     if let Err(e) = std::fs::write(&tmp, body).and_then(|_| std::fs::rename(&tmp, &path)) {
+        let _ = std::fs::remove_file(&tmp);
         eprintln!("snapshot {name}: could not write: {e}");
     }
 }
@@ -283,6 +294,38 @@ pub fn behind(build: &Value, answered: bool, mine: &str) -> Option<bool> {
     answered.then(|| build["id"].as_str() != Some(mine))
 }
 
+/// `GET /root`'s `reachable`: it answered in the last 3 minutes, and no call failed to reach it
+/// since (`at` = its last answer, `failed` = its last failed call).
+fn reachable_by(at: u64, failed: Option<u64>, now: u64) -> bool {
+    at > 0 && now.saturating_sub(at) < 180_000 && failed.is_none_or(|f| f < at)
+}
+
+/// Is `root` reachable by what this brain knows now (the same flag `GET /root` shows)?
+pub fn reachable(st: &AppState, root: &str) -> bool {
+    let p = &st.config.peers;
+    let at = p.seen.lock().unwrap().get(root).map_or(0, |(at, _)| *at);
+    let failed = p.failed.lock().unwrap().get(root).copied();
+    reachable_by(at, failed, now_ms())
+}
+
+/// C4: does `root` answer right now? What this brain knows says so, or one short `GET /root`
+/// (`wait_ms`) gets an answer, which is recorded like the watch's (the flag turns on at once).
+pub async fn answers_now(st: &AppState, root: &str, wait_ms: u64) -> bool {
+    if reachable(st, root) {
+        return true;
+    }
+    match peers::call_ms(st, root, "GET", "/root", None, wait_ms).await {
+        Ok(v) => {
+            record_peer_root(st, root, now_ms(), &v);
+            true
+        }
+        Err(e) => {
+            eprintln!("peer {}", e.msg);
+            false
+        }
+    }
+}
+
 /// Each peer's health for `GET /root`: reachable (answered in the last 3 minutes), when last
 /// seen, what it is and runs, its theme, its MAIN there and here.
 pub fn health(st: &AppState) -> Vec<Value> {
@@ -312,7 +355,7 @@ pub fn health(st: &AppState) -> Vec<Value> {
             // its last answer's build (`r`: this process's, or the one loaded from data/roots)
             let build = if r.is_object() { r["build"].clone() } else { snap.map(|s| s["build"].clone()).unwrap_or(Value::Null) };
             let build = if build.is_object() { build } else { Value::Null };
-            let reachable = at > 0 && now.saturating_sub(at) < 180_000 && failed.get(name).is_none_or(|f| *f < at);
+            let reachable = reachable_by(at, failed.get(name).copied(), now);
             let models: Vec<&str> = if let Some(arr) = r["models"].as_array() {
                 arr.iter().filter_map(|m| m.as_str().or_else(|| m["id"].as_str())).collect()
             } else if let Some(arr) = snap.and_then(|s| s["models"].as_array()) {
@@ -376,7 +419,7 @@ pub fn start_turn(st: &AppState, sid: &str, hops: u64) {
 pub fn hop_refusal(st: &AppState, next: u64) -> Option<String> {
     (next > peers::MAX_HOPS).then(|| {
         format!(
-            "refused: this work has already been passed from computer to computer {} times, the most allowed. Do it here on {}, or tell the user it cannot be passed on again.",
+            "refused: this work has already been passed from root to root {} times, the most allowed. Do it here on {}, or tell the user it cannot be passed on again.",
             next - 1,
             st.config.peers.me
         )
@@ -536,7 +579,7 @@ fn attached_harness_of(info: &Value) -> Value {
 
 fn row(id: &str, info: &Value, busy: bool, proxy: Option<String>, messages: Option<&[Value]>) -> Value {
     let card = &info["card"];
-    let status = if busy { "working".to_string() } else { card["status"].as_str().unwrap_or("idle").to_string() };
+    let status = if busy { "working".to_string() } else { crate::tree::card_status(info).unwrap_or_else(|| "idle".to_string()) };
     let headline = card["headline"].as_str().or(card["summary"].as_str());
     let (preview, last_role, last_at, last_has_q, msg_user_at) = messages.map(msg_summary).unwrap_or_default();
     let user_at = if msg_user_at > 0 {
@@ -719,6 +762,13 @@ pub async fn adopt(st: &AppState, name: &str, rid: &str) -> Result<Value, (Statu
     Ok(json!({ "proxy": pid, "title": title }))
 }
 
+/// Another root's MAIN runs on that root: the proxy here keeps no engine, model or harness of
+/// this root (`new_session` stamped the default role's: "build · gemini-4-neon-high" on the
+/// lab's MAIN, 12-01) — what runs it comes from its root's reports (the card, `runs_view`).
+fn no_stand_in(proxy: &mut Value) {
+    runs_as_there(proxy, &Value::Null);
+}
+
 /// A proxy shows what runs the session on its root (roles rework): the engine, model and harness
 /// that root says — none it does not say (a root before the rework names no engine).
 fn runs_as_there(proxy: &mut Value, there: &Value) {
@@ -876,7 +926,7 @@ pub async fn get_model(State(st): State<AppState>, headers: HeaderMap) -> Respon
     let shared = peers::valid_id(&from) && p.shares.lock().unwrap().contains(&from) && !p.removed.lock().unwrap().contains(&from);
     if !shared {
         eprintln!("root {}: {from:?} asked for the model settings — not shared with it", p.me);
-        return no(StatusCode::FORBIDDEN, "this computer's model is not shared with that root", "not-shared");
+        return no(StatusCode::FORBIDDEN, "this root's model is not shared with that root", "not-shared");
     }
     eprintln!("root {}: model settings handed to {from}", p.me);
     Json(model_settings(&st)).into_response()
@@ -886,7 +936,7 @@ pub async fn get_model(State(st): State<AppState>, headers: HeaderMap) -> Respon
 /// root" (the app calls it at approval). From this computer only, never from another root.
 pub async fn post_share(State(st): State<AppState>, ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>, headers: HeaderMap, Path(name): Path<String>, Json(body): Json<Value>) -> Response {
     if !addr.ip().is_loopback() || peers::from_peer(&headers) {
-        return err(StatusCode::FORBIDDEN, "only this computer shares its model");
+        return err(StatusCode::FORBIDDEN, "only this root shares its model");
     }
     if name == st.config.peers.me || !peers::valid_id(&name) {
         return err(StatusCode::BAD_REQUEST, "not another root");
@@ -1123,8 +1173,10 @@ pub async fn put_self_theme(State(st): State<AppState>, headers: HeaderMap, Json
     if peers::from_peer(&headers) {
         if let Some(home) = &st.config.peers.home {
             if let Some(from) = headers.get("x-ygg-from").and_then(|v| v.to_str().ok()).filter(|s| !s.is_empty()) {
-                if from != home {
-                    return err(StatusCode::FORBIDDEN, "only the home root may change this computer's settings");
+                // home's own call arrives through this root's door as `local` (peers::HUB_DOOR_NAME)
+                if !st.config.peers.is_home(from) {
+                    eprintln!("root {}: theme change from {from:?} refused — only home ({home}) changes it", st.config.peers.me);
+                    return err(StatusCode::FORBIDDEN, "only the home root may change this root's settings");
                 }
             }
         }
@@ -1148,7 +1200,7 @@ pub async fn put_peer_theme(
     Json(body): Json<Value>,
 ) -> Response {
     if !addr.ip().is_loopback() || peers::from_peer(&headers) {
-        return err(StatusCode::FORBIDDEN, "only this computer changes a root's settings");
+        return err(StatusCode::FORBIDDEN, "only this root changes a root's settings");
     }
     let Some(theme) = body["theme"].as_str().map(str::trim) else {
         return err(StatusCode::BAD_REQUEST, "theme required");
@@ -1285,7 +1337,7 @@ pub async fn put_root_agent(
     Json(body): Json<Value>,
 ) -> Response {
     if !addr.ip().is_loopback() || peers::from_peer(&headers) {
-        return err(StatusCode::FORBIDDEN, "only this computer changes a root's roles");
+        return err(StatusCode::FORBIDDEN, "only this root changes a root's roles");
     }
     if name == st.config.peers.me {
         return crate::put_agent(State(st), Path(agent), Json(body)).await;
@@ -1316,7 +1368,7 @@ pub async fn put_root_engine(
     Json(body): Json<Value>,
 ) -> Response {
     if !addr.ip().is_loopback() || peers::from_peer(&headers) {
-        return err(StatusCode::FORBIDDEN, "only this computer changes a root's engines");
+        return err(StatusCode::FORBIDDEN, "only this root changes a root's engines");
     }
     if name == st.config.peers.me {
         return crate::put_engine(State(st), Path(engine), Json(body)).await;
@@ -1388,7 +1440,7 @@ pub async fn post_adopt(State(st): State<AppState>, Path(name): Path<String>, Js
 /// `DELETE /root/peers/{name}` — from this box only (the app's remove), never from another root.
 pub async fn delete_peer(State(st): State<AppState>, ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>, headers: HeaderMap, Path(name): Path<String>) -> Response {
     if !addr.ip().is_loopback() || peers::from_peer(&headers) {
-        return err(StatusCode::FORBIDDEN, "only this computer removes a root");
+        return err(StatusCode::FORBIDDEN, "only this root removes a root");
     }
     if name == st.config.peers.me || !peers::valid_id(&name) {
         return err(StatusCode::BAD_REQUEST, "not another root");
@@ -1429,13 +1481,18 @@ mod tests {
 
     /// The same, with a provider key (a made-up one: tests never hold a real key).
     fn state_key(tag: &str, peers: peers::Peers, key: Option<&str>) -> AppState {
+        state_full(tag, peers, key, "http://127.0.0.1:1")
+    }
+
+    /// The same, its model upstream at `base_url`.
+    fn state_full(tag: &str, peers: peers::Peers, key: Option<&str>, base_url: &str) -> AppState {
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!("ygg-roots-{tag}-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("session")).unwrap();
         let http = reqwest::Client::new();
         let config = Config {
-            base_url: "http://127.0.0.1:1".into(),
+            base_url: base_url.into(),
             dialect: Dialect::OpenAi,
             max_tokens: 1024,
             api_key: key.map(String::from),
@@ -1444,7 +1501,7 @@ mod tests {
             catalog: json!({"default": {"yggdrasil": {}}}),
             max_steps: 5,
             profiles: std::sync::RwLock::new(profiles::Profiles::load(None)),
-            tree: tree::TreeCfg { max_depth: 12, max_children: 24, digest_model: None, wake_debounce_ms: 400, max_wakes: 60 },
+            tree: tree::TreeCfg { max_depth: 12, max_children: 24, digest_model: None, wake_debounce_ms: 400, max_wakes: 60, wake_refill_ms: 3_600_000 },
             context_files: Vec::new(),
             peers,
             ext: ext::Extensions::load(),
@@ -1461,12 +1518,13 @@ mod tests {
         AppState {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             running: Arc::default(),
+            turn_tasks: Arc::default(),
             run_locks: Arc::default(),
             bus: broadcast::channel(16).0,
             data_dir: Arc::new(dir.clone()),
             config: Arc::new(config),
             http: http.clone(),
-            tools: Arc::new(tools::ToolEnv { project_dir: dir, bash_timeout: Duration::from_secs(1), http }),
+            tools: Arc::new(tools::ToolEnv { project_dir: dir, home: None, bash_timeout: Duration::from_secs(1), http }),
             upstream: Arc::new(tokio::sync::Semaphore::new(2)),
             wakes: Arc::default(),
             harness_slots: Arc::new(tokio::sync::Semaphore::new(2)),
@@ -1476,7 +1534,31 @@ mod tests {
             draining: Arc::default(),
             relay: Arc::default(),
             files: Arc::default(),
+            usage: Arc::default(),
         }
+    }
+
+    /// Polls writing one root's snapshot at once each use a temp file of their own: no ENOENT on
+    /// the rename, no temp left behind, the file is whole JSON (live brain.log: 58 "could not write").
+    #[test]
+    fn concurrent_snapshot_writes_do_not_collide() {
+        let st = state("snapcollide", peers_of("home", "", None));
+        std::thread::scope(|sc| {
+            for t in 0..8 {
+                let st = &st;
+                sc.spawn(move || {
+                    for i in 0..200 {
+                        super::update_snapshot(st, "lab", |snap| snap["n"] = serde_json::json!(t * 1000 + i));
+                    }
+                });
+            }
+        });
+        let file = super::snapshot_file(&st, "lab");
+        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(v["name"], "lab");
+        assert!(v["n"].is_u64());
+        let left: Vec<_> = std::fs::read_dir(file.parent().unwrap()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".tmp")).collect();
+        assert!(left.is_empty(), "no temp file left: {left:?}");
     }
 
     fn peers_of(me: &str, list: &str, token: Option<&str>) -> peers::Peers {
@@ -1490,6 +1572,7 @@ mod tests {
             .route("/session/status", get(crate::session_status))
             .route("/session/{id}", get(crate::get_session))
             .route("/session/{id}/message", get(crate::list_messages).post(crate::post_message))
+            .route("/session/{id}/switch-line", post(crate::switch::switch_line))
             .route("/agent", get(crate::list_agents))
             .route("/agent/{name}", get(crate::get_agent).put(crate::put_agent))
             .route("/engine", get(crate::list_engines))
@@ -1521,12 +1604,17 @@ mod tests {
 
     /// home and lab, each knowing the other, both serving; lab makes its own MAIN.
     async fn two_roots() -> (AppState, AppState) {
+        two_roots_at("http://127.0.0.1:1").await
+    }
+
+    /// The same, lab's model upstream at `lab_upstream`.
+    async fn two_roots_at(lab_upstream: &str) -> (AppState, AppState) {
         let ((hl, hurl), (ll, lurl)) = (bind().await, bind().await);
         let home = state("home", peers_of("home", &format!("lab={lurl}"), Some(TOKEN)));
         let mut lp = peers_of("lab", &format!("home={hurl}"), Some(TOKEN));
         lp.own_main = true;
         lp.home = Some("home".into());
-        let lab = state("lab", lp);
+        let lab = state_full("lab", lp, None, lab_upstream);
         serve(hl, home.clone()).await;
         serve(ll, lab.clone()).await;
         (home, lab)
@@ -1819,7 +1907,7 @@ mod tests {
         assert_eq!(r.1["models"], "glm-5.3");
         // every other way: nothing of it leaves
         let cases: Vec<(&str, Vec<(&'static str, &'static str)>, u16)> = vec![
-            ("this computer itself (the app, a tool): no door", vec![], 403),
+            ("this root itself (the app, a tool): no peer", vec![], 403),
             ("the old plaintext path between roots", vec![("x-ygg-via", "trunk"), ("x-ygg-from", "lab"), ("x-ygg-peer", TOKEN)], 403),
             ("no peer token", vec![("x-ygg-via", "wg"), ("x-ygg-from", "lab")], 401),
             ("a wrong peer token", vec![("x-ygg-via", "wg"), ("x-ygg-from", "lab"), ("x-ygg-peer", "nope")], 401),
@@ -1910,12 +1998,15 @@ mod tests {
         let user_msgs = |lab: &AppState| -> Vec<Value> {
             lab.sessions.lock().unwrap()[&lab_main].messages.iter().filter(|m| m["info"]["role"] == "user").cloned().collect()
         };
-        // the owner, from the phone: through home's proxy, async
-        let mut q = HashMap::new();
-        q.insert("async".to_string(), "1".to_string());
-        let body: crate::PostMessage = serde_json::from_value(json!({ "parts": [{ "type": "text", "text": "what machine are you on" }] })).unwrap();
-        let r = crate::post_message(State(home.clone()), Path(p.clone()), axum::extract::Query(q), HeaderMap::new(), Json(body)).await;
-        assert_eq!(r.status(), StatusCode::OK);
+        // the owner, from the phone: through home's proxy, async, with the app's send key (lib/oc-forward.ts)
+        let post = |text: &str, meta: Value| {
+            let (home, p) = (home.clone(), p.clone());
+            let mut q = HashMap::new();
+            q.insert("async".to_string(), "1".to_string());
+            let body: crate::PostMessage = serde_json::from_value(json!({ "parts": [{ "type": "text", "text": text }], "meta": meta })).unwrap();
+            async move { crate::post_message(State(home), Path(p), axum::extract::Query(q), HeaderMap::new(), Json(body)).await.status() }
+        };
+        assert_eq!(post("what machine are you on", json!({ "key": "b2d67b5f5c4f42e49d5ef0001cac2dce" })).await, StatusCode::OK);
         for _ in 0..50 {
             if !user_msgs(&lab).is_empty() {
                 break;
@@ -1925,6 +2016,17 @@ mod tests {
         let owner = user_msgs(&lab);
         assert_eq!(owner.len(), 1);
         assert!(owner[0]["info"]["meta"]["from"].is_null(), "an owner turn: {}", owner[0]);
+        // a script's bare post through the same proxy is no owner turn there (12-08 16:31): it
+        // names the root it came from
+        assert_eq!(post("[self-wake] timer", json!({})).await, StatusCode::OK);
+        for _ in 0..50 {
+            if user_msgs(&lab).len() >= 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let bare = user_msgs(&lab).last().unwrap()["info"]["meta"]["from"].clone();
+        assert!(bare["root"].is_string() && bare["session"] == "", "a bare post, named by its root: {bare}");
         // home's MAIN asks it: a turn with its sender, the proxy it came through and the hop count
         let out = tree::run(&home, &home_main, "session_send", &json!({ "id": p, "message": "what are you busy with" })).await;
         assert!(out.ok, "{}", out.output);
@@ -1938,6 +2040,116 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         assert!(home.sessions.lock().unwrap()[&home_main].inbox.iter().any(|e| e["from"] == p.as_str()), "home's MAIN heard back: {:?}", home.sessions.lock().unwrap()[&home_main].inbox);
+    }
+
+    /// RQ (eval 12-07): the relay mints a key for every post it carries, so on the other root a
+    /// key proves nothing. The owner's mark rides as `meta.person`: the phone's send through the
+    /// proxy refills a spent wake budget there, a script's bare post through the same proxy does not.
+    #[tokio::test]
+    async fn only_the_owner_through_a_proxy_refills_a_wake_budget_there() {
+        let (home, lab) = two_roots().await;
+        let info0 = create_remote(&home, "lab", "lab lead", None, None).await.unwrap();
+        let (p, rid) = (info0["id"].as_str().unwrap().to_string(), info0["remote"]["id"].as_str().unwrap().to_string());
+        let max = lab.config.tree.max_wakes;
+        let spent = json!({ "status": "blocked", "needs": tree::WAKE_BUDGET_NEEDS, "wakes": max, "wakes_at": crate::now_ms() });
+        let users = |lab: &AppState| lab.sessions.lock().unwrap()[&rid].messages.iter().filter(|m| m["info"]["role"] == "user").count();
+        let send = |body: Value| {
+            let (home, p) = (home.clone(), p.clone());
+            async move {
+                let q = HashMap::from([("async".to_string(), "1".to_string()), ("origin".to_string(), "none".to_string())]);
+                let body: crate::PostMessage = serde_json::from_value(body).unwrap();
+                crate::post_message(State(home), Path(p), axum::extract::Query(q), HeaderMap::new(), Json(body)).await.status()
+            }
+        };
+        for (what, body, refills) in [
+            ("a script's bare post", json!({ "parts": [{ "type": "text", "text": "[self-wake] judge moved" }] }), false),
+            ("the phone's send", json!({ "parts": [{ "type": "text", "text": "where are we?" }], "meta": { "key": "3c1cabaa33ec4980908476c6b1a02ef8" } }), true),
+        ] {
+            crate::with_session(&lab, &rid, |s| s.info["card"] = spent.clone());
+            let before = users(&lab);
+            assert_eq!(send(body).await, StatusCode::OK, "{what}");
+            for _ in 0..50 {
+                if users(&lab) > before {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            assert!(users(&lab) > before, "{what} reached lab");
+            // the refill follows the message's submit: give it the moment it takes either way
+            for _ in 0..10 {
+                if info(&lab, &rid)["card"]["wakes"] == json!(0) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            let wakes = info(&lab, &rid)["card"]["wakes"].clone();
+            assert_eq!(wakes, json!(if refills { 0 } else { max }), "{what}: {}", info(&lab, &rid)["card"]);
+        }
+    }
+
+    /// A joined root's WireGuard door in miniature (trunk/src/wg.rs `serve_inbound` →
+    /// `switch::perform`): it performs every call against the brain behind it, marked
+    /// `x-ygg-via: wg` and `x-ygg-from: <whose tunnel it came in>`. On a joined node the hub's
+    /// tunnel is its pinned peer `local` (wg.toml, written by join.sh).
+    async fn door(brain: String, from: &'static str) -> String {
+        use axum::response::IntoResponse;
+        let (l, url) = bind().await;
+        let app = axum::Router::new().fallback(move |req: axum::extract::Request| {
+            let brain = brain.clone();
+            async move {
+                let (parts, body) = req.into_parts();
+                let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+                let method = reqwest::Method::from_bytes(parts.method.as_str().as_bytes()).unwrap();
+                let mut r = reqwest::Client::new().request(method, format!("{brain}{}", parts.uri));
+                for k in ["x-ygg-peer", "content-type"] {
+                    if let Some(v) = parts.headers.get(k).and_then(|v| v.to_str().ok()) {
+                        r = r.header(k, v);
+                    }
+                }
+                let resp = r.header("x-ygg-via", "wg").header("x-ygg-from", from).body(body).send().await.unwrap();
+                let code = axum::http::StatusCode::from_u16(resp.status().as_u16()).unwrap();
+                (code, [("content-type", "application/json")], resp.bytes().await.unwrap()).into_response()
+            }
+        });
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        url
+    }
+
+    /// The live pair (11-30): the phone saves omarchy-lab's theme, home calls lab through the
+    /// trunk's WireGuard doors, and lab's door names home's tunnel `local` — not home's root id.
+    /// Lab must take it as its home's call; any other root stays refused.
+    #[tokio::test]
+    async fn home_changes_a_joined_roots_theme_through_its_wireguard_door() {
+        let ((hl, hurl), (ll, lurl)) = (bind().await, bind().await);
+        let lab_door = door(lurl.clone(), "local").await;
+        let home = state("door-theme-home", peers_of("home", &format!("lab={lab_door}"), Some(TOKEN)));
+        let mut lp = peers_of("lab", &format!("home={hurl}"), Some(TOKEN));
+        lp.own_main = true;
+        lp.home = Some("home".into());
+        let lab = state("door-theme-lab", lp);
+        load_look(&home);
+        load_look(&lab);
+        serve(hl, home.clone()).await;
+        serve(ll, lab.clone()).await;
+
+        // the app on home's computer → home's brain → lab's door → lab's brain
+        let r = req("PUT", &format!("{hurl}/root/lab/theme"), &[], Some(json!({ "theme": "terminus" }))).await;
+        assert_eq!(r.0, 200, "{:?}", r.1);
+        assert_eq!(current_look(&lab).0, "terminus");
+
+        // straight at lab's brain, as each door would mark it
+        let wg = |from: &'static str| [("x-ygg-via", "wg"), ("x-ygg-from", from), ("x-ygg-peer", TOKEN)];
+        let put = |from: &'static str, theme: &'static str| {
+            let url = format!("{lurl}/root/theme");
+            async move { req("PUT", &url, &wg(from), Some(json!({ "theme": theme }))).await }
+        };
+        assert_eq!(put("local", "aether").await.0, 200, "home's tunnel on a joined node");
+        assert_eq!(put("home", "terminus").await.0, 200, "home by its root id");
+        for other in ["other", "lab"] {
+            let r = put(other, "aether").await;
+            assert_eq!(r.0, 403, "{other}: {:?}", r.1);
+        }
+        assert_eq!(current_look(&lab).0, "terminus");
     }
 
     #[tokio::test]
@@ -2063,5 +2275,203 @@ mod tests {
         assert!(text.contains("YGG_MODELS=glm-5.3-flash,glm-5.3"));
         assert!(!text.contains("old-key"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---- Switch roots by voice: C3 through home's stand-in, C4 ----
+
+    async fn body_of(r: Response) -> (u16, Value, String) {
+        let status = r.status().as_u16();
+        let ct = r.headers().get(axum::http::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+        let b = axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap();
+        (status, serde_json::from_slice(&b).unwrap_or(Value::Null), ct)
+    }
+
+    async fn switch_line(st: &AppState, id: &str, body: Value) -> (u16, Value) {
+        let (code, v, _) = body_of(crate::switch::switch_line(State(st.clone()), Path(id.to_string()), Some(Json(body))).await).await;
+        (code, v)
+    }
+
+    /// A message to a proxy, as the phone or the voice agent posts it: `async`, SSE or held.
+    async fn post_to(st: &AppState, p: &str, how: &str) -> (u16, Value, String) {
+        let mut q = HashMap::new();
+        let mut h = HeaderMap::new();
+        match how {
+            "async" => {
+                q.insert("async".to_string(), "1".to_string());
+            }
+            "sse" => {
+                h.insert(axum::http::header::ACCEPT, "text/event-stream".parse().unwrap());
+            }
+            _ => {}
+        }
+        let body: crate::PostMessage = serde_json::from_value(json!({ "parts": [{ "type": "text", "text": "yes" }], "modality": "voice" })).unwrap();
+        body_of(crate::post_message(State(st.clone()), Path(p.to_string()), axum::extract::Query(q), h, Json(body)).await).await
+    }
+
+    /// A stand-in for another root's door: `/root` answers (or not), its event feed answers (the
+    /// relay's follower is ready at once; later asks wait a second, like a long poll), everything
+    /// else gets `status` with `body`, after `delay_ms`.
+    async fn fake_door(root_ok: bool, status: u16, body: &'static str, delay_ms: u64) -> String {
+        let (l, url) = bind().await;
+        let asked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let app = axum::Router::new()
+            .route(
+                "/root",
+                get(move || async move {
+                    if root_ok { (StatusCode::OK, Json(json!({ "name": "lab", "main": "ses_m" }))).into_response() } else { StatusCode::BAD_GATEWAY.into_response() }
+                }),
+            )
+            .route(
+                "/event/feed",
+                post(move || {
+                    let again = asked.swap(true, std::sync::atomic::Ordering::SeqCst);
+                    async move {
+                        if again {
+                            tokio::time::sleep(Duration::from_secs(1)).await;
+                        }
+                        Json(json!({ "epoch": "e1", "seq": 0, "events": [], "busy": [] }))
+                    }
+                }),
+            )
+            .fallback(move || async move {
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                (StatusCode::from_u16(status).unwrap(), body).into_response()
+            });
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        url
+    }
+
+    /// C3 through home: lab's MAIN writes the line with lab's own model, in its own conversation;
+    /// home writes nothing, its cards and MAIN's inbox do not move, and the phone reading the
+    /// stand-in sees the line.
+    #[tokio::test]
+    async fn home_asks_a_roots_main_for_its_switch_line() {
+        let (up, mock) = crate::switch::tests::mock_upstream("[curious] Lab here — nothing running. Anything new to try?").await;
+        let (home, lab) = two_roots_at(&up).await;
+        let home_main = crate::new_session(&home, "[MAIN]", None, None, None, None)["id"].as_str().unwrap().to_string();
+        let lab_main = ensure_main(&lab).unwrap();
+        let p = ensure_main_proxy(&home, "lab", Some(&lab_main)).unwrap();
+        let card = info(&home, &p)["card"].clone();
+        let t0 = std::time::Instant::now();
+        let (code, v) = switch_line(&home, &p, json!({ "heard_after": null, "lang": "en", "from": "home", "heard": "switch to lab", "budget_ms": 1300 })).await;
+        assert_eq!(code, 200, "{v}");
+        assert!(t0.elapsed() < Duration::from_millis(1300), "{:?}", t0.elapsed());
+        assert_eq!((v["line"].as_str(), v["root"].as_str(), v["fallback"].as_bool()), (Some("[curious] Lab here — nothing running. Anything new to try?"), Some("lab"), Some(false)), "{v}");
+        let facts = mock.seen.lock().unwrap()[0]["messages"][1]["content"].as_str().unwrap().to_string();
+        assert!(facts.contains("Root: Lab") && facts.contains("from home (they said \"switch to lab\")"), "{facts}");
+        // written there, in lab's MAIN
+        let last = lab.sessions.lock().unwrap()[&lab_main].messages.last().cloned().unwrap();
+        assert_eq!((last["info"]["id"].as_str(), last["info"]["meta"]["switch_line"].as_bool()), (v["id"].as_str(), Some(true)));
+        // nothing here: the stand-in stores nothing, its card and home MAIN's inbox stay
+        assert!(home.sessions.lock().unwrap()[&p].messages.is_empty());
+        assert_eq!(info(&home, &p)["card"], card);
+        assert!(home.sessions.lock().unwrap()[&home_main].inbox.is_empty());
+        // the phone reading the stand-in sees it, as one of that MAIN's messages
+        let r = crate::list_messages(State(home.clone()), Path(p.clone()), axum::extract::Query(HashMap::new())).await;
+        let (_, list, _) = body_of(r).await;
+        let seen = list.as_array().unwrap().last().unwrap().clone();
+        assert_eq!((seen["info"]["id"].as_str(), seen["info"]["meta"]["switch_line"].as_bool()), (v["id"].as_str(), Some(true)), "{list}");
+        // late at lab: lab's own fallback, still within the phone's budget
+        *mock.delay_ms.lock().unwrap() = 3000;
+        let t0 = std::time::Instant::now();
+        let (code, v) = switch_line(&home, &p, json!({ "lang": "fr", "budget_ms": 1300 })).await;
+        assert_eq!((code, v["line"].as_str(), v["fallback"].as_bool()), (200, Some("Lab ici. Quelque chose pour moi ?"), Some(true)), "{v}");
+        assert!(t0.elapsed() < Duration::from_millis(1400), "{:?}", t0.elapsed());
+    }
+
+    /// An older root (no route: 404), a dead one, a late one: non-200 with the root's word, and
+    /// nothing written here or there.
+    #[tokio::test]
+    async fn no_line_from_an_old_dead_or_late_root_and_nothing_written() {
+        for (what, door, want) in [
+            ("an older brain", fake_door(true, 404, "", 0).await, 502),
+            ("a late root", fake_door(true, 200, "{}", 4000).await, 504),
+            ("a dead root", "http://127.0.0.1:1".to_string(), 502),
+        ] {
+            let home = state("sl-home", peers_of("home", &format!("lab={door}"), Some(TOKEN)));
+            crate::new_session(&home, "[MAIN]", None, None, None, None);
+            let p = ensure_main_proxy(&home, "lab", Some("ses_m")).unwrap();
+            let t0 = std::time::Instant::now();
+            let (code, v) = switch_line(&home, &p, json!({ "budget_ms": 1300 })).await;
+            assert_eq!(code, want, "{what}: {v}");
+            assert_eq!(v["root"], "lab", "{what}: {v}");
+            assert!(v["error"].as_str().is_some_and(|e| !e.is_empty()), "{what}: {v}");
+            assert!(t0.elapsed() < Duration::from_millis(2900), "{what}: {:?}", t0.elapsed());
+            assert!(home.sessions.lock().unwrap()[&p].messages.is_empty(), "{what}");
+            if what == "an older brain" {
+                assert_eq!(v["root_status"], 404, "{v}");
+            }
+        }
+    }
+
+    /// C4: a message to another root's MAIN whose root does not answer is refused before anything
+    /// is forwarded — the same JSON for an async post, an SSE one and a held one — and nothing is
+    /// stored, the stand-in's card does not turn to working.
+    #[tokio::test]
+    async fn a_message_to_a_root_main_that_does_not_answer_is_refused_unsent() {
+        let home = state("c4", peers_of("home", "lab=http://127.0.0.1:1", Some(TOKEN)));
+        crate::new_session(&home, "[MAIN]", None, None, None, None);
+        let p = ensure_main_proxy(&home, "lab", Some("ses_m")).unwrap();
+        let card = info(&home, &p)["card"].clone();
+        let want = json!({ "error": "lab is not answering", "code": "root_unreachable", "root": "lab", "sent": false });
+        for how in ["async", "sse", "plain"] {
+            let t0 = std::time::Instant::now();
+            let (code, v, ct) = post_to(&home, &p, how).await;
+            assert_eq!((code, &v), (503, &want), "{how}");
+            assert!(ct.starts_with("application/json"), "{how}: {ct}");
+            assert!(t0.elapsed() < Duration::from_millis(1000), "{how}: refused at once ({:?})", t0.elapsed());
+        }
+        assert_eq!(info(&home, &p)["card"], card);
+        assert!(home.sessions.lock().unwrap()[&p].messages.is_empty());
+        // a door that refused before sending (the switchboard: not linked), while home's flag still
+        // says on: the forward is refused on both tries — certain, so the same refusal
+        let door = fake_door(true, 502, r#"{"error":"root 'lab' not linked"}"#, 0).await;
+        let home2 = state("c4-door", peers_of("home", &format!("lab={door}"), Some(TOKEN)));
+        home2.config.peers.seen.lock().unwrap().insert("lab".into(), (now_ms() + 5, json!({ "name": "lab" })));
+        let p2 = ensure_main_proxy(&home2, "lab", Some("ses_m")).unwrap();
+        let (code, v, _) = post_to(&home2, &p2, "async").await;
+        assert_eq!((code, v), (503, want.clone()));
+        // a door whose call may have reached it (no answer in time): today's 502, `sent` unknown
+        let door = fake_door(true, 504, r#"{"error":"root 'lab' did not answer in 120s"}"#, 0).await;
+        let home3 = state("c4-maybe", peers_of("home", &format!("lab={door}"), Some(TOKEN)));
+        let p3 = ensure_main_proxy(&home3, "lab", Some("ses_m")).unwrap();
+        let (code, v, _) = post_to(&home3, &p3, "async").await;
+        assert_eq!(code, 502, "{v}");
+        assert_eq!((v["sent"].clone(), v["code"].clone()), (Value::Null, Value::Null), "{v}");
+        assert!(v.as_object().unwrap().contains_key("sent") && v["error"].as_str().unwrap().contains("no answer from lab"), "{v}");
+        // a proxy of another root's session that is not its MAIN keeps today's answer
+        let other = crate::new_session(&home, "work there", None, None, None, None)["id"].as_str().unwrap().to_string();
+        with_session(&home, &other, |s| s.info["remote"] = json!({ "root": "lab", "id": "ses_w" }));
+        let (code, v, _) = post_to(&home, &other, "async").await;
+        assert_eq!(code, 502, "{v}");
+        assert!(v["code"].is_null() && v.get("sent").is_none() && v["error"] == "no answer from lab", "{v}");
+    }
+
+    /// C4, the slow way: home's flag still says on, the root is gone (no connection opens): the
+    /// relay waits for its feed (10 s), both tries are refused at the connect — nothing was sent.
+    #[tokio::test]
+    async fn a_root_gone_since_home_last_saw_it_is_refused_unsent() {
+        let home = state("c4-stale", peers_of("home", "lab=http://127.0.0.1:1", Some(TOKEN)));
+        let p = ensure_main_proxy(&home, "lab", Some("ses_m")).unwrap();
+        home.config.peers.seen.lock().unwrap().insert("lab".into(), (now_ms() + 5, json!({ "name": "lab" })));
+        assert!(reachable(&home, "lab"));
+        let (code, v, _) = post_to(&home, &p, "sse").await;
+        assert_eq!((code, v), (503, json!({ "error": "lab is not answering", "code": "root_unreachable", "root": "lab", "sent": false })));
+    }
+
+    /// C4 never refuses a root that answers: home's flag says off (a call failed after its last
+    /// answer), one look at its `/root` finds it on, and the message goes.
+    #[tokio::test]
+    async fn a_root_that_answers_again_is_not_refused() {
+        let (home, lab) = two_roots().await;
+        let lab_main = ensure_main(&lab).unwrap();
+        let p = ensure_main_proxy(&home, "lab", Some(&lab_main)).unwrap();
+        home.config.peers.seen.lock().unwrap().insert("lab".into(), (now_ms() - 60_000, json!({ "name": "lab" })));
+        home.config.peers.failed.lock().unwrap().insert("lab".into(), now_ms() - 1_000);
+        assert!(!reachable(&home, "lab"));
+        let (code, v, _) = post_to(&home, &p, "async").await;
+        assert_eq!(code, 200, "{v}");
+        assert!(v["turn_id"].is_string(), "{v}");
+        assert!(reachable(&home, "lab"), "the look recorded its answer");
     }
 }

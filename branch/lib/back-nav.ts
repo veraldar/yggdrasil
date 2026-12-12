@@ -48,3 +48,30 @@ export function goBackTo(target: string, replace: (href: string) => void): void 
   if (step === 'back') window.history.back();
   else replace(target);
 }
+
+/** A notification tap names a session: 'stay' when the page is on it, 'back' when the entry below
+ *  is it (the phone came from there), else 'replace' — never a new entry on top of the screen the
+ *  phone is on (the SW's client.navigate() pushed one: main → artifacts → tap → main, back → artifacts). */
+export function openStep(
+  target: string,
+  current: string,
+  entries: { url?: string | null }[] | null | undefined,
+  index: number | null | undefined
+): 'stay' | 'back' | 'replace' {
+  if (norm(pathOf(current)) === norm(pathOf(target))) return 'stay';
+  return backStep(target, entries, index);
+}
+
+/** run in the browser: the SW's `bifrostOpenSession` message */
+export function openSessionFrom(slug: string, replace: (href: string) => void): void {
+  const target = `/session/${encodeURIComponent(slug)}`;
+  const nav = (globalThis as { navigation?: Nav }).navigation;
+  let step: 'stay' | 'back' | 'replace' = 'replace';
+  try {
+    step = openStep(target, window.location.pathname, nav?.entries(), nav?.currentEntry?.index);
+  } catch {
+    /* replace */
+  }
+  if (step === 'back') window.history.back();
+  else if (step === 'replace') replace(target);
+}

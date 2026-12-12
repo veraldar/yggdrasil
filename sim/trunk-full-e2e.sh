@@ -3,7 +3,7 @@
 # machine, inside private namespaces (unshare: user + net + mount + pid — no live port is
 # touched, every process dies with the run, /etc/hosts is ours for the run only).
 #
-#   "internet" 198.51.100.7  ap.tree.test:443   bifrost-net ap (TLS, self-signed test cert)
+#   "internet" 198.51.100.7  ap.tree.test:443   trunk ap (TLS, self-signed test cert)
 #                                 ▲         ▲                      ▲
 #   the phone (Playwright Chromium, Pixel 7) │                      │ wss /rootlink (link token)
 #     talks ONLY to https://ap.tree.test     │ dial-OUT (pinned)    │
@@ -11,11 +11,11 @@
 #   HUB box (loopback):  bridge ─────────────┘           new machine "mac" (203.0.113.9):
 #     root-link + switchboard + [ap] + /branch            trunk-full-joiner.py → POST /api/roots/join
 #     app  node server.mjs  BIFROST_AUTH=devices             (through the ap), QR → phone approves,
-#          (join env: BIFROST_NET_BIN, BRIDGE_CONFIG,         polls → 20 link tokens → its brain
+#          (join env: TRUNK_BIN, BRIDGE_CONFIG,         polls → 20 link tokens → its brain
 #           ROOTLINK_URL=wss://ap…/rootlink, PEER token)      (yggdrasil on the mock) + root-dial.py
 #     brain "home" (yggdrasil on root/mock/mock_upstream.py)    --tls --cafile --path /rootlink
 #       YGG_PEERS_FROM=its node's /_wg: learns joined roots      --brain --wg-udp/--wg-node
-#     the hub's WireGuard node (bifrost-net wg): pins the       + its own WireGuard node (key made
+#     the hub's WireGuard node (trunk wg): pins the       + its own WireGuard node (key made
 #       keys in roots.json; brain calls between roots ride        before the join, sent with it,
 #       it — the bridge and the ap relay ciphertext only           pinned by the phone's approval)
 # Steps (branch/e2e/trunk-full.spec.ts): 1 pair by QR through the ap → home (the list) · 1d a fresh
@@ -39,8 +39,8 @@
 #       e2e/trunk-full.spec.ts). Same world, same table.
 #   APP_DIR=<a built app>            the app to run; default: this tree's branch/
 #
-# Needs: root/target/release/yggdrasil, trunk/target/release/bifrost-net (cargo build --release;
-# or YGG_BIN / BIFROST_NET_BIN), branch built (npm run build), zbarimg + qrencode, playwright's
+# Needs: root/target/release/yggdrasil, trunk/target/release/trunk (cargo build --release;
+# or YGG_BIN / TRUNK_BIN), branch built (npm run build), zbarimg + qrencode, playwright's
 # chromium. State + logs: TRUNK_FULL_STATE (default: a fresh mktemp dir, printed at the end).
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -58,7 +58,7 @@ if [ -z "${TRUNK_FULL_NS:-}" ]; then
     env TRUNK_FULL_NS=1 TRUNK_FULL_SCENARIO="$SCENARIO" "$0"
 fi
 
-BIN=${BIFROST_NET_BIN:-$ROOT/trunk/target/release/bifrost-net}
+BIN=${TRUNK_BIN:-$ROOT/trunk/target/release/trunk}
 YGG_BIN=${YGG_BIN:-$ROOT/root/target/release/yggdrasil}
 B=${APP_DIR:-$ROOT/branch}
 [ -x "$BIN" ] || { echo "build the trunk first: (cd trunk && cargo build --release)"; exit 2; }
@@ -209,9 +209,9 @@ pids+=($!)
     BIFROST_PUBLIC_URL="$AP_URL" BIFROST_TRUST_PROXY=1 PORT="$APP" HOST=127.0.0.1 \
     BIFROST_BRIDGE_URL="http://127.0.0.1:$BR" BIFROST_MAIN_TITLE='[MAIN]' \
     OPENCODE_URL="http://127.0.0.1:$HOMEP" ARTIFACTS_DIR="$STATE/artifacts-app" ARTIFACTS_MAIN_DIR= \
-    BIFROST_NET_BIN="$BIN" BIFROST_BRIDGE_CONFIG="$STATE/bridge.toml" \
+    TRUNK_BIN="$BIN" BIFROST_BRIDGE_CONFIG="$STATE/bridge.toml" \
     BIFROST_ROOTLINK_URL="wss://$AP_HOST/rootlink" YGG_PEER_TOKEN="$PEER" \
-    BIFROST_WG_PUB_FILE="$STATE/hub-wg.key.pub" \
+    TRUNK_WG_PUB_FILE="$STATE/hub-wg.key.pub" \
     node server.mjs
 ) >"$STATE/app.log" 2>&1 &
 pids+=($!)

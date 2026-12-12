@@ -17,11 +17,28 @@
  *  Loaded lazily by components/main-bar.tsx: livekit-client never rides the
  *  front page's first load. One instance per page, disposed on leave. */
 import { Room, RoomEvent, Track, createAudioAnalyser } from 'livekit-client';
+import { displaced } from '@/lib/voice-duplicate';
 import type { Msg } from '@/components/session-message';
 import { shouldAutoSpeak } from '@/lib/auto-speak';
 import { diagEvent } from '@/lib/diag';
+import { chatText } from '@/lib/feel-plan';
 import { markHeard } from '@/lib/heard';
+import { pinSource } from '@/lib/pinned';
 import { markRead } from '@/lib/read';
+import {
+  MAIN_PAGE,
+  type SwitchCmd,
+  adoptMain,
+  decide,
+  dropped,
+  heardNote,
+  noteOf,
+  notice,
+  parseSwitch,
+  rootsTree,
+  startSwitch,
+} from '@/lib/root-switch';
+import { openRunEvents } from '@/lib/run-events-client';
 import {
   applyVoiceCommand,
   getSpeech,
@@ -31,7 +48,15 @@ import {
   subscribeSpeech,
 } from '@/lib/speech';
 import { isOnboardPrompt, stripMarkers } from '@/lib/tree-first';
-import { ECHO_TAIL_MS, agentInRoom, releaseMicDevice, servingAgent, tellDeckState, withTimeout } from '@/lib/voice-room';
+import { SignalFailed, signal, watchChannel } from '@/lib/voice-channel';
+import {
+  ECHO_TAIL_MS,
+  agentInRoom,
+  releaseMicDevice,
+  servingAgent,
+  tellDeckState,
+  tellPhoneMode,
+} from '@/lib/voice-room';
 import { VOICE_OFF_NOTE, isVoiceUnavailable, voiceToken } from '@/lib/voice-token';
 import { voiceRoom } from '@/lib/voice-tts';
 
@@ -85,7 +110,7 @@ function setMode(m: 'text' | 'free') {
 
 /** the first sentence-ish of a reply, for the roots' one line */
 function firstWords(text: string): string {
-  return stripMarkers(text).replace(/\s+/g, ' ').trim().slice(0, 160);
+  return chatText(stripMarkers(text)).replace(/\s+/g, ' ').trim().slice(0, 160);
 }
 
 export class RootsLine {
@@ -99,7 +124,7 @@ export class RootsLine {
   private pressAt = 0;
   private live = false; // the mic track is publishing, unmuted
   private startedFree = false; // this hold turned hands-free on — a drop undoes it
-  private es: EventSource | null = null;
+  private es: { close(): void } | null = null;
   private seen: Seen = { total: 0, lastTime: 0 };
   private seenP: Promise<unknown> = Promise.resolve();
   private cycle: Cycle | null = null;
@@ -120,6 +145,10 @@ export class RootsLine {
   }
   /** the run is over (spoken or not): the page refreshes MAIN's row */
   onSettled: () => void = () => {};
+  /** a voice switch opens another root's MAIN (the page's router, client-side) */
+  navigate: (href: string) => void = () => {};
+  /** C2 to arm once the line being said is over (a notice that asks a yes/no) */
+  private afterLine: Record<string, unknown> | null = null;
 
   constructor() {
     this.offSpeech = subscribeSpeech(() => this.onSpeech());
@@ -172,6 +201,7 @@ export class RootsLine {
     try {
       const room = await this.ensureRoom();
       if (!this.snap.free || this.disposed) return; // stopped while connecting
+      void tellPhoneMode(room, 'free'); // C5: hands-free with MAIN — commands act at once
       // a hold is ONE turn: the agent keeps turns manual (fire & forget)
       if (this.holding) void this.rpc(room, 'ptt_begin');
       if (!this.live) await this.micOn(room);
@@ -307,10 +337,21 @@ export class RootsLine {
   private ensureRoom(): Promise<Room> {
     if (this.room) return Promise.resolve(this.room);
     if (!this.roomP) {
-      this.roomP = this.connect().catch((e) => {
-        this.roomP = null;
-        throw e;
-      });
+      // the signal rides the pinned channel on the trunk: a stall or loss of it is waited out,
+      // then one more connect (lib/voice-channel.ts, live 12-01 21:23 "signal timeout (12s)")
+      const channel = watchChannel(pinSource);
+      this.roomP = this.connect()
+        .catch(async (e) => {
+          if (e instanceof SignalFailed) diagEvent('voice-fail', `roots signal: ${e.message}`);
+          if (!(await channel.back(e)) || this.disposed) throw e;
+          diagEvent('roots', 'the pinned channel is back — connecting again');
+          return this.connect();
+        })
+        .catch((e) => {
+          this.roomP = null;
+          throw e;
+        })
+        .finally(() => channel.stop());
     }
     return this.roomP;
   }
@@ -321,7 +362,7 @@ export class RootsLine {
     // voice-unavailable remembered for the page (never asked again)
     const d = await voiceToken(slug);
     const room = new Room({ adaptiveStream: false });
-    room.on(RoomEvent.Disconnected, () => {
+    room.on(RoomEvent.Disconnected, (reason) => {
       diagEvent('roots', 'room disconnected');
       if (this.room === room) {
         this.room = null;
@@ -329,11 +370,17 @@ export class RootsLine {
         this.live = false;
         this.stopLevels();
       }
-      // self-heal only while hands-free still wants the mic
-      if (!this.disposed && this.snap.free) this.reconnect();
+      // self-heal only while hands-free still wants the mic, and never against another page that
+      // took the room (lib/voice-duplicate.ts)
+      if (!this.disposed && this.snap.free && !displaced(reason)) this.reconnect();
     });
     room.on(RoomEvent.MediaDevicesError, (e: Error) => diagEvent('voice-fail', `roots: ${e}`));
-    await withTimeout(room.connect(d.serverUrl, d.participantToken), 12_000, 'signal');
+    // C5: an agent that joins later learns the mode too
+    room.on(RoomEvent.ParticipantConnected, (p) => {
+      if (p.isAgent || p.identity.startsWith('agent-'))
+        void tellPhoneMode(room, this.snap.free ? 'free' : 'text');
+    });
+    await signal(room, d.serverUrl, d.participantToken);
     voiceRoom(room); // the reply's sound may ride this room (lib/voice-tts.ts)
     // the agent's keyword turn cycle: "over" → processing (mic pauses, the
     // reply is spoken here), "over and out" → hands-free ends (text reply)
@@ -354,13 +401,22 @@ export class RootsLine {
       return 'ok';
     });
     room.localParticipant.registerRpcMethod('voice_command', async (data) => {
-      let cmd = '';
+      let o: { cmd?: unknown } | null = null;
       try {
-        cmd = JSON.parse(data.payload).cmd;
+        o = JSON.parse(data.payload);
       } catch {
         return 'bad-payload';
       }
+      const cmd = typeof o?.cmd === 'string' ? o.cmd : '';
       diagEvent('roots', `voice command: ${cmd}`);
+      // "switch to thor" (C1): answered at once, acted on right after (lib/root-switch.ts)
+      if (cmd === 'switch' || cmd === 'switch_dropped') {
+        const sw = parseSwitch(o);
+        if (!sw) return 'bad-payload';
+        const at = Date.now();
+        setTimeout(() => void this.onSwitch(sw, at), 0);
+        return 'ok';
+      }
       return applyVoiceCommand(cmd) ? 'ok' : 'unknown';
     });
     room.localParticipant.registerRpcMethod('end_free', async () => {
@@ -428,14 +484,14 @@ export class RootsLine {
     );
   }
 
-  private async rpc(room: Room, method: string) {
+  private async rpc(room: Room, method: string, payload = '{}') {
     const agent = servingAgent(room);
     if (!agent) return;
     await room.localParticipant
       .performRpc({
         destinationIdentity: agent.identity,
         method,
-        payload: '{}',
+        payload,
         responseTimeout: 4_000,
       })
       .catch(() => {});
@@ -510,6 +566,7 @@ export class RootsLine {
     this.live = false;
     this.stopLevels();
     if (release && this.room) releaseMicDevice(this.room);
+    void tellPhoneMode(this.room, 'text', 2_000); // C5
     diagEvent('roots', `hands-free off (${why})`);
   }
 
@@ -678,7 +735,8 @@ export class RootsLine {
     }
     let a: Msg | undefined;
     for (let i = msgs.length - 1; i > ui; i--) {
-      if (msgs[i].role === 'assistant' && msgs[i].text.trim()) {
+      // a voice switch's line (C3) is no reply to this turn
+      if (msgs[i].role === 'assistant' && msgs[i].text.trim() && !msgs[i].switchLine) {
         a = msgs[i];
         break;
       }
@@ -769,15 +827,100 @@ export class RootsLine {
     }
     this.set({ phase: 'listening' });
     const room = this.room;
-    if (room) void this.micOn(room).catch(() => this.reconnect());
+    const yes = this.afterLine;
+    this.afterLine = null;
+    if (room)
+      void this.micOn(room)
+        .then(() => {
+          if (!yes || this.room !== room || !this.snap.free) return;
+          diagEvent('roots', `expect_yes ${JSON.stringify(yes)}`);
+          return this.rpc(room, 'expect_yes', JSON.stringify(yes));
+        })
+        .catch(() => this.reconnect());
     else this.reconnect();
+  }
+
+  // ── switch roots by voice (lib/root-switch.ts; spec S6b) ─────────────────
+  /** "switch to thor" said to the roots: they talk to home's MAIN, so "main" is already here; a
+   *  root that is off gets its notice and hands-free goes on; else that root's MAIN opens, still
+   *  hands-free (the mode stays 'free': the page restores it and says the root's line) */
+  private async onSwitch(c: SwitchCmd, at: number) {
+    if (this.disposed) return;
+    const tell = (n: { glyph: string; text: string }, ms = 8_000) =>
+      this.say(`${n.glyph} ${n.text}`, ms);
+    if (c.cmd === 'switch_dropped') {
+      const d = dropped(c, await rootsTree(60_000));
+      diagEvent('roots', `switch dropped: ${c.root} stopped answering — back to ${d.yes.root}?`);
+      tell(d.note, 10_000);
+      this.sayLine(d.say, d.yes);
+      return;
+    }
+    tell(heardNote(c.heard, c.root));
+    // the warm copy decides at once; an "off" the agent's fresh list contradicts is asked again
+    let d = decide(c, await rootsTree(60_000), { slug: MAIN_PAGE });
+    if (d.kind === 'unreachable' && c.reachable)
+      d = decide(c, await rootsTree(0), { slug: MAIN_PAGE });
+    if (this.disposed) return;
+    if (d.kind !== 'jump') {
+      diagEvent(
+        'roots',
+        `switch to ${d.root}: ${d.kind === 'already' ? 'already there' : 'not answering — no jump'}`
+      );
+      tell(d.note);
+      this.sayLine(d.say, null);
+      return;
+    }
+    let t = d.target;
+    if (!t.id && t.adopt) {
+      const proxy = await adoptMain(t.root, t.adopt);
+      if (this.disposed) return;
+      if (!proxy) {
+        tell(noteOf('unreachable', t.root));
+        this.sayLine(notice('unreachable', c.lang, t.root, d.from), null);
+        return;
+      }
+      t = { ...t, id: proxy, href: `/session/${t.slug}?id=${encodeURIComponent(proxy)}` };
+    }
+    if (getSpeech().phase !== 'idle') stopSpeech();
+    this.endCycle();
+    // the line is asked before the page moves; a dead root (C3) sends the owner back here
+    startSwitch(t, c, d.from, at, {
+      back: { path: window.location.pathname + window.location.search },
+    });
+    diagEvent('roots', `switch to ${t.root}: ${t.href} (${Date.now() - at} ms after the command)`);
+    this.navigate(t.href);
+  }
+
+  /** a fixed line said here, like a reply: the mic pauses, the deck says it, the mic comes back
+   *  after the echo tail — then `yes` (C2) lets a bare yes/no answer it */
+  private sayLine(text: string, yes: Record<string, unknown> | null) {
+    if (!this.snap.free) {
+      startSpeech(text, this.slug);
+      return;
+    }
+    this.endCycle();
+    this.cycle = {
+      base: { ...this.seen },
+      speak: true,
+      idle: true,
+      landed: true,
+      stable: '',
+      replyTime: 0, // no message: nothing to mark heard
+      speaking: true,
+    };
+    this.afterLine = yes;
+    void this.micPause();
+    this.set({ phase: 'speaking', reply: firstWords(text) });
+    startSpeech(text, this.slug);
+    if (getSpeech().phase === 'idle') this.afterSpeech();
   }
 
   // ── run-events: session.idle = the whole run is over ────────────────────
   private openEvents() {
     if (this.es || typeof EventSource === 'undefined') return;
-    const es = new EventSource(`/api/run-events?slug=${encodeURIComponent(this.slug)}`);
-    es.onmessage = (ev) => {
+    // openRunEvents: a refused reconnect (503 while the pinned channel comes back) closes a bare
+    // EventSource for good — the session page lost its run-events that way on 11-30
+    const onRunEvent = (ev: { data: string }) => {
       const cycle = this.cycle;
       if (!cycle) return;
       if (ev.data.startsWith('error|')) {
@@ -795,7 +938,10 @@ export class RootsLine {
         void this.poll();
       }
     };
-    this.es = es;
+    this.es = openRunEvents(this.slug, (data) => onRunEvent({ data }), {
+      onReopen: (n, w) =>
+        diagEvent('roots', `run-events stream refused — reopening in ${w}ms (#${n})`),
+    });
   }
 
   /** voice tests switched while the roots were warm: a new room, a new line */

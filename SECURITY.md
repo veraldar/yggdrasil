@@ -6,15 +6,15 @@ yggdrasil is built around **per-device credentials and pinned cryptographic keys
 
 | Component | Holds | Network exposure |
 |---|---|---|
-| **Home hub** (`yggdrasil`, `bifrost`, `bifrost-net`) | LLM API keys, sessions, files, `devices.json`, `roots.json`, `hub-wg.key`, `bridge-dtls.json` | Dials out to VPS (`wss://<trunk>/ap`); `yggdrasil` binds `127.0.0.1:4100` (unauthenticated); in trunk mode `bifrost-app` binds `127.0.0.1` |
-| **Rented VPS** (`bifrost-net ap`) | Own TLS key (`key.pem`), TLS cert, `bridge_token_sha256` | Public TCP 443 (and port 80 for Let's Encrypt ACME); forwards bytes, holds no user/model secrets |
-| **Joined root** (`yggdrasil`, `bifrost-net wg`) | Own `wg.key`, `root_secret`, 6 h link tokens, upstream LLM key | Dials out to `wss://<trunk>/rootlink`; brain binds loopback only |
+| **Home hub** (`yggdrasil`, `bifrost`, `trunk`) | LLM API keys, sessions, files, `devices.json`, `roots.json`, `hub-wg.key`, `bridge-dtls.json` | Dials out to VPS (`wss://<trunk>/ap`); `yggdrasil` binds `127.0.0.1:4100` (unauthenticated); in trunk mode `bifrost-app` binds `127.0.0.1` |
+| **Rented VPS** (`trunk ap`) | Own TLS key (`key.pem`), TLS cert, `bridge_token_sha256` | Public TCP 443 (and port 80 for Let's Encrypt ACME); forwards bytes, holds no user/model secrets |
+| **Joined root** (`yggdrasil`, `trunk wg`) | Own `wg.key`, `root_secret`, 6 h link tokens, upstream LLM key | Dials out to `wss://<trunk>/rootlink`; brain binds loopback only |
 | **Phone / browser** (`branch/`) | `bifrost_device` + `bifrost_refresh` cookies, `localStorage` bridge pin (`fp`) | Talks to `https://<trunk>` and WebRTC ICE-TCP `<vps>:443` |
 
 ### What the VPS cannot see (after pairing, with pinned channel active)
 - **App data (`/api/*` except `/api/pair/*`, and `/rtc` LiveKit signaling):** Once paired, the phone's service worker and `branch/lib/pinned.ts` open a WebRTC data channel (`tun`) directly to the bridge at home. The phone verifies the bridge's DTLS fingerprint against the QR-pinned fingerprint **before** `RTCPeerConnection.setRemoteDescription`; a mismatch aborts before any app byte is sent (`"box key mismatch — nothing sent"`). The VPS relays encrypted WebRTC packets it cannot decrypt.
 - **Voice media:** Audio rides ICE over TCP on port 443 (`livekit-ice`) to LiveKit at home using end-to-end DTLS-SRTP between phone and home LiveKit. The VPS forwards STUN/DTLS/SRTP bytes without keys.
-- **Root-to-root brain traffic:** Brain calls between roots ride WireGuard (`bifrost-net wg`, `boringtun` Noise_IKpsk2 + `smoltcp` userspace TCP) inside binary WebSocket relay frames. Neither the VPS nor the hub's bridge holds root WireGuard private keys.
+- **Root-to-root brain traffic:** Brain calls between roots ride WireGuard (`trunk wg`, `boringtun` Noise_IKpsk2 + `smoltcp` userspace TCP) inside binary WebSocket relay frames. Neither the VPS nor the hub's bridge holds root WireGuard private keys.
 - **Secrets and files at rest:** Model API keys, sessions, project files, and credential registries stay at home.
 
 ### What the VPS can see
@@ -32,7 +32,7 @@ yggdrasil is built around **per-device credentials and pinned cryptographic keys
 ## Revoking a phone & the kill-switch
 
 - **Revoke one device:** Run `./install.sh pair --revoke <name-or-id>` on the home machine, or click **revoke** in `/devices` from any paired phone or the home console.
-  - `devices.json` is re-read without caching on every `/api/*` request (`branch/middleware.ts`), every 500 ms by `bifrost-net` bridge, and every 1 s by `bifrost-wg`.
+  - `devices.json` is re-read without caching on every `/api/*` request (`branch/middleware.ts`), every 500 ms by `trunk` bridge, and every 1 s by `bifrost-wg`.
   - The device's next HTTP request fails with `401`; its WebRTC data channel receives `{"op":"severed"}` and closes within ~1 s; its LiveKit voice participant is removed within ~1 s; and WireGuard tunnels to any roots that device approved are cut within ~1–2 s (the hub node pushes an empty directory update and drops the peer).
 - **Kill-switch ("sever all bridges"):** Run `./install.sh pair --kill` or click **sever all bridges** in `/devices` (`POST /api/pair/kill`). Every device is marked revoked, every unused pairing code is deleted, `killEpoch` increments, and all live phone channels, voice rooms, and joined root tunnels are dropped. Recovery requires scanning a new QR code at home.
 
@@ -72,7 +72,7 @@ All stored tokens in `devices.json` and `roots.json` are **SHA-256 hashes only**
 - **Direct `/branch` phone turns:** Turns sent from the phone directly naming a joined root via `/branch` (`root.job`) ride the root-link as frames readable by the hub bridge, unlike root-to-root brain traffic which rides WireGuard.
 - **Root-link token replay after bridge restart & active links on revoke:** Spent single-use link tokens are tracked in bridge memory (`trunk/src/rootlink.rs`). Restarting the home bridge allows an already-spent link token to be replayed within its 6-hour lifetime. Revoking an approving device blocks new root dials and cuts the root's WireGuard tunnel in ~1–2 s, though an already-open WebSocket root-link stays connected until dropped.
 - **No individual root revocation UI or expiring `root_secret` yet:** Removing a single root without revoking its approving phone requires removing it or setting `"revoked": true` in `roots.json` (`docs/spec-join.md`).
-- **Root-link mint secret in process args:** `bifrost-net rootlink mint --secret` briefly passes the secret in argv when minting tokens on the hub (visible in `/proc/<pid>/cmdline` on multi-user hosts unless `/proc` uses `hidepid=2`).
+- **Root-link mint secret in process args:** `trunk rootlink mint --secret` briefly passes the secret in argv when minting tokens on the hub (visible in `/proc/<pid>/cmdline` on multi-user hosts unless `/proc` uses `hidepid=2`).
 - **Running Next.js without `branch/server.mjs`:** In `BIFROST_AUTH=devices` mode, plain `next start` lacks the trusted `x-bifrost-peer` header stamped by `server.mjs` (or `BIFROST_TRUST_PROXY=1` behind a trusted proxy), collapsing client regions. `install.sh` always serves via `server.mjs`.
 - **Legacy `BIFROST_AUTH=tailnet` mode:** Setting `BIFROST_AUTH=tailnet` disables `/api/*` device authentication and relies entirely on Tailscale isolation. Do not expose `tailnet` mode outside a private tailnet.
 - **Shell access on the home hub:** `yggdrasil` (and harnesses like Claude Code and Antigravity) executes commands as your user on the home machine. Keep `YGG_LISTEN` on `127.0.0.1`.

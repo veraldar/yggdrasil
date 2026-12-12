@@ -1,4 +1,4 @@
-//! bifrost-net configuration — explicit, never auto-detected.
+//! trunk configuration — explicit, never auto-detected.
 //!
 //! The livekit.yaml scar (trunk/deploy/livekit.yaml): the incumbent auto-detected
 //! docker-bridge IPs as ICE candidates and the phone had NO media path until
@@ -22,7 +22,7 @@ pub struct Config {
     pub webrtc: Option<WebRtcConfig>,
     #[serde(default)]
     pub bridge: Option<BridgeConfigSection>,
-    /// dial OUT to an access point (bifrost-net ap) and serve browsers through it
+    /// dial OUT to an access point (trunk ap) and serve browsers through it
     #[serde(default)]
     pub ap: Option<ApDialSection>,
     /// trunk v1: dial OUT to `WS /t/root` with this root's key (proto 2, CONTRACTS.md C5)
@@ -75,7 +75,7 @@ pub struct ApDialSection {
     /// the access point's bridge channel, e.g. "wss://ap.example.org/ap"
     pub url: String,
     /// the ap's identity: "sha-256 AA:BB:…" of its TLS public key (SPKI) —
-    /// `bifrost-net ap-pin CERT.pem` prints it; survives renewals with --reuse-key
+    /// `trunk ap-pin CERT.pem` prints it; survives renewals with --reuse-key
     pub pin: String,
     /// pairing-scoped credential the ap admits (its sha-256 sits in ap.toml)
     pub token: String,
@@ -217,7 +217,7 @@ fn default_tts_voice() -> String { "af_heart".into() }
 #[serde(deny_unknown_fields)]
 pub struct NodeConfig {
     pub name: String,
-    /// base64 x25519 private key (`bifrost-net keygen` prints one)
+    /// base64 x25519 private key (`trunk keygen` prints one)
     pub private_key: String,
 }
 

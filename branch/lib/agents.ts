@@ -19,6 +19,9 @@ export type AgentDetail = {
   name: string;
   description: string;
   builtin: boolean;
+  /** the brain lets the owner remove it (12-02: built-ins too, but the coordinator and build); an
+   *  older brain does not say — then only a role you made */
+  removable?: boolean;
   harness: string; // root | claude | opencode | codex | antigravity
   model: string | null;
   variant: string | null; // high | low | off | null (model default)
@@ -33,6 +36,8 @@ export type AgentDetail = {
   models: string[]; // the models this root serves
   /** fallback chain from brain: string[] ("agy/gemini-4-neon-high"), legacy object/string, or null */
   fallback?: unknown;
+  /** the chain the brain would walk for this role (GET /agent/<name>), e.g. the automatic one */
+  fallback_effective?: string[];
   /** coordinator or pinned role: never falls back */
   pinned?: boolean;
   /** everything the model reads before the conversation (per tier when this root serves a lite model) */
@@ -105,7 +110,7 @@ const WORD: Record<string, string> = {
 export const engineWord = (e?: string | null) => (e && WORD[e]) || '';
 /** what each engine is, in one line (the settings page's engines block) */
 export const ENGINE_NOTE: Record<string, string> = {
-  root: "this computer's own models · tools checked by the brain",
+  root: "this root's own models · tools checked by the brain",
   claude: "Anthropic's CLI · its own tools · 5-hour quota",
   antigravity: "Google's CLI · its own tools and quota",
   opencode: 'its own tools and providers',
@@ -274,7 +279,7 @@ export const agentTag = (agent: string) =>
         .toUpperCase();
 
 /** the built-in roles in the order the owner reads them (the mockup's); a custom one after */
-const ROLE_ORDER = ['coordinator', 'lead', 'build', 'fix', 'review', 'research', 'marketer'];
+const ROLE_ORDER = ['coordinator', 'lead', 'integrator', 'build', 'fix', 'review', 'research', 'marketer'];
 export const byRole = (a: { name: string }, b: { name: string }) => {
   const i = (n: string) => (ROLE_ORDER.includes(n) ? ROLE_ORDER.indexOf(n) : ROLE_ORDER.length);
   return i(a.name) - i(b.name) || a.name.localeCompare(b.name);
@@ -332,6 +337,22 @@ function parseFallbackItem(item: unknown): FallbackStep | null {
 }
 
 /** Parse brain fallback field (array of strings/objects, or legacy single string/object/null). */
+/** `fallback: "none"` (or `"off"`): the role never falls back — it waits for its own engine */
+export function fallbackOff(raw: unknown): boolean {
+  return raw === 'none' || raw === 'off';
+}
+
+/** The line under "fallback when it runs out" when the role names no chain of its own (owner
+ *  11-29: "none" read as "automatic fallback" on the architect page). `"none"` is no fallback at
+ *  all; an empty chain IS automatic — say which chain the brain would walk (`fallback_effective`). */
+export function noChainLine(raw: unknown, effective?: unknown): string {
+  if (fallbackOff(raw)) return 'no fallback — waits for its engine’s reset';
+  const eff = Array.isArray(effective)
+    ? effective.filter((x): x is string => typeof x === 'string' && x.length > 0)
+    : [];
+  return eff.length ? `automatic — ${eff.join(' → ')}` : 'automatic fallback';
+}
+
 export function parseFallbackChain(raw: unknown): FallbackStep[] {
   if (!raw || raw === 'none' || raw === 'off') return [];
   const items = Array.isArray(raw) ? raw : [raw];
@@ -355,4 +376,24 @@ export function formatFallbackStep(step: FallbackStep): string {
 export function fallbackStepsEqual(a: FallbackStep[], b: FallbackStep[]): boolean {
   if (a.length !== b.length) return false;
   return a.every((x, i) => x.engine === b[i].engine && (x.model || null) === (b[i].model || null));
+}
+
+/** What a save answer may touch in the draft: only the fields the save wrote — and a field the
+ *  user edited while the answer was in the air keeps the user's value (owner 12-11: a tool ticked
+ *  during a model save must survive the answer landing). `base` is the draft the save was made
+ *  from; a wrote field whose current value still equals base's takes the server's `fresh` value
+ *  (it may have moved server-side — another device, the server's own normalization), one that
+ *  differs is the user's unsaved edit and stays. Without `base` (no snapshot to compare), the
+ *  server's value wins for the wrote fields. */
+export function mergeSaved<D extends object>(cur: D, fresh: D, wrote: string[], base?: D): D {
+  const f = fresh as Record<string, unknown>;
+  const c = cur as Record<string, unknown>;
+  const b = base === undefined ? undefined : (base as Record<string, unknown>);
+  const taken = Object.fromEntries(
+    wrote
+      .filter((k) => k in f)
+      .filter((k) => b === undefined || JSON.stringify(c[k]) === JSON.stringify(b[k]))
+      .map((k) => [k, f[k]])
+  );
+  return { ...cur, ...taken };
 }

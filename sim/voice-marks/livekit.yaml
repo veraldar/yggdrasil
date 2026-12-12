@@ -1,0 +1,19 @@
+# The voice-marks room-road rig's PRIVATE LiveKit (room-road.sh) — never the live one (:7880) nor the
+# visibility rig's (:17880). Loopback only, its own ports and a test-only key.
+port: 17980
+bind_addresses:
+  - 127.0.0.1
+rtc:
+  tcp_port: 17981
+  port_range_start: 18000
+  port_range_end: 18020
+  use_external_ip: false
+  enable_loopback_candidate: true
+  node_ip: 127.0.0.1
+  ips:
+    includes:
+      - 127.0.0.1/32
+keys:
+  vmkey: vm-rig-secret-0123456789abcdef0123456789
+logging:
+  level: warn

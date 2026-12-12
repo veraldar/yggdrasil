@@ -7,8 +7,16 @@ import {
   type VideoGrant,
 } from 'livekit-server-sdk';
 import { lookup } from 'node:dns/promises';
-import { signedInDevice } from '@/lib/admin';
 import { resolveId } from '@/lib/oc';
+import {
+  NOT_PAIRED,
+  NO_STORE,
+  voiceDeviceOf as deviceOf,
+  devicesMode,
+  voiceUnavailable as unavailable,
+  voiceInstallCmd,
+  voiceModeWhy,
+} from '@/lib/voice-gate';
 import { watchVoice } from '@/lib/voice-revoke';
 
 // must match branch/voice/agent.py: @server.rtc_session(agent_name=...)
@@ -36,64 +44,24 @@ const LIVEKIT_URL = process.env.LIVEKIT_URL;
 export const revalidate = 0;
 export const dynamic = 'force-dynamic';
 
-const NO_STORE = { 'Cache-Control': 'no-store' };
 const TOKEN_TTL_MS = 15 * 60 * 1000;
 
-/** Voice is a state of the connection, not an error (lib/voice-token.ts): the
- *  app shows one calm line and stops asking. Always JSON — an empty 500 used
- *  to surface on the phone as "Unexpected end of JSON input". */
-function unavailable(why: string) {
-  // `fix`: where voice is simply not installed on this computer, the one command that installs it
-  const fix = !LIVEKIT_URL || !API_KEY || !API_SECRET ? installCmd() : undefined;
-  return NextResponse.json(
-    { error: 'voice-unavailable', why, ...(fix ? { fix } : {}) },
-    { status: 503, headers: NO_STORE }
-  );
-}
-
-/** `… | bash -s -- --voice`: the trunk's own installer, asked for voice only (root.sh --voice) */
-function installCmd(): string {
-  const trunk = (process.env.BIFROST_TRUNK_URL || process.env.BIFROST_PUBLIC_URL || '')
-    .trim()
-    .replace(/\/+$/, '');
-  return trunk
-    ? `curl -fsSL ${trunk}/install/root.sh | bash -s -- --voice`
-    : 'bash root.sh --voice';
-}
-
-// devices (v0.9) or trunk (v1): the public door, where a signed-in DEVICE is the gate
-const devicesMode = () => process.env.BIFROST_AUTH === 'devices' || process.env.BIFROST_AUTH === 'trunk';
-
-/** why voice cannot work from here, or null when it can. Tokens are minted
- *  where the network is the gate (the tailnet), on a dev server, or — devices
- *  mode, a phone paired through the trunk — for a PAIRED DEVICE only: the
- *  middleware's device gate is the auth (a live, region-bound access token),
- *  and this route names the device it mints for (`deviceOf`). */
+/** why voice cannot work from here, or null when it can: the auth mode
+ *  (lib/voice-gate.ts — the gate /api/dispatch shares), then LiveKit itself.
+ *  Devices mode mints for a PAIRED DEVICE only (`deviceOf`). */
 function whyUnavailable(): string | null {
-  if (
-    process.env.NODE_ENV !== 'development' &&
-    process.env.BIFROST_AUTH !== 'tailnet' &&
-    !devicesMode()
-  ) {
-    return `voice needs BIFROST_AUTH=tailnet or devices (now: ${process.env.BIFROST_AUTH || 'unset'})`;
-  }
+  const mode = voiceModeWhy();
+  if (mode) return mode;
   if (!LIVEKIT_URL || !API_KEY || !API_SECRET) {
-    return 'voice is not installed on this computer';
+    return 'no LiveKit on this root (LIVEKIT_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET unset)';
   }
   return null;
 }
 
-/** devices / trunk mode: the paired device this request speaks for (the same
- *  credential and region the middleware just checked), or null — the box's own
- *  console and the admin token pass the gate without one, and get no voice.
- *  `kep`: a v1 token's kill epoch, which the revoke watch checks again (lib/voice-revoke). */
-async function deviceOf(req: Request): Promise<{ id: string; kep?: number } | null> {
-  const d = await signedInDevice(req);
-  return d.ok ? { id: d.id, kep: d.kep } : null;
+/** the fix to carry with a "not installed" answer: the one command that installs voice */
+function fixFor(why: string): string | undefined {
+  return !LIVEKIT_URL || !API_KEY || !API_SECRET ? voiceInstallCmd() : undefined;
 }
-
-const NOT_PAIRED =
-  'voice is for paired devices — pair this browser first (scan the QR from the box)';
 
 /** BIFROST_TRUNK_ICE — where the phone's media enters the trunk: `auto` = the
  *  public name of this app (BIFROST_PUBLIC_URL) on :443, resolved here (a
@@ -125,12 +93,12 @@ async function iceTcp(): Promise<IceTcp[] | undefined> {
  *  asks before it would ask for the mic (lib/voice-token.ts voiceProbe). */
 export async function GET(req: Request) {
   const why = whyUnavailable() ?? (devicesMode() && !(await deviceOf(req)) ? NOT_PAIRED : null);
-  return why ? unavailable(why) : NextResponse.json({ voice: 'available' }, { headers: NO_STORE });
+  return why ? unavailable(why, fixFor(why)) : NextResponse.json({ voice: 'available' }, { headers: NO_STORE });
 }
 
 export async function POST(req: Request) {
   const why = whyUnavailable();
-  if (why) return unavailable(why);
+  if (why) return unavailable(why, fixFor(why));
   const device = devicesMode() ? await deviceOf(req) : null;
   if (devicesMode() && !device) return unavailable(NOT_PAIRED);
 

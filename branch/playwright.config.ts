@@ -7,7 +7,9 @@ export default defineConfig({
   // tree-first runs against the sandbox (:8090) — own config, own server
   // herdr-sim kills its brain — the sim stack only (playwright.sim.config.ts)
   // ux-calm-teach talks for real (STT on the Mac) — playwright.ux-calm.config.ts
-  testIgnore: /(watchdog-zombie|tree-first|first-turn-voice|site-door|voice-wait|door-repro|stt-phone|herdr-sim|ux-calm-teach)\.spec\.ts/,
+  // fix-it-session is fully self-mocked (own config, own server)
+  // brain-drain-send needs an app whose brain is its in-spec fake — playwright.brain-drain.config.ts
+  testIgnore: /(watchdog-zombie|tree-first|first-turn-voice|site-door|voice-wait|door-repro|stt-phone|herdr-sim|ux-calm-teach|fix-it-session|brain-drain-send)\.spec\.ts/,
   timeout: 120_000,
   expect: { timeout: 20_000 },
   workers: 1, // sessions are shared server state — never parallel

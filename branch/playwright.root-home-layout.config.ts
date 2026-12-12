@@ -10,7 +10,8 @@ const BASE = process.env.PW_BASE_URL || 'http://127.0.0.1:18560';
 export default defineConfig({
   ...base,
   testIgnore: undefined,
-  testMatch: /root-home-layout\.spec\.ts/,
+  // + the pre-paint: a computer's world from the first frame (e2e/root-world-prepaint.spec.ts)
+  testMatch: /root-(home-layout|world-prepaint)\.spec\.ts/,
   use: {
     ...base.use,
     baseURL: BASE,

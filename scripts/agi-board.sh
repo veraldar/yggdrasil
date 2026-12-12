@@ -20,4 +20,4 @@ try:
 except: print('-')"
 done
 echo "════ open claims ════"
-grep -c "^\- \[ \]" docs/claims.md 2>/dev/null || echo "claims file moved — check docs/"
+[ -f docs/claims.md ] && grep -c "^\- \[ \]" docs/claims.md || echo "no claims file in the public repo"

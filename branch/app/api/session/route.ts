@@ -14,6 +14,10 @@
  */
 import { NextResponse } from 'next/server';
 import { engineOf } from '@/lib/agents';
+import type { Runs } from '@/lib/card';
+import { chatText } from '@/lib/feel-plan';
+import { cleanRefs } from '@/lib/file-ref';
+import { FixError, KEY_RE, createBriefed, sweepOrphans } from '@/lib/fixit';
 import { bustCache, cacheGen, getCache, setCache } from '@/lib/oc-cache';
 import { isRunLive } from '@/lib/oc-live';
 import { STALL_MS, ensureWatchdog, lastEventAt } from '@/lib/oc-watchdog';
@@ -22,17 +26,26 @@ import { ROOT_NAME } from '@/lib/roots';
 import { runState } from '@/lib/run-state';
 import { slugify } from '@/lib/slug';
 import { MAIN_SLUG } from '@/lib/tree-first';
+import { idem } from '@/lib/idem';
 
 export const dynamic = 'force-dynamic';
 
 const OC = process.env.OPENCODE_URL || 'http://127.0.0.1:4096';
+
+/** the brain, for lib/fixit (it reads statuses itself) */
+const oc = (path: string, init?: RequestInit) =>
+  fetch(`${OC}${path}`, {
+    ...init,
+    headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
+    signal: init?.signal ?? AbortSignal.timeout(20_000),
+  });
 
 async function ocFetch(path: string, init?: RequestInit) {
   const r = await fetch(`${OC}${path}`, {
     ...init,
     headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
   });
-  if (!r.ok) throw new Error(`opencode ${r.status} on ${path}`);
+  if (!r.ok) throw new Error(`brain ${r.status} on ${path}`); // OC is the root brain (see lib/oc.ts)
   return r.json();
 }
 
@@ -65,14 +78,19 @@ function treeFields(s: {
   card?: unknown;
   archived?: unknown;
   harness?: unknown;
+  runs?: unknown;
 }) {
   const h =
     s.harness && typeof s.harness === 'object' ? (s.harness as Record<string, unknown>) : null;
+  // what effectively runs it, as the brain says (12-01): a proxy of another root's MAIN is its
+  // coordinator, never this root's stand-in role or engine; after a fallback, who served
+  const runs = s.runs && typeof s.runs === 'object' ? (s.runs as Runs) : null;
   return {
     // the role (the badge); the brain keeps the field name `agent`
-    agent: s.agent || null,
+    agent: runs?.role || s.agent || null,
     // what runs it (the grey word): root · claude · antigravity · opencode · codex
-    engine: engineOf(s),
+    engine: runs ? runs.engine || null : engineOf(s),
+    runs,
     // the owner's own terminal conversation continued here: its kind (badge [TRM]), else null
     harness: h && h.attached === true && typeof h.kind === 'string' ? h.kind : null,
     card: s.card && typeof s.card === 'object' ? s.card : null,
@@ -86,6 +104,14 @@ export async function GET() {
     // busts keep this list's working dots live for voice runs, which never
     // pass through this proxy's run tracker
     ensureWatchdog();
+    // empty fix sessions the two-step "fix this" left behind (11-28, 11-29): closed, at most
+    // once every ten minutes, never in the list's way
+    void sweepOrphans(oc).then((ids) => {
+      if (ids.length) {
+        console.log(`[fixit] closed ${ids.length} empty fix session(s): ${ids.join(' ')}`);
+        bustCache();
+      }
+    });
     const cached = getCache();
     if (cached) return NextResponse.json(cached);
     const gen = cacheGen();
@@ -96,15 +122,18 @@ export async function GET() {
         try {
           // NOTE: /messages (plural) is the SPA catch-all HTML page, not an
           // API — r.json() throws and every session silently enriched empty
-          const msgs = (await ocFetch(`/session/${s.id}/message`)) as Array<{
+          const all = (await ocFetch(`/session/${s.id}/message`)) as Array<{
             role?: string;
             info?: {
               role?: string;
               time?: { created?: number; completed?: number };
-              meta?: { auto?: boolean; internal?: boolean; origin?: string };
+              meta?: { auto?: boolean; internal?: boolean; origin?: string; switch_line?: boolean };
             };
             parts?: Array<{ type?: string; text?: string }>;
           }>;
+          // the line said at a voice switch (C3) is no reply: never unread, never "replied", never
+          // the run's state (the brain appends it while a run may still go)
+          const msgs = all.filter((m) => m.info?.meta?.switch_line !== true);
           const last = [...msgs].reverse().find((m) => textOf(m.parts));
           // the owner's own newest message orders the list (owner 11-17): a reply, a report or
           // another session's message never moves a session up (the brain's owner_at)
@@ -120,7 +149,7 @@ export async function GET() {
             );
           const userAt = mine?.info?.time?.created || s.time?.user || s.time?.created || 0;
           const lastRole = last?.info?.role || '';
-          const lastText = textOf(last?.parts);
+          const lastText = chatText(textOf(last?.parts)); // the words only: no feel plan (lib/feel-plan.ts)
           // mid-run detection on the RAW last message (may be a tool-only
           // step with no text): user msg last, or assistant step still
           // streaming (no completed time) — a run is in flight even when a
@@ -162,7 +191,7 @@ export async function GET() {
             // how much transcript this session holds — surfaced on the
             // delete-undo toast so a fat session announces itself while
             // it can still be restored
-            msgs: msgs.length,
+            msgs: all.length,
             // awaiting an answer: a run is live right now (definitive, tracked
             // in-flight by the proxy — survives restarts via disk), or the
             // transcript itself shows a run in flight AND it's fresh —
@@ -209,7 +238,7 @@ export async function GET() {
   }
 }
 
-export async function POST(req: Request) {
+async function post(req: Request) {
   try {
     const body = await req.json();
     // continue a terminal's conversation here: {attach: {kind, id, cwd, title?}} → THE bifrost
@@ -238,6 +267,34 @@ export async function POST(req: Request) {
     // slug `main` is reserved for THE MAIN session (/api/onboard creates it)
     if (slugify(title) === MAIN_SLUG) {
       return NextResponse.json({ error: 'the name "main" is reserved' }, { status: 409 });
+    }
+    // "fix this" (owner 11-29 10:01): the session is born WITH its brief, in this one request —
+    // the same key sent again (its answer lost on a flapping channel) answers the same session
+    if (body?.brief && typeof body.brief === 'object') {
+      const key = typeof body.key === 'string' ? body.key : '';
+      const text = typeof body.brief.text === 'string' ? body.brief.text : '';
+      const refs = cleanRefs(body.brief.refs ?? []);
+      if (!KEY_RE.test(key))
+        return NextResponse.json({ error: 'a report needs its key' }, { status: 400 });
+      if (!text.trim()) return NextResponse.json({ error: 'an empty report' }, { status: 400 });
+      if (!refs)
+        return NextResponse.json({ error: 'a file in this report is broken' }, { status: 400 });
+      const agent =
+        typeof body.agent === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(body.agent.trim())
+          ? body.agent.trim()
+          : undefined;
+      try {
+        const out = await createBriefed(oc, { title, agent, text, refs, key });
+        console.log(
+          `[fixit] ${out.again ? 'again' : out.adopted ? 'adopted' : 'created'} ${out.id} "${title}" key=${key.slice(0, 8)}`
+        );
+        bustCache();
+        void sweepOrphans(oc);
+        return NextResponse.json({ id: out.id, title: out.title, briefed: true });
+      } catch (e) {
+        const status = e instanceof FixError ? e.status : 502;
+        return NextResponse.json({ error: e instanceof Error ? e.message : String(e) }, { status });
+      }
     }
     // the roots sheet's ＋ on another computer: the brain makes it there, a proxy here
     const root = typeof body?.root === 'string' ? body.root.trim() : '';
@@ -271,3 +328,6 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: String(e) }, { status: 500 });
   }
 }
+
+/** a request the phone's worker sent twice (tunnel, then TLS) runs once (lib/idem.ts) */
+export const POST = idem(post);

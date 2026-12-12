@@ -1,0 +1,13 @@
+events: 11
+{"emo":"curious","mood":"work","source":"tag","t":0.6,"ms":250}
+{"emo":"focused","mood":"work","source":"tag","t":2,"ms":250}
+{"emo":"proud","mood":"done","source":"tag","t":4.6,"ms":250}
+{"emo":"frustrated","mood":"err","source":"tag","t":6.2,"ms":400}
+{"emo":"determined","mood":"deleg","source":"tag","t":7.6,"ms":250}
+{"emo":"happy","mood":"idle","source":"tag","t":9,"ms":250}
+end
+{"emo":"curious","mood":"work","source":"tag","t":0,"ms":250}
+{"emo":"determined","mood":"deleg","source":"tag","t":2.4965753424657535,"ms":250}
+{"emo":"proud","mood":"done","source":"tag","t":4.7465753424657535,"ms":250}
+{"emo":"happy","mood":"idle","source":"tag","t":6.904109589041095,"ms":250}
+/home/dweeb_xyz/Work/skin-concepts/out/skin-asset-cyborg-queue-proof.mp4 176726 bytes

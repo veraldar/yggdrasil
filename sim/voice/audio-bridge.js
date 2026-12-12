@@ -356,7 +356,7 @@
               break;
             }
         const fresh = i >= 0 ? arr.slice(i + 1) : arr.filter((e) => !lastDiag || e.t >= lastDiag.t);
-        for (const e of fresh) if (/voice|tts|speech|free|first-turn/i.test(e.kind + ' ' + e.msg)) V.diag.push(e);
+        for (const e of fresh) if (/voice|tts|speech|free|first-turn|ptt|switch|root/i.test(e.kind + ' ' + e.msg)) V.diag.push(e);
         if (arr.length) lastDiag = arr[arr.length - 1];
         if (V.diag.length > 3000) V.diag.splice(0, 1000);
       } catch {

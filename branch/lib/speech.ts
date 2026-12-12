@@ -22,6 +22,11 @@ export type SpeechState = {
   rate: number;
   /** a reply could not be spoken (the speech server is missing or silent): said once, in text, then gone */
   failed?: boolean;
+  /** the feeling in force at the playing position (the reply's feel plan, lib/feel-plan.ts):
+   *  null = no plan, today's look */
+  emo: string | null;
+  mood: string | null;
+  stance: string | null;
 };
 
 /** ECHO LEDGER (pwa-flow-fix, 11-03): the phone's own voice, on record.
@@ -103,6 +108,31 @@ let SAMPLE_RATE = 24000;
 const PIECE_SEC = 10; // wav blob length for the playlist
 const SEC_PER_CHAR = 0.075;
 
+/** THE VOICE'S OWN PACE (voice cursor): seconds per character measured on this device's finished replies,
+ *  per language (localStorage oz-tts-spc), so an estimate made before a reply's length is known (the
+ *  caption and the moods of a reply in one piece, an old door) starts from the real voice, not a guess. */
+function voicePace(lang: string): number {
+  try {
+    const v = Number((JSON.parse(localStorage.getItem('oz-tts-spc') || '{}') as Record<string, unknown>)[lang]);
+    return v >= 0.03 && v <= 0.2 ? v : SEC_PER_CHAR;
+  } catch {
+    return SEC_PER_CHAR;
+  }
+}
+function learnPace(lang: string, sec: number, chars: number): void {
+  if (chars < 80 || !(sec > 0)) return; // a short reply's pauses weigh too much
+  try {
+    const all = JSON.parse(localStorage.getItem('oz-tts-spc') || '{}') as Record<string, number>;
+    const now = sec / chars;
+    if (now < 0.04 || now > 0.15) return; // not speech at a human pace (a cut stream): not learned
+    const was = Number(all[lang]);
+    all[lang] = +(was >= 0.03 && was <= 0.2 ? was * 0.5 + now * 0.5 : now).toFixed(5);
+    localStorage.setItem('oz-tts-spc', JSON.stringify(all));
+  } catch {
+    /* private mode */
+  }
+}
+
 function initialRate(): number {
   // spoken replies default to the last rate the user chose (survives reloads)
   try {
@@ -120,11 +150,20 @@ let state: SpeechState = {
   receivedSec: 0,
   totalEstSec: 0,
   rate: initialRate(),
+  emo: null,
+  mood: null,
+  stance: null,
 };
 const subs = new Set<() => void>();
 import { ttsStream } from '@/lib/voice-tts';
 import { diagEvent } from '@/lib/diag';
 import { stripMarkers } from '@/lib/tree-first';
+import { buildSpeechRequest } from '@/lib/speech-request';
+import { type Cue } from '@/lib/feel-plan';
+import { moodQueue } from '@/lib/skin/mood-queue';
+import { estimateItems, mouthAt, mouthLevels } from '@/lib/skin/mood-sources';
+import { FrameDecoder, FRAMING } from '@/lib/tts-frames';
+import { SpeechMarks, VoiceMap, type Span } from '@/lib/speech-marks';
 function set(patch: Partial<SpeechState>) {
   state = { ...state, ...patch };
   subs.forEach((f) => f());
@@ -145,9 +184,41 @@ const SERVER_SPEECH: SpeechState = {
   receivedSec: 0,
   totalEstSec: 0,
   rate: 1,
+  emo: null,
+  mood: null,
+  stance: null,
 };
 export function getSpeechServer(): SpeechState {
   return SERVER_SPEECH;
+}
+
+/** THE CAPTION (voice cursor, 12-07): the sentence being said and its lit word, on the playing audio's
+ *  clock. Its own tiny store, written from the deck's animation-frame loop only when the word changes,
+ *  so a subscriber (the card's caption) re-renders per word and the session page not at all. */
+/** `word` null = the sentence ahead, nothing heard yet (the reply's lead-in before its first word) */
+export type Caption = { text: string; sentence: Span; word: Span | null; /** media seconds it was read at */ at: number };
+let caption: Caption | null = null;
+const capSubs = new Set<() => void>();
+export function subscribeCaption(f: () => void): () => void {
+  capSubs.add(f);
+  return () => void capSubs.delete(f);
+}
+export function getCaption(): Caption | null {
+  return caption;
+}
+export function getCaptionServer(): Caption | null {
+  return null;
+}
+function setCaption(c: Caption | null): void {
+  if (c === caption) return;
+  caption = c;
+  capSubs.forEach((f) => {
+    try {
+      f();
+    } catch (e) {
+      console.warn('caption subscriber failed:', String(e)); // a view never stops the deck's loop
+    }
+  });
 }
 
 let els: [HTMLAudioElement, HTMLAudioElement] | null = null;
@@ -163,7 +234,7 @@ let failedTimer: ReturnType<typeof setTimeout> | null = null;
 let msgLang: 'fr' | 'en' = 'fr';
 let curSlug = '';
 
-type Piece = { url: string; startSample: number; samples: number };
+type Piece = { url: string; startSample: number; samples: number; levels?: Float32Array };
 let pieces: Piece[] = []; // every piece, in order — kept for seeks
 let curIdx = -1; // piece loaded in the active element
 let userPaused = false;
@@ -174,6 +245,78 @@ let streamDone = false;
 let pendingSkip: number | null = null; // seek target beyond received audio
 let tickTimer: ReturnType<typeof setInterval> | null = null;
 let startedAt = 0;
+
+// ---- the skin's mood queue (lib/skin) and the caption: fed on the PLAYING element's media clock, from
+// one animation-frame loop. Tags sit where the Mac's pieces start (framed, exact) or by character share
+// of the audio (no frames: corrected when the stream ends); the mouth is the RMS of the PCM we already
+// hold. Nothing here touches the audio path.
+let cues: Cue[] = []; // this reply's feeling track (charStart on the spoken text)
+let skinRaf = 0;
+let marks: SpeechMarks | null = null; // this reply's text ↔ audio map (lib/speech-marks.ts)
+let voice: VoiceMap | null = null; // where the reply's voice pauses (the cursor holds there)
+let framed = false; // this reply's body is v1 frames: PIECE marks exist
+let capWord = -2; // the word last shown (-1: the first sentence, nothing heard yet; -2: nothing shown)
+// a seek lands when the element has loaded the piece (its currentTime reads 0 until then): until it
+// does, the deck's position is the target, so neither the caption nor the mood flicks to the piece start
+let seekHold: { el: HTMLAudioElement; sample: number } | null = null;
+
+function skinLoop(): void {
+  skinRaf = 0;
+  if (state.phase === 'idle') return;
+  if (els && curIdx >= 0 && pieces[curIdx]) {
+    const el = els[activeEl];
+    const pc = pieces[curIdx];
+    const sample = seekHold && seekHold.el === el ? seekHold.sample : pc.startSample + el.currentTime * SAMPLE_RATE;
+    if (cues.length) {
+      const t = moodQueue.tick(sample / SAMPLE_RATE);
+      moodQueue.setMouth(state.phase === 'playing' && pc.levels ? mouthAt(pc.levels, el.currentTime) : 0);
+      const f = t.lastFired;
+      if ((f?.emo ?? null) !== state.emo || (f?.stance ?? null) !== state.stance) {
+        set({ emo: f?.emo ?? null, mood: f?.mood ?? null, stance: f?.stance ?? null });
+      }
+    }
+    if (marks) {
+      const w = marks.wordAt(sample);
+      if (w !== capWord) {
+        capWord = w;
+        // before the first word is heard: the first sentence, all still to come
+        const si = marks.sentenceOfWord(w < 0 && marks.words.length ? 0 : w);
+        setCaption(
+          si < 0 ? null : { text: marks.text, sentence: marks.sentences[si], word: w < 0 ? null : marks.words[w], at: sample / SAMPLE_RATE }
+        );
+      }
+    }
+  }
+  if (typeof requestAnimationFrame === 'function') skinRaf = requestAnimationFrame(skinLoop);
+}
+
+function startSkin(): void {
+  if (!skinRaf && typeof requestAnimationFrame === 'function') skinRaf = requestAnimationFrame(skinLoop);
+}
+
+/** the cues' places, again, from the marks — the same map the caption uses, so the feeling changes on
+ *  the very frame its word lights: exact where a cue's word starts one of the Mac's pieces, else
+ *  estimated inside the piece. Unframed (an old door): once the real length is known; until then the
+ *  character-share guess made at the start stands. */
+function placeMoods(): void {
+  if (!cues.length || !marks || (!framed && !streamDone)) return;
+  moodQueue.replaceUnfired(
+    marks.cueSamples(cues).map((m) => ({ at_media_seconds: m.sample / SAMPLE_RATE, emo: m.cue.emo, stance: m.cue.stance }))
+  );
+}
+
+function stopSkin(): void {
+  if (skinRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(skinRaf);
+  skinRaf = 0;
+  cues = [];
+  marks = null;
+  voice = null;
+  framed = false;
+  capWord = -2;
+  seekHold = null;
+  setCaption(null);
+  moodQueue.clear(); // stop, end or barge-in: the brain's own state rules again
+}
 
 function setPhase(p: SpeechPhase) {
   if (state.phase !== p) set({ phase: p });
@@ -311,6 +454,7 @@ function tick(): void {
 }
 
 function playPiece(idx: number, offsetSec = 0): void {
+  const myGen = gen; // a play() settles later: by then another line may own the deck
   const [e0, e1] = ensureEls();
   activeEl = 0;
   const piece = pieces[idx];
@@ -318,13 +462,17 @@ function playPiece(idx: number, offsetSec = 0): void {
   e0.src = piece.url;
   e0.playbackRate = state.rate;
   e1.removeAttribute('src'); // clear the twin
+  seekHold = null;
   if (offsetSec > 0) {
+    const hold = { el: e0, sample: piece.startSample + offsetSec * SAMPLE_RATE };
+    seekHold = hold;
     const onMeta = () => {
       try {
         e0.currentTime = offsetSec;
       } catch {
         /* not seekable yet */
       }
+      if (seekHold === hold) seekHold = null;
       e0.removeEventListener('loadedmetadata', onMeta);
     };
     e0.addEventListener('loadedmetadata', onMeta);
@@ -334,6 +482,8 @@ function playPiece(idx: number, offsetSec = 0): void {
     return;
   }
   void e0.play().then(() => {
+    if (gen !== myGen) return; // this speech was stopped meanwhile
+    startSkin();
     if (state.phase === 'loading') {
       setPhase('playing');
       if (startedAt) {
@@ -347,6 +497,9 @@ function playPiece(idx: number, offsetSec = 0): void {
     }
     if (pieces[idx + 1]) e1.src = pieces[idx + 1].url; // preload next
   }).catch((e) => {
+    // a stopped speech's play() rejects too ("interrupted by a call to pause()") — when a new line
+    // started right over it (two voice notices in a row), stopping here killed the NEW one
+    if (gen !== myGen) return;
     console.warn('tts audio play failed:', String(e)); // diag
     // a rejected play() (NotAllowedError…) is not a user pause: 'paused' here
     // strands the deck + mic hostage forever — close it and tell the page
@@ -384,7 +537,7 @@ function wavBlob(f32: Float32Array, len: number): Blob {
 
 function enqueuePiece(startSample: number, len: number): void {
   const url = URL.createObjectURL(wavBlob(pendingFloat!, len));
-  pieces.push({ url, startSample, samples: len });
+  pieces.push({ url, startSample, samples: len, levels: mouthLevels(pendingFloat!.subarray(0, len), SAMPLE_RATE) });
   const idx = pieces.length - 1;
   // start playback if the player is waiting for this piece — but prebuffer
   // TWO pieces (20s of audio) first: the stream synths 3× faster than
@@ -432,16 +585,21 @@ async function run(text: string, myGen: number): Promise<void> {
   // the route holds the connection up to 10 min, a mid-stream death
   // otherwise looked exactly like the eternal "synthesizing…" of 09-30
   try {
-    // over the trunk the reply's sound rides the voice room (lib/voice-tts.ts), else https
-    const res = await ttsStream({ text, lang: msgLang }, abort!.signal);
+    // over the trunk the reply's sound rides the voice room (lib/voice-tts.ts), else https. The deck
+    // always asks for piece marks (the words only: the feeling track stays here); an old door or
+    // agent ignores the ask and answers raw PCM, as before.
+    const res = await ttsStream({ text, lang: msgLang, frames: true }, abort!.signal);
+    if (gen !== myGen) return;
     if (!res.ok) throw new Error(`tts ${res.status}: ${(await res.text()).slice(0, 120)}`);
     SAMPLE_RATE = Number(res.headers.get('X-Sample-Rate')) || 24000;
+    const decoder = res.headers.get('X-Tts-Framing') === FRAMING ? new FrameDecoder() : null;
+    framed = !!decoder;
+    marks = new SpeechMarks(text, { samplesPerChar: voicePace(msgLang) * SAMPLE_RATE });
+    voice = new VoiceMap(SAMPLE_RATE);
+    marks.setVoice(voice);
     const reader = res.body!.getReader();
     let carry = new Uint8Array(0);
-    while (true) {
-      const { done, value } = await reader.read();
-      if (gen !== myGen) return;
-      if (done) break;
+    const feed = (value: Uint8Array) => {
       const all = new Uint8Array(carry.length + value.length);
       all.set(carry);
       all.set(value, carry.length);
@@ -449,8 +607,37 @@ async function run(text: string, myGen: number): Promise<void> {
       carry = all.slice(usable);
       const int16 = new Int16Array(all.buffer, 0, usable / 2);
       if (int16.length) appendPcm(int16, myGen);
+    };
+    let moved = 0; // PIECE samples that disagreed with the PCM counted here (diag)
+    while (true) {
+      const { done, value } = await reader.read();
+      if (gen !== myGen) return;
+      if (done) break;
+      if (!decoder) {
+        feed(value);
+        continue;
+      }
+      for (const f of decoder.push(value)) {
+        if (gen !== myGen) return;
+        if (f.type === 'pcm') {
+          feed(f.data);
+          continue;
+        }
+        if (f.piece.sample !== totalReceived) moved++;
+        if (marks.addPiece(f.piece)) placeMoods();
+      }
     }
     streamDone = true;
+    voice?.finish();
+    marks.setReceived(totalReceived, true);
+    learnPace(msgLang, totalReceived / SAMPLE_RATE, text.length);
+    placeMoods(); // the real length is known: re-anchor the tags that have not fired
+    diagEvent(
+      'tts',
+      framed
+        ? `marks: ${marks.pieceCount} pieces${moved ? ` (${moved} off the PCM count)` : ''}`
+        : 'marks: estimate (no frames)'
+    );
     if (pendingLen > 0) {
       const start = totalReceived - pendingLen;
       enqueuePiece(start, pendingLen);
@@ -486,6 +673,8 @@ function appendPcm(int16: Int16Array, myGen: number): void {
   for (let i = 0; i < int16.length; i++) pendingFloat[pendingLen + i] = int16[i] / 32768;
   pendingLen += int16.length;
   totalReceived += int16.length;
+  voice?.push(int16);
+  marks?.setReceived(totalReceived);
   const receivedSec = totalReceived / SAMPLE_RATE;
   set({ receivedSec, totalEstSec: Math.max(state.totalEstSec, receivedSec) });
 
@@ -499,6 +688,7 @@ function appendPcm(int16: Int16Array, myGen: number): void {
     enqueuePiece(start, pendingLen);
     pendingFloat = null;
     pendingLen = 0;
+    if (framed) placeMoods(); // a streaming piece's estimate firms up with the audio that came
   }
 }
 
@@ -513,17 +703,9 @@ function giveUp(): void {
 }
 
 export function startSpeech(text: string, slug = ''): void {
-  const clean = stripMarkers(text)
-    .replace(/```[\s\S]*?```/g, ' (code block) ')
-    .replace(/`([^`]+)`/g, '$1')
-    .replace(/!?\[([^\]]*)\]\(([^)]*)\)/g, '$1')
-    .replace(/^\s{0,3}#{1,6}\s+/gm, '')
-    .replace(/(\*\*|__|\*|_|~~)/g, '')
-    .replace(/^\s*\|.*\|\s*$/gm, ' (table) ')
-    .replace(/^\s*[-*+]\s+/gm, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 4000);
+  // [mood] tags are never spoken: the voice gets the stripped text (lib/speech-request.ts)
+  const req = buildSpeechRequest(stripMarkers(text));
+  const clean = req.text;
   if (!clean) return;
   stopSpeech();
   curSlug = slug;
@@ -543,7 +725,7 @@ export function startSpeech(text: string, slug = ''): void {
   pendingFloat = null;
   pendingLen = 0;
   totalReceived = 0;
-  const totalEstSec = Math.max(3, clean.length * SEC_PER_CHAR);
+  const totalEstSec = Math.max(3, clean.length * voicePace(msgLang));
   set({ phase: 'loading', progress: 0, positionSec: 0, receivedSec: 0, totalEstSec, failed: false });
   if (tickTimer) clearInterval(tickTimer);
   tickTimer = setInterval(() => tick(), 500); // drives position/progress UI
@@ -557,6 +739,11 @@ export function startSpeech(text: string, slug = ''): void {
     console.warn(`tts: no first audio after ${Date.now() - startedAt}ms — giving up`); // diag
     giveUp();
   }, 20_000);
+  if (req.dropped.length) diagEvent('tts', `feel plan: dropped ${req.dropped.join('; ')}`.slice(0, 300));
+  if (req.cues.length) {
+    cues = req.cues;
+    moodQueue.enqueue(estimateItems(cues, clean.length, { charsPerSec: 1 / voicePace(msgLang) }));
+  }
   void run(clean, gen);
 }
 
@@ -656,6 +843,7 @@ export function applyVoiceCommand(cmd: string): boolean {
 /** Kill everything. */
 export function stopSpeech(): void {
   gen++;
+  stopSkin();
   abort?.abort();
   abort = null;
   clearSpokenLedger(); // echo evidence dies with the audio
@@ -685,7 +873,7 @@ export function stopSpeech(): void {
     clearInterval(tickTimer);
     tickTimer = null;
   }
-  if (state.phase !== 'idle') {
-    set({ phase: 'idle', progress: 0, positionSec: 0, receivedSec: 0 });
+  if (state.phase !== 'idle' || state.emo) {
+    set({ phase: 'idle', progress: 0, positionSec: 0, receivedSec: 0, emo: null, mood: null, stance: null });
   }
 }

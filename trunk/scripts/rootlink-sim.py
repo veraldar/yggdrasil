@@ -67,7 +67,7 @@ import base64, hashlib, hmac, json, os, queue, shutil, socket, struct, subproces
 import http.client, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-BIN = os.path.join(os.path.dirname(__file__), "..", "target", "release", "bifrost-net")
+BIN = os.path.join(os.path.dirname(__file__), "..", "target", "release", "trunk")
 HTTP_PORT = int(os.environ.get("SIM_HTTP_PORT", "8471"))
 WS_PORT = HTTP_PORT + 1
 RESULT_WAIT = 20  # registry.rs law

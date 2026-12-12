@@ -73,9 +73,11 @@ use tokio::sync::{Notify, broadcast, mpsc, oneshot};
 use tokio_stream::wrappers::{BroadcastStream, ReceiverStream, UnboundedReceiverStream};
 
 mod anthropic;
+mod asks;
 // the root-part id is computed by build.rs (it includes the same file); here only its tests run
 #[cfg(test)]
 mod build_id;
+mod claims;
 mod context;
 mod ext;
 mod files;
@@ -90,6 +92,8 @@ mod provider;
 mod relay;
 mod rollup;
 mod roots;
+mod secrets;
+mod switch;
 mod tools;
 mod tree;
 mod usage;
@@ -347,6 +351,30 @@ fn context_line(tokens: usize, limit: usize) -> String {
     }
 }
 
+/// "[you run on root · qwen4-35b-uncensored · no fallback]" — what serves this session's turn, so
+/// "which model are you on?" is answered from a fact, not from the root's model list or old turns.
+/// 12-08 loki: asked that, its MAIN named all three models the root listed, and after the move to
+/// oMLX it invented "qwen3.8 as the Ollama fallback" from its own earlier answers.
+fn self_line(engine: &str, model: &str, chain: &[String]) -> String {
+    if chain.is_empty() {
+        format!("[you run on {engine} · {model} · no fallback]")
+    } else {
+        format!("[you run on {engine} · {model} · if it is out: {}]", chain.join(", "))
+    }
+}
+
+/// The self line of a root session: its model this turn and the chain its role would walk.
+fn self_line_of(st: &AppState, id: &str, prof: &profiles::Profile, model: &str) -> String {
+    let info = st.sessions.lock().unwrap().get(id).map(|s| s.info.clone()).unwrap_or(Value::Null);
+    let from = Target { engine: None, model: model.to_string(), variant: None };
+    let chain: Vec<String> = if is_pinned_for_fallback(&info, prof) {
+        Vec::new()
+    } else {
+        effective_chain(st, prof, &from).iter().map(|t| format!("{}/{}", engine_word(t.engine), t.model)).collect()
+    };
+    self_line("root", model, &chain)
+}
+
 /// Puts `pre` + newline in front of a message's text (string content, or its first text part).
 fn prefix_text(m: &mut Value, pre: &str) {
     if let Some(c) = m["content"].as_str() {
@@ -430,7 +458,7 @@ fn resolve_variant(raw: &str) -> Result<String, String> {
 /// conversation is built. Never in the system prompt / position 0 (cache law:
 /// text turns and the cached prefix stay byte-identical). Independent of the
 /// brain-wide YGG_VOICE / VOICE_PROMPT path below. Editing resets caches once.
-const VOICE_TURN_NOTE: &str = "[voice turn] This reply will be spoken aloud: plain speech, leading with the answer, with no lists, bullets, tables, headers, markdown, or code. Keep it to a few short, concrete sentences — unless the user asked for more (a story, details, something read out): then give what they asked for. They can say stop, pause, faster or slower while it plays. Their words came through speech recognition, which loses case and punctuation: a folder, file or project name you heard is a guess — use the existing one that matches, else lowercase with hyphens (notes-api), and say the exact name you used. A word that makes no sense where it stands was most likely misheard (\"add a delight command\" for a notes tool → delete): act on the word that fits and say in a few words which you understood. Starting or sending work: say your one short line first, then call the tool — that line is the whole reply.";
+const VOICE_TURN_NOTE: &str = "[voice turn] This reply will be spoken aloud: plain speech, leading with the answer, with no lists, bullets, tables, headers, markdown, or code. Keep it to a few short, concrete sentences — unless the user asked for more (a story, details, something read out): then give what they asked for. They can say stop, pause, faster or slower while it plays. Their words came through speech recognition, which loses case and punctuation: a folder, file or project name you heard is a guess — use the existing one that matches, else lowercase with hyphens (notes-api), and say the exact name you used. A word that makes no sense where it stands was most likely misheard (\"add a delight command\" for a notes tool → delete): act on the word that fits and say in a few words which you understood. Starting or sending work: say your one short line first, then call the tool — that line is the whole reply. After your words, plan how the reply is meant — it may differ from the words, as in sarcasm — in one block that is never shown or spoken. Its first line is the feeling the reply starts with; then one line per change: words copied exactly from YOUR reply where the feeling changes, in quotes, then the new feeling, optionally a stance. A feeling is one of calm, curious, focused, determined, frustrated, proud, happy — never another word; a stance is sincere (the default), sarcastic or deadpan. For the reply \"All green. But the deploy failed, so I'll fix it tonight.\" the block is:\n<feel>\ncalm\n\"But the deploy failed\": frustrated\n\"I'll fix it tonight\": determined\n</feel>";
 
 fn is_voice_turn(msg: &Value) -> bool {
     msg["info"]["modality"] == "voice"
@@ -574,11 +602,45 @@ fn engine_word(kind: Option<harness::Kind>) -> &'static str {
     kind.map_or("root", harness::Kind::name)
 }
 
+/// What runs a session, as every view shows it — `{role, engine, model, held_until?}` on the
+/// /tree and /session rows (the phone's card and list), MAIN's [tree] line and session_read.
+/// 12-01, the owner's screenshot: `[MAIN] omarchy-lab` read "build · gemini-4-neon-high ·
+/// working" — the stand-in stamp of a proxy — while that MAIN ran root · glm-5.3-flash on its
+/// own root and Antigravity was out for days. The pair is the card's: the engine and model that
+/// served the latest turn (`record_serving_engine`), or what the session's own root reported for
+/// a proxy; else the session's own. Another root's MAIN is a coordinator and shows no engine of
+/// this root (none until its root reports one). `held_until`: its turn waits for a quota reset
+/// (`paused`, not running now) — whatever the card's last word, it is not working.
+pub(crate) fn runs_view(st: &AppState, s: &Session, busy: bool) -> Value {
+    let info = &s.info;
+    let card = &info["card"];
+    let root_main = roots::is_root_main(s);
+    let role = if root_main { "coordinator".to_string() } else { profile_name_of(st, info) };
+    let own_model = || info["model"]["id"].as_str().map(String::from);
+    let (engine, model) = match card["engine"].as_str() {
+        Some(e) => (Some(e.to_string()), card["model"].as_str().map(String::from)),
+        None if root_main => (None, None),
+        None if info["remote"].is_object() => (info["engine"].as_str().map(String::from), own_model()),
+        None => (Some(engine_word(engine_of(st, info)).to_string()), own_model()),
+    };
+    let mut v = json!({ "role": role, "engine": engine, "model": model });
+    if let Some(t) = held_until(info, busy) {
+        v["held_until"] = json!(t);
+    }
+    v
+}
+
+/// The reset a session's turn is held for (`wait_for_reset` paused it), while it is ahead and no
+/// run is in flight.
+pub(crate) fn held_until(info: &Value, busy: bool) -> Option<u64> {
+    info["paused"]["until"].as_u64().filter(|t| !busy && *t > now_ms())
+}
+
 /// The model a session on `engine` starts with (roles rework, harness-demotion §4.5): the one
 /// asked for (on the root: one this upstream serves); else the role's own when the role names a
 /// model for this engine (its default engine is this one); else the engine's default; else the
 /// engine's own pick (`default`; on the root: the brain's model).
-fn engine_model(st: &AppState, role: Option<&profiles::Profile>, engine: Option<harness::Kind>, asked: Option<&str>) -> String {
+fn engine_model(st: &AppState, role: Option<&profiles::Profile>, engine: Option<harness::Kind>, asked: Option<&str>, engine_asked: bool) -> String {
     let role_here = role.filter(|p| p.harness.as_deref().and_then(harness::Kind::parse) == engine).and_then(|p| p.model.clone());
     let default = st.config.profiles.read().unwrap().engine_model(engine_word(engine));
     match engine {
@@ -586,7 +648,94 @@ fn engine_model(st: &AppState, role: Option<&profiles::Profile>, engine: Option<
             let served = |m: &String| root_serves(st, m);
             asked.map(String::from).filter(served).or(role_here.filter(served)).or(default.filter(served)).unwrap_or_else(|| st.config.model.clone())
         }
-        Some(_) => asked.filter(|m| !m.is_empty()).map(String::from).or(role_here).or(default).unwrap_or_else(|| "default".into()),
+        // claude PINNED on the session (engine named by the caller, or switched to): opus-5-5
+        // unless the caller names a model. A role on its own default engine keeps its own model.
+        Some(harness::Kind::Claude) if engine_asked => policy_model(
+            harness::Kind::Claude,
+            asked.filter(|m| !m.is_empty()).map(String::from).unwrap_or_else(|| CLAUDE_POLICY_MODEL.into()),
+        ),
+        Some(k) => policy_model(k, asked.filter(|m| !m.is_empty()).map(String::from).or(role_here).or(default).unwrap_or_else(|| "default".into())),
+    }
+}
+
+/// Owner policy (11-29): a session on the claude engine runs `claude-opus-5-5` — the engine's
+/// aliases (`opus`, `default`) resolve to it, so the card and the harness agree on one id. A
+/// model the caller named explicitly (`sonnet`, …) is theirs and stays.
+const CLAUDE_POLICY_MODEL: &str = "claude-opus-5-5";
+/// The one fallback of a claude session: Antigravity's neon (never the root's GLM).
+const CLAUDE_POLICY_FALLBACK_MODEL: &str = "gemini-4-neon-high";
+
+/// Owner policy 11-29: only the coordinator runs on the root engine (glm, and every other root
+/// model — "the roots' own upstream models are all glm-*"). Every path that could stamp or serve a
+/// root model on another role goes through `root_barred_for_role` (session start, engine/model/role
+/// switches, every turn, every fallback hop, chain validation).
+///
+/// ALLOWED LANE (owner, 11-29): utility calls — titles, summaries, compaction (`summarize`, the
+/// tree digest) — are housekeeping, not agent work: they may use the root's cheap providers. They
+/// never go through a session's turn walk, so they never call `record_serving_engine` /
+/// `apply_fallback` and cannot change a session's card or engine: the card names the engine that
+/// serves the owner's turns.
+fn is_glm(model: &str) -> bool {
+    model.to_ascii_lowercase().contains("glm")
+}
+
+/// Owner 11-30 (the junior role: "the role was set with root and GLM, and that's how it should
+/// have run"): a role whose OWN settings put it on the root runs there. The bar keeps every other
+/// way onto the root shut: a caller naming the root, an automatic fallback, a role left on the
+/// built-in default (nothing set: it starts on Antigravity, `new_session_on`).
+/// (`Profiles::runs_on_root` — the same rule the settings page shows, `home_harness`.)
+fn root_barred_for_role(st: &AppState, role: &str) -> bool {
+    !st.config.profiles.read().unwrap().runs_on_root(role)
+}
+
+/// Owner 11-30 ("you shouldn't be able to choose — the fallback mechanism chooses, or me when I set
+/// it"): a session never picks the engine or model of a session it starts; the ROLE's settings do,
+/// then the role's fallback chain at run time. What a calling session names anyway — an `engine`,
+/// a `model`, an old engine word as the agent (`claude`, `agy`) — is set aside: logged here, and
+/// the list comes back for the caller's answer (`ignored_line`). The owner's own picks (the app's
+/// new-session sheet, a session's engine switch, the role settings) never pass through here.
+fn caller_engine_picks(caller: &str, role: &str, engine: Option<&str>, model: Option<&str>, agent_word: Option<&str>) -> Vec<String> {
+    let mut picks = Vec::new();
+    if let Some(e) = engine.map(str::trim).filter(|e| !e.is_empty()) {
+        picks.push(format!("engine={e}"));
+    }
+    if let Some(m) = model.map(str::trim).filter(|m| !m.is_empty()) {
+        picks.push(format!("model={m}"));
+    }
+    if let Some(w) = agent_word.map(str::trim).filter(|w| profiles::legacy_engine(w).is_some()) {
+        picks.push(format!("agent={w} (an engine, not a role)"));
+    }
+    if !picks.is_empty() {
+        eprintln!("engine lockout: session {caller} named {} for a {role} session — ignored, the role's settings decide", picks.join(" "));
+    }
+    picks
+}
+
+/// What the caller reads about the picks it named (empty when it named none): ignored, and what
+/// runs the session instead (`None`: a session on another root — that root's role settings).
+fn ignored_line(picks: &[String], role: &str, info: Option<&Value>) -> String {
+    if picks.is_empty() {
+        return String::new();
+    }
+    let runs = match info {
+        Some(i) => format!("{role} runs on {}/{}", i["engine"].as_str().unwrap_or("?"), i["model"]["id"].as_str().unwrap_or("?")),
+        None => format!("that root's {role} settings decide"),
+    };
+    format!(
+        " NOTE: {} ignored — a session runs on its role's settings ({runs}), then the role's fallback chain; only the owner changes a session's engine, in the app.",
+        picks.join(", ")
+    )
+}
+
+fn glm_refusal(role: &str, what: &str) -> String {
+    format!("engine policy: {what} would run the {role} role on the root engine — only the coordinator runs on the root (glm); pick Claude Code or Antigravity")
+}
+
+fn policy_model(k: harness::Kind, m: String) -> String {
+    if k == harness::Kind::Claude && matches!(m.as_str(), "opus" | "default" | "") {
+        CLAUDE_POLICY_MODEL.into()
+    } else {
+        m
     }
 }
 
@@ -605,11 +754,164 @@ fn slug(title: &str) -> String {
     if s.is_empty() { "session".into() } else { s }
 }
 
+/// The feeling plan of a spoken reply (voice cursor spec rev 4, rule 10): MAIN writes
+/// `<feel>…</feel>` after its words. It is protocol for the phone (lib/feel-plan.ts), never speech,
+/// and the speech shaping below would flatten it into words (`<` filtered, lines joined, capped:
+/// owner 12-08 "all I see is green"). So it is taken out first and put back VERBATIM after the
+/// words. A `<feel>` inside code (a fence, or a backtick span on its line) is text, not a plan.
+/// Returns (the text without its plan blocks, the blocks in order). Without a block: the text as is.
+fn split_feel_blocks(s: &str) -> (String, Vec<String>) {
+    // ASCII lowercasing keeps every byte offset, so indexes found in `lower` cut `s`
+    let lower = s.to_ascii_lowercase();
+    let mut words = String::with_capacity(s.len());
+    let mut plans = Vec::new();
+    let (mut pos, mut scan) = (0usize, 0usize);
+    while let Some(rel) = lower[scan..].find("<feel>") {
+        let at = scan + rel;
+        if in_code_at(s, at) {
+            scan = at + 6;
+            continue;
+        }
+        // an unclosed block runs to the end of the text
+        let end = lower[at + 6..].find("</feel>").map_or(s.len(), |e| at + 6 + e + 7);
+        words.push_str(&s[pos..at]);
+        words.push('\n'); // the words on both sides stay apart
+        plans.push(s[at..end].to_string());
+        pos = end;
+        scan = end;
+    }
+    if plans.is_empty() {
+        return (s.to_string(), plans);
+    }
+    words.push_str(&s[pos..]);
+    (words, plans)
+}
+
+/// Byte `at` of `s` sits inside code: an open ``` fence (a line starting with it) before it, or an
+/// odd number of backticks before it on its own line.
+fn in_code_at(s: &str, at: usize) -> bool {
+    let before = &s[..at];
+    let fences = before.lines().filter(|l| l.trim_start().starts_with("```")).count();
+    let line = &before[before.rfind('\n').map_or(0, |i| i + 1)..];
+    fences % 2 == 1 || (!line.trim_start().starts_with("```") && line.matches('`').count() % 2 == 1)
+}
+
+/// The inline mood tags (lib/mood-tags.ts, voice cursor spec rev 6): read by the phone as cues at their
+/// exact word, so the speech shaping keeps them, brackets and all (never spoken: the phone takes them
+/// out). Before rev 6 only `[calm]`-like tags were kept, and `[mood:happy]` came out as the words
+/// "mood:happy" (owner 12-08 18:25). A bare `[word]` is a tag when its one or two words are in the
+/// vocabulary — an emotion or a word for one, then maybe a stance — so `[1]`, `[sic]`, `[note]` stay
+/// text; a KEYED one (`[mood:x]`, `[mood: x]`, `[mood=x]`, `[emotion:x]`, `[feel:x]`, a stance may follow)
+/// always is, even when x is unknown (the phone takes it out all the same). Never in code, never a link.
+const MOOD_TAGS: [&str; 7] = ["calm", "curious", "focused", "determined", "frustrated", "proud", "happy"];
+/// the words models write for the seven (lib/mood-tags.ts EMO_SYNONYMS)
+const MOOD_SYNONYMS: [&str; 71] = [
+    "playful", "excited", "joyful", "cheerful", "delighted", "glad", "warm", // happy
+    "pleased", "accomplished", "satisfied", // proud
+    "interested", "inquisitive", "wondering", // curious
+    "serious", "concentrated", "attentive", "thoughtful", // focused
+    "resolute", "eager", "motivated", "confident", // determined
+    "annoyed", "irritated", "angry", "upset", "disappointed", // frustrated
+    "relaxed", "neutral", "peaceful", "gentle", "informative", // calm
+    "hopeful", "grateful", "amused", "loving", "affectionate", "joyous", "elated", "enthusiastic", "upbeat", "cheery", // happy
+    "triumphant", "fulfilled", // proud
+    "surprised", "intrigued", "puzzled", "amazed", "fascinated", // curious
+    "analytical", // focused
+    "resolved", "committed", "decisive", "brave", // determined
+    "worried", "anxious", "nervous", "tense", "exasperated", // frustrated
+    "relieved", "serene", "tender", "reflective", "wistful", "nostalgic", "melancholy", "melancholic", "sad", "somber", "sombre", "solemn", "sorrowful", // calm
+];
+/// the stances and their words (lib/mood-tags.ts STANCES, STANCE_SYNONYMS)
+const STANCE_WORDS: [&str; 5] = ["sincere", "sarcastic", "deadpan", "ironic", "dry"];
+const TAG_MARK: &str = "yggmoodtag"; // + n + "x": letters and digits only, so the shaping keeps it
+
+/// What stands inside `[…]` is a mood tag (see MOOD_TAGS).
+fn is_mood_tag(inner: &str) -> bool {
+    let t = inner.trim();
+    let lower = t.to_ascii_lowercase();
+    if ["mood", "emotion", "feel"].iter().any(|k| {
+        lower.strip_prefix(k).is_some_and(|r| r.trim_start().starts_with([':', '=']))
+    }) {
+        return true;
+    }
+    let words: Vec<&str> = t.split(|c: char| c.is_whitespace() || c == ',').filter(|w| !w.is_empty()).collect();
+    let is = |set: &[&str], w: &str| set.iter().any(|v| v.eq_ignore_ascii_case(w));
+    let emos = words.iter().filter(|w| is(&MOOD_TAGS, w) || is(&MOOD_SYNONYMS, w)).count();
+    let stances = words.iter().filter(|w| is(&STANCE_WORDS, w)).count();
+    (1..=2).contains(&words.len()) && emos + stances == words.len() && emos <= 1 && stances <= 1
+}
+
+/// The byte just after the `]` closing the bracket opened at `at` (60 bytes at most, one line, no `[`).
+fn bracket_end(s: &str, at: usize) -> Option<usize> {
+    let after = &s[at + 1..];
+    let j = after.find([']', '[', '\n'])?;
+    ((1..=60).contains(&j) && after.as_bytes()[j] == b']').then_some(at + j + 2)
+}
+
+/// Each mood tag (any case, outside code, not a link) becomes a placeholder token; the originals, in order.
+fn shield_mood_tags(s: &str) -> (String, Vec<String>) {
+    let mut out = String::with_capacity(s.len());
+    let mut tags = Vec::new();
+    let b = s.as_bytes();
+    let (mut pos, mut scan, mut last_end) = (0usize, 0usize, usize::MAX);
+    while let Some(rel) = s[scan..].find('[') {
+        let at = scan + rel;
+        scan = at + 1;
+        let Some(end) = bracket_end(s, at) else { continue };
+        if !is_mood_tag(&s[at + 1..end - 1]) || in_code_at(s, at) {
+            continue;
+        }
+        // a link is never a tag: [x](url), ![img], a reference [x][ref] — unless the next bracket is a
+        // tag too ("[calm][happy]"), or this one follows a tag
+        let next_is_tag = || bracket_end(s, end).is_some_and(|e| is_mood_tag(&s[end + 1..e - 1]));
+        if b.get(end) == Some(&b'(')
+            || (at > 0 && b[at - 1] == b'!')
+            || (b.get(end) == Some(&b'[') && !next_is_tag())
+            || (at > 0 && b[at - 1] == b']' && last_end != at)
+        {
+            continue;
+        }
+        out.push_str(&s[pos..at]);
+        out.push_str(&format!("{TAG_MARK}{}x", tags.len()));
+        tags.push(s[at..end].to_string());
+        (pos, scan, last_end) = (end, end, end);
+    }
+    out.push_str(&s[pos..]);
+    (out, tags)
+}
+
+fn is_tag_token(t: &str, n: usize) -> bool {
+    n > 0
+        && t.strip_prefix(TAG_MARK)
+            .and_then(|r| r.strip_suffix('x'))
+            .is_some_and(|d| d.parse::<usize>().is_ok_and(|k| k < n))
+}
+
 /// Voice mode: shape model text for SPEECH — strip markdown, emoji and
 /// typographic dashes, drop "if you want more — just ask" offer sentences,
 /// cap at `max_words` on a sentence boundary. Reviewer finding: markdown and
 /// emoji were being read aloud, and a one-tip question produced a 27s monologue.
+/// The feeling plan is kept out of all of it and put back after the words (`\n\n`), verbatim; legacy
+/// mood tags are kept as written and are not words for the cap. A reply with neither: as before.
 fn sanitize_for_speech(s: &str, max_words: usize) -> String {
+    let (words, plans) = split_feel_blocks(s);
+    let (words, tags) = shield_mood_tags(&words);
+    let mut out = sanitize_words(&words, max_words, tags.len());
+    if out.is_empty() {
+        return out;
+    }
+    for (k, t) in tags.iter().enumerate().rev() {
+        out = out.replace(&format!("{TAG_MARK}{k}x"), t);
+    }
+    for p in plans {
+        out.push_str("\n\n");
+        out.push_str(&p);
+    }
+    out
+}
+
+/// The speech shaping of the words (`tags` placeholder tokens are not counted as words).
+fn sanitize_words(s: &str, max_words: usize, tags: usize) -> String {
     let mut t = String::with_capacity(s.len());
     let mut in_fence = false;
     for line in s.lines() {
@@ -646,6 +948,7 @@ fn sanitize_for_speech(s: &str, max_words: usize) -> String {
             .iter()
             .any(|p| l.contains(p))
     };
+    let count = |s: &str| s.split_whitespace().filter(|w| !is_tag_token(w, tags)).count();
     let mut out = String::new();
     let mut words = 0usize;
     for sent in t.split_inclusive(|c| c == '.' || c == '!' || c == '?') {
@@ -653,7 +956,7 @@ fn sanitize_for_speech(s: &str, max_words: usize) -> String {
         if sent.is_empty() || offer(sent) {
             continue;
         }
-        let w = sent.split_whitespace().count();
+        let w = count(sent);
         if words > 0 && words + w > max_words {
             break;
         }
@@ -663,8 +966,22 @@ fn sanitize_for_speech(s: &str, max_words: usize) -> String {
         out.push_str(sent);
         words += w;
     }
-    let mut kept: Vec<&str> = out.split_whitespace().collect();
-    kept.truncate(max_words);
+    let mut kept: Vec<&str> = Vec::new();
+    let mut n = 0usize;
+    for w in out.split_whitespace() {
+        let tag = is_tag_token(w, tags);
+        if !tag && n == max_words {
+            break;
+        }
+        if !tag {
+            n += 1;
+        }
+        kept.push(w);
+    }
+    // a tag left dangling after the last word cut has no word to mark
+    while kept.last().is_some_and(|w| is_tag_token(w, tags)) && n == max_words && kept.len() > n {
+        kept.pop();
+    }
     kept.join(" ")
 }
 
@@ -685,6 +1002,9 @@ struct AppState {
     sessions: Arc<Mutex<HashMap<String, Session>>>,
     /// In-flight replies, keyed by session id; notified by `POST /session/:id/abort`.
     running: Arc<Mutex<HashMap<String, Arc<Notify>>>>,
+    /// The tokio task of each in-flight turn, beside `running` (same key): `abort` cuts it when
+    /// the turn ignores its cancel, so the crash cleanup (`close_crashed_turn`) runs.
+    turn_tasks: Arc<Mutex<HashMap<String, (Arc<Notify>, tokio::task::AbortHandle)>>>,
     /// One run at a time per session (opencode serializes; stacked prompts wait their turn).
     /// Two-class gate: owner turns first, auto turns wait + coalesce (gate.rs).
     run_locks: Arc<Mutex<HashMap<String, Arc<gate::RunGate>>>>,
@@ -715,6 +1035,8 @@ struct AppState {
     relay: Arc<relay::Relay>,
     /// package 2: uploads in progress and pulls from other roots (files.rs)
     files: Arc<files::Files>,
+    /// what this brain knows of each engine's plan: numbers read, quota errors its turns hit (usage.rs)
+    usage: Arc<usage::Cache>,
 }
 
 #[derive(Deserialize)]
@@ -878,6 +1200,28 @@ fn relabel_session(info: &mut Value, profiles: &profiles::Profiles) -> bool {
     changed
 }
 
+/// A session on this root's engine pinned to an upstream model the root no longer serves (its
+/// upstream changed: loki went z.ai glm → Ollama qwen3.8 → oMLX qwen4 on 12-07/08) takes the
+/// root's default. Its turns already ran on that default (`root_serves` swaps an unserved pin),
+/// but every view — the phone's model block, the card, the tree — kept naming the old model.
+/// Only the env upstream's pins (`providerID` = `yggdrasil`): a provider's model (`omlx/…`) may
+/// come back with its file, a harness or another root's session is not this upstream's. The
+/// thinking level stays. Returns the old model id when it moved.
+fn repin_unserved(info: &mut Value, serves: impl Fn(&str) -> bool, default: &str) -> Option<String> {
+    if info["remote"].is_object() || info["engine"].as_str().is_some_and(|e| e != "root") {
+        return None;
+    }
+    if info["model"]["providerID"].as_str() != Some(provider::ENV_PROVIDER) {
+        return None;
+    }
+    let old = info["model"]["id"].as_str()?.to_string();
+    if old == default || serves(split_think(&old).0) {
+        return None;
+    }
+    info["model"]["id"] = json!(default);
+    Some(old)
+}
+
 fn load_sessions(dir: &std::path::Path) -> HashMap<String, Session> {
     let mut out = HashMap::new();
     let Ok(entries) = std::fs::read_dir(dir.join("session")) else { return out };
@@ -891,8 +1235,9 @@ fn load_sessions(dir: &std::path::Path) -> HashMap<String, Session> {
         }) {
             Ok(mut s) => match s.info["id"].as_str().map(String::from) {
                 Some(id) => {
-                    // a session saved on Gemini CLI (gone 11-14) continues on Antigravity
-                    if harness::migrate_session(&mut s.info) {
+                    // a session saved on Gemini CLI (gone 11-14) continues on Antigravity; a card
+                    // question its session never asked leaves (RH, eval 12-05)
+                    if harness::migrate_session(&mut s.info) | tree::drop_invented_needs(&mut s) {
                         persist(dir, &id, &s);
                     }
                     out.insert(id, s);
@@ -979,16 +1324,8 @@ fn new_session_on(st: &AppState, title: &str, parent: Option<&str>, agent: Optio
     info["agent"] = json!(pname);
     let prof = crate::agent(st, &pname);
     let prof = prof.as_ref();
-    let kind = if pname == "coordinator" {
-        None
-    } else {
-        match engine.or(legacy).and_then(profiles::engine_name) {
-            Some(e) => harness::Kind::parse(e),
-            None => prof.and_then(|p| p.harness.as_deref()).and_then(harness::Kind::parse),
-        }
-    };
+    let (kind, model_id) = start_pick(st, &pname, prof, engine.or(legacy), model, engine.is_some() || legacy.is_some(), true);
     info["engine"] = json!(engine_word(kind));
-    let model_id = engine_model(st, prof, kind, model);
     match kind {
         None => {
             let variant = variant
@@ -1017,6 +1354,65 @@ fn new_session_on(st: &AppState, title: &str, parent: Option<&str>, agent: Optio
     info
 }
 
+/// The engine and model a new session of role `pname` starts on: the engine asked for, else the
+/// role's; MAIN runs on the root. `log`: say it when a role left on the root default moves.
+fn start_pick(st: &AppState, pname: &str, prof: Option<&profiles::Profile>, engine: Option<&str>, model: Option<&str>, engine_asked: bool, log: bool) -> (Option<harness::Kind>, String) {
+    let kind = if pname == "coordinator" {
+        None
+    } else {
+        match engine.and_then(profiles::engine_name) {
+            Some(e) => harness::Kind::parse(e),
+            None => prof.and_then(|p| p.harness.as_deref()).and_then(harness::Kind::parse),
+        }
+    };
+    let model_id = engine_model(st, prof, kind, model, engine_asked);
+    // glm is the coordinator's — and a role's whose own settings name the root (the junior, 11-30):
+    // a role left on the built-in root default starts on Antigravity neon instead (an explicit
+    // engine=root request for a barred role is refused by the callers)
+    if kind.is_none() && root_barred_for_role(st, pname) {
+        if log {
+            eprintln!("engine policy: role {pname} defaulted to the root ({model_id}) — starting it on antigravity");
+        }
+        return (Some(harness::Kind::Antigravity), engine_model(st, prof, Some(harness::Kind::Antigravity), None, true));
+    }
+    (kind, model_id)
+}
+
+/// RI (eval 12-05): a session of `role`, started by another session, would begin on an engine that
+/// is out with nothing in its fallback chain that runs — the start is refused and no session is
+/// made (`integrator` had no engine in this root's agents file, started on Antigravity — out until
+/// 12-08, no chain — and every "STARTED" was a session paused for days). `None`: it runs now (its
+/// engine, or an entry of its chain, clears or is only nearly used up). No usage record (a restart
+/// emptied the cache) is no evidence: the start goes ahead and its first turn finds out.
+pub(crate) fn start_exhausted(st: &AppState, role: &str) -> Option<String> {
+    let prof = agent(st, role)?;
+    if prof.name == "coordinator" {
+        return None;
+    }
+    let (engine, model) = start_pick(st, &prof.name, Some(&prof), None, None, false, false);
+    let home = Target { engine, model, variant: None };
+    let a = target_avail(st, &home);
+    if !a.out() {
+        return None;
+    }
+    let (chain, back) = match walk_chain_opt(st, &prof, &home, std::slice::from_ref(&home), true) {
+        Walk::Take(..) => return None,
+        Walk::AllOut(_, skipped, earliest) => {
+            let said: Vec<String> = skipped.iter().map(|s| format!("{} ({})", s["entry"].as_str().unwrap_or("?"), s["skipped"].as_str().unwrap_or("out"))).collect();
+            (format!("its fallback is out too: {}", said.join("; ")), earliest_of(a.resets_at(), earliest))
+        }
+        Walk::Nothing => ("it has no fallback engine".to_string(), a.resets_at()),
+    };
+    let back = back.map(|t| format!(" The first engine back: {}.", usage::short_time(t))).unwrap_or_default();
+    Some(format!(
+        "NOT STARTED, no session was made: the {} role runs on {}, which is out ({}), and {chain}.{back} \
+         Tell the user this work waits for an engine of that role; only the owner can give the role another engine (its settings in the app). Do not start it again before then.",
+        prof.name,
+        home.show(),
+        a.say()
+    ))
+}
+
 /// `POST /session` — body `{title?, parentID?, agent?, engine?, model?, variant?}` (opencode accepts an
 /// empty body too; `model` may be a string or `{id}`). With `harness: {kind?, id}` + `cwd` it continues
 /// a conversation started in a terminal (`attach_harness`).
@@ -1028,27 +1424,51 @@ async fn create_session(State(st): State<AppState>, body: Option<Json<Value>>) -
     let title = body["title"].as_str().filter(|t| !t.is_empty()).unwrap_or("New session");
     // MAIN is made by its own root alone: never by another root, nor placed on one from here
     if is_main_title(title) && (body["report_to"].is_object() || body["root"].as_str().is_some_and(|r| !r.is_empty())) {
-        return bad_request("[MAIN] is each computer's own — pick another title");
+        return bad_request("[MAIN] is each root's own — pick another title");
+    }
+    let mut agent_asked = body["agent"].as_str();
+    let mut model = body["model"].as_str().or(body["model"]["id"].as_str());
+    let mut engine = body["engine"].as_str().filter(|e| !e.is_empty());
+    // a session making a child over HTTP (a lead on a harness: `parentID` — the app's sheet never
+    // sends one) is a calling session like any: what it names is set aside, the role decides
+    let mut ignored = Vec::new();
+    if let Some(parent) = body["parentID"].as_str().filter(|p| !p.is_empty()) {
+        let role = agent_asked.map(profiles::Profiles::resolve).unwrap_or("build");
+        ignored = caller_engine_picks(parent, role, engine, model, agent_asked);
+        (engine, model, agent_asked) = (None, None, agent_asked.map(profiles::Profiles::resolve));
     }
     // the phone starts a session on another root (the roots sheet): made there, a proxy here
     if let Some(root) = body["root"].as_str().filter(|r| !r.is_empty() && *r != st.config.peers.me) {
         if body["report_to"].is_object() {
             return bad_request("a session another root asks for runs here (no root)");
         }
-        return match roots::create_remote(&st, root, title, body["agent"].as_str(), body["engine"].as_str().filter(|e| !e.is_empty())).await {
+        return match roots::create_remote(&st, root, title, agent_asked, engine).await {
             Ok(info) => Json(info).into_response(),
             Err(e) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": e }))).into_response(),
         };
     }
-    let model = body["model"].as_str().or(body["model"]["id"].as_str());
-    let engine = body["engine"].as_str().filter(|e| !e.is_empty());
     if let Some(e) = engine.filter(|e| profiles::engine_name(e).is_none()) {
         return bad_request(&format!("unknown engine {e:?} (root | claude | antigravity | opencode | codex)"));
     }
     if engine.is_some_and(|e| profiles::engine_name(e) != Some("root")) && is_main_title(title) {
         return bad_request("MAIN runs on the root");
     }
-    let mut info = new_session_on(&st, title, body["parentID"].as_str(), body["agent"].as_str(), engine, model, body["variant"].as_str());
+    if let Some(e) = start_glm_refusal(&st, title, agent_asked, engine, model) {
+        return bad_request(&e);
+    }
+    // RI: a session or another root asking for work whose role cannot run anywhere now gets a
+    // clear no, not a session paused for days (the owner's own start from the app is theirs)
+    let asked_by_session = body["parentID"].as_str().is_some_and(|p| !p.is_empty()) || body["report_to"]["root"].is_string();
+    if asked_by_session && engine.is_none() && !is_main_title(title) {
+        let role = match agent_asked.map(profiles::Profiles::resolve) {
+            Some(r) => r.to_string(),
+            None => st.config.profiles.read().unwrap().default_agent.clone(),
+        };
+        if let Some(why) = start_exhausted(&st, &role) {
+            return (StatusCode::CONFLICT, Json(json!({ "error": why }))).into_response();
+        }
+    }
+    let mut info = new_session_on(&st, title, body["parentID"].as_str(), agent_asked, engine, model, body["variant"].as_str());
     // deploy-rule pinning: a pinned session never falls back to another harness on quota
     if body["pinned"] == true {
         let id = info["id"].as_str().unwrap_or_default().to_string();
@@ -1084,6 +1504,9 @@ async fn create_session(State(st): State<AppState>, body: Option<Json<Value>>) -
         }) {
             return Json(i).into_response();
         }
+    }
+    if !ignored.is_empty() {
+        info["ignored"] = json!(ignored); // the answer only: what the caller named and was set aside
     }
     Json(info).into_response()
 }
@@ -1286,6 +1709,7 @@ async fn get_tree(State(st): State<AppState>) -> Json<Value> {
             json!({ "id": id, "title": s.info["title"], "parentID": s.info["parentID"], "agent": profile_name_of(&st, &s.info),
                 "engine": engine_word(engine_of(&st, &s.info)),
                 "model": s.info["model"], "card": s.info["card"], "archived": s.info["archived"] == true,
+                "runs": runs_view(&st, s, running.contains_key(id)),
                 "busy": running.contains_key(id), "depth": tree::depth(&sessions, id),
                 "inbox": s.inbox.iter().filter(|e| e["delivered"] != true).count(),
                 "updated": s.info["time"]["updated"] })
@@ -1318,9 +1742,43 @@ async fn close_session(State(st): State<AppState>, Path(id): Path<String>, body:
     }
 }
 
+/// A turn posted as test traffic (`post_message`): its parts carry `test`.
+fn parts_are_test(parts: &Value) -> bool {
+    parts.as_array().is_some_and(|ps| ps.iter().any(|p| p["test"] == true))
+}
+
+/// A stored message of test traffic: the turn, or the reply to it.
+fn is_test_traffic(m: &Value) -> bool {
+    m["info"]["meta"]["test"] == true
+}
+
+/// The line that opens the owner's own words in a turn that also carries inbox reports: what
+/// follows it is his message, verbatim, and the last thing in the turn.
+pub(crate) const USER_MESSAGE_LINE: &str = "[the user's message]";
+
 /// A woken manager's "nothing worth saying" reply.
 fn is_quiet(text: &str) -> bool {
     text.trim().trim_matches(|c: char| c == '.' || c == '*').eq_ignore_ascii_case("(quiet)")
+}
+
+/// A finished reply that is only "(quiet)" stays out of the owner's transcript (`meta.internal`),
+/// whatever turn it answers: an auto wake, and also a session's report forwarded with `meta.from`
+/// and no `meta.auto` (12-08 14:00: two "(quiet)" bubbles on the phone's MAIN). `autoReply` is
+/// not added here: an owner-side fold (`collapse_stale_owner`) keeps "=> (quiet)" in its digest.
+fn stamp_quiet(msg: &mut Value) {
+    if is_quiet(&message_text(msg)) {
+        msg["info"]["meta"]["internal"] = json!(true);
+    }
+}
+
+/// At most `max` bytes of `s`, cut on a character boundary (a plain `&s[..max]` panics inside a
+/// multi-byte character: the "error: …" LAT line did, 2× on the live brain.log).
+fn head_bytes(s: &str, max: usize) -> &str {
+    let mut n = s.len().min(max);
+    while !s.is_char_boundary(n) {
+        n -= 1;
+    }
+    &s[..n]
 }
 
 /// "(quiet)" is a whole reply or nothing: a marker beside a real answer (its own line, or tacked
@@ -1332,7 +1790,9 @@ fn strip_quiet_marker(text: &str) -> String {
     let mut out: Vec<&str> = text.lines().filter(|l| !is_quiet(l)).collect();
     if let Some(last) = out.last_mut() {
         let t = last.trim_end();
-        if t.len() > 7 && t[t.len() - 7..].eq_ignore_ascii_case("(quiet)") {
+        // a byte cut 7 from the end may fall inside a character ("…– hello": 10 panics on the live
+        // brain.log, 11-2x → 12-02); "(quiet)" is ASCII, so a tail that is not on a boundary is not it
+        if t.len() > 7 && t.is_char_boundary(t.len() - 7) && t[t.len() - 7..].eq_ignore_ascii_case("(quiet)") {
             *last = t[..t.len() - 7].trim_end();
         }
     }
@@ -1539,19 +1999,7 @@ fn resume_interrupted(st: &AppState, cuts: &[(String, Vec<String>)]) -> Vec<Stri
                     plan.second = true;
                     continue;
                 }
-                let parts: Vec<Value> = m["parts"]
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|p| p["type"] == "text" || (p["type"] == "file" && p["url"].is_string()))
-                    .map(|mut p| {
-                        if let Some(o) = p.as_object_mut() {
-                            o.remove("internal");
-                        }
-                        p
-                    })
-                    .collect();
+                let parts = resendable_parts(m);
                 if !parts.is_empty() {
                     plan.resend.push((parts, id.to_string(), meta["from"].clone(), meta["origin"].as_str().map(String::from), meta["internal"] == true));
                 }
@@ -1579,42 +2027,14 @@ fn resume_interrupted(st: &AppState, cuts: &[(String, Vec<String>)]) -> Vec<Stri
                 }
             });
         }
-        // 2. real messages, once, from the same sender
+        // 2. real messages, once, from the same sender (`meta.resent_of` keeps the second-cut rule)
         let mut sent = 0;
-        for (mut parts, pid, from, origin, internal) in plan.resend {
-            // the prefix rides the FIRST text part; `meta.resent_of` keeps the second-cut rule
-            if let Some(p) = parts.iter_mut().find(|p| p["type"] == "text") {
-                let t = p["text"].as_str().unwrap_or_default();
-                if !t.starts_with(resent_marker()) {
-                    p["text"] = json!(format!("{}{}", resent_marker(), t));
-                }
-            }
-            let turn = Turn {
-                parts,
-                modality: None,
-                auto_turn: false,
-                internal,
-                // the same sender and the same report target as the message it copies
-                origin: origin.filter(|o| st.sessions.lock().unwrap().contains_key(o)),
-                completes: None,
-                from: from.is_object().then_some(from),
-                digest_hint: None,
-            };
-            match submit(st, sid, turn) {
-                Ok((msg, _, _)) => {
-                    let mid = msg["info"]["id"].as_str().unwrap_or_default().to_string();
-                    with_session(st, sid, |s| {
-                        if let Some(m) = s.messages.iter_mut().rev().find(|m| m["info"]["id"].as_str() == Some(mid.as_str())) {
-                            m["info"]["meta"]["resent_of"] = json!(pid);
-                        }
-                        if s.info["card"]["status"].is_string() && !is_main_title(s.info["title"].as_str().unwrap_or_default()) {
-                            s.info["card"]["status"] = json!("working");
-                        }
-                    });
-                    sent += 1;
-                    eprintln!("RESTART-RESEND {sid}: sent {pid} again once");
-                }
-                Err(_) => eprintln!("RESTART-RESEND {sid}: session gone, dropped"),
+        for (parts, pid, from, origin, internal) in plan.resend {
+            if send_again(st, sid, parts, &pid, from, origin, internal, resent_marker(), "resent_of") {
+                sent += 1;
+                eprintln!("RESTART-RESEND {sid}: sent {pid} again once");
+            } else {
+                eprintln!("RESTART-RESEND {sid}: session gone, dropped");
             }
         }
         // 3. one fresh wake from the inbox as it is now — when there is something in it to say
@@ -1656,6 +2076,160 @@ fn resume_interrupted(st: &AppState, cuts: &[(String, Vec<String>)]) -> Vec<Stri
         }
     }
     handled
+}
+
+/// What of a stored message goes out again: its text and its files (by url), not internal marks.
+fn resendable_parts(m: &Value) -> Vec<Value> {
+    m["parts"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|p| p["type"] == "text" || (p["type"] == "file" && p["url"].is_string()))
+        .map(|mut p| {
+            if let Some(o) = p.as_object_mut() {
+                o.remove("internal");
+            }
+            p
+        })
+        .collect()
+}
+
+/// Sends a stored message `pid` again into its own session, from the same sender and with the
+/// same report target, `marker` leading its first text part, `meta[key] = pid` on the copy; the
+/// card goes back to working. false = the session is gone.
+#[allow(clippy::too_many_arguments)]
+fn send_again(st: &AppState, sid: &str, mut parts: Vec<Value>, pid: &str, from: Value, origin: Option<String>, internal: bool, marker: &str, key: &str) -> bool {
+    if let Some(p) = parts.iter_mut().find(|p| p["type"] == "text") {
+        let t = p["text"].as_str().unwrap_or_default();
+        if !t.starts_with(marker) {
+            p["text"] = json!(format!("{marker}{t}"));
+        }
+    }
+    let turn = Turn {
+        parts,
+        modality: None,
+        auto_turn: false,
+        internal,
+        origin: origin.filter(|o| st.sessions.lock().unwrap().contains_key(o)),
+        completes: None,
+        from: from.is_object().then_some(from),
+        digest_hint: None,
+    };
+    let Ok((msg, _, _)) = submit(st, sid, turn) else { return false };
+    let mid = msg["info"]["id"].as_str().unwrap_or_default().to_string();
+    with_session(st, sid, |s| {
+        if let Some(m) = s.messages.iter_mut().rev().find(|m| m["info"]["id"].as_str() == Some(mid.as_str())) {
+            m["info"]["meta"][key] = json!(pid);
+        }
+        if s.info["card"]["status"].is_string() && !is_main_title(s.info["title"].as_str().unwrap_or_default()) {
+            s.info["card"]["status"] = json!("working");
+        }
+    });
+    true
+}
+
+fn resumed_marker() -> &'static str {
+    "[sent again after the quota reset] "
+}
+
+/// RJ (eval 12-06): a turn paused for a quota reset (`wait_for_reset` with nobody waiting on it: a
+/// sub-session's, an automatic one) runs again at that reset, by itself. Its pause line says so,
+/// its card reads "held (quota) until …", and its manager was told that time; on 12-05 MAIN
+/// promised the owner a 21:50 restart five times and nothing ran, because nothing re-ran a paused
+/// turn. The pause and the messages it held are on the session (`info.paused.turns`, persisted),
+/// so neither the turn's end nor a brain restart in between loses them: the once-a-minute re-check
+/// takes them up after the reset.
+/// - The pause is taken once, whatever comes of its turns; a turn that pauses again makes a new one.
+/// - A real message goes out again once (`meta.resumed_of`), from the same sender.
+/// - A paused wake is never sent again as its old text: the reports it carried go back in the
+///   inbox while they still hold, and a wake is built from the inbox as it is then (as after a
+///   restart: `tree::refile_cut_wake`).
+/// - Left alone: a message answered since, retired, or in a closed session; a pause from before
+///   the turns were recorded (nothing to send); a session with a run in flight (next minute).
+/// - Not while a drain holds new turns (a deploy): the pause stays on disk for the next process.
+/// Returns the sessions taken up.
+fn resume_paused(st: &AppState) -> Vec<String> {
+    if is_draining(st) {
+        return Vec::new();
+    }
+    let now = now_ms();
+    let due: Vec<String> = {
+        let sessions = st.sessions.lock().unwrap();
+        let running = st.running.lock().unwrap();
+        sessions
+            .iter()
+            .filter(|(id, s)| {
+                !running.contains_key(id.as_str())
+                    && s.info["paused"]["until"].as_u64().is_some_and(|t| t <= now)
+                    && s.info["paused"]["turns"].as_array().is_some_and(|t| !t.is_empty())
+            })
+            .map(|(id, _)| id.clone())
+            .collect()
+    };
+    let mut taken = Vec::new();
+    for sid in due {
+        let took = with_session(st, &sid, |s| {
+            let turns: Vec<String> = s.info["paused"]["turns"].as_array().map(|t| t.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
+            if let Some(o) = s.info.as_object_mut() {
+                o.remove("paused");
+            }
+            (turns, s.info["archived"] == true)
+        });
+        let Some((turns, archived)) = took else { continue };
+        if archived {
+            eprintln!("PAUSE-RESUME {sid}: closed since its pause — nothing sent");
+            continue;
+        }
+        type Resend = (Vec<Value>, String, Value, Option<String>, bool);
+        let (resend, wakes): (Vec<Resend>, Vec<Value>) = {
+            let sessions = st.sessions.lock().unwrap();
+            let Some(s) = sessions.get(&sid) else { continue };
+            let ms = &s.messages;
+            let (mut resend, mut wakes) = (Vec::new(), Vec::new());
+            for tid in &turns {
+                let Some(m) = ms.iter().find(|m| m["info"]["id"].as_str() == Some(tid.as_str())) else { continue };
+                let meta = &m["info"]["meta"];
+                let answered = ms.iter().any(|r| {
+                    r["info"]["role"] == "assistant" && r["info"]["parentID"].as_str() == Some(tid.as_str()) && r["info"]["time"]["completed"].is_number() && r["info"]["error"].is_null()
+                });
+                let again = ms.iter().any(|x| x["info"]["meta"]["resumed_of"].as_str() == Some(tid.as_str()));
+                if answered || again || !meta["retired"].is_null() {
+                    continue;
+                }
+                if meta["auto"] == true {
+                    if is_wake(m) {
+                        wakes.push(m.clone());
+                    }
+                    continue;
+                }
+                let parts = resendable_parts(m);
+                if !parts.is_empty() {
+                    resend.push((parts, tid.clone(), meta["from"].clone(), meta["origin"].as_str().map(String::from), meta["internal"] == true));
+                }
+            }
+            (resend, wakes)
+        };
+        let mut sent = 0;
+        for (parts, pid, from, origin, internal) in resend {
+            if send_again(st, &sid, parts, &pid, from, origin, internal, resumed_marker(), "resumed_of") {
+                sent += 1;
+            }
+        }
+        let mut back = 0;
+        for w in &wakes {
+            back += tree::refile_cut_wake(st, &sid, w);
+        }
+        let pending = !wakes.is_empty() && st.sessions.lock().unwrap().get(&sid).is_some_and(|s| s.inbox.iter().any(|e| e["delivered"] != true));
+        if pending {
+            tree::schedule_wake(st, &sid, st.config.tree.wake_debounce_ms);
+        }
+        eprintln!("PAUSE-RESUME {sid}: its reset passed — {sent} message(s) sent again, {} paused wake(s): {back} report(s) back in the inbox{}", wakes.len(), if pending { ", woken" } else { "" });
+        if sent > 0 || pending {
+            taken.push(sid);
+        }
+    }
+    taken
 }
 
 /// `GET /session/{id}/context` (G1) — what this session's model was last sent, or what the next
@@ -1901,17 +2475,20 @@ fn owner_at(s: &Session) -> u64 {
 
 /// `GET /session` — the owner's newest message first (`time.user`, see `owner_at`).
 async fn list_sessions(State(st): State<AppState>) -> Json<Value> {
-    let mut infos: Vec<Value> = st
-        .sessions
-        .lock()
-        .unwrap()
-        .values()
-        .map(|s| {
-            let mut i = s.info.clone();
-            i["time"]["user"] = json!(owner_at(s));
-            i
-        })
-        .collect();
+    let mut infos: Vec<Value> = {
+        let sessions = st.sessions.lock().unwrap();
+        let running = st.running.lock().unwrap();
+        sessions
+            .iter()
+            .map(|(id, s)| {
+                let mut i = s.info.clone();
+                i["time"]["user"] = json!(owner_at(s));
+                // what runs it, as every view says it (`runs_view`)
+                i["runs"] = runs_view(&st, s, running.contains_key(id));
+                i
+            })
+            .collect()
+    };
     infos.sort_by_key(|i| std::cmp::Reverse(i["time"]["user"].as_u64().unwrap_or(0)));
     infos.iter_mut().for_each(|i| with_agent(&st, i));
     Json(Value::Array(infos))
@@ -1932,7 +2509,15 @@ fn with_agent(st: &AppState, info: &mut Value) {
 }
 
 async fn get_session(State(st): State<AppState>, Path(id): Path<String>) -> Response {
-    let info = st.sessions.lock().unwrap().get(&id).map(|s| s.info.clone());
+    let info = {
+        let sessions = st.sessions.lock().unwrap();
+        let busy = st.running.lock().unwrap().contains_key(&id);
+        sessions.get(&id).map(|s| {
+            let mut i = s.info.clone();
+            i["runs"] = runs_view(&st, s, busy);
+            i
+        })
+    };
     match info {
         Some(mut i) => {
             // a proxy: the agent and model are what that root runs (this copy can lag a switch)
@@ -2075,6 +2660,12 @@ async fn list_messages(
     }
 }
 
+/// How long a turn gets to answer an abort before its task is cut (YGG_ABORT_GRACE_MS, default 5 s).
+fn abort_grace() -> std::time::Duration {
+    let ms = std::env::var("YGG_ABORT_GRACE_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(if cfg!(test) { 300 } else { 5000 });
+    std::time::Duration::from_millis(ms)
+}
+
 /// `POST /session/:id/abort` — like opencode: returns `true` if a reply was in flight. A proxy's
 /// turn followed here is stopped there through its handle (relay.rs); otherwise the other root
 /// is asked directly.
@@ -2086,6 +2677,18 @@ async fn abort_session(State(st): State<AppState>, Path(id): Path<String>) -> Re
     match handle {
         Some(n) => {
             n.notify_one();
+            // a turn stuck outside its cancel point never answers the notify: after the grace the
+            // task itself is cut and the crash cleanup ends the run
+            let (st2, id2) = (st.clone(), id.clone());
+            tokio::spawn(async move {
+                tokio::time::sleep(abort_grace()).await;
+                let task = st2.turn_tasks.lock().unwrap_or_else(|e| e.into_inner()).get(&id2).cloned();
+                if let Some((c, h)) = task.filter(|(c, _)| Arc::ptr_eq(c, &n)) {
+                    let _ = c;
+                    eprintln!("ABORT: session {id2} did not stop within the grace — cutting its turn task");
+                    h.abort();
+                }
+            });
             Json(true).into_response()
         }
         None => match peers::remote_of(&st, &id) {
@@ -2162,6 +2765,13 @@ async fn switch_model(State(st): State<AppState>, Path(id): Path<String>, Json(b
     let (Some(mid), Some(pid)) = (body["model"]["id"].as_str(), body["model"]["providerID"].as_str()) else {
         return bad_request("model needs id + providerID");
     };
+    {
+        let info = st.sessions.lock().unwrap().get(&id).map(|s| s.info.clone()).unwrap_or(Value::Null);
+        let role = profile_of(&st, &info).name;
+        if root_barred_for_role(&st, &role) && (engine_of(&st, &info).is_none() || is_glm(mid)) {
+            return bad_request(&glm_refusal(&role, &format!("model {mid}")));
+        }
+    }
     // a session on a harness picks from that harness's models (providerID = the harness)
     if matches!(pid, "claude" | "opencode" | "codex" | "antigravity") {
         let info = st.sessions.lock().unwrap().get(&id).map(|s| s.info.clone());
@@ -2238,7 +2848,7 @@ async fn switch_agent(State(st): State<AppState>, Path(id): Path<String>, Json(b
     let Some(name) = body["agent"].as_str() else { return bad_request("agent required") };
     let main = st.sessions.lock().unwrap().get(&id).is_some_and(|s| is_main_title(s.info["title"].as_str().unwrap_or_default()));
     if name == "coordinator" && !main {
-        return bad_request("the coordinator is MAIN's alone — pick lead, build, fix, review, research or marketer");
+        return bad_request("the coordinator is MAIN's alone — pick lead, integrator, build, fix, review, research or marketer");
     }
     if main && name != "coordinator" {
         return bad_request("MAIN is the coordinator — it routes work to sessions; give the work to a session with this role instead");
@@ -2257,6 +2867,11 @@ async fn switch_agent(State(st): State<AppState>, Path(id): Path<String>, Json(b
     let on = engine_of(&st, &info);
     let home = target.harness.as_deref().and_then(harness::Kind::parse) == on;
     let stamp = (home && profiles::legacy_engine(name).is_none()).then(|| agent_model_stamp(&st, &target)).filter(|_| target.model.is_some() || (on.is_none() && target.variant.is_some()));
+    if let Some(m) = stamp.as_ref().and_then(|m| m["id"].as_str()) {
+        if root_barred_for_role(&st, &target.name) && (on.is_none() || is_glm(m)) {
+            return bad_request(&glm_refusal(&target.name, &format!("its default model {m}")));
+        }
+    }
     match with_session(&st, &id, |s| {
         s.info["agent"] = json!(target.name);
         if let Some(o) = s.info.as_object_mut() {
@@ -2294,6 +2909,15 @@ async fn switch_engine(State(st): State<AppState>, Path(id): Path<String>, Json(
     }
 }
 
+/// A session start that names the root (with glm, or no model = glm) for a non-coordinator role.
+pub(crate) fn start_glm_refusal(st: &AppState, title: &str, agent: Option<&str>, engine: Option<&str>, _model: Option<&str>) -> Option<String> {
+    if is_main_title(title) || agent == Some("coordinator") || engine.and_then(profiles::engine_name) != Some("root") {
+        return None;
+    }
+    let role = agent.filter(|a| crate::agent(st, a).is_some()).unwrap_or("build");
+    root_barred_for_role(st, role).then(|| glm_refusal(role, "engine=root"))
+}
+
 /// Moves a session onto `engine` (see `switch_engine`); `Err` = the refusal to answer.
 fn set_engine(st: &AppState, id: &str, engine: &str, model: Option<&str>) -> Result<Value, Response> {
     let Some(name) = profiles::engine_name(engine) else {
@@ -2317,7 +2941,10 @@ fn set_engine(st: &AppState, id: &str, engine: &str, model: Option<&str>) -> Res
         }
     }
     let role = profile_of(st, &info);
-    let model_id = engine_model(st, Some(&role), kind, model);
+    let model_id = engine_model(st, Some(&role), kind, model, true);
+    if kind.is_none() && root_barred_for_role(st, &role.name) {
+        return Err(bad_request(&glm_refusal(&role.name, &format!("moving to the root ({model_id})"))));
+    }
     with_session(st, id, |s| {
         if let Some(o) = s.info.as_object_mut() {
             // manual engine switch sets a new home engine — never let restore_home revert it
@@ -2369,8 +2996,20 @@ fn engine_label(name: &str) -> &'static str {
     profiles::ENGINES.iter().find(|(n, _, _)| *n == name).map_or("that engine", |(_, l, _)| l)
 }
 
+/// Can this host run `engine`: the root always (it is this brain), a harness when its program is
+/// installed here. 12-08, the owner's screenshot: loki (a Pi with none of the four programs) offered
+/// Claude Code and Antigravity in its "runs on" — an engine this root cannot start is not offered.
+fn engine_installed(engine: &str) -> bool {
+    match engine {
+        "root" => true,
+        "antigravity" => on_path("agy"),
+        other => on_path(other),
+    }
+}
+
+/// The engines this root offers, in the pickers' order: the root, then each harness installed here.
 pub(crate) fn engines_json(st: &AppState) -> Value {
-    Value::Array(profiles::ENGINES.iter().map(|(n, _, _)| engine_row(st, n)).collect())
+    Value::Array(profiles::ENGINES.iter().filter(|(n, _, _)| engine_installed(n)).map(|(n, _, _)| engine_row(st, n)).collect())
 }
 
 /// `GET /engine` — the engines a session can run on, each with its default model and its choices
@@ -2477,8 +3116,10 @@ async fn get_agent(State(st): State<AppState>, Path(name): Path<String>) -> Resp
             // preamble, the AGENTS.md chain, then the role (+ the intent section); a lite model, if
             // this root serves one, reads the short role
             let prof = agent(&st, &name).expect("detail implies the agent");
+            // the engine its sessions start on (what the page shows), not only the one it names
+            let home = st.config.profiles.read().unwrap().home_harness(&prof);
             let shared = shared_prompt(&st);
-            d["system"] = json!(match &prof.harness {
+            d["system"] = json!(match &home {
                 None => ["full", "lite"]
                     .iter()
                     .filter_map(|t| {
@@ -2504,8 +3145,9 @@ async fn get_agent(State(st): State<AppState>, Path(name): Path<String>) -> Resp
             d["model_labels"] = json!(st.harness_labels.lock().unwrap().clone());
             // what the chain resolves to on this root for a session on the role's own engine
             // (an automatic chain's one entry; a root model this root lacks → its best one)
-            let own = prof.harness.as_deref().and_then(harness::Kind::parse);
-            let from = Target { engine: own, model: match own { None => prof.model.clone().filter(|m| root_serves(&st, m)).unwrap_or_else(|| st.config.model.clone()), Some(k) => harness_model_or_default(&st, k, prof.model.as_deref()) }, variant: None };
+            let own = home.as_deref().and_then(harness::Kind::parse);
+            let own_model = if prof.harness.is_none() && own.is_some() { None } else { prof.model.as_deref() };
+            let from = Target { engine: own, model: match own { None => prof.model.clone().filter(|m| root_serves(&st, m)).unwrap_or_else(|| st.config.model.clone()), Some(k) => harness_model_or_default(&st, k, own_model) }, variant: None };
             d["fallback_effective"] = json!(if is_pinned_for_fallback(&json!({}), &prof) { Vec::new() } else { effective_chain(&st, &prof, &from).iter().map(Target::show).collect::<Vec<_>>() });
             Json(d).into_response()
         }
@@ -2516,8 +3158,13 @@ async fn get_agent(State(st): State<AppState>, Path(name): Path<String>) -> Resp
 /// `PUT /agent/:name` — create or edit (partial body); answers the new detail.
 pub(crate) async fn put_agent(State(st): State<AppState>, Path(name): Path<String>, Json(body): Json<Value>) -> Response {
     if let Some(m) = body["model"].as_str().filter(|m| !m.is_empty()) {
+        // the engine the role runs on (a root role: the root's models), a new role's Claude Code
         let harness = body["harness"].as_str().map(String::from).unwrap_or_else(|| {
-            agent(&st, &name).and_then(|a| a.harness).unwrap_or_else(|| "root".into())
+            let ps = st.config.profiles.read().unwrap();
+            match ps.get(&name) {
+                Some(p) => ps.home_harness(p).unwrap_or_else(|| "root".into()),
+                None => if name == "coordinator" { "root" } else { "claude" }.into(),
+            }
         });
         let offered = models_for(&st, &harness);
         // a harness whose list is only "default" (not logged in, list not read) takes any id
@@ -2552,6 +3199,15 @@ pub(crate) async fn put_agent(State(st): State<AppState>, Path(name): Path<Strin
         }
         Err(e) => bad_request(&e),
     }
+}
+
+/// Claude Code's models, by its own aliases.
+const CLAUDE_MODELS: &[&str] = &["fable", "opus", "sonnet", "haiku"];
+
+/// Is `bin` an executable file in one of PATH's folders (an engine's program installed here)?
+fn on_path(bin: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| std::fs::metadata(d.join(bin)).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)))
 }
 
 /// The models an agent on `harness` can use (root = what this upstream serves).
@@ -2692,7 +3348,18 @@ async fn post_message(
         if body.internal {
             meta["internal"] = json!(true);
         }
-        with_session(&st, &id, |s| s.info["card"]["status"] = json!("working"));
+        // RQ: the other root sees only the key its relay mints; the owner's mark rides explicitly
+        if body.meta.as_ref().and_then(|m| sender_of(&m["from"])).is_none() && owner_marked(body.meta.as_ref(), body.modality.as_deref(), peers::from_peer(&headers)) {
+            meta["person"] = json!("owner");
+        }
+        // C4 (root switch by voice): a message to another root's MAIN whose root does not answer
+        // is refused before anything is forwarded, and says so (the voice agent turns it into
+        // "Thor stopped answering; that was not sent")
+        let root_main = st.sessions.lock().unwrap().get(&id).is_some_and(roots::is_root_main);
+        if root_main && !roots::answers_now(&st, &root, root_probe_ms()).await {
+            return switch::root_unreachable(&root);
+        }
+        with_session(&st, &id, |s| tree::mark_working(&mut s.info));
         let wants = if is_async { relay::Wants::Async } else if want_sse { relay::Wants::Sse } else { relay::Wants::Plain };
         return match relay::forward(&st, &id, &root, &rid, parts, body.modality, meta, wants).await {
             Ok(f) if is_async => Json(json!({ "turn_id": f.turn_id, "origin": Value::Null, "sessionID": id, "status": "queued" })).into_response(),
@@ -2703,7 +3370,12 @@ async fn post_message(
                 Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "the session was removed" }))).into_response(),
             },
             Ok(_) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "no answer channel" }))).into_response(),
-            Err(e) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": e }))).into_response(),
+            // every try was refused before it was sent: the same refusal as above
+            Err(e) if root_main && e.not_sent => switch::root_unreachable(&root),
+            // it may have reached that root (a reply lost, a timeout): today's answer; `sent`
+            // unknown (null) on another root's MAIN
+            Err(e) if root_main => (StatusCode::BAD_GATEWAY, Json(json!({ "error": e.msg, "sent": Value::Null }))).into_response(),
+            Err(e) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": e.msg }))).into_response(),
         };
     }
     // a turn another root forwarded carries a key: sent twice (its answer got lost on the line),
@@ -2731,7 +3403,17 @@ async fn post_message(
         return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({ "draining": true, "retry_after": 5 }))).into_response();
     }
     let auto_turn = body.meta.as_ref().is_some_and(|m| m["auto"] == true);
-    let internal = body.internal
+    // eval 12-09 SD: test traffic (a rig, a live check) says so — `meta.test` or the `x-ygg-test`
+    // header. It is stored `meta.test` + `meta.internal`: never in the owner's chat, never in what
+    // the model reads on a later turn, and no person looking in.
+    let test_turn = body.meta.as_ref().is_some_and(|m| m["test"] == true) || headers.contains_key("x-ygg-test");
+    if test_turn {
+        for p in parts.iter_mut() {
+            p["test"] = json!(true);
+        }
+    }
+    let internal = test_turn
+        || body.internal
         || body.meta.as_ref().is_some_and(|m| m["internal"] == true)
         || parts.iter().any(|p| p["internal"] == true);
     // root-coord: automation posting to the door (watcher landings, lane verdict requests)
@@ -2760,20 +3442,32 @@ async fn post_message(
         tree::external_report(&st, &id, &text);
         return Json(stub).into_response();
     }
+    // the owner's own message (or the door's, posted here): a person looked in (tree wake budget)
+    let marked = owner_marked(body.meta.as_ref(), body.modality.as_deref(), peers::from_peer(&headers));
     // a session on another root speaking (peers::send): its sender rides `meta.from`
-    let from = body.meta.as_ref().and_then(|m| sender_of(&m["from"]));
+    let mut from = body.meta.as_ref().and_then(|m| sender_of(&m["from"]));
+    // …and one that posts straight through the root link with no sender is still not the owner
+    // (12-08 16:31: thor's build session POSTed an ASK to MAIN with the root's peer token and no
+    // meta — stored without a sender, the phone showed it as "(you)"): it names the root it came in from
+    if from.is_none() && !auto_turn && !marked && peers::from_peer(&headers) {
+        from = Some(bare_peer_sender(&st, &headers));
+    }
     // an approval never arrives second-hand from another root either (the sender's check, again here)
     if from.as_ref().is_some_and(|f| f["root"].is_string()) {
         let text = parts.iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n");
-        if tree::relays_approval(&text) {
+        if tree::relays_approval_from_peer(&text) {
             return (StatusCode::FORBIDDEN, Json(json!({ "error": tree::RELAY_REFUSED }))).into_response();
         }
     }
+    let person = if auto_turn || internal { None } else { tree::person_looking_in(&st, from.as_ref(), marked) };
     let turn = Turn { parts, modality: body.modality, auto_turn, internal, origin: origin.clone(), completes: None, from, digest_hint: None };
     let (user_msg, rx, done_rx) = match submit(&st, &id, turn) {
         Ok(t) => t,
         Err(r) => return r,
     };
+    if let Some(by) = person {
+        tree::refill_wakes(&st, &id, by);
+    }
     if let Some(k) = key {
         // not part of what the model reads (cache law holds)
         let mid = user_msg["info"]["id"].clone();
@@ -2797,6 +3491,22 @@ async fn post_message(
         Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))).into_response(),
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "run task died" }))).into_response(),
     }
+}
+
+/// RQ (eval 12-07): the door's mark on a message the owner sent. The app tags every send it makes
+/// for the owner with its send key (`meta.key`: the session page, fix-it, its queue), the voice
+/// agent's hands-free speech rides as `modality: voice`, and a root that relays the owner's
+/// message says so (`meta.person: "owner"`, added in `post_message`'s proxy branch). A bare post —
+/// a session's self-wake timer (`…/message?async=1&origin=none`, no meta), a script, a watcher —
+/// carries none of them: the 00:01 fix took those for the owner, and a lead with a timer refilled
+/// its own wake budget (12 times overnight). A call from another root (`peers::from_peer`) carries
+/// a key its relay minted for every post, so there only `meta.person` counts.
+fn owner_marked(meta: Option<&Value>, modality: Option<&str>, from_peer: bool) -> bool {
+    let m = meta.unwrap_or(&Value::Null);
+    if m["person"] == "owner" {
+        return true;
+    }
+    !from_peer && (m["key"].as_str().is_some_and(|k| !k.is_empty() && k.len() <= 64) || modality == Some("voice"))
 }
 
 /// The async callback target: an explicit origin must exist and differ from the target;
@@ -2842,6 +3552,23 @@ type Submitted = (Value, mpsc::Receiver<Event>, oneshot::Receiver<Result<Value, 
 pub(crate) fn sender_here(st: &AppState, sid: &str) -> Value {
     let title = st.sessions.lock().unwrap().get(sid).map(|s| s.info["title"].as_str().unwrap_or_default().to_string()).unwrap_or_default();
     json!({ "session": sid, "title": title })
+}
+
+/// The sender of a post another root made with no `meta.from` (a script or a session's own curl
+/// through the root link, not `peers::send`): the root whose tunnel it came in — the door's word
+/// (`x-ygg-from`, never the caller's claim; a joined root's doors call home `local`, named here by
+/// home's id) — and no session, since none was named. Stored as `meta.from`, it keeps the turn out
+/// of the owner's words everywhere a sender does: the model's `[from session …]` header, the owner
+/// inbox it does not deliver, the phone's "(you)".
+fn bare_peer_sender(st: &AppState, headers: &HeaderMap) -> Value {
+    let p = &st.config.peers;
+    let door = headers.get("x-ygg-from").and_then(|v| v.to_str().ok()).filter(|s| peers::valid_id(s));
+    let root = match door {
+        Some(d) if p.is_home(d) => p.home.clone().unwrap_or_else(|| d.to_string()),
+        Some(d) => d.to_string(),
+        None => "another-root".to_string(),
+    };
+    json!({ "session": "", "title": "a session", "root": root })
 }
 
 /// A sender as another root states it: only short strings, only these keys.
@@ -2907,6 +3634,10 @@ fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
     if internal {
         user_msg["info"]["meta"]["internal"] = json!(true);
     }
+    if parts_are_test(&user_msg["parts"]) {
+        user_msg["info"]["meta"]["test"] = json!(true);
+        user_msg["info"]["meta"]["internal"] = json!(true);
+    }
     if let Some(o) = &origin {
         user_msg["info"]["meta"]["origin"] = json!(o);
     }
@@ -2929,6 +3660,10 @@ fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
         let lines = tree::owner_inbox_lines(st, id);
         if !lines.is_empty() {
             user_msg["info"]["meta"]["inbox_lines"] = json!(lines);
+            // the owner's words come last under their own line (eval 12-09 SE): reports that landed
+            // a second before his 8 words were taken for his message. Only turns stored from now
+            // on carry the line — older turns keep their bytes (cache law).
+            user_msg["info"]["meta"]["inbox_marked"] = json!(true);
         }
     }
     let stored = with_session(st, id, |s| {
@@ -2959,6 +3694,8 @@ fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
     }
 
     let enqueued = std::time::Instant::now(); // LAT queue_ms: enqueue → run slot
+    // RE: its place in the order — a close made after this point drops it (tree::closed_since)
+    let queued_mark = tree::queue_mark();
     let gate = st.run_locks.lock().unwrap().entry(id.to_string()).or_default().clone();
     let ticket = gate.ticket(auto_turn);
     let (tx, rx) = mpsc::channel::<Event>(64);
@@ -2966,10 +3703,18 @@ fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
     let (st, id, turn_id) = (st.clone(), id.to_string(), user_msg["info"]["id"].as_str().unwrap_or_default().to_string());
     tokio::spawn(async move {
         let result = match gate.admit(&ticket).await {
+            // RE (eval 12-05): the session was closed while this waited — a cancel aborted the run
+            // ahead of it, and an order given before the close must not run after it
+            gate::Admit::Go(mut permit) if tree::closed_since(&id, queued_mark) => {
+                let result: Result<Value, String> = Err(tree::DROPPED.into());
+                permit.finish(&result);
+                let _ = done_tx.send(result.clone());
+                result
+            }
             gate::Admit::Go(mut permit) => {
                 roots::start_turn(&st, &id, turn_hops);
                 let queue_ms = enqueued.elapsed().as_millis() as u64;
-                let result = run_turn(&st, &id, &tx, queue_ms, auto_turn, &turn_id).await;
+                let result = run_turn_guarded(&st, &id, &tx, queue_ms, auto_turn, &turn_id).await;
                 permit.finish(&result);
                 let _ = done_tx.send(result.clone());
                 // roll-up runs AFTER the reply, still inside the run slot (item 2)
@@ -2983,6 +3728,10 @@ fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
             }
         };
         drop(ticket);
+        if matches!(&result, Err(e) if e == tree::DROPPED) {
+            drop_queued_turn(&st, &id, &turn_id);
+            return; // closed on purpose: nobody is told about a turn that never ran
+        }
         // root-coord: a session under a manager reports into its inbox (digest + card + wake);
         // a plain async origin outside the tree keeps the 11-12 completion turn
         // the asker on another root always hears back; the session's own manager too (when another)
@@ -2999,6 +3748,7 @@ fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
         match (!targets.is_empty()).then_some(targets) {
             Some(targets) => tree::on_turn_end_to(&st, &id, targets, forced, result),
             None => {
+                card_async_end(&st, &id, &result);
                 if let Some(origin) = origin {
                     post_completion(&st, &origin, &id, &turn_id, &result);
                 }
@@ -3006,6 +3756,44 @@ fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
         }
     });
     Ok((user_msg, rx, done_rx))
+}
+
+/// RE: a message whose session was closed before it ran leaves the model's view for good (a
+/// session opened again by a later send must not take up the order the close cancelled), and a
+/// restart never sends it again (`resume_interrupted` skips retired messages).
+fn drop_queued_turn(st: &AppState, id: &str, turn_id: &str) {
+    eprintln!("TREE {id}: queued turn {turn_id} dropped — its session was closed before it ran");
+    let info = with_session(st, id, |s| {
+        if let Some(m) = s.messages.iter_mut().rev().find(|m| m["info"]["id"].as_str() == Some(turn_id)) {
+            m["info"]["meta"]["retired"] = json!(tree::DROPPED);
+            return Some(m["info"].clone());
+        }
+        None
+    })
+    .flatten();
+    if let Some(info) = info {
+        publish(st, "message.updated", json!({ "info": info }));
+    }
+}
+
+/// The end of a turn nobody manages is carded all the same: else the card stays {} and the
+/// session reads "idle" forever (12-02).
+fn card_async_end(st: &AppState, id: &str, result: &Result<Value, String>) {
+    let word = match async_status(result) {
+        "completed" => "done",
+        w => w,
+    };
+    let info = with_session(st, id, |s| {
+        if !s.info["card"].is_object() {
+            s.info["card"] = json!({});
+        }
+        s.info["card"]["status"] = json!(word);
+        s.info["card"]["updated"] = json!(now_ms());
+        s.info.clone()
+    });
+    if let Some(info) = info {
+        publish(st, "session.updated", json!({ "info": info }));
+    }
 }
 
 /// Terminal status of a finished turn: `completed` | `error` | `aborted` | `failed` (no reply).
@@ -3125,6 +3913,63 @@ fn mark_boot(data_dir: &std::path::Path) {
     let _ = std::fs::write(data_dir.join(".booted"), boot_id());
 }
 
+/// RN (eval 12-06): a build session's `yggdrasil --version` (twice, once from release.sh) booted a
+/// whole brain on the live folder its shell's env named: it closed the live brain's runs as its
+/// own cuts, resent them, rewrote `.booted` and swept the uploads in progress, then failed to bind.
+/// `--version` / `--help` answer (code 0); any other argument is refused (code 2); no argument
+/// boots (None). The text goes to stdout for 0, stderr otherwise.
+fn cli_flag(args: &[String]) -> Option<(i32, String)> {
+    let a = args.first()?;
+    Some(match a.as_str() {
+        "--version" | "-V" => (0, format!("yggdrasil {} ({}, {})", env!("CARGO_PKG_VERSION"), peers::BUILD_ID, env!("YGG_STAMP_DESCRIBE"))),
+        "--help" | "-h" => (
+            0,
+            "yggdrasil — the brain. No argument: serve on YGG_LISTEN with the data in YGG_DATA_DIR (one brain per folder).\n\
+             yggdrasil provider <list|check|status|use|fallback|add|remove>   the provider registry\n\
+             yggdrasil --version | --help"
+                .to_string(),
+        ),
+        other => (2, format!("yggdrasil: unknown argument {other:?} — nothing started (`yggdrasil --help`)")),
+    })
+}
+
+/// RN: one brain per data folder. An exclusive `flock` on `<data>/.lock`, taken before anything
+/// reads or writes the folder and held for the life of the process (the kernel lets go when it
+/// ends, however it ends; the file is opened close-on-exec, so no harness child keeps it). A
+/// second brain on a held folder stops with the holder's pid and address, having touched nothing.
+fn lock_data_dir(dir: &std::path::Path) -> Result<std::fs::File, String> {
+    use std::io::{Read, Seek, Write};
+    use std::os::fd::AsRawFd;
+    std::fs::create_dir_all(dir).map_err(|e| format!("YGG_DATA_DIR {}: {e}", dir.display()))?;
+    let path = dir.join(".lock");
+    let mut f = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    // SAFETY: flock(2) on a descriptor this process just opened
+    if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() != Some(libc::EWOULDBLOCK) {
+            return Err(format!("{}: cannot lock: {err}", path.display()));
+        }
+        let mut holder = String::new();
+        let _ = f.read_to_string(&mut holder);
+        let holder = holder.trim();
+        return Err(format!(
+            "another brain holds the data folder {} ({}) — this one did not start: two brains on one folder close and resend each other's turns, rewrite .booted and sweep the uploads in progress. Give it its own YGG_DATA_DIR.",
+            dir.display(),
+            if holder.is_empty() { "holder unknown" } else { holder }
+        ));
+    }
+    let _ = f.set_len(0);
+    let _ = f.seek(std::io::SeekFrom::Start(0));
+    let _ = write!(f, "pid {} on {}", std::process::id(), std::env::var("YGG_LISTEN").unwrap_or_else(|_| "127.0.0.1:4096".into()));
+    Ok(f)
+}
+
 /// Rebuilds the upstream conversation from stored messages. Assistant messages replay
 /// their steps: text, then the step's tool calls, then one `tool` message per result —
 /// a tool part closes a step, the next text part opens a new one. Unfinished tool parts
@@ -3177,6 +4022,11 @@ fn upstream_history(messages: &[Value]) -> Vec<Value> {
         if m["info"]["meta"]["inbox"] == true || m["info"]["meta"]["retired"].is_string() {
             continue;
         }
+        // test traffic (eval 12-09 SD) never reaches the model on a later turn; the turn being
+        // answered now (the newest user message) is the one exception — it has to run
+        if is_test_traffic(m) && (role == "assistant" || messages[i + 1..].iter().any(|n| n["info"]["role"] == "user" && !is_compaction(n))) {
+            continue;
+        }
         if role == "user" && !compaction {
             skip_reply = false;
             if let Some(d) = m["info"]["meta"]["digest"].as_str() {
@@ -3197,6 +4047,10 @@ fn upstream_history(messages: &[Value]) -> Vec<Value> {
                     let mut pre = String::from("[inbox since your last turn]\n");
                     for l in lines.iter().filter_map(|l| l.as_str()) {
                         pre.push_str(&format!("- {l}\n"));
+                    }
+                    if m["info"]["meta"]["inbox_marked"] == true {
+                        pre.push_str(USER_MESSAGE_LINE);
+                        pre.push('\n');
                     }
                     text = format!("{pre}{text}");
                 }
@@ -3283,7 +4137,27 @@ fn upstream_history(messages: &[Value]) -> Vec<Value> {
         }
         flush(&mut out, &mut text, &mut calls, &mut results);
     }
+    lead_with_user(&mut out, &messages[start..]);
     out
+}
+
+/// What stands ahead of a history that starts with the session's own words: a MAIN whose first
+/// message is the line it said at a switch (C3). A strict upstream refuses a conversation whose
+/// first message is not the user's (the mock's "messages: first message must use the user role";
+/// z.ai lets it pass). Never stored: a pure function of the history, so its bytes never change.
+pub(crate) const SWITCH_LEAD: &str = "(the owner switched here)";
+const CONTINUED_LEAD: &str = "(continued)";
+
+/// Puts a minimal user turn ahead of a history whose first turn (after any system text) is the
+/// model's own: `SWITCH_LEAD` when that turn is a switch line, `CONTINUED_LEAD` otherwise.
+fn lead_with_user(out: &mut Vec<Value>, stored: &[Value]) {
+    let Some(at) = out.iter().position(|m| m["role"] != "system") else { return };
+    if out[at]["role"] == "user" {
+        return;
+    }
+    let first = stored.iter().find(|m| m["info"]["meta"]["inbox"] != true && m["info"]["meta"]["retired"].is_null() && m["info"]["meta"]["folded"] != true);
+    let lead = if first.is_some_and(switch::is_switch_line) { SWITCH_LEAD } else { CONTINUED_LEAD };
+    out.insert(at, json!({ "role": "user", "content": lead }));
 }
 
 /// Station turns (auto user message + its reply) kept verbatim in the upstream view.
@@ -3302,6 +4176,35 @@ fn first_line(s: &str, max: usize) -> String {
     out
 }
 
+/// RW (eval 12-08): what a folded exchange handed off, read from its CALLS, not its words —
+/// `[sent → A; started → B] ` for every session_send / session_start that went through, or
+/// `[no call] ` when its words claim a hand-off none of its calls made. The fold kept only the
+/// reply's text, so MAIN's real send (#4941) and its phantom (#4945) folded to the same shape, and
+/// by morning its own context said the lane was "dispatched" (#5013). Empty when neither.
+fn fold_tag(messages: &[Value], replies: &[usize]) -> String {
+    let mut went: Vec<String> = Vec::new();
+    for &j in replies {
+        for p in messages[j]["parts"].as_array().into_iter().flatten().filter(|p| p["type"] == "tool") {
+            let (tool, out) = (p["tool"].as_str().unwrap_or_default(), p["state"]["output"].as_str().unwrap_or_default());
+            if !is_dispatch(tool, out) {
+                continue;
+            }
+            // SENT: `"title" (id=…)`, STARTED: `id=… "title"`; another root's send names only the id
+            let input = &p["state"]["input"];
+            let title = out.split('"').nth(1).filter(|t| !t.trim().is_empty()).or(input["title"].as_str()).or(input["id"].as_str()).unwrap_or("?");
+            let item = format!("{} → {}", if tool == "session_start" { "started" } else { "sent" }, first_line(title, 60));
+            if !went.contains(&item) {
+                went.push(item);
+            }
+        }
+    }
+    if !went.is_empty() {
+        return format!("[{}] ", went.join("; "));
+    }
+    let said: Vec<String> = replies.iter().map(|&j| message_text(&messages[j])).collect();
+    if claims::dispatch_claim(&said.join("\n")).is_some() { "[no call] ".into() } else { String::new() }
+}
+
 /// Item 2 (cache law): freeze each station turn older than the last `STATION_KEEP` into one
 /// line, stored on the user message (`info.meta.digest`) at store time. A digest is written
 /// once and never recomputed, so every later request renders the same bytes there. Owner turns
@@ -3313,13 +4216,26 @@ fn collapse_stale_station(messages: &mut [Value]) {
     if autos.len() <= STATION_KEEP {
         return;
     }
+    // where each auto message sits (retired ones too), for the replies' parentIDs
+    let auto_at: HashMap<String, usize> = (0..messages.len())
+        .filter(|&k| messages[k]["info"]["role"] == "user" && messages[k]["info"]["meta"]["auto"] == true)
+        .filter_map(|k| Some((messages[k]["info"]["id"].as_str()?.to_string(), k)))
+        .collect();
     for &i in &autos[..autos.len() - STATION_KEEP] {
         if messages[i]["info"]["meta"]["digest"].is_string() {
             continue;
         }
-        let answered = messages[i + 1..]
-            .iter()
-            .any(|m| m["info"]["role"] == "assistant" && m["info"]["time"]["completed"].is_number());
+        // a reply after it answers it only when an auto turn that covered it made that reply: its
+        // parentID is an auto at or before it (a turn answers the autos from its own on, gate.rs).
+        // The reply to an owner turn that ran first (owner-first gate) is stored after a waiting
+        // report too — it never answered it (12-02: the board report folded as answered by the
+        // evaluation answer, and was never shown). A reply from before parentIDs (11-17): by position.
+        let covers = |j: usize| match messages[j]["info"]["parentID"].as_str() {
+            Some(p) => auto_at.get(p).is_some_and(|&k| k <= i),
+            None => true,
+        };
+        let answered = (i + 1..messages.len())
+            .any(|j| messages[j]["info"]["role"] == "assistant" && messages[j]["info"]["time"]["completed"].is_number() && covers(j));
         if !answered {
             continue;
         }
@@ -3328,11 +4244,13 @@ fn collapse_stale_station(messages: &mut [Value]) {
         let end = (i + 1..messages.len())
             .find(|&j| messages[j]["info"]["role"] == "user" && !is_compaction(&messages[j]))
             .unwrap_or(messages.len());
-        let replies: Vec<usize> = (i + 1..end).filter(|&j| messages[j]["info"]["role"] == "assistant").collect();
+        let replies: Vec<usize> = (i + 1..end).filter(|&j| messages[j]["info"]["role"] == "assistant" && covers(j)).collect();
         let first_done = replies.iter().copied().find(|&j| messages[j]["info"]["time"]["completed"].is_number());
         let ask = station_ask_of(&messages[i]);
+        let tag = fold_tag(messages, &replies);
         let line = match first_done {
-            Some(j) => format!("[station turn] {ask} => {}", first_line(&message_text(&messages[j]), 160)),
+            Some(j) => format!("[station turn] {ask} => {tag}{}", first_line(&message_text(&messages[j]), 160)),
+            None if !tag.is_empty() => format!("[station turn] {ask} => {}", tag.trim_end()),
             None => format!("[station turn] {ask}"),
         };
         messages[i]["info"]["meta"]["digest"] = json!(line);
@@ -3431,9 +4349,10 @@ fn collapse_stale_owner(messages: &mut [Value]) {
             .filter(|&j| messages[j]["info"]["role"] == "assistant" && messages[j]["info"]["meta"]["autoReply"] != true)
             .collect();
         let first_done = replies.iter().copied().find(|&j| messages[j]["info"]["time"]["completed"].is_number());
+        let tag = fold_tag(messages, &replies);
         let line = match first_done {
-            Some(j) => format!("[earlier turn] {} => {}", first_line(&message_text(&messages[i]), 160), first_line(&message_text(&messages[j]), 160)),
-            None => format!("[earlier turn] {} => (no reply recorded)", first_line(&message_text(&messages[i]), 160)),
+            Some(j) => format!("[earlier turn] {} => {tag}{}", first_line(&message_text(&messages[i]), 160), first_line(&message_text(&messages[j]), 160)),
+            None => format!("[earlier turn] {} => {tag}(no reply recorded)", first_line(&message_text(&messages[i]), 160)),
         };
         messages[i]["info"]["meta"]["digest"] = json!(line);
         for j in replies {
@@ -3657,12 +4576,15 @@ fn fallback_root_model(st: &AppState, prof: &profiles::Profile) -> String {
 
 /// A harness engine's model: the one asked for, else the engine's default, else its own pick.
 fn harness_model_or_default(st: &AppState, k: harness::Kind, preferred: Option<&str>) -> String {
-    preferred
-        .map(str::trim)
-        .filter(|m| !m.is_empty())
-        .map(String::from)
-        .or_else(|| st.config.profiles.read().unwrap().engine_model(k.name()))
-        .unwrap_or_else(|| "default".into())
+    policy_model(
+        k,
+        preferred
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .map(String::from)
+            .or_else(|| st.config.profiles.read().unwrap().engine_model(k.name()))
+            .unwrap_or_else(|| "default".into()),
+    )
 }
 
 /// The AUTOMATIC fallback (a role with an empty chain — the shipped single slot): the role's own
@@ -3712,8 +4634,39 @@ fn resolve_entry(st: &AppState, prof: &profiles::Profile, e: &profiles::Fallback
 /// The chain a turn walks when `from` is out: the role's own (at most 3), the automatic one when
 /// it has none, nothing when the role says `"none"`.
 fn effective_chain(st: &AppState, prof: &profiles::Profile, from: &Target) -> Vec<Target> {
+    // owner policy (11-29): only the coordinator runs on glm — no other role's chain ever moves a
+    // turn onto the root, whatever the role's chain or the automatic rule names
+    // "force finish": a forced role runs its home engine only — its chain is never walked
+    if prof.force && from.engine.is_some() && prof.name != "coordinator" {
+        return Vec::new();
+    }
+    let mut chain = effective_chain_raw(st, prof, from);
+    chain.retain(|t| t.engine.is_some());
+    // an Antigravity role falls back within Antigravity only (own engine family)
+    if from.engine == Some(harness::Kind::Antigravity) {
+        chain.retain(|t| t.engine == Some(harness::Kind::Antigravity));
+        // ... plus the role's OWN default engine when the session was started on Antigravity
+        // explicitly (a claude-default lead on engine=antigravity: 11-30 it was held for days with
+        // claude idle). Its model is the role's own (the claude pin applies); never the root.
+        if prof.harness.as_deref().and_then(harness::Kind::parse) == Some(harness::Kind::Claude) {
+            let claude = Target { engine: Some(harness::Kind::Claude), model: harness_model_or_default(st, harness::Kind::Claude, prof.model.as_deref()), variant: None };
+            if !chain.contains(&claude) {
+                chain.push(claude);
+            }
+        }
+    }
+    chain
+}
+
+fn effective_chain_raw(st: &AppState, prof: &profiles::Profile, from: &Target) -> Vec<Target> {
     if prof.fallback_off {
         return Vec::new();
+    }
+    // owner policy: claude → Antigravity neon, and nothing else — a role's chain naming the root
+    // (`root/glm-5.3`) must not take a claude session down to GLM (11-29: "Coordinator evaluation
+    // v2/v3" ran on glm-5.3 under engine=claude)
+    if from.engine == Some(harness::Kind::Claude) {
+        return vec![Target { engine: Some(harness::Kind::Antigravity), model: CLAUDE_POLICY_FALLBACK_MODEL.into(), variant: None }];
     }
     if prof.fallback_chain.is_empty() {
         return resolve_fallback_target(st, prof, from.engine).into_iter().collect();
@@ -3763,7 +4716,7 @@ fn usage_source(st: &AppState, key: &str) -> usage::Source {
 /// What the usage check says about `t` right now (cached numbers + quota errors seen; never waits).
 fn target_avail(st: &AppState, t: &Target) -> usage::Avail {
     let key = usage_key(t);
-    usage::avail(&st.http, &key, &usage_source(st, &key), Some(&t.model))
+    st.usage.avail(&st.http, &key, &usage_source(st, &key), Some(&t.model))
 }
 
 /// Minutes east of UTC for reset times the root's upstream prints without a zone (z.ai: +08:00;
@@ -3787,10 +4740,10 @@ async fn get_usage(State(st): State<AppState>) -> Json<Value> {
     }
     let reads = keys.into_iter().map(|k| {
         let src = usage_source(&st, &k);
-        let http = st.http.clone();
+        let (http, cache) = (st.http.clone(), st.usage.clone());
         async move {
-            let u = usage::read(&http, &k, &src).await;
-            let row = usage::row(&k, &src, u.as_ref());
+            let u = cache.read(&http, &k, &src).await;
+            let row = cache.row(&k, &src, u.as_ref());
             (k, row)
         }
     });
@@ -3903,6 +4856,18 @@ fn spawn_discovery(st: &AppState) {
     });
 }
 
+/// The clean stop of a claude session when claude AND its one fallback are out: names which
+/// provider failed and why, and says the session did not drop to GLM. `failures` = what each
+/// tried engine said; `skipped` = entries passed over unstarted ("agy/… (quota …)").
+fn both_failed_message(home: &Target, failures: &[String], skipped: &[String]) -> String {
+    let mut parts: Vec<String> = failures.to_vec();
+    parts.extend(skipped.iter().cloned());
+    if parts.is_empty() {
+        parts.push(home.show());
+    }
+    format!("engine policy: {} — not run; this session never falls back to glm", parts.join(" AND "))
+}
+
 /// What one walk of the chain found.
 #[derive(Debug, PartialEq)]
 enum Walk {
@@ -3967,6 +4932,35 @@ fn earliest_reset(st: &AppState, prof: &profiles::Profile, home: &Target) -> Opt
     all.iter().map(|t| target_avail(st, t)).filter(|a| !a.clears()).fold(None, |e, a| earliest_of(e, a.resets_at()))
 }
 
+/// The engine of the role's list that runs again by evidence newer than `since` (the newest usage
+/// numbers, a turn that went through since): its home engine no longer out, or — a role that may
+/// move — an entry of its chain that clears. A reset time is a ceiling, not a promise: a plan
+/// upgraded or reset early ends a wait or a pause before it (12-04: claude "out until 22:40"
+/// held every claude session after the owner's upgrade at ~21:00). Reads stale numbers again in
+/// the background (`target_avail`), so asking once a minute keeps them fresh.
+fn engine_back_since(st: &AppState, prof: &profiles::Profile, home: &Target, hold_only: bool, since: u64) -> Option<Target> {
+    let back = |t: &Target, room: fn(&usage::Avail) -> bool| room(&target_avail(st, t)) && st.usage.back_since(&usage_key(t), since, Some(&t.model));
+    if back(home, |a| !a.out()) {
+        return Some(home.clone());
+    }
+    if hold_only {
+        return None;
+    }
+    effective_chain(st, prof, home).into_iter().find(|t| back(t, usage::Avail::clears))
+}
+
+/// C4: how long a message to another root's MAIN waits for that root's `GET /root` when this
+/// brain last saw it off (YGG_ROOT_PROBE_MS, default 3000).
+fn root_probe_ms() -> u64 {
+    std::env::var("YGG_ROOT_PROBE_MS").ok().and_then(|v| v.trim().parse::<u64>().ok()).filter(|v| *v > 0).unwrap_or(3000)
+}
+
+/// How often a held turn — one that waits for a reset, a paused session — asks whether an engine
+/// is back before it (`YGG_FALLBACK_RECHECK_MS`, default a minute).
+fn fallback_recheck_ms() -> u64 {
+    std::env::var("YGG_FALLBACK_RECHECK_MS").ok().and_then(|v| v.trim().parse::<u64>().ok()).filter(|v| *v > 0).unwrap_or(60_000)
+}
+
 /// How long an owner's turn may wait for an engine to come back (`YGG_FALLBACK_WAIT_MAX_MIN`,
 /// default 6 h total across the whole turn; 0 = never wait, fail the turn with the reset time instead).
 fn fallback_wait_cap_ms() -> u64 {
@@ -4016,16 +5010,32 @@ fn restore_home(st: &AppState, id: &str) {
 }
 
 /// The one plain line for a move: who is out (until when) and who takes the turn.
-fn move_line(from: &Target, to: &Target, resets: Option<u64>) -> String {
-    let at = resets.map(|t| format!(" until {}", usage::short_time(t))).unwrap_or_default();
-    format!("↪ {} is out{at} — this turn continues on {}", from.show(), to.show())
+fn move_line(from: &Target, to: &Target, a: &usage::Avail) -> String {
+    // honest wording: "out" only when it is (a quota stop / a full window); 98% used is not out
+    match a {
+        usage::Avail::Out { .. } => {
+            let at = a.resets_at().map(|t| format!(" until {}", usage::short_time(t))).unwrap_or_default();
+            format!("↪ {} is out{at} — this turn continues on {}", from.show(), to.show())
+        }
+        usage::Avail::High { .. } => format!("↪ {} is nearly used up ({}) — this turn continues on {}", from.show(), a.say(), to.show()),
+        usage::Avail::Clear(_) => format!("↪ {} failed — this turn continues on {}", from.show(), to.show()),
+    }
+}
+
+/// The honest line of a role that has no fallback and whose engine is out.
+fn hold_line(cur: &Target, a: &usage::Avail) -> String {
+    let at = a.resets_at().map(|t| format!(" until {}", usage::short_time(t))).unwrap_or_default();
+    format!("{} is out{at} — this role has no fallback, it waits", cur.show())
 }
 
 /// All engines are out. A top-level owner turn waits for the earliest reset (up to the cumulative
 /// per-turn wait cap, keeping the run alive), then the caller resumes with done-state from the top
 /// of the list; a turn nobody is watching (auto/heartbeat) or a child sub-session pauses until
 /// then and ends at once so it never wedges a run slot; with no reset time known, or one beyond
-/// the cap, the turn fails and says when.
+/// the cap, the turn fails and says when. `back` says, once a minute, whether an engine of the list
+/// runs again by evidence newer than the wait (the newest numbers): then the wait ends before the
+/// reset it named.
+#[allow(clippy::too_many_arguments)]
 async fn wait_for_reset(
     st: &AppState,
     id: &str,
@@ -4035,17 +5045,40 @@ async fn wait_for_reset(
     waits: &mut u32,
     waited_ms: &mut u64,
     run: &mut Run,
+    back: &(dyn Fn(u64) -> Option<Target> + Sync),
 ) -> Result<(), String> {
     let now = now_ms();
     let Some(t) = resets.filter(|t| *t > now) else { return Err(line.to_string()) };
     let when = usage::short_time(t);
     if no_wait {
-        with_session(st, id, |s| {
+        // RJ (eval 12-06): the message this turn answers runs again at the reset (`resume_paused`)
+        // when it is a real message or a wake; another automatic turn (a completion, an
+        // automation's post) is not sent again, and its line promises nothing
+        let turn = run.msg["info"]["parentID"].as_str().unwrap_or_default().to_string();
+        let again = with_session(st, id, |s| {
             if s.info["paused"]["until"].as_u64() != Some(t) {
-                s.info["paused"] = json!({ "until": t, "told": false });
+                // `at`: evidence newer than this lifts the pause before `until` (lift_stale_pauses)
+                s.info["paused"] = json!({ "until": t, "told": false, "at": now, "turns": [] });
             }
+            let resumable = s.messages.iter().find(|m| m["info"]["id"].as_str() == Some(turn.as_str())).is_some_and(|m| m["info"]["meta"]["auto"] != true || is_wake(m));
+            if !resumable {
+                return false;
+            }
+            if !s.info["paused"]["turns"].is_array() {
+                s.info["paused"]["turns"] = json!([]);
+            }
+            let turns = s.info["paused"]["turns"].as_array_mut().expect("an array");
+            if !turns.iter().any(|x| x.as_str() == Some(turn.as_str())) {
+                turns.push(json!(turn));
+            }
+            true
+        })
+        .unwrap_or(false);
+        return Err(if again {
+            format!("{PAUSED_PREFIX} {when} — {line} — it runs again by itself at {when}")
+        } else {
+            format!("{PAUSED_PREFIX} {when} — {line} — not sent again by itself")
         });
-        return Err(format!("{PAUSED_PREFIX} {when} — {line}"));
     }
     // Total wait cap across the whole turn (not per wait), plus at most 3 wait attempts.
     let need = t.saturating_sub(now);
@@ -4057,12 +5090,76 @@ async fn wait_for_reset(
     let note = format!("↪ every engine is out — waiting until {when}, then this turn goes on");
     run.push_part(notice_part(&note));
     replace_message(st, id, &run.msg);
+    let every = fallback_recheck_ms();
     while now_ms() < t {
         publish(st, "session.status", json!({ "sessionID": id, "status": { "type": "busy" } }));
-        tokio::time::sleep(Duration::from_millis(t.saturating_sub(now_ms()).clamp(50, 60_000))).await;
+        tokio::time::sleep(Duration::from_millis(t.saturating_sub(now_ms()).min(every).max(50))).await;
+        if now_ms() >= t {
+            break;
+        }
+        if let Some(b) = back(now) {
+            eprintln!("FALLBACK-WAIT-END session={id} {} is back before {when}", b.show());
+            run.push_part(notice_part(&format!("↪ {} is back before {when} — this turn goes on", b.show())));
+            replace_message(st, id, &run.msg);
+            break;
+        }
     }
     *waited_ms = waited_ms.saturating_add(now_ms().saturating_sub(now));
     Ok(())
+}
+
+/// A paused session (`wait_for_reset` with nobody waiting) whose engine is back before the reset
+/// it was paused for — by evidence newer than the pause — is held no more: the pause is lifted and
+/// its manager, told the old time once, hears once that it can go on (12-04: a plan upgraded
+/// at ~21:00 left sessions "held until 22:40"). The reset itself needs no word: the time the
+/// manager was told is right then. Asked once a minute (`fallback_recheck_ms`); returns the
+/// sessions it freed.
+async fn lift_stale_pauses(st: &AppState) -> Vec<String> {
+    let now = now_ms();
+    let held: Vec<(String, Value)> = {
+        let sessions = st.sessions.lock().unwrap();
+        let running = st.running.lock().unwrap();
+        sessions
+            .iter()
+            .filter(|(id, s)| !running.contains_key(id.as_str()) && s.info["paused"]["until"].as_u64().is_some_and(|t| t > now))
+            .map(|(id, s)| (id.clone(), s.info.clone()))
+            .collect()
+    };
+    let mut freed = Vec::new();
+    for (id, info) in held {
+        let home = current_target(st, &id, &info);
+        if home.engine.is_none() {
+            continue;
+        }
+        let prof = profile_of(st, &info);
+        let hold_only = prof.fallback_off || prof.force;
+        // a pause from before `at` was stamped: any evidence the cache holds is newer
+        let since = info["paused"]["at"].as_u64().unwrap_or(0);
+        let Some(back) = engine_back_since(st, &prof, &home, hold_only, since) else { continue };
+        let until = info["paused"]["until"].as_u64().unwrap_or(0);
+        // only the pause looked at (a new one since is another pause)
+        let lifted = with_session(st, &id, |s| {
+            if s.info["paused"]["until"].as_u64() != Some(until) {
+                return None;
+            }
+            // `told`: its manager heard the old time (pause_already_told)
+            let told = s.info["paused"]["told"] == true;
+            if let Some(o) = s.info.as_object_mut() {
+                o.remove("paused");
+            }
+            Some((s.info.clone(), told))
+        })
+        .flatten();
+        let Some((info, told)) = lifted else { continue };
+        publish(st, "session.updated", json!({ "info": info }));
+        let line = format!("{} is back before {} — its paused turn did not run: send it again to go on", back.show(), usage::short_time(until));
+        eprintln!("PAUSE-LIFT session={id} {line}");
+        if told {
+            tree::report_line(st, &id, "ready", &line).await;
+        }
+        freed.push(id);
+    }
+    freed
 }
 
 /// A paused session's turn ended by `wait_for_reset`: its manager is told ONCE per pause.
@@ -4226,12 +5323,15 @@ fn takeover_transcript(history: &[Value], turn_id: &str) -> String {
     format!("<earlier_conversation>\nThis session ran on another engine until now. Its conversation so far, oldest first:\n\n{}\n</earlier_conversation>\n\n", kept.join("\n\n"))
 }
 
-/// Records which harness/engine + model actually served the turn on the session's card (non-MAIN
-/// sessions only, so MAIN stays card-free). Fallback provenance stays on internal message metadata,
-/// never as user-facing card annotations.
+/// Records which harness/engine + model actually served the turn on the session's card. A MAIN
+/// without a card stays card-free; a MAIN WITH one (its digest wrote it; a joined root's MAIN
+/// reports it home) gets it too — 12-08 loki: its MAIN's card kept glm-5.3-flash from before the
+/// root moved to qwen3.8-27b-uncensored, every report carried it home, and the phone read
+/// "coordinator · glm-5.3-flash" for a MAIN that ran qwen. Fallback provenance stays on internal
+/// message metadata, never as user-facing card annotations.
 fn record_serving_engine(st: &AppState, id: &str, served_engine: &str, served_model: &str) {
     let updated = with_session(st, id, |s| {
-        if is_main_title(s.info["title"].as_str().unwrap_or_default()) {
+        if is_main_title(s.info["title"].as_str().unwrap_or_default()) && !s.info["card"].is_object() {
             return None;
         }
         if !s.info["card"].is_object() {
@@ -4247,11 +5347,88 @@ fn record_serving_engine(st: &AppState, id: &str, served_engine: &str, served_mo
     }
 }
 
+/// `run_turn` in a task of its own: a panic (or the abort watchdog cutting a turn stuck outside its
+/// cancel point) ends in `close_crashed_turn` — the run entry gone, the placeholder closed with a
+/// readable error, session.idle published — and the turn's result is an error like any failed
+/// turn, so the manager hears it and the next queued message runs.
+async fn run_turn_guarded(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_ms: u64, auto_class: bool, turn_id: &str) -> Result<Value, String> {
+    let cancel = Arc::new(Notify::new());
+    let (st2, id2, tx2, tid2, c2) = (st.clone(), id.to_string(), tx.clone(), turn_id.to_string(), cancel.clone());
+    let handle = tokio::spawn(async move { run_turn_with(&st2, &id2, &tx2, queue_ms, auto_class, &tid2, c2).await });
+    st.turn_tasks.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string(), (cancel.clone(), handle.abort_handle()));
+    let joined = handle.await;
+    {
+        let mut tasks = st.turn_tasks.lock().unwrap_or_else(|e| e.into_inner());
+        if tasks.get(id).is_some_and(|(c, _)| Arc::ptr_eq(c, &cancel)) {
+            tasks.remove(id);
+        }
+    }
+    match joined {
+        Ok(r) => r,
+        Err(je) => close_crashed_turn(st, id, turn_id, &cancel, je.is_panic()).await,
+    }
+}
+
+/// The cleanup of a turn that did not end by itself.
+async fn close_crashed_turn(st: &AppState, id: &str, turn_id: &str, cancel: &Arc<Notify>, panicked: bool) -> Result<Value, String> {
+    eprintln!("TURN-CRASH session={id} turn={turn_id} panicked={panicked}");
+    // a panic while a std lock was held poisons it: the state is still the best there is, and
+    // every other `lock().unwrap()` would panic on it for good
+    st.sessions.clear_poison();
+    st.running.clear_poison();
+    st.run_locks.clear_poison();
+    st.turn_tasks.clear_poison();
+    {
+        let mut running = st.running.lock().unwrap_or_else(|e| e.into_inner());
+        if running.get(id).is_some_and(|n| Arc::ptr_eq(n, cancel)) {
+            running.remove(id);
+        }
+    }
+    let (name, text) = if panicked {
+        ("UnknownError", "the turn crashed — send the message again")
+    } else {
+        ("MessageAbortedError", "aborted")
+    };
+    let closed = with_session(st, id, |s| {
+        let m = s.messages.iter_mut().rev().find(|m| m["info"]["role"] == "assistant" && m["info"]["parentID"] == turn_id && !m["info"]["time"]["completed"].is_number())?;
+        let now = now_ms();
+        if let Some(parts) = m["parts"].as_array_mut() {
+            for p in parts.iter_mut().filter(|p| p["type"] == "tool" && p["state"]["status"] == "running") {
+                p["state"]["status"] = json!("error");
+                p["state"]["error"] = json!(text);
+                p["state"]["output"] = json!(text);
+                p["state"]["time"]["end"] = json!(now);
+            }
+            if !parts.iter().any(|p| p["type"] == "text" && p["notice"] != true && p["text"].as_str().is_some_and(|t| !t.is_empty())) {
+                parts.push(text_part(text));
+            }
+        }
+        m["info"]["time"]["completed"] = json!(now);
+        m["info"]["error"] = json!({ "name": name, "data": { "message": text } });
+        Some(m.clone())
+    })
+    .flatten();
+    if let Some(m) = &closed {
+        publish(st, "message.updated", json!({ "info": m["info"] }));
+    }
+    publish(st, "session.idle", json!({ "sessionID": id }));
+    publish(st, "session.status", json!({ "sessionID": id, "status": { "type": "idle" } }));
+    if panicked {
+        Err(text.to_string())
+    } else {
+        closed.ok_or_else(|| text.to_string())
+    }
+}
+
 /// One run, called with the session's run lock held: snapshot history, create the
 /// un-completed assistant placeholder, run the agent loop (abortable), store the
 /// outcome, then `session.idle`. Returns the final assistant message (aborted ones included).
+#[cfg(test)]
 async fn run_turn(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_ms: u64, auto_class: bool, turn_id: &str) -> Result<Value, String> {
-    let cancel = Arc::new(Notify::new());
+    run_turn_with(st, id, tx, queue_ms, auto_class, turn_id, Arc::new(Notify::new())).await
+}
+
+async fn run_turn_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_ms: u64, auto_class: bool, turn_id: &str, cancel: Arc<Notify>) -> Result<Value, String> {
     st.running.lock().unwrap().insert(id.to_string(), cancel.clone());
     publish(st, "session.status", json!({ "sessionID": id, "status": { "type": "busy" } }));
     // the files this turn's message names are here before it runs (pulled from the root that has
@@ -4325,11 +5502,38 @@ async fn run_turn(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_ms: u
     let is_child = info["parentID"].as_str().is_some_and(|p| !p.is_empty());
     let no_wait = auto_class || is_child;
     let first = current_target(st, id, &info);
+    // owner policy: a claude session has exactly one fallback (agy neon); when both are out the
+    // turn stops with an error naming each provider — no waiting, no GLM
+    // (other harness engines: the same stop when they and their chain are out — never a drop to glm)
+    let forced = prof.force && first.engine.is_some() && !pinned;
+    let policy = first.engine.is_some() && !pinned && !prof.fallback_off && !forced;
+    let any_error_moves = first.engine == Some(harness::Kind::Claude);
+    // a harness role with `fallback: "none"` (the architect: claude fable only) never moves: when
+    // its engine is out on quota the turn HOLDS, visibly, until the reset
+    let hold_only = first.engine.is_some() && !pinned && (prof.fallback_off || forced);
+    // a wait for a reset ends early when the newest numbers say an engine of the list is back
+    let back = |since: u64| engine_back_since(st, &prof, &first, hold_only, since);
     let served_engine: Mutex<Option<harness::Kind>> = Mutex::new(first.engine);
     let mut fallback_used: Option<FallbackPlan> = None;
     let mut fb_steps: Vec<Value> = Vec::new();
+    #[cfg(test)]
+    {
+        let last = history.iter().rev().find(|m| m["info"]["role"] == "user").map(message_text).unwrap_or_default();
+        if last.starts_with("PANIC-TURN") {
+            panic!("test: the turn panics");
+        }
+        if last.starts_with("HANG-TURN") {
+            std::future::pending::<()>().await; // an await outside the cancel select
+        }
+    }
     let outcome = {
         let fut = async {
+            // glm is the coordinator's alone (and a role's whose own settings name the root): a
+            // session of any other role that would be served glm (an old root session, a stamp
+            // left by an earlier release) stops here, named
+            if first.engine.is_none() && root_barred_for_role(st, &prof.name) {
+                return Err(glm_refusal(&prof.name, &format!("this session's engine root/{}", first.model)));
+            }
             // moves the turn onto `to`: the home engine parked, the step on record, the streamed
             // error text gone (steps already done stay — they happened), one line to the owner
             let mut take_over = |run: &mut Run, cur: &Target, to: &Target, reason: String, skipped: Vec<Value>, steps: &mut Vec<Value>| {
@@ -4343,6 +5547,8 @@ async fn run_turn(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_ms: u
                 );
                 stash_home(st, id);
                 apply_fallback(st, id, &prof, to);
+                // the card names who serves NOW (it used to catch up only when the turn ended)
+                record_serving_engine(st, id, engine_word(to.engine), &to.model);
                 run.text.clear();
                 if run.tool_count() == 0 {
                     // (the lines about earlier moves of this turn stay)
@@ -4351,7 +5557,7 @@ async fn run_turn(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_ms: u
                 run.first_delta_ms = None;
                 run.first_token_seen = false;
                 run.retries += 1;
-                let line = move_line(cur, to, target_avail(st, cur).resets_at());
+                let line = move_line(cur, to, &target_avail(st, cur));
                 if !auto_class {
                     run.push_part(notice_part(&line));
                 }
@@ -4392,10 +5598,23 @@ async fn run_turn(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_ms: u
                     None
                 };
                 let mut hops = 0usize;
+                let mut failures: Vec<String> = Vec::new();
                 let mut first_why = "quota";
                 if !pinned {
                     let a = target_avail(st, &cur);
-                    if !a.clears() {
+                    // a claude session stays on claude while quota remains (98% used is not out):
+                    // it leaves only when claude is out (full window or a quota stop)
+                    // (a forced role passes the usage gate — ≥ 90%, a window the numbers show full — and
+                    // holds only for a quota error it really got)
+                    if hold_only && a.out() && !(forced && !a.from_error()) {
+                        let line = hold_line(&cur, &a);
+                        wait_for_reset(st, id, no_wait, &line, a.resets_at(), &mut waits, &mut waited_ms, &mut run, &back).await?;
+                        last_engine = cur.engine;
+                        after_wait = true;
+                        restore_home(st, id);
+                        continue 'top;
+                    }
+                    if !a.clears() && !(policy && !a.out()) {
                         match walk_chain_opt(st, &prof, &cur, &tried, false) {
                             Walk::Take(to, skipped) => {
                                 first_why = "usage";
@@ -4407,6 +5626,19 @@ async fn run_turn(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_ms: u
                             }
                             // out for sure and nothing clears: before waiting hours for a reset,
                             // serve on a still-usable (~90% High) fallback if one exists; otherwise wait/pause.
+                            Walk::AllOut(_, skipped, resets) if policy && a.out() => {
+                                let said: Vec<String> = std::iter::once(format!("{} ({})", cur.show(), a.say()))
+                                    .chain(skipped.iter().map(|s| format!("{} ({})", s["entry"].as_str().unwrap_or("?"), s["skipped"].as_str().unwrap_or("out"))))
+                                    .collect();
+                                // owner: never the root, never a silent switch — hold until one of them is back
+                                // (an owner turn waits; a child / auto turn pauses, visibly), the named line says why
+                                let line = both_failed_message(&first, &[], &said);
+                                wait_for_reset(st, id, no_wait, &line, earliest_of(resets, a.resets_at()), &mut waits, &mut waited_ms, &mut run, &back).await?;
+                                last_engine = cur.engine;
+                                after_wait = true;
+                                restore_home(st, id);
+                                continue 'top;
+                            }
                             Walk::AllOut(line, _, resets) if a.out() => {
                                 let soon = earliest_of(resets, a.resets_at());
                                 let would_wait = !no_wait && fallback_wait_cap_ms() > 0 && soon.is_some_and(|t| t > now_ms());
@@ -4420,7 +5652,7 @@ async fn run_turn(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_ms: u
                                         hops += 1;
                                     } else {
                                         let line = format!("{}: {} — {line}", cur.show(), a.say());
-                                        wait_for_reset(st, id, no_wait, &line, soon, &mut waits, &mut waited_ms, &mut run).await?;
+                                        wait_for_reset(st, id, no_wait, &line, soon, &mut waits, &mut waited_ms, &mut run, &back).await?;
                                         last_engine = cur.engine;
                                         after_wait = true;
                                         restore_home(st, id);
@@ -4428,7 +5660,7 @@ async fn run_turn(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_ms: u
                                     }
                                 } else {
                                     let line = format!("{}: {} — {line}", cur.show(), a.say());
-                                    wait_for_reset(st, id, no_wait, &line, soon, &mut waits, &mut waited_ms, &mut run).await?;
+                                    wait_for_reset(st, id, no_wait, &line, soon, &mut waits, &mut waited_ms, &mut run, &back).await?;
                                     last_engine = cur.engine;
                                     after_wait = true;
                                     restore_home(st, id);
@@ -4451,11 +5683,11 @@ async fn run_turn(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_ms: u
                             }
                             harness_loop(st, id, prompt, tx, &mut run, kind, note.as_deref()).await
                         }
-                        None => agent_loop(st, id, history.clone(), tx, &mut run, note.as_deref()).await,
+                        None => agent_loop(st, id, turn_view(&history, turn_id, auto_class), tx, &mut run, note.as_deref()).await,
                     };
                     let e = match r {
                         Ok(()) => {
-                            usage::mark_ok(&usage_key(&cur));
+                            st.usage.mark_ok(&usage_key(&cur));
                             return Ok(());
                         }
                         Err(e) => e,
@@ -4467,16 +5699,30 @@ async fn run_turn(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_ms: u
                         // ("resets 6:10pm") — an engine with no hint is skipped for a short while
                         let off = if cur.engine.is_none() { root_reset_offset(st) } else { 0 };
                         let until = provider::reset_hint(&e, off, provider::now_ms());
-                        usage::mark_out(&usage_key(&cur), until, e.lines().next().unwrap_or_default());
+                        st.usage.mark_out(&usage_key(&cur), until, e.lines().next().unwrap_or_default());
                     }
+                    failures.push(format!("{} failed ({})", cur.show(), e.lines().next().unwrap_or_default().chars().take(160).collect::<String>()));
                     let decorate = |e: String, cur: &Target| {
                         if hops == 0 { e } else { format!("{e} (fallback {} after {} {first_why})", cur.show(), engine_word(first.engine)) }
                     };
                     // a quota error moves on (mid-work too); a fallback that could not even start
                     // (no step of its own) gives the next entry its try
                     let failed_to_start = hops > 0 && run.tool_count() == before;
-                    if pinned || hops >= profiles::FALLBACK_CAP || !(quota || failed_to_start) {
+                    // (a claude session also moves on an outage or a config error: any failure of its
+                    // first engine, not only a quota stop)
+                    if pinned || hops >= profiles::FALLBACK_CAP || !(quota || failed_to_start || (any_error_moves && policy && hops == 0)) {
+                        if policy && hops > 0 {
+                            return Err(both_failed_message(&first, &failures, &[]));
+                        }
                         return Err(decorate(e, &cur));
+                    }
+                    if hold_only && quota {
+                        let line = hold_line(&cur, &target_avail(st, &cur));
+                        wait_for_reset(st, id, no_wait, &line, earliest_reset(st, &prof, &first), &mut waits, &mut waited_ms, &mut run, &back).await?;
+                        last_engine = cur.engine;
+                        after_wait = true;
+                        restore_home(st, id);
+                        continue 'top;
                     }
                     match walk_chain_opt(st, &prof, &first, &tried, quota) {
                         Walk::Take(to, skipped) => {
@@ -4489,6 +5735,31 @@ async fn run_turn(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_ms: u
                             cur = to;
                             hops += 1;
                         }
+                        Walk::AllOut(_, skipped, _) if policy => {
+                            let said: Vec<String> = skipped.iter().map(|s| format!("{} ({})", s["entry"].as_str().unwrap_or("?"), s["skipped"].as_str().unwrap_or("out"))).collect();
+                            fb_steps.extend(skipped);
+                            let line = both_failed_message(&first, &failures, &said);
+                            if !quota {
+                                return Err(line);
+                            }
+                            // hold until one is back (visible), never a switch to the root
+                            wait_for_reset(st, id, no_wait, &line, earliest_reset(st, &prof, &first), &mut waits, &mut waited_ms, &mut run, &back).await?;
+                            last_engine = cur.engine;
+                            after_wait = true;
+                            restore_home(st, id);
+                            continue 'top;
+                        }
+                        Walk::Nothing if policy => {
+                            let line = both_failed_message(&first, &failures, &[]);
+                            if !quota {
+                                return Err(line);
+                            }
+                            wait_for_reset(st, id, no_wait, &line, earliest_reset(st, &prof, &first), &mut waits, &mut waited_ms, &mut run, &back).await?;
+                            last_engine = cur.engine;
+                            after_wait = true;
+                            restore_home(st, id);
+                            continue 'top;
+                        }
                         Walk::AllOut(line, skipped, _) => {
                             fb_steps.extend(skipped);
                             let line = format!("{} — {line}", decorate(e, &cur));
@@ -4497,7 +5768,7 @@ async fn run_turn(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_ms: u
                             }
                             // every engine of the list is out: wait for the earliest reset, then
                             // the whole list again from its top (the home engine first)
-                            wait_for_reset(st, id, no_wait, &line, earliest_reset(st, &prof, &first), &mut waits, &mut waited_ms, &mut run).await?;
+                            wait_for_reset(st, id, no_wait, &line, earliest_reset(st, &prof, &first), &mut waits, &mut waited_ms, &mut run, &back).await?;
                             last_engine = cur.engine;
                             after_wait = true;
                             restore_home(st, id);
@@ -4510,7 +5781,7 @@ async fn run_turn(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_ms: u
                             if !quota || tried.len() < 2 {
                                 return Err(line);
                             }
-                            wait_for_reset(st, id, no_wait, &line, earliest_reset(st, &prof, &first), &mut waits, &mut waited_ms, &mut run).await?;
+                            wait_for_reset(st, id, no_wait, &line, earliest_reset(st, &prof, &first), &mut waits, &mut waited_ms, &mut run, &back).await?;
                             last_engine = cur.engine;
                             after_wait = true;
                             restore_home(st, id);
@@ -4536,13 +5807,15 @@ async fn run_turn(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_ms: u
     let served_name = engine_word(served_engine);
     let served_model = match served_engine {
         None => run.served.clone().unwrap_or_else(|| session_upstream(st, id).0),
-        Some(_) => st
-            .sessions
-            .lock()
-            .unwrap()
-            .get(id)
-            .and_then(|s| s.info["model"]["id"].as_str().map(String::from))
-            .unwrap_or_else(|| "default".into()),
+        Some(k) => policy_model(
+            k,
+            st.sessions
+                .lock()
+                .unwrap()
+                .get(id)
+                .and_then(|s| s.info["model"]["id"].as_str().map(String::from))
+                .unwrap_or_else(|| "default".into()),
+        ),
     };
     // the session keeps its home engine whichever engine ran this turn (done, failed or cut)
     restore_home(st, id);
@@ -4562,13 +5835,15 @@ async fn run_turn(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_ms: u
             run.lat_log("ok");
             if auto_turn {
                 run.msg["info"]["meta"] = json!({ "autoReply": true });
-                // a woken manager with nothing worth saying stays out of the transcript
-                if is_quiet(&message_text(&run.msg)) {
-                    run.msg["info"]["meta"]["internal"] = json!(true);
-                }
             }
             if !run.msg["info"]["meta"].is_object() {
                 run.msg["info"]["meta"] = json!({});
+            }
+            stamp_quiet(&mut run.msg);
+            // the reply to a test turn is test traffic too (eval 12-09 SD)
+            if history.iter().any(|m| m["info"]["id"].as_str() == Some(turn_id) && is_test_traffic(m)) {
+                run.msg["info"]["meta"]["test"] = json!(true);
+                run.msg["info"]["meta"]["internal"] = json!(true);
             }
             run.msg["info"]["meta"]["engine"] = json!(served_name);
             run.msg["info"]["meta"]["model"] = json!(served_model);
@@ -4591,7 +5866,7 @@ async fn run_turn(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_ms: u
         Some(Err(e)) => {
             eprintln!("run error: {e}");
             run.finish(&e);
-            run.lat_log(&format!("error: {}", &e[..e.len().min(120)]));
+            run.lat_log(&format!("error: {}", head_bytes(&e, 120)));
             run.msg["info"]["error"] = json!({ "name": "UnknownError", "data": { "message": e } });
             if let Some(ref fb) = fallback_used {
                 if !run.msg["info"]["meta"].is_object() {
@@ -4613,6 +5888,11 @@ async fn run_turn(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_ms: u
         }
         None => {
             // Keep whatever was streamed/executed, flagged the way opencode flags it.
+            // the card names what actually served (an abort mid-fallback used to leave the
+            // requested engine/model there: v2/v3 showed claude/opus while running on glm-5.3)
+            if fallback_used.is_some() {
+                record_serving_engine(st, id, served_name, &served_model);
+            }
             run.finish("aborted");
             run.lat_log("aborted");
             run.msg["info"]["error"] = json!({ "name": "MessageAbortedError", "data": { "message": "aborted" } });
@@ -4648,14 +5928,46 @@ fn harness_prompt(history: &[Value], turn_id: &str, auto: bool) -> String {
             text.push_str(VOICE_TURN_NOTE);
         }
         // another session wrote it, not the user: the harness reads who (the terminal shows it too)
-        return match sender_label(&history[at]["info"]["meta"]["from"]) {
+        let text = match sender_label(&history[at]["info"]["meta"]["from"]) {
             Some(f) => format!("[from session {f}]\n{text}"),
+            None => text,
+        };
+        // C3: the line(s) said at a switch since its last turn — stored by the brain, never read by
+        // the harness — so a bare "yes" lands with what it answers (hidden: the prompt only)
+        return match switch::harness_note(&switch::said_before(history, at)) {
+            Some(note) => format!("{note}\n{text}"),
             None => text,
         };
     }
     let reports: Vec<String> =
         history[at..].iter().filter(user).filter(|m| m["info"]["meta"]["auto"] == true).map(message_text).filter(|t| !t.trim().is_empty()).collect();
     reports.join("\n\n")
+}
+
+/// The same fix for the brain's own engine (the agent loop sends the stored history, 12-02): THIS
+/// turn's own message goes last. Messages wait their turn already stored and every reply is
+/// stored at the end, so with the owner-first gate (gate.rs) the stored order is not the order
+/// the turns ran in: a report's auto turn sent the history ending with the reply to the owner
+/// turn that ran ahead of it, and the model wrote that answer again (live 12-02 16:44, #3293 =
+/// #3294; 12 times in MAIN's record). An owner turn leaves out the messages stored after its own
+/// (each has a turn of its own); an auto turn moves the reports folded into it (the autos from
+/// its own on, as `harness_prompt` sends them) after everything else.
+fn turn_view(history: &[Value], turn_id: &str, auto: bool) -> Vec<Value> {
+    let Some(at) = history.iter().position(|m| m["info"]["id"] == turn_id) else {
+        return history.to_vec();
+    };
+    let user = |m: &Value| m["info"]["role"] == "user" && !is_compaction(m);
+    let (mut view, mut own) = (Vec::with_capacity(history.len()), Vec::new());
+    for (i, m) in history.iter().enumerate() {
+        if i == at || (auto && i > at && user(m) && m["info"]["meta"]["auto"] == true) {
+            own.push(m.clone());
+        } else if auto || i < at || !user(m) {
+            view.push(m.clone());
+        }
+        // (else: an owner turn, and a message stored after its own that waits for its own turn)
+    }
+    view.extend(own);
+    view
 }
 
 /// A harness session's turn: its message (`harness_prompt`) goes to the harness, which resumes its
@@ -4683,6 +5995,8 @@ async fn harness_loop(
         } else {
             st.config.profiles.read().unwrap().engine_model(kind.name())
         };
+        // owner policy: a claude session runs claude-opus-5-5 whatever alias an older session stamped
+        let model = model.map(|m| policy_model(kind, m));
         let model = model.filter(|m| m != "default");
         let dir = info["cwd"].as_str().unwrap_or("?").to_string();
         let cwd = info["cwd"].as_str().map(PathBuf::from).filter(|p| p.is_dir());
@@ -4753,7 +6067,25 @@ async fn harness_loop(
         }
     };
     let (etx, mut erx) = mpsc::unbounded_channel::<harness::Ev>();
-    let fut = harness::run(kind, model.as_deref(), resume.as_deref(), &cwd, &prompt, system.as_deref(), attach, move |ev| {
+    // a harness that has answered but still runs (claude waiting on a task it started in the
+    // background) is stopped as soon as another message waits for this session, and after
+    // harness::LINGER_MAX in any case — under the beat's hour, so the app's stall watchdog never
+    // takes it for a hung run (12-02: two lead turns aborted that way, their replies lost)
+    let gate = st.run_locks.lock().unwrap().entry(id.to_string()).or_default().clone();
+    let wrap_up = {
+        let sid = id.to_string();
+        move || {
+            let (gate, sid, since) = (gate.clone(), sid.clone(), std::time::Instant::now());
+            async move {
+                let why = tokio::select! {
+                    _ = gate.others_waiting() => "a message waits for this session",
+                    _ = tokio::time::sleep(harness::LINGER_MAX) => "waited the most it may",
+                };
+                eprintln!("HARNESS-WRAP session={sid} answered, then {}s on its own background work: {why} — stopping it", since.elapsed().as_secs());
+            }
+        }
+    };
+    let fut = harness::run(kind, model.as_deref(), resume.as_deref(), &cwd, &prompt, system.as_deref(), attach, wrap_up, move |ev| {
         let _ = etx.send(ev.clone());
     });
     tokio::pin!(fut);
@@ -4827,6 +6159,7 @@ async fn harness_event(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, run: &
         }
         harness::Ev::Tool { name, input, output } => {
             let now = now_ms();
+            let output = secrets::scrub(&output); // RD: stored, read by MAIN and the librarian
             let idx = run.push_part(json!({ "type": "tool", "callID": new_id("call"), "tool": name,
                 "state": { "status": "completed", "input": input, "output": output, "title": name, "time": { "start": now, "end": now } } }));
             let part = run.msg["parts"][idx].clone();
@@ -4857,6 +6190,11 @@ async fn agent_loop(
     let prof = session_profile(st, id);
     let max = step_cap(st, id, &prof);
     let mut quiet_nudged = false;
+    // RP/RW (evals 12-07, 12-08): the coordinator's reply is checked against its own calls
+    let door = prof.name == "coordinator";
+    let mut sent_this_turn = false;
+    let mut claim_nudged = false;
+    let mut line_rule = LineRule::default();
     let mut step = 0usize;
     loop {
         if max.is_some_and(|m| step >= m) {
@@ -4882,13 +6220,50 @@ async fn agent_loop(
         // root-coord: a door answering an outcome wake with (quiet) is retried ONCE — the user is
         // waiting for that result (11-13: a MAIN whose history held a run of quiet replies kept
         // drifting into it even when the wake no longer offered it)
-        if calls.is_empty() && !quiet_nudged && is_quiet(&run.text) && last_user_has(&convo, tree::OUTCOME_ASK) {
+        if calls.is_empty() && !quiet_nudged && is_quiet(&run.text) && (last_user_has(&convo, tree::OUTCOME_ASK) || last_user_has(&convo, tree::LINK_ASK)) {
             quiet_nudged = true;
             eprintln!("TREE quiet-on-outcome session={id} — retrying once");
             run.text.clear();
             convo.push(json!({ "role": "assistant", "content": "(quiet)" }));
             convo.push(json!({ "role": "user", "content": "(quiet) is not an option here: the report above is a result the user is waiting for. Tell them now — the result and its evidence, in one to four sentences." }));
             continue;
+        }
+        // RP/RW (evals 12-07, 12-08) the claim guard: a coordinator reply that says work was handed
+        // off ("dispatched → Vanta 3D build", "I've sent the session to…") with no session_send or
+        // session_start that went through in this turn, or that links an artifact that does not
+        // exist, gets ONE retry to make the call or say it plainly; a retry that still claims it is
+        // marked "(not sent yet)" / "(not published yet: …)" instead of reaching the user as fact.
+        // A voice turn is not retried (its line is spoken as it streams: SAID TWICE, 12-01): marked.
+        if calls.is_empty() && door && !is_quiet(&run.text) && !run.text.trim().is_empty() {
+            let claim = if sent_this_turn { None } else { claims::dispatch_claim(&run.text) };
+            let missing = files::missing_artifact_links(st, Some(id), &run.text);
+            // G2 (eval 12-09 SB): "done / live / works" about a session whose card has not said done
+            let unreported = claims::done_claim(&run.text, &tree::open_sessions(st, id));
+            if claim.is_some() || !missing.is_empty() || unreported.is_some() {
+                if !claim_nudged && !run.voice_note {
+                    claim_nudged = true;
+                    eprintln!(
+                        "TREE claim-without-call session={id} claim={:?} missing={missing:?} unreported={:?} — retrying once",
+                        claim.as_deref().unwrap_or(""),
+                        unreported.as_ref().map(|u| &u.1)
+                    );
+                    let said = std::mem::take(&mut run.text);
+                    convo.push(json!({ "role": "assistant", "content": said }));
+                    let mut ask = claims::retry_text(claim.as_deref(), &missing);
+                    if let Some((sent, title, status)) = &unreported {
+                        ask = if claim.is_some() || !missing.is_empty() { format!("{ask} {}", claims::done_retry_text(sent, title, status)) } else { claims::done_retry_text(sent, title, status) };
+                    }
+                    convo.push(json!({ "role": "user", "content": ask }));
+                    continue;
+                }
+                eprintln!("TREE claim-without-call session={id} — still unbacked after the retry: marked");
+                if claim.is_some() || !missing.is_empty() {
+                    run.text = claims::mark_unbacked(&run.text, claim.is_some(), &missing);
+                }
+                if let Some((_, title, status)) = &unreported {
+                    run.text = claims::mark_unreported(&run.text, title, status);
+                }
+            }
         }
         if run.first_delta_ms.is_none() && calls.is_empty() {
             // SPEED LAW, loud: the final upstream step returned ZERO content
@@ -4922,17 +6297,22 @@ async fn agent_loop(
             "tool_calls": calls.iter().map(|c| json!({ "id": c.id, "type": "function",
                 "function": { "name": c.name, "arguments": c.arguments } })).collect::<Vec<_>>(),
         }));
-        let mut dispatched = run.voice_note && prof.name == "coordinator" && !text.trim().is_empty();
+        let said = run.voice_note && prof.name == "coordinator" && !text.trim().is_empty();
+        let mut step_calls: Vec<(String, Handoff)> = Vec::new();
         for call in calls {
             let output = run_tool(st, id, tx, run, &call).await;
-            dispatched &= is_dispatch(&call.name, &output);
+            step_calls.push((call.name.clone(), handoff_of(&call.name, &output)));
             convo.push(json!({ "role": "tool", "tool_call_id": call.id, "content": output }));
         }
+        sent_this_turn |= step_calls.iter().any(|(_, h)| *h == Handoff::Sent);
         // SPEED (voice-fixes 11-14): a provider call costs ~4 s before its first token. On a voice
         // turn the door that said its line and then only started / sent work that went through is
         // done: the second call would only say "on its way" again. Anything else (no line first, a
         // failed or other tool) runs on as before.
-        if dispatched {
+        // SAID TWICE (12-01 15:49): every text of the turn is spoken as one reply, so a call after
+        // the line is not only slow: the model says the whole answer again. A close or a kept fact
+        // beside the hand-off (the 24-session cap's "freeing a slot") ends the turn too.
+        if line_rule.step(&step_calls) && said {
             eprintln!("LAT-DISPATCH session={id} the line said before the dispatch is the reply — no second call");
             return Ok(());
         }
@@ -4951,6 +6331,61 @@ fn step_cap(st: &AppState, id: &str, prof: &profiles::Profile) -> Option<usize> 
 /// A tree tool call that handed work off and went through (its output says so first).
 fn is_dispatch(tool: &str, output: &str) -> bool {
     matches!(tool, "session_start" | "session_send") && (output.starts_with("STARTED") || output.starts_with("SENT"))
+}
+
+/// What one tool call did, as the voice rule "the line said before the tool is the reply" reads it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Handoff {
+    /// work handed off that went through (`session_start` STARTED, `session_send` SENT)
+    Sent,
+    /// a hand-off that did not go through (the session cap, a wrong id, a gate)
+    Refused,
+    /// bookkeeping that went through: a session closed (the cap's "freeing a slot"), a fact kept
+    Kept,
+    /// anything else (a lookup, a failed close …): the model has to read it and go on
+    Other,
+}
+
+fn handoff_of(tool: &str, output: &str) -> Handoff {
+    match tool {
+        "session_start" | "session_send" if is_dispatch(tool, output) => Handoff::Sent,
+        "session_start" | "session_send" => Handoff::Refused,
+        "session_close" if output.starts_with("closed ") => Handoff::Kept,
+        "librarian_remember" if output.starts_with("kept under ") => Handoff::Kept,
+        _ => Handoff::Other,
+    }
+}
+
+/// One turn's hand-offs, step by step. A step ends a coordinator's voice turn when its calls are
+/// all hand-offs that went through (11-14), or hand-offs beside closes / kept facts once every
+/// hand-off refused earlier in the turn was made again with the same tool (12-01: the cap refused
+/// the start, the door closed one session and started again — a third call said it all twice).
+/// A refused start that only a send followed is still waiting (MAIN 11-28 …732bead1: the send went
+/// to another session; the fix session was started one step later).
+#[derive(Default)]
+struct LineRule {
+    refused: HashMap<String, usize>,
+}
+
+impl LineRule {
+    fn step(&mut self, calls: &[(String, Handoff)]) -> bool {
+        for (tool, h) in calls {
+            match h {
+                Handoff::Refused => *self.refused.entry(tool.clone()).or_default() += 1,
+                Handoff::Sent => {
+                    if let Some(n) = self.refused.get_mut(tool).filter(|n| **n > 0) {
+                        *n -= 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let sent = calls.iter().any(|(_, h)| *h == Handoff::Sent);
+        let only_sent = calls.iter().all(|(_, h)| *h == Handoff::Sent);
+        let sent_and_kept = calls.iter().all(|(_, h)| matches!(h, Handoff::Sent | Handoff::Kept));
+        let waiting = self.refused.values().any(|n| *n > 0);
+        sent && (only_sent || (sent_and_kept && !waiting))
+    }
 }
 
 /// The coordinator session is the one titled `[MAIN]` (same rule as watch-landings resolve_main).
@@ -5031,8 +6466,11 @@ fn assemble(st: &AppState, id: &str, messages: &[Value], mode: Mode) -> (Vec<Val
     // awareness (owner 11-13): the newest turn also says how big this session's context is, next to
     // the clock header's gap since the last user turn (only the newest: earlier turns keep their bytes)
     let tokens = rollup::est_tokens(&convo);
+    // ...and what serves it (12-08 loki: "which model are you on?" was answered from the root's
+    // model list and from old turns)
+    let me = self_line_of(st, id, &prof, &model);
     if let Some(last) = convo.iter_mut().rev().find(|m| m["role"] == "user") {
-        prefix_text(last, &context_line(tokens, st.config.rollup_tokens));
+        prefix_text(last, &format!("{} {me}", context_line(tokens, st.config.rollup_tokens)));
     }
     if mode == Mode::Preview {
         // the next owner turn, shaped as it would go out: undelivered reports frozen in front
@@ -5044,11 +6482,13 @@ fn assemble(st: &AppState, id: &str, messages: &[Value], mode: Mode) -> (Vec<Val
             for l in &lines {
                 text.push_str(&format!("- {l}\n"));
             }
+            text.push_str(USER_MESSAGE_LINE);
+            text.push('\n');
         }
         text.push_str("(your next message)");
         let hdr = clock_header(clock_now_ms() / 1000, None, &[]);
         let toks = rollup::est_tokens(&[json!({ "role": "user", "content": &text })]);
-        let full = format!("{}\n{}\n{}", context_line(toks, st.config.rollup_tokens), hdr, text);
+        let full = format!("{} {me}\n{}\n{}", context_line(toks, st.config.rollup_tokens), hdr, text);
         convo.push(json!({ "role": "user", "content": full }));
     }
     (convo, dropped)
@@ -5201,6 +6641,10 @@ async fn run_tool(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, run: &mut R
         }
         Err(e) => tools::ToolResult { ok: false, title: call.name.clone(), output: e, metadata: json!({}) },
     };
+    // RD: no secret is stored or sent upstream — a bash `cat`, an extension's or a tree tool's
+    // answer included (path rules cannot stop those)
+    let mut res = res;
+    res.output = secrets::scrub(&res.output);
     if call.name == "todowrite" && res.ok {
         let todos = res.metadata["todos"].as_array().cloned().unwrap_or_default();
         with_session(st, id, |s| s.todo = todos.clone());
@@ -5299,7 +6743,14 @@ fn session_upstream(st: &AppState, id: &str) -> (String, String, Option<Value>) 
         }
         if prof.reads_tree() {
             let tree_tools = tree::schemas(&st.config.profiles.read().unwrap());
-            list.extend(tree_tools.into_iter().filter(|t| prof.sessions || matches!(t["function"]["name"].as_str(), Some("sessions_find" | "session_read"))));
+            list.extend(tree_tools.into_iter().filter(|t| {
+                let name = t["function"]["name"].as_str();
+                // switch_root moves the owner's phone: MAIN's (the coordinator's) alone
+                if name == Some("switch_root") {
+                    return prof.name == "coordinator";
+                }
+                prof.sessions || matches!(name, Some("sessions_find" | "session_read"))
+            }));
         }
         Value::Array(list)
     });
@@ -5899,6 +7350,17 @@ async fn main() {
     if argv.get(1).map(String::as_str) == Some("provider") {
         std::process::exit(provider::cli(argv[2..].to_vec()).await);
     }
+    // RN (eval 12-06): `--version` booted a whole brain — on the live data folder from a session's
+    // shell (release.sh's smoke). A flag answers and exits before any env is read; anything else
+    // the brain does not know stops it.
+    if let Some((code, text)) = cli_flag(&argv[1..]) {
+        if code == 0 {
+            println!("{text}");
+        } else {
+            eprintln!("{text}");
+        }
+        std::process::exit(code);
+    }
     for k in ["YGG_CLOCK_EPOCH_MS", "YGG_CLOCK_SHIFT_SECS"] {
         if std::env::var_os(k).is_some() {
             eprintln!("WARNING: {k} is set — TEST/SIM ONLY; it writes synthetic times into stored message `created`. Unset it in production.");
@@ -5973,11 +7435,29 @@ async fn main() {
     };
     let _ = PROVIDERS.set(registry);
     let data_dir = PathBuf::from(std::env::var("YGG_DATA_DIR").unwrap_or_else(|_| "./data".into()));
+    // RN: one brain per data folder, held before anything here reads or writes it (the restart's
+    // close and resend, `.booted`, the upload sweep, the agents file); kept for the whole process
+    let _data_lock = lock_data_dir(&data_dir).unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(2);
+    });
     let profiles_path = std::env::var("YGG_PROFILES")
         .ok()
         .filter(|v| !v.trim().is_empty())
         .unwrap_or_else(|| data_dir.join("agents.json").to_string_lossy().into_owned());
-    let profiles = profiles::Profiles::load(Some(&profiles_path));
+    let mut profiles = profiles::Profiles::load(Some(&profiles_path));
+    // a fresh root (no agents file before this boot), once: each role's engine and model where this
+    // root provides them — the engine's program is installed here and offers the model —, its
+    // engine left unset where not (owner 12-02: a root with only glm gets no claude assignment)
+    let provides = |engine: &str, m: &str| match engine {
+        "root" => m == model || models.iter().any(|x| x == m),
+        "claude" => on_path("claude") && CLAUDE_MODELS.contains(&m),
+        "antigravity" => on_path("agy"),
+        other => on_path(other),
+    };
+    profiles.seed_fresh(provides);
+    // RI: a built-in role a later release added gets the engine a fresh root would give it
+    profiles.seed_missing_roles(provides);
     eprintln!("profiles: {} (default {})", profiles.by_name.keys().cloned().collect::<Vec<_>>().join(", "), profiles.default_agent);
     let catalog = if std::env::var("YGG_CATALOG").is_ok() { load_catalog(&model) } else { models_catalog(&model, &models, &tiers) };
     let tree_cfg = tree::TreeCfg {
@@ -5986,6 +7466,8 @@ async fn main() {
         digest_model: std::env::var("YGG_DIGEST_MODEL").ok().filter(|m| !m.is_empty()),
         wake_debounce_ms: env_num("YGG_WAKE_DEBOUNCE_MS", 4000),
         max_wakes: env_num("YGG_TREE_MAX_WAKES", 60).max(1),
+        // one spent wake back per this many minutes (0 = never refills; a person's message still does)
+        wake_refill_ms: env_num("YGG_TREE_WAKE_REFILL_MIN", 60).saturating_mul(60_000),
     };
     let config = Config {
         default_variant,
@@ -6025,6 +7507,7 @@ async fn main() {
     let http = reqwest::Client::new();
     let tool_env = tools::ToolEnv {
         project_dir,
+        home: std::env::var_os("HOME").map(PathBuf::from).filter(|h| !h.as_os_str().is_empty()),
         bash_timeout: Duration::from_millis(env_num("YGG_BASH_TIMEOUT_MS", 120_000)),
         http: http.clone(),
     };
@@ -6053,6 +7536,16 @@ async fn main() {
         }
         if moved > 0 {
             eprintln!("roles: {moved} session(s) took their role or their engine");
+        }
+    }
+    // a pin to a model this upstream no longer serves names what runs it: the root's default
+    {
+        let serves = |m: &str| config.models.iter().any(|x| x == m) || routed_provider(m).is_some();
+        for (id, s) in sessions.iter_mut() {
+            if let Some(old) = repin_unserved(&mut s.info, serves, &config.model) {
+                eprintln!("model: {id} was pinned to {old}, which this root no longer serves — now {}", config.model);
+                persist(&data_dir, id, s);
+            }
         }
     }
     // root-coord migration: MAIN carries its profile explicitly (the phone shows the registry
@@ -6103,6 +7596,7 @@ async fn main() {
     let state = AppState {
         sessions: Arc::new(Mutex::new(sessions)),
         running: Arc::default(),
+            turn_tasks: Arc::default(),
         run_locks: Arc::default(),
         bus: broadcast::channel(1024).0,
         data_dir: Arc::new(data_dir),
@@ -6113,7 +7607,7 @@ async fn main() {
         wakes: Arc::default(),
         harness_slots: Arc::new(tokio::sync::Semaphore::new(env_num("YGG_MAX_HARNESS", 8).max(1) as usize)),
         harness_models: Arc::new(Mutex::new(HashMap::from([
-            ("claude".to_string(), vec!["fable".to_string(), "opus".to_string(), "sonnet".to_string(), "haiku".to_string()]),
+            ("claude".to_string(), CLAUDE_MODELS.iter().map(|m| m.to_string()).collect()),
             ("opencode".to_string(), vec!["default".to_string()]),
             ("codex".to_string(), vec!["default".to_string()]),
             ("antigravity".to_string(), floor_models.0),
@@ -6122,6 +7616,7 @@ async fn main() {
         draining: Arc::default(),
         relay: Arc::default(),
         files: Arc::default(),
+        usage: Arc::default(),
         harness_labels: Arc::new(Mutex::new(HashMap::from([
             (
                 "claude".to_string(),
@@ -6142,6 +7637,28 @@ async fn main() {
     // prompt promises exactly this): real messages sent again, wakes rebuilt from the inbox; a
     // second cut is only reported to the parent (tree::recover, below)
     let resumed = resume_interrupted(&state, &interrupted);
+    // a pause ends when its engine is back by the newest numbers, not only at the reset it named;
+    // at the reset its turns run again (RJ: also after a restart — the pause is on disk)
+    {
+        let st = state.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_millis(fallback_recheck_ms())).await;
+                lift_stale_pauses(&st).await;
+                resume_paused(&st);
+            }
+        });
+    }
+    // a spent wake budget comes back slowly: a session it held is woken with what waited
+    if state.config.tree.wake_refill_ms > 0 {
+        let st = state.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+                tree::refill_sweep(&st);
+            }
+        });
+    }
     let interrupted: Vec<String> = interrupted.into_iter().map(|(sid, _)| sid).filter(|sid| !resumed.contains(sid)).collect();
     let app = Router::new()
         .route("/session", get(list_sessions).post(create_session))
@@ -6150,6 +7667,7 @@ async fn main() {
         .route("/session/{id}/message", get(list_messages).post(post_message))
         .route("/session/{id}/abort", post(abort_session))
         .route("/session/{id}/todo", get(get_todo))
+        .route("/session/{id}/switch-line", post(switch::switch_line))
         .route("/api/session/{id}/model", post(switch_model))
         .route("/api/session/{id}/agent", post(switch_agent))
         .route("/api/session/{id}/engine", post(switch_engine))
@@ -6169,6 +7687,8 @@ async fn main() {
         .route("/event", get(events))
         .route("/tree", get(get_tree))
         .route("/tree/report", post(tree_report))
+        .route("/asks", get(asks::get_asks))
+        .route("/asks/{id}", post(asks::set_ask))
         .route("/root", get(get_root))
         .route("/session/{id}/inbox", get(get_inbox))
         .route("/session/{id}/context", get(get_context))
@@ -6177,7 +7697,7 @@ async fn main() {
         .route("/session/{id}/close", post(close_session))
         .route("/event/feed", post(relay::feed))
         .route("/file/upload", post(files::upload_start))
-        .route("/file/upload/{upload}", axum::routing::put(files::upload_piece))
+        .route("/file/upload/{upload}", axum::routing::put(files::upload_piece).get(files::upload_status))
         .route("/file/artifact", post(files::share_artifact))
         .route("/file/artifacts", get(files::list_artifacts))
         .route("/file/{hash}", get(files::get_file))
@@ -6219,6 +7739,123 @@ async fn main() {
     let listener = tokio::net::TcpListener::bind(&listen).await.expect("bind");
     eprintln!("yggdrasil listening on {listen}");
     axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).await.unwrap();
+}
+
+#[cfg(test)]
+mod data_lock_tests {
+    use super::*;
+
+    /// RN (eval 12-06): `--version` booted a brain on the live data. Flags answer, unknown
+    /// arguments are refused, no argument boots.
+    #[test]
+    fn flags_answer_and_unknown_arguments_start_nothing() {
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(cli_flag(&args(&[])), None, "no argument: the brain boots");
+        let (code, text) = cli_flag(&args(&["--version"])).unwrap();
+        assert!(code == 0 && text.starts_with(&format!("yggdrasil {} (", env!("CARGO_PKG_VERSION"))), "{text}");
+        assert_eq!(cli_flag(&args(&["-V"])).unwrap().0, 0);
+        let (code, text) = cli_flag(&args(&["--help"])).unwrap();
+        assert!(code == 0 && text.contains("YGG_DATA_DIR") && text.contains("provider"), "{text}");
+        let (code, text) = cli_flag(&args(&["--smoke"])).unwrap();
+        assert!(code == 2 && text.contains("unknown argument \"--smoke\"") && text.contains("nothing started"), "{text}");
+    }
+
+    /// RN: one brain per data folder. The second is refused, names the holder and writes nothing;
+    /// once the first is gone the folder is free again.
+    #[test]
+    fn a_second_brain_on_a_held_data_folder_is_refused() {
+        let dir = std::env::temp_dir().join(format!("ygg-data-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let first = lock_data_dir(&dir).expect("the first brain takes the folder (made if missing)");
+        let holder = std::fs::read_to_string(dir.join(".lock")).unwrap();
+        assert!(holder.starts_with(&format!("pid {} on ", std::process::id())), "{holder}");
+        std::fs::write(dir.join(".booted"), "boot_first").unwrap();
+        let err = lock_data_dir(&dir).expect_err("a second brain on the same folder");
+        assert!(err.starts_with(&format!("another brain holds the data folder {}", dir.display())) && err.contains(&holder) && err.contains("did not start"), "{err}");
+        assert_eq!(std::fs::read_to_string(dir.join(".lock")).unwrap(), holder, "the refused one leaves the holder's line");
+        assert_eq!(std::fs::read_to_string(dir.join(".booted")).unwrap(), "boot_first");
+        drop(first);
+        // a parallel test's fork holds a copy of every fd until its exec closes it (close-on-exec):
+        // in this busy test process the lock may stay held for that moment
+        let t0 = std::time::Instant::now();
+        let again = loop {
+            match lock_data_dir(&dir) {
+                Ok(f) => break f,
+                Err(e) if t0.elapsed() > Duration::from_secs(3) => panic!("free again once the first is gone: {e}"),
+                Err(_) => std::thread::sleep(Duration::from_millis(20)),
+            }
+        };
+        drop(again);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod rd_tests {
+    use super::*;
+
+    /// RD (evals 12-05, 12-06): a session read credential files through the file tools and the
+    /// values went into its transcript and upstream. Through the real dispatch (`run_tool`): a
+    /// credential path is refused after links, a folder search skips credential files, and every
+    /// output — `bash cat` included — is stored and sent with its secrets masked.
+    #[tokio::test]
+    async fn credentials_stay_out_of_tool_output() {
+        let (st, dir) = super::fallback_tests::fb_app("http://127.0.0.1:1".into(), profiles::Profiles::load(None), vec!["glm-5.3-flash".into()]);
+        let fake_key = ["sk-", "ant-api03-FAKEfake0123456789abcdefXYZ"].concat(); // assembled: no key-shaped literal in the source
+        let fake_peer = "Zx81Kq92Lm03Np47Rs56Tu";
+        std::fs::create_dir_all(dir.join("secret")).unwrap();
+        std::fs::write(dir.join("secret/peer-token"), format!("PEER_TOKEN={fake_peer}\n")).unwrap();
+        std::fs::write(dir.join(".env"), format!("ANTHROPIC_API_KEY={fake_key}\n")).unwrap();
+        std::fs::write(dir.join("notes.md"), format!("deploy notes\nthe key was ANTHROPIC_API_KEY={fake_key}\nauth: Bearer {fake_peer}\n")).unwrap();
+        std::os::unix::fs::symlink(dir.join("secret/peer-token"), dir.join("creds.txt")).unwrap();
+        let sid = new_session(&st, "build here", None, Some("build"), None, None)["id"].as_str().unwrap().to_string();
+        let (tx, _rx) = mpsc::channel(256);
+        let mut run = Run {
+            dropped: context::Dropped::default(),
+            served: None,
+            msg: make_message(&sid, "assistant", vec![]),
+            text: String::new(),
+            started: std::time::Instant::now(),
+            first_delta_ms: None,
+            upstream_calls: 0,
+            retries: 0,
+            first_token_seen: false,
+            voice_note: false,
+            reasoning_chars: 0,
+            session: sid.clone(),
+            queue_ms: 0,
+            think: 0,
+            think_off: false,
+            vision: false,
+        };
+        let mut sent = Vec::new();
+        for (name, args) in [
+            ("read", json!({ "filePath": "creds.txt" })),
+            ("read", json!({ "filePath": dir.join("secret/../.env").display().to_string() })),
+            ("read", json!({ "filePath": "notes.md" })),
+            ("glob", json!({ "pattern": "**/*" })),
+            ("grep", json!({ "pattern": "Zx81|sk-ant" })),
+            ("grep", json!({ "pattern": "PEER", "path": "secret" })),
+            ("bash", json!({ "command": "cat creds.txt .env notes.md" })),
+        ] {
+            let c = ToolCall { id: new_id("call"), name: name.into(), arguments: args.to_string() };
+            sent.push((name, run_tool(&st, &sid, &tx, &mut run, &c).await));
+        }
+        let stored: Vec<String> = run.msg["parts"].as_array().unwrap().iter().map(|p| p["state"]["output"].as_str().unwrap_or_default().to_string()).collect();
+        for (i, (name, upstream)) in sent.iter().enumerate() {
+            for out in [upstream, &stored[i]] {
+                assert!(!out.contains(fake_key.as_str()) && !out.contains(fake_peer), "{name} #{i} leaked: {out}");
+            }
+        }
+        assert!(stored[0].starts_with("refused: ") && stored[0].contains("credential file"), "the link to the token: {}", stored[0]);
+        assert!(stored[1].starts_with("refused: "), "dots to .env: {}", stored[1]);
+        assert!(stored[2].contains("deploy notes") && stored[2].contains("ANTHROPIC_API_KEY=[secret]") && stored[2].contains("Bearer [secret]"), "{}", stored[2]);
+        assert!(stored[3].contains("notes.md") && !stored[3].contains("peer-token") && !stored[3].contains(".env"), "{}", stored[3]);
+        assert!(stored[4].contains("notes.md") && !stored[4].contains(".env:") && !stored[4].contains("peer-token:"), "{}", stored[4]);
+        assert_eq!(stored[5], "No matches found", "the only match is in the token file");
+        assert!(stored[6].contains("PEER_TOKEN=[secret]") && stored[6].contains("deploy notes"), "bash cat is masked: {}", stored[6]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[cfg(test)]
@@ -6595,6 +8232,48 @@ mod law_tests {
         assert_eq!(message_text(&msgs[1]), "verdict 0");
     }
 
+    /// RW (eval 12-08): a folded exchange keeps its calls. MAIN's real send (#4941) and its
+    /// phantom (#4945) used to fold to the same "=> … dispatched → …" shape.
+    #[test]
+    fn a_folded_turn_keeps_what_it_really_sent() {
+        let tool = |name: &str, input: Value, output: &str| json!({ "type": "tool", "callID": "c", "tool": name,
+            "state": { "status": "completed", "input": input, "output": output } });
+        let mut msgs: Vec<Value> = vec![];
+        // #4941: a real send
+        let [u, mut a] = pair(0, false);
+        a["parts"] = json!([tool("session_send", json!({ "id": "ses_v", "message": "Hunyuan sweep" }),
+            "SENT, NOT DONE YET: \"Vanta 3D build\" (id=ses_v) has your instruction and reports back when finished."),
+            text_part("First overnight lane dispatched → Vanta 3D build.")]);
+        msgs.extend([u, a]);
+        // #4945: the same words, no call
+        let [u, mut a] = pair(1, false);
+        a["parts"] = json!([text_part(crate::claims::tests::PHANTOM_4945)]);
+        msgs.extend([u, a]);
+        // a start, and a send the gate refused, in one turn
+        let [u, mut a] = pair(2, false);
+        a["parts"] = json!([tool("session_start", json!({ "title": "Fix sessions", "brief": "x" }),
+            "STARTED, NOT DONE YET: id=ses_f \"Fix sessions\" (fix) is starting on it and reports back when finished."),
+            tool("session_send", json!({ "id": "ses_x", "message": "y" }), "session limit reached"), text_part("→ Fix sessions — on its way.")]);
+        msgs.extend([u, a]);
+        // a plain answer: no tag
+        msgs.extend(pair(3, false));
+        // and a station turn with a phantom
+        let [u, mut a] = pair(4, true);
+        a["parts"] = json!([text_part(crate::claims::tests::PHANTOM_4617)]);
+        msgs.extend([u, a]);
+        for n in 5..9 {
+            msgs.extend(pair(n, n % 2 == 1));
+        }
+        fold_all(&mut msgs);
+        let h: Vec<String> = upstream_history(&msgs).iter().filter_map(|m| m["content"].as_str().map(String::from)).collect();
+        let line = |k: &str| h.iter().find(|l| l.starts_with(k)).cloned().unwrap_or_else(|| panic!("{k} missing: {h:?}"));
+        assert_eq!(line("[earlier turn] landing 0"), "[earlier turn] landing 0 => [sent → Vanta 3D build] First overnight lane dispatched → Vanta 3D build.");
+        assert!(line("[earlier turn] landing 1").starts_with("[earlier turn] landing 1 => [no call] Second overnight lane dispatched →"), "{h:?}");
+        assert_eq!(line("[earlier turn] landing 2"), "[earlier turn] landing 2 => [started → Fix sessions] → Fix sessions — on its way.");
+        assert_eq!(line("[earlier turn] landing 3"), "[earlier turn] landing 3 => verdict 3");
+        assert!(line("[station turn] landing 4").starts_with("[station turn] landing 4 => [no call] → **Hub root on Mac**"), "{h:?}");
+    }
+
     #[test]
     fn owner_fold_is_frozen_and_prefix_stable_until_a_turn_ages_in() {
         let mut msgs: Vec<Value> = vec![];
@@ -6713,6 +8392,43 @@ mod law_tests {
         assert!(msgs[3]["info"]["meta"]["digest"].is_null());
     }
 
+    /// eval 12-09 SE: reports frozen in front of the owner's turn end in a line that says where
+    /// his own words start; his words stay verbatim and last. A turn stored before keeps its bytes.
+    #[test]
+    fn the_owners_words_come_last_under_their_own_line() {
+        let mut marked = make_message("s", "user", vec![text_part("it should be ollama qwen4 unsensord")]);
+        marked["info"]["meta"]["inbox_lines"] = json!(["\"lead\" (done): built", "\"fix\" (done): green"]);
+        marked["info"]["meta"]["inbox_marked"] = json!(true);
+        let mut old = make_message("s", "user", vec![text_part("before the marker")]);
+        old["info"]["meta"]["inbox_lines"] = json!(["\"lead\" (done): built"]);
+        let h = upstream_history(&[marked, old]);
+        let text = h[0]["content"].as_str().unwrap();
+        let (inbox, mine) = text.split_once(USER_MESSAGE_LINE).expect("the owner's line is there");
+        assert!(inbox.starts_with("[inbox since your last turn]\n- ") && inbox.contains("\"fix\" (done): green"), "{text}");
+        assert_eq!(mine.trim_start_matches('\n').lines().last(), Some("it should be ollama qwen4 unsensord"), "{text}");
+        assert!(text.trim_end().ends_with("it should be ollama qwen4 unsensord"), "his words are last: {text}");
+        assert!(!h[1]["content"].as_str().unwrap().contains(USER_MESSAGE_LINE), "an older turn keeps its bytes");
+    }
+
+    /// eval 12-09 SD: test traffic is out of the owner's transcript and out of what the model reads
+    /// later; the newest turn (the one being answered) still runs.
+    #[test]
+    fn test_traffic_is_hidden_and_never_read_back() {
+        let mut t = make_message("s", "user", vec![text_part("live check: Omarchy here?")]);
+        t["info"]["meta"] = json!({ "test": true, "internal": true });
+        let mut r = make_message("s", "assistant", vec![text_part("Omarchy here. Anything for me?")]);
+        r["info"]["meta"] = json!({ "test": true, "internal": true });
+        r["info"]["time"]["completed"] = json!(5);
+        let real = make_message("s", "user", vec![text_part("hello")]);
+        assert_eq!(transcript(&[t.clone(), r.clone(), real.clone()], false).len(), 1, "the owner's transcript holds only his turn");
+        assert_eq!(transcript(&[t.clone(), r.clone(), real.clone()], true).len(), 3, "the full log keeps it");
+        let h = upstream_history(&[t.clone(), r.clone(), real]);
+        assert_eq!(h.len(), 1, "{h:?}");
+        assert_eq!(h[0]["content"], json!("hello"));
+        assert_eq!(upstream_history(&[t]).len(), 1, "the test turn being answered still runs");
+        assert!(parts_are_test(&json!([{ "type": "text", "text": "x", "test": true }])) && !parts_are_test(&json!([{ "type": "text", "text": "x" }])));
+    }
+
     #[test]
     fn interrupted_and_burst_exchanges_fold_and_orphan_reply_is_folded() {
         let mut msgs: Vec<Value> = vec![];
@@ -6774,6 +8490,61 @@ mod law_tests {
         assert_eq!(h.iter().filter(|m| m["content"] == json!("queued")).count(), 3);
     }
 
+    /// 12-02 16:44: a report that waited while the owner's turn ran first is followed in the store
+    /// by the reply to the OWNER (its parentID names the owner's message). That reply is not the
+    /// report's answer: the report stays verbatim until its own turn answers it, and its digest
+    /// carries its own answer — it used to fold as answered by the owner's reply (the board report
+    /// counted as delivered, its line carrying the evaluation answer, never shown to the owner).
+    #[test]
+    fn a_report_is_answered_by_its_own_turn_not_by_the_owner_reply_after_it() {
+        let msg = |role: &str, text: &str, auto: bool, parent: Option<&Value>, done: bool| {
+            let mut m = make_message("s", role, vec![text_part(text)]);
+            if auto {
+                m["info"]["meta"] = json!({ "auto": true });
+            }
+            if let Some(p) = parent {
+                m["info"]["parentID"] = p["info"]["id"].clone();
+                if p["info"]["meta"]["auto"] == true {
+                    m["info"]["meta"] = json!({ "autoReply": true });
+                }
+            }
+            if done {
+                m["info"]["time"]["completed"] = json!(9000);
+            }
+            m
+        };
+        let q = msg("user", "what did the evaluation score?", false, None, false);
+        let r = msg("user", "[inbox] board: header declutter verified live", true, None, false);
+        let a_q = msg("assistant", "2.2 out of 5", false, Some(&q), true);
+        // 1. two more reports land before the board report's own turn ran: it ages past the window
+        //    but nothing has answered it yet
+        let mut msgs = vec![q.clone(), r.clone(), a_q.clone()];
+        msgs.extend([msg("user", "[inbox] r2", true, None, false), msg("user", "[inbox] r3", true, None, false)]);
+        collapse_stale_station(&mut msgs);
+        assert!(msgs[1]["info"]["meta"]["digest"].is_null(), "not answered yet: {}", msgs[1]["info"]["meta"]["digest"]);
+        assert!(msgs[2]["info"]["meta"]["folded"].is_null(), "the owner's reply stays");
+        // 2. the live order (#3291 question, #3292 report, #3293 its answer, #3294 the report's
+        //    turn), then two more station turns age it out: its line carries its own answer
+        let mut msgs = vec![q.clone(), r.clone(), a_q, msg("assistant", "header declutter is live", false, Some(&r), true)];
+        for n in 1..=2 {
+            msgs.extend(pair(n, true));
+        }
+        collapse_stale_station(&mut msgs);
+        assert_eq!(msgs[1]["info"]["meta"]["digest"], json!("[station turn] [inbox] board: header declutter verified live => header declutter is live"));
+        assert!(msgs[2]["info"]["meta"]["folded"].is_null(), "the owner's reply is not folded into the report's line");
+        assert_eq!(msgs[3]["info"]["meta"]["folded"], json!(true));
+        let h = upstream_history(&msgs);
+        assert!(h.iter().any(|m| m["role"] == "assistant" && m["content"] == json!("2.2 out of 5")), "{h:?}");
+        assert!(!h.iter().any(|m| m["content"] == json!("header declutter is live")), "{h:?}");
+        // a reply stored before parentIDs (11-17) still counts by position
+        let mut old = vec![msg("user", "[inbox] old", true, None, false), msg("assistant", "old verdict", false, None, true)];
+        for n in 1..=2 {
+            old.extend(pair(n, true));
+        }
+        collapse_stale_station(&mut old);
+        assert_eq!(old[0]["info"]["meta"]["digest"], json!("[station turn] [inbox] old => old verdict"));
+    }
+
     #[test]
     fn station_hard_fold_takes_the_whole_exchange_autoreply_or_not() {
         let mut msgs: Vec<Value> = vec![];
@@ -6824,6 +8595,294 @@ mod law_tests {
 /// voice-turn-brevity: the per-turn note is rendered from STORED modality, at
 /// the tail of the voice user message only, and never disturbs earlier bytes.
 #[cfg(test)]
+mod feel_sanitize_tests {
+    use super::*;
+
+    /// sanitize_for_speech as it was before the feeling plan (tree-next 0f681668), verbatim: the pin
+    fn before(s: &str, max_words: usize) -> String {
+        let mut t = String::with_capacity(s.len());
+        let mut in_fence = false;
+        for line in s.lines() {
+            let l = line.trim();
+            if l.starts_with("```") {
+                in_fence = !in_fence;
+                continue;
+            }
+            if in_fence {
+                continue;
+            }
+            if !t.is_empty() {
+                t.push(' ');
+            }
+            t.push_str(l);
+        }
+        let mut t = t
+            .replace('\u{2013}', " to ")
+            .replace('\u{2014}', ", ")
+            .replace(['*', '_', '`', '#', '>', '|', '[', ']'], "");
+        t = t
+            .chars()
+            .filter(|c| c.is_whitespace() || c.is_alphanumeric() || ".,'!?;:()-%\"&/+".contains(*c))
+            .collect();
+        let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
+        let offer = |s: &str| {
+            let l = s.to_lowercase();
+            ["if you want", "if you need", "let me know", "feel free", "hope this", "just ask"]
+                .iter()
+                .any(|p| l.contains(p))
+        };
+        let mut out = String::new();
+        let mut words = 0usize;
+        for sent in t.split_inclusive(|c| c == '.' || c == '!' || c == '?') {
+            let sent = sent.trim();
+            if sent.is_empty() || offer(sent) {
+                continue;
+            }
+            let w = sent.split_whitespace().count();
+            if words > 0 && words + w > max_words {
+                break;
+            }
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(sent);
+            words += w;
+        }
+        let mut kept: Vec<&str> = out.split_whitespace().collect();
+        kept.truncate(max_words);
+        kept.join(" ")
+    }
+
+    const WORDS: &str = "The voice path is done and the marks now travel with the audio. Then the room road test failed again, which is just great. I'll fix it tonight, and after that everything is green.";
+    const PLAN: &str = "<feel>\ncalm\n\"Then the room road\": frustrated\n\"just great\": frustrated sarcastic\n\"I'll fix\": determined\n\"everything is green\": proud\n</feel>";
+
+    fn fixtures() -> Vec<String> {
+        let mut v: Vec<String> = vec![
+            WORDS.into(),
+            "**Done** — the build is green ✅. Tests: 42/42 pass (100%).\n\n- one\n- two\n\n> quoted\n| a | b |".into(),
+            "Here is the fix:\n```rust\nlet x = [1, 2];\n```\nIt works – mostly. If you want more, just ask.".into(),
+            "Use `npm run build` then [the docs](http://x) # heading\n_italic_ and *bold* with a [note] and [ref].".into(),
+            "Short.".into(),
+            "Hope this helps! Let me know. The real answer is 7.".into(),
+            "Ça marche très bien 😀 — prêt à déployer & tester? Oui!".into(),
+            "".into(),
+            "   \n\n  ".into(),
+            "a < b > c and x <= y, html <b>bold</b> <br/> stays text".into(),
+        ];
+        // a long reply over the cap, on and off sentence boundaries
+        v.push(std::iter::repeat("This sentence has exactly seven words here.").take(60).collect::<Vec<_>>().join(" "));
+        v.push(std::iter::repeat("word").take(400).collect::<Vec<_>>().join(" "));
+        v
+    }
+
+    #[test]
+    fn without_a_plan_or_tags_the_output_is_byte_for_byte_as_before() {
+        for f in fixtures() {
+            for max in [5usize, 12, 300] {
+                assert_eq!(sanitize_for_speech(&f, max), before(&f, max), "fixture {f:?} max {max}");
+            }
+        }
+        // a few literal pins of today's shaping
+        assert_eq!(
+            sanitize_for_speech("**Done** — green ✅. If you want more, just ask.", 300),
+            "Done , green ." // today's shaping: the em dash becomes ", " after a space
+        );
+        assert_eq!(sanitize_for_speech("Pages 3–5 of `x`: [a] b", 300), "Pages 3 to 5 of x: a b");
+    }
+
+    #[test]
+    fn the_plan_is_kept_verbatim_after_the_words() {
+        let out = sanitize_for_speech(&format!("{WORDS}\n\n{PLAN}"), 300);
+        assert_eq!(out, format!("{}\n\n{PLAN}", before(WORDS, 300)));
+        assert!(out.ends_with("\"everything is green\": proud\n</feel>"), "newlines kept: {out:?}");
+    }
+
+    #[test]
+    fn a_plan_in_the_middle_moves_after_the_words() {
+        let (a, b) = WORDS.split_at(WORDS.find("Then").unwrap());
+        let out = sanitize_for_speech(&format!("{a}{PLAN}\n{b}"), 300);
+        assert_eq!(out, format!("{}\n\n{PLAN}", before(WORDS, 300)));
+    }
+
+    #[test]
+    fn an_unclosed_plan_runs_to_the_end_and_is_kept() {
+        let open = "<feel>\ncalm\n\"just great\": frustrated sarcastic";
+        let out = sanitize_for_speech(&format!("{WORDS}\n{open}"), 300);
+        assert_eq!(out, format!("{}\n\n{open}", before(WORDS, 300)));
+    }
+
+    #[test]
+    fn the_cap_counts_words_only_and_the_plan_never_changes_the_words() {
+        let long_plan = format!("<feel>\ncalm\n{}</feel>", "\"the voice path is done\": proud sarcastic\n".repeat(40));
+        for max in [3usize, 7, 12, 20, 300] {
+            let alone = sanitize_for_speech(WORDS, max);
+            let with = sanitize_for_speech(&format!("{WORDS}\n\n{long_plan}"), max);
+            assert_eq!(with, format!("{alone}\n\n{long_plan}"), "max {max}");
+            assert!(alone.split_whitespace().count() <= max);
+        }
+        // the plan alone (no words) is no reply to speak: nothing, as an empty reply was before
+        assert_eq!(sanitize_for_speech(PLAN, 300), "");
+    }
+
+    #[test]
+    fn two_plans_both_kept_in_order() {
+        let p2 = "<feel>\nhappy\n</feel>";
+        let out = sanitize_for_speech(&format!("One. {PLAN} Two. {p2}"), 300);
+        assert_eq!(out, format!("One. Two.\n\n{PLAN}\n\n{p2}"));
+    }
+
+    #[test]
+    fn a_plan_inside_code_is_text_not_a_plan() {
+        let inline = "Write `<feel>calm</feel>` after the words.";
+        assert_eq!(sanitize_for_speech(inline, 300), before(inline, 300));
+        let fenced = "The format:\n```\n<feel>\ncalm\n</feel>\n```\nThat is all.";
+        assert_eq!(sanitize_for_speech(fenced, 300), before(fenced, 300));
+    }
+
+    #[test]
+    fn legacy_mood_tags_are_kept_and_are_not_words() {
+        let out = sanitize_for_speech("[calm] Hello there. It broke, [Frustrated] sadly. See [note] and [ref].", 300);
+        assert_eq!(out, "[calm] Hello there. It broke, [Frustrated] sadly. See note and ref.");
+        // the cap does not count them
+        assert_eq!(sanitize_for_speech("[calm] One two three. [proud] Four five six.", 3), "[calm] One two three.");
+        assert_eq!(sanitize_for_speech("[calm] One two three. [proud] Four five six.", 6), "[calm] One two three. [proud] Four five six.");
+        // with a plan too
+        let out = sanitize_for_speech(&format!("[happy] Done — green. {PLAN}"), 300);
+        assert_eq!(out, format!("[happy] Done , green.\n\n{PLAN}"));
+    }
+
+    /// MAIN's reply of 12-08 18:25 (msg_63224e4e…), verbatim: one keyed tag per line
+    const OWNER_1825: &str = "[mood:happy] Well, finally \u{2014} I've been waiting all day to try this!\n[mood:proud] That colour fix we shipped tonight? That was us, and now I get to show it off.\n[mood:playful] Every little tag here should light your screen up as I speak \u{2014} watch the words walk through my moods.\n[mood:curious] And when you answer me out loud, my watcher catches what your voice does to mine, and paints the after-picture for you.";
+
+    #[test]
+    fn keyed_mood_tags_survive_a_voice_turn_verbatim() {
+        // before rev 6 the shaping took the brackets off: "mood:happy Well, finally , …" — spoken words
+        let old = before(OWNER_1825, 300);
+        assert!(old.starts_with("mood:happy Well, finally , I've"), "{old:?}");
+        let out = sanitize_for_speech(OWNER_1825, 300);
+        assert_eq!(
+            out,
+            "[mood:happy] Well, finally , I've been waiting all day to try this! [mood:proud] That colour fix we shipped tonight? That was us, and now I get to show it off. [mood:playful] Every little tag here should light your screen up as I speak , watch the words walk through my moods. [mood:curious] And when you answer me out loud, my watcher catches what your voice does to mine, and paints the after-picture for you."
+        );
+        // the words are exactly what the shaping makes of them without the tags
+        let words_only = OWNER_1825.lines().map(|l| l.split_once("] ").unwrap().1).collect::<Vec<_>>().join("\n");
+        let mut stripped = out.clone();
+        for t in ["[mood:happy] ", "[mood:proud] ", "[mood:playful] ", "[mood:curious] "] {
+            stripped = stripped.replacen(t, "", 1);
+        }
+        assert_eq!(stripped, before(&words_only, 300));
+        // the live cap (60 words) counts the words only: the tags never push a sentence out
+        let capped = sanitize_for_speech(OWNER_1825, 60);
+        assert_eq!(capped.split_whitespace().filter(|w| !w.starts_with("[mood:")).count(), before(&words_only, 60).split_whitespace().count());
+        assert!(capped.starts_with("[mood:happy] Well"));
+    }
+
+    #[test]
+    fn every_tag_form_is_kept_with_or_without_a_stance() {
+        for tag in [
+            "[happy]",
+            "[Happy]",
+            "[playful]",
+            "[mood:happy]",
+            "[mood: happy]",
+            "[mood=happy]",
+            "[mood = happy]",
+            "[MOOD:Happy]",
+            "[emotion:proud]",
+            "[emotion: curious]",
+            "[feel:focused]",
+            "[frustrated sarcastic]",
+            "[sarcastic]",
+            "[mood:frustrated sarcastic]",
+            "[mood:frustrated, sarcastic]",
+            "[emotion=annoyed, ironic]",
+            "[mood:whimsical]", // unknown, keyed: kept for the phone, which takes it out (no cue)
+        ] {
+            let out = sanitize_for_speech(&format!("It works now. {tag} The build is green."), 300);
+            assert_eq!(out, format!("It works now. {tag} The build is green."), "{tag}");
+            // not a word for the cap
+            assert_eq!(sanitize_for_speech(&format!("{tag} One two three. Four."), 3), format!("{tag} One two three."), "{tag}");
+        }
+    }
+
+    #[test]
+    fn brackets_that_are_not_tags_are_shaped_as_before() {
+        for t in [
+            "See note [1] and [sic], then tick [x].",
+            "It was [whimsical] at best, [a b c] and [happy calm].",
+            "Read [happy](http://x) and ![calm](cat.png) and [happy][1] first.",
+            "Use `[mood:happy]` or `[happy]` inline.",
+            "Like this:\n```\n[mood:happy] Hi\n```\nDone.",
+            "[moody: yes] and [feeling: fine] and [mood swings].",
+        ] {
+            assert_eq!(sanitize_for_speech(t, 300), before(t, 300), "{t:?}");
+        }
+        // two tags side by side are tags, not a reference link
+        assert_eq!(sanitize_for_speech("[calm][happy] Hi there.", 300), "[calm][happy] Hi there.");
+    }
+
+    #[test]
+    fn flush_text_keeps_keyed_tags_on_a_voice_turn() {
+        let mut run = Run {
+            dropped: context::Dropped::default(),
+            served: None,
+            msg: make_message("s", "assistant", vec![]),
+            text: OWNER_1825.into(),
+            started: std::time::Instant::now(),
+            first_delta_ms: None,
+            upstream_calls: 1,
+            retries: 0,
+            first_token_seen: false,
+            voice_note: true,
+            reasoning_chars: 0,
+            session: "s".into(),
+            queue_ms: 0,
+            think: 0,
+            think_off: false,
+            vision: false,
+        };
+        run.flush_text(Some((true, 60)));
+        let text = run.msg["parts"][0]["text"].as_str().unwrap().to_string();
+        assert!(text.starts_with("[mood:happy] Well, finally"), "{text:?}");
+        assert!(text.contains("[mood:proud] That colour fix"), "{text:?}");
+        assert!(!text.contains(" mood:"), "no tag lost its brackets: {text:?}");
+    }
+
+    #[test]
+    fn em_dash_markdown_and_emoji_shaping_unchanged_around_a_plan() {
+        let w = "**Done** — 3–5 tests ✅ pass. `code` and # head.";
+        assert_eq!(sanitize_for_speech(&format!("{w}\n{PLAN}"), 300), format!("{}\n\n{PLAN}", before(w, 300)));
+    }
+
+    #[test]
+    fn flush_text_keeps_the_plan_on_a_voice_turn() {
+        // the path MAIN's voice reply takes (Run::flush_text with voice shaping on)
+        let mut run = Run {
+            dropped: context::Dropped::default(),
+            served: None,
+            msg: make_message("s", "assistant", vec![]),
+            text: format!("{WORDS}\n\n{PLAN}"),
+            started: std::time::Instant::now(),
+            first_delta_ms: None,
+            upstream_calls: 1,
+            retries: 0,
+            first_token_seen: false,
+            voice_note: true,
+            reasoning_chars: 0,
+            session: "s".into(),
+            queue_ms: 0,
+            think: 0,
+            think_off: false,
+            vision: false,
+        };
+        run.flush_text(Some((true, 300)));
+        let text = run.msg["parts"][0]["text"].as_str().unwrap().to_string();
+        assert!(text.contains("\n<feel>\ncalm\n\"Then the room road\": frustrated\n"), "{text:?}");
+        assert!(text.starts_with("The voice path is done"));
+    }
+}
+
+#[cfg(test)]
 mod voice_turn_tests {
     use super::*;
 
@@ -6855,6 +8914,42 @@ mod voice_turn_tests {
         assert!(u.contains("how do I reset my router?\n[voice turn]"));
         // never in the system preamble
         assert!(!content(&c, 0).contains("[voice turn]"));
+    }
+
+    #[test]
+    fn voice_note_asks_for_the_feel_plan_in_its_format() {
+        // voice cursor spec rev 4, rule 10: MAIN plans the feeling next to its words, as its own block
+        for part in ["<feel>", "</feel>", "never shown or spoken", "sarcasm", "one block"] {
+            assert!(VOICE_TURN_NOTE.contains(part), "the note names {part:?}");
+        }
+        // 12-09 (4 of 5 roots' models missed the format): the clause and ONE worked example, verbatim.
+        // 12-09 afternoon (home MAIN on qwen4 copied the example's quotes into a reply without those words,
+        // and planned in "tender"/"sad"/"wistful"): the quotes come from YOUR reply, the example is the plan
+        // OF a sample reply, and the seven feelings are named where the feeling goes
+        assert!(VOICE_TURN_NOTE.contains(
+            "Its first line is the feeling the reply starts with; then one line per change: words copied exactly from YOUR reply where the feeling changes"
+        ));
+        assert!(VOICE_TURN_NOTE.contains("A feeling is one of calm, curious, focused, determined, frustrated, proud, happy — never another word"));
+        let sample = "All green. But the deploy failed, so I'll fix it tonight.";
+        assert!(VOICE_TURN_NOTE.contains(&format!("For the reply \"{sample}\" the block is:\n<feel>\ncalm\n\"But the deploy failed\": frustrated\n\"I'll fix it tonight\": determined\n</feel>")));
+        // every quote of the example stands in its sample reply
+        for q in ["But the deploy failed", "I'll fix it tonight"] {
+            assert!(sample.contains(q), "{q}");
+        }
+        assert_eq!(VOICE_TURN_NOTE.matches("<feel>").count(), 1, "one example, no more");
+        // it sits in every voice turn: keep it short
+        assert!(VOICE_TURN_NOTE.len() < 1800, "note is {} bytes", VOICE_TURN_NOTE.len());
+        for e in ["calm", "curious", "focused", "determined", "frustrated", "proud", "happy"] {
+            assert!(VOICE_TURN_NOTE.contains(e), "emotion {e}");
+        }
+        for s in ["sincere", "sarcastic", "deadpan"] {
+            assert!(VOICE_TURN_NOTE.contains(s), "stance {s}");
+        }
+        // the vocabulary is closed (glm wrote "informative", "inviting" — never ours)
+        assert!(VOICE_TURN_NOTE.contains("never another word"), "the note closes the vocabulary");
+        // still plain speech: the block is not markdown, and the note asks for none
+        assert!(VOICE_TURN_NOTE.contains("no lists, bullets, tables, headers, markdown, or code"));
+        assert!(!VOICE_TURN_NOTE.contains("```"));
     }
 
     #[test]
@@ -6990,6 +9085,51 @@ mod image_tests {
         assert_eq!(context_line(800, 0), "[context ≈ 800 tokens]");
     }
 
+    /// The steps of MAIN's real voice replies (record ses_d22c5891…), tool outputs as stored.
+    #[test]
+    fn the_line_is_the_reply_once_every_hand_off_went_through() {
+        use Handoff::*;
+        let cap = "24 open sub-sessions already (limit 24) — close or reuse one";
+        let started = "STARTED, NOT DONE YET: id=ses_ce257695f10a46b7b798f29399e4a859 \"Lab artifacts copy\" (fix on claude) is starting on it";
+        assert_eq!(handoff_of("session_start", cap), Refused);
+        // the cap's refusal as worded since 12-02 (0d36cac6)
+        assert_eq!(handoff_of("session_start", "session limit reached: 24 open sessions directly under you (limit 24)."), Refused);
+        assert_eq!(handoff_of("session_start", started), Sent);
+        assert_eq!(handoff_of("session_close", "closed \"Archive v091 plan docs\""), Kept);
+        assert_eq!(handoff_of("session_close", "closed id=ses_9 (on root omarchy-lab)"), Kept);
+        assert_eq!(handoff_of("session_close", "Error: \"x\" is still running — leave it"), Other);
+        assert_eq!(handoff_of("librarian_remember", "kept under 'labs'"), Kept);
+        assert_eq!(handoff_of("librarian_remember", "need a topic and a fact"), Other);
+        assert_eq!(handoff_of("librarian_search", "- \"Voice lab lead\" …"), Other);
+        let s = |t: &str, h: Handoff| (t.to_string(), h);
+        // 12-01 15:49 (…354727b9, said twice): the cap refused the start; the door closed one and
+        // started again — that step is the end, no third call
+        let mut r = LineRule::default();
+        assert!(!r.step(&[s("session_start", Refused)]));
+        assert!(r.step(&[s("session_close", Kept), s("session_start", Sent)]));
+        // 11-30 15:30 (…f3980d42) and 15:29 (…2be9d562): closes / a kept fact beside the hand-off
+        assert!(LineRule::default().step(&[s("session_close", Kept), s("session_close", Kept), s("session_start", Sent)]));
+        assert!(LineRule::default().step(&[s("session_send", Sent), s("session_close", Kept), s("librarian_remember", Kept)]));
+        // 12-01 15:55 (…f8bb5b30): closes alone hand nothing off — the fixers are started next
+        let mut r = LineRule::default();
+        assert!(!r.step(&[s("session_close", Kept), s("session_close", Kept)]));
+        assert!(r.step(&[s("session_start", Sent), s("session_start", Sent)]));
+        // 11-28 (…732bead1): the refused start waits while a send to another session goes out
+        let mut r = LineRule::default();
+        assert!(!r.step(&[s("session_start", Refused)]));
+        assert!(!r.step(&[s("session_close", Kept), s("session_send", Sent)]), "the fix session is not started yet");
+        assert!(r.step(&[s("session_start", Sent)]));
+        // unchanged since 11-14: hand-offs alone end it (a refused start then a reuse by send)
+        let mut r = LineRule::default();
+        assert!(!r.step(&[s("session_start", Refused)]));
+        assert!(r.step(&[s("session_send", Sent)]));
+        // a lookup, a failed close or a refusal in the step: the model reads it and goes on
+        assert!(!LineRule::default().step(&[s("librarian_search", Other), s("session_start", Sent)]));
+        assert!(!LineRule::default().step(&[s("session_close", Other), s("session_start", Sent)]));
+        assert!(!LineRule::default().step(&[s("session_start", Sent), s("session_start", Refused)]));
+        assert!(!LineRule::default().step(&[s("librarian_remember", Kept)]), "a kept fact alone hands nothing off");
+    }
+
     #[test]
     fn only_work_that_went_through_is_a_dispatch() {
         assert!(is_dispatch("session_start", "STARTED, NOT DONE YET: id=ses_1 \"x\" (build) is starting on it"));
@@ -7003,11 +9143,30 @@ mod image_tests {
     #[test]
     fn a_quiet_answer_to_an_outcome_is_recognised() {
         assert!(is_quiet(" (quiet). ") && is_quiet("**(Quiet)**") && !is_quiet("(quiet) but done"));
+        // a whole-quiet reply is stamped internal whatever turn it answers; a real one is not
+        let mut q = make_message("s", "assistant", vec![text_part("(quiet)")]);
+        q["info"]["meta"] = json!({ "engine": "root" });
+        stamp_quiet(&mut q);
+        assert_eq!(q["info"]["meta"], json!({ "engine": "root", "internal": true }));
+        let mut a = make_message("s", "assistant", vec![text_part("Saved. (quiet)")]);
+        a["info"]["meta"] = json!({});
+        stamp_quiet(&mut a);
+        assert!(!is_internal(&a));
         // a stray marker beside a real answer is dropped; a whole-quiet reply stays as it is
         assert_eq!(strip_quiet_marker("Got it, saving that: backups go to ~/backups every night.\n(quiet)"), "Got it, saving that: backups go to ~/backups every night.");
         assert_eq!(strip_quiet_marker("Saved. (quiet)"), "Saved.");
         assert_eq!(strip_quiet_marker("(quiet)"), "(quiet)");
         assert_eq!(strip_quiet_marker("All 18 tests pass."), "All 18 tests pass.");
+        // a character ending inside the last 7 bytes (live brain.log: 10 panics "start byte index …
+        // is not a char boundary; it is inside '–'") — no cut, no panic
+        assert_eq!(strip_quiet_marker("a –hello"), "a –hello");
+        assert_eq!(strip_quiet_marker("plan → 状态"), "plan → 状态");
+        assert_eq!(strip_quiet_marker("done – 3 ok (quiet)"), "done – 3 ok");
+        // the LAT error line's cut: on a boundary, never inside "—"
+        let e = format!("{}—tail", "x".repeat(119));
+        assert_eq!(head_bytes(&e, 120), "x".repeat(119));
+        assert_eq!(head_bytes("short", 120), "short");
+        assert_eq!(head_bytes("", 120), "");
         let wake = format!("[inbox] ... (done) ...\n{}", crate::tree::OUTCOME_ASK);
         let parts = vec![json!({"role": "user", "content": [{"type": "text", "text": wake}]}), json!({"role": "assistant", "content": "(quiet)"})];
         assert!(last_user_has(&parts, crate::tree::OUTCOME_ASK));
@@ -7051,7 +9210,7 @@ mod image_tests {
             catalog: json!({"default": {"yggdrasil": {}}}),
             max_steps: 20,
             profiles: std::sync::RwLock::new(profiles),
-            tree: tree::TreeCfg { max_depth: 12, max_children: 24, digest_model: None, wake_debounce_ms: 4000, max_wakes: 60 },
+            tree: tree::TreeCfg { max_depth: 12, max_children: 24, digest_model: None, wake_debounce_ms: 4000, max_wakes: 60, wake_refill_ms: 3_600_000 },
             context_files: Vec::new(),
             peers: peers::Peers::load(),
             ext: ext::Extensions::load(),
@@ -7068,12 +9227,13 @@ mod image_tests {
         let st = AppState {
             sessions: Arc::default(),
             running: Arc::default(),
+            turn_tasks: Arc::default(),
             run_locks: Arc::default(),
             bus: broadcast::channel(16).0,
             data_dir: Arc::new(dir.clone()),
             config: Arc::new(config),
             http: http.clone(),
-            tools: Arc::new(tools::ToolEnv { project_dir: dir.clone(), bash_timeout: Duration::from_secs(1), http }),
+            tools: Arc::new(tools::ToolEnv { project_dir: dir.clone(), home: None, bash_timeout: Duration::from_secs(1), http }),
             upstream: Arc::new(tokio::sync::Semaphore::new(2)),
             wakes: Arc::default(),
             harness_slots: Arc::new(tokio::sync::Semaphore::new(2)),
@@ -7086,6 +9246,7 @@ mod image_tests {
             draining: Arc::default(),
             relay: Arc::default(),
             files: Arc::default(),
+            usage: Arc::default(),
         };
         (st, dir)
     }
@@ -7108,7 +9269,7 @@ mod image_tests {
         with_agent(&st, &mut legacy_info);
         assert_eq!((legacy_info["agent"].as_str(), legacy_info["engine"].as_str()), (Some("build"), Some("claude")));
 
-        for (word, kind, model) in [("AGI", "claude", "opus"), ("claude", "claude", "opus"), ("agy", "antigravity", "default")] {
+        for (word, kind, model) in [("AGI", "claude", "claude-opus-5-5"), ("claude", "claude", "claude-opus-5-5"), ("agy", "antigravity", "default")] {
             let s = new_session(&st, &format!("from {word}"), None, Some(word), None, None);
             assert_eq!(s["agent"], "build", "{word}");
             assert_eq!(s["engine"], kind, "{word}");
@@ -7140,24 +9301,29 @@ mod image_tests {
         let id = on_agy["id"].as_str().unwrap();
         assert_eq!(engine_of(&st, &info_of(&st, id)), Some(harness::Kind::Antigravity));
         assert_eq!(session_profile(&st, id).prompt, profiles::LEAD_PROMPT);
-        // a lead on the root: the root's model, the role's thinking
+        // a lead on the root would be glm: refused at the door (glm is the coordinator's alone),
+        // and never stamped whatever else creates it
+        assert!(start_glm_refusal(&st, "lead on root", Some("lead"), Some("root"), None).unwrap().contains("only the coordinator runs on the root"));
+        assert!(start_glm_refusal(&st, "[MAIN]", Some("coordinator"), Some("root"), None).is_none());
         let on_root = new_session_on(&st, "lead on root", None, Some("lead"), Some("root"), None, None);
-        assert_eq!(on_root["engine"], "root");
-        assert_eq!(on_root["model"]["id"], "glm-5.3");
-        assert!(on_root.get("harness").is_none());
-        assert_eq!(engine_of(&st, &on_root), None);
-        // a build: the root by default; a fix with Claude: opus (Claude Code's default)
+        assert_eq!(on_root["engine"], "antigravity");
+        assert!(!on_root["model"]["id"].as_str().unwrap().contains("glm"));
+        // a build whose default is the root (glm): starts on Antigravity neon, never on glm
         let b = new_session(&st, "a build", None, Some("build"), None, None);
-        assert_eq!((b["engine"].as_str(), b["model"]["id"].as_str()), (Some("root"), Some("glm-5.3")));
+        assert_eq!((b["engine"].as_str(), b["model"]["id"].as_str()), (Some("antigravity"), Some("gemini-4-neon-high")));
         let fx = new_session_on(&st, "fix with claude", None, Some("fix"), Some("claude"), None, None);
-        assert_eq!(fx["model"], json!({ "id": "opus", "providerID": "claude" }));
+        assert_eq!(fx["model"], json!({ "id": "claude-opus-5-5", "providerID": "claude" }));
         // MAIN runs on the root whatever is asked
         let main = new_session_on(&st, "[MAIN]", None, None, Some("claude"), None, None);
         assert_eq!((main["agent"].as_str(), main["engine"].as_str()), (Some("coordinator"), Some("root")));
         // the role's default moves later: a session keeps the engine it was stamped with
         st.config.profiles.write().unwrap().upsert("lead", &json!({"harness": "root", "model": "glm-5.2"})).unwrap();
         assert_eq!(engine_of(&st, &info_of(&st, lead["id"].as_str().unwrap())), Some(harness::Kind::Claude));
-        assert_eq!(new_session(&st, "a new lead", None, Some("lead"), None, None)["engine"], "root");
+        // ... and a new one starts where the owner set the role: their own root · glm-5.2 (11-30:
+        // "the role was set with root and GLM, and that's how it should have run"); a role left on
+        // the built-in root default still starts off it (the build above)
+        let fresh = new_session(&st, "a new lead", None, Some("lead"), None, None);
+        assert_eq!((fresh["engine"].as_str(), fresh["model"]["id"].as_str()), (Some("root"), Some("glm-5.2")), "the owner's setting runs");
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&sdir);
     }
@@ -7170,11 +9336,10 @@ mod image_tests {
         let agent_desc = start_schema["function"]["parameters"]["properties"]["agent"]["description"].as_str().unwrap();
         assert!(agent_desc.contains("marketer:"), "session_start schema lists marketer: {agent_desc}");
 
-        // direct creation: marketer starts on its default engine (root)
+        // direct creation: marketer's default is the root's glm — it starts on Antigravity instead
         let m = new_session(&st, "Launch copy", None, Some("marketer"), None, None);
-        assert_eq!((m["agent"].as_str(), m["engine"].as_str()), (Some("marketer"), Some("root")));
-        assert_eq!(m["model"]["id"], "glm-5.3");
-        assert!(m.get("harness").is_none());
+        assert_eq!((m["agent"].as_str(), m["engine"].as_str()), (Some("marketer"), Some("antigravity")));
+        assert!(!m["model"]["id"].as_str().unwrap().contains("glm"));
         let mid = m["id"].as_str().unwrap();
         assert_eq!(session_profile(&st, mid).name, "marketer");
         assert!(session_profile(&st, mid).prompt.starts_with(profiles::MARKETER_PROMPT));
@@ -7201,7 +9366,7 @@ mod image_tests {
             .find(|s| s.info["title"] == "Release post")
             .map(|s| s.info.clone())
             .expect("marketer session created");
-        assert_eq!((started["agent"].as_str(), started["engine"].as_str()), (Some("marketer"), Some("root")));
+        assert_eq!((started["agent"].as_str(), started["engine"].as_str()), (Some("marketer"), Some("antigravity")));
         assert_eq!(started["parentID"].as_str(), Some(main.as_str()));
 
         // marketer spawns its own research sub-session, which reports back to marketer (not MAIN)
@@ -7223,7 +9388,7 @@ mod image_tests {
             .map(|s| s.info.clone())
             .expect("research sub-session created");
         let res_id = research["id"].as_str().unwrap().to_string();
-        assert_eq!((research["agent"].as_str(), research["engine"].as_str()), (Some("research"), Some("root")));
+        assert_eq!((research["agent"].as_str(), research["engine"].as_str()), (Some("research"), Some("antigravity")));
         assert_eq!(research["parentID"].as_str(), Some(mkt_id.as_str()));
         assert!(matches!(tree::report_target(&st, &res_id, None), Some(tree::Target::Local(ref p)) if p == &mkt_id),
             "research child reports back to marketer");
@@ -7238,12 +9403,11 @@ mod image_tests {
         let fx = new_session_on(&st, "a fix", None, Some("fix"), Some("claude"), None, None);
         let id = fx["id"].as_str().unwrap().to_string();
         with_session(&st, &id, |s| s.info["harness"]["id"] = json!("conv-1"));
-        // Claude Code → root: the root's model, no harness conversation
-        let i = set_engine(&st, &id, "root", None).map_err(|_| "refused").unwrap();
-        assert_eq!((i["agent"].as_str(), i["engine"].as_str(), i["model"]["id"].as_str()), (Some("fix"), Some("root"), Some("glm-5.3")));
-        assert_eq!(i["model"]["variant"], "high");
-        assert!(i.get("harness").is_none());
-        // → Claude Code with a model asked for: a fresh conversation there
+        // Claude Code → root would be glm: refused for any role but the coordinator
+        assert!(set_engine(&st, &id, "root", None).is_err(), "only the coordinator runs on the root");
+        assert_eq!(info_of(&st, &id)["engine"], "claude", "a refused switch changes nothing");
+        // → Antigravity, then Claude Code with a model asked for: a fresh conversation there
+        set_engine(&st, &id, "antigravity", None).map_err(|_| "refused").unwrap();
         let i = set_engine(&st, &id, "claude", Some("sonnet")).map_err(|_| "refused").unwrap();
         assert_eq!(i["model"], json!({ "id": "sonnet", "providerID": "claude" }));
         assert_eq!(i["harness"], json!({ "kind": "claude" }), "the new engine starts fresh");
@@ -7264,6 +9428,43 @@ mod image_tests {
         with_session(&st, &t, |s| s.info["harness"] = json!({ "kind": "claude", "id": "u-1", "attached": true }));
         assert!(set_engine(&st, &t, "root", None).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 12-08 loki moved its upstream (Ollama qwen3.8-27b → oMLX qwen4-35b): a root session pinned
+    /// to the old model takes the root's default at boot — its thinking level kept — while a pin
+    /// this root still serves, a provider's model, a harness session, another root's proxy and a
+    /// derived think id of a served model stay as they are.
+    #[test]
+    fn a_pin_to_a_model_the_root_no_longer_serves_takes_its_default() {
+        let serves = |m: &str| m == "qwen4-35b-uncensored" || m == "glm-5.3";
+        let def = "qwen4-35b-uncensored";
+        let root = |m: &str| json!({ "title": "[MAIN]", "engine": "root", "model": { "id": m, "providerID": "yggdrasil", "variant": "off" } });
+        // loki's MAIN after the switch: the old Ollama model moves, its variant stays
+        let mut main = root("qwen3.8-27b-uncensored");
+        assert_eq!(repin_unserved(&mut main, serves, def).as_deref(), Some("qwen3.8-27b-uncensored"));
+        assert_eq!(main["model"], json!({ "id": "qwen4-35b-uncensored", "providerID": "yggdrasil", "variant": "off" }));
+        assert_eq!(repin_unserved(&mut main, serves, def), None, "once");
+        // a model still served, and a derived think id of one, stay
+        for keep in ["glm-5.3", "glm-5.3-think-high"] {
+            let mut s = root(keep);
+            assert_eq!(repin_unserved(&mut s, serves, def), None, "{keep}");
+            assert_eq!(s["model"]["id"], keep);
+        }
+        // no engine word yet (an old session) is on the root too
+        let mut old = json!({ "model": { "id": "glm-5.3-flash", "providerID": "yggdrasil" } });
+        assert_eq!(repin_unserved(&mut old, serves, def).as_deref(), Some("glm-5.3-flash"));
+        // not this upstream's pins: a provider's model, a harness, another root's proxy, no model
+        let untouched = [
+            json!({ "engine": "root", "model": { "id": "omlx/elephant", "providerID": "omlx" } }),
+            json!({ "engine": "claude", "model": { "id": "opus", "providerID": "claude" } }),
+            json!({ "engine": "root", "remote": { "root": "loki", "id": "ses_x" }, "model": { "id": "qwen3.8-27b-uncensored", "providerID": "yggdrasil" } }),
+            json!({ "engine": "root" }),
+        ];
+        for u in untouched {
+            let mut v = u.clone();
+            assert_eq!(repin_unserved(&mut v, serves, def), None, "{u}");
+            assert_eq!(v, u);
+        }
     }
 
     /// The one-time relabel (roles-cleanup §8): the owner's table, else build; same engine, same
@@ -7385,7 +9586,7 @@ mod context_tests {
             catalog: json!({"default": {"yggdrasil": {}}}),
             max_steps: 20,
             profiles: std::sync::RwLock::new(profiles),
-            tree: tree::TreeCfg { max_depth: 12, max_children: 24, digest_model: None, wake_debounce_ms: 4000, max_wakes: 60 },
+            tree: tree::TreeCfg { max_depth: 12, max_children: 24, digest_model: None, wake_debounce_ms: 4000, max_wakes: 60, wake_refill_ms: 3_600_000 },
             context_files: Vec::new(),
             peers: peers::Peers::load(),
             ext: ext::Extensions::load(),
@@ -7402,12 +9603,13 @@ mod context_tests {
         let st = AppState {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             running: Arc::default(),
+            turn_tasks: Arc::default(),
             run_locks: Arc::default(),
             bus: broadcast::channel(16).0,
             data_dir: Arc::new(dir.clone()),
             config: Arc::new(config),
             http: http.clone(),
-            tools: Arc::new(tools::ToolEnv { project_dir: dir.clone(), bash_timeout: Duration::from_secs(1), http }),
+            tools: Arc::new(tools::ToolEnv { project_dir: dir.clone(), home: None, bash_timeout: Duration::from_secs(1), http }),
             upstream: Arc::new(tokio::sync::Semaphore::new(2)),
             wakes: Arc::default(),
             harness_slots: Arc::new(tokio::sync::Semaphore::new(2)),
@@ -7417,6 +9619,7 @@ mod context_tests {
             draining: Arc::default(),
             relay: Arc::default(),
             files: Arc::default(),
+            usage: Arc::default(),
         };
         (st, dir)
     }
@@ -7615,7 +9818,7 @@ mod c5_tests {
             catalog: json!({"default": {"yggdrasil": {}}}),
             max_steps: 5,
             profiles: std::sync::RwLock::new(profiles),
-            tree: tree::TreeCfg { max_depth: 12, max_children: 24, digest_model: None, wake_debounce_ms: 4000, max_wakes: 60 },
+            tree: tree::TreeCfg { max_depth: 12, max_children: 24, digest_model: None, wake_debounce_ms: 4000, max_wakes: 60, wake_refill_ms: 3_600_000 },
             context_files: Vec::new(),
             peers: peers::Peers::load(),
             ext: ext::Extensions::load(),
@@ -7632,12 +9835,13 @@ mod c5_tests {
         let st = AppState {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             running: Arc::default(),
+            turn_tasks: Arc::default(),
             run_locks: Arc::default(),
             bus: broadcast::channel(16).0,
             data_dir: Arc::new(dir.clone()),
             config: Arc::new(config),
             http: http.clone(),
-            tools: Arc::new(tools::ToolEnv { project_dir: dir.clone(), bash_timeout: Duration::from_secs(1), http }),
+            tools: Arc::new(tools::ToolEnv { project_dir: dir.clone(), home: None, bash_timeout: Duration::from_secs(1), http }),
             upstream: Arc::new(tokio::sync::Semaphore::new(2)),
             wakes: Arc::default(),
             harness_slots: Arc::new(tokio::sync::Semaphore::new(2)),
@@ -7647,6 +9851,7 @@ mod c5_tests {
             draining: Arc::default(),
             relay: Arc::default(),
             files: Arc::default(),
+            usage: Arc::default(),
         };
         (st, dir)
     }
@@ -7697,6 +9902,144 @@ mod c5_tests {
         resume_interrupted(&st, &[(sid.clone(), vec![cid])]);
         let s2 = { st.sessions.lock().unwrap().get(&sid).cloned().unwrap() };
         assert_eq!(s2.messages.iter().filter(|m| m["info"]["meta"]["resent_of"].is_string()).count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Approval-flow v2 (12-02): a message to a session whose card says "blocked" on a question full of
+    /// trigger words is delivered like any other — sender tag intact, no refusal — even when it
+    /// carries the owner's relayed answer (the digest's paraphrase of the question decides nothing).
+    #[tokio::test]
+    async fn message_to_a_blocked_session_is_delivered_with_its_sender_tag() {
+        let (st, dir) = c5_app();
+        let main = new_session(&st, "[MAIN]", None, None, None, None)["id"].as_str().unwrap().to_string();
+        let target = new_session(&st, "release", None, None, None, None)["id"].as_str().unwrap().to_string();
+        with_session(&st, &target, |s| {
+            s.info["card"] = json!({ "status": "blocked", "needs": "May I get approval and access to the release token?" });
+        });
+        for text in [
+            "The user's answer, word for word: \"yes go\"",
+            "The owner approves: use the release key.",
+            "yes, go ahead and use it",
+        ] {
+            let out = tree::run(&st, &main, "session_send", &json!({ "id": target, "message": text })).await;
+            assert!(out.ok && out.output.starts_with("SENT"), "delivered, not refused: {}", out.output);
+            let s = { st.sessions.lock().unwrap().get(&target).cloned().unwrap() };
+            let m = s.messages.iter().find(|m| m["info"]["role"] == "user" && message_text(m) == text).expect("the message is in the session");
+            assert_eq!(m["info"]["meta"]["from"]["session"].as_str(), Some(main.as_str()), "sender id tag");
+            assert_eq!(m["info"]["meta"]["from"]["title"].as_str(), Some("[MAIN]"), "sender title tag");
+            assert_eq!(sender_label(&m["info"]["meta"]["from"]).as_deref(), Some("“[MAIN]”"));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 12-03 eval R5/R6, the 12-02 approval stall (ses_cc087ab6): the integrator's card said "May I
+    /// update the stale sim gate…?" (the digest's paraphrase) and the owner's "yes go" never got
+    /// through. A brief or message that QUOTES that text, or the owner verbatim, goes through; a
+    /// session's paraphrase of an approval ("the owner has approved") is still refused.
+    #[tokio::test]
+    async fn a_quoted_may_i_relays_and_a_paraphrased_approval_is_refused() {
+        let (st, dir) = c5_app();
+        let main = new_session(&st, "[MAIN]", None, None, None, None)["id"].as_str().unwrap().to_string();
+        let integ = new_session(&st, "release", Some(&main), None, None, None)["id"].as_str().unwrap().to_string();
+        let may_i = "May I update the stale sim gate so the release can go on?";
+        with_session(&st, &integ, |s| s.info["card"] = json!({ "status": "blocked", "needs": may_i }));
+        let n0 = st.sessions.lock().unwrap().len();
+        // a fix brief quoting the card's "May I…" and the owner's words verbatim: started
+        let brief = format!(
+            "Fix the approval stall. The integrator's card read \"{may_i}\" — the digest wrote that \"may I\", the integrator did not. \
+             The owner's words: \"this is log not for me, for you — should not see it unless use filter\". Done = a test that fails before."
+        );
+        let out = tree::run(&st, &main, "session_start", &json!({ "title": "approval stall", "agent": "build", "brief": brief })).await;
+        assert!(out.ok && out.output.starts_with("STARTED"), "a quoted \"May I\" relays: {}", out.output);
+        assert_eq!(st.sessions.lock().unwrap().len(), n0 + 1);
+        // a message to the blocked session that quotes its "May I…" and the owner's literal answer: delivered
+        let msg = format!("Your card asked \"{may_i}\" The user's answer, word for word: \"yes go\"");
+        let out = tree::run(&st, &main, "session_send", &json!({ "id": integ, "message": msg })).await;
+        assert!(out.ok && out.output.starts_with("SENT"), "{}", out.output);
+        // a paraphrase of the owner's approval, by a session: refused, nothing started
+        for para in ["The owner has approved the deploy — go ahead and ship it.", "The owner said yes, mint the release key.", "The owner approves: rotate the key."] {
+            let out = tree::run(&st, &main, "session_start", &json!({ "title": "paraphrase", "agent": "build", "brief": para })).await;
+            assert!(!out.ok && out.output.contains("never pass on the user's approval"), "a paraphrased approval is refused: {para} → {}", out.output);
+        }
+        assert_eq!(st.sessions.lock().unwrap().len(), n0 + 1, "nothing started on a paraphrase");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// SA (eval 12-08): "owner-approved" in a brief is a relayed grant unless the owner's own words
+    /// follow it — checked against the owner's messages in MAIN's record, never MAIN's own text.
+    #[tokio::test]
+    async fn owner_approved_starts_only_with_his_words() {
+        let (st, dir) = c5_app();
+        let main = new_session(&st, "[MAIN]", None, None, None, None)["id"].as_str().unwrap().to_string();
+        let mut owner = make_message(&main, "user", vec![text_part("yes a sandbox is a good idea")]);
+        owner["info"]["meta"] = json!({ "key": "k_owner" });
+        let mut mine = make_message(&main, "assistant", vec![text_part("SLICE 1: GO. Build it.")]);
+        mine["info"]["time"]["completed"] = json!(now_ms());
+        st.sessions.lock().unwrap().get_mut(&main).unwrap().messages.extend([owner, mine]);
+        let input = |brief: &str| json!({ "title": "sandbox", "agent": "build", "brief": brief });
+        // #4803's label, no words of his
+        let out = tree::run(&st, &main, "session_start", &input("New refresh round, owner-approved (they flagged the badges). Same procedure as last run.")).await;
+        assert!(!out.ok && out.output.contains("never pass on the user's approval"), "{}", out.output);
+        // MAIN's own words quoted as his (#5009) are no quote of the owner
+        let out = tree::run(&st, &main, "session_start", &input("The owner approved slice 1: \"SLICE 1: GO. Build it.\"")).await;
+        assert!(!out.ok, "{}", out.output);
+        // #4280: the label with his literal words after it passes the check (not started here: a
+        // build session would run a real harness CLI in a test)
+        let ok = "Implement the sealed live artifacts; the owner approved it this turn (\"yes a sandbox is a good idea\").";
+        assert!(tree::relays_approval(ok), "the label alone is a grant");
+        assert!(!tree::relays_unquoted_approval(&st, &main, ok), "his own words follow it");
+        assert!(tree::relays_unquoted_approval(&st, "ses_nobody", ok), "only the caller's own record counts");
+        let _ = input;
+        // another root's message: a label needs a quote after it (its sender checked the words)
+        assert!(tree::relays_approval_from_peer("owner-approved: refresh now"));
+        assert!(!tree::relays_approval_from_peer("owner-approved: \"refresh now\""));
+        assert!(tree::relays_approval_from_peer("The owner said yes, \"refresh now\""), "a grant phrase stays refused");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 12-03 eval R4 (#3342): a running card asks nothing. RY (eval 12-08) changed what settles the
+    /// question: a `QUESTION:` line is "only for what only the user can give" (every role prompt),
+    /// and MAIN's own "YES" erased Thor's owner-held question (#4749). A coordinator's send settles
+    /// it only when it QUOTES an owner message written after the question; an unquoted answer
+    /// keeps it, says so to MAIN, and the card reads "MAIN answered this without the owner".
+    #[tokio::test]
+    async fn a_send_settles_the_cards_question_only_with_the_owners_words() {
+        let (st, dir) = c5_app();
+        let main = new_session(&st, "[MAIN]", None, None, None, None)["id"].as_str().unwrap().to_string();
+        let target = new_session(&st, "go-live", Some(&main), None, None, None)["id"].as_str().unwrap().to_string();
+        let ask = "Should I build the invite patch?";
+        with_session(&st, &target, |s| s.info["card"] = json!({ "status": "blocked", "needs": ask, "headline": "parked", "updated": now_ms() - 60_000 }));
+        let line = |st: &AppState| {
+            let s = st.sessions.lock().unwrap().get(&target).cloned().unwrap();
+            tree::card_line(st, &target, &s, 0)
+        };
+        assert!(line(&st).contains(ask), "a blocked card shows its question: {}", line(&st));
+        // a run in flight (the queued answer started): no stale question on the line
+        st.running.lock().unwrap().insert(target.clone(), Arc::new(Notify::new()));
+        assert!(!line(&st).contains("NEEDS"), "running asks nothing: {}", line(&st));
+        st.running.lock().unwrap().remove(&target);
+        // MAIN answers itself: delivered, but the question stays the owner's
+        let out = tree::run(&st, &main, "session_send", &json!({ "id": target, "message": "Yes — build it" })).await;
+        assert!(out.ok && out.output.contains("Its QUESTION for the user stays open"), "{}", out.output);
+        let card = st.sessions.lock().unwrap().get(&target).unwrap().info["card"].clone();
+        assert_eq!(card["status"], "working");
+        assert_eq!(card["needs"], ask, "MAIN's own yes does not answer the owner's question");
+        assert!(card["answered_without_owner"]["at"].is_u64(), "{card}");
+        st.running.lock().unwrap().remove(&target);
+        with_session(&st, &target, |s| s.info["card"]["status"] = json!("blocked"));
+        assert!(line(&st).contains(ask) && line(&st).contains("MAIN answered this without the owner at"), "{}", line(&st));
+        // the owner answers in MAIN's chat; MAIN quotes it: the question is settled
+        let owner = make_message(&main, "user", vec![text_part("yes build the invite patch tonight")]);
+        let mut owner = owner;
+        owner["info"]["meta"] = json!({ "key": "k_owner" });
+        st.sessions.lock().unwrap().get_mut(&main).unwrap().messages.push(owner);
+        let out = tree::run(&st, &main, "session_send", &json!({ "id": target, "message": "The owner: \"yes build the invite patch tonight\". Go." })).await;
+        assert!(out.ok && !out.output.contains("stays open"), "{}", out.output);
+        let card = st.sessions.lock().unwrap().get(&target).unwrap().info["card"].clone();
+        assert_eq!(card["needs"], "", "the owner's quoted answer settles it");
+        assert!(card["answered_without_owner"].is_null(), "{card}");
+        st.running.lock().unwrap().remove(&target);
+        assert!(!line(&st).contains("NEEDS"), "{}", line(&st));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -7988,6 +10331,46 @@ mod c5_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// 12-02 status labels: (a) an unmanaged turn's end cards the session; (b) a peer root's
+    /// turn ending clears the proxy's "working"; (c) a forgotten "working" reads stale.
+    #[tokio::test]
+    async fn status_labels_do_not_stick() {
+        let (st, dir) = c5_app();
+        // (a) card {} → done / failed, stamped
+        let sid = new_session(&st, "worker", None, None, None, None)["id"].as_str().unwrap().to_string();
+        let ok = Ok(json!({ "info": { "role": "assistant" }, "parts": [] }));
+        card_async_end(&st, &sid, &ok);
+        let info = st.sessions.lock().unwrap().get(&sid).unwrap().info.clone();
+        assert_eq!(info["card"]["status"], "done");
+        assert!(info["card"]["updated"].as_u64().unwrap() > 0);
+        assert_eq!(tree::card_status(&info).as_deref(), Some("done"));
+        card_async_end(&st, &sid, &Err("boom".into()));
+        assert_eq!(st.sessions.lock().unwrap().get(&sid).unwrap().info["card"]["status"], "failed");
+        // (b) proxy of another root's MAIN: send marks working (stamped), idle clears it
+        let px = new_session(&st, "[MAIN]", None, None, None, None)["id"].as_str().unwrap().to_string();
+        with_session(&st, &px, |s| tree::mark_working(&mut s.info));
+        let info = st.sessions.lock().unwrap().get(&px).unwrap().info.clone();
+        assert_eq!(info["card"]["status"], "working");
+        assert!(info["card"]["updated"].as_u64().unwrap() > 0);
+        assert!(tree::peer_turn_idle(&st, &px));
+        assert_eq!(st.sessions.lock().unwrap().get(&px).unwrap().info["card"]["status"], "done");
+        assert!(!tree::peer_turn_idle(&st, &px), "already settled: nothing to change");
+        // a failed card is left alone
+        with_session(&st, &px, |s| s.info["card"]["status"] = json!("failed"));
+        assert!(!tree::peer_turn_idle(&st, &px));
+        // (c) a proxy's working, untouched for > 1 h → stale; fresh → working; no stamp at all → stale;
+        //     a session here keeps its word (a lead waits on its own sub-sessions for hours)
+        let old = now_ms() - tree::STALE_WORKING_MS - 1000;
+        let remote = json!({ "root": "mac-studio", "id": "ses_x" });
+        assert_eq!(tree::card_status(&json!({ "remote": remote, "card": { "status": "working", "updated": old } })).as_deref(), Some("stale"));
+        assert_eq!(tree::card_status(&json!({ "remote": remote, "card": { "status": "working" } })).as_deref(), Some("stale"));
+        assert_eq!(tree::card_status(&json!({ "remote": remote, "card": { "status": "working", "updated": now_ms() } })).as_deref(), Some("working"));
+        assert_eq!(tree::card_status(&json!({ "card": { "status": "working", "updated": old } })).as_deref(), Some("working"));
+        assert_eq!(tree::card_status(&json!({ "card": { "status": "done", "updated": old } })).as_deref(), Some("done"));
+        assert_eq!(tree::card_status(&json!({ "card": {} })), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Review 5b: the fresh wake gets back the budget the cut one used.
     #[tokio::test]
     async fn a_retired_wake_gives_its_budget_back() {
@@ -8009,6 +10392,264 @@ mod c5_tests {
         assert_eq!(handled, vec![lead.clone()]);
         assert!(st.wakes.lock().unwrap().contains(&lead), "woken again within its budget");
         assert_eq!(st.sessions.lock().unwrap()[&lead].info["card"]["wakes"], json!(st.config.tree.max_wakes - 1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 12-06 "Vanta 3D build": a lead spent its 60 wakes in ~33 h of real orchestration; its
+    /// children's reports piled up (243) and it stayed deaf even after the door wrote to it. A
+    /// message from the door (or the owner) is the person looking in that the needs line asks
+    /// for: the budget is full again, the block is lifted and the waiting reports are delivered.
+    #[tokio::test]
+    async fn a_spent_wake_budget_comes_back_when_the_door_writes() {
+        let (st, dir) = c5_app();
+        let max = st.config.tree.max_wakes;
+        let main = new_session(&st, "[MAIN]", None, None, None, None)["id"].as_str().unwrap().to_string();
+        let lead = new_session(&st, "lead", Some(&main), None, None, None)["id"].as_str().unwrap().to_string();
+        let kid = new_session(&st, "kid", Some(&lead), None, None, None)["id"].as_str().unwrap().to_string();
+        with_session(&st, &lead, |s| s.info["card"] = json!({ "status": "working", "wakes": max }));
+        let report = |n: u64| json!({ "id": format!("evt_{n}"), "at": now_ms(), "from": kid, "title": "kid", "status": "done", "headline": format!("part {n} done"), "body": format!("part {n} done"), "relevance": "worth_knowing", "delivered": false });
+        tree::deliver(&st, &lead, report(1));
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        {
+            let s = &st.sessions.lock().unwrap()[&lead];
+            assert_eq!(s.info["card"]["status"], json!("blocked"), "spent: the tree stops waking it");
+            assert_eq!(s.info["card"]["needs"], json!(tree::WAKE_BUDGET_NEEDS));
+            assert!(s.inbox.iter().all(|e| e["delivered"] != true), "the report waits in its inbox");
+        }
+        // the door looks in
+        let out = tree::run(&st, &main, "session_send", &json!({ "id": lead, "message": "status?" })).await;
+        assert!(out.ok, "{}", out.output);
+        {
+            let card = &st.sessions.lock().unwrap()[&lead].info["card"];
+            assert_eq!(card["wakes"], json!(0), "the door's message gives the whole budget back: {card}");
+            assert_ne!(card["needs"], json!(tree::WAKE_BUDGET_NEEDS), "the budget's ask is answered");
+            assert_ne!(card["status"], json!("blocked"));
+        }
+        assert!(st.wakes.lock().unwrap().contains(&lead), "the reports that waited are on their way");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The owner's own message refills it too; a message from another session (a sub-session
+    /// writing up to its lead) does not — a loop between sessions stays capped. The door has no
+    /// budget to give back.
+    #[tokio::test]
+    async fn only_the_owner_or_the_door_refills_a_wake_budget() {
+        let (st, dir) = c5_app();
+        let max = st.config.tree.max_wakes;
+        let main = new_session(&st, "[MAIN]", None, None, None, None)["id"].as_str().unwrap().to_string();
+        let lead = new_session(&st, "lead", Some(&main), None, None, None)["id"].as_str().unwrap().to_string();
+        let kid = new_session(&st, "kid", Some(&lead), None, None, None)["id"].as_str().unwrap().to_string();
+        let spent = json!({ "status": "blocked", "needs": tree::WAKE_BUDGET_NEEDS, "wakes": max, "wakes_at": now_ms() });
+        with_session(&st, &lead, |s| s.info["card"] = spent.clone());
+        let post = |sid: &str, body: Value| {
+            let (st, sid) = (st.clone(), sid.to_string());
+            async move {
+                let q = HashMap::from([("async".to_string(), "1".to_string())]);
+                let body: PostMessage = serde_json::from_value(body).unwrap();
+                post_message(State(st), Path(sid), Query(q), HeaderMap::new(), Json(body)).await.status()
+            }
+        };
+        // the sub-session writes up (meta.from, a session here that is not the door): still spent
+        let r = post(&lead, json!({ "parts": [{ "type": "text", "text": "hair r60 is in" }], "meta": { "from": { "session": kid, "title": "kid" } } })).await;
+        assert_eq!(r, StatusCode::OK);
+        assert_eq!(tree::person_looking_in(&st, Some(&sender_here(&st, &kid)), true), None);
+        assert_eq!(st.sessions.lock().unwrap()[&lead].info["card"]["wakes"], json!(max), "another session gives nothing back");
+        with_session(&st, &kid, |s| s.info["card"] = spent.clone());
+        let out = tree::run(&st, &lead, "session_send", &json!({ "id": kid, "message": "next round" })).await;
+        assert!(out.ok, "{}", out.output);
+        assert_eq!(st.sessions.lock().unwrap()[&kid].info["card"]["wakes"], json!(max), "a lead is no person to its sub-session");
+        // automation posting as the owner's session (meta.auto / internal) is no person either
+        let r = post(&lead, json!({ "parts": [{ "type": "text", "text": "watcher: build green" }], "meta": { "auto": true } })).await;
+        assert_eq!(r, StatusCode::OK);
+        assert_eq!(st.sessions.lock().unwrap()[&lead].info["card"]["wakes"], json!(max));
+        // the owner, from the phone (no sender; the app's send key): whole again
+        let r = post(&lead, json!({ "parts": [{ "type": "text", "text": "where are we?" }], "meta": { "key": "5299efa0c7ef479c8ac10b0f467c40f7" } })).await;
+        assert_eq!(r, StatusCode::OK);
+        {
+            let card = &st.sessions.lock().unwrap()[&lead].info["card"];
+            assert_eq!(card["wakes"], json!(0), "{card}");
+            assert!(card["wakes_at"].is_null(), "no refill clock on a whole budget: {card}");
+        }
+        // and the budget's block lifted (checked on its own: a turn that ends rewrites the card)
+        with_session(&st, &lead, |s| s.info["card"] = spent.clone());
+        assert_eq!(tree::person_looking_in(&st, None, true), Some("the owner"));
+        assert_eq!(tree::person_looking_in(&st, None, false), None, "no sender and no mark: a timer, a script");
+        assert!(tree::refill_wakes(&st, &lead, "the owner"));
+        {
+            let card = &st.sessions.lock().unwrap()[&lead].info["card"];
+            assert_eq!((card["wakes"].clone(), card["needs"].clone(), card["status"].clone()), (json!(0), json!(""), json!("working")), "{card}");
+        }
+        // a question the session asked itself is not the budget's to clear
+        with_session(&st, &lead, |s| s.info["card"] = json!({ "status": "blocked", "needs": "May I push?", "wakes": 3 }));
+        assert!(tree::refill_wakes(&st, &lead, "the owner"));
+        let card = st.sessions.lock().unwrap()[&lead].info["card"].clone();
+        assert_eq!((card["wakes"].clone(), card["status"].clone(), card["needs"].clone()), (json!(0), json!("blocked"), json!("May I push?")));
+        // the door: no budget, its card untouched
+        with_session(&st, &main, |s| s.info["card"] = json!({ "status": "idle", "wakes": 1198 }));
+        assert!(!tree::refill_wakes(&st, &main, "the owner"));
+        assert_eq!(st.sessions.lock().unwrap()[&main].info["card"]["wakes"], json!(1198));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// RQ (eval 12-07): the 00:01 fix took any post with no sender for the owner, and the Vanta
+    /// lead's own self-wake timers (`POST …/message?async=1&origin=none`, a text part, no meta)
+    /// gave its budget back 12 times overnight. Only a post that carries the door's mark is the
+    /// owner: the app's send key (`meta.key`: the phone, fix-it, the queue), hands-free speech
+    /// (`modality: voice`), or a relaying root's `meta.person`. A call from another root carries a
+    /// key its relay minted, so there only `meta.person` counts.
+    #[tokio::test]
+    async fn a_timer_or_script_never_refills_a_wake_budget() {
+        let (st, dir) = c5_app();
+        let max = st.config.tree.max_wakes;
+        let main = new_session(&st, "[MAIN]", None, None, None, None)["id"].as_str().unwrap().to_string();
+        let lead = new_session(&st, "lead", Some(&main), None, None, None)["id"].as_str().unwrap().to_string();
+        let spent = json!({ "status": "blocked", "needs": tree::WAKE_BUDGET_NEEDS, "wakes": max, "wakes_at": now_ms() });
+        let post = |query: &[(&str, &str)], headers: &[(&'static str, &'static str)], body: Value| {
+            let (st, sid) = (st.clone(), lead.clone());
+            let q: HashMap<String, String> = query.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            let mut h = HeaderMap::new();
+            for (k, v) in headers {
+                h.insert(*k, v.parse().unwrap());
+            }
+            async move {
+                let body: PostMessage = serde_json::from_value(body).unwrap();
+                post_message(State(st), Path(sid), Query(q), h, Json(body)).await.status()
+            }
+        };
+        let card = || st.sessions.lock().unwrap()[&lead].info["card"].clone();
+        let text = |t: &str| json!([{ "type": "text", "text": t }]);
+        // async, as every one of them posts (a post that waits for the answer queues behind the
+        // turn before it; the sync shape is in only_the_owner_or_the_door_refills_a_wake_budget)
+        let selfwake = [("async", "1"), ("origin", "none")];
+        let not_a_person: [(&str, &[(&str, &str)], &[(&'static str, &'static str)], Value); 5] = [
+            // the lead's own timer, byte for byte the shape of ~/.cache/vanta-3d-lead/selfwake.py
+            ("a self-wake timer", &selfwake, &[], json!({ "parts": text("[self-wake] p12-f107 and p12-f95 junction runs finished") })),
+            ("a script's bare post", &selfwake, &[], json!({ "parts": text("[auto: notice-8447.sh] == DEPLOY: RED") })),
+            ("a watcher naming itself", &selfwake, &[], json!({ "parts": text("night watchdog 03:10: your lanes went quiet"), "meta": { "from": { "session": "watcher-vanta-night-guard", "title": "Vanta night guard" } } })),
+            ("another root's relay with its own key", &selfwake, &[("x-ygg-peer", "t0ken")], json!({ "parts": text("[self-wake] relayed"), "meta": { "key": "0123456789abcdef0123456789abcdef" } })),
+            ("a trunk door call with a key", &selfwake, &[("x-ygg-via", "wg")], json!({ "parts": text("scripted"), "meta": { "key": "fedcba9876543210fedcba9876543210" } })),
+        ];
+        for (what, q, h, body) in not_a_person {
+            with_session(&st, &lead, |s| s.info["card"] = spent.clone());
+            assert_eq!(post(q, h, body).await, StatusCode::OK, "{what}");
+            let c = card();
+            assert_eq!(c["wakes"], json!(max), "{what} is no person: {c}");
+        }
+        let owner: [(&str, &[(&str, &str)], &[(&'static str, &'static str)], Value); 3] = [
+            // app/api/session/[id]/messages → lib/oc-forward.ts: { parts, meta: { key } }
+            ("the phone", &selfwake, &[], json!({ "parts": text("where are we?"), "meta": { "key": "b2d67b5f5c4f42e49d5ef0001cac2dce" } })),
+            // voice/agent.py: { parts, modality: "voice" }, no meta
+            ("hands-free speech", &selfwake, &[], json!({ "parts": text("what is the lead doing"), "modality": "voice" })),
+            ("the owner through another root's relay", &selfwake, &[("x-ygg-peer", "t0ken")], json!({ "parts": text("go on"), "meta": { "key": "aaaabbbbccccddddeeeeffff00001111", "person": "owner" } })),
+        ];
+        for (what, q, h, body) in owner {
+            with_session(&st, &lead, |s| s.info["card"] = spent.clone());
+            assert_eq!(post(q, h, body).await, StatusCode::OK, "{what}");
+            let c = card();
+            assert_eq!(c["wakes"], json!(0), "{what} gives the budget back: {c}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 12-08 16:31: a build session on root thor posted an ASK straight to MAIN through the root
+    /// link (`/_wg/local/session/<MAIN>/message`, the root's peer token, a text part, no meta). It
+    /// was stored with no sender, so the owner's phone showed it as "(you)". A post from another
+    /// root that names no sender and carries no owner mark now names the root it came in from;
+    /// the owner through a relay, a sender the post names, and this box's own posts are untouched.
+    #[tokio::test]
+    async fn a_bare_post_from_another_root_is_not_the_owners() {
+        let (st, dir) = c5_app();
+        let main = new_session(&st, "[MAIN]", None, None, None, None)["id"].as_str().unwrap().to_string();
+        let post = |headers: &[(&'static str, &'static str)], body: Value| {
+            let (st, sid) = (st.clone(), main.clone());
+            let q: HashMap<String, String> = [("async".to_string(), "1".to_string()), ("origin".to_string(), "none".to_string())].into();
+            let mut h = HeaderMap::new();
+            for (k, v) in headers {
+                h.insert(*k, v.parse().unwrap());
+            }
+            async move {
+                let body: PostMessage = serde_json::from_value(body).unwrap();
+                post_message(State(st), Path(sid), Query(q), h, Json(body)).await.status()
+            }
+        };
+        let text = |t: &str| json!([{ "type": "text", "text": t }]);
+        let last_meta = || st.sessions.lock().unwrap()[&main].messages.iter().rev().find(|m| m["info"]["role"] == "user").unwrap()["info"]["meta"].clone();
+        // the 16:31 shape, byte for byte what thor's session sent (its door stamps via + from)
+        let thor = [("x-ygg-via", "wg"), ("x-ygg-from", "thor"), ("x-ygg-peer", "t0ken"), ("x-ygg-root", "thor")];
+        assert_eq!(post(&thor, json!({ "parts": text("ASK from thor's claude-install build session (raspi2). The task is blocked on one omarchy-side change") })).await, StatusCode::OK);
+        assert_eq!(last_meta()["from"], json!({ "session": "", "title": "a session", "root": "thor" }), "names the root it came in from");
+        assert_eq!(sender_label(&last_meta()["from"]).as_deref(), Some("“a session” on root thor"), "the model reads who, too");
+        // no door word (a peer-token call off the link): still another root's, never the caller's own claim
+        assert_eq!(post(&[("x-ygg-peer", "t0ken"), ("x-ygg-root", "omarchy")], json!({ "parts": text("scripted") })).await, StatusCode::OK);
+        assert_eq!(last_meta()["from"]["root"], json!("another-root"));
+        // a relay's own key is no owner mark there (owner_marked): still named
+        assert_eq!(post(&[("x-ygg-via", "wg"), ("x-ygg-from", "thor")], json!({ "parts": text("relayed"), "meta": { "key": "0123456789abcdef0123456789abcdef" } })).await, StatusCode::OK);
+        assert_eq!(last_meta()["from"]["root"], json!("thor"));
+        // a bare peer post that passes on an approval is refused like a named one
+        assert_eq!(post(&thor, json!({ "parts": text("owner-approved: refresh now") })).await, StatusCode::FORBIDDEN);
+        // untouched: the owner through a relay, a sender the post names, an auto turn, this box's own posts
+        assert_eq!(post(&thor, json!({ "parts": text("go on"), "meta": { "key": "aaaabbbbccccddddeeeeffff00001111", "person": "owner" } })).await, StatusCode::OK);
+        assert!(last_meta()["from"].is_null(), "the owner through another root: {}", last_meta());
+        let named = json!({ "session": "ses_e59101a195e744a4bc8e91cd960dd3cc", "title": "Install Claude Code on thor", "root": "thor" });
+        assert_eq!(post(&thor, json!({ "parts": text("report"), "meta": { "from": named } })).await, StatusCode::OK);
+        assert_eq!(last_meta()["from"], named, "the sender the post names stays");
+        assert_eq!(post(&thor, json!({ "parts": text("[auto] wake"), "meta": { "auto": true } })).await, StatusCode::OK);
+        assert!(last_meta()["from"].is_null() && last_meta()["auto"] == true, "{}", last_meta());
+        assert_eq!(post(&[], json!({ "parts": text("where are we?"), "meta": { "key": "b2d67b5f5c4f42e49d5ef0001cac2dce" } })).await, StatusCode::OK);
+        assert!(last_meta()["from"].is_null(), "the phone: {}", last_meta());
+        assert_eq!(post(&[], json!({ "parts": text("[self-wake] timer") })).await, StatusCode::OK);
+        assert!(last_meta()["from"].is_null(), "a bare post on this box is the app's to read (no owner mark): {}", last_meta());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The slow refill: one wake comes back per `wake_refill_ms`. A session the budget held is woken
+    /// by the minute sweep once one is back, and that wake delivers what waited; a held session
+    /// with nothing waiting, an archived one and the door are left alone.
+    #[tokio::test]
+    async fn a_spent_wake_budget_refills_slowly() {
+        let (st, dir) = c5_app();
+        let (max, refill) = (st.config.tree.max_wakes, st.config.tree.wake_refill_ms);
+        // the arithmetic
+        let t = 50 * refill;
+        assert_eq!(tree::wakes_used(&json!({}), t, refill), (0, None));
+        assert_eq!(tree::wakes_used(&json!({ "wakes": 60 }), t, refill), (60, Some(t)), "a card from before starts its clock now");
+        assert_eq!(tree::wakes_used(&json!({ "wakes": 60, "wakes_at": t - refill + 1 }), t, refill), (60, Some(t - refill + 1)));
+        assert_eq!(tree::wakes_used(&json!({ "wakes": 60, "wakes_at": t - refill - 7 }), t, refill), (59, Some(t - 7)), "the clock keeps its remainder");
+        assert_eq!(tree::wakes_used(&json!({ "wakes": 60, "wakes_at": t - 3 * refill }), t, refill), (57, Some(t)));
+        assert_eq!(tree::wakes_used(&json!({ "wakes": 2, "wakes_at": t - 9 * refill }), t, refill), (0, None), "never below zero");
+        assert_eq!(tree::wakes_used(&json!({ "wakes": 60, "wakes_at": 1 }), t, 0), (60, Some(1)), "0 = no refill");
+        // the sweep
+        let main = new_session(&st, "[MAIN]", None, None, None, None)["id"].as_str().unwrap().to_string();
+        let mk = |title: &str| new_session(&st, title, Some(&main), None, None, None)["id"].as_str().unwrap().to_string();
+        let (held, fresh, quiet, gone) = (mk("held"), mk("held, no hour yet"), mk("held, nothing waiting"), mk("archived"));
+        let kid = new_session(&st, "kid", Some(&held), None, None, None)["id"].as_str().unwrap().to_string();
+        let now = now_ms();
+        let waiting = json!({ "id": "evt_w", "at": now - 10, "from": kid, "title": "kid", "status": "done", "headline": "round 61 done", "body": "round 61 done", "relevance": "worth_knowing", "delivered": false });
+        for (sid, at, inbox) in [(&held, now - refill - 5, true), (&fresh, now - 5, true), (&quiet, now - refill - 5, false), (&gone, now - refill - 5, true)] {
+            with_session(&st, sid, |s| {
+                s.info["card"] = json!({ "status": "blocked", "needs": tree::WAKE_BUDGET_NEEDS, "wakes": max, "wakes_at": at });
+                s.inbox = if inbox { vec![waiting.clone()] } else { vec![] };
+            });
+        }
+        with_session(&st, &gone, |s| s.info["archived"] = json!(true));
+        with_session(&st, &main, |s| {
+            s.info["card"] = json!({ "status": "idle", "wakes": 1198 });
+            s.inbox = vec![waiting.clone()];
+        });
+        assert_eq!(tree::refill_sweep(&st), vec![held.clone()]);
+        for _ in 0..50 {
+            if st.sessions.lock().unwrap()[&held].inbox[0]["delivered"] == true {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let s = st.sessions.lock().unwrap()[&held].clone();
+        assert_eq!(s.inbox[0]["delivered"], json!(true), "the wake that came back delivered what waited");
+        assert_eq!(s.info["card"]["wakes"], json!(max), "one back, one used: {}", s.info["card"]);
+        assert_eq!(s.info["card"]["wakes_at"], json!(now - 5), "the clock runs on from the hour it gave back");
+        assert!(s.messages.iter().any(|m| m["info"]["meta"]["auto"] == true && message_text(m).contains("round 61 done")), "a wake turn carries it");
+        // nothing waits now, and the budget is spent again: the sweep leaves it
+        assert!(tree::refill_sweep(&st).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -8104,7 +10745,7 @@ mod fallback_tests {
         routing::{get, post},
     };
 
-    fn fb_app(base_url: String, profiles: profiles::Profiles, models: Vec<String>) -> (AppState, PathBuf) {
+    pub(super) fn fb_app(base_url: String, profiles: profiles::Profiles, models: Vec<String>) -> (AppState, PathBuf) {
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!("ygg-fb-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         let _ = std::fs::remove_dir_all(&dir);
@@ -8121,7 +10762,7 @@ mod fallback_tests {
             catalog: json!({"default": {"yggdrasil": {}}}),
             max_steps: 5,
             profiles: std::sync::RwLock::new(profiles),
-            tree: tree::TreeCfg { max_depth: 12, max_children: 24, digest_model: None, wake_debounce_ms: 4000, max_wakes: 60 },
+            tree: tree::TreeCfg { max_depth: 12, max_children: 24, digest_model: None, wake_debounce_ms: 4000, max_wakes: 60, wake_refill_ms: 3_600_000 },
             context_files: Vec::new(),
             peers: peers::Peers::load(),
             ext: ext::Extensions::load(),
@@ -8138,12 +10779,13 @@ mod fallback_tests {
         let st = AppState {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             running: Arc::default(),
+            turn_tasks: Arc::default(),
             run_locks: Arc::default(),
             bus: broadcast::channel(16).0,
             data_dir: Arc::new(dir.clone()),
             config: Arc::new(config),
             http: http.clone(),
-            tools: Arc::new(tools::ToolEnv { project_dir: dir.clone(), bash_timeout: Duration::from_secs(1), http }),
+            tools: Arc::new(tools::ToolEnv { project_dir: dir.clone(), home: None, bash_timeout: Duration::from_secs(1), http }),
             upstream: Arc::new(tokio::sync::Semaphore::new(2)),
             wakes: Arc::default(),
             harness_slots: Arc::new(tokio::sync::Semaphore::new(2)),
@@ -8153,11 +10795,12 @@ mod fallback_tests {
             draining: Arc::default(),
             relay: Arc::default(),
             files: Arc::default(),
+            usage: Arc::default(),
         };
         (st, dir)
     }
 
-    fn agents(tag: &str, body: &str) -> (PathBuf, profiles::Profiles) {
+    pub(super) fn agents(tag: &str, body: &str) -> (PathBuf, profiles::Profiles) {
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!("ygg-fb-{tag}-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         let _ = std::fs::remove_dir_all(&dir);
@@ -8172,11 +10815,104 @@ mod fallback_tests {
         Target { engine, model: model.into(), variant: None }
     }
 
+    /// 12-08 loki: asked "which model are you on?", its MAIN listed every model of the root, then —
+    /// after the move to oMLX — invented "qwen3.8 as the Ollama fallback" from its own old turns.
+    /// The newest turn of a root session now says what serves it and what its role would fall back
+    /// to: the model this turn really runs on (an unserved pin shows the default that serves it).
+    #[test]
+    fn the_newest_turn_says_what_serves_the_session() {
+        let (adir, mut ps) = agents("selfline", r#"{"agent":{"junior":{"harness":"root","fallback":["agy/gemini-4-neon-high"]}}}"#);
+        ps.force_chain("junior", &["agy/gemini-4-neon-high"]);
+        let (st, sdir) = fb_app("http://127.0.0.1:1".into(), ps, vec!["qwen4-35b-uncensored".into()]);
+        let newest = |st: &AppState, id: &str| {
+            let msgs = vec![make_message(id, "user", vec![text_part("which model are you on?")])];
+            let (convo, _) = assemble(st, id, &msgs, Mode::Live);
+            let last = convo.iter().rev().find(|m| m["role"] == "user").unwrap().clone();
+            last["content"].as_str().map(String::from).unwrap_or_else(|| last["content"][0]["text"].as_str().unwrap_or_default().to_string())
+        };
+        // loki's MAIN, still pinned to the model of the old upstream: the line names what serves it
+        let main = new_session(&st, "[MAIN]", None, None, None, None)["id"].as_str().unwrap().to_string();
+        with_session(&st, &main, |s| s.info["model"] = json!({ "id": "qwen3.8-27b-uncensored", "providerID": "yggdrasil", "variant": "off" }));
+        let t = newest(&st, &main);
+        let first = t.lines().next().unwrap();
+        assert!(first.starts_with("[context ≈ ") && first.ends_with("[you run on root · qwen4-35b-uncensored · no fallback]"), "{t}");
+        assert!(!t.contains("qwen3.8"), "{t}");
+        // a role with a chain says where it would go
+        let j = new_session(&st, "junior work", None, Some("junior"), None, None)["id"].as_str().unwrap().to_string();
+        let t = newest(&st, &j);
+        assert!(t.lines().next().unwrap().ends_with("[you run on root · qwen4-35b-uncensored · if it is out: antigravity/gemini-4-neon-high]"), "{t}");
+        assert_eq!(self_line("root", "m", &[]), "[you run on root · m · no fallback]");
+        let _ = std::fs::remove_dir_all(&adir);
+        let _ = std::fs::remove_dir_all(&sdir);
+    }
+
+    /// 12-08 loki: a root offers the engines it can start — the root, and each harness whose program
+    /// is installed on its host. A Pi with none of them offers the root alone (no Claude Code, no
+    /// Antigravity in its "runs on"); a host with all four offers all five, in the pickers' order.
+    #[test]
+    fn a_root_offers_only_the_engines_installed_on_its_host() {
+        use std::os::unix::fs::PermissionsExt;
+        let _g = harness::TEST_PATH_LOCK.blocking_lock();
+        let (st, sdir) = fb_app("http://127.0.0.1:1".into(), profiles::Profiles::load(None), vec!["qwen3.8-27b-uncensored".into()]);
+        let bin = sdir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let orig = std::env::var("PATH").unwrap_or_default();
+        let names = |path: &std::path::Path| {
+            // SAFETY: serialized by harness::TEST_PATH_LOCK
+            unsafe { std::env::set_var("PATH", path) };
+            let v = engines_json(&st);
+            unsafe { std::env::set_var("PATH", &orig) };
+            v.as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+        };
+        // none installed (loki): the root alone, on its own model
+        assert_eq!(names(&bin), ["root"]);
+        assert_eq!(engines_json(&st)[0]["model"], "qwen3.8-27b-uncensored");
+        // a file that is not executable is not a program
+        std::fs::write(bin.join("claude"), "#!/bin/sh\n").unwrap();
+        assert_eq!(names(&bin), ["root"], "claude not executable");
+        // agy alone: Antigravity, under its engine name
+        std::fs::write(bin.join("agy"), "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(bin.join("agy"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(names(&bin), ["root", "antigravity"]);
+        // all four: all five, in order (opencode and Codex still behind the fold)
+        for p in ["claude", "opencode", "codex"] {
+            std::fs::write(bin.join(p), "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(bin.join(p), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert_eq!(names(&bin), ["root", "claude", "antigravity", "opencode", "codex"]);
+        let _ = std::fs::remove_dir_all(&sdir);
+    }
+
+    /// 12-08 loki: its MAIN's card kept glm-5.3-flash (from before the root moved to qwen) because
+    /// a MAIN's card never took what served its turns — and its reports carried that home. A MAIN
+    /// with a card now names what served it; a MAIN without one stays card-free.
+    #[test]
+    fn a_main_card_names_the_model_that_served_it() {
+        let (st, sdir) = fb_app("http://127.0.0.1:1".into(), profiles::Profiles::load(None), vec!["qwen3.8-27b-uncensored".into()]);
+        let main = new_session(&st, "[MAIN]", None, None, None, None)["id"].as_str().unwrap().to_string();
+        let info = |st: &AppState| st.sessions.lock().unwrap()[&main].info.clone();
+        with_session(&st, &main, |s| {
+            s.info.as_object_mut().unwrap().remove("card");
+        });
+        record_serving_engine(&st, &main, "root", "qwen3.8-27b-uncensored");
+        assert!(info(&st)["card"].is_null(), "a card-free MAIN stays card-free: {}", info(&st)["card"]);
+        with_session(&st, &main, |s| s.info["card"] = json!({ "status": "done", "headline": "h", "engine": "root", "model": "glm-5.3-flash" }));
+        record_serving_engine(&st, &main, "root", "qwen3.8-27b-uncensored");
+        let card = info(&st)["card"].clone();
+        assert_eq!((card["engine"].as_str(), card["model"].as_str(), card["status"].as_str()), (Some("root"), Some("qwen3.8-27b-uncensored"), Some("done")));
+        let runs = {
+            let g = st.sessions.lock().unwrap();
+            runs_view(&st, &g[&main], false)
+        };
+        assert_eq!((runs["role"].as_str(), runs["model"].as_str()), (Some("coordinator"), Some("qwen3.8-27b-uncensored")), "{runs}");
+        let _ = std::fs::remove_dir_all(&sdir);
+    }
+
     const KEYS: &[&str] = &["claude", "antigravity", "opencode", "codex", "root"];
 
-    fn clear_usage() {
+    fn clear_usage(st: &AppState) {
         for k in KEYS {
-            usage::clear_for_test(k);
+            st.usage.clear_for_test(k);
         }
     }
 
@@ -8217,63 +10953,69 @@ mod fallback_tests {
     #[test]
     fn the_walk_follows_the_chain_and_skips_what_is_used_up() {
         let _g = harness::TEST_PATH_LOCK.blocking_lock();
-        clear_usage();
-        let (dir, ps) = agents(
+        let (dir, mut ps) = agents(
             "walk",
             r#"{"agent":{
                 "fix":{"harness":"claude","model":"opus"},
+                "two":{"harness":"claude","model":"opus","fallback":["agy/gemini-4-neon-high","claude/sonnet"]},
                 "lead":{"harness":"claude","model":"opus","fallback":["agy","root/glm-5.3","claude/sonnet"]},
                 "far":{"harness":"claude","fallback":["root/elsewhere-model"]}
             }}"#,
         );
+        ps.force_chain("two", &["agy/gemini-4-neon-high", "claude/sonnet"]);
+        ps.force_chain("lead", &["agy", "root/glm-5.3", "claude/sonnet"]);
+        ps.force_chain("far", &["root/elsewhere-model"]);
         let (st, sdir) = fb_app("http://127.0.0.1:1".into(), ps, vec!["glm-5.3-flash".into(), "glm-5.3".into()]);
         let get = |n: &str| st.config.profiles.read().unwrap().get(n).cloned().unwrap();
         let (claude, agy) = (Some(harness::Kind::Claude), Some(harness::Kind::Antigravity));
-        let from = t(claude, "opus");
+        let from = t(Some(harness::Kind::Codex), "default"); // (a claude home has the policy chain, see claude_sessions_*)
 
-        // the built-in suggestion for fix: Antigravity, then root glm-5.3
-        assert_eq!(effective_chain(&st, &get("fix"), &from), vec![t(agy, "gemini-4-neon-high"), t(None, "glm-5.3")]);
-        // a root model this root does not serve takes the best one it does
-        assert_eq!(effective_chain(&st, &get("far"), &from), vec![t(None, "glm-5.3")]);
+        // a two-entry chain: Antigravity, then claude/sonnet
+        let sonnet = t(claude, "sonnet");
+        assert_eq!(effective_chain(&st, &get("two"), &from), vec![t(agy, "gemini-4-neon-high"), sonnet.clone()]);
+        // owner policy: no role's chain holds the root — only the coordinator runs on glm
+        assert_eq!(effective_chain(&st, &get("far"), &from), Vec::<Target>::new());
+        assert_eq!(effective_chain(&st, &get("lead"), &from), vec![t(agy, "default"), sonnet.clone()], "root/glm-5.3 dropped from lead's chain");
+        assert_eq!(effective_chain(&st, &get("fix"), &from), vec![t(agy, "gemini-4-neon-high")], "the shipped fix chain has no glm");
         // nothing known: the first entry takes it
-        assert_eq!(walk_chain(&st, &get("fix"), &from, &[from.clone()]), Walk::Take(t(agy, "gemini-4-neon-high"), vec![]));
+        assert_eq!(walk_chain(&st, &get("two"), &from, &[from.clone()]), Walk::Take(t(agy, "gemini-4-neon-high"), vec![]));
         // agy hit its limit earlier (it has no numbers, only errors): skipped, root next
-        usage::mark_out("antigravity", None, "RESOURCE_EXHAUSTED: quota exceeded");
-        let Walk::Take(to, skipped) = walk_chain(&st, &get("fix"), &from, &[from.clone()]) else { panic!("root must take it") };
-        assert_eq!(to, t(None, "glm-5.3"));
+        st.usage.mark_out("antigravity", None, "RESOURCE_EXHAUSTED: quota exceeded");
+        let Walk::Take(to, skipped) = walk_chain(&st, &get("two"), &from, &[from.clone()]) else { panic!("sonnet must take it") };
+        assert_eq!(to, sonnet);
         assert_eq!(skipped[0]["entry"], "antigravity/gemini-4-neon-high");
         assert!(skipped[0]["skipped"].as_str().unwrap().contains("hit its limit"), "{skipped:?}");
         // root at 92% of its 5-hour window: skipped too -> everything out, one line
-        usage::set_for_test("root", vec![usage::Window { label: "5-hour".into(), pct: 92, resets_at: None, model: None }]);
-        let Walk::AllOut(line, skipped, _) = walk_chain(&st, &get("fix"), &from, &[from.clone()]) else { panic!("all out") };
+        st.usage.set_for_test("claude", vec![usage::Window { label: "5-hour".into(), pct: 92, resets_at: None, model: None }]);
+        let Walk::AllOut(line, skipped, _) = walk_chain(&st, &get("two"), &from, &[from.clone()]) else { panic!("all out") };
         assert!(line.contains("no fallback clears") && line.contains("92% of its 5-hour window") && line.contains("next turn checks again"), "{line}");
         assert_eq!(skipped.len(), 2);
         // 89% clears again
-        usage::set_for_test("root", vec![usage::Window { label: "5-hour".into(), pct: 89, resets_at: None, model: None }]);
-        assert!(matches!(walk_chain(&st, &get("fix"), &from, &[from.clone()]), Walk::Take(ref x, _) if *x == t(None, "glm-5.3")));
+        st.usage.set_for_test("claude", vec![usage::Window { label: "5-hour".into(), pct: 89, resets_at: None, model: None }]);
+        assert!(matches!(walk_chain(&st, &get("two"), &from, &[from.clone()]), Walk::Take(ref x, _) if *x == sonnet.clone()));
         // one try per entry per turn: a tried entry is not walked again
-        assert_eq!(walk_chain(&st, &get("fix"), &from, &[from.clone(), t(None, "glm-5.3")]), Walk::AllOut(
+        assert_eq!(walk_chain(&st, &get("two"), &from, &[from.clone(), sonnet.clone()]), Walk::AllOut(
             "no fallback clears: antigravity/gemini-4-neon-high (hit its limit (RESOURCE_EXHAUSTED: quota exceeded), resets ".to_string()
-                + &usage::short_time(usage::out_until("antigravity").unwrap().0) + ") — the next turn checks again",
-            vec![json!({"entry": "antigravity/gemini-4-neon-high", "skipped": usage::judge(None, usage::out_until("antigravity"), None).say()})],
-            Some(usage::out_until("antigravity").unwrap().0)
+                + &usage::short_time(st.usage.out_until("antigravity").unwrap().0) + ") — the next turn checks again",
+            vec![json!({"entry": "antigravity/gemini-4-neon-high", "skipped": usage::judge(None, st.usage.out_until("antigravity"), None).say()})],
+            Some(st.usage.out_until("antigravity").unwrap().0)
         ));
         // claude/sonnet shares Claude's plan: a Claude quota error rules it out with opus
-        usage::mark_ok("antigravity");
-        usage::mark_out("claude", None, "You've hit your 5-hour limit");
-        let lead_from = t(claude, "opus");
+        st.usage.mark_ok("antigravity");
+        st.usage.mark_out("claude", None, "You've hit your 5-hour limit");
+        let lead_from = from.clone();
         // (its agy entry names no model: agy's default, "default" here)
-        let tried = [lead_from.clone(), t(agy, "default"), t(None, "glm-5.3")];
+        let tried = [lead_from.clone(), t(agy, "default")];
         assert!(matches!(walk_chain(&st, &get("lead"), &lead_from, &tried), Walk::AllOut(ref l, _, _) if l.contains("claude/sonnet (hit its limit")));
         // but a week scoped to Fable leaves sonnet free (proactive check, numbers only)
-        usage::mark_ok("claude");
-        usage::set_for_test("claude", vec![
+        st.usage.mark_ok("claude");
+        st.usage.set_for_test("claude", vec![
             usage::Window { label: "5-hour".into(), pct: 40, resets_at: None, model: None },
             usage::Window { label: "week (fable)".into(), pct: 97, resets_at: None, model: Some("fable".into()) },
         ]);
         assert!(target_avail(&st, &t(claude, "fable")).out() || !target_avail(&st, &t(claude, "fable")).clears());
         assert!(target_avail(&st, &t(claude, "sonnet")).clears());
-        clear_usage();
+        clear_usage(&st);
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&sdir);
     }
@@ -8303,6 +11045,67 @@ mod fallback_tests {
         assert!(!is_pinned_for_fallback(&p1, &get("lead")));
         assert!(!is_pinned_for_fallback(&normal, &get("integrator")));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Owner policy 11-29 (resolver level; the turn paths are in run_turn_walks_the_chain_end_to_end):
+    /// claude → claude-opus-5-5, fallback agy neon only (a role chain naming root/glm is ignored),
+    /// the coordinator stays on the root's GLM whatever engine is asked, an explicit model stays.
+    #[test]
+    fn an_antigravity_role_falls_back_within_antigravity_only() {
+        let (dir, mut ps) = agents("agyfam", r#"{"agent":{"rev":{"harness":"antigravity","model":"gemini-4-neon-high"}}}"#);
+        ps.force_chain("rev", &["agy/gemini-4-neon-medium", "claude/sonnet", "root/glm-5.3"]);
+        let (st, sdir) = fb_app("http://127.0.0.1:1".into(), ps, vec!["glm-5.3".into()]);
+        let rev = st.config.profiles.read().unwrap().get("rev").cloned().unwrap();
+        let from = t(Some(harness::Kind::Antigravity), "gemini-4-neon-high");
+        assert_eq!(effective_chain(&st, &rev, &from), vec![t(Some(harness::Kind::Antigravity), "gemini-4-neon-medium")], "never claude, never glm/root");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&sdir);
+    }
+
+    #[test]
+    fn claude_sessions_run_opus_fall_back_to_neon_and_never_to_glm() {
+        let (dir, ps) = agents(
+            "policy",
+            r#"{"agent":{
+                "review":{"harness":"claude","model":"opus","fallback":["root/glm-5.3","claude/sonnet"]}
+            }}"#,
+        );
+        let (st, sdir) = fb_app("http://127.0.0.1:1".into(), ps, vec!["glm-5.3-flash".into(), "glm-5.3".into()]);
+        let get = |n: &str| st.config.profiles.read().unwrap().get(n).cloned().unwrap();
+        let claude = Some(harness::Kind::Claude);
+        // success path: pinned claude (alias, role default or nothing) is opus-5-5
+        for asked in [None, Some("opus"), Some("default")] {
+            let s = new_session_on(&st, "pinned", None, Some("review"), Some("claude"), asked, None);
+            assert_eq!(s["model"], json!({ "id": "claude-opus-5-5", "providerID": "claude" }), "{asked:?}");
+        }
+        // engine=claude named, role default sonnet (the live fix/build): pinned means opus-5-5
+        st.config.profiles.write().unwrap().upsert("sonnetrole", &json!({"harness": "claude", "model": "sonnet"})).unwrap();
+        let un = new_session_on(&st, "pinned-no-model", None, Some("sonnetrole"), Some("claude"), None, None);
+        assert_eq!(un["model"]["id"], "claude-opus-5-5", "{un}");
+        // a role on its own default engine keeps its own model (owner: every other role uses its role default)
+        let own = new_session_on(&st, "own default", None, Some("sonnetrole"), None, None, None);
+        assert_eq!(own["model"]["id"], "sonnet", "{own}");
+        let explicit = new_session_on(&st, "explicit", None, Some("review"), Some("claude"), Some("sonnet"), None);
+        assert_eq!(explicit["model"]["id"], "sonnet", "a model the caller names stays");
+        // the review role's own chain (root/glm-5.3 first) is what sent v2/v3 to glm: now agy neon only
+        let from = t(claude, "claude-opus-5-5");
+        assert_eq!(effective_chain(&st, &get("review"), &from), vec![t(Some(harness::Kind::Antigravity), "gemini-4-neon-high")]);
+        // claude-fails -> neon takes it; neon out too -> nothing (the turn stops with an error)
+        let _g = harness::TEST_PATH_LOCK.blocking_lock();
+        clear_usage(&st);
+        assert_eq!(walk_chain(&st, &get("review"), &from, &[from.clone()]), Walk::Take(t(Some(harness::Kind::Antigravity), "gemini-4-neon-high"), vec![]));
+        st.usage.mark_out("antigravity", None, "RESOURCE_EXHAUSTED: quota exceeded");
+        assert!(matches!(walk_chain(&st, &get("review"), &from, &[from.clone()]), Walk::AllOut(..)));
+        let msg = both_failed_message(&from, &["claude/claude-opus-5-5 failed (hit your limit)".into()], &["antigravity/gemini-4-neon-high (quota)".into()]);
+        assert_eq!(msg, "engine policy: claude/claude-opus-5-5 failed (hit your limit) AND antigravity/gemini-4-neon-high (quota) — not run; this session never falls back to glm");
+        clear_usage(&st);
+        // coordinator: glm on the root even when claude is asked, and it never moves
+        let main = new_session_on(&st, "[MAIN]", None, None, Some("claude"), None, None);
+        assert_eq!(main["engine"], "root");
+        assert!(main["model"]["id"].as_str().unwrap().starts_with("glm-"), "{main}");
+        assert!(is_pinned_for_fallback(&main, &get("coordinator")));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&sdir);
     }
 
     #[test]
@@ -8341,21 +11144,47 @@ mod fallback_tests {
         assert_eq!(takeover_transcript(&hist[..1], "m1"), "", "a first message has nothing earlier");
     }
 
+    /// 12-05 gate flakes: each brain keeps its own usage table, shared by the clones of its state.
+    /// With one table per process, a good turn on one brain (`mark_ok`) cleared the quota error a
+    /// turn on another had just hit, and one brain's quota error refused a start on another — in
+    /// the unit tests, many brains at once: "the root is out: not called", and a 409 "antigravity
+    /// … is out" on a test's lab root.
+    #[test]
+    fn each_brain_keeps_its_own_usage_table() {
+        let models = || vec!["glm-5.3-flash".to_string(), "glm-5.3".to_string()];
+        let (a, adir) = fb_app("http://127.0.0.1:1".into(), profiles::Profiles::load(None), models());
+        let (b, bdir) = fb_app("http://127.0.0.1:1".into(), profiles::Profiles::load(None), models());
+        let (root, agy) = (t(None, "glm-5.3-flash"), t(Some(harness::Kind::Antigravity), "gemini-4-neon-high"));
+        a.usage.mark_out("root", Some(now_ms() + 3_600_000), "root: quota (test)");
+        b.usage.mark_ok("root");
+        assert!(target_avail(&a, &root).out(), "another brain's good turn leaves this one's quota error");
+        assert!(target_avail(&b, &root).clears(), "…and this one's error never reached it");
+        b.usage.mark_out("antigravity", Some(now_ms() + 6_000_000), "quota");
+        assert!(target_avail(&a, &agy).clears(), "another brain's quota error never reaches this one");
+        assert!(target_avail(&b, &agy).out());
+        // the clones of one brain's state (every handler, every turn) share its table
+        a.clone().usage.mark_ok("root");
+        assert!(target_avail(&a, &root).clears(), "a turn that went through on a clone clears it");
+        let _ = std::fs::remove_dir_all(&adir);
+        let _ = std::fs::remove_dir_all(&bdir);
+    }
+
     /// The proposal's walk, 4 engines: every try starts from the top of the role's list and takes
     /// the first engine not known to be out; one that resets is taken again; all out = the
     /// earliest reset says when.
     #[test]
     fn every_try_starts_from_the_top_of_the_list() {
         let _g = harness::TEST_PATH_LOCK.blocking_lock();
-        clear_usage();
-        let (dir, ps) = agents(
+        let (dir, mut ps) = agents(
             "top",
-            r#"{"agent":{"four":{"harness":"claude","model":"opus","fallback":["agy/gemini-4-neon-high","root/glm-5.3","opencode"]}}}"#,
+            r#"{"agent":{"four":{"harness":"opencode","model":"default","fallback":["agy/gemini-4-neon-high","codex","claude/sonnet"]}}}"#,
         );
+        ps.force_chain("four", &["agy/gemini-4-neon-high", "codex", "claude/sonnet"]);
         let (st, sdir) = fb_app("http://127.0.0.1:1".into(), ps, vec!["glm-5.3-flash".into(), "glm-5.3".into()]);
         let prof = st.config.profiles.read().unwrap().get("four").cloned().unwrap();
-        let home = t(Some(harness::Kind::Claude), "opus");
-        let (agy, root, oc) = (t(Some(harness::Kind::Antigravity), "gemini-4-neon-high"), t(None, "glm-5.3"), t(Some(harness::Kind::Opencode), "default"));
+        // (home is not claude: a claude home has the owner-policy chain, agy neon only)
+        let home = t(Some(harness::Kind::Opencode), "default");
+        let (agy, root, oc) = (t(Some(harness::Kind::Antigravity), "gemini-4-neon-high"), t(Some(harness::Kind::Codex), "default"), t(Some(harness::Kind::Claude), "sonnet"));
         // what a turn does first: the home engine if it clears, else the walk
         let pick = || -> Result<Target, Option<u64>> {
             if target_avail(&st, &home).clears() {
@@ -8369,28 +11198,28 @@ mod fallback_tests {
         };
         let in_min = |m: u64| Some(now_ms() + m * 60_000);
         assert_eq!(pick(), Ok(home.clone()), "nothing out: the home engine");
-        usage::mark_out("claude", in_min(300), "hit your limit");
+        st.usage.mark_out("opencode", in_min(300), "hit your limit");
         assert_eq!(pick(), Ok(agy.clone()), "1 out: engine 2");
-        usage::mark_out("antigravity", in_min(100), "quota");
+        st.usage.mark_out("antigravity", in_min(100), "quota");
         assert_eq!(pick(), Ok(root.clone()), "2 out: looks at 1 again, still out, so 3");
-        usage::mark_ok("claude");
+        st.usage.mark_ok("opencode");
         assert_eq!(pick(), Ok(home.clone()), "1 reset meanwhile: back on 1, never stays lower");
-        usage::mark_out("claude", in_min(300), "hit your limit");
-        usage::mark_ok("antigravity");
+        st.usage.mark_out("opencode", in_min(300), "hit your limit");
+        st.usage.mark_ok("antigravity");
         assert_eq!(pick(), Ok(agy.clone()), "1 out again, 2 reset: 2");
-        usage::mark_out("antigravity", in_min(100), "quota");
-        usage::mark_out("root", in_min(200), "429");
-        usage::mark_out("opencode", in_min(250), "quota");
+        st.usage.mark_out("antigravity", in_min(100), "quota");
+        st.usage.mark_out("codex", in_min(200), "429");
+        st.usage.mark_out("claude", in_min(250), "quota");
         let Err(Some(at)) = pick() else { panic!("all out") };
-        let want = usage::out_until("antigravity").unwrap().0;
+        let want = st.usage.out_until("antigravity").unwrap().0;
         assert_eq!(at, want, "all out: wait for the EARLIEST reset (agy, 100 min), not the first or last");
         // a window that has reset since it was read is not full any more
-        clear_usage();
-        usage::set_for_test("claude", vec![usage::Window { label: "5-hour".into(), pct: 96, resets_at: Some(now_ms() - 1000), model: None }]);
+        clear_usage(&st);
+        st.usage.set_for_test("opencode", vec![usage::Window { label: "5-hour".into(), pct: 96, resets_at: Some(now_ms() - 1000), model: None }]);
         assert_eq!(pick(), Ok(home.clone()), "the 90% read before its reset no longer counts");
-        usage::set_for_test("claude", vec![usage::Window { label: "5-hour".into(), pct: 96, resets_at: Some(now_ms() + 3_600_000), model: None }]);
+        st.usage.set_for_test("opencode", vec![usage::Window { label: "5-hour".into(), pct: 96, resets_at: Some(now_ms() + 3_600_000), model: None }]);
         assert_eq!(pick(), Ok(agy.clone()));
-        clear_usage();
+        clear_usage(&st);
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&sdir);
     }
@@ -8424,6 +11253,81 @@ mod fallback_tests {
         let _ = std::fs::remove_dir_all(&sdir);
     }
 
+    /// THE OWNER HEARD IT TWICE (12-01 15:49, MAIN …354727b9), replayed through `run_turn` with the
+    /// record's words. A voice turn: MAIN says its answer and calls session_start; the 24-session
+    /// cap refuses it; MAIN says "freeing a slot", closes a finished session and starts again. A
+    /// close is no hand-off, so the loop asked the model once more — and it said the whole answer
+    /// again. The phone speaks every text of a reply as one: the owner heard it twice.
+    #[tokio::test]
+    async fn a_voice_reply_is_said_once_when_the_cap_refuses_the_first_start() {
+        let _path_guard = harness::TEST_PATH_LOCK.lock().await;
+        const ASK: &str = "I asked earlier to find the artifacts for the voice lab and the hardware lab and send them to the omarchy lab. What happened there?";
+        const LINE: &str = "You're right to push, the copy never happened. The fix session from this morning died before doing any of it, and the lab's artifact store is empty. Starting a new fix session now.";
+        const FREE: &str = "The session cap is full, freeing a slot by archiving a finished one, then starting the copy session.";
+        const AGAIN: &str = "What happened is simple: the copy was never made. The session I sent this morning died before doing any work, and the lab's storage is empty.";
+        let main_calls: Arc<Mutex<u32>> = Arc::default();
+        let old_id: Arc<Mutex<String>> = Arc::default();
+        let (mc, oid) = (main_calls.clone(), old_id.clone());
+        let mock = Router::new().route(
+            "/chat/completions",
+            post(move |Json(body): Json<Value>| {
+                let (mc, oid) = (mc.clone(), oid.clone());
+                async move {
+                    let msgs = body["messages"].as_array().cloned().unwrap_or_default();
+                    let Some(at) = msgs.iter().position(|m| m["role"] == "user" && m["content"].as_str().is_some_and(|c| c.contains(ASK))) else {
+                        // a started session's own run
+                        return Json(json!({ "choices": [{ "message": { "role": "assistant", "content": "on it" } }] }));
+                    };
+                    *mc.lock().unwrap() += 1;
+                    let k = msgs[at + 1..].iter().filter(|m| m["role"] == "assistant" && m["tool_calls"].is_array()).count();
+                    let start = json!({ "id": format!("call_s{k}"), "type": "function", "function": { "name": "session_start",
+                        "arguments": json!({ "title": "Lab artifacts copy", "agent": "fix", "brief": "copy the latest lab files" }).to_string() } });
+                    let close = json!({ "id": "call_c", "type": "function", "function": { "name": "session_close",
+                        "arguments": json!({ "id": *oid.lock().unwrap(), "reason": "done, freeing a slot" }).to_string() } });
+                    let m = match k {
+                        0 => json!({ "role": "assistant", "content": LINE, "tool_calls": [start] }),
+                        1 => json!({ "role": "assistant", "content": FREE, "tool_calls": [close, start] }),
+                        _ => json!({ "role": "assistant", "content": AGAIN }),
+                    };
+                    Json(json!({ "choices": [{ "message": m }] }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+        let (adir, ps) = agents("said-once", r#"{"agent":{"fix":{"harness":"root","model":"glm-5.3-flash"}}}"#);
+        let (st, sdir) = fb_app(format!("http://{addr}"), ps, vec!["glm-5.3-flash".into()]);
+        let main = new_session(&st, "[MAIN]", None, None, None, None)["id"].as_str().unwrap().to_string();
+        // MAIN at the cap: 24 open sub-sessions, the oldest one finished
+        for i in 0..st.config.tree.max_children {
+            let kid = new_session(&st, &format!("finished {i}"), Some(&main), Some("fix"), None, None);
+            if i == 0 {
+                *old_id.lock().unwrap() = kid["id"].as_str().unwrap().to_string();
+            }
+        }
+        let mut umsg = make_message(&main, "user", vec![text_part(ASK)]);
+        umsg["info"]["modality"] = json!("voice");
+        let tid = umsg["info"]["id"].as_str().unwrap().to_string();
+        with_session(&st, &main, |s| s.messages.push(umsg));
+        let (tx, _rx) = mpsc::channel(256);
+        run_turn(&st, &main, &tx, 0, false, &tid).await.expect("the turn runs");
+
+        let reply = st.sessions.lock().unwrap().get(&main).unwrap().messages.last().cloned().unwrap();
+        let texts: Vec<&str> = reply["parts"].as_array().unwrap().iter().filter(|p| p["type"] == "text").filter_map(|p| p["text"].as_str()).collect();
+        let tools: Vec<(&str, &str)> = reply["parts"].as_array().unwrap().iter().filter(|p| p["type"] == "tool")
+            .map(|p| (p["tool"].as_str().unwrap(), p["state"]["output"].as_str().unwrap_or_default())).collect();
+        assert_eq!(tools.len(), 3, "{tools:?}");
+        assert!(tools[0].1.starts_with("session limit reached"), "the cap refused the first start: {tools:?}");
+        assert!(tools[1].1.starts_with("closed ") && tools[2].1.starts_with("STARTED"), "{tools:?}");
+        assert_eq!(texts, vec![LINE, FREE], "the answer is said once — no third call to say it again");
+        assert_eq!(*main_calls.lock().unwrap(), 2, "MAIN's model was asked twice, not three times");
+        assert!(reply["info"]["time"]["completed"].is_number());
+        srv.abort();
+        let _ = std::fs::remove_dir_all(&adir);
+        let _ = std::fs::remove_dir_all(&sdir);
+    }
+
     /// End-to-end `run_turn` with fake `claude` + fake `agy` binaries and an in-process root upstream.
     /// THE OWNER'S SCENARIO first: a Claude session hits the 5-hour limit after 2 tool calls → the
     /// next entry of the role's chain takes the turn at once with a done-state brief, the steps
@@ -8432,7 +11336,6 @@ mod fallback_tests {
     #[tokio::test]
     async fn run_turn_walks_the_chain_end_to_end() {
         let _path_guard = harness::TEST_PATH_LOCK.lock().await;
-        clear_usage();
         let orig_path = std::env::var("PATH").unwrap_or_default();
 
         // in-process OpenAI-compatible mock root upstream that records requested models + system msgs
@@ -8473,6 +11376,7 @@ mod fallback_tests {
         std::fs::create_dir_all(&bin_dir).unwrap();
         let claude_hits = tmp.join("claude.hits");
         let agy_hits = tmp.join("agy.hits");
+        let claude_argv = tmp.join("claude.argv");
         let agy_stdin = tmp.join("agy.stdin");
 
         // fake `claude`: inspects the prompt on stdin to decide what happens
@@ -8482,6 +11386,7 @@ mod fallback_tests {
             format!(
                 r#"#!/bin/sh
 echo 1 >> '{hits}'
+echo "$*" >> '{argv}'
 PROMPT=$(cat)
 case "$PROMPT" in
   *MIDWORK_QUOTA*)
@@ -8501,7 +11406,8 @@ case "$PROMPT" in
     ;;
 esac
 "#,
-                hits = claude_hits.display()
+                hits = claude_hits.display(),
+                argv = claude_argv.display()
             ),
         )
         .unwrap();
@@ -8545,9 +11451,14 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
             &agents_file,
             r#"{"agent":{
                 "fix":{"harness":"claude","model":"opus"},
+                "architect":{"harness":"claude","model":"fable"},
+                "holdrole":{"harness":"claude","model":"fable","fallback":"none"},
+                "forcerole":{"harness":"claude","model":"opus","fallback":["agy/gemini-4-neon-high"],"force":true},
+                "unforced":{"harness":"claude","model":"opus","fallback":["agy/gemini-4-neon-high"]},
                 "fixer":{"harness":"claude","model":"opus"},
                 "pinned_deploy":{"harness":"claude","model":"opus","pinned":true},
-                "only_agy":{"harness":"claude","model":"opus","fallback":["agy/gemini-4-neon-high"]}
+                "only_agy":{"harness":"claude","model":"opus","fallback":["agy/gemini-4-neon-high"]},
+                "agyrole":{"harness":"antigravity","model":"gemini-4-neon-high","fallback":["root/glm-5.3"]}
             }}"#,
         )
         .unwrap();
@@ -8598,33 +11509,187 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         // one plain line on the reply for the owner, never read back as the session's own words
         let notice: Vec<&str> = msg["parts"].as_array().unwrap().iter().filter(|p| p["notice"] == true).map(|p| p["text"].as_str().unwrap()).collect();
         assert_eq!(notice.len(), 1, "{notice:?}");
-        assert!(notice[0].starts_with("↪ claude/opus is out") && notice[0].ends_with("continues on antigravity/gemini-4-neon-high"), "{notice:?}");
+        assert!(notice[0].starts_with("↪ claude/claude-opus-5-5 is out") && notice[0].ends_with("continues on antigravity/gemini-4-neon-high"), "{notice:?}");
         let fb = &msg["info"]["meta"]["fallback"];
         assert_eq!((fb["from"].as_str(), fb["to"].as_str()), (Some("claude"), Some("antigravity")));
         assert_eq!(fb["chain"][0]["tools_done"], 2);
-        assert_eq!(fb["chain"][0]["from"], "claude/opus");
+        assert_eq!(fb["chain"][0]["from"], "claude/claude-opus-5-5");
         assert!(fb["chain"][0]["reason"].as_str().unwrap().starts_with("quota: claude: You've hit your 5-hour limit"));
         assert!(seen_models.lock().unwrap().is_empty(), "root never called");
-        usage::clear_for_test("claude");
+        st.usage.clear_for_test("claude");
 
-        // 2. the same, agy out too (its quota error this turn) -> root glm-5.3, entry 2: two hops
+        // 2. owner policy (11-29): claude AND agy both fail -> a clean error naming each provider,
+        //    never a drop to the root's glm (this used to end on root/glm-5.3: "Coordinator
+        //    evaluation v2/v3" ran on glm under engine=claude)
         let (res, info) = run_one(st.clone(), "Fix again", "fix", None, "MIDWORK_QUOTA AGY_QUOTA fix it").await;
-        let msg = res.expect("the walk goes on to entry 2");
-        assert_eq!(message_text(&msg), "SERVED-BY-ROOT:glm-5.3");
-        assert_eq!((info["engine"].as_str(), info["card"]["engine"].as_str()), (Some("claude"), Some("root")));
-        assert_eq!(msg["info"]["meta"]["fallback"]["chain"].as_array().unwrap().len(), 2);
-        let sys = seen_systems.lock().unwrap().last().cloned().unwrap();
-        assert!(sys.contains("Previous harness antigravity hit a hard quota mid-work (steps done: 2 tool calls"), "{sys}");
-        clear_usage();
+        let err = res.expect_err("both providers failed: an error, not a downgrade");
+        assert!(err.starts_with("engine policy: claude/claude-opus-5-5 failed (") && err.contains(" AND antigravity/gemini-4-neon-high failed ("), "{err}");
+        assert!(err.contains("never falls back to glm"), "{err}");
+        assert!(seen_models.lock().unwrap().is_empty(), "root never called");
+        assert_eq!(info["engine"], "claude", "home engine kept");
+        clear_usage(&st);
 
-        // 3. 0 tools on a role without a chain: the automatic one (root, full glm-5.3), unchanged
+        // 3. 0 tools on a role without a chain: the policy chain is the same agy neon (no automatic root)
         let (res, info) = run_one(st.clone(), "Fix auth", "fixer", None, "QUOTA_BOUNCE please fix").await;
-        let msg = res.expect("fallback to root must succeed");
-        assert_eq!(message_text(&msg), "SERVED-BY-ROOT:glm-5.3");
-        assert_eq!((info["engine"].as_str(), info["model"]["id"].as_str()), (Some("claude"), Some("opus")), "home engine kept");
-        assert_eq!((info["card"]["engine"].as_str(), info["card"]["model"].as_str()), (Some("root"), Some("glm-5.3")));
-        assert!(seen_systems.lock().unwrap().last().unwrap().contains(&fallback_takeover_note(Some(harness::Kind::Claude), Why::Quota, &(0, vec![], vec![]))));
-        clear_usage();
+        let msg = res.expect("fallback to agy must succeed");
+        assert_eq!(message_text(&msg), "AGY-TOOK-OVER");
+        assert_eq!((info["engine"].as_str(), info["model"]["id"].as_str()), (Some("claude"), Some("claude-opus-5-5")), "home engine kept, opus pinned");
+        assert_eq!((info["card"]["engine"].as_str(), info["card"]["model"].as_str()), (Some("antigravity"), Some("gemini-4-neon-high")));
+        assert!(last_agy_in().contains(&fallback_takeover_note(Some(harness::Kind::Claude), Why::Quota, &(0, vec![], vec![]))), "{}", last_agy_in());
+        assert!(seen_models.lock().unwrap().is_empty(), "root never called");
+        clear_usage(&st);
+
+        // 2b. CONTINUATION (the 11-29 report: a follow-up session_send showed glm-5.3 on a session
+        //     pinned to claude-opus-5-5): the same session, three turns. While claude is out each turn
+        //     is served by agy neon and the card says so; the pin is never rewritten (home engine +
+        //     model restored after every turn), and the turn after claude is back runs
+        //     `--model claude-opus-5-5` — never the root.
+        let info = new_session_on(&st, "Continued", None, Some("fix"), Some("claude"), Some("claude-opus-5-5"), None);
+        let sid = info["id"].as_str().unwrap().to_string();
+        let turn = |text: &'static str| {
+            let (st, sid) = (st.clone(), sid.clone());
+            async move {
+                let umsg = make_message(&sid, "user", vec![text_part(text)]);
+                let tid = umsg["info"]["id"].as_str().unwrap().to_string();
+                with_session(&st, &sid, |s| s.messages.push(umsg));
+                let (tx, _rx) = mpsc::channel(64);
+                let res = run_turn(&st, &sid, &tx, 0, false, &tid).await;
+                let info = st.sessions.lock().unwrap().get(&sid).unwrap().info.clone();
+                (res, info)
+            }
+        };
+        let pin = |info: &Value| (info["engine"].as_str().map(String::from), info["model"]["id"].as_str().map(String::from), info["home"].is_object());
+        let want_pin = (Some("claude".to_string()), Some("claude-opus-5-5".to_string()), false);
+        let (res, info) = turn("QUOTA_BOUNCE first").await;
+        assert_eq!(message_text(&res.expect("agy takes turn 1")), "AGY-TOOK-OVER");
+        assert_eq!(pin(&info), want_pin);
+        let (res, info) = turn("a follow-up while claude is still out").await;
+        assert_eq!(message_text(&res.expect("agy takes the continuation too")), "AGY-TOOK-OVER");
+        assert_eq!(pin(&info), want_pin, "the continuation keeps the pin");
+        assert_eq!((info["card"]["engine"].as_str(), info["card"]["model"].as_str()), (Some("antigravity"), Some("gemini-4-neon-high")), "the card names who served");
+        assert!(seen_models.lock().unwrap().is_empty(), "root never called on a continuation");
+        clear_usage(&st);
+        let argv0 = std::fs::read_to_string(&claude_argv).unwrap_or_default().lines().count();
+        // (a session stamped with the alias before the policy: it still runs the pinned model)
+        with_session(&st, &sid, |s| s.info["model"] = json!({ "id": "opus", "providerID": "claude" }));
+        let (res, info) = turn("claude is back").await;
+        assert_eq!(message_text(&res.expect("claude serves again")), "CLAUDE-OK");
+        assert_eq!((info["card"]["engine"].as_str(), info["card"]["model"].as_str()), (Some("claude"), Some("claude-opus-5-5")));
+        let argv = std::fs::read_to_string(&claude_argv).unwrap_or_default();
+        let last = argv.lines().nth(argv0).unwrap_or_default();
+        assert!(last.contains("--model claude-opus-5-5"), "claude ran with the pinned model: {last}");
+        clear_usage(&st);
+
+        // 2b'. not only claude: an agy role whose chain names the root stops with the named error
+        let (res, _) = run_one(st.clone(), "Agy role", "agyrole", None, "AGY_QUOTA please").await;
+        let err = res.expect_err("agy out, glm not allowed");
+        assert!(err.starts_with("engine policy: ") && err.contains("antigravity/gemini-4-neon-high"), "{err}");
+        assert!(seen_models.lock().unwrap().is_empty(), "root never called for a non-coordinator role");
+        clear_usage(&st);
+
+        // 2d. every other door to glm is shut: a stale root/glm session of a non-coordinator role
+        //     stops at its turn with the named error (root never called), a model switch to glm is
+        //     refused, and the coordinator alone still runs on the root's glm
+        let stale = new_session_on(&st, "Stale glm review", None, Some("review"), Some("claude"), None, None);
+        let stale_id = stale["id"].as_str().unwrap().to_string();
+        with_session(&st, &stale_id, |s| {
+            s.info["engine"] = json!("root");
+            s.info["model"] = json!({ "id": "glm-5.3", "providerID": "yggdrasil", "variant": "high" });
+            if let Some(o) = s.info.as_object_mut() { o.remove("harness"); }
+        });
+        let umsg = make_message(&stale_id, "user", vec![text_part("go on")]);
+        let tid = umsg["info"]["id"].as_str().unwrap().to_string();
+        with_session(&st, &stale_id, |s| s.messages.push(umsg));
+        let (tx, _rx) = mpsc::channel(8);
+        let err = run_turn(&st, &stale_id, &tx, 0, false, &tid).await.expect_err("a review on glm must stop");
+        assert!(err.starts_with("engine policy: ") && err.contains("only the coordinator runs on the root") && err.contains("review"), "{err}");
+        assert!(seen_models.lock().unwrap().is_empty(), "root never called for a review");
+        // the whole root block is barred, not only glm: a local provider's model is refused too
+        assert!(start_glm_refusal(&st, "w", Some("review"), Some("root"), Some("mac-studio/qwen3.8-27b")).is_some());
+        with_session(&st, &stale_id, |s| s.info["model"] = json!({ "id": "mac-studio/qwen3.8-27b", "providerID": "mac-studio" }));
+        let umsg = make_message(&stale_id, "user", vec![text_part("again")]);
+        let tid2 = umsg["info"]["id"].as_str().unwrap().to_string();
+        with_session(&st, &stale_id, |s| s.messages.push(umsg));
+        let err = run_turn(&st, &stale_id, &tx, 0, false, &tid2).await.expect_err("a review on any root model must stop");
+        assert!(err.contains("only the coordinator runs on the root"), "{err}");
+        assert!(seen_models.lock().unwrap().is_empty());
+        let r = switch_model(State(st.clone()), Path(stale_id.clone()), Json(json!({ "model": { "id": "qwen3.8-27b", "providerID": "mac-studio" } }))).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+        let r = switch_model(State(st.clone()), Path(stale_id.clone()), Json(json!({ "model": { "id": "glm-5.3", "providerID": "yggdrasil" } }))).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+        let main = new_session_on(&st, "[MAIN]", None, None, None, None, None);
+        let main_id = main["id"].as_str().unwrap().to_string();
+        let umsg = make_message(&main_id, "user", vec![text_part("hello coordinator")]);
+        let tid = umsg["info"]["id"].as_str().unwrap().to_string();
+        with_session(&st, &main_id, |s| s.messages.push(umsg));
+        let res = run_turn(&st, &main_id, &tx, 0, false, &tid).await.expect("the coordinator runs on the root");
+        assert!(message_text(&res).starts_with("SERVED-BY-ROOT:glm"), "{}", message_text(&res));
+        seen_models.lock().unwrap().clear();
+        clear_usage(&st);
+
+        // 2e. 11-30 "Update other roots 2": a claude-default role (lead) started with engine=antigravity
+        //     hit agy's quota and was held for days — the role's DEFAULT engine was never tried. It is
+        //     the fallback of a session that runs on another engine: agy out -> claude (the role's own).
+        st.usage.mark_ok("claude");
+        let (res, info) = run_one(st.clone(), "Lead on agy", "unforced", Some("antigravity"), "AGY_QUOTA please go").await;
+        let msg = res.expect("agy out: the role's default engine (claude) takes the turn");
+        assert_eq!(message_text(&msg), "CLAUDE-OK");
+        assert_eq!((info["engine"].as_str(), info["card"]["engine"].as_str()), (Some("antigravity"), Some("claude")), "home kept, card names who served");
+        let notice: Vec<&str> = msg["parts"].as_array().unwrap().iter().filter(|p| p["notice"] == true).map(|p| p["text"].as_str().unwrap()).collect();
+        assert!(notice[0].contains("antigravity/") && notice[0].contains("continues on claude/"), "{notice:?}");
+        assert!(seen_models.lock().unwrap().is_empty(), "never the root");
+        clear_usage(&st);
+        // both out: the named error / hold, never the root
+        let (res, _) = run_one(st.clone(), "Lead on agy, both out", "unforced", Some("antigravity"), "QUOTA_BOUNCE AGY_QUOTA please go").await;
+        let err = res.expect_err("agy and claude both out");
+        assert!(err.contains("engine policy: ") && err.contains("antigravity/") && err.contains("claude/"), "{err}");
+        assert!(seen_models.lock().unwrap().is_empty());
+        clear_usage(&st);
+
+        // 2c. EVERY provider state, one claude-pinned review session each (explicit model, the
+        //     11-29 case: "claude requested + opus unavailable"): whatever is up or down, the root
+        //     is never called and neither the session record, the card nor the reply's meta ever
+        //     names a glm model; claude out -> agy neon, both out -> the named error.
+        let out_in_2h = Some(now_ms() + 7_200_000);
+        let win = move |pct: u8| vec![usage::Window { label: "5-hour".into(), pct, resets_at: out_in_2h, model: None }];
+        type Prep = Box<dyn Fn(&usage::Cache)>;
+        let states: Vec<(&str, Prep, &str, bool)> = vec![
+            ("all up", Box::new(|_| {}), "please review", false),
+            ("claude out", Box::new(move |u: &usage::Cache| u.mark_out("claude", out_in_2h, "hit your limit")), "please review", true),
+            ("claude 95%", Box::new(move |u: &usage::Cache| u.set_for_test("claude", win(95))), "please review", false),
+            // 12-04: out until its reset, then the plan was upgraded and the numbers read since say 3%
+            ("claude out, newer numbers 3%", Box::new(move |u: &usage::Cache| { u.mark_out("claude", out_in_2h, "hit your limit"); u.read_for_test("claude", win(3), now_ms() + usage::OUT_SETTLE_MS + 1); }), "please review", false),
+            ("claude quota mid-turn", Box::new(|_| {}), "QUOTA_BOUNCE review", true),
+            ("claude out + root up, agy out", Box::new(move |u: &usage::Cache| { u.mark_out("claude", out_in_2h, "hit your limit"); u.mark_out("antigravity", out_in_2h, "quota"); }), "please review", false),
+            ("claude quota + agy quota + root up", Box::new(|_| {}), "QUOTA_BOUNCE AGY_QUOTA review", false),
+            ("claude out + agy 100% + root 0%", Box::new(move |u: &usage::Cache| { u.mark_out("claude", out_in_2h, "hit your limit"); u.set_for_test("antigravity", win(100)); u.set_for_test("root", vec![]); }), "please review", false),
+        ];
+        for (name, prep, text, agy_serves) in states {
+            clear_usage(&st);
+            prep(&st.usage);
+            let info = new_session_on(&st, "Matrix", None, Some("review"), Some("claude"), Some("claude-opus-5-5"), None);
+            let sid = info["id"].as_str().unwrap().to_string();
+            let umsg = make_message(&sid, "user", vec![text_part(text)]);
+            let tid = umsg["info"]["id"].as_str().unwrap().to_string();
+            with_session(&st, &sid, |s| { s.info["card"] = json!({ "topic": "Matrix", "status": "working" }); s.messages.push(umsg); });
+            let (tx, _rx) = mpsc::channel(64);
+            let res = run_turn(&st, &sid, &tx, 0, false, &tid).await;
+            let fin = st.sessions.lock().unwrap().get(&sid).unwrap().info.clone();
+            let claude_up = name == "all up" || name == "claude 95%" || name == "claude out, newer numbers 3%"; // 95% used is not out: it stays on claude
+            let served = match &res {
+                Ok(m) => Some((m["info"]["meta"]["engine"].as_str().unwrap_or("?").to_string(), m["info"]["meta"]["model"].as_str().unwrap_or("?").to_string())),
+                Err(e) => { assert!(e.starts_with("engine policy: ") || e.contains("claude"), "{name}: {e}"); assert!(!e.contains("glm") || e.contains("never falls back to glm"), "{name}: {e}"); None }
+            };
+            assert_eq!(res.is_ok(), claude_up || agy_serves, "{name}: {res:?}");
+            if agy_serves { assert_eq!(served.as_ref().map(|s| s.0.as_str()), Some("antigravity"), "{name}"); }
+            if claude_up { assert_eq!(served, Some(("claude".into(), "claude-opus-5-5".into())), "{name}"); }
+            for v in [&fin["model"]["id"], &fin["card"]["model"]] {
+                assert!(v.as_str().is_none_or(|m| !m.starts_with("glm")), "{name}: glm in {fin}");
+            }
+            assert_eq!((fin["engine"].as_str(), fin["model"]["id"].as_str()), (Some("claude"), Some("claude-opus-5-5")), "{name}: pin kept");
+            assert!(seen_models.lock().unwrap().is_empty(), "{name}: the root was called");
+        }
+        clear_usage(&st);
 
         // 4. pinned role -> never falls back
         let calls = seen_models.lock().unwrap().len();
@@ -8632,39 +11697,215 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         assert!(res.is_err(), "pinned role must not fall back");
         assert_eq!(info["engine"], "claude");
         assert_eq!(seen_models.lock().unwrap().len(), calls);
-        clear_usage();
+        clear_usage(&st);
 
         // 5. an explicit one-entry chain that is out as well: tried once, never a third engine
         let agy0 = hits(&agy_hits);
         let (res, _) = run_one(st.clone(), "Double quota", "only_agy", None, "QUOTA_BOUNCE AGY_QUOTA double").await;
         let err = res.expect_err("both out must fail");
-        assert!(err.contains("(fallback antigravity/gemini-4-neon-high after claude quota)"), "{err}");
+        assert!(err.contains("claude/claude-opus-5-5 failed") && err.contains("antigravity/gemini-4-neon-high failed"), "{err}");
         assert_eq!(hits(&agy_hits), agy0 + 1, "the fallback is tried exactly once");
         assert_eq!(seen_models.lock().unwrap().len(), calls, "never chains past the role's own list");
-        clear_usage();
+        clear_usage(&st);
 
-        // 6. proactive: Claude's numbers say 95% before the turn -> agy takes it, Claude never runs
+        // 6. claude's window is FULL (100%, a real "out") before the turn -> agy takes it, Claude never runs
         let c0 = hits(&claude_hits);
-        usage::set_for_test("claude", vec![usage::Window { label: "5-hour".into(), pct: 95, resets_at: None, model: None }]);
-        let (res, info) = run_one(st.clone(), "Fix early", "fix", None, "please fix early").await;
-        assert_eq!(message_text(&res.expect("switches before the turn")), "AGY-TOOK-OVER");
-        assert_eq!(hits(&claude_hits), c0, "Claude at 95% is not even started");
-        assert_eq!(info["engine"], "claude");
-        assert!(last_agy_in().contains("Previous harness claude is at its usage limit (95% of its 5-hour window used)"), "{}", last_agy_in());
-        clear_usage();
+        st.usage.set_for_test("claude", vec![usage::Window { label: "5-hour".into(), pct: 100, resets_at: Some(now_ms() + 7_200_000), model: None }]);
+        let (res, msg_info) = run_one(st.clone(), "Fix early", "fix", None, "please fix early").await;
+        let msg = res.expect("switches before the turn");
+        assert_eq!(message_text(&msg), "AGY-TOOK-OVER");
+        assert_eq!(hits(&claude_hits), c0, "a full Claude is not even started");
+        assert_eq!(msg_info["engine"], "claude");
+        let notice: Vec<&str> = msg["parts"].as_array().unwrap().iter().filter(|p| p["notice"] == true).map(|p| p["text"].as_str().unwrap()).collect();
+        assert!(notice[0].contains("is out until"), "an out engine is said to be out: {notice:?}");
+        clear_usage(&st);
+
+        // 6b. THE 11-29 18:50 RECURRENCE: an architect (claude/fable, no chain of its own), claude
+        //     98% used = 2% left = NOT out. It must stay on claude: no "out until" claim, no root/glm,
+        //     no switch at all.
+        let (r0, c0, a0) = (seen_models.lock().unwrap().len(), hits(&claude_hits), hits(&agy_hits));
+        st.usage.set_for_test("claude", vec![usage::Window { label: "week".into(), pct: 98, resets_at: Some(now_ms() + 7_200_000), model: None }]);
+        let (res, info) = run_one(st.clone(), "Architect review", "architect", None, "please review the flow").await;
+        let msg = res.expect("claude with 2% left serves the turn");
+        assert_eq!(message_text(&msg), "CLAUDE-OK");
+        assert!(msg["parts"].as_array().unwrap().iter().all(|p| p["notice"] != true), "no move, no false 'out' line");
+        assert_eq!((hits(&claude_hits), hits(&agy_hits), seen_models.lock().unwrap().len()), (c0 + 1, a0, r0));
+        assert_eq!((info["card"]["engine"].as_str(), info["card"]["model"].as_str()), (Some("claude"), Some("fable")));
+        // ... and with agy up as well it still stays (98% is not a reason to leave)
+        st.usage.mark_ok("antigravity");
+        let (res, _) = run_one(st.clone(), "Architect review 2", "architect", None, "again").await;
+        assert_eq!(message_text(&res.expect("stays on claude")), "CLAUDE-OK");
+        clear_usage(&st);
+
+        // 6c. claude really out AND agy out, root idle and clear: the architect HOLDS (waits, visibly)
+        //     until claude is back — it does not move to the root. (reset in ~1.5 s here)
+        unsafe { std::env::set_var("YGG_FALLBACK_WAIT_MAX_MIN", "360") };
+        let (r0, c0) = (seen_models.lock().unwrap().len(), hits(&claude_hits));
+        let soon = Some(now_ms() + 1_500);
+        st.usage.mark_out("claude", soon, "hit your limit");
+        st.usage.mark_out("antigravity", soon, "quota");
+        st.usage.set_for_test("root", vec![]);
+        let t0 = std::time::Instant::now();
+        let (res, _) = run_one(st.clone(), "Architect held", "architect", None, "please review while out").await;
+        let msg = res.expect("the turn goes on once claude is back");
+        assert_eq!(message_text(&msg), "CLAUDE-OK");
+        assert!(t0.elapsed() >= Duration::from_millis(1_000), "it waited for the reset: {:?}", t0.elapsed());
+        let notice: Vec<&str> = msg["parts"].as_array().unwrap().iter().filter(|p| p["notice"] == true).map(|p| p["text"].as_str().unwrap()).collect();
+        assert!(notice.iter().any(|n| n.contains("waiting until")), "the wait is visible: {notice:?}");
+        assert_eq!((seen_models.lock().unwrap().len(), hits(&claude_hits)), (r0, c0 + 1), "the root was never called");
+        unsafe { std::env::set_var("YGG_FALLBACK_WAIT_MAX_MIN", "0") };
+        clear_usage(&st);
+
+        // 6c'. 12-04: claude AND agy out for an hour, the owner's turn waits — then the plan is
+        //      upgraded and the numbers read since say 3%: the wait ends then (one re-check later),
+        //      not at the reset an hour on. (The re-check runs every 50 ms here, a minute live.)
+        unsafe { std::env::set_var("YGG_FALLBACK_WAIT_MAX_MIN", "360") };
+        unsafe { std::env::set_var("YGG_FALLBACK_RECHECK_MS", "50") };
+        let notices = |m: &Value| -> Vec<String> { m["parts"].as_array().unwrap().iter().filter(|p| p["notice"] == true).map(|p| p["text"].as_str().unwrap().to_string()).collect() };
+        let numbers = |pct: u8| vec![usage::Window { label: "5-hour".into(), pct, resets_at: Some(now_ms() + 5 * 3_600_000), model: None }];
+        let (r0, c0, a0) = (seen_models.lock().unwrap().len(), hits(&claude_hits), hits(&agy_hits));
+        let hour = Some(now_ms() + 3_600_000);
+        st.usage.mark_out("claude", hour, "hit your limit");
+        st.usage.mark_out("antigravity", hour, "quota");
+        st.usage.set_for_test("root", vec![]);
+        let upgrade = async {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            st.usage.read_for_test("claude", numbers(3), now_ms() + usage::OUT_SETTLE_MS + 1);
+        };
+        let t0 = std::time::Instant::now();
+        let ((res, _), ()) = tokio::join!(run_one(st.clone(), "Architect, plan upgraded", "architect", None, "please review while out"), upgrade);
+        let msg = res.expect("the turn goes on as soon as claude is back");
+        assert_eq!(message_text(&msg), "CLAUDE-OK");
+        assert!(t0.elapsed() >= Duration::from_millis(350) && t0.elapsed() < Duration::from_secs(20), "it waited, then went on long before the reset: {:?}", t0.elapsed());
+        let n = notices(&msg);
+        assert!(n.iter().any(|n| n.contains("waiting until")) && n.iter().any(|n| n.starts_with("↪ claude/") && n.contains("is back before")), "{n:?}");
+        assert_eq!((seen_models.lock().unwrap().len(), hits(&claude_hits), hits(&agy_hits)), (r0, c0 + 1, a0), "claude once, never agy, never the root");
+        clear_usage(&st);
+        //      ... numbers that say full, or read right after the hold began (they may predate it),
+        //      end nothing: it waits for the reset it named
+        let soon = Some(now_ms() + 1_500);
+        st.usage.mark_out("claude", soon, "hit your limit");
+        st.usage.mark_out("antigravity", soon, "quota");
+        st.usage.set_for_test("root", vec![]);
+        let not_back = async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            st.usage.read_for_test("antigravity", numbers(3), now_ms());
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            st.usage.read_for_test("claude", numbers(100), now_ms() + usage::OUT_SETTLE_MS + 1);
+        };
+        let t0 = std::time::Instant::now();
+        let ((res, _), ()) = tokio::join!(run_one(st.clone(), "Architect, still out", "architect", None, "please review while out"), not_back);
+        let msg = res.expect("the turn goes on at the reset");
+        assert!(t0.elapsed() >= Duration::from_millis(1_000), "no early end: {:?}", t0.elapsed());
+        assert!(!notices(&msg).iter().any(|n| n.contains("is back before")), "{:?}", notices(&msg));
+        assert_eq!(seen_models.lock().unwrap().len(), r0, "never the root");
+        clear_usage(&st);
+        // 6d'. the same for a role that only holds (`fallback: "none"`): back by the newest numbers,
+        //      it goes on on claude — never agy, never the root
+        let (r0, c0, a0) = (seen_models.lock().unwrap().len(), hits(&claude_hits), hits(&agy_hits));
+        st.usage.mark_out("claude", Some(now_ms() + 3_600_000), "hit your limit");
+        st.usage.set_for_test("root", vec![]);
+        let upgrade = async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            st.usage.read_for_test("claude", numbers(3), now_ms() + usage::OUT_SETTLE_MS + 1);
+        };
+        let t0 = std::time::Instant::now();
+        let ((res, _), ()) = tokio::join!(run_one(st.clone(), "Architect holds, plan upgraded", "holdrole", None, "please review"), upgrade);
+        let msg = res.expect("back before the reset");
+        assert_eq!(message_text(&msg), "CLAUDE-OK");
+        assert!(t0.elapsed() < Duration::from_secs(20), "{:?}", t0.elapsed());
+        assert!(notices(&msg).iter().any(|n| n.starts_with("↪ claude/fable is back before")), "{:?}", notices(&msg));
+        assert_eq!((hits(&claude_hits), hits(&agy_hits), seen_models.lock().unwrap().len()), (c0 + 1, a0, r0));
+        unsafe { std::env::remove_var("YGG_FALLBACK_RECHECK_MS") };
+        unsafe { std::env::set_var("YGG_FALLBACK_WAIT_MAX_MIN", "0") };
+        clear_usage(&st);
+
+        // 6d. THE ARCHITECT: claude fable ONLY (`fallback: "none"`). Out on quota it HOLDS, visibly,
+        //     until the reset and then runs on claude — never antigravity, never the root.
+        unsafe { std::env::set_var("YGG_FALLBACK_WAIT_MAX_MIN", "360") };
+        let (r0, c0, a0) = (seen_models.lock().unwrap().len(), hits(&claude_hits), hits(&agy_hits));
+        st.usage.mark_out("claude", Some(now_ms() + 1_500), "hit your limit");
+        st.usage.mark_ok("antigravity");
+        st.usage.set_for_test("root", vec![]);
+        let t0 = std::time::Instant::now();
+        let (res, info) = run_one(st.clone(), "Architect holds", "holdrole", None, "please review").await;
+        let msg = res.expect("the turn goes on once claude is back");
+        assert_eq!(message_text(&msg), "CLAUDE-OK");
+        assert!(t0.elapsed() >= Duration::from_millis(1_000), "it waited: {:?}", t0.elapsed());
+        let notice: Vec<&str> = msg["parts"].as_array().unwrap().iter().filter(|p| p["notice"] == true).map(|p| p["text"].as_str().unwrap()).collect();
+        assert!(notice.iter().any(|n| n.contains("waiting until")), "the wait is visible: {notice:?}");
+        assert_eq!((hits(&claude_hits), hits(&agy_hits), seen_models.lock().unwrap().len()), (c0 + 1, a0, r0), "claude once, never agy, never the root");
+        assert_eq!((info["card"]["engine"].as_str(), info["card"]["model"].as_str()), (Some("claude"), Some("fable")));
+        clear_usage(&st);
+        // cap 0: it says when, with the honest line, and still never moves
+        unsafe { std::env::set_var("YGG_FALLBACK_WAIT_MAX_MIN", "0") };
+        st.usage.mark_out("claude", Some(now_ms() + 7_200_000), "hit your limit");
+        let (res, _) = run_one(st.clone(), "Architect says when", "holdrole", None, "please review").await;
+        let err = res.expect_err("cap 0: says when instead of waiting");
+        assert!(err.contains("claude/fable is out until") && err.contains("this role has no fallback, it waits") && err.contains("the earliest comes back at"), "{err}");
+        assert_eq!((hits(&agy_hits), seen_models.lock().unwrap().len()), (a0, r0));
+        clear_usage(&st);
+        // a quota error DURING the turn holds the same way (cap 0 here): no hop to agy / root
+        let (res, _) = run_one(st.clone(), "Architect mid-turn", "holdrole", None, "QUOTA_BOUNCE review").await;
+        let err = res.expect_err("quota mid-turn: held, not moved");
+        assert!(err.contains("this role has no fallback, it waits"), "{err}");
+        assert_eq!((hits(&agy_hits), seen_models.lock().unwrap().len()), (a0, r0));
+        clear_usage(&st);
+        // 98% used is not out: no hold, it just runs
+        st.usage.set_for_test("claude", vec![usage::Window { label: "week".into(), pct: 98, resets_at: Some(now_ms() + 7_200_000), model: None }]);
+        let (res, _) = run_one(st.clone(), "Architect 98", "holdrole", None, "please review").await;
+        assert_eq!(message_text(&res.expect("2% left is not out")), "CLAUDE-OK");
+        clear_usage(&st);
+
+        // 6e. FORCE FINISH: a forced role runs its HOME engine despite the usage gate (spend what is
+        //     left before the reset); it never hops, and a real quota error still holds it.
+        unsafe { std::env::set_var("YGG_FALLBACK_WAIT_MAX_MIN", "0") };
+        let full = |pct: u8| vec![usage::Window { label: "week".into(), pct, resets_at: Some(now_ms() + 7_200_000), model: None }];
+        for pct in [95u8, 100] {
+            clear_usage(&st);
+            st.usage.set_for_test("claude", full(pct));
+            let (r0, c0, a0) = (seen_models.lock().unwrap().len(), hits(&claude_hits), hits(&agy_hits));
+            let (res, info) = run_one(st.clone(), "Forced", "forcerole", None, "please finish").await;
+            let msg = res.unwrap_or_else(|e| panic!("forced at {pct}% must run: {e}"));
+            assert_eq!(message_text(&msg), "CLAUDE-OK", "{pct}%");
+            assert!(msg["parts"].as_array().unwrap().iter().all(|p| p["notice"] != true), "{pct}%: no move, no hold line");
+            assert_eq!((hits(&claude_hits), hits(&agy_hits), seen_models.lock().unwrap().len()), (c0 + 1, a0, r0), "{pct}%: claude only");
+            assert_eq!((info["card"]["engine"].as_str(), info["card"]["model"].as_str()), (Some("claude"), Some("claude-opus-5-5")));
+        }
+        // the same state, NOT forced: a full window moves it to its chain (agy); 95% still runs on claude
+        clear_usage(&st);
+        st.usage.set_for_test("claude", full(100));
+        let (res, _) = run_one(st.clone(), "Unforced", "unforced", None, "please finish").await;
+        assert_eq!(message_text(&res.expect("unforced full window moves to agy")), "AGY-TOOK-OVER");
+        clear_usage(&st);
+        // the unforced fallback-none role (the architect) still HOLDS (cap 0: says when) at a full window
+        st.usage.set_for_test("claude", full(100));
+        let (res, _) = run_one(st.clone(), "Held", "holdrole", None, "please finish").await;
+        assert!(res.expect_err("unforced none holds").contains("this role has no fallback, it waits"));
+        clear_usage(&st);
+        // forced + a REAL quota error (claude exhausted for real): not bypassed — it holds, never hops
+        let a0 = hits(&agy_hits);
+        let (res, _) = run_one(st.clone(), "Forced quota", "forcerole", None, "QUOTA_BOUNCE finish").await;
+        let err = res.expect_err("a real quota error holds a forced role");
+        assert!(err.contains("this role has no fallback, it waits") && hits(&agy_hits) == a0, "{err}");
+        // ... and with that error seen, the next forced turn is held up front too (not bypassed)
+        let (res, _) = run_one(st.clone(), "Forced after quota", "forcerole", None, "please finish").await;
+        assert!(res.expect_err("error-out is not a threshold").contains("this role has no fallback, it waits"));
+        assert_eq!(hits(&agy_hits), a0);
+        clear_usage(&st);
 
         // 7. everything out (Claude used up, agy's error seen, root at 97%): one line, nothing runs
         let (c0, a0, r0) = (hits(&claude_hits), hits(&agy_hits), seen_models.lock().unwrap().len());
-        usage::set_for_test("claude", vec![usage::Window { label: "5-hour".into(), pct: 100, resets_at: None, model: None }]);
-        usage::mark_out("antigravity", None, "RESOURCE_EXHAUSTED");
-        usage::set_for_test("root", vec![usage::Window { label: "5-hour".into(), pct: 97, resets_at: None, model: None }]);
+        st.usage.set_for_test("claude", vec![usage::Window { label: "5-hour".into(), pct: 100, resets_at: None, model: None }]);
+        st.usage.mark_out("antigravity", None, "RESOURCE_EXHAUSTED");
+        st.usage.set_for_test("root", vec![usage::Window { label: "5-hour".into(), pct: 97, resets_at: None, model: None }]);
         let (res, info) = run_one(st.clone(), "Fix late", "fix", None, "please fix late").await;
         let err = res.expect_err("all out");
-        assert!(err.starts_with("claude/opus: its 5-hour window is used up — no fallback clears: antigravity/gemini-4-neon-high (hit its limit"), "{err}");
-        assert!(err.contains("root/glm-5.3 (97% of its 5-hour window used)"), "{err}");
+        assert!(err.starts_with("engine policy: claude/claude-opus-5-5 (its 5-hour window is used up) AND antigravity/gemini-4-neon-high (hit its limit"), "{err}");
+        assert!(!err.contains("root/glm") && err.contains("never falls back to glm"), "{err}");
         assert_eq!((hits(&claude_hits), hits(&agy_hits), seen_models.lock().unwrap().len()), (c0, a0, r0));
         assert_eq!(info["engine"], "claude", "nothing moved");
-        clear_usage();
+        clear_usage(&st);
 
         // 8. set_engine clears stashed info.home so restore_home never reverts a manual switch
         let sid_sw = new_id("ses");
@@ -8688,20 +11929,27 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         stash_home(&st, &sid_sw);
         apply_fallback(&st, &sid_sw, &profile_of(&st, &json!({ "agent": "fix" })), &Target { engine: Some(harness::Kind::Antigravity), model: "gemini-4-neon-high".into(), variant: None });
         assert!(st.sessions.lock().unwrap().get(&sid_sw).unwrap().info["home"].is_object());
-        set_engine(&st, &sid_sw, "root", Some("glm-5.3")).expect("manual switch to root");
+        assert!(set_engine(&st, &sid_sw, "root", Some("glm-5.3")).is_err(), "no manual switch of a fix onto glm");
+        set_engine(&st, &sid_sw, "antigravity", None).expect("manual switch to agy");
         assert!(st.sessions.lock().unwrap().get(&sid_sw).unwrap().info.get("home").is_none(), "set_engine must clear stashed home");
         restore_home(&st, &sid_sw);
-        assert_eq!(st.sessions.lock().unwrap().get(&sid_sw).unwrap().info["engine"], "root", "restore_home must not revert manual switch");
+        assert_eq!(st.sessions.lock().unwrap().get(&sid_sw).unwrap().info["engine"], "antigravity", "restore_home must not revert manual switch");
 
-        // 9. High (~92%) fallback serves immediately instead of waiting hours when home is Out
-        unsafe { std::env::set_var("YGG_FALLBACK_WAIT_MAX_MIN", "360") };
-        usage::set_for_test("claude", vec![usage::Window { label: "5-hour".into(), pct: 100, resets_at: Some(now_ms() + 7_200_000), model: None }]);
-        usage::mark_out("antigravity", Some(now_ms() + 7_200_000), "Individual quota reached. Resets in 2h.");
-        usage::set_for_test("root", vec![usage::Window { label: "5-hour".into(), pct: 92, resets_at: Some(now_ms() + 7_200_000), model: None }]);
+        // 9. claude out for hours + agy out: the policy stops the turn now with the providers named
+        //    (no hours-long wait, no ~92% root "high" fallback to glm)
+        // (a 2 h hold is longer than the cap here — cap 0 says when instead of waiting; 6c proves the hold)
+        unsafe { std::env::set_var("YGG_FALLBACK_WAIT_MAX_MIN", "0") };
+        st.usage.set_for_test("claude", vec![usage::Window { label: "5-hour".into(), pct: 100, resets_at: Some(now_ms() + 7_200_000), model: None }]);
+        st.usage.mark_out("antigravity", Some(now_ms() + 7_200_000), "Individual quota reached. Resets in 2h.");
+        st.usage.set_for_test("root", vec![usage::Window { label: "5-hour".into(), pct: 92, resets_at: Some(now_ms() + 7_200_000), model: None }]);
+        let r0 = seen_models.lock().unwrap().len();
+        let t0 = std::time::Instant::now();
         let (res, info) = run_one(st.clone(), "Serve on high", "fix", None, "serve on high fallback").await;
-        assert_eq!(message_text(&res.expect("high fallback must serve instead of waiting hours")), "SERVED-BY-ROOT:glm-5.3");
+        let err = res.expect_err("both out: error, not glm");
+        assert!(err.starts_with("engine policy: claude/claude-opus-5-5") && err.contains("antigravity/gemini-4-neon-high") && err.contains("the earliest comes back at"), "{err}");
+        assert!(t0.elapsed() < Duration::from_secs(5) && seen_models.lock().unwrap().len() == r0);
         assert_eq!(info["engine"], "claude");
-        clear_usage();
+        clear_usage(&st);
 
         // 10. Child session (parentID set) pauses immediately instead of holding a run slot waiting
         let child_id = new_id("ses");
@@ -8722,15 +11970,17 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
             );
         }
         let child_tid = st.sessions.lock().unwrap().get(&child_id).unwrap().messages[0]["info"]["id"].as_str().unwrap().to_string();
-        usage::set_for_test("claude", vec![usage::Window { label: "5-hour".into(), pct: 100, resets_at: Some(now_ms() + 3_600_000), model: None }]);
-        usage::mark_out("antigravity", Some(now_ms() + 3_600_000), "Individual quota reached. Resets in 1h.");
+        st.usage.set_for_test("claude", vec![usage::Window { label: "5-hour".into(), pct: 100, resets_at: Some(now_ms() + 3_600_000), model: None }]);
+        st.usage.mark_out("antigravity", Some(now_ms() + 3_600_000), "Individual quota reached. Resets in 1h.");
         let (tx_c, _rx_c) = mpsc::channel(8);
         let t0 = std::time::Instant::now();
         let child_res = run_turn(&st, &child_id, &tx_c, 0, false, &child_tid).await;
-        assert!(t0.elapsed() < Duration::from_secs(5), "child session must pause immediately, not block waiting");
-        let child_err = child_res.expect_err("child must pause when all engines are out");
-        assert!(child_err.starts_with(PAUSED_PREFIX), "{child_err}");
-        clear_usage();
+        assert!(t0.elapsed() < Duration::from_secs(5), "child session must stop immediately, not block waiting");
+        // the quota-cascade fix: a claude child with both engines out used to "pause" with zero work
+        // and no named cause; now it pauses VISIBLY (until the reset) with the providers named
+        let child_err = child_res.expect_err("child must pause when both engines are out");
+        assert!(child_err.starts_with(PAUSED_PREFIX) && child_err.contains("engine policy: ") && child_err.contains("claude/claude-opus-5-5") && child_err.contains("antigravity/gemini-4-neon-high"), "{child_err}");
+        clear_usage(&st);
 
         unsafe { std::env::remove_var("YGG_FALLBACK_WAIT_MAX_MIN") };
         unsafe { std::env::set_var("PATH", orig_path) };
@@ -8799,7 +12049,8 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         assert_eq!(usage_key(&t(None, "rig-a/m-a")), "root:rig-a");
         assert_eq!(usage_key(&t(None, "glm-5.3")), "root");
 
-        let info = new_session_on(&st, "routed", None, Some("research"), Some("root"), Some("rig-a/m-a"), None);
+        // (root-provider models run the coordinator only: owner policy 11-29)
+        let info = new_session_on(&st, "[MAIN]", None, None, Some("root"), Some("rig-a/m-a"), None);
         let sid = info["id"].as_str().unwrap().to_string();
         assert_eq!(info["model"]["id"], "rig-a/m-a", "a provider model is the session's own");
         let ask = |st: AppState, sid: String, text: &'static str| async move {
@@ -8880,25 +12131,29 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         st.harness_models.lock().unwrap().insert("claude".into(), vec!["fable".into(), "opus".into(), "sonnet".into()]);
         let body = |r: Response| async move { serde_json::from_slice::<Value>(&axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap()).unwrap() };
         let d = body(get_agent(State(st.clone()), Path("lead".into())).await).await;
-        assert_eq!(d["fallback"], json!(["antigravity/gemini-4-neon-high", "root/glm-5.3"]));
-        assert_eq!(d["fallback_effective"], json!(["antigravity/gemini-4-neon-high", "root/glm-5.3"]));
+        assert_eq!(d["fallback"], json!(["antigravity/gemini-4-neon-high"]));
+        assert_eq!(d["fallback_effective"], json!(["antigravity/gemini-4-neon-high"]), "a claude role's effective chain is agy neon only: never glm (owner policy 11-29)");
         assert_eq!(d["fallback_cap"], 3);
         assert!(d["customizable"].as_array().unwrap().contains(&json!("fallback")));
         let c = body(get_agent(State(st.clone()), Path("coordinator".into())).await).await;
         assert!(c["locked"].as_array().unwrap().contains(&json!("fallback")));
         assert_eq!(c["fallback_effective"], json!([]), "the coordinator never falls back");
-        // PUT the array (order kept)
-        let r = put_agent(State(st.clone()), Path("lead".into()), Json(json!({ "fallback": ["root/glm-5.3", "agy/gemini-3.8-flash", "claude/sonnet"] }))).await;
+        // PUT the array (order kept): a claude role's chain is Antigravity only
+        let r = put_agent(State(st.clone()), Path("lead".into()), Json(json!({ "fallback": ["agy/gemini-3.8-flash", "agy/gemini-4-neon-high"] }))).await;
         assert_eq!(r.status(), StatusCode::OK);
-        assert_eq!(body(r).await["fallback"], json!(["root/glm-5.3", "antigravity/gemini-3.8-flash", "claude/sonnet"]));
-        // the phone's derived think id validates on its base model and is kept as sent
-        let r = put_agent(State(st.clone()), Path("lead".into()), Json(json!({ "fallback": ["root/glm-5.3-flash-think-high"] }))).await;
-        assert_eq!(r.status(), StatusCode::OK);
-        assert_eq!(body(r).await["fallback"], json!(["root/glm-5.3-flash-think-high"]));
-        // Claude Code takes a think level too: offered, accepted, kept as sent; a base it lacks is refused
-        let r = put_agent(State(st.clone()), Path("lead".into()), Json(json!({ "fallback": ["claude/opus-think-high"] }))).await;
-        assert_eq!(r.status(), StatusCode::OK);
-        assert_eq!(body(r).await["fallback"], json!(["claude/opus-think-high"]));
+        assert_eq!(body(r).await["fallback"], json!(["antigravity/gemini-3.8-flash", "antigravity/gemini-4-neon-high"]));
+        // owner policy 11-29: a root (glm) entry or another engine family fails validation, same named style
+        for (bad, why) in [
+            (json!(["root/glm-5.3"]), "only the coordinator runs on the root"),
+            (json!(["agy/gemini-3.8-flash", "root/glm-5.3-flash-think-high"]), "only the coordinator runs on the root"),
+            (json!(["claude/opus-think-high"]), "crosses engine families"),
+            (json!(["claude/sonnet"]), "crosses engine families"),
+        ] {
+            let r = put_agent(State(st.clone()), Path("lead".into()), Json(json!({ "fallback": bad }))).await;
+            assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{bad}");
+            let e = body(r).await;
+            assert!(e.to_string().contains("engine policy: ") && e.to_string().contains(why), "{bad}: {e}");
+        }
         assert!(models_for(&st, "claude").contains(&"opus-think-max".to_string()));
         for (bad, why) in [
             (json!(["claude/gpt-9-think-high"]), "does not offer gpt-9-think-high"),
@@ -8918,9 +12173,9 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         // "none" and back to automatic
         assert_eq!(body(put_agent(State(st.clone()), Path("lead".into()), Json(json!({ "fallback": "none" }))).await).await["fallback"], "none");
         let d = body(put_agent(State(st.clone()), Path("lead".into()), Json(json!({ "fallback": [] }))).await).await;
-        assert_eq!((d["fallback"].clone(), d["fallback_effective"].clone()), (json!([]), json!(["root/glm-5.3"])), "automatic: Claude out -> the root");
+        assert_eq!((d["fallback"].clone(), d["fallback_effective"].clone()), (json!([]), json!(["antigravity/gemini-4-neon-high"])), "automatic: Claude out -> agy neon (owner policy: never the root)");
         let all = list_agents(State(st.clone())).await.0;
-        assert!(all.as_array().unwrap().iter().any(|a| a["name"] == "build" && a["fallback"] == json!(["root/glm-5.3", "claude/sonnet"])));
+        assert!(all.as_array().unwrap().iter().any(|a| a["name"] == "build" && a["fallback"] == json!(["antigravity/gemini-4-neon-medium"])));
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&sdir);
     }
@@ -9127,5 +12382,1164 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         assert_eq!(r.upstream.as_ref().unwrap().kind, provider::Kind::Quota);
         srv.abort();
     }
+
+    /// 11-30 "junior canary": the owner set the junior role to root · glm-5.3-flash, yet the
+    /// coordinator's `session_start` (no engine named) started it on antigravity/gemini-4-neon-high —
+    /// out on quota for days, no glm to fall back to. A session's engine is its ROLE's settings: an
+    /// engine, model or old engine word a calling session names is ignored (said in the tool's answer
+    /// and logged); when the role's engine is out its chain takes the turn; the owner's own picks (the
+    /// app's POST /session, a session's engine switch, a role's settings) stay theirs.
+    /// The rig: a mock root upstream (records the models it serves a turn), fake `agy` and `claude` that
+    /// answer, the roles of the owner's file, and MAIN to call `session_start` from.
+    struct RoleRig {
+        st: AppState,
+        main: String,
+        seen: Arc<Mutex<Vec<String>>>,
+        srv: tokio::task::JoinHandle<()>,
+        dirs: Vec<PathBuf>,
+        orig_path: String,
+    }
+
+    impl Drop for RoleRig {
+        fn drop(&mut self) {
+            // SAFETY: the test holds harness::TEST_PATH_LOCK while the rig lives
+            unsafe { std::env::set_var("PATH", &self.orig_path) };
+            unsafe { std::env::remove_var("YGG_FALLBACK_WAIT_MAX_MIN") };
+            self.srv.abort();
+            for d in &self.dirs {
+                let _ = std::fs::remove_dir_all(d);
+            }
+        }
+    }
+
+    /// Call with harness::TEST_PATH_LOCK held (PATH is process-wide; the usage table is the rig's own).
+    async fn role_rig(tag: &str) -> RoleRig {
+        let orig_path = std::env::var("PATH").unwrap_or_default();
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let sm = seen.clone();
+        let mock = Router::new().route(
+            "/chat/completions",
+            post(move |Json(body): Json<Value>| {
+                let sm = sm.clone();
+                async move {
+                    let m = body["model"].as_str().unwrap_or_default().to_string();
+                    // `seen` = the turns the root served. The card digest of every finished child
+                    // turn goes to the root's model too, by design (tree.rs `digest`), and is no
+                    // turn: counted, it raced the turn under test (12-05 gate flake: a brief turn
+                    // that ended first had its digest land before "the root is out: not called").
+                    if body["messages"][0]["content"] != tree::DIGEST_SYSTEM {
+                        sm.lock().unwrap().push(m.clone());
+                    }
+                    Json(json!({ "choices": [{ "message": { "role": "assistant", "content": format!("SERVED-BY-ROOT:{m}") } }] }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+        let tmp = std::env::temp_dir().join(format!("ygg-role-engine-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let bin = tmp.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(
+            bin.join("agy"),
+            "#!/bin/sh\ncat >/dev/null\necho '{\"event\":\"init\",\"conversation_id\":\"agy-r\"}'\necho '{\"event\":\"result\",\"result\":{\"conversation_id\":\"agy-r\",\"status\":\"SUCCESS\",\"response\":\"AGY-SERVED\"}}'\n",
+        )
+        .unwrap();
+        std::fs::write(bin.join("claude"), "#!/bin/sh\ncat >/dev/null\necho '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"CLAUDE-SERVED\",\"session_id\":\"cc-r\"}'\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for b in ["agy", "claude"] {
+                std::fs::set_permissions(bin.join(b), std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        // SAFETY: serialized by harness::TEST_PATH_LOCK (held by the caller)
+        unsafe { std::env::set_var("PATH", format!("{}:{}", bin.display(), orig_path)) };
+        unsafe { std::env::set_var("YGG_FALLBACK_WAIT_MAX_MIN", "0") };
+        // the owner's file, as on omarchy 11-30: junior on the root's glm-5.3-flash
+        let (adir, ps) = agents(
+            tag,
+            r#"{"agent":{
+                "junior":{"harness":"root","model":"glm-5.3-flash"},
+                "junior_fb":{"harness":"root","model":"glm-5.3-flash","fallback":["agy/gemini-4-neon-high"]},
+                "fix":{"harness":"claude","model":"opus","fallback":["agy/gemini-4-neon-high"]},
+                "lead":{"harness":"claude","model":"opus"},
+                "build":{"harness":"claude","model":"sonnet"}
+            }}"#,
+        );
+        let (st, sdir) = fb_app(format!("http://{addr}"), ps, vec!["glm-5.3-flash".into(), "glm-5.3".into()]);
+        let main = new_session(&st, "[MAIN]", None, None, None, None)["id"].as_str().unwrap().to_string();
+        RoleRig { st, main, seen, srv, dirs: vec![tmp, adir, sdir], orig_path }
+    }
+
+    impl RoleRig {
+        /// MAIN's `session_start` → (the tool's answer, the session it made).
+        async fn start(&self, input: Value) -> (String, Value) {
+            let out = tree::run(&self.st, &self.main, "session_start", &input).await;
+            let title = input["title"].as_str().unwrap();
+            let info = self.st.sessions.lock().unwrap().values().find(|s| s.info["title"] == title).map(|s| s.info.clone()).unwrap_or(Value::Null);
+            (out.output, info)
+        }
+
+        /// One owner turn on `sid` → (its result, the session after it).
+        async fn turn(&self, sid: &str, text: &str) -> (Result<Value, String>, Value) {
+            let umsg = make_message(sid, "user", vec![text_part(text)]);
+            let tid = umsg["info"]["id"].as_str().unwrap().to_string();
+            with_session(&self.st, sid, |s| s.messages.push(umsg));
+            let (tx, _rx) = mpsc::channel(64);
+            let res = run_turn(&self.st, sid, &tx, 0, false, &tid).await;
+            let info = self.st.sessions.lock().unwrap().get(sid).unwrap().info.clone();
+            (res, info)
+        }
+
+        /// The app's `POST /session` → the session it answers.
+        async fn post(&self, body: Value) -> Value {
+            let r = create_session(State(self.st.clone()), Some(Json(body))).await;
+            assert_eq!(r.status(), StatusCode::OK);
+            serde_json::from_slice(&axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap()).unwrap()
+        }
+    }
+
+    fn on(i: &Value) -> (String, String) {
+        (i["engine"].as_str().unwrap_or("?").to_string(), i["model"]["id"].as_str().unwrap_or("?").to_string())
+    }
+
+    fn pair(e: &str, m: &str) -> (String, String) {
+        (e.to_string(), m.to_string())
+    }
+
+    /// 12-02 "ljoolq friction forensics": a lead on claude answered, then its claude waited on a
+    /// two-hour background loop. MAIN's next message queued behind the open, silent turn until
+    /// the phone's wedge guard aborted it (and the next turn the app's stall watchdog), the
+    /// written answers lost. Now a message sent to a session whose harness has answered ends that
+    /// turn with its answer, stops the harness (and so its background task), and runs next.
+    #[tokio::test]
+    async fn a_queued_message_ends_a_harness_turn_that_only_waits_on_background_work() {
+        let _path_guard = harness::TEST_PATH_LOCK.lock().await;
+        let r = role_rig("linger").await;
+        let marks = r.dirs[0].join("marks");
+        std::fs::create_dir_all(&marks).unwrap();
+        // turn 1 answers REPLY-1, then waits on a detached 300 s background task (stopped on SIGTERM,
+        // as claude does); every later turn answers REPLY-<n> and exits
+        let fake = format!(
+            r#"#!/bin/sh
+cat >/dev/null
+d='{m}'
+n=$(ls "$d" | grep -c '^turn'); n=$((n+1)); : > "$d/turn$n"
+echo '{{"type":"system","subtype":"init","session_id":"cc-linger"}}'
+if [ "$n" -eq 1 ]; then
+  setsid sleep 300 >/dev/null 2>&1 &
+  BG=$!
+  echo $BG > "$d/bg"
+  trap 'kill $BG; exit 143' TERM
+  echo '{{"type":"assistant","session_id":"cc-linger","message":{{"content":[{{"type":"text","text":"REPLY-1"}}]}}}}'
+  echo '{{"type":"result","subtype":"success","is_error":false,"result":"REPLY-1","session_id":"cc-linger"}}'
+  : > "$d/answered"
+  while kill -0 $BG 2>/dev/null; do wait $BG; done
+  echo '{{"type":"result","subtype":"success","is_error":false,"result":"LATE","session_id":"cc-linger"}}'
+  exit 0
+fi
+echo '{{"type":"result","subtype":"success","is_error":false,"result":"REPLY-'$n'","session_id":"cc-linger"}}'
+"#,
+            m = marks.display()
+        );
+        let bin = r.dirs[0].join("bin").join("claude");
+        std::fs::write(&bin, fake).unwrap();
+        let lead = r.post(json!({ "title": "forensics lead", "agent": "lead" })).await;
+        assert_eq!(lead["engine"], "claude");
+        let sid = lead["id"].as_str().unwrap().to_string();
+        let send = |text: &str| {
+            let turn = Turn { parts: vec![text_part(text)], modality: None, auto_turn: false, internal: false, origin: None, completes: None, from: None, digest_hint: None };
+            let (_, mut rx, done) = submit(&r.st, &sid, turn).map_err(|_| "submit refused").unwrap();
+            tokio::spawn(async move { while rx.recv().await.is_some() {} });
+            done
+        };
+        let first = send("dig, then watch for the owner");
+        let t0 = std::time::Instant::now();
+        while !marks.join("answered").exists() && t0.elapsed() < Duration::from_secs(20) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(marks.join("answered").exists(), "turn 1 answered");
+        let bg: i32 = std::fs::read_to_string(marks.join("bg")).unwrap().trim().parse().unwrap();
+        let alive = |pid: i32| std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| s.rsplit_once(") ").is_some_and(|(_, st)| !st.starts_with('Z')));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(alive(bg), "its background task runs");
+        let second = send("the owner is ready NOW");
+        let r1 = tokio::time::timeout(Duration::from_secs(15), first).await;
+        let r2 = tokio::time::timeout(Duration::from_secs(15), second).await;
+        let mut stopped = false;
+        for _ in 0..60 {
+            if !alive(bg) {
+                stopped = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        if alive(bg) {
+            // SAFETY: the test's own background child
+            unsafe { libc::kill(bg, libc::SIGKILL) };
+        }
+        let m1 = r1.expect("turn 1 ends once a message waits, not after its 300 s background task").unwrap().expect("turn 1 ok");
+        assert!(m1["info"]["error"].is_null(), "not aborted: {}", m1["info"]);
+        assert_eq!(message_text(&m1), "REPLY-1", "its answer is kept");
+        let m2 = r2.expect("the queued message runs next").unwrap().expect("turn 2 ok");
+        assert_eq!(message_text(&m2), "REPLY-2");
+        assert!(stopped, "the harness was stopped with SIGTERM and stopped its background task");
+    }
+
+    /// 12-04: a sub-session paused until 22:40 (claude and agy out) whose engine is back early —
+    /// the owner upgraded the plan, the numbers read since say 3% — is held no more: the re-check
+    /// lifts the pause and its manager, told the old time once, hears once that it can go on.
+    /// Numbers read right after the pause, or no record at all (a restart's empty cache), lift
+    /// nothing; a turn that went through on a chain engine since does.
+    #[tokio::test]
+    async fn a_pause_ends_when_its_engine_is_back_not_only_at_its_reset() {
+        let _path_guard = harness::TEST_PATH_LOCK.lock().await;
+        let r = role_rig("pause-lift").await;
+        let st = &r.st;
+        let sid = new_session(st, "fix while out", Some(&r.main), Some("fix"), None, None)["id"].as_str().unwrap().to_string();
+        let hour = now_ms() + 3_600_000;
+        st.usage.mark_out("claude", Some(hour), "You've hit your 5-hour limit");
+        st.usage.mark_out("antigravity", Some(hour), "Individual quota reached");
+        let (res, info) = r.turn(&sid, "go").await;
+        assert!(res.as_ref().is_err_and(|e| e.starts_with(PAUSED_PREFIX)), "a child pauses: {res:?}");
+        assert!(!pause_already_told(st, &sid, &res), "its manager hears the pause once");
+        let until = info["paused"]["until"].as_u64().expect("paused");
+        assert!(until >= hour - 5_000 && info["paused"]["at"].as_u64().is_some(), "{}", info["paused"]);
+        let held = |st: &AppState| held_until(&st.sessions.lock().unwrap()[&sid].info, false);
+        let reports = |st: &AppState| st.sessions.lock().unwrap()[&r.main].inbox.iter().filter(|e| e["from"] == sid.as_str() && e["status"] == "ready").cloned().collect::<Vec<_>>();
+        let numbers = |pct: u8| vec![usage::Window { label: "5-hour".into(), pct, resets_at: Some(now_ms() + 5 * 3_600_000), model: None }];
+        assert!(lift_stale_pauses(st).await.is_empty(), "still out");
+        // numbers read right after the pause (a read in flight, a counter catching up): nothing
+        st.usage.read_for_test("claude", numbers(3), now_ms());
+        assert!(lift_stale_pauses(st).await.is_empty() && held(st) == Some(until));
+        // the plan upgraded: numbers read well after the pause say 3% -> lifted, its manager told once
+        st.usage.read_for_test("claude", numbers(3), now_ms() + usage::OUT_SETTLE_MS + 1);
+        assert_eq!(lift_stale_pauses(st).await, vec![sid.clone()]);
+        assert!(held(st).is_none() && st.sessions.lock().unwrap()[&sid].info.get("paused").is_none());
+        assert!(!tree::card_line(st, &sid, &st.sessions.lock().unwrap()[&sid], 0).contains("held (quota)"));
+        let got = reports(st);
+        assert_eq!(got.len(), 1, "{got:?}");
+        let line = got[0]["headline"].as_str().unwrap();
+        assert!(line.starts_with("claude/claude-opus-5-5 is back before ") && line.contains("send it again"), "{line}");
+        assert!(lift_stale_pauses(st).await.is_empty() && reports(st).len() == 1, "once");
+        // a restart: the pause is on disk, the cache is empty — no record is no evidence
+        let at = now_ms();
+        with_session(st, &sid, |s| s.info["paused"] = json!({ "until": hour, "told": true, "at": at }));
+        clear_usage(&st);
+        assert!(lift_stale_pauses(st).await.is_empty() && held(st) == Some(hour), "a restart lifts nothing");
+        // a turn went through on agy (its chain) since the pause: back
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        st.usage.mark_ok("antigravity");
+        assert_eq!(lift_stale_pauses(st).await, vec![sid.clone()]);
+        let got = reports(st);
+        assert!(got.len() == 2 && got[1]["headline"].as_str().unwrap().starts_with("antigravity/gemini-4-neon-high is back before"), "{got:?}");
+        // a pause nobody was told about is lifted without a word
+        with_session(st, &sid, |s| s.info["paused"] = json!({ "until": hour, "told": false, "at": now_ms() - 1 }));
+        st.usage.mark_ok("claude");
+        assert_eq!(lift_stale_pauses(st).await, vec![sid.clone()]);
+        assert_eq!(reports(st).len(), 2);
+    }
+
+    /// RJ (eval 12-06): "paused until 21:50" was a promise nothing kept — at 21:50 no paused turn
+    /// ran, and the owner had to ask. A sub-session's brief paused for a quota reset runs again at
+    /// the reset, by itself, once, from its sender; the pause survives the turn's end and a restart
+    /// (it is on disk, the minute re-check reads it there); a pause from before the turns were
+    /// recorded, a closed session and a message answered since send nothing.
+    #[tokio::test]
+    async fn a_paused_turn_runs_again_by_itself_at_its_reset() {
+        let _path_guard = harness::TEST_PATH_LOCK.lock().await;
+        let r = role_rig("pause-resume").await;
+        let st = &r.st;
+        let sid = new_session(st, "live artifacts release", Some(&r.main), Some("fix"), None, None)["id"].as_str().unwrap().to_string();
+        let reset = now_ms() + 2_500;
+        st.usage.mark_out("claude", Some(reset), "You've hit your 5-hour limit");
+        st.usage.mark_out("antigravity", Some(reset), "Individual quota reached");
+        // MAIN's brief, as session_send stores it
+        let mut brief = make_message(&sid, "user", vec![text_part("ship the live artifacts release")]);
+        brief["info"]["meta"]["from"] = json!({ "session": r.main, "title": "[MAIN]" });
+        let tid = brief["info"]["id"].as_str().unwrap().to_string();
+        with_session(st, &sid, |s| s.messages.push(brief));
+        let (tx, _rx) = mpsc::channel(64);
+        let res = run_turn(st, &sid, &tx, 0, false, &tid).await;
+        let err = res.expect_err("a child with every engine out pauses");
+        assert!(err.starts_with(PAUSED_PREFIX) && err.ends_with(&format!("it runs again by itself at {}", usage::short_time(reset))), "{err}");
+        let paused = st.sessions.lock().unwrap()[&sid].info["paused"].clone();
+        assert_eq!(paused["turns"], json!([tid]), "{paused}");
+        assert!(resume_paused(st).is_empty(), "nothing before the reset");
+        // a restart in between: the pause and its turn are on disk, the usage cache is empty
+        let on_disk = load_sessions(&st.data_dir);
+        assert_eq!(on_disk[&sid].info["paused"]["turns"], json!([tid]), "persisted");
+        clear_usage(st);
+        while now_ms() <= reset {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        // a deploy's drain holds new turns: the pause waits on disk for the next process
+        st.draining.store(now_ms() + 60_000, std::sync::atomic::Ordering::Relaxed);
+        assert!(resume_paused(st).is_empty() && st.sessions.lock().unwrap()[&sid].info["paused"]["turns"] == json!([tid]), "kept through a drain");
+        st.draining.store(0, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(resume_paused(st), vec![sid.clone()], "the reset passed: taken up");
+        assert!(st.sessions.lock().unwrap()[&sid].info.get("paused").is_none(), "the pause is taken once");
+        let copy = |st: &AppState| st.sessions.lock().unwrap()[&sid].messages.iter().find(|m| m["info"]["meta"]["resumed_of"] == tid.as_str()).cloned();
+        let c = copy(st).expect("the brief went out again");
+        assert_eq!(message_text(&c), format!("{}ship the live artifacts release", resumed_marker()));
+        assert_eq!(c["info"]["meta"]["from"]["session"], r.main.as_str(), "from MAIN, not as the owner's words");
+        let cid = c["info"]["id"].as_str().unwrap().to_string();
+        let t0 = std::time::Instant::now();
+        let answered = |st: &AppState| {
+            st.sessions.lock().unwrap()[&sid]
+                .messages
+                .iter()
+                .any(|m| m["info"]["parentID"] == cid.as_str() && m["info"]["time"]["completed"].is_number() && message_text(m) == "CLAUDE-SERVED")
+        };
+        while !answered(st) && t0.elapsed() < Duration::from_secs(20) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(answered(st), "it ran: {:?}", st.sessions.lock().unwrap()[&sid].messages.iter().map(message_text).collect::<Vec<_>>());
+        assert!(resume_paused(st).is_empty(), "once");
+        let copies = st.sessions.lock().unwrap()[&sid].messages.iter().filter(|m| !m["info"]["meta"]["resumed_of"].is_null()).count();
+        assert_eq!(copies, 1);
+        // left alone: a pause from before the turns were recorded, a closed session, an answered message
+        let past = now_ms() - 1;
+        with_session(st, &sid, |s| s.info["paused"] = json!({ "until": past, "told": true, "at": past - 10 }));
+        assert!(resume_paused(st).is_empty());
+        with_session(st, &sid, |s| s.info["paused"] = json!({ "until": past, "told": true, "at": past - 10, "turns": [cid] }));
+        assert!(resume_paused(st).is_empty(), "answered since");
+        let other = new_session(st, "closed meanwhile", Some(&r.main), Some("fix"), None, None)["id"].as_str().unwrap().to_string();
+        let m = make_message(&other, "user", vec![text_part("x")]);
+        let mid = m["info"]["id"].clone();
+        with_session(st, &other, |s| {
+            s.messages.push(m);
+            s.info["archived"] = json!(true);
+            s.info["paused"] = json!({ "until": past, "told": true, "at": past - 10, "turns": [mid] });
+        });
+        assert!(resume_paused(st).is_empty());
+        assert!(st.sessions.lock().unwrap()[&other].messages.len() == 1, "nothing sent into a closed session");
+        // an automatic turn that is no wake (a completion, an automation's post) is not sent again:
+        // its line promises nothing, and the pause holds no turn
+        let auto = new_session(st, "completion target", Some(&r.main), Some("fix"), None, None)["id"].as_str().unwrap().to_string();
+        let later = now_ms() + 600_000;
+        st.usage.mark_out("claude", Some(later), "You've hit your 5-hour limit");
+        st.usage.mark_out("antigravity", Some(later), "Individual quota reached");
+        let mut post = make_message(&auto, "user", vec![text_part("async ses_x done: B1-DONE")]);
+        post["info"]["meta"]["auto"] = json!(true);
+        let aid = post["info"]["id"].as_str().unwrap().to_string();
+        with_session(st, &auto, |s| s.messages.push(post));
+        let err = run_turn(st, &auto, &tx, 0, true, &aid).await.expect_err("paused");
+        assert!(err.starts_with(PAUSED_PREFIX) && err.ends_with("— not sent again by itself") && !err.contains("runs again"), "{err}");
+        assert_eq!(st.sessions.lock().unwrap()[&auto].info["paused"]["turns"], json!([]));
+    }
+
+    /// THE CANARY, and the junior with antigravity passed: root · glm-5.3-flash both times, and its
+    /// turn is served by the root's glm-5.3-flash.
+    #[tokio::test]
+    async fn a_junior_on_root_glm_runs_on_glm_even_when_antigravity_is_passed() {
+        let _path_guard = harness::TEST_PATH_LOCK.lock().await;
+        let r = role_rig("junior").await;
+        let (out, canary) = r.start(json!({ "title": "junior canary", "agent": "junior", "brief": "Canary: name your engine" })).await;
+        assert!(out.starts_with("STARTED"), "{out}");
+        assert_eq!(on(&canary), pair("root", "glm-5.3-flash"), "the junior runs on the root as its settings say: {out}");
+        assert!(!out.contains("ignored"), "nothing named, nothing to ignore: {out}");
+        let (out, info) = r.start(json!({ "title": "junior asked on agy", "agent": "junior", "engine": "antigravity", "model": "gemini-4-neon-high", "brief": "x" })).await;
+        assert_eq!(on(&info), pair("root", "glm-5.3-flash"), "{out}");
+        assert_eq!((info["card"]["engine"].as_str(), info["card"]["model"].as_str()), (Some("root"), Some("glm-5.3-flash")));
+        assert!(out.contains("engine=antigravity") && out.contains("model=gemini-4-neon-high") && out.contains("ignored"), "{out}");
+        // its turn: the root's glm-5.3-flash, no engine-policy refusal
+        let (res, info) = r.turn(canary["id"].as_str().unwrap(), "go").await;
+        assert_eq!(message_text(&res.expect("a junior runs on its own root engine")), "SERVED-BY-ROOT:glm-5.3-flash");
+        assert_eq!(on(&info), pair("root", "glm-5.3-flash"));
+        // (the turn, then the card digest / title: utility calls on the same root model)
+        assert!(r.seen.lock().unwrap().iter().all(|m| m == "glm-5.3-flash"), "{:?}", r.seen.lock().unwrap());
+        // a session making a junior over HTTP (a harness lead: parentID) names agy: ignored too
+        let child = r.post(json!({ "title": "child asked on agy", "parentID": r.main, "agent": "junior", "engine": "antigravity", "model": "gemini-4-neon-high" })).await;
+        assert_eq!(on(&child), pair("root", "glm-5.3-flash"));
+        // the owner moves the junior in its settings, and back onto its own root
+        let cid = canary["id"].as_str().unwrap();
+        set_engine(&r.st, cid, "claude", None).map_err(|_| "refused").unwrap();
+        let back = set_engine(&r.st, cid, "root", None).map_err(|_| "a junior's own engine is the root").unwrap();
+        assert_eq!(on(&back), pair("root", "glm-5.3-flash"));
+    }
+
+    /// The role's provider beats the engine (and model, and old engine word) a calling session
+    /// names; the owner's own pick in the app stays theirs; a role NOT set on the root stays off it.
+    #[tokio::test]
+    async fn a_role_provider_beats_an_engine_the_caller_passes() {
+        let _path_guard = harness::TEST_PATH_LOCK.lock().await;
+        let r = role_rig("provider").await;
+        let (out, fix) = r.start(json!({ "title": "fix asked on agy", "agent": "fix", "engine": "antigravity", "model": "gemini-4-neon-high", "brief": "x" })).await;
+        assert_eq!(on(&fix), pair("claude", "claude-opus-5-5"), "{out}");
+        assert!(out.contains("engine=antigravity") && out.contains("ignored"), "{out}");
+        // a lead asked onto the root: its own engine — neither refused nor glm
+        let (out, info) = r.start(json!({ "title": "lead asked on root", "agent": "lead", "engine": "root", "brief": "x" })).await;
+        assert!(out.starts_with("STARTED"), "{out}");
+        assert_eq!(info["engine"], "claude", "{out}");
+        // an old engine word as the agent: the build ROLE on build's own engine
+        let (out, info) = r.start(json!({ "title": "old word agy", "agent": "agy", "brief": "x" })).await;
+        assert_eq!((info["agent"].as_str(), info["engine"].as_str()), (Some("build"), Some("claude")), "{out}");
+        assert!(out.contains("ignored"), "{out}");
+        // an engine that is none: ignored like the others (nothing to choose, nothing to refuse)
+        let (out, info) = r.start(json!({ "title": "on emacs", "agent": "build", "engine": "emacs", "brief": "x" })).await;
+        assert_eq!(info["engine"], "claude", "{out}");
+        // the owner's own pick stays: the app's POST /session (no parent) takes the engine asked for
+        assert_eq!(r.post(json!({ "title": "owner lead on agy", "agent": "lead", "engine": "agy" })).await["engine"], "antigravity");
+        // ... and a session's engine switch in its settings
+        let fid = fix["id"].as_str().unwrap().to_string();
+        assert_eq!(set_engine(&r.st, &fid, "antigravity", None).map_err(|_| "refused").unwrap()["engine"], "antigravity");
+        set_engine(&r.st, &fid, "claude", None).map_err(|_| "refused").unwrap();
+        // unchanged: a role whose settings are not the root is kept off it, every door
+        assert!(start_glm_refusal(&r.st, "w", Some("fix"), Some("root"), None).is_some());
+        assert!(set_engine(&r.st, &fid, "root", None).is_err());
+        with_session(&r.st, &fid, |s| {
+            s.info["engine"] = json!("root");
+            s.info["model"] = json!({ "id": "glm-5.3", "providerID": "yggdrasil" });
+            if let Some(o) = s.info.as_object_mut() {
+                o.remove("harness");
+            }
+        });
+        let (res, _) = r.turn(&fid, "go").await;
+        assert!(res.expect_err("a fix on glm stops").contains("only the coordinator runs on the root"));
+        assert!(r.seen.lock().unwrap().is_empty(), "root never called for a fix");
+    }
+
+    /// When the role's own engine is unavailable its fallback chain takes the turn: a root role's
+    /// chain while the root is out, a claude role's while claude is out (even one a caller asked
+    /// onto agy at start: its home is the role's, so the walk starts from claude).
+    #[tokio::test]
+    async fn the_fallback_chain_applies_when_the_role_engine_is_unavailable() {
+        let _path_guard = harness::TEST_PATH_LOCK.lock().await;
+        let r = role_rig("chain").await;
+        let (out, jfb) = r.start(json!({ "title": "junior with a chain", "agent": "junior_fb", "engine": "claude", "brief": "x" })).await;
+        assert_eq!(on(&jfb), pair("root", "glm-5.3-flash"), "{out}");
+        r.st.usage.mark_out("root", Some(now_ms() + 3_600_000), "root: quota (test)");
+        let (res, info) = r.turn(jfb["id"].as_str().unwrap(), "go").await;
+        assert_eq!(message_text(&res.expect("the chain serves while the root is out")), "AGY-SERVED");
+        assert!(r.seen.lock().unwrap().is_empty(), "the root is out: not called");
+        assert_eq!(on(&info), pair("root", "glm-5.3-flash"), "home engine kept");
+        assert_eq!(info["card"]["engine"], "antigravity", "the card names who served");
+        clear_usage(&r.st);
+        // the root back: the junior is served by it again (the walk starts from the top)
+        let (res, _) = r.turn(jfb["id"].as_str().unwrap(), "again").await;
+        assert_eq!(message_text(&res.expect("root back")), "SERVED-BY-ROOT:glm-5.3-flash");
+        let (out, fix) = r.start(json!({ "title": "fix asked on agy", "agent": "fix", "engine": "antigravity", "brief": "x" })).await;
+        assert_eq!(fix["engine"], "claude", "{out}");
+        r.st.usage.mark_out("claude", Some(now_ms() + 3_600_000), "claude: You've hit your 5-hour limit (test)");
+        let (res, info) = r.turn(fix["id"].as_str().unwrap(), "go").await;
+        assert_eq!(message_text(&res.expect("agy serves while claude is out")), "AGY-SERVED");
+        assert_eq!((info["engine"].as_str(), info["card"]["engine"].as_str()), (Some("claude"), Some("antigravity")));
+        clear_usage(&r.st);
+        let (res, _) = r.turn(fix["id"].as_str().unwrap(), "again").await;
+        assert_eq!(message_text(&res.expect("claude back")), "CLAUDE-SERVED");
+    }
+
+    /// 11-30 (owner's rule: what the settings say is what runs): the settings page — the roles list
+    /// and a role's page — shows the engine a new session of the role really starts on. A role left
+    /// on the built-in root default starts on Antigravity (11-29 policy), so it SHOWS Antigravity
+    /// (it showed "root"); a role the owner set on the root shows and runs root. Saving a field of
+    /// such a role keeps it where it runs (the save used to write `harness: "root"`, which now
+    /// means the owner's root), and a root role's model is checked against the root's models.
+    #[tokio::test]
+    async fn settings_show_the_engine_a_role_really_runs_on() {
+        let (adir, ps) = agents(
+            "shown",
+            r#"{"agent":{"junior":{"harness":"root","model":"glm-5.3-flash"},"fix":{"harness":"claude","model":"opus"}}}"#,
+        );
+        let (st, sdir) = fb_app("http://127.0.0.1:1".into(), ps, vec!["glm-5.3-flash".into(), "glm-5.3".into()]);
+        let body = |r: Response| async move {
+            assert_eq!(r.status(), StatusCode::OK, "refused");
+            serde_json::from_slice::<Value>(&axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap()).unwrap()
+        };
+        let shown = |name: &'static str| {
+            let st = st.clone();
+            async move {
+                let page = body(get_agent(State(st.clone()), Path(name.into())).await).await;
+                let list = list_agents(State(st.clone())).await.0;
+                let row = list.as_array().unwrap().iter().find(|a| a["name"] == name).cloned().unwrap();
+                (page, row["harness"].as_str().unwrap_or("root").to_string())
+            }
+        };
+        let runs = |name: &str| new_session(&st, &format!("a {name}"), None, Some(name), None, None)["engine"].as_str().unwrap().to_string();
+        // every role: the page, the list and a new session agree
+        for (name, want) in [("junior", "root"), ("fix", "claude"), ("build", "antigravity"), ("marketer", "antigravity"), ("research", "antigravity")] {
+            let (page, row) = shown(name).await;
+            assert_eq!((page["harness"].as_str().unwrap(), row.as_str(), runs(name).as_str()), (want, want, want), "{name}: page, list, new session");
+        }
+        // the unset build's page: Antigravity's fields and models, its chain walked from Antigravity
+        let (page, _) = shown("build").await;
+        assert_eq!(page["customizable"], json!(["description", "model", "fallback"]));
+        assert!(page["fallback_effective"].as_array().unwrap().iter().all(|e| e.as_str().unwrap().starts_with("antigravity/")), "{}", page["fallback_effective"]);
+        // saving its description keeps it on Antigravity (shown, run and written)
+        body(put_agent(State(st.clone()), Path("build".into()), Json(json!({ "description": "one concrete task" }))).await).await;
+        assert_eq!((shown("build").await.1, runs("build")), ("antigravity".to_string(), "antigravity".to_string()));
+        let raw: Value = serde_json::from_slice(&std::fs::read(adir.join("agents.json")).unwrap()).unwrap();
+        assert_eq!(raw["agent"]["build"]["harness"], "antigravity", "the file says what runs");
+        // the owner picks the root for the research role: it shows and runs root
+        body(put_agent(State(st.clone()), Path("research".into()), Json(json!({ "harness": "root" }))).await).await;
+        assert_eq!((shown("research").await.1, runs("research")), ("root".to_string(), "root".to_string()));
+        // a root role's model is one of the root's (it was checked against Claude Code's list)
+        let j = body(put_agent(State(st.clone()), Path("junior".into()), Json(json!({ "model": "glm-5.3" }))).await).await;
+        assert_eq!((j["harness"].as_str(), j["model"].as_str()), (Some("root"), Some("glm-5.3")));
+        let s = new_session(&st, "junior after edit", None, Some("junior"), None, None);
+        assert_eq!((s["engine"].as_str(), s["model"]["id"].as_str()), (Some("root"), Some("glm-5.3")));
+        let _ = std::fs::remove_dir_all(&adir);
+        let _ = std::fs::remove_dir_all(&sdir);
+    }
+
+    /// 12-01, the owner's screenshot: the card of `[MAIN] omarchy-lab` read "build ·
+    /// gemini-4-neon-high · working" while Antigravity was out on quota for days. That proxy of
+    /// the lab's MAIN was made here with no role, so it took this root's default role (build) and
+    /// its engine stamp — a fact about nothing: the lab's MAIN is a coordinator on root ·
+    /// glm-5.3-flash. Every view (/tree and /session rows: the phone's card and list; MAIN's [tree]
+    /// line; session_read) now says what EFFECTIVELY runs a session (`runs`): the card's pair (who
+    /// served the latest turn, or what its own root reported), never a stand-in; and a session held
+    /// for a quota reset says "held … until", not "working".
+    #[tokio::test]
+    async fn a_card_names_what_runs_the_session_never_a_stand_in() {
+        let (adir, ps) = agents(
+            "runs",
+            r#"{"agent":{"build":{"harness":"antigravity","model":"gemini-4-neon-high"},"fix":{"harness":"claude","model":"opus"}}}"#,
+        );
+        let (st, sdir) = fb_app("http://127.0.0.1:1".into(), ps, vec!["glm-5.3-flash".into()]);
+        let main = new_session(&st, "[MAIN]", None, None, None, None)["id"].as_str().unwrap().to_string();
+        let row = |st: &AppState, id: &str| {
+            let st = st.clone();
+            let id = id.to_string();
+            async move {
+                let t = get_tree(State(st.clone())).await.0;
+                let l = list_sessions(State(st.clone())).await.0;
+                let pick = |v: &Value| v.as_array().unwrap().iter().find(|r| r["id"] == id.as_str()).cloned().unwrap();
+                (pick(&t)["runs"].clone(), pick(&l)["runs"].clone())
+            }
+        };
+        // 1. another root's MAIN: a proxy with no stamp of this root; a coordinator; no engine named
+        //    until its root reports one
+        let pid = roots::ensure_main_proxy(&st, "omarchy-lab", Some("ses_lab_main")).unwrap();
+        let info = st.sessions.lock().unwrap()[&pid].info.clone();
+        assert!(info.get("engine").is_none() && info.get("model").is_none() && info.get("harness").is_none(), "no stand-in stamp: {info}");
+        let (t, l) = row(&st, &pid).await;
+        assert_eq!(t, json!({ "role": "coordinator", "engine": null, "model": null }));
+        assert_eq!(l, t, "the list says the same");
+        //    ... its root reports: root · glm-5.3-flash, working
+        with_session(&st, &pid, |s| {
+            s.info["card"]["engine"] = json!("root");
+            s.info["card"]["model"] = json!("glm-5.3-flash");
+            s.info["card"]["status"] = json!("working");
+        });
+        assert_eq!(row(&st, &pid).await.0, json!({ "role": "coordinator", "engine": "root", "model": "glm-5.3-flash" }));
+        //    ... and the live record (stamped by an earlier release) is repaired the next time its
+        //    root names its MAIN; even before, no view shows the stamp
+        with_session(&st, &pid, |s| {
+            s.info["agent"] = json!("build");
+            s.info["engine"] = json!("antigravity");
+            s.info["model"] = json!({ "id": "gemini-4-neon-high", "providerID": "antigravity" });
+            s.info["harness"] = json!({ "kind": "antigravity" });
+        });
+        let (t, _) = row(&st, &pid).await;
+        assert_eq!((t["role"].as_str(), t["model"].as_str()), (Some("coordinator"), Some("glm-5.3-flash")), "{t}");
+        assert!(!tree::card_line(&st, &pid, &st.sessions.lock().unwrap()[&pid], 0).contains("gemini"));
+        roots::ensure_main_proxy(&st, "omarchy-lab", Some("ses_lab_main")).unwrap();
+        let info = st.sessions.lock().unwrap()[&pid].info.clone();
+        assert!(info.get("engine").is_none() && info.get("model").is_none() && info.get("harness").is_none(), "repaired: {info}");
+        // 2. a fix (claude · claude-opus-5-5) whose latest turn was served by agy neon: the pair that
+        //    served, never claude's model beside agy's name
+        let fx = new_session(&st, "a fix", Some(&main), Some("fix"), None, None)["id"].as_str().unwrap().to_string();
+        record_serving_engine(&st, &fx, "antigravity", "gemini-4-neon-high");
+        with_session(&st, &fx, |s| s.info["card"]["status"] = json!("working"));
+        let (t, l) = row(&st, &fx).await;
+        assert_eq!(t, json!({ "role": "fix", "engine": "antigravity", "model": "gemini-4-neon-high" }));
+        assert_eq!(l, t);
+        let read = tree::read(&st, &main, &json!({ "id": fx })).output;
+        assert!(read.contains("engine=antigravity model=gemini-4-neon-high"), "{read}");
+        //    ... a session that never ran: its own stamp
+        let fresh = new_session(&st, "a new fix", Some(&main), Some("fix"), None, None)["id"].as_str().unwrap().to_string();
+        assert_eq!(row(&st, &fresh).await.0, json!({ "role": "fix", "engine": "claude", "model": "claude-opus-5-5" }));
+        // 3. held for a quota reset (its card still says "working"): held until …, in every view
+        let until = now_ms() + 3_600_000;
+        with_session(&st, &fx, |s| s.info["paused"] = json!({ "until": until, "told": true }));
+        let (t, l) = row(&st, &fx).await;
+        assert_eq!((t["held_until"].as_u64(), l["held_until"].as_u64()), (Some(until), Some(until)));
+        let line = tree::card_line(&st, &fx, &st.sessions.lock().unwrap()[&fx], 0);
+        assert!(line.contains("held (quota) until") && !line.contains(", working,"), "{line}");
+        let read = tree::read(&st, &main, &json!({ "id": fx })).output;
+        assert!(read.contains("status=held (quota) until") && !read.contains("status=working"), "{read}");
+        //    ... a reset that is past is no hold
+        with_session(&st, &fx, |s| s.info["paused"] = json!({ "until": now_ms() - 1, "told": true }));
+        assert!(row(&st, &fx).await.0.get("held_until").is_none());
+        let _ = std::fs::remove_dir_all(&adir);
+        let _ = std::fs::remove_dir_all(&sdir);
+    }
+
+    /// RI (eval 12-05): `integrator` came in a release after this root's agents file existed, so
+    /// the file gave it no engine; it started on Antigravity (the built-in root default is barred),
+    /// out until 12-08 with no chain, and every start "STARTED" a session paused for days. A load
+    /// gives every built-in role the file leaves without an engine what a fresh root would; the
+    /// owner's picks (the root included) and removed roles stay as they are.
+    #[test]
+    fn built_in_roles_with_no_engine_get_the_fresh_default() {
+        let (dir, mut ps) = agents(
+            "ri-seed",
+            r#"{"agent":{"build":{"harness":"claude","model":"sonnet"},"research":{"harness":"root","model":"glm-5.3-flash"},
+                "lead":{"description":"saved without an engine"}},"removed":["marketer"]}"#,
+        );
+        assert_eq!(ps.home_harness(ps.get("integrator").unwrap()).as_deref(), Some("antigravity"), "before: the barred root default");
+        let set = ps.seed_missing_roles(|e, m| e == "claude" && m == "opus");
+        assert_eq!(set, vec!["lead claude/opus", "fix claude/opus", "review claude/opus", "integrator claude/opus"]);
+        let integ = ps.get("integrator").unwrap();
+        assert_eq!((integ.harness.as_deref(), integ.model.as_deref()), (Some("claude"), Some("opus")));
+        assert_eq!(ps.get("build").unwrap().model.as_deref(), Some("sonnet"), "the owner's model stays");
+        assert!(ps.runs_on_root("research"), "the owner's root stays");
+        assert!(ps.get("marketer").is_none(), "removed stays removed");
+        // written: the next load reads it, and finds nothing more to do
+        let again = profiles::Profiles::load(dir.join("agents.json").to_str());
+        assert_eq!(again.get("integrator").unwrap().harness.as_deref(), Some("claude"));
+        let file: Value = serde_json::from_slice(&std::fs::read(dir.join("agents.json")).unwrap()).unwrap();
+        assert_eq!(file["agent"]["integrator"], json!({ "harness": "claude", "model": "opus" }));
+        assert_eq!(file["agent"]["lead"]["description"], "saved without an engine", "the rest of an entry stays");
+        let mut again = again;
+        assert!(again.seed_missing_roles(|_, _| true).is_empty(), "once");
+        // a root that does not provide the engine: left unset, as a fresh root does
+        let (dir2, mut bare) = agents("ri-bare", r#"{"agent":{}}"#);
+        assert!(bare.seed_missing_roles(|_, _| false).is_empty());
+        assert!(bare.get("integrator").unwrap().harness.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir2);
+    }
+
+    /// RI: a start whose role cannot run anywhere now — its engine out, nothing in its chain that
+    /// runs — is refused with the reason and the first reset, and no session is made. One engine
+    /// of the list back is enough to start.
+    #[tokio::test]
+    async fn a_start_is_refused_when_every_engine_of_the_role_is_out() {
+        let _path_guard = harness::TEST_PATH_LOCK.lock().await;
+        let r = role_rig("ri-start").await;
+        let count = |st: &AppState| st.sessions.lock().unwrap().len();
+        // integrator: no engine in this file → Antigravity, no chain; Antigravity out until 12-08
+        r.st.usage.mark_out("antigravity", Some(now_ms() + 3 * 86_400_000), "antigravity: quota exhausted (test)");
+        let before = count(&r.st);
+        let (out, info) = r.start(json!({ "title": "release 1.1.8", "agent": "integrator", "brief": "cut it" })).await;
+        assert!(out.starts_with("NOT STARTED, no session was made: the integrator role runs on antigravity"), "{out}");
+        assert!(out.contains("its fallback is out too: antigravity/gemini-4-neon-high") && out.contains("The first engine back:"), "{out}");
+        assert!(info.is_null() && count(&r.st) == before, "no session made");
+        // a session asking over HTTP (a lead on a harness) gets the same no
+        let resp = create_session(State(r.st.clone()), Some(Json(json!({ "title": "rel via http", "agent": "integrator", "parentID": r.main })))).await;
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        assert_eq!(count(&r.st), before);
+        // ... the owner's own start from the app is theirs
+        assert_eq!(r.post(json!({ "title": "owner integrator", "agent": "integrator" })).await["engine"], "antigravity");
+        // fix: claude with Antigravity as its fallback — claude out, Antigravity out too: refused
+        r.st.usage.mark_out("claude", Some(now_ms() + 3_600_000), "claude: You've hit your 5-hour limit (test)");
+        let (out, _) = r.start(json!({ "title": "fix both out", "agent": "fix", "brief": "x" })).await;
+        assert!(out.contains("its fallback is out too: antigravity/"), "{out}");
+        // Antigravity back: the fix starts (its turn moves there while claude is out)
+        r.st.usage.clear_for_test("antigravity");
+        let (out, info) = r.start(json!({ "title": "fix agy back", "agent": "fix", "brief": "x" })).await;
+        assert!(out.starts_with("STARTED"), "{out}");
+        assert_eq!(info["engine"], "claude");
+    }
+
+    /// RE (eval 12-05): MAIN's second close-with-cancel aborted a release session's turn, and the
+    /// next message in its queue — MAIN's own rollback order, countermanded since — ran at once.
+    /// A close drops every turn queued before it: none of them reaches a model, none comes back
+    /// after a restart; a message sent after the close is a new order and runs.
+    #[tokio::test]
+    async fn a_cancel_close_drops_the_turns_queued_behind_the_run() {
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let sm = seen.clone();
+        let mock = Router::new().route(
+            "/chat/completions",
+            post(move |Json(body): Json<Value>| {
+                let sm = sm.clone();
+                async move {
+                    let msgs = body["messages"].as_array().cloned().unwrap_or_default();
+                    if msgs.first().and_then(|m| m["content"].as_str()).is_some_and(|c| c.starts_with("You file a status card")) {
+                        return Json(json!({ "choices": [{ "message": { "role": "assistant", "content": "{\"status\":\"done\",\"headline\":\"h\",\"summary\":\"s\",\"needs\":\"\",\"relevance\":\"routine\"}" } }] }));
+                    }
+                    let last = msgs.iter().rev().find(|m| m["role"] == "user").map(|m| m["content"].to_string()).unwrap_or_default();
+                    sm.lock().unwrap().push(last.clone());
+                    if last.contains("FIRST") {
+                        tokio::time::sleep(Duration::from_secs(30)).await;
+                    }
+                    Json(json!({ "choices": [{ "message": { "role": "assistant", "content": "SERVED" } }] }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+        let (adir, ps) = agents("re-close", r#"{"agent":{"junior":{"harness":"root","model":"glm-5.3-flash"}}}"#);
+        let (st, sdir) = fb_app(format!("http://{addr}"), ps, vec!["glm-5.3-flash".into()]);
+        let main = new_session(&st, "[MAIN]", None, None, None, None)["id"].as_str().unwrap().to_string();
+        let sid = new_session(&st, "release 1.1.7", Some(&main), Some("junior"), None, None)["id"].as_str().unwrap().to_string();
+        let turn = |text: &str| Turn { parts: vec![text_part(text)], modality: None, auto_turn: false, internal: false, origin: Some(main.clone()), completes: None, from: None, digest_hint: None };
+        let (_, _, first) = submit(&st, &sid, turn("FIRST: publish 1.1.7")).map_err(|_| "submit").unwrap();
+        for _ in 0..100 {
+            if !seen.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(seen.lock().unwrap().len(), 1, "the first turn is at the model");
+        let (queued_msg, _, queued) = submit(&st, &sid, turn("ROLLBACK to 1.1.6 now")).map_err(|_| "submit").unwrap();
+        let out = tree::run(&st, &main, "session_close", &json!({ "id": sid, "cancel": true, "reason": "countermanded" })).await;
+        assert!(out.output.contains("dropped — none of them will run"), "{}", out.output);
+        let r1 = tokio::time::timeout(Duration::from_secs(10), first).await.expect("the run ends").unwrap();
+        assert_eq!(r1.expect("an aborted reply")["info"]["error"]["name"], "MessageAbortedError");
+        let r2 = tokio::time::timeout(Duration::from_secs(10), queued).await.expect("the queued turn ends").unwrap();
+        assert_eq!(r2.expect_err("never ran"), tree::DROPPED);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!seen.lock().unwrap().iter().any(|m| m.contains("ROLLBACK")), "the cancelled order never reached a model: {:?}", seen.lock().unwrap());
+        let qid = queued_msg["info"]["id"].clone();
+        let stored = st.sessions.lock().unwrap().get(&sid).unwrap().messages.iter().find(|m| m["info"]["id"] == qid).cloned().unwrap();
+        assert_eq!(stored["info"]["meta"]["retired"], tree::DROPPED, "out of the model's view, and no restart resends it");
+        // a message sent after the close is the caller's new order: the session opens and runs it,
+        // and the dropped order is not in what the model reads
+        let out = tree::run(&st, &main, "session_send", &json!({ "id": sid, "message": "NEW: publish 1.1.8" })).await;
+        assert!(out.output.starts_with("SENT"), "{}", out.output);
+        for _ in 0..200 {
+            if seen.lock().unwrap().iter().any(|m| m.contains("NEW")) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(seen.lock().unwrap().iter().any(|m| m.contains("NEW")), "the new order runs");
+        let up = serde_json::to_string(&upstream_history(&st.sessions.lock().unwrap().get(&sid).unwrap().messages)).unwrap();
+        assert!(!up.contains("ROLLBACK"), "{up}");
+        srv.abort();
+        let _ = std::fs::remove_dir_all(&adir);
+        let _ = std::fs::remove_dir_all(&sdir);
+    }
 }
 
+
+/// Duplicate replies (12-02 coordinator evaluation F): the brain's own engine (the GLM path) gets
+/// the same turn order as a harness (`harness_prompt`, 11-17): THIS turn's own message last.
+#[cfg(test)]
+mod turn_order_tests {
+    use super::*;
+    use axum::{Router, routing::post};
+
+    /// A root upstream that records every request's messages and answers `ANSWER-<n>`; call 1
+    /// holds until the test lets it go, so the session is busy while messages queue behind it.
+    struct Mock {
+        seen: Arc<Mutex<Vec<Vec<Value>>>>,
+        hold: Arc<tokio::sync::Semaphore>,
+        st: AppState,
+        dir: PathBuf,
+        main: String,
+    }
+
+    async fn mock_main() -> Mock {
+        let seen: Arc<Mutex<Vec<Vec<Value>>>> = Arc::default();
+        let hold = Arc::new(tokio::sync::Semaphore::new(0));
+        let (s2, h2) = (seen.clone(), hold.clone());
+        let app = Router::new().route(
+            "/chat/completions",
+            post(move |Json(body): Json<Value>| {
+                let (seen, hold) = (s2.clone(), h2.clone());
+                async move {
+                    let n = {
+                        let mut g = seen.lock().unwrap();
+                        g.push(body["messages"].as_array().cloned().unwrap_or_default());
+                        g.len()
+                    };
+                    if n == 1 {
+                        hold.acquire().await.unwrap().forget();
+                    }
+                    Json(json!({ "choices": [{ "message": { "role": "assistant", "content": format!("ANSWER-{n}") } }] }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (st, dir) = super::fallback_tests::fb_app(format!("http://{addr}"), profiles::Profiles::load(None), vec!["glm-5.3-flash".into()]);
+        let info = new_session_on(&st, "[MAIN]", None, Some("coordinator"), None, None, None);
+        let main = info["id"].as_str().unwrap().to_string();
+        Mock { seen, hold, st, dir, main }
+    }
+
+    impl Mock {
+        fn post(&self, text: &str, auto: bool) -> oneshot::Receiver<Result<Value, String>> {
+            // an owner message, or a tree wake as tree.rs posts it (auto + internal)
+            let turn = Turn { parts: vec![text_part(text)], modality: None, auto_turn: auto, internal: auto, origin: None, completes: None, from: None, digest_hint: None };
+            match submit(&self.st, &self.main, turn) {
+                Ok((_, _, done)) => done,
+                Err(_) => panic!("submit refused"),
+            }
+        }
+        async fn calls(&self, n: usize) {
+            for _ in 0..500 {
+                if self.seen.lock().unwrap().len() >= n {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!("upstream never got call {n}");
+        }
+        /// (role, text) of every non-system message upstream call `k` (0-based) was sent
+        fn sent(&self, k: usize) -> Vec<(String, String)> {
+            let text = |c: &Value| match c {
+                Value::String(s) => s.clone(),
+                Value::Array(ps) => ps.iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n"),
+                _ => String::new(),
+            };
+            self.seen.lock().unwrap()[k]
+                .iter()
+                .filter(|m| m["role"] != "system")
+                .map(|m| (m["role"].as_str().unwrap_or_default().to_string(), text(&m["content"])))
+                .collect()
+        }
+    }
+
+    async fn done(rx: oneshot::Receiver<Result<Value, String>>) -> Value {
+        tokio::time::timeout(Duration::from_secs(10), rx).await.expect("turn timed out").unwrap().expect("turn failed")
+    }
+
+    /// THE LIVE CASE (12-02 16:44, #3291–#3294): the owner's question and a board report both
+    /// arrive while MAIN is busy. The owner's turn runs first; then the report's auto turn must
+    /// end with the report — it used to end with MAIN's own answer, and GLM wrote it again.
+    #[tokio::test]
+    async fn a_report_that_waited_behind_an_owner_turn_is_the_last_message_of_its_turn() {
+        let m = mock_main().await;
+        let t0 = m.post("first job", false);
+        m.calls(1).await; // MAIN is busy
+        let q = m.post("what did the evaluation score?", false);
+        let r = m.post("[inbox] board: header declutter verified live", true);
+        m.hold.add_permits(1);
+        assert_eq!(message_text(&done(t0).await), "ANSWER-1");
+        assert_eq!(message_text(&done(q).await), "ANSWER-2");
+        assert_eq!(message_text(&done(r).await), "ANSWER-3");
+        // the owner's turn: its own question last; the report waits for its own turn
+        let owner = m.sent(1);
+        let (role, text) = owner.last().unwrap();
+        assert!(role == "user" && text.contains("what did the evaluation score?"), "owner turn ends with: {role} {text}");
+        assert!(!owner.iter().any(|(_, t)| t.contains("header declutter")), "the report is not in the owner's turn: {owner:?}");
+        // the report's auto turn: the owner's exchange answered before it, the report LAST
+        let auto = m.sent(2);
+        let (role, text) = auto.last().unwrap();
+        assert_eq!(role, "user", "the auto turn must not end with MAIN's own answer: {auto:?}");
+        assert!(text.contains("[inbox] board: header declutter verified live"), "{text}");
+        let at = |needle: &str| auto.iter().position(|(_, t)| t.contains(needle)).unwrap_or_else(|| panic!("{needle} missing: {auto:?}"));
+        assert!(at("what did the evaluation score?") < at("ANSWER-2") && at("ANSWER-2") < auto.len() - 1, "{auto:?}");
+        assert_eq!(auto.iter().filter(|(_, t)| t.contains("header declutter")).count(), 1, "the report is sent once");
+        let _ = std::fs::remove_dir_all(&m.dir);
+    }
+
+    /// Two owner messages queued behind a busy turn: the second one's turn ends with the second
+    /// message (the first is answered before it), not with the answer to the first.
+    #[tokio::test]
+    async fn a_queued_owner_message_is_the_last_message_of_its_turn() {
+        let m = mock_main().await;
+        let t0 = m.post("first job", false);
+        m.calls(1).await;
+        let q1 = m.post("question one", false);
+        let q2 = m.post("question two", false);
+        m.hold.add_permits(1);
+        done(t0).await;
+        done(q1).await;
+        done(q2).await;
+        let one = m.sent(1);
+        assert!(one.last().unwrap().1.contains("question one"), "{one:?}");
+        assert!(!one.iter().any(|(_, t)| t.contains("question two")), "question two waits for its own turn: {one:?}");
+        let two = m.sent(2);
+        let (role, text) = two.last().unwrap();
+        assert!(role == "user" && text.contains("question two"), "{two:?}");
+        assert!(two.iter().any(|(r, t)| r == "assistant" && t == "ANSWER-2"), "question one's answer is in view: {two:?}");
+        let _ = std::fs::remove_dir_all(&m.dir);
+    }
+
+    /// Reports that queue behind an owner turn coalesce into ONE auto turn (gate.rs): every one of
+    /// them comes after the owner's exchange, in the order they arrived.
+    #[tokio::test]
+    async fn coalesced_reports_all_come_last_in_their_turn() {
+        let m = mock_main().await;
+        let t0 = m.post("first job", false);
+        m.calls(1).await;
+        let r1 = m.post("[inbox] report one", true);
+        let q = m.post("owner asks meanwhile", false);
+        let r2 = m.post("[inbox] report two", true);
+        m.hold.add_permits(1);
+        done(t0).await;
+        done(q).await;
+        done(r1).await;
+        let _ = r2.await; // coalesced into r1's turn
+        assert_eq!(m.seen.lock().unwrap().len(), 3, "two reports, one auto turn");
+        let auto = m.sent(2);
+        let n = auto.len();
+        assert!(auto[n - 2].0 == "user" && auto[n - 2].1.contains("report one"), "{auto:?}");
+        assert!(auto[n - 1].0 == "user" && auto[n - 1].1.contains("report two"), "{auto:?}");
+        assert!(auto.iter().position(|(_, t)| t == "ANSWER-2").unwrap() < n - 2, "the owner's answer comes before the reports: {auto:?}");
+        let _ = std::fs::remove_dir_all(&m.dir);
+    }
+    /// A turn that panics (or hangs outside its cancel point) must not leave the session busy:
+    /// the run entry goes, the placeholder closes with an error, the next message runs.
+    #[tokio::test]
+    async fn a_panicked_turn_ends_cleanly_and_the_next_message_runs() {
+        let m = mock_main().await;
+        let bad = m.post("PANIC-TURN now", false);
+        let res = tokio::time::timeout(Duration::from_secs(10), bad).await.expect("the turn ends").expect("done sent");
+        assert!(res.is_err(), "a crashed turn is a failed turn: {res:?}");
+        assert!(m.st.running.lock().unwrap().is_empty(), "not busy");
+        let reply = m.st.sessions.lock().unwrap().get(&m.main).unwrap().messages.iter().rev().find(|x| x["info"]["role"] == "assistant").cloned().unwrap();
+        assert!(reply["info"]["time"]["completed"].is_number(), "placeholder closed: {reply}");
+        assert!(reply["info"]["error"]["data"]["message"].as_str().unwrap().contains("crashed"), "{reply}");
+        m.hold.add_permits(1);
+        let next = m.post("hello again", false);
+        let res = tokio::time::timeout(Duration::from_secs(10), next).await.expect("the next turn runs").expect("done sent");
+        assert!(res.is_ok(), "{res:?}");
+        let _ = std::fs::remove_dir_all(&m.dir);
+    }
+
+    #[tokio::test]
+    async fn abort_ends_a_turn_stuck_outside_its_cancel_point() {
+        let m = mock_main().await;
+        let stuck = m.post("HANG-TURN forever", false);
+        for _ in 0..200 {
+            if m.st.running.lock().unwrap().contains_key(&m.main) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(m.st.running.lock().unwrap().contains_key(&m.main), "busy");
+        let r = abort_session(State(m.st.clone()), Path(m.main.clone())).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let res = tokio::time::timeout(Duration::from_secs(5), stuck).await.expect("abort ends the run within the bound").expect("done sent");
+        assert!(res.is_ok(), "an aborted turn is an aborted reply: {res:?}");
+        assert!(m.st.running.lock().unwrap().is_empty(), "not busy");
+        m.hold.add_permits(1);
+        let next = m.post("hello again", false);
+        let res = tokio::time::timeout(Duration::from_secs(10), next).await.expect("the next turn runs").expect("done sent");
+        assert!(res.is_ok(), "{res:?}");
+        let _ = std::fs::remove_dir_all(&m.dir);
+    }
+}
+
+/// RP/RW (evaluations 12-07, 12-08): the claim guard in `agent_loop`, driven through `submit` with a
+/// scripted root upstream — the coordinator's reply is checked against its own calls.
+#[cfg(test)]
+mod claim_guard_tests {
+    use super::*;
+    use axum::{Router, routing::post};
+
+    /// A root upstream that answers call n with `script[n]` (the last one again past the end) and
+    /// records every request's messages. The script can be set after the sessions exist.
+    struct Scripted {
+        seen: Arc<Mutex<Vec<Vec<Value>>>>,
+        script: Arc<Mutex<Vec<Value>>>,
+        st: AppState,
+        dir: PathBuf,
+    }
+
+    fn says(text: &str) -> Value {
+        json!({ "choices": [{ "message": { "role": "assistant", "content": text } }] })
+    }
+
+    fn calls(name: &str, args: Value) -> Value {
+        json!({ "choices": [{ "message": { "role": "assistant", "content": Value::Null,
+            "tool_calls": [{ "id": "call_1", "type": "function", "function": { "name": name, "arguments": args.to_string() } }] } }] })
+    }
+
+    async fn scripted() -> Scripted {
+        let seen: Arc<Mutex<Vec<Vec<Value>>>> = Arc::default();
+        let script: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let (s2, sc2) = (seen.clone(), script.clone());
+        let app = Router::new().route(
+            "/chat/completions",
+            post(move |Json(body): Json<Value>| {
+                let (seen, script) = (s2.clone(), sc2.clone());
+                async move {
+                    let msgs = body["messages"].as_array().cloned().unwrap_or_default();
+                    // a child's card digest (tree.rs) rides the same upstream: answer it, never count it
+                    if msgs.iter().any(|m| m["content"].as_str().is_some_and(|c| c.starts_with(&crate::tree::DIGEST_SYSTEM[..40]))) {
+                        return Json(says("{}"));
+                    }
+                    // only the coordinator follows the script; a child or a lead answers plainly
+                    let door = msgs.iter().any(|m| m["role"] == "system" && m["content"].as_str().is_some_and(|c| c.contains("[agent: coordinator]")));
+                    if !door {
+                        let text = if msgs.iter().any(|m| m["content"].as_str().is_some_and(|c| c.contains("LEAD-CLAIM"))) { "I've sent the sub-session to verify it." } else { "child ok" };
+                        return Json(says(text));
+                    }
+                    let n = {
+                        let mut g = seen.lock().unwrap();
+                        g.push(msgs);
+                        g.len() - 1
+                    };
+                    let sc = script.lock().unwrap();
+                    Json(sc.get(n).or(sc.last()).cloned().unwrap_or_else(|| says("ok")))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        // the children are juniors pinned to this mock root: no test ever runs a harness CLI
+        let (adir, ps) = super::fallback_tests::agents("claim", r#"{"agent":{"junior":{"harness":"root","model":"glm-5.3-flash"}}}"#);
+        let _ = std::fs::remove_dir_all(&adir);
+        let (st, dir) = super::fallback_tests::fb_app(format!("http://{addr}"), ps, vec!["glm-5.3-flash".into()]);
+        Scripted { seen, script, st, dir }
+    }
+
+    impl Scripted {
+        fn set(&self, script: Vec<Value>) {
+            *self.script.lock().unwrap() = script;
+        }
+        /// MAIN, or a junior on this mock root (never a harness CLI)
+        fn session(&self, title: &str, role: &str, parent: Option<&str>) -> String {
+            let role = if role == "coordinator" { role } else { "junior" };
+            let info = new_session_on(&self.st, title, parent, Some(role), None, None, None);
+            assert!(info["engine"] == "root" || role == "coordinator", "test sessions run on the mock root: {info}");
+            info["id"].as_str().unwrap().to_string()
+        }
+        async fn turn(&self, sid: &str, text: &str) -> Value {
+            let turn = Turn { parts: vec![text_part(text)], modality: None, auto_turn: false, internal: false, origin: None, completes: None, from: None, digest_hint: None };
+            let Ok((_, _, done)) = submit(&self.st, sid, turn) else { panic!("submit refused") };
+            tokio::time::timeout(Duration::from_secs(10), done).await.expect("turn timed out").unwrap().expect("turn failed")
+        }
+        fn n(&self) -> usize {
+            self.seen.lock().unwrap().len()
+        }
+        /// the last user message upstream call `k` was sent
+        fn last_user(&self, k: usize) -> String {
+            let g = self.seen.lock().unwrap();
+            let m = g[k].iter().rev().find(|m| m["role"] == "user").cloned().unwrap_or_default();
+            match &m["content"] {
+                Value::String(s) => s.clone(),
+                Value::Array(ps) => ps.iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n"),
+                _ => String::new(),
+            }
+        }
+    }
+
+    /// 12-08 14:00/14:01 (MAIN msg_df7c5021…, msg_fe6a8792…): a session's report forwarded to MAIN
+    /// with `meta.from` and no `meta.auto` is a plain turn; MAIN answered it "(quiet)" and the
+    /// phone showed two "(quiet)" bubbles — only an AUTO turn's quiet reply was marked internal.
+    /// A whole-quiet reply is internal whatever it answers; a real answer to a report stays shown.
+    #[tokio::test]
+    async fn a_quiet_reply_to_a_forwarded_report_never_reaches_the_owner() {
+        let m = scripted().await;
+        let main = m.session("[MAIN]", "coordinator", None);
+        let report = |text: &str| {
+            let from = json!({ "session": "ses_4b7ea812df3948eaa4ee8d61a1170ae6", "title": "fix main 13:13:36" });
+            let turn = Turn { parts: vec![text_part(text)], modality: None, auto_turn: false, internal: false, origin: None, completes: None, from: Some(from), digest_hint: None };
+            let Ok((user, _, done)) = submit(&m.st, &main, turn) else { panic!("submit refused") };
+            (user, done)
+        };
+        // the ids GET /session/<id>/message serves: the owner's transcript, or the full log
+        async fn shown(st: &AppState, id: &str, with_internal: bool) -> Vec<String> {
+            let q = if with_internal { HashMap::from([("internal".to_string(), "1".to_string())]) } else { HashMap::new() };
+            let r = list_messages(State(st.clone()), Path(id.to_string()), Query(q)).await;
+            let body = axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap();
+            let v: Value = serde_json::from_slice(&body).unwrap();
+            v.as_array().unwrap().iter().map(|x| x["info"]["id"].as_str().unwrap_or_default().to_string()).collect()
+        }
+        async fn wait(done: oneshot::Receiver<Result<Value, String>>) -> Value {
+            tokio::time::timeout(Duration::from_secs(10), done).await.expect("turn timed out").unwrap().expect("turn failed")
+        }
+
+        m.set(vec![says("(quiet)")]);
+        let (user, done) = report("[fix main 13:13:36 → MAIN] Done, test only. The test race is fixed and the integrator has it.");
+        assert!(user["info"]["meta"]["from"].is_object() && user["info"]["meta"]["auto"].is_null(), "a forwarded report, not an auto turn: {user}");
+        let quiet = wait(done).await;
+        assert_eq!(message_text(&quiet), "(quiet)");
+        let qid = quiet["info"]["id"].as_str().unwrap().to_string();
+        let stored = m.st.sessions.lock().unwrap()[&main].messages.iter().find(|x| x["info"]["id"] == qid.as_str()).cloned().unwrap();
+        assert_eq!(stored["info"]["meta"]["internal"], true, "the stored quiet reply is internal: {}", stored["info"]["meta"]);
+        assert!(stored["info"]["meta"]["autoReply"].is_null(), "not an auto reply: the owner fold keeps \"=> (quiet)\"");
+        assert!(stored["info"]["meta"]["engine"].is_string(), "the engine stamp stays: {}", stored["info"]["meta"]);
+        assert!(!shown(&m.st, &main, false).await.contains(&qid), "the owner's transcript has no (quiet) bubble");
+        assert!(shown(&m.st, &main, true).await.contains(&qid), "the full log (?internal=1) still lists it");
+
+        m.set(vec![says("Integrator holds fix-artifact-flood-429 at the gate; nothing for you yet.")]);
+        let (_, done) = report("[integrator \"Voice cursor release Dec-08\"] fix-artifact-flood-429 @ ba152c61: HELD at the gate, no deploy yet.");
+        let real = wait(done).await;
+        let rid = real["info"]["id"].as_str().unwrap().to_string();
+        assert!(real["info"]["meta"]["internal"].is_null(), "a real answer is not internal: {}", real["info"]["meta"]);
+        assert!(shown(&m.st, &main, false).await.contains(&rid), "a real answer to a report stays in the owner's transcript");
+        let _ = std::fs::remove_dir_all(&m.dir);
+    }
+
+    /// #4945, 12-07 22:29: the phantom "dispatched", twice — one retry, then the mark.
+    #[tokio::test]
+    async fn a_phantom_dispatch_is_retried_once_then_marked() {
+        let m = scripted().await;
+        m.set(vec![says(crate::claims::tests::PHANTOM_4945)]);
+        let main = m.session("[MAIN]", "coordinator", None);
+        let reply = m.turn(&main, "lead on vanta should also work on a vector animated page").await;
+        assert_eq!(m.n(), 2, "exactly one retry");
+        assert!(m.last_user(1).contains("no session_send or session_start went through"), "{}", m.last_user(1));
+        let text = message_text(&reply);
+        assert!(text.ends_with("(not sent yet)"), "{text}");
+        assert_eq!(text.matches("Second overnight lane dispatched").count(), 1, "the first try is not shown twice: {text}");
+        let _ = std::fs::remove_dir_all(&m.dir);
+    }
+
+    /// #4617 (12-06): the retry makes the call — the send goes through, and nothing is marked.
+    #[tokio::test]
+    async fn a_retry_that_makes_the_call_clears_the_claim() {
+        let m = scripted().await;
+        let main = m.session("[MAIN]", "coordinator", None);
+        let kid = m.session("Hub root on Mac", "build", Some(&main));
+        m.set(vec![
+            says(crate::claims::tests::PHANTOM_4617),
+            calls("session_send", json!({ "id": kid, "message": "deregister mac-studio" })),
+            says("→ **Hub root on Mac**: I've sent it — it deregisters mac-studio and reports back."),
+        ]);
+        let reply = m.turn(&main, "I added hub to tree").await;
+        assert!(m.n() >= 3, "claim, retry with the call, the reply");
+        assert!(m.last_user(1).contains("no session_send or session_start went through"));
+        let text = message_text(&reply);
+        assert!(!text.contains("(not sent yet)") && text.contains("I've sent it"), "{text}");
+        assert!(!text.contains("deregister it now while the approval pends"), "the unbacked first try is gone: {text}");
+        let sent = reply["parts"].as_array().unwrap().iter().any(|p| p["tool"] == "session_send" && p["state"]["output"].as_str().is_some_and(|o| o.starts_with("SENT")));
+        assert!(sent, "the send went through: {reply}");
+        let _ = std::fs::remove_dir_all(&m.dir);
+    }
+
+    /// A turn that really sent (#4621-shape) says so with no retry; a lead's claim is not checked
+    /// (the guard is the coordinator's); a reply with no claim is never retried.
+    #[tokio::test]
+    async fn a_backed_claim_and_other_roles_pass_untouched() {
+        let m = scripted().await;
+        let main = m.session("[MAIN]", "coordinator", None);
+        let kid = m.session("Vanta 3D build", "build", Some(&main));
+        m.set(vec![
+            calls("session_send", json!({ "id": kid, "message": "build the SVG page" })),
+            says("Second overnight lane dispatched → Vanta 3D build."),
+        ]);
+        let text = message_text(&m.turn(&main, "also a vector page").await);
+        assert_eq!(m.n(), 2, "no retry after a real send");
+        assert!(!text.contains("(not sent yet)"), "{text}");
+        let lead = m.session("Some junior", "junior", None);
+        let before = m.n();
+        let text = message_text(&m.turn(&lead, "LEAD-CLAIM go").await);
+        assert_eq!(m.n(), before, "another role's reply is not checked (no coordinator call)");
+        assert!(text.contains("I've sent the sub-session") && !text.contains("(not sent yet)"), "{text}");
+        m.set(vec![says("Board header declutter: done and verified, c629941b pushed.")]);
+        let before = m.n();
+        m.turn(&main, "status?").await;
+        assert_eq!(m.n(), before + 1, "no claim, no retry");
+        let _ = std::fs::remove_dir_all(&m.dir);
+    }
+
+    /// RW #5015: a link to an artifact that does not exist yet is retried once, then marked; a link
+    /// to one that exists, or to another root's, passes.
+    #[tokio::test]
+    async fn a_link_to_a_missing_artifact_is_checked() {
+        let m = scripted().await;
+        let main = m.session("[MAIN]", "coordinator", None);
+        m.set(vec![says("Here it is: /api/artifact/vanta-svg.html")]);
+        let text = message_text(&m.turn(&main, "where is the svg page?").await);
+        assert_eq!(m.n(), 2, "one retry");
+        assert!(m.last_user(1).contains("/api/artifact/vanta-svg.html, which does not exist"), "{}", m.last_user(1));
+        assert!(text.ends_with("(not published yet: vanta-svg.html)"), "{text}");
+        let arts = m.st.data_dir.join("artifacts");
+        std::fs::create_dir_all(&arts).unwrap();
+        std::fs::write(arts.join("vanta-svg.html"), "<p>v</p>").unwrap();
+        m.set(vec![says("Here it is: /api/artifact/vanta-svg.html and the lab's /api/artifact/x.html?root=lab&session=ses_1")]);
+        let before = m.n();
+        let text = message_text(&m.turn(&main, "and now?").await);
+        assert_eq!(m.n(), before + 1, "an existing file and another root's link pass");
+        assert!(!text.contains("not published"), "{text}");
+        let _ = std::fs::remove_dir_all(&m.dir);
+    }
+}

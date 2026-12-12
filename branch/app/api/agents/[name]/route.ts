@@ -1,7 +1,7 @@
 /** /api/agents/[name] → the brain's /agent/:name — GET the detail, PUT a
- *  partial edit (creates the agent when it is new), DELETE a custom one.
+ *  partial edit (creates the agent when it is new), DELETE one the brain calls removable.
  *  The brain's refusals (400 + one human sentence: bad name, model not
- *  served, the coordinator's locks, built-ins can't be deleted) come back
+ *  served, the coordinator's locks, the coordinator and build can't be removed) come back
  *  with their status — the editor says them where the user tapped. */
 import { NextResponse } from 'next/server';
 import { OC } from '@/lib/oc';

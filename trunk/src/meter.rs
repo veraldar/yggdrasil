@@ -361,7 +361,7 @@ pub fn dir_beside(state_file: &std::path::Path) -> Option<PathBuf> {
     Some(folder.join("..").join("obs"))
 }
 
-/// The release this binary runs from: `…/releases/<id>/bin/bifrost-net` → `<id>`, else the
+/// The release this binary runs from: `…/releases/<id>/bin/trunk` → `<id>`, else the
 /// crate version.
 pub fn release_id() -> String {
     std::env::current_exe()

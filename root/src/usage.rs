@@ -19,7 +19,7 @@
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
-    sync::{LazyLock, Mutex},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -35,6 +35,10 @@ pub const TTL_MS: u64 = 5 * 60_000;
 pub const OUT_BACKOFF_MS: u64 = 15 * 60_000;
 /// A failed read is not retried sooner than this.
 const FAIL_TTL_MS: u64 = 60_000;
+/// Numbers read this soon after a quota error was seen may predate it (a read in flight when the
+/// error came, a plan's counter catching up): they never overrule the error. Later numbers that
+/// show room do — the plan changed (an upgrade, an early reset).
+pub const OUT_SETTLE_MS: u64 = 60_000;
 
 pub const CLAUDE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
 
@@ -246,115 +250,139 @@ pub async fn fetch(http: &reqwest::Client, src: &Source) -> Result<Usage, String
 }
 
 #[derive(Default)]
-struct Cache {
+struct Entries {
     read: HashMap<String, Usage>,
     failed: HashMap<String, (u64, String)>,
     fetching: HashSet<String>,
-    /// a quota error a turn hit: until when, and its words
-    out: HashMap<String, (u64, String)>,
+    /// a quota error a turn hit: until when, its words, and when it was seen
+    out: HashMap<String, (u64, String, u64)>,
+    /// when a turn last went through on it (`mark_ok`)
+    ok: HashMap<String, u64>,
 }
 
-static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Mutex::default);
+/// What this brain knows of each engine's plan: the numbers read, the failed reads, the reads in
+/// flight, the quota errors its turns hit and when a turn last went through. One per brain
+/// (`AppState::usage`, shared by its clones) — not one per process: the unit tests run many
+/// brains in one process at once, and with one process-wide cache a good turn in one test
+/// (`mark_ok`) cleared the quota error another had just marked (12-05 gate flakes).
+#[derive(Default)]
+pub struct Cache(Mutex<Entries>);
 
 /// `TTL_MS`, or `YGG_USAGE_TTL_MS` (sims read again sooner).
 fn ttl() -> u64 {
     std::env::var("YGG_USAGE_TTL_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(TTL_MS)
 }
 
-fn fresh(key: &str, now: u64) -> bool {
-    let ttl = ttl();
-    let c = CACHE.lock().unwrap();
-    c.read.get(key).is_some_and(|u| now.saturating_sub(u.at) < ttl) || c.failed.get(key).is_some_and(|(at, _)| now.saturating_sub(*at) < FAIL_TTL_MS.min(ttl))
-}
-
-fn store(key: &str, r: Result<Usage, String>) {
-    let mut c = CACHE.lock().unwrap();
-    c.fetching.remove(key);
-    match r {
-        Ok(u) => {
-            c.failed.remove(key);
-            c.read.insert(key.to_string(), u);
-        }
-        Err(e) => {
-            c.failed.insert(key.to_string(), (now_ms(), e));
-        }
+impl Cache {
+    fn fresh(&self, key: &str, now: u64) -> bool {
+        let ttl = ttl();
+        let c = self.0.lock().unwrap();
+        c.read.get(key).is_some_and(|u| now.saturating_sub(u.at) < ttl) || c.failed.get(key).is_some_and(|(at, _)| now.saturating_sub(*at) < FAIL_TTL_MS.min(ttl))
     }
-}
 
-/// What the cache holds for `key` — never waits. A stale entry (or none) starts one read in the
-/// background, so the next turn has numbers. The last good numbers stay until replaced.
-pub fn peek(http: &reqwest::Client, key: &str, src: &Source) -> Option<Usage> {
-    let now = now_ms();
-    if *src != Source::None && !fresh(key, now) {
-        let start = CACHE.lock().unwrap().fetching.insert(key.to_string());
-        if start {
-            if let Ok(rt) = tokio::runtime::Handle::try_current() {
-                let (http, key, src) = (http.clone(), key.to_string(), src.clone());
-                rt.spawn(async move {
-                    let r = fetch(&http, &src).await;
-                    if let Err(e) = &r {
-                        eprintln!("usage: {key}: {e}");
-                    }
-                    store(&key, r);
-                });
-            } else {
-                CACHE.lock().unwrap().fetching.remove(key);
+    fn store(&self, key: &str, r: Result<Usage, String>) {
+        let mut c = self.0.lock().unwrap();
+        c.fetching.remove(key);
+        match r {
+            Ok(u) => {
+                c.failed.remove(key);
+                c.read.insert(key.to_string(), u);
+            }
+            Err(e) => {
+                c.failed.insert(key.to_string(), (now_ms(), e));
             }
         }
     }
-    CACHE.lock().unwrap().read.get(key).cloned()
-}
 
-/// Reads now when stale (GET /usage waits for it; turns never do).
-pub async fn read(http: &reqwest::Client, key: &str, src: &Source) -> Option<Usage> {
-    if *src != Source::None && !fresh(key, now_ms()) {
-        let r = fetch(http, src).await;
-        if let Err(e) = &r {
-            eprintln!("usage: {key}: {e}");
+    /// What the cache holds for `key` — never waits. A stale entry (or none) starts one read in the
+    /// background, so the next turn has numbers. The last good numbers stay until replaced.
+    pub fn peek(self: &Arc<Self>, http: &reqwest::Client, key: &str, src: &Source) -> Option<Usage> {
+        let now = now_ms();
+        if *src != Source::None && !self.fresh(key, now) {
+            let start = self.0.lock().unwrap().fetching.insert(key.to_string());
+            if start {
+                if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                    let (cache, http, key, src) = (self.clone(), http.clone(), key.to_string(), src.clone());
+                    rt.spawn(async move {
+                        let r = fetch(&http, &src).await;
+                        if let Err(e) = &r {
+                            eprintln!("usage: {key}: {e}");
+                        }
+                        cache.store(&key, r);
+                    });
+                } else {
+                    self.0.lock().unwrap().fetching.remove(key);
+                }
+            }
         }
-        store(key, r);
+        self.0.lock().unwrap().read.get(key).cloned()
     }
-    CACHE.lock().unwrap().read.get(key).cloned()
-}
 
-/// The last read failure for `key` (shown on GET /usage), if newer than the last good read.
-pub fn last_error(key: &str) -> Option<String> {
-    let c = CACHE.lock().unwrap();
-    let (at, e) = c.failed.get(key)?;
-    (c.read.get(key).is_none_or(|u| u.at < *at)).then(|| e.clone())
-}
-
-/// The spec's view: the engine's fullest window — (pct, resets_at) — from the cache.
-#[allow(dead_code)]
-pub fn usage_pct(key: &str) -> Option<(u8, Option<u64>)> {
-    let u = CACHE.lock().unwrap().read.get(key).cloned()?;
-    u.binding(None).map(|(p, r, _)| (p, r))
-}
-
-/// A turn on `key` hit a hard quota: skip it until `until` (else the binding window's reset when
-/// the numbers say it is full, else `OUT_BACKOFF_MS`); the numbers are read again soon.
-pub fn mark_out(key: &str, until: Option<u64>, why: &str) {
-    let now = now_ms();
-    let mut c = CACHE.lock().unwrap();
-    let from_numbers = c.read.get(key).and_then(|u| u.binding(None)).filter(|(p, _, _)| *p >= HIGH).and_then(|(_, r, _)| r);
-    let until = until.or(from_numbers).filter(|t| *t > now).unwrap_or(now + OUT_BACKOFF_MS);
-    c.out.insert(key.to_string(), (until, why.chars().take(200).collect()));
-    // the numbers that let it run are old news now
-    if let Some(u) = c.read.get_mut(key) {
-        u.at = 0;
+    /// Reads now when stale (GET /usage waits for it; turns never do).
+    pub async fn read(&self, http: &reqwest::Client, key: &str, src: &Source) -> Option<Usage> {
+        if *src != Source::None && !self.fresh(key, now_ms()) {
+            let r = fetch(http, src).await;
+            if let Err(e) = &r {
+                eprintln!("usage: {key}: {e}");
+            }
+            self.store(key, r);
+        }
+        self.0.lock().unwrap().read.get(key).cloned()
     }
-    c.failed.remove(key);
-}
 
-/// A turn on `key` went through: whatever error was seen is over.
-pub fn mark_ok(key: &str) {
-    CACHE.lock().unwrap().out.remove(key);
-}
+    /// The last read failure for `key` (shown on GET /usage), if newer than the last good read.
+    pub fn last_error(&self, key: &str) -> Option<String> {
+        let c = self.0.lock().unwrap();
+        let (at, e) = c.failed.get(key)?;
+        (c.read.get(key).is_none_or(|u| u.at < *at)).then(|| e.clone())
+    }
 
-pub fn out_until(key: &str) -> Option<(u64, String)> {
-    let now = now_ms();
-    let c = CACHE.lock().unwrap();
-    c.out.get(key).filter(|(t, _)| *t > now).cloned()
+    /// The spec's view: the engine's fullest window — (pct, resets_at) — from the cache.
+    #[allow(dead_code)]
+    pub fn usage_pct(&self, key: &str) -> Option<(u8, Option<u64>)> {
+        let u = self.0.lock().unwrap().read.get(key).cloned()?;
+        u.binding(None).map(|(p, r, _)| (p, r))
+    }
+
+    /// A turn on `key` hit a hard quota: skip it until `until` (else the binding window's reset when
+    /// the numbers say it is full, else `OUT_BACKOFF_MS`) — unless numbers read after it say there is
+    /// room again (`judge`); the numbers are read again soon.
+    pub fn mark_out(&self, key: &str, until: Option<u64>, why: &str) {
+        let now = now_ms();
+        let mut c = self.0.lock().unwrap();
+        let from_numbers = c.read.get(key).and_then(|u| u.binding(None)).filter(|(p, _, _)| *p >= HIGH).and_then(|(_, r, _)| r);
+        let until = until.or(from_numbers).filter(|t| *t > now).unwrap_or(now + OUT_BACKOFF_MS);
+        c.out.insert(key.to_string(), (until, why.chars().take(200).collect(), now));
+        // the numbers that let it run are old news now
+        if let Some(u) = c.read.get_mut(key) {
+            u.at = 0;
+        }
+        c.failed.remove(key);
+    }
+
+    /// A turn on `key` went through: whatever error was seen is over.
+    pub fn mark_ok(&self, key: &str) {
+        let mut c = self.0.lock().unwrap();
+        c.out.remove(key);
+        c.ok.insert(key.to_string(), now_ms());
+    }
+
+    /// Evidence newer than `since` (ms) that `key` runs again for `model`: a turn went through on it
+    /// since, or numbers read well after it (`OUT_SETTLE_MS`) show room (below `HIGH`). No record
+    /// either way — a restart emptied the cache, an engine with no numbers — is no evidence. (Whether
+    /// it is out NOW is `avail`'s to say; a held turn needs both.)
+    pub fn back_since(&self, key: &str, since: u64, model: Option<&str>) -> bool {
+        let c = self.0.lock().unwrap();
+        c.ok.get(key).is_some_and(|t| *t > since)
+            || c.read.get(key).map(Usage::live).is_some_and(|u| u.at > since.saturating_add(OUT_SETTLE_MS) && u.binding(model).is_some_and(|(p, _, _)| p < HIGH))
+    }
+
+    /// The quota error seen on `key` that has not reset: (until, its words, seen at).
+    pub fn out_until(&self, key: &str) -> Option<(u64, String, u64)> {
+        let now = now_ms();
+        let c = self.0.lock().unwrap();
+        c.out.get(key).filter(|(t, _, _)| *t > now).cloned()
+    }
 }
 
 /// What the walk sees for one engine + model.
@@ -375,6 +403,11 @@ impl Avail {
 
     pub fn out(&self) -> bool {
         matches!(self, Avail::Out { .. })
+    }
+
+    /// Out because a turn really hit a quota error (not merely a window the numbers show full).
+    pub fn from_error(&self) -> bool {
+        matches!(self, Avail::Out { why, .. } if why.starts_with("hit its limit"))
     }
 
     /// `92% of the 5-hour window, resets 23:30` — one plain clause.
@@ -406,9 +439,23 @@ pub fn short_time(t: u64) -> String {
     }
 }
 
-/// Pure: what `usage` + a seen error mean for `model`.
-pub fn judge(usage: Option<&Usage>, out: Option<(u64, String)>, model: Option<&str>) -> Avail {
-    if let Some((until, why)) = out {
+/// Numbers read well after a quota error was seen (`OUT_SETTLE_MS`) whose binding window for
+/// `model` is below `HIGH`: the plan has room again (12-04: claude "out until 22:40" kept every
+/// claude session held after the owner upgraded the plan and the numbers said 3%). Older, lagging,
+/// high or full numbers — or none — leave the error standing.
+fn numbers_overrule(u: &Usage, seen_at: u64, model: Option<&str>) -> Option<u8> {
+    if u.at <= seen_at.saturating_add(OUT_SETTLE_MS) {
+        return None;
+    }
+    u.binding(model).map(|(p, _, _)| p).filter(|p| *p < HIGH)
+}
+
+/// Pure: what `usage` + a seen error (until, words, seen at) mean for `model`.
+pub fn judge(usage: Option<&Usage>, out: Option<(u64, String, u64)>, model: Option<&str>) -> Avail {
+    if let Some((until, why, seen_at)) = out {
+        if let Some(p) = usage.and_then(|u| numbers_overrule(u, seen_at, model)) {
+            return Avail::Clear(Some(p));
+        }
         return Avail::Out { why: format!("hit its limit ({})", why.trim()), resets_at: Some(until) };
     }
     match usage.and_then(|u| u.binding(model)) {
@@ -419,48 +466,68 @@ pub fn judge(usage: Option<&Usage>, out: Option<(u64, String)>, model: Option<&s
     }
 }
 
-/// The cache-backed verdict for `key` (starts a background read when stale).
-pub fn avail(http: &reqwest::Client, key: &str, src: &Source, model: Option<&str>) -> Avail {
-    let u = peek(http, key, src).map(|u| u.live());
-    judge(u.as_ref(), out_until(key), model)
-}
+impl Cache {
+    /// The cache-backed verdict for `key` (starts a background read when stale).
+    pub fn avail(self: &Arc<Self>, http: &reqwest::Client, key: &str, src: &Source, model: Option<&str>) -> Avail {
+        let u = self.peek(http, key, src).map(|u| u.live());
+        judge(u.as_ref(), self.out_until(key), model)
+    }
 
-/// One engine's row on GET /usage.
-pub fn row(key: &str, src: &Source, u: Option<&Usage>) -> Value {
-    let mut v = json!({ "source": src.name(), "pct": Value::Null, "resets_at": Value::Null });
-    if let Some(u) = u {
-        if let Some((p, r, label)) = u.binding(None) {
-            v["pct"] = json!(p);
-            v["resets_at"] = json!(r);
-            v["window"] = json!(label);
+    /// One engine's row on GET /usage.
+    pub fn row(&self, key: &str, src: &Source, u: Option<&Usage>) -> Value {
+        let mut v = json!({ "source": src.name(), "pct": Value::Null, "resets_at": Value::Null });
+        if let Some(u) = u {
+            if let Some((p, r, label)) = u.binding(None) {
+                v["pct"] = json!(p);
+                v["resets_at"] = json!(r);
+                v["window"] = json!(label);
+            }
+            v["windows"] = json!(u.windows.iter().map(|w| json!({ "label": w.label, "pct": w.pct, "resets_at": w.resets_at, "model": w.model })).collect::<Vec<_>>());
+            v["checked_at"] = json!(u.at);
         }
-        v["windows"] = json!(u.windows.iter().map(|w| json!({ "label": w.label, "pct": w.pct, "resets_at": w.resets_at, "model": w.model })).collect::<Vec<_>>());
-        v["checked_at"] = json!(u.at);
+        if let Some((until, why, seen_at)) = self.out_until(key) {
+            v["out"] = json!({ "until": until, "why": why, "seen_at": seen_at });
+            // newer numbers with room: the walk tries it again (judge)
+            if u.is_some_and(|u| numbers_overrule(&u.live(), seen_at, None).is_some()) {
+                v["out"]["overruled"] = json!(true);
+            }
+        }
+        if let Some(e) = self.last_error(key) {
+            v["error"] = json!(e);
+        }
+        v
     }
-    if let Some((until, why)) = out_until(key) {
-        v["out"] = json!({ "until": until, "why": why });
-    }
-    if let Some(e) = last_error(key) {
-        v["error"] = json!(e);
-    }
-    v
 }
 
 #[cfg(test)]
-pub fn set_for_test(key: &str, windows: Vec<Window>) {
-    let mut c = CACHE.lock().unwrap();
-    c.read.insert(key.to_string(), Usage { windows, source: "test", at: now_ms() });
-    c.failed.remove(key);
-    c.out.remove(key);
-}
+impl Cache {
+    pub fn set_for_test(&self, key: &str, windows: Vec<Window>) {
+        let mut c = self.0.lock().unwrap();
+        c.read.insert(key.to_string(), Usage { windows, source: "test", at: now_ms() });
+        c.failed.remove(key);
+        c.out.remove(key);
+    }
 
-#[cfg(test)]
-pub fn clear_for_test(key: &str) {
-    let mut c = CACHE.lock().unwrap();
-    c.read.remove(key);
-    c.failed.remove(key);
-    c.out.remove(key);
-    c.fetching.remove(key);
+    /// Numbers read at `at`, leaving a seen quota error in place.
+    pub fn read_for_test(&self, key: &str, windows: Vec<Window>, at: u64) {
+        let mut c = self.0.lock().unwrap();
+        c.read.insert(key.to_string(), Usage { windows, source: "test", at });
+        c.failed.remove(key);
+    }
+
+    pub fn clear_for_test(&self, key: &str) {
+        let mut c = self.0.lock().unwrap();
+        c.read.remove(key);
+        c.failed.remove(key);
+        c.out.remove(key);
+        c.ok.remove(key);
+        c.fetching.remove(key);
+    }
+
+    /// What `peek` holds for `key` (no read started).
+    pub fn held_for_test(&self, key: &str) -> Option<Usage> {
+        self.0.lock().unwrap().read.get(key).cloned()
+    }
 }
 
 #[cfg(test)]
@@ -528,8 +595,80 @@ mod tests {
         assert!(matches!(judge(Some(&w(90)), None, None), Avail::High { pct: 90, .. }));
         assert!(judge(Some(&w(100)), None, None).out());
         assert_eq!(judge(None, None, None), Avail::Clear(None), "no numbers = it gets its try");
-        assert!(judge(Some(&w(10)), Some((9, "5-hour limit".into())), None).out(), "a seen quota error wins over old numbers");
+        assert!(judge(Some(&w(10)), Some((9, "5-hour limit".into(), 1)), None).out(), "a seen quota error wins over old numbers");
         assert!(Avail::Clear(None).clears() && !judge(Some(&w(95)), None, None).clears());
+    }
+
+    /// 12-04: claude hit its 5-hour limit ("out until 22:40"), the owner upgraded the plan, the
+    /// numbers said 3% — and the walk kept skipping claude until 22:40 on the old error.
+    #[test]
+    fn newer_numbers_with_room_overrule_a_seen_quota_error() {
+        let seen = 1_000_000;
+        let err = || Some((seen + 3_600_000, "You've hit your 5-hour limit".to_string(), seen));
+        let at = |at: u64, p: u8| Usage { windows: vec![Window { label: "5-hour".into(), pct: p, resets_at: None, model: None }], source: "t", at };
+        let later = seen + OUT_SETTLE_MS + 1;
+        // (1) stale entry + fresh numbers with room -> the numbers win
+        assert_eq!(judge(Some(&at(later, 3)), err(), None), Avail::Clear(Some(3)));
+        assert_eq!(judge(Some(&at(later, 89)), err(), Some("claude-opus-5-5")), Avail::Clear(Some(89)));
+        // (2) the error stands: numbers older than it, read right after it, high or full
+        for (u, why) in [
+            (at(seen - 1, 3), "numbers older than the error"),
+            (at(0, 3), "numbers mark_out made old"),
+            (at(seen, 3), "read the same instant"),
+            (at(seen + OUT_SETTLE_MS, 3), "read right after it (may predate it)"),
+            (at(later, HIGH), "high"),
+            (at(later, 100), "full"),
+        ] {
+            let a = judge(Some(&u), err(), None);
+            assert!(a.out() && a.from_error(), "{why}: {a:?}");
+            assert_eq!(a.resets_at(), Some(seen + 3_600_000), "{why}: the error's reset");
+            assert!(a.say().starts_with("hit its limit (You've hit your 5-hour limit)"), "{why}: {}", a.say());
+        }
+        // (3) no numbers, or none for this model -> Out as before
+        assert!(judge(None, err(), None).from_error());
+        assert!(judge(Some(&Usage { windows: vec![], source: "t", at: later }), err(), None).from_error());
+        // a week scoped to one model: full for that model, room for the others
+        let fable = Usage { windows: vec![
+            Window { label: "5-hour".into(), pct: 3, resets_at: None, model: None },
+            Window { label: "week (fable)".into(), pct: 100, resets_at: None, model: Some("fable".into()) },
+        ], source: "t", at: later };
+        assert!(judge(Some(&fable), err(), Some("claude-fable-5-2")).from_error());
+        assert_eq!(judge(Some(&fable), err(), Some("claude-opus-5-5")), Avail::Clear(Some(3)));
+    }
+
+    /// The same through the cache: `mark_out` stamps when the error was seen, the walk's `avail`
+    /// and GET /usage's row follow the numbers read after it.
+    #[test]
+    fn cache_numbers_after_a_quota_error() {
+        let c = Arc::new(Cache::default());
+        let k = "test-out-overruled";
+        c.clear_for_test(k);
+        let http = reqwest::Client::new();
+        let win = |p: u8| vec![Window { label: "5-hour".into(), pct: p, resets_at: Some(now_ms() + 3 * 3_600_000), model: None }];
+        c.read_for_test(k, win(100), now_ms());
+        c.mark_out(k, Some(now_ms() + 3_600_000), "You've hit your 5-hour limit");
+        let (_, _, seen) = c.out_until(k).unwrap();
+        assert!(c.avail(&http, k, &Source::None, Some("claude-opus-5-5")).from_error(), "the numbers it ran on are old news");
+        // a read in flight when the error came: still out
+        c.read_for_test(k, win(3), seen + 2_000);
+        assert!(c.avail(&http, k, &Source::None, Some("claude-opus-5-5")).from_error());
+        let u = c.held_for_test(k);
+        let r = c.row(k, &Source::None, u.as_ref());
+        assert_eq!((r["out"]["seen_at"].as_u64(), r["out"].get("overruled")), (Some(seen), None), "{r}");
+        // still full a minute later: still out
+        c.read_for_test(k, win(100), seen + OUT_SETTLE_MS + 1);
+        assert!(c.avail(&http, k, &Source::None, Some("claude-opus-5-5")).from_error());
+        // the plan was upgraded: 3% a minute later -> it gets its try again
+        c.read_for_test(k, win(3), seen + OUT_SETTLE_MS + 1);
+        assert_eq!(c.avail(&http, k, &Source::None, Some("claude-opus-5-5")), Avail::Clear(Some(3)));
+        let u = c.held_for_test(k);
+        let r = c.row(k, &Source::None, u.as_ref());
+        assert_eq!(r["out"]["why"], "You've hit your 5-hour limit", "the out row keeps its shape: {r}");
+        assert_eq!(r["out"]["overruled"], true, "{r}");
+        // the next error re-arms it
+        c.mark_out(k, None, "You've hit your 5-hour limit");
+        assert!(c.avail(&http, k, &Source::None, Some("claude-opus-5-5")).from_error());
+        c.clear_for_test(k);
     }
 
     #[test]
@@ -542,18 +681,45 @@ mod tests {
 
     #[test]
     fn mark_out_then_ok() {
+        let c = Arc::new(Cache::default());
         let k = "test-mark-out";
-        clear_for_test(k);
-        mark_out(k, None, "You've hit your 5-hour limit");
-        let (until, why) = out_until(k).unwrap();
+        c.clear_for_test(k);
+        c.mark_out(k, None, "You've hit your 5-hour limit");
+        let (until, why, seen_at) = c.out_until(k).unwrap();
         assert!(until > now_ms() + OUT_BACKOFF_MS - 5_000 && why.contains("5-hour"));
+        assert!(seen_at <= now_ms() && seen_at + 5_000 > now_ms(), "stamped when it was seen");
         // numbers that say full give the reset instead of the backoff
-        set_for_test(k, vec![Window { label: "5-hour".into(), pct: 100, resets_at: Some(now_ms() + 3_600_000 * 3), model: None }]);
-        mark_out(k, None, "limit");
-        assert!(out_until(k).unwrap().0 > now_ms() + 3_600_000 * 2);
-        mark_ok(k);
-        assert!(out_until(k).is_none());
-        clear_for_test(k);
+        c.set_for_test(k, vec![Window { label: "5-hour".into(), pct: 100, resets_at: Some(now_ms() + 3_600_000 * 3), model: None }]);
+        c.mark_out(k, None, "limit");
+        assert!(c.out_until(k).unwrap().0 > now_ms() + 3_600_000 * 2);
+        c.mark_ok(k);
+        assert!(c.out_until(k).is_none());
+        c.clear_for_test(k);
+    }
+
+    /// What ends a held turn early: evidence newer than the hold, never the mere absence of a record.
+    #[test]
+    fn back_since_needs_evidence_newer_than_the_hold() {
+        let c = Arc::new(Cache::default());
+        let k = "test-back-since";
+        c.clear_for_test(k);
+        let since = now_ms();
+        let win = |p: u8| vec![Window { label: "5-hour".into(), pct: p, resets_at: None, model: None }];
+        assert!(!c.back_since(k, since, None), "no record (a restart, an engine with no numbers) is no evidence");
+        c.read_for_test(k, win(3), since + 2_000);
+        assert!(!c.back_since(k, since, None), "read right after the hold: may predate it");
+        c.read_for_test(k, win(95), since + OUT_SETTLE_MS + 1);
+        assert!(!c.back_since(k, since, None), "high");
+        c.read_for_test(k, win(3), since - 1);
+        assert!(!c.back_since(k, since, None), "older than the hold");
+        c.read_for_test(k, win(3), since + OUT_SETTLE_MS + 1);
+        assert!(c.back_since(k, since, None), "newer numbers with room");
+        assert!(!c.back_since(k, since + OUT_SETTLE_MS + 1, None), "...but not newer than a later hold");
+        // a turn that went through since
+        c.clear_for_test(k);
+        c.mark_ok(k);
+        assert!(c.back_since(k, since.saturating_sub(1), None) && !c.back_since(k, now_ms() + 1, None));
+        c.clear_for_test(k);
     }
 
     /// The real HTTP calls against a local stand-in: the token and the key go where they should.
@@ -598,17 +764,17 @@ mod tests {
         assert!(fetch(&http, &Source::Claude { url: format!("http://{addr}/api/oauth/usage"), creds: dir.join("missing") }).await.is_err());
 
         // the cache: a read fills it, a peek within the TTL never calls again
-        let k = "test-read-cache";
-        clear_for_test(k);
+        let (c, k) = (Arc::new(Cache::default()), "test-read-cache");
+        c.clear_for_test(k);
         std::fs::write(&creds, json!({ "claudeAiOauth": { "accessToken": "tok-123" } }).to_string()).unwrap();
         let src = Source::Claude { url: format!("http://{addr}/api/oauth/usage"), creds };
         let n0 = seen.lock().unwrap().len();
-        assert_eq!(read(&http, k, &src).await.unwrap().binding(None).unwrap().0, 95);
-        assert_eq!(usage_pct(k).map(|x| x.0), Some(95));
-        assert!(matches!(avail(&http, k, &src, None), Avail::High { pct: 95, .. }));
-        let _ = read(&http, k, &src).await;
+        assert_eq!(c.read(&http, k, &src).await.unwrap().binding(None).unwrap().0, 95);
+        assert_eq!(c.usage_pct(k).map(|x| x.0), Some(95));
+        assert!(matches!(c.avail(&http, k, &src, None), Avail::High { pct: 95, .. }));
+        let _ = c.read(&http, k, &src).await;
         assert_eq!(seen.lock().unwrap().len(), n0 + 1, "one call per TTL");
-        clear_for_test(k);
+        c.clear_for_test(k);
         srv.abort();
         let _ = std::fs::remove_dir_all(&dir);
     }

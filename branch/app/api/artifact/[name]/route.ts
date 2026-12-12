@@ -11,8 +11,10 @@ import { NextResponse } from 'next/server';
 import { readFile, stat } from 'fs/promises';
 import path from 'path';
 import { isCompressibleType, maybeGzip } from '@/lib/artifact-gzip';
+import { bytesWithRoot, linksRoot } from '@/lib/artifact-root-links';
 import { ARTIFACT_TYPES, resolveArtifact, safeArtifactName } from '@/lib/artifacts';
 import { ROOT_RE } from '@/lib/file-ref';
+import { SEALED_PERMISSIONS, envelopeCsp, envelopeHtml, isLiveName, sealedCsp } from '@/lib/live-artifact';
 import { ocFetch, ocRaw } from '@/lib/oc';
 import { renderMdPage } from '@/lib/render-md';
 
@@ -71,7 +73,25 @@ async function serve(
     dest === 'document' ||
     (dest !== 'iframe' && (!dest || dest === 'empty') && accept.includes('text/html'));
   const html = type.startsWith('text/html');
+  const svg = type.startsWith('image/svg+xml');
   const md = type.startsWith('text/markdown');
+  const sealedFlag = new URL(req.url).searchParams.get('sealed') === '1';
+  // a sealed live page (<name>.live.html): top-level loads get the app's envelope that frames it
+  // (an explicit document load always; an ambiguous one unless it IS the frame, ?sealed=1)
+  if (html && isLiveName(name) && (dest === 'document' || (doc && !sealedFlag))) {
+    return new Response(envelopeHtml(name, new URL(req.url).search), {
+      headers: {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+        'X-Artifact-Source': source,
+        'Content-Security-Policy': envelopeCsp(
+          name,
+          req.headers.get('x-forwarded-host') || req.headers.get('host')
+        ),
+      },
+    });
+  }
   if (md && doc) {
     try {
       const rendered = new TextEncoder().encode(
@@ -87,6 +107,7 @@ async function serve(
           'X-Artifact-Source': source,
           // no scripts, origin stays so embedded media rides the SW's pinned channel
           'Content-Security-Policy': 'sandbox allow-same-origin',
+          'X-Content-Type-Options': 'nosniff',
         },
         tag ? `${name}:${tag}:md-doc` : undefined
       );
@@ -119,21 +140,64 @@ async function serve(
       {
         'Content-Type': 'text/html; charset=utf-8',
         'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
       },
       tag ? `${name}:${tag}:txt-doc` : undefined
     );
   }
+  // a sealed page's seal is built from its own text (lib/live-artifact: its inline scripts' hashes)
+  const live = html && isLiveName(name);
+  const liveBytes = live ? await bytes() : null;
   const headers: Record<string, string> = {
     'Content-Type': type,
     // long enough to cache during a chat, short enough to pick up rewrites
     'Cache-Control': 'no-store',
     'X-Artifact-Source': source,
-    // an html page opened on its own (gallery tap, new tab) renders
+    // an html page opened on its own (gallery tap, new tab) — and any svg — renders
     // as sandboxed as the chat's frames (allow-same-origin, no allow-scripts):
     // no scripts, and the origin stays so its media rides the SW's pinned channel
-    ...(html && doc ? { 'Content-Security-Policy': 'sandbox allow-same-origin' } : {}),
+    // (without it a text/plain .js artifact would run as a classic script: review F2)
+    'X-Content-Type-Options': 'nosniff',
+    ...(liveBytes
+      ? // the seal, on every response for the file — frame, fetch or direct (see lib/live-artifact.ts)
+        {
+          'Content-Security-Policy': sealedCsp(Buffer.from(liveBytes).toString('utf-8')),
+          'Permissions-Policy': SEALED_PERMISSIONS,
+        }
+      : (html && doc) || svg
+        ? { 'Content-Security-Policy': 'sandbox allow-same-origin' }
+        : {}),
   };
-  if (stream) {
+  // media: iOS Safari's <video>/<audio> probes with `Range: bytes=0-1` and refuses to play
+  // anything that is not a 206 with Content-Range — answer ranges for audio/video
+  if (!liveBytes && (type.startsWith('video/') || type.startsWith('audio/'))) {
+    const all = await bytes();
+    const size = all.byteLength;
+    headers['Accept-Ranges'] = 'bytes';
+    const m = /^bytes=(\d*)-(\d*)$/.exec((req.headers.get('range') || '').trim());
+    if (m && (m[1] || m[2])) {
+      const start = m[1] ? Number(m[1]) : Math.max(0, size - Number(m[2]));
+      const end = m[1] && m[2] ? Math.min(Number(m[2]), size - 1) : size - 1;
+      if (start >= size || start > end) {
+        return new Response(null, {
+          status: 416,
+          headers: { ...headers, 'Content-Range': `bytes */${size}` },
+        });
+      }
+      const part = all.slice(start, end + 1);
+      return new Response(new Uint8Array(part).buffer as ArrayBuffer, {
+        status: 206,
+        headers: {
+          ...headers,
+          'Content-Range': `bytes ${start}-${end}/${size}`,
+          'Content-Length': String(part.byteLength),
+        },
+      });
+    }
+    headers['Content-Length'] = String(size);
+    return new Response(new Uint8Array(all).buffer as ArrayBuffer, { headers });
+  }
+  if (stream && !liveBytes) {
     return new Response(stream(), { headers });
   }
   return await respondCompressed(
@@ -167,14 +231,17 @@ async function remote(req: Request, name: string, type: string, root: string, se
   }
   if (!r.ok || !r.body) return notFound();
   const body = r.body as unknown as ReadableStream<Uint8Array>;
-  return serve(
-    req,
-    name,
-    type,
-    async () => new Uint8Array(await r.arrayBuffer()),
-    () => body,
-    root
-  );
+  // a page from that root: its links to its own files carry the root (lib/artifact-root-links),
+  // so it is read whole; the body is read once, however often serve() asks for the bytes
+  const pageLinks = linksRoot(type);
+  let read: Promise<Uint8Array> | null = null;
+  const bytes = () =>
+    (read ??= r
+      .arrayBuffer()
+      .then((b) =>
+        pageLinks ? bytesWithRoot(new Uint8Array(b), root, session) : new Uint8Array(b)
+      ));
+  return serve(req, name, type, bytes, pageLinks ? null : () => body, root);
 }
 
 export async function GET(req: Request, ctx: { params: Promise<{ name: string }> }) {

@@ -21,8 +21,8 @@ while [ $# -gt 0 ]; do
 done
 [ -x "$BRAIN" ] || { echo "no brain binary at $BRAIN (cargo build --release in root/, or --brain-bin)" >&2; exit 1; }
 # the node's two builds, where join.sh looks in a checkout (without them it would fetch the published release's)
-for b in "$REPO/trunk/target/release/bifrost-net" "$REPO/trunk/target/root/release/bifrost-net"; do
-  [ -x "$b" ] || { echo "no bifrost-net at $b — in trunk/: cargo build --release, and
+for b in "$REPO/trunk/target/release/trunk" "$REPO/trunk/target/root/release/trunk"; do
+  [ -x "$b" ] || { echo "no trunk at $b — in trunk/: cargo build --release, and
   cargo build --release --no-default-features --target-dir target/root" >&2; exit 1; }
 done
 BRAIN=$(cd "$(dirname "$BRAIN")" && pwd)/$(basename "$BRAIN")
@@ -31,7 +31,7 @@ for f in "$HERE/join.sh" "$HERE/join-test.sh" "$REPO/win/wsl-bootstrap.sh"; do b
 if [ -z "$IMAGE" ]; then
   exec python3 "$HERE/join-test.py" --brain-bin "$BRAIN"
 fi
-# RUNTIME = what join.sh needs on a minimal Ubuntu (libopus0: the full bifrost-net links it; curl + openssh-client:
+# RUNTIME = what join.sh needs on a minimal Ubuntu (libopus0: the full trunk links it; curl + openssh-client:
 # the signed release is fetched and its signature checked), WSL = + what win/wsl-bootstrap.sh needs (nothing more:
 # perl-base and util-linux's setsid are in every Ubuntu); TEST = the referee's own tools
 RUNTIME="python3 ca-certificates libopus0 curl openssh-client" WSL="" TEST="openssl zbar-tools"

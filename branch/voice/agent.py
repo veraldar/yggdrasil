@@ -5,7 +5,9 @@ import json
 import os
 import re
 import time
-from typing import AsyncIterable
+import unicodedata
+import uuid
+from typing import AsyncIterable, Awaitable, Callable
 
 import httpx
 import logging
@@ -48,7 +50,14 @@ INSTRUCTIONS = (
 # strips `[ctx: …]` from every rendered surface (pwa lib/oc-transcript.ts).
 CTX_TAG = (
     "\n\n[ctx: mode=hands-free; the user is talking, the reply will be read "
-    "aloud — keep it short, conversational, spoken-style]"
+    "aloud — keep it short, conversational, spoken-style; after the words, plan how the reply "
+    "is meant (it may differ from the words, as in sarcasm) in one <feel> block that is never shown or "
+    "spoken: its first line is the feeling the reply starts with; then one line per change: words copied "
+    "exactly from YOUR reply where the feeling changes, in quotes, then the new feeling, optionally a stance. "
+    "A feeling is one of calm, curious, focused, determined, frustrated, proud, happy — never another word; "
+    "a stance is sincere (the default), sarcastic or deadpan. For the reply \"All green. But the deploy "
+    "failed, so I'll fix it tonight.\" the block is "
+    '<feel>\ncalm\n"But the deploy failed": frustrated\n"I\'ll fix it tonight": determined\n</feel>]'
 )
 
 def _norm_words(text: str) -> str:
@@ -67,6 +76,8 @@ VOICE_COMMANDS = {
         "slower": ["slower", "go slower", "slow down", "moins vite", "ralentis"],
         "pause": ["pause", "hold on", "wait"],
         "resume": ["continue", "resume", "go on", "play", "reprends", "continue s'il te plaît"],
+        # the phone's capped backlog (MAIN 11-30): "N older replies skipped — say 'catch up'"
+        "catchup": ["catch up", "catch me up", "rattrape moi"],
     }.items()
     for w in words
 }
@@ -75,7 +86,7 @@ VOICE_COMMANDS = {
 # politeness around a command ("okay stop", "faster please") is still just the command
 FILLER = {"please", "now", "ok", "okay", "thanks", "merci", "so", "and", "um", "uh"}
 # words that end too many ordinary sentences to count as a command at the END of longer speech
-AMBIGUOUS = {_norm_words(w) for w in ("quiet", "enough", "silence", "wait", "hold on", "play", "continue", "go on")}
+AMBIGUOUS = {_norm_words(w) for w in ("quiet", "enough", "silence", "wait", "hold on", "play", "continue", "go on", "catch up")}
 
 
 def command_of(text: str, speaking: bool = False) -> str | None:
@@ -103,6 +114,317 @@ def strip_commands(text: str) -> str:
     merged an earlier command into the turn buffer)."""
     parts = re.split(r"(?<=[.!?])\s+", text)
     return " ".join(p for p in parts if command_of(p) is None).strip()
+
+
+# ---- "switch to ‹root›" (root switch by voice, slice 1, spec S1b): a whole utterance ‹verb› ‹name›
+# moves the phone's chat to that root's MAIN. The name is matched by sound against home's LIVE root
+# list (GET /root); a name that is no root is no command — the words stay ordinary speech.
+def _fold(text: str) -> str:
+    """lowercase, accents off ("passe à" → "passe a"), every non-letter a space ("thor's" → "thor s")."""
+    t = "".join(c for c in unicodedata.normalize("NFKD", text.lower()) if not unicodedata.combining(c))
+    return " ".join(re.sub(r"[^a-z0-9一-鿿]+", " ", t).split())
+
+
+_SWITCH_VERBS_EN = ["switch to", "switch over to", "switch back to", "talk to", "go to", "go back to", "go over to",
+                    "back to", "take me to", "take me back to", "bring me to", "bring me back to", "move to",
+                    "jump to", "change to", "come back to", "get back to",
+                    # owner 12-09 15:39 "Can you switch me to the hub?" (went to loki as text)
+                    "switch me to", "switch me back to", "switch me over to", "switch us to", "move me to",
+                    "send me to", "send me back to", "put me on", "put me back on", "take us to", "connect me to",
+                    "get me to", "get me back to"]
+_SWITCH_VERBS_FR = ["passe à", "passe sur", "va sur", "bascule sur", "bascule vers", "parle à", "retour à", "retourne sur", "reviens sur", "reviens à", "ramène moi sur", "ramène moi à",
+                    "mets moi sur", "remets moi sur", "envoie moi sur", "connecte moi à", "bascule moi sur", "passe moi sur"]
+# "à le" is "au" in French: "passe au lab", "retour au main"
+_SWITCH_VERBS_FR += [v[: -len("à")] + "au" for v in _SWITCH_VERBS_FR if v.endswith(" à")]
+SWITCH_VERBS = sorted(
+    [(tuple(_fold(v).split()), "en") for v in _SWITCH_VERBS_EN] + [(tuple(_fold(v).split()), "fr") for v in _SWITCH_VERBS_FR],
+    key=lambda vl: -len(vl[0]),
+)
+# whole utterances that mean the home root without a verb + name (spec rule 6: "back" is home)
+SWITCH_HOME_PHRASES = {_fold(p) for p in ("switch back", "switch back home", "go home", "go back home", "take me home", "take me back home", "back home")}
+_ARTICLES = {"en": {"the", "my", "our"}, "fr": {"le", "la", "l", "les", "mon", "ma", "notre"}}
+# a polite or wanting opening before the verb ("can you switch to loki", owner 12-09 05:46) — the rest must
+# still be a whole ‹verb› ‹name› command
+_SWITCH_OPENERS = [tuple(_fold(o).split()) for o in (
+    "can you", "could you", "would you", "will you", "can we", "could we", "let's", "lets", "let us", "i want to",
+    "i'd like to", "i would like to", "i wanna", "now", "please", "peux tu", "tu peux", "est ce que tu peux",
+    "pourrais tu", "on", "je veux")]
+_SWITCH_OPENERS.sort(key=lambda o: -len(o))
+# words after a name that only say what kind of place it is: "the main home", "thor's main session",
+# "the lab root", "my home computer" — dropped before the name is resolved (an exact root name wins first)
+_PLACE_WORDS = {"root", "session", "conversation", "chat", "one", "computer", "machine", "page", "screen", "brain",
+                "server", "racine", "ordi", "ordinateur"}
+# sound-alikes, keyed by the root's NAME: used only when that name is in the live list (spec S1b)
+SWITCH_ALIASES = {
+    "thor": ["tour", "tor", "four"],
+    "loki": ["low key", "lucky"],
+    "omarchy-lab": ["lab"],
+    "debian-box": ["debian"],
+}
+# always the home root, whatever its name and whatever room the phone is in (spec rule 6)
+HOME_ALIASES = {"main", "home", "back", "maison"}
+_NUM_WORDS = {"0": "zero", "1": "one", "2": "two", "3": "three", "4": "four", "5": "five", "6": "six", "7": "seven", "8": "eight", "9": "nine"}
+SWITCH_FILLER = {_fold(w) for w in FILLER} | {"euh", "hmm", "hey", "alright", "bon", "alors", "oh", "well"}
+
+
+def _strip_edges(words: list[str], filler: set[str]) -> list[str]:
+    """Polite words at both ends and a radio "over" (or "over and out") at the end go."""
+    words = list(words)
+    while True:
+        n = len(words)
+        if words[-3:] == ["over", "and", "out"]:
+            words = words[:-3]
+        while words and (words[-1] in filler or words[-1] == "over"):
+            words.pop()
+        while words and words[0] in filler:
+            words.pop(0)
+        if len(words) == n:
+            return words
+
+
+def parse_switch(text: str) -> tuple[str, str] | None:
+    """(the spoken name, lang) when the whole utterance has the form ‹verb› ‹name›, else None.
+    The name is not resolved here (match_root does that against the live list)."""
+    # one STT final holding the command more than once — "Can you switch to Loki? Switch to Loki." (owner
+    # 12-09 05:45) or "Switch to the main home. Switch to the main home. Switch to home." (05:47, the owner
+    # repeating and rewording it when nothing moved): every sentence a switch command = the LAST one (a
+    # correction wins); any other sentence among them = no command (it is speech that mentions a switch)
+    parts = [p for p in re.split(r"[.?!]+", text) if _strip_edges(_fold(p).split(), SWITCH_FILLER)]
+    if len(parts) > 1:
+        each = [parse_switch(p) for p in parts]
+        return each[-1] if all(each) else None
+    words = _strip_edges(_fold(parts[0] if parts else text).split(), SWITCH_FILLER)
+    stripped = True
+    while stripped:
+        stripped = False
+        for o in _SWITCH_OPENERS:
+            if len(words) > len(o) and tuple(words[: len(o)]) == o:
+                words = _strip_edges(words[len(o) :], SWITCH_FILLER)
+                stripped = True
+                break
+    if " ".join(words) in SWITCH_HOME_PHRASES:
+        return "home", "en"
+    for verb, lang in SWITCH_VERBS:
+        if tuple(words[: len(verb)]) != verb:
+            continue
+        rest = words[len(verb) :]
+        while rest and rest[0] in _ARTICLES[lang]:
+            rest = rest[1:]
+        if 1 <= len(rest) <= 4:
+            return " ".join(_NUM_WORDS.get(w, w) for w in rest), lang
+        return None
+    return None
+
+
+def switch_tool_root(part) -> str | None:
+    """The root MAIN's `switch_root` tool asked for, from one `message.part.updated` part — only a
+    completed call the brain answered as a SPOKEN turn (metadata.spoken; a typed turn moves nothing)."""
+    if not isinstance(part, dict) or part.get("type") != "tool" or part.get("tool") != "switch_root":
+        return None
+    state = part.get("state") or {}
+    meta = state.get("metadata") or {}
+    if state.get("status") != "completed" or meta.get("spoken") is not True:
+        return None
+    root = meta.get("switch_root") or (state.get("input") or {}).get("root")
+    return root.strip() if isinstance(root, str) and root.strip() else None
+
+
+def _lev(a: str, b: str) -> int:
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
+
+
+def _phon(s: str) -> str:
+    """A small sound key: th=t, ph=f, c/ck/ch/q=k, v=f, w=u, y=i; vowels and h after the first
+    letter dropped, doubles collapsed. "tour"/"thor" → "tr", "omarki"/"omarchy" → "Amrk"."""
+    s = re.sub(r"[^a-z]", "", s)
+    for a, b in (("th", "t"), ("ph", "f"), ("ck", "k"), ("sch", "sk"), ("sh", "s"), ("ch", "k"), ("qu", "k"),
+                 ("c", "k"), ("q", "k"), ("x", "ks"), ("z", "s"), ("v", "f"), ("w", "u"), ("y", "i")):
+        s = s.replace(a, b)
+    if not s:
+        return ""
+    key = ("A" if s[0] in "aeiou" else s[0]) + re.sub(r"[aeiouh]", "", s[1:])
+    return re.sub(r"(.)\1+", r"\1", key)
+
+
+def _close(spoken: str, name: str) -> bool:
+    """Conservative sound match of a spoken name on a live root name (no table entry)."""
+    s, t = spoken.replace(" ", ""), _fold(name).replace(" ", "")
+    if len(s) < 3 or not t:
+        return False
+    d, same = _lev(s, t), _phon(s) == _phon(t)
+    if len(t) <= 4:  # a short name: one letter off, and it sounds the same
+        return d <= 1 and same
+    return d <= 1 or (same and d <= len(t) // 2)
+
+
+def match_root(spoken: str, home: str | None, roots: list[str]) -> str | None:
+    """The canonical root name a spoken name means, or None. `home`: home's name (GET /root `name`),
+    `roots`: the joined roots' names (`roots[].name`). Exact name (a hyphen said as a space) first,
+    then "main/home/back" = home, then the sound-alike table (only for live names), then a
+    conservative sound match when exactly one live name is close."""
+    key = " ".join(_fold(spoken).split())
+    if not key:
+        return None
+    names = ([home] if home else []) + [n for n in roots if n and n != home]
+
+    def one(k: str, aliases: bool) -> str | None:
+        flat = k.replace(" ", "")
+        for n in names:
+            if _fold(n) == k or _fold(n).replace(" ", "") == flat:
+                return n
+        if aliases:
+            if home and k in HOME_ALIASES:
+                return home
+            hits = {n for n in names if n != home and k in SWITCH_ALIASES.get(n, ())}
+            if len(hits) == 1:
+                return hits.pop()
+        close = [n for n in names if _close(k, n)]
+        return close[0] if len(close) == 1 else None
+
+    hit = one(key, True)
+    if hit is not None:
+        return hit
+    # "the main home", "main session", "thor's main", "the lab root", "loki's": the place words go
+    w = [x for x in key.split() if x not in _ARTICLES["en"] and x not in _ARTICLES["fr"]]
+    while len(w) >= 2 and w[-1] in _PLACE_WORDS:
+        w = w[:-1]
+    if w and home and all(x in HOME_ALIASES or x == _fold(home) for x in w):
+        return home  # every word left says home: "main home", "home main", "main omarchy" (spec rule 6)
+    if home and any(x in HOME_ALIASES for x in w):
+        # "the main O'Marchi" (owner 12-09 15:45, the STT's spelling of omarchy): the home words off,
+        # what is left still sounds like home
+        rest = [x for x in w if x not in HOME_ALIASES]
+        if rest and one(" ".join(rest), False) == home:
+            return home
+    if len(w) >= 2 and w[-1] == "main":  # "thor's main", "the lab main": the root, not home's MAIN
+        w = w[:-1]
+    if len(w) >= 2 and w[-1] == "s":  # "thor's" → "thor s"
+        w = w[:-1]
+    return one(" ".join(w), True) if w and " ".join(w) != key else None
+
+
+# ---- yes / no to a question the phone just said (contract C2 expect_yes): one WHOLE utterance
+YES_WORDS = {"en": ["yes", "yeah", "yep", "yup", "sure", "okay", "ok", "please do", "yes please"], "fr": ["oui", "ouais", "d'accord"]}
+NO_WORDS = {"en": ["no", "nope", "not now", "no thanks"], "fr": ["non"]}
+_YES_NO = {_fold(w): (yes, lang) for yes, table in ((True, YES_WORDS), (False, NO_WORDS)) for lang, ws in table.items() for w in ws}
+# the single words, as strip_echo tokenizes them: a yes inside the reply's echo is the person's
+YES_NO_TOKENS = {w for table in (YES_WORDS, NO_WORDS) for ws in table.values() for w in ws if " " not in w}
+
+
+def yes_no_of(text: str) -> tuple[bool, str] | None:
+    """(is_yes, lang) when the whole utterance is a yes or a no ("okay", "yes please", "non merci",
+    "yes, over"), else None."""
+    words = _fold(text).split()
+    while words and words[-1] == "over":
+        words.pop()
+    for ws in (words, _strip_edges(words, SWITCH_FILLER)):
+        if not ws:
+            continue
+        if len(set(ws)) == 1 and len(ws) > 1:  # "yes yes", "non non"
+            ws = ws[:1]
+        hit = _YES_NO.get(" ".join(ws))
+        if hit is not None:
+            return hit
+    return None
+
+
+_FR_WORDS = {"je", "tu", "il", "elle", "nous", "vous", "est", "et", "le", "la", "les", "des", "du", "un", "une", "pas",
+             "que", "qui", "pour", "avec", "sur", "dans", "ce", "c", "ca", "mais", "oui", "non", "merci", "moi", "toi",
+             "mon", "ma", "mes", "quoi", "fais", "peux", "veux", "au", "aux", "j", "d", "qu", "n", "s", "y", "en"}
+_EN_WORDS = {"the", "a", "is", "and", "to", "you", "i", "it", "of", "what", "that", "this", "for", "with", "on", "in",
+             "can", "do", "please", "my", "me", "are", "we", "how", "be", "have", "there", "about", "yes", "no"}
+
+
+def guess_lang(text: str) -> str:
+    """"fr" when the words look French (more French than English function words), else "en"."""
+    words = _fold(text).split()
+    fr = sum(w in _FR_WORDS for w in words)
+    en = sum(w in _EN_WORDS for w in words)
+    return "fr" if fr > en else "en"
+
+
+class RootList:
+    """Home's live root list (`GET {OPENCODE_URL}/root`): its own `name` and `roots[].name` with
+    `roots[].reachable`. Kept TTL_S; fetched again when stale, and once more when a spoken name is
+    not in it (a root that just joined). One fetch at a time, bounded by TIMEOUT_S in total; a
+    failed fetch keeps the last list."""
+
+    TTL_S = 10.0
+    TIMEOUT_S = 1.0
+
+    def __init__(self, base_url: str) -> None:
+        self._base = base_url.rstrip("/")
+        self.home: str | None = None
+        self.roots: dict[str, bool] = {}  # name → reachable
+        self.at = 0.0  # monotonic time of the last good fetch (0 = never)
+        self.fetches = 0
+        self._inflight: asyncio.Future | None = None
+
+    def fresh(self) -> bool:
+        return self.at > 0 and time.monotonic() - self.at <= self.TTL_S
+
+    async def _fetch(self) -> bool:
+        self.fetches += 1
+        try:
+            async def get() -> dict:
+                async with httpx.AsyncClient(timeout=self.TIMEOUT_S) as c:
+                    r = await c.get(f"{self._base}/root")
+                    r.raise_for_status()
+                    return r.json()
+
+            d = await asyncio.wait_for(get(), self.TIMEOUT_S)
+            home = str(d.get("name") or "") or None
+            roots = {
+                str(x["name"]): bool(x.get("reachable"))
+                for x in (d.get("roots") or [])
+                if isinstance(x, dict) and x.get("name")
+            }
+        except Exception as e:  # noqa: BLE001 — the brain restarting, a slow moment: the last list stays
+            why = (str(e).splitlines() or [""])[0][:120] or type(e).__name__
+            logger.warning("root list: GET /root failed (%s) — keeping the last list (%d roots)", why, len(self.roots))
+            return False
+        self.home, self.roots, self.at = home, roots, time.monotonic()
+        return True
+
+    async def refresh(self) -> bool:
+        if self._inflight is None or self._inflight.done():
+            self._inflight = asyncio.ensure_future(self._fetch())
+        return await asyncio.shield(self._inflight)
+
+    def entry(self, name: str, lang: str) -> dict:
+        """C1's fields for a root: home flag, reachable (home: always)."""
+        home = name == self.home
+        return {"root": name, "home": home, "reachable": True if home else self.roots.get(name, False), "lang": lang}
+
+    def match(self, text: str) -> dict | None:
+        """From the list as it is now (no fetch): the root a switch utterance names, or None."""
+        cand = parse_switch(text)
+        if cand is None:
+            return None
+        name = match_root(cand[0], self.home, list(self.roots))
+        return self.entry(name, cand[1]) if name else None
+
+    async def resolve(self, text: str) -> dict | None:
+        """The C1 fields of the root a switch utterance names, or None (no switch form, or no live
+        root sounds like it). Stale list → fetched first; a miss on a list it did not just fetch →
+        fetched once more."""
+        if parse_switch(text) is None:
+            return None
+        tried = False
+        if not self.fresh():
+            await self.refresh()
+            tried = True
+        hit = self.match(text)
+        if hit is None and not tried:
+            await self.refresh()
+            hit = self.match(text)
+        return hit
 
 
 # ---- the phone's own voice (voice-fixes 11-14): while the deck speaks, the mic hears the reply
@@ -134,7 +456,7 @@ def strip_echo(heard: str, spoken: str) -> str:
         if tuple(toks[idx[k + j]] for j in range(ECHO_RUN)) in grams:
             for j in range(ECHO_RUN):
                 echo[idx[k + j]] = True
-    keep_words = {"over", "out"} | {w for k in VOICE_COMMANDS for w in k.split()}
+    keep_words = {"over", "out"} | {w for k in VOICE_COMMANDS for w in k.split()} | YES_NO_TOKENS
     for k in range(1, len(idx) - 1):
         i = idx[k]
         if not echo[i] and echo[idx[k - 1]] and echo[idx[k + 1]] and toks[i] not in keep_words:
@@ -243,6 +565,15 @@ class OpenCodeLLM(llm.LLM):
         # hands its curated text here and that — not the buffer — is what reaches opencode
         self.curated: str | None = None
         self.written_reply = False
+        # root switch (slice 1): set by the entrypoint. `held_turn(text)` sees a held or tapped
+        # turn's words before they go to the brain and answers True when it acted on them itself
+        # (a switch command, an armed yes/no): nothing is posted. `on_refused(e, text)` hears a
+        # turn the brain refused with a code (C4: `root_unreachable`, nothing sent).
+        self.held_turn: Callable[[str], Awaitable[bool]] | None = None
+        self.on_refused: Callable[["OpenCodeLLM.Delivered", str], None] | None = None
+        # MAIN decided to switch the phone (its `switch_root` tool, owner 12-09: "you should assess
+        # the text and decide to use the tool"): the root name it asked for → the phone (C1)
+        self.on_switch_tool: Callable[[str], None] | None = None
 
     @staticmethod
     def _slugify(title: str) -> str:
@@ -299,7 +630,12 @@ class OpenCodeLLM(llm.LLM):
 
     @staticmethod
     def _body(text: str, voice: bool) -> dict:
-        body: dict = {"parts": [{"type": "text", "text": text}]}
+        # every turn sent from here is the owner's own speech: it carries the door's send key, the
+        # mark the app's typed sends carry (meta.key) — also when it is no voice turn: an "over and
+        # out" turn answered in writing, or a turn the /tree probe could not ask about. Without a
+        # mark the brain and the app take a post for a script's, never the owner's (12-08 17:31:
+        # a bare post is not "(you)", lib/owner-turn.ts). One key per POST: it is never sent twice.
+        body: dict = {"parts": [{"type": "text", "text": text}], "meta": {"key": uuid.uuid4().hex}}
         if voice:
             body["modality"] = "voice"
         return body
@@ -316,7 +652,13 @@ class OpenCodeLLM(llm.LLM):
                 f"{self._base}/session/{sid}/message",
                 json=self._body(text, voice),
             )
-            r.raise_for_status()
+            try:
+                r.raise_for_status()
+            except httpx.HTTPStatusError as e:
+                refused = self._refusal(r, e)
+                if refused.code:  # a refusal with a code (C4) is told by its code; others as before
+                    raise refused from e
+                raise
             data = r.json()
         parts = data.get("parts") or []
         return "\n".join(
@@ -337,7 +679,26 @@ class OpenCodeLLM(llm.LLM):
 
     class Delivered(Exception):
         """The brain answered the POST: the turn is there. Sending it again would run it twice
-        (a session on another root, a link that dropped mid-answer)."""
+        (a session on another root, a link that dropped mid-answer). A refusal carries the brain's
+        JSON `code` / `sent` / `root` (C4: `{"code":"root_unreachable","sent":false,"root":"thor"}`)."""
+
+        def __init__(self, why: str = "", code: str | None = None, sent: bool | None = None, root: str | None = None) -> None:
+            super().__init__(why)
+            self.code, self.sent, self.root = code, sent, root
+
+    @staticmethod
+    def _refusal(r: httpx.Response, e: Exception) -> "OpenCodeLLM.Delivered":
+        """The brain's refusal (an HTTP error status) as Delivered, its JSON fields carried."""
+        try:
+            d = r.json()
+        except ValueError:
+            d = None
+        if not isinstance(d, dict):
+            return OpenCodeLLM.Delivered(str(e)[:200])
+        code = d.get("code") if isinstance(d.get("code"), str) else None
+        sent = d.get("sent") if isinstance(d.get("sent"), bool) else None
+        root = d.get("root") if isinstance(d.get("root"), str) else None
+        return OpenCodeLLM.Delivered(str(d.get("error") or e)[:200], code=code, sent=sent, root=root)
 
     async def ask_stream(self, text: str, voice: bool = False) -> AsyncIterable[str]:
         """Streaming first-sound (reviewer fix 3): consume yggdrasil's SSE reply
@@ -371,11 +732,7 @@ class OpenCodeLLM(llm.LLM):
                 except httpx.HTTPStatusError as e:
                     # the brain answered (a refusal, or "no answer from <root>"): never send it again
                     await r.aread()
-                    try:
-                        why = (r.json() or {}).get("error") or str(e)
-                    except ValueError:
-                        why = str(e)
-                    raise OpenCodeLLM.Delivered(str(why)[:200]) from e
+                    raise OpenCodeLLM._refusal(r, e) from e
                 try:
                     async for sentence in self._sse_lines(r):
                         yield sentence
@@ -405,6 +762,14 @@ class OpenCodeLLM(llm.LLM):
                 break
             if event == "message.completed":
                 break
+            if event == "message.part.updated" and isinstance(d, dict):
+                root = switch_tool_root(d.get("part"))
+                if root and self.on_switch_tool is not None:
+                    try:
+                        self.on_switch_tool(root)
+                    except Exception as e:  # noqa: BLE001 — the reply goes on whatever happens
+                        logger.warning("switch_root tool: %s", e)
+                continue
             if isinstance(d, dict) and "text" in d and "info" not in d:
                 buf += d["text"]
                 while True:
@@ -420,6 +785,15 @@ class OpenCodeLLM(llm.LLM):
 
 
 class OpenCodeStream(LLMStream):
+    def _refused(self, e: "OpenCodeLLM.Delivered", text: str) -> None:
+        """C4: a turn the brain refused because the root it goes to does not answer, and nothing was
+        sent there (`code: root_unreachable`, `sent: false`) — the phone is told (switch_dropped)."""
+        if e.code == "root_unreachable" and e.sent is False and self._oc.on_refused is not None:
+            try:
+                self._oc.on_refused(e, text)
+            except Exception as err:  # noqa: BLE001
+                logger.warning("refused-turn notice: %s", err)
+
     def __init__(
         self,
         *,
@@ -485,6 +859,16 @@ class OpenCodeStream(LLMStream):
         if not send:
             logger.info("opencode bridge: turn was only the keyword, skipping")
             return
+        # a held (or tapped) turn — no curated words: the whole buffer — that is a switch command
+        # or the yes/no an armed question waits for acts on release, and never reaches the brain
+        # (spec S6b). Keyword turns were taken by the transcript handler already.
+        if curated is None and self._oc.held_turn is not None:
+            try:
+                if await self._oc.held_turn(send):
+                    return
+            except Exception as e:  # noqa: BLE001 — a failed check never costs the turn
+                logger.warning("held turn check: %s", e)
+        spoken = send
         # mode context rides the payload (req 10-02): appended AFTER the
         # cumulative-dedup bookkeeping so last_prompt stays the raw speech
         mode = str(self._oc.mode_state.get("mode") or "text")
@@ -517,6 +901,7 @@ class OpenCodeStream(LLMStream):
             except OpenCodeLLM.Delivered as e:
                 # the brain has the turn: say what went wrong, never send it a second time
                 logger.warning("reply stream failed after the brain took the turn: %s", e)
+                self._refused(e, spoken)
                 self._event_ch.send_nowait(
                     llm.ChatChunk(id="opencode", delta=llm.ChoiceDelta(content=f"(connection lost: {e})" if spoke else f"({e})"))
                 )
@@ -532,6 +917,8 @@ class OpenCodeStream(LLMStream):
         try:
             reply = await self._oc.ask(send, voice)
         except Exception as e:  # noqa: BLE001 - surface errors as speech
+            if isinstance(e, OpenCodeLLM.Delivered):
+                self._refused(e, spoken)
             reply = f"Sorry, talking to opencode failed: {e}"
         self._event_ch.send_nowait(
             llm.ChatChunk(id="opencode", delta=llm.ChoiceDelta(content=reply))
@@ -539,6 +926,23 @@ class OpenCodeStream(LLMStream):
 
 
 server = AgentServer()
+
+
+def tts_request(req: dict, text: str, lang: str) -> dict:
+    """The app route's request for a phone's tts_stream RPC: the words, and the phone's ask for piece
+    marks (`frames: true`, lib/tts-frames.ts) when it made it. The bytes come back untouched."""
+    body = {"text": text, "lang": lang}
+    if req.get("frames") is True:
+        body["frames"] = True
+    return body
+
+
+def tts_answer(headers) -> dict:
+    """The RPC answer: the stream's rate, and `framing: "v1"` only when the route framed it."""
+    out = {"status": 200, "rate": int(headers.get("x-sample-rate") or 24000)}
+    if (headers.get("x-tts-framing") or "") == "v1":
+        out["framing"] = "v1"
+    return out
 
 
 @server.rtc_session(agent_name=os.environ.get("AGENT_NAME", "bifrost"))
@@ -661,25 +1065,34 @@ async def entrypoint(ctx: JobContext) -> None:
     # decides whether committed turns carry the spoken-style context tag —
     # it must be readable at commit time, not guessed from the turn path
     # (PTT holds and tap-to-send commits work in BOTH modes).
-    def _phone_mode() -> str:
+    # The app never publishes that metadata (its token cannot update it): it says its mode with
+    # the `phone_mode` RPC (contract C5, below). Metadata without a mode therefore changes nothing —
+    # it used to read as "text" and would overwrite the mode the RPC had just set.
+    def _phone_mode() -> str | None:
         p = ctx.room.remote_participants.get(human_identity)
         if p is None:
-            return "text"
+            return None
         try:
-            return str((json.loads(p.metadata or "{}") or {}).get("mode") or "text")
+            m = (json.loads(p.metadata or "{}") or {}).get("mode")
         except Exception:  # noqa: BLE001 — malformed metadata must never kill a turn
-            return "text"
+            return None
+        return str(m) if m else None
+
+    def _set_mode(mode: str | None, why: str) -> None:
+        if not mode:
+            return
+        prev = mode_state["mode"]
+        mode_state["mode"] = mode
+        if mode != prev:
+            logger.info("mode → %s (%s)", mode, why)
 
     def _on_metadata_changed(participant) -> None:
         if participant.identity != human_identity:
             return
-        prev = mode_state["mode"]
-        mode_state["mode"] = _phone_mode()
-        if mode_state["mode"] != prev:
-            logger.info("mode → %s (participant metadata)", mode_state["mode"])
+        _set_mode(_phone_mode(), "participant metadata")
 
     ctx.room.on("participant_metadata_changed", _on_metadata_changed)
-    mode_state["mode"] = _phone_mode()
+    _set_mode(_phone_mode(), "participant metadata")
 
     # Commit grace: a PTT release disconnects the human BEFORE the commit's
     # opencode handoff is done (flush silence 1.5s + slow STT final + POST).
@@ -746,8 +1159,18 @@ async def entrypoint(ctx: JobContext) -> None:
     if not presence.here(human_identity in {p.identity for p in ctx.room.remote_participants.values()}):
         asyncio.ensure_future(_human_left_grace())
 
+    # home's live root list, for "switch to ‹root›" (its name matched by sound)
+    roots = RootList(OPENCODE_URL)
+    # a hold in progress (ptt_begin … commit_turn / ptt_abort): a switch command or a yes/no said
+    # during it acts on release, through the commit (spec S6b), never on the transcript
+    hold = {"at": 0.0}
+
+    def _holding() -> bool:
+        return hold["at"] > 0 and time.monotonic() - hold["at"] < 300.0
+
     async def _ptt_begin_rpc(data) -> str:
         presence.touch()
+        hold["at"] = time.monotonic()
         # a PTT hold must be ONE message: VAD endpointing would auto-commit
         # on every mid-sentence pause, flushing partial transcripts as
         # separate opencode messages — switch to manual turns for the hold
@@ -787,12 +1210,18 @@ async def entrypoint(ctx: JobContext) -> None:
             commit_in_flight = False
 
     async def _commit_turn_rpc(data) -> str:
+        nonlocal turn_text
         presence.touch()
         # the phone can call this while the session is already closing (stale
         # room, participant disconnect race) — raising here surfaces as a raw
         # RPC error/timeout on the phone; a "not-running" answer lets it
         # self-heal by reconnecting
         oc_llm.curated = None  # a held turn is the whole buffer
+        hold["at"] = 0.0
+        # …and it takes the hands-free keyword words with it: left in turn_text they rode the
+        # next "over" a second time (owner 11-30 15:26:53 "send what you said", then 15:28:22
+        # "over" sent the same 321 chars again + the new words: "653 of 331 chars")
+        turn_text = ""
         try:
             await _commit_with_flush()
         except Exception as e:  # noqa: BLE001
@@ -808,9 +1237,12 @@ async def entrypoint(ctx: JobContext) -> None:
         return "ok"
 
     async def _ptt_abort_rpc(data) -> str:
+        nonlocal turn_text
         presence.touch()
         # Discord-style slide-to-cancel: drop the buffered turn, keep keyword
-        # turn-taking, commit nothing
+        # turn-taking, commit nothing — the keyword words too (they would ride the next "over")
+        turn_text = ""
+        hold["at"] = 0.0
         try:
             session.clear_user_turn()
         except Exception as e:  # noqa: BLE001
@@ -824,6 +1256,15 @@ async def entrypoint(ctx: JobContext) -> None:
 
     # what the phone's deck is saying, and when it last stopped (the echo window)
     deck = {"text": "", "stopped": 0.0, "seg_over": False}
+
+    def _turn_is_open() -> bool:
+        """The owner's turn is open: words said since the last "over" (buffered), or speaking now."""
+        return bool(turn_text.strip()) or bool(mode_state.get("user_speaking"))
+
+    async def _turn_open_rpc(data) -> str:
+        # the phone asks before it starts a reply: none starts into the owner's open turn (12-09)
+        presence.touch()
+        return json.dumps({"open": _turn_is_open()})
 
     async def _deck_state_rpc(data) -> str:
         presence.touch()
@@ -876,7 +1317,7 @@ async def entrypoint(ctx: JobContext) -> None:
         client = httpx.AsyncClient(timeout=httpx.Timeout(600.0, connect=5.0))
         try:
             r = await client.send(
-                client.build_request("POST", f"{APP_URL}/api/tts/stream", json={"text": text, "lang": lang}),
+                client.build_request("POST", f"{APP_URL}/api/tts/stream", json=tts_request(req, text, lang)),
                 stream=True,
             )
         except Exception as e:  # noqa: BLE001
@@ -887,10 +1328,62 @@ async def entrypoint(ctx: JobContext) -> None:
             await client.aclose()
             return json.dumps({"status": r.status_code})
         asyncio.ensure_future(_tts_pump(sid, client, r, data.caller_identity))
-        return json.dumps({"status": 200, "rate": int(r.headers.get("x-sample-rate") or 24000)})
+        return json.dumps(tts_answer(r.headers))
 
+    # ---- C2 expect_yes (phone → agent): the phone just asked a yes/no question ("…Back to
+    # omarchy?"); for ttl_ms one whole yes/no utterance acts without "over". Any other speech
+    # disarms; {"then":"none"} disarms.
+    expect: dict | None = None
+
+    def _armed() -> dict | None:
+        nonlocal expect
+        if expect is not None and time.monotonic() > expect["until"]:
+            logger.info("expect_yes (%s) ran out", expect["then"])
+            expect = None
+        return expect
+
+    async def _expect_yes_rpc(data) -> str:
+        nonlocal expect
+        presence.touch()
+        try:
+            d = json.loads(data.payload or "{}")
+            then = str(d.get("then") or "")
+            root = str(d.get("root") or "")
+            ttl = min(max(int(d.get("ttl_ms") or 20_000), 1_000), 120_000)
+        except Exception:  # noqa: BLE001
+            return "bad-payload"
+        if then == "none":
+            expect = None
+            logger.info("expect_yes: disarmed by the phone")
+            return "ok"
+        if then not in ("switch", "send") or (then == "switch" and not root):
+            return "bad-payload"
+        expect = {"then": then, "root": root, "until": time.monotonic() + ttl / 1000}
+        logger.info("expect_yes armed: then=%s root=%s ttl=%dms", then, root or "-", ttl)
+        if then == "switch" and not roots.fresh():
+            asyncio.ensure_future(roots.refresh())  # the yes then acts from a fresh list
+        return "ok"
+
+    # ---- C5 phone_mode (phone → agent): the phone's interaction mode, sent once the agent is in
+    # the room and on every hands-free on/off. Hands-free decides whether a whole utterance can be a
+    # command ("stop", "switch to thor"); a fresh room (hands-free start, every jump) knew it only
+    # after the first "… over" (12-08 B4: "Switch to lab." was ordinary speech there).
+    async def _phone_mode_rpc(data) -> str:
+        presence.touch()
+        try:
+            mode = json.loads(data.payload or "{}").get("mode")
+        except Exception:  # noqa: BLE001
+            return "bad-payload"
+        if mode not in ("free", "text"):
+            return "bad-payload"
+        _set_mode(mode, "phone_mode")
+        return "ok"
+
+    ctx.room.local_participant.register_rpc_method("phone_mode", _phone_mode_rpc)
+    ctx.room.local_participant.register_rpc_method("expect_yes", _expect_yes_rpc)
     ctx.room.local_participant.register_rpc_method("tts_stream", _tts_stream_rpc)
     ctx.room.local_participant.register_rpc_method("deck_state", _deck_state_rpc)
+    ctx.room.local_participant.register_rpc_method("turn_open", _turn_open_rpc)
     ctx.room.local_participant.register_rpc_method("ptt_begin", _ptt_begin_rpc)
     ctx.room.local_participant.register_rpc_method("ptt_abort", _ptt_abort_rpc)
     ctx.room.local_participant.register_rpc_method("commit_turn", _commit_turn_rpc)
@@ -937,16 +1430,116 @@ async def entrypoint(ctx: JobContext) -> None:
 
         asyncio.ensure_future(_send())
 
+    async def _rpc_phone_wait(method: str, payload: str) -> str | None:
+        """The phone's answer to an RPC ("ok", "unknown" …), or None when none came (the phone gone,
+        or already on its way to another page)."""
+        try:
+            return await ctx.room.local_participant.perform_rpc(
+                destination_identity=human_identity, method=method, payload=payload, response_timeout=4_000
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.info("%s rpc: no answer (%s)", method, str(e)[:120] or type(e).__name__)
+            return None
+
+    # ---- switch to ‹root› (C1): the phone's chat moves to that root's MAIN; no model turn
+    async def _send_switch(hit: dict, heard: str) -> str | None:
+        """C1 to the phone; its answer ("ok"; "unknown" from an app that does not know it)."""
+        nonlocal expect
+        expect = None  # a question asked before the jump is no longer the one a yes answers
+        payload = json.dumps(
+            {"cmd": "switch", "root": hit["root"], "home": hit["home"], "reachable": hit["reachable"], "heard": heard.strip(), "lang": hit["lang"]},
+            ensure_ascii=False,
+        )
+        logger.info("voice command (switch → %s, home=%s, reachable=%s) from %r", hit["root"], hit["home"], hit["reachable"], heard[:80])
+        ans = await _rpc_phone_wait("voice_command", payload)
+        if ans not in (None, "ok"):
+            logger.info("switch → %s: the phone answered %r", hit["root"], ans)
+        return ans
+
+    async def _switch_to(name: str, lang: str, heard: str) -> str | None:
+        """C1 for a root the phone named (C2 then:"switch")."""
+        if not roots.fresh():
+            await roots.refresh()
+        return await _send_switch(roots.entry(name, lang), heard)
+
+    async def _held_turn(text: str) -> bool:
+        """A held or tapped turn (OpenCodeStream._run): True when the agent took it itself — the yes
+        or no an armed question waits for, or a switch command (spec S6b) — and nothing is posted."""
+        nonlocal expect
+        ex = _armed()
+        if ex is not None:
+            yn = yes_no_of(text)
+            expect = None
+            if yn is not None and ex["then"] == "switch":
+                if not yn[0]:
+                    logger.info("expect_yes: %r — no switch", text[:40])
+                    return True
+                return await _switch_to(ex["root"], yn[1], text) != "unknown"
+            # then:"send" (a yes/no goes to the MAIN that asked, as any turn), or other speech
+        hit = await roots.resolve(text)
+        if hit is None:
+            return False
+        if await _send_switch(hit, text) == "unknown":
+            logger.info("switch: the phone does not know it (an old app) — the held turn goes as words")
+            return False
+        return True
+
+    def _on_refused(e: OpenCodeLLM.Delivered, text: str) -> None:
+        """C4: the root this room's turn went to does not answer and nothing was sent — the phone
+        says so ("Thor stopped answering; that was not sent. Back to omarchy?")."""
+        if not e.root:
+            logger.warning("root_unreachable without a root name — no switch_dropped")
+            return
+        lang = guess_lang(text)
+        logger.info("turn refused: %s is not answering, nothing sent → switch_dropped (%s)", e.root, lang)
+        _rpc_phone("voice_command", json.dumps({"cmd": "switch_dropped", "root": e.root, "lang": lang}, ensure_ascii=False))
+
+    def _on_switch_tool(spoken: str) -> None:
+        """MAIN's switch_root (its own decision on the owner's words): the name it gave → home's live
+        root list (the same sound match as the standalone command) → C1 to this room's phone."""
+
+        async def _go() -> None:
+            if not roots.fresh():
+                await roots.refresh()
+            name = match_root(spoken, roots.home, list(roots.roots))
+            if name is None:
+                logger.info("switch_root: no root sounds like %r — nothing sent", spoken[:60])
+                return
+            lang = guess_lang(oc_llm.last_prompt or "")
+            logger.info("switch_root from the model: %r → %s", spoken[:60], name)
+            await _send_switch(roots.entry(name, lang), f"switch to {spoken}")
+
+        asyncio.ensure_future(_go())
+
+    oc_llm.held_turn = _held_turn
+    oc_llm.on_refused = _on_refused
+    oc_llm.on_switch_tool = _on_switch_tool
+
     @session.on("user_state_changed")
     def _on_user_state(ev) -> None:
+        mode_state["user_speaking"] = ev.new_state == "speaking" and not (
+            bool(mode_state.get("speaking")) or time.monotonic() - deck["stopped"] < ECHO_TAIL_S
+        )  # the phone's own voice is never the owner's open turn
         # a segment that STARTS over the reply is speech over the reply until its final, even when
         # the final lands after the reply ended (the echo held the segment open to its end)
         if ev.new_state == "speaking":
             deck["seg_over"] = bool(mode_state.get("speaking")) or time.monotonic() - deck["stopped"] < ECHO_TAIL_S
 
+    def _clear_turn(why: str) -> None:
+        # the utterance was taken (a command): if nothing else is buffered, the session's user
+        # turn holds only it — clear it so the next "over" never carries it
+        if not turn_text.strip():
+            try:
+                session.clear_user_turn()
+            except Exception as e:  # noqa: BLE001
+                logger.warning("%s clear: %s", why, e)
+
+    # a switch candidate waits for the live root list (≤ 1 s): the finals that land meanwhile wait
+    # behind it, so the words keep their order whatever it turns out to be
+    pending: list | None = None
+
     @session.on("user_input_transcribed")
     def _on_transcript(ev) -> None:
-        nonlocal turn_text, keyword_busy
         if not ev.is_final:
             return
         speaking = bool(mode_state.get("speaking"))
@@ -955,27 +1548,96 @@ async def entrypoint(ctx: JobContext) -> None:
         if over_reply and deck["text"]:
             heard = strip_echo(heard, deck["text"])
             raw_n, left = len(ev.transcript.split()), heard.split()
-            if left and len(left) <= 2 and raw_n >= 10 and command_of(heard, True) is None and not _norm(heard).endswith("over"):
+            if (
+                left and len(left) <= 2 and raw_n >= 10 and command_of(heard, True) is None
+                and parse_switch(heard) is None and not _norm(heard).endswith("over")
+            ):
                 heard = ""  # a word or two left over from a long echo is its residue, not the person
             if heard != ev.transcript.strip():
                 logger.info("echo of the reply dropped: %r → %r", ev.transcript[:80], heard[:80])
             if not heard:
-                if not turn_text.strip():
-                    try:
-                        session.clear_user_turn()
-                    except Exception as e:  # noqa: BLE001
-                        logger.warning("echo discard: %s", e)
+                _clear_turn("echo discard")
                 return
-        cmd = command_of(ev.transcript, over_reply) or command_of(heard, over_reply)
+        item = (ev.transcript, heard, speaking, over_reply)
+        if pending is not None:
+            pending.append(item)
+            return
+        _take(item)
+
+    def _take(item: tuple) -> None:
+        """One final (echo already off): an armed yes/no, a switch command, or what it was before."""
+        nonlocal expect, pending
+        transcript, heard, speaking, over_reply = item
+        held = _holding()
+        free = mode_state["mode"] == "free" and not held
+        # an armed question acts whatever the mode (the phone arms it only in hands-free; a fresh
+        # room may not know its mode yet — C5); only a hold leaves it to the release
+        ex = _armed() if not held else None
+        if ex is not None and not _is_noise_turn(heard):
+            yn = yes_no_of(heard)
+            expect = None
+            if yn is None:
+                logger.info("expect_yes (%s): other speech — disarmed", ex["then"])
+            elif ex["then"] == "switch":
+                _clear_turn("expect_yes")
+                if yn[0]:
+                    logger.info("expect_yes: %r → switch to %s", heard[:40], ex["root"])
+                    asyncio.ensure_future(_switch_to(ex["root"], yn[1], heard))
+                else:
+                    logger.info("expect_yes: %r — no switch", heard[:40])
+                return
+            else:  # then:"send": the yes or the no goes to the MAIN that asked, like an "over"
+                logger.info("expect_yes: %r → sent as the answer", heard[:40])
+                _buffer_and_commit(heard, force=True)
+                return
+        if free and parse_switch(heard) is not None:
+            pending = []
+            asyncio.ensure_future(_switch_or_words(item))
+            return
+        _ordinary(item)
+
+    async def _switch_or_words(item: tuple) -> None:
+        nonlocal pending
+        transcript, heard, speaking, over_reply = item
+        try:
+            try:
+                hit = await roots.resolve(heard)
+            except Exception as e:  # noqa: BLE001
+                logger.warning("switch: %s", e)
+                hit = None
+            if hit is None:
+                logger.info("no root sounds like %r — ordinary speech", heard[:80])
+                _ordinary(item)
+            else:
+                _clear_turn("switch command")
+                asyncio.ensure_future(_switch_then(hit, item))
+        finally:
+            _flush_pending()
+
+    def _flush_pending() -> None:
+        nonlocal pending
+        queued, pending = pending or [], None
+        for i, it in enumerate(queued):
+            _take(it)
+            if pending is not None:  # another candidate: the rest waits behind it
+                pending.extend(queued[i + 1 :])
+                break
+
+    async def _switch_then(hit: dict, item: tuple) -> None:
+        if await _send_switch(hit, item[1]) == "unknown":
+            # an app that does not know the switch: the words are ordinary speech after all
+            # (nothing lost, nothing acted) — they ride the next "over"
+            logger.info("switch: the phone does not know it (an old app) — the words go back to the turn")
+            _ordinary(item)
+
+    def _ordinary(item: tuple) -> None:
+        """A final as before the switch existed: a deck command, the playing-reply drop, the buffer
+        and its keyword commit."""
+        transcript, heard, speaking, over_reply = item
+        cmd = command_of(transcript, over_reply) or command_of(heard, over_reply)
         if cmd and mode_state["mode"] == "free":
-            # the command was the whole utterance: if nothing else is buffered, the session's
-            # user turn holds only it — clear it so the next "over" never carries it
-            if not turn_text.strip():
-                try:
-                    session.clear_user_turn()
-                except Exception as e:  # noqa: BLE001
-                    logger.warning("voice command clear: %s", e)
-            logger.info("voice command (%s) from %r", cmd, ev.transcript[:80])
+            _clear_turn("voice command")
+            logger.info("voice command (%s) from %r", cmd, transcript[:80])
             _rpc_phone("voice_command", '{"cmd":"%s"}' % cmd)
             return
         # while the phone speaks a reply only keywords count (owner 11-13 r2): speech that is
@@ -983,21 +1645,23 @@ async def entrypoint(ctx: JobContext) -> None:
         # (a segment that began over the reply but ends after it keeps its words, echo removed:
         # the person may have started their next turn over the reply's last words)
         if speaking and not _norm(heard).endswith("over"):
-            if not turn_text.strip():
-                try:
-                    session.clear_user_turn()
-                except Exception as e:  # noqa: BLE001
-                    logger.warning("speaking discard: %s", e)
-            logger.info("heard over a playing reply, not a keyword — dropped: %r", ev.transcript[:80])
+            _clear_turn("speaking discard")
+            logger.info("heard over a playing reply, not a keyword — dropped: %r", transcript[:80])
             return
+        _buffer_and_commit(heard)
+
+    def _buffer_and_commit(heard: str, force: bool = False) -> None:
+        """The words join the turn; "over" / "over and out" at its end — or `force` (the yes/no an
+        armed question waits for) — commits it."""
+        nonlocal turn_text, keyword_busy
         turn_text = f"{turn_text} {heard}".strip()
         if keyword_busy:
             return
         norm = _norm(turn_text)
         out = norm.endswith("over and out")
-        if not out and not norm.endswith("over"):
+        if not force and not out and not norm.endswith("over"):
             return
-        phrase = "over and out" if out else "over"
+        phrase = "over and out" if out else "over" if norm.endswith("over") else "answer"
         keyword_busy = True
         oc_llm.curated = turn_text  # the words this turn is made of — never the dropped echo
         oc_llm.written_reply = out  # "over and out": the answer comes in writing (see _run)
@@ -1047,7 +1711,7 @@ async def entrypoint(ctx: JobContext) -> None:
         await asyncio.sleep(0.2)
     # the human may have joined after the dup check — their join carries the
     # current mode metadata; read it once now that they are in the room
-    mode_state["mode"] = _phone_mode()
+    _set_mode(_phone_mode(), "participant metadata")
 
     # (audio output is disabled — the greeting would synthesize into the
     # void; the phone's UI is the greeting now)

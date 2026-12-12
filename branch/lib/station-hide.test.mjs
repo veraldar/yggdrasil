@@ -2,7 +2,7 @@
 // Run: node --test lib/station-hide.test.mjs   (node ≥ 23.6 strips the .ts types itself)
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { stripStationLine, stripUserMachinery } from './station-hide.ts';
+import { hideNarration, isQuietReply, stripStationLine, stripUserMachinery } from './station-hide.ts';
 
 // the shape of the 23 Nov 13:30 leak: a session's final report injected as a plain user turn
 const REPORT = [
@@ -56,6 +56,16 @@ test('pure brain blocks render as nothing', () => {
       '(3 closed session(s) hidden; sessions_find with archived=true)',
     ].join('\n'),
     '[tree] your sessions now:\n(none yet)\n',
+    // the 12-02 view: the header says what the limit counts; a lead's overflow collapses to a count
+    [
+      '[tree] your sessions now — 24 open directly under you (limit 24; the limit counts only these, not the sub-sessions under them):',
+      '- "New trunk build lead" [lead, working, 2m ago] v1 build (id=ses_1)',
+      '  - "v1 · part 5" [build, working, 3m ago] x (id=ses_2)',
+      '  (+19 more open sub-session(s) under it, not shown; none of them count toward your limit)',
+      '- "P2" [build, done, 13d ago] stage B done (id=ses_3)',
+      '(2 closed session(s) hidden; sessions_find with archived=true)',
+    ].join('\n'),
+    '[tree] your sessions now — 0 open directly under you (limit 24; the limit counts only these, not the sub-sessions under them):\n(none yet)\n',
   ];
   for (const t of pure) assert.equal(stripUserMachinery(t), '', t);
 });
@@ -117,5 +127,35 @@ test('owner sentences without a marker at a line start are always kept, unchange
     '',
   ]) {
     assert.equal(stripUserMachinery(t), t.trim(), t);
+  }
+});
+
+// SESSION-VISIBILITY 11-30 15:25:46: the owner typed "go"; MAIN's whole answer was the one line
+// "→ Ship 2 fixes tonight (lead): your **go** is passed — …". The narration filter (made for
+// opencode's mid-run lane acks, where a "Done" message follows) hid it — on the root brain one
+// message IS the turn's answer, so the owner saw no reply at all and said "go" again a minute later.
+test('a "→ …" reply that answers the owner\'s own turn is shown', () => {
+  const reply = '→ Ship 2 fixes tonight (lead): your **go** is passed — gate, publish, deploy, then verified proof that ljoolq runs v1.1.0. ~75 min.';
+  assert.equal(hideNarration(reply, true), false);
+});
+
+test('a pure lane ack on a turn the owner did not write stays hidden', () => {
+  assert.equal(hideNarration('→ Labs lead: on its way', false), true);
+  assert.equal(hideNarration('→ Labs lead: on its way'), true);
+  assert.equal(hideNarration('Done — → Labs lead has it', false), false);
+});
+
+// QUIET-LEAK 12-08 14:00/14:01: MAIN answered two forwarded session reports (meta.from, no
+// meta.auto) with "(quiet)"; the brain only flagged an AUTO turn's quiet reply internal, so the
+// phone showed two "(quiet)" bubbles. The messages GET drops a whole-quiet reply whatever its flags.
+test('a whole "(quiet)" reply is recognised, as the brain\'s is_quiet does', () => {
+  for (const t of ['(quiet)', ' (quiet). ', '**(Quiet)**', '(QUIET)', '(quiet)\n', '...(quiet)...']) {
+    assert.equal(isQuietReply(t), true, JSON.stringify(t));
+  }
+});
+
+test('a real answer that mentions (quiet) stays shown', () => {
+  for (const t of ['(quiet) but done', 'Saved. (quiet)', 'quiet', '', '** (quiet) **', 'All 18 tests pass.']) {
+    assert.equal(isQuietReply(t), false, JSON.stringify(t));
   }
 });

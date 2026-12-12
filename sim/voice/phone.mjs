@@ -11,7 +11,7 @@
  * phone. Every tab carries audio-bridge.js: the mic is a per-turn audio injection, everything
  * the page plays is recorded (see that file).
  *
- * Commands: open · handsfree · say · pull · since · tap · eval · shot · echo · close
+ * Commands: open · handsfree · say · hold · pull · since · tap · eval · shot · echo · close
  * Args: --name NAME --out DIR [--headed] [--cfg JSON] [--device "Pixel 7"]
  */
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
@@ -55,7 +55,8 @@ let context = null;
 
 async function ctxFor() {
   if (context) return context;
-  context = await browser.newContext({ ...dev, permissions: ['microphone'] });
+  // eval 12-09 SD: a rig is test traffic — the brain keeps what it writes out of the owner's chat
+  context = await browser.newContext({ ...dev, permissions: ['microphone'], extraHTTPHeaders: { 'x-ygg-test': '1' } });
   await context.addInitScript(bridge);
   return context;
 }
@@ -180,7 +181,11 @@ const handlers = {
       const s = await t.page.evaluate((t0) => window.__vsim.since(t0), t0);
       const bad = s.diag.find((e) => /unavailable|failed/i.test(e.msg));
       if (bad) throw new Error(`voice: ${bad.msg}`);
-      const up = s.diag.some((e) => e.msg === 'ready' || e.msg === 'room connected');
+      // the room may have connected before the tap (a page that keeps its room warm): its LATEST
+      // room event since the page loaded decides, not only events after the tap
+      const all = await t.page.evaluate(() => window.__vsim.since(0).diag);
+      const roomEv = all.filter((e) => e.msg === 'ready' || e.msg === 'room connected' || e.msg === 'room disconnected');
+      const up = roomEv.length > 0 && roomEv[roomEv.length - 1].msg !== 'room disconnected';
       if (up && s.uiState.startsWith('listening')) {
         await t.page.waitForTimeout(settle); // the agent joins and arms its keyword loop
         return { ms: Date.now() - t0, ui: s.uiState, diag: s.diag.map((e) => e.msg) };
@@ -195,6 +200,53 @@ const handlers = {
     const t = tab(name);
     const b64 = readFileSync(wav).toString('base64');
     return t.page.evaluate(([b, g]) => window.__vsim.say(b, { gain: g }), [b64, gain || 1]);
+  },
+  /** press and HOLD a control (the mic: push-to-talk), play a wav into the mic while it is held,
+   *  release `post` ms after the speech ends. `how`: 'touch' (a finger, CDP touch events — the
+   *  phone's own way) or 'mouse'. Resolves with the press / speech / release wall times. */
+  async hold({ tab: name, testid = 'composer-mic', wav, gain, pre = 900, liveMax = 8000, post = 700, how = 'touch' }) {
+    const t = tab(name);
+    const box = await t.page.getByTestId(testid).first().boundingBox();
+    if (!box) throw new Error(`hold: no ${testid} on the page`);
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    const b64 = readFileSync(wav).toString('base64');
+    let cdp = null;
+    const down = async () => {
+      if (how === 'mouse') {
+        await t.page.mouse.move(x, y);
+        await t.page.mouse.down();
+      } else {
+        cdp = await t.page.context().newCDPSession(t.page);
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y, id: 1 }] });
+      }
+    };
+    const up = async () => {
+      if (how === 'mouse') await t.page.mouse.up();
+      else {
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        await cdp.detach().catch(() => {});
+      }
+    };
+    const tDown = Date.now();
+    await down();
+    // a person talks once the pill says the mic is live (the app's diag 'mic live …'), else after `pre`
+    let live = null;
+    for (const end = Date.now() + Math.max(pre, liveMax); Date.now() < end; ) {
+      const s = await t.page.evaluate((x) => window.__vsim.since(x), tDown);
+      const d = s.diag.find((e) => /mic live/.test(e.msg));
+      if (d) {
+        live = d.t;
+        break;
+      }
+      await t.page.waitForTimeout(100);
+    }
+    await t.page.waitForTimeout(live ? 300 : 0);
+    const said = await t.page.evaluate(([b, g]) => window.__vsim.say(b, { gain: g }), [b64, gain || 1]);
+    await t.page.waitForTimeout(post);
+    const tUp = Date.now();
+    await up();
+    return { tDown, tLive: live, tUp, said };
   },
   /** save what a bus recorded since the previous pull */
   async pull({ tab: name, bus = 'reply', path }) {

@@ -1,0 +1,82 @@
+import { join } from 'path';
+import { type Page, expect, test } from '@playwright/test';
+
+/**
+ * A SESSION ON ANOTHER ROOT shows THAT root's "runs on" (12-08, the owner's screenshot of a loki
+ * session: home's "root 30% · Claude Code 84% · Antigravity", home's z.ai group of ten glm models,
+ * "the coordinator's default: root · glm-5.3-flash", model "yggdrasil/glm-5.3-flash" — loki runs
+ * only Ollama qwen3.8-27b-uncensored and has none of the harness programs).
+ * At 360 px on sim/session-root-settings-e2e.sh (never a live brain): home on glm with every
+ * harness program, loki on qwen3.8-27b-uncensored with none; home's proxy of loki's MAIN.
+ */
+const TOKEN = process.env.PW_DEVICE_TOKEN || '';
+const SHOTS = process.env.PW_SHOTS || '';
+const LIVE = /:(4096|4100|4101|4191|4310|4501|4502|4503|8080|8090|8101|8191|8443|8447)\b/;
+test.skip(
+  !TOKEN || LIVE.test(process.env.PW_BASE_URL || ''),
+  'needs its own rig (sim/session-root-settings-e2e.sh)'
+);
+
+async function open(page: Page, slug: string) {
+  const base = new URL(test.info().project.use.baseURL || 'http://127.0.0.1:18790');
+  await page
+    .context()
+    .addCookies([
+      { name: 'bifrost_device', value: TOKEN, domain: base.hostname, path: '/', httpOnly: true },
+    ]);
+  await page.goto(`/session/${slug}/settings`);
+}
+const shot = async (page: Page, n: string) => {
+  if (SHOTS)
+    await page.screenshot({ path: join(SHOTS, `session-root-settings-${n}.png`), fullPage: true });
+};
+
+test("loki's MAIN: runs on loki's root alone, on qwen3.8-27b-uncensored — nothing of home's", async ({
+  page,
+}) => {
+  await open(page, 'main-loki');
+  const block = page.getByTestId('engine-block');
+  await expect(block.getByTestId('engine-note')).toBeVisible({ timeout: 20_000 });
+  await block.scrollIntoViewIfNeeded();
+  await shot(page, 'loki-main');
+  // the engines: loki offers the root alone
+  const chips = block.locator(':scope > .oz-chips button');
+  await expect(chips).toHaveText(['root']);
+  await expect(block.getByTestId('more-engines')).toHaveCount(0);
+  // its models: one group, loki's, with its one model (the one it runs)
+  const groups = block.getByTestId('runs-on-providers').locator('.oz-pgrp');
+  await expect(groups).toHaveCount(1);
+  await expect(groups.first().locator('.oz-pl > span').first()).toHaveText('loki');
+  const models = groups.first().locator('.oz-chips button');
+  await expect(models).toHaveText(['qwen3.8-27b-uncensored']);
+  await expect(models.first()).toHaveAttribute('aria-pressed', 'true');
+  await expect(block.getByTestId('engine-note')).toHaveText(
+    "the coordinator's default: root · qwen3.8-27b-uncensored"
+  );
+  // the model block: loki's model, as the default
+  const pick = page.locator('section.oz-blk:has(> h2:text-is("model")) .oz-pick');
+  await expect(pick).toContainText('yggdrasil/qwen3.8-27b-uncensored');
+  // nothing of home's anywhere on the page
+  const text = await page.locator('main, body').first().innerText();
+  for (const home of ['glm', 'z.ai', 'Claude Code', 'Antigravity', 'opencode', 'Codex']) {
+    expect(text, `home's ${home} on loki's settings`).not.toContain(home);
+  }
+});
+
+test("a home session keeps home's engines and models (the fix reads another root only for its sessions)", async ({
+  page,
+}) => {
+  const brain = process.env.PW_HOME_BRAIN || '';
+  const made = await (
+    await page.request.post(`${brain}/session`, { data: { title: 'home probe', agent: 'build' } })
+  ).json();
+  expect(made.id).toBeTruthy();
+  await open(page, 'home-probe');
+  const block = page.getByTestId('engine-block');
+  await expect(block.locator(':scope > .oz-chips button').first()).toBeVisible({ timeout: 20_000 });
+  await shot(page, 'home-session');
+  await expect(block.locator(':scope > .oz-chips button')).toContainText([
+    'Claude Code',
+    'Antigravity',
+  ]);
+});

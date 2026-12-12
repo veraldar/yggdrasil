@@ -83,7 +83,32 @@ export function tellDeckState(room: Room | null, speaking: boolean, text = ''): 
       destinationIdentity: agent.identity,
       method: 'deck_state',
       // the words being spoken (voice-fixes 11-14): the agent drops their echo from what the mic hears
-      payload: JSON.stringify(speaking && text ? { speaking, text: text.slice(0, 4000) } : { speaking }),
+      payload: JSON.stringify(
+        speaking && text ? { speaking, text: text.slice(0, 4000) } : { speaking }
+      ),
+      responseTimeout: 3_000,
+    })
+    .catch(() => {});
+}
+
+/** C5 (root switch, plan PLAN-root-switch.md): the phone's mode, told to the voice agent once it is
+ *  in the room and on every hands-free on/off. The agent decides by it whether a whole utterance can
+ *  be a command ("switch to thor", a bare "yes") — a fresh room (hands-free start, every switch's
+ *  jump) knew nothing before ("text" until one "… over"). Waits up to `ms` for the agent; an old
+ *  agent fails the RPC: harmless. Fire and forget. */
+export async function tellPhoneMode(
+  room: Room | null,
+  mode: 'free' | 'text',
+  ms = 10_000
+): Promise<void> {
+  if (!room) return;
+  const agent = await agentInRoom(room, ms).catch(() => null);
+  if (!agent) return;
+  await room.localParticipant
+    .performRpc({
+      destinationIdentity: agent.identity,
+      method: 'phone_mode',
+      payload: JSON.stringify({ mode }),
       responseTimeout: 3_000,
     })
     .catch(() => {});
