@@ -97,6 +97,16 @@ def req(port, method, path, body=None, timeout=30):
         return json.loads(raw) if raw else None
 
 
+def req_code(port, method, path, body=None, timeout=30):
+    data = json.dumps(body).encode() if body is not None else None
+    r = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=data, method=method, headers={"content-type": "application/json"})
+    try:
+        with urllib.request.urlopen(r, timeout=timeout) as resp:
+            return resp.status
+    except urllib.error.HTTPError as e:
+        return e.code
+
+
 def check(name, ok, detail=""):
     print(f"{'ok  ' if ok else 'FAIL'} {name}{'' if ok else ' — ' + str(detail)[:300]}", flush=True)
     if not ok:
@@ -708,8 +718,10 @@ def main():
         # (the old "the switched agent's tools are enforced" check ran a bash call on a ROOT session of that role;
         # its denial is checked above: "coordinator denied bash")
         # owner 12-12 lifted the 11-29 root bar: any session may be moved onto the root now
-        onto_root = req(HOME_PORT, "POST", f"/api/session/{sid}/engine", {"engine": "root"})
-        check("a session of any role can be moved onto the root (owner 12-12)", onto_root["engine"] == "root", onto_root.get("engine"))
+        # (the endpoint answers 204: read the session back)
+        code = req_code(HOME_PORT, "POST", f"/api/session/{sid}/engine", {"engine": "root"})
+        info = req(HOME_PORT, "GET", f"/session/{sid}")
+        check("a session of any role can be moved onto the root (owner 12-12)", code == 204 and info["engine"] == "root", (code, info.get("engine")))
         req(HOME_PORT, "POST", f"/api/session/{sid}/engine", {"engine": "claude"})
         info = req(HOME_PORT, "GET", f"/session/{sid}")
         check("switching the engine moves the session onto Claude Code, its role unchanged",
