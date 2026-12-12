@@ -353,10 +353,9 @@ test('the roles page has no engines block; engines live on /settings and save to
     await eng('claude')
       .getByRole('button', { name: /Claude Code/ })
       .tap();
-    await expect(
-      eng('claude').getByRole('button', { name: before.model || 'default', exact: true })
-    ).toHaveAttribute('aria-pressed', 'true');
-    await eng('claude').getByRole('button', { name: to, exact: true }).tap();
+    // claude's catalog carries the think variants (24 ids) — the row is a <select>
+    // (components/engines-block.tsx, engineControlKind), not chips
+    await eng('claude').getByRole('combobox', { name: 'Claude Code default model' }).selectOption(to);
     await expect
       .poll(
         async () =>

@@ -49,21 +49,22 @@ test('settings hosts the engines block, saves default model, and fits 360px clea
   await expect(eng('codex')).toBeVisible();
   await noOverflow(page, '/settings with more engines open');
 
-  // open Claude Code row, pick another default model, verify persistence across reload
+  // open Claude Code row, pick another default model, verify persistence across reload.
+  // Claude's catalog carries the think variants (24 ids), so its row opens a <select>
+  // (components/engines-block.tsx, engineControlKind): a base model is an option.
   try {
     await eng('claude')
       .getByRole('button', { name: /Claude Code/ })
       .tap();
-    await expect(
-      eng('claude').getByRole('button', { name: before.model || 'default', exact: true })
-    ).toHaveAttribute('aria-pressed', 'true');
     await noOverflow(page, '/settings with claude open');
     await shot(page, '1-settings-engines-open');
 
     const put = page.waitForResponse(
       (r) => r.url().endsWith('/api/engines/claude') && r.request().method() === 'PUT'
     );
-    await eng('claude').getByRole('button', { name: nextModel, exact: true }).tap();
+    await eng('claude')
+      .getByRole('combobox', { name: 'Claude Code default model' })
+      .selectOption(nextModel);
     expect((await put).status()).toBe(200);
     await expect(eng('claude')).toContainText(
       `· ${nextModel === 'default' ? 'its default' : nextModel}`
@@ -131,7 +132,8 @@ test('settings shows inline refusal when engine save fails and hides engines on 
   const claude = page.locator('[data-testid="engine-row"][data-engine="claude"]');
   await expect(claude).toBeVisible();
   await claude.getByRole('button', { name: /Claude Code/ }).tap();
-  await claude.getByRole('button', { name: 'haiku', exact: true }).tap();
+  // claude's row is a <select> (24 think ids); the refused save shows inline
+  await claude.getByRole('combobox', { name: 'Claude Code default model' }).selectOption('haiku');
   await expect(claude.getByRole('alert')).toHaveText('model not offered');
 
   // older brain without /engine (404): settings still renders cleanly without engines block
@@ -141,7 +143,7 @@ test('settings shows inline refusal when engine save fails and hides engines on 
   );
   await page.goto('/settings');
   await expect(page.getByRole('heading', { name: 'about', exact: true })).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'world', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'theme', exact: true })).toBeVisible(); // the 12-02 glossary sweep: world → theme
   await expect(page.getByTestId('agents-link')).toBeVisible();
   await expect(page.getByTestId('engines-block')).toHaveCount(0);
 });

@@ -680,7 +680,7 @@ export default function SessionSettingsView() {
                 onClick={() => void pickEngine(x)}
               >
                 {engineLabel(x)}
-                {pct != null && <small className={usageTone(pct)}>{pct}%</small>}
+                {pct != null && <small aria-hidden className={usageTone(pct)}>{pct}%</small>}
               </button>
             );
           })}
@@ -701,7 +701,7 @@ export default function SessionSettingsView() {
                     onClick={() => void pickEngine(x)}
                   >
                     {engineLabel(x)}
-                    {pct != null && <small className={usageTone(pct)}>{pct}%</small>}
+                    {pct != null && <small aria-hidden className={usageTone(pct)}>{pct}%</small>}
                   </button>
                 );
               })}
