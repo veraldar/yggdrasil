@@ -26,20 +26,12 @@ pub const TOTAL: i64 = 4096;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     OAuth,
-    PasskeyRegister,
-    PasskeyLogin,
-    PasskeyStepUp,
-    PasskeyMfa,
 }
 
 impl Kind {
     pub fn as_str(self) -> &'static str {
         match self {
             Kind::OAuth => "oauth",
-            Kind::PasskeyRegister => "passkey.register",
-            Kind::PasskeyLogin => "passkey.login",
-            Kind::PasskeyStepUp => "passkey.step_up",
-            Kind::PasskeyMfa => "passkey.mfa",
         }
     }
 }
@@ -158,10 +150,9 @@ mod tests {
         let t = take(&st, &h, Kind::OAuth).unwrap();
         assert_eq!(t.data["nonce"], "n");
         assert!(take(&st, &h, Kind::OAuth).is_none(), "second use");
-        // a handle of another kind is refused — and burned
-        let h2 = put(&st, Kind::PasskeyStepUp, Some("acc_x"), Some("dev_x"), ip, 60_000, &json!({})).unwrap();
-        assert!(take(&st, &h2, Kind::PasskeyLogin).is_none());
-        assert!(take(&st, &h2, Kind::PasskeyStepUp).is_none());
+        // an empty handle is refused (the passkey kinds are deferred to feat/passkey-login;
+        // the once-only rule is covered by the OAuth take above)
+        let h2 = put(&st, Kind::OAuth, Some("acc_x"), Some("dev_x"), ip, 60_000, &json!({})).unwrap();
         assert!(take(&st, "", Kind::OAuth).is_none());
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -178,7 +169,7 @@ mod tests {
                     if n >= TOTAL {
                         break 'fill;
                     }
-                    put(&st, Kind::PasskeyLogin, None, None, format!("10.{a}.{b}.1").parse().unwrap(), 60_000, &json!({})).unwrap();
+                    put(&st, Kind::OAuth, None, None, format!("10.{a}.{b}.1").parse().unwrap(), 60_000, &json!({})).unwrap();
                     n += 1;
                 }
             }
@@ -195,9 +186,9 @@ mod tests {
     fn expired_handles_are_refused() {
         let (st, dir) = test_state(true);
         let ip: IpAddr = "203.0.113.9".parse().unwrap();
-        let h = put(&st, Kind::PasskeyLogin, None, None, ip, 60_000, &json!({})).unwrap();
+        let h = put(&st, Kind::OAuth, None, None, ip, 60_000, &json!({})).unwrap();
         st.db.with(|c| c.execute("UPDATE auth_challenges SET expires_at = ?1", [now_ms() - 1])).unwrap();
-        assert!(take(&st, &h, Kind::PasskeyLogin).is_none());
+        assert!(take(&st, &h, Kind::OAuth).is_none());
         assert_eq!(live(&st), 0);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -209,9 +200,9 @@ mod tests {
         let keep = put(&st, Kind::OAuth, None, None, other, 60_000, &json!({ "who": "owner" })).unwrap();
         for i in 0..PER_NET {
             let ip: IpAddr = format!("203.0.113.{}", i + 1).parse().unwrap();
-            put(&st, Kind::PasskeyLogin, None, None, ip, 60_000, &json!({})).unwrap();
+            put(&st, Kind::OAuth, None, None, ip, 60_000, &json!({})).unwrap();
         }
-        assert_eq!(put(&st, Kind::PasskeyLogin, None, None, "203.0.113.200".parse().unwrap(), 60_000, &json!({})), Err(PutErr::Busy));
+        assert_eq!(put(&st, Kind::OAuth, None, None, "203.0.113.200".parse().unwrap(), 60_000, &json!({})), Err(PutErr::Busy));
         // another network still starts, and the owner's flow is intact
         assert!(put(&st, Kind::OAuth, None, None, "192.0.2.1".parse().unwrap(), 60_000, &json!({})).is_ok());
         assert_eq!(take(&st, &keep, Kind::OAuth).unwrap().data["who"], "owner");

@@ -8,7 +8,9 @@
       <input class="oz-field code grow" id="d-stepup-code" inputmode="numeric" autocomplete="one-time-code" maxlength="19" placeholder="000000" aria-label="6-digit code or a recovery code" required>
       <button class="oz-k ok" type="submit">Confirm</button>
     </form>
+    <!-- PASSKEY (deferred to feat/passkey-login):
     <button class="oz-k full" id="d-stepup-passkey" type="button" hidden>Confirm with a passkey</button>
+    -->
     <p class="dim small" id="d-stepup-hint">Lost the authenticator? A recovery code works here too.</p>
     <p class="msg err" id="d-stepup-err" hidden></p>
   </div>
@@ -81,10 +83,12 @@
     <div class="f-stack">
       <label class="f-field"><span class="f-lbl"><span>type the trunk's name</span><span>to confirm</span></span>
         <input class="oz-field" id="d-uc-name" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="{{HOST}}" aria-label="the trunk's name"></label>
-      <div class="f-field" id="d-uc-proof"><span class="f-lbl"><span>prove it is you, now</span><span id="d-uc-proof-kind">code or passkey</span></span>
+      <div class="f-field" id="d-uc-proof"><span class="f-lbl"><span>prove it is you, now</span><span id="d-uc-proof-kind">authenticator code</span></span>
         <div class="row">
           <input class="oz-field code grow" id="d-uc-code" inputmode="numeric" autocomplete="one-time-code" maxlength="19" placeholder="000000" aria-label="6-digit code or a recovery code">
+          <!-- PASSKEY (deferred to feat/passkey-login):
           <button class="oz-k" id="d-uc-passkey" type="button" hidden>Use passkey</button>
+          -->
         </div>
       </div>
     </div>

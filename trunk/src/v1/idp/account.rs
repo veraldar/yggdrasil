@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use super::audit::Entry;
 use super::limits::{self, Kind};
 use super::session::{self, Who};
-use super::{claim, passkey, password, qr, totp, MfaTicket};
+use super::{claim, password, qr, totp, MfaTicket};
 use crate::v1::crypto::{random_below, random_bytes, sha256_hex, b64u};
 use crate::v1::db::now_ms;
 use crate::v1::http::Resp;
@@ -116,42 +116,36 @@ pub struct Methods {
 }
 
 impl Methods {
-    /// `["password"]`, `["passkey"]` or both, in that order (what the sign-in page offers).
+    /// `["password"]` when the account has a password (passkeys deferred to feat/passkey-login).
     pub fn list(&self) -> Vec<&'static str> {
         let mut v = vec![];
         if self.password {
             v.push("password");
         }
-        if self.passkeys > 0 {
-            v.push("passkey");
-        }
         v
     }
-    /// A recovery code signs in on its own only for an account with no first factor of its own:
-    /// no password hash (M2; MUST NOT CHANGE 2) — and no OAuth identity (MUST NOT CHANGE 13: the
-    /// OAuth path stays as it is, its codes a second factor).
+    /// Standalone recovery sign-in was for passkey-only accounts (deferred to feat/passkey-login).
     pub fn recovery_signin(&self) -> bool {
-        !self.password && !self.oauth
+        false
     }
 }
 
 pub fn methods(st: &State, account: &str) -> Methods {
-    let (password, totp, passkeys, recovery_left, oauth): (bool, bool, i64, i64, bool) = st
+    let (password, totp, recovery_left, oauth): (bool, bool, i64, bool) = st
         .db
         .with(|c| {
             c.query_row(
                 "SELECT a.pw_hash IS NOT NULL,
                         EXISTS (SELECT 1 FROM totp t WHERE t.account_id = a.id AND t.enrolled_at IS NOT NULL),
-                        (SELECT count(*) FROM passkeys p WHERE p.account_id = a.id),
                         (SELECT count(*) FROM recovery_codes r WHERE r.account_id = a.id AND r.used_at IS NULL),
                         EXISTS (SELECT 1 FROM oauth_ids o WHERE o.account_id = a.id)
                  FROM accounts a WHERE a.id = ?1",
                 [account],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
         })
-        .unwrap_or((false, false, 0, 0, false));
-    Methods { password, totp, passkeys, recovery_left, oauth }
+        .unwrap_or((false, false, 0, false));
+    Methods { password, totp, passkeys: 0, recovery_left, oauth }
 }
 
 /// No first factor of its own (no password hash, no OAuth identity): its recovery codes sign in alone.
@@ -502,40 +496,27 @@ pub fn take_mfa(st: &State, ticket: &str) -> Option<MfaTicket> {
     st.idp.mfa.lock().unwrap_or_else(|e| e.into_inner()).remove(&sha256_hex(ticket.as_bytes())).filter(|t| t.expires > now)
 }
 
-/// The second factors this account can give: TOTP + recovery codes (+ passkey when it has one).
-fn mfa_list(st: &State, account: &str, totp_enrolled: bool) -> Vec<&'static str> {
-    let mut v = if totp_enrolled { vec!["totp", "recovery"] } else { vec!["totp"] };
-    if passkey::count(st, account) > 0 {
-        v.push("passkey");
-    }
-    v
+/// The second factors this account can give: TOTP + recovery codes.
+fn mfa_list(totp_enrolled: bool) -> Vec<&'static str> {
+    if totp_enrolled { vec!["totp", "recovery"] } else { vec!["totp"] }
 }
 
 /// What the second step of a sign-in offers: `{mfa:[…]}`, or `{mfa, enroll:{…}}` after a console
-/// 2FA reset (a new authenticator is enrolled now — mandatory). An account with a passkey and no
-/// authenticator (v1.1: a passkey account that added a password, M5) is offered its passkey and its
-/// recovery codes instead — enrolling a new authenticator on the spot would let the password alone in.
+/// 2FA reset (a new authenticator is enrolled now — mandatory).
 fn mfa_offer(st: &State, account: &str, ticket: Option<&str>) -> Resp {
     let mut body = json!({});
     if let Some(t) = ticket {
         body["mfa_ticket"] = json!(t);
     }
     match totp_row(st, account) {
-        Some((_, _, Some(_))) => body["mfa"] = json!(mfa_list(st, account, true)),
-        None if passkey::count(st, account) > 0 => {
-            let mut v = vec!["passkey"];
-            if recovery_left(st, account) > 0 {
-                v.push("recovery");
-            }
-            body["mfa"] = json!(v);
-        }
+        Some((_, _, Some(_))) => body["mfa"] = json!(mfa_list(true)),
         _ => {
             let seed = random_bytes::<20>();
             if let Err(e) = store_totp(st, account, &seed, None, 0) {
                 return Resp::json(500, &json!({ "error": e }));
             }
             let email: Option<String> = st.db.with(|c| c.query_row("SELECT email FROM accounts WHERE id = ?1", [account], |r| r.get(0))).ok().flatten();
-            body["mfa"] = json!(mfa_list(st, account, false));
+            body["mfa"] = json!(mfa_list(false));
             body["enroll"] = totp_view(st, email.as_deref().unwrap_or(""), &seed);
         }
     }
@@ -792,10 +773,9 @@ pub fn view(st: &State, who: &Who) -> Value {
         "password": has_pw,
         "totp": { "enrolled": totp.as_ref().is_some_and(|t| t.2.is_some()), "enrolled_at": totp.and_then(|t| t.2) },
         "recovery": { "left": recovery_left(st, &who.account), "total": RECOVERY_CODES },
-        "passkeys": passkey::list(st, &who.account),
-        // v1.1 M4: no password and no passkey that syncs — "This passkey lives only on this device."
-        "single_device": passkey::single_device_warning(st, &who.account),
-        "passkeys_ready": true,
+        "passkeys": [],
+        "single_device": false,
+        "passkeys_ready": false,
         "oauth": oauth_ids(st, &who.account),
         "fresh_s": st.idp.t.fresh_ms / 1000,
     })
@@ -998,9 +978,7 @@ pub fn console_reset_2fa(st: &State, who: Option<&str>) -> Result<String, String
 pub async fn console_reset_password(st: &State, who: Option<&str>) -> Result<String, String> {
     let (id, email) = resolve(st, who)?;
     if email.is_none() {
-        // v1.1: a passkey account has no email to sign in with — a password would only switch its
-        // recovery-code sign-in off (M2)
-        return Err(format!("{id} has no email: it signs in with a passkey — use `sudo trunk-ctl account recover --qr` for a new passkey"));
+        return Err(format!("{id} has no email address"));
     }
     // printed once on the console, never logged; change it in /account after signing in
     let pw: String = (0..20).map(|_| ALPHA[random_below(32) as usize] as char).collect();

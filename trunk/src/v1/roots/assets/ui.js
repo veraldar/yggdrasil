@@ -169,66 +169,15 @@
     api("POST", "/t/auth/step-up", body).then(afterStepUp);
   }
 
-  // a passkey for the step-up (the same two calls the account page makes)
-  function b64uToBuf(s) {
-    s = String(s || "").replace(/-/g, "+").replace(/_/g, "/");
-    while (s.length % 4) s += "=";
-    var bin = atob(s), u = new Uint8Array(bin.length);
-    for (var i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
-    return u.buffer;
-  }
-  function bufToB64u(b) {
-    var u = new Uint8Array(b), s = "";
-    for (var i = 0; i < u.length; i++) s += String.fromCharCode(u[i]);
-    return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-  }
-  function passkeyStepUp() {
-    var cancelled = [0, { error: "the passkey prompt was closed — nothing changed" }];
-    return api("POST", "/t/auth/passkey/begin", { intent: "step-up" }).then(function (b) {
-      if (b[0] !== 200) return b;
-      var pk = Object.assign({}, b[1].options.publicKey);
-      pk.challenge = b64uToBuf(pk.challenge);
-      if (pk.allowCredentials) pk.allowCredentials = pk.allowCredentials.map(function (c) { return Object.assign({}, c, { id: b64uToBuf(c.id) }); });
-      return navigator.credentials.get({ publicKey: pk }).then(function (c) {
-        if (!c) { beacon("passkey.get_error", "step-up", null); return cancelled; }
-        return api("POST", "/t/auth/passkey/finish", {
-          intent: "step-up", challenge: b[1].challenge,
-          credential: {
-            id: c.id, rawId: bufToB64u(c.rawId), type: c.type, extensions: {},
-            response: {
-              authenticatorData: bufToB64u(c.response.authenticatorData), clientDataJSON: bufToB64u(c.response.clientDataJSON),
-              signature: bufToB64u(c.response.signature), userHandle: c.response.userHandle ? bufToB64u(c.response.userHandle) : null
-            }
-          }
-        });
-      }, function (e) { beacon("passkey.get_error", "step-up", e); return cancelled; });
-    });
-  }
+  // Passkey step-up deferred to feat/passkey-login.
 
-  // the trunk's flow log hears the passkey prompt's own error (DOMException name) — fire and forget
-  function beacon(ev, intent, e) {
-    try {
-      fetch("/t/obs/ui", {
-        method: "POST", credentials: "same-origin", keepalive: true, headers: { "content-type": "application/json" },
-        body: JSON.stringify({ ev: ev, intent: intent, name: String((e && e.name) || (e === null ? "null" : "")), page: location.pathname })
-      }).catch(function () {});
-    } catch (x) { /* never in the way */ }
-  }
-
-  // who is approving (the email, or "owner" when the account has none) and which second factors exist
+  // who is approving (the email, or "owner" when the account has none)
   function whoAmI() {
     api("GET", "/t/me").then(function (res) {
       var a = res[0] === 200 && res[1] && res[1].account;
       text("r-who", (a && a.email) || "owner");
     });
-    api("GET", "/t/state").then(function (res) {
-      var m = (res[1] && res[1].methods) || [];
-      var pk = m.indexOf("passkey") >= 0 && window.PublicKeyCredential && window.isSecureContext;
-      show("r-stepup-passkey", !!pk);
-      text("r-stepup-lead", pk
-        ? "Connecting a computer needs a fresh second factor on this device: your passkey, a code from your authenticator, or a recovery code."
-        : "Connecting a computer needs a fresh second factor on this device: a code from your authenticator, or a recovery code.");
-    });
+    text("r-stepup-lead", "Connecting a computer needs a fresh second factor on this device: a code from your authenticator, or a recovery code.");
   }
 
   function load(id) {
@@ -267,7 +216,6 @@
     });
     if ($("r-pair-regen")) $("r-pair-regen").addEventListener("click", function () { mintPair(true); });
     $("r-stepup-form").addEventListener("submit", stepUp);
-    $("r-stepup-passkey").addEventListener("click", function () { passkeyStepUp().then(afterStepUp); });
     whoAmI();
     $("r-find-form").addEventListener("submit", find);
     var id = new URLSearchParams(location.search).get("e");

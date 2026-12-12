@@ -133,7 +133,7 @@ pub fn patch(st: &State, who: &Who, id: &str, name: Option<&str>, role: Option<&
             if last_2fa_at.is_none() {
                 return Resp::json(
                     403,
-                    &json!({ "error": "a device can be admin only if 2FA or a passkey happened on it", "why": "no-2fa-on-device" }),
+                    &json!({ "error": "a device can be admin only if 2FA happened on it", "why": "no-2fa-on-device" }),
                 );
             }
             Some("admin")

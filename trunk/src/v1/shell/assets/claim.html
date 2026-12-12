@@ -52,6 +52,7 @@
       <button class="oz-k ok full" id="c-signup-btn" type="submit">Create admin &amp; set up 2FA →</button>
     </form>
     <p class="msg err" id="c-signup-err" hidden></p>
+    <!-- PASSKEY (deferred to feat/passkey-login):
     <div id="c-pk-alt" hidden>
       <p class="sep">alternative</p>
       <button class="oz-k full" id="c-pk-btn" type="button" hidden>or claim with a passkey →</button>
@@ -63,6 +64,7 @@
       </div>
       <p class="msg err" id="c-pk-err" hidden></p>
     </div>
+    -->
   </div>
 </section>
 
@@ -91,19 +93,25 @@
 <section class="oz-blk" id="c-codes" hidden>
   <h2 id="c-codes-title">backup recovery codes<span class="r warn">shown once</span></h2>
   <div>
+    <!-- PASSKEY (deferred to feat/passkey-login):
     <ul class="kv" id="c-pk-kv" hidden>
       <li><span class="k">passkey</span><span class="v ok">✓ passkey on this device</span></li>
       <li><span class="k">syncs</span><span class="v" id="c-pk-sync">…</span></li>
     </ul>
+    -->
     <p class="lead" id="c-codes-lead">Save these offline — each works once if you lose your authenticator:</p>
     <div class="recovery-grid" id="c-codes-grid"></div>
+    <!-- PASSKEY (deferred to feat/passkey-login):
     <p class="msg err" id="c-pk-warn" hidden>This passkey lives only on this device. Add a second way in.</p>
+    -->
     <a class="oz-k ok full" href="/" id="c-done">I saved them — open my trunk →</a>
+    <!-- PASSKEY (deferred to feat/passkey-login):
     <div id="c-pk-now" hidden>
       <button class="oz-k full" id="c-pk-now-btn" type="button">Add a passkey now →</button>
       <p class="note"><b>One tap, right here</b> — bound to {{HOST}}, so phishing sites can't replay it. Your password + code keep working.</p>
       <p class="msg" id="c-pk-now-msg" hidden></p>
     </div>
     <p class="note" id="c-pk-later"><b>Safer option:</b> <a href="/account#passkeys" id="c-add-passkey">add a passkey</a> — bound to {{HOST}}, so a phishing site cannot replay it.</p>
+    -->
   </div>
 </section>

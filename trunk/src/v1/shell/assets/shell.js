@@ -337,21 +337,7 @@ async function claimPage() {
     show($('c-ribbon'));
     if (d.pending_email && d.pending_via === 'password') $('c-email').value = d.pending_email;
     if (oauthErr) say($('c-signup-err'), 'that sign-in was not accepted — try again, or use email + password', 'err');
-    offerPasskey();
     $('c-email').focus();
-  };
-  // M1: "or claim with a passkey" where this device can make one; otherwise the claim link's QR for a phone
-  let pkOffered = false;
-  const offerPasskey = async () => {
-    if (pkOffered) return;
-    pkOffered = true;
-    const platform = await platformPasskey();
-    show($('c-pk-alt'));
-    show($('c-pk-btn'), platform);
-    show($('c-pk-line'), platform);
-    show($('c-pk-note'), platform);
-    const qrBox = $('c-pk-qr-box');
-    if (!platform && d.qr_svg) { putSvg($('c-pk-qr'), d.qr_svg); show(qrBox); }
   };
   // back from the provider: the admin exists (no password); enrol the authenticator — mandatory
   const toTotp = async () => {
@@ -422,55 +408,8 @@ async function claimPage() {
     show($('c-ribbon2'), false);
     putCodes($('c-codes-grid'), r.data.recovery_codes);
     only('c-codes');
-    offerPasskeyNow();
   });
-  // P2: after a password claim, "Add a passkey now" where this device can make one
-  const offerPasskeyNow = async () => {
-    const platform = await platformPasskey();
-    show($('c-pk-now'), platform);
-    show($('c-pk-later'), !platform);
-  };
-  $('c-pk-now-btn').addEventListener('click', async () => {
-    busy($('c-pk-now-btn'), true);
-    say($('c-pk-now-msg'), '');
-    const r = await passkeyAdd();
-    if (r && r.status === 200) {
-      say($('c-pk-now-msg'), '✓ passkey on this device — it signs you in from now on, beside your password', 'ok');
-      return;
-    }
-    busy($('c-pk-now-btn'), false);
-    say($('c-pk-now-msg'), !r ? 'not signed in' : r.status === 0 ? r.data.error : errText(r, 'the passkey was not added'), 'err');
-  });
-  // M1: the passkey claim — no password, no authenticator; the codes screen comes next
-  $('c-pk-btn').addEventListener('click', async () => {
-    busy($('c-pk-btn'), true);
-    say($('c-pk-err'), '');
-    const r = await passkeyCreate(call, '/t/claim/passkey/begin', '/t/claim/passkey/finish', { ticket });
-    busy($('c-pk-btn'), false);
-    if (dead(r)) return;
-    if (!r || r.status !== 200) {
-      say($('c-pk-err'), !r ? 'the claim failed' : r.status === 0 ? r.data.error : errText(r, 'that passkey was not accepted'), 'err');
-      return;
-    }
-    history.replaceState(null, '', '/claim');
-    show($('c-ribbon'), false);
-    show($('c-ribbon2'), false);
-    putCodes($('c-codes-grid'), r.data.recovery_codes);
-    $('c-codes-lead').textContent = 'Each code signs you in once if you lose your passkey. Keep them off this phone.';
-    $('c-codes-title').firstChild.textContent = 'save your recovery codes';
-    show($('c-pk-kv'));
-    show($('c-pk-later'), false);
-    only('c-codes');
-    if (r.data.next && /^\/(?!\/)[^\\\s]*$/.test(r.data.next)) $('c-done').href = r.data.next;
-    // the sync state (M4): ask the account — the cookies are set now
-    const a = await authed('GET', '/t/account');
-    const keys = (a && a.status === 200 && a.data.passkeys) || [];
-    const backed = keys.some((k) => k.backed_up === true);
-    const only1 = keys.some((k) => k.backed_up === false) && !backed;
-    $('c-pk-sync').textContent = backed ? 'to your other devices ✓' : only1 ? 'this device only' : 'not known yet';
-    $('c-pk-sync').className = backed ? 'v ok' : only1 ? 'v warn' : 'v';
-    show($('c-pk-warn'), only1);
-  });
+  // Passkey claim and post-claim passkey prompt deferred to feat/passkey-login.
 }
 
 // ---- /login --------------------------------------------------------------------------------
@@ -527,59 +466,18 @@ async function loginPage() {
     v.textContent = 'Signed in with ' + via + '. Now your second factor:';
     show(v);
     $('l-btn').textContent = 'Confirm →';
-    show($('l-mfa-passkey'), hasWebAuthn() && (offer.mfa || []).includes('passkey'));
     setMode('totp');
   };
-  const pkErr = (r) => say($('l-err'), r.status === 0 ? r.data.error : errText(r, 'that passkey was not accepted'), 'err');
-  $('l-mfa-passkey').addEventListener('click', async () => {
-    say($('l-err'), '');
-    busy($('l-mfa-passkey'), true);
-    const r = await passkeyUse('mfa', { mfa_ticket: ticket });
-    busy($('l-mfa-passkey'), false);
-    if (r && r.status === 200) { finish(r); return; }
-    if (r && r.data && r.data.why === 'ticket') ticket = '';
-    pkErr(r || {});
-  });
   const st = await call('GET', '/t/state');
-  const methods = st.status === 200 ? st.data.methods : undefined; // none listed = show everything
-  const wantPasskey = hasMethod(methods, 'passkey');
+  const methods = st.status === 200 ? st.data.methods : undefined;
   const wantPassword = hasMethod(methods, 'password');
-  // M5: the page follows the account — no password, no email + password form; no passkey, no passkey button
   if (!wantPassword && !oauthTicket) {
     show($('l-form'), false);
     show($('l-sep'), false);
     $('l-email').required = false;
     $('l-password').required = false;
   }
-  show($('l-pk-unsupported'), wantPasskey && !wantPassword && !hasWebAuthn());
-  if (hasWebAuthn() && wantPasskey) {
-    show($('l-passkey'));
-    show($('l-passkey-note'), wantPassword);
-    $('l-passkey').addEventListener('click', async () => {
-      say($('l-err'), '');
-      busy($('l-passkey'), true);
-      const r = await passkeyUse('login');
-      busy($('l-passkey'), false);
-      if (r && r.status === 200) { location.replace(nextPath()); return; }
-      pkErr(r || {});
-    });
-  }
-  // M2: a passkey-only account can sign in with one of its recovery codes
-  if (st.status === 200 && st.data.recovery_signin) {
-    show($('l-rec'));
-    $('l-rec-open').addEventListener('click', () => { show($('l-rec-form')); $('l-rec-code').focus(); });
-    $('l-rec-form').addEventListener('submit', async (ev) => {
-      ev.preventDefault();
-      say($('l-rec-err'), '');
-      busy($('l-rec-btn'), true);
-      const r = await post('/t/auth/recovery', { code: $('l-rec-code').value.trim() });
-      busy($('l-rec-btn'), false);
-      if (r.status !== 200) { say($('l-rec-err'), errText(r, 'that recovery code was not accepted'), 'err'); return; }
-      // the account page greets a recovery sign-in: it asks for a new passkey
-      try { sessionStorage.setItem('recovery_left', String(r.data.recovery_left)); } catch (e) { /* no storage */ }
-      location.replace(r.data.next || '/account#passkeys');
-    });
-  }
+  // Passkey sign-in and passkey recovery links deferred to feat/passkey-login.
   if (st.status === 200) {
     oauthButtons($('l-oauth'), st.data.providers, 'same account', (p) => {
       const n = nextPath();
@@ -587,34 +485,6 @@ async function loginPage() {
     });
   }
   if (oauthErr) say($('l-err'), 'that sign-in was not accepted', 'err');
-  if (recoverTicket) {
-    show($('l-signin'), false);
-    show($('l-recover'));
-    const platform = await platformPasskey();
-    show($('l-recover-btn'), platform);
-    show($('l-recover-phone'), !platform);
-    if (!platform) {
-      // a QR of this very link for a phone, when the trunk can draw one
-      const q = await post('/t/auth/recover/ticket', { ticket: recoverTicket });
-      if (q.status === 200 && q.data.qr_svg) { putSvg($('l-recover-qr'), q.data.qr_svg); show($('l-recover-qr')); } else show($('l-recover-noqr'));
-    }
-    $('l-recover-btn').addEventListener('click', async () => {
-      busy($('l-recover-btn'), true);
-      say($('l-recover-err'), '');
-      const r = await passkeyCreate(call, '/t/auth/recover/passkey/begin', '/t/auth/recover/passkey/finish', { ticket: recoverTicket });
-      busy($('l-recover-btn'), false);
-      if (r && r.status === 200) {
-        history.replaceState(null, '', location.pathname);
-        $('l-codes-lead').textContent = 'Your account is back, with a new passkey. The old recovery codes stopped working; each of these signs you in once if you lose the passkey. Keep them off this phone.';
-        $('l-done').href = r.data.next || '/account#passkeys';
-        putCodes($('l-codes-grid'), r.data.recovery_codes);
-        show($('l-recover'), false);
-        show($('l-codes'));
-        return;
-      }
-      say($('l-recover-err'), !r ? 'the recovery failed' : r.status === 0 ? r.data.error : errText(r, 'that passkey was not accepted'), 'err');
-    });
-  }
   if (oauthTicket) {
     const o = await post('/t/auth/mfa/options', { mfa_ticket: oauthTicket });
     if (o.status === 200) {
@@ -643,15 +513,13 @@ async function loginPage() {
         const r = await post('/t/auth/login', { email: $('l-email').value, password: $('l-password').value });
         if (r.status !== 200) { say($('l-err'), errText(r), 'err'); return; }
         ticket = r.data.mfa_ticket;
-        show($('l-mfa-passkey'), hasWebAuthn() && (r.data.mfa || []).includes('passkey'));
-        // M5.6: no authenticator on the account (mfa has no "totp"): no code field; the passkey, or a recovery code one click away
         if (!r.data.enroll && !(r.data.mfa || []).includes('totp')) {
           noTotp = true;
           mode = 'none';
           show($('l-code-field'), false);
           show($('l-recovery-field'), false);
           show($('l-mfa-alt'), (r.data.mfa || []).includes('recovery'));
-          say($('l-err'), hasWebAuthn() && (r.data.mfa || []).includes('passkey') ? 'Now your second factor: your passkey, or a recovery code.' : 'Now your second factor: a recovery code.');
+          say($('l-err'), 'Now your second factor: a recovery code.');
           return;
         }
         if (r.data.enroll) {
@@ -664,7 +532,7 @@ async function loginPage() {
           return;
         }
       }
-      if (mode === 'none') { say($('l-err'), 'use your passkey, or a recovery code', 'err'); return; }
+      if (mode === 'none') { say($('l-err'), 'use a recovery code', 'err'); return; }
       if (mode === 'totp' && code.length !== 6) { say($('l-err'), 'enter the 6-digit code from your authenticator', 'err'); $('l-code').focus(); return; }
       if (mode === 'recovery' && !rec) { say($('l-err'), 'enter one of your recovery codes', 'err'); return; }
       const m = await post('/t/auth/mfa', mode === 'totp' ? { mfa_ticket: ticket, totp: code } : { mfa_ticket: ticket, recovery: rec });
@@ -710,94 +578,17 @@ async function accountPage() {
     $('a-totp').textContent = a.totp.enrolled ? 'on · since ' + new Date(a.totp.enrolled_at).toLocaleDateString() : 'not set';
     $('a-recovery').textContent = a.recovery.left + ' of ' + a.recovery.total + ' left';
     $('a-recovery').className = a.recovery.left < 3 ? 'v warn' : 'v';
-    // an OAuth-only account has no password to change; a passkey-only account can add one (M5)
     const oauth = !a.password && a.oauth && a.oauth.length > 0;
-    const pkOnly = !a.password && !oauth;
     show($('a-pw-form'), a.password);
     show($('a-pw-none'), oauth);
-    show($('a-pw-add'), pkOnly && a.device.role === 'admin');
     if (oauth) $('a-oauth-name').textContent = a.oauth[0].name + (a.oauth[0].email ? ' (' + a.oauth[0].email + ')' : '');
-    // step-up wording follows the methods the account really has
-    $('a-stepup-lead').textContent = a.totp.enrolled
-      ? 'Changes to sign-in need a fresh code from your authenticator (good for 10 minutes on this device).'
-      : 'Changes to sign-in need a fresh confirmation: your passkey, or a recovery code (good for 10 minutes on this device).';
-    $('a-stepup-hint').textContent = a.totp.enrolled ? 'Lost the authenticator? A recovery code works here too.' : 'Type one of your recovery codes, or use the passkey.';
-    $('a-stepup-code').placeholder = a.totp.enrolled ? '000000' : 'XXXX-XXXX-XXXX-XXXX';
-    // came in with a recovery code (M2): ask for the new passkey now
-    if (recLeft !== null) {
-      $('a-recovered-line').textContent = 'You signed in with a recovery code (' + recLeft + ' left). Make a new passkey now.';
-      show($('a-recovered'));
-    }
-    drawPasskeys(a);
+    show($('a-admin'), true);
+    $('a-stepup-lead').textContent = 'Changes to sign-in need a fresh code from your authenticator (good for 10 minutes on this device).';
+    $('a-stepup-hint').textContent = 'Lost the authenticator? A recovery code works here too.';
+    $('a-stepup-code').placeholder = '000000';
     return a;
   };
-  let acct = null;
-  const drawPasskeys = (a) => {
-    acct = a;
-    const keys = a.passkeys || [];
-    const admin = a.device.role === 'admin';
-    $('a-pk-count').textContent = keys.length ? keys.length + (keys.length === 1 ? ' passkey' : ' passkeys') : '';
-    show($('a-pk-none'), !keys.length);
-    show($('a-pk-form'), admin && hasWebAuthn());
-    show($('a-admin'), true);
-    show($('a-pk-unsupported'), admin && !hasWebAuthn());
-    show($('a-pk-member'), !admin);
-    show($('a-stepup-passkey'), keys.length > 0 && hasWebAuthn());
-    // M4: a passkey that lives on one device is the only way in → say so
-    const noSync = !a.password && keys.some((k) => k.backed_up === false) && !keys.some((k) => k.backed_up === true);
-    show($('a-pk-warn'), noSync);
-    if (!$('a-pk-name').value) $('a-pk-name').value = a.device.name || '';
-    const list = $('a-pk-list');
-    list.textContent = '';
-    for (const k of keys) {
-      const row = document.createElement('div');
-      row.className = 'pk-row';
-      row.dataset.id = k.id;
-      const txt = document.createElement('div');
-      txt.className = 'txt';
-      const n = document.createElement('span');
-      n.className = 'n';
-      n.textContent = k.name || 'passkey';
-      const m = document.createElement('span');
-      m.className = 'm';
-      m.textContent = 'added ' + new Date(k.created_at).toLocaleDateString() + ' · ' + (k.last_used ? 'last used ' + new Date(k.last_used).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : 'not used yet');
-      txt.append(n, m);
-      // M4: where the passkey lives
-      if (k.backed_up === true || k.backed_up === false) {
-        const sy = document.createElement('span');
-        sy.className = 'm sync ' + (k.backed_up ? 'ok' : 'warn');
-        sy.textContent = k.backed_up ? 'syncs to your devices' : 'this device only';
-        txt.append(sy);
-      }
-      row.append(txt);
-      if (admin) {
-        const del = document.createElement('button');
-        del.type = 'button';
-        del.className = 'oz-k red';
-        del.textContent = 'Remove';
-        let armed = null;
-        // a second tap within 4 s confirms (no dialog)
-        const removeIt = async () => {
-          const r = await guarded(() => authed('DELETE', '/t/account/passkeys/' + encodeURIComponent(k.id)), removeIt);
-          if (!r) return;
-          say($('a-pk-msg'), r.status === 200 ? 'passkey removed — it no longer signs in' : errText(r), r.status === 200 ? 'ok' : 'err');
-          load();
-        };
-        del.addEventListener('click', async () => {
-          if (!armed) {
-            del.textContent = 'Tap again';
-            armed = setTimeout(() => { armed = null; del.textContent = 'Remove'; }, 4000);
-            return;
-          }
-          clearTimeout(armed);
-          armed = null;
-          await removeIt();
-        });
-        row.append(del);
-      }
-      list.appendChild(row);
-    }
-  };
+  // Passkey list/registration deferred to feat/passkey-login.
   // run `fn`; when the trunk asks for step-up, ask for a code first, then run `again` — the whole
   // action, so what it shows (new recovery codes, the new QR) is shown after the step-up too
   const guarded = async (fn, again) => {
@@ -827,30 +618,6 @@ async function accountPage() {
     await load();
     if (pending) { const fn = pending; pending = null; await fn(); }
   };
-  $('a-stepup-passkey').addEventListener('click', async () => {
-    busy($('a-stepup-passkey'), true);
-    const r = await passkeyUse('step-up', {}, authed);
-    busy($('a-stepup-passkey'), false);
-    if (!r) return;
-    if (r.status !== 200) { say($('a-stepup-err'), r.status === 0 ? r.data.error : errText(r, 'that passkey was not accepted'), 'err'); return; }
-    await stepped();
-  });
-  const addPasskey = async () => {
-    say($('a-pk-msg'), '');
-    busy($('a-pk-add'), true);
-    const r = await guarded(() => passkeyAdd($('a-pk-name').value.trim()), addPasskey);
-    busy($('a-pk-add'), false);
-    if (!r) return r;
-    if (r.status === 200) {
-      say($('a-pk-msg'), 'passkey added — use it on the sign-in page', 'ok');
-      $('a-pk-name').value = '';
-      load();
-    } else {
-      say($('a-pk-msg'), r.status === 0 ? r.data.error : errText(r, 'the passkey was not added'), 'err');
-    }
-    return r;
-  };
-  $('a-pk-form').addEventListener('submit', (ev) => { ev.preventDefault(); pending = null; addPasskey(); });
 
   const msg2 = $('a-2fa-msg');
   const resetTotp = async () => {
@@ -902,20 +669,6 @@ async function accountPage() {
     }
   };
   $('a-pw-form').addEventListener('submit', (ev) => { ev.preventDefault(); changePw(); });
-  // M5: a passkey-only account adds email + password (admin, fresh); the password never signs in alone
-  const addPw = async () => {
-    const body = { email: $('a-pwadd-email').value.trim(), new: $('a-pwadd-new').value };
-    const r = await guarded(() => authed('POST', '/t/account/password/add', body), addPw);
-    if (!r) return;
-    if (r.status === 200) {
-      $('a-pwadd-new').value = '';
-      say($('a-pw-msg'), 'email + password added — the next password sign-in asks for your passkey too', 'ok');
-      load();
-    } else {
-      say($('a-pw-msg'), errText(r), 'err');
-    }
-  };
-  $('a-pw-add-form').addEventListener('submit', (ev) => { ev.preventDefault(); pending = null; addPw(); });
   $('a-logout').addEventListener('click', async () => {
     await post('/t/auth/logout');
     location.replace('/login');
@@ -1055,14 +808,6 @@ async function devicesPage() {
   };
   stepUp.pending = null;
   $('d-stepup-form').addEventListener('submit', stepUp);
-  $('d-stepup-passkey').addEventListener('click', async () => {
-    busy($('d-stepup-passkey'), true);
-    const r = await passkeyUse('step-up', {}, authed);
-    busy($('d-stepup-passkey'), false);
-    if (!r) return;
-    if (r.status !== 200) { say($('d-stepup-err'), r.status === 0 ? r.data.error : errText(r, 'that passkey was not accepted'), 'err'); return; }
-    await stepped();
-  });
 
   function fmtWhen(t) {
     if (!t) return 'never';
@@ -1087,14 +832,9 @@ async function devicesPage() {
     if (ar && ar.status === 200) {
       acct = ar.data;
       $('d-email').textContent = ownerLabel(acct.account);
-      const hasTotp = !!(acct.totp && acct.totp.enrolled);
-      const hasPk = (acct.passkeys || []).length > 0 && hasWebAuthn();
-      show($('d-stepup-passkey'), hasPk);
-      $('d-stepup-lead').textContent = hasTotp
-        ? 'This needs a fresh code from your authenticator (good for 10 minutes on this device).'
-        : 'This needs a fresh confirmation: your passkey, or a recovery code (good for 10 minutes on this device).';
-      $('d-stepup-hint').textContent = hasTotp ? 'Lost the authenticator? A recovery code works here too.' : 'Type one of your recovery codes, or use the passkey.';
-      $('d-stepup-code').placeholder = hasTotp ? '000000' : 'XXXX-XXXX-XXXX-XXXX';
+      $('d-stepup-lead').textContent = 'This needs a fresh code from your authenticator (good for 10 minutes on this device).';
+      $('d-stepup-hint').textContent = 'Lost the authenticator? A recovery code works here too.';
+      $('d-stepup-code').placeholder = '000000';
     } else {
       await whoami();
     }
@@ -1371,25 +1111,21 @@ async function devicesPage() {
     }
   });
 
-  // U1: unclaim — the name typed, a second factor given just now (code or passkey), then POST /t/unclaim
+  // U1: unclaim — the name typed, a second factor given just now (authenticator or recovery code), then POST /t/unclaim
   const host = () => ($('d-uc-host').textContent || '').trim();
   const nameOk = () => $('d-uc-name').value.trim().toLowerCase() === host().toLowerCase() && host() !== '';
   const syncUnclaim = () => {
     const ok = nameOk();
     $('d-uc-yes').disabled = !ok;
-    $('d-uc-passkey').disabled = !ok;
   };
   $('d-uc-name').addEventListener('input', syncUnclaim);
   $('d-unclaim-open').addEventListener('click', () => {
     $('d-uc-devices').textContent = devs.length + (devs.length === 1 ? ' signed out' : ' signed out');
     const live = (roots || []).length;
     $('d-uc-roots').textContent = live + (live === 1 ? ' disconnected' : ' disconnected');
-    const hasTotp = !!(acct && acct.totp && acct.totp.enrolled);
-    const hasPk = !!(acct && (acct.passkeys || []).length > 0) && hasWebAuthn();
-    show($('d-uc-passkey'), hasPk);
     show($('d-uc-code'), true);
-    $('d-uc-code').placeholder = hasTotp ? '000000' : 'recovery code';
-    $('d-uc-proof-kind').textContent = hasTotp && hasPk ? 'code or passkey' : hasPk ? 'passkey or recovery code' : hasTotp ? 'code from your authenticator' : 'a recovery code';
+    $('d-uc-code').placeholder = '000000';
+    $('d-uc-proof-kind').textContent = 'code from your authenticator';
     $('d-uc-name').value = '';
     $('d-uc-code').value = '';
     say($('d-uc-err'), '');
@@ -1398,23 +1134,17 @@ async function devicesPage() {
     $('d-uc-name').focus();
   });
   $('d-uc-no').addEventListener('click', () => show($('d-unclaim-sheet'), false));
-  const unclaim = async (viaPasskey) => {
+  const unclaim = async () => {
     if (!nameOk()) return;
     say($('d-uc-err'), '');
     busy($('d-uc-yes'), true);
-    busy($('d-uc-passkey'), true);
     try {
       // the step-up first: the trunk wants it within the last 120 s
-      let r;
-      if (viaPasskey) {
-        r = await passkeyUse('step-up', {}, authed);
-      } else {
-        const v = $('d-uc-code').value.trim();
-        if (!v) { say($('d-uc-err'), 'enter a code, or use your passkey', 'err'); return; }
-        r = await authed('POST', '/t/auth/step-up', proofBody(v));
-      }
+      const v = $('d-uc-code').value.trim();
+      if (!v) { say($('d-uc-err'), 'enter a code from your authenticator or a recovery code', 'err'); return; }
+      const r = await authed('POST', '/t/auth/step-up', proofBody(v));
       if (!r) return;
-      if (r.status !== 200) { say($('d-uc-err'), r.status === 0 ? r.data.error : errText(r, 'that confirmation was not accepted'), 'err'); return; }
+      if (r.status !== 200) { say($('d-uc-err'), errText(r, 'that confirmation was not accepted'), 'err'); return; }
       const u = await authed('POST', '/t/unclaim', { confirm: $('d-uc-name').value.trim() });
       if (!u) return;
       if (u.status === 200) { location.replace(u.data.next || '/claim'); return; }
@@ -1422,12 +1152,10 @@ async function devicesPage() {
       say($('d-uc-err'), u.status === 400 && u.data && u.data.why === 'confirm' ? 'the trunk\'s name does not match' : errText(u), 'err');
     } finally {
       busy($('d-uc-yes'), false);
-      busy($('d-uc-passkey'), false);
       syncUnclaim();
     }
   };
-  $('d-uc-yes').addEventListener('click', () => unclaim(false));
-  $('d-uc-passkey').addEventListener('click', () => unclaim(true));
+  $('d-uc-yes').addEventListener('click', () => unclaim());
 
   await load();
 }
@@ -1449,17 +1177,9 @@ async function pairPage() {
   };
   const proofBody = (v) => (/^[\d ]+$/.test(v) && v.replace(/\D/g, '').length >= 6 ? { totp: v.replace(/\D/g, '') } : { recovery: v });
   const loadStepUpMethods = async () => {
-    const ar = await authed('GET', '/t/account');
-    if (!ar || ar.status !== 200) return;
-    const a = ar.data;
-    const hasTotp = !!(a.totp && a.totp.enrolled);
-    const hasPk = (a.passkeys || []).length > 0 && hasWebAuthn();
-    show($('p-stepup-passkey'), hasPk);
-    $('p-stepup-lead').textContent = hasTotp
-      ? 'Pairing a phone needs a fresh code from your authenticator (good for 10 minutes on this device).'
-      : 'Pairing a phone needs a fresh confirmation: your passkey, or a recovery code (good for 10 minutes on this device).';
-    $('p-stepup-hint').textContent = hasTotp ? 'Lost the authenticator? A recovery code works here too.' : 'Type one of your recovery codes, or use the passkey.';
-    $('p-stepup-code').placeholder = hasTotp ? '000000' : 'XXXX-XXXX-XXXX-XXXX';
+    $('p-stepup-lead').textContent = 'Pairing a phone needs a fresh code from your authenticator (good for 10 minutes on this device).';
+    $('p-stepup-hint').textContent = 'Lost the authenticator? A recovery code works here too.';
+    $('p-stepup-code').placeholder = '000000';
   };
   const afterStepUp = async () => {
     say($('p-stepup-err'), '');
@@ -1473,14 +1193,6 @@ async function pairPage() {
     const r = await authed('POST', '/t/auth/step-up', proofBody($('p-stepup-code').value.trim()));
     if (!r) return;
     if (r.status !== 200) { say($('p-stepup-err'), errText(r), 'err'); return; }
-    await afterStepUp();
-  });
-  $('p-stepup-passkey').addEventListener('click', async () => {
-    busy($('p-stepup-passkey'), true);
-    const r = await passkeyUse('step-up', {}, authed);
-    busy($('p-stepup-passkey'), false);
-    if (!r) return;
-    if (r.status !== 200) { say($('p-stepup-err'), r.status === 0 ? r.data.error : errText(r, 'that passkey was not accepted'), 'err'); return; }
     await afterStepUp();
   });
   const tick = async () => {

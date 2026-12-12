@@ -8,16 +8,20 @@
       <input class="oz-field code grow" id="a-stepup-code" inputmode="numeric" autocomplete="one-time-code" maxlength="19" placeholder="000000" aria-label="6-digit code or a recovery code" required>
       <button class="oz-k ok" type="submit">Confirm</button>
     </form>
+    <!-- PASSKEY (deferred to feat/passkey-login):
     <button class="oz-k full" id="a-stepup-passkey" type="button" hidden>Confirm with a passkey</button>
+    -->
     <p class="dim small" id="a-stepup-hint">Lost the authenticator? A recovery code works here too.</p>
     <p class="msg err" id="a-stepup-err" hidden></p>
   </div>
 </section>
 
+<!-- PASSKEY (deferred to feat/passkey-login):
 <section class="oz-blk" id="a-recovered" hidden>
   <h2>signed in with a recovery code<span class="r warn">make a new passkey</span></h2>
   <div><p class="lead" id="a-recovered-line">You signed in with a recovery code. Make a new passkey now.</p></div>
 </section>
+-->
 
 <section class="oz-blk">
   <h2>this device</h2>
@@ -71,6 +75,7 @@
   <h2>password</h2>
   <div>
     <p class="dim small" id="a-pw-none" hidden>This account signs in with <b id="a-oauth-name">its provider</b> — it has no password.</p>
+    <!-- PASSKEY (deferred to feat/passkey-login):
     <div id="a-pw-add" hidden>
       <p class="dim small">No password. This account signs in with a passkey.</p>
       <form class="f-stack" id="a-pw-add-form" autocomplete="on">
@@ -82,6 +87,7 @@
       </form>
       <p class="dim small">A password alone never signs in: the next password sign-in asks for your passkey too.</p>
     </div>
+    -->
     <form class="f-stack" id="a-pw-form" autocomplete="on">
       <input class="oz-field" type="email" id="a-pw-user" autocomplete="username" hidden>
       <label class="f-field"><span class="f-lbl"><span>current password</span></span>
@@ -94,6 +100,7 @@
   </div>
 </section>
 
+<!-- PASSKEY (deferred to feat/passkey-login):
 <section class="oz-blk" id="passkeys">
   <h2>passkeys<span class="r" id="a-pk-count"></span></h2>
   <div>
@@ -109,6 +116,7 @@
     <p class="msg" id="a-pk-msg" hidden></p>
   </div>
 </section>
+-->
 
 <div class="row">
   <a class="oz-k grow" href="/">← back</a>

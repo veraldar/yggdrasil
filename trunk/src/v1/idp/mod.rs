@@ -11,7 +11,7 @@ pub mod devices;
 pub mod limits;
 pub mod oauth;
 pub mod pair;
-pub mod passkey;
+// Passkeys deferred to feat/passkey-login.
 pub mod password;
 pub mod qr;
 pub mod session;

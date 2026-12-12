@@ -161,7 +161,7 @@ pub fn console(st: &Arc<State>, yes: bool) -> Result<String, String> {
     let s = summary(st);
     if !yes {
         return Ok(format!(
-            "unclaim would remove: the account {}, {} computer(s) and {} device(s), every passkey, authenticator and recovery code; \
+            "unclaim would remove: the account {}, {} computer(s) and {} device(s), authenticator and recovery codes; \
              the computers' keys are refused for good (each can join again with `bash root.sh --rejoin`), and the claim starts over.\n\
              nothing changed — to do it: sudo trunk-ctl unclaim --yes",
             s.account, s.roots, s.devices

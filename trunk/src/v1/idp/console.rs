@@ -19,7 +19,6 @@ pub const USAGE: &str = "usage: trunk-ctl [--sock PATH | -c trunk.toml] <command
   account reset-2fa [EMAIL]            drop the authenticator + recovery codes (next sign-in enrols anew)
   account reset-password [EMAIL]       set a random password, printed once here
   account unlock [EMAIL]               clear the password and 2FA lockouts
-  account recover [EMAIL|ID] [--qr]    a one-time link (10 min) that makes a new passkey and signs that device in as admin
   devices list                         every device (id, name, role, last seen, revoked?)
   devices revoke ID [--why TEXT]       revoke one device (its tokens die everywhere)
   pair-qr [--role member|admin]        a pairing QR link from the console (for rigs and rescue)
@@ -51,18 +50,6 @@ pub async fn run(st: &Arc<State>, args: &[String]) -> (bool, String) {
         ["account", "reset-2fa", rest @ ..] => account::console_reset_2fa(st, rest.first().copied()),
         ["account", "reset-password", rest @ ..] => account::console_reset_password(st, rest.first().copied()).await,
         ["account", "unlock", rest @ ..] => account::console_unlock(st, rest.first().copied()),
-        ["account", "recover", rest @ ..] => {
-            let qr = rest.contains(&"--qr");
-            let named: Vec<&str> = rest.iter().copied().filter(|x| *x != "--qr").collect();
-            if named.len() > 1 || named.iter().any(|x| x.starts_with("--")) {
-                Err(format!("usage: trunk-ctl account recover [EMAIL|ID] [--qr]\n{USAGE}"))
-            } else {
-                account::console_recover(st, named.first().copied()).map(|l| {
-                    let note = "valid 10 minutes, once — open it on the phone or computer that should get the new passkey";
-                    if qr { with_qr(&l, note) } else { format!("{l}\n{note}") }
-                })
-            }
-        }
         ["devices", "list"] => Ok(devices::console_list(st).iter().map(|v| v.to_string()).collect::<Vec<_>>().join("\n")),
         ["devices", "revoke", id, rest @ ..] => {
             let why = rest.iter().position(|x| *x == "--why").and_then(|i| rest.get(i + 1)).copied();

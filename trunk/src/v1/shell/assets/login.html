@@ -7,8 +7,10 @@
     <p class="lead" id="l-via" hidden></p>
     <div id="l-first">
       <div class="oauth-stack" id="l-oauth" hidden></div>
+      <!-- PASSKEY (deferred to feat/passkey-login):
       <button class="oz-k full" id="l-passkey" type="button" hidden>Sign in with a passkey</button>
       <p class="note" id="l-passkey-note" hidden><b>Or safer:</b> a passkey signs you in with this phone's lock — no password or code to type.</p>
+      -->
       <p class="sep" id="l-sep">email + password + 2FA</p>
     </div>
     <form class="f-stack" id="l-form" autocomplete="on">
@@ -22,9 +24,12 @@
         <input class="oz-field" id="l-recovery" autocomplete="off" maxlength="19" placeholder="XXXX-XXXX"></label>
       <p class="dim small" id="l-mfa-alt" hidden><button class="link" type="button" id="l-use-recovery-alt">use a recovery code</button></p>
       <button class="oz-k ok full" id="l-btn" type="submit">Sign in with 2FA →</button>
+      <!-- PASSKEY (deferred to feat/passkey-login):
       <button class="oz-k full" id="l-mfa-passkey" type="button" hidden>Use a passkey instead</button>
+      -->
     </form>
     <p class="msg err" id="l-err" hidden></p>
+    <!-- PASSKEY (deferred to feat/passkey-login):
     <p class="dim small" id="l-pk-unsupported" hidden>This browser cannot use a passkey here. Use a recovery code, or another browser.</p>
     <div id="l-rec" hidden>
       <button class="link" type="button" id="l-rec-open">lost your passkey? use a recovery code</button>
@@ -35,9 +40,11 @@
       </form>
       <p class="msg err" id="l-rec-err" hidden></p>
     </div>
+    -->
   </div>
 </section>
 
+<!-- PASSKEY (deferred to feat/passkey-login):
 <section class="oz-blk" id="l-recover" hidden>
   <h2>recover your account<span class="r">new passkey</span></h2>
   <div>
@@ -51,6 +58,7 @@
     <p class="msg err" id="l-recover-err" hidden></p>
   </div>
 </section>
+-->
 
 <section class="oz-blk" id="l-enroll" hidden>
   <h2>2FA required<span class="r">new authenticator</span></h2>

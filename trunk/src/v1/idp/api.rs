@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 
-use super::{account, audit, claim, devices, oauth, pair, passkey, session, unclaim};
+use super::{account, audit, claim, devices, oauth, pair, session, unclaim};
 use crate::v1::http::{Resp, MAX_BODY};
 use crate::v1::relay;
 use crate::v1::server::{Incoming, State};
@@ -78,31 +78,7 @@ pub async fn handle(st: Arc<State>, mut inc: Incoming) {
         ("POST", "/t/auth/totp/confirm") => account::claim_totp_confirm(&st, s(&body, "ticket"), s(&body, "code"), ip, &ua),
         // an OAuth claim came back from the provider: its pending authenticator (QR + key)
         ("POST", "/t/claim/totp") => account::claim_totp_view(&st, s(&body, "ticket")),
-        // v1.1 M1 · claim with a passkey (the approved ticket; one transaction at finish)
-        ("POST", "/t/claim/passkey/begin") => passkey::claim_begin(&st, s(&body, "ticket"), ip, &ua),
-        ("POST", "/t/claim/passkey/finish") => passkey::claim_finish(
-            &st,
-            s(&body, "ticket"),
-            s(&body, "challenge"),
-            body.get("credential").unwrap_or(&Value::Null),
-            opt(&body, "name"),
-            ip,
-            &ua,
-        ),
-        // v1.1 M2 · a recovery code signs in on its own (password-less accounts only)
-        ("POST", "/t/auth/recovery") => account::recovery_signin(&st, s(&body, "code"), ip, &ua),
-        // v1.1 M3 · the console's recovery link registers a new passkey
-        ("POST", "/t/auth/recover/ticket") => passkey::recover_ticket_info(&st, s(&body, "ticket"), ip),
-        ("POST", "/t/auth/recover/passkey/begin") => passkey::recover_begin(&st, s(&body, "ticket"), ip, &ua),
-        ("POST", "/t/auth/recover/passkey/finish") => passkey::recover_finish(
-            &st,
-            s(&body, "ticket"),
-            s(&body, "challenge"),
-            body.get("credential").unwrap_or(&Value::Null),
-            opt(&body, "name"),
-            ip,
-            &ua,
-        ),
+        // Passkey claim/recovery/auth routes deferred to feat/passkey-login.
 
         // M4 · OAuth (code flow + PKCE S256 + state + nonce; the redirect URI is …/callback)
         ("GET" | "HEAD", p) if oauth_path(p, "start").is_some() => {
@@ -127,24 +103,6 @@ pub async fn handle(st: Arc<State>, mut inc: Incoming) {
             oauth::callback(&st, &pid, &inc.req, ip).await
         }
 
-        // M4 · passkeys: sign-in, step-up, the second factor (spec §7 names: /t/passkey/options|verify)
-        ("POST", "/t/auth/passkey/begin" | "/t/passkey/options") => match passkey::Intent::parse(s(&body, "intent")) {
-            Some(i) => passkey::auth_begin(&st, session::who(&st, &inc), i, opt(&body, "mfa_ticket"), ip),
-            None => Resp::json(400, &json!({ "error": "intent must be login, step-up or mfa", "why": "intent" })),
-        },
-        ("POST", "/t/auth/passkey/finish" | "/t/passkey/verify") => match passkey::Intent::parse(s(&body, "intent")) {
-            Some(i) => passkey::auth_finish(
-                &st,
-                session::who(&st, &inc),
-                i,
-                s(&body, "challenge"),
-                body.get("credential").unwrap_or(&Value::Null),
-                opt(&body, "mfa_ticket"),
-                ip,
-                &ua,
-            ),
-            None => Resp::json(400, &json!({ "error": "intent must be login, step-up or mfa", "why": "intent" })),
-        },
         ("POST", "/t/auth/mfa/options") => account::mfa_options(&st, s(&body, "mfa_ticket")),
 
         // F2 · sign in
@@ -221,25 +179,6 @@ pub async fn handle(st: Arc<State>, mut inc: Incoming) {
             Ok(w) => account::recovery_regenerate(&st, &w, ip),
             Err(r) => r,
         },
-        ("GET" | "HEAD", "/t/account/passkeys") => match session::who(&st, &inc) {
-            Ok(w) => Resp::json(200, &json!({ "passkeys": passkey::list(&st, &w.account) })),
-            Err(r) => r,
-        },
-        ("POST", "/t/account/passkeys/begin" | "/t/account/passkeys/options") => match session::who(&st, &inc) {
-            Ok(w) => passkey::register_begin(&st, &w, opt(&body, "name"), ip),
-            Err(r) => r,
-        },
-        ("POST", "/t/account/passkeys/finish" | "/t/account/passkeys") => match session::who(&st, &inc) {
-            Ok(w) => passkey::register_finish(&st, &w, s(&body, "challenge"), body.get("credential").unwrap_or(&Value::Null), opt(&body, "name"), ip),
-            Err(r) => r,
-        },
-        ("DELETE", p) if p.starts_with("/t/account/passkeys/") && !p["/t/account/passkeys/".len()..].contains('/') => {
-            let id = &p["/t/account/passkeys/".len()..];
-            match session::who(&st, &inc) {
-                Ok(w) => passkey::remove(&st, &w, id, ip),
-                Err(r) => r,
-            }
-        }
 
         // M3 · devices, kill-switch, QR pairing, audit
         ("GET" | "HEAD", "/t/devices") => match session::who(&st, &inc) {
@@ -336,11 +275,7 @@ const KNOWN: &[&str] = &[
     "/t/auth/totp/confirm", "/t/auth/login", "/t/auth/mfa", "/t/auth/refresh", "/t/auth/step-up", "/t/auth/logout",
     "/t/me", "/t/account", "/t/account/password", "/t/account/totp/reset", "/t/account/totp/confirm",
     "/t/account/recovery/regenerate", "/t/devices", "/t/kill", "/t/pair/qr", "/t/pair/handoff", "/t/pair/redeem", "/t/audit",
-    "/t/claim/totp", "/t/auth/passkey/begin", "/t/auth/passkey/finish", "/t/passkey/options", "/t/passkey/verify",
-    "/t/auth/mfa/options", "/t/account/passkeys", "/t/account/passkeys/begin", "/t/account/passkeys/finish",
-    "/t/account/passkeys/options", "/t/claim/passkey/begin", "/t/claim/passkey/finish", "/t/auth/recovery",
-    "/t/auth/recover/passkey/begin", "/t/auth/recover/passkey/finish", "/t/account/password/add", "/t/unclaim",
-    "/t/auth/recover/ticket", "/t/obs/ui",
+    "/t/claim/totp", "/t/auth/mfa/options", "/t/account/password/add", "/t/unclaim", "/t/obs/ui",
 ];
 
 /// `/t/auth/oauth/<provider>/<what>` → the provider id.
