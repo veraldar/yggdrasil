@@ -37,12 +37,13 @@ const secs = (v: string | undefined, d: number) => (Number(v) > 0 ? Number(v) : 
 export const ACCESS_TTL_MS = secs(process.env.BIFROST_ACCESS_TTL_S, 15 * 60);
 export const REFRESH_TTL_MS = secs(process.env.BIFROST_REFRESH_TTL_S, 30 * 86400);
 export const PAIR_TTL_MS = secs(process.env.BIFROST_PAIR_TTL_S, 5 * 60);
-// two tabs refreshing at once is a race, not a theft — and real races span
-// surfaces (tabs, the PWA window, the SW) and dropped responses (mobile):
-// 30 s was smaller than that, and every loser of the race then read as theft
-// (revoked devices, 12-12). Ten minutes to converge; past it, a replay is
-// still a theft signal.
-const ROTATE_GRACE_MS = secs(process.env.BIFROST_ROTATE_GRACE_S, 10 * 60);
+// two tabs refreshing at once is a race, not a theft — but with the client's
+// refresh serialized on a Web Lock (device-auth.tsx) real races are one round
+// trip wide; the grace is only the net for browsers without Web Locks. Owner
+// call 12-12: short — an AI agent driving the web must not get a long replay
+// window (a captured token replayed inside it pivots to fresh credentials).
+// Past the grace, a replay is a theft signal, revoking the device.
+const ROTATE_GRACE_MS = secs(process.env.BIFROST_ROTATE_GRACE_S, 60);
 // refresh (default): a region change needs the refresh credential (re-auth);
 // repair: a region change needs a fresh QR scan
 const REGION_POLICY = process.env.BIFROST_REGION_POLICY === 'repair' ? 'repair' : 'refresh';
