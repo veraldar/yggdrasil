@@ -2708,6 +2708,9 @@ mod door_artifact_tests {
     }
     #[test]
     fn a_page_load_is_told_from_a_scripts_fetch() {
+        fn head(lines: &[&str]) -> Req {
+            parse_head(format!("{}\r\n\r\n", lines.join("\r\n")).as_bytes()).expect("a head")
+        }
         let nav = |l: &[&str]| is_navigation(&head(l));
         // Chromium over https: a tapped link, a new tab, the address bar
         assert!(nav(&["GET /api/artifact/q.png HTTP/1.1", "Sec-Fetch-Dest: document", "Sec-Fetch-Mode: navigate"]));
