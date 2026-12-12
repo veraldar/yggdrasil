@@ -12,9 +12,7 @@
  * console and the admin token pass the middleware without one, and get no voice.
  */
 import { NextResponse } from 'next/server';
-import { bearerOf, cookieOf } from '@/lib/admin';
-import { checkAccess } from '@/lib/devices';
-import { regionOfReq } from '@/lib/region';
+import { signedInDevice } from '@/lib/admin';
 
 export const NO_STORE = { 'Cache-Control': 'no-store' };
 
@@ -35,12 +33,13 @@ export function voiceModeWhy(): string | null {
 export const NOT_PAIRED =
   'voice is for paired devices — pair this browser first (scan the QR from the box)';
 
-/** devices mode: the paired device this request speaks for (the same credential and
- *  region the middleware just checked), or null — the console and the admin token. */
-export async function voiceDeviceOf(req: Request): Promise<string | null> {
-  const raw = bearerOf(req) || cookieOf(req, 'bifrost_device');
-  const gate = await checkAccess(raw, regionOfReq(req));
-  return gate.ok ? gate.device.id : null;
+/** devices / trunk mode: the paired device this request speaks for (the same credential the
+ *  middleware just checked), or null — the box's own console and the admin token pass the gate
+ *  without one, and get no voice. `kep`: a v1 token's kill epoch, which the revoke watch checks
+ *  again (lib/voice-revoke). */
+export async function voiceDeviceOf(req: Request): Promise<{ id: string; kep?: number } | null> {
+  const d = await signedInDevice(req);
+  return d.ok ? { id: d.id, kep: d.kep } : null;
 }
 
 /** `… | bash -s -- --voice`: the trunk's own installer, asked for voice only (root.sh --voice).

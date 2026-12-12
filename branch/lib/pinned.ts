@@ -107,6 +107,7 @@ const RENEW_LEAD_MS = 3 * 60_000;
 const RENEW_CHECK_MS = 20_000;
 /** after a refused or failed refresh: the next try (the app's own 401 → /pair path decides) */
 const RENEW_RETRY_MS = 60_000;
+const REFRESH_EVERY_MS = 12 * 60_000; // access tokens live 15 min (lib/devices.ts)
 /** when the access token in the cookie is due for renewal (this phone's clock, ms) — every page
  *  of the app reads it: the cookie is httpOnly, only pairing and refresh answers say (`expiresIn`) */
 const RENEW_KEY = 'bifrost.access-renew-at';
@@ -481,7 +482,7 @@ async function openLink(pin: Pin, opts?: { trunk?: boolean }): Promise<Link> {
   });
   attemptAt = Date.now();
   attempts++;
-  const attempt = openLinkSteps(pin, pc, dc, ac, () => late);
+  const attempt = openLinkSteps(pin, pc, dc, ac, () => late, opts);
   attempt.catch(() => {}); // after the limit, its own end is nobody's
   try {
     return await Promise.race([attempt, limit, kicked]);
@@ -501,7 +502,8 @@ async function openLinkSteps(
   pc: RTCPeerConnection,
   dc: RTCDataChannel,
   ac: AbortController,
-  late: () => boolean
+  late: () => boolean,
+  opts?: { trunk?: boolean }
 ): Promise<Link> {
   try {
     await pc.setLocalDescription(await pc.createOffer());
@@ -1086,7 +1088,6 @@ function watchTokens(orig: typeof fetch): typeof fetch {
           scheduleRenew();
         }
       }
-      }
     } catch {
       /* not ours to read */
     }
@@ -1312,8 +1313,9 @@ async function bootTrunkPinned(): Promise<void> {
     if (state === 'pinned')
       void origFetch!('/t/auth/refresh', { method: 'POST' }).then(async (r) => {
         const d = r.ok ? await r.json().catch(() => null) : null;
+        const at = noteToken(d);
         const t = d?.access_token ?? d?.accessToken;
-        if (typeof t === 'string' && link) link.auth(t);
+        if (typeof t === 'string' && link) link.auth(t, at);
       });
   }, REFRESH_EVERY_MS);
 }
