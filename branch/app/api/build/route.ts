@@ -25,9 +25,10 @@ export async function GET() {
     ttsVoice: process.env.TTS_VOICE_FR || 'serena',
     // v1: the trunk-only UI switches on this (lib/auth-mode.ts); absent in tailnet / devices mode
     ...(process.env.BIFROST_AUTH === 'trunk' ? { auth: 'trunk' } : {}),
-    // the trunk's own address (BIFROST_TRUNK_URL, e.g. https://ljoolq.veraldar.org): the roots
-    // sheet's trunk key opens it from every computer (owner 12-12) — a plain same-origin link is
-    // only right when the app is served from the trunk itself (trunk mode)
+    // the trunk's own address (BIFROST_TRUNK_URL, e.g. https://trunk.example.org) — generic build
+    // info, still reported here; the roots sheet's trunk key does NOT use it for its link any more
+    // (owner 12-12 fix): the key is always same-origin /trunk so separate installs never cross-link
+    // (lib/auth-mode.ts trunkHref)
     ...(process.env.BIFROST_TRUNK_URL
       ? { trunkUrl: process.env.BIFROST_TRUNK_URL.replace(/\/+$/, '') }
       : {}),
