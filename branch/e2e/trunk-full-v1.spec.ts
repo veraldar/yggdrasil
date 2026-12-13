@@ -137,6 +137,16 @@ test(`trunk-full-v1 (${SCENARIO})`, async ({ browser, request }) => {
         brainEnv.ANTHROPIC_BASE_URL = `http://127.0.0.1:${CCM_PORT}`;
         brainEnv.ANTHROPIC_API_KEY = 'cc-rig-key';
         brainEnv.IS_SANDBOX = '1';
+      } else {
+        // the rig's brains run on mock_upstream.py: every work role on the root engine, set the
+        // way an owner sets it (profiles.rs engine_set — an explicit "root" is kept). Without it a
+        // fresh root sends its roles to whatever CLI this box has installed (seed_fresh, 12-12),
+        // and the mac's lane ran the real `claude` as the namespace's uid 0 — refused.
+        const roles = ['lead', 'build', 'fix', 'research', 'review', 'marketer', 'integrator'];
+        writeFileSync(
+          join(r.dir, 'agents.json'),
+          JSON.stringify({ agent: Object.fromEntries(roles.map((x) => [x, { harness: 'root' }])), migrations: ['roles-1122'] })
+        );
       }
       bg(`brain-${name}`, YGG_BIN, [], brainEnv);
     }
