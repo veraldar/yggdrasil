@@ -122,7 +122,17 @@ const dropped = () =>
  *  "draining", the turn goes again every retry_after, and every RESTART_PACE_MS while the
  *  connection is refused (the restart), until the brain takes it, the owner presses stop, or
  *  DRAIN_WAIT_MS runs out. The run stays live meanwhile ("working…" on the phone, never an orphan
- *  to the watchdog). Any other failure throws at once, as before. */
+ *  to the watchdog). Any other failure throws at once, as before.
+ *
+ *  A STALLED root waits the same way (12-13 main-loki): a turn to another root's MAIN whose brain
+ *  is wedged behind an up tunnel (an is_using lock, a compile — loki ~15 s at 10:03Z) comes back
+ *  503 {code:"root_unreachable", stalled:true} — nothing was sent, and the root answers again on
+ *  its own. Eating that turn threw "loki is not answering. Send again." at a hands-free owner who
+ *  could not send again: the turn goes again every STALL_PACE_MS instead until the brain takes
+ *  it, the owner presses stop, or DRAIN_WAIT_MS runs out. A DOWN root (stalled false) still
+ *  fails at once, as before. */
+const STALL_PACE_MS = 3_000;
+
 async function postThroughDrain(sid: string, t0: number, post: () => Promise<unknown>) {
   let drainSeen = 0;
   let pace = 5_000; // ms between tries: the brain's own retry_after
@@ -136,22 +146,40 @@ async function postThroughDrain(sid: string, t0: number, post: () => Promise<unk
       try {
         return await post();
       } catch (e) {
-        const err = e as { draining?: boolean; retryAfter?: number; cause?: { code?: string } };
+        const err = e as {
+          draining?: boolean;
+          retryAfter?: number;
+          stalled?: boolean;
+          cause?: { code?: string };
+        };
         // the restart: the connection is REFUSED, so the turn never reached a brain. A cut
         // connection (a run already taken, then the brain stopped) is never sent again here —
         // the brain hands cut turns back itself after a restart
         const restarting = drainSeen > 0 && err.cause?.code === 'ECONNREFUSED';
-        if (!err.draining && !restarting) throw e;
-        pace = restarting ? RESTART_PACE_MS : Math.max(1, Math.min(err.retryAfter || 5, 15)) * 1000;
+        if (!err.draining && !err.stalled && !restarting) throw e;
+        pace = restarting
+          ? RESTART_PACE_MS
+          : err.stalled
+            ? STALL_PACE_MS
+            : Math.max(1, Math.min(err.retryAfter || 5, 15)) * 1000;
         if (!drainSeen) {
           drainSeen = Date.now();
-          console.warn(`[oc] brain draining — ${sid}'s turn waits for it`);
+          console.warn(
+            `[oc] brain ${err.stalled ? 'stalled' : 'draining'} — ${sid}'s turn waits for it`
+          );
         }
         if (Date.now() - drainSeen > DRAIN_WAIT_MS) {
           throw Object.assign(
-            new Error(`brain still restarting after ${Math.round(DRAIN_WAIT_MS / 1000)}s`),
+            new Error(
+              err.stalled
+                ? `root still stalled after ${Math.round(DRAIN_WAIT_MS / 1000)}s`
+                : `brain still restarting after ${Math.round(DRAIN_WAIT_MS / 1000)}s`
+            ),
             {
-              brainError: `the brain was restarting (a deploy) and did not come back in ${Math.round(DRAIN_WAIT_MS / 1000)}s — send it again`,
+              brainError:
+                err.stalled
+                  ? `the other root stayed wedged for ${Math.round(DRAIN_WAIT_MS / 1000)}s — send it again`
+                  : `the brain was restarting (a deploy) and did not come back in ${Math.round(DRAIN_WAIT_MS / 1000)}s — send it again`,
             }
           );
         }
