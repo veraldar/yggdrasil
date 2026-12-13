@@ -254,7 +254,7 @@ if stage a; then
       printf '%s' '$M6_INFO' | grep -q '\"state\":\"begun\"' && printf '%s' '$M6_INFO' | grep -q '\"via\":\"console\"' && [ '$M6_PAGE' = 200 ]"
   M6_COUNT=$(grep -c 'valid 10 minutes' "$STATE/log/a1-trunk.log" || true)
   M6_ENTER=$(grep -ci 'enter the code' "$DIST/trunk.sh" || true)
-  M6_ENTER2=$(grep -ci 'enter the code' "$ROOT/trunk/src/v1/shell/assets/claim.html" || true)
+  M6_ENTER2=$(grep -ci 'enter the code' "$ROOT/frontend/trunk/claim.html" || true)
   M6_ONE=$(vps ot-vps-a 'trunk-ctl claim-link' 2>/dev/null | wc -l)
   check a1n "M6.3 'enter the code' occurs 0 times in trunk.sh and claim.html; M6.4 'valid 10 minutes' exactly once in the closing block; M6.5 'trunk-ctl claim-link' prints exactly one line" \
     bash -c "[ '$M6_ENTER' = 0 ] && [ '$M6_ENTER2' = 0 ] && [ '$M6_COUNT' = 1 ] && [ '$M6_ONE' = 1 ]"
