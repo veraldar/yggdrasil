@@ -190,6 +190,11 @@ export default function SettingsPage() {
             </Link>
           </li>
           <li className="prow">
+            <Link href="/walk" data-testid="tree-walk-link" className="oz-k bar">
+              <span className="truncate">tree walk ›</span>
+            </Link>
+          </li>
+          <li className="prow">
             <button
               type="button"
               data-testid="walk-again"

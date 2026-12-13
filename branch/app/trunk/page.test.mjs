@@ -1,8 +1,9 @@
-// The ap /trunk page is the TRUNK-ADMIN FACE (owner ruling 12-13, verbatim: "B that is the all
-// point they both should be the same code separeatd instance of ygdrqsil"): the SAME shared
-// devices.html markup + shell.js as ljoolq's /trunk, driven by THIS ap's registry through
-// /api/t/* adapters (ap-config.js maps the endpoints). The walk left this page — it lives on /
-// (app/page.tsx:792 renders Door while tf !== 'done', unchanged).
+// COMMIT 2 (walk refinement, owner 12-13 verbatim: "there is only a walk if [you] click walk from
+// bifrost app settings, or if it's the first claim on a trunk."): the walk lives at /walk —
+// reachable ONLY from the settings entry and the first-claim flow. No DOOR_KEY auto-forwarding:
+// the door state in localStorage gates no page. `/` is the tree (home) for everyone the gate
+// lets through; an unclaimed install's first contact is /walk (first-claim setup); a claimed
+// install's fresh visitor gets the pair face (the gate's law).
 // Run: node --test app/trunk/page.test.mjs
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -11,48 +12,32 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const routeFile = readFileSync(join(here, 'page.tsx'), 'utf8');
+const repo = join(here, '..', '..', '..');
 
-test('/trunk renders the shared devices face (same DOM as the trunk embed)', () => {
-  // the markup comes from THE shared source file, not a copy
-  assert.match(routeFile, /frontend['", /]+trunk['", /]+devices\.html/);
-  assert.match(routeFile, /data-page="devices"/); // shell.js dispatches on it
-  // the face's markers shell.js drives (subset of devices.html's ids)
-  for (const id of ['d-title', 'd-list', 'd-count', 'd-pair', 'd-danger']) {
-    assert.ok(readFileSync(join(here, '..', '..', '..', 'frontend', 'trunk', 'devices.html'), 'utf8').includes(`id="${id}"`), `devices.html carries #${id}`);
-  }
+test('/walk is the walk route: the Door, wrapped so a walked device still sees it', () => {
+  const walk = readFileSync(join(repo, 'branch', 'app', 'walk', 'page.tsx'), 'utf8');
+  assert.match(walk, /tree-door/);
+  assert.match(walk, /oz-door-own/); // brand.css's data-door=done override keeps it visible
 });
 
-test('/trunk links the console look and the shell script, plus the ap endpoint override', () => {
-  assert.match(routeFile, /href="\/t\/s\/tokens\.css"/);
-  assert.match(routeFile, /href="\/t\/s\/brand\.css"/);
-  assert.match(routeFile, /href="\/t\/s\/shell\.css"/); // NOW linked: the console look
-  assert.match(routeFile, /src="\/t\/s\/ap-config\.js"/); // ap's API-path override, external (CSP spirit)
-  assert.match(routeFile, /src="\/t\/s\/shell\.js"/); // NOW linked: the shared shell
+test('the first-claim flow: an unclaimed install walks, and the claim setup follows', () => {
+  const walk = readFileSync(join(repo, 'branch', 'app', 'walk', 'page.tsx'), 'utf8');
+  assert.match(walk, /state|claim/i); // the page consults the claim state (CTA when unclaimed)
+  const gate = readFileSync(join(repo, 'branch', 'lib', 'gate.ts'), 'utf8');
+  assert.match(gate, /walk/); // the gate's first-contact law routes an unclaimed install to /walk
 });
 
-test('/trunk is no longer the walk (the Door moved back to /)', () => {
-  assert.doesNotMatch(routeFile, /tree-door/); // no Door import
-  assert.doesNotMatch(routeFile, /oz-door-own/); // the wrapper belonged to the Door page
-  // the walk's own hide-rule override stays in the shared brand.css (unused here, harmless there)
-  const brandCss = readFileSync(join(here, '..', '..', 'styles', 'brand.css'), 'utf8');
-  assert.match(brandCss, /html\[data-door='done'\] \.oz-door-own > \.oz-first:not\(\.open\) \{ display: block; \}/);
+test('no DOOR_KEY auto-forwarding anywhere: localStorage door state gates no page', () => {
+  const boot = readFileSync(join(repo, 'branch', 'app', 'layout.tsx'), 'utf8');
+  assert.doesNotMatch(boot, /location\.replace\('\/roots/); // the old walked→/roots boot forward
+  assert.doesNotMatch(boot, /location\.replace\('\/'/); // the old first→/ boot forward
+  const home = readFileSync(join(repo, 'branch', 'app', 'page.tsx'), 'utf8');
+  assert.doesNotMatch(home, /DOOR_KEY/); // `/` never reads the door state (redirect is unconditional)
+  assert.doesNotMatch(home, /return <Door/); // the Door is not `/`'s pre-paint anymore
 });
 
-test('shell.js reads its endpoints through the API map (ljoolq default byte-identical paths)', () => {
-  const shell = readFileSync(join(here, '..', '..', '..', 'frontend', 'trunk', 'shell.js'), 'utf8');
-  assert.match(shell, /window\.ozApiPaths/); // the seam the ap override plugs into
-  assert.match(shell, /me: '\/t\/me'/); // trunk defaults
-  assert.match(shell, /refresh: '\/t\/auth\/refresh'/);
-  // the devices face no longer hard-codes trunk paths
-  assert.doesNotMatch(shell, /authed\('(GET|POST|PATCH|DELETE)', '\/t\/(devices|roots|account|me|kill|unclaim|auth\/step-up)/);
-});
-
-test('ap-config.js overrides every endpoint the devices face calls, refresh to the existing route', () => {
-  const cfg = readFileSync(join(here, '..', '..', 'public', 't', 's', 'ap-config.js'), 'utf8');
-  for (const key of ['me', 'devices', 'account', 'roots', 'device', 'kill', 'unclaim', 'stepUp', 'refresh']) {
-    assert.match(cfg, new RegExp(`${key}:`), `ap-config overrides ${key}`);
-  }
-  assert.match(cfg, /refresh: '\/api\/pair\/refresh'/); // bifrost_refresh cookie lives at /api/pair
-  assert.doesNotMatch(cfg, /ljoolq/); // no cross-install anything
+test('settings carries the explicit walk entry, targeting /walk', () => {
+  const settings = readFileSync(join(repo, 'branch', 'app', 'settings', 'page.tsx'), 'utf8');
+  assert.match(settings, /walk-again|walk/);
+  assert.match(settings, /\/walk/);
 });

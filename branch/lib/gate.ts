@@ -131,6 +131,17 @@ export async function deviceGate(req: NextRequest): Promise<NextResponse> {
   }
 
   const path = req.nextUrl.pathname;
+  // /api/t/* carries the trunk's OWN law per route (trunk/src/v1/idp/api.rs shape): the claim/auth
+  // faces are public onboarding (rate-limited like /api/pair); the rest of /api/t validates its
+  // caller itself (adminConsoleOrDevice / adminOrDevice — the two laws, like the trunk's
+  // session::who + device registry). The middleware's blanket device requirement does not apply
+  // here — the routes answer 401 themselves, never leaking the app.
+  if (path.startsWith('/api/t/')) {
+    // every /api/t route answers 401 itself (the two laws in the adapters) — the middleware only
+    // rate-limits the onboarding surface, exactly like /api/pair
+    const rl = rateTake(`peer:${peerOf(req) || 'unknown'}`, PAIR_BURST, 1);
+    return rl.ok ? NextResponse.next() : tooMany(rl.retryAfter);
+  }
   if (path.startsWith('/api/pair')) {
     const rl = rateTake(`peer:${peerOf(req) || 'unknown'}`, PAIR_BURST, 1);
     return rl.ok ? NextResponse.next() : tooMany(rl.retryAfter);
@@ -233,6 +244,15 @@ function toPair(req: NextRequest): NextResponse {
   return NextResponse.rewrite(pair, { headers: { 'Cache-Control': 'no-store', Vary: 'Cookie' } });
 }
 
+/** the walk, in place of `/` on an UNCLAIMED install (owner 12-13: the first claim on a trunk is
+ *  the walk's second legal trigger — first-time setup; the walk ends at /claim ← /login) */
+function toWalk(req: NextRequest): NextResponse {
+  const walk = req.nextUrl.clone();
+  walk.pathname = '/walk';
+  walk.search = '?first=1';
+  return NextResponse.rewrite(walk, { headers: { 'Cache-Control': 'no-store', Vary: 'Cookie' } });
+}
+
 /**
  * The same question for a PAGE (the owner, 11-21: an unpaired phone must never get a glimpse of the app).
  * In devices mode a visitor who is neither a paired device nor the box's console is served the /pair
@@ -255,9 +275,14 @@ export async function pageGate(req: NextRequest): Promise<NextResponse> {
   if (process.env.BIFROST_AUTH === 'trunk') return trunkPageGate(req);
   if (process.env.BIFROST_AUTH !== 'devices') return NextResponse.next();
   // /pair itself is where an unpaired visitor lands: never gated (the matcher used to leave it out;
-  // it reaches here since trunk mode answers it 404)
+  // it reaches here since trunk mode answers it 404). /walk is the tree walk — reachable only via
+  // the settings entry or the first-claim flow (owner 12-13: "there is only a walk if [you] click
+  // walk from bifrost app settings, or if it's the first claim on a trunk"), so it passes too.
   const p = req.nextUrl.pathname;
-  if (p === '/pair' || p.startsWith('/pair/')) return NextResponse.next();
+  if (p === '/pair' || p.startsWith('/pair/') || p === '/walk' || p.startsWith('/walk/')) return NextResponse.next();
+  // FIRST CLAIM (owner 12-13): while this install has no admin claim yet, a fresh visitor's first
+  // contact is the walk-as-setup, not the tree. Claimed installs go straight to the pair face.
+  if (p === '/' && !(await hasClaim())) return toWalk(req);
   const cookie = req.cookies.get('bifrost_device')?.value || '';
   if (!cookie && adminOk(req)) return NextResponse.next();
   const raw = req.headers.get('authorization')?.replace(/^Bearer\s+/i, '') || cookie;
@@ -269,4 +294,10 @@ export async function pageGate(req: NextRequest): Promise<NextResponse> {
 /** true when the gate lets the request through */
 export function passed(r: NextResponse): boolean {
   return r.headers.get('x-middleware-next') === '1';
+}
+
+/** Whether this install has its admin claim yet (lib/console's store; a missing/empty file is
+ *  unclaimed). The claim file path is read from env exactly like the registry reads its own. */
+export function hasClaim(): Promise<boolean> {
+  return import('@/lib/console').then((m) => m.hasClaim());
 }

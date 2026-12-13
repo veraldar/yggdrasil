@@ -17,6 +17,8 @@ export const RESERVED = new Set([
   'lk-wordmark.svg', 'manifest.json', 'opengraph-image-bg.png', 'shelf', 'sw.js', 'user-agi.wav',
   // the v1 trunk's own
   'login', 'claim', 'account', 'offline', 'audit', 'auth', 'add-root', 't', 'install', 'trunk',
+  // the walk (settings entry / first-claim setup — owner 12-13)
+  'walk',
   // the bridge's listener
   'offer', 'rtc', 'branch', 'identity',
 ]);

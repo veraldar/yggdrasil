@@ -206,10 +206,17 @@ test('devices: /pair still passes; a stranger’s /api still gets the v0.9 body;
   assert.deepEqual(await body(r), { error: 'device token required', why: 'missing', reauth: 'pair' });
   const v1 = await gate.deviceGate(req('/api/session', { cookie: token() }));
   assert.deepEqual(await body(v1), { error: 'device token required', why: 'invalid', reauth: 'pair' });
-  // a stranger's page is the /pair page in its place (a rewrite), not a 302 to /login
-  const p = await gate.pageGate(req('/'));
-  assert.equal(p.status, 200);
-  assert.match(p.headers.get('x-middleware-rewrite') || '', /\/pair\?unpaired=1$/);
+  // a stranger's first contact is the FIRST-CLAIM law (owner 12-13): an unclaimed install gets
+  // the walk in its place (?first=1), a claimed one the /pair page — either way a rewrite,
+  // not a 302 to /login, and not one byte of the app.
+  const unclaimed = await gate.pageGate(req('/'));
+  assert.equal(unclaimed.status, 200);
+  assert.match(unclaimed.headers.get('x-middleware-rewrite') || '', /\/walk\?first=1$/);
+  writeFileSync(path.join(home, '.console.json'), JSON.stringify({ version: 1, account: { email: 'o@x', scrypt: { salt: 's', hash: 'h', N: 32768, r: 8, p: 1 }, createdAt: '2026-12-13' } }));
+  const claimed = await gate.pageGate(req('/'));
+  assert.equal(claimed.status, 200);
+  assert.match(claimed.headers.get('x-middleware-rewrite') || '', /\/pair\?unpaired=1$/);
+  rmSync(path.join(home, '.console.json'));
   assert.ok(passed(await gate.deviceGate(req('/api/pair/claim', { method: 'POST' }))), 'pair routes authenticate themselves');
 });
 
