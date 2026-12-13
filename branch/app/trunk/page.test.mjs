@@ -51,3 +51,15 @@ test('/trunk opts out of the data-door=done hide rule (walked devices still see 
       brandCss.indexOf('.oz-door-own > .oz-first'),
   );
 });
+
+test('/trunk consumes the shared frontend source, never the trunk shell', () => {
+  // frontend/trunk/ is the one source of the shell look (12-13 unification); ap serves committed
+  // copies at /t/s/ and the page links tokens + brand so the consumption is visible and
+  // proof-ready. shell.css (`main{max-width:480px}`) would break the fullscreen walk and shell.js
+  // is the trunk shell's script — never linked here.
+  assert.match(routeFile, /href="\/t\/s\/tokens\.css"/);
+  assert.match(routeFile, /href="\/t\/s\/brand\.css"/);
+  // only link-hrefs count: the header comment names shell.css/shell.js to say why they stay off
+  assert.doesNotMatch(routeFile, /href="\/t\/s\/shell\.css"/);
+  assert.doesNotMatch(routeFile, /href="\/t\/s\/shell\.js"/);
+});
