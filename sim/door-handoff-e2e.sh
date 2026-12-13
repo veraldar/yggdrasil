@@ -8,7 +8,7 @@ if [ -z "${DOOR_HANDOFF_NS:-}" ]; then
     env DOOR_HANDOFF_NS=1 "$0" "$@"
 fi
 
-BIN=${BIFROST_NET_BIN:-$ROOT/trunk/target/release/bifrost-net}
+BIN=${BIFROST_NET_BIN:-$ROOT/trunk/target/release/trunk}
 YGG_BIN=${YGG_BIN:-$ROOT/root/target/release/yggdrasil}
 B=${APP_DIR:-$ROOT/branch}
 [ -x "$BIN" ] || { echo "build trunk first: (cd trunk && cargo build --release)"; exit 2; }

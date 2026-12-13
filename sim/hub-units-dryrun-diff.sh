@@ -119,10 +119,10 @@ mkdir -p "$b" && tar -C "$HOME/.cache/root-sim/preview" -czf "$b/sessions.tgz" d
 echo "backup: $b (stub)"'
 chmod +x "$H/Work/tree-next/scripts/preview-backup.sh"
 TR=$T/tree
-for f in root/target/release/yggdrasil trunk/target/release/bifrost-net branch/.next/standalone/server.js branch/.next/static/chunk.js \
+for f in root/target/release/yggdrasil trunk/target/release/trunk branch/.next/standalone/server.js branch/.next/static/chunk.js \
          branch/public/sw.js branch/artifacts-builtin/a.html branch/server.mjs root/extensions/librarian/librarian.py \
          root/cc-live/cc_live.py scripts/trunk-report.py branch/voice/agent.py branch/voice/pyproject.toml; do mk "$TR/$f" "# $f"; done
-chmod +x "$TR/root/target/release/yggdrasil" "$TR/trunk/target/release/bifrost-net"
+chmod +x "$TR/root/target/release/yggdrasil" "$TR/trunk/target/release/trunk"
 mk "$TR/branch/.next/BUILD_ID" 'build-stub'
 mkdir -p "$T/state"
 

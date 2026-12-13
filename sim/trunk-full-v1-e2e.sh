@@ -32,7 +32,7 @@ for d in "$HOME/.local/bin" "$HOME/.local/share/mise/installs/node/latest/bin" "
   [ -d "$d" ] && PATH="$d:$PATH"
 done
 export PATH
-BIN=${BIFROST_NET_BIN:-$ROOT/trunk/target/release/bifrost-net}
+BIN=${BIFROST_NET_BIN:-$ROOT/trunk/target/release/trunk}
 YGG_BIN=${YGG_BIN:-$ROOT/root/target/release/yggdrasil}
 B=${APP_DIR:-$ROOT/branch}
 [ -x "$BIN" ] || { echo "build the trunk first: (cd trunk && cargo build --release)"; exit 2; }
@@ -58,6 +58,10 @@ mkdir -p "$STATE"/{trunk/cred,home/work,mac/work,lab/work} && chmod 700 "$STATE"
 rm -f "$STATE/steps.tsv"
 { cat /etc/hosts; echo "$TRUNK_IP $TRUNK_HOST"; } >"$STATE/hosts"
 mount --bind "$STATE/hosts" /etc/hosts
+# the rig's names come from its own hosts file: a box whose nsswitch asks systemd-resolved first
+# (resolve [!UNAVAIL=return] files — this box since 12-12) would answer from the real /etc/hosts
+printf 'hosts: files\n' >"$STATE/nsswitch.conf"
+mount --bind "$STATE/nsswitch.conf" /etc/nsswitch.conf
 
 pids=()
 cleanup() {

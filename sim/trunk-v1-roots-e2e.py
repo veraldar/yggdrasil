@@ -285,7 +285,7 @@ def fake_app():
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin-root", default=os.path.join(YGG, "target", "release", "yggdrasil"))
-    ap.add_argument("--bin-trunk", default=os.path.join(TRUNK, "target", "release", "bifrost-net"))
+    ap.add_argument("--bin-trunk", default=os.path.join(TRUNK, "target", "release", "trunk"))
     ap.add_argument("--keep", action="store_true")
     a = ap.parse_args()
     for b in (a.bin_root, a.bin_trunk):

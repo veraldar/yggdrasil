@@ -86,7 +86,7 @@ def kv(out):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--app", default=os.path.join(REPO, "branch"), help="the branch dir holding a `next build`")
-    ap.add_argument("--bin-trunk", default=os.path.join(REPO, "trunk", "target", "release", "bifrost-net"))
+    ap.add_argument("--bin-trunk", default=os.path.join(REPO, "trunk", "target", "release", "trunk"))
     ap.add_argument("--keep", action="store_true", help="keep the state dir and logs")
     a = ap.parse_args()
     if not os.path.isfile(os.path.join(a.app, ".next", "BUILD_ID")):

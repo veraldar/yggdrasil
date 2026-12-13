@@ -86,6 +86,10 @@ mkdir -p "$STATE"/{home/work,vps/tls,phone} && chmod 700 "$STATE"
 rm -f "$STATE"/devices.json* "$STATE"/steps.tsv "$STATE"/tap.jsonl "$STATE"/eye.jsonl "$STATE"/mitm
 { cat /etc/hosts; echo "$VPS $AP_HOST"; } >"$STATE/hosts"
 mount --bind "$STATE/hosts" /etc/hosts
+# the rig's names come from its own hosts file: a box whose nsswitch asks systemd-resolved first
+# (resolve [!UNAVAIL=return] files — this box since 12-12) would answer from the real /etc/hosts
+printf 'hosts: files\n' >"$STATE/nsswitch.conf"
+mount --bind "$STATE/nsswitch.conf" /etc/nsswitch.conf
 
 pids=()
 cleanup() {

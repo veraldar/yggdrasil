@@ -241,7 +241,7 @@ if [ -n "$MAC_HOST" ] && { [ $BUILD = 1 ] || [ "$(cat "$MAC/commit" 2>/dev/null)
     sw_vers -productVersion >\$B/macos-version; rustc --version >\$B/rustc-version" || die "the macOS build failed on $MAC_HOST"
   mkdir -p "$MAC"
   scp -q -o BatchMode=yes "$MAC_HOST:$MREM/target/root/release/yggdrasil" "$MAC/yggdrasil" &&
-    scp -q -o BatchMode=yes "$MAC_HOST:$MREM/target/trunk-root/release/bifrost-net" "$MAC/bifrost-net-root" &&
+    scp -q -o BatchMode=yes "$MAC_HOST:$MREM/target/trunk-root/release/trunk" "$MAC/bifrost-net-root" &&
     scp -q -o BatchMode=yes "$MAC_HOST:$MREM/macos-version" "$MAC_HOST:$MREM/rustc-version" "$MAC/" || die "could not pull the macOS binaries back"
   for b in yggdrasil bifrost-net-root; do
     case $(file -b "$MAC/$b") in   # "Mach-O 64-bit executable arm64" (macOS) · "Mach-O 64-bit arm64 executable, …" (Linux)
@@ -294,8 +294,8 @@ say "stage $STAGE"
 rm -rf "$STAGE"; mkdir -p "$STAGE"/{bin,branch,edge,root/install,trunk/install,trunk/deploy,trunk/scripts}
 T=$CACHE/target-bullseye
 install -m 755 "$T/root/release/yggdrasil" "$STAGE/bin/yggdrasil"
-install -m 755 "$T/trunk/release/bifrost-net" "$STAGE/bin/bifrost-net"
-install -m 755 "$T/trunk-root/release/bifrost-net" "$STAGE/bin/bifrost-net-root"
+install -m 755 "$T/trunk/release/trunk" "$STAGE/bin/bifrost-net"
+install -m 755 "$T/trunk-root/release/trunk" "$STAGE/bin/bifrost-net-root"
 tar -xJf "$CACHE/dl/$NTAR" -C "$TMPDIR" "node-$NODE_VERSION-linux-x64/bin/node" "node-$NODE_VERSION-linux-x64/LICENSE"
 install -m 755 "$TMPDIR/node-$NODE_VERSION-linux-x64/bin/node" "$STAGE/bin/node"
 install -m 644 "$TMPDIR/node-$NODE_VERSION-linux-x64/LICENSE" "$STAGE/bin/node.LICENSE"

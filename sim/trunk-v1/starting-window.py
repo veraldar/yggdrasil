@@ -8,7 +8,7 @@ A throwaway trunk (loopback, SHIPPED timers), an admin claimed through the API, 
 and its real bridge (`bifrost-net bridge`, root.sh's bridge.toml) linked to the trunk with NOTHING on its app port;
 Chromium as a Pixel 7, signed in by cookie, opens /#door=v1.en.short; a few seconds later the app comes up.
 
-    sim/trunk-v1/starting-window.py [--bin trunk/target/release/bifrost-net] [--node-path DIR] [--app-after 4]
+    sim/trunk-v1/starting-window.py [--bin trunk/target/release/trunk] [--node-path DIR] [--app-after 4]
 Exit 0 = every check passed. State, logs and screenshots stay in the printed directory.
 """
 import argparse, http.server, importlib.util, json, os, re, socket, subprocess, sys, tempfile, threading, time, types
@@ -62,7 +62,7 @@ class App(http.server.BaseHTTPRequestHandler):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--bin", default=os.path.join(REPO, "trunk/target/release/bifrost-net"))
+    ap.add_argument("--bin", default=os.path.join(REPO, "trunk/target/release/trunk"))
     ap.add_argument("--node-path", default=os.environ.get("NODE_PATH") or os.path.expanduser("~/Work/tree-next/branch/node_modules"))
     ap.add_argument("--app-after", type=float, default=4.0, help="seconds after the phone opens the door until the app answers")
     a = ap.parse_args()

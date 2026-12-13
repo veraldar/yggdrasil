@@ -38,7 +38,7 @@
 #       registration (§5.7)
 #   APP_DIR=<a built app>  BIFROST_NET_BIN  ROOT_NET_BIN (the root build, lab in s16)  YGG_BIN
 #
-# Needs: trunk/target/release/bifrost-net (+ trunk/target/root/release/bifrost-net for s16),
+# Needs: trunk/target/release/trunk (+ trunk/target/root/release/trunk for s16),
 # root/target/release/yggdrasil, branch built (npm run build), zbarimg, nft, tc, playwright's
 # chromium, and from sim/trunk-rtc/setup.sh (TRUNK_RTC_CACHE, ~/.cache/trunk-rtc): livekit-server,
 # the voice server (VOICE_DIR), the agent's venv (AGENT_VENV). Distances: PHONE_RTT_MS (60),
@@ -63,8 +63,8 @@ for d in "$HOME/.local/bin" "$HOME/.local/share/mise/installs/node/latest/bin"; 
   [ -d "$d" ] && PATH="$d:$PATH"
 done
 export PATH
-BIN=${BIFROST_NET_BIN:-$ROOT/trunk/target/release/bifrost-net}
-ROOT_BIN=${ROOT_NET_BIN:-$ROOT/trunk/target/root/release/bifrost-net}
+BIN=${BIFROST_NET_BIN:-$ROOT/trunk/target/release/trunk}
+ROOT_BIN=${ROOT_NET_BIN:-$ROOT/trunk/target/root/release/trunk}
 YGG_BIN=${YGG_BIN:-$ROOT/root/target/release/yggdrasil}
 CACHE=${TRUNK_RTC_CACHE:-$HOME/.cache/trunk-rtc}
 LK_BIN=${LIVEKIT_BIN:-$CACHE/livekit-server}
@@ -92,6 +92,10 @@ SOCKS=$STATE
 [ ${#STATE} -le 80 ] || SOCKS=$(mktemp -d "$HOME/.cache/trunk-v1/tmp/rs.XXXXXX")
 { cat /etc/hosts; echo "$VPS $AP_HOST"; } >"$STATE/hosts"
 mount --bind "$STATE/hosts" /etc/hosts
+# the rig's names come from its own hosts file: a box whose nsswitch asks systemd-resolved first
+# (resolve [!UNAVAIL=return] files — this box since 12-12) would answer from the real /etc/hosts
+printf 'hosts: files\n' >"$STATE/nsswitch.conf"
+mount --bind "$STATE/nsswitch.conf" /etc/nsswitch.conf
 
 pids=()
 cleanup() {
@@ -216,6 +220,7 @@ brain() { # machine dir id token [wg]
   local peers=()
   [ -n "$wg" ] && peers=(YGG_PEERS_FROM="http://127.0.0.1:$WGH/_wg/_roots" YGG_PEERS_VIA="http://127.0.0.1:$WGH/_wg/{id}")
   mkdir -p "$d/work" "$d/data"
+  python3 "$ROOT/sim/rig-roles-on-root.py" "$d/agents.json"   # the roles on the mock, never a box CLI
   on "$m" python3 "$ROOT/root/mock/mock_upstream.py" "$MOCK" >"$d/mock.log" 2>&1 &
   pids+=($!)
   on "$m" env -i PATH="$PATH" HOME="$d" YGG_UPSTREAM_BASE_URL="http://127.0.0.1:$MOCK" \

@@ -441,6 +441,19 @@ def build(name, spec, wt, logs, extra_ctx):
         git("checkout", "-q", "--", f, cwd=wt, check=False)
     art = os.path.join(wt, spec["artifact"]) if spec.get("artifact") else None
     ok = rc == 0 and (art is None or os.path.exists(art))
+    if ok and art and spec["cmd"].startswith("cargo "):
+        # the artifact must be a binary this package still builds: a renamed bin leaves the old
+        # file behind in a reflinked target/ and every gate would test it (1d705a42, 12-01:
+        # bifrost-net → trunk — the v1 ladder ran an 11-26 trunk until 12-13)
+        m = subprocess.run(["cargo", "metadata", "--no-deps", "--format-version", "1"], cwd=cwd, env=env, capture_output=True, text=True)
+        try:
+            bins = {t["name"] for p in json.loads(m.stdout)["packages"] for t in p["targets"] if "bin" in t["kind"]}
+        except (ValueError, KeyError):
+            bins = set()
+        if os.path.basename(art) not in bins:
+            ok = False
+            rec["stale_artifact"] = f"{spec['artifact']} is not a bin of {spec['cwd']} (bins: {sorted(bins)})"
+            say(f"build {name}: {rec['stale_artifact']}")
     rec.update(end=now(), exit=rc, seconds=round(time.time() - t0), ok=ok, timeout=to or None)
     say(f"build {name}: {'ok' if ok else 'FAILED'} ({rec['seconds']} s) — {log}")
     return rec
