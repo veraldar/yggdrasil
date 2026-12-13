@@ -65,7 +65,7 @@
                 "ports": [4189, 18198], "units": ["restart-e2e-mock", "restart-e2e-brain"]},
                {"name": "harness", "cmd": "python3 sim/restart-e2e.py", "env": {"HARNESS": "1"}, "timeout": 1800, "counts": ["ok-lines"],
                 "ports": [4189, 18198], "units": ["restart-e2e-mock", "restart-e2e-brain"],
-                "requires": ["{home}/.local/share/mise/installs/claude/latest/claude"]}]},
+                "requires": ["claude"]}]},
     {"id": "G1.3", "title": "harness-fallback-e2e: S3 fallback rules", "status": "as-is",
      "steps": [{"cmd": "python3 sim/harness-fallback-e2e.py --port-base 18710", "timeout": 1200, "counts": ["ok-lines"], "ports": [18710, 18711]}]},
 
@@ -193,6 +193,6 @@
     {"id": "G5.4", "title": "HARNESS=1 restart-e2e.py on the candidate binary (P5 with real Claude Code)", "status": "as-is",
      "steps": [{"cmd": "python3 sim/restart-e2e.py", "env": {"HARNESS": "1"}, "timeout": 1800, "counts": ["ok-lines"],
                 "ports": [4189, 18198], "units": ["restart-e2e-mock", "restart-e2e-brain"],
-                "requires": ["{home}/.local/share/mise/installs/claude/latest/claude"]}]}
+                "requires": ["claude"]}]}
   ]
 }

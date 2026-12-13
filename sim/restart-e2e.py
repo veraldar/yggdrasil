@@ -16,7 +16,7 @@ stop, start on the same data.
 
     restart-e2e.py [--bin PATH]     exit 0 = all green   (HARNESS=1: the Claude Code leg too)
 """
-import argparse, json, os, subprocess, sys, tempfile, time, urllib.request
+import argparse, json, os, shutil, subprocess, sys, tempfile, time, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 YGG = os.path.join(HERE, "..", "root")
@@ -90,7 +90,9 @@ def main():
            "YGG_PROFILES": os.path.join(tmp, "agents.json"), "YGG_ROOT_NAME": "restart"}
     harness = os.environ.get("HARNESS") == "1"
     if harness:
-        cc = os.path.expanduser("~/.local/share/mise/installs/claude/latest")
+        # the box's claude, wherever it is installed (mise until 12-x, now the claude-code package and
+        # omarchy's account wrapper): the directory of the one on PATH, first
+        cc = os.path.dirname(shutil.which("claude") or "/usr/bin/claude")
         env.update({"HOME": os.path.expanduser("~"), "PATH": f"{cc}:/usr/local/bin:/usr/bin:/bin"})
     hid, h = "", ""
     try:
@@ -182,7 +184,7 @@ def main():
         for u in units:
             subprocess.run(["systemctl", "--user", "stop", u], capture_output=True)
         if hid:  # the twin's Claude Code conversation: its own project folder, removed by id
-            import glob, shutil
+            import glob
             for f in glob.glob(os.path.expanduser(f"~/.claude/projects/*/{hid}.jsonl")):
                 d = os.path.dirname(f)
                 if "restart-e2e-" in d:
