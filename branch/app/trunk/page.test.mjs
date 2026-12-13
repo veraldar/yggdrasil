@@ -23,6 +23,8 @@ test('/walk is the walk route: the Door, wrapped so a walked device still sees i
 test('the first-claim flow: an unclaimed install walks, and the claim setup follows', () => {
   const walk = readFileSync(join(repo, 'branch', 'app', 'walk', 'page.tsx'), 'utf8');
   assert.match(walk, /state|claim/i); // the page consults the claim state (CTA when unclaimed)
+  assert.doesNotMatch(walk, /href="\/claim"|href=\{?['"`]\/claim/, 'no bare /claim link: without a live ticket the face has nothing to approve (12-13 bounce)');
+  assert.match(walk, /claim\/mint/, 'the CTA names the console mint');
   const gate = readFileSync(join(repo, 'branch', 'lib', 'gate.ts'), 'utf8');
   assert.match(gate, /walk/); // the gate's first-contact law routes an unclaimed install to /walk
 });

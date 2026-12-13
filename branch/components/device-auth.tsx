@@ -72,7 +72,18 @@ export function DeviceAuth() {
       // the walk decides its own fate (owner 12-13: settings entry or first-claim setup): its
       // wrapper (.oz-door-own) is present under /walk AND under the gate's first-claim rewrite of
       // / — which keeps the address bar at '/', so the URL cannot carry the signal. The DOM can.
-      if (location.pathname.startsWith('/pair') || location.pathname.startsWith('/walk')) return res;
+      // the onboarding faces decide their own fate (owner 12-13: the claim link is opened on any
+      // browser): the shell's own boot calls (/api/diag, /api/build, /api/onboard) answer 401
+      // behind an unpaired device, and a redirect here would bounce /claim#t=… — the ticket never
+      // seen — and /login to the pair face. Their /api/t/* 401s are already skipped above.
+      if (
+        location.pathname.startsWith('/pair') ||
+        location.pathname.startsWith('/walk') ||
+        location.pathname.startsWith('/claim') ||
+        location.pathname.startsWith('/login')
+      ) {
+        return res;
+      }
       if (document.querySelector('.oz-door-own')) return res;
       if (document.documentElement.dataset.pairPage) return res;
       const hint = await res

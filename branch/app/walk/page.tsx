@@ -7,13 +7,14 @@
  *    2. FIRST CLAIM — while this install has no admin claim yet (lib/console's store), the gate
  *       (lib/gate.ts pageGate) routes a fresh visitor here instead of `/`: the walk runs as
  *       first-time setup, and the claim (admin user/password, authenticator) follows at
- *       /claim ← /login after the console minted its link (POST /api/t/claim/mint).
+ *       /claim#t=… after the console minted its link (POST /api/t/claim/mint). The CTA names the
+ *       mint until then — never a bare /claim link (12-13: without a live ticket the claim face
+ *       has nothing to approve; a dead link reads as breakage — the owner saw the bounce).
  *  No DOOR_KEY auto-forwarding anywhere (the layout BOOT only marks data-door for brand.css's
  *  shared rules — both trunks carry them); localStorage door state gates no page.
  *  The Door renders wrapped in .oz-door-own: a device that walked before still sees it here
  *  (brand.css's data-door=done hide rule + the scoped override, shared source, both trunks). */
 import dynamic from 'next/dynamic';
-import Link from 'next/link';
 import { useEffect, useState } from 'react';
 
 const Door = dynamic(() => import('@/components/tree-door').then((m) => m.Door), { ssr: false });
@@ -36,14 +37,11 @@ export default function WalkPage() {
         >
           <h2>first-time setup</h2>
           <p className="dim small">
-            Walk the tree, then set this trunk&apos;s admin user &amp; password. The box console
-            mints the claim link (<code>POST /api/t/claim/mint</code>).
+            Walk the tree, then set this trunk&apos;s admin user &amp; password. The box console mints
+            the claim link (POST /api/t/claim/mint) — the link opens <code>/claim#t=…</code>, where the
+            admin account and the authenticator are set. A link lasts 10 minutes; each new one replaces
+            the last.
           </p>
-          <div className="row">
-            <Link href="/claim" className="oz-k grow" data-testid="claim-link">
-              set the admin account ›
-            </Link>
-          </div>
         </div>
       )}
       <Door />

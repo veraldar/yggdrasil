@@ -218,6 +218,25 @@ test('devices: /pair still passes; a stranger’s /api still gets the v0.9 body;
   assert.match(claimed.headers.get('x-middleware-rewrite') || '', /\/pair\?unpaired=1$/);
   rmSync(path.join(home, '.console.json'));
   assert.ok(passed(await gate.deviceGate(req('/api/pair/claim', { method: 'POST' }))), 'pair routes authenticate themselves');
+  // the claim and sign-in faces pass unauthenticated, claimed or not — the pages' own law
+  // ("The gate lets it through unauthenticated: it IS onboarding") and the trunk's (v1/shell
+  // route_page: /claim unclaimed → 200, /login → 200): a minted claim link is opened on any
+  // browser, and nothing is paired yet. Their /api/t/* routes answer 401 themselves (12-13: the
+  // owner's /claim#t=… bounce — the pair rewrite answered before the claim face could).
+  for (const claimed of [false, true]) {
+    if (claimed) {
+      writeFileSync(path.join(home, '.console.json'), JSON.stringify({ version: 1, account: { email: 'o@x', scrypt: { salt: 's', hash: 'h', N: 32768, r: 8, p: 1 }, createdAt: '2026-12-13' } }));
+    }
+    for (const p of ['/claim', '/claim/', '/claim?x=1', '/login', '/login/x']) {
+      assert.ok(passed(await gate.pageGate(req(p))), `${p} (claimed: ${claimed}) passes unauthenticated`);
+    }
+    if (claimed) rmSync(path.join(home, '.console.json'));
+  }
+  // the admin faces stay behind the gate: a stranger at /trunk or /account gets the pair face
+  for (const p of ['/trunk', '/account', '/devices']) {
+    const r = await gate.pageGate(req(p));
+    assert.match(r.headers.get('x-middleware-rewrite') || '', /\/pair\?unpaired=1$/, p);
+  }
 });
 
 test('trunk pages carry the mode marker lib/pinned.ts reads at boot (P11); /api, a 302, tailnet and devices do not', async () => {

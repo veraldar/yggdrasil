@@ -278,8 +278,18 @@ export async function pageGate(req: NextRequest): Promise<NextResponse> {
   // it reaches here since trunk mode answers it 404). /walk is the tree walk — reachable only via
   // the settings entry or the first-claim flow (owner 12-13: "there is only a walk if [you] click
   // walk from bifrost app settings, or if it's the first claim on a trunk"), so it passes too.
+  // /claim and /login are the claim/sign-in faces — the pages' own law (app/claim/page.tsx,
+  // app/login/page.tsx: "The gate lets it through unauthenticated: it IS onboarding") and the
+  // trunk's own (v1/shell route_page: /claim unclaimed → 200, /login → 200): a minted claim link
+  // is opened on any browser, and nothing is paired yet. Their /api/t/* routes answer 401
+  // themselves; the ticket rides the #t= fragment and the routes' own laws decide.
   const p = req.nextUrl.pathname;
-  if (p === '/pair' || p.startsWith('/pair/') || p === '/walk' || p.startsWith('/walk/')) return NextResponse.next();
+  if (
+    p === '/pair' || p.startsWith('/pair/') || p === '/walk' || p.startsWith('/walk/') ||
+    p === '/claim' || p.startsWith('/claim/') || p === '/login' || p.startsWith('/login/')
+  ) {
+    return NextResponse.next();
+  }
   // FIRST CLAIM (owner 12-13): while this install has no admin claim yet, a fresh visitor's first
   // contact is the walk-as-setup, not the tree. Claimed installs go straight to the pair face.
   if (p === '/' && !(await hasClaim())) return toWalk(req);
