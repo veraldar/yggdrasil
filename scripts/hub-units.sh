@@ -110,6 +110,25 @@ release() {
   (cd "$TREE" && git ls-files -z branch/voice | tar --null -cf - -T -) | tar -xf - -C "$r" && mv "$r/branch/voice" "$r/voice" && rmdir "$r/branch"
   # the trunk meter's reader (morning page, alerts, release check): run from the release
   install -D -m755 "$TREE/scripts/trunk-report.py" "$r/scripts/trunk-report.py"
+  # a symlink copied from the build tree that resolves outside the release dangles there: a worktree
+  # that borrows another worktree's node_modules (`ln -sfn ../other/branch/node_modules
+  # branch/node_modules`) passes the link through Next's standalone output and `cp -a` keeps it a
+  # link — the release's app then cannot find 'next', hub-app dies at every start, the deploy fails
+  # its health check and rolls back, and the rollback restarts the brain (2026-12-13 10:18 and
+  # 10:20: two turn-cutting restarts from one symlink). Refuse the build and take the half release
+  # with it. A link that stays inside the release is fine.
+  local badlink=() t p
+  while IFS= read -r -d '' p; do
+    t=$(readlink -f "$p" || true)
+    if [ -z "$t" ] || [ "${t#"$r"}" = "$t" ]; then badlink+=("  $p -> $(readlink "$p")"); fi
+  done < <(find "$r" -type l -print0)
+  if [ ${#badlink[@]} -gt 0 ]; then
+    rm -rf "$r"
+    die "release would embed a symlink pointing outside itself (it would dangle there):
+$(printf '%s\n' "${badlink[@]}")
+  build the app's modules for real, no link into another worktree:
+  (cd $b && rm -f node_modules && npm ci && NEXT_OUTPUT=standalone npx next build)"
+  fi
   printf 'id=%s\ncommit=%s\nbuilt=%s\napp_build_id=%s\n' "$id" "$(git -C "$TREE" rev-parse HEAD)" "$(date -Is)" "$(cat "$b/.next/BUILD_ID")" >"$r/BUILD"
   chmod -R go-w "$r"
   echo "$id"
