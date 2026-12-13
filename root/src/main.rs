@@ -3389,8 +3389,15 @@ async fn post_message(
         // is refused before anything is forwarded, and says so (the voice agent turns it into
         // "Thor stopped answering; that was not sent")
         let root_main = st.sessions.lock().unwrap().get(&id).is_some_and(roots::is_root_main);
-        if root_main && !roots::answers_now(&st, &root, root_probe_ms()).await {
-            return switch::root_unreachable(&root);
+        if root_main {
+            // 12-13 main-loki: loki's brain wedged ~15 s (its /file/artifacts hung), the owner's
+            // turn hit this gate and was eaten as "loki is not answering. Send again." — the
+            // tunnel was up, the brain alive. A STALLED root answers again on its own: the
+            // refusal says so, and the app may hold the turn instead of failing it (oc-forward).
+            let (up, stalled) = roots::answers_now(&st, &root, root_probe_ms()).await;
+            if !up {
+                return switch::root_unreachable(&root, stalled);
+            }
         }
         with_session(&st, &id, |s| tree::mark_working(&mut s.info));
         let wants = if is_async { relay::Wants::Async } else if want_sse { relay::Wants::Sse } else { relay::Wants::Plain };
@@ -3403,8 +3410,9 @@ async fn post_message(
                 Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "the session was removed" }))).into_response(),
             },
             Ok(_) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "no answer channel" }))).into_response(),
-            // every try was refused before it was sent: the same refusal as above
-            Err(e) if root_main && e.not_sent => switch::root_unreachable(&root),
+            // every try was refused before it was sent: the same refusal as above — those are
+            // connect refusals (a down root), never a wedge, so stalled is false
+            Err(e) if root_main && e.not_sent => switch::root_unreachable(&root, false),
             // it may have reached that root (a reply lost, a timeout): today's answer; `sent`
             // unknown (null) on another root's MAIN
             Err(e) if root_main => (StatusCode::BAD_GATEWAY, Json(json!({ "error": e.msg, "sent": Value::Null }))).into_response(),

@@ -310,20 +310,50 @@ pub fn reachable(st: &AppState, root: &str) -> bool {
 
 /// C4: does `root` answer right now? What this brain knows says so, or one short `GET /root`
 /// (`wait_ms`) gets an answer, which is recorded like the watch's (the flag turns on at once).
-pub async fn answers_now(st: &AppState, root: &str, wait_ms: u64) -> bool {
+/// The second bool (`stalled`): the probe TIMED OUT and the root's tunnel is up — its brain is
+/// alive but wedged (an `is_using` lock, a compile) and answers again on its own (12-13
+/// main-loki, loki ~15 s). The refusal then says so and the app may hold the turn instead of
+/// eating it. A connect error (the tunnel up or not) is a DOWN root: stalled false.
+pub async fn answers_now(st: &AppState, root: &str, wait_ms: u64) -> (bool, bool) {
     if reachable(st, root) {
-        return true;
+        return (true, false);
     }
     match peers::call_ms(st, root, "GET", "/root", None, wait_ms).await {
         Ok(v) => {
             record_peer_root(st, root, now_ms(), &v);
-            true
+            (true, false)
         }
         Err(e) => {
             eprintln!("peer {}", e.msg);
-            false
+            if !e.timed_out {
+                return (false, false);
+            }
+            // the tunnel the call went through says the root is up (and handshaking)?
+            let tunneled = wg_state(st)
+                .await
+                .and_then(|v| v.as_array().cloned())
+                .is_some_and(|a| a.iter().any(|p| p["id"] == root && p["up"] == true));
+            (false, tunneled)
         }
     }
+}
+
+/// The wg door's peer list when this host runs one (`YGG_PEERS_VIA` names it): `[{id, up, …}]`.
+/// None when there is no door (a bare-URL peer list) or the door does not answer — the root then
+/// counts as down, never stalled.
+async fn wg_state(st: &AppState) -> Option<Value> {
+    let base = st.config.peers.via.split("/_wg/").next()?;
+    let v: Value = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        st.http.get(format!("{base}/_wg/_roots")).send(),
+    )
+    .await
+    .ok()?
+    .ok()?
+    .json()
+    .await
+    .ok()?;
+    Some(v)
 }
 
 /// Each peer's health for `GET /root`: reachable (answered in the last 3 minutes), when last
@@ -2413,7 +2443,7 @@ mod tests {
         crate::new_session(&home, "[MAIN]", None, None, None, None);
         let p = ensure_main_proxy(&home, "lab", Some("ses_m")).unwrap();
         let card = info(&home, &p)["card"].clone();
-        let want = json!({ "error": "lab is not answering", "code": "root_unreachable", "root": "lab", "sent": false });
+        let want = json!({ "error": "lab is not answering", "code": "root_unreachable", "root": "lab", "sent": false, "stalled": false });
         for how in ["async", "sse", "plain"] {
             let t0 = std::time::Instant::now();
             let (code, v, ct) = post_to(&home, &p, how).await;
@@ -2456,7 +2486,7 @@ mod tests {
         home.config.peers.seen.lock().unwrap().insert("lab".into(), (now_ms() + 5, json!({ "name": "lab" })));
         assert!(reachable(&home, "lab"));
         let (code, v, _) = post_to(&home, &p, "sse").await;
-        assert_eq!((code, v), (503, json!({ "error": "lab is not answering", "code": "root_unreachable", "root": "lab", "sent": false })));
+        assert_eq!((code, v), (503, json!({ "error": "lab is not answering", "code": "root_unreachable", "root": "lab", "sent": false, "stalled": false })));
     }
 
     /// C4 never refuses a root that answers: home's flag says off (a call failed after its last
@@ -2473,5 +2503,69 @@ mod tests {
         assert_eq!(code, 200, "{v}");
         assert!(v["turn_id"].is_string(), "{v}");
         assert!(reachable(&home, "lab"), "the look recorded its answer");
+    }
+
+    /// C4 (12-13 main-loki): the probe times out INSIDE a tunnel the wg door says is up — the
+    /// refusal says `stalled: true` (a wedged-but-alive root: the app holds the turn), not the
+    /// plain "send again". With the tunnel down in the door's list, the same timeout is a plain
+    /// refusal: stalled false. The door hangs everything but `/_wg/_roots`: lab's brain is wedged
+    /// behind it, exactly as loki's was (its /file/artifacts hung ~15 s).
+    async fn refused_stalled_by_door(up: bool) -> (u16, Value, String) {
+        // the door: `GET /_wg/_roots` answers at once (the tunnel state); every other path —
+        // home's probe, the proxied turn — hangs: lab never answers through it
+        let door = bind().await;
+        let peers = if up {
+            json!([{ "id": "lab", "up": true, "ip": "10.35.49.7" }])
+        } else {
+            json!([{ "id": "lab", "up": false, "ip": "10.35.49.7" }])
+        };
+        let dj = peers.clone();
+        let app = axum::Router::new()
+            .route(
+                "/_wg/_roots",
+                axum::routing::get(move || {
+                    let dj = dj.clone();
+                    async move { Json(dj) }
+                }),
+            )
+            .fallback(|| async {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                (StatusCode::NOT_FOUND, "wedged")
+            });
+        tokio::spawn(async move { axum::serve(door.0, app).await.unwrap() });
+        // peers learned through the door (YGG_PEERS_FROM/VIA), like a hub root's are
+        let p_conf = peers::Peers::new(
+            "home".into(),
+            "",
+            Some(format!("{}/_wg/_roots", door.1)),
+            Some(format!("{}/_wg/{{id}}", door.1)),
+            None,
+            String::new(),
+        );
+        let home = state("c4-stall", p_conf);
+        crate::new_session(&home, "[MAIN]", None, None, None, None);
+        let p = ensure_main_proxy(&home, "lab", Some("ses_m")).unwrap();
+        // 10:03:36 again: an answer was seen, then a call failed after it — the flag says off, so
+        // the gate probes the root itself, through the tunnel
+        home.config.peers.seen.lock().unwrap().insert("lab".into(), (now_ms() + 5, json!({ "name": "lab" })));
+        home.config.peers.failed.lock().unwrap().insert("lab".into(), now_ms() + 10);
+        assert!(!reachable(&home, "lab"));
+        post_to(&home, &p, "async").await
+    }
+
+    #[tokio::test]
+    async fn a_timed_out_probe_behind_an_up_tunnel_refuses_stalled() {
+        let (code, v, _) = refused_stalled_by_door(true).await;
+        assert_eq!(code, 503, "{v}");
+        assert_eq!(v["stalled"], true, "{v}");
+        assert_eq!(v["error"], "lab is not answering", "{v}");
+        assert_eq!(v["sent"], false, "{v}");
+    }
+
+    #[tokio::test]
+    async fn a_timed_out_probe_behind_a_down_tunnel_refuses_plain() {
+        let (code, v, _) = refused_stalled_by_door(false).await;
+        assert_eq!(code, 503, "{v}");
+        assert_eq!(v["stalled"], false, "{v}");
     }
 }

@@ -27,7 +27,7 @@ const FAKE_PORT = Number(process.env.E2E_FAKE_BRAIN_PORT || 4274);
 const STOP_PORT = Number(process.env.E2E_DRAIN_STOP_PORT || 8275);
 const APP_DIR = path.resolve(process.env.E2E_DRAIN_APP_DIR || path.join(__dirname, '..'));
 
-type Mode = 'up' | 'drain' | 'busy503';
+type Mode = 'up' | 'drain' | 'busy503' | 'stall' | 'down503';
 const brain = {
   mode: 'up' as Mode,
   posts: [] as { sid: string; at: number; answered: number }[],
@@ -43,6 +43,9 @@ const SESSIONS = [
   // live in the build folder: ids of their own per run, so no earlier run's leftovers count
   { id: `ses_stop_lands_${RUN}`, title: `stop lands ${RUN}` },
   { id: `ses_stop_gives_up_${RUN}`, title: `stop gives up ${RUN}` },
+  // the C4 stall (12-13 main-loki): the brain refuses the turn for a wedged-but-alive root
+  { id: 'ses_stall_lands', title: 'stall lands' },
+  { id: 'ses_stall_down', title: 'stall down' },
 ];
 
 let server: http.Server;
@@ -84,6 +87,27 @@ function handler(req: http.IncomingMessage, res: http.ServerResponse) {
       if (brain.mode === 'drain') {
         status = 503;
         json(res, 503, { draining: true, retry_after: 1 });
+      } else if (brain.mode === 'stall') {
+        // the C4 refusal for a root whose brain is wedged behind an UP tunnel (12-13 main-loki:
+        // loki ~15 s) — nothing was sent, but it answers again on its own
+        status = 503;
+        json(res, 503, {
+          error: 'loki is not answering',
+          code: 'root_unreachable',
+          root: 'loki',
+          sent: false,
+          stalled: true,
+        });
+      } else if (brain.mode === 'down503') {
+        // the same refusal for a root that is really gone (connect refused behind the door)
+        status = 503;
+        json(res, 503, {
+          error: 'loki is not answering',
+          code: 'root_unreachable',
+          root: 'loki',
+          sent: false,
+          stalled: false,
+        });
       } else if (brain.mode === 'busy503') {
         status = 503;
         json(res, 503, { error: 'upstream overloaded' });
@@ -249,6 +273,56 @@ test('any other 503 fails at once, as before — only the drain is waited out', 
     .poll(() => ev.frames.find((f) => f.startsWith('error|')) || '', { timeout: 10_000 })
     .toContain('upstream overloaded'); // the brain's own reason, as before
   expect(brain.posts.filter((p) => p.sid === s.id).length).toBe(1);
+  ev.close();
+  brain.mode = 'up';
+});
+
+test('a stalled root holds the turn until the root answers again (12-13 main-loki)', async ({
+  request,
+  baseURL,
+}) => {
+  const s = SESSIONS[5];
+  const ev = runEvents(baseURL!, slug(s.title));
+  await expect.poll(ev.opened, { message: 'run-events stream never opened' }).toBe(true);
+  // 10:03Z: the gate refuses while loki's brain is wedged — the old app ate the turn here
+  brain.mode = 'stall';
+  const text = `stalled turn ${Date.now()}`;
+  const r = await request.post(`/api/session/${slug(s.title)}/messages`, {
+    data: { text, async: true },
+  });
+  expect(r.ok()).toBe(true);
+  // after two refused tries the root comes back (as loki's did ~15 s in)
+  brain.onPost = (n) => {
+    if (n !== 2) return;
+    brain.onPost = null;
+    brain.mode = 'up';
+  };
+  await expect
+    .poll(() => brain.landed.get(s.id) || [], { timeout: 20_000, message: 'the turn never landed' })
+    .toEqual([text]);
+  expect(brain.posts.filter((p) => p.sid === s.id && p.answered === 503).length).toBe(2);
+  await new Promise((r) => setTimeout(r, 1_500)); // a late error frame would show here
+  expect(ev.frames.filter((f) => f.startsWith('error|'))).toEqual([]); // never "not answering"
+  expect(brain.landed.get(s.id)).toEqual([text]); // once — never twice
+  ev.close();
+});
+
+test('a root that is really down still fails at once (stalled false)', async ({
+  request,
+  baseURL,
+}) => {
+  const s = SESSIONS[6];
+  const ev = runEvents(baseURL!, slug(s.title));
+  await expect.poll(ev.opened).toBe(true);
+  brain.mode = 'down503';
+  const r = await request.post(`/api/session/${slug(s.title)}/messages`, {
+    data: { text: 'into a dead root', async: true },
+  });
+  expect(r.ok()).toBe(true);
+  await expect
+    .poll(() => ev.frames.find((f) => f.startsWith('error|')) || '', { timeout: 10_000 })
+    .toContain('loki is not answering');
+  expect(brain.posts.filter((p) => p.sid === s.id).length).toBe(1); // one try, no holding
   ev.close();
   brain.mode = 'up';
 });
