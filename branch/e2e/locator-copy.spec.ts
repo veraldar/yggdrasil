@@ -86,25 +86,12 @@ test('a tapped message puts the locator on the clipboard and says so once', asyn
   // bare by default: no copied line before any tap
   await expect(page.getByTestId('locator-toast')).toHaveCount(0);
 
-  // tap the agent's bubble
-  await row(page, REPLY).click();
+  // tap the copy chip on the agent's meta line
+  await row(page, REPLY).getByTestId('copy-locator').tap();
 
-  // the halo blinked on the tapped bubble; the toast names the pair, floating
+  // the chip flashed amber; the toast names the pair, floating
   // over the lower transcript — the words on screen do not move for it
-  await expect(row(page, REPLY)).toHaveClass(/oz-copied/, { timeout: 5_000 });
-  // the halo is a real box, not a flattened inline span: the stacking rule
-  // must not strip its position:absolute (z-index cascade — see brand.css)
-  const halo = row(page, REPLY).locator('span.oz-halo');
-  await expect(halo).toHaveCount(1);
-  await expect
-    .poll(async () => halo.evaluate((el) => getComputedStyle(el).position), { timeout: 5_000 })
-    .toBe('absolute');
-  const haloBox = await halo.boundingBox();
-  expect(haloBox).not.toBeNull();
-  expect(haloBox!.width).toBeGreaterThanOrEqual(45);
-  expect(haloBox!.width).toBeLessThanOrEqual(60);
-  expect(haloBox!.height).toBeGreaterThanOrEqual(45);
-  expect(haloBox!.height).toBeLessThanOrEqual(60);
+  await expect(row(page, REPLY).getByTestId('copy-locator')).toHaveClass(/hot/, { timeout: 5_000 });
   const toast = page.getByTestId('locator-toast');
   await expect(toast).toBeVisible();
   await expect(toast).toContainText('copied');
@@ -125,9 +112,16 @@ test('a tapped message puts the locator on the clipboard and says so once', asyn
     `http://127.0.0.1:${process.env.LOCATOR_APP_PORT || 8292}/session/deploy-night?id=${SID} ${REPLY.id}`
   );
 
-  // one copied line, then it goes: the halo settles, the toast leaves
+  // one copied line, then it goes: the chip cools, the toast leaves
   await expect(toast).toHaveCount(0, { timeout: 5_000 });
-  await expect(row(page, REPLY)).not.toHaveClass(/oz-copied/);
+  await expect(row(page, REPLY).getByTestId('copy-locator')).not.toHaveClass(/hot/);
+
+  // the bubble itself is NOT a copy target: a tap on it keeps native selection
+  // behavior and copies nothing (the clipboard keeps whatever it held)
+  await page.evaluate(() => navigator.clipboard.writeText('seed'));
+  await row(page, REPLY).click();
+  await expect(page.getByTestId('locator-toast')).toHaveCount(0);
+  await expect(page.evaluate(() => navigator.clipboard.readText())).resolves.toBe('seed');
 
   // a control inside the bubble does its own thing: a tap on the reply's link
   // never overwrites the link's clipboard work with a locator
@@ -149,20 +143,8 @@ test('the user bubble copies its locator too; the history card copies nothing', 
   await page.goto(`/session/deploy-night?id=${SID}`);
   await expect(row(page, REPLY)).toBeVisible({ timeout: 20_000 });
 
-  await row(page, ASK).click();
+  await row(page, ASK).getByTestId('copy-locator').tap();
   await expect(page.getByTestId('locator-toast')).toContainText(ASK.id, { timeout: 5_000 });
-  // the halo blinks on the user bubble too — a real positioned box there as well
-  const halo = row(page, ASK).locator('span.oz-halo');
-  await expect(halo).toHaveCount(1);
-  await expect
-    .poll(async () => halo.evaluate((el) => getComputedStyle(el).position), { timeout: 5_000 })
-    .toBe('absolute');
-  const haloBox = await halo.boundingBox();
-  expect(haloBox).not.toBeNull();
-  expect(haloBox!.width).toBeGreaterThanOrEqual(45);
-  expect(haloBox!.width).toBeLessThanOrEqual(60);
-  expect(haloBox!.height).toBeGreaterThanOrEqual(45);
-  expect(haloBox!.height).toBeLessThanOrEqual(60);
   await expect(page.evaluate(() => navigator.clipboard.readText())).resolves.toContain(
     ` ${ASK.id}`
   );
@@ -193,7 +175,7 @@ test('opened without ?id=, the locator still carries the pinned session id', asy
   // no ?id=: the pin lands from the first poll's X-Session-Id header
   await page.goto('/session/deploy-night');
   await expect(row(page, REPLY)).toBeVisible({ timeout: 20_000 });
-  await row(page, REPLY).click();
+  await row(page, REPLY).getByTestId('copy-locator').tap();
   const toast = page.getByTestId('locator-toast');
   await expect(toast).toContainText('/session/deploy-night?id=' + SID, { timeout: 5_000 });
   await expect(toast).toContainText(REPLY.id);

@@ -489,21 +489,22 @@
   .oz-from .oz-who a { color: var(--oz-info); }
   .oz-auto { border-left: 2px solid var(--oz-border); padding-left: 8px; color: var(--oz-dim); }
   .oz-log { margin-top: 2px; font-size: 11px; line-height: 1.5; color: var(--oz-dim); overflow-wrap: anywhere; }
-  /* a tapped message copying its locator: one amber blink around the bubble — no
-     tap target of its own, nothing to dismiss (bare law: one copied line, nothing else) */
-  .oz-copied { position: relative; }
-  .oz-halo {
-    position: absolute; z-index: 4; top: -4px; left: -4px; width: 52px; height: 52px; border-radius: 50%;
-    background: color-mix(in srgb, var(--oz-active) 22%, transparent);
-    box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--oz-active) 45%, transparent);
-    pointer-events: none;
+  /* a tapped message copying its locator: the meta line's chip flashes amber and the
+     bubble rings once (option B, message-copy-options wireframe) — the chip is the only
+     copy target, the bubble keeps Android's native text selection */
+  .oz-cbtn {
+    display: inline-flex; align-items: center; gap: 4px; flex: none; height: 18px; padding: 0 8px;
+    border: 1px solid var(--oz-border); border-radius: 99px; background: var(--oz-bg);
+    color: var(--oz-text); font-size: 9.5px; letter-spacing: .04em;
+    touch-action: manipulation; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+    transition: color .18s ease-in-out, border-color .18s ease-in-out, background .18s ease-in-out;
   }
-  .oz-halo::after {
-    content: ''; position: absolute; inset: 12px; border-radius: 50%;
-    background: color-mix(in srgb, var(--oz-active) 40%, transparent);
+  .oz-cbtn .oz-ic { color: var(--oz-dim); }
+  .oz-cbtn.hot {
+    border-color: color-mix(in srgb, var(--oz-active) 55%, transparent);
+    color: var(--oz-active); background: color-mix(in srgb, var(--oz-active) 10%, var(--oz-bg));
   }
-  .oz-copied > .oz-who, .oz-copied > span:not(.oz-halo), .oz-copied > [data-streamdown],
-  .oz-copied > .oz-log, .oz-copied > details { position: relative; z-index: 1; }
+  .oz-cbtn.hot .oz-ic { color: var(--oz-active); }
   /* the copied locator: one bare card floating over the transcript's lower edge
      (wireframe frame 2) — no layout shift, nothing to tap, gone in ~2 s */
   .oz-locator {
