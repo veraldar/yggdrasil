@@ -1380,15 +1380,20 @@ test('v1.1 pages — passkey claim, recovery, recover link, password claim (own 
         await pw.page.locator('#c-password').fill('correct-horse-battery-staple-99');
         await pw.page.locator('#c-signup-btn').click();
         await expect(pw.page.locator('#c-totp')).toBeVisible({ timeout: 15_000 });
-        // the QR is drawn (12-13 on ap: a blank square — the signup answer had no qr_svg)
+        // the QR is drawn and scans (12-13 on ap: a blank square — the signup answer had no qr_svg)
         await expect(pw.page.locator('#c-qr svg')).toBeVisible({ timeout: 10_000 });
-        expect(await pw.page.locator('#c-qr svg path, #c-qr svg rect').count(), 'the QR has modules').toBeGreaterThan(20);
+        const qrPng = join(dir, 'p1-claim-qr.png');
+        await pw.page.locator('#c-qr').screenshot({ path: qrPng });
+        const scanned = execFileSync('zbarimg', ['--raw', '-q', qrPng], { encoding: 'utf8' }).trim();
         // the typed key is the real one
         const typed = ((await pw.page.locator('#c-secret').textContent()) || '').replace(/\s+/g, '');
         expect(typed).toMatch(/^[A-Z2-7]{32}$/);
         // P.1: "Open in authenticator app" with an otpauth:// href, and "copy key" → the same 32-letter key
         await expect(pw.page.locator('#c-otp-open')).toBeVisible();
-        expect(await pw.page.locator('#c-otp-open').getAttribute('href')).toMatch(/^otpauth:\/\/totp\//);
+        const otpLink = (await pw.page.locator('#c-otp-open').getAttribute('href')) || '';
+        expect(otpLink).toMatch(/^otpauth:\/\/totp\//);
+        expect(scanned, 'the QR scans to the authenticator link').toBe(otpLink);
+        expect(new URL(otpLink).searchParams.get('secret'), 'the QR carries the typed key').toBe(typed);
         await pw.page.locator('#c-otp-copy').click();
         const clip = await pw.page.evaluate(() => navigator.clipboard.readText());
         expect(clip).toBe(typed);
@@ -1410,7 +1415,7 @@ test('v1.1 pages — passkey claim, recovery, recover link, password claim (own 
         await pw.page.locator('#a-otp-copy').click();
         expect(await pw.page.evaluate(() => navigator.clipboard.readText())).toMatch(/^[A-Z2-7]{32}$/);
         await pw.ctx.close();
-        record('V11-5', 'PASS', 'password + authenticator claim: the QR drawn, the typed key = copy key, otpauth link; codes; no passkey button; account reset P.1');
+        record('V11-5', 'PASS', 'password + authenticator claim: the QR scans (zbarimg) to the otpauth link whose secret = the typed key = copy key; codes; no passkey button; account reset P.1');
       } catch (e) {
         record('V11-5', 'FAIL', String(e).replace(/\x1b\[[0-9;]*m/g, '').replace(/\s+/g, ' ').slice(0, 200));
         throw e;
