@@ -36,7 +36,7 @@ const scrypt = promisify(scryptCb) as (
   keylen: number,
   opts: { N: number; r: number; p: number; maxmem?: number }
 ) => Promise<Buffer>;
-const SCRYPT_MAXMEM = 256 * 1024 * 1024; // N=2^15·r=8 needs 128 MiB; node's default cap is 32 MiB
+const SCRYPT_MAXMEM = 128 * 1024 * 1024; // node's default cap (32 MiB) rejected this cost; 128 MiB per the brief
 
 // beside the device registry (the same data dir; BIFROST_CONSOLE_FILE overrides) — so the gate's
 // claim probe and the adapters read the same file, and tests' tmpdir harness isolates it too
@@ -44,7 +44,8 @@ import { dirname, join as pathJoin } from 'node:path';
 const CONSOLE_FILE =
   process.env.BIFROST_CONSOLE_FILE ||
   pathJoin(dirname(process.env.BIFROST_DEVICES_FILE || '.devices.json'), '.console.json');
-const SCRYPT = { N: 2 ** 15, r: 8, p: 1, keylen: 64 };
+const SCRYPT = { N: 2 ** 15, r: 8, p: 1 };
+const SCRYPT_KEYLEN = 64; // the derived key length — scrypt's THIRD argument, never an option
 const TICKET_TTL_S = 600; // a claim link lasts 10 minutes (the trunk's own wording)
 const ACCESS_TTL_MS = 15 * 60 * 1000;
 const REFRESH_TTL_MS = 30 * 86400 * 1000;
@@ -91,12 +92,12 @@ const hashToken = (raw: string) => createHash('sha256').update(raw).digest('hex'
 
 export async function hashPassword(password: string): Promise<ScryptRec> {
   const salt = randomBytes(16).toString('hex');
-  const hash = (await scrypt(password, salt, SCRYPT.keylen, { ...SCRYPT, maxmem: SCRYPT_MAXMEM })).toString('hex');
+  const hash = (await scrypt(password, salt, SCRYPT_KEYLEN, { ...SCRYPT, maxmem: SCRYPT_MAXMEM })).toString('hex');
   return { salt, hash, N: SCRYPT.N, r: SCRYPT.r, p: SCRYPT.p };
 }
 
 export async function verifyPassword(password: string, rec: ScryptRec): Promise<boolean> {
-  const h = (await scrypt(password, rec.salt, SCRYPT.keylen, {
+  const h = (await scrypt(password, rec.salt, SCRYPT_KEYLEN, {
     N: rec.N, r: rec.r, p: rec.p, maxmem: SCRYPT_MAXMEM,
   })).toString('hex');
   const a = Buffer.from(h, 'hex');
@@ -202,7 +203,14 @@ export async function consoleLogin(email: string, password: string): Promise<Rec
     });
     return { error: 'one more step: your authenticator', mfa_ticket: mfaTicket, status: 401 };
   }
-  return issueSession(s);
+  // issueSession stamps the store (hashed access + refresh tokens) — persist through mutate,
+  // or the login succeeds but the cookies never validate afterwards (found live, 12-13)
+  let out: Record<string, unknown> = {};
+  await mutate((st) => {
+    out = issueSession(st);
+    return true;
+  });
+  return out;
 }
 
 export function consoleMfa(mfaTicket: string, totp?: string, recovery?: string): Promise<Record<string, unknown>> {
