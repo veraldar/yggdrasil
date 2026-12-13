@@ -22,10 +22,12 @@
 set -euo pipefail
 HERE=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 TREE=$(cd "$HERE/../.." && pwd)
-CT=trunk-ljoolq
-CT_IP=10.99.0.2
+# The instance (12-13: ap.veraldar.org is its own v1 trunk beside ljoolq): --ct / --ip, defaults ljoolq's;
+# they reach the target as TRUNK_CT / TRUNK_CT_IP (see ljoolq-provision.sh).
+CT=${TRUNK_CT:-trunk-ljoolq}
+CT_IP=${TRUNK_CT_IP:-10.99.0.2}
 CADDYFILE=/etc/caddy/Caddyfile
-SNI_BIN=/usr/local/bin/sni-443.py
+SNI_BIN=/usr/local/bin/sni-443.py  # the target's real path is read from the unit (on_target)
 SNI_CONF=/etc/trunk-ap/sni-443.conf
 SNI_UNIT=yggdrasil-sni-443.service
 
@@ -107,11 +109,24 @@ on_target() {
     say "Caddy reloaded ($caddy_mode)"
   fi
 
-  # 4. Optional sni-443 v2 binary / conf update + check + reload
+  # 4. Optional sni-443 v2 binary / conf update + check + reload. The router file is the one its unit runs
+  #    (the VPS: /usr/local/lib/yggdrasil-trunk/sni-443.py — a copy put elsewhere would never run).
+  local unit_bin
+  unit_bin=$(systemctl show -p ExecStart --value "$SNI_UNIT" 2>/dev/null | grep -oE '/[^ ;]*sni-443\.py' | head -1 || true)
+  [ -n "$unit_bin" ] && SNI_BIN=$unit_bin
   if [ "$do_sni_v2" = 1 ]; then
     say "installing sni-443.py v2 → $SNI_BIN"
+    python3 "$pay/sni-443.py" -c "$SNI_CONF" --check || die "the new sni-443.py does not read $SNI_CONF — nothing installed"
+    if [ "$has_sni_conf" = 1 ]; then  # the new code must read the new config too, before either goes in
+      python3 "$pay/sni-443.py" -c "$pay/sni-443.conf" --check || die "the new sni-443.py does not read the new conf — nothing installed"
+    fi
+    [ -f "$SNI_BIN" ] && cp -p "$SNI_BIN" "$SNI_BIN.bak.$(date -u +%Y%m%d-%H%M%S)"
     install -m 0755 "$pay/sni-443.py" "$SNI_BIN.new"
     mv -f "$SNI_BIN.new" "$SNI_BIN"
+    # new code needs a restart (SIGHUP reloads only the config): every :443 connection drops once, so it is
+    # done only in an owner-timed window (spec V3)
+    systemctl restart "$SNI_UNIT" || die "sni-443 restart failed (the previous file is $SNI_BIN.bak.*)"
+    say "sni-443 code replaced and restarted ($SNI_BIN)"
   fi
   if [ "$has_sni_conf" = 1 ]; then
     local s_bak; s_bak="$SNI_CONF.bak.$(date -u +%Y%m%d-%H%M%S)"
@@ -140,9 +155,18 @@ CADDY_MODE=''
 DO_SNI_V2=0
 SNI_CONF_LOCAL=''
 
-[ "${1:-}" = --target ] && { TARGET=${2:?--target ssh:HOST|docker:NAME}; shift 2; }
+while :; do  # before the sha, in any order: --target T, --ct NAME, --ip IP
+  case ${1:-} in
+    --target) TARGET=${2:?--target ssh:HOST|docker:NAME}; shift 2 ;;
+    --ct) CT=${2:?--ct NAME}; shift 2 ;;
+    --ip) CT_IP=${2:?--ip IP}; CHECK_URL="http://$CT_IP:8080/t/state"; shift 2 ;;
+    *) break ;;
+  esac
+done
+case $CT in trunk-[a-z0-9]*) ;; *) die "container name '$CT' must start with trunk-" ;; esac
+case $CT_IP in 10.99.0.[2-9]|10.99.0.[1-9][0-9]) ;; *) die "'$CT_IP' is not on 10.99.0.0/24 (10.99.0.2–99)" ;; esac
 if [ $# -lt 1 ] || [[ "${1:-}" == -* ]]; then
-  echo "usage: $0 [--target ssh:HOST|docker:NAME] <sha> [--binary FILE] [--installer FILE] [--check-url URL] [--caddy phase1|phase2|m7-acme] [--sni-v2] [--sni-conf FILE] [--no-snapshot]" >&2
+  echo "usage: $0 [--target ssh:HOST|docker:NAME] [--ct NAME --ip IP] <sha> [--binary FILE] [--installer FILE] [--check-url URL] [--caddy phase1|phase2|m7-acme] [--sni-v2] [--sni-conf FILE] [--no-snapshot]" >&2
   exit 2
 fi
 SHA=$1; shift
@@ -187,7 +211,7 @@ HAS_SNI_CONF=0
 q() { printf '%q ' "$@"; }
 REMOTE_ARGS=$(q "$SHA" '$d' "$CHECK_URL" "$DO_SNAP" "$CADDY_MODE" "$DO_SNI_V2" "$HAS_SNI_CONF")
 REMOTE_ARGS=${REMOTE_ARGS//\\\$d/\$d}
-SCRIPT="set -e; d=\$(mktemp -d /root/ljoolq-up.XXXXXX); trap 'rm -rf \"\$d\"' EXIT; tar -xf - -C \"\$d\"; bash \"\$d/ljoolq-up.sh\" --on-target $REMOTE_ARGS"
+SCRIPT="set -e; d=\$(mktemp -d /root/ljoolq-up.XXXXXX); trap 'rm -rf \"\$d\"' EXIT; tar -xf - -C \"\$d\"; TRUNK_CT=$(q "$CT") TRUNK_CT_IP=$(q "$CT_IP") bash \"\$d/ljoolq-up.sh\" --on-target $REMOTE_ARGS"
 
 if [ "${LJOOLQ_SHOW:-0}" = 1 ]; then
   printf 'would run on %s as root: %s\n' "$TARGET" "$SCRIPT"
