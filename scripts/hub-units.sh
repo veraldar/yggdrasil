@@ -721,19 +721,34 @@ login_redirect() { # CODE REDIRECT_URL PUBLIC_URL — a 302 to the trunk's /logi
   case $2 in "$3/login" | "$3/login?"*) return 0 ;; *) return 1 ;; esac
 }
 # v1's public door (spec §11 step 4), inside health(): its chk, has and ok
+# A FRESH TRUNK IS HEALTHY TOO (the owner's 12-13 ruling: a fresh claim completes itself, no
+# manual step): before anyone claims it, the real trunk answers /t/state 200 with claimed:false
+# and / → 302 /claim (shell::page, mod.rs). Demand reachability + the door + the link — the
+# CLAIMED law (claimed:true + 302 /login) applies only once the trunk answers claimed:true, so
+# switch-v1's health no longer deadlocks a fresh install (its claim can only complete THROUGH
+# the switched door; the old law failed health first and auto-restored v0 — the manual step).
 health_public_v1() {
-  local url st code=000 loc='' out=''
+  local url st code=000 loc='' out='' claimed=0
   url=$(public_url)
   st=$(trunk_state_file)
   if [ -z "$url" ]; then echo "  FAIL v1: no public url (BIFROST_TRUNK_URL in app-public.env, or HUB_PUBLIC_URL)"; ok=1; return 0; fi
-  for _ in $(seq 1 40); do out=$(curl "${RESOLVE[@]}" -sf -m 8 "$url/t/state" || true); has "$out" '"claimed":true' && break; sleep 1; done
-  chk "$url/t/state → 200, claimed" has "$out" '"claimed":true'
+  for _ in $(seq 1 40); do out=$(curl "${RESOLVE[@]}" -sf -m 8 "$url/t/state" || true); has "$out" '"claimed"' && break; sleep 1; done
+  if has "$out" '"claimed":true'; then claimed=1; fi
+  if [ "$claimed" = 1 ]; then
+    chk "$url/t/state → 200, claimed" has "$out" '"claimed":true'
+  else
+    chk "$url/t/state → 200 (claimed or fresh)" has "$out" '"claimed"'
+  fi
   for _ in $(seq 1 20); do
     read -r code loc < <(curl "${RESOLVE[@]}" -s -o /dev/null -H 'Accept: text/html' -w '%{http_code} %{redirect_url}\n' -m 8 "$url/" || echo "000 -")
     [ "$code" = 302 ] && break
     sleep 1
   done
-  chk "$url/ → 302 /login ($code)" login_redirect "$code" "$loc" "$url"
+  if [ "$claimed" = 1 ]; then
+    chk "$url/ → 302 /login ($code)" login_redirect "$code" "$loc" "$url"
+  else
+    case $loc in "$url/claim" | "$url/claim"?) chk "$url/ → 302 /claim, fresh ($code)" true ;; *) chk "$url/ → 302 /claim, fresh ($code)" false ;; esac
+  fi
   for _ in $(seq 1 40); do link_up "$st" && break; sleep 1; done
   chk "the bridge's trunk link is up ($(basename "$st") written < 30 s ago)" link_up "$st"
 }
@@ -943,7 +958,13 @@ rollback_v0() {
   # the route moves first (spec §11, rollback 1): ap. must be trunk-ap again, which answers 503 until the bridge links
   if [ "$skip" = 0 ]; then
     read -r code loc < <(curl "${RESOLVE[@]}" -s -o /dev/null -H 'Accept: text/html' -w '%{http_code} %{redirect_url}\n' -m 8 "$AP_URL/" || echo "000 -")
-    if login_redirect "$code" "$loc" "$AP_URL"; then
+    # v1 answers 302 /login once claimed, 302 /claim while fresh (shell::page) — either means the
+    # route still serves the trunk and the rollback must refuse
+    still_v1=0
+    if login_redirect "$code" "$loc" "$AP_URL"; then still_v1=1
+    elif [ "$code" = 302 ]; then case $loc in "$AP_URL/claim" | "$AP_URL/claim"?*) still_v1=1 ;; esac
+    fi
+    if [ "$still_v1" = 1 ]; then
       die "$AP_URL/ still answers like v1 (302 /login): move the route first (sni-443.conf: route ap.veraldar.org 127.0.0.1:4443 proxy · ice 127.0.0.1:4479, then systemctl reload yggdrasil-sni-443) — nothing was changed"
     fi
     echo "-- the route: $AP_URL/ → $code (not v1's 302 /login)"

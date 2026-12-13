@@ -104,14 +104,21 @@ EOF
 say "G4.4 — hub-units.sh switch-v1 / forced failure / rollback-v0 on throwaway $P-* units (stubs) · log $LOG"
 
 # Self-signed CA + server cert for ap.veraldar.org and ljoolq.veraldar.org
+# (the CA carries SKI and the leaf AKI: this box's OpenSSL/Python rejects a chain whose leaf
+# lacks Authority Key Identifier — "Missing Authority Key Identifier", stubs never linked)
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=g44-ca" \
   -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" \
+  -addext "subjectKeyIdentifier=hash" \
   -keyout "$STATE/ca.key" -out "$STATE/ca.pem" >>"$LOG" 2>&1 || { echo "CA gen failed"; exit 2; }
 openssl req -newkey rsa:2048 -nodes -subj "/CN=ap.veraldar.org" \
+  -addext "subjectKeyIdentifier=hash" \
   -keyout "$STATE/srv.key" -out "$STATE/srv.csr" >>"$LOG" 2>&1 || { echo "CSR gen failed"; exit 2; }
 cat >"$STATE/srv.ext" <<EOF
-subjectAltName=DNS:ap.veraldar.org,DNS:ljoolq.veraldar.org
+basicConstraints=CA:FALSE
+keyUsage=digitalSignature,keyEncipherment
 extendedKeyUsage=serverAuth
+subjectAltName=DNS:ap.veraldar.org,DNS:ljoolq.veraldar.org
+authorityKeyIdentifier=keyid,issuer
 EOF
 openssl x509 -req -in "$STATE/srv.csr" -CA "$STATE/ca.pem" -CAkey "$STATE/ca.key" -CAcreateserial \
   -out "$STATE/srv.pem" -days 2 -extfile "$STATE/srv.ext" >>"$LOG" 2>&1 || { echo "cert sign failed"; exit 2; }
@@ -136,6 +143,7 @@ make_rel() {
   local id=$1 r=$HUB/releases/$1
   mkdir -p "$r/bin" "$r/app" "$r/librarian" "$r/cc-live" "$r/voice" "$r/scripts"
   install -m 755 "$HERE/hub-switch/stub-bin.py" "$r/bin/yggdrasil"
+  install -m 755 "$HERE/hub-switch/stub-bin.py" "$r/bin/trunk"
   install -m 755 "$HERE/hub-switch/stub-bin.py" "$r/bin/bifrost-net"
   install -m 755 "$HERE/hub-switch/stub-bin.py" "$r/librarian/librarian.py"
   install -m 755 "$HERE/hub-switch/stub-bin.py" "$r/cc-live/cc_live.py"
@@ -234,7 +242,8 @@ done
 say "1. v0.9 baseline (8 $P-* units on R0-v0.9 behind local sni-443 v2)"
 run_hu "$HU" health
 ok $? "v0.9 health passes (ap.veraldar.org → 200 through the bridge, all 8 units)"
-ok "$([ "$(rig_val v0_links)" = 1 ]; echo $?)" "rig sees 1 active v0.9 bridge link (v0_links=$(rig_val v0_links))"
+v0n=-1; for _ in $(seq 1 10); do v0n=$(rig_val v0_links); [ "$v0n" = 1 ] && break; sleep 1; done
+ok "$([ "$v0n" = 1 ]; echo $?)" "rig sees 1 active v0.9 bridge link (v0_links=$v0n)"
 
 # ── 2. refusals (R2 gate check & live-hub guard) ───────────────────────────────────────────────────────────
 say "2. refusals (R2 gate check and live-hub safety guard)"
@@ -276,18 +285,36 @@ ok "$([ -n "$BK_FAIL" ] && [ "$(stat -c %a "$BK_FAIL")" = 700 ] && (cd "$BK_FAIL
 run_hu "$HU" health
 ok $? "today's v0.9 health passes again after automatic restore"
 
-# ── 5. switch-v1 R1-v1 (route moved to v1 trunk via sni-443 SIGHUP) ───────────────────────────────────────
-say "5. switch-v1 R1-v1 (sni-443 SIGHUP → v1 trunk, switch-v1 passes v1 health profile)"
+# ── 5. switch-v1 R1-v1 while the trunk is FRESH — the claim completes itself, no manual step ───────────────
+say "5. switch-v1 R1-v1 on a fresh trunk (302 /claim, claimed:false) — self-repairing, then the claim completes"
+# The 12-13 debt, reproduced and then retired: switch-v1's health used to demand claimed:true +
+# 302 /login — but a fresh trunk answers claimed:false and 302 /claim (shell::page), so the first
+# switch FAILED and auto-restored v0: the claim could only ever complete through the switched
+# door, which never stayed up. Someone had to move the route / restart units by hand
+# (the "fix-starting-window" step). The law now is: reachable + the door (fresh OR claimed) +
+# the link up = healthy, so the switch completes and the owner claims through it.
+touch "$STATE/fresh-trunk"          # the rig stand-in now answers like the real fresh trunk
 write_sni_conf v1
 kill -HUP "$SNI_PID"
 sleep 0.5
+# the differential: the OLD law (tree-next's copy) must FAIL right here — that was the stall
+git -C "$ROOT" show tree-next:scripts/hub-units.sh >"$STATE/hub-units-old.sh" 2>/dev/null || cp "$HU" "$STATE/hub-units-old.sh"
+run_hu env HUB_HEALTH=v1 HUB_TEST_SKIP_GATE=1 HUB_HOME=$HUB HUB_CONF=$CONF HUB_UNITS=$UNITS HUB_PREFIX=$P HUB_PV=$PV \
+  HUB_SIM=$SIM HUB_BACKUP=$STATE/backup.sh HUB_AP_URL="https://ap.veraldar.org:$DOOR_PORT" HUB_RESOLVE="ap.veraldar.org:$DOOR_PORT:127.0.0.1" \
+  CURL_CA_BUNDLE=$STATE/ca.pem bash "$STATE/hub-units-old.sh" health
+ok "$([ $? != 0 ]; echo $?)" "the OLD claimed-only law FAILS on a fresh trunk (the reproduced stall)"
 run_hu env HUB_TEST_SKIP_GATE=1 "$HU" switch-v1 R1-v1
-ok $? "switch-v1 R1-v1 succeeds and passes the v1 health profile"
+ok $? "switch-v1 R1-v1 SUCCEEDS on the fresh trunk (no manual step — the fix)"
 ok "$([ "$(basename "$(readlink "$HUB/current")")" = R1-v1 ]; echo $?)" "current release is now R1-v1"
 ok "$([ -s "$HUB/state/trunk-state.json" ] && python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d["version"]==1 and d["link"]["state"]=="up" else 1)' "$HUB/state/trunk-state.json"; echo $?)" "trunk-state.json written with version=1, link.state=up"
-ok "$([ "$(rig_val v1_links)" = 1 ]; echo $?)" "rig sees 1 active v1 trunk link (v1_links=$(rig_val v1_links))"
+v1n=-1; for _ in $(seq 1 10); do v1n=$(rig_val v1_links); [ "$v1n" = 1 ] && break; sleep 1; done
+ok "$([ "$v1n" = 1 ]; echo $?)" "rig sees 1 active v1 trunk link (v1_links=$v1n)"
 run_hu "$HU" health
-ok $? "standalone hub-units.sh health auto-selects v1 profile and passes"
+ok $? "v1 health passes while fresh (reachability + door + link)"
+# the owner claims through the switched door: the rig flips back to claimed (claimed:true, / → /login)
+rm -f "$STATE/fresh-trunk"
+run_hu "$HU" health
+ok $? "v1 health passes under the claimed law once the claim completed"
 # v0.9 state files untouched (spec §11 data rule)
 snap_tree "$HUB/state" | grep -v 'trunk-state.json' >"$STATE/state-v1-v0files.sha"
 ok "$(diff -u "$STATE/state-v0.sha" "$STATE/state-v1-v0files.sha" >/dev/null; echo $?)" "v0.9 state files (devices.json, roots.json, bridge-dtls.json) untouched in v1"
@@ -306,8 +333,13 @@ say "7. move route back (sni-443 SIGHUP → v0.9 ap) + rollback-v0 R0-v0.9"
 write_sni_conf v0
 kill -HUP "$SNI_PID"
 sleep 0.5
-code=$(curl --resolve "ap.veraldar.org:$DOOR_PORT:127.0.0.1" -s -o /dev/null -w '%{http_code}' -m 5 "https://ap.veraldar.org:$DOOR_PORT/" || echo 000)
-ok "$([ "$code" = 503 ]; echo $?)" "after route flip back, ap.veraldar.org/ answers 503 (v0.9 ap waiting for bridge, got $code)"
+read -r code loc < <(curl --resolve "ap.veraldar.org:$DOOR_PORT:127.0.0.1" -s -o /dev/null -H 'Accept: text/html' -w '%{http_code} %{redirect_url}\n' -m 5 "https://ap.veraldar.org:$DOOR_PORT/" || echo "000 -")
+# the route moved back: the door must no longer answer like v1 (302 /login claimed, 302 /claim
+# fresh). A 200 or a 503 are both the v0.9 world (the bridge may already hold, or be redialing —
+# the stub redials each second, so asserting the 503 instant would be a race)
+v1ish=0
+[ "$code" = 302 ] && case $loc in */login* | */claim*) v1ish=1 ;; esac
+ok "$([ "$v1ish" = 0 ]; echo $?)" "after route flip back, ap.veraldar.org/ no longer answers like v1 ($code $loc)"
 run_hu env HUB_TEST_SKIP_GATE=1 "$HU" rollback-v0 R0-v0.9 "$BK"
 ok $? "rollback-v0 R0-v0.9 succeeds and passes today's v0.9 health"
 ok "$([ "$(basename "$(readlink "$HUB/current")")" = R0-v0.9 ]; echo $?)" "current release is back to R0-v0.9"
@@ -315,7 +347,8 @@ snap_tree "$CONF" >"$STATE/conf-after-rb.sha"
 snap_tree "$HUB/state" >"$STATE/state-after-rb.sha"
 ok "$(diff -u "$STATE/conf-v0.sha" "$STATE/conf-after-rb.sha" >/dev/null && diff -u "$STATE/state-v0.sha" "$STATE/state-after-rb.sha" >/dev/null; echo $?)" "\$CONF/* and state/* restored byte for byte (trunk-state.json moved to undone-v1-*)"
 ok "$(ls -d "$CONF"/undone-v1-* >/dev/null 2>&1; echo $?)" "what v1 left was preserved beside in undone-v1-*"
-ok "$([ "$(rig_val v0_links)" = 1 ]; echo $?)" "rig sees 1 active v0.9 bridge link again (v0_links=$(rig_val v0_links))"
+v0n=-1; for _ in $(seq 1 10); do v0n=$(rig_val v0_links); [ "$v0n" = 1 ] && break; sleep 1; done
+ok "$([ "$v0n" = 1 ]; echo $?)" "rig sees 1 active v0.9 bridge link again (v0_links=$v0n)"
 run_hu "$HU" health
 ok $? "standalone hub-units.sh health auto-selects v0 profile (ap. / → 200) and passes"
 

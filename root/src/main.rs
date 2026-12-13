@@ -1368,6 +1368,23 @@ fn start_pick(st: &AppState, pname: &str, prof: Option<&profiles::Profile>, engi
             None => prof.and_then(|p| p.harness.as_deref()).and_then(harness::Kind::parse),
         }
     };
+    // eval 12-13 (root "net", a Pi): the antigravity move below must never land a role on an
+    // engine whose program this root cannot start — its lanes died at launch (`agy not runnable`).
+    // A root with no antigravity binary keeps the unset role on the root engine; when even that
+    // is barred and nothing else runs here either, the dispatch is refused with the reason
+    // (start_exhausted) instead of making a session that dies at its first turn.
+    if kind.is_none() && !engine_asked && root_barred_for_role(st, pname) && !engine_installed("antigravity") {
+        let here: Vec<&str> = profiles::ENGINES.iter().filter(|(n, _, _)| *n != "root" && engine_installed(n)).map(|(n, _, _)| *n).collect();
+        let model_id = engine_model(st, prof, None, model, engine_asked);
+        if here.is_empty() {
+            if log {
+                eprintln!("engine policy: role {pname} has no runnable engine on this root (no harness binary installed; the root is barred by policy) — {model_id}");
+            }
+        } else if log {
+            eprintln!("engine policy: no antigravity on this root (engines here: {}), role {pname} stays on the root ({model_id})", here.join(", "));
+        }
+        return (None, model_id);
+    }
     let model_id = engine_model(st, prof, kind, model, engine_asked);
     // a role left on the built-in root DEFAULT starts on Antigravity neon (owner 11-30; the log
     // line names the move). An explicit engine=root START is the owner's pick — allowed since
@@ -1393,8 +1410,27 @@ pub(crate) fn start_exhausted(st: &AppState, role: &str) -> Option<String> {
     if prof.name == "coordinator" {
         return None;
     }
+    // eval 12-13 (root "net"): a role whose resolved engine this root cannot start (its program is
+    // not installed here) has no lane to run in — refuse the dispatch with the reason, no session
+    // that dies at its first turn. The home root is unchanged: its engines are installed.
     let (engine, model) = start_pick(st, &prof.name, Some(&prof), None, None, false, false);
     let home = Target { engine, model, variant: None };
+    if let Some(k) = engine.filter(|k| !engine_installed(k.name())) {
+        let chain: Vec<String> = effective_chain(st, &prof, &home).iter().map(|t| {
+            if engine_installed(engine_word(t.engine)) {
+                t.show()
+            } else {
+                format!("{} (not installed here)", t.show())
+            }
+        }).collect();
+        let chain = if chain.is_empty() { "it has no fallback engine".to_string() } else { format!("its fallback: {}", chain.join("; ")) };
+        return Some(format!(
+            "NOT STARTED, no session was made: the {} role has no runnable engine on this root — {} is not installed here, and {chain}. \
+             Tell the user this work waits for an engine of that role; the owner can give it one (its settings in the app). Do not start it again before then.",
+            prof.name,
+            k.name(),
+        ));
+    }
     let a = target_avail(st, &home);
     if !a.out() {
         return None;
@@ -7447,6 +7483,11 @@ async fn main() {
         .filter(|v| !v.trim().is_empty())
         .unwrap_or_else(|| data_dir.join("agents.json").to_string_lossy().into_owned());
     let mut profiles = profiles::Profiles::load(Some(&profiles_path));
+    // eval 12-13 (root "net", a Pi): the roles' antigravity default must be one this host can
+    // start — `engine_installed` (the same check the engines page uses). A root with no harness
+    // binary keeps its unset roles on the root engine; the dispatch guard below refuses a role
+    // that has no runnable engine at all, instead of lanes that die at launch.
+    profiles.set_installed(engine_installed);
     // a fresh root (no agents file before this boot), once: each role's engine and model where this
     // root provides them — the engine's program is installed here and offers the model —, its
     // engine left unset where not (owner 12-02: a root with only glm gets no claude assignment)
@@ -10809,7 +10850,8 @@ mod fallback_tests {
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("agents.json");
         std::fs::write(&f, body).unwrap();
-        let ps = profiles::Profiles::load(f.to_str());
+        let mut ps = profiles::Profiles::load(f.to_str());
+        ps.set_installed(engine_installed); // as the boot does: the host's own engines decide the default
         (dir, ps)
     }
 
@@ -13121,6 +13163,80 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"REPLY-'$n
         assert!(!up.contains("ROLLBACK"), "{up}");
         srv.abort();
         let _ = std::fs::remove_dir_all(&adir);
+        let _ = std::fs::remove_dir_all(&sdir);
+    }
+
+    /// The 12-13 coordinator eval (root "net", a Pi with no `agy`): a built-in work role left with
+    /// no engine on a root that provides none of the harness engines still resolved to Antigravity
+    /// (the built-in root default's move), so its lanes died at launch ("agy not runnable: No such
+    /// file"). The unset engine must resolve to something this root can actually run; when none
+    /// runs, a dispatch is refused with the reason and no dead session is made. Home roots (claude
+    /// or agy on the PATH) are unchanged: the barred root default still moves to Antigravity.
+    #[tokio::test]
+    async fn an_unset_role_engine_resolves_to_an_engine_this_root_can_run() {
+        let _path_guard = harness::TEST_PATH_LOCK.lock().await;
+        let orig_path = std::env::var("PATH").unwrap_or_default();
+        // a dev host may have real engine binaries on its PATH (claude is everywhere here): the
+        // test's "no engine binary" PATH is only our empty dir — orig dirs without claude/agy
+        let bare_host: String = std::env::split_paths(&orig_path).filter(|d| !d.join("claude").exists() && !d.join("agy").exists()).collect::<std::path::PathBuf>().display().to_string();
+        let dir = std::env::temp_dir().join(format!("ygg-role-default-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut ps = profiles::Profiles::load(None); // built-ins: every work role's engine unset
+        // the owner's file set build on Claude Code; every other role stays unset (net's agents.json)
+        ps.upsert("build", &json!({ "harness": "claude", "model": "opus" })).unwrap();
+        // SAFETY: serialized by harness::TEST_PATH_LOCK
+        unsafe { std::env::set_var("PATH", &dir) }; // no engine binary on this root (the Pi)
+        let (st, sdir) = fb_app("http://127.0.0.1:1".into(), ps, vec!["glm-5.3-flash".into(), "glm-5.3".into()]);
+        st.config.profiles.write().unwrap().set_installed(engine_installed);
+        let main = new_session(&st, "[MAIN]", None, None, None, None)["id"].as_str().unwrap().to_string();
+        let engine_of_role = |st: &AppState, name: &str| {
+            let prof = agent(st, name).unwrap();
+            start_pick(st, &prof.name, Some(&prof), None, None, false, false).0
+        };
+        // 1. the no-engine root resolves no role to a missing binary: build stays on claude…
+        let b = new_session(&st, "a build", None, Some("build"), None, None);
+        assert_eq!(b["engine"], "claude", "the owner's claude pick runs");
+        // …and every unset role (fix, lead, marketer) resolves to None (the root), never Antigravity:
+        for role in ["fix", "lead", "marketer", "research"] {
+            assert_eq!(engine_of_role(&st, role), None, "{role}: no antigravity binary here — the root runs it");
+        }
+        let fx = new_session(&st, "a fix on the root", None, Some("fix"), None, None);
+        assert_eq!(fx["engine"], "root");
+        assert!(fx["model"]["id"].as_str().unwrap().contains("glm"), "a root session runs a root model: {}", fx["model"]);
+        // the settings show what runs (the root), not an engine this root cannot start
+        assert_eq!(st.config.profiles.read().unwrap().catalog().as_array().unwrap().iter().find(|a| a["name"] == "fix").unwrap()["harness"], json!(null));
+        // 2. a dispatch of a role with no runnable engine at all fails fast with the reason
+        //    (claude set on build AND the claude binary missing: nothing runs that role)
+        let before = st.sessions.lock().unwrap().len();
+        let out = tree::run(&st, &main, "session_start", &json!({ "title": "lane", "agent": "build", "brief": "x" })).await;
+        let info = st.sessions.lock().unwrap().values().find(|s| s.info["title"] == "lane").map(|s| s.info.clone()).unwrap_or(Value::Null);
+        assert!(out.output.starts_with("NOT STARTED, no session was made:"), "{}", out.output);
+        assert!(out.output.contains("has no runnable engine on this root"), "{}", out.output);
+        assert!(out.output.contains("the owner can give it one"), "{}", out.output);
+        assert!(info.is_null() && st.sessions.lock().unwrap().len() == before, "no dead session made");
+        let resp = create_session(State(st.clone()), Some(Json(json!({ "title": "lane via http", "agent": "build", "parentID": main })))).await;
+        assert_eq!(resp.status(), StatusCode::CONFLICT, "a dispatch over HTTP is refused the same way");
+        assert_eq!(st.sessions.lock().unwrap().len(), before);
+        // 3. a home root (agy on the PATH) is unchanged: the barred root default still moves there
+        std::fs::write(dir.join("agy"), "#!/bin/sh\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir.join("agy"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        // SAFETY: serialized by harness::TEST_PATH_LOCK
+        unsafe { std::env::set_var("PATH", format!("{}:{}", dir.display(), bare_host)) };
+        for role in ["fix", "lead", "marketer", "research"] {
+            assert_eq!(engine_of_role(&st, role), Some(harness::Kind::Antigravity), "{role}: the home-root default again");
+        }
+        let moved = new_session(&st, "a fix on agy", None, Some("fix"), None, None);
+        assert_eq!(moved["engine"], "antigravity");
+        // ... and build (claude set, binary still missing) is back to its refused state
+        let out = tree::run(&st, &main, "session_start", &json!({ "title": "lane 2", "agent": "build", "brief": "x" })).await;
+        let info = st.sessions.lock().unwrap().values().find(|s| s.info["title"] == "lane 2").map(|s| s.info.clone()).unwrap_or(Value::Null);
+        assert!(out.output.starts_with("NOT STARTED"), "claude is still missing: {}", out.output);
+        assert!(info.is_null());
+        // SAFETY: serialized by harness::TEST_PATH_LOCK
+        unsafe { std::env::set_var("PATH", orig_path) };
+        let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&sdir);
     }
 }

@@ -23,12 +23,16 @@ export function publishBuild(b: BuildInfo): void {
 
 export const isTrunk = (b: BuildInfo | null) => b?.auth === 'trunk';
 
-/** the roots sheet's trunk key target (owner 12-12: reachable from every computer). Trunk mode
- *  serves the app from the trunk itself — same-origin /trunk (the onboarding walk pins this exact
- *  href); else the door's known trunk address (BIFROST_TRUNK_URL via /api/build). Neither → ''
- *  (no key: a devices/tailnet door with no trunk configured has nothing to open). */
-export const trunkHref = (mode: boolean, trunkUrl?: string): string =>
-  mode ? '/trunk' : trunkUrl ? `${trunkUrl.replace(/\/+$/, '')}/trunk` : '';
+/** the roots sheet's trunk key target (owner 12-12: reachable from every computer). Always the
+ *  same-origin /trunk: separate installs must never cross-link, so the door's known trunk address
+ *  (trunkUrl, still reported by /api/build as generic build info) is never used for the link — every
+ *  door serves its own trunk walk at /trunk. The onboarding walk pins this exact href. Params kept
+ *  for the signature (mode, trunkUrl) but both ignored. */
+export const trunkHref = (mode: boolean, trunkUrl?: string): string => {
+  void mode; // kept for the signature only — the href no longer switches on auth mode
+  void trunkUrl; // ditto — a foreign absolute URL here is exactly the cross-install bug this fixes
+  return '/trunk';
+};
 
 /** resolves once FreshReload has published /api/build (used by non-React modules such as lib/pinned.ts). */
 export const buildReady = (): Promise<BuildInfo> => ready;

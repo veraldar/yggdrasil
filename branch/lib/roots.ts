@@ -1113,6 +1113,23 @@ export async function rootsOverview() {
   return { home: tree.home, roots };
 }
 
+/** Rename a root in roots.json only (atomic write on the registry chain) — the trunk face's
+ *  rename (PATCH /t/roots/:id {name}); the brain's word on the tree carries no name, so the
+ *  file is the single source (the sheets read it through rootsOverview). */
+export async function renameRootFile(
+  id: string,
+  name: string
+): Promise<{ ok: boolean; error?: string }> {
+  return serialize(async () => {
+    const f = await readRoots();
+    const rec = f.roots.find((r) => r.id === id && !r.revoked);
+    if (!rec) return { ok: false, error: 'no such root' };
+    rec.name = name;
+    await writeRoots(f);
+    return { ok: true };
+  });
+}
+
 /**
  * Remove a root from the tree (the roots sheet's hold → Remove): roots.json marks it `revoked`
  * (the existing atomic write, on the registry chain), then the hub brain forgets it
