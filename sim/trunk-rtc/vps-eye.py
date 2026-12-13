@@ -20,6 +20,8 @@ alarm (spec §5.2, D3). The v1 trunk's root channel (`GET /t/root`, sim/trunk-rt
 sni-443.py routes the ap's name here with `proxy`: the PROXY v1 line comes first, and is passed on.
 """
 import asyncio
+import faulthandler
+import signal
 import base64
 import json
 import os
@@ -62,7 +64,13 @@ def main(listen, ap, cert, key, logpath, mitm_file):
         while True:
             try:
                 b = await asyncio.wait_for(r.read(65536), 0.03) if (rewrite and carry) else await r.read(65536)
-            except asyncio.TimeoutError:  # quiet: flush what was held back
+            except TimeoutError:
+                # since Python 3.11 asyncio's timeout IS the builtin TimeoutError — the same class a
+                # dead TCP connection raises (ETIMEDOUT), which the stream then re-raises on every
+                # read. Only our own 30 ms wait is "quiet: flush what was held back"; a stream error
+                # ends this pipe (it once spun here forever and froze every connection of the eye)
+                if r.exception() is not None or not (rewrite and carry):
+                    break
                 w.write(carry)
                 carry = b""
                 continue
@@ -113,6 +121,15 @@ def main(listen, ap, cert, key, logpath, mitm_file):
                              pipe(ur, w, cid, who, src, "s2c", who == "phone"))
 
     async def run():
+        # a stuck rig names where it is stuck: SIGUSR1 the threads' stacks, SIGUSR2 every task's
+        faulthandler.register(signal.SIGUSR1, all_threads=True)
+        loop = asyncio.get_running_loop()
+
+        def tasks():
+            for t in asyncio.all_tasks(loop):
+                print(f"vps-eye task {t.get_name()}:", file=sys.stderr, flush=True)
+                t.print_stack(file=sys.stderr)
+        loop.add_signal_handler(signal.SIGUSR2, tasks)
         srv = await asyncio.start_server(one, *parse(listen))
         print(f"vps-eye: {listen} → {ap}, decrypted bytes → {logpath}", flush=True)
         async with srv:
