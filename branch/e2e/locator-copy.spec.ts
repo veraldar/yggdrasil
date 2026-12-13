@@ -92,6 +92,19 @@ test('a tapped message puts the locator on the clipboard and says so once', asyn
   // the halo blinked on the tapped bubble; the toast names the pair, floating
   // over the lower transcript — the words on screen do not move for it
   await expect(row(page, REPLY)).toHaveClass(/oz-copied/, { timeout: 5_000 });
+  // the halo is a real box, not a flattened inline span: the stacking rule
+  // must not strip its position:absolute (z-index cascade — see brand.css)
+  const halo = row(page, REPLY).locator('span.oz-halo');
+  await expect(halo).toHaveCount(1);
+  await expect
+    .poll(async () => halo.evaluate((el) => getComputedStyle(el).position), { timeout: 5_000 })
+    .toBe('absolute');
+  const haloBox = await halo.boundingBox();
+  expect(haloBox).not.toBeNull();
+  expect(haloBox!.width).toBeGreaterThanOrEqual(45);
+  expect(haloBox!.width).toBeLessThanOrEqual(60);
+  expect(haloBox!.height).toBeGreaterThanOrEqual(45);
+  expect(haloBox!.height).toBeLessThanOrEqual(60);
   const toast = page.getByTestId('locator-toast');
   await expect(toast).toBeVisible();
   await expect(toast).toContainText('copied');
@@ -138,6 +151,18 @@ test('the user bubble copies its locator too; the history card copies nothing', 
 
   await row(page, ASK).click();
   await expect(page.getByTestId('locator-toast')).toContainText(ASK.id, { timeout: 5_000 });
+  // the halo blinks on the user bubble too — a real positioned box there as well
+  const halo = row(page, ASK).locator('span.oz-halo');
+  await expect(halo).toHaveCount(1);
+  await expect
+    .poll(async () => halo.evaluate((el) => getComputedStyle(el).position), { timeout: 5_000 })
+    .toBe('absolute');
+  const haloBox = await halo.boundingBox();
+  expect(haloBox).not.toBeNull();
+  expect(haloBox!.width).toBeGreaterThanOrEqual(45);
+  expect(haloBox!.width).toBeLessThanOrEqual(60);
+  expect(haloBox!.height).toBeGreaterThanOrEqual(45);
+  expect(haloBox!.height).toBeLessThanOrEqual(60);
   await expect(page.evaluate(() => navigator.clipboard.readText())).resolves.toContain(
     ` ${ASK.id}`
   );

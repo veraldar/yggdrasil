@@ -502,7 +502,7 @@
     content: ''; position: absolute; inset: 12px; border-radius: 50%;
     background: color-mix(in srgb, var(--oz-active) 40%, transparent);
   }
-  .oz-copied > .oz-who, .oz-copied > span, .oz-copied > [data-streamdown],
+  .oz-copied > .oz-who, .oz-copied > span:not(.oz-halo), .oz-copied > [data-streamdown],
   .oz-copied > .oz-log, .oz-copied > details { position: relative; z-index: 1; }
   /* the copied locator: one bare card floating over the transcript's lower edge
      (wireframe frame 2) — no layout shift, nothing to tap, gone in ~2 s */
