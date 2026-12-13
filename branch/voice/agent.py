@@ -856,6 +856,20 @@ class OpenCodeStream(LLMStream):
         # never ship "over"/"over and out" to opencode
         send = re.sub(r"\s*over(?:\s+and\s+out)?[\s.!?]*$", "", send, flags=re.I).strip()
         send = strip_commands(send)
+        if not send and prompt:
+            # a curated turn that strips to NOTHING while the session buffer carries words is
+            # stale protocol residue, not a curation: the tap's commit_turn wiped turn_text (the
+            # 11-30 duplicate fix), its flush forced a trailing "over." final whose keyword
+            # commit curated just "over." — and that 5-char curation overrode a 69-char buffer of
+            # real words, which then died as "only the keyword" and the phone said "nothing
+            # heard" (live 12-13 16:24:32 room main: "(5 of 69 chars)" → skipping). A real
+            # curation carries the handler's words (echo trimmed, or words a switch-clear took
+            # out of the buffer) — it never strips to nothing over a full buffer.
+            rescued = re.sub(r"\s*over(?:\s+and\s+out)?[\s.!?]*$", "", prompt, flags=re.I).strip()
+            rescued = strip_commands(rescued)
+            if rescued:
+                logger.info("curated turn is protocol-only over a full buffer (%d chars) — the buffer's words go", len(prompt))
+                send = rescued
         if not send:
             logger.info("opencode bridge: turn was only the keyword, skipping")
             return
@@ -1656,6 +1670,11 @@ async def entrypoint(ctx: JobContext) -> None:
         nonlocal turn_text, keyword_busy
         turn_text = f"{turn_text} {heard}".strip()
         if keyword_busy:
+            # a commit is flushing right now: the final it forced just landed (words that ended
+            # mid-vowel just before the commit). turn_text stays cleared (commit_turn's own wipe)
+            # or holds this residue — _run's protocol-only rescue ships the buffer's words either
+            # way, so they never vanish (live 12-13 16:24:32 room main: a 69-char session buffer
+            # never sent, the phone said "nothing heard").
             return
         norm = _norm(turn_text)
         out = norm.endswith("over and out")

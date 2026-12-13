@@ -47,6 +47,9 @@ class FakeSession:
         self.handlers = {}
         self.input = FakeInput()
         self.commits = []
+        self.buffer = ""  # the session's user-turn buffer: every final lands here too
+        self.pairs: list[tuple[str, str | None]] = []  # per commit: (buffer, curated) as _run saw it
+        self.on_commit = None  # test hook: a final forced by the flush lands mid-commit
         FakeSession.last = self
 
     def on(self, ev, cb=None):
@@ -70,7 +73,13 @@ class FakeSession:
         pass
 
     async def commit_user_turn(self, **kw):
+        if self.on_commit is not None:
+            await self.on_commit()
         self.commits.append(self.llm.curated)
+        # the real session then runs the LLM with the buffer as the user turn: record the pair
+        # _run will decide on (the incident was decided here — "(5 of 69 chars)")
+        self.pairs.append((self.buffer.strip(), self.llm.curated))
+        self.llm.curated = None
 
     def emit(self, ev, obj):
         for f in self.handlers.get(ev, []):
@@ -114,6 +123,13 @@ class FakeCtx:
 
 def said(text):
     return types.SimpleNamespace(is_final=True, transcript=text)
+
+
+async def emit(s, text):
+    """A final: the session's buffer grows (VAD close), the handler fires."""
+    s.buffer = f"{s.buffer} {text}".strip()
+    s.emit("user_input_transcribed", said(text))
+    await settle()
 
 
 async def boot():
@@ -184,8 +200,67 @@ async def k4():
     check("K4f the phone's own voice is no open turn", await is_open() is False)
 
 
+async def k5():
+    """K5 the tap's flush must not let a stale keyword curation swallow the buffered words
+    (12-13 16:24:32 live: "nothing heard" after a tap — the owner's words died agent-side).
+
+    Live order: a keyword turn commits; more words are said (turn_text, no keyword yet); the owner
+    taps the bars. commit_turn WIPES turn_text (the 11-30 duplicate fix) but the session's user-turn
+    buffer keeps the words; the tap's flush then forces the trailing "over." final, which — with
+    turn_text wiped — becomes a keyword commit of its own, curating just "over." (5 chars). _run
+    then saw "(5 of 69 chars)" and shipped the 5-char curation: stripped to nothing → "turn was
+    only the keyword, skipping" — the 69-char buffer of real words never reached the brain."""
+    s, rpc = await boot()
+    await emit(s, "Tell the lead it's a go over")  # keyword turn A: commits alone
+    await emit(s, "She needs to go")  # buffered, no keyword yet: the phone's bars show amber
+    # the tap: commit_turn wipes turn_text; its flush forces the "over." final DURING its commit
+    async def flush_over():
+        await emit(s, "over.")
+    s.on_commit = flush_over
+    await rpc["commit_turn"](types.SimpleNamespace(payload="{}", caller_identity="user_main"))
+    await settle()
+    # the tap's flush-commit pair as _run saw it: (session buffer, curated)
+    # the flush-commit's pair as _run saw it: (session buffer, curated) — pairs[1], the commit
+    # the flush's keyword cycle produced (the last pair is the tap's own buffer-commit)
+    prompt, curated = s.pairs[1]
+    print(f"  [K5] buffer({len(prompt)} chars)={prompt!r} curated({len(curated or '')} chars)={curated!r}")
+    check(
+        "K5 the flush during the tap commits the keyword (curated 'over.')",
+        curated == "over.",
+        f"curated={curated!r}",
+    )
+    check(
+        "K5 the session buffer keeps the owner's words",
+        prompt == "Tell the lead it's a go over She needs to go over. over.",
+        f"buffer={prompt!r}",
+    )
+    # _run's rescue: a curated turn that strips to nothing (protocol only) over a full buffer
+    # ships the buffer's words instead (agent's own strip + rescue, minus the "over" protocol)
+    import re as _re
+    stripped = _re.sub(r"\s*over(?:\s+and\s+out)?[\s.!?]*$", "", curated, flags=_re.I).strip()
+    expect_rescued = agent.strip_commands(
+        _re.sub(r"\s*over(?:\s+and\s+out)?[\s.!?]*$", "", prompt, flags=_re.I).strip()
+    ) if (curated is not None and not agent.strip_commands(stripped)) else None
+    check(
+        "K5 _run rescues the buffer's words over the protocol-only curation",
+        expect_rescued == "Tell the lead it's a go over She needs to go over.",
+        f"rescue={expect_rescued!r}",
+    )
+    s2, rpc2 = await boot()
+    await emit(s2, "Tell the lead it's a go over")
+    s2.buffer = f"{s2.buffer} She needs to go".strip()
+    await rpc2["commit_turn"](types.SimpleNamespace(payload="{}", caller_identity="user_main"))
+    await settle()
+    first2 = s2.commits[1] if len(s2.commits) > 1 else None
+    check(
+        "K5b the tap with nothing buffered sends nothing (never invents a turn)",
+        first2 is None,
+        repr(first2),
+    )
+
+
 async def main():
-    for part in (k1, k2, k3, k4):
+    for part in (k1, k2, k3, k4, k5):
         try:
             await part()
         except Exception as e:  # noqa: BLE001
