@@ -34,3 +34,20 @@ test('/trunk page stays a thin wrapper, like app/[home]/page.tsx', () => {
   // no client-side state machinery of its own: the Door carries 'use client' (tree-door.tsx)
   assert.match(routeFile, /app\/api\/onboard/); // the replay-safety note is kept in the header
 });
+
+test('/trunk opts out of the data-door=done hide rule (walked devices still see the walk)', () => {
+  // the layout's BOOT script marks walked devices data-door='done' before paint, and brand.css
+  // hides .oz-first:not(.open) then — on /trunk that blanked the page (owner 12-13: empty page,
+  // only the pin pill). The route wraps the Door in .oz-door-own and brand.css re-shows it.
+  assert.match(routeFile, /oz-door-own/);
+  const brandCss = readFileSync(join(here, '..', '..', 'styles', 'brand.css'), 'utf8');
+  assert.match(
+    brandCss,
+    /html\[data-door='done'\] \.oz-door-own > \.oz-first:not\(\.open\) \{ display: block; \}/,
+  );
+  // the override must sit AFTER the hide rule so the cascade is unambiguous
+  assert.ok(
+    brandCss.indexOf("html[data-door='done'] .oz-first:not(.open) { display: none; }") <
+      brandCss.indexOf('.oz-door-own > .oz-first'),
+  );
+});
