@@ -18,6 +18,9 @@ export function useSwipeX<T extends HTMLElement = HTMLElement>(opts: {
   /** live drag feedback; null = gesture ended or abandoned */
   onMove?: (dx: number | null) => void;
   onCommit: (dir: 'older' | 'newer') => void;
+  /** a swipe just committed — a click about to land on the element came from
+   *  the drag, not a tap (a mouse drag ends with a click on the same element) */
+  onSwipe?: () => void;
   /** return true to not start a swipe from this target (e.g. a lightbox) */
   ignoreStart?: (target: EventTarget | null) => boolean;
   /** touch gestures only — skip the mouse/pointer path (a mouse-drag must
@@ -62,7 +65,10 @@ export function useSwipeX<T extends HTMLElement = HTMLElement>(opts: {
       const committed = g.mode === 'h' && Math.abs(x - g.x0) >= (optsRef.current.threshold ?? 48);
       const dir = x >= g.x0 ? 'older' : 'newer';
       reset();
-      if (committed) optsRef.current.onCommit(dir);
+      if (committed) {
+        optsRef.current.onSwipe?.();
+        optsRef.current.onCommit(dir);
+      }
     };
 
     const onTouchStart = (e: TouchEvent) => {
@@ -121,4 +127,3 @@ export function useSwipeX<T extends HTMLElement = HTMLElement>(opts: {
 
   return setEl;
 }
-
