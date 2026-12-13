@@ -3,6 +3,7 @@ import { createHash } from 'crypto';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { devices, expect, test } from '@playwright/test';
+import { gotoHomeOnDevice } from './home';
 
 /**
  * G3.1 · v1 port of trunk-full-e2e (+ --scenario s17).
@@ -205,6 +206,8 @@ test(`trunk-full-v1 (${SCENARIO})`, async ({ browser, request }) => {
       localStorage.setItem('bifrost-first-turn', '1');
     });
     await phone.reload();
+    // owner 11-26 (d6e5eabe): a walked device's / is the roots list; the home screen is /<home>
+    await gotoHomeOnDevice(phone, '');
     await expect(phone.getByRole('button', { name: 'new session', exact: true })).toBeVisible({ timeout: 20_000 });
     const mainRes = await request.post(`http://127.0.0.1:${portMap.home.brain}/session`, { data: { title: '[MAIN]' } });
     mainId = ((await mainRes.json()) as { id: string }).id;

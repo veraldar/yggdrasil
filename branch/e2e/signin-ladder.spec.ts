@@ -1,6 +1,7 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { devices, expect, test } from '@playwright/test';
+import { gotoHomeOnDevice } from './home';
 
 /**
  * G2.1 · signin-ladder (v1 port of pair-ladder.spec.ts):
@@ -49,6 +50,8 @@ test('signin-ladder: stranger → /login → sign in → home → typed turn →
       localStorage.setItem('bifrost-first-turn', '1');
     });
     await page.reload();
+    // owner 11-26 (d6e5eabe): a walked device's / is the roots list; the home screen is /<home>
+    await gotoHomeOnDevice(page, LOCAL);
     await expect(page.getByRole('button', { name: 'new session', exact: true })).toBeVisible({ timeout: 20_000 });
     const me = await page.evaluate(() => fetch('/t/me').then((r) => r.json()));
     expect(me.account.email).toBe(a.email);
