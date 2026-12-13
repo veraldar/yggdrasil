@@ -614,7 +614,9 @@ export function Door({ displayOnly = false }: { displayOnly?: boolean } = {}) {
         type="button"
         data-testid="tree-first"
         aria-label={open ? ui.hold : `${ui.hold} — bifrost speaks; sound on`}
-        className="oz-ygg oz-tree"
+        aria-disabled={inert || undefined}
+        className={`oz-ygg oz-tree ${inert ? 'oz-tree-inert' : ''}`}
+        style={inert ? { cursor: 'default' } : undefined}
         onPointerDown={press}
         onPointerUp={release}
         onPointerCancel={release}
