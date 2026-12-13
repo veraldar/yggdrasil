@@ -964,8 +964,20 @@ def main():
         # 12-01, the owner's screenshot: home's proxy of a root's MAIN read "build · gemini-4-neon-high ·
         # working" — home's default role and its engine stamped on it. It names what runs it: a
         # coordinator, no engine or model of home (none until the lab reports one), the same in /tree and /session
-        lm = wait(lambda: next((r for r in req(HOME_PORT, "GET", "/tree") if r["title"] == "[MAIN] lab"), None), 20)
-        lrow = next((r for r in req(HOME_PORT, "GET", "/session") if lm and r["id"] == lm["id"]), {})
+        # `runs` is computed at read time (runs_view, root/src/main.rs) from the session's card, and the
+        # card is stamped when a turn is served (record_serving_engine) — so /tree and /session taken
+        # apart can straddle one stamp on a proxy whose root reports turns around now (the checks above
+        # just sent its MAIN work). And the row itself is made by home's peer watch (spawn_watch,
+        # root/src/peers.rs) on its poll of lab's /root — every 15 s until answered, then every 30 s —
+        # while the lab's MAIN is only created a few lines above: the row can legitimately be ~30 s
+        # behind it. So one bounded window waits for BOTH: the row present and the two snapshots
+        # agreeing; then the assert below runs once, unchanged. The failure payload below shows which
+        # patience ran out ({} = the row never appeared); the assertion itself never changes.
+        def agree():
+            lm2 = next((r for r in req(HOME_PORT, "GET", "/tree") if r["title"] == "[MAIN] lab"), None)
+            lrow2 = next((r for r in req(HOME_PORT, "GET", "/session") if lm2 and r["id"] == lm2["id"]), {})
+            return (lm2, lrow2) if lm2 and lrow2.get("runs") == (lm2.get("runs") or {}) else None
+        lm, lrow = wait(agree, 45) or (None, {})
         lruns = (lm or {}).get("runs") or {}
         check("home's proxy of the lab's MAIN names what runs it: a coordinator, never home's build stamp",
               bool(lm) and lruns.get("role") == "coordinator" and lruns.get("engine") in (None, "root") and lruns.get("model") in (None, "mock")
