@@ -8,7 +8,8 @@
 #   --target ssh:HOST         the VPS (default ssh:veraldar): `ssh HOST sudo bash`
 #   --target docker:NAME      a rehearsal box: `docker exec -i NAME bash`
 #   --binary FILE             bifrost-net binary to deploy (default trunk/target/release/trunk)
-#   --installer FILE          optional trunk.sh to run `--update` inside (if absent, swaps binary + restarts)
+#   --installer FILE          trunk.sh to re-run with --binary inside (default: trunk/install/trunk.sh of this tree;
+#                             with none, swaps the binary trunk.sh's unit runs + restarts)
 #   --check-url URL           health URL checked from the host after restart (default http://10.99.0.2:8080/t/state)
 #   --caddy phase1|phase2|m7-acme|ap-phase1   also merge the named Caddy block (trunk/deploy/caddy/caddy-merge.py),
 #                             run `caddy validate`, and `systemctl reload caddy` (restores on failure)
@@ -63,20 +64,40 @@ on_target() {
     incus file push -p "$pay/bifrost-net" "$CT/root/ljoolq-up/bifrost-net" --mode 0755
     if [ -f "$pay/trunk.sh" ]; then
       incus file push -p "$pay/trunk.sh" "$CT/root/ljoolq-up/trunk.sh" --mode 0755
-      if ! incus exec "$CT" -- bash /root/ljoolq-up/trunk.sh --update --binary /root/ljoolq-up/bifrost-net -y; then
-        restore_snap; die "trunk.sh --update failed inside $CT"
+      # a RE-RUN with --binary (it reads name, proxy, bind, cert, names, ICE back from trunk.conf/trunk.toml and
+      # puts the previous trunk back if the new one does not answer). Not --update: that is the release timer's
+      # path and, for a trunk installed from a file, says "nothing to update" and exits 0 (12-14: every
+      # ljoolq-up that went this way kept the old binary running while the health check said OK).
+      if ! incus exec "$CT" -- bash /root/ljoolq-up/trunk.sh --binary /root/ljoolq-up/bifrost-net -y; then
+        restore_snap; die "trunk.sh --binary (re-run) failed inside $CT"
       fi
     else
       if ! incus exec "$CT" -- bash -c '
         set -euo pipefail
-        install -m 0755 /root/ljoolq-up/bifrost-net /usr/local/bin/bifrost-net.new
-        mv -f /usr/local/bin/bifrost-net.new /usr/local/bin/bifrost-net
-        ln -sfn /usr/local/bin/bifrost-net /usr/local/bin/trunk-ctl
+        # the path trunk.sh installs and its unit runs (trunk.sh: BIN=$LIB/bifrost-net, CTL a copy of it)
+        install -m 0755 /root/ljoolq-up/bifrost-net /usr/local/lib/yggdrasil-trunk/bifrost-net.new
+        mv -f /usr/local/lib/yggdrasil-trunk/bifrost-net.new /usr/local/lib/yggdrasil-trunk/bifrost-net
+        install -m 0755 /usr/local/lib/yggdrasil-trunk/bifrost-net /usr/local/bin/trunk-ctl.new
+        mv -f /usr/local/bin/trunk-ctl.new /usr/local/bin/trunk-ctl
         systemctl restart yggdrasil-trunk.service
       '; then
         restore_snap; die "binary swap / restart failed inside $CT"
       fi
     fi
+    # the candidate must be the binary that now runs — a swap to the wrong path would pass the health check on
+    # the old one (the 12-13 stale-binary lesson)
+    local want got
+    want=$(sha256sum "$pay/bifrost-net" | cut -d' ' -f1)
+    got=''
+    for _ in $(seq 1 20); do
+      got=$(incus exec "$CT" -- sh -c 'p=$(systemctl show -p MainPID --value yggdrasil-trunk.service); [ "${p:-0}" != 0 ] && sha256sum /proc/$p/exe' 2>/dev/null | cut -d' ' -f1) || got=''
+      [ -n "$got" ] && break
+      sleep 1
+    done
+    if [ "$want" != "$got" ]; then
+      restore_snap; die "the running trunk in $CT is not the candidate (want ${want:0:12}, runs ${got:-nothing})"
+    fi
+    say "the running trunk is the candidate (sha256 ${want:0:12})"
     incus exec "$CT" -- rm -rf /root/ljoolq-up || true
   fi
 
@@ -149,6 +170,7 @@ if [ "${1:-}" = --on-target ]; then shift; on_target "$@"; exit $?; fi
 TARGET=ssh:veraldar
 BINARY=$TREE/trunk/target/release/trunk
 INSTALLER=''
+[ -f "$TREE/trunk/install/trunk.sh" ] && INSTALLER=$TREE/trunk/install/trunk.sh
 CHECK_URL="http://$CT_IP:8080/t/state"
 DO_SNAP=1
 CADDY_MODE=''

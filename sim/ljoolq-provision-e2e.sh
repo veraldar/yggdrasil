@@ -53,7 +53,7 @@ wait_boot() {
 # ── the rig ───────────────────────────────────────────────────────────────────────────────────────────────
 command -v docker >/dev/null || { echo "docker is needed"; exit 2; }
 BIN=$ROOT/trunk/target/release/trunk
-[ -x "$BIN" ] || { echo "build bifrost-net first: (cd trunk && cargo build --release)"; exit 2; }
+[ -x "$BIN" ] || { echo "build the trunk first: (cd trunk && cargo build --release)"; exit 2; }
 say "G4.6 — ljoolq-provision.sh on a throwaway Debian 13 box ($BOX) · commit $SHA · log $LOG"
 docker rm -f "$BOX" >/dev/null 2>&1 || true
 docker build -q -t "$IMG" -f "$HERE/ljoolq-provision/vps13.Dockerfile" "$HERE/ljoolq-provision" >>"$LOG" 2>&1 || { echo "image build failed (log $LOG)"; exit 2; }
@@ -86,7 +86,7 @@ ok "$([ $rc != 0 ] && grep -q 'gate check refused' "$STATE/refuse3" && [ ! -e "$
 
 # ── 2. up ─────────────────────────────────────────────────────────────────────────────────────────────────
 say "2. up (Incus from Debian, pool, bridge, firewall, profile, container, v1 trunk.sh inside)"
-INST_ARGS="--name ljoolq.veraldar.org --rp-id veraldar.org --behind-proxy --bind 10.99.0.2 --trusted-proxy 10.99.0.1/32 --self-signed --binary /root/ljoolq-install/bifrost-net --no-firewall --no-auto-updates -y"
+INST_ARGS="--name ljoolq.veraldar.org --rp-id veraldar.org --behind-proxy --bind 10.99.0.2 --trusted-proxy 10.99.0.1/32 --self-signed --binary /root/ljoolq-install/trunk --no-firewall --no-auto-updates -y"
 UP=(up "$SHA" --installer "$ROOT/trunk/install/trunk.sh" --push "$BIN"
     --installer-args "$INST_ARGS" --check-url http://10.99.0.2:8080/t/state --check-codes 200)
 t0=$(date +%s)
@@ -96,7 +96,7 @@ ok "$(grep -q 'TEST OVERRIDE: the gate check is SKIPPED' "$STATE/last"; echo $?)
 grep '^==>' "$STATE/last" | sed 's/^/   /'
 # rp_id: the passkeys' domain is the parent (spec §11 step 6), so ap. can be added at the switchover
 ok "$(inct "grep -qx 'rp_id          = \"veraldar.org\"' /etc/yggdrasil-trunk/trunk.toml"; echo $?)" "the v1 trunk inside has rp_id = \"veraldar.org\" (not the name)"
-inct 'cd /root/ljoolq-install && bash trunk.sh --add-name ap.veraldar.org --binary /root/ljoolq-install/bifrost-net -y' >>"$LOG" 2>&1; rcn=$?
+inct 'cd /root/ljoolq-install && bash trunk.sh --add-name ap.veraldar.org --binary /root/ljoolq-install/trunk -y' >>"$LOG" 2>&1; rcn=$?
 sleep 3; code=$(bx "curl -s -o /dev/null -w '%{http_code}' http://10.99.0.2:8080/t/state")
 ok "$([ $rcn = 0 ] && [ "$code" = 200 ] && inct "grep -q 'ap.veraldar.org' /etc/yggdrasil-trunk/trunk.toml && grep -qx 'rp_id          = \"veraldar.org\"' /etc/yggdrasil-trunk/trunk.toml && systemctl is-active -q yggdrasil-trunk"; echo $?)" "--add-name ap.veraldar.org: the trunk restarts and answers ($code), rp_id unchanged" "rc $rcn"
 [ "$rc" = 0 ] || { echo "VERDICT: RED (up failed — the rest needs it) · log $LOG"; exit 1; }
@@ -141,6 +141,29 @@ ok "$([ "$(bx "incus config get $CT volatile.uuid")" = "$uuid" ] && grep -q "con
   "the same container (volatile.uuid), pool, bridge and ufw rules — found, not made again"
 ok "$(bx "ufw status | grep 'on ljoolqbr0' | grep -vc '(v6)'" | grep -qx 3; echo $?)" "ufw still has exactly 3 ljoolqbr0 rules (+ v6 twins)"
 ok "$(bx "iptables -S DOCKER-USER | grep -c ljoolqbr0" | grep -qx 2; echo $?)" "DOCKER-USER still has exactly 2 ljoolqbr0 rules"
+
+# ── 4b. ljoolq-up: the upgrade step 2 runs on ljoolq (and the switch on ap) ─────────────────────────────────
+say "4b. ljoolq-up.sh: an upgrade puts the candidate in, and it is what runs"
+UPD=$ROOT/trunk/deploy/ljoolq-up.sh
+run_sha() { inct 'sha256sum /proc/$(systemctl show -p MainPID --value yggdrasil-trunk.service)/exe' 2>/dev/null | cut -d' ' -f1; }
+cp "$BIN" "$STATE/cand" && head -c 32 /dev/urandom >>"$STATE/cand" && chmod 755 "$STATE/cand"  # a candidate that differs
+cand=$(sha256sum "$STATE/cand" | cut -d' ' -f1)
+before=$(run_sha)
+printf '#!/bin/sh\necho "a trunk.sh that installs nothing"\nexit 0\n' >"$STATE/noop-trunk.sh"
+LJOOLQ_TEST_SKIP_GATE=1 bash "$UPD" --target "docker:$BOX" "$SHA" --binary "$STATE/cand" --installer "$STATE/noop-trunk.sh" >"$STATE/last" 2>&1; rc=$?
+cat "$STATE/last" >>"$LOG"
+ok "$([ $rc != 0 ] && grep -q 'is not the candidate' "$STATE/last" && grep -q 'restoring' "$STATE/last"; echo $?)" \
+  "an installer that swaps nothing: refused as 'not the candidate', rolled back (a stale trunk never passes as new)" "rc $rc $(tail -2 "$STATE/last" | tr '\n' ' ')"
+for _ in $(seq 1 30); do [ -n "$(run_sha)" ] && break; sleep 1; done
+ok "$([ "$(run_sha)" = "$before" ]; echo $?)" "after the refusal the trunk that ran before runs again (${before:0:12})"
+LJOOLQ_TEST_SKIP_GATE=1 bash "$UPD" --target "docker:$BOX" "$SHA" --binary "$STATE/cand" >"$STATE/last" 2>&1; rc=$?
+cat "$STATE/last" >>"$LOG"
+ok "$([ $rc = 0 ] && grep -q "the running trunk is the candidate (sha256 ${cand:0:12})" "$STATE/last" && grep -q 'health check OK' "$STATE/last"; echo $?)" \
+  "ljoolq-up with the tree's trunk.sh (a re-run with --binary): the candidate runs, health 200" "rc $rc $(tail -2 "$STATE/last" | tr '\n' ' ')"
+ok "$([ "$(run_sha)" = "$cand" ] && [ "$(inct 'sha256sum /usr/local/lib/yggdrasil-trunk/bifrost-net' | cut -d' ' -f1)" = "$cand" ]; echo $?)" \
+  "the unit's binary and the running process are the candidate (${cand:0:12}), not the one from up (${before:0:12})"
+ok "$([ "$(inct 'grep -c "ap.veraldar.org" /etc/yggdrasil-trunk/trunk.toml')" -ge 1 ] && inct "grep -qx 'rp_id          = \"veraldar.org\"' /etc/yggdrasil-trunk/trunk.toml"; echo $?)" \
+  "the upgrade kept the trunk's config (both names, rp_id)"
 
 # ── 5. snapshot / restore ─────────────────────────────────────────────────────────────────────────────────
 say "5. snapshot, break, restore"
