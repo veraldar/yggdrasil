@@ -1492,6 +1492,17 @@ fn gate(tokens: &TokenStore, req: &Req, ip: IpAddr) -> Result<bool, Deny> {
     if !(p == "/api" || p.starts_with("/api/")) || p == "/api/pair" || p.starts_with("/api/pair/") {
         return Ok(false);
     }
+    // /api/t/* is the trunk-admin namespace (the app's adapters — owner ruling 12-13, "everything
+    // admin trunk… the onboarding of the trunk should be the same for both trunks"): the claim and
+    // auth faces are public onboarding whose credential is the ticket/code itself, and the rest
+    // validates its caller in the route (adminConsoleOrDevice — the two laws, like the trunk's
+    // session::who + device registry). The app's middleware passes the namespace with only a
+    // per-peer rate limit; the edge passes it the same way, or the box console's admin-token mint
+    // and an unpaired browser's claim — a minted link is opened on any computer — never cross
+    // this door (12-13: the mint died here with 401 "device token required").
+    if p == "/api/t" || p.starts_with("/api/t/") {
+        return Ok(false);
+    }
     let raw = credential(req).unwrap_or_default();
     tokens.check(&raw, &region_of(ip)).map(|_| true)
 }
@@ -2410,6 +2421,22 @@ pub fn selftest() -> Result<String, String> {
         let r = text(&client(format!("{m} {p} HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n").into_bytes(), None)?);
         if !r.starts_with("HTTP/1.1 401") {
             return Err(format!("gate bypass via {m} {p}: {}", r.lines().next().unwrap_or("")));
+        }
+    }
+    // the trunk-admin namespace hands over to the routes' own laws, like /api/pair: the console's
+    // admin-Bearer mint and an unpaired browser's claim ticket must cross this edge (12-13: the
+    // mint died here, 401 "device token required" — the app's own law never ran)
+    for (m, p) in [("POST", "/api/t/claim/mint"), ("POST", "/api/t/claim/ticket"), ("GET", "/api/t/state"), ("POST", "/api/t/auth/signup")] {
+        let r = text(&client(format!("{m} {p} HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n").into_bytes(), None)?);
+        if !r.starts_with("HTTP/1.1 200") || !r.contains(&format!("path={p};")) {
+            return Err(format!("trunk-admin call {m} {p} gated at the edge: {}", r.lines().next().unwrap_or("")));
+        }
+    }
+    // …but only the canonical namespace: anything that merely normalizes into /api still gates
+    for sneaky in ["/api/t/../sessions", "/api/t/%2e%2e/sessions", "/api/t/..%5csessions", "/api/t/../../api/roots"] {
+        let r = text(&client(format!("GET {sneaky} HTTP/1.1\r\nHost: localhost\r\n\r\n").into_bytes(), None)?);
+        if !r.starts_with("HTTP/1.1 401") {
+            return Err(format!("gate bypass via {sneaky}: {}", r.lines().next().unwrap_or("")));
         }
     }
     let r = text(&client(b"GET /api/sessions HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer wrong-token-0123456789\r\n\r\n".to_vec(), None)?);

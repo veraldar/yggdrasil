@@ -1,5 +1,5 @@
 //! The trunk's own pages (spec §5.3, C8): embedded HTML + CSS + vanilla JS in the live app look
-//! (tokens.css + brand.css + Commit Mono, copied by `sync-assets.sh`, `data-theme="utopia"`),
+//! (tokens.css + brand.css + Commit Mono, embedded from `frontend/trunk/`, `data-theme="utopia"`),
 //! the §8 CSP, nothing third-party. M1: `/claim`, `/login`, `/account`, `/offline` and the
 //! empty-trunk view of `/` (storyboard steps 1, 2a–2c, 3).
 
@@ -23,23 +23,23 @@ pub fn wants_page(req: &Req) -> bool {
             || req.header("accept").is_some_and(|a| a.contains("text/html")))
 }
 
-const TOKENS_CSS: &[u8] = include_bytes!("assets/tokens.css");
-const BRAND_CSS: &[u8] = include_bytes!("assets/brand.css");
-const SHELL_CSS: &[u8] = include_bytes!("assets/shell.css");
-const SHELL_JS: &[u8] = include_bytes!("assets/shell.js");
-const MONO_400: &[u8] = include_bytes!("assets/CommitMono-400-Regular.otf");
-const MONO_700: &[u8] = include_bytes!("assets/CommitMono-700-Regular.otf");
+const TOKENS_CSS: &[u8] = include_bytes!("../../../../frontend/trunk/tokens.css");
+const BRAND_CSS: &[u8] = include_bytes!("../../../../frontend/trunk/brand.css");
+const SHELL_CSS: &[u8] = include_bytes!("../../../../frontend/trunk/shell.css");
+const SHELL_JS: &[u8] = include_bytes!("../../../../frontend/trunk/shell.js");
+const MONO_400: &[u8] = include_bytes!("../../../../frontend/trunk/CommitMono-400-Regular.otf");
+const MONO_700: &[u8] = include_bytes!("../../../../frontend/trunk/CommitMono-700-Regular.otf");
 
-const DEVICES: &str = include_str!("assets/devices.html");
-const PAIR: &str = include_str!("assets/pair.html");
-const AUDIT: &str = include_str!("assets/audit.html");
-const CLAIM: &str = include_str!("assets/claim.html");
-const CLAIMED: &str = include_str!("assets/claimed.html");
-const LOGIN: &str = include_str!("assets/login.html");
-const ACCOUNT: &str = include_str!("assets/account.html");
-const OFFLINE: &str = include_str!("assets/offline.html");
-const STARTING: &str = include_str!("assets/starting.html");
-const EMPTY: &str = include_str!("assets/empty.html");
+const DEVICES: &str = include_str!("../../../../frontend/trunk/devices.html");
+const PAIR: &str = include_str!("../../../../frontend/trunk/pair.html");
+const AUDIT: &str = include_str!("../../../../frontend/trunk/audit.html");
+const CLAIM: &str = include_str!("../../../../frontend/trunk/claim.html");
+const CLAIMED: &str = include_str!("../../../../frontend/trunk/claimed.html");
+const LOGIN: &str = include_str!("../../../../frontend/trunk/login.html");
+const ACCOUNT: &str = include_str!("../../../../frontend/trunk/account.html");
+const OFFLINE: &str = include_str!("../../../../frontend/trunk/offline.html");
+const STARTING: &str = include_str!("../../../../frontend/trunk/starting.html");
+const EMPTY: &str = include_str!("../../../../frontend/trunk/empty.html");
 
 /// `GET /t/s/<name>`
 pub fn asset(name: &str) -> Resp {
@@ -169,18 +169,27 @@ pub fn acme(st: &State, raw: &str) -> Resp {
 mod tests {
     use super::*;
 
-    /// C8: the embedded look is the live app's (re-run sync-assets.sh when the app's styles change).
+    /// C8: the embedded look is the shared source of truth (frontend/trunk/) — the app's copies
+    /// (branch/styles, branch/fonts, branch/public/t/s) must equal it byte-for-byte. Change styles
+    /// in BOTH or the tests fail (12-13: the old app→trunk one-way sync let the copies rot apart).
     #[test]
-    fn shell_assets_match_the_app() {
-        let app = concat!(env!("CARGO_MANIFEST_DIR"), "/../branch");
+    fn frontend_trunk_matches_the_app() {
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
+        let app = format!("{root}/branch");
         for (file, embedded) in [
             ("styles/tokens.css", TOKENS_CSS),
             ("styles/brand.css", BRAND_CSS),
             ("fonts/CommitMono-400-Regular.otf", MONO_400),
             ("fonts/CommitMono-700-Regular.otf", MONO_700),
+            ("public/t/s/tokens.css", TOKENS_CSS),
+            ("public/t/s/brand.css", BRAND_CSS),
+            ("public/t/s/shell.css", SHELL_CSS),
+            ("public/t/s/shell.js", SHELL_JS),
+            ("public/t/s/CommitMono-400-Regular.otf", MONO_400),
+            ("public/t/s/CommitMono-700-Regular.otf", MONO_700),
         ] {
             let live = std::fs::read(format!("{app}/{file}")).unwrap();
-            assert!(live == embedded, "{file} differs from the embedded copy — run trunk/src/v1/shell/sync-assets.sh");
+            assert!(live == embedded, "{file} differs from frontend/trunk — change styles in frontend/trunk/ AND branch/ together (they are one source)");
         }
     }
 

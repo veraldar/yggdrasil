@@ -183,6 +183,9 @@
      script; the layout's boot script marks returning devices before paint.
      Held: amber, the signals climb (veraldar.org's .tree.heard, same drawing) */
   html[data-door='done'] .oz-first:not(.open) { display: none; }
+  /* owner 12-13: /trunk is the walk's own address (app/trunk/page.tsx) — a device that already
+     walked still gets the walk there */
+  html[data-door='done'] .oz-door-own > .oz-first:not(.open) { display: block; }
   .oz-first .oz-tree {
     touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
   }

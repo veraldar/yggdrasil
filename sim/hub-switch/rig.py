@@ -113,10 +113,16 @@ def trunk(c, meth, path, hdr):
         return hold(c, "v1") if hdr.get("x-proto") == "2" else reply(c, "426 Upgrade Required", b"update this computer\n")
     if path == "/ap/_link":
         return reply(c, "426 Upgrade Required", b"update this computer\n")
+    # fresh mode (the owner's 12-13 debt: a fresh trunk must complete its claim through the
+    # switched door): a `fresh-trunk` marker beside the status file flips the stand-in to the
+    # real fresh trunk's answers — /t/state 200 claimed:false, / → 302 /claim
+    fresh = os.path.exists(os.path.join(os.path.dirname(os.path.abspath(status)), "fresh-trunk"))
     if path == "/t/state":
+        if fresh:
+            return reply(c, "200 OK", b'{"claimed":false,"has_roots":false,"lockdown":false,"providers":[]}', "Content-Type: application/json\r\n")
         return reply(c, "200 OK", b'{"claimed":true,"has_roots":true,"lockdown":false,"providers":[]}', "Content-Type: application/json\r\n")
     if path == "/" or not path.startswith("/t/"):
-        return reply(c, "302 Found", b"", "Location: /login\r\n")
+        return reply(c, "302 Found", b"", "Location: /claim\r\n" if fresh else "Location: /login\r\n")
     reply(c, "404 Not Found")
 
 
