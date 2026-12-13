@@ -1,18 +1,19 @@
 'use client';
 
-import { type ComponentProps, useEffect, useState } from 'react';
+import { type ComponentProps, useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { Streamdown } from 'streamdown';
 import { LineIcon } from '@/components/line-icon';
 import { Marked } from '@/components/marked';
-import { inSideScroller } from '@/lib/swipe-guard';
 import { artifactName, artifactRefs, openLabel } from '@/lib/artifact-refs';
-import { useCopyLink } from '@/lib/copy-link';
-import { useQueuedMount } from '@/lib/use-queued-mount';
-import { type FileChip, fmtSize } from '@/lib/file-ref';
-import { type RouteTarget, linkRouteTags } from '@/lib/route-tags';
+import { copyText, useCopyLink } from '@/lib/copy-link';
 import { chatText } from '@/lib/feel-plan';
+import { type FileChip, fmtSize } from '@/lib/file-ref';
+import { type LocatorCopy } from '@/lib/locator-toast';
+import { type RouteTarget, linkRouteTags } from '@/lib/route-tags';
 import { slugify } from '@/lib/slug';
+import { inSideScroller } from '@/lib/swipe-guard';
+import { useQueuedMount } from '@/lib/use-queued-mount';
 import { useSwipeX } from '@/lib/use-swipe-x';
 
 export type Msg = {
@@ -342,6 +343,8 @@ export function SessionMessage({
   routes,
   onOpenHistory,
   raw,
+  onCopyLocator,
+  sessionHref,
 }: {
   m: Msg;
   queued?: boolean;
@@ -359,18 +362,79 @@ export function SessionMessage({
   /** horizontal swipe on the message: 'older' = dragged right (into the
    *  past), 'newer' = dragged left (back toward the present) */
   onOpenHistory?: (mi: number, dir: 'older' | 'newer') => void;
+  /** tap the message → its locator on the clipboard (the session URL the
+   *  page is on plus the message's own id). Left off in surfaces without the
+   *  page context: the history browser's one-message card, the full log. */
+  onCopyLocator?: (c: LocatorCopy) => void;
+  /** the real session id (pinRef) the locator URL names */
+  sessionHref?: string | null;
 }) {
   const [lightbox, setLightbox] = useState<string | null>(null);
   // html blocks render directly (sandboxed); this holds the one showing code
   const [rawIdx, setRawIdx] = useState(-1);
+  // the tap halo: this message just copied its locator (one blink, no state to clear late)
+  const [halo, setHalo] = useState(false);
+  const haloTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (haloTimer.current) clearTimeout(haloTimer.current);
+    },
+    []
+  );
   const isUser = m.role === 'user';
   const htmls = isUser ? [] : htmlBlocks(m.text);
   const stamp = fmtTime(m.time);
+  const copyable = !!onCopyLocator && !!sessionHref && !!m.id;
+  // a committed swipe on the message is not a tap: the mouse path ends a drag
+  // with a click on the same element — that click must not also copy
+  const swipedAt = useRef(0);
+  // what the press actually landed on: the swipe hook captures the pointer on
+  // this wrapper, which retargets the later click to the wrapper itself (the
+  // mouse path) — the only place the real target survives is pointerdown
+  const downOn = useRef<Element | null>(null);
+  const noteDown = useCallback((e: React.PointerEvent) => {
+    downOn.current =
+      e.target instanceof Element
+        ? e.target.closest(
+            'a, button, details, input, textarea, select, [data-lightbox], [data-artifact-open]'
+          )
+        : null;
+  }, []);
+  const copyLocator = useCallback(
+    (e: React.MouseEvent) => {
+      if (!onCopyLocator || !sessionHref || !m.id) return;
+      if (Date.now() - swipedAt.current < 400) return;
+      // a control inside the bubble does its own thing (an artifact's copy bar, a
+      // code toggle, a lightbox, a link) — the tap never overwrites its clipboard
+      if (downOn.current) return;
+      if (
+        e.target instanceof Element &&
+        e.target.closest(
+          'a, button, details, input, textarea, select, [data-lightbox], [data-artifact-open]'
+        )
+      )
+        return;
+      // a text selection is a reader copying words, not a locator tap
+      const sel = window.getSelection?.();
+      if (sel && sel.toString().length > 0) return;
+      void copyText(`${sessionHref} ${m.id}`).then((ok) => {
+        if (!ok) return;
+        setHalo(true);
+        if (haloTimer.current) clearTimeout(haloTimer.current);
+        haloTimer.current = setTimeout(() => setHalo(false), 600);
+        onCopyLocator({ mid: m.id!, sid: sessionHref });
+      });
+    },
+    [onCopyLocator, sessionHref, m.id]
+  );
   // horizontal swipe on the message → history browser (touch-safe: the hook
   // preventDefaults native scroll before it claims the gesture)
   const swipeRef = useSwipeX<HTMLDivElement>({
     onCommit: (dir) => {
       if (onOpenHistory && mi !== undefined) onOpenHistory(mi, dir);
+    },
+    onSwipe: () => {
+      swipedAt.current = Date.now();
     },
     ignoreStart: (t) =>
       !!(t instanceof Element && t.closest('[data-lightbox], [data-artifact-open]')) ||
@@ -386,8 +450,13 @@ export function SessionMessage({
       // pan-x too: an ancestor's pan-y would forbid a code block's own sideways pan
       style={{ touchAction: 'pan-x pan-y' }}
       data-from={isUser ? (m.from ? m.from.session : m.auto ? 'auto' : 'you') : undefined}
-      className={`scroll-mt-24 text-[13.5px] leading-relaxed break-words ${hit ? 'oz-hit' : ''} ${m.internal ? 'oz-internal' : ''} ${isUser && m.from ? 'oz-from' : ''} ${isUser && m.auto && !m.from ? 'oz-auto' : ''}`}
+      onPointerDown={copyable ? noteDown : undefined}
+      onClick={copyable ? copyLocator : undefined}
+      data-testid={copyable ? 'copy-locator' : undefined}
+      className={`scroll-mt-24 text-[13.5px] leading-relaxed break-words ${hit ? 'oz-hit' : ''} ${m.internal ? 'oz-internal' : ''} ${isUser && m.from ? 'oz-from' : ''} ${isUser && m.auto && !m.from ? 'oz-auto' : ''} ${halo ? 'oz-copied' : ''}`}
     >
+      {/* the tap's one blink: the bubble copied its locator */}
+      {halo && <span className="oz-halo" aria-hidden />}
       {/* "(you)" / "(← MAIN)" / "(agent)" — the word list says agent, not assistant; a message
           another session wrote names it (a tap opens that session) */}
       <div className="oz-who">
