@@ -143,14 +143,17 @@ export function Door({ displayOnly = false }: { displayOnly?: boolean } = {}) {
   // enforced HERE, inside the component, not by callers: the walk page's Door mounts
   // twice in the wild (two full-screen buttons, one guarded by props, one not) and the
   // second one started the onboarding. Every instance checks the claim itself.
-  const [trunkUnclaimed, setTrunkUnclaimed] = useState(false);
+  // FAIL-CLOSED (owner repro, 12-13 late: "refresh & click quickly"): the default is
+  // INERT — a fresh mount is clickable only AFTER /api/t/state answers claimed:true.
+  // The round trip through the trunk is exactly the window a quick click exploited.
+  const [trunkClaimed, setTrunkClaimed] = useState(false);
   useEffect(() => {
     fetch('/api/t/state', { cache: 'no-store' })
       .then((r) => r.json())
-      .then((d) => setTrunkUnclaimed(!d.claimed))
-      .catch(() => setTrunkUnclaimed(true));
+      .then((d) => setTrunkClaimed(!!d.claimed))
+      .catch(() => setTrunkClaimed(false));
   }, []);
-  const inert = displayOnly || trunkUnclaimed;
+  const inert = displayOnly || !trunkClaimed;
   const router = useRouter();
   const treeRef = useRef<HTMLButtonElement>(null);
   const [step, setStep] = useState<Step>('idle');
