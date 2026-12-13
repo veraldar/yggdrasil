@@ -139,6 +139,18 @@ const brainLineOf = (b: BoxInfo) => (b.brain.class === 'local' ? 'brain_local' :
 const RAIL: Record<VoiceState, string> = { idle: 'idle', loading: 'working', speaking: 'speaking', quiet: 'idle' };
 
 export function Door({ displayOnly = false }: { displayOnly?: boolean } = {}) {
+  // OWNER LAW (12-13 evening): on an UNCLAIMED trunk the tree is seen, not clicked —
+  // enforced HERE, inside the component, not by callers: the walk page's Door mounts
+  // twice in the wild (two full-screen buttons, one guarded by props, one not) and the
+  // second one started the onboarding. Every instance checks the claim itself.
+  const [trunkUnclaimed, setTrunkUnclaimed] = useState(false);
+  useEffect(() => {
+    fetch('/api/t/state', { cache: 'no-store' })
+      .then((r) => r.json())
+      .then((d) => setTrunkUnclaimed(!d.claimed))
+      .catch(() => setTrunkUnclaimed(true));
+  }, []);
+  const inert = displayOnly || trunkUnclaimed;
   const router = useRouter();
   const treeRef = useRef<HTMLButtonElement>(null);
   const [step, setStep] = useState<Step>('idle');
@@ -297,7 +309,7 @@ export function Door({ displayOnly = false }: { displayOnly?: boolean } = {}) {
 
   // ── the tree: press = heard (amber, this frame), release = the door opens
   function press(e?: React.PointerEvent) {
-    if (displayOnly) return; // unclaimed trunk: the tree is seen, not clicked (owner 12-13)
+    if (inert) return; // unclaimed trunk: the tree is seen, not clicked (owner 12-13)
     if (step !== 'idle' && step !== 'down') return;
     e?.currentTarget.setPointerCapture?.(e.pointerId);
     treeRef.current?.classList.add('heard'); // no React round-trip: amber now
