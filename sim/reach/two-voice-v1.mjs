@@ -25,7 +25,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { STATE, brain, chromium, devices, env, failed, hydrated, must, poll, screens, sleep, step, textOf, touchDown } from './rig-lib.mjs';
-import { adminDesk, consoleQr, pageFetch, pairV1, redeem } from './v1-lib.mjs';
+import { adminDesk, consoleQr, gotoHome, pageFetch, pairV1, redeem } from './v1-lib.mjs';
 
 const AP = env('PW_AP_URL');
 const AP_IP = env('PW_AP_IP');
@@ -178,7 +178,11 @@ try {
     await redeem(B.page, consoleQr(CTL), AP);
     const put = await pageFetch(B.page, '/t/me/door', { method: 'PUT', body: { root_id: ROOTS.lab.id } });
     must(put.status === 200, `PUT /t/me/door: ${put.status} ${JSON.stringify(put.body)}`);
+    // the door moved to lab: the name the app stored is home's — forget it, let / (→ the roots list)
+    // store the new door's, then open its home screen (/<home>, owner 11-26)
+    await B.page.evaluate(() => localStorage.removeItem('oz-home-root'));
     await B.page.goto(`${AP}/`);
+    await gotoHome(B.page, AP);
     await B.page.getByTestId('roots').waitFor({ timeout: 30_000 });
     const dir = (await pageFetch(B.page, '/t/me/roots')).body;
     const lab = dir.find((x) => x.id === ROOTS.lab.id);

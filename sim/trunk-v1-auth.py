@@ -57,7 +57,7 @@ from its own client address (X-Forwarded-For). Nothing live is touched.
             unclaim); then a password claim again, and the console's unclaim in a lockdown.
             claim-link --qr: its terminal QR decodes (zbarimg) to the printed link
 
-    sim/trunk-v1-auth.py [--bin trunk/target/release/bifrost-net] [--keep] [--v11-only]
+    sim/trunk-v1-auth.py [--bin trunk/target/release/trunk] [--keep] [--v11-only]
 
 Exit 0 = every check passed. Prints PASS/FAIL per check and a summary line.
 """
@@ -76,6 +76,15 @@ def check(name, ok, detail=""):
     print("%s %s%s" % ("PASS" if ok else "FAIL", name, (" — " + str(detail)) if detail and not ok else ""), flush=True)
     (PASSES if ok else FAILS).append(name)
     return ok
+
+
+DEFERRED = "the passkey line is deferred to feat/passkey-login (owner 12-10, re-approved 12-12; 990b5963)"
+
+
+def has_passkeys(t):
+    """The release line ships without passkeys (990b5963): their routes answer 404. The passkey
+    cases run only against a trunk that serves them; everything else runs on both."""
+    return t.client(xff=ip(99)).post("/t/auth/passkey/begin", {}).status != 404
 
 
 def ip(net, host=7):
@@ -1559,13 +1568,21 @@ def t_v11(binp, root, browser=True):
         r = c.post("/t/auth/login", {"email": EMAIL, "password": PASSWORD})
         m = c.post("/t/auth/mfa", {"mfa_ticket": r.j("mfa_ticket"), "recovery": codes[0]})
         check("v11 A: lost authenticator: password + a recovery code (second factor) → signed in, 9 left", m.status == 200 and m.j("recovery_left") == 9, m)
+        pk = has_passkeys(t)
         r = anon.post("/t/auth/recovery", {"code": codes[1]})
-        check("v11 A: a password account's valid code alone → 401, exactly a wrong code's answer (M2.2)",
-              r.status == 401 and r.data == {"error": "that code is not right", "why": "code"} and "bifrost_device" not in anon.jar, r)
+        if pk:
+            check("v11 A: a password account's valid code alone → 401, exactly a wrong code's answer (M2.2)",
+                  r.status == 401 and r.data == {"error": "that code is not right", "why": "code"} and "bifrost_device" not in anon.jar, r)
+        else:  # no passkey line: the code-alone route is gone — still no session from a code alone
+            check("v11 A: a valid recovery code alone signs nobody in: the route is absent (404, no session) — passkey line deferred",
+                  r.status == 404 and "bifrost_device" not in anon.jar, r)
         s_ = c.signed("POST", "/t/auth/step-up", {"recovery": codes[1]})
         check("v11 A: ... that code still works as a second factor afterwards (M2.2)", s_.status == 200 and s_.j("recovery_left") == 8, s_)
         r = anon.post("/t/auth/recovery", {"code": codes[2]})
-        check("v11 A: lockdown off, claimed: the recovery route answers 401 for a password account", r.status == 401, r)
+        if pk:
+            check("v11 A: lockdown off, claimed: the recovery route answers 401 for a password account", r.status == 401, r)
+        else:
+            check("v11 A: lockdown off, claimed: the code-alone route stays absent (404, no session)", r.status == 404 and "bifrost_device" not in anon.jar, r)
         # the unclaim's refusals (U1.6) — nothing changes
         ok, q = t.ctl("pair-qr")
         mem = t.client(xff=ip(70))
@@ -1582,9 +1599,11 @@ def t_v11(binp, root, browser=True):
         check("v11 A: a wrong name → 400 confirm (U1.6)", r.status == 400 and r.j("why") == "confirm", r)
         me = mem.signed("GET", "/t/me")
         check("v11 A: after the three refusals: still claimed, the member still signed in (U1.6)", anon.get("/t/state").j("claimed") is True and me.status == 200, me)
-        if browser:
+        if browser and pk:
             # A's console recovery needs a passkey ceremony
             node_checks("v11", "passkeys.cjs", [t.public_url, SHOTS, pk_params("a-recover", old_code=codes[3])], 0)
+        elif browser:
+            print(f"SKIP v11 a-recover (the console's passkey recovery): {DEFERRED}", flush=True)
         # the web unclaim behind a TOTP step-up
         before = dict(c.jar)
         code, step = totp_fresh(secret, step)
@@ -1612,8 +1631,10 @@ def t_v11(binp, root, browser=True):
         check("v11 A: the claim code file is back, 0600", os.path.exists(f) and (os.stat(f).st_mode & 0o777) == 0o600)
 
         # ---- kinds B (passkey only) and C (both)
-        if browser:
+        if browser and pk:
             node_checks("v11", "passkeys.cjs", [t.public_url, SHOTS, pk_params("bc")], 0)
+        elif browser:
+            print(f"SKIP v11 B/C (passkey-only and both): {DEFERRED}", flush=True)
         else:
             print("SKIP v11 B/C: --skip-browser", flush=True)
 
@@ -1642,15 +1663,18 @@ def t_v11(binp, root, browser=True):
         ok2, tail = t.ctl("audit", "tail", "1")
         last = json.loads(tail) if ok2 and tail else {}
         check("v11 U1.4: after every unclaim the audit chain verifies; the last entry trunk.unclaim {via:console}", ok and last.get("action") == "trunk.unclaim" and last.get("detail", {}).get("via") == "console", (v, tail))
-        ok, rec = t.ctl("account", "recover")
-        check("v11 M3.4: account recover on an unclaimed trunk → exit 1, a clear line", not ok and "not claimed" in rec, rec)
+        if pk:
+            ok, rec = t.ctl("account", "recover")
+            check("v11 M3.4: account recover on an unclaimed trunk → exit 1, a clear line", not ok and "not claimed" in rec, rec)
+        else:
+            print(f"SKIP v11 M3.4 (trunk-ctl account recover): {DEFERRED}", flush=True)
     finally:
         t.stop()
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--bin", default=os.path.join(REPO, "trunk", "target", "release", "bifrost-net"))
+    ap.add_argument("--bin", default=os.path.join(REPO, "trunk", "target", "release", "trunk"))
     ap.add_argument("--keep", action="store_true", help="keep the rig dir")
     ap.add_argument("--skip-browser", action="store_true", help="skip the Chromium passkey cases")
     ap.add_argument("--v11-only", action="store_true", help="run only the v1.1 section (its own trunk)")
@@ -1684,8 +1708,10 @@ def main():
         t_pair_m3(t)
         c = t_kill_m3(t)
         t_audit_page_m3(t, c)
-        if not a.skip_browser:
+        if not a.skip_browser and has_passkeys(t):
             t_passkeys(t)
+        elif not a.skip_browser:
+            print(f"SKIP passkeys (browser): {DEFERRED}", flush=True)
         t_has_roots(t)
         t_tamper(t)
         t_helper(a.bin, root)

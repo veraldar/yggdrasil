@@ -86,8 +86,30 @@ export async function redeem(phone, url, ap) {
   const next = (await r.json().catch(() => ({}))).next;
   must(next === '/', `redeem: the landing is ${next} (a door root is online: /)`);
   await phone.locator('#p-joined').waitFor({ timeout: 10_000 });
-  await phone.waitForURL(`${ap}/`, { timeout: 30_000 });
+  // the door's address, or where it forwards a walked device (owner 11-26: / → the roots list)
+  await phone.waitForURL((u) => u.origin === ap && ['/', '/roots'].includes(u.pathname), { timeout: 30_000 });
+  const landed = new URL(phone.url());
+  must(!landed.search && !landed.hash, `redeem: the token stays in the address bar (B4): ${phone.url()}`);
+  await gotoHome(phone, ap);
   await phone.getByTestId('roots').waitFor({ timeout: 30_000 });
+}
+
+/** the home screen, /<home> (owner 11-26), by the name the app stored on this phone — the path
+ *  from the app's own homePathOf (branch/lib/home-path-of.ts), never a copy of its rule */
+export async function gotoHome(phone, ap) {
+  const { homePathOf } = await import('../../branch/lib/home-path-of.ts');
+  // a tab that has not loaded the app yet: the bare address first — the roots list stores the name
+  if (!phone.url().startsWith(ap)) {
+    await phone.goto(`${ap}/`);
+    await phone.waitForURL((u) => u.pathname.replace(/\/$/, '') === '/roots', { timeout: 30_000 });
+  }
+  let name = '';
+  for (let i = 0; i < 120 && !name; i++) {
+    name = (await phone.evaluate(() => localStorage.getItem('oz-home-root')).catch(() => null)) || '';
+    if (!name) await phone.waitForTimeout(250);
+  }
+  must(name, 'the app never stored the home root name (oz-home-root)');
+  await phone.goto(`${ap}${homePathOf(name)}`);
 }
 
 /** the admin's /pair shows the QR; the phone "scans" it (zbarimg) and redeems it through the trunk */
