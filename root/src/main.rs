@@ -13123,6 +13123,76 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"REPLY-'$n
         let _ = std::fs::remove_dir_all(&adir);
         let _ = std::fs::remove_dir_all(&sdir);
     }
+
+    /// The 12-13 coordinator eval (root "net", a Pi with no `agy`): a built-in work role left with
+    /// no engine on a root that provides none of the harness engines still resolved to Antigravity
+    /// (the built-in root default's move), so its lanes died at launch ("agy not runnable: No such
+    /// file"). The unset engine must resolve to something this root can actually run; when none
+    /// runs, a dispatch is refused with the reason and no dead session is made. Home roots (claude
+    /// or agy on the PATH) are unchanged: the barred root default still moves to Antigravity.
+    #[tokio::test]
+    async fn an_unset_role_engine_resolves_to_an_engine_this_root_can_run() {
+        let _path_guard = harness::TEST_PATH_LOCK.lock().await;
+        let orig_path = std::env::var("PATH").unwrap_or_default();
+        let dir = std::env::temp_dir().join(format!("ygg-role-default-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut ps = profiles::Profiles::load(None); // built-ins: every work role's engine unset
+        // the owner's file set build on Claude Code; every other role stays unset (net's agents.json)
+        ps.upsert("build", &json!({ "harness": "claude", "model": "opus" })).unwrap();
+        // SAFETY: serialized by harness::TEST_PATH_LOCK
+        unsafe { std::env::set_var("PATH", &dir) }; // no engine binary on this root (the Pi)
+        let (st, sdir) = fb_app("http://127.0.0.1:1".into(), ps, vec!["glm-5.3-flash".into(), "glm-5.3".into()]);
+        let main = new_session(&st, "[MAIN]", None, None, None, None)["id"].as_str().unwrap().to_string();
+        let engine_of_role = |st: &AppState, name: &str| {
+            let prof = agent(st, name).unwrap();
+            start_pick(st, &prof.name, Some(&prof), None, None, false, false).0
+        };
+        // 1. the no-engine root resolves no role to a missing binary: build stays on claude…
+        let b = new_session(&st, "a build", None, Some("build"), None, None);
+        assert_eq!(b["engine"], "claude", "the owner's claude pick runs");
+        // …and every unset role (fix, lead, marketer) resolves to None (the root), never Antigravity:
+        for role in ["fix", "lead", "marketer", "research"] {
+            assert_eq!(engine_of_role(&st, role), None, "{role}: no antigravity binary here — the root runs it");
+        }
+        let fx = new_session(&st, "a fix on the root", None, Some("fix"), None, None);
+        assert_eq!(fx["engine"], "root");
+        assert!(fx["model"]["id"].as_str().unwrap().contains("glm"), "a root session runs a root model: {}", fx["model"]);
+        // the settings show what runs (the root), not an engine this root cannot start
+        assert_eq!(st.config.profiles.read().unwrap().catalog().as_array().unwrap().iter().find(|a| a["name"] == "fix").unwrap()["harness"], json!(null));
+        // 2. a dispatch of a role with no runnable engine at all fails fast with the reason
+        //    (claude set on build AND the claude binary missing: nothing runs that role)
+        let before = st.sessions.lock().unwrap().len();
+        let out = tree::run(&st, &main, "session_start", &json!({ "title": "lane", "agent": "build", "brief": "x" })).await;
+        let info = st.sessions.lock().unwrap().values().find(|s| s.info["title"] == "lane").map(|s| s.info.clone()).unwrap_or(Value::Null);
+        assert!(out.output.starts_with("NOT STARTED, no session was made:"), "{}", out.output);
+        assert!(out.output.contains("has no runnable engine on this root"), "{}", out.output);
+        assert!(out.output.contains("the owner can give it one"), "{}", out.output);
+        assert!(info.is_null() && st.sessions.lock().unwrap().len() == before, "no dead session made");
+        let resp = create_session(State(st.clone()), Some(Json(json!({ "title": "lane via http", "agent": "build", "parentID": main })))).await;
+        assert_eq!(resp.status(), StatusCode::CONFLICT, "a dispatch over HTTP is refused the same way");
+        assert_eq!(st.sessions.lock().unwrap().len(), before);
+        // 3. a home root (agy on the PATH) is unchanged: the barred root default still moves there
+        std::fs::write(dir.join("agy"), "#!/bin/sh\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir.join("agy"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        // SAFETY: serialized by harness::TEST_PATH_LOCK
+        unsafe { std::env::set_var("PATH", format!("{}:{}", dir.display(), orig_path)) };
+        for role in ["fix", "lead", "marketer", "research"] {
+            assert_eq!(engine_of_role(&st, role), Some(harness::Kind::Antigravity), "{role}: the home-root default again");
+        }
+        let moved = new_session(&st, "a fix on agy", None, Some("fix"), None, None);
+        assert_eq!(moved["engine"], "antigravity");
+        // ... and build (claude set, binary still missing) is back to its refused state
+        let out = tree::run(&st, &main, "session_start", &json!({ "title": "lane 2", "agent": "build", "brief": "x" })).await;
+        let info = st.sessions.lock().unwrap().values().find(|s| s.info["title"] == "lane 2").map(|s| s.info.clone()).unwrap_or(Value::Null);
+        assert!(out.output.starts_with("NOT STARTED"), "claude is still missing: {}", out.output);
+        assert!(info.is_null());
+        // SAFETY: serialized by harness::TEST_PATH_LOCK
+        unsafe { std::env::set_var("PATH", orig_path) };
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&sdir);
+    }
 }
 
 
