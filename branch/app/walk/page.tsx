@@ -29,6 +29,10 @@ export default function WalkPage() {
   }, []);
   return (
     <div className="oz-door-own">
+      {/* owner 12-13 evening: an UNCLAIMED trunk's tree is seen, not clicked — the walk film
+          runs only on a claimed trunk (the settings entry). Until the claim exists the door
+          is display-only; the first-time-setup block below is the whole interaction. */}
+      <Door displayOnly={claim !== 'claimed'} />
       {claim === 'unclaimed' && (
         <div
           className="oz-blk"

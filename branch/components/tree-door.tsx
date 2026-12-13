@@ -138,7 +138,7 @@ const brainLineOf = (b: BoxInfo) => (b.brain.class === 'local' ? 'brain_local' :
 /** the voice's state → the app's rail vocabulary (styles/brand.css § rail) */
 const RAIL: Record<VoiceState, string> = { idle: 'idle', loading: 'working', speaking: 'speaking', quiet: 'idle' };
 
-export function Door() {
+export function Door({ displayOnly = false }: { displayOnly?: boolean } = {}) {
   const router = useRouter();
   const treeRef = useRef<HTMLButtonElement>(null);
   const [step, setStep] = useState<Step>('idle');
@@ -297,6 +297,7 @@ export function Door() {
 
   // ── the tree: press = heard (amber, this frame), release = the door opens
   function press(e?: React.PointerEvent) {
+    if (displayOnly) return; // unclaimed trunk: the tree is seen, not clicked (owner 12-13)
     if (step !== 'idle' && step !== 'down') return;
     e?.currentTarget.setPointerCapture?.(e.pointerId);
     treeRef.current?.classList.add('heard'); // no React round-trip: amber now
