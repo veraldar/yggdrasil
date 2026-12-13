@@ -155,7 +155,7 @@ def root_key():
 def main():
     if NAME == "yggdrasil":
         brain()
-    elif NAME == "bifrost-net":
+    elif NAME in ("bifrost-net", "trunk"):
         {"bridge": bridge, "wg": wg, "root-key": root_key}[sys.argv[1]]()
     elif NAME == "librarian.py":
         serve(int(arg("--port")), {("GET", "/"): (200, {"librarian": "stub"})})
