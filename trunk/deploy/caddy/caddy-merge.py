@@ -4,6 +4,10 @@
     caddy-merge.py phase1  IN OUT [--container IP]   + ljoolq.veraldar.org (https via Caddy → the container)  §10 V0
     caddy-merge.py phase2  IN OUT [--container IP]   phase 1's block → phase 2's (plain http: ACME + redirect) §10 V3
     caddy-merge.py m7-acme IN OUT [--container IP]   http://ap.veraldar.org → the ACME split (host files first)  §11.3
+    caddy-merge.py ap-phase1 IN OUT [--container IP] + ap.veraldar.org:8444 (https via Caddy → ap's own trunk
+                                                     container, ljoolq's phase 1 twin; owner 12-13) and, at
+                                                     the top, the global block that makes :8444 read the
+                                                     router's PROXY line (loopback only)
     caddy-merge.py remove  IN OUT                    every trunk-v1 block out, the ap block back as it was
     caddy-merge.py check   IN                        which trunk-v1 blocks IN carries
 
@@ -22,7 +26,9 @@ import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-BLOCKS = {"phase1": "ljoolq-phase1.caddy", "phase2": "ljoolq-phase2.caddy", "m7-acme": "ap-acme-split.caddy"}
+BLOCKS = {"phase1": "ljoolq-phase1.caddy", "phase2": "ljoolq-phase2.caddy", "m7-acme": "ap-acme-split.caddy",
+          "ap-phase1": "ap-phase1.caddy"}
+AP_SITE = re.compile(r"^\s*(https://)?ap\.veraldar\.org(:\d+)?\s*[,{]|,\s*(https://)?ap\.veraldar\.org(:\d+)?\s*\{")
 NAME = "ljoolq.veraldar.org"
 AP_OPEN = re.compile(r"^http://ap\.veraldar\.org\s*\{\s*$")
 TODAY_AP = ["root * /var/www/acme", "file_server"]  # the block's body, whitespace aside (VPS, 11-25)
@@ -34,7 +40,7 @@ def die(msg):
 
 
 def block(kind, container):
-    with open(os.path.join(HERE, BLOCKS[kind])) as f:
+    with open(os.path.join(HERE, {**BLOCKS, "ap-phase1-listener": "ap-phase1-listener.caddy"}[kind])) as f:
         text = f.read()
     return text.replace("@CONTAINER@", container)
 
@@ -57,7 +63,8 @@ def spans(lines):
 
 
 def kind_of(tag):
-    return {"ljoolq phase 1": "phase1", "ljoolq phase 2": "phase2", "M7 ap ACME split": "m7-acme"}.get(tag, tag)
+    return {"ljoolq phase 1": "phase1", "ljoolq phase 2": "phase2", "M7 ap ACME split": "m7-acme",
+            "ap phase 1": "ap-phase1", "ap phase 1 listener": "ap-phase1-listener"}.get(tag, tag)
 
 
 def outside(lines, sp):
@@ -77,6 +84,29 @@ def merge(kind, text, container):
             die(f"line {n + 1} names {NAME} outside a trunk-v1 block: {l.strip()!r}")
     have = {kind_of(t): (a, b) for t, a, b in sp}
     new = block(kind, container).splitlines(keepends=True)
+    if kind == "ap-phase1":
+        # an https site for ap.veraldar.org outside our blocks would fight ours (http://ap.veraldar.org is fine)
+        for n, l in outside(lines, sp):
+            if AP_SITE.search(l.split("#", 1)[0]) and not AP_OPEN.match(l):
+                die(f"line {n + 1} already serves ap.veraldar.org outside a trunk-v1 block: {l.strip()!r}")
+        if "m7-acme" in have:
+            die("IN has the M7 ACME split (that is phase 2's path; ap phase 1 is Caddy's own TLS)")
+        top = block("ap-phase1-listener", container).splitlines(keepends=True)
+        if "ap-phase1-listener" in have:  # again: both blocks put back in their places
+            a, b = have["ap-phase1-listener"]
+            lines = lines[:a] + top + lines[b + 1:]
+        else:
+            # a global options block must come first; today's file has none (one there that is not ours: refused)
+            first = next((l for _, l in outside(lines, sp) if l.split("#", 1)[0].strip()), "")
+            if first.strip() == "{":
+                die("IN has a global options block of its own — merge the :8444 server options into it by hand")
+            lines = top + ["\n"] + lines
+        sp = spans(lines)
+        have = {kind_of(t): (a, b) for t, a, b in sp}
+        if "ap-phase1" in have:
+            a, b = have["ap-phase1"]
+            return "".join(lines[:a] + new + lines[b + 1:])
+        return "".join(lines) + "\n" + "".join(new)
     if kind == "phase1":
         if "phase2" in have:
             die("IN already has phase 2 (phase 1 comes before it)")
@@ -122,10 +152,15 @@ def remove(text):
         if k == "m7-acme":
             was = [l[len("# was|"):] for l in lines[a:b + 1] if l.startswith("# was|")]
             lines[a:b + 1] = was
-        elif k in ("phase1", "phase2"):
+        elif k in ("phase1", "phase2", "ap-phase1"):
             # appended after IN's last byte with one blank line before it: both go
             if a > 0 and lines[a - 1] == "\n":
                 a -= 1
+            lines[a:b + 1] = []
+        elif k == "ap-phase1-listener":
+            # put first, with one blank line after it: both go
+            if b + 1 < len(lines) and lines[b + 1] == "\n":
+                b += 1
             lines[a:b + 1] = []
         else:
             die(f"an unknown trunk-v1 block {tag!r}")

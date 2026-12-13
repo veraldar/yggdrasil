@@ -10,7 +10,7 @@
 #   --binary FILE             bifrost-net binary to deploy (default trunk/target/release/bifrost-net)
 #   --installer FILE          optional trunk.sh to run `--update` inside (if absent, swaps binary + restarts)
 #   --check-url URL           health URL checked from the host after restart (default http://10.99.0.2:8080/t/state)
-#   --caddy phase1|phase2|m7-acme   also merge the named Caddy block (trunk/deploy/caddy/caddy-merge.py),
+#   --caddy phase1|phase2|m7-acme|ap-phase1   also merge the named Caddy block (trunk/deploy/caddy/caddy-merge.py),
 #                             run `caddy validate`, and `systemctl reload caddy` (restores on failure)
 #   --sni-v2                  also install trunk/deploy/sni-443.py (v2) to /usr/local/bin/sni-443.py
 #   --sni-conf FILE           install FILE as /etc/trunk-ap/sni-443.conf (validated with --check) + SIGHUP reload
@@ -99,7 +99,7 @@ on_target() {
     local c_bak; c_bak="$CADDYFILE.bak.$(date -u +%Y%m%d-%H%M%S)"
     cp -p "$CADDYFILE" "$c_bak"
     say "caddy-merge.py ($caddy_mode) → $CADDYFILE"
-    if ! python3 "$pay/caddy/caddy-merge.py" "$caddy_mode" "$CADDYFILE" --container-ip "$CT_IP" --in-place \
+    if ! python3 "$pay/caddy/caddy-merge.py" "$caddy_mode" "$c_bak" "$CADDYFILE" --container "$CT_IP" \
        || ! caddy validate --config "$CADDYFILE" --adapter caddyfile \
        || ! systemctl reload caddy; then
       cp -p "$c_bak" "$CADDYFILE"
@@ -176,7 +176,7 @@ while [ $# -gt 0 ]; do
     --binary) BINARY=${2:?--binary FILE}; shift ;;
     --installer) INSTALLER=${2:?--installer FILE}; shift ;;
     --check-url) CHECK_URL=${2:?--check-url URL}; shift ;;
-    --caddy) CADDY_MODE=${2:?--caddy phase1|phase2|m7-acme}; shift ;;
+    --caddy) CADDY_MODE=${2:?--caddy phase1|phase2|m7-acme|ap-phase1}; shift ;;
     --sni-v2) DO_SNI_V2=1 ;;
     --sni-conf) SNI_CONF_LOCAL=${2:?--sni-conf FILE}; shift ;;
     --no-snapshot) DO_SNAP=0 ;;
@@ -186,7 +186,7 @@ while [ $# -gt 0 ]; do
 done
 
 case $TARGET in ssh:?*|docker:?*) ;; *) die "--target ssh:HOST or docker:NAME, not '$TARGET'" ;; esac
-case $CADDY_MODE in ''|phase1|phase2|m7-acme) ;; *) die "--caddy must be phase1, phase2 or m7-acme" ;; esac
+case $CADDY_MODE in ''|phase1|phase2|m7-acme|ap-phase1) ;; *) die "--caddy must be phase1, phase2, m7-acme or ap-phase1" ;; esac
 
 run_on_target() {
   case $TARGET in

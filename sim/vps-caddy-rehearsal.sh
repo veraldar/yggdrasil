@@ -68,6 +68,15 @@ ok $? "phase1 → phase2 → m7-acme → remove: each step merges"
 n=$(wc -c <"$CF/0-before")
 ok "$(cmp -s <(head -c "$n" "$CF/1-phase1") "$CF/0-before"; echo $?)" "phase 1 = the copy byte for byte, then the block appended"
 ok "$(cmp -s "$CF/4-removed" "$CF/0-before"; echo $?)" "remove gives the copy back byte for byte"
+python3 "$MERGE" ap-phase1 "$CF/1-phase1" "$CF/1c-ap1" --container "$IP_TRUNK" 2>>"$LOG" &&
+  python3 "$MERGE" ap-phase1 "$CF/1c-ap1" "$STATE/1c-again" --container "$IP_TRUNK" 2>>"$LOG" &&
+  python3 "$MERGE" remove "$CF/1c-ap1" "$STATE/1c-removed" 2>>"$LOG"
+ok "$([ $? = 0 ] && cmp -s "$STATE/1c-again" "$CF/1c-ap1" && python3 "$MERGE" check "$CF/1c-ap1" | grep -qx 'ap-phase1-listener phase1 ap-phase1'; echo $?)" \
+  "ap phase 1 (owner 12-13: ap's own v1 trunk): merges over phase 1 (listener block first, site appended), again = the same file"
+python3 "$MERGE" remove "$CF/1-phase1" "$STATE/1-removed" 2>>"$LOG"
+ok "$(cmp -s "$STATE/1c-removed" "$STATE/1-removed"; echo $?)" "ap phase 1: remove takes both of its blocks out, byte for byte"
+printf '{\n\temail rig@example.org\n}\n' | cat - "$CF/1-phase1" >"$STATE/copy-global"
+python3 "$MERGE" ap-phase1 "$STATE/copy-global" "$STATE/x" 2>/dev/null; ok "$([ $? != 0 ] && [ ! -e "$STATE/x" ]; echo $?)" "refused: ap phase 1 on a copy with a global block of its own"
 ok "$(diff "$CF/2-phase2" "$CF/3-m7" | grep '^<' | grep -vqE '^< (	file_server|$)' && echo 1 || echo 0)" "the M7 split changes only the http://$AP block's body"
 cp "$COPY" "$STATE/copy-moved-ap"
 sed -i 's#^\(\s*\)root \* /var/www/acme#\1root * /srv/elsewhere#' "$STATE/copy-moved-ap"
@@ -111,7 +120,19 @@ docker run -d --name "$C_PEBBLE" --network "$NET" --ip "$IP_PEBBLE" --network-al
 docker cp "$C_PEBBLE:/test/certs/pebble.minica.pem" "$STATE/pebble-acme-ca.pem" >>"$LOG" 2>&1 || exit 2
 chmod 644 "$STATE/pebble-acme-ca.pem"
 RIG_GLOBAL=$(printf '# G4.5 rig only — never on the VPS: ACME from the rig'"'"'s Pebble instead of Let'"'"'s Encrypt\n{\n\tacme_ca https://pebble:14000/dir\n\tacme_ca_root /pebble/pebble-acme-ca.pem\n\tocsp_stapling off\n}\n\n')
-stage_file() { printf '%s\n\n' "$RIG_GLOBAL" >"$STATE/etc-caddy/Caddyfile.next"; cat "$1" >>"$STATE/etc-caddy/Caddyfile.next"; }
+stage_file() { # FILE → Caddyfile.next: the rig's ACME lines + FILE. Caddy allows one global block, first: when FILE
+  # starts with ap phase 1's listener block (a global block), the rig's lines go inside it instead of before it
+  if grep -q '^# >>> trunk-v1 ap phase 1 listener' "$1"; then
+    python3 -c '
+import sys
+text, rig = open(sys.argv[1]).read(), sys.argv[2]
+inner = "".join(l for l in rig.splitlines(keepends=True) if l.startswith("\t"))
+i = text.index("\n{\n") + 3
+sys.stdout.write("# G4.5 rig: its ACME lines folded into the global block below\n" + text[:i] + inner + text[i:])' "$1" "$RIG_GLOBAL" >"$STATE/etc-caddy/Caddyfile.next"
+  else
+    printf '%s\n\n' "$RIG_GLOBAL" >"$STATE/etc-caddy/Caddyfile.next"; cat "$1" >>"$STATE/etc-caddy/Caddyfile.next"
+  fi
+}
 stage_file "$CF/0-before" && mv "$STATE/etc-caddy/Caddyfile.next" "$STATE/etc-caddy/Caddyfile"
 docker run -d --name "$C_CADDY" --network "$NET" --ip "$IP_CADDY" -v "$STATE/etc-caddy:/etc/caddy:ro" -v "$STATE/www:/var/www:ro" \
   -v "$STATE/pebble-acme-ca.pem:/pebble/pebble-acme-ca.pem:ro" --tmpfs /data --tmpfs /config "$CADDY_IMG" >>"$LOG" 2>&1 || exit 2
@@ -208,6 +229,52 @@ reload 1b "wss://$LJ/ws" ${WS_EXISTING:+"$WS_EXISTING"} --force
 ok "$(J 'int(not (d["ws wss://'"$LJ"'/ws"]["before"] is True and d["ws wss://'"$LJ"'/ws"]["after"] is True))' <"$STATE/reload-1b.json")" \
   "stage 1: a root's websocket through $LJ survives a later caddy reload (stream_close_delay 10m): $(ws_result 1b "wss://$LJ/ws")"
 [ -n "$WS_EXISTING" ] && echo "   INFO the existing site's websocket across that reload: $(ws_result 1b "$WS_EXISTING")"
+
+say "stage 1c: ap phase 1 (owner 12-13) — $AP's own trunk behind Caddy on :8444, the router's PROXY line kept"
+to_stage 1c "$CF/1c-ap1"
+corpus 1c; same_as_0 1c
+certbot_order "$STATE/www/acme" host-1c; ok $? "stage 1c: trunk-ap's renewal (certbot --webroot /var/www/acme) still validates through Caddy"
+r=$(req "https://$AP/t/state"); echo "   before the flip: https://$AP/ → $(J 'd.get("status", d.get("error"))' <<<"$r") (the router still sends it to trunk-ap's 127.0.0.1:4443)"
+# the flip: today's router copy cannot reload, so the branch's sni-443.py takes over (its replay test proves it routes
+# the VPS's config byte for byte as the old copy did); then the ap route moves to :8444, by SIGHUP
+docker rm -f "$C_ROUTER" >>"$LOG" 2>&1
+cp "$ROOT/trunk/deploy/sni-443.py" "$STATE/router/sni-443.py" && chmod a+rX "$STATE/router/sni-443.py"
+docker run -d --name "$C_ROUTER" --network "container:$C_CADDY" -v "$STATE/router:/r:ro" "$PY_IMG" python3 -u /r/sni-443.py -c /r/sni-443.conf >>"$LOG" 2>&1 || exit 2
+sleep 1
+sed 's#^route  *ap\.veraldar\.org  *127\.0\.0\.1:4443  *proxy#route   ap.veraldar.org 127.0.0.1:8444 proxy#' "$SNICONF" >"$STATE/router/sni-443.conf.ap"
+grep -q '^route   ap.veraldar.org 127.0.0.1:8444 proxy' "$STATE/router/sni-443.conf.ap"; ok $? "stage 1c: the flip is one line — route $AP 127.0.0.1:4443 proxy → 127.0.0.1:8444 proxy"
+cp "$STATE/router/sni-443.conf" "$STATE/router/sni-443.conf.v0"
+cp "$STATE/router/sni-443.conf.ap" "$STATE/router/sni-443.conf" && docker kill -s HUP "$C_ROUTER" >>"$LOG" 2>&1 && sleep 1
+docker logs "$C_ROUTER" 2>&1 | grep -q "8444" ; ok $? "stage 1c: the router reloaded by SIGHUP and routes $AP to :8444"
+wait_certs "$AP"; ok $? "stage 1c: Caddy holds $AP's certificate (http-01; verified through :443 → router → :8444 against Pebble's root)"
+r=$(req "https://$AP/t/state")
+ok "$([ "$(J 'd["status"]' <<<"$r")" = 200 ] && J 'd["body"]' <<<"$r" | grep -q '"claimed":false'; echo $?)" "stage 1c: https://$AP/t/state (:443 → router, PROXY v1 → Caddy :8444) → the container's 200" "$r"
+GW=$(docker network inspect "$NET" -f '{{(index .IPAM.Config 0).Gateway}}')
+r=$(req "https://$AP/echo" -H "X-Forwarded-For: 6.6.6.6")
+xff=$(J '__import__("json").loads(d["body"])["xff"]' <<<"$r"); host=$(J '__import__("json").loads(d["body"])["host"]' <<<"$r")
+ok "$([ "$xff" = "$GW" ] && [ "$host" = "$AP" ]; echo $?)" \
+  "stage 1c: the container sees the client's own address ($xff = this host on the rig's net, $GW), not the loopback, never the client's own X-Forwarded-For" "$r"
+ok "$(docker run --rm --network "container:$C_CADDY" "$PY_IMG" python3 -c '
+import socket, ssl, sys
+c = ssl.create_default_context(); c.check_hostname = False; c.verify_mode = ssl.CERT_NONE
+try:
+    s = c.wrap_socket(socket.create_connection(("127.0.0.1", 8444), 5), server_hostname="ap.veraldar.org"); s.close(); sys.exit(1)
+except Exception:
+    sys.exit(0)' >>"$LOG" 2>&1; echo $?)" "stage 1c: :8444 refuses a connection without the router's PROXY line"
+ok "$(docker run --rm "$PY_IMG" python3 -c '
+import socket, sys
+try:
+    socket.create_connection(("'"$IP_CADDY"'", 8444), 3); sys.exit(1)
+except OSError:
+    sys.exit(0)' >>"$LOG" 2>&1; echo $?)" "stage 1c: :8444 is loopback only (nothing answers on the rig address)"
+reload 1d "wss://$AP/ws" --force
+ok "$(J 'int(not (d["ws wss://'"$AP"'/ws"]["before"] is True and d["ws wss://'"$AP"'/ws"]["after"] is True))' <"$STATE/reload-1d.json")" \
+  "stage 1c: a root's websocket through $AP survives a later caddy reload (stream_close_delay 10m): $(ws_result 1d "wss://$AP/ws")"
+cp "$STATE/router/sni-443.conf.v0" "$STATE/router/sni-443.conf" && docker kill -s HUP "$C_ROUTER" >>"$LOG" 2>&1 && sleep 1
+r=$(req "https://$AP/t/state")
+ok "$([ "$(J 'd.get("status")' <<<"$r")" != 200 ]; echo $?)" "stage 1c: rollback is the same line back (SIGHUP) — $AP leaves Caddy again ($(J 'd.get("status", d.get("error"))' <<<"$r"))"
+to_stage 1e "$CF/1-phase1"
+corpus 1e; same_as_0 1e
 
 say "stage 2: phase 2 (V3) — the trunk's own TLS; Caddy keeps plain http for $LJ"
 to_stage 2 "$CF/2-phase2"

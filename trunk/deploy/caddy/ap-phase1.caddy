@@ -1,0 +1,16 @@
+# >>> trunk-v1 ap phase 1 (trunk/deploy/caddy/ap-phase1.caddy · owner 12-13: ap is its own v1 trunk, ljoolq's twin) — added by caddy-merge.py; removing this block undoes it
+# https for ap.veraldar.org, as ljoolq.veraldar.org (Caddy's TLS → the container), on its own listener :8444
+# (the listener block at the top of the file): while sni-443 still routes the name to trunk-ap this site only
+# gets its certificate (Caddy's own ACME http-01 on :80, answered before the http://ap.veraldar.org block serves
+# trunk-ap's renewal files); the switch points sni-443's `route ap.veraldar.org` at 127.0.0.1:8444 (still
+# `proxy`; SIGHUP) and rollback points it back at trunk-ap's 127.0.0.1:4443. The http://ap.veraldar.org block
+# itself is left exactly as it is. Loopback only: nothing but the router reaches :8444.
+ap.veraldar.org:8444 {
+	bind 127.0.0.1
+	reverse_proxy @CONTAINER@:8080 {
+		# the roots' /t/root websockets ride through here: a later `caddy reload` lets them live 10 minutes
+		# instead of cutting them at once (Caddy's default)
+		stream_close_delay 10m
+	}
+}
+# <<< trunk-v1 ap phase 1
