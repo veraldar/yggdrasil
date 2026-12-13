@@ -11,7 +11,7 @@
 #   TRUNK_V1_S15_HELPER=/path/to/exe sim/trunk-v1-e2e.sh   # exe <trunk base url> <state dir>; exit 0 = voice reached both roots
 # Timing values of S08 (x5) go to $STATE/timings.txt and into the step line.
 #
-#   sim/trunk-v1-e2e.sh        exit 0 = all 15 steps PASS; exit 1 = any FAIL or MISSING
+#   sim/trunk-v1-e2e.sh        exit 0 = every step PASS or SKIP (named in the table); exit 1 = any FAIL or MISSING
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 if [ -z "${TRUNK_V1_NS:-}" ]; then
@@ -98,12 +98,14 @@ echo ""
 printf '%-6s %-8s %s\n' "STEP" "RES" "WHAT"
 fail=0
 missing=0
+skipped=0
 if [ -f "$STATE/steps.tsv" ]; then
   while IFS=$'\t' read -r step res what; do
     printf '%-6s %-8s %s\n' "$step" "$res" "$what"
     case "$res" in
       PASS) ;;
       MISSING) missing=$((missing + 1)) ;;
+      SKIP) skipped=$((skipped + 1)) ;;   # named in the table (the deferred passkey line), never silent
       *) fail=$((fail + 1)) ;;
     esac
   done <"$STATE/steps.tsv"
@@ -113,5 +115,5 @@ else
   fail=1
 fi
 echo ""
-echo "TRUNK-V1 E2E: fail=$fail missing=$missing pw_rc=$pw_rc (state: $STATE)"
+echo "TRUNK-V1 E2E: fail=$fail missing=$missing skipped=$skipped pw_rc=$pw_rc (state: $STATE)"
 [ "$fail" -eq 0 ] && [ "$missing" -eq 0 ] && [ "$pw_rc" -eq 0 ]
