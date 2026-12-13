@@ -194,7 +194,8 @@ fi
 
 # Start twin brain + librarian via twin-up.sh, then point app at the REAL loopback trunk-state.json
 rm -rf "$HOME/.cache/root-sim/acc-$RUN"
-TWIN_AUTH=tailnet TWIN_SEED_MAIN=1 TWIN_TAP=0 bash "$ROOT/sim/acceptance/twin-up.sh" "$RUN" >"$STATE/twin-up.log" 2>&1
+TWIN_AUTH=tailnet TWIN_SEED_MAIN=1 TWIN_TAP=0 bash "$ROOT/sim/acceptance/twin-up.sh" "$RUN" >"$STATE/twin-up.log" 2>&1 ||
+  { echo "twin-up failed: $(tail -1 "$STATE/twin-up.log")"; exit 2; }
 # Replace the tailnet next-start app with server.mjs in BIFROST_AUTH=trunk reading the real bridge's trunk-state.json
 systemctl --user stop "acc-$RUN-app" >/dev/null 2>&1 || true
 systemctl --user reset-failed "acc-$RUN-app" >/dev/null 2>&1 || true

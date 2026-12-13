@@ -99,7 +99,7 @@
      "ready": "sim/acceptance/verify-twin-v1.sh (TWIN_AUTH=trunk, VERIFY_LIVE=0, TWIN_LIVEKIT=1)",
      "_doc": "verify-twin-v1.sh runs TWIN_AUTH=trunk, VERIFY_LIVE=0 (never touches live :8447), fresh door + main pass with the full §9 G2.4 session-page set + v1 specs",
      "locks": ["twin"],
-     "steps": [{"cmd": "bash sim/acceptance/verify-twin-v1.sh", "env": {"TWIN_AUTH": "trunk", "VERIFY_LIVE": "0", "VERIFY_TMPDIR": "{tmp}"}, "timeout": 3600, "counts": ["playwright"]}]},
+     "steps": [{"cmd": "bash sim/acceptance/verify-twin-v1.sh", "env": {"TWIN_AUTH": "trunk", "VERIFY_LIVE": "0", "VERIFY_TMPDIR": "{tmp}"}, "timeout": 3600, "counts": ["playwright"], "ports": [4250, 4251, 4252, 8250]}]},
 
     {"id": "G3.1", "title": "trunk-full-e2e (+ s17: real Claude Code reads a 6 MB PDF over WireGuard)", "status": "port", "last_green": "19/19 (NOTES-sim.md:58-60)",
      "ready": "sim/trunk-full-v1-e2e.sh (+ --scenario s17) drives v1 trunk + bridges [trunk] + wg trunk_state + app BIFROST_AUTH=trunk",
@@ -176,7 +176,7 @@
 
     {"id": "G5.1", "title": "the twin as a v1 root: real upstream, real harnesses, a Pixel 7 drives the 8-step flow", "status": "new",
      "locks": ["twin"],
-     "steps": [{"cmd": "bash sim/trunk-v1-twin-e2e.sh", "env": {"TWIN_AUTH": "trunk", "G51_STATE": "{state}/g51"}, "timeout": 3600, "counts": ["step-table"]}]},
+     "steps": [{"cmd": "bash sim/trunk-v1-twin-e2e.sh", "env": {"TWIN_AUTH": "trunk", "G51_STATE": "{state}/g51"}, "timeout": 3600, "counts": ["step-table"], "ports": [4250, 4251, 4252, 8250]}]},
     {"id": "G5.2", "title": "hsim: an LLM-played owner talks to MAIN (two-roots, deep-lead, research-build, terminal, parallel-two, away-back)", "status": "as-is",
      "_doc": "real model upstream; exit 0 PASS, 1 FAIL, 3 rig error (never a pass); --port 4150 is what the spec names",
      "steps": [{"name": "two-roots", "cmd": "python3 sim/hsim.py sim/scenarios/two-roots.json --port 4150 --fresh --out {logs}/hsim/two-roots", "timeout": 3600, "counts": ["hsim"], "ports": [4150]},
@@ -188,7 +188,7 @@
     {"id": "G5.3", "title": "voice personas through the v1 trunk (sim/voice/suite.py, v-all-agents excluded)", "status": "new",
      "_doc": "G53=1 in trunk-v1-twin-e2e.sh: the twin as a voice root behind the loopback trunk; G53_DRY_RUN=0 is the paid suite (real persona LLM + judge) — the lead starts it; the dry run (G53_DRY_RUN=1, mock upstream) has the same steps G53.1-G53.3b",
      "locks": ["twin"],
-     "steps": [{"cmd": "bash sim/trunk-v1-twin-e2e.sh", "timeout": 7200, "counts": ["step-table"],
+     "steps": [{"cmd": "bash sim/trunk-v1-twin-e2e.sh", "timeout": 7200, "counts": ["step-table"], "ports": [4250, 4251, 4252, 8250],
                 "env": {"G53": "1", "G53_DRY_RUN": "0", "G51_DRY_RUN": "0", "TWIN_AUTH": "trunk", "G51_STATE": "{state}/g53"}}]},
     {"id": "G5.4", "title": "HARNESS=1 restart-e2e.py on the candidate binary (P5 with real Claude Code)", "status": "as-is",
      "steps": [{"cmd": "python3 sim/restart-e2e.py", "env": {"HARNESS": "1"}, "timeout": 1800, "counts": ["ok-lines"],
