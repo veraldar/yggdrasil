@@ -212,6 +212,10 @@ pub struct Profiles {
     raw: Value,
     /// there was no agents file before this load: a fresh root, which `seed_fresh` fills in once
     fresh: bool,
+    /// what engines this host can start (main.rs `engine_installed`), set right after load; `None`
+    /// until then (tests of the file itself): the built-in antigravity default stands, and a
+    /// dispatch without a runnable engine is refused at start time instead (eval 12-13, root net)
+    installed: Option<fn(&str) -> bool>,
 }
 
 const ALL: &[&str] = &["bash", "read", "write", "edit", "glob", "grep", "webfetch", "todowrite"];
@@ -827,7 +831,7 @@ impl Profiles {
                 eprintln!("agents file: {name}'s fallback chain held entries outside {fam} — dropped (engine policy)");
             }
         }
-        let mut ps = Profiles { by_name, default_agent, engines, shared, path: path.filter(|p| !p.is_empty()).map(String::from), raw, fresh };
+        let mut ps = Profiles { by_name, default_agent, engines, shared, path: path.filter(|p| !p.is_empty()).map(String::from), raw, fresh, installed: None };
         ps.migrate_roles();
         ps.unpin_builtin_prompts();
         ps
@@ -1164,14 +1168,24 @@ impl Profiles {
         name == "coordinator" || (self.get(name).is_some_and(|p| p.harness.is_none()) && self.engine_set(name))
     }
 
+    /// Tells the roles which engines this host can start (main.rs `engine_installed`), once after
+    /// the load. Until it is called (or when it never is: some tests) `home_harness` cannot tell a
+    /// runnable Antigravity from a missing binary and keeps the built-in default — the dispatch
+    /// guard (`start_exhausted`) is the backstop there.
+    pub fn set_installed(&mut self, installed: fn(&str) -> bool) {
+        self.installed = Some(installed);
+    }
+
     /// The engine a role's sessions start on (`None` = the root) — what its settings show (owner
     /// 11-30: "what the settings say is what runs"): its own harness; the root when it runs there;
-    /// a role left on the built-in root default starts on Antigravity (11-29), so it says so.
+    /// a role left on the built-in root default starts on Antigravity (11-29), so it says so —
+    /// unless this root has no antigravity program to run (eval 12-13, root "net", a Pi: its work
+    /// lanes died at launch): then the root engine, whose programs are this brain's own.
     pub fn home_harness(&self, p: &Profile) -> Option<String> {
         match &p.harness {
             Some(h) => Some(h.clone()),
             None if self.runs_on_root(&p.name) => None,
-            None => Some("antigravity".into()),
+            None => self.installed.filter(|i| i("antigravity")).map(|_| "antigravity".to_string()),
         }
     }
 
@@ -2353,6 +2367,8 @@ ask them on a line that begins with QUESTION: — that is how the tree brings yo
     #[test]
     fn marketer_role_defaults_and_constraints() {
         let mut ps = Profiles::load(None);
+        // as the boot does: this host's own engines decide the antigravity default (12-13, root net)
+        ps.set_installed(|e| crate::harness::Kind::parse(e).is_some());
         assert_eq!(legacy_engine("marketer"), None);
         let m = ps.get("marketer").expect("marketer is a built-in role");
         assert_eq!(m.name, "marketer");

@@ -1368,6 +1368,23 @@ fn start_pick(st: &AppState, pname: &str, prof: Option<&profiles::Profile>, engi
             None => prof.and_then(|p| p.harness.as_deref()).and_then(harness::Kind::parse),
         }
     };
+    // eval 12-13 (root "net", a Pi): the antigravity move below must never land a role on an
+    // engine whose program this root cannot start — its lanes died at launch (`agy not runnable`).
+    // A root with no antigravity binary keeps the unset role on the root engine; when even that
+    // is barred and nothing else runs here either, the dispatch is refused with the reason
+    // (start_exhausted) instead of making a session that dies at its first turn.
+    if kind.is_none() && !engine_asked && root_barred_for_role(st, pname) && !engine_installed("antigravity") {
+        let here: Vec<&str> = profiles::ENGINES.iter().filter(|(n, _, _)| *n != "root" && engine_installed(n)).map(|(n, _, _)| *n).collect();
+        let model_id = engine_model(st, prof, None, model, engine_asked);
+        if here.is_empty() {
+            if log {
+                eprintln!("engine policy: role {pname} has no runnable engine on this root (no harness binary installed; the root is barred by policy) — {model_id}");
+            }
+        } else if log {
+            eprintln!("engine policy: no antigravity on this root (engines here: {}), role {pname} stays on the root ({model_id})", here.join(", "));
+        }
+        return (None, model_id);
+    }
     let model_id = engine_model(st, prof, kind, model, engine_asked);
     // a role left on the built-in root DEFAULT starts on Antigravity neon (owner 11-30; the log
     // line names the move). An explicit engine=root START is the owner's pick — allowed since
@@ -1393,8 +1410,27 @@ pub(crate) fn start_exhausted(st: &AppState, role: &str) -> Option<String> {
     if prof.name == "coordinator" {
         return None;
     }
+    // eval 12-13 (root "net"): a role whose resolved engine this root cannot start (its program is
+    // not installed here) has no lane to run in — refuse the dispatch with the reason, no session
+    // that dies at its first turn. The home root is unchanged: its engines are installed.
     let (engine, model) = start_pick(st, &prof.name, Some(&prof), None, None, false, false);
     let home = Target { engine, model, variant: None };
+    if let Some(k) = engine.filter(|k| !engine_installed(k.name())) {
+        let chain: Vec<String> = effective_chain(st, &prof, &home).iter().map(|t| {
+            if engine_installed(engine_word(t.engine)) {
+                t.show()
+            } else {
+                format!("{} (not installed here)", t.show())
+            }
+        }).collect();
+        let chain = if chain.is_empty() { "it has no fallback engine".to_string() } else { format!("its fallback: {}", chain.join("; ")) };
+        return Some(format!(
+            "NOT STARTED, no session was made: the {} role has no runnable engine on this root — {} is not installed here, and {chain}. \
+             Tell the user this work waits for an engine of that role; the owner can give it one (its settings in the app). Do not start it again before then.",
+            prof.name,
+            k.name(),
+        ));
+    }
     let a = target_avail(st, &home);
     if !a.out() {
         return None;
@@ -7447,6 +7483,11 @@ async fn main() {
         .filter(|v| !v.trim().is_empty())
         .unwrap_or_else(|| data_dir.join("agents.json").to_string_lossy().into_owned());
     let mut profiles = profiles::Profiles::load(Some(&profiles_path));
+    // eval 12-13 (root "net", a Pi): the roles' antigravity default must be one this host can
+    // start — `engine_installed` (the same check the engines page uses). A root with no harness
+    // binary keeps its unset roles on the root engine; the dispatch guard below refuses a role
+    // that has no runnable engine at all, instead of lanes that die at launch.
+    profiles.set_installed(engine_installed);
     // a fresh root (no agents file before this boot), once: each role's engine and model where this
     // root provides them — the engine's program is installed here and offers the model —, its
     // engine left unset where not (owner 12-02: a root with only glm gets no claude assignment)
@@ -10809,7 +10850,8 @@ mod fallback_tests {
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("agents.json");
         std::fs::write(&f, body).unwrap();
-        let ps = profiles::Profiles::load(f.to_str());
+        let mut ps = profiles::Profiles::load(f.to_str());
+        ps.set_installed(engine_installed); // as the boot does: the host's own engines decide the default
         (dir, ps)
     }
 
@@ -13134,6 +13176,9 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"REPLY-'$n
     async fn an_unset_role_engine_resolves_to_an_engine_this_root_can_run() {
         let _path_guard = harness::TEST_PATH_LOCK.lock().await;
         let orig_path = std::env::var("PATH").unwrap_or_default();
+        // a dev host may have real engine binaries on its PATH (claude is everywhere here): the
+        // test's "no engine binary" PATH is only our empty dir — orig dirs without claude/agy
+        let bare_host: String = std::env::split_paths(&orig_path).filter(|d| !d.join("claude").exists() && !d.join("agy").exists()).collect::<std::path::PathBuf>().display().to_string();
         let dir = std::env::temp_dir().join(format!("ygg-role-default-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -13143,6 +13188,7 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"REPLY-'$n
         // SAFETY: serialized by harness::TEST_PATH_LOCK
         unsafe { std::env::set_var("PATH", &dir) }; // no engine binary on this root (the Pi)
         let (st, sdir) = fb_app("http://127.0.0.1:1".into(), ps, vec!["glm-5.3-flash".into(), "glm-5.3".into()]);
+        st.config.profiles.write().unwrap().set_installed(engine_installed);
         let main = new_session(&st, "[MAIN]", None, None, None, None)["id"].as_str().unwrap().to_string();
         let engine_of_role = |st: &AppState, name: &str| {
             let prof = agent(st, name).unwrap();
@@ -13177,7 +13223,7 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"REPLY-'$n
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(dir.join("agy"), std::fs::Permissions::from_mode(0o755)).unwrap();
         // SAFETY: serialized by harness::TEST_PATH_LOCK
-        unsafe { std::env::set_var("PATH", format!("{}:{}", dir.display(), orig_path)) };
+        unsafe { std::env::set_var("PATH", format!("{}:{}", dir.display(), bare_host)) };
         for role in ["fix", "lead", "marketer", "research"] {
             assert_eq!(engine_of_role(&st, role), Some(harness::Kind::Antigravity), "{role}: the home-root default again");
         }
