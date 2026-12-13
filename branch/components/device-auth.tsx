@@ -65,26 +65,8 @@ export function DeviceAuth() {
       if (u.origin !== location.origin || !u.pathname.startsWith('/api/')) return res;
       // /pair is mid-handshake: its own claim decides, a refresh here can only race it. The same
       // when the /pair page is shown in place of another page (the page gate, lib/gate.ts): the
-      // address is not /pair then, the page says so itself (app/pair/page.tsx). /walk is the tree
-      // walk (owner 12-13: settings entry or first-claim setup) — its own page decides; a
-      // redirect here would bounce the walk's first-claim setup to the pair face.
-      if (u.pathname.startsWith('/api/pair') || u.pathname.startsWith('/api/t/')) return res;
-      // the walk decides its own fate (owner 12-13: settings entry or first-claim setup): its
-      // wrapper (.oz-door-own) is present under /walk AND under the gate's first-claim rewrite of
-      // / — which keeps the address bar at '/', so the URL cannot carry the signal. The DOM can.
-      // the onboarding faces decide their own fate (owner 12-13: the claim link is opened on any
-      // browser): the shell's own boot calls (/api/diag, /api/build, /api/onboard) answer 401
-      // behind an unpaired device, and a redirect here would bounce /claim#t=… — the ticket never
-      // seen — and /login to the pair face. Their /api/t/* 401s are already skipped above.
-      if (
-        location.pathname.startsWith('/pair') ||
-        location.pathname.startsWith('/walk') ||
-        location.pathname.startsWith('/claim') ||
-        location.pathname.startsWith('/login')
-      ) {
-        return res;
-      }
-      if (document.querySelector('.oz-door-own')) return res;
+      // address is not /pair then, the page says so itself (app/pair/page.tsx).
+      if (u.pathname.startsWith('/api/pair') || location.pathname.startsWith('/pair')) return res;
       if (document.documentElement.dataset.pairPage) return res;
       const hint = await res
         .clone()

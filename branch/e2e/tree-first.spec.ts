@@ -12,12 +12,6 @@ import { type Page, expect, test } from '@playwright/test';
 import script from '../lib/onboard-script.json';
 import { gotoHome } from './home';
 
-// SUPERSEDED (owner 12-13 refinement): the walk moved to /walk (settings entry or first-claim
-// setup) — the bare `/` no longer server-renders the door, so this spec's entry premise is gone.
-// The door flow itself lives on at /walk unchanged (same component); a successor spec would drive
-// /walk directly. The pair flow's own coverage is NOT deleted — it lives in trunk-full/door-handoff.
-test.skip(true, 'superseded: the walk is at /walk now (owner 12-13) — `/` no longer server-renders the door');
-
 const SHOTS = process.env.TF_SHOTS || '../artifacts';
 const line = (id: string, lang: 'en' | 'fr' = 'en') =>
   script.lines.find((l) => l.id === id)?.[lang] ?? `(no line ${id})`;

@@ -15,7 +15,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const shared = join(here, '..', '..', '..', 'frontend', 'trunk');
 const copies = join(here, '..', '..', 'public', 't', 's');
 
-const FRONTEND_ASSET = /\.(css|js|otf|html)$/;
+const FRONTEND_ASSET = /\.(css|js|otf)$/;
 
 test('every frontend/trunk asset has a byte-identical copy in branch/public/t/s', () => {
   for (const f of readdirSync(shared).filter((f) => FRONTEND_ASSET.test(f))) {
@@ -27,8 +27,6 @@ test('every frontend/trunk asset has a byte-identical copy in branch/public/t/s'
 
 test('no stale copy in branch/public/t/s (nothing frontend/trunk dropped)', () => {
   for (const f of readdirSync(copies)) {
-    // ap-config.js is ap's own override — it lives only on the ap side by design
-    if (f === 'ap-config.js') continue;
     assert.ok(readdirSync(shared).includes(f), `${f}: in branch/public/t/s but not in frontend/trunk — remove it`);
   }
 });

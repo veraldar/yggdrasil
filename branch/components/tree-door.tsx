@@ -138,22 +138,7 @@ const brainLineOf = (b: BoxInfo) => (b.brain.class === 'local' ? 'brain_local' :
 /** the voice's state → the app's rail vocabulary (styles/brand.css § rail) */
 const RAIL: Record<VoiceState, string> = { idle: 'idle', loading: 'working', speaking: 'speaking', quiet: 'idle' };
 
-export function Door({ displayOnly = false }: { displayOnly?: boolean } = {}) {
-  // OWNER LAW (12-13 evening): on an UNCLAIMED trunk the tree is seen, not clicked —
-  // enforced HERE, inside the component, not by callers: the walk page's Door mounts
-  // twice in the wild (two full-screen buttons, one guarded by props, one not) and the
-  // second one started the onboarding. Every instance checks the claim itself.
-  // FAIL-CLOSED (owner repro, 12-13 late: "refresh & click quickly"): the default is
-  // INERT — a fresh mount is clickable only AFTER /api/t/state answers claimed:true.
-  // The round trip through the trunk is exactly the window a quick click exploited.
-  const [trunkClaimed, setTrunkClaimed] = useState(false);
-  useEffect(() => {
-    fetch('/api/t/state', { cache: 'no-store' })
-      .then((r) => r.json())
-      .then((d) => setTrunkClaimed(!!d.claimed))
-      .catch(() => setTrunkClaimed(false));
-  }, []);
-  const inert = displayOnly || !trunkClaimed;
+export function Door() {
   const router = useRouter();
   const treeRef = useRef<HTMLButtonElement>(null);
   const [step, setStep] = useState<Step>('idle');
@@ -312,7 +297,6 @@ export function Door({ displayOnly = false }: { displayOnly?: boolean } = {}) {
 
   // ── the tree: press = heard (amber, this frame), release = the door opens
   function press(e?: React.PointerEvent) {
-    if (inert) return; // unclaimed trunk: the tree is seen, not clicked (owner 12-13)
     if (step !== 'idle' && step !== 'down') return;
     e?.currentTarget.setPointerCapture?.(e.pointerId);
     treeRef.current?.classList.add('heard'); // no React round-trip: amber now
@@ -614,9 +598,7 @@ export function Door({ displayOnly = false }: { displayOnly?: boolean } = {}) {
         type="button"
         data-testid="tree-first"
         aria-label={open ? ui.hold : `${ui.hold} — bifrost speaks; sound on`}
-        aria-disabled={inert || undefined}
-        className={`oz-ygg oz-tree ${inert ? 'oz-tree-inert' : ''}`}
-        style={inert ? { cursor: 'default' } : undefined}
+        className="oz-ygg oz-tree"
         onPointerDown={press}
         onPointerUp={release}
         onPointerCancel={release}

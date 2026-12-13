@@ -407,17 +407,6 @@ export function revokeDevice(id: string, why = 'revoked from the device list'): 
   });
 }
 
-/** Rename a device (the trunk face's rename: PATCH /t/devices/:id {name} — the ap adapter calls
- *  this). False when the id is absent or already revoked. */
-export function renameDevice(id: string, name: string): Promise<boolean> {
-  return mutate((reg) => {
-    const d = reg.devices.find((x) => x.id === id && !x.revoked);
-    if (!d) return false;
-    d.name = name;
-    return true;
-  });
-}
-
 /** KILL-SWITCH — sever all bridges: every device, every code, every live peer. */
 export function killSwitch(): Promise<{ epoch: number; severed: number }> {
   return mutate((reg) => {

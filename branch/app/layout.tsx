@@ -39,11 +39,10 @@ export const viewport: Viewport = {
 // before first paint, every page: (1) the old sandbox build left a sticky
 // `labmic` key on every device that tapped the tree — the phone sent a lab wav
 // instead of its mic (10-14). Cleared here, read by nothing (lib/labmic.ts).
-// (2) html[data-door] carries the door state for brand.css's shared rules ONLY (the hide/show
-// pairs both trunks carry; the walk lives at /walk — settings entry or first-claim setup,
-// owner 12-13). It gates NO page: the old data-door auto-forwarding (walked→/roots, first→/)
-// is gone — routing is the gate's law now (lib/gate.ts), never localStorage.
-const BOOT = `try{localStorage.removeItem('labmic');document.documentElement.dataset.door=localStorage.getItem('${DOOR_KEY}')?'done':'first'}catch(e){document.documentElement.dataset.door='done'}`;
+// (2) html[data-door] says whether this device walked the door yet, so the
+// server-rendered tree paints at once on a first run and never flashes on a
+// returning one (styles/brand.css § door).
+const BOOT = `try{localStorage.removeItem('labmic');document.documentElement.dataset.door=localStorage.getItem('${DOOR_KEY}')?'done':'first';var d=document.documentElement.dataset.door;if(location.pathname==='/'&&d==='done')location.replace('/roots'+location.search+location.hash);else if((location.pathname==='/roots'||location.pathname==='/roots/')&&d==='first')location.replace('/'+location.search+location.hash)}catch(e){document.documentElement.dataset.door='done'}`;
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
