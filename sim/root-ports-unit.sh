@@ -456,6 +456,38 @@ PY
     fi
     RPU_MODEL_FILE='' run new "$C/d1" >"$C/t2.log" 2>&1; rc=$?
     [ $rc = 0 ] && key_where "$KEY" "$C/d1" "$C/t2.log" "plain re-run after pty heal (no tty) keeps key" || bad "follow-up re-run failed (rc $rc)"
+    # h3k (12-13): the pidfile is the only supervisor discovery. A dying generation races it away
+    # (the old trap `rm -f`s the pid the fresh one just wrote) or it goes missing after a crash —
+    # then a re-run with changed files TERMs nothing and starts a SECOND supervisor; the old brain
+    # keeps the port with its old env (keyless) and the root answers upstream 400 looking healthy.
+    rm -f "$C/d1/run/supervise.pid"
+    sed -i 's/^YGG_UPSTREAM_API_KEY=.*/YGG_UPSTREAM_API_KEY=sk-changed-for-restart/' "$C/d1/brain.env"
+    BLOG_BEFORE=$(wc -c <"$C/d1/log/brain.log" 2>/dev/null || echo 0)
+    RPU_MODEL_FILE='' YGG_MAX_TOKENS=999 run new "$C/d1" >"$C/t3.log" 2>&1; rc=$?
+    sleep 6   # the fresh brain's data-folder guard fires ~5 s after a spawn, once the old one lost the port
+    live_sups() { for d in /proc/[0-9]*; do   # leaders only, zombies never — same rule as root.sh's sup_pids
+      [ -r "$d/cmdline" ] && [ -r "$d/status" ] || continue
+      grep -aq "$C/d1/bin/supervise" "$d/cmdline" 2>/dev/null || continue
+      pp=$(awk '/^PPid:/{print $2}' "$d/status" 2>/dev/null)
+      grep -aq "$C/d1/bin/supervise" "/proc/$pp/cmdline" 2>/dev/null && continue
+      grep -q '^State:[[:space:]]*Z' "$d/status" 2>/dev/null || echo "${d#/proc/}"
+    done; }
+    NSUP=$(live_sups | wc -l)
+    BRAIN_PID=$(for d in /proc/[0-9]*; do
+      [ -r "$d/cmdline" ] && [ -r "$d/status" ] || continue
+      tr '\0' ' ' <"$d/cmdline" 2>/dev/null | grep -q "$C/d1/bin/yggdrasil" || continue
+      grep -q '^State:[[:space:]]*Z' "$d/status" 2>/dev/null || echo "${d#/proc/}"; done | head -1)
+    if [ $rc = 0 ] && [ "$NSUP" = 1 ] &&
+       ! tail -c +"$((BLOG_BEFORE + 1))" "$C/d1/log/brain.log" 2>/dev/null | grep -q 'another brain holds the data folder' &&
+       [ -n "$BRAIN_PID" ] && tr '\0' '\n' <"/proc/$BRAIN_PID/environ" 2>/dev/null | grep -qx 'YGG_UPSTREAM_API_KEY=sk-changed-for-restart'; then
+      ok "h3k: lost pidfile + changed brain.env restarts ONE supervisor and the RUNNING brain carries the new key (brain pid $BRAIN_PID, sups $NSUP)"
+    else
+      KEYENV=0; [ -n "$BRAIN_PID" ] && KEYENV=$(tr '\0' '\n' <"/proc/$BRAIN_PID/environ" 2>/dev/null | grep -c 'sk-changed-for-restart')
+      bad "h3k lost-pidfile restart: rc=$rc sups=$NSUP brain=${BRAIN_PID:-none} key_in_env=$KEYENV log=$(grep 'supervisor' "$C/t3.log" | tail -1 | tr -d '\r')"
+    fi
+    grep -q 'sup-stop' "$C/d1/bin/stop" && grep -q 'sup-start' "$C/d1/bin/start" && grep -q 'sup-pids' "$C/d1/bin/sup-stop" &&
+      ok "generated start/stop find the supervisor by /proc scan (sup-pids), not by the pidfile alone" ||
+      bad "generated start/stop still rely on the pidfile alone: stop=$(grep -c 'sup-stop' "$C/d1/bin/stop") start=$(grep -c 'sup-start' "$C/d1/bin/start") supstop=$(grep -c 'sup-pids' "$C/d1/bin/sup-stop" 2>/dev/null)"
     ;;
   u)
     # break #10b, --update re-exec: v1.1.1 root.sh (keyless install) -> new root.sh under a pty, plus `curl | bash -s -- --update`
