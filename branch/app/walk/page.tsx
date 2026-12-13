@@ -41,7 +41,8 @@ export default function WalkPage() {
         >
           <h2>first-time setup</h2>
           <p className="dim small">
-            Walk the tree, then set this trunk&apos;s admin user &amp; password. The box console mints
+            Set this trunk&apos;s admin user &amp; password first — the walk comes later.
+            The box console mints
             the claim link (POST /api/t/claim/mint) — the link opens <code>/claim#t=…</code>, where the
             admin account and the authenticator are set. A link lasts 10 minutes; each new one replaces
             the last.
