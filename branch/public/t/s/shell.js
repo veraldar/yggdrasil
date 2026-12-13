@@ -35,11 +35,11 @@ const post = (path, body) => call('POST', path, body || {});
 async function authed(method, path, body) {
   let r = await call(method, path, body);
   if (r.status === 401 && r.data && r.data.reauth === 'refresh') {
-    const f = await post('/t/auth/refresh');
+    const f = await post(API.refresh);
     if (f.status === 200) r = await call(method, path, body);
   }
   if (r.status === 401) {
-    location.replace('/login?next=' + encodeURIComponent(location.pathname));
+    location.replace(API.loginPage + '?next=' + encodeURIComponent(location.pathname));
     return null;
   }
   return r;
@@ -56,6 +56,51 @@ function fmtWait(s) {
   s = Math.max(0, Math.round(s));
   return s >= 60 ? Math.floor(s / 60) + ' min ' + (s % 60 ? (s % 60) + ' s' : '') : s + ' s';
 }
+
+// The endpoints the pages call. The trunk's own paths are the defaults; an install that serves the
+// same face from different routes overrides them before this file loads (ap: /t/s/ap-config.js —
+// the same code, separate instances; owner 12-13).
+const API = Object.assign(
+  {
+    me: '/t/me',
+    state: '/t/state',
+    account: '/t/account',
+    devices: '/t/devices',
+    device: '/t/devices/',
+    roots: '/t/roots',
+    root: '/t/roots/',
+    kill: '/t/kill',
+    unclaim: '/t/unclaim',
+    stepUp: '/t/auth/step-up',
+    refresh: '/t/auth/refresh',
+    logout: '/t/auth/logout',
+    obsUi: '/t/obs/ui',
+    passkeyBegin: '/t/auth/passkey/begin',
+    passkeyFinish: '/t/auth/passkey/finish',
+    pkAccountBegin: '/t/account/passkeys/begin',
+    pkAccountFinish: '/t/account/passkeys/finish',
+    claimTicket: '/t/claim/ticket',
+    claimTotp: '/t/claim/totp',
+    oauth: '/t/auth/oauth/',
+    claimApprove: '/t/claim/approve',
+    claimRefuse: '/t/claim/refuse',
+    signup: '/t/auth/signup',
+    totpConfirm: '/t/auth/totp/confirm',
+    mfaOptions: '/t/auth/mfa/options',
+    login: '/t/auth/login',
+    mfa: '/t/auth/mfa',
+    loginPage: '/login',
+    acctTotpReset: '/t/account/totp/reset',
+    acctTotpConfirm: '/t/account/totp/confirm',
+    recovery: '/t/account/recovery/regenerate',
+    password: '/t/account/password',
+    pairQr: '/t/pair/qr/',
+    pairQrNew: '/t/pair/qr',
+    pairRedeem: '/t/pair/redeem',
+    audit: '/t/audit?',
+  },
+  (typeof window !== 'undefined' && window.ozApiPaths) || {}
+);
 
 function mmss(s) {
   s = Math.max(0, Math.floor(s));
@@ -229,19 +274,19 @@ const PK_CANCELLED = { status: 0, data: { error: 'the passkey prompt was closed 
 function uiBeacon(ev, intent, e) {
   try {
     const body = JSON.stringify({ ev, intent: String(intent || ''), name: String((e && e.name) || (e === null ? 'null' : '')), page: location.pathname });
-    fetch('/t/obs/ui', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body, keepalive: true }).catch(() => {});
+    fetch(API.obsUi, { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body, keepalive: true }).catch(() => {});
   } catch (_) { /* never in the way */ }
 }
 
 // A passkey assertion for `intent` (login | step-up | mfa); `via` is call or authed.
 async function passkeyUse(intent, extra, via) {
   via = via || call;
-  const b = await via('POST', '/t/auth/passkey/begin', Object.assign({ intent }, extra || {}));
+  const b = await via('POST', API.passkeyBegin, Object.assign({ intent }, extra || {}));
   if (!b || b.status !== 200) return b;
   let cred;
   try { cred = await navigator.credentials.get(pkGetOptions(b.data.options)); } catch (e) { uiBeacon('passkey.get_error', intent, e); return PK_CANCELLED; }
   if (!cred) { uiBeacon('passkey.get_error', intent, null); return PK_CANCELLED; }
-  return via('POST', '/t/auth/passkey/finish', Object.assign({ intent, challenge: b.data.challenge, credential: pkAuthJson(cred) }, extra || {}));
+  return via('POST', API.passkeyFinish, Object.assign({ intent, challenge: b.data.challenge, credential: pkAuthJson(cred) }, extra || {}));
 }
 
 // Make a passkey: `begin` → the browser's prompt → `finish`. `via` is call or authed; `extra` rides on both bodies.
@@ -255,7 +300,7 @@ async function passkeyCreate(via, beginPath, finishPath, extra) {
 }
 
 // Enrol a passkey on this (admin, fresh) device.
-const passkeyAdd = (name) => passkeyCreate(authed, '/t/account/passkeys/begin', '/t/account/passkeys/finish', { name });
+const passkeyAdd = (name) => passkeyCreate(authed, API.pkAccountBegin, API.pkAccountFinish, { name });
 
 // ---- /claim ------------------------------------------------------------------------------
 
@@ -295,7 +340,7 @@ async function claimPage() {
     return true;
   };
   if (!ticket) { only('c-wait'); return; }
-  const info = await post('/t/claim/ticket', { ticket });
+  const info = await post(API.claimTicket, { ticket });
   if (info.status === 410) { location.replace('/claim'); return; }
   if (dead(info)) return;
   if (info.status !== 200) {
@@ -327,7 +372,7 @@ async function claimPage() {
     $('c-left').textContent = 'link valid ' + mmss(left);
     left -= 1;
     // its 10 minutes are over: ask once, and show what the trunk says (expired — or replaced meanwhile)
-    if (left < -1 && !ended && !$('c-approve').hidden) { ended = true; dead(await post('/t/claim/ticket', { ticket })); }
+    if (left < -1 && !ended && !$('c-approve').hidden) { ended = true; dead(await post(API.claimTicket, { ticket })); }
   };
   tick();
   setInterval(tick, 1000);
@@ -341,7 +386,7 @@ async function claimPage() {
   };
   // back from the provider: the admin exists (no password); enrol the authenticator — mandatory
   const toTotp = async () => {
-    const r = await post('/t/claim/totp', { ticket });
+    const r = await post(API.claimTotp, { ticket });
     if (dead(r)) return;
     if (r.status !== 200) { toSignup(); say($('c-signup-err'), errText(r), 'err'); return; }
     putSvg($('c-qr'), r.data.qr_svg);
@@ -354,7 +399,7 @@ async function claimPage() {
   oauthButtons($('c-oauth'), d.providers, 'OAuth', async (p, btn) => {
     busy(btn, true);
     say($('c-signup-err'), '');
-    const r = await post('/t/auth/oauth/' + encodeURIComponent(p.id) + '/start', { intent: 'claim', ticket });
+    const r = await post(API.oauth + encodeURIComponent(p.id) + '/start', { intent: 'claim', ticket });
     if (r.status === 200 && r.data.url) { location.assign(r.data.url); return; }
     busy(btn, false);
     if (dead(r)) return;
@@ -366,12 +411,12 @@ async function claimPage() {
 
   $('c-approve-btn').addEventListener('click', async () => {
     busy($('c-approve-btn'), true);
-    const r = await post('/t/claim/approve', { ticket });
+    const r = await post(API.claimApprove, { ticket });
     busy($('c-approve-btn'), false);
     if (r.status === 200) toSignup(); else if (!dead(r)) say($('c-approve-err'), errText(r), 'err');
   });
   $('c-refuse-btn').addEventListener('click', async () => {
-    const r = await post('/t/claim/refuse', { ticket });
+    const r = await post(API.claimRefuse, { ticket });
     if (r.status === 200) {
       history.replaceState(null, '', '/claim');
       only('c-wait');
@@ -384,7 +429,7 @@ async function claimPage() {
     ev.preventDefault();
     busy($('c-signup-btn'), true);
     say($('c-signup-err'), '');
-    const r = await post('/t/auth/signup', { ticket, email: $('c-email').value, password: $('c-password').value });
+    const r = await post(API.signup, { ticket, email: $('c-email').value, password: $('c-password').value });
     busy($('c-signup-btn'), false);
     if (dead(r)) return;
     if (r.status !== 200) { say($('c-signup-err'), errText(r), 'err'); return; }
@@ -399,7 +444,7 @@ async function claimPage() {
   $('c-totp-form').addEventListener('submit', async (ev) => {
     ev.preventDefault();
     busy($('c-totp-btn'), true);
-    const r = await post('/t/auth/totp/confirm', { ticket, code: digitsOnly($('c-code').value) });
+    const r = await post(API.totpConfirm, { ticket, code: digitsOnly($('c-code').value) });
     busy($('c-totp-btn'), false);
     if (dead(r)) return;
     if (r.status !== 200) { say($('c-totp-err'), errText(r), 'err'); return; }
@@ -425,7 +470,7 @@ async function loginPage() {
   // a page sent here by an expired (or moved) access token: the refresh cookie (path /t/auth)
   // may still be good — try it once, quietly, before asking for the password
   if (!oauthTicket && !recoverTicket) {
-    const f = await post('/t/auth/refresh');
+    const f = await post(API.refresh);
     if (f.status === 200) { location.replace(nextPath()); return; }
   }
   if (new URLSearchParams(location.search).get('killed') === '1') {
@@ -468,7 +513,7 @@ async function loginPage() {
     $('l-btn').textContent = 'Confirm →';
     setMode('totp');
   };
-  const st = await call('GET', '/t/state');
+  const st = await call('GET', API.state);
   const methods = st.status === 200 ? st.data.methods : undefined;
   const wantPassword = hasMethod(methods, 'password');
   if (!wantPassword && !oauthTicket) {
@@ -481,12 +526,12 @@ async function loginPage() {
   if (st.status === 200) {
     oauthButtons($('l-oauth'), st.data.providers, 'same account', (p) => {
       const n = nextPath();
-      location.assign('/t/auth/oauth/' + encodeURIComponent(p.id) + '/start?intent=login' + (n !== '/' ? '&next=' + encodeURIComponent(n) : ''));
+      location.assign(API.oauth + encodeURIComponent(p.id) + '/start?intent=login' + (n !== '/' ? '&next=' + encodeURIComponent(n) : ''));
     });
   }
   if (oauthErr) say($('l-err'), 'that sign-in was not accepted', 'err');
   if (oauthTicket) {
-    const o = await post('/t/auth/mfa/options', { mfa_ticket: oauthTicket });
+    const o = await post(API.mfaOptions, { mfa_ticket: oauthTicket });
     if (o.status === 200) {
       ticket = oauthTicket;
       const p = ((st.data && st.data.providers) || []).find((x) => x.id === o.data.via);
@@ -510,7 +555,7 @@ async function loginPage() {
     busy($('l-btn'), true);
     try {
       if (!ticket) {
-        const r = await post('/t/auth/login', { email: $('l-email').value, password: $('l-password').value });
+        const r = await post(API.login, { email: $('l-email').value, password: $('l-password').value });
         if (r.status !== 200) { say($('l-err'), errText(r), 'err'); return; }
         ticket = r.data.mfa_ticket;
         if (!r.data.enroll && !(r.data.mfa || []).includes('totp')) {
@@ -535,7 +580,7 @@ async function loginPage() {
       if (mode === 'none') { say($('l-err'), 'use a recovery code', 'err'); return; }
       if (mode === 'totp' && code.length !== 6) { say($('l-err'), 'enter the 6-digit code from your authenticator', 'err'); $('l-code').focus(); return; }
       if (mode === 'recovery' && !rec) { say($('l-err'), 'enter one of your recovery codes', 'err'); return; }
-      const m = await post('/t/auth/mfa', mode === 'totp' ? { mfa_ticket: ticket, totp: code } : { mfa_ticket: ticket, recovery: rec });
+      const m = await post(API.mfa, mode === 'totp' ? { mfa_ticket: ticket, totp: code } : { mfa_ticket: ticket, recovery: rec });
       if (m.status === 200) { finish(m); return; }
       if (m.data && m.data.why === 'ticket') ticket = '';
       say($('l-err'), errText(m), 'err');
@@ -545,7 +590,7 @@ async function loginPage() {
   });
   $('l-enroll-form').addEventListener('submit', async (ev) => {
     ev.preventDefault();
-    const m = await post('/t/auth/mfa', { mfa_ticket: ticket, totp: digitsOnly($('l-enroll-code').value) });
+    const m = await post(API.mfa, { mfa_ticket: ticket, totp: digitsOnly($('l-enroll-code').value) });
     if (m.status === 200) finish(m); else say($('l-enroll-err'), errText(m), 'err');
   });
   if (oauthTicket) ($('l-enroll').hidden ? $('l-code') : $('l-enroll-code')).focus(); else if (wantPassword && !recoverTicket) $('l-email').focus();
@@ -559,7 +604,7 @@ async function accountPage() {
   let recLeft = null;
   try { recLeft = sessionStorage.getItem('recovery_left'); sessionStorage.removeItem('recovery_left'); } catch (e) { /* no storage */ }
   const load = async () => {
-    const r = await authed('GET', '/t/account');
+    const r = await authed('GET', API.account);
     if (!r) return null;
     const a = r.data;
     $('a-email').textContent = ownerLabel(a.account);
@@ -606,7 +651,7 @@ async function accountPage() {
     ev.preventDefault();
     const v = $('a-stepup-code').value.trim();
     const body = /^\d[\d ]*$/.test(v) ? { totp: digitsOnly(v) } : { recovery: v };
-    const r = await authed('POST', '/t/auth/step-up', body);
+    const r = await authed('POST', API.stepUp, body);
     if (!r) return;
     if (r.status !== 200) { say($('a-stepup-err'), errText(r), 'err'); return; }
     await stepped();
@@ -621,7 +666,7 @@ async function accountPage() {
 
   const msg2 = $('a-2fa-msg');
   const resetTotp = async () => {
-    const r = await guarded(() => authed('POST', '/t/account/totp/reset'), resetTotp);
+    const r = await guarded(() => authed('POST', API.acctTotpReset), resetTotp);
     if (!r) return r;
     if (r.status !== 200) { say(msg2, errText(r), 'err'); return r; }
     putSvg($('a-qr'), r.data.qr_svg);
@@ -634,7 +679,7 @@ async function accountPage() {
   };
   $('a-totp-reset').addEventListener('click', () => { pending = null; resetTotp(); });
   const confirmTotp = async () => {
-    const r = await guarded(() => authed('POST', '/t/account/totp/confirm', { code: digitsOnly($('a-totp-code').value) }), confirmTotp);
+    const r = await guarded(() => authed('POST', API.acctTotpConfirm, { code: digitsOnly($('a-totp-code').value) }), confirmTotp);
     if (!r) return;
     if (r.status === 200) {
       show($('a-totp-box'), false);
@@ -646,7 +691,7 @@ async function accountPage() {
   };
   $('a-totp-form').addEventListener('submit', (ev) => { ev.preventDefault(); confirmTotp(); });
   const newCodes = async () => {
-    const r = await guarded(() => authed('POST', '/t/account/recovery/regenerate'), newCodes);
+    const r = await guarded(() => authed('POST', API.recovery), newCodes);
     if (!r) return r;
     if (r.status !== 200) { say(msg2, errText(r), 'err'); return r; }
     putCodes($('a-codes-grid'), r.data.recovery_codes);
@@ -658,7 +703,7 @@ async function accountPage() {
   $('a-recovery-new').addEventListener('click', () => newCodes());
   const changePw = async () => {
     const body = { current: $('a-pw-current').value, new: $('a-pw-new').value };
-    const r = await guarded(() => authed('POST', '/t/account/password', body), changePw);
+    const r = await guarded(() => authed('POST', API.password, body), changePw);
     if (!r) return;
     if (r.status === 200) {
       $('a-pw-current').value = '';
@@ -670,7 +715,7 @@ async function accountPage() {
   };
   $('a-pw-form').addEventListener('submit', (ev) => { ev.preventDefault(); changePw(); });
   $('a-logout').addEventListener('click', async () => {
-    await post('/t/auth/logout');
+    await post(API.logout);
     location.replace('/login');
   });
   await load();
@@ -679,7 +724,7 @@ async function accountPage() {
 // ---- / (signed in, no root yet) and /offline -------------------------------------------------
 
 async function whoami() {
-  const r = await authed('GET', '/t/me');
+  const r = await authed('GET', API.me);
   if (r && r.status === 200) {
     const e = $('e-email') || $('o-email') || $('d-email') || $('a-email');
     if (e) e.textContent = ownerLabel(r.data.account);
@@ -691,7 +736,7 @@ async function whoami() {
 async function emptyPage() {
   whoami();
   const poll = async () => {
-    const r = await call('GET', '/t/state');
+    const r = await call('GET', API.state);
     if (r.status === 200 && r.data.has_roots) {
       $('e-roots').textContent = 'roots 1';
       $('e-listen').textContent = 'connected ✓';
@@ -801,7 +846,7 @@ async function devicesPage() {
   const proofBody = (v) => (/^[\d ]+$/.test(v) && v.replace(/\D/g, '').length >= 6 ? { totp: v.replace(/\D/g, '') } : { recovery: v });
   const stepUp = async (ev) => {
     if (ev) ev.preventDefault();
-    const r = await authed('POST', '/t/auth/step-up', proofBody($('d-stepup-code').value.trim()));
+    const r = await authed('POST', API.stepUp, proofBody($('d-stepup-code').value.trim()));
     if (!r) return;
     if (r.status !== 200) { say($('d-stepup-err'), errText(r), 'err'); return; }
     await stepped();
@@ -820,7 +865,7 @@ async function devicesPage() {
   const isAdmin = () => !!(me && me.device && me.device.role === 'admin');
 
   async function load() {
-    const r = await authed('GET', '/t/devices');
+    const r = await authed('GET', API.devices);
     if (!r) return;
     const d = r.data;
     me = { device: { id: d.self_id, role: d.role, fresh: d.fresh } };
@@ -828,7 +873,7 @@ async function devicesPage() {
     if (mi) me.device = Object.assign(me.device, mi);
     const activeDevs = (d.devices || []).filter((x) => !x.revoked_at);
     devs = activeDevs;
-    const ar = await authed('GET', '/t/account');
+    const ar = await authed('GET', API.account);
     if (ar && ar.status === 200) {
       acct = ar.data;
       $('d-email').textContent = ownerLabel(acct.account);
@@ -846,7 +891,7 @@ async function devicesPage() {
       list.appendChild(deviceRow(dev));
     }
     // roots (from WIRE's /t/roots): the list for everyone who may read it; buttons for admins
-    const rr = await authed('GET', '/t/roots');
+    const rr = await authed('GET', API.roots);
     if (rr && rr.status === 200 && Array.isArray(rr.data)) {
       roots = rr.data;
       show($('d-roots-blk'), true);
@@ -909,7 +954,7 @@ async function devicesPage() {
       save.addEventListener('click', async () => {
         const name = inp.value.trim();
         if (!name || name === dev.name) return;
-        const r = await authed('PATCH', '/t/devices/' + encodeURIComponent(dev.id), { name });
+        const r = await authed('PATCH', API.device + encodeURIComponent(dev.id), { name });
         if (!r) return;
         if (r.status !== 200) { say2(errText(r), 'err'); return; }
         await load();
@@ -924,7 +969,7 @@ async function devicesPage() {
         roleBtn.addEventListener('click', async () => {
           const target = dev.role === 'admin' ? 'member' : 'admin';
           const doRole = async () => {
-            const r = await guarded(() => authed('PATCH', '/t/devices/' + encodeURIComponent(dev.id), { role: target }), doRole);
+            const r = await guarded(() => authed('PATCH', API.device + encodeURIComponent(dev.id), { role: target }), doRole);
             if (!r) return;
             if (r.status === 200) { await load(); return; }
             if (r.status === 403 && r.data && (r.data.why === '2fa-on-device' || r.data.why === 'no-2fa-on-device')) {
@@ -951,10 +996,10 @@ async function devicesPage() {
         rm.textContent = 'Remove';
         rm.addEventListener('click', () => {
           const doRemove = async () => {
-            const r = await guarded(() => authed('DELETE', '/t/devices/' + encodeURIComponent(dev.id), {}), doRemove);
+            const r = await guarded(() => authed('DELETE', API.device + encodeURIComponent(dev.id), {}), doRemove);
             if (!r) return;
             if (r.status === 200) {
-              if (you) { location.replace('/login'); return; }
+              if (you) { location.replace(API.loginPage); return; }
               row.remove();
               devs = devs.filter((x) => x.id !== dev.id);
               $('d-count').textContent = devs.length ? String(devs.length) : '';
@@ -977,9 +1022,9 @@ async function devicesPage() {
         rm.type = 'button';
         rm.textContent = 'Sign out';
         rm.addEventListener('click', () => ask('sign out ' + dev.name + '?', 'This device signs out.', async () => {
-          const r = await authed('DELETE', '/t/devices/' + encodeURIComponent(dev.id), {});
+          const r = await authed('DELETE', API.device + encodeURIComponent(dev.id), {});
           if (!r) return;
-          if (r.status === 200) { location.replace('/login'); return; }
+          if (r.status === 200) { location.replace(API.loginPage); return; }
           say2(errText(r), 'err');
         }));
         acts.append(rm);
@@ -1032,7 +1077,7 @@ async function devicesPage() {
       rm.textContent = 'Remove';
       rm.addEventListener('click', () => {
         const doRemoveRoot = async () => {
-          const r = await guarded(() => authed('DELETE', '/t/roots/' + encodeURIComponent(rt.id), {}), doRemoveRoot);
+          const r = await guarded(() => authed('DELETE', API.root + encodeURIComponent(rt.id), {}), doRemoveRoot);
           if (!r) return;
           if (r.status === 200) {
             row.remove();
@@ -1075,7 +1120,7 @@ async function devicesPage() {
     const doSave = async () => {
       const name = inp.value.trim();
       if (!name || name === rt.name) { wrap.replaceWith(nameEl); return; }
-      const r = await authed('PATCH', '/t/roots/' + encodeURIComponent(rt.id), { name });
+      const r = await authed('PATCH', API.root + encodeURIComponent(rt.id), { name });
       if (!r) return;
       if (r.status !== 200) { say2(errText(r), 'err'); return; }
       await load();
@@ -1095,13 +1140,13 @@ async function devicesPage() {
     busy($('d-kill-yes'), true);
     try {
       const lockdown = $('d-kill-lockdown').checked;
-      const r = await authed('POST', '/t/kill', { lockdown });
+      const r = await authed('POST', API.kill, { lockdown });
       if (!r) return;
       if (r.status === 200) {
         show($('d-kill-sheet'), false);
         $('d-list').textContent = '';
         $('d-count').textContent = '';
-        location.replace('/login?killed=1');
+        location.replace(API.loginPage + '?killed=1');
         return;
       }
       show($('d-kill-sheet'), false);
@@ -1142,10 +1187,10 @@ async function devicesPage() {
       // the step-up first: the trunk wants it within the last 120 s
       const v = $('d-uc-code').value.trim();
       if (!v) { say($('d-uc-err'), 'enter a code from your authenticator or a recovery code', 'err'); return; }
-      const r = await authed('POST', '/t/auth/step-up', proofBody(v));
+      const r = await authed('POST', API.stepUp, proofBody(v));
       if (!r) return;
       if (r.status !== 200) { say($('d-uc-err'), errText(r, 'that confirmation was not accepted'), 'err'); return; }
-      const u = await authed('POST', '/t/unclaim', { confirm: $('d-uc-name').value.trim() });
+      const u = await authed('POST', API.unclaim, { confirm: $('d-uc-name').value.trim() });
       if (!u) return;
       if (u.status === 200) { location.replace(u.data.next || '/claim'); return; }
       if (u.status === 403 && u.data && u.data.step_up) { say($('d-uc-err'), 'that confirmation is older than 2 minutes — confirm again', 'err'); return; }
@@ -1190,14 +1235,14 @@ async function pairPage() {
   };
   $('p-stepup-form').addEventListener('submit', async (ev) => {
     ev.preventDefault();
-    const r = await authed('POST', '/t/auth/step-up', proofBody($('p-stepup-code').value.trim()));
+    const r = await authed('POST', API.stepUp, proofBody($('p-stepup-code').value.trim()));
     if (!r) return;
     if (r.status !== 200) { say($('p-stepup-err'), errText(r), 'err'); return; }
     await afterStepUp();
   });
   const tick = async () => {
     if (!id || closed) return;
-    const r = await authed('GET', '/t/pair/qr/' + encodeURIComponent(id));
+    const r = await authed('GET', API.pairQr + encodeURIComponent(id));
     if (!r) return;
     if (r.status === 200 && r.data.expires_in !== undefined && r.data.status === 'waiting') {
       $('p-qr-count').textContent = 'expires in ' + mmss(r.data.expires_in);
@@ -1225,8 +1270,8 @@ async function pairPage() {
   };
   const mint = async (regen) => {
     const r = regen && id
-      ? await authed('POST', '/t/pair/qr/' + encodeURIComponent(id) + '/regenerate', {})
-      : await authed('POST', '/t/pair/qr', {});
+      ? await authed('POST', API.pairQr + encodeURIComponent(id) + '/regenerate', {})
+      : await authed('POST', API.pairQrNew, {});
     if (!r) return;
     if (r.status === 403 && r.data && r.data.step_up) {
       show($('p-qr'), false);
@@ -1250,7 +1295,7 @@ async function pairPage() {
     closed = true;
     clearTimer();
     if (id) {
-      await authed('DELETE', '/t/pair/qr/' + encodeURIComponent(id), {});
+      await authed('DELETE', API.pairQr + encodeURIComponent(id), {});
       history.replaceState(null, '', '/pair');
     }
     location.replace('/trunk');
@@ -1314,7 +1359,7 @@ async function auditPage() {
     q.set('limit', '50');
     if (before) q.set('before', String(before));
     if (filter) q.set('action', filter);
-    const r = await authed('GET', '/t/audit?' + q.toString());
+    const r = await authed('GET', API.audit + q.toString());
     if (!r) return;
     if (r.status === 403) { location.replace('/'); return; }
     if (r.status !== 200) return;
@@ -1353,7 +1398,7 @@ async function pairRedeem(tok, door) {
   only('p-qr');
   $('p-qr-img').textContent = '';
   $('p-qr-count').textContent = 'joining…';
-  const r = await post('/t/pair/redeem', { token: tok });
+  const r = await post(API.pairRedeem, { token: tok });
   if (r.status === 200) {
     only('p-joined');
     const devRole = (r.data.device && r.data.device.role) || 'member';
@@ -1374,5 +1419,7 @@ async function pairRedeem(tok, door) {
 }
 
 const pages = { claim: claimPage, login: loginPage, account: accountPage, empty: emptyPage, offline: offlinePage, starting: startingPage, devices: devicesPage, trunk: devicesPage, pair: pairPage, audit: auditPage };
-const run = pages[document.body.dataset.page];
-if (run) run();
+const run = pages[(document.querySelector('[data-page]') || document.body).dataset.page];
+const boot = () => { if (run) run(); };
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+else boot();
