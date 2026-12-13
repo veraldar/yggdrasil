@@ -7,7 +7,7 @@
 #
 #   --target ssh:HOST         the VPS (default ssh:veraldar): `ssh HOST sudo bash`
 #   --target docker:NAME      a rehearsal box: `docker exec -i NAME bash`
-#   --binary FILE             bifrost-net binary to deploy (default trunk/target/release/bifrost-net)
+#   --binary FILE             trunk binary to deploy (default trunk/target/release/trunk)
 #   --installer FILE          optional trunk.sh to run `--update` inside (if absent, swaps binary + restarts)
 #   --check-url URL           health URL checked from the host after restart (default http://10.99.0.2:8080/t/state)
 #   --caddy phase1|phase2|m7-acme   also merge the named Caddy block (trunk/deploy/caddy/caddy-merge.py),
@@ -132,7 +132,7 @@ if [ "${1:-}" = --on-target ]; then shift; on_target "$@"; exit $?; fi
 
 # ════════════════════════════════════════════════════════════════════ at home
 TARGET=ssh:veraldar
-BINARY=$TREE/trunk/target/release/bifrost-net
+BINARY=$TREE/trunk/target/release/trunk
 INSTALLER=''
 CHECK_URL="http://$CT_IP:8080/t/state"
 DO_SNAP=1
