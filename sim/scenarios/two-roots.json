@@ -1,6 +1,7 @@
 {
  "id": "two-roots",
  "title": "Two roots: work placed on the machine that has the data, reports flow home",
+ "brain_env": {"SIM_HARNESS": "1"},
  "persona": "A developer with two machines at home: their main computer and a 'lab machine'. Short messages, doesn't know file paths on the lab machine.",
  "root_name": "home",
  "root_note": "the user's main computer",
