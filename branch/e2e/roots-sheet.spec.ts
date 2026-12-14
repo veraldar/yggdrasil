@@ -42,7 +42,7 @@ async function shot(page: Page, name: string) {
 /** the roots key → the sheet (a tap before the page is live is tried again) */
 async function openSheet(page: Page) {
   await expect(async () => {
-    await page.getByRole('button', { name: 'roots', exact: true }).tap();
+    await page.getByRole('link', { name: 'roots', exact: true }).tap();
     await expect(page.getByTestId('roots-sheet')).toBeVisible({ timeout: 1500 });
   }).toPass({ timeout: 20_000 });
 }
@@ -56,6 +56,58 @@ async function hold(page: Page, el: Locator) {
   await page.waitForTimeout(800);
   await page.mouse.up();
 }
+
+/**
+ * The roots key (the trunk drawing) is a real link, so a desktop browser offers "Copy link
+ * address" and middle-click opens it in a new tab (owner 12-14: it was a script-only button).
+ */
+// @desktop: the config's `desktop` project (full Chromium, a mouse), not the phone
+test.describe('@desktop', () => {
+
+  test('the roots key is a link: href, own context menu, middle-click → new tab, click → roots', async ({
+    page,
+    context,
+  }) => {
+    const base = new URL(test.info().project.use.baseURL || 'http://127.0.0.1:18520');
+    await context.addCookies([
+      { name: 'bifrost_device', value: TOKEN, domain: base.hostname, path: '/', httpOnly: true },
+    ]);
+    // home's screen and another computer's screen share the header
+    for (const path of ['/home', '/roots/lab']) {
+      await page.goto(path);
+      const key = page.getByRole('link', { name: 'roots', exact: true });
+      await expect(key, path).toBeVisible({ timeout: 20_000 });
+      await expect(key, path).toHaveAttribute('href', '/roots');
+      await expect(key, path).toHaveAttribute('data-testid', 'roots-key');
+      // nothing swallows the right-click: the browser's own menu (Copy link address) opens
+      expect(
+        await key.evaluate((el) =>
+          el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+        ),
+        path
+      ).toBe(true);
+    }
+
+    const key = page.getByTestId('roots-key');
+    const [tab] = await Promise.all([
+      context.waitForEvent('page'),
+      key.click({ button: 'middle' }),
+    ]);
+    await expect(tab).toHaveURL(/\/roots$/);
+    await expect(tab.getByTestId('roots-sheet')).toBeVisible({ timeout: 20_000 });
+    await tab.close();
+    expect(new URL(page.url()).pathname).toBe('/roots/lab');
+
+    // a plain click stays in this tab, without a full load
+    await page.evaluate(() => ((window as unknown as { stayed: boolean }).stayed = true));
+    await key.click();
+    await expect(page.getByTestId('roots-sheet')).toBeVisible({ timeout: 20_000 });
+    expect(new URL(page.url()).pathname).toBe('/roots');
+    expect(await page.evaluate(() => (window as unknown as { stayed?: boolean }).stayed)).toBe(
+      true
+    );
+  });
+});
 
 test('roots sheet → a computer\'s page: its settings, theme saved on lab, sessions, MAIN, hold → remove', async ({
   page,
@@ -244,7 +296,8 @@ test('roots sheet → a computer\'s page: its settings, theme saved on lab, sess
       await page.goto('/home');
       await openSheet(page);
       await expect(page.getByTestId('root-row')).toHaveCount(1);
-    }  });
+    }
+  });
 
   await test.step('pending joins show in the roots sheet with code & countdown and can be refused', async () => {
     if (TRUNK) {

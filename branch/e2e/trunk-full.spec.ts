@@ -271,7 +271,7 @@ async function send(page: Page, text: string) {
 /** the roots key → the sheet (a tap before the page is live is tried again) */
 async function openSheet(page: Page) {
   await expect(async () => {
-    await page.getByRole('button', { name: 'roots', exact: true }).tap();
+    await page.getByRole('link', { name: 'roots', exact: true }).tap();
     await expect(page.getByTestId('roots-sheet')).toBeVisible({ timeout: 1500 });
   }).toPass({ timeout: 20_000 });
 }

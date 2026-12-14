@@ -24,7 +24,7 @@ const settled = (page: Page) => page.waitForResponse((r) => new URL(r.url()).pat
 
 async function openSheet(page: Page) {
   await expect(async () => {
-    await page.getByRole('button', { name: 'roots', exact: true }).tap();
+    await page.getByRole('link', { name: 'roots', exact: true }).tap();
     await expect(page.getByTestId('roots-sheet')).toBeVisible({ timeout: 1500 });
   }).toPass({ timeout: 20_000 });
 }
