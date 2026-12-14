@@ -642,7 +642,9 @@ fn kill_round(round: usize) -> (u128, u128, u128) {
     let dir = tmpdir(&format!("kill-x5-{round}"));
     let live = Arc::new(AtomicUsize::new(0));
     let a = root_with_app(&t, &dir, "rt_a", "a", "10.66.0.1", true, sse_app(live.clone()));
-    wait_for("root linked", Duration::from_secs(10), || t.hub.online("rt_a"));
+    // both ends: the trunk lists the link before the root's writer is in place, and a register
+    // sent in that gap goes nowhere (1 run in 5 alone, 12-14: "timed out waiting for the ufrag")
+    wait_for("root linked", Duration::from_secs(10), || t.hub.online("rt_a") && a.link.is_up());
     // a raw stream no device owns (LiveKit's ICE-TCP by registered ufrag)
     let uf = format!("ufragK{round}xx");
     // (setup, not what this test measures: the 500 ms ack bound is trunk_two_roots_…'s; under the
