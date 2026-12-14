@@ -99,6 +99,12 @@ test('history touch: swipe with drift works through the real touch pipeline', as
 
   await page.goto(`/session/${NAME}?id=${sessionId}`);
   await expect(page.locator('[data-mi="1"]')).toBeVisible();
+  // raw touch events land on the server-rendered message until React has hydrated it: wait for the handlers
+  await page.waitForFunction(
+    () => Object.keys(document.querySelector('[data-mi="1"]')!).some((k) => k.startsWith('__reactProps')),
+    undefined,
+    { timeout: 30_000 }
+  );
 
   // swipe RIGHT on the newest message → the past one opens
   await swipeTouch(page, cdp, '[data-mi="1"]', 140);
