@@ -46,11 +46,7 @@ type World = { tokenCalls: string[] };
 
 /** the page's world: a no-voice root (every /api/token answers voice-unavailable + the fix,
  *  TOKEN_MS late), a short transcript whose last word is the assistant's, a catch-all */
-async function world(
-  page: Page,
-  keys: Record<string, string>,
-  tokenMs = TOKEN_MS
-): Promise<World> {
+async function world(page: Page, keys: Record<string, string>, tokenMs = TOKEN_MS): Promise<World> {
   const w: World = { tokenCalls: [] };
   const ctx = page.context();
   await ctx.addInitScript((k: Record<string, string>) => {
@@ -194,7 +190,9 @@ test.describe('voice not installed: a voice control shows the install banner at 
     await touch(page, chip, 60);
     for (let i = 0; i < 10; i++) {
       // never the wrong story: voice is missing, not a speech server that stopped answering
-      await expect(page.getByText("the speech server on your computer isn't answering")).toHaveCount(0);
+      await expect(
+        page.getByText("the speech server on your computer isn't answering")
+      ).toHaveCount(0);
       await page.waitForTimeout(100);
     }
     await expectBanner(page, composer(page));
@@ -213,6 +211,9 @@ test.describe('voice not installed: a voice control shows the install banner at 
     await expect(shown.first()).toBeVisible({ timeout: AT_ONCE_MS });
     const note = page.locator('[role=status]:has([data-testid=voice-fix-cmd]:visible)').first();
     await expectBanner(page, note);
+    // and not the walk's "hold the mic while you talk": there is no mic to hold
+    await expect(page.getByText('hold the mic while you talk')).toHaveCount(0);
+    await page.screenshot({ path: 'test-results/mic-banner/walk-tap-360.png' });
     await expectCopies(page, note);
   });
 
@@ -225,9 +226,9 @@ test.describe('voice not installed: a voice control shows the install banner at 
     await expectBanner(page, note, 300);
   });
 
-  for (const [who, keys] of [
-    ['a returning device', RETURNING],
-    ['a device whose first turn is not done', WALKING],
+  for (const [who, keys, shot] of [
+    ['a returning device', RETURNING, 'roots-hold'],
+    ['a device whose first turn is not done', WALKING, 'roots-hold-first'],
   ] as const) {
     test(`roots on the home screen: a hold (${who})`, async ({ page }) => {
       await world(page, keys);
@@ -241,7 +242,7 @@ test.describe('voice not installed: a voice control shows the install banner at 
       await expectBanner(page, roots, 500);
       // the hold stayed on the list: MAIN did not open under the banner
       await expect(page).toHaveURL(/\/omarchy$/);
-      await page.screenshot({ path: 'test-results/mic-banner/roots-hold-360.png' });
+      await page.screenshot({ path: `test-results/mic-banner/${shot}-360.png` });
       await expectCopies(page, roots);
     });
   }
