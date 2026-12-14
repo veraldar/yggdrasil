@@ -136,7 +136,7 @@ make_rel() {
   local id=$1 r=$HUB/releases/$1
   mkdir -p "$r/bin" "$r/app" "$r/librarian" "$r/cc-live" "$r/voice" "$r/scripts"
   install -m 755 "$HERE/hub-switch/stub-bin.py" "$r/bin/yggdrasil"
-  install -m 755 "$HERE/hub-switch/stub-bin.py" "$r/bin/bifrost-net"
+  install -m 755 "$HERE/hub-switch/stub-bin.py" "$r/bin/trunk"  # hub-units.sh runs bin/trunk (the binary was renamed from bifrost-net)
   install -m 755 "$HERE/hub-switch/stub-bin.py" "$r/librarian/librarian.py"
   install -m 755 "$HERE/hub-switch/stub-bin.py" "$r/cc-live/cc_live.py"
   install -m 755 "$HERE/hub-switch/stub-bin.py" "$r/voice/agent.py"
