@@ -9,6 +9,7 @@
 #   r1 release.sh exit 0 on the real path (not a TEST release)       r2 every asset (Linux, macOS, Windows, scripts)
 #   r3 SHA256SUMS signed by the stand-in key, every file matches     r4 the tag: made by release.sh at HEAD, AFTER the
 #   r5 the macOS archive: Mach-O arm64 brain + node, RELEASE           signature, never pushed (origin has none)
+#   r5a the linux-aarch64 archive: ELF aarch64 brain, full bifrost-net (libopus static), node; the app + root.sh
 #   r6 the installers are real-stamped (YGG_RELEASE=VERSION, TEST '') and embed the stand-in key
 #   r7 the Windows installer embeds this release's join.sh byte for byte (7z), so it installs exactly this release
 # Then (printed, not run): the rig against this dist, and the Mac bootstrap check.
@@ -73,7 +74,8 @@ D=$REH/dist/$VERSION
 check r1 "release.sh $VERSION ${MAC[*]} on the real path: exit 0 ($rc), not a TEST release" \
   bash -c "[ $rc = 0 ] && ! grep -q 'TEST release' '$REH/release.log' && grep -q 'is signed (SHA256SUMS.sig' '$REH/release.log'"
 want=(install.sh join.sh root.sh trunk.sh sni-443.py SHA256SUMS SHA256SUMS.sig "yggdrasil-$VERSION-linux-x86_64.tar.gz"
-  "bifrost-net-$VERSION-linux-x86_64" "bifrost-net-root-$VERSION-linux-x86_64" "Veraldar-Setup-$VERSION.exe")
+  "bifrost-net-$VERSION-linux-x86_64" "bifrost-net-root-$VERSION-linux-x86_64" "Veraldar-Setup-$VERSION.exe"
+  "yggdrasil-$VERSION-linux-aarch64.tar.gz")
 [ ${#MAC[@]} = 0 ] || want+=("yggdrasil-$VERSION-macos-aarch64.tar.gz")
 check r2 "every asset is there: ${want[*]}" bash -c "cd '$D' && for f in ${want[*]}; do [ -s \"\$f\" ] || { echo missing \$f; exit 1; }; done"
 check r3 "SHA256SUMS: signed by the stand-in key, every asset listed and matching" \
@@ -91,6 +93,11 @@ if [ ${#MAC[@]} != 0 ]; then
       [ -f \$m/root/install/join.sh ] && [ -f \$m/root/install/rootjoin.py ] && [ -f \$m/trunk/scripts/root-dial.py ] &&
       grep -qx 'yggdrasil $VERSION' \$m/RELEASE && grep -q '^built on macOS' \$m/RELEASE"
 fi
+mkdir -p "$REH/a64" && tar -xzf "$D/yggdrasil-$VERSION-linux-aarch64.tar.gz" -C "$REH/a64" 2>/dev/null
+check r5a "the linux-aarch64 archive: yggdrasil, bifrost-net (full, libopus static), node ELF aarch64; the app and root.sh beside them" \
+  bash -c "a='$REH/a64/yggdrasil-$VERSION'; for b in yggdrasil bifrost-net bifrost-net-root node; do file -b \$a/bin/\$b | grep -q 'ELF 64-bit.*aarch64' || exit 1; done &&
+    ! readelf -d \$a/bin/bifrost-net | grep -q libopus && [ -f \$a/branch/.next/BUILD_ID ] && [ -f \$a/branch/server.mjs ] && [ -f \$a/root/install/root.sh ] &&
+    grep -qx 'yggdrasil $VERSION' \$a/RELEASE && grep -q 'aarch64-unknown-linux-gnu' \$a/RELEASE"
 check r6 "the installers: real-stamped (YGG_RELEASE='$VERSION', YGG_RELEASE_TEST=''), embedding the stand-in key" \
   bash -c "for f in install.sh join.sh root.sh trunk.sh; do grep -qx \"YGG_RELEASE='$VERSION'\" '$D'/\$f && grep -qx \"YGG_RELEASE_TEST=''\" '$D'/\$f &&
     grep -qF '$PUB' '$D'/\$f || exit 1; done"

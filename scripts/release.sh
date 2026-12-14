@@ -3,6 +3,7 @@
 #
 #   scripts/release.sh 0.9.0             build from HEAD (the tree must be clean), stage, sign
 #   scripts/release.sh 0.9.0 --no-build  re-stage + re-sign from the last build of this very HEAD
+#   scripts/release.sh 1.2.0 --no-arm64  skip the linux-aarch64 asset (cross-built in docker)
 #   scripts/release.sh 0.9.1 --mac-host mac   also build the macOS arm64 brain + node ON that Mac (ssh), pull
 #                                        them back, and sign them with the rest (the key never leaves here)
 #
@@ -26,8 +27,11 @@
 #   bifrost-net-VERSION-linux-x86_64        the trunk's binary (trunk.sh on the VPS fetches only this)
 #   bifrost-net-root-VERSION-linux-x86_64   the root build (older join.sh fetch it alone)
 #   sni-443.py                              the :443 router trunk.sh --behind-proxy installs
-#   yggdrasil-VERSION-macos-aarch64.tar.gz  (--mac-host) a joined root on an Apple-silicon Mac: bin/ yggdrasil ·
-#       bifrost-net-root, root/install/, trunk/scripts/root-dial.py, RELEASE, RELEASE-KEY.pub, allowed_signers
+#   yggdrasil-VERSION-macos-aarch64.tar.gz  (--mac-host) a root on an Apple-silicon Mac: the linux-x86_64 layout with
+#       the Mac's own bin/ (yggdrasil · bifrost-net full · bifrost-net-root · node · livekit-server), built ON that Mac
+#   yggdrasil-VERSION-linux-aarch64.tar.gz  a root on a Raspberry Pi / any arm64 Linux (glibc 2.31+): the same layout,
+#       cross-compiled in docker (rust:1-bullseye + gcc-aarch64-linux-gnu), smoke-run under qemu-user; --no-arm64 skips it
+#       (libopus is linked in statically on both: a root needs no libopus0 / Homebrew)
 #   Veraldar-Setup-VERSION.exe              the Windows installer (scripts/build-win.sh; embeds this root.sh)
 #   SHA256SUMS · SHA256SUMS.sig             an OpenSSH signature (ssh-keygen -Y sign -n yggdrasil-release)
 #
@@ -48,13 +52,14 @@ say()  { printf '\033[1m==>\033[0m %s\n' "$*"; }
 die()  { printf '\033[1;31mxx\033[0m  %s\n' "$*" >&2; exit 1; }
 warn() { printf '\033[1;33m!!\033[0m  %s\n' "$*" >&2; }
 
-VERSION='' DIRTY=0 BUILD=1 MAC_HOST=''
+VERSION='' DIRTY=0 BUILD=1 MAC_HOST='' ARM64=1
 while [ $# -gt 0 ]; do
   case $1 in
     --dirty) DIRTY=1 ;;
     --mac-host) [ -n "${2:-}" ] || die "--mac-host needs an ssh host"; MAC_HOST=$2; shift ;;
     --no-build) BUILD=0 ;;
-    -h|--help) sed -n '2,48p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --no-arm64) ARM64=0 ;;
+    -h|--help) sed -n '2,52p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) die "unknown option $1 (see --help)" ;;
     *) VERSION=${1#v} ;;
   esac
@@ -235,22 +240,29 @@ if [ $BUILD = 1 ]; then rm -rf "$MAC"; fi
 # --no-build --mac-host: the Mac part alone, from the same cached sources, when it is not there for this build
 if [ -n "$MAC_HOST" ] && { [ $BUILD = 1 ] || [ "$(cat "$MAC/commit" 2>/dev/null)" != "$(cat "$CACHE/commit")" ]; }; then
   rm -rf "$MAC"
-  say "macOS arm64: yggdrasil + bifrost-net (root build), cargo on $MAC_HOST (~/$MREM)"
+  say "macOS arm64: yggdrasil + bifrost-net (full + root build), cargo on $MAC_HOST (~/$MREM)"
   [ "$(ssh -o BatchMode=yes -o ConnectTimeout=15 "$MAC_HOST" 'uname -sm')" = "Darwin arm64" ] || die "$MAC_HOST: not an Apple-silicon Mac, or ssh does not answer"
   tar -C "$SRC" -cf - root trunk | ssh -o BatchMode=yes "$MAC_HOST" "rm -rf ~/$MREM/src && mkdir -p ~/$MREM/src && tar -xf - -C ~/$MREM/src" ||
     die "could not copy the sources to $MAC_HOST"
   # its own cargo home (the Mac's ~/.cargo registry is left alone); rustup's toolchain is the Mac's own
   ssh -o BatchMode=yes "$MAC_HOST" "set -e; B=\$HOME/$MREM; export $(tr '\n' ' ' <"$CACHE/build-env" 2>/dev/null) PATH=\$HOME/.cargo/bin:/usr/bin:/bin:/usr/sbin:/sbin CARGO_HOME=\$B/cargo-home
     # the Mac's own stale outputs go too (the same trap as the Linux build above: only what this build makes is pulled back)
-    rm -f \$B/target/root/release/yggdrasil \$B/target/trunk-root/release/trunk \$B/target/trunk-root/release/bifrost-net
+    rm -f \$B/target/root/release/yggdrasil \$B/target/trunk-root/release/trunk \$B/target/trunk-root/release/bifrost-net \$B/target/trunk/release/trunk
+    # libopus: Homebrew's static archive is linked IN (a Mac root needs no Homebrew); none there → stop, never a dylib
+    OP=\${YGG_MAC_OPUS_PREFIX:-/opt/homebrew}; [ -f \$OP/lib/libopus.a ] || { echo \"no \$OP/lib/libopus.a on the Mac (brew install opus)\"; exit 1; }
     (cd \$B/src/root && cargo build --release --locked -q --target-dir \$B/target/root)
+    (cd \$B/src/trunk && LIBOPUS_STATIC=1 LIBOPUS_NO_PKG=1 LIBOPUS_LIB_DIR=\$OP cargo build --release --locked -q --target-dir \$B/target/trunk)
     (cd \$B/src/trunk && cargo build --release --locked -q --no-default-features --target-dir \$B/target/trunk-root)
+    ! otool -L \$B/target/trunk/release/trunk | grep -q opus || { echo 'bifrost-net links a libopus dylib'; exit 1; }
+    \$B/target/trunk/release/trunk 2>&1 | grep -q bridge || { echo 'bifrost-net (full) does not run on the Mac'; exit 1; }
+    env -i \$B/target/root/release/yggdrasil --version | grep -q '^yggdrasil ' || { echo 'yggdrasil does not run on the Mac'; exit 1; }
     sw_vers -productVersion >\$B/macos-version; rustc --version >\$B/rustc-version" || die "the macOS build failed on $MAC_HOST"
   mkdir -p "$MAC"
   scp -q -o BatchMode=yes "$MAC_HOST:$MREM/target/root/release/yggdrasil" "$MAC/yggdrasil" &&
     scp -q -o BatchMode=yes "$MAC_HOST:$MREM/target/trunk-root/release/trunk" "$MAC/bifrost-net-root" &&
+    scp -q -o BatchMode=yes "$MAC_HOST:$MREM/target/trunk/release/trunk" "$MAC/bifrost-net" &&
     scp -q -o BatchMode=yes "$MAC_HOST:$MREM/macos-version" "$MAC_HOST:$MREM/rustc-version" "$MAC/" || die "could not pull the macOS binaries back"
-  for b in yggdrasil bifrost-net-root; do
+  for b in yggdrasil bifrost-net bifrost-net-root; do
     case $(file -b "$MAC/$b") in   # "Mach-O 64-bit executable arm64" (macOS) · "Mach-O 64-bit arm64 executable, …" (Linux)
       Mach-O\ 64-bit*arm64*) case $(file -b "$MAC/$b") in *executable*) ;; *) die "macOS $b is not an executable: $(file -b "$MAC/$b")" ;; esac ;;
       *) die "macOS $b is not a Mach-O arm64 executable: $(file -b "$MAC/$b")" ;;
@@ -259,7 +271,49 @@ if [ -n "$MAC_HOST" ] && { [ $BUILD = 1 ] || [ "$(cat "$MAC/commit" 2>/dev/null)
   cat "$CACHE/commit" >"$MAC/commit"
 fi
 MAC_OK=0
-[ -x "$MAC/yggdrasil" ] && [ -x "$MAC/bifrost-net-root" ] && [ "$(cat "$MAC/commit" 2>/dev/null)" = "$(cat "$CACHE/commit")" ] && MAC_OK=1
+[ -x "$MAC/yggdrasil" ] && [ -x "$MAC/bifrost-net" ] && [ -x "$MAC/bifrost-net-root" ] && [ "$(cat "$MAC/commit" 2>/dev/null)" = "$(cat "$CACHE/commit")" ] && MAC_OK=1
+
+# linux aarch64 (Raspberry Pi OS 64-bit, any arm64 Linux with glibc 2.31+): the same three binaries, cross-compiled from
+# the same sources in docker (Debian 11 + gcc-aarch64-linux-gnu: glibc 2.31 headers). libopus: Debian's arm64 static
+# archive, linked in (a Pi needs no libopus0). --no-build reuses them when they were built from this commit.
+A64=$CACHE/linux-aarch64-full A64T=$CACHE/target-bullseye-arm64-full
+A64_IMAGE=ygg-release-build:bullseye-arm64-full
+if [ $BUILD = 1 ]; then rm -rf "$A64"; fi
+if [ $ARM64 = 1 ] && [ "$(cat "$A64/commit" 2>/dev/null)" != "$(cat "$CACHE/commit")" ]; then
+  [ -d "$SRC" ] || die "no sources for the linux-aarch64 build"
+  say "linux aarch64: yggdrasil + bifrost-net (full + root build) — docker rust:1-bullseye + gcc-aarch64-linux-gnu"
+  rm -rf "$A64"; mkdir -p "$A64" "$A64T"
+  printf '%s\n' 'FROM rust:1-bullseye' \
+    'RUN dpkg --add-architecture arm64 && apt-get update -qq && apt-get install -y -qq --no-install-recommends gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libc6-dev-arm64-cross libopus-dev:arm64 cmake >/dev/null && rm -rf /var/lib/apt/lists/* && rustup target add aarch64-unknown-linux-gnu && mkdir -p /opt/opus-a64/lib && cp /usr/lib/aarch64-linux-gnu/libopus.a /opt/opus-a64/lib/' |
+    docker build -q -t "$A64_IMAGE" - >/dev/null || die "could not build the aarch64 cross image"
+  [ -e "$CACHE/build-env" ] || : >"$CACHE/build-env"
+  rm -f "$A64T"/{root,trunk,trunk-root}/aarch64-unknown-linux-gnu/release/{yggdrasil,trunk}
+  docker run --rm -v "$SRC:/src" -v "$CACHE/cargo:/usr/local/cargo/registry" -v "$A64T:/target" -v "$A64:/out" \
+    --env-file "$CACHE/build-env" -e CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
+    -e CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc -e CXX_aarch64_unknown_linux_gnu=aarch64-linux-gnu-g++ \
+    -e AR_aarch64_unknown_linux_gnu=aarch64-linux-gnu-ar \
+    -e LIBOPUS_STATIC=1 -e LIBOPUS_NO_PKG=1 -e LIBOPUS_LIB_DIR=/opt/opus-a64 "$A64_IMAGE" bash -c "
+      set -e; rc=0; t=aarch64-unknown-linux-gnu
+      { (cd /src/root && cargo build --release --locked -q --target \$t --target-dir /target/root) &&
+        (cd /src/trunk && cargo build --release --locked -q --target \$t --target-dir /target/trunk) &&
+        (cd /src/trunk && cargo build --release --locked -q --no-default-features --target \$t --target-dir /target/trunk-root) &&
+        cp /target/root/\$t/release/yggdrasil /out/yggdrasil &&
+        cp /target/trunk/\$t/release/trunk /out/bifrost-net &&
+        cp /target/trunk-root/\$t/release/trunk /out/bifrost-net-root &&
+        aarch64-linux-gnu-strip /out/bifrost-net /out/bifrost-net-root &&
+        rm -rf /out/sysroot && cp -a /usr/aarch64-linux-gnu /out/sysroot && rustc --version >/out/rustc-version; } || rc=\$?
+      chown -R $UIDGID /target /out /usr/local/cargo/registry; exit \$rc" || die "the linux-aarch64 cargo build failed"
+  for b in yggdrasil bifrost-net bifrost-net-root; do
+    case $(file -b "$A64/$b") in
+      ELF\ 64-bit*ARM\ aarch64*) ;;
+      *) die "linux-aarch64 $b is not an ELF aarch64 binary: $(file -b "$A64/$b")" ;;
+    esac
+  done
+  ! readelf -d "$A64/bifrost-net" | grep -q 'libopus' || die "linux-aarch64 bifrost-net links libopus.so (it must be static)"
+  cat "$CACHE/commit" >"$A64/commit"
+fi
+A64_OK=0
+[ $ARM64 = 1 ] && [ -x "$A64/yggdrasil" ] && [ -x "$A64/bifrost-net" ] && [ -x "$A64/bifrost-net-root" ] && [ "$(cat "$A64/commit" 2>/dev/null)" = "$(cat "$CACHE/commit")" ] && A64_OK=1
 
 # node: the newest 24.x (or NODE_VERSION), checked against nodejs.org's SHASUMS256.txt
 NODE_VERSION=${NODE_VERSION:-$(curl -fsSL https://nodejs.org/dist/index.json | python3 -c \
@@ -288,6 +342,28 @@ if [ ! -s "$CACHE/dl/$LTGZ.ok" ]; then
   [ -n "$want" ] && [ "$(sha256sum <"$CACHE/dl/$LTGZ" | cut -c1-64)" = "$want" ] || die "$LTGZ does not match its checksums.txt"
   echo "$want" >"$CACHE/dl/$LTGZ.ok"
 fi
+
+# the same two, for the arm64 platforms (nodejs.org / livekit's own sha256 lists)
+fetch_node() { # PLAT (linux-arm64 | darwin-arm64) → $CACHE/dl/node-$NODE_VERSION-PLAT.tar.xz, sha256-checked
+  local f=node-$NODE_VERSION-$1.tar.xz want
+  [ -s "$CACHE/dl/$f.ok" ] && return 0
+  [ -s "$CACHE/dl/node-SHASUMS256-$NODE_VERSION.txt" ] || curl -fsSL -o "$CACHE/dl/node-SHASUMS256-$NODE_VERSION.txt" "https://nodejs.org/dist/$NODE_VERSION/SHASUMS256.txt"
+  curl -fsSL -o "$CACHE/dl/$f" "https://nodejs.org/dist/$NODE_VERSION/$f" || die "could not download $f"
+  want=$(grep "  $f\$" "$CACHE/dl/node-SHASUMS256-$NODE_VERSION.txt" | cut -c1-64)
+  [ -n "$want" ] && [ "$(sha256sum <"$CACHE/dl/$f" | cut -c1-64)" = "$want" ] || die "$f does not match nodejs.org's SHASUMS256.txt"
+  echo "$want" >"$CACHE/dl/$f.ok"
+}
+fetch_livekit() { # PLAT (linux_arm64 | darwin_arm64) → $CACHE/dl/livekit_V_PLAT.tar.gz, sha256-checked
+  local f=livekit_${LIVEKIT_VERSION}_$1.tar.gz want
+  [ -s "$CACHE/dl/$f.ok" ] && return 0
+  [ -s "$CACHE/dl/livekit-checksums-$LIVEKIT_VERSION.txt" ] || curl -fsSL -o "$CACHE/dl/livekit-checksums-$LIVEKIT_VERSION.txt" "https://github.com/livekit/livekit/releases/download/v$LIVEKIT_VERSION/checksums.txt"
+  curl -fsSL -o "$CACHE/dl/$f" "https://github.com/livekit/livekit/releases/download/v$LIVEKIT_VERSION/$f" || die "could not download $f"
+  want=$(grep " $f\$" "$CACHE/dl/livekit-checksums-$LIVEKIT_VERSION.txt" | cut -c1-64)
+  [ -n "$want" ] && [ "$(sha256sum <"$CACHE/dl/$f" | cut -c1-64)" = "$want" ] || die "$f does not match its checksums.txt"
+  echo "$want" >"$CACHE/dl/$f.ok"
+}
+[ $MAC_OK = 1 ] && { fetch_node darwin-arm64; fetch_livekit darwin_arm64; }
+[ $A64_OK = 1 ] && { fetch_node linux-arm64; fetch_livekit linux_arm64; }
 
 # ------------------------------------------------------------------------------------- the stage
 stamp() { # FILE — this release's version into an installer (YGG_RELEASE='' → YGG_RELEASE='VERSION'); a test release
@@ -361,22 +437,60 @@ for f in root/install/install.sh root/install/join.sh root/install/root.sh trunk
 python3 -c "import ast,sys; ast.parse(open(sys.argv[1]).read())" "$STAGE/root/install/rootjoin.py" || die "rootjoin.py: syntax"
 python3 -c "import ast,sys; ast.parse(open(sys.argv[1]).read())" "$STAGE/root/install/rootjoin-v1.py" || die "rootjoin-v1.py: syntax"
 
-# the macOS stage: what a joined root needs and nothing else (no app, no voice: those live on the home computer)
+# the arm64 stages: the linux-x86_64 stage (app, voice sources, installers, scripts: all portable) with the platform's
+# own bin/ — the same layout, so root.sh installs a Pi or a Mac exactly as it installs a PC
+plat_stage() { # DIR BINS NODEPLAT LKPLAT BUILT-LINE
+  local d=$1 bins=$2 np=$3 lp=$4 built=$5 nd
+  rm -rf "$(dirname "$d")"; mkdir -p "$(dirname "$d")"
+  cp -a "$STAGE" "$d"
+  rm -f "$d/bin/yggdrasil" "$d/bin/bifrost-net" "$d/bin/bifrost-net-root" "$d/bin/node" "$d/bin/node.LICENSE" "$d/bin/livekit-server"
+  install -m 755 "$bins/yggdrasil" "$d/bin/yggdrasil"
+  install -m 755 "$bins/bifrost-net" "$d/bin/bifrost-net"
+  install -m 755 "$bins/bifrost-net-root" "$d/bin/bifrost-net-root"
+  nd=node-$NODE_VERSION-$np
+  tar -xJf "$CACHE/dl/$nd.tar.xz" -C "$TMPDIR" "$nd/bin/node" "$nd/LICENSE"
+  install -m 755 "$TMPDIR/$nd/bin/node" "$d/bin/node"
+  install -m 644 "$TMPDIR/$nd/LICENSE" "$d/bin/node.LICENSE"
+  rm -rf "${TMPDIR:?}/$nd"
+  tar -xzf "$CACHE/dl/livekit_${LIVEKIT_VERSION}_$lp.tar.gz" -C "$d/bin" livekit-server && chmod 755 "$d/bin/livekit-server"
+  cat >"$d/RELEASE" <<EOF
+yggdrasil $VERSION
+source $DESCRIBE (commit $(cat "$CACHE/commit"))
+node $NODE_VERSION $np (nodejs.org, sha256 checked)
+livekit-server $LIVEKIT_VERSION $lp (github.com/livekit/livekit, sha256 checked)
+built $built · node:24-bookworm (Next standalone, no native modules)
+EOF
+}
 MSTAGE=$CACHE/stage-macos/yggdrasil-$VERSION
 rm -rf "$CACHE/stage-macos"
 if [ $MAC_OK = 1 ]; then
   say "stage $MSTAGE (macOS arm64)"
-  mkdir -p "$MSTAGE"/{bin,root/install,trunk/scripts}
-  install -m 755 "$MAC/yggdrasil" "$MSTAGE/bin/yggdrasil"
-  install -m 755 "$MAC/bifrost-net-root" "$MSTAGE/bin/bifrost-net-root"
-  cp -a "$STAGE/root/install/." "$MSTAGE/root/install/"
-  install -m 755 "$STAGE/trunk/scripts/root-dial.py" "$MSTAGE/trunk/scripts/root-dial.py"
-  install -m 644 "$STAGE/LICENSE" "$STAGE/RELEASE-KEY.pub" "$STAGE/allowed_signers" "$MSTAGE/"
-  cat >"$MSTAGE/RELEASE" <<EOF
-yggdrasil $VERSION
-source $DESCRIBE (commit $(cat "$CACHE/commit"))
-built on macOS $(cat "$MAC/macos-version") arm64 with $(cat "$MAC/rustc-version") (cargo --release; node: --no-default-features)
-EOF
+  plat_stage "$MSTAGE" "$MAC" darwin-arm64 darwin_arm64 \
+    "on macOS $(cat "$MAC/macos-version") arm64 with $(cat "$MAC/rustc-version") (libopus static)"
+fi
+ASTAGE=$CACHE/stage-linux-aarch64/yggdrasil-$VERSION
+rm -rf "$CACHE/stage-linux-aarch64"
+if [ $A64_OK = 1 ]; then
+  say "stage $ASTAGE (linux aarch64)"
+  plat_stage "$ASTAGE" "$A64" linux-arm64 linux_arm64 \
+    "cross-compiled aarch64-unknown-linux-gnu on rust:1-bullseye (glibc 2.31: Debian 11+ / Raspberry Pi OS 64-bit) with $(cat "$A64/rustc-version") (libopus static)"
+  # nothing may need a newer glibc than the installers promise (readelf: any architecture)
+  while IFS= read -r -d '' f; do
+    g=$(readelf --version-info "$f" 2>/dev/null | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -Vu | tail -1 || true)
+    [ -z "$g" ] || [ "$(printf '%s\n%s\n' "$g" "$MIN_GLIBC" | sort -V | tail -1)" = "$MIN_GLIBC" ] ||
+      die "linux-aarch64 ${f#"$ASTAGE"/} needs glibc $g, newer than the $MIN_GLIBC the installers promise"
+  done < <(find "$ASTAGE/bin" -type f -perm -u+x -print0)
+  # smoke: the binaries RUN (arm64 under qemu-user). Never the live environment: env -i, a scratch dir, a free port.
+  if command -v qemu-aarch64-static >/dev/null; then
+    Q=(env -i PATH=/usr/bin:/bin qemu-aarch64-static -L "$A64/sysroot")
+    out=$("${Q[@]}" "$ASTAGE/bin/bifrost-net" 2>&1 || true)
+    case $out in *bridge*) ;; *) die "linux-aarch64 bifrost-net did not run under qemu: ${out:0:200}" ;; esac
+    "${Q[@]}" "$ASTAGE/bin/yggdrasil" --version | grep -q '^yggdrasil ' || die "linux-aarch64 yggdrasil did not run under qemu (--version)"
+    "${Q[@]}" "$ASTAGE/bin/node" --version | grep -q "^$NODE_VERSION\$" || die "linux-aarch64 node did not run under qemu"
+    say "linux-aarch64 smoke under qemu: bifrost-net · yggdrasil --version · node $NODE_VERSION"
+  else
+    warn "no qemu-aarch64-static here: the linux-aarch64 binaries are not smoke-run (pacman -S qemu-user-static)"
+  fi
 fi
 
 # ------------------------------------------------------------------------------- dist/VERSION
@@ -397,6 +511,12 @@ if [ $MAC_OK = 1 ]; then
     gzip -n -6 >"$OUT/yggdrasil-$VERSION-macos-aarch64.tar.gz"
 else
   warn "no macOS asset in this release (build it with --mac-host <ssh host of an Apple-silicon Mac>)"
+fi
+if [ $A64_OK = 1 ]; then
+  tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$EPOCH" -C "$(dirname "$ASTAGE")" -cf - "yggdrasil-$VERSION" |
+    gzip -n -6 >"$OUT/yggdrasil-$VERSION-linux-aarch64.tar.gz"
+else
+  warn "no linux-aarch64 asset in this release (--no-arm64, or no build from this commit)"
 fi
 # Windows: the installer embeds this release's stamped join.sh, so it is built here, before SHA256SUMS is signed
 if [ -x "$ROOT/scripts/build-win.sh" ]; then

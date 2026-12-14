@@ -152,6 +152,7 @@ ARCH=$(uname -m); case $ARCH in amd64) ARCH=x86_64 ;; arm64) ARCH=aarch64 ;; esa
 [ $OS = macos ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] && ARCH=aarch64
 case $OS/$ARCH in
   linux/x86_64|wsl/x86_64) PLAT=linux-x86_64 ;;
+  linux/aarch64) PLAT=linux-aarch64 ;;   # Raspberry Pi OS 64-bit, any arm64 Linux with glibc 2.31+
   macos/aarch64) PLAT=macos-aarch64 ;;
   *) PLAT='' ;;
 esac
@@ -199,7 +200,7 @@ bootstrap() { # WHY — the signed release (--version/YGG_VERSION, else this scr
   #             unpacked one wins — else the LATEST PUBLISHED; offline: the newest unpacked), unpacked,
   #             then THAT release's root.sh runs with our arguments: prebuilt everything, nothing to compile
   local want base tgz newest
-  [ -n "$PLAT" ] || die "$1, and there is no prebuilt release for $OS $ARCH — use a Linux x86_64 box, an Apple-silicon Mac, or build from a git checkout"
+  [ -n "$PLAT" ] || die "$1, and there is no prebuilt release for $OS $ARCH — use a Linux x86_64 or arm64 computer (a Raspberry Pi 4/5 with a 64-bit OS), an Apple-silicon Mac, or build from a git checkout"
   local g need=() d free_mb
   if [ $OS != macos ]; then
     g=$(ldd --version 2>&1 | head -1 | grep -o '[0-9][0-9]*\.[0-9][0-9]*$' || true)
