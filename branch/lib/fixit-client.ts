@@ -62,9 +62,8 @@ export function fixJob(c: FixContext): OutboxJob {
     `page: ${c.page}`,
     ...(slug
       ? [
-          `parent session (the one the error happened in): slug ${slug}, title`,
-          `"${cfg?.title || slug}"${cfg?.id ? `, opencode id ${cfg.id}` : ''}.`,
-          'It knows what it was doing when the error hit — it rules on your fix.',
+          `session the error happened in: slug ${slug}${cfg?.id ? `, session id ${cfg.id}` : ''}.`,
+          'It is context only — it does not rule on your fix, and you never ask it to.',
         ]
       : []),
     `time: ${now.toISOString()}`,
@@ -73,48 +72,31 @@ export function fixJob(c: FixContext): OutboxJob {
     'recent diagnostics (last events):',
     c.diag.split('\n').slice(-12).join('\n'),
     '',
-    'Suggested flow: find the root cause in ~/Work/bifrost/branch, fix it, and',
-    'verify with `cd branch && npx playwright test`. Then get the commit decision',
-    'from the PARENT session, agent to agent. The user is NOT part of this:',
-    "they pressed 'fix this' and moved on — never wait on them, never ask",
-    'them to review a diff.',
-    ...(cfg?.id
-      ? [
-          '',
-          "Ask the parent with ONE blocking call — it returns the parent's reply:",
-          `  curl -s --max-time 600 -X POST http://127.0.0.1:4096/session/${cfg.id}/message \\`,
-          "    -H 'Content-Type: application/json' \\",
-          '    -d \'{"parts":[{"type":"text","text":"<root cause + summary of the',
-          '    diff + test evidence +: Reply APPROVE or REJECT with a one-line',
-          "    reason. Do not edit code, do not spawn fix sessions.'\">}]}'",
-        ]
-      : []),
+    'Where things are (the product lives in ~/Work/tree-next, git branch tree-next):',
+    '- app (this PWA) in branch/, brain in root/src, trunk in trunk/, sims in sim/.',
+    '- The brain you run inside is on http://127.0.0.1:4101. It is live: never',
+    '  stop, restart or deploy it by hand, never pkill/killall.',
+    '- Never edit or build inside ~/Work/tree-next itself. Work in a worktree:',
+    '  `git -C ~/Work/tree-next worktree add -b <name> ~/Work/<name> tree-next`.',
     '',
-    'Hard loop-guards — breaking these burns tokens in a spawn/validate spiral:',
-    '- Ask the parent AT MOST ONCE. One message in, one verdict out.',
-    '- Only an explicit APPROVE commits or pushes. REJECT, a vague reply, a',
-    '  timeout or an error all mean the same thing: do NOT commit, do NOT',
-    '  re-ask, do NOT spawn anything — leave the patch uncommitted (git diff',
-    '  is the record) and write up root cause + patch + evidence here.',
-    ...(cfg?.title
-      ? [
-          `- If the parent's title starts with 'fix' it is itself a spawned fix`,
-          '  session: never ask it to validate — stop at the uncommitted patch',
-          '  and report.',
-        ]
-      : []),
-    ...(cfg?.id
-      ? []
-      : [
-          '- No parent session is known: leave the fix uncommitted and report',
-          '  it here — never commit without a ruling.',
-        ]),
-    '- On APPROVE: stage only the files you changed (parallel sessions may',
-    '  hold unrelated dirty files — docs/claims.md + git status tell you),',
-    '  commit with a req-linked message, push to GitHub. If push fails,',
-    '  propose the fix as a GitHub issue (`gh issue create` in',
-    '~/Work/bifrost) with the error, root cause, patch and test evidence,',
-    'so the dev team can land it.',
+    'Flow: reproduce the failure first (a command or a test that shows it), find',
+    'the root cause, make the smallest change that removes it, add a test that',
+    'would have caught it, run it and the related tests until green (app:',
+    '`cd branch && node --test lib/<file>.test.mjs`, e2e `npx playwright test`;',
+    'brain: `cd root && cargo test`). Commit (stage only your own files, a',
+    'req-linked message) and push your branch.',
+    'The user is NOT part of this: they pressed "fix this" and moved on — never',
+    'wait on them, never ask them to review a diff, never ask any session for a',
+    'verdict, and never spawn another fix session for this error.',
+    'Only the integrator the coordinator names deploys, with',
+    '`~/Work/tree-next/scripts/hub-units.sh release` then `deploy <id>` — a push',
+    'alone is NOT live.',
+    '',
+    'End your report with: the root cause (path:line), the change, the evidence',
+    '(commands and results), what is left open. If you stop at a push — nothing',
+    'merged or deployed — the LAST line of your report must be exactly',
+    '`UNSHIPPED: <branch>@<sha>` (the pushed branch and commit), so nobody reads',
+    'the fix as live. If you could not push either: `UNSHIPPED: none — <why>`.',
   ].join('\n');
   const name = `fix ${slug || c.page.split('?')[0]} ${now.toLocaleTimeString()}`;
   const key = newKey();

@@ -57,8 +57,31 @@ test('the report is built with no request at all, and carries the turn, the pict
   assert.match(t, /error: could not send photo\.jpg/);
   assert.match(t, /the message that failed to send: "what is in this picture\?"/);
   assert.match(t, new RegExp(`hash ${REF.hash}`));
-  assert.match(t, /opencode id ses_parent_main/);
+  assert.match(t, /session id ses_parent_main/);
   assert.deepEqual(job.body.brief.refs, [REF]);
+});
+
+test('the brief is current: tree-next paths, brain :4101, no parent verdict, ends with UNSHIPPED', () => {
+  for (const ctx of [CTX, { ...CTX, slug: 'main-lab', parentId: 'ses_main_lab' }, { ...CTX, slug: undefined, parentId: undefined }]) {
+    const t = fixJob(ctx).body.brief.text;
+    assert.doesNotMatch(t, /~\/Work\/bifrost/, 'dead path');
+    assert.doesNotMatch(t, /4096/, 'dead port');
+    assert.doesNotMatch(t, /APPROVE|REJECT/, 'no parent verdict');
+    assert.doesNotMatch(t, /uncommitted/, 'a fix is not left uncommitted');
+    assert.match(t, /~\/Work\/tree-next/);
+    assert.match(t, /git -C ~\/Work\/tree-next worktree add/);
+    assert.match(t, /root\/src/);
+    assert.match(t, /:4101/);
+    assert.match(t, /UNSHIPPED: <branch>@<sha>/);
+    assert.ok(
+      t.trimEnd().split('\n').slice(-3).join('\n').includes('UNSHIPPED'),
+      'UNSHIPPED is in the ending lines'
+    );
+  }
+  // the parent is named for context only (the root's own fix is never handed to the fixer)
+  const t = fixJob({ ...CTX, slug: 'main-lab', parentId: 'ses_main_lab' }).body.brief.text;
+  assert.match(t, /session id ses_main_lab/);
+  assert.doesNotMatch(t, /rules on your fix/);
 });
 
 test('in the outbox BEFORE the first request; a reload (a fresh page) delivers it, same key; cleared on 2xx', async () => {
