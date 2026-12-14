@@ -169,12 +169,12 @@ make_tag() { # the real release's tag, at the commit it was built from — made 
 if [ $BUILD = 1 ]; then
   if [ $DIRTY = 0 ]; then
     [ -z "$(git -C "$ROOT" status --porcelain)" ] || die "the tree has changes: commit them (or --dirty, for a TEST release)"
-    DESCRIBE=$(git -C "$ROOT" describe --tags --always)
+    DESCRIBE=$(git -C "$ROOT" describe --tags --match 'v[0-9]*' --always)
     say "sources: HEAD ($DESCRIBE)"
     rm -rf "$SRC"; mkdir -p "$SRC"
     git -C "$ROOT" archive --format=tar HEAD | tar -xf - -C "$SRC"
   else
-    DESCRIBE="$(git -C "$ROOT" describe --tags --always)-dirty"
+    DESCRIBE="$(git -C "$ROOT" describe --tags --match 'v[0-9]*' --always)-dirty"
     say "sources: the working tree as it is ($DESCRIBE)"
     rm -rf "$SRC"; mkdir -p "$SRC"
     (cd "$ROOT" && git ls-files -co --exclude-standard -z | tar --null -cf - -T -) | tar -xf - -C "$SRC"
@@ -242,7 +242,7 @@ if [ -n "$MAC_HOST" ] && { [ $BUILD = 1 ] || [ "$(cat "$MAC/commit" 2>/dev/null)
   rm -rf "$MAC"
   say "macOS arm64: yggdrasil + bifrost-net (full + root build), cargo on $MAC_HOST (~/$MREM)"
   [ "$(ssh -o BatchMode=yes -o ConnectTimeout=15 "$MAC_HOST" 'uname -sm')" = "Darwin arm64" ] || die "$MAC_HOST: not an Apple-silicon Mac, or ssh does not answer"
-  tar -C "$SRC" -cf - root trunk | ssh -o BatchMode=yes "$MAC_HOST" "rm -rf ~/$MREM/src && mkdir -p ~/$MREM/src && tar -xf - -C ~/$MREM/src" ||
+  tar -C "$SRC" -cf - root trunk frontend/trunk | ssh -o BatchMode=yes "$MAC_HOST" "rm -rf ~/$MREM/src && mkdir -p ~/$MREM/src && tar -xf - -C ~/$MREM/src" ||
     die "could not copy the sources to $MAC_HOST"
   # its own cargo home (the Mac's ~/.cargo registry is left alone); rustup's toolchain is the Mac's own
   ssh -o BatchMode=yes "$MAC_HOST" "set -e; B=\$HOME/$MREM; export $(tr '\n' ' ' <"$CACHE/build-env" 2>/dev/null) PATH=\$HOME/.cargo/bin:/usr/bin:/bin:/usr/sbin:/sbin CARGO_HOME=\$B/cargo-home
