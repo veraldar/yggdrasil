@@ -357,9 +357,12 @@ fetch_node() { # PLAT (linux-arm64 | darwin-arm64) → $CACHE/dl/node-$NODE_VERS
   echo "$want" >"$CACHE/dl/$f.ok"
 }
 fetch_livekit() { # PLAT (linux_arm64 | darwin_arm64) → $CACHE/dl/livekit_V_PLAT.tar.gz, sha256-checked
+  # (livekit publishes no build for every platform — 1.13.7 has no darwin one: then that archive has no
+  #  livekit-server, and root.sh says so if voice is ever asked for there)
   local f=livekit_${LIVEKIT_VERSION}_$1.tar.gz want
   [ -s "$CACHE/dl/$f.ok" ] && return 0
   [ -s "$CACHE/dl/livekit-checksums-$LIVEKIT_VERSION.txt" ] || curl -fsSL -o "$CACHE/dl/livekit-checksums-$LIVEKIT_VERSION.txt" "https://github.com/livekit/livekit/releases/download/v$LIVEKIT_VERSION/checksums.txt"
+  grep -q " $f\$" "$CACHE/dl/livekit-checksums-$LIVEKIT_VERSION.txt" || { warn "livekit $LIVEKIT_VERSION has no $1 build: that archive carries no livekit-server"; return 0; }
   curl -fsSL -o "$CACHE/dl/$f" "https://github.com/livekit/livekit/releases/download/v$LIVEKIT_VERSION/$f" || die "could not download $f"
   want=$(grep " $f\$" "$CACHE/dl/livekit-checksums-$LIVEKIT_VERSION.txt" | cut -c1-64)
   [ -n "$want" ] && [ "$(sha256sum <"$CACHE/dl/$f" | cut -c1-64)" = "$want" ] || die "$f does not match its checksums.txt"
@@ -455,12 +458,15 @@ plat_stage() { # DIR BINS NODEPLAT LKPLAT BUILT-LINE
   install -m 755 "$TMPDIR/$nd/bin/node" "$d/bin/node"
   install -m 644 "$TMPDIR/$nd/LICENSE" "$d/bin/node.LICENSE"
   rm -rf "${TMPDIR:?}/$nd"
-  tar -xzf "$CACHE/dl/livekit_${LIVEKIT_VERSION}_$lp.tar.gz" -C "$d/bin" livekit-server && chmod 755 "$d/bin/livekit-server"
+  local lk="livekit-server $LIVEKIT_VERSION $lp (github.com/livekit/livekit, sha256 checked)"
+  if [ -s "$CACHE/dl/livekit_${LIVEKIT_VERSION}_$lp.tar.gz.ok" ]; then
+    tar -xzf "$CACHE/dl/livekit_${LIVEKIT_VERSION}_$lp.tar.gz" -C "$d/bin" livekit-server && chmod 755 "$d/bin/livekit-server"
+  else lk="livekit-server: none (livekit $LIVEKIT_VERSION publishes no $lp build)"; fi
   cat >"$d/RELEASE" <<EOF
 yggdrasil $VERSION
 source $DESCRIBE (commit $(cat "$CACHE/commit"))
 node $NODE_VERSION $np (nodejs.org, sha256 checked)
-livekit-server $LIVEKIT_VERSION $lp (github.com/livekit/livekit, sha256 checked)
+$lk
 built $built · node:24-bookworm (Next standalone, no native modules)
 EOF
 }
