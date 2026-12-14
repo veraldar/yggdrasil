@@ -4,6 +4,7 @@ import { appendFileSync, existsSync, readFileSync, readdirSync, rmSync, statSync
 import { RoomServiceClient } from 'livekit-server-sdk';
 import { join } from 'path';
 import { type Browser, type BrowserContext, type Page, chromium, devices, expect, test } from '@playwright/test';
+import { gotoHomeOnDevice, rootsLanding } from './home';
 
 /**
  * G3.2 · VOICE OVER THE v1 TRUNK — run by sim/trunk-rtc-v1-e2e.sh (the v1 port of trunk-rtc.spec.ts,
@@ -523,8 +524,9 @@ test('G3.2 v1 trunk rtc: QR pairing, voice over the trunk, ufrag routing, revoke
     const t = Date.now();
     await expect(page.locator('#p-joined')).toBeVisible({ timeout: 10_000 });
     expect(page.url(), 'the token never stays in the address bar (B4)').not.toContain('bfnp-');
-    await page.waitForURL(`${AP}/`, { timeout: 30_000 });
-    expect(page.url(), 'the token never stays in the address bar (B4)').toBe(`${AP}/`);
+    // `/` is the door's address; a phone that walked the door goes on to the roots list (owner 11-26)
+    await page.waitForURL(rootsLanding(AP), { timeout: 30_000 });
+    expect(page.url().replace(/\/$/, ''), 'the token never stays in the address bar (B4)').toBe(`${AP}/roots`);
     return t;
   }
   const deviceOf = async (page: Page) => String(((await pageFetch(page, '/t/me')).body.device as J | undefined)?.id || '');
@@ -556,6 +558,7 @@ test('G3.2 v1 trunk rtc: QR pairing, voice over the trunk, ufrag routing, revoke
       // crossed the VPS" counts from loadAt; "no app data after pairing" counts from the redeem's answer
       loadAt = Date.now();
       pairedAt = await redeem(phone, qrUrl);
+      await gotoHomeOnDevice(phone, AP); // the roots list is the landing; the talk bar lives on the home screen
       await expect(phone.getByTestId('roots')).toBeVisible({ timeout: 30_000 });
       deviceId = await deviceOf(phone);
       expect(deviceId).toMatch(/^dev_/);
@@ -859,6 +862,7 @@ test('G3.2 v1 trunk rtc: QR pairing, voice over the trunk, ufrag routing, revoke
       });
       const regBefore = (log(join(HOME_DIR, 'bridge.log')).match(/rtc: LiveKit ufrag/g) || []).length;
       const t1 = await redeem(B2.page, consoleQr());
+      await gotoHomeOnDevice(B2.page, AP);
       await expect(B2.page.getByTestId('roots')).toBeVisible({ timeout: 30_000 });
       deviceB = await deviceOf(B2.page);
       expect(deviceB).toMatch(/^dev_/);

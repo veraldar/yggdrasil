@@ -3,6 +3,7 @@ import http from 'http';
 import { performance } from 'perf_hooks';
 import { createHmac } from 'crypto';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'fs';
+import { rootRolesFile } from './rig-roles';
 import { join } from 'path';
 import { type Page, devices, expect, test } from '@playwright/test';
 
@@ -24,7 +25,7 @@ const S15_HELPER = process.env.PW_S15_HELPER || '';
 test.skip(!STATE || !BASE || !BIN || !YGG_BIN || !MOCK_PORT || !APP_DIR, 'needs sim/trunk-v1-e2e.sh');
 test.use({ ...devices['Pixel 7'], serviceWorkers: 'block' });
 
-function record(step: string, res: 'PASS' | 'FAIL' | 'MISSING', what: string) {
+function record(step: string, res: 'PASS' | 'FAIL' | 'MISSING' | 'SKIP', what: string) {
   appendFileSync(join(STATE, 'steps.tsv'), `${step}\t${res}\t${what}\n`);
 }
 
@@ -370,6 +371,7 @@ test('G3.6 storyboard end to end (15 steps)', async ({ browser, request }) => {
       const bp = bg(`bridge-${name}`, BIN, ['bridge', '-c', join(r.dir, 'bridge.toml')], {});
       r.bridgePid = bp.pid;
 
+      writeFileSync(join(r.dir, 'agents.json'), rootRolesFile()); // the mock upstream answers every role
       bg(`brain-${name}`, YGG_BIN, [], {
         HOME: r.dir,
         YGG_UPSTREAM_BASE_URL: `http://127.0.0.1:${MOCK_PORT}`,
@@ -464,7 +466,7 @@ test('G3.6 storyboard end to end (15 steps)', async ({ browser, request }) => {
     await expect(box).toBeVisible({ timeout: 15_000 });
     await box.fill(`Reply with exactly: ${word}`);
     await phone.getByRole('button', { name: /send/i }).first().tap();
-    await expect(phone.getByText(word)).toBeVisible({ timeout: 60_000 });
+    await expect(phone.getByText(word, { exact: true })).toBeVisible({ timeout: 60_000 });
     record('S05', 'PASS', 'phone A signs in -> door root -> typed turn answered');
   } catch (e) {
     record('S05', 'FAIL', String(e).slice(0, 120));
@@ -1094,6 +1096,17 @@ test('v1.1 pages — passkey claim, recovery, recover link, password claim (own 
       await expect(page.locator('#c-signup')).toBeVisible({ timeout: 15_000 });
     };
 
+    // V11-1..V11-6 are the passkey claim/sign-in flows. A build that stripped the passkey line (v1.1.9,
+    // deferred to feat/passkey-login) serves a claim page without the passkey block: there is nothing to
+    // drive, so those steps are SKIP here — named in the table, never silent — and run again by themselves
+    // on a build that has the block.
+    // (the claim page keeps the passkey block commented out, marked "PASSKEY (deferred to feat/passkey-login)")
+    const hasPasskeys = !(await (await request.get(`${PT_URL}/claim`)).text()).includes('PASSKEY (deferred to feat/passkey-login)');
+    if (!hasPasskeys) {
+      for (const id of ['V11-1', 'V11-2', 'V11-3', 'V11-4', 'V11-5', 'V11-6']) {
+        record(id as 'V11-1', 'SKIP', 'passkey flow: this trunk build has no passkey line (stripped in v1.1.9, feat/passkey-login) — nothing to drive');
+      }
+    } else {
     // ---- V11-1 · frame 2b, M1.9: no platform authenticator → no button, the claim link's QR instead ----
     let claimUrl = '';
     try {
@@ -1402,6 +1415,7 @@ test('v1.1 pages — passkey claim, recovery, recover link, password claim (own 
     } catch (e) {
       record('V11-6', 'FAIL', String(e).replace(/\x1b\[[0-9;]*m/g, '').replace(/\s+/g, ' ').slice(0, 200));
       throw e;
+    }
     }
   } finally {
     p.kill('SIGTERM');

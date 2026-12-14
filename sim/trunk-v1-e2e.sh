@@ -9,6 +9,8 @@
 # S06-S08 and S10 run against the merged IDP M3 API. S15 (two voice roots) reports MISSING
 # (never PASS, never SKIP, exit 1) until a helper is plugged in:
 #   TRUNK_V1_S15_HELPER=/path/to/exe sim/trunk-v1-e2e.sh   # exe <trunk base url> <state dir>; exit 0 = voice reached both roots
+# V11-1..V11-6 (the passkey flows) are SKIP on a trunk build that stripped the passkey line (v1.1.9) — named in
+# the table with the reason; they run by themselves on a build that has it.
 # Timing values of S08 (x5) go to $STATE/timings.txt and into the step line.
 #
 #   sim/trunk-v1-e2e.sh        exit 0 = all 15 steps PASS; exit 1 = any FAIL or MISSING
@@ -101,7 +103,7 @@ if [ -f "$STATE/steps.tsv" ]; then
   while IFS=$'\t' read -r step res what; do
     printf '%-6s %-8s %s\n' "$step" "$res" "$what"
     case "$res" in
-      PASS) ;;
+      PASS | SKIP) ;;
       MISSING) missing=$((missing + 1)) ;;
       *) fail=$((fail + 1)) ;;
     esac

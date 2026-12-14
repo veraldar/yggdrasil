@@ -240,7 +240,8 @@ test('roots sheet → a computer\'s page: its settings, theme saved on lab, sess
       expect(Date.parse(rec.revoked_at)).toBeGreaterThan(Date.now() - 120_000);
       const after = (await (await request.get(`${HOME}/root`)).json()) as { roots?: RootJ[] };
       expect(after.roots?.some((x) => x.name === 'lab')).toBe(false);
-      await page.goto('/');
+      // a fresh load of the home screen (the bare `/` is the door's address and, walked, forwards to the roots list)
+      await page.goto('/home');
       await openSheet(page);
       await expect(page.getByTestId('root-row')).toHaveCount(1);
     }  });
@@ -260,7 +261,7 @@ test('roots sheet → a computer\'s page: its settings, theme saved on lab, sess
           },
         ])
       );
-      await page.goto('/');
+      await page.goto('/home'); // (`/` forwards a walked device to the roots list)
       await openSheet(page);
       const row = page.locator('[data-testid="join-row"][data-join="debian-box"]');
       await expect(row).toBeVisible({ timeout: 15_000 });

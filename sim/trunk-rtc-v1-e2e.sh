@@ -219,6 +219,10 @@ brain() { # machine dir id token [wg]
   local peers=()
   [ -n "$wg" ] && peers=(YGG_PEERS_FROM="http://127.0.0.1:$WGH/_wg/_roots" YGG_PEERS_VIA="http://127.0.0.1:$WGH/_wg/{id}")
   mkdir -p "$d/work" "$d/data"
+  # a fresh root homes every built-in role on Claude Code where it finds the engine (since 12-02): the
+  # sessions MAIN starts (s16's "home notes") would run the real one. The mock upstream answers here, so
+  # the roles are homed on the root engine (agents.json is read at boot; the coordinator stays as it is).
+  [ -e "$d/agents.json" ] || python3 -c 'import json,sys; json.dump({"agent": {r: {"harness": "root", "model": "mock"} for r in ["lead", "build", "fix", "research", "review", "marketer", "integrator"]}}, open(sys.argv[1], "w"))' "$d/agents.json"
   on "$m" python3 "$ROOT/root/mock/mock_upstream.py" "$MOCK" >"$d/mock.log" 2>&1 &
   pids+=($!)
   on "$m" env -i PATH="$PATH" HOME="$d" YGG_UPSTREAM_BASE_URL="http://127.0.0.1:$MOCK" \

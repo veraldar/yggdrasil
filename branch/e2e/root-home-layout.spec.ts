@@ -122,6 +122,7 @@ async function measure(page: Page) {
     const cs = getComputedStyle(title);
     return {
       roots: box('[data-testid="roots-key"]'),
+      requests: box('[data-testid="requests-key"]'),
       artifacts: box('[data-testid="artifacts-key"]'),
       refresh: box('[data-testid="refresh-key"]'),
       head: box('header.oz-head'),
@@ -199,8 +200,13 @@ test('a) the home screen and every computer: the same header, band and rows in t
       });
       await expect(page.getByTestId('home-title')).toHaveText(r);
       const got = await measure(page);
-      // the header keys: the very same boxes
-      expect(got.roots, 'roots key').toEqual(ref.roots);
+      // the header keys: the very same boxes — except the requests key, which only the tree's home shows
+      // (12-02, home-parts requestsHref): the keys stay right-aligned, so a computer's roots key sits in
+      // the slot the home's requests key takes, and artifacts and refresh do not move
+      expect(got.requests, 'no requests key on a computer').toBeNull();
+      expect(ref.requests, 'the home has its requests key').not.toBeNull();
+      expect(got.roots, 'roots key (the slot of the home-only requests key)').toEqual(ref.requests);
+      expect({ w: got.roots!.w, h: got.roots!.h }, 'roots key box').toEqual({ w: ref.roots!.w, h: ref.roots!.h });
       expect(got.artifacts, 'artifacts key').toEqual(ref.artifacts);
       expect(got.refresh, 'refresh key').toEqual(ref.refresh);
       expect(got.head, 'header').toEqual(ref.head);

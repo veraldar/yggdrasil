@@ -6,7 +6,8 @@
 import { execFileSync } from 'node:child_process';
 import { createHmac } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { chromium, must } from './rig-lib.mjs';
+import { homePathOf } from '../../branch/lib/home-path-of.ts';
+import { chromium, must, poll } from './rig-lib.mjs';
 
 function b32(s) {
   const A = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
@@ -86,7 +87,24 @@ export async function redeem(phone, url, ap) {
   const next = (await r.json().catch(() => ({}))).next;
   must(next === '/', `redeem: the landing is ${next} (a door root is online: /)`);
   await phone.locator('#p-joined').waitFor({ timeout: 10_000 });
-  await phone.waitForURL(`${ap}/`, { timeout: 30_000 });
+  // `/` is the door's address: a phone that walked it goes on to the roots list (owner 11-26), whose
+  // computer's own screen — the talk bar lives there — is /<its name>
+  await phone.waitForURL((u) => u.href.replace(/\/$/, '') === `${ap}/roots`, { timeout: 30_000 });
+  await gotoHome(phone, ap);
+}
+
+/** the home screen of the tree a phone is signed in to: /<home root's name> (the name the roots list
+ *  stored). `changed` = after a door change: visit the roots list first and wait until the name it
+ *  stores differs from the old door's (the list rewrites it on every visit). */
+export async function gotoHome(phone, ap, changed = false) {
+  const key = () => phone.evaluate(() => localStorage.getItem('oz-home-root')).catch(() => null);
+  const old = changed ? await key() : null;
+  if (changed) await phone.goto(`${ap}/roots`);
+  const name = await poll(async () => {
+    const n = await key();
+    return n && n !== old ? n : null;
+  }, 30_000, `the home root name${changed ? ` (changed from ${old})` : ''} never reached this phone`);
+  await phone.goto(`${ap}${homePathOf(name)}`);
   await phone.getByTestId('roots').waitFor({ timeout: 30_000 });
 }
 

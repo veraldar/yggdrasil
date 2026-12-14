@@ -1,6 +1,7 @@
 import { appendFileSync, readFileSync } from 'fs';
 import { join } from 'path';
 import { devices, expect, test } from '@playwright/test';
+import { gotoHomeOnDevice } from './home';
 
 /**
  * G5.1 · Acceptance twin as a v1 root behind loopback v1 trunk (spec §9 G5.1, 8-step drive).
@@ -49,6 +50,8 @@ test('G5.1 twin as a v1 root (8-step drive)', async ({ page, request }) => {
       localStorage.setItem('bifrost-first-turn', '1');
     });
     await page.reload();
+    // the door is walked now: `/` forwards to the roots list (owner 11-26); the home screen is /<its name>
+    await gotoHomeOnDevice(page, BASE);
     await expect(page.getByRole('button', { name: 'new session', exact: true })).toBeVisible({ timeout: 20_000 });
     record('T2', 'PASS', 'home screen loaded through loopback v1 trunk');
   } catch (e) {

@@ -1,5 +1,6 @@
 import { execFileSync, spawn } from 'child_process';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'fs';
+import { rootRolesFile } from './rig-roles';
 import { join } from 'path';
 import { devices, expect, test } from '@playwright/test';
 
@@ -103,6 +104,7 @@ test('G3.3 trunk-e2e-v1: three roots, per-root peer tokens, chained delegation, 
       );
       chmodSync(join(r.dir, 'bridge.toml'), 0o600);
       bg(`bridge-${name}`, BIN, ['bridge', '-c', join(r.dir, 'bridge.toml')], {});
+      writeFileSync(join(r.dir, 'agents.json'), rootRolesFile()); // the mock upstream answers every role
       bg(`brain-${name}`, YGG_BIN, [], {
         HOME: r.dir,
         YGG_UPSTREAM_BASE_URL: `http://127.0.0.1:${MOCK_PORT}`,
