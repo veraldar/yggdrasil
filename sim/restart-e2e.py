@@ -88,9 +88,14 @@ def main():
            "YGG_UPSTREAM_MODEL": "mock", "YGG_WAKE_DEBOUNCE_MS": "400", "YGG_LISTEN": f"127.0.0.1:{PORT}",
            "YGG_DATA_DIR": os.path.join(tmp, "data"), "YGG_PROJECT_DIR": os.path.join(tmp, "work"),
            "YGG_PROFILES": os.path.join(tmp, "agents.json"), "YGG_ROOT_NAME": "restart"}
+    # the roles are homed on the root (the mock upstream serves every turn): a fresh root's built-in
+    # roles run on Claude Code, which would answer these turns for real (and finish "sleep 60" at once)
+    with open(env["YGG_PROFILES"], "w") as f:
+        json.dump({"agent": {r: {"harness": "root", "model": "mock"} for r in ("build", "lead")}}, f)
     harness = os.environ.get("HARNESS") == "1"
     if harness:
-        cc = os.path.expanduser("~/.local/share/mise/installs/claude/latest")
+        import shutil
+        cc = os.path.dirname(shutil.which("claude") or "/usr/bin/claude")  # wherever Claude Code is installed
         env.update({"HOME": os.path.expanduser("~"), "PATH": f"{cc}:/usr/local/bin:/usr/bin:/bin"})
     hid, h = "", ""
     try:

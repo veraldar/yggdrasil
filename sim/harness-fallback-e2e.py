@@ -8,23 +8,26 @@ PATH + a fake usage endpoint (Claude's /api/oauth/usage and z.ai's quota/limit),
       after 2 tool calls -> the next entry of fix's chain (Antigravity) takes the turn at once
       with a done-state brief (steps done, files touched, one line per step), the 2 steps stay on
       the reply, nothing is redone, the card says only who served, MAIN gets the report.
-  S2. 0 tools + quota on a role with no chain of its own -> the automatic fallback (root, full
-      glm-5.3), briefed with the one-line takeover note.
+  S2. 0 tools + quota on a role with no chain of its own -> the automatic fallback (Antigravity, the
+      role's one allowed engine since owner 12-14 — never the root), briefed with the one-line takeover note.
   S3. A built-in role whose chain was cleared (`fallback: []`) on a Claude override -> automatic:
       the role's own engine (Antigravity).
   S4. Pinned role -> never falls back.
   S5. P1 (the trunk integrator, a `lead`) falls back now — only the coordinator never does.
   S6. `fallback: "none"` -> never; an explicit one-entry chain that is out too -> tried once only.
-  S7. Non-quota error with 0 tools -> never falls back.
-  S8. Proactive: the usage endpoint says Claude is at 95% -> the turn starts on the next entry,
-      Claude never runs; GET /usage shows both plans (z.ai's key goes without "Bearer").
-  S9. Everything out (Claude 100%, agy's error seen, root at 97%) -> one line, nothing runs.
+  S7. Non-quota error: a Claude role moves to its one fallback (agy); an Antigravity role does not move.
+  S8. Proactive: the usage endpoint says Claude is at 95% -> it still runs there (High is not out);
+      at 100% the turn starts on the next entry, Claude never runs; GET /usage shows both plans
+      (z.ai's key goes without "Bearer").
+  S9. Everything out (Claude 100%, agy's error seen) -> one line naming both ("never falls back to
+      glm"), nothing runs; the next turn reads the numbers again.
   S11. Any provider: a root model on a provider (`rig-out/mock`) whose plan is out degrades to the
       providers file's fallback (`rig-ok`) in the same call and cools until its reset; GET /provider
       shows type, health, reachability, discovery and locality, never a key; PUT/DELETE /provider.
   S12. The role editor's API: GET /agent/:name {fallback, fallback_effective, fallback_cap}; PUT
-      the array (cap 3, the coordinator refused); GET /agent lists every chain.
-  S10. A brain whose root upstream is out (z.ai 1310): a `research` session (root, chain ① agy)
+      the array (cap 3, the coordinator refused, a root entry or a family mix refused — the 12-14
+      chain law); GET /agent lists every chain.
+  S10. A brain whose root upstream is out (z.ai 1310): a `rooter` session (a root role, chain ① agy)
       moves at once (no 76 s of rate-limit backoff); MAIN (the coordinator) does NOT; the next
       research turn starts on agy without asking z.ai (the 1310 is kept until z.ai's own reset).
 
@@ -114,7 +117,7 @@ def req_status(port, method, path, body=None, timeout=60):
 
 
 def check(name, ok, detail=""):
-    print(f"{'ok  ' if ok else 'FAIL'} {name}{'' if ok else ' — ' + str(detail)[:600]}", flush=True)
+    print(f"{'ok  ' if ok else 'FAIL'} {name}{'' if ok else ' — ' + str(detail)[:1800]}", flush=True)
     if not ok:
         FAILS.append(name)
 
@@ -241,6 +244,9 @@ if len(sys.argv) > 1 and sys.argv[1] == "models":
 line = sys.stdin.read()
 with open({agy_log!r}, "a") as f:
     f.write(json.dumps({{"argv": sys.argv[1:], "stdin": line}}) + "\\n")
+if "AGY_ERR" in line:
+    print(json.dumps({{"event": "result", "result": {{"conversation_id": "", "status": "ERROR", "error": "internal boom"}}}}), flush=True)
+    sys.exit(1)
 if "DOUBLE_QUOTA" in line or "AGY_QUOTA" in line:
     print(json.dumps({{"event": "result", "result": {{"conversation_id": "", "status": "ERROR", "error": "RESOURCE_EXHAUSTED: You have exhausted your capacity on this model."}}}}), flush=True)
     sys.exit(1)
@@ -264,6 +270,8 @@ print(json.dumps({{"event": "result", "result": {{"conversation_id": "agy-conv-1
                         "deploy_pinned": {"harness": "claude", "model": "opus", "pinned": True},
                         "no_fb": {"harness": "claude", "model": "opus", "fallback": "none"},
                         "double_q": {"harness": "claude", "model": "opus", "fallback": ["agy/gemini-4-neon-high"]},
+                        # a role homed on the root (the owner's own model): its one legal fallback is agy — never another root entry
+                        "rooter": {"harness": "root", "model": "glm-5.3", "fallback": ["agy/gemini-4-neon-high"]},
                     },
                     "engines": {"claude": {"model": "opus"}, "antigravity": {"model": "gemini-4-neon-high"}},
                 },
@@ -370,14 +378,14 @@ print(json.dumps({{"event": "result", "result": {{"conversation_id": "agy-conv-1
         check(
             "S1: the card says only who served (antigravity · gemini-4-neon-high); the chain stays in meta",
             row.get("engine") == "claude"  # the session keeps its HOME engine
-            and (info.get("model") or {}).get("id") == "opus"
+            and (info.get("model") or {}).get("id") == "claude-opus-5-5"  # the home model, resolved
             and (row.get("card") or {}).get("engine") == "antigravity"
             and (row.get("card") or {}).get("model") == "gemini-4-neon-high"
             and not any(k.startswith("fallback") for k in (row.get("card") or {}))
             and fb.get("from") == "claude" and fb.get("to") == "antigravity"
             and (fb.get("chain") or [{}])[0].get("tools_done") == 2
-            and (fb.get("chain") or [{}])[0].get("from") == "claude/opus",
-            {"engine": row.get("engine"), "card": row.get("card"), "fallback": fb},
+            and (fb.get("chain") or [{}])[0].get("from") == "claude/claude-opus-5-5",  # the model that ran, not the alias
+            {"engine": row.get("engine"), "model": info.get("model"), "card": row.get("card"), "fallback": fb},
         )
         u = req(brain_port, "GET", "/usage")
         check(
@@ -388,17 +396,18 @@ print(json.dumps({{"event": "result", "result": {{"conversation_id": "agy-conv-1
         )
         reset_marks()
 
-        # ── S2. 0 tools + quota on a role without a chain -> automatic: root glm-5.3
-        c0 = len(lines_of(claude_log))
-        sid, code, out, s2 = turn("quota start", "fixer", "QUOTA_BOUNCE Reply with exactly: SERVED-BY-ROOT-GLM")
-        raw_ctx = req(brain_port, "GET", f"/session/{sid}/context?part=raw")
+        # ── S2. 0 tools + quota on a role without a chain -> automatic: Antigravity (its one allowed
+        # fallback, owner 12-14) — never the root
+        c0, a0, calls0 = len(lines_of(claude_log)), len(lines_of(agy_log)), a_chat()
+        sid, code, out, s2 = turn("quota start", "fixer", "QUOTA_BOUNCE Reply with exactly: SERVED-BY-AGY")
         check(
-            "S2: 0 tools + quota, no chain of its own -> root glm-5.3 with the one-line brief",
-            code == 200 and "SERVED-BY-ROOT-GLM" in text_of(out) and len(lines_of(claude_log)) == c0 + 1
-            and s2.get("engine") == "claude" and ((s2.get("card") or {}).get("engine"), (s2.get("card") or {}).get("model")) == ("root", "glm-5.3")
-            and meta_of(out).get("model") == "glm-5.3" and meta_of(out).get("engine") == "root"
-            and tiny_brief in json.dumps(raw_ctx, ensure_ascii=False),
-            {"code": code, "reply": text_of(out), "engine": s2.get("engine"), "meta": meta_of(out)},
+            "S2: 0 tools + quota, no chain of its own -> Antigravity (the role's one allowed fallback) with the one-line brief, never the root",
+            code == 200 and "AGY-FALLBACK-OK" in text_of(out) and len(lines_of(claude_log)) == c0 + 1 and len(lines_of(agy_log)) == a0 + 1
+            and not [m for m in req(brain_port, "GET", f"/session/{sid}/message") if meta_of(m).get("engine") == "root"]  # (MAIN's own wake turn is not this session's)
+            and s2.get("engine") == "claude" and ((s2.get("card") or {}).get("engine"), (s2.get("card") or {}).get("model")) == ("antigravity", "gemini-4-neon-high")
+            and meta_of(out).get("model") == "gemini-4-neon-high" and meta_of(out).get("engine") == "antigravity"
+            and tiny_brief in agy_text(lines_of(agy_log)[-1]),
+            {"code": code, "reply": text_of(out), "engine": s2.get("engine"), "card": s2.get("card"), "meta": meta_of(out)},
         )
         reset_marks()
 
@@ -446,22 +455,36 @@ print(json.dumps({{"event": "result", "result": {{"conversation_id": "agy-conv-1
         c0, a0, calls0 = len(lines_of(claude_log)), len(lines_of(agy_log)), a_chat()
         sid, code, out, _ = turn("double quota", "double_q", "DOUBLE_QUOTA")
         check(
-            "S6b: chain [agy] out too -> claude once, agy once, never root",
+            "S6b: chain [agy] out too -> claude once, agy once, never root; the one line names both and says it never falls back to glm",
             code == 500 and len(lines_of(claude_log)) == c0 + 1 and len(lines_of(agy_log)) == a0 + 1
-            and a_chat() == calls0 and "(fallback antigravity/gemini-4-neon-high after claude quota)" in json.dumps(out, ensure_ascii=False),
+            and a_chat() == calls0
+            and all(w in json.dumps(out, ensure_ascii=False) for w in ("claude/claude-opus-5-5 failed", "antigravity/gemini-4-neon-high failed", "never falls back to glm")),
             {"code": code, "body": out},
         )
         reset_marks()
 
-        # ── S7. non-quota error -> never
+        # ── S7. a non-quota error. A Claude role moves on ANY error to its one fallback (owner policy:
+        # "a claude session has exactly one fallback (agy neon)"); an Antigravity role's error stays
+        # its own — it never walks onto Claude or the root.
         calls0, a0 = a_chat(), len(lines_of(agy_log))
         sid, code, out, s7 = turn("non quota", "fix", "NON_QUOTA_ERR")
+        fb7 = meta_of(out).get("fallback") or {}
         check(
-            "S7: a non-quota error with 0 tools does NOT fall back",
-            code == 500 and "invalid flag" in json.dumps(out) and s7.get("engine") == "claude"
-            and a_chat() == calls0 and len(lines_of(agy_log)) == a0,
+            "S7a: a non-quota error on a Claude role moves it to agy (its one fallback), the reason names the error, never the root",
+            code == 200 and "AGY-FALLBACK-OK" in text_of(out) and s7.get("engine") == "claude"
+            and a_chat() == calls0 and len(lines_of(agy_log)) == a0 + 1
+            and fb7.get("to") == "antigravity" and "invalid flag" in fb7.get("reason", ""),
             {"code": code, "body": out},
         )
+        c0, a0, calls0 = len(lines_of(claude_log)), len(lines_of(agy_log)), a_chat()
+        sid, code, out, s7b = turn("agy error", "build", "AGY_ERR", engine="antigravity")
+        check(
+            "S7b: a non-quota error on an Antigravity role does NOT fall back (no Claude, no root)",
+            code == 500 and "internal boom" in json.dumps(out) and len(lines_of(claude_log)) == c0 and a_chat() == calls0
+            and len(lines_of(agy_log)) == a0 + 1,
+            {"code": code, "body": out},
+        )
+        reset_marks()
 
         # ── S8. proactive: Claude's numbers say 95% before the turn -> agy starts it
         USAGE["claude_pct"] = 95
@@ -476,15 +499,29 @@ print(json.dumps({{"event": "result", "result": {{"conversation_id": "agy-conv-1
             and ("claude", "Bearer tok-sim", "oauth-2025-04-20") in seen and ("zai", "mock", "") in seen,
             {"usage": u, "seen": seen},
         )
+        # a Claude session stays on Claude while quota remains: 95% used is High, not out — the turn runs
+        # on Claude (owner policy: it leaves only when Claude is out, a full window or a quota stop)
         c0, a0 = len(lines_of(claude_log)), len(lines_of(agy_log))
         sid, code, out, s8 = turn("fix early", "fix", "please look at the login")
+        check(
+            "S8b: Claude at 95% is not out -> the turn still runs on Claude (agy never started, nothing moved)",
+            code == 200 and "CLAUDE-OK" in text_of(out) and len(lines_of(claude_log)) == c0 + 1 and len(lines_of(agy_log)) == a0
+            and s8.get("engine") == "claude" and not meta_of(out).get("fallback"),
+            {"code": code, "reply": text_of(out), "meta": meta_of(out)},
+        )
+        # proactive: the numbers say the window is used up -> the turn starts on agy, Claude is never started
+        USAGE["claude_pct"] = 100
+        time.sleep(0.4)
+        req(brain_port, "GET", "/usage")
+        c0, a0 = len(lines_of(claude_log)), len(lines_of(agy_log))
+        sid, code, out, s8 = turn("fix late start", "fix", "please look at the login again")
         agy_in = agy_text((lines_of(agy_log) or [None])[-1])
         check(
-            "S8: Claude at 95% -> the turn starts on agy (fix's entry 1); Claude is never started",
+            "S8c: Claude at 100% -> the turn starts on agy (fix's one fallback); Claude is never started",
             code == 200 and "AGY-FALLBACK-OK" in text_of(out) and len(lines_of(claude_log)) == c0
             and len(lines_of(agy_log)) == a0 + 1 and s8.get("engine") == "claude"
-            and "Previous harness claude is at its usage limit (95% of its 5-hour window used" in agy_in
-            and (meta_of(out).get("fallback") or {}).get("reason", "").startswith("usage: 95%"),
+            and "Previous harness claude is out of its usage limit (resets " in agy_in
+            and (meta_of(out).get("fallback") or {}).get("reason", "").startswith("usage: "),
             {"code": code, "reply": text_of(out), "claude": len(lines_of(claude_log)) - c0, "brief": agy_in[-300:], "meta": meta_of(out)},
         )
 
@@ -497,13 +534,24 @@ print(json.dumps({{"event": "result", "result": {{"conversation_id": "agy-conv-1
         sid, code, out, s9 = turn("fix late", "fix", "please fix it")
         err = json.dumps(out, ensure_ascii=False)
         check(
-            "S9: Claude used up, agy's error seen, root at 97% -> one line, nothing runs, the session stays",
-            code == 500 and "no fallback clears" in err and "root/glm-5.3 (97% of its 5-hour window used" in err
-            and "the next turn checks again" in err
+            "S9: Claude used up, agy's error seen -> one line naming both, never glm, nothing runs, the session stays",
+            code == 500 and "engine policy:" in err
+            and "claude/claude-opus-5-5 (its 5-hour window is used up" in err and "antigravity/gemini-4-neon-high (hit its limit" in err
+            and "this session never falls back to glm" in err and "root/glm" not in err
             and (len(lines_of(claude_log)), len(lines_of(agy_log)), a_chat()) == (c0, a0, calls0) and s9.get("engine") == "claude",
             {"code": code, "body": out},
         )
+        # the next turn reads the numbers again: Claude has room -> it runs there
         USAGE["claude_pct"], USAGE["zai_pct"] = 20, 3
+        time.sleep(0.4)
+        req(brain_port, "GET", "/usage")
+        c0 = len(lines_of(claude_log))
+        sid, code, out, s9b = turn("fix after", "fix", "please fix it now")
+        check(
+            "S9b: the next turn reads the numbers again — Claude has room, the session runs there",
+            code == 200 and "CLAUDE-OK" in text_of(out) and len(lines_of(claude_log)) == c0 + 1,
+            {"code": code, "reply": text_of(out), "meta": meta_of(out)},
+        )
 
         # ── S10. the root's own upstream out (z.ai 1310): the coordinator stays, research moves
         brain2_log = open(os.path.join(tmp, "brain2.log"), "w")
@@ -515,13 +563,13 @@ print(json.dumps({{"event": "result", "result": {{"conversation_id": "agy-conv-1
         key_calls = lambda: (req(mock_port, "GET", "/keys") or {}).get("mock-1310", 0)
         # reactive first: research's turn on the root hits z.ai's 1310
         a0, k0 = len(lines_of(agy_log)), key_calls()
-        r10 = req(brain2_port, "POST", "/session", {"title": "research quota", "agent": "research"})["id"]
+        r10 = req(brain2_port, "POST", "/session", {"title": "rooter quota", "agent": "rooter"})["id"]
         t0 = time.time()
         code, out = req_status(brain2_port, "POST", f"/session/{r10}/message", {"parts": [{"type": "text", "text": "compare the two options"}]})
         r10i = req(brain2_port, "GET", f"/session/{r10}")
         agy_in = agy_text((lines_of(agy_log) or [None])[-1])
         check(
-            "S10a: research on the root, root used up (1310) -> agy (research's chain ①) at once, briefed",
+            "S10a: a root role (rooter), root used up (1310) -> agy (its one legal chain entry) at once, briefed",
             code == 200 and "AGY-FALLBACK-OK" in text_of(out) and r10i.get("engine") == "root" and (r10i.get("card") or {}).get("engine") == "antigravity"
             and key_calls() == k0 + 1 and len(lines_of(agy_log)) == a0 + 1
             and "Previous harness root hit a hard quota before doing any work" in agy_in and time.time() - t0 < 15,
@@ -538,11 +586,11 @@ print(json.dumps({{"event": "result", "result": {{"conversation_id": "agy-conv-1
         )
         # proactive now: the 1310 is known, the next research turn does not even ask z.ai
         a0, k0 = len(lines_of(agy_log)), key_calls()
-        r11 = req(brain2_port, "POST", "/session", {"title": "research again", "agent": "research"})["id"]
+        r11 = req(brain2_port, "POST", "/session", {"title": "rooter again", "agent": "rooter"})["id"]
         code, out = req_status(brain2_port, "POST", f"/session/{r11}/message", {"parts": [{"type": "text", "text": "and the third option"}]})
         agy_in = agy_text((lines_of(agy_log) or [None])[-1])
         check(
-            "S10d: with the root's limit known, the next research turn starts on agy — z.ai is not asked again",
+            "S10d: with the root's limit known, the next rooter turn starts on agy — z.ai is not asked again",
             code == 200 and "AGY-FALLBACK-OK" in text_of(out) and key_calls() == k0 and len(lines_of(agy_log)) == a0 + 1
             and "Previous harness root is out of its usage limit (resets " in agy_in,
             {"code": code, "reply": text_of(out), "z.ai calls": key_calls() - k0, "brief": agy_in[-300:]},
@@ -567,9 +615,9 @@ print(json.dumps({{"event": "result", "result": {{"conversation_id": "agy-conv-1
             and rows["yggdrasil"].get("env") is True and "mock-1310" not in raw and pv.get("types", [None])[0] == "zai",
             {"rows": {k: {x: v.get(x) for x in ("type", "models", "reachable", "locality", "key")} for k, v in rows.items()}},
         )
-        agent = req(brain_port, "GET", "/agent/research")
+        agent = req(brain_port, "GET", "/agent/rooter")
         check(
-            "S11b: the root's model pickers offer provider models as provider/model",
+            "S11b: a root role's model pickers offer provider models as provider/model",
             "rig-ok/mock-b" in (agent.get("models_by_harness") or {}).get("root", []) and "rig-out/mock" in agent.get("models", []),
             agent.get("models"),
         )
@@ -606,20 +654,32 @@ print(json.dumps({{"event": "result", "result": {{"conversation_id": "agy-conv-1
             {"code": code, "mac": mac, "bad": (code_bad, bad), "del": code_del},
         )
 
-        # ── S12. the role editor's API (the app builds on it)
+        # ── S12. the role editor's API (the app builds on it). The law (owner 12-14): a role's chain never
+        # names the root and stays in its engine family (a Claude role: Antigravity only); only the coordinator's
+        # own file entry may hold a root entry, and it is not editable here.
         d = req(brain_port, "GET", "/agent/review")
-        code, put = req_status(brain_port, "PUT", "/agent/review", {"fallback": ["agy/gemini-4-neon-high", "root/rig-ok/mock-b", "claude/sonnet"]})
+        code, put = req_status(brain_port, "PUT", "/agent/review", {"fallback": ["agy/gemini-4-neon-high"]})
         code4, too_many = req_status(brain_port, "PUT", "/agent/review", {"fallback": ["agy", "root", "claude", "codex"]})
+        coder, root_put = req_status(brain_port, "PUT", "/agent/review", {"fallback": ["agy/gemini-4-neon-high", "root/rig-ok/mock-b"]})
+        codex_, cross_put = req_status(brain_port, "PUT", "/agent/review", {"fallback": ["claude/sonnet"]})
         codec, _ = req_status(brain_port, "PUT", "/agent/coordinator", {"fallback": ["agy"]})
+        after = req(brain_port, "GET", "/agent/review")
         listed = {a["name"]: a for a in req(brain_port, "GET", "/agent")}
         check(
-            "S12: GET /agent/:name has the chain (+ resolved, cap); PUT takes the array (any provider's root model), refuses a 4th and the coordinator",
-            d.get("fallback") == ["root/glm-5.3", "claude/sonnet"] and d.get("fallback_cap") == 3
-            and code == 200 and put.get("fallback") == ["antigravity/gemini-4-neon-high", "root/rig-ok/mock-b", "claude/sonnet"]
-            and put.get("fallback_effective") == ["antigravity/gemini-4-neon-high", "root/rig-ok/mock-b", "claude/sonnet"]
+            "S12a: GET /agent/:name has the chain (+ resolved, cap); PUT takes the array, refuses a 4th and the coordinator",
+            d.get("fallback") == ["antigravity/gemini-4-neon-medium"] and d.get("fallback_cap") == 3
+            and code == 200 and put.get("fallback") == ["antigravity/gemini-4-neon-high"]
+            and put.get("fallback_effective") == ["antigravity/gemini-4-neon-high"]
             and code4 == 400 and "at most 3" in json.dumps(too_many) and codec == 400
             and listed["review"].get("fallback") == put.get("fallback") and listed["coordinator"].get("fallback") == [],
             {"get": d.get("fallback"), "put": (code, put.get("fallback"), put.get("fallback_effective")), "4": (code4, too_many), "coord": codec},
+        )
+        check(
+            "S12b: a root entry in a role's chain is refused with the named policy error, a family mix too, and the saved chain stays",
+            coder == 400 and "names the root" in json.dumps(root_put) and "no glm behind a role" in json.dumps(root_put)
+            and codex_ == 400 and "crosses engine families" in json.dumps(cross_put)
+            and after.get("fallback") == ["antigravity/gemini-4-neon-high"],
+            {"root": (coder, root_put), "cross": (codex_, cross_put), "after": after.get("fallback")},
         )
 
     finally:

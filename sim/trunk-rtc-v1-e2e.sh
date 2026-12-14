@@ -92,6 +92,9 @@ SOCKS=$STATE
 [ ${#STATE} -le 80 ] || SOCKS=$(mktemp -d "$HOME/.cache/trunk-v1/tmp/rs.XXXXXX")
 { cat /etc/hosts; echo "$VPS $AP_HOST"; } >"$STATE/hosts"
 mount --bind "$STATE/hosts" /etc/hosts
+# the host's nsswitch asks systemd-resolved first and believes its NXDOMAIN, so the bound hosts file would never
+# answer once DNS is reachable (12-14: G3.x "did not answer" = could not resolve ap.tree.test): look in the file first
+sed 's/^hosts:.*/hosts: files dns/' /etc/nsswitch.conf >"$STATE/nsswitch.conf" && mount --bind "$STATE/nsswitch.conf" /etc/nsswitch.conf
 
 pids=()
 cleanup() {
