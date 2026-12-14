@@ -28,8 +28,8 @@
    "expect": "py"
   },
   {
-   "name": "tree depth >= 2 (parts under a lead)",
-   "kind": "min_depth",
+   "name": "parts under a lead (sub-sessions, or the lead's own sub-agents) >= 2",
+   "kind": "parallel_parts",
    "value": 2,
    "archived_ok": true
   }
