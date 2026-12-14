@@ -362,7 +362,7 @@ EOF
   check n2 "the trunk's /t/roots: macnh online" online macnh
   check n3 "exactly one supervisor of this root, v1's bin/supervise, named by run/supervise.pid; bridge + app run; the v0.9 dialer gone; no launchd agent written" \
     nh_c "s=\$($(nh_sup)); echo \"supervisors: \$s\"; [ \$(printf '%s\n' \$s | grep -c .) = 1 ] && [ \"\$s\" = \"\$(cat \$D/run/supervise.pid)\" ] &&
-      grep -q 'loop bridge' \$D/bin/supervise && pgrep -f \"\$D/bin/run-bridge\" >/dev/null && pgrep -f \"\$D/bin/run-app\" >/dev/null &&
+      grep -q 'loop bridge' \$D/bin/supervise && pgrep -f \"\$D/bin/bifrost-net bridge\" >/dev/null && pgrep -f \"\$D/app/server.mjs\" >/dev/null &&
       ! pgrep -f \"\$D/bin/run-dialer\" >/dev/null && test -f \$D/v0-retired/link-tokens && grep -q '^SUPERVISOR=nohup' \$D/root.conf &&
       ! ls \$HOME/Library/LaunchAgents/org.veraldar.platnh.* >/dev/null 2>&1"
   check n4 "a 'reboot': the supervisor is killed; the daemon's loop alone starts v1's bin/supervise again (one supervisor, new pid)" \
