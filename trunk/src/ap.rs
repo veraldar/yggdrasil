@@ -1745,7 +1745,7 @@ async fn serve_stream_via(
                 // so nothing of the refused address reaches it or the client. /pair asks the box
                 // again from inside the site (the refresh cookie rides) and loads the address again.
                 if !is_navigation(&req) {
-                    let body = serde_json::json!({ "error": "device token required", "why": d.why(), "reauth": d.reauth() }).to_string();
+                    let body = crate::tokens::deny_body(d.why(), d.reauth());
                     return reply(&rec, http_response(401, "Unauthorized", "application/json", &body));
                 }
                 req.path = PAIR_IN_PLACE.to_string();
@@ -1765,7 +1765,7 @@ async fn serve_stream_via(
                 Ok(g) => Some((g, cfg.tokens.kill_epoch())),
                 Err(d) => {
                     count_deny(d, "bridge", rec.route, cfg.tokens.device_of(&raw).as_deref(), &region_of(ip));
-                    let body = serde_json::json!({ "error": "device token required", "why": d.why(), "reauth": d.reauth() }).to_string();
+                    let body = crate::tokens::deny_body(d.why(), d.reauth());
                     return reply(&rec, http_response(401, "Unauthorized", "application/json", &body));
                 }
             }

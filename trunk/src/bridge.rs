@@ -1311,7 +1311,7 @@ pub fn fingerprint_of(cert: &DtlsCert) -> String {
 fn deny_response(why: &str, reauth: &str) -> tiny_http::Response<std::io::Cursor<Vec<u8>>> {
     json_response(
         401,
-        serde_json::json!({ "error": "device token required", "why": why, "reauth": reauth }).to_string(),
+        crate::tokens::deny_body(why, reauth),
     )
 }
 
