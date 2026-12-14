@@ -723,7 +723,7 @@ elif [ $YES = 1 ] && model_input; then
   # take the prompt's default (VOICE_DEFAULT_ANSWER) rather than silently leaving voice off.
   if [ "$VOICE_DEFAULT_ANSWER" = y ]; then
     VOICE_ENABLED=1
-    say "voice   installing local voice stack (-y; pass --no-voice to skip)"
+    say "voice   installing it (-y says yes): about 1 GB on disk, a download of about 450 MB, 3 to 8 minutes — to leave it out: --no-voice"
   else
     VOICE_ENABLED=0 VOICE_ASKED=0
     say "voice not installed (-y) — to add it: $(again --voice)"
@@ -1691,4 +1691,10 @@ cat <<EOF
 EOF
 [ "$SUP" = nohup ] && [ $OS != wsl ] && echo " No systemd here: after a reboot, run $BIN/start"
 line
+# Nobody could be asked about voice (no terminal, or -y with a "no" default): the run ends on the one step that
+# adds it — the last line on the screen, not a line in the middle of the log (owner 12-09: "the models should
+# have proposed to install on my root rejoin").
+if [ "$VOICE_ASKED" = 0 ] && [ "$VOICE_ENABLED" = 0 ]; then
+  printf '\033[1;33m>>\033[0m %s\n' "Next: voice is not installed (nobody could be asked here). To add it (about 1 GB, a few minutes), run in a terminal:  $(again --voice)"
+fi
 exit 0
