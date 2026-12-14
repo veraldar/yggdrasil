@@ -274,8 +274,8 @@ MAC_OK=0
 [ -x "$MAC/yggdrasil" ] && [ -x "$MAC/bifrost-net" ] && [ -x "$MAC/bifrost-net-root" ] && [ "$(cat "$MAC/commit" 2>/dev/null)" = "$(cat "$CACHE/commit")" ] && MAC_OK=1
 
 # linux aarch64 (Raspberry Pi OS 64-bit, any arm64 Linux with glibc 2.31+): the same three binaries, cross-compiled from
-# the same sources in docker (Debian 11 + gcc-aarch64-linux-gnu: glibc 2.31 headers). libopus: Debian's arm64 static
-# archive, linked in (a Pi needs no libopus0). --no-build reuses them when they were built from this commit.
+# the same sources in docker (Debian 11 + gcc-aarch64-linux-gnu: glibc 2.31 headers). libopus: built from the opus
+# crate's bundled source (cmake) and linked in statically (a Pi needs no libopus0). --no-build reuses them when they were built from this commit.
 A64=$CACHE/linux-aarch64-full A64T=$CACHE/target-bullseye-arm64-full
 A64_IMAGE=ygg-release-build:bullseye-arm64-full
 if [ $BUILD = 1 ]; then rm -rf "$A64"; fi
@@ -283,8 +283,11 @@ if [ $ARM64 = 1 ] && [ "$(cat "$A64/commit" 2>/dev/null)" != "$(cat "$CACHE/comm
   [ -d "$SRC" ] || die "no sources for the linux-aarch64 build"
   say "linux aarch64: yggdrasil + bifrost-net (full + root build) — docker rust:1-bullseye + gcc-aarch64-linux-gnu"
   rm -rf "$A64"; mkdir -p "$A64" "$A64T"
+  # (12-14: Debian 11's security archive no longer serves its last updates, so nothing comes from it here: the
+  #  cross toolchain and cmake come from bullseye's main archive, and libopus is built from the source the opus
+  #  crate bundles — no arm64 packages, no multiarch)
   printf '%s\n' 'FROM rust:1-bullseye' \
-    'RUN dpkg --add-architecture arm64 && apt-get update -qq && apt-get install -y -qq --no-install-recommends gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libc6-dev-arm64-cross libopus-dev:arm64 cmake >/dev/null && rm -rf /var/lib/apt/lists/* && rustup target add aarch64-unknown-linux-gnu && mkdir -p /opt/opus-a64/lib && cp /usr/lib/aarch64-linux-gnu/libopus.a /opt/opus-a64/lib/' |
+    "RUN sed -i '/debian-security/d' /etc/apt/sources.list /etc/apt/sources.list.d/* 2>/dev/null; apt-get update -qq && apt-get install -y -qq --no-install-recommends gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libc6-dev-arm64-cross cmake >/dev/null && rm -rf /var/lib/apt/lists/* && rustup target add aarch64-unknown-linux-gnu" |
     docker build -q -t "$A64_IMAGE" - >/dev/null || die "could not build the aarch64 cross image"
   [ -e "$CACHE/build-env" ] || : >"$CACHE/build-env"
   rm -f "$A64T"/{root,trunk,trunk-root}/aarch64-unknown-linux-gnu/release/{yggdrasil,trunk}
@@ -292,7 +295,7 @@ if [ $ARM64 = 1 ] && [ "$(cat "$A64/commit" 2>/dev/null)" != "$(cat "$CACHE/comm
     --env-file "$CACHE/build-env" -e CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
     -e CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc -e CXX_aarch64_unknown_linux_gnu=aarch64-linux-gnu-g++ \
     -e AR_aarch64_unknown_linux_gnu=aarch64-linux-gnu-ar \
-    -e LIBOPUS_STATIC=1 -e LIBOPUS_NO_PKG=1 -e LIBOPUS_LIB_DIR=/opt/opus-a64 "$A64_IMAGE" bash -c "
+    -e LIBOPUS_STATIC=1 -e LIBOPUS_NO_PKG=1 "$A64_IMAGE" bash -c "
       set -e; rc=0; t=aarch64-unknown-linux-gnu
       { (cd /src/root && cargo build --release --locked -q --target \$t --target-dir /target/root) &&
         (cd /src/trunk && cargo build --release --locked -q --target \$t --target-dir /target/trunk) &&
