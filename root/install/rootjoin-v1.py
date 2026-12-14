@@ -19,6 +19,16 @@ Desktop (a browser here): opens /auth/root?e=<id> and polls; headless: prints ho
 fingerprints, the rotating code with a countdown, and a terminal QR of approve_url#c=<code>.
 
 On approval this writes state/root.json (0600): everything root.sh needs.
+
+  rootjoin-v1.py rebind --state DIR --root-pub KEY --root-key FILE --net-bin BIN [--trunk URL]
+
+A root joined the v0.9 way (join.sh: state/root.json holds hub, root_id, root_secret, peer_token, wg) moves to
+the v1 trunk its hub became (spec §11 step 7) with NO new approval:
+  POST /t/roots/rebind {root_id, old_secret, root_pub, sig, peer_token_sha256}
+     sig = `bifrost-net root-rebind-sig FILE ROOT_ID` (the new root key signs the old secret)
+     → 200 {bound, name, wg_addr, wg_net, trunk{url, trunk_id, trunk_key}}
+The v0.9 root.json is kept as root.v0.json (the way back); root.json becomes the v1 one, with the same id,
+address and peer token.
 """
 import json, os, re, struct, subprocess, sys, time, urllib.error, urllib.parse, urllib.request, zlib
 
@@ -564,6 +574,81 @@ def _save(trunk, pend, ans, pend_path, root_path):
     return EXIT_OK
 
 
+def _v0_state(state):
+    """The v0.9 join's root.json (join.sh / rootjoin.py), or None when this state is not one."""
+    try:
+        d = json.load(open(os.path.join(state, "root.json")))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(d, dict) or d.get("trunk_key") or not d.get("root_secret") or not d.get("hub"):
+        return None
+    return d
+
+
+def cmd_rebind(o):
+    import hashlib
+    state = o.state
+    root_path, v0_path = os.path.join(state, "root.json"), os.path.join(state, "root.v0.json")
+    old = _v0_state(state)
+    if old is None:
+        try:
+            cur = json.load(open(root_path))
+        except (OSError, ValueError):
+            cur = {}
+        if isinstance(cur, dict) and cur.get("trunk_key") and os.path.exists(v0_path):
+            say("==> already moved to the v1 trunk: root %s of %s" % (cur.get("root_id"), cur.get("trunk")))
+            return EXIT_OK
+        fail("no v0.9 join here (%s has no root_secret/hub): nothing to rebind — bash root.sh --rejoin enrolls anew" % root_path, EXIT_USAGE)
+    root_id, secret = str(old.get("root_id") or ""), str(old.get("root_secret") or "")
+    if not SAFE_ID.match(root_id) or len(secret) < 16:
+        fail("the v0.9 root.json has no usable root_id / root_secret")
+    trunk = (o.trunk or str(old["hub"])).rstrip("/")
+    if not re.match(r"^https?://[A-Za-z0-9.:\[\]-]+(/.*)?$", trunk):
+        fail("the trunk %r is not an http(s) address" % trunk)
+    try:
+        out = subprocess.run([o.net_bin, "root-rebind-sig", o.root_key, root_id], input=secret, capture_output=True,
+                             text=True, timeout=30)
+    except OSError as e:
+        fail("cannot run %s root-rebind-sig: %s" % (o.net_bin, e))
+    m = re.search(r'^sig = "([A-Za-z0-9_-]+)"$', out.stdout, re.M)
+    if out.returncode != 0 or not m:
+        fail("root-rebind-sig failed: %s" % (out.stderr.strip() or out.stdout.strip() or out.returncode))
+    body = {"root_id": root_id, "old_secret": secret, "root_pub": o.root_pub, "sig": m.group(1)}
+    peer = str(old.get("peer_token") or "")
+    if peer:
+        body["peer_token_sha256"] = hashlib.sha256(peer.encode()).hexdigest()
+    say("==> moving root %s to the v1 trunk %s (its old join proves it: no new approval)" % (root_id, trunk))
+    try:
+        st, ans = http("POST", trunk + "/t/roots/rebind", body)
+    except NetError as e:
+        fail("cannot reach the trunk: %s" % e)
+    if st == 404:
+        fail("the trunk at %s has no root %s: it was not imported (trunk-ctl import-v0), or that address does not "
+             "run the v1 trunk yet — nothing changed here" % (trunk, root_id))
+    if st == 410:
+        fail("the trunk will not rebind %s (%s): bash root.sh --rejoin enrolls this computer anew"
+             % (root_id, ans.get("error") or "gone"), EXIT_REFUSED)
+    if st != 200 or ans.get("bound") != root_id:
+        fail("the trunk refused the rebind: %d %s — nothing changed here" % (st, ans.get("error") or ans))
+    tk = (ans.get("trunk") or {}).get("trunk_key")
+    if not (isinstance(tk, str) and re.match(r"^[A-Za-z0-9_-]{40,90}$", tk)):
+        fail("the rebind's trunk key is malformed")
+    wg = old.get("wg") if isinstance(old.get("wg"), dict) else {}
+    wg_addr = ans.get("wg_addr") or wg.get("addr") or wg.get("ip")
+    if not (isinstance(wg_addr, str) and re.match(r"^\d+\.\d+\.\d+\.\d+(/\d+)?$", wg_addr)):
+        fail("the rebind's wg_addr %r is malformed" % (wg_addr,))
+    if not os.path.exists(v0_path):
+        write_private(v0_path, json.dumps(old, indent=1) + "\n")
+    root = {"trunk": trunk, "root_id": root_id, "name": ans.get("name") or old.get("name"),
+            "wg_addr": wg_addr, "wg_net": ans.get("wg_net") or wg.get("net"),
+            "trunk_key": tk, "trunk_id": (ans.get("trunk") or {}).get("trunk_id"),
+            "peer_token": peer, "joined_at": old.get("joined_at"),
+            "rebound_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+    write_private(root_path, json.dumps(root, indent=1) + "\n")
+    say("==> rebound: root %s keeps its id and WireGuard address %s (the v0.9 join kept as root.v0.json)" % (root_id, wg_addr))
+    return EXIT_OK
+
+
 def main(argv):
     import argparse
     ap = argparse.ArgumentParser(prog="rootjoin-v1")
@@ -583,8 +668,14 @@ def main(argv):
     e.add_argument("--bridge-port", type=int, default=4190)
     e.add_argument("--has-voice", default="0", choices=["0", "1"])  # root.sh: voice is installed and runs here (the trunk lists it)
     e.add_argument("--qr-png", help="also write the QR as a PNG (the Windows installer shows a BMP built from it)")
+    r = sub.add_parser("rebind")
+    r.add_argument("--state", required=True)
+    r.add_argument("--trunk", help="default: the v0.9 join's hub (the address that runs the v1 trunk after the switch)")
+    r.add_argument("--root-pub", required=True)
+    r.add_argument("--root-key", required=True)  # the file `bifrost-net root-key` made
+    r.add_argument("--net-bin", required=True)   # bifrost-net: signs with root-rebind-sig
     o = ap.parse_args(argv)
-    return {"enroll": cmd_enroll}[o.cmd](o)
+    return {"enroll": cmd_enroll, "rebind": cmd_rebind}[o.cmd](o)
 
 
 if __name__ == "__main__":

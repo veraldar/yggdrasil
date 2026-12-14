@@ -151,7 +151,7 @@
      "ready": "INSTALL v1 port of sim/own-trunk-e2e.sh (33/33 green)",
      "steps": [{"cmd": "bash sim/own-trunk-e2e.sh", "timeout": 7200, "counts": ["step-table"],
                 "env": {"OT_STATE": "{state}", "OT_JOIN_MODEL": "home", "YGG_RELEASE_CACHE": "{home}/.cache/trunk-v1/release-cache"},
-                "containers": ["ot-files", "ot-pebble", "ot-vps-a", "ot-vps-b", "ot-vps-c", "ot-vps-r", "ot-vps-v", "ot-home", "ot-mac", "ot-jammy", "ot-buster", "ot-voice"],
+                "containers": ["ot-files", "ot-pebble", "ot-vps-a", "ot-vps-b", "ot-vps-c", "ot-vps-r", "ot-vps-v", "ot-home", "ot-mac", "ot-jammy", "ot-buster", "ot-voice", "ot-vps-s", "ot-home-s", "ot-vps-m", "ot-home-m"],
                 "networks": ["ot-net"], "requires": ["docker"]}],
      "v09": [{"cmd": "bash sim/own-trunk-e2e.sh", "timeout": 7200, "counts": ["step-table"],
               "env": {"OT_STATE": "{state}", "OT_JOIN_MODEL": "home", "YGG_RELEASE_CACHE": "{home}/.cache/trunk-v1/release-cache"},

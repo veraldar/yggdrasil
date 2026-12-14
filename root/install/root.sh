@@ -342,6 +342,9 @@ if [ $UPDATE = 1 ]; then
     case $a in --update|--major) ;; --version) skip_next=1 ;; *) REARGS+=("$a") ;; esac
   done
   UPDATE=0; WANT_VERSION=$NEWV; ARGS=(--version "v$NEWV" ${REARGS[@]+"${REARGS[@]}"})
+  # --major does not come along (it would cross again), but a v0.9-joined root needs to know it was given:
+  # the re-run's rebind (below) is the --major step of the switchover (spec §11 step 7)
+  [ $MAJOR = 1 ] && export YGG_ROOT_MAJOR=1
   if [ $IN_CHECKOUT = 0 ] || [ "$(sed -n '1s/^yggdrasil //p' "$REPO/RELEASE" 2>/dev/null)" != "$NEWV" ]; then
     bootstrap "update to v$NEWV"
   fi
@@ -371,6 +374,27 @@ stop_services() {
   esac
   stop_supervisors
   say "stopped${sup:+ ($sup)}"
+}
+retire_v0() { # after a rebind: the v0.9 join's own pieces stop for good (its brain and wg units become v1's).
+  # One unit per systemctl call: `systemctl … A B` does nothing at all when B is not loaded (12-14). Kept, not
+  # deleted, in $DIR/v0-retired (the way back with root.v0.json).
+  local d=$DIR/v0-retired u s f
+  mkdir -p "$d" && chmod 700 "$d"
+  case $(confget SUPERVISOR) in
+    systemd) for u in yggdrasil-root-dial.service yggdrasil-root-refill.timer yggdrasil-root-refill.service; do
+               systemctl --user disable --now "$u" >/dev/null 2>&1 || true
+             done ;;
+    launchd) for s in dial refill; do launchctl bootout "gui/$(id -u)/$LABEL.$s" 2>/dev/null || true; done ;;
+  esac
+  for u in yggdrasil-root-dial.service yggdrasil-root-refill.timer yggdrasil-root-refill.service; do
+    if [ -f "$UNIT_DIR/$u" ]; then mv -f "$UNIT_DIR/$u" "$d/"; fi
+  done
+  for s in dial refill; do if [ -f "$AGENT_DIR/$LABEL.$s.plist" ]; then mv -f "$AGENT_DIR/$LABEL.$s.plist" "$d/"; fi; done
+  for f in link-tokens join-qr.png bin/run-dialer bin/root-dial.py bin/rootjoin.py; do
+    if [ -e "$DIR/$f" ]; then mv -f "$DIR/$f" "$d/"; fi
+  done
+  if systemd_sees; then systemctl --user daemon-reload || true; fi
+  say "the v0.9 dialer and link-token refill are retired (kept in $d); the nohup supervisor restarts below"
 }
 if [ $STOP = 1 ]; then
   [ -f "$CONF" ] || die "nothing here to stop: $CONF missing"
@@ -430,6 +454,20 @@ fi
 
 # ---------------------------------------------------------------------- the trunk we join
 JOINED=0; [ $REJOIN = 0 ] && [ -f "$DIR/root.json" ] && JOINED=1
+# A v0.9 join (join.sh) in this folder: root.json holds hub + root_secret and no trunk key. With --major it moves
+# to the v1 trunk its hub became (spec §11 step 7): a rebind instead of an enrollment — the same root id,
+# WireGuard key and address, no new approval — then its v0.9 dialer and token refill are retired.
+V0JOIN=0
+if [ $JOINED = 1 ] && [ -n "$PY" ] && "$PY" -c 'import json, sys
+d = json.load(open(sys.argv[1]))
+sys.exit(0 if isinstance(d, dict) and d.get("root_secret") and d.get("hub") and not d.get("trunk_key") else 1)' "$DIR/root.json" 2>/dev/null; then
+  V0JOIN=1; JOINED=0
+  if [ $MAJOR = 0 ] && [ "${YGG_ROOT_MAJOR:-0}" != 1 ]; then
+    die "this computer joined the v0.9 way (join.sh, hub $(confget HUB)). Once that hub runs the v1 trunk:
+    bash root.sh --update --major   — it keeps this root's id and address; no new approval" 64
+  fi
+  TRUNK=${TRUNK:-$(confget HUB)}
+fi
 TRUNK=${TRUNK:-$(confget TRUNK)}
 if [ -z "$TRUNK" ]; then
   if [ -n "$TRUNK_URL_BAKED" ] && [ "$TRUNK_URL_BAKED" != '@TRUNK_URL@' ]; then TRUNK=$TRUNK_URL_BAKED
@@ -1044,6 +1082,12 @@ copy "$HERE/rootjoin-v1.py" "$HELPER" 755
 if [ $JOINED = 1 ]; then
   # (a removed computer stopped above, before anything was written)
   say "already joined: root $(confget ROOT_ID) of $TRUNK (no new enrollment; --uninstall to leave; if the trunk removed this computer: $(again --rejoin -y))"
+elif [ $V0JOIN = 1 ]; then
+  # the old secret proves this root; the new root key signs it (bifrost-net root-rebind-sig). Nothing of the
+  # v0.9 join is touched unless the trunk says yes.
+  "$PY" "$HELPER" rebind --state "$DIR" --trunk "$TRUNK" --root-pub="$ROOT_PUB" --root-key "$ROOT_KEY" \
+    --net-bin "$BIN/bifrost-net" || exit $?
+  retire_v0
 else
   say "asking $TRUNK to let this computer join as \"$NAME\" ($OS, host $HOSTN)"
   "$PY" "$HELPER" enroll --state "$DIR" --trunk "$TRUNK" --name="$NAME" --os "$OS" --host "$HOSTN" \
@@ -1146,7 +1190,9 @@ head, tail = new.split("\n\n", 1)
 have = {l.split("=", 1)[0] for l in head.splitlines() if "=" in l}
 kept = {}
 for l in old.splitlines():   # the owner's model lines the new head does not set; one line per key (a re-run never doubles them)
-    if (l.startswith("YGG_UPSTREAM") or l.startswith("YGG_MAX_TOKENS")) and "=" in l and l.split("=", 1)[0] not in have:
+    # (YGG_MODELS / YGG_VISION_MODELS: a v0.9-joined root's model list from its hub — kept across the rebind)
+    if (l.startswith("YGG_UPSTREAM") or l.startswith("YGG_MAX_TOKENS") or l.startswith("YGG_MODELS=")
+            or l.startswith("YGG_VISION_MODELS=")) and "=" in l and l.split("=", 1)[0] not in have:
         kept[l.split("=", 1)[0]] = l
 kept = list(kept.values())
 merged = head + ("\n" + "\n".join(kept) if kept else "") + "\n\n" + tail
