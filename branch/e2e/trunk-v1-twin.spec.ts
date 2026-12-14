@@ -70,7 +70,8 @@ test('G5.1 twin as a v1 root (8-step drive)', async ({ page, request }) => {
     await expect(box).toBeVisible({ timeout: 15_000 });
     await box.fill(`Reply with exactly: ${word}`);
     await page.getByRole('button', { name: /send/i }).first().tap();
-    await expect(page.getByText(word)).toBeVisible({ timeout: 90_000 });
+    // two places carry the word: the owner's own bubble and MAIN's answer (the second one)
+    await expect(page.getByText(word).nth(1)).toBeVisible({ timeout: 90_000 });
     record('T3', 'PASS', `typed turn to MAIN answered (${DRY ? 'dry-run mock' : 'real upstream'})`);
   } catch (e) {
     record('T3', 'FAIL', String(e).slice(0, 120));
