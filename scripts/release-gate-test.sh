@@ -17,10 +17,11 @@ t() { # NAME EXPECTED-EXIT CMD… — runs CMD, checks the exit status (and prin
 }
 
 # ---- binaries: a scratch repo with v1.0.0 and v1.0.1 tags, the trunk changing between v1.0.1 and HEAD
-R=$T/repo; mkdir -p "$R/trunk" "$R/root/install"; cd "$R"
+R=$T/repo; mkdir -p "$R/trunk/src/v1" "$R/trunk/deploy" "$R/frontend/trunk" "$R/root/install"; cd "$R"
 git init -q . && git config user.email t@t && git config user.name t
-echo a >trunk/a.rs; echo r >root/install/root.sh; git add -A; git commit -qm one; git tag v1.0.0
-echo b >>trunk/a.rs; git commit -qam two; git tag v1.0.1
+echo a >trunk/src/a.rs; echo t >trunk/src/v1/tests_v11.rs; echo d >trunk/deploy/up.sh; echo j >frontend/trunk/shell.js
+echo r >root/install/root.sh; git add -A; git commit -qm one; git tag v1.0.0
+echo b >>trunk/src/a.rs; git commit -qam two; git tag v1.0.1
 export YGG_GATE_ROOT=$R DIST=$T/nodist
 mkdir -p "$T/d"; D=$T/d
 mkdir "$T/prev"; printf 'old trunk bytes' >"$T/prev/bn"; printf 'old root bytes' >"$T/prev/bnr"
@@ -30,11 +31,24 @@ stage() { cp "$1" "$D/bifrost-net-1.0.2-linux-x86_64"; cp "$2" "$D/bifrost-net-r
 printf 'new trunk bytes' >"$T/bn2"; printf 'new root bytes' >"$T/bnr2"
 export YGG_PREV_SUMS=$T/prev.sums
 
-echo b2 >>trunk/a.rs; git commit -qam three; git tag three   # trunk sources changed since v1.0.1
+echo b2 >>trunk/src/a.rs; git commit -qam three; git tag three   # trunk sources changed since v1.0.1
 stage "$T/bn2" "$T/bnr2";            t "fresh binaries pass"                                   0 "$GATE" binaries 1.0.2 "$D"
 stage "$T/prev/bn" "$T/bnr2";        t "v1.1.9 case: trunk binary identical, trunk/ changed → refused" 1 "$GATE" binaries 1.0.2 "$D"
-stage "$T/bn2" "$T/prev/bnr";        t "root build identical, trunk/ changed → refused"        1 "$GATE" binaries 1.0.2 "$D"
+stage "$T/bn2" "$T/prev/bnr";        t "root build identical while the full build is fresh (trunk-only change) → passes" 0 "$GATE" binaries 1.0.2 "$D"
+stage "$T/prev/bn" "$T/prev/bnr"
 YGG_ALLOW_SAME_TRUNK=1 t "same bytes on purpose (override)"                           0 "$GATE" binaries 1.0.2 "$D"
+t "both builds identical, trunk/src changed → refused"                              1 "$GATE" binaries 1.0.2 "$D"
+# what counts as "compiled into the full build" (each case: one commit on top of v1.0.1, same bytes staged)
+src_case() { # NAME WANT FILE — FILE changed since v1.0.1, the binaries identical to v1.0.1's
+  git reset -q --hard v1.0.1; echo x >>"$3"; git commit -qam "$1"
+  t "$1" "$2" "$GATE" binaries 1.0.2 "$D"
+}
+src_case "only frontend/trunk/ changed (embedded) → refused"     1 frontend/trunk/shell.js
+src_case "only root.sh changed (embedded) → refused"             1 root/install/root.sh
+src_case "only a test file changed → passes"                     0 trunk/src/v1/tests_v11.rs
+src_case "only trunk/deploy/ changed (not compiled) → passes"    0 trunk/deploy/up.sh
+git reset -q --hard v1.0.1
+YGG_GATE_REF=three t "YGG_GATE_REF: the release's commit, not HEAD (publish.sh after HEAD moved) → refused" 1 "$GATE" binaries 1.0.2 "$D"
 stage "$T/prev/bn" "$T/prev/bnr"
 git reset -q --hard v1.0.1;          t "same bytes, trunk sources unchanged since the tag → passes" 0 "$GATE" binaries 1.0.2 "$D"
 git reset -q --hard three
@@ -76,5 +90,14 @@ t "release.sh runs the binaries gate before it signs"  0 bash -c "awk '/release-
 t "publish.sh runs the binaries gate"                  0 grep -q 'release-gate.sh" binaries' "$R/scripts/publish.sh"
 t "release.sh stages release/trunk, never release/bifrost-net" 0 bash -c "grep -q 'install -m 755 \"\$T/trunk/release/trunk\"' '$R/scripts/release.sh' && ! grep -q 'install -m 755 \"\$T/trunk[a-z-]*/release/bifrost-net\"' '$R/scripts/release.sh'"
 t "release.sh tells the next steps incl. the door check" 0 grep -q 'release-gate.sh door' "$R/scripts/release.sh"
+t "publish.sh compares the release tag's sources"      0 grep -q 'YGG_GATE_REF=\$GREF' "$R/scripts/publish.sh"
+# every file the trunk embeds from outside trunk/src must be in the gate's source list (else a change there
+# would let a stale binary through as "nothing changed")
+t "the gate's source list covers every include_str!/include_bytes! outside trunk/src" 0 bash -c "
+  cd '$R/trunk/src' && grep -rhoE 'include_(str|bytes)!\(\"[^\"]+\"' --include='*.rs' . | sed -E 's/.*\"(.*)\"/\1/' | grep '^\.\./' | sort -u |
+  while read -r inc; do
+    f=\$(grep -rl --include='*.rs' -F \"\$inc\" . | head -1); abs=\$(realpath -m \"\$(dirname \"\$f\")/\$inc\"); rel=\${abs#'$R'/}
+    case \$rel in trunk/src/*|frontend/trunk/*|root/install/root.sh) ;; *) echo \"not in the gate's list: \$rel\"; exit 1 ;; esac
+  done"
 
 echo; echo "release-gate-test: $PASS passed, $FAIL failed"; [ $FAIL = 0 ]

@@ -153,7 +153,9 @@ ok "SHA256SUMS.sig verifies with the real release key; root.sh + trunk.sh stampe
 
 # ---------------------------------------------------------------------------------------------- 4b the trunk binary
 # v1.1.9 shipped v1.1.8's trunk binary: refuse bytes identical to the previous release's while the trunk changed
-"$ROOT/scripts/release-gate.sh" binaries "$VERSION" "$D" || refuse "the trunk binary gate does not clear $TAG (above)"
+# the sources compared are the release's own (its tag, made by release.sh), not whatever HEAD is checked out here now
+GREF=$(git -C "$ROOT" rev-parse -q --verify "refs/tags/$TAG^{commit}" 2>/dev/null) || GREF=HEAD
+YGG_GATE_REF=$GREF "$ROOT/scripts/release-gate.sh" binaries "$VERSION" "$D" || refuse "the trunk binary gate does not clear $TAG (above)"
 ok "trunk binaries differ from the previous release's"
 
 # ---------------------------------------------------------------------------------------------- 5 the tag
