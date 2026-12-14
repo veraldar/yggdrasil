@@ -170,6 +170,18 @@ def run_checks(sc, work, tree, main_id, visible, brain=None):
             elif kind == "min_depth":
                 d = max([r["depth"] for r in tree if not r.get("archived") or c.get("archived_ok")] + [0])
                 res.append({"name": name, "ok": d >= c["value"], "detail": f"max depth {d}"})
+            elif kind == "parallel_parts":
+                # parts worked on in parallel under a lead: brain sub-sessions (tree depth) — or, for a lead on the
+                # Claude Code harness (the no-GLM chain law's default; it has no session_start tool), the Claude Code
+                # sub-agents (Agent/Task calls) it ran in its own turn. Either is the parts-under-a-lead the person asked for.
+                d = max([r["depth"] for r in tree if not r.get("archived") or c.get("archived_ok")] + [0])
+                subs = 0
+                for r in tree:
+                    if r.get("agent") == "lead":
+                        for m in brain.req("GET", f"/session/{r['id']}/message?internal=1"):
+                            subs += sum(1 for p in m.get("parts", []) if p.get("type") == "tool" and p.get("tool") in ("Agent", "Task"))
+                res.append({"name": name, "ok": d >= c["value"] or subs >= c["value"],
+                            "detail": f"tree depth {d}; the lead(s) ran {subs} in-session sub-agent(s) (Claude Code Agent tool)"})
             elif kind == "max_children_of_main":
                 kids = [r for r in tree if r.get("parentID") == main_id]
                 res.append({"name": name, "ok": len(kids) <= c["value"], "detail": f"{len(kids)} sessions under main: " + ", ".join(r["title"] for r in kids)})
@@ -383,6 +395,10 @@ def main():
         time.sleep(5)
     tree = brain.tree()
     visible = brain.visible(main_id)
+    if name != sc["id"]:  # --name moved the sandboxes (peers are <name>-<peer>): a check's root_sim follows
+        for c in sc.get("checks", []):
+            if str(c.get("root_sim", "")).startswith(sc["id"] + "-"):
+                c["root_sim"] = name + c["root_sim"][len(sc["id"]):]
     checks = run_checks(sc, work, tree, main_id, visible, brain)
     for c in checks:
         log(f"CHECK {'ok ' if c['ok'] else 'BAD'} {c['name']}: {c['detail'][:160]}")

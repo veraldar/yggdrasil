@@ -1,6 +1,7 @@
 {
  "id": "parallel-two",
  "title": "Two projects in parallel, then iterate on both",
+ "brain_env": {"SIM_HARNESS": "1"},
  "persona": "A busy developer on their phone between meetings. Types short lowercase messages, sometimes with typos, never names sessions, refers to things loosely ('the habits thing', 'the site').",
  "goals": [
   "Get a python command-line habit tracker built: add a habit, mark it done for today, list habits with their current streak; data kept in a JSON file; with pytest tests. Folder name: habits.",
