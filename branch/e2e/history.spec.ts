@@ -31,7 +31,7 @@ test('history: swipe → opens the past, ← returns, past newest closes', async
   // one turn → 2 messages: [0] the prompt (you), [1] the reply (assistant)
   await page.getByPlaceholder('message…').fill('Reply with exactly: pong');
   await page.getByRole('button', { name: 'send', exact: true }).click();
-  await expect(page.getByText('pong')).toBeVisible({ timeout: 90_000 });
+  await expect(page.getByText('pong', { exact: true })).toBeVisible({ timeout: 90_000 });
 
   // swipe RIGHT on the newest message → the PAST one fills the screen
   await dragX(page, '[data-mi="1"]', 120);
