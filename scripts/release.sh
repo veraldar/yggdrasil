@@ -179,6 +179,10 @@ if [ $BUILD = 1 ]; then
     rm -rf "$SRC"; mkdir -p "$SRC"
     (cd "$ROOT" && git ls-files -co --exclude-standard -z | tar --null -cf - -T -) | tar -xf - -C "$SRC"
   fi
+  # every source file NOW: git archive stamps them with the commit's time, and cargo trusts mtimes — a rehearsal's
+  # newer commit built in this same cache (12-14: v1.2.0's first build) made HEAD's files look older than its outputs,
+  # so the trunk kept the rehearsal's embedded root.sh (another key's YGG_SIGNER). Fresh mtimes force the rebuild.
+  find "$SRC" -exec touch -h -d "@$(date +%s)" {} +
   printf '%s\n' "$DESCRIBE" >"$CACHE/describe"
   # which build the cache holds: written only once the build below has succeeded (a failed one leaves none)
   rm -f "$CACHE/commit"
@@ -501,6 +505,15 @@ if [ $A64_OK = 1 ]; then
     warn "no qemu-aarch64-static here: the linux-aarch64 binaries are not smoke-run (pacman -S qemu-user-static)"
   fi
 fi
+
+# what the trunk serves must be what ships: every full bifrost-net embeds root/install/root.sh (GET /install/root.sh),
+# so each must hold THIS tree's YGG_SIGNER line verbatim — a stale embed (12-14, above) is refused before signing
+SIGNER_LINE=$(grep -m1 '^YGG_SIGNER=' "$SRC/root/install/root.sh") || die "no YGG_SIGNER line in the sources' root.sh"
+for b in "$STAGE/bin/bifrost-net" "$MSTAGE/bin/bifrost-net" "$ASTAGE/bin/bifrost-net"; do
+  [ -f "$b" ] || continue
+  grep -aqF "$SIGNER_LINE" "$b" || die "${b#"$CACHE"/} does not embed this tree's root.sh (YGG_SIGNER differs): a stale build — nothing is signed"
+done
+say "every bifrost-net embeds this tree's root.sh (its YGG_SIGNER line)"
 
 # ------------------------------------------------------------------------------- dist/VERSION
 say "dist $OUT"
