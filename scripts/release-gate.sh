@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # release-gate.sh — the two checks that would have caught v1.1.9 (12-12), which shipped the v1.1.8 trunk binary
-# (stale cache: release.sh copied target/release/bifrost-net after the binary was renamed to `trunk`) and told
-# nobody — the owner's door kept offering the passkey the release promised to remove.
+# (stale cache: release.sh copied the binary under its pre-rename `bifrost-net` name after cargo renamed it `trunk`)
+# and told nobody — the owner's door kept offering the passkey the release promised to remove.
 #
 #   scripts/release-gate.sh binaries VERSION DISTDIR
 #       the trunk binaries about to be signed (bifrost-net-VERSION-linux-x86_64, bifrost-net-root-VERSION-…) must
