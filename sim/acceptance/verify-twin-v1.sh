@@ -85,6 +85,8 @@ OVERALL_RC=0
 
 run_pw() {
   local name=$1; shift
+  [ -z "${VERIFY_ONLY:-}" ] || case " $VERIFY_ONLY " in *" $name "*) ;; *) return 0 ;; esac
+  [ "$name" = tree-first ] && [ -n "${VERIFY_ONLY:-}" ] && return 0
   local jf="$OUT/$name.json"
   local lf="$OUT/$name.log"
   PLAYWRIGHT_JSON_OUTPUT_NAME="$jf" timeout 1800 npx playwright test "$@" --workers=1 --reporter=list,json >"$lf" 2>&1
@@ -109,6 +111,7 @@ PY
 
 cd "$ROOT/branch" || exit 1
 
+if [ -z "${VERIFY_ONLY:-}" ]; then  # VERIFY_ONLY="name name…": pass 2's specs by name only (the gate never sets it)
 echo "== $(date +%T) verify-twin-v1 ($AUTH, livekit=1) — pass 1: fresh door (tree-first)"
 rm -rf "$HOME/.cache/root-sim/acc-$DOOR_RUN"
 TWIN_SEED_MAIN=0 bash "$HERE/twin-up.sh" "$DOOR_RUN" >"$OUT/door-up.log" 2>&1 || {
@@ -116,6 +119,7 @@ TWIN_SEED_MAIN=0 bash "$HERE/twin-up.sh" "$DOOR_RUN" >"$OUT/door-up.log" 2>&1 ||
 }
 run_pw tree-first -c playwright.tree-first.config.ts e2e/tree-first.spec.ts
 bash "$HERE/twin-up.sh" "$DOOR_RUN" down >/dev/null 2>&1 || true
+fi
 
 echo "== $(date +%T) verify-twin-v1 ($AUTH, livekit=1) — pass 2: G2.4 session-page set + v1 specs"
 rm -rf "$HOME/.cache/root-sim/acc-$MAIN_RUN"
