@@ -25,7 +25,7 @@ spec says `next.` use `ljoolq.`: scripts `trunk/deploy/ljoolq-up.sh`, `trunk/dep
 | `v1/crypto.rs` | IDP | kek (AES-256-GCM), Ed25519 keys, constant-time compare, b64url |
 | `v1/paseto.rs` | IDP | PASETO v4.public sign + verify (C3). Must pass the official v4.public test vectors |
 | `v1/idp/*` | IDP | accounts, TOTP, recovery, passkeys, OAuth, devices, pairing QR, claim, limits, audit |
-| `v1/shell/*` + `v1/shell/assets/*` | IDP | embedded pages (C8) |
+| `v1/shell/*` (pages from `frontend/trunk/`) | IDP | embedded pages (C8) |
 | `v1/ctl.rs` | IDP | root-only unix socket + `trunk-ctl` client |
 | `v1/proto.rs` | WIRE | proto 2 frames + control messages (C4), shared by trunk and bridge |
 | `v1/relay/*` | WIRE | `/t/root` server, stream relay to the door root, ICE-TCP by registered ufrag, WireGuard frame relay, directory |
@@ -138,8 +138,10 @@ Unknown keys are an error (same rule as today's bridge config).
 - `TMPDIR=~/.cache/trunk-v1/tmp/<stream>` — never `/tmp` (tmpfs, often full).
 
 ## C8 · Shell pages look
-- The trunk's pages wear the live app look: `branch/styles/tokens.css` + `branch/styles/brand.css` + the embedded Commit Mono,
-  copied into `v1/shell/assets/` at build time by a script (no Node on the VPS: assets are embedded with `include_bytes!`).
+- The trunk's pages wear the live app look, from the one shared source `frontend/trunk/` (tokens.css, brand.css, shell.css,
+  shell.js, the Commit Mono): the trunk embeds it at compile time (`include_str!`/`include_bytes!`), the app serves committed
+  copies at `/t/s/` (`branch/public/t/s/`). No Node on the VPS. Equality is pinned both directions:
+  `frontend_trunk_matches_the_app` (shell/mod.rs) and `branch/app/trunk/assets.test.mjs`.
 - CSP as spec §8 "Web". No third-party request of any kind. Vanilla JS only (WebAuthn, QR render, countdown, polling).
 - Every page is checked at 360 px (Pixel 7) by Playwright in G3.6.
 

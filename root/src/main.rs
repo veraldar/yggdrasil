@@ -1811,6 +1811,19 @@ fn stamp_quiet(msg: &mut Value) {
     }
 }
 
+/// A "(quiet)" text part of a message that also carries other text is dropped: each step's text
+/// is its own part, so "(quiet)" before a tool call and a real answer after it reached the phone as
+/// two lines (evaluation 12-14). A message that is only "(quiet)" is left for `stamp_quiet`.
+fn drop_lone_quiet_parts(msg: &mut Value) {
+    let real = |p: &Value| p["type"] == "text" && p["notice"] != true && p["text"].as_str().is_some_and(|t| !t.trim().is_empty() && !is_quiet(t));
+    if !msg["parts"].as_array().is_some_and(|ps| ps.iter().any(real)) {
+        return;
+    }
+    if let Some(ps) = msg["parts"].as_array_mut() {
+        ps.retain(|p| !(p["type"] == "text" && p["notice"] != true && p["text"].as_str().is_some_and(is_quiet)));
+    }
+}
+
 /// At most `max` bytes of `s`, cut on a character boundary (a plain `&s[..max]` panics inside a
 /// multi-byte character: the "error: …" LAT line did, 2× on the live brain.log).
 fn head_bytes(s: &str, max: usize) -> &str {
@@ -2173,6 +2186,35 @@ fn resumed_marker() -> &'static str {
     "[sent again after the quota reset] "
 }
 
+/// A held message older than this is not replayed: what it granted or ordered may no longer hold
+/// (12-14, friction 6766: a 12-12 owner "yes: run the whole job now on root glm-5.3-flash" reached
+/// a worker 30 h later, after a newer, opposite order).
+const STALE_RESEND_MS: u64 = 12 * 3_600_000;
+/// A message older than this says when it was written when it goes out again.
+const AGED_RESEND_MS: u64 = 3_600_000;
+
+fn hours_ago(created: u64, now: u64) -> String {
+    format!("{} h ago", now.saturating_sub(created) / 3_600_000)
+}
+
+/// The marker of a paused message sent again: plain when it is from this hour, else it says when
+/// it was written — it is not a new message.
+fn resumed_marker_aged(created: u64, now: u64) -> String {
+    if now.saturating_sub(created) < AGED_RESEND_MS {
+        return resumed_marker().to_string();
+    }
+    format!("[sent again after the quota reset — written {} ({}), not a new message] ", usage::short_time(created), hours_ago(created, now))
+}
+
+/// What goes out instead of a message too old to replay: no words of it, only that it was held.
+fn stale_resend_note(created: u64, now: u64) -> String {
+    format!(
+        "[not sent again: a message to you written {} ({}) was held for a quota reset and is too old to replay as if new — what it ordered or granted (an engine, an approval, a go) may no longer hold. It is in your record above; ask its sender before acting on it.]",
+        usage::short_time(created),
+        hours_ago(created, now)
+    )
+}
+
 /// RJ (eval 12-06): a turn paused for a quota reset (`wait_for_reset` with nobody waiting on it: a
 /// sub-session's, an automatic one) runs again at that reset, by itself. Its pause line says so,
 /// its card reads "held (quota) until …", and its manager was told that time; on 12-05 MAIN
@@ -2221,7 +2263,7 @@ fn resume_paused(st: &AppState) -> Vec<String> {
             eprintln!("PAUSE-RESUME {sid}: closed since its pause — nothing sent");
             continue;
         }
-        type Resend = (Vec<Value>, String, Value, Option<String>, bool);
+        type Resend = (Vec<Value>, String, Value, Option<String>, bool, String);
         let (resend, wakes): (Vec<Resend>, Vec<Value>) = {
             let sessions = st.sessions.lock().unwrap();
             let Some(s) = sessions.get(&sid) else { continue };
@@ -2243,16 +2285,23 @@ fn resume_paused(st: &AppState) -> Vec<String> {
                     }
                     continue;
                 }
-                let parts = resendable_parts(m);
+                let mut parts = resendable_parts(m);
+                // old words are not replayed as fresh: past `STALE_RESEND_MS` only a note goes out
+                let created = m["info"]["time"]["created"].as_u64().unwrap_or(now);
+                let stale = now.saturating_sub(created) > STALE_RESEND_MS;
+                if stale && !parts.is_empty() {
+                    parts = vec![text_part(&stale_resend_note(created, now))];
+                }
                 if !parts.is_empty() {
-                    resend.push((parts, tid.clone(), meta["from"].clone(), meta["origin"].as_str().map(String::from), meta["internal"] == true));
+                    let marker = if stale { String::new() } else { resumed_marker_aged(created, now) };
+                    resend.push((parts, tid.clone(), meta["from"].clone(), meta["origin"].as_str().map(String::from), meta["internal"] == true, marker));
                 }
             }
             (resend, wakes)
         };
         let mut sent = 0;
-        for (parts, pid, from, origin, internal) in resend {
-            if send_again(st, &sid, parts, &pid, from, origin, internal, resumed_marker(), "resumed_of") {
+        for (parts, pid, from, origin, internal, marker) in resend {
+            if send_again(st, &sid, parts, &pid, from, origin, internal, &marker, "resumed_of") {
                 sent += 1;
             }
         }
@@ -2270,6 +2319,14 @@ fn resume_paused(st: &AppState) -> Vec<String> {
         }
     }
     taken
+}
+
+/// A turn that never waits inside itself for a quota reset: it pauses and ends at once (resumed by
+/// itself at the reset, `resume_paused`). A sub-session — and a session another root started
+/// (`report_to`, no `parentID`): it reports elsewhere, and a wait inside its turn streams no
+/// event for the app's stall watchdog to see (12-14, friction 6804: killed twice at 10 min).
+fn is_child_turn(info: &Value) -> bool {
+    info["parentID"].as_str().is_some_and(|p| !p.is_empty()) || info["report_to"]["root"].as_str().is_some_and(|r| !r.is_empty())
 }
 
 /// `GET /session/{id}/context` (G1) — what this session's model was last sent, or what the next
@@ -3389,8 +3446,15 @@ async fn post_message(
         // is refused before anything is forwarded, and says so (the voice agent turns it into
         // "Thor stopped answering; that was not sent")
         let root_main = st.sessions.lock().unwrap().get(&id).is_some_and(roots::is_root_main);
-        if root_main && !roots::answers_now(&st, &root, root_probe_ms()).await {
-            return switch::root_unreachable(&root);
+        if root_main {
+            // 12-13 main-loki: loki's brain wedged ~15 s (its /file/artifacts hung), the owner's
+            // turn hit this gate and was eaten as "loki is not answering. Send again." — the
+            // tunnel was up, the brain alive. A STALLED root answers again on its own: the
+            // refusal says so, and the app may hold the turn instead of failing it (oc-forward).
+            let (up, stalled) = roots::answers_now(&st, &root, root_probe_ms()).await;
+            if !up {
+                return switch::root_unreachable(&root, stalled);
+            }
         }
         with_session(&st, &id, |s| tree::mark_working(&mut s.info));
         let wants = if is_async { relay::Wants::Async } else if want_sse { relay::Wants::Sse } else { relay::Wants::Plain };
@@ -3403,8 +3467,9 @@ async fn post_message(
                 Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "the session was removed" }))).into_response(),
             },
             Ok(_) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "no answer channel" }))).into_response(),
-            // every try was refused before it was sent: the same refusal as above
-            Err(e) if root_main && e.not_sent => switch::root_unreachable(&root),
+            // every try was refused before it was sent: the same refusal as above — those are
+            // connect refusals (a down root), never a wedge, so stalled is false
+            Err(e) if root_main && e.not_sent => switch::root_unreachable(&root, false),
             // it may have reached that root (a reply lost, a timeout): today's answer; `sent`
             // unknown (null) on another root's MAIN
             Err(e) if root_main => (StatusCode::BAD_GATEWAY, Json(json!({ "error": e.msg, "sent": Value::Null }))).into_response(),
@@ -3489,7 +3554,7 @@ async fn post_message(
     if from.as_ref().is_some_and(|f| f["root"].is_string()) {
         let text = parts.iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n");
         if tree::relays_approval_from_peer(&text) {
-            return (StatusCode::FORBIDDEN, Json(json!({ "error": tree::RELAY_REFUSED }))).into_response();
+            return (StatusCode::FORBIDDEN, Json(json!({ "error": tree::relay_refusal(&text) }))).into_response();
         }
     }
     let person = if auto_turn || internal { None } else { tree::person_looking_in(&st, from.as_ref(), marked) };
@@ -4488,6 +4553,7 @@ impl Run {
     /// and at least one text part (the PWA reads the reply from text parts).
     fn finish(&mut self, interrupted: &str) {
         self.flush_text(None);
+        drop_lone_quiet_parts(&mut self.msg);
         let now = now_ms();
         let mut has_text = false;
         for p in self.msg["parts"].as_array_mut().unwrap() {
@@ -5539,7 +5605,7 @@ async fn run_turn_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_
     // and starts again from the top. Only the coordinator (and a pinned role / session, a
     // terminal's conversation) never moves.
     let pinned = is_pinned_for_fallback(&info, &prof);
-    let is_child = info["parentID"].as_str().is_some_and(|p| !p.is_empty());
+    let is_child = is_child_turn(&info);
     let no_wait = auto_class || is_child;
     let first = current_target(st, id, &info);
     // owner policy: a claude session has exactly one fallback (agy neon); when both are out the
@@ -6334,7 +6400,9 @@ async fn agent_loop(
             "tool_calls": calls.iter().map(|c| json!({ "id": c.id, "type": "function",
                 "function": { "name": c.name, "arguments": c.arguments } })).collect::<Vec<_>>(),
         }));
-        let said = run.voice_note && prof.name == "coordinator" && !text.trim().is_empty();
+        // every turn kind, not only voice (evaluation 12-14, friction-duplicate-text-6546: 28 of 31
+        // typed / inbox hand-off replies said themselves twice — the check was gated on voice_note)
+        let said = prof.name == "coordinator" && !text.trim().is_empty();
         let mut step_calls: Vec<(String, Handoff)> = Vec::new();
         for call in calls {
             let output = run_tool(st, id, tx, run, &call).await;
@@ -7842,6 +7910,9 @@ mod rd_tests {
     /// output — `bash cat` included — is stored and sent with its secrets masked.
     #[tokio::test]
     async fn credentials_stay_out_of_tool_output() {
+        // grep spawns `rg` and `bash cat` spawns `bash`, both found through PATH — which sibling tests
+        // replace process-wide (an empty bin dir, "no engine binary on this root") while they hold this lock
+        let _path_guard = harness::TEST_PATH_LOCK.lock().await;
         let (st, dir) = super::fallback_tests::fb_app("http://127.0.0.1:1".into(), profiles::Profiles::load(None), vec!["glm-5.3-flash".into()]);
         let fake_key = ["sk-", "ant-api03-FAKEfake0123456789abcdefXYZ"].concat(); // assembled: no key-shaped literal in the source
         let fake_peer = "Zx81Kq92Lm03Np47Rs56Tu";
@@ -11115,6 +11186,42 @@ mod fallback_tests {
         let _ = std::fs::remove_dir_all(&sdir);
     }
 
+    /// Owner rule 12-14 (glm-week audit D2): no GLM behind any Claude-led role. The roles' chains as
+    /// the live overlay carries them after the 12-14 clean-up — the Antigravity entry only — walk
+    /// from an Antigravity session to neon, then back to the role's own Claude default: the tail is
+    /// Claude, never a root target. (The 12-12 live file had `root/glm-5.3[-flash]-think-high` as
+    /// the last entry of architect/build/fix/integrator/lead/review, so a Claude gap walked to glm.)
+    #[test]
+    fn every_claude_role_chain_ends_on_claude_never_on_glm() {
+        let (dir, ps) = agents(
+            "noglm",
+            r#"{"agent":{
+                "architect":{"harness":"claude","model":"opus-think-high","fallback":["agy/gemini-4-neon-high"]},
+                "build":{"harness":"claude","model":"sonnet-think-high","fallback":["agy/gemini-4-neon-medium"]},
+                "fix":{"harness":"claude","model":"sonnet-think-high","fallback":["agy/gemini-4-neon-high"]},
+                "integrator":{"harness":"claude","model":"sonnet-think-high","fallback":["agy/gemini-4-neon-high"]},
+                "lead":{"harness":"claude","model":"opus-think-high","fallback":["agy/gemini-4-neon-high"]},
+                "review":{"harness":"claude","model":"opus-think-high","fallback":["agy/gemini-4-neon-high"]}
+            }}"#,
+        );
+        let (st, sdir) = fb_app("http://127.0.0.1:1".into(), ps, vec!["glm-5.3-flash".into(), "glm-5.3".into()]);
+        let (claude, agy) = (Some(harness::Kind::Claude), Some(harness::Kind::Antigravity));
+        for role in ["architect", "build", "fix", "integrator", "lead", "review"] {
+            let prof = st.config.profiles.read().unwrap().get(role).cloned().unwrap();
+            assert!(prof.fallback_chain.iter().all(|e| e.show().starts_with("antigravity/")), "{role}: stored chain {:?}", prof.fallback_chain);
+            // Claude out: the one allowed fallback is neon
+            let from_claude = t(claude, "claude-opus-5-5");
+            let c = effective_chain(&st, &prof, &from_claude);
+            assert!(c.iter().all(|x| x.engine == agy), "{role}: from claude {c:?}");
+            // a session on Antigravity walks on: neon, then the role's own Claude default — a Claude tail
+            let c = effective_chain(&st, &prof, &t(agy, "gemini-4-neon-high"));
+            assert_eq!(c.last().map(|x| x.engine), Some(claude), "{role}: the tail is Claude: {c:?}");
+            assert!(c.iter().all(|x| x.engine.is_some()), "{role}: no root/glm target anywhere: {c:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&sdir);
+    }
+
     #[test]
     fn claude_sessions_run_opus_fall_back_to_neon_and_never_to_glm() {
         let (dir, ps) = agents(
@@ -11633,12 +11740,13 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         assert!(last.contains("--model claude-opus-5-5"), "claude ran with the pinned model: {last}");
         clear_usage(&st);
 
-        // 2b'. not only claude: an agy role whose chain names the root (owner 12-12 lifted the
-        //     bar for explicit chains) walks onto the root when Antigravity is out
+        // 2b'. an agy role whose file chain names the root (owner 12-14: no glm behind a role): the
+        //     entry is dropped on load, so when Antigravity is out the turn stops — the root
+        //     never serves it
+        let seen_before = seen_models.lock().unwrap().len();
         let (res, _) = run_one(st.clone(), "Agy role", "agyrole", None, "AGY_QUOTA please").await;
-        let msg = res.expect("the chain's root entry serves");
-        assert_eq!(message_text(&msg), "SERVED-BY-ROOT:glm-5.3", "{msg:?}");
-        assert_eq!(seen_models.lock().unwrap().last(), Some(&"glm-5.3".to_string()));
+        assert!(res.is_err(), "an agy role never walks onto the root: {res:?}");
+        assert_eq!(seen_models.lock().unwrap().len(), seen_before, "the root was never called");
         clear_usage(&st);
 
         // 2d. owner 12-12 lifted the root bar: a stale root/glm session of a non-coordinator role
@@ -12196,10 +12304,14 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         let r = put_agent(State(st.clone()), Path("lead".into()), Json(json!({ "fallback": ["agy/gemini-3.8-flash", "agy/gemini-4-neon-high"] }))).await;
         assert_eq!(r.status(), StatusCode::OK);
         assert_eq!(body(r).await["fallback"], json!(["antigravity/gemini-3.8-flash", "antigravity/gemini-4-neon-high"]));
-        // owner 12-12 lifted the root bar: a root entry saves (any role); a family mix still fails
-        let ok_root = put_agent(State(st.clone()), Path("lead".into()), Json(json!({ "fallback": ["root/glm-5.3", "agy/gemini-4-neon-high"] }))).await;
-        assert_eq!(ok_root.status(), StatusCode::OK);
-        assert_eq!(body(ok_root).await["fallback"], json!(["root/glm-5.3", "antigravity/gemini-4-neon-high"]));
+        // owner 12-14: a root entry is refused for every role but the coordinator (no glm behind a
+        // role) and nothing is saved; a family mix still fails
+        let no_root = put_agent(State(st.clone()), Path("lead".into()), Json(json!({ "fallback": ["root/glm-5.3", "agy/gemini-4-neon-high"] }))).await;
+        assert_eq!(no_root.status(), StatusCode::BAD_REQUEST);
+        let e = body(no_root).await;
+        assert!(e.to_string().contains("engine policy: ") && e.to_string().contains("names the root"), "{e}");
+        let still = body(get_agent(State(st.clone()), Path("lead".into())).await).await;
+        assert_eq!(still["fallback"], json!(["antigravity/gemini-3.8-flash", "antigravity/gemini-4-neon-high"]), "a refused save changes nothing");
         for (bad, why) in [
             (json!(["claude/opus-think-high"]), "crosses engine families"),
             (json!(["claude/sonnet"]), "crosses engine families"),
@@ -12784,6 +12896,97 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"REPLY-'$n
         let err = run_turn(st, &auto, &tx, 0, true, &aid).await.expect_err("paused");
         assert!(err.starts_with(PAUSED_PREFIX) && err.ends_with("— not sent again by itself") && !err.contains("runs again"), "{err}");
         assert_eq!(st.sessions.lock().unwrap()[&auto].info["paused"]["turns"], json!([]));
+    }
+
+    /// 12-14 friction 6804 (1)+(2): #6804's third start left out `agent` and the brain made it a
+    /// Sonnet build — "(build on claude)". A start names its agent or is refused (here and on
+    /// another root), and the STARTED line always says the engine and model the session runs on,
+    /// the root's own included ("(junior on root · glm-5.3-flash)" was just "(junior)").
+    #[tokio::test]
+    async fn a_start_needs_its_agent_and_says_what_it_runs_on() {
+        let _path_guard = harness::TEST_PATH_LOCK.lock().await;
+        let r = role_rig("six-start").await;
+        let n0 = r.st.sessions.lock().unwrap().len();
+        let (out, made) = r.start(json!({ "title": "no agent", "brief": "do the thing" })).await;
+        assert!(out.starts_with("agent required; known: ") && out.contains("fix") && out.contains("lead"), "{out}");
+        assert!(made.is_null() && r.st.sessions.lock().unwrap().len() == n0, "no session was made");
+        // a blank agent is no agent
+        let (out, _) = r.start(json!({ "title": "blank agent", "agent": "  ", "brief": "do the thing" })).await;
+        assert!(out.starts_with("agent required"), "{out}");
+        // another root: refused before anything is sent (and before the root is even looked up)
+        let out = tree::run(&r.st, &r.main, "session_start", &json!({ "title": "far", "root": "omarchy-lab", "brief": "do the thing" })).await;
+        assert!(!out.ok && out.output.starts_with("agent required"), "{}", out.output);
+        // the line: the engine and model the session runs on, root included
+        for (agent, title) in [("junior", "line junior"), ("fix", "line fix"), ("build", "line build")] {
+            let (out, info) = r.start(json!({ "title": title, "agent": agent, "brief": "x" })).await;
+            let (e, m) = on(&info);
+            assert!(out.contains(&format!("({agent} on {e} · {m})")), "{agent}: want ({agent} on {e} · {m}) in: {out}");
+            if agent == "junior" {
+                assert!(out.contains("(junior on root · glm-5.3-flash)"), "the root's own engine is shown: {out}");
+            }
+        }
+    }
+
+    /// 12-14 friction 6804 (3): a session another root started (`report_to`, no `parentID`) counted
+    /// as an owner turn and WAITED inside its turn for the quota reset — no stream events for
+    /// 10+ min, so the home app's stall watchdog aborted it (twice, #6735/#6743). It is a child like
+    /// any other: the turn pauses and ends at once, and runs again by itself at the reset.
+    #[tokio::test]
+    async fn a_session_another_root_started_pauses_instead_of_waiting_in_its_turn() {
+        let _path_guard = harness::TEST_PATH_LOCK.lock().await;
+        let r = role_rig("six-peer").await;
+        let st = &r.st;
+        let sid = new_session(st, "peer job", None, Some("fix"), None, None)["id"].as_str().unwrap().to_string();
+        with_session(st, &sid, |s| s.info["report_to"] = json!({ "root": "omarchy", "session": "ses_proxy" }));
+        let reset = now_ms() + 120_000;
+        st.usage.mark_out("claude", Some(reset), "You've hit your 5-hour limit");
+        st.usage.mark_out("antigravity", Some(reset), "Individual quota reached");
+        let (res, info) = r.turn(&sid, "go").await;
+        let err = res.expect_err("every engine out: the turn pauses");
+        assert!(err.starts_with(PAUSED_PREFIX), "paused, not waited in: {err}");
+        assert_eq!(info["paused"]["until"].as_u64(), Some(reset), "{info}");
+        assert!(is_child_turn(&info) && !is_child_turn(&json!({})) && is_child_turn(&json!({ "parentID": "ses_m" })));
+        // the owner's own session (no parent, nobody it reports to) still waits in its turn
+        assert!(!is_child_turn(&json!({ "report_to": {} })));
+    }
+
+    /// 12-14 friction 6804 (6): `resume_paused` sent a paused message again as its stored text — a
+    /// 12-12 owner "yes: run the whole job now on root glm-5.3-flash" reached the worker 30 h later,
+    /// after a newer, opposite order. A message held for a quota reset says when it was written;
+    /// past `STALE_RESEND_MS` its text is not replayed at all: the worker gets a note and the
+    /// sender can say again what still holds.
+    #[tokio::test]
+    async fn a_paused_message_is_not_replayed_as_if_fresh() {
+        let _path_guard = harness::TEST_PATH_LOCK.lock().await;
+        let r = role_rig("six-resume").await;
+        let st = &r.st;
+        let sid = new_session(st, "trunk fixes", Some(&r.main), Some("fix"), None, None)["id"].as_str().unwrap().to_string();
+        let past = now_ms() - 1;
+        let mk = |text: &str, ago_h: u64| {
+            let mut m = make_message(&sid, "user", vec![text_part(text)]);
+            m["info"]["time"]["created"] = json!(now_ms() - ago_h * 3_600_000);
+            m["info"]["meta"]["from"] = json!({ "session": r.main, "title": "[MAIN]" });
+            m
+        };
+        let (old, recent, new) = (mk("yes: run the whole job now on root glm-5.3-flash", 30), mk("cut v1.1.10 when the tests pass", 3), mk("fix the mic toggle", 0));
+        let ids: Vec<String> = [&old, &recent, &new].iter().map(|m| m["info"]["id"].as_str().unwrap().to_string()).collect();
+        with_session(st, &sid, |s| {
+            s.messages.extend([old.clone(), recent.clone(), new.clone()]);
+            s.info["paused"] = json!({ "until": past, "told": true, "at": past - 10, "turns": ids });
+        });
+        assert_eq!(resume_paused(st), vec![sid.clone()]);
+        let copy_of = |id: &str| {
+            let ms = st.sessions.lock().unwrap()[&sid].messages.clone();
+            ms.iter().find(|m| m["info"]["meta"]["resumed_of"] == id).map(message_text)
+        };
+        let stale = copy_of(&ids[0]).expect("the sender is told, once");
+        assert!(!stale.contains("run the whole job now") && !stale.contains("glm-5.3-flash"), "its words are not replayed: {stale}");
+        assert!(stale.contains("30 h ago") && stale.contains("not sent again") && stale.contains("ask its sender"), "{stale}");
+        let aged = copy_of(&ids[1]).expect("a recent message goes out again");
+        assert!(aged.contains("cut v1.1.10 when the tests pass") && aged.contains("3 h ago") && aged.starts_with("[sent again after the quota reset"), "{aged}");
+        let fresh = copy_of(&ids[2]).unwrap();
+        assert_eq!(fresh, format!("{}fix the mic toggle", resumed_marker()), "a message from this hour reads as before");
+        assert!(resume_paused(st).is_empty(), "once");
     }
 
     /// THE CANARY, and the junior with antigravity passed: root · glm-5.3-flash both times, and its
@@ -13586,6 +13789,47 @@ mod claim_guard_tests {
         let rid = real["info"]["id"].as_str().unwrap().to_string();
         assert!(real["info"]["meta"]["internal"].is_null(), "a real answer is not internal: {}", real["info"]["meta"]);
         assert!(shown(&m.st, &main, false).await.contains(&rid), "a real answer to a report stays in the owner's transcript");
+        let _ = std::fs::remove_dir_all(&m.dir);
+    }
+
+    /// friction-duplicate-text-6546 (evaluation 12-14): 28 of 31 hand-off replies said themselves twice.
+    /// The end-of-turn check "the line said before the hand-off is the reply" ran on voice turns only;
+    /// a typed (or inbox) turn that wrote its reply and made the hand-off got a second model call that
+    /// wrote the reply again. A typed turn ends after the hand-off too: exactly one upstream call.
+    #[tokio::test]
+    async fn a_typed_handoff_turn_does_not_say_its_reply_twice() {
+        let m = scripted().await;
+        let main = m.session("[MAIN]", "coordinator", None);
+        let kid = m.session("Hub root on Mac", "build", Some(&main));
+        let line = "→ **Hub root on Mac**: I've sent it — it deregisters mac-studio and reports back.";
+        let both = json!({ "choices": [{ "message": { "role": "assistant", "content": line,
+            "tool_calls": [{ "id": "call_1", "type": "function", "function": { "name": "session_send",
+                "arguments": json!({ "id": kid, "message": "deregister mac-studio" }).to_string() } }] } }] });
+        m.set(vec![both, says(line)]);
+        let reply = m.turn(&main, "deregister mac-studio from the hub").await;
+        assert_eq!(m.n(), 1, "no second model call after the line and the hand-off");
+        assert_eq!(message_text(&reply).matches("deregisters mac-studio").count(), 1, "{}", message_text(&reply));
+        let _ = std::fs::remove_dir_all(&m.dir);
+    }
+
+    /// The same evaluation: a lone "(quiet)" text part beside real text reached the phone as its own
+    /// bubble line — strip_quiet_marker / stamp_quiet judge each part (and the whole message) alone.
+    #[tokio::test]
+    async fn a_lone_quiet_part_beside_real_text_is_dropped() {
+        let m = scripted().await;
+        let main = m.session("[MAIN]", "coordinator", None);
+        let lookup = json!({ "choices": [{ "message": { "role": "assistant", "content": "(quiet)",
+            "tool_calls": [{ "id": "call_1", "type": "function", "function": { "name": "sessions_find",
+                "arguments": json!({ "query": "mac" }).to_string() } }] } }] });
+        m.set(vec![lookup, says("The Mac hub root is joined and healthy.")]);
+        let reply = m.turn(&main, "is the mac root ok?").await;
+        let texts: Vec<String> = reply["parts"].as_array().unwrap().iter().filter(|p| p["type"] == "text").filter_map(|p| p["text"].as_str().map(String::from)).collect();
+        assert!(!texts.iter().any(|t| is_quiet(t)), "no (quiet) part beside real text: {texts:?}");
+        assert!(message_text(&reply).contains("joined and healthy"), "{}", message_text(&reply));
+        // a reply that is only "(quiet)" stays what it was
+        m.set(vec![says("(quiet)")]);
+        let q = m.turn(&main, "[inbox] nothing new").await;
+        assert_eq!(message_text(&q), "(quiet)");
         let _ = std::fs::remove_dir_all(&m.dir);
     }
 

@@ -23,6 +23,7 @@ import { ContextSheet } from '@/components/context-sheet';
 import { type Msg, SessionMessage, senderName, userProse } from '@/components/session-message';
 import { MessageHistory } from '@/components/message-history';
 import { useSwipeX } from '@/lib/use-swipe-x';
+import { useLocatorToast } from '@/lib/locator-toast';
 import { type Anchor, anchorShift, arrivedAtTail, atBottom, lastKey, msgKey, pickAnchor } from '@/lib/scroll-follow';
 import { isSessionActivity, shownTurns } from '@/lib/session-activity';
 import { ErrorBox } from '@/components/app/error-box';
@@ -503,6 +504,9 @@ export default function SessionView({
   const [input, setInput] = useState('');
   // swipe-history browser: index of the message on screen, null = closed
   const [histIdx, setHistIdx] = useState<number | null>(null);
+  // a tap on a message copied its locator — the one line of feedback (the halo
+  // is the message's own; the toast names what the clipboard holds)
+  const { copy: locatorCopy, show: showLocator } = useLocatorToast();
   const [mode, setMode] = useState<Mode>('text');
   const [busy, setBusy] = useState(false);
   const [busySecs, setBusySecs] = useState(0);
@@ -656,6 +660,15 @@ export default function SessionView({
   const pinRef = useRef('');
   const pinHeaders = (): Record<string, string> =>
     pinRef.current ? { 'X-Session-Pin': pinRef.current } : {};
+  // where a copied locator names this session: the real router shape (/session/<slug>?id=<id>)
+  // with the PINNED id — the list's ?id= when the view opened with one, else the first poll's
+  // X-Session-Id. Empty until the pin lands: a locator without its id sends an agent nowhere
+  // (the cache's instant paint must not offer id-less copies; the first poll re-renders anyway).
+  const locatorHref = slug
+    ? pinRef.current
+      ? `${typeof window === 'undefined' ? '' : window.location.origin}/session/${slug}?id=${encodeURIComponent(pinRef.current)}`
+      : ''
+    : '';
   // "working…" clears only when the run is really over: opencode emits one
   // assistant message per STEP, so the first reply chunk is not the end.
   // The proxy reports the last raw message + its completed timestamp; the
@@ -3772,6 +3785,14 @@ export default function SessionView({
       clearHoldArm();
       setFirstHint(FT[firstLang].released);
       diagEvent('ptt', 'first-turn: tap — released, nothing sent');
+      // a fresh page whose voice connect has not answered yet: on a computer without voice,
+      // "hold the mic" is the wrong advice — the true line, with its way out, replaces it
+      if (!voiceNa)
+        void voiceProbe().then((ok) => {
+          if (ok || unmountedRef.current) return;
+          setFirstHint((h) => (h === FT[firstLang].released ? '' : h));
+          voiceNaTap('tap');
+        });
       return;
     }
     micTap();
@@ -4224,6 +4245,8 @@ export default function SessionView({
               if (at < 0 || next < 0 || next >= shownMsgs.length) return;
               setHistIdx(next);
             }}
+            onCopyLocator={showLocator}
+            sessionHref={locatorHref}
           />
         ))}
         {/* the cancel only when NO deck is up (req 09-30 live pass): while
@@ -4261,6 +4284,12 @@ export default function SessionView({
                   voiceNaTap('listen');
                   return;
                 }
+                // not known yet (a fresh page whose voice connect has not answered): the reply
+                // starts at once; a computer without voice says so, with its way out, the moment
+                // that is known — the speech's own failure note leaves after a few seconds
+                void voiceProbe().then((ok) => {
+                  if (!ok && !unmountedRef.current) voiceNaTap('listen');
+                });
                 // a deliberately played reply counts as heard (req 09-30):
                 // a later arrival must not auto-play it again
                 if (lastAssistant.time) markHeard(slug, lastAssistant.time);
@@ -4295,6 +4324,23 @@ export default function SessionView({
           onIndex={setHistIdx}
           onClose={() => setHistIdx(null)}
         />
+      )}
+
+      {/* the one line of feedback for a tapped message: what the clipboard now
+          holds — the session URL and that message's id (wireframe 12-13).
+          Floating: the words on screen never move for it. */}
+      {locatorCopy && (
+        <div data-testid="locator-toast" role="status" className="oz-locator oz-fade">
+          <div className="lbl">
+            <LineIcon name="check" size={11} /> copied
+          </div>
+          <div className="row">
+            session <span className="v">{locatorCopy.sid}</span>
+          </div>
+          <div className="row">
+            message <span className="v hot">{locatorCopy.mid}</span>
+          </div>
+        </div>
       )}
 
       {attachments.length > 0 && (

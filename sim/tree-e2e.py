@@ -522,7 +522,10 @@ def main():
             if name == "home":
                 # saved while Gemini CLI was a harness (≤ 11-13): an agent and a session on it
                 with open(os.path.join(d, "agents.json"), "w") as f:
-                    json.dump({"agent": dict(SIM_ROLES, **{"gem-old": {"harness": "gemini", "model": "gemini-3.5-flash", "description": "saved on Gemini CLI"}})}, f)
+                    json.dump({"agent": dict(SIM_ROLES, **{"gem-old": {"harness": "gemini", "model": "gemini-3.5-flash", "description": "saved on Gemini CLI"},
+                                                           # saved before the no-GLM law (owner 12-14): a role's root entry is dropped on load, MAIN keeps its own
+                                                           "root-old": {"harness": "claude", "model": "sonnet", "description": "saved with a root chain", "fallback": ["root/mock", "agy/gemini-4-neon-high"]},
+                                                           "coordinator": {"fallback": ["root/mock"]}})}, f)
                 os.makedirs(os.path.join(d, "data", "session"))
                 now = int(time.time() * 1000)
                 with open(os.path.join(d, "data", "session", "ses_gemold.json"), "w") as f:
@@ -695,10 +698,33 @@ def main():
         made = req(HOME_PORT, "PUT", "/agent/reader", {"description": "reads only", "tools": {"read": True}, "model": "sonnet"})
         check("create an agent (owner policy 11-29: a new role runs on Claude Code by default, never the root)",
               made["harness"] == "claude" and made["model"] == "sonnet", (made.get("harness"), made.get("model")))
-        # owner 12-12 lifted the 11-29 root bar: a root entry in a chain is fine for any role now;
-        # mixing engine families is still refused
-        ok_root = req(HOME_PORT, "PUT", "/agent/reader", {"fallback": ["root/mock", "agy/gemini-4-neon-high"]})
-        check("a chain naming the root is accepted for any role (owner 12-12)", ok_root["fallback"] == ["root/mock", "antigravity/gemini-4-neon-high"], ok_root.get("fallback"))
+        # owner 12-14 (glm-week audit D2): no root entry behind a role's chain — only the coordinator
+        # (MAIN) may name root/*; a claude-pinned role falls back within Antigravity. Pinned at the HTTP edge.
+        ok_agy = req(HOME_PORT, "PUT", "/agent/reader", {"fallback": ["agy/gemini-4-neon-high"]})
+        check("a role's chain within its allowed family (Antigravity) is accepted", ok_agy["fallback"] == ["antigravity/gemini-4-neon-high"], ok_agy.get("fallback"))
+        for bad in (["root/mock", "agy/gemini-4-neon-high"], ["agy/gemini-4-neon-high", "root/mock"]):
+            try:
+                req(HOME_PORT, "PUT", "/agent/reader", {"fallback": bad})
+                check(f"a non-coordinator role's chain naming the root is refused {bad}", False, "accepted")
+            except urllib.error.HTTPError as e:
+                body = e.read().decode()
+                check(f"a non-coordinator role's chain naming the root is refused (named policy error) {bad}",
+                      e.code == 400 and "names the root" in body and "only the coordinator" in body, (e.code, body))
+        still = req(HOME_PORT, "GET", "/agent/reader")
+        check("…and the refused edit left the saved chain untouched", still.get("fallback") == ["antigravity/gemini-4-neon-high"], still.get("fallback"))
+        # the coordinator's fallback is locked at the edge (MAIN never edits it): a PUT naming the root is
+        # refused for THAT reason, not by the chain law; the root entry MAIN keeps comes only from its own file entry
+        try:
+            req(HOME_PORT, "PUT", "/agent/coordinator", {"fallback": ["root/mock"]})
+            check("the coordinator's chain is not editable over HTTP", False, "accepted")
+        except urllib.error.HTTPError as e:
+            body = e.read().decode()
+            check("the coordinator's chain is not editable over HTTP (locked, not the chain law)", e.code == 400 and "names the root" not in body, (e.code, body))
+        co = req(HOME_PORT, "GET", "/agent/coordinator")
+        check("the coordinator (MAIN) keeps the root entry its file names (the one role the law does not check)", co.get("fallback") == ["root/mock"], co.get("fallback"))
+        ro = req(HOME_PORT, "GET", "/agent/root-old")
+        check("a role saved with a root entry in its chain loads without it (owner 12-14: dropped on load, antigravity kept)",
+              ro.get("fallback") == ["antigravity/gemini-4-neon-high"], ro.get("fallback"))
         try:
             req(HOME_PORT, "PUT", "/agent/reader", {"fallback": ["claude/sonnet"]})
             check("a chain crossing engine families is refused", False, "accepted")
@@ -964,8 +990,20 @@ def main():
         # 12-01, the owner's screenshot: home's proxy of a root's MAIN read "build · gemini-4-neon-high ·
         # working" — home's default role and its engine stamped on it. It names what runs it: a
         # coordinator, no engine or model of home (none until the lab reports one), the same in /tree and /session
-        lm = wait(lambda: next((r for r in req(HOME_PORT, "GET", "/tree") if r["title"] == "[MAIN] lab"), None), 20)
-        lrow = next((r for r in req(HOME_PORT, "GET", "/session") if lm and r["id"] == lm["id"]), {})
+        # `runs` is computed at read time (runs_view, root/src/main.rs) from the session's card, and the
+        # card is stamped when a turn is served (record_serving_engine) — so /tree and /session taken
+        # apart can straddle one stamp on a proxy whose root reports turns around now (the checks above
+        # just sent its MAIN work). And the row itself is made by home's peer watch (spawn_watch,
+        # root/src/peers.rs) on its poll of lab's /root — every 15 s until answered, then every 30 s —
+        # while the lab's MAIN is only created a few lines above: the row can legitimately be ~30 s
+        # behind it. So one bounded window waits for BOTH: the row present and the two snapshots
+        # agreeing; then the assert below runs once, unchanged. The failure payload below shows which
+        # patience ran out ({} = the row never appeared); the assertion itself never changes.
+        def agree():
+            lm2 = next((r for r in req(HOME_PORT, "GET", "/tree") if r["title"] == "[MAIN] lab"), None)
+            lrow2 = next((r for r in req(HOME_PORT, "GET", "/session") if lm2 and r["id"] == lm2["id"]), {})
+            return (lm2, lrow2) if lm2 and lrow2.get("runs") == (lm2.get("runs") or {}) else None
+        lm, lrow = wait(agree, 45) or (None, {})
         lruns = (lm or {}).get("runs") or {}
         check("home's proxy of the lab's MAIN names what runs it: a coordinator, never home's build stamp",
               bool(lm) and lruns.get("role") == "coordinator" and lruns.get("engine") in (None, "root") and lruns.get("model") in (None, "mock")

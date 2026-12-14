@@ -1,18 +1,19 @@
 'use client';
 
-import { type ComponentProps, useEffect, useState } from 'react';
+import { type ComponentProps, useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { Streamdown } from 'streamdown';
 import { LineIcon } from '@/components/line-icon';
 import { Marked } from '@/components/marked';
-import { inSideScroller } from '@/lib/swipe-guard';
 import { artifactName, artifactRefs, openLabel } from '@/lib/artifact-refs';
-import { useCopyLink } from '@/lib/copy-link';
-import { useQueuedMount } from '@/lib/use-queued-mount';
-import { type FileChip, fmtSize } from '@/lib/file-ref';
-import { type RouteTarget, linkRouteTags } from '@/lib/route-tags';
+import { copyText, useCopyLink } from '@/lib/copy-link';
 import { chatText } from '@/lib/feel-plan';
+import { type FileChip, fmtSize } from '@/lib/file-ref';
+import { type LocatorCopy } from '@/lib/locator-toast';
+import { type RouteTarget, linkRouteTags } from '@/lib/route-tags';
 import { slugify } from '@/lib/slug';
+import { inSideScroller } from '@/lib/swipe-guard';
+import { useQueuedMount } from '@/lib/use-queued-mount';
 import { useSwipeX } from '@/lib/use-swipe-x';
 
 export type Msg = {
@@ -342,6 +343,8 @@ export function SessionMessage({
   routes,
   onOpenHistory,
   raw,
+  onCopyLocator,
+  sessionHref,
 }: {
   m: Msg;
   queued?: boolean;
@@ -359,13 +362,44 @@ export function SessionMessage({
   /** horizontal swipe on the message: 'older' = dragged right (into the
    *  past), 'newer' = dragged left (back toward the present) */
   onOpenHistory?: (mi: number, dir: 'older' | 'newer') => void;
+  /** offer copying the message's locator (the session URL the page is on plus
+   *  its own id) — the component puts the copy chip on the meta line (option B,
+   *  message-copy-options wireframe). Left off in surfaces without the page
+   *  context: the history browser's one-message card, the full log. */
+  onCopyLocator?: (c: LocatorCopy) => void;
+  /** the real session id (pinRef) the locator URL names */
+  sessionHref?: string | null;
 }) {
   const [lightbox, setLightbox] = useState<string | null>(null);
   // html blocks render directly (sandboxed); this holds the one showing code
   const [rawIdx, setRawIdx] = useState(-1);
+  // the copy chip's amber flash: this message's locator just landed on the clipboard
+  const [hot, setHot] = useState(false);
+  const hotTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (hotTimer.current) clearTimeout(hotTimer.current);
+    },
+    []
+  );
   const isUser = m.role === 'user';
   const htmls = isUser ? [] : htmlBlocks(m.text);
   const stamp = fmtTime(m.time);
+  const copyable = !!onCopyLocator && !!sessionHref && !!m.id;
+  // option B (owner, message-copy-options wireframe): the meta line's chip is the ONLY copy
+  // target — the bubble stays pure text, so Android's native selection on it is never fought.
+  // A swipe that starts on the chip is retargeted by the swipe hook's pointer capture and
+  // never lands here as a click.
+  const copyLocator = useCallback(() => {
+    if (!onCopyLocator || !sessionHref || !m.id) return;
+    void copyText(`${sessionHref} ${m.id}`).then((ok) => {
+      if (!ok) return;
+      setHot(true);
+      if (hotTimer.current) clearTimeout(hotTimer.current);
+      hotTimer.current = setTimeout(() => setHot(false), 600);
+      onCopyLocator({ mid: m.id!, sid: sessionHref });
+    });
+  }, [onCopyLocator, sessionHref, m.id]);
   // horizontal swipe on the message → history browser (touch-safe: the hook
   // preventDefaults native scroll before it claims the gesture)
   const swipeRef = useSwipeX<HTMLDivElement>({
@@ -373,8 +407,9 @@ export function SessionMessage({
       if (onOpenHistory && mi !== undefined) onOpenHistory(mi, dir);
     },
     ignoreStart: (t) =>
-      !!(t instanceof Element && t.closest('[data-lightbox], [data-artifact-open]')) ||
-      inSideScroller(t),
+      !!(
+        t instanceof Element && t.closest('[data-lightbox], [data-artifact-open], [data-copy-chip]')
+      ) || inSideScroller(t),
   });
 
   return (
@@ -427,6 +462,21 @@ export function SessionMessage({
         {stamp && <time>{stamp}</time>}
         {queued && (
           <span className="oz-breathe text-[10px] text-[var(--oz-success)]">● queued</span>
+        )}
+        {/* option B (message-copy-options wireframe): the meta line's chip is the only copy
+            target — the bubble stays pure text, so Android's native selection is never fought */}
+        {copyable && (
+          <button
+            type="button"
+            data-copy-chip=""
+            data-testid="copy-locator"
+            aria-label={`copy locator for ${stamp || 'message'}`}
+            onClick={copyLocator}
+            className={`oz-cbtn ${hot ? 'hot' : ''}`}
+          >
+            <LineIcon name={hot ? 'check' : 'copy'} size={9} />
+            copy
+          </button>
         )}
       </div>
       {isUser ? (

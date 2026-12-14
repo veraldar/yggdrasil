@@ -144,17 +144,22 @@ pub fn chain_family(harness: Option<&str>) -> &'static str {
     }
 }
 
-/// Why a role may not carry this chain, in the named-policy style. Since owner 12-12 (the 11-29
-/// coordinator-only bar lifted) a root entry is fine for any role; what stays wrong is mixing
-/// engine families (a claude-pinned role falls back within Antigravity — and, now, onto the root —
-/// but not into Claude Code; an Antigravity role stays within Antigravity). The coordinator is not
-/// checked (it keeps its root entry).
+/// Why a role may not carry this chain, in the named-policy style. Two things stay wrong: a root
+/// entry (owner 12-14, glm-week audit D2: no glm behind any role — 12-12's lift of the 11-29 bar
+/// was for what a session may CHOOSE, not for where a quota gap walks it) and a family mix (a
+/// claude-pinned role falls back within Antigravity, not into Claude Code; an Antigravity role
+/// stays within Antigravity). The coordinator is not checked (it keeps its root entry).
 pub fn check_chain(role: &str, harness: Option<&str>, chain: &[FallbackEntry]) -> Result<(), String> {
     if role == "coordinator" {
         return Ok(());
     }
     let fam = chain_family(harness);
     for e in chain {
+        // owner standing rule (12-14, glm-week audit D2): GLM never behind a non-coordinator role.
+        // A root entry in a role's chain is how a Claude gap walked to glm (5e2d0d69 had allowed it).
+        if e.harness.is_none() {
+            return Err(format!("engine policy: {role}'s fallback {} names the root — only the coordinator runs on the root's models (no glm behind a role)", e.show()));
+        }
         match e.harness {
             Some(k) if k.name() != fam => {
                 return Err(format!("engine policy: {role}'s fallback {} crosses engine families — a {} role falls back within {fam} (and the root) only", e.show(), harness.unwrap_or("root")));
@@ -818,17 +823,16 @@ impl Profiles {
             raw["agent"] = json!({});
         }
         let shared = raw["shared_prompt"].as_str().filter(|t| !t.trim().is_empty()).map(String::from).unwrap_or_else(default_shared);
-        // a file may name entries the run-time policy would never walk (another engine family):
-        // the app must not show a chain that is never walked, so those are dropped here. Root
-        // entries stay (owner 12-12 lifted the 11-29 root bar; the walk takes an explicit root
-        // entry, while its silent-glm protections still apply).
+        // a file may name entries the run-time policy would never walk (another engine family, or
+        // the root: owner 12-14 — no glm behind a role): the app must not show a chain that is
+        // never walked, so those are dropped here.
         for p in by_name.values_mut().filter(|p| p.name != "coordinator") {
             let (h, name) = (p.harness.clone(), p.name.clone());
             let fam = chain_family(h.as_deref());
             let before = p.fallback_chain.len();
-            p.fallback_chain.retain(|e| e.harness.is_none_or(|k| k.name() == fam));
+            p.fallback_chain.retain(|e| e.harness.is_some_and(|k| k.name() == fam));
             if p.fallback_chain.len() != before {
-                eprintln!("agents file: {name}'s fallback chain held entries outside {fam} — dropped (engine policy)");
+                eprintln!("agents file: {name}'s fallback chain held root entries or entries outside {fam} — dropped (engine policy)");
             }
         }
         let mut ps = Profiles { by_name, default_agent, engines, shared, path: path.filter(|p| !p.is_empty()).map(String::from), raw, fresh, installed: None };
@@ -2222,7 +2226,7 @@ ask them on a line that begins with QUESTION: — that is how the tree brings yo
         let e = |s: &str| FallbackEntry::parse(s).unwrap();
         // the shipped single-slot forms are entry 1
         let fix = ps.get("fix").unwrap();
-        assert_eq!(fix.fallback_chain, vec![e("root/glm-5.3")], "the file's root entry stays (owner 12-12 lifted the 11-29 root bar)");
+        assert!(fix.fallback_chain.is_empty(), "the file's root entry is dropped on load (owner 12-14: no glm behind a role)");
         assert!(!fix.pinned && !fix.fallback_off);
         assert_eq!(ps.get("old").unwrap().fallback_chain, vec![e("antigravity/gemini-4-neon-high")]);
         assert!(ps.get("integrator").unwrap().pinned);
@@ -2238,9 +2242,9 @@ ask them on a line that begins with QUESTION: — that is how the tree brings yo
                 "old":{"harness":"claude","fallback_harness":"agy","fallback_model":"gemini-4-neon-high"},
                 "long":{"harness":"claude","fallback":["agy","root/glm-5.3","claude/sonnet","codex"]}
             }}"#).unwrap();
-        // a file chain longer than the cap keeps its first three (the root entry stays; the other
-        // family's does not)
-        assert_eq!(ps.get("long").unwrap().fallback_chain, vec![e("agy"), e("root/glm-5.3")], "first 3 kept (root entries stay), then other-family entries dropped");
+        // a file chain longer than the cap keeps its first three; the root entry and the other
+        // family's are dropped (owner 12-14)
+        assert_eq!(ps.get("long").unwrap().fallback_chain, vec![e("agy")], "root and other-family entries dropped on load");
         // upsert validates fallback and pinned
         assert!(ps.upsert("fix", &json!({"fallback": "emacs"})).is_err());
         assert!(ps.upsert("fix", &json!({"fallback": ["agy", "root", "claude/sonnet", "codex"]})).unwrap_err().contains("at most 3"));
@@ -2248,10 +2252,16 @@ ask them on a line that begins with QUESTION: — that is how the tree brings yo
         assert!(ps.upsert("coordinator", &json!({"pinned": false})).is_err());
         assert!(ps.upsert("coordinator", &json!({"fallback": ["agy"]})).is_err(), "the coordinator never falls back");
         assert!(ps.upsert("coordinator", &json!({"fallback": []})).is_ok(), "an editor saving the whole coordinator entry");
-        // validation (owner 12-12 lifted the root bar): a root entry saves; a family mix still
-        // fails with the named error
-        ps.upsert("lead", &json!({"harness": "claude", "fallback": ["agy/gemini-4-neon-high", "root/mac-studio/qwen3.8-27b"]})).unwrap();
-        assert_eq!(ps.get("lead").unwrap().fallback_chain, vec![e("agy/gemini-4-neon-high"), e("root/mac-studio/qwen3.8-27b")]);
+        // validation (owner 12-14): a root entry is refused for every role but the coordinator, and
+        // a refused save changes nothing; a family mix still fails with the named error
+        ps.upsert("lead", &json!({"harness": "claude", "fallback": ["agy/gemini-4-neon-high"]})).unwrap();
+        for bad in [json!(["agy/gemini-4-neon-high", "root/mac-studio/qwen3.8-27b"]), json!(["root/glm-5.3"]), json!(["root"])] {
+            let root_err = ps.upsert("lead", &json!({"harness": "claude", "fallback": bad})).unwrap_err();
+            assert!(root_err.contains("names the root") && root_err.contains("no glm behind a role"), "{bad}: {root_err}");
+        }
+        let agy_root_err = ps.upsert("review", &json!({"harness": "antigravity", "fallback": ["root/glm-5.3"]})).unwrap_err();
+        assert!(agy_root_err.contains("names the root"), "{agy_root_err}");
+        assert_eq!(ps.get("lead").unwrap().fallback_chain, vec![e("agy/gemini-4-neon-high")], "a refused save changes nothing");
         let fam_err = ps.upsert("lead", &json!({"harness": "claude", "fallback": ["agy/gemini-4-neon-high", "claude/sonnet"]})).unwrap_err();
         assert!(fam_err.contains("crosses engine families"), "{fam_err}");
         let agy_err = ps.upsert("review", &json!({"harness": "antigravity", "fallback": ["claude/sonnet"]})).unwrap_err();

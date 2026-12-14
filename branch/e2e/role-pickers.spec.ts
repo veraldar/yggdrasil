@@ -39,7 +39,7 @@ const AGENT = {
   ],
   locked: [],
   models: ['glm-5.3-flash', 'glm-5.3'],
-  models_by_harness: { root: ['glm-5.3-flash', 'glm-5.3'], claude: ['opus', 'sonnet'] },
+  models_by_harness: { root: ['glm-5.3-flash', 'glm-5.3'], claude: ['opus', 'sonnet'], antigravity: ['gemini-4-neon-high'] },
   model_labels: {},
   fallback: [],
   fallback_effective: null,
@@ -177,18 +177,19 @@ test('add fallback: a searchable picker that lands the picked model in the chain
   const rows = list.locator('li:has(button)');
   await expect(rows.first()).toBeVisible();
 
-  await field.fill('glm'); // narrows: every row left mentions glm (opus/sonnet/default fall away)
-  await expect(rows.filter({ hasNotText: /glm/i })).toHaveCount(0);
+  // owner 12-14: no glm behind a role — the picker offers engine models only, never the root's
+  await field.fill('glm');
+  await expect(rows).toHaveCount(0);
+  await field.fill('omlx');
+  await expect(rows).toHaveCount(0);
+  await field.fill('neon'); // an Antigravity model lands in the chain
+  const neonRow = rows.filter({ hasText: /neon/i }).first();
+  await expect(neonRow).toBeVisible();
 
-  await field.fill('omlx'); // the root part offers every provider, not only the default env
-  const omlxRow = rows.filter({ hasText: /omlx/ });
-  await expect(omlxRow).toHaveCount(1);
-  await expect(omlxRow).toContainText('Qwen 35B');
-
-  await omlxRow.click(); // a pick closes the picker and adds the step
+  await neonRow.click(); // a pick closes the picker and adds the step
   await expect(picker).toBeHidden();
 
   const chain = page.getByTestId('fallback-row').first();
   await expect(chain).toBeVisible();
-  await expect(chain).toHaveAttribute('data-step', /root\/omlx\/qwen4-35b-uncensored/);
+  await expect(chain).toHaveAttribute('data-step', /agy\/gemini-4-neon-high/);
 });

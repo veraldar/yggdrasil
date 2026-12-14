@@ -129,12 +129,6 @@ function otpHelp(p, data) {
   }
 }
 
-// Can this device make a passkey with its own lock (Face ID, fingerprint, screen lock)?
-async function platformPasskey() {
-  if (!hasWebAuthn()) return false;
-  try { return !!(await window.PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()); } catch (e) { return false; }
-}
-
 // a `next` that stays on this origin
 // (no backslash, whitespace or control character: browsers drop tabs and newlines, "/\t/x" → "//x")
 function nextPath() {
@@ -142,7 +136,7 @@ function nextPath() {
   return /^\/(?!\/)[^\\\s\u0000-\u001f\u007f]*$/.test(n) && !n.startsWith('/t/') ? n : '/';
 }
 
-// ---- OAuth buttons and WebAuthn (passkeys) ---------------------------------------------------
+// ---- OAuth buttons (passkey WebAuthn helpers deferred to feat/passkey-login) -----------------
 
 // The fragment's key=value pairs (the claim ticket, a second-factor ticket, an error flag).
 function hashParams() { return new URLSearchParams(location.hash.slice(1)); }
@@ -171,91 +165,7 @@ function oauthButtons(el, providers, sub, onPick) {
   show(el, (providers || []).length > 0);
 }
 
-const hasWebAuthn = () => !!(window.PublicKeyCredential && navigator.credentials && navigator.credentials.create && window.isSecureContext);
-
-function b64uToBuf(s) {
-  s = String(s || '').replace(/-/g, '+').replace(/_/g, '/');
-  while (s.length % 4) s += '=';
-  const bin = atob(s);
-  const u = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
-  return u.buffer;
-}
-
-function bufToB64u(b) {
-  const u = new Uint8Array(b);
-  let s = '';
-  for (let i = 0; i < u.length; i++) s += String.fromCharCode(u[i]);
-  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-
-// The trunk's options (JSON, binary fields as base64url) → what navigator.credentials wants.
-function pkCreateOptions(o) {
-  const pk = Object.assign({}, o.publicKey);
-  pk.challenge = b64uToBuf(pk.challenge);
-  pk.user = Object.assign({}, pk.user, { id: b64uToBuf(pk.user.id) });
-  if (pk.excludeCredentials) pk.excludeCredentials = pk.excludeCredentials.map((c) => Object.assign({}, c, { id: b64uToBuf(c.id) }));
-  return { publicKey: pk };
-}
-
-function pkGetOptions(o) {
-  const pk = Object.assign({}, o.publicKey);
-  pk.challenge = b64uToBuf(pk.challenge);
-  if (pk.allowCredentials) pk.allowCredentials = pk.allowCredentials.map((c) => Object.assign({}, c, { id: b64uToBuf(c.id) }));
-  return { publicKey: pk };
-}
-
-function pkRegJson(c) {
-  return {
-    id: c.id, rawId: bufToB64u(c.rawId), type: c.type, extensions: {},
-    response: { attestationObject: bufToB64u(c.response.attestationObject), clientDataJSON: bufToB64u(c.response.clientDataJSON) },
-  };
-}
-
-function pkAuthJson(c) {
-  return {
-    id: c.id, rawId: bufToB64u(c.rawId), type: c.type, extensions: {},
-    response: {
-      authenticatorData: bufToB64u(c.response.authenticatorData), clientDataJSON: bufToB64u(c.response.clientDataJSON),
-      signature: bufToB64u(c.response.signature), userHandle: c.response.userHandle ? bufToB64u(c.response.userHandle) : null,
-    },
-  };
-}
-
-const PK_CANCELLED = { status: 0, data: { error: 'the passkey prompt was closed — nothing changed', why: 'cancelled' } };
-
-// The trunk's flow log hears what only the browser knows (the passkey prompt's own error): the
-// page, what was tried and the DOMException name — never a credential. Fire and forget.
-function uiBeacon(ev, intent, e) {
-  try {
-    const body = JSON.stringify({ ev, intent: String(intent || ''), name: String((e && e.name) || (e === null ? 'null' : '')), page: location.pathname });
-    fetch('/t/obs/ui', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body, keepalive: true }).catch(() => {});
-  } catch (_) { /* never in the way */ }
-}
-
-// A passkey assertion for `intent` (login | step-up | mfa); `via` is call or authed.
-async function passkeyUse(intent, extra, via) {
-  via = via || call;
-  const b = await via('POST', '/t/auth/passkey/begin', Object.assign({ intent }, extra || {}));
-  if (!b || b.status !== 200) return b;
-  let cred;
-  try { cred = await navigator.credentials.get(pkGetOptions(b.data.options)); } catch (e) { uiBeacon('passkey.get_error', intent, e); return PK_CANCELLED; }
-  if (!cred) { uiBeacon('passkey.get_error', intent, null); return PK_CANCELLED; }
-  return via('POST', '/t/auth/passkey/finish', Object.assign({ intent, challenge: b.data.challenge, credential: pkAuthJson(cred) }, extra || {}));
-}
-
-// Make a passkey: `begin` → the browser's prompt → `finish`. `via` is call or authed; `extra` rides on both bodies.
-async function passkeyCreate(via, beginPath, finishPath, extra) {
-  const b = await via('POST', beginPath, extra);
-  if (!b || b.status !== 200) return b;
-  let cred;
-  try { cred = await navigator.credentials.create(pkCreateOptions(b.data.options)); } catch (e) { uiBeacon('passkey.create_error', beginPath, e); return PK_CANCELLED; }
-  if (!cred) { uiBeacon('passkey.create_error', beginPath, null); return PK_CANCELLED; }
-  return via('POST', finishPath, Object.assign({}, extra, { challenge: b.data.challenge, credential: pkRegJson(cred) }));
-}
-
-// Enrol a passkey on this (admin, fresh) device.
-const passkeyAdd = (name) => passkeyCreate(authed, '/t/account/passkeys/begin', '/t/account/passkeys/finish', { name });
+// Passkey helpers deferred to feat/passkey-login.
 
 // ---- /claim ------------------------------------------------------------------------------
 

@@ -292,27 +292,34 @@ copy() { # copy SRC DEST MODE
 }
 pid_alive() { [ -n "${1:-}" ] && kill -0 "$1" 2>/dev/null && ! grep -q '^State:[[:space:]]*Z' "/proc/$1/status" 2>/dev/null; }
 proc_args() { if [ -r "/proc/$1/cmdline" ]; then tr '\0' ' ' <"/proc/$1/cmdline"; else ps -p "$1" -o args= 2>/dev/null; fi; }
-# Every nohup supervisor of THIS root (and its loop subshells), not only the one supervise.pid names: an older
-# root.sh (v1.1.1) loses that file in a restart race — it started the new supervisor without waiting, and the
-# dying one's trap then removed the NEW one's pid file. The unrecorded supervisor kept the ports; the next
-# --update or --uninstall then left it running (a brain without the new key answered, 12-14 G4.1 h3k/u1).
-our_supervisors() {
-  [ -d /proc/self ] || return 0
-  local d pid
+sup_pids() { # every live supervisor of THIS root — the pidfile is only a hint. The nohup supervisor writes
+  # $RUN/supervise.pid at startup, but a generation it killed races the same file: its trap `rm -f`s the
+  # pid the fresh one just wrote (or the file is empty/missing after a crash) — own-trunk h3k 12-13: the
+  # --update then started a second supervisor, the old keyless brain kept the port and the root answered
+  # keyless while looking healthy. Discovery walks /proc: zombies never count, and only leaders (their
+  # parent is not itself a supervise of this root) are listed — the loop subshells share the cmdline.
+  local d p pp
   for d in /proc/[0-9]*; do
-    pid=${d#/proc/}
-    [ "$pid" = "$$" ] || [ ! -O "$d" ] && continue
-    case "$(tr '\0' ' ' 2>/dev/null <"$d/cmdline")" in   # a process gone meanwhile: quietly nothing
-      *"$BIN/supervise"*) pid_alive "$pid" && echo "$pid" ;;
-    esac
+    p=${d#/proc/}
+    [ -r "$d/cmdline" ] || continue
+    grep -aq "$BIN/supervise" "$d/cmdline" 2>/dev/null || continue
+    pid_alive "$p" || continue
+    pp=$(awk '/^PPid:/{print $2}' "$d/status" 2>/dev/null || true)
+    [ -n "$pp" ] && grep -aq "$BIN/supervise" "/proc/$pp/cmdline" 2>/dev/null && continue
+    printf '%s\n' "$p"
   done
-  return 0
+  p=$(cat "$RUN/supervise.pid" 2>/dev/null || true)
+  if pid_alive "$p" && proc_args "$p" | grep -q "$BIN/supervise"; then printf '%s\n' "$p"; fi
 }
-stop_supervisors() { # TERM each one (its trap stops its pieces), then wait up to 5 s for all of them
+sup_stop() { # TERM every supervisor of this root and wait until they are gone (each one's trap kills its
+  # loops + children). Returns 1 if some are still alive after 10 s — start_all scans again anyway.
   local p
-  for p in $(our_supervisors); do kill -TERM "$p" 2>/dev/null || true; done
-  for _ in $(seq 50); do [ -z "$(our_supervisors)" ] && return 0; sleep 0.1; done
-  warn "a supervisor of this root did not stop: $(our_supervisors | tr '\n' ' ')"
+  for p in $(sup_pids | sort -u); do kill -TERM "$p" 2>/dev/null || true; done
+  for _ in $(seq 40); do
+    if [ -z "$(sup_pids | head -1)" ]; then return 0; fi
+    sleep 0.25
+  done
+  return 1
 }
 
 # ------------------------------------------------------------------------------------ --update
@@ -372,7 +379,12 @@ stop_services() {
     systemd) systemctl --user disable --now ${ALL_UNITS[@]+"${ALL_UNITS[@]}"} >/dev/null 2>&1 || true ;;
     launchd) for s in "${ALL_SERVICES[@]}"; do launchctl bootout "gui/$(id -u)/$LABEL.$s" 2>/dev/null || true; done ;;
   esac
-  stop_supervisors
+  p=$(cat "$RUN/supervise.pid" 2>/dev/null || true)
+  if pid_alive "$p" && proc_args "$p" | grep -q "$BIN/supervise"; then
+    kill -TERM "$p" 2>/dev/null || true
+    for _ in 1 2 3 4 5 6 7 8 9 10; do pid_alive "$p" || break; sleep 0.5; done
+  fi
+  if [ "$sup" = nohup ] || [ -z "$sup" ]; then sup_stop || true; fi
   say "stopped${sup:+ ($sup)}"
 }
 retire_v0() { # after a rebind: the v0.9 join's own pieces stop for good (its brain and wg units become v1's).
@@ -749,7 +761,7 @@ elif [ $YES = 1 ] && model_input; then
   # take the prompt's default (VOICE_DEFAULT_ANSWER) rather than silently leaving voice off.
   if [ "$VOICE_DEFAULT_ANSWER" = y ]; then
     VOICE_ENABLED=1
-    say "voice   installing local voice stack (-y; pass --no-voice to skip)"
+    say "voice   installing it (-y says yes): about 1 GB on disk, a download of about 450 MB, 3 to 8 minutes — to leave it out: --no-voice"
   else
     VOICE_ENABLED=0 VOICE_ASKED=0
     say "voice not installed (-y) — to add it: $(again --voice)"
@@ -1352,6 +1364,41 @@ ACTIVE_UNITS=()
 for _s in "${ACTIVE_SERVICES[@]}"; do ACTIVE_UNITS+=("yggdrasil-root-$_s.service"); done
 
 # the nohup supervisor (no systemd / launchd): restarts each piece 5 s after it exits
+put "$BIN/sup-pids" 755 <<EOF
+#!/bin/sh
+# yggdrasil-root: every live supervisor pid of this root — found by /proc scan, never by the pidfile
+# alone: a dying generation races the pidfile away (its trap rm -f's the pid the fresh one just wrote),
+# and a missing file made --update start a second supervisor while the old brain kept the port (h3k).
+# Leaders only (the loop subshells share the cmdline), zombies never.
+BIN='$BIN'; RUN='$RUN'
+for d in /proc/[0-9]*; do
+  p=\${d#/proc/}
+  [ -r "\$d/cmdline" ] || continue
+  grep -aq "\$BIN/supervise" "\$d/cmdline" 2>/dev/null || continue
+  kill -0 "\$p" 2>/dev/null || continue
+  grep -q '^State:[[:space:]]*Z' "\$d/status" 2>/dev/null && continue
+  pp=\$(awk '/^PPid:/{print \$2}' "\$d/status" 2>/dev/null)
+  [ -n "\$pp" ] && grep -aq "\$BIN/supervise" "/proc/\$pp/cmdline" 2>/dev/null && continue
+  printf '%s\n' "\$p"
+done
+p=\$(cat "\$RUN/supervise.pid" 2>/dev/null)
+if [ -n "\$p" ] && kill -0 "\$p" 2>/dev/null && ! grep -q '^State:[[:space:]]*Z' "/proc/\$p/status" 2>/dev/null &&
+   tr '\0' ' ' <"/proc/\$p/cmdline" 2>/dev/null | grep -q "\$BIN/supervise"; then printf '%s\n' "\$p"; fi
+EOF
+put "$BIN/sup-start" 755 <<EOF
+#!/bin/sh
+# yggdrasil-root: start the nohup supervisor unless a live one is already running (found by
+# \$BIN/sup-pids — the pidfile is only a hint) and make sure the pidfile names it.
+running=''
+for p in \$(sh '$BIN/sup-pids' | sort -u); do running=1; break; done
+if [ -z "\$running" ]; then
+  nohup \$(command -v setsid 2>/dev/null || echo '') '$BIN/supervise' >/dev/null 2>&1 </dev/null &
+fi
+for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s '$RUN/supervise.pid' ] && break; sleep 0.2; done
+if [ ! -s '$RUN/supervise.pid' ]; then
+  p=\$(sh '$BIN/sup-pids' | head -1); [ -n "\$p" ] && echo "\$p" >'$RUN/supervise.pid'
+fi
+EOF
 put "$BIN/supervise" 755 <<EOF
 #!/bin/sh
 # yggdrasil-root: keeps the root services alive (generated by root.sh)
@@ -1389,7 +1436,8 @@ ours() { [ -n "\$1" ] && [ "\$1" != "\$\$" ] && kill -0 "\$1" 2>/dev/null || ret
 $(case $(pick_supervisor 2>/dev/null || echo nohup) in
   systemd) echo "systemctl --user start ${ACTIVE_UNITS[*]}" ;;
   launchd) echo "for s in ${ACTIVE_SERVICES[*]}; do launchctl kickstart gui/\$(id -u)/$LABEL.\$s; done" ;;
-  *) echo "p=\$(cat '$RUN/supervise.pid' 2>/dev/null); ours \"\$p\" '$BIN/supervise' || { nohup $(command -v setsid || echo '') '$BIN/supervise' >/dev/null 2>&1 </dev/null & }" ;;
+  *) echo "running=0; for p in \$(sh '$BIN/sup-pids' | sort -u); do running=1; break; done
+    if [ \$running = 0 ]; then sh '$BIN/sup-start'; else sh '$BIN/sup-heal'; fi" ;;
 esac)
 [ "\${1:-}" = --hold ] || exit 0
 h=\$(cat '$RUN/hold.pid' 2>/dev/null)
@@ -1397,6 +1445,23 @@ if ours "\$h" 'sleep infinity' 'start --hold'; then exit 0; fi
 echo \$\$ > '$RUN/hold.pid'
 [ "\$(uname -s)" = Linux ] && exec sleep infinity
 while :; do sleep 3600; done
+EOF
+put "$BIN/sup-heal" 755 <<EOF
+#!/bin/sh
+# yggdrasil-root: the supervisor runs but the pidfile may be gone (a dying generation raced it away);
+# the pidfile is only a hint — this restores it from the /proc scan. Part of the h3k fix (12-13).
+for p in \$(sh '$BIN/sup-pids' | sort -u); do echo "\$p" >'$RUN/supervise.pid'; break; done
+EOF
+put "$BIN/sup-stop" 755 <<EOF
+#!/bin/sh
+# yggdrasil-root: TERM every supervisor of this root (the /proc scan finds them all) and wait —
+# part of the h3k fix (12-13): only a pidfile-known sup was killed, and a lost pidfile meant the
+# update started a second supervisor while the old brain kept the port.
+for p in \$(sh '$BIN/sup-pids' | sort -u); do kill -TERM "\$p" 2>/dev/null || true; done
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  [ -z "\$(sh '$BIN/sup-pids' | head -1)" ] && exit 0
+  sleep 1
+done
 EOF
 put "$BIN/stop" 755 <<EOF
 #!/bin/sh
@@ -1406,7 +1471,7 @@ ours() { [ -n "\$1" ] && [ "\$1" != "\$\$" ] && kill -0 "\$1" 2>/dev/null || ret
 $(case $(pick_supervisor 2>/dev/null || echo nohup) in
   systemd) echo "systemctl --user stop ${ALL_UNITS[*]} >/dev/null 2>&1 || true" ;;
   launchd) echo "for s in ${ALL_SERVICES[*]}; do launchctl bootout gui/\$(id -u)/$LABEL.\$s 2>/dev/null || true; done" ;;
-  *) echo "p=\$(cat '$RUN/supervise.pid' 2>/dev/null); ours \"\$p\" '$BIN/supervise' && kill \"\$p\"" ;;
+  *) echo "sh '$BIN/sup-stop'" ;;
 esac)
 h=\$(cat '$RUN/hold.pid' 2>/dev/null); ours "\$h" 'sleep infinity' 'start --hold' && kill "\$h" 2>/dev/null; rm -f '$RUN/hold.pid'
 exit 0
@@ -1511,16 +1576,30 @@ start_all() {
       say "started (launchd)"
       ;;
     nohup)
-      local p setsid_bin; p=$(cat "$RUN/supervise.pid" 2>/dev/null || true)
-      if pid_alive "$p" && proc_args "$p" | grep -q "$BIN/supervise" && [ $CHANGED = 0 ]; then
+      local p setsid_bin
+      p=$(cat "$RUN/supervise.pid" 2>/dev/null || true)
+      if [ $CHANGED = 0 ] && pid_alive "$p" && proc_args "$p" | grep -q "$BIN/supervise"; then
         say "supervisor already running (pid $p)"
+      elif [ $CHANGED = 0 ] && [ -n "$(sup_pids | head -1)" ]; then
+        # it runs, but the pidfile is gone (a dying generation raced it away) — heal the file, change nothing
+        p=$(sup_pids | head -1)
+        echo "$p" >"$RUN/supervise.pid"
+        say "supervisor already running (pid $p, pidfile healed)"
       else
-        stop_supervisors   # the recorded one and any an older root.sh left unrecorded
+        # TERM every supervisor of this root and WAIT for them (a generation whose trap is still running
+        # would rm -f the new pidfile right after the spawn — the bug behind h3k)
+        sup_stop || true
         rm -f "$RUN/supervise.pid"
         setsid_bin=$(command -v setsid 2>/dev/null || true)
         nohup ${setsid_bin:+"$setsid_bin"} "$BIN/supervise" >/dev/null 2>&1 </dev/null &
         for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$RUN/supervise.pid" ] && break; sleep 0.2; done
-        say "supervisor started (pid $(cat "$RUN/supervise.pid" 2>/dev/null || echo '?'), logs in $LOG)"
+        if [ ! -s "$RUN/supervise.pid" ]; then
+          sleep 1
+          p=$(sup_pids | head -1)
+          [ -n "$p" ] && echo "$p" >"$RUN/supervise.pid"
+        fi
+        p=$(cat "$RUN/supervise.pid" 2>/dev/null || true)
+        say "supervisor started (pid ${p:-?}, logs in $LOG)"
         [ $OS = wsl ] || warn "no systemd user session: after a reboot run $BIN/start (or root.sh again)"
       fi
       ;;
@@ -1658,4 +1737,10 @@ cat <<EOF
 EOF
 [ "$SUP" = nohup ] && [ $OS != wsl ] && echo " No systemd here: after a reboot, run $BIN/start"
 line
+# Nobody could be asked about voice (no terminal, or -y with a "no" default): the run ends on the one step that
+# adds it — the last line on the screen, not a line in the middle of the log (owner 12-09: "the models should
+# have proposed to install on my root rejoin").
+if [ "$VOICE_ASKED" = 0 ] && [ "$VOICE_ENABLED" = 0 ]; then
+  printf '\033[1;33m>>\033[0m %s\n' "Next: voice is not installed (nobody could be asked here). To add it (about 1 GB, a few minutes), run in a terminal:  $(again --voice)"
+fi
 exit 0

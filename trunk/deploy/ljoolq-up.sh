@@ -7,7 +7,7 @@
 #
 #   --target ssh:HOST         the VPS (default ssh:veraldar): `ssh HOST sudo bash`
 #   --target docker:NAME      a rehearsal box: `docker exec -i NAME bash`
-#   --binary FILE             bifrost-net binary to deploy (default trunk/target/release/trunk)
+#   --binary FILE             trunk binary to deploy (default trunk/target/release/trunk)
 #   --installer FILE          trunk.sh to re-run with --binary inside (default: trunk/install/trunk.sh of this tree;
 #                             with none, swaps the binary trunk.sh's unit runs + restarts)
 #   --check-url URL           health URL checked from the host after restart (default http://10.99.0.2:8080/t/state)

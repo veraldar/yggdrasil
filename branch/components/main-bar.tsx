@@ -233,24 +233,33 @@ export function MainBar({
     } catch {
       /* private mode: treat as proven */
     }
-    // the first voice turn happens inside MAIN (its card proves the STT on
-    // this device) — the list can't host that card
-    if (first) {
-      p.gate = 'first';
-      setArmed('first');
-      return;
-    }
-    const perm = await (permRef.current ?? micPermission());
-    if (pressRef.current !== p) return;
-    // voice cannot work on this connection (the trunk): say so, never ask for
-    // the mic, never load the room — a tap still opens MAIN. Asked before any
-    // mic prompt (GET /api/token mints nothing).
+    // voice cannot work on this connection (the trunk, or a root installed
+    // without voice): say so with the way out, never ask for the mic, never
+    // load the room — a tap still opens MAIN. Asked before any mic prompt (GET
+    // /api/token mints nothing), and before the first-talk gate: MAIN's card
+    // could not talk either (owner 12-09, a fresh root without voice: "it
+    // could have seen I was trying to use the mic"). Said even when the finger
+    // left while it was asked: the hold was the attempt.
     if (voiceOff() || !(await voiceProbe())) {
       p.gate = 'na';
       setVoiceNaNote(true);
       say(VOICE_OFF_NOTE.en, 6_000);
       return;
     }
+    // the first voice turn happens inside MAIN (its card proves the STT on
+    // this device) — the list can't host that card
+    if (first) {
+      // let go while voice was asked about: that release is this gate's "let go to open it"
+      if (pressRef.current !== p) {
+        if (!p.drop) open();
+        return;
+      }
+      p.gate = 'first';
+      setArmed('first');
+      return;
+    }
+    const perm = await (permRef.current ?? micPermission());
+    if (pressRef.current !== p) return;
     if (perm === 'denied') {
       p.gate = 'denied';
       setArmed('denied');

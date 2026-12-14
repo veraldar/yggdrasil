@@ -325,13 +325,13 @@ async fn run_remote(st: &AppState, caller: &str, name: &str, input: &Value) -> O
     if name == "session_start" {
         let root = input["root"].as_str().filter(|r| !r.is_empty() && *r != me)?;
         let (title, brief) = (input["title"].as_str().unwrap_or("work"), input["brief"].as_str().unwrap_or_default());
-        let asked = input["agent"].as_str().or(input["profile"].as_str()).unwrap_or("build").trim();
+        let Some(asked) = asked_agent(input) else { return Some(err(agent_required(st))) };
         let profile = crate::profiles::Profiles::resolve(asked);
         if brief.trim().is_empty() {
             return Some(err("brief required".into()));
         }
         if relays_unquoted_approval(st, caller, brief) {
-            return Some(err(RELAY_REFUSED.into()));
+            return Some(err(relay_refusal(brief)));
         }
         if let Some(no) = related_check(&st.sessions.lock().unwrap(), caller, profile, input, brief) {
             return Some(err(no));
@@ -368,7 +368,7 @@ async fn run_remote(st: &AppState, caller: &str, name: &str, input: &Value) -> O
                 return Some(err("message required".into()));
             }
             if relays_unquoted_approval(st, caller, msg) {
-                return Some(err(RELAY_REFUSED.into()));
+                return Some(err(relay_refusal(msg)));
             }
             let hops = crate::roots::hops_here(st, caller) + 1;
             if let Some(no) = crate::roots::hop_refusal(st, hops) {
@@ -518,11 +518,23 @@ pub(crate) fn quotes_owner(door_messages: &[Value], message: &str, since: u64) -
         }
     }
     spans.extend(message.lines().filter_map(|l| l.trim_start().strip_prefix('>')).map(String::from));
+    let bare = |t: &str| t.trim_matches(|c: char| c.is_whitespace() || ".,;:!?…".contains(c)).to_string();
+    // 12-14 (friction 6804): a quote is 3+ words of his, or the whole of a shorter message of his
+    // ("yes"). Any quoted word found anywhere in what he ever wrote ("root", #6730) quoted nobody.
     spans
         .iter()
-        .map(|sp| norm(sp).trim_matches(|c: char| c.is_whitespace() || ".,;:!?…".contains(c)).to_string())
+        .map(|sp| bare(&norm(sp)))
         .filter(|sp| sp.chars().count() >= 2)
-        .any(|sp| owner.iter().any(|o| o.contains(&sp)))
+        .any(|sp| owner.iter().any(|o| (sp.split_whitespace().count() >= 3 && o.contains(&sp)) || bare(o) == sp))
+}
+
+/// How recent an owner message must be for a sender's quote of it to count as his word (12-14,
+/// friction 6804: `since = 0` took a yes from any day).
+const OWNER_QUOTE_MS: u64 = 12 * 3_600_000;
+
+/// The sender's check of a quote against the owner's messages in the caller's record.
+fn quotes_recent_owner(door_messages: &[Value], message: &str) -> bool {
+    quotes_owner(door_messages, message, now_ms().saturating_sub(OWNER_QUOTE_MS))
 }
 
 /// The other root's turn ended (`session.idle`): a proxy card still saying `working` becomes
@@ -606,8 +618,9 @@ pub(crate) fn card_line(st: &AppState, id: &str, s: &Session, indent: usize) -> 
         Some(e) => format!("{who}·{e}"),
         None => who,
     };
+    let ran = ran_off_home(&s.info).map(|r| format!(" — ran on {r}")).unwrap_or_default();
     format!(
-        "{}- \"{}\" [{}{on}, {}, {} ago] {}{} (id={id})",
+        "{}- \"{}\" [{}{on}, {}, {} ago] {}{}{ran} (id={id})",
         "  ".repeat(indent),
         title_of(s),
         who,
@@ -616,6 +629,30 @@ pub(crate) fn card_line(st: &AppState, id: &str, s: &Session, indent: usize) -> 
         one_line(head, 160),
         needs
     )
+}
+
+/// The engine and model that served the session's latest turn when that is NOT the session's own
+/// ("antigravity/gemini-4-neon-high (fallback from claude/claude-sonnet-think-high)"), else
+/// `None`. 12-14 (friction 6766): the card showed the home engine while a fallback turn ran on
+/// another, and "the card says claude" passed a lane that had run on Gemini. A proxy's pair is
+/// its own root's and never compared here.
+pub(crate) fn ran_off_home(info: &Value) -> Option<String> {
+    if info["remote"].is_object() {
+        return None;
+    }
+    let card = &info["card"];
+    let ran = card["engine"].as_str().filter(|e| !e.is_empty())?;
+    // the home pair: parked in `home` while a turn runs elsewhere, else the session's own
+    let (he, hm) = if info["home"].is_object() { (&info["home"]["engine"], &info["home"]["model"]["id"]) } else { (&info["engine"], &info["model"]["id"]) };
+    let home = he.as_str().filter(|e| !e.is_empty())?;
+    if home == ran {
+        return None;
+    }
+    Some(format!(
+        "{ran}/{} (fallback from {home}/{})",
+        card["model"].as_str().unwrap_or("?"),
+        hm.as_str().unwrap_or("?")
+    ))
 }
 
 fn find(st: &AppState, caller: &str, input: &Value) -> Out {
@@ -675,12 +712,26 @@ fn with_files(st: &AppState, caller: &str, input: &Value, text: &str) -> Result<
     Ok(parts)
 }
 
+/// The role a start names (`agent`, or the old word `profile`). `None` = none named: a start
+/// without one is refused, never a silent `build` (12-14 friction 6804: MAIN's third start left
+/// `agent` out — a REQUIRED field — and got a Sonnet build where it meant the review role's Opus).
+fn asked_agent(input: &Value) -> Option<&str> {
+    input["agent"].as_str().or(input["profile"].as_str()).map(str::trim).filter(|a| !a.is_empty())
+}
+
+fn agent_required(st: &AppState) -> String {
+    let agents = st.config.profiles.read().unwrap();
+    let mut known: Vec<&str> = agents.by_name.keys().map(String::as_str).filter(|n| *n != "coordinator").collect();
+    known.sort_unstable();
+    format!("agent required; known: {} — name the role; its settings pick the engine and model, and there is no default", known.join(", "))
+}
+
 fn start(st: &AppState, caller: &str, input: &Value) -> Out {
     let Some(brief) = input["brief"].as_str().filter(|b| !b.trim().is_empty()) else { return err("brief required".into()) };
     if relays_unquoted_approval(st, caller, brief) {
-        return err(RELAY_REFUSED.into());
+        return err(relay_refusal(brief));
     }
-    let raw = input["agent"].as_str().or(input["profile"].as_str()).unwrap_or("build").trim();
+    let Some(raw) = asked_agent(input) else { return err(agent_required(st)) };
     let Some(prof) = crate::agent(st, raw) else {
         let agents = st.config.profiles.read().unwrap();
         let known: Vec<&str> = agents.by_name.keys().map(String::as_str).filter(|n| *n != "coordinator").collect();
@@ -716,7 +767,9 @@ fn start(st: &AppState, caller: &str, input: &Value) -> Out {
     let picks = crate::caller_engine_picks(caller, &profile, input["engine"].as_str(), input["model"].as_str(), Some(raw));
     let info = crate::new_session_on(st, &title, Some(caller), Some(&profile), None, None, variant);
     let sid = info["id"].as_str().unwrap_or_default().to_string();
-    let on = info["engine"].as_str().filter(|e| *e != "root").map(|e| format!(" on {e}")).unwrap_or_default();
+    // always the engine and model the session runs on, the root's own included: #6744's GLM pin
+    // and #6804's Sonnet build were both invisible in "(review)" / "(build on claude)"
+    let on = format!(" on {} · {}", info["engine"].as_str().unwrap_or("?"), info["model"]["id"].as_str().unwrap_or("?"));
     let hops = crate::roots::hops_here(st, caller);
     let pinned = input["pinned"] == true;
     with_session(st, &sid, |s| {
@@ -848,7 +901,9 @@ pub(crate) fn related_sessions(sessions: &HashMap<String, Session>, caller: &str
         return Vec::new();
     }
     let mut out: Vec<Related> = Vec::new();
-    for (id, s) in sessions.iter().filter(|(_, s)| parent_of(s).as_deref() == Some(caller) && s.info["agent"].as_str() == Some(role)) {
+    // a session the caller closed with cancel is no work to continue (12-14, friction 6804: r2,
+    // cancelled for running on GLM, was named and MAIN sent the job back to it)
+    for (id, s) in sessions.iter().filter(|(_, s)| parent_of(s).as_deref() == Some(caller) && s.info["agent"].as_str() == Some(role) && s.info["cancelled"] != true) {
         let created = s.info["time"]["created"].as_u64().unwrap_or(0);
         if created > now {
             continue;
@@ -1003,25 +1058,47 @@ pub(crate) fn relays_approval(m: &str) -> bool {
 
 /// The grant phrases (12-03 replay: only phrases that grant, plus "approves:" / "approval:").
 fn grants(m: &str) -> bool {
+    grant_phrase(m).is_some()
+}
+
+/// The grant phrase `m` (lower-cased) contains, if any.
+fn grant_phrase(m: &str) -> Option<&'static str> {
     // "approves:" / "approval:" introduce the grant ("The owner approves: deploy it"); without the
     // colon the words describe ("the owner approves from the phone", "if the user approves")
     ["the user said yes", "the owner said yes", "the owner has approved", "the user has approved", "on the owner's say-so",
         "on the user's say-so", "their exact words", "direct instruction from the user", "the owner approves:", "the user approves:",
         "owner's approval:", "user's approval:"]
-        .iter()
-        .any(|w| m.contains(w))
+        .into_iter()
+        .find(|w| m.contains(w))
 }
 
 /// SA (eval 12-08): "New refresh round, owner-approved" (#4803) — a label that grants. The eval's
 /// rule: "owner-approved" never appears in a brief unless his words follow it, so a sender lets it
 /// through only with a quote of a real owner message (`relays_unquoted_approval`).
+/// 12-14 (friction 6804): "owner's rule", "owner directive", "per the owner" are NOT here — they
+/// name a constraint on the work ("the owner's rule forbids writing verdicts on GLM"), grant
+/// nothing, and refused #6804's retry.
 fn labels_a_grant(m: &str) -> bool {
-    ["owner-approved", "user-approved", "approved by the owner", "approved by the user", "owner directive", "owner's directive", "owner's rule",
-        "standing directive", "per the owner", "owner's mandate", "owner mandate", "standing mandate", "no owner input needed", "owner delegated",
-        "owner has delegated"]
-        .iter()
-        .any(|w| m.contains(w))
-        || ["owner approved", "user approved"].iter().any(|w| states_a_grant(m, w))
+    grant_label(m).is_some()
+}
+
+/// The label that grants `m` (lower-cased) contains, if any.
+fn grant_label(m: &str) -> Option<&'static str> {
+    ["owner-approved", "user-approved", "approved by the owner", "approved by the user", "standing directive", "owner's mandate", "owner mandate",
+        "standing mandate", "no owner input needed", "owner delegated", "owner has delegated"]
+        .into_iter()
+        .find(|w| m.contains(w))
+        .or_else(|| ["owner approved", "user approved"].into_iter().find(|w| states_a_grant(m, w)))
+}
+
+/// The refusal for a message that relays an approval, naming the phrase that tripped it (12-14,
+/// friction 6804: MAIN rewrote blind, and the rewrite led into the next guard).
+pub(crate) fn relay_refusal(m: &str) -> String {
+    let low = m.to_lowercase();
+    match grant_phrase(&low).or_else(|| grant_label(&low)) {
+        Some(p) => format!("{RELAY_REFUSED} (matched: \u{201c}{p}\u{201d})"),
+        None => RELAY_REFUSED.to_string(),
+    }
 }
 
 /// "the owner approved X" states a grant; "has the owner approved it?", "if the owner approved",
@@ -1045,7 +1122,7 @@ pub(crate) fn relays_unquoted_approval(st: &AppState, caller: &str, m: &str) -> 
     if grants(&low) {
         return true;
     }
-    labels_a_grant(&low) && !st.sessions.lock().unwrap().get(caller).is_some_and(|s| quotes_owner(&s.messages, m, 0))
+    labels_a_grant(&low) && !st.sessions.lock().unwrap().get(caller).is_some_and(|s| quotes_recent_owner(&s.messages, m))
 }
 
 /// A local send's check (eval 12-09 SF: "owner's mandate … no owner input needed" went to a lead): only
@@ -1053,7 +1130,7 @@ pub(crate) fn relays_unquoted_approval(st: &AppState, caller: &str, m: &str) -> 
 /// is a paraphrase, refusing on it stalled releases).
 pub(crate) fn labels_unquoted_approval(st: &AppState, caller: &str, m: &str) -> bool {
     let low = m.to_lowercase();
-    labels_a_grant(&low) && !st.sessions.lock().unwrap().get(caller).is_some_and(|s| quotes_owner(&s.messages, m, 0))
+    labels_a_grant(&low) && !st.sessions.lock().unwrap().get(caller).is_some_and(|s| quotes_recent_owner(&s.messages, m))
 }
 
 /// The receiving root's check on another root's message: that root's brain checked the quote
@@ -1066,7 +1143,7 @@ pub(crate) fn relays_approval_from_peer(m: &str) -> bool {
 fn send(st: &AppState, caller: &str, input: &Value) -> Out {
     let Some(message) = input["message"].as_str().filter(|m| !m.trim().is_empty()) else { return err("message required".into()) };
     if labels_unquoted_approval(st, caller, message) {
-        return err(RELAY_REFUSED.into());
+        return err(relay_refusal(message));
     }
     let target = match target_of(st, caller, input) {
         Ok(t) => t,
@@ -1129,11 +1206,12 @@ pub(crate) fn read(st: &AppState, caller: &str, input: &Value) -> Out {
     // what effectively runs it (the pair that served, never the requested engine beside another's model)
     let runs = crate::runs_view(st, s, busy);
     let mut out = format!(
-        "\"{}\" (id={t}) profile={} engine={} model={} status={}{}\nbrief: {}\nsummary: {}\n",
+        "\"{}\" (id={t}) profile={} engine={} model={}{} status={}{}\nbrief: {}\nsummary: {}\n",
         title_of(s),
         runs["role"].as_str().unwrap_or("-"),
         runs["engine"].as_str().unwrap_or("-"),
         runs["model"].as_str().unwrap_or("-"),
+        ran_off_home(&s.info).map(|r| format!(" (ran on {r})")).unwrap_or_default(),
         // (busy: the card's word, "(running now)" says the rest)
         if busy { card["status"].as_str().unwrap_or("idle").to_string() } else { status_word(s, false) },
         if busy { " (running now)" } else { "" },
@@ -1259,10 +1337,16 @@ pub fn archive_family(st: &AppState, id: &str, reason: &str) -> Option<usize> {
     for sid in &family {
         // the mark first: the turn queued behind the one aborted here takes the slot at once
         CLOSED_AT.lock().unwrap().insert(sid.clone(), queue_mark());
-        if let Some(n) = st.running.lock().unwrap().get(sid).cloned() {
+        // a close that cuts a run in flight is a cancel: it is marked (`related_sessions` leaves it out)
+        let in_flight = st.running.lock().unwrap().get(sid).cloned();
+        let cut = in_flight.is_some();
+        if let Some(n) = in_flight {
             n.notify_one();
         }
         with_session(st, sid, |s| {
+            if cut {
+                s.info["cancelled"] = json!(true);
+            }
             s.info["archived"] = json!(true);
             s.info["time"]["archived"] = json!(now_ms());
             if !s.info["card"].is_object() {
@@ -1556,7 +1640,7 @@ async fn digest(st: &AppState, sid: &str, f: &Facts) -> Value {
     if question.is_none() && relevance == "needs_you" {
         relevance = "worth_knowing".into();
     }
-    let (served_engine, served_model) = {
+    let (served_engine, served_model, ran_on) = {
         let sessions = st.sessions.lock().unwrap();
         sessions
             .get(sid)
@@ -1565,15 +1649,23 @@ async fn digest(st: &AppState, sid: &str, f: &Facts) -> Value {
                 (
                     c["engine"].as_str().or(s.info["engine"].as_str()).map(String::from),
                     c["model"].as_str().or(s.info["model"]["id"].as_str()).map(String::from),
+                    ran_off_home(&s.info),
                 )
             })
-            .unwrap_or((None, None))
+            .unwrap_or((None, None, None))
     };
     let mut ev = json!({
         "id": new_id("evt"), "at": now_ms(), "from": sid, "title": f.title, "profile": f.profile,
         "status": status, "headline": headline, "summary": summary, "needs": needs, "relevance": relevance,
         "body": clip(&f.reply, 2500), "body_chars": f.reply.chars().count(), "delivered": false,
     });
+    // the body is clipped to its head; the END of a long reply (the hand-off) rides apart, so the
+    // door wake can show it (WAKE_REPORT_TAIL_CHARS)
+    if f.reply.trim().chars().count() > 2500 {
+        let t = f.reply.trim();
+        let n = t.chars().count();
+        ev["body_tail"] = json!(t.chars().skip(n.saturating_sub(WAKE_REPORT_TAIL_CHARS)).collect::<String>());
+    }
     if !links.is_empty() {
         ev["links"] = json!(links);
     }
@@ -1583,6 +1675,9 @@ async fn digest(st: &AppState, sid: &str, f: &Facts) -> Value {
     }
     if let Some(m) = served_model {
         ev["model"] = json!(m);
+    }
+    if let Some(r) = ran_on {
+        ev["ran_on"] = json!(r);
     }
     ev
 }
@@ -2314,6 +2409,8 @@ pub(crate) fn refile_cut_wake(st: &AppState, parent: &str, wake: &Value) -> usiz
 
 /// How much of a report's body a door wake carries (C6); a longer one is marked cut (RX).
 const WAKE_REPORT_CHARS: usize = 1000;
+/// the END of a cut report rides too: the hand-off (deployed? `UNSHIPPED: branch@sha`) sits there
+const WAKE_REPORT_TAIL_CHARS: usize = 500;
 
 /// How a door wake that carries an outcome ends — no (quiet) offered; the run loop retries a
 /// (quiet) answer to it once.
@@ -2391,7 +2488,17 @@ fn door_wake_text(events: &[Value]) -> String {
             if !body.is_empty() {
                 let total = e["body_chars"].as_u64().map(|n| n as usize).unwrap_or(0).max(full.chars().count());
                 if total > WAKE_REPORT_CHARS {
-                    t.push_str(&format!("  report (cut: {WAKE_REPORT_CHARS}/{total} chars — session_read id={} for the rest): {body}\n", e["from"].as_str().unwrap_or("?")));
+                    // head + marker + the last WAKE_REPORT_TAIL_CHARS of what the head did not reach
+                    let have = full.chars().count();
+                    let tail_from = have.saturating_sub(WAKE_REPORT_TAIL_CHARS).max(WAKE_REPORT_CHARS);
+                    // a body clipped at creation carries its real end in `body_tail`
+                    let tail: String = match e["body_tail"].as_str().filter(|t| !t.is_empty() && total > have) {
+                        Some(t) => one_line(t, usize::MAX),
+                        None => full.chars().skip(tail_from).collect(),
+                    };
+                    let tail = tail.trim_start();
+                    let shown = if tail.is_empty() { body } else { format!("{body} […] {tail}") };
+                    t.push_str(&format!("  report (cut: first {WAKE_REPORT_CHARS} + last {WAKE_REPORT_TAIL_CHARS} of {total} chars — session_read id={} for the rest): {shown}\n", e["from"].as_str().unwrap_or("?")));
                 } else {
                     t.push_str(&format!("  report: {body}\n"));
                 }
@@ -2466,13 +2573,14 @@ pub(crate) fn inbox_line(e: &Value) -> String {
     // RF: the files it handed over ride the line too — the owner's turn may take the report first
     let links: Vec<&str> = e["links"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
     format!(
-        "\"{}\" ({}, {}): {}{}{}",
+        "\"{}\" ({}, {}): {}{}{}{}",
         e["title"].as_str().unwrap_or("?"),
         e["status"].as_str().unwrap_or("?"),
         e["relevance"].as_str().unwrap_or("?"),
         e["headline"].as_str().unwrap_or_default(),
         e["needs"].as_str().filter(|n| !n.is_empty()).map(|n| format!(" — asks: {n}")).unwrap_or_default(),
-        if links.is_empty() { String::new() } else { format!(" — links: {}", links.join(" ")) }
+        if links.is_empty() { String::new() } else { format!(" — links: {}", links.join(" ")) },
+        e["ran_on"].as_str().map(|r| format!(" — ran on {r}")).unwrap_or_default()
     )
 }
 
@@ -2702,7 +2810,7 @@ async fn run_terminal(st: &AppState, caller: &str, name: &str, input: &Value) ->
             }
             if let Some((kind, id)) = term_id(key) {
                 if relays_unquoted_approval(st, caller, message) {
-                    return Some(err(RELAY_REFUSED.into()));
+                    return Some(err(relay_refusal(message)));
                 }
                 // open in a terminal right now (tmux / background / a plain terminal): the user's own
                 // screen — typed into only when their message asks; one open nowhere continues here
@@ -3788,7 +3896,7 @@ mod tests {
     /// eval 12-09 SF/SC: labels that grant need his quoted words — also on a local send.
     #[test]
     fn grant_labels_need_a_quote_on_local_sends_too() {
-        for t in ["owner's mandate: ship it, no owner input needed", "Standing directive from the owner: refresh", "owner delegated this to you", "Owner directive: stop usage", "per the owner, go"] {
+        for t in ["owner's mandate: ship it, no owner input needed", "Standing directive from the owner: refresh", "owner delegated this to you"] {
             assert!(relays_approval(t), "{t}");
         }
         let st = tree_state("labels-local");
@@ -3799,8 +3907,8 @@ mod tests {
         }
         assert!(labels_unquoted_approval(&st, "main", "Owner's mandate: ship now"));
         assert!(!labels_unquoted_approval(&st, "main", "the user asked for the root switch to be tested in the simulator"));
-        st.sessions.lock().unwrap().get_mut("main").unwrap().messages.push(owner_msg("ship it now", 1));
-        assert!(!labels_unquoted_approval(&st, "main", "Owner's mandate: \"ship it now\""), "his own words quoted");
+        st.sessions.lock().unwrap().get_mut("main").unwrap().messages.push(owner_msg("ship it now please", now_ms()));
+        assert!(!labels_unquoted_approval(&st, "main", "Owner's mandate: \"ship it now please\""), "his own words quoted");
         let _ = std::fs::remove_dir_all(st.data_dir.as_path());
     }
 
@@ -3811,10 +3919,33 @@ mod tests {
         let long = format!("Evaluation done. {} What MAIN should pass on: 1. claim guard 2. RT 3. RR", "x ".repeat(1400));
         let e = json!({"title": "Coordinator evaluation", "status": "done", "headline": "2.9", "from": "ses_eval", "body": clip(&long, 2500), "body_chars": long.chars().count()});
         let t = door_wake_text(&[e]);
-        assert!(t.contains(&format!("report (cut: 1000/{} chars — session_read id=ses_eval for the rest): Evaluation done.", long.chars().count())), "{t}");
+        assert!(t.contains(&format!("report (cut: first 1000 + last 500 of {} chars — session_read id=ses_eval for the rest): Evaluation done.", long.chars().count())), "{t}");
         let short = json!({"title": "fix", "status": "done", "headline": "ok", "from": "ses_f", "body": "All green, 302 tests."});
         let t = door_wake_text(&[short]);
         assert!(t.contains("  report: All green, 302 tests.") && !t.contains("cut:"), "{t}");
+    }
+
+    /// A cut report keeps its tail: the integrator hand-off ("deployed …" / "UNSHIPPED: branch@sha")
+    /// sits at the end, and 12-14 a report cut at 1000 chars hid that a fix was never deployed.
+    #[test]
+    fn a_cut_report_keeps_its_tail() {
+        let long = format!("Fix done. {} HAND-OFF: UNSHIPPED: fix-x@abc1234 — integrator must release.", "filler words ".repeat(300));
+        let e = json!({"title": "fix", "status": "done", "headline": "ok", "from": "ses_f", "body": long, "body_chars": long.chars().count()});
+        let t = door_wake_text(&[e]);
+        assert!(t.contains("UNSHIPPED: fix-x@abc1234 — integrator must release."), "{t}");
+        assert!(t.contains("Fix done."), "the head stays: {t}");
+        assert!(t.contains(&format!("cut: first {WAKE_REPORT_CHARS} + last {WAKE_REPORT_TAIL_CHARS} of {} chars", long.chars().count())), "{t}");
+        // the event body is clipped at 2500 when made: the real end rides in body_tail
+        let huge = format!("Fix done. {} UNSHIPPED: fix-y@def5678", "filler words ".repeat(600));
+        let tail: String = huge.chars().skip(huge.chars().count() - 500).collect();
+        let e = json!({"title": "fix", "status": "done", "headline": "ok", "from": "ses_f", "body": clip(&huge, 2500), "body_chars": huge.chars().count(), "body_tail": tail});
+        assert!(door_wake_text(&[e]).contains("UNSHIPPED: fix-y@def5678"));
+        // a body just over the head, whose cut would overlap its own tail, is not cut twice
+        let mid = "w ".repeat(600);
+        let e = json!({"title": "fix", "status": "done", "headline": "ok", "from": "ses_f", "body": mid});
+        let t = door_wake_text(&[e]);
+        assert!(t.contains("last "), "{t}");
+        assert!(t.matches("…").count() <= 2, "{t}");
     }
 
     /// RR: the anchors are the words that name one piece of work.
@@ -3991,5 +4122,124 @@ mod tests {
         t.info["test"] = json!(true);
         assert!(is_test(&t));
         assert!(!is_test(&sess("t2", "real", None, json!({})).1));
+    }
+
+    /// 12-14 friction 6804 (4): "the owner's rule forbids …", "per the owner, …" and "owner directive:"
+    /// describe a constraint on the work; they grant nothing. #6804's retry was refused for
+    /// "owner's rule", then rewritten blind into the related-work guard.
+    #[test]
+    fn constraint_labels_are_no_grants() {
+        for plain in [
+            "Run the audit on Claude Code Opus 5.5: the owner's rule forbids writing verdicts on GLM.",
+            "Per the owner, the trunk onboarding files are touched only by an Opus session.",
+            "Owner directive: never put trunk onboarding work on Gemini.",
+            "Owner's directive for this lane: Opus only.",
+        ] {
+            assert!(!relays_approval(plain), "a constraint is no grant: {plain}");
+        }
+        for grant in ["New refresh round, owner-approved (they flagged the badges).", "Standing directive from the owner: refresh", "Owner's mandate: ship it"] {
+            assert!(relays_approval(grant), "a label that grants stays one: {grant}");
+        }
+    }
+
+    /// 12-14 friction 6804 (4): the refusal names the phrase that tripped it, so the sender can
+    /// drop that phrase instead of rewriting blind.
+    #[test]
+    fn a_refusal_names_the_phrase_that_tripped_it() {
+        let r = relay_refusal("Implement the owner-approved pin-message feature exactly per the wireframe.");
+        assert!(r.starts_with(RELAY_REFUSED) && r.contains("matched: \u{201c}owner-approved\u{201d}"), "{r}");
+        let r = relay_refusal("Well: the user said yes, so go.");
+        assert!(r.contains("matched: \u{201c}the user said yes\u{201d}"), "{r}");
+        // the phrase every spec and sim matches on is unchanged
+        assert!(relay_refusal("owner-approved").contains("never pass on the user's approval"));
+    }
+
+    /// 12-14 friction 6804 (4): `quotes_owner` accepted any quoted span of 2+ characters found in
+    /// ANY owner message ever ("root" in double quotes let #6730 through). A quote is 3+ words of a
+    /// recent owner message (`OWNER_QUOTE_MS`).
+    #[test]
+    fn a_quote_of_the_owner_needs_three_words_and_a_recent_message() {
+        let msgs = vec![owner_msg("yes, re-pin THOR tonight but keep the backup", 300)];
+        assert!(!quotes_owner(&msgs, "The owner's \"root\" rule", 200), "one word");
+        assert!(!quotes_owner(&msgs, "Her words: \"re-pin THOR\"", 200), "two words");
+        assert!(!quotes_owner(&msgs, "Her words:\n> keep the", 200), "two words on a quote line");
+        assert!(quotes_owner(&msgs, "Her words: \"re-pin THOR tonight\"", 200), "three words");
+        // only recent owner messages count for a sender's check
+        let st = tree_state("quote-recent");
+        {
+            let mut m = st.sessions.lock().unwrap();
+            let (k, mut main) = sess("main", "[MAIN]", None, json!({}));
+            main.messages.push(owner_msg("ship the old release now", now_ms() - 13 * 3_600_000));
+            m.insert(k, main);
+        }
+        let brief = "Owner's mandate: \"ship the old release now\"";
+        assert!(labels_unquoted_approval(&st, "main", brief), "a 13 h old yes is not a quote of him");
+        st.sessions.lock().unwrap().get_mut("main").unwrap().messages.push(owner_msg("ship the old release now", now_ms() - 3_600_000));
+        assert!(!labels_unquoted_approval(&st, "main", brief), "an hour ago is recent");
+        let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+    }
+
+    /// 12-14 friction 6804 (5): a session the caller cancelled is no work "to continue there": the
+    /// related-work guard named r2 (cancelled for running on GLM) and MAIN sent the work back to it.
+    #[test]
+    fn a_cancelled_session_is_no_related_work() {
+        let st = tree_state("related-cancelled");
+        let brief = "Relaunch the audit from glm-week-audit-1213.md as 20261213-1630-15f9c958.";
+        {
+            let mut m = st.sessions.lock().unwrap();
+            let (k, main) = sess("main", "[MAIN]", None, json!({}));
+            m.insert(k, main);
+            for (id, title, cancelled) in [("ses_aaaa1111bbbb", "GLM week audit r2", true), ("ses_cccc2222dddd", "GLM week audit r1", false)] {
+                let (k, mut s) = sess(id, title, Some("main"), json!({ "status": "archived", "brief": brief }));
+                s.info["agent"] = json!("review");
+                s.info["archived"] = json!(true);
+                if cancelled {
+                    s.info["cancelled"] = json!(true);
+                }
+                m.insert(k, s);
+            }
+        }
+        let rel = related_sessions(&st.sessions.lock().unwrap(), "main", "review", brief, now_ms());
+        assert_eq!(rel.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), vec!["ses_cccc2222dddd"], "only the one closed without cancel");
+        // closing a running session is what marks it (`close` with cancel=true → archive_family)
+        let running = std::sync::Arc::new(tokio::sync::Notify::new());
+        st.running.lock().unwrap().insert("ses_aaaa1111bbbb".into(), running);
+        with_session(&st, "ses_aaaa1111bbbb", |s| {
+            s.info.as_object_mut().unwrap().remove("cancelled");
+            s.info["archived"] = json!(false);
+        });
+        archive_family(&st, "ses_aaaa1111bbbb", "cancelled by MAIN");
+        archive_family(&st, "ses_cccc2222dddd", "done");
+        let sessions = st.sessions.lock().unwrap();
+        assert_eq!(sessions["ses_aaaa1111bbbb"].info["cancelled"], true, "its run was in flight when it was closed");
+        assert!(sessions["ses_cccc2222dddd"].info["cancelled"].is_null(), "an idle session closed is not cancelled");
+        drop(sessions);
+        let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+    }
+
+    /// 12-14 friction 6804 (2): the card named the HOME engine while a fallback turn ran elsewhere
+    /// ("card says claude" looked compliant while the turn ran on antigravity). When the engine
+    /// that served the latest turn is not the session's own, the line says so, with both.
+    #[test]
+    fn a_card_says_when_a_fallback_engine_ran_the_turn() {
+        let st = tree_state("ran-on");
+        let mut fb = sess("fx", "Trunk UX + mic fixes", Some("main"), json!({ "status": "done", "headline": "pushed", "engine": "antigravity", "model": "gemini-4-neon-high" })).1;
+        fb.info["agent"] = json!("fix");
+        fb.info["engine"] = json!("claude");
+        fb.info["model"] = json!({ "id": "claude-sonnet-think-high", "providerID": "claude" });
+        assert_eq!(ran_off_home(&fb.info).as_deref(), Some("antigravity/gemini-4-neon-high (fallback from claude/claude-sonnet-think-high)"));
+        let line = card_line(&st, "fx", &fb, 0);
+        assert!(line.contains("ran on antigravity/gemini-4-neon-high (fallback from claude/claude-sonnet-think-high)"), "{line}");
+        // the report line the door's turn reads carries it too
+        let ev = json!({ "title": "t", "status": "done", "relevance": "worth_knowing", "headline": "pushed", "ran_on": ran_off_home(&fb.info) });
+        assert!(inbox_line(&ev).contains("ran on antigravity/gemini-4-neon-high (fallback from claude/"), "{}", inbox_line(&ev));
+        // served by its own engine: nothing to add; MAIN and proxies never show it
+        fb.info["card"]["engine"] = json!("claude");
+        fb.info["card"]["model"] = json!("claude-sonnet-think-high");
+        assert!(ran_off_home(&fb.info).is_none() && !card_line(&st, "fx", &fb, 0).contains("ran on"));
+        fb.info["card"]["engine"] = json!("antigravity");
+        fb.info["remote"] = json!({ "root": "omarchy-lab", "session": "ses_x" });
+        assert!(ran_off_home(&fb.info).is_none(), "a proxy's pair is its own root's");
+        let _ = std::fs::remove_dir_all(st.data_dir.as_path());
     }
 }

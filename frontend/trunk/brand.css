@@ -293,6 +293,9 @@
     position: relative;
     margin: 0 0 8px; padding: 12px 14px; border: 1px solid var(--oz-border); border-left: 2px solid var(--oz-active);
     background: var(--oz-surface); font-size: 12.5px; line-height: 1.6; display: grid; gap: 6px;
+    /* one column no wider than the card: a no-wrap line inside (the voice install command)
+       scrolls in its own box — it once pushed the copy button off a 360 px phone */
+    grid-template-columns: minmax(0, 1fr);
   }
   .oz-ft > .x {
     position: absolute; top: 2px; right: 2px; width: 36px; height: 36px;
@@ -489,6 +492,45 @@
   .oz-from .oz-who a { color: var(--oz-info); }
   .oz-auto { border-left: 2px solid var(--oz-border); padding-left: 8px; color: var(--oz-dim); }
   .oz-log { margin-top: 2px; font-size: 11px; line-height: 1.5; color: var(--oz-dim); overflow-wrap: anywhere; }
+  /* a tapped message copying its locator: the meta line's chip flashes amber and the
+     bubble rings once (option B, message-copy-options wireframe) — the chip is the only
+     copy target, the bubble keeps Android's native text selection */
+  .oz-cbtn {
+    display: inline-flex; align-items: center; gap: 4px; flex: none; height: 18px; padding: 0 8px;
+    border: 1px solid var(--oz-border); border-radius: 99px; background: var(--oz-bg);
+    color: var(--oz-text); font-size: 9.5px; letter-spacing: .04em;
+    touch-action: manipulation; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+    transition: color .18s ease-in-out, border-color .18s ease-in-out, background .18s ease-in-out;
+  }
+  .oz-cbtn .oz-ic { color: var(--oz-dim); }
+  .oz-cbtn.hot {
+    border-color: color-mix(in srgb, var(--oz-active) 55%, transparent);
+    color: var(--oz-active); background: color-mix(in srgb, var(--oz-active) 10%, var(--oz-bg));
+  }
+  .oz-cbtn.hot .oz-ic { color: var(--oz-active); }
+  /* the copied locator: one bare card floating over the transcript's lower edge
+     (wireframe frame 2) — no layout shift, nothing to tap, gone in ~2 s */
+  .oz-locator {
+    position: absolute; z-index: 30; left: 12px; right: 12px;
+    bottom: calc(118px + env(safe-area-inset-bottom));
+    padding: 7px 10px 8px; pointer-events: none;
+    border: 1px solid color-mix(in srgb, var(--oz-active) 50%, transparent);
+    background: var(--oz-surface); box-shadow: 0 8px 20px rgba(0, 0, 0, .55);
+  }
+  .oz-locator .lbl {
+    display: flex; align-items: center; gap: 6px; margin-bottom: 4px;
+    font-size: 10px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase;
+    color: var(--oz-active);
+  }
+  .oz-locator .row {
+    display: flex; align-items: center; gap: 6px; min-width: 0;
+    font-size: 10px; color: var(--oz-dim);
+  }
+  .oz-locator .row .v {
+    min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 9.5px; color: var(--oz-text);
+  }
+  .oz-locator .row .v.hot { color: var(--oz-active); }
   /* a route tag (→ <session>) the coordinator named: the way into that session */
   .oz-route { color: var(--oz-info); text-decoration: underline; text-underline-offset: 2px; text-decoration-thickness: 1px; }
   .oz-chip {

@@ -456,6 +456,38 @@ PY
     fi
     RPU_MODEL_FILE='' run new "$C/d1" >"$C/t2.log" 2>&1; rc=$?
     [ $rc = 0 ] && key_where "$KEY" "$C/d1" "$C/t2.log" "plain re-run after pty heal (no tty) keeps key" || bad "follow-up re-run failed (rc $rc)"
+    # h3k (12-13): the pidfile is the only supervisor discovery. A dying generation races it away
+    # (the old trap `rm -f`s the pid the fresh one just wrote) or it goes missing after a crash —
+    # then a re-run with changed files TERMs nothing and starts a SECOND supervisor; the old brain
+    # keeps the port with its old env (keyless) and the root answers upstream 400 looking healthy.
+    rm -f "$C/d1/run/supervise.pid"
+    sed -i 's/^YGG_UPSTREAM_API_KEY=.*/YGG_UPSTREAM_API_KEY=sk-changed-for-restart/' "$C/d1/brain.env"
+    BLOG_BEFORE=$(wc -c <"$C/d1/log/brain.log" 2>/dev/null || echo 0)
+    RPU_MODEL_FILE='' YGG_MAX_TOKENS=999 run new "$C/d1" >"$C/t3.log" 2>&1; rc=$?
+    sleep 6   # the fresh brain's data-folder guard fires ~5 s after a spawn, once the old one lost the port
+    live_sups() { for d in /proc/[0-9]*; do   # leaders only, zombies never — same rule as root.sh's sup_pids
+      [ -r "$d/cmdline" ] && [ -r "$d/status" ] || continue
+      grep -aq "$C/d1/bin/supervise" "$d/cmdline" 2>/dev/null || continue
+      pp=$(awk '/^PPid:/{print $2}' "$d/status" 2>/dev/null)
+      grep -aq "$C/d1/bin/supervise" "/proc/$pp/cmdline" 2>/dev/null && continue
+      grep -q '^State:[[:space:]]*Z' "$d/status" 2>/dev/null || echo "${d#/proc/}"
+    done; }
+    NSUP=$(live_sups | wc -l)
+    BRAIN_PID=$(for d in /proc/[0-9]*; do
+      [ -r "$d/cmdline" ] && [ -r "$d/status" ] || continue
+      tr '\0' ' ' <"$d/cmdline" 2>/dev/null | grep -q "$C/d1/bin/yggdrasil" || continue
+      grep -q '^State:[[:space:]]*Z' "$d/status" 2>/dev/null || echo "${d#/proc/}"; done | head -1)
+    if [ $rc = 0 ] && [ "$NSUP" = 1 ] &&
+       ! tail -c +"$((BLOG_BEFORE + 1))" "$C/d1/log/brain.log" 2>/dev/null | grep -q 'another brain holds the data folder' &&
+       [ -n "$BRAIN_PID" ] && tr '\0' '\n' <"/proc/$BRAIN_PID/environ" 2>/dev/null | grep -qx 'YGG_UPSTREAM_API_KEY=sk-changed-for-restart'; then
+      ok "h3k: lost pidfile + changed brain.env restarts ONE supervisor and the RUNNING brain carries the new key (brain pid $BRAIN_PID, sups $NSUP)"
+    else
+      KEYENV=0; [ -n "$BRAIN_PID" ] && KEYENV=$(tr '\0' '\n' <"/proc/$BRAIN_PID/environ" 2>/dev/null | grep -c 'sk-changed-for-restart')
+      bad "h3k lost-pidfile restart: rc=$rc sups=$NSUP brain=${BRAIN_PID:-none} key_in_env=$KEYENV log=$(grep 'supervisor' "$C/t3.log" | tail -1 | tr -d '\r')"
+    fi
+    grep -q 'sup-stop' "$C/d1/bin/stop" && grep -q 'sup-start' "$C/d1/bin/start" && grep -q 'sup-pids' "$C/d1/bin/sup-stop" &&
+      ok "generated start/stop find the supervisor by /proc scan (sup-pids), not by the pidfile alone" ||
+      bad "generated start/stop still rely on the pidfile alone: stop=$(grep -c 'sup-stop' "$C/d1/bin/stop") start=$(grep -c 'sup-start' "$C/d1/bin/start") supstop=$(grep -c 'sup-pids' "$C/d1/bin/sup-stop" 2>/dev/null)"
     ;;
   u)
     # break #10b, --update re-exec: v1.1.1 root.sh (keyless install) -> new root.sh under a pty, plus `curl | bash -s -- --update`
@@ -1039,6 +1071,11 @@ PY
     if [ $rc = 0 ] && [ -z "$(cget "$C/d4" VOICE_ENABLED)" ] && grep -qa -- "--voice" "$C/y4.log" && ! grep -qaE "^ *voice: +ready" "$C/y4.log"; then
       ok "no terminal: VOICE_ENABLED stays unset (not a decision), the last word names the --voice command"
     else bad "no terminal: rc=$rc VOICE_ENABLED='$(cget "$C/d4" VOICE_ENABLED)' — $(tail -4 "$C/y4.log" | tr '\n' ' ')"; fi
+    # … and that step is the run's LAST line (not a line in the middle of the log): "Next:", the size, the exact command
+    last=$(sed 's/\x1b\[[0-9;]*m//g' "$C/y4.log" | grep -v '^[[:space:]]*$' | tail -1)
+    if [ "$last" = ">> Next: voice is not installed (nobody could be asked here). To add it (about 1 GB, a few minutes), run in a terminal:  curl -fsSL http://127.0.0.1:9/install/root.sh | bash -s -- --voice" ]; then
+      ok "no terminal: the run ends on the one-line next step to add voice"
+    else bad "no terminal: the last line is not the voice next step: '$last'"; fi
     python3 - "$C/rel-new/root/install/root.sh" "$C/d4" "$C/home" "$C/y4b.log" <<'PY'
 import os, pty, re, select, sys, time
 root_sh, d, home, logp = sys.argv[1:5]
@@ -1167,8 +1204,9 @@ open(logp, "wb").write(buf)
 sys.exit(os.waitstatus_to_exitcode(st))
 PY
     rc=$?
-    if [ $rc = 0 ] && [ "$(cget "$C/d5" VOICE_ENABLED)" = 1 ] && ! grep -qai "no terminal to ask in" "$C/y5b.log"; then
-      ok "pty --rejoin -y with unset VOICE_ENABLED takes default Y (VOICE_ENABLED=1, not 'no terminal')"
+    if [ $rc = 0 ] && [ "$(cget "$C/d5" VOICE_ENABLED)" = 1 ] && ! grep -qai "no terminal to ask in" "$C/y5b.log" &&
+       grep -qa "installing it (-y says yes): about 1 GB on disk" "$C/y5b.log" && ! grep -qa ">> Next: voice" "$C/y5b.log"; then
+      ok "pty --rejoin -y with unset VOICE_ENABLED takes default Y (VOICE_ENABLED=1, not 'no terminal'), says about 1 GB"
     else bad "pty --rejoin -y voice: rc=$rc VOICE_ENABLED='$(cget "$C/d5" VOICE_ENABLED)' — $(tail -5 "$C/y5b.log" | tr '\n' ' ')"; fi
 
     # 4b. --rejoin WITHOUT -y under piped stdin + /dev/tty when VOICE_ENABLED is unset:
@@ -1214,6 +1252,21 @@ PY
     if [ $rc = 0 ] && grep -qai "could not install livekit-agents" "$C/y6.log" && ! grep -q '^LIVEKIT_URL=' "$C/d6/app.env"; then
       ok "failing uv pip install degrades gracefully (no set -e crash, brain+app run, no dead mic)"
     else bad "failing uv graceful degrade: rc=$rc — $(tail -5 "$C/y6.log" | tr '\n' ' ')"; fi
+
+    # 4d. The owner's 12-09 path with no terminal at all: an install nobody was asked in, then `--rejoin -y` (no tty):
+    #     voice stays undecided and the run ENDS on the one-line step that adds it
+    run new "$C/d7" >"$C/y7a.log" 2>&1; rc=$?
+    run new "$C/d7" --rejoin >"$C/y7b.log" 2>&1; rc2=$?
+    last=$(sed 's/\x1b\[[0-9;]*m//g' "$C/y7b.log" | grep -v '^[[:space:]]*$' | tail -1)
+    if [ $rc = 0 ] && [ $rc2 = 0 ] && [ -z "$(cget "$C/d7" VOICE_ENABLED)" ] && grep -qa "$BANNER" "$C/y7b.log" &&
+       case $last in ">> Next: voice is not installed"*"about 1 GB"*"| bash -s -- --voice") true ;; *) false ;; esac; then
+      ok "--rejoin -y with no terminal: VOICE_ENABLED unset, the run ends on the voice next step"
+    else bad "--rejoin -y with no terminal: rc=$rc/$rc2 VOICE_ENABLED='$(cget "$C/d7" VOICE_ENABLED)' last='$last'"; fi
+    # … and a root that said "no" at a terminal (d1, VOICE_ENABLED=0) is not nagged at the end of its rejoin
+    run new "$C/d1" --rejoin >"$C/y7c.log" 2>&1; rc=$?
+    if [ $rc = 0 ] && [ "$(cget "$C/d1" VOICE_ENABLED)" = 0 ] && ! grep -qa ">> Next: voice" "$C/y7c.log"; then
+      ok "--rejoin -y of a root that said no: no voice next-step line"
+    else bad "--rejoin -y of a root that said no: rc=$rc VOICE_ENABLED='$(cget "$C/d1" VOICE_ENABLED)' — $(tail -3 "$C/y7c.log" | tr '\n' ' ')"; fi
     ;;
 esac
 exit $fail

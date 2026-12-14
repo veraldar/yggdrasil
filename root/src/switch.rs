@@ -393,10 +393,13 @@ fn append(st: &AppState, id: &str, line: &str, fallback: bool, ask: &Ask) -> Opt
 }
 
 /// The C4 refusal: a message to another root's MAIN whose root does not answer — nothing was sent.
-pub fn root_unreachable(root: &str) -> Response {
+/// `stalled`: the tunnel is up and the probe timed out inside it — the brain there is alive but
+/// wedged and answers again on its own, so the app may hold the turn instead of eating it
+/// (12-13 main-loki). Down (`stalled: false`) stays a plain "send again".
+pub fn root_unreachable(root: &str, stalled: bool) -> Response {
     (
         StatusCode::SERVICE_UNAVAILABLE,
-        Json(json!({ "error": format!("{root} is not answering"), "code": "root_unreachable", "root": root, "sent": false })),
+        Json(json!({ "error": format!("{root} is not answering"), "code": "root_unreachable", "root": root, "sent": false, "stalled": stalled })),
     )
         .into_response()
 }
