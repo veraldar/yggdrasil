@@ -361,7 +361,10 @@ fi
 # ------------------------------------------------------------------------ --stop / --uninstall
 UNIT_DIR=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
 AGENT_DIR=$HOME/Library/LaunchAgents
-LABEL=org.veraldar.yggdrasil-root
+# launchd's label prefix. YGG_ROOT_LABEL: a second root beside a live one under the same Mac account (rigs: the
+# platform rehearsal runs a throwaway root on the owner's Mac without touching the live root's agents)
+LABEL=${YGG_ROOT_LABEL:-org.veraldar.yggdrasil-root}
+printf '%s' "$LABEL" | grep -Eqx '[A-Za-z0-9][A-Za-z0-9.-]{2,100}' || die "YGG_ROOT_LABEL '$LABEL': letters, digits, dots and dashes only"
 ALL_SERVICES=(brain bridge app wg librarian cclive voice livekit agent)
 ALL_UNITS=(yggdrasil-root-brain.service yggdrasil-root-bridge.service yggdrasil-root-app.service)
 ALL_UNITS+=(yggdrasil-root-wg.service yggdrasil-root-librarian.service yggdrasil-root-cclive.service)
