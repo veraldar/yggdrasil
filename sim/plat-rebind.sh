@@ -14,6 +14,10 @@
 #   · the Pi: a throwaway user `ygrb` (useradd via sudo, linger on), its v0.9 join rebuilt the way join.sh leaves it
 #     (net's own v0 binaries copied, systemd --user units brain/wg/dial/refill.timer, ports 429x), then removed with
 #     the user at exit (userdel -r).
+#   · the Mac, nohup (thor-2's layout: a second macOS user with no GUI session, kept up by a system LaunchDaemon
+#     whose loop execs bin/supervise when run/supervise.pid is dead): a scratch v0 nohup root in hub's account under
+#     the daemon's exact loop (restarted like KeepAlive), moved with YGG_SUPERVISOR=nohup; then the supervisor is
+#     killed and the loop must bring v1 back on its own.
 #   · the Mac: hub's account, a scratch folder ~/.cache/ygg-platrig and its OWN launchd labels
 #     (YGG_ROOT_LABEL=org.veraldar.platrig): hub's live root (org.veraldar.yggdrasil-root.*) is never touched; at exit
 #     its agents are booted out and the folder removed.
@@ -56,6 +60,9 @@ cleanup() {
     ssh -o BatchMode=yes "$MAC" 'L=org.veraldar.platrig; for s in brain bridge app wg librarian cclive voice livekit agent dial refill; do
         launchctl bootout gui/$(id -u)/$L.$s 2>/dev/null; rm -f ~/Library/LaunchAgents/$L.$s.plist; done
       pkill -f "$HOME/.cache/ygg-platrig/" 2>/dev/null; rm -rf ~/.cache/ygg-platrig /tmp/platrig-root.sh
+      N=$HOME/.cache/ygg-platnh; [ -f $N/daemon.pid ] && kill $(cat $N/daemon.pid) 2>/dev/null; sleep 0.5
+      pkill -f "$N/" 2>/dev/null; sleep 1; pkill -9 -f "$N/" 2>/dev/null; rm -rf $N /tmp/platnh-root.sh
+      echo "mac: nohup-rig processes left: $(pgrep -f "$N/" | wc -l | tr -d " ")"
       launchctl list | grep -c org.veraldar.platrig | sed "s/^/mac: platrig agents left: /"
       launchctl list | grep -c "org.veraldar.yggdrasil-root\." | sed "s/^/mac: the live root agents still loaded: /"' 2>&1 | tee -a "$LOG"
   fi
@@ -109,7 +116,7 @@ HUB_WG_PUB=$(cat "$K/hub-wg.key.pub") HUB_ROOT_PUB=$(sed -n 's/^public_key = "\(
 TOK=ygp-$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
 TARGETS=()   # id host os wg_ip
 [ -n "$PI" ] && TARGETS+=("pia64 $PI linux 10.77.0.21")
-[ -n "$MAC" ] && TARGETS+=("macrb $MAC macos 10.77.0.22")
+[ -n "$MAC" ] && TARGETS+=("macrb $MAC macos 10.77.0.22" "macnh $MAC macos 10.77.0.23")
 for t in "${TARGETS[@]}"; do
   set -- $t
   "$BIN" wg-key "$K/$1-wg.key" >/dev/null || exit 2
@@ -286,6 +293,83 @@ EOF
       launchctl print $d/org.veraldar.yggdrasil-root.brain | grep -q "state = running"'
   for _ in $(seq 60); do online macrb && break; sleep 1; done
   check m7 "after bin/start: the trunk's /t/roots shows macrb online again" online macrb
+fi
+
+# --------------------------------------------------------------------------- the Mac, nohup + the daemon's loop
+if [ -n "$MAC" ]; then
+  say "3. the Mac ($MAC), nohup: a v0.9 join kept up by the LaunchDaemon's loop (thor-2's layout), then root.sh --update --major"
+  RJ=$(base64 -w0 "$K/macnh-root.json") WK=$(cat "$K/macnh-wg.key") WKP=$(cat "$K/macnh-wg.key.pub")
+  scp -q "$STATE/vps/tls/cert.pem" "$MAC:/tmp/platnh-cert.pem" && scp -q "$MOCK" "$MAC:/tmp/platnh-mock.py" || exit 2
+  MACSH() { ssh -o BatchMode=yes "$MAC" "bash -s"; }
+  MACSH >>"$LOG" 2>&1 <<EOF
+set -e
+N=\$HOME/.cache/ygg-platnh; [ -f \$N/daemon.pid ] && kill \$(cat \$N/daemon.pid) 2>/dev/null || true
+pkill -f "\$N/" 2>/dev/null || true; rm -rf \$N; mkdir -p \$N/root/bin \$N/root/data \$N/root/run \$N/root/log \$N/xdg \$N/mock; chmod 700 \$N \$N/root
+D=\$N/root; cd \$D
+cp \$HOME/.local/share/yggdrasil-root/bin/yggdrasil \$HOME/.local/share/yggdrasil-root/bin/trunk bin/
+mv /tmp/platnh-mock.py \$N/mock/mock_upstream.py; cat /etc/ssl/cert.pem /tmp/platnh-cert.pem >\$N/rig-ca.pem; rm -f /tmp/platnh-cert.pem
+echo '$RJ' | base64 -d >root.json; printf '%s\n' '$WK' >wg.key; printf '%s\n' '$WKP' >wg.key.pub; chmod 600 root.json wg.key
+printf '# yggdrasil-root — written by join.sh; re-runs read it (pass an option to change a value)\nHUB=$TRUNK_URL\nNAME=macnh\nBRAIN_PORT=4490\nPEER_PORT=4491\nPROJECT_DIR=%s\nCACERT=\nSUPERVISOR=nohup\n' "\$N" >root.conf
+printf 'YGG_UPSTREAM_BASE_URL=http://127.0.0.1:19475\nYGG_UPSTREAM_STYLE=anthropic\nYGG_UPSTREAM_MODEL=mock\nYGG_UPSTREAM_API_KEY=mock\nYGG_MODELS=mock,mock-big\nYGG_LISTEN=127.0.0.1:4490\nYGG_DATA_DIR=%s/data\nYGG_PROJECT_DIR=%s\nYGG_ROOT_NAME=macnh\nYGG_HOME_ROOT=hubp\nYGG_PEERS=hubp=http://127.0.0.1:4491/_root/hubp\nYGG_PEER_TOKEN=$TOK\n' "\$D" "\$N" >brain.env
+chmod 600 root.conf brain.env; printf 'tok1\ntok2\n' >link-tokens; chmod 600 link-tokens
+printf '[wg]\nkey_file = "%s/wg.key"\nudp = "127.0.0.1:4491"\nrelay = "127.0.0.1:4490"\nhttp = "127.0.0.1:4491"\nbrain = "http://127.0.0.1:4490"\naddress = "10.77.0.23/24"\n\n[[wg.peer]]\nid = "local"\npublic_key = "$HUB_WG_PUB"\nip = "10.77.0.1"\n' "\$D" >wg.toml
+printf '#!/bin/sh\nwhile IFS= read -r l || [ -n "\$l" ]; do case \$l in ""|"#"*) ;; *=*) export "\$l" ;; esac; done < %s/brain.env\ncd %s\nexec %s/bin/yggdrasil\n' "\$D" "\$N" "\$D" >bin/run-brain
+printf '#!/bin/sh\nexec %s/bin/trunk wg -c %s/wg.toml\n' "\$D" "\$D" >bin/run-wg
+printf '#!/bin/sh\n# the rig v0 dialer: never dials\nexec sleep 100000\n' >bin/run-dialer
+printf '# v0.9 dialer (rig copy)\n' >bin/root-dial.py; printf '# v0.9 rootjoin (rig copy)\n' >bin/rootjoin.py
+# join.sh's nohup supervisor, as v0.9 writes it: the pid in run/supervise.pid, one restart loop per piece
+cat >bin/supervise <<SUP
+#!/bin/sh
+echo \\\$\\\$ > '\$D/run/supervise.pid'
+pids=
+loop() { name=\\\$1; shift
+  ( child=; trap '[ -n "\\\$child" ] && kill "\\\$child" 2>/dev/null; exit 0' TERM INT HUP
+    while :; do "\\\$@" >>'\$D/log/'\\\$name.log 2>&1 & child=\\\$!; wait "\\\$child"; sleep 5 & child=\\\$!; wait "\\\$child"; done ) &
+  pids="\\\$pids \\\$!"; }
+loop brain '\$D/bin/run-brain'
+loop wg '\$D/bin/run-wg'
+loop dial '\$D/bin/run-dialer'
+trap 'kill \\\$pids 2>/dev/null; rm -f "\$D/run/supervise.pid"; exit 0' TERM INT HUP
+wait
+SUP
+chmod 755 bin/run-* bin/supervise
+(cd \$N/mock && nohup python3 mock_upstream.py 19475 </dev/null >mock.log 2>&1 &)
+# the LaunchDaemon's ProgramArguments, verbatim but for D; the outer loop is KeepAlive + ThrottleInterval 10
+DCMD='D='\$D'; while :; do p=\$(cat "\$D/run/supervise.pid" 2>/dev/null); if [ -n "\$p" ] && kill -0 "\$p" 2>/dev/null; then sleep 30; elif [ -x "\$D/bin/supervise" ]; then exec "\$D/bin/supervise"; else sleep 30; fi; done'
+printf '%s\n' "\$DCMD" >\$N/daemon-cmd.sh
+nohup /bin/sh -c "while :; do /bin/sh \$N/daemon-cmd.sh; sleep 10; done" </dev/null >\$N/daemon.log 2>&1 &
+echo \$! >\$N/daemon.pid
+sleep 4; p=\$(cat \$D/run/supervise.pid); kill -0 \$p
+EOF
+  nh_c() { mac_c "N=\$HOME/.cache/ygg-platnh; D=\$N/root; $1"; }
+  nh_sup() { # the live supervisors of this root, by ps (the same scan root.sh does where there is no /proc)
+    echo "ps -axo pid=,ppid=,stat=,command= | awk -v b=\"\$D/bin\" '{ cmd = \$0; sub(/^ *[0-9]+ +[0-9]+ +[^ ]+ /, \"\", cmd); pid[\$1] = \$2; st[\$1] = \$3; hit[\$1] = index(cmd, b "/supervise") > 0 } END { for (p in hit) if (hit[p] && st[p] !~ /^Z/ && !hit[pid[p]]) print p }'"; }
+  check n0 "the Mac's v0.9 nohup join is up: the daemon's loop started join.sh's supervisor (pid in run/supervise.pid), brain answers" \
+    nh_c 'p=$(cat $D/run/supervise.pid); kill -0 $p && ps -p $p -o command= | grep -q "$D/bin/supervise" && sleep 3 && { curl -fsS -m 5 -o /dev/null http://127.0.0.1:4490/health || curl -fsS -m 5 -o /dev/null http://127.0.0.1:4490/; }'
+  MACSH >"$STATE/macnh-rebind.log" 2>&1 <<EOF
+N=\$HOME/.cache/ygg-platnh
+export SSL_CERT_FILE=\$N/rig-ca.pem CURL_CA_BUNDLE=\$N/rig-ca.pem XDG_DATA_HOME=\$N/xdg YGG_SUPERVISOR=nohup YGG_ROOT_LABEL=org.veraldar.platnh
+mkdir -p \$N/pyrig && printf 'import os, ssl\n_c = ssl.create_default_context\ndef _rig(*a, **k):\n    c = _c(*a, **k)\n    c.load_verify_locations(os.environ["SSL_CERT_FILE"])\n    return c\nssl.create_default_context = _rig\nssl._create_default_https_context = _rig\n' >\$N/pyrig/sitecustomize.py
+export PYTHONPATH=\$N/pyrig
+curl -fsSL $TRUNK_URL/install/root.sh -o /tmp/platnh-root.sh || { echo "cannot fetch root.sh from the trunk"; exit 9; }
+YGG_RELEASES=http://$LAN_IP:$FILES_PORT/releases YGG_TRUNK_PIN='$PIN' bash /tmp/platnh-root.sh --update --major --dir \$N/root </dev/null
+echo "root.sh exit \$?"
+EOF
+  sed 's/\x1b\[[0-9;]*m//g' "$STATE/macnh-rebind.log" | tail -20 | sed 's/^/    | /' | tee -a "$LOG"
+  check n1 "root.sh --update --major (nohup) on the Mac: exit 0, 'rebound: root macnh keeps its id and WireGuard address 10.77.0.23', no bash errors" \
+    bash -c "grep -q 'root.sh exit 0' '$STATE/macnh-rebind.log' && grep -q 'rebound: root macnh keeps its id and WireGuard address 10.77.0.23' '$STATE/macnh-rebind.log' && ! grep -qiE 'approve|syntax error' '$STATE/macnh-rebind.log'"
+  for _ in $(seq 60); do online macnh && break; sleep 1; done
+  check n2 "the trunk's /t/roots: macnh online" online macnh
+  check n3 "exactly one supervisor of this root, v1's bin/supervise, named by run/supervise.pid; bridge + app run; the v0.9 dialer gone; no launchd agent written" \
+    nh_c "s=\$($(nh_sup)); echo \"supervisors: \$s\"; [ \$(printf '%s\n' \$s | grep -c .) = 1 ] && [ \"\$s\" = \"\$(cat \$D/run/supervise.pid)\" ] &&
+      grep -q 'loop bridge' \$D/bin/supervise && pgrep -f \"\$D/bin/run-bridge\" >/dev/null && pgrep -f \"\$D/bin/run-app\" >/dev/null &&
+      ! pgrep -f \"\$D/bin/run-dialer\" >/dev/null && test -f \$D/v0-retired/link-tokens && grep -q '^SUPERVISOR=nohup' \$D/root.conf &&
+      ! ls \$HOME/Library/LaunchAgents/org.veraldar.platnh.* >/dev/null 2>&1"
+  check n4 "a 'reboot': the supervisor is killed; the daemon's loop alone starts v1's bin/supervise again (one supervisor, new pid)" \
+    nh_c "old=\$(cat \$D/run/supervise.pid); kill -TERM \$old; for i in \$(seq 60); do sleep 1; n=\$(cat \$D/run/supervise.pid 2>/dev/null); [ -n \"\$n\" ] && [ \"\$n\" != \"\$old\" ] && kill -0 \$n 2>/dev/null && break; done
+      sleep 3; s=\$($(nh_sup)); echo \"old \$old new \$n supervisors: \$s\"; [ \"\$s\" = \"\$n\" ] && [ \"\$n\" != \"\$old\" ]"
+  for _ in $(seq 60); do online macnh && break; sleep 1; done
+  check n5 "after the daemon's restart: macnh online again" online macnh
 fi
 
 echo "PLAT-REBIND: $PASS passed, $FAIL failed · $STATE" | tee -a "$LOG"
