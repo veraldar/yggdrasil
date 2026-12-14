@@ -52,8 +52,8 @@ wait_boot() {
 
 # ── the rig ───────────────────────────────────────────────────────────────────────────────────────────────
 command -v docker >/dev/null || { echo "docker is needed"; exit 2; }
-BIN=$ROOT/trunk/target/release/bifrost-net
-[ -x "$BIN" ] || { echo "build bifrost-net first: (cd trunk && cargo build --release)"; exit 2; }
+BIN=$ROOT/trunk/target/release/trunk
+[ -x "$BIN" ] || { echo "build the trunk first: (cd trunk && cargo build --release)"; exit 2; }
 say "G4.6 — ljoolq-provision.sh on a throwaway Debian 13 box ($BOX) · commit $SHA · log $LOG"
 docker rm -f "$BOX" >/dev/null 2>&1 || true
 docker build -q -t "$IMG" -f "$HERE/ljoolq-provision/vps13.Dockerfile" "$HERE/ljoolq-provision" >>"$LOG" 2>&1 || { echo "image build failed (log $LOG)"; exit 2; }

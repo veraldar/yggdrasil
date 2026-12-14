@@ -4,7 +4,7 @@
 ~/.cache/trunk-v1/tmp/idp/shots). Exit 0 = every page drawn, no console error, nothing wider
 than the screen.
 
-    sim/trunk-v1/shots.py [--bin trunk/target/release/bifrost-net] [--out DIR]
+    sim/trunk-v1/shots.py [--bin trunk/target/release/trunk] [--out DIR]
 """
 import argparse, json, os, shutil, subprocess, sys, tempfile
 

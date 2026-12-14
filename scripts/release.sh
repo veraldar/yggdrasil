@@ -241,6 +241,8 @@ if [ -n "$MAC_HOST" ] && { [ $BUILD = 1 ] || [ "$(cat "$MAC/commit" 2>/dev/null)
     die "could not copy the sources to $MAC_HOST"
   # its own cargo home (the Mac's ~/.cargo registry is left alone); rustup's toolchain is the Mac's own
   ssh -o BatchMode=yes "$MAC_HOST" "set -e; B=\$HOME/$MREM; export $(tr '\n' ' ' <"$CACHE/build-env" 2>/dev/null) PATH=\$HOME/.cargo/bin:/usr/bin:/bin:/usr/sbin:/sbin CARGO_HOME=\$B/cargo-home
+    # the Mac's own stale outputs go too (the same trap as the Linux build above: only what this build makes is pulled back)
+    rm -f \$B/target/root/release/yggdrasil \$B/target/trunk-root/release/trunk \$B/target/trunk-root/release/bifrost-net
     (cd \$B/src/root && cargo build --release --locked -q --target-dir \$B/target/root)
     (cd \$B/src/trunk && cargo build --release --locked -q --no-default-features --target-dir \$B/target/trunk-root)
     sw_vers -productVersion >\$B/macos-version; rustc --version >\$B/rustc-version" || die "the macOS build failed on $MAC_HOST"
