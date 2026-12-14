@@ -94,6 +94,7 @@ fn import_v0_and_rebind_end_to_end() {
         "--hub-name", "omarchy",
         "--hub-wg-pub", &new_wg_pub(9),
         "--hub-root-pub", &hub_key.public_b64u(),
+        "--hub-peer-token-sha256", &sha256_hex("the-trees-shared-peer-token"),
     ]
     .iter()
     .map(|s| s.to_string())
@@ -110,6 +111,8 @@ fn import_v0_and_rebind_end_to_end() {
     assert_eq!(hub.1, hub_key.public_b64u());
     assert!(hub.2.starts_with("sha-256 "), "the pin from bridge-dtls.json: {}", hub.2);
     assert!(hub.3.is_none(), "the hub needs no rebind");
+    let hub_tok: String = st.db.with(|c| c.query_row("SELECT peer_token_hash FROM roots WHERE id = 'omarchy'", [], |r| r.get(0))).unwrap();
+    assert_eq!(hub_tok, sha256_hex("the-trees-shared-peer-token"), "the hub's kept peer token is named in the directory");
     let n: i64 = st.db.with(|c| c.query_row("SELECT COUNT(*) FROM roots", [], |r| r.get(0))).unwrap();
     assert_eq!(n, 3, "hub + alpha + beta");
     let alpha: (String, String, String) = st
@@ -139,6 +142,25 @@ fn import_v0_and_rebind_end_to_end() {
     let body = json!({ "root_id": "alpha", "old_secret": secrets[0], "root_pub": alpha_key.public_b64u(), "sig": proto::b64u(&sig) });
     let (code, r) = rebind_call(&st, &body);
     assert_eq!((code, r["bound"].as_str()), (200, Some("alpha")), "{r}");
+    // the answer carries what the root writes into its root.json: its kept address, the net, the trunk
+    assert_eq!(r["wg_addr"].as_str(), Some("10.77.0.2"), "{r}");
+    assert!(r["wg_net"].as_str().is_some_and(|n| n.contains('/')), "{r}");
+    assert!(r["trunk"]["trunk_key"].as_str().is_some_and(|k| !k.is_empty()), "{r}");
+    // no peer_token_sha256 sent: the import's (random) hash stays
+    let h0: String = st.db.with(|c| c.query_row("SELECT peer_token_hash FROM roots WHERE id = 'alpha'", [], |r| r.get(0))).unwrap();
+    assert_eq!(h0.len(), 64);
+    // the same key again (its answer was lost): the same answer, and it may name its peer token's hash now
+    let tok_sha = sha256_hex("the-trees-shared-peer-token");
+    let mut again = body.clone();
+    again["peer_token_sha256"] = json!(tok_sha);
+    let (code, r) = rebind_call(&st, &again);
+    assert_eq!((code, r["note"].as_str(), r["wg_addr"].as_str()), (200, Some("already bound to this key"), Some("10.77.0.2")), "{r}");
+    let h1: String = st.db.with(|c| c.query_row("SELECT peer_token_hash FROM roots WHERE id = 'alpha'", [], |r| r.get(0))).unwrap();
+    assert_eq!(h1, tok_sha, "the directory now names the root's own token");
+    // a malformed hash is refused before anything
+    let mut bad_sha = body.clone();
+    bad_sha["peer_token_sha256"] = json!("NOT-HEX");
+    assert_eq!(rebind_call(&st, &bad_sha).0, 400);
     let now_pub: String = st
         .db
         .with(|c| c.query_row("SELECT root_pub FROM roots WHERE id = 'alpha'", [], |r| r.get(0)))
@@ -165,8 +187,11 @@ fn import_v0_and_rebind_end_to_end() {
     // beta rebinds properly, then dials /t/root with the bound key: the normal handshake
     let beta_key = proto::SignKey::generate();
     let sig4 = beta_key.sign(&rebind_input("beta", &secrets[1]));
-    let (code, _) = rebind_call(&st, &json!({ "root_id": "beta", "old_secret": secrets[1], "root_pub": beta_key.public_b64u(), "sig": proto::b64u(&sig4) }));
+    let beta_tok = sha256_hex("beta-peer-token");
+    let (code, _) = rebind_call(&st, &json!({ "root_id": "beta", "old_secret": secrets[1], "root_pub": beta_key.public_b64u(), "sig": proto::b64u(&sig4), "peer_token_sha256": beta_tok }));
     assert_eq!(code, 200);
+    let hb: String = st.db.with(|c| c.query_row("SELECT peer_token_hash FROM roots WHERE id = 'beta'", [], |r| r.get(0))).unwrap();
+    assert_eq!(hb, beta_tok, "the first rebind sets the token hash too");
 
     // the audit chain has one entry per root import + one rebind each
     let entries: Vec<Value> = st

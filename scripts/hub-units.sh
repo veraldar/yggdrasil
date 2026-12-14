@@ -862,7 +862,9 @@ open(dst, "w").write("".join(out))' "$CONF/bridge-public.toml" "$CONF/v1/bridge-
   echo "-- prepared $CONF/v1 for $id (nothing live changed); switch-v1 $id puts in place (names only):"
   for f in $V1_FILES; do changed_keys "$CONF/$f" "$CONF/v1/$f" | sed "s/^/   $f  /"; done
   echo "-- trunk-ctl import-v0 on the trunk's console (spec §7) reads: --roots $HUB/state/roots.json --dtls $HUB/state/bridge-dtls.json"
-  echo "   --hub-name omarchy --hub-wg-pub $(cat "$CONF/wg-hub.key.pub" 2>/dev/null || echo '?') --hub-root-pub $(cat "$CONF/v1/root.key.pub" 2>/dev/null || echo '?')"
+  echo "   --hub-name omarchy --hub-wg-pub $(cat "$CONF/wg-hub.key.pub" 2>/dev/null || echo '?') --hub-root-pub $(cat "$CONF/v1/root.key.pub" 2>/dev/null || echo '?') \\"
+  # the brain keeps its YGG_PEER_TOKEN across the switch: only its hash goes to the trunk (the joined roots share it)
+  echo "   --hub-peer-token-sha256 $(sed -n 's/^YGG_PEER_TOKEN=//p' "$CONF/brain.env" | tail -1 | tr -d '\n' | sha256sum | cut -d' ' -f1)"
 }
 
 # $CONF/* and state/* (files; never a folder such as the voice venv) → $CONF/backup-v0-<time> (0700) + MANIFEST

@@ -94,6 +94,35 @@ fn main() {
                 2
             }
         },
+        // trunk v1, the switchover (spec §11 step 7): a v0.9-joined root's rebind signature — its root key
+        // signs rebind_input(ROOT_ID, the old root secret read from stdin); prints `sig = "<b64url>"`.
+        // The secret never comes on the command line (ps), the key never leaves its file.
+        Some("root-rebind-sig") => match (args.get(1), args.get(2)) {
+            (Some(path), Some(root_id)) => {
+                let mut old = String::new();
+                let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut old);
+                let old = old.trim();
+                if old.len() < 16 || !std::path::Path::new(path).exists() {
+                    eprintln!("root-rebind-sig: needs an existing root key FILE and the old root secret (16+ chars) on stdin");
+                    1
+                } else {
+                    match v1::proto::SignKey::load_or_create(path) {
+                        Ok(k) => {
+                            println!("sig = \"{}\"", v1::proto::b64u(&k.sign(&v1::proto::rebind_input(root_id, old))));
+                            0
+                        }
+                        Err(e) => {
+                            eprintln!("root-rebind-sig: {e}");
+                            1
+                        }
+                    }
+                }
+            }
+            _ => {
+                eprintln!("root-rebind-sig: FILE ROOT_ID (the old root secret on stdin)");
+                2
+            }
+        },
         // trunk v1: the bridge's DTLS identity before it first starts (the installer's `dtls_fp`)
         #[cfg(feature = "bridge")]
         Some("dtls-id") => match args.get(1) {
