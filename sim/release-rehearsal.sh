@@ -50,6 +50,22 @@ git commit -qam "rehearsal: a stand-in release key" || exit 2
 git push -q origin HEAD:refs/heads/rehearsal || exit 2   # origin = the bare copy: what release.sh's tag check asks
 echo "rehearsal of $SRC_COMMIT as v$VERSION in $REH/c (stand-in key $(ssh-keygen -lf "$REH/standin" | awk '{print $2}'))"
 
+# ----------------------------------------- the previous release, as the trunk-binary gate asks for it (12-12)
+# scripts/release-gate.sh compares the trunk binaries to the previous release's SHA256SUMS, fetched from GitHub
+# — nothing is published from a rehearsal, and the network is not part of what it proves: a stand-in previous
+# release (the highest plain vX.Y.Z tag below VERSION, with two other binaries' sums) stands where GitHub's
+# would. The gate's refusal of a binary byte-identical to the previous one is proven by scripts/release-gate-test.sh.
+PREV=
+while read -r t; do
+  [ "$t" != "$VERSION" ] && [ "$(printf '%s\n%s\n' "$t" "$VERSION" | sort -V | head -1)" = "$t" ] && PREV=$t
+done < <(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed 's/^v//' | sort -V)
+if [ -n "$PREV" ]; then
+  { printf '%s  bifrost-net-%s-linux-x86_64\n' "$(printf 'stand-in previous trunk (full)' | sha256sum | cut -c1-64)" "$PREV"
+    printf '%s  bifrost-net-root-%s-linux-x86_64\n' "$(printf 'stand-in previous trunk (root)' | sha256sum | cut -c1-64)" "$PREV"; } >"$REH/prev-sums"
+  export YGG_PREV_SUMS=$REH/prev-sums
+else export YGG_GATE_NO_PREV=1; fi
+echo "previous release for the trunk-binary gate: ${PREV:-none (YGG_GATE_NO_PREV=1)} (stand-in sums)"
+
 # ------------------------------------------------------------------------------------- release.sh, real path
 START=$(date +%s)
 YGG_RELEASE_KEY=$REH/standin DIST=$REH/dist bash scripts/release.sh "$VERSION" "${MAC[@]}" >"$REH/release.log" 2>&1; rc=$?

@@ -81,6 +81,14 @@ snap_tree() { # DIR → sorted sha256 of regular files (excluding backup-v0-* / 
 
 rig_val() { python3 -c "import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])" "$STATE/rig-status.json" "$1" 2>/dev/null || echo -1; }
 
+# the rig counts links twice a second and a stopped bridge's link is only noticed on the next byte it sends
+# (one a second): settle on a value instead of reading one instant (a race on a quick box).
+rig_wait() { # KEY WANT [SECONDS]
+  local i
+  for i in $(seq 1 $(( ${3:-10} * 4 ))); do [ "$(rig_val "$1")" = "$2" ] && return 0; sleep 0.25; done
+  return 1
+}
+
 write_sni_conf() { # v0 | v1
   if [ "$1" = v0 ]; then
     cat >"$STATE/sni-443.conf" <<EOF
@@ -310,8 +318,8 @@ run_hu env HUB_TEST_SKIP_GATE=1 "$HU" switch-v1 R1-v1
 ok $? "switch-v1 R1-v1 SUCCEEDS on the fresh trunk (no manual step — the fix)"
 ok "$([ "$(basename "$(readlink "$HUB/current")")" = R1-v1 ]; echo $?)" "current release is now R1-v1"
 ok "$([ -s "$HUB/state/trunk-state.json" ] && python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d["version"]==1 and d["link"]["state"]=="up" else 1)' "$HUB/state/trunk-state.json"; echo $?)" "trunk-state.json written with version=1, link.state=up"
-v1n=-1; for _ in $(seq 1 10); do v1n=$(rig_val v1_links); [ "$v1n" = 1 ] && break; sleep 1; done
-ok "$([ "$v1n" = 1 ]; echo $?)" "rig sees 1 active v1 trunk link (v1_links=$v1n)"
+rig_wait v1_links 1 10
+ok "$([ "$(rig_val v1_links)" = 1 ]; echo $?)" "rig sees 1 active v1 trunk link (v1_links=$(rig_val v1_links))"
 run_hu "$HU" health
 ok $? "v1 health passes while fresh (reachability + door + link)"
 # the owner claims through the switched door: the rig flips back to claimed (claimed:true, / → /login)
@@ -333,6 +341,7 @@ ok "$([ "$(basename "$(readlink "$HUB/current")")" = R1-v1 ]; echo $?)" "nothing
 
 # ── 7. move route back + rollback-v0 → today's v0.9 health passes again ──────────────────────────────────
 say "7. move route back (sni-443 SIGHUP → v0.9 ap) + rollback-v0 R0-v0.9"
+rig_wait v0_links 0 10   # the stopped v0.9 bridge's link is gone before the route moves back
 write_sni_conf v0
 kill -HUP "$SNI_PID"
 sleep 0.5
@@ -350,8 +359,8 @@ snap_tree "$CONF" >"$STATE/conf-after-rb.sha"
 snap_tree "$HUB/state" >"$STATE/state-after-rb.sha"
 ok "$(diff -u "$STATE/conf-v0.sha" "$STATE/conf-after-rb.sha" >/dev/null && diff -u "$STATE/state-v0.sha" "$STATE/state-after-rb.sha" >/dev/null; echo $?)" "\$CONF/* and state/* restored byte for byte (trunk-state.json moved to undone-v1-*)"
 ok "$(ls -d "$CONF"/undone-v1-* >/dev/null 2>&1; echo $?)" "what v1 left was preserved beside in undone-v1-*"
-v0n=-1; for _ in $(seq 1 10); do v0n=$(rig_val v0_links); [ "$v0n" = 1 ] && break; sleep 1; done
-ok "$([ "$v0n" = 1 ]; echo $?)" "rig sees 1 active v0.9 bridge link again (v0_links=$v0n)"
+rig_wait v0_links 1 10
+ok "$([ "$(rig_val v0_links)" = 1 ]; echo $?)" "rig sees 1 active v0.9 bridge link again (v0_links=$(rig_val v0_links))"
 run_hu "$HU" health
 ok $? "standalone hub-units.sh health auto-selects v0 profile (ap. / → 200) and passes"
 
