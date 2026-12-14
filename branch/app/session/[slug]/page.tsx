@@ -3785,6 +3785,14 @@ export default function SessionView({
       clearHoldArm();
       setFirstHint(FT[firstLang].released);
       diagEvent('ptt', 'first-turn: tap — released, nothing sent');
+      // a fresh page whose voice connect has not answered yet: on a computer without voice,
+      // "hold the mic" is the wrong advice — the true line, with its way out, replaces it
+      if (!voiceNa)
+        void voiceProbe().then((ok) => {
+          if (ok || unmountedRef.current) return;
+          setFirstHint((h) => (h === FT[firstLang].released ? '' : h));
+          voiceNaTap('tap');
+        });
       return;
     }
     micTap();
@@ -4276,6 +4284,12 @@ export default function SessionView({
                   voiceNaTap('listen');
                   return;
                 }
+                // not known yet (a fresh page whose voice connect has not answered): the reply
+                // starts at once; a computer without voice says so, with its way out, the moment
+                // that is known — the speech's own failure note leaves after a few seconds
+                void voiceProbe().then((ok) => {
+                  if (!ok && !unmountedRef.current) voiceNaTap('listen');
+                });
                 // a deliberately played reply counts as heard (req 09-30):
                 // a later arrival must not auto-play it again
                 if (lastAssistant.time) markHeard(slug, lastAssistant.time);
