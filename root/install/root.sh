@@ -131,6 +131,10 @@ case $(uname -s) in
   Linux) if [ -n "${WSL_DISTRO_NAME:-}" ] || grep -qi microsoft /proc/version 2>/dev/null; then OS=wsl; else OS=linux; fi ;;
   *) die "unsupported system $(uname -s): Linux, WSL2 or macOS" ;;
 esac
+case ${YGG_SUPERVISOR:-} in
+  ''|nohup|systemd|launchd) ;;
+  *) die "YGG_SUPERVISOR '$YGG_SUPERVISOR': nohup, systemd or launchd" ;;
+esac
 pkg_hint() {
   if [ $OS = macos ]; then echo "xcode-select --install   (or: brew install $*)"
   elif command -v apt-get >/dev/null; then echo "sudo apt-get update && sudo apt-get install -y $*"
@@ -300,6 +304,11 @@ sup_pids() { # every live supervisor of THIS root — the pidfile is only a hint
   # keyless while looking healthy. Discovery walks /proc: zombies never count, and only leaders (their
   # parent is not itself a supervise of this root) are listed — the loop subshells share the cmdline.
   local d p pp
+  if [ ! -d /proc/self ]; then # macOS: ps lists the same (pid, parent, state, command line)
+    ps -axo pid=,ppid=,stat=,command= 2>/dev/null | awk -v b="$BIN" '
+      { cmd = $0; sub(/^ *[0-9]+ +[0-9]+ +[^ ]+ /, "", cmd); pid[$1] = $2; st[$1] = $3; hit[$1] = index(cmd, b "/supervise") > 0 }
+      END { for (p in hit) if (hit[p] && st[p] !~ /^Z/ && !hit[pid[p]]) print p }'
+  fi
   for d in /proc/[0-9]*; do
     p=${d#/proc/}
     [ -r "$d/cmdline" ] || continue
@@ -322,6 +331,13 @@ sup_stop() { # TERM every supervisor of this root and wait until they are gone (
   done
   return 1
 }
+
+# a launchd root must not silently turn nohup (its agents would come back at the next login, beside the
+# supervisor): checked before anything is downloaded, rebound or stopped
+if [ $OS = macos ] && [ $STOP = 0 ] && [ $UNINSTALL = 0 ] && [ -z "${YGG_SUPERVISOR:-}" ] && [ "$(confget SUPERVISOR)" = launchd ] &&
+   ! launchctl print "gui/$(id -u)" >/dev/null 2>&1; then
+  die "this root runs under launchd, but this account has no GUI session now (gui/$(id -u)): log in on the Mac's screen and run this again (or YGG_SUPERVISOR=nohup to move it off launchd). Nothing was changed."
+fi
 
 # ------------------------------------------------------------------------------------ --update
 if [ $UPDATE = 1 ]; then
@@ -374,8 +390,12 @@ systemd_sees() {
   [ "$UNIT_DIR" = "$real/.config/systemd/user" ] && command -v systemctl >/dev/null \
     && systemctl --user show-environment >/dev/null 2>&1
 }
-pick_supervisor() {
-  if [ $OS = macos ]; then echo launchd; elif systemd_sees; then echo systemd; else echo nohup; fi
+pick_supervisor() { # YGG_SUPERVISOR wins. A Mac account with no GUI session (a second user reached by ssh, kept
+  # up by a system LaunchDaemon that runs bin/supervise) has no gui/<uid> domain to load agents into: nohup there.
+  if [ -n "${YGG_SUPERVISOR:-}" ]; then echo "$YGG_SUPERVISOR"
+  elif [ $OS = macos ]; then
+    if launchctl print "gui/$(id -u)" >/dev/null 2>&1; then echo launchd; else echo nohup; fi
+  elif systemd_sees; then echo systemd; else echo nohup; fi
 }
 stop_services() {
   local sup p u s; sup=$(confget SUPERVISOR)
@@ -1375,6 +1395,11 @@ put "$BIN/sup-pids" 755 <<EOF
 # and a missing file made --update start a second supervisor while the old brain kept the port (h3k).
 # Leaders only (the loop subshells share the cmdline), zombies never.
 BIN='$BIN'; RUN='$RUN'
+if [ ! -d /proc/self ]; then
+  ps -axo pid=,ppid=,stat=,command= 2>/dev/null | awk -v b="\$BIN" '
+    { cmd = \$0; sub(/^ *[0-9]+ +[0-9]+ +[^ ]+ /, "", cmd); pid[\$1] = \$2; st[\$1] = \$3; hit[\$1] = index(cmd, b "/supervise") > 0 }
+    END { for (p in hit) if (hit[p] && st[p] !~ /^Z/ && !hit[pid[p]]) print p }'
+fi
 for d in /proc/[0-9]*; do
   p=\${d#/proc/}
   [ -r "\$d/cmdline" ] || continue
