@@ -7910,6 +7910,9 @@ mod rd_tests {
     /// output — `bash cat` included — is stored and sent with its secrets masked.
     #[tokio::test]
     async fn credentials_stay_out_of_tool_output() {
+        // grep spawns `rg` and `bash cat` spawns `bash`, both found through PATH — which sibling tests
+        // replace process-wide (an empty bin dir, "no engine binary on this root") while they hold this lock
+        let _path_guard = harness::TEST_PATH_LOCK.lock().await;
         let (st, dir) = super::fallback_tests::fb_app("http://127.0.0.1:1".into(), profiles::Profiles::load(None), vec!["glm-5.3-flash".into()]);
         let fake_key = ["sk-", "ant-api03-FAKEfake0123456789abcdefXYZ"].concat(); // assembled: no key-shaped literal in the source
         let fake_peer = "Zx81Kq92Lm03Np47Rs56Tu";
