@@ -107,7 +107,9 @@ test('history touch: swipe with drift works through the real touch pipeline', as
   );
 
   // swipe RIGHT on the newest message → the past one opens
-  await swipeTouch(page, cdp, '[data-mi="1"]', 140);
+  // from the message's text: its middle can land on the meta line's "copy" key (12-13, a tap copies the
+  // locator — data-copy-chip), where a swipe rightly never starts
+  await swipeTouch(page, cdp, '[data-mi="1"] p', 140);
   const dialog = page.getByRole('dialog', { name: 'message history' });
   await expect(dialog).toBeVisible();
   await expect(dialog).toContainText('1 / 2');
