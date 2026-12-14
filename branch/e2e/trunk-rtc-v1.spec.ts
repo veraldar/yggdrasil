@@ -4,7 +4,7 @@ import { appendFileSync, existsSync, readFileSync, readdirSync, rmSync, statSync
 import { RoomServiceClient } from 'livekit-server-sdk';
 import { join } from 'path';
 import { type Browser, type BrowserContext, type Page, chromium, devices, expect, test } from '@playwright/test';
-import { gotoHomeOnDevice } from './home';
+import { gotoHomeOnDevice, rootsLanding } from './home';
 
 /**
  * G3.2 · VOICE OVER THE v1 TRUNK — run by sim/trunk-rtc-v1-e2e.sh (the v1 port of trunk-rtc.spec.ts,
@@ -514,7 +514,7 @@ test('G3.2 v1 trunk rtc: QR pairing, voice over the trunk, ufrag routing, revoke
   /** the phone redeems a QR link: the shell's /pair page → POST /t/pair/redeem → "joined" → the door
    *  by itself (spec F5 step 3: the page goes where the trunk's `next` says, no tap). The landing is
    *  waited for, never tapped: a tap raced the page's own navigation (G3.2 R7 on 3fe0812e). */
-  async function redeem(page: Page, url: string, opts: { home?: boolean } = {}) {
+  async function redeem(page: Page, url: string) {
     const redeemed = page.waitForResponse((r) => r.url().endsWith('/t/pair/redeem'));
     await page.goto(url);
     const r = await redeemed;
@@ -524,13 +524,9 @@ test('G3.2 v1 trunk rtc: QR pairing, voice over the trunk, ufrag routing, revoke
     const t = Date.now();
     await expect(page.locator('#p-joined')).toBeVisible({ timeout: 10_000 });
     expect(page.url(), 'the token never stays in the address bar (B4)').not.toContain('bfnp-');
-    // the door's address, or where it forwards a walked device (owner 11-26: / → the roots list)
-    await page.waitForURL((u) => u.origin === AP && ['/', '/roots'].includes(u.pathname), { timeout: 30_000 });
-    const landed = new URL(page.url());
-    expect(landed.search + landed.hash, 'the token never stays in the address bar (B4)').toBe('');
-    // the home screen (/<home>): the roots to hold and talk on — not under an attack (M1: the root
-    // is refused, so the roots list never learns its name; the alarm shows on every page)
-    if (opts.home !== false) await gotoHomeOnDevice(page, AP);
+    // `/` is the door's address; a phone that walked the door goes on to the roots list (owner 11-26)
+    await page.waitForURL(rootsLanding(AP), { timeout: 30_000 });
+    expect(page.url().replace(/\/$/, ''), 'the token never stays in the address bar (B4)').toBe(`${AP}/roots`);
     return t;
   }
   const deviceOf = async (page: Page) => String(((await pageFetch(page, '/t/me')).body.device as J | undefined)?.id || '');
@@ -562,6 +558,7 @@ test('G3.2 v1 trunk rtc: QR pairing, voice over the trunk, ufrag routing, revoke
       // crossed the VPS" counts from loadAt; "no app data after pairing" counts from the redeem's answer
       loadAt = Date.now();
       pairedAt = await redeem(phone, qrUrl);
+      await gotoHomeOnDevice(phone, AP); // the roots list is the landing; the talk bar lives on the home screen
       await expect(phone.getByTestId('roots')).toBeVisible({ timeout: 30_000 });
       deviceId = await deviceOf(phone);
       expect(deviceId).toMatch(/^dev_/);
@@ -865,6 +862,7 @@ test('G3.2 v1 trunk rtc: QR pairing, voice over the trunk, ufrag routing, revoke
       });
       const regBefore = (log(join(HOME_DIR, 'bridge.log')).match(/rtc: LiveKit ufrag/g) || []).length;
       const t1 = await redeem(B2.page, consoleQr());
+      await gotoHomeOnDevice(B2.page, AP);
       await expect(B2.page.getByTestId('roots')).toBeVisible({ timeout: 30_000 });
       deviceB = await deviceOf(B2.page);
       expect(deviceB).toMatch(/^dev_/);
@@ -930,7 +928,7 @@ test('G3.2 v1 trunk rtc: QR pairing, voice over the trunk, ufrag routing, revoke
     await step('M1', "an active man in the middle at the VPS swaps the root's key in the /offer answer: a fresh phone refuses, sends nothing", async () => {
       await phone.close().catch(() => {});
       writeFileSync(MITM, 'swap the DTLS fingerprints');
-      const t1 = await redeem(C.page, consoleQr(), { home: false });
+      const t1 = await redeem(C.page, consoleQr());
       await expect(C.page.getByTestId('pin-state')).toHaveAttribute('data-state', 'refused', { timeout: 20_000 });
       await expect(C.page.getByTestId('pin-state')).toHaveText(/mismatch/);
       const r = await pageFetch(C.page, '/api/session/main');

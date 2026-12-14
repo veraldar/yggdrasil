@@ -1,7 +1,6 @@
 import { readFileSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { type APIRequestContext, type Locator, type Page, expect, test } from '@playwright/test';
-import { gotoHomeOnDevice } from './home';
 
 /**
  * THE ROOTS SHEET + A COMPUTER'S OWN PAGE (E2 · the whole tree), driven like a person on a phone:
@@ -241,7 +240,8 @@ test('roots sheet → a computer\'s page: its settings, theme saved on lab, sess
       expect(Date.parse(rec.revoked_at)).toBeGreaterThan(Date.now() - 120_000);
       const after = (await (await request.get(`${HOME}/root`)).json()) as { roots?: RootJ[] };
       expect(after.roots?.some((x) => x.name === 'lab')).toBe(false);
-      await gotoHomeOnDevice(page); // owner 11-26: a walked device's / is the roots list itself
+      // a fresh load of the home screen (the bare `/` is the door's address and, walked, forwards to the roots list)
+      await page.goto('/home');
       await openSheet(page);
       await expect(page.getByTestId('root-row')).toHaveCount(1);
     }  });
@@ -261,7 +261,7 @@ test('roots sheet → a computer\'s page: its settings, theme saved on lab, sess
           },
         ])
       );
-      await gotoHomeOnDevice(page); // owner 11-26: a walked device's / is the roots list itself
+      await page.goto('/home'); // (`/` forwards a walked device to the roots list)
       await openSheet(page);
       const row = page.locator('[data-testid="join-row"][data-join="debian-box"]');
       await expect(row).toBeVisible({ timeout: 15_000 });

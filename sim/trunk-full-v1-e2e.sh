@@ -58,10 +58,9 @@ mkdir -p "$STATE"/{trunk/cred,home/work,mac/work,lab/work} && chmod 700 "$STATE"
 rm -f "$STATE/steps.tsv"
 { cat /etc/hosts; echo "$TRUNK_IP $TRUNK_HOST"; } >"$STATE/hosts"
 mount --bind "$STATE/hosts" /etc/hosts
-# the rig's names come from its own hosts file: a box whose nsswitch asks systemd-resolved first
-# (resolve [!UNAVAIL=return] files — this box since 12-12) would answer from the real /etc/hosts
-printf 'hosts: files\n' >"$STATE/nsswitch.conf"
-mount --bind "$STATE/nsswitch.conf" /etc/nsswitch.conf
+# the host's nsswitch asks systemd-resolved first and believes its NXDOMAIN, so the bound hosts file would never
+# answer once DNS is reachable (12-14: G3.x "did not answer" = could not resolve ap.tree.test): look in the file first
+sed 's/^hosts:.*/hosts: files dns/' /etc/nsswitch.conf >"$STATE/nsswitch.conf" && mount --bind "$STATE/nsswitch.conf" /etc/nsswitch.conf
 
 pids=()
 cleanup() {

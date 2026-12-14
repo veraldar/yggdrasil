@@ -55,6 +55,9 @@ brain() { # bin name port peers [extra env…]
     "$bin" >"$STATE/$n.log" 2>&1 &
   pids+=($!)
 }
+# a fresh root's roles run on Claude Code where the engine is found (the stand-ins above count): this rig's
+# spec starts from `build` on the root of home and of lab, so say so
+for n in home lab; do printf '{"agent":{"build":{"harness":"root"}}}\n' >"$STATE/$n/agents.json"; done
 HOME_PEERS="lab=http://127.0.0.1:$LABP"
 ROOTS_JSON='["lab"]'
 if [ -n "$OLD_BIN" ]; then

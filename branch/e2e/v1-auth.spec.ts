@@ -114,19 +114,21 @@ test('sign-in with recovery code → valid PASETO → region roam → refresh re
 test('moved v0.9 routes answer 404 in trunk mode', async ({ request }) => {
   const a = admin();
   const h = { cookie: `bifrost_device=${a.cookies.bifrost_device}`, origin: BASE };
-  // /join is gone. Since IDP M3 `/pair` and the device list are the TRUNK's own shell pages (spec §7), answered
-  // before the app: 200 with the trunk's page marker — never the v0.9 app's page. Since v1.1.7 (d40874ae) the
-  // device list lives at `/trunk`; the old `/devices` is a 302 to it (trunk/src/v1/shell/mod.rs route_page).
+  // /join is gone. Since IDP M3 `/pair` is a TRUNK shell page (spec §7), answered before the app: 200 with the
+  // trunk's page marker — never the v0.9 app's page. Since v1.1.7 `/devices` is the old name of the trunk's
+  // own `/trunk` page: 302 → /trunk (trunk/src/v1/shell/mod.rs trunk_route_and_devices_redirect), which is
+  // 200 with its marker.
   const j = await request.get('/join', { headers: h, maxRedirects: 0 });
   expect(j.status(), '/join').toBe(404);
-  for (const [p, page] of [['/pair', 'pair'], ['/trunk', 'trunk']]) {
-    const r = await request.get(p, { headers: h, maxRedirects: 0 });
-    expect(r.status(), p).toBe(200);
-    expect(await r.text(), `${p} is the trunk's page`).toContain(`data-page="${page}"`);
-  }
-  const dv = await request.get('/devices', { headers: h, maxRedirects: 0 });
-  expect(dv.status(), '/devices').toBe(302);
-  expect(dv.headers()['location'], '/devices moved to /trunk').toBe('/trunk');
+  const pair = await request.get('/pair', { headers: h, maxRedirects: 0 });
+  expect(pair.status(), '/pair').toBe(200);
+  expect(await pair.text(), "/pair is the trunk's page").toContain('data-page="pair"');
+  const dev = await request.get('/devices', { headers: h, maxRedirects: 0 });
+  expect(dev.status(), '/devices').toBe(302);
+  expect(dev.headers()['location'], '/devices → the trunk page').toBe('/trunk');
+  const trunk = await request.get('/trunk', { headers: h, maxRedirects: 0 });
+  expect(trunk.status(), '/trunk').toBe(200);
+  expect(await trunk.text(), "/trunk is the trunk's page").toContain('data-page="trunk"');
   for (const p of ['/api/pair/claim', '/api/pair/code', '/api/roots/join']) {
     const r = await request.post(p, { headers: h, data: {} });
     expect(r.status(), p).toBe(404);

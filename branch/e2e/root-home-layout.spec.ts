@@ -182,10 +182,6 @@ test('a) the home screen and every computer: the same header, band and rows in t
   const homeShot = await shot(page, 'a1-home');
   // what the owner named: BIFROST top left, then roots · artifacts · refresh top right
   expect(ref.roots!.x).toBeLessThan(ref.artifacts!.x);
-  // the requests board (12-02) is the whole tree's: its key sits on every header, between roots and artifacts
-  expect(ref.requests, 'requests key on home').not.toBeNull();
-  expect(ref.roots!.x).toBeLessThan(ref.requests!.x);
-  expect(ref.requests!.x).toBeLessThan(ref.artifacts!.x);
   expect(ref.artifacts!.x).toBeLessThan(ref.refresh!.x);
   expect(ref.refresh!.x + ref.refresh!.w).toBeCloseTo(360 - 12, 0);
   // refresh is an icon key: the same box as roots and artifacts, an icon inside, no text
@@ -204,9 +200,13 @@ test('a) the home screen and every computer: the same header, band and rows in t
       });
       await expect(page.getByTestId('home-title')).toHaveText(r);
       const got = await measure(page);
-      // the header keys: the very same boxes
-      expect(got.roots, 'roots key').toEqual(ref.roots);
-      expect(got.requests, 'requests key').toEqual(ref.requests);
+      // the header keys: the very same boxes — except the requests key, which only the tree's home shows
+      // (12-02, home-parts requestsHref): the keys stay right-aligned, so a computer's roots key sits in
+      // the slot the home's requests key takes, and artifacts and refresh do not move
+      expect(got.requests, 'no requests key on a computer').toBeNull();
+      expect(ref.requests, 'the home has its requests key').not.toBeNull();
+      expect(got.roots, 'roots key (the slot of the home-only requests key)').toEqual(ref.requests);
+      expect({ w: got.roots!.w, h: got.roots!.h }, 'roots key box').toEqual({ w: ref.roots!.w, h: ref.roots!.h });
       expect(got.artifacts, 'artifacts key').toEqual(ref.artifacts);
       expect(got.refresh, 'refresh key').toEqual(ref.refresh);
       expect(got.head, 'header').toEqual(ref.head);

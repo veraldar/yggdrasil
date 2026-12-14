@@ -10,9 +10,7 @@
 set -euo pipefail
 NAME=${1:?name}; PORT=${2:?port|down}
 ROOT="$HOME/.cache/root-sim/$NAME"; UNIT="rootsim-$NAME"
-# one unit per call: `systemctl stop A B` enqueues NOTHING when B is not loaded (a brain without a -secrets unit
-# was never stopped — 12-14, hsim left two-roots up and every later scenario found port 4150 taken)
-if [ "$PORT" = down ]; then for u in "$UNIT" "$UNIT-secrets"; do systemctl --user stop "$u" 2>/dev/null || true; done; exit 0; fi
+if [ "$PORT" = down ]; then for u in "$UNIT" "$UNIT-secrets"; do systemctl --user stop "$u" 2>/dev/null || true; done; exit 0; fi  # one stop per unit: a missing one aborts a multi-unit stop
 BIN=${3:-$(cd "$(dirname "$0")/../root" && pwd)/target/release/yggdrasil}
 mkdir -p "$ROOT/data/session" "$ROOT/work/artifacts" "$ROOT/bin"
 cp -f "$BIN" "$ROOT/bin/yggdrasil"           # frozen copy: a rebuild never swaps a running sim
@@ -60,12 +58,6 @@ if [ "${SIM_HARNESS:-0}" = 1 ]; then
   # SIM_BINDS="dir …": the owner's folders a sim's harness sessions continue in (read-write)
   for b in ${SIM_BINDS:-}; do HARNESS_PROPS+=(-p "BindPaths=$b"); done
   HPATH="$HOME/.local/share/mise/installs/claude/latest:$HOME/.local/share/mise/installs/opencode/latest:$HOME/.local/share/mise/installs/codex/latest/bin:$HOME/.local/bin:"
-else
-  # no harness: the sim root has no harness engine, as before 12-09. Since then this box has system
-  # packages in /usr/bin (opencode 12-09, claude 12-11, codex 12-12): on PATH, the brain counts them as
-  # installed engines and gives work roles to a claude that is not signed in inside this sandbox (HOME
-  # is $ROOT/work) — every G5.2 build lane died with "not logged in" (12-14). Hide them (mode 000).
-  HARNESS_PROPS=(-p "InaccessiblePaths=-/usr/bin/claude -/usr/bin/opencode -/usr/bin/codex -/usr/bin/agy -/usr/lib/claude-code")
 fi
 systemctl --user stop "$UNIT" 2>/dev/null || true
 systemctl --user reset-failed "$UNIT" 2>/dev/null || true

@@ -50,8 +50,8 @@ test('G5.1 twin as a v1 root (8-step drive)', async ({ page, request }) => {
       localStorage.setItem('bifrost-first-turn', '1');
     });
     await page.reload();
-    // owner 11-26 (d6e5eabe): a walked device's / is the roots list; the home screen is /<home>
-    await gotoHomeOnDevice(page, '');
+    // the door is walked now: `/` forwards to the roots list (owner 11-26); the home screen is /<its name>
+    await gotoHomeOnDevice(page, BASE);
     await expect(page.getByRole('button', { name: 'new session', exact: true })).toBeVisible({ timeout: 20_000 });
     record('T2', 'PASS', 'home screen loaded through loopback v1 trunk');
   } catch (e) {
@@ -70,7 +70,8 @@ test('G5.1 twin as a v1 root (8-step drive)', async ({ page, request }) => {
     await expect(box).toBeVisible({ timeout: 15_000 });
     await box.fill(`Reply with exactly: ${word}`);
     await page.getByRole('button', { name: /send/i }).first().tap();
-    await expect(page.getByText(word)).toBeVisible({ timeout: 90_000 });
+    // two places carry the word: the owner's own bubble and MAIN's answer (the second one)
+    await expect(page.getByText(word).nth(1)).toBeVisible({ timeout: 90_000 });
     record('T3', 'PASS', `typed turn to MAIN answered (${DRY ? 'dry-run mock' : 'real upstream'})`);
   } catch (e) {
     record('T3', 'FAIL', String(e).slice(0, 120));

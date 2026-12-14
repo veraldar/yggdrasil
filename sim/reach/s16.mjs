@@ -168,7 +168,8 @@ async function walk(w, P) {
 
   await step(`S16.${x}3`, `[${way}@${ROOT}] Ása taps "${title}" on her list → its page, the mic key on it`, async () => {
     must(s, 'needs S16.2');
-    await gotoHome(phone, AP); // her list: the home screen, /<home> (owner 11-26)
+    // `/` forwards a walked phone to the roots list (owner 11-26): the sessions are on the home screen
+    await gotoHome(phone, AP, true);
     const row = rowOf(phone, title);
     await row.first().waitFor({ timeout: 30_000 });
     await row.first().tap();

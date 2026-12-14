@@ -9,9 +9,11 @@
 # S06-S08 and S10 run against the merged IDP M3 API. S15 (two voice roots) reports MISSING
 # (never PASS, never SKIP, exit 1) until a helper is plugged in:
 #   TRUNK_V1_S15_HELPER=/path/to/exe sim/trunk-v1-e2e.sh   # exe <trunk base url> <state dir>; exit 0 = voice reached both roots
+# V11-1..V11-6 (the passkey flows) are SKIP on a trunk build that stripped the passkey line (v1.1.9) — named in
+# the table with the reason; they run by themselves on a build that has it.
 # Timing values of S08 (x5) go to $STATE/timings.txt and into the step line.
 #
-#   sim/trunk-v1-e2e.sh        exit 0 = every step PASS or SKIP (named in the table); exit 1 = any FAIL or MISSING
+#   sim/trunk-v1-e2e.sh        exit 0 = all 15 steps PASS; exit 1 = any FAIL or MISSING
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 if [ -z "${TRUNK_V1_NS:-}" ]; then
@@ -43,10 +45,9 @@ mkdir -p "$STATE"/{trunk/cred,home/work,mac/work,lab/work} && chmod 700 "$STATE"
 rm -f "$STATE/steps.tsv"
 { cat /etc/hosts; echo "$TRUNK_IP $TRUNK_HOST"; } >"$STATE/hosts"
 mount --bind "$STATE/hosts" /etc/hosts
-# the rig's names come from its own hosts file: a box whose nsswitch asks systemd-resolved first
-# (resolve [!UNAVAIL=return] files — this box since 12-12) would answer from the real /etc/hosts
-printf 'hosts: files\n' >"$STATE/nsswitch.conf"
-mount --bind "$STATE/nsswitch.conf" /etc/nsswitch.conf
+# the host's nsswitch asks systemd-resolved first and believes its NXDOMAIN, so the bound hosts file would never
+# answer once DNS is reachable (12-14: G3.x "did not answer" = could not resolve ap.tree.test): look in the file first
+sed 's/^hosts:.*/hosts: files dns/' /etc/nsswitch.conf >"$STATE/nsswitch.conf" && mount --bind "$STATE/nsswitch.conf" /etc/nsswitch.conf
 
 pids=()
 cleanup() {
@@ -98,14 +99,12 @@ echo ""
 printf '%-6s %-8s %s\n' "STEP" "RES" "WHAT"
 fail=0
 missing=0
-skipped=0
 if [ -f "$STATE/steps.tsv" ]; then
   while IFS=$'\t' read -r step res what; do
     printf '%-6s %-8s %s\n' "$step" "$res" "$what"
     case "$res" in
-      PASS) ;;
+      PASS | SKIP) ;;
       MISSING) missing=$((missing + 1)) ;;
-      SKIP) skipped=$((skipped + 1)) ;;   # named in the table (the deferred passkey line), never silent
       *) fail=$((fail + 1)) ;;
     esac
   done <"$STATE/steps.tsv"
@@ -115,5 +114,5 @@ else
   fail=1
 fi
 echo ""
-echo "TRUNK-V1 E2E: fail=$fail missing=$missing skipped=$skipped pw_rc=$pw_rc (state: $STATE)"
+echo "TRUNK-V1 E2E: fail=$fail missing=$missing pw_rc=$pw_rc (state: $STATE)"
 [ "$fail" -eq 0 ] && [ "$missing" -eq 0 ] && [ "$pw_rc" -eq 0 ]

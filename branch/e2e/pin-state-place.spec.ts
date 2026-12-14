@@ -1,4 +1,5 @@
 import { type Page, expect, test } from '@playwright/test';
+import { homePath } from './home';
 
 /** The pinned channel's word (components/pin-state.tsx, styles/brand.css § pin) on the S22
  *  (360×780): one square caption, the app's own tag, that never sits on the chrome. 11-23 the
@@ -97,7 +98,8 @@ const inside = (a: R, box: R) => a.l >= box.l && a.r <= box.r && a.t >= box.t &&
 
 async function open(page: Page, path: string, world: string) {
   await page.addInitScript((w) => localStorage.setItem('theme', w), world);
-  await page.goto(path);
+  // `/` is the door's address: a walked device goes on to the roots list; the front page is the home screen
+  await page.goto(path === '/' ? await homePath(page.request) : path);
 }
 
 function looksLikeTheApp(m: Awaited<ReturnType<typeof measure>>, state: State) {

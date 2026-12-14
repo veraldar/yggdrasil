@@ -178,14 +178,9 @@ try {
     await redeem(B.page, consoleQr(CTL), AP);
     const put = await pageFetch(B.page, '/t/me/door', { method: 'PUT', body: { root_id: ROOTS.lab.id } });
     must(put.status === 200, `PUT /t/me/door: ${put.status} ${JSON.stringify(put.body)}`);
-    // the door moved to lab: the name the app stored is home's — forget it, let / (→ the roots list)
-    // store the new door's, then open its home screen (/<home>, owner 11-26)
-    await B.page.evaluate(() => localStorage.removeItem('oz-home-root'));
-    await B.page.goto(`${AP}/`);
-    await gotoHome(B.page, AP);
-    await B.page.getByTestId('roots').waitFor({ timeout: 30_000 });
     const dir = (await pageFetch(B.page, '/t/me/roots')).body;
     const lab = dir.find((x) => x.id === ROOTS.lab.id);
+    await gotoHome(B.page, AP, true); // the roots list stores the new door's name, then its screen
     must(lab?.door === true, `B's door is not lab: ${JSON.stringify(dir)}`);
     await poll(async () => (await B.page.getByTestId('pin-state').getAttribute('data-state')) === 'pinned', 20_000, 'B never pinned');
     const bp = (await pcs(B.page)).filter((v) => !v.audio && v.fp && v.conn === 'connected').pop();

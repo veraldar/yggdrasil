@@ -661,7 +661,6 @@ function RootHome({ rootId }: { rootId: string }) {
           title={rootId}
           settingsHref={`/roots/${enc}/settings`}
           artifactsHref={`/roots/${enc}/artifacts`}
-          requestsHref="/requests"
           unseen={unseenArts}
           joins={tree?.joins?.length ?? 0}
           behind={tree?.roots.filter((r) => r.behind).length ?? 0}

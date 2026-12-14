@@ -81,10 +81,9 @@ rm -f "$STATE"/devices.json* "$STATE"/roots.json* "$STATE"/steps.tsv
 # the ap's name resolves for every process of the run (and only here)
 { cat /etc/hosts; echo "$AP_IP $AP_HOST"; } >"$STATE/hosts"
 mount --bind "$STATE/hosts" /etc/hosts
-# the rig's names come from its own hosts file: a box whose nsswitch asks systemd-resolved first
-# (resolve [!UNAVAIL=return] files — this box since 12-12) would answer from the real /etc/hosts
-printf 'hosts: files\n' >"$STATE/nsswitch.conf"
-mount --bind "$STATE/nsswitch.conf" /etc/nsswitch.conf
+# the host's nsswitch asks systemd-resolved first and believes its NXDOMAIN, so the bound hosts file would never
+# answer once DNS is reachable (12-14: G3.x "did not answer" = could not resolve ap.tree.test): look in the file first
+sed 's/^hosts:.*/hosts: files dns/' /etc/nsswitch.conf >"$STATE/nsswitch.conf" && mount --bind "$STATE/nsswitch.conf" /etc/nsswitch.conf
 
 APP=18395 HOMEP=18396 MOCK=18397 BR=18398 MEDIA=18399 RL=18400 MACP=18401 PEERP=18402
 # the root <-> root leg: the hub's node (front door, its udp, the bridge's relay socket) and mac's

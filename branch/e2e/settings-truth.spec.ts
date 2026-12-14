@@ -158,6 +158,9 @@ test('load failures are said per block and heal on retry — no blank, no invent
   const down = { status: 502, json: { error: 'brain down (e2e)' } };
   await page.route('**/api/models', (r) => r.fulfill(down));
   await page.route('**/api/agents', (r) => r.fulfill(down));
+  // the root's own providers (/api/provider) add their models to the picker since 12-12 (every role may run
+  // on the root): a brain that is down answers neither, so neither lists a model
+  await page.route('**/api/provider', (r) => r.fulfill(down));
   await page.route(`**/api/session/${NAME}`, (r) =>
     r.request().method() === 'GET' ? r.fulfill(down) : r.fallback()
   );

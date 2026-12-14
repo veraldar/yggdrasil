@@ -101,7 +101,15 @@ TRUNK_KEY=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["tru
 PEER_TOKEN=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["peer_token"])' "$STATE/home/enrolled.json")
 
 # ---- 3. brain + bridge [trunk] + app (BIFROST_AUTH=trunk) ----
-env -i PATH="$PATH" HOME="$STATE/home" YGG_UPSTREAM_BASE_URL="http://127.0.0.1:$MOCK/v1" \
+# a fresh root homes every built-in role on Claude Code wherever it finds the engine (since 12-02): the
+# typed turn would run the real one (which cannot start inside this userns, and falls back to agy).
+# This rig's mock upstream answers, so the roles are homed on the root engine (agents.json, seeded).
+python3 - "$STATE/home/agents.json" <<'PY'
+import json, sys
+roles = ["lead", "build", "fix", "research", "review", "marketer", "integrator"]
+json.dump({"agent": {r: {"harness": "root", "model": "mock"} for r in roles}}, open(sys.argv[1], "w"))
+PY
+env -i PATH="$PATH" YGG_PROFILES="$STATE/home/agents.json" HOME="$STATE/home" YGG_UPSTREAM_BASE_URL="http://127.0.0.1:$MOCK/v1" \
   YGG_UPSTREAM_MODEL=mock YGG_UPSTREAM_API_KEY=mock-key YGG_CATALOG="$ROOT/root/fixtures/catalog.json" \
   YGG_PROVIDERS="$STATE/home/none.json" YGG_DATA_DIR="$STATE/home/ygg" YGG_PROJECT_DIR="$STATE/home/proj" \
   YGG_ARTIFACTS_DIR="$STATE/home/artifacts" YGG_LISTEN="127.0.0.1:$YGG" YGG_PEER_TOKEN="$PEER_TOKEN" \

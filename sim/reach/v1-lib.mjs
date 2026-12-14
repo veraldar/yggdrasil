@@ -6,7 +6,8 @@
 import { execFileSync } from 'node:child_process';
 import { createHmac } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { chromium, must } from './rig-lib.mjs';
+import { homePathOf } from '../../branch/lib/home-path-of.ts';
+import { chromium, must, poll } from './rig-lib.mjs';
 
 function b32(s) {
   const A = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
@@ -86,30 +87,25 @@ export async function redeem(phone, url, ap) {
   const next = (await r.json().catch(() => ({}))).next;
   must(next === '/', `redeem: the landing is ${next} (a door root is online: /)`);
   await phone.locator('#p-joined').waitFor({ timeout: 10_000 });
-  // the door's address, or where it forwards a walked device (owner 11-26: / → the roots list)
-  await phone.waitForURL((u) => u.origin === ap && ['/', '/roots'].includes(u.pathname), { timeout: 30_000 });
-  const landed = new URL(phone.url());
-  must(!landed.search && !landed.hash, `redeem: the token stays in the address bar (B4): ${phone.url()}`);
+  // `/` is the door's address: a phone that walked it goes on to the roots list (owner 11-26), whose
+  // computer's own screen — the talk bar lives there — is /<its name>
+  await phone.waitForURL((u) => u.href.replace(/\/$/, '') === `${ap}/roots`, { timeout: 30_000 });
   await gotoHome(phone, ap);
-  await phone.getByTestId('roots').waitFor({ timeout: 30_000 });
 }
 
-/** the home screen, /<home> (owner 11-26), by the name the app stored on this phone — the path
- *  from the app's own homePathOf (branch/lib/home-path-of.ts), never a copy of its rule */
-export async function gotoHome(phone, ap) {
-  const { homePathOf } = await import('../../branch/lib/home-path-of.ts');
-  // a tab that has not loaded the app yet: the bare address first — the roots list stores the name
-  if (!phone.url().startsWith(ap)) {
-    await phone.goto(`${ap}/`);
-    await phone.waitForURL((u) => u.pathname.replace(/\/$/, '') === '/roots', { timeout: 30_000 });
-  }
-  let name = '';
-  for (let i = 0; i < 120 && !name; i++) {
-    name = (await phone.evaluate(() => localStorage.getItem('oz-home-root')).catch(() => null)) || '';
-    if (!name) await phone.waitForTimeout(250);
-  }
-  must(name, 'the app never stored the home root name (oz-home-root)');
+/** the home screen of the tree a phone is signed in to: /<home root's name> (the name the roots list
+ *  stored). `changed` = after a door change: visit the roots list first and wait until the name it
+ *  stores differs from the old door's (the list rewrites it on every visit). */
+export async function gotoHome(phone, ap, changed = false) {
+  const key = () => phone.evaluate(() => localStorage.getItem('oz-home-root')).catch(() => null);
+  const old = changed ? await key() : null;
+  if (changed) await phone.goto(`${ap}/roots`);
+  const name = await poll(async () => {
+    const n = await key();
+    return n && n !== old ? n : null;
+  }, 30_000, `the home root name${changed ? ` (changed from ${old})` : ''} never reached this phone`);
   await phone.goto(`${ap}${homePathOf(name)}`);
+  await phone.getByTestId('roots').waitFor({ timeout: 30_000 });
 }
 
 /** the admin's /pair shows the QR; the phone "scans" it (zbarimg) and redeems it through the trunk */

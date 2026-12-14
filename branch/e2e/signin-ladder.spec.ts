@@ -50,7 +50,7 @@ test('signin-ladder: stranger → /login → sign in → home → typed turn →
       localStorage.setItem('bifrost-first-turn', '1');
     });
     await page.reload();
-    // owner 11-26 (d6e5eabe): a walked device's / is the roots list; the home screen is /<home>
+    // a device that walked the door lands on the roots list (owner 11-26); its computer's screen is /<name>
     await gotoHomeOnDevice(page, LOCAL);
     await expect(page.getByRole('button', { name: 'new session', exact: true })).toBeVisible({ timeout: 20_000 });
     const me = await page.evaluate(() => fetch('/t/me').then((r) => r.json()));
@@ -66,7 +66,7 @@ test('signin-ladder: stranger → /login → sign in → home → typed turn →
     await expect(box).toBeVisible({ timeout: 15_000 });
     await box.fill(`Reply with exactly: ${word}`);
     await page.getByRole('button', { name: /send/i }).first().tap();
-    await expect(page.getByText(word)).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByText(word, { exact: true })).toBeVisible({ timeout: 60_000 });
   });
 
   await test.step('4 logout clears the session and returns to /login', async () => {

@@ -16,7 +16,7 @@ stop, start on the same data.
 
     restart-e2e.py [--bin PATH]     exit 0 = all green   (HARNESS=1: the Claude Code leg too)
 """
-import argparse, json, os, shutil, subprocess, sys, tempfile, time, urllib.request
+import argparse, json, os, subprocess, sys, tempfile, time, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 YGG = os.path.join(HERE, "..", "root")
@@ -88,11 +88,14 @@ def main():
            "YGG_UPSTREAM_MODEL": "mock", "YGG_WAKE_DEBOUNCE_MS": "400", "YGG_LISTEN": f"127.0.0.1:{PORT}",
            "YGG_DATA_DIR": os.path.join(tmp, "data"), "YGG_PROJECT_DIR": os.path.join(tmp, "work"),
            "YGG_PROFILES": os.path.join(tmp, "agents.json"), "YGG_ROOT_NAME": "restart"}
+    # the roles are homed on the root (the mock upstream serves every turn): a fresh root's built-in
+    # roles run on Claude Code, which would answer these turns for real (and finish "sleep 60" at once)
+    with open(env["YGG_PROFILES"], "w") as f:
+        json.dump({"agent": {r: {"harness": "root", "model": "mock"} for r in ("build", "lead")}}, f)
     harness = os.environ.get("HARNESS") == "1"
     if harness:
-        # the box's claude, wherever it is installed (mise until 12-x, now the claude-code package and
-        # omarchy's account wrapper): the directory of the one on PATH, first
-        cc = os.path.dirname(shutil.which("claude") or "/usr/bin/claude")
+        import shutil
+        cc = os.path.dirname(shutil.which("claude") or "/usr/bin/claude")  # wherever Claude Code is installed
         env.update({"HOME": os.path.expanduser("~"), "PATH": f"{cc}:/usr/local/bin:/usr/bin:/bin"})
     hid, h = "", ""
     try:
@@ -184,7 +187,7 @@ def main():
         for u in units:
             subprocess.run(["systemctl", "--user", "stop", u], capture_output=True)
         if hid:  # the twin's Claude Code conversation: its own project folder, removed by id
-            import glob
+            import glob, shutil
             for f in glob.glob(os.path.expanduser(f"~/.claude/projects/*/{hid}.jsonl")):
                 d = os.path.dirname(f)
                 if "restart-e2e-" in d:

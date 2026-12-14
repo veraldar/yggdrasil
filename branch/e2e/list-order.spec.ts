@@ -135,7 +135,7 @@ test("a reply never moves a session up; the owner's own message does", async ({
   // a tab that has not shown the list yet, as at the first look above: the list paints its last copy
   // first (sessionStorage 'oz-sessions', "instant paint") and corrects when its fetch answers
   const again = await page.context().newPage();
-  await again.goto('/');
+  await gotoHome(again); // (`/` forwards a walked device to the roots list)
   await expect(again.locator('.oz-row .t', { hasText: A.name })).toBeVisible();
   order = await titles(again);  expect(order.indexOf(A.name)).toBeLessThan(order.indexOf(B.name));
 });

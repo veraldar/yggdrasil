@@ -1,12 +1,10 @@
 import { execFileSync, spawn } from 'child_process';
 import { createHash } from 'crypto';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'fs';
+import { rootRolesFile } from './rig-roles';
 import { join } from 'path';
 import { devices, expect, test } from '@playwright/test';
 import { gotoHomeOnDevice } from './home';
-
-const rolesOnRoot = (file: string) =>
-  execFileSync('python3', [join(__dirname, '..', '..', 'sim', 'rig-roles-on-root.py'), file]); // the roles on the mock, never a box CLI
 
 /**
  * G3.1 · v1 port of trunk-full-e2e (+ --scenario s17).
@@ -118,6 +116,8 @@ test(`trunk-full-v1 (${SCENARIO})`, async ({ browser, request }) => {
       chmodSync(join(r.dir, 'bridge.toml'), 0o600);
       bg(`bridge-${name}`, BIN, ['bridge', '-c', join(r.dir, 'bridge.toml')], {});
 
+      // the mock upstream answers every role — except s17's lab, whose roles stay on (the rig's) Claude Code
+      if (!(SCENARIO === 's17' && name === 'lab')) writeFileSync(join(r.dir, 'agents.json'), rootRolesFile());
       const brainEnv: Record<string, string> = {
         HOME: r.dir,
         YGG_UPSTREAM_BASE_URL: `http://127.0.0.1:${MOCK_PORT}`,
@@ -140,8 +140,6 @@ test(`trunk-full-v1 (${SCENARIO})`, async ({ browser, request }) => {
         brainEnv.ANTHROPIC_BASE_URL = `http://127.0.0.1:${CCM_PORT}`;
         brainEnv.ANTHROPIC_API_KEY = 'cc-rig-key';
         brainEnv.IS_SANDBOX = '1';
-      } else {
-        rolesOnRoot(join(r.dir, 'agents.json'));
       }
       bg(`brain-${name}`, YGG_BIN, [], brainEnv);
     }
@@ -211,8 +209,8 @@ test(`trunk-full-v1 (${SCENARIO})`, async ({ browser, request }) => {
       localStorage.setItem('bifrost-first-turn', '1');
     });
     await phone.reload();
-    // owner 11-26 (d6e5eabe): a walked device's / is the roots list; the home screen is /<home>
-    await gotoHomeOnDevice(phone, '');
+    // a device that walked the door lands on the roots list (owner 11-26); the computer's screen is /<name>
+    await gotoHomeOnDevice(phone);
     await expect(phone.getByRole('button', { name: 'new session', exact: true })).toBeVisible({ timeout: 20_000 });
     const mainRes = await request.post(`http://127.0.0.1:${portMap.home.brain}/session`, { data: { title: '[MAIN]' } });
     mainId = ((await mainRes.json()) as { id: string }).id;

@@ -92,10 +92,9 @@ SOCKS=$STATE
 [ ${#STATE} -le 80 ] || SOCKS=$(mktemp -d "$HOME/.cache/trunk-v1/tmp/rs.XXXXXX")
 { cat /etc/hosts; echo "$VPS $AP_HOST"; } >"$STATE/hosts"
 mount --bind "$STATE/hosts" /etc/hosts
-# the rig's names come from its own hosts file: a box whose nsswitch asks systemd-resolved first
-# (resolve [!UNAVAIL=return] files — this box since 12-12) would answer from the real /etc/hosts
-printf 'hosts: files\n' >"$STATE/nsswitch.conf"
-mount --bind "$STATE/nsswitch.conf" /etc/nsswitch.conf
+# the host's nsswitch asks systemd-resolved first and believes its NXDOMAIN, so the bound hosts file would never
+# answer once DNS is reachable (12-14: G3.x "did not answer" = could not resolve ap.tree.test): look in the file first
+sed 's/^hosts:.*/hosts: files dns/' /etc/nsswitch.conf >"$STATE/nsswitch.conf" && mount --bind "$STATE/nsswitch.conf" /etc/nsswitch.conf
 
 pids=()
 cleanup() {
@@ -220,7 +219,10 @@ brain() { # machine dir id token [wg]
   local peers=()
   [ -n "$wg" ] && peers=(YGG_PEERS_FROM="http://127.0.0.1:$WGH/_wg/_roots" YGG_PEERS_VIA="http://127.0.0.1:$WGH/_wg/{id}")
   mkdir -p "$d/work" "$d/data"
-  python3 "$ROOT/sim/rig-roles-on-root.py" "$d/agents.json"   # the roles on the mock, never a box CLI
+  # a fresh root homes every built-in role on Claude Code where it finds the engine (since 12-02): the
+  # sessions MAIN starts (s16's "home notes") would run the real one. The mock upstream answers here, so
+  # the roles are homed on the root engine (agents.json is read at boot; the coordinator stays as it is).
+  [ -e "$d/agents.json" ] || python3 -c 'import json,sys; json.dump({"agent": {r: {"harness": "root", "model": "mock"} for r in ["lead", "build", "fix", "research", "review", "marketer", "integrator"]}}, open(sys.argv[1], "w"))' "$d/agents.json"
   on "$m" python3 "$ROOT/root/mock/mock_upstream.py" "$MOCK" >"$d/mock.log" 2>&1 &
   pids+=($!)
   on "$m" env -i PATH="$PATH" HOME="$d" YGG_UPSTREAM_BASE_URL="http://127.0.0.1:$MOCK" \

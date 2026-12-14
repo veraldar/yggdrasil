@@ -47,8 +47,7 @@ export function HomeHead({
   title: string;
   settingsHref: string;
   artifactsHref: string;
-  /** the requests board (what you asked, and where it stands) — the whole tree's, so every header shows
-   *  its key: the home screen and each computer's keep the same keys in the same boxes (11-26) */
+  /** the requests board (what you asked, and where it stands); only the tree's home shows its key */
   requestsHref?: string;
   /** artifacts not opened yet (the badge) */
   unseen: number;
