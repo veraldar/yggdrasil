@@ -52,7 +52,12 @@ fn v0_files(dir: &PathBuf) -> (PathBuf, PathBuf, [String; 2]) {
             { "id": "alpha", "name": "alpha", "host": "alpha-box", "os": "linux", "wg_pub": "", "wg_ip": "10.77.0.2",
               "secretHash": sha256_hex(s1), "share_model": true, "joined_at": 1700000000000u64, "dev": "dev_x", "delivered_at": 1700000000000u64 },
             { "id": "beta", "name": "beta", "host": "beta-box", "os": "linux", "wg_pub": "", "wg_ip": "10.77.0.3",
-              "secretHash": sha256_hex(s2), "share_model": true, "joined_at": 1700000001000u64, "dev": "dev_y", "delivered_at": 1700000001000u64 }
+              "secretHash": sha256_hex(s2), "share_model": true, "joined_at": 1700000001000u64, "dev": "dev_y", "delivered_at": 1700000001000u64 },
+            // removed by the owner in v0.9 (roots.ts marks, never deletes): never imported — even a broken
+            // entry is skipped before it is checked
+            { "id": "gone", "name": "gone", "host": "old-mac", "os": "macos", "wg_pub": "not-a-key", "wg_ip": "10.77.0.4",
+              "secretHash": sha256_hex("v0-secret-gone-000000000"), "revoked": true, "revoked_at": "2026-12-06T21:36:52.000Z",
+              "joined_at": 1700000002000u64, "dev": "dev_z", "delivered_at": 1700000002000u64 }
         ]
     });
     let rp = dir.join("roots.json");
@@ -101,6 +106,7 @@ fn import_v0_and_rebind_end_to_end() {
     .collect();
     let out = super::import_v0(&st, &args).unwrap();
     assert!(out.contains("omarchy"), "{out}");
+    assert!(out.contains("2 v0.9 joined root(s)") && out.contains("left out, removed in v0.9: gone"), "{out}");
 
     // the hub root is in, with its NEW key and the computed pin; joined roots wait for a rebind
     let hub: (String, String, String, Option<String>) = st
@@ -114,7 +120,11 @@ fn import_v0_and_rebind_end_to_end() {
     let hub_tok: String = st.db.with(|c| c.query_row("SELECT peer_token_hash FROM roots WHERE id = 'omarchy'", [], |r| r.get(0))).unwrap();
     assert_eq!(hub_tok, sha256_hex("the-trees-shared-peer-token"), "the hub's kept peer token is named in the directory");
     let n: i64 = st.db.with(|c| c.query_row("SELECT COUNT(*) FROM roots", [], |r| r.get(0))).unwrap();
-    assert_eq!(n, 3, "hub + alpha + beta");
+    assert_eq!(n, 3, "hub + alpha + beta — never the revoked `gone`");
+    let sig_g = proto::SignKey::generate();
+    let (code, _) = rebind_call(&st, &json!({ "root_id": "gone", "old_secret": "v0-secret-gone-000000000", "root_pub": sig_g.public_b64u(),
+        "sig": proto::b64u(&sig_g.sign(&rebind_input("gone", "v0-secret-gone-000000000"))) }));
+    assert_eq!(code, 404, "a root removed in v0.9 cannot rebind with its old secret");
     let alpha: (String, String, String) = st
         .db
         .with(|c| c.query_row("SELECT root_pub, wg_addr, rebind_secret_hash FROM roots WHERE id = 'alpha'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))))

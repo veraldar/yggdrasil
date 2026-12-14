@@ -56,7 +56,9 @@ struct V0Root {
     share_model: bool,
 }
 
-fn read_v0_roots(path: &str) -> Result<(String, Vec<V0Root>), String> {
+/// → (the WireGuard net, the joined roots to import, the ids left out because v0.9 marks them `revoked`:
+/// the owner removed them, so they must not come back able to rebind with their old secret).
+fn read_v0_roots(path: &str) -> Result<(String, Vec<V0Root>, Vec<String>), String> {
     let v: Value = serde_json::from_str(&std::fs::read_to_string(path).map_err(|e| format!("--roots {path}: {e}"))?)
         .map_err(|e| format!("--roots {path}: not JSON: {e}"))?;
     let net = v["wg"]["net"].as_str().ok_or_else(|| format!("--roots {path}: no wg.net (a v0.9 roots.json)"))?
@@ -69,9 +71,14 @@ fn read_v0_roots(path: &str) -> Result<(String, Vec<V0Root>), String> {
     if !net_ok {
         return Err(format!("--roots {path}: wg.net {net:?} is not a /24 (import keeps v0.9's addressing)"));
     }
-    let mut out = vec![];
+    let (mut out, mut revoked) = (vec![], vec![]);
     for (i, r) in v["roots"].as_array().into_iter().flatten().enumerate() {
         let (id, name) = (r["id"].as_str().unwrap_or_default(), r["name"].as_str().unwrap_or_default());
+        // branch/lib/roots.ts removes a root by marking it (`revoked: true` + `revoked_at`), never by deleting it
+        if r["revoked"].as_bool() == Some(true) || r["revoked_at"].as_str().is_some_and(|t| !t.is_empty()) {
+            revoked.push(id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').take(60).collect());
+            continue;
+        }
         let get = |k: &str| r[k].as_str().unwrap_or_default();
         if !crate::wg::valid_addr(id) || id.len() > 60 {
             return Err(format!("--roots {path}: roots[{i}] id {id:?} is not a root id import can keep"));
@@ -98,7 +105,7 @@ fn read_v0_roots(path: &str) -> Result<(String, Vec<V0Root>), String> {
             share_model: r["share_model"].as_bool().unwrap_or(false),
         });
     }
-    Ok((net, out))
+    Ok((net, out, revoked))
 }
 
 /// The hub's DTLS pin from `bridge-dtls.json`: the sha-256 of the DER certificate, in the app's
@@ -144,7 +151,7 @@ pub fn import_v0(st: &Arc<State>, args: &[String]) -> Result<String, String> {
             other => return Err(format!("import-v0: unknown flag {other:?}")),
         }
     }
-    let (net, mut roots) = read_v0_roots(roots_path.as_deref().ok_or("import-v0: --roots <roots.json>")?)?;
+    let (net, mut roots, revoked) = read_v0_roots(roots_path.as_deref().ok_or("import-v0: --roots <roots.json>")?)?;
     let hub_name = crate::v1::roots::clean_name(&hub_name.ok_or("import-v0: --hub-name (the hub's YGG_ROOT_NAME)")?)
         .ok_or("--hub-name: 1-40 of a-z 0-9 -")?;
     let hub_wg_pub = hub_wg_pub.ok_or("import-v0: --hub-wg-pub (wg-hub.key.pub)")?;
@@ -223,13 +230,14 @@ pub fn import_v0(st: &Arc<State>, args: &[String]) -> Result<String, String> {
     })?;
     // one audit entry per root (the hub's names the whole import)
     super::idp::audit(&st, super::idp::audit::Entry::new("root.import").target("root", &hub_name)
-        .detail(json!({ "via": "import-v0", "role": "hub", "wg_addr": hub_addr, "roots": n_roots })));
+        .detail(json!({ "via": "import-v0", "role": "hub", "wg_addr": hub_addr, "roots": n_roots, "left_out_revoked": revoked })));
     for id in &joined_ids {
         super::idp::audit(&st, super::idp::audit::Entry::new("root.import").target("root", id)
             .detail(json!({ "via": "import-v0", "rebind": true, "wg_addr": wg_ip_of(&st, id) })));
     }
+    let left_out = if revoked.is_empty() { String::new() } else { format!(" (left out, removed in v0.9: {})", revoked.join(", ")) };
     Ok(format!(
-        "imported: {hub_name} (the hub, new key bound) + {n_roots} v0.9 joined root(s) from {net}; each one rebinds with POST /t/roots/rebind after root.sh --update --major"
+        "imported: {hub_name} (the hub, new key bound) + {n_roots} v0.9 joined root(s) from {net}{left_out}; each one rebinds with POST /t/roots/rebind after root.sh --update --major"
     ))
 }
 
