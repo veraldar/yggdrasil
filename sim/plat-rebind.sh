@@ -257,7 +257,7 @@ for s in brain wg dial refill; do r=\$s; [ \$s = dial ] && r=dialer
     \$L \$s "\$D" \$r \$( [ \$s = refill ] && echo false || echo true ) "\$D" \$s >\$A/\$L.\$s.plist
   launchctl bootstrap gui/\$(id -u) \$A/\$L.\$s.plist
 done
-(cd \$S/mock && nohup python3 mock_upstream.py 19474 </dev/null >mock.log 2>&1 &)
+(cd \$S/mock && exec nohup python3 mock_upstream.py 19474 </dev/null >mock.log 2>&1 &)
 sleep 3; launchctl print gui/\$(id -u)/\$L.brain | grep -q 'state = running'; launchctl print gui/\$(id -u)/\$L.dial | grep -q 'state = running'
 EOF
   check m0 "the Mac's v0.9 join is up under org.veraldar.platrig.* (brain + dialer running); hub's live root untouched" \
@@ -333,7 +333,7 @@ trap 'kill \\\$pids 2>/dev/null; rm -f "\$D/run/supervise.pid"; exit 0' TERM INT
 wait
 SUP
 chmod 755 bin/run-* bin/supervise
-(cd \$N/mock && nohup python3 mock_upstream.py 19475 </dev/null >mock.log 2>&1 &)
+(cd \$N/mock && exec nohup python3 mock_upstream.py 19475 </dev/null >mock.log 2>&1 &)
 # the LaunchDaemon's ProgramArguments, verbatim but for D; the outer loop is KeepAlive + ThrottleInterval 10
 DCMD='D='\$D'; while :; do p=\$(cat "\$D/run/supervise.pid" 2>/dev/null); if [ -n "\$p" ] && kill -0 "\$p" 2>/dev/null; then sleep 30; elif [ -x "\$D/bin/supervise" ]; then exec "\$D/bin/supervise"; else sleep 30; fi; done'
 printf '%s\n' "\$DCMD" >\$N/daemon-cmd.sh
@@ -343,9 +343,9 @@ sleep 4; p=\$(cat \$D/run/supervise.pid); kill -0 \$p
 EOF
   nh_c() { mac_c "N=\$HOME/.cache/ygg-platnh; D=\$N/root; $1"; }
   nh_sup() { # the live supervisors of this root, by ps (the same scan root.sh does where there is no /proc)
-    echo "ps -axo pid=,ppid=,stat=,command= | awk -v b=\"\$D/bin\" '{ cmd = \$0; sub(/^ *[0-9]+ +[0-9]+ +[^ ]+ /, \"\", cmd); pid[\$1] = \$2; st[\$1] = \$3; hit[\$1] = index(cmd, b "/supervise") > 0 } END { for (p in hit) if (hit[p] && st[p] !~ /^Z/ && !hit[pid[p]]) print p }'"; }
+    echo "ps -axo pid=,ppid=,stat=,command= | awk -v b=\"\$D/bin\" '{ cmd = \$0; sub(/^ *[0-9]+ +[0-9]+ +[^ ]+ /, \"\", cmd); pid[\$1] = \$2; st[\$1] = \$3; hit[\$1] = index(cmd, b \"/supervise\") > 0 } END { for (p in hit) if (hit[p] && st[p] !~ /^Z/ && !hit[pid[p]]) print p }'"; }
   check n0 "the Mac's v0.9 nohup join is up: the daemon's loop started join.sh's supervisor (pid in run/supervise.pid), brain answers" \
-    nh_c 'p=$(cat $D/run/supervise.pid); kill -0 $p && ps -p $p -o command= | grep -q "$D/bin/supervise" && sleep 3 && { curl -fsS -m 5 -o /dev/null http://127.0.0.1:4490/health || curl -fsS -m 5 -o /dev/null http://127.0.0.1:4490/; }'
+    nh_c 'p=$(cat $D/run/supervise.pid); kill -0 $p && ps -p $p -o command= | grep -q "$D/bin/supervise" && sleep 3 && curl -fsS -m 5 -o /dev/null http://127.0.0.1:4490/root'
   MACSH >"$STATE/macnh-rebind.log" 2>&1 <<EOF
 N=\$HOME/.cache/ygg-platnh
 export SSL_CERT_FILE=\$N/rig-ca.pem CURL_CA_BUNDLE=\$N/rig-ca.pem XDG_DATA_HOME=\$N/xdg YGG_SUPERVISOR=nohup YGG_ROOT_LABEL=org.veraldar.platnh
