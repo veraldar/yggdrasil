@@ -122,6 +122,7 @@ async function measure(page: Page) {
     const cs = getComputedStyle(title);
     return {
       roots: box('[data-testid="roots-key"]'),
+      requests: box('[data-testid="requests-key"]'),
       artifacts: box('[data-testid="artifacts-key"]'),
       refresh: box('[data-testid="refresh-key"]'),
       head: box('header.oz-head'),
@@ -181,6 +182,10 @@ test('a) the home screen and every computer: the same header, band and rows in t
   const homeShot = await shot(page, 'a1-home');
   // what the owner named: BIFROST top left, then roots · artifacts · refresh top right
   expect(ref.roots!.x).toBeLessThan(ref.artifacts!.x);
+  // the requests board (12-02) is the whole tree's: its key sits on every header, between roots and artifacts
+  expect(ref.requests, 'requests key on home').not.toBeNull();
+  expect(ref.roots!.x).toBeLessThan(ref.requests!.x);
+  expect(ref.requests!.x).toBeLessThan(ref.artifacts!.x);
   expect(ref.artifacts!.x).toBeLessThan(ref.refresh!.x);
   expect(ref.refresh!.x + ref.refresh!.w).toBeCloseTo(360 - 12, 0);
   // refresh is an icon key: the same box as roots and artifacts, an icon inside, no text
@@ -201,6 +206,7 @@ test('a) the home screen and every computer: the same header, band and rows in t
       const got = await measure(page);
       // the header keys: the very same boxes
       expect(got.roots, 'roots key').toEqual(ref.roots);
+      expect(got.requests, 'requests key').toEqual(ref.requests);
       expect(got.artifacts, 'artifacts key').toEqual(ref.artifacts);
       expect(got.refresh, 'refresh key').toEqual(ref.refresh);
       expect(got.head, 'header').toEqual(ref.head);
