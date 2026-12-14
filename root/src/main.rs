@@ -11669,12 +11669,13 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         assert!(last.contains("--model claude-opus-5-5"), "claude ran with the pinned model: {last}");
         clear_usage(&st);
 
-        // 2b'. not only claude: an agy role whose chain names the root (owner 12-12 lifted the
-        //     bar for explicit chains) walks onto the root when Antigravity is out
+        // 2b'. an agy role whose file chain names the root (owner 12-14: no glm behind a role): the
+        //     entry is dropped on load, so when Antigravity is out the turn stops — the root
+        //     never serves it
+        let seen_before = seen_models.lock().unwrap().len();
         let (res, _) = run_one(st.clone(), "Agy role", "agyrole", None, "AGY_QUOTA please").await;
-        let msg = res.expect("the chain's root entry serves");
-        assert_eq!(message_text(&msg), "SERVED-BY-ROOT:glm-5.3", "{msg:?}");
-        assert_eq!(seen_models.lock().unwrap().last(), Some(&"glm-5.3".to_string()));
+        assert!(res.is_err(), "an agy role never walks onto the root: {res:?}");
+        assert_eq!(seen_models.lock().unwrap().len(), seen_before, "the root was never called");
         clear_usage(&st);
 
         // 2d. owner 12-12 lifted the root bar: a stale root/glm session of a non-coordinator role
@@ -12232,10 +12233,14 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         let r = put_agent(State(st.clone()), Path("lead".into()), Json(json!({ "fallback": ["agy/gemini-3.8-flash", "agy/gemini-4-neon-high"] }))).await;
         assert_eq!(r.status(), StatusCode::OK);
         assert_eq!(body(r).await["fallback"], json!(["antigravity/gemini-3.8-flash", "antigravity/gemini-4-neon-high"]));
-        // owner 12-12 lifted the root bar: a root entry saves (any role); a family mix still fails
-        let ok_root = put_agent(State(st.clone()), Path("lead".into()), Json(json!({ "fallback": ["root/glm-5.3", "agy/gemini-4-neon-high"] }))).await;
-        assert_eq!(ok_root.status(), StatusCode::OK);
-        assert_eq!(body(ok_root).await["fallback"], json!(["root/glm-5.3", "antigravity/gemini-4-neon-high"]));
+        // owner 12-14: a root entry is refused for every role but the coordinator (no glm behind a
+        // role) and nothing is saved; a family mix still fails
+        let no_root = put_agent(State(st.clone()), Path("lead".into()), Json(json!({ "fallback": ["root/glm-5.3", "agy/gemini-4-neon-high"] }))).await;
+        assert_eq!(no_root.status(), StatusCode::BAD_REQUEST);
+        let e = body(no_root).await;
+        assert!(e.to_string().contains("engine policy: ") && e.to_string().contains("names the root"), "{e}");
+        let still = body(get_agent(State(st.clone()), Path("lead".into())).await).await;
+        assert_eq!(still["fallback"], json!(["antigravity/gemini-3.8-flash", "antigravity/gemini-4-neon-high"]), "a refused save changes nothing");
         for (bad, why) in [
             (json!(["claude/opus-think-high"]), "crosses engine families"),
             (json!(["claude/sonnet"]), "crosses engine families"),

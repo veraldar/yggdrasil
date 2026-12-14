@@ -246,7 +246,12 @@ export default function AgentEditor() {
     const stepByKey = new Map<string, FallbackStep>();
     const items: OzPickItem[] = [];
     const seenProviders = new Set<string>();
-    if (rootModels.length > 0) {
+    // owner 12-14: a role's chain never names the root (no glm behind a role) — the brain refuses
+    // it — so only the coordinator's (locked, never edited) page would list the root's models
+    const offerRoot = name === 'coordinator';
+    if (!offerRoot) {
+      // engine rows only
+    } else if (rootModels.length > 0) {
       for (const m of rootModels) {
         const pid = m.providerID;
         const p = providers.find((x) => x.id === pid);
@@ -325,7 +330,7 @@ export default function AgentEditor() {
       }
     }
     return { items, stepByKey };
-  }, [draft?.fallback, rootModels, providers, byHarness, models, usage]);
+  }, [name, draft?.fallback, rootModels, providers, byHarness, models, usage]);
 
   async function save() {
     if (!draft) return;
