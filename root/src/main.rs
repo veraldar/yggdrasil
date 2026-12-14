@@ -1811,6 +1811,19 @@ fn stamp_quiet(msg: &mut Value) {
     }
 }
 
+/// A "(quiet)" text part of a message that also carries other text is dropped: each step's text
+/// is its own part, so "(quiet)" before a tool call and a real answer after it reached the phone as
+/// two lines (evaluation 12-14). A message that is only "(quiet)" is left for `stamp_quiet`.
+fn drop_lone_quiet_parts(msg: &mut Value) {
+    let real = |p: &Value| p["type"] == "text" && p["notice"] != true && p["text"].as_str().is_some_and(|t| !t.trim().is_empty() && !is_quiet(t));
+    if !msg["parts"].as_array().is_some_and(|ps| ps.iter().any(real)) {
+        return;
+    }
+    if let Some(ps) = msg["parts"].as_array_mut() {
+        ps.retain(|p| !(p["type"] == "text" && p["notice"] != true && p["text"].as_str().is_some_and(is_quiet)));
+    }
+}
+
 /// At most `max` bytes of `s`, cut on a character boundary (a plain `&s[..max]` panics inside a
 /// multi-byte character: the "error: …" LAT line did, 2× on the live brain.log).
 fn head_bytes(s: &str, max: usize) -> &str {
@@ -4496,6 +4509,7 @@ impl Run {
     /// and at least one text part (the PWA reads the reply from text parts).
     fn finish(&mut self, interrupted: &str) {
         self.flush_text(None);
+        drop_lone_quiet_parts(&mut self.msg);
         let now = now_ms();
         let mut has_text = false;
         for p in self.msg["parts"].as_array_mut().unwrap() {
@@ -6342,7 +6356,9 @@ async fn agent_loop(
             "tool_calls": calls.iter().map(|c| json!({ "id": c.id, "type": "function",
                 "function": { "name": c.name, "arguments": c.arguments } })).collect::<Vec<_>>(),
         }));
-        let said = run.voice_note && prof.name == "coordinator" && !text.trim().is_empty();
+        // every turn kind, not only voice (evaluation 12-14, friction-duplicate-text-6546: 28 of 31
+        // typed / inbox hand-off replies said themselves twice — the check was gated on voice_note)
+        let said = prof.name == "coordinator" && !text.trim().is_empty();
         let mut step_calls: Vec<(String, Handoff)> = Vec::new();
         for call in calls {
             let output = run_tool(st, id, tx, run, &call).await;
@@ -13635,6 +13651,47 @@ mod claim_guard_tests {
         let rid = real["info"]["id"].as_str().unwrap().to_string();
         assert!(real["info"]["meta"]["internal"].is_null(), "a real answer is not internal: {}", real["info"]["meta"]);
         assert!(shown(&m.st, &main, false).await.contains(&rid), "a real answer to a report stays in the owner's transcript");
+        let _ = std::fs::remove_dir_all(&m.dir);
+    }
+
+    /// friction-duplicate-text-6546 (evaluation 12-14): 28 of 31 hand-off replies said themselves twice.
+    /// The end-of-turn check "the line said before the hand-off is the reply" ran on voice turns only;
+    /// a typed (or inbox) turn that wrote its reply and made the hand-off got a second model call that
+    /// wrote the reply again. A typed turn ends after the hand-off too: exactly one upstream call.
+    #[tokio::test]
+    async fn a_typed_handoff_turn_does_not_say_its_reply_twice() {
+        let m = scripted().await;
+        let main = m.session("[MAIN]", "coordinator", None);
+        let kid = m.session("Hub root on Mac", "build", Some(&main));
+        let line = "→ **Hub root on Mac**: I've sent it — it deregisters mac-studio and reports back.";
+        let both = json!({ "choices": [{ "message": { "role": "assistant", "content": line,
+            "tool_calls": [{ "id": "call_1", "type": "function", "function": { "name": "session_send",
+                "arguments": json!({ "id": kid, "message": "deregister mac-studio" }).to_string() } }] } }] });
+        m.set(vec![both, says(line)]);
+        let reply = m.turn(&main, "deregister mac-studio from the hub").await;
+        assert_eq!(m.n(), 1, "no second model call after the line and the hand-off");
+        assert_eq!(message_text(&reply).matches("deregisters mac-studio").count(), 1, "{}", message_text(&reply));
+        let _ = std::fs::remove_dir_all(&m.dir);
+    }
+
+    /// The same evaluation: a lone "(quiet)" text part beside real text reached the phone as its own
+    /// bubble line — strip_quiet_marker / stamp_quiet judge each part (and the whole message) alone.
+    #[tokio::test]
+    async fn a_lone_quiet_part_beside_real_text_is_dropped() {
+        let m = scripted().await;
+        let main = m.session("[MAIN]", "coordinator", None);
+        let lookup = json!({ "choices": [{ "message": { "role": "assistant", "content": "(quiet)",
+            "tool_calls": [{ "id": "call_1", "type": "function", "function": { "name": "sessions_find",
+                "arguments": json!({ "query": "mac" }).to_string() } }] } }] });
+        m.set(vec![lookup, says("The Mac hub root is joined and healthy.")]);
+        let reply = m.turn(&main, "is the mac root ok?").await;
+        let texts: Vec<String> = reply["parts"].as_array().unwrap().iter().filter(|p| p["type"] == "text").filter_map(|p| p["text"].as_str().map(String::from)).collect();
+        assert!(!texts.iter().any(|t| is_quiet(t)), "no (quiet) part beside real text: {texts:?}");
+        assert!(message_text(&reply).contains("joined and healthy"), "{}", message_text(&reply));
+        // a reply that is only "(quiet)" stays what it was
+        m.set(vec![says("(quiet)")]);
+        let q = m.turn(&main, "[inbox] nothing new").await;
+        assert_eq!(message_text(&q), "(quiet)");
         let _ = std::fs::remove_dir_all(&m.dir);
     }
 
