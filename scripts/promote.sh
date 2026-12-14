@@ -341,7 +341,7 @@ else
   BASE="$(git rev-parse --verify "$REF^{commit}")" || die "unknown ref $REF"
 fi
 SHORT="${BASE:0:7}"
-VERSION="$(git describe --tags --always "$BASE" | sed 's/^v//')"
+VERSION="$(git describe --tags --match 'v[0-9]*' --always "$BASE" | sed 's/^v//')"
 OVERLAY=""
 if ((SNAP)); then
   OVERLAY="$( { git diff "$BASE" -- pwa agent scripts; git ls-files -o --exclude-standard -- pwa agent scripts | sort; } | sha256sum | cut -c1-8)"

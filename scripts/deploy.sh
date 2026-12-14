@@ -15,7 +15,7 @@ probe() { curl -s -m 5 -o /dev/null -w '%{http_code}' "$1" 2>/dev/null; }
 # --- guardrails ---------------------------------------------------------------
 [[ "$(git branch --show-current)" == "main" ]] || fail "not on main — experiments belong on a branch"
 [[ -z "$(git status --porcelain branch/ | head -1)" ]] || fail "uncommitted app/voice (branch/) changes — commit or stash first (the live instance must serve a known commit)"
-LAST_TAG="$(git describe --tags --abbrev=0 2>/dev/null || echo main)"
+LAST_TAG="$(git describe --tags --match 'v[0-9]*' --abbrev=0 2>/dev/null || echo main)"
 # a run in flight would be orphaned by the restart — the watchdog would heal
 # it into an abort, but losing the user's in-flight answer is not "safe"
 LIVE="$(python3 - << 'EOF'
