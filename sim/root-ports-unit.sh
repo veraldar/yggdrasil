@@ -1071,6 +1071,11 @@ PY
     if [ $rc = 0 ] && [ -z "$(cget "$C/d4" VOICE_ENABLED)" ] && grep -qa -- "--voice" "$C/y4.log" && ! grep -qaE "^ *voice: +ready" "$C/y4.log"; then
       ok "no terminal: VOICE_ENABLED stays unset (not a decision), the last word names the --voice command"
     else bad "no terminal: rc=$rc VOICE_ENABLED='$(cget "$C/d4" VOICE_ENABLED)' — $(tail -4 "$C/y4.log" | tr '\n' ' ')"; fi
+    # … and that step is the run's LAST line (not a line in the middle of the log): "Next:", the size, the exact command
+    last=$(sed 's/\x1b\[[0-9;]*m//g' "$C/y4.log" | grep -v '^[[:space:]]*$' | tail -1)
+    if [ "$last" = ">> Next: voice is not installed (nobody could be asked here). To add it (about 1 GB, a few minutes), run in a terminal:  curl -fsSL http://127.0.0.1:9/install/root.sh | bash -s -- --voice" ]; then
+      ok "no terminal: the run ends on the one-line next step to add voice"
+    else bad "no terminal: the last line is not the voice next step: '$last'"; fi
     python3 - "$C/rel-new/root/install/root.sh" "$C/d4" "$C/home" "$C/y4b.log" <<'PY'
 import os, pty, re, select, sys, time
 root_sh, d, home, logp = sys.argv[1:5]
@@ -1199,8 +1204,9 @@ open(logp, "wb").write(buf)
 sys.exit(os.waitstatus_to_exitcode(st))
 PY
     rc=$?
-    if [ $rc = 0 ] && [ "$(cget "$C/d5" VOICE_ENABLED)" = 1 ] && ! grep -qai "no terminal to ask in" "$C/y5b.log"; then
-      ok "pty --rejoin -y with unset VOICE_ENABLED takes default Y (VOICE_ENABLED=1, not 'no terminal')"
+    if [ $rc = 0 ] && [ "$(cget "$C/d5" VOICE_ENABLED)" = 1 ] && ! grep -qai "no terminal to ask in" "$C/y5b.log" &&
+       grep -qa "installing it (-y says yes): about 1 GB on disk" "$C/y5b.log" && ! grep -qa ">> Next: voice" "$C/y5b.log"; then
+      ok "pty --rejoin -y with unset VOICE_ENABLED takes default Y (VOICE_ENABLED=1, not 'no terminal'), says about 1 GB"
     else bad "pty --rejoin -y voice: rc=$rc VOICE_ENABLED='$(cget "$C/d5" VOICE_ENABLED)' — $(tail -5 "$C/y5b.log" | tr '\n' ' ')"; fi
 
     # 4b. --rejoin WITHOUT -y under piped stdin + /dev/tty when VOICE_ENABLED is unset:
@@ -1246,6 +1252,21 @@ PY
     if [ $rc = 0 ] && grep -qai "could not install livekit-agents" "$C/y6.log" && ! grep -q '^LIVEKIT_URL=' "$C/d6/app.env"; then
       ok "failing uv pip install degrades gracefully (no set -e crash, brain+app run, no dead mic)"
     else bad "failing uv graceful degrade: rc=$rc — $(tail -5 "$C/y6.log" | tr '\n' ' ')"; fi
+
+    # 4d. The owner's 12-09 path with no terminal at all: an install nobody was asked in, then `--rejoin -y` (no tty):
+    #     voice stays undecided and the run ENDS on the one-line step that adds it
+    run new "$C/d7" >"$C/y7a.log" 2>&1; rc=$?
+    run new "$C/d7" --rejoin >"$C/y7b.log" 2>&1; rc2=$?
+    last=$(sed 's/\x1b\[[0-9;]*m//g' "$C/y7b.log" | grep -v '^[[:space:]]*$' | tail -1)
+    if [ $rc = 0 ] && [ $rc2 = 0 ] && [ -z "$(cget "$C/d7" VOICE_ENABLED)" ] && grep -qa "$BANNER" "$C/y7b.log" &&
+       case $last in ">> Next: voice is not installed"*"about 1 GB"*"| bash -s -- --voice") true ;; *) false ;; esac; then
+      ok "--rejoin -y with no terminal: VOICE_ENABLED unset, the run ends on the voice next step"
+    else bad "--rejoin -y with no terminal: rc=$rc/$rc2 VOICE_ENABLED='$(cget "$C/d7" VOICE_ENABLED)' last='$last'"; fi
+    # … and a root that said "no" at a terminal (d1, VOICE_ENABLED=0) is not nagged at the end of its rejoin
+    run new "$C/d1" --rejoin >"$C/y7c.log" 2>&1; rc=$?
+    if [ $rc = 0 ] && [ "$(cget "$C/d1" VOICE_ENABLED)" = 0 ] && ! grep -qa ">> Next: voice" "$C/y7c.log"; then
+      ok "--rejoin -y of a root that said no: no voice next-step line"
+    else bad "--rejoin -y of a root that said no: rc=$rc VOICE_ENABLED='$(cget "$C/d1" VOICE_ENABLED)' — $(tail -3 "$C/y7c.log" | tr '\n' ' ')"; fi
     ;;
 esac
 exit $fail

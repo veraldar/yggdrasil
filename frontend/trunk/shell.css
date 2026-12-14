@@ -123,7 +123,7 @@ input.os-r { position: absolute; opacity: 0; pointer-events: none; }
 /* M3: /devices rows, confirm sheets, /pair, /audit */
 .dev-row { border: 1px solid var(--oz-border); background: var(--oz-bg); padding: 9px 10px; margin: 0 0 8px; }
 .dev-row .head { display: flex; align-items: baseline; gap: 8px; }
-.dev-row .n { font-size: 13.5px; }
+.dev-row .n { font-size: 13.5px; min-width: 0; overflow-wrap: anywhere; }
 .dev-row .role { margin-left: auto; font-size: 10.5px; color: var(--oz-dim); white-space: nowrap; }
 .dev-row .role.admin { color: var(--oz-info); }
 .dev-row .role.you { color: var(--oz-success); }
