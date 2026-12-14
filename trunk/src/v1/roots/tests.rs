@@ -619,3 +619,68 @@ fn link_syncs_has_voice_when_root_enables_or_disables_voice_after_enroll() {
 
     let _ = std::fs::remove_dir_all(&t.dir);
 }
+
+/// A root from before the `has_voice` field (every root older than 0d042e4b): the trunk's own
+/// handshake, the auth exactly as `proto::auth` builds it — no `has_voice` — and the welcome back.
+fn old_root_handshake(addr: SocketAddr, trunk_key: &str, root_id: &str, key: &SignKey) -> Value {
+    use crate::v1::wsio::{self, OP_BIN};
+    use tokio::io::AsyncWriteExt;
+    async fn recv<R: tokio::io::AsyncRead + Unpin>(rd: &mut R) -> Value {
+        loop {
+            let (op, p) = tokio::time::timeout(Duration::from_secs(10), wsio::ws_recv(rd, Some(false))).await.expect("trunk answers").expect("a frame");
+            if op == OP_BIN {
+                let (kind, _, body) = proto::unmux(&p).expect("mux frame");
+                assert_eq!(kind, proto::CTRL);
+                return proto::parse_ctrl(body).expect("ctrl json");
+            }
+        }
+    }
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        let mut io = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let req = format!(
+            "GET /t/root HTTP/1.1\r\nHost: {addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nX-Ygg-Proto: {}\r\n\r\n",
+            proto::PROTO
+        );
+        io.write_all(req.as_bytes()).await.unwrap();
+        let (head, rest) = wsio::read_head(&mut io).await.unwrap().expect("upgrade answer");
+        assert!(String::from_utf8_lossy(&head).starts_with("HTTP/1.1 101"), "{}", String::from_utf8_lossy(&head));
+        let (mut rd, mut wr) = tokio::io::split(wsio::Prefixed::new(rest, io));
+        let hello = recv(&mut rd).await;
+        let (trunk_id, trunk_nonce) = proto::check_hello(&hello, trunk_key).unwrap();
+        let auth = proto::auth(key, root_id, &trunk_id, &trunk_nonce, &proto::nonce());
+        assert!(auth.get("has_voice").is_none(), "an old root's auth: {auth}");
+        wsio::ws_send(&mut wr, OP_BIN, &proto::ctrl(&auth), true).await.unwrap();
+        recv(&mut rd).await
+    })
+}
+
+#[test]
+fn a_root_that_does_not_report_has_voice_keeps_what_it_enrolled_with() {
+    // Roots older than the `has_voice` auth field never send it: the trunk keeps what the enrollment said
+    // (true stays true, false stays false) — an absent field is not "no voice".
+    let t = trunk();
+    let admin = t.token("dev_admin", "admin");
+    for (host, enrolled) in [("old-voice-box", true), ("old-text-box", false)] {
+        let a = installer();
+        let mut body = enroll_body(&a, host, true);
+        body["has_voice"] = json!(enrolled);
+        let (_, start) = t.call("POST", "/t/roots/enroll", Some(&body), None, false);
+        let (eid, secret) = (start["id"].as_str().unwrap().to_string(), start["poll_secret"].as_str().unwrap().to_string());
+        assert_eq!(t.call("POST", &format!("/t/roots/enroll/{eid}/approve"), Some(&json!({ "name": host })), Some(&admin), true).0, 200);
+        let (_, result) = t.call("POST", &format!("/t/roots/enroll/{eid}/poll"), Some(&json!({ "secret": secret })), None, false);
+        let id = result["root_id"].as_str().unwrap();
+        let has_voice = || {
+            let (_, all) = t.call("GET", "/t/roots", None, Some(&admin), false);
+            let (_, me) = t.call("GET", "/t/me/roots", None, Some(&admin), false);
+            let pick = |v: &Value| v.as_array().unwrap().iter().find(|r| r["id"] == id).map(|r| r["has_voice"].clone());
+            (pick(&all), pick(&me))
+        };
+        assert_eq!(has_voice(), (Some(json!(enrolled)), Some(json!(enrolled))), "{host} as enrolled");
+        let welcome = old_root_handshake(t.addr, result["trunk"]["trunk_key"].as_str().unwrap(), id, &a.root_key);
+        assert_eq!(welcome["t"], "welcome", "{welcome}");
+        assert_eq!(welcome["root"]["has_voice"], json!(enrolled), "{host}: the welcome's own copy");
+        assert_eq!(has_voice(), (Some(json!(enrolled)), Some(json!(enrolled))), "{host}: an old root's link leaves has_voice as enrolled");
+    }
+    let _ = std::fs::remove_dir_all(&t.dir);
+}
