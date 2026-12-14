@@ -145,11 +145,16 @@ def wg():
 
 
 def root_key():
+    # as the real `bifrost-net root-key FILE` (trunk/src/main.rs): FILE made once (0600), the public half
+    # PRINTED, no FILE.pub (12-14: the stub wrote one, the real binary never did — G4.4 hid the bug)
     f = sys.argv[2]
-    with open(os.open(f, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as fh:
-        fh.write(base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip("=") + "\n")
-    with open(f + ".pub", "w") as fh:
-        fh.write(base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip("=") + "\n")
+    if not os.path.exists(f):
+        with open(os.open(f, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as fh:
+            fh.write(base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip("=") + "\n")
+    seed = open(f).read().strip().encode()
+    import hashlib
+    pub = base64.urlsafe_b64encode(hashlib.sha256(seed).digest()).decode().rstrip("=")
+    print(f'public_key = "{pub}"\nkid = "k_stub"')
 
 
 def main():

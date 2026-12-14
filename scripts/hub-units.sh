@@ -820,9 +820,11 @@ switch_v1_prepare() {
   gate "$(rel_commit "$id")"
   umask 077
   mkdir -p "$CONF/v1" && chmod 700 "$CONF/v1"
-  # omarchy's v1 root key (spec §11 step 2): made once, kept (bifrost-net root-key FILE → FILE + FILE.pub, like wg-key)
-  if [ ! -s "$CONF/v1/root.key" ]; then "$rel/bin/trunk" root-key "$CONF/v1/root.key" >/dev/null || die "bifrost-net root-key failed"; fi
-  chmod 600 "$CONF/v1/root.key"
+  # omarchy's v1 root key (spec §11 step 2): made once, kept. bifrost-net root-key FILE makes FILE if missing and
+  # PRINTS the public half (no FILE.pub, unlike wg-key): written here, every run, from the key itself
+  "$rel/bin/trunk" root-key "$CONF/v1/root.key" | sed -n 's/^public_key = "\([A-Za-z0-9_-]*\)"$/\1/p' >"$CONF/v1/root.key.pub.new" &&
+    [ -s "$CONF/v1/root.key.pub.new" ] && mv "$CONF/v1/root.key.pub.new" "$CONF/v1/root.key.pub" || die "bifrost-net root-key failed"
+  chmod 600 "$CONF/v1/root.key" "$CONF/v1/root.key.pub"
   if [ -z "$url" ]; then
     echo "-- omarchy's v1 root key: $CONF/v1/root.key (nothing rendered, nothing live changed)"
     import_line
