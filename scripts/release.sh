@@ -189,7 +189,7 @@ if [ $BUILD = 1 ]; then
     printf 'YGG_BUILD_ID=dev\nYGG_BUILD_DESCRIBE=%s\n' "$DESCRIBE" >"$CACHE/build-env"
   fi
 else
-  [ -d "$SRC" ] && [ -x "$CACHE/target-bullseye/root/release/yggdrasil" ] && [ -d "$CACHE/app/standalone" ] || die "--no-build: nothing built yet"
+  [ -d "$SRC" ] && [ -x "$CACHE/target-bullseye/root/release/yggdrasil" ] && [ -x "$CACHE/target-bullseye/trunk/release/trunk" ] && [ -x "$CACHE/target-bullseye/trunk-root/release/trunk" ] && [ -d "$CACHE/app/standalone" ] || die "--no-build: nothing built yet"
   DESCRIBE=$(cat "$CACHE/describe"); EPOCH=$(cat "$CACHE/epoch")
   say "--no-build: the last build ($DESCRIBE); scripts and docs from the working tree"
 fi
@@ -200,6 +200,11 @@ if [ $BUILD = 1 ]; then
   say "rust: yggdrasil, bifrost-net (full), bifrost-net (root build) — docker rust:1-bullseye (glibc 2.31)"
   printf 'FROM rust:1-bullseye\nRUN apt-get update -qq && apt-get install -y -qq --no-install-recommends libopus-dev pkg-config >/dev/null && rm -rf /var/lib/apt/lists/*\n' |
     docker build -q -t ygg-release-build:bullseye - >/dev/null
+  # Remove previously staged release binaries before compiling so a binary rename or partial build
+  # can never silently package a stale binary from an earlier release (12-13: v1.1.9 packed v1.1.8).
+  rm -f "$CACHE/target-bullseye/root/release/yggdrasil" \
+        "$CACHE/target-bullseye/trunk/release/trunk" "$CACHE/target-bullseye/trunk/release/bifrost-net" \
+        "$CACHE/target-bullseye/trunk-root/release/trunk" "$CACHE/target-bullseye/trunk-root/release/bifrost-net"
   docker run --rm -v "$SRC:/src" -v "$CACHE/cargo:/usr/local/cargo/registry" -v "$CACHE/target-bullseye:/target" \
     --env-file "$CACHE/build-env" ygg-release-build:bullseye bash -c "
       set -e; rc=0
@@ -241,7 +246,7 @@ if [ -n "$MAC_HOST" ] && { [ $BUILD = 1 ] || [ "$(cat "$MAC/commit" 2>/dev/null)
     sw_vers -productVersion >\$B/macos-version; rustc --version >\$B/rustc-version" || die "the macOS build failed on $MAC_HOST"
   mkdir -p "$MAC"
   scp -q -o BatchMode=yes "$MAC_HOST:$MREM/target/root/release/yggdrasil" "$MAC/yggdrasil" &&
-    scp -q -o BatchMode=yes "$MAC_HOST:$MREM/target/trunk-root/release/bifrost-net" "$MAC/bifrost-net-root" &&
+    scp -q -o BatchMode=yes "$MAC_HOST:$MREM/target/trunk-root/release/trunk" "$MAC/bifrost-net-root" &&
     scp -q -o BatchMode=yes "$MAC_HOST:$MREM/macos-version" "$MAC_HOST:$MREM/rustc-version" "$MAC/" || die "could not pull the macOS binaries back"
   for b in yggdrasil bifrost-net-root; do
     case $(file -b "$MAC/$b") in   # "Mach-O 64-bit executable arm64" (macOS) · "Mach-O 64-bit arm64 executable, …" (Linux)
@@ -294,8 +299,8 @@ say "stage $STAGE"
 rm -rf "$STAGE"; mkdir -p "$STAGE"/{bin,branch,edge,root/install,trunk/install,trunk/deploy,trunk/scripts}
 T=$CACHE/target-bullseye
 install -m 755 "$T/root/release/yggdrasil" "$STAGE/bin/yggdrasil"
-install -m 755 "$T/trunk/release/bifrost-net" "$STAGE/bin/bifrost-net"
-install -m 755 "$T/trunk-root/release/bifrost-net" "$STAGE/bin/bifrost-net-root"
+install -m 755 "$T/trunk/release/trunk" "$STAGE/bin/bifrost-net"
+install -m 755 "$T/trunk-root/release/trunk" "$STAGE/bin/bifrost-net-root"
 tar -xJf "$CACHE/dl/$NTAR" -C "$TMPDIR" "node-$NODE_VERSION-linux-x64/bin/node" "node-$NODE_VERSION-linux-x64/LICENSE"
 install -m 755 "$TMPDIR/node-$NODE_VERSION-linux-x64/bin/node" "$STAGE/bin/node"
 install -m 644 "$TMPDIR/node-$NODE_VERSION-linux-x64/LICENSE" "$STAGE/bin/node.LICENSE"
@@ -398,6 +403,9 @@ if [ -x "$ROOT/scripts/build-win.sh" ]; then
 else
   warn "no Windows installer in this release (scripts/build-win.sh is missing)"
 fi
+# the gate that would have caught v1.1.9 (12-12: it packaged v1.1.8's trunk binary from a stale cache): a real release's trunk
+# binaries must differ from the previous release's while the trunk's sources changed (scripts/release-gate.sh)
+if [ $TEST = 0 ]; then "$ROOT/scripts/release-gate.sh" binaries "$VERSION" "$OUT" || die "the trunk binary gate refused v$VERSION (above): nothing is signed"; fi
 (cd "$OUT" && sha256sum -- * | LC_ALL=C sort -k2 >SHA256SUMS)
 sign "$OUT/SHA256SUMS"   # → SHA256SUMS.sig
 VERIFY_SIGNERS=$ROOT/allowed_signers
@@ -428,6 +436,9 @@ cat <<EOF
     1. walk these very files:  sim/onboarding-walk.sh --dist dist/$VERSION        (writes dist/$VERSION/walk-result.json)
     2. publish:                scripts/publish.sh $VERSION --dry-run, then scripts/publish.sh $VERSION
                                (refuses without a green walk; draft → downloaded back and checked → Latest)
+    3. upgrade the door's trunk (ljoolq), then prove the promised change is what the owner SEES — the release is not done before:
+                               scripts/release-gate.sh door --url https://ljoolq.veraldar.org/login --absent '<what was removed>' --present '<what stays>'
+                               (no flags: the passkey must be gone and the sign-in page still there)
 $( [ "$VERSION" = 0.9.1 ] && printf '  Notes:   add the line: %s' "$NOTE")
   Check one:  ssh-keygen -Y verify -f allowed_signers -I release@yggdrasil -n yggdrasil-release \\
                 -s SHA256SUMS.sig < SHA256SUMS && sha256sum -c SHA256SUMS
