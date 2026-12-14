@@ -8,7 +8,7 @@
 #
 #   scripts/v1-ladder.sh [spec...]          (BIFROST_NET_BIN overrides the trunk/bridge binary)
 #
-# Needs: branch built (npm run build), trunk/target/release/bifrost-net, root/target/release/yggdrasil,
+# Needs: branch built (npm run build), trunk/target/release/trunk, root/target/release/yggdrasil,
 # playwright's chromium. State + logs: V1_STATE (default: mktemp under $TMPDIR or ~/.cache/trunk-v1/tmp/ladder).
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -16,7 +16,7 @@ if [ -z "${V1_NETNS:-}" ]; then
   exec unshare -rn env V1_NETNS=1 "$0" "$@"
 fi
 
-BIN=${BIFROST_NET_BIN:-$ROOT/trunk/target/release/bifrost-net}
+BIN=${BIFROST_NET_BIN:-$ROOT/trunk/target/release/trunk}
 YGG_BIN=${YGG_BIN:-$ROOT/root/target/release/yggdrasil}
 B=$ROOT/branch
 [ -x "$BIN" ] || { echo "build the trunk first: (cd trunk && cargo build --release), or set BIFROST_NET_BIN"; exit 2; }

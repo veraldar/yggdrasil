@@ -10,8 +10,8 @@ if [ -z "${TRUNK_E2E_V1_NS:-}" ]; then
     env TRUNK_E2E_V1_NS=1 "$0" "$@"
 fi
 
-BIN=${BIFROST_NET_BIN:-$ROOT/trunk/target/release/bifrost-net}
-ROOT_BIN=${ROOT_NET_BIN:-$ROOT/trunk/target/root/release/bifrost-net}
+BIN=${BIFROST_NET_BIN:-$ROOT/trunk/target/release/trunk}
+ROOT_BIN=${ROOT_NET_BIN:-$ROOT/trunk/target/root/release/trunk}
 YGG_BIN=${YGG_BIN:-$ROOT/root/target/release/yggdrasil}
 B=${APP_DIR:-$ROOT/branch}
 [ -x "$BIN" ] || { echo "build the trunk first: (cd trunk && cargo build --release)"; exit 2; }

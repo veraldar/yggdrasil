@@ -57,7 +57,7 @@ from its own client address (X-Forwarded-For). Nothing live is touched.
             unclaim); then a password claim again, and the console's unclaim in a lockdown.
             claim-link --qr: its terminal QR decodes (zbarimg) to the printed link
 
-    sim/trunk-v1-auth.py [--bin trunk/target/release/bifrost-net] [--keep] [--v11-only]
+    sim/trunk-v1-auth.py [--bin trunk/target/release/trunk] [--keep] [--v11-only]
 
 Exit 0 = every check passed. Prints PASS/FAIL per check and a summary line.
 """

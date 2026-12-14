@@ -436,7 +436,9 @@ fn passkey_endpoints_and_shell_assets_are_absent_on_release_line() {
     });
     let js = crate::v1::shell::asset("shell.js");
     let js_s = std::str::from_utf8(&js.body).unwrap();
-    assert!(!js_s.contains("/t/auth/passkey/begin"), "shell.js must not ship passkey endpoint calls");
+    for gone in ["/t/auth/passkey/", "/t/claim/passkey/", "/t/account/passkeys/", "navigator.credentials", "PublicKeyCredential"] {
+        assert!(!js_s.contains(gone), "shell.js must not ship passkey/WebAuthn code ({gone})");
+    }
     let rel_sh = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/release.sh")).unwrap();
     assert!(
         rel_sh.contains("install -m 755 \"$T/trunk/release/trunk\" \"$STAGE/bin/bifrost-net\"")
@@ -445,5 +447,26 @@ fn passkey_endpoints_and_shell_assets_are_absent_on_release_line() {
             && !rel_sh.contains("$T/trunk-root/release/bifrost-net"),
         "scripts/release.sh must stage the compiled `trunk` binary, never a stale cached `bifrost-net`"
     );
+    // the same trap in the gates: since 1d705a42 cargo makes `trunk`, so a sim or ladder defaulting to
+    // target/release/bifrost-net tests whatever old build sits there (tree-next's held an 11-16 one)
+    let repo = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
+    let mut stack = vec![std::path::PathBuf::from(format!("{repo}/sim")), std::path::PathBuf::from(format!("{repo}/scripts"))];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                if !p.ends_with("node_modules") { stack.push(p); }
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&p) else { continue };
+            for stale in ["target/release/bifrost-net", "target/root/release/bifrost-net"] {
+                assert!(
+                    !text.contains(stale) || p.ends_with("release.sh"),
+                    "{} still points at the pre-rename cargo output {stale} (cargo makes `trunk`)",
+                    p.display()
+                );
+            }
+        }
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }

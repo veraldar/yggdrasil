@@ -32,7 +32,7 @@ for d in "$HOME/.local/bin" "$HOME/.local/share/mise/installs/node/latest/bin" "
   [ -d "$d" ] && PATH="$d:$PATH"
 done
 export PATH
-BIN=${BIFROST_NET_BIN:-$ROOT/trunk/target/release/bifrost-net}
+BIN=${BIFROST_NET_BIN:-$ROOT/trunk/target/release/trunk}
 YGG_BIN=${YGG_BIN:-$ROOT/root/target/release/yggdrasil}
 B=${APP_DIR:-$ROOT/branch}
 [ -x "$BIN" ] || { echo "build the trunk first: (cd trunk && cargo build --release)"; exit 2; }
