@@ -11123,6 +11123,42 @@ mod fallback_tests {
         let _ = std::fs::remove_dir_all(&sdir);
     }
 
+    /// Owner rule 12-14 (glm-week audit D2): no GLM behind any Claude-led role. The roles' chains as
+    /// the live overlay carries them after the 12-14 clean-up — the Antigravity entry only — walk
+    /// from an Antigravity session to neon, then back to the role's own Claude default: the tail is
+    /// Claude, never a root target. (The 12-12 live file had `root/glm-5.3[-flash]-think-high` as
+    /// the last entry of architect/build/fix/integrator/lead/review, so a Claude gap walked to glm.)
+    #[test]
+    fn every_claude_role_chain_ends_on_claude_never_on_glm() {
+        let (dir, ps) = agents(
+            "noglm",
+            r#"{"agent":{
+                "architect":{"harness":"claude","model":"opus-think-high","fallback":["agy/gemini-4-neon-high"]},
+                "build":{"harness":"claude","model":"sonnet-think-high","fallback":["agy/gemini-4-neon-medium"]},
+                "fix":{"harness":"claude","model":"sonnet-think-high","fallback":["agy/gemini-4-neon-high"]},
+                "integrator":{"harness":"claude","model":"sonnet-think-high","fallback":["agy/gemini-4-neon-high"]},
+                "lead":{"harness":"claude","model":"opus-think-high","fallback":["agy/gemini-4-neon-high"]},
+                "review":{"harness":"claude","model":"opus-think-high","fallback":["agy/gemini-4-neon-high"]}
+            }}"#,
+        );
+        let (st, sdir) = fb_app("http://127.0.0.1:1".into(), ps, vec!["glm-5.3-flash".into(), "glm-5.3".into()]);
+        let (claude, agy) = (Some(harness::Kind::Claude), Some(harness::Kind::Antigravity));
+        for role in ["architect", "build", "fix", "integrator", "lead", "review"] {
+            let prof = st.config.profiles.read().unwrap().get(role).cloned().unwrap();
+            assert!(prof.fallback_chain.iter().all(|e| e.show().starts_with("antigravity/")), "{role}: stored chain {:?}", prof.fallback_chain);
+            // Claude out: the one allowed fallback is neon
+            let from_claude = t(claude, "claude-opus-5-5");
+            let c = effective_chain(&st, &prof, &from_claude);
+            assert!(c.iter().all(|x| x.engine == agy), "{role}: from claude {c:?}");
+            // a session on Antigravity walks on: neon, then the role's own Claude default — a Claude tail
+            let c = effective_chain(&st, &prof, &t(agy, "gemini-4-neon-high"));
+            assert_eq!(c.last().map(|x| x.engine), Some(claude), "{role}: the tail is Claude: {c:?}");
+            assert!(c.iter().all(|x| x.engine.is_some()), "{role}: no root/glm target anywhere: {c:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&sdir);
+    }
+
     #[test]
     fn claude_sessions_run_opus_fall_back_to_neon_and_never_to_glm() {
         let (dir, ps) = agents(
@@ -11641,12 +11677,13 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         assert!(last.contains("--model claude-opus-5-5"), "claude ran with the pinned model: {last}");
         clear_usage(&st);
 
-        // 2b'. not only claude: an agy role whose chain names the root (owner 12-12 lifted the
-        //     bar for explicit chains) walks onto the root when Antigravity is out
+        // 2b'. an agy role whose file chain names the root (owner 12-14: no glm behind a role): the
+        //     entry is dropped on load, so when Antigravity is out the turn stops — the root
+        //     never serves it
+        let seen_before = seen_models.lock().unwrap().len();
         let (res, _) = run_one(st.clone(), "Agy role", "agyrole", None, "AGY_QUOTA please").await;
-        let msg = res.expect("the chain's root entry serves");
-        assert_eq!(message_text(&msg), "SERVED-BY-ROOT:glm-5.3", "{msg:?}");
-        assert_eq!(seen_models.lock().unwrap().last(), Some(&"glm-5.3".to_string()));
+        assert!(res.is_err(), "an agy role never walks onto the root: {res:?}");
+        assert_eq!(seen_models.lock().unwrap().len(), seen_before, "the root was never called");
         clear_usage(&st);
 
         // 2d. owner 12-12 lifted the root bar: a stale root/glm session of a non-coordinator role
@@ -12204,10 +12241,14 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         let r = put_agent(State(st.clone()), Path("lead".into()), Json(json!({ "fallback": ["agy/gemini-3.8-flash", "agy/gemini-4-neon-high"] }))).await;
         assert_eq!(r.status(), StatusCode::OK);
         assert_eq!(body(r).await["fallback"], json!(["antigravity/gemini-3.8-flash", "antigravity/gemini-4-neon-high"]));
-        // owner 12-12 lifted the root bar: a root entry saves (any role); a family mix still fails
-        let ok_root = put_agent(State(st.clone()), Path("lead".into()), Json(json!({ "fallback": ["root/glm-5.3", "agy/gemini-4-neon-high"] }))).await;
-        assert_eq!(ok_root.status(), StatusCode::OK);
-        assert_eq!(body(ok_root).await["fallback"], json!(["root/glm-5.3", "antigravity/gemini-4-neon-high"]));
+        // owner 12-14: a root entry is refused for every role but the coordinator (no glm behind a
+        // role) and nothing is saved; a family mix still fails
+        let no_root = put_agent(State(st.clone()), Path("lead".into()), Json(json!({ "fallback": ["root/glm-5.3", "agy/gemini-4-neon-high"] }))).await;
+        assert_eq!(no_root.status(), StatusCode::BAD_REQUEST);
+        let e = body(no_root).await;
+        assert!(e.to_string().contains("engine policy: ") && e.to_string().contains("names the root"), "{e}");
+        let still = body(get_agent(State(st.clone()), Path("lead".into())).await).await;
+        assert_eq!(still["fallback"], json!(["antigravity/gemini-3.8-flash", "antigravity/gemini-4-neon-high"]), "a refused save changes nothing");
         for (bad, why) in [
             (json!(["claude/opus-think-high"]), "crosses engine families"),
             (json!(["claude/sonnet"]), "crosses engine families"),
