@@ -22,7 +22,6 @@ import { HomeBand, HomeHead } from '@/components/app/home-parts';
 import { LineIcon } from '@/components/line-icon';
 import { MainBar, type MainBarRow } from '@/components/main-bar';
 import { HOME_ROOT_KEY, type Tree } from '@/components/roots-sheet';
-import { ROOTS_PATH } from '@/lib/home-path';
 import { YggRoots } from '@/components/ygg';
 import { engineWord, roleOf, sessionTag } from '@/lib/agents';
 import { countUnseen, forRoot, seenInit } from '@/lib/artifact-read';
@@ -666,7 +665,6 @@ function RootHome({ rootId }: { rootId: string }) {
           behind={tree?.roots.filter((r) => r.behind).length ?? 0}
           loading={loading}
           gone={!!tree && !reachable}
-          onRoots={() => router.push(ROOTS_PATH)}
           onRefresh={refresh}
         />
         <HomeBand

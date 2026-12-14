@@ -810,7 +810,6 @@ export default function SessionsPage() {
           joins={pendingJoins}
           behind={rootsBehind}
           loading={loading}
-          onRoots={() => router.push(ROOTS_PATH)}
           onRefresh={load}
         />
         <HomeBand

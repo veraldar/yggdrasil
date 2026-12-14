@@ -10,6 +10,7 @@
 import Link from 'next/link';
 import { LineIcon } from '@/components/line-icon';
 import { BAND_VIEWBOX, YggTree } from '@/components/ygg';
+import { ROOTS_PATH } from '@/lib/home-path-of';
 
 /** The artifacts key (home header, MAIN's session header): the runestone and the unseen count */
 export function ArtifactsKey({ href, unseen }: { href: string; unseen: number }) {
@@ -40,7 +41,6 @@ export function HomeHead({
   behind = 0,
   loading,
   gone = false,
-  onRoots,
   onRefresh,
 }: {
   /** what sits top left: BIFROST on the tree's home screen, a computer's name on its own */
@@ -58,7 +58,6 @@ export function HomeHead({
   loading: boolean;
   /** that computer is off: its name greys */
   gone?: boolean;
-  onRoots: () => void;
   onRefresh: () => void;
 }) {
   return (
@@ -73,8 +72,9 @@ export function HomeHead({
         <h1 className="oz-brand truncate uppercase">{title}</h1>
       </Link>
       <div className="flex flex-none items-center gap-1.5">
-        <button
-          onClick={onRoots}
+        {/* a real link: a desktop browser can copy its address and open it in a new tab */}
+        <Link
+          href={ROOTS_PATH}
           aria-label="roots"
           className={`oz-k sm ${joins > 0 ? 'text-[var(--oz-text)]' : ''} ${behind > 0 ? 'mark' : ''}`}
           data-testid="roots-key"
@@ -86,7 +86,7 @@ export function HomeHead({
               {joins}
             </span>
           )}
-        </button>
+        </Link>
         {requestsHref && (
           <Link
             href={requestsHref}

@@ -286,7 +286,7 @@ if (wants('tree')) {
     P.cap('All your computers are one tap away.');
     await sleep(1600);
     await poll(async () => {
-      await phone.getByRole('button', { name: 'roots', exact: true }).tap();
+      await phone.getByRole('link', { name: 'roots', exact: true }).tap();
       return phone.getByTestId('roots-sheet').isVisible();
     }, 20_000, 'the roots sheet never opened', 1500);
     const rows = phone.getByTestId('root-row');
