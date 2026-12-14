@@ -61,6 +61,10 @@ if [ -n "$OLD_BIN" ]; then
   HOME_PEERS="$HOME_PEERS,old=http://127.0.0.1:$OLDP"
   ROOTS_JSON='["lab","old"]'
 fi
+# home and lab: build already set on the root (an owner's choice, kept in their agents files). The claude stub
+# above makes Claude Code an installed engine here (test c taps it), and since 12-02 a FRESH root with
+# Claude Code installed starts build on it (FRESH_ROLE_ENGINES) — test c needs both roots to start on the root
+for n in home lab; do printf '{"agent":{"build":{"harness":"root"}}}\n' >"$STATE/$n/agents.json"; done
 brain "$YGG_BIN" home "$HOMEP" "$HOME_PEERS"
 brain "$YGG_BIN" lab "$LABP" "home=http://127.0.0.1:$HOMEP" YGG_ROOT_MAIN=1 YGG_HOME_ROOT=home
 [ -z "$OLD_BIN" ] || brain "$OLD_BIN" old "$OLDP" "home=http://127.0.0.1:$HOMEP" YGG_ROOT_MAIN=1 YGG_HOME_ROOT=home
