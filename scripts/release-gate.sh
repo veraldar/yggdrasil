@@ -5,13 +5,19 @@
 #
 #   scripts/release-gate.sh binaries VERSION DISTDIR
 #       the trunk binaries about to be signed (bifrost-net-VERSION-linux-x86_64, bifrost-net-root-VERSION-…) must
-#       differ from the previous release's — by sha256, against that release's SHA256SUMS. Refused when they are the
-#       same bytes while the trunk's sources changed since the previous tag (trunk/, frontend/trunk/, root/install/root.sh).
-#       Run by release.sh before it signs and again by publish.sh before it uploads.
+#       differ from the previous release's — by sha256, against that release's SHA256SUMS. The FULL build (bifrost-net)
+#       is refused when it is the same bytes while what is compiled into it changed since the previous tag: trunk/src,
+#       trunk/Cargo.{toml,lock}, frontend/trunk/, root/install/root.sh (embedded), test-only files left out.
+#       The ROOT build (bifrost-net-root) has no v1 server, no shell assets, no root.sh: a trunk-only change leaves it
+#       byte-identical (rebuilds are reproducible), so an identical root build passes when the full build is fresh;
+#       both come out of the one release.sh build, which deletes its old outputs first.
+#       Run by release.sh before it signs and again by publish.sh before it uploads (YGG_GATE_REF = the commit whose
+#       sources are compared, default HEAD; publish.sh passes the release tag).
 #         previous release: the highest plain vX.Y.Z tag below VERSION; its SHA256SUMS comes from
 #         YGG_PREV_SUMS, else DIST/<prev>/SHA256SUMS, else github.com/<repo>/releases/download/<tag>/SHA256SUMS.
 #         It is never skipped silently: no previous sums → refused (YGG_GATE_NO_PREV=1 on purpose, for a first release).
-#         YGG_ALLOW_SAME_TRUNK=1 = "yes, the same binary, on purpose" (printed).
+#         YGG_ALLOW_SAME_TRUNK=1 = "yes, the same full binary, on purpose" (printed) — e.g. a change only inside an
+#         inline #[cfg(test)] module, which the path filter cannot see.
 #
 #   scripts/release-gate.sh door [--url URL] [--absent REGEX]… [--present REGEX]… [--render] [--insecure-local]
 #       the owner's door, as the owner sees it: GET URL (default https://ljoolq.veraldar.org/login), HTML comments
@@ -52,24 +58,37 @@ cmd_binaries() {
   fi
   [ -s "$sums" ] || fail "previous release sums $sums is empty"
   say "trunk binary vs v$prev (sha256, previous release's SHA256SUMS)"
-  local changed=0 n new old
-  # have the trunk's own sources changed since the previous tag?
+  local ref=${YGG_GATE_REF:-HEAD} changed=0 n new old full_fresh=0 files
+  git -C "$ROOT" rev-parse -q --verify "$ref^{commit}" >/dev/null || { rm -f "$tmp"; fail "YGG_GATE_REF $ref is no commit"; }
+  # what is compiled into the full trunk binary, changed since the previous tag? (test-only files do not count)
   if git -C "$ROOT" rev-parse -q --verify "refs/tags/v$prev^{commit}" >/dev/null; then
-    git -C "$ROOT" diff --quiet "v$prev" HEAD -- trunk frontend/trunk root/install/root.sh || changed=1
+    files=$(git -C "$ROOT" diff --name-only "v$prev" "$ref" -- trunk/src trunk/Cargo.toml trunk/Cargo.lock frontend/trunk root/install/root.sh |
+      grep -Ev '(^|/)tests?(_[A-Za-z0-9_]*)?\.rs$|(^|/)tests/' || true)
+    [ -z "$files" ] || changed=1
   else changed=1; fi
   for n in bifrost-net bifrost-net-root; do
-    [ -f "$dist/$n-$version-linux-x86_64" ] || fail "$dist has no $n-$version-linux-x86_64"
-    new=$(sha256sum <"$dist/$n-$version-linux-x86_64" | cut -c1-64)
-    old=$(awk -v f="$n-$prev-linux-x86_64" '$2==f || $2=="*"f {print $1}' "$sums")
-    [ -n "$old" ] || fail "v$prev's SHA256SUMS has no line for $n-$prev-linux-x86_64"
-    if [ "$new" = "$old" ]; then
-      if [ "${YGG_ALLOW_SAME_TRUNK:-0}" = 1 ]; then warn "$n is byte-identical to v$prev (${new:0:12}) — allowed by YGG_ALLOW_SAME_TRUNK=1"
-      elif [ $changed = 1 ]; then
-        rm -f "$tmp"
-        fail "$n-$version is byte-identical to v$prev's ($new) but the trunk sources changed since v$prev — a stale build is being packaged (v1.1.9 did exactly this). Rebuild; YGG_ALLOW_SAME_TRUNK=1 only if it is meant."
-      else ok "$n identical to v$prev (${new:0:12}) and trunk/, frontend/trunk/, root.sh unchanged since v$prev"; fi
-    else ok "$n ${new:0:12} differs from v$prev's ${old:0:12}"; fi
+    [ -f "$dist/$n-$version-linux-x86_64" ] || { rm -f "$tmp"; fail "$dist has no $n-$version-linux-x86_64"; }
+    [ -n "$(awk -v f="$n-$prev-linux-x86_64" '$2==f || $2=="*"f' "$sums")" ] || { rm -f "$tmp"; fail "v$prev's SHA256SUMS has no line for $n-$prev-linux-x86_64"; }
   done
+  # the full build: every trunk source is in it
+  n=bifrost-net
+  new=$(sha256sum <"$dist/$n-$version-linux-x86_64" | cut -c1-64)
+  old=$(awk -v f="$n-$prev-linux-x86_64" '$2==f || $2=="*"f {print $1}' "$sums")
+  if [ "$new" != "$old" ]; then full_fresh=1; ok "$n ${new:0:12} differs from v$prev's ${old:0:12}"
+  elif [ "${YGG_ALLOW_SAME_TRUNK:-0}" = 1 ]; then warn "$n is byte-identical to v$prev (${new:0:12}) — allowed by YGG_ALLOW_SAME_TRUNK=1"
+  elif [ $changed = 1 ]; then
+    rm -f "$tmp"
+    fail "$n-$version is byte-identical to v$prev's ($new) but what is compiled into it changed since v$prev:
+$(printf '%s\n' "$files" | head -8 | sed 's/^/        /')
+    a stale build is being packaged (v1.1.9 did exactly this). Rebuild; YGG_ALLOW_SAME_TRUNK=1 only if it is meant."
+  else ok "$n identical to v$prev (${new:0:12}): nothing compiled into it changed since v$prev"; fi
+  # the root build: identical is normal for a trunk-only change, as long as the full build of the same run is fresh
+  n=bifrost-net-root
+  new=$(sha256sum <"$dist/$n-$version-linux-x86_64" | cut -c1-64)
+  old=$(awk -v f="$n-$prev-linux-x86_64" '$2==f || $2=="*"f {print $1}' "$sums")
+  if [ "$new" != "$old" ]; then ok "$n ${new:0:12} differs from v$prev's ${old:0:12}"
+  elif [ $full_fresh = 1 ]; then ok "$n identical to v$prev (${new:0:12}) — the change is trunk-only (the root build has no v1 server, shell or root.sh); the full build is fresh"
+  else ok "$n identical to v$prev (${new:0:12}), like the full build"; fi
   rm -f "$tmp"
 }
 
