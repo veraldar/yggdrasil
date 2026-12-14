@@ -6,7 +6,7 @@ A throwaway `bifrost-net trunk` (loopback, SHIPPED timers: no TRUNK_TEST_FAST), 
 (`trunk-ctl claim-link`), the first aged the way the onboarding walk ages it (its expiry moved into the past in
 trunk.db — the real expiry check runs), then Chromium as a Pixel 7 opens each link (claim-dead-link.cjs).
 
-    sim/trunk-v1/claim-dead-link.py [--bin trunk/target/release/bifrost-net] [--node-path DIR]
+    sim/trunk-v1/claim-dead-link.py [--bin trunk/target/release/trunk] [--node-path DIR]
 Exit 0 = every check passed. Screenshots and the trunk's log stay in the printed directory.
 """
 import argparse, json, os, sqlite3, subprocess, sys, tempfile, time
@@ -21,7 +21,7 @@ FRESH = "sudo trunk-ctl claim-link --qr"
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--bin", default=os.path.join(REPO, "trunk/target/release/bifrost-net"))
+    ap.add_argument("--bin", default=os.path.join(REPO, "trunk/target/release/trunk"))
     ap.add_argument("--node-path", default=os.environ.get("NODE_PATH") or os.path.expanduser("~/Work/tree-next/branch/node_modules"))
     a = ap.parse_args()
     base = os.environ.get("TMPDIR") or os.path.expanduser("~/.cache/trunk-v1/tmp")

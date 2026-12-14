@@ -12,7 +12,7 @@ if [ -z "${COEXIST_NS:-}" ]; then
     env COEXIST_NS=1 "$0" "$@"
 fi
 
-BIN=${BIFROST_NET_BIN:-$ROOT/trunk/target/release/bifrost-net}
+BIN=${BIFROST_NET_BIN:-$ROOT/trunk/target/release/trunk}
 LK_BIN=${LIVEKIT_BIN:-$HOME/.cache/trunk-rtc/livekit-server}
 [ -x "$BIN" ] || { echo "build bifrost-net first: (cd trunk && cargo build --release)"; exit 2; }
 [ -x "$LK_BIN" ] || { echo "no livekit-server at $LK_BIN"; exit 2; }
