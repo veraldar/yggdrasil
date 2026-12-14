@@ -64,6 +64,14 @@ if [ -z "${SIM_UPSTREAM_BASE_URL:-}" ] && [ -f "$ROOT/root/mock/mock_upstream.py
     sleep 0.1
   done
   export SIM_UPSTREAM_BASE_URL="http://127.0.0.1:$MOCK_PORT"
+  # the mock answers on the ROOT engine: a fresh root homes every built-in role on Claude Code where it
+  # finds the engine (since 12-02), and the sandboxed twin (TWIN_HARNESS=0) cannot run it — every
+  # session turn "failed — continues on antigravity" instead of the mock's "pong". Roles homed on root.
+  if [ -z "${SIM_PROFILES:-}" ]; then
+    mkdir -p "$OUT"
+    "$PY" -c 'import json,sys; json.dump({"agent": {r: {"harness": "root", "model": "mock"} for r in ["lead", "build", "fix", "research", "review", "marketer", "integrator"]}}, open(sys.argv[1], "w"))' "$OUT/agents.json"
+    export SIM_PROFILES="$OUT/agents.json"
+  fi
 fi
 
 export TWIN_AUTH="$AUTH" TWIN_FRONT_PORT="$FRONT" TWIN_LIVEKIT=1 TWIN_VOICE_AGENT=1 TWIN_TAP=0 TWIN_HARNESS="${TWIN_HARNESS:-0}"
