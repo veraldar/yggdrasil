@@ -24,12 +24,9 @@ import { queuedItems, queuedSids } from './oc-queue';
 import { runEnded } from './oc-forward';
 import { emitRunDone, emitRunError } from './run-events';
 import { bustCache } from './oc-cache';
+import { STALL_MS, stallLimitMs } from './oc-stall-limit';
 
-/** 10min, not less: opencode emits NO events during a long silent tool call
- *  (verified: `sleep 45` shows quiet growing to ~30s+), so renders/builds
- *  look like stalls. 10min tolerates those; the real 2h hang this guards
- *  against was silent from its first second. Env-tunable for tuning. */
-export const STALL_MS = Number(process.env.OC_STALL_MS) || 10 * 60_000;
+export { STALL_MS };
 const SCAN_MS = 30_000;
 const DIR = path.join(process.cwd(), '.diag');
 // Watchdog-graph start (≈ proxy boot). Runs known only through opencode's
@@ -44,6 +41,8 @@ const bootedAt = Date.now();
 // A NEW stall re-arms: fresh stream evidence (lastEvent) after the abort
 // clears the block.
 const lastStallAbort = new Map<string, number>();
+// sids already noted as exempt from the stall limit (one log line each, not one per scan)
+const exempt = new Set<string>();
 
 // sid → epoch ms of last SSE event. On globalThis: Next 15 gives each route
 // its own module graph, and the messages route reads this as X-Run-Last-Event
@@ -168,6 +167,23 @@ async function stallScan() {
       );
     }
     if (quietFor <= STALL_MS) continue;
+    // past the ordinary limit: is this a run that may wait silently (a session another root
+    // started, held for a quota reset, the proxy of another root's session)? Asked only here,
+    // so a healthy scan costs no extra fetch.
+    const info = (await ocFetch(`/session/${sid}`).catch(() => null)) as Parameters<
+      typeof stallLimitMs
+    >[0];
+    const limit = stallLimitMs(info, now);
+    if (quietFor <= limit) {
+      if (!exempt.has(sid)) {
+        exempt.add(sid);
+        void diag(
+          `${sid} quiet ${Math.round(quietFor / 1000)}s but waits for another root or a quota reset — not a stall (limit ${limit === Infinity ? 'none' : Math.round(limit / 1000) + 's'})`
+        );
+      }
+      continue;
+    }
+    exempt.delete(sid);
     await stallAbort(
       sid,
       Math.round(quietFor / 1000),
