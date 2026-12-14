@@ -1,4 +1,5 @@
 import { type Page, devices, expect, test } from '@playwright/test';
+import { gotoHomeOnDevice } from './home';
 
 /** v1 · BIFROST_AUTH=trunk at the door, in a real browser (spec §5.3/§5.4, contract C3; §13 B10, B11,
  *  D15). Runs against the twin as a v1 root (TWIN_AUTH=trunk sim/acceptance/twin-up.sh) through its
@@ -32,7 +33,11 @@ test.beforeAll(async ({ request }) => {
 const did = (tag: string) => `dev_e2e_${tag}_${Date.now().toString(36)}`;
 const signIn = (page: Page, d: string, lifeS = 900) =>
   page.goto(`/t/test/sign-in?did=${d}&life_s=${lifeS}&next=/`);
-const home = (page: Page) => expect(page.getByRole('button', { name: 'new session', exact: true })).toBeVisible();
+// the device holds `bifrost-door`: `/` forwards it to the roots list (owner 11-26); the home screen is /<name>
+const home = async (page: Page) => {
+  await gotoHomeOnDevice(page);
+  await expect(page.getByRole('button', { name: 'new session', exact: true })).toBeVisible();
+};
 
 test('a stranger gets no app: every page is a 302 to /login, every /api a C3 401', async ({ page, request }) => {
   for (const p of ['/', '/session/main', '/settings', '/agents']) {
@@ -54,7 +59,7 @@ test('a stranger gets no app: every page is a 302 to /login, every /api a C3 401
 
 test('signed in on the trunk → the app, as today (the sessions list from the root)', async ({ page, context }) => {
   await signIn(page, did('in'));
-  await expect(page).toHaveURL(/\/$/);
+  await expect(page).toHaveURL(/\/roots$/); // next=/ → the door → the roots list
   await home(page);
   const jar = await context.cookies();
   const names = jar.map((c) => `${c.name}@${c.path}`).sort();
@@ -88,9 +93,10 @@ test('B10: an expired access token → a single-flight POST /t/auth/refresh, the
   expect(refreshes.every((s) => s === 200)).toBeTruthy();
   expect(refreshes.length).toBeLessThan(denied.length + 1);
   console.log(`expired: ${denied.length} 401s answered by ${refreshes.length} refresh(es)`);
+  const at = new URL(page.url()).pathname; // the home screen, /<name>
   await page.reload();
   await home(page);
-  expect(new URL(page.url()).pathname).toBe('/');
+  expect(new URL(page.url()).pathname).toBe(at);
 });
 
 test('a roam (the phone changes network): 401 region → refresh from the new address → works', async ({ page }) => {

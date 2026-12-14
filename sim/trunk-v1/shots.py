@@ -15,7 +15,7 @@ from trunklib import REPO, Trunk  # noqa: E402
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--bin", default=os.path.join(REPO, "trunk", "target", "release", "bifrost-net"))
+    ap.add_argument("--bin", default=os.path.join(REPO, "trunk", "target", "release", "trunk"))
     ap.add_argument("--out", default=os.path.expanduser("~/.cache/trunk-v1/tmp/idp/shots"))
     a = ap.parse_args()
     base = os.environ.get("TMPDIR") or os.path.expanduser("~/.cache/trunk-v1/tmp/idp")

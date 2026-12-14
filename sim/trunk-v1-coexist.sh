@@ -37,6 +37,9 @@ ip link set d1 up
 { cat /etc/hosts; echo "127.0.0.1 ap.veraldar.org ljoolq.veraldar.org"; } >"$STATE/hosts"
 printf 'hosts: files\n' >"$STATE/nsswitch.conf"
 mount --bind "$STATE/hosts" /etc/hosts
+# the host's nsswitch asks systemd-resolved first and believes its NXDOMAIN, so the bound hosts file would never
+# answer once DNS is reachable (12-14: G3.x "did not answer" = could not resolve ap.tree.test): look in the file first
+sed 's/^hosts:.*/hosts: files dns/' /etc/nsswitch.conf >"$STATE/nsswitch.conf" && mount --bind "$STATE/nsswitch.conf" /etc/nsswitch.conf
 mount --bind "$STATE/nsswitch.conf" /etc/nsswitch.conf
 
 # OPS port range 19100–19199

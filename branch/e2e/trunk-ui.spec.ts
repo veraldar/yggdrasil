@@ -1,4 +1,5 @@
 import { type Locator, type Page, devices, expect, test } from '@playwright/test';
+import { gotoHome } from './home';
 
 /** v1 · the app's trunk-only pieces (spec §5.5; §13 C7, C8, D6, D16), in both door modes on the twin:
  *    TWIN_AUTH=trunk  → PW_BASE_URL = the stand-in trunk front (:19050): the pieces are there
@@ -88,7 +89,7 @@ test('C8: computers waiting to join come from the trunk; Add opens the trunk’s
       ],
     })
   );
-  await page.goto('/');
+  await gotoHome(page); // (`/` forwards a walked device to the roots list)
   await openSheet(page);
   const rows = page.getByTestId('join-row');
   await expect(rows).toHaveCount(2, { timeout: 15_000 });
@@ -122,7 +123,7 @@ test('C7: hold-to-remove revokes the root on the trunk (DELETE /t/roots/<trunk i
       ],
     })
   );
-  await page.goto('/');
+  await gotoHome(page); // (`/` forwards a walked device to the roots list)
   await openSheet(page);
   const lab = page.locator('[data-testid="root-row"][data-root="lab"]');
   await expect(lab).toBeVisible({ timeout: 15_000 });

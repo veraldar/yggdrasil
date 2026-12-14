@@ -127,7 +127,7 @@ test('door: first paint → hold → greeting → language · style · brain →
   expect(box.brain).toMatchObject({ class: 'cloud', provider: 'z.ai' });
   await expect(page.getByTestId('door-brain')).toContainText(box.brain.model);
   await expect(page.getByTestId('door-brain')).toContainText(`at ${box.brain.provider}`);
-  await expect(page.getByTestId('door-brain')).toContainText('set on your computer');
+  await expect(page.getByTestId('door-brain')).toContainText('set on your root');
   await expect(page.getByTestId('door-gloss')).toContainText('the root — your tree’s brain');
   expect(page.url()).toMatch(/#door=v1\.en\.short&at=brain$/);
   await expect(page.getByTestId('door-say')).toContainText('the brain is a cloud service', {

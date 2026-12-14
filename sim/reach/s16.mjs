@@ -45,7 +45,7 @@ import {
   STATE, brain, chromium, devices, env, failed, hydrated, must, pair, phoneFetch, poll, renderSay,
   rowOf, screens, sleep, step, sttOf, textOf, tool, touchDown, wavOf, words,
 } from './rig-lib.mjs';
-import { adminDesk, pairV1 } from './v1-lib.mjs';
+import { adminDesk, gotoHome, pairV1 } from './v1-lib.mjs';
 
 const AP = env('PW_AP_URL');
 const AP_IP = env('PW_AP_IP');
@@ -168,7 +168,8 @@ async function walk(w, P) {
 
   await step(`S16.${x}3`, `[${way}@${ROOT}] Ása taps "${title}" on her list → its page, the mic key on it`, async () => {
     must(s, 'needs S16.2');
-    await phone.goto(`${AP}/`);
+    // `/` forwards a walked phone to the roots list (owner 11-26): the sessions are on the home screen
+    await gotoHome(phone, AP, true);
     const row = rowOf(phone, title);
     await row.first().waitFor({ timeout: 30_000 });
     await row.first().tap();

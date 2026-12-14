@@ -31,7 +31,7 @@ test('history: swipe → opens the past, ← returns, past newest closes', async
   // one turn → 2 messages: [0] the prompt (you), [1] the reply (assistant)
   await page.getByPlaceholder('message…').fill('Reply with exactly: pong');
   await page.getByRole('button', { name: 'send', exact: true }).click();
-  await expect(page.getByText('pong')).toBeVisible({ timeout: 90_000 });
+  await expect(page.getByText('pong', { exact: true })).toBeVisible({ timeout: 90_000 });
 
   // swipe RIGHT on the newest message → the PAST one fills the screen
   await dragX(page, '[data-mi="1"]', 120);
@@ -99,9 +99,17 @@ test('history touch: swipe with drift works through the real touch pipeline', as
 
   await page.goto(`/session/${NAME}?id=${sessionId}`);
   await expect(page.locator('[data-mi="1"]')).toBeVisible();
+  // raw touch events land on the server-rendered message until React has hydrated it: wait for the handlers
+  await page.waitForFunction(
+    () => Object.keys(document.querySelector('[data-mi="1"]')!).some((k) => k.startsWith('__reactProps')),
+    undefined,
+    { timeout: 30_000 }
+  );
 
   // swipe RIGHT on the newest message → the past one opens
-  await swipeTouch(page, cdp, '[data-mi="1"]', 140);
+  // from the message's text: its middle can land on the meta line's "copy" key (12-13, a tap copies the
+  // locator — data-copy-chip), where a swipe rightly never starts
+  await swipeTouch(page, cdp, '[data-mi="1"] p', 140);
   const dialog = page.getByRole('dialog', { name: 'message history' });
   await expect(dialog).toBeVisible();
   await expect(dialog).toContainText('1 / 2');

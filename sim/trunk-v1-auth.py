@@ -88,6 +88,7 @@ class State:
     last_step = 0
     recovery = []
     admin = None  # Client with the admin's cookies
+    passkeys = None  # has_passkeys(), asked once on the unclaimed trunk (only /claim carries the marker)
 
     def code(self):
         c, s = totp_fresh(self.totp, self.last_step)
@@ -165,6 +166,7 @@ def t_surface(t):
     for path in ("/", "/login", "/account"):
         r = c.get(path, headers={"accept": "text/html"})
         check("surface: unclaimed %s → 302 /claim" % path, r.status == 302 and r.headers.get("Location") == "/claim", r)
+    S.passkeys = has_passkeys(t)
     r = c.get("/claim", headers={"accept": "text/html"})
     csp = r.headers.get("Content-Security-Policy")
     check("surface: /claim page with the §8 CSP", r.status == 200 and csp == "default-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'", csp)
@@ -1201,11 +1203,32 @@ def node_checks(label, script, args, last_step):
     return last_step
 
 
+def has_passkeys(t):
+    """False on a build without the passkey line: trunk v1.1.9 (990b5963, owner 12-10/12-12) stripped it —
+    webauthn, the recovery sign-in (`/t/auth/recovery`), the console's `account recover` link and the
+    passkey claim/login UI went to feat/passkey-login, and the claim page keeps its passkey block as a
+    comment marked `PASSKEY (deferred to feat/passkey-login)`. The passkey-only cases are then SKIPped by
+    name (announced, never silent) and run again by themselves on a build that has the line."""
+    c = t.client(xff=ip(69))
+    for path in ("/claim", "/login"):  # (ask while unclaimed: a claimed trunk answers /claim with a redirect)
+        page = c.get(path, headers={"accept": "text/html"}).data
+        if isinstance(page, str) and "<html" in page.lower():
+            return "PASSKEY (deferred to feat/passkey-login)" not in page
+    return True  # no page to judge by: run the cases (a red is louder than a quiet skip)
+
+
+def skip_passkey(what):
+    print("SKIP %s: this trunk build has no passkey line (stripped in v1.1.9, feat/passkey-login)" % what, flush=True)
+
+
 def t_passkeys(t):
     """The browser half of the passkey cases (sim/trunk-v1/passkeys.cjs, Chromium + CDP virtual authenticator)."""
     os.makedirs(SHOTS, exist_ok=True)
-    params = {"email": EMAIL, "password": PASSWORD, "secret": S.totp, "last_step": S.last_step}
-    S.last_step = node_checks("passkeys", "passkeys.cjs", [t.public_url, SHOTS, json.dumps(params)], S.last_step)
+    if S.passkeys if S.passkeys is not None else has_passkeys(t):
+        params = {"email": EMAIL, "password": PASSWORD, "secret": S.totp, "last_step": S.last_step}
+        S.last_step = node_checks("passkeys", "passkeys.cjs", [t.public_url, SHOTS, json.dumps(params)], S.last_step)
+    else:
+        skip_passkey("passkeys.cjs (the browser passkey cases)")
     ok, out = t.ctl("audit", "verify")
     check("passkeys: the audit chain still verifies", ok, out)
 
@@ -1519,6 +1542,7 @@ def t_v11(binp, root, browser=True):
     t = Trunk(binp, os.path.join(d, "trunk"))
     t.start()
     host = t.public_url.split("://", 1)[1]
+    passkeys = has_passkeys(t)
     pk_params = lambda phase, **k: json.dumps(dict({"mode": "v11", "phase": phase, "ctl": t.ctl_prefix}, **k))  # noqa: E731
     try:
         anon = t.client(xff=ip(71))
@@ -1559,13 +1583,19 @@ def t_v11(binp, root, browser=True):
         r = c.post("/t/auth/login", {"email": EMAIL, "password": PASSWORD})
         m = c.post("/t/auth/mfa", {"mfa_ticket": r.j("mfa_ticket"), "recovery": codes[0]})
         check("v11 A: lost authenticator: password + a recovery code (second factor) → signed in, 9 left", m.status == 200 and m.j("recovery_left") == 9, m)
-        r = anon.post("/t/auth/recovery", {"code": codes[1]})
-        check("v11 A: a password account's valid code alone → 401, exactly a wrong code's answer (M2.2)",
-              r.status == 401 and r.data == {"error": "that code is not right", "why": "code"} and "bifrost_device" not in anon.jar, r)
+        if passkeys:
+            r = anon.post("/t/auth/recovery", {"code": codes[1]})
+            check("v11 A: a password account's valid code alone → 401, exactly a wrong code's answer (M2.2)",
+                  r.status == 401 and r.data == {"error": "that code is not right", "why": "code"} and "bifrost_device" not in anon.jar, r)
+        else:
+            skip_passkey("v11 A M2.2 (a code alone at /t/auth/recovery: the route went with the passkey line)")
         s_ = c.signed("POST", "/t/auth/step-up", {"recovery": codes[1]})
         check("v11 A: ... that code still works as a second factor afterwards (M2.2)", s_.status == 200 and s_.j("recovery_left") == 8, s_)
-        r = anon.post("/t/auth/recovery", {"code": codes[2]})
-        check("v11 A: lockdown off, claimed: the recovery route answers 401 for a password account", r.status == 401, r)
+        if passkeys:
+            r = anon.post("/t/auth/recovery", {"code": codes[2]})
+            check("v11 A: lockdown off, claimed: the recovery route answers 401 for a password account", r.status == 401, r)
+        else:
+            skip_passkey("v11 A recovery route")
         # the unclaim's refusals (U1.6) — nothing changes
         ok, q = t.ctl("pair-qr")
         mem = t.client(xff=ip(70))
@@ -1582,7 +1612,9 @@ def t_v11(binp, root, browser=True):
         check("v11 A: a wrong name → 400 confirm (U1.6)", r.status == 400 and r.j("why") == "confirm", r)
         me = mem.signed("GET", "/t/me")
         check("v11 A: after the three refusals: still claimed, the member still signed in (U1.6)", anon.get("/t/state").j("claimed") is True and me.status == 200, me)
-        if browser:
+        if browser and not passkeys:
+            skip_passkey("v11 a-recover (the console's recovery link ends in a new passkey)")
+        elif browser:
             # A's console recovery needs a passkey ceremony
             node_checks("v11", "passkeys.cjs", [t.public_url, SHOTS, pk_params("a-recover", old_code=codes[3])], 0)
         # the web unclaim behind a TOTP step-up
@@ -1612,7 +1644,9 @@ def t_v11(binp, root, browser=True):
         check("v11 A: the claim code file is back, 0600", os.path.exists(f) and (os.stat(f).st_mode & 0o777) == 0o600)
 
         # ---- kinds B (passkey only) and C (both)
-        if browser:
+        if browser and not passkeys:
+            skip_passkey("v11 B/C (passkey-only and both account kinds)")
+        elif browser:
             node_checks("v11", "passkeys.cjs", [t.public_url, SHOTS, pk_params("bc")], 0)
         else:
             print("SKIP v11 B/C: --skip-browser", flush=True)
@@ -1642,15 +1676,18 @@ def t_v11(binp, root, browser=True):
         ok2, tail = t.ctl("audit", "tail", "1")
         last = json.loads(tail) if ok2 and tail else {}
         check("v11 U1.4: after every unclaim the audit chain verifies; the last entry trunk.unclaim {via:console}", ok and last.get("action") == "trunk.unclaim" and last.get("detail", {}).get("via") == "console", (v, tail))
-        ok, rec = t.ctl("account", "recover")
-        check("v11 M3.4: account recover on an unclaimed trunk → exit 1, a clear line", not ok and "not claimed" in rec, rec)
+        if passkeys:
+            ok, rec = t.ctl("account", "recover")
+            check("v11 M3.4: account recover on an unclaimed trunk → exit 1, a clear line", not ok and "not claimed" in rec, rec)
+        else:
+            skip_passkey("v11 M3.4 (trunk-ctl account recover)")
     finally:
         t.stop()
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--bin", default=os.path.join(REPO, "trunk", "target", "release", "bifrost-net"))
+    ap.add_argument("--bin", default=os.path.join(REPO, "trunk", "target", "release", "trunk"))
     ap.add_argument("--keep", action="store_true", help="keep the rig dir")
     ap.add_argument("--skip-browser", action="store_true", help="skip the Chromium passkey cases")
     ap.add_argument("--v11-only", action="store_true", help="run only the v1.1 section (its own trunk)")

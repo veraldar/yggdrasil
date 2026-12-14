@@ -384,6 +384,10 @@ test.describe('same design as the home screen at 360px', () => {
       );
     };
     const homeKeys = await keyBoxes();
+    // the home-only requests key (12-02, home-parts requestsHref): the keys stay right-aligned, so on a
+    // computer's page the roots key takes the slot this key has on the home screen
+    const homeRequests = await page.getByTestId('requests-key').boundingBox();
+    expect(homeRequests, 'the home has its requests key').not.toBeNull();
     const homeBg = await bgOf('main'); // the home screen's, before the roots page replaces it
     await page.getByTestId('roots-key').click();
     const row = page.locator('[data-testid="root-row"][data-root="debian-box"]');
@@ -404,7 +408,11 @@ test.describe('same design as the home screen at 360px', () => {
     expect(await page.evaluate(() => localStorage.getItem('oz-root-themes'))).toBeNull();
     // the home screen's header (its keys in the same boxes), band and chip, its new-session
     // key — and no tab strip (11-24: settings and artifacts are pages, as on home)
-    expect(await keyBoxes()).toEqual(homeKeys);
+    const [rootsHere, artifactsHere, refreshHere] = await keyBoxes();
+    await expect(page.getByTestId('requests-key'), 'no requests key on a computer').toHaveCount(0);
+    expect(rootsHere, 'roots key (the slot of the home-only requests key)').toEqual(homeRequests);
+    expect({ w: rootsHere!.width, h: rootsHere!.height }, 'roots key box').toEqual({ w: homeKeys[0]!.width, h: homeKeys[0]!.height });
+    expect([artifactsHere, refreshHere], 'artifacts and refresh do not move').toEqual([homeKeys[1], homeKeys[2]]);
     await expect(page.getByTestId('home-title')).toHaveText('debian-box');
     await expect(page.getByTestId('root-band')).toBeVisible();
     await expect(page.getByTestId('working-filter')).toHaveText('all quiet');

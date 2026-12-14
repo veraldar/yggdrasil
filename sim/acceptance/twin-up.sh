@@ -34,7 +34,10 @@ if [ "$DO" != down ]; then
   done
 fi
 if [ "$DO" = down ]; then
-  systemctl --user stop rootsim-acc-$RUN-librarian rootsim-acc-$RUN-tap acc-$RUN-livekit acc-$RUN-agent acc-$RUN-app acc-$RUN-trunk rootsim-acc-$RUN rootsim-acc-$RUN-secrets 2>/dev/null || true
+  # one stop per unit: `systemctl stop a b` with a unit that is not loaded (no tap, no trunk in a tailnet
+  # twin) enqueues NOTHING ("Failed to enqueue jobs"), so the old one-line stop left the whole twin
+  # running — port 4250 held for the next rig (G2.4, ladder 12-14)
+  for u in rootsim-acc-$RUN-librarian rootsim-acc-$RUN-tap acc-$RUN-livekit acc-$RUN-agent acc-$RUN-app acc-$RUN-trunk rootsim-acc-$RUN rootsim-acc-$RUN-secrets; do systemctl --user stop "$u" 2>/dev/null || true; done
   for u in rootsim-acc-$RUN-librarian rootsim-acc-$RUN-tap acc-$RUN-livekit acc-$RUN-agent acc-$RUN-app acc-$RUN-trunk rootsim-acc-$RUN rootsim-acc-$RUN-secrets; do systemctl --user reset-failed "$u" 2>/dev/null || true; done
   echo "twin $RUN down"; exit 0
 fi
@@ -138,7 +141,7 @@ if [ "${TWIN_VOICE_AGENT:-0}" = 1 ]; then
 fi
 
 # 3. the app: the worktree's build — tailnet mode (the twin is loopback-only), or trunk mode (v1)
-systemctl --user stop acc-$RUN-app acc-$RUN-trunk 2>/dev/null || true
+for u in acc-$RUN-app acc-$RUN-trunk; do systemctl --user stop "$u" 2>/dev/null || true; done
 systemctl --user reset-failed acc-$RUN-app acc-$RUN-trunk 2>/dev/null || true
 NODE=$(command -v node)
 if [ "$AUTH" = tailnet ]; then

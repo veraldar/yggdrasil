@@ -66,7 +66,7 @@ if [ -z "${SIM_UPSTREAM_BASE_URL:-}" ] && [ -f "$ROOT/root/mock/mock_upstream.py
   export SIM_UPSTREAM_BASE_URL="http://127.0.0.1:$MOCK_PORT"
 fi
 
-export TWIN_AUTH="$AUTH" TWIN_FRONT_PORT="$FRONT" TWIN_LIVEKIT=1 TWIN_VOICE_AGENT=1 TWIN_TAP=0 TWIN_HARNESS="${TWIN_HARNESS:-0}"
+export TWIN_AUTH="$AUTH" TWIN_FRONT_PORT="$FRONT" TWIN_LIVEKIT=1 TWIN_VOICE_AGENT=1 TWIN_TAP=0 TWIN_HARNESS="${TWIN_HARNESS:-1}"  # 1: roles-badges + engines-into-settings need the harness engines installed (a fresh twin holds no live sessions to resume)
 export TWIN_ARTIFACTS_DIR="$ROOT/artifacts" VERIFY_LIVE=0
 export PW_BASE_URL="$BASE" E2E_OC_URL="http://127.0.0.1:4250" TS_BRAIN="http://127.0.0.1:4250" E2E_ARTIFACTS_DIR="$ROOT/artifacts"
 
@@ -77,6 +77,8 @@ OVERALL_RC=0
 
 run_pw() {
   local name=$1; shift
+  [ -z "${VERIFY_ONLY:-}" ] || case " $VERIFY_ONLY " in *" $name "*) ;; *) return 0 ;; esac
+  [ "$name" = tree-first ] && [ -n "${VERIFY_ONLY:-}" ] && return 0
   local jf="$OUT/$name.json"
   local lf="$OUT/$name.log"
   PLAYWRIGHT_JSON_OUTPUT_NAME="$jf" timeout 1800 npx playwright test "$@" --workers=1 --reporter=list,json >"$lf" 2>&1
@@ -101,6 +103,7 @@ PY
 
 cd "$ROOT/branch" || exit 1
 
+if [ -z "${VERIFY_ONLY:-}" ]; then  # VERIFY_ONLY="name name…": pass 2's specs by name only (the gate never sets it)
 echo "== $(date +%T) verify-twin-v1 ($AUTH, livekit=1) — pass 1: fresh door (tree-first)"
 rm -rf "$HOME/.cache/root-sim/acc-$DOOR_RUN"
 TWIN_SEED_MAIN=0 bash "$HERE/twin-up.sh" "$DOOR_RUN" >"$OUT/door-up.log" 2>&1 || {
@@ -108,9 +111,20 @@ TWIN_SEED_MAIN=0 bash "$HERE/twin-up.sh" "$DOOR_RUN" >"$OUT/door-up.log" 2>&1 ||
 }
 run_pw tree-first -c playwright.tree-first.config.ts e2e/tree-first.spec.ts
 bash "$HERE/twin-up.sh" "$DOOR_RUN" down >/dev/null 2>&1 || true
+fi
 
 echo "== $(date +%T) verify-twin-v1 ($AUTH, livekit=1) — pass 2: G2.4 session-page set + v1 specs"
 rm -rf "$HOME/.cache/root-sim/acc-$MAIN_RUN"
+# The mock answers on the ROOT engine: a fresh root homes every built-in role on Claude Code where it finds
+# the engine (since 12-02), and a sandboxed twin cannot run it — every session turn "failed — continues on
+# antigravity" instead of the mock's "pong". Roles are homed on the root (no model: the root's own pick).
+# The file lives inside the twin's root dir: brain-up binds only that writable (the agent editor and
+# PUT /engine/:name save there; outside it a save is a 400).
+if [ -z "${SIM_PROFILES:-}" ] && [ -n "${MOCK_PORT:-}" ]; then
+  mkdir -p "$HOME/.cache/root-sim/acc-$MAIN_RUN"
+  python3 -c 'import json,sys; json.dump({"agent": {r: {"harness": "root"} for r in ["lead", "build", "fix", "research", "review", "marketer", "integrator"]}}, open(sys.argv[1], "w"))' "$HOME/.cache/root-sim/acc-$MAIN_RUN/agents.json"
+  export SIM_PROFILES="$HOME/.cache/root-sim/acc-$MAIN_RUN/agents.json"
+fi
 TWIN_SEED_MAIN=1 bash "$HERE/twin-up.sh" "$MAIN_RUN" >"$OUT/main-up.log" 2>&1 || {
   echo "main twin up failed:"; tail -20 "$OUT/main-up.log"; exit 1
 }
