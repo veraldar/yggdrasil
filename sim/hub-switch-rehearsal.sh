@@ -81,6 +81,14 @@ snap_tree() { # DIR → sorted sha256 of regular files (excluding backup-v0-* / 
 
 rig_val() { python3 -c "import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])" "$STATE/rig-status.json" "$1" 2>/dev/null || echo -1; }
 
+# the rig counts links twice a second and a stopped bridge's link is only noticed on the next byte it sends
+# (one a second): settle on a value instead of reading one instant (a race on a quick box).
+rig_wait() { # KEY WANT [SECONDS]
+  local i
+  for i in $(seq 1 $(( ${3:-10} * 4 ))); do [ "$(rig_val "$1")" = "$2" ] && return 0; sleep 0.25; done
+  return 1
+}
+
 write_sni_conf() { # v0 | v1
   if [ "$1" = v0 ]; then
     cat >"$STATE/sni-443.conf" <<EOF
@@ -106,12 +114,14 @@ say "G4.4 — hub-units.sh switch-v1 / forced failure / rollback-v0 on throwaway
 # Self-signed CA + server cert for ap.veraldar.org and ljoolq.veraldar.org
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=g44-ca" \
   -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" \
+  -addext "subjectKeyIdentifier=hash" \
   -keyout "$STATE/ca.key" -out "$STATE/ca.pem" >>"$LOG" 2>&1 || { echo "CA gen failed"; exit 2; }
 openssl req -newkey rsa:2048 -nodes -subj "/CN=ap.veraldar.org" \
   -keyout "$STATE/srv.key" -out "$STATE/srv.csr" >>"$LOG" 2>&1 || { echo "CSR gen failed"; exit 2; }
 cat >"$STATE/srv.ext" <<EOF
 subjectAltName=DNS:ap.veraldar.org,DNS:ljoolq.veraldar.org
 extendedKeyUsage=serverAuth
+authorityKeyIdentifier=keyid,issuer
 EOF
 openssl x509 -req -in "$STATE/srv.csr" -CA "$STATE/ca.pem" -CAkey "$STATE/ca.key" -CAcreateserial \
   -out "$STATE/srv.pem" -days 2 -extfile "$STATE/srv.ext" >>"$LOG" 2>&1 || { echo "cert sign failed"; exit 2; }
@@ -136,7 +146,7 @@ make_rel() {
   local id=$1 r=$HUB/releases/$1
   mkdir -p "$r/bin" "$r/app" "$r/librarian" "$r/cc-live" "$r/voice" "$r/scripts"
   install -m 755 "$HERE/hub-switch/stub-bin.py" "$r/bin/yggdrasil"
-  install -m 755 "$HERE/hub-switch/stub-bin.py" "$r/bin/bifrost-net"
+  install -m 755 "$HERE/hub-switch/stub-bin.py" "$r/bin/trunk"  # hub-units.sh runs bin/trunk (the binary was renamed from bifrost-net)
   install -m 755 "$HERE/hub-switch/stub-bin.py" "$r/librarian/librarian.py"
   install -m 755 "$HERE/hub-switch/stub-bin.py" "$r/cc-live/cc_live.py"
   install -m 755 "$HERE/hub-switch/stub-bin.py" "$r/voice/agent.py"
@@ -285,6 +295,7 @@ run_hu env HUB_TEST_SKIP_GATE=1 "$HU" switch-v1 R1-v1
 ok $? "switch-v1 R1-v1 succeeds and passes the v1 health profile"
 ok "$([ "$(basename "$(readlink "$HUB/current")")" = R1-v1 ]; echo $?)" "current release is now R1-v1"
 ok "$([ -s "$HUB/state/trunk-state.json" ] && python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d["version"]==1 and d["link"]["state"]=="up" else 1)' "$HUB/state/trunk-state.json"; echo $?)" "trunk-state.json written with version=1, link.state=up"
+rig_wait v1_links 1 10
 ok "$([ "$(rig_val v1_links)" = 1 ]; echo $?)" "rig sees 1 active v1 trunk link (v1_links=$(rig_val v1_links))"
 run_hu "$HU" health
 ok $? "standalone hub-units.sh health auto-selects v1 profile and passes"
@@ -303,6 +314,7 @@ ok "$([ "$(basename "$(readlink "$HUB/current")")" = R1-v1 ]; echo $?)" "nothing
 
 # ── 7. move route back + rollback-v0 → today's v0.9 health passes again ──────────────────────────────────
 say "7. move route back (sni-443 SIGHUP → v0.9 ap) + rollback-v0 R0-v0.9"
+rig_wait v0_links 0 10   # the stopped v0.9 bridge's link is gone before the route moves back
 write_sni_conf v0
 kill -HUP "$SNI_PID"
 sleep 0.5
@@ -315,6 +327,7 @@ snap_tree "$CONF" >"$STATE/conf-after-rb.sha"
 snap_tree "$HUB/state" >"$STATE/state-after-rb.sha"
 ok "$(diff -u "$STATE/conf-v0.sha" "$STATE/conf-after-rb.sha" >/dev/null && diff -u "$STATE/state-v0.sha" "$STATE/state-after-rb.sha" >/dev/null; echo $?)" "\$CONF/* and state/* restored byte for byte (trunk-state.json moved to undone-v1-*)"
 ok "$(ls -d "$CONF"/undone-v1-* >/dev/null 2>&1; echo $?)" "what v1 left was preserved beside in undone-v1-*"
+rig_wait v0_links 1 10
 ok "$([ "$(rig_val v0_links)" = 1 ]; echo $?)" "rig sees 1 active v0.9 bridge link again (v0_links=$(rig_val v0_links))"
 run_hu "$HU" health
 ok $? "standalone hub-units.sh health auto-selects v0 profile (ap. / → 200) and passes"

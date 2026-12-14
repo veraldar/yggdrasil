@@ -3,10 +3,10 @@
 WIRE / IDP streams' real v1 binaries exist). sim/hub-switch-rehearsal.sh copies it into each fake release as:
 
   bin/yggdrasil            the brain: GET /root {"name"}, /session [MAIN], /extensions (librarian up?), POST /admin/drain
-  bin/bifrost-net          bridge -c TOML: [ap] → a v0.9 link (GET /ap/_link, X-Proto 1) through the public door;
+  bin/trunk                bridge -c TOML: [ap] → a v0.9 link (GET /ap/_link, X-Proto 1) through the public door;
                            [trunk] → a v1 link (GET /t/root, X-Proto 2) to [trunk] url, and trunk-state.json (C5)
                            written every 2 s (link up / down); a release with bin/never-link never links
-                           wg -c TOML: /_wg and /_wg/_roots on [wg] http · root-key FILE: FILE (0600) + FILE.pub
+                           wg -c TOML: /_wg and /_wg/_roots on [wg] http · root-key / wg-key FILE: FILE (0600) + FILE.pub
   librarian/librarian.py   --port N · cc-live/cc_live.py --port N (/sessions) · voice/agent.py ($AGENT_HTTP_PORT)
 Ports come from the hub's own env files and TOML, as the real ones do. The bridge trusts CONF/rig-ca.pem (beside its
 TOML) and reaches every name on 127.0.0.1 (the rig's public door); no real name is resolved.
@@ -155,8 +155,8 @@ def root_key():
 def main():
     if NAME == "yggdrasil":
         brain()
-    elif NAME == "bifrost-net":
-        {"bridge": bridge, "wg": wg, "root-key": root_key}[sys.argv[1]]()
+    elif NAME in ("trunk", "bifrost-net"):  # (the binary was called bifrost-net until the rename; hub-units.sh runs bin/trunk)
+        {"bridge": bridge, "wg": wg, "root-key": root_key, "wg-key": root_key}[sys.argv[1]]()
     elif NAME == "librarian.py":
         serve(int(arg("--port")), {("GET", "/"): (200, {"librarian": "stub"})})
     elif NAME == "cc_live.py":
