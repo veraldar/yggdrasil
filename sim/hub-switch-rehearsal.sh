@@ -257,9 +257,12 @@ ok "$([ "$rc" != 0 ] && grep -q 'never the live hub' "$STATE/last"; echo $?)" "H
 
 # ── 3. switch-v1 --prepare ─────────────────────────────────────────────────────────────────────────────────
 say "3. switch-v1 --prepare (renders \$CONF/v1/ without changing anything live)"
+run_hu env HUB_TEST_SKIP_GATE=1 "$HU" switch-v1 --prepare R1-v1
+ok "$([ $? = 0 ] && [ -s "$CONF/v1/root.key.pub" ] && grep -q 'trunk-ctl import-v0' "$STATE/last" && grep -q -- "--hub-root-pub $(cat "$CONF/v1/root.key.pub")" "$STATE/last" && [ ! -e "$CONF/v1/bridge-public.toml" ]; echo $?)" "phase 1 (--prepare without the trunk's line): the root key and the import-v0 inputs, nothing rendered"
+P1_PUB=$(cat "$CONF/v1/root.key.pub" 2>/dev/null)
 run_hu env HUB_TEST_SKIP_GATE=1 "$HU" switch-v1 --prepare R1-v1 --trunk-url "https://ap.veraldar.org:$DOOR_PORT" --trunk-key "$TRUNK_KEY" --root-id rt_omarchy
 ok $? "switch-v1 --prepare R1-v1 succeeds with HUB_TEST_SKIP_GATE=1 (rehearsal override)"
-ok "$([ "$(stat -c %a "$CONF/v1")" = 700 ] && [ "$(stat -c %a "$CONF/v1/root.key")" = 600 ] && [ -s "$CONF/v1/root.key.pub" ]; echo $?)" "\$CONF/v1 (0700) and root.key (0600) + root.key.pub created"
+ok "$([ "$(stat -c %a "$CONF/v1")" = 700 ] && [ "$(stat -c %a "$CONF/v1/root.key")" = 600 ] && [ "$(cat "$CONF/v1/root.key.pub")" = "$P1_PUB" ]; echo $?)" "\$CONF/v1 (0700) and root.key (0600) kept from phase 1 (the key the import named)"
 ok "$(grep -qx 'BIFROST_AUTH=trunk' "$CONF/v1/app-public.env" && grep -qx 'BIFROST_TRUST_PROXY=1' "$CONF/v1/app-public.env"; echo $?)" "\$CONF/v1/app-public.env has BIFROST_AUTH=trunk and BIFROST_TRUST_PROXY=1"
 ok "$(grep -q '^\[trunk\]' "$CONF/v1/bridge-public.toml" && ! grep -q '^\[ap\]' "$CONF/v1/bridge-public.toml" && grep -q '^wg_relay =' "$CONF/v1/bridge-public.toml" && grep -q '^upstream =' "$CONF/v1/bridge-public.toml"; echo $?)" "\$CONF/v1/bridge-public.toml has [trunk] with carried-over upstream/wg_relay and no [ap]"
 ok "$(grep -q '^trunk_state =' "$CONF/v1/wg-hub.toml" && ! grep -q '^roots_file' "$CONF/v1/wg-hub.toml" && ! grep -q '^devices_file' "$CONF/v1/wg-hub.toml"; echo $?)" "\$CONF/v1/wg-hub.toml has trunk_state= (A4) and no v0.9 roots_file/devices_file"

@@ -33,11 +33,13 @@
 #   hub-units.sh status
 #
 # trunk v1 (spec §11; each refuses without a green gate file — trunk/deploy/gate-check.sh, R2):
+#   hub-units.sh switch-v1 --prepare <v1-release>
+#                                   omarchy's v1 root key ($CONF/v1/root.key, made once) and the trunk-ctl
+#                                   import-v0 inputs it needs. Nothing rendered, nothing live changes
 #   hub-units.sh switch-v1 --prepare <v1-release> --trunk-url URL --trunk-key KEY --root-id ID
-#                                   omarchy's v1 root key ($CONF/v1/root.key) and the v1 config rendered into
-#                                   $CONF/v1/ (app-public.env BIFROST_AUTH=trunk, bridge [trunk], wg-hub.toml)
-#                                   from today's; prints what changes (names only) and the import-v0 inputs.
-#                                   Nothing live changes
+#                                   (the line import-v0 prints) the v1 config rendered into $CONF/v1/
+#                                   (app-public.env BIFROST_AUTH=trunk, bridge [trunk], wg-hub.toml) from
+#                                   today's; prints what changes (names only). Nothing live changes
 #   hub-units.sh switch-v1 <v1-release>   $CONF/* + state/* → $CONF/backup-v0-<ts> (0700), the data backed up,
 #                                   $CONF/v1/* in place, `current` → the release, all 8 units restarted, the v1
 #                                   health profile; on a failure conf, state, data and release go back by
@@ -51,7 +53,7 @@
 # $PUBLIC_URL/ → 302 /login, trunk-state.json link up and < 30 s old, instead of ap. / → 200); HUB_HEALTH=v0|v1
 # forces one; PUBLIC_URL = HUB_PUBLIC_URL or the app's BIFROST_TRUNK_URL.
 # Rehearsal overrides (G4.4): HUB_HOME HUB_CONF HUB_UNITS HUB_PREFIX (units HUB_PREFIX-*), HUB_*_PORT, HUB_SIM,
-# HUB_BACKUP, HUB_AP_URL, HUB_RESOLVE; unset = today's values, byte for byte. HUB_TEST_SKIP_GATE=1 skips only
+# HUB_BACKUP, HUB_AP_URL, HUB_RESOLVE, HUB_PV, HUB_ART; unset = today's values, byte for byte. HUB_TEST_SKIP_GATE=1 skips only
 # the gate check, and only for a rehearsal prefix with its own HUB_HOME and HUB_CONF. HUB_BRIDGE_BINDS (a rig
 # only): "SRC:DST …" becomes BindReadOnlyPaths on the $P-bridge unit alone, so a rehearsal bridge can resolve
 # its trunk's name on 127.0.0.1; unset = no line, byte for byte.
@@ -79,7 +81,7 @@ NODE=${NODE:-$HOME/.local/share/mise/installs/node/26.8.1/bin/node}
 OLD=$HOME/.local/state/trunk-preview
 LOGS=$HUB/logs
 PV=${HUB_PV:-$HOME/.cache/root-sim/preview}
-ART=$HOME/Work/root-coord-pwa/artifacts
+ART=${HUB_ART:-$HOME/Work/root-coord-pwa/artifacts}   # the librarian's and the trunk meter's (a rehearsal: its own)
 BRAIN=http://127.0.0.1:${HUB_BRAIN_PORT:-4101}
 LIB_PORT=${HUB_LIBRARIAN_PORT:-4310} CCLIVE_PORT=${HUB_CCLIVE_PORT:-4320} TAILNET_PORT=${HUB_TAILNET_PORT:-8101}
 PUBLIC_PORT=${HUB_PUBLIC_PORT:-4502} VOICE_PORT=${HUB_VOICE_PORT:-18084}
@@ -328,7 +330,7 @@ detach() {
     local pass=() v
     for v in HUB_HOME HUB_CONF HUB_UNITS HUB_PREFIX HUB_PUBLIC_URL HUB_AP_URL HUB_RESOLVE HUB_HEALTH HUB_BACKUP HUB_SIM \
              HUB_BRIDGE_BINDS HUB_BRAIN_PORT HUB_LIBRARIAN_PORT HUB_CCLIVE_PORT HUB_TAILNET_PORT HUB_PUBLIC_PORT \
-             HUB_VOICE_PORT HUB_WG_HTTP HUB_WG_UDP HUB_WG_RELAY HUB_TRUNK_STATE; do
+             HUB_VOICE_PORT HUB_WG_HTTP HUB_WG_UDP HUB_WG_RELAY HUB_TRUNK_STATE HUB_PV HUB_ART; do
       if [ -n "${!v:-}" ]; then pass+=("--setenv=$v=${!v}"); fi
     done
     systemd-run --user --unit "$P-units-$1-$(date +%s)-$$" --collect -q -p "StandardOutput=append:$LOGS/switch.log" \
@@ -805,9 +807,14 @@ switch_v1_prepare() {
   done
   rel=$HUB/releases/$id
   [ -x "$rel/bin/trunk" ] || die "no release $id"
-  [ -n "$url" ] && [ -n "$key" ] && [ -n "$rid" ] || die "switch-v1 --prepare $id --trunk-url URL --trunk-key KEY --root-id ID (the trunk's key and omarchy's id: trunk-ctl import-v0)"
-  case $url in https://?*) ;; *) die "--trunk-url: https://…" ;; esac
-  case $key$rid in *[!A-Za-z0-9_-]*) die "--trunk-key / --root-id: b64url and rt_… only" ;; esac
+  # two phases (12-14: the import needs this root key, and only the import tells the trunk's key):
+  #   --prepare <rel>                 omarchy's root key + the trunk-ctl import-v0 line, nothing rendered
+  #   --prepare <rel> --trunk-url … --trunk-key … --root-id …   (the line import-v0 printed) renders $CONF/v1
+  if [ -n "$url$key$rid" ]; then
+    [ -n "$url" ] && [ -n "$key" ] && [ -n "$rid" ] || die "switch-v1 --prepare $id --trunk-url URL --trunk-key KEY --root-id ID: all three (trunk-ctl import-v0 prints the line)"
+    case $url in https://?*) ;; *) die "--trunk-url: https://…" ;; esac
+    case $key$rid in *[!A-Za-z0-9_-]*) die "--trunk-key / --root-id: b64url and rt_… only" ;; esac
+  fi
   for f in $V1_FILES; do [ -f "$CONF/$f" ] || die "no $CONF/$f"; done
   [ "$(health_profile)" = v0 ] || die "the hub already runs v1"
   gate "$(rel_commit "$id")"
@@ -816,6 +823,12 @@ switch_v1_prepare() {
   # omarchy's v1 root key (spec §11 step 2): made once, kept (bifrost-net root-key FILE → FILE + FILE.pub, like wg-key)
   if [ ! -s "$CONF/v1/root.key" ]; then "$rel/bin/trunk" root-key "$CONF/v1/root.key" >/dev/null || die "bifrost-net root-key failed"; fi
   chmod 600 "$CONF/v1/root.key"
+  if [ -z "$url" ]; then
+    echo "-- omarchy's v1 root key: $CONF/v1/root.key (nothing rendered, nothing live changed)"
+    import_line
+    echo "-- then the line import-v0 prints: hub-units.sh switch-v1 --prepare $id --trunk-url … --trunk-key … --root-id …"
+    return 0
+  fi
   st=$HUB/state/trunk-state.json
   # the public app checks the trunk's tokens (C6); the tailnet app is untouched (W2)
   cp -p "$CONF/app-public.env" "$CONF/v1/app-public.env"
@@ -861,6 +874,9 @@ open(dst, "w").write("".join(out))' "$CONF/bridge-public.toml" "$CONF/v1/bridge-
   chmod 600 "$CONF/v1/"*
   echo "-- prepared $CONF/v1 for $id (nothing live changed); switch-v1 $id puts in place (names only):"
   for f in $V1_FILES; do changed_keys "$CONF/$f" "$CONF/v1/$f" | sed "s/^/   $f  /"; done
+}
+
+import_line() {
   echo "-- trunk-ctl import-v0 on the trunk's console (spec §7) reads: --roots $HUB/state/roots.json --dtls $HUB/state/bridge-dtls.json"
   echo "   --hub-name omarchy --hub-wg-pub $(cat "$CONF/wg-hub.key.pub" 2>/dev/null || echo '?') --hub-root-pub $(cat "$CONF/v1/root.key.pub" 2>/dev/null || echo '?') \\"
   # the brain keeps its YGG_PEER_TOKEN across the switch: only its hash goes to the trunk (the joined roots share it)
