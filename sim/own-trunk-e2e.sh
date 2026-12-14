@@ -254,8 +254,13 @@ if stage a; then
       printf '%s' '$M6_INFO' | grep -q '\"state\":\"begun\"' && printf '%s' '$M6_INFO' | grep -q '\"via\":\"console\"' && [ '$M6_PAGE' = 200 ]"
   M6_COUNT=$(grep -c 'valid 10 minutes' "$STATE/log/a1-trunk.log" || true)
   M6_ENTER=$(grep -ci 'enter the code' "$DIST/trunk.sh" || true)
-  M6_ENTER2=$(grep -ci 'enter the code' "$ROOT/trunk/src/v1/shell/assets/claim.html" || true)
+  # the claim page the trunk embeds (include_str! in trunk/src/v1/shell/mod.rs; frontend/trunk/ since 4b8f664c) —
+  # a missing file is a failure, never a silent pass or a silent empty count
+  M6_CLAIM_HTML=$ROOT/frontend/trunk/claim.html
+  M6_ENTER2=$( [ -f "$M6_CLAIM_HTML" ] && grep -ci 'enter the code' "$M6_CLAIM_HTML" || true)
+  [ -f "$M6_CLAIM_HTML" ] || M6_ENTER2="missing:$M6_CLAIM_HTML"
   M6_ONE=$(vps ot-vps-a 'trunk-ctl claim-link' 2>/dev/null | wc -l)
+  echo "a1n: enter-the-code trunk.sh=$M6_ENTER claim.html=$M6_ENTER2 · 'valid 10 minutes' x$M6_COUNT · claim-link lines $M6_ONE" >>"$STATE/log/checks.log"
   check a1n "M6.3 'enter the code' occurs 0 times in trunk.sh and claim.html; M6.4 'valid 10 minutes' exactly once in the closing block; M6.5 'trunk-ctl claim-link' prints exactly one line" \
     bash -c "[ '$M6_ENTER' = 0 ] && [ '$M6_ENTER2' = 0 ] && [ '$M6_COUNT' = 1 ] && [ '$M6_ONE' = 1 ]"
 
@@ -628,6 +633,8 @@ sys.exit(os.waitstatus_to_exitcode(st) if sent else 99)
 PY
     homesh "python3 /sim/pty-update.py '$V_OLD' '$FILES_URL/releases' '$TS' '$REALSTAMP'" >"$STATE/log/h3k-update.log" 2>&1; rc=$?
     T_AFTER=$(brain_turn); echo "h3k: rc=$rc after --update: $T_AFTER" >>"$STATE/log/checks.log"
+    { echo "h3k: brain.env key line: $(docker exec -u $HU ot-home grep -c '^YGG_UPSTREAM_API_KEY=' $DH/brain.env 2>&1)"   # a count, never the key
+      echo "h3k: processes after --update:"; docker exec ot-home ps -eo pid,ppid,stat,lstart,args | grep -E 'yggdrasil|bifrost-net|supervise' | grep -v grep; } >>"$STATE/log/checks.log" 2>&1
     check h3k "v1.1.1 keyless root --update to $VER (pty): asks only for Z AI key, writes brain.env (600, never printed), brain answers a turn" \
       bash -c "[ $rc = 0 ] && grep -qa 'Z AI API key (not shown):' '$STATE/log/h3k-update.log' && \
         ! grep -qa 'Model provider' '$STATE/log/h3k-update.log' && \
@@ -908,6 +915,7 @@ if stage u; then
     homesh "bash ~/root.sh --uninstall" >"$STATE/log/u0-home-ask.log" 2>&1 </dev/null; rc0=$?
     homesh "bash ~/root.sh --uninstall -y" >"$STATE/log/u1-home.log" 2>&1; rc=$?
     sleep 1
+    { echo "u1: processes left after --uninstall -y:"; docker exec ot-home ps -eo pid,ppid,stat,lstart,args | grep -v '^ *[0-9]* *[0-9]* *Z' | grep -E 'bifrost-net|yggdrasil|server\.mjs' | grep -v grep; } >>"$STATE/log/checks.log" 2>&1
     check u1 "root.sh --uninstall asks without -y (64); -y removes dir, units, release, processes" \
       bash -c "[ $rc0 = 64 ] && [ $rc = 0 ] && grep -q 'removed' '$STATE/log/u1-home.log' && \
         ! docker exec ot-home test -e $HH/.local/share/yggdrasil-root && \

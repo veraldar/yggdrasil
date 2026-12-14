@@ -292,6 +292,28 @@ copy() { # copy SRC DEST MODE
 }
 pid_alive() { [ -n "${1:-}" ] && kill -0 "$1" 2>/dev/null && ! grep -q '^State:[[:space:]]*Z' "/proc/$1/status" 2>/dev/null; }
 proc_args() { if [ -r "/proc/$1/cmdline" ]; then tr '\0' ' ' <"/proc/$1/cmdline"; else ps -p "$1" -o args= 2>/dev/null; fi; }
+# Every nohup supervisor of THIS root (and its loop subshells), not only the one supervise.pid names: an older
+# root.sh (v1.1.1) loses that file in a restart race — it started the new supervisor without waiting, and the
+# dying one's trap then removed the NEW one's pid file. The unrecorded supervisor kept the ports; the next
+# --update or --uninstall then left it running (a brain without the new key answered, 12-14 G4.1 h3k/u1).
+our_supervisors() {
+  [ -d /proc/self ] || return 0
+  local d pid
+  for d in /proc/[0-9]*; do
+    pid=${d#/proc/}
+    [ "$pid" = "$$" ] || [ ! -O "$d" ] && continue
+    case "$(tr '\0' ' ' 2>/dev/null <"$d/cmdline")" in   # a process gone meanwhile: quietly nothing
+      *"$BIN/supervise"*) pid_alive "$pid" && echo "$pid" ;;
+    esac
+  done
+  return 0
+}
+stop_supervisors() { # TERM each one (its trap stops its pieces), then wait up to 5 s for all of them
+  local p
+  for p in $(our_supervisors); do kill -TERM "$p" 2>/dev/null || true; done
+  for _ in $(seq 50); do [ -z "$(our_supervisors)" ] && return 0; sleep 0.1; done
+  warn "a supervisor of this root did not stop: $(our_supervisors | tr '\n' ' ')"
+}
 
 # ------------------------------------------------------------------------------------ --update
 if [ $UPDATE = 1 ]; then
@@ -347,11 +369,7 @@ stop_services() {
     systemd) systemctl --user disable --now ${ALL_UNITS[@]+"${ALL_UNITS[@]}"} >/dev/null 2>&1 || true ;;
     launchd) for s in "${ALL_SERVICES[@]}"; do launchctl bootout "gui/$(id -u)/$LABEL.$s" 2>/dev/null || true; done ;;
   esac
-  p=$(cat "$RUN/supervise.pid" 2>/dev/null || true)
-  if pid_alive "$p" && proc_args "$p" | grep -q "$BIN/supervise"; then
-    kill -TERM "$p" 2>/dev/null || true
-    for _ in 1 2 3 4 5 6 7 8 9 10; do pid_alive "$p" || break; sleep 0.5; done
-  fi
+  stop_supervisors
   say "stopped${sup:+ ($sup)}"
 }
 if [ $STOP = 1 ]; then
@@ -1451,10 +1469,7 @@ start_all() {
       if pid_alive "$p" && proc_args "$p" | grep -q "$BIN/supervise" && [ $CHANGED = 0 ]; then
         say "supervisor already running (pid $p)"
       else
-        if pid_alive "$p" && proc_args "$p" | grep -q "$BIN/supervise"; then
-          kill -TERM "$p" 2>/dev/null || true
-          for _ in $(seq 30); do pid_alive "$p" || break; sleep 0.1; done
-        fi
+        stop_supervisors   # the recorded one and any an older root.sh left unrecorded
         rm -f "$RUN/supervise.pid"
         setsid_bin=$(command -v setsid 2>/dev/null || true)
         nohup ${setsid_bin:+"$setsid_bin"} "$BIN/supervise" >/dev/null 2>&1 </dev/null &
