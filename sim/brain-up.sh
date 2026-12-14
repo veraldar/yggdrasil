@@ -10,7 +10,7 @@
 set -euo pipefail
 NAME=${1:?name}; PORT=${2:?port|down}
 ROOT="$HOME/.cache/root-sim/$NAME"; UNIT="rootsim-$NAME"
-if [ "$PORT" = down ]; then systemctl --user stop "$UNIT" "$UNIT-secrets" 2>/dev/null || true; exit 0; fi
+if [ "$PORT" = down ]; then for u in "$UNIT" "$UNIT-secrets"; do systemctl --user stop "$u" 2>/dev/null || true; done; exit 0; fi  # one stop per unit: a missing one aborts a multi-unit stop
 BIN=${3:-$(cd "$(dirname "$0")/../root" && pwd)/target/release/yggdrasil}
 mkdir -p "$ROOT/data/session" "$ROOT/work/artifacts" "$ROOT/bin"
 cp -f "$BIN" "$ROOT/bin/yggdrasil"           # frozen copy: a rebuild never swaps a running sim
