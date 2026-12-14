@@ -1,6 +1,7 @@
 {
  "id": "deep-lead",
  "title": "One bigger project split into parallel parts, looped until green",
+ "brain_env": {"SIM_HARNESS": "1"},
  "persona": "A senior engineer who likes things done properly but types very little. Expects the AI to organize the work itself.",
  "goals": [
   "Get a tiny key-value store built in a folder named kvstore: a python library module (get/set/delete/keys, persisted to a JSON file), a command-line interface on top of it, and a small HTTP server (python standard library http.server) exposing GET/PUT/DELETE /kv/<key>, each with pytest tests.",

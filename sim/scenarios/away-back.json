@@ -1,6 +1,7 @@
 {
  "id": "away-back",
  "title": "Hand off two tasks, leave, come back: what happened?",
+ "brain_env": {"SIM_HARNESS": "1"},
  "persona": "A parent with little time: hands things off and leaves the phone. Writes quickly, sometimes speaks into the mic.",
  "goals": [
   "Get a python unit converter CLI (length, weight, temperature) with pytest tests, folder name units.",

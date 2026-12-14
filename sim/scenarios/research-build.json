@@ -1,6 +1,7 @@
 {
  "id": "research-build",
  "title": "Research first, then build on the research",
+ "brain_env": {"SIM_HARNESS": "1"},
  "persona": "A curious developer who wants to understand before building. Short messages, asks 'why' once in a while.",
  "goals": [
   "Find out which rate limiting algorithm (token bucket, leaky bucket, fixed window, sliding window) fits a small python web API best, with a short written comparison saved as a markdown file.",
