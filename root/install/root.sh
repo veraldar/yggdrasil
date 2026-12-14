@@ -1635,7 +1635,8 @@ start_all() {
         fi
         p=$(cat "$RUN/supervise.pid" 2>/dev/null || true)
         say "supervisor started (pid ${p:-?}, logs in $LOG)"
-        [ $OS = wsl ] || warn "no systemd user session: after a reboot run $BIN/start (or root.sh again)"
+        if [ $OS = macos ]; then warn "no GUI session for this account (no launchd agents): after a reboot run $BIN/start, or keep a LaunchDaemon that runs $BIN/supervise"
+        elif [ $OS != wsl ]; then warn "no systemd user session: after a reboot run $BIN/start (or root.sh again)"; fi
       fi
       ;;
   esac
@@ -1770,7 +1771,8 @@ cat <<EOF
  Stop / start / remove:   $BIN/stop · $BIN/start · bash "$0" --uninstall
  Update:                  bash "$0" --update    (a major: --update --major)
 EOF
-[ "$SUP" = nohup ] && [ $OS != wsl ] && echo " No systemd here: after a reboot, run $BIN/start"
+if [ "$SUP" = nohup ] && [ $OS = macos ]; then echo " No launchd agents here: after a reboot, run $BIN/start (or a LaunchDaemon runs $BIN/supervise)"
+elif [ "$SUP" = nohup ] && [ $OS != wsl ]; then echo " No systemd here: after a reboot, run $BIN/start"; fi
 line
 # Nobody could be asked about voice (no terminal, or -y with a "no" default): the run ends on the one step that
 # adds it — the last line on the screen, not a line in the middle of the log (owner 12-09: "the models should
