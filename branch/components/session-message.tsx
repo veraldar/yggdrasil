@@ -440,7 +440,18 @@ export function SessionMessage({
             </Link>
           )
         ) : (
-          <span className={isUser && !m.auto ? 'text-[var(--oz-success)]' : 'text-[var(--oz-dim)]'}>
+          <span
+            className={
+              // the two speakers wear the theme's pill (R10); (auto) and (internal) stay bare words
+              m.internal || (isUser ? m.auto : m.role !== 'assistant')
+                ? isUser && !m.auto
+                  ? 'text-[var(--oz-success)]'
+                  : 'text-[var(--oz-dim)]'
+                : isUser
+                  ? 'oz-wt you'
+                  : 'oz-wt'
+            }
+          >
             (
             {m.internal
               ? 'internal'
