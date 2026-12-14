@@ -11115,6 +11115,42 @@ mod fallback_tests {
         let _ = std::fs::remove_dir_all(&sdir);
     }
 
+    /// Owner rule 12-14 (glm-week audit D2): no GLM behind any Claude-led role. The roles' chains as
+    /// the live overlay carries them after the 12-14 clean-up — the Antigravity entry only — walk
+    /// from an Antigravity session to neon, then back to the role's own Claude default: the tail is
+    /// Claude, never a root target. (The 12-12 live file had `root/glm-5.3[-flash]-think-high` as
+    /// the last entry of architect/build/fix/integrator/lead/review, so a Claude gap walked to glm.)
+    #[test]
+    fn every_claude_role_chain_ends_on_claude_never_on_glm() {
+        let (dir, ps) = agents(
+            "noglm",
+            r#"{"agent":{
+                "architect":{"harness":"claude","model":"opus-think-high","fallback":["agy/gemini-4-neon-high"]},
+                "build":{"harness":"claude","model":"sonnet-think-high","fallback":["agy/gemini-4-neon-medium"]},
+                "fix":{"harness":"claude","model":"sonnet-think-high","fallback":["agy/gemini-4-neon-high"]},
+                "integrator":{"harness":"claude","model":"sonnet-think-high","fallback":["agy/gemini-4-neon-high"]},
+                "lead":{"harness":"claude","model":"opus-think-high","fallback":["agy/gemini-4-neon-high"]},
+                "review":{"harness":"claude","model":"opus-think-high","fallback":["agy/gemini-4-neon-high"]}
+            }}"#,
+        );
+        let (st, sdir) = fb_app("http://127.0.0.1:1".into(), ps, vec!["glm-5.3-flash".into(), "glm-5.3".into()]);
+        let (claude, agy) = (Some(harness::Kind::Claude), Some(harness::Kind::Antigravity));
+        for role in ["architect", "build", "fix", "integrator", "lead", "review"] {
+            let prof = st.config.profiles.read().unwrap().get(role).cloned().unwrap();
+            assert!(prof.fallback_chain.iter().all(|e| e.show().starts_with("antigravity/")), "{role}: stored chain {:?}", prof.fallback_chain);
+            // Claude out: the one allowed fallback is neon
+            let from_claude = t(claude, "claude-opus-5-5");
+            let c = effective_chain(&st, &prof, &from_claude);
+            assert!(c.iter().all(|x| x.engine == agy), "{role}: from claude {c:?}");
+            // a session on Antigravity walks on: neon, then the role's own Claude default — a Claude tail
+            let c = effective_chain(&st, &prof, &t(agy, "gemini-4-neon-high"));
+            assert_eq!(c.last().map(|x| x.engine), Some(claude), "{role}: the tail is Claude: {c:?}");
+            assert!(c.iter().all(|x| x.engine.is_some()), "{role}: no root/glm target anywhere: {c:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&sdir);
+    }
+
     #[test]
     fn claude_sessions_run_opus_fall_back_to_neon_and_never_to_glm() {
         let (dir, ps) = agents(
