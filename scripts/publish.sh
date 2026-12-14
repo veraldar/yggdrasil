@@ -151,6 +151,11 @@ for f in root.sh trunk.sh; do
 done
 ok "SHA256SUMS.sig verifies with the real release key; root.sh + trunk.sh stamped $VERSION, not test"
 
+# ---------------------------------------------------------------------------------------------- 4b the trunk binary
+# v1.1.9 shipped v1.1.8's trunk binary: refuse bytes identical to the previous release's while the trunk changed
+"$ROOT/scripts/release-gate.sh" binaries "$VERSION" "$D" || refuse "the trunk binary gate does not clear $TAG (above)"
+ok "trunk binaries differ from the previous release's"
+
 # ---------------------------------------------------------------------------------------------- 5 the tag
 HERE_C=$(git -C "$ROOT" rev-parse -q --verify "refs/tags/$TAG^{commit}" 2>/dev/null) || refuse "no tag $TAG here (scripts/release.sh $VERSION makes it)"
 REMOTE=$(git -C "$ROOT" ls-remote --tags origin "refs/tags/$TAG" "refs/tags/$TAG^{}" 2>/dev/null) || refuse "cannot read origin's tags (network?)"
@@ -215,3 +220,4 @@ case $loc in
 esac
 rm -rf "$WORK"
 say "$TAG is published and Latest: https://github.com/$REPO/releases/tag/$TAG"
+say "NOT DONE until the door shows it: upgrade ljoolq, then  scripts/release-gate.sh door --url https://ljoolq.veraldar.org/login [--absent REGEX] [--present REGEX]"
