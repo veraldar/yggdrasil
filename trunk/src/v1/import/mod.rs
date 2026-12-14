@@ -236,8 +236,13 @@ pub fn import_v0(st: &Arc<State>, args: &[String]) -> Result<String, String> {
             .detail(json!({ "via": "import-v0", "rebind": true, "wg_addr": wg_ip_of(&st, id) })));
     }
     let left_out = if revoked.is_empty() { String::new() } else { format!(" (left out, removed in v0.9: {})", revoked.join(", ")) };
+    // the hub is imported, not enrolled: nothing else hands its operator the trunk's public key, which
+    // switch-v1 --prepare writes into the hub bridge's [trunk] (spec §11 step 4)
+    let trunk_key = super::relay::hub(st).trunk_key_b64u();
     Ok(format!(
-        "imported: {hub_name} (the hub, new key bound) + {n_roots} v0.9 joined root(s) from {net}{left_out}; each one rebinds with POST /t/roots/rebind after root.sh --update --major"
+        "imported: {hub_name} (the hub, new key bound) + {n_roots} v0.9 joined root(s) from {net}{left_out}; each one rebinds with POST /t/roots/rebind after root.sh --update --major\n\
+         the hub's switch: hub-units.sh switch-v1 --prepare <v1-release> --trunk-url {} --trunk-key {trunk_key} --root-id {hub_name}",
+        st.cfg.origin()
     ))
 }
 

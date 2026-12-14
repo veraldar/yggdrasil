@@ -107,6 +107,8 @@ fn import_v0_and_rebind_end_to_end() {
     let out = super::import_v0(&st, &args).unwrap();
     assert!(out.contains("omarchy"), "{out}");
     assert!(out.contains("2 v0.9 joined root(s)") && out.contains("left out, removed in v0.9: gone"), "{out}");
+    let tk = crate::v1::relay::hub(&st).trunk_key_b64u();
+    assert!(out.contains(&format!("--trunk-key {tk} --root-id omarchy")), "the hub's switch line names the trunk key: {out}");
 
     // the hub root is in, with its NEW key and the computed pin; joined roots wait for a rebind
     let hub: (String, String, String, Option<String>) = st
