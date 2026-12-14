@@ -1574,6 +1574,13 @@ async fn digest(st: &AppState, sid: &str, f: &Facts) -> Value {
         "status": status, "headline": headline, "summary": summary, "needs": needs, "relevance": relevance,
         "body": clip(&f.reply, 2500), "body_chars": f.reply.chars().count(), "delivered": false,
     });
+    // the body is clipped to its head; the END of a long reply (the hand-off) rides apart, so the
+    // door wake can show it (WAKE_REPORT_TAIL_CHARS)
+    if f.reply.trim().chars().count() > 2500 {
+        let t = f.reply.trim();
+        let n = t.chars().count();
+        ev["body_tail"] = json!(t.chars().skip(n.saturating_sub(WAKE_REPORT_TAIL_CHARS)).collect::<String>());
+    }
     if !links.is_empty() {
         ev["links"] = json!(links);
     }
@@ -2314,6 +2321,8 @@ pub(crate) fn refile_cut_wake(st: &AppState, parent: &str, wake: &Value) -> usiz
 
 /// How much of a report's body a door wake carries (C6); a longer one is marked cut (RX).
 const WAKE_REPORT_CHARS: usize = 1000;
+/// the END of a cut report rides too: the hand-off (deployed? `UNSHIPPED: branch@sha`) sits there
+const WAKE_REPORT_TAIL_CHARS: usize = 500;
 
 /// How a door wake that carries an outcome ends — no (quiet) offered; the run loop retries a
 /// (quiet) answer to it once.
@@ -2391,7 +2400,17 @@ fn door_wake_text(events: &[Value]) -> String {
             if !body.is_empty() {
                 let total = e["body_chars"].as_u64().map(|n| n as usize).unwrap_or(0).max(full.chars().count());
                 if total > WAKE_REPORT_CHARS {
-                    t.push_str(&format!("  report (cut: {WAKE_REPORT_CHARS}/{total} chars — session_read id={} for the rest): {body}\n", e["from"].as_str().unwrap_or("?")));
+                    // head + marker + the last WAKE_REPORT_TAIL_CHARS of what the head did not reach
+                    let have = full.chars().count();
+                    let tail_from = have.saturating_sub(WAKE_REPORT_TAIL_CHARS).max(WAKE_REPORT_CHARS);
+                    // a body clipped at creation carries its real end in `body_tail`
+                    let tail: String = match e["body_tail"].as_str().filter(|t| !t.is_empty() && total > have) {
+                        Some(t) => one_line(t, usize::MAX),
+                        None => full.chars().skip(tail_from).collect(),
+                    };
+                    let tail = tail.trim_start();
+                    let shown = if tail.is_empty() { body } else { format!("{body} […] {tail}") };
+                    t.push_str(&format!("  report (cut: first {WAKE_REPORT_CHARS} + last {WAKE_REPORT_TAIL_CHARS} of {total} chars — session_read id={} for the rest): {shown}\n", e["from"].as_str().unwrap_or("?")));
                 } else {
                     t.push_str(&format!("  report: {body}\n"));
                 }
@@ -3811,10 +3830,33 @@ mod tests {
         let long = format!("Evaluation done. {} What MAIN should pass on: 1. claim guard 2. RT 3. RR", "x ".repeat(1400));
         let e = json!({"title": "Coordinator evaluation", "status": "done", "headline": "2.9", "from": "ses_eval", "body": clip(&long, 2500), "body_chars": long.chars().count()});
         let t = door_wake_text(&[e]);
-        assert!(t.contains(&format!("report (cut: 1000/{} chars — session_read id=ses_eval for the rest): Evaluation done.", long.chars().count())), "{t}");
+        assert!(t.contains(&format!("report (cut: first 1000 + last 500 of {} chars — session_read id=ses_eval for the rest): Evaluation done.", long.chars().count())), "{t}");
         let short = json!({"title": "fix", "status": "done", "headline": "ok", "from": "ses_f", "body": "All green, 302 tests."});
         let t = door_wake_text(&[short]);
         assert!(t.contains("  report: All green, 302 tests.") && !t.contains("cut:"), "{t}");
+    }
+
+    /// A cut report keeps its tail: the integrator hand-off ("deployed …" / "UNSHIPPED: branch@sha")
+    /// sits at the end, and 12-14 a report cut at 1000 chars hid that a fix was never deployed.
+    #[test]
+    fn a_cut_report_keeps_its_tail() {
+        let long = format!("Fix done. {} HAND-OFF: UNSHIPPED: fix-x@abc1234 — integrator must release.", "filler words ".repeat(300));
+        let e = json!({"title": "fix", "status": "done", "headline": "ok", "from": "ses_f", "body": long, "body_chars": long.chars().count()});
+        let t = door_wake_text(&[e]);
+        assert!(t.contains("UNSHIPPED: fix-x@abc1234 — integrator must release."), "{t}");
+        assert!(t.contains("Fix done."), "the head stays: {t}");
+        assert!(t.contains(&format!("cut: first {WAKE_REPORT_CHARS} + last {WAKE_REPORT_TAIL_CHARS} of {} chars", long.chars().count())), "{t}");
+        // the event body is clipped at 2500 when made: the real end rides in body_tail
+        let huge = format!("Fix done. {} UNSHIPPED: fix-y@def5678", "filler words ".repeat(600));
+        let tail: String = huge.chars().skip(huge.chars().count() - 500).collect();
+        let e = json!({"title": "fix", "status": "done", "headline": "ok", "from": "ses_f", "body": clip(&huge, 2500), "body_chars": huge.chars().count(), "body_tail": tail});
+        assert!(door_wake_text(&[e]).contains("UNSHIPPED: fix-y@def5678"));
+        // a body just over the head, whose cut would overlap its own tail, is not cut twice
+        let mid = "w ".repeat(600);
+        let e = json!({"title": "fix", "status": "done", "headline": "ok", "from": "ses_f", "body": mid});
+        let t = door_wake_text(&[e]);
+        assert!(t.contains("last "), "{t}");
+        assert!(t.matches("…").count() <= 2, "{t}");
     }
 
     /// RR: the anchors are the words that name one piece of work.
