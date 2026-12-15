@@ -242,6 +242,12 @@ StandardError=append:$PV/librarian.log
 [Install]
 WantedBy=default.target
 EOF
+  # the claude CLI cc-live lists terminal sessions with (`claude agents --json`): a hard-coded mise shim
+  # went missing (claude now lives at /usr/bin/claude) and the list silently came back empty.
+  CLAUDE_BIN=claude
+  for c in "$HOME/.local/share/mise/shims/claude" /usr/bin/claude "$HOME/.local/bin/claude"; do
+    [ -x "$c" ] && { CLAUDE_BIN=$c; break; }
+  done
   cat >"$UNITS/$P-cclive.service" <<EOF
 [Unit]
 Description=yggdrasil home root: the live helper (the owner's terminal sessions, :4320)
@@ -249,7 +255,7 @@ Description=yggdrasil home root: the live helper (the owner's terminal sessions,
 [Service]
 WorkingDirectory=%h
 Environment=HOME=%h PATH=%h/.local/share/mise/shims:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
-ExecStart=/usr/bin/python3 $HUB/current/cc-live/cc_live.py --port $CCLIVE_PORT --token-file $SIM/cc-live.token --claude $HOME/.local/share/mise/shims/claude --live-file $PV/harness-live.json
+ExecStart=/usr/bin/python3 $HUB/current/cc-live/cc_live.py --port $CCLIVE_PORT --token-file $SIM/cc-live.token --claude $CLAUDE_BIN --live-file $PV/harness-live.json
 Restart=on-failure
 RestartSec=3
 StandardOutput=append:$SIM/cc-live-preview.log
