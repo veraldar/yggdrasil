@@ -74,7 +74,7 @@ export type Tree = { home: Home | null; roots: Root[]; joins?: PendingJoin[] };
  * (GET /t/roots/pending, same origin, the device cookie rides it); "Add to my tree" opens the trunk's
  * own approval card (/auth/root?e=<id>: step-up, and the terminal code when the regions differ);
  * Refuse is POST /t/roots/enroll/<id>/refuse; hold-to-remove revokes the root on the trunk
- * (DELETE /t/roots/<trunk id>, the id from GET /t/me/roots by name). The fields read from a pending
+ * (DELETE /t/roots/<trunk id>: the row's id, as GET /t/me/roots lists it). The fields read from a pending
  * enrollment, tolerant until the shape is pinned in CONTRACTS.md: id, name|hostname, os, host|hostname,
  * wg_fp|fingerprint, expires_at (RFC 3339 or unix ms).
  */
@@ -329,17 +329,13 @@ export function RootsSheet({
       void loadTree();
     });
 
-  /** v1: revoke the root on the trunk — its trunk id by name from GET /t/me/roots (C6). */
+  /** v1: revoke the root on the trunk — the row's id is its trunk id; GET /t/me/roots (C6) must list it.
+   *  Never by name: two roots may share one (thor-2 is named "thor"). */
   async function removeOnTrunk(id: string): Promise<{ ok: boolean; status: number }> {
-    const names = new Set([id, rows.find((x) => x.id === id)?.name].filter(Boolean));
     const m = await fetch('/t/me/roots', { cache: 'no-store' });
     if (!m.ok) return { ok: false, status: m.status };
     const list = (await m.json().catch(() => [])) as Array<{ id?: string; name?: string }>;
-    const hit = Array.isArray(list)
-      ? list.find(
-          (x) => typeof x?.name === 'string' && names.has(x.name) && typeof x.id === 'string'
-        )
-      : undefined;
+    const hit = Array.isArray(list) ? list.find((x) => x?.id === id) : undefined;
     if (!hit?.id || !TRUNK_ID.test(hit.id)) return { ok: false, status: 404 };
     const r = await fetch(`/t/roots/${encodeURIComponent(hit.id)}`, { method: 'DELETE' });
     return { ok: r.ok, status: r.status };
