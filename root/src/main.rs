@@ -3917,6 +3917,7 @@ fn card_async_end(st: &AppState, id: &str, result: &Result<Value, String>) {
         }
         s.info["card"]["status"] = json!(word);
         s.info["card"]["updated"] = json!(now_ms());
+        tree::note_done(&mut s.info);
         s.info.clone()
     });
     if let Some(info) = info {

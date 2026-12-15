@@ -435,6 +435,21 @@ pub(crate) fn card_status(info: &Value) -> Option<String> {
     Some(w.to_string())
 }
 
+/// A done report is a fact that outlives the status word (eval 12-15, #6953): the next queued job,
+/// an echo turn or a send overwrite `status`, but the session HAS delivered. The card remembers
+/// when (`done_at`) and what (`done_headline`); nothing but a new done report touches them.
+pub(crate) fn note_done(info: &mut Value) {
+    if info["card"]["status"] != "done" {
+        return;
+    }
+    let head = info["card"]["headline"].as_str().unwrap_or_default().to_string();
+    info["card"]["done_at"] = json!(now_ms());
+    info["card"]["done_headline"] = json!(head);
+}
+
+/// How long a done report backs a "done" claim about its session.
+pub(crate) const DONE_BACKS_MS: u64 = 12 * 3_600_000;
+
 /// A session handed more work (a send, here or on another root): its card says working, stamped
 /// (so a lost proxy report ages into `stale`), and its question is gone — it has the answer or new
 /// work, and its next report asks again if it still must (12-03 eval R4: a go-live card kept
@@ -546,6 +561,7 @@ pub fn peer_turn_idle(st: &AppState, proxy: &str) -> bool {
         }
         s.info["card"]["status"] = json!("done");
         s.info["card"]["updated"] = json!(now_ms());
+        note_done(&mut s.info);
         Some(s.info.clone())
     })
     .flatten();
@@ -571,9 +587,12 @@ fn status_word(s: &Session, running: bool) -> String {
     card_status(&s.info).unwrap_or_else(|| if is_archived(s) { "archived" } else { "idle" }.to_string())
 }
 
-/// G2 (eval 12-09 SB): the door's open sessions as (title, status word) — what a reply that calls
-/// one "done" is checked against. Closed and test sessions are left out, and so is MAIN itself.
-pub(crate) fn open_sessions(st: &AppState, caller: &str) -> Vec<(String, String)> {
+/// G2 (eval 12-09 SB): the door's open sessions as (title, status word, has reported done) — what
+/// a reply that calls one "done" is checked against. `has reported done`: the card holds a done
+/// report from the last 12 h, whatever its status word says now (eval 12-15: a queued follow-up,
+/// an echo turn or a send overwrites the word; the report stays delivered). Closed and test
+/// sessions are left out, and so is MAIN itself.
+pub(crate) fn open_sessions(st: &AppState, caller: &str) -> Vec<(String, String, bool)> {
     let sessions = st.sessions.lock().unwrap();
     let running = st.running.lock().unwrap();
     let cutoff = now_ms().saturating_sub(48 * 3_600_000);
@@ -587,7 +606,11 @@ pub(crate) fn open_sessions(st: &AppState, caller: &str) -> Vec<(String, String)
                 && !crate::roots::is_root_main(s)
                 && s.info["time"]["updated"].as_u64().unwrap_or(0) >= cutoff
         })
-        .map(|(id, s)| (title_of(s), status_word(s, running.contains_key(id.as_str()))))
+        .map(|(id, s)| {
+            let status = status_word(s, running.contains_key(id.as_str()));
+            let reported = status == "done" || s.info["card"]["done_at"].as_u64().is_some_and(|at| now_ms().saturating_sub(at) < DONE_BACKS_MS);
+            (title_of(s), status, reported)
+        })
         .collect()
 }
 
@@ -1739,6 +1762,7 @@ fn write_card(st: &AppState, sid: &str, ev: &Value) {
         }
         card["updated"] = json!(now_ms());
         card["runs"] = json!(card["runs"].as_u64().unwrap_or(0) + 1);
+        note_done(&mut s.info);
         s.info.clone()
     });
     if let Some(info) = info {
@@ -1916,6 +1940,7 @@ pub fn on_turn_end_to(st: &AppState, sid: &str, targets: Vec<Target>, forced: bo
         with_session(&st, &sid, |s| {
             if s.info["card"].is_object() {
                 s.info["card"]["status"] = json!(fact_status(&f));
+                note_done(&mut s.info);
             }
         });
         let mut ev = digest(&st, &sid, &f).await;
@@ -3069,6 +3094,47 @@ mod tests {
             info["parentID"] = json!(p);
         }
         (id.to_string(), Session { info, messages: Vec::new(), todo: Vec::new(), inbox: Vec::new() })
+    }
+
+    /// Eval 12-15 (#6953): a done report outlives the status word. A queued follow-up
+    /// (`mark_working`), a running turn and an echo turn overwrite `status`; `done_at` stays, and
+    /// the done-claim guard reads it through `open_sessions`.
+    #[test]
+    fn a_done_report_survives_later_status_words_for_the_done_claim_guard() {
+        let st = tree_state("done-history");
+        {
+            let mut m = st.sessions.lock().unwrap();
+            let (k, main) = sess("main", "[MAIN]", None, json!({}));
+            m.insert(k, main);
+            let (k, kid) = sess("rig", "From-scratch face-rig 3D demo", Some("main"), json!({ "status": "working" }));
+            m.insert(k, kid);
+            let (k, kid) = sess("never", "Onboarding sim lead", Some("main"), json!({ "status": "working" }));
+            m.insert(k, kid);
+        }
+        let ev = json!({ "status": "done", "headline": "rig built", "summary": "s", "needs": "" });
+        write_card(&st, "rig", &ev);
+        let said = "The face-rig 3D demo is done and the rig is live. The onboarding sim lead is done.";
+        let tree_open = |st: &AppState| open_sessions(st, "main");
+        let guard = |st: &AppState| crate::claims::done_claim(said, &tree_open(st));
+        // right after the report: the rig is backed; the onboarding lead never reported
+        assert_eq!(guard(&st).map(|g| g.1), Some("Onboarding sim lead".to_string()));
+        // MAIN's queued follow-up starts (running), then an echo turn ends in `stalled`:
+        // the status word is no longer `done`, the report still is
+        for word in ["working", "stalled", "idle"] {
+            with_session(&st, "rig", |s| {
+                s.info["card"]["status"] = json!(word);
+            });
+            let rig = tree_open(&st).into_iter().find(|o| o.0.contains("face-rig")).unwrap();
+            assert_eq!((rig.1.as_str(), rig.2), (word, true), "status {word} keeps the report");
+            let only_rig = "The face-rig 3D demo is done and the rig is live.";
+            assert!(crate::claims::done_claim(only_rig, &tree_open(&st)).is_none(), "no guard for {word} after done");
+        }
+        with_session(&st, "rig", |s| mark_working(&mut s.info));
+        assert_eq!(with_session(&st, "rig", |s| s.info["card"]["done_headline"].clone()), Some(json!("rig built")), "mark_working keeps done_headline");
+        // a report older than the window backs nothing: the session is on other work now
+        with_session(&st, "rig", |s| s.info["card"]["done_at"] = json!(now_ms() - DONE_BACKS_MS - 1000));
+        assert!(crate::claims::done_claim("The face-rig 3D demo is done and the rig is live.", &tree_open(&st)).is_some());
+        let _ = std::fs::remove_dir_all(st.data_dir.as_path());
     }
 
     #[test]
