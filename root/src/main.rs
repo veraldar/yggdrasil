@@ -3298,7 +3298,31 @@ const CLAUDE_MODELS: &[&str] = &["fable", "opus", "sonnet", "haiku"];
 /// Is `bin` an executable file in one of PATH's folders (an engine's program installed here)?
 fn on_path(bin: &str) -> bool {
     use std::os::unix::fs::PermissionsExt;
-    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| std::fs::metadata(d.join(bin)).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)))
+    host_path().is_some_and(|p| std::env::split_paths(&p).any(|d| std::fs::metadata(d.join(bin)).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)))
+}
+
+/// The folders `on_path` searches: the process's PATH. Under test a test may stand in a host with
+/// other programs installed (a Pi with none) for ITS OWN thread only: PATH itself is process-wide,
+/// so replacing it hid `agy` from every sibling that resolves an engine while it ran (the
+/// `a_session_runs_on_its_own_engine…` flake, 1 full suite in 5).
+fn host_path() -> Option<std::ffi::OsString> {
+    #[cfg(test)]
+    if let Some(p) = TEST_HOST_PATH.with(|t| t.borrow().clone()) {
+        return Some(p);
+    }
+    std::env::var_os("PATH")
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_HOST_PATH: std::cell::RefCell<Option<std::ffi::OsString>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Test only: this thread's `on_path` searches `path` (`None`: the real PATH again). Never touches
+/// the process environment, so no other test sees it.
+#[cfg(test)]
+fn set_test_host_path(path: Option<std::ffi::OsString>) {
+    TEST_HOST_PATH.with(|t| *t.borrow_mut() = path);
 }
 
 /// The models an agent on `harness` can use (root = what this upstream serves).
@@ -11125,22 +11149,40 @@ mod fallback_tests {
         let _ = std::fs::remove_dir_all(&sdir);
     }
 
+    /// A test that stands in a Pi (no `agy`, no `claude`) does it for its own thread: a sibling
+    /// resolving an engine at the same moment still sees the real host. PATH itself is process-wide,
+    /// so replacing it hid `agy` from `a_session_runs_on_its_own_engine…` (flaked 1 full suite in 5).
+    #[test]
+    fn a_pretend_host_path_is_one_threads_own() {
+        let real = on_path("sh");
+        assert!(real, "the test host has sh on its PATH");
+        let (to_pi, pi_set) = (std::sync::mpsc::channel::<()>(), std::sync::mpsc::channel::<()>());
+        let pi = std::thread::spawn(move || {
+            set_test_host_path(Some(std::env::temp_dir().join("ygg-no-such-bin-dir").into()));
+            assert!(!on_path("sh"), "the pretend host has no sh");
+            pi_set.0.send(()).unwrap();
+            to_pi.1.recv().unwrap(); // stay a Pi until the sibling has looked
+            set_test_host_path(None);
+        });
+        pi_set.1.recv().unwrap();
+        assert!(on_path("sh"), "a sibling thread still sees the real PATH while one pretends");
+        to_pi.0.send(()).unwrap();
+        pi.join().unwrap();
+    }
+
     /// 12-08 loki: a root offers the engines it can start — the root, and each harness whose program
     /// is installed on its host. A Pi with none of them offers the root alone (no Claude Code, no
     /// Antigravity in its "runs on"); a host with all four offers all five, in the pickers' order.
     #[test]
     fn a_root_offers_only_the_engines_installed_on_its_host() {
         use std::os::unix::fs::PermissionsExt;
-        let _g = harness::TEST_PATH_LOCK.blocking_lock();
         let (st, sdir) = fb_app("http://127.0.0.1:1".into(), profiles::Profiles::load(None), vec!["qwen3.8-27b-uncensored".into()]);
         let bin = sdir.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
-        let orig = std::env::var("PATH").unwrap_or_default();
         let names = |path: &std::path::Path| {
-            // SAFETY: serialized by harness::TEST_PATH_LOCK
-            unsafe { std::env::set_var("PATH", path) };
+            set_test_host_path(Some(path.into())); // this thread's host only (PATH is process-wide)
             let v = engines_json(&st);
-            unsafe { std::env::set_var("PATH", &orig) };
+            set_test_host_path(None);
             v.as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap().to_string()).collect::<Vec<_>>()
         };
         // none installed (loki): the root alone, on its own model
@@ -13663,8 +13705,7 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"REPLY-'$n
         let mut ps = profiles::Profiles::load(None); // built-ins: every work role's engine unset
         // the owner's file set build on Claude Code; every other role stays unset (net's agents.json)
         ps.upsert("build", &json!({ "harness": "claude", "model": "opus" })).unwrap();
-        // SAFETY: serialized by harness::TEST_PATH_LOCK
-        unsafe { std::env::set_var("PATH", &dir) }; // no engine binary on this root (the Pi)
+        set_test_host_path(Some(dir.clone().into())); // no engine binary on this root (the Pi) — this thread's host only
         let (st, sdir) = fb_app("http://127.0.0.1:1".into(), ps, vec!["glm-5.3-flash".into(), "glm-5.3".into()]);
         st.config.profiles.write().unwrap().set_installed(engine_installed);
         let main = new_session(&st, "[MAIN]", None, None, None, None)["id"].as_str().unwrap().to_string();
@@ -13700,8 +13741,7 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"REPLY-'$n
         std::fs::write(dir.join("agy"), "#!/bin/sh\n").unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(dir.join("agy"), std::fs::Permissions::from_mode(0o755)).unwrap();
-        // SAFETY: serialized by harness::TEST_PATH_LOCK
-        unsafe { std::env::set_var("PATH", format!("{}:{}", dir.display(), bare_host)) };
+        set_test_host_path(Some(format!("{}:{}", dir.display(), bare_host).into()));
         for role in ["fix", "lead", "marketer", "research"] {
             assert_eq!(engine_of_role(&st, role), Some(harness::Kind::Antigravity), "{role}: the home-root default again");
         }
@@ -13712,8 +13752,7 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"REPLY-'$n
         let info = st.sessions.lock().unwrap().values().find(|s| s.info["title"] == "lane 2").map(|s| s.info.clone()).unwrap_or(Value::Null);
         assert!(out.output.starts_with("NOT STARTED"), "claude is still missing: {}", out.output);
         assert!(info.is_null());
-        // SAFETY: serialized by harness::TEST_PATH_LOCK
-        unsafe { std::env::set_var("PATH", orig_path) };
+        set_test_host_path(None);
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&sdir);
     }
