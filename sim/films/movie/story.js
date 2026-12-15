@@ -60,8 +60,8 @@
   window.CARDS = {
     out: T.end + 0.1,
     items: [
-      { at: T.setup + 1.5, y: 610, title: 'The trunk, on a small server', cmd: 'sudo bash trunk.sh --name trunk.example.org', type: 0.8 },
-      { at: T.setup + 2.45, y: 930, title: 'One line, on your computer', cmd: 'bash install.sh --trunk', type: 0.5 },
+      { at: T.setup + 1.5, y: 610, title: 'The trunk, on a small server', cmd: 'sudo bash trunk.sh --name trunk.example.org', type: 0.6 },   // v1.2.0, as on veraldar.org/start
+      { at: T.setup + 2.45, y: 930, title: 'One line, on your computer', cmd: 'curl -fsSL \\\n  https://trunk.example.org/install/root.sh | bash', type: 0.9 },
       { at: T.setup + 3.45, y: 1250, title: 'One scan, with your phone', qr: 'footage/qr.png' },
     ],
   };
