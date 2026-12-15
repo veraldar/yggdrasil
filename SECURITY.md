@@ -56,6 +56,7 @@ All stored tokens in `devices.json` and `roots.json` are **SHA-256 hashes only**
 | `~/.local/state/bifrost/bridge-dtls.json` & `hub-wg.key` | `600` | Home bridge DTLS identity keypair and hub WireGuard private key |
 | `~/.config/yggdrasil/yggdrasil.env` | `600` | LLM upstream URL, `YGG_UPSTREAM_API_KEY`, `YGG_PEER_TOKEN` |
 | `~/.config/bifrost/{bifrost,app,agent,voice}.env`, `bridge.toml`, `livekit.yaml` | `600` | `BIFROST_ADMIN_TOKEN`, `BIFROST_TRUNK` (AP token + pin), `BIFROST_ROOTLINK_SECRET`, LiveKit API key/secret |
+| `~/.config/yggdrasil/door-token` (or `YGG_DOOR_TOKEN` / `YGG_DOOR_TOKEN_FILE`) | `600` | The door's secret: the brain counts a send key, a voice mark or `meta.person` as the owner's only on a loopback call that carries it (`x-ygg-door`). The app proxy and the voice agent send it; a script, a timer or a session's own `curl` does not, and its post is stored as a local script's (`root/src/door.rs`) |
 | Joined root `~/.local/share/yggdrasil-root/` | dir `700` | `wg.key`, `link-tokens` (20 single-use 6 h tokens), `brain.env` (`600`), `root.json` (`root_secret`, `hub_name`) |
 | VPS `/etc/yggdrasil-trunk/key.pem` & `ap.toml` | `600` / `644` | VPS TLS private key (`root`-owned, copied into private systemd tmpfs `/run`) and `bridge_token_sha256` (no raw hub token on the VPS) |
 
@@ -75,6 +76,7 @@ All stored tokens in `devices.json` and `roots.json` are **SHA-256 hashes only**
 - **Root-link mint secret in process args:** `trunk rootlink mint --secret` briefly passes the secret in argv when minting tokens on the hub (visible in `/proc/<pid>/cmdline` on multi-user hosts unless `/proc` uses `hidepid=2`).
 - **Running Next.js without `branch/server.mjs`:** In `BIFROST_AUTH=devices` mode, plain `next start` lacks the trusted `x-bifrost-peer` header stamped by `server.mjs` (or `BIFROST_TRUST_PROXY=1` behind a trusted proxy), collapsing client regions. `install.sh` always serves via `server.mjs`.
 - **Legacy `BIFROST_AUTH=tailnet` mode:** Setting `BIFROST_AUTH=tailnet` disables `/api/*` device authentication and relies entirely on Tailscale isolation. Do not expose `tailnet` mode outside a private tailnet.
+- **The door's secret is a file, not a boundary:** a process running as your user can read `~/.config/yggdrasil/door-token` and speak as the owner's door on purpose. The mark stops the accidental and casual forgery (a script posting `meta.key`); it does not stop a deliberate same-user attacker. Closing loopback with a per-call credential for every route is a larger change.
 - **Shell access on the home hub:** `yggdrasil` (and harnesses like Claude Code and Antigravity) executes commands as your user on the home machine. Keep `YGG_LISTEN` on `127.0.0.1`.
 
 ## Reporting a vulnerability

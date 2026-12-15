@@ -109,7 +109,7 @@ test('MAIN keeps what sessions send out of the transcript; only the full log sho
 
   // the owner's conversation: their turn and every coordinator reply
   await expect(row(page, OWNER)).toBeVisible({ timeout: 20_000 });
-  await expect(row(page, OWNER).locator('.oz-who')).toContainText('(you)');
+  await expect(row(page, OWNER).locator('.oz-who .oz-wt')).toHaveText('you');
   for (const r of [ACK, ANSWER, ASYNC_ANSWER, LAB_ANSWER]) await expect(row(page, r)).toBeVisible();
   // the 19:04 leak: no "(← ljoolq friction forensics)", no ASYNC-DONE relay, no other root's report
   for (const s of [LJOOLQ, ASYNC, LAB]) await expect(row(page, s)).toHaveCount(0);
@@ -132,9 +132,9 @@ test('MAIN keeps what sessions send out of the transcript; only the full log sho
   const logKey = page.getByRole('button', { name: 'show the full log' });
   await logKey.tap();
   await expect(row(page, INBOX)).toBeVisible(); // the log view is what is on screen
-  await expect(row(page, LJOOLQ).getByTestId('msg-from')).toHaveText('(← ljoolq friction forensics)');
-  await expect(row(page, LAB).getByTestId('msg-from')).toHaveText('(← lead · omarchy-lab)');
-  await expect(row(page, ASYNC).locator('.oz-who')).toContainText('(auto)');
+  await expect(row(page, LJOOLQ).getByTestId('msg-from')).toHaveText('← ljoolq friction forensics');
+  await expect(row(page, LAB).getByTestId('msg-from')).toHaveText('← lead · omarchy-lab');
+  await expect(row(page, ASYNC).locator('.oz-who')).toHaveText(/auto/);
   const order = await page.locator('[data-mid]').evaluateAll((els) => els.map((e) => e.getAttribute('data-mid')));
   expect(order).toEqual([...MAIN_TRANSCRIPT, INBOX].sort((a, b) => a.time - b.time).map((t) => t.id));
   await page.screenshot({ path: 'test-results/session-noise/2-main-full-log.png' });
@@ -188,7 +188,7 @@ test('another session keeps its "(← MAIN)" turns in the transcript; no session
   const OK = turn('assistant', 'worker-ok', { parent: ASK.id });
   await mockApp(page, { id: 'ses_worker', title: 'worker' }, 'worker', () => [ASK, OK]);
   await page.goto('/session/worker?id=ses_worker');
-  await expect(row(page, ASK).getByTestId('msg-from')).toHaveText('(← MAIN)', { timeout: 20_000 });
+  await expect(row(page, ASK).getByTestId('msg-from')).toHaveText('← MAIN', { timeout: 20_000 });
   await expect(row(page, OK)).toBeVisible();
   await expect(page.getByTestId('session-activity')).toHaveCount(0);
 });
@@ -257,7 +257,7 @@ test('MAIN header: the artifacts key + badge show without the list button; the f
   for (const s of [LJOOLQ, ASYNC, LAB]) await expect(row(page, s)).toHaveCount(0);
   await page.getByRole('button', { name: 'show the full log' }).tap();
   await expect(row(page, LJOOLQ).getByTestId('msg-from')).toHaveText(
-    '(← ljoolq friction forensics)'
+    '← ljoolq friction forensics'
   );
   // closed again: the log key hides, the artifacts key stays
   await page.getByRole('button', { name: 'hide the full log' }).tap();

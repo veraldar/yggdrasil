@@ -435,6 +435,21 @@ pub(crate) fn card_status(info: &Value) -> Option<String> {
     Some(w.to_string())
 }
 
+/// A done report is a fact that outlives the status word (eval 12-15, #6953): the next queued job,
+/// an echo turn or a send overwrite `status`, but the session HAS delivered. The card remembers
+/// when (`done_at`) and what (`done_headline`); nothing but a new done report touches them.
+pub(crate) fn note_done(info: &mut Value) {
+    if info["card"]["status"] != "done" {
+        return;
+    }
+    let head = info["card"]["headline"].as_str().unwrap_or_default().to_string();
+    info["card"]["done_at"] = json!(now_ms());
+    info["card"]["done_headline"] = json!(head);
+}
+
+/// How long a done report backs a "done" claim about its session.
+pub(crate) const DONE_BACKS_MS: u64 = 12 * 3_600_000;
+
 /// A session handed more work (a send, here or on another root): its card says working, stamped
 /// (so a lost proxy report ages into `stale`), and its question is gone — it has the answer or new
 /// work, and its next report asks again if it still must (12-03 eval R4: a go-live card kept
@@ -546,6 +561,7 @@ pub fn peer_turn_idle(st: &AppState, proxy: &str) -> bool {
         }
         s.info["card"]["status"] = json!("done");
         s.info["card"]["updated"] = json!(now_ms());
+        note_done(&mut s.info);
         Some(s.info.clone())
     })
     .flatten();
@@ -571,9 +587,12 @@ fn status_word(s: &Session, running: bool) -> String {
     card_status(&s.info).unwrap_or_else(|| if is_archived(s) { "archived" } else { "idle" }.to_string())
 }
 
-/// G2 (eval 12-09 SB): the door's open sessions as (title, status word) — what a reply that calls
-/// one "done" is checked against. Closed and test sessions are left out, and so is MAIN itself.
-pub(crate) fn open_sessions(st: &AppState, caller: &str) -> Vec<(String, String)> {
+/// G2 (eval 12-09 SB): the door's open sessions as (title, status word, has reported done) — what
+/// a reply that calls one "done" is checked against. `has reported done`: the card holds a done
+/// report from the last 12 h, whatever its status word says now (eval 12-15: a queued follow-up,
+/// an echo turn or a send overwrites the word; the report stays delivered). Closed and test
+/// sessions are left out, and so is MAIN itself.
+pub(crate) fn open_sessions(st: &AppState, caller: &str) -> Vec<(String, String, bool)> {
     let sessions = st.sessions.lock().unwrap();
     let running = st.running.lock().unwrap();
     let cutoff = now_ms().saturating_sub(48 * 3_600_000);
@@ -587,7 +606,11 @@ pub(crate) fn open_sessions(st: &AppState, caller: &str) -> Vec<(String, String)
                 && !crate::roots::is_root_main(s)
                 && s.info["time"]["updated"].as_u64().unwrap_or(0) >= cutoff
         })
-        .map(|(id, s)| (title_of(s), status_word(s, running.contains_key(id.as_str()))))
+        .map(|(id, s)| {
+            let status = status_word(s, running.contains_key(id.as_str()));
+            let reported = status == "done" || s.info["card"]["done_at"].as_u64().is_some_and(|at| now_ms().saturating_sub(at) < DONE_BACKS_MS);
+            (title_of(s), status, reported)
+        })
         .collect()
 }
 
@@ -745,6 +768,7 @@ fn start(st: &AppState, caller: &str, input: &Value) -> Out {
     if let Some(why) = crate::start_exhausted(st, &profile) {
         return err(why);
     }
+    let mut over_cap = false;
     let title = {
         let sessions = st.sessions.lock().unwrap();
         // RR (eval 12-07): a brief naming what an earlier session of the caller did is refused once
@@ -757,9 +781,13 @@ fn start(st: &AppState, caller: &str, input: &Value) -> Out {
         }
         let kids = children_map(&sessions);
         let counted = counted_kids(&sessions, &kids, caller);
-        if counted.len() >= st.config.tree.max_children {
-            return err(cap_refusal(st, &sessions, &kids, &counted));
+        // the owner's own request is never dropped by the cap: the owner's turn may take ONE start
+        // beyond it (12-15; the 12-14 pitch was refused at 24 and lost). Nothing else may.
+        let room = st.config.tree.max_children + usize::from(owner_turn(&sessions, caller));
+        if counted.len() >= room {
+            return err(cap_refusal(st, &sessions, &kids, &counted, input["title"].as_str().unwrap_or("work"), room > st.config.tree.max_children));
         }
+        over_cap = counted.len() >= st.config.tree.max_children;
         unique_title(&sessions, input["title"].as_str().unwrap_or("work"))
     };
     let variant = input["variant"].as_str().filter(|v| !v.is_empty());
@@ -797,7 +825,12 @@ fn start(st: &AppState, caller: &str, input: &Value) -> Out {
     }
     publish(st, "tree.updated", json!({ "sessionID": sid, "parentID": caller }));
     let note = crate::ignored_line(&picks, &profile, Some(&info));
-    ok(format!("STARTED, NOT DONE YET: id={sid} \"{title}\" ({profile}{on}) is starting on it and reports back when finished. Tell the user it is on its way (→ {title}); never say it is done.{note}"))
+    let over = if over_cap {
+        format!(" This start took the one extra slot beyond the session cap of {} (the owner's own request is never dropped): close finished sessions before the next start.", st.config.tree.max_children)
+    } else {
+        String::new()
+    };
+    ok(format!("STARTED, NOT DONE YET: id={sid} \"{title}\" ({profile}{on}) is starting on it and reports back when finished. Tell the user it is on its way (→ {title}); never say it is done.{note}{over}"))
 }
 
 // ── RR (eval 12-07): related work before a start ──────────────────────────────────────────────
@@ -995,7 +1028,7 @@ fn below(sessions: &HashMap<String, Session>, kids: &HashMap<String, Vec<String>
 /// that reuse is no way around it. The old "open sub-sessions… close or reuse one" sent MAIN to
 /// close its leads' sub-sessions (20 closes that freed nothing) and to hand new topics to old
 /// sessions (27 reuses, 16 off-topic, tasks lost).
-fn cap_refusal(st: &AppState, sessions: &HashMap<String, Session>, kids: &HashMap<String, Vec<String>>, counted: &[String]) -> String {
+fn cap_refusal(st: &AppState, sessions: &HashMap<String, Session>, kids: &HashMap<String, Vec<String>>, counted: &[String], title: &str, extra_used: bool) -> String {
     let running = st.running.lock().unwrap();
     // what to close: finished or idle — not running, not working or waiting on the user, not held
     // for quota, nothing at work under it, not another root's MAIN (it is made again at once);
@@ -1012,11 +1045,15 @@ fn cap_refusal(st: &AppState, sessions: &HashMap<String, Session>, kids: &HashMa
     let finished = |s: &Session| !matches!(s.info["card"]["status"].as_str(), Some("done" | "failed"));
     idle.sort_by_key(|(_, s)| (finished(s), s.info["time"]["updated"].as_u64().unwrap_or(0)));
     let mut out = format!(
-        "session limit reached: {} open sessions directly under you (limit {}). Only your own direct sessions count — \
+        "NOT STARTED: \"{}\" — session limit reached: {} open sessions directly under you (limit {}). Only your own direct sessions count — \
          sessions under your leads count toward that lead, so closing them frees nothing here.",
+        one_line(title, 80),
         counted.len(),
         st.config.tree.max_children
     );
+    if extra_used {
+        out.push_str(" The one extra slot an owner's request may take beyond the limit is in use too.");
+    }
     if idle.is_empty() {
         out.push_str(" All of yours are at work, waiting on the user, or are another root's MAIN: wait for one to finish (its report wakes you).");
     } else {
@@ -1029,7 +1066,19 @@ fn cap_refusal(st: &AppState, sessions: &HashMap<String, Session>, kids: &HashMa
         }
     }
     out.push_str("\nNever put this new work into an existing session to get around the limit: session_send is only for continuing that session's own deliverable.");
+    out.push_str("\nAfter closing, call session_start again with the same agent and brief; until it answers STARTED, do not tell the user this work is under way.");
     out
+}
+
+/// The turn a session is answering is the owner's own message (typed or spoken): not a wake, a
+/// report, another session's message or an inbox line. Strict: no turn being answered → false.
+fn owner_turn(sessions: &HashMap<String, Session>, sid: &str) -> bool {
+    let Some(s) = sessions.get(sid) else { return false };
+    let Some(parent) = s.messages.iter().rev().find(|m| m["info"]["role"] == "assistant" && m["info"]["time"]["completed"].is_null()).and_then(|m| m["info"]["parentID"].as_str()) else { return false };
+    s.messages.iter().find(|m| m["info"]["id"] == parent).is_some_and(|m| {
+        let meta = &m["info"]["meta"];
+        m["info"]["role"] == "user" && meta["auto"] != true && meta["internal"] != true && meta["origin"].is_null() && meta["from"].is_null()
+    })
 }
 
 /// How many close candidates the cap's refusal names.
@@ -1043,7 +1092,7 @@ const CAP_SUGGEST: usize = 5;
 // paraphrase, so refusing on it stalled releases) and the rule texts (profiles.rs INTENT_NOTE) say
 // whose relay counts: only the coordinator quoting the owner's literal answer.
 
-pub(crate) const RELAY_REFUSED: &str = "never pass on the user's approval second-hand (\"the owner said yes\", \"their exact words: go\") — permissions, keys, access and approvals are the user's to give, themselves, in the session that asks. Quoting what the user said about the work itself is fine: keep their words, drop the grant";
+pub(crate) const RELAY_REFUSED: &str = "never pass on the user's approval second-hand (\"the owner said yes\", \"their exact words: go\") — permissions, keys, access and approvals are the user's to give: only their own literal words count (a [MAIN] message quoting them in quotation marks carries them; a paraphrase never does). Quoting what the user said about the work itself is fine: keep their words, drop the grant";
 
 /// A message that carries the owner's approval second-hand: a phrase that GRANTS on their behalf.
 /// Words that only name or quote the owner ("the owner's words: …", "the owner approves from the
@@ -1713,6 +1762,7 @@ fn write_card(st: &AppState, sid: &str, ev: &Value) {
         }
         card["updated"] = json!(now_ms());
         card["runs"] = json!(card["runs"].as_u64().unwrap_or(0) + 1);
+        note_done(&mut s.info);
         s.info.clone()
     });
     if let Some(info) = info {
@@ -1890,6 +1940,7 @@ pub fn on_turn_end_to(st: &AppState, sid: &str, targets: Vec<Target>, forced: bo
         with_session(&st, &sid, |s| {
             if s.info["card"].is_object() {
                 s.info["card"]["status"] = json!(fact_status(&f));
+                note_done(&mut s.info);
             }
         });
         let mut ev = digest(&st, &sid, &f).await;
@@ -3045,6 +3096,47 @@ mod tests {
         (id.to_string(), Session { info, messages: Vec::new(), todo: Vec::new(), inbox: Vec::new() })
     }
 
+    /// Eval 12-15 (#6953): a done report outlives the status word. A queued follow-up
+    /// (`mark_working`), a running turn and an echo turn overwrite `status`; `done_at` stays, and
+    /// the done-claim guard reads it through `open_sessions`.
+    #[test]
+    fn a_done_report_survives_later_status_words_for_the_done_claim_guard() {
+        let st = tree_state("done-history");
+        {
+            let mut m = st.sessions.lock().unwrap();
+            let (k, main) = sess("main", "[MAIN]", None, json!({}));
+            m.insert(k, main);
+            let (k, kid) = sess("rig", "From-scratch face-rig 3D demo", Some("main"), json!({ "status": "working" }));
+            m.insert(k, kid);
+            let (k, kid) = sess("never", "Onboarding sim lead", Some("main"), json!({ "status": "working" }));
+            m.insert(k, kid);
+        }
+        let ev = json!({ "status": "done", "headline": "rig built", "summary": "s", "needs": "" });
+        write_card(&st, "rig", &ev);
+        let said = "The face-rig 3D demo is done and the rig is live. The onboarding sim lead is done.";
+        let tree_open = |st: &AppState| open_sessions(st, "main");
+        let guard = |st: &AppState| crate::claims::done_claim(said, &tree_open(st));
+        // right after the report: the rig is backed; the onboarding lead never reported
+        assert_eq!(guard(&st).map(|g| g.1), Some("Onboarding sim lead".to_string()));
+        // MAIN's queued follow-up starts (running), then an echo turn ends in `stalled`:
+        // the status word is no longer `done`, the report still is
+        for word in ["working", "stalled", "idle"] {
+            with_session(&st, "rig", |s| {
+                s.info["card"]["status"] = json!(word);
+            });
+            let rig = tree_open(&st).into_iter().find(|o| o.0.contains("face-rig")).unwrap();
+            assert_eq!((rig.1.as_str(), rig.2), (word, true), "status {word} keeps the report");
+            let only_rig = "The face-rig 3D demo is done and the rig is live.";
+            assert!(crate::claims::done_claim(only_rig, &tree_open(&st)).is_none(), "no guard for {word} after done");
+        }
+        with_session(&st, "rig", |s| mark_working(&mut s.info));
+        assert_eq!(with_session(&st, "rig", |s| s.info["card"]["done_headline"].clone()), Some(json!("rig built")), "mark_working keeps done_headline");
+        // a report older than the window backs nothing: the session is on other work now
+        with_session(&st, "rig", |s| s.info["card"]["done_at"] = json!(now_ms() - DONE_BACKS_MS - 1000));
+        assert!(crate::claims::done_claim("The face-rig 3D demo is done and the rig is live.", &tree_open(&st)).is_some());
+        let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+    }
+
     #[test]
     fn stale_working_card_is_not_working_nor_a_running_child() {
         let old = now_ms() - STALE_WORKING_MS - 1000;
@@ -3401,6 +3493,9 @@ mod tests {
         let out = start(&st, "main", &json!({"brief": "build the requests board", "agent": "build", "title": "Requests board"}));
         assert!(!out.ok, "{}", out.output);
         let t = &out.output;
+        // loud: it opens NOT STARTED with the title, names the limit, and says what to do after closing
+        assert!(t.starts_with("NOT STARTED: \"Requests board\" — session limit reached"), "{t}");
+        assert!(t.contains("call session_start again with the same agent and brief; until it answers STARTED, do not tell the user"), "{t}");
         assert!(t.contains("24 open sessions directly under you (limit 24)"), "{t}");
         assert!(t.contains("sessions under your leads count toward that lead, so closing them frees nothing"), "{t}");
         assert!(!t.contains("reuse one") && !t.contains("open sub-sessions"), "the old misleading words: {t}");
@@ -3419,6 +3514,50 @@ mod tests {
         }
         // nothing was started
         assert_eq!(st.sessions.lock().unwrap().len(), 1 + 24 + 20 + 2);
+    }
+
+    /// MAIN's session `main` is answering a turn: `meta` is what the turn carries (`{}` = the owner's
+    /// own message; `{"auto": true}` = a wake or a report).
+    fn answering(st: &AppState, meta: Value) {
+        let mut m = st.sessions.lock().unwrap();
+        let s = m.get_mut("main").unwrap();
+        s.messages.push(json!({ "info": { "id": "u1", "role": "user", "meta": meta, "time": { "created": now_ms() } }, "parts": [] }));
+        s.messages.push(json!({ "info": { "id": "a1", "role": "assistant", "parentID": "u1", "time": { "created": now_ms() } }, "parts": [] }));
+    }
+
+    /// 12-14 #6831 + 12-15: an owner's own request is never dropped by the cap — it may take ONE
+    /// start beyond it, and says so; the next is refused, naming the cap and that the extra is used.
+    #[tokio::test]
+    async fn the_owners_turn_takes_one_start_over_the_cap() {
+        let st = tree_state("cap-extra");
+        full_main(&st);
+        answering(&st, json!({}));
+        let brief = json!({"brief": "write the rules pitch", "agent": "build", "title": "Rules pitch"});
+        let first = start(&st, "main", &brief);
+        assert!(first.ok, "the owner's request is not dropped at 24: {}", first.output);
+        assert!(first.output.starts_with("STARTED, NOT DONE YET"), "{}", first.output);
+        assert!(first.output.contains("one extra slot beyond the session cap of 24"), "{}", first.output);
+        let second = start(&st, "main", &json!({"brief": "another thing", "agent": "build", "title": "Another"}));
+        assert!(!second.ok, "exactly one extra: {}", second.output);
+        assert!(second.output.starts_with("NOT STARTED: \"Another\" — session limit reached: 25 open sessions"), "{}", second.output);
+        assert!(second.output.contains("(limit 24)") && second.output.contains("one extra slot"), "{}", second.output);
+    }
+
+    /// A wake, a report, an inbox line or another session's message gets no extra slot: the cap
+    /// is the cap there (and no turn being answered is no owner turn).
+    #[test]
+    fn only_the_owners_own_turn_gets_the_extra_slot() {
+        for (tag, meta) in [("auto", json!({"auto": true, "internal": true})), ("origin", json!({"origin": "ses_x"})), ("from", json!({"from": {"session": "ses_x"}}))] {
+            let st = tree_state(&format!("cap-noextra-{tag}"));
+            full_main(&st);
+            answering(&st, meta);
+            let out = start(&st, "main", &json!({"brief": "x", "agent": "build", "title": "T"}));
+            assert!(!out.ok && out.output.starts_with("NOT STARTED:"), "{tag}: {}", out.output);
+        }
+        let st = tree_state("cap-noturn");
+        full_main(&st);
+        let out = start(&st, "main", &json!({"brief": "x", "agent": "build", "title": "T"}));
+        assert!(!out.ok, "{}", out.output);
     }
 
     /// The same refusal when every counted session is running or a mirror: nothing to close.

@@ -383,6 +383,9 @@ export function SessionMessage({
     []
   );
   const isUser = m.role === 'user';
+  // the two speakers wear the theme's pill (R10); (auto), (internal) and another role's name stay
+  // bare words. No tag carries brackets (owner 12-15): "you", "agent", "auto", "← MAIN"
+  const pill = !m.internal && (isUser ? !m.auto : m.role === 'assistant');
   const htmls = isUser ? [] : htmlBlocks(m.text);
   const stamp = fmtTime(m.time);
   const copyable = !!onCopyLocator && !!sessionHref && !!m.id;
@@ -423,25 +426,34 @@ export function SessionMessage({
       data-from={isUser ? (m.from ? m.from.session : m.auto ? 'auto' : 'you') : undefined}
       className={`scroll-mt-24 text-[13.5px] leading-relaxed break-words ${hit ? 'oz-hit' : ''} ${m.internal ? 'oz-internal' : ''} ${isUser && m.from ? 'oz-from' : ''} ${isUser && m.auto && !m.from ? 'oz-auto' : ''}`}
     >
-      {/* "(you)" / "(← MAIN)" / "(agent)" — the word list says agent, not assistant; a message
-          another session wrote names it (a tap opens that session) */}
+      {/* "you" / "← MAIN" / "agent" — the word list says agent, not assistant; a message
+          another session wrote names it (a tap opens that session). No brackets (owner 12-15) */}
       <div className="oz-who">
         {isUser && m.from && !m.internal ? (
           m.from.root ? (
             <span data-testid="msg-from" className="text-[var(--oz-info)]">
-              (← {senderName(m.from)})
+              ← {senderName(m.from)}
             </span>
           ) : (
             <Link
               href={`/session/${slugify(m.from.title) || m.from.session}`}
               data-testid="msg-from"
             >
-              (← {senderName(m.from)})
+              ← {senderName(m.from)}
             </Link>
           )
         ) : (
-          <span className={isUser && !m.auto ? 'text-[var(--oz-success)]' : 'text-[var(--oz-dim)]'}>
-            (
+          <span
+            className={
+              pill
+                ? isUser
+                  ? 'oz-wt you'
+                  : 'oz-wt'
+                : isUser && !m.auto
+                  ? 'text-[var(--oz-success)]'
+                  : 'text-[var(--oz-dim)]'
+            }
+          >
             {m.internal
               ? 'internal'
               : isUser
@@ -451,7 +463,6 @@ export function SessionMessage({
                 : m.role === 'assistant'
                   ? 'agent'
                   : m.role}
-            )
           </span>
         )}
         {m.switchLine && (

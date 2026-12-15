@@ -5,6 +5,11 @@
 #
 #   hub-units.sh release            build this tree into releases/<id> (brain, trunk, app, librarian,
 #                                   cc-live, voice agent source); prints the id. `current` is not moved.
+#                                   It BUILDS: cargo for brain and trunk, the app too unless the build's stamp
+#                                   (.next/APP_INPUT = branch/ tree hash) is this tree's. The release carries
+#                                   app_input= in BUILD and is removed if the packed app is not its commit's.
+#   hub-units.sh verify-app <id>    does release <id>'s app come from the branch/ tree of its commit? (exit 0 = yes;
+#                                   a release cut before 12-15 has no stamp and answers no)
 #   hub-units.sh render             write the unit files into ~/.config/systemd/user (nothing started)
 #   hub-units.sh public-up          stage A: the public door (hub-app :4502 + hub-bridge) from `current`,
 #                                   pointed at the :4101 brain; the old trunk-preview-{app,bridge} stopped
@@ -93,11 +98,79 @@ for r in ${HUB_RESOLVE:-}; do RESOLVE+=(--resolve "$r"); done          #   HUB_R
 
 die() { echo "hub-units: $*" >&2; exit 1; }
 
+# What the app is built from, as one string: HEAD's branch/ tree (a content hash, not a date), plus a hash
+# of anything dirty in branch/ (changes, untracked files), plus the node and the build mode. The stamp
+# written beside a build (.next/APP_INPUT) and the one a release carries are this string.
+app_input() {
+  local t dirty=""
+  t=$(git -C "$TREE" rev-parse HEAD:branch) || die "no branch/ tree in $TREE's HEAD"
+  if [ -n "$(git -C "$TREE" status --porcelain=v1 -uall -- branch)" ]; then
+    dirty=+dirty-$({
+      git -C "$TREE" diff HEAD -- branch
+      git -C "$TREE" ls-files -o --exclude-standard -z -- branch | (cd "$TREE" && xargs -0 -r sha256sum)
+    } | sha256sum | cut -c1-12)
+  fi
+  printf '%s%s node=%s standalone' "$t" "$dirty" "$("$NODE" -v 2>/dev/null || echo ?)"
+}
+
+# The app, built from this tree. 2026-12-15: every release since 0037 packed the 00:33 `.next` that sat
+# in the worktree, because `release` only checked that a build EXISTED — app fixes shipped "in history"
+# and never reached a phone. A build is reused only when its stamp equals what the tree is now (content,
+# never mtime); an unstamped or older build is thrown away and made again.
+build_app() {
+  local b="$TREE/branch" want have
+  want=$(app_input)
+  have=$(cat "$b/.next/APP_INPUT" 2>/dev/null || true)
+  if [ "$have" = "$want" ] && [ -f "$b/.next/standalone/server.js" ]; then
+    echo "hub-units: app build is current ($want)" >&2
+    return 0
+  fi
+  echo "hub-units: building the app (${have:+was $have, }now $want)" >&2
+  # all of .next goes, its cache too: webpack's persistent cache trusts file mtimes, and an edit made in the
+  # second after an earlier build came back as the OLD module (rig sim/release-fresh-build.sh, step 1)
+  rm -rf "$b/.next"
+  (
+    cd "$b"
+    export PATH="$(dirname "$NODE"):$PATH"
+    if [ ! -d node_modules ] || [ package-lock.json -nt node_modules/.package-lock.json ]; then npm ci; fi
+    NEXT_OUTPUT=standalone npx next build
+  ) >&2 || die "the app build failed (cd $b && NEXT_OUTPUT=standalone npx next build)"
+  [ -f "$b/.next/standalone/server.js" ] || die "the app build left no .next/standalone/server.js"
+  printf '%s\n' "$want" >"$b/.next/APP_INPUT"
+}
+
+# brain and trunk: cargo knows its own inputs (sources, build.rs's git stamp) — ask it every release,
+# a build that is current costs seconds. Never pack a binary only because one exists.
+build_bins() {
+  (cd "$TREE/root" && cargo build --release) >&2 || die "the brain build failed (cd $TREE/root && cargo build --release)"
+  (cd "$TREE/trunk" && cargo build --release) >&2 || die "the trunk build failed (cd $TREE/trunk && cargo build --release)"
+  [ -x "$TREE/root/target/release/yggdrasil" ] || die "cargo left no root/target/release/yggdrasil"
+  [ -x "$TREE/trunk/target/release/trunk" ] || die "cargo left no trunk/target/release/trunk"
+}
+
+# verify-app <release dir>: the app a release carries was built from the branch/ tree of the commit the
+# release names (BUILD: commit=, app_input=). Exit 0 = yes. A release cut before 12-15 has no stamp: no.
+verify_app() {
+  local r=$1 commit want got packed
+  [ -f "$r/BUILD" ] || { echo "verify-app: $r has no BUILD file" >&2; return 1; }
+  commit=$(sed -n 's/^commit=//p' "$r/BUILD")
+  want=$(sed -n 's/^app_input=//p' "$r/BUILD")
+  packed=$(cat "$r/app/.next/APP_INPUT" 2>/dev/null || true)
+  [ -n "$want" ] && [ -n "$packed" ] || { echo "verify-app: $r carries no app stamp (cut before the fresh-build rule): its app build is unproven" >&2; return 1; }
+  [ "$want" = "$packed" ] || { echo "verify-app: $r BUILD says app_input '$want' but the packed app was built from '$packed'" >&2; return 1; }
+  got=$(git -C "$TREE" rev-parse "$commit:branch" 2>/dev/null || true)
+  case $want in
+    "$got"*) [ -n "$got" ] || { echo "verify-app: commit $commit is unknown in $TREE" >&2; return 1; } ;;
+    *) echo "verify-app: the packed app was built from branch/ tree ${want%% *}, but $commit has ${got:-none}" >&2; return 1 ;;
+  esac
+  case $want in *+dirty-*) echo "verify-app: note — the app was built with uncommitted changes in branch/ ($want)" >&2 ;; esac
+  return 0
+}
+
 release() {
   local b="$TREE/branch" id r
-  [ -x "$TREE/root/target/release/yggdrasil" ] || die "build the brain first: (cd $TREE/root && cargo build --release)"
-  [ -x "$TREE/trunk/target/release/trunk" ] || die "build the trunk first: (cd $TREE/trunk && cargo build --release)"
-  [ -f "$b/.next/standalone/server.js" ] || die "build the app first: (cd $b && npm ci && NEXT_OUTPUT=standalone npx next build)"
+  build_bins
+  build_app
   id=$(date +%Y%m%d-%H%M)-$(git -C "$TREE" rev-parse --short=8 HEAD)
   r=$HUB/releases/$id
   [ -e "$r" ] && die "$r exists"
@@ -105,6 +178,7 @@ release() {
   install -m755 "$TREE/root/target/release/yggdrasil" "$TREE/trunk/target/release/trunk" "$r/bin/"
   cp -a "$b/.next/standalone/." "$r/app/"
   cp -a "$b/.next/static" "$r/app/.next/static"
+  cp -a "$b/.next/APP_INPUT" "$r/app/.next/APP_INPUT"
   cp -a "$b/public" "$b/artifacts-builtin" "$b/server.mjs" "$r/app/"
   rm -f "$r/app/server.js" # Next's own entry: ours is server.mjs (it stamps the peer address)
   cp -a "$TREE/root/extensions/librarian" "$r/librarian"
@@ -131,7 +205,10 @@ $(printf '%s\n' "${badlink[@]}")
   build the app's modules for real, no link into another worktree:
   (cd $b && rm -f node_modules && npm ci && NEXT_OUTPUT=standalone npx next build)"
   fi
-  printf 'id=%s\ncommit=%s\nbuilt=%s\napp_build_id=%s\n' "$id" "$(git -C "$TREE" rev-parse HEAD)" "$(date -Is)" "$(cat "$b/.next/BUILD_ID")" >"$r/BUILD"
+  printf 'id=%s\ncommit=%s\nbuilt=%s\napp_build_id=%s\napp_input=%s\n' "$id" "$(git -C "$TREE" rev-parse HEAD)" "$(date -Is)" "$(cat "$b/.next/BUILD_ID")" "$(cat "$b/.next/APP_INPUT")" >"$r/BUILD"
+  # the guard: what was just packed must be the app of the commit this release names — never a release
+  # whose history has the app fix and whose chunks do not
+  if ! verify_app "$r"; then rm -rf "$r"; die "the packed app is not the app of $(git -C "$TREE" rev-parse --short=8 HEAD): release removed"; fi
   chmod -R go-w "$r"
   echo "$id"
 }
@@ -500,6 +577,17 @@ deploy_record() {
 
 # a new release behind every hub unit that is running: `current` moves, the units restart, and if
 # an app does not answer `current` goes back (the brain is preview-up.sh's, until stage B)
+# door_token_file — ~/.config/yggdrasil/door-token (0600), made when missing: the one secret the
+# brain counts an owner's mark by (x-ygg-door). Same file the brain, the app and the voice agent
+# read by default; never printed, never rotated here.
+door_token_file() {
+  local f="${YGG_DOOR_TOKEN_FILE:-$HOME/.config/yggdrasil/door-token}"
+  [ -s "$f" ] && return 0
+  mkdir -p "$(dirname "$f")"
+  (umask 077; head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' | sed 's/^/door-/' > "$f.tmp.$$" && echo >> "$f.tmp.$$" && mv -n "$f.tmp.$$" "$f"; rm -f "$f.tmp.$$")
+  echo "-- the door's secret: $f"
+}
+
 deploy() {
   local id=${1:?release id} prev u brain=0 bad=0 only
   shift
@@ -523,6 +611,9 @@ deploy() {
     [ -n "$bk" ] || die "the backup failed — nothing was deployed"
     echo "-- the way back for the data: $bk"
   fi
+  # 12-15: the door's secret (root/src/door.rs) exists before the first unit restarts, so the app
+  # and the voice agent send it from their first call and the brain's first start reads it
+  door_token_file
   ln -sfn "$HUB/releases/$id" "$HUB/current"
   local t_deploy
   t_deploy=$(date +%s%3N)
@@ -1048,6 +1139,7 @@ status() {
 
 case "${1:-status}" in
   release) release ;;
+  verify-app) shift; r=${1:?usage: hub-units.sh verify-app <release id or dir>}; [ -d "$r" ] || r=$HUB/releases/$r; verify_app "$r" ;;
   render) render ;;
   public-up) live_only public-up; public_up ;;
   public-back) live_only public-back; public_back ;;
@@ -1063,5 +1155,5 @@ case "${1:-status}" in
   wg-on) shift; wg_on "$@" ;;
   wg-off) wg_off ;;
   status) status ;;
-  *) die "usage: hub-units.sh release|render|deploy <id>|rollback <id> <backup>|switch|stageb-back|health|public-up|public-back|tailnet-up|tailnet-back|status" ;;
+  *) die "usage: hub-units.sh release|verify-app <id>|render|deploy <id>|rollback <id> <backup>|switch|stageb-back|health|public-up|public-back|tailnet-up|tailnet-back|status" ;;
 esac

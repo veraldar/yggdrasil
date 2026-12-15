@@ -50,7 +50,7 @@ const row = (page: Page, id: string): Locator =>
 
 async function openSheet(page: Page) {
   await expect(async () => {
-    await page.getByRole('button', { name: 'roots', exact: true }).tap();
+    await page.getByRole('link', { name: 'roots', exact: true }).tap();
     await expect(page.getByTestId('roots-sheet')).toBeVisible({ timeout: 1500 });
   }).toPass({ timeout: 20_000 });
 }
@@ -169,7 +169,7 @@ test('a root on an older brain is marked "not up to date"; one on this build is 
     await page.goto('/home');
     const key = page.getByTestId('roots-key');
     await expect(key).toBeVisible({ timeout: 15_000 });
-    await expect(page.getByRole('button', { name: 'roots', exact: true })).toBeVisible();
+    await expect(page.getByRole('link', { name: 'roots', exact: true })).toBeVisible();
     await expect(key).not.toHaveClass(/\bmark\b/, { timeout: 15_000 });
     expect(await key.evaluate((el) => getComputedStyle(el, '::after').content)).toBe('none');
     await shot(page, '4-home-key-no-mark');

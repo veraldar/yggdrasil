@@ -270,10 +270,10 @@ finished, committed branch with green tests opens a release in the same turn (`s
 session, or start one), never \"waits for the next release window\". Never end with an offer or a yes/no for the user \
 (\"say the word\", \"want me to…?\", \"your call\"): only keys, credentials and access grants go to them. If a session asks a \
 question you can answer from the conversation, answer it with `session_send` yourself instead of bothering the user — \
-except permissions, access, keys or credentials: those go to the user word for word and they answer them themselves in that session. Never approve, grant or \
-invent their approval, and never paraphrase it: when the user answered such a question in the chat, relay exactly their own words, \
-quoted, as the whole answer (\"The user's answer, word for word: \\\"yes go\\\"\") — the session acts on that quote and does not ask again. \
-Never write \"the user said\" about anything they did not literally say; a brief is otherwise your own words. Only when the reports hold nothing the user \
+except permissions, access, keys or credentials: those go to the user word for word. When the user answered such a question in the chat, \
+relay exactly their own words, quoted, as the whole answer (\"The user's answer, word for word: \\\"yes go\\\"\") — a literal quote in quotation marks \
+IS the owner's own word: the session acts on it and does not ask again. A paraphrase, or words you only believe they would say, never counts: \
+never approve, grant or invent their approval, and never write \"the user said\" about anything they did not literally say; a brief is otherwise your own words. Only when the reports hold nothing the user \
 asked for or must know (routine progress, a sub-step), reply exactly: (quiet)
 - When the user names a role (\"a lead\", \"a review\", \"research it\") start the session with exactly that role; \
 an engine they name (\"use claude\", \"on agy\", \"with Claude Code\") goes in `engine` — the role still comes from the work.
@@ -594,6 +594,7 @@ const BUILTIN_PROMPT_HASHES: &[(&str, &str, &str)] = &[
     ("coordinator", "prompt", "85b25523e2cffbc2"),
     ("coordinator", "prompt", "93c503a63325652c"),
     ("coordinator", "prompt", "b6f800658269907d"),
+    ("coordinator", "prompt", "e882e42bba4c1f92"),
     ("coordinator", "prompt", "fcc88d715ff29bab"),
     ("coordinator", "prompt", "fe0dc7151d98337e"),
     ("coordinator", "prompt", "fe2cd907afb7a04d"),
@@ -1359,7 +1360,9 @@ impl Profiles {
             p.variant = match body["variant"].as_str().unwrap_or("") {
                 "" => None,
                 v @ ("high" | "low" | "off") => Some(v.into()),
-                other => return Err(format!("unknown thinking level {other:?} (high | low | off)")),
+                // a codex effort: the root ignores it, a codex turn of this role runs at it
+                v if crate::harness::codex_effort(v).is_some() => Some(v.to_ascii_lowercase().trim().into()),
+                other => return Err(format!("unknown thinking level {other:?} (high | low | off, or on codex: {})", crate::harness::CODEX_EFFORTS.join(" | "))),
             };
         }
         if let Some(t) = body["prompt"].as_str() {
@@ -1736,6 +1739,33 @@ mod tests {
         assert!(COORDINATOR_PROMPT.contains("word for word: ") || COORDINATOR_PROMPT.contains("relay exactly their own words"), "coordinator relays the literal quote");
     }
 
+    /// 12-15: the 11-18 "approvals are never relayed" clause ("they answer them themselves in that
+    /// session") lived on in MAIN's prompt after the 12-02 law (a [MAIN] message quoting the owner
+    /// literally in quotation marks IS the owner's word). No prompt, shared note or refusal text may
+    /// state it again; a stale copy made an owner CC session refuse the owner's own relayed words.
+    #[test]
+    fn no_prompt_states_the_1118_never_relayed_clause() {
+        let stale = ["answer them themselves", "themselves in that session", "themselves, in the session that asks", "never relayed", "never be relayed"];
+        let mut texts: Vec<(String, String)> = vec![("default_shared".into(), default_shared()), ("RELAY_REFUSED".into(), crate::tree::RELAY_REFUSED.into())];
+        for b in builtins() {
+            texts.push((format!("{} prompt", b.name), b.prompt.clone()));
+            if let Some(l) = b.prompt_lite.clone() {
+                texts.push((format!("{} prompt_lite", b.name), l));
+            }
+        }
+        for (name, t) in &texts {
+            let low = t.to_lowercase();
+            for s in stale {
+                assert!(!low.contains(s), "{name} still states the 11-18 clause: {s:?}");
+            }
+        }
+        // the 12-02 law, everywhere MAIN reads it: a literal quote carries, a paraphrase never does
+        let c = COORDINATOR_PROMPT;
+        assert!(c.contains("IS the owner's own word") && c.contains("A paraphrase, or words you only believe they would say, never counts"));
+        assert!(INTENT_NOTE.contains("quotes the owner's answer literally") && INTENT_NOTE.contains("is never an approval"));
+        assert!(crate::tree::RELAY_REFUSED.contains("only their own literal words count") && crate::tree::RELAY_REFUSED.contains("a paraphrase never does"));
+    }
+
     /// 12-03 eval R4/R2: MAIN asked the owner for a go 4 times after their autonomy rules ("say the
     /// word", "want me to…?", "your call") — its prompt never said who decides merges and releases,
     /// and the shared note invited a one-line "yes" for everything. A finished branch opens a
@@ -1865,6 +1895,15 @@ mod tests {
         assert!(t.check("bash", &json!({"command": "pytest"})).is_ok() && t.check("write", &json!({"filePath": "x"})).is_err());
         assert!(ps.upsert("bad name!", &json!({})).is_err());
         assert!(ps.upsert("x", &json!({"harness": "emacs"})).is_err());
+        // a role's variant: the root's levels, or a codex reasoning effort (pinned for its codex turns)
+        for v in ["high", "low", "off", "medium", "xhigh", "max", "ultra", "persistent"] {
+            ps.upsert("effortrole", &json!({"harness": "codex", "variant": v})).unwrap();
+            assert_eq!(ps.get("effortrole").unwrap().variant.as_deref(), Some(v));
+        }
+        assert!(ps.upsert("effortrole", &json!({"variant": "extreme"})).is_err());
+        assert_eq!(ps.get("effortrole").unwrap().variant.as_deref(), Some("persistent"));
+        ps.upsert("effortrole", &json!({"variant": ""})).unwrap();
+        assert_eq!(ps.get("effortrole").unwrap().variant, None);
         // Google's harness, offered like Claude Code's and Codex's: description + model, its own tools
         ps.upsert("agy1", &json!({"harness": "antigravity", "model": "gemini-3.8-flash-low"})).unwrap();
         let g = ps.detail("agy1").unwrap();

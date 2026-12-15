@@ -810,7 +810,6 @@ export default function SessionsPage() {
           joins={pendingJoins}
           behind={rootsBehind}
           loading={loading}
-          onRoots={() => router.push(ROOTS_PATH)}
           onRefresh={load}
         />
         <HomeBand
@@ -930,7 +929,7 @@ export default function SessionsPage() {
                     {h.snippets.map((sn, i) => (
                       <div key={i} className={`oz-r2 ${i === 0 ? '' : 'opacity-70'}`}>
                         <span className="text-[10px]">
-                          ({sn.role === 'assistant' ? 'agent' : sn.role}){' '}
+                          {sn.role === 'assistant' ? 'agent' : sn.role} ·{' '}
                         </span>
                         <Marked text={sn.text} q={gq} />
                       </div>

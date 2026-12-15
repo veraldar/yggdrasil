@@ -949,7 +949,7 @@ pub(crate) mod tests {
             assert_eq!(code, 200, "{v}");
             assert_eq!(st.sessions.lock().unwrap()[&main].messages.len(), 1, "a fresh MAIN: the line is its only message");
             let body: crate::PostMessage = serde_json::from_value(json!({ "parts": [{ "type": "text", "text": "yes" }], "modality": "voice" })).unwrap();
-            let r = crate::post_message(State(st.clone()), Path(main.clone()), axum::extract::Query(HashMap::new()), axum::http::HeaderMap::new(), Json(body)).await;
+            let r = crate::post_message(State(st.clone()), Path(main.clone()), axum::extract::Query(HashMap::new()), crate::door::test_headers(), Json(body)).await;
             let status = r.status().as_u16();
             let reply: Value = serde_json::from_slice(&axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap()).unwrap_or(Value::Null);
             assert_eq!(status, 200, "{dialect:?}: {reply}");

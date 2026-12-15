@@ -14,6 +14,7 @@ The brain is booted by brain-up.sh (sandboxed, real upstream). Exit 0 = PASS, 1 
 3 = rig error (never a pass).
 """
 import argparse, atexit, json, os, re, subprocess, sys, time, urllib.request, urllib.error, statistics, shutil, textwrap
+from door import door_headers
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PERSONA_MODEL = os.environ.get("HSIM_PERSONA_MODEL", "sonnet")
@@ -32,7 +33,7 @@ class Brain:
 
     def req(self, method, path, body=None, timeout=30):
         data = json.dumps(body).encode() if body is not None else None
-        r = urllib.request.Request(self.url + path, data=data, method=method, headers={"content-type": "application/json"})
+        r = urllib.request.Request(self.url + path, data=data, method=method, headers={"content-type": "application/json", **door_headers()})
         with urllib.request.urlopen(r, timeout=timeout) as resp:
             raw = resp.read()
             return json.loads(raw) if raw else None

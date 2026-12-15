@@ -180,10 +180,12 @@ fn sentences(text: &str) -> Vec<String> {
 }
 
 /// The sentence that says a session is finished / live / working, the session it is about and what
-/// that session's card says. `sessions`: (title, status) of the coordinator's open sessions. A
-/// sentence counts when it says done (or the like), carries no hedge, and its best-matching session
-/// (title words shared: two, or the only distinctive one) has not reported `done`.
-pub fn done_claim(text: &str, sessions: &[(String, String)]) -> Option<(String, String, String)> {
+/// that session's card says. `sessions`: (title, status, has reported done) of the coordinator's
+/// open sessions. A sentence counts when it says done (or the like), carries no hedge, and its
+/// best-matching session (title words shared: two, or the only distinctive one) has NO done report
+/// in its history — the status word is only the latest turn (a queued follow-up reads `running`, an
+/// echo turn `stalled`), so it is no evidence against a report that was delivered.
+pub fn done_claim(text: &str, sessions: &[(String, String, bool)]) -> Option<(String, String, String)> {
     for sent in sentences(text) {
         let w = words(&sent);
         if w.iter().any(|x| HEDGE_WORDS.contains(&x.as_str())) {
@@ -199,7 +201,7 @@ pub fn done_claim(text: &str, sessions: &[(String, String)]) -> Option<(String, 
         sw.dedup();
         // the session the sentence is about: most title words shared; on a tie, one that is done
         // (a finished lead beside its still-running integrator is the topic of "all gates green")
-        let mut best: Option<(usize, bool, &(String, String))> = None;
+        let mut best: Option<(usize, bool, &(String, String, bool))> = None;
         for sess in sessions {
             let tw = title_words(&sess.0);
             let shared = tw.iter().filter(|t| sw.contains(t)).count();
@@ -207,12 +209,12 @@ pub fn done_claim(text: &str, sessions: &[(String, String)]) -> Option<(String, 
             if !(shared >= 2 || (tw.len() == 1 && shared == 1) || long_one) {
                 continue;
             }
-            let done = sess.1 == "done";
+            let done = sess.1 == "done" || sess.2;
             if best.is_none_or(|(n, d, _)| (shared, done) > (n, d)) {
                 best = Some((shared, done, sess));
             }
         }
-        if let Some((_, false, (title, status))) = best {
+        if let Some((_, false, (title, status, _))) = best {
             return Some((sent.chars().take(160).collect(), title.clone(), status.clone()));
         }
     }
@@ -224,7 +226,8 @@ pub fn done_retry_text(sentence: &str, title: &str, status: &str) -> String {
     format!(
         "(Checked before it reaches the user: your reply says \"{sentence}\", but the session \"{title}\" is still {status} — no done report from it is behind that. \
          Say what its last report actually says (what is built, what still runs), or do not say it is finished, live or working. \
-         If you mean an earlier, separate piece of work that did finish, name that piece.)"
+         If you mean an earlier, separate piece of work that did finish, name that piece. \
+         This note is from the brain, not the user: the user has not seen your draft, so write the reply fresh, with no \"correction\", no apology and no mention of this check.)"
     )
 }
 
@@ -264,6 +267,47 @@ pub fn mark_unbacked(text: &str, claim: bool, missing: &[String]) -> String {
         out.push_str(&format!("\n\n(not published yet: {})", names.join(", ")));
     }
     out
+}
+
+/// A `session_start` the tree refused (the 24-session cap, a gate) and the turn did not make again:
+/// the call's title and the refusal as the model read it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OwedStart {
+    pub title: String,
+    pub refusal: String,
+}
+
+/// What the loop says to the coordinator, once, when its turn is about to end with a start the
+/// tree refused still owed (12-14 #6831: the cap refused "Owner rules pitch", MAIN closed five
+/// sessions, said "all routed and running" and never started it; the owner was told it was being
+/// written).
+pub fn owed_retry_text(owed: &[OwedStart]) -> String {
+    let list: Vec<String> = owed.iter().map(|o| format!("\"{}\" ({})", o.title, why_refused(&o.refusal))).collect();
+    format!(
+        "(Checked before it reaches the user: session_start was refused and not made again in this turn: {}. \
+         Call session_start for it now with the same agent and brief, or tell the user plainly that it is NOT started and why.)",
+        list.join("; ")
+    )
+}
+
+/// The refusal in a few words: the cap by name, anything else by its first words.
+pub fn why_refused(refusal: &str) -> String {
+    if let Some(at) = refusal.find("session limit reached") {
+        let rest = &refusal[at..];
+        let cap = rest.split("(limit ").nth(1).and_then(|r| r.split(')').next()).unwrap_or("24");
+        return format!("session cap of {cap} full");
+    }
+    let first: String = refusal.trim().trim_start_matches("NOT STARTED:").trim().chars().take(90).collect();
+    first.split('\n').next().unwrap_or_default().trim().to_string()
+}
+
+/// The reply as the user gets it when a start stayed refused: the text stays, the mark says what is true.
+pub fn mark_not_started(text: &str, owed: &[OwedStart]) -> String {
+    let mut out = text.trim_end().to_string();
+    for o in owed {
+        out.push_str(&format!("\n\n(not started: \"{}\" — {})", o.title, why_refused(&o.refusal)));
+    }
+    out.trim_start().to_string()
 }
 
 #[cfg(test)]
@@ -356,8 +400,27 @@ pub(crate) mod tests {
     const SAID_5250: &str = "Your green-emotion fix passed every gate and is deploying to the live brain now. (quiet on the rest)";
     const SAID_5254: &str = "Your mood-colour fix is now fully verified — all three gates green — and the integrator is shipping it to the live brain.";
 
-    fn s(t: &str, st: &str) -> (String, String) {
-        (t.to_string(), st.to_string())
+    fn s(t: &str, st: &str) -> (String, String, bool) {
+        (t.to_string(), st.to_string(), false)
+    }
+
+    /// A session whose status word moved on after it delivered a done report.
+    fn after_done(t: &str, st: &str) -> (String, String, bool) {
+        (t.to_string(), st.to_string(), true)
+    }
+
+    // eval 12-15 (#6843, #6953, #6957, #6999, #7001): the report was delivered, then a queued
+    // follow-up (running), an echo turn (stalled) or a send (working) overwrote the status word.
+    #[test]
+    fn a_done_report_in_the_history_backs_the_claim_whatever_the_status_word_says_now() {
+        const SAID_6953: &str = "The face-rig 3D demo is done and the rig is live.";
+        for word in ["running", "stalled", "working", "idle", "blocked"] {
+            let tree = [after_done("From-scratch face-rig 3D demo", word)];
+            assert!(done_claim(SAID_6953, &tree).is_none(), "status {word} after a done report: no guard");
+            // red before the fix: the same session without a report is still caught
+            let tree = [s("From-scratch face-rig 3D demo", word)];
+            assert!(done_claim(SAID_6953, &tree).is_some(), "status {word}, never reported: guard");
+        }
     }
 
     #[test]
@@ -398,8 +461,24 @@ pub(crate) mod tests {
     fn the_done_retry_and_mark_say_what_is_true() {
         let r = done_retry_text("Root-switch by voice is done", "RS lead", "working");
         assert!(r.contains("still working") && r.contains("no done report"), "{r}");
+        // the owner has not seen the draft: the note must not read as their pushback
+        assert!(r.contains("from the brain, not the user") && r.contains("no \"correction\""), "{r}");
         let m = mark_unreported("Root-switch by voice is done.", "RS lead", "working");
         assert!(m.starts_with("Root-switch by voice is done.") && m.ends_with("(not confirmed: \"RS lead\" is still working)"), "{m}");
+    }
+
+    #[test]
+    fn a_start_left_refused_is_retried_and_marked_naming_the_cap() {
+        let cap = OwedStart { title: "Owner rules pitch".into(), refusal: "NOT STARTED: \"Owner rules pitch\" — session limit reached: 24 open sessions directly under you (limit 24). Only…".into() };
+        let gate = OwedStart { title: "Fix".into(), refusal: "never pass on the user's approval second-hand (\"the owner said yes\")".into() };
+        assert_eq!(why_refused(&cap.refusal), "session cap of 24 full");
+        assert!(why_refused(&gate.refusal).starts_with("never pass on the user's approval"));
+        let ask = owed_retry_text(&[cap.clone()]);
+        assert!(ask.contains("\"Owner rules pitch\" (session cap of 24 full)") && ask.contains("NOT started"), "{ask}");
+        let m = mark_not_started("All routed and running.", &[cap, gate]);
+        assert!(m.starts_with("All routed and running.\n\n(not started: \"Owner rules pitch\" — session cap of 24 full)"), "{m}");
+        assert!(m.contains("(not started: \"Fix\" — never pass on"), "{m}");
+        assert_eq!(mark_not_started("", &[OwedStart { title: "T".into(), refusal: "x".into() }]), "(not started: \"T\" — x)");
     }
 
     #[test]

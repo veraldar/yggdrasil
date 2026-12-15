@@ -165,9 +165,9 @@ const RUN: Record<string, (page: Page, c: Case) => Promise<Res>> = {
     await page.waitForTimeout(Number(c.turns[0].hold_ms || 6000));
     const n = await count(page, sid, 'user');
     const lines = commitLines() - before;
-    const dom = await page.getByText('(you)', { exact: true }).count();
+    const dom = await page.locator('.oz-wt.you').count();
     const got = `brain user msgs=${n} DOM bubbles=${dom} commit lines=${lines}`;
-    if (!dom) rig('no user bubble found in the DOM ((you) label) — ' + got);
+    if (!dom) rig('no user bubble found in the DOM (you pill) — ' + got);
     if (lines < 1) rig('no commit_user_turn line in the agent journal — ' + got);
     return n === Number(c.assert.params.expect) && dom === n && lines === n ? ok(got) : red(c.gold, got);
   },
