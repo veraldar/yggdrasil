@@ -55,11 +55,11 @@ test('a message from MAIN says so; the filter shows one writer and the replies t
   const mains = page.locator('[data-from]:not([data-from="you"])', { hasText: `who-main-${tag}` });
   await expect(mine).toBeVisible({ timeout: 20_000 });
   await expect(mine.locator('.oz-who .oz-wt')).toHaveText('you');
-  await expect(mains.getByTestId('msg-from')).toHaveText('(← MAIN)');
+  await expect(mains.getByTestId('msg-from')).toHaveText('← MAIN');
   // a bare post (no sender, no owner mark: a timer, a script) is never "(you)"
   const bare = page.locator('[data-mi]', { hasText: `who-bare-${tag}` }).first();
   await expect(bare).toHaveAttribute('data-from', 'auto');
-  await expect(bare.locator('.oz-who')).toHaveText(/\(auto\)/);
+  await expect(bare.locator('.oz-who')).toHaveText(/auto/);
   const reply = (t: string) =>
     page.locator('[data-mi]:not([data-from])', { hasText: new RegExp(`^agent[\\s\\S]*${t}`) });
   await expect(reply(`who-main-${tag}`)).toBeVisible({ timeout: 60_000 });
@@ -149,7 +149,7 @@ test('MAIN shows no who-filter strip (owner 11-20); a session turn shows only in
   // the full log shows it, with its sender; closed again, it is gone
   await page.getByRole('button', { name: 'show the full log' }).tap();
   await expect(fromSession).toBeVisible({ timeout: 20_000 });
-  await expect(fromSession.getByTestId('msg-from')).toHaveText(`(← ${NAME})`);
+  await expect(fromSession.getByTestId('msg-from')).toHaveText(`← ${NAME}`);
   await page.getByRole('button', { name: 'hide the full log' }).tap();
   await expect(fromSession).toHaveCount(0);
 });

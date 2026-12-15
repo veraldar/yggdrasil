@@ -155,7 +155,7 @@ export function Item({
         <div className="oz-who">
           {sent ? (
             <span data-testid="msg-from" className="text-[var(--oz-info)]">
-              (← {sent[2] ? `${sent[1]} · ${sent[2]}` : sent[1]})
+              ← {sent[2] ? `${sent[1]} · ${sent[2]}` : sent[1]}
             </span>
           ) : (
             <span className="oz-wt you">you</span>
