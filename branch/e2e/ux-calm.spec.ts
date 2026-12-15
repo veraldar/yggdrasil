@@ -85,8 +85,8 @@ test('busy law: no listen chip to tap while the run is in flight — it comes at
       w.__s.push({
         t: Math.round(performance.now()),
         busy: !!document.querySelector('header [aria-label="working"]'),
-        reply: [...document.querySelectorAll('[data-mi] .oz-who')].some((e) =>
-          (e.textContent || '').includes('(agent)')
+        reply: [...document.querySelectorAll('[data-mi] .oz-who .oz-wt')].some(
+          (e) => (e.textContent || '') === 'agent'
         ),
         chip: [...document.querySelectorAll('button.oz-chip')].some((b) =>
           /\blisten\b/.test(b.textContent || '')

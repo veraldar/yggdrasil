@@ -38,7 +38,7 @@ test('history: swipe → opens the past, ← returns, past newest closes', async
   const dialog = page.getByRole('dialog', { name: 'message history' });
   await expect(dialog).toBeVisible();
   await expect(dialog).toContainText('1 / 2');
-  await expect(dialog).toContainText('(you)');
+  await expect(dialog.locator('.oz-wt.you')).toHaveText('you');
   await expect(dialog).toContainText('Reply with exactly: pong');
   await page.screenshot({ path: '../artifacts/e2e-history-open.png' });
 

@@ -109,7 +109,7 @@ test('MAIN keeps what sessions send out of the transcript; only the full log sho
 
   // the owner's conversation: their turn and every coordinator reply
   await expect(row(page, OWNER)).toBeVisible({ timeout: 20_000 });
-  await expect(row(page, OWNER).locator('.oz-who')).toContainText('(you)');
+  await expect(row(page, OWNER).locator('.oz-who .oz-wt')).toHaveText('you');
   for (const r of [ACK, ANSWER, ASYNC_ANSWER, LAB_ANSWER]) await expect(row(page, r)).toBeVisible();
   // the 19:04 leak: no "(← ljoolq friction forensics)", no ASYNC-DONE relay, no other root's report
   for (const s of [LJOOLQ, ASYNC, LAB]) await expect(row(page, s)).toHaveCount(0);

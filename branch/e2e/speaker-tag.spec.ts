@@ -2,7 +2,7 @@ import { join } from 'path';
 import { type Locator, type Page, devices, expect, test } from '@playwright/test';
 
 /** The speaker tag wears the theme (owner 12-14; onboarding-target-spec R10, delta D15, screen
- *  S10t): (you) and (agent) are pills shaped like the copy key, in the theme's own tokens, in all
+ *  S10t): you and agent are pills shaped like the copy key, in the theme's own tokens, in all
  *  eight themes — on the session page and in the live view of a terminal session. Look only: the
  *  tag stays a plain text label and the copy key does what it did. Fully hermetic: every API call
  *  the pages make is mocked here. SHOTS=<dir> keeps one picture per theme.
@@ -93,9 +93,9 @@ const shape = (el: Locator) =>
 async function themed(page: Page, theme: string, you: Locator, agent: Locator) {
   await page.evaluate((t) => document.documentElement.setAttribute('data-theme', t), theme);
   const mine = await paint(you);
-  expect(mine.text, `${theme} (you) text`).toBe(mine.tokens.success);
-  expect(mine.fill, `${theme} (you) fill`).toBe(mine.tokens.youFill);
-  expect(mine.border, `${theme} (you) border`).toBe(mine.tokens.youBorder);
+  expect(mine.text, `${theme} you text`).toBe(mine.tokens.success);
+  expect(mine.fill, `${theme} you fill`).toBe(mine.tokens.youFill);
+  expect(mine.border, `${theme} you border`).toBe(mine.tokens.youBorder);
   const theirs = await paint(agent);
   expect(theirs.text, `${theme} agent text`).toBe(theirs.tokens.dim);
   expect(theirs.fill, `${theme} agent ground`).toBe(theirs.tokens.ground);
@@ -124,9 +124,7 @@ async function pill(tag: Locator, label: string) {
   return s;
 }
 
-test('session page: (you) and (agent) are the copy key’s pill, in every theme', async ({
-  page,
-}) => {
+test('session page: you and agent are the copy key’s pill, in every theme', async ({ page }) => {
   await page.context().route('**/api/**', (r) => r.fulfill(json({})));
   await page.context().route('**/api/session/*/messages*', (r) =>
     r.fulfill({
@@ -156,8 +154,8 @@ test('session page: (you) and (agent) are the copy key’s pill, in every theme'
   const key = mine.getByTestId('copy-locator');
   const keyShape = await shape(key);
   for (const [tag, label] of [
-    [you, '(you)'],
-    [agent, '(agent)'],
+    [you, 'you'],
+    [agent, 'agent'],
   ] as const) {
     const s = await pill(tag, label);
     expect(s.tracking).toBe(keyShape.tracking);
@@ -192,7 +190,7 @@ test('session page: (you) and (agent) are the copy key’s pill, in every theme'
     .toContain('msg_0001');
 });
 
-test('live view of a terminal session: its (you) and agent tags wear the same pill', async ({
+test('live view of a terminal session: its you and agent tags wear the same pill', async ({
   page,
 }) => {
   const items = [
@@ -212,7 +210,7 @@ test('live view of a terminal session: its (you) and agent tags wear the same pi
   const you = page.locator('[data-k="user"] .oz-who > span').first();
   const agent = page.locator('[data-k="assistant"] .oz-who > span').first();
   await expect(you).toBeVisible({ timeout: 20_000 });
-  await pill(you, '(you)');
-  await pill(agent, '(claude)');
+  await pill(you, 'you');
+  await pill(agent, 'claude');
   for (const theme of ['utopia', 'aether']) await themed(page, theme, you, agent);
 });
