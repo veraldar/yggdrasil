@@ -192,9 +192,12 @@ if [ "$SCENARIO" = films ]; then
 fi
 LK_KEY=APIsim$(head -c 6 /dev/urandom | od -An -tx1 | tr -d ' \n')
 LK_SECRET=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
+# the door's secret (12-15, friction:6873): the brains take a post as the owner's only when it carries it — the app and
+# the voice agent send it. One per run, for every process here (never the host's ~/.config/yggdrasil/door-token)
+DOOR=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
 on home env FILMS_ART="$STATE/artifacts-app" python3 "$MOCK_PY" "$MOCK" >"$STATE/mock.log" 2>&1 &
 pids+=($!)
-on home env -i PATH="$PATH" HOME="$STATE/home" YGG_UPSTREAM_BASE_URL="http://127.0.0.1:$MOCK" \
+on home env -i PATH="$PATH" YGG_DOOR_TOKEN="$DOOR" HOME="$STATE/home" YGG_UPSTREAM_BASE_URL="http://127.0.0.1:$MOCK" \
   YGG_UPSTREAM_STYLE=anthropic YGG_UPSTREAM_API_KEY=mock YGG_UPSTREAM_MODEL=mock \
   YGG_PROVIDERS="$STATE/home/none.json" YGG_ARTIFACTS_DIR="$STATE/home/artifacts" \
   YGG_DATA_DIR="$STATE/home/data" YGG_PROFILES="$STATE/home/agents.json" \
@@ -203,7 +206,7 @@ on home env -i PATH="$PATH" HOME="$STATE/home" YGG_UPSTREAM_BASE_URL="http://127
 pids+=($!)
 if [ "$SCENARIO" = s16 ]; then
   mkdir -p "$STATE/lab/work"
-  on home env -i PATH="$PATH" HOME="$STATE/lab" YGG_UPSTREAM_BASE_URL="http://127.0.0.1:$MOCK" \
+  on home env -i PATH="$PATH" YGG_DOOR_TOKEN="$DOOR" HOME="$STATE/lab" YGG_UPSTREAM_BASE_URL="http://127.0.0.1:$MOCK" \
     YGG_UPSTREAM_STYLE=anthropic YGG_UPSTREAM_API_KEY=mock YGG_UPSTREAM_MODEL=mock YGG_WAKE_DEBOUNCE_MS=400 \
     YGG_PROVIDERS="$STATE/lab/none.json" YGG_ARTIFACTS_DIR="$STATE/lab/work/artifacts" \
     YGG_DATA_DIR="$STATE/lab/data" YGG_PROFILES="$STATE/lab/agents.json" \
@@ -216,7 +219,7 @@ if [ "$SCENARIO" = films ]; then
   for i in 0 1; do
     n=${FILM_ROOTS[$i]}; port=$((LABP + i)); other=${FILM_ROOTS[$((1 - i))]}; oport=$((LABP + 1 - i))
     mkdir -p "$STATE/$n/work"
-    on home env -i PATH="$PATH" HOME="$STATE/$n" YGG_UPSTREAM_BASE_URL="http://127.0.0.1:$MOCK" \
+    on home env -i PATH="$PATH" YGG_DOOR_TOKEN="$DOOR" HOME="$STATE/$n" YGG_UPSTREAM_BASE_URL="http://127.0.0.1:$MOCK" \
       YGG_UPSTREAM_STYLE=anthropic YGG_UPSTREAM_API_KEY=mock YGG_UPSTREAM_MODEL=mock YGG_WAKE_DEBOUNCE_MS=400 \
       YGG_PROVIDERS="$STATE/$n/none.json" YGG_ARTIFACTS_DIR="$STATE/$n/work/artifacts" \
       YGG_DATA_DIR="$STATE/$n/data" YGG_PROFILES="$STATE/$n/agents.json" \
@@ -280,7 +283,7 @@ pids+=($!)
 
 (
   cd "$B"
-  exec nsenter --net=/proc/${NS[home]}/ns/net -- env -i PATH="$PATH" HOME="$HOME" NODE_ENV=production \
+  exec nsenter --net=/proc/${NS[home]}/ns/net -- env -i PATH="$PATH" YGG_DOOR_TOKEN="$DOOR" HOME="$HOME" NODE_ENV=production \
     BIFROST_AUTH=devices BIFROST_DEVICES_FILE="$STATE/devices.json" \
     BIFROST_PUBLIC_URL="$AP_URL" BIFROST_TRUST_PROXY=1 PORT="$APP" HOST=127.0.0.1 \
     BIFROST_BRIDGE_URL="http://127.0.0.1:$BR" BIFROST_MAIN_TITLE='[MAIN]' \
@@ -297,7 +300,7 @@ pids+=($!)
 # ("no servers available" = an agent-less room)
 (
   cd "$B/voice"
-  exec nsenter --net=/proc/${NS[home]}/ns/net -- env -i PATH="$PATH" HOME="$HOME" \
+  exec nsenter --net=/proc/${NS[home]}/ns/net -- env -i PATH="$PATH" YGG_DOOR_TOKEN="$DOOR" HOME="$HOME" \
     HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 LIVEKIT_URL="ws://127.0.0.1:$LKP" \
     LIVEKIT_API_KEY="$LK_KEY" LIVEKIT_API_SECRET="$LK_SECRET" OPENCODE_URL="http://127.0.0.1:$HOMEP" \
     SPEACHES_URL="http://127.0.0.1:$VOICEP/v1" AGENT_HTTP_PORT=$AGENTP AGENT_TTS=off APP_URL="http://127.0.0.1:$APP" \
@@ -358,7 +361,7 @@ elif [ "$SCENARIO" = s16 ]; then
 elif [ "$SCENARIO" = films ]; then
   on home env PW_AP_URL="$AP_URL" PW_AP_IP="$VPS" PW_BASE_URL="http://127.0.0.1:$APP" PW_STATE="$STATE" \
     PW_HOME="http://127.0.0.1:$HOMEP" PW_ROOTS="studio=http://127.0.0.1:$LABP,workshop=http://127.0.0.1:$((LABP + 1))" \
-    PW_VOICE="http://127.0.0.1:$VOICEP/v1" PW_PHONE_CHROME="$PHONE_CHROME" APP_DIR="$B" PW_PEER_TOKEN="$PEER" \
+    PW_VOICE="http://127.0.0.1:$VOICEP/v1" PW_PHONE_CHROME="$PHONE_CHROME" APP_DIR="$B" PW_PEER_TOKEN="$PEER" PW_DOOR="$DOOR" \
     FILMS_OUT="${FILMS_OUT:-$STATE/films}" FILMS_ONLY="${FILMS_ONLY:-}" \
     node "$ROOT/sim/films/films.mjs" 2>&1 | tee "$STATE/e2e.log"
   rc=${PIPESTATUS[0]}

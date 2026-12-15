@@ -4,12 +4,12 @@
     {
       "id": "backup",
       "match": "back ?up",
-      "answer": "It finished at ten past three. Everything was copied, and there were no errors."
+      "answer": "Done at ten past three. Everything copied, no errors."
     },
     {
       "id": "render",
       "match": "render",
-      "answer": "Yes. The render finished four minutes ago: 1,800 frames, all clean. The film is in your files."
+      "answer": "Yes, four minutes ago: 1,800 frames, all clean."
     },
     {
       "id": "receipts",
@@ -22,7 +22,7 @@
           }
         ]
       ],
-      "answer": "They add up to 1,284 euros, across 23 receipts. I made a one-page summary: [october-summary.html](/api/artifact/october-summary.html)"
+      "answer": "1,284 euros, across 23 receipts. Here is the summary: [october-summary.html](/api/artifact/october-summary.html)"
     },
     {
       "id": "seed-photos",

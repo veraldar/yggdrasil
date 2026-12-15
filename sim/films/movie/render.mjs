@@ -33,6 +33,8 @@ async function frameAt(t, format = 'jpeg') {
   for (let tries = 0; ; tries++) {
     try {
       await within(page.evaluate((t) => window.renderAt(t), t), 8000, `renderAt(${t.toFixed(3)})`);
+      // two paints before the shot: a frame whose text just changed is never caught half drawn
+      await within(page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))), 8000, 'the paint');
       const r = await within(cdp.send('Page.captureScreenshot', format === 'png' ? { format } : { format, quality: 96 }), 8000, `the shot at ${t.toFixed(3)}`);
       return Buffer.from(r.data, 'base64');
     } catch (e) {

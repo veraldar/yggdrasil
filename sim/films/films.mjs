@@ -25,7 +25,7 @@ import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  STATE, brain, chromium, devices, env, failed, hydrated, must, pair, poll, renderSay, rowOf, screens, sleep, step, textOf, touchDown,
+  STATE, brain, chromium, devices, env, failed, hydrated, must, poll, renderSay, rowOf, screens, sleep, step, textOf, touchDown,
 } from '../reach/rig-lib.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -46,6 +46,22 @@ const wants = (f) => !ONLY.length || ONLY.includes(f);
 mkdirSync(join(OUT, 'raw'), { recursive: true });
 
 const LEAD = 1.2; // silence in the WAV before the sentence
+const HOMEP = '/home'; // the home root's own screen (12-15: bare / forwards to the white roots list, /roots/)
+
+/** the box console's QR → the phone pairs; it lands on the roots list (/roots/) or its home screen */
+async function pair(box, phone, { base, ap, png }) {
+  await box.goto(`${base}/pair`);
+  const qr = box.getByTestId('pair-qr');
+  await qr.locator('svg').waitFor({ timeout: 30_000 });
+  writeFileSync(png, await qr.screenshot());
+  const url = execFileSync('zbarimg', ['--raw', '-q', png]).toString().trim();
+  must(url.startsWith(`${ap}/pair#`), `QR says ${url}`);
+  await phone.goto(url);
+  await phone.waitForURL(/\/(roots\/?|home)?$/, { timeout: 30_000 });
+  await phone.goto(`${ap}${HOMEP}`);
+  await phone.getByTestId('roots').waitFor({ timeout: 30_000 });
+  return url;
+}
 
 /** a dot where the finger is: touches are invisible on a recording */
 const FINGER = () => {
@@ -177,6 +193,7 @@ async function phoneFor({ wav, storage, film }) {
 const msgs = async (base, sid) => (await brain(base, `/session/${sid}/message`)).body || [];
 const sessions = async (base) => (await brain(base, '/session')).body || [];
 const peerHdr = PEER ? { 'x-ygg-peer': PEER } : {};
+const DOOR = env('PW_DOOR'); // the seed turns are the owner's ("you" on the phone): the door's secret + the owner's mark
 
 async function send(phone, text, { typed = true } = {}) {
   const box = phone.getByPlaceholder('message…');
@@ -208,11 +225,11 @@ await step('F0.2', 'the invented world: its sessions, each with one real turn', 
   for (const s of SCRIPT.seed) {
     const base = ROOTS[s.root];
     must(base, `no brain for root ${s.root}`);
-    const hdr = s.root === 'home' ? {} : peerHdr;
-    const c = await brain(base, '/session', { method: 'POST', body: { title: s.title }, headers: hdr });
+    const hdr = s.root === 'home' ? (DOOR ? { 'x-ygg-door': DOOR } : {}) : peerHdr;
+    const c = await brain(base, '/session', { method: 'POST', body: { title: s.title, engine: 'root' }, headers: hdr }); // the scripted model is the root engine's (a role's default would start a harness)
     must(c.status < 300 && c.body.id, `POST /session on ${s.root}: ${c.status} ${JSON.stringify(c.body).slice(0, 200)}`);
     if (s.say) {
-      const r = await brain(base, `/session/${c.body.id}/message`, { method: 'POST', body: { parts: [{ type: 'text', text: s.say }] }, timeout: 120_000, headers: hdr });
+      const r = await brain(base, `/session/${c.body.id}/message`, { method: 'POST', body: { parts: [{ type: 'text', text: s.say }], meta: { person: 'owner', key: 'films-seed' } }, timeout: 120_000, headers: hdr });
       must(r.status < 300, `the turn on ${s.root}/${s.title}: ${r.status} ${JSON.stringify(r.body).slice(0, 200)}`);
       const reply = (await msgs(base, c.body.id)).filter((m) => m.info.role === 'assistant').map(textOf).join(' ');
       must(!/MOCK-REPLY/.test(reply) && reply.trim(), `"${s.say}" got no scripted answer: ${reply.slice(0, 120)}`);
@@ -231,7 +248,7 @@ if (wants('talk')) {
     const wav = await renderSay(VOICE, F.say, join(STATE, 'films-talk.wav'), { lead: LEAD, tail: 45 });
     const P = await phoneFor({ wav: wav.path, storage: paired, film: 'talk' });
     const phone = P.page;
-    await phone.goto(`${AP}/`);
+    await phone.goto(`${AP}${HOMEP}`);
     const roots = phone.getByTestId('roots');
     await roots.waitFor({ timeout: 30_000 });
     await hydrated(phone, '[data-testid="roots-hit"]');
@@ -277,7 +294,7 @@ if (wants('tree')) {
     must(paired, 'needs F0.1');
     const P = await phoneFor({ storage: paired, film: 'tree' });
     const phone = P.page;
-    await phone.goto(`${AP}/`);
+    await phone.goto(`${AP}${HOMEP}`);
     await phone.getByTestId('roots').waitFor({ timeout: 30_000 });
     await hydrated(phone, '[data-testid="roots-hit"]');
     await rowOf(phone, 'holiday photos').first().waitFor({ timeout: 30_000 });
@@ -285,10 +302,9 @@ if (wants('tree')) {
     P.mark('start');
     P.cap('All your computers are one tap away.');
     await sleep(1600);
-    await poll(async () => {
-      await phone.getByRole('link', { name: 'roots', exact: true }).tap();
-      return phone.getByTestId('roots-sheet').isVisible();
-    }, 20_000, 'the roots sheet never opened', 1500);
+    // the roots key is a link to /roots/ (a page of its own since 11-26): tap once, then wait for the page
+    await phone.getByTestId('roots-key').tap();
+    await phone.getByTestId('roots-sheet').waitFor({ timeout: 20_000 });
     const rows = phone.getByTestId('root-row');
     await poll(async () => (await rows.count()) >= 3, 20_000, 'fewer than three computers in the list');
     P.cap('One row for each, with its state.');
@@ -297,11 +313,12 @@ if (wants('tree')) {
     await phone.locator(`[data-testid="root-row"][data-root="${F.root}"]`).tap();
     const view = phone.getByTestId('root-view');
     await view.waitFor({ timeout: 20_000 });
-    await view.getByTestId('root-main').waitFor({ timeout: 20_000 });
+    const rmain = phone.getByTestId('root-main'); // the MAIN bar at the bottom of that computer's page (outside root-view)
+    await rmain.waitFor({ timeout: 20_000 });
     await poll(async () => (await view.getByTestId('root-sess').count()) >= 2, 20_000, `${F.root}'s sessions never listed`);
     P.cap('Each has its own main session, and its own sessions.');
     await sleep(2800);
-    await view.getByTestId('root-main').tap();
+    await rmain.locator('.oz-roots-hit').tap();
     await phone.waitForURL(/\/session\//, { timeout: 20_000 });
     await phone.getByPlaceholder('message…').waitFor({ timeout: 20_000 });
     await hydrated(phone, '[data-testid="composer-mic"]');
@@ -327,7 +344,7 @@ if (wants('file')) {
     execFileSync('python3', [join(HERE, '..', 'reach', 'make_pdf.py'), pdf, '--mb', '0.2', '--marker', 'october'], { stdio: 'pipe' });
     const P = await phoneFor({ storage: paired, film: 'file' });
     const phone = P.page;
-    await phone.goto(`${AP}/`);
+    await phone.goto(`${AP}${HOMEP}`);
     const row = rowOf(phone, F.session);
     await row.first().waitFor({ timeout: 30_000 });
     await sleep(1200);
