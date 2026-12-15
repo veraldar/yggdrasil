@@ -313,7 +313,7 @@ window.renderAt = async function (t) {
   headline(t, sc && t >= s0(sc) ? sc : null);
   // rail: which chapter, how far through it
   const ri = RAIL.findIndex(([k], i) => t >= T[k] && t < (i + 1 < RAIL.length ? T[RAIL[i + 1][0]] : T.end));
-  const railOn = t >= T.talk - 0.2 && t < T.end - 0.2;
+  const railOn = !window.NORAIL && t >= T.talk - 0.2 && t < T.end - 0.2;
   rail.style.opacity = railOn ? 1 : 0;
   rail.querySelectorAll('.c').forEach((c, i) => {
     const k = RAIL[i][0], a = T[k], b = i + 1 < RAIL.length ? T[RAIL[i + 1][0]] : T.end;

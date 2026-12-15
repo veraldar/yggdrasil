@@ -8,7 +8,7 @@
 The picture is not touched (mp4: copied; webm: encoded once from it). A line that would run into the next
 one, or past the end, fails the run with the seconds it needs: the film's timing makes room, not the voice.
 Lines are kept by their words (FILMS_TTS/cache): a film made again says them with the same sound.
-Env: FILMS_TTS (default ~/.cache/p5-films/tts: venv/ with kokoro-onnx, the two Kokoro files, cache/),
+Env: FILMS_WEBM_CRF (the webm's VP9 CRF; default 38, 40 past 40 s) · FILMS_TTS (default ~/.cache/p5-films/tts: venv/ with kokoro-onnx, the two Kokoro files, cache/),
      PIPER_VENV + PIPER_DIR (default: ~/.cache/trunk-rtc/voice, what sim/trunk-rtc/setup.sh made).
 """
 import hashlib, json, os, pathlib, subprocess, sys, wave
@@ -99,7 +99,7 @@ def main():
     run(cmd + ["-filter_complex", ";".join(parts) + ";" + mix, "-map", "[a]", "-t", f"{length:.3f}", "-ac", "1", str(track)])
     run(["ffmpeg", "-v", "error", "-y", "-i", str(video), "-i", str(track), "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-b:a", "64k", "-ac", "1",
          "-movflags", "+faststart", "-shortest", out + ".mp4"])
-    run(["ffmpeg", "-v", "error", "-y", "-i", str(video), "-i", str(track), "-map", "0:v", "-map", "1:a", "-c:v", "libvpx-vp9", "-crf", "40" if length > 40 else "38",
+    run(["ffmpeg", "-v", "error", "-y", "-i", str(video), "-i", str(track), "-map", "0:v", "-map", "1:a", "-c:v", "libvpx-vp9", "-crf", os.environ.get("FILMS_WEBM_CRF") or ("40" if length > 40 else "38"),
          "-b:v", "0", "-row-mt", "1", "-deadline", "good", "-cpu-used", "2", "-c:a", "libopus", "-b:a", "40k", "-ac", "1", "-shortest", out + ".webm"])
     track.unlink()
     for ext in ("mp4", "webm"):
