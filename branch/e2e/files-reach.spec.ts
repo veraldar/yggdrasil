@@ -205,7 +205,9 @@ test('paperclip: a PDF and a photo go up in pieces, the message shows both, the 
   await expect(chip).toContainText('report.pdf');
   await expect(chip).toContainText('3.0 MB');
   // the brain answered after it (the stand-in names the files; any brain answers something)
-  await expect(page.locator('[data-mi]').last()).toContainText('(agent)', { timeout: 60_000 });
+  await expect(page.locator('[data-mi]').last().locator('.oz-wt')).toHaveText('agent', {
+    timeout: 60_000,
+  });
   await shot(page, 'sent');
 
   // a tap on the chip opens the PDF: a new tab on /api/file/<hash>, the bytes we picked

@@ -158,7 +158,7 @@ export function Item({
               (← {sent[2] ? `${sent[1]} · ${sent[2]}` : sent[1]})
             </span>
           ) : (
-            <span className="oz-wt you">(you)</span>
+            <span className="oz-wt you">you</span>
           )}
           {/* sent while it worked: it waits its turn, then shows up in the conversation */}
           <time>{it.pending ? (it.queued ? 'queued' : 'sending…') : clock(it.t)}</time>
@@ -177,7 +177,7 @@ export function Item({
         data-k="assistant"
       >
         <div className="oz-who">
-          <span className="oz-wt">({who})</span>
+          <span className="oz-wt">{who}</span>
           <time>{clock(it.t)}</time>
         </div>
         <Streamdown>{it.text || ''}</Streamdown>
