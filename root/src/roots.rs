@@ -2034,7 +2034,7 @@ mod tests {
             let mut q = HashMap::new();
             q.insert("async".to_string(), "1".to_string());
             let body: crate::PostMessage = serde_json::from_value(json!({ "parts": [{ "type": "text", "text": text }], "meta": meta })).unwrap();
-            async move { crate::post_message(State(home), Path(p), axum::extract::Query(q), HeaderMap::new(), Json(body)).await.status() }
+            async move { crate::post_message(State(home), Path(p), axum::extract::Query(q), crate::door::test_headers(), Json(body)).await.status() }
         };
         assert_eq!(post("what machine are you on", json!({ "key": "b2d67b5f5c4f42e49d5ef0001cac2dce" })).await, StatusCode::OK);
         for _ in 0..50 {
@@ -2088,7 +2088,7 @@ mod tests {
             async move {
                 let q = HashMap::from([("async".to_string(), "1".to_string()), ("origin".to_string(), "none".to_string())]);
                 let body: crate::PostMessage = serde_json::from_value(body).unwrap();
-                crate::post_message(State(home), Path(p), axum::extract::Query(q), HeaderMap::new(), Json(body)).await.status()
+                crate::post_message(State(home), Path(p), axum::extract::Query(q), crate::door::test_headers(), Json(body)).await.status()
             }
         };
         for (what, body, refills) in [
@@ -2324,7 +2324,7 @@ mod tests {
     /// A message to a proxy, as the phone or the voice agent posts it: `async`, SSE or held.
     async fn post_to(st: &AppState, p: &str, how: &str) -> (u16, Value, String) {
         let mut q = HashMap::new();
-        let mut h = HeaderMap::new();
+        let mut h = crate::door::test_headers();
         match how {
             "async" => {
                 q.insert("async".to_string(), "1".to_string());

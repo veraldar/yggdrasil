@@ -498,6 +498,17 @@ deploy_record() {
 
 # a new release behind every hub unit that is running: `current` moves, the units restart, and if
 # an app does not answer `current` goes back (the brain is preview-up.sh's, until stage B)
+# door_token_file — ~/.config/yggdrasil/door-token (0600), made when missing: the one secret the
+# brain counts an owner's mark by (x-ygg-door). Same file the brain, the app and the voice agent
+# read by default; never printed, never rotated here.
+door_token_file() {
+  local f="${YGG_DOOR_TOKEN_FILE:-$HOME/.config/yggdrasil/door-token}"
+  [ -s "$f" ] && return 0
+  mkdir -p "$(dirname "$f")"
+  (umask 077; head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' | sed 's/^/door-/' > "$f.tmp.$$" && echo >> "$f.tmp.$$" && mv -n "$f.tmp.$$" "$f"; rm -f "$f.tmp.$$")
+  echo "-- the door's secret: $f"
+}
+
 deploy() {
   local id=${1:?release id} prev u brain=0 bad=0 only
   shift
@@ -521,6 +532,9 @@ deploy() {
     [ -n "$bk" ] || die "the backup failed — nothing was deployed"
     echo "-- the way back for the data: $bk"
   fi
+  # 12-15: the door's secret (root/src/door.rs) exists before the first unit restarts, so the app
+  # and the voice agent send it from their first call and the brain's first start reads it
+  door_token_file
   ln -sfn "$HUB/releases/$id" "$HUB/current"
   local t_deploy
   t_deploy=$(date +%s%3N)

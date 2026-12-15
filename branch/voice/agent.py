@@ -30,6 +30,23 @@ load_dotenv()
 logger = logging.getLogger("opencode-bridge")
 
 OPENCODE_URL = os.environ.get("OPENCODE_URL", "http://127.0.0.1:4096")
+
+
+def door_headers() -> dict:
+    """The door's secret (root/src/door.rs): the brain takes the send key / voice mark of a turn as
+    the owner's only on a call that carries it — a bare local POST with the same fields is a
+    script's. Same order as the brain: YGG_DOOR_TOKEN, YGG_DOOR_TOKEN_FILE,
+    ~/.config/yggdrasil/door-token. Read on every call (cheap, and the file may not have existed
+    when this process started)."""
+    tok = os.environ.get("YGG_DOOR_TOKEN", "").strip()
+    if not tok:
+        path = os.environ.get("YGG_DOOR_TOKEN_FILE") or os.path.join(os.path.expanduser("~"), ".config", "yggdrasil", "door-token")
+        try:
+            with open(path) as f:
+                tok = f.read().strip()
+        except OSError:
+            tok = ""
+    return {"x-ygg-door": tok} if tok else {}
 VOICE_MODEL = os.environ.get("VOICE_MODEL", "opencode/ling-3.0-flash-fin-free")
 SPEACHES_URL = os.environ.get("SPEACHES_URL", "http://127.0.0.1:8000/v1")
 STT_MODEL = os.environ.get("STT_MODEL", "Systran/faster-whisper-small")
@@ -651,6 +668,7 @@ class OpenCodeLLM(llm.LLM):
             r = await c.post(
                 f"{self._base}/session/{sid}/message",
                 json=self._body(text, voice),
+                headers=door_headers(),
             )
             try:
                 r.raise_for_status()
@@ -725,7 +743,7 @@ class OpenCodeLLM(llm.LLM):
                 "POST",
                 f"{self._base}/session/{sid}/message",
                 json=self._body(text, voice),
-                headers={"Accept": "text/event-stream"},
+                headers={"Accept": "text/event-stream", **door_headers()},
             ) as r:
                 try:
                     r.raise_for_status()

@@ -12,6 +12,9 @@ cache hits, time to first text / tool call, output tokens).
 Prints one row per turn and the medians; writes them as JSON next to the tap log.
 """
 import argparse, json, os, re, statistics, subprocess, sys, time, urllib.request
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
+from door import door_headers
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SIM = os.path.dirname(HERE)
@@ -26,7 +29,7 @@ TURNS = [
 
 def req(port, method, path, body=None, timeout=300):
     r = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=json.dumps(body).encode() if body is not None else None,
-                               method=method, headers={"content-type": "application/json"})
+                               method=method, headers={"content-type": "application/json", **door_headers()})
     with urllib.request.urlopen(r, timeout=timeout) as resp:
         raw = resp.read()
         return json.loads(raw) if raw else None

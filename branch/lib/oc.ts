@@ -1,6 +1,9 @@
 /** Shared opencode REST helpers for the Next API proxy. */
 
 import { Agent, fetch as undiciFetch } from 'undici';
+import { readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 
 export const OC = process.env.OPENCODE_URL || 'http://127.0.0.1:4096';
 
@@ -14,6 +17,28 @@ export const OC = process.env.OPENCODE_URL || 'http://127.0.0.1:4096';
  *  undici's own fetch instead of the global one: Next patches global fetch
  *  and its wrappers have eaten/blocked requests before (oc-watchdog went raw
  *  node:http for the same reason). One shared agent: pooled, no per-call cost. */
+/** The door's secret (root/src/door.rs): the brain counts a send key / voice mark as the owner's
+ *  only on a call that carries it — a bare local POST with the same fields is a script's. Same
+ *  order as the brain: YGG_DOOR_TOKEN, YGG_DOOR_TOKEN_FILE, ~/.config/yggdrasil/door-token. Read
+ *  once it exists (the brain makes it at its start); never cached empty. */
+let doorToken = '';
+export function doorHeaders(): Record<string, string> {
+  if (!doorToken) {
+    const env = (process.env.YGG_DOOR_TOKEN || '').trim();
+    if (env) doorToken = env;
+    else {
+      const file =
+        process.env.YGG_DOOR_TOKEN_FILE || join(homedir(), '.config', 'yggdrasil', 'door-token');
+      try {
+        doorToken = readFileSync(file, 'utf8').trim();
+      } catch {
+        /* the brain has not made it yet: no mark this call */
+      }
+    }
+  }
+  return doorToken ? { 'x-ygg-door': doorToken } : {};
+}
+
 const ocAgent = new Agent({
   headersTimeout: Number(process.env.OC_HEADERS_TIMEOUT_MS) || 0,
   bodyTimeout: 0,
@@ -25,7 +50,7 @@ export async function ocFetch(path: string, init?: RequestInit) {
     method: init?.method,
     body: init?.body as any,
     signal: init?.signal as AbortSignal | undefined,
-    headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
+    headers: { 'Content-Type': 'application/json', ...doorHeaders(), ...(init?.headers || {}) },
     dispatcher: ocAgent,
   } as Parameters<typeof undiciFetch>[1]);
   console.log(`[oc] ${init?.method || 'GET'} ${path} → ${r.status} ${Date.now() - t0}ms`);
@@ -67,7 +92,7 @@ export async function ocRaw(
   const r = await undiciFetch(`${OC}${path}`, {
     method: init?.method,
     body: init?.body,
-    headers: init?.headers,
+    headers: { ...doorHeaders(), ...(init?.headers || {}) },
     dispatcher: ocAgent,
   } as Parameters<typeof undiciFetch>[1]);
   console.log(`[oc] ${init?.method || 'GET'} ${path.split('?')[0]} → ${r.status}`);
