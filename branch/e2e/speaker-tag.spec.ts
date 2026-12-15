@@ -214,3 +214,70 @@ test('live view of a terminal session: its you and agent tags wear the same pill
   await pill(agent, 'claude');
   for (const theme of ['utopia', 'aether']) await themed(page, theme, you, agent);
 });
+
+test('no message header carries a bracket: you, agent, auto, ← a session, ← a session · root', async ({
+  page,
+}) => {
+  const turn = (id: string, role: string, text: string, extra: object = {}) => ({
+    id,
+    role,
+    text,
+    images: [],
+    time: T0 + Number(id.slice(-4)) * 1_000,
+    ...(role === 'assistant' ? { done: true } : {}),
+    ...extra,
+  });
+  const list = [
+    turn('msg_0001', 'user', 'typed by the owner'),
+    turn('msg_0002', 'assistant', 'the reply', { parent: 'msg_0001' }),
+    turn('msg_0003', 'user', 'a report from another session', {
+      from: { session: 'ses_other', title: 'ljoolq forensics' },
+    }),
+    turn('msg_0004', 'user', 'a report from another root', {
+      from: { session: 'ses_lab', title: 'lead', root: 'omarchy-lab' },
+    }),
+    turn('msg_0005', 'user', 'ASYNC-DONE relayed by the brain', { auto: true }),
+    turn('msg_0006', 'assistant', 'and the answer', { parent: 'msg_0005' }),
+  ];
+  await page.context().route('**/api/**', (r) => r.fulfill(json({})));
+  await page.context().route('**/api/session/*/messages*', (r) =>
+    r.fulfill({
+      headers: {
+        'X-Run-State': `msg_0006|${T0 + 6_000}|assistant`,
+        'X-Run-Live': '0',
+        'X-Run-Live-Since': '0',
+        'X-Run-Ended': String(T0 + 6_000),
+        'Cache-Control': 'no-store',
+      },
+      contentType: 'application/json',
+      body: JSON.stringify(list),
+    })
+  );
+  await page
+    .context()
+    .route('**/api/session/worker', (r) => r.fulfill(json({ id: 'ses_w', title: 'worker' })));
+  await page.goto('/session/worker?id=ses_w');
+  await expect(page.locator('[data-mid="msg_0006"]')).toBeVisible({ timeout: 20_000 });
+
+  const heads = await page.locator('[data-mid] .oz-who').evaluateAll((els) =>
+    els.map((e) => {
+      // the tag only: the first element of the line (the time and the copy key follow it)
+      const tag = e.firstElementChild as HTMLElement;
+      return (tag.textContent || '').trim();
+    })
+  );
+  expect(heads).toEqual([
+    'you',
+    'agent',
+    '← ljoolq forensics',
+    '← lead · omarchy-lab',
+    'auto',
+    'agent',
+  ]);
+  // and nothing else on a header line wears a bracket either
+  expect(
+    await page
+      .locator('[data-mid] .oz-who')
+      .evaluateAll((els) => els.map((e) => e.textContent || '').filter((t) => /[()]/.test(t)))
+  ).toEqual([]);
+});
