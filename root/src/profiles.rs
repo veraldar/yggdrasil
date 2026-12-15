@@ -1355,7 +1355,9 @@ impl Profiles {
             p.variant = match body["variant"].as_str().unwrap_or("") {
                 "" => None,
                 v @ ("high" | "low" | "off") => Some(v.into()),
-                other => return Err(format!("unknown thinking level {other:?} (high | low | off)")),
+                // a codex effort: the root ignores it, a codex turn of this role runs at it
+                v if crate::harness::codex_effort(v).is_some() => Some(v.to_ascii_lowercase().trim().into()),
+                other => return Err(format!("unknown thinking level {other:?} (high | low | off, or on codex: {})", crate::harness::CODEX_EFFORTS.join(" | "))),
             };
         }
         if let Some(t) = body["prompt"].as_str() {
@@ -1861,6 +1863,15 @@ mod tests {
         assert!(t.check("bash", &json!({"command": "pytest"})).is_ok() && t.check("write", &json!({"filePath": "x"})).is_err());
         assert!(ps.upsert("bad name!", &json!({})).is_err());
         assert!(ps.upsert("x", &json!({"harness": "emacs"})).is_err());
+        // a role's variant: the root's levels, or a codex reasoning effort (pinned for its codex turns)
+        for v in ["high", "low", "off", "medium", "xhigh", "max", "ultra", "persistent"] {
+            ps.upsert("effortrole", &json!({"harness": "codex", "variant": v})).unwrap();
+            assert_eq!(ps.get("effortrole").unwrap().variant.as_deref(), Some(v));
+        }
+        assert!(ps.upsert("effortrole", &json!({"variant": "extreme"})).is_err());
+        assert_eq!(ps.get("effortrole").unwrap().variant.as_deref(), Some("persistent"));
+        ps.upsert("effortrole", &json!({"variant": ""})).unwrap();
+        assert_eq!(ps.get("effortrole").unwrap().variant, None);
         // Google's harness, offered like Claude Code's and Codex's: description + model, its own tools
         ps.upsert("agy1", &json!({"harness": "antigravity", "model": "gemini-3.8-flash-low"})).unwrap();
         let g = ps.detail("agy1").unwrap();

@@ -42,6 +42,19 @@ pub struct Attach {
     pub guarded: bool,
     /// the first turn of a copy: branch off into a new conversation, never write the original
     pub fork: bool,
+    /// codex only: the reasoning effort for this turn (`-c model_reasoning_effort=…`); `None` =
+    /// the engine's own default. Always one of [`CODEX_EFFORTS`] (see [`codex_effort`]).
+    pub effort: Option<&'static str>,
+}
+
+/// The reasoning ladder codex models take (`model_reasoning_effort`); a session's variant on the
+/// codex engine is one of these. A model may offer fewer rungs — codex itself answers for those.
+pub const CODEX_EFFORTS: [&str; 7] = ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
+
+/// A variant word as a codex effort (trimmed, any case); anything else (`off`, `"x"`) is None.
+pub fn codex_effort(v: &str) -> Option<&'static str> {
+    let v = v.trim().to_ascii_lowercase();
+    CODEX_EFFORTS.iter().copied().find(|e| *e == v)
 }
 
 /// The think levels Claude Code's `--effort` takes; the phone picks one as `<model>-think-<level>`.
@@ -126,6 +139,10 @@ impl Kind {
                 push(&["codex", "exec", "--json", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox", "-C", &cwd.to_string_lossy()]);
                 if let Some(m) = model {
                     push(&["-m", m]);
+                }
+                // the key's value is TOML: a quoted string
+                if let Some(e) = attach.effort.filter(|e| CODEX_EFFORTS.contains(e)) {
+                    push(&["-c", &format!("model_reasoning_effort=\"{e}\"")]);
                 }
                 if let Some(r) = resume {
                     push(&["resume", r]);
@@ -1023,7 +1040,7 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"CONTINUED
 
     #[test]
     fn a_terminal_conversation_keeps_its_own_permission_check() {
-        let (argv, _) = Kind::Claude.argv(None, Some("070d6b89-df88-495a-b061-1a0a80cfbea0"), Path::new("/w"), "hi", None, Attach { guarded: true, fork: false });
+        let (argv, _) = Kind::Claude.argv(None, Some("070d6b89-df88-495a-b061-1a0a80cfbea0"), Path::new("/w"), "hi", None, Attach { guarded: true, fork: false, ..Attach::default() });
         assert!(argv.windows(2).any(|w| w == ["--permission-mode", "auto"]));
     }
 
@@ -1070,6 +1087,49 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"CONTINUED
         assert_eq!(&a[i + 1..], &["t1".to_string(), "go".to_string()]);
     }
 
+    #[test]
+    fn codex_effort_rides_as_a_config_override() {
+        let at = |e| Attach { effort: Some(e), ..Attach::default() };
+        // no stamp: argv is byte-identical to before
+        let (plain, _) = Kind::Codex.argv(Some("gpt-6.3-astra"), None, Path::new("/w"), "go", None, Attach::default());
+        assert!(!plain.iter().any(|x| x == "-c" || x.contains("reasoning")), "{plain:?}");
+        for e in CODEX_EFFORTS {
+            let (a, stdin) = Kind::Codex.argv(Some("gpt-6.3-astra"), None, Path::new("/w"), "go", None, at(e));
+            assert!(!stdin);
+            assert!(pair(&a, "-c", &format!("model_reasoning_effort=\"{e}\"")), "{a:?}");
+            // everything else is untouched, and the prompt stays last
+            let i = a.iter().position(|x| x == "-c").unwrap();
+            let mut without = a.clone();
+            without.drain(i..i + 2);
+            assert_eq!(without, plain);
+            assert_eq!(a.last().map(String::as_str), Some("go"));
+        }
+        // a resumed turn: the override sits before the `resume` subcommand, like -m
+        let (a, _) = Kind::Codex.argv(None, Some("t1"), Path::new("/w"), "go", None, at("ultra"));
+        let (c, r) = (a.iter().position(|x| x == "-c").unwrap(), a.iter().position(|x| x == "resume").unwrap());
+        assert!(c < r && a[c + 1] == "model_reasoning_effort=\"ultra\"" && &a[r + 1..] == ["t1".to_string(), "go".to_string()]);
+        // a value off the ladder never reaches the command line
+        let (a, _) = Kind::Codex.argv(None, None, Path::new("/w"), "go", None, Attach { effort: Some("off"), ..Attach::default() });
+        assert!(!a.iter().any(|x| x == "-c"));
+        // no other harness takes it
+        for k in [Kind::Claude, Kind::Opencode, Kind::Antigravity] {
+            let (with, _) = k.argv(Some("m"), Some("c1"), Path::new("/w"), "go", None, at("ultra"));
+            let (without, _) = k.argv(Some("m"), Some("c1"), Path::new("/w"), "go", None, Attach::default());
+            assert_eq!(with, without, "{k:?}");
+        }
+    }
+
+    #[test]
+    fn codex_effort_words() {
+        for e in CODEX_EFFORTS {
+            assert_eq!(codex_effort(e), Some(e));
+        }
+        assert_eq!(codex_effort(" ULTRA "), Some("ultra"));
+        for bad in ["", "off", "none", "extreme", "xhigh-plus"] {
+            assert_eq!(codex_effort(bad), None, "{bad}");
+        }
+    }
+
     fn pair(a: &[String], k: &str, v: &str) -> bool {
         a.windows(2).any(|w| w[0] == k && w[1] == v)
     }
@@ -1077,7 +1137,7 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"CONTINUED
     #[test]
     fn attached_turns_continue_the_same_conversation_with_the_guard_on() {
         let t = "3f2a9c1e-0b4d-4e8f-9a6b-1c2d3e4f5a6b";
-        let g = Attach { guarded: true, fork: false };
+        let g = Attach { guarded: true, fork: false, ..Attach::default() };
         let (a, stdin) = Kind::Claude.argv(Some("opus"), Some(t), Path::new("/w"), "p", None, g);
         assert!(stdin && pair(&a, "--resume", t), "{a:?}");
         assert!(!a.iter().any(|x| x.contains("fork")), "the same conversation both ways, never a fork: {a:?}");
@@ -1091,7 +1151,7 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"CONTINUED
     #[test]
     fn a_copy_branches_off_and_never_writes_the_original() {
         let t = "3f2a9c1e-0b4d-4e8f-9a6b-1c2d3e4f5a6b";
-        let f = Attach { guarded: true, fork: true };
+        let f = Attach { guarded: true, fork: true, ..Attach::default() };
         let (a, _) = Kind::Claude.argv(None, Some(t), Path::new("/w"), "p", None, f);
         assert!(pair(&a, "--resume", t) && a.contains(&"--fork-session".to_string()) && pair(&a, "--permission-mode", "auto"), "{a:?}");
         let (a, _) = Kind::Opencode.argv(None, Some("ses_1"), Path::new("/w"), "p", None, f);

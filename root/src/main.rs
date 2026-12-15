@@ -453,6 +453,26 @@ fn resolve_variant(raw: &str) -> Result<String, String> {
     }
 }
 
+/// A role's or session's variant as the ROOT engine reads it: `high | low | off` only. The word may
+/// be a codex effort (`ultra`, ...) a role pinned for its codex turns — meaningless to the root's
+/// thinking budget, so it counts as no stamp there.
+fn root_variant(v: Option<String>) -> Option<String> {
+    v.filter(|v| matches!(v.as_str(), "high" | "low" | "off"))
+}
+
+/// What a variant word may be at all: the root's thinking level or a codex effort.
+fn variant_word_ok(v: &str) -> bool {
+    resolve_variant(v).is_ok() || harness::codex_effort(v).is_some()
+}
+
+/// The reasoning effort a codex turn of session `info` runs at: the effort stamped on the session
+/// (`info.model.variant`, when the model is codex's own), else the one its role pins (`variant`);
+/// None = the engine's default. Words off the codex ladder (`off`, a root-only word) are no stamp.
+fn codex_effort_of(info: &Value, role_variant: Option<&str>) -> Option<&'static str> {
+    let own = info["model"]["variant"].as_str().filter(|_| info["model"]["providerID"] == "codex");
+    own.and_then(harness::codex_effort).or_else(|| role_variant.and_then(harness::codex_effort))
+}
+
 /// PER-TURN voice note (voice-turn-brevity): appended as the tail of every
 /// stored user message with `info.modality == "voice"` when the upstream
 /// conversation is built. Never in the system prompt / position 0 (cache law:
@@ -1333,7 +1353,7 @@ fn new_session_on(st: &AppState, title: &str, parent: Option<&str>, agent: Optio
         None => {
             let variant = variant
                 .and_then(|v| resolve_variant(v).ok())
-                .or(prof.and_then(|p| p.variant.clone()))
+                .or(prof.and_then(|p| root_variant(p.variant.clone())))
                 .unwrap_or_else(|| st.config.default_variant.clone());
             let provider = st.config.catalog["default"].as_object().and_then(|d| d.keys().next().cloned()).unwrap_or_else(|| "yggdrasil".into());
             info["model"] = json!({ "id": model_id, "providerID": provider, "variant": variant });
@@ -1341,6 +1361,11 @@ fn new_session_on(st: &AppState, title: &str, parent: Option<&str>, agent: Optio
         // a harness session's model belongs to that harness (any id it accepts; default = its own)
         Some(k) => {
             info["model"] = json!({ "id": model_id, "providerID": k.name() });
+            // codex: an asked-for reasoning effort is stamped once, like the root's thinking level
+            // (none = the role's pin at turn time, else the engine's default)
+            if let (harness::Kind::Codex, Some(e)) = (k, variant.and_then(harness::codex_effort)) {
+                info["model"]["variant"] = json!(e);
+            }
             info["harness"] = json!({ "kind": k.name() });
         }
     }
@@ -1492,6 +1517,9 @@ async fn create_session(State(st): State<AppState>, body: Option<Json<Value>>) -
     }
     if engine.is_some_and(|e| profiles::engine_name(e) != Some("root")) && is_main_title(title) {
         return bad_request("MAIN runs on the root");
+    }
+    if let Some(v) = body["variant"].as_str().filter(|v| !v.trim().is_empty() && !variant_word_ok(v)) {
+        return bad_request(&format!("unknown variant {v:?} (root: high | low | off; codex: {})", harness::CODEX_EFFORTS.join(" | ")));
     }
     if let Some(e) = start_glm_refusal(&st, title, agent_asked, engine, model) {
         return bad_request(&e);
@@ -2987,7 +3015,7 @@ fn set_engine(st: &AppState, id: &str, engine: &str, model: Option<&str>) -> Res
         match kind {
             None => {
                 // on the root the thinking level stays (else the role's, else the brain's)
-                let variant = s.info["model"]["variant"].as_str().map(String::from).or(role.variant.clone()).unwrap_or_else(|| st.config.default_variant.clone());
+                let variant = root_variant(s.info["model"]["variant"].as_str().map(String::from)).or(root_variant(role.variant.clone())).unwrap_or_else(|| st.config.default_variant.clone());
                 s.info["model"] = json!({ "id": model_id, "providerID": "yggdrasil", "variant": variant });
                 if let Some(o) = s.info.as_object_mut() {
                     o.remove("harness");
@@ -3018,7 +3046,7 @@ fn agent_model_stamp(st: &AppState, a: &profiles::Profile) -> Value {
         Some(h) => json!({ "id": a.model.clone().unwrap_or_else(|| "default".into()), "providerID": h }),
         None => {
             let model = a.model.clone().filter(|m| root_serves(st, m)).unwrap_or_else(|| st.config.model.clone());
-            let variant = a.variant.clone().unwrap_or_else(|| st.config.default_variant.clone());
+            let variant = root_variant(a.variant.clone()).unwrap_or_else(|| st.config.default_variant.clone());
             json!({ "id": model, "providerID": "yggdrasil", "variant": variant })
         }
     }
@@ -5235,8 +5263,8 @@ fn apply_fallback(st: &AppState, id: &str, prof: &profiles::Profile, to: &Target
             None => {
                 let variant = to.variant
                     .clone()
-                    .or_else(|| s.info["model"]["variant"].as_str().map(String::from))
-                    .or(prof.variant.clone())
+                    .or_else(|| root_variant(s.info["model"]["variant"].as_str().map(String::from)))
+                    .or(root_variant(prof.variant.clone()))
                     .unwrap_or_else(|| st.config.default_variant.clone());
                 let provider = st.config.catalog["default"]
                     .as_object()
@@ -6053,7 +6081,14 @@ async fn harness_loop(
     // copy of it, whose first turn branches off (the original is never written)
     let attached = h["attached"] == true;
     let fork_now = attached && h["fork"] == true && h["forked"] != true;
-    let attach = harness::Attach { guarded: attached, fork: fork_now };
+    // codex: the session's reasoning effort (stamp, else its role's pin); the other harnesses have none
+    let effort = if kind == harness::Kind::Codex {
+        let info = st.sessions.lock().unwrap().get(id).map(|s| s.info.clone()).unwrap_or_default();
+        codex_effort_of(&info, session_profile(st, id).variant.as_deref())
+    } else {
+        None
+    };
+    let attach = harness::Attach { guarded: attached, fork: fork_now, effort };
     // agy has no fork: a new conversation that opens with the earlier one
     let (resume, prompt) = match (fork_now && kind == harness::Kind::Antigravity, resume) {
         (true, Some(orig)) => (None, format!("{}{prompt}", agy_earlier(&orig))),
@@ -6769,7 +6804,7 @@ fn session_upstream(st: &AppState, id: &str) -> (String, String, Option<Value>) 
         .map(|s| (s.info["model"]["id"].as_str().map(String::from), s.info["model"]["variant"].as_str().map(String::from)))
         .unwrap_or((None, None));
     let model = model.filter(|m| root_serves(st, m)).unwrap_or_else(|| st.config.model.clone());
-    let variant = stamp.or(prof.variant.clone()).unwrap_or_else(|| st.config.default_variant.clone());
+    let variant = root_variant(stamp).or(root_variant(prof.variant.clone())).unwrap_or_else(|| st.config.default_variant.clone());
     let lite = model_tier(st, &model) == "lite";
     let tools = st.config.tools_enabled.then(|| {
         // a lite model gets the lean set: shell + files (and the tree tools if it manages)
@@ -9070,6 +9105,30 @@ mod voice_turn_tests {
         assert!(resolve_variant("max").is_err());
     }
 
+    /// Variant words: the root keeps high | low | off (YGG_DEFAULT_VARIANT is still strict); a
+    /// codex effort is a valid word elsewhere (session start, role) and is no stamp on the root.
+    #[test]
+    fn codex_effort_variants() {
+        for w in ["high", "low", "off", "medium", "xhigh", "max", "ultra", "persistent", " Ultra "] {
+            assert!(variant_word_ok(w), "{w}");
+        }
+        for w in ["extreme", "on", "xhigh-plus"] {
+            assert!(!variant_word_ok(w), "{w}");
+        }
+        assert!(resolve_variant("ultra").is_err() && resolve_variant("max").is_err());
+        assert_eq!(root_variant(Some("ultra".into())), None);
+        assert_eq!(root_variant(Some("off".into())), Some("off".into()));
+        // the session's own stamp wins over the role's pin; `off` / a stamp left from another engine is none
+        let codex = |v: &str| json!({ "model": { "id": "m", "providerID": "codex", "variant": v } });
+        assert_eq!(codex_effort_of(&codex("max"), Some("low")), Some("max"));
+        assert_eq!(codex_effort_of(&codex("off"), Some("ultra")), Some("ultra"));
+        assert_eq!(codex_effort_of(&json!({ "model": { "id": "m", "providerID": "codex" } }), Some("xhigh")), Some("xhigh"));
+        assert_eq!(codex_effort_of(&json!({ "model": { "id": "glm", "providerID": "yggdrasil", "variant": "high" } }), None), None);
+        assert_eq!(codex_effort_of(&json!({ "model": { "id": "glm", "providerID": "yggdrasil", "variant": "ultra" } }), None), None);
+        assert_eq!(codex_effort_of(&codex("off"), None), None);
+        assert_eq!(codex_effort_of(&Value::Null, None), None);
+    }
+
     #[test]
     fn lat_row_reports_voice_note() {
         let mut run = Run {
@@ -9332,6 +9391,40 @@ mod image_tests {
 
     /// Role and engine are two facts (roles rework): a session starts on the engine asked for, else
     /// its role's default; the model follows the engine (the role's own only on its own engine).
+    /// A codex session stamps an asked-for effort once; no ask = no stamp (the engine's default);
+    /// the root never keeps a codex word; a role's pin reaches the turn but not the root.
+    #[test]
+    fn codex_session_stamps_its_effort() {
+        let dir = std::env::temp_dir().join(format!("ygg-codex-effort-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("agents.json");
+        std::fs::write(&f, r#"{"agent":{"pinned":{"harness":"codex","variant":"ultra"}}}"#).unwrap();
+        let (st, _sdir) = roles_state("codex-effort", profiles::Profiles::load(f.to_str()));
+        let plain = new_session_on(&st, "c", None, Some("build"), Some("codex"), None, None);
+        assert_eq!(plain["engine"], "codex");
+        assert!(plain["model"].get("variant").is_none(), "{plain}");
+        let asked = new_session_on(&st, "c", None, Some("build"), Some("codex"), None, Some("ultra"));
+        assert_eq!(asked["model"]["variant"], "ultra");
+        assert_eq!(codex_effort_of(&asked, None), Some("ultra"));
+        // an unknown word, or `off`, is no stamp
+        for w in ["off", "bogus"] {
+            let s = new_session_on(&st, "c", None, Some("build"), Some("codex"), None, Some(w));
+            assert!(s["model"].get("variant").is_none(), "{w}: {s}");
+        }
+        // a session on another harness takes none
+        let cl = new_session_on(&st, "c", None, Some("build"), Some("claude"), None, Some("ultra"));
+        assert!(cl["model"].get("variant").is_none(), "{cl}");
+        // the role's pin: no stamp on the session, the turn reads it from the role
+        let pin = new_session_on(&st, "c", None, Some("pinned"), Some("codex"), None, None);
+        let id = pin["id"].as_str().unwrap();
+        assert!(pin["model"].get("variant").is_none());
+        assert_eq!(codex_effort_of(&info_of(&st, id), session_profile(&st, id).variant.as_deref()), Some("ultra"));
+        // the same role on the root: the codex word is no stamp there (the brain's default)
+        let on_root = new_session_on(&st, "r", None, Some("pinned"), Some("root"), None, Some("max"));
+        assert_eq!(on_root["model"]["variant"], st.config.default_variant.as_str());
+    }
+
     #[test]
     fn a_session_runs_on_its_own_engine_with_the_role_default_as_fallback() {
         let dir = std::env::temp_dir().join(format!("ygg-roles-file-{}", std::process::id()));
