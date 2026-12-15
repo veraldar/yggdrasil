@@ -30,6 +30,9 @@
 #      process has it and nothing else this install started does; a re-run with no model given keeps it
 #   z  --model-provider zai + YGG_UPSTREAM_API_KEY in the environment: the same (and the supervisor and services,
 #      started from that environment, do not inherit it)
+#   j  a v0.9 join's brain.env as join.sh writes it (a comment block, a blank line, the model lines in paragraph 2,
+#      then the join's lines): a re-run with no model given keeps URL, style, model, key and YGG_MODELS, one line
+#      each (1.2.0 read only paragraph 1: the brain lost its model, "YGG_UPSTREAM_BASE_URL is required")
 # Keyless 1.1.0–1.1.2 root healing (break #10b: brain.env has a keyed provider URL like Z AI, but no key):
 #   m  no terminal: plain re-run and --rejoin -y stop with exit 64 before changing anything (saying no key + exact
 #      line to run); openrouter/anthropic/openai stop too; "other" (local URL) is left alone; --upstream-env FILE
@@ -56,7 +59,7 @@ if [ -z "${RPU_IN_NS:-}" ]; then
   if [ -n "${V111_ROOT_SH:-}" ]; then cp "$V111_ROOT_SH" "$W/root-v111.sh"
   else git -C "$ROOT" show v1.1.1:root/install/root.sh >"$W/root-v111.sh" 2>/dev/null || rm -f "$W/root-v111.sh"; fi
   fail=0
-  for c in ${RPU_CASES:-f h r b l s n v k e z m t u w q y}; do
+  for c in ${RPU_CASES:-f h r b l s n v k e z j m t u w q y}; do
     RPU_IN_NS=1 RPU_W=$W RPU_ROOT=$ROOT unshare -rn bash "$0" "$c"; rc=$?
     [ $rc = 0 ] || fail=$((fail + rc))
   done
@@ -359,6 +362,30 @@ case $CASE in
     YGG_UPSTREAM_API_KEY=$KEY RPU_MODEL_FILE='' run new "$C/d1" --model-provider zai >"$C/z.log" 2>&1 || bad "the install failed: $(tail -3 "$C/z.log" | tr '\n' ' ')"
     key_where "$KEY" "$C/d1" "$C/z.log" "fresh install, --model-provider zai + YGG_UPSTREAM_API_KEY"
     grep -q '^YGG_UPSTREAM_BASE_URL=https://api.z.ai' "$C/d1/brain.env" && ok "--model-provider zai: z.ai's address in brain.env" || bad "--model-provider zai: $(grep '^YGG_UPSTREAM_BASE_URL' "$C/d1/brain.env")"
+    ;;
+  j)
+    KEY=sk-unit-$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')
+    mkdir -p "$C/d1"
+    printf '%s\n' "# yggdrasil-root brain — written by join.sh on every run. The upstream lines (and any other" \
+      "# YGG_* you add) are kept; the lines below the blank line come from the join and are rewritten." \
+      "# After editing: re-run join.sh (or restart the brain service)." "" \
+      "YGG_UPSTREAM_BASE_URL=http://127.0.0.1:9" "YGG_UPSTREAM_STYLE=anthropic" "YGG_UPSTREAM_MODEL=unit-v09" \
+      "YGG_UPSTREAM_API_KEY=$KEY" "YGG_MODELS=unit-v09,unit-big" "" \
+      "YGG_LISTEN=127.0.0.1:4290" "YGG_DATA_DIR=$C/d1/data" "YGG_PROJECT_DIR=$C/home" "YGG_ROOT_NAME=unitv09" \
+      "YGG_ROOT_MAIN=1" "YGG_HOME_ROOT=hub" "YGG_PEERS=hub=http://127.0.0.1:4291/local" "YGG_PEER_TOKEN=ygp-v09" >"$C/d1/brain.env"
+    chmod 600 "$C/d1/brain.env"
+    for n in 1 2; do
+      RPU_MODEL_FILE='' run new "$C/d1" >"$C/j$n.log" 2>&1 || bad "run $n failed: $(tail -3 "$C/j$n.log" | tr '\n' ' ')"
+      miss=''
+      for l in YGG_UPSTREAM_BASE_URL=http://127.0.0.1:9 YGG_UPSTREAM_STYLE=anthropic YGG_UPSTREAM_MODEL=unit-v09 \
+               "YGG_UPSTREAM_API_KEY=$KEY" YGG_MODELS=unit-v09,unit-big; do
+        [ "$(grep -cx -- "$l" "$C/d1/brain.env")" = 1 ] || miss="$miss ${l%%=*}"
+      done
+      [ "$(grep -c '^YGG_UPSTREAM_\|^YGG_MODELS=' "$C/d1/brain.env")" = 5 ] || miss="$miss (duplicates)"
+      [ -z "$miss" ] && ok "run $n on a join.sh brain.env: the model lines kept, one each" ||
+        bad "run $n on a join.sh brain.env: lost or doubled:$miss — $(grep -c . "$C/d1/brain.env") lines"
+    done
+    key_where "$KEY" "$C/d1" "$C/j2.log" "a join.sh brain.env, re-run with no model given"
     ;;
   m)
     # break #10b, no terminal: keyless brain.env with a keyed provider must stop (64) before changing anything

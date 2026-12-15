@@ -1221,11 +1221,13 @@ if [ -f "$DIR/brain.env" ]; then
   BRAIN_ENV_BEFORE=$(sha256 <"$DIR/brain.env")
   "$PY" - "$DIR/brain.env" "$DIR/brain.env.new" <<'PYEOF'
 import sys, re
-old, new = open(sys.argv[1]).read().split("\n\n", 1)[0], open(sys.argv[2]).read()
+# the WHOLE old file: a v0.9 join (join.sh) keeps its model lines in paragraph 2, under a comment block
+old, new = open(sys.argv[1]).read(), open(sys.argv[2]).read()
 head, tail = new.split("\n\n", 1)
 have = {l.split("=", 1)[0] for l in head.splitlines() if "=" in l}
 kept = {}
 for l in old.splitlines():   # the owner's model lines the new head does not set; one line per key (a re-run never doubles them)
+    l = l.rstrip("\r")
     # (YGG_MODELS / YGG_VISION_MODELS: a v0.9-joined root's model list from its hub — kept across the rebind)
     if (l.startswith("YGG_UPSTREAM") or l.startswith("YGG_MAX_TOKENS") or l.startswith("YGG_MODELS=")
             or l.startswith("YGG_VISION_MODELS=")) and "=" in l and l.split("=", 1)[0] not in have:

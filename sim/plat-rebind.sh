@@ -177,7 +177,7 @@ D=\$HOME/.local/share/yggdrasil-root; U=\$HOME/.config/systemd/user; mkdir -p \$
 cd \$D
 echo '$RJ' | base64 -d >root.json; printf '%s\n' '$WK' >wg.key; printf '%s\n' '$WKP' >wg.key.pub; chmod 600 root.json wg.key
 printf '# yggdrasil-root — written by join.sh; re-runs read it (pass an option to change a value)\nHUB=$TRUNK_URL\nNAME=pia64\nBRAIN_PORT=4290\nPEER_PORT=4291\nPROJECT_DIR=%s\nCACERT=\nSUPERVISOR=systemd\n' "\$HOME" >root.conf
-printf 'YGG_UPSTREAM_BASE_URL=http://127.0.0.1:19473\nYGG_UPSTREAM_STYLE=anthropic\nYGG_UPSTREAM_MODEL=mock\nYGG_UPSTREAM_API_KEY=mock\nYGG_MODELS=mock,mock-big\nYGG_LISTEN=127.0.0.1:4290\nYGG_DATA_DIR=%s/data\nYGG_PROJECT_DIR=%s\nYGG_ROOT_NAME=pia64\nYGG_HOME_ROOT=hubp\nYGG_PEERS=hubp=http://127.0.0.1:4291/_root/hubp\nYGG_PEER_TOKEN=$TOK\n' "\$D" "\$HOME" >brain.env
+printf '# yggdrasil-root brain — written by join.sh on every run. The upstream lines (and any other\n# YGG_* you add) are kept; the lines below the blank line come from the join and are rewritten.\n# After editing: re-run join.sh (or restart the brain service).\n\nYGG_UPSTREAM_BASE_URL=http://127.0.0.1:19473\nYGG_UPSTREAM_STYLE=anthropic\nYGG_UPSTREAM_MODEL=mock\nYGG_UPSTREAM_API_KEY=mock\nYGG_MODELS=mock,mock-big\n\nYGG_LISTEN=127.0.0.1:4290\nYGG_DATA_DIR=%s/data\nYGG_PROJECT_DIR=%s\nYGG_ROOT_NAME=pia64\nYGG_HOME_ROOT=hubp\nYGG_PEERS=hubp=http://127.0.0.1:4291/_root/hubp\nYGG_PEER_TOKEN=$TOK\n' "\$D" "\$HOME" >brain.env
 chmod 600 root.conf brain.env
 printf 'tok1\ntok2\n' >link-tokens; chmod 600 link-tokens
 printf '[wg]\nkey_file = "%s/wg.key"\nudp = "127.0.0.1:4291"\nrelay = "127.0.0.1:4290"\nhttp = "127.0.0.1:4291"\nbrain = "http://127.0.0.1:4290"\naddress = "10.77.0.21/24"\n\n[[wg.peer]]\nid = "local"\npublic_key = "$HUB_WG_PUB"\nip = "10.77.0.1"\n' "\$D" >wg.toml
@@ -216,6 +216,8 @@ EOF
     pi_u 'systemctl --user is-active yggdrasil-root-brain.service yggdrasil-root-bridge.service yggdrasil-root-app.service yggdrasil-root-wg.service &&
       ! systemctl --user is-active yggdrasil-root-dial.service && ! systemctl --user is-enabled yggdrasil-root-refill.timer 2>/dev/null &&
       D=~/.local/share/yggdrasil-root && test -f $D/root.v0.json && test -f $D/v0-retired/link-tokens && grep -q "\"state\": *\"up\"" $D/trunk-state.json'
+  check pm "the Pi's brain.env kept its model lines (join.sh keeps them in paragraph 2)" \
+    pi_u 'D=~/.local/share/yggdrasil-root; grep -qx YGG_UPSTREAM_BASE_URL=http://127.0.0.1:19473 $D/brain.env && grep -qx YGG_UPSTREAM_MODEL=mock $D/brain.env && grep -qx YGG_UPSTREAM_API_KEY=mock $D/brain.env && grep -qx YGG_MODELS=mock,mock-big $D/brain.env'
   check p5 "the Pi's door answers: its app (node, linux-arm64) serves / on its own port" \
     pi_u 'p=$(sed -n s/^APP_PORT=//p ~/.local/share/yggdrasil-root/root.conf); c=$(curl -s -o /dev/null -w %{http_code} http://127.0.0.1:$p/); echo app $p $c; case $c in 2*|3*) exit 0;; *) exit 1;; esac'
   # bin/stop then bin/start (the commands root.sh prints): every service down, then all back and linked again
@@ -243,7 +245,7 @@ cp \$HOME/.local/share/yggdrasil-root/bin/yggdrasil \$HOME/.local/share/yggdrasi
 mv /tmp/platrig-mock.py \$S/mock/mock_upstream.py; cat /etc/ssl/cert.pem /tmp/platrig-cert.pem >\$S/rig-ca.pem; rm -f /tmp/platrig-cert.pem
 echo '$RJ' | base64 -d >root.json; printf '%s\n' '$WK' >wg.key; printf '%s\n' '$WKP' >wg.key.pub; chmod 600 root.json wg.key
 printf '# yggdrasil-root — written by join.sh; re-runs read it (pass an option to change a value)\nHUB=$TRUNK_URL\nNAME=macrb\nBRAIN_PORT=4390\nPEER_PORT=4391\nPROJECT_DIR=%s\nCACERT=\nSUPERVISOR=launchd\n' "\$S" >root.conf
-printf 'YGG_UPSTREAM_BASE_URL=http://127.0.0.1:19474\nYGG_UPSTREAM_STYLE=anthropic\nYGG_UPSTREAM_MODEL=mock\nYGG_UPSTREAM_API_KEY=mock\nYGG_MODELS=mock,mock-big\nYGG_LISTEN=127.0.0.1:4390\nYGG_DATA_DIR=%s/data\nYGG_PROJECT_DIR=%s\nYGG_ROOT_NAME=macrb\nYGG_HOME_ROOT=hubp\nYGG_PEERS=hubp=http://127.0.0.1:4391/_root/hubp\nYGG_PEER_TOKEN=$TOK\n' "\$D" "\$S" >brain.env
+printf '# yggdrasil-root brain — written by join.sh on every run. The upstream lines (and any other\n# YGG_* you add) are kept; the lines below the blank line come from the join and are rewritten.\n# After editing: re-run join.sh (or restart the brain service).\n\nYGG_UPSTREAM_BASE_URL=http://127.0.0.1:19474\nYGG_UPSTREAM_STYLE=anthropic\nYGG_UPSTREAM_MODEL=mock\nYGG_UPSTREAM_API_KEY=mock\nYGG_MODELS=mock,mock-big\n\nYGG_LISTEN=127.0.0.1:4390\nYGG_DATA_DIR=%s/data\nYGG_PROJECT_DIR=%s\nYGG_ROOT_NAME=macrb\nYGG_HOME_ROOT=hubp\nYGG_PEERS=hubp=http://127.0.0.1:4391/_root/hubp\nYGG_PEER_TOKEN=$TOK\n' "\$D" "\$S" >brain.env
 chmod 600 root.conf brain.env; printf 'tok1\ntok2\n' >link-tokens; chmod 600 link-tokens
 printf '[wg]\nkey_file = "%s/wg.key"\nudp = "127.0.0.1:4391"\nrelay = "127.0.0.1:4390"\nhttp = "127.0.0.1:4391"\nbrain = "http://127.0.0.1:4390"\naddress = "10.77.0.22/24"\n\n[[wg.peer]]\nid = "local"\npublic_key = "$HUB_WG_PUB"\nip = "10.77.0.1"\n' "\$D" >wg.toml
 printf '#!/bin/sh\nwhile IFS= read -r l || [ -n "\$l" ]; do case \$l in ""|"#"*) ;; *=*) export "\$l" ;; esac; done < %s/brain.env\ncd %s\nexec %s/bin/yggdrasil\n' "\$D" "\$S" "\$D" >bin/run-brain
@@ -284,6 +286,8 @@ EOF
     mac_c 'L=org.veraldar.platrig; d=gui/$(id -u); for s in brain bridge app wg; do launchctl print $d/$L.$s | grep -q "state = running" || { echo "$s not running"; exit 1; }; done
       ! launchctl print $d/$L.dial >/dev/null 2>&1 && D=~/.cache/ygg-platrig/root && test -f $D/root.v0.json && test -f $D/v0-retired/link-tokens &&
       grep -q "\"state\": *\"up\"" $D/trunk-state.json && launchctl print $d/org.veraldar.yggdrasil-root.brain | grep -q "state = running"'
+  check mm "the Mac's brain.env kept its model lines (join.sh keeps them in paragraph 2)" \
+    mac_c 'D=~/.cache/ygg-platrig/root; grep -qx YGG_UPSTREAM_BASE_URL=http://127.0.0.1:19474 $D/brain.env && grep -qx YGG_UPSTREAM_MODEL=mock $D/brain.env && grep -qx YGG_UPSTREAM_API_KEY=mock $D/brain.env && grep -qx YGG_MODELS=mock,mock-big $D/brain.env'
   check m5 "the Mac's door answers: its app (node, darwin-arm64) serves / on its own port" \
     mac_c 'p=$(sed -n s/^APP_PORT=//p ~/.cache/ygg-platrig/root/root.conf); c=$(curl -s -o /dev/null -w %{http_code} http://127.0.0.1:$p/); echo app $p $c; case $c in 2*|3*) exit 0;; *) exit 1;; esac'
   check m6 "the Mac's bin/stop boots out every org.veraldar.platrig agent and bin/start loads them back (hub's live root untouched)" \
@@ -310,7 +314,7 @@ cp \$HOME/.local/share/yggdrasil-root/bin/yggdrasil \$HOME/.local/share/yggdrasi
 mv /tmp/platnh-mock.py \$N/mock/mock_upstream.py; cat /etc/ssl/cert.pem /tmp/platnh-cert.pem >\$N/rig-ca.pem; rm -f /tmp/platnh-cert.pem
 echo '$RJ' | base64 -d >root.json; printf '%s\n' '$WK' >wg.key; printf '%s\n' '$WKP' >wg.key.pub; chmod 600 root.json wg.key
 printf '# yggdrasil-root — written by join.sh; re-runs read it (pass an option to change a value)\nHUB=$TRUNK_URL\nNAME=macnh\nBRAIN_PORT=4490\nPEER_PORT=4491\nPROJECT_DIR=%s\nCACERT=\nSUPERVISOR=nohup\n' "\$N" >root.conf
-printf 'YGG_UPSTREAM_BASE_URL=http://127.0.0.1:19475\nYGG_UPSTREAM_STYLE=anthropic\nYGG_UPSTREAM_MODEL=mock\nYGG_UPSTREAM_API_KEY=mock\nYGG_MODELS=mock,mock-big\nYGG_LISTEN=127.0.0.1:4490\nYGG_DATA_DIR=%s/data\nYGG_PROJECT_DIR=%s\nYGG_ROOT_NAME=macnh\nYGG_HOME_ROOT=hubp\nYGG_PEERS=hubp=http://127.0.0.1:4491/_root/hubp\nYGG_PEER_TOKEN=$TOK\n' "\$D" "\$N" >brain.env
+printf '# yggdrasil-root brain — written by join.sh on every run. The upstream lines (and any other\n# YGG_* you add) are kept; the lines below the blank line come from the join and are rewritten.\n# After editing: re-run join.sh (or restart the brain service).\n\nYGG_UPSTREAM_BASE_URL=http://127.0.0.1:19475\nYGG_UPSTREAM_STYLE=anthropic\nYGG_UPSTREAM_MODEL=mock\nYGG_UPSTREAM_API_KEY=mock\nYGG_MODELS=mock,mock-big\n\nYGG_LISTEN=127.0.0.1:4490\nYGG_DATA_DIR=%s/data\nYGG_PROJECT_DIR=%s\nYGG_ROOT_NAME=macnh\nYGG_HOME_ROOT=hubp\nYGG_PEERS=hubp=http://127.0.0.1:4491/_root/hubp\nYGG_PEER_TOKEN=$TOK\n' "\$D" "\$N" >brain.env
 chmod 600 root.conf brain.env; printf 'tok1\ntok2\n' >link-tokens; chmod 600 link-tokens
 printf '[wg]\nkey_file = "%s/wg.key"\nudp = "127.0.0.1:4491"\nrelay = "127.0.0.1:4490"\nhttp = "127.0.0.1:4491"\nbrain = "http://127.0.0.1:4490"\naddress = "10.77.0.23/24"\n\n[[wg.peer]]\nid = "local"\npublic_key = "$HUB_WG_PUB"\nip = "10.77.0.1"\n' "\$D" >wg.toml
 printf '#!/bin/sh\nwhile IFS= read -r l || [ -n "\$l" ]; do case \$l in ""|"#"*) ;; *=*) export "\$l" ;; esac; done < %s/brain.env\ncd %s\nexec %s/bin/yggdrasil\n' "\$D" "\$N" "\$D" >bin/run-brain
@@ -365,6 +369,8 @@ EOF
       grep -q 'loop bridge' \$D/bin/supervise && pgrep -f \"\$D/bin/bifrost-net bridge\" >/dev/null && pgrep -f \"\$D/app/server.mjs\" >/dev/null &&
       ! pgrep -f \"\$D/bin/run-dialer\" >/dev/null && test -f \$D/v0-retired/link-tokens && grep -q '^SUPERVISOR=nohup' \$D/root.conf &&
       ! ls \$HOME/Library/LaunchAgents/org.veraldar.platnh.* >/dev/null 2>&1"
+  check nm "the nohup Mac's brain.env kept its model lines (join.sh keeps them in paragraph 2)" \
+    nh_c "grep -qx YGG_UPSTREAM_BASE_URL=http://127.0.0.1:19475 \$D/brain.env && grep -qx YGG_UPSTREAM_MODEL=mock \$D/brain.env && grep -qx YGG_UPSTREAM_API_KEY=mock \$D/brain.env && grep -qx YGG_MODELS=mock,mock-big \$D/brain.env"
   check n4 "a 'reboot': the supervisor is killed; the daemon's loop alone starts v1's bin/supervise again (one supervisor, new pid)" \
     nh_c "old=\$(cat \$D/run/supervise.pid); kill -TERM \$old; for i in \$(seq 60); do sleep 1; n=\$(cat \$D/run/supervise.pid 2>/dev/null); [ -n \"\$n\" ] && [ \"\$n\" != \"\$old\" ] && kill -0 \$n 2>/dev/null && break; done
       sleep 3; s=\$($(nh_sup)); echo \"old \$old new \$n supervisors: \$s\"; [ \"\$s\" = \"\$n\" ] && [ \"\$n\" != \"\$old\" ]"
