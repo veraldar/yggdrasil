@@ -383,6 +383,9 @@ export function SessionMessage({
     []
   );
   const isUser = m.role === 'user';
+  // the two speakers wear the theme's pill and read bare — "you", "agent" (R10); (auto), (internal)
+  // and another role's name stay words in brackets
+  const pill = !m.internal && (isUser ? !m.auto : m.role === 'assistant');
   const htmls = isUser ? [] : htmlBlocks(m.text);
   const stamp = fmtTime(m.time);
   const copyable = !!onCopyLocator && !!sessionHref && !!m.id;
@@ -442,17 +445,16 @@ export function SessionMessage({
         ) : (
           <span
             className={
-              // the two speakers wear the theme's pill (R10); (auto) and (internal) stay bare words
-              m.internal || (isUser ? m.auto : m.role !== 'assistant')
-                ? isUser && !m.auto
-                  ? 'text-[var(--oz-success)]'
-                  : 'text-[var(--oz-dim)]'
-                : isUser
+              pill
+                ? isUser
                   ? 'oz-wt you'
                   : 'oz-wt'
+                : isUser && !m.auto
+                  ? 'text-[var(--oz-success)]'
+                  : 'text-[var(--oz-dim)]'
             }
           >
-            (
+            {pill ? '' : '('}
             {m.internal
               ? 'internal'
               : isUser
@@ -462,7 +464,7 @@ export function SessionMessage({
                 : m.role === 'assistant'
                   ? 'agent'
                   : m.role}
-            )
+            {pill ? '' : ')'}
           </span>
         )}
         {m.switchLine && (

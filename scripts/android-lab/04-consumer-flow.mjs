@@ -125,20 +125,20 @@ try {
         'transcript scroll container intercepts pointer events at send button center at this viewport (finding, see docs); force-click used';
       await send.click({ force: true });
     }
-    await page.getByText('(you)').first().waitFor({ timeout: 20_000 });
+    await page.locator('.oz-wt.you').first().waitFor({ timeout: 20_000 });
     await shot(page, '04-sent.png');
     report.install.composerSelfHealMs = undefined;
   });
 
   await step('text-roundtrip', async () => {
     try {
-      await page.getByText('(agent').first().waitFor({ timeout: 120_000 });
+      await page.locator('.oz-wt:not(.you)').first().waitFor({ timeout: 120_000 });
     } catch {
       report.install.sseLiveness = 'live page did not render the reply in 120s; reloaded the session (consumer recovery) — reply renders from history (finding: matches open wedge-fix claim)';
       await page.reload({ waitUntil: 'load' });
       await page.getByPlaceholder('message…').waitFor({ timeout: 60_000 });
     }
-    await page.getByText('(agent').first().waitFor({ timeout: 900_000 });
+    await page.locator('.oz-wt:not(.you)').first().waitFor({ timeout: 900_000 });
     await page.getByText('pong', { exact: true }).first().waitFor({ timeout: 20_000 });
     await page.waitForTimeout(2000);
     const busy = await page.getByText('working…').count();

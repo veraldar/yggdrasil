@@ -20,7 +20,7 @@ test('one door: ask MAIN, follow the route tag, MAIN comes back, the tree shows 
     'build me a tiny python script hello.py in a folder named hello that prints hello world, with one pytest test'
   );
   await page.getByRole('button', { name: 'send', exact: true }).click();
-  await expect(page.getByText('(you)').first()).toBeVisible();
+  await expect(page.locator('.oz-wt.you').first()).toBeVisible();
 
   // MAIN answers fast; its route tag is a link named after the child it started
   const childOf = async () => {

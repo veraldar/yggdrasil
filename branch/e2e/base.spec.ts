@@ -31,7 +31,7 @@ test('text round-trip: prompt → busy → assistant reply → busy clears', asy
   await page.getByPlaceholder('message…').fill('Reply with exactly: pong');
   await page.getByRole('button', { name: 'send', exact: true }).click();
   // optimistic echo shows instantly
-  await expect(page.getByText('(you)').first()).toBeVisible();
+  await expect(page.locator('.oz-wt.you').first()).toBeVisible();
   // agent replies (real opencode run — generous window)
   // exact: the owner's own bubble ("Reply with exactly: pong") holds the word too
   await expect(page.getByText('pong', { exact: true })).toBeVisible({ timeout: 90_000 });

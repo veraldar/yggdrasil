@@ -54,14 +54,14 @@ test('a message from MAIN says so; the filter shows one writer and the replies t
   const mine = page.locator('[data-from="you"]', { hasText: `who-you-${tag}` });
   const mains = page.locator('[data-from]:not([data-from="you"])', { hasText: `who-main-${tag}` });
   await expect(mine).toBeVisible({ timeout: 20_000 });
-  await expect(mine.locator('.oz-who')).toContainText('(you)');
+  await expect(mine.locator('.oz-who .oz-wt')).toHaveText('you');
   await expect(mains.getByTestId('msg-from')).toHaveText('(← MAIN)');
   // a bare post (no sender, no owner mark: a timer, a script) is never "(you)"
   const bare = page.locator('[data-mi]', { hasText: `who-bare-${tag}` }).first();
   await expect(bare).toHaveAttribute('data-from', 'auto');
   await expect(bare.locator('.oz-who')).toHaveText(/\(auto\)/);
   const reply = (t: string) =>
-    page.locator('[data-mi]:not([data-from])', { hasText: new RegExp(`^\\(agent\\)[\\s\\S]*${t}`) });
+    page.locator('[data-mi]:not([data-from])', { hasText: new RegExp(`^agent[\\s\\S]*${t}`) });
   await expect(reply(`who-main-${tag}`)).toBeVisible({ timeout: 60_000 });
   await page.screenshot({ path: 'test-results/who-1-all.png' });
 
