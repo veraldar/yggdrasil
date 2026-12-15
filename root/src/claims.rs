@@ -180,10 +180,12 @@ fn sentences(text: &str) -> Vec<String> {
 }
 
 /// The sentence that says a session is finished / live / working, the session it is about and what
-/// that session's card says. `sessions`: (title, status) of the coordinator's open sessions. A
-/// sentence counts when it says done (or the like), carries no hedge, and its best-matching session
-/// (title words shared: two, or the only distinctive one) has not reported `done`.
-pub fn done_claim(text: &str, sessions: &[(String, String)]) -> Option<(String, String, String)> {
+/// that session's card says. `sessions`: (title, status, has reported done) of the coordinator's
+/// open sessions. A sentence counts when it says done (or the like), carries no hedge, and its
+/// best-matching session (title words shared: two, or the only distinctive one) has NO done report
+/// in its history — the status word is only the latest turn (a queued follow-up reads `running`, an
+/// echo turn `stalled`), so it is no evidence against a report that was delivered.
+pub fn done_claim(text: &str, sessions: &[(String, String, bool)]) -> Option<(String, String, String)> {
     for sent in sentences(text) {
         let w = words(&sent);
         if w.iter().any(|x| HEDGE_WORDS.contains(&x.as_str())) {
@@ -199,7 +201,7 @@ pub fn done_claim(text: &str, sessions: &[(String, String)]) -> Option<(String, 
         sw.dedup();
         // the session the sentence is about: most title words shared; on a tie, one that is done
         // (a finished lead beside its still-running integrator is the topic of "all gates green")
-        let mut best: Option<(usize, bool, &(String, String))> = None;
+        let mut best: Option<(usize, bool, &(String, String, bool))> = None;
         for sess in sessions {
             let tw = title_words(&sess.0);
             let shared = tw.iter().filter(|t| sw.contains(t)).count();
@@ -207,12 +209,12 @@ pub fn done_claim(text: &str, sessions: &[(String, String)]) -> Option<(String, 
             if !(shared >= 2 || (tw.len() == 1 && shared == 1) || long_one) {
                 continue;
             }
-            let done = sess.1 == "done";
+            let done = sess.1 == "done" || sess.2;
             if best.is_none_or(|(n, d, _)| (shared, done) > (n, d)) {
                 best = Some((shared, done, sess));
             }
         }
-        if let Some((_, false, (title, status))) = best {
+        if let Some((_, false, (title, status, _))) = best {
             return Some((sent.chars().take(160).collect(), title.clone(), status.clone()));
         }
     }
@@ -224,7 +226,8 @@ pub fn done_retry_text(sentence: &str, title: &str, status: &str) -> String {
     format!(
         "(Checked before it reaches the user: your reply says \"{sentence}\", but the session \"{title}\" is still {status} — no done report from it is behind that. \
          Say what its last report actually says (what is built, what still runs), or do not say it is finished, live or working. \
-         If you mean an earlier, separate piece of work that did finish, name that piece.)"
+         If you mean an earlier, separate piece of work that did finish, name that piece. \
+         This note is from the brain, not the user: the user has not seen your draft, so write the reply fresh, with no \"correction\", no apology and no mention of this check.)"
     )
 }
 
@@ -356,8 +359,27 @@ pub(crate) mod tests {
     const SAID_5250: &str = "Your green-emotion fix passed every gate and is deploying to the live brain now. (quiet on the rest)";
     const SAID_5254: &str = "Your mood-colour fix is now fully verified — all three gates green — and the integrator is shipping it to the live brain.";
 
-    fn s(t: &str, st: &str) -> (String, String) {
-        (t.to_string(), st.to_string())
+    fn s(t: &str, st: &str) -> (String, String, bool) {
+        (t.to_string(), st.to_string(), false)
+    }
+
+    /// A session whose status word moved on after it delivered a done report.
+    fn after_done(t: &str, st: &str) -> (String, String, bool) {
+        (t.to_string(), st.to_string(), true)
+    }
+
+    // eval 12-15 (#6843, #6953, #6957, #6999, #7001): the report was delivered, then a queued
+    // follow-up (running), an echo turn (stalled) or a send (working) overwrote the status word.
+    #[test]
+    fn a_done_report_in_the_history_backs_the_claim_whatever_the_status_word_says_now() {
+        const SAID_6953: &str = "The face-rig 3D demo is done and the rig is live.";
+        for word in ["running", "stalled", "working", "idle", "blocked"] {
+            let tree = [after_done("From-scratch face-rig 3D demo", word)];
+            assert!(done_claim(SAID_6953, &tree).is_none(), "status {word} after a done report: no guard");
+            // red before the fix: the same session without a report is still caught
+            let tree = [s("From-scratch face-rig 3D demo", word)];
+            assert!(done_claim(SAID_6953, &tree).is_some(), "status {word}, never reported: guard");
+        }
     }
 
     #[test]
@@ -398,6 +420,8 @@ pub(crate) mod tests {
     fn the_done_retry_and_mark_say_what_is_true() {
         let r = done_retry_text("Root-switch by voice is done", "RS lead", "working");
         assert!(r.contains("still working") && r.contains("no done report"), "{r}");
+        // the owner has not seen the draft: the note must not read as their pushback
+        assert!(r.contains("from the brain, not the user") && r.contains("no \"correction\""), "{r}");
         let m = mark_unreported("Root-switch by voice is done.", "RS lead", "working");
         assert!(m.starts_with("Root-switch by voice is done.") && m.ends_with("(not confirmed: \"RS lead\" is still working)"), "{m}");
     }
