@@ -11731,9 +11731,14 @@ mod fallback_tests {
         assert_eq!(names, ["session_start", "session_start", "session_close", "session_start"], "{tools:?}");
         assert!(tools[0].1.starts_with("STARTED") && tools[3].1.starts_with("STARTED"), "{tools:?}");
         assert!(tools[1].1.starts_with("NOT STARTED: \"Owner rules pitch\" — session limit reached"), "the cap refusal is loud: {tools:?}");
-        assert_eq!(calls, 5, "model asked: tools, close, wrap-up, redo, final");
+        // 4 calls, not 5 (release 12-14: loud-cap-refusal 37cf33b2 x dup-reply a33a8876): tools, close,
+        // wrap-up (the ask is injected after it), redo. The redo says its line ("Making the pitch start
+        // now.") and its start goes through, so that line is the reply — a fifth call would only say
+        // it all again (the SAID TWICE rule now holds on every turn kind, not only voice).
+        assert_eq!(calls, 4, "model asked: tools, close, wrap-up, redo — no fifth call to repeat the line");
         assert!(texts.iter().all(|t| !t.contains("not started")), "nothing left to mark: {texts:?}");
-        assert!(texts.last().unwrap().contains("running"), "{texts:?}");
+        assert_eq!(texts.last().map(String::as_str), Some("Making the pitch start now."), "the redo's line closes the reply: {texts:?}");
+        assert!(!texts.iter().any(|t| t.contains("are running")), "no said-again final: {texts:?}");
     }
 
     /// The model keeps saying "routed" after the ask: the owner is told, naming the cap — never "it is being written".
