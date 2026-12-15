@@ -32,6 +32,7 @@ port N+5 (default 18336) over the home brain — runs the visibility checks (at 
 visibility: boot, MAIN, then only those).
 """
 import argparse
+from door import door_headers
 import hashlib, random, signal, string, uuid
 import time, json, os, shutil, subprocess, sys, tempfile, time, urllib.request, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -91,7 +92,7 @@ FAILS = []
 
 def req(port, method, path, body=None, timeout=30):
     data = json.dumps(body).encode() if body is not None else None
-    r = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=data, method=method, headers={"content-type": "application/json"})
+    r = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=data, method=method, headers={"content-type": "application/json", **door_headers()})
     with urllib.request.urlopen(r, timeout=timeout) as resp:
         raw = resp.read()
         return json.loads(raw) if raw else None
@@ -99,7 +100,7 @@ def req(port, method, path, body=None, timeout=30):
 
 def req_code(port, method, path, body=None, timeout=30):
     data = json.dumps(body).encode() if body is not None else None
-    r = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=data, method=method, headers={"content-type": "application/json"})
+    r = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=data, method=method, headers={"content-type": "application/json", **door_headers()})
     try:
         with urllib.request.urlopen(r, timeout=timeout) as resp:
             return resp.status
@@ -190,7 +191,7 @@ def sse_post(port, path, body, timeout=90):
     """POST with `Accept: text/event-stream` → (content-type, [(event, data, t)], other-body). Ends at
     message.completed / message.aborted / error, at the stream's end or at `timeout`."""
     r = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=json.dumps(body).encode(), method="POST",
-                               headers={"content-type": "application/json", "accept": "text/event-stream"})
+                               headers={"content-type": "application/json", "accept": "text/event-stream", **door_headers()})
     out, end = [], time.time() + timeout
     with urllib.request.urlopen(r, timeout=timeout) as resp:
         ctype = resp.headers.get("content-type", "")
@@ -988,7 +989,7 @@ def main():
         seen = "".join(p.get("text", "") for p in r["parts"] if p["type"] == "text")
         gline = next((ln for ln in seen.split("\n") if '"gamma"' in ln), "")
         check("the lab's [tree] shows gamma as home's work, apart from its own", "work other roots asked this machine for" in seen and "for root home" in gline, gline or seen[-400:])
-        bad = urllib.request.Request(f"http://127.0.0.1:{HOME_PORT}/tree/report", data=b'{"proxy":"x","event":{}}', method="POST", headers={"content-type": "application/json"})
+        bad = urllib.request.Request(f"http://127.0.0.1:{HOME_PORT}/tree/report", data=b'{"proxy":"x","event":{}}', method="POST", headers={"content-type": "application/json", **door_headers()})
         try:
             urllib.request.urlopen(bad, timeout=5)
             check("peer report without the token is refused", False, "accepted")

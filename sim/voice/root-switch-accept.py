@@ -38,6 +38,9 @@ Env: VSIM_SPEACHES_URL / VSIM_STT_MODEL (the box's speech; default this host's s
 never the Mac the live voice uses), VSIM_PERSONA_SPEECH_URL (the owner's mouth and ears, same default).
 """
 import argparse, json, os, re, secrets, shutil, subprocess, sys, time, traceback, urllib.error, urllib.request
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
+from door import door_headers
 from datetime import datetime
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -108,7 +111,7 @@ def get(url, timeout=10):
 
 
 def post(url, body, timeout=30):
-    r = urllib.request.Request(url, data=json.dumps(body).encode(), headers={"content-type": "application/json"}, method="POST")
+    r = urllib.request.Request(url, data=json.dumps(body).encode(), headers={"content-type": "application/json", **door_headers()}, method="POST")
     with urllib.request.urlopen(r, timeout=timeout) as resp:
         raw = resp.read()
         return json.loads(raw) if raw else None
