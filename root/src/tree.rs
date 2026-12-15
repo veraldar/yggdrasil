@@ -745,6 +745,7 @@ fn start(st: &AppState, caller: &str, input: &Value) -> Out {
     if let Some(why) = crate::start_exhausted(st, &profile) {
         return err(why);
     }
+    let mut over_cap = false;
     let title = {
         let sessions = st.sessions.lock().unwrap();
         // RR (eval 12-07): a brief naming what an earlier session of the caller did is refused once
@@ -757,9 +758,13 @@ fn start(st: &AppState, caller: &str, input: &Value) -> Out {
         }
         let kids = children_map(&sessions);
         let counted = counted_kids(&sessions, &kids, caller);
-        if counted.len() >= st.config.tree.max_children {
-            return err(cap_refusal(st, &sessions, &kids, &counted));
+        // the owner's own request is never dropped by the cap: the owner's turn may take ONE start
+        // beyond it (12-15; the 12-14 pitch was refused at 24 and lost). Nothing else may.
+        let room = st.config.tree.max_children + usize::from(owner_turn(&sessions, caller));
+        if counted.len() >= room {
+            return err(cap_refusal(st, &sessions, &kids, &counted, input["title"].as_str().unwrap_or("work"), room > st.config.tree.max_children));
         }
+        over_cap = counted.len() >= st.config.tree.max_children;
         unique_title(&sessions, input["title"].as_str().unwrap_or("work"))
     };
     let variant = input["variant"].as_str().filter(|v| !v.is_empty());
@@ -797,7 +802,12 @@ fn start(st: &AppState, caller: &str, input: &Value) -> Out {
     }
     publish(st, "tree.updated", json!({ "sessionID": sid, "parentID": caller }));
     let note = crate::ignored_line(&picks, &profile, Some(&info));
-    ok(format!("STARTED, NOT DONE YET: id={sid} \"{title}\" ({profile}{on}) is starting on it and reports back when finished. Tell the user it is on its way (→ {title}); never say it is done.{note}"))
+    let over = if over_cap {
+        format!(" This start took the one extra slot beyond the session cap of {} (the owner's own request is never dropped): close finished sessions before the next start.", st.config.tree.max_children)
+    } else {
+        String::new()
+    };
+    ok(format!("STARTED, NOT DONE YET: id={sid} \"{title}\" ({profile}{on}) is starting on it and reports back when finished. Tell the user it is on its way (→ {title}); never say it is done.{note}{over}"))
 }
 
 // ── RR (eval 12-07): related work before a start ──────────────────────────────────────────────
@@ -995,7 +1005,7 @@ fn below(sessions: &HashMap<String, Session>, kids: &HashMap<String, Vec<String>
 /// that reuse is no way around it. The old "open sub-sessions… close or reuse one" sent MAIN to
 /// close its leads' sub-sessions (20 closes that freed nothing) and to hand new topics to old
 /// sessions (27 reuses, 16 off-topic, tasks lost).
-fn cap_refusal(st: &AppState, sessions: &HashMap<String, Session>, kids: &HashMap<String, Vec<String>>, counted: &[String]) -> String {
+fn cap_refusal(st: &AppState, sessions: &HashMap<String, Session>, kids: &HashMap<String, Vec<String>>, counted: &[String], title: &str, extra_used: bool) -> String {
     let running = st.running.lock().unwrap();
     // what to close: finished or idle — not running, not working or waiting on the user, not held
     // for quota, nothing at work under it, not another root's MAIN (it is made again at once);
@@ -1012,11 +1022,15 @@ fn cap_refusal(st: &AppState, sessions: &HashMap<String, Session>, kids: &HashMa
     let finished = |s: &Session| !matches!(s.info["card"]["status"].as_str(), Some("done" | "failed"));
     idle.sort_by_key(|(_, s)| (finished(s), s.info["time"]["updated"].as_u64().unwrap_or(0)));
     let mut out = format!(
-        "session limit reached: {} open sessions directly under you (limit {}). Only your own direct sessions count — \
+        "NOT STARTED: \"{}\" — session limit reached: {} open sessions directly under you (limit {}). Only your own direct sessions count — \
          sessions under your leads count toward that lead, so closing them frees nothing here.",
+        one_line(title, 80),
         counted.len(),
         st.config.tree.max_children
     );
+    if extra_used {
+        out.push_str(" The one extra slot an owner's request may take beyond the limit is in use too.");
+    }
     if idle.is_empty() {
         out.push_str(" All of yours are at work, waiting on the user, or are another root's MAIN: wait for one to finish (its report wakes you).");
     } else {
@@ -1029,7 +1043,19 @@ fn cap_refusal(st: &AppState, sessions: &HashMap<String, Session>, kids: &HashMa
         }
     }
     out.push_str("\nNever put this new work into an existing session to get around the limit: session_send is only for continuing that session's own deliverable.");
+    out.push_str("\nAfter closing, call session_start again with the same agent and brief; until it answers STARTED, do not tell the user this work is under way.");
     out
+}
+
+/// The turn a session is answering is the owner's own message (typed or spoken): not a wake, a
+/// report, another session's message or an inbox line. Strict: no turn being answered → false.
+fn owner_turn(sessions: &HashMap<String, Session>, sid: &str) -> bool {
+    let Some(s) = sessions.get(sid) else { return false };
+    let Some(parent) = s.messages.iter().rev().find(|m| m["info"]["role"] == "assistant" && m["info"]["time"]["completed"].is_null()).and_then(|m| m["info"]["parentID"].as_str()) else { return false };
+    s.messages.iter().find(|m| m["info"]["id"] == parent).is_some_and(|m| {
+        let meta = &m["info"]["meta"];
+        m["info"]["role"] == "user" && meta["auto"] != true && meta["internal"] != true && meta["origin"].is_null() && meta["from"].is_null()
+    })
 }
 
 /// How many close candidates the cap's refusal names.
@@ -3401,6 +3427,9 @@ mod tests {
         let out = start(&st, "main", &json!({"brief": "build the requests board", "agent": "build", "title": "Requests board"}));
         assert!(!out.ok, "{}", out.output);
         let t = &out.output;
+        // loud: it opens NOT STARTED with the title, names the limit, and says what to do after closing
+        assert!(t.starts_with("NOT STARTED: \"Requests board\" — session limit reached"), "{t}");
+        assert!(t.contains("call session_start again with the same agent and brief; until it answers STARTED, do not tell the user"), "{t}");
         assert!(t.contains("24 open sessions directly under you (limit 24)"), "{t}");
         assert!(t.contains("sessions under your leads count toward that lead, so closing them frees nothing"), "{t}");
         assert!(!t.contains("reuse one") && !t.contains("open sub-sessions"), "the old misleading words: {t}");
@@ -3419,6 +3448,50 @@ mod tests {
         }
         // nothing was started
         assert_eq!(st.sessions.lock().unwrap().len(), 1 + 24 + 20 + 2);
+    }
+
+    /// MAIN's session `main` is answering a turn: `meta` is what the turn carries (`{}` = the owner's
+    /// own message; `{"auto": true}` = a wake or a report).
+    fn answering(st: &AppState, meta: Value) {
+        let mut m = st.sessions.lock().unwrap();
+        let s = m.get_mut("main").unwrap();
+        s.messages.push(json!({ "info": { "id": "u1", "role": "user", "meta": meta, "time": { "created": now_ms() } }, "parts": [] }));
+        s.messages.push(json!({ "info": { "id": "a1", "role": "assistant", "parentID": "u1", "time": { "created": now_ms() } }, "parts": [] }));
+    }
+
+    /// 12-14 #6831 + 12-15: an owner's own request is never dropped by the cap — it may take ONE
+    /// start beyond it, and says so; the next is refused, naming the cap and that the extra is used.
+    #[tokio::test]
+    async fn the_owners_turn_takes_one_start_over_the_cap() {
+        let st = tree_state("cap-extra");
+        full_main(&st);
+        answering(&st, json!({}));
+        let brief = json!({"brief": "write the rules pitch", "agent": "build", "title": "Rules pitch"});
+        let first = start(&st, "main", &brief);
+        assert!(first.ok, "the owner's request is not dropped at 24: {}", first.output);
+        assert!(first.output.starts_with("STARTED, NOT DONE YET"), "{}", first.output);
+        assert!(first.output.contains("one extra slot beyond the session cap of 24"), "{}", first.output);
+        let second = start(&st, "main", &json!({"brief": "another thing", "agent": "build", "title": "Another"}));
+        assert!(!second.ok, "exactly one extra: {}", second.output);
+        assert!(second.output.starts_with("NOT STARTED: \"Another\" — session limit reached: 25 open sessions"), "{}", second.output);
+        assert!(second.output.contains("(limit 24)") && second.output.contains("one extra slot"), "{}", second.output);
+    }
+
+    /// A wake, a report, an inbox line or another session's message gets no extra slot: the cap
+    /// is the cap there (and no turn being answered is no owner turn).
+    #[test]
+    fn only_the_owners_own_turn_gets_the_extra_slot() {
+        for (tag, meta) in [("auto", json!({"auto": true, "internal": true})), ("origin", json!({"origin": "ses_x"})), ("from", json!({"from": {"session": "ses_x"}}))] {
+            let st = tree_state(&format!("cap-noextra-{tag}"));
+            full_main(&st);
+            answering(&st, meta);
+            let out = start(&st, "main", &json!({"brief": "x", "agent": "build", "title": "T"}));
+            assert!(!out.ok && out.output.starts_with("NOT STARTED:"), "{tag}: {}", out.output);
+        }
+        let st = tree_state("cap-noturn");
+        full_main(&st);
+        let out = start(&st, "main", &json!({"brief": "x", "agent": "build", "title": "T"}));
+        assert!(!out.ok, "{}", out.output);
     }
 
     /// The same refusal when every counted session is running or a mirror: nothing to close.

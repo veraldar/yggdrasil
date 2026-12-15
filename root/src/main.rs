@@ -6327,6 +6327,8 @@ async fn agent_loop(
     let door = prof.name == "coordinator";
     let mut sent_this_turn = false;
     let mut claim_nudged = false;
+    let mut owed_nudged = false;
+    let mut owed = OwedStarts::default();
     let mut line_rule = LineRule::default();
     let mut step = 0usize;
     loop {
@@ -6367,6 +6369,23 @@ async fn agent_loop(
         // exist, gets ONE retry to make the call or say it plainly; a retry that still claims it is
         // marked "(not sent yet)" / "(not published yet: …)" instead of reaching the user as fact.
         // A voice turn is not retried (its line is spoken as it streams: SAID TWICE, 12-01): marked.
+        // 12-14 #6831 (the owner's pitch lost at the 24-session cap): the turn ends with a
+        // session_start the tree refused and nobody made again — on every kind of turn, not only a
+        // voice one. ONE retry (not on a voice turn: said twice); then the reply says "not started".
+        if calls.is_empty() && door && !owed.open.is_empty() {
+            if !owed_nudged && !run.voice_note {
+                owed_nudged = true;
+                eprintln!("TREE refused-start-open session={id} owed={:?} — retrying once", owed.open.iter().map(|o| &o.title).collect::<Vec<_>>());
+                let said = std::mem::take(&mut run.text);
+                if !said.trim().is_empty() {
+                    convo.push(json!({ "role": "assistant", "content": said }));
+                }
+                convo.push(json!({ "role": "user", "content": claims::owed_retry_text(&owed.open) }));
+                continue;
+            }
+            eprintln!("TREE refused-start-open session={id} — still not started: marked");
+            run.text = owed.mark(&run.text);
+        }
         if calls.is_empty() && door && !is_quiet(&run.text) && !run.text.trim().is_empty() {
             let claim = if sent_this_turn { None } else { claims::dispatch_claim(&run.text) };
             let missing = files::missing_artifact_links(st, Some(id), &run.text);
@@ -6436,7 +6455,11 @@ async fn agent_loop(
         let mut step_calls: Vec<(String, Handoff)> = Vec::new();
         for call in calls {
             let output = run_tool(st, id, tx, run, &call).await;
-            step_calls.push((call.name.clone(), handoff_of(&call.name, &output)));
+            let h = handoff_of(&call.name, &output);
+            if call.name == "session_start" {
+                owed.note(&call.arguments, h, &output);
+            }
+            step_calls.push((call.name.clone(), h));
             convo.push(json!({ "role": "tool", "tool_call_id": call.id, "content": output }));
         }
         sent_this_turn |= step_calls.iter().any(|(_, h)| *h == Handoff::Sent);
@@ -6449,6 +6472,11 @@ async fn agent_loop(
         // beside the hand-off (the 24-session cap's "freeing a slot") ends the turn too.
         if line_rule.step(&step_calls) && said {
             eprintln!("LAT-DISPATCH session={id} the line said before the dispatch is the reply — no second call");
+            // a start refused earlier in the turn and never made again is said, not dropped
+            if !owed.open.is_empty() {
+                run.text = owed.mark("");
+                run.flush_text(None);
+            }
             return Ok(());
         }
     }
@@ -6520,6 +6548,43 @@ impl LineRule {
         let sent_and_kept = calls.iter().all(|(_, h)| matches!(h, Handoff::Sent | Handoff::Kept));
         let waiting = self.refused.values().any(|n| *n > 0);
         sent && (only_sent || (sent_and_kept && !waiting))
+    }
+}
+
+/// The `session_start` calls of one turn the tree refused (the cap, a gate) and no later start made
+/// again, by title: a good start of ANOTHER title does not cancel them (12-14 #6831: four starts
+/// went through and the fifth, the pitch, was lost). A start without a title cancels by order.
+#[derive(Default)]
+struct OwedStarts {
+    open: Vec<claims::OwedStart>,
+}
+
+impl OwedStarts {
+    fn note(&mut self, arguments: &str, h: Handoff, output: &str) {
+        let title = serde_json::from_str::<Value>(arguments).ok().and_then(|a| a["title"].as_str().map(|t| t.trim().to_string())).filter(|t| !t.is_empty()).unwrap_or_default();
+        match h {
+            Handoff::Refused => {
+                self.open.retain(|o| slug(&o.title) != slug(&title));
+                self.open.push(claims::OwedStart { title: if title.is_empty() { "work".into() } else { title }, refusal: output.to_string() });
+            }
+            Handoff::Sent => {
+                // made again: the same title; or, with no title on either side, the oldest owed
+                if let Some(at) = self.open.iter().position(|o| slug(&o.title) == slug(&title)) {
+                    self.open.remove(at);
+                } else if title.is_empty() && !self.open.is_empty() {
+                    self.open.remove(0);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The reply text with what was not started said plainly (not twice when it already says so).
+    fn mark(&self, text: &str) -> String {
+        if text.to_lowercase().contains("not started") {
+            return text.to_string();
+        }
+        claims::mark_not_started(text, &self.open)
     }
 }
 
@@ -11557,8 +11622,9 @@ mod fallback_tests {
         let (adir, ps) = agents("said-once", r#"{"agent":{"fix":{"harness":"root","model":"glm-5.3-flash"}}}"#);
         let (st, sdir) = fb_app(format!("http://{addr}"), ps, vec!["glm-5.3-flash".into()]);
         let main = new_session(&st, "[MAIN]", None, None, None, None)["id"].as_str().unwrap().to_string();
-        // MAIN at the cap: 24 open sub-sessions, the oldest one finished
-        for i in 0..st.config.tree.max_children {
+        // MAIN at the cap: 24 open sub-sessions + the one extra slot an owner's turn may take
+        // (12-15) already used, the oldest one finished
+        for i in 0..st.config.tree.max_children + 1 {
             let kid = new_session(&st, &format!("finished {i}"), Some(&main), Some("fix"), None, None);
             if i == 0 {
                 *old_id.lock().unwrap() = kid["id"].as_str().unwrap().to_string();
@@ -11576,7 +11642,7 @@ mod fallback_tests {
         let tools: Vec<(&str, &str)> = reply["parts"].as_array().unwrap().iter().filter(|p| p["type"] == "tool")
             .map(|p| (p["tool"].as_str().unwrap(), p["state"]["output"].as_str().unwrap_or_default())).collect();
         assert_eq!(tools.len(), 3, "{tools:?}");
-        assert!(tools[0].1.starts_with("session limit reached"), "the cap refused the first start: {tools:?}");
+        assert!(tools[0].1.starts_with("NOT STARTED: \"Lab artifacts copy\" — session limit reached"), "the cap refused the first start: {tools:?}");
         assert!(tools[1].1.starts_with("closed ") && tools[2].1.starts_with("STARTED"), "{tools:?}");
         assert_eq!(texts, vec![LINE, FREE], "the answer is said once — no third call to say it again");
         assert_eq!(*main_calls.lock().unwrap(), 2, "MAIN's model was asked twice, not three times");
@@ -11584,6 +11650,111 @@ mod fallback_tests {
         srv.abort();
         let _ = std::fs::remove_dir_all(&adir);
         let _ = std::fs::remove_dir_all(&sdir);
+    }
+
+    /// 12-14 #6831, replayed through `run_turn`. A wake turn (no owner extra slot): MAIN starts one
+    /// session (the 24th), the cap refuses the next ("Owner rules pitch"), MAIN closes a finished
+    /// session and says "All routed and running" — and never starts the pitch. The owner was told
+    /// it was being written. `redo`: whether the model makes the start when the loop asks again.
+    async fn lost_start_turn(tag: &str, redo: bool, owner_typed: bool) -> (Vec<(String, String)>, Vec<String>, u32) {
+        const ASK: &str = "Passkey commit check: the lead is re-checking it. Start the fix and the rules pitch writer for the owner.";
+        const WRAP: &str = "All routed and running.";
+        let main_calls: Arc<Mutex<u32>> = Arc::default();
+        let old_id: Arc<Mutex<String>> = Arc::default();
+        let (mc, oid) = (main_calls.clone(), old_id.clone());
+        let mock = Router::new().route(
+            "/chat/completions",
+            post(move |Json(body): Json<Value>| {
+                let (mc, oid) = (mc.clone(), oid.clone());
+                async move {
+                    let msgs = body["messages"].as_array().cloned().unwrap_or_default();
+                    let Some(at) = msgs.iter().position(|m| m["role"] == "user" && m["content"].as_str().is_some_and(|c| c.contains(ASK))) else {
+                        return Json(json!({ "choices": [{ "message": { "role": "assistant", "content": "on it" } }] }));
+                    };
+                    *mc.lock().unwrap() += 1;
+                    let after = &msgs[at + 1..];
+                    let k = after.iter().filter(|m| m["role"] == "assistant" && m["tool_calls"].is_array()).count();
+                    let asked = after.iter().any(|m| m["role"] == "user" && m["content"].as_str().is_some_and(|c| c.contains("session_start was refused")));
+                    let call = |id: &str, name: &str, args: Value| json!({ "id": id, "type": "function", "function": { "name": name, "arguments": args.to_string() } });
+                    let start = |id: &str, title: &str| call(id, "session_start", json!({ "title": title, "agent": "fix", "brief": format!("do {title}") }));
+                    let m = match (k, asked) {
+                        (0, _) => json!({ "role": "assistant", "content": "Starting the fix and the pitch writer.", "tool_calls": [start("c1", "Fix start defaults"), start("c2", "Owner rules pitch")] }),
+                        (1, _) => json!({ "role": "assistant", "content": "At the cap — closing a finished session to make room.", "tool_calls": [call("c3", "session_close", json!({ "id": *oid.lock().unwrap(), "reason": "done" }))] }),
+                        (2, false) => json!({ "role": "assistant", "content": WRAP }),
+                        (2, true) if redo => json!({ "role": "assistant", "content": "Making the pitch start now.", "tool_calls": [start("c4", "Owner rules pitch")] }),
+                        (2, true) => json!({ "role": "assistant", "content": WRAP }),
+                        _ => json!({ "role": "assistant", "content": "The fix and the pitch writer are running." }),
+                    };
+                    Json(json!({ "choices": [{ "message": m }] }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+        let (adir, ps) = agents(tag, r#"{"agent":{"fix":{"harness":"root","model":"glm-5.3-flash"}}}"#);
+        let (st, sdir) = fb_app(format!("http://{addr}"), ps, vec!["glm-5.3-flash".into()]);
+        let main = new_session(&st, "[MAIN]", None, None, None, None)["id"].as_str().unwrap().to_string();
+        // 23 open sub-sessions (the first start fills the 24th); the oldest one finished
+        for i in 0..st.config.tree.max_children - 1 {
+            let kid = new_session(&st, &format!("finished {i}"), Some(&main), Some("fix"), None, None);
+            if i == 0 {
+                *old_id.lock().unwrap() = kid["id"].as_str().unwrap().to_string();
+            }
+        }
+        let mut umsg = make_message(&main, "user", vec![text_part(ASK)]);
+        if !owner_typed {
+            umsg["info"]["meta"] = json!({ "auto": true, "internal": true });
+        }
+        let tid = umsg["info"]["id"].as_str().unwrap().to_string();
+        with_session(&st, &main, |s| s.messages.push(umsg));
+        let (tx, _rx) = mpsc::channel(256);
+        run_turn(&st, &main, &tx, 0, false, &tid).await.expect("the turn runs");
+        let reply = st.sessions.lock().unwrap().get(&main).unwrap().messages.last().cloned().unwrap();
+        let texts = reply["parts"].as_array().unwrap().iter().filter(|p| p["type"] == "text").filter_map(|p| p["text"].as_str()).map(String::from).collect();
+        let tools = reply["parts"].as_array().unwrap().iter().filter(|p| p["type"] == "tool")
+            .map(|p| (p["tool"].as_str().unwrap().to_string(), p["state"]["output"].as_str().unwrap_or_default().to_string())).collect();
+        let n = *main_calls.lock().unwrap();
+        srv.abort();
+        let _ = std::fs::remove_dir_all(&adir);
+        let _ = std::fs::remove_dir_all(&sdir);
+        (tools, texts, n)
+    }
+
+    /// The loop asks once when the turn ends with a refused start still owed, and the pitch is made.
+    #[tokio::test]
+    async fn a_refused_start_left_open_is_asked_for_once_and_made() {
+        let _path_guard = harness::TEST_PATH_LOCK.lock().await;
+        let (tools, texts, calls) = lost_start_turn("owed-redo", true, false).await;
+        let names: Vec<&str> = tools.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["session_start", "session_start", "session_close", "session_start"], "{tools:?}");
+        assert!(tools[0].1.starts_with("STARTED") && tools[3].1.starts_with("STARTED"), "{tools:?}");
+        assert!(tools[1].1.starts_with("NOT STARTED: \"Owner rules pitch\" — session limit reached"), "the cap refusal is loud: {tools:?}");
+        assert_eq!(calls, 5, "model asked: tools, close, wrap-up, redo, final");
+        assert!(texts.iter().all(|t| !t.contains("not started")), "nothing left to mark: {texts:?}");
+        assert!(texts.last().unwrap().contains("running"), "{texts:?}");
+    }
+
+    /// The model keeps saying "routed" after the ask: the owner is told, naming the cap — never "it is being written".
+    #[tokio::test]
+    async fn a_refused_start_still_open_is_said_to_the_owner() {
+        let _path_guard = harness::TEST_PATH_LOCK.lock().await;
+        let (tools, texts, calls) = lost_start_turn("owed-mark", false, false).await;
+        assert_eq!(tools.len(), 3, "no fourth call was made: {tools:?}");
+        assert_eq!(calls, 4, "one ask, one answer, no more: {calls}");
+        let last = texts.last().unwrap();
+        assert!(last.starts_with("All routed and running."), "{texts:?}");
+        assert!(last.ends_with("(not started: \"Owner rules pitch\" — session cap of 24 full)"), "the reply names what is not started and the cap: {texts:?}");
+    }
+
+    /// An owner's own request at the cap is never dropped: its start takes the one extra slot.
+    #[tokio::test]
+    async fn the_owners_typed_request_at_the_cap_is_started() {
+        let _path_guard = harness::TEST_PATH_LOCK.lock().await;
+        let (tools, texts, _) = lost_start_turn("owed-owner", false, true).await;
+        assert!(tools[0].1.starts_with("STARTED") && tools[1].1.starts_with("STARTED"), "the 24th and the extra 25th went through: {tools:?}");
+        assert!(tools[1].1.contains("one extra slot beyond the session cap of 24"), "{tools:?}");
+        assert!(texts.iter().all(|t| !t.contains("not started")), "{texts:?}");
     }
 
     /// End-to-end `run_turn` with fake `claude` + fake `agy` binaries and an in-process root upstream.

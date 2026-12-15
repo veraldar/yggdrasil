@@ -266,6 +266,47 @@ pub fn mark_unbacked(text: &str, claim: bool, missing: &[String]) -> String {
     out
 }
 
+/// A `session_start` the tree refused (the 24-session cap, a gate) and the turn did not make again:
+/// the call's title and the refusal as the model read it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OwedStart {
+    pub title: String,
+    pub refusal: String,
+}
+
+/// What the loop says to the coordinator, once, when its turn is about to end with a start the
+/// tree refused still owed (12-14 #6831: the cap refused "Owner rules pitch", MAIN closed five
+/// sessions, said "all routed and running" and never started it; the owner was told it was being
+/// written).
+pub fn owed_retry_text(owed: &[OwedStart]) -> String {
+    let list: Vec<String> = owed.iter().map(|o| format!("\"{}\" ({})", o.title, why_refused(&o.refusal))).collect();
+    format!(
+        "(Checked before it reaches the user: session_start was refused and not made again in this turn: {}. \
+         Call session_start for it now with the same agent and brief, or tell the user plainly that it is NOT started and why.)",
+        list.join("; ")
+    )
+}
+
+/// The refusal in a few words: the cap by name, anything else by its first words.
+pub fn why_refused(refusal: &str) -> String {
+    if let Some(at) = refusal.find("session limit reached") {
+        let rest = &refusal[at..];
+        let cap = rest.split("(limit ").nth(1).and_then(|r| r.split(')').next()).unwrap_or("24");
+        return format!("session cap of {cap} full");
+    }
+    let first: String = refusal.trim().trim_start_matches("NOT STARTED:").trim().chars().take(90).collect();
+    first.split('\n').next().unwrap_or_default().trim().to_string()
+}
+
+/// The reply as the user gets it when a start stayed refused: the text stays, the mark says what is true.
+pub fn mark_not_started(text: &str, owed: &[OwedStart]) -> String {
+    let mut out = text.trim_end().to_string();
+    for o in owed {
+        out.push_str(&format!("\n\n(not started: \"{}\" — {})", o.title, why_refused(&o.refusal)));
+    }
+    out.trim_start().to_string()
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -400,6 +441,20 @@ pub(crate) mod tests {
         assert!(r.contains("still working") && r.contains("no done report"), "{r}");
         let m = mark_unreported("Root-switch by voice is done.", "RS lead", "working");
         assert!(m.starts_with("Root-switch by voice is done.") && m.ends_with("(not confirmed: \"RS lead\" is still working)"), "{m}");
+    }
+
+    #[test]
+    fn a_start_left_refused_is_retried_and_marked_naming_the_cap() {
+        let cap = OwedStart { title: "Owner rules pitch".into(), refusal: "NOT STARTED: \"Owner rules pitch\" — session limit reached: 24 open sessions directly under you (limit 24). Only…".into() };
+        let gate = OwedStart { title: "Fix".into(), refusal: "never pass on the user's approval second-hand (\"the owner said yes\")".into() };
+        assert_eq!(why_refused(&cap.refusal), "session cap of 24 full");
+        assert!(why_refused(&gate.refusal).starts_with("never pass on the user's approval"));
+        let ask = owed_retry_text(&[cap.clone()]);
+        assert!(ask.contains("\"Owner rules pitch\" (session cap of 24 full)") && ask.contains("NOT started"), "{ask}");
+        let m = mark_not_started("All routed and running.", &[cap, gate]);
+        assert!(m.starts_with("All routed and running.\n\n(not started: \"Owner rules pitch\" — session cap of 24 full)"), "{m}");
+        assert!(m.contains("(not started: \"Fix\" — never pass on"), "{m}");
+        assert_eq!(mark_not_started("", &[OwedStart { title: "T".into(), refusal: "x".into() }]), "(not started: \"T\" — x)");
     }
 
     #[test]
