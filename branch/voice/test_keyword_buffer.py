@@ -10,7 +10,9 @@ buffer, a held/tapped turn).
       + "over": the second turn holds ONLY the new words. 11-30 it re-sent the first ones too
       ("keyword turn sends its own words (653 of 331 chars)").
   K2  the same after a slide-to-cancel (ptt_abort RPC): the cancelled words never ride the next "over".
-  K3  control: two keyword turns in a row each send their own words (unchanged behaviour)."""
+  K3  control: two keyword turns in a row each send their own words (unchanged behaviour).
+  K6  a commit waits for a final only while words are still in recognition (simulator voice-tail
+      12-15: a hold kept ≥ ~1.4 s past the last word waited the whole 8 s for a final that never came)."""
 import asyncio
 import json
 import os
@@ -50,6 +52,7 @@ class FakeSession:
         self.buffer = ""  # the session's user-turn buffer: every final lands here too
         self.pairs: list[tuple[str, str | None]] = []  # per commit: (buffer, curated) as _run saw it
         self.on_commit = None  # test hook: a final forced by the flush lands mid-commit
+        self.waits: list[float] = []  # per commit: its transcript_timeout
         FakeSession.last = self
 
     def on(self, ev, cb=None):
@@ -73,6 +76,7 @@ class FakeSession:
         pass
 
     async def commit_user_turn(self, **kw):
+        self.waits.append(kw.get("transcript_timeout"))
         if self.on_commit is not None:
             await self.on_commit()
         self.commits.append(self.llm.curated)
@@ -259,8 +263,40 @@ async def k5():
     )
 
 
+
+async def k6():
+    """K6 the release's commit: no wait when every closed segment has its final and none is open;
+    the full 8 s while words may still be in recognition."""
+    s, rpc = await boot()
+    state = lambda st: s.emit("user_state_changed", types.SimpleNamespace(new_state=st))  # noqa: E731
+
+    async def release():
+        await rpc["commit_turn"](types.SimpleNamespace(payload="{}", caller_identity="user_main"))
+        await settle()
+        return s.waits[-1]
+
+    state("speaking"); state("listening")
+    await emit(s, "What time is it in Tokyo")
+    check("K6a held on after the words (segment closed, its final in): no wait", await release() < 1.0, s.waits)
+    state("speaking")
+    check("K6b released mid-word (a segment open): waits 8 s", await release() == 8.0, s.waits)
+    state("listening")
+    await emit(s, "and in Paris")
+    state("speaking"); state("listening")
+    check("K6c a closed segment, its final not back yet: waits 8 s", await release() == 8.0, s.waits)
+    state("speaking"); state("listening"); state("speaking"); state("listening")
+    await emit(s, "first part")
+    check("K6d two segments, one final back: waits 8 s", await release() == 8.0, s.waits)
+    await emit(s, "late final of the last turn")  # landed after that commit: never counts for the next one
+    state("speaking"); state("listening")
+    check("K6e a final from before the commit never answers a later segment", await release() == 8.0, s.waits)
+    state("speaking"); state("listening")
+    await emit(s, "second part")
+    check("K6f the next turn with its final in: no wait again", await release() < 1.0, s.waits)
+
+
 async def main():
-    for part in (k1, k2, k3, k4, k5):
+    for part in (k1, k2, k3, k4, k5, k6):
         try:
             await part()
         except Exception as e:  # noqa: BLE001
