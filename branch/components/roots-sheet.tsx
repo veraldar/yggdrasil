@@ -294,6 +294,8 @@ export function RootsSheet({
       : []),
     ...(tree?.roots ?? []),
   ];
+  /** the row being removed, by its name (the id stays the key: names repeat, v1 ids are unreadable) */
+  const askName = (ask && rows.find((x) => x.id === ask)?.name) || ask;
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -527,7 +529,7 @@ export function RootsSheet({
                     >
                       ●
                     </span>
-                    <span className="t">{r.id}</span>
+                    <span className="t">{r.name || r.id}</span>
                     {r.home && <span className="oz-subs">home</span>}
                     <span
                       className="oz-st"
@@ -561,10 +563,10 @@ export function RootsSheet({
         <div
           className="oz-box mx-3 mb-[calc(10px+env(safe-area-inset-bottom))] p-3"
           role="alertdialog"
-          aria-label={`Remove ${ask}?`}
+          aria-label={`Remove ${askName}?`}
           data-testid="root-confirm"
         >
-          <p className="mb-2.5 truncate text-[13px]">Remove {ask}?</p>
+          <p className="mb-2.5 truncate text-[13px]">Remove {askName}?</p>
           <div className="flex gap-1.5">
             <button
               type="button"
