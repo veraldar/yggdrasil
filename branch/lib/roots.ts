@@ -435,14 +435,40 @@ export function handOverRoots(from: string, to: string): Promise<string[]> {
   });
 }
 
-/** The joined roots, removed ones left out. */
+/**
+ * v1: the trunk's signed directory as this computer's bridge last wrote it (trunk-state.json →
+ * `directory.roots`; the bridge checks the trunk's signature before it writes one): id → name.
+ * The file: BIFROST_TRUNK_STATE, else trunk-state.json beside roots.json (a v1 hub's tailnet app has
+ * no BIFROST_TRUNK_STATE; its bridge writes state/trunk-state.json there). null: no trunk here (no
+ * file, or no directory yet) — a v0 hub or a devices door, where roots.json is the tree.
+ */
+export function trunkDirectory(): Map<string, string> | null {
+  const file = process.env.BIFROST_TRUNK_STATE || join(dirname(ROOTS_FILE), 'trunk-state.json');
+  try {
+    const d = JSON.parse(readFileSync(file, 'utf8'));
+    const roots = d?.version === 1 ? d?.directory?.roots : null;
+    if (!Array.isArray(roots)) return null;
+    const m = new Map<string, string>();
+    for (const r of roots as Array<{ id?: unknown; name?: unknown }>) {
+      if (r && typeof r.id === 'string' && r.id) m.set(r.id, str(r.name) || r.id);
+    }
+    return m;
+  } catch {
+    return null;
+  }
+}
+
+/** The joined roots, removed ones left out. Behind a v1 trunk only those in its directory, by the
+ *  trunk's name: a hub's roots.json is v0's, kept for the way back (a root left out of the import
+ *  is not in the tree). */
 export async function listRoots() {
   const f = await readRoots();
+  const dir = trunkDirectory();
   return f.roots
-    .filter((r) => !r.revoked)
+    .filter((r) => !r.revoked && (!dir || dir.has(r.id)))
     .map(({ id, name, os, host, joined_at, delivered_at, wg_pub }) => ({
       id,
-      name,
+      name: dir?.get(id) || name,
       os,
       host,
       joined_at,
@@ -1068,10 +1094,12 @@ export async function rootRecord(id: string) {
 /**
  * GET /api/roots: every root of this tree. The joined ones (roots.json, removed ones left out)
  * with the brain's word on each merged in by id (= the root's name on the brain), then the roots
- * the brain knows that roots.json does not (static peers), as the brain describes them.
+ * the brain knows that roots.json does not (static peers), as the brain describes them. Behind a
+ * v1 trunk: only the roots in its directory, each by the trunk's name (trunkDirectory).
  */
 export async function rootsOverview() {
   const [f, tree] = await Promise.all([readRoots(), brainTree()]);
+  const dir = trunkDirectory();
   const gone = new Set(f.roots.filter((r) => r.revoked).map((r) => r.id));
   const byName = new Map(tree.roots.map((b) => [b.name, b]));
   const used = new Set<string>();
@@ -1093,15 +1121,17 @@ export async function rootsOverview() {
   const roots: Array<Record<string, unknown> & { id: string; name: string }> = (
     await listRoots()
   ).map((r) => {
-    const b = byName.get(r.id) ?? byName.get(r.name);
+    // behind a trunk by id alone: names repeat (thor-2 is named "thor")
+    const b = byName.get(r.id) ?? (dir ? undefined : byName.get(r.name));
     if (b) used.add(b.name);
     return { ...r, ...(b ? live(b) : OFF_LINE), os: b?.os || r.os };
   });
   for (const b of tree.roots) {
     if (used.has(b.name) || gone.has(b.name) || b.name === tree.home?.name) continue;
+    if (dir && !dir.has(b.name)) continue;
     roots.push({
       id: b.name,
-      name: b.name,
+      name: dir?.get(b.name) || b.name,
       os: b.os || '',
       host: '',
       joined_at: null,
