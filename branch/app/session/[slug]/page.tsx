@@ -56,6 +56,7 @@ import {
   urlHash,
 } from '@/lib/file-ref';
 import { uploadFile } from '@/lib/file-upload';
+import { insertMarkers, removeMarker, withoutMarkers } from '@/lib/paste-marker';
 import { newKey, patientFetch } from '@/lib/wire';
 import { type ErrorDetail } from '@/components/app/error-box';
 import '@/lib/labmic';
@@ -543,6 +544,10 @@ export default function SessionView({
   // the same list, current between renders (picks and uploads finish out of step)
   const attachmentsRef = useRef<Attach[]>([]);
   const attachKeyRef = useRef(0);
+  // files accepted by addAttachments but not yet in the list (resize runs first), and the chain
+  // that keeps them in paste order — a pasted image's [image N] marker is numbered by this order
+  const pendingAttachRef = useRef<File[]>([]);
+  const addChainRef = useRef<Promise<void>>(Promise.resolve());
   const [total, setTotal] = useState(0);
   const [limit, setLimit] = useState(60);
   // root-coord: the brain's tree (GET /api/tree) — this session's card (the
@@ -769,7 +774,8 @@ export default function SessionView({
     () =>
       msgs
         .filter((m) => m.role === 'user')
-        .map((m) => userProse(m.text))
+        // a recalled message has no pictures with it: their [image N] markers would dangle
+        .map((m) => (m.images?.length ? withoutMarkers(userProse(m.text)) : userProse(m.text)))
         .filter((t) => t.trim() && t !== ATTACH_ONLY),
     [msgs]
   );
@@ -3590,26 +3596,72 @@ export default function SessionView({
   async function addAttachments(files: FileList | File[] | null) {
     if (!files?.length) return;
     const all = Array.from(files);
-    const room = FILES_PER_MESSAGE - attachmentsRef.current.length;
+    const room =
+      FILES_PER_MESSAGE - attachmentsRef.current.length - pendingAttachRef.current.length;
     if (all.length > room) setError(`at most ${FILES_PER_MESSAGE} files in one message`);
-    for (const f of all.slice(0, Math.max(0, room))) {
-      let blob: Blob = f;
-      let name = f.name || 'file';
-      let mime = f.type || 'application/octet-stream';
-      if (isImageMime(mime) && mime !== 'image/gif' && mime !== 'image/svg+xml') {
-        const small = await downscaleImage(f);
-        if (small) {
-          blob = small;
-          mime = 'image/jpeg';
-          name = name.replace(/\.[^.]*$/, '') + '.jpg';
+    const take = all.slice(0, Math.max(0, room));
+    pendingAttachRef.current = [...pendingAttachRef.current, ...take];
+    // one after the other: a paste made while the last one is still being resized must not
+    // pass it, or the chips would no longer match the [image N] markers in the draft
+    const run = addChainRef.current.then(async () => {
+      for (const f of take) {
+        try {
+          await addOne(f);
+        } finally {
+          pendingAttachRef.current = pendingAttachRef.current.filter((x) => x !== f);
         }
       }
-      const key = ++attachKeyRef.current;
-      const preview = isImageMime(mime) ? URL.createObjectURL(blob) : undefined;
-      attachmentsRef.current = [...attachmentsRef.current, { key, name, mime, preview, blob }];
-      setAttachments(attachmentsRef.current);
-      startUpload(key);
+    });
+    addChainRef.current = run.catch(() => {});
+    await run;
+  }
+
+  async function addOne(f: File) {
+    let blob: Blob = f;
+    let name = f.name || 'file';
+    let mime = f.type || 'application/octet-stream';
+    if (isImageMime(mime) && mime !== 'image/gif' && mime !== 'image/svg+xml') {
+      const small = await downscaleImage(f);
+      if (small) {
+        blob = small;
+        mime = 'image/jpeg';
+        name = name.replace(/\.[^.]*$/, '') + '.jpg';
+      }
     }
+    const key = ++attachKeyRef.current;
+    const preview = isImageMime(mime) ? URL.createObjectURL(blob) : undefined;
+    pendingAttachRef.current = pendingAttachRef.current.filter((x) => x !== f); // in the list now
+    attachmentsRef.current = [...attachmentsRef.current, { key, name, mime, preview, blob }];
+    setAttachments(attachmentsRef.current);
+    startUpload(key);
+  }
+
+  /** A pasted picture goes the picked files' way, and leaves `[image N]` in the draft where the
+   *  caret was (owner 12-16), so the agent reads where each picture belongs. N = the picture's
+   *  place among the message's images (the Nth image ref). No caret from the browser → the end. */
+  function pasteFiles(el: HTMLTextAreaElement, pasted: File[]) {
+    const room =
+      FILES_PER_MESSAGE - attachmentsRef.current.length - pendingAttachRef.current.length;
+    const images = pasted.slice(0, Math.max(0, room)).filter((f) => isImageMime(f.type)).length;
+    if (images > 0) {
+      // the images before this one: in the list, and still being resized
+      const before =
+        attachmentsRef.current.filter((a) => isImageMime(a.mime)).length +
+        pendingAttachRef.current.filter((f) => isImageMime(f.type)).length;
+      const caret = typeof el.selectionStart === 'number' ? el.selectionStart : null;
+      const r = insertMarkers(el.value, caret, before + 1, images);
+      liveEdit(r.text);
+      try {
+        if (slug) localStorage.setItem('oz-draft:' + slug, r.text);
+      } catch {
+        /* private mode */
+      }
+      requestAnimationFrame(() => {
+        el.setSelectionRange(r.caret, r.caret);
+        autogrow(el);
+      });
+    }
+    void addAttachments(pasted);
   }
 
   /** one chip's bytes to the brain (lib/file-upload: it waits out a channel that is down). A
@@ -3649,6 +3701,21 @@ export default function SessionView({
   function dropAttachment(key: number) {
     const gone = attachmentsRef.current.find((a) => a.key === key);
     if (gone?.preview) URL.revokeObjectURL(gone.preview);
+    if (gone && isImageMime(gone.mime)) {
+      // its [image N] marker goes from the draft, the ones after it move down
+      const n =
+        attachmentsRef.current.filter((a) => isImageMime(a.mime)).findIndex((a) => a.key === key) +
+        1;
+      setInput((prev) => {
+        const next = removeMarker(prev, n);
+        try {
+          if (slug && next !== prev) localStorage.setItem('oz-draft:' + slug, next);
+        } catch {
+          /* private mode */
+        }
+        return next;
+      });
+    }
     attachmentsRef.current = attachmentsRef.current.filter((a) => a.key !== key);
     setAttachments(attachmentsRef.current);
   }
@@ -4790,7 +4857,7 @@ export default function SessionView({
                   const pasted = Array.from(e.clipboardData?.files || []);
                   if (!pasted.length) return;
                   e.preventDefault();
-                  void addAttachments(pasted);
+                  pasteFiles(e.currentTarget, pasted);
                 }}
                 placeholder="message…"
                 aria-label="message"
