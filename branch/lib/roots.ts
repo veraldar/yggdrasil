@@ -440,14 +440,16 @@ export function handOverRoots(from: string, to: string): Promise<string[]> {
  * `directory.roots`; the bridge checks the trunk's signature before it writes one): id → name.
  * The file: BIFROST_TRUNK_STATE, else trunk-state.json beside roots.json (a v1 hub's tailnet app has
  * no BIFROST_TRUNK_STATE; its bridge writes state/trunk-state.json there). null: no trunk here (no
- * file, or no directory yet) — a v0 hub or a devices door, where roots.json is the tree.
+ * file, or no directory yet, or an empty one: a trunk never signs a tree without its own root, so an
+ * empty list is "not known yet", never "no roots") — a v0 hub or a devices door, where roots.json is
+ * the tree.
  */
 export function trunkDirectory(): Map<string, string> | null {
   const file = process.env.BIFROST_TRUNK_STATE || join(dirname(ROOTS_FILE), 'trunk-state.json');
   try {
     const d = JSON.parse(readFileSync(file, 'utf8'));
     const roots = d?.version === 1 ? d?.directory?.roots : null;
-    if (!Array.isArray(roots)) return null;
+    if (!Array.isArray(roots) || roots.length === 0) return null;
     const m = new Map<string, string>();
     for (const r of roots as Array<{ id?: unknown; name?: unknown }>) {
       if (r && typeof r.id === 'string' && r.id) m.set(r.id, str(r.name) || r.id);

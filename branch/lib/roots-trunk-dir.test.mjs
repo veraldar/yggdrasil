@@ -115,6 +115,12 @@ test('a trunk state with no directory yet: roots.json as it is', async () => {
   assert.ok((await roots.listRoots()).some((r) => r.id === 'debian-box'));
 });
 
+test('an empty directory (a fresh or seeded trunk state): roots.json as it is', async () => {
+  writeState([]);
+  assert.equal(roots.trunkDirectory(), null);
+  assert.ok((await roots.listRoots()).some((r) => r.id === 'debian-box'));
+});
+
 test("behind a v1 trunk: only the directory's roots, by the trunk's name, matched by id", async () => {
   writeState([
     dirRoot('omarchy', 'omarchy'),
