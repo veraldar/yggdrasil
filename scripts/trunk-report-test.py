@@ -336,5 +336,63 @@ check("a page in use that met the expiry is amber, counted once (app and bridge 
 check("…and the token row still counts every late refresh",
       R["tokens"]["refresh_late"] == 3 and "1 while in use" in html, str(R["tokens"].get("refresh_late")))
 
+# ---- 12-16: the home's test requests stopped at the v1 switch (the v0 prober left with `[ap]`), and
+# the day report and the watcher said nothing: no uptime line, no alert. A meter that runs and sends
+# no test request must be said out loud, once, and recovery too.
+
+def watch(obs, post=False):
+    r = subprocess.run([sys.executable, "-I", TOOL, "--obs", obs, "--out", os.path.join(obs, "..", "art"), "watch"],
+                       capture_output=True, text=True, timeout=60, check=False)
+    return (r.stdout + r.stderr).strip()
+
+
+def watch_obs(tmp, minutes, probe_ok):
+    """An obs folder whose last `minutes` bridge minutes exist; `probe_ok` = probes (one per 5 min)."""
+    import time
+    now = int(time.time() * 1000)
+    d = os.path.join(tmp, "obs")
+    os.makedirs(d, exist_ok=True)
+    day = dt.datetime.fromtimestamp(now / 1000, dt.timezone.utc).date().isoformat()
+    with open(os.path.join(d, f"bridge-min-{day}.jsonl"), "a") as f:
+        f.writelines(json.dumps({"ts": now - m * 60_000, "c": {}, "g": {"link": 1}, "h": {}}) + "\n" for m in range(minutes))
+    with open(os.path.join(d, f"bridge-events-{day}.jsonl"), "a") as f:
+        if probe_ok is not None:
+            f.writelines(json.dumps({"kind": "probe", "from": "home", "ok": probe_ok, "ts": now - m * 60_000}) + "\n" for m in range(1, 28, 5))
+    return d
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    d = watch_obs(tmp, 30, None)
+    out = watch(d)
+    check("a meter that runs half an hour with no test request sent raises one alert",
+          out.count("no test request was sent") == 1, out)
+    check("…and says it once, not every 5 minutes", watch(d) == "", watch(d))
+    watch_obs(tmp, 0, True)
+    check("…and tells when they are back", "test requests are being sent again" in watch(d), "")
+
+with tempfile.TemporaryDirectory() as tmp:
+    d = watch_obs(tmp, 30, True)
+    check("a meter whose test requests are being sent raises nothing", watch(d) == "", watch(d))
+
+with tempfile.TemporaryDirectory() as tmp:
+    d = watch_obs(tmp, 3, None)
+    check("a bridge that has only just started (3 minutes) is not 'blind'", watch(d) == "", watch(d))
+
+# the day report: the same blind day is amber, not a silent missing line
+import importlib.util
+spec = importlib.util.spec_from_file_location("trunk_report", TOOL)
+tr = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(tr)
+with tempfile.TemporaryDirectory() as tmp:
+    d = os.path.join(tmp, "obs")
+    os.makedirs(d)
+    with open(os.path.join(d, "bridge-min-2026-12-16.jsonl"), "w") as f:
+        for m in range(90):
+            f.write(json.dumps({"ts": int(dt.datetime(2026, 12, 16, 8, 0, tzinfo=dt.timezone.utc).timestamp() * 1000) + m * 60_000, "c": {}, "g": {"link": 1}, "h": {}}) + "\n")
+    R = tr.analyze(d, *tr.local_day_bounds("2026-12-16"))
+    red, amber, green = tr.flags(R)
+    check("a day of meter minutes with no test request is amber 'the uptime line is blind'",
+          any("uptime line is blind" in a for a in amber) and not any("up " in g for g in green), str((amber, green)))
+
 print("trunk-report release-check: %d failed" % len(FAILS) if FAILS else "trunk-report release-check: all passed")
 sys.exit(1 if FAILS else 0)

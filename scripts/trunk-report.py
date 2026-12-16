@@ -481,6 +481,10 @@ def flags(R):
             red.append(f"the trunk was unreachable {len(P['outages'])}× — first {hhmm(o['from'])} ({o['why']}, {o['n']} test requests)")
         else:
             green.append(f"up {P['up_pct']} % ({P['ok']}/{P['sent']} test requests answered)")
+    elif R["minutes"]["bridge"] >= 30:
+        # the meter ran for half an hour and not one test request was sent: the uptime line and the
+        # watcher's 2-in-a-row alert see nothing (12-16: v0's prober left with the [ap] section)
+        amber.append(f"no test request was sent in {R['minutes']['bridge']} minutes of meter — the uptime line is blind")
     if peers["dtls_drops"]:
         n, at = peers["dtls_peak_min"]
         red.append(f"{peers['dtls_drops']:,} packets dropped on the phone channel (DTLS queue full) in {peers['dtls_minutes']} minutes, peak {n}/min at {hhmm(at)}")
@@ -810,6 +814,14 @@ def cmd_watch(a):
             if len(cur) >= 2:
                 runs.append((cur, e))
             cur = []
+    # the other way to be blind: the meter runs, nothing is sending test requests
+    mins = [m for m in read_lines(a.obs, "min", now - 30 * 60_000, now + 60_000) if m.get("_proc") == "bridge"]
+    if len(mins) >= 25 and not probes:
+        if not state.get("blind"):
+            alerts.append("[trunk alert] no test request was sent in the last 30 minutes (the bridge meter runs): an outage would go unseen")
+            state["blind"] = now
+    elif probes and state.pop("blind", None):
+        alerts.append("[trunk alert] the test requests are being sent again")
     for run, back in runs:
         key = f"outage:{run[0]['ts']}"
         if state.get("outage") == run[0]["ts"]:

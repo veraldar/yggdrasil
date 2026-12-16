@@ -143,6 +143,11 @@ impl Link {
             .spawn(move || {
                 let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("tokio");
                 rt.spawn(l.clone().ice_sync());
+                // the home's test request (uptime line, 2-in-a-row alert). v0 started it from the
+                // `[ap]` dialer; a bridge that has only `[trunk]` runs it from here.
+                if meter::enabled() && !std::env::var("BIFROST_PROBE").is_ok_and(|v| v == "off") {
+                    rt.spawn(l.clone().home_prober());
+                }
                 rt.block_on(l.dial_forever());
             })
             .map_err(|e| e.to_string())?;
@@ -510,6 +515,64 @@ impl Link {
             }
             tokio::time::sleep(Duration::from_secs(backoff)).await;
             backoff = (backoff * 2).min(30);
+        }
+    }
+
+    /// The home's test request, every `probe_every` (± jitter): out from home to the trunk's
+    /// public name, through the trunk, down the link to the door root and back (`GET /_probe`,
+    /// relay/mod.rs `public_probe`). Same meter names as the v0 prober (ap.rs `home_prober`):
+    /// `probe.home.ok|fail[.why]`, the `probe.home` histogram and the `probe` event
+    /// `{from: "home"}` that `trunk-report.py` reads for its uptime line and its alert.
+    async fn home_prober(self: Arc<Self>) {
+        let every = crate::ap::probe_every();
+        println!("  trunk: test request every {}s → {}/_probe (the trunk's own channel probe to its door root)", every.as_secs(), self.cfg.url.trim_end_matches('/'));
+        tokio::time::sleep(Duration::from_secs(90.min(every.as_secs()) + every.as_secs() / 2)).await;
+        loop {
+            if self.revoked.load(Ordering::SeqCst) {
+                return;
+            }
+            let t0 = Instant::now();
+            let r = self.home_probe_once().await;
+            let ms = t0.elapsed().as_millis() as u64;
+            match r {
+                Ok(()) => {
+                    meter::inc(&MC.probe_home_ok);
+                    crate::meter::H.probe_home.since(t0);
+                }
+                Err(why) => {
+                    meter::inc(&MC.probe_home_fail);
+                    meter::inc_named(&format!("probe.home.fail.{why}"));
+                }
+            }
+            meter::event("probe", json!({ "from": "home", "ok": r.is_ok(), "why": r.err(), "ms": ms }));
+            tokio::time::sleep(crate::ap::jittered(every)).await;
+        }
+    }
+
+    /// One test request: TCP + TLS (pin or web PKI) like the link's own dial, `GET /_probe`.
+    /// Ok = 204 within `PROBE_WAIT`. Err = where it failed (the v0 words).
+    async fn home_probe_once(&self) -> Result<(), &'static str> {
+        let wait = crate::ap::PROBE_WAIT;
+        let (mut io, hostport) = match timeout(wait, self.connect()).await {
+            Err(_) => return Err("timeout"),
+            Ok(Err(e)) if e.contains("timeout") => return Err("timeout"),
+            Ok(Err(e)) if e.starts_with("connect") => return Err("connect"),
+            Ok(Err(_)) => return Err("tls"),
+            Ok(Ok(c)) => c,
+        };
+        let req = format!("GET /_probe HTTP/1.1\r\nHost: {hostport}\r\nConnection: close\r\n\r\n");
+        io.write_all(req.as_bytes()).await.map_err(|_| "write")?;
+        let head = match timeout(wait, wsio::read_head(&mut io)).await {
+            Ok(Ok(Some((h, _)))) => h,
+            Ok(_) => return Err("closed"),
+            Err(_) => return Err("timeout"),
+        };
+        match std::str::from_utf8(&head).ok().and_then(|t| t.split(' ').nth(1)).unwrap_or("") {
+            "204" => Ok(()),
+            "503" => Err("offline"),
+            "504" => Err("no-answer"),
+            "404" => Err("refused"),
+            _ => Err("bad"),
         }
     }
 
@@ -935,6 +998,76 @@ mod tests {
         l.on_welcome(&json!({ "kill_epoch": 1, "deny": [{ "did": "dev_y", "until": now_ms() + 1000 }], "keys": [{ "kid": "k_evil" }] }), "trk_1");
         let s = st();
         assert_eq!((s.kill_epoch, s.deny.len(), s.keys.len(), s.trunk.trunk_id.as_str()), (2, 2, 1, "trk_1"));
+    }
+
+    /// A plain-HTTP stand-in for the trunk's `GET /_probe`: answers `status` to every request, and
+    /// remembers the request line + Host.
+    fn fake_probe_trunk(status: &'static str) -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let s2 = seen.clone();
+        std::thread::spawn(move || {
+            for mut c in l.incoming().flatten() {
+                let mut buf = [0u8; 2048];
+                let n = c.read(&mut buf).unwrap_or(0);
+                let t = String::from_utf8_lossy(&buf[..n]).to_string();
+                s2.lock().unwrap().push(t.lines().take(2).collect::<Vec<_>>().join(" | "));
+                let _ = c.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes());
+            }
+        });
+        (addr, seen)
+    }
+
+    fn link_to(url: &str) -> Arc<Link> {
+        let trunk = SignKey::generate();
+        let state = TrunkState::open(None, url, &trunk.public_b64u(), "rt_me");
+        let tokens = Arc::new(crate::tokens::TokenStore::open_trunk(state.clone()));
+        let dial = Arc::new(crate::ap::DialConfig {
+            url: url.into(),
+            pin: String::new(),
+            token: String::new(),
+            upstream: "127.0.0.1:9".into(),
+            livekit: None,
+            tcp: Default::default(),
+            rootlink: None,
+            branch: None,
+            tokens,
+            ice_demux: None,
+            trunk_link: None,
+        });
+        Link::spawn(LinkConfig {
+            url: url.into(),
+            pin: None,
+            trunk_key: trunk.public_b64u(),
+            root_id: "rt_me".into(),
+            root_key: Arc::new(SignKey::generate()),
+            state,
+            dial,
+            wg: None,
+            ufrags: Arc::default(),
+        })
+        .unwrap()
+    }
+
+    /// 12-16: the home's test request must work for a bridge that has only `[trunk]` (v0 sent it
+    /// from the `[ap]` dialer, which v1 has none of): 204 = up, and each failure has its word.
+    #[test]
+    fn home_test_request_answers_with_the_v0_words() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        for (status, want) in [("204 No Content", Ok(())), ("503 Service Unavailable", Err("offline")), ("504 Gateway Timeout", Err("no-answer")),
+                               ("404 Not Found", Err("refused")), ("500 Internal Server Error", Err("bad"))] {
+            let (addr, seen) = fake_probe_trunk(status);
+            let l = link_to(&format!("http://{addr}"));
+            assert_eq!(rt.block_on(l.home_probe_once()), want, "{status}");
+            let got = seen.lock().unwrap().clone();
+            assert!(got.iter().any(|r| r.starts_with("GET /_probe HTTP/1.1") && r.contains(&format!("Host: {addr}"))), "{got:?}");
+        }
+        // nobody listening: connect refused
+        let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let l = link_to(&format!("http://{dead}"));
+        assert_eq!(rt.block_on(l.home_probe_once()), Err("connect"));
     }
 
     #[test]

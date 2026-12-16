@@ -160,6 +160,10 @@ checks = {
     "minutes": c(mn, "streams") >= 5 and all("rss" in l.get("p", {}) for l in mn),
     "probe_ap": c(ap, "edge.probe.ok") >= 1 and any("edge.probe.link" in l["h"] for l in ap),
     "ap_home": bool(ap) and all("tot" in l and l["proc"] == "ap" for l in ap),
+    # the HOME's own test request (the report's uptime line, the watcher's 2-in-a-row alert):
+    # a v1 bridge ([trunk] only, no [ap]) must send it too — it went silent at the 12-15 switch
+    "probe_home": any(e.get("from") == "home" and e.get("ok") for e in ev if e["kind"] == "probe") and c(mn, "probe.home.ok") >= 1,
+    "probe_home_fail": any(e.get("from") == "home" and not e.get("ok") and e.get("why") for e in ev if e["kind"] == "probe"),
 }
 ok = checks[what]
 if not ok:
@@ -173,6 +177,7 @@ check "nothing secret in the files (no session id, no query, no token)" \
 check "minute lines: streams, process numbers" 'chk minutes'
 check "the trunk's own test request answered by the bridge (PROBE over /t/root)" 'chk probe_ap'
 check "the trunk's minute lines came home over /t/root (ap-min beside bridge-min)" 'chk ap_home'
+check "the home's own test request is sent by a [trunk]-only bridge (probe from=home ok, probe.home.ok)" 'chk probe_home'
 
 O=$(curl -s "http://127.0.0.1:$HTTP/_obs")
 check "/_obs answers on loopback: the last minutes" \
@@ -188,6 +193,8 @@ for _ in $(seq 150); do [ "$(grep -c '"kind":"link.up"' "$OBS"/bridge-events-*.j
 EV=$(cat "$OBS"/bridge-events-*.jsonl 2>/dev/null || true)
 check "the channel's drop and reconnect are recorded in bridge events" \
   'echo "$EV" | grep -q "\"kind\":\"link.down\"" && [ "$(echo "$EV" | grep -c "\"kind\":\"link.up\"")" -ge 2 ]'
+
+check "a test request that fails while the trunk is down is recorded (probe from=home, ok=false, why)" 'chk probe_home_fail'
 
 python3 "$HERE/../scripts/trunk-report.py" --obs "$OBS" --out "$W/art" day --day "$(date +%F)" > "$W/report.txt" 2>&1
 check "the morning page builds from these files (no scripts in it)" \
