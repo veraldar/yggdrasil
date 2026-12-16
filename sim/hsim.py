@@ -239,6 +239,7 @@ def main():
     sc = json.load(open(a.scenario))
     name = a.name or sc["id"]
     root = os.path.expanduser(f"~/.cache/root-sim/{name}")
+    os.environ["YGG_DOOR_TOKEN_FILE"] = os.path.join(root, "door-token")  # brain-up.sh's brain's door (sim/door.py)
     if a.fresh and os.path.isdir(root):
         subprocess.run([f"{HERE}/brain-up.sh", name, "down"])
         shutil.rmtree(root)

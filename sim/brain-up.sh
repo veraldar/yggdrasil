@@ -7,6 +7,9 @@
 # SIM_UPSTREAM_STYLE / SIM_UPSTREAM_KEY_FILE: another upstream's dialect and key file (e.g. the Mac's oMLX:
 #   openai + ~/.config/yggdrasil/omlx.key, with SIM_UPSTREAM_BASE_URL and SIM_MODEL)
 # SIM_VOICE_MAX_WORDS: the spoken-reply word cap (YGG_VOICE_MAX_WORDS; live 60, the brain's default 300)
+# The door's secret (root/src/door.rs) is ~/.cache/root-sim/NAME/door-token (the brain makes it at its
+#   start; its own HOME is a tmpfs or the workspace): an app or voice agent in front of this brain, or a
+#   rig posting the owner's turns (sim/door.py), names it with YGG_DOOR_TOKEN_FILE
 set -euo pipefail
 NAME=${1:?name}; PORT=${2:?port|down}
 ROOT="$HOME/.cache/root-sim/$NAME"; UNIT="rootsim-$NAME"
@@ -73,6 +76,7 @@ systemd-run --user --unit="$UNIT" --collect -q \
   --setenv=YGG_MAX_TOKENS="${YGG_MAX_TOKENS:-16384}" --setenv=YGG_THINK_HIGH="${YGG_THINK_HIGH:-8192}" \
   --setenv=YGG_DEFAULT_VARIANT="${SIM_VARIANT:-high}" --setenv=YGG_VOICE=1 \
   --setenv=YGG_LISTEN="127.0.0.1:$PORT" --setenv=YGG_DATA_DIR="$ROOT/data" --setenv=YGG_PROJECT_DIR="$ROOT/work" \
+  --setenv=YGG_DOOR_TOKEN_FILE="$ROOT/door-token" \
   --setenv=YGG_MAX_INFLIGHT="${SIM_INFLIGHT:-5}" --setenv=YGG_WAKE_DEBOUNCE_MS="${SIM_DEBOUNCE:-4000}" \
   ${SIM_PROFILES:+--setenv=YGG_PROFILES=$SIM_PROFILES} ${SIM_EXTENSIONS:+--setenv=YGG_EXTENSIONS=$SIM_EXTENSIONS} \
   ${YGG_ROOT_NAME:+--setenv=YGG_ROOT_NAME=$YGG_ROOT_NAME} ${YGG_PEERS:+--setenv=YGG_PEERS=$YGG_PEERS} \
