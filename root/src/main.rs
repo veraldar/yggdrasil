@@ -7784,6 +7784,10 @@ async fn main() {
     };
     eprintln!("context: {}", config.context_files.iter().map(|f| f.display().to_string()).collect::<Vec<_>>().join(":"));
     let listen = std::env::var("YGG_LISTEN").unwrap_or_else(|_| "127.0.0.1:4096".into());
+    // the door's secret exists from this start on (door.rs): the app and the voice agent only READ
+    // it, and a fresh install (root.sh makes no such file) whose brain made it only on the first
+    // call that presented it never got one — no door's mark could ever count there
+    let _ = door::token();
     std::fs::create_dir_all(data_dir.join("session")).expect("create YGG_DATA_DIR");
     let mut sessions = load_sessions(&data_dir);
     eprintln!("loaded {} session(s) from {}", sessions.len(), data_dir.display());

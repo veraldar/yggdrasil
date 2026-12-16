@@ -163,6 +163,7 @@ def up(name, roots, port=4170, brain_env=None, peers_net=True, auth="tailnet"):
                    "LIVEKIT_API_URL": f"http://127.0.0.1:{lk_port}", "LIVEKIT_API_KEY": key, "LIVEKIT_API_SECRET": secret,
                    "AGENT_NAME": agent, "VOICE_ROOM_BY_ID": "1", "SPEACHES_URL": spe,
                    "ARTIFACTS_DIR": os.path.join(rdir, "work", "artifacts"), "YGG_PROFILES": env["SIM_PROFILES"],
+                   "YGG_DOOR_TOKEN_FILE": os.path.join(rdir, "door-token"),  # the door brain-up.sh's brain made
                    "PATH": os.environ.get("PATH", "")}
         if auth == "devices":
             # devices mode (pairing): served by server.mjs (it stamps the peer address), its own registry
@@ -172,7 +173,7 @@ def up(name, roots, port=4170, brain_env=None, peers_net=True, auth="tailnet"):
         else:
             cmd = [NODE, "node_modules/next/dist/bin/next", "start", "-p", str(aport), "-H", "127.0.0.1"]
         unit(f"vsim-app-{name}-{r['name']}", cmd, adir, app_env, os.path.join(st_dir, f"app-{r['name']}.log"))
-        ag_env = {"OPENCODE_URL": f"http://127.0.0.1:{bport}", "AGENT_NAME": agent, "LIVEKIT_URL": f"ws://127.0.0.1:{lk_port}",
+        ag_env = {"OPENCODE_URL": f"http://127.0.0.1:{bport}", "AGENT_NAME": agent, "YGG_DOOR_TOKEN_FILE": os.path.join(rdir, "door-token"), "LIVEKIT_URL": f"ws://127.0.0.1:{lk_port}",
                   "LIVEKIT_API_KEY": key, "LIVEKIT_API_SECRET": secret, "SPEACHES_URL": spe, "STT_MODEL": stt,
                   "AGENT_TTS": "off", "AGENT_HTTP_PORT": str(hport),
                   # one room per worker here: a loaded box (CPU TTS/STT, Chromium, other builds) must never

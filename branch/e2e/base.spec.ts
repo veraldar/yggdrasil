@@ -35,7 +35,8 @@ test('text round-trip: prompt → busy → assistant reply → busy clears', asy
   // agent replies (real opencode run — generous window)
   // exact: the owner's own bubble ("Reply with exactly: pong") holds the word too
   await expect(page.getByText('pong', { exact: true })).toBeVisible({ timeout: 90_000 });
-  await expect(page.getByText('(agent')).toBeVisible();
+  // the agent's pill (ddbac59f: it reads "agent", no brackets)
+  await expect(page.locator('.oz-wt:not(.you)').first()).toBeVisible();
   // busy indicator must be gone (run settled, not merely first step)
   await expect(page.getByText('working…')).toHaveCount(0);
 });

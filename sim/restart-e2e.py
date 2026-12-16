@@ -16,11 +16,14 @@ stop, start on the same data.
 
     restart-e2e.py [--bin PATH]     exit 0 = all green   (HARNESS=1: the Claude Code leg too)
 """
-import argparse, json, os, subprocess, sys, tempfile, time, urllib.request
+import argparse, json, os, subprocess, sys, tempfile, time, urllib.request, uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 YGG = os.path.join(HERE, "..", "root")
 MOCK, PORT = 18198, 4189
+# the door's secret (root/src/door.rs): this rig's own, given to its brain — the owner's turn carries
+# it the way the app's proxy does (branch/lib/oc.ts), or the brain stores it as "a local script"
+DOOR = "door-restart-e2e-" + uuid.uuid4().hex
 fails = []
 
 
@@ -30,10 +33,13 @@ def check(name, ok, detail=""):
         fails.append(name)
 
 
-def req(method, path, body=None, timeout=30):
+def req(method, path, body=None, timeout=30, door=False):
+    headers = {"content-type": "application/json"}
+    if door:
+        headers["x-ygg-door"] = DOOR
     r = urllib.request.Request(f"http://127.0.0.1:{PORT}{path}", method=method,
                                data=json.dumps(body).encode() if body is not None else None,
-                               headers={"content-type": "application/json"})
+                               headers=headers)
     with urllib.request.urlopen(r, timeout=timeout) as resp:
         t = resp.read()
         return json.loads(t) if t else None
@@ -77,6 +83,12 @@ def post(sid, t, meta=None):
     return req("POST", f"/session/{sid}/message?async=1&origin=none", body)
 
 
+def owner_post(sid, t):
+    """The owner's turn as the app sends it: its send key, through the door."""
+    body = {"parts": [{"type": "text", "text": t}], "meta": {"key": uuid.uuid4().hex}}
+    return req("POST", f"/session/{sid}/message?async=1&origin=none", body, door=True)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin", default=os.path.join(YGG, "target", "release", "yggdrasil"))
@@ -87,7 +99,7 @@ def main():
     env = {"YGG_UPSTREAM_BASE_URL": f"http://127.0.0.1:{MOCK}", "YGG_UPSTREAM_STYLE": "anthropic", "YGG_UPSTREAM_API_KEY": "mock",
            "YGG_UPSTREAM_MODEL": "mock", "YGG_WAKE_DEBOUNCE_MS": "400", "YGG_LISTEN": f"127.0.0.1:{PORT}",
            "YGG_DATA_DIR": os.path.join(tmp, "data"), "YGG_PROJECT_DIR": os.path.join(tmp, "work"),
-           "YGG_PROFILES": os.path.join(tmp, "agents.json"), "YGG_ROOT_NAME": "restart"}
+           "YGG_PROFILES": os.path.join(tmp, "agents.json"), "YGG_ROOT_NAME": "restart", "YGG_DOOR_TOKEN": DOOR}
     # the roles are homed on the root (the mock upstream serves every turn): a fresh root's built-in
     # roles run on Claude Code, which would answer these turns for real (and finish "sleep 60" at once)
     with open(env["YGG_PROFILES"], "w") as f:
@@ -109,13 +121,15 @@ def main():
         sender = {"from": {"session": main_id, "title": "[MAIN]"}}
         if harness:
             h = req("POST", "/session", {"title": "H", "agent": "claude", "model": "haiku"})["id"]
-            req("POST", f"/session/{h}/message", {"parts": [{"type": "text", "text": "Reply with exactly: H-ONE"}]}, 180)
+            # the owner's own words (door + send key): a bare post is "a local script", and Claude Code
+            # may decline a script's order to run a command (it did, 12-16)
+            req("POST", f"/session/{h}/message", {"parts": [{"type": "text", "text": "Reply with exactly: H-ONE"}], "meta": {"key": uuid.uuid4().hex}}, 180, door=True)
             hid = (req("GET", f"/session/{h}").get("harness") or {}).get("id", "")
             check("H: a Claude Code conversation exists", bool(hid), req("GET", f"/session/{h}").get("harness"))
-            post(h, "Use your Bash tool to run the command `sleep 45`, then reply with exactly: H-TWO")
+            owner_post(h, "Use your Bash tool to run the command `sleep 45`, then reply with exactly: H-TWO")
 
         # turns in flight at the deploy
-        post(main_id, "sleep 60 then Reply with exactly: MAIN-BUSY")
+        owner_post(main_id, "sleep 60 then Reply with exactly: MAIN-BUSY")
         post(c, "sleep 60 then Reply with exactly: C-DONE", sender)
         post(lead, "sleep 60 then Reply with exactly: L-BUSY", sender)
         # reports that queue wakes behind them

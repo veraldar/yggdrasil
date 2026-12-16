@@ -225,6 +225,9 @@ YAML
     LIVEKIT_URL="ws://127.0.0.1:$TRUNK_PORT" LIVEKIT_API_URL="http://127.0.0.1:$LKP" LIVEKIT_API_KEY="$LK_KEY" LIVEKIT_API_SECRET="$LK_SECRET"
     BIFROST_TRUNK_ICE="127.0.0.1:$ICE_PORT" SPEACHES_URL="http://127.0.0.1:$VOICEP/v1" TTS_MODEL_EN=local-vits-en-lessac TTS_VOICE_EN=en_lessac)
 fi
+# the door's secret the twin brain made at its start (sim/brain-up.sh): the app and the agent below
+# speak for the owner with it (root/src/door.rs)
+TWIN_DOOR="$HOME/.cache/root-sim/acc-$RUN/door-token"
 mkdir -p "$STATE/twin/artifacts"
 printf '<!doctype html><h1>G5.1 sandbox artifact</h1><script>window.__xss=1</script>\n' >"$STATE/twin/artifacts/g51-check.html"
 (
@@ -232,7 +235,7 @@ printf '<!doctype html><h1>G5.1 sandbox artifact</h1><script>window.__xss=1</scr
   exec env -i PATH="$PATH" HOME="$HOME" NODE_ENV=production \
     PORT=8250 HOST=127.0.0.1 BIFROST_AUTH=trunk BIFROST_TRUST_PROXY=1 \
     BIFROST_TRUNK_STATE="$STATE/twin/trunk-state.json" BIFROST_TRUNK_URL="$TRUNK_URL" \
-    BIFROST_MAIN_TITLE='[MAIN]' OPENCODE_URL="http://127.0.0.1:4250" \
+    BIFROST_MAIN_TITLE='[MAIN]' OPENCODE_URL="http://127.0.0.1:4250" YGG_DOOR_TOKEN_FILE="$TWIN_DOOR" \
     ARTIFACTS_DIR="$STATE/twin/artifacts" YGG_PEER_TOKEN="$TWIN_PT" \
     "${APP_VOICE_ENV[@]}" NEXT_TELEMETRY_DISABLED=1 node server.mjs
 ) >"$STATE/app.log" 2>&1 &
@@ -242,7 +245,7 @@ if [ "$G53" = 1 ]; then
   (
     cd "$B/voice"
     exec env -i PATH="$PATH" HOME="$HOME" HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 LIVEKIT_URL="ws://127.0.0.1:$LKP" \
-      LIVEKIT_API_KEY="$LK_KEY" LIVEKIT_API_SECRET="$LK_SECRET" OPENCODE_URL="http://127.0.0.1:4250" \
+      LIVEKIT_API_KEY="$LK_KEY" LIVEKIT_API_SECRET="$LK_SECRET" OPENCODE_URL="http://127.0.0.1:4250" YGG_DOOR_TOKEN_FILE="$TWIN_DOOR" \
       SPEACHES_URL="http://127.0.0.1:$VOICEP/v1" AGENT_HTTP_PORT=$AGENTP AGENT_TTS=off APP_URL="http://127.0.0.1:8250" \
       AGENT_LOAD_THRESHOLD=inf AGENT_LOAD=off "$AGENT_VENV/bin/python" agent.py start
   ) >"$STATE/agent.log" 2>&1 &

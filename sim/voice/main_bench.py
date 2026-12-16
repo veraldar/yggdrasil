@@ -56,6 +56,7 @@ def main():
     a = ap.parse_args()
     tap_port = a.port + 1
     root = os.path.expanduser(f"~/.cache/root-sim/{a.name}")
+    os.environ["YGG_DOOR_TOKEN_FILE"] = os.path.join(root, "door-token")  # brain-up.sh's brain's door (sim/door.py)
     subprocess.run([os.path.join(SIM, "brain-up.sh"), a.name, "down"], capture_output=True)
     subprocess.run(["rm", "-rf", root])
     os.makedirs(root)

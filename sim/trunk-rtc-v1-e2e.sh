@@ -229,7 +229,7 @@ brain() { # machine dir id token [wg]
     YGG_UPSTREAM_STYLE=anthropic YGG_UPSTREAM_API_KEY=mock YGG_UPSTREAM_MODEL=mock YGG_WAKE_DEBOUNCE_MS=400 \
     YGG_PROVIDERS="$d/none.json" YGG_ARTIFACTS_DIR="$d/artifacts" YGG_DATA_DIR="$d/data" \
     YGG_PROFILES="$d/agents.json" YGG_PROJECT_DIR="$d/work" YGG_LISTEN="127.0.0.1:$BRAIN" \
-    YGG_ROOT_NAME="$id" YGG_PEER_TOKEN="$tok" "${peers[@]}" \
+    YGG_ROOT_NAME="$id" YGG_PEER_TOKEN="$tok" YGG_DOOR_TOKEN_FILE="$d/door-token" "${peers[@]}" \
     "$YGG_BIN" >"$d/brain.log" 2>&1 &
   pids+=($!)
 }
@@ -269,7 +269,9 @@ bridge() { # machine dir ip bin upstream [voice] [wg]
   on "$m" "$bin" bridge -c "$d/bridge.toml" >"$d/bridge.log" 2>&1 &
   pids+=($!)
 }
-# a voice door: speech, LiveKit, the app (BIFROST_AUTH=trunk), the agent
+# a voice door: speech, LiveKit, the app (BIFROST_AUTH=trunk), the agent. The app and the agent run
+# under this machine's HOME (node, the venv), the brain under the root's dir: the door's secret
+# (root/src/door.rs) is named for all three — the brain makes it at its start, the others read it
 voicedoor() { # machine dir ip
   local m=$1 d=$2 ip=$3
   local lk_key lk_secret
@@ -304,7 +306,7 @@ YAML
       BIFROST_AUTH=trunk BIFROST_TRUNK_STATE="$d/trunk-state.json" BIFROST_TRUNK_URL="$AP_URL" \
       BIFROST_PUBLIC_URL="$AP_URL" BIFROST_TRUST_PROXY=1 PORT="$APP" HOST=127.0.0.1 \
       BIFROST_BRIDGE_URL="http://127.0.0.1:$BR" BIFROST_MAIN_TITLE='[MAIN]' \
-      OPENCODE_URL="http://127.0.0.1:$BRAIN" YGG_PEER_TOKEN="$(field "$d" .peer_token)" \
+      OPENCODE_URL="http://127.0.0.1:$BRAIN" YGG_PEER_TOKEN="$(field "$d" .peer_token)" YGG_DOOR_TOKEN_FILE="$d/door-token" \
       ARTIFACTS_DIR="$d/artifacts-app" ARTIFACTS_MAIN_DIR= \
       LIVEKIT_URL="wss://$AP_HOST" LIVEKIT_API_URL="http://127.0.0.1:$LKP" \
       LIVEKIT_API_KEY="$lk_key" LIVEKIT_API_SECRET="$lk_secret" BIFROST_TRUNK_ICE=auto \
@@ -318,7 +320,7 @@ YAML
     cd "$B/voice"
     exec nsenter --net=/proc/${NS[$m]}/ns/net -- env -i PATH="$PATH" HOME="$HOME" \
       HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 LIVEKIT_URL="ws://127.0.0.1:$LKP" \
-      LIVEKIT_API_KEY="$lk_key" LIVEKIT_API_SECRET="$lk_secret" OPENCODE_URL="http://127.0.0.1:$BRAIN" \
+      LIVEKIT_API_KEY="$lk_key" LIVEKIT_API_SECRET="$lk_secret" OPENCODE_URL="http://127.0.0.1:$BRAIN" YGG_DOOR_TOKEN_FILE="$d/door-token" \
       SPEACHES_URL="http://127.0.0.1:$VOICEP/v1" AGENT_HTTP_PORT=$AGENTP AGENT_TTS=off APP_URL="http://127.0.0.1:$APP" \
       AGENT_LOAD_THRESHOLD=inf AGENT_LOAD=off "$AGENT_VENV/bin/python" agent.py start
   ) >"$d/agent.log" 2>&1 &

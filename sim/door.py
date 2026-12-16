@@ -2,7 +2,9 @@
 owner's only on a call that carries `x-ygg-door`. A rig that posts an owner turn straight to a
 brain (not through the app, which sends it itself — branch/lib/oc.ts) adds `door_headers()`.
 Same lookup as the brain: YGG_DOOR_TOKEN, YGG_DOOR_TOKEN_FILE, ~/.config/yggdrasil/door-token —
-made here when no brain has made it yet (a rig's brain started under the same HOME reads it)."""
+made here when no brain has made it yet (a rig's brain started under the same HOME reads it).
+A brain from sim/brain-up.sh keeps its door in ~/.cache/root-sim/NAME/door-token: point
+YGG_DOOR_TOKEN_FILE there."""
 import os, uuid
 
 
