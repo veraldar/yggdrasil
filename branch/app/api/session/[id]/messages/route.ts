@@ -12,7 +12,7 @@ import {
   refViews,
   urlHash,
 } from '@/lib/file-ref';
-import { ocFetch, PIN_HEADER, resolveId, sessionGone } from '@/lib/oc';
+import { ocFetch, ocFetchH, PIN_HEADER, resolveId, sessionGone } from '@/lib/oc';
 import { hideNarration, isQuietReply, stripStationLine, stripUserMachinery } from '@/lib/station-hide';
 import { isBarePost } from '@/lib/owner-turn';
 import { isSessionActivity } from '@/lib/session-activity';
@@ -25,6 +25,7 @@ import { bustSearchResults, bustTranscript, stripCtx } from '@/lib/oc-transcript
 import { ensureWatchdog, lastEventAt } from '@/lib/oc-watchdog';
 import { runStepMessage } from '@/lib/run-step';
 import { idem } from '@/lib/idem';
+import { offlineAge, offlineRunState, peerStall } from '@/lib/peer-error';
 
 export const dynamic = 'force-dynamic';
 
@@ -112,10 +113,15 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
     // the brain's own run map, read beside the transcript: it lists EVERY run in flight — the
     // ones an inbox report woke, a voice turn the agent committed, another device's — which the
     // proxy's tracker (X-Run-Live) never sees. A failed read only means "not known busy"
-    const [msgs, status] = await Promise.all([
-      ocFetch(`/session/${sid}/message${log ? '?internal=1' : ''}`),
+    const [read, status] = await Promise.all([
+      ocFetchH(`/session/${sid}/message${log ? '?internal=1' : ''}`),
       (ocFetch('/session/status') as Promise<Record<string, unknown>>).catch(() => ({})),
     ]);
+    const msgs = read.data;
+    // the root this session lives on cannot be reached: the brain served its last known copy
+    // (12-15: loki's tunnel was down two hours and every poll was a 500). It is shown, marked,
+    // and it is never evidence about a run (below)
+    const offlineMs = offlineAge(read.headers);
     const brainBusy = !!status && typeof status === 'object' && sid in status;
     // who typed a user turn (owner 12-08 17:31): only one with the door's mark is the owner's — a
     // post with no sender and no mark is machine traffic (lib/owner-turn.ts); a resent copy reads
@@ -232,13 +238,17 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
     const stateMsg = runStepMessage(msgs, brainBusy);
     const lastRole = stateMsg?.info?.role || stateMsg?.role || '';
     const lastDone = lastRole === 'assistant' ? stateMsg?.info?.time?.completed || 0 : 0;
-    const runState = `${stateMsg?.info?.id || stateMsg?.id || 'none'}|${lastDone}|${lastRole}`;
+    const runState =
+      offlineMs !== null
+        ? offlineRunState(stateMsg?.info?.id || stateMsg?.id)
+        : `${stateMsg?.info?.id || stateMsg?.id || 'none'}|${lastDone}|${lastRole}`;
     // self-heal zombie live entries: a proxy restart orphans the in-flight
     // POST, so nothing ever calls markRunEnd — blinking dot + "queued"
     // everything, forever. opencode serializes per session, so a last
     // assistant step completed >2min ago proves the run is over (live runs
     // legitimately pause between steps — the grace period guards those).
-    if (!log && isRunLive(sid) && lastDone > 0 && Date.now() - lastDone > 120_000) {
+    // (not on an offline copy: its last step is old only because the line is down)
+    if (offlineMs === null && !log && isRunLive(sid) && lastDone > 0 && Date.now() - lastDone > 120_000) {
       console.log(
         `[oc] zombie run entry healed ${sid} (idle ${Math.round((Date.now() - lastDone) / 1000)}s)`
       );
@@ -284,10 +294,17 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
         // back as PIN_HEADER from then on (herdr §1.4)
         'X-Session-Id': sid,
         'Cache-Control': 'no-store',
+        // the last known transcript of a root that cannot be reached: how old it is (ms)
+        ...(offlineMs !== null && { 'X-Peer-Offline': String(offlineMs) }),
       },
     });
   } catch (e) {
-    return sessionGone(e) ?? NextResponse.json({ error: String(e) }, { status: 500 });
+    const stall = peerStall(e);
+    return (
+      sessionGone(e) ??
+      (stall && NextResponse.json(stall.body, { status: stall.status })) ??
+      NextResponse.json({ error: String(e) }, { status: 500 })
+    );
   }
 }
 
