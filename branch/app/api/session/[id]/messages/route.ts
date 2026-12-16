@@ -25,6 +25,7 @@ import { bustSearchResults, bustTranscript, stripCtx } from '@/lib/oc-transcript
 import { ensureWatchdog, lastEventAt } from '@/lib/oc-watchdog';
 import { runStepMessage } from '@/lib/run-step';
 import { idem } from '@/lib/idem';
+import { peerStall } from '@/lib/peer-error';
 
 export const dynamic = 'force-dynamic';
 
@@ -287,7 +288,12 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
       },
     });
   } catch (e) {
-    return sessionGone(e) ?? NextResponse.json({ error: String(e) }, { status: 500 });
+    const stall = peerStall(e);
+    return (
+      sessionGone(e) ??
+      (stall && NextResponse.json(stall.body, { status: stall.status })) ??
+      NextResponse.json({ error: String(e) }, { status: 500 })
+    );
   }
 }
 

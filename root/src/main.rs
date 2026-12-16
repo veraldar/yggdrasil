@@ -96,6 +96,7 @@ mod roots;
 mod secrets;
 mod switch;
 mod tools;
+mod transcript_pull;
 mod tree;
 mod usage;
 
@@ -2767,13 +2768,18 @@ async fn list_messages(
     // the phone reads it, its events come home (busy, idle, live text: relay.rs)
     if let Some((root, rid)) = peers::remote_of(&st, &id) {
         relay::view(&st, &id, &root, &rid);
-        let path = format!("/session/{rid}/message{}", if with_internal { "?internal=1" } else { "" });
-        return match peers::call(&st, &root, "GET", &path, None, 20).await {
-            Ok(mut v) => {
+        // incrementally (what is new since the last read, transcript_pull.rs) and with a short
+        // deadline: a stalled line answers 504 at once, never a 10–20 s hang that ends in a 500
+        return match transcript_pull::read(&st, &root, &rid, with_internal).await {
+            Ok(msgs) => {
+                let mut v = Value::Array(msgs);
                 point_links(&mut v, &root, &rid);
                 Json(v).into_response()
             }
-            Err(e) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": relay::no_answer(&root, &e) }))).into_response(),
+            Err(e) => {
+                let code = if e.timed_out { StatusCode::GATEWAY_TIMEOUT } else { StatusCode::BAD_GATEWAY };
+                (code, Json(json!({ "error": relay::no_answer(&root, &e.msg) }))).into_response()
+            }
         };
     }
     match st.sessions.lock().unwrap().get(&id) {
@@ -14323,5 +14329,141 @@ mod claim_guard_tests {
         assert_eq!(m.n(), before + 1, "an existing file and another root's link pass");
         assert!(!text.contains("not published"), "{text}");
         let _ = std::fs::remove_dir_all(&m.dir);
+    }
+}
+
+/// The phone's poll of a session homed on another root (12-15 08:01–08:03: loki's stall cost 20
+/// failed answers): read incrementally, and answer fast when the line stalls (transcript_pull.rs).
+#[cfg(test)]
+mod transcript_poll_tests {
+    use super::*;
+    use axum::{Router, extract::Query as AxQuery, routing::get};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering as O};
+
+    /// A peer root serving one session's transcript the way a root of this build does
+    /// (`?from=<id>`: that message and the ones after it). `hang` stalls every read.
+    struct Peer {
+        addr: std::net::SocketAddr,
+        msgs: Arc<Mutex<Vec<Value>>>,
+        /// (query, bytes answered) of each transcript read
+        reads: Arc<Mutex<Vec<(String, usize)>>>,
+        hang: Arc<AtomicBool>,
+        ignore_from: Arc<AtomicBool>,
+        srv: tokio::task::JoinHandle<()>,
+    }
+
+    fn msg(id: &str, role: &str, text: &str) -> Value {
+        json!({ "info": { "id": id, "role": role, "time": { "created": 1 } }, "parts": [{ "type": "text", "text": text }] })
+    }
+
+    async fn peer(n: usize) -> Peer {
+        let msgs: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new((0..n).map(|i| msg(&format!("msg_{i:04}"), if i % 2 == 0 { "user" } else { "assistant" }, &format!("{i} {}", "x".repeat(400)))).collect()));
+        let reads: Arc<Mutex<Vec<(String, usize)>>> = Arc::default();
+        let (hang, ignore_from) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let (m2, r2, h2, i2) = (msgs.clone(), reads.clone(), hang.clone(), ignore_from.clone());
+        let app = Router::new().route(
+            "/session/ses_r/message",
+            get(move |AxQuery(q): AxQuery<HashMap<String, String>>| {
+                let (m, r, h, ig) = (m2.clone(), r2.clone(), h2.clone(), i2.clone());
+                async move {
+                    if h.load(O::SeqCst) {
+                        tokio::time::sleep(Duration::from_secs(60)).await;
+                    }
+                    let all = m.lock().unwrap().clone();
+                    let at = if ig.load(O::SeqCst) { 0 } else { q.get("from").and_then(|f| all.iter().position(|x| x["info"]["id"] == f.as_str())).unwrap_or(0) };
+                    let body = Value::Array(all[at..].to_vec());
+                    r.lock().unwrap().push((q.get("from").cloned().unwrap_or_default(), body.to_string().len()));
+                    Json(body)
+                }
+            }),
+        );
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let srv = tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        Peer { addr, msgs, reads, hang, ignore_from, srv }
+    }
+
+    /// A brain whose proxy session `p` is `ses_r` on root `loki` (the peer).
+    fn home(peer: &Peer) -> (AppState, PathBuf) {
+        let (mut st, dir) = fallback_tests::fb_app("http://127.0.0.1:1".into(), profiles::Profiles::load(None), vec!["glm-5.3-flash".into()]);
+        Arc::get_mut(&mut st.config).expect("one owner").peers = peers::Peers::new("home".into(), &format!("loki=http://{}", peer.addr), None, None, None, String::new());
+        st.sessions.lock().unwrap().insert(
+            "p".into(),
+            Session { info: json!({ "id": "p", "title": "[MAIN] loki", "remote": { "root": "loki", "id": "ses_r" } }), messages: Vec::new(), todo: Vec::new(), inbox: Vec::new() },
+        );
+        (st, dir)
+    }
+
+    async fn poll(st: &AppState) -> (StatusCode, Value, Duration) {
+        let t0 = std::time::Instant::now();
+        let r = list_messages(State(st.clone()), Path("p".into()), Query(HashMap::new())).await;
+        let code = r.status();
+        let b = axum::body::to_bytes(r.into_body(), 50_000_000).await.unwrap();
+        (code, serde_json::from_slice(&b).unwrap_or(Value::Null), t0.elapsed())
+    }
+
+    #[tokio::test]
+    async fn a_poll_reads_only_what_is_new() {
+        let pr = peer(200).await;
+        let (st, dir) = home(&pr);
+        let (code, v, _) = poll(&st).await;
+        assert_eq!((code, v.as_array().unwrap().len()), (StatusCode::OK, 200), "the first read is the whole transcript");
+        let first = pr.reads.lock().unwrap()[0].clone();
+        assert_eq!(first.0, "", "no cursor yet");
+        assert!(first.1 > 50_000, "the whole transcript is big: {}", first.1);
+        // a quiet poll, then a new message, a streaming reply that grows: each poll joins to the copy
+        let (_, v, _) = poll(&st).await;
+        assert_eq!(v.as_array().unwrap().len(), 200);
+        pr.msgs.lock().unwrap().push(msg("msg_0200", "user", "new question"));
+        pr.msgs.lock().unwrap().push(msg("msg_0201", "assistant", "the answer so f"));
+        let (_, v, _) = poll(&st).await;
+        assert_eq!(v.as_array().unwrap().len(), 202);
+        pr.msgs.lock().unwrap().last_mut().unwrap()["parts"][0]["text"] = json!("the answer so far, grown");
+        let (_, v, _) = poll(&st).await;
+        let v = v.as_array().unwrap();
+        assert_eq!((v.len(), v[201]["parts"][0]["text"].as_str()), (202, Some("the answer so far, grown")), "the re-read tail is replaced, not duplicated");
+        // what crossed the line after the first read: tiny, and each with a cursor
+        let reads = pr.reads.lock().unwrap().clone();
+        assert!(reads.len() >= 4, "{reads:?}");
+        for (q, bytes) in &reads[1..] {
+            assert!(!q.is_empty(), "an incremental read names its cursor: {reads:?}");
+            assert!(*bytes < first.1 / 10, "an incremental read is a fraction of the whole: {bytes} vs {}", first.1);
+        }
+        pr.srv.abort();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_peer_that_ignores_from_still_reads_right() {
+        let pr = peer(20).await;
+        pr.ignore_from.store(true, O::SeqCst);
+        let (st, dir) = home(&pr);
+        assert_eq!(poll(&st).await.1.as_array().unwrap().len(), 20);
+        pr.msgs.lock().unwrap().push(msg("msg_0020", "user", "more"));
+        let (code, v, _) = poll(&st).await;
+        assert_eq!((code, v.as_array().unwrap().len()), (StatusCode::OK, 21), "the whole answer replaces the copy, nothing doubles");
+        pr.srv.abort();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The stall: before, a poll waited out the 20 s deadline (the doors cut it at 10 s: 502 → the
+    /// app's 500). Now it answers 504 "no answer from loki" within the incremental deadline, and
+    /// the next poll after the line is back reads right again.
+    #[tokio::test]
+    async fn a_stalled_peer_answers_fast_not_after_ten_seconds() {
+        let pr = peer(30).await;
+        let (st, dir) = home(&pr);
+        assert_eq!(poll(&st).await.0, StatusCode::OK);
+        pr.hang.store(true, O::SeqCst);
+        let (code, v, took) = poll(&st).await;
+        assert_eq!(code, StatusCode::GATEWAY_TIMEOUT, "{v}");
+        assert_eq!(v["error"], "no answer from loki");
+        assert!(took < Duration::from_secs(5), "failed fast, not at 10–20 s: {took:?}");
+        pr.hang.store(false, O::SeqCst);
+        pr.msgs.lock().unwrap().push(msg("msg_0030", "user", "back"));
+        let (code, v, _) = poll(&st).await;
+        assert_eq!((code, v.as_array().unwrap().len()), (StatusCode::OK, 31));
+        pr.srv.abort();
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
