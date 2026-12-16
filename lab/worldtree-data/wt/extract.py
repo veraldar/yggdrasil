@@ -9,6 +9,7 @@ import re
 import sys
 import xml.etree.ElementTree as ET
 from collections import defaultdict
+from pathlib import Path
 
 from . import github as GH
 from .common import catalog_dir, csv_text, load_series, month_of_url, root, sha256_file, write_text
@@ -85,6 +86,23 @@ def snapshot(source_id, slug, ext, as_of):
     if best is None:
         raise FileNotFoundError(f"no {ext} snapshot for {source_id}/{slug} on/before {as_of}")
     return root() / best["path"], best
+
+
+def confirmed_at(meta, as_of):
+    """Last time this snapshot's bytes were seen upstream, on/before as_of: the newest fetch-log row for the same url
+    whose sha256 matches (a re-fetch that returned identical bytes is not stored again, so the sidecar's retrieved_at
+    is when the bytes were FIRST seen). Falls back to retrieved_at. Annual series re-fetched nightly stay fresh."""
+    best = meta["retrieved_at"]
+    log = root() / Path(meta["path"]).parent / "fetch-log.csv"
+    if not log.exists():
+        return best
+    with open(log, newline="", encoding="utf-8") as f:
+        for r in csv.DictReader(f):
+            t = r.get("attempted_at") or ""
+            if (r.get("sha256") == meta["sha256"] and r.get("url") == meta["url"] and r.get("http_status") == "200"
+                    and t[:10] <= as_of and t > best):
+                best = t
+    return best
 
 
 def read_rows(path):

@@ -100,3 +100,33 @@ class TestFiles(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestConfirmedAt(unittest.TestCase):
+    """12-16: an identical nightly re-fetch is not stored again; it must still count as a fresh snapshot."""
+
+    def test_identical_refetch_confirms(self):
+        with tempfile.TemporaryDirectory() as td:
+            old = os.environ.get("WT_ROOT")
+            os.environ["WT_ROOT"] = td
+            try:
+                d = Path(td) / "raw" / "owid" / "x"
+                d.mkdir(parents=True)
+                url, sha = "https://e.org/x.csv", "ab" * 32
+                meta = {"path": "raw/owid/x/20261003T202618Z.csv", "url": url, "sha256": sha,
+                        "retrieved_at": "2026-10-03T20:26:18Z"}
+                (d / "fetch-log.csv").write_text(
+                    "attempted_at,url,http_status,bytes,sha256,stored,error\n"
+                    f"2026-10-03T20:26:18Z,{url},200,9,{sha},1,\n"
+                    f"2026-12-15T13:34:27Z,{url},200,9,{sha},0,\n"
+                    f"2026-12-16T13:34:27Z,{url},200,9,{'cd' * 32},1,\n"   # different bytes: not a confirmation
+                    f"2026-12-17T13:34:27Z,{url},200,9,{sha},0,\n"         # after as_of: ignored
+                    f"2026-12-16T14:00:00Z,https://e.org/y.csv,200,9,{sha},0,\n")  # other url: ignored
+                self.assertEqual(X.confirmed_at(meta, "2026-12-16"), "2026-12-15T13:34:27Z")
+                (d / "fetch-log.csv").unlink()
+                self.assertEqual(X.confirmed_at(meta, "2026-12-16"), meta["retrieved_at"])
+            finally:
+                if old is None:
+                    os.environ.pop("WT_ROOT", None)
+                else:
+                    os.environ["WT_ROOT"] = old
