@@ -10,6 +10,7 @@ import { copyText, useCopyLink } from '@/lib/copy-link';
 import { chatText } from '@/lib/feel-plan';
 import { type FileChip, fmtSize } from '@/lib/file-ref';
 import { type LocatorCopy } from '@/lib/locator-toast';
+import { splitMarkers } from '@/lib/paste-marker';
 import { type RouteTarget, linkRouteTags } from '@/lib/route-tags';
 import { slugify } from '@/lib/slug';
 import { inSideScroller } from '@/lib/swipe-guard';
@@ -383,6 +384,12 @@ export function SessionMessage({
     []
   );
   const isUser = m.role === 'user';
+  // images a user's text names with `[image N]` (they show inline, not again at the end)
+  const inlineImgs = new Set<number>();
+  if (isUser && m.images?.length)
+    for (const c of fileChunks(m.text))
+      if (c.kind === 'prose')
+        for (const k of splitMarkers(c.body, m.images.length).used) inlineImgs.add(k);
   // the two speakers wear the theme's pill (R10); (auto), (internal) and another role's name stay
   // bare words. No tag carries brackets (owner 12-15): "you", "agent", "auto", "← MAIN"
   const pill = !m.internal && (isUser ? !m.auto : m.role === 'assistant');
@@ -494,7 +501,29 @@ export function SessionMessage({
         fileChunks(m.text).map((c, i) =>
           c.kind === 'prose' ? (
             <span key={i} className="whitespace-pre-wrap">
-              <Marked text={c.body} q={q} />
+              {/* a pasted picture's `[image N]` marker shows the picture itself, at the place the
+                  owner pasted it (the old end-of-message list still shows any with no marker) */}
+              {splitMarkers(c.body, m.images?.length || 0).pieces.map((p, k) =>
+                'img' in p ? (
+                  <button
+                    key={k}
+                    type="button"
+                    data-testid="msg-inline-img"
+                    aria-label={`image ${p.img + 1}`}
+                    onClick={() => setLightbox(m.images[p.img])}
+                    className="mx-0.5 inline-block align-middle"
+                  >
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={m.images[p.img]}
+                      alt={`image ${p.img + 1}`}
+                      className="max-h-24 max-w-[60%] border border-[var(--oz-border)]"
+                    />
+                  </button>
+                ) : (
+                  <Marked key={k} text={p.text} q={q} />
+                )
+              )}
             </span>
           ) : (
             <details key={i} className="oz-box my-1 px-2 py-1 text-xs">
@@ -564,7 +593,7 @@ export function SessionMessage({
         ))}
 
       {m.images?.map((src, j) =>
-        src ? (
+        src && !inlineImgs.has(j) ? (
           <button key={`i${j}`} onClick={() => setLightbox(src)} className="block">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
