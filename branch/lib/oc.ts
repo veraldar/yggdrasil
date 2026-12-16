@@ -45,6 +45,12 @@ const ocAgent = new Agent({
 });
 
 export async function ocFetch(path: string, init?: RequestInit) {
+  return (await ocFetchH(path, init)).data;
+}
+
+/** [`ocFetch`] and the brain's answer headers: the messages route reads `x-peer-offline` (the
+ *  brain served the last known copy of a transcript whose root it cannot reach). */
+export async function ocFetchH(path: string, init?: RequestInit) {
   const t0 = Date.now();
   const r = await undiciFetch(`${OC}${path}`, {
     method: init?.method,
@@ -80,7 +86,7 @@ export async function ocFetch(path: string, init?: RequestInit) {
   }
   // 204s (v2 switch endpoints) have no body — null, not a JSON parse error
   const text = await r.text();
-  return text ? JSON.parse(text) : null;
+  return { data: text ? JSON.parse(text) : null, headers: r.headers };
 }
 
 /** The brain's own answer, unread (status, headers, a body to stream): the file routes pass

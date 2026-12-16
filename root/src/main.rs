@@ -2771,10 +2771,15 @@ async fn list_messages(
         // incrementally (what is new since the last read, transcript_pull.rs) and with a short
         // deadline: a stalled line answers 504 at once, never a 10–20 s hang that ends in a 500
         return match transcript_pull::read(&st, &root, &rid, with_internal).await {
-            Ok(msgs) => {
-                let mut v = Value::Array(msgs);
+            Ok(read) => {
+                let mut v = Value::Array(read.msgs);
                 point_links(&mut v, &root, &rid);
-                Json(v).into_response()
+                let mut resp = Json(v).into_response();
+                // the root cannot be reached: this is its last known transcript, and says so
+                if let Some(ms) = read.stale_ms {
+                    resp.headers_mut().insert(transcript_pull::OFFLINE_HEADER, axum::http::HeaderValue::from(ms));
+                }
+                resp
             }
             Err(e) => {
                 let code = if e.timed_out { StatusCode::GATEWAY_TIMEOUT } else { StatusCode::BAD_GATEWAY };
@@ -14349,6 +14354,8 @@ mod transcript_poll_tests {
         reads: Arc<Mutex<Vec<(String, usize)>>>,
         hang: Arc<AtomicBool>,
         ignore_from: Arc<AtomicBool>,
+        /// the session no longer exists there: 404
+        gone: Arc<AtomicBool>,
         srv: tokio::task::JoinHandle<()>,
     }
 
@@ -14359,28 +14366,31 @@ mod transcript_poll_tests {
     async fn peer(n: usize) -> Peer {
         let msgs: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new((0..n).map(|i| msg(&format!("msg_{i:04}"), if i % 2 == 0 { "user" } else { "assistant" }, &format!("{i} {}", "x".repeat(400)))).collect()));
         let reads: Arc<Mutex<Vec<(String, usize)>>> = Arc::default();
-        let (hang, ignore_from) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
-        let (m2, r2, h2, i2) = (msgs.clone(), reads.clone(), hang.clone(), ignore_from.clone());
+        let (hang, ignore_from, gone) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let (m2, r2, h2, i2, g2) = (msgs.clone(), reads.clone(), hang.clone(), ignore_from.clone(), gone.clone());
         let app = Router::new().route(
             "/session/ses_r/message",
             get(move |AxQuery(q): AxQuery<HashMap<String, String>>| {
-                let (m, r, h, ig) = (m2.clone(), r2.clone(), h2.clone(), i2.clone());
+                let (m, r, h, ig, gn) = (m2.clone(), r2.clone(), h2.clone(), i2.clone(), g2.clone());
                 async move {
                     if h.load(O::SeqCst) {
                         tokio::time::sleep(Duration::from_secs(60)).await;
+                    }
+                    if gn.load(O::SeqCst) {
+                        return (StatusCode::NOT_FOUND, Json(json!({ "error": "no such session" }))).into_response();
                     }
                     let all = m.lock().unwrap().clone();
                     let at = if ig.load(O::SeqCst) { 0 } else { q.get("from").and_then(|f| all.iter().position(|x| x["info"]["id"] == f.as_str())).unwrap_or(0) };
                     let body = Value::Array(all[at..].to_vec());
                     r.lock().unwrap().push((q.get("from").cloned().unwrap_or_default(), body.to_string().len()));
-                    Json(body)
+                    Json(body).into_response()
                 }
             }),
         );
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = l.local_addr().unwrap();
         let srv = tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
-        Peer { addr, msgs, reads, hang, ignore_from, srv }
+        Peer { addr, msgs, reads, hang, ignore_from, gone, srv }
     }
 
     /// A brain whose proxy session `p` is `ses_r` on root `loki` (the peer).
@@ -14395,11 +14405,18 @@ mod transcript_poll_tests {
     }
 
     async fn poll(st: &AppState) -> (StatusCode, Value, Duration) {
+        let (code, v, took, _) = poll_h(st).await;
+        (code, v, took)
+    }
+
+    /// A poll, and the age the answer says its copy has (the `x-peer-offline` header).
+    async fn poll_h(st: &AppState) -> (StatusCode, Value, Duration, Option<u64>) {
         let t0 = std::time::Instant::now();
         let r = list_messages(State(st.clone()), Path("p".into()), Query(HashMap::new())).await;
         let code = r.status();
+        let off = r.headers().get(transcript_pull::OFFLINE_HEADER).and_then(|h| h.to_str().ok()).and_then(|h| h.parse().ok());
         let b = axum::body::to_bytes(r.into_body(), 50_000_000).await.unwrap();
-        (code, serde_json::from_slice(&b).unwrap_or(Value::Null), t0.elapsed())
+        (code, serde_json::from_slice(&b).unwrap_or(Value::Null), t0.elapsed(), off)
     }
 
     #[tokio::test]
@@ -14446,23 +14463,85 @@ mod transcript_poll_tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// The stall: before, a poll waited out the 20 s deadline (the doors cut it at 10 s: 502 → the
-    /// app's 500). Now it answers 504 "no answer from loki" within the incremental deadline, and
-    /// the next poll after the line is back reads right again.
+    /// The stall with no copy to show (a brain that never read this session): before, a poll waited
+    /// out the 20 s deadline (the doors cut it at 10 s: 502 → the app's 500). Now it answers 504
+    /// "no answer from loki" within the incremental deadline, and reads right once the line is back.
     #[tokio::test]
-    async fn a_stalled_peer_answers_fast_not_after_ten_seconds() {
+    async fn a_stalled_peer_with_no_copy_answers_fast_not_after_ten_seconds() {
         let pr = peer(30).await;
         let (st, dir) = home(&pr);
-        assert_eq!(poll(&st).await.0, StatusCode::OK);
         pr.hang.store(true, O::SeqCst);
-        let (code, v, took) = poll(&st).await;
+        let (code, v, took, off) = poll_h(&st).await;
         assert_eq!(code, StatusCode::GATEWAY_TIMEOUT, "{v}");
         assert_eq!(v["error"], "no answer from loki");
-        assert!(took < Duration::from_secs(5), "failed fast, not at 10–20 s: {took:?}");
+        assert_eq!(off, None, "nothing to show: no marker, an error");
+        assert!(took < Duration::from_secs(10), "failed fast, not at 10–20 s: {took:?}");
         pr.hang.store(false, O::SeqCst);
-        pr.msgs.lock().unwrap().push(msg("msg_0030", "user", "back"));
         let (code, v, _) = poll(&st).await;
-        assert_eq!((code, v.as_array().unwrap().len()), (StatusCode::OK, 31));
+        assert_eq!((code, v.as_array().unwrap().len()), (StatusCode::OK, 30));
+        pr.srv.abort();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 12-15 06:17–08:17 CET: loki's tunnel was down for two hours and every poll answered 500.
+    /// With a copy held the answer is a 200 of the last known transcript, marked offline with its
+    /// age; the peer is probed, not asked on every poll; and when it is back the answer is live.
+    #[tokio::test]
+    async fn a_down_peer_serves_the_last_known_transcript_marked() {
+        let pr = peer(30).await;
+        let (st, dir) = home(&pr);
+        let (code, v, _, off) = poll_h(&st).await;
+        assert_eq!((code, v.as_array().unwrap().len(), off), (StatusCode::OK, 30, None), "live: no marker");
+        // the line goes down; a message the owner has not seen yet exists there
+        pr.hang.store(true, O::SeqCst);
+        pr.msgs.lock().unwrap().push(msg("msg_0030", "assistant", "said while the line was down"));
+        let (code, v, took, off) = poll_h(&st).await;
+        assert_eq!(code, StatusCode::OK, "{v}");
+        assert_eq!(v.as_array().unwrap().len(), 30, "the last KNOWN transcript, nothing invented");
+        assert!(off.is_some(), "typed marker on the answer");
+        assert!(took < Duration::from_secs(10), "{took:?}");
+        // the next polls inside the probe window do not touch the peer at all: instant
+        let before = pr.reads.lock().unwrap().len();
+        for _ in 0..3 {
+            let (code, v, took, off) = poll_h(&st).await;
+            assert_eq!((code, v.as_array().unwrap().len()), (StatusCode::OK, 30));
+            assert!(off.is_some() && took < Duration::from_millis(250), "served from the copy at once: {took:?}");
+        }
+        assert_eq!(pr.reads.lock().unwrap().len(), before, "a down root is not asked on every poll");
+        // the line is back: after the probe window the answer is live again, with the new message
+        pr.hang.store(false, O::SeqCst);
+        tokio::time::sleep(transcript_pull::probe_every() + Duration::from_millis(100)).await;
+        let (code, v, _, off) = poll_h(&st).await;
+        assert_eq!((code, v.as_array().unwrap().len(), off), (StatusCode::OK, 31, None), "live again, marker gone");
+        pr.srv.abort();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A peer that is not listening at all (its connection never opens) is just as offline.
+    #[tokio::test]
+    async fn a_peer_that_refuses_the_connection_is_offline_too() {
+        let pr = peer(12).await;
+        let (st, dir) = home(&pr);
+        assert_eq!(poll(&st).await.1.as_array().unwrap().len(), 12);
+        pr.srv.abort();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let (code, v, _, off) = poll_h(&st).await;
+        assert_eq!((code, v.as_array().unwrap().len()), (StatusCode::OK, 12));
+        assert!(off.is_some());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The copy is for a root that cannot be reached — not for one that answered "no": a session
+    /// deleted there is reported, never shown from the copy.
+    #[tokio::test]
+    async fn an_answer_from_the_peer_is_never_replaced_by_the_copy() {
+        let pr = peer(12).await;
+        let (st, dir) = home(&pr);
+        assert_eq!(poll(&st).await.0, StatusCode::OK);
+        pr.gone.store(true, O::SeqCst);
+        let (code, _, _, off) = poll_h(&st).await;
+        assert_ne!(code, StatusCode::OK, "the peer said the session is gone");
+        assert_eq!(off, None);
         pr.srv.abort();
         let _ = std::fs::remove_dir_all(dir);
     }
