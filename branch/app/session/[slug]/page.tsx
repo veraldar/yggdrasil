@@ -13,6 +13,7 @@ import {
 import { useParams, useRouter } from 'next/navigation';
 import { Room, RoomEvent, Track, createAudioAnalyser } from 'livekit-client';
 import { displaced } from '@/lib/voice-duplicate';
+import { offlineAge, offlineAgo } from '@/lib/peer-error';
 import Link from 'next/link';
 import { VoiceOffNote } from '@/components/voice-off-note';
 import { LineIcon, StopSquare } from '@/components/line-icon';
@@ -536,6 +537,9 @@ export default function SessionView({
   const [voiceNaNote, setVoiceNaNote] = useState(false);
   const [voiceNaTick, setVoiceNaTick] = useState(0);
   const [error, setError] = useState('');
+  // the root this session lives on cannot be reached: the transcript shown is its last known copy
+  // (age in ms; null = live). Never evidence about a run (loadMsgs)
+  const [peerOfflineMs, setPeerOfflineMs] = useState<number | null>(null);
   // the failing turn (its text + the files that rode it): what "fix this" hands
   // the fix session, so it starts knowing the bug (owner 11-28: it arrived empty)
   const [errorDetail, setErrorDetail] = useState<ErrorDetail | null>(null);
@@ -907,6 +911,7 @@ export default function SessionView({
       brainBusyRef.current = false;
       setBrainBusy(false);
       setError('');
+      setPeerOfflineMs(null);
       runStateRef.current = '';
       runStreakRef.current = 0;
       runBaseTotalRef.current = 0;
@@ -1118,7 +1123,11 @@ export default function SessionView({
           if (d.code === 'session_gone') setError(GONE);
         }
         if (r.ok) {
-          lastGoodPollRef.current = Date.now();
+          // an offline copy is no good poll: the wedge guards act only on fresh proof of the run
+          // (lastGoodPollRef within 15 s), and a copy proves nothing about it
+          const offlineMs = offlineAge(r.headers);
+          if (offlineMs === null) lastGoodPollRef.current = Date.now();
+          setPeerOfflineMs(offlineMs);
           if (!pinRef.current) pinRef.current = r.headers.get('X-Session-Id') || '';
           const raw: Msg[] = await r.json();
           // v1 onboarding sessions (still in the store): the prompt was setup
@@ -1135,6 +1144,13 @@ export default function SessionView({
             Number(r.headers.get('X-Total-Count') || raw.length) - (raw.length - fresh.length);
           setTotal(totalCount);
           totalRef.current = totalCount;
+          if (offlineMs !== null) {
+            // the last known transcript, shown as it is: no run state, busy, voice or read mark is
+            // taken from it (its X-Run-State says `offline`; nothing here may move the streaks)
+            keepPlace();
+            setMsgs([...fresh, ...echoesRef.current.filter((e) => !fresh.some((m) => echoLanded(e, m)))]);
+            return;
+          }
           const st = r.headers.get('X-Run-State') || '';
           liveRef.current = r.headers.get('X-Run-Live') === '1';
           const brainNow = r.headers.get('X-Run-Busy') === '1';
@@ -4180,6 +4196,12 @@ export default function SessionView({
           >
             <LineIcon name="close" size={12} />
           </button>
+        </div>
+      )}
+
+      {peerOfflineMs !== null && (
+        <div className="mt-2 text-xs text-[var(--oz-dim)]" data-testid="peer-offline" role="status">
+          root offline — showing last known{peerOfflineMs >= 60_000 ? ` (${offlineAgo(peerOfflineMs)} ago)` : ''}
         </div>
       )}
 

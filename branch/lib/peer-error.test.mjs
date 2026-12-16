@@ -15,3 +15,34 @@ test('everything else is not a stall: 500, 404, 503 drain, plain errors', () => 
     assert.equal(peerStall(e), null);
   }
 });
+
+import { OFFLINE_HEADER, offlineAge, offlineAgo, offlineRunState } from './peer-error.ts';
+const hdr = (o) => ({ get: (k) => (k.toLowerCase() in o ? o[k.toLowerCase()] : null) });
+
+test('an answer is offline exactly when the brain marked it, with the copy age', () => {
+  assert.equal(OFFLINE_HEADER, 'x-peer-offline');
+  assert.equal(offlineAge(hdr({})), null, 'live answer');
+  assert.equal(offlineAge(undefined), null);
+  assert.equal(offlineAge(hdr({ 'x-peer-offline': '7200000' })), 7_200_000);
+  assert.equal(offlineAge(hdr({ 'x-peer-offline': '0' })), 0, 'a present header is offline even at age 0');
+  assert.equal(offlineAge(hdr({ 'x-peer-offline': 'garbage' })), 0, 'still offline, age unknown');
+});
+
+// the page's wedge guard (session/[slug]/page.tsx) aborts on `runState.endsWith('|0|user')` and the
+// busy clear needs a state whose completed field is not "0": an offline copy matches neither
+test('the run state of an offline copy is inert for every check the page makes', () => {
+  const st = offlineRunState('msg_c3a981');
+  assert.equal(st, 'msg_c3a981|0|offline');
+  assert.equal(st.endsWith('|0|user'), false, 'wedge guard 1 (unanswered prompt) cannot match');
+  assert.equal(st.endsWith('|0|assistant'), false, 'no in-progress step to arm a busy indicator');
+  assert.equal(st.split('|')[1] !== '0', false, 'never reads as a settled, completed run');
+  assert.equal(offlineRunState(undefined), 'none|0|offline');
+});
+
+test('how old, in words', () => {
+  assert.equal(offlineAgo(30_000), '1 min');
+  assert.equal(offlineAgo(25 * 60_000), '25 min');
+  assert.equal(offlineAgo(2 * 3_600_000), '2 h');
+  assert.equal(offlineAgo(125 * 60_000), '2 h 5 min');
+  assert.equal(offlineAgo(27 * 3_600_000), '1 d 3 h');
+});

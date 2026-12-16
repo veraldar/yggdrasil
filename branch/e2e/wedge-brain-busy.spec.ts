@@ -86,6 +86,42 @@ const SESSIONS: Record<string, { title: string; busy: boolean; msgs: (now: numbe
       },
     ],
   },
+  // 12-15 shape: the root this session lives on is unreachable and the brain serves its last known
+  // transcript — which ends in the owner's unanswered prompt (the answer was written while the
+  // line was down). Same transcript as the control below; the fake marks it `x-peer-offline`
+  ses_offlinedead: {
+    title: 'offline copy',
+    busy: false,
+    msgs: (now) => [
+      {
+        info: { id: 'msg_lost', role: 'user', time: { created: now - 2 * min }, meta: MAIN_FROM },
+        parts: text('never picked up'),
+      },
+    ],
+  },
+  // the same, but the line drops AFTER the page armed its busy indicator on the live answer
+  ses_offlinemid: {
+    title: 'offline mid run',
+    busy: false,
+    // a prompt the owner just sent (a fresh one arms the page's busy indicator with ~0 s elapsed)
+    msgs: (now) => [
+      {
+        info: { id: 'msg_lost', role: 'user', time: { created: now - 2_000 }, meta: MAIN_FROM },
+        parts: text('asked, then the line dropped'),
+      },
+    ],
+  },
+  // control for the above: the same fresh prompt, the line never drops — the guard fires ~30 s on
+  ses_livemid: {
+    title: 'live mid run',
+    busy: false,
+    msgs: (now) => [
+      {
+        info: { id: 'msg_lost', role: 'user', time: { created: now - 2_000 }, meta: MAIN_FROM },
+        parts: text('asked, never answered'),
+      },
+    ],
+  },
   // control — what the guard is for: nothing runs the session and the prompt was never answered
   ses_wedgedead: {
     title: 'wedge dead queue',
@@ -104,10 +140,13 @@ let server: http.Server;
 const streams = new Set<http.ServerResponse>();
 let beat: NodeJS.Timeout;
 
-function json(res: http.ServerResponse, status: number, body: unknown) {
-  res.writeHead(status, { 'Content-Type': 'application/json' });
+function json(res: http.ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}) {
+  res.writeHead(status, { 'Content-Type': 'application/json', ...headers });
   res.end(JSON.stringify(body));
 }
+
+/** sessions whose transcript the fake serves as the brain's last known copy (root unreachable) */
+const offline = new Set<string>();
 
 function handler(req: http.IncomingMessage, res: http.ServerResponse) {
   const url = new URL(req.url || '/', 'http://x');
@@ -141,9 +180,17 @@ function handler(req: http.IncomingMessage, res: http.ServerResponse) {
     req.on('close', () => streams.delete(res));
     return;
   }
+  // test control: the line to a session's root goes down / comes back
+  const ctl = /^\/__offline\/([^/]+)\/(on|off)$/.exec(url.pathname);
+  if (ctl) {
+    if (ctl[2] === 'on') offline.add(ctl[1]);
+    else offline.delete(ctl[1]);
+    return json(res, 200, true);
+  }
   const m = /^\/session\/([^/]+)(\/message|\/abort)?$/.exec(url.pathname);
   const s = m && SESSIONS[m[1]];
-  if (m && s && m[2] === '/message' && req.method === 'GET') return json(res, 200, s.msgs(now));
+  if (m && s && m[2] === '/message' && req.method === 'GET')
+    return json(res, 200, s.msgs(now), offline.has(m[1]) ? { 'x-peer-offline': '7200000' } : {});
   if (m && s && m[2] === '/abort' && req.method === 'POST') {
     aborts.push({ sid: m[1], at: now });
     return json(res, 200, true);
@@ -224,4 +271,51 @@ test('control: nothing runs the session and the prompt was never picked up: the 
   const r = await watch(page, 'ses_wedgedead', 20_000);
   expect(r.aborted, 'the guard un-wedged the dead queue').toBe(1);
   await expect(page.getByText('no reply — the run seemed stuck')).toBeVisible();
+});
+
+// ── the root this session lives on cannot be reached (12-15 06:17–08:17 CET: loki's tunnel down
+// two hours, every poll a 500). The brain serves the last known transcript, marked; the page shows
+// it with a line saying so and takes NOTHING from it as run state: the control above shows the same
+// transcript, unmarked, is aborted after 30 s.
+
+test('offline copy: an unanswered prompt in the last known transcript is NOT aborted, and the page says it is offline', async ({
+  page,
+}) => {
+  offline.add('ses_offlinedead');
+  const r = await watch(page, 'ses_offlinedead', 40_000);
+  expect(r, 'the wedge guard stayed inert on the stale run state').toEqual({ aborted: 0, stuckShown: 0 });
+  await expect(page.getByTestId('peer-offline')).toContainText('root offline — showing last known');
+  await expect(page.getByText('never picked up').first(), 'the last known transcript is shown').toBeVisible();
+  await expect(page.getByTestId('working-row'), 'a stale copy never reads as a run').toHaveCount(0);
+});
+
+test('control: the same fresh prompt on a line that stays up IS aborted by the guard at ~30 s', async ({
+  page,
+}) => {
+  const before = aborts.length;
+  await page.goto(`/session/${slug(SESSIONS.ses_livemid.title)}?id=ses_livemid`);
+  await expect(page.getByTestId('working-row'), 'armed on the live poll').toBeVisible({ timeout: 15_000 });
+  await expect
+    .poll(() => aborts.slice(before).filter((a) => a.sid === 'ses_livemid').length, { timeout: 45_000 })
+    .toBe(1);
+});
+
+test('the line drops after the page armed its busy indicator: the guard stands down, nothing aborts', async ({
+  page,
+}) => {
+  const ctl = (state: 'on' | 'off') => fetch(`http://127.0.0.1:${FAKE_PORT}/__offline/ses_offlinemid/${state}`);
+  await ctl('off');
+  const before = aborts.length;
+  await page.goto(`/session/${slug(SESSIONS.ses_offlinemid.title)}?id=ses_offlinemid`);
+  // live answer first: the fresh unanswered prompt arms "working" exactly as in the control
+  await expect(page.getByTestId('working-row'), 'armed on the live poll').toBeVisible({ timeout: 15_000 });
+  await ctl('on');
+  await expect(page.getByTestId('peer-offline')).toBeVisible({ timeout: 15_000 });
+  // the control aborts 30 s after arming; wait past that (and past the 15 s fresh-poll window)
+  await page.waitForTimeout(40_000);
+  expect(aborts.slice(before).filter((a) => a.sid === 'ses_offlinemid'), 'no abort while the copy is served').toHaveLength(0);
+  await expect(page.getByText('no reply — the run seemed stuck')).toHaveCount(0);
+  // the line is back: the page returns to live answers, banner gone
+  await ctl('off');
+  await expect(page.getByTestId('peer-offline')).toHaveCount(0, { timeout: 15_000 });
 });
