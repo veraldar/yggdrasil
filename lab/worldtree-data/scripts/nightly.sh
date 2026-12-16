@@ -15,3 +15,5 @@ flock -n /tmp/worldtree-nightly.lock -c '
   bash scripts/publish.sh
   python3 -m wt ledger  # S17: the one run-health line (no trunk commit marks a run any more)
 ' || echo "nightly skipped: another cycle holds the lock"
+# 12-16: a held run publishes nothing — say so loudly when the live file goes stale (exit 1 = unit failed)
+python3 scripts/stale-alarm.py
