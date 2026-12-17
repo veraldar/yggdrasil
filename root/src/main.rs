@@ -83,7 +83,9 @@ mod door;
 mod ext;
 mod files;
 mod gate;
+mod go_guard;
 mod harness;
+mod holds;
 mod ledger;
 #[cfg(test)]
 #[path = "ledger_tests.rs"]
@@ -4937,6 +4939,13 @@ fn root_reset_offset(st: &AppState) -> i32 {
 /// window, windows, source, out?, error?}` per engine — `claude`, `antigravity`, `opencode`,
 /// `codex`, `root` (the env upstream) and `root:<provider>` for each provider of providers.json.
 /// What is older than the cache's 5 minutes is read now (read-only calls).
+/// `GET /holds[?session=<id>]` — the holds on record; with a session, whether one covers it
+/// (`held`, `message`). The deploy path asks it (scripts/hub-units.sh, holds.rs).
+async fn get_holds(State(st): State<AppState>, axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>) -> Json<Value> {
+    let sessions = st.sessions.lock().unwrap();
+    Json(holds::describe(&st.data_dir, &sessions, q.get("session").map(String::as_str)))
+}
+
 async fn get_usage(State(st): State<AppState>) -> Json<Value> {
     let mut keys: Vec<String> = ["claude", "antigravity", "opencode", "codex", "root"].iter().map(|k| k.to_string()).collect();
     if let Some(ps) = providers() {
@@ -6293,7 +6302,7 @@ async fn harness_loop(
             }
         }
     };
-    let fut = harness::run(kind, model.as_deref(), resume.as_deref(), &cwd, &prompt, system.as_deref(), attach, wrap_up, move |ev| {
+    let fut = harness::run(kind, model.as_deref(), resume.as_deref(), &cwd, &prompt, system.as_deref(), attach, id, wrap_up, move |ev| {
         let _ = etx.send(ev.clone());
     });
     tokio::pin!(fut);
@@ -7038,7 +7047,7 @@ async fn run_tool_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, run: &
                         let o = tree::run(st, id, &call.name, &input).await;
                         tools::ToolResult { ok: o.ok, title: call.name.clone(), output: o.output, metadata: o.metadata }
                     }
-                    Ok(()) => tools::run(&st.tools, &call.name, &input).await,
+                    Ok(()) => tools::run_in_session(&st.tools, &call.name, &input, Some(id)).await,
                 }
             }
         }
@@ -8089,6 +8098,7 @@ async fn main() {
         .route("/engine", get(list_engines))
         .route("/engine/{name}", axum::routing::put(put_engine))
         .route("/usage", get(get_usage))
+        .route("/holds", get(get_holds))
         .route("/provider", get(get_provider).put(put_provider))
         .route("/provider/{name}", axum::routing::delete(delete_provider))
         .route("/shared-prompt", get(get_shared).put(put_shared))

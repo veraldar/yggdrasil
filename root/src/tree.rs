@@ -74,6 +74,9 @@ pub fn schemas(profiles: &crate::profiles::Profiles) -> Vec<Value> {
           json!({ "root": s("the root's name as the owner meant it (e.g. thor, loki, hub, omarchy-lab, debian-box), or \"main\" for home") }), &["root"]),
         f("route_skip", "Let one open ROUTE-ledger item go on purpose (the `ROUTE open:` line lists them): a compiled route item or a trunk alert that you will not dispatch. The reason is required and kept.",
           json!({ "id": s("the item's id, e.g. R1217-2"), "reason": s("why it is not dispatched — one sentence") }), &["id", "reason"]),
+        f("session_hold", "Take back an order that was misread: HOLD a session and everything under it. The brain refuses their release/deploy at once (even while they are busy) and queues a HOLD note; the [tree] card shows HELD. Use it in the same turn the user says they did not ask for it. release=true lifts it — only on the user's explicit yes.",
+          json!({ "id": s("session id (or exact title)"), "reason": s("why it is held (default: the user did not order this)"),
+                  "release": { "type": "boolean", "description": "true = lift the hold" } }), &["id"]),
         f("session_close", "Cancel and archive a session and its sub-sessions — only when the user cancels or drops that work. Never to tidy up: finished sessions stay in the tree.",
           json!({ "id": s("session id (or exact title)"), "reason": s("why"),
                   "cancel": { "type": "boolean", "description": "true = the user wants it stopped even though it is still running" } }), &["id"]),
@@ -81,7 +84,7 @@ pub fn schemas(profiles: &crate::profiles::Profiles) -> Vec<Value> {
 }
 
 pub fn is_tree_tool(name: &str) -> bool {
-    matches!(name, "sessions_find" | "session_start" | "session_send" | "session_read" | "session_close" | "switch_root" | "route_skip")
+    matches!(name, "sessions_find" | "session_start" | "session_send" | "session_read" | "session_close" | "session_hold" | "switch_root" | "route_skip")
 }
 
 // ── tree geometry ────────────────────────────────────────────────────────────
@@ -308,6 +311,7 @@ async fn run_tool_inner(st: &AppState, caller: &str, name: &str, input: &Value) 
         "session_send" => send(st, caller, input),
         "session_read" => read(st, caller, input),
         "session_close" => close(st, caller, input),
+        "session_hold" => hold(st, caller, input),
         "switch_root" => switch_root(st, caller, input),
         "route_skip" => match crate::ledger::skip(st, caller, input["id"].as_str().unwrap_or_default(), input["reason"].as_str().unwrap_or_default()) {
             Ok(m) => ok(m),
@@ -571,7 +575,7 @@ pub(crate) fn quotes_owner(door_messages: &[Value], message: &str, since: u64) -
 
 /// How recent an owner message must be for a sender's quote of it to count as his word (12-14,
 /// friction 6804: `since = 0` took a yes from any day).
-const OWNER_QUOTE_MS: u64 = 12 * 3_600_000;
+pub(crate) const OWNER_QUOTE_MS: u64 = 12 * 3_600_000;
 
 /// The sender's check of a quote against the owner's messages in the caller's record.
 fn quotes_recent_owner(door_messages: &[Value], message: &str) -> bool {
@@ -674,9 +678,10 @@ pub(crate) fn card_line(st: &AppState, id: &str, s: &Session, indent: usize) -> 
         None => who,
     };
     let ran = ran_off_home(&s.info).map(|r| format!(" — ran on {r}")).unwrap_or_default();
+    let held = crate::holds::on(&st.data_dir, id).map(|h| format!(" {}", h.message())).unwrap_or_default();
     let updated = s.info["time"]["updated"].as_u64().unwrap_or(0);
     format!(
-        "{}- \"{}\" [{}{on}, {}, {}] {}{}{ran} (id={id})",
+        "{}- \"{}\" [{}{on}, {}, {}] {}{}{ran}{held} (id={id})",
         "  ".repeat(indent),
         title_of(s),
         who,
@@ -1265,7 +1270,10 @@ pub(crate) fn relay_refusal(m: &str) -> String {
     let low = m.to_lowercase();
     match grant_phrase(&low).or_else(|| grant_label(&low)) {
         Some(p) => format!("{RELAY_REFUSED} (matched: \u{201c}{p}\u{201d})"),
-        None => RELAY_REFUSED.to_string(),
+        None => match crate::go_guard::interpretive_grant(&low) {
+            Some(p) => format!("{RELAY_REFUSED} (matched: \u{201c}{p}\u{201d}) — say the work to do in your own words (a status question or \"was not implemented\" orders nothing); words of his count as a go only when they themselves say yes / go / do it / build it, quoted"),
+            None => RELAY_REFUSED.to_string(),
+        },
     }
 }
 
@@ -1290,7 +1298,8 @@ pub(crate) fn relays_unquoted_approval(st: &AppState, caller: &str, m: &str) -> 
     if grants(&low) {
         return true;
     }
-    labels_a_grant(&low) && !st.sessions.lock().unwrap().get(caller).is_some_and(|s| quotes_recent_owner(&s.messages, m))
+    (labels_a_grant(&low) && !st.sessions.lock().unwrap().get(caller).is_some_and(|s| quotes_recent_owner(&s.messages, m)))
+        || crate::go_guard::unquoted_interpretive(st, caller, m)
 }
 
 /// A local send's check (eval 12-09 SF: "owner's mandate … no owner input needed" went to a lead): only
@@ -1298,14 +1307,17 @@ pub(crate) fn relays_unquoted_approval(st: &AppState, caller: &str, m: &str) -> 
 /// is a paraphrase, refusing on it stalled releases).
 pub(crate) fn labels_unquoted_approval(st: &AppState, caller: &str, m: &str) -> bool {
     let low = m.to_lowercase();
-    labels_a_grant(&low) && !st.sessions.lock().unwrap().get(caller).is_some_and(|s| quotes_recent_owner(&s.messages, m))
+    (labels_a_grant(&low) && !st.sessions.lock().unwrap().get(caller).is_some_and(|s| quotes_recent_owner(&s.messages, m)))
+        || crate::go_guard::unquoted_interpretive(st, caller, m)
 }
 
 /// The receiving root's check on another root's message: that root's brain checked the quote
 /// against its owner's messages; here only a quote's presence can be seen.
 pub(crate) fn relays_approval_from_peer(m: &str) -> bool {
     let low = m.to_lowercase();
-    grants(&low) || (labels_a_grant(&low) && !["\"", "“", "«"].iter().any(|q| m.contains(q)) && !m.lines().any(|l| l.trim_start().starts_with('>')))
+    grants(&low)
+        || (labels_a_grant(&low) && !["\"", "“", "«"].iter().any(|q| m.contains(q)) && !m.lines().any(|l| l.trim_start().starts_with('>')))
+        || crate::go_guard::unquoted_interpretive_from_peer(m)
 }
 
 /// 12-17 (#7560): a send to an archived lead un-archived only the lead; the sub-sessions closed with
@@ -1487,6 +1499,48 @@ pub(crate) fn read(st: &AppState, caller: &str, input: &Value) -> Out {
         out.push_str(&format!("sub-sessions:\n{}\n", kid_lines.join("\n")));
     }
     ok(out)
+}
+
+/// `session_hold` (12-17, friction "status read as a go"): the take-back that beats the queue. The
+/// hold is on record at once (`holds.rs`: the deploy path refuses a covered caller whatever the
+/// held session has read), and a HOLD note is queued like any send. `release` lifts it.
+fn hold(st: &AppState, caller: &str, input: &Value) -> Out {
+    let target = match target_of(st, caller, input) {
+        Ok(t) => t,
+        Err(o) => return o,
+    };
+    let (title, archived, by) = {
+        let sessions = st.sessions.lock().unwrap();
+        let by = sessions.get(caller).map(|s| if crate::is_main_title(&title_of(s)) { "MAIN".to_string() } else { title_of(s) }).unwrap_or_default();
+        (sessions.get(&target).map(title_of).unwrap_or_default(), sessions.get(&target).is_some_and(is_archived), by)
+    };
+    let at = crate::usage::short_time(now_ms());
+    let kids = descendants(&st.sessions.lock().unwrap(), &target).len();
+    let family = if kids > 0 { format!(" and its {kids} sub-session(s)") } else { String::new() };
+    if input["release"] == true {
+        match crate::holds::release(&st.data_dir, &target) {
+            Ok(true) => {}
+            Ok(false) => return err(format!("\"{title}\" has no hold")),
+            Err(e) => return err(format!("could not write holds.json: {e}")),
+        }
+        let note = format!("HOLD LIFTED by {by} at {at}: you may carry on with what you were doing.");
+        let sent = if archived { false } else { matches!(send(st, caller, &json!({ "id": target, "message": note })), Out { ok: true, .. }) };
+        return ok(format!("hold lifted on \"{title}\"{family} (id={target}); {}", if sent { "the note is queued" } else { "no note sent" }));
+    }
+    let reason = input["reason"].as_str().filter(|r| !r.trim().is_empty()).unwrap_or("the user did not order this");
+    let hold = crate::holds::Hold { id: target.clone(), by: by.clone(), at: now_ms(), reason: clip(reason, 300) };
+    if let Err(e) = crate::holds::add(&st.data_dir, hold) {
+        return err(format!("could not write holds.json: {e}"));
+    }
+    publish(st, "tree.updated", json!({ "sessionID": target, "held": true }));
+    let note = format!(
+        "HOLD from {by} at {at}: {reason}. The user did not order this. Do not merge, release or deploy — the brain refuses a deploy from you and your sub-sessions while this stands. Stop what you are doing for it, leave what exists as it is, and reply with what you stopped. A message that says HOLD LIFTED ends it."
+    );
+    let sent = if archived { false } else { matches!(send(st, caller, &json!({ "id": target, "message": note })), Out { ok: true, .. }) };
+    ok(format!(
+        "HELD \"{title}\"{family} (id={target}): its release/deploy is refused now, busy or not; {}. Tell the user what was held.",
+        if sent { "the HOLD note is queued" } else { "no note was sent (it is closed)" }
+    ))
 }
 
 fn close(st: &AppState, caller: &str, input: &Value) -> Out {
@@ -3401,6 +3455,10 @@ mod cap_leads_tests;
 mod alert_cards_tests;
 
 #[cfg(test)]
+#[path = "status_not_go_tests.rs"]
+mod status_not_go_tests;
+
+#[cfg(test)]
 pub(crate) mod tests {
     use super::*;
 
@@ -4221,7 +4279,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn owner_msg(text: &str, at: u64) -> Value {
+    pub(super) fn owner_msg(text: &str, at: u64) -> Value {
         let mut m = crate::make_message("main", "user", vec![text_part(text)]);
         m["info"]["time"]["created"] = json!(at);
         m["info"]["meta"] = json!({ "key": "k_owner" });

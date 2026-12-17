@@ -8,6 +8,8 @@
 #                                   It BUILDS: cargo for brain and trunk, the app too unless the build's stamp
 #                                   (.next/APP_INPUT = branch/ tree hash) is this tree's. The release carries
 #                                   app_input= in BUILD and is removed if the packed app is not its commit's.
+#   hub-units.sh hold-check         exit 0 unless the coordinator HELD this session (release and deploy ask the
+#                                   same first: YGGDRASIL_SESSION_ID + GET /holds?session=)
 #   hub-units.sh verify-app <id>    does release <id>'s app come from the branch/ tree of its commit? (exit 0 = yes;
 #                                   a release cut before 12-15 has no stamp and answers no)
 #   hub-units.sh render             write the unit files into ~/.config/systemd/user (nothing started)
@@ -96,6 +98,21 @@ for r in ${HUB_RESOLVE:-}; do RESOLVE+=(--resolve "$r"); done          #   HUB_R
 
 die() { echo "hub-units: $*" >&2; exit 1; }
 
+# 12-17 (friction "status read as a go"): a session the coordinator HELD (`session_hold`, root/src/holds.rs)
+# may not build a release or deploy, whatever it has read yet — a HOLD note queues behind a busy turn, the
+# brain's record does not. The shell of every session carries YGGDRASIL_SESSION_ID; the brain says whether a
+# hold covers it (the session or any session above it). The owner's own shell has none: never held. A brain
+# that does not answer (down, or older than the route) holds nothing back: a recovery must still run.
+hold_check() {
+  local sid=${YGGDRASIL_SESSION_ID:-} out msg
+  [ -n "$sid" ] || return 0
+  out=$(curl -s -m 5 "$BRAIN/holds?session=$sid" 2>/dev/null) || { echo "hub-units: the brain did not answer the hold check — going on" >&2; return 0; }
+  msg=$(printf '%s' "$out" | python3 -c 'import json,sys
+d = json.load(sys.stdin)
+print(d.get("message") or "HELD" if d.get("held") else "")' 2>/dev/null) || msg=""
+  [ -z "$msg" ] || die "$msg — nothing was built or deployed. Only the owner's go lifts it (the coordinator: session_hold release)"
+}
+
 # What the app is built from, as one string: HEAD's branch/ tree (a content hash, not a date), plus a hash
 # of anything dirty in branch/ (changes, untracked files), plus the node and the build mode. The stamp
 # written beside a build (.next/APP_INPUT) and the one a release carries are this string.
@@ -167,6 +184,7 @@ verify_app() {
 
 release() {
   local b="$TREE/branch" id r
+  hold_check
   build_bins
   build_app
   id=$(date +%Y%m%d-%H%M)-$(git -C "$TREE" rev-parse --short=8 HEAD)
@@ -588,6 +606,7 @@ door_token_file() {
 
 deploy() {
   local id=${1:?release id} prev u brain=0 bad=0 only
+  hold_check
   shift
   only=" $* "
   [ -d "$HUB/releases/$id" ] || die "no release $id"
@@ -1098,6 +1117,7 @@ status() {
 
 case "${1:-status}" in
   release) release ;;
+  hold-check) hold_check ;;
   verify-app) shift; r=${1:?usage: hub-units.sh verify-app <release id or dir>}; [ -d "$r" ] || r=$HUB/releases/$r; verify_app "$r" ;;
   render) render ;;
   public-up) live_only public-up; public_up ;;
