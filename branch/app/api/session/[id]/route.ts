@@ -105,7 +105,7 @@ async function summary(s: BrainSession) {
     title: s.title || s.id,
     agent: s.agent || null,
     root,
-    // the step cap of this session's turns; null = none (the default)
+    // the step cap of this session's turns; null = the brain's default of 100
     steps: typeof s.steps === 'number' && s.steps > 0 ? s.steps : null,
     model,
     defaultModel: d ? await modelRef(d.providerID, d.modelID) : null,
@@ -232,7 +232,7 @@ export async function PATCH(req: Request, ctx: { params: Promise<{ id: string }>
       const n = body.steps === null ? null : Number(body.steps);
       if (n !== null && !(Number.isInteger(n) && n > 0 && n <= 100_000))
         return NextResponse.json(
-          { error: 'steps: a whole number, or null for no cap' },
+          { error: 'steps: a whole number from 1 to 100000, or null for the default of 100' },
           { status: 400 }
         );
       const no = await ocWrite(`/session/${sid}`, 'PATCH', { steps: n });
