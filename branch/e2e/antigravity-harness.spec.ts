@@ -26,6 +26,10 @@ async function replyShows(page: Page, re: RegExp, timeout = 180_000) {
   });
 }
 
+/** a picker row starts with this model id (and is not a longer id that begins with it) */
+const rowStart = (m: string) =>
+  new RegExp(`^\\s*${m.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![-\\w.])`);
+
 /** the run's error box (not Next's empty route announcer, also role=alert) */
 const failure = (page: Page) => page.locator('[role="alert"]', { hasText: 'reply failed' });
 
@@ -38,19 +42,18 @@ test('the agent editor offers Antigravity with Google’s current models; a sess
   let sid = '';
   try {
     // roles → + new role → name → create: the editor opens on a new role
+    // (settings v2: /agents forwards to /roots/<home>/roles, the editor is /roots/<home>/roles/<name>)
     await page.goto('/agents');
-    await page.getByRole('button', { name: 'new role' }).tap();
+    await page.getByTestId('new-role').tap();
     const field = page.getByLabel('new role name');
     await field.tap();
     await field.fill(name);
     await page.getByRole('button', { name: 'create', exact: true }).tap();
-    await page.waitForURL(new RegExp(`/agents/${name}`));
-    const runsOn = page.locator('.oz-blk', {
-      has: page.getByRole('heading', { name: 'runs on by default', exact: true }),
-    });
-    await expect(runsOn.getByRole('button', { name: /Gemini/ })).toHaveCount(0);
-    await runsOn.getByRole('button', { name: 'Antigravity', exact: true }).tap();
-    await expect(runsOn.getByRole('button', { name: 'Antigravity', exact: true })).toHaveAttribute(
+    await page.waitForURL(new RegExp(`/roles/${name}`));
+    await expect(page.getByTestId('harness-chip-root')).toBeVisible();
+    await expect(page.getByTestId('harness-chip-gemini')).toHaveCount(0);
+    await page.getByTestId('harness-chip-antigravity').tap();
+    await expect(page.getByTestId('harness-chip-antigravity')).toHaveAttribute(
       'aria-pressed',
       'true'
     );
@@ -60,32 +63,27 @@ test('the agent editor offers Antigravity with Google’s current models; a sess
     const offered = (build.models_by_harness.antigravity || []) as string[];
     const labels = (build.model_labels.antigravity || {}) as Record<string, string>;
     expect(build.models_by_harness.gemini, 'Gemini CLI is no longer a harness').toBeUndefined();
-    expect(offered.slice(0, 4)).toEqual([
-      'default',
-      'gemini-4-carbon',
-      'gemini-4-argon',
-      'gemini-4-hydrogen',
-    ]);
-    expect(offered).toContain('gemini-3.8-flash');
-    if (!SIGNED_OUT) expect(offered, 'merged with `agy models`').toContain('gemini-3.8-flash-low');
-    const pick = SIGNED_OUT ? 'gemini-3.8-flash' : 'gemini-3.8-flash-low';
-    const model = page.locator('.oz-blk', { has: page.getByRole('heading', { name: 'model' }) });
-    if (offered.length > 8) {
-      // a select: every model, each with its label
-      const select = model.getByLabel('model', { exact: true });
-      for (const m of offered) {
-        await expect(select.locator(`option[value="${m}"]`)).toHaveText(`${m} — ${labels[m]}`);
-      }
-      expect(labels['gemini-4-carbon']).toMatch(/^Gemini 4 Carbon — strongest/);
-      await select.selectOption(pick);
-    } else {
-      for (const m of offered)
-        await expect(model.getByRole('button', { name: m, exact: true })).toBeVisible();
-      await model.getByRole('button', { name: pick, exact: true }).tap();
+    // the catalog moves with Google's releases (gemini-4-neon-* now): derive, never name
+    expect(offered[0], "agy's own pick comes first").toBe('default');
+    expect(offered.length, 'Google’s current models follow it').toBeGreaterThan(1);
+    const pick = offered[1];
+    const model = page.getByTestId('block-model');
+    // the searchable picker lists every model, each with its label
+    await page.getByTestId('model-pick').tap();
+    const list = model.getByTestId('picker-list');
+    for (const m of offered) {
+      const rowFor = list.locator('li:has(button)').filter({ hasText: rowStart(m) });
+      await expect(rowFor).toHaveCount(1);
+      if (labels[m]) await expect(rowFor).toContainText(labels[m]);
     }
+    await list
+      .locator('li:has(button)')
+      .filter({ hasText: rowStart(pick) })
+      .getByRole('button')
+      .tap();
     await expect(model.locator('p.note')).toContainText(labels[pick]);
-    await page.getByRole('button', { name: 'create role' }).tap();
-    await expect(page.getByText('saved')).toBeVisible({ timeout: 20_000 });
+    await page.getByTestId('role-save').tap(); // "create role"
+    await expect(page.getByTestId('role-saved')).toBeVisible({ timeout: 20_000 });
     const made = await (await request.get(`${OC}/agent/${name}`)).json();
     expect(made.harness).toBe('antigravity');
     expect(made.model).toBe(pick);
@@ -93,11 +91,8 @@ test('the agent editor offers Antigravity with Google’s current models; a sess
     // the roles list says where it runs by default
     await page.goto('/agents');
     await expect(
-      page
-        .getByTestId('agent-row')
-        .filter({ hasText: name })
-        .getByText('Antigravity', { exact: true })
-    ).toBeVisible();
+      page.getByTestId('role-row').filter({ hasText: name }).getByTestId('role-line')
+    ).toContainText('Antigravity');
 
     // a session on it: the turn runs the real agy
     const s = await (

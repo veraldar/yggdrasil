@@ -7,6 +7,7 @@ import { use, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { LineIcon } from '@/components/line-icon';
+import { SharedPrompt } from '@/components/shared-prompt';
 import { SvHead } from '@/components/sv';
 import { byRole, roleTag } from '@/lib/agents';
 import { harnessLabel, roleWarning } from '@/lib/harnesses';
@@ -201,6 +202,7 @@ function Roles({ rootId }: { rootId: string }) {
               </div>
             )}
           </section>
+          {b.isHome && <SharedPrompt />}
           <p className="sv-foot px-1" data-testid="defaults-note">
             {defs
               ? 'defaults = my defaults: kept at home, copied to every root · roles and prompts only, never a key'

@@ -5,6 +5,8 @@ import { gotoHome } from './home';
  *  against a root-coord brain on a real upstream: E2E_OC_URL = that brain, PW_BASE_URL = this
  *  build served against it (the scratch pair :4191 / :8191). */
 const OC = process.env.E2E_OC_URL || 'http://127.0.0.1:4191';
+/** settings v2: the roles page is /roots/<home>/roles (the old /agents forwards there) */
+const ROLES_URL = /\/roots\/[^/]+\/roles$/;
 test.use({ ...devices['Pixel 7'] });
 
 type Info = { id: string; title: string; agent?: string; parentID?: string };
@@ -249,7 +251,7 @@ test('full log on MAIN: internal turns + tool calls behind the header key', asyn
   await expect(started).toHaveCount(0);
 });
 
-test('roles: from MAIN settings — no claude/agy roles, the engines, make tester, a session takes it and moves engine (what changes first), delete', async ({
+test('roles: from MAIN settings — no claude/agy roles, the harnesses, make tester, a session takes it and moves engine (what changes first), delete', async ({
   page,
   request,
 }) => {
@@ -270,35 +272,39 @@ test('roles: from MAIN settings — no claude/agy roles, the engines, make teste
     await page.goto(`/session/main?id=${main.id}`);
     await page.getByRole('link', { name: 'session settings' }).tap();
     await page.getByRole('link', { name: 'roles ›' }).tap();
-    await page.waitForURL(/\/agents$/);
-    // claude and agy are engines now, not roles — and engines live in /settings, not /agents
-    await expect(page.getByTestId('agent-row').first()).toBeVisible();
+    await page.waitForURL(ROLES_URL);
+    // claude and agy are harnesses now, not roles — and the harnesses are their own pages, not a roles block
+    await expect(page.getByTestId('role-row').first()).toBeVisible();
     await expect(page.getByTestId('engines-block')).toHaveCount(0);
-    await expect(page.locator('[data-testid="agent-row"][href="/agents/claude"]')).toHaveCount(0);
-    await expect(page.locator('[data-testid="agent-row"][href="/agents/agy"]')).toHaveCount(0);
-    // the engines block lives on /settings: Claude Code's own models, each with what it is for
+    await expect(page.locator('[data-testid="role-row"][data-role="claude"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="role-row"][data-role="agy"]')).toHaveCount(0);
+    // the harness page (settings → harnesses › → Claude Code): its own models to pick a default from
     await page.goto('/settings');
-    const cc = page.locator('[data-testid="engine-row"][data-engine="claude"]');
-    await cc.getByRole('button', { name: /Claude Code/ }).tap();
-    await expect(cc.getByRole('button', { name: 'haiku', exact: true })).toBeVisible();
-    await expect(cc.getByText(/strong/).first()).toBeVisible();
-    await cc.getByRole('button', { name: /Claude Code/ }).tap(); // closed, nothing saved
+    await page.getByTestId('harnesses-link').tap();
+    await page.getByTestId('harness-claude').tap();
+    await page.getByTestId('harness-model').tap(); // opened, nothing saved
+    await expect(page.getByTestId('harness-model-haiku')).toBeVisible();
+    await page.goto('/settings');
     await page.getByTestId('agents-link').tap();
-    await page.waitForURL(/\/agents$/);
+    await page.waitForURL(ROLES_URL);
     // a new root role: read + bash only, glm-5.3-flash
-    await page.getByRole('button', { name: 'new role' }).tap();
+    await page.getByTestId('new-role').tap();
     await page.getByLabel('new role name').fill(NAME);
     await page.getByRole('button', { name: 'create', exact: true }).tap();
-    await page.waitForURL(new RegExp(`/agents/${NAME}`));
+    await page.waitForURL(new RegExp(`/roles/${NAME}`));
+    // a new root role starts on the served model: glm-5.3-flash
+    await expect(page.getByTestId('model-pick')).toContainText('glm-5.3-flash');
+    // description and tools sit in the folded "more" block
+    await page.getByTestId('block-more').locator('summary').tap();
     await page.getByLabel('description').fill('e2e: reads and runs, nothing else');
-    await page.getByRole('button', { name: 'glm-5.3-flash', exact: true }).tap();
-    await expect(page.getByRole('button', { name: 'read', exact: true })).toHaveAttribute(
+    const more = page.getByTestId('block-more');
+    await expect(more.getByRole('button', { name: 'read', exact: true })).toHaveAttribute(
       'aria-pressed',
       'true'
     );
-    await page.getByRole('button', { name: 'bash', exact: true }).tap();
-    await page.getByRole('button', { name: 'create role' }).tap();
-    await expect(page.getByText('saved', { exact: true })).toBeVisible();
+    await more.getByRole('button', { name: 'bash', exact: true }).tap();
+    await page.getByTestId('role-save').tap(); // "create role"
+    await expect(page.getByTestId('role-saved')).toBeVisible();
     const made = await (await request.get(`${OC}/agent/${NAME}`)).json();
     expect(
       Object.entries(made.tools)
@@ -307,8 +313,8 @@ test('roles: from MAIN settings — no claude/agy roles, the engines, make teste
         .sort()
     ).toEqual(['bash', 'read']);
     expect(made.model).toBe('glm-5.3-flash');
-    await page.getByRole('button', { name: 'back' }).tap();
-    await expect(page.getByTestId('agent-row').filter({ hasText: NAME })).toBeVisible();
+    await page.getByRole('link', { name: 'roles', exact: true }).tap();
+    await expect(page.getByTestId('role-row').filter({ hasText: NAME })).toBeVisible();
 
     // a throwaway session: on glm-5.2 first, then it takes tester — what changes comes first
     await page.goto(`/session/${s.title}?id=${s.id}`);
@@ -316,7 +322,7 @@ test('roles: from MAIN settings — no claude/agy roles, the engines, make teste
     await page.waitForURL(/\/settings$/);
     const modelPick = page.locator('.oz-pick');
     await modelPick.tap();
-    await page.getByRole('button', { name: 'yggdrasil/glm-5.2', exact: true }).tap();
+    await page.getByRole('button', { name: /^yggdrasil\/glm-5\.2( ·|$)/ }).tap();
     await expect(modelPick).toContainText('glm-5.2');
     const roleBlk = page.locator('.oz-blk', {
       has: page.getByRole('heading', { name: 'role', exact: true }),
@@ -338,7 +344,7 @@ test('roles: from MAIN settings — no claude/agy roles, the engines, make teste
     await expect(modelPick).toContainText('glm-5.3-flash');
     // the model stays the user's to change
     await modelPick.tap();
-    await page.getByRole('button', { name: 'yggdrasil/glm-5.3', exact: true }).tap();
+    await page.getByRole('button', { name: /^yggdrasil\/glm-5\.3( ·|$)/ }).tap();
     await expect(modelPick).toContainText('yggdrasil/glm-5.3');
     await expect
       .poll(async () => (await brainSession()).model?.id)
@@ -358,9 +364,9 @@ test('roles: from MAIN settings — no claude/agy roles, the engines, make teste
     expect((await brainSession()).agent).toBe(NAME);
     // on Claude Code the session picks from Claude's models, not the root's
     await modelPick.tap();
-    await expect(page.getByRole('button', { name: /claude\/haiku/ })).toBeVisible();
+    await expect(page.getByRole('button', { name: /claude\/haiku/ }).first()).toBeVisible(); // + its think levels
     await expect(page.getByRole('button', { name: /yggdrasil\// })).toHaveCount(0);
-    await page.getByRole('button', { name: /claude\/sonnet/ }).tap();
+    await page.getByRole('button', { name: /^claude\/sonnet( ·|$)/ }).tap();
     await expect
       .poll(async () => (await brainSession()).model)
       .toEqual({ id: 'sonnet', providerID: 'claude' });
@@ -372,34 +378,46 @@ test('roles: from MAIN settings — no claude/agy roles, the engines, make teste
     const ocList: string[] = (await (await request.get(`${OC}/agent/build`)).json())
       .models_by_harness.opencode;
     await page.goto('/agents');
-    await page.getByRole('button', { name: 'new role' }).tap();
+    await page.getByTestId('new-role').tap();
     await page.getByLabel('new role name').fill(OC_NAME);
     await page.getByRole('button', { name: 'create', exact: true }).tap();
-    await page.waitForURL(new RegExp(`/agents/${OC_NAME}`));
-    await page.getByRole('button', { name: 'opencode', exact: true }).tap();
+    await page.waitForURL(new RegExp(`/roles/${OC_NAME}`));
+    // Claude Code's own models, each with what it is for (the picker's sub-line)
+    await page.getByTestId('harness-chip-claude').tap();
+    await page.getByTestId('model-pick').tap();
+    const claudeRows = page.getByTestId('picker-list').locator('li:has(button)');
+    await expect(claudeRows.filter({ hasText: /^\s*haiku(?![-\w])/ })).toContainText(/fast/);
+    await expect(claudeRows.filter({ hasText: /strong/ }).first()).toBeVisible();
+    await page.getByTestId('harness-chip-opencode').tap();
     const pick = ocList[Math.min(3, ocList.length - 1)];
-    if (ocList.length > 8) {
-      expect(await page.locator('select[aria-label="model"] optgroup').count()).toBeGreaterThan(1);
-      await page.getByLabel('model').selectOption(pick);
-    } else {
-      await page.getByRole('button', { name: pick, exact: true }).tap();
-    }
-    await page.getByRole('button', { name: 'create role' }).tap();
-    await expect(page.getByText('saved', { exact: true })).toBeVisible();
+    // the picker stays open across the harness switch
+    if (!(await page.getByLabel('filter models').isVisible()))
+      await page.getByTestId('model-pick').tap();
+    await page.getByLabel('filter models').fill(pick);
+    await page
+      .getByTestId('picker-list')
+      .locator('li:has(button)')
+      .filter({
+        hasText: new RegExp(`^\\s*${pick.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}(?![-\\w.])`),
+      })
+      .getByRole('button')
+      .tap();
+    await page.getByTestId('role-save').tap(); // "create role"
+    await expect(page.getByTestId('role-saved')).toBeVisible();
     const oc = await (await request.get(`${OC}/agent/${OC_NAME}`)).json();
     expect([oc.harness, oc.model]).toEqual(['opencode', pick === 'default' ? null : pick]);
-    await page.getByRole('button', { name: 'delete role' }).tap();
-    await page.getByRole('button', { name: 'tap again to delete' }).tap();
-    await page.waitForURL(/\/agents$/);
+    await page.getByTestId('role-delete').tap();
+    await page.getByTestId('role-delete').tap(); // "tap again to delete"
+    await page.waitForURL(ROLES_URL);
     await page.goto(`/session/${s.title}/settings?id=${s.id}`);
 
     // delete tester: two taps, back on the list without it
     await page.goto(`/agents/${NAME}`);
-    await page.getByRole('button', { name: 'delete role' }).tap();
-    await page.getByRole('button', { name: 'tap again to delete' }).tap();
-    await page.waitForURL(/\/agents$/);
-    await expect(page.getByTestId('agent-row').first()).toBeVisible();
-    await expect(page.getByTestId('agent-row').filter({ hasText: NAME })).toHaveCount(0);
+    await page.getByTestId('role-delete').tap();
+    await page.getByTestId('role-delete').tap(); // "tap again to delete"
+    await page.waitForURL(ROLES_URL);
+    await expect(page.getByTestId('role-row').first()).toBeVisible();
+    await expect(page.getByTestId('role-row').filter({ hasText: NAME })).toHaveCount(0);
     expect((await request.get(`${OC}/agent/${NAME}`)).status()).toBe(404);
   } finally {
     await request.delete(`/api/session/${s.id}`).catch(() => {});
@@ -428,20 +446,20 @@ test('roles: one shared prompt, stored once — edit it on the roles page, every
     await page.goto(`/session/main?id=${main.id}`);
     await page.getByRole('link', { name: 'session settings' }).tap();
     await page.getByRole('link', { name: 'roles ›' }).tap();
-    await page.waitForURL(/\/agents$/);
+    await page.waitForURL(ROLES_URL);
     const shared = page.getByLabel('shared prompt');
     await expect(shared).toHaveValue(
       /Re-interpret the user's intent before you do what you are asked/
     );
     // edit it here, once
     await shared.fill(`${original}\n\n${marker}`);
-    await page.getByRole('button', { name: 'save', exact: true }).tap();
+    await page.getByTestId('shared-prompt-save').tap();
     await expect(page.getByText(/saved — every role reads it/)).toBeVisible();
     // build: one prompt of its own, no per-model choice; the shared text arrives once
-    await page.locator('[data-testid="agent-row"][data-role="build"]').tap();
-    await page.waitForURL(/\/agents\/build$/);
+    await page.locator('[data-testid="role-row"][data-role="build"]').tap();
+    await page.waitForURL(/\/roles\/build$/);
     await expect(page.getByRole('group', { name: 'model tier' })).toHaveCount(0);
-    await expect(page.getByLabel('system prompt')).not.toHaveValue(/Re-interpret/);
+    await expect(page.getByLabel('extra instructions')).not.toHaveValue(/Re-interpret/);
     await page.getByText(/everything the model reads/).tap();
     const full = page.getByTestId('system-full');
     await expect(full).toContainText(marker);
