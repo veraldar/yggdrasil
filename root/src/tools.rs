@@ -81,8 +81,14 @@ pub fn schemas() -> Value {
 
 /// Executes one call. Errors become `ok: false` results (fed back to the model, never fatal).
 pub async fn run(env: &ToolEnv, name: &str, input: &Value) -> ToolResult {
+    run_in_session(env, name, input, None).await
+}
+
+/// The same for a call made by session `session`: its shell carries the session's id
+/// (`holds::SESSION_ENV`), which the deploy path's hold check reads.
+pub async fn run_in_session(env: &ToolEnv, name: &str, input: &Value, session: Option<&str>) -> ToolResult {
     let res = match name {
-        "bash" => bash(env, input).await,
+        "bash" => bash(env, input, session).await,
         "read" => read(env, input).await,
         "write" => write(env, input).await,
         "edit" => edit(env, input).await,
@@ -230,7 +236,7 @@ impl Drop for GroupKill {
     }
 }
 
-async fn bash(env: &ToolEnv, input: &Value) -> Result<(String, Value), String> {
+async fn bash(env: &ToolEnv, input: &Value, session: Option<&str>) -> Result<(String, Value), String> {
     let command = str_arg(input, "command")?;
     let timeout = input["timeout"]
         .as_u64()
@@ -250,6 +256,9 @@ async fn bash(env: &ToolEnv, input: &Value) -> Result<(String, Value), String> {
         if k.starts_with("YGG_") {
             cmd.env_remove(k);
         }
+    }
+    if let Some(s) = session {
+        cmd.env(crate::holds::SESSION_ENV, s);
     }
     let child = cmd.spawn().map_err(|e| format!("spawn bash: {e}"))?;
     let mut guard = GroupKill(child.id());

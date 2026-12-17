@@ -680,6 +680,7 @@ pub async fn run<W: Future<Output = ()>>(
     prompt: &str,
     system: Option<&str>,
     attach: Attach,
+    session: &str,
     wrap_up: impl FnMut() -> W,
     on: impl FnMut(&Ev),
 ) -> Result<Outcome, String> {
@@ -691,6 +692,8 @@ pub async fn run<W: Future<Output = ()>>(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     strip_brain_env(&mut cmd);
+    // the session's own id, for the deploy path's hold check (holds.rs; not a `YGG_` name)
+    cmd.env(crate::holds::SESSION_ENV, session);
     // opencode keeps its conversations under XDG_DATA_HOME: a brain whose own XDG folders are
     // elsewhere (the preview's sandbox) shares the owner's (YGG_OPENCODE_XDG_DATA / _CONFIG), so
     // the terminal's opencode and this one see the same conversations, both ways
@@ -1340,7 +1343,7 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"CONTINUED
         // SAFETY: serialized by TEST_PATH_LOCK
         unsafe { std::env::set_var("PATH", path) };
         let mut seen = Vec::new();
-        let out = run(Kind::Antigravity, Some("gemini-3.8-flash-low"), None, &dir, "check missing.txt", Some("be terse"), Attach::default(), std::future::pending::<()>, |e| seen.push(e.clone())).await.unwrap();
+        let out = run(Kind::Antigravity, Some("gemini-3.8-flash-low"), None, &dir, "check missing.txt", Some("be terse"), Attach::default(), "ses_test", std::future::pending::<()>, |e| seen.push(e.clone())).await.unwrap();
         assert_eq!(
             out.text,
             "I will check for the file in this directory.\n\nThe file [missing.txt](file:///home/user/.cache/tmp/agy-try/tooldir/missing.txt) could not be read because it does not exist."
@@ -1353,7 +1356,7 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"CONTINUED
         assert!(argv.contains("--model gemini-3.8-flash-low") && !argv.contains("check missing"), "{argv}");
 
         put(format!("#!/bin/sh\ncat >/dev/null\ncat '{}'\ncat '{}' >&2\nexit 1\n", fx.join("signed-out.stream.jsonl").display(), fx.join("signed-out.stderr.txt").display()));
-        let err = run(Kind::Antigravity, None, Some("c1"), &dir, "hi", None, Attach::default(), std::future::pending::<()>, |_| {}).await.err();
+        let err = run(Kind::Antigravity, None, Some("c1"), &dir, "hi", None, Attach::default(), "ses_test", std::future::pending::<()>, |_| {}).await.err();
         assert_eq!(err.as_deref(), Some(ANTIGRAVITY_SIGNED_OUT));
         unsafe { std::env::set_var("PATH", orig_path) };
         let _ = std::fs::remove_dir_all(&dir);
@@ -1383,7 +1386,7 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"CONTINUED
             std::env::set_var("YGG_ENV_PROBE_API_KEY", "sk-probe-secret");
             std::env::set_var("ENV_PROBE_PLAIN", "kept");
         }
-        let out = run(Kind::Claude, None, None, &dir, "hi", None, Attach::default(), std::future::pending::<()>, |_| {}).await;
+        let out = run(Kind::Claude, None, None, &dir, "hi", None, Attach::default(), "ses_test", std::future::pending::<()>, |_| {}).await;
         unsafe {
             std::env::set_var("PATH", orig_path);
             for k in ["YGG_ENV_PROBE_DATA_DIR", "YGG_ENV_PROBE_API_KEY", "ENV_PROBE_PLAIN"] {
@@ -1394,6 +1397,7 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"CONTINUED
         let env = std::fs::read_to_string(dir.join("env")).unwrap();
         let leaked: Vec<&str> = env.lines().filter(|l| l.starts_with("YGG_")).map(|l| l.split('=').next().unwrap_or(l)).collect();
         assert!(leaked.is_empty(), "the brain's settings reached the harness: {leaked:?}");
+        assert!(env.lines().any(|l| l == "YGGDRASIL_SESSION_ID=ses_test"), "the shell knows its session (the deploy path's hold check): {env}");
         assert!(env.lines().any(|l| l == "ENV_PROBE_PLAIN=kept") && env.lines().any(|l| l.starts_with("PATH=")), "the rest goes through: {env}");
         let _ = std::fs::remove_dir_all(&dir);
     }
