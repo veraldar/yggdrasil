@@ -2675,7 +2675,7 @@ async fn patch_session(State(st): State<AppState>, Path(id): Path<String>, Json(
         if let Some(t) = body["title"].as_str() {
             s.info["title"] = json!(t);
         }
-        // the step cap of this session's turns: a number, or null / 0 = no cap
+        // the step cap of this session's turns: a number, or null / 0 = the default (YGG_MAX_STEPS, 100)
         if let Some(v) = body.get("steps") {
             match v.as_u64().filter(|n| *n > 0) {
                 Some(n) => s.info["steps"] = json!(n.min(100_000)),
