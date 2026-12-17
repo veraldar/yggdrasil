@@ -210,3 +210,93 @@ test('a message with no markers keeps the pictures at the end (old display)', as
   await expect(mine.getByTestId('msg-inline-img')).toHaveCount(0);
   await expect(mine.locator('img')).toHaveCount(1); // at the end, as before
 });
+
+/** Owner 12-17: the marker must show for every way a picture reaches the composer — the paper
+ *  clip, the keyboard's clipboard chip (a `beforeinput` that carries files), a drop — not only
+ *  the long-press paste. One chip + one marker at the caret each, numbered in order. */
+test('every insert route leaves [image N] at the caret and a chip', async ({ page }) => {
+  const uploads: string[] = [];
+  await page.context().route('**/api/**', (r) => r.fulfill(json({})));
+  await page.context().route('**/api/file/upload', (r) => {
+    const i = uploads.length;
+    uploads.push('x');
+    return r.fulfill(
+      json({
+        upload: `u${i}`,
+        file: { hash: HASHES[i % 3], name: `shot${i}.jpg`, mime: 'image/jpeg', size: 1 },
+      })
+    );
+  });
+  await page.context().route(/\/api\/file\/[a-f0-9]{64}/, (r) =>
+    r.fulfill({ contentType: 'image/png', body: COLOURS[0] })
+  );
+  await page.context().route('**/api/session/*/messages*', (r) =>
+    r.fulfill({
+      headers: { 'X-Run-State': 'none|0|', 'X-Run-Live': '0' },
+      contentType: 'application/json',
+      body: '[]',
+    })
+  );
+  await page
+    .context()
+    .route('**/api/session/worker', (r) => r.fulfill(json({ id: 'ses_w', title: 'worker' })));
+  await page.goto('/session/worker?id=ses_w');
+
+  const box = page.getByLabel('message');
+  const caretAt = (n: number) =>
+    box.evaluate((el, at) => {
+      const ta = el as HTMLTextAreaElement;
+      ta.focus();
+      ta.setSelectionRange(at, at);
+    }, n);
+  await box.fill('one two three four');
+
+  // 1. the paper clip (the hidden file input), caret after "one"
+  await caretAt(3);
+  await page.locator('input[type="file"]').setInputFiles({
+    name: 'clip.png',
+    mimeType: 'image/png',
+    buffer: COLOURS[0],
+  });
+  await expect(box).toHaveValue('one [image 1] two three four');
+  await expect(page.getByTestId('attachment')).toHaveCount(1);
+
+  // 2. the keyboard's clipboard chip: a cancelable beforeinput whose dataTransfer holds the file
+  await caretAt('one [image 1] two'.length);
+  await box.evaluate((el, b64) => {
+    const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    const dt = new DataTransfer();
+    dt.items.add(new File([bytes], 'kb.png', { type: 'image/png' }));
+    el.dispatchEvent(
+      new InputEvent('beforeinput', {
+        inputType: 'insertFromPaste',
+        dataTransfer: dt,
+        bubbles: true,
+        cancelable: true,
+      })
+    );
+  }, COLOURS[1].toString('base64'));
+  await expect(box).toHaveValue('one [image 1] two [image 2] three four');
+  await expect(page.getByTestId('attachment')).toHaveCount(2);
+
+  // 3. a drop on the composer, caret at the end
+  await caretAt('one [image 1] two [image 2] three four'.length);
+  await box.evaluate((el, b64) => {
+    const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    const dt = new DataTransfer();
+    dt.items.add(new File([bytes], 'drop.png', { type: 'image/png' }));
+    el.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }));
+  }, COLOURS[2].toString('base64'));
+  await expect(box).toHaveValue('one [image 1] two [image 2] three four [image 3]');
+  await expect(page.getByTestId('attachment')).toHaveCount(3);
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/paste-marker-all-routes.png` });
+
+  // 4. a non-image file leaves no marker
+  await page.locator('input[type="file"]').setInputFiles({
+    name: 'notes.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('hi'),
+  });
+  await expect(page.getByTestId('attachment')).toHaveCount(4);
+  await expect(box).toHaveValue('one [image 1] two [image 2] three four [image 3]');
+});
