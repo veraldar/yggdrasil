@@ -1367,12 +1367,15 @@ async def entrypoint(ctx: JobContext) -> None:
     def _turn_is_open() -> bool:
         """The owner's turn is open: words said since the last "over" (buffered), or speaking now,
         or a word-candidate for a switch, or a segment of theirs still in recognition."""
-        return (
-            bool(turn_text.strip())
-            or bool(mode_state.get("user_speaking"))
-            or pending is not None
-            or time.monotonic() < owner_pending["until"]
-        )
+        try:
+            return (
+                bool(turn_text.strip())
+                or bool(mode_state.get("user_speaking"))
+                or pending is not None
+                or time.monotonic() < owner_pending["until"]
+            )
+        except NameError:  # an RPC before the keyword buffer below is set up: nothing is open yet
+            return False
 
     def _sync_turn_state() -> None:
         """Duplex 12-17 (R7): tell the phone each time the turn opens or closes — it plays a held

@@ -2560,6 +2560,16 @@ export default function SessionView({
     return () => clearInterval(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [speech.held, speech.phase, turnOpen]);
+  // leaving hands-free (the red ■, "over and out") ends the duplex: a reply still held is dropped
+  // (it is in the transcript, the listen chip plays it), a pause under his words is forgotten
+  useEffect(() => {
+    if (mode === 'free') return;
+    talkPausedRef.current = false;
+    if (getSpeech().held) {
+      diagEvent('voice', 'left hands-free — the held reply is dropped');
+      stopSpeech();
+    }
+  }, [mode]);
   // the "wants to speak" card's clock
   const [wantSecs, setWantSecs] = useState(0);
   useEffect(() => {
