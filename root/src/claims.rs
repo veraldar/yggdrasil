@@ -132,12 +132,67 @@ fn arrow_line_claim(line: &str) -> bool {
     (0..w.len()).any(|i| ARROW_LINE_WORDS.contains(&at(&w, i)) || ARROW_LINE_PHRASES.iter().any(|p| phrase_at(&w, i, p)))
 }
 
+/// Words before a passive claim that make it no claim ("not yet routed", "once it is routed").
+const PASSIVE_HEDGES: &[&str] = &[
+    "not", "never", "isn't", "aren't", "won't", "nothing", "no", "yet", "until", "once", "before", "if", "when", "after", "whether", "unless", "ask", "should", "will", "would", "can",
+];
+
+/// Passive and third-person hand-off claims (eval 12-17: #7346 "they're queued for fixing" with no
+/// start behind it went out unmarked; 12-14 "a short pitch deck … is being written for you"). The
+/// strong forms are measured on MAIN's whole record (3770 replies): 2 hits without a start, both
+/// real claims. The weak form ("is being written / fixed / drafted") is also said of work a session
+/// really does, so it counts only while the route ledger has something open (`weak`).
+fn passive_in_words(w: &[String], weak: bool) -> Option<usize> {
+    for i in 0..w.len() {
+        if w[i.saturating_sub(4)..i].iter().any(|x| PASSIVE_HEDGES.contains(&x.as_str())) {
+            continue;
+        }
+        let x = at(w, i);
+        let be = |j: usize| matches!(at(w, j), "is" | "are" | "'re" | "'s" | "been" | "all" | "they're" | "it's" | "that's" | "now") || at(w, j).ends_with("'re");
+        // "queued for fixing" / "queued for a fix"
+        if x == "queued" && at(w, i + 1) == "for" && (matches!(at(w, i + 2), "fixing" | "repair" | "repairing") || (matches!(at(w, i + 2), "a" | "the") && at(w, i + 3) == "fix")) {
+            return Some(i);
+        }
+        // "is routed", "are dispatched", "has been forwarded", "all routed"
+        if matches!(x, "routed" | "dispatched" | "forwarded") && i > 0 && be(i - 1) {
+            return Some(i);
+        }
+        // "has been sent to a fix session", "been handed on"
+        if x == "been" && matches!(at(w, i + 1), "sent" | "handed" | "passed") && matches!(at(w, i + 2), "to" | "on") {
+            return Some(i);
+        }
+        // "are being routed / dispatched / handed"
+        if x == "being" && matches!(at(w, i + 1), "routed" | "dispatched" | "handed" | "forwarded") {
+            return Some(i);
+        }
+        // weak: "is being written", "are being fixed"
+        if weak && x == "being" && matches!(at(w, i + 1), "written" | "fixed" | "drafted") && (i >= 1 && (be(i - 1) || matches!(at(w, i - 1), "still" | "already" | "currently"))) {
+            return Some(i);
+        }
+    }
+    None
+}
+
 /// A reply that says work was handed off (sent, started, dispatched, forwarded…). Returns the
 /// line that says it (for the log and the retry), `None` when the reply claims no hand-off.
 pub fn dispatch_claim(text: &str) -> Option<String> {
+    dispatch_claim_with(text, false)
+}
+
+/// `dispatch_claim`; `weak` also reads "is being written / fixed" as a claim (while the route
+/// ledger has open items — see `passive_in_words`).
+pub fn dispatch_claim_with(text: &str, weak: bool) -> Option<String> {
     for line in text.lines() {
         if arrow_line_claim(line) || claim_in_words(&words(line)).is_some() {
             return Some(line.trim().chars().take(160).collect());
+        }
+        let w = words(line);
+        if let Some(i) = passive_in_words(&w, weak) {
+            // a long line: the stretch around the claim, not its first words
+            let low = line.to_lowercase().replace('’', "'");
+            let pos = low.find(at(&w, i)).map(|b| low[..b].chars().count()).unwrap_or(0);
+            let from = pos.saturating_sub(100);
+            return Some(line.chars().skip(from).take(160).collect::<String>().trim().to_string());
         }
     }
     None

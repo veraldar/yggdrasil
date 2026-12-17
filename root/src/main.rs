@@ -84,6 +84,10 @@ mod ext;
 mod files;
 mod gate;
 mod harness;
+mod ledger;
+#[cfg(test)]
+#[path = "ledger_tests.rs"]
+mod ledger_tests;
 mod peers;
 mod profiles;
 // the provider layer's whole API (provider.rs): its stream-error classification and opencode
@@ -3837,7 +3841,8 @@ fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
     // message at creation (rendered as `[inbox since your last turn]` — cache law)
     // (a message another root's session sent is not the owner's turn: the inbox waits for theirs)
     if prof.name == "coordinator" && !auto_turn && !internal && !from_peer && !from_script {
-        let lines = tree::owner_inbox_lines(st, id);
+        let (lines, taken) = tree::owner_inbox_take(st, id);
+        ledger::carried(st, id, &taken, user_msg["info"]["id"].as_str().unwrap_or_default());
         if !lines.is_empty() {
             user_msg["info"]["meta"]["inbox_lines"] = json!(lines);
             // the owner's words come last under their own line (eval 12-09 SE): reports that landed
@@ -3911,6 +3916,12 @@ fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
         if matches!(&result, Err(e) if e == tree::DROPPED) {
             drop_queued_turn(&st, &id, &turn_id);
             return; // closed on purpose: nobody is told about a turn that never ran
+        }
+        // eval 12-17: a trunk alert this turn carried is answered when the reply is not (quiet)
+        if let Ok(m) = &result {
+            if prof_is_door(&st, &id) {
+                ledger::turn_ended(&st, &id, &turn_id, &message_text(m));
+            }
         }
         // root-coord: a session under a manager reports into its inbox (digest + card + wake);
         // a plain async origin outside the tree keeps the 11-12 completion turn
@@ -6415,7 +6426,7 @@ async fn agent_loop(
         // root-coord: a door answering an outcome wake with (quiet) is retried ONCE — the user is
         // waiting for that result (11-13: a MAIN whose history held a run of quiet replies kept
         // drifting into it even when the wake no longer offered it)
-        if calls.is_empty() && !quiet_nudged && is_quiet(&run.text) && (last_user_has(&convo, tree::OUTCOME_ASK) || last_user_has(&convo, tree::LINK_ASK)) {
+        if calls.is_empty() && !quiet_nudged && is_quiet(&run.text) && (last_user_has(&convo, tree::OUTCOME_ASK) || last_user_has(&convo, tree::LINK_ASK) || last_user_has(&convo, ledger::ROUTE_ASK)) {
             quiet_nudged = true;
             eprintln!("TREE quiet-on-outcome session={id} — retrying once");
             run.text.clear();
@@ -6447,7 +6458,7 @@ async fn agent_loop(
             run.text = owed.mark(&run.text);
         }
         if calls.is_empty() && door && !is_quiet(&run.text) && !run.text.trim().is_empty() {
-            let claim = if sent_this_turn { None } else { claims::dispatch_claim(&run.text) };
+            let claim = if sent_this_turn { None } else { claims::dispatch_claim_with(&run.text, ledger::has_open_work(st, id)) };
             let missing = files::missing_artifact_links(st, Some(id), &run.text);
             // G2 (eval 12-09 SB): "done / live / works" about a session whose card has not said done
             let unreported = claims::done_claim(&run.text, &tree::open_sessions(st, id));
@@ -6646,6 +6657,15 @@ impl OwedStarts {
         }
         claims::mark_not_started(text, &self.open)
     }
+}
+
+/// Is this session the door (the coordinator profile)?
+fn prof_is_door(st: &AppState, id: &str) -> bool {
+    st.sessions.lock().unwrap().get(id).is_some_and(|s| profile_name_of(st, &s.info) == "coordinator")
+}
+
+fn parsed_input_for_ledger(arguments: &str) -> Value {
+    serde_json::from_str(arguments).unwrap_or(Value::Null)
 }
 
 /// The coordinator session is the one titled `[MAIN]` (same rule as watch-landings resolve_main).
@@ -6905,6 +6925,9 @@ async fn run_tool(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, run: &mut R
     // answer included (path rules cannot stop those)
     let mut res = res;
     res.output = secrets::scrub(&res.output);
+    if call.name == "librarian_remember" && res.ok && res.output.starts_with("kept under ") && prof_is_door(st, id) {
+        ledger::remembered(st, id, &parsed_input_for_ledger(&call.arguments));
+    }
     if call.name == "todowrite" && res.ok {
         let todos = res.metadata["todos"].as_array().cloned().unwrap_or_default();
         with_session(st, id, |s| s.todo = todos.clone());
@@ -7006,7 +7029,7 @@ fn session_upstream(st: &AppState, id: &str) -> (String, String, Option<Value>) 
             list.extend(tree_tools.into_iter().filter(|t| {
                 let name = t["function"]["name"].as_str();
                 // switch_root moves the owner's phone: MAIN's (the coordinator's) alone
-                if name == Some("switch_root") {
+                if name == Some("switch_root") || name == Some("route_skip") {
                     return prof.name == "coordinator";
                 }
                 prof.sessions || matches!(name, Some("sessions_find" | "session_read"))
@@ -14064,23 +14087,23 @@ mod claim_guard_tests {
 
     /// A root upstream that answers call n with `script[n]` (the last one again past the end) and
     /// records every request's messages. The script can be set after the sessions exist.
-    struct Scripted {
-        seen: Arc<Mutex<Vec<Vec<Value>>>>,
-        script: Arc<Mutex<Vec<Value>>>,
-        st: AppState,
-        dir: PathBuf,
+    pub(super) struct Scripted {
+        pub(super) seen: Arc<Mutex<Vec<Vec<Value>>>>,
+        pub(super) script: Arc<Mutex<Vec<Value>>>,
+        pub(super) st: AppState,
+        pub(super) dir: PathBuf,
     }
 
-    fn says(text: &str) -> Value {
+    pub(super) fn says(text: &str) -> Value {
         json!({ "choices": [{ "message": { "role": "assistant", "content": text } }] })
     }
 
-    fn calls(name: &str, args: Value) -> Value {
+    pub(super) fn calls(name: &str, args: Value) -> Value {
         json!({ "choices": [{ "message": { "role": "assistant", "content": Value::Null,
             "tool_calls": [{ "id": "call_1", "type": "function", "function": { "name": name, "arguments": args.to_string() } }] } }] })
     }
 
-    async fn scripted() -> Scripted {
+    pub(super) async fn scripted() -> Scripted {
         let seen: Arc<Mutex<Vec<Vec<Value>>>> = Arc::default();
         let script: Arc<Mutex<Vec<Value>>> = Arc::default();
         let (s2, sc2) = (seen.clone(), script.clone());
@@ -14121,26 +14144,26 @@ mod claim_guard_tests {
     }
 
     impl Scripted {
-        fn set(&self, script: Vec<Value>) {
+        pub(super) fn set(&self, script: Vec<Value>) {
             *self.script.lock().unwrap() = script;
         }
         /// MAIN, or a junior on this mock root (never a harness CLI)
-        fn session(&self, title: &str, role: &str, parent: Option<&str>) -> String {
+        pub(super) fn session(&self, title: &str, role: &str, parent: Option<&str>) -> String {
             let role = if role == "coordinator" { role } else { "junior" };
             let info = new_session_on(&self.st, title, parent, Some(role), None, None, None);
             assert!(info["engine"] == "root" || role == "coordinator", "test sessions run on the mock root: {info}");
             info["id"].as_str().unwrap().to_string()
         }
-        async fn turn(&self, sid: &str, text: &str) -> Value {
+        pub(super) async fn turn(&self, sid: &str, text: &str) -> Value {
             let turn = Turn { parts: vec![text_part(text)], modality: None, auto_turn: false, internal: false, origin: None, completes: None, from: None, digest_hint: None };
             let Ok((_, _, done)) = submit(&self.st, sid, turn) else { panic!("submit refused") };
             tokio::time::timeout(Duration::from_secs(10), done).await.expect("turn timed out").unwrap().expect("turn failed")
         }
-        fn n(&self) -> usize {
+        pub(super) fn n(&self) -> usize {
             self.seen.lock().unwrap().len()
         }
         /// the last user message upstream call `k` was sent
-        fn last_user(&self, k: usize) -> String {
+        pub(super) fn last_user(&self, k: usize) -> String {
             let g = self.seen.lock().unwrap();
             let m = g[k].iter().rev().find(|m| m["role"] == "user").cloned().unwrap_or_default();
             match &m["content"] {
