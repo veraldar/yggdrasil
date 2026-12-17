@@ -9,8 +9,13 @@ import { gotoHome } from './home';
  *  real. Hands-free, the reply ends in "over" (the commit keyword) and the
  *  strip is tapped after it (tap-to-send) — any echo that got in lands.
  *    A  ?echogate=0  the bug, reproduced: playback → a user turn
- *    B  the gate     playback → nothing (the mic was paused while it spoke)
- *  A is the control that proves the loop can echo at all. */
+ *    B  the gate     playback → nothing
+ *  A is the control that proves the loop can echo at all.
+ *
+ *  DUPLEX 12-17 (updated deliberately): in hands-free the gate NO LONGER MUTES the mic (R1 — only the
+ *  owner shuts it); what keeps the echo out of a turn is the agent's strip_echo (the phone tells it
+ *  what it speaks, deck_state). B therefore asserts the same outcome (no user turn comes back) and
+ *  that the mic was never paused. Needs the real stack (lk-agent + ASR): not run on the sim rigs. */
 
 const SENTENCE = 'The bridge is open and the tree is listening, over.';
 
@@ -151,7 +156,7 @@ test('#4 A · control (?echogate=0): the speaker-to-mic loop turns the reply int
   }
 });
 
-test('#4 B · the echo gate: the phone speaks its reply, no user turn comes back', async ({
+test('#4 B · the phone speaks its reply with the mic open: the agent drops the echo, no user turn comes back', async ({
   page,
   request,
 }) => {
@@ -169,8 +174,8 @@ test('#4 B · the echo gate: the phone speaks its reply, no user turn comes back
         (e) => `${e.kind} ${e.msg}`
       )
     );
-    expect(diag.some((l) => /echo gate: mic paused while the phone speaks/.test(l))).toBe(true);
-    expect(diag.some((l) => /echo gate: the phone is quiet — mic back/.test(l))).toBe(true);
+    // duplex 12-17: the mic is never paused in hands-free — the agent drops the echo instead
+    expect(diag.some((l) => /echo gate: mic paused while the phone speaks/.test(l))).toBe(false);
     // the empty tap does not strand the strip: nothing heard → listening again
     await expect(free).toHaveAttribute('data-cycle', 'listening', { timeout: 15_000 });
     expect(diag.length).toBeGreaterThan(0);

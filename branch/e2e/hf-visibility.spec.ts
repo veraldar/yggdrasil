@@ -190,27 +190,61 @@ test('HF-6b: three replies waiting (a middle one too) are all heard in order, no
     expect(ts[idx[k]] - ts[idx[k - 1]], `reply ${k + 1} began before reply ${k} ended`).toBeGreaterThanOrEqual(SECS * 1000 - 600);
 });
 
-test('HF-10 (guard 2): a reply landing while the owner\'s turn is open waits for "over", then plays', async ({ page }) => {
+/** audio the page starts: every play() of a media element, counted (duplex 12-17: a reply is now
+ *  synthesized while the turn is open — what must wait is its SOUND) */
+async function countPlays(page: Page) {
+  await page.addInitScript(() => {
+    const w = window as unknown as { __plays: number };
+    w.__plays = 0;
+    const orig = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function (...a: []) {
+      w.__plays++;
+      return orig.apply(this, a);
+    };
+  });
+  return () => page.evaluate(() => (window as unknown as { __plays: number }).__plays);
+}
+
+// duplex 12-17 (updated deliberately): the 12-09 rule "nothing starts into the open turn" now reads
+// "nothing PLAYS" — the reply is synthesized at once (R3) and held; the agent pushes turn_state
+test('HF-10 (guard 2): a reply landing while the owner\'s turn is open is made, waits for "over", then plays', async ({ page }) => {
   const said = await recordSpeech(page, 2);
+  const plays = await countPlays(page);
   await enterHandsFree(page);
   const before = said.length;
-  await agent!.setTurnOpen(true); // words said, no "over" yet
+  const p0 = await plays();
+  await agent!.pushTurn(true); // words said, no "over" yet
   brain.reply('HF-9 reply: the lab is up.');
-  await page.waitForTimeout(8_000);
-  expect(said.slice(before).filter((t) => t.includes('HF-9')), 'nothing starts into the open turn').toHaveLength(0);
-  expect(await agent!.turnAsks(), 'the page asked the agent').toBeGreaterThan(0);
-  await agent!.setTurnOpen(false); // "over"
-  await expect.poll(() => said.slice(before).filter((t) => t.includes('HF-9')).length, { timeout: 20_000 }).toBe(1);
+  await expect.poll(() => said.slice(before).filter((t) => t.includes('HF-9')).length, { timeout: 20_000, message: 'synthesized while he talks' }).toBe(1);
+  await page.waitForTimeout(5_000);
+  expect(await plays(), 'nothing plays into the open turn').toBe(p0);
+  await agent!.pushTurn(false); // "over"
+  await expect.poll(plays, { timeout: 1_500, message: 'plays within ~1 s of "over"' }).toBeGreaterThan(p0);
 });
 
-test('HF-10b: an agent whose turn_open fails never holds a reply hostage (fail open)', async ({ page }) => {
+test('HF-10b: a lost "turn closed" push never holds a reply hostage (the turn_open fallback releases it)', async ({ page }) => {
+  const said = await recordSpeech(page, 1);
+  const plays = await countPlays(page);
+  await enterHandsFree(page);
+  const before = said.length;
+  const p0 = await plays();
+  await agent!.pushTurn(true);
+  brain.reply('HF-10b reply.');
+  await expect.poll(() => said.slice(before).filter((t) => t.includes('HF-10b')).length, { timeout: 20_000 }).toBe(1);
+  await page.waitForTimeout(1_500);
+  expect(await plays(), 'held while the turn is open').toBe(p0);
+  await agent!.setTurnOpen(false); // the agent closed it, but the push never arrived: only the query says so
+  await expect.poll(plays, { timeout: 8_000, message: 'the 3 s fallback ask releases it' }).toBeGreaterThan(p0);
+});
+
+test('HF-10c: an agent without turn_state (older) and a failing turn_open never holds a reply hostage (fail open)', async ({ page }) => {
   const said = await recordSpeech(page, 1);
   await enterHandsFree(page);
   const before = said.length;
   await agent!.setTurnFail(true);
   await agent!.setTurnOpen(true);
-  brain.reply('HF-10b reply.');
-  await expect.poll(() => said.slice(before).filter((t) => t.includes('HF-10b')).length, { timeout: 20_000 }).toBe(1);
+  brain.reply('HF-10c reply.');
+  await expect.poll(() => said.slice(before).filter((t) => t.includes('HF-10c')).length, { timeout: 20_000 }).toBe(1);
   await agent!.setTurnFail(false);
   await agent!.setTurnOpen(false);
 });
