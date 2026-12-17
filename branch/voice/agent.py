@@ -1277,7 +1277,8 @@ async def entrypoint(ctx: JobContext) -> None:
     # 12-17) the owner speaks right into that wait, so a commit is confirmed: the LLM not handed the
     # turn within COMMIT_CONFIRM_S → commit again, twice at most. Words the owner said since stay
     # theirs: they go to the next turn, with the lost one in front.
-    async def _confirm_commit(phrase: str, words: str, runs0: int) -> None:
+    async def _confirm_commit(phrase: str, words: str | None, runs0: int) -> None:
+        # words None = a held / tapped turn (the session's whole buffer, no curation)
         nonlocal turn_text, keyword_busy
         loop = asyncio.get_running_loop()
         for attempt in range(1, COMMIT_RETRIES + 1):
@@ -1294,6 +1295,8 @@ async def entrypoint(ctx: JobContext) -> None:
                 phrase, COMMIT_CONFIRM_S, attempt, COMMIT_RETRIES,
             )
             if turn_text.strip():
+                if words is None:
+                    return  # the session's buffer still holds the lost words: the next commit carries all
                 # the owner went on talking: the lost turn goes in front of the new words
                 turn_text = f"{words} {turn_text}".strip()
                 _sync_turn_state()
@@ -1320,6 +1323,9 @@ async def entrypoint(ctx: JobContext) -> None:
         # "over" sent the same 321 chars again + the new words: "653 of 331 chars")
         turn_text = ""
         _sync_turn_state()
+        had_words = buffered["n"] > 0
+        buffered["n"] = 0
+        runs0 = oc_llm.runs
         try:
             # hands-free tap with the mic open keeps its audio flowing (no detach): what the owner
             # says during the flush is their next turn
@@ -1334,6 +1340,9 @@ async def entrypoint(ctx: JobContext) -> None:
                 session.update_options(turn_detection="manual")
             except Exception:  # noqa: BLE001
                 pass
+        if had_words:
+            # the owner's 12-16 16:31:12 send was a TAP: the same lost-commit confirm as "over"
+            asyncio.ensure_future(_confirm_commit("tap", None, runs0))
         return "ok"
 
     async def _ptt_abort_rpc(data) -> str:
@@ -1363,6 +1372,9 @@ async def entrypoint(ctx: JobContext) -> None:
     # words never gets a final.
     owner_pending = {"until": 0.0}
     turn_push = {"open": False, "seq": 0}
+    # finals that reached the session's buffer since the last commit: a tap with none commits nothing
+    # (no LLM run to wait for), so it is not "lost"
+    buffered = {"n": 0}
 
     def _turn_is_open() -> bool:
         """The owner's turn is open: words said since the last "over" (buffered), or speaking now,
@@ -1697,6 +1709,7 @@ async def entrypoint(ctx: JobContext) -> None:
                 _clear_turn("echo discard")
                 return
         item = (ev.transcript, heard, speaking, over_reply)
+        buffered["n"] += 1
         if pending is not None:
             pending.append(item)
             return
@@ -1814,6 +1827,7 @@ async def entrypoint(ctx: JobContext) -> None:
         oc_llm.written_reply = out  # "over and out": the answer comes in writing (see _run)
         words = turn_text
         runs0 = oc_llm.runs
+        buffered["n"] = 0
         turn_text = ""
         _sync_turn_state()  # the turn is sent: closed (the mic stays open; what comes next is a new turn)
         # keyword turn-taking only exists in hands-free — authoritative mode

@@ -125,8 +125,38 @@ async def d5():
     check("D5f a deck keyword (stop) still goes to the phone", ("voice_command", {"cmd": "stop"}) in RPCS, RPCS[-3:])
 
 
+async def d6():
+    """D6 the TAP commit (commit_turn RPC — the owner's 12-16 16:31:12 send) has the same lost-commit confirm."""
+    agent.COMMIT_CONFIRM_S = 0.4
+    s, rpc = await boot()
+    s.lose = 1
+    await emit(s, "Tell the lead it is a go")
+    await call(rpc, "commit_turn")
+    await asyncio.sleep(1.3)
+    check("D6a a tap the session lost is committed again (once)", s.commits == [None, None], s.commits)
+    check("D6b …and the retry reaches the LLM", s.llm.runs == 1, s.llm.runs)
+    s2, rpc2 = await boot()
+    await emit(s2, "A delivered tap")
+    await call(rpc2, "commit_turn")
+    await asyncio.sleep(1.3)
+    check("D6c a delivered tap is never repeated", s2.commits == [None], s2.commits)
+    s3, rpc3 = await boot()
+    s3.lose = 9
+    await call(rpc3, "commit_turn")  # nothing said: nothing to lose
+    await asyncio.sleep(1.3)
+    check("D6d an empty tap is not 'lost': no re-commit", s3.commits == [None], s3.commits)
+    s4, rpc4 = await boot()
+    s4.lose = 1
+    await emit(s4, "First part of it")
+    await call(rpc4, "commit_turn")
+    await emit(s4, "and more words, no over yet")  # the owner went on: the buffer carries the lost words
+    await asyncio.sleep(1.3)
+    check("D6e new words after a lost tap: no early re-commit over them", s4.commits == [None], s4.commits)
+    agent.COMMIT_CONFIRM_S = 3.0
+
+
 async def main():
-    for part in (d1, d2, d3, d4, d5):
+    for part in (d1, d2, d3, d4, d5, d6):
         try:
             await part()
         except Exception as e:  # noqa: BLE001
