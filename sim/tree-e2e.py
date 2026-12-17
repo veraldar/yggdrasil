@@ -961,6 +961,28 @@ def main():
         last = wait(capped, 40)
         check("…and a turn that runs on stops at it", last, last)
         check("…null takes it off again", "steps" not in req(HOME_PORT, "PATCH", f"/session/{cap}", {"steps": None}))
+        # 6e. friction 12-17: a model that repeats the same call forever (the mock's tool:forever) is
+        # stopped by the repeat guard long before the default cap of 100 — with a stuck report
+        try:
+            req(HOME_PORT, "POST", f"/session/{cap}/message", {"parts": [{"type": "text", "text": "tool:forever"}]}, 60)
+        except Exception:
+            pass
+        stuck = lambda: next((m for m in reversed(req(HOME_PORT, "GET", f"/session/{cap}/message?errors=1")) if m["info"]["role"] == "assistant"
+                              and "stuck: repeating bash" in json.dumps(m["info"].get("error"))), None)
+        sm = wait(stuck, 40)
+        check("an endless identical call ends as stuck (default cap 100 not needed)", sm, sm)
+        if sm:
+            tcalls = [p for p in sm["parts"] if p["type"] == "tool"]
+            refused = [p for p in tcalls if "already ran this exact call" in json.dumps(p["state"].get("output"))]
+            check("…the 3rd identical call was not executed (2 ran, the rest refused)", len(tcalls) - len(refused) == 2 and len(refused) >= 8, (len(tcalls), len(refused)))
+            check("…and the transcript says so", any(p.get("notice") and "stuck: repeating bash" in p.get("text", "") for p in sm["parts"]), [p.get("text") for p in sm["parts"]][-2:])
+
+        # 6f. friction 12-17: an upstream 400 "maximum context length" rolls the run up and retries once
+        # (the mock refuses a turn saying OVERFLOW-ME until the request carries a roll-up summary)
+        r = say("OVERFLOW-ME reply with exactly: ROLLED-OK")
+        got = "".join(p.get("text", "") for p in r["parts"] if p["type"] == "text" and not p.get("notice"))
+        n400 = req(MOCK_PORT, "GET", "/overflow")["n"]
+        check("a context-length 400 is rolled up and retried once, the turn answers", got.strip() == "ROLLED-OK" and n400 == 1, (got, n400, r["info"].get("error")))
 
         # 7. another root
         r = say(tool([["session_start", {"title": "gamma", "agent": "build", "root": "lab", "brief": "Reply with exactly: GAMMA-ON-LAB"}]]))

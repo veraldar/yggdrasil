@@ -62,7 +62,7 @@ pub fn schemas() -> Value {
           json!({ "filePath": s("path to the file"), "oldString": s("exact text to replace"),
                   "newString": s("replacement text"), "replaceAll": { "type": "boolean" } }),
           &["filePath", "oldString", "newString"]),
-        f("glob", "List files matching a glob pattern (gitignore-aware; when nothing matches, hidden, gitignored and linked files are searched too).",
+        f("glob", "List files matching a glob pattern, newest first (gitignore-aware; when nothing matches, hidden, gitignored and linked files are searched too).",
           json!({ "pattern": s("glob, e.g. **/*.rs"), "path": s("directory to search (default: project dir)") }), &["pattern"]),
         f("grep", "Search file contents with a regex (ripgrep). Returns path:line:text.",
           json!({ "pattern": s("regex"), "path": s("file or directory (default: project dir)"),
@@ -419,7 +419,11 @@ async fn glob(env: &ToolEnv, input: &Value) -> Result<(String, Value), String> {
         files = glob_everything(&dir, pattern).await?;
         files.retain(|f| denied_for(env, Path::new(f)).is_none());
     }
+    // newest first (modification time; ties by name), so "what is the latest" is answered by the
+    // first lines — a listing sorted by name could not say it without bash (friction 12-17)
     files.sort();
+    let mtime = |f: &String| std::fs::metadata(f).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
+    files.sort_by_cached_key(|f| std::cmp::Reverse(mtime(f)));
     let count = files.len();
     if count == 0 {
         return Ok(("No files found".into(), json!({ "count": 0 })));
@@ -622,7 +626,9 @@ mod tests {
         }
         let env = env_at(&root);
         let names = |out: &str| -> Vec<String> {
-            out.lines().filter_map(|l| l.strip_prefix(&format!("{}/", root.display()))).map(String::from).collect()
+            let mut v: Vec<String> = out.lines().filter_map(|l| l.strip_prefix(&format!("{}/", root.display()))).map(String::from).collect();
+            v.sort(); // the listing is newest first; these files were made together
+            v
         };
         // from above the artifacts folder: the pages are there
         let (out, meta) = glob(&env, &json!({ "pattern": "**/*vanta*.html" })).await.unwrap();
@@ -662,7 +668,9 @@ mod tests {
         let env = env_at(&root);
         let at = |sub: &str| root.join(sub).display().to_string();
         let names = |out: &str, base: &str| -> Vec<String> {
-            out.lines().filter_map(|l| l.strip_prefix(&format!("{base}/"))).map(String::from).collect()
+            let mut v: Vec<String> = out.lines().filter_map(|l| l.strip_prefix(&format!("{base}/"))).map(String::from).collect();
+            v.sort(); // the listing is newest first; these files were made together
+            v
         };
         let top = root.display().to_string();
         // a hidden folder named in the pattern, from above it

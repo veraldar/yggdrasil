@@ -25,7 +25,7 @@
 //!                          agents build + plan)
 //!   YGG_PROJECT_DIR        slice 6a: where tools run / relative paths resolve (default: cwd)
 //!   YGG_MAIN_BASH_TIMEOUT_MS / YGG_MAIN_MAX_STEPS  caps for sessions titled [MAIN] (default 15000 ms / 6 steps)
-//!   YGG_MAX_STEPS          upstream calls per run before the loop gives up (default: 100)
+//!   YGG_MAX_STEPS          upstream calls per run before the loop gives up (default: 100; 0 = no cap)
 //!   YGG_BASH_TIMEOUT_MS    default bash tool timeout (default: 120000)
 //!   YGG_TOOLS              `0` = don't declare tools (plain relay, for tool-less upstreams)
 //!   YGG_ROLLUP_TOKENS      slice 6b: estimated-token limit for the upstream history (default 200000,
@@ -84,6 +84,7 @@ mod ext;
 mod files;
 mod gate;
 mod harness;
+mod loopguard;
 mod peers;
 mod profiles;
 // the provider layer's whole API (provider.rs): its stream-error classification and opencode
@@ -5878,7 +5879,7 @@ async fn run_turn_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_
                         }
                         Err(e) => e,
                     };
-                    let quota = harness::is_quota_error(&e);
+                    let quota = !loopguard::is_guard_stop(&e) && harness::is_quota_error(&e);
                     if quota {
                         // the reset the engine itself names: z.ai ("reset at 2026-11-24 23:44:03",
                         // Beijing time), Antigravity ("Resets in 112h13m39s"), Claude Code
@@ -6391,6 +6392,8 @@ async fn agent_loop(
     let mut owed = OwedStarts::default();
     let mut line_rule = LineRule::default();
     let mut step = 0usize;
+    let mut repeats = loopguard::RepeatGuard::default();
+    let mut ctx_retried = false;
     loop {
         if max.is_some_and(|m| step >= m) {
             break;
@@ -6401,8 +6404,28 @@ async fn agent_loop(
             if n > 0 {
                 eprintln!("roll-up: pruned {n} old tool output(s) in session {id}");
             }
+            // F2: still over what the model's window can take (bytes/4 undercounts qwen by ~30%,
+            // so the guard reads the estimate x1.4 against twice the roll-up limit): fold the run
+            // so far into a summary before the call, not after the 400
+            if rollup::est_tokens(&convo) * 14 / 10 > st.config.rollup_tokens * 2 {
+                roll_convo(st, id, &mut convo).await;
+            }
         }
-        let calls = relay(st, id, &convo, tx, run).await?;
+        let calls = match relay(st, id, &convo, tx, run).await {
+            Ok(c) => c,
+            // F2: the upstream refused the size: roll up (or cut hard) and try again ONCE
+            Err(e) if !ctx_retried && loopguard::is_context_error(&e) => {
+                ctx_retried = true;
+                eprintln!("CTX-OVER session={id} upstream refused the context size ({}) — rolling up and retrying once", head_bytes(&e, 160));
+                if !roll_convo(st, id, &mut convo).await {
+                    let hard = (rollup::est_tokens(&convo) / 4).max(1);
+                    rollup::prune(&mut convo, hard);
+                }
+                step -= 1;
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
         // root-coord: a step that came back with nothing (GLM can spend the whole token cap
         // thinking: sim research-build 11-12, 273 s, 60k reasoning chars, no text, no tools)
         // is retried ONCE with thinking off and a one-line nudge to act
@@ -6514,13 +6537,23 @@ async fn agent_loop(
         let said = prof.name == "coordinator" && !text.trim().is_empty();
         let mut step_calls: Vec<(String, Handoff)> = Vec::new();
         for call in calls {
-            let output = run_tool(st, id, tx, run, &call).await;
+            // F4: the 3rd identical call of a run (a failing one too) is not run again
+            let refusal = repeats.before(&call.name, &call.arguments);
+            let (output, ok) = run_tool_with(st, id, tx, run, &call, refusal.as_deref()).await;
+            if refusal.is_none() {
+                repeats.after(&call.name, &call.arguments, ok);
+            }
             let h = handoff_of(&call.name, &output);
             if call.name == "session_start" {
                 owed.note(&call.arguments, h, &output);
             }
             step_calls.push((call.name.clone(), h));
             convo.push(json!({ "role": "tool", "tool_call_id": call.id, "content": output }));
+        }
+        if let Some(stuck) = repeats.stuck() {
+            eprintln!("LOOP-STUCK session={id} {stuck}");
+            note_stop(st, id, tx, run, &stuck).await;
+            return Err(stuck);
         }
         sent_this_turn |= step_calls.iter().any(|(_, h)| *h == Handoff::Sent);
         // SPEED (voice-fixes 11-14): a provider call costs ~4 s before its first token. On a voice
@@ -6540,12 +6573,23 @@ async fn agent_loop(
             return Ok(());
         }
     }
-    Err(format!("agent loop hit the step cap ({} upstream calls, set in this session's settings) without a final reply", max.unwrap_or(0)))
+    // never silent: a line in the transcript and the error the manager's report carries
+    let text = loopguard::step_cap_text(max.unwrap_or(0));
+    note_stop(st, id, tx, run, &text).await;
+    Err(text)
+}
+
+/// A visible line in the run's message (the transcript) saying why the loop stopped.
+async fn note_stop(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, run: &mut Run, text: &str) {
+    let idx = run.push_part(notice_part(&format!("[{text}]")));
+    let part = run.msg["parts"][idx].clone();
+    replace_message(st, id, &run.msg);
+    emit(st, tx, "message.part.updated", json!({ "sessionID": id, "part": part })).await;
 }
 
 /// How many upstream calls one turn may make: the session's own setting (its settings page), else
-/// an agent's explicit one (the agent editor), else the box's YGG_MAX_STEPS — none by default
-/// (owner 11-19: "by default infinite steps and configurable in session settings").
+/// an agent's explicit one (the agent editor), else the box's YGG_MAX_STEPS (100 by default; 12-17:
+/// a loop with no cap ran 2 h — a session still sets its own number, up to 100,000).
 fn step_cap(st: &AppState, id: &str, prof: &profiles::Profile) -> Option<usize> {
     let own = st.sessions.lock().unwrap().get(id).and_then(|s| s.info["steps"].as_u64()).filter(|n| *n > 0);
     own.map(|n| n as usize).or(prof.steps).or((st.config.max_steps > 0).then_some(st.config.max_steps))
@@ -6830,6 +6874,65 @@ async fn rollup_if_needed(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, mes
     convo
 }
 
+/// F2 (12-17): folds the run in progress. The stored roll-up cannot fold the exchange being
+/// answered (its tail starts at the last user message), so a run that grows past the window by
+/// itself used to meet the upstream's 400. This summarizes everything between the start of the
+/// history and the newest steps (kept verbatim within the keep budget) and puts the summary under
+/// the turn's own user message. In memory only; the stored messages are untouched. `false` = it
+/// could not (nothing to fold, the summary call failed): the convo is left as it was.
+async fn roll_convo(st: &AppState, id: &str, convo: &mut Vec<Value>) -> bool {
+    let head = convo.iter().take_while(|m| m["role"] == "system").count();
+    let Some(u) = convo.iter().rposition(|m| m["role"] == "user" && m["content"].is_string()) else { return false };
+    let keep = st.config.rollup_keep_tokens.max(1);
+    let (mut cut, mut acc) = (convo.len(), 0usize);
+    for i in (u + 1..convo.len()).rev() {
+        acc += rollup::est_tokens(&convo[i..=i]);
+        if acc > keep {
+            break;
+        }
+        if convo[i]["role"] == "assistant" {
+            cut = i;
+        }
+    }
+    if cut <= u + 1 && u == head {
+        return false; // nothing between the ask and the tail to fold
+    }
+    let mut text = rollup::transcript(&convo[head..cut]);
+    let max_bytes = st.config.rollup_tokens.max(10_000) * 3;
+    if text.len() > max_bytes {
+        let mut from = text.len() - max_bytes;
+        while !text.is_char_boundary(from) {
+            from += 1;
+        }
+        text = format!("[the earlier part of this run is left out]\n{}", &text[from..]);
+    }
+    let req = json!([
+        { "role": "system", "content": rollup::PROMPT },
+        { "role": "user", "content": text },
+    ]);
+    let summary = match summarize(st, &req).await {
+        Ok(s) if !s.trim().is_empty() => s,
+        Ok(_) => {
+            eprintln!("roll-up {id}: empty summary of the run in progress, kept as it was");
+            return false;
+        }
+        Err(e) => {
+            eprintln!("roll-up {id}: {e}; the run in progress kept as it was");
+            return false;
+        }
+    };
+    let before = rollup::est_tokens(convo);
+    let mut ask = convo[u].clone();
+    let said = ask["content"].as_str().unwrap_or_default().to_string();
+    ask["content"] = json!(format!("{said}\n\n[yggdrasil roll-up: your work on this request so far, summarized — continue from here, do not repeat it]\n{summary}"));
+    let tail: Vec<Value> = convo[cut.max(u + 1)..].to_vec();
+    convo.truncate(head);
+    convo.push(ask);
+    convo.extend(tail);
+    eprintln!("roll-up {id}: run in progress folded, ~{before} -> ~{} tokens", rollup::est_tokens(convo));
+    true
+}
+
 /// The roll-up's extra upstream call: no tools, no streaming to the client.
 async fn summarize(st: &AppState, messages: &Value) -> Result<String, String> {
     let cfg = &st.config;
@@ -6864,6 +6967,12 @@ async fn summarize(st: &AppState, messages: &Value) -> Result<String, String> {
 /// stores + emits the finished part, checkpoints the message to disk. Returns what the
 /// model gets back.
 async fn run_tool(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, run: &mut Run, call: &ToolCall) -> String {
+    run_tool_with(st, id, tx, run, call, None).await.0
+}
+
+/// `run_tool`, plus whether the call went through; `refusal` = do not run it: store it as a failed
+/// call that says why (the loop guard's repeat refusal).
+async fn run_tool_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, run: &mut Run, call: &ToolCall, refusal: Option<&str>) -> (String, bool) {
     let args = if call.arguments.trim().is_empty() { "{}" } else { call.arguments.as_str() };
     let parsed = serde_json::from_str::<Value>(args).map_err(|e| format!("invalid JSON arguments: {e}"));
     let input = parsed.as_ref().ok().cloned().unwrap_or_else(|| json!({ "raw": call.arguments }));
@@ -6876,7 +6985,9 @@ async fn run_tool(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, run: &mut R
     replace_message(st, id, &run.msg);
     emit(st, tx, "message.part.updated", json!({ "sessionID": id, "part": part })).await;
 
-    let res = match parsed {
+    let res = if let Some(why) = refusal {
+        tools::ToolResult { ok: false, title: call.name.clone(), output: why.to_string(), metadata: json!({ "repeat_refused": true }) }
+    } else { match parsed {
         Ok(input) => {
             // root-coord: the session's profile decides, at dispatch (opencode ruleset); an
             // extension's tool by its scope (ext.rs)
@@ -6900,7 +7011,7 @@ async fn run_tool(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, run: &mut R
             }
         }
         Err(e) => tools::ToolResult { ok: false, title: call.name.clone(), output: e, metadata: json!({}) },
-    };
+    } };
     // RD: no secret is stored or sent upstream — a bash `cat`, an extension's or a tree tool's
     // answer included (path rules cannot stop those)
     let mut res = res;
@@ -6920,10 +7031,11 @@ async fn run_tool(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, run: &mut R
     state["metadata"] = res.metadata;
     state["time"]["end"] = json!(now_ms());
     let content = tool_content(state);
+    let ok = state["status"] == "completed";
     let part = run.msg["parts"][idx].clone();
     replace_message(st, id, &run.msg);
     emit(st, tx, "message.part.updated", json!({ "sessionID": id, "part": part })).await;
-    content
+    (content, ok)
 }
 
 /// Provider resilience (measured: three 529-overloaded incidents in one night
@@ -7751,8 +7863,9 @@ async fn main() {
         ext: ext::Extensions::load(),
         tiers,
         vision: env_get("YGG_VISION_MODELS").unwrap_or_default().split(',').map(str::trim).filter(|m| !m.is_empty()).map(String::from).collect(),
-        // 0 = no cap (owner 11-19: no step cap by default; a session may set one in its settings)
-        max_steps: env_num("YGG_MAX_STEPS", 0) as usize,
+        // 100 upstream calls per run unless a session or role sets its own (friction 12-17: a root
+        // session with no cap made 2,060 calls in one turn); YGG_MAX_STEPS=0 = no cap
+        max_steps: env_num("YGG_MAX_STEPS", 100) as usize,
         tools_enabled: std::env::var("YGG_TOOLS").map_or(true, |v| v != "0"),
         voice: std::env::var("YGG_VOICE").map_or(false, |v| v == "1"),
         // a safety limit, not a style: the note keeps replies short, the voice commands control
