@@ -96,6 +96,7 @@ scp -q out/realms-history.json "$H:$W/"
 # GitHub evolution speed (method 0.4.1) + the tools block (0.5.0): the AI EVOLUTION tab, next to realms.json
 [ -f out/github-trends.json ] && scp -q out/github-trends.json "$H:$W/github-trends.json"
 [ -f out/github.json ] && scp -q out/github.json "$H:$W/github.json"  # the toolbox / ai evolution curves
+[ -f out/evolution.json ] && scp -q out/evolution.json "$H:$W/evolution.json" && ssh "$H" "chmod 644 $W/evolution.json"  # any-scale lines, models, global chart (scripts/evolution_data.py)
 scp -q out/realms.provenance.json "$H:$W/"
 scp -q out/realms.json "$H:$W/"
 scp -q /tmp/wt-feed.xml "$H:$W/feed.xml"
