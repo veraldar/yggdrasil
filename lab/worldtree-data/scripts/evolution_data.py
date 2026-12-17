@@ -15,6 +15,12 @@ Fields (owner 12-17, chart D + the global view): papers a year per field from Op
   a one-year spike in one field (> 1.6x both neighbours) is flagged, never smoothed. Close scales (months since 2019, weeks, days)
   come from arXiv (cat:cs.* · cat:math.* · the physics archives) and PubMed (all[sb], Entrez date, labelled biomedicine);
   AI is the papers series above; chemistry has no open daily count, so it stays yearly only (no line, never zeros).
+Patents (owner 12-17: "all patents together and split by fields … the ones from medicine separated"): OECD patent statistics,
+  keyless SDMX (2 calls a night): sdmx.oecd.org/public/rest/data/OECD.STI.PIE,DSD_PATENTS@DF_PATENTS_WIPO (35 WIPO technology
+  fields, fractional counts that add up to the total) + @DF_PATENTS (the OECD AI domain, which overlaps the fields). Two scopes:
+  world = PCT international applications by application year; US = USPTO grants by grant year. Medicine = WIPO fields 13 medical
+  technology + 16 pharmaceuticals, pulled out of instruments and chemistry. Yearly only: no open source counts patents by field
+  by month (USPTO's own API needs a key). The last good answer is cached; a failed night keeps it.
 Run after `wt run` (series built), before publish.sh. Never fails the nightly: errors print and leave the previous file."""
 import csv
 import datetime as dt
@@ -92,6 +98,61 @@ def pm_count(term, d1, d2):
 def oa_years(kind, fid):
     url = f"https://api.openalex.org/works?filter=primary_topic.{kind}.id:{fid}&group_by=publication_year&per-page=200"
     return {g["key"]: int(g["count"]) for g in json.loads(get(url))["group_by"] if re.match(r"\d{4}$", str(g["key"]))}
+
+
+OECD = "https://sdmx.oecd.org/public/rest/data/OECD.STI.PIE,DSD_PATENTS@"
+PAT_SCOPES = {"world": ("9P50_1", "AP", "APPLICATION", "PCT international applications, worldwide, by application year"),
+              "us": ("US50", "GR", "GRANT", "US patents granted (USPTO), by grant year")}
+PAT_GROUPS = [("medicine", "medicine", (13, 16)), ("elec", "electrical + computing", range(1, 9)),
+              ("instr", "instruments", (9, 10, 11, 12)), ("chem", "chemistry + biotech", (14, 15) + tuple(range(17, 25))),
+              ("mech", "mechanical", range(25, 33)), ("other", "other", range(33, 36))]
+
+
+def oecd_csv(df, key):
+    url = f"{OECD}{df},/{key}?startPeriod=2010&dimensionAtObservation=AllDimensions&format=csv"
+    return list(csv.DictReader(get(url).splitlines()))
+
+
+def build_patents(cache, today):
+    """Patents a year, all and by field (medicine on its own), for the world (PCT) and the US (grants). Cached raw rows."""
+    pc = cache.setdefault("oecd_patents", {})
+    auth = "+".join(v[0] for v in PAT_SCOPES.values())
+    for name, df, key in (("wipo", "DF_PATENTS_WIPO", f"{auth}.A.AP+GR..APPLICATION+GRANT.W._Z.APPLICANT._Z.."),
+                          ("dom", "DF_PATENTS", f"{auth}.A.AP+GR..APPLICATION+GRANT.W._Z.APPLICANT._Z._Z.AI+_T")):
+        try:
+            rows = oecd_csv(df, key)
+            got = defaultdict(dict)
+            for r in rows:
+                got["|".join((r["PATENT_AUTHORITIES"], r["MEASURE"], r["DATE_TYPE"], r["WIPO"], r["OECD_TECHNOLOGY_PATENT"]))][r["TIME_PERIOD"]] = float(r["OBS_VALUE"])
+            if got:
+                pc[name] = got
+                pc["_fetched"] = today.isoformat()
+        except Exception as e:  # noqa: BLE001 — keep the last good answer
+            print(f"evolution: oecd patents {name} failed: {e}", file=sys.stderr)
+        time.sleep(2)
+    scopes = {}
+    for sc, (a, m, d, what) in PAT_SCOPES.items():
+        W = pc.get("wipo", {})
+        tot = W.get(f"{a}|{m}|{d}|_T|_Z", {})
+        f = {w: W.get(f"{a}|{m}|{d}|WIPO_{w:02d}|_Z", {}) for w in range(1, 36)}
+        years = sorted(y for y in tot if y >= "2015")
+        if len(years) < 2:
+            continue
+        rows = {"total": {"label": "all patents", "v": {y: round(tot[y]) for y in years}}}
+        for k, lab, ws in PAT_GROUPS:
+            rows[k] = {"label": lab, "wipo": list(ws), "v": {y: round(sum(f[w].get(y, 0) for w in ws)) for y in years}}
+        rows["medicine"]["parts"] = {"medical technology": {y: round(f[13].get(y, 0)) for y in years},
+                                     "pharmaceuticals": {y: round(f[16].get(y, 0)) for y in years}}
+        ai = pc.get("dom", {}).get(f"{a}|{m}|{d}|_Z|AI", {})
+        if ai:
+            rows["ai"] = {"label": "AI-related", "overlaps": True, "v": {y: round(ai[y]) for y in years if y in ai}}
+        scopes[sc] = {"what": what, "authority": a, "measure": m, "date": d, "last": years[-1], "rows": rows}
+    if not scopes:
+        return None
+    return {"base": "2015", "scopes": scopes, "fetched": pc.get("_fetched"),
+            "source": "sdmx.oecd.org · OECD patent statistics · DSD_PATENTS@DF_PATENTS_WIPO (WIPO technology fields, fractional counts) + DF_PATENTS (AI domain) · reference area W",
+            "medicine": "WIPO technology fields 13 (medical technology) + 16 (pharmaceuticals)",
+            "why_yearly": "no open source counts patents by field by month or week; USPTO's own API needs a key"}
 
 
 def series(name):
@@ -296,6 +357,7 @@ def main():
         if mdays[0].isoformat() <= r["d"] <= mdays[-1].isoformat():
             names[r["d"]].append({"model": r["Model"], "org": r["Organization"]})
 
+    patents = build_patents(cache, today)
     fields = build_fields(cache, today, weeks, days, save=lambda: save_cache(cache))
     save_cache(cache)
 
@@ -324,6 +386,7 @@ def main():
                    "frontier_flag_until": flag_until, "n_models": len(M),
                    "source": f"epoch.ai/data/notable_ai_models.csv · snapshot {raw[-1].stem} · CC BY 4.0"},
         "fields": fields,
+        "patents": patents,
         "tools": {"what": "new AI-tool repos (topics llm · ai-agents · mcp · ai-tools)", "months": [{"p": p, "v": v} for p, v in series("github.tool_repos_month.csv")]},
         "lean": {"what": "new Lean projects", "months": [{"p": p, "v": v} for p, v in series("github.lean_repos_month.csv")]},
         "notes": [

@@ -83,3 +83,33 @@ def test_fetch_fills_newest_first_under_cap(monkeypatch):
     E.build_fields(cache, dt.date(2026, 12, 17), [dt.date(2026, 12, 7)], [dt.date(2026, 12, 15), dt.date(2026, 12, 16)])
     assert cache["f:cs"] == {"d:2026-12-16": 7, "d:2026-12-15": 7}
     assert cache["f:biology"] == {"d:2026-12-16": 9}
+
+
+def test_patents_split_adds_up_medicine_apart_and_cache_kept(monkeypatch):
+    def fake(df, key):
+        rows = []
+        for a, m, d in (("9P50_1", "AP", "APPLICATION"), ("US50", "GR", "GRANT")):
+            for y in ("2014", "2015", "2016"):
+                if df == "DF_PATENTS_WIPO":
+                    rows.append({"PATENT_AUTHORITIES": a, "MEASURE": m, "DATE_TYPE": d, "WIPO": "_T", "OECD_TECHNOLOGY_PATENT": "_Z", "TIME_PERIOD": y, "OBS_VALUE": "350"})
+                    for w in range(1, 36):
+                        rows.append({"PATENT_AUTHORITIES": a, "MEASURE": m, "DATE_TYPE": d, "WIPO": f"WIPO_{w:02d}", "OECD_TECHNOLOGY_PATENT": "_Z", "TIME_PERIOD": y, "OBS_VALUE": str(w)})
+                else:
+                    rows.append({"PATENT_AUTHORITIES": a, "MEASURE": m, "DATE_TYPE": d, "WIPO": "_Z", "OECD_TECHNOLOGY_PATENT": "AI", "TIME_PERIOD": y, "OBS_VALUE": "7"})
+        return rows
+    monkeypatch.setattr(E, "oecd_csv", fake)
+    monkeypatch.setattr(E.time, "sleep", lambda s: None)
+    cache = {}
+    P = E.build_patents(cache, dt.date(2026, 12, 17))
+    w = P["scopes"]["world"]
+    assert w["last"] == "2016" and list(w["rows"]["total"]["v"]) == ["2015", "2016"]  # from the base year on
+    assert w["rows"]["medicine"]["v"]["2015"] == 13 + 16
+    assert w["rows"]["medicine"]["parts"]["pharmaceuticals"]["2016"] == 16
+    parts = sum(w["rows"][k]["v"]["2015"] for k in ("medicine", "elec", "instr", "chem", "mech", "other"))
+    assert parts == sum(range(1, 36))  # every WIPO field once: the split adds up
+    assert w["rows"]["ai"]["overlaps"] and w["rows"]["ai"]["v"]["2016"] == 7
+    def boom(df, key):
+        raise OSError("down")
+    monkeypatch.setattr(E, "oecd_csv", boom)
+    assert E.build_patents(cache, dt.date(2026, 12, 18))["scopes"]["us"]["rows"]["total"]["v"]["2016"] == 350  # cached
+    assert E.build_patents({}, dt.date(2026, 12, 18)) is None  # nothing ever fetched: no block, no zeros
