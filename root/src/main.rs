@@ -3912,6 +3912,9 @@ fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
             drop_queued_turn(&st, &id, &turn_id);
             return; // closed on purpose: nobody is told about a turn that never ran
         }
+        // a wake that met an engine error says nothing: its reports go back for another wake
+        // (12-17: the trunk-down alert was marked delivered and lost)
+        tree::retry_failed_wake(&st, &id, &turn_id, &result);
         // root-coord: a session under a manager reports into its inbox (digest + card + wake);
         // a plain async origin outside the tree keeps the 11-12 completion turn
         // the asker on another root always hears back; the session's own manager too (when another)

@@ -187,38 +187,53 @@ fn sentences(text: &str) -> Vec<String> {
 /// echo turn `stalled`), so it is no evidence against a report that was delivered.
 pub fn done_claim(text: &str, sessions: &[(String, String, bool)]) -> Option<(String, String, String)> {
     for sent in sentences(text) {
-        let w = words(&sent);
-        if w.iter().any(|x| HEDGE_WORDS.contains(&x.as_str())) {
+        if words(&sent).iter().any(|x| HEDGE_WORDS.contains(&x.as_str())) {
             continue;
         }
-        let says = w.iter().any(|x| DONE_WORDS.contains(&x.as_str())) || (0..w.len()).any(|i| DONE_PHRASES.iter().any(|p| phrase_at(&w, i, p)));
-        if !says {
-            continue;
-        }
-        // the words of the sentence, plus the halves of its hyphenated words ("root-switch")
-        let mut sw: Vec<String> = w.iter().flat_map(|x| x.split('-').map(String::from).collect::<Vec<_>>()).chain(w.iter().cloned()).collect();
-        sw.sort();
-        sw.dedup();
-        // the session the sentence is about: most title words shared; on a tie, one that is done
-        // (a finished lead beside its still-running integrator is the topic of "all gates green")
-        let mut best: Option<(usize, bool, &(String, String, bool))> = None;
-        for sess in sessions {
-            let tw = title_words(&sess.0);
-            let shared = tw.iter().filter(|t| sw.contains(t)).count();
-            let long_one = shared == 1 && tw.iter().any(|t| sw.contains(t) && t.chars().count() >= 7);
-            if !(shared >= 2 || (tw.len() == 1 && shared == 1) || long_one) {
+        // the done word binds to the clause that names the session (12-16 #7592: "The simulator got
+        // its new lead, who committed and pushed the trunk-walk work, and Vanta's four fixes … are
+        // done" — the "done" is Vanta's, the simulator lead is only named in the first clause)
+        for clause in sent.split(',') {
+            let w = words(clause);
+            let says = w.iter().any(|x| DONE_WORDS.contains(&x.as_str())) || (0..w.len()).any(|i| DONE_PHRASES.iter().any(|p| phrase_at(&w, i, p)));
+            if !says {
                 continue;
             }
-            let done = sess.1 == "done" || sess.2;
-            if best.is_none_or(|(n, d, _)| (shared, done) > (n, d)) {
-                best = Some((shared, done, sess));
+            // the words of the clause, plus the halves of its hyphenated words ("root-switch")
+            let mut sw: Vec<String> = w.iter().flat_map(|x| x.split('-').map(String::from).collect::<Vec<_>>()).chain(w.iter().cloned()).collect();
+            sw.sort();
+            sw.dedup();
+            // the session the clause is about: most title words shared; on a tie, one that is done
+            // (a finished lead beside its still-running integrator is the topic of "all gates green")
+            let mut best: Option<(usize, bool, &(String, String, bool))> = None;
+            for sess in sessions {
+                let tw = title_words(&sess.0);
+                let shared = tw.iter().filter(|t| sw.contains(t)).count();
+                let long_one = shared == 1 && tw.iter().any(|t| sw.contains(t) && t.chars().count() >= 7);
+                if !(shared >= 2 || (tw.len() == 1 && shared == 1) || long_one) {
+                    continue;
+                }
+                let done = sess.1 == "done" || sess.2;
+                if best.is_none_or(|(n, d, _)| (shared, done) > (n, d)) {
+                    best = Some((shared, done, sess));
+                }
             }
-        }
-        if let Some((_, false, (title, status, _))) = best {
-            return Some((sent.chars().take(160).collect(), title.clone(), status.clone()));
+            if let Some((_, false, (title, status, _))) = best {
+                return Some((sent.chars().take(160).collect(), title.clone(), status.clone()));
+            }
         }
     }
     None
+}
+
+/// Does a session's last report (its card's headline / summary) say its work is done? A blocked card
+/// that reported "Takeover done … committed and pushed" and then asked its next question HAS
+/// delivered: the question's status word is not a retraction of the result (12-16 #7592).
+pub fn report_says_done(text: &str) -> bool {
+    const SAYS: &[&str] = &["done", "committed", "pushed", "shipped", "finished", "complete", "completed", "merged", "deployed"];
+    const NOT: &[&str] = &["not", "isn't", "aren't", "never", "yet", "hasn't", "haven't", "wasn't", "can't", "cannot", "won't", "until", "once", "will", "if", "unless"];
+    let w = words(text);
+    w.iter().any(|x| SAYS.contains(&x.as_str())) && !w.iter().any(|x| NOT.contains(&x.as_str()))
 }
 
 /// What the loop says, once, when a reply calls a session finished that its card does not.
@@ -233,7 +248,19 @@ pub fn done_retry_text(sentence: &str, title: &str, status: &str) -> String {
 
 /// The reply as the user gets it when the retry still says it: the sentence stays, the mark says what is true.
 pub fn mark_unreported(text: &str, title: &str, status: &str) -> String {
-    format!("{}\n\n(not confirmed: \"{title}\" is still {status})", text.trim_end())
+    format!("{}\n\n({})", text.trim_end(), plain_state(title, status))
+}
+
+/// What the owner reads under a reply the guard could not confirm: the session by its title and
+/// where it stands, in plain words — never the guard's own ("not confirmed", a status word).
+fn plain_state(title: &str, status: &str) -> String {
+    let state = match status {
+        "blocked" => "is still waiting on your answer".to_string(),
+        "working" | "running" | "stalled" => "is still working on it".to_string(),
+        s if s.starts_with("held") => "is paused until its engine's quota comes back".to_string(),
+        _ => "has not said it is finished".to_string(),
+    };
+    format!("\"{title}\" {state}")
 }
 
 /// What the loop says to the coordinator, once, when the reply's claim has nothing behind it.
@@ -464,7 +491,7 @@ pub(crate) mod tests {
         // the owner has not seen the draft: the note must not read as their pushback
         assert!(r.contains("from the brain, not the user") && r.contains("no \"correction\""), "{r}");
         let m = mark_unreported("Root-switch by voice is done.", "RS lead", "working");
-        assert!(m.starts_with("Root-switch by voice is done.") && m.ends_with("(not confirmed: \"RS lead\" is still working)"), "{m}");
+        assert!(m.starts_with("Root-switch by voice is done.") && m.ends_with("(\"RS lead\" is still working on it)") && !m.contains("not confirmed"), "{m}");
     }
 
     #[test]
