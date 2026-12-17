@@ -1,0 +1,68 @@
+/* Settings v2 (harnesses · providers · roles): the few shapes the storyboard adds to the app's own
+   blocks (brand.css). App-only: it is not one of the three brand.css copies. */
+@layer components {
+  .oz-blk > h2.hd { display: flex; align-items: baseline; gap: 8px; }
+  .oz-blk > h2.hd .r { margin-left: auto; text-transform: none; letter-spacing: normal; font-size: 11px; text-align: right; }
+  .oz-blk > h2.hd .r.ok { color: var(--oz-success); }
+
+  /* a harness / role / provider row inside a block */
+  .sv-list > li { padding: 10px 2px; border-bottom: 1px var(--oz-rule) var(--oz-border); min-width: 0; }
+  .sv-list > li:last-child { border-bottom: 0; }
+  .sv-list > li > a, .sv-list > li > button.sv-open { display: block; width: 100%; text-align: left; min-width: 0; }
+  .sv-r1 { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 13px; }
+  .sv-r1 .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sv-r1 .go { margin-left: auto; flex: none; font-size: 11px; color: var(--oz-success); }
+  .sv-r1 .go.dim { color: var(--oz-dim); }
+  .sv-sub { margin-top: 3px; font-size: 10.5px; line-height: 1.55; color: var(--oz-dim); overflow-wrap: anywhere; }
+  .sv-tag {
+    display: inline-flex; align-items: center; flex: none; padding: 0 6px; font-size: 10px; line-height: 16px;
+    border: 1px solid var(--oz-border); color: var(--oz-dim); letter-spacing: normal;
+  }
+  .sv-tag.set { color: var(--oz-info); border-color: color-mix(in srgb, var(--oz-info) 55%, transparent); }
+  .sv-tag.ok { color: var(--oz-info); border-color: color-mix(in srgb, var(--oz-info) 55%, transparent); }
+  .sv-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: var(--oz-dim); vertical-align: baseline; }
+  .sv-dot.ok { background: var(--oz-success); }
+  .sv-dot.out { background: var(--oz-danger); }
+  .sv-st { display: block; margin-top: 4px; font-size: 11px; color: var(--oz-dim); }
+  .sv-st.ok { color: var(--oz-success); }
+  .sv-st.out { color: var(--oz-danger); }
+  .sv-pill { flex: none; height: 30px; padding: 0 10px; font-size: 11px; border: 1px solid color-mix(in srgb, var(--oz-info) 55%, transparent); color: var(--oz-info); background: color-mix(in srgb, var(--oz-info) 10%, var(--oz-surface)); }
+  .sv-pill[aria-checked='false'] { color: var(--oz-dim); border-color: var(--oz-border); background: none; }
+  .sv-pill:disabled { opacity: .55; }
+  .sv-fold { display: block; margin: 8px 0 0; padding: 8px 10px; border: 1px dashed var(--oz-border); font-size: 11.5px; line-height: 1.55; color: var(--oz-dim); }
+  .sv-gone { opacity: .55; }
+  .sv-foot { padding-top: 0; font-size: 10.5px; line-height: 1.6; color: var(--oz-dim); }
+  .sv-warn { margin-top: 8px; padding: 8px 10px; font-size: 11.5px; line-height: 1.5; color: var(--oz-danger); border: 1px solid color-mix(in srgb, var(--oz-danger) 55%, transparent); background: color-mix(in srgb, var(--oz-danger) 8%, var(--oz-surface)); }
+  .sv-term { display: block; margin: 8px 0 0; padding: 10px 12px; font-size: 11.5px; line-height: 1.6; color: var(--oz-dim); background: var(--oz-bg); border: 1px solid var(--oz-border); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .sv-term b { font-weight: 400; color: var(--oz-text); }
+  .sv-seg { display: grid; grid-template-columns: 1fr 1fr; border: 1px solid var(--oz-border); }
+  .sv-seg button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; min-height: 44px; padding: 4px 6px; font-size: 12px; color: var(--oz-dim); }
+  .sv-seg button + button { border-left: 1px solid var(--oz-border); }
+  .sv-seg button small { font-size: 10px; opacity: .8; }
+  .sv-seg button[aria-pressed='true'] { color: var(--oz-success); background: color-mix(in srgb, var(--oz-success) 12%, var(--oz-surface)); }
+  .sv-lbl { display: flex; justify-content: space-between; gap: 8px; font-size: 10.5px; color: var(--oz-dim); }
+  .sv-lbl b { font-weight: 400; }
+
+  /* the role editor's harness chips: absent / may-use-off ones are dashed and say why */
+  .oz-chips button.gone { border-style: dashed; display: inline-flex; flex-direction: column; justify-content: center; height: auto; min-height: 30px; padding: 2px 10px; line-height: 1.15; }
+  .oz-chips button.gone small { display: block; margin: 0; font-size: 9px; }
+
+  /* a fallback row on a harness this root does not have */
+  .oz-fb-ed li.skip { border-style: dashed; opacity: .8; }
+  .oz-fb-ed li.skip .why { flex: none; font-size: 10.5px; color: var(--oz-dim); }
+
+  /* the confirm sheet (turn "may use" off) */
+  .sv-veil { position: fixed; inset: 0; z-index: 40; background: color-mix(in srgb, var(--oz-bg) 55%, transparent); }
+  .sv-sheet {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 41; margin: 0 auto; max-width: 28rem;
+    padding: 16px 14px 18px; background: var(--oz-surface); border-top: 1px solid var(--oz-border);
+  }
+  .sv-sheet h3 { font-size: 13px; margin-bottom: 8px; }
+  .sv-sheet p { font-size: 12px; line-height: 1.6; margin-bottom: 10px; }
+  .sv-sheet p.dim { color: var(--oz-dim); }
+  .sv-sheet .two { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .sv-sheet .two button { height: 44px; }
+
+  /* an unavailable part of a joined root */
+  .sv-old { font-size: 11.5px; line-height: 1.6; color: var(--oz-dim); border: 1px dashed var(--oz-border); padding: 8px 10px; }
+}
