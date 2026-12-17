@@ -35,8 +35,11 @@ def check(name, ok, detail=""):
 
 
 class FakeInput:
+    detached = 0
+
     def set_audio_enabled(self, on):
-        pass
+        if not on:
+            FakeInput.detached += 1
 
 
 class FakeSession:
@@ -48,12 +51,18 @@ class FakeSession:
         self.llm = kw["llm"]
         self.handlers = {}
         self.input = FakeInput()
+        FakeInput.detached = 0
         self.commits = []
         self.buffer = ""  # the session's user-turn buffer: every final lands here too
         self.pairs: list[tuple[str, str | None]] = []  # per commit: (buffer, curated) as _run saw it
         self.on_commit = None  # test hook: a final forced by the flush lands mid-commit
+        self.lose = 0  # test hook: the next N commits never reach the LLM
         self.waits: list[float] = []  # per commit: its transcript_timeout
         FakeSession.last = self
+
+    @property
+    def input_detached(self):
+        return FakeInput.detached
 
     def on(self, ev, cb=None):
         if cb is not None:
@@ -84,6 +93,10 @@ class FakeSession:
         # _run will decide on (the incident was decided here — "(5 of 69 chars)")
         self.pairs.append((self.buffer.strip(), self.llm.curated))
         self.llm.curated = None
+        if self.lose > 0:
+            self.lose -= 1  # livekit lost this turn (speech started inside its end-of-turn wait)
+        else:
+            self.llm.runs += 1  # the session handed the turn to the LLM, like the real one
 
     def emit(self, ev, obj):
         for f in self.handlers.get(ev, []):
@@ -198,7 +211,13 @@ async def k4():
     s.emit("user_state_changed", types.SimpleNamespace(new_state="speaking"))
     check("K4d owner speaking: turn open", await is_open() is True)
     s.emit("user_state_changed", types.SimpleNamespace(new_state="listening"))
-    check("K4e quiet again: turn closed", await is_open() is False)
+    check("K4e segment closed, its final still on its way: the turn stays open (duplex 12-17)", await is_open() is True)
+    agent.PENDING_FINAL_S = 0.2
+    s.emit("user_state_changed", types.SimpleNamespace(new_state="speaking"))
+    s.emit("user_state_changed", types.SimpleNamespace(new_state="listening"))
+    await asyncio.sleep(0.5)
+    agent.PENDING_FINAL_S = 6.0
+    check("K4e2 a segment that never gets a final does not hold the turn forever", await is_open() is False)
     await rpc["deck_state"](types.SimpleNamespace(payload=json.dumps({"speaking": True, "text": "a reply"}), caller_identity="user_main"))
     s.emit("user_state_changed", types.SimpleNamespace(new_state="speaking"))
     check("K4f the phone's own voice is no open turn", await is_open() is False)

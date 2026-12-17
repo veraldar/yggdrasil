@@ -77,6 +77,13 @@ CTX_TAG = (
     '<feel>\ncalm\n"But the deploy failed": frustrated\n"I\'ll fix it tonight": determined\n</feel>]'
 )
 
+# the owner's segment closed, its final not back yet: their turn stays open this long (batch STT 1–4 s)
+PENDING_FINAL_S = 6.0
+# a keyword commit the LLM was not handed within this long was lost inside livekit: committed again
+COMMIT_CONFIRM_S = 3.0
+COMMIT_RETRIES = 2
+
+
 def _norm_words(text: str) -> str:
     # punctuation → space so "over." / "over!" match
     return re.sub(r"[^a-z0-9\u4e00-\u9fff]+", " ", text.lower()).strip()
@@ -582,6 +589,9 @@ class OpenCodeLLM(llm.LLM):
         # hands its curated text here and that — not the buffer — is what reaches opencode
         self.curated: str | None = None
         self.written_reply = False
+        # how many times the session handed a turn to this LLM (OpenCodeStream._run entered): a
+        # keyword commit that leaves it unchanged was lost inside livekit (see _confirm_commit)
+        self.runs = 0
         # root switch (slice 1): set by the entrypoint. `held_turn(text)` sees a held or tapped
         # turn's words before they go to the brain and answers True when it acted on them itself
         # (a switch command, an armed yes/no): nothing is posted. `on_refused(e, text)` hears a
@@ -824,6 +834,7 @@ class OpenCodeStream(LLMStream):
         self._oc = llm
 
     async def _run(self) -> None:
+        self._oc.runs += 1
         messages = self._chat_ctx.messages()
         logger.debug(
             "opencode chat_ctx: %s",
@@ -1232,7 +1243,7 @@ async def entrypoint(ctx: JobContext) -> None:
     # transcript_timeout. Re-attach immediately — the phone stays muted until
     # its reply finishes, so no frames are lost in between. (Detach only gates
     # frame forwarding in room_io/_input.py; the STT stream keeps its buffer.)
-    async def _commit_with_flush() -> None:
+    async def _commit_with_flush(detach: bool = True, transcript_timeout: float | None = None, flush: float = 1.5) -> None:
         # commit_in_flight gates the human-left grace task (it must not end
         # the job while the handoff is still running)
         nonlocal commit_in_flight
@@ -1242,14 +1253,57 @@ async def entrypoint(ctx: JobContext) -> None:
         # final landed ~4-5s after commit start (live 2026-09-29 room 'bug') — at 3.0 the commit
         # gave up EMPTY, the late final hit the closed session and was skipped. All in: no wait.
         settled = not speech["speaking"] and speech["finals"] >= speech["ended"]
-        session.input.set_audio_enabled(False)
+        if transcript_timeout is None:
+            transcript_timeout = 0.25 if settled else 8.0
+        # `detach` only when the phone's mic is shut (a PTT release): with the mic open (hands-free,
+        # duplex 12-17) the audio keeps flowing, its own trailing silence ends the last segment, and
+        # detaching would drop whatever the owner says during the flush — their next turn's words
+        if detach:
+            session.input.set_audio_enabled(False)
         try:
-            await session.commit_user_turn(transcript_timeout=0.25 if settled else 8.0, stt_flush_duration=1.5)
+            await session.commit_user_turn(transcript_timeout=transcript_timeout, stt_flush_duration=flush)
         finally:
-            session.input.set_audio_enabled(True)
+            if detach:
+                session.input.set_audio_enabled(True)
             commit_in_flight = False
             # what the commit took is done; a final landing after it never counts for a later segment
             speech["finals"] = speech["ended"]
+
+    # A commit returns once livekit has STARTED its end-of-turn wait, not when the turn is
+    # delivered. Speech that STARTS inside that wait cancels it (audio_recognition.py START_OF_SPEECH
+    # -> _end_of_turn_task.cancel()) and, in manual turn detection, nothing re-arms it: the turn
+    # sits in the buffer until the session closes (live 12-15 15:55:22Z room hub; the hub root's
+    # branch fix/answer-turn-lost 3b0d467a found it). With the mic staying open after "over" (duplex
+    # 12-17) the owner speaks right into that wait, so a commit is confirmed: the LLM not handed the
+    # turn within COMMIT_CONFIRM_S → commit again, twice at most. Words the owner said since stay
+    # theirs: they go to the next turn, with the lost one in front.
+    async def _confirm_commit(phrase: str, words: str, runs0: int) -> None:
+        nonlocal turn_text, keyword_busy
+        loop = asyncio.get_running_loop()
+        for attempt in range(1, COMMIT_RETRIES + 1):
+            deadline = loop.time() + COMMIT_CONFIRM_S
+            while oc_llm.runs == runs0 and loop.time() < deadline:
+                await asyncio.sleep(0.05)
+            if oc_llm.runs != runs0:
+                return
+            if keyword_busy or _holding():
+                return  # another commit is on its way: it carries the buffer
+            logger.warning(
+                "keyword commit (%s): the turn never reached the brain in %.0f s (end-of-turn lost to "
+                "speech that started inside it) — committing again (%d/%d)",
+                phrase, COMMIT_CONFIRM_S, attempt, COMMIT_RETRIES,
+            )
+            if turn_text.strip():
+                # the owner went on talking: the lost turn goes in front of the new words
+                turn_text = f"{words} {turn_text}".strip()
+                _sync_turn_state()
+                return
+            oc_llm.curated = words
+            keyword_busy = True
+            try:
+                await _commit_with_flush(detach=False, transcript_timeout=1.5, flush=0.4)
+            finally:
+                keyword_busy = False
 
     async def _commit_turn_rpc(data) -> str:
         nonlocal turn_text
@@ -1259,13 +1313,17 @@ async def entrypoint(ctx: JobContext) -> None:
         # RPC error/timeout on the phone; a "not-running" answer lets it
         # self-heal by reconnecting
         oc_llm.curated = None  # a held turn is the whole buffer
+        was_hold = _holding()  # a PTT release: the phone's mic is shut, the flush must inject silence
         hold["at"] = 0.0
         # …and it takes the hands-free keyword words with it: left in turn_text they rode the
         # next "over" a second time (owner 11-30 15:26:53 "send what you said", then 15:28:22
         # "over" sent the same 321 chars again + the new words: "653 of 331 chars")
         turn_text = ""
+        _sync_turn_state()
         try:
-            await _commit_with_flush()
+            # hands-free tap with the mic open keeps its audio flowing (no detach): what the owner
+            # says during the flush is their next turn
+            await _commit_with_flush(detach=was_hold or mode_state["mode"] != "free")
         except Exception as e:  # noqa: BLE001
             logger.warning("commit_turn on dead session: %s", e)
             return "not-running"
@@ -1285,6 +1343,7 @@ async def entrypoint(ctx: JobContext) -> None:
         # turn-taking, commit nothing — the keyword words too (they would ride the next "over")
         turn_text = ""
         hold["at"] = 0.0
+        _sync_turn_state()
         try:
             session.clear_user_turn()
         except Exception as e:  # noqa: BLE001
@@ -1299,9 +1358,32 @@ async def entrypoint(ctx: JobContext) -> None:
     # what the phone's deck is saying, and when it last stopped (the echo window)
     deck = {"text": "", "stopped": 0.0, "seg_over": False}
 
+    # The owner's segment just closed and its final is still on its way (batch STT: 1–4 s): the turn
+    # stays open meanwhile, or a held reply would start in that gap. Bounded: a segment with no
+    # words never gets a final.
+    owner_pending = {"until": 0.0}
+    turn_push = {"open": False, "seq": 0}
+
     def _turn_is_open() -> bool:
-        """The owner's turn is open: words said since the last "over" (buffered), or speaking now."""
-        return bool(turn_text.strip()) or bool(mode_state.get("user_speaking"))
+        """The owner's turn is open: words said since the last "over" (buffered), or speaking now,
+        or a word-candidate for a switch, or a segment of theirs still in recognition."""
+        return (
+            bool(turn_text.strip())
+            or bool(mode_state.get("user_speaking"))
+            or pending is not None
+            or time.monotonic() < owner_pending["until"]
+        )
+
+    def _sync_turn_state() -> None:
+        """Duplex 12-17 (R7): tell the phone each time the turn opens or closes — it plays a held
+        reply the moment it closes, and pauses a playing one the moment real words open it (D1).
+        `turn_open` stays as the fallback query."""
+        now_open = _turn_is_open()
+        if now_open == turn_push["open"]:
+            return
+        turn_push["open"] = now_open
+        turn_push["seq"] += 1
+        _rpc_phone("turn_state", json.dumps({"open": now_open, "seq": turn_push["seq"]}))
 
     async def _turn_open_rpc(data) -> str:
         # the phone asks before it starts a reply: none starts into the owner's open turn (12-09)
@@ -1559,6 +1641,7 @@ async def entrypoint(ctx: JobContext) -> None:
 
     @session.on("user_state_changed")
     def _on_user_state(ev) -> None:
+        was_owner = bool(mode_state.get("user_speaking"))
         if speech["speaking"] and ev.new_state != "speaking":
             speech["ended"] += 1
         speech["speaking"] = ev.new_state == "speaking"
@@ -1569,6 +1652,10 @@ async def entrypoint(ctx: JobContext) -> None:
         # the final lands after the reply ended (the echo held the segment open to its end)
         if ev.new_state == "speaking":
             deck["seg_over"] = bool(mode_state.get("speaking")) or time.monotonic() - deck["stopped"] < ECHO_TAIL_S
+        elif was_owner:
+            owner_pending["until"] = time.monotonic() + PENDING_FINAL_S
+            asyncio.get_running_loop().call_later(PENDING_FINAL_S + 0.05, _sync_turn_state)
+        _sync_turn_state()
 
     def _clear_turn(why: str) -> None:
         # the utterance was taken (a command): if nothing else is buffered, the session's user
@@ -1588,6 +1675,8 @@ async def entrypoint(ctx: JobContext) -> None:
         if not ev.is_final:
             return
         speech["finals"] = min(speech["finals"] + 1, speech["ended"])
+        owner_pending["until"] = 0.0  # a segment answered: its words are in (or dropped) by the end of this handler
+        asyncio.get_running_loop().call_soon(_sync_turn_state)
         speaking = bool(mode_state.get("speaking"))
         over_reply = speaking or deck["seg_over"]
         heard = ev.transcript
@@ -1686,14 +1775,17 @@ async def entrypoint(ctx: JobContext) -> None:
             logger.info("voice command (%s) from %r", cmd, transcript[:80])
             _rpc_phone("voice_command", '{"cmd":"%s"}' % cmd)
             return
-        # while the phone speaks a reply only keywords count (owner 11-13 r2): speech that is
-        # neither a command nor ends in "over" is room noise or the reply's own echo — dropped
-        # (a segment that began over the reply but ends after it keeps its words, echo removed:
-        # the person may have started their next turn over the reply's last words)
-        if speaking and not _norm(heard).endswith("over"):
+        # while the phone speaks a reply, the owner's real words over it (D1, duplex 12-17) open their
+        # turn: the phone pauses the reply on the turn_state push, the words join the turn, and the
+        # reply goes on after their "over". What is not theirs — the reply's own echo (already
+        # stripped above, with the residue rule), room noise — never opens it. Without the reply's
+        # text the echo cannot be told from the owner: those words are dropped as before.
+        if speaking and not deck["text"] and not _norm(heard).endswith("over"):
             _clear_turn("speaking discard")
-            logger.info("heard over a playing reply, not a keyword — dropped: %r", transcript[:80])
+            logger.info("heard over a playing reply (no text to tell its echo): dropped: %r", transcript[:80])
             return
+        if speaking:
+            logger.info("owner's words over a playing reply — their turn opens, the reply pauses: %r", heard[:80])
         _buffer_and_commit(heard)
 
     def _buffer_and_commit(heard: str, force: bool = False) -> None:
@@ -1701,6 +1793,7 @@ async def entrypoint(ctx: JobContext) -> None:
         armed question waits for) — commits it."""
         nonlocal turn_text, keyword_busy
         turn_text = f"{turn_text} {heard}".strip()
+        _sync_turn_state()
         if keyword_busy:
             # a commit is flushing right now: the final it forced just landed (words that ended
             # mid-vowel just before the commit). turn_text stays cleared (commit_turn's own wipe)
@@ -1716,7 +1809,10 @@ async def entrypoint(ctx: JobContext) -> None:
         keyword_busy = True
         oc_llm.curated = turn_text  # the words this turn is made of — never the dropped echo
         oc_llm.written_reply = out  # "over and out": the answer comes in writing (see _run)
+        words = turn_text
+        runs0 = oc_llm.runs
         turn_text = ""
+        _sync_turn_state()  # the turn is sent: closed (the mic stays open; what comes next is a new turn)
         # keyword turn-taking only exists in hands-free — authoritative mode
         # even if the metadata update has not landed yet. "over and out" is
         # the radio exit: its reply lands as text (never spoken) → no tag.
@@ -1724,9 +1820,7 @@ async def entrypoint(ctx: JobContext) -> None:
             mode_state["mode"] = "free"
         logger.info("keyword commit (%s)", phrase)
         if not out:
-            # phone mutes the mic NOW and shows the working animation; the
-            # phone itself unmutes when it has finished SPEAKING the reply
-            # (playback end → mic back — agent audio output is off)
+            # the phone shows the working state; since duplex 12-17 this never shuts the mic
             _notify_free_state("processing")
 
         async def _commit() -> None:
@@ -1744,11 +1838,16 @@ async def entrypoint(ctx: JobContext) -> None:
                 except Exception as e:  # noqa: BLE001
                     logger.warning("end_free rpc: %s", e)
             try:
-                await _commit_with_flush()
+                # the final holding "over" just landed and the mic stays open: no detach (the
+                # owner may already be saying their next turn)
+                await _commit_with_flush(detach=False)
             except Exception as e:  # noqa: BLE001
                 logger.warning("keyword commit: %s", e)
             finally:
                 keyword_busy = False
+            # words that land from here on are the NEXT turn (the buffer), never glued to this one
+            if not out:
+                await _confirm_commit(phrase, words, runs0)
 
         asyncio.ensure_future(_commit())
 
