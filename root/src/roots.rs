@@ -1632,7 +1632,9 @@ pub async fn post_adopt(State(st): State<AppState>, Path(name): Path<String>, Js
 
 /// `DELETE /root/peers/{name}` — from this box only (the app's remove), never from another root.
 pub async fn delete_peer(State(st): State<AppState>, ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>, headers: HeaderMap, Path(name): Path<String>) -> Response {
-    let name = st.config.peers.canon(&name);
+    // Removing is the one per-root route that takes an exact id, never a display name: a name can
+    // belong to another root (12-17: the old v0 `thor` was retired, `thor` now labels thor-2 — a
+    // name lookup here would have removed the live Mac root and archived its sessions).
     if !addr.ip().is_loopback() || peers::from_peer(&headers) {
         return err(StatusCode::FORBIDDEN, "only this root removes a root");
     }
@@ -2982,6 +2984,12 @@ mod tests {
         home.config.peers.labels.lock().unwrap().insert("lab".into(), "Lab 2".into());
         assert_eq!(ensure_main_proxy(&home, "lab", Some("ses_main_there")).as_deref(), Some(id.as_str()));
         assert_eq!(home.sessions.lock().unwrap()[&id].info["title"], "[MAIN] Lab 2");
+        // removing takes the exact id only: a retired root's old id that is now another root's NAME
+        // (12-17: old `thor` gone, `thor` labels thor-2) must never remove the root it labels
+        let (code, v) = req("DELETE", &format!("{hurl}/root/peers/Lab%202"), &[], None).await;
+        assert!(code == 400 || v["removed"] == "Lab 2", "{code} {v}");
+        assert!(!home.config.peers.removed.lock().unwrap().contains("lab"), "the labelled root stays");
+        assert_eq!(home.sessions.lock().unwrap()[&id].info["archived"], Value::Null, "its MAIN proxy stays live");
     }
 
     #[tokio::test]
