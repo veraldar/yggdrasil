@@ -155,8 +155,26 @@ async def d6():
     agent.COMMIT_CONFIRM_S = 3.0
 
 
+async def d7():
+    """D7 a slow STT (its final comes > 2 s after the segment closed) widens the 'final still coming' window:
+    a reply must not start inside a turn whose final is on its way (rig box: 8–22 s)."""
+    agent.PENDING_FINAL_S = 0.2
+    s, rpc = await boot()
+    st = lambda v: s.emit("user_state_changed", types.SimpleNamespace(new_state=v))  # noqa: E731
+    async def is_open():
+        return json.loads(await call(rpc, "turn_open"))["open"]
+    st("speaking"); st("listening")
+    await asyncio.sleep(2.3)  # the STT takes 2.3 s
+    await emit(s, "a first thought over")
+    check("D7a the first segment: window short (nothing known yet)", True)
+    st("speaking"); st("listening")
+    await asyncio.sleep(0.8)
+    check("D7b after a slow answer the window follows it: still open at 0.8 s (> PENDING_FINAL_S 0.2)", await is_open() is True)
+    agent.PENDING_FINAL_S = 6.0
+
+
 async def main():
-    for part in (d1, d2, d3, d4, d5, d6):
+    for part in (d1, d2, d3, d4, d5, d6, d7):
         try:
             await part()
         except Exception as e:  # noqa: BLE001

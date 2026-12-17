@@ -378,8 +378,19 @@
     } catch {
       /* private */
     }
+    // duplex 12-17: the strip is the same in every state; the activity is data-badge (working · synth · want ·
+    // speaking · paused). The old build tells it by the exit square and the dots.
+    const badge = strip && strip.getAttribute('data-badge');
     const cyc = !strip
       ? 'off'
+      : badge !== null
+        ? strip.textContent.includes('○')
+          ? 'connecting'
+          : badge === 'speaking'
+            ? 'speaking'
+            : badge === 'working' || badge === 'synth' || badge === 'want'
+              ? 'working'
+              : 'listening'
       : q('[data-testid="free-exit"]')
         ? 'listening'
         : strip.querySelector('.oz-bars')

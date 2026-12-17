@@ -183,3 +183,18 @@ test('DX-4: D3 — ▶ on "wants to speak" plays it now; the open turn does not 
   await expect(speaking(page), 'his open turn does not pause what he chose to hear').toBeVisible();
   await agent!.pushTurn(false);
 });
+
+test('DX-5: the turn opens WHILE the reply is being made — it is held at its first audio, not played into the open turn', async ({ page }) => {
+  const said = await recordSpeech(page, 3, 4_000); // the speech server takes 4 s
+  await enterHandsFree(page);
+  const p0 = await plays(page);
+  await agent!.pushTurn(false);
+  brain.reply('DX-5 reply: made while you start to talk.');
+  await expect.poll(() => said.filter((t) => t.includes('DX-5')).length, { timeout: 20_000 }).toBe(1);
+  await page.waitForTimeout(800);
+  await agent!.pushTurn(true); // he starts talking during the synthesis
+  await expect.soft(page.getByTestId('wants-to-speak'), 'held when its audio arrives').toBeVisible({ timeout: 15_000 });
+  expect.soft(await plays(page), 'nothing played into his turn').toBe(p0);
+  await agent!.pushTurn(false);
+  await expect.soft.poll(() => plays(page), { timeout: 1_500 }).toBeGreaterThan(p0);
+});

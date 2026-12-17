@@ -43,6 +43,7 @@ import {
   stopSpeech,
   subscribeSpeech,
   setPlayFailHandler,
+  setPlayGate,
   applyVoiceCommand,
 } from '@/lib/speech';
 import { shouldAutoSpeak } from '@/lib/auto-speak';
@@ -2539,6 +2540,15 @@ export default function SessionView({
     turnSeqRef.current = { seq, at: Date.now() };
     applyTurnOpen(open, 'agent');
   };
+  // the owner may open their turn while a reply is being made: its first audio asks again (speech.ts)
+  useEffect(() => {
+    setPlayGate(() => {
+      const hold = modeRef.current === 'free' && turnOpenRef.current && !playNowRef.current;
+      if (hold) diagEvent('voice', 'your turn opened while the reply was being made — held at its first audio');
+      return hold;
+    });
+    return () => setPlayGate(null);
+  }, []);
   // D1: real words over a playing reply pause it (the agent opened the turn); the owner's own ▶ wins
   useEffect(() => {
     if (speech.phase === 'idle') playNowRef.current = false;
@@ -2698,7 +2708,7 @@ export default function SessionView({
         return;
       }
       // R2/R3: synthesis never waits, playback waits for the owner's turn to close
-      startSpeech(a.text, slug, { hold: turnOpenRef.current });
+      startSpeech(a.text, slug, { hold: turnOpenRef.current, gated: true });
       if (turnOpenRef.current) diagEvent('voice', 'a reply is due while your turn is open — synthesized, held');
     } catch {
       freeMicGiveBack(); // TTS failed to start — don't leave the mic hostage

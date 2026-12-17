@@ -252,6 +252,12 @@ let pieces: Piece[] = []; // every piece, in order — kept for seeks
 let curIdx = -1; // piece loaded in the active element
 let userPaused = false;
 let held = false; // startSpeech({hold}) — synthesize now, play on releaseSpeech()
+let gated = false; // startSpeech({gated}) — ask the play gate when the first audio is ready (the owner may have opened their turn while it was being made)
+let playGate: (() => boolean) | null = null;
+/** The page's "is the owner's turn open?" — asked once per gated speech, the moment its first audio could play */
+export function setPlayGate(f: (() => boolean) | null): void {
+  playGate = f;
+}
 let heldAt: { idx: number; offsetSec: number } | null = null; // where the held reply starts
 let pendingFloat: Float32Array | null = null; // received PCM not yet wrapped
 let pendingLen = 0;
@@ -469,6 +475,13 @@ function tick(): void {
 }
 
 function playPiece(idx: number, offsetSec = 0): void {
+  if (!held && gated && curIdx < 0) {
+    gated = false; // asked once
+    if (playGate?.()) {
+      held = true;
+      set({ held: true, ready: false });
+    }
+  }
   if (held) {
     // the owner's turn is open: the audio is in, nothing plays (the first call keeps its place)
     if (!heldAt) {
@@ -744,6 +757,7 @@ function armStall(myGen: number): void {
 export function releaseSpeech(): void {
   if (!held) return;
   held = false;
+  gated = false;
   set({ held: false, ready: false });
   spokenAt = Date.now(); // the echo window starts when the sound does
   spokenPlayedChars = 0;
@@ -755,7 +769,7 @@ export function releaseSpeech(): void {
   else if (h) setPhase('paused');
 }
 
-export function startSpeech(text: string, slug = '', opts: { hold?: boolean } = {}): void {
+export function startSpeech(text: string, slug = '', opts: { hold?: boolean; gated?: boolean } = {}): void {
   // [mood] tags are never spoken: the voice gets the stripped text (lib/speech-request.ts)
   const req = buildSpeechRequest(stripMarkers(text));
   const clean = req.text;
@@ -769,6 +783,7 @@ export function startSpeech(text: string, slug = '', opts: { hold?: boolean } = 
   foreignPauses = 0;
   userPaused = false;
   held = !!opts.hold;
+  gated = !!opts.gated && !held;
   heldAt = null;
   ensureEls();
   abort = new AbortController();
@@ -916,6 +931,7 @@ export function stopSpeech(): void {
   pendingSkip = null;
   userPaused = false;
   held = false;
+  gated = false;
   heldAt = null;
   startedAt = 0;
   if (tickTimer) {

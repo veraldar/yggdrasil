@@ -79,6 +79,9 @@ CTX_TAG = (
 
 # the owner's segment closed, its final not back yet: their turn stays open this long (batch STT 1–4 s)
 PENDING_FINAL_S = 6.0
+# …longer when the STT is slow: twice the latency last seen (segment end → its final) + 3 s, at most this
+# (a slow box measured 8–22 s: a 6 s window let a reply start inside a turn whose final was still coming)
+PENDING_FINAL_MAX_S = 25.0
 # a keyword commit the LLM was not handed within this long was lost inside livekit: committed again
 COMMIT_CONFIRM_S = 3.0
 COMMIT_RETRIES = 2
@@ -1370,7 +1373,11 @@ async def entrypoint(ctx: JobContext) -> None:
     # The owner's segment just closed and its final is still on its way (batch STT: 1–4 s): the turn
     # stays open meanwhile, or a held reply would start in that gap. Bounded: a segment with no
     # words never gets a final.
-    owner_pending = {"until": 0.0}
+    owner_pending = {"until": 0.0, "seg_end": 0.0, "lat": 0.0}
+
+    def _pending_window() -> float:
+        lat = owner_pending["lat"]
+        return min(PENDING_FINAL_MAX_S, max(PENDING_FINAL_S, 2 * lat + 3.0 if lat > 2.0 else 0.0))
     turn_push = {"open": False, "seq": 0}
     # finals that reached the session's buffer since the last commit: a tap with none commits nothing
     # (no LLM run to wait for), so it is not "lost"
@@ -1398,6 +1405,11 @@ async def entrypoint(ctx: JobContext) -> None:
             return
         turn_push["open"] = now_open
         turn_push["seq"] += 1
+        logger.info(
+            "turn_state → %s (words=%d speaking=%s switch-candidate=%s final-pending=%s)",
+            "open" if now_open else "closed", len(turn_text.split()), bool(mode_state.get("user_speaking")), pending is not None,
+            time.monotonic() < owner_pending["until"],
+        )
         _rpc_phone("turn_state", json.dumps({"open": now_open, "seq": turn_push["seq"]}))
 
     async def _turn_open_rpc(data) -> str:
@@ -1656,6 +1668,7 @@ async def entrypoint(ctx: JobContext) -> None:
 
     @session.on("user_state_changed")
     def _on_user_state(ev) -> None:
+        logger.info("user_state → %s (deck speaking=%s)", ev.new_state, bool(mode_state.get("speaking")))
         was_owner = bool(mode_state.get("user_speaking"))
         if speech["speaking"] and ev.new_state != "speaking":
             speech["ended"] += 1
@@ -1668,8 +1681,10 @@ async def entrypoint(ctx: JobContext) -> None:
         if ev.new_state == "speaking":
             deck["seg_over"] = bool(mode_state.get("speaking")) or time.monotonic() - deck["stopped"] < ECHO_TAIL_S
         elif was_owner:
-            owner_pending["until"] = time.monotonic() + PENDING_FINAL_S
-            asyncio.get_running_loop().call_later(PENDING_FINAL_S + 0.05, _sync_turn_state)
+            owner_pending["seg_end"] = time.monotonic()
+            win = _pending_window()
+            owner_pending["until"] = time.monotonic() + win
+            asyncio.get_running_loop().call_later(win + 0.05, _sync_turn_state)
         _sync_turn_state()
 
     def _clear_turn(why: str) -> None:
@@ -1690,6 +1705,9 @@ async def entrypoint(ctx: JobContext) -> None:
         if not ev.is_final:
             return
         speech["finals"] = min(speech["finals"] + 1, speech["ended"])
+        if owner_pending["until"] > 0.0 and owner_pending["seg_end"]:
+            # how long the STT takes to answer: the next window follows it
+            owner_pending["lat"] = max(owner_pending["lat"] * 0.5, time.monotonic() - owner_pending["seg_end"])
         owner_pending["until"] = 0.0  # a segment answered: its words are in (or dropped) by the end of this handler
         asyncio.get_running_loop().call_soon(_sync_turn_state)
         speaking = bool(mode_state.get("speaking"))
