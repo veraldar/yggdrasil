@@ -179,8 +179,65 @@ def test_pairings(obs, start, end):
             and 0 <= e["ts"] - claimed[e["device"]] <= TEST_PAIR_MS}
 
 
-def analyze(obs, start, end, skip=()):
-    """The numbers of [start, end), less every [from, to) in `skip` (release-check: restarts)."""
+# a failed answer or a channel drop this close to a deploy's restart [switch, up] is the restart's:
+# 12-16 07:56 up 63 s after the switch (a brain restart), 11:43 up in 6 s; the bridge's channel
+# reconnects up to a minute after its first link-up
+FAIL_BEFORE_MS = 2_000
+FAIL_AFTER_MS = 10_000
+DROP_AFTER_MS = 120_000
+
+
+def restart_of(ts, deploys, after_ms):
+    """The deploy whose restart [switch − 2 s, up + after_ms] holds `ts`, else None. A deploy with
+    no `up_ms` (it never answered) holds the same window a deploy normally takes (RC_SETTLE_FALLBACK_MS)."""
+    for d in deploys:
+        up = d.get("up_ms") if isinstance(d.get("up_ms"), int) and d["up_ms"] >= d["switch_ms"] else d["switch_ms"] + RC_SETTLE_FALLBACK_MS
+        if d["switch_ms"] - FAIL_BEFORE_MS <= ts <= up + after_ms:
+            return d
+    return None
+
+
+def failure_split(streams, downs, deploys):
+    """The day's failed answers (a 5xx, or no answer: st 0) and channel drops, each told apart: in a
+    deploy's restart, or not. One record per request (the bridge's; the VPS's copy of it is not
+    counted twice). `deploys` empty = nothing to tell them apart by: every one is "other"."""
+    bad = sorted((s for s in streams if s.get("_proc", "bridge") == "bridge" and (s.get("st", 0) >= 500 or s.get("st", 0) == 0)), key=lambda s: s["ts"])
+    in_deploy, other_5xx, client_left, restarts = 0, 0, 0, {}
+    for s in bad:
+        d = restart_of(s["ts"], deploys, FAIL_AFTER_MS)
+        if d:
+            in_deploy += 1
+            restarts.setdefault(d["switch_ms"], s["ts"])  # a restart's time: its first failure
+        elif s.get("st", 0) == 0:
+            client_left += 1
+        else:
+            other_5xx += 1
+    drops = [{"t": e["ts"], "why": e.get("why"), "deploy": restart_of(e["ts"], deploys, DROP_AFTER_MS) is not None}
+             for e in sorted(downs, key=lambda e: e["ts"])]
+    return {"n": len(bad), "in_deploy": in_deploy, "restart_times": sorted(restarts.values()), "client_left": client_left,
+            "other_5xx": other_5xx, "drops": drops}
+
+
+def failure_words(F):
+    """"10 failed: 7 in deploy restarts (08:20, 11:43, 22:08), 3 client left" — the split of the day's failures."""
+    parts = []
+    if F["in_deploy"]:
+        parts.append(f"{F['in_deploy']} in deploy restart{'s' if len(F['restart_times']) != 1 else ''} ({', '.join(hhmm(t) for t in F['restart_times'])})")
+    if F["client_left"]:
+        parts.append(f"{F['client_left']} client left")
+    if F["other_5xx"]:
+        parts.append(f"{F['other_5xx']} other 5xx")
+    return f"{F['n']} failed" + (": " + ", ".join(parts) if parts else "")
+
+
+def drops_words(F):
+    """"drops 11:44 (deploy), 12:50, 15:36" — when the channel to the VPS dropped, and which drops a deploy caused."""
+    return "drops " + ", ".join(hhmm(d["t"]) + (" (deploy)" if d["deploy"] else "") for d in F["drops"]) if F["drops"] else ""
+
+
+def analyze(obs, start, end, skip=(), deploys=()):
+    """The numbers of [start, end), less every [from, to) in `skip` (release-check: restarts).
+    `deploys` (read_deploys): the failures and channel drops that fall in a deploy's restart are told apart."""
     out = lambda v: any(a <= v.get("ts", 0) < b for a, b in skip)
     mins = [l for l in read_lines(obs, "min", start, end) if not out(l)]
     evs = [e for e in read_lines(obs, "events", start, end) if not out(e)]
@@ -271,6 +328,7 @@ def analyze(obs, start, end, skip=()):
     # VPS (ap.rs) writes its own for the same requests once its numbers come home, which would count
     # a failure twice — and only in the hours that have them
     R["errors_bridge"] = fails([s for s in streams if s["_proc"] == "bridge"])
+    R["failures"] = failure_split(streams, k("link.down"), deploys)
     polling = sum(1 for s in streams if s.get("route") in ("api.session", "api.session.messages"))
     R["polling_pct"] = round(100 * polling / len(streams)) if streams else None
     R["per_hour"] = {"streams": [0] * 24, "dtls": [0] * 24, "probe_fail": [0] * 24}
@@ -489,11 +547,14 @@ def flags(R):
     if T["revoke_cut_max"] is not None and T["revoke_cut_max"] > 5000:
         red.append(f"a revocation took {T['revoke_cut_max'] / 1000:.1f} s to cut (target ≤ 1.1 s)")
     failed = R["errors"]["5xx"] + R["errors"]["no_answer"]
+    F = R["failures"]
     if failed:
-        amber.append(f"{failed} answers failed (5xx or no answer)")
+        # (the bridge's own records say the same; a day with no bridge records falls back to the count)
+        amber.append(failure_words(F) if F["n"] == failed else f"{failed} failed (5xx or no answer)")
     downs = [d for d in R["link"]["downs"]]
     if downs:
-        amber.append(f"the channel dropped {len(downs)}× ({', '.join(sorted({str(d['why']) for d in downs}))})")
+        whys = sorted({str(d["why"]) for d in downs if d["why"]})
+        amber.append(f"the channel dropped {len(downs)}× — {drops_words(F)[6:] if F['drops'] else ''}" + (f" ({', '.join(whys)})" if whys else ""))
     elif R["minutes"]["bridge"]:
         green.append("the channel stayed up")
     if T["refresh_late_in_use"]:
@@ -580,12 +641,12 @@ def bars(values, color, title):
     for hr in (0, 6, 12, 18, 23):
         out.append(f'<text x="{x0 + hr * slot + slot / 2:.1f}" y="{y0 + 12}" fill="#8b90a8" font-size="9" text-anchor="middle">{hr:02d}</text>')
     out.append(f'<line x1="{x0}" x2="{w - 4}" y1="{y0}" y2="{y0}" stroke="rgba(196,204,255,.28)"/></svg>')
-    return "".join(out)
+    return "\n".join(out)
 
 
 def kv_rows(rows):
     # every value is text (some of it from the VPS): escaped, always
-    return "<table>" + "".join(f"<tr><td class=k>{esc(a)}</td><td>{esc(b)}</td></tr>" for a, b in rows) + "</table>"
+    return "<table>\n" + "\n".join(f"<tr><td class=k>{esc(a)}</td><td>{esc(b)}</td></tr>" for a, b in rows) + "\n</table>"
 
 
 def page(day, R):
@@ -615,7 +676,7 @@ def page(day, R):
     # up time strip
     if P["strip"]:
         o.append("<details open><summary>Up time — every test request</summary><div class=body>")
-        o.append("<div class=strip>" + "".join(f"<i style='background:{'#72d19a' if ok else '#ec7c7c'}' title='{esc(hhmm(t))} {'ok' if ok else 'failed'}'></i>" for t, ok in P["strip"]) + "</div>")
+        o.append("<div class=strip>\n" + "\n".join(f"<i style='background:{'#72d19a' if ok else '#ec7c7c'}' title='{esc(hhmm(t))} {'ok' if ok else 'failed'}'></i>" for t, ok in P["strip"]) + "\n</div>")
         rows = [("sent from home", f"{P['sent']} (every 5 min: home → VPS → bridge → back)"), ("answered", f"{P['ok']}"),
                 ("time", f"p50 {ms_s(P['p50_ms'])} · p95 {ms_s(P['p95_ms'])}")]
         if P["fails"]:
@@ -700,7 +761,9 @@ def page(day, R):
     ]) + "</div></details>")
     o.append(f"<footer>From {esc(OBS.replace(HOME, '~'))} (bridge {R['minutes']['bridge']} min · VPS {R['minutes']['ap']} min · wg {R['minutes']['wg']} min"
              f"{' · ' + str(R['dropped']) + ' meter lines dropped' if R['dropped'] else ''}). Made by scripts/trunk-report.py.</footer></main></body></html>")
-    return "".join(o)
+    # one newline per block: the read tool cuts a line at 2,000 characters (12-16's page was one
+    # line of 19,326 and MAIN read the first 4 KB of it)
+    return "\n".join(o)
 
 
 # ---------------------------------------------------------------- roll-ups -----------------
@@ -764,7 +827,7 @@ def post_main(text):
 def cmd_day(a):
     day = a.day or (dt.date.today() - dt.timedelta(days=1)).isoformat()
     start, end = local_day_bounds(day)
-    R = analyze(a.obs, start, end)
+    R = analyze(a.obs, start, end, deploys=read_deploys(a.deploys))
     name = f"trunk-day-{day}.html"
     os.makedirs(a.out, exist_ok=True)
     write_private(os.path.join(a.out, name), page(day, R))
@@ -775,6 +838,10 @@ def cmd_day(a):
         print(f"[trunk] {day}: no meter data — nothing posted")
         return
     head = red[0] if red else amber[0] if amber else green[0] if green else "no data"
+    # the posted line carries the drop times too (the page is one tap away, but MAIN reads this line)
+    F = R["failures"]
+    if F["drops"] and "the channel dropped" not in head:
+        head += "; " + drops_words(F)
     line = f"[trunk] {day}: {'✕ ' if red else '! ' if amber else '✓ '}{head} — /api/artifact/{name}"
     print(line)
     if a.post:
@@ -784,7 +851,7 @@ def cmd_day(a):
 def cmd_json(a):
     day = a.day or dt.date.today().isoformat()
     start, end = local_day_bounds(day)
-    print(json.dumps(analyze(a.obs, start, end), default=str, indent=1))
+    print(json.dumps(analyze(a.obs, start, end, deploys=read_deploys(a.deploys)), default=str, indent=1))
 
 
 def cmd_watch(a):
