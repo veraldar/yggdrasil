@@ -25,7 +25,7 @@
 //!                          agents build + plan)
 //!   YGG_PROJECT_DIR        slice 6a: where tools run / relative paths resolve (default: cwd)
 //!   YGG_MAIN_BASH_TIMEOUT_MS / YGG_MAIN_MAX_STEPS  caps for sessions titled [MAIN] (default 15000 ms / 6 steps)
-//!   YGG_MAX_STEPS          upstream calls per run before the loop gives up (default: 100)
+//!   YGG_MAX_STEPS          upstream calls per run before the loop gives up (default: 100; 0 = no cap)
 //!   YGG_BASH_TIMEOUT_MS    default bash tool timeout (default: 120000)
 //!   YGG_TOOLS              `0` = don't declare tools (plain relay, for tool-less upstreams)
 //!   YGG_ROLLUP_TOKENS      slice 6b: estimated-token limit for the upstream history (default 200000,
@@ -83,7 +83,14 @@ mod door;
 mod ext;
 mod files;
 mod gate;
+mod go_guard;
 mod harness;
+mod holds;
+mod ledger;
+#[cfg(test)]
+#[path = "ledger_tests.rs"]
+mod ledger_tests;
+mod loopguard;
 mod peers;
 mod profiles;
 // the provider layer's whole API (provider.rs): its stream-error classification and opencode
@@ -2671,7 +2678,7 @@ async fn patch_session(State(st): State<AppState>, Path(id): Path<String>, Json(
         if let Some(t) = body["title"].as_str() {
             s.info["title"] = json!(t);
         }
-        // the step cap of this session's turns: a number, or null / 0 = no cap
+        // the step cap of this session's turns: a number, or null / 0 = the default (YGG_MAX_STEPS, 100)
         if let Some(v) = body.get("steps") {
             match v.as_u64().filter(|n| *n > 0) {
                 Some(n) => s.info["steps"] = json!(n.min(100_000)),
@@ -3848,7 +3855,8 @@ fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
     // message at creation (rendered as `[inbox since your last turn]` — cache law)
     // (a message another root's session sent is not the owner's turn: the inbox waits for theirs)
     if prof.name == "coordinator" && !auto_turn && !internal && !from_peer && !from_script {
-        let lines = tree::owner_inbox_lines(st, id);
+        let (lines, taken) = tree::owner_inbox_take(st, id);
+        ledger::carried(st, id, &taken, user_msg["info"]["id"].as_str().unwrap_or_default());
         if !lines.is_empty() {
             user_msg["info"]["meta"]["inbox_lines"] = json!(lines);
             // the owner's words come last under their own line (eval 12-09 SE): reports that landed
@@ -3922,6 +3930,15 @@ fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
         if matches!(&result, Err(e) if e == tree::DROPPED) {
             drop_queued_turn(&st, &id, &turn_id);
             return; // closed on purpose: nobody is told about a turn that never ran
+        }
+        // a wake that met an engine error says nothing: its reports go back for another wake
+        // (12-17: the trunk-down alert was marked delivered and lost)
+        tree::retry_failed_wake(&st, &id, &turn_id, &result);
+        // eval 12-17: a trunk alert this turn carried is answered when the reply is not (quiet)
+        if let Ok(m) = &result {
+            if prof_is_door(&st, &id) {
+                ledger::turn_ended(&st, &id, &turn_id, &message_text(m));
+            }
         }
         // root-coord: a session under a manager reports into its inbox (digest + card + wake);
         // a plain async origin outside the tree keeps the 11-12 completion turn
@@ -4933,6 +4950,13 @@ fn root_reset_offset(st: &AppState) -> i32 {
 /// window, windows, source, out?, error?}` per engine — `claude`, `antigravity`, `opencode`,
 /// `codex`, `root` (the env upstream) and `root:<provider>` for each provider of providers.json.
 /// What is older than the cache's 5 minutes is read now (read-only calls).
+/// `GET /holds[?session=<id>]` — the holds on record; with a session, whether one covers it
+/// (`held`, `message`). The deploy path asks it (scripts/hub-units.sh, holds.rs).
+async fn get_holds(State(st): State<AppState>, axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>) -> Json<Value> {
+    let sessions = st.sessions.lock().unwrap();
+    Json(holds::describe(&st.data_dir, &sessions, q.get("session").map(String::as_str)))
+}
+
 async fn get_usage(State(st): State<AppState>) -> Json<Value> {
     let mut keys: Vec<String> = ["claude", "antigravity", "opencode", "codex", "root"].iter().map(|k| k.to_string()).collect();
     if let Some(ps) = providers() {
@@ -5889,7 +5913,7 @@ async fn run_turn_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_
                         }
                         Err(e) => e,
                     };
-                    let quota = harness::is_quota_error(&e);
+                    let quota = !loopguard::is_guard_stop(&e) && harness::is_quota_error(&e);
                     if quota {
                         // the reset the engine itself names: z.ai ("reset at 2026-11-24 23:44:03",
                         // Beijing time), Antigravity ("Resets in 112h13m39s"), Claude Code
@@ -6289,7 +6313,7 @@ async fn harness_loop(
             }
         }
     };
-    let fut = harness::run(kind, model.as_deref(), resume.as_deref(), &cwd, &prompt, system.as_deref(), attach, wrap_up, move |ev| {
+    let fut = harness::run(kind, model.as_deref(), resume.as_deref(), &cwd, &prompt, system.as_deref(), attach, id, wrap_up, move |ev| {
         let _ = etx.send(ev.clone());
     });
     tokio::pin!(fut);
@@ -6402,6 +6426,8 @@ async fn agent_loop(
     let mut owed = OwedStarts::default();
     let mut line_rule = LineRule::default();
     let mut step = 0usize;
+    let mut repeats = loopguard::RepeatGuard::default();
+    let mut ctx_retried = false;
     loop {
         if max.is_some_and(|m| step >= m) {
             break;
@@ -6412,8 +6438,28 @@ async fn agent_loop(
             if n > 0 {
                 eprintln!("roll-up: pruned {n} old tool output(s) in session {id}");
             }
+            // F2: still over what the model's window can take (bytes/4 undercounts qwen by ~30%,
+            // so the guard reads the estimate x1.4 against twice the roll-up limit): fold the run
+            // so far into a summary before the call, not after the 400
+            if rollup::est_tokens(&convo) * 14 / 10 > st.config.rollup_tokens * 2 {
+                roll_convo(st, id, &mut convo).await;
+            }
         }
-        let calls = relay(st, id, &convo, tx, run).await?;
+        let calls = match relay(st, id, &convo, tx, run).await {
+            Ok(c) => c,
+            // F2: the upstream refused the size: roll up (or cut hard) and try again ONCE
+            Err(e) if !ctx_retried && loopguard::is_context_error(&e) => {
+                ctx_retried = true;
+                eprintln!("CTX-OVER session={id} upstream refused the context size ({}) — rolling up and retrying once", head_bytes(&e, 160));
+                if !roll_convo(st, id, &mut convo).await {
+                    let hard = (rollup::est_tokens(&convo) / 4).max(1);
+                    rollup::prune(&mut convo, hard);
+                }
+                step -= 1;
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
         // root-coord: a step that came back with nothing (GLM can spend the whole token cap
         // thinking: sim research-build 11-12, 273 s, 60k reasoning chars, no text, no tools)
         // is retried ONCE with thinking off and a one-line nudge to act
@@ -6426,7 +6472,7 @@ async fn agent_loop(
         // root-coord: a door answering an outcome wake with (quiet) is retried ONCE — the user is
         // waiting for that result (11-13: a MAIN whose history held a run of quiet replies kept
         // drifting into it even when the wake no longer offered it)
-        if calls.is_empty() && !quiet_nudged && is_quiet(&run.text) && (last_user_has(&convo, tree::OUTCOME_ASK) || last_user_has(&convo, tree::LINK_ASK)) {
+        if calls.is_empty() && !quiet_nudged && is_quiet(&run.text) && (last_user_has(&convo, tree::OUTCOME_ASK) || last_user_has(&convo, tree::LINK_ASK) || last_user_has(&convo, ledger::ROUTE_ASK)) {
             quiet_nudged = true;
             eprintln!("TREE quiet-on-outcome session={id} — retrying once");
             run.text.clear();
@@ -6458,11 +6504,14 @@ async fn agent_loop(
             run.text = owed.mark(&run.text);
         }
         if calls.is_empty() && door && !is_quiet(&run.text) && !run.text.trim().is_empty() {
-            let claim = if sent_this_turn { None } else { claims::dispatch_claim(&run.text) };
+            let claim = if sent_this_turn { None } else { claims::dispatch_claim_with(&run.text, ledger::has_open_work(st, id)) };
             let missing = files::missing_artifact_links(st, Some(id), &run.text);
             // G2 (eval 12-09 SB): "done / live / works" about a session whose card has not said done
-            let unreported = claims::done_claim(&run.text, &tree::open_sessions(st, id));
-            if claim.is_some() || !missing.is_empty() || unreported.is_some() {
+            let open = tree::open_sessions(st, id);
+            let unreported = claims::done_claim(&run.text, &open);
+            // 12-17 (#7608): "closed" about a session that is open
+            let still_open = claims::closed_claim(&run.text, &open);
+            if claim.is_some() || !missing.is_empty() || unreported.is_some() || still_open.is_some() {
                 if !claim_nudged && !run.voice_note {
                     claim_nudged = true;
                     eprintln!(
@@ -6476,6 +6525,9 @@ async fn agent_loop(
                     if let Some((sent, title, status)) = &unreported {
                         ask = if claim.is_some() || !missing.is_empty() { format!("{ask} {}", claims::done_retry_text(sent, title, status)) } else { claims::done_retry_text(sent, title, status) };
                     }
+                    if let Some((sent, title, status)) = &still_open {
+                        ask = if claim.is_some() || !missing.is_empty() || unreported.is_some() { format!("{ask} {}", claims::closed_retry_text(sent, title, status)) } else { claims::closed_retry_text(sent, title, status) };
+                    }
                     convo.push(json!({ "role": "user", "content": ask }));
                     continue;
                 }
@@ -6485,6 +6537,9 @@ async fn agent_loop(
                 }
                 if let Some((_, title, status)) = &unreported {
                     run.text = claims::mark_unreported(&run.text, title, status);
+                }
+                if let Some((_, title, status)) = &still_open {
+                    run.text = claims::mark_still_open(&run.text, title, status);
                 }
             }
         }
@@ -6525,13 +6580,23 @@ async fn agent_loop(
         let said = prof.name == "coordinator" && !text.trim().is_empty();
         let mut step_calls: Vec<(String, Handoff)> = Vec::new();
         for call in calls {
-            let output = run_tool(st, id, tx, run, &call).await;
+            // F4: the 3rd identical call of a run (a failing one too) is not run again
+            let refusal = repeats.before(&call.name, &call.arguments);
+            let (output, ok) = run_tool_with(st, id, tx, run, &call, refusal.as_deref()).await;
+            if refusal.is_none() {
+                repeats.after(&call.name, &call.arguments, ok);
+            }
             let h = handoff_of(&call.name, &output);
             if call.name == "session_start" {
                 owed.note(&call.arguments, h, &output);
             }
             step_calls.push((call.name.clone(), h));
             convo.push(json!({ "role": "tool", "tool_call_id": call.id, "content": output }));
+        }
+        if let Some(stuck) = repeats.stuck() {
+            eprintln!("LOOP-STUCK session={id} {stuck}");
+            note_stop(st, id, tx, run, &stuck).await;
+            return Err(stuck);
         }
         sent_this_turn |= step_calls.iter().any(|(_, h)| *h == Handoff::Sent);
         // SPEED (voice-fixes 11-14): a provider call costs ~4 s before its first token. On a voice
@@ -6551,12 +6616,23 @@ async fn agent_loop(
             return Ok(());
         }
     }
-    Err(format!("agent loop hit the step cap ({} upstream calls, set in this session's settings) without a final reply", max.unwrap_or(0)))
+    // never silent: a line in the transcript and the error the manager's report carries
+    let text = loopguard::step_cap_text(max.unwrap_or(0));
+    note_stop(st, id, tx, run, &text).await;
+    Err(text)
+}
+
+/// A visible line in the run's message (the transcript) saying why the loop stopped.
+async fn note_stop(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, run: &mut Run, text: &str) {
+    let idx = run.push_part(notice_part(&format!("[{text}]")));
+    let part = run.msg["parts"][idx].clone();
+    replace_message(st, id, &run.msg);
+    emit(st, tx, "message.part.updated", json!({ "sessionID": id, "part": part })).await;
 }
 
 /// How many upstream calls one turn may make: the session's own setting (its settings page), else
-/// an agent's explicit one (the agent editor), else the box's YGG_MAX_STEPS — none by default
-/// (owner 11-19: "by default infinite steps and configurable in session settings").
+/// an agent's explicit one (the agent editor), else the box's YGG_MAX_STEPS (100 by default; 12-17:
+/// a loop with no cap ran 2 h — a session still sets its own number, up to 100,000).
 fn step_cap(st: &AppState, id: &str, prof: &profiles::Profile) -> Option<usize> {
     let own = st.sessions.lock().unwrap().get(id).and_then(|s| s.info["steps"].as_u64()).filter(|n| *n > 0);
     own.map(|n| n as usize).or(prof.steps).or((st.config.max_steps > 0).then_some(st.config.max_steps))
@@ -6657,6 +6733,15 @@ impl OwedStarts {
         }
         claims::mark_not_started(text, &self.open)
     }
+}
+
+/// Is this session the door (the coordinator profile)?
+fn prof_is_door(st: &AppState, id: &str) -> bool {
+    st.sessions.lock().unwrap().get(id).is_some_and(|s| profile_name_of(st, &s.info) == "coordinator")
+}
+
+fn parsed_input_for_ledger(arguments: &str) -> Value {
+    serde_json::from_str(arguments).unwrap_or(Value::Null)
 }
 
 /// The coordinator session is the one titled `[MAIN]` (same rule as watch-landings resolve_main).
@@ -6841,6 +6926,65 @@ async fn rollup_if_needed(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, mes
     convo
 }
 
+/// F2 (12-17): folds the run in progress. The stored roll-up cannot fold the exchange being
+/// answered (its tail starts at the last user message), so a run that grows past the window by
+/// itself used to meet the upstream's 400. This summarizes everything between the start of the
+/// history and the newest steps (kept verbatim within the keep budget) and puts the summary under
+/// the turn's own user message. In memory only; the stored messages are untouched. `false` = it
+/// could not (nothing to fold, the summary call failed): the convo is left as it was.
+async fn roll_convo(st: &AppState, id: &str, convo: &mut Vec<Value>) -> bool {
+    let head = convo.iter().take_while(|m| m["role"] == "system").count();
+    let Some(u) = convo.iter().rposition(|m| m["role"] == "user" && m["content"].is_string()) else { return false };
+    let keep = st.config.rollup_keep_tokens.max(1);
+    let (mut cut, mut acc) = (convo.len(), 0usize);
+    for i in (u + 1..convo.len()).rev() {
+        acc += rollup::est_tokens(&convo[i..=i]);
+        if acc > keep {
+            break;
+        }
+        if convo[i]["role"] == "assistant" {
+            cut = i;
+        }
+    }
+    if cut <= u + 1 && u == head {
+        return false; // nothing between the ask and the tail to fold
+    }
+    let mut text = rollup::transcript(&convo[head..cut]);
+    let max_bytes = st.config.rollup_tokens.max(10_000) * 3;
+    if text.len() > max_bytes {
+        let mut from = text.len() - max_bytes;
+        while !text.is_char_boundary(from) {
+            from += 1;
+        }
+        text = format!("[the earlier part of this run is left out]\n{}", &text[from..]);
+    }
+    let req = json!([
+        { "role": "system", "content": rollup::PROMPT },
+        { "role": "user", "content": text },
+    ]);
+    let summary = match summarize(st, &req).await {
+        Ok(s) if !s.trim().is_empty() => s,
+        Ok(_) => {
+            eprintln!("roll-up {id}: empty summary of the run in progress, kept as it was");
+            return false;
+        }
+        Err(e) => {
+            eprintln!("roll-up {id}: {e}; the run in progress kept as it was");
+            return false;
+        }
+    };
+    let before = rollup::est_tokens(convo);
+    let mut ask = convo[u].clone();
+    let said = ask["content"].as_str().unwrap_or_default().to_string();
+    ask["content"] = json!(format!("{said}\n\n[yggdrasil roll-up: your work on this request so far, summarized — continue from here, do not repeat it]\n{summary}"));
+    let tail: Vec<Value> = convo[cut.max(u + 1)..].to_vec();
+    convo.truncate(head);
+    convo.push(ask);
+    convo.extend(tail);
+    eprintln!("roll-up {id}: run in progress folded, ~{before} -> ~{} tokens", rollup::est_tokens(convo));
+    true
+}
+
 /// The roll-up's extra upstream call: no tools, no streaming to the client.
 async fn summarize(st: &AppState, messages: &Value) -> Result<String, String> {
     let cfg = &st.config;
@@ -6875,6 +7019,12 @@ async fn summarize(st: &AppState, messages: &Value) -> Result<String, String> {
 /// stores + emits the finished part, checkpoints the message to disk. Returns what the
 /// model gets back.
 async fn run_tool(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, run: &mut Run, call: &ToolCall) -> String {
+    run_tool_with(st, id, tx, run, call, None).await.0
+}
+
+/// `run_tool`, plus whether the call went through; `refusal` = do not run it: store it as a failed
+/// call that says why (the loop guard's repeat refusal).
+async fn run_tool_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, run: &mut Run, call: &ToolCall, refusal: Option<&str>) -> (String, bool) {
     let args = if call.arguments.trim().is_empty() { "{}" } else { call.arguments.as_str() };
     let parsed = serde_json::from_str::<Value>(args).map_err(|e| format!("invalid JSON arguments: {e}"));
     let input = parsed.as_ref().ok().cloned().unwrap_or_else(|| json!({ "raw": call.arguments }));
@@ -6887,7 +7037,9 @@ async fn run_tool(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, run: &mut R
     replace_message(st, id, &run.msg);
     emit(st, tx, "message.part.updated", json!({ "sessionID": id, "part": part })).await;
 
-    let res = match parsed {
+    let res = if let Some(why) = refusal {
+        tools::ToolResult { ok: false, title: call.name.clone(), output: why.to_string(), metadata: json!({ "repeat_refused": true }) }
+    } else { match parsed {
         Ok(input) => {
             // root-coord: the session's profile decides, at dispatch (opencode ruleset); an
             // extension's tool by its scope (ext.rs)
@@ -6906,16 +7058,19 @@ async fn run_tool(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, run: &mut R
                         let o = tree::run(st, id, &call.name, &input).await;
                         tools::ToolResult { ok: o.ok, title: call.name.clone(), output: o.output, metadata: o.metadata }
                     }
-                    Ok(()) => tools::run(&st.tools, &call.name, &input).await,
+                    Ok(()) => tools::run_in_session(&st.tools, &call.name, &input, Some(id)).await,
                 }
             }
         }
         Err(e) => tools::ToolResult { ok: false, title: call.name.clone(), output: e, metadata: json!({}) },
-    };
+    } };
     // RD: no secret is stored or sent upstream — a bash `cat`, an extension's or a tree tool's
     // answer included (path rules cannot stop those)
     let mut res = res;
     res.output = secrets::scrub(&res.output);
+    if call.name == "librarian_remember" && res.ok && res.output.starts_with("kept under ") && prof_is_door(st, id) {
+        ledger::remembered(st, id, &parsed_input_for_ledger(&call.arguments));
+    }
     if call.name == "todowrite" && res.ok {
         let todos = res.metadata["todos"].as_array().cloned().unwrap_or_default();
         with_session(st, id, |s| s.todo = todos.clone());
@@ -6931,10 +7086,11 @@ async fn run_tool(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, run: &mut R
     state["metadata"] = res.metadata;
     state["time"]["end"] = json!(now_ms());
     let content = tool_content(state);
+    let ok = state["status"] == "completed";
     let part = run.msg["parts"][idx].clone();
     replace_message(st, id, &run.msg);
     emit(st, tx, "message.part.updated", json!({ "sessionID": id, "part": part })).await;
-    content
+    (content, ok)
 }
 
 /// Provider resilience (measured: three 529-overloaded incidents in one night
@@ -7017,7 +7173,7 @@ fn session_upstream(st: &AppState, id: &str) -> (String, String, Option<Value>) 
             list.extend(tree_tools.into_iter().filter(|t| {
                 let name = t["function"]["name"].as_str();
                 // switch_root moves the owner's phone: MAIN's (the coordinator's) alone
-                if name == Some("switch_root") {
+                if name == Some("switch_root") || name == Some("route_skip") {
                     return prof.name == "coordinator";
                 }
                 prof.sessions || matches!(name, Some("sessions_find" | "session_read"))
@@ -7762,8 +7918,9 @@ async fn main() {
         ext: ext::Extensions::load(),
         tiers,
         vision: env_get("YGG_VISION_MODELS").unwrap_or_default().split(',').map(str::trim).filter(|m| !m.is_empty()).map(String::from).collect(),
-        // 0 = no cap (owner 11-19: no step cap by default; a session may set one in its settings)
-        max_steps: env_num("YGG_MAX_STEPS", 0) as usize,
+        // 100 upstream calls per run unless a session or role sets its own (friction 12-17: a root
+        // session with no cap made 2,060 calls in one turn); YGG_MAX_STEPS=0 = no cap
+        max_steps: env_num("YGG_MAX_STEPS", 100) as usize,
         tools_enabled: std::env::var("YGG_TOOLS").map_or(true, |v| v != "0"),
         voice: std::env::var("YGG_VOICE").map_or(false, |v| v == "1"),
         // a safety limit, not a style: the note keeps replies short, the voice commands control
@@ -7956,6 +8113,7 @@ async fn main() {
         .route("/engine", get(list_engines))
         .route("/engine/{name}", axum::routing::put(put_engine))
         .route("/usage", get(get_usage))
+        .route("/holds", get(get_holds))
         .route("/provider", get(get_provider).put(put_provider))
         .route("/provider/{name}", axum::routing::delete(delete_provider))
         .route("/shared-prompt", get(get_shared).put(put_shared))
@@ -14079,23 +14237,23 @@ mod claim_guard_tests {
 
     /// A root upstream that answers call n with `script[n]` (the last one again past the end) and
     /// records every request's messages. The script can be set after the sessions exist.
-    struct Scripted {
-        seen: Arc<Mutex<Vec<Vec<Value>>>>,
-        script: Arc<Mutex<Vec<Value>>>,
-        st: AppState,
-        dir: PathBuf,
+    pub(super) struct Scripted {
+        pub(super) seen: Arc<Mutex<Vec<Vec<Value>>>>,
+        pub(super) script: Arc<Mutex<Vec<Value>>>,
+        pub(super) st: AppState,
+        pub(super) dir: PathBuf,
     }
 
-    fn says(text: &str) -> Value {
+    pub(super) fn says(text: &str) -> Value {
         json!({ "choices": [{ "message": { "role": "assistant", "content": text } }] })
     }
 
-    fn calls(name: &str, args: Value) -> Value {
+    pub(super) fn calls(name: &str, args: Value) -> Value {
         json!({ "choices": [{ "message": { "role": "assistant", "content": Value::Null,
             "tool_calls": [{ "id": "call_1", "type": "function", "function": { "name": name, "arguments": args.to_string() } }] } }] })
     }
 
-    async fn scripted() -> Scripted {
+    pub(super) async fn scripted() -> Scripted {
         let seen: Arc<Mutex<Vec<Vec<Value>>>> = Arc::default();
         let script: Arc<Mutex<Vec<Value>>> = Arc::default();
         let (s2, sc2) = (seen.clone(), script.clone());
@@ -14136,26 +14294,26 @@ mod claim_guard_tests {
     }
 
     impl Scripted {
-        fn set(&self, script: Vec<Value>) {
+        pub(super) fn set(&self, script: Vec<Value>) {
             *self.script.lock().unwrap() = script;
         }
         /// MAIN, or a junior on this mock root (never a harness CLI)
-        fn session(&self, title: &str, role: &str, parent: Option<&str>) -> String {
+        pub(super) fn session(&self, title: &str, role: &str, parent: Option<&str>) -> String {
             let role = if role == "coordinator" { role } else { "junior" };
             let info = new_session_on(&self.st, title, parent, Some(role), None, None, None);
             assert!(info["engine"] == "root" || role == "coordinator", "test sessions run on the mock root: {info}");
             info["id"].as_str().unwrap().to_string()
         }
-        async fn turn(&self, sid: &str, text: &str) -> Value {
+        pub(super) async fn turn(&self, sid: &str, text: &str) -> Value {
             let turn = Turn { parts: vec![text_part(text)], modality: None, auto_turn: false, internal: false, origin: None, completes: None, from: None, digest_hint: None };
             let Ok((_, _, done)) = submit(&self.st, sid, turn) else { panic!("submit refused") };
             tokio::time::timeout(Duration::from_secs(10), done).await.expect("turn timed out").unwrap().expect("turn failed")
         }
-        fn n(&self) -> usize {
+        pub(super) fn n(&self) -> usize {
             self.seen.lock().unwrap().len()
         }
         /// the last user message upstream call `k` was sent
-        fn last_user(&self, k: usize) -> String {
+        pub(super) fn last_user(&self, k: usize) -> String {
             let g = self.seen.lock().unwrap();
             let m = g[k].iter().rev().find(|m| m["role"] == "user").cloned().unwrap_or_default();
             match &m["content"] {

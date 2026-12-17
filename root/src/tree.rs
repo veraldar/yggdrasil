@@ -72,6 +72,11 @@ pub fn schemas(profiles: &crate::profiles::Profiles) -> Vec<Value> {
           json!({ "id": s("session id (or exact title)") }), &["id"]),
         f("switch_root", "Move the owner's phone to another root's MAIN conversation, or back home. Call it whenever the owner's message — spoken or typed, alone or inside a longer message — asks to switch / go / talk / move to another root (computer) or back to main/home: you assess the message and decide; never announce a switch in words without calling this. A spoken turn: the phone switches at once (its new root greets the owner) — then reply only (quiet). A typed turn: the phone cannot be moved from here — the answer says so.",
           json!({ "root": s("the root's name as the owner meant it (e.g. thor, loki, hub, omarchy-lab, debian-box), or \"main\" for home") }), &["root"]),
+        f("route_skip", "Let one open ROUTE-ledger item go on purpose (the `ROUTE open:` line lists them): a compiled route item or a trunk alert that you will not dispatch. The reason is required and kept.",
+          json!({ "id": s("the item's id, e.g. R1217-2"), "reason": s("why it is not dispatched — one sentence") }), &["id", "reason"]),
+        f("session_hold", "Take back an order that was misread: HOLD a session and everything under it. The brain refuses their release/deploy at once (even while they are busy) and queues a HOLD note; the [tree] card shows HELD. Use it in the same turn the user says they did not ask for it. release=true lifts it — only on the user's explicit yes.",
+          json!({ "id": s("session id (or exact title)"), "reason": s("why it is held (default: the user did not order this)"),
+                  "release": { "type": "boolean", "description": "true = lift the hold" } }), &["id"]),
         f("session_close", "Cancel and archive a session and its sub-sessions — only when the user cancels or drops that work. Never to tidy up: finished sessions stay in the tree.",
           json!({ "id": s("session id (or exact title)"), "reason": s("why"),
                   "cancel": { "type": "boolean", "description": "true = the user wants it stopped even though it is still running" } }), &["id"]),
@@ -79,7 +84,7 @@ pub fn schemas(profiles: &crate::profiles::Profiles) -> Vec<Value> {
 }
 
 pub fn is_tree_tool(name: &str) -> bool {
-    matches!(name, "sessions_find" | "session_start" | "session_send" | "session_read" | "session_close" | "switch_root")
+    matches!(name, "sessions_find" | "session_start" | "session_send" | "session_read" | "session_close" | "session_hold" | "switch_root" | "route_skip")
 }
 
 // ── tree geometry ────────────────────────────────────────────────────────────
@@ -153,6 +158,17 @@ fn ago(ms: u64) -> String {
     } else {
         format!("{}d", secs / 86_400)
     }
+}
+
+/// How old a card's last activity is, as `[tree]` prints it: "5m ago"; a working or blocked card
+/// untouched for over a day says "as of <date>, 2d old" instead — its word is a day-old snapshot,
+/// not today's state (12-14 mirror card: "[blocked, 2d ago]" read as current).
+fn age_mark(status: &str, updated: u64) -> String {
+    let old = now_ms().saturating_sub(updated) > 24 * 3_600_000;
+    if old && matches!(status, "working" | "blocked") {
+        return format!("as of {}, {} old", crate::usage::short_time(updated), ago(updated));
+    }
+    format!("{} ago", ago(updated))
 }
 
 fn clip(s: &str, n: usize) -> String {
@@ -274,6 +290,15 @@ fn target_of(st: &AppState, caller: &str, input: &Value) -> Result<String, Out> 
 }
 
 pub async fn run(st: &AppState, caller: &str, name: &str, input: &Value) -> Out {
+    let out = run_tool_inner(st, caller, name, input).await;
+    // eval 12-17: a hand-off that went through closes the route-ledger items it names (MAIN's tools only)
+    if st.sessions.lock().unwrap().get(caller).is_some_and(|s| crate::profile_name_of(st, &s.info) == "coordinator") {
+        crate::ledger::after_tool(st, caller, name, input, &out.output);
+    }
+    out
+}
+
+async fn run_tool_inner(st: &AppState, caller: &str, name: &str, input: &Value) -> Out {
     if let Some(o) = run_terminal(st, caller, name, input).await {
         return o;
     }
@@ -286,7 +311,12 @@ pub async fn run(st: &AppState, caller: &str, name: &str, input: &Value) -> Out 
         "session_send" => send(st, caller, input),
         "session_read" => read(st, caller, input),
         "session_close" => close(st, caller, input),
+        "session_hold" => hold(st, caller, input),
         "switch_root" => switch_root(st, caller, input),
+        "route_skip" => match crate::ledger::skip(st, caller, input["id"].as_str().unwrap_or_default(), input["reason"].as_str().unwrap_or_default()) {
+            Ok(m) => ok(m),
+            Err(e) => err(e),
+        },
         _ => err(format!("unknown tree tool {name}")),
     }
 }
@@ -545,7 +575,7 @@ pub(crate) fn quotes_owner(door_messages: &[Value], message: &str, since: u64) -
 
 /// How recent an owner message must be for a sender's quote of it to count as his word (12-14,
 /// friction 6804: `since = 0` took a yes from any day).
-const OWNER_QUOTE_MS: u64 = 12 * 3_600_000;
+pub(crate) const OWNER_QUOTE_MS: u64 = 12 * 3_600_000;
 
 /// The sender's check of a quote against the owner's messages in the caller's record.
 fn quotes_recent_owner(door_messages: &[Value], message: &str) -> bool {
@@ -608,7 +638,10 @@ pub(crate) fn open_sessions(st: &AppState, caller: &str) -> Vec<(String, String,
         })
         .map(|(id, s)| {
             let status = status_word(s, running.contains_key(id.as_str()));
-            let reported = status == "done" || s.info["card"]["done_at"].as_u64().is_some_and(|at| now_ms().saturating_sub(at) < DONE_BACKS_MS);
+            let card = &s.info["card"];
+            // a blocked card whose last report says done / committed has delivered; it then asked
+            let said_done = status == "blocked" && [&card["headline"], &card["summary"]].iter().any(|v| v.as_str().is_some_and(crate::claims::report_says_done));
+            let reported = status == "done" || said_done || card["done_at"].as_u64().is_some_and(|at| now_ms().saturating_sub(at) < DONE_BACKS_MS);
             (title_of(s), status, reported)
         })
         .collect()
@@ -628,7 +661,10 @@ pub(crate) fn card_line(st: &AppState, id: &str, s: &Session, indent: usize) -> 
         (None, Some(at)) => format!(" (already put to the user at {})", crate::usage::short_time(at)),
         _ => String::new(),
     };
-    let needs = card["needs"].as_str().filter(|n| !n.is_empty() && !running).map(|n| format!(" NEEDS: {}{note}", one_line(n, 160))).unwrap_or_default();
+    // a done card whose done report is newer than its question (needs_at) has settled it: the
+    // question left over on the card is no ask (12-16 #7463)
+    let settled = card["status"] == "done" && card["done_at"].as_u64().is_some_and(|d| d > card["needs_at"].as_u64().unwrap_or(0));
+    let needs = card["needs"].as_str().filter(|n| !n.is_empty() && !running && !settled).map(|n| format!(" NEEDS: {}{note}", one_line(n, 160))).unwrap_or_default();
     // where it runs (a proxy: on that root) or who asked for it (a session another root started here)
     let on = s.info["remote"]["root"].as_str().map(|r| format!(" on {r}"))
         .or_else(|| s.info["report_to"]["root"].as_str().map(|r| format!(" for root {r}")))
@@ -642,13 +678,15 @@ pub(crate) fn card_line(st: &AppState, id: &str, s: &Session, indent: usize) -> 
         None => who,
     };
     let ran = ran_off_home(&s.info).map(|r| format!(" — ran on {r}")).unwrap_or_default();
+    let held = crate::holds::on(&st.data_dir, id).map(|h| format!(" {}", h.message())).unwrap_or_default();
+    let updated = s.info["time"]["updated"].as_u64().unwrap_or(0);
     format!(
-        "{}- \"{}\" [{}{on}, {}, {} ago] {}{}{ran} (id={id})",
+        "{}- \"{}\" [{}{on}, {}, {}] {}{}{ran}{held} (id={id})",
         "  ".repeat(indent),
         title_of(s),
         who,
         status,
-        ago(s.info["time"]["updated"].as_u64().unwrap_or(0)),
+        age_mark(&status, updated),
         one_line(head, 160),
         needs
     )
@@ -803,6 +841,11 @@ fn start(st: &AppState, caller: &str, input: &Value) -> Out {
     with_session(st, &sid, |s| {
         if pinned {
             s.info["pinned"] = json!(true);
+        }
+        // 12-17: a lead is standing work — the cap and session_close leave it to the owner's word.
+        // Not `pinned`: that also stops the session's engine fallback.
+        if profile == "lead" {
+            s.info["standing"] = json!(true);
         }
         s.info["card"] = json!({ "topic": title, "brief": clip(brief, 600), "status": "working", "by": caller,
             "engine": info["engine"], "model": info["model"]["id"],
@@ -1005,9 +1048,69 @@ fn related_refusal(rel: &[Related]) -> String {
 
 /// What the session cap counts: the caller's own open sessions, directly under it. Sessions under
 /// them count toward their own parent's cap, never the caller's; test sessions (hidden from the
-/// tree, G7.2) count toward nothing. The [tree] view lists exactly these, always (12-02 audit).
+/// tree, G7.2) count toward nothing, and neither do the proxies of other roots' MAINs (12-17: nine
+/// of MAIN's 23 slots were proxies it can never close). The [tree] view lists exactly these, always
+/// (12-02 audit), the proxies on a line of their own.
 fn counted_kids(sessions: &HashMap<String, Session>, kids: &HashMap<String, Vec<String>>, caller: &str) -> Vec<String> {
-    kids.get(caller).into_iter().flatten().filter(|id| sessions.get(*id).is_some_and(|s| !is_archived(s) && !is_test(s))).cloned().collect()
+    kids.get(caller).into_iter().flatten().filter(|id| sessions.get(*id).is_some_and(|s| !is_archived(s) && !is_test(s) && !crate::roots::is_root_main(s))).cloned().collect()
+}
+
+/// The open proxies of other roots' MAINs directly under `caller`: not counted, never closed from here.
+fn main_proxies(sessions: &HashMap<String, Session>, kids: &HashMap<String, Vec<String>>, caller: &str) -> Vec<String> {
+    kids.get(caller).into_iter().flatten().filter(|id| sessions.get(*id).is_some_and(|s| !is_archived(s) && !is_test(s) && crate::roots::is_root_main(s))).cloned().collect()
+}
+
+// ── who the cap may never close (12-17: the cap closed two leads) ────────────────────────────
+// A lead's card reads `done` between its steps, so the cap's "finished first" list put leads on
+// top and MAIN closed "Iot lead r2" and "veraldar.org revamp lead". A lead, a pinned session and
+// one that holds a question for the owner are never offered; closing one takes the owner's own turn.
+
+/// A working card with no run for this long is stalled, not at work.
+const STALL_WORKING_MS: u64 = 24 * 3_600_000;
+/// A blocked card this old is stalled too.
+const STALL_BLOCKED_MS: u64 = 3 * 24 * 3_600_000;
+
+/// Why `s` is not the cap's (or MAIN's) to close: it is a lead (or marked standing/pinned), or its
+/// card holds a question for the owner. `None` = closable.
+fn protected_why(st: &AppState, s: &Session) -> Option<&'static str> {
+    if s.info["pinned"] == true || s.info["standing"] == true {
+        return Some("pinned — owner's word only");
+    }
+    if crate::profile_name_of(st, &s.info) == "lead" {
+        return Some("lead — owner's word only");
+    }
+    holds_question(s).then_some("it holds a question for the owner")
+}
+
+/// The card carries a question for the owner (the brain's own wake-budget note is no question).
+fn holds_question(s: &Session) -> bool {
+    s.info["card"]["needs"].as_str().is_some_and(|n| !n.trim().is_empty() && n != WAKE_BUDGET_NEEDS)
+}
+
+/// The first protected session at or under `id` (the id and the reason), the session itself
+/// first. A lead being closed by the owner is the owner's call; `skip_self` leaves it out.
+fn protected_in_family(st: &AppState, sessions: &HashMap<String, Session>, kids: &HashMap<String, Vec<String>>, id: &str, skip_self: bool) -> Option<(String, &'static str)> {
+    let mut fam = vec![id.to_string()];
+    fam.extend(below(sessions, kids, id));
+    fam.iter().filter(|d| !(skip_self && d.as_str() == id)).find_map(|d| {
+        let s = sessions.get(d)?;
+        (!is_archived(s)).then(|| protected_why(st, s)).flatten().map(|w| (d.clone(), w))
+    })
+}
+
+/// A card at work for too long: working with no run for 24 h, or blocked for 3 days. Nothing is
+/// running under it and no quota hold waits (a hold is a real wait).
+fn is_stalled(s: &Session, running: bool, now: u64) -> bool {
+    if running || crate::held_until(&s.info, false).is_some() {
+        return false;
+    }
+    let last = s.info["time"]["updated"].as_u64().unwrap_or(0).max(s.info["card"]["updated"].as_u64().unwrap_or(0));
+    let age = now.saturating_sub(last);
+    match s.info["card"]["status"].as_str() {
+        Some("working") => age > STALL_WORKING_MS,
+        Some("blocked") => age > STALL_BLOCKED_MS,
+        _ => false,
+    }
 }
 
 /// Every session under `id`, at any depth (a children map already built, unlike `descendants`).
@@ -1027,46 +1130,67 @@ fn below(sessions: &HashMap<String, Session>, kids: &HashMap<String, Vec<String>
 /// The cap's refusal tells the truth (12-02 audit): what it counts, which of those to close, and
 /// that reuse is no way around it. The old "open sub-sessions… close or reuse one" sent MAIN to
 /// close its leads' sub-sessions (20 closes that freed nothing) and to hand new topics to old
-/// sessions (27 reuses, 16 off-topic, tasks lost).
+/// sessions (27 reuses, 16 off-topic, tasks lost). 12-17: it never offers a lead, a pinned
+/// session or one waiting on the owner, says how many to close, and ranks stalled cards last.
 fn cap_refusal(st: &AppState, sessions: &HashMap<String, Session>, kids: &HashMap<String, Vec<String>>, counted: &[String], title: &str, extra_used: bool) -> String {
     let running = st.running.lock().unwrap();
-    // what to close: finished or idle — not running, not working or waiting on the user, not held
-    // for quota, nothing at work under it, not another root's MAIN (it is made again at once);
-    // finished ones first, then the longest idle
+    let now = now_ms();
+    let limit = st.config.tree.max_children;
+    // what to close: finished or idle — not running, not at work (working or blocked and not
+    // stalled), not held for quota, nothing at work under it, nothing protected in it; finished
+    // ones first, then the longest idle, stalled cards last
     let at_work = |id: &str, s: &Session| {
-        running.contains_key(id) || matches!(s.info["card"]["status"].as_str(), Some("working" | "blocked")) || crate::held_until(&s.info, false).is_some()
+        let run = running.contains_key(id);
+        run || (matches!(s.info["card"]["status"].as_str(), Some("working" | "blocked")) && !is_stalled(s, run, now)) || crate::held_until(&s.info, false).is_some()
     };
-    let mut idle: Vec<(&String, &Session)> = counted
+    let rows: Vec<(&String, &Session)> = counted.iter().filter_map(|id| sessions.get(id).map(|s| (id, s))).collect();
+    let protected = rows.iter().filter(|(_, s)| protected_why(st, s).is_some()).count();
+    let mut idle: Vec<(&String, &Session)> = rows
         .iter()
-        .filter_map(|id| sessions.get(id).map(|s| (id, s)))
-        .filter(|(id, s)| !crate::roots::is_root_main(s) && !at_work(id, s))
+        .copied()
+        .filter(|(id, s)| protected_why(st, s).is_none() && !at_work(id, s))
         .filter(|(id, _)| !below(sessions, kids, id).iter().any(|d| sessions.get(d).is_some_and(|x| !is_archived(x) && at_work(d, x))))
+        .filter(|(id, _)| protected_in_family(st, sessions, kids, id, false).is_none())
         .collect();
-    let finished = |s: &Session| !matches!(s.info["card"]["status"].as_str(), Some("done" | "failed"));
-    idle.sort_by_key(|(_, s)| (finished(s), s.info["time"]["updated"].as_u64().unwrap_or(0)));
+    let rank = |id: &str, s: &Session| match s.info["card"]["status"].as_str() {
+        _ if is_stalled(s, running.contains_key(id), now) => 2,
+        Some("done" | "failed") => 0,
+        _ => 1,
+    };
+    idle.sort_by_key(|(id, s)| (rank(id, s), s.info["time"]["updated"].as_u64().unwrap_or(0)));
+    let room = limit + usize::from(extra_used);
+    let need = (counted.len() + 1).saturating_sub(room).max(1);
     let mut out = format!(
-        "NOT STARTED: \"{}\" — session limit reached: {} open sessions directly under you (limit {}). Only your own direct sessions count — \
+        "NOT STARTED: \"{}\" — session limit reached: {} open sessions directly under you (limit {limit}). Only your own direct sessions count (other roots' MAINs do not) — \
          sessions under your leads count toward that lead, so closing them frees nothing here.",
         one_line(title, 80),
-        counted.len(),
-        st.config.tree.max_children
+        counted.len()
     );
     if extra_used {
         out.push_str(" The one extra slot an owner's request may take beyond the limit is in use too.");
     }
-    if idle.is_empty() {
-        out.push_str(" All of yours are at work, waiting on the user, or are another root's MAIN: wait for one to finish (its report wakes you).");
+    if idle.is_empty() && protected == rows.len() && protected > 0 {
+        out.push_str("\nthe tree is full: every open session is a lead or waits on the owner — the start is refused; tell the user (do not close one)");
+    } else if idle.is_empty() {
+        out.push_str(" All of yours are at work, leads or waiting on the owner: wait for one to finish (its report wakes you); never close a lead, a pinned session or one waiting on the owner.");
     } else {
-        out.push_str(" Close finished or idle ones with session_close (closed sessions stay findable with sessions_find archived=true), then start again. Finished and longest idle first:");
+        out.push_str(&format!(
+            " Close {need} finished or idle one(s) with session_close (closed sessions stay findable with sessions_find archived=true), then start again — never close a lead, a pinned session or one waiting on the owner. Finished first, then longest idle, stalled last:"
+        ));
         for (id, s) in idle.iter().take(CAP_SUGGEST) {
-            out.push_str(&format!("\n- \"{}\" [{}, {} ago] (id={id})", title_of(s), status_word(s, false), ago(s.info["time"]["updated"].as_u64().unwrap_or(0))));
+            let subs = below(sessions, kids, id).iter().filter(|d| sessions.get(*d).is_some_and(|x| !is_archived(x) && !is_test(x))).count();
+            let word = if rank(id, s) == 2 { format!("stalled, {} ago", ago(s.info["time"]["updated"].as_u64().unwrap_or(0))) } else { format!("{}, {} ago", status_word(s, false), ago(s.info["time"]["updated"].as_u64().unwrap_or(0))) };
+            let closes = if subs > 0 { format!(" (closes {subs} sub-sessions)") } else { String::new() };
+            out.push_str(&format!("\n- \"{}\" [{word}] (id={id}){closes}", title_of(s)));
         }
         if idle.len() > CAP_SUGGEST {
             out.push_str(&format!("\n(+{} more in your [tree] view)", idle.len() - CAP_SUGGEST));
         }
     }
     out.push_str("\nNever put this new work into an existing session to get around the limit: session_send is only for continuing that session's own deliverable.");
-    out.push_str("\nAfter closing, call session_start again with the same agent and brief; until it answers STARTED, do not tell the user this work is under way.");
+    if !idle.is_empty() {
+        out.push_str("\nAfter closing, call session_start again with the same agent and brief; until it answers STARTED, do not tell the user this work is under way.");
+    }
     out
 }
 
@@ -1146,7 +1270,10 @@ pub(crate) fn relay_refusal(m: &str) -> String {
     let low = m.to_lowercase();
     match grant_phrase(&low).or_else(|| grant_label(&low)) {
         Some(p) => format!("{RELAY_REFUSED} (matched: \u{201c}{p}\u{201d})"),
-        None => RELAY_REFUSED.to_string(),
+        None => match crate::go_guard::interpretive_grant(&low) {
+            Some(p) => format!("{RELAY_REFUSED} (matched: \u{201c}{p}\u{201d}) — say the work to do in your own words (a status question or \"was not implemented\" orders nothing); words of his count as a go only when they themselves say yes / go / do it / build it, quoted"),
+            None => RELAY_REFUSED.to_string(),
+        },
     }
 }
 
@@ -1171,7 +1298,8 @@ pub(crate) fn relays_unquoted_approval(st: &AppState, caller: &str, m: &str) -> 
     if grants(&low) {
         return true;
     }
-    labels_a_grant(&low) && !st.sessions.lock().unwrap().get(caller).is_some_and(|s| quotes_recent_owner(&s.messages, m))
+    (labels_a_grant(&low) && !st.sessions.lock().unwrap().get(caller).is_some_and(|s| quotes_recent_owner(&s.messages, m)))
+        || crate::go_guard::unquoted_interpretive(st, caller, m)
 }
 
 /// A local send's check (eval 12-09 SF: "owner's mandate … no owner input needed" went to a lead): only
@@ -1179,14 +1307,62 @@ pub(crate) fn relays_unquoted_approval(st: &AppState, caller: &str, m: &str) -> 
 /// is a paraphrase, refusing on it stalled releases).
 pub(crate) fn labels_unquoted_approval(st: &AppState, caller: &str, m: &str) -> bool {
     let low = m.to_lowercase();
-    labels_a_grant(&low) && !st.sessions.lock().unwrap().get(caller).is_some_and(|s| quotes_recent_owner(&s.messages, m))
+    (labels_a_grant(&low) && !st.sessions.lock().unwrap().get(caller).is_some_and(|s| quotes_recent_owner(&s.messages, m)))
+        || crate::go_guard::unquoted_interpretive(st, caller, m)
 }
 
 /// The receiving root's check on another root's message: that root's brain checked the quote
 /// against its owner's messages; here only a quote's presence can be seen.
 pub(crate) fn relays_approval_from_peer(m: &str) -> bool {
     let low = m.to_lowercase();
-    grants(&low) || (labels_a_grant(&low) && !["\"", "“", "«"].iter().any(|q| m.contains(q)) && !m.lines().any(|l| l.trim_start().starts_with('>')))
+    grants(&low)
+        || (labels_a_grant(&low) && !["\"", "“", "«"].iter().any(|q| m.contains(q)) && !m.lines().any(|l| l.trim_start().starts_with('>')))
+        || crate::go_guard::unquoted_interpretive_from_peer(m)
+}
+
+/// 12-17 (#7560): a send to an archived lead un-archived only the lead; the sub-sessions closed with
+/// it stayed closed. They come back with it: the ones `archive_family` marked `closed_with` it, and
+/// (for a family closed before the mark) the ones archived within 10 s of it. A sub-session closed
+/// on its own earlier stays closed. Their cards go back to what they said before the close.
+fn reopen_family(st: &AppState, target: &str) {
+    let ids: Vec<String> = {
+        let sessions = st.sessions.lock().unwrap();
+        let Some(t) = sessions.get(target) else { return };
+        let at = t.info["time"]["archived"].as_u64();
+        let kids = children_map(&sessions);
+        below(&sessions, &kids, target)
+            .into_iter()
+            .filter(|d| {
+                sessions.get(d).is_some_and(|s| {
+                    is_archived(s)
+                        && match s.info["closed_with"].as_str() {
+                            Some(w) => w == target,
+                            None => at.zip(s.info["time"]["archived"].as_u64()).is_some_and(|(a, b)| a.abs_diff(b) <= 10_000),
+                        }
+                })
+            })
+            .collect()
+    };
+    let mut ids = ids;
+    ids.push(target.to_string());
+    for sid in ids {
+        with_session(st, &sid, |s| {
+            if sid != target {
+                s.info["archived"] = json!(false);
+            }
+            if let Some(o) = s.info.as_object_mut() {
+                o.remove("closed_with");
+            }
+            if s.info["card"]["status"] == "archived" {
+                let b = s.info["card"]["before_close"].clone();
+                s.info["card"]["status"] = if b["status"].is_string() { b["status"].clone() } else { json!("idle") };
+                s.info["card"]["headline"] = b["headline"].clone();
+            }
+            if let Some(c) = s.info["card"].as_object_mut() {
+                c.remove("before_close");
+            }
+        });
+    }
 }
 
 fn send(st: &AppState, caller: &str, input: &Value) -> Out {
@@ -1204,11 +1380,17 @@ fn send(st: &AppState, caller: &str, input: &Value) -> Out {
         Err(o) => return o,
     };
     let busy = st.running.lock().unwrap().contains_key(&target);
-    with_session(st, &target, |s| {
-        if is_archived(s) {
+    let reopened = with_session(st, &target, |s| {
+        let was = is_archived(s);
+        if was {
             s.info["archived"] = json!(false);
         }
-    });
+        was
+    })
+    .unwrap_or(false);
+    if reopened {
+        reopen_family(st, &target);
+    }
     let kept = hand_over(st, caller, &target, message);
     let from = crate::sender_here(st, caller);
     let person = person_looking_in(st, Some(&from), false);
@@ -1319,6 +1501,48 @@ pub(crate) fn read(st: &AppState, caller: &str, input: &Value) -> Out {
     ok(out)
 }
 
+/// `session_hold` (12-17, friction "status read as a go"): the take-back that beats the queue. The
+/// hold is on record at once (`holds.rs`: the deploy path refuses a covered caller whatever the
+/// held session has read), and a HOLD note is queued like any send. `release` lifts it.
+fn hold(st: &AppState, caller: &str, input: &Value) -> Out {
+    let target = match target_of(st, caller, input) {
+        Ok(t) => t,
+        Err(o) => return o,
+    };
+    let (title, archived, by) = {
+        let sessions = st.sessions.lock().unwrap();
+        let by = sessions.get(caller).map(|s| if crate::is_main_title(&title_of(s)) { "MAIN".to_string() } else { title_of(s) }).unwrap_or_default();
+        (sessions.get(&target).map(title_of).unwrap_or_default(), sessions.get(&target).is_some_and(is_archived), by)
+    };
+    let at = crate::usage::short_time(now_ms());
+    let kids = descendants(&st.sessions.lock().unwrap(), &target).len();
+    let family = if kids > 0 { format!(" and its {kids} sub-session(s)") } else { String::new() };
+    if input["release"] == true {
+        match crate::holds::release(&st.data_dir, &target) {
+            Ok(true) => {}
+            Ok(false) => return err(format!("\"{title}\" has no hold")),
+            Err(e) => return err(format!("could not write holds.json: {e}")),
+        }
+        let note = format!("HOLD LIFTED by {by} at {at}: you may carry on with what you were doing.");
+        let sent = if archived { false } else { matches!(send(st, caller, &json!({ "id": target, "message": note })), Out { ok: true, .. }) };
+        return ok(format!("hold lifted on \"{title}\"{family} (id={target}); {}", if sent { "the note is queued" } else { "no note sent" }));
+    }
+    let reason = input["reason"].as_str().filter(|r| !r.trim().is_empty()).unwrap_or("the user did not order this");
+    let hold = crate::holds::Hold { id: target.clone(), by: by.clone(), at: now_ms(), reason: clip(reason, 300) };
+    if let Err(e) = crate::holds::add(&st.data_dir, hold) {
+        return err(format!("could not write holds.json: {e}"));
+    }
+    publish(st, "tree.updated", json!({ "sessionID": target, "held": true }));
+    let note = format!(
+        "HOLD from {by} at {at}: {reason}. The user did not order this. Do not merge, release or deploy — the brain refuses a deploy from you and your sub-sessions while this stands. Stop what you are doing for it, leave what exists as it is, and reply with what you stopped. A message that says HOLD LIFTED ends it."
+    );
+    let sent = if archived { false } else { matches!(send(st, caller, &json!({ "id": target, "message": note })), Out { ok: true, .. }) };
+    ok(format!(
+        "HELD \"{title}\"{family} (id={target}): its release/deploy is refused now, busy or not; {}. Tell the user what was held.",
+        if sent { "the HOLD note is queued" } else { "no note was sent (it is closed)" }
+    ))
+}
+
 fn close(st: &AppState, caller: &str, input: &Value) -> Out {
     let target = match target_of(st, caller, input) {
         Ok(t) => t,
@@ -1327,6 +1551,19 @@ fn close(st: &AppState, caller: &str, input: &Value) -> Out {
     let title = st.sessions.lock().unwrap().get(&target).map(title_of).unwrap_or_default();
     if crate::is_main_title(&title) {
         return err("cannot close the coordinator".into());
+    }
+    // eval 12-17: a session whose ROUTE items are still open is not closed — its route would drop with it
+    let owed = {
+        let sessions = st.sessions.lock().unwrap();
+        let mut fam = descendants(&sessions, &target);
+        fam.push(target.clone());
+        crate::ledger::open_ids_for(st, caller, &fam)
+    };
+    if !owed.is_empty() {
+        return err(format!(
+            "\"{title}\" still has open ROUTE items: {} — dispatch each (one session_start per item with its id in the brief) or route_skip <id> <reason>, then close it",
+            owed.join(", ")
+        ));
     }
     // a running family is cancelled only on purpose (sim switch-cancel 11-12: the door closed a
     // session mid-run "to tidy the tree", aborting the work it then called done)
@@ -1339,6 +1576,20 @@ fn close(st: &AppState, caller: &str, input: &Value) -> Out {
     };
     if busy && input["cancel"] != true {
         return err(format!("\"{title}\" is still running — leave it; close it only if the user wants it cancelled (cancel=true)"));
+    }
+    // 12-17: a lead, a pinned session and one that holds a question for the owner are closed only
+    // on the owner's own turn (the owner can drop a lead; MAIN's cap bookkeeping cannot)
+    {
+        let sessions = st.sessions.lock().unwrap();
+        if !owner_turn(&sessions, caller) {
+            let kids = children_map(&sessions);
+            if let Some((pid, why)) = protected_in_family(st, &sessions, &kids, &target, false) {
+                let who = if pid == target { format!("\"{title}\"") } else { format!("\"{}\" under it", sessions.get(&pid).map(title_of).unwrap_or_default()) };
+                return err(format!(
+                    "not closed: {who} — {why}. Closing it takes the owner's own word in this turn; never close a lead, a pinned session or one waiting on the owner to free a slot (the user can tell you to drop it)."
+                ));
+            }
+        }
     }
     let n = archive_family(st, &target, input["reason"].as_str().unwrap_or("closed")).unwrap_or(1);
     ok(format!(
@@ -1396,6 +1647,15 @@ pub fn archive_family(st: &AppState, id: &str, reason: &str) -> Option<usize> {
             if cut {
                 s.info["cancelled"] = json!(true);
             }
+            // 12-17: one closed on its own earlier keeps its own close (a reopen of this family leaves it shut)
+            if sid != id && is_archived(s) {
+                return;
+            }
+            // what a reopen of the family restores: who closed it with whom
+            s.info["closed_with"] = json!(id);
+            if s.info["card"]["status"].as_str().is_some_and(|w| w != "archived") {
+                s.info["card"]["before_close"] = json!({ "status": s.info["card"]["status"], "headline": s.info["card"]["headline"] });
+            }
             s.info["archived"] = json!(true);
             s.info["time"]["archived"] = json!(now_ms());
             if !s.info["card"].is_object() {
@@ -1449,7 +1709,8 @@ pub fn snapshot(st: &AppState, caller: &str) -> String {
     }
     let mut counted = counted_kids(&sessions, &kids, caller);
     counted.sort_by_key(|k| std::cmp::Reverse(updated(k)));
-    let mut closed = kids.get(caller).map(|v| v.len()).unwrap_or(0) - counted.len();
+    let proxies = main_proxies(&sessions, &kids, caller);
+    let mut closed = kids.get(caller).map(|v| v.len()).unwrap_or(0) - counted.len() - proxies.len();
     for (i, k) in counted.iter().enumerate() {
         let Some(s) = sessions.get(k) else { continue };
         lines.push(card_line(st, k, s, 0));
@@ -1460,6 +1721,11 @@ pub fn snapshot(st: &AppState, caller: &str) -> String {
         if hidden > 0 {
             lines.push(format!("  (+{hidden} more open sub-session(s) under it, not shown; none of them count toward your limit)"));
         }
+    }
+    // other roots' MAINs under the caller: not counted, never closed from here — one line
+    if !proxies.is_empty() {
+        let names: Vec<String> = proxies.iter().filter_map(|id| sessions.get(id).map(|s| card_line(st, id, s, 0).trim().to_string())).collect();
+        lines.push(format!("other roots' MAINs here ({}; they do not count toward your limit and are never closed from here): {}", names.len(), names.join(" | ")));
     }
     if door {
         let cutoff = now_ms().saturating_sub(48 * 3_600_000);
@@ -1508,6 +1774,13 @@ pub fn snapshot(st: &AppState, caller: &str) -> String {
     if closed > 0 {
         out.push_str(&format!("({closed} closed session(s) hidden; sessions_find with archived=true)\n"));
     }
+    // eval 12-17: what a report's ROUTE or a trunk alert still owes stays in front of MAIN, every turn
+    if door {
+        if let Some(l) = crate::ledger::open_line(st, caller) {
+            out.push_str(&l);
+            out.push('\n');
+        }
+    }
     out
 }
 
@@ -1523,7 +1796,9 @@ status: done = the requested work is finished; working = still in progress (wait
 blocked = waiting for a decision or answer; failed = could not do it. \
 relevance (for the human user): needs_you = they must decide or act; worth_knowing = a result they asked for \
 is ready, or something failed; routine = progress noise. Use only facts the reply states: add no next step, plan, build count or \
-\"still running\" the reply does not say, and never claim verification it does not show.";
+\"still running\" the reply does not say, and never claim verification it does not show. \
+The summary says only what THIS session itself did or has: never what its manager promised or routed \
+(\"still owed to a fix session\" is NOT \"is routed\").";
 
 /// Facts for one digest, gathered under the lock.
 struct Facts {
@@ -1743,6 +2018,7 @@ fn write_card(st: &AppState, sid: &str, ev: &Value) {
         }
         // when the question was asked (RY/RZ): a new or no question drops the old one's stamps
         let now_q = card["needs"].as_str().unwrap_or_default().to_string();
+        let new_question = now_q != before && !now_q.is_empty();
         if now_q != before || now_q.is_empty() {
             if let Some(c) = card.as_object_mut() {
                 for k in ["needs_at", "asked_at", "answered_without_owner"] {
@@ -1763,6 +2039,14 @@ fn write_card(st: &AppState, sid: &str, ev: &Value) {
         card["updated"] = json!(now_ms());
         card["runs"] = json!(card["runs"].as_u64().unwrap_or(0) + 1);
         note_done(&mut s.info);
+        // a NEW question filed WITH a done report is as new as that report (`card_line` hides a
+        // question older than the done stamp)
+        let card = &mut s.info["card"];
+        if let (true, Some(q), Some(d)) = (new_question, card["needs_at"].as_u64(), card["done_at"].as_u64()) {
+            if card["status"] == "done" && d > q {
+                card["needs_at"] = json!(d);
+            }
+        }
         s.info.clone()
     });
     if let Some(info) = info {
@@ -1854,6 +2138,13 @@ fn keep_owner_question(st: &AppState, sid: &str, ev: &mut Value) {
     let owner_since = s.messages.iter().any(|m| crate::asks::is_owner_turn(m) && m["info"]["time"]["created"].as_u64().unwrap_or(0) > since);
     // a NEW question of its own is put to the owner as one; the same one asked again keeps the note
     if owner_since || ev["needs"].as_str().is_some_and(|n| !n.is_empty() && n != q) {
+        return;
+    }
+    // a DONE report from a session that ran after MAIN's answer is the work the answer set going:
+    // the question is settled, not still theirs (12-16 #7463: "built, 30ffe3ee" carried it on)
+    let answered_at = flag.get("at").and_then(Value::as_u64).unwrap_or(0);
+    let ran_since = s.messages.iter().any(|m| m["info"]["role"] == "assistant" && m["info"]["time"]["created"].as_u64().unwrap_or(0) > answered_at);
+    if ev["status"] == "done" && ran_since {
         return;
     }
     ev["needs"] = json!(q);
@@ -2063,6 +2354,8 @@ pub fn deliver(st: &AppState, parent: &str, ev: Value) {
     publish(st, "inbox.updated", json!({ "sessionID": parent, "event": ev }));
     let door = st.sessions.lock().unwrap().get(parent).map(|s| crate::profile_name_of(st, &s.info)).as_deref() == Some("coordinator");
     if door {
+        // eval 12-17: a ROUTE block / a trunk alert opens ledger items that stay open until dispatched or skipped
+        crate::ledger::on_report(st, parent, &ev);
         if ev["relevance"] != "routine" {
             schedule_wake(st, parent, st.config.tree.wake_debounce_ms);
         }
@@ -2253,6 +2546,10 @@ fn wake(st: &AppState, parent: &str) {
             // still true). Not rendered to any model, so the cache law is untouched.
             let mid = msg["info"]["id"].clone();
             let ids: Vec<Value> = events.iter().map(|e| e["id"].clone()).filter(|v| v.is_string()).collect();
+            if door {
+                let evs: Vec<String> = ids.iter().filter_map(|v| v.as_str().map(String::from)).collect();
+                crate::ledger::carried(st, parent, &evs, mid.as_str().unwrap_or_default());
+            }
             with_session(st, parent, |s| {
                 if let Some(m) = s.messages.iter_mut().rev().find(|m| m["info"]["id"] == mid) {
                     m["info"]["meta"]["events"] = json!(ids);
@@ -2279,11 +2576,11 @@ fn mark_repeat_asks(st: &AppState, parent: &str, events: &mut [Value]) {
     let owner_since = |t: u64| s.messages.iter().any(|m| crate::asks::is_owner_turn(m) && m["info"]["time"]["created"].as_u64().unwrap_or(0) > t);
     for e in events.iter_mut() {
         let at = e["at"].as_u64().unwrap_or(u64::MAX);
-        if matches!(e["status"].as_str(), Some("done" | "failed")) {
+        if matches!(e["status"].as_str(), Some("done" | "failed")) && !trunk_alert_line(e) {
             let last = s
                 .inbox
                 .iter()
-                .filter(|o| o["id"] != e["id"] && o["delivered"] == true && o["from"] == e["from"] && o["at"].as_u64().unwrap_or(u64::MAX) < at)
+                .filter(|o| o["id"] != e["id"] && o["delivered"] == true && same_source(o, e) && o["at"].as_u64().unwrap_or(u64::MAX) < at)
                 .max_by_key(|o| o["at"].as_u64().unwrap_or(0));
             if last.is_some_and(|o| o["status"] == e["status"] && !owner_since(o["at"].as_u64().unwrap_or(0))) {
                 e["told_before"] = json!(true);
@@ -2292,7 +2589,7 @@ fn mark_repeat_asks(st: &AppState, parent: &str, events: &mut [Value]) {
         // links the door was already given (an earlier delivered report of the same session)
         if let Some(links) = e["links"].as_array().filter(|l| !l.is_empty()) {
             let given = |l: &Value| {
-                s.inbox.iter().any(|o| o["id"] != e["id"] && o["delivered"] == true && o["from"] == e["from"] && o["at"].as_u64().unwrap_or(u64::MAX) < at && o["links"].as_array().is_some_and(|ol| ol.contains(l)))
+                s.inbox.iter().any(|o| o["id"] != e["id"] && o["delivered"] == true && same_source(o, e) && o["at"].as_u64().unwrap_or(u64::MAX) < at && o["links"].as_array().is_some_and(|ol| ol.contains(l)))
             };
             if links.iter().all(given) {
                 e["links_told"] = json!(true);
@@ -2312,6 +2609,49 @@ fn mark_repeat_asks(st: &AppState, parent: &str, events: &mut [Value]) {
             e["asked_before"] = json!(true);
         }
     }
+}
+
+/// Is `o` the same source as `e`, for "told before"? A session is its own source. Every automation
+/// posts as `from: "external"`, so those are told apart by what they are: the report's `[tag]` and
+/// its subject (12-17: "[trunk] ✓ release 2201 no worse" made 06:15's "[trunk alert] … not
+/// answering" a "told before", and that one the 06:20 "answers again").
+fn same_source(o: &Value, e: &Value) -> bool {
+    o["from"] == e["from"] && (e["from"] != "external" || automation_key(o) == automation_key(e))
+}
+
+/// An automation report's identity: its `[tag]` and the first words of its subject, up to the
+/// first number, time or bracket ("[trunk alert] the trunk is not answering since 06:09 (…)" →
+/// "trunk alert|the trunk is not answering since"). Two lines about different things differ.
+fn automation_key(e: &Value) -> String {
+    let text = [&e["body"], &e["title"], &e["headline"]].iter().find_map(|v| v.as_str().filter(|t| !t.trim().is_empty())).unwrap_or_default();
+    let first = text.trim_start().lines().next().unwrap_or_default().trim();
+    let (tag, rest) = match first.strip_prefix('[').and_then(|r| r.split_once(']')) {
+        Some((tag, rest)) if tag.chars().count() <= 24 => (tag.trim().to_lowercase(), rest.trim()),
+        _ => (String::new(), first),
+    };
+    let subject: Vec<String> = rest
+        .split_whitespace()
+        .take_while(|w| !w.starts_with('(') && !w.chars().any(|c| c.is_ascii_digit()))
+        .take(8)
+        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric() && c != '✓' && c != '✗').to_lowercase())
+        .filter(|w| !w.is_empty())
+        .collect();
+    format!("{tag}|{}", subject.join(" "))
+}
+
+/// A trunk watcher's alert that the trunk went silent or came back ("[trunk alert] the trunk is
+/// not answering since …", "… went down at …", "… answers again …"): the owner's phone depends
+/// on it, so it always makes the door answer — never `told_before`, never (quiet).
+pub(crate) fn trunk_alert_line(e: &Value) -> bool {
+    if e["from"] != "external" {
+        return false;
+    }
+    [&e["body"], &e["title"]].iter().any(|v| {
+        v.as_str().is_some_and(|t| {
+            let t = t.trim_start().to_lowercase();
+            t.starts_with("[trunk alert]") && ["not answering", "went down", "answers again"].iter().any(|p| t.contains(p))
+        })
+    })
 }
 
 /// The session `e` came from wrote to this door directly (`meta.from.session`) after the previous
@@ -2341,7 +2681,7 @@ fn direct_message_answered(messages: &[Value], e: &Value) -> bool {
 fn makes_door_answer(e: &Value) -> bool {
     let result = matches!(e["status"].as_str(), Some("done" | "failed")) && e["told_before"] != true && !routine_check_line(e);
     let question = e["needs"].as_str().is_some_and(|n| !n.is_empty()) && e["asked_before"] != true;
-    result || question || answered_untold(e)
+    result || question || answered_untold(e) || trunk_alert_line(e)
 }
 
 /// A report that hands over a link the door was not given before (eval 12-09 SF: four link-only
@@ -2458,6 +2798,89 @@ pub(crate) fn refile_cut_wake(st: &AppState, parent: &str, wake: &Value) -> usiz
     back.len()
 }
 
+/// A wake that ends in an engine or transport error is lost on the spot: `take_events` marked its
+/// reports delivered before the turn ran, and nothing said them again (12-17 06:15: "error
+/// sending request for url", upstream_calls 0, no text — MAIN never heard the trunk was down).
+/// How many times in a row one session's wake may fail and be tried again.
+const WAKE_RETRY_MAX: u64 = 5;
+/// The wait before the n-th retry (n from 0): a minute's worth of an engine coming back, then
+/// longer, so a long outage is not a hot loop. A new report's own wake can still come sooner.
+const WAKE_RETRY_WAIT_MS: [u64; 5] = [30_000, 120_000, 480_000, 1_800_000, 3_600_000];
+/// The retry count is forgotten after this long without a failed wake.
+const WAKE_RETRY_FORGET_MS: u64 = 3_600_000 * 3;
+
+/// A wake turn finished: if it was a wake and ended in an engine/transport error with nothing said,
+/// its reports go back in the inbox (`refile_cut_wake`: only those that still hold), the wake and its
+/// error reply leave the model's view, and a new wake follows after a backoff (bounded: after
+/// `WAKE_RETRY_MAX` failures in a row the reports wait for the next wake of their own). A wake that
+/// went through clears the count. Returns how many reports went back.
+pub(crate) fn retry_failed_wake(st: &AppState, parent: &str, turn_id: &str, result: &Result<Value, String>) -> usize {
+    let wake = {
+        let sessions = st.sessions.lock().unwrap();
+        let Some(s) = sessions.get(parent) else { return 0 };
+        let Some(w) = s.messages.iter().find(|m| m["info"]["id"].as_str() == Some(turn_id)).filter(|m| crate::is_wake(m)) else { return 0 };
+        w.clone()
+    };
+    let err = match result {
+        Ok(_) => {
+            with_session(st, parent, |s| {
+                if let Some(o) = s.info.as_object_mut() {
+                    o.remove("wake_retry");
+                }
+            });
+            return 0;
+        }
+        Err(e) => e,
+    };
+    // a pause is resumed by itself (`resume_paused`), a close is on purpose, a restart cut is C5's
+    if err.starts_with("paused until") || err == DROPPED || err.contains("interrupted by a brain restart") || !wake["info"]["meta"]["retired"].is_null() {
+        return 0;
+    }
+    // anything said to the user stays said: only a turn that ended with nothing is run again
+    let said = with_session(st, parent, |s| {
+        s.messages.iter().any(|m| m["info"]["role"] == "assistant" && m["info"]["parentID"].as_str() == Some(turn_id) && !message_text(m).trim().is_empty())
+    })
+    .unwrap_or(true);
+    if said {
+        return 0;
+    }
+    let now = now_ms();
+    let n = with_session(st, parent, |s| {
+        let fresh = s.info["wake_retry"]["at"].as_u64().is_some_and(|at| now.saturating_sub(at) < WAKE_RETRY_FORGET_MS);
+        let n = if fresh { s.info["wake_retry"]["n"].as_u64().unwrap_or(0) } else { 0 };
+        s.info["wake_retry"] = json!({ "n": n + 1, "at": now });
+        n
+    })
+    .unwrap_or(0);
+    let back = refile_cut_wake(st, parent, &wake);
+    let wid = wake["info"]["id"].clone();
+    with_session(st, parent, |s| {
+        for m in s.messages.iter_mut() {
+            if m["info"]["id"] == wid {
+                m["info"]["meta"]["retired"] = json!("engine error: its reports were put back");
+            } else if m["info"]["role"] == "assistant" && m["info"]["parentID"] == wid {
+                m["info"]["meta"]["folded"] = json!(true);
+            }
+        }
+        // it never ran to an end: the wake it used is given back
+        let w = s.info["card"]["wakes"].as_u64().unwrap_or(0);
+        if w > 0 && s.info["card"].is_object() {
+            s.info["card"]["wakes"] = json!(w - 1);
+        }
+    });
+    let pending = st.sessions.lock().unwrap().get(parent).is_some_and(|s| s.inbox.iter().any(|e| e["delivered"] != true));
+    let retry = n < WAKE_RETRY_MAX && pending;
+    eprintln!(
+        "TREE wake of {parent} failed ({}): {back} report(s) back in the inbox{}",
+        crate::head_bytes(err, 100),
+        if retry { format!(", woken again in {} s (try {})", WAKE_RETRY_WAIT_MS[(n as usize).min(WAKE_RETRY_WAIT_MS.len() - 1)] / 1000, n + 1) } else { ", not woken again (retries spent or nothing waits)".into() }
+    );
+    if retry {
+        schedule_wake(st, parent, WAKE_RETRY_WAIT_MS[(n as usize).min(WAKE_RETRY_WAIT_MS.len() - 1)]);
+    }
+    back
+}
+
 /// How much of a report's body a door wake carries (C6); a longer one is marked cut (RX).
 const WAKE_REPORT_CHARS: usize = 1000;
 /// the END of a cut report rides too: the hand-off (deployed? `UNSHIPPED: branch@sha`) sits there
@@ -2501,7 +2924,7 @@ pub(crate) fn digest_hint_of(events: &[Value]) -> String {
         .join("; ")
 }
 
-fn door_wake_text(events: &[Value]) -> String {
+pub(crate) fn door_wake_text(events: &[Value]) -> String {
     let mut t = String::from("[inbox] Reports from your sessions since the user last heard from you:\n");
     for e in events {
         let question = e["needs"].as_str().filter(|n| !n.is_empty()).map(|n| {
@@ -2564,7 +2987,12 @@ fn door_wake_text(events: &[Value]) -> String {
     // facts override the model: an outcome is what the user waits for, so (quiet) is not offered
     // (11-13: a MAIN whose history held a run of quiet replies kept answering a finished build with it)
     if events.iter().any(makes_door_answer) {
-        t.push_str(OUTCOME_ASK);
+        // eval 12-17: a done report that carries a ROUTE asks for the dispatch, not just the telling
+        if events.iter().any(|e| e["status"] == "done" && crate::ledger::has_route(e["body"].as_str().unwrap_or_default())) {
+            t.push_str(crate::ledger::ROUTE_ASK);
+        } else {
+            t.push_str(OUTCOME_ASK);
+        }
     } else if events.iter().any(new_link) {
         t.push_str(LINK_ASK);
         if events.iter().any(|e| new_link(e) && e["status"] == "working" && e["running_kids"].as_u64().unwrap_or(0) > 0) {
@@ -2636,10 +3064,17 @@ pub(crate) fn inbox_line(e: &Value) -> String {
 }
 
 /// The door's owner turn takes every undelivered event as frozen `[inbox]` lines.
+#[allow(dead_code)]
 pub fn owner_inbox_lines(st: &AppState, sid: &str) -> Vec<String> {
+    owner_inbox_take(st, sid).0
+}
+
+/// `owner_inbox_lines` and the ids of the events it took (eval 12-17: the route ledger tells which
+/// turn carried an alert).
+pub fn owner_inbox_take(st: &AppState, sid: &str) -> (Vec<String>, Vec<String>) {
     let events = take_events(st, sid, false);
     stamp_put_to_user(st, &events);
-    events.iter().map(inbox_line).collect()
+    (events.iter().map(inbox_line).collect(), events.iter().filter_map(|e| e["id"].as_str().map(String::from)).collect())
 }
 
 /// G1 (TRAP 1): the read-only twin of `owner_inbox_lines` for the context preview — the same
@@ -2968,6 +3403,11 @@ async fn start_from(st: &AppState, caller: &str, input: &Value, from: &str) -> O
         }
     } else {
         let Some((kind, id)) = attached_conv(st, from) else {
+            // 12-17 (#7560): a session here is continued with session_send, not copied
+            let here = { let sessions = st.sessions.lock().unwrap(); resolve(&sessions, from) };
+            if let Some(t) = here {
+                return err(format!("{from:?} is a session here, not a terminal conversation to copy: to continue it use session_send id={t} (read it first with session_read)"));
+            }
             return err(format!("{from:?} is neither a terminal session (term:…) nor a session here on Claude Code, opencode or Antigravity"));
         };
         let sessions = st.sessions.lock().unwrap();
@@ -3007,7 +3447,19 @@ async fn start_from(st: &AppState, caller: &str, input: &Value, from: &str) -> O
 }
 
 #[cfg(test)]
-mod tests {
+#[path = "cap_leads_tests.rs"]
+mod cap_leads_tests;
+
+#[cfg(test)]
+#[path = "alert_cards_tests.rs"]
+mod alert_cards_tests;
+
+#[cfg(test)]
+#[path = "status_not_go_tests.rs"]
+mod status_not_go_tests;
+
+#[cfg(test)]
+pub(crate) mod tests {
     use super::*;
 
     /// 12-06: a wake after a spent budget carried a backlog of 243 reports (236 KB of bodies). Each
@@ -3088,7 +3540,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(st.data_dir.as_path());
     }
 
-    fn sess(id: &str, title: &str, parent: Option<&str>, card: Value) -> (String, Session) {
+    pub(crate) fn sess(id: &str, title: &str, parent: Option<&str>, card: Value) -> (String, Session) {
         let mut info = json!({ "id": id, "title": title, "time": { "created": now_ms(), "updated": now_ms() }, "card": card });
         if let Some(p) = parent {
             info["parentID"] = json!(p);
@@ -3384,7 +3836,7 @@ mod tests {
     }
 
     /// A brain state for the tree tests: a temp data dir, no upstream, the built-in roles.
-    fn tree_state(tag: &str) -> AppState {
+    pub(crate) fn tree_state(tag: &str) -> AppState {
         tree_state_at(tag, "http://127.0.0.1:1")
     }
 
@@ -3446,7 +3898,7 @@ mod tests {
     /// The audit's week (12-02), at the moment of a refusal: MAIN holds 24 direct sessions —
     /// 3 mirrors of the other roots' MAINs, finished and idle work from days ago, a few live ones
     /// — and the trunk lead, the most recently busy, holds 20 open sub-sessions of its own.
-    fn full_main(st: &AppState) {
+    pub(super) fn full_main(st: &AppState) {
         let now = now_ms();
         let mut m = st.sessions.lock().unwrap();
         let mut put = |id: &str, title: &str, parent: Option<&str>, card: Value, age_h: u64| {
@@ -3465,7 +3917,7 @@ mod tests {
         put("hide", "Hide injected user-turn machinery", Some("main"), json!({"status": "done"}), 24 * 9);
         put("landscape", "Competitive landscape research", Some("main"), json!({"status": "done"}), 24 * 7);
         put("broken", "Build smarter engine fallback", Some("main"), json!({"status": "failed"}), 24 * 6);
-        for i in 0..14 {
+        for i in 0..17 {
             put(&format!("idle{i}"), &format!("old idle work {i}"), Some("main"), json!({"status": "stalled"}), 30 + i as u64);
         }
         put("busy", "Voice stall detection", Some("main"), json!({"status": "working"}), 0);
@@ -3505,15 +3957,15 @@ mod tests {
         let (p2, hide, landscape, broken) = (at("p2").expect(t), at("hide").expect(t), at("landscape").expect(t), at("broken").expect(t));
         assert!(p2 < hide && hide < landscape && landscape < broken, "{t}");
         assert!(t.contains("- \"P2\" [done, 13d ago] (id=p2)"), "{t}");
-        assert!(at("idle13").is_some(), "the longest idle after the finished ones: {t}");
-        assert!(t.contains("(+13 more in your [tree] view)"), "{t}");
+        assert!(at("idle16").is_some(), "the longest idle after the finished ones: {t}");
+        assert!(t.contains("(+16 more in your [tree] view)"), "{t}");
         // never one at work (running, working, waiting on the user, a lead with work under it), another
         // root's MAIN, a lead's sub-session, a test or a closed one
         for id in ["busy", "asks", "lead", "mirror0", "mirror1", "mirror2", "v1_0", "e2e", "gone"] {
             assert!(at(id).is_none(), "{id} offered to close: {t}");
         }
         // nothing was started
-        assert_eq!(st.sessions.lock().unwrap().len(), 1 + 24 + 20 + 2);
+        assert_eq!(st.sessions.lock().unwrap().len(), 1 + 3 + 24 + 20 + 2);
     }
 
     /// MAIN's session `main` is answering a turn: `meta` is what the turn carries (`{}` = the owner's
@@ -3577,7 +4029,7 @@ mod tests {
         }
         let out = start(&st, "main", &json!({"brief": "x", "agent": "build"}));
         assert!(!out.ok);
-        assert!(out.output.contains("All of yours are at work, waiting on the user, or are another root's MAIN: wait for one to finish"), "{}", out.output);
+        assert!(out.output.contains("All of yours are at work, leads or waiting on the owner: wait for one to finish"), "{}", out.output);
         assert!(!out.output.contains("(id="), "{}", out.output);
     }
 
@@ -3600,7 +4052,7 @@ mod tests {
         let shown = (0..20).filter(|i| v.contains(&format!("(id=v1_{i})"))).count();
         assert!(shown > 0 && shown < 20, "{shown} of the lead's 20 shown:\n{v}");
         assert!(v.contains(&format!("  (+{} more open sub-session(s) under it, not shown; none of them count toward your limit)", 20 - shown)), "{v}");
-        let tree_lines = v.lines().skip_while(|l| !l.starts_with("[tree]")).skip(1).take_while(|l| !l.starts_with("other sessions") && !l.starts_with("(")).count();
+        let tree_lines = v.lines().skip_while(|l| !l.starts_with("[tree]")).skip(1).take_while(|l| !l.starts_with("other sessions") && !l.starts_with("other roots") && !l.starts_with("(")).count();
         assert!(tree_lines <= TREE_LINES + 1, "{tree_lines} lines:\n{v}");
         // the lead's own view: its 20, all listed (they are what its cap counts)
         let lv = snapshot(&st, "lead");
@@ -3827,7 +4279,7 @@ mod tests {
         }
     }
 
-    fn owner_msg(text: &str, at: u64) -> Value {
+    pub(super) fn owner_msg(text: &str, at: u64) -> Value {
         let mut m = crate::make_message("main", "user", vec![text_part(text)]);
         m["info"]["time"]["created"] = json!(at);
         m["info"]["meta"] = json!({ "key": "k_owner" });

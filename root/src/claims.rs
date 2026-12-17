@@ -132,12 +132,67 @@ fn arrow_line_claim(line: &str) -> bool {
     (0..w.len()).any(|i| ARROW_LINE_WORDS.contains(&at(&w, i)) || ARROW_LINE_PHRASES.iter().any(|p| phrase_at(&w, i, p)))
 }
 
+/// Words before a passive claim that make it no claim ("not yet routed", "once it is routed").
+const PASSIVE_HEDGES: &[&str] = &[
+    "not", "never", "isn't", "aren't", "won't", "nothing", "no", "yet", "until", "once", "before", "if", "when", "after", "whether", "unless", "ask", "should", "will", "would", "can",
+];
+
+/// Passive and third-person hand-off claims (eval 12-17: #7346 "they're queued for fixing" with no
+/// start behind it went out unmarked; 12-14 "a short pitch deck … is being written for you"). The
+/// strong forms are measured on MAIN's whole record (3770 replies): 2 hits without a start, both
+/// real claims. The weak form ("is being written / fixed / drafted") is also said of work a session
+/// really does, so it counts only while the route ledger has something open (`weak`).
+fn passive_in_words(w: &[String], weak: bool) -> Option<usize> {
+    for i in 0..w.len() {
+        if w[i.saturating_sub(4)..i].iter().any(|x| PASSIVE_HEDGES.contains(&x.as_str())) {
+            continue;
+        }
+        let x = at(w, i);
+        let be = |j: usize| matches!(at(w, j), "is" | "are" | "'re" | "'s" | "been" | "all" | "they're" | "it's" | "that's" | "now") || at(w, j).ends_with("'re");
+        // "queued for fixing" / "queued for a fix"
+        if x == "queued" && at(w, i + 1) == "for" && (matches!(at(w, i + 2), "fixing" | "repair" | "repairing") || (matches!(at(w, i + 2), "a" | "the") && at(w, i + 3) == "fix")) {
+            return Some(i);
+        }
+        // "is routed", "are dispatched", "has been forwarded", "all routed"
+        if matches!(x, "routed" | "dispatched" | "forwarded") && i > 0 && be(i - 1) {
+            return Some(i);
+        }
+        // "has been sent to a fix session", "been handed on"
+        if x == "been" && matches!(at(w, i + 1), "sent" | "handed" | "passed") && matches!(at(w, i + 2), "to" | "on") {
+            return Some(i);
+        }
+        // "are being routed / dispatched / handed"
+        if x == "being" && matches!(at(w, i + 1), "routed" | "dispatched" | "handed" | "forwarded") {
+            return Some(i);
+        }
+        // weak: "is being written", "are being fixed"
+        if weak && x == "being" && matches!(at(w, i + 1), "written" | "fixed" | "drafted") && (i >= 1 && (be(i - 1) || matches!(at(w, i - 1), "still" | "already" | "currently"))) {
+            return Some(i);
+        }
+    }
+    None
+}
+
 /// A reply that says work was handed off (sent, started, dispatched, forwarded…). Returns the
 /// line that says it (for the log and the retry), `None` when the reply claims no hand-off.
 pub fn dispatch_claim(text: &str) -> Option<String> {
+    dispatch_claim_with(text, false)
+}
+
+/// `dispatch_claim`; `weak` also reads "is being written / fixed" as a claim (while the route
+/// ledger has open items — see `passive_in_words`).
+pub fn dispatch_claim_with(text: &str, weak: bool) -> Option<String> {
     for line in text.lines() {
         if arrow_line_claim(line) || claim_in_words(&words(line)).is_some() {
             return Some(line.trim().chars().take(160).collect());
+        }
+        let w = words(line);
+        if let Some(i) = passive_in_words(&w, weak) {
+            // a long line: the stretch around the claim, not its first words
+            let low = line.to_lowercase().replace('’', "'");
+            let pos = low.find(at(&w, i)).map(|b| low[..b].chars().count()).unwrap_or(0);
+            let from = pos.saturating_sub(100);
+            return Some(line.chars().skip(from).take(160).collect::<String>().trim().to_string());
         }
     }
     None
@@ -187,38 +242,111 @@ fn sentences(text: &str) -> Vec<String> {
 /// echo turn `stalled`), so it is no evidence against a report that was delivered.
 pub fn done_claim(text: &str, sessions: &[(String, String, bool)]) -> Option<(String, String, String)> {
     for sent in sentences(text) {
-        let w = words(&sent);
-        if w.iter().any(|x| HEDGE_WORDS.contains(&x.as_str())) {
+        if words(&sent).iter().any(|x| HEDGE_WORDS.contains(&x.as_str())) {
             continue;
         }
-        let says = w.iter().any(|x| DONE_WORDS.contains(&x.as_str())) || (0..w.len()).any(|i| DONE_PHRASES.iter().any(|p| phrase_at(&w, i, p)));
-        if !says {
+        // the done word binds to the clause that names the session (12-16 #7592: "The simulator got
+        // its new lead, who committed and pushed the trunk-walk work, and Vanta's four fixes … are
+        // done" — the "done" is Vanta's, the simulator lead is only named in the first clause)
+        for clause in sent.split(',') {
+            let w = words(clause);
+            let says = w.iter().any(|x| DONE_WORDS.contains(&x.as_str())) || (0..w.len()).any(|i| DONE_PHRASES.iter().any(|p| phrase_at(&w, i, p)));
+            if !says {
+                continue;
+            }
+            // the words of the clause, plus the halves of its hyphenated words ("root-switch")
+            let mut sw: Vec<String> = w.iter().flat_map(|x| x.split('-').map(String::from).collect::<Vec<_>>()).chain(w.iter().cloned()).collect();
+            sw.sort();
+            sw.dedup();
+            // the session the clause is about: most title words shared; on a tie, one that is done
+            // (a finished lead beside its still-running integrator is the topic of "all gates green")
+            let mut best: Option<(usize, bool, &(String, String, bool))> = None;
+            for sess in sessions {
+                let tw = title_words(&sess.0);
+                let shared = tw.iter().filter(|t| sw.contains(t)).count();
+                let long_one = shared == 1 && tw.iter().any(|t| sw.contains(t) && t.chars().count() >= 7);
+                if !(shared >= 2 || (tw.len() == 1 && shared == 1) || long_one) {
+                    continue;
+                }
+                let done = sess.1 == "done" || sess.2;
+                if best.is_none_or(|(n, d, _)| (shared, done) > (n, d)) {
+                    best = Some((shared, done, sess));
+                }
+            }
+            if let Some((_, false, (title, status, _))) = best {
+                return Some((sent.chars().take(160).collect(), title.clone(), status.clone()));
+            }
+        }
+    }
+    None
+}
+
+// ── 12-17 (#7608): "closed" said about a session that is still open ──
+//
+// MAIN told the owner "That lead is now closed" while the lead's card read `done` and the session
+// was open (it had been reopened and never closed again): it read `done` as closed. `open_sessions`
+// lists only open sessions (a closed one is archived and left out), so a sentence that says one of
+// them is closed is wrong — unless the close failed or never happened, which is the same thing.
+
+/// Words that say a session was closed.
+const CLOSED_WORDS: &[&str] = &["closed", "archived"];
+
+/// The sentence that says an open session is closed, the session and its status word. `sessions` as
+/// in `done_claim`. The topic is the session whose title words the sentence (or the sentence before
+/// it: "The veraldar.org revamp lead finished. That lead is now closed.") shares.
+pub fn closed_claim(text: &str, sessions: &[(String, String, bool)]) -> Option<(String, String, String)> {
+    let sents = sentences(text);
+    for (n, sent) in sents.iter().enumerate() {
+        let w = words(sent);
+        if w.iter().any(|x| HEDGE_WORDS.contains(&x.as_str()) || x == "close" || x == "closing") || !w.iter().any(|x| CLOSED_WORDS.contains(&x.as_str())) {
             continue;
         }
-        // the words of the sentence, plus the halves of its hyphenated words ("root-switch")
         let mut sw: Vec<String> = w.iter().flat_map(|x| x.split('-').map(String::from).collect::<Vec<_>>()).chain(w.iter().cloned()).collect();
+        if n > 0 {
+            let before = words(&sents[n - 1]);
+            sw.extend(before.iter().flat_map(|x| x.split('-').map(String::from).collect::<Vec<_>>()));
+            sw.extend(before);
+        }
         sw.sort();
         sw.dedup();
-        // the session the sentence is about: most title words shared; on a tie, one that is done
-        // (a finished lead beside its still-running integrator is the topic of "all gates green")
-        let mut best: Option<(usize, bool, &(String, String, bool))> = None;
+        let mut best: Option<(usize, &(String, String, bool))> = None;
         for sess in sessions {
             let tw = title_words(&sess.0);
             let shared = tw.iter().filter(|t| sw.contains(t)).count();
             let long_one = shared == 1 && tw.iter().any(|t| sw.contains(t) && t.chars().count() >= 7);
-            if !(shared >= 2 || (tw.len() == 1 && shared == 1) || long_one) {
-                continue;
-            }
-            let done = sess.1 == "done" || sess.2;
-            if best.is_none_or(|(n, d, _)| (shared, done) > (n, d)) {
-                best = Some((shared, done, sess));
+            if (shared >= 2 || (tw.len() == 1 && shared == 1) || long_one) && best.is_none_or(|(b, _)| shared > b) {
+                best = Some((shared, sess));
             }
         }
-        if let Some((_, false, (title, status, _))) = best {
+        if let Some((_, (title, status, _))) = best {
             return Some((sent.chars().take(160).collect(), title.clone(), status.clone()));
         }
     }
     None
+}
+
+/// What the loop says, once, when a reply calls an open session closed.
+pub fn closed_retry_text(sentence: &str, title: &str, status: &str) -> String {
+    format!(
+        "(Checked before it reaches the user: your reply says \"{sentence}\", but the session \"{title}\" is NOT closed — it is open, its card reads {status} (done is a report, not a close). \
+         Say what is true: that it finished its step and stays open, or close it with session_close only if the user asked for that (never a lead). \
+         This note is from the brain, not the user: the user has not seen your draft, so write the reply fresh, with no \"correction\", no apology and no mention of this check.)"
+    )
+}
+
+/// The reply as the user gets it when the retry still says it.
+pub fn mark_still_open(text: &str, title: &str, status: &str) -> String {
+    format!("{}\n\n(not closed: \"{title}\" is still open — {status})", text.trim_end())
+}
+
+/// Does a session's last report (its card's headline / summary) say its work is done? A blocked card
+/// that reported "Takeover done … committed and pushed" and then asked its next question HAS
+/// delivered: the question's status word is not a retraction of the result (12-16 #7592).
+pub fn report_says_done(text: &str) -> bool {
+    const SAYS: &[&str] = &["done", "committed", "pushed", "shipped", "finished", "complete", "completed", "merged", "deployed"];
+    const NOT: &[&str] = &["not", "isn't", "aren't", "never", "yet", "hasn't", "haven't", "wasn't", "can't", "cannot", "won't", "until", "once", "will", "if", "unless"];
+    let w = words(text);
+    w.iter().any(|x| SAYS.contains(&x.as_str())) && !w.iter().any(|x| NOT.contains(&x.as_str()))
 }
 
 /// What the loop says, once, when a reply calls a session finished that its card does not.
@@ -233,7 +361,19 @@ pub fn done_retry_text(sentence: &str, title: &str, status: &str) -> String {
 
 /// The reply as the user gets it when the retry still says it: the sentence stays, the mark says what is true.
 pub fn mark_unreported(text: &str, title: &str, status: &str) -> String {
-    format!("{}\n\n(not confirmed: \"{title}\" is still {status})", text.trim_end())
+    format!("{}\n\n({})", text.trim_end(), plain_state(title, status))
+}
+
+/// What the owner reads under a reply the guard could not confirm: the session by its title and
+/// where it stands, in plain words — never the guard's own ("not confirmed", a status word).
+fn plain_state(title: &str, status: &str) -> String {
+    let state = match status {
+        "blocked" => "is still waiting on your answer".to_string(),
+        "working" | "running" | "stalled" => "is still working on it".to_string(),
+        s if s.starts_with("held") => "is paused until its engine's quota comes back".to_string(),
+        _ => "has not said it is finished".to_string(),
+    };
+    format!("\"{title}\" {state}")
 }
 
 /// What the loop says to the coordinator, once, when the reply's claim has nothing behind it.
@@ -464,7 +604,7 @@ pub(crate) mod tests {
         // the owner has not seen the draft: the note must not read as their pushback
         assert!(r.contains("from the brain, not the user") && r.contains("no \"correction\""), "{r}");
         let m = mark_unreported("Root-switch by voice is done.", "RS lead", "working");
-        assert!(m.starts_with("Root-switch by voice is done.") && m.ends_with("(not confirmed: \"RS lead\" is still working)"), "{m}");
+        assert!(m.starts_with("Root-switch by voice is done.") && m.ends_with("(\"RS lead\" is still working on it)") && !m.contains("not confirmed"), "{m}");
     }
 
     #[test]
