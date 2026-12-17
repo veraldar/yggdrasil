@@ -38,11 +38,13 @@
 #   hub-units.sh status
 #
 # trunk v1 (spec §11; each refuses without a green gate file — trunk/deploy/gate-check.sh, R2):
+#   hub-units.sh switch-v1 --prepare <v1-release>
+#                                   omarchy's v1 root key ($CONF/v1/root.key, made once) and the trunk-ctl
+#                                   import-v0 inputs it needs. Nothing rendered, nothing live changes
 #   hub-units.sh switch-v1 --prepare <v1-release> --trunk-url URL --trunk-key KEY --root-id ID
-#                                   omarchy's v1 root key ($CONF/v1/root.key) and the v1 config rendered into
-#                                   $CONF/v1/ (app-public.env BIFROST_AUTH=trunk, bridge [trunk], wg-hub.toml)
-#                                   from today's; prints what changes (names only) and the import-v0 inputs.
-#                                   Nothing live changes
+#                                   (the line import-v0 prints) the v1 config rendered into $CONF/v1/
+#                                   (app-public.env BIFROST_AUTH=trunk, bridge [trunk], wg-hub.toml) from
+#                                   today's; prints what changes (names only). Nothing live changes
 #   hub-units.sh switch-v1 <v1-release>   $CONF/* + state/* → $CONF/backup-v0-<ts> (0700), the data backed up,
 #                                   $CONF/v1/* in place, `current` → the release, all 8 units restarted, the v1
 #                                   health profile; on a failure conf, state, data and release go back by
@@ -56,7 +58,7 @@
 # $PUBLIC_URL/ → 302 /login, trunk-state.json link up and < 30 s old, instead of ap. / → 200); HUB_HEALTH=v0|v1
 # forces one; PUBLIC_URL = HUB_PUBLIC_URL or the app's BIFROST_TRUNK_URL.
 # Rehearsal overrides (G4.4): HUB_HOME HUB_CONF HUB_UNITS HUB_PREFIX (units HUB_PREFIX-*), HUB_*_PORT, HUB_SIM,
-# HUB_BACKUP, HUB_AP_URL, HUB_RESOLVE; unset = today's values, byte for byte. HUB_TEST_SKIP_GATE=1 skips only
+# HUB_BACKUP, HUB_AP_URL, HUB_RESOLVE, HUB_PV, HUB_ART; unset = today's values, byte for byte. HUB_TEST_SKIP_GATE=1 skips only
 # the gate check, and only for a rehearsal prefix with its own HUB_HOME and HUB_CONF. HUB_BRIDGE_BINDS (a rig
 # only): "SRC:DST …" becomes BindReadOnlyPaths on the $P-bridge unit alone, so a rehearsal bridge can resolve
 # its trunk's name on 127.0.0.1; unset = no line, byte for byte.
@@ -84,7 +86,7 @@ NODE=${NODE:-$HOME/.local/share/mise/installs/node/26.8.1/bin/node}
 OLD=$HOME/.local/state/trunk-preview
 LOGS=$HUB/logs
 PV=${HUB_PV:-$HOME/.cache/root-sim/preview}
-ART=$HOME/Work/root-coord-pwa/artifacts
+ART=${HUB_ART:-$HOME/Work/root-coord-pwa/artifacts}   # the librarian's and the trunk meter's (a rehearsal: its own)
 BRAIN=http://127.0.0.1:${HUB_BRAIN_PORT:-4101}
 LIB_PORT=${HUB_LIBRARIAN_PORT:-4310} CCLIVE_PORT=${HUB_CCLIVE_PORT:-4320} TAILNET_PORT=${HUB_TAILNET_PORT:-8101}
 PUBLIC_PORT=${HUB_PUBLIC_PORT:-4502} VOICE_PORT=${HUB_VOICE_PORT:-18084}
@@ -424,7 +426,7 @@ detach() {
     local pass=() v
     for v in HUB_HOME HUB_CONF HUB_UNITS HUB_PREFIX HUB_PUBLIC_URL HUB_AP_URL HUB_RESOLVE HUB_HEALTH HUB_BACKUP HUB_SIM \
              HUB_BRIDGE_BINDS HUB_BRAIN_PORT HUB_LIBRARIAN_PORT HUB_CCLIVE_PORT HUB_TAILNET_PORT HUB_PUBLIC_PORT \
-             HUB_VOICE_PORT HUB_WG_HTTP HUB_WG_UDP HUB_WG_RELAY HUB_TRUNK_STATE; do
+             HUB_VOICE_PORT HUB_WG_HTTP HUB_WG_UDP HUB_WG_RELAY HUB_TRUNK_STATE HUB_PV HUB_ART; do
       if [ -n "${!v:-}" ]; then pass+=("--setenv=$v=${!v}"); fi
     done
     systemd-run --user --unit "$P-units-$1-$(date +%s)-$$" --collect -q -p "StandardOutput=append:$LOGS/switch.log" \
@@ -831,19 +833,34 @@ login_redirect() { # CODE REDIRECT_URL PUBLIC_URL — a 302 to the trunk's /logi
   case $2 in "$3/login" | "$3/login?"*) return 0 ;; *) return 1 ;; esac
 }
 # v1's public door (spec §11 step 4), inside health(): its chk, has and ok
+# A FRESH TRUNK IS HEALTHY TOO (the owner's 12-13 ruling: a fresh claim completes itself, no
+# manual step): before anyone claims it, the real trunk answers /t/state 200 with claimed:false
+# and / → 302 /claim (shell::page, mod.rs). Demand reachability + the door + the link — the
+# CLAIMED law (claimed:true + 302 /login) applies only once the trunk answers claimed:true, so
+# switch-v1's health no longer deadlocks a fresh install (its claim can only complete THROUGH
+# the switched door; the old law failed health first and auto-restored v0 — the manual step).
 health_public_v1() {
-  local url st code=000 loc='' out=''
+  local url st code=000 loc='' out='' claimed=0
   url=$(public_url)
   st=$(trunk_state_file)
   if [ -z "$url" ]; then echo "  FAIL v1: no public url (BIFROST_TRUNK_URL in app-public.env, or HUB_PUBLIC_URL)"; ok=1; return 0; fi
-  for _ in $(seq 1 40); do out=$(curl "${RESOLVE[@]}" -sf -m 8 "$url/t/state" || true); has "$out" '"claimed":true' && break; sleep 1; done
-  chk "$url/t/state → 200, claimed" has "$out" '"claimed":true'
+  for _ in $(seq 1 40); do out=$(curl "${RESOLVE[@]}" -sf -m 8 "$url/t/state" || true); has "$out" '"claimed"' && break; sleep 1; done
+  if has "$out" '"claimed":true'; then claimed=1; fi
+  if [ "$claimed" = 1 ]; then
+    chk "$url/t/state → 200, claimed" has "$out" '"claimed":true'
+  else
+    chk "$url/t/state → 200 (claimed or fresh)" has "$out" '"claimed"'
+  fi
   for _ in $(seq 1 20); do
     read -r code loc < <(curl "${RESOLVE[@]}" -s -o /dev/null -H 'Accept: text/html' -w '%{http_code} %{redirect_url}\n' -m 8 "$url/" || echo "000 -")
     [ "$code" = 302 ] && break
     sleep 1
   done
-  chk "$url/ → 302 /login ($code)" login_redirect "$code" "$loc" "$url"
+  if [ "$claimed" = 1 ]; then
+    chk "$url/ → 302 /login ($code)" login_redirect "$code" "$loc" "$url"
+  else
+    case $loc in "$url/claim" | "$url/claim"?) chk "$url/ → 302 /claim, fresh ($code)" true ;; *) chk "$url/ → 302 /claim, fresh ($code)" false ;; esac
+  fi
   for _ in $(seq 1 40); do link_up "$st" && break; sleep 1; done
   chk "the bridge's trunk link is up ($(basename "$st") written < 30 s ago)" link_up "$st"
 }
@@ -900,17 +917,30 @@ switch_v1_prepare() {
   done
   rel=$HUB/releases/$id
   [ -x "$rel/bin/trunk" ] || die "no release $id"
-  [ -n "$url" ] && [ -n "$key" ] && [ -n "$rid" ] || die "switch-v1 --prepare $id --trunk-url URL --trunk-key KEY --root-id ID (the trunk's key and omarchy's id: trunk-ctl import-v0)"
-  case $url in https://?*) ;; *) die "--trunk-url: https://…" ;; esac
-  case $key$rid in *[!A-Za-z0-9_-]*) die "--trunk-key / --root-id: b64url and rt_… only" ;; esac
+  # two phases (12-14: the import needs this root key, and only the import tells the trunk's key):
+  #   --prepare <rel>                 omarchy's root key + the trunk-ctl import-v0 line, nothing rendered
+  #   --prepare <rel> --trunk-url … --trunk-key … --root-id …   (the line import-v0 printed) renders $CONF/v1
+  if [ -n "$url$key$rid" ]; then
+    [ -n "$url" ] && [ -n "$key" ] && [ -n "$rid" ] || die "switch-v1 --prepare $id --trunk-url URL --trunk-key KEY --root-id ID: all three (trunk-ctl import-v0 prints the line)"
+    case $url in https://?*) ;; *) die "--trunk-url: https://…" ;; esac
+    case $key$rid in *[!A-Za-z0-9_-]*) die "--trunk-key / --root-id: b64url and rt_… only" ;; esac
+  fi
   for f in $V1_FILES; do [ -f "$CONF/$f" ] || die "no $CONF/$f"; done
   [ "$(health_profile)" = v0 ] || die "the hub already runs v1"
   gate "$(rel_commit "$id")"
   umask 077
   mkdir -p "$CONF/v1" && chmod 700 "$CONF/v1"
-  # omarchy's v1 root key (spec §11 step 2): made once, kept (bifrost-net root-key FILE → FILE + FILE.pub, like wg-key)
-  if [ ! -s "$CONF/v1/root.key" ]; then "$rel/bin/trunk" root-key "$CONF/v1/root.key" >/dev/null || die "bifrost-net root-key failed"; fi
-  chmod 600 "$CONF/v1/root.key"
+  # omarchy's v1 root key (spec §11 step 2): made once, kept. bifrost-net root-key FILE makes FILE if missing and
+  # PRINTS the public half (no FILE.pub, unlike wg-key): written here, every run, from the key itself
+  "$rel/bin/trunk" root-key "$CONF/v1/root.key" | sed -n 's/^public_key = "\([A-Za-z0-9_-]*\)"$/\1/p' >"$CONF/v1/root.key.pub.new" &&
+    [ -s "$CONF/v1/root.key.pub.new" ] && mv "$CONF/v1/root.key.pub.new" "$CONF/v1/root.key.pub" || die "bifrost-net root-key failed"
+  chmod 600 "$CONF/v1/root.key" "$CONF/v1/root.key.pub"
+  if [ -z "$url" ]; then
+    echo "-- omarchy's v1 root key: $CONF/v1/root.key (nothing rendered, nothing live changed)"
+    import_line
+    echo "-- then the line import-v0 prints: hub-units.sh switch-v1 --prepare $id --trunk-url … --trunk-key … --root-id …"
+    return 0
+  fi
   st=$HUB/state/trunk-state.json
   # the public app checks the trunk's tokens (C6); the tailnet app is untouched (W2)
   cp -p "$CONF/app-public.env" "$CONF/v1/app-public.env"
@@ -956,8 +986,13 @@ open(dst, "w").write("".join(out))' "$CONF/bridge-public.toml" "$CONF/v1/bridge-
   chmod 600 "$CONF/v1/"*
   echo "-- prepared $CONF/v1 for $id (nothing live changed); switch-v1 $id puts in place (names only):"
   for f in $V1_FILES; do changed_keys "$CONF/$f" "$CONF/v1/$f" | sed "s/^/   $f  /"; done
+}
+
+import_line() {
   echo "-- trunk-ctl import-v0 on the trunk's console (spec §7) reads: --roots $HUB/state/roots.json --dtls $HUB/state/bridge-dtls.json"
-  echo "   --hub-name omarchy --hub-wg-pub $(cat "$CONF/wg-hub.key.pub" 2>/dev/null || echo '?') --hub-root-pub $(cat "$CONF/v1/root.key.pub" 2>/dev/null || echo '?')"
+  echo "   --hub-name omarchy --hub-wg-pub $(cat "$CONF/wg-hub.key.pub" 2>/dev/null || echo '?') --hub-root-pub $(cat "$CONF/v1/root.key.pub" 2>/dev/null || echo '?') \\"
+  # the brain keeps its YGG_PEER_TOKEN across the switch: only its hash goes to the trunk (the joined roots share it)
+  echo "   --hub-peer-token-sha256 $(sed -n 's/^YGG_PEER_TOKEN=//p' "$CONF/brain.env" | tail -1 | tr -d '\n' | sha256sum | cut -d' ' -f1)"
 }
 
 # $CONF/* and state/* (files; never a folder such as the voice venv) → $CONF/backup-v0-<time> (0700) + MANIFEST
@@ -1053,7 +1088,13 @@ rollback_v0() {
   # the route moves first (spec §11, rollback 1): ap. must be trunk-ap again, which answers 503 until the bridge links
   if [ "$skip" = 0 ]; then
     read -r code loc < <(curl "${RESOLVE[@]}" -s -o /dev/null -H 'Accept: text/html' -w '%{http_code} %{redirect_url}\n' -m 8 "$AP_URL/" || echo "000 -")
-    if login_redirect "$code" "$loc" "$AP_URL"; then
+    # v1 answers 302 /login once claimed, 302 /claim while fresh (shell::page) — either means the
+    # route still serves the trunk and the rollback must refuse
+    still_v1=0
+    if login_redirect "$code" "$loc" "$AP_URL"; then still_v1=1
+    elif [ "$code" = 302 ]; then case $loc in "$AP_URL/claim" | "$AP_URL/claim"?*) still_v1=1 ;; esac
+    fi
+    if [ "$still_v1" = 1 ]; then
       die "$AP_URL/ still answers like v1 (302 /login): move the route first (sni-443.conf: route ap.veraldar.org 127.0.0.1:4443 proxy · ice 127.0.0.1:4479, then systemctl reload yggdrasil-sni-443) — nothing was changed"
     fi
     echo "-- the route: $AP_URL/ → $code (not v1's 302 /login)"

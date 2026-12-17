@@ -21,7 +21,8 @@ Config, one directive per line (# starts a comment):
     stun    127.0.0.1:3478               optional
     ice     127.0.0.1:4479               optional (ap.toml [[ap.tcp]] listen of the ICE forward)
     ice_owner http://10.99.0.2:8080/t/ice/owner 10.99.0.2:4479 200ms
-                                         optional (v2, coexistence of two trunks, spec §5.7): see below
+    ice_owner http://10.99.0.3:8080/t/ice/owner 10.99.0.3:4479 200ms
+                                         optional, repeatable (v2, trunks sharing :443, spec §5.7): see below
 Names match without case and without a trailing dot. trunk/deploy/sni-443-test.py is its test.
 
 v2 (trunk v1, spec §5.7 and §10 V3):
@@ -37,7 +38,12 @@ v2 (trunk v1, spec §5.7 and §10 V3):
     the `ice` line, exactly as without the ask. The whole first frame (≤ 2 KiB) is read before
     the ask and forwarded unchanged. Without an `ice_owner` line nothing is asked and nothing
     is read beyond what v1 read.
-  * The parser is stricter: a second `default`/`stun`/`ice`/`ice_owner` line, a second route for
+  * Several `ice_owner` lines (12-13: ap and ljoolq are two separate v1 trunks on one VPS, each
+    with its own ICE listener): every owner is asked at once, each within its own budget, so
+    the wait is the longest budget, never their sum. The first line, in file order, that
+    answers 200 gets the connection; none → the `ice` line. One line behaves exactly as before.
+  * The parser is stricter: a second `default`/`stun`/`ice` line, a second `ice_owner` for one
+    URL or one backend, a second route for
     one name, a second `listen` for one address, a port out of range, a name that is not a
     server name, `ice_owner` without `ice`: each is an error naming the file and the line.
   * Stats compat: the VPS ran the 11-19 copy, older than the meter (no SNI443_STATS: it sends
@@ -170,8 +176,8 @@ def parse_ice_owner(args):
 
 def load(path):
     """The config file → dict(listen=[addr], routes=[(name, addr, proxy)], default=addr, stun=addr|None,
-    ice=addr|None, ice_owner=dict|None). Any line it cannot read is an error naming the file and line."""
-    cfg = {"listen": [], "routes": [], "default": None, "stun": None, "ice": None, "ice_owner": None}
+    ice=addr|None, ice_owners=[dict]). Any line it cannot read is an error naming the file and line."""
+    cfg = {"listen": [], "routes": [], "default": None, "stun": None, "ice": None, "ice_owners": []}
     seen = {}  # what a line set → the line that set it (a second one is an error)
     with open(path) as f:
         for n, raw in enumerate(f, 1):
@@ -201,16 +207,19 @@ def load(path):
                     once(f"'{key}' line")
                     cfg[key] = check_port(*addr, key)
                 elif key == "ice_owner":
-                    once("'ice_owner' line")
-                    cfg[key] = parse_ice_owner(args)
+                    owner = parse_ice_owner(args)
+                    once(f"'ice_owner {owner['url']}' line")
+                    once(f"ice_owner backend {owner['backend'][0]}:{owner['backend'][1]}")
+                    seen.setdefault("ice_owner", n)
+                    cfg["ice_owners"].append(owner)
                 else:
                     raise ValueError(f"cannot read: {raw.strip()!r}")
             except ValueError as e:
                 raise ValueError(f"{path}:{n}: {e}") from None
     if not cfg["default"]:
         raise ValueError(f"{path}: no 'default BACKEND' line (where your website's https goes)")
-    if cfg["ice_owner"] and not cfg["ice"]:
-        line = seen["'ice_owner' line"]
+    if cfg["ice_owners"] and not cfg["ice"]:
+        line = seen["ice_owner"]
         raise ValueError(f"{path}:{line}: ice_owner needs an 'ice' line (where an unknown ufrag goes)")
     if not cfg["listen"]:
         cfg["listen"].append(("0.0.0.0", 443))
@@ -220,10 +229,10 @@ def load(path):
 def describe(cfg):
     """The lines a start (and a reload) prints: where each name goes."""
     out = [f"{pat} → {h}:{p}{' (PROXY v1)' if proxy else ''}" for pat, (h, p), proxy in cfg["routes"]]
-    if cfg.get("ice_owner"):
-        o = cfg["ice_owner"]
-        out.append(f"ICE-TCP: ask {o['url']} (≤{int(o['budget'] * 1000)}ms) — 200 → {o['backend'][0]}:{o['backend'][1]}, "
-                   f"else → {cfg['ice'][0]}:{cfg['ice'][1]}")
+    for o in cfg.get("ice_owners") or []:
+        out.append(f"ICE-TCP: ask {o['url']} (≤{int(o['budget'] * 1000)}ms) — 200 → {o['backend'][0]}:{o['backend'][1]}")
+    if cfg.get("ice_owners"):
+        out.append(f"ICE-TCP: no owner → {cfg['ice'][0]}:{cfg['ice'][1]}")
     out.append(f"everything else → {cfg['default'][0]}:{cfg['default'][1]}")
     return out
 
@@ -349,20 +358,41 @@ def ask_owner(owner, ufrag):
     return {b"200": "owned", b"404": "unknown"}.get(status[1], "error")
 
 
-def ice_owner_of(owner, client, peek):
+def ask_owners(owners, ufrag):
+    """Every owner asked at once, each within its own budget → the first owner (file order) that
+    answered "owned", or None. One owner is asked on this thread, exactly as before."""
+    if len(owners) == 1:
+        r = ask_owner(owners[0], ufrag)
+        if r in ("timeout", "error"):
+            STATS.error(f"ask.{r}")
+        return owners[0] if r == "owned" else None
+    results = [None] * len(owners)
+
+    def one(i):
+        results[i] = ask_owner(owners[i], ufrag)
+    threads = [threading.Thread(target=one, args=(i,), daemon=True) for i in range(len(owners))]
+    for t in threads:
+        t.start()
+    deadline = time.monotonic() + max(o["budget"] for o in owners) + 0.05
+    for t in threads:
+        t.join(max(0, deadline - time.monotonic()))
+    for r in results:
+        if r in ("timeout", "error") or r is None:
+            STATS.error(f"ask.{r or 'timeout'}")
+    return next((o for o, r in zip(owners, results) if r == "owned"), None)
+
+
+def ice_owner_of(owners, client, peek):
     """The ufrag ask for one ICE-TCP connection: the first frame read whole (it is forwarded
-    unchanged either way) → (bytes read, owned?)."""
+    unchanged either way) → (bytes read, the owner that claimed it or None)."""
     want = 2 + int.from_bytes(peek[0:2], "big")
     if want > MAX_ICE_FRAME:
         return peek, False
     peek = recv_exact(client, peek, want)
     ufrag = stun_receiver_ufrag(peek[2:want]) if len(peek) == want else None
     if not ufrag or not UFRAG_RE.match(ufrag):
-        return peek, False
-    r = ask_owner(owner, ufrag)
-    if r in ("timeout", "error"):
-        STATS.error(f"ask.{r}")
-    return peek, r == "owned"
+        return peek, None
+    return peek, ask_owners(owners, ufrag)
 
 
 def proxy_line(client):
@@ -415,10 +445,10 @@ def handle(cfg, client):
             backend = cfg["stun"]
         elif cfg["ice"] and len(peek) >= 10 and framed_stun_head(peek) and peek[6:10] == MAGIC:
             backend = cfg["ice"]
-            if cfg.get("ice_owner"):  # v2: two trunks share :443's ICE-TCP — ask who owns the ufrag
-                peek, owned = ice_owner_of(cfg["ice_owner"], client, peek)
-                if owned:
-                    backend = cfg["ice_owner"]["backend"]
+            if cfg.get("ice_owners"):  # v2: trunks share :443's ICE-TCP — ask who owns the ufrag
+                peek, owner = ice_owner_of(cfg["ice_owners"], client, peek)
+                if owner:
+                    owned, backend = True, owner["backend"]
         elif peek[0] == 0x16 and len(peek) >= 5:
             peek = recv_exact(client, peek, 5 + min(int.from_bytes(peek[3:5], "big"), 16384))
             backend, proxy = route_of(cfg, sni_of(peek))

@@ -142,6 +142,29 @@ ok "$([ "$(bx "incus config get $CT volatile.uuid")" = "$uuid" ] && grep -q "con
 ok "$(bx "ufw status | grep 'on ljoolqbr0' | grep -vc '(v6)'" | grep -qx 3; echo $?)" "ufw still has exactly 3 ljoolqbr0 rules (+ v6 twins)"
 ok "$(bx "iptables -S DOCKER-USER | grep -c ljoolqbr0" | grep -qx 2; echo $?)" "DOCKER-USER still has exactly 2 ljoolqbr0 rules"
 
+# ── 4b. ljoolq-up: the upgrade step 2 runs on ljoolq (and the switch on ap) ─────────────────────────────────
+say "4b. ljoolq-up.sh: an upgrade puts the candidate in, and it is what runs"
+UPD=$ROOT/trunk/deploy/ljoolq-up.sh
+run_sha() { inct 'sha256sum /proc/$(systemctl show -p MainPID --value yggdrasil-trunk.service)/exe' 2>/dev/null | cut -d' ' -f1; }
+cp "$BIN" "$STATE/cand" && head -c 32 /dev/urandom >>"$STATE/cand" && chmod 755 "$STATE/cand"  # a candidate that differs
+cand=$(sha256sum "$STATE/cand" | cut -d' ' -f1)
+before=$(run_sha)
+printf '#!/bin/sh\necho "a trunk.sh that installs nothing"\nexit 0\n' >"$STATE/noop-trunk.sh"
+LJOOLQ_TEST_SKIP_GATE=1 bash "$UPD" --target "docker:$BOX" "$SHA" --binary "$STATE/cand" --installer "$STATE/noop-trunk.sh" >"$STATE/last" 2>&1; rc=$?
+cat "$STATE/last" >>"$LOG"
+ok "$([ $rc != 0 ] && grep -q 'is not the candidate' "$STATE/last" && grep -q 'restoring' "$STATE/last"; echo $?)" \
+  "an installer that swaps nothing: refused as 'not the candidate', rolled back (a stale trunk never passes as new)" "rc $rc $(tail -2 "$STATE/last" | tr '\n' ' ')"
+for _ in $(seq 1 30); do [ -n "$(run_sha)" ] && break; sleep 1; done
+ok "$([ "$(run_sha)" = "$before" ]; echo $?)" "after the refusal the trunk that ran before runs again (${before:0:12})"
+LJOOLQ_TEST_SKIP_GATE=1 bash "$UPD" --target "docker:$BOX" "$SHA" --binary "$STATE/cand" >"$STATE/last" 2>&1; rc=$?
+cat "$STATE/last" >>"$LOG"
+ok "$([ $rc = 0 ] && grep -q "the running trunk is the candidate (sha256 ${cand:0:12})" "$STATE/last" && grep -q 'health check OK' "$STATE/last"; echo $?)" \
+  "ljoolq-up with the tree's trunk.sh (a re-run with --binary): the candidate runs, health 200" "rc $rc $(tail -2 "$STATE/last" | tr '\n' ' ')"
+ok "$([ "$(run_sha)" = "$cand" ] && [ "$(inct 'sha256sum /usr/local/lib/yggdrasil-trunk/bifrost-net' | cut -d' ' -f1)" = "$cand" ]; echo $?)" \
+  "the unit's binary and the running process are the candidate (${cand:0:12}), not the one from up (${before:0:12})"
+ok "$([ "$(inct 'grep -c "ap.veraldar.org" /etc/yggdrasil-trunk/trunk.toml')" -ge 1 ] && inct "grep -qx 'rp_id          = \"veraldar.org\"' /etc/yggdrasil-trunk/trunk.toml"; echo $?)" \
+  "the upgrade kept the trunk's config (both names, rp_id)"
+
 # ── 5. snapshot / restore ─────────────────────────────────────────────────────────────────────────────────
 say "5. snapshot, break, restore"
 prov snapshot "$SHA" pre-test; ok $? "snapshot pre-test"

@@ -149,6 +149,8 @@ function RootHome({ rootId }: { rootId: string }) {
   }, []);
   const homeName = tree?.home?.name || cachedHome;
   const isHome = !!homeName && homeName === rootId;
+  /** what the owner reads: the root's name (a v1 id is rt_…); the id stays in routes and data */
+  const label = (!isHome && tree?.roots.find((x) => x.id === rootId)?.name) || rootId;
 
   // this computer's own world: only one picked for it (paint cache first — the server's word at
   // load, seeded by app/roots/[root]/layout.tsx — server always wins); null = none picked → the
@@ -657,7 +659,7 @@ function RootHome({ rootId }: { rootId: string }) {
         {/* the home screen's header and band, for this computer: its name is the way into
             its settings, the artifacts key opens its own files, the roots key every computer */}
         <HomeHead
-          title={rootId}
+          title={label}
           settingsHref={`/roots/${enc}/settings`}
           artifactsHref={`/roots/${enc}/artifacts`}
           unseen={unseenArts}
@@ -668,7 +670,7 @@ function RootHome({ rootId }: { rootId: string }) {
           onRefresh={refresh}
         />
         <HomeBand
-          name={rootId}
+          name={label}
           working={runningCount}
           walk={branchWorking}
           only={onlyWorking}
@@ -764,7 +766,7 @@ function RootHome({ rootId }: { rootId: string }) {
             type="button"
             className="oz-roots-hit"
             disabled={!reachable || busy}
-            aria-label={reachable ? `main · ${rootId} — tap to open` : `main · ${rootId} — offline`}
+            aria-label={reachable ? `main · ${label} — tap to open` : `main · ${label} — offline`}
             onClick={openRemoteMain}
             style={!reachable ? { cursor: 'default' } : undefined}
           >
@@ -777,11 +779,11 @@ function RootHome({ rootId }: { rootId: string }) {
                 >
                   {reachable ? '●' : '○'}
                 </span>
-                main · {rootId}
+                main · {label}
               </span>
               <span className="ln">
                 {reachable
-                  ? sessView?.main?.preview || `talk to ${rootId}`
+                  ? sessView?.main?.preview || `talk to ${label}`
                   : seenMs
                     ? `last seen ${
                         Date.now() - seenMs < 6 * 3600_000 ? ago(seenMs) : fmtListTime(seenMs)

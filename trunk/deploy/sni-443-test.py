@@ -445,6 +445,77 @@ check("reload (in process): the owner moved to a port nobody listens on", router
 who, exact, first = ice_through(port2, ice_binding(b"OWNEDdown"))
 check(f"ask: the owner is down (refused) → the ice line at once ({first * 1000:.0f} ms)", who == "ice" and exact and first < 0.5, f"{who} {first}")
 
+# 10b. two owners (12-13: ap and ljoolq, two separate v1 trunks behind one :443): asked at once,
+# the first in file order that answers 200 wins; nobody → the ice line
+asks2 = []
+
+
+def owner_stub2(s):
+    """the second trunk's stand-in: TWO… or OWNED… → 200 (OWNED: both claim it), SLOW2… → 200 after 1 s, else 404"""
+    while True:
+        c, _ = s.accept()
+
+        def one(c=c):
+            c.settimeout(5)
+            try:
+                req = b""
+                while b"\r\n\r\n" not in req:
+                    d = c.recv(4096)
+                    if not d:
+                        return
+                    req += d
+                asks2.append(req.decode())
+                u = re.search(r"[?&]u=([^ &]*)", req.split(b"\r\n", 1)[0].decode())
+                u = u.group(1) if u else ""
+                if u.startswith("SLOW2"):
+                    time.sleep(1)
+                code = "200 OK" if u.startswith(("TWO", "OWNED", "SLOW2")) else "404 Not Found"
+                c.sendall(f"HTTP/1.1 {code}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".encode())
+            except OSError:
+                pass
+            finally:
+                c.close()
+        threading.Thread(target=one, daemon=True).start()
+
+
+owner2, ice2 = listener(), listener()
+threading.Thread(target=owner_stub2, args=(owner2,), daemon=True).start()
+threading.Thread(target=echo, args=("ice2", ice2), daemon=True).start()
+write_conf2()  # the first owner back on its live port (10 ended with it down)
+with open(conf2, "a") as f:
+    f.write(f"ice_owner http://127.0.0.1:{owner2.getsockname()[1]}/t/ice/owner  127.0.0.1:{ice2.getsockname()[1]}  200ms\n")
+check("two owners: the config with a second ice_owner reloads", router2.reload() and len(router2.cfg["ice_owners"]) == 2)
+
+
+def ice_through3(p, framed):
+    """ice_through, telling ice / ice1 / ice2 apart"""
+    before = len(got.get("ice2", []))
+    who, exact, first = ice_through(p, framed)
+    if len(got.get("ice2", [])) > before:
+        who = "ice2" if who == [] else [who, "ice2"]
+    return who, exact, first
+
+
+sni.STATS.take()
+n1, n2 = len(asks), len(asks2)
+who, exact, _ = ice_through3(port2, ice_binding(b"TWOuf1"))
+check("two owners: a ufrag only the second trunk owns → its backend, byte-exact", who == "ice2" and exact, f"{who} {exact}")
+check("two owners: both were asked", len(asks) == n1 + 1 and len(asks2) == n2 + 1, (len(asks) - n1, len(asks2) - n2))
+who, exact, _ = ice_through3(port2, ice_binding(b"OWNEDuf2"))
+check("two owners: a ufrag the first trunk owns → the first backend", who == "ice1" and exact, f"{who} {exact}")
+who, exact, _ = ice_through3(port2, ice_binding(b"nobodys2"))
+check("two owners: nobody owns it → the ice line", who == "ice" and exact, f"{who} {exact}")
+who, exact, first = ice_through3(port2, ice_binding(b"SLOWuf"))
+check(f"two owners: asked at once — the first trunk late, the second says 404 → the ice line within one budget "
+      f"({first * 1000:.0f} ms)", who == "ice" and exact and 0.15 < first < 0.7, f"{who} {exact} {first:.3f}")
+who, exact, first = ice_through3(port2, ice_binding(b"SLOW2uf"))
+check(f"two owners: the second trunk late (past its budget) → the ice line, never waits twice ({first * 1000:.0f} ms)",
+      who == "ice" and exact and first < 0.7, f"{who} {exact} {first:.3f}")
+st = sni.STATS.take()
+check("two owners: counted — conns ice_owner 2", st["conns"].get("ice_owner") == 2, st)
+write_conf2()
+check("two owners: back to one ice_owner", router2.reload() and len(router2.cfg["ice_owners"]) == 1)
+
 # 11. reload in process: a bad config, or changed listen lines, leave the config in force
 write_conf2()
 with open(conf2, "a") as f:
@@ -675,8 +746,10 @@ for bad, why in (
         ("ice 127.0.0.1:1\nice_owner http://h:1/x 127.0.0.1:2 5ms\ndefault 127.0.0.1:3\n", "2: ice_owner: budget '5ms'"),
         ("ice 127.0.0.1:1\nice_owner http://h:1/x 127.0.0.1:2 2000ms\ndefault 127.0.0.1:3\n", "2: ice_owner: budget '2000ms'"),
         ("ice 127.0.0.1:1\nice_owner http://h:1/x 127.0.0.1:2 200\ndefault 127.0.0.1:3\n", "2: ice_owner: budget '200'"),
-        ("ice 127.0.0.1:1\nice_owner http://h:1/x 127.0.0.1:2\nice_owner http://h:1/x 127.0.0.1:2\ndefault 127.0.0.1:3\n",
-         "3: a second 'ice_owner' line"),
+        ("ice 127.0.0.1:1\nice_owner http://h:1/x 127.0.0.1:2\nice_owner http://h:1/x 127.0.0.1:3\ndefault 127.0.0.1:3\n",
+         "3: a second 'ice_owner http://h:1/x' line"),
+        ("ice 127.0.0.1:1\nice_owner http://h:1/x 127.0.0.1:2\nice_owner http://h:2/x 127.0.0.1:2\ndefault 127.0.0.1:3\n",
+         "3: a second ice_owner backend 127.0.0.1:2"),
         ("default 127.0.0.1:3\nroutes a.org 127.0.0.1:1\n", "2: cannot read")):
     p = os.path.join(TMP, "bad2.conf")
     with open(p, "w") as f:
@@ -690,15 +763,22 @@ p = os.path.join(TMP, "good2.conf")
 with open(p, "w") as f:
     f.write(good)
 g = sni.load(p)
-check("parser: a full v2 config reads (IPv6 backend, wildcard, ice_owner 50ms)", g["ice_owner"]["budget"] == 0.05 and
-      g["routes"][0] == ("a.example.org", ("::1", 4443), True) and g["ice_owner"]["backend"] == ("10.99.0.2", 4479))
+check("parser: a full v2 config reads (IPv6 backend, wildcard, ice_owner 50ms)", g["ice_owners"][0]["budget"] == 0.05 and
+      g["routes"][0] == ("a.example.org", ("::1", 4443), True) and g["ice_owners"][0]["backend"] == ("10.99.0.2", 4479))
+p = os.path.join(TMP, "good3.conf")
+with open(p, "w") as f:
+    f.write(good + "ice_owner http://10.99.0.3:8080/t/ice/owner 10.99.0.3:4479\n")
+g = sni.load(p)
+check("parser: two ice_owner lines (two v1 trunks, e.g. ap and ljoolq) read in file order",
+      [o["backend"] for o in g["ice_owners"]] == [("10.99.0.2", 4479), ("10.99.0.3", 4479)] and g["ice_owners"][1]["budget"] == 0.2,
+      g["ice_owners"])
 kit = subprocess.run(["bash", os.path.join(HERE, "vps-443", "make-conf.sh"), "ap.example.org", "192.0.2.10"],
                      capture_output=True, text=True)
 p = os.path.join(TMP, "kit.conf")
 with open(p, "w") as f:
     f.write(kit.stdout)
 k = sni.load(p)
-check("parser: the kit's render (make-conf.sh) reads, no ice_owner", kit.returncode == 0 and k["ice_owner"] is None and
+check("parser: the kit's render (make-conf.sh) reads, no ice_owner", kit.returncode == 0 and k["ice_owners"] == [] and
       k["routes"] == [("ap.example.org", ("127.0.0.1", 4443), True)])
 r = subprocess.run([sys.executable, os.path.join(HERE, "sni-443.py"), "-c", p, "--check"], capture_output=True, text=True)
 r2 = subprocess.run([sys.executable, os.path.join(HERE, "sni-443.py"), "-c", os.path.join(TMP, "bad2.conf"), "--check"],
@@ -855,8 +935,8 @@ for label, text in confs:
         sp = importlib.util.spec_from_file_location(f"old_{rev}", src)
         om = importlib.util.module_from_spec(sp)
         sp.loader.exec_module(om)
-        same &= om.load(p) == {k: v for k, v in new_cfg.items() if k != "ice_owner"}
-    check(f"replay [{label}]: it reads the same as in both old copies (and has no ice_owner)", same and new_cfg["ice_owner"] is None)
+        same &= om.load(p) == {k: v for k, v in new_cfg.items() if k != "ice_owners"}
+    check(f"replay [{label}]: it reads the same as in both old copies (and has no ice_owner)", same and new_cfg["ice_owners"] == [])
     routers = {"new": replay_router(os.path.join(HERE, "sni-443.py"), text)}
     routers.update({rev: replay_router(src, text) for rev, src in olds.items()})
     try:

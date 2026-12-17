@@ -19,4 +19,4 @@ C=$(git -C "$REPO" rev-parse --verify "${1:-HEAD}^{commit}")
 ID=$(git -C "$REPO" -c core.quotePath=true ls-tree -r "$C" -- $PATHS | sha256sum | cut -c1-12)
 if [ $ENV = 0 ]; then echo "$ID"; exit 0; fi
 printf 'YGG_BUILD_ID=%s\nYGG_BUILD_COMMIT=%s\nYGG_BUILD_EPOCH=%s\nYGG_BUILD_DESCRIBE=%s\n' "$ID" "$C" \
-  "$(git -C "$REPO" log -1 --format=%ct "$C")" "$(git -C "$REPO" describe --tags --always "$C")"
+  "$(git -C "$REPO" log -1 --format=%ct "$C")" "$(git -C "$REPO" describe --tags --match 'v[0-9]*' --always "$C")"

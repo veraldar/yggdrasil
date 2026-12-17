@@ -54,6 +54,16 @@ const isV1 = (hint: unknown): hint is { why: string; reauth: 'refresh' | 'login'
   typeof (hint as { why?: unknown }).why === 'string' &&
   ((hint as { reauth?: unknown }).reauth === 'refresh' || (hint as { reauth?: unknown }).reauth === 'login');
 
+/** this page came through a v1 trunk's door (lib/gate.ts TRUNK_MODE_COOKIE): its refresh is the trunk's
+ *  /t/auth/refresh and its way back is /login — the v0.9 /api/pair/refresh does not exist there */
+const trunkPage = () => {
+  try {
+    return /(?:^|;\s*)bifrost_mode=trunk(?:;|$)/.test(document.cookie);
+  } catch {
+    return false;
+  }
+};
+
 export function DeviceAuth() {
   useEffect(() => {
     const orig = window.fetch.bind(window);
@@ -72,7 +82,7 @@ export function DeviceAuth() {
         .clone()
         .json()
         .catch(() => null);
-      if (isV1(hint)) {
+      if (isV1(hint) || (trunkPage() && hint?.reauth)) {
         if (hint.reauth === 'refresh' && (await refreshOnce(orig, '/t/auth/refresh'))) return orig(input, init);
         location.assign('/login');
         return res;

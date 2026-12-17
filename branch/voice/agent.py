@@ -1199,6 +1199,14 @@ async def entrypoint(ctx: JobContext) -> None:
     def _holding() -> bool:
         return hold["at"] > 0 and time.monotonic() - hold["at"] < 300.0
 
+    # what is still in recognition: the speech segments the VAD closed (user_state speaking → not)
+    # and the STT finals that came back for them — the batch STT recognizes each closed segment in
+    # order, one final per segment with words. Nothing open and every segment answered: the words
+    # are all in, and a commit need not wait for a final that will never come (simulator
+    # voice-tail 12-15: a hold ≥ ~1.4 s past the last word waited the whole 8 s). A segment with no
+    # words leaves `ended` ahead: that commit waits as before; each commit settles the count.
+    speech = {"speaking": False, "ended": 0, "finals": 0}
+
     async def _ptt_begin_rpc(data) -> str:
         presence.touch()
         hold["at"] = time.monotonic()
@@ -1229,16 +1237,19 @@ async def entrypoint(ctx: JobContext) -> None:
         # the job while the handoff is still running)
         nonlocal commit_in_flight
         commit_in_flight = True
+        # words still in recognition (a segment open, or closed without its final yet): wait for
+        # them. transcript_timeout must cover the Mac Studio batch STT POST after the flush: the
+        # final landed ~4-5s after commit start (live 2026-09-29 room 'bug') — at 3.0 the commit
+        # gave up EMPTY, the late final hit the closed session and was skipped. All in: no wait.
+        settled = not speech["speaking"] and speech["finals"] >= speech["ended"]
         session.input.set_audio_enabled(False)
         try:
-            # transcript_timeout must cover the Mac Studio batch STT POST after
-            # the flush: the final landed ~4-5s after commit start (live
-            # 2026-09-29 room 'bug') — at 3.0 the commit gave up EMPTY, the
-            # late final hit the closed session and was skipped
-            await session.commit_user_turn(transcript_timeout=8.0, stt_flush_duration=1.5)
+            await session.commit_user_turn(transcript_timeout=0.25 if settled else 8.0, stt_flush_duration=1.5)
         finally:
             session.input.set_audio_enabled(True)
             commit_in_flight = False
+            # what the commit took is done; a final landing after it never counts for a later segment
+            speech["finals"] = speech["ended"]
 
     async def _commit_turn_rpc(data) -> str:
         nonlocal turn_text
@@ -1548,6 +1559,9 @@ async def entrypoint(ctx: JobContext) -> None:
 
     @session.on("user_state_changed")
     def _on_user_state(ev) -> None:
+        if speech["speaking"] and ev.new_state != "speaking":
+            speech["ended"] += 1
+        speech["speaking"] = ev.new_state == "speaking"
         mode_state["user_speaking"] = ev.new_state == "speaking" and not (
             bool(mode_state.get("speaking")) or time.monotonic() - deck["stopped"] < ECHO_TAIL_S
         )  # the phone's own voice is never the owner's open turn
@@ -1573,6 +1587,7 @@ async def entrypoint(ctx: JobContext) -> None:
     def _on_transcript(ev) -> None:
         if not ev.is_final:
             return
+        speech["finals"] = min(speech["finals"] + 1, speech["ended"])
         speaking = bool(mode_state.get("speaking"))
         over_reply = speaking or deck["seg_over"]
         heard = ev.transcript

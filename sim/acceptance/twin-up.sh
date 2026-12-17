@@ -131,7 +131,7 @@ if [ "${TWIN_VOICE_AGENT:-0}" = 1 ]; then
   # AGENT_LOAD=off: the worker's availability must not follow this machine's cpu load
   systemd-run --user --unit acc-$RUN-agent --collect -q --working-directory="$ROOT/branch/voice" \
     -E HF_HUB_OFFLINE=1 -E TRANSFORMERS_OFFLINE=1 -E LIVEKIT_URL="ws://127.0.0.1:$LK_PORT" \
-    -E LIVEKIT_API_KEY=devkey -E LIVEKIT_API_SECRET=secret -E OPENCODE_URL="$BR" \
+    -E LIVEKIT_API_KEY=devkey -E LIVEKIT_API_SECRET=secret -E OPENCODE_URL="$BR" -E YGG_DOOR_TOKEN_FILE="$T/door-token" \
     ${TWIN_SPEACHES_URL:+-E SPEACHES_URL="$TWIN_SPEACHES_URL"} -E AGENT_HTTP_PORT=$AG_PORT -E AGENT_TTS=off \
     -E APP_URL="http://127.0.0.1:8250" -E AGENT_LOAD_THRESHOLD=inf -E AGENT_LOAD=off \
     -p StandardOutput=append:"$T/agent.log" -p StandardError=append:"$T/agent.log" \
@@ -147,7 +147,7 @@ NODE=$(command -v node)
 if [ "$AUTH" = tailnet ]; then
 systemd-run --user --unit acc-$RUN-app --collect -q --working-directory="$ROOT/branch" \
   -E NODE_ENV=production -E PORT=8250 -E HOST=127.0.0.1 -E BIFROST_AUTH=tailnet \
-  -E OPENCODE_URL="$BR" -E ARTIFACTS_DIR="$ART" -E BIFROST_MAIN_TITLE='[MAIN]' \
+  -E OPENCODE_URL="$BR" -E YGG_DOOR_TOKEN_FILE="$T/door-token" -E ARTIFACTS_DIR="$ART" -E BIFROST_MAIN_TITLE='[MAIN]' \
   "${LK_ENV[@]}" \
   -p StandardOutput=append:"$T/app.log" -p StandardError=append:"$T/app.log" \
   "$NODE" node_modules/next/dist/bin/next start -p 8250 -H 127.0.0.1 >/dev/null
@@ -161,7 +161,7 @@ else
     -E NODE_ENV=production -E PORT=8250 -E HOST=127.0.0.1 -E BIFROST_AUTH=trunk -E BIFROST_TRUST_PROXY=1 \
     -E BIFROST_TRUNK_STATE="$T/trunk/trunk-state.json" -E BIFROST_TRUNK_URL="http://127.0.0.1:$FRONT" \
     -E BIFROST_OBS_DIR="$T/obs" \
-    -E OPENCODE_URL="$BR" -E ARTIFACTS_DIR="$ART" -E BIFROST_MAIN_TITLE='[MAIN]' \
+    -E OPENCODE_URL="$BR" -E YGG_DOOR_TOKEN_FILE="$T/door-token" -E ARTIFACTS_DIR="$ART" -E BIFROST_MAIN_TITLE='[MAIN]' \
     "${LK_ENV[@]}" \
     -p StandardOutput=append:"$T/app.log" -p StandardError=append:"$T/app.log" \
     "$NODE" server.mjs >/dev/null

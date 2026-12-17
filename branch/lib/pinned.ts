@@ -322,7 +322,9 @@ let snap: PinSnap = OFF;
 
 /** a pairing or refresh answer: when its access token is due for renewal, for every page */
 function noteToken(body: unknown): number {
-  const s = (body as { expiresIn?: unknown } | null)?.expiresIn;
+  // v0.9's refresh says expiresIn (seconds left); a v1 trunk's /t/auth/refresh says exp (unix seconds)
+  const o = body as { expiresIn?: unknown; exp?: unknown } | null;
+  const s = typeof o?.expiresIn === 'number' ? o.expiresIn : typeof o?.exp === 'number' ? o.exp - Date.now() / 1000 : NaN;
   if (typeof s !== 'number' || !(s > 0)) return 0;
   const life = s * 1000;
   const at = Date.now() + life - Math.min(RENEW_LEAD_MS, life / 5);
@@ -342,10 +344,12 @@ let renewTimer: ReturnType<typeof setTimeout> | undefined;
 function renew(): Promise<void> {
   renewing ??= (async () => {
     try {
-      const r = await origFetch!('/api/pair/refresh', { method: 'POST' });
+      // a v1 trunk's door has no /api/pair/refresh (404 on every page load): its refresh is /t/auth/refresh
+      const r = await origFetch!(trunkPage() ? '/t/auth/refresh' : '/api/pair/refresh', { method: 'POST' });
       const b = r.ok ? await r.json().catch(() => null) : null;
       const at = noteToken(b);
-      if (typeof b?.accessToken === 'string' && at) link?.auth(b.accessToken, at);
+      const t = b?.accessToken ?? b?.access_token;
+      if (typeof t === 'string' && at) link?.auth(t, at);
       else renewAfter = Date.now() + RENEW_RETRY_MS;
     } catch {
       renewAfter = Date.now() + RENEW_RETRY_MS;

@@ -3,7 +3,10 @@
 # container `trunk-ljoolq`, with the v1 trunk installed inside the way a user installs it. Run at HOME, from a
 # clean worktree at <sha>: the gate check runs here, then the steps run on the target as root.
 #
-#   ljoolq-provision.sh [--target T] up <sha> [options]   provision (idempotent: a re-run changes nothing)
+#   ljoolq-provision.sh [--target T] [--ct NAME --ip IP --name HOST] up <sha> [options]
+#                                                         provision (idempotent: a re-run changes nothing);
+#                           the instance defaults to trunk-ljoolq 10.99.0.2 ljoolq.veraldar.org (ap: trunk-ap1
+#                           10.99.0.3 ap.veraldar.org — same pool, bridge, profile)
 #   ljoolq-provision.sh [--target T] snapshot <sha> NAME  incus snapshot of trunk-ljoolq
 #   ljoolq-provision.sh [--target T] restore <sha> NAME   trunk-ljoolq back to that snapshot
 #   ljoolq-provision.sh [--target T] status               what is there (reads only, no gate)
@@ -41,14 +44,20 @@
 set -euo pipefail
 HERE=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 TREE=$(cd "$HERE/../.." && pwd)
-NAME=ljoolq.veraldar.org
-CT=trunk-ljoolq
+# The trunk instance (12-13: ap.veraldar.org becomes its own v1 trunk beside ljoolq — same program, separate
+# users and roots): --ct / --ip / --name pick it; the defaults are ljoolq's. Pool, bridge, profile and the
+# firewall are shared by every instance on the VPS. The names reach the target as TRUNK_CT / TRUNK_CT_IP /
+# TRUNK_NAME.
+NAME=${TRUNK_NAME:-ljoolq.veraldar.org}
+CT=${TRUNK_CT:-trunk-ljoolq}
 PROFILE=trunk-ljoolq
 POOL=ljoolq
 POOL_SIZE=6GiB
 BR=ljoolqbr0
 BR_ADDR=10.99.0.1/24
-CT_IP=10.99.0.2
+CT_IP=${TRUNK_CT_IP:-10.99.0.2}
+case $CT in trunk-[a-z0-9]*) ;; *) echo "xx  ljoolq-provision: container name '$CT' must start with trunk-" >&2; exit 64 ;; esac
+case $CT_IP in 10.99.0.[2-9]|10.99.0.[1-9][0-9]) ;; *) echo "xx  ljoolq-provision: '$CT_IP' is not on $BR_ADDR (10.99.0.2–99)" >&2; exit 64 ;; esac
 MEM=384MiB
 CPU=50ms/100ms  # a HARD cap: half a CPU (a bare "50%" is only a soft weight in Incus)
 DISK=2GiB
@@ -290,10 +299,21 @@ if [ "${1:-}" = --on-target ]; then shift; on_target "$@"; exit $?; fi
 
 # ════════════════════════════════════════════════════════════════════ at home
 TARGET=ssh:veraldar
+while :; do  # before the command, in any order: --target T, and the instance --ct NAME --ip IP --name HOST
+  case ${1:-} in
+    --target) TARGET=${2:?--target ssh:HOST|docker:NAME}; shift 2 ;;
+    --ct) CT=${2:?--ct NAME}; shift 2 ;;
+    --ip) CT_IP=${2:?--ip IP}; shift 2 ;;
+    --name) NAME=${2:?--name HOST}; shift 2 ;;
+    *) break ;;
+  esac
+done
+export TRUNK_CT=$CT TRUNK_CT_IP=$CT_IP TRUNK_NAME=$NAME
+case $CT in trunk-[a-z0-9]*) ;; *) die "container name '$CT' must start with trunk-" ;; esac
+case $CT_IP in 10.99.0.[2-9]|10.99.0.[1-9][0-9]) ;; *) die "'$CT_IP' is not on $BR_ADDR (10.99.0.2–99)" ;; esac
 INSTALLER=$TREE/trunk/install/trunk.sh
 INSTALLER_ARGS="--name $NAME --rp-id ${NAME#*.} --behind-proxy --bind $CT_IP --trusted-proxy ${BR_ADDR%/*}/32 --self-signed --no-firewall --no-auto-updates -y"
 PUSH=() IMAGE=images:debian/13 CHECK_URL="http://$CT_IP:8080/t/state" CHECK_CODES=200 CHECK_RESOLVE='' CHECK_INSIDE=0 CHECK_PROXY=0
-[ "${1:-}" = --target ] && { TARGET=${2:?--target ssh:HOST|docker:NAME}; shift 2; }
 CMD=${1:-}; shift || true
 case $CMD in
   status) SHA='' ;;
@@ -366,6 +386,6 @@ case $CMD in
 esac
 REMOTE_ARGS=${REMOTE_ARGS//\\\$d/\$d}
 say "$CMD on $TARGET"
-SCRIPT="set -e; d=\$(mktemp -d /root/ljoolq-provision.XXXXXX); trap 'rm -rf \"\$d\"' EXIT; tar -xf - -C \"\$d\"; INSTALLER_NAME=$(q "$INSTALLER_NAME") bash \"\$d/ljoolq-provision.sh\" --on-target $REMOTE_ARGS"
+SCRIPT="set -e; d=\$(mktemp -d /root/ljoolq-provision.XXXXXX); trap 'rm -rf \"\$d\"' EXIT; tar -xf - -C \"\$d\"; INSTALLER_NAME=$(q "$INSTALLER_NAME") TRUNK_CT=$(q "$CT") TRUNK_CT_IP=$(q "$CT_IP") TRUNK_NAME=$(q "$NAME") bash \"\$d/ljoolq-provision.sh\" --on-target $REMOTE_ARGS"
 [ "${LJOOLQ_SHOW:-0}" = 1 ] && { printf 'would run on %s as root: %s\n' "$TARGET" "$SCRIPT"; exit 0; }
 tar -C "$PAY" -cf - . | run_on_target "$SCRIPT"

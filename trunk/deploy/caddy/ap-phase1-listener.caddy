@@ -1,0 +1,19 @@
+# >>> trunk-v1 ap phase 1 listener (trunk/deploy/caddy/ap-phase1-listener.caddy · owner 12-13) — added by caddy-merge.py ap-phase1; removing this block undoes it
+# :8444 is ap.veraldar.org's own listener: sni-443 hands the name over WITH a PROXY v1 line (`route ap.veraldar.org
+# 127.0.0.1:8444 proxy`), so Caddy — and the trunk behind it, through X-Forwarded-For — sees each phone's own
+# address (G4.5's finding: through the router's `default` every client is the loopback, which would make ap's
+# per-address limits and region binding see one client). Bound to loopback; the line is required.
+{
+	servers 127.0.0.1:8444 {
+		listener_wrappers {
+			proxy_protocol {
+				# every connection must start with the line: the listener is bound to loopback (only the
+				# router reaches it), and a connection without the line is refused, never served as-is
+				timeout 5s
+				fallback_policy require
+			}
+			tls
+		}
+	}
+}
+# <<< trunk-v1 ap phase 1 listener

@@ -65,7 +65,7 @@ pub(crate) const PROBE: u8 = 17;
 /// how often the test request goes (± PROBE_JITTER), and how long it may take
 const PROBE_EVERY_DEFAULT: u64 = 300;
 const PROBE_JITTER: u64 = 30;
-const PROBE_WAIT: Duration = Duration::from_secs(10);
+pub(crate) const PROBE_WAIT: Duration = Duration::from_secs(10);
 const PING_EVERY: Duration = Duration::from_secs(15);
 const SILENT: Duration = Duration::from_secs(45);
 
@@ -1001,12 +1001,12 @@ async fn probe_once(addr: &str, host: &str, pin: &str) -> Result<(), &'static st
 }
 
 /// The test request's period: 5 minutes (BIFROST_PROBE_EVERY_S for the sims).
-fn probe_every() -> Duration {
+pub(crate) fn probe_every() -> Duration {
     let s = std::env::var("BIFROST_PROBE_EVERY_S").ok().and_then(|v| v.parse::<u64>().ok()).filter(|s| *s >= 1);
     Duration::from_secs(s.unwrap_or(PROBE_EVERY_DEFAULT))
 }
 
-fn jittered(every: Duration) -> Duration {
+pub(crate) fn jittered(every: Duration) -> Duration {
     let jitter = PROBE_JITTER.min(every.as_secs() / 10);
     let mut b = [0u8; 2];
     OsRng.fill_bytes(&mut b);
@@ -1745,7 +1745,7 @@ async fn serve_stream_via(
                 // so nothing of the refused address reaches it or the client. /pair asks the box
                 // again from inside the site (the refresh cookie rides) and loads the address again.
                 if !is_navigation(&req) {
-                    let body = serde_json::json!({ "error": "device token required", "why": d.why(), "reauth": d.reauth() }).to_string();
+                    let body = crate::tokens::deny_body(d.why(), d.reauth());
                     return reply(&rec, http_response(401, "Unauthorized", "application/json", &body));
                 }
                 req.path = PAIR_IN_PLACE.to_string();
@@ -1765,7 +1765,7 @@ async fn serve_stream_via(
                 Ok(g) => Some((g, cfg.tokens.kill_epoch())),
                 Err(d) => {
                     count_deny(d, "bridge", rec.route, cfg.tokens.device_of(&raw).as_deref(), &region_of(ip));
-                    let body = serde_json::json!({ "error": "device token required", "why": d.why(), "reauth": d.reauth() }).to_string();
+                    let body = crate::tokens::deny_body(d.why(), d.reauth());
                     return reply(&rec, http_response(401, "Unauthorized", "application/json", &body));
                 }
             }

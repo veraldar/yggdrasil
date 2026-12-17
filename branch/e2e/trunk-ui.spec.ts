@@ -106,29 +106,31 @@ test('C8: computers waiting to join come from the trunk; Add opens the trunk’s
   await expect(page).toHaveURL(/\/auth\/root\?e=enr_e2eA$/);
 });
 
-test('C7: hold-to-remove revokes the root on the trunk (DELETE /t/roots/<trunk id>, by name)', async ({ page }) => {
+test('C7: hold-to-remove revokes the root on the trunk (DELETE /t/roots/<trunk id>, by id — never by name)', async ({ page }) => {
   test.skip(!TRUNK, 'behind a v1 trunk only');
-  // the tree with a second computer (the twin has one root): /api/roots answered as the brain would
+  // the tree with a second computer (the twin has one root): /api/roots answered as the brain would.
+  // Its trunk id is its row id; another root shares its name (thor-2 is named "thor") and is listed first.
   await page.route('**/api/roots', async (r) => {
     const real = await (await r.fetch()).json();
     await r.fulfill({
-      json: { ...real, roots: [{ id: 'lab', name: 'lab', reachable: true, os: 'linux', running: 0 }] },
+      json: { ...real, roots: [{ id: 'rt_lab01', name: 'lab', reachable: true, os: 'linux', running: 0 }] },
     });
   });
   await page.route('**/t/me/roots', (r) =>
     r.fulfill({
       json: [
         { id: 'rt_home', name: 'home', online: true, has_app: true, has_voice: true, dtls_fp: '', door: true },
+        { id: 'rt_lab00', name: 'lab', online: true, has_app: false, has_voice: false, dtls_fp: '', door: false },
         { id: 'rt_lab01', name: 'lab', online: true, has_app: false, has_voice: false, dtls_fp: '', door: false },
       ],
     })
   );
   await gotoHome(page); // (`/` forwards a walked device to the roots list)
   await openSheet(page);
-  const lab = page.locator('[data-testid="root-row"][data-root="lab"]');
+  const lab = page.locator('[data-testid="root-row"][data-root="rt_lab01"]');
   await expect(lab).toBeVisible({ timeout: 15_000 });
   await hold(page, lab);
-  await expect(page.getByTestId('root-confirm')).toContainText('Remove lab?');
+  await expect(page.getByTestId('root-confirm')).toContainText('Remove');
   const del = page.waitForResponse((r) => r.request().method() === 'DELETE');
   await page.getByTestId('root-remove').tap();
   const d = await del;

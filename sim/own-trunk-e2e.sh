@@ -24,8 +24,12 @@
 #     ot-home-s  .21  a root of trunk-sni: `curl … | bash`; then a phone's direct channel (/offer + ICE over TCP to
 #                     :443, answered by the root) after the install, a trunk.sh re-run and a trunk update
 #
-#   sim/own-trunk-e2e.sh                 every stage (a,b,c,s,j,u); exit 0 = all PASS
-#   OT_STAGES=a,b,c,s,j,u (subset) · OT_KEEP=1 leaves containers up · OT_STATE=DIR keeps state + logs
+#     ot-vps-m   .14  trunk-m.tree.test   a fresh trunk that becomes a v0.9 hub's v1 trunk: claim, trunk-ctl import-v0
+#     ot-home-m  .22  a root joined the v0.9 way (join.sh's state, its dialer running): root.sh --major moves it
+#                     by rebind — same id + WireGuard address, NO approval (spec §11 step 7)
+#
+#   sim/own-trunk-e2e.sh                 every stage (a,b,c,s,m,j,u); exit 0 = all PASS
+#   OT_STAGES=a,b,c,s,m,j,u (subset) · OT_KEEP=1 leaves containers up · OT_STATE=DIR keeps state + logs
 #   OT_VERSION (1.0.0-alpha.1) · OT_REUSE_BUILD=1 re-stages last release build (--no-build)
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -33,13 +37,13 @@ HERE=$ROOT/sim/own-trunk
 TMP_BASE=${TMPDIR:-$HOME/.cache/trunk-v1/tmp/install}
 mkdir -p "$TMP_BASE"
 STATE=${OT_STATE:-$(mktemp -d "$TMP_BASE/own-trunk.XXXXXX")}
-STAGES=,${OT_STAGES:-a,b,c,s,j,u},
+STAGES=,${OT_STAGES:-a,b,c,s,m,j,u},
 mkdir -p "$STATE"/{files,sim,log} && chmod 755 "$STATE" "$STATE/sim"
 RESULTS=$STATE/results.tsv; : >"$RESULTS"
 NET=ot-net SUBNET=${OT_SUBNET:-172.31.250.0/24}; P=${SUBNET%.*}
-IP_FILES=$P.5 IP_PEBBLE=$P.6 IP_A=$P.10 IP_B=$P.11 IP_C=$P.12 IP_S=$P.13 IP_HOME=$P.20 IP_HOME_S=$P.21
-A=trunk.tree.test B=trunk-le.tree.test C=trunk-px.tree.test S=trunk-sni.tree.test WWW=www.tree.test
-ALL=(ot-files ot-pebble ot-vps-a ot-vps-b ot-vps-c ot-vps-s ot-home ot-home-s ot-buster)
+IP_FILES=$P.5 IP_PEBBLE=$P.6 IP_A=$P.10 IP_B=$P.11 IP_C=$P.12 IP_S=$P.13 IP_M=$P.14 IP_HOME=$P.20 IP_HOME_S=$P.21 IP_HOME_M=$P.22
+A=trunk.tree.test B=trunk-le.tree.test C=trunk-px.tree.test S=trunk-sni.tree.test M=trunk-m.tree.test WWW=www.tree.test
+ALL=(ot-files ot-pebble ot-vps-a ot-vps-b ot-vps-c ot-vps-s ot-vps-m ot-home ot-home-s ot-home-m ot-buster)
 VER=${OT_VERSION:-1.0.0-alpha.1}
 DIST=$STATE/dist/$VER
 KEY=$STATE/test-key/release_ed25519
@@ -254,8 +258,13 @@ if stage a; then
       printf '%s' '$M6_INFO' | grep -q '\"state\":\"begun\"' && printf '%s' '$M6_INFO' | grep -q '\"via\":\"console\"' && [ '$M6_PAGE' = 200 ]"
   M6_COUNT=$(grep -c 'valid 10 minutes' "$STATE/log/a1-trunk.log" || true)
   M6_ENTER=$(grep -ci 'enter the code' "$DIST/trunk.sh" || true)
-  M6_ENTER2=$(grep -ci 'enter the code' "$ROOT/frontend/trunk/claim.html" || true)
+  # the claim page the trunk embeds (include_str! in trunk/src/v1/shell/mod.rs; frontend/trunk/ since 4b8f664c) —
+  # a missing file is a failure, never a silent pass or a silent empty count
+  M6_CLAIM_HTML=$ROOT/frontend/trunk/claim.html
+  M6_ENTER2=$( [ -f "$M6_CLAIM_HTML" ] && grep -ci 'enter the code' "$M6_CLAIM_HTML" || true)
+  [ -f "$M6_CLAIM_HTML" ] || M6_ENTER2="missing:$M6_CLAIM_HTML"
   M6_ONE=$(vps ot-vps-a 'trunk-ctl claim-link' 2>/dev/null | wc -l)
+  echo "a1n: enter-the-code trunk.sh=$M6_ENTER claim.html=$M6_ENTER2 · 'valid 10 minutes' x$M6_COUNT · claim-link lines $M6_ONE" >>"$STATE/log/checks.log"
   check a1n "M6.3 'enter the code' occurs 0 times in trunk.sh and claim.html; M6.4 'valid 10 minutes' exactly once in the closing block; M6.5 'trunk-ctl claim-link' prints exactly one line" \
     bash -c "[ '$M6_ENTER' = 0 ] && [ '$M6_ENTER2' = 0 ] && [ '$M6_COUNT' = 1 ] && [ '$M6_ONE' = 1 ]"
 
@@ -628,6 +637,8 @@ sys.exit(os.waitstatus_to_exitcode(st) if sent else 99)
 PY
     homesh "python3 /sim/pty-update.py '$V_OLD' '$FILES_URL/releases' '$TS' '$REALSTAMP'" >"$STATE/log/h3k-update.log" 2>&1; rc=$?
     T_AFTER=$(brain_turn); echo "h3k: rc=$rc after --update: $T_AFTER" >>"$STATE/log/checks.log"
+    { echo "h3k: brain.env key line: $(docker exec -u $HU ot-home grep -c '^YGG_UPSTREAM_API_KEY=' $DH/brain.env 2>&1)"   # a count, never the key
+      echo "h3k: processes after --update:"; docker exec ot-home ps -eo pid,ppid,stat,lstart,args | grep -E 'yggdrasil|bifrost-net|supervise' | grep -v grep; } >>"$STATE/log/checks.log" 2>&1
     check h3k "v1.1.1 keyless root --update to $VER (pty): asks only for Z AI key, writes brain.env (600, never printed), brain answers a turn" \
       bash -c "[ $rc = 0 ] && grep -qa 'Z AI API key (not shown):' '$STATE/log/h3k-update.log' && \
         ! grep -qa 'Model provider' '$STATE/log/h3k-update.log' && \
@@ -890,6 +901,115 @@ nginx -t && systemctl reload nginx" >"$STATE/log/s1-nginx.log" 2>&1
   fi
 fi
 
+# =========================================================================================== stage m
+# The switchover's root half (spec §11 step 7, 12-14): a root joined the v0.9 way to a hub whose address becomes a
+# v1 trunk. trunk-ctl import-v0 brings it in with its id, WireGuard key + address and old secret's hash; on the
+# root, root.sh --major rebinds (the new root key signs the old secret) — no enrollment, no approval — and
+# retires the v0.9 dialer + token refill. Nothing runs an approver in this stage.
+if stage m; then
+  say "stage m: a v0.9-joined root moves to the v1 trunk by rebind (import-v0 + root.sh --major), no approval"
+  new_vps ot-vps-m "$IP_M" "$M"; to_box ot-vps-m
+  docker cp "$DIST/trunk.sh" ot-vps-m:/root/trunk.sh >/dev/null
+  vps ot-vps-m "cd /root && $REL bash trunk.sh --name $M --rp-id ${M#*.} --self-signed -y" >"$STATE/log/m-trunk.log" 2>&1; rc=$?
+  PIN_M=$(pin_of "$STATE/log/m-trunk.log")
+  docker cp ot-vps-m:/etc/yggdrasil-trunk/cert.pem "$STATE/sim/trunk-m.pem" >/dev/null && chmod 644 "$STATE/sim/trunk-m.pem"
+  CLAIM_M=$(vps ot-vps-m 'trunk-ctl claim-code --json' | python3 -c 'import json,sys; print(json.load(sys.stdin)["code"])' 2>/dev/null || true)
+  outside "python3 /sim/v1-agent.py claim --url https://$M --code '$CLAIM_M' --cookies /sim/cookies-m.json --cacert /sim/trunk-m.pem" >"$STATE/log/m-claim.log" 2>&1; crc=$?
+  check m0t "trunk-m: trunk.sh exit 0 and claimed by the rig (the console's import needs an owner)" \
+    bash -c "[ $rc = 0 ] && [ $crc = 0 ] && [ -n '$PIN_M' ]"
+
+  # the v0.9 tree's identities: the hub (its WireGuard key, new root key, DTLS pin, shared peer token) and one joined
+  # root, `oldpi`, with the state join.sh leaves (root.json with hub + root_secret, root.conf HUB=, wg.key, brain.env)
+  K=$STATE/m-keys; mkdir -p "$K"
+  "$STATE/bin/bifrost-net" wg-key "$K/hub-wg.key" >/dev/null && "$STATE/bin/bifrost-net" root-key "$K/hub-root.key" >/dev/null &&
+    "$STATE/bin/bifrost-net" wg-key "$K/root-wg.key" >/dev/null
+  HUB_WG_PUB=$(cat "$K/hub-wg.key.pub") ROOT_WG_PUB=$(cat "$K/root-wg.key.pub")
+  HUB_ROOT_PUB=$("$STATE/bin/bifrost-net" root-key "$K/hub-root.key" | sed -n 's/^public_key = "\(.*\)"$/\1/p')
+  TOK_M=ygp-$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n') SECRET_M=$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')
+  python3 - "$K" "$M" "$TOK_M" "$SECRET_M" "$HUB_WG_PUB" "$ROOT_WG_PUB" <<'PY'
+import hashlib, json, os, sys
+k, host, tok, secret, hub_wg, root_wg = sys.argv[1:]
+json.dump({"version": 1, "wg": {"net": "10.77.0.0/24"}, "roots": [{"id": "oldpi", "name": "oldpi", "host": "old-pi", "os": "linux",
+           "wg_pub": root_wg, "wg_ip": "10.77.0.9", "secretHash": hashlib.sha256(secret.encode()).hexdigest(),
+           "share_model": False, "dev": "dev_v0phone", "joined_at": "2026-11-20T10:00:00Z"}]}, open(os.path.join(k, "roots.json"), "w"))
+json.dump({"hub": "https://" + host, "hub_name": "hubm", "joined_at": "2026-11-20T10:00:00Z", "name": "oldpi", "peer_token": tok,
+           "root_id": "oldpi", "root_secret": secret, "rootlink_url": "wss://%s/rootlink" % host,
+           "wg": {"hub_ip": "10.77.0.1", "ip": "10.77.0.9", "net": "10.77.0.0/24", "public_key": hub_wg}, "wg_pub": root_wg},
+          open(os.path.join(k, "root.json"), "w"), indent=1)
+PY
+  docker run -d --name ot-home-m --hostname old-pi --network "$NET" --ip "$IP_HOME_M" \
+    -v "$ROOT/root/mock:/mock:ro" -v "$STATE/sim:/sim" debian:12 sleep infinity >/dev/null
+  dx ot-home-m bash -c 'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+      curl ca-certificates openssh-client libopus0 python3 iproute2 procps >/dev/null && useradd -m -s /bin/bash '"$HU" >"$STATE/log/home-m-apt.log" 2>&1
+  docker cp "$STATE/sim/trunk-m.pem" ot-home-m:/usr/local/share/ca-certificates/trunk-m.crt >/dev/null
+  dx ot-home-m update-ca-certificates >/dev/null 2>&1
+  to_box ot-home-m
+  homem() { docker exec -u "$HU" ot-home-m bash -c "$*"; }
+  D=$HH/.local/share/yggdrasil-root
+  homem "mkdir -p $D/bin $D/data && chmod 700 $D"   # as the user: ~/.local and ~/.local/share are hers, as join.sh leaves them
+  for f in root.json; do docker cp "$K/$f" "ot-home-m:$D/$f" >/dev/null; done
+  docker cp "$K/root-wg.key" "ot-home-m:$D/wg.key" >/dev/null && docker cp "$K/root-wg.key.pub" "ot-home-m:$D/wg.key.pub" >/dev/null
+  dx ot-home-m chown -R "$HU:$HU" "$D"
+  homem "cd $D && chmod 600 root.json wg.key &&
+    printf '# yggdrasil-root — written by join.sh; re-runs read it\nHUB=https://$M\nNAME=oldpi\nBRAIN_PORT=4180\nPEER_PORT=4181\nPROJECT_DIR=$HH\nCACERT=\nSUPERVISOR=nohup\n' >root.conf &&
+    printf 'YGG_UPSTREAM_BASE_URL=http://127.0.0.1:18397\nYGG_UPSTREAM_STYLE=anthropic\nYGG_UPSTREAM_MODEL=mock\nYGG_UPSTREAM_API_KEY=mock\nYGG_MODELS=mock,mock-big\nYGG_LISTEN=127.0.0.1:4180\nYGG_ROOT_NAME=oldpi\nYGG_HOME_ROOT=hubm\nYGG_PEERS=hubm=http://127.0.0.1:4181/_root/hubm\nYGG_PEER_TOKEN=$TOK_M\n' >brain.env && chmod 600 brain.env &&
+    printf 'tok1\ntok2\n' >link-tokens && printf '# v0.9 dialer\n' >bin/root-dial.py && printf '#!/bin/sh\nexec sleep 1000\n' >bin/run-dialer &&
+    printf '#!/bin/sh\n# the v0.9 supervisor (join.sh): loops brain, dial, refill\nwhile :; do sleep 1000; done\n' >bin/supervise && chmod 755 bin/supervise bin/run-dialer &&
+    (setsid nohup sh $D/bin/supervise >/dev/null 2>&1 &) && mkdir -p ~/mock && cd ~/mock && (setsid nohup python3 /mock/mock_upstream.py 18397 >mock.log 2>&1 &)"
+  v0sum() { homem "sha256sum $D/root.json | cut -d' ' -f1"; }
+  V0SUP=$(homem "pgrep -o -f '$D/bin/supervise'")   # the v0.9 supervisor's pid (v1's own is the same path, later)
+  # alive = there and not a zombie (this container's pid 1 is `sleep infinity`: nothing reaps a killed orphan)
+  v0sup() { homem "s=\$(ps -o stat= -p $V0SUP 2>/dev/null); [ -n \"\$s\" ] && [ \"\${s#Z}\" = \"\$s\" ]"; }
+  export -f homem v0sum v0sup; export D V0SUP
+  SUM0=$(v0sum)
+  homem "curl -fsSL https://$M/install/root.sh -o ~/root.sh"
+  m_root() { homem "cd ~ && $HREL YGG_TRUNK_PIN='sha-256 $PIN_M' bash root.sh $*" </dev/null; }
+
+  m_root >"$STATE/log/m1-plain.log" 2>&1; rc=$?
+  check m1 "a v0.9-joined root and a plain root.sh: 64, 'joined the v0.9 way … --update --major', root.json untouched" \
+    bash -c "[ $rc = 64 ] && grep -q 'joined the v0.9 way' '$STATE/log/m1-plain.log' && grep -q 'root.sh --update --major' '$STATE/log/m1-plain.log' && [ \"\$(v0sum)\" = '$SUM0' ]"
+
+  m_root --major >"$STATE/log/m2-not-imported.log" 2>&1; rc=$?
+  check m2 "--major before the trunk imported it: refused ('has no root oldpi … nothing changed'), the v0.9 join and its dialer untouched" \
+    bash -c "[ $rc != 0 ] && grep -q 'has no root oldpi' '$STATE/log/m2-not-imported.log' && [ \"\$(v0sum)\" = '$SUM0' ] && \
+      homem 'test ! -e $D/root.v0.json && test -f $D/link-tokens && test -f $D/bin/root-dial.py' && v0sup"
+
+  # the trunk server (its own user, a private /tmp) reads the file trunk-ctl names
+  dx ot-vps-m install -d -m 755 /opt/import && docker cp "$K/roots.json" ot-vps-m:/opt/import/roots.json >/dev/null &&
+    dx ot-vps-m chmod 644 /opt/import/roots.json
+  vps ot-vps-m "trunk-ctl import-v0 --roots /opt/import/roots.json --hub-name hubm --hub-wg-pub '$HUB_WG_PUB' --hub-root-pub '$HUB_ROOT_PUB' \
+    --hub-dtls-fp 'sha-256 $(head -c 32 /dev/urandom | od -An -tx1 | tr a-f A-F | tr -s ' \n' ':' | sed 's/^://; s/:$//')' \
+    --hub-peer-token-sha256 $(printf %s "$TOK_M" | sha256sum | cut -d' ' -f1)" >"$STATE/log/m3-import.log" 2>&1; rc=$?
+  check m3 "trunk-ctl import-v0 on trunk-m: the hub and oldpi in, oldpi waiting for its rebind" \
+    bash -c "[ $rc = 0 ] && grep -q 'imported: hubm (the hub, new key bound) + 1 v0.9 joined root' '$STATE/log/m3-import.log'"
+
+  m_root --major >"$STATE/log/m4-rebind.log" 2>&1; rc=$?
+  for _ in $(seq 30); do homem "grep -q '\"state\": *\"up\"' $D/trunk-state.json 2>/dev/null" && break; sleep 1; done
+  check m4 "root.sh --major with NO approver: exit 0, 'rebound: root oldpi keeps …', bridge [trunk] as oldpi, trunk-state up" \
+    bash -c "[ $rc = 0 ] && grep -q 'rebound: root oldpi keeps its id and WireGuard address 10.77.0.9' '$STATE/log/m4-rebind.log' && \
+      ! grep -qi 'approve' '$STATE/log/m4-rebind.log' && \
+      homem 'grep -q \"^root_id = \\\"oldpi\\\"\" $D/bridge.toml && grep -q \"^url = \\\"https://$M\\\"\" $D/bridge.toml && \
+        grep -q \"\\\"state\\\": *\\\"up\\\"\" $D/trunk-state.json && grep -qx ROOT_ID=oldpi $D/root.conf && grep -qx TRUNK=https://$M $D/root.conf'"
+  check m5 "the same root: root.json v1 (oldpi, 10.77.0.9, a trunk key), the v0.9 join kept as root.v0.json, same WireGuard key" \
+    homem "python3 -c 'import json,sys; n=json.load(open(\"$D/root.json\")); o=json.load(open(\"$D/root.v0.json\"))
+sys.exit(0 if n[\"root_id\"]==\"oldpi\" and n[\"wg_addr\"].startswith(\"10.77.0.9\") and n.get(\"trunk_key\") and o.get(\"root_secret\") and n[\"peer_token\"]==o[\"peer_token\"] else 1)' && \
+      [ \"\$(stat -c %a $D/root.json)\" = 600 ] && [ \"\$(stat -c %a $D/root.v0.json)\" = 600 ] && [ \"\$(cat $D/wg.key.pub)\" = '$ROOT_WG_PUB' ]"
+  check m6 "the brain keeps the v0.9 peer token and model list; v0.9-only lines gone (YGG_PEERS, YGG_HOME_ROOT)" \
+    homem "grep -qx 'YGG_PEER_TOKEN=$TOK_M' $D/brain.env && grep -qx 'YGG_MODELS=mock,mock-big' $D/brain.env && grep -qx 'YGG_UPSTREAM_API_KEY=mock' $D/brain.env && \
+      ! grep -q '^YGG_PEERS=' $D/brain.env && ! grep -q '^YGG_HOME_ROOT=' $D/brain.env && grep -qx YGG_ROOT_NAME=oldpi $D/brain.env"
+  homem "ps -o pid,stat,args -u $HU; ls -la $D $D/bin $D/v0-retired" >>"$STATE/log/checks.log" 2>&1
+  check m7 "the v0.9 dialer + token refill retired: its supervisor gone, link-tokens / root-dial.py / run-dialer kept in v0-retired" \
+    bash -c "[ -n '$V0SUP' ] && ! v0sup && homem 'test -f $D/v0-retired/link-tokens && test -f $D/v0-retired/root-dial.py && test -f $D/v0-retired/run-dialer && \
+      test ! -e $D/link-tokens && test ! -e $D/bin/root-dial.py'"
+  outside "python3 /sim/v1-agent.py roots --url https://$M --cookies /sim/cookies-m.json --cacert /sim/trunk-m.pem" >"$STATE/log/m8-roots.json" 2>&1
+  check m8 "the owner's /t/roots: oldpi online (no device approved it)" \
+    python3 -c "import json,sys; r=json.load(open('$STATE/log/m8-roots.json')); r=r.get('roots', r) if isinstance(r, dict) else r
+sys.exit(0 if any(x.get('id')=='oldpi' and x.get('online') for x in r) else 1)"
+  m_root >"$STATE/log/m9-rerun.log" 2>&1; rc=$?
+  check m9 "a plain root.sh afterwards: 'already joined: root oldpi', exit 0, same root.json" \
+    bash -c "[ $rc = 0 ] && grep -q 'already joined: root oldpi' '$STATE/log/m9-rerun.log'"
+fi
+
 # =========================================================================================== stage j
 if stage j; then
   say "stage j: Debian 10 (glibc 2.28) refused plainly by root.sh before downloading anything"
@@ -908,6 +1028,7 @@ if stage u; then
     homesh "bash ~/root.sh --uninstall" >"$STATE/log/u0-home-ask.log" 2>&1 </dev/null; rc0=$?
     homesh "bash ~/root.sh --uninstall -y" >"$STATE/log/u1-home.log" 2>&1; rc=$?
     sleep 1
+    { echo "u1: processes left after --uninstall -y:"; docker exec ot-home ps -eo pid,ppid,stat,lstart,args | grep -v '^ *[0-9]* *[0-9]* *Z' | grep -E 'bifrost-net|yggdrasil|server\.mjs' | grep -v grep; } >>"$STATE/log/checks.log" 2>&1
     check u1 "root.sh --uninstall asks without -y (64); -y removes dir, units, release, processes" \
       bash -c "[ $rc0 = 64 ] && [ $rc = 0 ] && grep -q 'removed' '$STATE/log/u1-home.log' && \
         ! docker exec ot-home test -e $HH/.local/share/yggdrasil-root && \

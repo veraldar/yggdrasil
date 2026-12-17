@@ -70,6 +70,18 @@ impl Deny {
     }
 }
 
+/// The JSON of every edge 401 (`why` + what the client does next). In v1 words (a trunk-mode store
+/// is open) it is the C3 body, `{why, reauth}` and nothing else: the app tells v1 from v0.9 by the
+/// missing "error" (components/device-auth.tsx isV1) — with it, a v1 phone whose access token ran
+/// out took the v0.9 path (/api/pair/refresh, refused) and landed on /pair?unpaired=1 (simulator 12-14).
+pub fn deny_body(why: &str, reauth: &str) -> String {
+    if V1_WORDS.load(std::sync::atomic::Ordering::Relaxed) {
+        serde_json::json!({ "why": why, "reauth": reauth }).to_string()
+    } else {
+        serde_json::json!({ "error": "device token required", "why": why, "reauth": reauth }).to_string()
+    }
+}
+
 /// Set once a trunk-mode store is opened: this process answers in v1 words.
 static V1_WORDS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 

@@ -74,7 +74,7 @@ export type Tree = { home: Home | null; roots: Root[]; joins?: PendingJoin[] };
  * (GET /t/roots/pending, same origin, the device cookie rides it); "Add to my tree" opens the trunk's
  * own approval card (/auth/root?e=<id>: step-up, and the terminal code when the regions differ);
  * Refuse is POST /t/roots/enroll/<id>/refuse; hold-to-remove revokes the root on the trunk
- * (DELETE /t/roots/<trunk id>, the id from GET /t/me/roots by name). The fields read from a pending
+ * (DELETE /t/roots/<trunk id>: the row's id, as GET /t/me/roots lists it). The fields read from a pending
  * enrollment, tolerant until the shape is pinned in CONTRACTS.md: id, name|hostname, os, host|hostname,
  * wg_fp|fingerprint, expires_at (RFC 3339 or unix ms).
  */
@@ -294,6 +294,8 @@ export function RootsSheet({
       : []),
     ...(tree?.roots ?? []),
   ];
+  /** the row being removed, by its name (the id stays the key: names repeat, v1 ids are unreadable) */
+  const askName = (ask && rows.find((x) => x.id === ask)?.name) || ask;
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -329,17 +331,20 @@ export function RootsSheet({
       void loadTree();
     });
 
-  /** v1: revoke the root on the trunk — its trunk id by name from GET /t/me/roots (C6). */
+  /** v1: revoke the root on the trunk — by the row's id as GET /t/me/roots (C6) lists it; by name only
+   *  when the id is not there and exactly one live root carries the name (thor-2 is named "thor"). */
   async function removeOnTrunk(id: string): Promise<{ ok: boolean; status: number }> {
-    const names = new Set([id, rows.find((x) => x.id === id)?.name].filter(Boolean));
     const m = await fetch('/t/me/roots', { cache: 'no-store' });
     if (!m.ok) return { ok: false, status: m.status };
     const list = (await m.json().catch(() => [])) as Array<{ id?: string; name?: string }>;
-    const hit = Array.isArray(list)
-      ? list.find(
-          (x) => typeof x?.name === 'string' && names.has(x.name) && typeof x.id === 'string'
-        )
-      : undefined;
+    const all = Array.isArray(list) ? list : [];
+    // the row's id is the trunk id (an imported root keeps its v0 id); a row whose id the trunk does not
+    // list (a hub roots.json id beside a trunk rt_ id) is matched by name only when one live root has it
+    const name = rows.find((x) => x.id === id)?.name ?? id;
+    const named = all.filter(
+      (x) => x?.name === name && !(x as { revoked?: unknown }).revoked && (x as { state?: unknown }).state !== 'revoked'
+    );
+    const hit = all.find((x) => x?.id === id) ?? (named.length === 1 ? named[0] : undefined);
     if (!hit?.id || !TRUNK_ID.test(hit.id)) return { ok: false, status: 404 };
     const r = await fetch(`/t/roots/${encodeURIComponent(hit.id)}`, { method: 'DELETE' });
     return { ok: r.ok, status: r.status };
@@ -531,7 +536,7 @@ export function RootsSheet({
                     >
                       ●
                     </span>
-                    <span className="t">{r.id}</span>
+                    <span className="t">{r.name || r.id}</span>
                     {r.home && <span className="oz-subs">home</span>}
                     <span
                       className="oz-st"
@@ -565,10 +570,10 @@ export function RootsSheet({
         <div
           className="oz-box mx-3 mb-[calc(10px+env(safe-area-inset-bottom))] p-3"
           role="alertdialog"
-          aria-label={`Remove ${ask}?`}
+          aria-label={`Remove ${askName}?`}
           data-testid="root-confirm"
         >
-          <p className="mb-2.5 truncate text-[13px]">Remove {ask}?</p>
+          <p className="mb-2.5 truncate text-[13px]">Remove {askName}?</p>
           <div className="flex gap-1.5">
             <button
               type="button"

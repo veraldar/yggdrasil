@@ -14,6 +14,11 @@
 #   - its "sha" is <sha>, "complete" is true, "green" is true, "partial" is not true, "tree_clean" is true
 #   - every gate in it is GREEN, ran the v1 commands (not a --v09 baseline variant),
 #     and every gate id §9 lists (REQUIRED below) is present
+#   - except: a gate that RAN and is RED passes when ~/.cache/trunk-v1/gates/<full sha>.waive.json waives it
+#     AND its id is in WAIVABLE below — the brain-only gates (R2 scope A, owner 12-13: trunk / sign-in /
+#     pairing / router / installer / voice gates must be green; brain-only ones are triaged and reported).
+#     Waiver file: {"sha": "<full sha>", "waivers": [{"id", "reason", "by", "date"}, …]} — every entry
+#     complete, every id waivable, or the whole check is refused. ERROR / MISSING / SKIPPED is never waived.
 # V1_GATES_DIR moves the gates folder (the refusal tests only; the default is the only real one).
 # Needs: git, python3 (reads the JSON; nothing else is run).
 
@@ -23,6 +28,8 @@ G2.1 G2.2 G2.3 G2.4
 G3.1 G3.2 G3.3 G3.4 G3.5 G3.6 G3.7 G3.8 G3.9
 G4.1 G4.2 G4.3 G4.4 G4.5 G4.6
 G5.1 G5.2 G5.3 G5.4"
+# brain-only gates: no trunk, sign-in, pairing, router, installer or voice code under test
+GATE_CHECK_WAIVABLE="G1.2 G1.3 G5.2 G5.4"
 
 gate_check() {
   local sha=${1:-} wt=${2:-} dir full head dirty file why
@@ -40,9 +47,23 @@ gate_check() {
   dir=${V1_GATES_DIR:-$HOME/.cache/trunk-v1/gates}
   file=$dir/$full.json
   [ -f "$file" ] || { _gc_no "no gate file for ${full:0:12}: $file (run sim/v1-ladder.sh $full)"; return 1; }
-  why=$(python3 -I - "$file" "$full" "$GATE_CHECK_REQUIRED" <<'PY'
-import json, sys
-path, sha, required = sys.argv[1], sys.argv[2], sys.argv[3].split()
+  why=$(python3 -I - "$file" "$full" "$GATE_CHECK_REQUIRED" "$GATE_CHECK_WAIVABLE" "$dir/$full.waive.json" <<'PY'
+import json, os, sys
+path, sha, required, waivable, wpath = sys.argv[1], sys.argv[2], sys.argv[3].split(), set(sys.argv[4].split()), sys.argv[5]
+waived = {}
+if os.path.exists(wpath):
+    try:
+        w = json.load(open(wpath))
+    except (OSError, ValueError) as e:
+        print(f"the waiver file does not parse ({type(e).__name__})"); sys.exit(1)
+    if not isinstance(w, dict) or w.get("sha") != sha or not isinstance(w.get("waivers"), list):
+        print("the waiver file is not for this sha or has no waivers list"); sys.exit(1)
+    for x in w["waivers"]:
+        if not isinstance(x, dict) or not all(isinstance(x.get(k), str) and x[k].strip() for k in ("id", "reason", "by", "date")):
+            print("a waiver lacks id, reason, by or date"); sys.exit(1)
+        if x["id"] not in waivable:
+            print(f"gate {x['id']} cannot be waived (only brain-only gates: {' '.join(sorted(waivable))})"); sys.exit(1)
+        waived[x["id"]] = x
 try:
     d = json.load(open(path))
 except (OSError, ValueError) as e:
@@ -67,13 +88,17 @@ if missing:
     print("gate(s) absent from the file: " + " ".join(missing)); sys.exit(1)
 for gid, gs in seen.items():
     for g in gs:
+        if g.get("result") == "RED" and gid in waived:
+            continue
         if g.get("result") != "GREEN":
             print(f"gate {gid} is {g.get('result')}" + (f" ({str(g.get('reason'))[:80]})" if g.get("reason") else "")); sys.exit(1)
         if g.get("variant", "v1") != "v1":
             print(f"gate {gid} ran the {g.get('variant')} variant, not v1"); sys.exit(1)
-if d.get("green") is not True:
+used = sorted(gid for gid, gs in seen.items() if gid in waived and any(g.get("result") == "RED" for g in gs))
+if d.get("green") is not True and not used:
     print("the gate file is not green (green: %s)" % json.dumps(d.get("green"))); sys.exit(1)
-print(f"{len(seen)} gates GREEN, ladder {d.get('ladder_version')}, ended {d.get('ended')}")
+tail = f", {len(used)} RED waived ({' '.join(used)}, by {', '.join(sorted({waived[i]['by'] for i in used}))})" if used else ""
+print(f"{len(seen) - len(used)} gates GREEN{tail}, ladder {d.get('ladder_version')}, ended {d.get('ended')}")
 PY
   ) || { _gc_no "${why:-the gate file could not be read}"; return 1; }
   echo "gate-check: OK ${full:0:12} — $why ($file)"

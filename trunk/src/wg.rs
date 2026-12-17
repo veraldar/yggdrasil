@@ -2028,13 +2028,21 @@ pub fn start(cfg: NodeConfig) -> Result<NodeHandle, String> {
     Ok(NodeHandle { http: http_bound, udp: udp_bound, public: public_bytes })
 }
 
+/// The file the meter folder is "beside" (`<its folder>/../obs`): the hub's devices file (v0.9) or
+/// trunk-state.json (v1 — switch-v1 drops `devices_file`, and falling to the key file put the
+/// meter in ~/.config/yggdrasil/obs, where nothing reads it), else a joined root's key file.
+fn meter_anchor(cfg: &NodeConfig) -> &str {
+    cfg.devices_file.as_deref().or(cfg.trunk_state.as_deref()).unwrap_or(&cfg.key_file)
+}
+
 /// `bifrost-net wg -c NODE.toml` — run a node until killed.
 pub fn run(path: &str) -> Result<(), String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
     let f: NodeFile = toml::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
     let cfg = f.wg;
-    // the meter: beside the devices file (the hub) or the key (a joined root); BIFROST_OBS…
-    let beside = cfg.devices_file.as_deref().unwrap_or(&cfg.key_file).to_string();
+    // the meter: beside the devices file (the v0.9 hub), the trunk state (the v1 hub) or the key
+    // (a joined root); BIFROST_OBS…
+    let beside = meter_anchor(&cfg).to_string();
     crate::meter::init("wg", crate::meter::dir_from_env(crate::meter::dir_beside(std::path::Path::new(&beside))));
     let h = start(cfg.clone())?;
     println!("bifrost-net wg (config: {path})");
@@ -2074,6 +2082,35 @@ pub fn run(path: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+
+    fn anchor_cfg(devices: Option<&str>, trunk: Option<&str>) -> NodeConfig {
+        NodeConfig {
+            key_file: "/c/hub/wg-hub.key".into(),
+            udp: "127.0.0.1:0".into(),
+            relay: "127.0.0.1:0".into(),
+            http: "127.0.0.1:0".into(),
+            brain: None,
+            address: None,
+            roots_file: None,
+            devices_file: devices.map(String::from),
+            peer: vec![],
+            trunk_state: trunk.map(String::from),
+            trunk_key: None,
+        }
+    }
+
+    /// 12-15 switch-v1: the v1 hub's wg-hub.toml has no devices_file, so its meter fell back to the key
+    /// file's folder (~/.config/yggdrasil/obs) and the wg meter left ~/.local/share/yggdrasil/hub/obs.
+    #[test]
+    fn meter_folder_follows_the_state_the_node_reads() {
+        let dir = |c: &NodeConfig| crate::meter::dir_beside(std::path::Path::new(meter_anchor(c))).unwrap();
+        // v0.9 hub: beside devices.json
+        assert_eq!(dir(&anchor_cfg(Some("/h/hub/state/devices.json"), None)), std::path::PathBuf::from("/h/hub/state/../obs"));
+        // v1 hub: beside trunk-state.json (the bridge's own meter folder)
+        assert_eq!(dir(&anchor_cfg(None, Some("/h/hub/state/trunk-state.json"))), std::path::PathBuf::from("/h/hub/state/../obs"));
+        // a joined root: beside its key
+        assert_eq!(dir(&anchor_cfg(None, None)), std::path::PathBuf::from("/c/hub/../obs"));
+    }
     use super::*;
 
     #[test]

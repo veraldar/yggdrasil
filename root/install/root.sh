@@ -131,6 +131,10 @@ case $(uname -s) in
   Linux) if [ -n "${WSL_DISTRO_NAME:-}" ] || grep -qi microsoft /proc/version 2>/dev/null; then OS=wsl; else OS=linux; fi ;;
   *) die "unsupported system $(uname -s): Linux, WSL2 or macOS" ;;
 esac
+case ${YGG_SUPERVISOR:-} in
+  ''|nohup|systemd|launchd) ;;
+  *) die "YGG_SUPERVISOR '$YGG_SUPERVISOR': nohup, systemd or launchd" ;;
+esac
 pkg_hint() {
   if [ $OS = macos ]; then echo "xcode-select --install   (or: brew install $*)"
   elif command -v apt-get >/dev/null; then echo "sudo apt-get update && sudo apt-get install -y $*"
@@ -152,6 +156,7 @@ ARCH=$(uname -m); case $ARCH in amd64) ARCH=x86_64 ;; arm64) ARCH=aarch64 ;; esa
 [ $OS = macos ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] && ARCH=aarch64
 case $OS/$ARCH in
   linux/x86_64|wsl/x86_64) PLAT=linux-x86_64 ;;
+  linux/aarch64) PLAT=linux-aarch64 ;;   # Raspberry Pi OS 64-bit, any arm64 Linux with glibc 2.31+
   macos/aarch64) PLAT=macos-aarch64 ;;
   *) PLAT='' ;;
 esac
@@ -199,7 +204,7 @@ bootstrap() { # WHY — the signed release (--version/YGG_VERSION, else this scr
   #             unpacked one wins — else the LATEST PUBLISHED; offline: the newest unpacked), unpacked,
   #             then THAT release's root.sh runs with our arguments: prebuilt everything, nothing to compile
   local want base tgz newest
-  [ -n "$PLAT" ] || die "$1, and there is no prebuilt release for $OS $ARCH — use a Linux x86_64 box, an Apple-silicon Mac, or build from a git checkout"
+  [ -n "$PLAT" ] || die "$1, and there is no prebuilt release for $OS $ARCH — use a Linux x86_64 or arm64 computer (a Raspberry Pi 4/5 with a 64-bit OS), an Apple-silicon Mac, or build from a git checkout"
   local g need=() d free_mb
   if [ $OS != macos ]; then
     g=$(ldd --version 2>&1 | head -1 | grep -o '[0-9][0-9]*\.[0-9][0-9]*$' || true)
@@ -299,6 +304,11 @@ sup_pids() { # every live supervisor of THIS root — the pidfile is only a hint
   # keyless while looking healthy. Discovery walks /proc: zombies never count, and only leaders (their
   # parent is not itself a supervise of this root) are listed — the loop subshells share the cmdline.
   local d p pp
+  if [ ! -d /proc/self ]; then # macOS: ps lists the same (pid, parent, state, command line)
+    ps -axo pid=,ppid=,stat=,command= 2>/dev/null | awk -v b="$BIN" '
+      { cmd = $0; sub(/^ *[0-9]+ +[0-9]+ +[^ ]+ /, "", cmd); pid[$1] = $2; st[$1] = $3; hit[$1] = index(cmd, b "/supervise") > 0 }
+      END { for (p in hit) if (hit[p] && st[p] !~ /^Z/ && !hit[pid[p]]) print p }'
+  fi
   for d in /proc/[0-9]*; do
     p=${d#/proc/}
     [ -r "$d/cmdline" ] || continue
@@ -321,6 +331,13 @@ sup_stop() { # TERM every supervisor of this root and wait until they are gone (
   done
   return 1
 }
+
+# a launchd root must not silently turn nohup (its agents would come back at the next login, beside the
+# supervisor): checked before anything is downloaded, rebound or stopped
+if [ $OS = macos ] && [ $STOP = 0 ] && [ $UNINSTALL = 0 ] && [ -z "${YGG_SUPERVISOR:-}" ] && [ "$(confget SUPERVISOR)" = launchd ] &&
+   ! launchctl print "gui/$(id -u)" >/dev/null 2>&1; then
+  die "this root runs under launchd, but this account has no GUI session now (gui/$(id -u)): log in on the Mac's screen and run this again (or YGG_SUPERVISOR=nohup to move it off launchd). Nothing was changed."
+fi
 
 # ------------------------------------------------------------------------------------ --update
 if [ $UPDATE = 1 ]; then
@@ -349,6 +366,9 @@ if [ $UPDATE = 1 ]; then
     case $a in --update|--major) ;; --version) skip_next=1 ;; *) REARGS+=("$a") ;; esac
   done
   UPDATE=0; WANT_VERSION=$NEWV; ARGS=(--version "v$NEWV" ${REARGS[@]+"${REARGS[@]}"})
+  # --major does not come along (it would cross again), but a v0.9-joined root needs to know it was given:
+  # the re-run's rebind (below) is the --major step of the switchover (spec §11 step 7)
+  [ $MAJOR = 1 ] && export YGG_ROOT_MAJOR=1
   if [ $IN_CHECKOUT = 0 ] || [ "$(sed -n '1s/^yggdrasil //p' "$REPO/RELEASE" 2>/dev/null)" != "$NEWV" ]; then
     bootstrap "update to v$NEWV"
   fi
@@ -357,7 +377,10 @@ fi
 # ------------------------------------------------------------------------ --stop / --uninstall
 UNIT_DIR=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
 AGENT_DIR=$HOME/Library/LaunchAgents
-LABEL=org.veraldar.yggdrasil-root
+# launchd's label prefix. YGG_ROOT_LABEL: a second root beside a live one under the same Mac account (rigs: the
+# platform rehearsal runs a throwaway root on the owner's Mac without touching the live root's agents)
+LABEL=${YGG_ROOT_LABEL:-org.veraldar.yggdrasil-root}
+printf '%s' "$LABEL" | grep -Eqx '[A-Za-z0-9][A-Za-z0-9.-]{2,100}' || die "YGG_ROOT_LABEL '$LABEL': letters, digits, dots and dashes only"
 ALL_SERVICES=(brain bridge app wg librarian cclive voice livekit agent)
 ALL_UNITS=(yggdrasil-root-brain.service yggdrasil-root-bridge.service yggdrasil-root-app.service)
 ALL_UNITS+=(yggdrasil-root-wg.service yggdrasil-root-librarian.service yggdrasil-root-cclive.service)
@@ -367,8 +390,12 @@ systemd_sees() {
   [ "$UNIT_DIR" = "$real/.config/systemd/user" ] && command -v systemctl >/dev/null \
     && systemctl --user show-environment >/dev/null 2>&1
 }
-pick_supervisor() {
-  if [ $OS = macos ]; then echo launchd; elif systemd_sees; then echo systemd; else echo nohup; fi
+pick_supervisor() { # YGG_SUPERVISOR wins. A Mac account with no GUI session (a second user reached by ssh, kept
+  # up by a system LaunchDaemon that runs bin/supervise) has no gui/<uid> domain to load agents into: nohup there.
+  if [ -n "${YGG_SUPERVISOR:-}" ]; then echo "$YGG_SUPERVISOR"
+  elif [ $OS = macos ]; then
+    if launchctl print "gui/$(id -u)" >/dev/null 2>&1; then echo launchd; else echo nohup; fi
+  elif systemd_sees; then echo systemd; else echo nohup; fi
 }
 stop_services() {
   local sup p u s; sup=$(confget SUPERVISOR)
@@ -383,6 +410,27 @@ stop_services() {
   fi
   if [ "$sup" = nohup ] || [ -z "$sup" ]; then sup_stop || true; fi
   say "stopped${sup:+ ($sup)}"
+}
+retire_v0() { # after a rebind: the v0.9 join's own pieces stop for good (its brain and wg units become v1's).
+  # One unit per systemctl call: `systemctl … A B` does nothing at all when B is not loaded (12-14). Kept, not
+  # deleted, in $DIR/v0-retired (the way back with root.v0.json).
+  local d=$DIR/v0-retired u s f
+  mkdir -p "$d" && chmod 700 "$d"
+  case $(confget SUPERVISOR) in
+    systemd) for u in yggdrasil-root-dial.service yggdrasil-root-refill.timer yggdrasil-root-refill.service; do
+               systemctl --user disable --now "$u" >/dev/null 2>&1 || true
+             done ;;
+    launchd) for s in dial refill; do launchctl bootout "gui/$(id -u)/$LABEL.$s" 2>/dev/null || true; done ;;
+  esac
+  for u in yggdrasil-root-dial.service yggdrasil-root-refill.timer yggdrasil-root-refill.service; do
+    if [ -f "$UNIT_DIR/$u" ]; then mv -f "$UNIT_DIR/$u" "$d/"; fi
+  done
+  for s in dial refill; do if [ -f "$AGENT_DIR/$LABEL.$s.plist" ]; then mv -f "$AGENT_DIR/$LABEL.$s.plist" "$d/"; fi; done
+  for f in link-tokens join-qr.png bin/run-dialer bin/root-dial.py bin/rootjoin.py; do
+    if [ -e "$DIR/$f" ]; then mv -f "$DIR/$f" "$d/"; fi
+  done
+  if systemd_sees; then systemctl --user daemon-reload || true; fi
+  say "the v0.9 dialer and link-token refill are retired (kept in $d); the nohup supervisor restarts below"
 }
 if [ $STOP = 1 ]; then
   [ -f "$CONF" ] || die "nothing here to stop: $CONF missing"
@@ -442,6 +490,20 @@ fi
 
 # ---------------------------------------------------------------------- the trunk we join
 JOINED=0; [ $REJOIN = 0 ] && [ -f "$DIR/root.json" ] && JOINED=1
+# A v0.9 join (join.sh) in this folder: root.json holds hub + root_secret and no trunk key. With --major it moves
+# to the v1 trunk its hub became (spec §11 step 7): a rebind instead of an enrollment — the same root id,
+# WireGuard key and address, no new approval — then its v0.9 dialer and token refill are retired.
+V0JOIN=0
+if [ $JOINED = 1 ] && [ -n "$PY" ] && "$PY" -c 'import json, sys
+d = json.load(open(sys.argv[1]))
+sys.exit(0 if isinstance(d, dict) and d.get("root_secret") and d.get("hub") and not d.get("trunk_key") else 1)' "$DIR/root.json" 2>/dev/null; then
+  V0JOIN=1; JOINED=0
+  if [ $MAJOR = 0 ] && [ "${YGG_ROOT_MAJOR:-0}" != 1 ]; then
+    die "this computer joined the v0.9 way (join.sh, hub $(confget HUB)). Once that hub runs the v1 trunk:
+    bash root.sh --update --major   — it keeps this root's id and address; no new approval" 64
+  fi
+  TRUNK=${TRUNK:-$(confget HUB)}
+fi
 TRUNK=${TRUNK:-$(confget TRUNK)}
 if [ -z "$TRUNK" ]; then
   if [ -n "$TRUNK_URL_BAKED" ] && [ "$TRUNK_URL_BAKED" != '@TRUNK_URL@' ]; then TRUNK=$TRUNK_URL_BAKED
@@ -1056,6 +1118,12 @@ copy "$HERE/rootjoin-v1.py" "$HELPER" 755
 if [ $JOINED = 1 ]; then
   # (a removed computer stopped above, before anything was written)
   say "already joined: root $(confget ROOT_ID) of $TRUNK (no new enrollment; --uninstall to leave; if the trunk removed this computer: $(again --rejoin -y))"
+elif [ $V0JOIN = 1 ]; then
+  # the old secret proves this root; the new root key signs it (bifrost-net root-rebind-sig). Nothing of the
+  # v0.9 join is touched unless the trunk says yes.
+  "$PY" "$HELPER" rebind --state "$DIR" --trunk "$TRUNK" --root-pub="$ROOT_PUB" --root-key "$ROOT_KEY" \
+    --net-bin "$BIN/bifrost-net" || exit $?
+  retire_v0
 else
   say "asking $TRUNK to let this computer join as \"$NAME\" ($OS, host $HOSTN)"
   "$PY" "$HELPER" enroll --state "$DIR" --trunk "$TRUNK" --name="$NAME" --os "$OS" --host "$HOSTN" \
@@ -1153,12 +1221,16 @@ if [ -f "$DIR/brain.env" ]; then
   BRAIN_ENV_BEFORE=$(sha256 <"$DIR/brain.env")
   "$PY" - "$DIR/brain.env" "$DIR/brain.env.new" <<'PYEOF'
 import sys, re
-old, new = open(sys.argv[1]).read().split("\n\n", 1)[0], open(sys.argv[2]).read()
+# the WHOLE old file: a v0.9 join (join.sh) keeps its model lines in paragraph 2, under a comment block
+old, new = open(sys.argv[1]).read(), open(sys.argv[2]).read()
 head, tail = new.split("\n\n", 1)
 have = {l.split("=", 1)[0] for l in head.splitlines() if "=" in l}
 kept = {}
 for l in old.splitlines():   # the owner's model lines the new head does not set; one line per key (a re-run never doubles them)
-    if (l.startswith("YGG_UPSTREAM") or l.startswith("YGG_MAX_TOKENS")) and "=" in l and l.split("=", 1)[0] not in have:
+    l = l.rstrip("\r")
+    # (YGG_MODELS / YGG_VISION_MODELS: a v0.9-joined root's model list from its hub — kept across the rebind)
+    if (l.startswith("YGG_UPSTREAM") or l.startswith("YGG_MAX_TOKENS") or l.startswith("YGG_MODELS=")
+            or l.startswith("YGG_VISION_MODELS=")) and "=" in l and l.split("=", 1)[0] not in have:
         kept[l.split("=", 1)[0]] = l
 kept = list(kept.values())
 merged = head + ("\n" + "\n".join(kept) if kept else "") + "\n\n" + tail
@@ -1325,6 +1397,11 @@ put "$BIN/sup-pids" 755 <<EOF
 # and a missing file made --update start a second supervisor while the old brain kept the port (h3k).
 # Leaders only (the loop subshells share the cmdline), zombies never.
 BIN='$BIN'; RUN='$RUN'
+if [ ! -d /proc/self ]; then
+  ps -axo pid=,ppid=,stat=,command= 2>/dev/null | awk -v b="\$BIN" '
+    { cmd = \$0; sub(/^ *[0-9]+ +[0-9]+ +[^ ]+ /, "", cmd); pid[\$1] = \$2; st[\$1] = \$3; hit[\$1] = index(cmd, b "/supervise") > 0 }
+    END { for (p in hit) if (hit[p] && st[p] !~ /^Z/ && !hit[pid[p]]) print p }'
+fi
 for d in /proc/[0-9]*; do
   p=\${d#/proc/}
   [ -r "\$d/cmdline" ] || continue
@@ -1382,17 +1459,27 @@ $([ "$AGENT_SVC_ON" = 1 ] && echo "loop agent '$BIN/run-agent'")
 trap 'kill \$pids 2>/dev/null; [ "\$(cat "$RUN/supervise.pid" 2>/dev/null)" = "\$\$" ] && rm -f "$RUN/supervise.pid"; exit 0' TERM INT HUP
 wait
 EOF
+# bin/start and bin/stop name the supervisor's own commands. Picked here, not as a `case` inside $( ): macOS's
+# /bin/bash 3.2 cannot parse a case pattern's `)` inside a command substitution, and wrote both scripts without them.
+SUP_NOW=$(pick_supervisor 2>/dev/null || echo nohup)
+if [ "$SUP_NOW" = systemd ]; then
+  START_LINE="systemctl --user start ${ACTIVE_UNITS[*]}"
+  STOP_LINE="systemctl --user stop ${ALL_UNITS[*]} >/dev/null 2>&1 || true"
+elif [ "$SUP_NOW" = launchd ]; then
+  # bin/stop boots the agents out (unloaded): start loads them again, then kickstarts the ones still loaded
+  START_LINE="for s in ${ACTIVE_SERVICES[*]}; do launchctl print gui/\$(id -u)/$LABEL.\$s >/dev/null 2>&1 && launchctl kickstart gui/\$(id -u)/$LABEL.\$s || launchctl bootstrap gui/\$(id -u) '$AGENT_DIR/$LABEL.'\$s.plist; done"
+  STOP_LINE="for s in ${ALL_SERVICES[*]}; do launchctl bootout gui/\$(id -u)/$LABEL.\$s 2>/dev/null || true; done"
+else
+  START_LINE="running=0; for p in \$(sh '$BIN/sup-pids' | sort -u); do running=1; break; done
+    if [ \$running = 0 ]; then sh '$BIN/sup-start'; else sh '$BIN/sup-heal'; fi"
+  STOP_LINE="sh '$BIN/sup-stop'"
+fi
 put "$BIN/start" 755 <<EOF
 #!/bin/sh
 # yggdrasil-root: start the services if they are not running. --hold: stay alive (WSL keepalive).
 ours() { [ -n "\$1" ] && [ "\$1" != "\$\$" ] && kill -0 "\$1" 2>/dev/null || return 1
   { tr '\\0' ' ' <"/proc/\$1/cmdline" 2>/dev/null || ps -p "\$1" -o args= 2>/dev/null; } | grep -q -e "\$2" -e "\${3:-\$2}"; }
-$(case $(pick_supervisor 2>/dev/null || echo nohup) in
-  systemd) echo "systemctl --user start ${ACTIVE_UNITS[*]}" ;;
-  launchd) echo "for s in ${ACTIVE_SERVICES[*]}; do launchctl kickstart gui/\$(id -u)/$LABEL.\$s; done" ;;
-  *) echo "running=0; for p in \$(sh '$BIN/sup-pids' | sort -u); do running=1; break; done
-    if [ \$running = 0 ]; then sh '$BIN/sup-start'; else sh '$BIN/sup-heal'; fi" ;;
-esac)
+$START_LINE
 [ "\${1:-}" = --hold ] || exit 0
 h=\$(cat '$RUN/hold.pid' 2>/dev/null)
 if ours "\$h" 'sleep infinity' 'start --hold'; then exit 0; fi
@@ -1422,11 +1509,7 @@ put "$BIN/stop" 755 <<EOF
 # yggdrasil-root: stop the services and the WSL keepalive hold (generated by root.sh)
 ours() { [ -n "\$1" ] && [ "\$1" != "\$\$" ] && kill -0 "\$1" 2>/dev/null || return 1
   { tr '\\0' ' ' <"/proc/\$1/cmdline" 2>/dev/null || ps -p "\$1" -o args= 2>/dev/null; } | grep -q -e "\$2" -e "\${3:-\$2}"; }
-$(case $(pick_supervisor 2>/dev/null || echo nohup) in
-  systemd) echo "systemctl --user stop ${ALL_UNITS[*]} >/dev/null 2>&1 || true" ;;
-  launchd) echo "for s in ${ALL_SERVICES[*]}; do launchctl bootout gui/\$(id -u)/$LABEL.\$s 2>/dev/null || true; done" ;;
-  *) echo "sh '$BIN/sup-stop'" ;;
-esac)
+$STOP_LINE
 h=\$(cat '$RUN/hold.pid' 2>/dev/null); ours "\$h" 'sleep infinity' 'start --hold' && kill "\$h" 2>/dev/null; rm -f '$RUN/hold.pid'
 exit 0
 EOF
@@ -1554,7 +1637,8 @@ start_all() {
         fi
         p=$(cat "$RUN/supervise.pid" 2>/dev/null || true)
         say "supervisor started (pid ${p:-?}, logs in $LOG)"
-        [ $OS = wsl ] || warn "no systemd user session: after a reboot run $BIN/start (or root.sh again)"
+        if [ $OS = macos ]; then warn "no GUI session for this account (no launchd agents): after a reboot run $BIN/start, or keep a LaunchDaemon that runs $BIN/supervise"
+        elif [ $OS != wsl ]; then warn "no systemd user session: after a reboot run $BIN/start (or root.sh again)"; fi
       fi
       ;;
   esac
@@ -1689,7 +1773,8 @@ cat <<EOF
  Stop / start / remove:   $BIN/stop · $BIN/start · bash "$0" --uninstall
  Update:                  bash "$0" --update    (a major: --update --major)
 EOF
-[ "$SUP" = nohup ] && [ $OS != wsl ] && echo " No systemd here: after a reboot, run $BIN/start"
+if [ "$SUP" = nohup ] && [ $OS = macos ]; then echo " No launchd agents here: after a reboot, run $BIN/start (or a LaunchDaemon runs $BIN/supervise)"
+elif [ "$SUP" = nohup ] && [ $OS != wsl ]; then echo " No systemd here: after a reboot, run $BIN/start"; fi
 line
 # Nobody could be asked about voice (no terminal, or -y with a "no" default): the run ends on the one step that
 # adds it — the last line on the screen, not a line in the middle of the log (owner 12-09: "the models should

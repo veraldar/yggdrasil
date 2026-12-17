@@ -157,6 +157,36 @@ reset_files; mkfile "$SHA.json" "$SHA" 'd["gates"].append({"id": "G6.1", "result
 out=$(bash "$R/trunk/deploy/gate-check.sh" "$SHA" "$R" 2>&1); rc=$?
 [ $rc = 0 ] && pass "an extra (newer) GREEN gate does not refuse" || fail "an extra GREEN gate does not refuse" "rc=$rc $out"
 
+# waivers (<sha>.waive.json): only a RED brain-only gate, only with a complete entry, only for this sha
+mkwaive() { # mkwaive <sha-in-file> <python list of (id, reason, by, date)> | mkwaive --raw <text>
+  if [ "$1" = --raw ]; then printf '%s' "$2" >"$V1_GATES_DIR/$SHA.waive.json"; return; fi
+  python3 -I -c 'import json,sys; print(json.dumps({"sha": sys.argv[1], "waivers": [dict(zip(("id","reason","by","date"), w)) for w in eval(sys.argv[2])]}))' \
+    "$1" "$2" >"$V1_GATES_DIR/$SHA.waive.json"
+}
+W='[("G1.2", "brain restart race, not trunk code", "owner (delegated)", "2026-12-14")]'
+reset_files; mkfile "$SHA.json" "$SHA" 'G["G1.2"]["result"] = "RED"; d["green"] = False'; mkwaive "$SHA" "$W"
+out=$(bash "$R/trunk/deploy/gate-check.sh" "$SHA" "$R" 2>&1); rc=$?
+[ $rc = 0 ] && [[ "$out" == *"30 gates GREEN, 1 RED waived (G1.2, by owner (delegated))"* ]] &&
+  pass "a RED brain-only gate with a waiver: OK, and the line names it" || fail "waived RED brain-only gate" "rc=$rc $out"
+reset_files; mkfile "$SHA.json" "$SHA" 'G["G1.2"]["result"] = "RED"; G["G2.2"]["result"] = "RED"; d["green"] = False'; mkwaive "$SHA" "$W"
+expect_refused "a waiver covers G1.2 but G2.2 is RED too" "gate G2.2 is RED" "$SHA" "$R"
+reset_files; mkfile "$SHA.json" "$SHA" 'G["G3.6"]["result"] = "RED"; d["green"] = False'
+mkwaive "$SHA" '[("G3.6", "the QR test is flaky", "someone", "2026-12-14")]'
+expect_refused "a waiver for a trunk gate (G3.6)" "G3.6 cannot be waived" "$SHA" "$R"
+reset_files; mkfile "$SHA.json" "$SHA" 'G["G5.2"]["result"] = "ERROR"; d["green"] = False'
+mkwaive "$SHA" '[("G5.2", "port taken", "someone", "2026-12-14")]'
+expect_refused "a waiver does not cover a gate that could not run (ERROR)" "gate G5.2 is ERROR" "$SHA" "$R"
+reset_files; mkfile "$SHA.json" "$SHA" 'G["G1.2"]["result"] = "RED"; d["green"] = False'; mkwaive "$OLD" "$W"
+expect_refused "a waiver written for another sha" "not for this sha" "$SHA" "$R"
+reset_files; mkfile "$SHA.json" "$SHA" 'G["G1.2"]["result"] = "RED"; d["green"] = False'
+mkwaive "$SHA" '[("G1.2", "", "someone", "2026-12-14")]'
+expect_refused "a waiver without a reason" "lacks id, reason, by or date" "$SHA" "$R"
+reset_files; mkfile "$SHA.json" "$SHA" 'G["G1.2"]["result"] = "RED"; d["green"] = False'; mkwaive --raw '{"sha": '
+expect_refused "a waiver file that does not parse" "waiver file does not parse" "$SHA" "$R"
+reset_files; mkfile "$SHA.json" "$SHA"; mkwaive "$SHA" "$W"
+out=$(bash "$R/trunk/deploy/gate-check.sh" "$SHA" "$R" 2>&1); rc=$?
+[ $rc = 0 ] && [[ "$out" == *"31 gates GREEN, ladder"* ]] && pass "a waiver for a gate that is GREEN anyway changes nothing" || fail "waiver on green" "rc=$rc $out"
+
 # the built OPS deploy script (ljoolq-up.sh): gate_check runs before anything reaches ssh/docker
 reset_files; mkfile "$SHA.json" "$SHA"
 out=$(TMPDIR="$T" LJOOLQ_SHOW=1 bash "$R/trunk/deploy/ljoolq-up.sh" "$SHA" 2>&1); rc=$?

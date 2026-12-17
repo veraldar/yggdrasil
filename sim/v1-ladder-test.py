@@ -38,7 +38,7 @@ ids = [g["id"] for g in reg["gates"]]
 # ---------------------------------------------------------------- the registry
 check("registry ids = gate-check.sh's required list, in order", ids == required, (ids, required))
 check("31 gates (G0.1-G0.5, G1.1-G1.3, G2.1-G2.4, G3.1-G3.9, G4.1-G4.6, G5.1-G5.4)", len(ids) == 31 and len(set(ids)) == 31, len(ids))
-FIXED = {4189, 18198, 4150}
+FIXED = {4189, 18198, 4150, 4250, 4251, 4252, 8250}  # restart-e2e, hsim, and sim/acceptance/twin-up.sh (fixed: brain, librarian, app)
 bad_steps, bad_ports, bad_parsers, bad_status = [], [], [], []
 for g in reg["gates"]:
     if g["status"] not in ("as-is", "port", "new", "as-is+new"):

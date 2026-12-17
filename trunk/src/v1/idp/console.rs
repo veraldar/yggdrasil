@@ -29,7 +29,8 @@ pub const USAGE: &str = "usage: trunk-ctl [--sock PATH | -c trunk.toml] <command
   roots list                           the enrolled roots (online, name, os, door?, revoked?)
   roots revoke ID [--why TEXT]         revoke a root (its devices' door moves off it)
   import-v0 --roots roots.json [--dtls bridge-dtls.json | --hub-dtls-fp PIN] --hub-name NAME
-          --hub-wg-pub PUB --hub-root-pub PUB                bring the v0.9 trunk's roots in (§11)
+          --hub-wg-pub PUB --hub-root-pub PUB [--hub-peer-token-sha256 HEX]
+                                                     bring the v0.9 trunk's roots in (§11)
   audit tail [N]                       the last N audit entries (json lines)
   audit verify                         recompute the audit hash chain
   backup [DIR]                         an encrypted copy of trunk.db (default <state_dir>/backups)

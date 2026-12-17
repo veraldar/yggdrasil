@@ -46,6 +46,20 @@ pub const ICE_RENEW_S: u64 = 60;
 
 const B64U: base64::engine::GeneralPurpose = base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
+/// What an imported v0.9 root's NEW key signs to take its id (`POST /t/roots/rebind`, spec §11 step 7):
+/// "ygg-trunk-v1/rebind" \0 root_id \0 old_secret. Here (not in import/) so the root build signs it too
+/// (`bifrost-net root-rebind-sig`).
+pub const REBIND_CTX: &str = "ygg-trunk-v1/rebind";
+pub fn rebind_input(root_id: &str, old_secret: &str) -> Vec<u8> {
+    let mut m = Vec::with_capacity(REBIND_CTX.len() + root_id.len() + old_secret.len() + 2);
+    m.extend_from_slice(REBIND_CTX.as_bytes());
+    m.push(0);
+    m.extend_from_slice(root_id.as_bytes());
+    m.push(0);
+    m.extend_from_slice(old_secret.as_bytes());
+    m
+}
+
 pub fn b64u(b: &[u8]) -> String {
     B64U.encode(b)
 }
