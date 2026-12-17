@@ -461,6 +461,19 @@ export function trunkDirectory(): Map<string, string> | null {
   }
 }
 
+/**
+ * Behind a v1 trunk a root's id is the trunk's (thor-2, rt_…) and its NAME the owner's (thor): a page
+ * address `/roots/<segment>` that is no id of the directory but the name of exactly one root is that
+ * root's id. An id always wins (a name never shadows one), and a name two roots share is no address.
+ * null: leave the segment as typed (no trunk here, an id, an unknown name, an ambiguous one).
+ */
+export function rootIdOfName(segment: string): string | null {
+  const dir = trunkDirectory();
+  if (!dir || dir.has(segment)) return null;
+  const ids = [...dir].filter(([, name]) => name === segment).map(([id]) => id);
+  return ids.length === 1 ? ids[0] : null;
+}
+
 /** The joined roots, removed ones left out. Behind a v1 trunk only those in its directory, by the
  *  trunk's name: a hub's roots.json is v0's, kept for the way back (a root left out of the import
  *  is not in the tree). */
