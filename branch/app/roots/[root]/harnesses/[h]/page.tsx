@@ -7,12 +7,12 @@
 import { use, useEffect, useState } from 'react';
 import { MayUsePill, OldNote, SvHead, useMayUse } from '@/components/sv';
 import { type HarnessRow, harnessState, normalizeHarnesses, sharesSignIn } from '@/lib/harnesses';
-import { rootOfParam } from '@/lib/root-param';
+import { useRootIdentity } from '@/components/root-identity';
 import { useRootBundle } from '@/lib/use-root-bundle';
 
 export default function Page({ params }: { params: Promise<{ root: string; h: string }> }) {
   const p = use(params);
-  const root = rootOfParam(p.root);
+  const root = useRootIdentity().id;
   return <Harness key={`${root}/${p.h}`} rootId={root} name={p.h} />;
 }
 
@@ -25,6 +25,9 @@ function ago(t: number): string {
 
 function Harness({ rootId, name }: { rootId: string; name: string }) {
   const enc = encodeURIComponent(rootId);
+  const ident = useRootIdentity();
+  const rootName = ident.label;
+  const hs = encodeURIComponent(ident.slug);
   const b = useRootBundle(rootId, { rows: true });
   const mu = useMayUse(rootId, b.rows, b.reload);
   const [at, setAt] = useState(0);
@@ -81,7 +84,7 @@ function Harness({ rootId, name }: { rootId: string; name: string }) {
       body: JSON.stringify({ model }),
     }).catch(() => null);
     const d = (await r?.json().catch(() => null)) as { error?: string } | null;
-    if (!r?.ok) return setErr(d?.error || `${rootId} did not save it`);
+    if (!r?.ok) return setErr(d?.error || `${rootName} did not save it`);
     setSaved(`default model: ${model || 'its own pick'}`);
     setOpenModel(false);
     await b.reload();
@@ -103,11 +106,11 @@ function Harness({ rootId, name }: { rootId: string; name: string }) {
       data-root={rootId}
       data-harness={name}
     >
-      <SvHead href={`/roots/${enc}/harnesses`} back="harnesses" what={label} root={rootId} />
+      <SvHead href={`/roots/${hs}/harnesses`} back="harnesses" what={label} root={rootName} />
 
       {!b.rows || !row ? (
         <p className="pt-6 text-center text-xs text-[var(--oz-dim)]">
-          {b.rows && !row ? `${label} is not known on ${rootId}` : b.settingsErr || 'loading…'}
+          {b.rows && !row ? `${label} is not known on ${rootName}` : b.settingsErr || 'loading…'}
         </p>
       ) : (
         <>
@@ -146,17 +149,17 @@ function Harness({ rootId, name }: { rootId: string; name: string }) {
             </ul>
           </section>
 
-          {b.rowsFallback && <OldNote root={rootId} what="sign-ins" />}
+          {b.rowsFallback && <OldNote root={rootName} what="sign-ins" />}
 
           <section className="oz-blk">
             <h2>where its sign-in lives</h2>
             <div>
               <p>
-                Inside {label} itself, on host {rootId}. Bifrost never reads, copies or stores it.
+                Inside {label} itself, on host {rootName}. Bifrost never reads, copies or stores it.
               </p>
               {row.sign_in_hint && (
                 <code className="sv-term" data-testid="sign-in-hint">
-                  sign in or out at {rootId}&apos;s terminal:
+                  sign in or out at {rootName}&apos;s terminal:
                   {'\n'}
                   <b>$ {row.sign_in_hint}</b>
                 </code>
@@ -168,7 +171,7 @@ function Harness({ rootId, name }: { rootId: string; name: string }) {
             <h2>may use</h2>
             <div>
               <div className="sv-r1">
-                <span className="nm">{rootId} may use it</span>
+                <span className="nm">{rootName} may use it</span>
                 <span className="ml-auto">
                   <MayUsePill
                     row={row}

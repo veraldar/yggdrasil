@@ -1514,7 +1514,9 @@ async fn create_session(State(st): State<AppState>, body: Option<Json<Value>>) -
         (engine, model, agent_asked) = (None, None, agent_asked.map(profiles::Profiles::resolve));
     }
     // the phone starts a session on another root (the roots sheet): made there, a proxy here
-    if let Some(root) = body["root"].as_str().filter(|r| !r.is_empty() && *r != st.config.peers.me) {
+    // the root by its id or by the name the owner knows it by
+    let root_asked = body["root"].as_str().filter(|r| !r.is_empty()).map(|r| st.config.peers.canon(r));
+    if let Some(root) = root_asked.as_deref().filter(|r| *r != st.config.peers.me) {
         if body["report_to"].is_object() {
             return bad_request("a session another root asks for runs here (no root)");
         }

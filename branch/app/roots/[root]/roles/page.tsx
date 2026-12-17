@@ -3,7 +3,7 @@
 /** /roots/[root]/roles — every role on this root (storyboard A9/H5): `[TAG] name` + `default` or
  *  `set here`, the harness and model under it, and why a role will not start. Roles my defaults
  *  carry that this root lacks sit greyed with "add". A row opens the full editor. */
-import { use, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { LineIcon } from '@/components/line-icon';
@@ -12,16 +12,19 @@ import { SvHead } from '@/components/sv';
 import { byRole, roleTag } from '@/lib/agents';
 import { harnessLabel, roleWarning } from '@/lib/harnesses';
 import { missingRoles, resetBody, roleState } from '@/lib/role-defaults';
-import { rootOfParam } from '@/lib/root-param';
+import { useRootIdentity } from '@/components/root-identity';
 import { useRootBundle } from '@/lib/use-root-bundle';
 
-export default function Page({ params }: { params: Promise<{ root: string }> }) {
-  const root = rootOfParam(use(params).root);
+export default function Page(_: { params: Promise<{ root: string }> }) {
+  const root = useRootIdentity().id;
   return <Roles key={root} rootId={root} />;
 }
 
 function Roles({ rootId }: { rootId: string }) {
   const enc = encodeURIComponent(rootId);
+  const ident = useRootIdentity();
+  const rootName = ident.label;
+  const hs = encodeURIComponent(ident.slug);
   const router = useRouter();
   const b = useRootBundle(rootId, { rows: true, defaults: true });
   const [naming, setNaming] = useState(false);
@@ -50,10 +53,10 @@ function Roles({ rootId }: { rootId: string }) {
         body: JSON.stringify(resetBody(d)),
       });
       const j = (await r.json().catch(() => null)) as { error?: string } | null;
-      if (!r.ok) return setErr(j?.error || `${rootId} did not add it (${r.status})`);
+      if (!r.ok) return setErr(j?.error || `${rootName} did not add it (${r.status})`);
       await b.reload();
     } catch {
-      setErr(`${rootId} did not answer`);
+      setErr(`${rootName} did not answer`);
     } finally {
       setBusy('');
     }
@@ -63,7 +66,7 @@ function Roles({ rootId }: { rootId: string }) {
   const create = () => {
     const n = name.trim();
     if (!ok) return;
-    router.push(`/roots/${enc}/roles/${n}${roles.some((r) => r.name === n) ? '' : '?new=1'}`);
+    router.push(`/roots/${hs}/roles/${n}${roles.some((r) => r.name === n) ? '' : '?new=1'}`);
   };
 
   return (
@@ -72,7 +75,7 @@ function Roles({ rootId }: { rootId: string }) {
       data-testid="roles-page"
       data-root={rootId}
     >
-      <SvHead href={`/roots/${enc}/settings`} back="settings" what="roles" root={rootId} />
+      <SvHead href={`/roots/${hs}/settings`} back="settings" what="roles" root={rootName} />
 
       {!b.settings && (
         <p className="pt-6 text-center text-xs text-[var(--oz-dim)]">
@@ -84,7 +87,7 @@ function Roles({ rootId }: { rootId: string }) {
         <>
           {!b.reachable && !b.isHome && (
             <p className="note" data-testid="root-off">
-              {rootId} is off: last known
+              {rootName} is off: last known
             </p>
           )}
           <section className={`oz-blk ${b.reachable ? '' : 'oz-gone'}`}>
@@ -113,7 +116,7 @@ function Roles({ rootId }: { rootId: string }) {
                     data-role={r.name}
                     data-state={state ?? ''}
                   >
-                    <Link href={`/roots/${enc}/roles/${encodeURIComponent(r.name)}`}>
+                    <Link href={`/roots/${hs}/roles/${encodeURIComponent(r.name)}`}>
                       <span className="sv-r1">
                         <span className="nm">
                           <span className="opacity-60" aria-hidden="true">

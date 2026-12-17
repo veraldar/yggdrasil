@@ -5,7 +5,7 @@ import { rootsGate, trunkRootsGate } from '@/lib/admin';
 import { OC } from '@/lib/oc';
 import { NO_STORE } from '@/lib/pairing';
 import { needsUpdate, rootLacksRoute } from '@/lib/root-outdated';
-import { ROOT_NAME } from '@/lib/roots';
+import { ROOT_NAME, canonRootId } from '@/lib/roots';
 import { REAUTH as TRUNK_REAUTH } from '@/lib/trunk-auth';
 
 /** null = go on; else the refusal to answer with */
@@ -24,7 +24,8 @@ export async function gate(req: Request): Promise<NextResponse | null> {
     : NextResponse.json({ error: 'device token required', reauth: 'pair' }, { status: 401 });
 }
 
-/** the [root] segment: a plain root name, or null */
+/** the [root] segment: a plain root name or id, or null — a name the root wears (/roots/thor) comes
+ *  back as its id (lib/root-names.ts), the key every record and the brain's routes use */
 export async function rootParam(ctx: {
   params: Promise<{ root: string }>;
 }): Promise<string | null> {
@@ -34,7 +35,7 @@ export async function rootParam(ctx: {
   } catch {
     return null;
   }
-  return ROOT_NAME.test(root) ? root : null;
+  return ROOT_NAME.test(root) ? await canonRootId(root) : null;
 }
 
 export const badRoot = () => NextResponse.json({ error: 'not a root name' }, { status: 400 });

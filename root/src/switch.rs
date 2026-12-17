@@ -68,6 +68,9 @@ pub struct Ask {
     /// Test traffic (a rig, a live check; eval 12-09 SD): the line is written and answered, but
     /// stored `internal` + `test` — never in the owner's chat, never read by the model.
     pub test: bool,
+    /// what the owner calls this root, when home knows a name for it (the trunk's) and the root's
+    /// own id (its YGG_ROOT_NAME) is not it: the line names the root so
+    pub label: Option<String>,
 }
 
 impl Ask {
@@ -80,13 +83,14 @@ impl Ask {
             heard: short("heard"),
             budget_ms: v["budget_ms"].as_u64().unwrap_or(BUDGET_DEFAULT_MS).min(BUDGET_CAP_MS),
             test: v["test"] == true,
+            label: short("label"),
         }
     }
 
     /// The same ask for the next hop, with what is left of the budget.
     fn forwarded(&self, budget_ms: u64) -> Value {
         json!({ "heard_after": self.heard_after, "lang": if self.lang == Lang::Fr { "fr" } else { "en" },
-            "from": self.from, "heard": self.heard, "budget_ms": budget_ms, "test": self.test })
+            "from": self.from, "heard": self.heard, "budget_ms": budget_ms, "test": self.test, "label": self.label })
     }
 }
 
@@ -268,7 +272,7 @@ fn facts_of(st: &AppState, id: &str, ask: &Ask) -> Option<Facts> {
     let role = crate::profile_of(st, &info).name;
     let note = first_clause(&st.config.peers.note, 100);
     let (world, _) = crate::roots::current_look(st);
-    Some(Facts { root: st.config.peers.me.clone(), busy, running: running.into_iter().map(|(_, t)| t).collect(), waiting, role, note, world })
+    Some(Facts { root: ask.label.clone().unwrap_or_else(|| st.config.peers.me.clone()), busy, running: running.into_iter().map(|(_, t)| t).collect(), waiting, role, note, world })
 }
 
 /// A root's visual world as a tone, never its name: given the name ("aether"), the lines said it
@@ -442,7 +446,11 @@ async fn forward(st: &AppState, proxy: &str, ask: &Ask, t0: Instant) -> Response
     let left = ask.budget_ms.saturating_sub(t0.elapsed().as_millis() as u64);
     let theirs = left.saturating_sub(HOP_MS);
     let path = format!("/session/{rid}/switch-line");
-    match crate::peers::call_ms(st, &root, "POST", &path, Some(ask.forwarded(theirs)), theirs + HOP_WAIT_MS).await {
+    // the root writes its line with the name home shows the owner, not its own trunk id
+    let mut fwd = ask.forwarded(theirs);
+    let label = st.config.peers.label(&root);
+    fwd["label"] = if label != root { json!(label) } else { Value::Null };
+    match crate::peers::call_ms(st, &root, "POST", &path, Some(fwd), theirs + HOP_WAIT_MS).await {
         Ok(v) if v["line"].is_string() => Json(v).into_response(),
         Ok(v) => refuse(StatusCode::BAD_GATEWAY, Some(&root), format!("{root} answered without a line: {}", v.to_string().chars().take(200).collect::<String>()), None),
         // a root whose brain does not know the route yet (an older build) — or no such session there

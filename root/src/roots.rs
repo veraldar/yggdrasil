@@ -80,10 +80,17 @@ pub fn ensure_main_proxy(st: &AppState, root: &str, rid: Option<&str>) -> Option
         // a stand-in stamp left by an earlier release (12-01: "build · gemini-4-neon-high" on the
         // lab's MAIN) goes: nothing of this root runs it
         let stamped = ["engine", "model", "harness"].iter().any(|k| info.get(*k).is_some());
-        let stale = stamped || info["remote"]["id"] != rid || info["archived"] == true || (mine.is_some() && info["parentID"].as_str() != mine.as_deref());
+        // the owner sees the root's name, not its trunk id (a title made before the name was known)
+        let title = format!("[MAIN] {}", st.config.peers.label(root));
+        let retitled = info["title"].as_str().is_some_and(|t| t.starts_with("[MAIN] ") && t != title);
+        let stale = stamped || retitled || info["remote"]["id"] != rid || info["archived"] == true || (mine.is_some() && info["parentID"].as_str() != mine.as_deref());
         if stale {
             with_session(st, &id, |s| {
                 no_stand_in(&mut s.info);
+                if retitled {
+                    s.info["title"] = json!(title);
+                    s.info["card"]["topic"] = json!(format!("{}'s MAIN", st.config.peers.label(root)));
+                }
                 s.info["remote"]["id"] = json!(rid);
                 if s.info["archived"] == true {
                     s.info["archived"] = json!(false);
@@ -98,13 +105,13 @@ pub fn ensure_main_proxy(st: &AppState, root: &str, rid: Option<&str>) -> Option
         }
         return Some(id);
     }
-    let title = format!("[MAIN] {root}");
+    let title = format!("[MAIN] {}", st.config.peers.label(root));
     let info = crate::new_session(st, &title, mine.as_deref(), None, None, None);
     let id = info["id"].as_str()?.to_string();
     with_session(st, &id, |s| {
         s.info["remote"] = json!({ "root": root, "id": rid });
         no_stand_in(&mut s.info);
-        s.info["card"] = json!({ "kind": "root-main", "topic": format!("{root}'s MAIN"), "root": root, "status": "idle",
+        s.info["card"] = json!({ "kind": "root-main", "topic": format!("{}'s MAIN", st.config.peers.label(root)), "root": root, "status": "idle",
             "created": now_ms(), "updated": now_ms() });
     });
     eprintln!("root {}: {root}'s MAIN is {rid} there, {id} here", st.config.peers.me);
@@ -395,6 +402,8 @@ pub fn health(st: &AppState) -> Vec<Value> {
             };
             json!({
                 "name": name,
+                // what the owner sees and types for it (the trunk's name; the id when it has none)
+                "label": p.label(name),
                 // answered in the last 3 minutes, and no call failed to reach it since
                 "reachable": reachable,
                 "seen": seen_ms,
@@ -703,7 +712,7 @@ pub async fn sessions(st: &AppState, name: &str) -> Value {
                     snap["main_info"] = m.clone();
                 }
             });
-            json!({ "root": name, "reachable": true, "main": main, "sessions": rows })
+            json!({ "root": name, "label": st.config.peers.label(&name), "reachable": true, "main": main, "sessions": rows })
         }
         // not there right now: cached last-known rows from snapshot + any local proxies, greyed on the phone
         other => {
@@ -740,7 +749,7 @@ pub async fn sessions(st: &AppState, name: &str) -> Value {
                     json!({ "id": s.info["remote"]["id"], "proxy": p, "title": "[MAIN]", "preview": preview, "busy": false })
                 })
                 .or_else(|| snap.as_ref().and_then(|s| s.get("main_info")).filter(|v| v.is_object()).cloned());
-            json!({ "root": name, "reachable": false, "main": main, "sessions": sorted(by_rid.into_values().collect()) })
+            json!({ "root": name, "label": st.config.peers.label(&name), "reachable": false, "main": main, "sessions": sorted(by_rid.into_values().collect()) })
         }
     }
 }
@@ -965,6 +974,7 @@ pub async fn get_model(State(st): State<AppState>, headers: HeaderMap) -> Respon
 /// `POST /root/peers/{name}/model {share}` — the owner approved `name` with "Same as the home
 /// root" (the app calls it at approval). From this computer only, never from another root.
 pub async fn post_share(State(st): State<AppState>, ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>, headers: HeaderMap, Path(name): Path<String>, Json(body): Json<Value>) -> Response {
+    let name = st.config.peers.canon(&name);
     if !addr.ip().is_loopback() || peers::from_peer(&headers) {
         return err(StatusCode::FORBIDDEN, "only this root shares its model");
     }
@@ -1146,6 +1156,7 @@ pub async fn put_peer_model(
     Path(name): Path<String>,
     Json(body): Json<Value>,
 ) -> Response {
+    let name = st.config.peers.canon(&name);
     if !addr.ip().is_loopback() || peers::from_peer(&headers) {
         return err(StatusCode::FORBIDDEN, "only this computer sets a root's model");
     }
@@ -1191,6 +1202,7 @@ fn err(code: StatusCode, msg: &str) -> Response {
 }
 
 pub async fn get_sessions(State(st): State<AppState>, Path(name): Path<String>) -> Response {
+    let name = st.config.peers.canon(&name);
     if name != st.config.peers.me && st.config.peers.url(&name).is_none() && !has_proxies(&st, &name) && !st.config.peers.snapshots.lock().unwrap().contains_key(&name) {
         return err(StatusCode::NOT_FOUND, &format!("unknown root {name}"));
     }
@@ -1229,6 +1241,7 @@ pub async fn put_peer_theme(
     Path(name): Path<String>,
     Json(body): Json<Value>,
 ) -> Response {
+    let name = st.config.peers.canon(&name);
     if !addr.ip().is_loopback() || peers::from_peer(&headers) {
         return err(StatusCode::FORBIDDEN, "only this root changes a root's settings");
     }
@@ -1265,6 +1278,7 @@ pub async fn put_peer_theme(
 /// `GET /root/{name}/settings` — theme, hardware, models, roles and engines of `name` (live when
 /// reachable, else from home's persisted snapshot `data/roots/<name>.json`).
 pub async fn get_settings(State(st): State<AppState>, Path(name): Path<String>) -> Response {
+    let name = st.config.peers.canon(&name);
     let me = st.config.peers.me.clone();
     if name == me {
         let desc = peers::describe(&st);
@@ -1274,6 +1288,7 @@ pub async fn get_settings(State(st): State<AppState>, Path(name): Path<String>) 
         let models: Vec<String> = st.config.models.clone();
         let has_model = !st.config.model.trim().is_empty() && !st.config.base_url.trim().is_empty();        return Json(json!({
             "root": me,
+            "label": st.config.peers.label(&me),
             "home": true,
             "reachable": true,
             "seen": now_ms(),
@@ -1326,6 +1341,7 @@ pub async fn get_settings(State(st): State<AppState>, Path(name): Path<String>) 
             .collect();
         return Json(json!({
             "root": name,
+            "label": st.config.peers.label(&name),
             "home": false,
             "reachable": true,
             "seen": now,
@@ -1345,6 +1361,7 @@ pub async fn get_settings(State(st): State<AppState>, Path(name): Path<String>) 
         .unwrap_or_else(|| default_theme_for(&name, false));
     Json(json!({
         "root": name,
+        "label": st.config.peers.label(&name),
         "home": false,
         "reachable": false,
         "seen": snap["seen"].as_u64(),
@@ -1366,6 +1383,7 @@ pub async fn put_root_agent(
     Path((name, agent)): Path<(String, String)>,
     Json(body): Json<Value>,
 ) -> Response {
+    let name = st.config.peers.canon(&name);
     if !addr.ip().is_loopback() || peers::from_peer(&headers) {
         return err(StatusCode::FORBIDDEN, "only this root changes a root's roles");
     }
@@ -1397,6 +1415,7 @@ pub async fn put_root_engine(
     Path((name, engine)): Path<(String, String)>,
     Json(body): Json<Value>,
 ) -> Response {
+    let name = st.config.peers.canon(&name);
     if !addr.ip().is_loopback() || peers::from_peer(&headers) {
         return err(StatusCode::FORBIDDEN, "only this root changes a root's engines");
     }
@@ -1456,6 +1475,7 @@ fn refuse_peer(addr: &std::net::SocketAddr, headers: &HeaderMap, what: &str) -> 
 
 /// `GET /root/{name}/provider` — that root's `GET /provider` answer, as it is.
 pub async fn get_root_provider(State(st): State<AppState>, Path(name): Path<String>) -> Response {
+    let name = st.config.peers.canon(&name);
     match target(&st, &name) {
         Err(r) => r,
         Ok(Target::Me) => crate::get_provider(State(st)).await,
@@ -1473,6 +1493,7 @@ pub async fn put_root_provider(
     Path(name): Path<String>,
     Json(body): Json<Value>,
 ) -> Response {
+    let name = st.config.peers.canon(&name);
     if let Some(r) = refuse_peer(&addr, &headers, "providers") {
         return r;
     }
@@ -1490,6 +1511,7 @@ pub async fn delete_root_provider(
     headers: HeaderMap,
     Path((name, pid)): Path<(String, String)>,
 ) -> Response {
+    let name = st.config.peers.canon(&name);
     if let Some(r) = refuse_peer(&addr, &headers, "providers") {
         return r;
     }
@@ -1508,6 +1530,7 @@ pub async fn delete_root_provider(
 /// `GET /root/{name}/agent/{agent}` — that root's `GET /agent/{agent}`: the role's whole detail
 /// (prompt, models_by_harness, customizable, fallback_effective…).
 pub async fn get_root_agent(State(st): State<AppState>, Path((name, agent)): Path<(String, String)>) -> Response {
+    let name = st.config.peers.canon(&name);
     match target(&st, &name) {
         Err(r) => r,
         Ok(Target::Me) => crate::get_agent(State(st), Path(agent)).await,
@@ -1526,6 +1549,7 @@ pub async fn get_root_agent(State(st): State<AppState>, Path((name, agent)): Pat
 /// `GET /root/{name}/harness` — that root's harness rows (`GET /harness`). A root older than this
 /// build answers 404: the app falls back to `/root/{name}/settings` engines.
 pub async fn get_root_harness(State(st): State<AppState>, Path(name): Path<String>) -> Response {
+    let name = st.config.peers.canon(&name);
     match target(&st, &name) {
         Err(r) => r,
         Ok(Target::Me) => Json(Value::Array(crate::settings_v2::rows(&st))).into_response(),
@@ -1541,6 +1565,7 @@ pub async fn put_root_may_use(
     Path((name, h)): Path<(String, String)>,
     Json(body): Json<Value>,
 ) -> Response {
+    let name = st.config.peers.canon(&name);
     if let Some(r) = refuse_peer(&addr, &headers, "harnesses") {
         return r;
     }
@@ -1558,11 +1583,12 @@ pub async fn put_root_may_use(
 
 /// `GET /root/{name}/artifacts` — files made on `name` (live when reachable, else from snapshot).
 pub async fn get_artifacts(State(st): State<AppState>, Path(name): Path<String>) -> Response {
+    let name = st.config.peers.canon(&name);
     let me = st.config.peers.me.clone();
     if name == me {
         let st2 = st.clone();
         let list = tokio::task::spawn_blocking(move || crate::files::local_artifacts(&st2)).await.unwrap_or_default();
-        return Json(json!({ "root": me, "reachable": true, "artifacts": list })).into_response();
+        return Json(json!({ "root": me, "label": st.config.peers.label(&me), "reachable": true, "artifacts": list })).into_response();
     }
     let known = st.config.peers.url(&name).is_some()
         || has_proxies(&st, &name)
@@ -1573,7 +1599,7 @@ pub async fn get_artifacts(State(st): State<AppState>, Path(name): Path<String>)
     match peers::call(&st, &name, "GET", "/file/artifacts", None, 8).await {
         Ok(Value::Array(list)) => {
             update_snapshot(&st, &name, |snap| snap["artifacts"] = json!(list));
-            Json(json!({ "root": name, "reachable": true, "artifacts": list })).into_response()
+            Json(json!({ "root": name, "label": st.config.peers.label(&name), "reachable": true, "artifacts": list })).into_response()
         }
         _ => {
             let cached = st
@@ -1586,7 +1612,7 @@ pub async fn get_artifacts(State(st): State<AppState>, Path(name): Path<String>)
                 .and_then(|s| s["artifacts"].as_array())
                 .cloned()
                 .unwrap_or_default();
-            Json(json!({ "root": name, "reachable": false, "artifacts": cached })).into_response()
+            Json(json!({ "root": name, "label": st.config.peers.label(&name), "reachable": false, "artifacts": cached })).into_response()
         }
     }
 }
@@ -1596,6 +1622,7 @@ fn has_proxies(st: &AppState, name: &str) -> bool {
 }
 
 pub async fn post_adopt(State(st): State<AppState>, Path(name): Path<String>, Json(body): Json<Value>) -> Response {
+    let name = st.config.peers.canon(&name);
     let Some(rid) = body["id"].as_str().filter(|r| !r.is_empty()) else { return err(StatusCode::BAD_REQUEST, "id required") };
     match adopt(&st, &name, rid).await {
         Ok(v) => Json(v).into_response(),
@@ -1605,6 +1632,7 @@ pub async fn post_adopt(State(st): State<AppState>, Path(name): Path<String>, Js
 
 /// `DELETE /root/peers/{name}` — from this box only (the app's remove), never from another root.
 pub async fn delete_peer(State(st): State<AppState>, ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>, headers: HeaderMap, Path(name): Path<String>) -> Response {
+    let name = st.config.peers.canon(&name);
     if !addr.ip().is_loopback() || peers::from_peer(&headers) {
         return err(StatusCode::FORBIDDEN, "only this root removes a root");
     }
@@ -2923,6 +2951,37 @@ mod tests {
             assert_eq!(req(m, &format!("{hurl}{path}"), &as_peer, b).await.0, 403, "{m} {path}");
         }
         assert!(!home.config.profiles.read().unwrap().engine_off("codex"));
+    }
+
+    #[tokio::test]
+    async fn a_root_answers_to_its_trunk_name_as_well_as_its_id() {
+        let (home, _lab, hurl, _lurl) = two_roots_urls("http://127.0.0.1:1").await;
+        home.config.peers.labels.lock().unwrap().insert("lab".into(), "Laboratory".into());
+        // the row the app reads carries the name
+        let (code, root) = req("GET", &format!("{hurl}/root"), &[], None).await;
+        assert_eq!(code, 200, "{root}");
+        let row = root["roots"].as_array().unwrap().iter().find(|r| r["name"] == "lab").unwrap_or_else(|| panic!("{root}"));
+        assert_eq!(row["label"], "Laboratory", "{row}");
+        // by id and by name (any case) the same root answers; ids are what the answer is keyed by
+        for x in ["lab", "Laboratory", "laboratory"] {
+            let (code, v) = req("GET", &format!("{hurl}/root/{x}/settings"), &[], None).await;
+            assert_eq!((code, v["root"].as_str(), v["label"].as_str()), (200, Some("lab"), Some("Laboratory")), "{x}: {v}");
+            let (code, v) = req("GET", &format!("{hurl}/root/{x}/harness"), &[], None).await;
+            assert_eq!((code, v.as_array().map(Vec::len)), (200, Some(5)), "{x}: {v}");
+        }
+        assert_eq!(req("GET", &format!("{hurl}/root/Nobody/settings"), &[], None).await.0, 404);
+        // a root the owner calls by a name that is another root's id: only the id reaches it
+        home.config.peers.labels.lock().unwrap().insert("lab".into(), "home".into());
+        let (_, v) = req("GET", &format!("{hurl}/root/home/settings"), &[], None).await;
+        assert_eq!(v["home"], true, "home is home: {v}");
+        // a MAIN proxy reads by the name
+        home.config.peers.labels.lock().unwrap().insert("lab".into(), "Laboratory".into());
+        let id = ensure_main_proxy(&home, "lab", Some("ses_main_there")).expect("a proxy");
+        assert_eq!(home.sessions.lock().unwrap()[&id].info["title"], "[MAIN] Laboratory");
+        // the name was learned after the proxy was made: the title follows
+        home.config.peers.labels.lock().unwrap().insert("lab".into(), "Lab 2".into());
+        assert_eq!(ensure_main_proxy(&home, "lab", Some("ses_main_there")).as_deref(), Some(id.as_str()));
+        assert_eq!(home.sessions.lock().unwrap()[&id].info["title"], "[MAIN] Lab 2");
     }
 
     #[tokio::test]

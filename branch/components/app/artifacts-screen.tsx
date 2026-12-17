@@ -203,17 +203,26 @@ function HtmlThumb({ name, src }: { name: string; src: string }) {
   );
 }
 
-export function ArtifactsScreen({ root = '' }: { root?: string }) {
+/** `root` is the computer's id; `name` what the owner reads and `slug` the word its page wears */
+export function ArtifactsScreen({
+  root = '',
+  name,
+  slug,
+}: {
+  root?: string;
+  name?: string;
+  slug?: string;
+}) {
   // a computer's own page wears the world picked for it; the tree's page the app's
-  return root ? <RootWorld root={root} /> : <Gallery root="" />;
+  return root ? <RootWorld root={root} name={name} slug={slug} /> : <Gallery root="" />;
 }
 
-function RootWorld({ root }: { root: string }) {
+function RootWorld({ root, name, slug }: { root: string; name?: string; slug?: string }) {
   useRootWorld(root);
-  return <Gallery root={root} />;
+  return <Gallery root={root} name={name} slug={slug} />;
 }
 
-function Gallery({ root }: { root: string }) {
+function Gallery({ root, name, slug }: { root: string; name?: string; slug?: string }) {
   // opened from a session header's key (`?from=main`, `?from=<a session's slug>` — a session on
   // another root, 12-01): back returns to that session, not to the home screen or the root's page
   const [fromSession, setFromSession] = useState('');
@@ -317,7 +326,7 @@ function Gallery({ root }: { root: string }) {
   const backHref = fromSession
     ? `/session/${fromSession}`
     : root
-      ? `/roots/${encodeURIComponent(root)}`
+      ? `/roots/${encodeURIComponent(slug || root)}`
       : homeHref;
   const seen = forRoot(there, files);
   const unread = countUnseen(seen);
@@ -357,7 +366,7 @@ function Gallery({ root }: { root: string }) {
           </span>
           <h1 className="truncate text-[13px]">
             artifacts
-            {root && <span className="text-[var(--oz-dim)]"> · {root}</span>}
+            {root && <span className="text-[var(--oz-dim)]"> · {name || root}</span>}
           </h1>
         </Link>
         {unread > 0 && (

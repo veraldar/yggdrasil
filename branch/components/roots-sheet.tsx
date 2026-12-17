@@ -9,6 +9,7 @@
  *           own root's palette (the world picked for it, else the app's own) — no swatches
  *    hold   (not home) → "Remove <name>?" · Remove / Keep
  *  Labels and state only (the owner's rule: no help text). */
+import { rootHref } from '@/lib/root-names';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTheme } from 'next-themes';
 import { useRouter } from 'next/navigation';
@@ -526,7 +527,7 @@ export function RootsSheet({
                       return;
                     }
                     onClose();
-                    router.push(r.home ? homePathOf(r.id) : `/roots/${encodeURIComponent(r.id)}`);
+                    router.push(r.home ? homePathOf(r.id) : rootHref(r.id, rows));
                   }}
                 >
                   <div className="oz-r1">

@@ -4,22 +4,25 @@
  *  (built-in · runs on the root's own providers · providers ›), then each program with its sign-in
  *  state and a "may use" switch; programs this host lacks collapse into one line. Roles that will
  *  not start (their harness is absent, signed out or off) are listed under it. */
-import { use, useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { MayUsePill, OldNote, SvHead, useMayUse } from '@/components/sv';
 import { byRole, roleTag } from '@/lib/agents';
 import { absentLine, harnessState, roleWarning } from '@/lib/harnesses';
 import { normalizeProvidersResponse } from '@/lib/providers';
-import { rootOfParam } from '@/lib/root-param';
+import { useRootIdentity } from '@/components/root-identity';
 import { useRootBundle } from '@/lib/use-root-bundle';
 
-export default function Page({ params }: { params: Promise<{ root: string }> }) {
-  const root = rootOfParam(use(params).root);
+export default function Page(_: { params: Promise<{ root: string }> }) {
+  const root = useRootIdentity().id;
   return <Harnesses key={root} rootId={root} />;
 }
 
 function Harnesses({ rootId }: { rootId: string }) {
   const enc = encodeURIComponent(rootId);
+  const ident = useRootIdentity();
+  const rootName = ident.label;
+  const hs = encodeURIComponent(ident.slug);
   const b = useRootBundle(rootId, { rows: true });
   const [provNames, setProvNames] = useState<string[] | null>(null);
   const mu = useMayUse(rootId, b.rows, b.reload);
@@ -45,7 +48,7 @@ function Harnesses({ rootId }: { rootId: string }) {
       data-testid="harnesses-page"
       data-root={rootId}
     >
-      <SvHead href={`/roots/${enc}/settings`} back="settings" what="harnesses" root={rootId} />
+      <SvHead href={`/roots/${hs}/settings`} back="settings" what="harnesses" root={rootName} />
 
       {!rows && (
         <p className="pt-6 text-center text-xs text-[var(--oz-dim)]">
@@ -57,7 +60,7 @@ function Harnesses({ rootId }: { rootId: string }) {
         <>
           {!b.reachable && !b.isHome && (
             <p className="note" data-testid="root-off">
-              {rootId} is off: last known
+              {rootName} is off: last known
             </p>
           )}
           <section className={`oz-blk ${b.reachable ? '' : 'oz-gone'}`}>
@@ -66,14 +69,14 @@ function Harnesses({ rootId }: { rootId: string }) {
             </h2>
             <ul className="sv-list" data-testid="harness-list">
               <li data-testid="harness-row" data-harness="root">
-                <Link href={`/roots/${enc}/harnesses/root`} data-testid="harness-root">
+                <Link href={`/roots/${hs}/harnesses/root`} data-testid="harness-root">
                   <span className="sv-r1">
                     <b className="font-normal">root</b>
                     <span className="sv-tag">built-in</span>
                     <span className="go">providers ›</span>
                   </span>
                   <span className="sv-sub" data-testid="root-provider-names">
-                    runs on {rootId}&apos;s own providers
+                    runs on {rootName}&apos;s own providers
                     {provNames && provNames.length > 0 ? `: ${provNames.join(' · ')}` : ''}
                   </span>
                 </Link>
@@ -84,7 +87,7 @@ function Harnesses({ rootId }: { rootId: string }) {
                   <li key={h.name} data-testid="harness-row" data-harness={h.name}>
                     <div className="sv-r1">
                       <Link
-                        href={`/roots/${enc}/harnesses/${h.name}`}
+                        href={`/roots/${hs}/harnesses/${h.name}`}
                         className="nm flex-1"
                         data-testid={`harness-${h.name}`}
                       >
@@ -122,7 +125,7 @@ function Harnesses({ rootId }: { rootId: string }) {
             )}
             {b.rowsFallback && (
               <div>
-                <OldNote root={rootId} what="sign-ins" />
+                <OldNote root={rootName} what="sign-ins" />
               </div>
             )}
           </section>
@@ -134,7 +137,7 @@ function Harnesses({ rootId }: { rootId: string }) {
                 {stuck.map(({ r, why }) => (
                   <li key={r.name}>
                     <Link
-                      href={`/roots/${enc}/roles/${encodeURIComponent(r.name)}`}
+                      href={`/roots/${hs}/roles/${encodeURIComponent(r.name)}`}
                       className="oz-k bar flex w-full justify-start px-3"
                     >
                       <span className="truncate">

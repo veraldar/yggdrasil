@@ -78,6 +78,9 @@ pub struct Peers {
     pub snapshots: Mutex<HashMap<String, Value>>,
     /// trunk v1: root id → sha256 hex of that root's own peer token (from YGG_PEERS_FROM)
     pub root_tokens: Mutex<HashMap<String, String>>,
+    /// root id → the name the owner sees and types (the trunk directory's `name`, read from
+    /// YGG_PEERS_FROM); only roots whose name differs from their id. The id stays the key everywhere.
+    pub labels: Mutex<HashMap<String, String>>,
 }
 
 /// Work passed from root to root more often than this is refused (L6): two MAINs can never hand
@@ -103,6 +106,20 @@ pub fn origin(url: &str) -> Option<String> {
 /// url segment, so nothing else is taken.
 pub fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
+/// id → name for the roots a YGG_PEERS_FROM answer names differently (`[{"id","name"}]`, the wg door's
+/// list): a name that is empty, long, holds a control character, or only repeats the id is no label.
+pub fn root_labels(v: &Value) -> HashMap<String, String> {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| {
+            let id = r["id"].as_str().filter(|id| valid_id(id))?;
+            let name = r["name"].as_str()?.trim();
+            (!name.is_empty() && name.chars().count() <= 64 && !name.chars().any(char::is_control) && name != id).then(|| (id.to_string(), name.to_string()))
+        })
+        .collect()
 }
 
 /// The ids in a YGG_PEERS_FROM answer (`[{"id":…,"since":…}]`); anything else in it is ignored.
@@ -200,6 +217,7 @@ impl Peers {
             look: Mutex::new((default_theme, 0)),
             snapshots: Mutex::new(HashMap::new()),
             root_tokens: Mutex::new(HashMap::new()),
+            labels: Mutex::new(HashMap::new()),
         }
     }
 
@@ -213,6 +231,36 @@ impl Peers {
 
     pub fn names(&self) -> Vec<String> {
         self.all().into_iter().map(|(n, _)| n).collect()
+    }
+
+    /// What the owner sees for root `id`: its trunk name when the directory gives one, else the id.
+    pub fn label(&self, id: &str) -> String {
+        self.labels.lock().unwrap().get(id).cloned().unwrap_or_else(|| id.to_string())
+    }
+
+    /// The root `x` means, by id or by name: an exact id wins; else the one root whose name (or id)
+    /// equals `x` ignoring case. A name two roots share, or one that is also another root's id,
+    /// resolves to nothing — only the id works then.
+    pub fn resolve(&self, x: &str) -> Option<String> {
+        let labels = self.labels.lock().unwrap().clone();
+        let removed = self.removed.lock().unwrap().clone();
+        let mut ids: Vec<String> = vec![self.me.clone()];
+        ids.extend(self.all().into_iter().map(|(n, _)| n));
+        ids.extend(labels.keys().filter(|k| !removed.contains(*k)).cloned());
+        ids.sort();
+        ids.dedup();
+        if ids.iter().any(|i| i == x) {
+            return Some(x.to_string());
+        }
+        let lx = x.to_lowercase();
+        let hits: Vec<&String> =
+            ids.iter().filter(|i| i.to_lowercase() == lx || labels.get(*i).is_some_and(|l| l.to_lowercase() == lx)).collect();
+        (hits.len() == 1).then(|| hits[0].clone())
+    }
+
+    /// `resolve`, or `x` as it came (an id no list knows yet, a root only its proxies remember).
+    pub fn canon(&self, x: &str) -> String {
+        self.resolve(x).unwrap_or_else(|| x.to_string())
     }
 
     pub fn url(&self, name: &str) -> Option<String> {
@@ -340,6 +388,9 @@ pub async fn learn(st: &AppState) -> Result<Vec<String>, String> {
         let mut hashes = root_token_hashes(&v);
         hashes.retain(|id, _| !removed.contains(id));
         *p.root_tokens.lock().unwrap() = hashes;
+        let mut labels = root_labels(&v);
+        labels.retain(|id, _| !removed.contains(id));
+        *p.labels.lock().unwrap() = labels;
     }
     let (added, gone) = {
         let mut learned = p.learned.lock().unwrap();
@@ -481,7 +532,7 @@ pub fn describe(st: &AppState) -> Value {
     let profiles: Vec<Value> = st.config.profiles.read().unwrap().by_name.values().map(|p| json!({ "name": p.name, "description": p.description, "harness": p.harness })).collect();
     let (theme, theme_rev) = crate::roots::current_look(st);
     json!({
-        "name": st.config.peers.me, "note": st.config.peers.note, "models": models, "profiles": profiles,
+        "name": st.config.peers.me, "label": st.config.peers.label(&st.config.peers.me), "note": st.config.peers.note, "models": models, "profiles": profiles,
         "theme": theme, "theme_rev": theme_rev,
         "build": build_info(),
         "hardware": { "os": std::env::consts::OS, "arch": std::env::consts::ARCH,
@@ -529,15 +580,22 @@ pub fn roots_view(st: &AppState) -> String {
         return String::new();
     }
     let me = summary(&describe(st));
-    view(&me, &peers, &p.seen.lock().unwrap(), now_ms())
+    let labels = p.labels.lock().unwrap().clone();
+    view(&me, &peers, &p.seen.lock().unwrap(), now_ms(), &labels)
 }
 
-fn view(me: &str, peers: &[(String, String)], seen: &HashMap<String, (u64, Value)>, now: u64) -> String {
+fn view(me: &str, peers: &[(String, String)], seen: &HashMap<String, (u64, Value)>, now: u64, labels: &HashMap<String, String>) -> String {
     let mut out = format!("[roots] where sessions can run (session_start root=<name>; default = this one):\n- {me} (this root)\n");
     for (name, _) in peers {
+        // the owner's name for it (the trunk's), never the trunk id; session_start takes either
+        let shown = labels.get(name).map(String::as_str).unwrap_or(name);
         match seen.get(name) {
-            Some((at, r)) if now.saturating_sub(*at) < 180_000 => out.push_str(&format!("- {}\n", summary(r))),
-            _ => out.push_str(&format!("- {name}: unreachable right now\n")),
+            Some((at, r)) if now.saturating_sub(*at) < 180_000 => {
+                let mut r = r.clone();
+                r["name"] = json!(shown);
+                out.push_str(&format!("- {}\n", summary(&r)))
+            }
+            _ => out.push_str(&format!("- {shown}: unreachable right now\n")),
         }
     }
     out
@@ -794,6 +852,37 @@ mod tests {
     }
 
     #[test]
+    fn the_trunk_names_label_roots_and_resolve_by_name_or_id() {
+        let p = Peers::new("home".into(), "", Some("http://127.0.0.1:18398/_wg/_roots".into()), None, None, String::new());
+        let ids: Vec<String> = ["thor-2", "rt_mNHY_KilD2NGfq0F", "loki", "net", "twin-a", "twin-b", "clash", "Other"].iter().map(|s| s.to_string()).collect();
+        merge(&p.list, &mut p.learned.lock().unwrap(), &p.me, &p.via, &ids);
+        let dir = json!([
+            { "id": "thor-2", "name": "thor" }, { "id": "rt_mNHY_KilD2NGfq0F", "name": "sigyn" }, { "id": "loki", "name": "Loki" },
+            { "id": "net", "name": "net" }, { "id": "twin-a", "name": "Twin" }, { "id": "twin-b", "name": "twin" },
+            { "id": "clash", "name": "net" }, { "id": "Other", "name": "bad\nname" }
+        ]);
+        let labels = root_labels(&dir);
+        assert_eq!(labels.len(), 6, "{labels:?}: name == id and a name with a control character are no labels");
+        *p.labels.lock().unwrap() = labels;
+        assert_eq!((p.label("thor-2"), p.label("rt_mNHY_KilD2NGfq0F"), p.label("loki"), p.label("net"), p.label("zzz")), ("thor".into(), "sigyn".into(), "Loki".into(), "net".into(), "zzz".into()));
+        // an id always works, a name works in any case
+        for (x, want) in [("thor-2", "thor-2"), ("thor", "thor-2"), ("Thor", "thor-2"), ("sigyn", "rt_mNHY_KilD2NGfq0F"), ("rt_mNHY_KilD2NGfq0F", "rt_mNHY_KilD2NGfq0F"), ("loki", "loki"), ("LOKI", "loki"), ("home", "home")] {
+            assert_eq!(p.resolve(x).as_deref(), Some(want), "{x}");
+        }
+        // a name two roots share resolves to neither: only the ids work
+        assert_eq!(p.resolve("twin"), None, "Twin and twin");
+        assert_eq!(p.resolve("twin-a").as_deref(), Some("twin-a"));
+        // a name that is also another root's id: the id wins, the name never reaches the other root
+        assert_eq!(p.resolve("net").as_deref(), Some("net"), "net is an id first");
+        assert_eq!(p.resolve("NET"), None, "net is one root's id and two roots' name: ambiguous");
+        assert_eq!(p.resolve("nobody"), None);
+        assert_eq!(p.canon("nobody"), "nobody");
+        // a removed root is not a name anyone can type any more
+        p.removed.lock().unwrap().insert("thor-2".into());
+        assert_eq!(p.resolve("thor"), None);
+    }
+
+    #[test]
     fn learned_peers_resolve_like_static_ones() {
         let p = Peers::new("home".into(), "lab=http://10.0.0.5:4100", Some("http://127.0.0.1:18398/_roots".into()), None, None, String::new());
         merge(&p.list, &mut p.learned.lock().unwrap(), &p.me, &p.via, &["mac".to_string(), "lab".to_string()]);
@@ -810,13 +899,13 @@ mod tests {
             "hardware": { "os": "macos", "cpus": 10, "mem_gb": 32 }, "load": { "running": 0 } });
         let mut seen = HashMap::new();
         seen.insert("mac".to_string(), (1_000_000u64, mac));
-        let v = view("home: no note", &peers, &seen, 1_000_000 + 60_000);
+        let v = view("home: no note", &peers, &seen, 1_000_000 + 60_000, &HashMap::new());
         assert!(v.starts_with("[roots] where sessions can run"), "{v}");
         assert!(v.contains("- home: no note (this root)\n"), "{v}");
         assert!(v.contains("- mac: no note · 10 cpu / 32 GB macos · 0 running · models m1\n"), "{v}");
         assert!(v.contains("- lab: unreachable right now\n"), "{v}");
         // 3 minutes without an answer: unreachable, still listed
-        let v = view("home: no note", &peers, &seen, 1_000_000 + 180_000);
+        let v = view("home: no note", &peers, &seen, 1_000_000 + 180_000, &HashMap::new());
         assert!(v.contains("- mac: unreachable right now\n"), "{v}");
     }
 

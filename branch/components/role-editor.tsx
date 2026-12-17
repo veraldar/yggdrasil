@@ -8,6 +8,7 @@
  *  the role into my defaults and applies it to every root still on the old default).
  *  Every call goes through /api/roots/<root>/…; a root whose brain lacks the route reads
  *  "<root> needs an update for this", an off root shows its last known values read-only. */
+import { useRootIdentity } from '@/components/root-identity';
 import { useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import OzPicker, { type OzPickItem, OzPickList } from '@/components/app/oz-picker';
@@ -74,6 +75,9 @@ type Load =
 export function RoleEditor({ rootId, name }: { rootId: string; name: string }) {
   const router = useRouter();
   const enc = encodeURIComponent(rootId);
+  const ident = useRootIdentity();
+  const rootName = ident.label;
+  const hs = encodeURIComponent(ident.slug);
   const b = useRootBundle(rootId, { rows: true, defaults: true });
   const [load, setLoad] = useState<Load>({ s: 'loading' });
   const [detail, setDetail] = useState<AgentDetail | null>(null);
@@ -155,7 +159,7 @@ export function RoleEditor({ rootId, name }: { rootId: string; name: string }) {
         return setLoad({ s: 'ok' });
       }
       if (!r || r.status === 502) return setLoad({ s: 'off' });
-      setLoad({ s: 'missing', msg: d?.error || `couldn't load ${name} on ${rootId}` });
+      setLoad({ s: 'missing', msg: d?.error || `couldn't load ${name} on ${rootName}` });
     })();
     return () => {
       stop = true;
@@ -304,7 +308,7 @@ export function RoleEditor({ rootId, name }: { rootId: string; name: string }) {
         setSaved(true);
         if (isNew) {
           setIsNew(false);
-          router.replace(`/roots/${enc}/roles/${encodeURIComponent(name)}`);
+          router.replace(`/roots/${hs}/roles/${encodeURIComponent(name)}`);
         }
       }
       void b.reload();
@@ -358,7 +362,7 @@ export function RoleEditor({ rootId, name }: { rootId: string; name: string }) {
       setArmed(false);
       return;
     }
-    router.push(`/roots/${enc}/roles`);
+    router.push(`/roots/${hs}/roles`);
   }
 
   // ── fallback chain
@@ -497,7 +501,7 @@ export function RoleEditor({ rootId, name }: { rootId: string; name: string }) {
       data-root={rootId}
       data-role={name}
     >
-      <SvHead href={`/roots/${enc}/roles`} back="roles" what={title} root={rootId} />
+      <SvHead href={`/roots/${hs}/roles`} back="roles" what={title} root={rootName} />
 
       {load.s === 'loading' && (
         <p className="pt-6 text-center text-xs text-[var(--oz-dim)]">loading…</p>
@@ -506,10 +510,10 @@ export function RoleEditor({ rootId, name }: { rootId: string; name: string }) {
       {(load.s === 'outdated' || load.s === 'off') && (
         <>
           {load.s === 'outdated' ? (
-            <OldNote root={rootId} what="role" />
+            <OldNote root={rootName} what="role" />
           ) : (
             <p className="note" data-testid="root-off">
-              {rootId} is off: last known
+              {rootName} is off: last known
             </p>
           )}
           {settingsRow && (
@@ -549,7 +553,7 @@ export function RoleEditor({ rootId, name }: { rootId: string; name: string }) {
         <>
           {!b.reachable && !b.isHome && (
             <p className="note" data-testid="root-off">
-              {rootId} is off: last known
+              {rootName} is off: last known
             </p>
           )}
           {warn && (
@@ -910,7 +914,7 @@ export function RoleEditor({ rootId, name }: { rootId: string; name: string }) {
             )}
             {saved && (
               <p className="text-[11px] text-[var(--oz-success)]" data-testid="role-saved">
-                saved on {rootId}
+                saved on {rootName}
               </p>
             )}
           </div>

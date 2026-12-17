@@ -323,7 +323,9 @@ fn switch_root(st: &AppState, caller: &str, input: &Value) -> Out {
 async fn run_remote(st: &AppState, caller: &str, name: &str, input: &Value) -> Option<Out> {
     let me = st.config.peers.me.clone();
     if name == "session_start" {
-        let root = input["root"].as_str().filter(|r| !r.is_empty() && *r != me)?;
+        let root = input["root"].as_str().filter(|r| !r.is_empty()).map(|r| st.config.peers.canon(r)).filter(|r| *r != me)?;
+        let root = root.as_str();
+        let lbl = st.config.peers.label(root);
         let (title, brief) = (input["title"].as_str().unwrap_or("work"), input["brief"].as_str().unwrap_or_default());
         let Some(asked) = asked_agent(input) else { return Some(err(agent_required(st))) };
         let profile = crate::profiles::Profiles::resolve(asked);
@@ -351,13 +353,14 @@ async fn run_remote(st: &AppState, caller: &str, name: &str, input: &Value) -> O
             Ok(pid) => {
                 publish(st, "tree.updated", json!({ "sessionID": pid, "parentID": caller }));
                 let note = crate::ignored_line(&picks, profile, None);
-                ok(format!("STARTED, NOT DONE YET: id={pid} \"{title}\" ({profile}) on root {root} reports back when finished. Tell the user it is on its way (→ {title}); never say it is done.{note}"))
+                ok(format!("STARTED, NOT DONE YET: id={pid} \"{title}\" ({profile}) on root {lbl} reports back when finished. Tell the user it is on its way (→ {title}); never say it is done.{note}"))
             }
-            Err(e) => err(format!("could not start on {root}: {e}")),
+            Err(e) => err(format!("could not start on {lbl}: {e}")),
         });
     }
     let target = resolve(&st.sessions.lock().unwrap(), input["id"].as_str().unwrap_or_default())?;
     let (root, rid) = crate::peers::remote_of(st, &target)?;
+    let lbl = st.config.peers.label(&root);
     if let Err(o) = target_of(st, caller, input) {
         return Some(o);
     }
@@ -383,7 +386,7 @@ async fn run_remote(st: &AppState, caller: &str, name: &str, input: &Value) -> O
                 s.info["asked_by"] = json!(caller); // a proxy with no parent: its answer goes to the asker
             });
             match crate::peers::send(st, &target, &root, &rid, parts, caller, hops).await {
-                Ok(()) => ok(format!("SENT, NOT DONE YET: id={target} on root {root} reports back when finished. Tell the user it is on its way; never say it is done.{}", if kept { KEPT_QUESTION } else { "" })),
+                Ok(()) => ok(format!("SENT, NOT DONE YET: id={target} on root {lbl} reports back when finished. Tell the user it is on its way; never say it is done.{}", if kept { KEPT_QUESTION } else { "" })),
                 Err(e) => err(e),
             }
         }
@@ -394,25 +397,25 @@ async fn run_remote(st: &AppState, caller: &str, name: &str, input: &Value) -> O
                     let last = v.as_array().into_iter().flatten().rev().find(|m| m["info"]["role"] == "assistant").map(message_text).unwrap_or_default();
                     // its artifact links open on that root (the owner taps the link MAIN passes on)
                     let last = crate::files::point_artifact_links(&last, &root, &rid);
-                    ok(format!("{local}(runs on root {root})\nlast reply there:\n{}", clip(&last, 3000)))
+                    ok(format!("{local}(runs on root {lbl})\nlast reply there:\n{}", clip(&last, 3000)))
                 }
-                Err(e) => ok(format!("{local}(runs on root {root}, unreachable now: {e})")),
+                Err(e) => ok(format!("{local}(runs on root {lbl}, unreachable now: {e})")),
             }
         }
         "session_close" => {
             if st.sessions.lock().unwrap().get(&target).is_some_and(crate::roots::is_root_main) {
-                return Some(err(format!("that is {root}'s MAIN — it is never closed from another root")));
+                return Some(err(format!("that is {lbl}'s MAIN — it is never closed from another root")));
             }
             let reason = input["reason"].as_str().unwrap_or("closed");
             // another root's own work (adopted, or placed there by a third root): closed here only
             let theirs = st.sessions.lock().unwrap().get(&target).is_some_and(|s| s.info["card"]["adopted"] == true || s.info["card"]["placed_by"].is_object());
             if theirs {
                 archive_family(st, &target, reason);
-                return Some(ok(format!("closed id={target} here; it is {root}'s own work and goes on there")));
+                return Some(ok(format!("closed id={target} here; it is {lbl}'s own work and goes on there")));
             }
             let _ = crate::peers::call(st, &root, "POST", &format!("/session/{rid}/close"), Some(json!({ "reason": reason })), 15).await;
             archive_family(st, &target, reason);
-            ok(format!("closed id={target} (on root {root})"))
+            ok(format!("closed id={target} (on root {lbl})"))
         }
         _ => return None,
     })
@@ -630,8 +633,8 @@ pub(crate) fn card_line(st: &AppState, id: &str, s: &Session, indent: usize) -> 
     };
     let needs = card["needs"].as_str().filter(|n| !n.is_empty() && !running).map(|n| format!(" NEEDS: {}{note}", one_line(n, 160))).unwrap_or_default();
     // where it runs (a proxy: on that root) or who asked for it (a session another root started here)
-    let on = s.info["remote"]["root"].as_str().map(|r| format!(" on {r}"))
-        .or_else(|| s.info["report_to"]["root"].as_str().map(|r| format!(" for root {r}")))
+    let on = s.info["remote"]["root"].as_str().map(|r| format!(" on {}", st.config.peers.label(r)))
+        .or_else(|| s.info["report_to"]["root"].as_str().map(|r| format!(" for root {}", st.config.peers.label(r))))
         .unwrap_or_default();
     // another root's MAIN (roots.rs): named as what it is, not by the stand-in agent here
     let who = if crate::roots::is_root_main(s) { "MAIN".to_string() } else { crate::profile_name_of(st, &s.info) };

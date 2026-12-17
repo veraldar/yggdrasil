@@ -13,7 +13,7 @@
  *  computer cannot take says so in one line, never a bare error: a computer whose brain is
  *  older than the setting reads "<name> needs an update for this" (lib/root-outdated), and the
  *  pick goes back to what it was. */
-import { use, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTheme } from 'next-themes';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -22,7 +22,7 @@ import { HOME_ROOT_KEY } from '@/components/roots-sheet';
 import { WorldPicker } from '@/components/world-picker';
 import { useTrunkMode } from '@/lib/auth-mode';
 import { usePinState } from '@/lib/pinned';
-import { ROOTS_PATH } from '@/lib/home-path';import { rootOfParam } from '@/lib/root-param';
+import { ROOTS_PATH } from '@/lib/home-path';import { useRootIdentity } from '@/components/root-identity';
 import {
   type WorldId,
   cacheRootTheme,
@@ -114,14 +114,17 @@ function ago(t: number): string {
   return `${Math.floor(s / 86400)} d ago`;
 }
 
-export default function RootSettingsPage({ params }: { params: Promise<{ root: string }> }) {
-  const root = rootOfParam(use(params).root);
+export default function RootSettingsPage(_: { params: Promise<{ root: string }> }) {
+  const root = useRootIdentity().id;
   return <RootSettings key={root} rootId={root} />;
 }
 
 function RootSettings({ rootId }: { rootId: string }) {
   const router = useRouter();
   const enc = encodeURIComponent(rootId);
+  const ident = useRootIdentity();
+  const rootName = ident.label;
+  const hs = encodeURIComponent(ident.slug);
   const { theme: appTheme, setTheme: setHomeTheme } = useTheme();
   // next-themes only knows the stored theme after mount — no "current" marker before
   const [mounted, setMounted] = useState(false);
@@ -238,12 +241,12 @@ function RootSettings({ rootId }: { rootId: string }) {
       });
       const d = (await r.json().catch(() => null)) as (T & { error?: string }) | null;
       if (!r.ok) {
-        setSaveErr(d?.error || `${rootId} did not save it (${r.status})`);
+        setSaveErr(d?.error || `${rootName} did not save it (${r.status})`);
         return null;
       }
       return d ?? ({} as T);
     } catch {
-      setSaveErr(`${rootId} did not answer`);
+      setSaveErr(`${rootName} did not answer`);
       return null;
     } finally {
       editSeq.current += 1;
@@ -319,10 +322,10 @@ function RootSettings({ rootId }: { rootId: string }) {
     setSaveErr('');
     try {
       const r = await fetch(`/api/roots/${enc}/remove`, { method: 'POST' });
-      if (!r.ok) return setSaveErr(`${rootId} was not removed (${r.status})`);
+      if (!r.ok) return setSaveErr(`${rootName} was not removed (${r.status})`);
       router.push(ROOTS_PATH);
     } catch {
-      setSaveErr(`${rootId} was not removed`);
+      setSaveErr(`${rootName} was not removed`);
     } finally {
       setBusy(false);
     }
@@ -343,11 +346,11 @@ function RootSettings({ rootId }: { rootId: string }) {
     >
       {/* the /settings header: back (to this computer's page) · settings · whose */}
       <header className="oz-head justify-start gap-2.5">
-        <Link href={`/roots/${enc}`} className="oz-k sm" data-testid="settings-back">
+        <Link href={`/roots/${hs}`} className="oz-k sm" data-testid="settings-back">
           <LineIcon name="back" size={13} /> back
         </Link>
         <span className="min-w-0 truncate text-[13px]">
-          settings<span className="text-[var(--oz-dim)]"> · {rootId}</span>
+          settings<span className="text-[var(--oz-dim)]"> · {rootName}</span>
         </span>
       </header>
 
@@ -482,12 +485,12 @@ function RootSettings({ rootId }: { rootId: string }) {
       <section className={`oz-blk ${reachable ? '' : 'oz-gone'}`} data-testid="root-rows-block">
         <ul className="plist">
           <li className="prow">
-            <Link href={`/roots/${enc}/harnesses`} data-testid="harnesses-link" className="oz-k bar">
+            <Link href={`/roots/${hs}/harnesses`} data-testid="harnesses-link" className="oz-k bar">
               <span className="truncate">harnesses ›</span>
             </Link>
           </li>
           <li className="prow">
-            <Link href={`/roots/${enc}/roles`} data-testid="roles-link" className="oz-k bar">
+            <Link href={`/roots/${hs}/roles`} data-testid="roles-link" className="oz-k bar">
               <span className="truncate">roles ›</span>
             </Link>
           </li>
@@ -553,9 +556,9 @@ function RootSettings({ rootId }: { rootId: string }) {
             <div
               className="flex flex-col gap-2"
               role="alertdialog"
-              aria-label={`Remove ${rootId}?`}
+              aria-label={`Remove ${rootName}?`}
             >
-              <p className="text-[12.5px]">Remove {rootId}?</p>
+              <p className="text-[12.5px]">Remove {rootName}?</p>
               <div className="flex gap-1.5">
                 <button
                   type="button"
@@ -584,7 +587,7 @@ function RootSettings({ rootId }: { rootId: string }) {
                 data-testid="root-remove-btn"
                 onClick={() => setAskRemove(true)}
               >
-                remove {rootId}
+                remove {rootName}
               </button>
             </div>
           )}

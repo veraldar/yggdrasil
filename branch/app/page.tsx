@@ -247,6 +247,8 @@ export default function SessionsPage() {
   // how many roots run another build than home: a mark on the roots key
   const [rootsBehind, setRootsBehind] = useState(0);
   const [rootThemes, setRootThemes] = useState<Record<string, string | null>>({});
+  // root id → the name the owner reads (a v1 id is thor-2 or rt_…; its name is thor, sigyn)
+  const [rootNames, setRootNames] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const loadInFlightRef = useRef(false);
   // undo window: row (and its sub-tree) vanishes instantly, but the DELETE
@@ -462,6 +464,9 @@ export default function SessionsPage() {
         if (r.id) map[r.id] = chosenWorld(r.theme, r.theme_rev);
       }
       setRootThemes((prev) => ({ ...prev, ...map }));
+      const names: Record<string, string> = {};
+      for (const r of t.roots ?? []) if (r.id && r.name) names[r.id] = r.name;
+      setRootNames((prev) => ({ ...prev, ...names }));
       const homeWorld = chosenWorld(t.home?.theme, t.home?.theme_rev);
       if (homeWorld) setTheme(homeWorld);
       const n = t.home?.name || '';
@@ -725,7 +730,7 @@ export default function SessionsPage() {
               {onRoot && (
                 <>
                   <span className="mr-1 opacity-60" data-testid="root-tag">
-                    [{onRoot}]
+                    [{rootNames[onRoot] || onRoot}]
                   </span>
                   {rootWorld && (
                     <span

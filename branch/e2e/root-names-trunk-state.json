@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "root": { "id": "omarchy", "name": "omarchy" },
+  "directory": {
+    "roots": [
+      { "id": "omarchy", "name": "omarchy" },
+      { "id": "thor-2", "name": "thor" },
+      { "id": "rt_mNHY_KilD2NGfq0F", "name": "sigyn" },
+      { "id": "loki", "name": "Loki" }
+    ]
+  }
+}
