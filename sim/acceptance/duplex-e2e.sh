@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# duplex-e2e.sh [APP_DIR] [VOICE_DIR] — hands-free duplex acceptance (12-17, spec voice-duplex-spec.md rev 2):
+# nothing shuts the owner's mic; a reply is synthesized while his turn is open and plays after "over".
+#   branch/e2e/duplex.spec.ts   the page in hands-free on a PRIVATE LiveKit (docker, visibility-livekit.yaml:
+#                               17880/17881, never :7880), a stand-in voice agent, the room's view of his mic
+#   branch/voice/test_duplex.py the agent's own code against a fake room (turn_state, next turn, lost commit, D1)
+# A/B: APP_DIR=the live release's app (~/.local/share/yggdrasil/hub/current/app) and VOICE_DIR=its voice dir
+# must go RED; this branch GREEN. The verdict is the last line: "== DUPLEX: GREEN|RED".
+#   DX_SKIP_AGENT=1 skips the agent tests · SV_VOICE_PY = python with livekit-agents (default the hub's voice venv)
+set -uo pipefail
+HERE=$(cd "$(dirname "$0")" && pwd)
+ROOT=$(cd "$HERE/../.." && pwd)
+APP=$(cd "${1:-$ROOT/branch}" && pwd)
+VOICE=$(cd "${2:-$ROOT/branch/voice}" && pwd)
+PY=${SV_VOICE_PY:-$HOME/.local/share/yggdrasil/hub/state/voice-venv/bin/python}
+for d in "$HOME/.local/bin" "$HOME/.local/share/mise/installs/node/latest/bin"; do [ -d "$d" ] && PATH="$d:$PATH"; done
+export PATH TMPDIR=${TMPDIR:-$HOME/.cache/tmp}
+mkdir -p "$TMPDIR"
+LK=sv-duplex-livekit
+OUT=$HOME/.cache/root-sim/duplex-e2e
+mkdir -p "$OUT"
+[ -f "$APP/.next/BUILD_ID" ] || { echo "no app build in $APP"; echo "== DUPLEX: RED"; exit 1; }
+echo "== app $APP (BUILD_ID $(cat "$APP/.next/BUILD_ID")) · voice $VOICE · $(date +%T)"
+rc=0
+for _ in $(seq 1 40); do docker ps -a --format '{{.Names}}' | grep -qx "$LK" || break; docker rm -f "$LK" >/dev/null 2>&1; sleep 0.5; done
+if ss -ltn | grep -q ':17880 '; then echo ":17880 is taken by something else"; echo "== DUPLEX: RED"; exit 1; fi
+docker run -d --rm --name "$LK" --network host -v "$HERE/visibility-livekit.yaml:/etc/livekit.yaml:ro" \
+  livekit/livekit-server:latest --config /etc/livekit.yaml >/dev/null || { echo "== DUPLEX: RED (no LiveKit)"; exit 1; }
+for _ in $(seq 1 40); do curl -sf -m 1 http://127.0.0.1:17880/ >/dev/null && break; sleep 0.25; done
+export SV_APP="$APP" SV_LK_URL=ws://127.0.0.1:17880 SV_LK_KEY=svkey SV_LK_SECRET=sv-rig-secret-0123456789abcdef0123456789
+cd "$ROOT/branch" || exit 1
+echo "== page scenarios DX-1…4 $(date +%T)"
+timeout 900 npx playwright test -c playwright.duplex.config.ts --output="$OUT/pw" ${DX_GREP:+-g "$DX_GREP"} || rc=1
+if [ "${DX_SKIP_AGENT:-0}" != 1 ]; then
+  echo "== voice agent (turn_state, next turn, lost commit, D1) $(date +%T)"
+  (cd "$ROOT/branch/voice" && AGENT_DIR="$VOICE" PYTHONDONTWRITEBYTECODE=1 timeout 120 "$PY" test_duplex.py) || rc=1
+fi
+docker stop "$LK" >/dev/null 2>&1
+[ $rc = 0 ] && echo "== DUPLEX: GREEN $(date +%T)" || echo "== DUPLEX: RED $(date +%T)"
+exit $rc

@@ -29,6 +29,8 @@ import { type Anchor, anchorShift, arrivedAtTail, atBottom, lastKey, msgKey, pic
 import { isSessionActivity, shownTurns } from '@/lib/session-activity';
 import { ErrorBox } from '@/components/app/error-box';
 import {
+  deckAudible,
+  releaseSpeech,
   getSpeech,
   getSpeechServer,
   isEchoTranscript,
@@ -637,7 +639,9 @@ export default function SessionView({
   // leaves that room and makes its own (a switch's client-side jump)
   const roomSlugRef = useRef('');
   // keywords-only while the deck speaks: the voice agent hears when it starts and stops
-  const deckSpeaking = speech.phase !== 'idle';
+  // duplex 12-17: only a deck that is (about to be) heard counts — a held reply and a paused one
+  // make no sound, so what the owner says over them is theirs
+  const deckSpeaking = speech.phase === 'playing' || (speech.phase === 'loading' && !speech.held);
   const deckText = deckSpeaking ? lastSpoken().text : '';
   useEffect(() => tellDeckState(roomRef.current, deckSpeaking, deckText), [deckSpeaking, deckText]);
   const modeRef = useRef<Mode>('text');
@@ -1660,7 +1664,7 @@ export default function SessionView({
     // …and what the phone is saying right now (a switch's line starts before the new room is up):
     // its echo is not the owner's words
     void tellPhoneMode(room, mode === 'free' ? 'free' : 'text').then(() => {
-      if (getSpeech().phase !== 'idle') tellDeckState(room, true, lastSpoken().text);
+      if (deckAudible()) tellDeckState(room, true, lastSpoken().text);
     });
   }, [mode, voiceState]);
 
@@ -1879,7 +1883,7 @@ export default function SessionView({
       room.on(RoomEvent.ParticipantConnected, (p) => {
         if (p.isAgent || p.identity.startsWith('agent-'))
           void tellPhoneMode(room, modeRef.current === 'free' ? 'free' : 'text').then(() => {
-            if (getSpeech().phase !== 'idle') tellDeckState(room, true, lastSpoken().text);
+            if (deckAudible()) tellDeckState(room, true, lastSpoken().text);
           });
       });
       room.on(RoomEvent.ParticipantDisconnected, lastEvt);
@@ -1910,11 +1914,21 @@ export default function SessionView({
           return 'bad-payload';
         }
         if (state === 'processing') {
-          // a keyword commit ("… over") said over a reply takes the floor: the old reply ends
-          if (getSpeech().phase !== 'idle') stopSpeech();
+          // duplex 12-17 (R1): "over" sent a turn — the strip shows the work, the mic is NEVER shut
+          // by it (the owner's next words are the next turn). A reply paused under their words
+          // (D1) goes on when the agent closes the turn (turn_state), not here.
           setFreeCycle('processing');
-          await mic(false);
           firstFreeRef.current(); // the walk's hands-free way: "over" said
+        }
+        return 'ok';
+      });
+      // duplex 12-17 (R7): the agent tells the phone each time the owner's turn opens or closes
+      room.localParticipant.registerRpcMethod('turn_state', async (data) => {
+        try {
+          const o = JSON.parse(data.payload);
+          turnRpcRef.current(!!o.open, Number(o.seq) || 0);
+        } catch {
+          return 'bad-payload';
         }
         return 'ok';
       });
@@ -1976,6 +1990,13 @@ export default function SessionView({
   }
 
   async function mic(on: boolean, room: Room | null = roomRef.current) {
+    // duplex 12-17 (R1): in hands-free ONLY the owner shuts the mic (the red ■, "over and out", leaving
+    // the page — those leave free mode first, or release the device). A run, a report, a synthesis or
+    // a playback never does, so every automatic mic(false) of the free cycle ends here.
+    if (!on && modeRef.current === 'free') {
+      diagEvent('voice', 'mic kept open (hands-free: only you shut it)');
+      return;
+    }
     if (on && echoGated()) {
       // the phone is still talking (or its tail is): the mic comes back
       // when the echo gate opens, never into its own voice
@@ -2408,6 +2429,7 @@ export default function SessionView({
     if (audible) {
       audibleUntilRef.current = Infinity;
       if (!echoGated()) return;
+      if (modeRef.current === 'free') return; // duplex 12-17: a door line never shuts the owner's mic
       const pub = roomRef.current?.localParticipant.getTrackPublication(Track.Source.Microphone);
       if (pub?.track && !pub.isMuted) {
         echoHeldRef.current = true;
@@ -2461,7 +2483,7 @@ export default function SessionView({
   const catchupRef = useRef<Msg[]>([]);
   const sayRef = useRef<{ text: string; time: number; autoReply?: boolean } | null>(null);
   const [backlogTick, setBacklogTick] = useState(0);
-  const turnGateRef = useRef({ ok: false, at: 0, busy: false });
+  const turnRpcRef = useRef<(open: boolean, seq: number) => void>(() => {});
   /** the agent says whether the owner's turn is open (words since the last "over", or speaking);
    *  no agent / no answer = closed, a reply is never held hostage */
   async function askTurnOpen(): Promise<boolean> {
@@ -2480,6 +2502,80 @@ export default function SessionView({
       return false;
     }
   }
+  // ── duplex 12-17: the agent's view of the owner's turn, pushed (turn_state) ─────────────────
+  // open = words since the last "over" / the owner speaking now. A reply never starts while it is
+  // open (R2): it is synthesized and HELD; real words over a playing reply pause it (D1); both go
+  // on the moment the turn closes (R4). No agent / an old agent = never open = today's behaviour.
+  const [turnOpen, setTurnOpen] = useState(false);
+  const turnOpenRef = useRef(false);
+  const turnSeqRef = useRef({ seq: 0, at: 0 });
+  const talkPausedRef = useRef(false); // the deck is paused because the owner's words opened their turn
+  const playNowRef = useRef(false); // the owner chose to hear it now (▶): their open turn does not pause it
+  function releaseHeldReply(why: string) {
+    const sp = getSpeech();
+    if (talkPausedRef.current) {
+      talkPausedRef.current = false;
+      if (sp.phase === 'paused') {
+        diagEvent('voice', `turn closed (${why}) — the paused reply goes on`);
+        resumeSpeech();
+      }
+    }
+    if (sp.held) {
+      diagEvent('voice', `turn closed (${why}) — the held reply plays`);
+      releaseSpeech();
+    }
+  }
+  function applyTurnOpen(open: boolean, why: string) {
+    if (turnOpenRef.current === open) return;
+    turnOpenRef.current = open;
+    setTurnOpen(open);
+    diagEvent('voice', `your turn ${open ? 'opened' : 'closed'} (${why})`);
+    if (!open) releaseHeldReply(why);
+  }
+  turnRpcRef.current = (open, seq) => {
+    const last = turnSeqRef.current;
+    // an older push that arrived late is ignored; a restarted agent counts from 1 again
+    if (seq && seq <= last.seq && Date.now() - last.at < 3000) return;
+    turnSeqRef.current = { seq, at: Date.now() };
+    applyTurnOpen(open, 'agent');
+  };
+  // D1: real words over a playing reply pause it (the agent opened the turn); the owner's own ▶ wins
+  useEffect(() => {
+    if (speech.phase === 'idle') playNowRef.current = false;
+    if (mode !== 'free' || !turnOpen || speech.phase !== 'playing' || playNowRef.current) return;
+    diagEvent('voice', 'your words over the reply — it pauses until you say over');
+    talkPausedRef.current = true;
+    pauseSpeech();
+  }, [turnOpen, speech.phase, mode]);
+  // a pushed "closed" that never arrived must not hold a reply for good: while one is held (or
+  // paused under the owner's words) ask the agent every 3 s — the old turn_open query, fallback only
+  useEffect(() => {
+    if (!speech.held && !talkPausedRef.current) return;
+    const t = setInterval(() => {
+      void askTurnOpen().then((open) => {
+        if (!open && turnOpenRef.current) applyTurnOpen(false, 'asked');
+        else if (!open && (getSpeech().held || talkPausedRef.current)) releaseHeldReply('asked');
+      });
+    }, 3000);
+    return () => clearInterval(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [speech.held, speech.phase, turnOpen]);
+  // the "wants to speak" card's clock
+  const [wantSecs, setWantSecs] = useState(0);
+  useEffect(() => {
+    if (!(speech.held && speech.ready)) return;
+    const t0 = Date.now();
+    setWantSecs(0);
+    const t = setInterval(() => setWantSecs(Math.round((Date.now() - t0) / 1000)), 1000);
+    return () => clearInterval(t);
+  }, [speech.held, speech.ready]);
+  // ▶ on the card: it plays now, by the owner's choice; their words stay in their turn (D3)
+  function playHeldNow() {
+    playNowRef.current = true;
+    diagEvent('voice', 'play now (▶) — the owner chose to hear it');
+    releaseSpeech();
+  }
+
   // armed by a tap IN this session (switchMode 'free'), not by an arrival —
   // auto-play of old replies is for ARRIVALS only (req 09-30 live pass:
   // 'only when I enter, not if I am in it')
@@ -2591,7 +2687,9 @@ export default function SessionView({
         freeMicGiveBack();
         return;
       }
-      startSpeech(a.text, slug);
+      // R2/R3: synthesis never waits, playback waits for the owner's turn to close
+      startSpeech(a.text, slug, { hold: turnOpenRef.current });
+      if (turnOpenRef.current) diagEvent('voice', 'a reply is due while your turn is open — synthesized, held');
     } catch {
       freeMicGiveBack(); // TTS failed to start — don't leave the mic hostage
     }
@@ -2625,6 +2723,9 @@ export default function SessionView({
     // held the mic hostage forever (owner 11-11 "mic dead after the reply"):
     // the escape timer is cancelled once speech started, so this is the only
     // exit — a bounded wait, then stop the deck and rearm the mic.
+    // …but not a reply HELD for the owner's open turn, nor one paused under their words (D1): those
+    // wait for them, as long as they talk
+    if (live.held || talkPausedRef.current) return;
     if (live.phase !== 'idle' && freeSpokeMsgRef.current) {
       const stuck = live.phase;
       const t = setTimeout(() => {
@@ -2640,7 +2741,7 @@ export default function SessionView({
     // true), or playback never got going (TTS failure) — either way the
     // cycle is over, the mic goes back
     freeMicGiveBack();
-  }, [freeCycle, speech.phase]);
+  }, [freeCycle, speech.phase, speech.held, turnOpen]);
 
   // KEYWORDS, not barge-in (owner 11-13 r2): sound in the mic never touches a
   // playing reply — the agent turns a whole command utterance into
@@ -2794,34 +2895,9 @@ export default function SessionView({
     if (!lastGoodPollRef.current) return;
     const newest = lastAssistant;
     if (!newest || newest.done === false) return;
-    // never into the owner's open turn (12-09): words said since the last "over", or speaking now,
-    // hold the arrival until "over" — the agent knows, this asks it (fail-open: no answer = go)
-    if (
-      catchupRef.current.length ||
-      noticeDueRef.current ||
-      nextUnheard(speakMsgs, Math.max(openPlayedRef.current, lastHeard(slug)))
-    ) {
-      const g = turnGateRef.current;
-      if (g.ok && Date.now() - g.at < 3000) {
-        g.ok = false; // consumed: the next arrival asks again
-      } else {
-        if (!g.busy) {
-          g.busy = true;
-          void askTurnOpen().then((open) => {
-            g.busy = false;
-            if (open) {
-              diagEvent('voice', 'reply waits: your turn is open');
-              setTimeout(() => setBacklogTick((t) => t + 1), 800);
-            } else {
-              g.ok = true;
-              g.at = Date.now();
-              setBacklogTick((t) => t + 1);
-            }
-          });
-        }
-        return;
-      }
-    }
+    // duplex 12-17: an open turn no longer holds the reply BACK (the old 12-09 gate asked the agent
+    // 2–3 times a second and kept the reply from even being synthesized): it enters the cycle now,
+    // is synthesized, and the speak effect holds its PLAYBACK until the agent says the turn closed.
     // inside a hands-free stretch (something was played or armed here): every unheard reply, oldest
     // first (11-30: two replies in one wait — the older one was never said), at most the 5 most
     // recent; then the count of the older ones, which "catch up" reads (MAIN 11-30). Opening the
@@ -3919,7 +3995,9 @@ export default function SessionView({
   async function commitFreeTurn() {
     const room = roomRef.current;
     if (!room || modeRef.current !== 'free') return;
-    if (freeCycleRef.current !== 'listening') return; // mid-cycle: agent owns the turn
+    // mid-cycle the agent owns the turn — unless the owner has gone on talking (duplex 12-17: the mic
+    // stayed open, their words are an open turn the bars may send)
+    if (freeCycleRef.current !== 'listening' && !turnOpenRef.current) return;
     stickRef.current = true;
     setBusy(true); // cleared when the run state settles (see poller)
     armRunWatch();
@@ -4094,6 +4172,23 @@ export default function SessionView({
           ? 'working'
           : 'hands-free'
       : '';
+  // duplex 12-17: the one activity the assistant is in while the strip stays the same
+  const freeBadge =
+    mode !== 'free'
+      ? ''
+      : speech.phase === 'playing'
+        ? 'speaking'
+        : speech.phase === 'paused'
+          ? 'paused'
+          : speech.held
+            ? speech.ready
+              ? 'want'
+              : 'synth'
+            : speech.phase === 'loading'
+              ? 'synth'
+              : busy || brainBusy
+                ? 'working'
+                : '';
   const seekPos =
     (seekFrac ?? Math.min(1, speech.positionSec / Math.max(speech.totalEstSec, 0.5))) * 100;
   // the not-yet-synthesized tail of the reply, striped on the seek track
@@ -4524,8 +4619,34 @@ export default function SessionView({
           </p>
         ))}
 
-      {speech.phase === 'loading' && (
-        <div className="oz-deck oz-tick oz-fade">
+      {speech.phase === 'loading' && speech.held && speech.ready && (
+        /* duplex 12-17 — "wants to speak": the reply is made and waits for the owner's "over".
+           The card pulses, a bubble bounces; ▶ plays it now (their choice), ■ drops it */
+        <div className="oz-deck oz-tick oz-fade want" data-st="want" data-testid="wants-to-speak">
+          <button onClick={stopSpeechAndWork} aria-label="stop" className="oz-k sm red x">
+            <StopSquare size={10} />
+          </button>
+          <div className="oz-dk1">
+            <span className="oz-hand" aria-hidden>
+              <i />
+              <i />
+              <i />
+            </span>
+            <div className="min-w-0 flex-1" role="status" aria-label="wants to speak">
+              <div className="l1">has something to say · {wantSecs}s</div>
+              <div className="l2">waits for your “over”</div>
+            </div>
+          </div>
+          <div className="oz-dk3">
+            <button onClick={playHeldNow} className="oz-k sm ok" aria-label="play now" data-testid="want-play">
+              <LineIcon name="play" size={13} />
+            </button>
+            <span className="flex-1" />
+          </div>
+        </div>
+      )}
+      {speech.phase === 'loading' && !(speech.held && speech.ready) && (
+        <div className="oz-deck oz-tick oz-fade" data-st="synth" data-testid="synthesizing">
           {/* a stalled synthesis must be user-stoppable (the Mac once never
               delivered audio, req 09-30) — same one-stop corner button */}
           <button onClick={stopSpeechAndWork} aria-label="stop" className="oz-k sm red x">
@@ -4540,6 +4661,8 @@ export default function SessionView({
               <i />
               <i />
             </div>
+            {/* duplex 12-17: the word, only while it runs behind the owner's open turn */}
+            {speech.held && <span className="oz-sl">synthesizing · you keep talking</span>}
           </div>
         </div>
       )}
@@ -4768,44 +4891,37 @@ export default function SessionView({
               if (Date.now() < freeGhostGuardRef.current) return; // gesture ghost — see freeGhostGuardRef
               void commitFreeTurn();
             }}
-            className={`oz-pill strip ${
-              voiceState === 'ready' && freeCycle === 'listening' ? '' : 'wait'
-            }`}
+            data-turn={turnOpen ? 'open' : 'closed'}
+            data-badge={freeBadge}
+            className={`oz-pill strip ${voiceState === 'ready' ? '' : 'wait'}`}
           >
             {voiceState !== 'ready' ? (
               <span className="oz-breathe" aria-label={stripWord}>
                 ○ ○ ○
               </span>
-            ) : freeCycle !== 'listening' && speech.phase !== 'playing' ? (
-              <span className="oz-breathe" aria-label={stripWord}>
-                ● ● ●
-              </span>
             ) : (
-              /* playback keeps the mic hot (barge-in): the bars live again —
-                 the deck itself says "speaking", the strip stays wordless */
+              /* duplex 12-17 (R1): the mic is open from arming to the red ■ — the bars are live in
+                 every state (listening, working, synthesizing, speaking); the activity is the
+                 working row and the deck card, the strip stays wordless */
               <MicBars active={mode === 'free' && voiceState === 'ready'} roomRef={roomRef} />
             )}
           </button>
           <span aria-label="hands-free duration" className="oz-htime sr-only">
             {Math.floor(freeSecs / 60)}:{String(freeSecs % 60).padStart(2, '0')}
           </span>
-          {/* the exit — only while LISTENING (req 09-30 live pass): mid-cycle
-              (working/speaking) the screen carries zero extra stops — the
-              deck's red ■ ends speech+work first, then this square is the
-              exit again. "over and out" exits from anywhere, as always. */}
-          {freeCycle === 'listening' && (
-            <button
-              data-testid="free-exit"
-              aria-label="leave hands-free"
-              onClick={() => {
-                if (Date.now() < freeGhostGuardRef.current) return; // gesture ghost — see freeGhostGuardRef
-                toggleHandsFree();
-              }}
-              className="oz-k red"
-            >
-              <StopSquare size={12} />
-            </button>
-          )}
+          {/* the exit — always (duplex 12-17: the strip is the same in every state; only the owner
+              shuts the mic). The deck's red ■ still ends speech+work. "over and out" exits too. */}
+          <button
+            data-testid="free-exit"
+            aria-label="leave hands-free"
+            onClick={() => {
+              if (Date.now() < freeGhostGuardRef.current) return; // gesture ghost — see freeGhostGuardRef
+              toggleHandsFree();
+            }}
+            className="oz-k red"
+          >
+            <StopSquare size={12} />
+          </button>
         </div>
       ) : (
         /* text input — always available */

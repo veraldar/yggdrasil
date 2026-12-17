@@ -27,6 +27,12 @@ export type SpeechState = {
   emo: string | null;
   mood: string | null;
   stance: string | null;
+  /** duplex 12-17: the reply is synthesized but HELD — the owner's turn is open, nothing plays
+   *  until releaseSpeech() (phase stays 'loading': the card says synthesizing, then, once `ready`,
+   *  "has something to say") */
+  held?: boolean;
+  /** held, and the first audio is in: the reply could play this instant */
+  ready?: boolean;
 };
 
 /** ECHO LEDGER (pwa-flow-fix, 11-03): the phone's own voice, on record.
@@ -83,6 +89,7 @@ function echoNorm(s: string): string[] {
  *  evidence — the mic hearing them again is the user, never the phone. */
 export function isEchoTranscript(s: string): boolean {
   if (!spokenText || !s) return false;
+  if (held) return false; // a held reply makes no sound: nothing the mic hears is its echo
   const now = Date.now();
   if (spokenAt && now - spokenAt > ECHO_WINDOW_MS) return false;
   const live = spokenLiveText();
@@ -172,6 +179,12 @@ export function subscribeSpeech(f: () => void): () => void {
   subs.add(f);
   return () => void subs.delete(f);
 }
+/** The deck is (about to be) heard: playing, or loading to play. A held reply and a paused one make
+ *  no sound — what the agent calls "the deck speaks" (deck_state), so the owner's words over them
+ *  count as theirs. */
+export function deckAudible(): boolean {
+  return state.phase === 'playing' || (state.phase === 'loading' && !state.held);
+}
 export function getSpeech(): SpeechState {
   return state;
 }
@@ -238,6 +251,8 @@ type Piece = { url: string; startSample: number; samples: number; levels?: Float
 let pieces: Piece[] = []; // every piece, in order — kept for seeks
 let curIdx = -1; // piece loaded in the active element
 let userPaused = false;
+let held = false; // startSpeech({hold}) — synthesize now, play on releaseSpeech()
+let heldAt: { idx: number; offsetSec: number } | null = null; // where the held reply starts
 let pendingFloat: Float32Array | null = null; // received PCM not yet wrapped
 let pendingLen = 0;
 let totalReceived = 0;
@@ -454,6 +469,14 @@ function tick(): void {
 }
 
 function playPiece(idx: number, offsetSec = 0): void {
+  if (held) {
+    // the owner's turn is open: the audio is in, nothing plays (the first call keeps its place)
+    if (!heldAt) {
+      heldAt = { idx, offsetSec };
+      set({ ready: true });
+    }
+    return;
+  }
   const myGen = gen; // a play() settles later: by then another line may own the deck
   const [e0, e1] = ensureEls();
   activeEl = 0;
@@ -702,7 +725,37 @@ function giveUp(): void {
   failedTimer = setTimeout(() => set({ failed: false }), 10_000);
 }
 
-export function startSpeech(text: string, slug = ''): void {
+function armStall(myGen: number): void {
+  if (stallTimer) clearTimeout(stallTimer);
+  stallTimer = setTimeout(() => {
+    stallTimer = null;
+    // startedAt is zeroed the moment audio actually plays — non-zero here
+    // means nothing ever arrived (seek-back-into-loading has audio already)
+    if (gen !== myGen || state.phase !== 'loading' || startedAt === 0) return;
+    // a held reply with its audio in is waiting for the owner, not stalled
+    if (heldAt) return;
+    console.warn(`tts: no first audio after ${Date.now() - startedAt}ms — giving up`); // diag
+    giveUp();
+  }, 20_000);
+}
+
+/** Duplex 12-17: play a held reply now (the owner's turn closed, or they tapped ▶). Nothing held:
+ *  nothing happens. Audio not in yet: it plays the moment the first piece lands. */
+export function releaseSpeech(): void {
+  if (!held) return;
+  held = false;
+  set({ held: false, ready: false });
+  spokenAt = Date.now(); // the echo window starts when the sound does
+  spokenPlayedChars = 0;
+  startedAt = Date.now(); // the stall clock starts now, not when it was synthesized
+  armStall(gen);
+  const h = heldAt;
+  heldAt = null;
+  if (h && !userPaused) playPiece(h.idx, h.offsetSec);
+  else if (h) setPhase('paused');
+}
+
+export function startSpeech(text: string, slug = '', opts: { hold?: boolean } = {}): void {
   // [mood] tags are never spoken: the voice gets the stripped text (lib/speech-request.ts)
   const req = buildSpeechRequest(stripMarkers(text));
   const clean = req.text;
@@ -715,6 +768,8 @@ export function startSpeech(text: string, slug = ''): void {
   msgLang = detectLang(clean.slice(0, 600), slug); // ONE language per message
   foreignPauses = 0;
   userPaused = false;
+  held = !!opts.hold;
+  heldAt = null;
   ensureEls();
   abort = new AbortController();
   startedAt = Date.now();
@@ -726,19 +781,11 @@ export function startSpeech(text: string, slug = ''): void {
   pendingLen = 0;
   totalReceived = 0;
   const totalEstSec = Math.max(3, clean.length * voicePace(msgLang));
-  set({ phase: 'loading', progress: 0, positionSec: 0, receivedSec: 0, totalEstSec, failed: false });
+  set({ phase: 'loading', progress: 0, positionSec: 0, receivedSec: 0, totalEstSec, failed: false, held, ready: false });
   if (tickTimer) clearInterval(tickTimer);
   tickTimer = setInterval(() => tick(), 500); // drives position/progress UI
   const myGen = gen; // run() captured the same value
-  if (stallTimer) clearTimeout(stallTimer);
-  stallTimer = setTimeout(() => {
-    stallTimer = null;
-    // startedAt is zeroed the moment audio actually plays — non-zero here
-    // means nothing ever arrived (seek-back-into-loading has audio already)
-    if (gen !== myGen || state.phase !== 'loading' || startedAt === 0) return;
-    console.warn(`tts: no first audio after ${Date.now() - startedAt}ms — giving up`); // diag
-    giveUp();
-  }, 20_000);
+  armStall(myGen);
   if (req.dropped.length) diagEvent('tts', `feel plan: dropped ${req.dropped.join('; ')}`.slice(0, 300));
   if (req.cues.length) {
     cues = req.cues;
@@ -868,12 +915,14 @@ export function stopSpeech(): void {
   streamDone = false;
   pendingSkip = null;
   userPaused = false;
+  held = false;
+  heldAt = null;
   startedAt = 0;
   if (tickTimer) {
     clearInterval(tickTimer);
     tickTimer = null;
   }
   if (state.phase !== 'idle' || state.emo) {
-    set({ phase: 'idle', progress: 0, positionSec: 0, receivedSec: 0, emo: null, mood: null, stance: null });
+    set({ phase: 'idle', progress: 0, positionSec: 0, receivedSec: 0, emo: null, mood: null, stance: null, held: false, ready: false });
   }
 }
