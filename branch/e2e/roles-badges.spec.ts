@@ -8,8 +8,9 @@ import { gotoHome } from './home';
  *  MAIN, [LEA] [BUI] [FIX] [REV] [RES], [TRM] for the owner's own terminal conversation — never
  *  the engine; the engine is a small grey word at the right of the row (claude · agy · opencode ·
  *  codex, none on the root). A session's settings say "role" and "runs on" apart; an engine
- *  switch says what changes first, always with the fresh-start warning. The "agents" page is the
- *  roles page (no `claude` / `agy` roles, no engines block); the engines block lives on /settings.
+ *  switch says what changes first, always with the fresh-start warning. The roles page
+ *  (/roots/<home>/roles; /agents forwards there) has no `claude` / `agy` roles and no harness list;
+ *  the harnesses live at /roots/<home>/harnesses (settings v2).
  *  Twin only (e2e/GUARD.md): PW_BASE_URL = an app whose brain is E2E_OC_URL. Seeds its sessions
  *  through the brain (POST /session {agent, engine}) and deletes them after. */
 // the app's service worker relays /api/* once it controls the page: page.route (two mocked
@@ -328,34 +329,30 @@ test('settings: a terminal conversation has no role and runs on its own engine, 
   await diff.getByRole('button', { name: 'keep' }).tap();
 });
 
-test('the roles page has no engines block; engines live on /settings and save to the brain', async ({
+test('the roles page has no harness list; harnesses live under the root and save to the brain', async ({
   page,
   request,
 }) => {
+  // settings v2: /settings carries a `harnesses ›` row; the list is /roots/<home>/harnesses
   await page.goto('/settings');
+  await expect(page.getByTestId('engines-block')).toHaveCount(0);
+  await expect(page.getByTestId('harnesses-link')).toBeEnabled();
+  await page.getByTestId('harnesses-link').tap();
+  await page.waitForURL(/\/roots\/[^/]+\/harnesses$/);
+  const hrow = (n: string) => page.locator(`[data-testid="harness-row"][data-harness="${n}"]`);
+  for (const n of ['root', 'claude', 'antigravity']) await expect(hrow(n)).toBeVisible();
 
-  // engines live on /settings: root · Claude Code · Antigravity; opencode and Codex in the fold
-  const block = page.getByTestId('engines-block');
-  await expect(block.getByRole('heading', { name: 'engines', exact: true })).toBeVisible();
-  const eng = (n: string) => block.locator(`[data-testid="engine-row"][data-engine="${n}"]`);
-  for (const n of ['root', 'claude', 'antigravity']) await expect(eng(n)).toBeVisible();
-  await expect(eng('opencode')).toBeHidden();
-  await block.getByText('more engines (installed, unused)').tap();
-  await expect(eng('opencode')).toBeVisible();
-  await expect(eng('codex')).toBeVisible();
-
-  // a tap opens Claude Code's models; a pick saves its default at the brain
+  // a tap opens Claude Code's page; a pick saves its default at the brain
   const before = ((await (await request.get(`${OC}/engine`)).json()) as Engine[]).find(
     (e) => e.name === 'claude'
   )!;
-  const to = before.models.find((m) => m !== (before.model || 'default'))!;
+  const to = ['sonnet', 'haiku', 'opus'].find((m) => m !== (before.model || 'default'))!;
   try {
-    await eng('claude')
-      .getByRole('button', { name: /Claude Code/ })
-      .tap();
-    // claude's catalog carries the think variants (24 ids) — the row is a <select>
-    // (components/engines-block.tsx, engineControlKind), not chips
-    await eng('claude').getByRole('combobox', { name: 'Claude Code default model' }).selectOption(to);
+    await page.getByTestId('harness-claude').tap();
+    await page.waitForURL(/\/harnesses\/claude$/);
+    // claude's catalog carries the think variants (24 ids): the page offers the first twelve as chips
+    await page.getByTestId('harness-model').tap();
+    await page.getByTestId(`harness-model-${to}`).tap();
     await expect
       .poll(
         async () =>
@@ -363,29 +360,31 @@ test('the roles page has no engines block; engines live on /settings and save to
             (e) => e.name === 'claude'
           )?.model
       )
-      .toBe(to === 'default' ? null : to);
-    await expect(eng('claude')).toContainText(`· ${to === 'default' ? 'its default' : to}`);
+      .toBe(to);
+    await expect(page.getByTestId('harness-model')).toContainText(to);
   } finally {
     await request.put(`${OC}/engine/claude`, { data: { model: before.model } }).catch(() => {});
   }
 
-  // roles page: roles with their badge and default engine, no claude/agy roles, no engines block
+  // roles page: roles with their badge and default harness, no claude/agy roles, no harness list
+  await page.goto('/settings');
+  await expect(page.getByTestId('agents-link')).toBeEnabled();
   await page.getByTestId('agents-link').tap();
-  await page.waitForURL(/\/agents$/);
+  await page.waitForURL(/\/roots\/[^/]+\/roles$/);
   await expect(page.locator('header')).toContainText('roles');
-  const rows = page.getByTestId('agent-row');
+  const rows = page.getByTestId('role-row');
   await expect(rows.first()).toBeVisible();
   await expect(page.getByTestId('engines-block')).toHaveCount(0);
   await expect(page.getByTestId('engine-row')).toHaveCount(0);
-  await expect(page.locator('[data-testid="agent-row"][data-role="claude"]')).toHaveCount(0);
-  await expect(page.locator('[data-testid="agent-row"][data-role="agy"]')).toHaveCount(0);
+  await expect(page.getByTestId('harness-row')).toHaveCount(0);
+  await expect(page.locator('[data-testid="role-row"][data-role="claude"]')).toHaveCount(0);
+  await expect(page.locator('[data-testid="role-row"][data-role="agy"]')).toHaveCount(0);
   expect((await request.get('/api/agents/claude')).status()).toBe(404);
-  const leadRow = page.locator('[data-testid="agent-row"][data-role="lead"]');
+  const leadRow = page.locator('[data-testid="role-row"][data-role="lead"]');
   await expect(leadRow).toContainText('[LEA]');
-  const coord = page.locator('[data-testid="agent-row"][data-role="coordinator"]');
+  const coord = page.locator('[data-testid="role-row"][data-role="coordinator"]');
   await expect(coord).toContainText('[MAI]');
-  await expect(coord).toContainText('locked');
-  await expect(coord.locator('.tag')).toHaveText('root');
-  await expect(page.getByRole('button', { name: 'new role' })).toBeVisible();
+  await expect(coord.getByTestId('role-line')).toContainText('root');
+  await expect(page.getByTestId('new-role')).toBeVisible();
   await shot(page, '4-roles-page');
 });
