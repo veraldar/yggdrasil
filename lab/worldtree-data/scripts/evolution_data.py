@@ -9,6 +9,12 @@ Years + months come from the series this pipeline already builds (series/*.csv).
 Finished periods are cached in state/evolution-cache.json; a period that ended in the last 7 days (days) or 14 days (weeks) is
 fetched again each night (late commits, arXiv announce lag). Per-night caps keep the keyless budgets; what's left waits a night.
 Models: Epoch AI notable_ai_models.csv, the newest raw snapshot this pipeline stored (no extra request).
+Fields (owner 12-17, chart D + the global view): papers a year per field from OpenAlex (6 keyless group_by calls a night:
+  GET api.openalex.org/works?filter=primary_topic.field.id:F&group_by=publication_year; fields 17 26 31 13 16, subfield 1702 AI).
+  The running year is held back, and so is any year where every field jumps > 25 % at once (a catalogue change, not science);
+  a one-year spike in one field (> 1.6x both neighbours) is flagged, never smoothed. Close scales (months since 2019, weeks, days)
+  come from arXiv (cat:cs.* · cat:math.* · the physics archives) and PubMed (all[sb], Entrez date, labelled biomedicine);
+  AI is the papers series above; chemistry has no open daily count, so it stays yearly only (no line, never zeros).
 Run after `wt run` (series built), before publish.sh. Never fails the nightly: errors print and leave the previous file."""
 import csv
 import datetime as dt
@@ -31,6 +37,16 @@ OUT = ROOT / "out" / "evolution.json"
 GH_CAP, AX_CAP = 45, 70           # requests a night (keyless search: 10/min; arXiv asks for 3 s between calls)
 GH_GAP, AX_GAP = 6.5, 3.5
 N_WEEKS, N_DAYS = 26, 30
+FX_CAP = int(__import__("os").environ.get("EVO_FIELD_CAP", "90"))  # arXiv field calls a night (backfill: EVO_FIELD_CAP=600 by hand)
+PM_CAP, PM_GAP = 200, 0.45        # PubMed eutils keyless: 3 requests/s
+FIELD_M0 = "2019-01"
+OA_FIELDS = [("ai", "AI", "subfield", 1702), ("cs", "computer science", "field", 17), ("math", "mathematics", "field", 26),
+             ("physics", "physics", "field", 31), ("biology", "biology", "field", 13), ("chemistry", "chemistry", "field", 16)]
+AX_PHYS = "(cat:astro-ph* OR cat:cond-mat* OR cat:hep-* OR cat:quant-ph OR cat:physics.* OR cat:gr-qc OR cat:nucl-*)"
+CLOSE = {"cs": ("arxiv", "cat:cs.*", "arXiv cs.* (all computer science)"),
+         "math": ("arxiv", "cat:math.*", "arXiv math.*"),
+         "physics": ("arxiv", AX_PHYS, "arXiv physics archives (astro-ph, cond-mat, hep, quant-ph, physics, gr-qc, nucl)"),
+         "biology": ("pubmed", "all[sb]", "PubMed, all records by Entrez date (biomedicine)")}
 
 
 def get(url, accept=None):
@@ -53,6 +69,31 @@ def ax_count(d1, d2):
     return int(re.search(r"totalResults[^>]*>(\d+)<", get(url)).group(1))
 
 
+def save_cache(cache):
+    CACHE.parent.mkdir(exist_ok=True)
+    tmp = CACHE.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(cache, indent=0, sort_keys=True) + "\n")
+    tmp.replace(CACHE)  # a stop mid-write never leaves a torn cache
+
+
+def axq_count(q, d1, d2):
+    a, b = d1.replace("-", ""), d2.replace("-", "")
+    sq = f"{q} AND submittedDate:[{a}0000 TO {b}2359]".replace(" ", "+").replace("(", "%28").replace(")", "%29")
+    return int(re.search(r"totalResults[^>]*>(\d+)<", get(f"https://export.arxiv.org/api/query?search_query={sq}&max_results=1")).group(1))
+
+
+def pm_count(term, d1, d2):
+    url = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?" + urllib.parse.urlencode(
+        {"db": "pubmed", "retmode": "json", "rettype": "count", "datetype": "edat", "term": term,
+         "mindate": d1.replace("-", "/"), "maxdate": d2.replace("-", "/")})
+    return int(json.loads(get(url))["esearchresult"]["count"])
+
+
+def oa_years(kind, fid):
+    url = f"https://api.openalex.org/works?filter=primary_topic.{kind}.id:{fid}&group_by=publication_year&per-page=200"
+    return {g["key"]: int(g["count"]) for g in json.loads(get(url))["group_by"] if re.match(r"\d{4}$", str(g["key"]))}
+
+
 def series(name):
     p = ROOT / "series" / name
     return [(r["period"], int(float(r["value"]))) for r in csv.DictReader(open(p))] if p.exists() else []
@@ -68,6 +109,115 @@ def months_years(rows, today):
         n[p[:4]] += 1
     years = [{"p": y, "v": ys[y], **({"partial": True, "months": n[y]} if n[y] < 12 else {})} for y in sorted(ys)]
     return years, months
+
+
+def lag(W, D, today):
+    """arXiv announce lag: yesterday is still being announced, and so is a week that ended in the last 3 days."""
+    for x in D:
+        if (today - dt.date.fromisoformat(x["p"])).days <= 1:
+            x.update(partial=True, why="arXiv still announcing")
+    for x in W:
+        if (today - dt.date.fromisoformat(x["p"]) - dt.timedelta(days=6)).days <= 3:
+            x.update(partial=True, why="arXiv still announcing")
+
+
+def build_fields(cache, today, weeks, days, save=None):
+    """OpenAlex papers a year per field (held years and spikes marked) + arXiv / PubMed counts at the close scales (cached)."""
+    oa = cache.setdefault("openalex", {})
+    for key, _, kind, fid in OA_FIELDS:
+        try:
+            got = oa_years(kind, fid)
+            oa[key] = {y: v for y, v in got.items() if "2010" <= y <= str(today.year)}
+            oa["_fetched"] = today.isoformat()
+        except Exception as e:  # noqa: BLE001 — keep yesterday's numbers
+            print(f"evolution: openalex {key} failed: {e}", file=sys.stderr)
+        time.sleep(0.3)
+    ys = [str(y) for y in range(2015, today.year + 1)]
+    held = {str(today.year): f"{today.year} is still running, and OpenAlex keeps adding papers to a year long after it ends"}
+    have = [k for k, *_ in OA_FIELDS if k in oa]
+    for i, y in enumerate(ys[1:-1], 1):
+        if have and all(oa[k].get(y, 0) > 1.25 * oa[k].get(ys[i - 1], 1e18) for k in have):
+            held[y] = "every field jumps more than 25 % at once: a change in OpenAlex's catalogue, not in science"
+    if have and all(oa[k].get(str(today.year), 0) > 1.25 * oa[k].get(str(today.year - 1), 1e18) for k in have):
+        held[str(today.year)] += ", and it is already more than 25 % above the year before in every field at once: a catalogue change, not science"
+    out_list = []
+    for key, label, kind, fid in OA_FIELDS:
+        if key not in oa:
+            continue
+        Y = []
+        for i, y in enumerate(ys):
+            if y not in oa[key]:
+                continue
+            x = {"p": y, "v": oa[key][y]}
+            if y in held:
+                x["held"] = True
+            else:
+                nb = [oa[key].get(z) for z in (ys[i - 1] if i else None, ys[i + 1] if i + 1 < len(ys) else None) if z and z not in held]
+                if nb and all(v and x["v"] > 1.6 * v for v in nb):
+                    x["spike"] = True
+            Y.append(x)
+        out_list.append({"key": key, "label": label, "openalex": f"{kind} {fid}", "years": Y})
+
+    # close scales: complete months since FIELD_M0, the same weeks and days as above
+    months, m = [], dt.date.fromisoformat(FIELD_M0 + "-01")
+    while True:
+        nxt = (m + dt.timedelta(days=32)).replace(day=1)
+        if nxt > today:
+            break
+        months.append((m, nxt - dt.timedelta(days=1)))
+        m = nxt
+    periods = ([("d:" + d.isoformat(), d, d) for d in days[::-1]] + [("w:" + w.isoformat(), w, w + dt.timedelta(days=6)) for w in weeks[::-1]]
+               + [("m:" + a.strftime("%Y-%m"), a, b) for a, b in months[::-1]])
+    stats = {}
+    for src, fn, cap, gap in (("arxiv", axq_count, FX_CAP, AX_GAP), ("pubmed", pm_count, PM_CAP, PM_GAP)):
+        jobs = []
+        for key, (s_, q, _) in CLOSE.items():
+            if s_ != src:
+                continue
+            c = cache.setdefault("f:" + key, {})
+            for k, a, b in periods:
+                if k not in c:
+                    jobs.append((0, key, q, k, a, b))
+                elif (today - b).days <= (7 if k[0] == "d" else 14):
+                    jobs.append((1, key, q, k, a, b))
+        jobs.sort(key=lambda j: j[0])  # never-fetched first (newest first), re-checks after
+        done = fails = 0
+        for _, key, q, k, a, b in jobs[:cap]:
+            for attempt in range(3):
+                try:
+                    cache["f:" + key][k] = fn(q, a.isoformat(), b.isoformat())
+                    done += 1
+                    if save and done % 20 == 0:
+                        save()  # a long backfill keeps what it got if it is stopped
+                    break
+                except Exception as e:  # noqa: BLE001
+                    if attempt == 2:
+                        fails += 1
+                        print(f"evolution: field {key} {k} failed: {e}", file=sys.stderr)
+                    time.sleep(gap * 4)
+            time.sleep(gap)
+        stats[src] = f"{done} fetched, {fails} failed, {max(0, len(jobs) - cap)} deferred"
+    print("evolution: fields " + " · ".join(f"{k} {v}" for k, v in stats.items()))
+    close = {}
+    for key, (src, q, label) in CLOSE.items():
+        c = cache.get("f:" + key, {})
+        M = [{"p": a.strftime("%Y-%m"), "v": c["m:" + a.strftime("%Y-%m")]} for a, _ in months if "m:" + a.strftime("%Y-%m") in c]
+        W = [{"p": w.isoformat(), "v": c["w:" + w.isoformat()]} for w in weeks if "w:" + w.isoformat() in c]
+        D = [{"p": d.isoformat(), "v": c["d:" + d.isoformat()]} for d in days if "d:" + d.isoformat() in c]
+        if src == "arxiv":
+            lag(W, D, today)
+        yrs = defaultdict(int)
+        n = Counter()
+        for x in M:
+            yrs[x["p"][:4]] += x["v"]
+            n[x["p"][:4]] += 1
+        Yc = [{"p": y, "v": yrs[y], **({"partial": True, "months": n[y]} if n[y] < 12 else {})} for y in sorted(yrs)]
+        close[key] = {"label": label, "query": q, "years": Yc, "months": M, "weeks": W, "days": D}
+    return {"what": "papers a year per field", "base": "2015", "list": out_list, "held": held, "close": close,
+            "close_ai": "papers", "no_close": {"chemistry": "no open count by day or week: yearly only"},
+            "openalex_fetched": oa.get("_fetched"),
+            "source": "api.openalex.org/works · filter primary_topic.field.id or .subfield.id · group_by publication_year · CC0",
+            "close_source": "export.arxiv.org/api/query · submittedDate · eutils.ncbi.nlm.nih.gov esearch · edat"}
 
 
 def main():
@@ -108,7 +258,7 @@ def main():
             time.sleep(gap)
         print(f"evolution: {kind} fetched {done}, failed {fails}, deferred {max(0, len(jobs) - cap)}")
     CACHE.parent.mkdir(exist_ok=True)
-    CACHE.write_text(json.dumps(cache, indent=0, sort_keys=True) + "\n")
+    save_cache(cache)
 
     def wd(kind):
         W = [{"p": w.isoformat(), "v": cache[kind].get("w:" + w.isoformat())} for w in weeks]
@@ -146,10 +296,14 @@ def main():
         if mdays[0].isoformat() <= r["d"] <= mdays[-1].isoformat():
             names[r["d"]].append({"model": r["Model"], "org": r["Organization"]})
 
+    fields = build_fields(cache, today, weeks, days, save=lambda: save_cache(cache))
+    save_cache(cache)
+
     cy, cmo = months_years(series("github.commits_month.csv"), today)
     py, pmo = months_years(series("arxiv.cs_ai.csv"), today)
     cwk, cdy = wd("commits")
     pwk, pdy = wd("papers")
+    lag(pwk, pdy, today)
     doc = {
         "schema": "worldtree.evolution/1",
         "updated": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -169,12 +323,14 @@ def main():
                    "by_month": [{"p": m, "all": cm[m], "frontier": cf[m]} for m in allm],
                    "frontier_flag_until": flag_until, "n_models": len(M),
                    "source": f"epoch.ai/data/notable_ai_models.csv · snapshot {raw[-1].stem} · CC BY 4.0"},
+        "fields": fields,
         "tools": {"what": "new AI-tool repos (topics llm · ai-agents · mcp · ai-tools)", "months": [{"p": p, "v": v} for p, v in series("github.tool_repos_month.csv")]},
         "lean": {"what": "new Lean projects", "months": [{"p": p, "v": v} for p, v in series("github.lean_repos_month.csv")]},
         "notes": [
             "Weeks are ISO weeks (Monday → Sunday) and days are UTC; only finished periods are drawn. The running year is marked partial and never projected.",
             "Epoch adds models after their release, so the newest weeks and days fill in over the following nights.",
             "The frontier flag needs Epoch's compute estimate: after frontier_flag_until it is missing data, not a fall.",
+            "arXiv announces a paper a day or more after it is submitted, so yesterday's count (and the week it ends) is marked partial.",
         ],
     }
     OUT.parent.mkdir(exist_ok=True)
