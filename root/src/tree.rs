@@ -72,6 +72,8 @@ pub fn schemas(profiles: &crate::profiles::Profiles) -> Vec<Value> {
           json!({ "id": s("session id (or exact title)") }), &["id"]),
         f("switch_root", "Move the owner's phone to another root's MAIN conversation, or back home. Call it whenever the owner's message — spoken or typed, alone or inside a longer message — asks to switch / go / talk / move to another root (computer) or back to main/home: you assess the message and decide; never announce a switch in words without calling this. A spoken turn: the phone switches at once (its new root greets the owner) — then reply only (quiet). A typed turn: the phone cannot be moved from here — the answer says so.",
           json!({ "root": s("the root's name as the owner meant it (e.g. thor, loki, hub, omarchy-lab, debian-box), or \"main\" for home") }), &["root"]),
+        f("route_skip", "Let one open ROUTE-ledger item go on purpose (the `ROUTE open:` line lists them): a compiled route item or a trunk alert that you will not dispatch. The reason is required and kept.",
+          json!({ "id": s("the item's id, e.g. R1217-2"), "reason": s("why it is not dispatched — one sentence") }), &["id", "reason"]),
         f("session_close", "Cancel and archive a session and its sub-sessions — only when the user cancels or drops that work. Never to tidy up: finished sessions stay in the tree.",
           json!({ "id": s("session id (or exact title)"), "reason": s("why"),
                   "cancel": { "type": "boolean", "description": "true = the user wants it stopped even though it is still running" } }), &["id"]),
@@ -79,7 +81,7 @@ pub fn schemas(profiles: &crate::profiles::Profiles) -> Vec<Value> {
 }
 
 pub fn is_tree_tool(name: &str) -> bool {
-    matches!(name, "sessions_find" | "session_start" | "session_send" | "session_read" | "session_close" | "switch_root")
+    matches!(name, "sessions_find" | "session_start" | "session_send" | "session_read" | "session_close" | "switch_root" | "route_skip")
 }
 
 // ── tree geometry ────────────────────────────────────────────────────────────
@@ -274,6 +276,15 @@ fn target_of(st: &AppState, caller: &str, input: &Value) -> Result<String, Out> 
 }
 
 pub async fn run(st: &AppState, caller: &str, name: &str, input: &Value) -> Out {
+    let out = run_tool_inner(st, caller, name, input).await;
+    // eval 12-17: a hand-off that went through closes the route-ledger items it names (MAIN's tools only)
+    if st.sessions.lock().unwrap().get(caller).is_some_and(|s| crate::profile_name_of(st, &s.info) == "coordinator") {
+        crate::ledger::after_tool(st, caller, name, input, &out.output);
+    }
+    out
+}
+
+async fn run_tool_inner(st: &AppState, caller: &str, name: &str, input: &Value) -> Out {
     if let Some(o) = run_terminal(st, caller, name, input).await {
         return o;
     }
@@ -287,6 +298,10 @@ pub async fn run(st: &AppState, caller: &str, name: &str, input: &Value) -> Out 
         "session_read" => read(st, caller, input),
         "session_close" => close(st, caller, input),
         "switch_root" => switch_root(st, caller, input),
+        "route_skip" => match crate::ledger::skip(st, caller, input["id"].as_str().unwrap_or_default(), input["reason"].as_str().unwrap_or_default()) {
+            Ok(m) => ok(m),
+            Err(e) => err(e),
+        },
         _ => err(format!("unknown tree tool {name}")),
     }
 }
@@ -1328,6 +1343,19 @@ fn close(st: &AppState, caller: &str, input: &Value) -> Out {
     if crate::is_main_title(&title) {
         return err("cannot close the coordinator".into());
     }
+    // eval 12-17: a session whose ROUTE items are still open is not closed — its route would drop with it
+    let owed = {
+        let sessions = st.sessions.lock().unwrap();
+        let mut fam = descendants(&sessions, &target);
+        fam.push(target.clone());
+        crate::ledger::open_ids_for(st, caller, &fam)
+    };
+    if !owed.is_empty() {
+        return err(format!(
+            "\"{title}\" still has open ROUTE items: {} — dispatch each (one session_start per item with its id in the brief) or route_skip <id> <reason>, then close it",
+            owed.join(", ")
+        ));
+    }
     // a running family is cancelled only on purpose (sim switch-cancel 11-12: the door closed a
     // session mid-run "to tidy the tree", aborting the work it then called done)
     let busy = {
@@ -1508,6 +1536,13 @@ pub fn snapshot(st: &AppState, caller: &str) -> String {
     if closed > 0 {
         out.push_str(&format!("({closed} closed session(s) hidden; sessions_find with archived=true)\n"));
     }
+    // eval 12-17: what a report's ROUTE or a trunk alert still owes stays in front of MAIN, every turn
+    if door {
+        if let Some(l) = crate::ledger::open_line(st, caller) {
+            out.push_str(&l);
+            out.push('\n');
+        }
+    }
     out
 }
 
@@ -1523,7 +1558,9 @@ status: done = the requested work is finished; working = still in progress (wait
 blocked = waiting for a decision or answer; failed = could not do it. \
 relevance (for the human user): needs_you = they must decide or act; worth_knowing = a result they asked for \
 is ready, or something failed; routine = progress noise. Use only facts the reply states: add no next step, plan, build count or \
-\"still running\" the reply does not say, and never claim verification it does not show.";
+\"still running\" the reply does not say, and never claim verification it does not show. \
+The summary says only what THIS session itself did or has: never what its manager promised or routed \
+(\"still owed to a fix session\" is NOT \"is routed\").";
 
 /// Facts for one digest, gathered under the lock.
 struct Facts {
@@ -2063,6 +2100,8 @@ pub fn deliver(st: &AppState, parent: &str, ev: Value) {
     publish(st, "inbox.updated", json!({ "sessionID": parent, "event": ev }));
     let door = st.sessions.lock().unwrap().get(parent).map(|s| crate::profile_name_of(st, &s.info)).as_deref() == Some("coordinator");
     if door {
+        // eval 12-17: a ROUTE block / a trunk alert opens ledger items that stay open until dispatched or skipped
+        crate::ledger::on_report(st, parent, &ev);
         if ev["relevance"] != "routine" {
             schedule_wake(st, parent, st.config.tree.wake_debounce_ms);
         }
@@ -2253,6 +2292,10 @@ fn wake(st: &AppState, parent: &str) {
             // still true). Not rendered to any model, so the cache law is untouched.
             let mid = msg["info"]["id"].clone();
             let ids: Vec<Value> = events.iter().map(|e| e["id"].clone()).filter(|v| v.is_string()).collect();
+            if door {
+                let evs: Vec<String> = ids.iter().filter_map(|v| v.as_str().map(String::from)).collect();
+                crate::ledger::carried(st, parent, &evs, mid.as_str().unwrap_or_default());
+            }
             with_session(st, parent, |s| {
                 if let Some(m) = s.messages.iter_mut().rev().find(|m| m["info"]["id"] == mid) {
                     m["info"]["meta"]["events"] = json!(ids);
@@ -2501,7 +2544,7 @@ pub(crate) fn digest_hint_of(events: &[Value]) -> String {
         .join("; ")
 }
 
-fn door_wake_text(events: &[Value]) -> String {
+pub(crate) fn door_wake_text(events: &[Value]) -> String {
     let mut t = String::from("[inbox] Reports from your sessions since the user last heard from you:\n");
     for e in events {
         let question = e["needs"].as_str().filter(|n| !n.is_empty()).map(|n| {
@@ -2564,7 +2607,12 @@ fn door_wake_text(events: &[Value]) -> String {
     // facts override the model: an outcome is what the user waits for, so (quiet) is not offered
     // (11-13: a MAIN whose history held a run of quiet replies kept answering a finished build with it)
     if events.iter().any(makes_door_answer) {
-        t.push_str(OUTCOME_ASK);
+        // eval 12-17: a done report that carries a ROUTE asks for the dispatch, not just the telling
+        if events.iter().any(|e| e["status"] == "done" && crate::ledger::has_route(e["body"].as_str().unwrap_or_default())) {
+            t.push_str(crate::ledger::ROUTE_ASK);
+        } else {
+            t.push_str(OUTCOME_ASK);
+        }
     } else if events.iter().any(new_link) {
         t.push_str(LINK_ASK);
         if events.iter().any(|e| new_link(e) && e["status"] == "working" && e["running_kids"].as_u64().unwrap_or(0) > 0) {
@@ -2636,10 +2684,17 @@ pub(crate) fn inbox_line(e: &Value) -> String {
 }
 
 /// The door's owner turn takes every undelivered event as frozen `[inbox]` lines.
+#[allow(dead_code)]
 pub fn owner_inbox_lines(st: &AppState, sid: &str) -> Vec<String> {
+    owner_inbox_take(st, sid).0
+}
+
+/// `owner_inbox_lines` and the ids of the events it took (eval 12-17: the route ledger tells which
+/// turn carried an alert).
+pub fn owner_inbox_take(st: &AppState, sid: &str) -> (Vec<String>, Vec<String>) {
     let events = take_events(st, sid, false);
     stamp_put_to_user(st, &events);
-    events.iter().map(inbox_line).collect()
+    (events.iter().map(inbox_line).collect(), events.iter().filter_map(|e| e["id"].as_str().map(String::from)).collect())
 }
 
 /// G1 (TRAP 1): the read-only twin of `owner_inbox_lines` for the context preview — the same
