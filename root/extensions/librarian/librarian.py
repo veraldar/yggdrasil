@@ -160,6 +160,7 @@ class Library:
         sid, title = info["id"], info.get("title") or info["id"]
         card = info.get("card") or {}
         rows, words = [], []
+        tools_seen = set()  # a tool call's subject is indexed once per session, not on every repeat
         for m in messages:
             mi = m.get("info") or {}
             parts = []
@@ -169,6 +170,10 @@ class Library:
                 elif p.get("type") == "tool":
                     inp = (p.get("state") or {}).get("input") or {}
                     key = next((str(inp[k]) for k in ("title", "query", "command", "filePath", "path", "url", "brief") if inp.get(k)), "")
+                    mark = (p.get("tool"), key[:300])
+                    if mark in tools_seen:
+                        continue  # 12-17: 1,500 repeats of one search made the session its own top hit
+                    tools_seen.add(mark)
                     parts.append(f"[tool {p.get('tool')}] {key[:300]}")
             body = "\n".join(parts).strip()
             if body:
@@ -201,7 +206,9 @@ class Library:
             self.db.execute("INSERT OR REPLACE INTO seen VALUES(?,?)", (f"a:{name}", mtime))
 
     # ── the tools ────────────────────────────────────────────────────────────────────────────
-    def search(self, query, limit=8, since_minutes=None):
+    def search(self, query, limit=8, since_minutes=None, exclude_session=""):
+        """`exclude_session`: the asking session — its own transcript is never a hit (12-17: it found
+        its own earlier searches, ranked first, and read them as prior work on the topic)."""
         words = re.findall(r"\w+", query or "")
         if not words:
             return "say what to look for"
@@ -211,8 +218,8 @@ class Library:
             with self.lock:
                 hits = self.db.execute(
                     "SELECT title, session, kind, ts, key, snippet(docs, 0, '[', ']', '…', 14) FROM docs "
-                    "WHERE docs MATCH ? AND CAST(ts AS INTEGER) >= ? ORDER BY bm25(docs) LIMIT ?",
-                    (q, since, max(1, min(int(limit or 8), 25)))).fetchall()
+                    "WHERE docs MATCH ? AND CAST(ts AS INTEGER) >= ? AND session != ? ORDER BY bm25(docs) LIMIT ?",
+                    (q, since, exclude_session or "\0", max(1, min(int(limit or 8), 25)))).fetchall()
             if hits:
                 break
         if not hits:
@@ -391,7 +398,7 @@ def handler_for(lib):
                 a = body.get("input") or {}
                 tool = m.group(1)
                 if tool == "search":
-                    out = lib.search(a.get("query", ""), a.get("limit", 8), a.get("since_minutes"))
+                    out = lib.search(a.get("query", ""), a.get("limit", 8), a.get("since_minutes"), body.get("session", ""))
                 elif tool == "recent":
                     out = lib.recent(a.get("minutes", 60))
                 elif tool == "remember":
