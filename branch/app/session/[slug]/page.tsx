@@ -644,6 +644,21 @@ export default function SessionView({
   const unmountedRef = useRef(false);
   const photoInputRef = useRef<HTMLInputElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  // the keyboard's clipboard chip (and a drop the browser reports as input) arrives as a
+  // `beforeinput` that carries files, not as a `paste`: it takes the same road (owner 12-17)
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    const onBefore = (ev: InputEvent) => {
+      const files = filesOf(ev.dataTransfer);
+      if (!files.length) return;
+      ev.preventDefault();
+      pasteFiles(el, files);
+    };
+    el.addEventListener('beforeinput', onBefore);
+    return () => el.removeEventListener('beforeinput', onBefore);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [holding]);
   const voicePromiseRef = useRef<Promise<Room> | null>(null);
   // self-heal reconnect: one attempt scheduled at a time, backing off while
   // it keeps failing — without this a stale room could tear down its own
@@ -3655,7 +3670,7 @@ export default function SessionView({
   /** A pasted picture goes the picked files' way, and leaves `[image N]` in the draft where the
    *  caret was (owner 12-16), so the agent reads where each picture belongs. N = the picture's
    *  place among the message's images (the Nth image ref). No caret from the browser → the end. */
-  function pasteFiles(el: HTMLTextAreaElement, pasted: File[]) {
+  function pasteFiles(el: HTMLTextAreaElement | null, pasted: File[]) {
     const room =
       FILES_PER_MESSAGE - attachmentsRef.current.length - pendingAttachRef.current.length;
     const images = pasted.slice(0, Math.max(0, room)).filter((f) => isImageMime(f.type)).length;
@@ -3664,8 +3679,8 @@ export default function SessionView({
       const before =
         attachmentsRef.current.filter((a) => isImageMime(a.mime)).length +
         pendingAttachRef.current.filter((f) => isImageMime(f.type)).length;
-      const caret = typeof el.selectionStart === 'number' ? el.selectionStart : null;
-      const r = insertMarkers(el.value, caret, before + 1, images);
+      const caret = typeof el?.selectionStart === 'number' ? el.selectionStart : null;
+      const r = insertMarkers(el ? el.value : input, caret, before + 1, images);
       liveEdit(r.text);
       try {
         if (slug) localStorage.setItem('oz-draft:' + slug, r.text);
@@ -3673,11 +3688,28 @@ export default function SessionView({
         /* private mode */
       }
       requestAnimationFrame(() => {
+        if (!el) return;
         el.setSelectionRange(r.caret, r.caret);
         autogrow(el);
       });
     }
     void addAttachments(pasted);
+  }
+
+  /** every way a picture reaches the composer ends in pasteFiles: long-press paste, the
+   *  keyboard's clipboard chip (a `beforeinput` carrying files, or a paste whose files sit in
+   *  `items`), a drop, and the paper-clip picker (caret = where the draft's caret last was). */
+  function filesOf(dt: DataTransfer | null | undefined): File[] {
+    if (!dt) return [];
+    const out = Array.from(dt.files || []);
+    for (const it of Array.from(dt.items || [])) {
+      if (it.kind !== 'file') continue;
+      const f = it.getAsFile();
+      if (f && !out.some((x) => x.name === f.name && x.size === f.size && x.type === f.type)) {
+        out.push(f);
+      }
+    }
+    return out;
   }
 
   /** one chip's bytes to the brain (lib/file-upload: it waits out a channel that is down). A
@@ -4788,7 +4820,18 @@ export default function SessionView({
               {histChip}
             </div>
           )}
-          <div className="oz-dock -mx-3 px-3">
+          <div
+            className="oz-dock -mx-3 px-3"
+            onDragOver={(e) => {
+              if (Array.from(e.dataTransfer?.types || []).includes('Files')) e.preventDefault();
+            }}
+            onDrop={(e) => {
+              const dropped = filesOf(e.dataTransfer);
+              if (!dropped.length) return;
+              e.preventDefault();
+              pasteFiles(inputRef.current, dropped);
+            }}
+          >
             {/* single paper-clip key — opens the phone's picker: any file, a photo,
                 the camera (package 2: files are files) */}
             <button
@@ -4804,7 +4847,7 @@ export default function SessionView({
               multiple
               hidden
               onChange={(e) => {
-                void addAttachments(e.target.files);
+                pasteFiles(inputRef.current, Array.from(e.target.files || []));
                 e.currentTarget.value = '';
               }}
             />
@@ -4876,7 +4919,7 @@ export default function SessionView({
                 }}
                 onPaste={(e) => {
                   // a pasted picture (or file) goes the picked files' way
-                  const pasted = Array.from(e.clipboardData?.files || []);
+                  const pasted = filesOf(e.clipboardData);
                   if (!pasted.length) return;
                   e.preventDefault();
                   pasteFiles(e.currentTarget, pasted);
