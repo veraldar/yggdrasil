@@ -1045,6 +1045,41 @@ impl Profiles {
         self.write()
     }
 
+    /// Settings v2 "may use": the harnesses this root may NOT use (`engines_off` in the agents file,
+    /// kept with the roles), in ENGINES order. The root engine is never in it.
+    pub fn engines_off(&self) -> Vec<String> {
+        let off: Vec<&str> = self.raw["engines_off"].as_array().into_iter().flatten().filter_map(Value::as_str).filter_map(engine_name).collect();
+        ENGINES.iter().map(|(n, _, _)| *n).filter(|n| *n != "root" && off.contains(n)).map(String::from).collect()
+    }
+
+    /// Is `engine` one this root may not use (owner's switch)? Names as callers write them (`agy`).
+    pub fn engine_off(&self, engine: &str) -> bool {
+        engine_name(engine).is_some_and(|n| n != "root" && self.engines_off().iter().any(|o| o == n))
+    }
+
+    /// Turns a harness on or off for this root; persisted with the roles. The root cannot be off.
+    pub fn set_engine_off(&mut self, engine: &str, off: bool) -> Result<(), String> {
+        let Some(name) = engine_name(engine) else {
+            return Err(format!("unknown harness {engine:?} (claude | antigravity | opencode | codex)"));
+        };
+        if name == "root" && off {
+            return Err("the root cannot be turned off: it is this brain itself".into());
+        }
+        let mut list = self.engines_off();
+        list.retain(|n| n != name);
+        if off && name != "root" {
+            list.push(name.to_string());
+        }
+        if list.is_empty() {
+            if let Some(o) = self.raw.as_object_mut() {
+                o.remove("engines_off");
+            }
+        } else {
+            self.raw["engines_off"] = json!(list);
+        }
+        self.write()
+    }
+
     /// Single alias for legacy agent names across lookup, overlay and edits.
     /// The old engine-agents (`claude`, `agy`, `AGI`) are a `build` now — the engine is the caller's
     /// to carry (`legacy_engine`).

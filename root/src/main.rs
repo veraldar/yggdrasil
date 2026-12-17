@@ -94,6 +94,7 @@ mod relay;
 mod rollup;
 mod roots;
 mod secrets;
+mod settings_v2;
 mod switch;
 mod tools;
 mod transcript_pull;
@@ -589,7 +590,7 @@ pub(crate) fn engine_of(st: &AppState, info: &Value) -> Option<harness::Kind> {
 /// `None` in tests and when it could not load (the env upstream alone serves then).
 static PROVIDERS: std::sync::OnceLock<Option<provider::Providers>> = std::sync::OnceLock::new();
 
-fn providers() -> Option<&'static provider::Providers> {
+pub(crate) fn providers() -> Option<&'static provider::Providers> {
     PROVIDERS.get().and_then(Option::as_ref)
 }
 
@@ -1440,6 +1441,14 @@ pub(crate) fn start_exhausted(st: &AppState, role: &str) -> Option<String> {
     // eval 12-13 (root "net"): a role whose resolved engine this root cannot start (its program is
     // not installed here) has no lane to run in — refuse the dispatch with the reason, no session
     // that dies at its first turn. The home root is unchanged: its engines are installed.
+    // settings v2: the owner of this root switched the role's harness off ("may use")
+    if let Some(no) = may_not_use(st, &prof.name, None) {
+        return Some(format!(
+            "NOT STARTED, no session was made: the {} role cannot start here — {no}. \
+             Tell the user this work waits for another harness for that role; only the owner can give it one (roles in the app). Do not start it again before then.",
+            prof.name,
+        ));
+    }
     let (engine, model) = start_pick(st, &prof.name, Some(&prof), None, None, false, false);
     let home = Target { engine, model, variant: None };
     if let Some(k) = engine.filter(|k| !engine_installed(k.name())) {
@@ -1525,6 +1534,17 @@ async fn create_session(State(st): State<AppState>, body: Option<Json<Value>>) -
     }
     if let Some(e) = start_glm_refusal(&st, title, agent_asked, engine, model) {
         return bad_request(&e);
+    }
+    // settings v2 "may use": nothing starts on a harness this root's owner switched off — the owner's
+    // own start included (the pickers do not offer it; a role left on it says why here)
+    if !is_main_title(title) {
+        let role = match agent_asked.map(profiles::Profiles::resolve) {
+            Some(r) => r.to_string(),
+            None => st.config.profiles.read().unwrap().default_agent.clone(),
+        };
+        if let Some(why) = may_not_use(&st, &role, engine.or(agent_asked.and_then(profiles::legacy_engine))) {
+            return (StatusCode::CONFLICT, Json(json!({ "error": why }))).into_response();
+        }
     }
     // RI: a session or another root asking for work whose role cannot run anywhere now gets a
     // clear no, not a session paused for days (the owner's own start from the app is theirs)
@@ -3129,7 +3149,27 @@ fn engine_label(name: &str) -> &'static str {
 /// Can this host run `engine`: the root always (it is this brain), a harness when its program is
 /// installed here. 12-08, the owner's screenshot: loki (a Pi with none of the four programs) offered
 /// Claude Code and Antigravity in its "runs on" — an engine this root cannot start is not offered.
-fn engine_installed(engine: &str) -> bool {
+/// Settings v2 "may use": this root's owner switched `engine` off (never the root engine). A
+/// harness that is off counts as not runnable here: no session starts on it, no turn moves to it,
+/// the pickers do not offer it (the settings pages still list it, `GET /harness`).
+pub(crate) fn engine_off(st: &AppState, engine: &str) -> bool {
+    st.config.profiles.read().unwrap().engine_off(engine)
+}
+
+/// The refusal for a session of `role` that would start on a harness this root may not use
+/// (`engine`: the one asked for, else the role's own). `None`: it may start (or runs on the root).
+pub(crate) fn may_not_use(st: &AppState, role: &str, engine: Option<&str>) -> Option<String> {
+    let prof = agent(st, role)?;
+    if prof.name == "coordinator" {
+        return None;
+    }
+    let asked = engine.filter(|e| profiles::engine_name(e).is_some());
+    let (kind, _) = start_pick(st, &prof.name, Some(&prof), asked, None, asked.is_some(), false);
+    let k = kind.filter(|k| engine_off(st, k.name()))?;
+    Some(format!("{} may not use {} (its settings)", st.config.peers.me, engine_label(k.name())))
+}
+
+pub(crate) fn engine_installed(engine: &str) -> bool {
     match engine {
         "root" => true,
         "antigravity" => on_path("agy"),
@@ -3139,7 +3179,7 @@ fn engine_installed(engine: &str) -> bool {
 
 /// The engines this root offers, in the pickers' order: the root, then each harness installed here.
 pub(crate) fn engines_json(st: &AppState) -> Value {
-    Value::Array(profiles::ENGINES.iter().filter(|(n, _, _)| engine_installed(n)).map(|(n, _, _)| engine_row(st, n)).collect())
+    Value::Array(profiles::ENGINES.iter().filter(|(n, _, _)| engine_installed(n) && !engine_off(st, n)).map(|(n, _, _)| engine_row(st, n)).collect())
 }
 
 /// `GET /engine` — the engines a session can run on, each with its default model and its choices
@@ -3148,7 +3188,7 @@ async fn list_engines(State(st): State<AppState>) -> Json<Value> {
     Json(engines_json(&st))
 }
 
-fn engine_row(st: &AppState, name: &str) -> Value {
+pub(crate) fn engine_row(st: &AppState, name: &str) -> Value {
     let (_, label, more) = profiles::ENGINES.iter().find(|(n, _, _)| *n == name).copied().unwrap_or((name, name, true));
     let set = st.config.profiles.read().unwrap().engine_model(name);
     let model = if name == "root" { Some(set.filter(|m| root_serves(st, m)).unwrap_or_else(|| st.config.model.clone())) } else { set };
@@ -3238,7 +3278,7 @@ async fn put_shared(State(st): State<AppState>, Json(body): Json<Value>) -> Resp
 }
 
 /// `GET /agent/:name` — everything the agent editor shows (+ what it may change).
-async fn get_agent(State(st): State<AppState>, Path(name): Path<String>) -> Response {
+pub(crate) async fn get_agent(State(st): State<AppState>, Path(name): Path<String>) -> Response {
     let detail = st.config.profiles.read().unwrap().detail(&name);
     match detail {
         Some(mut d) => {
@@ -3437,6 +3477,7 @@ fn spawn_harness_models(app: &AppState) {
                     eprintln!("harness models: antigravity offers {}", list.len());
                 }
                 had_list |= out.is_some();
+                settings_v2::agy_listed(out.is_some(), had_list);
                 st.harness_models.lock().unwrap().insert("antigravity".into(), list);
                 st.harness_labels.lock().unwrap().insert("antigravity".into(), labels);
             }
@@ -4855,6 +4896,8 @@ fn effective_chain(st: &AppState, prof: &profiles::Profile, from: &Target) -> Ve
             }
         }
     }
+    // settings v2 "may use": a harness this root may not use is never a place to move a turn to
+    chain.retain(|t| t.engine.is_none_or(|k| !engine_off(st, k.name())));
     chain
 }
 
@@ -4958,7 +5001,7 @@ async fn get_usage(State(st): State<AppState>) -> Json<Value> {
 /// chip; a root that only reaches outbound 443 sees its LAN providers unreachable, still listed),
 /// metered (`false` = no quota: local engines, this machine, its network); + the file's path, the
 /// default, the fallback list and a load error.
-async fn get_provider(State(st): State<AppState>) -> Response {
+pub(crate) async fn get_provider(State(st): State<AppState>) -> Response {
     let Some(ps) = providers() else {
         return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({ "error": "no provider registry on this root" }))).into_response();
     };
@@ -5012,7 +5055,7 @@ async fn get_provider(State(st): State<AppState>) -> Response {
 /// `PUT /provider` `{name, type, baseURL, apiKey, models: "auto" | [ids], label?, remove?}` —
 /// add or edit one provider in this root's providers.json (provider.rs `edit_file`: validated
 /// before it is written, 0600, the key never answered back); answers GET /provider.
-async fn put_provider(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
+pub(crate) async fn put_provider(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
     let Some(ps) = providers() else {
         return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({ "error": "no provider registry on this root" }))).into_response();
     };
@@ -5035,7 +5078,7 @@ async fn put_provider(State(st): State<AppState>, Json(body): Json<Value>) -> Re
 }
 
 /// `DELETE /provider/:name` — drops a provider from this root's providers.json.
-async fn delete_provider(State(st): State<AppState>, Path(name): Path<String>) -> Response {
+pub(crate) async fn delete_provider(State(st): State<AppState>, Path(name): Path<String>) -> Response {
     put_provider(State(st), Json(json!({ "name": name, "remove": true }))).await
 }
 
@@ -7955,6 +7998,10 @@ async fn main() {
         .route("/agent", get(list_agents))
         .route("/engine", get(list_engines))
         .route("/engine/{name}", axum::routing::put(put_engine))
+        .route("/harness", get(settings_v2::get_harness))
+        .route("/harness/{name}/may-use", axum::routing::put(settings_v2::put_may_use))
+        .route("/defaults/roles", get(settings_v2::get_defaults))
+        .route("/defaults/role/{name}", axum::routing::put(settings_v2::put_default).delete(settings_v2::delete_default))
         .route("/usage", get(get_usage))
         .route("/provider", get(get_provider).put(put_provider))
         .route("/provider/{name}", axum::routing::delete(delete_provider))
@@ -7985,7 +8032,11 @@ async fn main() {
         .route("/root/theme", axum::routing::put(roots::put_self_theme))
         .route("/root/{name}/theme", axum::routing::put(roots::put_peer_theme))
         .route("/root/{name}/settings", get(roots::get_settings))
-        .route("/root/{name}/agent/{agent}", axum::routing::put(roots::put_root_agent))
+        .route("/root/{name}/agent/{agent}", get(roots::get_root_agent).put(roots::put_root_agent))
+        .route("/root/{name}/provider", get(roots::get_root_provider).put(roots::put_root_provider))
+        .route("/root/{name}/provider/{pid}", axum::routing::delete(roots::delete_root_provider))
+        .route("/root/{name}/harness", get(roots::get_root_harness))
+        .route("/root/{name}/harness/{h}/may-use", axum::routing::put(roots::put_root_may_use))
         .route("/root/{name}/engine/{engine}", axum::routing::put(roots::put_root_engine))
         .route("/root/{name}/artifacts", get(roots::get_artifacts))
         .route("/root/{name}/sessions", get(roots::get_sessions))
