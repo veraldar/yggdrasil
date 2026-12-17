@@ -6450,8 +6450,11 @@ async fn agent_loop(
             let claim = if sent_this_turn { None } else { claims::dispatch_claim(&run.text) };
             let missing = files::missing_artifact_links(st, Some(id), &run.text);
             // G2 (eval 12-09 SB): "done / live / works" about a session whose card has not said done
-            let unreported = claims::done_claim(&run.text, &tree::open_sessions(st, id));
-            if claim.is_some() || !missing.is_empty() || unreported.is_some() {
+            let open = tree::open_sessions(st, id);
+            let unreported = claims::done_claim(&run.text, &open);
+            // 12-17 (#7608): "closed" about a session that is open
+            let still_open = claims::closed_claim(&run.text, &open);
+            if claim.is_some() || !missing.is_empty() || unreported.is_some() || still_open.is_some() {
                 if !claim_nudged && !run.voice_note {
                     claim_nudged = true;
                     eprintln!(
@@ -6465,6 +6468,9 @@ async fn agent_loop(
                     if let Some((sent, title, status)) = &unreported {
                         ask = if claim.is_some() || !missing.is_empty() { format!("{ask} {}", claims::done_retry_text(sent, title, status)) } else { claims::done_retry_text(sent, title, status) };
                     }
+                    if let Some((sent, title, status)) = &still_open {
+                        ask = if claim.is_some() || !missing.is_empty() || unreported.is_some() { format!("{ask} {}", claims::closed_retry_text(sent, title, status)) } else { claims::closed_retry_text(sent, title, status) };
+                    }
                     convo.push(json!({ "role": "user", "content": ask }));
                     continue;
                 }
@@ -6474,6 +6480,9 @@ async fn agent_loop(
                 }
                 if let Some((_, title, status)) = &unreported {
                     run.text = claims::mark_unreported(&run.text, title, status);
+                }
+                if let Some((_, title, status)) = &still_open {
+                    run.text = claims::mark_still_open(&run.text, title, status);
                 }
             }
         }

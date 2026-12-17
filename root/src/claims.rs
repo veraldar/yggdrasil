@@ -221,6 +221,64 @@ pub fn done_claim(text: &str, sessions: &[(String, String, bool)]) -> Option<(St
     None
 }
 
+// ── 12-17 (#7608): "closed" said about a session that is still open ──
+//
+// MAIN told the owner "That lead is now closed" while the lead's card read `done` and the session
+// was open (it had been reopened and never closed again): it read `done` as closed. `open_sessions`
+// lists only open sessions (a closed one is archived and left out), so a sentence that says one of
+// them is closed is wrong — unless the close failed or never happened, which is the same thing.
+
+/// Words that say a session was closed.
+const CLOSED_WORDS: &[&str] = &["closed", "archived"];
+
+/// The sentence that says an open session is closed, the session and its status word. `sessions` as
+/// in `done_claim`. The topic is the session whose title words the sentence (or the sentence before
+/// it: "The veraldar.org revamp lead finished. That lead is now closed.") shares.
+pub fn closed_claim(text: &str, sessions: &[(String, String, bool)]) -> Option<(String, String, String)> {
+    let sents = sentences(text);
+    for (n, sent) in sents.iter().enumerate() {
+        let w = words(sent);
+        if w.iter().any(|x| HEDGE_WORDS.contains(&x.as_str()) || x == "close" || x == "closing") || !w.iter().any(|x| CLOSED_WORDS.contains(&x.as_str())) {
+            continue;
+        }
+        let mut sw: Vec<String> = w.iter().flat_map(|x| x.split('-').map(String::from).collect::<Vec<_>>()).chain(w.iter().cloned()).collect();
+        if n > 0 {
+            let before = words(&sents[n - 1]);
+            sw.extend(before.iter().flat_map(|x| x.split('-').map(String::from).collect::<Vec<_>>()));
+            sw.extend(before);
+        }
+        sw.sort();
+        sw.dedup();
+        let mut best: Option<(usize, &(String, String, bool))> = None;
+        for sess in sessions {
+            let tw = title_words(&sess.0);
+            let shared = tw.iter().filter(|t| sw.contains(t)).count();
+            let long_one = shared == 1 && tw.iter().any(|t| sw.contains(t) && t.chars().count() >= 7);
+            if (shared >= 2 || (tw.len() == 1 && shared == 1) || long_one) && best.is_none_or(|(b, _)| shared > b) {
+                best = Some((shared, sess));
+            }
+        }
+        if let Some((_, (title, status, _))) = best {
+            return Some((sent.chars().take(160).collect(), title.clone(), status.clone()));
+        }
+    }
+    None
+}
+
+/// What the loop says, once, when a reply calls an open session closed.
+pub fn closed_retry_text(sentence: &str, title: &str, status: &str) -> String {
+    format!(
+        "(Checked before it reaches the user: your reply says \"{sentence}\", but the session \"{title}\" is NOT closed — it is open, its card reads {status} (done is a report, not a close). \
+         Say what is true: that it finished its step and stays open, or close it with session_close only if the user asked for that (never a lead). \
+         This note is from the brain, not the user: the user has not seen your draft, so write the reply fresh, with no \"correction\", no apology and no mention of this check.)"
+    )
+}
+
+/// The reply as the user gets it when the retry still says it.
+pub fn mark_still_open(text: &str, title: &str, status: &str) -> String {
+    format!("{}\n\n(not closed: \"{title}\" is still open — {status})", text.trim_end())
+}
+
 /// What the loop says, once, when a reply calls a session finished that its card does not.
 pub fn done_retry_text(sentence: &str, title: &str, status: &str) -> String {
     format!(
