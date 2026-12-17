@@ -131,6 +131,7 @@
    ============================================ */
 @import './tokens.css';
 @import './brand.css';
+@import './settings-v2.css';
 
 .oz {
   background: var(--oz-bg);

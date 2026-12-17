@@ -87,3 +87,22 @@ export async function brainSave(
     { status: 409, headers: NO_STORE }
   );
 }
+
+/** One read on `root` through the hub brain: as `brain`, except a computer whose brain has no such
+ *  route yet — its router's bare 404, the hub brain's 502 "root x: 404 Not Found" for it, or the
+ *  hub's own bare 404 before the new route shipped — answers one plain line (409 `outdated`),
+ *  never a bare error. A route that answers 404 in its own words ("no agent zzz") passes as is. */
+export async function brainRead(root: string, path: string, timeoutMs = 12_000): Promise<NextResponse> {
+  const res = await brain(path, { timeoutMs });
+  if (res.status !== 502 && res.status !== 404 && res.status !== 405) return res;
+  const d = (await res
+    .clone()
+    .json()
+    .catch(() => null)) as { error?: unknown } | null;
+  const bare = (res.status === 404 || res.status === 405) && !d?.error;
+  if (!bare && !rootLacksRoute(res.status, d?.error)) return res;
+  return NextResponse.json(
+    { error: needsUpdate(root), outdated: true },
+    { status: 409, headers: NO_STORE }
+  );
+}
