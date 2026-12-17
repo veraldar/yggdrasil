@@ -1186,10 +1186,9 @@ async def entrypoint(ctx: JobContext) -> None:
 
     ctx.room.on("participant_connected", _on_participant_connected)
     ctx.room.on("participant_disconnected", _on_participant_disconnected)
-    # the person left while this job still waited for the room (their goodbye came before this
-    # line): leave after the tail too — a job that never heard it stayed in its room for hours
-    if not presence.here(human_identity in {p.identity for p in ctx.room.remote_participants.values()}):
-        asyncio.ensure_future(_human_left_grace())
+    # (a person absent HERE is not yet "left": the dispatch lands this job before the phone has
+    # dialled — after a root switch the phone joins 5 s later. The check for a person who never came
+    # sits after the arrival wait at the end of this function.)
 
     # home's live root list, for "switch to ‹root›" (its name matched by sound)
     roots = RootList(OPENCODE_URL)
@@ -1764,6 +1763,13 @@ async def entrypoint(ctx: JobContext) -> None:
     # the human may have joined after the dup check — their join carries the
     # current mode metadata; read it once now that they are in the room
     _set_mode(_phone_mode(), "participant metadata")
+    # the person left while this job still waited for the room (their goodbye came before the
+    # handlers above) or never came within the wait: leave after the tail too — a job that never
+    # heard it stayed in its room for hours. NOT before the wait: starting the grace while the phone
+    # was still dialling ended the job 4 s later, the moment the phone arrived (12-17 05:46: the
+    # first agent after a voice switch closed 2.0 s after "ready"; the tap then met a fresh agent).
+    if not presence.here(human_identity in {p.identity for p in ctx.room.remote_participants.values()}):
+        asyncio.ensure_future(_human_left_grace())
 
     # (audio output is disabled — the greeting would synthesize into the
     # void; the phone's UI is the greeting now)
