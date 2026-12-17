@@ -3918,6 +3918,9 @@ fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
             drop_queued_turn(&st, &id, &turn_id);
             return; // closed on purpose: nobody is told about a turn that never ran
         }
+        // a wake that met an engine error says nothing: its reports go back for another wake
+        // (12-17: the trunk-down alert was marked delivered and lost)
+        tree::retry_failed_wake(&st, &id, &turn_id, &result);
         // eval 12-17: a trunk alert this turn carried is answered when the reply is not (quiet)
         if let Ok(m) = &result {
             if prof_is_door(&st, &id) {
