@@ -84,6 +84,12 @@ test('mixed turn: machinery lines go, the owner\'s words stay', () => {
   );
   // the header as a same-line prefix: only its tokens go
   assert.equal(stripUserMachinery('[clock 2026-11-19T10:00:00Z] hello'), 'hello');
+  // 12-18: the header is local time with its zone, UTC after it
+  assert.equal(stripUserMachinery('[clock 2026-12-15 22:40 CET (21:40Z)] hello'), 'hello');
+  assert.equal(
+    stripUserMachinery('[clock 2026-12-15 22:40 CET (21:40Z)] [gap since last user turn 5m]\nnext ask'),
+    'next ask'
+  );
   assert.equal(
     stripUserMachinery('[clock 2026-11-19T11:00:00Z] [inbox since your last turn]\n- x\nnext ask'),
     'next ask'

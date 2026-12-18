@@ -53,10 +53,10 @@ export function isQuietReply(text: string): boolean {
  * A turn whose every line is machinery comes back '' and is not rendered.
  */
 const HEADER_LEAD_RE =
-  /^\s*(?:\[clock \d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?Z\]|\[gap since last user turn [^\]\n]*\]|\[context ≈ [^\]\n]*(?:\]|$))/;
+  /^\s*(?:\[clock \d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?Z| \d{2}:\d{2} [^\]\n]*)\]|\[gap since last user turn [^\]\n]*\]|\[context ≈ [^\]\n]*(?:\]|$))/;
 // the tokens the brain's clock header chains after its lead (main.rs clock_header)
 const HEADER_TOKEN_RE =
-  /^\s*(?:\[clock \d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?Z\]|\[gap since last user turn [^\]\n]*\]|\[context ≈ [^\]\n]*(?:\]|$)|\[rules: [^\]\n]*\]|\[meanwhile\])/;
+  /^\s*(?:\[clock \d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?Z| \d{2}:\d{2} [^\]\n]*)\]|\[gap since last user turn [^\]\n]*\]|\[context ≈ [^\]\n]*(?:\]|$)|\[rules: [^\]\n]*\]|\[meanwhile\])/;
 // a whole line of machinery, nothing under it: the clock header's meanwhile line
 const MACHINE_LINE_RE = /^\s*\[clock\](?:\s|$)/;
 const BLOCK_RE = new RegExp(
