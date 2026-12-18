@@ -19,7 +19,9 @@ UNIT=${1:?unit name}; shift
 [ $# -gt 0 ] || { echo "detach-job: no command" >&2; exit 2; }
 UNIT=${UNIT%.service}
 props=()
-[ -n "$LOG" ] && props=(-p "StandardOutput=append:$LOG" -p "StandardError=append:$LOG")
+# 12-18: the session's id rides along (hub-units.sh's hold check reads it; systemd-run starts a clean env)
+[ -z "${YGGDRASIL_SESSION_ID:-}" ] || props+=(--setenv="YGGDRASIL_SESSION_ID=$YGGDRASIL_SESSION_ID")
+[ -n "$LOG" ] && props+=(-p "StandardOutput=append:$LOG" -p "StandardError=append:$LOG")
 systemd-run --user --unit "$UNIT" --collect -q -p WorkingDirectory="$PWD" "${props[@]}" -- "$@"
 for _ in $(seq 1 20); do
   systemctl --user is-active -q "$UNIT" && break

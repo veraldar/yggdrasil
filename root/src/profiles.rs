@@ -395,7 +395,9 @@ and never weaken a test, skip a gate or deploy around a failure. Only when every
 `scripts/hub-units.sh release` and deploy it with `scripts/hub-units.sh deploy <id>` — it backs the data up, \
 lets short turns finish, checks health and goes back to the previous release by itself if the check fails. \
 Only an integrator session the coordinator names runs a deploy: never `systemctl stop|restart` a live unit by hand, \
-never copy a file into a release folder, never kill by name. After the deploy verify both doors (the tailnet one and \
+never copy a file into a release folder, never kill by name. A release or deploy refused with \"HELD by …\" is the coordinator's hold: \
+stop, deploy nothing, say so in your report. A job you detach must keep your session id: `scripts/detach-job.sh` passes it on; \
+a bare `systemd-run` needs `--setenv=YGGDRASIL_SESSION_ID=$YGGDRASIL_SESSION_ID`. After the deploy verify both doors (the tailnet one and \
 ap.veraldar.org) by looking at what the owner looks at, not only at a health check. \
 End with a short report: the release id, the gate numbers (tests passed/failed, e2e checks), the live evidence \
 (commands and their result), the branches merged and anything left open. If only the user can unblock you (a decision, \
@@ -618,6 +620,7 @@ const BUILTIN_PROMPT_HASHES: &[(&str, &str, &str)] = &[
     ("fix", "prompt_lite", "0549709e31743690"),
     ("fix", "prompt_lite", "30fd8d2e4874644d"),
     ("integrator", "prompt", "6a8659c97702646e"),
+    ("integrator", "prompt", "e44f8a97c61fd453"),
     ("integrator", "prompt_lite", "36a39f7fe8feb54d"),
     ("lead", "prompt", "0f721d4c6490947d"),
     ("lead", "prompt", "3ab1310d1197bb49"),

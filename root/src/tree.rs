@@ -1403,9 +1403,17 @@ fn send(st: &AppState, caller: &str, input: &Value) -> Out {
             if let Some(by) = person {
                 refill_wakes(st, &target, by);
             }
+            if busy {
+                // 12-18: a message cannot reach a running turn — saying it "has your instruction" let MAIN tell the
+                // owner a countermand had stopped a deploy that was still running
+                return ok(format!(
+                    "QUEUED — \"{title}\" (id={target}) is mid-turn{} and will not read this until that turn ends; it is NOT stopped. To stop it now: session_hold.{}",
+                    running_for(st, &target).map(|m| format!(" (running {m})")).unwrap_or_default(),
+                    if kept { KEPT_QUESTION } else { "" }
+                ));
+            }
             ok(format!(
-            "SENT, NOT DONE YET: \"{title}\" (id={target}){} has your instruction and reports back when finished. Tell the user it is on its way (→ {title}); never say it is done.{}",
-            if busy { ", queued behind its current work" } else { "" },
+            "SENT, NOT DONE YET: \"{title}\" (id={target}) has your instruction and reports back when finished. Tell the user it is on its way (→ {title}); never say it is done.{}",
             if kept { KEPT_QUESTION } else { "" }
             ))
         }
@@ -1507,6 +1515,14 @@ pub(crate) fn read(st: &AppState, caller: &str, input: &Value) -> Out {
 /// `session_hold` (12-17, friction "status read as a go"): the take-back that beats the queue. The
 /// hold is on record at once (`holds.rs`: the deploy path refuses a covered caller whatever the
 /// held session has read), and a HOLD note is queued like any send. `release` lifts it.
+/// How long the session's running turn has run ("7m"): its open assistant message's start. `None` when
+/// that is not on record.
+fn running_for(st: &AppState, id: &str) -> Option<String> {
+    let sessions = st.sessions.lock().unwrap();
+    let m = sessions.get(id)?.messages.iter().rev().find(|m| m["info"]["role"] == "assistant" && !m["info"]["time"]["completed"].is_number())?;
+    m["info"]["time"]["created"].as_u64().map(ago)
+}
+
 fn hold(st: &AppState, caller: &str, input: &Value) -> Out {
     let target = match target_of(st, caller, input) {
         Ok(t) => t,
@@ -1540,9 +1556,19 @@ fn hold(st: &AppState, caller: &str, input: &Value) -> Out {
         "HOLD from {by} at {at}: {reason}. The user did not order this. Do not merge, release or deploy — the brain refuses a deploy from you and your sub-sessions while this stands. Stop what you are doing for it, leave what exists as it is, and reply with what you stopped. A message that says HOLD LIFTED ends it."
     );
     let sent = if archived { false } else { matches!(send(st, caller, &json!({ "id": target, "message": note })), Out { ok: true, .. }) };
+    // 12-18: a message cannot reach a running turn — the hold ends it (no archive, the queue stays, so the
+    // HOLD note is what runs next), unless a deploy is mid-switch: that one is never cut
+    let stop = if let Some(rel) = crate::holds::deploying(&st.data_dir) {
+        format!("A deploy of {} is mid-switch: no turn was cut — the hold waits and the deploy's own rollback stays in charge. The held sessions' turns are NOT stopped yet.", if rel.is_empty() { "a release".into() } else { rel })
+    } else {
+        let mut fam = descendants(&st.sessions.lock().unwrap(), &target);
+        fam.insert(0, target.clone());
+        let cut: Vec<String> = fam.iter().filter(|id| crate::abort_running(st, id)).map(|id| st.sessions.lock().unwrap().get(id).map(title_of).unwrap_or_default()).collect();
+        if cut.is_empty() { "No turn was running.".to_string() } else { format!("Its running turn was stopped now ({}); the session stays open with its queue.", cut.join(", ")) }
+    };
     ok(format!(
-        "HELD \"{title}\"{family} (id={target}): its release/deploy is refused now, busy or not; {}. Tell the user what was held.",
-        if sent { "the HOLD note is queued" } else { "no note was sent (it is closed)" }
+        "HELD \"{title}\"{family} (id={target}): its release/deploy is refused now, busy or not; {}. {stop} Tell the user what was held.",
+        if sent { "the HOLD note is queued and runs next" } else { "no note was sent (it is closed)" }
     ))
 }
 

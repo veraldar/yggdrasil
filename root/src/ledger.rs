@@ -498,7 +498,7 @@ pub fn turn_ended(st: &AppState, door: &str, turn_id: &str, reply: &str) {
 /// MAIN called a tree tool: a `session_start` / `session_send` that went through closes the items
 /// its brief names or quotes.
 pub fn after_tool(st: &AppState, door: &str, name: &str, input: &Value, output: &str) {
-    if !matches!(name, "session_start" | "session_send") || !(output.starts_with("STARTED") || output.starts_with("SENT")) {
+    if !matches!(name, "session_start" | "session_send") || !(output.starts_with("STARTED") || output.starts_with("SENT") || output.starts_with("QUEUED")) {
         return;
     }
     let brief = if name == "session_start" { input["brief"].as_str() } else { input["message"].as_str() }.unwrap_or_default();

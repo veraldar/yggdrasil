@@ -135,3 +135,19 @@ pub fn describe(dir: &Path, sessions: &HashMap<String, Session>, session: Option
     }
     out
 }
+
+/// How long a deploy's marker counts (a deploy that died leaves its file behind; an hour is far
+/// beyond any switch + health check).
+const DEPLOYING_FRESH_MS: u64 = 30 * 60_000;
+
+/// `<data>/deploying`: scripts/hub-units.sh deploy holds this file from the switch to the end of its
+/// health check (and its rollback). A hold does not cut a turn while it stands: the deploy's own
+/// auto-rollback stays in charge. Returns its content (the release id) while it is fresh.
+pub fn deploying(dir: &Path) -> Option<String> {
+    let p = dir.join("deploying");
+    let age = std::fs::metadata(&p).ok()?.modified().ok()?.elapsed().ok()?;
+    if age.as_millis() as u64 > DEPLOYING_FRESH_MS {
+        return None;
+    }
+    Some(std::fs::read_to_string(&p).unwrap_or_default().trim().to_string())
+}
