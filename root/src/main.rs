@@ -1857,7 +1857,34 @@ pub(crate) const USER_MESSAGE_LINE: &str = "[the user's message]";
 
 /// A woken manager's "nothing worth saying" reply.
 fn is_quiet(text: &str) -> bool {
-    text.trim().trim_matches(|c: char| c == '.' || c == '*').eq_ignore_ascii_case("(quiet)")
+    let t = text.trim().trim_matches(|c: char| c == '.' || c == '*');
+    if t.eq_ignore_ascii_case("(quiet)") {
+        return true;
+    }
+    // eval 12-18 B6: a mistyped marker ("(qiuet)", #7692) is the marker: one parenthesised word
+    // within one edit or transposition of "quiet". The app's `isQuietReply` is the same rule.
+    t.strip_prefix('(').and_then(|r| r.strip_suffix(')')).is_some_and(|w| near_quiet(&w.to_lowercase()))
+}
+
+/// Is `w` one insertion, deletion, substitution or adjacent swap away from "quiet"?
+fn near_quiet(w: &str) -> bool {
+    let (a, b): (Vec<char>, Vec<char>) = (w.chars().collect(), "quiet".chars().collect());
+    if a.len().abs_diff(b.len()) > 1 || a.iter().any(|c| !c.is_ascii_alphabetic()) {
+        return false;
+    }
+    if a == b {
+        return true;
+    }
+    if a.len() == b.len() {
+        let diff: Vec<usize> = (0..a.len()).filter(|&i| a[i] != b[i]).collect();
+        return diff.len() == 1 || (diff.len() == 2 && diff[1] == diff[0] + 1 && a[diff[0]] == b[diff[1]] && a[diff[1]] == b[diff[0]]);
+    }
+    let (long, short) = if a.len() > b.len() { (&a, &b) } else { (&b, &a) };
+    (0..long.len()).any(|i| {
+        let mut l = long.clone();
+        l.remove(i);
+        l == *short
+    })
 }
 
 /// A finished reply that is only "(quiet)" stays out of the owner's transcript (`meta.internal`),
@@ -10477,7 +10504,7 @@ mod c5_tests {
             let out = tree::run(&st, &main, "session_send", &json!({ "id": target, "message": text })).await;
             assert!(out.ok && out.output.starts_with("SENT"), "delivered, not refused: {}", out.output);
             let s = { st.sessions.lock().unwrap().get(&target).cloned().unwrap() };
-            let m = s.messages.iter().find(|m| m["info"]["role"] == "user" && message_text(m) == text).expect("the message is in the session");
+            let m = s.messages.iter().find(|m| m["info"]["role"] == "user" && message_text(m).starts_with(text)).expect("the message is in the session");
             assert_eq!(m["info"]["meta"]["from"]["session"].as_str(), Some(main.as_str()), "sender id tag");
             assert_eq!(m["info"]["meta"]["from"]["title"].as_str(), Some("[MAIN]"), "sender title tag");
             assert_eq!(sender_label(&m["info"]["meta"]["from"]).as_deref(), Some("“[MAIN]”"));

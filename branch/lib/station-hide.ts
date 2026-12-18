@@ -33,7 +33,27 @@ export function hideNarration(text: string, answersOwner = false): boolean {
  *  brain stamps such a reply `meta.internal`; replies stored before it did that for every turn
  *  (12-08 14:00/14:01: two "(quiet)" bubbles on MAIN, answers to forwarded reports) carry no flag. */
 export function isQuietReply(text: string): boolean {
-  return text.trim().replace(/^[.*]+|[.*]+$/g, '').toLowerCase() === '(quiet)';
+  const t = text.trim().replace(/^[.*]+|[.*]+$/g, '').toLowerCase();
+  if (t === '(quiet)') return true;
+  // eval 12-18 B6: a mistyped marker ("(qiuet)", glm-5.3-flash 12-17 #7692) is the marker: one
+  // parenthesised word within one edit or adjacent swap of "quiet" — the brain's `near_quiet`
+  const m = /^\(([a-z]+)\)$/.exec(t);
+  return !!m && nearQuiet(m[1]);
+}
+
+/** One insertion, deletion, substitution or adjacent swap away from "quiet" (root/src/main.rs `near_quiet`). */
+function nearQuiet(w: string): boolean {
+  const q = 'quiet';
+  if (Math.abs(w.length - q.length) > 1) return false;
+  if (w === q) return true;
+  if (w.length === q.length) {
+    const diff: number[] = [];
+    for (let i = 0; i < w.length; i++) if (w[i] !== q[i]) diff.push(i);
+    return diff.length === 1 || (diff.length === 2 && diff[1] === diff[0] + 1 && w[diff[0]] === q[diff[1]] && w[diff[1]] === q[diff[0]]);
+  }
+  const [long, short] = w.length > q.length ? [w, q] : [q, w];
+  for (let i = 0; i < long.length; i++) if (long.slice(0, i) + long.slice(i + 1) === short) return true;
+  return false;
 }
 
 /**

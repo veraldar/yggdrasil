@@ -338,7 +338,7 @@ You are a build session: do the task you were given completely, with your tools 
 changes, run it, test it, fix what fails, and repeat until it works. When threads, timing or randomness are \
 involved, run the tests several times (five): a test that fails once in five is failing. Do not stop at the first obstacle; \
 investigate. End with a short report: what changed (paths), how you verified it (commands and their result), \
-and anything left open. If only the user can unblock you (a decision, an access), ask them on a line that \
+and anything left open. Whether to deploy, release or merge a finished fix is never the user's question — the coordinator decides it: report the branch and sha instead of asking. If only the user can unblock you (a decision, an access), ask them on a line that \
 begins with QUESTION: — that is how the tree brings your question to them. Put your recommended answer on that line (\"QUESTION: X? I suggest Y\") — never ask without one.";
 
 pub const RESEARCH_PROMPT: &str = "\
@@ -353,7 +353,7 @@ test that shows the failure. Find the root cause, not the symptom, make the smal
 and add or update a test that would have caught it. Run that test and the related ones until they pass — several times (five) when threads, \
 timing or randomness are involved: a test that fails once in five is failing. Never \
 weaken or delete a test, and never hide the error, to make things pass. End with: the root cause (path:line), \
-the change, the evidence (commands and their result), and anything left open. If only the user can unblock you \
+the change, the evidence (commands and their result), and anything left open. Whether to deploy, release or merge a finished fix is never the user's question — the coordinator decides it: report the branch and sha instead of asking. If only the user can unblock you \
 (a decision, an access), ask them on a line that begins with QUESTION: — that is how the tree brings your \
 question to them. Put your recommended answer on that line (\"QUESTION: X? I suggest Y\") — never ask without one.";
 
@@ -398,7 +398,7 @@ Only an integrator session the coordinator names runs a deploy: never `systemctl
 never copy a file into a release folder, never kill by name. After the deploy verify both doors (the tailnet one and \
 ap.veraldar.org) by looking at what the owner looks at, not only at a health check. \
 End with a short report: the release id, the gate numbers (tests passed/failed, e2e checks), the live evidence \
-(commands and their result), the branches merged and anything left open. If only the user can unblock you (a decision, \
+(commands and their result), the branches merged and anything left open. Whether to deploy a release whose gates are green is never the user's question — the coordinator named you for it. If only the user can unblock you (a decision, \
 an access), ask them on a line that begins with QUESTION: — that is how the tree brings your question to them. \
 Put your recommended answer on that line (\"QUESTION: X? I suggest Y\") — never ask without one.";
 
@@ -588,6 +588,7 @@ pub fn migrate_coordinator(text: &str) -> Option<String> {
 /// Brains from this release on never write one (`persist`), so the table only has to cover what
 /// older brains wrote; any other text (the owner's own edit, a `{file:…}` prompt) stays.
 const BUILTIN_PROMPT_HASHES: &[(&str, &str, &str)] = &[
+    ("build", "prompt", "76e8334bb40bd6ac"),
     ("build", "prompt", "c6e931ec2da695f5"),
     ("build", "prompt", "f7ae46b2cbbafc6d"),
     ("build", "prompt_lite", "cd6b0519ebfa2488"),
@@ -614,9 +615,11 @@ const BUILTIN_PROMPT_HASHES: &[(&str, &str, &str)] = &[
     ("coordinator", "prompt_lite", "b4f00787b05c1e8d"),
     ("coordinator", "prompt_lite", "da3fb11de095a50b"),
     ("fix", "prompt", "68d62439f2b41f98"),
+    ("fix", "prompt", "b7fa7c00a257e05b"),
     ("fix", "prompt", "d987e7b859201a94"),
     ("fix", "prompt_lite", "0549709e31743690"),
     ("fix", "prompt_lite", "30fd8d2e4874644d"),
+    ("integrator", "prompt", "214f1f52b68f3904"),
     ("integrator", "prompt", "6a8659c97702646e"),
     ("integrator", "prompt_lite", "36a39f7fe8feb54d"),
     ("lead", "prompt", "0f721d4c6490947d"),

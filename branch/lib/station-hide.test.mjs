@@ -159,3 +159,18 @@ test('a real answer that mentions (quiet) stays shown', () => {
     assert.equal(isQuietReply(t), false, JSON.stringify(t));
   }
 });
+
+// eval 12-18 B6: glm-5.3-flash answered a "(quiet)" wake with "(qiuet)" (#7692) and the bubble
+// showed. A whole reply that is one parenthesised word within one edit or swap of "quiet" is quiet
+// — the same rule as the brain's `near_quiet` (root/src/main.rs).
+test('a mistyped quiet marker is quiet', () => {
+  for (const t of ['(qiuet)', '(quite)', '(queit)', '(quiet )'.replace(' ', ''), '(quet)', '(quiett)', '(quiat)', ' (Qiuet). ', '**(qiuet)**', '(quit)', '(uiet)']) {
+    assert.equal(isQuietReply(t), true, JSON.stringify(t));
+  }
+});
+
+test('a real reply near the quiet marker stays shown', () => {
+  for (const t of ['(quiz)', '(quote)', '(suite)', '(qiuet) but done', 'Saved. (qiuet)', '(qiueet)', '(quiet) (quiet)', '(yes)', '(quietly)', '( qiuet )', '(qu1et)', '(q)', '()']) {
+    assert.equal(isQuietReply(t), false, JSON.stringify(t));
+  }
+});
