@@ -93,6 +93,8 @@ mod ledger_tests;
 #[cfg(test)]
 #[path = "stale_state_clock_tests.rs"]
 mod stale_state_clock_tests;
+#[path = "door_gate_tests.rs"]
+mod door_gate_tests;
 mod loopguard;
 mod peers;
 mod profiles;
@@ -1869,7 +1871,11 @@ async fn get_tree(State(st): State<AppState>) -> Json<Value> {
 
 /// `GET /root` — what this root is (peers.rs).
 async fn get_root(State(st): State<AppState>) -> Json<Value> {
-    Json(peers::describe(&st))
+    let mut d = peers::describe(&st);
+    // eval 12-18: owner-marked posts that arrived with no door header since this process started
+    // (a stale app in front of this brain); the deploy health check fails on a non-zero value
+    d["door"] = json!({ "owner_claims_without_header": door::claims_without_door() });
+    Json(d)
 }
 
 /// `POST /tree/report` — a peer root reports a turn of a session this root asked it to run.
@@ -1994,6 +2000,25 @@ fn last_user_has(convo: &[Value], needle: &str) -> bool {
         Value::String(s) => s.contains(needle),
         parts => parts.as_array().into_iter().flatten().any(|p| p["text"].as_str().is_some_and(|t| t.contains(needle))),
     })
+}
+
+/// The retry line for a "(quiet)" answer to a message written to the coordinator directly.
+const DIRECT_QUIET_RETRY: &str = "(quiet) is not an option here: this message was written to you directly, not an [inbox] report, and someone is waiting for the answer. Answer it now, in one to four sentences (if you have nothing to report, say so plainly).";
+
+/// Is the turn being answered a direct message — not an auto wake (`meta.auto`), not internal
+/// (`meta.internal`: test traffic, a probe), and not another session's or root's report
+/// (`meta.from` naming a session or a root)? The owner's own send has no `from`; a bare post on
+/// this box is stored with `from` = "a local script" (an empty session id) and counts as direct.
+fn is_direct_turn(messages: &[Value]) -> bool {
+    let Some(m) = messages.iter().rev().find(|m| m["info"]["role"] == "user" && !is_compaction(m)) else { return false };
+    let meta = &m["info"]["meta"];
+    if meta["auto"] == true || meta["internal"] == true || meta["async"].is_object() {
+        return false;
+    }
+    match &meta["from"] {
+        Value::Null => true,
+        f => f["root"].is_null() && f["session"].as_str() == Some(""),
+    }
 }
 
 /// The agent's system block as a model of `tier` reads it (`None` = nothing to say).
@@ -3732,6 +3757,11 @@ async fn post_message(
     }
     // the owner's own message (or the door's, posted here): a person looked in (tree wake budget)
     let marked = owner_marked(body.meta.as_ref(), body.modality.as_deref(), &headers);
+    // eval 12-18 (friction 7089): the owner's key with no door header is a stale or misconfigured door,
+    // not a script — logged loudly and counted (`GET /root` → door; `hub-units.sh health` fails on it)
+    if !marked && !peers::from_peer(&headers) && door::owner_claim_without_door(body.meta.as_ref(), body.modality.as_deref(), &headers, test_turn) {
+        door::note_claim_without_door(&id, body.meta.as_ref(), body.modality.as_deref());
+    }
     // a session on another root speaking (peers::send): its sender rides `meta.from`
     let mut from = body.meta.as_ref().and_then(|m| sender_of(&m["from"]));
     // …and one that posts straight through the root link with no sender is still not the owner
@@ -3744,6 +3774,20 @@ async fn post_message(
     // claims: without the door's secret it is a local script, and says so. Test traffic and
     // automation keep their own markers (they are `internal` / `auto`, never the owner's chat).
     let machine = !marked && !auto_turn && !internal && !peers::from_peer(&headers);
+    // eval 12-18 (friction 6873/7061): a bare post to MAIN from a session's shell — no sender, no
+    // owner mark, no `x-ygg-test` — is a probe, not a person: it must not become a visible turn in the
+    // owner's chat or sit in MAIN's context as a priming "a local script" line. It is stored as test
+    // traffic (`meta.test` + `meta.internal`, like `x-ygg-test`); it still runs, and a caller waiting
+    // for the answer still gets it. A post that names a sender (`meta.from`), the app's door, an
+    // auto turn or another root is untouched.
+    let probe = machine && door && from.is_none() && !door::owner_claim_without_door(body.meta.as_ref(), body.modality.as_deref(), &headers, test_turn);
+    if probe {
+        for p in parts.iter_mut() {
+            p["test"] = json!(true);
+        }
+        eprintln!("probe turn: a bare local post to {id} (the coordinator) with no sender and no x-ygg-test — stored as test traffic, hidden from the owner's transcript. Live checks go to a twin or carry x-ygg-test.");
+    }
+    let internal = internal || probe;
     if from.is_none() && machine {
         from = Some(bare_local_sender());
     }
@@ -6599,6 +6643,17 @@ async fn agent_loop(
             run.text.clear();
             convo.push(json!({ "role": "assistant", "content": "(quiet)" }));
             convo.push(json!({ "role": "user", "content": "(quiet) is not an option here: the report above is a result the user is waiting for. Tell them now — the result and its evidence, in one to four sentences." }));
+            continue;
+        }
+        // eval 12-18 (friction 7089): …and so is a direct message. A coordinator turn that is not an
+        // auto wake, not internal and not another session's report (the owner's own message, or a
+        // post labelled "a local script") has a person waiting: "(quiet)" is for [inbox] reports.
+        if calls.is_empty() && door && !quiet_nudged && is_quiet(&run.text) && is_direct_turn(&messages) {
+            quiet_nudged = true;
+            eprintln!("TREE quiet-on-direct session={id} — retrying once");
+            run.text.clear();
+            convo.push(json!({ "role": "assistant", "content": "(quiet)" }));
+            convo.push(json!({ "role": "user", "content": DIRECT_QUIET_RETRY }));
             continue;
         }
         // RP/RW (evals 12-07, 12-08) the claim guard: a coordinator reply that says work was handed

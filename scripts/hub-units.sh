@@ -8,6 +8,9 @@
 #                                   It BUILDS: cargo for brain and trunk, the app too unless the build's stamp
 #                                   (.next/APP_INPUT = branch/ tree hash) is this tree's. The release carries
 #                                   app_input= in BUILD and is removed if the packed app is not its commit's.
+#                                   Then the door gate (12-18, sim/door-gate.py, ~5 s): the PACKED app over the PACKED brain —
+#                                   an owner send through the app must be stored owner-marked; the release is removed if not.
+#                                   health also fails when the brain counts an owner send that arrived with no door header.
 #   hub-units.sh hold-check         exit 0 unless the coordinator HELD this session (release and deploy ask the
 #                                   same first: YGGDRASIL_SESSION_ID + GET /holds?session=)
 #   hub-units.sh verify-app <id>    does release <id>'s app come from the branch/ tree of its commit? (exit 0 = yes;
@@ -227,8 +230,25 @@ $(printf '%s\n' "${badlink[@]}")
   # the guard: what was just packed must be the app of the commit this release names — never a release
   # whose history has the app fix and whose chunks do not
   if ! verify_app "$r"; then rm -rf "$r"; die "the packed app is not the app of $(git -C "$TREE" rev-parse --short=8 HEAD): release removed"; fi
+  door_gate "$r" || { rm -rf "$r"; die "the door gate failed: release $id removed (a typed message from this app would not reach the brain as the owner's)"; }
   chmod -R go-w "$r"
   echo "$id"
+}
+
+# 12-18 (friction dropped_turn:7089): the PACKED app over the PACKED brain — an owner send through the app
+# must come out owner-marked. 12-15's releases 0826/0902 paired a brain that requires the door's secret
+# with an app that never sent it; the gates (cargo tests, tree-e2e) add the header themselves and stayed
+# green, and for 5 hours the owner's messages were stored as "a local script". sim/door-gate.py boots the
+# release's own brain and app copy on free ports (~5 s), sends through the app, checks the stored turn, and
+# runs a negative control (an app with no secret must land as a script) so a green means the check can fail.
+# HUB_TEST_SKIP_DOOR_GATE=1 is for the rehearsal rigs whose "releases" are stubs; it is printed when used.
+door_gate() {
+  local r=$1 t0
+  if [ "${HUB_TEST_SKIP_DOOR_GATE:-}" = 1 ]; then echo "hub-units: door gate SKIPPED (HUB_TEST_SKIP_DOOR_GATE=1, a rehearsal)" >&2; return 0; fi
+  [ -f "$TREE/sim/door-gate.py" ] || { echo "hub-units: no $TREE/sim/door-gate.py" >&2; return 1; }
+  t0=$(date +%s)
+  python3 "$TREE/sim/door-gate.py" --bin "$r/bin/yggdrasil" --app "$r/app" >&2 || return 1
+  echo "hub-units: door gate green ($(( $(date +%s) - t0 )) s)" >&2
 }
 
 render() {
@@ -455,6 +475,14 @@ detach() {
   echo "== $(date -Is) hub-units $*"
 }
 
+# door_claims_ok <GET /root body>: 0 when the brain counts no owner send without the door header since
+# it started, or when it does not report the counter; 1 when it counts any (the deploy rolls back)
+door_claims_ok() {
+  printf '%s' "$1" | python3 -c 'import json,sys
+d = json.load(sys.stdin)
+sys.exit(1 if (d.get("door") or {}).get("owner_claims_without_header") else 0)'
+}
+
 # every door answers: the brain (its name, MAIN), the librarian, the live helper, both apps (voice on
 # the tailnet one), the public door end to end (access point → bridge → app), the voice agent
 health() {
@@ -465,6 +493,14 @@ health() {
   for _ in $(seq 1 60); do curl -sf -m 2 -o /dev/null "$BRAIN/root" && break; sleep 1; done
   out=$(curl -sf -m 5 "$BRAIN/root" || true)
   chk "brain :${BRAIN##*:} is root omarchy" has "$out" '"name":"omarchy"'
+  # 12-18: an owner-marked send that reached the brain with no door header = a stale app in front of it
+  # (the counter is per brain process, so it counts what happened since THIS start). A brain without
+  # the field (the release before this check, on a rollback) is not a failure.
+  chk "no owner send reached the brain without the door header (GET /root door)" door_claims_ok "$out"
+  # …and the app that is to speak for the owner carries the header at all (no live turn needed)
+  if [ -d "$HUB/current/app/.next/server" ]; then
+    chk "the app in current/ sends the door header (x-ygg-door in its server code)" grep -rqF x-ygg-door "$HUB/current/app/.next/server"
+  fi
   out=$(curl -sf -m 10 "$BRAIN/session" || true)
   chk "brain: MAIN is there" has "$out" '[MAIN]'
   for _ in $(seq 1 30); do out=$(curl -sf -m 3 "$BRAIN/extensions" || true); has "$out" '"up":true' && break; sleep 1; done

@@ -21,6 +21,7 @@ NEXT_MODULES=${NEXT_MODULES:-$HOME/Work/tree-next/branch/node_modules}
 [ -x "$NEXT_MODULES/.bin/next" ] || { echo "SKIP: no next in $NEXT_MODULES (set NEXT_MODULES)"; exit 77; }
 T=${KEEP:-$(mktemp -d /tmp/release-fresh-build.XXXXXX)}; [ -n "${KEEP:-}" ] || trap 'chmod -R u+w "$T" 2>/dev/null; rm -rf "$T"' EXIT
 NODE=${NODE:-$(command -v node)}; export NODE
+export HUB_TEST_SKIP_DOOR_GATE=1   # its brain is a stub (sim/door-gate-e2e.sh covers the gate)
 mkdir -p "$T/bin" "$T/tree/scripts" "$T/tree/root/extensions/librarian" "$T/tree/root/cc-live" "$T/tree/trunk" "$T/tree/root" \
   "$T/tree/branch/app" "$T/tree/branch/lib" "$T/tree/branch/voice" "$T/tree/branch/public" "$T/tree/branch/artifacts-builtin"
 # cargo stub: makes the binary the package builds, counts the calls
