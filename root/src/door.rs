@@ -79,6 +79,46 @@ pub fn read_or_make(path: &std::path::Path) -> String {
     }
 }
 
+/// Does this post CLAIM to be the owner's (a send key, the voice mark, `person: owner`) with no
+/// door secret behind it, from a caller that is not another root? That is what a stale or
+/// misconfigured door looks like — the app that sends the owner's key and forgot `x-ygg-door` —
+/// not what a script looks like (a script has no key). 12-15: releases 0826/0902 packed an app
+/// with no door header; for 5 hours every typed message was stored as "a local script" and
+/// nothing said so. Test traffic (`x-ygg-test`, `meta.test`) is a declared probe, not a door.
+pub fn owner_claim_without_door(meta: Option<&serde_json::Value>, modality: Option<&str>, headers: &HeaderMap, test_traffic: bool) -> bool {
+    let m = meta.unwrap_or(&serde_json::Value::Null);
+    !test_traffic
+        && !presented(headers)
+        && (m["person"] == "owner" || m["key"].as_str().is_some_and(|k| !k.is_empty() && k.len() <= 64) || modality == Some("voice"))
+}
+
+/// tests: the sessions a claim was counted for (the counter itself is process-wide, tests run in parallel)
+#[cfg(test)]
+pub static NOTED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+static NO_DOOR_CLAIMS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many owner-marked posts this process has seen without the door's secret (since it started).
+/// `GET /root` shows it as `door.owner_claims_without_header`; `hub-units.sh health` fails the
+/// deploy on a non-zero value, so a release whose app and brain disagree about the door is
+/// rolled back by itself.
+pub fn claims_without_door() -> u64 {
+    NO_DOOR_CLAIMS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// One such post: counted, and said loudly (every one, with the session and the key's head — the
+/// key itself is the owner's mark, never printed whole).
+pub fn note_claim_without_door(session: &str, meta: Option<&serde_json::Value>, modality: Option<&str>) {
+    #[cfg(test)]
+    NOTED.lock().unwrap().push(session.to_string());
+    let n = NO_DOOR_CLAIMS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    let key = meta.and_then(|m| m["key"].as_str()).map(|k| k.chars().take(6).collect::<String>()).unwrap_or_default();
+    eprintln!(
+        "DOOR-HEADER MISSING (#{n}): a post to {session} claims the owner (key {key}…, modality {}) but carries no valid {HEADER} — it is stored as a local script. The app or voice agent in front of this brain is stale or misconfigured.",
+        modality.unwrap_or("-")
+    );
+}
+
 /// Does this call carry the door's secret?
 pub fn presented(headers: &HeaderMap) -> bool {
     headers.get(HEADER).and_then(|v| v.to_str().ok()).is_some_and(|got| ct_eq(got.trim().as_bytes(), token().as_bytes()))

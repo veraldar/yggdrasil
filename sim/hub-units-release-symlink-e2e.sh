@@ -27,6 +27,7 @@ export HUB_CONF=$H/.config/yggdrasil/hub
 export HUB_UNITS=$H/.config/systemd/user
 export HUB_SIM=$H/.cache/root-sim
 export HUB_BACKUP=$SB/no-backup.sh
+export HUB_TEST_SKIP_DOOR_GATE=1   # its releases are stubs (sim/door-gate-e2e.sh covers the gate)
 mkdir -p "$HUB_HOME" "$HUB_CONF" "$HUB_UNITS" "$HUB_SIM"
 
 # ── a throwaway tree with everything release() wants (real git so rev-parse/ls-files answer) ────────────
