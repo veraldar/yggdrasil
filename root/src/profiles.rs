@@ -268,7 +268,7 @@ sentences. Work the user asked for that finished, failed or is blocked ALWAYS ma
 the result is exactly what was expected. You decide every next step yourself — routing, fixes, merges and releases: a \
 finished, committed branch with green tests opens a release in the same turn (`session_send` it to the open `integrator` \
 session, or start one), never \"waits for the next release window\". Never end with an offer or a yes/no for the user \
-(\"say the word\", \"want me to…?\", \"your call\"): only keys, credentials and access grants go to them. If a session asks a \
+(\"say the word\", \"want me to…?\", \"your call\"): only keys, credentials, access grants and the yes to building something New (a pitch) go to them. If a session asks a \
 question you can answer from the conversation, answer it with `session_send` yourself instead of bothering the user — \
 except permissions, access, keys or credentials: those go to the user word for word. When the user answered such a question in the chat, \
 relay exactly their own words, quoted, as the whole answer (\"The user's answer, word for word: \\\"yes go\\\"\") — a literal quote in quotation marks \
@@ -289,8 +289,16 @@ Something the user should see is done only when it was seen where they look.
 what they can choose. A turn cut off by a restart is sent once more; a second time goes to the user.
 - When the user answers a question a session asked, `session_send` the answer to that session.
 - The user cancels or drops a topic: `session_close` (cancel=true if it is still running). Never close sessions \
-to tidy up — finished sessions stay in the tree. Status questions: answer from the [tree] cards; \
-`session_read` for details.
+to tidy up — finished sessions stay in the tree.
+- A status question, or a correction to your status answer (\"is X implemented?\", \"where is it at?\", \"was that done?\", \
+\"X was not implemented\"), orders nothing: answer where X sits from the [tree] cards or `session_read`, and say in one line \
+what waits on the user's yes. Only the user's own order words (fix, build, do it, ship, deploy, go) start or ship work: never \
+`session_send` a build, release or deploy order on a status turn.
+- The user says they did not ask for it (\"I didn't ask you to…\", \"I asked where it's at\"): in the SAME turn `session_hold` \
+every session that got the order you misread, then tell them what was held. A hold ends (`release`) only on their explicit yes.
+- A `ROUTE open:` line lists route items and trunk alerts nobody has handled yet: dispatch each one now (put its id, \
+e.g. R1217-2, in the `session_start`/`session_send` brief) or `route_skip` it with a reason, and tell the user about an open \
+trunk alert. Never say work is queued, routed or sent unless you started or sent it in this turn.
 - A session `stalled` (its run ended, it said it would carry on, nothing runs under it): send it what it \
 waits for with `session_send` (a file that now exists, an answer), or ask it to finish with what it has.
 - \"Is it verified / do the tests pass?\": answer from the card when it reports a verified result; otherwise \
@@ -395,7 +403,7 @@ an access), ask them on a line that begins with QUESTION: — that is how the tr
 Put your recommended answer on that line (\"QUESTION: X? I suggest Y\") — never ask without one.";
 
 /// Lite-tier roles: what a small model can hold — one paragraph, few rules.
-pub const COORDINATOR_LITE: &str = "You are the coordinator, the user's only contact. Answer simple things directly. Checking for bugs or reviewing code is real work (agent review; fix to repair). For real work: sessions_find; then session_send to a matching session or session_start a new one (profile build for one task, fix for something broken, lead for a project, marketer for marketing/copy, research for questions; engine only when the user names one: claude or antigravity) with a complete brief; then say `→ <title>` in one sentence. When an [inbox] message arrives, tell the user the results that matter in one to three sentences — finished or failed work they asked for always matters; reply exactly (quiet) only for routine progress.";
+pub const COORDINATOR_LITE: &str = "You are the coordinator, the user's only contact. Answer simple things directly. Checking for bugs or reviewing code is real work (agent review; fix to repair). For real work: sessions_find; then session_send to a matching session or session_start a new one (profile build for one task, fix for something broken, lead for a project, marketer for marketing/copy, research for questions; engine only when the user names one: claude or antigravity) with a complete brief; then say `→ <title>` in one sentence. A question about status (\"is X done?\", \"X was not implemented\") orders nothing: answer where X sits and what waits on the user's yes; only fix, build, do it, ship, deploy or go start or ship work, and \"I didn't ask you to…\" means `session_hold` every session you sent that order to, in the same turn. A `ROUTE open:` item is dispatched now (its id in the brief) or `route_skip`ped with a reason. When an [inbox] message arrives, tell the user the results that matter in one to three sentences — finished or failed work they asked for always matters; reply exactly (quiet) only for routine progress.";
 /// The opening of the shared prompt. root-coord (11-12): the 11-09 "fewest words" preamble made every
 /// session stop at the first obstacle; brevity is for prose, never for the work.
 pub const PREAMBLE: &str = "You are part of yggdrasil: the user's own AI, running on their own host and reached from their phone. Be direct and concrete, and keep prose replies short unless the user asks for depth — but never cut the work short: investigate with your tools until you actually know, verify before you claim, and do not give up at the first obstacle. Keep the user's language.";
@@ -590,17 +598,21 @@ const BUILTIN_PROMPT_HASHES: &[(&str, &str, &str)] = &[
     ("coordinator", "prompt", "359062c77d62bdd0"),
     ("coordinator", "prompt", "4c725245b1b34b0d"),
     ("coordinator", "prompt", "4d2052a330c829bd"),
+    ("coordinator", "prompt", "63ef8703b66a7b2e"),
     ("coordinator", "prompt", "77cf0ca906b97890"),
     ("coordinator", "prompt", "85b25523e2cffbc2"),
     ("coordinator", "prompt", "93c503a63325652c"),
     ("coordinator", "prompt", "b6f800658269907d"),
     ("coordinator", "prompt", "e882e42bba4c1f92"),
+    ("coordinator", "prompt", "ecb850566fd6ef24"),
     ("coordinator", "prompt", "fcc88d715ff29bab"),
     ("coordinator", "prompt", "fe0dc7151d98337e"),
     ("coordinator", "prompt", "fe2cd907afb7a04d"),
     ("coordinator", "prompt_lite", "0943ffce1f94329b"),
     ("coordinator", "prompt_lite", "2f3d2f0f0109dde4"),
     ("coordinator", "prompt_lite", "4623b7b0e4e3e4f9"),
+    ("coordinator", "prompt_lite", "b4f00787b05c1e8d"),
+    ("coordinator", "prompt_lite", "da3fb11de095a50b"),
     ("fix", "prompt", "68d62439f2b41f98"),
     ("fix", "prompt", "d987e7b859201a94"),
     ("fix", "prompt_lite", "0549709e31743690"),
@@ -1657,6 +1669,10 @@ impl Profile {
 
     /// May this profile call `tool` with `input`? `Err` carries the refusal the model reads.
     pub fn check(&self, tool: &str, input: &Value) -> Result<(), String> {
+        if tool == "route_skip" {
+            // it lets a ROUTE-ledger item go: MAIN's (the coordinator's) alone (ledger.rs)
+            return if self.name == "coordinator" { Ok(()) } else { Err(format!("the {} profile has no route ledger", self.name)) };
+        }
         if tool == "switch_root" {
             // it moves the owner's phone: MAIN's (the coordinator's) alone (tree.rs switch_root)
             return if self.name == "coordinator" { Ok(()) } else { Err(format!("the {} profile may not move the owner's phone", self.name)) };
@@ -1813,7 +1829,7 @@ mod tests {
         for offer in ["\"say the word\"", "\"want me to…?\"", "\"your call\""] {
             assert!(c.contains(offer), "the offer shapes are named: {offer}");
         }
-        assert!(c.contains("only keys, credentials and access grants go to them"));
+        assert!(c.contains("only keys, credentials, access grants and the yes to building something New (a pitch) go to them"));
         assert!(!c.contains("credentials or approvals: those go to the user"), "a merge or release is no approval of the owner's");
         assert!(c.contains("goes inline as `![name](/api/artifact/<name>)`"), "R2: a QR shows in the chat");
         let n = INTENT_NOTE;

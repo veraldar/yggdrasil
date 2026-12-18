@@ -284,3 +284,48 @@ if __name__ == "__main__":
     test_one_dead_session_never_stops_the_pass()
     test_rows_of_sessions_no_longer_listed_lose_the_user_label()
     print("ok: librarian")
+
+
+def test_a_session_never_finds_its_own_transcript_and_a_repeated_call_is_indexed_once():
+    """12-17: 1,500 `librarian_search "Vultr"` calls were each indexed as `[tool librarian_search] Vultr`;
+    the session's doc became the top hit for its own query and every search returned the echo."""
+    sessions = [
+        {"id": "ses_r", "title": "VPS research", "agent": "research", "time": {"updated": NOW - 60_000}, "card": {}},
+        {"id": "ses_o", "title": "Other work", "agent": "build", "time": {"updated": NOW - 90_000}, "card": {}},
+    ]
+    repeats = [{"type": "tool", "tool": "librarian_search", "state": {"input": {"query": "Vultr"}}} for _ in range(50)]
+    messages = {
+        "ses_r": [{"info": {"id": "r1", "role": "assistant", "time": {"created": NOW - 60_000}}, "parts": repeats}],
+        "ses_o": [{"info": {"id": "o1", "role": "assistant", "time": {"created": NOW - 90_000}},
+                   "parts": [{"type": "text", "text": "Vultr has a cloud-init API we used for the server."}]}],
+    }
+
+    class Root(FakeRoot):
+        def do_GET(self):
+            path = self.path.split("?")[0]
+            b = json.dumps(sessions if path == "/session" else messages.get(path.split("/")[2], [])).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
+
+    root = serve(Root)
+    d = tempfile.mkdtemp()
+    lib = librarian.Library(os.path.join(d, "lib.db"))
+    librarian.index_once(lib, root, os.path.join(d, "none"))
+    base = serve(librarian.handler_for(lib))
+
+    def ask(session, query="Vultr"):
+        req = urllib.request.Request(f"{base}/call/search", data=json.dumps({"input": {"query": query}, "session": session}).encode(), method="POST")
+        return json.load(urllib.request.urlopen(req))["output"]
+
+    own = ask("ses_r")
+    assert "VPS research" not in own, own          # its own transcript is not a hit
+    assert "Other work" in own and "cloud-init" in own, own
+    other = ask("ses_o")
+    assert "VPS research" in other, other           # another session still finds it
+    with lib.lock:
+        body = lib.db.execute("SELECT body FROM docs WHERE session='ses_r'").fetchone()[0]
+    assert body.count("[tool librarian_search]") == 1, body  # indexed once, not 50 times
+    assert "nothing found" in ask("ses_o", "zzzunknown")
+    assert "VPS research" in ask("", "Vultr"), "no caller id: nothing is left out"

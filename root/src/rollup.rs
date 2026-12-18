@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 /// What the compaction user message says upstream (opencode's wording).
 pub const COMPACTION_ASK: &str = "What did we do so far?";
 /// Replaces an old tool result in the upstream view.
-pub const PRUNED: &str = "[old tool output pruned by roll-up; re-run the tool if you need it]";
+pub const PRUNED: &str = "[result pruned; its findings are in your later messages; do not repeat the call]";
 /// Max chars of one tool result inside the summary transcript.
 const TRANSCRIPT_TOOL_CHARS: usize = 2_000;
 
@@ -51,7 +51,7 @@ pub fn est_tokens(convo: &[Value]) -> usize {
 
 /// Prunes old tool results (oldest first, never the latest step's) until the estimate
 /// fits `limit`. Returns how many were pruned.
-pub fn prune(convo: &mut [Value], limit: usize) -> usize {
+pub fn prune(convo: &mut Vec<Value>, limit: usize) -> usize {
     let mut est = est_tokens(convo);
     if est <= limit {
         return 0;
@@ -72,7 +72,48 @@ pub fn prune(convo: &mut [Value], limit: usize) -> usize {
         est = est.saturating_sub(old.saturating_sub(PRUNED.len()) / 4);
         n += 1;
     }
+    // F1 (12-17): a resumed run whose ONE stored assistant message holds thousands of tool parts
+    // is one giant "latest step": nothing above can touch it. Cut it down to its last K calls.
+    if est > limit {
+        if let Some(step) = latest_step {
+            for keep in [LATEST_KEEP, LATEST_KEEP / 4, 2] {
+                n += trim_step(convo, step, keep);
+                est = est_tokens(convo);
+                if est <= limit {
+                    break;
+                }
+            }
+        }
+    }
     n
+}
+
+/// Calls of the latest step kept verbatim when that step alone is over the limit.
+const LATEST_KEEP: usize = 24;
+
+/// Cuts the assistant step at `at` down to its last `keep` tool calls: the older calls and their
+/// results leave the upstream view (one line in the step's text says how many). Returns how many
+/// calls were cut. The stored parts are untouched.
+fn trim_step(convo: &mut Vec<Value>, at: usize, keep: usize) -> usize {
+    let Some(calls) = convo[at]["tool_calls"].as_array().cloned() else { return 0 };
+    if calls.len() <= keep {
+        return 0;
+    }
+    let cut: Vec<Value> = calls[..calls.len() - keep].iter().filter_map(|c| c.get("id").cloned()).collect();
+    let cut_n = calls.len() - keep;
+    let text = convo[at]["content"].as_str().unwrap_or_default().to_string();
+    let note = format!("[{cut_n} earlier tool calls of this run left out to fit the context; their findings are in your later messages; do not repeat them]");
+    convo[at]["content"] = json!(if text.is_empty() { note } else { format!("{text}\n{note}") });
+    convo[at]["tool_calls"] = json!(calls[calls.len() - keep..]);
+    let mut i = at + 1;
+    while i < convo.len() && convo[i]["role"] == "tool" {
+        if cut.contains(&convo[i]["tool_call_id"]) {
+            convo.remove(i);
+        } else {
+            i += 1;
+        }
+    }
+    cut_n
 }
 
 /// Renders upstream messages as a plain transcript for the summarizer.

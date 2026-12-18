@@ -13,7 +13,7 @@ from .catalog import check as catalog_check
 from .common import (LOCK, MONTHLY_SOURCES, REALMS, append_csv, load_mapping, load_series, load_sources, mapping_path,
                      method_version, parse_params, read_csv, root, series_path, sha256_bytes, sha256_file, write_json)
 from .contract import check as contract_check
-from .extract import build_all, ext_of, month_snapshots, snapshot
+from .extract import build_all, confirmed_at, ext_of, month_snapshots, snapshot
 from . import github as GH
 from . import history as H
 from .history import geography_block, refresh_block
@@ -157,8 +157,11 @@ def compute(as_of, run_id, updated, cut=None):
         if not gate("stale", scope, ex is None, ex[1] if ex else f"latest {last_date}, age {age} d ≤ {s['max_age_days']} d"):
             per_realm[realm]["excluded"].append({"series_id": sid, "reason": ex[0], "detail": ex[1], "last_date": last_date})
             continue
-        snap_age = (asof_d - dt.date.fromisoformat(meta["retrieved_at"][:10])).days
-        if not gate("snapshot_age", scope, snap_age <= SNAPSHOT_MAX_AGE, f"snapshot {meta['retrieved_at']} ({snap_age} d)"):
+        seen = confirmed_at(meta, as_of)  # an identical re-fetch confirms the snapshot (12-16: annual series aged out)
+        snap_age = (asof_d - dt.date.fromisoformat(seen[:10])).days
+        if not gate("snapshot_age", scope, snap_age <= SNAPSHOT_MAX_AGE,
+                    f"snapshot {meta['retrieved_at']}" + (f", re-fetched identical {seen}" if seen != meta["retrieved_at"] else "")
+                    + f" ({snap_age} d)"):
             per_realm[realm]["excluded"].append({"series_id": sid, "reason": "snapshot_age",
                                                  "detail": f"snapshot {snap_age} d old > {SNAPSHOT_MAX_AGE} d"})
             continue

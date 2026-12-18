@@ -35,6 +35,9 @@ Slice 7 anthropic dialect: POST .../v1/messages. The request is validated the wa
   JSON message — so equal histories get equal replies in both dialects. tool_use ids are
   realistic `toolu_...` ids. Keys "mock-401" / "mock-429" simulate an invalid key and a
   zai-style balance rejection.
+Context overflow (12-17): a chat request whose newest user turn contains "OVERFLOW-ME" and that carries
+  no roll-up summary yet ("[yggdrasil roll-up: your work") is refused 400 "maximum context length ..."
+  (both dialects); the summarizer call itself ("[yggdrasil roll-up]" system prompt) is never refused.
 Real-upstream dry run: "use the bash tool to run `CMD`" -> one bash call, then
   "The command printed: <output>".
 Spoken delegation (sim/trunk-e2e.sh — words from real STT, so no "tool:" script): a turn that says
@@ -56,6 +59,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 CALLS = {"chat": 0, "summary": 0, "summary_with_tools": 0, "a_chat": 0, "a_summary": 0,
          "a_summary_with_tools": 0, "a_rejected": 0, "a_max_tokens": 0, "disconnects": 0}
+OVERFLOWS = {"n": 0}  # GET /overflow: how many OVERFLOW-ME requests were refused 400 (kept out of CALLS)
 KEYS = {}  # per-key request counts — kept out of CALLS: verify.sh compares /calls whole
 LAST = {"body": None}
 
@@ -97,6 +101,20 @@ def delegate_plan(msgs, ui, m):
         return {"kind": "text", "text": f"On its way: I started a session on {root}, and it will report back when it is done.",
                 "chunk": 8}
     return {"kind": "text", "text": f"Could not start it on {root}: {r.strip()[:200]}", "chunk": 8}
+
+
+def overflow(body):
+    """12-17: the newest user turn says OVERFLOW-ME and no roll-up summary is in the request yet."""
+    msgs = body.get("messages") or []
+    sysp = body.get("system") if isinstance(body.get("system"), str) else json.dumps(body.get("system") or "")
+    if (msgs and msgs[0].get("role") == "system" and str(msgs[0].get("content")).startswith("[yggdrasil roll-up]")) or "[yggdrasil roll-up]" in sysp[:200]:
+        return False
+    users = [m for m in msgs if m.get("role") == "user"]
+    if not users:
+        return False
+    last = users[-1].get("content")
+    text = last if isinstance(last, str) else json.dumps(last)
+    return "OVERFLOW-ME" in text and "[yggdrasil roll-up: your work" not in json.dumps(msgs)
 
 
 def plan(body):
@@ -315,6 +333,8 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/last":
             return self.json(200, LAST["body"] or {})
+        if self.path == "/overflow":
+            return self.json(200, OVERFLOWS)
         if self.path == "/keys":
             return self.json(200, KEYS)
         if self.path.endswith("/models"):  # the provider health probe (both dialects)
@@ -340,6 +360,9 @@ class H(BaseHTTPRequestHandler):
         LAST["body"] = json.loads(json.dumps(body))
         if key == "mock-1310":
             return self.json(*key_error(key))
+        if overflow(body):
+            OVERFLOWS["n"] += 1
+            return self.json(400, {"error": {"message": "This model's maximum context length is 1048576 tokens. However, you requested 1498383 tokens (1498383 in the messages, 0 in the completion). Please reduce the length of the messages.", "code": "context_length_exceeded"}})
         if self.path.endswith("/v1/messages"):
             return self.anthropic(body)
         if not self.path.endswith("/chat/completions"):

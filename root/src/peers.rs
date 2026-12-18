@@ -546,7 +546,55 @@ pub fn describe(st: &AppState) -> Value {
     })
 }
 
+/// The names the app shows for roots, by id: `roots.json` (the hub's registry: `roots[{id, name}]`)
+/// and the trunk's directory in `trunk-state.json` (`directory.roots[{id, name}]`, a v1 root's own
+/// id is a random string there). Files named by `YGG_ROOT_NAMES` (`:`-separated), else the hub's
+/// state dir beside this user's data (`~/.local/share/yggdrasil/hub/state`). Unreadable = no names.
+fn display_names() -> HashMap<String, String> {
+    let files: Vec<std::path::PathBuf> = match std::env::var("YGG_ROOT_NAMES").ok().filter(|v| !v.trim().is_empty()) {
+        Some(v) => v.split(':').filter(|p| !p.is_empty()).map(Into::into).collect(),
+        None => {
+            let Some(home) = std::env::var_os("HOME") else { return HashMap::new() };
+            let dir = std::path::Path::new(&home).join(".local/share/yggdrasil/hub/state");
+            vec![dir.join("roots.json"), dir.join("trunk-state.json")]
+        }
+    };
+    names_in(&files)
+}
+
+/// `display_names` over these files.
+pub(crate) fn names_in(files: &[std::path::PathBuf]) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    for f in files {
+        let Some(v) = std::fs::read_to_string(&f).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else { continue };
+        for list in [&v["roots"], &v["directory"]["roots"]] {
+            for r in list.as_array().into_iter().flatten().filter(|r| r["revoked"] != true) {
+                if let (Some(id), Some(name)) = (r["id"].as_str(), r["name"].as_str().filter(|n| !n.is_empty())) {
+                    out.entry(id.to_string()).or_insert_with(|| name.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// How a peer's build compares with home's, as words: "behind home" when it runs an older build
+/// (or none: a brain from before the stamp), "ahead of home" when newer, nothing when equal.
+fn build_note(build: &Value, mine: &Value) -> &'static str {
+    if build["id"].as_str().is_some_and(|b| b == mine["id"].as_str().unwrap_or_default()) {
+        return "";
+    }
+    match (build["epoch"].as_u64(), mine["epoch"].as_u64()) {
+        (Some(b), Some(m)) if b > m => " · ahead of home",
+        _ => " · behind home",
+    }
+}
+
 fn summary(r: &Value) -> String {
+    summary_with(r, &display_names(), &build_info())
+}
+
+pub(crate) fn summary_with(r: &Value, names: &HashMap<String, String>, mine: &Value) -> String {
     let models: Vec<String> = r["models"]
         .as_array()
         .into_iter()
@@ -558,9 +606,20 @@ fn summary(r: &Value) -> String {
     let harness: Vec<String> =
         r["profiles"].as_array().into_iter().flatten().filter_map(|p| Some(format!("{} on {}", p["name"].as_str()?, p["harness"].as_str()?))).collect();
     let hw = &r["hardware"];
+    let id = r["name"].as_str().unwrap_or("?");
+    // the id, and the name the app shows for it when that differs ("rt_mNHY… (sigyn)", "thor-2 (thor)")
+    let shown = match names.get(id).filter(|n| n.as_str() != id) {
+        Some(n) => format!("{id} ({n})"),
+        None => id.to_string(),
+    };
+    // the version it runs; a brain from before the build stamp says so
+    let version = match r["build"]["describe"].as_str().filter(|d| !d.is_empty()) {
+        Some(d) => format!(" · {d}{}", build_note(&r["build"], mine)),
+        None => " · build unknown (older brain)".to_string(),
+    };
     format!(
-        "{}: {}{} · {} cpu / {} GB {} · {} running · models {}{}",
-        r["name"].as_str().unwrap_or("?"),
+        "{}: {}{} · {} cpu / {} GB {} · {} running · models {}{}{version}",
+        shown,
         r["note"].as_str().filter(|n| !n.is_empty()).unwrap_or("no note"),
         "",
         hw["cpus"],
@@ -902,7 +961,7 @@ mod tests {
         let v = view("home: no note", &peers, &seen, 1_000_000 + 60_000, &HashMap::new());
         assert!(v.starts_with("[roots] where sessions can run"), "{v}");
         assert!(v.contains("- home: no note (this root)\n"), "{v}");
-        assert!(v.contains("- mac: no note · 10 cpu / 32 GB macos · 0 running · models m1\n"), "{v}");
+        assert!(v.contains("- mac: no note · 10 cpu / 32 GB macos · 0 running · models m1 · build unknown (older brain)\n"), "{v}");
         assert!(v.contains("- lab: unreachable right now\n"), "{v}");
         // 3 minutes without an answer: unreachable, still listed
         let v = view("home: no note", &peers, &seen, 1_000_000 + 180_000, &HashMap::new());
