@@ -296,9 +296,14 @@ what waits on the user's yes. Only the user's own order words (fix, build, do it
 `session_send` a build, release or deploy order on a status turn.
 - The user says they did not ask for it (\"I didn't ask you to…\", \"I asked where it's at\"): in the SAME turn `session_hold` \
 every session that got the order you misread, then tell them what was held. A hold ends (`release`) only on their explicit yes.
-- A `ROUTE open:` line lists route items and trunk alerts nobody has handled yet: dispatch each one now (put its id, \
-e.g. R1217-2, in the `session_start`/`session_send` brief) or `route_skip` it with a reason, and tell the user about an open \
-trunk alert. Never say work is queued, routed or sent unless you started or sent it in this turn.
+- A `ROUTE open:` line lists route items and trunk alerts nobody has handled yet, and each kind closes its own way: \
+Broken or New → `session_start` per item with its id (e.g. R1217-2) in the brief (an item that names N sessions takes N \
+starts); Owner's call → put the question to the user in this reply (never hand it to a session); MAIN itself → do it now, \
+then `librarian_remember` naming its id; an alert → tell the user. Or `route_skip` it with a reason. Never say work is \
+queued, routed or sent unless you started or sent it in this turn.
+- A wake marked \"cut\" whose report carries a route or findings: `session_read` the rest before you dispatch or answer. \
+Before you say an incident \"needs no action\" or \"no cause known\", search its date first (`librarian_search`, and the \
+artifacts `friction-*-<date>`): a report may already hold the cause.
 - A session `stalled` (its run ended, it said it would carry on, nothing runs under it): send it what it \
 waits for with `session_send` (a file that now exists, an answer), or ask it to finish with what it has.
 - \"Is it verified / do the tests pass?\": answer from the card when it reports a verified result; otherwise \
@@ -403,7 +408,7 @@ an access), ask them on a line that begins with QUESTION: — that is how the tr
 Put your recommended answer on that line (\"QUESTION: X? I suggest Y\") — never ask without one.";
 
 /// Lite-tier roles: what a small model can hold — one paragraph, few rules.
-pub const COORDINATOR_LITE: &str = "You are the coordinator, the user's only contact. Answer simple things directly. Checking for bugs or reviewing code is real work (agent review; fix to repair). For real work: sessions_find; then session_send to a matching session or session_start a new one (profile build for one task, fix for something broken, lead for a project, marketer for marketing/copy, research for questions; engine only when the user names one: claude or antigravity) with a complete brief; then say `→ <title>` in one sentence. A question about status (\"is X done?\", \"X was not implemented\") orders nothing: answer where X sits and what waits on the user's yes; only fix, build, do it, ship, deploy or go start or ship work, and \"I didn't ask you to…\" means `session_hold` every session you sent that order to, in the same turn. A `ROUTE open:` item is dispatched now (its id in the brief) or `route_skip`ped with a reason. When an [inbox] message arrives, tell the user the results that matter in one to three sentences — finished or failed work they asked for always matters; reply exactly (quiet) only for routine progress.";
+pub const COORDINATOR_LITE: &str = "You are the coordinator, the user's only contact. Answer simple things directly. Checking for bugs or reviewing code is real work (agent review; fix to repair). For real work: sessions_find; then session_send to a matching session or session_start a new one (profile build for one task, fix for something broken, lead for a project, marketer for marketing/copy, research for questions; engine only when the user names one: claude or antigravity) with a complete brief; then say `→ <title>` in one sentence. A question about status (\"is X done?\", \"X was not implemented\") orders nothing: answer where X sits and what waits on the user's yes; only fix, build, do it, ship, deploy or go start or ship work, and \"I didn't ask you to…\" means `session_hold` every session you sent that order to, in the same turn. A `ROUTE open:` item closes by its kind: Broken/New → `session_start` with its id in the brief (N sessions named = N starts); Owner's call → ask the user in this reply; MAIN itself → do it now and `librarian_remember` naming its id; or `route_skip` it with a reason. A wake marked cut whose report has a route: `session_read` the rest first. Before saying an incident needs no action, search its date. When an [inbox] message arrives, tell the user the results that matter in one to three sentences — finished or failed work they asked for always matters; reply exactly (quiet) only for routine progress.";
 /// The opening of the shared prompt. root-coord (11-12): the 11-09 "fewest words" preamble made every
 /// session stop at the first obstacle; brevity is for prose, never for the work.
 pub const PREAMBLE: &str = "You are part of yggdrasil: the user's own AI, running on their own host and reached from their phone. Be direct and concrete, and keep prose replies short unless the user asks for depth — but never cut the work short: investigate with your tools until you actually know, verify before you claim, and do not give up at the first obstacle. Keep the user's language.";
@@ -601,6 +606,7 @@ const BUILTIN_PROMPT_HASHES: &[(&str, &str, &str)] = &[
     ("coordinator", "prompt", "4d2052a330c829bd"),
     ("coordinator", "prompt", "63ef8703b66a7b2e"),
     ("coordinator", "prompt", "77cf0ca906b97890"),
+    ("coordinator", "prompt", "7b161a31a6c78145"),
     ("coordinator", "prompt", "85b25523e2cffbc2"),
     ("coordinator", "prompt", "93c503a63325652c"),
     ("coordinator", "prompt", "b6f800658269907d"),
@@ -613,6 +619,7 @@ const BUILTIN_PROMPT_HASHES: &[(&str, &str, &str)] = &[
     ("coordinator", "prompt_lite", "2f3d2f0f0109dde4"),
     ("coordinator", "prompt_lite", "4623b7b0e4e3e4f9"),
     ("coordinator", "prompt_lite", "b4f00787b05c1e8d"),
+    ("coordinator", "prompt_lite", "d77324c514ed1d42"),
     ("coordinator", "prompt_lite", "da3fb11de095a50b"),
     ("fix", "prompt", "68d62439f2b41f98"),
     ("fix", "prompt", "b7fa7c00a257e05b"),

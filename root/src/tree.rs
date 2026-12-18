@@ -2757,7 +2757,9 @@ fn mark_repeat_asks(st: &AppState, parent: &str, events: &mut [Value]) {
         }
         // a session's own message to MAIN that MAIN answered (not quiet), owner silent since, is
         // news already told: its report of the same thing is no new result (eval 12-09 SF)
-        if direct_message_answered(&s.messages, e) {
+        // eval 12-18: a done report that carries a ROUTE, or says more than the note did, is the
+        // result: a mid-run note on one topic (#7619) must not silence the final report (#7625)
+        if direct_message_answered(&s.messages, e) && !outgrows_note(&s.messages, e) {
             e["told_before"] = json!(true);
             e["links_told"] = json!(true);
         }
@@ -2830,6 +2832,23 @@ fn direct_message_answered(messages: &[Value], e: &Value) -> bool {
     });
     let owner_since = messages[i + 1..].iter().any(|m| crate::asks::is_owner_turn(m) && m["info"]["time"]["created"].as_u64().unwrap_or(0) > t);
     answered && !owner_since && at.saturating_sub(t) < 30 * 60_000
+}
+
+/// The report carries a ROUTE block, or is longer than the direct message of the same session it
+/// follows (`direct_message_answered`): its news is more than the note MAIN answered.
+fn outgrows_note(messages: &[Value], e: &Value) -> bool {
+    if crate::ledger::has_route(e["body"].as_str().unwrap_or_default()) {
+        return true;
+    }
+    let from = e["from"].as_str().unwrap_or_default();
+    let at = e["at"].as_u64().unwrap_or(u64::MAX);
+    let note = messages
+        .iter()
+        .rposition(|m| m["info"]["role"] == "user" && m["info"]["meta"]["from"]["session"] == from && m["info"]["time"]["created"].as_u64().unwrap_or(u64::MAX) < at)
+        .map(|i| message_text(&messages[i]).chars().count())
+        .unwrap_or(0);
+    let body = e["body_chars"].as_u64().map(|n| n as usize).unwrap_or_else(|| e["body"].as_str().map_or(0, |b| b.chars().count()));
+    body > note
 }
 
 /// A report that makes the door answer: a result (done, failed) it was not told before (RT), or a
@@ -3122,13 +3141,15 @@ pub(crate) fn door_wake_text(events: &[Value]) -> String {
         // card digest is a model's reading and once invented "returns to the 3D milestone plan"
         if matches!(e["status"].as_str(), Some("done" | "failed" | "blocked" | "stalled")) || e["links"].as_array().is_some_and(|l| !l.is_empty()) {
             let full = one_line(e["body"].as_str().unwrap_or_default(), usize::MAX);
-            let body = one_line(&full, WAKE_REPORT_CHARS);
+            // eval 12-18: a ROUTE block is shown whole whatever the usual cut is; only the prose after it is cut
+            let head = WAKE_REPORT_CHARS.max(crate::ledger::route_head_chars(e["body"].as_str().unwrap_or_default()));
+            let body = one_line(&full, head);
             if !body.is_empty() {
                 let total = e["body_chars"].as_u64().map(|n| n as usize).unwrap_or(0).max(full.chars().count());
-                if total > WAKE_REPORT_CHARS {
+                if total > head {
                     // head + marker + the last WAKE_REPORT_TAIL_CHARS of what the head did not reach
                     let have = full.chars().count();
-                    let tail_from = have.saturating_sub(WAKE_REPORT_TAIL_CHARS).max(WAKE_REPORT_CHARS);
+                    let tail_from = have.saturating_sub(WAKE_REPORT_TAIL_CHARS).max(head);
                     // a body clipped at creation carries its real end in `body_tail`
                     let tail: String = match e["body_tail"].as_str().filter(|t| !t.is_empty() && total > have) {
                         Some(t) => one_line(t, usize::MAX),
@@ -3136,7 +3157,7 @@ pub(crate) fn door_wake_text(events: &[Value]) -> String {
                     };
                     let tail = tail.trim_start();
                     let shown = if tail.is_empty() { body } else { format!("{body} […] {tail}") };
-                    t.push_str(&format!("  report (cut: first {WAKE_REPORT_CHARS} + last {WAKE_REPORT_TAIL_CHARS} of {total} chars — session_read id={} for the rest): {shown}\n", e["from"].as_str().unwrap_or("?")));
+                    t.push_str(&format!("  report (cut: first {head} + last {WAKE_REPORT_TAIL_CHARS} of {total} chars — session_read id={} for the rest): {shown}\n", e["from"].as_str().unwrap_or("?")));
                 } else {
                     t.push_str(&format!("  report: {body}\n"));
                 }

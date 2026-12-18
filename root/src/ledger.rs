@@ -28,10 +28,10 @@ use serde_json::Value;
 use crate::{AppState, now_ms};
 
 /// How a done wake of a report that carries a ROUTE ends (instead of `tree::OUTCOME_ASK`).
-pub const ROUTE_ASK: &str = "Dispatch each ROUTE item now (one session_start per item with its id in the brief, or route_skip it with a reason), then tell the user.";
+pub const ROUTE_ASK: &str = "Dispatch each ROUTE item now: Broken or New → one session_start per item with its id in the brief (an item that names N sessions needs N); Owner's call → put the question to the user in this reply; MAIN itself → do it now (librarian_remember naming its id); or route_skip it with a reason. Then tell the user.";
 
 /// What the `ROUTE open:` line may grow to; the rest is counted.
-const LINE_CHARS: usize = 700;
+const LINE_CHARS: usize = 1100;
 /// How much of an item's text the line shows.
 const LABEL_CHARS: usize = 56;
 /// Closed items older than this leave the file (open ones never do).
@@ -61,6 +61,12 @@ pub struct Item {
     /// its number in the route it came from (an alert: 0)
     #[serde(default)]
     pub n: usize,
+    /// how many sessions it takes: a target that names N sessions needs N dispatches, each naming the id
+    #[serde(default = "one")]
+    pub need: u32,
+    /// the sessions that were dispatched for it (distinct)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sessions: Vec<String>,
     /// the session whose report held it (`external` for an alert)
     pub source: String,
     #[serde(default)]
@@ -79,6 +85,10 @@ pub struct Item {
     /// an alert: the MAIN turn (message id) whose context carried it
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub carried_by: Option<String>,
+}
+
+fn one() -> u32 {
+    1
 }
 
 impl Item {
@@ -148,20 +158,24 @@ pub struct RouteLine {
     pub kind: String,
     pub text: String,
     pub target: String,
+    /// sessions the line asks for (counted from its whole text, before it is clipped)
+    pub need: u32,
 }
 
-fn header_at(body: &str) -> Option<usize> {
+/// Every place a `ROUTE —` header ends (a report may hold several: the LAST one that has items is the route).
+fn headers(body: &str) -> Vec<usize> {
+    let mut out = Vec::new();
     let mut from = 0;
     while let Some(i) = body[from..].find("ROUTE") {
         let at = from + i;
         let before_ok = body[..at].chars().next_back().is_none_or(|c| !c.is_alphanumeric());
         let rest = body[at + 5..].trim_start_matches(' ');
         if before_ok && (rest.starts_with('—') || rest.starts_with('–') || rest.starts_with("- ") || rest.starts_with(':')) {
-            return Some(at + 5);
+            out.push(at + 5);
         }
         from = at + 5;
     }
-    None
+    out
 }
 
 /// Does this report carry a `ROUTE —` block (a header and at least a first numbered item)?
@@ -190,10 +204,25 @@ fn marker(s: &str, n: usize, from: usize) -> Option<(usize, usize)> {
 /// `+N more` line as an item of its own. Reads the real multi-line body and the flattened one-line
 /// form alike.
 pub fn parse_route(body: &str) -> Vec<RouteLine> {
-    let Some(h) = header_at(body) else { return Vec::new() };
+    parse_route_full(body).map(|(l, _)| l).unwrap_or_default()
+}
+
+/// How many characters of the one-line form of `body` the ROUTE block reaches (header to its last
+/// line): the wake shows at least that much, whatever the usual cut is (eval 12-18).
+pub fn route_head_chars(body: &str) -> usize {
+    parse_route_full(body).map(|(_, end)| body[..end].split_whitespace().collect::<Vec<_>>().join(" ").chars().count()).unwrap_or(0)
+}
+
+/// The items of the last ROUTE block that has any, and the byte where that block ends.
+fn parse_route_full(body: &str) -> Option<(Vec<RouteLine>, usize)> {
+    headers(body).into_iter().rev().find_map(|h| parse_block(body, h))
+}
+
+fn parse_block(body: &str, h: usize) -> Option<(Vec<RouteLine>, usize)> {
     let rest = &body[h..];
     // the number 1 must come soon after the header line's own words
-    let Some((_, mut pos)) = marker(rest, 1, 0).filter(|(i, _)| *i < 400) else { return Vec::new() };
+    let (_, mut pos) = marker(rest, 1, 0).filter(|(i, _)| *i < 400)?;
+    let mut block_end = rest.len();
     let mut raws: Vec<(usize, String)> = Vec::new();
     let mut n = 1;
     loop {
@@ -207,9 +236,18 @@ pub fn parse_route(body: &str) -> Vec<RouteLine> {
             }
             let mut lines = raw.split('\n');
             let first = lines.next().unwrap_or_default().to_string();
-            let tail: Vec<&str> = lines.map(str::trim).take_while(|l| l.starts_with('+')).collect();
+            let mut used = first.len();
+            let mut tail: Vec<String> = Vec::new();
+            for l in lines {
+                if !l.trim().starts_with('+') {
+                    break;
+                }
+                used += 1 + l.len();
+                tail.push(l.trim().to_string());
+            }
+            block_end = pos + used;
             raws.push((n, first));
-            raws.extend(tail.iter().map(|s| (n + 1, s.to_string())));
+            raws.extend(tail.into_iter().map(|s| (n + 1, s)));
             break;
         }
         raws.push((n, raw));
@@ -225,18 +263,62 @@ pub fn parse_route(body: &str) -> Vec<RouteLine> {
             None => (raw, None),
         };
         if !main.is_empty() {
-            for (k, line) in split_main_itself(main).into_iter().enumerate() {
-                let mut l = line_of(&line);
-                l.n = n + 100 * k;
-                l.text = clip(&l.text, 300);
-                out.push(l);
-            }
+            out.extend(lines_of(main, n));
         }
         if let Some(m) = more.filter(|m| !m.is_empty()) {
-            out.push(RouteLine { n: n + 1, kind: "More".into(), text: clip(m, 200), target: String::new() });
+            out.push(RouteLine { n: n + 1, kind: "More".into(), text: clip(m, 200), target: String::new(), need: 1 });
         }
     }
-    out
+    Some((out, h + block_end))
+}
+
+/// One route line (any embedded "Owner's call:" / "MAIN itself:" split off) as items.
+fn lines_of(text: &str, n: usize) -> Vec<RouteLine> {
+    split_embedded(text)
+        .into_iter()
+        .enumerate()
+        .map(|(k, part)| {
+            let mut l = line_of(&part);
+            l.n = n + 100 * k;
+            l.need = if matches!(l.kind.as_str(), "Broken" | "New" | "Other") { sessions_needed(&part) } else { 1 };
+            l.text = clip(&l.text, 300);
+            l
+        })
+        .collect()
+}
+
+/// The sessions a line asks for: every "N fix session(s)" in it ("5 fix sessions", "one more fix
+/// session", "one fix session"), at least one. "(5 fixes)" is the same sessions said twice: not counted.
+fn sessions_needed(text: &str) -> u32 {
+    let w = tokens(text);
+    let num = |t: &str| -> Option<u32> {
+        t.parse::<u32>().ok().or(match t {
+            "a" | "an" | "one" => Some(1),
+            "two" => Some(2),
+            "three" => Some(3),
+            "four" => Some(4),
+            "five" => Some(5),
+            "six" => Some(6),
+            "seven" => Some(7),
+            "eight" => Some(8),
+            "nine" => Some(9),
+            "ten" => Some(10),
+            _ => None,
+        })
+    };
+    let mut total = 0;
+    for i in 0..w.len() {
+        if !matches!(w[i].as_str(), "session" | "sessions") || i == 0 || !matches!(w[i - 1].as_str(), "fix" | "build" | "research" | "lead") {
+            continue;
+        }
+        // "<n> [more] fix session(s)"
+        let mut j = i.saturating_sub(2);
+        if i >= 3 && w[i - 2] == "more" {
+            j = i - 3;
+        }
+        total += if i >= 2 { num(&w[j]).unwrap_or(1) } else { 1 };
+    }
+    total.max(1)
 }
 
 fn find_more(s: &str) -> Option<usize> {
@@ -254,17 +336,21 @@ fn find_more(s: &str) -> Option<usize> {
     None
 }
 
-/// "New — one pitch …; MAIN itself: store the owner rulings" is two items.
-fn split_main_itself(s: &str) -> Vec<String> {
-    for sep in ["; MAIN itself:", ". MAIN itself:", " MAIN itself:"] {
-        if let Some(i) = s.find(sep) {
-            if i > 0 && !s.starts_with("MAIN itself") {
-                let (a, b) = (s[..i].trim(), s[i + sep.len() - "MAIN itself:".len()..].trim());
-                return vec![a.to_string(), b.to_string()];
-            }
+/// "New — one pitch …; MAIN itself: store the owner rulings" and "Broken — … one fix session.
+/// Owner's call: Wi-Fi or Ethernet" are two items each (a part may hold both).
+fn split_embedded(s: &str) -> Vec<String> {
+    const MARKS: [&str; 4] = ["MAIN itself:", "MAIN itself —", "Owner's call:", "Owner’s call:"];
+    let at = MARKS.iter().filter_map(|m| s.find(m)).filter(|i| *i > 0).min();
+    match at {
+        Some(i) => {
+            let head = s[..i].trim().trim_end_matches(['-', ';', ' ', '.']).trim();
+            let head = if head.is_empty() { s[..i].trim() } else { head };
+            let mut out = vec![head.to_string()];
+            out.extend(split_embedded(s[i..].trim()));
+            out
         }
+        None => vec![s.to_string()],
     }
-    vec![s.to_string()]
 }
 
 fn line_of(s: &str) -> RouteLine {
@@ -284,21 +370,27 @@ fn line_of(s: &str) -> RouteLine {
             None
         }
     };
-    // "MAIN itself: store …" (a colon, no dash)
+    // "MAIN itself: store …" / "Owner's call: Wi-Fi or Ethernet" (a colon, no dash)
     if low.starts_with("main itself") {
         let text = s["main itself".len()..].trim_start_matches([':', '—', '–', '-', ' ']).trim();
-        return RouteLine { n: 0, kind: "MAIN itself".into(), text: text.to_string(), target: String::new() };
+        return RouteLine { n: 0, kind: "MAIN itself".into(), text: text.to_string(), target: String::new(), need: 1 };
+    }
+    for pre in ["owner's call:", "owner’s call:"] {
+        if low.starts_with(pre) {
+            let text = s[pre.len()..].trim();
+            return RouteLine { n: 0, kind: "Owner's call".into(), text: text.to_string(), target: "the owner".into(), need: 1 };
+        }
     }
     let seps = [" — ", " – ", " - "];
     let first = seps.iter().filter_map(|p| s.find(p).map(|i| (i, p.len()))).min_by_key(|(i, _)| *i);
-    let Some((i, l)) = first else { return RouteLine { n: 0, kind: "Other".into(), text: s.to_string(), target: String::new() } };
-    let Some(kind) = kind_of(&s[..i]) else { return RouteLine { n: 0, kind: "Other".into(), text: s.to_string(), target: String::new() } };
+    let Some((i, l)) = first else { return RouteLine { n: 0, kind: "Other".into(), text: s.to_string(), target: String::new(), need: 1 } };
+    let Some(kind) = kind_of(&s[..i]) else { return RouteLine { n: 0, kind: "Other".into(), text: s.to_string(), target: String::new(), need: 1 } };
     let rest = s[i + l..].trim();
     // the target is what follows the LAST dash ("… — one fix session")
     let last = seps.iter().filter_map(|p| rest.rfind(p).map(|i| (i, p.len()))).max_by_key(|(i, _)| *i);
     match last {
-        Some((j, l)) => RouteLine { n: 0, kind: kind.into(), text: rest[..j].trim().to_string(), target: rest[j + l..].trim().to_string() },
-        None => RouteLine { n: 0, kind: kind.into(), text: rest.to_string(), target: String::new() },
+        Some((j, l)) => RouteLine { n: 0, kind: kind.into(), text: rest[..j].trim().to_string(), target: rest[j + l..].trim().to_string(), need: 1 },
+        None => RouteLine { n: 0, kind: kind.into(), text: rest.to_string(), target: String::new(), need: 1 },
     }
 }
 
@@ -366,6 +458,85 @@ fn next_id(d: &mut Door, ms: u64) -> String {
     format!("R{day}-{n}")
 }
 
+// ── the linked report's own list ───────────────────────────────────────────────────────
+
+/// The last "What MAIN should pass on" list of a report file (an evaluation's .md): its top-level
+/// numbered items, each with its sub-bullets, as route lines. A `+N more` line in the wake points
+/// here; the lines it hides are these.
+pub fn parse_md_route(md: &str) -> Vec<RouteLine> {
+    let low = md.to_lowercase();
+    let key = "what main should pass on";
+    let mut ends: Vec<usize> = low.match_indices(key).map(|(i, _)| i + key.len()).collect();
+    ends.reverse();
+    for from in ends {
+        let items = md_items(&md[from..]);
+        if !items.is_empty() {
+            let mut out = Vec::new();
+            for (n, text) in items {
+                out.extend(lines_of(&text, n));
+            }
+            return out;
+        }
+    }
+    Vec::new()
+}
+
+/// Top-level numbered items (`1. …` at column 0) after a heading, up to the first prose line or `#` heading.
+fn md_items(after: &str) -> Vec<(usize, String)> {
+    let mut items: Vec<(usize, String)> = Vec::new();
+    let mut started = false;
+    let mut lines = after.lines().skip(1).peekable(); // the rest of the heading's own line is no item
+    while let Some(line) = lines.next() {
+        let top = line.trim_end();
+        let num = top.split_once(". ").filter(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())).map(|(n, r)| (n.parse::<usize>().unwrap_or(0), r));
+        if let Some((n, rest)) = num {
+            started = true;
+            items.push((n, rest.to_string()));
+            continue;
+        }
+        if top.trim().is_empty() {
+            // a blank line inside an item: the next line decides (indented = still the item)
+            if started && lines.peek().is_some_and(|l| l.starts_with(' ') || l.starts_with('\t')) {
+                continue;
+            }
+            if started && lines.peek().is_some_and(|l| l.split_once(". ").is_some_and(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))) {
+                continue;
+            }
+            if started {
+                break;
+            }
+            continue;
+        }
+        if !started {
+            if top.starts_with('#') {
+                break;
+            }
+            continue; // the lead-in line ("Final … (all research in):")
+        }
+        if top.starts_with('#') || !(top.starts_with(' ') || top.starts_with('\t')) {
+            break;
+        }
+        if let Some(last) = items.last_mut() {
+            last.1.push(' ');
+            last.1.push_str(top.trim().trim_start_matches(['-', '*']).trim());
+        }
+    }
+    for (_, t) in items.iter_mut() {
+        *t = t.replace("**", "").replace('`', "");
+    }
+    items
+}
+
+/// The report file an event links (`/api/artifact/<name>.md`), read from this root's artifact folders.
+fn linked_md(st: &AppState, ev: &Value) -> Option<String> {
+    let link = ev["links"].as_array()?.iter().filter_map(Value::as_str).find(|l| l.split('?').next().is_some_and(|p| p.ends_with(".md")))?;
+    let name = link.split('?').next()?.rsplit('/').next()?;
+    if !crate::files::safe_artifact_name(name) {
+        return None;
+    }
+    crate::files::artifact_dirs(st, ev["from"].as_str()).into_iter().find_map(|d| std::fs::read_to_string(d.join(name)).ok())
+}
+
 // ── filing ─────────────────────────────────────────────────────────────────────────────────
 
 fn is_alert_text(t: &str) -> bool {
@@ -374,6 +545,10 @@ fn is_alert_text(t: &str) -> bool {
 
 /// A report reached the door: its ROUTE block opens items, a trunk alert opens an alert.
 /// Called from `tree::deliver` for a coordinator.
+///
+/// Every report with a ROUTE is read, and it REPLACES its session's open items (eval 12-18: a
+/// later, fuller route from the same session is the route; the earlier draft's open items are
+/// closed as replaced). A `+N more` line is read from the linked .md's last list.
 pub fn on_report(st: &AppState, door: &str, ev: &Value) {
     let from = ev["from"].as_str().unwrap_or_default();
     let body = ev["body"].as_str().filter(|b| !b.is_empty()).or(ev["title"].as_str()).unwrap_or_default();
@@ -415,38 +590,50 @@ pub fn on_report(st: &AppState, door: &str, ev: &Value) {
                 event,
                 opened_at: now,
                 state: "open".into(),
+                need: 1,
                 ..Default::default()
             });
             ((), true)
         });
         return;
     }
-    let lines = parse_route(body);
+    let mut lines = parse_route(body);
     if lines.is_empty() {
         return;
+    }
+    // "+N more: see the report": the hidden lines are the linked report's own last list
+    if lines.iter().any(|l| l.kind == "More") {
+        let full = linked_md(st, ev).map(|md| parse_md_route(&md)).unwrap_or_default();
+        if !full.is_empty() {
+            lines = full;
+        }
     }
     let title = ev["title"].as_str().unwrap_or_default().to_string();
     let report = ev["links"].as_array().and_then(|l| l.first()).and_then(Value::as_str).map(String::from).unwrap_or_else(|| format!("session_read id={from}"));
     edit(st, door, |d| {
         let mut changed = false;
+        let mut kept: Vec<String> = Vec::new();
         for l in lines {
             // the same item said again: update it while open, never open it twice. The same words,
             // or nearly the same words at the same place in the route
             let same = |i: &Item| i.source == from && !i.is_alert() && (norm(&i.text) == norm(&l.text) || (i.n == l.n && same_text(&i.text, &l.text)));
             if let Some(i) = d.items.iter_mut().find(|i| same(i)) {
-                if i.is_open() && (i.text != l.text || i.kind != l.kind || i.target != l.target) {
-                    (i.text, i.kind, i.target) = (l.text.clone(), l.kind.clone(), l.target.clone());
+                if i.is_open() && (i.text != l.text || i.kind != l.kind || i.target != l.target || i.need != l.need.max(1)) {
+                    (i.text, i.kind, i.target, i.need) = (l.text.clone(), l.kind.clone(), l.target.clone(), l.need.max(1));
                     changed = true;
                 }
+                kept.push(i.id.clone());
                 continue;
             }
             let id = next_id(d, now);
             let target = if l.kind == "More" { report.clone() } else { l.target.clone() };
+            kept.push(id.clone());
             d.items.push(Item {
                 id,
                 kind: l.kind,
                 text: l.text,
                 n: l.n,
+                need: l.need.max(1),
                 target,
                 source: from.to_string(),
                 source_title: title.clone(),
@@ -457,18 +644,25 @@ pub fn on_report(st: &AppState, door: &str, ev: &Value) {
             });
             changed = true;
         }
+        // the route replaces what the same session left open before
+        for i in d.items.iter_mut().filter(|i| i.is_open() && i.source == from && !i.is_alert() && !kept.contains(&i.id)) {
+            i.state = "closed".into();
+            i.closed_by = Some(ClosedBy { how: "replaced".into(), reason: Some(format!("the route of {event} replaces it")), at: now, ..Default::default() });
+            changed = true;
+        }
         ((), changed)
     });
 }
 
 /// The events a MAIN turn (message `msg_id`) carried: an alert among them is told in that turn.
 /// An alert an earlier turn carried and did not answer (it replied `(quiet)`) is in front of MAIN
-/// again in this turn's ROUTE line: this turn carries it too.
+/// again in this turn's ROUTE line: this turn carries it too. So is every open Owner's call: the
+/// line puts it in front of MAIN in every turn, and a reply that asks it closes it.
 pub fn carried(st: &AppState, door: &str, event_ids: &[String], msg_id: &str) {
     edit(st, door, |d| {
         let mut any = false;
-        for i in d.items.iter_mut().filter(|i| i.is_open() && i.is_alert()) {
-            if event_ids.contains(&i.event) || i.carried_by.is_some() {
+        for i in d.items.iter_mut().filter(|i| i.is_open()) {
+            if (i.is_alert() && (event_ids.contains(&i.event) || i.carried_by.is_some())) || i.kind == "Owner's call" {
                 i.carried_by = Some(msg_id.to_string());
                 any = true;
             }
@@ -477,26 +671,45 @@ pub fn carried(st: &AppState, door: &str, event_ids: &[String], msg_id: &str) {
     });
 }
 
-/// A MAIN turn ended with `reply`: the alerts it carried are answered, unless the reply is
-/// `(quiet)` or empty.
+/// A MAIN turn ended with `reply`. The alerts it carried are answered, and the Owner's calls it
+/// carried are asked, when the reply is visible (not `(quiet)`, not empty) — an Owner's call only
+/// when the reply names its id or carries enough of its words (a reply about something else
+/// does not ask it).
 pub fn turn_ended(st: &AppState, door: &str, turn_id: &str, reply: &str) {
     if reply.trim().is_empty() || crate::is_quiet(reply) {
         return;
     }
     let now = now_ms();
+    let have: HashSet<String> = tokens(reply).into_iter().collect();
     edit(st, door, |d| {
         let mut any = false;
-        for i in d.items.iter_mut().filter(|i| i.is_open() && i.is_alert() && i.carried_by.as_deref() == Some(turn_id)) {
+        for i in d.items.iter_mut().filter(|i| i.is_open() && i.carried_by.as_deref() == Some(turn_id)) {
+            let how = if i.is_alert() {
+                "answered"
+            } else if i.kind == "Owner's call" && (mentions_id(reply, &i.id) || shares_words(&have, &i.text)) {
+                "asked"
+            } else {
+                continue;
+            };
             i.state = "closed".into();
-            i.closed_by = Some(ClosedBy { how: "answered".into(), at: now, ..Default::default() });
+            i.closed_by = Some(ClosedBy { how: how.into(), at: now, ..Default::default() });
             any = true;
         }
         ((), any)
     });
 }
 
-/// MAIN called a tree tool: a `session_start` / `session_send` that went through closes the items
-/// its brief names or quotes.
+/// At least two of the item's words (3+ letters) and a quarter of them are in the reply.
+fn shares_words(have: &HashSet<String>, text: &str) -> bool {
+    let words: Vec<String> = tokens(text).into_iter().filter(|w| w.chars().count() >= 3).collect();
+    let hit = words.iter().filter(|w| have.contains(*w)).count();
+    hit >= 2 && hit as f64 >= 0.25 * words.len() as f64
+}
+
+/// MAIN called a tree tool: a `session_start` / `session_send` that went through counts for the
+/// Broken / New items its brief names (or, for an item that takes one session, quotes). An item
+/// that takes N sessions closes at the Nth distinct session that names its id. An Owner's call, a
+/// MAIN-itself item, an alert never close by a dispatch.
 pub fn after_tool(st: &AppState, door: &str, name: &str, input: &Value, output: &str) {
     if !matches!(name, "session_start" | "session_send") || !(output.starts_with("STARTED") || output.starts_with("SENT")) {
         return;
@@ -512,32 +725,36 @@ pub fn after_tool(st: &AppState, door: &str, name: &str, input: &Value, output: 
     let now = now_ms();
     edit(st, door, |d| {
         let mut any = false;
-        for i in d.items.iter_mut().filter(|i| i.is_open()) {
+        for i in d.items.iter_mut().filter(|i| i.is_open() && !matches!(i.kind.as_str(), "Alert" | "Owner's call" | "MAIN itself")) {
+            let need = i.need.max(1);
             let by_id = mentions_id(brief, &i.id) || mentions_id(title, &i.id);
-            // alerts, "more" lines and MAIN's own items close by id only
-            let by_text = !matches!(i.kind.as_str(), "Alert" | "More" | "MAIN itself") && quotes(brief, &i.text);
-            if by_id || by_text {
+            // quoting the text closes only an item that takes one session
+            let by_text = i.kind != "More" && need == 1 && quotes(brief, &i.text);
+            if !(by_id || by_text) {
+                continue;
+            }
+            let who = session.clone().unwrap_or_else(|| format!("call-{}", i.sessions.len() + 1));
+            if !i.sessions.contains(&who) {
+                i.sessions.push(who);
+                any = true;
+            }
+            if i.sessions.len() as u32 >= need {
                 i.state = "dispatched".into();
                 i.closed_by = Some(ClosedBy { how: "dispatched".into(), session: session.clone(), at: now, ..Default::default() });
-                any = true;
             }
         }
         ((), any)
     });
 }
 
-/// MAIN kept a fact with `librarian_remember`: a "MAIN itself" item the fact names (its id, or
-/// most of its words) is done.
+/// MAIN kept a fact with `librarian_remember`: a "MAIN itself" item the fact names by its id is done.
 pub fn remembered(st: &AppState, door: &str, input: &Value) {
     let fact = format!("{} {}", input["topic"].as_str().unwrap_or_default(), input["fact"].as_str().unwrap_or_default());
-    let have: HashSet<String> = tokens(&fact).into_iter().collect();
     let now = now_ms();
     edit(st, door, |d| {
         let mut any = false;
         for i in d.items.iter_mut().filter(|i| i.is_open() && i.kind == "MAIN itself") {
-            let words: Vec<String> = tokens(&i.text).into_iter().filter(|w| w.chars().count() >= 4).collect();
-            let hit = words.iter().filter(|w| have.contains(*w)).count();
-            if mentions_id(&fact, &i.id) || (hit >= 2 && hit as f64 >= 0.4 * words.len() as f64) {
+            if mentions_id(&fact, &i.id) {
                 i.state = "closed".into();
                 i.closed_by = Some(ClosedBy { how: "remembered".into(), at: now, ..Default::default() });
                 any = true;
@@ -588,33 +805,42 @@ pub fn items(st: &AppState, door: &str) -> Vec<Item> {
     read(st, door, |d| d.items.clone())
 }
 
-/// The one line every MAIN turn carries while anything is open: oldest first, capped.
+/// The one line every MAIN turn carries while anything is open: oldest first, capped. Each item
+/// says its kind (and its dispatch count when it takes several sessions); the tail names the way
+/// to close each kind that is open.
 pub fn open_line(st: &AppState, door: &str) -> Option<String> {
     let mut open: Vec<Item> = read(st, door, |d| d.items.iter().filter(|i| i.is_open()).cloned().collect());
     if open.is_empty() {
         return None;
     }
     open.sort_by_key(|i| i.opened_at);
-    let tail_for = |open: &[Item]| {
-        let mut t = String::from(" — dispatch each (put its id in the brief) or route_skip <id> <reason> it");
-        if open.iter().any(|i| i.kind == "MAIN itself") {
-            t.push_str("; a MAIN-itself item: librarian_remember it naming its id");
-        }
-        if open.iter().any(|i| i.is_alert()) {
-            t.push_str("; an alert: answer the owner in a turn (not (quiet))");
-        }
-        t
-    };
-    let tail = tail_for(&open);
+    let has = |k: &str| open.iter().any(|i| i.kind == k);
+    let mut tail = String::from(" — ");
+    let mut ways: Vec<&str> = Vec::new();
+    if open.iter().any(|i| matches!(i.kind.as_str(), "Broken" | "New" | "Other" | "More")) {
+        ways.push("Broken/New: a session_start per item with its id in the brief (an item that takes N sessions needs N, each naming the id)");
+    }
+    if has("Owner's call") {
+        ways.push("Owner's call: ask the owner in this reply");
+    }
+    if has("MAIN itself") {
+        ways.push("MAIN itself: do it now, then librarian_remember naming its id");
+    }
+    if open.iter().any(|i| i.is_alert()) {
+        ways.push("alert: tell the owner in this reply");
+    }
+    tail.push_str(&ways.join("; "));
+    tail.push_str("; or route_skip <id> <reason>");
     let mut line = String::from("ROUTE open: ");
     let budget = LINE_CHARS.saturating_sub(tail.chars().count() + 24);
     let mut shown = 0;
     for (n, i) in open.iter().enumerate() {
+        let progress = if i.need > 1 { format!(" {}/{} sessions", i.sessions.len(), i.need) } else { String::new() };
         let label = if i.is_alert() {
             let rec = i.recovered_at.map(|t| format!(", recovered {}", crate::usage::short_time(t))).unwrap_or_default();
-            format!("{} ({}{rec})", i.id, clip(i.text.trim_start_matches("[trunk alert]").trim(), LABEL_CHARS))
+            format!("{} alert ({}{rec})", i.id, clip(i.text.trim_start_matches("[trunk alert]").trim(), LABEL_CHARS))
         } else {
-            format!("{} ({})", i.id, clip(&i.text, LABEL_CHARS))
+            format!("{} {}{progress} ({})", i.id, i.kind, clip(&i.text, LABEL_CHARS))
         };
         let sep = if n == 0 { 0 } else { 2 };
         if shown > 0 && line.chars().count() + sep + label.chars().count() > budget {
