@@ -263,6 +263,27 @@ export async function standInAgent(browser: Browser, lk: NonNullable<ReturnType<
         return JSON.stringify({ open: w.__turnOpen });
       });
       w.__room = r;
+      // duplex 12-17: what the ROOM sees of the owner's mic — a mute anywhere in the scenario is a
+      // cut mid-sentence. The remote view works on any build of the page (A/B against a release).
+      const ww = window as unknown as { __micEvents: { muted: boolean; at: number }[]; __micMuted: () => boolean | null; __commits: number };
+      ww.__micEvents = [];
+      ww.__commits = 0;
+      r.on(LK.RoomEvent.TrackMuted, (pub: { source: string }) => {
+        if (pub.source === 'microphone') ww.__micEvents.push({ muted: true, at: Date.now() });
+      });
+      r.on(LK.RoomEvent.TrackUnmuted, (pub: { source: string }) => {
+        if (pub.source === 'microphone') ww.__micEvents.push({ muted: false, at: Date.now() });
+      });
+      ww.__micMuted = () => {
+        for (const p of r.remoteParticipants.values())
+          for (const pub of p.trackPublications.values()) if (pub.source === 'microphone') return pub.isMuted;
+        return null;
+      };
+      // the tap on the bars asks the agent to commit the turn
+      r.localParticipant.registerRpcMethod('commit_turn', async () => {
+        ww.__commits++;
+        return 'ok';
+      });
     },
     { url: lk.url, token }
   );
@@ -273,6 +294,34 @@ export async function standInAgent(browser: Browser, lk: NonNullable<ReturnType<
     /** the agent errors on turn_open (an older agent / a lost RPC): the page must not hold a reply */
     setTurnFail: (f: boolean) => page.evaluate((o) => ((window as unknown as { __turnFail: boolean }).__turnFail = o), f),
     turnAsks: () => page.evaluate(() => (window as unknown as { __turnAsks: number }).__turnAsks),
+    /** duplex 12-17: the agent pushes the owner's turn (open / closed) to the phone — turn_state —
+     *  and answers the turn_open query the same (the fallback) */
+    pushTurn: async (open: boolean) => {
+      await page.evaluate(
+        async ({ open, to }) => {
+          const w = window as unknown as { __room: import('livekit-client').Room; __turnOpen: boolean; __seq?: number };
+          w.__turnOpen = open;
+          w.__seq = (w.__seq || 0) + 1;
+          await w.__room.localParticipant
+            .performRpc({ destinationIdentity: to, method: 'turn_state', payload: JSON.stringify({ open, seq: w.__seq }) })
+            .catch(() => 'no-method'); // an older page has none
+        },
+        { open, to: `user_${room}` }
+      );
+    },
+    /** the agent's free_state RPC after a keyword commit ("… over"): today it shuts the phone's mic */
+    freeState: (state: string) =>
+      page.evaluate(
+        ({ state, to }) =>
+          (window as unknown as { __room: import('livekit-client').Room }).__room.localParticipant
+            .performRpc({ destinationIdentity: to, method: 'free_state', payload: JSON.stringify({ state }) })
+            .catch(() => 'err'),
+        { state, to: `user_${room}` }
+      ),
+    /** every mute/unmute of the owner's microphone the room saw, and whether it is muted now */
+    micEvents: () => page.evaluate(() => (window as unknown as { __micEvents: { muted: boolean; at: number }[] }).__micEvents),
+    micMuted: () => page.evaluate(() => (window as unknown as { __micMuted: () => boolean | null }).__micMuted()),
+    commits: () => page.evaluate(() => (window as unknown as { __commits: number }).__commits),
     /** what the voice agent does when it hears a deck command ("stop", "catch up" …): the phone's
      *  voice_command RPC */
     command: (cmd: string) =>

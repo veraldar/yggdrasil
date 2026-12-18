@@ -29,8 +29,9 @@
  *     401 {why, reauth: refresh|login}; a page without a token → 302 /login (the trunk serves it).
  *     What moved to the trunk (/pair, /devices, /join, /api/pair/*, /api/roots/join*) answers 404.
  */
-import type { NextRequest } from 'next/server';
+import { type NextRequest, NextResponse } from 'next/server';
 import { deviceGate, pageGate } from '@/lib/gate';
+import { rootIdOfName } from '@/lib/roots';
 
 export const config = {
   matcher: [
@@ -50,7 +51,31 @@ export async function middleware(req: NextRequest) {
     ? await deviceGate(req)
     : await pageGate(req);
   if (req.body && goesOn(res)) await bodyIn(req);
-  return res;
+  return res.headers.has('x-middleware-next') ? byRootName(req, res) : res;
+}
+
+/** /roots/<name>/… where the name is a root's display name, not its id (thor-2 is named "thor"):
+ *  the page of that root, the address left as typed (lib/roots.ts rootIdOfName). Pages only. */
+function byRootName(req: NextRequest, res: NextResponse): NextResponse {
+  const m = /^\/roots\/([^/]+)(\/.*)?$/.exec(req.nextUrl.pathname);
+  if (!m) return res;
+  let seg = m[1];
+  try {
+    seg = decodeURIComponent(seg);
+  } catch {
+    return res;
+  }
+  const id = rootIdOfName(seg);
+  if (!id) return res;
+  const url = req.nextUrl.clone();
+  url.pathname = `/roots/${encodeURIComponent(id)}${m[2] || ''}`;
+  const out = NextResponse.rewrite(url);
+  res.headers.forEach((v, k) => {
+    if (k.startsWith('x-middleware-')) return;
+    if (k === 'set-cookie') out.headers.append(k, v);
+    else out.headers.set(k, v);
+  });
+  return out;
 }
 
 /** the request goes on to a route (it is not answered here) */

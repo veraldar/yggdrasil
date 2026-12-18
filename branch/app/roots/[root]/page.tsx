@@ -15,7 +15,8 @@
  *  the app's world unless one was picked for this computer (lib/worlds.ts).
  *  A computer that is off keeps its world, its last known rows (greyed, read-only) and says
  *  when it was last seen in its MAIN bar. Nothing is queued. */
-import { use, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useRootIdentity } from '@/components/root-identity';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTheme } from 'next-themes';
 import { useRouter } from 'next/navigation';
 import { HomeBand, HomeHead } from '@/components/app/home-parts';
@@ -27,7 +28,6 @@ import { engineWord, roleOf, sessionTag } from '@/lib/agents';
 import { countUnseen, forRoot, seenInit } from '@/lib/artifact-read';
 import { CARD_ST, type Card } from '@/lib/card';
 import { lastRead } from '@/lib/read';
-import { rootOfParam } from '@/lib/root-param';
 import { slugify } from '@/lib/slug';
 import { MAIN_SLUG, isMainSlug, isOnboardPrompt } from '@/lib/tree-first';
 import {
@@ -113,8 +113,8 @@ const byOwner = (s: { userAt?: number | null; updated?: number | null }) =>
 const isWorking = (s: RootSess) =>
   !!s.busy || !!s.pending || s.status === 'working' || s.card?.status === 'working';
 
-export default function RootPage({ params }: { params: Promise<{ root: string }> }) {
-  const root = rootOfParam(use(params).root);
+export default function RootPage(_: { params: Promise<{ root: string }> }) {
+  const root = useRootIdentity().id;
   // another computer (the roots sheet, from here) is another page: nothing of this one stays
   return <RootHome key={root} rootId={root} />;
 }
@@ -150,7 +150,9 @@ function RootHome({ rootId }: { rootId: string }) {
   const homeName = tree?.home?.name || cachedHome;
   const isHome = !!homeName && homeName === rootId;
   /** what the owner reads: the root's name (a v1 id is rt_…); the id stays in routes and data */
-  const label = (!isHome && tree?.roots.find((x) => x.id === rootId)?.name) || rootId;
+  const ident = useRootIdentity();
+  const label = (!isHome && tree?.roots.find((x) => x.id === rootId)?.name) || ident.label;
+  const hs = encodeURIComponent(ident.slug);
 
   // this computer's own world: only one picked for it (paint cache first — the server's word at
   // load, seeded by app/roots/[root]/layout.tsx — server always wins); null = none picked → the
@@ -474,7 +476,7 @@ function RootHome({ rootId }: { rootId: string }) {
       if (!id) return;
       const p = await adoptIfNeeded(id, m?.proxy || treeEntry?.main_proxy, m?.title);
       if (!p) return setErr('failed');
-      const t = p.title && !isMainSlug(slugify(p.title)) ? p.title : `[MAIN] ${rootId}`;
+      const t = p.title && !isMainSlug(slugify(p.title)) ? p.title : `[MAIN] ${label}`;
       openSessionUrl(p.proxy, t);
     });
   };
@@ -660,8 +662,8 @@ function RootHome({ rootId }: { rootId: string }) {
             its settings, the artifacts key opens its own files, the roots key every computer */}
         <HomeHead
           title={label}
-          settingsHref={`/roots/${enc}/settings`}
-          artifactsHref={`/roots/${enc}/artifacts`}
+          settingsHref={`/roots/${hs}/settings`}
+          artifactsHref={`/roots/${hs}/artifacts`}
           unseen={unseenArts}
           joins={tree?.joins?.length ?? 0}
           behind={tree?.roots.filter((r) => r.behind).length ?? 0}

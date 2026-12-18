@@ -25,7 +25,7 @@
 //!                          agents build + plan)
 //!   YGG_PROJECT_DIR        slice 6a: where tools run / relative paths resolve (default: cwd)
 //!   YGG_MAIN_BASH_TIMEOUT_MS / YGG_MAIN_MAX_STEPS  caps for sessions titled [MAIN] (default 15000 ms / 6 steps)
-//!   YGG_MAX_STEPS          upstream calls per run before the loop gives up (default: 100)
+//!   YGG_MAX_STEPS          upstream calls per run before the loop gives up (default: 100; 0 = no cap)
 //!   YGG_BASH_TIMEOUT_MS    default bash tool timeout (default: 120000)
 //!   YGG_TOOLS              `0` = don't declare tools (plain relay, for tool-less upstreams)
 //!   YGG_ROLLUP_TOKENS      slice 6b: estimated-token limit for the upstream history (default 200000,
@@ -83,7 +83,23 @@ mod door;
 mod ext;
 mod files;
 mod gate;
+mod go_guard;
 mod harness;
+mod holds;
+#[cfg(test)]
+#[path = "hold_stops_turn_tests.rs"]
+mod hold_stops_turn_tests;
+mod ledger;
+#[cfg(test)]
+#[path = "ledger_tests.rs"]
+mod ledger_tests;
+#[cfg(test)]
+#[path = "stale_state_clock_tests.rs"]
+mod stale_state_clock_tests;
+#[cfg(test)]
+#[path = "door_gate_tests.rs"]
+mod door_gate_tests;
+mod loopguard;
 mod peers;
 mod profiles;
 // the provider layer's whole API (provider.rs): its stream-error classification and opencode
@@ -94,6 +110,7 @@ mod relay;
 mod rollup;
 mod roots;
 mod secrets;
+mod settings_v2;
 mod switch;
 mod tools;
 mod transcript_pull;
@@ -102,7 +119,7 @@ mod usage;
 
 // ── TIME-AWARENESS (owner ADD to the 200k context-cap slice, 11-05) ─────────
 // Every turn carries a compact clock header to the upstream model: current
-// UTC time, the gap since the session's last USER turn, and (gap > 4h) a
+// time in the host's zone with its name (UTC after it), the gap since the session's last USER turn, and (gap > 4h) a
 // capped ≤3-line meanwhile summary of what landed since (lane-watcher lines
 // from /tmp/sub-status.tsv + artifact mtimes). Adaptation rules ride INSIDE
 // the header, stated once: <1h continuous flow · 1–24h brief re-anchor if
@@ -131,6 +148,52 @@ fn utc_from_unix(secs: i64) -> Utc {
 fn utc_stamp(unix: i64) -> String {
     let t = utc_from_unix(unix);
     format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", t.year, t.month, t.day, t.hour, t.min, t.sec)
+}
+
+/// The host's local zone at `unix`: (seconds east of UTC, its abbreviation — "CET", "CEST"; empty when
+/// the host names none). The brain's own clock for the owner's zone (the one the phone's owner lives in).
+fn local_zone(unix: i64) -> (i64, String) {
+    let t = unix as libc::time_t;
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    unsafe extern "C" {
+        fn tzset();
+    }
+    unsafe {
+        tzset();
+        if libc::localtime_r(&t, &mut tm).is_null() {
+            return (0, "UTC".into());
+        }
+        let zone = if tm.tm_zone.is_null() { String::new() } else { std::ffi::CStr::from_ptr(tm.tm_zone).to_string_lossy().into_owned() };
+        (tm.tm_gmtoff as i64, zone)
+    }
+}
+
+/// "2026-12-15 20:34 CET (19:34Z)": the instant in the zone given (offset seconds east + its name),
+/// then in UTC for whoever reads a meter. A zone with no name reads as "+01:00". In UTC itself the
+/// bracket is left out (it would say the same twice). 12-16: the clock gave `…Z` alone while the owner,
+/// the timers and the engine resets spoke CET, and a CET deadline went out labelled "UTC".
+fn clock_stamp_in(unix: i64, offset_secs: i64, zone: &str) -> String {
+    let t = utc_from_unix(unix + offset_secs);
+    let name = if !zone.is_empty() {
+        zone.to_string()
+    } else if offset_secs == 0 {
+        "UTC".to_string()
+    } else {
+        format!("{}{:02}:{:02}", if offset_secs < 0 { '-' } else { '+' }, offset_secs.abs() / 3600, offset_secs.abs() % 3600 / 60)
+    };
+    let local = format!("{:04}-{:02}-{:02} {:02}:{:02} {name}", t.year, t.month, t.day, t.hour, t.min);
+    if offset_secs == 0 {
+        local
+    } else {
+        format!("{local} ({}Z)", &utc_stamp(unix)[11..16])
+    }
+}
+
+/// The clock line's time, in the host's zone for that instant (pure of stored data: the same unix
+/// time prints the same bytes, so the provider's cached prefix holds).
+fn clock_stamp(unix: i64) -> String {
+    let (off, zone) = local_zone(unix);
+    clock_stamp_in(unix, off, &zone)
 }
 
 /// ≤3 newest `done`-ish lane lines from the coordinator's sub-status TSV,
@@ -259,7 +322,7 @@ fn meanwhile_for(prev_ms: Option<i64>) -> Vec<String> {
 /// data, once per turn. Pure: the meanwhile lines are INPUT (frozen on the
 /// stored message at creation), never read from live state here.
 fn clock_header(now_unix: i64, last_user_unix: Option<i64>, meanwhile: &[String]) -> String {
-    let mut hdr = format!("[clock {}]", utc_stamp(now_unix));
+    let mut hdr = format!("[clock {}]", clock_stamp(now_unix));
     if let Some(last) = last_user_unix {
         let gap = (now_unix - last).max(0);
         hdr.push_str(&format!(" [gap since last user turn {}]", fmt_gap(gap)));
@@ -589,7 +652,7 @@ pub(crate) fn engine_of(st: &AppState, info: &Value) -> Option<harness::Kind> {
 /// `None` in tests and when it could not load (the env upstream alone serves then).
 static PROVIDERS: std::sync::OnceLock<Option<provider::Providers>> = std::sync::OnceLock::new();
 
-fn providers() -> Option<&'static provider::Providers> {
+pub(crate) fn providers() -> Option<&'static provider::Providers> {
     PROVIDERS.get().and_then(Option::as_ref)
 }
 
@@ -1440,6 +1503,14 @@ pub(crate) fn start_exhausted(st: &AppState, role: &str) -> Option<String> {
     // eval 12-13 (root "net"): a role whose resolved engine this root cannot start (its program is
     // not installed here) has no lane to run in — refuse the dispatch with the reason, no session
     // that dies at its first turn. The home root is unchanged: its engines are installed.
+    // settings v2: the owner of this root switched the role's harness off ("may use")
+    if let Some(no) = may_not_use(st, &prof.name, None) {
+        return Some(format!(
+            "NOT STARTED, no session was made: the {} role cannot start here — {no}. \
+             Tell the user this work waits for another harness for that role; only the owner can give it one (roles in the app). Do not start it again before then.",
+            prof.name,
+        ));
+    }
     let (engine, model) = start_pick(st, &prof.name, Some(&prof), None, None, false, false);
     let home = Target { engine, model, variant: None };
     if let Some(k) = engine.filter(|k| !engine_installed(k.name())) {
@@ -1505,7 +1576,9 @@ async fn create_session(State(st): State<AppState>, body: Option<Json<Value>>) -
         (engine, model, agent_asked) = (None, None, agent_asked.map(profiles::Profiles::resolve));
     }
     // the phone starts a session on another root (the roots sheet): made there, a proxy here
-    if let Some(root) = body["root"].as_str().filter(|r| !r.is_empty() && *r != st.config.peers.me) {
+    // the root by its id or by the name the owner knows it by
+    let root_asked = body["root"].as_str().filter(|r| !r.is_empty()).map(|r| st.config.peers.canon(r));
+    if let Some(root) = root_asked.as_deref().filter(|r| *r != st.config.peers.me) {
         if body["report_to"].is_object() {
             return bad_request("a session another root asks for runs here (no root)");
         }
@@ -1525,6 +1598,17 @@ async fn create_session(State(st): State<AppState>, body: Option<Json<Value>>) -
     }
     if let Some(e) = start_glm_refusal(&st, title, agent_asked, engine, model) {
         return bad_request(&e);
+    }
+    // settings v2 "may use": nothing starts on a harness this root's owner switched off — the owner's
+    // own start included (the pickers do not offer it; a role left on it says why here)
+    if !is_main_title(title) {
+        let role = match agent_asked.map(profiles::Profiles::resolve) {
+            Some(r) => r.to_string(),
+            None => st.config.profiles.read().unwrap().default_agent.clone(),
+        };
+        if let Some(why) = may_not_use(&st, &role, engine.or(agent_asked.and_then(profiles::legacy_engine))) {
+            return (StatusCode::CONFLICT, Json(json!({ "error": why }))).into_response();
+        }
     }
     // RI: a session or another root asking for work whose role cannot run anywhere now gets a
     // clear no, not a session paused for days (the owner's own start from the app is theirs)
@@ -1791,7 +1875,11 @@ async fn get_tree(State(st): State<AppState>) -> Json<Value> {
 
 /// `GET /root` — what this root is (peers.rs).
 async fn get_root(State(st): State<AppState>) -> Json<Value> {
-    Json(peers::describe(&st))
+    let mut d = peers::describe(&st);
+    // eval 12-18: owner-marked posts that arrived with no door header since this process started
+    // (a stale app in front of this brain); the deploy health check fails on a non-zero value
+    d["door"] = json!({ "owner_claims_without_header": door::claims_without_door() });
+    Json(d)
 }
 
 /// `POST /tree/report` — a peer root reports a turn of a session this root asked it to run.
@@ -1828,7 +1916,34 @@ pub(crate) const USER_MESSAGE_LINE: &str = "[the user's message]";
 
 /// A woken manager's "nothing worth saying" reply.
 fn is_quiet(text: &str) -> bool {
-    text.trim().trim_matches(|c: char| c == '.' || c == '*').eq_ignore_ascii_case("(quiet)")
+    let t = text.trim().trim_matches(|c: char| c == '.' || c == '*');
+    if t.eq_ignore_ascii_case("(quiet)") {
+        return true;
+    }
+    // eval 12-18 B6: a mistyped marker ("(qiuet)", #7692) is the marker: one parenthesised word
+    // within one edit or transposition of "quiet". The app's `isQuietReply` is the same rule.
+    t.strip_prefix('(').and_then(|r| r.strip_suffix(')')).is_some_and(|w| near_quiet(&w.to_lowercase()))
+}
+
+/// Is `w` one insertion, deletion, substitution or adjacent swap away from "quiet"?
+fn near_quiet(w: &str) -> bool {
+    let (a, b): (Vec<char>, Vec<char>) = (w.chars().collect(), "quiet".chars().collect());
+    if a.len().abs_diff(b.len()) > 1 || a.iter().any(|c| !c.is_ascii_alphabetic()) {
+        return false;
+    }
+    if a == b {
+        return true;
+    }
+    if a.len() == b.len() {
+        let diff: Vec<usize> = (0..a.len()).filter(|&i| a[i] != b[i]).collect();
+        return diff.len() == 1 || (diff.len() == 2 && diff[1] == diff[0] + 1 && a[diff[0]] == b[diff[1]] && a[diff[1]] == b[diff[0]]);
+    }
+    let (long, short) = if a.len() > b.len() { (&a, &b) } else { (&b, &a) };
+    (0..long.len()).any(|i| {
+        let mut l = long.clone();
+        l.remove(i);
+        l == *short
+    })
 }
 
 /// A finished reply that is only "(quiet)" stays out of the owner's transcript (`meta.internal`),
@@ -1889,6 +2004,25 @@ fn last_user_has(convo: &[Value], needle: &str) -> bool {
         Value::String(s) => s.contains(needle),
         parts => parts.as_array().into_iter().flatten().any(|p| p["text"].as_str().is_some_and(|t| t.contains(needle))),
     })
+}
+
+/// The retry line for a "(quiet)" answer to a message written to the coordinator directly.
+const DIRECT_QUIET_RETRY: &str = "(quiet) is not an option here: this message was written to you directly, not an [inbox] report, and someone is waiting for the answer. Answer it now, in one to four sentences (if you have nothing to report, say so plainly).";
+
+/// Is the turn being answered a direct message — not an auto wake (`meta.auto`), not internal
+/// (`meta.internal`: test traffic, a probe), and not another session's or root's report
+/// (`meta.from` naming a session or a root)? The owner's own send has no `from`; a bare post on
+/// this box is stored with `from` = "a local script" (an empty session id) and counts as direct.
+fn is_direct_turn(messages: &[Value]) -> bool {
+    let Some(m) = messages.iter().rev().find(|m| m["info"]["role"] == "user" && !is_compaction(m)) else { return false };
+    let meta = &m["info"]["meta"];
+    if meta["auto"] == true || meta["internal"] == true || meta["async"].is_object() {
+        return false;
+    }
+    match &meta["from"] {
+        Value::Null => true,
+        f => f["root"].is_null() && f["session"].as_str() == Some(""),
+    }
 }
 
 /// The agent's system block as a model of `tier` reads it (`None` = nothing to say).
@@ -2671,7 +2805,7 @@ async fn patch_session(State(st): State<AppState>, Path(id): Path<String>, Json(
         if let Some(t) = body["title"].as_str() {
             s.info["title"] = json!(t);
         }
-        // the step cap of this session's turns: a number, or null / 0 = no cap
+        // the step cap of this session's turns: a number, or null / 0 = the default (YGG_MAX_STEPS, 100)
         if let Some(v) = body.get("steps") {
             match v.as_u64().filter(|n| *n > 0) {
                 Some(n) => s.info["steps"] = json!(n.min(100_000)),
@@ -2803,6 +2937,27 @@ fn abort_grace() -> std::time::Duration {
     std::time::Duration::from_millis(ms)
 }
 
+/// Ends the turn running in `id` (no archive, the queue stays): the cancel is notified, and a turn stuck
+/// outside its cancel point is cut after the grace. Returns whether a turn was running. The one abort
+/// path: the HTTP route and `session_hold` (tree.rs) both use it.
+pub(crate) fn abort_running(st: &AppState, id: &str) -> bool {
+    let Some(n) = st.running.lock().unwrap().get(id).cloned() else { return false };
+    n.notify_one();
+    // a turn stuck outside its cancel point never answers the notify: after the grace the
+    // task itself is cut and the crash cleanup ends the run
+    let (st2, id2) = (st.clone(), id.to_string());
+    tokio::spawn(async move {
+        tokio::time::sleep(abort_grace()).await;
+        let task = st2.turn_tasks.lock().unwrap_or_else(|e| e.into_inner()).get(&id2).cloned();
+        if let Some((c, h)) = task.filter(|(c, _)| Arc::ptr_eq(c, &n)) {
+            let _ = c;
+            eprintln!("ABORT: session {id2} did not stop within the grace — cutting its turn task");
+            h.abort();
+        }
+    });
+    true
+}
+
 /// `POST /session/:id/abort` — like opencode: returns `true` if a reply was in flight. A proxy's
 /// turn followed here is stopped there through its handle (relay.rs); otherwise the other root
 /// is asked directly.
@@ -2810,25 +2965,9 @@ async fn abort_session(State(st): State<AppState>, Path(id): Path<String>) -> Re
     if !st.sessions.lock().unwrap().contains_key(&id) {
         return not_found(&id);
     }
-    let handle = st.running.lock().unwrap().get(&id).cloned();
-    match handle {
-        Some(n) => {
-            n.notify_one();
-            // a turn stuck outside its cancel point never answers the notify: after the grace the
-            // task itself is cut and the crash cleanup ends the run
-            let (st2, id2) = (st.clone(), id.clone());
-            tokio::spawn(async move {
-                tokio::time::sleep(abort_grace()).await;
-                let task = st2.turn_tasks.lock().unwrap_or_else(|e| e.into_inner()).get(&id2).cloned();
-                if let Some((c, h)) = task.filter(|(c, _)| Arc::ptr_eq(c, &n)) {
-                    let _ = c;
-                    eprintln!("ABORT: session {id2} did not stop within the grace — cutting its turn task");
-                    h.abort();
-                }
-            });
-            Json(true).into_response()
-        }
-        None => match peers::remote_of(&st, &id) {
+    match abort_running(&st, &id) {
+        true => Json(true).into_response(),
+        false => match peers::remote_of(&st, &id) {
             Some((root, rid)) => match relay::abort_remote(&st, &root, &rid).await {
                 Ok(b) => Json(b).into_response(),
                 Err(e) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": e }))).into_response(),
@@ -3129,7 +3268,27 @@ fn engine_label(name: &str) -> &'static str {
 /// Can this host run `engine`: the root always (it is this brain), a harness when its program is
 /// installed here. 12-08, the owner's screenshot: loki (a Pi with none of the four programs) offered
 /// Claude Code and Antigravity in its "runs on" — an engine this root cannot start is not offered.
-fn engine_installed(engine: &str) -> bool {
+/// Settings v2 "may use": this root's owner switched `engine` off (never the root engine). A
+/// harness that is off counts as not runnable here: no session starts on it, no turn moves to it,
+/// the pickers do not offer it (the settings pages still list it, `GET /harness`).
+pub(crate) fn engine_off(st: &AppState, engine: &str) -> bool {
+    st.config.profiles.read().unwrap().engine_off(engine)
+}
+
+/// The refusal for a session of `role` that would start on a harness this root may not use
+/// (`engine`: the one asked for, else the role's own). `None`: it may start (or runs on the root).
+pub(crate) fn may_not_use(st: &AppState, role: &str, engine: Option<&str>) -> Option<String> {
+    let prof = agent(st, role)?;
+    if prof.name == "coordinator" {
+        return None;
+    }
+    let asked = engine.filter(|e| profiles::engine_name(e).is_some());
+    let (kind, _) = start_pick(st, &prof.name, Some(&prof), asked, None, asked.is_some(), false);
+    let k = kind.filter(|k| engine_off(st, k.name()))?;
+    Some(format!("{} may not use {} (its settings)", st.config.peers.me, engine_label(k.name())))
+}
+
+pub(crate) fn engine_installed(engine: &str) -> bool {
     match engine {
         "root" => true,
         "antigravity" => on_path("agy"),
@@ -3139,7 +3298,7 @@ fn engine_installed(engine: &str) -> bool {
 
 /// The engines this root offers, in the pickers' order: the root, then each harness installed here.
 pub(crate) fn engines_json(st: &AppState) -> Value {
-    Value::Array(profiles::ENGINES.iter().filter(|(n, _, _)| engine_installed(n)).map(|(n, _, _)| engine_row(st, n)).collect())
+    Value::Array(profiles::ENGINES.iter().filter(|(n, _, _)| engine_installed(n) && !engine_off(st, n)).map(|(n, _, _)| engine_row(st, n)).collect())
 }
 
 /// `GET /engine` — the engines a session can run on, each with its default model and its choices
@@ -3148,7 +3307,7 @@ async fn list_engines(State(st): State<AppState>) -> Json<Value> {
     Json(engines_json(&st))
 }
 
-fn engine_row(st: &AppState, name: &str) -> Value {
+pub(crate) fn engine_row(st: &AppState, name: &str) -> Value {
     let (_, label, more) = profiles::ENGINES.iter().find(|(n, _, _)| *n == name).copied().unwrap_or((name, name, true));
     let set = st.config.profiles.read().unwrap().engine_model(name);
     let model = if name == "root" { Some(set.filter(|m| root_serves(st, m)).unwrap_or_else(|| st.config.model.clone())) } else { set };
@@ -3238,7 +3397,7 @@ async fn put_shared(State(st): State<AppState>, Json(body): Json<Value>) -> Resp
 }
 
 /// `GET /agent/:name` — everything the agent editor shows (+ what it may change).
-async fn get_agent(State(st): State<AppState>, Path(name): Path<String>) -> Response {
+pub(crate) async fn get_agent(State(st): State<AppState>, Path(name): Path<String>) -> Response {
     let detail = st.config.profiles.read().unwrap().detail(&name);
     match detail {
         Some(mut d) => {
@@ -3437,6 +3596,7 @@ fn spawn_harness_models(app: &AppState) {
                     eprintln!("harness models: antigravity offers {}", list.len());
                 }
                 had_list |= out.is_some();
+                settings_v2::agy_listed(out.is_some(), had_list);
                 st.harness_models.lock().unwrap().insert("antigravity".into(), list);
                 st.harness_labels.lock().unwrap().insert("antigravity".into(), labels);
             }
@@ -3606,6 +3766,11 @@ async fn post_message(
     }
     // the owner's own message (or the door's, posted here): a person looked in (tree wake budget)
     let marked = owner_marked(body.meta.as_ref(), body.modality.as_deref(), &headers);
+    // eval 12-18 (friction 7089): the owner's key with no door header is a stale or misconfigured door,
+    // not a script — logged loudly and counted (`GET /root` → door; `hub-units.sh health` fails on it)
+    if !marked && !peers::from_peer(&headers) && door::owner_claim_without_door(body.meta.as_ref(), body.modality.as_deref(), &headers, test_turn) {
+        door::note_claim_without_door(&id, body.meta.as_ref(), body.modality.as_deref());
+    }
     // a session on another root speaking (peers::send): its sender rides `meta.from`
     let mut from = body.meta.as_ref().and_then(|m| sender_of(&m["from"]));
     // …and one that posts straight through the root link with no sender is still not the owner
@@ -3618,6 +3783,20 @@ async fn post_message(
     // claims: without the door's secret it is a local script, and says so. Test traffic and
     // automation keep their own markers (they are `internal` / `auto`, never the owner's chat).
     let machine = !marked && !auto_turn && !internal && !peers::from_peer(&headers);
+    // eval 12-18 (friction 6873/7061): a bare post to MAIN from a session's shell — no sender, no
+    // owner mark, no `x-ygg-test` — is a probe, not a person: it must not become a visible turn in the
+    // owner's chat or sit in MAIN's context as a priming "a local script" line. It is stored as test
+    // traffic (`meta.test` + `meta.internal`, like `x-ygg-test`); it still runs, and a caller waiting
+    // for the answer still gets it. A post that names a sender (`meta.from`), the app's door, an
+    // auto turn or another root is untouched.
+    let probe = machine && door && from.is_none() && !door::owner_claim_without_door(body.meta.as_ref(), body.modality.as_deref(), &headers, test_turn);
+    if probe {
+        for p in parts.iter_mut() {
+            p["test"] = json!(true);
+        }
+        eprintln!("probe turn: a bare local post to {id} (the coordinator) with no sender and no x-ygg-test — stored as test traffic, hidden from the owner's transcript. Live checks go to a twin or carry x-ygg-test.");
+    }
+    let internal = internal || probe;
     if from.is_none() && machine {
         from = Some(bare_local_sender());
     }
@@ -3848,7 +4027,8 @@ fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
     // message at creation (rendered as `[inbox since your last turn]` — cache law)
     // (a message another root's session sent is not the owner's turn: the inbox waits for theirs)
     if prof.name == "coordinator" && !auto_turn && !internal && !from_peer && !from_script {
-        let lines = tree::owner_inbox_lines(st, id);
+        let (lines, taken) = tree::owner_inbox_take(st, id);
+        ledger::carried(st, id, &taken, user_msg["info"]["id"].as_str().unwrap_or_default());
         if !lines.is_empty() {
             user_msg["info"]["meta"]["inbox_lines"] = json!(lines);
             // the owner's words come last under their own line (eval 12-09 SE): reports that landed
@@ -3922,6 +4102,15 @@ fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
         if matches!(&result, Err(e) if e == tree::DROPPED) {
             drop_queued_turn(&st, &id, &turn_id);
             return; // closed on purpose: nobody is told about a turn that never ran
+        }
+        // a wake that met an engine error says nothing: its reports go back for another wake
+        // (12-17: the trunk-down alert was marked delivered and lost)
+        tree::retry_failed_wake(&st, &id, &turn_id, &result);
+        // eval 12-17: a trunk alert this turn carried is answered when the reply is not (quiet)
+        if let Ok(m) = &result {
+            if prof_is_door(&st, &id) {
+                ledger::turn_ended(&st, &id, &turn_id, &message_text(m));
+            }
         }
         // root-coord: a session under a manager reports into its inbox (digest + card + wake);
         // a plain async origin outside the tree keeps the 11-12 completion turn
@@ -4855,6 +5044,8 @@ fn effective_chain(st: &AppState, prof: &profiles::Profile, from: &Target) -> Ve
             }
         }
     }
+    // settings v2 "may use": a harness this root may not use is never a place to move a turn to
+    chain.retain(|t| t.engine.is_none_or(|k| !engine_off(st, k.name())));
     chain
 }
 
@@ -4933,6 +5124,13 @@ fn root_reset_offset(st: &AppState) -> i32 {
 /// window, windows, source, out?, error?}` per engine — `claude`, `antigravity`, `opencode`,
 /// `codex`, `root` (the env upstream) and `root:<provider>` for each provider of providers.json.
 /// What is older than the cache's 5 minutes is read now (read-only calls).
+/// `GET /holds[?session=<id>]` — the holds on record; with a session, whether one covers it
+/// (`held`, `message`). The deploy path asks it (scripts/hub-units.sh, holds.rs).
+async fn get_holds(State(st): State<AppState>, axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>) -> Json<Value> {
+    let sessions = st.sessions.lock().unwrap();
+    Json(holds::describe(&st.data_dir, &sessions, q.get("session").map(String::as_str)))
+}
+
 async fn get_usage(State(st): State<AppState>) -> Json<Value> {
     let mut keys: Vec<String> = ["claude", "antigravity", "opencode", "codex", "root"].iter().map(|k| k.to_string()).collect();
     if let Some(ps) = providers() {
@@ -4958,7 +5156,7 @@ async fn get_usage(State(st): State<AppState>) -> Json<Value> {
 /// chip; a root that only reaches outbound 443 sees its LAN providers unreachable, still listed),
 /// metered (`false` = no quota: local engines, this machine, its network); + the file's path, the
 /// default, the fallback list and a load error.
-async fn get_provider(State(st): State<AppState>) -> Response {
+pub(crate) async fn get_provider(State(st): State<AppState>) -> Response {
     let Some(ps) = providers() else {
         return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({ "error": "no provider registry on this root" }))).into_response();
     };
@@ -5012,7 +5210,7 @@ async fn get_provider(State(st): State<AppState>) -> Response {
 /// `PUT /provider` `{name, type, baseURL, apiKey, models: "auto" | [ids], label?, remove?}` —
 /// add or edit one provider in this root's providers.json (provider.rs `edit_file`: validated
 /// before it is written, 0600, the key never answered back); answers GET /provider.
-async fn put_provider(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
+pub(crate) async fn put_provider(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
     let Some(ps) = providers() else {
         return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({ "error": "no provider registry on this root" }))).into_response();
     };
@@ -5035,7 +5233,7 @@ async fn put_provider(State(st): State<AppState>, Json(body): Json<Value>) -> Re
 }
 
 /// `DELETE /provider/:name` — drops a provider from this root's providers.json.
-async fn delete_provider(State(st): State<AppState>, Path(name): Path<String>) -> Response {
+pub(crate) async fn delete_provider(State(st): State<AppState>, Path(name): Path<String>) -> Response {
     put_provider(State(st), Json(json!({ "name": name, "remove": true }))).await
 }
 
@@ -5889,7 +6087,7 @@ async fn run_turn_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_
                         }
                         Err(e) => e,
                     };
-                    let quota = harness::is_quota_error(&e);
+                    let quota = !loopguard::is_guard_stop(&e) && harness::is_quota_error(&e);
                     if quota {
                         // the reset the engine itself names: z.ai ("reset at 2026-11-24 23:44:03",
                         // Beijing time), Antigravity ("Resets in 112h13m39s"), Claude Code
@@ -6289,7 +6487,7 @@ async fn harness_loop(
             }
         }
     };
-    let fut = harness::run(kind, model.as_deref(), resume.as_deref(), &cwd, &prompt, system.as_deref(), attach, wrap_up, move |ev| {
+    let fut = harness::run(kind, model.as_deref(), resume.as_deref(), &cwd, &prompt, system.as_deref(), attach, id, wrap_up, move |ev| {
         let _ = etx.send(ev.clone());
     });
     tokio::pin!(fut);
@@ -6402,6 +6600,8 @@ async fn agent_loop(
     let mut owed = OwedStarts::default();
     let mut line_rule = LineRule::default();
     let mut step = 0usize;
+    let mut repeats = loopguard::RepeatGuard::default();
+    let mut ctx_retried = false;
     loop {
         if max.is_some_and(|m| step >= m) {
             break;
@@ -6412,8 +6612,28 @@ async fn agent_loop(
             if n > 0 {
                 eprintln!("roll-up: pruned {n} old tool output(s) in session {id}");
             }
+            // F2: still over what the model's window can take (bytes/4 undercounts qwen by ~30%,
+            // so the guard reads the estimate x1.4 against twice the roll-up limit): fold the run
+            // so far into a summary before the call, not after the 400
+            if rollup::est_tokens(&convo) * 14 / 10 > st.config.rollup_tokens * 2 {
+                roll_convo(st, id, &mut convo).await;
+            }
         }
-        let calls = relay(st, id, &convo, tx, run).await?;
+        let calls = match relay(st, id, &convo, tx, run).await {
+            Ok(c) => c,
+            // F2: the upstream refused the size: roll up (or cut hard) and try again ONCE
+            Err(e) if !ctx_retried && loopguard::is_context_error(&e) => {
+                ctx_retried = true;
+                eprintln!("CTX-OVER session={id} upstream refused the context size ({}) — rolling up and retrying once", head_bytes(&e, 160));
+                if !roll_convo(st, id, &mut convo).await {
+                    let hard = (rollup::est_tokens(&convo) / 4).max(1);
+                    rollup::prune(&mut convo, hard);
+                }
+                step -= 1;
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
         // root-coord: a step that came back with nothing (GLM can spend the whole token cap
         // thinking: sim research-build 11-12, 273 s, 60k reasoning chars, no text, no tools)
         // is retried ONCE with thinking off and a one-line nudge to act
@@ -6426,12 +6646,23 @@ async fn agent_loop(
         // root-coord: a door answering an outcome wake with (quiet) is retried ONCE — the user is
         // waiting for that result (11-13: a MAIN whose history held a run of quiet replies kept
         // drifting into it even when the wake no longer offered it)
-        if calls.is_empty() && !quiet_nudged && is_quiet(&run.text) && (last_user_has(&convo, tree::OUTCOME_ASK) || last_user_has(&convo, tree::LINK_ASK)) {
+        if calls.is_empty() && !quiet_nudged && is_quiet(&run.text) && (last_user_has(&convo, tree::OUTCOME_ASK) || last_user_has(&convo, tree::LINK_ASK) || last_user_has(&convo, ledger::ROUTE_ASK)) {
             quiet_nudged = true;
             eprintln!("TREE quiet-on-outcome session={id} — retrying once");
             run.text.clear();
             convo.push(json!({ "role": "assistant", "content": "(quiet)" }));
             convo.push(json!({ "role": "user", "content": "(quiet) is not an option here: the report above is a result the user is waiting for. Tell them now — the result and its evidence, in one to four sentences." }));
+            continue;
+        }
+        // eval 12-18 (friction 7089): …and so is a direct message. A coordinator turn that is not an
+        // auto wake, not internal and not another session's report (the owner's own message, or a
+        // post labelled "a local script") has a person waiting: "(quiet)" is for [inbox] reports.
+        if calls.is_empty() && door && !quiet_nudged && is_quiet(&run.text) && is_direct_turn(&messages) {
+            quiet_nudged = true;
+            eprintln!("TREE quiet-on-direct session={id} — retrying once");
+            run.text.clear();
+            convo.push(json!({ "role": "assistant", "content": "(quiet)" }));
+            convo.push(json!({ "role": "user", "content": DIRECT_QUIET_RETRY }));
             continue;
         }
         // RP/RW (evals 12-07, 12-08) the claim guard: a coordinator reply that says work was handed
@@ -6458,11 +6689,14 @@ async fn agent_loop(
             run.text = owed.mark(&run.text);
         }
         if calls.is_empty() && door && !is_quiet(&run.text) && !run.text.trim().is_empty() {
-            let claim = if sent_this_turn { None } else { claims::dispatch_claim(&run.text) };
+            let claim = if sent_this_turn { None } else { claims::dispatch_claim_with(&run.text, ledger::has_open_work(st, id)) };
             let missing = files::missing_artifact_links(st, Some(id), &run.text);
             // G2 (eval 12-09 SB): "done / live / works" about a session whose card has not said done
-            let unreported = claims::done_claim(&run.text, &tree::open_sessions(st, id));
-            if claim.is_some() || !missing.is_empty() || unreported.is_some() {
+            let open = tree::open_sessions(st, id);
+            let unreported = claims::done_claim(&run.text, &open);
+            // 12-17 (#7608): "closed" about a session that is open
+            let still_open = claims::closed_claim(&run.text, &open);
+            if claim.is_some() || !missing.is_empty() || unreported.is_some() || still_open.is_some() {
                 if !claim_nudged && !run.voice_note {
                     claim_nudged = true;
                     eprintln!(
@@ -6476,6 +6710,9 @@ async fn agent_loop(
                     if let Some((sent, title, status)) = &unreported {
                         ask = if claim.is_some() || !missing.is_empty() { format!("{ask} {}", claims::done_retry_text(sent, title, status)) } else { claims::done_retry_text(sent, title, status) };
                     }
+                    if let Some((sent, title, status)) = &still_open {
+                        ask = if claim.is_some() || !missing.is_empty() || unreported.is_some() { format!("{ask} {}", claims::closed_retry_text(sent, title, status)) } else { claims::closed_retry_text(sent, title, status) };
+                    }
                     convo.push(json!({ "role": "user", "content": ask }));
                     continue;
                 }
@@ -6485,6 +6722,9 @@ async fn agent_loop(
                 }
                 if let Some((_, title, status)) = &unreported {
                     run.text = claims::mark_unreported(&run.text, title, status);
+                }
+                if let Some((_, title, status)) = &still_open {
+                    run.text = claims::mark_still_open(&run.text, title, status);
                 }
             }
         }
@@ -6525,13 +6765,23 @@ async fn agent_loop(
         let said = prof.name == "coordinator" && !text.trim().is_empty();
         let mut step_calls: Vec<(String, Handoff)> = Vec::new();
         for call in calls {
-            let output = run_tool(st, id, tx, run, &call).await;
+            // F4: the 3rd identical call of a run (a failing one too) is not run again
+            let refusal = repeats.before(&call.name, &call.arguments);
+            let (output, ok) = run_tool_with(st, id, tx, run, &call, refusal.as_deref()).await;
+            if refusal.is_none() {
+                repeats.after(&call.name, &call.arguments, ok);
+            }
             let h = handoff_of(&call.name, &output);
             if call.name == "session_start" {
                 owed.note(&call.arguments, h, &output);
             }
             step_calls.push((call.name.clone(), h));
             convo.push(json!({ "role": "tool", "tool_call_id": call.id, "content": output }));
+        }
+        if let Some(stuck) = repeats.stuck() {
+            eprintln!("LOOP-STUCK session={id} {stuck}");
+            note_stop(st, id, tx, run, &stuck).await;
+            return Err(stuck);
         }
         sent_this_turn |= step_calls.iter().any(|(_, h)| *h == Handoff::Sent);
         // SPEED (voice-fixes 11-14): a provider call costs ~4 s before its first token. On a voice
@@ -6551,12 +6801,23 @@ async fn agent_loop(
             return Ok(());
         }
     }
-    Err(format!("agent loop hit the step cap ({} upstream calls, set in this session's settings) without a final reply", max.unwrap_or(0)))
+    // never silent: a line in the transcript and the error the manager's report carries
+    let text = loopguard::step_cap_text(max.unwrap_or(0));
+    note_stop(st, id, tx, run, &text).await;
+    Err(text)
+}
+
+/// A visible line in the run's message (the transcript) saying why the loop stopped.
+async fn note_stop(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, run: &mut Run, text: &str) {
+    let idx = run.push_part(notice_part(&format!("[{text}]")));
+    let part = run.msg["parts"][idx].clone();
+    replace_message(st, id, &run.msg);
+    emit(st, tx, "message.part.updated", json!({ "sessionID": id, "part": part })).await;
 }
 
 /// How many upstream calls one turn may make: the session's own setting (its settings page), else
-/// an agent's explicit one (the agent editor), else the box's YGG_MAX_STEPS — none by default
-/// (owner 11-19: "by default infinite steps and configurable in session settings").
+/// an agent's explicit one (the agent editor), else the box's YGG_MAX_STEPS (100 by default; 12-17:
+/// a loop with no cap ran 2 h — a session still sets its own number, up to 100,000).
 fn step_cap(st: &AppState, id: &str, prof: &profiles::Profile) -> Option<usize> {
     let own = st.sessions.lock().unwrap().get(id).and_then(|s| s.info["steps"].as_u64()).filter(|n| *n > 0);
     own.map(|n| n as usize).or(prof.steps).or((st.config.max_steps > 0).then_some(st.config.max_steps))
@@ -6564,7 +6825,7 @@ fn step_cap(st: &AppState, id: &str, prof: &profiles::Profile) -> Option<usize> 
 
 /// A tree tool call that handed work off and went through (its output says so first).
 fn is_dispatch(tool: &str, output: &str) -> bool {
-    matches!(tool, "session_start" | "session_send") && (output.starts_with("STARTED") || output.starts_with("SENT"))
+    matches!(tool, "session_start" | "session_send") && (output.starts_with("STARTED") || output.starts_with("SENT") || output.starts_with("QUEUED"))
 }
 
 /// What one tool call did, as the voice rule "the line said before the tool is the reply" reads it.
@@ -6659,28 +6920,88 @@ impl OwedStarts {
     }
 }
 
+/// Is this session the door (the coordinator profile)?
+fn prof_is_door(st: &AppState, id: &str) -> bool {
+    st.sessions.lock().unwrap().get(id).is_some_and(|s| profile_name_of(st, &s.info) == "coordinator")
+}
+
+fn parsed_input_for_ledger(arguments: &str) -> Value {
+    serde_json::from_str(arguments).unwrap_or(Value::Null)
+}
+
 /// The coordinator session is the one titled `[MAIN]` (same rule as watch-landings resolve_main).
 fn is_main_title(title: &str) -> bool {
     title.trim() == "[MAIN]"
+}
+
+/// Digest lines kept by `cap_digest_lines` (it keeps this many to twice this, less one).
+const DIGEST_KEEP: usize = 12;
+
+/// How many of `n` one-line digests `cap_digest_lines` drops (the oldest): none under twice the keep.
+fn digest_drop_count(n: usize) -> usize {
+    if n < 2 * DIGEST_KEEP {
+        return 0;
+    }
+    n - (DIGEST_KEEP + (n - DIGEST_KEEP) % DIGEST_KEEP)
+}
+
+/// The stored messages (indices into `live`) that upstream_history renders as one-line digests —
+/// the ones `cap_digest_lines` drops, oldest first.
+fn digest_messages(live: &[Value]) -> Vec<usize> {
+    (0..live.len())
+        .filter(|&i| {
+            let m = &live[i];
+            m["info"]["role"] == "user"
+                && !is_compaction(m)
+                && m["info"]["meta"]["digest"].as_str().is_some_and(|d| d.starts_with("[earlier turn]") || d.starts_with("[station turn]"))
+                && m["info"]["meta"]["inbox"] != true
+                && !m["info"]["meta"]["retired"].is_string()
+                && !is_test_traffic(m)
+        })
+        .collect()
+}
+
+/// Dropped digest lines that make a session roll up although its tokens are low (12-16: MAIN's
+/// one roll-up was from 12-07 because it only fires at 200k and folding holds MAIN at 15k, so
+/// ~1,500 exchanges, "loki is back" among them, fell out of its context unsummarised).
+const ROLLUP_DROPPED_LINES: u64 = 200;
+
+/// At most one such roll-up per session in this long, win or fail (a failing summary call must
+/// not be re-tried on every reply).
+const DIGEST_ROLLUP_COOLDOWN_MS: u64 = 30 * 60_000;
+
+fn digest_rollup_cooled(id: &str) -> bool {
+    static LAST: std::sync::OnceLock<Mutex<HashMap<String, u64>>> = std::sync::OnceLock::new();
+    let mut last = LAST.get_or_init(Default::default).lock().unwrap();
+    let now = now_ms();
+    if last.get(id).is_some_and(|&t| now.saturating_sub(t) < DIGEST_ROLLUP_COOLDOWN_MS) {
+        return false;
+    }
+    last.insert(id.to_string(), now);
+    true
+}
+
+/// Has `messages` dropped `threshold` or more digest lines since its last compaction? (0 = never.)
+fn digests_dropped_since_rollup(messages: &[Value], threshold: usize) -> bool {
+    let live = &messages[last_compaction(messages)..];
+    threshold > 0 && digest_drop_count(digest_messages(live).len()) >= threshold
 }
 
 /// The door's context keeps between 12 and 23 one-line digests of older exchanges; the cut
 /// moves every 12 turns, so the cached prefix changes once per 12 turns, not every turn.
 /// G1: returns how many one-liner digests it dropped (the context viewer's fold count).
 fn cap_digest_lines(convo: &mut Vec<Value>) -> usize {
-    const KEEP: usize = 12;
     let idx: Vec<usize> = convo
         .iter()
         .enumerate()
         .filter(|(_, m)| m["role"] == "user" && m["content"].as_str().is_some_and(|c| c.starts_with("[earlier turn]") || c.starts_with("[station turn]")))
         .map(|(i, _)| i)
         .collect();
-    if idx.len() < 2 * KEEP {
+    let dropped = digest_drop_count(idx.len());
+    if dropped == 0 {
         return 0;
     }
-    let keep = KEEP + (idx.len() - KEEP) % KEEP;
-    let drop: HashSet<usize> = idx[..idx.len() - keep].iter().copied().collect();
-    let dropped = drop.len();
+    let drop: HashSet<usize> = idx[..dropped].iter().copied().collect();
     let mut i = 0;
     convo.retain(|_| {
         let k = !drop.contains(&i);
@@ -6711,6 +7032,12 @@ fn assemble(st: &AppState, id: &str, messages: &[Value], mode: Mode) -> (Vec<Val
     let mut dropped = context::Dropped::default();
     if prof.fold {
         dropped.fold_lines = cap_digest_lines(&mut convo);
+    }
+    // the stored messages behind the roll-up summary (the viewer said "0, no compaction yet" over the 12-07 one)
+    let compacted = last_compaction(messages);
+    if messages.get(compacted).is_some_and(is_compaction) {
+        dropped.rollup_msgs = compacted;
+        dropped.to = compacted;
     }
     // root-coord: a managing session's newest turn carries the live [tree] view (only the
     // newest — earlier turns keep their bytes, so the cached prefix holds)
@@ -6770,40 +7097,78 @@ fn assemble(st: &AppState, id: &str, messages: &[Value], mode: Mode) -> (Vec<Val
 async fn rollup_after_reply(st: &AppState, id: &str, tx: &mpsc::Sender<Event>) {
     let msgs = st.sessions.lock().unwrap().get(id).map(|s| s.messages.clone());
     if let Some(msgs) = msgs {
-        let _ = rollup_if_needed(st, id, tx, msgs).await;
+        // low on tokens but many digest lines dropped since the last roll-up: roll up anyway, over
+        // the dropped range (a roll-up over the token limit already covers it)
+        let threshold = std::env::var("YGG_ROLLUP_DROPPED").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(ROLLUP_DROPPED_LINES) as usize;
+        let digests = session_profile(st, id).fold
+            && rollup::est_tokens(&upstream_history(&msgs)) <= st.config.rollup_tokens
+            && digests_dropped_since_rollup(&msgs, threshold)
+            && digest_rollup_cooled(id);
+        let _ = rollup_if_needed(st, id, tx, msgs, digests).await;
     }
 }
 
 /// Slice 6b. Over the token limit at run start: summarize everything before the recent
 /// tail with one extra upstream call, store the compaction pair in front of the tail, and
 /// return the shortened upstream history. Any failure keeps the full history (logged).
-async fn rollup_if_needed(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, messages: Vec<Value>) -> Vec<Value> {
+///
+/// `digests`: roll up below the token limit too, over the digest lines `cap_digest_lines` drops —
+/// the cut is the oldest digest line it keeps, so the summary covers exactly what fell out.
+async fn rollup_if_needed(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, messages: Vec<Value>, digests: bool) -> Vec<Value> {
     let convo = upstream_history(&messages);
     let limit = st.config.rollup_tokens;
-    if limit == 0 || rollup::est_tokens(&convo) <= limit {
+    if limit == 0 || (!digests && rollup::est_tokens(&convo) <= limit) {
         return convo;
     }
     // The tail starts at a user message and fits the keep budget (the current prompt always stays).
     let start = last_compaction(&messages);
     let live = &messages[start..];
-    let (mut cut, mut acc) = (None, 0);
-    for i in (0..live.len()).rev() {
-        acc += rollup::est_tokens(&upstream_history(&live[i..=i]));
-        if acc > st.config.rollup_keep_tokens && cut.is_some() {
-            break;
+    let cut = if digests {
+        let at = digest_messages(live);
+        match at.get(digest_drop_count(at.len())) {
+            Some(&c) if digest_drop_count(at.len()) > 0 => c,
+            _ => return convo,
         }
-        if live[i]["info"]["role"] == "user" && !is_compaction(&live[i]) {
-            cut = Some(i);
+    } else {
+        let (mut cut, mut acc) = (None, 0);
+        for i in (0..live.len()).rev() {
+            acc += rollup::est_tokens(&upstream_history(&live[i..=i]));
+            if acc > st.config.rollup_keep_tokens && cut.is_some() {
+                break;
+            }
+            if live[i]["info"]["role"] == "user" && !is_compaction(&live[i]) {
+                cut = Some(i);
+            }
         }
-    }
-    let cut = cut.unwrap_or(0);
+        cut.unwrap_or(0)
+    };
     let covered = upstream_history(&live[..cut]);
     if !live[..cut].iter().any(|m| !is_compaction(m) && m["info"]["summary"] != true) {
         return convo; // nothing new to fold in; in-run pruning is all that's left
     }
+    let (prompt, mut text) = if digests {
+        (format!("{}\n{}", rollup::PROMPT, rollup::DIGEST_NOTE), rollup::transcript(&covered))
+    } else {
+        (rollup::PROMPT.to_string(), rollup::transcript(&covered))
+    };
+    if digests {
+        // a range of days: keep the old summary at the head and the newest lines, cut the middle
+        let max_bytes = st.config.rollup_tokens.max(10_000) * 3;
+        if text.len() > max_bytes {
+            let (head, tail) = (max_bytes / 4, max_bytes - max_bytes / 4);
+            let (mut a, mut b) = (head, text.len() - tail);
+            while !text.is_char_boundary(a) {
+                a -= 1;
+            }
+            while !text.is_char_boundary(b) {
+                b += 1;
+            }
+            text = format!("{}\n[the middle of this range is left out]\n{}", &text[..a], &text[b..]);
+        }
+    }
     let req = json!([
-        { "role": "system", "content": rollup::PROMPT },
-        { "role": "user", "content": rollup::transcript(&covered) },
+        { "role": "system", "content": prompt },
+        { "role": "user", "content": text },
     ]);
     let summary = match summarize(st, &req).await {
         Ok(s) if !s.trim().is_empty() => s,
@@ -6841,6 +7206,65 @@ async fn rollup_if_needed(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, mes
     convo
 }
 
+/// F2 (12-17): folds the run in progress. The stored roll-up cannot fold the exchange being
+/// answered (its tail starts at the last user message), so a run that grows past the window by
+/// itself used to meet the upstream's 400. This summarizes everything between the start of the
+/// history and the newest steps (kept verbatim within the keep budget) and puts the summary under
+/// the turn's own user message. In memory only; the stored messages are untouched. `false` = it
+/// could not (nothing to fold, the summary call failed): the convo is left as it was.
+async fn roll_convo(st: &AppState, id: &str, convo: &mut Vec<Value>) -> bool {
+    let head = convo.iter().take_while(|m| m["role"] == "system").count();
+    let Some(u) = convo.iter().rposition(|m| m["role"] == "user" && m["content"].is_string()) else { return false };
+    let keep = st.config.rollup_keep_tokens.max(1);
+    let (mut cut, mut acc) = (convo.len(), 0usize);
+    for i in (u + 1..convo.len()).rev() {
+        acc += rollup::est_tokens(&convo[i..=i]);
+        if acc > keep {
+            break;
+        }
+        if convo[i]["role"] == "assistant" {
+            cut = i;
+        }
+    }
+    if cut <= u + 1 && u == head {
+        return false; // nothing between the ask and the tail to fold
+    }
+    let mut text = rollup::transcript(&convo[head..cut]);
+    let max_bytes = st.config.rollup_tokens.max(10_000) * 3;
+    if text.len() > max_bytes {
+        let mut from = text.len() - max_bytes;
+        while !text.is_char_boundary(from) {
+            from += 1;
+        }
+        text = format!("[the earlier part of this run is left out]\n{}", &text[from..]);
+    }
+    let req = json!([
+        { "role": "system", "content": rollup::PROMPT },
+        { "role": "user", "content": text },
+    ]);
+    let summary = match summarize(st, &req).await {
+        Ok(s) if !s.trim().is_empty() => s,
+        Ok(_) => {
+            eprintln!("roll-up {id}: empty summary of the run in progress, kept as it was");
+            return false;
+        }
+        Err(e) => {
+            eprintln!("roll-up {id}: {e}; the run in progress kept as it was");
+            return false;
+        }
+    };
+    let before = rollup::est_tokens(convo);
+    let mut ask = convo[u].clone();
+    let said = ask["content"].as_str().unwrap_or_default().to_string();
+    ask["content"] = json!(format!("{said}\n\n[yggdrasil roll-up: your work on this request so far, summarized — continue from here, do not repeat it]\n{summary}"));
+    let tail: Vec<Value> = convo[cut.max(u + 1)..].to_vec();
+    convo.truncate(head);
+    convo.push(ask);
+    convo.extend(tail);
+    eprintln!("roll-up {id}: run in progress folded, ~{before} -> ~{} tokens", rollup::est_tokens(convo));
+    true
+}
+
 /// The roll-up's extra upstream call: no tools, no streaming to the client.
 async fn summarize(st: &AppState, messages: &Value) -> Result<String, String> {
     let cfg = &st.config;
@@ -6875,6 +7299,12 @@ async fn summarize(st: &AppState, messages: &Value) -> Result<String, String> {
 /// stores + emits the finished part, checkpoints the message to disk. Returns what the
 /// model gets back.
 async fn run_tool(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, run: &mut Run, call: &ToolCall) -> String {
+    run_tool_with(st, id, tx, run, call, None).await.0
+}
+
+/// `run_tool`, plus whether the call went through; `refusal` = do not run it: store it as a failed
+/// call that says why (the loop guard's repeat refusal).
+async fn run_tool_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, run: &mut Run, call: &ToolCall, refusal: Option<&str>) -> (String, bool) {
     let args = if call.arguments.trim().is_empty() { "{}" } else { call.arguments.as_str() };
     let parsed = serde_json::from_str::<Value>(args).map_err(|e| format!("invalid JSON arguments: {e}"));
     let input = parsed.as_ref().ok().cloned().unwrap_or_else(|| json!({ "raw": call.arguments }));
@@ -6887,7 +7317,9 @@ async fn run_tool(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, run: &mut R
     replace_message(st, id, &run.msg);
     emit(st, tx, "message.part.updated", json!({ "sessionID": id, "part": part })).await;
 
-    let res = match parsed {
+    let res = if let Some(why) = refusal {
+        tools::ToolResult { ok: false, title: call.name.clone(), output: why.to_string(), metadata: json!({ "repeat_refused": true }) }
+    } else { match parsed {
         Ok(input) => {
             // root-coord: the session's profile decides, at dispatch (opencode ruleset); an
             // extension's tool by its scope (ext.rs)
@@ -6906,16 +7338,19 @@ async fn run_tool(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, run: &mut R
                         let o = tree::run(st, id, &call.name, &input).await;
                         tools::ToolResult { ok: o.ok, title: call.name.clone(), output: o.output, metadata: o.metadata }
                     }
-                    Ok(()) => tools::run(&st.tools, &call.name, &input).await,
+                    Ok(()) => tools::run_in_session(&st.tools, &call.name, &input, Some(id)).await,
                 }
             }
         }
         Err(e) => tools::ToolResult { ok: false, title: call.name.clone(), output: e, metadata: json!({}) },
-    };
+    } };
     // RD: no secret is stored or sent upstream — a bash `cat`, an extension's or a tree tool's
     // answer included (path rules cannot stop those)
     let mut res = res;
     res.output = secrets::scrub(&res.output);
+    if call.name == "librarian_remember" && res.ok && res.output.starts_with("kept under ") && prof_is_door(st, id) {
+        ledger::remembered(st, id, &parsed_input_for_ledger(&call.arguments));
+    }
     if call.name == "todowrite" && res.ok {
         let todos = res.metadata["todos"].as_array().cloned().unwrap_or_default();
         with_session(st, id, |s| s.todo = todos.clone());
@@ -6931,10 +7366,11 @@ async fn run_tool(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, run: &mut R
     state["metadata"] = res.metadata;
     state["time"]["end"] = json!(now_ms());
     let content = tool_content(state);
+    let ok = state["status"] == "completed";
     let part = run.msg["parts"][idx].clone();
     replace_message(st, id, &run.msg);
     emit(st, tx, "message.part.updated", json!({ "sessionID": id, "part": part })).await;
-    content
+    (content, ok)
 }
 
 /// Provider resilience (measured: three 529-overloaded incidents in one night
@@ -7017,7 +7453,7 @@ fn session_upstream(st: &AppState, id: &str) -> (String, String, Option<Value>) 
             list.extend(tree_tools.into_iter().filter(|t| {
                 let name = t["function"]["name"].as_str();
                 // switch_root moves the owner's phone: MAIN's (the coordinator's) alone
-                if name == Some("switch_root") {
+                if name == Some("switch_root") || name == Some("route_skip") {
                     return prof.name == "coordinator";
                 }
                 prof.sessions || matches!(name, Some("sessions_find" | "session_read"))
@@ -7762,8 +8198,9 @@ async fn main() {
         ext: ext::Extensions::load(),
         tiers,
         vision: env_get("YGG_VISION_MODELS").unwrap_or_default().split(',').map(str::trim).filter(|m| !m.is_empty()).map(String::from).collect(),
-        // 0 = no cap (owner 11-19: no step cap by default; a session may set one in its settings)
-        max_steps: env_num("YGG_MAX_STEPS", 0) as usize,
+        // 100 upstream calls per run unless a session or role sets its own (friction 12-17: a root
+        // session with no cap made 2,060 calls in one turn); YGG_MAX_STEPS=0 = no cap
+        max_steps: env_num("YGG_MAX_STEPS", 100) as usize,
         tools_enabled: std::env::var("YGG_TOOLS").map_or(true, |v| v != "0"),
         voice: std::env::var("YGG_VOICE").map_or(false, |v| v == "1"),
         // a safety limit, not a style: the note keeps replies short, the voice commands control
@@ -7955,7 +8392,12 @@ async fn main() {
         .route("/agent", get(list_agents))
         .route("/engine", get(list_engines))
         .route("/engine/{name}", axum::routing::put(put_engine))
+        .route("/harness", get(settings_v2::get_harness))
+        .route("/harness/{name}/may-use", axum::routing::put(settings_v2::put_may_use))
+        .route("/defaults/roles", get(settings_v2::get_defaults))
+        .route("/defaults/role/{name}", axum::routing::put(settings_v2::put_default).delete(settings_v2::delete_default))
         .route("/usage", get(get_usage))
+        .route("/holds", get(get_holds))
         .route("/provider", get(get_provider).put(put_provider))
         .route("/provider/{name}", axum::routing::delete(delete_provider))
         .route("/shared-prompt", get(get_shared).put(put_shared))
@@ -7985,7 +8427,11 @@ async fn main() {
         .route("/root/theme", axum::routing::put(roots::put_self_theme))
         .route("/root/{name}/theme", axum::routing::put(roots::put_peer_theme))
         .route("/root/{name}/settings", get(roots::get_settings))
-        .route("/root/{name}/agent/{agent}", axum::routing::put(roots::put_root_agent))
+        .route("/root/{name}/agent/{agent}", get(roots::get_root_agent).put(roots::put_root_agent))
+        .route("/root/{name}/provider", get(roots::get_root_provider).put(roots::put_root_provider))
+        .route("/root/{name}/provider/{pid}", axum::routing::delete(roots::delete_root_provider))
+        .route("/root/{name}/harness", get(roots::get_root_harness))
+        .route("/root/{name}/harness/{h}/may-use", axum::routing::put(roots::put_root_may_use))
         .route("/root/{name}/engine/{engine}", axum::routing::put(roots::put_root_engine))
         .route("/root/{name}/artifacts", get(roots::get_artifacts))
         .route("/root/{name}/sessions", get(roots::get_sessions))
@@ -8166,7 +8612,7 @@ mod time_awareness_tests {
         let now = civil_to_unix(2026, 11, 5, 16, 0, 0);
         let last = now - 120; // 2min gap
         let h = clock_header(now, Some(last), &[]);
-        assert!(h.starts_with("[clock 2026-11-05T16:00:00Z] [gap since last user turn 2m]"));
+        assert!(h.starts_with(&format!("[clock {}] [gap since last user turn 2m]", clock_stamp(now))), "{h}");
         assert!(!h.contains("rules:"), "no adaptation rules under 4h");
         assert!(!h.contains("meanwhile"));
         assert_eq!(h.lines().count(), 1, "compact single line under 4h");
@@ -8188,7 +8634,7 @@ mod time_awareness_tests {
     fn first_turn_header_has_clock_only() {
         let now = civil_to_unix(2026, 11, 5, 16, 0, 0);
         let h = clock_header(now, None, &[]);
-        assert!(h.starts_with("[clock 2026-11-05T16:00:00Z]"));
+        assert!(h.starts_with(&format!("[clock {}]", clock_stamp(now))), "{h}");
         assert!(!h.contains("gap"));
         assert_eq!(h.lines().count(), 1);
     }
@@ -10266,7 +10712,7 @@ mod c5_tests {
             let out = tree::run(&st, &main, "session_send", &json!({ "id": target, "message": text })).await;
             assert!(out.ok && out.output.starts_with("SENT"), "delivered, not refused: {}", out.output);
             let s = { st.sessions.lock().unwrap().get(&target).cloned().unwrap() };
-            let m = s.messages.iter().find(|m| m["info"]["role"] == "user" && message_text(m) == text).expect("the message is in the session");
+            let m = s.messages.iter().find(|m| m["info"]["role"] == "user" && message_text(m).starts_with(text)).expect("the message is in the session");
             assert_eq!(m["info"]["meta"]["from"]["session"].as_str(), Some(main.as_str()), "sender id tag");
             assert_eq!(m["info"]["meta"]["from"]["title"].as_str(), Some("[MAIN]"), "sender title tag");
             assert_eq!(sender_label(&m["info"]["meta"]["from"]).as_deref(), Some("“[MAIN]”"));
@@ -14079,23 +14525,23 @@ mod claim_guard_tests {
 
     /// A root upstream that answers call n with `script[n]` (the last one again past the end) and
     /// records every request's messages. The script can be set after the sessions exist.
-    struct Scripted {
-        seen: Arc<Mutex<Vec<Vec<Value>>>>,
-        script: Arc<Mutex<Vec<Value>>>,
-        st: AppState,
-        dir: PathBuf,
+    pub(super) struct Scripted {
+        pub(super) seen: Arc<Mutex<Vec<Vec<Value>>>>,
+        pub(super) script: Arc<Mutex<Vec<Value>>>,
+        pub(super) st: AppState,
+        pub(super) dir: PathBuf,
     }
 
-    fn says(text: &str) -> Value {
+    pub(super) fn says(text: &str) -> Value {
         json!({ "choices": [{ "message": { "role": "assistant", "content": text } }] })
     }
 
-    fn calls(name: &str, args: Value) -> Value {
+    pub(super) fn calls(name: &str, args: Value) -> Value {
         json!({ "choices": [{ "message": { "role": "assistant", "content": Value::Null,
             "tool_calls": [{ "id": "call_1", "type": "function", "function": { "name": name, "arguments": args.to_string() } }] } }] })
     }
 
-    async fn scripted() -> Scripted {
+    pub(super) async fn scripted() -> Scripted {
         let seen: Arc<Mutex<Vec<Vec<Value>>>> = Arc::default();
         let script: Arc<Mutex<Vec<Value>>> = Arc::default();
         let (s2, sc2) = (seen.clone(), script.clone());
@@ -14136,26 +14582,26 @@ mod claim_guard_tests {
     }
 
     impl Scripted {
-        fn set(&self, script: Vec<Value>) {
+        pub(super) fn set(&self, script: Vec<Value>) {
             *self.script.lock().unwrap() = script;
         }
         /// MAIN, or a junior on this mock root (never a harness CLI)
-        fn session(&self, title: &str, role: &str, parent: Option<&str>) -> String {
+        pub(super) fn session(&self, title: &str, role: &str, parent: Option<&str>) -> String {
             let role = if role == "coordinator" { role } else { "junior" };
             let info = new_session_on(&self.st, title, parent, Some(role), None, None, None);
             assert!(info["engine"] == "root" || role == "coordinator", "test sessions run on the mock root: {info}");
             info["id"].as_str().unwrap().to_string()
         }
-        async fn turn(&self, sid: &str, text: &str) -> Value {
+        pub(super) async fn turn(&self, sid: &str, text: &str) -> Value {
             let turn = Turn { parts: vec![text_part(text)], modality: None, auto_turn: false, internal: false, origin: None, completes: None, from: None, digest_hint: None };
             let Ok((_, _, done)) = submit(&self.st, sid, turn) else { panic!("submit refused") };
             tokio::time::timeout(Duration::from_secs(10), done).await.expect("turn timed out").unwrap().expect("turn failed")
         }
-        fn n(&self) -> usize {
+        pub(super) fn n(&self) -> usize {
             self.seen.lock().unwrap().len()
         }
         /// the last user message upstream call `k` was sent
-        fn last_user(&self, k: usize) -> String {
+        pub(super) fn last_user(&self, k: usize) -> String {
             let g = self.seen.lock().unwrap();
             let m = g[k].iter().rev().find(|m| m["role"] == "user").cloned().unwrap_or_default();
             match &m["content"] {

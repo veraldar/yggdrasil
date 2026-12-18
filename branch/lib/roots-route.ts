@@ -5,7 +5,7 @@ import { rootsGate, trunkRootsGate } from '@/lib/admin';
 import { OC } from '@/lib/oc';
 import { NO_STORE } from '@/lib/pairing';
 import { needsUpdate, rootLacksRoute } from '@/lib/root-outdated';
-import { ROOT_NAME } from '@/lib/roots';
+import { ROOT_NAME, canonRootId } from '@/lib/roots';
 import { REAUTH as TRUNK_REAUTH } from '@/lib/trunk-auth';
 
 /** null = go on; else the refusal to answer with */
@@ -24,7 +24,8 @@ export async function gate(req: Request): Promise<NextResponse | null> {
     : NextResponse.json({ error: 'device token required', reauth: 'pair' }, { status: 401 });
 }
 
-/** the [root] segment: a plain root name, or null */
+/** the [root] segment: a plain root name or id, or null — a name the root wears (/roots/thor) comes
+ *  back as its id (lib/root-names.ts), the key every record and the brain's routes use */
 export async function rootParam(ctx: {
   params: Promise<{ root: string }>;
 }): Promise<string | null> {
@@ -34,7 +35,7 @@ export async function rootParam(ctx: {
   } catch {
     return null;
   }
-  return ROOT_NAME.test(root) ? root : null;
+  return ROOT_NAME.test(root) ? await canonRootId(root) : null;
 }
 
 export const badRoot = () => NextResponse.json({ error: 'not a root name' }, { status: 400 });
@@ -82,6 +83,25 @@ export async function brainSave(
     .json()
     .catch(() => null)) as { error?: unknown } | null;
   if (!rootLacksRoute(res.status, d?.error)) return res;
+  return NextResponse.json(
+    { error: needsUpdate(root), outdated: true },
+    { status: 409, headers: NO_STORE }
+  );
+}
+
+/** One read on `root` through the hub brain: as `brain`, except a computer whose brain has no such
+ *  route yet — its router's bare 404, the hub brain's 502 "root x: 404 Not Found" for it, or the
+ *  hub's own bare 404 before the new route shipped — answers one plain line (409 `outdated`),
+ *  never a bare error. A route that answers 404 in its own words ("no agent zzz") passes as is. */
+export async function brainRead(root: string, path: string, timeoutMs = 12_000): Promise<NextResponse> {
+  const res = await brain(path, { timeoutMs });
+  if (res.status !== 502 && res.status !== 404 && res.status !== 405) return res;
+  const d = (await res
+    .clone()
+    .json()
+    .catch(() => null)) as { error?: unknown } | null;
+  const bare = (res.status === 404 || res.status === 405) && !d?.error;
+  if (!bare && !rootLacksRoute(res.status, d?.error)) return res;
   return NextResponse.json(
     { error: needsUpdate(root), outdated: true },
     { status: 409, headers: NO_STORE }

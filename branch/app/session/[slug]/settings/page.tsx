@@ -58,7 +58,7 @@ type SessionInfo = {
   id: string;
   title: string;
   agent: string | null;
-  /** the step cap of this session's turns; null = none (the default) */
+  /** the step cap of this session's turns; null = the brain's default of 100 */
   steps?: number | null;
   model: ModelRef | null;
   /** what a model-less session runs on — the brain's default (null: the
@@ -344,8 +344,8 @@ export default function SessionSettingsView() {
   const nextEngine = pending?.kind === 'engine' ? pending.to : engine;
   const reviewOff = !noRole && nextRole === 'review' && nextEngine !== 'root';
 
-  // ∞ (no cap, the default), a few caps, and the session's own when it is another number
-  const STEPS = [50, 100, 200, 500];
+  // the default of 100 (null: nothing set here), a few other caps, and the session's own when it is another number
+  const STEPS = [50, 200, 500, 1000];
   const stepChoices: (number | null)[] = [
     null,
     ...STEPS,
@@ -1044,8 +1044,9 @@ export default function SessionSettingsView() {
         </section>
       )}
 
-      {/* STEPS — how many model calls one turn may make: none by default (∞, owner 11-19); a
-          cap stops a turn that would run on (it ends failed, said so in the list) */}
+      {/* STEPS — how many model calls one turn may make: 100 by default; clearing the choice
+          goes back to 100. A bigger number raises it (up to 100,000). A turn that reaches it stops
+          failed and says so ("stopped at the step cap"); a message to the session continues */}
       <section className="oz-blk" data-testid="steps-block">
         <h2>steps</h2>
         <div className="oz-chips">
@@ -1057,10 +1058,15 @@ export default function SessionSettingsView() {
               data-steps={n ?? 'none'}
               onClick={() => void patch({ steps: n }, 'steps')}
             >
-              {n ?? '∞'}
+              {n ?? '100 · default'}
             </button>
           ))}
         </div>
+        <p className="note">
+          A turn stops after this many model calls (100 unless you pick another number). Pick a
+          bigger one to let long work run on; clearing it goes back to 100. A stopped turn says so —
+          send the session a message to continue.
+        </p>
         {refused?.block === 'steps' && <Refusal msg={refused.msg} />}
       </section>
 

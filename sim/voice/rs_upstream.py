@@ -99,7 +99,19 @@ def plan(body):
         note({"kind": "voice_turn", "root": ROOT, "heard": heard, "prev_assistant": prev[:200],
               "history_has_switch_line": ("quiet desk" in history) or ("replies waiting" in history) or ("reply waiting" in history)
               or ("Anything for me?" in history), "reply": reply})
-        return {"kind": "text", "text": reply, "chunk": 16}
+        # duplex acceptance (duplex-accept.py): a SLOW answer for the turn that matches MOCK_NAP_RX
+        # (it lands while the owner is still talking), a LONG one for MOCK_LONG_RX (long enough to talk over)
+        nap_rx, long_rx = os.environ.get("MOCK_NAP_RX"), os.environ.get("MOCK_LONG_RX")
+        nap = float(os.environ.get("MOCK_NAP_S", "0") or 0) if nap_rx and re.search(nap_rx, heard, re.I) else 0
+        if long_rx and re.search(long_rx, heard, re.I):
+            parts = ["First, we look at what changed since the last release and list every file it touched.",
+                     "Second, we run the whole test ladder on a twin and read the red lines one by one.",
+                     "Third, we fix what is red and run the ladder again from the top.",
+                     "Fourth, we write down what we found so the next person does not have to dig for it.",
+                     ]
+            reply = f"{said(ROOT)} got it: {short}. Here is the plan in four parts. " + " ".join(parts)
+            note({"kind": "voice_turn_long", "root": ROOT, "heard": heard})
+        return {"kind": "text", "text": reply, "chunk": 16, "nap": nap}
     p = mock_plan(body)
     note({"kind": "other", "root": ROOT, "first": str(first.get("content", ""))[:80]})
     return p

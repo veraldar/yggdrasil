@@ -79,6 +79,8 @@ export type ProviderInfo = {
   noQuota: boolean;
   healthStatus: string | null;
   healthHeadline: string | null;
+  /** the install provider: set by the unit's environment, not editable by PUT /provider */
+  env?: boolean;
 };
 
 export type ProvidersState = {
@@ -286,6 +288,7 @@ export function normalizeProvidersResponse(raw: unknown): ProvidersState {
       noQuota,
       healthStatus,
       healthHeadline,
+      env: p.env === true,
     });
   }
 

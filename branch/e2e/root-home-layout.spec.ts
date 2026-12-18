@@ -34,7 +34,10 @@ const SHOTS = process.env.PW_SHOTS || '';
 const LIVE = /:(4096|4100|4101|4191|4310|4501|4502|4503|8080|8090|8101|8191|8443|8447)\b/;
 
 test.skip(
-  !HOME || !LAB || !TOKEN || [HOME, LAB, OLD, process.env.PW_BASE_URL || ''].some((u) => LIVE.test(u)),
+  !HOME ||
+    !LAB ||
+    !TOKEN ||
+    [HOME, LAB, OLD, process.env.PW_BASE_URL || ''].some((u) => LIVE.test(u)),
   'needs its own rig (sim/root-home-layout-e2e.sh) — never a live brain'
 );
 test.describe.configure({ mode: 'serial' });
@@ -139,7 +142,9 @@ async function measure(page: Page) {
 
 test.beforeEach(async ({ context }) => paired(context));
 
-test('the rig: three computers, each with its MAIN and a session of its own', async ({ request }) => {
+test('the rig: three computers, each with its MAIN and a session of its own', async ({
+  request,
+}) => {
   test.setTimeout(120_000);
   const seed = async (brain: string, title: string) => {
     const have = (await (await request.get(`${brain}/session`)).json()) as { title: string }[];
@@ -153,10 +158,13 @@ test('the rig: three computers, each with its MAIN and a session of its own', as
   if (OLD) await seed(OLD, 'old box chores');
   for (const name of ['lab', ...(OLD ? ['old'] : [])]) {
     await expect
-      .poll(async () => {
-        const r = await inTree(request, name);
-        return !!r?.reachable && !!r.main;
-      }, { timeout: 90_000, intervals: [1000] })
+      .poll(
+        async () => {
+          const r = await inTree(request, name);
+          return !!r?.reachable && !!r.main;
+        },
+        { timeout: 90_000, intervals: [1000] }
+      )
       .toBe(true);
   }
   if (OLD) {
@@ -185,7 +193,10 @@ test('a) the home screen and every computer: the same header, band and rows in t
   expect(ref.artifacts!.x).toBeLessThan(ref.refresh!.x);
   expect(ref.refresh!.x + ref.refresh!.w).toBeCloseTo(360 - 12, 0);
   // refresh is an icon key: the same box as roots and artifacts, an icon inside, no text
-  expect({ w: ref.refresh!.w, h: ref.refresh!.h }, 'refresh key box').toEqual({ w: ref.roots!.w, h: ref.roots!.h });
+  expect({ w: ref.refresh!.w, h: ref.refresh!.h }, 'refresh key box').toEqual({
+    w: ref.roots!.w,
+    h: ref.roots!.h,
+  });
   expect(ref.artifacts!.w).toBe(ref.roots!.w);
   expect(await page.getByTestId('refresh-key').locator('svg.oz-ic').count()).toBe(1);
   expect((await page.getByTestId('refresh-key').innerText()).trim()).toBe('');
@@ -206,7 +217,10 @@ test('a) the home screen and every computer: the same header, band and rows in t
       expect(got.requests, 'no requests key on a computer').toBeNull();
       expect(ref.requests, 'the home has its requests key').not.toBeNull();
       expect(got.roots, 'roots key (the slot of the home-only requests key)').toEqual(ref.requests);
-      expect({ w: got.roots!.w, h: got.roots!.h }, 'roots key box').toEqual({ w: ref.roots!.w, h: ref.roots!.h });
+      expect({ w: got.roots!.w, h: got.roots!.h }, 'roots key box').toEqual({
+        w: ref.roots!.w,
+        h: ref.roots!.h,
+      });
       expect(got.artifacts, 'artifacts key').toEqual(ref.artifacts);
       expect(got.refresh, 'refresh key').toEqual(ref.refresh);
       expect(got.head, 'header').toEqual(ref.head);
@@ -246,7 +260,8 @@ test('a) the home screen and every computer: the same header, band and rows in t
   if (SHOTS) {
     const side = await page.context().newPage();
     await side.setViewportSize({ width: 760, height: 800 });
-    const img = (b: Buffer) => `<img width="360" src="data:image/png;base64,${b.toString('base64')}">`;
+    const img = (b: Buffer) =>
+      `<img width="360" src="data:image/png;base64,${b.toString('base64')}">`;
     await side.setContent(
       `<body style="margin:0;display:flex;gap:20px;padding:10px;background:#888">${img(homeShot)}${img(shots.lab)}</body>`
     );
@@ -294,8 +309,10 @@ test('a) by touch: roots → a computer; its name → its settings; the artifact
   await expect(page.getByTestId('root-settings')).toHaveAttribute('data-root', 'lab');
   await expect(page.locator('header.oz-head')).toContainText('settings');
   await expect(page.locator('header.oz-head')).toContainText('lab');
-  await expect(page.getByTestId('root-world-block').locator('[data-testid="world-pick"]')).toHaveCount(8);
-  await expect(page.getByTestId('root-roles-block')).toBeVisible();
+  await expect(
+    page.getByTestId('root-world-block').locator('[data-testid="world-pick"]')
+  ).toHaveCount(8);
+  await expect(page.getByTestId('root-rows-block')).toBeVisible(); // settings v2: harnesses › / roles › rows
   await expect(page.getByTestId('roots-state')).toHaveText('on', { timeout: 20_000 });
   expect(await page.getByTestId('settings-back').boundingBox()).toEqual(settingsBack);
   await noOverflow(page, 'lab settings');
@@ -307,7 +324,9 @@ test('a) by touch: roots → a computer; its name → its settings; the artifact
   await page.getByTestId('artifacts-key').tap();
   await page.waitForURL(/\/roots\/lab\/artifacts$/, { timeout: 20_000 });
   await expect(page.getByTestId('artifacts-view')).toHaveAttribute('data-root', 'lab');
-  expect(await page.locator('header.oz-head .oz-k.sm').first().boundingBox()).toEqual(artifactsBack);
+  expect(await page.locator('header.oz-head .oz-k.sm').first().boundingBox()).toEqual(
+    artifactsBack
+  );
   await page.getByRole('button', { name: /^all/ }).tap();
   const file = page.locator('[data-testid="artifact-row"][data-name="lab-notes.md"]');
   await expect(file).toBeVisible({ timeout: 20_000 });
@@ -342,7 +361,7 @@ test('a) by touch: roots → a computer; its name → its settings; the artifact
   await expect(page.getByTestId('roots-sheet')).toHaveCount(0);
 });
 
-test('b) a world picked for lab is saved on lab, survives a reload, and is lab\'s only', async ({
+test("b) a world picked for lab is saved on lab, survives a reload, and is lab's only", async ({
   page,
   browser,
   request,
@@ -396,7 +415,10 @@ test('b) a world picked for lab is saved on lab, survives a reload, and is lab\'
     expect(await htmlWorld(page), `${path} keeps the app's world`).toBe('utopia');
   }
   await page.goto('/settings');
-  await expect(page.getByRole('button', { name: /^utopia —/ })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('button', { name: /^utopia —/ })).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  );
   await shot(page, 'b3-app-settings-still-utopia');
   await page.goto('/roots/home/settings');
   await expect(page.locator('[data-testid="world-pick"][data-world="utopia"]')).toHaveAttribute(
@@ -429,7 +451,9 @@ test('b) a world picked for lab is saved on lab, survives a reload, and is lab\'
   const ctx = await otherPhone(browser);
   const other = await ctx.newPage();
   await other.goto('/roots/lab');
-  await expect(other.locator('html')).toHaveAttribute('data-theme', 'terminus', { timeout: 20_000 });
+  await expect(other.locator('html')).toHaveAttribute('data-theme', 'terminus', {
+    timeout: 20_000,
+  });
   await other.goto('/home');
   await expect(other.getByTestId('home-title')).toHaveText('BIFROST', { timeout: 20_000 });
   await other.waitForTimeout(1500);
@@ -437,34 +461,39 @@ test('b) a world picked for lab is saved on lab, survives a reload, and is lab\'
   await ctx.close();
 });
 
-test('c) a role\'s engine and an engine\'s model saved for lab survive a reload, on lab only', async ({
+test("c) a role's harness and a harness's default model saved for lab survive a reload, on lab only", async ({
   page,
   request,
 }) => {
   test.setTimeout(180_000);
+  // settings v2: the settings page holds two rows; the pages they open hold the controls
   await page.goto('/roots/lab/settings');
-  const role = page.locator('[data-testid="root-role"][data-role="build"]');
+  await page.getByTestId('roles-link').tap();
+  await page.waitForURL(/\/roots\/lab\/roles$/, { timeout: 20_000 });
+  const role = page.locator('[data-testid="role-row"][data-role="build"]');
   await expect(role).toBeVisible({ timeout: 20_000 });
-  await expect(role.getByTestId('role-engine')).toHaveText('root');
-  await role.locator('> button').tap();
+  await expect(role.getByTestId('role-line')).toContainText('root');
+  await role.tap();
+  await page.waitForURL(/\/roots\/lab\/roles\/build$/, { timeout: 20_000 });
   const putRole = page.waitForResponse(
     (r) => r.url().endsWith('/api/roots/lab/agent/build') && r.request().method() === 'PUT'
   );
-  await page.getByTestId('role-build-eng-claude').tap();
+  await page.getByTestId('harness-chip-claude').tap();
+  await page.getByTestId('role-save').tap();
   expect((await putRole).status()).toBe(200);
-  await expect(role.getByTestId('role-engine')).toHaveText('Claude Code');
-  await expect(page.getByTestId('save-error')).toHaveCount(0);
+  await expect(page.getByTestId('role-saved')).toBeVisible();
+  await expect(page.getByTestId('role-refused')).toHaveCount(0);
 
-  // an engine's default model
-  const engine = page.locator('[data-testid="root-engine"][data-engine="claude"]');
-  await engine.locator('> button').tap();
+  // a harness's default model
+  await page.goto('/roots/lab/harnesses/claude');
+  await page.getByTestId('harness-model').tap();
   const putEngine = page.waitForResponse(
     (r) => r.url().endsWith('/api/roots/lab/engine/claude') && r.request().method() === 'PUT'
   );
-  await page.getByTestId('engine-claude-model-sonnet').tap();
+  await page.getByTestId('harness-model-sonnet').tap();
   expect((await putEngine).status()).toBe(200);
-  await expect(engine.getByTestId('engine-model')).toContainText('sonnet');
-  await shot(page, 'c1-lab-role-and-engine-saved');
+  await expect(page.getByTestId('harness-model')).toContainText('sonnet');
+  await shot(page, 'c1-lab-role-and-harness-saved');
 
   // saved on lab itself
   const onLab = async (path: string) => (await request.get(`${LAB}${path}`)).json();
@@ -474,18 +503,23 @@ test('c) a role\'s engine and an engine\'s model saved for lab survive a reload,
 
   // reload: both are still there
   await page.reload();
-  await expect(role.getByTestId('role-engine')).toHaveText('Claude Code', { timeout: 20_000 });
-  await expect(engine.getByTestId('engine-model')).toContainText('sonnet');
-  await expect(role.getByTestId('role-model')).toContainText('sonnet'); // the role follows its engine
-  await shot(page, 'c2-lab-role-and-engine-after-reload');
+  await expect(page.getByTestId('harness-model')).toContainText('sonnet', { timeout: 20_000 });
+  await page.goto('/roots/lab/roles/build');
+  await expect(page.getByTestId('harness-chip-claude')).toHaveAttribute('aria-pressed', 'true', {
+    timeout: 20_000,
+  });
+  await expect(page.getByTestId('model-pick')).toBeVisible();
+  await shot(page, 'c2-lab-role-and-harness-after-reload');
 
   // lab's only: home's build role still runs on the root
-  const homeBuild = (await (await request.get(`${HOME}/agent/build`)).json()) as { harness: string };
+  const homeBuild = (await (await request.get(`${HOME}/agent/build`)).json()) as {
+    harness: string;
+  };
   expect(homeBuild.harness).toBe('root');
-  await page.goto('/roots/home/settings');
+  await page.goto('/roots/home/roles');
   await expect(
-    page.locator('[data-testid="root-role"][data-role="build"]').getByTestId('role-engine')
-  ).toHaveText('root', { timeout: 20_000 });
+    page.locator('[data-testid="role-row"][data-role="build"]').getByTestId('role-line')
+  ).toContainText('root', { timeout: 20_000 });
 });
 
 test('d) a computer on an older brain: one plain line instead of an error; what it can take still saves', async ({
@@ -518,7 +552,9 @@ test('d) a computer on an older brain: one plain line instead of an error; what 
   await expect(terminus).toHaveAttribute('aria-pressed', 'false');
   expect((await inTree(request, 'old'))?.theme_rev ?? 0).toBe(0);
   expect(
-    await page.evaluate(() => JSON.parse(localStorage.getItem('oz-root-worlds') || '{}').old ?? null)
+    await page.evaluate(
+      () => JSON.parse(localStorage.getItem('oz-root-worlds') || '{}').old ?? null
+    )
   ).toBeNull();
   await noOverflow(page, 'old settings with the line');
   await shot(page, 'd1-old-needs-an-update');
@@ -529,30 +565,33 @@ test('d) a computer on an older brain: one plain line instead of an error; what 
   await expect(page.getByTestId('save-error')).toHaveCount(0);
 
   // a role is something that brain can take: it saves there and survives a reload
-  const role = page.locator('[data-testid="root-role"][data-role="build"]');
-  await expect(role).toBeVisible({ timeout: 20_000 });
-  await role.locator('> button').tap();
+  await page.goto('/roots/old/roles/build');
+  await expect(page.getByTestId('harness-chip-claude')).toBeVisible({ timeout: 20_000 });
   const putRole = page.waitForResponse(
     (r) => r.url().endsWith('/api/roots/old/agent/build') && r.request().method() === 'PUT'
   );
-  await page.getByTestId('role-build-eng-claude').tap();
+  await page.getByTestId('harness-chip-claude').tap();
+  await page.getByTestId('role-save').tap();
   expect((await putRole).status()).toBe(200);
-  await expect(role.getByTestId('role-engine')).toHaveText('Claude Code');
+  await expect(page.getByTestId('role-saved')).toBeVisible();
   await page.reload();
-  await expect(role.getByTestId('role-engine')).toHaveText('Claude Code', { timeout: 20_000 });
+  await expect(page.getByTestId('harness-chip-claude')).toHaveAttribute('aria-pressed', 'true', {
+    timeout: 20_000,
+  });
   await shot(page, 'd2-old-role-saved-after-reload');
 
-  // an engine: saved where that brain has engines; where it has none (a brain from before
-  // them lists none, so the page shows no engines block) the route says the same one line
+  // a harness's default model: saved where that brain has them; where it has none (a brain from
+  // before them) the route says the same one line, and its harness page says it needs an update
   const put = await page.request.put('/api/roots/old/engine/claude', { data: { model: 'sonnet' } });
   if (put.status() === 200) {
-    await page.reload();
-    await expect(
-      page.locator('[data-testid="root-engine"][data-engine="claude"]').getByTestId('engine-model')
-    ).toContainText('sonnet', { timeout: 20_000 });
+    await page.goto('/roots/old/harnesses/claude');
+    await expect(page.getByTestId('harness-model')).toContainText('sonnet', { timeout: 20_000 });
   } else {
     expect(put.status()).toBe(409);
     expect(await put.json()).toEqual({ error: 'old needs an update for this', outdated: true });
-    await expect(page.getByTestId('root-engines-block')).toHaveCount(0);
+    await page.goto('/roots/old/harnesses');
+    await expect(page.getByTestId('needs-update').first()).toContainText('needs an update', {
+      timeout: 20_000,
+    });
   }
 });

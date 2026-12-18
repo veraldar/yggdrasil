@@ -1,6 +1,6 @@
 import { type Page, expect, test } from '@playwright/test';
 
-/** The role page's two pickers (/agents/[name]) as UI: the model picker and the "add fallback"
+/** The role page's two pickers (settings v2: /roots/<home>/roles/[name]; /agents/[name] forwards there) as UI: the model picker and the "add fallback"
  *  picker — both the session-settings picker idiom (components/app/oz-picker.tsx): an `oz-pick`
  *  row (value + ▲/› caret) that opens an `oz-field` ("/ filter…") over a scrolling `oz-mlist`,
  *  a case-insensitive substring filter, and the empty state "no model matches …". A root role's
@@ -39,7 +39,11 @@ const AGENT = {
   ],
   locked: [],
   models: ['glm-5.3-flash', 'glm-5.3'],
-  models_by_harness: { root: ['glm-5.3-flash', 'glm-5.3'], claude: ['opus', 'sonnet'], antigravity: ['gemini-4-neon-high'] },
+  models_by_harness: {
+    root: ['glm-5.3-flash', 'glm-5.3'],
+    claude: ['opus', 'sonnet'],
+    antigravity: ['gemini-4-neon-high'],
+  },
   model_labels: {},
   fallback: [],
   fallback_effective: null,
@@ -106,20 +110,48 @@ const json = (body: unknown, status = 200) => ({
 /** the page's world: the four answers it fetches on load, plus a catch-all */
 async function mockApi(page: Page) {
   await page.route('**/api/**', (route) => route.fulfill(json({})));
-  await page.route('**/api/agents/build', (route) => route.fulfill(json(AGENT)));
-  await page.route('**/api/provider', (route) => route.fulfill(json(PROVIDERS)));
+  // settings v2: every root call goes through /api/roots/<root>/…; the home root here is `omarchy`
+  await page.route('**/api/roots/omarchy/settings', (route) =>
+    route.fulfill(
+      json({ root: 'omarchy', home: true, reachable: true, roles: [AGENT], engines: [] })
+    )
+  );
+  await page.route('**/api/roots/omarchy/harness', (route) =>
+    route.fulfill(
+      json({
+        harnesses: [
+          {
+            name: 'claude',
+            installed: true,
+            signed_in: true,
+            may_use: true,
+            models: ['opus', 'sonnet'],
+          },
+          {
+            name: 'antigravity',
+            installed: true,
+            signed_in: true,
+            may_use: true,
+            models: ['gemini-4-neon-high'],
+          },
+        ],
+      })
+    )
+  );
+  await page.route('**/api/defaults/roles', (route) => route.fulfill(json({ roles: {} })));
+  await page.route('**/api/roots/omarchy/agent/build', (route) => route.fulfill(json(AGENT)));
+  await page.route('**/api/roots/omarchy/provider', (route) => route.fulfill(json(PROVIDERS)));
   await page.route('**/api/usage', (route) => route.fulfill(json(USAGE)));
   await page.route('**/api/models', (route) => route.fulfill(json(CATALOG)));
 }
 
-const modelBlock = (page: Page) =>
-  page.locator('.oz-blk', { has: page.getByRole('heading', { name: 'model', exact: true }) });
+const modelBlock = (page: Page) => page.getByTestId('block-model');
 
 test('model picker: the row, the filter field, cross-provider narrowing, the empty state', async ({
   page,
 }) => {
   await mockApi(page);
-  await page.goto('/agents/build');
+  await page.goto('/roots/omarchy/roles/build');
 
   const block = modelBlock(page);
   const row = page.getByTestId('model-pick'); // the oz-pick closed row keeps its prop testId
@@ -161,7 +193,7 @@ test('add fallback: a searchable picker that lands the picked model in the chain
   page,
 }) => {
   await mockApi(page);
-  await page.goto('/agents/build');
+  await page.goto('/roots/omarchy/roles/build');
 
   const add = page.getByTestId('fallback-add-btn');
   await expect(add).toContainText('add fallback'); // "add fallback · 0 of 3"

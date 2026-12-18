@@ -8,6 +8,11 @@
 #                                   It BUILDS: cargo for brain and trunk, the app too unless the build's stamp
 #                                   (.next/APP_INPUT = branch/ tree hash) is this tree's. The release carries
 #                                   app_input= in BUILD and is removed if the packed app is not its commit's.
+#                                   Then the door gate (12-18, sim/door-gate.py, ~5 s): the PACKED app over the PACKED brain —
+#                                   an owner send through the app must be stored owner-marked; the release is removed if not.
+#                                   health also fails when the brain counts an owner send that arrived with no door header.
+#   hub-units.sh hold-check [id]    exit 0 unless the coordinator HELD this session (or the one that cut release <id>);
+#                                   release and deploy ask the same first: GET /holds?session=, else holds.json
 #   hub-units.sh verify-app <id>    does release <id>'s app come from the branch/ tree of its commit? (exit 0 = yes;
 #                                   a release cut before 12-15 has no stamp and answers no)
 #   hub-units.sh render             write the unit files into ~/.config/systemd/user (nothing started)
@@ -98,6 +103,87 @@ for r in ${HUB_RESOLVE:-}; do RESOLVE+=(--resolve "$r"); done          #   HUB_R
 
 die() { echo "hub-units: $*" >&2; exit 1; }
 
+# 12-17 (friction "status read as a go") + 12-18 (friction "a HOLD could not stop a deploy"): a session the
+# coordinator HELD (`session_hold`, root/src/holds.rs) may not build a release or deploy — and a release
+# cut by a held family is never deployed, by whoever runs the deploy (a sibling integrator included).
+# Who is asking: the session this shell belongs to — YGGDRASIL_SESSION_ID, else (a shell that lost its
+# env: sudo, env -i) the nearest ancestor process that carries it. A release remembers who cut it: BUILD
+# `session=`. The brain says whether a hold covers a session (the session or any above it); a brain that
+# does not answer (down, or older than the route) is not the end: <data>/holds.json and the session files
+# are read directly. Nothing known = no hold: the owner's own shell, a recovery, an old release.
+# A copy of this script from before the check cannot be refused — the hold stops its caller's TURN instead
+# (tree.rs hold(), the abort path); `systemd-run` drops the env, so scripts/detach-job.sh passes it on.
+session_id() {
+  local p=$$ env_id
+  if [ -n "${YGGDRASIL_SESSION_ID:-}" ]; then echo "$YGGDRASIL_SESSION_ID"; return 0; fi
+  while [ "${p:-0}" -gt 1 ]; do
+    env_id=$(tr '\0' '\n' <"/proc/$p/environ" 2>/dev/null | sed -n 's/^YGGDRASIL_SESSION_ID=//p' | head -n 1) || env_id=""
+    if [ -n "$env_id" ]; then echo "$env_id"; return 0; fi
+    p=$(sed 's/^.*) //' "/proc/$p/stat" 2>/dev/null | cut -d' ' -f2) || p=0
+  done
+  return 0
+}
+
+# the hold on a session (itself or any above it), straight from the brain's files
+hold_on_disk() {
+  python3 - "$PV/data" "$1" <<'PY' 2>/dev/null
+import json, os, sys, time
+d, sid = sys.argv[1:3]
+try:
+    by = {h["id"]: h for h in json.load(open(os.path.join(d, "holds.json")))["holds"]}
+except Exception:
+    sys.exit(0)
+seen = set()
+while sid and sid not in seen:
+    if sid in by:
+        h = by[sid]
+        print("HELD by %s at %s: %s" % (h.get("by", "MAIN"), time.strftime("%H:%M", time.localtime(h.get("at", 0) / 1000)), h.get("reason", "")))
+        break
+    seen.add(sid)
+    try:
+        sid = json.load(open(os.path.join(d, "session", sid + ".json")))["info"].get("parentID")
+    except Exception:
+        break
+PY
+}
+
+# hold_refuse WHAT SESSION… — dies when a hold covers any of the sessions
+hold_refuse() {
+  local what=$1 sid out msg
+  shift
+  for sid in "$@"; do
+    [ -n "$sid" ] || continue
+    msg=""
+    if out=$(curl -s -m 5 "$BRAIN/holds?session=$sid" 2>/dev/null); then
+      msg=$(printf '%s' "$out" | python3 -c 'import json,sys
+d = json.load(sys.stdin)
+print("-" if "holds" in d and not d.get("held") else (d.get("message") or "HELD") if d.get("held") else "")' 2>/dev/null) || msg=""
+    else
+      echo "hub-units: the brain did not answer the hold check — reading holds.json" >&2
+    fi
+    # no usable answer (down, or a brain without the route): the file the brain keeps
+    [ -n "$msg" ] || msg=$(hold_on_disk "$sid")
+    [ "$msg" != "-" ] || msg=""
+    [ -z "$msg" ] || die "$msg ($what) — nothing was built or deployed. Only the owner's go lifts it (the coordinator: session_hold release)"
+  done
+}
+
+# the session that cuts a release is written into its BUILD (`session=`); nothing known = no line
+stamp_session() {
+  local cutter
+  cutter=$(session_id)
+  if [ -n "$cutter" ]; then printf 'session=%s\n' "$cutter" >>"$1/BUILD"; fi
+}
+
+# hold_check [RELEASE-ID] — this session, and the session that cut the release (BUILD `session=`)
+hold_check() {
+  local rel=${1:-} cut=""
+  [ -z "$rel" ] || cut=$(sed -n 's/^session=//p' "$HUB/releases/$rel/BUILD" 2>/dev/null | head -n 1) || true
+  hold_refuse "this session" "$(session_id)"
+  [ -z "$cut" ] || hold_refuse "release $rel was cut by a held session" "$cut"
+  return 0
+}
+
 # What the app is built from, as one string: HEAD's branch/ tree (a content hash, not a date), plus a hash
 # of anything dirty in branch/ (changes, untracked files), plus the node and the build mode. The stamp
 # written beside a build (.next/APP_INPUT) and the one a release carries are this string.
@@ -169,6 +255,7 @@ verify_app() {
 
 release() {
   local b="$TREE/branch" id r
+  hold_check
   build_bins
   build_app
   id=$(date +%Y%m%d-%H%M)-$(git -C "$TREE" rev-parse --short=8 HEAD)
@@ -206,11 +293,30 @@ $(printf '%s\n' "${badlink[@]}")
   (cd $b && rm -f node_modules && npm ci && NEXT_OUTPUT=standalone npx next build)"
   fi
   printf 'id=%s\ncommit=%s\nbuilt=%s\napp_build_id=%s\napp_input=%s\n' "$id" "$(git -C "$TREE" rev-parse HEAD)" "$(date -Is)" "$(cat "$b/.next/BUILD_ID")" "$(cat "$b/.next/APP_INPUT")" >"$r/BUILD"
+  # who cut it (12-18): a hold on that session's family refuses this release's deploy, whoever runs it
+  stamp_session "$r"
   # the guard: what was just packed must be the app of the commit this release names — never a release
   # whose history has the app fix and whose chunks do not
   if ! verify_app "$r"; then rm -rf "$r"; die "the packed app is not the app of $(git -C "$TREE" rev-parse --short=8 HEAD): release removed"; fi
+  door_gate "$r" || { rm -rf "$r"; die "the door gate failed: release $id removed (a typed message from this app would not reach the brain as the owner's)"; }
   chmod -R go-w "$r"
   echo "$id"
+}
+
+# 12-18 (friction dropped_turn:7089): the PACKED app over the PACKED brain — an owner send through the app
+# must come out owner-marked. 12-15's releases 0826/0902 paired a brain that requires the door's secret
+# with an app that never sent it; the gates (cargo tests, tree-e2e) add the header themselves and stayed
+# green, and for 5 hours the owner's messages were stored as "a local script". sim/door-gate.py boots the
+# release's own brain and app copy on free ports (~5 s), sends through the app, checks the stored turn, and
+# runs a negative control (an app with no secret must land as a script) so a green means the check can fail.
+# HUB_TEST_SKIP_DOOR_GATE=1 is for the rehearsal rigs whose "releases" are stubs; it is printed when used.
+door_gate() {
+  local r=$1 t0
+  if [ "${HUB_TEST_SKIP_DOOR_GATE:-}" = 1 ]; then echo "hub-units: door gate SKIPPED (HUB_TEST_SKIP_DOOR_GATE=1, a rehearsal)" >&2; return 0; fi
+  [ -f "$TREE/sim/door-gate.py" ] || { echo "hub-units: no $TREE/sim/door-gate.py" >&2; return 1; }
+  t0=$(date +%s)
+  python3 "$TREE/sim/door-gate.py" --bin "$r/bin/yggdrasil" --app "$r/app" >&2 || return 1
+  echo "hub-units: door gate green ($(( $(date +%s) - t0 )) s)" >&2
 }
 
 render() {
@@ -426,7 +532,7 @@ detach() {
     local pass=() v
     for v in HUB_HOME HUB_CONF HUB_UNITS HUB_PREFIX HUB_PUBLIC_URL HUB_AP_URL HUB_RESOLVE HUB_HEALTH HUB_BACKUP HUB_SIM \
              HUB_BRIDGE_BINDS HUB_BRAIN_PORT HUB_LIBRARIAN_PORT HUB_CCLIVE_PORT HUB_TAILNET_PORT HUB_PUBLIC_PORT \
-             HUB_VOICE_PORT HUB_WG_HTTP HUB_WG_UDP HUB_WG_RELAY HUB_TRUNK_STATE HUB_PV HUB_ART; do
+             HUB_VOICE_PORT HUB_WG_HTTP HUB_WG_UDP HUB_WG_RELAY HUB_TRUNK_STATE HUB_PV HUB_ART YGGDRASIL_SESSION_ID; do
       if [ -n "${!v:-}" ]; then pass+=("--setenv=$v=${!v}"); fi
     done
     systemd-run --user --unit "$P-units-$1-$(date +%s)-$$" --collect -q -p "StandardOutput=append:$LOGS/switch.log" \
@@ -435,6 +541,14 @@ detach() {
     exit 0
   fi
   echo "== $(date -Is) hub-units $*"
+}
+
+# door_claims_ok <GET /root body>: 0 when the brain counts no owner send without the door header since
+# it started, or when it does not report the counter; 1 when it counts any (the deploy rolls back)
+door_claims_ok() {
+  printf '%s' "$1" | python3 -c 'import json,sys
+d = json.load(sys.stdin)
+sys.exit(1 if (d.get("door") or {}).get("owner_claims_without_header") else 0)'
 }
 
 # every door answers: the brain (its name, MAIN), the librarian, the live helper, both apps (voice on
@@ -447,6 +561,14 @@ health() {
   for _ in $(seq 1 60); do curl -sf -m 2 -o /dev/null "$BRAIN/root" && break; sleep 1; done
   out=$(curl -sf -m 5 "$BRAIN/root" || true)
   chk "brain :${BRAIN##*:} is root omarchy" has "$out" '"name":"omarchy"'
+  # 12-18: an owner-marked send that reached the brain with no door header = a stale app in front of it
+  # (the counter is per brain process, so it counts what happened since THIS start). A brain without
+  # the field (the release before this check, on a rollback) is not a failure.
+  chk "no owner send reached the brain without the door header (GET /root door)" door_claims_ok "$out"
+  # …and the app that is to speak for the owner carries the header at all (no live turn needed)
+  if [ -d "$HUB/current/app/.next/server" ]; then
+    chk "the app in current/ sends the door header (x-ygg-door in its server code)" grep -rqF x-ygg-door "$HUB/current/app/.next/server"
+  fi
   out=$(curl -sf -m 10 "$BRAIN/session" || true)
   chk "brain: MAIN is there" has "$out" '[MAIN]'
   for _ in $(seq 1 30); do out=$(curl -sf -m 3 "$BRAIN/extensions" || true); has "$out" '"up":true' && break; sleep 1; done
@@ -590,6 +712,7 @@ door_token_file() {
 
 deploy() {
   local id=${1:?release id} prev u brain=0 bad=0 only
+  hold_check "$id"
   shift
   only=" $* "
   [ -d "$HUB/releases/$id" ] || die "no release $id"
@@ -614,6 +737,12 @@ deploy() {
   # 12-15: the door's secret (root/src/door.rs) exists before the first unit restarts, so the app
   # and the voice agent send it from their first call and the brain's first start reads it
   door_token_file
+  # 12-18: from the switch to the end of the health check (and the rollback) a hold does not cut a turn: the
+  # deploy's own rollback stays in charge (root/src/holds.rs `deploying`)
+  if [ -d "$PV/data" ]; then
+    printf '%s\n' "$id" >"$PV/data/deploying"
+    trap 'rm -f "$PV/data/deploying"' EXIT
+  fi
   ln -sfn "$HUB/releases/$id" "$HUB/current"
   local t_deploy
   t_deploy=$(date +%s%3N)
@@ -1139,6 +1268,8 @@ status() {
 
 case "${1:-status}" in
   release) release ;;
+  hold-check) hold_check "${2:-}" ;;
+  stamp-session) stamp_session "${2:?release dir}" ;; # internal: the rig's check of what `release` writes
   verify-app) shift; r=${1:?usage: hub-units.sh verify-app <release id or dir>}; [ -d "$r" ] || r=$HUB/releases/$r; verify_app "$r" ;;
   render) render ;;
   public-up) live_only public-up; public_up ;;

@@ -5,6 +5,7 @@
  *  paints this phone's cache, and its own fetch corrects it). */
 import { ocFetch } from '@/lib/oc';
 import { rootsOverview } from '@/lib/roots';
+import { resolveRoot, rootLabel, rootSlug, rowsOfTree } from '@/lib/root-names';
 import { slugify } from '@/lib/slug';
 import { isMainSlug } from '@/lib/tree-first';
 import { type WorldSeed, worldInTree } from '@/lib/world-seed';
@@ -34,6 +35,25 @@ async function tree() {
 export async function rootSeed(root: string): Promise<WorldSeed> {
   const t = await tree();
   return t ? { root, world: worldInTree(t, root) } : { root };
+}
+
+/** Who a /roots/<segment> is: its id, the segment it wears (its name), what the owner reads —
+ *  `resolved` false when the brain did not answer in time (the segment then stands for the id and
+ *  the page asks again). */
+export type RootIdentity = { id: string; slug: string; label: string; resolved: boolean };
+
+/** a computer's page, by the word in its URL — the name it wears or its id (old links, bookmarks):
+ *  its identity and its world seed, from one answer of the tree */
+export async function rootPage(segment: string): Promise<{ ident: RootIdentity; seed: WorldSeed }> {
+  const t = await tree();
+  if (!t) return { ident: { id: segment, slug: segment, label: segment, resolved: false }, seed: { root: segment } };
+  const rows = rowsOfTree(t);
+  const id = resolveRoot(segment, rows);
+  const known = rows.some((r) => r.id === id);
+  return {
+    ident: { id, slug: rootSlug(id, rows), label: rootLabel(id, rows), resolved: known },
+    seed: { root: id, world: worldInTree(t, id) },
+  };
 }
 
 type TreeRow = { title?: string; card?: { root?: unknown } | null };

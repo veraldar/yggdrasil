@@ -84,6 +84,12 @@ test('mixed turn: machinery lines go, the owner\'s words stay', () => {
   );
   // the header as a same-line prefix: only its tokens go
   assert.equal(stripUserMachinery('[clock 2026-11-19T10:00:00Z] hello'), 'hello');
+  // 12-18: the header is local time with its zone, UTC after it
+  assert.equal(stripUserMachinery('[clock 2026-12-15 22:40 CET (21:40Z)] hello'), 'hello');
+  assert.equal(
+    stripUserMachinery('[clock 2026-12-15 22:40 CET (21:40Z)] [gap since last user turn 5m]\nnext ask'),
+    'next ask'
+  );
   assert.equal(
     stripUserMachinery('[clock 2026-11-19T11:00:00Z] [inbox since your last turn]\n- x\nnext ask'),
     'next ask'
@@ -156,6 +162,21 @@ test('a whole "(quiet)" reply is recognised, as the brain\'s is_quiet does', () 
 
 test('a real answer that mentions (quiet) stays shown', () => {
   for (const t of ['(quiet) but done', 'Saved. (quiet)', 'quiet', '', '** (quiet) **', 'All 18 tests pass.']) {
+    assert.equal(isQuietReply(t), false, JSON.stringify(t));
+  }
+});
+
+// eval 12-18 B6: glm-5.3-flash answered a "(quiet)" wake with "(qiuet)" (#7692) and the bubble
+// showed. A whole reply that is one parenthesised word within one edit or swap of "quiet" is quiet
+// — the same rule as the brain's `near_quiet` (root/src/main.rs).
+test('a mistyped quiet marker is quiet', () => {
+  for (const t of ['(qiuet)', '(quite)', '(queit)', '(quiet )'.replace(' ', ''), '(quet)', '(quiett)', '(quiat)', ' (Qiuet). ', '**(qiuet)**', '(quit)', '(uiet)']) {
+    assert.equal(isQuietReply(t), true, JSON.stringify(t));
+  }
+});
+
+test('a real reply near the quiet marker stays shown', () => {
+  for (const t of ['(quiz)', '(quote)', '(suite)', '(qiuet) but done', 'Saved. (qiuet)', '(qiueet)', '(quiet) (quiet)', '(yes)', '(quietly)', '( qiuet )', '(qu1et)', '(q)', '()']) {
     assert.equal(isQuietReply(t), false, JSON.stringify(t));
   }
 });

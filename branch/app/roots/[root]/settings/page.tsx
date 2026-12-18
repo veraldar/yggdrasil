@@ -5,33 +5,24 @@
  *  `back` returns there. The /settings page's own header and blocks, scoped to that computer:
  *    world          the app's world list (components/world-picker), saved ON that computer
  *                   (each computer keeps its own); the home root's world is the app's
- *    roles          each role's engine and model there (inline editor)
- *    engines        each engine's default model there
+ *    harnesses ›    /roots/<root>/harnesses — what runs a session there (and root's providers)
+ *    roles ›        /roots/<root>/roles — every role, the full editor
  *    this computer  state, system, cpu, memory, models, joined
  *    remove         (not the home root; works while it is off too)
  *  A computer that is off keeps what home last knew of it, greyed and read-only. A save a
  *  computer cannot take says so in one line, never a bare error: a computer whose brain is
  *  older than the setting reads "<name> needs an update for this" (lib/root-outdated), and the
  *  pick goes back to what it was. */
-import { use, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTheme } from 'next-themes';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { LineIcon } from '@/components/line-icon';
-import { ProvidersBlock } from '@/components/providers-block';
 import { HOME_ROOT_KEY } from '@/components/roots-sheet';
 import { WorldPicker } from '@/components/world-picker';
-import {
-  type AgentRow,
-  type EngineRow,
-  MORE_ENGINES,
-  byRole,
-  engineLabel,
-  roleTag,
-} from '@/lib/agents';
 import { useTrunkMode } from '@/lib/auth-mode';
 import { usePinState } from '@/lib/pinned';
-import { ROOTS_PATH } from '@/lib/home-path';import { rootOfParam } from '@/lib/root-param';
+import { ROOTS_PATH } from '@/lib/home-path';import { useRootIdentity } from '@/components/root-identity';
 import {
   type WorldId,
   cacheRootTheme,
@@ -57,8 +48,6 @@ type RootSettingsResp = {
   };
   models?: string[];
   has_model?: boolean;
-  roles?: AgentRow[];
-  engines?: EngineRow[];
   joined_at?: string | null;
 };
 
@@ -125,14 +114,17 @@ function ago(t: number): string {
   return `${Math.floor(s / 86400)} d ago`;
 }
 
-export default function RootSettingsPage({ params }: { params: Promise<{ root: string }> }) {
-  const root = rootOfParam(use(params).root);
+export default function RootSettingsPage(_: { params: Promise<{ root: string }> }) {
+  const root = useRootIdentity().id;
   return <RootSettings key={root} rootId={root} />;
 }
 
 function RootSettings({ rootId }: { rootId: string }) {
   const router = useRouter();
   const enc = encodeURIComponent(rootId);
+  const ident = useRootIdentity();
+  const rootName = ident.label;
+  const hs = encodeURIComponent(ident.slug);
   const { theme: appTheme, setTheme: setHomeTheme } = useTheme();
   // next-themes only knows the stored theme after mount — no "current" marker before
   const [mounted, setMounted] = useState(false);
@@ -140,9 +132,6 @@ function RootSettings({ rootId }: { rootId: string }) {
   const [cachedHome, setCachedHome] = useState('');
   const [busy, setBusy] = useState(false);
   const [askRemove, setAskRemove] = useState(false);
-  const [openRole, setOpenRole] = useState('');
-  const [openEng, setOpenEng] = useState('');
-  const [engText, setEngText] = useState('');
   const [saveErr, setSaveErr] = useState('');
   // v1 trunk-only model form (§4.1 item 13, §5.6 F7): disabled unless pin state is "end to end"
   const trunk = useTrunkMode();
@@ -252,12 +241,12 @@ function RootSettings({ rootId }: { rootId: string }) {
       });
       const d = (await r.json().catch(() => null)) as (T & { error?: string }) | null;
       if (!r.ok) {
-        setSaveErr(d?.error || `${rootId} did not save it (${r.status})`);
+        setSaveErr(d?.error || `${rootName} did not save it (${r.status})`);
         return null;
       }
       return d ?? ({} as T);
     } catch {
-      setSaveErr(`${rootId} did not answer`);
+      setSaveErr(`${rootName} did not answer`);
       return null;
     } finally {
       editSeq.current += 1;
@@ -287,47 +276,6 @@ function RootSettings({ rootId }: { rootId: string }) {
     setSettings((cur) =>
       cur ? { ...cur, theme: next, theme_rev: d.rev ?? (cur.theme_rev ?? 0) + 1 } : cur
     );
-  };
-
-  const saveRole = async (roleName: string, patch: { harness?: string; model?: string | null }) => {
-    if (!reachable) return;
-    const d = await put<AgentRow>(`agent/${encodeURIComponent(roleName)}`, patch);
-    if (!d) return;
-    setSettings((cur) =>
-      cur
-        ? {
-            ...cur,
-            roles: (cur.roles ?? []).map((x) =>
-              x.name === roleName
-                ? {
-                    ...x,
-                    ...(patch.harness !== undefined
-                      ? { harness: patch.harness === 'root' ? null : patch.harness }
-                      : {}),
-                    ...(patch.model !== undefined ? { model: patch.model } : {}),
-                  }
-                : x
-            ),
-          }
-        : cur
-    );
-  };
-
-  const saveEngine = async (engName: string, model: string | null) => {
-    if (!reachable) return;
-    const d = await put<EngineRow>(`engine/${encodeURIComponent(engName)}`, { model });
-    if (!d) return;
-    setSettings((cur) =>
-      cur
-        ? {
-            ...cur,
-            engines: (cur.engines ?? []).map((x) =>
-              x.name === engName ? { ...x, ...(d.name === engName ? d : { model }) } : x
-            ),
-          }
-        : cur
-    );
-    setOpenEng('');
   };
 
   const pickProvider = (id: ProviderId) => {
@@ -374,10 +322,10 @@ function RootSettings({ rootId }: { rootId: string }) {
     setSaveErr('');
     try {
       const r = await fetch(`/api/roots/${enc}/remove`, { method: 'POST' });
-      if (!r.ok) return setSaveErr(`${rootId} was not removed (${r.status})`);
+      if (!r.ok) return setSaveErr(`${rootName} was not removed (${r.status})`);
       router.push(ROOTS_PATH);
     } catch {
-      setSaveErr(`${rootId} was not removed`);
+      setSaveErr(`${rootName} was not removed`);
     } finally {
       setBusy(false);
     }
@@ -386,17 +334,6 @@ function RootSettings({ rootId }: { rootId: string }) {
   const hw = settings?.hardware ?? {};
   const seenMs = msOf(settings?.seen);
   const stateText = reachable ? 'on' : seenMs ? `last seen ${ago(seenMs)}` : 'off';
-  const roles = useMemo(() => [...(settings?.roles ?? [])].sort(byRole), [settings?.roles]);
-  const engines = useMemo(() => settings?.engines ?? [], [settings?.engines]);
-  const mainEngines = useMemo(
-    () => engines.filter((e) => !(e.more ?? MORE_ENGINES.has(e.name))),
-    [engines]
-  );
-  const moreEngines = useMemo(
-    () => engines.filter((e) => e.more ?? MORE_ENGINES.has(e.name)),
-    [engines]
-  );
-  const engineModel = (e: string) => engines.find((x) => x.name === e)?.model || null;
   const current = !mounted ? undefined : isHome ? appTheme : (world ?? appTheme);
 
   return (
@@ -409,11 +346,11 @@ function RootSettings({ rootId }: { rootId: string }) {
     >
       {/* the /settings header: back (to this computer's page) · settings · whose */}
       <header className="oz-head justify-start gap-2.5">
-        <Link href={`/roots/${enc}`} className="oz-k sm" data-testid="settings-back">
+        <Link href={`/roots/${hs}`} className="oz-k sm" data-testid="settings-back">
           <LineIcon name="back" size={13} /> back
         </Link>
         <span className="min-w-0 truncate text-[13px]">
-          settings<span className="text-[var(--oz-dim)]"> · {rootId}</span>
+          settings<span className="text-[var(--oz-dim)]"> · {rootName}</span>
         </span>
       </header>
 
@@ -543,200 +480,22 @@ function RootSettings({ rootId }: { rootId: string }) {
         <WorldPicker current={current} disabled={!reachable} onPick={(w) => void pickWorld(w)} />
       </section>
 
-      {/* roles (saved on that computer) */}
-      <section className={`oz-blk ${reachable ? '' : 'oz-gone'}`} data-testid="root-roles-block">
-        <h2>roles</h2>
-        {roles.length === 0 ? (
-          <p className="text-[11px] text-[var(--oz-dim)]">{settings ? 'none' : '…'}</p>
-        ) : (
-          <ul className="plist">
-            {roles.map((r) => {
-              const eng = r.harness || 'root';
-              const model = r.model || engineModel(eng) || 'default';
-              const locked = r.name === 'coordinator';
-              const isOpen = reachable && !locked && openRole === r.name;
-              const engRow = engines.find((e) => e.name === eng);
-              const offered =
-                eng === 'root'
-                  ? settings?.models?.length
-                    ? settings.models
-                    : (engRow?.models ?? [])
-                  : (engRow?.models ?? []);
-              const mainEngChoices = mainEngines.length
-                ? mainEngines
-                : [
-                    { name: 'root', label: 'root', model: null, models: [] },
-                    { name: 'claude', label: 'Claude Code', model: null, models: [] },
-                    { name: 'antigravity', label: 'Antigravity', model: null, models: [] },
-                  ];
-              return (
-                <li key={r.name} className="prow" data-testid="root-role" data-role={r.name}>
-                  <button
-                    type="button"
-                    className="oz-k bar"
-                    disabled={!reachable || locked}
-                    aria-expanded={isOpen}
-                    onClick={() => setOpenRole(isOpen ? '' : r.name)}
-                  >
-                    <span className="truncate">
-                      <span className="mr-1 opacity-60" aria-hidden="true">
-                        [{roleTag(r.name)}]
-                      </span>
-                      {r.name === 'coordinator' ? 'main' : r.name}
-                      {' · '}
-                      <span data-testid="role-engine">{engineLabel(eng)}</span>
-                      {' · '}
-                      <span data-testid="role-model">{model}</span>
-                    </span>
-                  </button>
-                  {isOpen && (
-                    <div className="pt-1.5 pb-2.5">
-                      <div className="mb-1 text-[10px] tracking-[.1em] text-[var(--oz-dim)]">
-                        runs on
-                      </div>
-                      <div className="oz-chips mb-2.5">
-                        {mainEngChoices.map((e) => (
-                          <button
-                            key={e.name}
-                            type="button"
-                            aria-pressed={eng === e.name}
-                            data-testid={`role-${r.name}-eng-${e.name}`}
-                            onClick={() => void saveRole(r.name, { harness: e.name, model: null })}
-                          >
-                            {e.label || engineLabel(e.name)}
-                          </button>
-                        ))}
-                      </div>
-                      {offered.length > 0 &&
-                        !(offered.length === 1 && offered[0] === 'default') && (
-                          <>
-                            <div className="mb-1 text-[10px] tracking-[.1em] text-[var(--oz-dim)]">
-                              model
-                            </div>
-                            <div className="oz-chips">
-                              {offered.slice(0, 8).map((m) => (
-                                <button
-                                  key={m}
-                                  type="button"
-                                  aria-pressed={model === m}
-                                  data-testid={`role-${r.name}-model-${m}`}
-                                  onClick={() =>
-                                    void saveRole(r.name, {
-                                      harness: eng,
-                                      model: m === 'default' ? null : m,
-                                    })
-                                  }
-                                >
-                                  {m}
-                                </button>
-                              ))}
-                            </div>
-                          </>
-                        )}
-                    </div>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        )}
+      {/* Settings v2: the two rows behind which the roles, the harnesses and the providers live
+          (storyboard H1/T1/…: the same two rows on every root) */}
+      <section className={`oz-blk ${reachable ? '' : 'oz-gone'}`} data-testid="root-rows-block">
+        <ul className="plist">
+          <li className="prow">
+            <Link href={`/roots/${hs}/harnesses`} data-testid="harnesses-link" className="oz-k bar">
+              <span className="truncate">harnesses ›</span>
+            </Link>
+          </li>
+          <li className="prow">
+            <Link href={`/roots/${hs}/roles`} data-testid="roles-link" className="oz-k bar">
+              <span className="truncate">roles ›</span>
+            </Link>
+          </li>
+        </ul>
       </section>
-
-      {/* engines */}
-      {engines.length > 0 && (
-        <section
-          className={`oz-blk ${reachable ? '' : 'oz-gone'}`}
-          data-testid="root-engines-block"
-        >
-          <h2>engines</h2>
-          <ul className="plist">
-            {mainEngines.map((e) => {
-              const label = e.label || engineLabel(e.name);
-              const isOpen = reachable && openEng === e.name;
-              const cur = e.model || 'default';
-              const free =
-                !e.models?.length || (e.models.length === 1 && e.models[0] === 'default');
-              return (
-                <li key={e.name} className="prow" data-testid="root-engine" data-engine={e.name}>
-                  <button
-                    type="button"
-                    className="oz-k bar"
-                    disabled={!reachable}
-                    aria-expanded={isOpen}
-                    onClick={() => {
-                      setOpenEng(isOpen ? '' : e.name);
-                      setEngText(e.model || '');
-                    }}
-                  >
-                    <span className="truncate">
-                      {label}
-                      {' · '}
-                      <span data-testid="engine-model">{e.model || 'its default'}</span>
-                    </span>
-                  </button>
-                  {isOpen &&
-                    (free ? (
-                      <div className="flex gap-1.5 pt-1.5 pb-2">
-                        <input
-                          value={engText}
-                          onChange={(x) => setEngText(x.target.value)}
-                          onKeyDown={(x) =>
-                            x.key === 'Enter' && void saveEngine(e.name, engText.trim() || null)
-                          }
-                          placeholder="empty = its default"
-                          aria-label={`${label} default model`}
-                          className="oz-field"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => void saveEngine(e.name, engText.trim() || null)}
-                          className="oz-k ok px-3"
-                        >
-                          save
-                        </button>
-                      </div>
-                    ) : (
-                      <div className="oz-chips pt-1.5 pb-2">
-                        {e.models.slice(0, 8).map((m) => (
-                          <button
-                            key={m}
-                            type="button"
-                            aria-pressed={cur === m}
-                            data-testid={`engine-${e.name}-model-${m}`}
-                            onClick={() => void saveEngine(e.name, m === 'default' ? null : m)}
-                          >
-                            {m}
-                          </button>
-                        ))}
-                      </div>
-                    ))}
-                </li>
-              );
-            })}
-          </ul>
-          {moreEngines.length > 0 && reachable && (
-            <details className="pt-0">
-              <summary className="cursor-pointer text-[11px] text-[var(--oz-dim)]">
-                more engines
-              </summary>
-              <ul className="plist mt-1.5">
-                {moreEngines.map((e) => (
-                  <li key={e.name} className="prow">
-                    <div className="oz-k bar" aria-disabled="true">
-                      <span className="truncate">
-                        {e.label || engineLabel(e.name)} · {e.model || 'its default'}
-                      </span>
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            </details>
-          )}
-        </section>
-      )}
-
-      {/* providers (per root: z.ai, Ollama on LAN, OpenRouter, …) */}
-      <ProvidersBlock rootId={rootId} isHome={isHome} disabled={!reachable} />
 
       {/* this computer */}
       <section className="oz-blk" data-testid="root-info-block">
@@ -797,9 +556,9 @@ function RootSettings({ rootId }: { rootId: string }) {
             <div
               className="flex flex-col gap-2"
               role="alertdialog"
-              aria-label={`Remove ${rootId}?`}
+              aria-label={`Remove ${rootName}?`}
             >
-              <p className="text-[12.5px]">Remove {rootId}?</p>
+              <p className="text-[12.5px]">Remove {rootName}?</p>
               <div className="flex gap-1.5">
                 <button
                   type="button"
@@ -828,7 +587,7 @@ function RootSettings({ rootId }: { rootId: string }) {
                 data-testid="root-remove-btn"
                 onClick={() => setAskRemove(true)}
               >
-                remove {rootId}
+                remove {rootName}
               </button>
             </div>
           )}

@@ -394,5 +394,89 @@ with tempfile.TemporaryDirectory() as tmp:
     check("a day of meter minutes with no test request is amber 'the uptime line is blind'",
           any("uptime line is blind" in a for a in amber) and not any("up " in g for g in green), str((amber, green)))
 
+# ---- the day report's line (12-17 friction: 12-16's "10 answers failed" and "dropped 3× (None)" left
+# MAIN guessing; the page was one line of 19,326 characters, which the read tool cuts at 2,000)
+
+def day_line(events, deploys, day="2026-12-16", tz="UTC"):
+    """`trunk-report.py day` over these bridge events + deploy records (in zone `tz`): (line, page text)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        d = os.path.join(tmp, "obs")
+        os.makedirs(d)
+        for e in sorted(events, key=lambda e: e["ts"]):
+            e["t"] = dt.datetime.fromtimestamp(e["ts"] / 1000, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            with open(os.path.join(d, f"bridge-events-{day}.jsonl"), "a") as f:
+                f.write(json.dumps(e) + "\n")
+        with open(os.path.join(d, f"bridge-min-{day}.jsonl"), "w") as f:
+            f.write(json.dumps({"ts": int(dt.datetime.fromisoformat(day).replace(tzinfo=dt.timezone.utc).timestamp() * 1000) + 3600_000, "c": {}, "g": {"link": 1}, "h": {}}) + "\n")
+        dep = os.path.join(tmp, "deploys.jsonl")
+        with open(dep, "w") as f:
+            f.writelines(json.dumps(x) + "\n" for x in deploys)
+        out = os.path.join(tmp, "art")
+        r = subprocess.run([sys.executable, TOOL, "--obs", d, "--out", out, "--deploys", dep, "day", "--day", day],
+                           capture_output=True, text=True, env={**os.environ, "TZ": tz})
+        page = open(os.path.join(out, f"trunk-day-{day}.html")).read()
+        return r.stdout.strip(), page
+
+
+D0 = int(dt.datetime(2026, 12, 16, 0, 0, tzinfo=dt.timezone.utc).timestamp() * 1000)
+
+
+def t(h, m, s=0, ms=0):
+    return D0 + ((h * 60 + m) * 60 + s) * 1000 + ms
+
+
+def stream(ts, st, route="api.session.messages", ms=0):
+    return {"kind": "stream", "via": "tunnel", "route": route, "target": "app", "st": st, "in": 1, "out": 1, "ms": ms, "ts": ts}
+
+
+# three deploy restarts (switch → answered again) and what happened around them, as on 12-16
+deploys_1216 = [{"id": "r1", "switch_ms": t(8, 19, 24), "up_ms": t(8, 20, 28)},
+                {"id": "r2", "switch_ms": t(11, 43, 8), "up_ms": t(11, 43, 14)},
+                {"id": "r3", "switch_ms": t(22, 8, 52), "up_ms": t(22, 8, 55)}]
+events_1216 = [stream(t(8, 20, 26), 502), stream(t(8, 20, 26), 502, "api.artifact"),   # restart 1: 2 × 502
+               stream(t(8, 48, 28), 0, "api.file", 13215),                              # client left first
+               stream(t(11, 43, 11), 0),                                                # restart 2
+               stream(t(20, 26, 30), 0),                                                # client left first
+               stream(t(22, 8, 52, 884), 502, "api.roots"), stream(t(22, 8, 52, 938), 0),
+               stream(t(22, 8, 53), 502), stream(t(22, 8, 53, 400), 502, "api.diag"),  # restart 3: 4
+               stream(t(22, 49, 40), 0),                                                # client left first
+               stream(t(9, 0), 200), stream(t(9, 1), 404)]
+events_1216 += [{"kind": "link.down", "ts": t(11, 44, 6), "why": None, "up_s": 55},    # one minute after restart 2's first link-up
+                {"kind": "link.down", "ts": t(12, 50, 18), "why": None, "up_s": 3971},
+                {"kind": "link.down", "ts": t(15, 36, 53), "why": None, "up_s": 9883}]
+line, page_txt = day_line(events_1216, deploys_1216)
+want = "[trunk] 2026-12-16: ! 10 failed: 7 in deploy restarts (08:20, 11:43, 22:08), 3 client left; drops 11:44 (deploy), 12:50, 15:36 — /api/artifact/trunk-day-2026-12-16.html"
+check("the posted line says where the failures fell and when the channel dropped", line == want, line)
+check("the page's own flags say the same split", "10 failed: 7 in deploy restarts (08:20, 11:43, 22:08), 3 client left" in page_txt
+      and "the channel dropped 3× — 11:44 (deploy), 12:50, 15:36" in page_txt, "no flag text")
+check("a page's lines are cut by no reader: none passes 2,000 characters", max(len(l) for l in page_txt.split("\n")) < 2000,
+      str(max(len(l) for l in page_txt.split("\n"))))
+
+# without a deploy record nothing is a restart: every no-answer is the client leaving, every 5xx its own
+line, _ = day_line(events_1216, [])
+check("no deploy record: the split says so", "10 failed: 5 client left, 5 other 5xx" in line, line)
+# a day with a long one-minute strip (300 test requests) still reads line by line
+probes = [{"kind": "probe", "from": "home", "ok": True, "ms": 120, "ts": t(0, 0) + i * 300_000} for i in range(288)]
+_, page_txt = day_line(events_1216 + probes, deploys_1216)
+check("a full day of test requests is one line a block too", max(len(l) for l in page_txt.split("\n")) < 2000
+      and page_txt.count("\n") > 288, str(max(len(l) for l in page_txt.split("\n"))))
+# only a deploy-caused failure, one restart: singular
+line, _ = day_line([stream(t(11, 43, 11), 0), stream(t(11, 43, 12), 502)], deploys_1216)
+check("one restart reads in the singular", "2 failed: 2 in deploy restart (11:43)" in line and "drops" not in line, line)
+
+# the real 12-16 meter files, when they are still on this machine (the machine's own zone: CET)
+real = os.path.expanduser("~/.local/share/yggdrasil/hub/obs")
+real_deploys = os.path.expanduser("~/.local/share/yggdrasil/hub/logs/deploys.jsonl")
+if os.path.exists(os.path.join(real, "bridge-events-2026-12-16.jsonl")) and os.path.exists(real_deploys):
+    with tempfile.TemporaryDirectory() as out:
+        r = subprocess.run([sys.executable, TOOL, "--obs", real, "--out", out, "--deploys", real_deploys, "day", "--day", "2026-12-16"],
+                           capture_output=True, text=True, env={**os.environ, "TZ": "Europe/Zurich"})
+        check("the real 12-16 files: \"10 failed: 7 in deploy restarts (08:20, 11:43, 22:08), 3 client left; drops 11:44 (deploy), 12:50, 15:36\"",
+              "! 10 failed: 7 in deploy restarts (08:20, 11:43, 22:08), 3 client left; drops 11:44 (deploy), 12:50, 15:36 —" in r.stdout, r.stdout + r.stderr)
+        real_page = open(os.path.join(out, "trunk-day-2026-12-16.html")).read()
+        check("…and its page has no line over 2,000 characters", max(len(l) for l in real_page.split("\n")) < 2000)
+else:
+    print("SKIP the real 12-16 files are not on this machine")
+
 print("trunk-report release-check: %d failed" % len(FAILS) if FAILS else "trunk-report release-check: all passed")
 sys.exit(1 if FAILS else 0)

@@ -54,6 +54,7 @@ import { promisify } from 'util';
 import { addDeviceRoot, allowlistedRoots, listDevices } from '@/lib/devices';
 import { OC } from '@/lib/oc';
 import { clientKey } from '@/lib/region';
+import { resolveRoot } from '@/lib/root-names';
 
 const run = promisify(execFile);
 
@@ -460,6 +461,19 @@ export function trunkDirectory(): Map<string, string> | null {
   }
 }
 
+/**
+ * Behind a v1 trunk a root's id is the trunk's (thor-2, rt_…) and its NAME the owner's (thor): a page
+ * address `/roots/<segment>` that is no id of the directory but the name of exactly one root is that
+ * root's id. An id always wins (a name never shadows one), and a name two roots share is no address.
+ * null: leave the segment as typed (no trunk here, an id, an unknown name, an ambiguous one).
+ */
+export function rootIdOfName(segment: string): string | null {
+  const dir = trunkDirectory();
+  if (!dir || dir.has(segment)) return null;
+  const ids = [...dir].filter(([, name]) => name === segment).map(([id]) => id);
+  return ids.length === 1 ? ids[0] : null;
+}
+
 /** The joined roots, removed ones left out. Behind a v1 trunk only those in its directory, by the
  *  trunk's name: a hub's roots.json is v0's, kept for the way back (a root left out of the import
  *  is not in the tree). */
@@ -477,6 +491,21 @@ export async function listRoots() {
       delivered_at: delivered_at ?? null,
       wg_fp: wg_pub ? wgFingerprint(wg_pub) : null,
     }));
+}
+
+/** The root id a /roots/<segment> API call means: its id, or the name it wears (lib/root-names.ts).
+ *  Joined roots (roots.json, by the trunk's names behind a trunk) answer here; a root only the brain
+ *  knows keeps the word as typed — the brain resolves names too. */
+export async function canonRootId(segment: string): Promise<string> {
+  try {
+    const dir = trunkDirectory();
+    const rows = dir
+      ? [...dir].map(([id, name]) => ({ id, name }))
+      : (await listRoots()).map((r) => ({ id: r.id, name: r.name }));
+    return resolveRoot(segment, rows);
+  } catch {
+    return segment;
+  }
 }
 
 export function rootIdFor(name: string, taken: Set<string>): string {
@@ -997,7 +1026,8 @@ export type RootBuild = {
   plat: string;
 };
 
-type BrainRoot = RootLive & { name: string; os: string | null };
+/** `name` is the root's id (the brain's key); `label` the name the owner sees, when the trunk gave it one */
+type BrainRoot = RootLive & { name: string; label: string | null; os: string | null };
 
 function rootBuild(v: unknown): RootBuild | null {
   const o = (v && typeof v === 'object' ? v : null) as Record<string, unknown> | null;
@@ -1023,8 +1053,10 @@ function brainRoot(v: unknown): BrainRoot | null {
   const o = (v && typeof v === 'object' ? v : {}) as Record<string, unknown>;
   const name = str(o.name);
   if (!ROOT_NAME.test(name)) return null;
+  const label = strN(o.label);
   return {
     name,
+    label: label && label !== name ? label : null,
     os: strN(o.os),
     arch: strN(o.arch),
     cpus: num0(o.cpus),
@@ -1133,7 +1165,7 @@ export async function rootsOverview() {
     if (dir && !dir.has(b.name)) continue;
     roots.push({
       id: b.name,
-      name: dir?.get(b.name) || b.name,
+      name: dir?.get(b.name) || b.label || b.name,
       os: b.os || '',
       host: '',
       joined_at: null,

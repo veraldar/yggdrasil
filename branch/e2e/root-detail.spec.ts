@@ -19,7 +19,7 @@ import { gotoHome, homePath } from './home';
  *  - 360px zero horizontal overflow on a computer's page, its artifacts and its settings
  *  - its page: same rows as home screen, + new session, bottom MAIN bar
  *  - its settings: the world saved on the brain (persists across reload + fresh browser
- *    context), roles inline editor, this computer info
+ *    context), roles and harnesses as rows that open pages of their own (settings v2), this computer info
  *  - offline remote computer state: keeps world, last-seen, dimmed rows + read-only note,
  *    disabled controls, remove still enabled
  */
@@ -37,7 +37,7 @@ async function assertNoOverflow360(page: Page, label: string) {
   expect(scrollWidth, `${label}: horizontal overflow at 360px`).toBeLessThanOrEqual(clientWidth);
 }
 
-test('a computer\'s page on sim twin at 360px: page, artifacts, settings, per-root theme persistence', async ({
+test("a computer's page on sim twin at 360px: page, artifacts, settings, per-root theme persistence", async ({
   page,
   browser,
   request,
@@ -51,9 +51,7 @@ test('a computer\'s page on sim twin at 360px: page, artifacts, settings, per-ro
 
   // seed a session so the page has a real row to check
   const seedTitle = `rd-check-${Date.now().toString(36)}`;
-  const created = await (
-    await request.post('/api/session', { data: { name: seedTitle } })
-  ).json();
+  const created = await (await request.post('/api/session', { data: { name: seedTitle } })).json();
   expect(created.id).toBeTruthy();
 
   try {
@@ -85,7 +83,9 @@ test('a computer\'s page on sim twin at 360px: page, artifacts, settings, per-ro
       timeout: 15_000,
     });
     await expect(page.getByTestId('root-main')).toBeVisible();
-    await expect(page.locator('[data-testid^="tab-"], [data-testid="roots-back"], .oz-tabs')).toHaveCount(0);
+    await expect(
+      page.locator('[data-testid^="tab-"], [data-testid="roots-back"], .oz-tabs')
+    ).toHaveCount(0);
     await assertNoOverflow360(page, 'its page');
     await shot(page, '2-sessions');
 
@@ -107,20 +107,25 @@ test('a computer\'s page on sim twin at 360px: page, artifacts, settings, per-ro
       timeout: 15_000,
     });
     await expect(page.getByTestId('root-world-block')).toBeVisible();
-    await expect(page.getByTestId('root-roles-block')).toBeVisible();
+    await expect(page.getByTestId('root-rows-block')).toBeVisible();
+    await expect(page.getByTestId('roles-link')).toBeVisible();
+    await expect(page.getByTestId('harnesses-link')).toBeVisible();
     await expect(page.getByTestId('root-info-block')).toBeVisible();
     await expect(page.getByTestId('roots-state')).toHaveText('on');
     await assertNoOverflow360(page, 'its settings');
 
     await page.locator('[data-testid="world-pick"][data-world="terminus"]').click();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'terminus');
-    await expect(
-      page.locator('[data-testid="world-pick"][data-world="terminus"]')
-    ).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('[data-testid="world-pick"][data-world="terminus"]')).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
     await shot(page, '4-settings-terminus');
 
     // verify saved on the brain itself
-    const afterSet = (await (await request.get(`/api/roots/${encodeURIComponent(home)}/settings`)).json()) as {
+    const afterSet = (await (
+      await request.get(`/api/roots/${encodeURIComponent(home)}/settings`)
+    ).json()) as {
       theme: string;
     };
     expect(afterSet.theme).toBe('terminus');
@@ -149,10 +154,20 @@ test('a computer\'s page on sim twin at 360px: page, artifacts, settings, per-ro
     });
     await otherCtx.close();
 
-    // expand a role inline editor in settings
-    await page.locator('[data-testid="root-role"][data-role="lead"] > button').click();
-    await expect(page.getByTestId('role-lead-eng-root')).toBeVisible();
-    await assertNoOverflow360(page, 'settings role expanded');
+    // the roles row opens this computer's roles page; a role opens its own editor (settings v2:
+    // no inline editor on the settings page any more)
+    await page.getByTestId('roles-link').click();
+    await page.waitForURL(new RegExp(`/roots/${encodeURIComponent(home)}/roles$`), {
+      timeout: 15_000,
+    });
+    await page.locator('[data-testid="role-row"][data-role="lead"]').click();
+    await page.waitForURL(new RegExp(`/roots/${encodeURIComponent(home)}/roles/lead$`), {
+      timeout: 15_000,
+    });
+    await expect(page.getByTestId('harness-chip-root')).toBeVisible();
+    await assertNoOverflow360(page, 'role editor');
+    await page.goto(`/roots/${encodeURIComponent(home)}/settings`);
+    await expect(page.getByTestId('root-world-block')).toBeVisible();
 
     // restore home theme to aether
     await page.locator('[data-testid="world-pick"][data-world="aether"]').click();
@@ -178,7 +193,16 @@ test.describe('offline remote root at 360px', () => {
     await page.route('**/api/roots', (r) =>
       r.fulfill({
         json: {
-          home: { name: 'omarchy', os: 'linux', arch: 'x86_64', cpus: 16, mem_gb: 30, running: 1, theme: 'aether', main: 'm0' },
+          home: {
+            name: 'omarchy',
+            os: 'linux',
+            arch: 'x86_64',
+            cpus: 16,
+            mem_gb: 30,
+            running: 1,
+            theme: 'aether',
+            main: 'm0',
+          },
           roots: [
             {
               id: 'mac-studio',
@@ -315,14 +339,32 @@ test.describe('same design as the home screen at 360px', () => {
       r.fulfill({
         json: {
           home: {
-            name: 'omarchy', os: 'linux', arch: 'x86_64', cpus: 16, mem_gb: 30, running: 0,
-            theme: 'aether', theme_rev: 0, main: null,
+            name: 'omarchy',
+            os: 'linux',
+            arch: 'x86_64',
+            cpus: 16,
+            mem_gb: 30,
+            running: 0,
+            theme: 'aether',
+            theme_rev: 0,
+            main: null,
           },
           roots: [
             {
-              id: 'debian-box', name: 'debian-box', os: 'linux', arch: 'x86_64', cpus: 16,
-              mem_gb: 30, reachable: true, seen: now, running: 0, models: ['glm-5.3-flash'],
-              theme: 'stagnation', theme_rev: 0, main: 'm1', main_proxy: 'p1',
+              id: 'debian-box',
+              name: 'debian-box',
+              os: 'linux',
+              arch: 'x86_64',
+              cpus: 16,
+              mem_gb: 30,
+              reachable: true,
+              seen: now,
+              running: 0,
+              models: ['glm-5.3-flash'],
+              theme: 'stagnation',
+              theme_rev: 0,
+              main: 'm1',
+              main_proxy: 'p1',
             },
           ],
           joins: [],
@@ -336,7 +378,15 @@ test.describe('same design as the home screen at 360px', () => {
           reachable: true,
           main: { id: 'm1', proxy: 'p1', title: '[MAIN]', preview: 'talk to debian-box' },
           sessions: [
-            { id: 's1', title: 'disk check', agent: 'build', status: 'done', headline: 'all disks fine', updated: now - 60_000, proxy: 'p2' },
+            {
+              id: 's1',
+              title: 'disk check',
+              agent: 'build',
+              status: 'done',
+              headline: 'all disks fine',
+              updated: now - 60_000,
+              proxy: 'p2',
+            },
           ],
         },
       })
@@ -344,10 +394,17 @@ test.describe('same design as the home screen at 360px', () => {
     await page.route('**/api/roots/debian-box/settings', (r) =>
       r.fulfill({
         json: {
-          root: 'debian-box', home: false, reachable: true, seen: now,
-          theme: 'stagnation', theme_rev: 0,
+          root: 'debian-box',
+          home: false,
+          reachable: true,
+          seen: now,
+          theme: 'stagnation',
+          theme_rev: 0,
           hardware: { os: 'linux', arch: 'x86_64', cpus: 16, mem_gb: 30 },
-          models: ['glm-5.3-flash'], roles: [], engines: [], joined_at: '2026-11-23T19:00:56Z',
+          models: ['glm-5.3-flash'],
+          roles: [],
+          engines: [],
+          joined_at: '2026-11-23T19:00:56Z',
         },
       })
     );
@@ -367,9 +424,19 @@ test.describe('same design as the home screen at 360px', () => {
         (q) => getComputedStyle(document.querySelector(q)!).getPropertyValue('--oz-bg').trim(),
         sel
       );
-    const KEY_CSS = ['height', 'font-size', 'justify-content', 'background-color', 'border-top-color', 'color'];
+    const KEY_CSS = [
+      'height',
+      'font-size',
+      'justify-content',
+      'background-color',
+      'border-top-color',
+      'color',
+    ];
     const cssOf = (loc: import('@playwright/test').Locator) =>
-      loc.evaluate((el, props) => props.map((p) => getComputedStyle(el).getPropertyValue(p)), KEY_CSS);
+      loc.evaluate(
+        (el, props) => props.map((p) => getComputedStyle(el).getPropertyValue(p)),
+        KEY_CSS
+      );
 
     // home: the tree answers (the sheet lists debian-box) and the app stays utopia
     await page.goto(homePathOf('omarchy'));
@@ -411,8 +478,14 @@ test.describe('same design as the home screen at 360px', () => {
     const [rootsHere, artifactsHere, refreshHere] = await keyBoxes();
     await expect(page.getByTestId('requests-key'), 'no requests key on a computer').toHaveCount(0);
     expect(rootsHere, 'roots key (the slot of the home-only requests key)').toEqual(homeRequests);
-    expect({ w: rootsHere!.width, h: rootsHere!.height }, 'roots key box').toEqual({ w: homeKeys[0]!.width, h: homeKeys[0]!.height });
-    expect([artifactsHere, refreshHere], 'artifacts and refresh do not move').toEqual([homeKeys[1], homeKeys[2]]);
+    expect({ w: rootsHere!.width, h: rootsHere!.height }, 'roots key box').toEqual({
+      w: homeKeys[0]!.width,
+      h: homeKeys[0]!.height,
+    });
+    expect([artifactsHere, refreshHere], 'artifacts and refresh do not move').toEqual([
+      homeKeys[1],
+      homeKeys[2],
+    ]);
     await expect(page.getByTestId('home-title')).toHaveText('debian-box');
     await expect(page.getByTestId('root-band')).toBeVisible();
     await expect(page.getByTestId('working-filter')).toHaveText('all quiet');
@@ -427,9 +500,10 @@ test.describe('same design as the home screen at 360px', () => {
     await page.getByTestId('home-title').click();
     await page.waitForURL(/\/roots\/debian-box\/settings$/, { timeout: 15_000 });
     await expect(page.locator('.oz-world[data-testid="world-pick"]')).toHaveCount(8);
-    await expect(
-      page.locator('[data-testid="world-pick"][data-world="utopia"]')
-    ).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('[data-testid="world-pick"][data-world="utopia"]')).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
     await assertNoOverflow360(page, 'unpicked settings');
     await shot(page, '9-unpicked-settings');
   });

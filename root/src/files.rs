@@ -523,7 +523,7 @@ pub fn safe_artifact_name(name: &str) -> bool {
 
 /// Where this root's sessions leave files for the owner: YGG_ARTIFACTS_DIR (`:`-separated), the
 /// project's `artifacts/`, the session's own folder's `artifacts/`, the data dir's `artifacts/`.
-fn artifact_dirs(st: &AppState, session: Option<&str>) -> Vec<PathBuf> {
+pub(crate) fn artifact_dirs(st: &AppState, session: Option<&str>) -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = std::env::var("YGG_ARTIFACTS_DIR").unwrap_or_default().split(':').filter(|s| !s.trim().is_empty()).map(PathBuf::from).collect();
     v.push(st.tools.project_dir.join("artifacts"));
     if let Some(cwd) = session.and_then(|s| st.sessions.lock().unwrap().get(s).and_then(|s| s.info["cwd"].as_str().map(PathBuf::from))) {
