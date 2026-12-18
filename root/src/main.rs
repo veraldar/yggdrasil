@@ -86,6 +86,9 @@ mod gate;
 mod go_guard;
 mod harness;
 mod holds;
+#[cfg(test)]
+#[path = "hold_stops_turn_tests.rs"]
+mod hold_stops_turn_tests;
 mod ledger;
 #[cfg(test)]
 #[path = "ledger_tests.rs"]
@@ -2934,6 +2937,27 @@ fn abort_grace() -> std::time::Duration {
     std::time::Duration::from_millis(ms)
 }
 
+/// Ends the turn running in `id` (no archive, the queue stays): the cancel is notified, and a turn stuck
+/// outside its cancel point is cut after the grace. Returns whether a turn was running. The one abort
+/// path: the HTTP route and `session_hold` (tree.rs) both use it.
+pub(crate) fn abort_running(st: &AppState, id: &str) -> bool {
+    let Some(n) = st.running.lock().unwrap().get(id).cloned() else { return false };
+    n.notify_one();
+    // a turn stuck outside its cancel point never answers the notify: after the grace the
+    // task itself is cut and the crash cleanup ends the run
+    let (st2, id2) = (st.clone(), id.to_string());
+    tokio::spawn(async move {
+        tokio::time::sleep(abort_grace()).await;
+        let task = st2.turn_tasks.lock().unwrap_or_else(|e| e.into_inner()).get(&id2).cloned();
+        if let Some((c, h)) = task.filter(|(c, _)| Arc::ptr_eq(c, &n)) {
+            let _ = c;
+            eprintln!("ABORT: session {id2} did not stop within the grace — cutting its turn task");
+            h.abort();
+        }
+    });
+    true
+}
+
 /// `POST /session/:id/abort` — like opencode: returns `true` if a reply was in flight. A proxy's
 /// turn followed here is stopped there through its handle (relay.rs); otherwise the other root
 /// is asked directly.
@@ -2941,25 +2965,9 @@ async fn abort_session(State(st): State<AppState>, Path(id): Path<String>) -> Re
     if !st.sessions.lock().unwrap().contains_key(&id) {
         return not_found(&id);
     }
-    let handle = st.running.lock().unwrap().get(&id).cloned();
-    match handle {
-        Some(n) => {
-            n.notify_one();
-            // a turn stuck outside its cancel point never answers the notify: after the grace the
-            // task itself is cut and the crash cleanup ends the run
-            let (st2, id2) = (st.clone(), id.clone());
-            tokio::spawn(async move {
-                tokio::time::sleep(abort_grace()).await;
-                let task = st2.turn_tasks.lock().unwrap_or_else(|e| e.into_inner()).get(&id2).cloned();
-                if let Some((c, h)) = task.filter(|(c, _)| Arc::ptr_eq(c, &n)) {
-                    let _ = c;
-                    eprintln!("ABORT: session {id2} did not stop within the grace — cutting its turn task");
-                    h.abort();
-                }
-            });
-            Json(true).into_response()
-        }
-        None => match peers::remote_of(&st, &id) {
+    match abort_running(&st, &id) {
+        true => Json(true).into_response(),
+        false => match peers::remote_of(&st, &id) {
             Some((root, rid)) => match relay::abort_remote(&st, &root, &rid).await {
                 Ok(b) => Json(b).into_response(),
                 Err(e) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": e }))).into_response(),
@@ -6817,7 +6825,7 @@ fn step_cap(st: &AppState, id: &str, prof: &profiles::Profile) -> Option<usize> 
 
 /// A tree tool call that handed work off and went through (its output says so first).
 fn is_dispatch(tool: &str, output: &str) -> bool {
-    matches!(tool, "session_start" | "session_send") && (output.starts_with("STARTED") || output.starts_with("SENT"))
+    matches!(tool, "session_start" | "session_send") && (output.starts_with("STARTED") || output.starts_with("SENT") || output.starts_with("QUEUED"))
 }
 
 /// What one tool call did, as the voice rule "the line said before the tool is the reply" reads it.

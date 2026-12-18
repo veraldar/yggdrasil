@@ -718,11 +718,24 @@ impl Proc {
         self.0.as_mut().expect("the child is only taken on drop")
     }
 
-    /// Asks the process to stop: claude then stops the background tasks it started.
+    /// Asks the process to stop: claude then stops the background tasks it started. The whole group is
+    /// asked: what claude started in its own group (a foreground Bash call) is not left behind.
     fn terminate(&mut self) {
         if let Some(pid) = self.child().id() {
-            // SAFETY: kill(2) on our own child's pid (not reaped yet: `id()` is Some)
-            unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
+            signal_group(pid, libc::SIGTERM, true);
+        }
+    }
+}
+
+/// Signals the harness's process group (it leads one: `process_group(0)`), then the pid itself in case
+/// the group could not be made.
+fn signal_group(pid: u32, sig: libc::c_int, leader_unreaped: bool) {
+    // SAFETY: kill(2) on our own child's pid / its group. The pid itself only while the child is not reaped
+    // (a reaped pid may be someone else's); the group alone after, when it may be empty (ESRCH)
+    unsafe {
+        libc::kill(-(pid as libc::pid_t), sig);
+        if leader_unreaped {
+            libc::kill(pid as libc::pid_t, sig);
         }
     }
 }
@@ -733,9 +746,9 @@ impl Drop for Proc {
         if matches!(c.try_wait(), Ok(Some(_))) {
             return;
         }
-        if let Some(pid) = c.id() {
-            // SAFETY: as in `terminate`
-            unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
+        let pid = c.id();
+        if let Some(pid) = pid {
+            signal_group(pid, libc::SIGTERM, true);
         }
         match tokio::runtime::Handle::try_current() {
             Ok(rt) => {
@@ -743,10 +756,17 @@ impl Drop for Proc {
                     if tokio::time::timeout(STOP_GRACE, c.wait()).await.is_err() {
                         let _ = c.kill().await;
                     }
+                    // whatever of its group ignored the TERM goes now (the leader is gone either way)
+                    if let Some(pid) = pid {
+                        signal_group(pid, libc::SIGKILL, false);
+                    }
                 });
             }
             Err(_) => {
                 let _ = c.start_kill();
+                if let Some(pid) = pid {
+                    signal_group(pid, libc::SIGKILL, false);
+                }
             }
         }
     }
@@ -772,6 +792,9 @@ async fn drive<W: Future<Output = ()>>(
     mut on: impl FnMut(&Ev),
 ) -> Result<Outcome, String> {
     cmd.kill_on_drop(false); // `Proc` stops it
+    // 12-18: the harness leads its own process group, so stopping it stops what it started too (a `claude -p`
+    // killed alone left its Bash tool's `sleep 600` — a deploy's stand-in — running after a hold)
+    cmd.process_group(0);
     let mut child = Proc(Some(cmd.spawn().map_err(|e| format!("{} not runnable: {e}", kind.name()))?));
     if let Some(input) = stdin {
         let mut sin = child.child().stdin.take().ok_or("no stdin")?;
@@ -827,6 +850,9 @@ async fn drive<W: Future<Output = ()>>(
                 continue;
             }
             Next::Late => {
+                if let Some(pid) = child.child().id() {
+                    signal_group(pid, libc::SIGKILL, true);
+                }
                 let _ = child.child().start_kill();
                 break;
             }
@@ -924,6 +950,7 @@ echo '{{"type":"system","subtype":"init","session_id":"cc-1"}}'
 setsid sleep {bg_secs} >/dev/null 2>&1 &
 BG=$!
 echo $BG > {dir}/bg
+sleep 0.3
 trap '{on_term}' TERM
 echo '{{"type":"assistant","session_id":"cc-1","message":{{"content":[{{"type":"text","text":"REPLY"}}]}}}}'
 echo '{{"type":"result","subtype":"success","is_error":false,"result":"REPLY","session_id":"cc-1"}}'
@@ -1027,6 +1054,40 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"CONTINUED
         cleanup(&dir);
         assert!(was_alive, "the background task ran while the turn did");
         assert!(stopped, "dropping the turn stopped the harness and its background task");
+    }
+
+    /// 12-18 (a held claude lead): the harness's Bash tool child (`sleep 600`, a deploy's stand-in) is a
+    /// plain child in its group, not a `setsid` background task. Aborting the turn used to stop `claude`
+    /// and leave it running. The whole group goes: at once on SIGTERM, and a straggler that ignores it
+    /// after the grace.
+    #[tokio::test]
+    async fn an_aborted_turn_takes_the_harnesss_bash_child_with_it() {
+        for (name, trap, bound) in [("grp-term", "", Duration::from_secs(3)), ("grp-kill", "trap '' TERM; ", STOP_GRACE + Duration::from_secs(3))] {
+            let dir = tmp(name);
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let script = format!("{trap}echo '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"cc-1\"}}'\nsleep 600 &\necho $! > {d}/child\necho $$ > {d}/cli\nwait\n", d = dir.display());
+            let mut cmd = tokio::process::Command::new("sh");
+            cmd.arg("-c").arg(script).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+            let h = tokio::spawn(async move { drive(Kind::Claude, cmd, Some(String::new()), None, std::future::pending::<()>, |_| {}).await });
+            let t0 = std::time::Instant::now();
+            while std::fs::read_to_string(dir.join("cli")).map_or(true, |t| t.trim().is_empty()) && t0.elapsed() < Duration::from_secs(10) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let rd = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap().trim().parse::<i32>().unwrap();
+            let (cli, child) = (rd("cli"), rd("child"));
+            assert!(alive(cli) && alive(child), "{name}: both run while the turn does");
+            h.abort();
+            let _ = h.await;
+            let (cli_gone, child_gone) = (gone_within(cli, bound).await, gone_within(child, bound).await);
+            // never leave a straggler to later tests
+            unsafe { libc::kill(child, libc::SIGKILL) };
+            unsafe { libc::kill(cli, libc::SIGKILL) };
+            cleanup(&dir);
+            assert!(cli_gone, "{name}: the harness is gone within {bound:?}");
+            assert!(child_gone, "{name}: and so is the bash child it started");
+        }
     }
 
     /// A harness that ignores SIGTERM is killed after STOP_GRACE; the turn still ends with its answer.

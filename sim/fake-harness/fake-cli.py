@@ -8,6 +8,8 @@ the owner's policy bars the root's mock model for every role but the coordinator
 The prompt is the turn's message (claude: stdin; agy: one JSON user line on stdin):
   "Reply with exactly: X" / "reply: X"   answers X (as the root mock does)
   "sleep N"                               naps N seconds first (a long tool run)
+  "BASH-SLEEP N PIDFILE=<p>"              runs `sleep N` as a child of the CLI and waits for it (a Bash tool
+                                          call); pids in <p>.child and <p>.cli
   "tool:<json>" (a lead's script)         session_start steps run through the brain's HTTP API —
                                           POST /session {parentID: <the lead>, agent, ...} then
                                           POST /session/<child>/message — because a Claude Code
@@ -17,7 +19,7 @@ The prompt is the turn's message (claude: stdin; agy: one JSON user line on stdi
   anything else                           answers "OK"
 Hits are appended to $FAKE_CLI_LOG (name + prompt head) when set.
 """
-import json, os, re, sys, time, urllib.request
+import json, os, re, subprocess, sys, time, urllib.request
 
 NAME = os.path.basename(sys.argv[0])
 # the brain to call (tree-e2e sets it on the brain, which passes it down). Not a YGG_* name: a brain
@@ -84,7 +86,24 @@ def run_script(text):
     return "; ".join(out)
 
 
+def bash_child(text):
+    """"BASH-SLEEP N PIDFILE=<path>": what claude's Bash tool does on a long command — a child of this process
+    (same process group), waited for in the foreground; its pid and ours are written to <path>.child / <path>.cli
+    so a rig can tell whether either outlived an abort (12-18 hold proof: a held claude lead must not leave
+    its `sleep 600` — a deploy's stand-in — running)."""
+    m = re.search(r"BASH-SLEEP (\d+) PIDFILE=(\S+)", text)
+    if not m:
+        return
+    child = subprocess.Popen(["sleep", m.group(1)])
+    with open(m.group(2) + ".child", "w") as f:
+        f.write(str(child.pid))
+    with open(m.group(2) + ".cli", "w") as f:
+        f.write(str(os.getpid()))
+    child.wait()
+
+
 def answer(text):
+    bash_child(text)
     nap = re.search(r"\bsleep (\d+)", text)
     if nap:
         time.sleep(int(nap.group(1)))

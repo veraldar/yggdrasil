@@ -711,7 +711,7 @@ fn shares_words(have: &HashSet<String>, text: &str) -> bool {
 /// that takes N sessions closes at the Nth distinct session that names its id. An Owner's call, a
 /// MAIN-itself item, an alert never close by a dispatch.
 pub fn after_tool(st: &AppState, door: &str, name: &str, input: &Value, output: &str) {
-    if !matches!(name, "session_start" | "session_send") || !(output.starts_with("STARTED") || output.starts_with("SENT")) {
+    if !matches!(name, "session_start" | "session_send") || !(output.starts_with("STARTED") || output.starts_with("SENT") || output.starts_with("QUEUED")) {
         return;
     }
     let brief = if name == "session_start" { input["brief"].as_str() } else { input["message"].as_str() }.unwrap_or_default();
