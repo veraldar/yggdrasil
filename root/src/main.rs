@@ -93,6 +93,7 @@ mod ledger_tests;
 #[cfg(test)]
 #[path = "stale_state_clock_tests.rs"]
 mod stale_state_clock_tests;
+#[cfg(test)]
 #[path = "door_gate_tests.rs"]
 mod door_gate_tests;
 mod loopguard;
