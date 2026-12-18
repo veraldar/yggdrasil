@@ -297,7 +297,7 @@ async fn a_trunk_alert_opens_annotates_and_closes_only_when_answered() {
 }
 
 #[tokio::test]
-async fn a_main_itself_item_closes_when_the_fact_is_kept() {
+async fn a_main_itself_item_closes_only_by_its_id_or_a_skip() {
     let m = scripted().await;
     let main = m.session("[MAIN]", "coordinator", None);
     file(&m, &main, &report("ses_e", "Evaluation", "done", ROUTE_7345));
@@ -306,18 +306,21 @@ async fn a_main_itself_item_closes_when_the_fact_is_kept() {
     // an unrelated fact leaves it
     ledger::remembered(&m.st, &main, &json!({ "topic": "loki", "fact": "the offline copy is live since 08:20" }));
     assert_eq!(item(&m, &main, 6).state, "open");
-    // a dispatch brief does not close it either (it is MAIN's own job)
-    tree::run(&m.st, &main, "session_start", &json!({ "title": "x", "agent": "junior", "brief": "store the owner rulings (12-14 four, more leads, Vanta)" })).await;
+    // a dispatch brief does not close it, id or not (it is MAIN's own job)
+    tree::run(&m.st, &main, "session_start", &json!({ "title": "x", "agent": "junior", "brief": format!("{}: store the owner rulings (12-14 four, more leads, Vanta)", mine.id) })).await;
     assert_eq!(item(&m, &main, 6).state, "open");
-    // the fact that stores the rulings does
+    // the very words of the item, without its id, are not enough either (eval 12-18)
     ledger::remembered(&m.st, &main, &json!({ "topic": "owner rulings", "fact": "Store the owner rulings: 12-14 four, more leads per project, Vanta runs independent" }));
+    assert_eq!(item(&m, &main, 6).state, "open", "words alone close nothing");
+    // the fact that names the id does
+    ledger::remembered(&m.st, &main, &json!({ "topic": "owner rulings", "fact": format!("{}: owner rulings 12-14 four, more leads per project", mine.id) }));
     let i = item(&m, &main, 6);
     assert_eq!((i.state.as_str(), i.closed_by.unwrap().how.as_str()), ("closed", "remembered"));
-    // by id
+    // or route_skip with a reason
     file(&m, &main, &report("ses_f", "Evaluation 2", "done", "ROUTE — x:\n1. MAIN itself — update runbook W8 for loki — MAIN\n"));
     let j = ledger::items(&m.st, &main).into_iter().find(|i| i.source == "ses_f").unwrap();
-    ledger::remembered(&m.st, &main, &json!({ "topic": "runbook", "fact": format!("{} done", j.id) }));
-    assert_eq!(ledger::items(&m.st, &main).into_iter().find(|i| i.id == j.id).unwrap().state, "closed");
+    let o = tree::run(&m.st, &main, "route_skip", &json!({ "id": j.id, "reason": "runbook is the owner's terminal's" })).await;
+    assert!(o.ok, "{}", o.output);
     let _ = std::fs::remove_dir_all(&m.dir);
 }
 
@@ -344,7 +347,7 @@ async fn the_ledger_survives_a_restart_and_the_line_is_capped() {
     let many: String = (1..=40).map(|n| format!("{n}. Broken — item number {n} with a fairly long description of what is broken here — one fix session\n")).collect();
     file(&m, &main, &report("ses_h", "Evaluation 4", "done", &format!("ROUTE — x:\n{many}")));
     let line = ledger::open_line(&m.st, &main).unwrap();
-    assert!(line.chars().count() < 900 && line.contains("more open") && line.starts_with("ROUTE open: "), "{line}");
+    assert!(line.chars().count() < 1250 && line.contains("more open") && line.starts_with("ROUTE open: "), "{line}");
     assert!(line.find("-1 ").unwrap() < line.find("-3 ").unwrap());
     assert!(line.contains("route_skip <id> <reason>"));
     let _ = std::fs::remove_dir_all(&m.dir);
@@ -387,4 +390,248 @@ fn passive_claims_are_claims_but_hedged_talk_is_not() {
 fn the_digest_never_turns_owed_into_routed() {
     assert!(tree::DIGEST_SYSTEM.contains("never what its manager promised"));
     assert!(tree::DIGEST_SYSTEM.contains("\"still owed to a fix session\" is NOT \"is routed\""));
+}
+
+// ── 12-18: route-partial-findings-lost ───────────────────────────────────────────────────
+
+/// The final evaluation list as the 12-17 report's .md holds it (the "Final" list: bold first
+/// part, sub-bullets, "Owner's call:" and "MAIN itself:" inside Broken lines).
+const MD_1217: &str = r#"# Coordinator evaluation
+
+## What MAIN should pass on
+
+1. **Owner's call — Settings v2 is built.**
+   - old draft
+
+ROUTE — what MAIN should pass on (one line each, most urgent first):
+1. draft
+6. +2 more: see 'What MAIN should pass on' in the report
+
+## Research results
+
+Final "What MAIN should pass on" (all research in):
+1. **Owner's call — Settings v2 is built on branches and held, not live: ship or hold?** Asked at #7620. Keep the lead held until he answers.
+2. **Broken — the 12-16 route was never sent.**
+   - Dispatch its 5 fix sessions: door-header gate, no live probes, stale state, local clock, QUESTION guard plus "propose means show".
+   - Add one more fix session for a route ledger in the brain (ses_518eda2f…).
+   - Correct "queued for fixing" (#7346) to the owner.
+3. **Broken — a question is not an order.** Prompt lines and wider approval-guard phrases — one fix session (ses_d8f093ed…).
+4. **Broken — trunk alerts and the day report.** Alerts never "(quiet)", re-queued after an engine failure — one fix session (ses_e887e585…). Owner's call: omarchy Wi-Fi (Ethernet, or 5 GHz channels 36–48).
+5. **Broken — loops.** F7 search leaves out the caller, F4 repeated-call guard — one fix session (ses_c4bbc4c2…). Owner's call: research off qwen4.
+6. **Broken — the cap closes leads, and stale status.**
+   - Leads and pinned sessions off the close list — one fix session (ses_c7dd4fa9…).
+   - Drop the owner question once work is done, summary refresh — one fix session (ses_f4658d3e…).
+   - MAIN itself: store the owner rulings (the third day), and fix runbook W8.
+
+## Appendix
+
+Nothing else.
+"#;
+
+/// The 12-17 done report's body: the cut-down route, with the `+2 more` line.
+const BODY_7625: &str = "ROUTE — what MAIN should pass on (one line each, most urgent first):\n\
+1. Owner's call — Settings v2 built on branches, held, not live: ship or hold? — the owner, asked once (#7620)\n\
+2. Broken — 12-16 route never sent (5 fixes), plus a route ledger — 6 fix sessions\n\
+3. Broken — owner's status questions read as build orders — one fix session\n\
+4. Broken — trunk down 06:08–06:18 not investigated — one fix session\n\
+5. Broken — qwen4 research loops: caps, loop guard — one fix session\n\
+6. +2 more: see 'What MAIN should pass on' in the report\n\n\
+The report goes on for a long time.";
+
+fn write_md(m: &Scripted, name: &str, text: &str) {
+    std::fs::create_dir_all(m.dir.join("artifacts")).unwrap();
+    std::fs::write(m.dir.join("artifacts").join(name), text).unwrap();
+}
+
+#[test]
+fn an_embedded_owners_call_splits_off_and_sessions_are_counted() {
+    let l = ledger::parse_md_route(MD_1217);
+    let kinds: Vec<(&str, u32)> = l.iter().map(|x| (x.kind.as_str(), x.need)).collect();
+    assert_eq!(
+        kinds,
+        vec![("Owner's call", 1), ("Broken", 6), ("Broken", 1), ("Broken", 1), ("Owner's call", 1), ("Broken", 1), ("Owner's call", 1), ("Broken", 2), ("MAIN itself", 1)],
+        "{l:#?}"
+    );
+    assert!(l[4].text.contains("Wi-Fi") && l[6].text.contains("qwen4"), "{l:?}");
+    assert!(l[8].text.starts_with("store the owner rulings"), "{:?}", l[8]);
+    // "(5 fixes) … 6 fix sessions" is six, not eleven
+    assert_eq!(ledger::parse_route(BODY_7625)[1].need, 6);
+    // the LAST route block of a body is the route
+    let two = format!("ROUTE — a:\n1. Broken — old thing — one fix session\n\nlater:\n{}", ROUTE_7345);
+    assert_eq!(ledger::parse_route(&two).len(), 7);
+}
+
+/// #7625: the "+2 more" line opens the linked report's own last list, each line its own item.
+#[tokio::test]
+async fn more_lines_read_the_linked_report_and_open_each_line() {
+    let m = scripted().await;
+    let main = m.session("[MAIN]", "coordinator", None);
+    write_md(&m, "coordinator-evaluation-test.md", MD_1217);
+    let mut ev = report("ses_e", "Coordinator evaluation", "done", BODY_7625);
+    ev["links"] = json!(["/api/artifact/coordinator-evaluation-test.md"]);
+    file(&m, &main, &ev);
+    let all = ledger::items(&m.st, &main);
+    assert_eq!(all.len(), 9, "{all:#?}");
+    assert_eq!(all.iter().filter(|i| i.kind == "Owner's call").count(), 3);
+    assert!(all.iter().all(|i| i.kind != "More"));
+    assert_eq!(all[1].need, 6);
+    // a link that cannot be read leaves the +N more line as an item of its own
+    let m2 = scripted().await;
+    let main2 = m2.session("[MAIN]", "coordinator", None);
+    let mut ev = report("ses_e", "Coordinator evaluation", "done", BODY_7625);
+    ev["links"] = json!(["/api/artifact/not-there.md"]);
+    file(&m2, &main2, &ev);
+    let all = ledger::items(&m2.st, &main2);
+    assert_eq!(all.len(), 6);
+    assert_eq!(all[5].kind, "More");
+    let _ = std::fs::remove_dir_all(&m.dir);
+    let _ = std::fs::remove_dir_all(&m2.dir);
+}
+
+/// MAIN's real #7626 brief, shortened to what it named, against the real route: the partial
+/// dispatch of 12-17 closes nothing it must not.
+#[tokio::test]
+async fn the_partial_dispatch_of_7626_leaves_what_it_missed_open() {
+    let m = scripted().await;
+    let main = m.session("[MAIN]", "coordinator", None);
+    let lead = m.session("Eval fixes", "build", Some(&main));
+    write_md(&m, "coordinator-evaluation-test.md", MD_1217);
+    let mut ev = report("ses_e", "Coordinator evaluation", "done", BODY_7625);
+    ev["links"] = json!(["/api/artifact/coordinator-evaluation-test.md"]);
+    file(&m, &main, &ev);
+    let ids: Vec<String> = ledger::items(&m.st, &main).into_iter().map(|i| i.id).collect();
+    // one brief that quotes line 2's visible words and says "build a route ledger", names no id
+    let brief = "Build a route ledger: 12-16 route never sent (5 fixes), plus a route ledger. Loops: qwen4 research loops caps loop guard. Trunk alerts, the cap, stale cards.";
+    let o = tree::run(&m.st, &main, "session_send", &json!({ "id": lead, "message": brief })).await;
+    assert!(o.output.starts_with("SENT"), "{}", o.output);
+    let open: Vec<String> = open_ids(&m, &main);
+    assert!(open.contains(&ids[1]), "the 6-session item stays open: {open:?}");
+    assert_eq!(open.len(), 9, "nothing closed by a partial brief: {open:?}");
+    // five briefs naming the id are five of six; the sixth closes it. The same session twice counts once.
+    for n in 0..5 {
+        let kid = m.session(&format!("Fixer {n}"), "build", Some(&main));
+        let o = tree::run(&m.st, &main, "session_send", &json!({ "id": kid, "message": format!("{} part {n}", ids[1]) })).await;
+        assert!(o.output.starts_with("SENT"), "{}", o.output);
+        tree::run(&m.st, &main, "session_send", &json!({ "id": kid, "message": format!("again {}", ids[1]) })).await;
+    }
+    assert_eq!(item(&m, &main, 1).state, "open");
+    assert!(ledger::open_line(&m.st, &main).unwrap().contains("5/6 sessions"));
+    let kid = m.session("Ledger", "build", Some(&main));
+    tree::run(&m.st, &main, "session_start", &json!({ "title": "Route ledger", "agent": "junior", "brief": format!("{} the ledger", ids[1]) })).await;
+    assert_eq!(item(&m, &main, 1).state, "dispatched", "{kid}");
+    let _ = std::fs::remove_dir_all(&m.dir);
+}
+
+#[tokio::test]
+async fn an_owners_call_closes_only_when_a_visible_reply_asks_it() {
+    let m = scripted().await;
+    let main = m.session("[MAIN]", "coordinator", None);
+    let fixer = m.session("Fixer", "build", Some(&main));
+    file(&m, &main, &report("ses_e", "Evaluation", "done", BODY_7625.replace("+2 more: see 'What MAIN should pass on' in the report", "Owner's call — omarchy Wi-Fi: Ethernet, or 5 GHz channels 36–48 — the owner, asked once").as_str()));
+    let oc: Vec<Item> = ledger::items(&m.st, &main).into_iter().filter(|i| i.kind == "Owner's call").collect();
+    assert_eq!(oc.len(), 2);
+    let (settings, wifi) = (oc[0].clone(), oc[1].clone());
+    // a dispatch never closes it, id or quote
+    tree::run(&m.st, &main, "session_send", &json!({ "id": fixer, "message": format!("{} {}", settings.id, settings.text) })).await;
+    assert_eq!(open_ids(&m, &main).len(), 6, "nothing closed");
+    // a (quiet) turn and a reply about something else leave it
+    m.set(vec![says("(quiet)")]);
+    m.turn(&main, "any news?").await;
+    m.set(vec![says("The lunch is ready.")]);
+    m.turn(&main, "and now?").await;
+    assert!(open_ids(&m, &main).contains(&settings.id) && open_ids(&m, &main).contains(&wifi.id));
+    // the line says how an owner's call closes
+    let line = ledger::open_line(&m.st, &main).unwrap();
+    assert!(line.contains("Owner's call: ask the owner in this reply"), "{line}");
+    // a visible reply that puts it to the owner closes that one
+    m.set(vec![says("Settings v2 is built and held, not live: do you want to ship it or keep it held?")]);
+    m.turn(&main, "morning").await;
+    let now = ledger::items(&m.st, &main);
+    let s = now.iter().find(|i| i.id == settings.id).unwrap();
+    assert_eq!((s.state.as_str(), s.closed_by.as_ref().unwrap().how.as_str()), ("closed", "asked"));
+    assert_eq!(now.iter().find(|i| i.id == wifi.id).unwrap().state, "open", "the other call was not asked");
+    // naming the id also asks it
+    m.set(vec![says(format!("{}: Ethernet or the 5 GHz channels?", wifi.id).as_str())]);
+    m.turn(&main, "go on").await;
+    assert_eq!(ledger::items(&m.st, &main).into_iter().find(|i| i.id == wifi.id).unwrap().state, "closed");
+    let _ = std::fs::remove_dir_all(&m.dir);
+}
+
+#[tokio::test]
+async fn a_later_route_from_the_same_session_replaces_its_open_items() {
+    let m = scripted().await;
+    let main = m.session("[MAIN]", "coordinator", None);
+    file(&m, &main, &report("ses_e", "Evaluation", "working", "ROUTE — draft:\n1. Owner's call — Vanta run3b 08:02 — the owner\n2. Broken — an old thing nobody wanted — one fix session\n"));
+    assert_eq!(open_ids(&m, &main).len(), 2);
+    let keep = item(&m, &main, 0).id;
+    // the final report: item 1 as before, item 2 gone, new items
+    file(&m, &main, &report("ses_e", "Evaluation", "done", "ROUTE — final:\n1. Owner's call — Vanta run3b 08:02 — the owner\n2. Broken — the real thing to fix now — one fix session\n3. New — a pitch about it — one pitch\n"));
+    let all = ledger::items(&m.st, &main);
+    assert_eq!(all.len(), 4, "{all:#?}");
+    assert_eq!(all[0].id, keep, "the same item keeps its id");
+    assert_eq!((all[1].state.as_str(), all[1].closed_by.as_ref().unwrap().how.as_str()), ("closed", "replaced"));
+    assert_eq!(open_ids(&m, &main).len(), 3);
+    // a closed (dispatched) item is not reopened or replaced
+    tree::run(&m.st, &main, "route_skip", &json!({ "id": all[2].id, "reason": "done another way" })).await;
+    file(&m, &main, &report("ses_e", "Evaluation", "done", "ROUTE — last:\n1. Owner's call — Vanta run3b 08:02 — the owner\n"));
+    let all = ledger::items(&m.st, &main);
+    assert_eq!(all[2].state, "skipped");
+    assert_eq!(open_ids(&m, &main), vec![keep]);
+    // another session's route is left alone
+    file(&m, &main, &report("ses_other", "Other", "done", "ROUTE — x:\n1. Broken — other work — one fix session\n"));
+    file(&m, &main, &report("ses_e", "Evaluation", "done", "ROUTE — again:\n1. Owner's call — Vanta run3b 08:02 — the owner\n"));
+    assert_eq!(open_ids(&m, &main).len(), 2);
+    let _ = std::fs::remove_dir_all(&m.dir);
+}
+
+/// #7619 (a mid-run note on one topic) → #7620 (MAIN answers it) → #7625 (the final report): the
+/// final report is not "told before", and its wake asks for the dispatch.
+#[tokio::test]
+async fn a_final_report_after_a_midrun_note_is_not_told_before() {
+    let m = scripted().await;
+    let main = m.session("[MAIN]", "coordinator", None);
+    let eval = m.session("Coordinator evaluation 2026-12-17", "build", Some(&main));
+    // #7619: the evaluation's own note to MAIN (meta.from) and #7620: MAIN's answer
+    let note = Turn { parts: vec![text_part("TIME-CRITICAL: Settings v2 must not ship.")], modality: None, auto_turn: false, internal: false, origin: None, completes: None, from: Some(json!({ "session": eval })), digest_hint: None };
+    m.set(vec![says("Held the release.")]);
+    let Ok((_, _, done)) = submit(&m.st, &main, note) else { panic!("refused") };
+    done.await.unwrap().unwrap();
+    // #7625: 14 minutes later (here: just after) the done report, with a route
+    let mut ev = report(&eval, "Coordinator evaluation 2026-12-17", "done", BODY_7625);
+    ev["at"] = json!(now_ms() + 60_000);
+    ev["body_chars"] = json!(3914);
+    file(&m, &main, &ev);
+    m.set(vec![says("Held the release.")]);
+    tree::schedule_wake(&m.st, &main, 10);
+    wait_assistants(&m, &main, 2).await;
+    let wake = m.last_user(m.n() - 1);
+    assert!(!wake.contains("told before"), "{wake}");
+    assert!(wake.contains(ledger::ROUTE_ASK), "{wake}");
+    let _ = std::fs::remove_dir_all(&m.dir);
+}
+
+#[test]
+fn the_route_is_shown_whole_in_a_cut_wake() {
+    let prose = "A long opening paragraph that says very little. ".repeat(30); // ≈1440 chars before the route
+    let body = format!("{prose}\n\n{ROUTE_7345}\n\n{}", "More prose after the route. ".repeat(80));
+    let mut ev = report("ses_e", "Evaluation", "done", &body);
+    ev["body_chars"] = json!(body.chars().count());
+    let t = tree::door_wake_text(&[ev]);
+    assert!(t.contains("cut: first"), "{t}");
+    assert!(t.contains("store the owner rulings") && t.contains("Vanta)"), "the last route line is in the wake: {t}");
+    assert!(!t.contains("cut: first 1000 +"), "the cut moved past the route: {t}");
+    // a report whose route is early keeps the usual 1000
+    let mut early = report("ses_e", "Evaluation", "done", &format!("{ROUTE_7345}\n\n{}", "Prose. ".repeat(300)));
+    early["body_chars"] = json!(early["body"].as_str().unwrap().chars().count());
+    assert!(tree::door_wake_text(&[early]).contains("cut: first 1000 +"));
+}
+
+#[test]
+fn the_prompts_name_the_three_ways_and_the_cut_rule() {
+    for text in [crate::profiles::COORDINATOR_PROMPT, crate::profiles::COORDINATOR_LITE] {
+        assert!(text.contains("Owner's call"), "{text}");
+        assert!(text.contains("librarian_remember"), "{text}");
+        assert!(text.contains("session_read"), "{text}");
+    }
+    assert!(ledger::ROUTE_ASK.contains("Owner's call") && ledger::ROUTE_ASK.contains("MAIN itself") && ledger::ROUTE_ASK.contains("N sessions"));
 }
