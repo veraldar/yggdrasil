@@ -418,7 +418,7 @@ async fn run_remote(st: &AppState, caller: &str, name: &str, input: &Value) -> O
                 s.info["asked_by"] = json!(caller); // a proxy with no parent: its answer goes to the asker
             });
             match crate::peers::send(st, &target, &root, &rid, parts, caller, hops).await {
-                Ok(()) => ok(format!("SENT, NOT DONE YET: id={target} on root {lbl} reports back when finished. Tell the user it is on its way; never say it is done.{}", if kept { KEPT_QUESTION } else { "" })),
+                Ok(()) => ok(format!("SENT, NOT DONE YET: id={target} on root {lbl} reports back when finished. Tell the user it is on its way; never say it is done.{}", if kept { kept_note(st, &target) } else { String::new() })),
                 Err(e) => err(e),
             }
         }
@@ -500,7 +500,7 @@ pub(crate) fn mark_working(info: &mut Value) {
         info["card"]["needs"] = json!("");
     }
     if let Some(c) = info["card"].as_object_mut() {
-        for k in ["needs_at", "asked_at", "answered_without_owner"] {
+        for k in ["needs_at", "asked_at", "answered_without_owner", "deferred"] {
             c.remove(k);
         }
     }
@@ -519,7 +519,12 @@ fn hand_over(st: &AppState, caller: &str, target: &str, message: &str) -> bool {
         let card = &t.info["card"];
         let q = card["needs"].as_str().unwrap_or_default();
         let since = card["needs_at"].as_u64().or(card["updated"].as_u64()).unwrap_or(0);
-        !q.is_empty() && q != WAKE_BUDGET_NEEDS && crate::profile_name_of(st, &door.info) == "coordinator" && !quotes_owner(&door.messages, message, since)
+        !q.is_empty()
+            && q != WAKE_BUDGET_NEEDS
+            && crate::profile_name_of(st, &door.info) == "coordinator"
+            && !quotes_owner(&door.messages, message, since)
+            // eval 12-16 F1: MAIN may decide a fix's deploy itself — unless it credits the owner with words it does not quote
+            && !(deploy_decision_question(q) && !credits_owner(message))
     };
     let by = st.sessions.lock().unwrap().get(caller).map(title_of).unwrap_or_default();
     with_session(st, target, |s| {
@@ -533,7 +538,14 @@ fn hand_over(st: &AppState, caller: &str, target: &str, message: &str) -> bool {
             }
             // the question's own time (an older card has none: its last report's), never this send's
             s.info["card"]["needs_at"] = card["needs_at"].as_u64().or(card["updated"].as_u64()).map_or(Value::Null, |t| json!(t));
-            s.info["card"]["answered_without_owner"] = json!({ "at": now_ms(), "by": by });
+            if card["asked_at"].is_null() {
+                s.info["card"]["answered_without_owner"] = json!({ "at": now_ms(), "by": by });
+            } else {
+                // eval 12-18 B2: the owner was already asked — this send answers nothing for him, and
+                // no "answered without the owner, put it to them" must follow (12-17 18:37: four asks
+                // with no answer between). The question stays on the card, as already put.
+                s.info["card"]["deferred"] = json!({ "at": now_ms(), "by": by });
+            }
         }
     });
     if keep {
@@ -545,14 +557,61 @@ fn hand_over(st: &AppState, caller: &str, target: &str, message: &str) -> bool {
 /// The tool's word to the coordinator when `hand_over` kept the question.
 const KEPT_QUESTION: &str = " Its QUESTION for the user stays open: your message quotes no answer the user gave after it was asked. Put the question to the user; send their own words, in quotes, once they answer.";
 
+/// The same, for a question the user was already asked (12-18 B2): do not ask again.
+fn kept_note(st: &AppState, target: &str) -> String {
+    let at = st.sessions.lock().unwrap().get(target).and_then(|s| s.info["card"]["asked_at"].as_u64());
+    match at {
+        Some(at) if st.sessions.lock().unwrap().get(target).is_some_and(|s| s.info["card"]["deferred"].is_object()) => {
+            format!(" Its QUESTION for the user is still open, put to the user at {} — don't ask again until they answer; send their own words, in quotes, once they do.", crate::usage::short_time(at))
+        }
+        _ => KEPT_QUESTION.to_string(),
+    }
+}
+
+/// What the child reads after a send that left its question open (eval 12-16 F3): the message is
+/// MAIN's own words, not the user's answer.
+pub(crate) const KEPT_FOR_CHILD: &str = "[brain note] Your QUESTION for the user is still open: the message above is the coordinator's own words, not the user's answer. Do not act on it as if the user had answered.";
+
+/// A question that asks whether to deploy, release, ship or merge a fix (eval 12-16 F1, #7102/#7111:
+/// a fix session asked the owner to approve deploying its Broken fix — the coordinator decides
+/// that), and is not about keys, access or money.
+pub(crate) fn deploy_decision_question(q: &str) -> bool {
+    let q = q.to_lowercase();
+    let deploys = ["deploy", "release", "ship ", "ship it", "merge", "go live", "roll out", "push it live"].iter().any(|w| q.contains(w));
+    let fix = ["fix", "broken", " bug", "hotfix", "patch", "regression"].iter().any(|w| q.contains(w));
+    deploys && fix && !owner_only_question(&q)
+}
+
+/// A question only the owner can answer: keys, credentials, access, money.
+fn owner_only_question(q: &str) -> bool {
+    let q = q.to_lowercase();
+    ["key", "password", "token", "credential", "access", "permission", "secret", "pay", "purchase", "money", "subscription", "billing", "$", "€"].iter().any(|w| q.contains(w))
+}
+
+/// A send that credits the owner with words (\"Owner's answer: …\", \"the user said\").
+fn credits_owner(message: &str) -> bool {
+    let m = message.to_lowercase().replace('’', "'");
+    ["owner's answer", "owner answer", "user's answer", "the owner said", "the user said", "the owner replied", "the user replied", "owner says", "user says", "owner confirmed", "user confirmed", "owner approved", "user approved", "per the owner", "owner's word", "owner's decision"]
+        .iter()
+        .any(|w| m.contains(w))
+}
+
 /// Does `message` quote the owner: a span in quotes (\"…\", “…”, «…») or a `> ` line that is part of
 /// an owner message (`asks::is_owner_turn`) written after `since`?
+///
+/// Eval 12-18 B1 (#7693/#7694): quote marks carry no words. A relayed message sits inside its own
+/// quotes, so MAIN had to turn the owner's inner `"` into `'`, and the exact match failed. Both
+/// sides are compared without any of `" ' “ ” ‘ ’ « »` and punctuation, and a span edited with
+/// `[…]` or `…` (F2: typo fixes, an inserted gloss) counts when a run of 5 of its words — or a whole
+/// 3-word piece — is in one owner message. An owner message that is a question is no answer (F-4,
+/// #7275: his question relayed as "Owner's answer").
 pub(crate) fn quotes_owner(door_messages: &[Value], message: &str, since: u64) -> bool {
-    let norm = |t: &str| t.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
     let owner: Vec<String> = door_messages
         .iter()
         .filter(|m| crate::asks::is_owner_turn(m) && m["info"]["time"]["created"].as_u64().unwrap_or(0) > since)
-        .map(|m| norm(&message_text(m)))
+        .map(|m| message_text(m))
+        .filter(|t| !is_owner_question(t))
+        .map(|t| plain_words(&t))
         .collect();
     if owner.is_empty() {
         return false;
@@ -568,14 +627,65 @@ pub(crate) fn quotes_owner(door_messages: &[Value], message: &str, since: u64) -
         }
     }
     spans.extend(message.lines().filter_map(|l| l.trim_start().strip_prefix('>')).map(String::from));
-    let bare = |t: &str| t.trim_matches(|c: char| c.is_whitespace() || ".,;:!?…".contains(c)).to_string();
     // 12-14 (friction 6804): a quote is 3+ words of his, or the whole of a shorter message of his
     // ("yes"). Any quoted word found anywhere in what he ever wrote ("root", #6730) quoted nobody.
-    spans
-        .iter()
-        .map(|sp| bare(&norm(sp)))
-        .filter(|sp| sp.chars().count() >= 2)
-        .any(|sp| owner.iter().any(|o| (sp.split_whitespace().count() >= 3 && o.contains(&sp)) || bare(o) == sp))
+    spans.iter().flat_map(|sp| edit_pieces(sp)).filter(|p| p.chars().count() >= 2).any(|p| {
+        let n = p.split_whitespace().count();
+        owner.iter().any(|o| (n >= 3 && o.contains(&p)) || *o == p || (n > 5 && has_word_run(&p, o, 5)))
+    })
+}
+
+/// The words of a text, lower-cased, without quote marks (`'` and `’` join their word: "don't" =
+/// "dont"; a hyphen too: "re-pin" is one word) and with every other punctuation as a space.
+fn plain_words(t: &str) -> String {
+    let mut out = String::new();
+    for c in t.chars().flat_map(char::to_lowercase) {
+        if matches!(c, '"' | '\'' | '“' | '”' | '‘' | '’' | '«' | '»' | '`') {
+            continue;
+        }
+        out.push(if c.is_alphanumeric() || c == '-' { c } else { ' ' });
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A quoted span as the pieces between its editorial marks (`[…]`, `[run 2's code]`, `…`, `...`).
+fn edit_pieces(span: &str) -> Vec<String> {
+    let mut pieces = vec![String::new()];
+    let mut chars = span.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '[' => {
+                for d in chars.by_ref() {
+                    if d == ']' {
+                        break;
+                    }
+                }
+                pieces.push(String::new());
+            }
+            '…' => pieces.push(String::new()),
+            '.' if chars.peek() == Some(&'.') => {
+                while chars.peek() == Some(&'.') {
+                    chars.next();
+                }
+                pieces.push(String::new());
+            }
+            c => pieces.last_mut().unwrap().push(c),
+        }
+    }
+    pieces.iter().map(|p| plain_words(p)).filter(|p| !p.is_empty()).collect()
+}
+
+/// Is a run of `n` consecutive words of `piece` in `owner` (both `plain_words`)?
+fn has_word_run(piece: &str, owner: &str, n: usize) -> bool {
+    let w: Vec<&str> = piece.split_whitespace().collect();
+    w.windows(n).any(|run| owner.contains(&run.join(" ")))
+}
+
+/// An owner message that asks something (ends in "?", more than 3 words) answers nothing: quoting it
+/// as "Owner's answer" is MAIN's own reading (12-15 #7275).
+fn is_owner_question(t: &str) -> bool {
+    let t = t.trim();
+    t.ends_with('?') && t.split_whitespace().count() > 3
 }
 
 /// How recent an owner message must be for a sender's quote of it to count as his word (12-14,
@@ -661,14 +771,18 @@ pub(crate) fn card_line(st: &AppState, id: &str, s: &Session, indent: usize) -> 
     // a session at work again asks nothing until its next report says so
     // RZ (eval 12-08): a question already put to the user says so (MAIN asked the owner to
     // power-cycle a Pi six times off one NEEDS line); RY: one MAIN answered itself says that
-    let note = match (card["answered_without_owner"]["at"].as_u64(), card["asked_at"].as_u64()) {
-        (Some(at), _) => format!(" (MAIN answered this without the owner at {}: still theirs)", crate::usage::short_time(at)),
-        (None, Some(at)) => format!(" (already put to the user at {})", crate::usage::short_time(at)),
+    // eval 12-18 B3: once the question was put to the user (`asked_at`, or `told_at` on MAIN's own
+    // answer) the board says so — "still theirs: put it to them" made MAIN ask a fourth time
+    let put_at = card["asked_at"].as_u64().or(card["answered_without_owner"]["told_at"].as_u64());
+    let note = match (card["answered_without_owner"]["at"].as_u64(), put_at) {
+        (_, Some(at)) => format!(" (already put to the user at {})", crate::usage::short_time(at)),
+        (Some(at), None) => format!(" (MAIN answered this without the owner at {}: still theirs)", crate::usage::short_time(at)),
         _ => String::new(),
     };
     // a done card whose done report is newer than its question (needs_at) has settled it: the
     // question left over on the card is no ask (12-16 #7463)
-    let settled = card["status"] == "done" && card["done_at"].as_u64().is_some_and(|d| d > card["needs_at"].as_u64().unwrap_or(0));
+    // (a question MAIN left with the user on purpose — `deferred` — is not settled by any report)
+    let settled = card["status"] == "done" && card["deferred"].is_null() && card["done_at"].as_u64().is_some_and(|d| d > card["needs_at"].as_u64().unwrap_or(0));
     let needs = card["needs"].as_str().filter(|n| !n.is_empty() && !running && !settled).map(|n| format!(" NEEDS: {}{note}", one_line(n, 160))).unwrap_or_default();
     // where it runs (a proxy: on that root) or who asked for it (a session another root started here)
     let on = s.info["remote"]["root"].as_str().map(|r| format!(" on {}", st.config.peers.label(r)))
@@ -1397,6 +1511,11 @@ fn send(st: &AppState, caller: &str, input: &Value) -> Out {
         reopen_family(st, &target);
     }
     let kept = hand_over(st, caller, &target, message);
+    // eval 12-16 F3: the child is told its question is still open, so it does not take MAIN's words for the user's
+    let mut parts = parts;
+    if kept {
+        parts.push(text_part(KEPT_FOR_CHILD));
+    }
     let from = crate::sender_here(st, caller);
     let person = person_looking_in(st, Some(&from), false);
     let turn = Turn { parts, modality: None, auto_turn: false, internal: false, origin: Some(caller.to_string()), completes: None, from: Some(from), digest_hint: None };
@@ -1408,7 +1527,7 @@ fn send(st: &AppState, caller: &str, input: &Value) -> Out {
             ok(format!(
             "SENT, NOT DONE YET: \"{title}\" (id={target}){} has your instruction and reports back when finished. Tell the user it is on its way (→ {title}); never say it is done.{}",
             if busy { ", queued behind its current work" } else { "" },
-            if kept { KEPT_QUESTION } else { "" }
+            if kept { kept_note(st, &target) } else { String::new() }
             ))
         }
         Err(e) => err(format!("send failed ({:?})", e.status())),
@@ -2011,6 +2130,26 @@ async fn digest(st: &AppState, sid: &str, f: &Facts) -> Value {
     ev
 }
 
+/// The same question asked again in other words (eval 12-18 B5): one is the start of the other, or
+/// at least 70 % of the shorter one's words are in the longer one (and it is not far shorter).
+pub(crate) fn same_question(a: &str, b: &str) -> bool {
+    let (a, b) = (plain_words(a), plain_words(b));
+    if a == b {
+        return true;
+    }
+    let (short, long) = if a.len() <= b.len() { (&a, &b) } else { (&b, &a) };
+    if short.chars().count() >= 20 && long.starts_with(short.as_str()) {
+        return true;
+    }
+    let words = |t: &str| -> HashSet<String> { t.split_whitespace().filter(|w| w.chars().count() >= 2).map(String::from).collect() };
+    let (ws, wl) = (words(short), words(long));
+    if ws.len() < 4 {
+        return false;
+    }
+    let inter = ws.intersection(&wl).count();
+    inter * 10 >= ws.len() * 7 && ws.len() * 2 >= wl.len()
+}
+
 fn write_card(st: &AppState, sid: &str, ev: &Value) {
     let info = with_session(st, sid, |s| {
         let card = &mut s.info["card"];
@@ -2023,10 +2162,13 @@ fn write_card(st: &AppState, sid: &str, ev: &Value) {
         }
         // when the question was asked (RY/RZ): a new or no question drops the old one's stamps
         let now_q = card["needs"].as_str().unwrap_or_default().to_string();
-        let new_question = now_q != before && !now_q.is_empty();
-        if now_q != before || now_q.is_empty() {
+        // eval 12-18 B5: a re-worded question (the duplex lead's #7 and #11) is the same ask — it keeps
+        // the stamps of the one the user was already given
+        let reworded = !before.is_empty() && !now_q.is_empty() && now_q != before && same_question(&before, &now_q);
+        let new_question = now_q != before && !now_q.is_empty() && !reworded;
+        if (now_q != before && !reworded) || now_q.is_empty() {
             if let Some(c) = card.as_object_mut() {
-                for k in ["needs_at", "asked_at", "answered_without_owner"] {
+                for k in ["needs_at", "asked_at", "answered_without_owner", "deferred"] {
                     c.remove(k);
                 }
             }
@@ -2138,22 +2280,35 @@ fn keep_owner_question(st: &AppState, sid: &str, ev: &mut Value) {
     let sessions = st.sessions.lock().unwrap();
     let Some(s) = sessions.get(sid) else { return };
     let card = &s.info["card"];
-    let (Some(flag), Some(q)) = (card["answered_without_owner"].as_object(), card["needs"].as_str().filter(|q| !q.is_empty())) else { return };
+    // answered without the owner (RY), or left with him on purpose (`deferred`, eval 12-18 B2/B4)
+    let (flag, deferred) = (card["answered_without_owner"].as_object(), card["deferred"].as_object());
+    let (Some(stamp), Some(q)) = (flag.or(deferred), card["needs"].as_str().filter(|q| !q.is_empty())) else { return };
     let since = card["needs_at"].as_u64().unwrap_or(0);
     let owner_since = s.messages.iter().any(|m| crate::asks::is_owner_turn(m) && m["info"]["time"]["created"].as_u64().unwrap_or(0) > since);
     // a NEW question of its own is put to the owner as one; the same one asked again keeps the note
-    if owner_since || ev["needs"].as_str().is_some_and(|n| !n.is_empty() && n != q) {
+    if owner_since || ev["needs"].as_str().is_some_and(|n| !n.is_empty() && n != q && !same_question(n, q)) {
         return;
     }
     // a DONE report from a session that ran after MAIN's answer is the work the answer set going:
-    // the question is settled, not still theirs (12-16 #7463: "built, 30ffe3ee" carried it on)
-    let answered_at = flag.get("at").and_then(Value::as_u64).unwrap_or(0);
+    // the question is settled, not still theirs (12-16 #7463: "built, 30ffe3ee" carried it on).
+    // A question MAIN only deferred is not settled by anything the session did: it stays, as
+    // already put to the user (B4), until he answers
+    let answered_at = stamp.get("at").and_then(Value::as_u64).unwrap_or(0);
     let ran_since = s.messages.iter().any(|m| m["info"]["role"] == "assistant" && m["info"]["time"]["created"].as_u64().unwrap_or(0) > answered_at);
-    if ev["status"] == "done" && ran_since {
+    if ev["status"] == "done" && ran_since && deferred.is_none() {
         return;
     }
     ev["needs"] = json!(q);
-    ev["answered_without_owner"] = json!(flag);
+    if let Some(f) = flag {
+        ev["answered_without_owner"] = json!(f);
+    }
+    if let Some(d) = deferred {
+        ev["deferred"] = json!(d);
+    }
+    // the user was asked before this report was filed: the wake must not call it new (B3)
+    if let Some(at) = card["asked_at"].as_u64() {
+        ev["asked_at"] = json!(at);
+    }
     ev["relevance"] = json!("needs_you");
 }
 
@@ -2608,7 +2763,7 @@ fn mark_repeat_asks(st: &AppState, parent: &str, events: &mut [Value]) {
         }
         let Some(n) = e["needs"].as_str().filter(|n| !n.is_empty()) else { continue };
         let before = s.inbox.iter().any(|o| {
-            o["id"] != e["id"] && o["delivered"] == true && o["from"] == e["from"] && o["needs"].as_str() == Some(n) && o["at"].as_u64().unwrap_or(u64::MAX) < at
+            o["id"] != e["id"] && o["delivered"] == true && o["from"] == e["from"] && o["needs"].as_str().is_some_and(|on| on == n || same_question(on, n)) && o["at"].as_u64().unwrap_or(u64::MAX) < at
         });
         if before {
             e["asked_before"] = json!(true);
@@ -2685,7 +2840,7 @@ fn direct_message_answered(messages: &[Value], e: &Value) -> bool {
 /// routine "✓" line is no result to force (RT).
 fn makes_door_answer(e: &Value) -> bool {
     let result = matches!(e["status"].as_str(), Some("done" | "failed")) && e["told_before"] != true && !routine_check_line(e);
-    let question = e["needs"].as_str().is_some_and(|n| !n.is_empty()) && e["asked_before"] != true;
+    let question = e["needs"].as_str().is_some_and(|n| !n.is_empty()) && e["asked_before"] != true && e["asked_at"].is_null();
     result || question || answered_untold(e) || trunk_alert_line(e)
 }
 
@@ -2712,8 +2867,9 @@ fn starts_with_check(t: &str) -> bool {
 }
 
 /// A question MAIN answered without the owner whose wake has not said so yet.
+/// It never beats an earlier `asked_at`: a question the user was already given is not "still theirs".
 fn answered_untold(e: &Value) -> bool {
-    e["answered_without_owner"].is_object() && e["answered_without_owner"]["told_at"].is_null()
+    e["answered_without_owner"].is_object() && e["answered_without_owner"]["told_at"].is_null() && e["asked_at"].is_null()
 }
 
 /// What a door wake hands MAIN to put to the user, stamped on the asking session's card: its
@@ -2723,7 +2879,7 @@ fn stamp_put_to_user(st: &AppState, events: &[Value]) {
     let now = now_ms();
     for e in events {
         let (Some(from), Some(n)) = (e["from"].as_str().filter(|f| *f != "external"), e["needs"].as_str().filter(|n| !n.is_empty())) else { continue };
-        let fresh = e["asked_before"] != true || answered_untold(e);
+        let fresh = (e["asked_before"] != true && e["asked_at"].is_null()) || answered_untold(e);
         if !fresh {
             continue;
         }
@@ -2936,8 +3092,11 @@ pub(crate) fn door_wake_text(events: &[Value]) -> String {
             if answered_untold(e) {
                 let at = e["answered_without_owner"]["at"].as_u64().map(crate::usage::short_time).unwrap_or_default();
                 format!(" — QUESTION for the user (MAIN answered this without the owner at {at}; it is still theirs: put it to them): {n}")
-            } else if e["asked_before"] == true {
-                format!(" — QUESTION for the user (already put to them): {n}")
+            } else if e["asked_before"] == true || e["asked_at"].is_number() {
+                match e["asked_at"].as_u64() {
+                    Some(at) => format!(" — QUESTION for the user (already put to them at {}): {n}", crate::usage::short_time(at)),
+                    None => format!(" — QUESTION for the user (already put to them): {n}"),
+                }
             } else {
                 format!(" — QUESTION for the user: {n}")
             }
@@ -3458,6 +3617,10 @@ mod cap_leads_tests;
 #[cfg(test)]
 #[path = "alert_cards_tests.rs"]
 mod alert_cards_tests;
+
+#[cfg(test)]
+#[path = "question_guard_tests.rs"]
+mod question_guard_tests;
 
 #[cfg(test)]
 #[path = "status_not_go_tests.rs"]
