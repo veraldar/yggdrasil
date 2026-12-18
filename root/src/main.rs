@@ -90,6 +90,9 @@ mod ledger;
 #[cfg(test)]
 #[path = "ledger_tests.rs"]
 mod ledger_tests;
+#[cfg(test)]
+#[path = "stale_state_clock_tests.rs"]
+mod stale_state_clock_tests;
 mod loopguard;
 mod peers;
 mod profiles;
@@ -110,7 +113,7 @@ mod usage;
 
 // ── TIME-AWARENESS (owner ADD to the 200k context-cap slice, 11-05) ─────────
 // Every turn carries a compact clock header to the upstream model: current
-// UTC time, the gap since the session's last USER turn, and (gap > 4h) a
+// time in the host's zone with its name (UTC after it), the gap since the session's last USER turn, and (gap > 4h) a
 // capped ≤3-line meanwhile summary of what landed since (lane-watcher lines
 // from /tmp/sub-status.tsv + artifact mtimes). Adaptation rules ride INSIDE
 // the header, stated once: <1h continuous flow · 1–24h brief re-anchor if
@@ -139,6 +142,52 @@ fn utc_from_unix(secs: i64) -> Utc {
 fn utc_stamp(unix: i64) -> String {
     let t = utc_from_unix(unix);
     format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", t.year, t.month, t.day, t.hour, t.min, t.sec)
+}
+
+/// The host's local zone at `unix`: (seconds east of UTC, its abbreviation — "CET", "CEST"; empty when
+/// the host names none). The brain's own clock for the owner's zone (the one the phone's owner lives in).
+fn local_zone(unix: i64) -> (i64, String) {
+    let t = unix as libc::time_t;
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    unsafe extern "C" {
+        fn tzset();
+    }
+    unsafe {
+        tzset();
+        if libc::localtime_r(&t, &mut tm).is_null() {
+            return (0, "UTC".into());
+        }
+        let zone = if tm.tm_zone.is_null() { String::new() } else { std::ffi::CStr::from_ptr(tm.tm_zone).to_string_lossy().into_owned() };
+        (tm.tm_gmtoff as i64, zone)
+    }
+}
+
+/// "2026-12-15 20:34 CET (19:34Z)": the instant in the zone given (offset seconds east + its name),
+/// then in UTC for whoever reads a meter. A zone with no name reads as "+01:00". In UTC itself the
+/// bracket is left out (it would say the same twice). 12-16: the clock gave `…Z` alone while the owner,
+/// the timers and the engine resets spoke CET, and a CET deadline went out labelled "UTC".
+fn clock_stamp_in(unix: i64, offset_secs: i64, zone: &str) -> String {
+    let t = utc_from_unix(unix + offset_secs);
+    let name = if !zone.is_empty() {
+        zone.to_string()
+    } else if offset_secs == 0 {
+        "UTC".to_string()
+    } else {
+        format!("{}{:02}:{:02}", if offset_secs < 0 { '-' } else { '+' }, offset_secs.abs() / 3600, offset_secs.abs() % 3600 / 60)
+    };
+    let local = format!("{:04}-{:02}-{:02} {:02}:{:02} {name}", t.year, t.month, t.day, t.hour, t.min);
+    if offset_secs == 0 {
+        local
+    } else {
+        format!("{local} ({}Z)", &utc_stamp(unix)[11..16])
+    }
+}
+
+/// The clock line's time, in the host's zone for that instant (pure of stored data: the same unix
+/// time prints the same bytes, so the provider's cached prefix holds).
+fn clock_stamp(unix: i64) -> String {
+    let (off, zone) = local_zone(unix);
+    clock_stamp_in(unix, off, &zone)
 }
 
 /// ≤3 newest `done`-ish lane lines from the coordinator's sub-status TSV,
@@ -267,7 +316,7 @@ fn meanwhile_for(prev_ms: Option<i64>) -> Vec<String> {
 /// data, once per turn. Pure: the meanwhile lines are INPUT (frozen on the
 /// stored message at creation), never read from live state here.
 fn clock_header(now_unix: i64, last_user_unix: Option<i64>, meanwhile: &[String]) -> String {
-    let mut hdr = format!("[clock {}]", utc_stamp(now_unix));
+    let mut hdr = format!("[clock {}]", clock_stamp(now_unix));
     if let Some(last) = last_user_unix {
         let gap = (now_unix - last).max(0);
         hdr.push_str(&format!(" [gap since last user turn {}]", fmt_gap(gap)));
@@ -6794,23 +6843,74 @@ fn is_main_title(title: &str) -> bool {
     title.trim() == "[MAIN]"
 }
 
+/// Digest lines kept by `cap_digest_lines` (it keeps this many to twice this, less one).
+const DIGEST_KEEP: usize = 12;
+
+/// How many of `n` one-line digests `cap_digest_lines` drops (the oldest): none under twice the keep.
+fn digest_drop_count(n: usize) -> usize {
+    if n < 2 * DIGEST_KEEP {
+        return 0;
+    }
+    n - (DIGEST_KEEP + (n - DIGEST_KEEP) % DIGEST_KEEP)
+}
+
+/// The stored messages (indices into `live`) that upstream_history renders as one-line digests —
+/// the ones `cap_digest_lines` drops, oldest first.
+fn digest_messages(live: &[Value]) -> Vec<usize> {
+    (0..live.len())
+        .filter(|&i| {
+            let m = &live[i];
+            m["info"]["role"] == "user"
+                && !is_compaction(m)
+                && m["info"]["meta"]["digest"].as_str().is_some_and(|d| d.starts_with("[earlier turn]") || d.starts_with("[station turn]"))
+                && m["info"]["meta"]["inbox"] != true
+                && !m["info"]["meta"]["retired"].is_string()
+                && !is_test_traffic(m)
+        })
+        .collect()
+}
+
+/// Dropped digest lines that make a session roll up although its tokens are low (12-16: MAIN's
+/// one roll-up was from 12-07 because it only fires at 200k and folding holds MAIN at 15k, so
+/// ~1,500 exchanges, "loki is back" among them, fell out of its context unsummarised).
+const ROLLUP_DROPPED_LINES: u64 = 200;
+
+/// At most one such roll-up per session in this long, win or fail (a failing summary call must
+/// not be re-tried on every reply).
+const DIGEST_ROLLUP_COOLDOWN_MS: u64 = 30 * 60_000;
+
+fn digest_rollup_cooled(id: &str) -> bool {
+    static LAST: std::sync::OnceLock<Mutex<HashMap<String, u64>>> = std::sync::OnceLock::new();
+    let mut last = LAST.get_or_init(Default::default).lock().unwrap();
+    let now = now_ms();
+    if last.get(id).is_some_and(|&t| now.saturating_sub(t) < DIGEST_ROLLUP_COOLDOWN_MS) {
+        return false;
+    }
+    last.insert(id.to_string(), now);
+    true
+}
+
+/// Has `messages` dropped `threshold` or more digest lines since its last compaction? (0 = never.)
+fn digests_dropped_since_rollup(messages: &[Value], threshold: usize) -> bool {
+    let live = &messages[last_compaction(messages)..];
+    threshold > 0 && digest_drop_count(digest_messages(live).len()) >= threshold
+}
+
 /// The door's context keeps between 12 and 23 one-line digests of older exchanges; the cut
 /// moves every 12 turns, so the cached prefix changes once per 12 turns, not every turn.
 /// G1: returns how many one-liner digests it dropped (the context viewer's fold count).
 fn cap_digest_lines(convo: &mut Vec<Value>) -> usize {
-    const KEEP: usize = 12;
     let idx: Vec<usize> = convo
         .iter()
         .enumerate()
         .filter(|(_, m)| m["role"] == "user" && m["content"].as_str().is_some_and(|c| c.starts_with("[earlier turn]") || c.starts_with("[station turn]")))
         .map(|(i, _)| i)
         .collect();
-    if idx.len() < 2 * KEEP {
+    let dropped = digest_drop_count(idx.len());
+    if dropped == 0 {
         return 0;
     }
-    let keep = KEEP + (idx.len() - KEEP) % KEEP;
-    let drop: HashSet<usize> = idx[..idx.len() - keep].iter().copied().collect();
-    let dropped = drop.len();
+    let drop: HashSet<usize> = idx[..dropped].iter().copied().collect();
     let mut i = 0;
     convo.retain(|_| {
         let k = !drop.contains(&i);
@@ -6841,6 +6941,12 @@ fn assemble(st: &AppState, id: &str, messages: &[Value], mode: Mode) -> (Vec<Val
     let mut dropped = context::Dropped::default();
     if prof.fold {
         dropped.fold_lines = cap_digest_lines(&mut convo);
+    }
+    // the stored messages behind the roll-up summary (the viewer said "0, no compaction yet" over the 12-07 one)
+    let compacted = last_compaction(messages);
+    if messages.get(compacted).is_some_and(is_compaction) {
+        dropped.rollup_msgs = compacted;
+        dropped.to = compacted;
     }
     // root-coord: a managing session's newest turn carries the live [tree] view (only the
     // newest — earlier turns keep their bytes, so the cached prefix holds)
@@ -6900,40 +7006,78 @@ fn assemble(st: &AppState, id: &str, messages: &[Value], mode: Mode) -> (Vec<Val
 async fn rollup_after_reply(st: &AppState, id: &str, tx: &mpsc::Sender<Event>) {
     let msgs = st.sessions.lock().unwrap().get(id).map(|s| s.messages.clone());
     if let Some(msgs) = msgs {
-        let _ = rollup_if_needed(st, id, tx, msgs).await;
+        // low on tokens but many digest lines dropped since the last roll-up: roll up anyway, over
+        // the dropped range (a roll-up over the token limit already covers it)
+        let threshold = std::env::var("YGG_ROLLUP_DROPPED").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(ROLLUP_DROPPED_LINES) as usize;
+        let digests = session_profile(st, id).fold
+            && rollup::est_tokens(&upstream_history(&msgs)) <= st.config.rollup_tokens
+            && digests_dropped_since_rollup(&msgs, threshold)
+            && digest_rollup_cooled(id);
+        let _ = rollup_if_needed(st, id, tx, msgs, digests).await;
     }
 }
 
 /// Slice 6b. Over the token limit at run start: summarize everything before the recent
 /// tail with one extra upstream call, store the compaction pair in front of the tail, and
 /// return the shortened upstream history. Any failure keeps the full history (logged).
-async fn rollup_if_needed(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, messages: Vec<Value>) -> Vec<Value> {
+///
+/// `digests`: roll up below the token limit too, over the digest lines `cap_digest_lines` drops —
+/// the cut is the oldest digest line it keeps, so the summary covers exactly what fell out.
+async fn rollup_if_needed(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, messages: Vec<Value>, digests: bool) -> Vec<Value> {
     let convo = upstream_history(&messages);
     let limit = st.config.rollup_tokens;
-    if limit == 0 || rollup::est_tokens(&convo) <= limit {
+    if limit == 0 || (!digests && rollup::est_tokens(&convo) <= limit) {
         return convo;
     }
     // The tail starts at a user message and fits the keep budget (the current prompt always stays).
     let start = last_compaction(&messages);
     let live = &messages[start..];
-    let (mut cut, mut acc) = (None, 0);
-    for i in (0..live.len()).rev() {
-        acc += rollup::est_tokens(&upstream_history(&live[i..=i]));
-        if acc > st.config.rollup_keep_tokens && cut.is_some() {
-            break;
+    let cut = if digests {
+        let at = digest_messages(live);
+        match at.get(digest_drop_count(at.len())) {
+            Some(&c) if digest_drop_count(at.len()) > 0 => c,
+            _ => return convo,
         }
-        if live[i]["info"]["role"] == "user" && !is_compaction(&live[i]) {
-            cut = Some(i);
+    } else {
+        let (mut cut, mut acc) = (None, 0);
+        for i in (0..live.len()).rev() {
+            acc += rollup::est_tokens(&upstream_history(&live[i..=i]));
+            if acc > st.config.rollup_keep_tokens && cut.is_some() {
+                break;
+            }
+            if live[i]["info"]["role"] == "user" && !is_compaction(&live[i]) {
+                cut = Some(i);
+            }
         }
-    }
-    let cut = cut.unwrap_or(0);
+        cut.unwrap_or(0)
+    };
     let covered = upstream_history(&live[..cut]);
     if !live[..cut].iter().any(|m| !is_compaction(m) && m["info"]["summary"] != true) {
         return convo; // nothing new to fold in; in-run pruning is all that's left
     }
+    let (prompt, mut text) = if digests {
+        (format!("{}\n{}", rollup::PROMPT, rollup::DIGEST_NOTE), rollup::transcript(&covered))
+    } else {
+        (rollup::PROMPT.to_string(), rollup::transcript(&covered))
+    };
+    if digests {
+        // a range of days: keep the old summary at the head and the newest lines, cut the middle
+        let max_bytes = st.config.rollup_tokens.max(10_000) * 3;
+        if text.len() > max_bytes {
+            let (head, tail) = (max_bytes / 4, max_bytes - max_bytes / 4);
+            let (mut a, mut b) = (head, text.len() - tail);
+            while !text.is_char_boundary(a) {
+                a -= 1;
+            }
+            while !text.is_char_boundary(b) {
+                b += 1;
+            }
+            text = format!("{}\n[the middle of this range is left out]\n{}", &text[..a], &text[b..]);
+        }
+    }
     let req = json!([
-        { "role": "system", "content": rollup::PROMPT },
-        { "role": "user", "content": rollup::transcript(&covered) },
+        { "role": "system", "content": prompt },
+        { "role": "user", "content": text },
     ]);
     let summary = match summarize(st, &req).await {
         Ok(s) if !s.trim().is_empty() => s,
@@ -8377,7 +8521,7 @@ mod time_awareness_tests {
         let now = civil_to_unix(2026, 11, 5, 16, 0, 0);
         let last = now - 120; // 2min gap
         let h = clock_header(now, Some(last), &[]);
-        assert!(h.starts_with("[clock 2026-11-05T16:00:00Z] [gap since last user turn 2m]"));
+        assert!(h.starts_with(&format!("[clock {}] [gap since last user turn 2m]", clock_stamp(now))), "{h}");
         assert!(!h.contains("rules:"), "no adaptation rules under 4h");
         assert!(!h.contains("meanwhile"));
         assert_eq!(h.lines().count(), 1, "compact single line under 4h");
@@ -8399,7 +8543,7 @@ mod time_awareness_tests {
     fn first_turn_header_has_clock_only() {
         let now = civil_to_unix(2026, 11, 5, 16, 0, 0);
         let h = clock_header(now, None, &[]);
-        assert!(h.starts_with("[clock 2026-11-05T16:00:00Z]"));
+        assert!(h.starts_with(&format!("[clock {}]", clock_stamp(now))), "{h}");
         assert!(!h.contains("gap"));
         assert_eq!(h.lines().count(), 1);
     }

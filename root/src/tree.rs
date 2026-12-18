@@ -160,11 +160,13 @@ fn ago(ms: u64) -> String {
     }
 }
 
-/// How old a card's last activity is, as `[tree]` prints it: "5m ago"; a working or blocked card
-/// untouched for over a day says "as of <date>, 2d old" instead — its word is a day-old snapshot,
-/// not today's state (12-14 mirror card: "[blocked, 2d ago]" read as current).
+/// How old a card's last activity is, as `[tree]` prints it: "5m ago"; a working card untouched for
+/// over a day, or a blocked one for over half a day, says "as of <date>, 2d old" instead — its word is
+/// a snapshot, not today's state (12-14 mirror card: "[blocked, 2d ago]" read as current; a blocker is
+/// the first thing a session clears, so a blocked card goes stale in 12 h, 12-16 research item 3).
 fn age_mark(status: &str, updated: u64) -> String {
-    let old = now_ms().saturating_sub(updated) > 24 * 3_600_000;
+    let limit_h = if status == "blocked" { 12 } else { 24 };
+    let old = now_ms().saturating_sub(updated) > limit_h * 3_600_000;
     if old && matches!(status, "working" | "blocked") {
         return format!("as of {}, {} old", crate::usage::short_time(updated), ago(updated));
     }

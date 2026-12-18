@@ -135,6 +135,17 @@ fn gives_an_order(text: &str) -> bool {
         .any(|w| ORDER_OPENERS.contains(&w.as_str()))
 }
 
+/// Does the line say a word of a running sub-session's title? A title is a task name ("Fix loki
+/// transcript-poll stall"), and the model turned it into news ("Shall we check the loki stall?",
+/// 12-16): the line may name the count, never the title's words. Short words, the root's own name
+/// and plain status words do not count.
+pub fn names_a_title(line: &str, titles: &[String], root: &str) -> bool {
+    const PLAIN: &[&str] = &["running", "session", "sessions", "working", "waiting", "replies", "reply", "nothing", "again", "there", "three", "which"];
+    let root_words = words(root);
+    let said = words(line);
+    titles.iter().flat_map(|t| words(t)).any(|w| w.chars().count() >= 5 && !PLAIN.contains(&w.as_str()) && !root_words.contains(&w) && said.contains(&w))
+}
+
 /// The model's line, if it keeps the rules: one line, an optional leading mood tag from the list
 /// (written back lowercase), names `root`, ends with "?", at most 18 spoken words, no order. `None` →
 /// the fallback.
@@ -177,13 +188,15 @@ pub fn check(raw: &str, root: &str) -> Option<String> {
 }
 
 /// The rules the model writes the line by (spec "The switch line").
-const SYSTEM: &str = "You are the MAIN session of the computer (root) named in the facts, in your own voice and flavour. \
+pub(crate) const SYSTEM: &str = "You are the MAIN session of the computer (root) named in the facts, in your own voice and flavour. \
 The owner has just switched to you by voice. Write the ONE line you say on their arrival; it is spoken aloud.\n\
 Rules:\n\
 - One line, at most 12 words, plain spoken words: no markdown, no emoji, no quotes, no lists.\n\
 - Name the root at the start, as the facts write it (\"Thor here\", \"Omarchy again\").\n\
 - First the status (busy or not, sub-sessions running, replies waiting for the owner: only what the facts say, never invent work), \
 then ONE natural yes/no question. The line ends with \"?\".\n\
+- Sub-session titles are task names, never news: never state or ask about a problem from a title (\"Fix the x stall\" is a job, not a stall); \
+name at most how many are running.\n\
 - Never an order, never tell the owner what to say or do: no \"say …\", \"tell me …\", \"talk to me\", \"go ahead\".\n\
 - You may start with one mood tag from: [calm] [curious] [focused] [determined] [frustrated] [proud] [happy]. No other brackets.\n\
 - Write in the language the facts give. New words each time, in your own flavour; no template.\n\
@@ -307,7 +320,7 @@ pub fn facts_text(f: &Facts, ask: &Ask) -> String {
         t.push_str("Sub-sessions running: none\n");
     } else {
         let names: Vec<String> = f.running.iter().take(3).map(|n| format!("“{n}”")).collect();
-        t.push_str(&format!("Sub-sessions running: {} ({}{})\n", f.running.len(), names.join(", "), if f.running.len() > 3 { ", …" } else { "" }));
+        t.push_str(&format!("Sub-sessions running: {} (task names, not news: {}{})\n", f.running.len(), names.join(", "), if f.running.len() > 3 { ", …" } else { "" }));
     }
     match f.waiting {
         Some(0) => t.push_str("Replies waiting for the owner: none\n"),
@@ -354,7 +367,7 @@ pub async fn line_here(st: &AppState, id: &str, ask: &Ask, t0: Instant) -> Optio
             Err(_) => Err(format!("late (over {} ms)", ask.budget_ms)),
         }
     };
-    let (line, fallback) = match got.as_deref().map(|raw| (raw, check(raw, &root))) {
+    let (line, fallback) = match got.as_deref().map(|raw| (raw, check(raw, &root).filter(|l| !names_a_title(l, &facts.running, &root)))) {
         Ok((_, Some(line))) => (line, false),
         Ok((raw, None)) => {
             eprintln!("switch-line {id}: the model's line breaks the rules ({:?}) — the fallback is said", raw.chars().take(160).collect::<String>());
@@ -795,7 +808,7 @@ pub(crate) mod tests {
         assert_eq!((sent["model"].as_str(), sent["stream"].as_bool()), (Some("glm-5.3-flash"), Some(false)));
         assert!(sent["max_tokens"].as_u64().unwrap() <= 60);
         let facts = sent["messages"][1]["content"].as_str().unwrap();
-        for want in ["Root: Thor", "Language: English", "from omarchy (they said \"switch to tour\")", "You: not busy", "Sub-sessions running: 1 (“Vanta face”)", "Replies waiting for the owner (written since they last listened): 2", "Who you are: Thor's MAIN (role coordinator); this computer: Mac's old trading agent\n", "Your tone: "] {
+        for want in ["Root: Thor", "Language: English", "from omarchy (they said \"switch to tour\")", "You: not busy", "Sub-sessions running: 1 (task names, not news: “Vanta face”)", "Replies waiting for the owner (written since they last listened): 2", "Who you are: Thor's MAIN (role coordinator); this computer: Mac's old trading agent\n", "Your tone: "] {
             assert!(facts.contains(want), "{want:?} in {facts}");
         }
         assert!(sent["messages"][0]["content"].as_str().unwrap().contains("never tell the owner what to say"));

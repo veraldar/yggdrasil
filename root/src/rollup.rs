@@ -28,6 +28,12 @@ in a fresh context. Write a dense summary that a coding agent can resume from: t
 preferences, decisions made, files and commands touched (exact paths), results of tool runs that still \
 matter, errors and how they were resolved, the current state, and open tasks. Plain text, no preamble.";
 
+/// Added to `PROMPT` when the roll-up covers one-line digests of past exchanges (a long-lived door).
+pub const DIGEST_NOTE: &str = "The conversation below is a long stretch of days: older exchanges are one line each \
+(oldest first), newer facts override older ones. Keep, with their date and time as written, every fact \
+about what is up, moved, shipped, done, broken or still open (which computer, which build, which \
+session), what the owner decided, and the owner's standing rules. Drop chit-chat.";
+
 pub fn est_tokens(convo: &[Value]) -> usize {
     // an image block costs what a model charges for it (~1.6k tokens), never its base64 bytes
     // (one phone photo would otherwise read as ~50k tokens and force a roll-up every turn)
