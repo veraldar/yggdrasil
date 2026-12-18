@@ -657,6 +657,7 @@ const BUILTIN_PROMPT_HASHES: &[(&str, &str, &str)] = &[
     ("integrator", "prompt", "7692565093063865"),
     ("integrator", "prompt", "8a723d8777c090a0"),
     ("integrator", "prompt", "e44f8a97c61fd453"),
+    ("integrator", "prompt", "e5df3775305a9f5a"),
     ("integrator", "prompt_lite", "36a39f7fe8feb54d"),
     ("integrator", "prompt_lite", "7df4c52581953e35"),
     ("lead", "prompt", "0f721d4c6490947d"),
