@@ -1068,6 +1068,8 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"CONTINUED
     /// ends with the answer at once.
     #[tokio::test]
     async fn an_answered_harness_waiting_on_background_work_is_stopped_with_its_answer_kept() {
+        // these spawn `sh` through PATH: a test that swaps PATH must not run beside them
+        let _path_guard = TEST_PATH_LOCK.lock().await;
         let dir = tmp("wrap");
         let t0 = std::time::Instant::now();
         let out = drive(Kind::Claude, lingering_claude(&dir, 300, true), Some(String::new()), None, || async {}, |_| {}).await;
@@ -1083,6 +1085,8 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"CONTINUED
     /// answer is the turn's (115 such wake-ups in 10 days of the brain's claude sessions).
     #[tokio::test]
     async fn background_work_that_ends_in_time_still_wakes_the_model() {
+        // these spawn `sh` through PATH: a test that swaps PATH must not run beside them
+        let _path_guard = TEST_PATH_LOCK.lock().await;
         let dir = tmp("cont");
         let out = drive(Kind::Claude, lingering_claude(&dir, 1, true), Some(String::new()), None, std::future::pending::<()>, |_| {}).await;
         cleanup(&dir);
@@ -1093,6 +1097,8 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"CONTINUED
     /// tasks end with it. kill_on_drop's bare SIGKILL left them running, orphaned.
     #[tokio::test]
     async fn an_aborted_turn_leaves_no_background_work_behind() {
+        // these spawn `sh` through PATH: a test that swaps PATH must not run beside them
+        let _path_guard = TEST_PATH_LOCK.lock().await;
         let dir = tmp("drop");
         let answered = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let a = answered.clone();
@@ -1156,6 +1162,8 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"CONTINUED
     /// A harness that ignores SIGTERM is killed after STOP_GRACE; the turn still ends with its answer.
     #[tokio::test]
     async fn a_harness_that_ignores_the_stop_is_killed_after_the_grace() {
+        // these spawn `sh` through PATH: a test that swaps PATH must not run beside them
+        let _path_guard = TEST_PATH_LOCK.lock().await;
         let dir = tmp("deaf");
         let t0 = std::time::Instant::now();
         let out = drive(Kind::Claude, lingering_claude(&dir, 300, false), Some(String::new()), None, || async {}, |_| {}).await;

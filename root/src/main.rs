@@ -13688,9 +13688,14 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         let bin = tmp.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         // SAFETY: serialized by harness::TEST_PATH_LOCK
-        unsafe { std::env::set_var("PATH", bin.display().to_string()) };
+        // this root's PATH: the empty bin, plus the host's folders that have no engine program (sh, sleep… stay)
+        let bare: Vec<PathBuf> = std::iter::once(bin.clone())
+            .chain(std::env::split_paths(&orig_path).filter(|d| !d.join("agy").exists() && !d.join("claude").exists() && !d.join("codex").exists()))
+            .collect();
+        let bare_path = std::env::join_paths(&bare).unwrap();
+        unsafe { std::env::set_var("PATH", &bare_path) };
         unsafe { std::env::set_var("YGG_FALLBACK_WAIT_MAX_MIN", "0") };
-        set_test_host_path(Some(bin.clone().into()));
+        set_test_host_path(Some(bare_path.clone()));
         let (adir, ps) = agents("nobalance", r#"{"agent":{"qa":{"harness":"antigravity","model":"gemini-4-neon-high"}}}"#);
         let (st, sdir) = fb_app(format!("http://{addr}"), ps, vec!["glm-5.3-flash".into(), "glm-5.3".into()]);
         let run = |sid: String| {
