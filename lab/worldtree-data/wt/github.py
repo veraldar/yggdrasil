@@ -66,6 +66,12 @@ TOOL_TOPICS = {
            "repos created before that and tagged mcp are older AI projects that added MCP later — retro-tagging, B16)",
     "ai-tools": "tools made for AI use or with AI, self-described",
 }
+# 0.6.1 flood guard: from 2026-11 one bounty site (make.fun) had agents open repos by the hundred thousand, each tagged
+# makefun and mostly ai-agents — 2026-11: 180,691 of 209,993 new ai-agents repos (2026-10: 0; probe 12-19). Counted,
+# the tools line read ×3.6 in a month that grew 11 %. From FLOOD_FROM every tool-topic month is asked with the site's
+# topic excluded (`-topic:makefun`, search negation: 29,302 + 180,691 = 209,993); earlier months carry none of it.
+FLOOD_FROM = (2026, 11)
+FLOOD_GUARD = "+-topic:makefun"
 ALL_REPOS = "is:public"  # 0.6.0: the platform total — `is:public` is a no-op filter (search only sees public repos;
 # probe 2025-09: 5,345,649 vs 5,345,656 unqualified, minutes apart) that keeps the qualifier+created URL shape
 LEAN = "language:Lean"  # formal mathematics + proof engineering: the medium AI provers work in (AlphaProof-era signal)
@@ -118,9 +124,14 @@ def repos_url(qual, y, m):
     return f"{API}/search/repositories?q={qual}+created:{y:04d}-{m:02d}-01..{y:04d}-{m:02d}-{last:02d}&per_page=1"
 
 
+def tool_url(qual, y, m):
+    """A tool-topic month: from FLOOD_FROM on, the flood site's repos are excluded in the query itself."""
+    return repos_url(qual + (FLOOD_GUARD if (y, m) >= FLOOD_FROM else ""), y, m)
+
+
 # per-month search counts, one request per key-month (the commits machinery): kind → (keys, url(key, y, m))
 COUNTS = {
-    "tool_repos": ([f"topic:{t}" for t in TOOL_TOPICS], repos_url),
+    "tool_repos": ([f"topic:{t}" for t in TOOL_TOPICS], tool_url),
     "lean_repos": ([LEAN], repos_url),
     "mathlib": ([MATHLIB], commits_url),
     "all_repos": ([ALL_REPOS], repos_url),
@@ -131,7 +142,16 @@ def count_key(url):
     """(key, (y, m)) of a per-month search-count url (repos created / commits), else None."""
     u = urllib.parse.unquote(url)
     m = _CREATED_RE.search(u) or _SEARCH_RE.search(u)
-    return (m.group(1), (int(m.group(2)), int(m.group(3)))) if m else None
+    return (m.group(1).replace(FLOOD_GUARD, ""), (int(m.group(2)), int(m.group(3)))) if m else None
+
+
+def counted(url):
+    """count_key of a snapshot that may be counted: a tool-topic month from FLOOD_FROM on counts only if it was asked
+    with the flood guard (the unguarded snapshots stay on disk, read by nothing)."""
+    k = count_key(url)
+    if k and k[0] in COUNTS["tool_repos"][0] and k[1] >= FLOOD_FROM and FLOOD_GUARD not in urllib.parse.unquote(url):
+        return None
+    return k
 
 
 def repo_of(url):
@@ -239,7 +259,7 @@ def unit_files(kind, d, end):
         keys, url = COUNTS[kind]
         stored = defaultdict(set)
         for u in have:
-            k = count_key(u)
+            k = counted(u)
             if k:
                 stored[k[0]].add(k[1])
         missing = [("json", url(k, y, m)) for y, m in reversed(list(_months(end))) for k in keys if (y, m) not in stored[k]]
@@ -409,7 +429,7 @@ def month_counts(metas, read, keys):
     """{(key, (y, m)): (count, sidecar)} — newest parseable snapshot per (key, month)."""
     out = {}
     for m in sorted(metas, key=lambda m: (m["retrieved_at"], m["path"])):
-        k = count_key(m["url"])
+        k = counted(m["url"])
         if not k or k[0] not in keys:
             continue
         v = search_count(read(m))
@@ -497,7 +517,7 @@ def tools_block(as_of, metas_of, read, month_end):
         for t in topics:
             y["by_topic"][t] += r["by_topic"][t]
     return {
-        "topics": [{"topic": t, "why": TOOL_TOPICS[t], "query": f"topic:{t} created:<month>"} for t in topics],
+        "topics": [{"topic": t, "why": TOOL_TOPICS[t], "query": f"topic:{t} created:<month> (-topic:makefun from 2026-11)"} for t in topics],
         "tool_repos_by_month": by_month,
         "tool_repos_by_year": [years[y] for y in sorted(years)],
         "lean_repos_by_month": [{"month": p, "repos": int(v)} for p, _, v, _, _ in lrow],
@@ -511,6 +531,10 @@ def tools_block(as_of, metas_of, read, month_end):
             "keyless search total_count, one request per topic-month since 2019-01. The value sums four topics (llm, "
             "ai-agents, mcp, ai-tools); search has no OR across topics, so a repo tagged with two of them counts twice "
             "(probe 2025-06: 175 repos carry both mcp and llm, against 1,082 mcp and 1,931 llm).",
+            "Flood guard (method 0.6.1): from 2026-11 one bounty site, make.fun, had agents open repos by the hundred "
+            "thousand, tagged makefun and mostly ai-agents — 180,691 of the 209,993 new ai-agents repos of 2026-11 "
+            "(none in 2026-10). From 2026-11 every topic-month is counted without them (query `-topic:makefun`); "
+            "earlier months held none. GitHub's own total (all_repos) still counts them.",
             "Bias B16 (self-tagged topics): owners add topics when they like, so the counts are what GitHub returns at "
             "retrieval — each month is fetched once and the last complete month re-checked nightly; older months have "
             "had longer to be tagged (this understates growth), deleted repos drop out of every month. MCP was released "

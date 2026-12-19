@@ -1,5 +1,22 @@
 # Method changelog
 
+## 0.6.1 — 2026-12-19 (flood guard on the tool-repo counts)
+- Patch: a data defect, no new indicator. From 2026-11 one bounty site, make.fun, had agents open public repos by the
+  hundred thousand, each tagged `makefun` and mostly `ai-agents`: 180,691 of the 209,993 new ai-agents repos of
+  2026-11 (2026-10: 0; make.fun 2026-12-01..18: 256,249; probes 12-19, keyless search). Counted, the tool-repo
+  series read 260,341 for 2026-11 (×3.6 on October) where the rest of the ecosystem grew 11 %, and it fed
+  divergence (+1 w2) and transcendence (+1 w1) through `github.tool_repos_month`.
+- From `FLOOD_FROM` = 2026-11 every tool-topic month is asked with the site excluded in the query
+  (`topic:<t>+-topic:makefun+created:<month>`; search negation checked: 29,302 + 180,691 = 209,993). A snapshot of
+  such a month asked without the guard is no longer counted (`github.counted`), so the month is a hole until the
+  guarded count arrives (the next night's fetch: missing months come first in the budget), never the flood.
+  Months before 2026-11 carry none of it and keep their snapshots. `github.all_repos_month` (the denominator)
+  still counts the site's repos — about 2 % of a month's new repos; disclosed in the notes.
+- Fixture 0.6.1 = fixture 0.6.0 with the version strings (as-of 2026-10-08 predates the flood): byte-identical
+  numbers. Outside the method, scripts/github_trend.py (the evolution tab's repos-per-year) gets the same guard and
+  no longer caches the running year or the star totals forever (2026 ai-agents read 121,197 on 12-19, frozen at its
+  first fetch).
+
 ## 0.6.0 — 2026-10-08 (M8: the honesty review — briefs/M8-review.md, docs/worldtree/honesty-review.md)
 - Minor: the review judged what a visitor could misread and fixed what was a defect, not a taste.
   World-tree numbers move only through the GitHub normalisation below; everything else is additive

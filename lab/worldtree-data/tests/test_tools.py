@@ -115,6 +115,41 @@ class TestExtract(unittest.TestCase):
         self.assertEqual(len(used), 3 * len(TOPICS) + 3 + len(GH.TOOL_REPOS))  # every raw file read is cited
 
 
+class TestFloodGuard(unittest.TestCase):
+    """0.6.1: from 2026-11 the make.fun flood is excluded in the query; an unguarded snapshot of such a month is ignored."""
+
+    def test_url_and_key(self):
+        before, after = GH.tool_url("topic:ai-agents", 2026, 10), GH.tool_url("topic:ai-agents", 2026, 11)
+        self.assertEqual(before, GH.repos_url("topic:ai-agents", 2026, 10))
+        self.assertIn("topic:ai-agents+-topic:makefun+created:2026-11-01..2026-11-30", after)
+        self.assertEqual(GH.count_key(after), ("topic:ai-agents", (2026, 11)))
+        self.assertEqual(GH.counted(after), ("topic:ai-agents", (2026, 11)))
+        self.assertIsNone(GH.counted(GH.repos_url("topic:ai-agents", 2026, 11)))  # the old flooded snapshot
+        self.assertEqual(GH.counted(before), ("topic:ai-agents", (2026, 10)))
+        self.assertEqual(GH.counted(GH.repos_url(GH.ALL_REPOS, 2026, 11)), (GH.ALL_REPOS, (2026, 11)))
+
+    def test_flooded_month_refetched_and_replaced(self):
+        store, metas = {}, []
+        for k in TOPICS:  # the night before the fix: 2026-11 stored unguarded, ai-agents flooded
+            metas.append(meta(GH.repos_url(k, 2026, 10), "2026-11-02T12:00:00Z", cnt(10), store))
+            metas.append(meta(GH.repos_url(k, 2026, 11), "2026-12-02T12:00:00Z",
+                              cnt(209993 if k == "topic:ai-agents" else 20), store))
+        read = lambda m: store[m["path"]]  # noqa: E731
+        rows = GH.x_month_counts(metas, read, "2026-12-19", month_end, TOPICS, per_key=True)
+        self.assertEqual([p for p, *_ in rows], ["2026-10"])  # the flooded month is a hole, never the flood
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            for i, m in enumerate(metas):
+                (d / f"f{i}.json").write_text("{}")
+                (d / f"f{i}.json.prov.json").write_text(json.dumps({"url": m["url"]}))
+            files = [u for _, u in GH.unit_files("tool_repos", d, dt.date(2026, 11, 30))]
+            self.assertEqual(files[:4], [GH.tool_url(k, 2026, 11) for k in TOPICS])  # asked again, guarded
+        metas += [meta(GH.tool_url(k, 2026, 11), "2026-12-20T12:00:00Z",
+                       cnt(29302 if k == "topic:ai-agents" else 20), store) for k in TOPICS]
+        rows = GH.x_month_counts(metas, read, "2026-12-20", month_end, TOPICS, per_key=True)
+        self.assertEqual([(p, v, x[1]) for p, _, v, _, x in rows], [("2026-10", 40, 10), ("2026-11", 29362, 29302)])
+
+
 class TestBudgetOrder(unittest.TestCase):
     def test_tool_stars_follow_stars_and_counts_follow_commits(self):
         import wt.fetch as F

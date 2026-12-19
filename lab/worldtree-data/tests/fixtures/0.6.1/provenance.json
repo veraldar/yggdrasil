@@ -1,0 +1,1244 @@
+{
+ "schema": "worldtree.provenance/1",
+ "run_id": "20261008T134506Z",
+ "as_of": "2026-10-08",
+ "updated": "2026-10-08T13:45:06Z",
+ "method_version": "0.6.1",
+ "mapping_sha256": "5b904a013d886d29526a275b8855abfb2a6b9419d44e5427edefda14a469449e",
+ "series_registry_sha256": "81edd9a8d3792dfbef30be526ce0cdc895bd48792002610398177d564ea40f44",
+ "published": true,
+ "sum_e": 3.6489,
+ "realms": {
+  "utopia": {
+   "weight": 15.2,
+   "world_weight": 15.2,
+   "evidence": 0.5567,
+   "mean_score": 0.5567,
+   "coverage": 1.0,
+   "mass": 1.0,
+   "w_used": 10,
+   "w_map": 10,
+   "indicators": [
+    {
+     "attribution": "World Bank Poverty and Inequality Platform (2026) – with major processing by Our World in Data",
+     "bias": [
+      "B4",
+      "B6",
+      "B11",
+      "B18"
+     ],
+     "contribution": -0.12,
+     "direction": -1,
+     "label": "Extreme poverty ($3/day)",
+     "latest_date": "2025-12-31",
+     "latest_period": "2025",
+     "latest_value": 9.949763864278793,
+     "license": "CC BY 4.0",
+     "norm_snapshot": null,
+     "params": "lag=1;diff=abs;h=30",
+     "pct": 0.9,
+     "ref_n": 30,
+     "score": 0.1,
+     "series_id": "owid.extreme_poverty",
+     "series_path": "series/owid.extreme_poverty.csv",
+     "series_sha256": "c98e7c477e4719e778ccf25ade2d1d7ae74aa437aa2a68ed1414f4bb9ebeaa86",
+     "snapshot": {
+      "path": "raw/owid/share-of-population-in-extreme-poverty/20261003T202618Z.csv",
+      "sha256": "2ec710800ef8b0ec25ddcbd96a880173ed05c5c8319ac8e2db85a020f7ade7bd",
+      "retrieved_at": "2026-10-03T20:26:18Z"
+     },
+     "source_id": "owid",
+     "source_url": "https://ourworldindata.org/grapher/share-of-population-in-extreme-poverty.csv?v=1&csvType=full&useColumnShortNames=true",
+     "transform": "rank_delta",
+     "unit": "%",
+     "weight": 3,
+     "y_latest": -0.1745
+    },
+    {
+     "attribution": "Riley (2005); Zijdeman et al. (2015); HMD (2025); UN WPP (2024) – with major processing by Our World in Data",
+     "bias": [
+      "B17",
+      "B6",
+      "B11",
+      "B18"
+     ],
+     "contribution": 0.0867,
+     "direction": 1,
+     "label": "Life expectancy",
+     "latest_date": "2023-12-31",
+     "latest_period": "2023",
+     "latest_value": 73.1694,
+     "license": "CC BY 4.0",
+     "norm_snapshot": null,
+     "params": "lag=1;diff=abs;h=30",
+     "pct": 0.9333,
+     "ref_n": 30,
+     "score": 0.9333,
+     "series_id": "owid.life_expectancy",
+     "series_path": "series/owid.life_expectancy.csv",
+     "series_sha256": "833a527954f7356210fa16908f26827a4a927142f64761ef546d3f5e07d2a430",
+     "snapshot": {
+      "path": "raw/owid/life-expectancy/20261003T202617Z.csv",
+      "sha256": "6336e80067d72cd910e5b03a4150bbb203fb8f22c6a9c0c43e91aba07038720b",
+      "retrieved_at": "2026-10-03T20:26:17Z"
+     },
+     "source_id": "owid",
+     "source_url": "https://ourworldindata.org/grapher/life-expectancy.csv?v=1&csvType=full&useColumnShortNames=true",
+     "transform": "rank_delta",
+     "unit": "years",
+     "weight": 2,
+     "y_latest": 0.5296
+    },
+    {
+     "attribution": "World Bank, World Development Indicators (CC BY 4.0)",
+     "bias": [
+      "B6",
+      "B11",
+      "B18"
+     ],
+     "contribution": 0.0067,
+     "direction": 1,
+     "label": "GDP per capita (const. 2015 $)",
+     "latest_date": "2025-12-31",
+     "latest_period": "2025",
+     "latest_value": 12130.6633214662,
+     "license": "CC BY 4.0",
+     "norm_snapshot": null,
+     "params": "lag=1;diff=log;h=30",
+     "pct": 0.5333,
+     "ref_n": 30,
+     "score": 0.5333,
+     "series_id": "wb.gdp_per_capita",
+     "series_path": "series/wb.gdp_per_capita.csv",
+     "series_sha256": "6622b102e4897670a345080571143edb8397c3e1d62800db44e849647aae3caa",
+     "snapshot": {
+      "path": "raw/worldbank/NY.GDP.PCAP.KD/20261003T202620Z.json",
+      "sha256": "3c2820efa60c6da45bcd8beedd8c5ffaa06974314acf0ac5fb9174e93cc71d21",
+      "retrieved_at": "2026-10-03T20:26:20Z"
+     },
+     "source_id": "worldbank",
+     "source_url": "https://api.worldbank.org/v2/country/WLD/indicator/NY.GDP.PCAP.KD?format=json&per_page=100",
+     "transform": "rank_delta",
+     "unit": "US$",
+     "weight": 2,
+     "y_latest": 0.0197
+    },
+    {
+     "attribution": "NCBI/NLM PubMed E-utilities",
+     "bias": [
+      "B12",
+      "B11"
+     ],
+     "contribution": 0.0333,
+     "direction": 1,
+     "label": "PubMed AI×biomed papers",
+     "latest_date": "2026-09-30",
+     "latest_period": "2026-09",
+     "latest_value": 587,
+     "license": "public domain (NLM; US gov)",
+     "norm_snapshot": null,
+     "params": "lag=12;diff=log;h=60",
+     "pct": 0.6667,
+     "ref_n": 60,
+     "score": 0.6667,
+     "series_id": "pubmed.ai_biomed",
+     "series_path": "series/pubmed.ai_biomed.csv",
+     "series_sha256": "d1b0da7d7038b16bce38d19e7ec0720ac9350d5a19d13e29f8ecb28439836f58",
+     "snapshot": {
+      "path": "raw/pubmed/ai_biomed/20261008T124757Z.json",
+      "sha256": "992ab283d6c4d6591dc1490f2604a4aec2e4179158d2aa838ea579d94b91e5a3",
+      "retrieved_at": "2026-10-08T12:47:57Z"
+     },
+     "source_id": "pubmed",
+     "source_url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?db=pubmed&retmode=json&rettype=count&term=%28artificial%20intelligence%5BTitle/Abstract%5D%29%20AND%20%28drug%20discovery%5BTitle/Abstract%5D%20OR%20protein%5BTitle/Abstract%5D%20OR%20molecular%5BTitle/Abstract%5D%20OR%20battery%5BTitle/Abstract%5D%20OR%20catalyst%5BTitle/Abstract%5D%29%20AND%20%28%222026/09/01%22%5BPDAT%5D%3A%222026/09/30%22%5BPDAT%5D%29",
+     "transform": "rank_delta",
+     "unit": "count",
+     "weight": 2,
+     "y_latest": 0.4834
+    },
+    {
+     "attribution": "GitHub REST API (api.github.com, keyless: 60 core req/h + 10 search req/min — no token by design)",
+     "bias": [
+      "B16",
+      "B11",
+      "B18"
+     ],
+     "contribution": 0.05,
+     "direction": 1,
+     "label": "Lean (formal-math) repos created per month (GitHub)",
+     "latest_date": "2026-09-30",
+     "latest_period": "2026-09",
+     "latest_value": 2890,
+     "license": "GitHub ToS — counts are facts; metadata via public API",
+     "norm_snapshot": {
+      "path": "raw/github/all_repos/20261008T134309Z.json",
+      "sha256": "b794e9a983199b4f3b142222e774d7affc03933f29ff0132db2c78135bbebeff",
+      "retrieved_at": "2026-10-08T13:43:09Z"
+     },
+     "params": "norm=github.all_repos_month;lag=12;diff=log;h=60",
+     "pct": 1.0,
+     "ref_n": 60,
+     "score": 1.0,
+     "series_id": "github.lean_repos_month",
+     "series_path": "series/github.lean_repos_month.csv",
+     "series_sha256": "e9be629aa8e923c188df37b7a1cf560fd0b9fe2515e56a6fbc9477eb26655666",
+     "snapshot": {
+      "path": "raw/github/lean_repos/20261008T125841Z.json",
+      "sha256": "1d6cc7fc84ab8001a9a1f753b175be944a9bad2f629192443909af5292af9051",
+      "retrieved_at": "2026-10-08T12:58:41Z"
+     },
+     "source_id": "github",
+     "source_url": "https://api.github.com/search/repositories?q=language:Lean+created:2019-01-01..2019-01-31&per_page=1",
+     "transform": "rank_delta",
+     "unit": "count",
+     "weight": 1,
+     "y_latest": 1.4475
+    }
+   ],
+   "excluded": [],
+   "strict": {
+    "weight": 15.7,
+    "evidence": 0.5556,
+    "mean_score": 0.6667,
+    "coverage": 1.0,
+    "mass": 0.3333,
+    "w_used": 2,
+    "w_map": 2,
+    "series": [
+     "pubmed.ai_biomed"
+    ]
+   }
+  },
+  "divergence": {
+   "weight": 12.5,
+   "world_weight": 12.5,
+   "evidence": 0.4561,
+   "mean_score": 0.4561,
+   "coverage": 1.0,
+   "mass": 1.0,
+   "w_used": 11,
+   "w_map": 11,
+   "indicators": [
+    {
+     "attribution": "Epoch AI, 'Data on Notable AI Models' (CC BY 4.0), epoch.ai/data/notable-ai-models",
+     "bias": [
+      "B3",
+      "B11"
+     ],
+     "contribution": -0.0409,
+     "direction": 1,
+     "label": "Open-weights share of notable models (12 mo)",
+     "latest_date": "2026-09-30",
+     "latest_period": "2026-09",
+     "latest_value": 35.53719,
+     "license": "CC BY 4.0",
+     "norm_snapshot": null,
+     "params": "lag=12;diff=abs;h=60",
+     "pct": 0.35,
+     "ref_n": 60,
+     "score": 0.35,
+     "series_id": "epoch.open_weights_share",
+     "series_path": "series/epoch.open_weights_share.csv",
+     "series_sha256": "c9d3cec3a05fab60c5aca3eb3cbc63bd95aef48e898bf893ca109c09b6d529ce",
+     "snapshot": {
+      "path": "raw/epoch/notable_ai_models/20261003T202614Z.csv",
+      "sha256": "3ac5c86f57c4ae1008123a20fd9a7cdb311a46d98378fd8fd3b2461344a4f71d",
+      "retrieved_at": "2026-10-03T20:26:14Z"
+     },
+     "source_id": "epoch",
+     "source_url": "https://epoch.ai/data/notable_ai_models.csv",
+     "transform": "rank_delta",
+     "unit": "%",
+     "weight": 3,
+     "y_latest": -5.6393
+    },
+    {
+     "attribution": "Epoch AI, 'Data on Notable AI Models' (CC BY 4.0), epoch.ai/data/notable-ai-models",
+     "bias": [
+      "B3",
+      "B11"
+     ],
+     "contribution": -0.0151,
+     "direction": 1,
+     "label": "Organisation diversity of notable models (12 mo)",
+     "latest_date": "2026-09-30",
+     "latest_period": "2026-09",
+     "latest_value": 0.918043,
+     "license": "CC BY 4.0",
+     "norm_snapshot": null,
+     "params": "lag=12;diff=abs;h=60",
+     "pct": 0.4167,
+     "ref_n": 60,
+     "score": 0.4167,
+     "series_id": "epoch.org_diversity",
+     "series_path": "series/epoch.org_diversity.csv",
+     "series_sha256": "13a044959ed400b357b8374366f21f6d98549c7d4215a9eb3c664c6b0f5f7e07",
+     "snapshot": {
+      "path": "raw/epoch/notable_ai_models/20261003T202614Z.csv",
+      "sha256": "3ac5c86f57c4ae1008123a20fd9a7cdb311a46d98378fd8fd3b2461344a4f71d",
+      "retrieved_at": "2026-10-03T20:26:14Z"
+     },
+     "source_id": "epoch",
+     "source_url": "https://epoch.ai/data/notable_ai_models.csv",
+     "transform": "rank_delta",
+     "unit": "index 0-1",
+     "weight": 2,
+     "y_latest": -0.0124
+    },
+    {
+     "attribution": "Epoch AI, 'Data on Notable AI Models' (CC BY 4.0), epoch.ai/data/notable-ai-models",
+     "bias": [
+      "B3",
+      "B11"
+     ],
+     "contribution": -0.0242,
+     "direction": 1,
+     "label": "Country diversity of notable models (12 mo)",
+     "latest_date": "2026-09-30",
+     "latest_period": "2026-09",
+     "latest_value": 0.529362,
+     "license": "CC BY 4.0",
+     "norm_snapshot": null,
+     "params": "lag=12;diff=abs;h=60",
+     "pct": 0.3667,
+     "ref_n": 60,
+     "score": 0.3667,
+     "series_id": "epoch.country_diversity",
+     "series_path": "series/epoch.country_diversity.csv",
+     "series_sha256": "0e4cd30202f2d8c621c49089d262b1d86d81901c98c75d79cf0b376cc6d62ca7",
+     "snapshot": {
+      "path": "raw/epoch/notable_ai_models/20261003T202614Z.csv",
+      "sha256": "3ac5c86f57c4ae1008123a20fd9a7cdb311a46d98378fd8fd3b2461344a4f71d",
+      "retrieved_at": "2026-10-03T20:26:14Z"
+     },
+     "source_id": "epoch",
+     "source_url": "https://epoch.ai/data/notable_ai_models.csv",
+     "transform": "rank_delta",
+     "unit": "index 0-1",
+     "weight": 2,
+     "y_latest": -0.0196
+    },
+    {
+     "attribution": "GitHub REST API (api.github.com, keyless: 60 core req/h + 10 search req/min — no token by design)",
+     "bias": [
+      "B6",
+      "B15",
+      "B11"
+     ],
+     "contribution": -0.0455,
+     "direction": 1,
+     "label": "AI repos: releases per year (GitHub)",
+     "latest_date": "2025-12-31",
+     "latest_period": "2025",
+     "latest_value": 362,
+     "license": "GitHub ToS — counts are facts; metadata via public API",
+     "norm_snapshot": null,
+     "params": "lag=1;diff=log;h=30",
+     "pct": 0.0,
+     "ref_n": 8,
+     "score": 0.0,
+     "series_id": "github.releases_year",
+     "series_path": "series/github.releases_year.csv",
+     "series_sha256": "c0dc38497c298a4346e785a576f2e6b45d60bd4fbcc06e7da164c0aeaa510b6b",
+     "snapshot": {
+      "path": "raw/github/releases/20261004T174933Z.json",
+      "sha256": "c46f168bbb06e7668e062027e67d438e1627c21a1e6c07217f75abff3118402a",
+      "retrieved_at": "2026-10-04T17:49:33Z"
+     },
+     "source_id": "github",
+     "source_url": "https://api.github.com/repos/openai/openai-python/releases?per_page=100&page=5",
+     "transform": "rank_delta",
+     "unit": "count",
+     "weight": 1,
+     "y_latest": -0.0719
+    },
+    {
+     "attribution": "GitHub REST API (api.github.com, keyless: 60 core req/h + 10 search req/min — no token by design)",
+     "bias": [
+      "B15",
+      "B11"
+     ],
+     "contribution": 0.0364,
+     "direction": 1,
+     "label": "AI repos: commits per month (GitHub)",
+     "latest_date": "2026-09-30",
+     "latest_period": "2026-09",
+     "latest_value": 7101,
+     "license": "GitHub ToS — counts are facts; metadata via public API",
+     "norm_snapshot": null,
+     "params": "lag=12;diff=log;h=60",
+     "pct": 0.9,
+     "ref_n": 60,
+     "score": 0.9,
+     "series_id": "github.commits_month",
+     "series_path": "series/github.commits_month.csv",
+     "series_sha256": "9694548d89b5e2e4cf71dd6957852a112b14f1f5f04cd2b6509cb4ec18740217",
+     "snapshot": {
+      "path": "raw/github/commits/20261008T114633Z.json",
+      "sha256": "e10cadb59fa94ac4ce8c1e71357c8ffc2aef5edab04bfdb343730cd970409567",
+      "retrieved_at": "2026-10-08T11:46:33Z"
+     },
+     "source_id": "github",
+     "source_url": "https://api.github.com/search/commits?q=repo:anthropics/anthropic-sdk-python+committer-date:2026-09-01..2026-09-30&per_page=1",
+     "transform": "rank_delta",
+     "unit": "count",
+     "weight": 1,
+     "y_latest": 0.2978
+    },
+    {
+     "attribution": "GitHub REST API (api.github.com, keyless: 60 core req/h + 10 search req/min — no token by design)",
+     "bias": [
+      "B16",
+      "B11"
+     ],
+     "contribution": 0.0455,
+     "direction": 1,
+     "label": "AI-tool repos created per month (GitHub topics llm · ai-agents · mcp · ai-tools)",
+     "latest_date": "2026-09-30",
+     "latest_period": "2026-09",
+     "latest_value": 46860,
+     "license": "GitHub ToS — counts are facts; metadata via public API",
+     "norm_snapshot": {
+      "path": "raw/github/all_repos/20261008T134309Z.json",
+      "sha256": "b794e9a983199b4f3b142222e774d7affc03933f29ff0132db2c78135bbebeff",
+      "retrieved_at": "2026-10-08T13:43:09Z"
+     },
+     "params": "norm=github.all_repos_month;lag=12;diff=log;h=60",
+     "pct": 0.75,
+     "ref_n": 60,
+     "score": 0.75,
+     "series_id": "github.tool_repos_month",
+     "series_path": "series/github.tool_repos_month.csv",
+     "series_sha256": "b7de8304fbea08a852ae280a0ec04e293a5f26f237df768e9c146d7aaf74a98d",
+     "snapshot": {
+      "path": "raw/github/tool_repos/20261008T130147Z.json",
+      "sha256": "f91f31f61d45966671e9f87374e158d9f644bff6ffb5136dbaea0f4b642b8c37",
+      "retrieved_at": "2026-10-08T13:01:47Z"
+     },
+     "source_id": "github",
+     "source_url": "https://api.github.com/search/repositories?q=topic:mcp+created:2026-09-01..2026-09-30&per_page=1",
+     "transform": "rank_delta",
+     "unit": "count",
+     "weight": 2,
+     "y_latest": 1.7827
+    }
+   ],
+   "excluded": [],
+   "strict": {
+    "weight": 12.9,
+    "evidence": 0.4561,
+    "mean_score": 0.4561,
+    "coverage": 1.0,
+    "mass": 1.0,
+    "w_used": 11,
+    "w_map": 11,
+    "series": [
+     "epoch.open_weights_share",
+     "epoch.org_diversity",
+     "epoch.country_diversity",
+     "github.releases_year",
+     "github.commits_month",
+     "github.tool_repos_month"
+    ]
+   }
+  },
+  "drift": {
+   "weight": 15.7,
+   "world_weight": 15.7,
+   "evidence": 0.5732,
+   "mean_score": 0.6464,
+   "coverage": 1.0,
+   "mass": 0.5,
+   "w_used": 3,
+   "w_map": 3,
+   "indicators": [
+    {
+     "attribution": "Microsoft (2026) – with minor processing by Our World in Data",
+     "bias": [
+      "B7"
+     ],
+     "contribution": 0.0288,
+     "direction": 1,
+     "label": "Share of people using generative AI",
+     "latest_date": "2026-03-31",
+     "latest_period": "2026-03-31",
+     "latest_value": 17.8,
+     "license": "CC BY 4.0",
+     "norm_snapshot": null,
+     "params": "span_days=270;diff=abs;d0=0;k=5",
+     "pct": null,
+     "ref_n": 1,
+     "score": 0.6726,
+     "series_id": "owid.genai_user_share",
+     "series_path": "series/owid.genai_user_share.csv",
+     "series_sha256": "8b632050407486f3b9722c790b3a6875cc2e112f6c5557eb1b525f633847b5da",
+     "snapshot": {
+      "path": "raw/owid/estimated-share-people-generative-ai/20261003T202616Z.csv",
+      "sha256": "89871cf51c90711343daec35e3ad37a60919ea329d3ad546245718219628207a",
+      "retrieved_at": "2026-10-03T20:26:16Z"
+     },
+     "source_id": "owid",
+     "source_url": "https://ourworldindata.org/grapher/estimated-share-people-generative-ai.csv?v=1&csvType=full&useColumnShortNames=true",
+     "transform": "logistic_delta",
+     "unit": "%",
+     "weight": 1,
+     "y_latest": 3.5992
+    },
+    {
+     "attribution": "Wikimedia Foundation Pageviews API (CC0 1.0)",
+     "bias": [
+      "B1",
+      "B2",
+      "B11"
+     ],
+     "contribution": 0.0083,
+     "direction": 1,
+     "label": "Attention: Deepfake",
+     "latest_date": "2026-09-30",
+     "latest_period": "2026-09",
+     "latest_value": 30139,
+     "license": "CC0 1.0",
+     "norm_snapshot": {
+      "path": "raw/wikimedia/_aggregate/20261003T202620Z.json",
+      "sha256": "11dd09b787b65e4584b0aca31c4a2bba330986b1b204ae70d62125364b18954f",
+      "retrieved_at": "2026-10-03T20:26:20Z"
+     },
+     "params": "norm=total;agg=mean3;lag=12;diff=log;h=60",
+     "pct": 0.55,
+     "ref_n": 60,
+     "score": 0.55,
+     "series_id": "wiki.deepfake",
+     "series_path": "series/wiki.deepfake.csv",
+     "series_sha256": "d0ed32acf21145698b639878c38cb23def2579c91d37e1924e2dc4cd79a20c9d",
+     "snapshot": {
+      "path": "raw/wikimedia/Deepfake/20261003T202619Z.json",
+      "sha256": "422f25cfa266e469c533dcb857319e87dbb66032613af4b4a2f5e063f8434c5d",
+      "retrieved_at": "2026-10-03T20:26:19Z"
+     },
+     "source_id": "wikimedia",
+     "source_url": "https://wikimedia.org/api/rest_v1/metrics/pageviews/per-article/en.wikipedia/all-access/user/Deepfake/monthly/20150701/20260930",
+     "transform": "rank_delta",
+     "unit": "views",
+     "weight": 1,
+     "y_latest": -0.1766
+    },
+    {
+     "attribution": "Wikimedia Foundation Pageviews API (CC0 1.0)",
+     "bias": [
+      "B1",
+      "B2",
+      "B11"
+     ],
+     "contribution": 0.0361,
+     "direction": 1,
+     "label": "Attention: Synthetic media",
+     "latest_date": "2026-09-30",
+     "latest_period": "2026-09",
+     "latest_value": 1846,
+     "license": "CC0 1.0",
+     "norm_snapshot": {
+      "path": "raw/wikimedia/_aggregate/20261003T202620Z.json",
+      "sha256": "11dd09b787b65e4584b0aca31c4a2bba330986b1b204ae70d62125364b18954f",
+      "retrieved_at": "2026-10-03T20:26:20Z"
+     },
+     "params": "norm=total;agg=mean3;lag=12;diff=log;h=60",
+     "pct": 0.7167,
+     "ref_n": 60,
+     "score": 0.7167,
+     "series_id": "wiki.synthetic_media",
+     "series_path": "series/wiki.synthetic_media.csv",
+     "series_sha256": "98d0da80916022f0d2ee0c5eef61c71234d047e9cd5c8b8e9fd5608abf61efe4",
+     "snapshot": {
+      "path": "raw/wikimedia/Synthetic_media/20261003T202619Z.json",
+      "sha256": "cba5db089865b000fc18a5d17b4329ba0b9a062a7dacc2f7e4c14bfda2852a70",
+      "retrieved_at": "2026-10-03T20:26:19Z"
+     },
+     "source_id": "wikimedia",
+     "source_url": "https://wikimedia.org/api/rest_v1/metrics/pageviews/per-article/en.wikipedia/all-access/user/Synthetic_media/monthly/20150701/20260930",
+     "transform": "rank_delta",
+     "unit": "views",
+     "weight": 1,
+     "y_latest": 0.1509
+    }
+   ],
+   "excluded": [],
+   "strict": {
+    "weight": 16.2,
+    "evidence": 0.5732,
+    "mean_score": 0.6464,
+    "coverage": 1.0,
+    "mass": 0.5,
+    "w_used": 3,
+    "w_map": 3,
+    "series": [
+     "owid.genai_user_share",
+     "wiki.deepfake",
+     "wiki.synthetic_media"
+    ]
+   }
+  },
+  "control": {
+   "weight": 16.4,
+   "world_weight": 16.4,
+   "evidence": 0.5972,
+   "mean_score": 0.5972,
+   "coverage": 1.0,
+   "mass": 1.0,
+   "w_used": 6,
+   "w_map": 6,
+   "indicators": [
+    {
+     "attribution": "Wikimedia Foundation Pageviews API (CC0 1.0)",
+     "bias": [
+      "B1",
+      "B2",
+      "B11"
+     ],
+     "contribution": -0.025,
+     "direction": 1,
+     "label": "Attention: AI regulation",
+     "latest_date": "2026-09-30",
+     "latest_period": "2026-09",
+     "latest_value": 6785,
+     "license": "CC0 1.0",
+     "norm_snapshot": {
+      "path": "raw/wikimedia/_aggregate/20261003T202620Z.json",
+      "sha256": "11dd09b787b65e4584b0aca31c4a2bba330986b1b204ae70d62125364b18954f",
+      "retrieved_at": "2026-10-03T20:26:20Z"
+     },
+     "params": "norm=total;agg=mean3;lag=12;diff=log;h=60",
+     "pct": 0.35,
+     "ref_n": 60,
+     "score": 0.35,
+     "series_id": "wiki.ai_regulation",
+     "series_path": "series/wiki.ai_regulation.csv",
+     "series_sha256": "430920c64dd05c789947aac5194d2c4cb52365f247b71882ddff82d031392d2e",
+     "snapshot": {
+      "path": "raw/wikimedia/Regulation_of_artificial_intelligence/20261003T202619Z.json",
+      "sha256": "90fd097c29f3e8130bfe2f284255e72e51361d3d44058cb01d528b36ba38ad0f",
+      "retrieved_at": "2026-10-03T20:26:19Z"
+     },
+     "source_id": "wikimedia",
+     "source_url": "https://wikimedia.org/api/rest_v1/metrics/pageviews/per-article/en.wikipedia/all-access/user/Regulation_of_artificial_intelligence/monthly/20150701/20260930",
+     "transform": "rank_delta",
+     "unit": "views",
+     "weight": 1,
+     "y_latest": 0.0389
+    },
+    {
+     "attribution": "V-Dem (2026) – processed by Our World in Data",
+     "bias": [
+      "B6",
+      "B11",
+      "B18"
+     ],
+     "contribution": -0.0389,
+     "direction": 1,
+     "label": "Electoral democracy (V-Dem)",
+     "latest_date": "2025-12-31",
+     "latest_period": "2025",
+     "latest_value": 0.48281565,
+     "license": "CC BY 4.0",
+     "norm_snapshot": null,
+     "params": "lag=1;diff=abs;h=30",
+     "pct": 0.2667,
+     "ref_n": 30,
+     "score": 0.2667,
+     "series_id": "owid.electoral_democracy",
+     "series_path": "series/owid.electoral_democracy.csv",
+     "series_sha256": "6dbc252d29dbbee8e9543c3df1e369da67f5c320faf451ef7dd45f38d1f47127",
+     "snapshot": {
+      "path": "raw/owid/electoral-democracy-index/20261003T202616Z.csv",
+      "sha256": "a0843a64486708e1638e5051be67dde8ddb0c82ae7be264c512173f503445afc",
+      "retrieved_at": "2026-10-03T20:26:16Z"
+     },
+     "source_id": "owid",
+     "source_url": "https://ourworldindata.org/grapher/electoral-democracy-index.csv?v=1&csvType=full&useColumnShortNames=true",
+     "transform": "rank_delta",
+     "unit": "index 0-1",
+     "weight": 1,
+     "y_latest": -0.0022
+    },
+    {
+     "attribution": "Federal Register API v1",
+     "bias": [
+      "B12",
+      "B11"
+     ],
+     "contribution": 0.0278,
+     "direction": 1,
+     "label": "US federal AI documents",
+     "latest_date": "2026-09-30",
+     "latest_period": "2026-09",
+     "latest_value": 29,
+     "license": "public domain (US gov work)",
+     "norm_snapshot": null,
+     "params": "lag=12;diff=log;h=60",
+     "pct": 0.5833,
+     "ref_n": 60,
+     "score": 0.5833,
+     "series_id": "fedreg.ai_documents",
+     "series_path": "series/fedreg.ai_documents.csv",
+     "series_sha256": "f3a04905aa48b394998a575f9cd25fb9d8b43af5203f4ab730fbfcff6a7c57c2",
+     "snapshot": {
+      "path": "raw/fedreg/ai_documents/20261004T082424Z.json",
+      "sha256": "9cbc9cc63eea1dfbb053d6e1e2f6c307b96b639114de2a469818348ca280ece0",
+      "retrieved_at": "2026-10-04T08:24:24Z"
+     },
+     "source_id": "fedreg",
+     "source_url": "https://www.federalregister.gov/api/v1/documents.json?conditions[term]=%22artificial+intelligence%22&conditions[publication_date][gte]=2026-09-01&conditions[publication_date][lte]=2026-09-30&per_page=1&fields[]=publication_date",
+     "transform": "rank_delta",
+     "unit": "count",
+     "weight": 2,
+     "y_latest": 0.4769
+    },
+    {
+     "attribution": "Agent Restriction Index (ARI), dweeb.xyz — weekly 0-100 index of restriction pressure on AI agents, Mac Studio ARI pipeline; methodology at report §method (https://dweeb-xzys-mac-studio.tail5435b1.ts.net/api/artifact/report-ari.html#method)",
+     "bias": [
+      "B14",
+      "B11"
+     ],
+     "contribution": 0.1333,
+     "direction": 1,
+     "label": "Agent Restriction Index (ARI)",
+     "latest_date": "2026-10-04",
+     "latest_period": "2026-10-04",
+     "latest_value": 79,
+     "license": "dweeb.xyz Agent Restriction Index — verbatim capture, © pipeline output, methodology at report §method",
+     "norm_snapshot": null,
+     "params": "h=104;unborn=drop",
+     "pct": 0.9,
+     "ref_n": 25,
+     "score": 0.9,
+     "series_id": "ari.index",
+     "series_path": "series/ari.index.csv",
+     "series_sha256": "caada88f9ebb8a61476c44c23673fa14e9b618c1c1a3358d00ae3be801f21985",
+     "snapshot": {
+      "path": "raw/ari/report/20261008T123002Z.html",
+      "sha256": "04559c0b8a26ea51498c226faf6a8f75031d4f69eb49aee1e6e8105a40c76229",
+      "retrieved_at": "2026-10-08T12:30:02Z"
+     },
+     "source_id": "ari",
+     "source_url": "https://dweeb-xzys-mac-studio.tail5435b1.ts.net/api/artifact/report-ari.html",
+     "transform": "rank_level",
+     "unit": "index 0-100",
+     "weight": 2,
+     "y_latest": 79.0
+    }
+   ],
+   "excluded": [],
+   "strict": {
+    "weight": 17.9,
+    "evidence": 0.6361,
+    "mean_score": 0.6633,
+    "coverage": 1.0,
+    "mass": 0.8333,
+    "w_used": 5,
+    "w_map": 5,
+    "series": [
+     "wiki.ai_regulation",
+     "fedreg.ai_documents",
+     "ari.index"
+    ]
+   }
+  },
+  "terminus": {
+   "weight": 17.6,
+   "world_weight": 17.6,
+   "evidence": 0.6417,
+   "mean_score": 0.67,
+   "coverage": 0.8333,
+   "mass": 0.8333,
+   "w_used": 5,
+   "w_map": 6,
+   "indicators": [
+    {
+     "attribution": "Uppsala Conflict Data Program (2026); geoBoundaries (2023) – processed by Our World in Data",
+     "bias": [
+      "B5",
+      "B6",
+      "B11",
+      "B18"
+     ],
+     "contribution": 0.1556,
+     "direction": 1,
+     "label": "Deaths in armed conflicts (UCDP)",
+     "latest_date": "2025-12-31",
+     "latest_period": "2025",
+     "latest_value": 244579,
+     "license": "CC BY 4.0",
+     "norm_snapshot": null,
+     "params": "diff=log;h=30",
+     "pct": 0.9667,
+     "ref_n": 30,
+     "score": 0.9667,
+     "series_id": "owid.conflict_deaths",
+     "series_path": "series/owid.conflict_deaths.csv",
+     "series_sha256": "20c5961b997dc81c6efec7eb6345d32f21498a1e82465032159e075b3f9d36fe",
+     "snapshot": {
+      "path": "raw/owid/deaths-in-armed-conflicts-by-region/20261003T202615Z.csv",
+      "sha256": "49322bd5f71f62962ef75c762fc7eb14e8f5bebfc253c325ebb95e9fa5c7b0ae",
+      "retrieved_at": "2026-10-03T20:26:15Z"
+     },
+     "source_id": "owid",
+     "source_url": "https://ourworldindata.org/grapher/deaths-in-armed-conflicts-by-region.csv?v=1&csvType=full&useColumnShortNames=true",
+     "transform": "rank_level",
+     "unit": "count",
+     "weight": 2,
+     "y_latest": 12.4073
+    },
+    {
+     "attribution": "World Bank, World Development Indicators (CC BY 4.0)",
+     "bias": [
+      "B6",
+      "B11",
+      "B18"
+     ],
+     "contribution": 0.0222,
+     "direction": 1,
+     "label": "Unemployment (ILO modeled)",
+     "latest_date": "2025-12-31",
+     "latest_period": "2025",
+     "latest_value": 4.7913330740211,
+     "license": "CC BY 4.0",
+     "norm_snapshot": null,
+     "params": "lag=1;diff=abs;h=30",
+     "pct": 0.5667,
+     "ref_n": 30,
+     "score": 0.5667,
+     "series_id": "wb.unemployment",
+     "series_path": "series/wb.unemployment.csv",
+     "series_sha256": "b10b6c77b49b34af401532b079da4d55a3ad6242a3d6a3b2240dd4c55f971cde",
+     "snapshot": {
+      "path": "raw/worldbank/SL.UEM.TOTL.ZS/20261003T202620Z.json",
+      "sha256": "043ba91ac5fb5d989495a0f9497f49b76398afb40e590b8912f9dc73b3273e53",
+      "retrieved_at": "2026-10-03T20:26:20Z"
+     },
+     "source_id": "worldbank",
+     "source_url": "https://api.worldbank.org/v2/country/WLD/indicator/SL.UEM.TOTL.ZS?format=json&per_page=100",
+     "transform": "rank_delta",
+     "unit": "%",
+     "weight": 2,
+     "y_latest": -0.0149
+    },
+    {
+     "attribution": "NOAA Global Monitoring Laboratory, Mauna Loa monthly CO2",
+     "bias": [
+      "B13",
+      "B11",
+      "B18"
+     ],
+     "contribution": -0.0361,
+     "direction": 1,
+     "label": "Mauna Loa CO₂ monthly mean",
+     "latest_date": "2026-08-31",
+     "latest_period": "2026-08",
+     "latest_value": 427.55,
+     "license": "public domain (US gov)",
+     "norm_snapshot": null,
+     "params": "lag=12;diff=abs;h=60",
+     "pct": 0.2833,
+     "ref_n": 60,
+     "score": 0.2833,
+     "series_id": "noaa.co2",
+     "series_path": "series/noaa.co2.csv",
+     "series_sha256": "5f5abc55fc417584c4b4950177d25f5e230d31912340ce323297a70666c055cc",
+     "snapshot": {
+      "path": "raw/noaa_gml/co2_mm_mlo/20261004T082424Z.csv",
+      "sha256": "dcf0198658c87ebb5e3b2ce807fe3a52e1d5f000aa0479fb1bf334afb7adde4d",
+      "retrieved_at": "2026-10-04T08:24:24Z"
+     },
+     "source_id": "noaa_gml",
+     "source_url": "https://gml.noaa.gov/webdata/ccgg/trends/co2/co2_mm_mlo.csv",
+     "transform": "rank_delta",
+     "unit": "ppm",
+     "weight": 1,
+     "y_latest": 2.07
+    }
+   ],
+   "excluded": [
+    {
+     "detail": "ref_n 22 < 24",
+     "reason": "short_history",
+     "series_id": "wiki.ai_xrisk"
+    }
+   ],
+   "strict": {
+    "weight": 14.1,
+    "evidence": 0.5,
+    "mean_score": 0.5,
+    "coverage": 0.0,
+    "mass": 0.0,
+    "w_used": 0,
+    "w_map": 1,
+    "series": []
+   }
+  },
+  "stagnation": {
+   "weight": 9.9,
+   "world_weight": 9.9,
+   "evidence": 0.3599,
+   "mean_score": 0.3599,
+   "coverage": 1.0,
+   "mass": 1.0,
+   "w_used": 7,
+   "w_map": 7,
+   "indicators": [
+    {
+     "attribution": "Quid via AI Index Report (2026); U.S. Bureau of Labor Statistics (2026) – with major processing by Our World in Data",
+     "bias": [
+      "B6",
+      "B9",
+      "B11"
+     ],
+     "contribution": -0.1429,
+     "direction": -1,
+     "label": "Private AI investment",
+     "latest_date": "2025-12-31",
+     "latest_period": "2025",
+     "latest_value": 290094148769,
+     "license": "CC BY 4.0",
+     "norm_snapshot": null,
+     "params": "lag=1;diff=log;h=30",
+     "pct": 1.0,
+     "ref_n": 11,
+     "score": 0.0,
+     "series_id": "owid.ai_private_investment",
+     "series_path": "series/owid.ai_private_investment.csv",
+     "series_sha256": "df825c0c3db8cb748cd0c17e14602569fa0c1de994f7925bad901b56169850d6",
+     "snapshot": {
+      "path": "raw/owid/private-investment-in-artificial-intelligence/20261003T202617Z.csv",
+      "sha256": "560efc682ae711de37062313e5430483cf9265c9cef15494d950933b818250be",
+      "retrieved_at": "2026-10-03T20:26:17Z"
+     },
+     "source_id": "owid",
+     "source_url": "https://ourworldindata.org/grapher/private-investment-in-artificial-intelligence.csv?v=1&csvType=full&useColumnShortNames=true",
+     "transform": "rank_delta",
+     "unit": "US$",
+     "weight": 2,
+     "y_latest": 0.7961
+    },
+    {
+     "attribution": "McKinsey & Company via AI Index Report – with major processing by Our World in Data",
+     "bias": [
+      "B6",
+      "B7",
+      "B9"
+     ],
+     "contribution": -0.0544,
+     "direction": -1,
+     "label": "Companies using AI",
+     "latest_date": "2025-12-31",
+     "latest_period": "2025",
+     "latest_value": 88,
+     "license": "CC BY 4.0",
+     "norm_snapshot": null,
+     "params": "span_days=365;diff=abs;d0=0;k=5",
+     "pct": null,
+     "ref_n": 1,
+     "score": 0.1191,
+     "series_id": "owid.ai_company_adoption",
+     "series_path": "series/owid.ai_company_adoption.csv",
+     "series_sha256": "dab40a648ac499f734c0b2488cc092086b4be7e1ff1e45358c866f8a3e75f8c2",
+     "snapshot": {
+      "path": "raw/owid/share-companies-using-artificial-intelligence/20261003T202617Z.csv",
+      "sha256": "0876f171001e3c0809634e2ded7f6a2bd1cc1a7730b3bd5e8603803a825229c0",
+      "retrieved_at": "2026-10-03T20:26:17Z"
+     },
+     "source_id": "owid",
+     "source_url": "https://ourworldindata.org/grapher/share-companies-using-artificial-intelligence.csv?v=1&csvType=full&useColumnShortNames=true",
+     "transform": "logistic_delta",
+     "unit": "%",
+     "weight": 1,
+     "y_latest": 10.0068
+    },
+    {
+     "attribution": "Epoch AI, 'Data on Notable AI Models' (CC BY 4.0), epoch.ai/data/notable-ai-models",
+     "bias": [
+      "B3",
+      "B11"
+     ],
+     "contribution": 0.0714,
+     "direction": -1,
+     "label": "Largest training run (12 mo)",
+     "latest_date": "2026-09-30",
+     "latest_period": "2026-09",
+     "latest_value": 27.000043,
+     "license": "CC BY 4.0",
+     "norm_snapshot": null,
+     "params": "lag=12;diff=abs;h=60",
+     "pct": 0.25,
+     "ref_n": 60,
+     "score": 0.75,
+     "series_id": "epoch.frontier_compute",
+     "series_path": "series/epoch.frontier_compute.csv",
+     "series_sha256": "8bead23941452f6ee837b853432db0742159ad5f584055a837608813e73b3b26",
+     "snapshot": {
+      "path": "raw/epoch/notable_ai_models/20261003T202614Z.csv",
+      "sha256": "3ac5c86f57c4ae1008123a20fd9a7cdb311a46d98378fd8fd3b2461344a4f71d",
+      "retrieved_at": "2026-10-03T20:26:14Z"
+     },
+     "source_id": "epoch",
+     "source_url": "https://epoch.ai/data/notable_ai_models.csv",
+     "transform": "rank_delta",
+     "unit": "log10 FLOP",
+     "weight": 2,
+     "y_latest": 0.3011
+    },
+    {
+     "attribution": "arXiv API (metadata CC0 1.0)",
+     "bias": [
+      "B12",
+      "B11"
+     ],
+     "contribution": -0.0143,
+     "direction": -1,
+     "label": "arXiv cs.AI submissions",
+     "latest_date": "2026-09-30",
+     "latest_period": "2026-09",
+     "latest_value": 5963,
+     "license": "CC0 1.0 (metadata)",
+     "norm_snapshot": null,
+     "params": "lag=12;diff=log;h=60",
+     "pct": 0.55,
+     "ref_n": 60,
+     "score": 0.45,
+     "series_id": "arxiv.cs_ai",
+     "series_path": "series/arxiv.cs_ai.csv",
+     "series_sha256": "98fc20a2f584ab7a308a8d546d69d205d616147ecd6d49e42872b3ebbf944c53",
+     "snapshot": {
+      "path": "raw/arxiv/cs.AI/20261008T123009Z.xml",
+      "sha256": "18935b420eb8328b8b5786f9c33319dd5440682879a4365446fbc515610ebcf1",
+      "retrieved_at": "2026-10-08T12:30:09Z"
+     },
+     "source_id": "arxiv",
+     "source_url": "https://export.arxiv.org/api/query?search_query=cat:cs.AI+AND+submittedDate:[202609010000+TO+202609302359]&max_results=1",
+     "transform": "rank_delta",
+     "unit": "count",
+     "weight": 2,
+     "y_latest": 0.3358
+    }
+   ],
+   "excluded": [],
+   "strict": {
+    "weight": 10.1,
+    "evidence": 0.3599,
+    "mean_score": 0.3599,
+    "coverage": 1.0,
+    "mass": 1.0,
+    "w_used": 7,
+    "w_map": 7,
+    "series": [
+     "owid.ai_private_investment",
+     "owid.ai_company_adoption",
+     "epoch.frontier_compute",
+     "arxiv.cs_ai"
+    ]
+   }
+  },
+  "transcendence": {
+   "weight": 12.7,
+   "world_weight": 12.7,
+   "evidence": 0.4641,
+   "mean_score": 0.4641,
+   "coverage": 1.0,
+   "mass": 1.0,
+   "w_used": 6,
+   "w_map": 6,
+   "indicators": [
+    {
+     "attribution": "Epoch AI (2026) – with minor processing by Our World in Data",
+     "bias": [
+      "B7",
+      "B8"
+     ],
+     "contribution": 0.0668,
+     "direction": 1,
+     "label": "FrontierMath best score to date",
+     "latest_date": "2026-09-30",
+     "latest_period": "2026-09",
+     "latest_value": 93.68421,
+     "license": "CC BY 4.0",
+     "norm_snapshot": null,
+     "params": "span_days=270;diff=logit;d0=0;k=1",
+     "pct": null,
+     "ref_n": 1,
+     "score": 0.901,
+     "series_id": "owid.frontiermath_best",
+     "series_path": "series/owid.frontiermath_best.csv",
+     "series_sha256": "631299838e1ca11a03a9e5803e10f8410401d5b99b797df4c31b6887f63ed856",
+     "snapshot": {
+      "path": "raw/owid/ai-frontiermath-over-time/20261003T202615Z.csv",
+      "sha256": "184d1ebfcd3e891941cc3d951c43750859fd7b30cb32f872815517994fb5c95e",
+      "retrieved_at": "2026-10-03T20:26:15Z"
+     },
+     "source_id": "owid",
+     "source_url": "https://ourworldindata.org/grapher/ai-frontiermath-over-time.csv?v=1&csvType=full&useColumnShortNames=true",
+     "transform": "logistic_delta",
+     "unit": "%",
+     "weight": 1,
+     "y_latest": 2.2088
+    },
+    {
+     "attribution": "Epoch AI, 'Data on Notable AI Models' (CC BY 4.0), epoch.ai/data/notable-ai-models",
+     "bias": [
+      "B3",
+      "B11"
+     ],
+     "contribution": -0.0833,
+     "direction": 1,
+     "label": "Largest training run (12 mo)",
+     "latest_date": "2026-09-30",
+     "latest_period": "2026-09",
+     "latest_value": 27.000043,
+     "license": "CC BY 4.0",
+     "norm_snapshot": null,
+     "params": "lag=12;diff=abs;h=60",
+     "pct": 0.25,
+     "ref_n": 60,
+     "score": 0.25,
+     "series_id": "epoch.frontier_compute",
+     "series_path": "series/epoch.frontier_compute.csv",
+     "series_sha256": "8bead23941452f6ee837b853432db0742159ad5f584055a837608813e73b3b26",
+     "snapshot": {
+      "path": "raw/epoch/notable_ai_models/20261003T202614Z.csv",
+      "sha256": "3ac5c86f57c4ae1008123a20fd9a7cdb311a46d98378fd8fd3b2461344a4f71d",
+      "retrieved_at": "2026-10-03T20:26:14Z"
+     },
+     "source_id": "epoch",
+     "source_url": "https://epoch.ai/data/notable_ai_models.csv",
+     "transform": "rank_delta",
+     "unit": "log10 FLOP",
+     "weight": 2,
+     "y_latest": 0.3011
+    },
+    {
+     "attribution": "Wikimedia Foundation Pageviews API (CC0 1.0)",
+     "bias": [
+      "B1",
+      "B2",
+      "B11"
+     ],
+     "contribution": 0.0222,
+     "direction": 1,
+     "label": "Attention: AGI",
+     "latest_date": "2026-09-30",
+     "latest_period": "2026-09",
+     "latest_value": 125720,
+     "license": "CC0 1.0",
+     "norm_snapshot": {
+      "path": "raw/wikimedia/_aggregate/20261003T202620Z.json",
+      "sha256": "11dd09b787b65e4584b0aca31c4a2bba330986b1b204ae70d62125364b18954f",
+      "retrieved_at": "2026-10-03T20:26:20Z"
+     },
+     "params": "norm=total;agg=mean3;lag=12;diff=log;h=60",
+     "pct": 0.6333,
+     "ref_n": 60,
+     "score": 0.6333,
+     "series_id": "wiki.agi",
+     "series_path": "series/wiki.agi.csv",
+     "series_sha256": "e00f197388b2e865b59108e419e91374115ed99c1e4a7544357d4ada39916946",
+     "snapshot": {
+      "path": "raw/wikimedia/Artificial_general_intelligence/20261003T202619Z.json",
+      "sha256": "76414d1f40304ad8d8efb5d28be8089d7585d1eb4dcfcce4c4fae71698e0a3eb",
+      "retrieved_at": "2026-10-03T20:26:19Z"
+     },
+     "source_id": "wikimedia",
+     "source_url": "https://wikimedia.org/api/rest_v1/metrics/pageviews/per-article/en.wikipedia/all-access/user/Artificial_general_intelligence/monthly/20150701/20260930",
+     "transform": "rank_delta",
+     "unit": "views",
+     "weight": 1,
+     "y_latest": 0.1906
+    },
+    {
+     "attribution": "GitHub REST API (api.github.com, keyless: 60 core req/h + 10 search req/min — no token by design)",
+     "bias": [
+      "B6",
+      "B15",
+      "B11"
+     ],
+     "contribution": -0.0833,
+     "direction": 1,
+     "label": "AI repos: releases per year (GitHub)",
+     "latest_date": "2025-12-31",
+     "latest_period": "2025",
+     "latest_value": 362,
+     "license": "GitHub ToS — counts are facts; metadata via public API",
+     "norm_snapshot": null,
+     "params": "lag=1;diff=log;h=30",
+     "pct": 0.0,
+     "ref_n": 8,
+     "score": 0.0,
+     "series_id": "github.releases_year",
+     "series_path": "series/github.releases_year.csv",
+     "series_sha256": "c0dc38497c298a4346e785a576f2e6b45d60bd4fbcc06e7da164c0aeaa510b6b",
+     "snapshot": {
+      "path": "raw/github/releases/20261004T174933Z.json",
+      "sha256": "c46f168bbb06e7668e062027e67d438e1627c21a1e6c07217f75abff3118402a",
+      "retrieved_at": "2026-10-04T17:49:33Z"
+     },
+     "source_id": "github",
+     "source_url": "https://api.github.com/repos/openai/openai-python/releases?per_page=100&page=5",
+     "transform": "rank_delta",
+     "unit": "count",
+     "weight": 1,
+     "y_latest": -0.0719
+    },
+    {
+     "attribution": "GitHub REST API (api.github.com, keyless: 60 core req/h + 10 search req/min — no token by design)",
+     "bias": [
+      "B16",
+      "B11"
+     ],
+     "contribution": 0.0417,
+     "direction": 1,
+     "label": "AI-tool repos created per month (GitHub topics llm · ai-agents · mcp · ai-tools)",
+     "latest_date": "2026-09-30",
+     "latest_period": "2026-09",
+     "latest_value": 46860,
+     "license": "GitHub ToS — counts are facts; metadata via public API",
+     "norm_snapshot": {
+      "path": "raw/github/all_repos/20261008T134309Z.json",
+      "sha256": "b794e9a983199b4f3b142222e774d7affc03933f29ff0132db2c78135bbebeff",
+      "retrieved_at": "2026-10-08T13:43:09Z"
+     },
+     "params": "norm=github.all_repos_month;lag=12;diff=log;h=60",
+     "pct": 0.75,
+     "ref_n": 60,
+     "score": 0.75,
+     "series_id": "github.tool_repos_month",
+     "series_path": "series/github.tool_repos_month.csv",
+     "series_sha256": "b7de8304fbea08a852ae280a0ec04e293a5f26f237df768e9c146d7aaf74a98d",
+     "snapshot": {
+      "path": "raw/github/tool_repos/20261008T130147Z.json",
+      "sha256": "f91f31f61d45966671e9f87374e158d9f644bff6ffb5136dbaea0f4b642b8c37",
+      "retrieved_at": "2026-10-08T13:01:47Z"
+     },
+     "source_id": "github",
+     "source_url": "https://api.github.com/search/repositories?q=topic:mcp+created:2026-09-01..2026-09-30&per_page=1",
+     "transform": "rank_delta",
+     "unit": "count",
+     "weight": 1,
+     "y_latest": 1.7827
+    }
+   ],
+   "excluded": [],
+   "strict": {
+    "weight": 13.1,
+    "evidence": 0.4641,
+    "mean_score": 0.4641,
+    "coverage": 1.0,
+    "mass": 1.0,
+    "w_used": 6,
+    "w_map": 6,
+    "series": [
+     "owid.frontiermath_best",
+     "epoch.frontier_compute",
+     "wiki.agi",
+     "github.releases_year",
+     "github.tool_repos_month"
+    ]
+   }
+  }
+ }
+}

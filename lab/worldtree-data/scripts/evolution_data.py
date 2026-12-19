@@ -387,7 +387,7 @@ def main():
                    "source": f"epoch.ai/data/notable_ai_models.csv · snapshot {raw[-1].stem} · CC BY 4.0"},
         "fields": fields,
         "patents": patents,
-        "tools": {"what": "new AI-tool repos (topics llm · ai-agents · mcp · ai-tools)", "months": [{"p": p, "v": v} for p, v in series("github.tool_repos_month.csv")]},
+        "tools": {"what": "new AI-tool repos (topics llm · ai-agents · mcp · ai-tools; the make.fun bounty flood excluded from 2026-11)", "months": [{"p": p, "v": v} for p, v in series("github.tool_repos_month.csv")]},
         "lean": {"what": "new Lean projects", "months": [{"p": p, "v": v} for p, v in series("github.lean_repos_month.csv")]},
         "notes": [
             "Weeks are ISO weeks (Monday → Sunday) and days are UTC; only finished periods are drawn. The running year is marked partial and never projected.",
