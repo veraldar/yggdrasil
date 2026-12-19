@@ -89,6 +89,7 @@ mod holds;
 #[cfg(test)]
 #[path = "hold_stops_turn_tests.rs"]
 mod hold_stops_turn_tests;
+mod door_asks;
 mod ledger;
 #[cfg(test)]
 #[path = "ledger_tests.rs"]
@@ -96,6 +97,9 @@ mod ledger_tests;
 #[cfg(test)]
 #[path = "route_turn_tests.rs"]
 mod route_turn_tests;
+#[cfg(test)]
+#[path = "route_wakes_tests.rs"]
+mod route_wakes_tests;
 #[cfg(test)]
 #[path = "rollup_facts_tests.rs"]
 mod rollup_facts_tests;
@@ -6661,7 +6665,10 @@ async fn agent_loop(
             eprintln!("TREE quiet-on-outcome session={id} — retrying once");
             run.text.clear();
             convo.push(json!({ "role": "assistant", "content": "(quiet)" }));
-            convo.push(json!({ "role": "user", "content": "(quiet) is not an option here: the report above is a result the user is waiting for. Tell them now — the result and its evidence, in one to four sentences." }));
+            // R1219-14: an automation's line is read before a cause is given, on the retry too
+            let retry = "(quiet) is not an option here: the report above is a result the user is waiting for. Tell them now — the result and its evidence, in one to four sentences.";
+            let retry = if last_user_has(&convo, tree::OPEN_PAGE_FIRST) { format!("{retry} {}", tree::OPEN_PAGE_FIRST) } else { retry.to_string() };
+            convo.push(json!({ "role": "user", "content": retry }));
             continue;
         }
         // eval 12-18 (friction 7089): …and so is a direct message. A coordinator turn that is not an

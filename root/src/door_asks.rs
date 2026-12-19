@@ -1,0 +1,89 @@
+//! B19 (evaluation 12-19): what MAIN itself put to the owner, and when a wake may be built.
+//!
+//! R1219-11 (friction-question-guard-own-ask, 12-18 13:16): the lead wrote `**Your call:** …` (no
+//! `QUESTION:` line), MAIN asked it on its own at 13:16:18 (#7756), and 4 s later the lead's real
+//! `QUESTION:` report made the wake say "tell them now" — MAIN asked the owner twice in 9 s. Only a
+//! session's `QUESTION:` line was ever recorded as "already put". A question MAIN's own visible reply
+//! put to the owner, about that session, in the turns before its `QUESTION:` landed counts too.
+//!
+//! R1219-12 (08:41, #7732 → #7733): a wake was built while MAIN's reply to the same session's note
+//! was still running, so `direct_message_answered` (finished replies only) said "not told" and
+//! forced the owner a second telling. The door's wake waits for MAIN to go idle.
+
+use serde_json::Value;
+use std::collections::HashSet;
+
+use crate::{AppState, message_text, now_ms};
+
+/// How far back MAIN's question about a session counts as "already put" (the owner has not written since).
+const ASKED_WINDOW_MS: u64 = 60 * 60_000;
+/// A wake held back for a running turn is built anyway once its oldest report waited this long (a
+/// wedged turn must not keep a report from MAIN for ever).
+pub const DEFER_MAX_MS: u64 = 10 * 60_000;
+
+fn words(t: &str) -> HashSet<String> {
+    t.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() >= 4).map(String::from).collect()
+}
+
+/// Did MAIN's own visible reply put session `e["from"]`'s open question to the owner, before this
+/// report `e` (a session's report that carries a `needs`) came in? Returns when the reply finished.
+///
+/// A reply counts when it is MAIN's finished answer (not quiet, not internal), asks something (`?`),
+/// the owner has written nothing since it, it is no older than an hour, and it is about that
+/// session: it names the session (title or id), or it quotes enough of the question (3 shared
+/// words), or it answers a turn that carried that session's report or note and shares 2 words.
+pub fn asked_by_main(messages: &[Value], inbox: &[Value], e: &Value) -> Option<u64> {
+    let from = e["from"].as_str().filter(|f| !f.is_empty() && *f != "external")?;
+    let needs = e["needs"].as_str().filter(|n| !n.is_empty())?;
+    let at = e["at"].as_u64().unwrap_or_else(now_ms);
+    let title = e["title"].as_str().unwrap_or_default().to_lowercase();
+    let q = words(needs);
+    for (i, m) in messages.iter().enumerate().rev() {
+        if crate::asks::is_owner_turn(m) {
+            return None; // the owner wrote after anything older: it was answered
+        }
+        let done = m["info"]["time"]["completed"].as_u64();
+        if m["info"]["role"] != "assistant" || m["info"]["meta"]["internal"] == true {
+            continue;
+        }
+        let Some(done) = done else { continue };
+        let text = message_text(m);
+        if crate::is_quiet(&text) || !text.contains('?') {
+            continue;
+        }
+        if at.saturating_sub(done) > ASKED_WINDOW_MS {
+            return None;
+        }
+        let low = text.to_lowercase();
+        let shared = words(&text).intersection(&q).count();
+        let names = (!title.is_empty() && low.contains(&title)) || low.contains(&from.to_lowercase());
+        // the turn this reply answered: a wake that carried the session's report, or its direct note
+        let asked_of = messages[..i].iter().rev().find(|u| u["info"]["role"] == "user");
+        let linked = asked_of.is_some_and(|u| {
+            u["info"]["meta"]["from"]["session"] == from
+                || u["info"]["meta"]["events"].as_array().is_some_and(|ids| ids.iter().filter_map(Value::as_str).any(|id| inbox.iter().any(|o| o["id"] == id && o["from"] == from)))
+        });
+        if names || shared >= 3 || (linked && shared >= 2) {
+            return Some(done);
+        }
+    }
+    None
+}
+
+/// R1219-12: the door's wake is not built while a turn of the door is running: the flags it carries
+/// (`told_before`, `asked_before`) read MAIN's replies, and a reply still running is not yet one. The
+/// wake is put off, not dropped: it is scheduled again, and built once the turn ends (or once its
+/// oldest report has waited `DEFER_MAX_MS`). True = put off.
+pub fn defer_for_running_turn(st: &AppState, door: &str) -> bool {
+    if !st.running.lock().unwrap().contains_key(door) {
+        return false;
+    }
+    let oldest = crate::with_session(st, door, |s| s.inbox.iter().filter(|e| e["delivered"] != true && e["relevance"] != "routine").map(|e| e["at"].as_u64().unwrap_or(0)).min()).flatten();
+    let Some(oldest) = oldest else { return false };
+    if now_ms().saturating_sub(oldest) > DEFER_MAX_MS {
+        return false;
+    }
+    eprintln!("TREE wake of {door} put off: a turn of it is running (its reply is part of what the wake reads)");
+    crate::tree::schedule_wake(st, door, st.config.tree.wake_debounce_ms.clamp(200, 2000));
+    true
+}
