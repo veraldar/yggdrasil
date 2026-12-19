@@ -253,6 +253,11 @@ impl Hub {
         self.links.lock().unwrap().get(id).map(|l| (l.since, l.peer))
     }
 
+    /// How many root links have been accepted since the trunk started (tests: a root that had to dial twice shows).
+    pub fn links_made(&self) -> u64 {
+        self.gens.load(Ordering::Relaxed)
+    }
+
     pub fn online_ids(&self) -> Vec<String> {
         let mut v: Vec<String> = self.links.lock().unwrap().keys().cloned().collect();
         v.sort();
@@ -902,15 +907,6 @@ impl Hub {
         let stream_did: Arc<Mutex<HashMap<u32, String>>> = Arc::default();
         let epoch = self.gens.fetch_add(1, Ordering::Relaxed) + 1;
         let live = Live::new();
-        let old = self.links.lock().unwrap().insert(
-            root_id.clone(),
-            RootLink { epoch, out: out.clone(), streams: streams.clone(), stream_did: stream_did.clone(), since: now_ms(), peer, live: live.clone() },
-        );
-        if let Some(old) = old {
-            *old.live.why.lock().unwrap() = "taken over";
-            old.streams.lock().unwrap().clear();
-            let _ = old.out.send((OP_CLOSE, vec![]));
-        }
         let welcome = json!({
             "t": "welcome",
             "sig": proto::welcome_sig(&self.key, &root_id, &root_nonce, &trunk_nonce),
@@ -924,6 +920,27 @@ impl Hub {
         let _ = out.send((OP_BIN, proto::ctrl(&self.keys_msg())));
         let _ = out.send((OP_BIN, proto::ctrl(&proto::sign_json(&self.key, json!({ "t": "kill", "epoch": epoch_k, "lockdown": lockdown })))));
         for d in &deny {
+            let _ = out.send((OP_BIN, proto::ctrl(&proto::sign_json(&self.key, json!({ "t": "revoke", "did": d.did, "until": d.until })))));
+        }
+        // The link joins the table only AFTER its welcome (and the signed authority messages) are queued: a push to
+        // "every root" (the directory another root's arrival triggers, a kill, a revoke) used to be able to reach the
+        // new link first, and the root refused the handshake ("expected welcome, got directory") and dialed again.
+        // What was pushed in the gap is sent right after: the authority messages only tighten, so a repeat is harmless.
+        let old = self.links.lock().unwrap().insert(
+            root_id.clone(),
+            RootLink { epoch, out: out.clone(), streams: streams.clone(), stream_did: stream_did.clone(), since: now_ms(), peer, live: live.clone() },
+        );
+        if let Some(old) = old {
+            *old.live.why.lock().unwrap() = "taken over";
+            old.streams.lock().unwrap().clear();
+            let _ = old.out.send((OP_CLOSE, vec![]));
+        }
+        let (epoch_k2, lockdown2) = self.auth.kill();
+        let deny2 = self.auth.deny();
+        if (epoch_k2, lockdown2) != (epoch_k, lockdown) {
+            let _ = out.send((OP_BIN, proto::ctrl(&proto::sign_json(&self.key, json!({ "t": "kill", "epoch": epoch_k2, "lockdown": lockdown2 })))));
+        }
+        for d in deny2.iter().filter(|d| !deny.iter().any(|o| o.did == d.did && o.until == d.until)) {
             let _ = out.send((OP_BIN, proto::ctrl(&proto::sign_json(&self.key, json!({ "t": "revoke", "did": d.did, "until": d.until })))));
         }
         let writer = tokio::spawn(async move {

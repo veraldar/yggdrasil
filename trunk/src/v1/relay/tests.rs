@@ -198,8 +198,19 @@ struct Root {
     key: Arc<SignKey>,
 }
 
+/// A UDP port nobody holds, handed out of a range the OS never uses for its own `:0` binds (an ephemeral port freed
+/// here was often taken by a sibling test's `:0` socket before the root bound it: "wg_relay bind … in use", 12-19,
+/// worst with many roots linking at once). Each port is handed out once per run.
 fn free_udp_port() -> SocketAddr {
-    UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap()
+    static NEXT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+    let base = 20_000 + (std::process::id() % 40) as u16 * 300;
+    loop {
+        let port = base + NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 300;
+        let addr: SocketAddr = ([127, 0, 0, 1], port).into();
+        if UdpSocket::bind(addr).is_ok() {
+            return addr;
+        }
+    }
 }
 
 /// Enroll a root into the registry (what F3/F4 end in) and start its side.
@@ -734,32 +745,37 @@ fn kill_cuts_every_live_device_stream_and_reaches_the_root_x5() {
 /// sockets stay open (a pulled cable, a dead Wi-Fi: no FIN, no RST — the trunk sees only silence).
 struct CableProxy {
     addr: SocketAddr,
-    frozen: Arc<std::sync::atomic::AtomicBool>,
+    /// held while a chunk is written across; `freeze()` takes it, so once it returns no byte crosses any more and
+    /// every byte that did is already written (a flag alone let a chunk read just before the freeze through)
+    gate: Arc<Mutex<bool>>,
 }
 
 impl CableProxy {
     fn to(trunk: SocketAddr) -> CableProxy {
-        use std::sync::atomic::{AtomicBool, Ordering};
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = l.local_addr().unwrap();
-        let frozen = Arc::new(AtomicBool::new(false));
-        let f = frozen.clone();
+        let gate = Arc::new(Mutex::new(false));
+        let g = gate.clone();
         std::thread::spawn(move || {
             for c in l.incoming().flatten() {
                 let Ok(u) = StdTcp::connect(trunk) else { continue };
                 for (mut from, mut to) in [(c.try_clone().unwrap(), u.try_clone().unwrap()), (u, c)] {
-                    let f = f.clone();
+                    let g = g.clone();
                     std::thread::spawn(move || {
                         let mut buf = [0u8; 8192];
                         from.set_read_timeout(Some(Duration::from_millis(50))).ok();
                         loop {
-                            if f.load(Ordering::SeqCst) {
-                                std::thread::sleep(Duration::from_millis(50));
-                                continue;
-                            }
                             match from.read(&mut buf) {
                                 Ok(0) => break,
                                 Ok(n) => {
+                                    let frozen = g.lock().unwrap();
+                                    if *frozen {
+                                        // a pulled cable: what was read is lost, nothing moves, no FIN
+                                        drop(frozen);
+                                        loop {
+                                            std::thread::sleep(Duration::from_secs(1));
+                                        }
+                                    }
                                     if to.write_all(&buf[..n]).is_err() {
                                         break;
                                     }
@@ -772,10 +788,10 @@ impl CableProxy {
                 }
             }
         });
-        CableProxy { addr, frozen }
+        CableProxy { addr, gate }
     }
     fn freeze(&self) {
-        self.frozen.store(true, std::sync::atomic::Ordering::SeqCst);
+        *self.gate.lock().unwrap() = true;
     }
 }
 
@@ -866,5 +882,32 @@ fn a_page_load_on_a_dying_root_link_gets_a_page_with_the_reason() {
     println!("page into the dying link → {st}: {body}");
     assert_eq!(st, 502, "{body}");
     assert!(body.contains("lost its connection") && body.contains("<p>"), "{body}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 12-19 integrator RED (`a_request_waiting_on_a_dying_root_link…` failed 2 of 17 beside other tests): the helper's
+/// first request got a 502 because rt_a's link had broken in its first 0.3 s and was already link #2. Cause (older than
+/// the ping work): `serve_root` put a new link into the table BEFORE queueing its welcome, so a push to "every root"
+/// (the directory another root's arrival triggers) could reach the new link ahead of the welcome, and the root refused
+/// it ("expected welcome, got directory") and dialed again. Many roots arriving at once: every link must be #1.
+#[test]
+fn roots_arriving_together_each_link_once() {
+    let dir = tmpdir("arrive");
+    let t = mini_trunk();
+    const N: usize = 24;
+    let roots: Vec<Root> = std::thread::scope(|sc| {
+        let hs: Vec<_> = (0..N)
+            .map(|i| {
+                let (t, dir) = (&t, &dir);
+                sc.spawn(move || root(t, dir, &format!("rt_{i}"), "arrival", &format!("10.77.{}.{}", 20 + i / 200, 2 + i % 200), true))
+            })
+            .collect();
+        hs.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    wait_for("every root linked", Duration::from_secs(20), || t.hub.online_ids().len() == N);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(t.hub.online_ids().len(), N);
+    assert_eq!(t.hub.links_made(), N as u64, "a root had to dial again: a frame reached its link before the welcome");
+    drop(roots);
     let _ = std::fs::remove_dir_all(&dir);
 }
