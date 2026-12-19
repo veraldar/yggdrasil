@@ -20,6 +20,13 @@ use serde_json::{Value, json};
 pub const COMPACTION_ASK: &str = "What did we do so far?";
 /// Replaces an old tool result in the upstream view.
 pub const PRUNED: &str = "[result pruned; its findings are in your later messages; do not repeat the call]";
+/// R1219-8 (12-18 #7674 wrote "MAIN engine runs omlx/qwen4" while MAIN ran glm-5.3-flash): the
+/// summarizer only reads one-line digests, so it cannot know which engine or release is live — and
+/// a fact it states is frozen into the summary for days. The brain injects those facts itself
+/// (`facts_line`); the summarizer is told to leave them out.
+pub const FACTS_NOTE: &str = "Do not state which engine or model runs this session, or which release or build is live: \
+the system adds those facts itself and they change without a line in the conversation. Do not copy such a fact from an old line either.";
+
 /// Max chars of one tool result inside the summary transcript.
 const TRANSCRIPT_TOOL_CHARS: usize = 2_000;
 
@@ -120,6 +127,81 @@ fn trim_step(convo: &mut Vec<Value>, at: usize, keep: usize) -> usize {
         }
     }
     cut_n
+}
+
+/// The system text of a roll-up call: the base prompt, the digest note for a long stretch of days,
+/// the facts rule, and the cutoff the summary covers (the open-items list is headed with it).
+pub fn prompt_for(digests: bool, cutoff: &str) -> String {
+    let mut p = String::from(PROMPT);
+    if digests {
+        p.push('\n');
+        p.push_str(DIGEST_NOTE);
+    }
+    p.push('\n');
+    p.push_str(FACTS_NOTE);
+    if !cutoff.is_empty() {
+        p.push_str(&format!(" The conversation below ends at {cutoff}: head the list of open items \"Open as of {cutoff}\"."));
+    }
+    p
+}
+
+/// `12-17 13:29 CET`: when the last message a roll-up covers was written.
+pub fn cutoff_label(ms: u64) -> String {
+    let t = crate::provider::local_time(ms);
+    t.get(5..).unwrap_or(&t).to_string()
+}
+
+/// The stored summary: its cutoff first, so the reader knows where it stops.
+pub fn stamped(cutoff: &str, summary: &str) -> String {
+    if cutoff.is_empty() {
+        summary.to_string()
+    } else {
+        format!("[This roll-up covers the conversation up to {cutoff}; what came after it, and is not in the lines below, is not here.]\n{}", summary.trim_start())
+    }
+}
+
+/// What the brain knows now, put next to the roll-up each time the context is built (never frozen
+/// in the stored summary, which says nothing about them).
+pub fn facts_line(engine: &str, model: &str, release: &str) -> String {
+    let rel = if release.is_empty() { String::new() } else { format!("; the live release is {release}") };
+    format!("[Facts known now — they override any engine, model or release the roll-up above names: you run on {engine} · {model}{rel}.]")
+}
+
+/// Puts `line` at the end of the roll-up summary in `convo` (the assistant message right after the
+/// compaction ask). No roll-up, nothing to do.
+pub fn add_facts(convo: &mut [Value], line: &str) {
+    let Some(at) = convo.iter().position(|m| m["role"] == "user" && m["content"].as_str() == Some(COMPACTION_ASK)) else { return };
+    let Some(sum) = convo.get_mut(at + 1).filter(|m| m["role"] == "assistant") else { return };
+    if let Some(t) = sum["content"].as_str() {
+        sum["content"] = json!(format!("{t}\n\n{line}"));
+    }
+}
+
+/// The release the brain runs: `YGG_RELEASE_ID`, else the `releases/<id>` folder its own binary sits
+/// in, else the folder `hub/current` points at, else its build id. Never a guess from the model.
+pub fn live_release_id() -> String {
+    if let Some(v) = std::env::var("YGG_RELEASE_ID").ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty()) {
+        return v;
+    }
+    if let Some(id) = std::env::current_exe().ok().and_then(|p| std::fs::canonicalize(p).ok()).and_then(|p| release_in(&p.to_string_lossy())) {
+        return id;
+    }
+    if let Some(id) = std::env::var("HOME")
+        .ok()
+        .and_then(|h| std::fs::canonicalize(std::path::Path::new(&h).join(".local/share/yggdrasil/hub/current")).ok())
+        .and_then(|p| release_in(&p.to_string_lossy()))
+    {
+        return id;
+    }
+    crate::peers::BUILD_ID.to_string()
+}
+
+/// A path component `YYYYMMDD-HHMM-<hex>` (a hub release folder).
+pub fn release_in(path: &str) -> Option<String> {
+    path.split('/').find(|c| {
+        let b = c.as_bytes();
+        b.len() >= 15 && b[..8].iter().all(u8::is_ascii_digit) && b[8] == b'-' && b[9..13].iter().all(u8::is_ascii_digit) && b[13] == b'-' && b[14..].iter().all(u8::is_ascii_hexdigit)
+    }).map(String::from)
 }
 
 /// Renders upstream messages as a plain transcript for the summarizer.

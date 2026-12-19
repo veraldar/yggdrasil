@@ -94,6 +94,12 @@ mod ledger;
 #[path = "ledger_tests.rs"]
 mod ledger_tests;
 #[cfg(test)]
+#[path = "route_turn_tests.rs"]
+mod route_turn_tests;
+#[cfg(test)]
+#[path = "rollup_facts_tests.rs"]
+mod rollup_facts_tests;
+#[cfg(test)]
 #[path = "stale_state_clock_tests.rs"]
 mod stale_state_clock_tests;
 #[cfg(test)]
@@ -6599,6 +6605,10 @@ async fn agent_loop(
     let mut owed_nudged = false;
     let mut owed = OwedStarts::default();
     let mut line_rule = LineRule::default();
+    // R1219-7: the turn that carried a ROUTE owes its items; extra steps are bounded (open items + 1)
+    let route_turn = messages.iter().rev().find(|m| m["info"]["role"] == "user" && !is_compaction(m)).and_then(|m| m["info"]["id"].as_str()).unwrap_or_default().to_string();
+    let mut route_extra = 0usize;
+    let mut route_cap: Option<usize> = None;
     let mut step = 0usize;
     let mut repeats = loopguard::RepeatGuard::default();
     let mut ctx_retried = false;
@@ -6792,6 +6802,23 @@ async fn agent_loop(
         // the line is not only slow: the model says the whole answer again. A close or a kept fact
         // beside the hand-off (the 24-session cap's "freeing a slot") ends the turn too.
         if line_rule.step(&step_calls) && said {
+            // R1219-7 (12-15 #7027, 12-18 #7724): a route turn's first send is not the end while its
+            // ledger items are open — the Owner's call and the MAIN-itself lines came after it and
+            // were never reached. Another step, at most open items + 1 of them, and the step caps
+            // above still apply; with nothing owed the fast end stays.
+            if door && !run.voice_note {
+                let said_so_far = run.msg["parts"].as_array().map(|ps| ps.iter().filter(|p| p["type"] == "text").filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n")).unwrap_or_default();
+                let owed_items = ledger::owed_in_turn(st, id, &route_turn, &said_so_far);
+                if !owed_items.is_empty() {
+                    let cap = *route_cap.get_or_insert(owed_items.len() + 1);
+                    if route_extra < cap {
+                        route_extra += 1;
+                        eprintln!("LAT-DISPATCH-ROUTE session={id} {} route item(s) still owed after the first hand-off — step {route_extra}/{cap} more", owed_items.len());
+                        convo.push(json!({ "role": "user", "content": ledger::owed_nudge(&owed_items) }));
+                        continue;
+                    }
+                }
+            }
             eprintln!("LAT-DISPATCH session={id} the line said before the dispatch is the reply — no second call");
             // a start refused earlier in the turn and never made again is said, not dropped
             if !owed.open.is_empty() {
@@ -6964,7 +6991,12 @@ fn digest_messages(live: &[Value]) -> Vec<usize> {
 /// Dropped digest lines that make a session roll up although its tokens are low (12-16: MAIN's
 /// one roll-up was from 12-07 because it only fires at 200k and folding holds MAIN at 15k, so
 /// ~1,500 exchanges, "loki is back" among them, fell out of its context unsummarised).
-const ROLLUP_DROPPED_LINES: u64 = 200;
+///
+/// R1219-8 (12-18 #7675–#7730: 56 lines fell out of MAIN's context with the next roll-up days away):
+/// the cut itself was right (the oldest kept digest), the wait was not — lines dropped after a
+/// roll-up stay in neither the context nor a summary until the next one. 24 = two folds; the 30-minute
+/// cooldown and the incremental summary (the old one leads the input) keep each run small.
+const ROLLUP_DROPPED_LINES: u64 = 24;
 
 /// At most one such roll-up per session in this long, win or fail (a failing summary call must
 /// not be re-tried on every reply).
@@ -7047,6 +7079,12 @@ fn assemble(st: &AppState, id: &str, messages: &[Value], mode: Mode) -> (Vec<Val
         }
     }
     apply_clock_headers(&mut convo, &shared_prompt(st));
+    // R1219-8: the facts the brain knows (the engine and model this turn runs on, the live release)
+    // sit next to the roll-up, never in what the summarizer wrote
+    if messages.get(compacted).is_some_and(is_compaction) {
+        let (model, _, _) = session_upstream(st, id);
+        rollup::add_facts(&mut convo, &rollup::facts_line("root", &model, &rollup::live_release_id()));
+    }
     // static system block (cache law, all three are constant for the session's life):
     // preamble · the AGENTS.md chain (OG-ctx) · the profile's role. The 10-04 brain-wide voice
     // prompt is gone: voice brevity rides only the voice turns (VOICE_TURN_NOTE).
@@ -7146,11 +7184,10 @@ async fn rollup_if_needed(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, mes
     if !live[..cut].iter().any(|m| !is_compaction(m) && m["info"]["summary"] != true) {
         return convo; // nothing new to fold in; in-run pruning is all that's left
     }
-    let (prompt, mut text) = if digests {
-        (format!("{}\n{}", rollup::PROMPT, rollup::DIGEST_NOTE), rollup::transcript(&covered))
-    } else {
-        (rollup::PROMPT.to_string(), rollup::transcript(&covered))
-    };
+    // R1219-8: the cutoff the summary covers (the newest covered message's time), a date-time
+    let cutoff_ms = live[..cut].iter().rev().filter(|m| !is_compaction(m) && m["info"]["summary"] != true).find_map(|m| m["info"]["time"]["created"].as_u64());
+    let cutoff = cutoff_ms.map(rollup::cutoff_label).unwrap_or_default();
+    let (prompt, mut text) = (rollup::prompt_for(digests, &cutoff), rollup::transcript(&covered));
     if digests {
         // a range of days: keep the old summary at the head and the newest lines, cut the middle
         let max_bytes = st.config.rollup_tokens.max(10_000) * 3;
@@ -7182,7 +7219,7 @@ async fn rollup_if_needed(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, mes
         }
     };
     let ask = make_message(id, "user", vec![json!({ "type": "compaction", "auto": true })]);
-    let mut sum = make_message(id, "assistant", vec![text_part(&summary)]);
+    let mut sum = make_message(id, "assistant", vec![text_part(&rollup::stamped(&cutoff, &summary))]);
     sum["info"]["summary"] = json!(true);
     sum["info"]["mode"] = json!("compaction");
     sum["info"]["time"]["completed"] = json!(now_ms());
@@ -7239,7 +7276,7 @@ async fn roll_convo(st: &AppState, id: &str, convo: &mut Vec<Value>) -> bool {
         text = format!("[the earlier part of this run is left out]\n{}", &text[from..]);
     }
     let req = json!([
-        { "role": "system", "content": rollup::PROMPT },
+        { "role": "system", "content": rollup::prompt_for(false, "") },
         { "role": "user", "content": text },
     ]);
     let summary = match summarize(st, &req).await {

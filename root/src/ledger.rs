@@ -85,6 +85,10 @@ pub struct Item {
     /// an alert: the MAIN turn (message id) whose context carried it
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub carried_by: Option<String>,
+    /// R1219-7: the MAIN turn (message id) that carried the report this item came from — the turn
+    /// that owes its hand-off (`owed_in_turn`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<String>,
 }
 
 fn one() -> u32 {
@@ -666,6 +670,11 @@ pub fn carried(st: &AppState, door: &str, event_ids: &[String], msg_id: &str) {
                 i.carried_by = Some(msg_id.to_string());
                 any = true;
             }
+            // R1219-7: the turn that carries a route's report owes its items
+            if !i.is_alert() && !i.event.is_empty() && event_ids.contains(&i.event) && i.turn.as_deref() != Some(msg_id) {
+                i.turn = Some(msg_id.to_string());
+                any = true;
+            }
         }
         ((), any)
     });
@@ -792,6 +801,35 @@ pub fn skip(st: &AppState, door: &str, id: &str, reason: &str) -> Result<String,
 /// open drops its route (`tree::close`).
 pub fn open_ids_for(st: &AppState, door: &str, sessions: &[String]) -> Vec<String> {
     read(st, door, |d| d.items.iter().filter(|i| i.is_open() && sessions.contains(&i.source)).map(|i| i.id.clone()).collect())
+}
+
+/// R1219-7: the items the turn `turn_id` carried that are still owed while that turn runs, given
+/// everything the turn has said to the user so far (`said`): a Broken / New / Other / More /
+/// MAIN-itself item that is open, and an Owner's call the said text does not ask yet (it closes
+/// only when the turn ends, so the text decides). An alert is told at the turn's end and is not
+/// counted. `LAT-DISPATCH` (main.rs) gives the turn another step while this is not empty.
+pub fn owed_in_turn(st: &AppState, door: &str, turn_id: &str, said: &str) -> Vec<Item> {
+    if turn_id.is_empty() {
+        return Vec::new();
+    }
+    let have: HashSet<String> = tokens(said).into_iter().collect();
+    read(st, door, |d| {
+        d.items
+            .iter()
+            .filter(|i| i.is_open() && !i.is_alert() && i.turn.as_deref() == Some(turn_id))
+            .filter(|i| i.kind != "Owner's call" || !(mentions_id(said, &i.id) || shares_words(&have, &i.text)))
+            .cloned()
+            .collect()
+    })
+}
+
+/// The nudge a turn gets in place of its fast end while `items` are still owed (R1219-7).
+pub fn owed_nudge(items: &[Item]) -> String {
+    let list: Vec<String> = items.iter().map(|i| format!("{} {} ({})", i.id, i.kind, clip(&i.text, LABEL_CHARS))).collect();
+    format!(
+        "(Your line above is already shown to the user — do not say it again. This turn's ROUTE still owes: {}. Do each now: Broken / New → session_start with its id in the brief; Owner's call → put the question to the user in your reply; MAIN itself → do it, then librarian_remember naming its id; or route_skip <id> <reason>. Then end with one short line.)",
+        list.join("; ")
+    )
 }
 
 /// A route item (not an alert) is still open: MAIN owes a hand-off.

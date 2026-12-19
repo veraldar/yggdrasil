@@ -146,10 +146,10 @@ async fn a_door_that_dropped_200_lines_at_low_tokens_rolls_up_over_them() {
 
 #[tokio::test]
 async fn few_dropped_lines_or_a_failing_summary_leave_the_history_alone() {
-    // under 200 dropped: nothing happens
+    // under the threshold (24 since R1219-8) dropped: nothing happens
     let (url, mock) = mock_upstream("summary").await;
     let st = brain("stale-rollup-few", "omarchy", &url);
-    let id = long_door(&st, 100); // 84 dropped
+    let id = long_door(&st, 30); // 12 dropped
     let (tx, _rx) = mpsc::channel::<Event>(64);
     rollup_after_reply(&st, &id, &tx).await;
     assert!(mock.seen.lock().unwrap().is_empty());
