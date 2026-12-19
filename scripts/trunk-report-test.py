@@ -445,16 +445,24 @@ events_1216 += [{"kind": "link.down", "ts": t(11, 44, 6), "why": None, "up_s": 5
                 {"kind": "link.down", "ts": t(12, 50, 18), "why": None, "up_s": 3971},
                 {"kind": "link.down", "ts": t(15, 36, 53), "why": None, "up_s": 9883}]
 line, page_txt = day_line(events_1216, deploys_1216)
-want = "[trunk] 2026-12-16: ! 10 failed: 7 in deploy restarts (08:20, 11:43, 22:08), 3 client left; drops 11:44 (deploy), 12:50, 15:36 — /api/artifact/trunk-day-2026-12-16.html"
+want = "[trunk] 2026-12-16: ! 10 failed: 7 in deploy restarts (08:20, 11:43, 22:08), 3 got no answer, requester left before the reply (api.file 08:48:28, api.session.messages 20:26:30, api.session.messages 22:49:40); drops 11:44 (deploy), 12:50, 15:36 — /api/artifact/trunk-day-2026-12-16.html"
 check("the posted line says where the failures fell and when the channel dropped", line == want, line)
-check("the page's own flags say the same split", "10 failed: 7 in deploy restarts (08:20, 11:43, 22:08), 3 client left" in page_txt
+check("the page's own flags say the same split", "10 failed: 7 in deploy restarts (08:20, 11:43, 22:08), 3 got no answer, requester left before the reply (api.file 08:48:28, api.session.messages 20:26:30, api.session.messages 22:49:40)" in page_txt
       and "the channel dropped 3× — 11:44 (deploy), 12:50, 15:36" in page_txt, "no flag text")
 check("a page's lines are cut by no reader: none passes 2,000 characters", max(len(l) for l in page_txt.split("\n")) < 2000,
       str(max(len(l) for l in page_txt.split("\n"))))
 
 # without a deploy record nothing is a restart: every no-answer is the client leaving, every 5xx its own
 line, _ = day_line(events_1216, [])
-check("no deploy record: the split says so", "10 failed: 5 client left, 5 other 5xx" in line, line)
+check("no deploy record: the split says so (first 3 no-answers named, the rest counted)",
+      "10 failed: 5 got no answer, requester left before the reply (api.file 08:48:28, api.session.messages 11:43:11, api.session.messages 20:26:30, +2 more), 5 other 5xx" in line, line)
+# 12-18: 288/288 test requests answered, and ONE phone request (POST /api/diag, 18:24:42) got no answer.
+# The old line said "1 failed: 1 client left — /api/artifact/…" and MAIN read a client holding the page open.
+one = [stream(t(18, 24, 42), 0, "api.diag", 14329)] + [{"kind": "probe", "from": "home", "ok": True, "ms": 120, "ts": t(0, 0) + i * 300_000} for i in range(288)]
+line, page_txt = day_line(one, [])
+check("one no-answer reads as one request: route and time, no 'client left'",
+      "! 1 failed: 1 got no answer, requester left before the reply (api.diag 18:24:42) — /api/artifact/" in line
+      and "client left" not in line and "client left" not in page_txt, line)
 # a day with a long one-minute strip (300 test requests) still reads line by line
 probes = [{"kind": "probe", "from": "home", "ok": True, "ms": 120, "ts": t(0, 0) + i * 300_000} for i in range(288)]
 _, page_txt = day_line(events_1216 + probes, deploys_1216)
@@ -471,8 +479,8 @@ if os.path.exists(os.path.join(real, "bridge-events-2026-12-16.jsonl")) and os.p
     with tempfile.TemporaryDirectory() as out:
         r = subprocess.run([sys.executable, TOOL, "--obs", real, "--out", out, "--deploys", real_deploys, "day", "--day", "2026-12-16"],
                            capture_output=True, text=True, env={**os.environ, "TZ": "Europe/Zurich"})
-        check("the real 12-16 files: \"10 failed: 7 in deploy restarts (08:20, 11:43, 22:08), 3 client left; drops 11:44 (deploy), 12:50, 15:36\"",
-              "! 10 failed: 7 in deploy restarts (08:20, 11:43, 22:08), 3 client left; drops 11:44 (deploy), 12:50, 15:36 —" in r.stdout, r.stdout + r.stderr)
+        check("the real 12-16 files: 10 failed, 7 in deploy restarts, 3 got no answer (routes and times named)",
+              "! 10 failed: 7 in deploy restarts (08:20, 11:43, 22:08), 3 got no answer, requester left before the reply (api.file 08:48:28, api.session.messages 20:26:30, api.session.messages 22:49:40); drops 11:44 (deploy), 12:50, 15:36 —" in r.stdout, r.stdout + r.stderr)
         real_page = open(os.path.join(out, "trunk-day-2026-12-16.html")).read()
         check("…and its page has no line over 2,000 characters", max(len(l) for l in real_page.split("\n")) < 2000)
 else:

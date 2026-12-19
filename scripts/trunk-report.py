@@ -122,6 +122,10 @@ def hhmm(ms):
     return dt.datetime.fromtimestamp(ms / 1000, LOCAL).strftime("%H:%M")
 
 
+def hhmmss(ms):
+    return dt.datetime.fromtimestamp(ms / 1000, LOCAL).strftime("%H:%M:%S")
+
+
 def hour_of(ms):
     return dt.datetime.fromtimestamp(ms / 1000, LOCAL).hour
 
@@ -202,7 +206,7 @@ def failure_split(streams, downs, deploys):
     deploy's restart, or not. One record per request (the bridge's; the VPS's copy of it is not
     counted twice). `deploys` empty = nothing to tell them apart by: every one is "other"."""
     bad = sorted((s for s in streams if s.get("_proc", "bridge") == "bridge" and (s.get("st", 0) >= 500 or s.get("st", 0) == 0)), key=lambda s: s["ts"])
-    in_deploy, other_5xx, client_left, restarts = 0, 0, 0, {}
+    in_deploy, other_5xx, client_left, restarts, left = 0, 0, 0, {}, []
     for s in bad:
         d = restart_of(s["ts"], deploys, FAIL_AFTER_MS)
         if d:
@@ -210,21 +214,27 @@ def failure_split(streams, downs, deploys):
             restarts.setdefault(d["switch_ms"], s["ts"])  # a restart's time: its first failure
         elif s.get("st", 0) == 0:
             client_left += 1
+            left.append({"t": s["ts"], "route": s.get("route") or "?"})
         else:
             other_5xx += 1
     drops = [{"t": e["ts"], "why": e.get("why"), "deploy": restart_of(e["ts"], deploys, DROP_AFTER_MS) is not None}
              for e in sorted(downs, key=lambda e: e["ts"])]
-    return {"n": len(bad), "in_deploy": in_deploy, "restart_times": sorted(restarts.values()), "client_left": client_left,
+    return {"n": len(bad), "in_deploy": in_deploy, "restart_times": sorted(restarts.values()), "client_left": client_left, "left": left,
             "other_5xx": other_5xx, "drops": drops}
 
 
 def failure_words(F):
-    """"10 failed: 7 in deploy restarts (08:20, 11:43, 22:08), 3 client left" — the split of the day's failures."""
+    """"10 failed: 7 in deploy restarts (08:20, 11:43, 22:08), 3 got no answer, requester left before the
+    reply (api.file 08:48:28, …)" — the split of the day's failures. A no-answer is one request (a route and
+    a time, never a page or a client holding one open) whose requester left before the reply; the route and
+    time are listed (first 3) so it cannot be read as something still open."""
     parts = []
     if F["in_deploy"]:
         parts.append(f"{F['in_deploy']} in deploy restart{'s' if len(F['restart_times']) != 1 else ''} ({', '.join(hhmm(t) for t in F['restart_times'])})")
     if F["client_left"]:
-        parts.append(f"{F['client_left']} client left")
+        left = F.get("left") or []
+        who = ", ".join(f"{x['route']} {hhmmss(x['t'])}" for x in left[:3]) + (f", +{len(left) - 3} more" if len(left) > 3 else "")
+        parts.append(f"{F['client_left']} got no answer, requester left before the reply" + (f" ({who})" if who else ""))
     if F["other_5xx"]:
         parts.append(f"{F['other_5xx']} other 5xx")
     return f"{F['n']} failed" + (": " + ", ".join(parts) if parts else "")
