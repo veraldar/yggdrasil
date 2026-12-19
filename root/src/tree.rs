@@ -2110,9 +2110,13 @@ async fn digest(st: &AppState, sid: &str, f: &Facts) -> Value {
         clip(&f.reply, 3500)
     );
     let model = st.config.tree.digest_model.clone().unwrap_or_else(|| st.config.model.clone());
-    let got = tokio::time::timeout(std::time::Duration::from_secs(40), crate::upstream_once(st, &model, DIGEST_SYSTEM, &user, 700)).await;
+    // R1219-13 (12-19 07:00: "1 client left — <page>" became "1 client remains on <page> … outcome ok"):
+    // an automation's line is shown as written; no model reads it
+    let automation = f.profile == "external";
+    let got = if automation { None } else { Some(tokio::time::timeout(std::time::Duration::from_secs(40), crate::upstream_once(st, &model, DIGEST_SYSTEM, &user, 700)).await) };
     match got {
-        Ok(Ok(text)) => match extract_json(&text) {
+        None => {}
+        Some(Ok(Ok(text))) => match extract_json(&text) {
             Some(v) => {
                 if let Some(h) = v["headline"].as_str().filter(|h| !h.trim().is_empty()) {
                     headline = one_line(h, 140);
@@ -2141,8 +2145,14 @@ async fn digest(st: &AppState, sid: &str, f: &Facts) -> Value {
             }
             None => eprintln!("digest {sid}: no JSON in reply; deterministic card"),
         },
-        Ok(Err(e)) => eprintln!("digest {sid}: {e}; deterministic card"),
-        Err(_) => eprintln!("digest {sid}: timeout; deterministic card"),
+        Some(Ok(Err(e))) => eprintln!("digest {sid}: {e}; deterministic card"),
+        Some(Err(_)) => eprintln!("digest {sid}: timeout; deterministic card"),
+    }
+    if automation {
+        // no summary of a line: the wake shows `report:` (the line itself). Every automation card the
+        // model made since 12-13 was worth_knowing (43 of 43); a ✓ line is not forced by `routine_check_line`
+        summary.clear();
+        relevance = "worth_knowing".into();
     }
     // RH (eval 12-05): a card asks the user something only when the session itself asked. The
     // model filled `needs` from a done reply that asked nothing ("One point stands for the
@@ -2765,6 +2775,10 @@ fn wake(st: &AppState, parent: &str) {
         });
         return;
     }
+    // R1219-12: the door's wake reads MAIN's replies (told before / already put): not while one runs
+    if door && crate::door_asks::defer_for_running_turn(st, parent) {
+        return;
+    }
     let mut events = take_events(st, parent, door);
     if events.is_empty() {
         return;
@@ -2854,6 +2868,14 @@ fn mark_repeat_asks(st: &AppState, parent: &str, events: &mut [Value]) {
         });
         if before {
             e["asked_before"] = json!(true);
+        } else if e["asked_at"].is_null() {
+            // R1219-11: MAIN's own visible reply already put this session's question to the owner
+            // (12-18 13:16: asked at :18, the session's `QUESTION:` landed at :22)
+            if let Some(t) = crate::door_asks::asked_by_main(&s.messages, &s.inbox, e) {
+                e["asked_before"] = json!(true);
+                e["asked_at"] = json!(t);
+                e["asked_by_main"] = json!(true);
+            }
         }
     }
 }
@@ -2983,6 +3005,17 @@ fn stamp_put_to_user(st: &AppState, events: &[Value]) {
     let now = now_ms();
     for e in events {
         let (Some(from), Some(n)) = (e["from"].as_str().filter(|f| *f != "external"), e["needs"].as_str().filter(|n| !n.is_empty())) else { continue };
+        // R1219-11: MAIN put it to the owner itself: the card says so, at the time MAIN did
+        if e["asked_by_main"] == true {
+            let at = e["asked_at"].as_u64().unwrap_or(now);
+            with_session(st, from, |s| {
+                let card = &mut s.info["card"];
+                if card["needs"].as_str() == Some(n) && card["asked_at"].is_null() {
+                    card["asked_at"] = json!(at);
+                }
+            });
+            continue;
+        }
         let fresh = (e["asked_before"] != true && e["asked_at"].is_null()) || answered_untold(e);
         if !fresh {
             continue;
@@ -3155,6 +3188,15 @@ const WAKE_REPORT_TAIL_CHARS: usize = 500;
 /// (quiet) answer to it once.
 pub const OUTCOME_ASK: &str = "Finished or failed work, or a session's new question above, is what the user is waiting for: tell them now — the result and its evidence, or the question with the session's suggestion, in one to four sentences.";
 
+/// R1219-14 (12-19 07:00 #7768: "1 client left" explained as a page held open, a cause nobody read):
+/// what MAIN is told about an automation's line, in the wake and again on the forced retry.
+pub const OPEN_PAGE_FIRST: &str = "An automation's line is above: before you state any cause for what it reports, open the page it links (read that /api/artifact path) and give only what the page shows; if the line and the page name no cause, say the cause is not known.";
+
+/// An automation's report (a timer, a watcher) that is more than a routine "✓" line.
+fn automation_news(e: &Value) -> bool {
+    e["from"] == "external" && !routine_check_line(e)
+}
+
 /// How a door wake ends when work still in progress handed over a file (RF, eval 12-05): no
 /// (quiet) offered either — the run loop retries a (quiet) answer to it once.
 pub const LINK_ASK: &str = "A session above handed over a file while its work goes on: give the user its link now, in one or two sentences.";
@@ -3272,6 +3314,10 @@ pub(crate) fn door_wake_text(events: &[Value]) -> String {
         t.push_str("A session above stopped without asking anything new: send it what it waits for, or ask it to finish. Tell the user only what they must act on, or reply exactly (quiet).");
     } else {
         t.push_str("Tell the user what matters to them now, or reply exactly (quiet).");
+    }
+    if events.iter().any(automation_news) {
+        t.push(' ');
+        t.push_str(OPEN_PAGE_FIRST);
     }
     t
 }
