@@ -132,19 +132,94 @@ fn arrow_line_claim(line: &str) -> bool {
     (0..w.len()).any(|i| ARROW_LINE_WORDS.contains(&at(&w, i)) || ARROW_LINE_PHRASES.iter().any(|p| phrase_at(&w, i, p)))
 }
 
-/// Words before a passive claim that make it no claim ("not yet routed", "once it is routed").
-const PASSIVE_HEDGES: &[&str] = &[
-    "not", "never", "isn't", "aren't", "won't", "nothing", "no", "yet", "until", "once", "before", "if", "when", "after", "whether", "unless", "ask", "should", "will", "would", "can",
-];
+/// Words before a passive claim that make it no claim ("not yet routed", "once it is routed"):
+/// the negations, read in the 4 words before the verb.
+const PASSIVE_HEDGES: &[&str] = &["not", "never", "isn't", "aren't", "won't", "nothing", "no", "yet", "ask"];
+/// Words and phrases that make the whole sentence a condition or a plan ("a yes and it's routed",
+/// "once you say go", "it will be sent"): looked for anywhere before the verb in its sentence
+/// (eval 12-19 R1219-9: the 4-word window never reached the "yes" six words back).
+const PASSIVE_CONDITIONS: &[&str] = &["until", "once", "before", "if", "when", "after", "whether", "unless", "should", "will", "would", "can", "waits", "waiting"];
+const PASSIVE_CONDITION_PHRASES: &[&[&str]] = &[&["on", "your", "go"], &["as", "soon", "as"], &["will", "be"], &["can", "be"], &["ready", "to"], &["waits", "for"]];
+/// An offer: "say yes and it's routed", "a yes to any of them and it's dispatched", "approve it and
+/// they're dispatched". The offer word before the verb, with an "and" / "then" between them, makes
+/// the verb the offer's consequence. ("a yes" / "your yes" alone is no hedge: `Your "yes go" is
+/// forwarded` is a real claim, #2081.)
+const PASSIVE_OFFERS: &[&str] = &["yes", "say", "approve", "tap", "reply", "word", "go-ahead"];
+
+/// Is the passive verb at `i` of the sentence words `w` hedged: a negation in the 4 words before it,
+/// a condition anywhere before it, or an offer it answers ("a yes … and it's dispatched")?
+/// `aside[k]`: word `k` stands in parentheses — an aside ("fallbacks, briefs that stop before
+/// shipping") is no condition on the claim after it, so only the 4-word window reads it.
+fn passive_hedged(w: &[String], aside: &[bool], i: usize) -> bool {
+    if w[i.saturating_sub(4)..i].iter().any(|x| PASSIVE_HEDGES.contains(&x.as_str())) {
+        return true;
+    }
+    let open = |k: usize| !aside.get(k).copied().unwrap_or(false);
+    if (0..i).any(|k| open(k) && (PASSIVE_CONDITIONS.contains(&at(w, k)) || PASSIVE_CONDITION_PHRASES.iter().any(|p| phrase_at(w, k, p)))) {
+        return true;
+    }
+    (0..i).any(|k| open(k) && PASSIVE_OFFERS.contains(&at(w, k)) && w[k + 1..i].iter().any(|x| matches!(x.as_str(), "and" | "then")))
+}
+
+/// The words of a sentence, and which of them stand inside parentheses.
+fn words_with_asides(sent: &str) -> (Vec<String>, Vec<bool>) {
+    let (mut w, mut aside) = (Vec::new(), Vec::new());
+    let (mut depth, mut seg) = (0usize, String::new());
+    let mut flush = |seg: &mut String, depth: usize| {
+        for x in words(seg) {
+            w.push(x);
+            aside.push(depth > 0);
+        }
+        seg.clear();
+    };
+    for c in sent.chars() {
+        match c {
+            '(' => {
+                flush(&mut seg, depth);
+                depth += 1;
+            }
+            ')' => {
+                flush(&mut seg, depth);
+                depth = depth.saturating_sub(1);
+            }
+            c => seg.push(c),
+        }
+    }
+    flush(&mut seg, depth);
+    (w, aside)
+}
+
+/// The sentences of one line, as written (split after `.`, `!`, `?` that end a word, and at `;`).
+fn claim_sentences(line: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    let chars: Vec<(usize, char)> = line.char_indices().collect();
+    for (n, &(b, c)) in chars.iter().enumerate() {
+        let ends = match c {
+            ';' => true,
+            '.' | '!' | '?' => chars.get(n + 1).is_none_or(|&(_, d)| d.is_whitespace() || matches!(d, '"' | '”' | '\'' | ')' | '*' | '_')),
+            _ => false,
+        };
+        if ends {
+            let e = b + c.len_utf8();
+            out.push(&line[from..e]);
+            from = e;
+        }
+    }
+    if from < line.len() {
+        out.push(&line[from..]);
+    }
+    out.into_iter().filter(|s| !s.trim().is_empty()).collect()
+}
 
 /// Passive and third-person hand-off claims (eval 12-17: #7346 "they're queued for fixing" with no
 /// start behind it went out unmarked; 12-14 "a short pitch deck … is being written for you"). The
 /// strong forms are measured on MAIN's whole record (3770 replies): 2 hits without a start, both
 /// real claims. The weak form ("is being written / fixed / drafted") is also said of work a session
 /// really does, so it counts only while the route ledger has something open (`weak`).
-fn passive_in_words(w: &[String], weak: bool) -> Option<usize> {
+fn passive_in_words(w: &[String], aside: &[bool], weak: bool) -> Option<usize> {
     for i in 0..w.len() {
-        if w[i.saturating_sub(4)..i].iter().any(|x| PASSIVE_HEDGES.contains(&x.as_str())) {
+        if passive_hedged(w, aside, i) {
             continue;
         }
         let x = at(w, i);
@@ -186,13 +261,16 @@ pub fn dispatch_claim_with(text: &str, weak: bool) -> Option<String> {
         if arrow_line_claim(line) || claim_in_words(&words(line)).is_some() {
             return Some(line.trim().chars().take(160).collect());
         }
-        let w = words(line);
-        if let Some(i) = passive_in_words(&w, weak) {
-            // a long line: the stretch around the claim, not its first words
-            let low = line.to_lowercase().replace('’', "'");
-            let pos = low.find(at(&w, i)).map(|b| low[..b].chars().count()).unwrap_or(0);
-            let from = pos.saturating_sub(100);
-            return Some(line.chars().skip(from).take(160).collect::<String>().trim().to_string());
+        // the passive claims are read one sentence at a time (R1219-9): a condition earlier in the
+        // sentence ("a yes … and it's dispatched") makes it no claim, wherever it stands
+        for sent in claim_sentences(line) {
+            let (w, aside) = words_with_asides(sent);
+            if let Some(i) = passive_in_words(&w, &aside, weak) {
+                // a long sentence: the stretch around the claim, not its first words
+                let low = sent.to_lowercase().replace('’', "'");
+                let pos = low.find(at(&w, i)).map(|b| low[..b].chars().count()).unwrap_or(0);
+                return Some(sent.chars().skip(pos.saturating_sub(100)).take(160).collect::<String>().trim().to_string());
+            }
         }
     }
     None
@@ -325,12 +403,17 @@ pub fn closed_claim(text: &str, sessions: &[(String, String, bool)]) -> Option<(
     None
 }
 
+/// The sentence every retry note ends with (eval 12-15 c24f9d4f, 12-19 R1219-10): the model reads a
+/// note as a `user` turn, takes it for the owner's pushback and opens with "Correction" or an
+/// apology the owner never had cause for. ONE const for every note the brain puts in the convo.
+pub const NOT_FROM_USER: &str = "This note is from the brain, not the user: the user has not seen your draft, so write the reply fresh, with no \"correction\", no apology and no mention of this check.";
+
 /// What the loop says, once, when a reply calls an open session closed.
 pub fn closed_retry_text(sentence: &str, title: &str, status: &str) -> String {
     format!(
         "(Checked before it reaches the user: your reply says \"{sentence}\", but the session \"{title}\" is NOT closed — it is open, its card reads {status} (done is a report, not a close). \
          Say what is true: that it finished its step and stays open, or close it with session_close only if the user asked for that (never a lead). \
-         This note is from the brain, not the user: the user has not seen your draft, so write the reply fresh, with no \"correction\", no apology and no mention of this check.)"
+         {NOT_FROM_USER})"
     )
 }
 
@@ -355,7 +438,7 @@ pub fn done_retry_text(sentence: &str, title: &str, status: &str) -> String {
         "(Checked before it reaches the user: your reply says \"{sentence}\", but the session \"{title}\" is still {status} — no done report from it is behind that. \
          Say what its last report actually says (what is built, what still runs), or do not say it is finished, live or working. \
          If you mean an earlier, separate piece of work that did finish, name that piece. \
-         This note is from the brain, not the user: the user has not seen your draft, so write the reply fresh, with no \"correction\", no apology and no mention of this check.)"
+         {NOT_FROM_USER})"
     )
 }
 
@@ -382,7 +465,8 @@ pub fn retry_text(claim: Option<&str>, missing: &[String]) -> String {
     if let Some(c) = claim {
         t.push_str(&format!(
             " your reply says work was handed off (\"{c}\"), but no session_send or session_start went through in this turn. \
-             Make the call now, or rewrite the reply without saying it was sent."
+             Make the call now, or rewrite the reply without saying it was sent. \
+             If that line describes what happens after the user's yes, or a session started in an earlier turn, keep it as that and say plainly that nothing is sent in this turn."
         ));
     }
     if !missing.is_empty() {
@@ -391,6 +475,8 @@ pub fn retry_text(claim: Option<&str>, missing: &[String]) -> String {
             missing.join(", ")
         ));
     }
+    t.push(' ');
+    t.push_str(NOT_FROM_USER);
     t.push(')');
     t
 }
@@ -425,7 +511,7 @@ pub fn owed_retry_text(owed: &[OwedStart]) -> String {
     let list: Vec<String> = owed.iter().map(|o| format!("\"{}\" ({})", o.title, why_refused(&o.refusal))).collect();
     format!(
         "(Checked before it reaches the user: session_start was refused and not made again in this turn: {}. \
-         Call session_start for it now with the same agent and brief, or tell the user plainly that it is NOT started and why.)",
+         Call session_start for it now with the same agent and brief, or tell the user plainly that it is NOT started and why. {NOT_FROM_USER})",
         list.join("; ")
     )
 }

@@ -94,6 +94,9 @@ mod ledger;
 #[path = "ledger_tests.rs"]
 mod ledger_tests;
 #[cfg(test)]
+#[path = "claim_conditional_tests.rs"]
+mod claim_conditional_tests;
+#[cfg(test)]
 #[path = "stale_state_clock_tests.rs"]
 mod stale_state_clock_tests;
 #[cfg(test)]
@@ -2008,6 +2011,10 @@ fn last_user_has(convo: &[Value], needle: &str) -> bool {
 
 /// The retry line for a "(quiet)" answer to a message written to the coordinator directly.
 const DIRECT_QUIET_RETRY: &str = "(quiet) is not an option here: this message was written to you directly, not an [inbox] report, and someone is waiting for the answer. Answer it now, in one to four sentences (if you have nothing to report, say so plainly).";
+/// `DIRECT_QUIET_RETRY` as the loop sends it: with the brain's "this is not the user" sentence.
+fn direct_quiet_retry() -> String {
+    format!("{DIRECT_QUIET_RETRY} {}", claims::NOT_FROM_USER)
+}
 
 /// Is the turn being answered a direct message — not an auto wake (`meta.auto`), not internal
 /// (`meta.internal`: test traffic, a probe), and not another session's or root's report
@@ -6640,7 +6647,7 @@ async fn agent_loop(
         if calls.is_empty() && run.text.trim().is_empty() && !run.think_off {
             run.think_off = true;
             eprintln!("LAT-EMPTY session={id} step came back empty (reasoning_chars={}) — retrying once with thinking off", run.reasoning_chars);
-            convo.push(json!({ "role": "user", "content": "(Your previous response came back empty — the thinking ran out of room. Do not deliberate further: act now with your tools, or answer.)" }));
+            convo.push(json!({ "role": "user", "content": format!("(Your previous response came back empty — the thinking ran out of room. Do not deliberate further: act now with your tools, or answer. {})", claims::NOT_FROM_USER) }));
             continue;
         }
         // root-coord: a door answering an outcome wake with (quiet) is retried ONCE — the user is
@@ -6651,7 +6658,7 @@ async fn agent_loop(
             eprintln!("TREE quiet-on-outcome session={id} — retrying once");
             run.text.clear();
             convo.push(json!({ "role": "assistant", "content": "(quiet)" }));
-            convo.push(json!({ "role": "user", "content": "(quiet) is not an option here: the report above is a result the user is waiting for. Tell them now — the result and its evidence, in one to four sentences." }));
+            convo.push(json!({ "role": "user", "content": format!("(quiet) is not an option here: the report above is a result the user is waiting for. Tell them now — the result and its evidence, in one to four sentences. {}", claims::NOT_FROM_USER) }));
             continue;
         }
         // eval 12-18 (friction 7089): …and so is a direct message. A coordinator turn that is not an
@@ -6662,7 +6669,7 @@ async fn agent_loop(
             eprintln!("TREE quiet-on-direct session={id} — retrying once");
             run.text.clear();
             convo.push(json!({ "role": "assistant", "content": "(quiet)" }));
-            convo.push(json!({ "role": "user", "content": DIRECT_QUIET_RETRY }));
+            convo.push(json!({ "role": "user", "content": direct_quiet_retry() }));
             continue;
         }
         // RP/RW (evals 12-07, 12-08) the claim guard: a coordinator reply that says work was handed

@@ -629,9 +629,68 @@ pub(crate) fn quotes_owner(door_messages: &[Value], message: &str, since: u64) -
     spans.extend(message.lines().filter_map(|l| l.trim_start().strip_prefix('>')).map(String::from));
     // 12-14 (friction 6804): a quote is 3+ words of his, or the whole of a shorter message of his
     // ("yes"). Any quoted word found anywhere in what he ever wrote ("root", #6730) quoted nobody.
-    spans.iter().flat_map(|sp| edit_pieces(sp)).filter(|p| p.chars().count() >= 2).any(|p| {
-        let n = p.split_whitespace().count();
-        owner.iter().any(|o| (n >= 3 && o.contains(&p)) || *o == p || (n > 5 && has_word_run(&p, o, 5)))
+    // 12-19 R1219-16 (#7741/#7742: item 6 of a numbered answer, "not good enough", settled a send that
+    // never carried "fable"): against a NUMBERED owner message a quote is one whole item of it (or the
+    // whole message), never 3 words found somewhere in it
+    spans.iter().any(|sp| {
+        let pieces: Vec<String> = edit_pieces(sp).into_iter().filter(|p| p.chars().count() >= 2).collect();
+        owner.iter().any(|o| match numbered_items(o) {
+            Some(items) => quotes_numbered(&pieces.join(" "), o, &items),
+            None => pieces.iter().any(|p| {
+                let n = p.split_whitespace().count();
+                (n >= 3 && o.contains(p.as_str())) || o == p || (n > 5 && has_word_run(p, o, 5))
+            }),
+        })
+    })
+}
+
+/// The items of a numbered owner answer (`plain_words`: "1 not on the computer … 2 why? 3 yes …"): the
+/// words after each number `1, 2, 3 …` up to the next one, numbers counted in order only (the "5" of
+/// "opus 5.5" is no item). `None` unless it opens with `1` (or runs `1 2 3` on) and has 2+ items.
+fn numbered_items(o: &str) -> Option<Vec<Vec<&str>>> {
+    let tokens: Vec<&str> = o.split_whitespace().collect();
+    let mut starts: Vec<usize> = Vec::new();
+    for (i, t) in tokens.iter().enumerate() {
+        if *t == (starts.len() + 1).to_string() {
+            starts.push(i);
+        }
+    }
+    if starts.len() < 2 || (starts[0] != 0 && starts.len() < 3) {
+        return None;
+    }
+    let ends: Vec<usize> = starts.iter().skip(1).copied().chain(std::iter::once(tokens.len())).collect();
+    Some(starts.iter().zip(ends).map(|(&a, b)| tokens[a + 1..b].to_vec()).collect())
+}
+
+/// Length of the longest common run-in-order of words (not necessarily adjacent).
+fn common_words(a: &[&str], b: &[&str]) -> usize {
+    let mut row = vec![0usize; b.len() + 1];
+    for x in a {
+        let mut diag = 0;
+        for (j, y) in b.iter().enumerate() {
+            let up = row[j + 1];
+            row[j + 1] = if x == y { diag + 1 } else { row[j + 1].max(row[j]) };
+            diag = up;
+        }
+    }
+    row[b.len()]
+}
+
+/// Is `quote` (plain words) the whole numbered message `o`, or one whole item of it: 80% of that item's
+/// words in order, and 80% of the quote's words from it (the item's own number may come along)?
+fn quotes_numbered(quote: &str, o: &str, items: &[Vec<&str>]) -> bool {
+    let q: Vec<&str> = quote.split_whitespace().collect();
+    let close = |text: &[&str]| {
+        let c = common_words(&q, text);
+        !text.is_empty() && c * 5 >= text.len() * 4 && c * 5 >= q.len() * 4
+    };
+    if close(&o.split_whitespace().collect::<Vec<_>>()) {
+        return true;
+    }
+    items.iter().enumerate().any(|(n, item)| {
+        let num = (n + 1).to_string();
+        let numbered: Vec<&str> = std::iter::once(num.as_str()).chain(item.iter().copied()).collect();
+        close(item) || close(&numbered)
     })
 }
 
@@ -3668,6 +3727,10 @@ mod alert_cards_tests;
 #[cfg(test)]
 #[path = "question_guard_tests.rs"]
 mod question_guard_tests;
+
+#[cfg(test)]
+#[path = "numbered_quote_tests.rs"]
+mod numbered_quote_tests;
 
 #[cfg(test)]
 #[path = "status_not_go_tests.rs"]
