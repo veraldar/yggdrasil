@@ -86,6 +86,13 @@ mod gate;
 mod go_guard;
 mod harness;
 mod holds;
+mod killguard;
+#[cfg(test)]
+#[path = "killguard_tests.rs"]
+mod killguard_tests;
+#[cfg(test)]
+#[path = "harness_tool_result_tests.rs"]
+mod harness_tool_result_tests;
 #[cfg(test)]
 #[path = "hold_stops_turn_tests.rs"]
 mod hold_stops_turn_tests;
@@ -6559,11 +6566,37 @@ async fn harness_event(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, run: &
             }
             send_delta(st, id, tx, &t).await;
         }
-        harness::Ev::Tool { name, input, output } => {
-            let now = now_ms();
+        harness::Ev::Tool { id: call, name, input, output, at } => {
+            let now = at.unwrap_or_else(now_ms);
             let output = secrets::scrub(&output); // RD: stored, read by MAIN and the librarian
-            let idx = run.push_part(json!({ "type": "tool", "callID": new_id("call"), "tool": name,
-                "state": { "status": "completed", "input": input, "output": output, "title": name, "time": { "start": now, "end": now } } }));
+            // Claude Code: the call is "running" until its tool_result arrives (below); the others
+            // come whole. A turn cut before the result is closed as an error by `Run::finish`.
+            let pending = !call.is_empty();
+            let call_id = if pending { call } else { new_id("call") };
+            let state = if pending {
+                json!({ "status": "running", "input": input, "title": name, "time": { "start": now } })
+            } else {
+                json!({ "status": "completed", "input": input, "output": output, "title": name, "time": { "start": now, "end": now } })
+            };
+            let idx = run.push_part(json!({ "type": "tool", "callID": call_id, "tool": name, "state": state }));
+            let part = run.msg["parts"][idx].clone();
+            replace_message(st, id, &run.msg);
+            emit(st, tx, "message.part.updated", json!({ "sessionID": id, "part": part })).await;
+        }
+        harness::Ev::ToolResult { id: call, output, error, at } => {
+            let output = secrets::scrub(&output);
+            let Some(idx) = run.msg["parts"].as_array().and_then(|ps| ps.iter().position(|p| p["type"] == "tool" && p["callID"] == call && p["state"]["status"] == "running")) else {
+                return;
+            };
+            let state = &mut run.msg["parts"][idx]["state"];
+            state["status"] = json!(if error { "error" } else { "completed" });
+            state["output"] = json!(output);
+            if error {
+                state["error"] = json!(output);
+            }
+            // never before its own start (the stream's clock and ours may differ by a tick)
+            let start = state["time"]["start"].as_u64().unwrap_or(0);
+            state["time"]["end"] = json!(at.unwrap_or_else(now_ms).max(start));
             let part = run.msg["parts"][idx].clone();
             replace_message(st, id, &run.msg);
             emit(st, tx, "message.part.updated", json!({ "sessionID": id, "part": part })).await;
@@ -8056,6 +8089,10 @@ async fn main() {
     let argv: Vec<String> = std::env::args().collect();
     if argv.get(1).map(String::as_str) == Some("provider") {
         std::process::exit(provider::cli(argv[2..].to_vec()).await);
+    }
+    // `yggdrasil hook kill-guard`: the Claude Code PreToolUse hook (killguard.rs, harness.rs)
+    if argv.get(1).map(String::as_str) == Some("hook") && argv.get(2).map(String::as_str) == Some("kill-guard") {
+        std::process::exit(killguard::hook_cli());
     }
     // RN (eval 12-06): `--version` booted a whole brain — on the live data folder from a session's
     // shell (release.sh's smoke). A flag answers and exits before any env is read; anything else
