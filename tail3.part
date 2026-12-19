@@ -1,0 +1,180 @@
+
+
+# ---------------------------------------------------------------- what could not be verified, sources, assembly
+NV = ("The 2026 Math Olympiad result for AI: not found.",
+      "Allen v. Perlmutter (copyright on an AI-assisted image): no ruling found after January 2026.",
+      "OpenAI’s “over 700 proofs” of October 2026: stated on Epoch’s page; the release itself was not read.",
+      "UK: the government report of 18 March 2026 exists; that it leans to ending protection for computer-generated works comes from a law-firm note that blocks scripts.",
+      "China: court rulings on AI-made works point both ways; no primary source read.",
+      "The coding study: full text read on arXiv. Its 2022 starting value and China’s share were not found there, so neither is drawn.",
+      "Steam: two counts disagree (50% of October 2026 releases against 31% of January–July 2026). One is drawn, the other is named here.",
+      "Deezer: no share found at source between January 2025 and April 2026, so none is drawn.",
+      "Video: no platform publishes how much of what is uploaded is AI-made.",
+      "Chemistry and biology: no research-level test found in Epoch’s hub.",
+      "AI Index 2026 country figures: seen second-hand only, not used.")
+SRC = (("the live tab", "https://veraldar.org/world-tree.html"), ("its data file", "https://veraldar.org/evolution.json"),
+       ("Epoch · benchmarks", "https://epoch.ai/benchmarks"), ("Epoch · open math problems", "https://epoch.ai/benchmarks/frontiermath-erdos"),
+       ("GitHub Octoverse 2026", "https://github.blog/news-insights/octoverse/octoverse-commits-pushes-reach-new-highs-in-2026-as-developers-build-with-agents/"),
+       ("GitHub Innovation Graph", "https://github.com/github/innovationgraph"),
+       ("WIPO · China top filer, 2019", "https://www.wipo.int/pressroom/en/articles/2020/article_0005.html"),
+       ("Daniotti et al. · who is using AI to code", "https://arxiv.org/abs/2506.08945"), ("Kobak et al. · excess words in abstracts", "https://arxiv.org/abs/2406.07016"),
+       ("Google · 75%", "https://www.semafor.com/article/04/24/2026/google-ceo-says-75-of-companys-new-code-is-ai-generated"),
+       ("OpenAI · 80%", "https://thenextweb.com/news/openai-brockman-80-percent-code-ai-productivity-claim"),
+       ("Anthropic · 70–90%", "https://fortune.com/2026/01/29/100-percent-of-code-at-anthropic-and-openai-is-now-ai-written-boris-cherny-roon/"),
+       ("AI Scientist in Nature", "https://www.cs.ubc.ca/news/2026/03/ai-scientist"), ("Retraction Watch data", "https://gitlab.com/crossref/retraction-watch-data"),
+       ("Erdős problems repo", "https://github.com/teorth/erdosproblems"),
+       ("US Supreme Court · docket 25-449", "https://www.supremecourt.gov/docket/docketfiles/html/public/25-449.html"),
+       ("USPTO guidance · 28 Nov 2025", "https://www.federalregister.gov/documents/2025/11/28/2025-21457/revised-inventorship-guidance-for-ai-assisted-inventions"),
+       ("UK Supreme Court · Thaler", "https://www.supremecourt.uk/cases/uksc-2021-0201"), ("EPO · J 8/20", "https://www.epo.org/en/boards-of-appeal/decisions/j200008eu1"),
+       ("US Copyright Office · AI", "https://www.copyright.gov/ai/"),
+       ("what may be patented · US manual §2106", "https://www.uspto.gov/web/offices/pac/mpep/s2106.html"), ("what may be patented · EPC Art. 52", "https://www.epo.org/en/legal/epc/2020/a52.html"),
+       ("UK report on copyright and AI", "https://www.gov.uk/government/publications/report-and-impact-assessment-on-copyright-and-artificial-intelligence"),
+       ("FDA Orange Book files", "https://www.fda.gov/drugs/drug-approvals-and-databases/orange-book-data-files"),
+       ("AI-designed drug, human inventors", "https://www.steptoe.com/en/news-publications/step-into-ip-blog/the-weekly-inference-an-ai-designed-drug-enters-phase-iii-its-patents-name-only-people.html"),
+       ("Deezer · over 50%", "https://newsroom-deezer.com/2026/07/ai-music-exceeds-50-percent-daily-uploads-deezer/"),
+       ("Deezer · 44%", "https://newsroom-deezer.com/2026/04/ai-generated-tracks-represent-44-of-new-uploaded-music/"),
+       ("Steam disclosures · one count", "https://www.gadgetreview.com/49-9-of-all-new-games-released-on-steam-in-october-disclosed-using-ai-content-up-from-1-7-of-games-in-january-2024"),
+       ("Steam disclosures · another", "https://www.pcgamer.com/gaming-industry/steam-week-in-review-take-cover-because-it-looks-like-more-than-half-of-steam-games-will-have-an-ai-disclosure-by-2027-2028/"),
+       ("Stack Exchange API", "https://api.stackexchange.com/docs"), ("Wikimedia API", "https://wikimedia.org/api/rest_v1/"),
+       ("ClinicalTrials.gov API", "https://clinicaltrials.gov/data-api/api"), ("Federal Register API", "https://www.federalregister.gov/developers/documentation/api/v1"),
+       ("mark 1 · Codex", "https://openai.com/index/openai-codex/"),
+       ("mark 2 · Copilot for everyone", "https://github.blog/news-insights/product-news/github-copilot-is-generally-available-to-all-developers/"),
+       ("mark 3 · ChatGPT", "https://openai.com/index/chatgpt/"), ("mark 4 · tool calls", "https://openai.com/index/function-calling-and-other-api-updates/"),
+       ("mark 5 · MCP", "https://www.anthropic.com/news/model-context-protocol"), ("mark 6 · coding agents", "https://www.anthropic.com/news/claude-3-7-sonnet"))
+END = ('<h2 id="nv">Could not verify</h2><ul class="fd">' + "".join(f"<li>{x}</li>" for x in NV) + "</ul>"
+       + '<details><summary>sources · ' + str(len(SRC)) + ' links, each answered today</summary><ul class="sr">'
+       + "".join(f'<li>{a} <a href="{u}">{u.split("/")[2].replace("www.", "")}</a></li>' for a, u in SRC) + "</ul></details>"
+       + f'<p class="k">what changed</p><p class="d s">{REV}: first version. Nothing earlier to compare with.</p>')
+
+CSS = """:root{--bg:#07080e;--sb:#06070c;--sf:#0d0f18;--hv:#161a26;--bd:rgba(196,204,255,.13);--tx:#e9ebf5;--dm:#8b90a8;--ok:#72d19a;--act:#e6b35a;--bad:#ec7c7c;--inf:#7ab4e6;--acc:#199e70;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:12.5px/1.5 "CommitMono","Commit Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;-webkit-text-size-adjust:100%;overflow-wrap:break-word}
+main{max-width:360px;margin:0 auto;padding:0 14px 56px}
+a{color:var(--inf);text-decoration:none}
+p{margin:6px 0}
+ul,ol{margin:8px 0 0;padding:0;list-style:none}
+h1{font-size:22px;line-height:1.2;font-weight:600;margin:4px 0 8px}
+h2{font-size:16px;line-height:1.3;font-weight:600;margin:30px 0 6px}
+h3,.k{font-size:10.5px;letter-spacing:.24em;text-transform:uppercase;font-weight:400;color:var(--dm);margin:22px 0 6px}
+.d{color:var(--dm)}.s{font-size:11px}
+.rail{position:sticky;top:0;z-index:9;display:flex;justify-content:space-between;background:var(--bg);border-bottom:1px solid var(--bd);margin:0 -14px;padding:7px 12px;font-size:11px}
+.rail a{color:var(--dm);padding:2px 4px}
+.fr{background:var(--sb);margin:24px -14px 0;padding:14px 14px 12px;border-top:1px solid var(--bd);border-bottom:1px solid var(--bd)}
+.fk{display:flex;justify-content:space-between;align-items:center;font-size:10.5px;letter-spacing:.24em;text-transform:uppercase;color:var(--dm)}
+.fk b{color:var(--tx)}
+.th,.q0{font-size:16px;line-height:1.35;margin:10px 0 2px}
+.q0{font-size:20px;line-height:1.25;font-weight:600}
+.th span{display:block;font-size:9.5px;letter-spacing:.28em;text-transform:uppercase;color:var(--dm);margin-bottom:3px}
+.mk{font-style:normal;font-size:8.5px;letter-spacing:.12em;text-transform:uppercase;border:1px solid var(--bd);border-radius:3px;padding:1px 4px;margin-left:4px;color:var(--dm);white-space:nowrap}
+.mk.n{color:var(--ok);border-color:var(--ok)}.mk.c{color:var(--act);border-color:var(--act)}
+figure{margin:16px 0 0}
+figure h4{display:flex;justify-content:space-between;align-items:baseline;gap:8px;font-size:11px;font-weight:400;color:var(--dm);margin:0 0 5px}
+figcaption{font-size:11px;color:var(--dm);margin-top:4px}
+figcaption b,figcaption i{color:var(--tx);font-weight:400}
+.ch{display:block;width:100%;height:auto;overflow:visible}
+.ch text{font:9.5px "CommitMono","Commit Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;fill:var(--dm)}
+.ch .el,.ch .nl{fill:var(--tx)}
+.ch .el{font-size:10px}
+.ch .tg{font-size:7.5px;letter-spacing:.14em}
+.ch .sm{font-size:8px}
+.gl{stroke:rgba(196,204,255,.3);stroke-dasharray:1 3;fill:none}
+.ln{fill:none;stroke-linejoin:round;stroke-linecap:round}
+.ln.pv{stroke-dasharray:3 4;opacity:.6}
+.ln.pj{stroke-dasharray:7 4}
+.ln.sc{stroke-dasharray:.5 4.5}
+.np{fill:rgba(196,204,255,.06)}
+rect.sc,rect.hx{fill:url(#hx)}
+.hx{stroke:var(--dm);stroke-width:.7;stroke-dasharray:2 3}
+.ld{stroke:var(--dm);stroke-width:.6;fill:none}
+.br{stroke:var(--tx);stroke-width:1;fill:none}
+.nt{stroke:var(--dm);stroke-dasharray:2 3;fill:none;opacity:.75}
+.nt.s{stroke:var(--tx);opacity:.5}
+.vd{margin:8px 0 0;padding:6px 9px;border-left:2px solid var(--dm);background:var(--sf);font-size:12px}
+.vd b{display:block;font-size:9.5px;letter-spacing:.2em;text-transform:uppercase;font-weight:400;margin-bottom:1px}
+.vd.a{border-color:var(--ok)}.vd.a b,.sp.a{color:var(--ok)}
+.vd.n{border-color:var(--bad)}.vd.n b,.sp.n{color:var(--bad)}
+.vd.p{border-color:var(--act)}.vd.p b,.sp.p{color:var(--act)}
+.vd.q{border-color:var(--inf)}.vd.q b,.sp.q{color:var(--inf)}
+.vd.m{border-left-style:dotted;border-color:var(--tx)}
+.sp{display:inline-block;width:9px;height:9px;border:1.5px solid;border-radius:50%;margin-right:7px;font-style:normal;vertical-align:-1px}
+.sp.a{background:currentColor}
+.sp.p{background:linear-gradient(90deg,currentColor 50%,transparent 50%)}
+.sp.q{border:0;width:auto;height:auto;font-weight:600;vertical-align:0}
+.sp.m{border-radius:0;transform:rotate(45deg) scale(.82)}
+.cl li{border-top:1px solid var(--bd)}
+.cl a{display:grid;grid-template-columns:20px 1fr;padding:7px 0;color:var(--tx)}
+.cl .sp{grid-row:1/3;margin:5px 0 0}
+.cl .sp.q{margin:0}
+.cl b{font-weight:400}
+.cl span{color:var(--dm);font-size:11px}
+.cl em{font-style:normal;font-size:9.5px;letter-spacing:.16em;text-transform:uppercase}
+details{margin-top:12px;border:1px solid var(--bd);border-radius:4px}
+summary{cursor:pointer;padding:7px 9px;font-size:10px;letter-spacing:.16em;text-transform:uppercase;color:var(--dm)}
+.ind{padding:8px 9px;border-top:1px solid var(--bd)}
+.ind p{margin:0}
+i.tg{font-style:normal;font-size:8.5px;letter-spacing:.1em;text-transform:uppercase;padding:1px 4px;border:1px solid var(--bd);border-radius:3px;margin-right:6px;color:var(--dm);white-space:nowrap}
+i.tg.today{color:var(--ok);border-color:var(--ok)}
+i.tg.proj{color:var(--act);border-color:var(--act);border-style:dashed}
+i.tg.model{color:var(--tx);border-color:var(--tx);border-style:dotted}
+i.tg.key{color:var(--inf);border-color:var(--inf)}
+i.tg.none{color:var(--bad);border-color:var(--bad)}
+.is,.ic{font-size:11px;color:var(--dm)}
+.ip{font-size:11.5px}
+.ic b{font-weight:400}
+.ic.y b{color:var(--ok)}.ic.n b{color:var(--bad)}.ic.h b{color:var(--act)}
+.gseg{display:inline-flex;border:1px solid var(--bd);border-radius:4px;overflow:hidden;font-size:10.5px;margin-bottom:6px}
+.gseg i,.gseg label{font-style:normal;padding:3px 9px;color:var(--dm);cursor:pointer}
+.gseg .no{opacity:.4;cursor:default}
+.sw input,.dq input{position:absolute;opacity:0;pointer-events:none}
+.sw .py,#xy:checked~.pm{display:none}
+#xy:checked~.py{display:block}
+#xm:checked~.gseg label[for=xm],#xy:checked~.gseg label[for=xy]{background:var(--hv);color:var(--tx)}
+.nx{display:block;margin-top:12px;font-size:11px;text-align:right;color:var(--dm)}
+.mt{font-size:9.5px;letter-spacing:.08em;color:var(--tx);margin:0}
+.ls{font-size:11.5px;margin-top:6px}
+.ls li{border-top:1px solid var(--bd);padding:6px 0}
+.ls b{font-weight:400;display:block}
+.ls span{display:block;color:var(--dm);font-size:11px}
+.ls em{float:right;font-style:normal;font-size:9px;letter-spacing:.14em;text-transform:uppercase;color:var(--dm)}
+.ls em.e{color:var(--bad)}.ls em.s{color:var(--ok)}
+.st,.two{display:grid;gap:10px;margin-top:14px;font-size:11px;color:var(--dm)}
+.st{grid-template-columns:1fr 1fr 1fr}
+.st p{margin:0}
+.st b{display:block;font-size:18px;font-weight:400;color:var(--tx)}
+.two{grid-template-columns:1fr 1fr}
+.two .k{margin:0 0 2px}
+.two li{border-top:1px solid var(--bd);padding:4px 0;color:var(--tx)}
+.mp li{display:grid;grid-template-columns:38% 1fr;gap:8px;border-top:1px solid var(--bd);padding:6px 0;font-size:11.5px;color:var(--dm)}
+.mp li>span:first-child{color:var(--tx)}
+.mp b{color:var(--tx);font-weight:400}
+.pn i.tg{margin:0}
+.fd li,.sr li{border-top:1px solid var(--bd);padding:5px 0;font-size:11.5px}
+.fd b{font-weight:400}
+.sr li{padding:5px 9px;font-size:11px;color:var(--dm)}
+.dq{border:1px solid var(--bd);border-radius:4px;padding:9px;margin-top:10px}
+.dq p{margin:0}
+.dq p b{font-weight:400;color:var(--tx)}
+.dq>p:first-child{color:var(--dm)}
+.dq label{display:inline-block;border:1px solid var(--bd);border-radius:12px;padding:3px 16px;margin:8px 8px 6px 0;color:var(--dm);cursor:pointer}
+.dq input:checked+label{border-color:var(--tx);color:var(--tx);background:var(--hv)}
+.rc{font-size:11px;color:var(--dm)}
+.dq .rc b{color:var(--ok)}
+.fr,h2,h3{scroll-margin-top:38px}
+i.tg.rep{color:var(--tx);border-color:var(--dm)}
+.ls .lw{color:var(--tx)}
+.ls .fz{border-top:1px dashed var(--act);padding:3px 0;font-size:9px;letter-spacing:.14em;text-transform:uppercase;color:var(--act)}
+.ls .fz+li{border-top:0}"""
+
+RAIL = '<nav class="rail">' + "".join(f'<a href="#c{i}">{i}</a>' for i in range(8)) + '<a href="#map">map</a><a href="#plan">plan</a><a href="#ask">ask</a></nav>'
+DOC = ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+       f'<title>World-tree #evolution · one story, seven questions</title><style>{CSS}</style></head><body>'
+       '<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs><pattern id="hx" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">'
+       f'<path d="M0 0V5" stroke="{DIM}" stroke-width="1" opacity=".55"/></pattern></defs></svg><main>'
+       '<p class="k">world-tree · #evolution · architect review</p><h1>One story, seven questions</h1>'
+       f'<p class="d s">{REV} · design only: nothing here is live</p>'
+       '<p>The tab, redrawn as one argument. Below: the new tab as eight frames carrying today’s real numbers, the data behind each frame, and five yes/no decisions.</p>'
+       + RAIL + F[0] + LEG + "".join(F[1:]) + MAP + PLAN + ASK + END + "</main></body></html>")
+
+out = Path(sys.argv[1]) if len(sys.argv) > 1 else Path.home() / "Work/root-coord-pwa/artifacts/evolution-architect-redesign.html"
+out.write_text(DOC, encoding="utf-8")
+print(f"{out} · {len(DOC.encode()) / 1024:.1f} KB · {DOC.count('<svg class=')} charts · {sum(NTAG.values())} indicators {NTAG} · probes {NPRB} · signed-commit months {len(SHARE)} (last {GLAST} {S11:.2f}%)")

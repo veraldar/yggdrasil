@@ -1,0 +1,227 @@
+
+
+# ---------------------------------------------------------------- charts (every solid line is a count from a file probed on 12-19)
+YT = lambda vs, f=str: [(v, f(v)) for v in vs]
+
+
+def c0():
+    c = Ch(186, 2019.9, 2026.95, .5, 10000, log=True, mr=106)
+    c.grid([(1, "×1"), (10, "×10"), (100, "×100"), (1000, "×1k"), (10000, "×10k")], [(2020, "2020"), (2022, "'22"), (2024, "'24"), (2026, "2026")])
+    for x, lab, an, dx in ((2021.61, "Codex", "end", -3), (2022.91, "ChatGPT", "start", 3), (2025.15, "agents", "start", 3)):
+        c.vmark(x, lab, "nt s", anchor=an, dx=dx)
+    ms = [mp(i) for i in range(mi("2019-12"), mi(ENDM) + 1)]
+    ms = [p for i, p in enumerate(ms) if i % 2 == 0 or p == ENDM]
+    for a, col, w, lab in (("models", "#6f7389", 1.6, "models"), ("commits", G2, 1.6, "commits"), ("papers", "#d6dce3", 1.6, "AI papers"),
+                           ("lean", G1, 1.6, "lean"), ("tools", ACC, 2.75, "ai tools")):
+        m = MON[a]
+        c.line([(yf(p), roll(m, p) / roll(m, "2019-12")) for p in ms], col, w, end=f"×{C12[a]:,.0f} {lab}" if C12[a] >= 100 else f"×{C12[a]:.1f} {lab}")
+    return c.svg("One global view: every series as a multiple of its 2019 level, log scale, with three dated marks")
+
+
+def c1a():
+    c = Ch(112, 2015, 2027, 20000, 70000, mr=84, lead=False)
+    c.grid([(30000, "30k"), (60000, "60k")], [(2015.5, "2015"), (2020.5, "'20"), (2023.5, "'23"), (2026.5, "2026")])
+    c.band(PLAST + 1, 2027, ["not", "published", "yet"])
+    c.vmark(PCROSS + .2, "")
+    c.note(PCROSS + .2, 70000, f"{PCROSS}: China passes", dy=9, dx=-3, anchor="end")
+    c.line([(y + .5, PCT["USA"][y]) for y in sorted(PCT["USA"])], INFO, end=f"{PCT['USA'][PLAST] / 1000:.1f}k US")
+    c.line([(y + .5, PCT["CHN"][y]) for y in sorted(PCT["CHN"])], ACT, 2.2, end=f"{PCT['CHN'][PLAST] / 1000:.1f}k China")
+    return c.svg("Patent filings a year by applicant country, China and United States, 2015 to 2023")
+
+
+def c1b():
+    c = Ch(112, 2015, 2027, 0, 60000, mr=84, lead=False)
+    c.grid([(20000, "20k"), (50000, "50k")], [(2015.5, "2015"), (2020.5, "'20"), (2025.5, "'25")])
+    c.band(2026, 2027, ["held"])
+    c.vmark(ACROSS + .2, "")
+    c.note(ACROSS + .2, 60000, f"{ACROSS}: China passes", dy=9, dx=-3, anchor="end")
+    c.line([(y + .5, AIP["us"][y]) for y in sorted(AIP["us"])], INFO, end=f"{AIP['us'][2025] / 1000:.1f}k US")
+    c.line([(y + .5, AIP["cn"][y]) for y in sorted(AIP["cn"])], ACT, 2.2, end=f"{AIP['cn'][2025] / 1000:.1f}k China")
+    return c.svg("AI papers a year by country of the authors, China and United States, 2015 to 2025")
+
+
+def c1c():
+    now = yf(EP["as_of"])
+    c = Ch(122, 2023, 2027, 95, 180, mr=84)
+    c.grid([(100, "100"), (140, "140"), (180, "180")], [(2023, "2023"), (2024, "'24"), (2025, "'25"), (2026, "2026")])
+    us = [(yf(d), v) for d, v, _ in EP["eci"]["us"] if d >= "2023"]
+    cn = [(yf(d), v) for d, v, _ in EP["eci"]["cn"] if d >= "2023"]
+    c.line(us, INFO, step=True, hold=now, end=f"{USN:.0f} US")
+    c.line(cn, ACT, 2.2, step=True, hold=now, end=f"{CNN:.0f} China")
+    x1 = next(x for x, v in us if v >= CNN)
+    y = n1(c.py(CNN) + 9)
+    c.raw(f'<path class="br" d="M{n1(c.px(x1))} {y}H{n1(c.px(now))}M{n1(c.px(x1))} {n1(c.py(CNN) + 6)}v6M{n1(c.px(now))} {n1(c.py(CNN) + 6)}v6"/>')
+    c.note((x1 + now) / 2, CNN, f"{LAGC:.0f} months", anchor="middle", dy=21)
+    return c.svg("Best model by country on Epoch's capability index, United States and China, 2023 to 2026")
+
+
+QX = lambda q: int(q[:4]) + (int(q[5]) - .5) / 4
+
+
+def c2():
+    c = Ch(196, 2021, 2026.95, 1, 400000, log=True, mr=110)
+    c.grid([(1, "1"), (10, "10"), (100, "100"), (1000, "1k"), (10000, "10k"), (100000, "100k")], [(2021, "2021"), (2022, "'22"), (2023, "'23"), (2024, "'24"), (2025, "'25"), (2026, "2026")])
+    for i, x in enumerate((2021.61, 2022.47, 2022.91, 2023.45, 2024.90, 2025.15)):
+        c.vmark(x, str(i + 1), "nt s" if i in (0, 2, 5) else "nt", anchor="end" if i in (1, 4) else ("start" if i in (2, 5) else "middle"))
+    c.line([(QX(q), r["llm_agent"] / 3) for q, r in sorted(AX.items()) if r.get("llm_agent")], "#d6dce3", end=f"{AX['2026Q3']['llm_agent'] / 3:,.0f} agent papers")
+    c.line([(yf("2026-10"), TOOLS["2026-10"]), (yf(ENDM), RAWT[ENDM])], ACC, 1.6, "sc")
+    c.note(yf(ENDM), RAWT[ENDM], f"{RAWT[ENDM] / 1000:.0f}K RAW", anchor="end", dx=-7, dy=3, cls="tg")
+    c.line([(yf(p), v) for p, v in sorted(TOOLS.items()) if p >= "2021-01"], ACC, 2.75, end=f"{TOOLS[ENDM] / 1000:.0f}k tool repos")
+    return c.svg("New AI-tool repositories a month and arXiv papers on language-model agents a month, 2021 to 2026, log scale, six dated marks")
+
+
+def c3():
+    c = Ch(206, 2022, 2027, 0, 100, mr=116)
+    c.grid(YT((0, 25, 50, 75, 100), lambda v: f"{v}%"), [(2022, "2022"), (2023, "'23"), (2024, "'24"), (2025, "'25"), (2026, "2026")])
+    c.raw(f'<rect class="hx" x="{n1(c.px(2026))}" y="{n1(c.py(90))}" width="{n1(c.px(2027) - c.px(2026))}" height="{n1(c.py(75) - c.py(90))}"/>')
+    c.note(2026.5, 90, "LABS SAY", anchor="middle", dy=-13, cls="tg")
+    c.note(2026.5, 90, "75–90%", anchor="middle", dy=-4, cls="tg")
+    c.line([(2024.96, 29)], G1, dots="h")
+    c.note(2024.96, 29, "29% · study, US", anchor="end", dy=-8, dx=8)
+    c.line([(2026.21, 17), (2026.71, 40)], TEXT, dots="h", end="40% agent PRs")
+    c.note(2026.21, 17, "17%", anchor="end", dx=-5, dy=3)
+    c.line([(yf(p), v) for p, v in sorted(SHARE.items())], ACC, 2.75, end=f"{SHARE[GLAST]:.0f}% signed commits")
+    return c.svg("How much code AI writes, four rulers on one percent axis: signed commits, agent-started pull requests, a classifier study, and what the labs say")
+
+
+def c3b():
+    c = Ch(104, 2019.5, 2027, 300, 300000, log=True, mr=84)
+    c.grid([(1000, "1k"), (10000, "10k"), (100000, "100k")], [(2020, "2020"), (2022, "'22"), (2024, "'24"), (2026, "2026")])
+    c.vmark(2022.91, "ChatGPT", "nt s")
+    pts = [(yf(p), v) for p, v in sorted(SOQ.items()) if p >= "2019-11"]
+    c.line(pts, "#d6dce3", end=f"{SOQ['2026-11']:,} a month")
+    return c.svg("Questions asked on Stack Overflow a month, 2019 to 2026, log scale")
+
+
+def c4a():
+    c = Ch(150, 2015, 2027, 0, 4, mr=108)
+    c.grid(YT((0, 1, 2, 3, 4), lambda v: f"{v}%"), [(2015.5, "2015"), (2020.5, "'20"), (2023.5, "'23"), (2026.5, "2026")])
+    c.vmark(2022.91, "ChatGPT", "nt s")
+    for w_, col, wd in (("intricate", G2, 1.6), ("underscore", "#d6dce3", 1.6), ("delve", ACC, 2.75)):
+        s = PMS[w_]
+        c.line([(y + .5, s[y]) for y in range(2015, 2026)], col, wd)
+        c.line([(2025.5, s[2025]), (2026.5, s[2026])], col, wd, "pv", end=f"{s[2026]:.1f}% “{w_}”" if s[2026] >= .1 else f"{s[2026]:.2f}% “{w_}”")
+    return c.svg("Share of PubMed abstracts carrying three words language models overuse, 2015 to 2026")
+
+
+def c4b():
+    c = Ch(140, 2015, 2026.2, 0, 8, mr=98)
+    c.grid(YT((0, 2, 4, 6, 8), lambda v: f"{v}%"), [(2015.5, "2015"), (2020.5, "'20"), (2025.5, "2025")])
+    for f, col, wd in (("chemistry", G3, 1.6), ("math", ACC, 2.75), ("medicine", G2, 1.6), ("biology", G1, 1.6), ("physics", INFO, 1.6)):
+        s = AIU[f]
+        c.line([(y + .5, s[y]) for y in sorted(s) if not (f == "biology" and y == 2022)], col, wd, end=f"{s[2025]:.1f}% {f}")
+    return c.svg("Share of each field's papers that name an AI method in title or abstract, 2015 to 2025")
+
+
+def c5a():
+    now = yf(EP["as_of"])
+    c = Ch(196, 2024, 2027, 0, 100, mr=110)
+    c.grid(YT((0, 25, 50, 75, 100), lambda v: f"{v}%"), [(2024, "2024"), (2025, "'25"), (2026, "2026")])
+    S = lambda a: [(yf(d), v) for d, v, _ in B[a] if d >= "2024"]
+    c.line(S("code"), G1, step=True, hold=now, end=f"{B['code'][-1][1]:.0f}% code test")
+    c.line(S("physics"), INFO, step=True, hold=now, end=f"{B['physics'][-1][1]:.0f}% physics test")
+    c.line(S("math_t4"), ACC, 1.6, step=True, hold=now, end=f"{B['math_t4'][-1][1]:.0f}% math test")
+    c.line(S("erdos"), ACC, 2.75, step=True, hold=now, end=f"{B['erdos'][-1][1]:.0f}% open problems")
+    return c.svg("Best score so far on research-level tests: math, physics, software, and a set of open math problems, 2024 to 2026")
+
+
+def c5m():
+    c = Ch(168, 2025, 2026.95, .8, 2.4, mr=112)
+    c.grid([(1, "×1"), (1.5, "×1.5"), (2, "×2")], [(2025, "2025"), (2025.5, "jul"), (2026, "2026"), (2026.5, "jul")])
+    for f, col, wd, lab in (("biology", G3, 1.6, "biomedicine"), ("physics", INFO, 1.6, "physics"), ("cs", G1, 1.6, "comp. sci."), ("math", ACC, 2.75, "math")):
+        c.line([(yf(p), v) for p, v in YOY[f]], col, wd, end=f"×{YOY[f][-1][1]:.2f} {lab}")
+    return c.svg("Papers a month in each field as a multiple of the same month a year before, January 2025 to November 2026")
+
+
+def c5y():
+    c = Ch(168, 2015, 2026.2, 0, 4, mr=112)
+    c.grid([(1, "×1"), (2, "×2"), (3, "×3"), (4, "×4")], [(2015.5, "2015"), (2020.5, "'20"), (2025.5, "2025")])
+    for f, col, wd, lab in (("chemistry", G3, 1.6, "chemistry"), ("biology", G3, 1.6, "biology"), ("physics", INFO, 1.6, "physics"), ("math", ACC, 2.75, "math"),
+                            ("cs", G1, 1.6, "comp. sci."), ("ai", "#d6dce3", 1.6, "AI")):
+        s = FLD[f]
+        c.line([(y + .5, s[y] / s[2015]) for y in sorted(s) if not (f == "biology" and y == 2022)], col, wd, end=f"×{s[2025] / s[2015]:.1f} {lab}")
+    return c.svg("Papers a year in each field as a multiple of 2015, the chart the tab has today")
+
+
+def c6a():
+    c = Ch(150, 2015, 2027, 0, 5.5, mr=104, lead=False)
+    c.grid([(1, "×1"), (2, "×2"), (3, "×3"), (4, "×4"), (5, "×5")], [(2015.5, "2015"), (2019.5, "'19"), (2023.5, "'23"), (2026.5, "2026")])
+    c.band(PLAST + 1, 2027, ["not", "published", "yet"])
+    for a, col, wd, lab in (("total", "#d6dce3", 1.6, "all"), ("medicine", ACT, 2.2, "medicine"), ("ai", ACC, 1.6, "AI-related")):
+        c.line([(y + .5, PX[a][y]) for y in sorted(PX[a])], col, wd, end=f"×{PX[a][PLAST]:.1f} {lab}")
+    return c.svg("Worldwide patent filings a year as a multiple of 2015: all, medicine, AI-related, 2015 to 2023")
+
+
+G2025 = (SUB[2025] / SUB[2020]) ** (1 / 5)
+PROJ = {y: SUB[2025] * G2025 ** (y - 2025) for y in range(2025, 2032)}
+
+
+def c7a():
+    c = Ch(176, 2020, 2036, 0, 1500, ml=36, mr=112)
+    c.grid([(0, "0"), (500, "500"), (1000, "1,000"), (1500, "1,500")], [(2020.5, "2020"), (2025.5, "'25"), (2030.5, "'30"), (2035.5, "2035")])
+    c.vmark(2026.96, "today", "nt")
+    ex = [(y + .5, EXPY[y]) for y in range(2026, 2036)]
+    c.line(ex, OKC, 1.6, dots="h", end=f"≈{sum(v for _, v in ex) / len(ex):,.0f} a year due")
+    c.line([(y + .5, PROJ[y]) for y in range(2025, 2032)], ACT, 1.6, "pj", end=f"{PROJ[2031]:,.0f} projected")
+    c.line([(y + .5, SUB[y]) for y in range(2020, 2026)], ACT, 2.2)
+    c.note(2020.5, SUB[2020], "added", dy=15)
+    c.note(2031, min(v for _, v in ex), "expiry dates on file", anchor="middle", dy=15)
+    c.note(2029.2, PROJ[2029], "PROJECTION", anchor="end", dy=-8, cls="tg")
+    return c.svg("Patents on approved US drugs: added a year (measured 2020 to 2025, then a labelled projection) against those whose expiry date falls in each year (schedule)")
+
+
+DEEZ = [("2025-01", 10), ("2026-04", 44), ("2026-06", 50)]            # Deezer newsroom, read 12-19 (">50%" at the June 2026 peak)
+STEAM = [("2024-01", 1.7), ("2025-10", 26.4), ("2026-10", 49.9)]        # one independent count of Steam disclosures, read 12-19
+
+
+def c7c():
+    c = Ch(132, 2024, 2027, 0, 60, mr=96)
+    c.grid(YT((0, 20, 40, 60), lambda v: f"{v}%"), [(2024, "2024"), (2025, "'25"), (2026, "2026")])
+    c.line([(yf(p), v) for p, v in DEEZ], "#d6dce3", dots="h", end="50%+ new music")
+    c.line([(yf(p), v) for p, v in STEAM], G2, dots="h", end="50% new games")
+    return c.svg("Reported by the platforms: share of new music uploads on Deezer that are fully AI-made, and share of new Steam games that disclose AI content")
+
+
+def fork():
+    """the forward view as the tree itself: one measured trunk, two labelled scenario branches."""
+    t = f'<svg class="ch" viewBox="0 0 {W} 250" role="img" aria-label="A trunk measured to today that forks into two scenario branches: shared and enclosed">'
+    for x, a, name, rows in ((4, "start", "SHARED", ("what AI makes alone", "stays nobody’s; open", "models keep pace; old", "patents fall on time")),
+                             (328, "end", "ENCLOSED", ("a person signs what AI", "found; more patents on", "each medicine; the best", "models stay closed"))):
+        t += f'<text class="el" x="{x}" y="12" text-anchor="{a}" style="letter-spacing:.2em">{name}</text><text class="tg" x="{x}" y="24" text-anchor="{a}">SCENARIO · IF, NOT WHEN</text>'
+        t += "".join(f'<text x="{x}" y="{38 + i * 11}" text-anchor="{a}">{E(r)}</text>' for i, r in enumerate(rows))
+    t += '<path class="gl" d="M10 178H322"/><text x="322" y="174" text-anchor="end">today · Dec 2026</text>'
+    t += f'<path class="ln sc" d="M166 178C166 132 70 146 58 88" stroke="{OKC}" stroke-width="2.4"/><path class="ln sc" d="M166 178C166 132 262 146 274 88" stroke="{BAD}" stroke-width="2.4"/>'
+    t += f'<path class="ln" d="M166 246V178" stroke="{TEXT}" stroke-width="2.75"/><circle cx="166" cy="178" r="4" fill="{SB}" stroke="{TEXT}" stroke-width="1.6"/>'
+    t += '<text class="el" x="176" y="226">measured</text><text x="176" y="238">chapters 1–6</text>'
+    t += '<text class="tg" x="156" y="214" text-anchor="end">6 TRIPWIRES</text><text x="156" y="226" text-anchor="end">say which way</text><text x="156" y="238" text-anchor="end">it leans</text>'
+    return t + "</svg>"
+
+
+# ---------------------------------------------------------------- page pieces
+VD = {"a": "data agrees", "p": "partly", "n": "not as worded", "q": "can’t tell yet", "m": "model, not data"}
+sp = lambda kd: f'<i class="sp {kd}">{"?" if kd == "q" else ""}</i>'      # the stamp: a drawn shape, never colour alone, always next to its word
+mk = lambda *ks: "".join(f'<i class="mk {x[0]}">{x}</i>' for x in ks)
+
+
+def vd(kind, text):
+    return f'<p class="vd {kind}"><b>{sp(kind)}{VD[kind]}</b>{text}</p>'
+
+
+def frame(i, key, name, marks, thesis, body, verdict, plan, nxt):
+    return (f'<section class="fr" id="c{i}"><div class="fk"><span><b>{i}</b> · {name}</span><span>{mk(*marks)}</span></div>'
+            f'<p class="th"><span>the thesis</span>“{thesis}”</p>{body}{verdict}'
+            f'<details class="pl"><summary>data plan · chapter {i} · {plan.count("<div class=ind>")} indicators</summary>{plan}</details>'
+            + (f'<a class="nx" href="#c{nxt[0]}">next · {nxt[1]} →</a>' if nxt else "") + "</section>")
+
+
+TAG = {"T": ("today", "measurable today"), "R": ("rep", "reported"), "P": ("proj", "projection"), "M": ("model", "model"), "K": ("key", "needs a key"), "X": ("none", "no source")}
+PRB = {"y": ("✓", "checked · works"), "n": ("✗", "checked · fails"), "h": ("◐", "checked · partly"), "u": ("·", "nothing to call")}
+
+
+def ind(tag, name, src, proxy, probe, pnote):
+    """one indicator: status tag · name · source line (key, licence, cadence, lag) · how honest the proxy is · probe result."""
+    return (f'<div class=ind><p class="in"><i class="tg {TAG[tag][0]}">{TAG[tag][1]}</i>{name}</p><p class="is">{src}</p>'
+            f'<p class="ip">{proxy}</p><p class="ic {probe}"><b>{PRB[probe][0]} {PRB[probe][1]}</b> · {pnote}</p></div>')
+
+
+fig = lambda title, svg, cap, marks=(): f'<figure><h4>{title}<span>{mk(*marks)}</span></h4>{svg}<figcaption>{cap}</figcaption></figure>'

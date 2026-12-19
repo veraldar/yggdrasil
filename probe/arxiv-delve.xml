@@ -1,0 +1,56 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<feed xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/" xmlns:arxiv="http://arxiv.org/schemas/atom" xmlns="http://www.w3.org/2005/Atom">
+  <id>https://arxiv.org/api/SZ2VZpIQZlnorUW6bD9aLFjL7do</id>
+  <title>arXiv Query: search_query=abs:delve AND submittedDate:"202401010000 TO 202412312359"&amp;id_list=&amp;start=0&amp;max_results=1</title>
+  <updated>2026-12-19T20:07:20Z</updated>
+  <link href="https://arxiv.org/api/query?search_query=abs:delve+AND+submittedDate:%22202401010000+TO+202412312359%22&amp;start=0&amp;max_results=1&amp;id_list=" type="application/atom+xml"/>
+  <opensearch:itemsPerPage>1</opensearch:itemsPerPage>
+  <opensearch:totalResults>1847</opensearch:totalResults>
+  <opensearch:startIndex>0</opensearch:startIndex>
+  <entry>
+    <id>http://arxiv.org/abs/2410.08276v1</id>
+    <title>Eridanus III and DELVE 1: Carbon-rich Primordial Star Clusters or the Smallest Dwarf Galaxies?</title>
+    <updated>2024-10-10T18:00:03Z</updated>
+    <link href="https://arxiv.org/abs/2410.08276v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2410.08276v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>We present spectroscopy of the ultra-faint Milky Way satellites Eridanus III (Eri III) and DELVE 1. We identify eight member stars in each satellite and place non-constraining upper limits on their velocity and metallicity dispersions. The brightest star in each object is very metal-poor, at [Fe/H] = -3.1 for Eri III and [Fe/H] = -2.8 for DELVE 1. Both of these stars exhibit large overabundances of carbon and very low abundances of the neutron-capture elements Ba and Sr, and we classify them as CEMP-no stars. Because their metallicities are well below those of the Milky Way globular cluster population, and because no CEMP-no stars have been identified in globular clusters, these chemical abundances could suggest that Eri III and DELVE 1 are dwarf galaxies. On the other hand, the two systems have half-light radii of 8 pc and 6 pc, respectively, which is more compact than any known ultra-faint dwarfs. We conclude that Eri III and DELVE 1 are either the smallest dwarf galaxies yet discovered, or they are representatives of a new class of star clusters that underwent chemical evolution distinct from that of ordinary globular clusters. In the latter scenario, such objects are likely the most primordial star clusters surviving today. These possibilities can be distinguished by future measurements of carbon and/or iron abundances for larger samples of stars or improved stellar kinematics for the two systems.</summary>
+    <category term="astro-ph.GA" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="astro-ph.SR" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2024-10-10T18:00:03Z</published>
+    <arxiv:comment>21 pages, 7 figures, 6 tables. The full versions of Tables 3 and 6 are included in the source files of this submission. Accepted for publication in ApJ</arxiv:comment>
+    <arxiv:primary_category term="astro-ph.GA"/>
+    <author>
+      <name>Joshua D. Simon</name>
+    </author>
+    <author>
+      <name>Ting S. Li</name>
+    </author>
+    <author>
+      <name>Alexander P. Ji</name>
+    </author>
+    <author>
+      <name>Andrew B. Pace</name>
+    </author>
+    <author>
+      <name>Terese T. Hansen</name>
+    </author>
+    <author>
+      <name>William Cerny</name>
+    </author>
+    <author>
+      <name>Ivanna Escala</name>
+    </author>
+    <author>
+      <name>Sergey E. Koposov</name>
+    </author>
+    <author>
+      <name>Alex Drlica-Wagner</name>
+    </author>
+    <author>
+      <name>Sidney Mau</name>
+    </author>
+    <author>
+      <name>Evan N. Kirby</name>
+    </author>
+  </entry>
+</feed>

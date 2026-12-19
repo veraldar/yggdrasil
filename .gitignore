@@ -1,0 +1,13 @@
+# raw downloads (untrusted, re-fetchable) and render output
+data/rw/
+data/epoch/all.csv
+data/epoch/notable.csv
+data/epoch/bench.zip
+data/epoch/bench/
+data/fda/
+probe/pages/
+probe/gharchive.gz
+probe/*.zip
+out/
+shots/
+__pycache__/

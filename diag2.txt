@@ -1,0 +1,60 @@
+Sat Dec 19 09:56:28 PM CET 2026
+/usr/bin/bash: line 1: quota: command not found
+--- biggest in /tmp
+    82.2 MB  /tmp/nc
+    82.5 MB  /tmp/gclip
+    82.5 MB  /tmp/hclip
+   103.8 MB  /tmp/tmp.nc7TAjqX30
+   114.2 MB  /tmp/fhclip
+   117.2 MB  /tmp/g4
+   123.3 MB  /tmp/r3serve
+   135.9 MB  /tmp/t4clip
+   140.8 MB  /tmp/vf
+   155.3 MB  /tmp/ygg-mine
+   155.5 MB  /tmp/ygg-base
+   169.6 MB  /tmp/lclip2
+   181.2 MB  /tmp/node-compile-cache
+   182.8 MB  /tmp/pwenv
+   184.2 MB  /tmp/rvenv
+   217.8 MB  /tmp/teeth-candidates
+   263.7 MB  /tmp/h4
+   328.9 MB  /tmp/role-scratch-agy
+   718.4 MB  /tmp/pw-browsers
+  1184.1 MB  /tmp/fseq
+  1839.6 MB  /tmp/vstates
+  3084.8 MB  /tmp/claude-1000
+--- /tmp/claude-1000/s
+total 0
+drwx------  23 dweeb_xyz dweeb_xyz  460 Dec 19 15:16 .
+drwx------ 222 dweeb_xyz dweeb_xyz 4620 Dec 19 21:48 ..
+drwx------   3 dweeb_xyz dweeb_xyz   60 Dec 15 01:28 097978740007
+drwx------   3 dweeb_xyz dweeb_xyz   60 Dec 14 18:49 158477061351
+drwx------   3 dweeb_xyz dweeb_xyz   60 Dec 15 10:57 201389896042
+drwx------   3 dweeb_xyz dweeb_xyz   60 Dec 16 20:47 202457620646
+drwx------   3 dweeb_xyz dweeb_xyz   60 Dec 15 05:04 214095566772
+drwx------   3 dweeb_xyz dweeb_xyz   60 Dec 15 01:45 267141409188
+drwx------   3 dweeb_xyz dweeb_xyz   60 Dec 14 20:37 336625516731
+drwx------   3 dweeb_xyz dweeb_xyz   60 Dec 14 20:37 368103134193
+drwx------   3 dweeb_xyz dweeb_xyz   60 Dec 16 09:47 525201304167
+drwx------   3 dweeb_xyz dweeb_xyz   60 Dec 16 06:46 566700121167
+drwx------   3 dweeb_xyz dweeb_xyz   60 Dec 13 21:02 574552455890
+drwx------   3 dweeb_xyz dweeb_xyz   60 Dec 19 15:16 723661890921
+drwx------   3 dweeb_xyz dweeb_xyz   60 Dec 14 18:27 726650195470
+drwx------   3 dweeb_xyz dweeb_xyz   60 Dec 14 21:04 730386357078
+drwx------   3 dweeb_xyz dweeb_xyz   60 Dec 14 09:34 781346401909
+drwx------   3 dweeb_xyz dweeb_xyz   60 Dec 16 00:05 837912533771
+drwx------   3 dweeb_xyz dweeb_xyz   60 Dec 14 05:20 840114269241
+     0.0 MB  /tmp/claude-1000/s/730386357078
+     0.0 MB  /tmp/claude-1000/s/781346401909
+     0.0 MB  /tmp/claude-1000/s/837912533771
+     0.0 MB  /tmp/claude-1000/s/840114269241
+     0.0 MB  /tmp/claude-1000/s/845540165542
+     0.0 MB  /tmp/claude-1000/s/858113393586
+     0.0 MB  /tmp/claude-1000/s/979960879772
+     0.0 MB  /tmp/claude-1000/s/984970548991
+     0.0 MB  /tmp/claude-1000/s/202457620646
+    22.2 MB  /tmp/claude-1000/s/336625516731
+    36.0 MB  /tmp/claude-1000/s/726650195470
+  3023.4 MB  /tmp/claude-1000/s/574552455890
+--- newest big files in /tmp (last 90 min, >20MB)
+21:50:41.5379714700 28663788 /tmp/claude-1000/s/726650195470/scratchpad/doorcheck/.local/share/opencode/log/opencode.log

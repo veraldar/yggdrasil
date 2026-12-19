@@ -1,0 +1,622 @@
+{
+"2025-01|03|total": {
+"day": "2025-01-15",
+"n": 113398,
+"incomplete": false
+},
+"2025-01|03|claude": {
+"day": "2025-01-15",
+"n": 2,
+"incomplete": false
+},
+"2025-01|15|total": {
+"day": "2025-01-15",
+"n": 214782,
+"incomplete": false
+},
+"2025-01|15|claude": {
+"day": "2025-01-15",
+"n": 3,
+"incomplete": false
+},
+"2025-02|03|total": {
+"day": "2025-02-12",
+"n": 134200,
+"incomplete": false
+},
+"2025-02|03|claude": {
+"day": "2025-02-12",
+"n": 2,
+"incomplete": false
+},
+"2025-02|15|total": {
+"day": "2025-02-12",
+"n": 205328,
+"incomplete": false
+},
+"2025-02|15|claude": {
+"day": "2025-02-12",
+"n": 1,
+"incomplete": false
+},
+"2025-03|03|total": {
+"day": "2025-03-12",
+"n": 130668,
+"incomplete": false
+},
+"2025-03|03|claude": {
+"day": "2025-03-12",
+"n": 33,
+"incomplete": false
+},
+"2025-03|15|total": {
+"day": "2025-03-12",
+"n": 216329,
+"incomplete": false
+},
+"2025-03|15|claude": {
+"day": "2025-03-12",
+"n": 12,
+"incomplete": false
+},
+"2025-04|03|total": {
+"day": "2025-04-16",
+"n": 117661,
+"incomplete": true
+},
+"2025-04|03|claude": {
+"day": "2025-04-16",
+"n": 36,
+"incomplete": false
+},
+"2025-04|15|total": {
+"day": "2025-04-16",
+"n": 206724,
+"incomplete": false
+},
+"2025-04|15|claude": {
+"day": "2025-04-16",
+"n": 103,
+"incomplete": false
+},
+"2025-05|03|total": {
+"day": "2025-05-14",
+"n": 126807,
+"incomplete": false
+},
+"2025-05|03|claude": {
+"day": "2025-05-14",
+"n": 56,
+"incomplete": false
+},
+"2025-05|15|total": {
+"day": "2025-05-14",
+"n": 241642,
+"incomplete": false
+},
+"2025-05|15|claude": {
+"day": "2025-05-14",
+"n": 25,
+"incomplete": false
+},
+"2025-06|03|total": {
+"day": "2025-06-18",
+"n": 119506,
+"incomplete": false
+},
+"2025-06|03|claude": {
+"day": "2025-06-18",
+"n": 301,
+"incomplete": false
+},
+"2025-06|15|total": {
+"day": "2025-06-18",
+"n": 197230,
+"incomplete": false
+},
+"2025-06|15|claude": {
+"day": "2025-06-18",
+"n": 520,
+"incomplete": false
+},
+"2025-07|03|total": {
+"day": "2025-07-16",
+"n": 508192,
+"incomplete": false
+},
+"2025-07|03|claude": {
+"day": "2025-07-16",
+"n": 589,
+"incomplete": false
+},
+"2025-07|15|total": {
+"day": "2025-07-16",
+"n": 205451,
+"incomplete": false
+},
+"2025-07|15|claude": {
+"day": "2025-07-16",
+"n": 605,
+"incomplete": false
+},
+"2025-08|03|total": {
+"day": "2025-08-13",
+"n": 144059,
+"incomplete": false
+},
+"2025-08|03|claude": {
+"day": "2025-08-13",
+"n": 764,
+"incomplete": false
+},
+"2025-08|15|total": {
+"day": "2025-08-13",
+"n": 213615,
+"incomplete": false
+},
+"2025-08|15|claude": {
+"day": "2025-08-13",
+"n": 854,
+"incomplete": false
+},
+"2025-09|03|total": {
+"day": "2025-09-17",
+"n": 143596,
+"incomplete": false
+},
+"2025-09|03|claude": {
+"day": "2025-09-17",
+"n": 630,
+"incomplete": false
+},
+"2025-09|15|total": {
+"day": "2025-09-17",
+"n": 218940,
+"incomplete": false
+},
+"2025-09|15|claude": {
+"day": "2025-09-17",
+"n": 904,
+"incomplete": false
+},
+"2025-10|03|total": {
+"day": "2025-10-15",
+"n": 142038,
+"incomplete": false
+},
+"2025-10|03|claude": {
+"day": "2025-10-15",
+"n": 960,
+"incomplete": false
+},
+"2025-10|15|total": {
+"day": "2025-10-15",
+"n": 212670,
+"incomplete": false
+},
+"2025-10|15|claude": {
+"day": "2025-10-15",
+"n": 1224,
+"incomplete": false
+},
+"2025-11|03|total": {
+"day": "2025-11-12",
+"n": 176206,
+"incomplete": false
+},
+"2025-11|03|claude": {
+"day": "2025-11-12",
+"n": 1294,
+"incomplete": false
+},
+"2025-11|15|total": {
+"day": "2025-11-12",
+"n": 295877,
+"incomplete": false
+},
+"2025-11|15|claude": {
+"day": "2025-11-12",
+"n": 1571,
+"incomplete": false
+},
+"2025-12|03|total": {
+"day": "2025-12-17",
+"n": 156072,
+"incomplete": false
+},
+"2025-12|03|claude": {
+"day": "2025-12-17",
+"n": 1994,
+"incomplete": true
+},
+"2025-12|15|total": {
+"day": "2025-12-17",
+"n": 244834,
+"incomplete": false
+},
+"2025-12|15|claude": {
+"day": "2025-12-17",
+"n": 2503,
+"incomplete": false
+},
+"2026-01|03|total": {
+"day": "2026-01-14",
+"n": 160778,
+"incomplete": false
+},
+"2026-01|03|claude": {
+"day": "2026-01-14",
+"n": 7308,
+"incomplete": false
+},
+"2026-01|15|total": {
+"day": "2026-01-14",
+"n": 271393,
+"incomplete": false
+},
+"2026-01|15|claude": {
+"day": "2026-01-14",
+"n": 5048,
+"incomplete": false
+},
+"2026-02|03|total": {
+"day": "2026-02-18",
+"n": 191817,
+"incomplete": false
+},
+"2026-02|03|claude": {
+"day": "2026-02-18",
+"n": 8154,
+"incomplete": false
+},
+"2026-02|15|total": {
+"day": "2026-02-18",
+"n": 256688,
+"incomplete": false
+},
+"2026-02|15|claude": {
+"day": "2026-02-18",
+"n": 8362,
+"incomplete": true
+},
+"2026-03|03|total": {
+"day": "2026-03-18",
+"n": 238091,
+"incomplete": false
+},
+"2026-03|03|claude": {
+"day": "2026-03-18",
+"n": 14465,
+"incomplete": false
+},
+"2026-03|15|total": {
+"day": "2026-03-18",
+"n": 369978,
+"incomplete": false
+},
+"2026-03|15|claude": {
+"day": "2026-03-18",
+"n": 17332,
+"incomplete": false
+},
+"2026-04|03|total": {
+"day": "2026-04-15",
+"n": 286996,
+"incomplete": false
+},
+"2026-04|03|claude": {
+"day": "2026-04-15",
+"n": 14941,
+"incomplete": false
+},
+"2026-04|15|total": {
+"day": "2026-04-15",
+"n": 361755,
+"incomplete": false
+},
+"2026-04|15|claude": {
+"day": "2026-04-15",
+"n": 12406,
+"incomplete": false
+},
+"2026-05|03|total": {
+"day": "2026-05-13",
+"n": 261531,
+"incomplete": false
+},
+"2026-05|03|claude": {
+"day": "2026-05-13",
+"n": 16113,
+"incomplete": true
+},
+"2026-05|15|total": {
+"day": "2026-05-13",
+"n": 368597,
+"incomplete": false
+},
+"2026-05|15|claude": {
+"day": "2026-05-13",
+"n": 21894,
+"incomplete": false
+},
+"2026-06|03|total": {
+"day": "2026-06-17",
+"n": 309858,
+"incomplete": false
+},
+"2026-06|03|claude": {
+"day": "2026-06-17",
+"n": 21485,
+"incomplete": false
+},
+"2026-06|15|total": {
+"day": "2026-06-17",
+"n": 393660,
+"incomplete": false
+},
+"2026-06|15|claude": {
+"day": "2026-06-17",
+"n": 31107,
+"incomplete": false
+},
+"2026-07|03|total": {
+"day": "2026-07-15",
+"n": 298553,
+"incomplete": false
+},
+"2026-07|03|claude": {
+"day": "2026-07-15",
+"n": 20771,
+"incomplete": false
+},
+"2026-07|15|total": {
+"day": "2026-07-15",
+"n": 509544,
+"incomplete": false
+},
+"2026-07|15|claude": {
+"day": "2026-07-15",
+"n": 28804,
+"incomplete": true
+},
+"2026-08|03|total": {
+"day": "2026-08-12",
+"n": 405952,
+"incomplete": false
+},
+"2026-08|03|claude": {
+"day": "2026-08-12",
+"n": 21926,
+"incomplete": true
+},
+"2026-08|15|total": {
+"day": "2026-08-12",
+"n": 451934,
+"incomplete": false
+},
+"2026-08|15|claude": {
+"day": "2026-08-12",
+"n": 31728,
+"incomplete": true
+},
+"2026-09|03|total": {
+"day": "2026-09-16",
+"n": 445750,
+"incomplete": false
+},
+"2026-09|03|claude": {
+"day": "2026-09-16",
+"n": 29970,
+"incomplete": false
+},
+"2026-09|15|total": {
+"day": "2026-09-16",
+"n": 491188,
+"incomplete": false
+},
+"2026-09|15|claude": {
+"day": "2026-09-16",
+"n": 47327,
+"incomplete": false
+},
+"2026-10|03|total": {
+"day": "2026-10-14",
+"n": 437677,
+"incomplete": false
+},
+"2026-10|03|claude": {
+"day": "2026-10-14",
+"n": 60828,
+"incomplete": false
+},
+"2026-10|15|total": {
+"day": "2026-10-14",
+"n": 578530,
+"incomplete": false
+},
+"2026-10|15|claude": {
+"day": "2026-10-14",
+"n": 90766,
+"incomplete": false
+},
+"2026-11|03|total": {
+"day": "2026-11-18",
+"n": 517834,
+"incomplete": false
+},
+"2026-11|03|claude": {
+"day": "2026-11-18",
+"n": 76756,
+"incomplete": false
+},
+"2026-11|15|total": {
+"day": "2026-11-18",
+"n": 655327,
+"incomplete": false
+},
+"2026-11|15|claude": {
+"day": "2026-11-18",
+"n": 108157,
+"incomplete": false
+},
+"2023-01|03|total": {
+"day": "2023-01-18",
+"n": 135828,
+"incomplete": false
+},
+"2023-01|03|claude": {
+"day": "2023-01-18",
+"n": 1,
+"incomplete": false
+},
+"2023-01|15|total": {
+"day": "2023-01-18",
+"n": 194930,
+"incomplete": false
+},
+"2023-01|15|claude": {
+"day": "2023-01-18",
+"n": 0,
+"incomplete": false
+},
+"2023-04|03|total": {
+"day": "2023-04-12",
+"n": 122620,
+"incomplete": false
+},
+"2023-04|03|claude": {
+"day": "2023-04-12",
+"n": 1,
+"incomplete": false
+},
+"2023-04|15|total": {
+"day": "2023-04-12",
+"n": 229403,
+"incomplete": false
+},
+"2023-04|15|claude": {
+"day": "2023-04-12",
+"n": 1,
+"incomplete": false
+},
+"2023-07|03|total": {
+"day": "2023-07-12",
+"n": 124466,
+"incomplete": false
+},
+"2023-07|03|claude": {
+"day": "2023-07-12",
+"n": 2,
+"incomplete": true
+},
+"2023-07|15|total": {
+"day": "2023-07-12",
+"n": 219628,
+"incomplete": false
+},
+"2023-07|15|claude": {
+"day": "2023-07-12",
+"n": 1,
+"incomplete": false
+},
+"2023-10|03|total": {
+"day": "2023-10-18",
+"n": 91618,
+"incomplete": false
+},
+"2023-10|03|claude": {
+"day": "2023-10-18",
+"n": 1,
+"incomplete": true
+},
+"2023-10|15|total": {
+"day": "2023-10-18",
+"n": 200432,
+"incomplete": false
+},
+"2023-10|15|claude": {
+"day": "2023-10-18",
+"n": 1,
+"incomplete": false
+},
+"2024-01|03|total": {
+"day": "2024-01-17",
+"n": 86918,
+"incomplete": false
+},
+"2024-01|03|claude": {
+"day": "2024-01-17",
+"n": 1,
+"incomplete": false
+},
+"2024-01|15|total": {
+"day": "2024-01-17",
+"n": 173079,
+"incomplete": false
+},
+"2024-01|15|claude": {
+"day": "2024-01-17",
+"n": 1,
+"incomplete": false
+},
+"2024-04|03|total": {
+"day": "2024-04-17",
+"n": 111538,
+"incomplete": false
+},
+"2024-04|03|claude": {
+"day": "2024-04-17",
+"n": 1,
+"incomplete": false
+},
+"2024-04|15|total": {
+"day": "2024-04-17",
+"n": 199064,
+"incomplete": false
+},
+"2024-04|15|claude": {
+"day": "2024-04-17",
+"n": 1,
+"incomplete": false
+},
+"2024-07|03|total": {
+"day": "2024-07-17",
+"n": 97735,
+"incomplete": false
+},
+"2024-07|03|claude": {
+"day": "2024-07-17",
+"n": 0,
+"incomplete": false
+},
+"2024-07|15|total": {
+"day": "2024-07-17",
+"n": 173633,
+"incomplete": false
+},
+"2024-07|15|claude": {
+"day": "2024-07-17",
+"n": 2,
+"incomplete": false
+},
+"2024-10|03|total": {
+"day": "2024-10-16",
+"n": 108559,
+"incomplete": false
+},
+"2024-10|03|claude": {
+"day": "2024-10-16",
+"n": 2,
+"incomplete": false
+},
+"2024-10|15|total": {
+"day": "2024-10-16",
+"n": 201688,
+"incomplete": false
+},
+"2024-10|15|claude": {
+"day": "2024-10-16",
+"n": 1,
+"incomplete": false
+}
+}

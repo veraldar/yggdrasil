@@ -1,0 +1,98 @@
+{
+ "2015": {
+  "all": 1081678,
+  "delve": 115,
+  "underscore": 1733,
+  "showcasing": 105,
+  "intricate": 1237,
+  "pivotal": 5038
+ },
+ "2016": {
+  "all": 1110673,
+  "delve": 123,
+  "underscore": 1918,
+  "showcasing": 119,
+  "intricate": 1405,
+  "pivotal": 5365
+ },
+ "2017": {
+  "all": 1135316,
+  "delve": 157,
+  "underscore": 2008,
+  "showcasing": 169,
+  "intricate": 1446,
+  "pivotal": 5622
+ },
+ "2018": {
+  "all": 1186951,
+  "delve": 177,
+  "underscore": 2079,
+  "showcasing": 235,
+  "intricate": 1537,
+  "pivotal": 6033
+ },
+ "2019": {
+  "all": 1248422,
+  "delve": 250,
+  "underscore": 2114,
+  "showcasing": 254,
+  "intricate": 1551,
+  "pivotal": 6430
+ },
+ "2020": {
+  "all": 1434616,
+  "delve": 318,
+  "underscore": 2509,
+  "showcasing": 409,
+  "intricate": 1951,
+  "pivotal": 7721
+ },
+ "2021": {
+  "all": 1582794,
+  "delve": 487,
+  "underscore": 3097,
+  "showcasing": 515,
+  "intricate": 2397,
+  "pivotal": 8919
+ },
+ "2022": {
+  "all": 1594402,
+  "delve": 611,
+  "underscore": 3235,
+  "showcasing": 610,
+  "intricate": 2377,
+  "pivotal": 8996
+ },
+ "2023": {
+  "all": 1517303,
+  "delve": 2823,
+  "underscore": 7346,
+  "showcasing": 1517,
+  "intricate": 5741,
+  "pivotal": 11007
+ },
+ "2024": {
+  "all": 1559929,
+  "delve": 10308,
+  "underscore": 33779,
+  "showcasing": 5160,
+  "intricate": 16773,
+  "pivotal": 26799
+ },
+ "2025": {
+  "all": 1687908,
+  "delve": 5454,
+  "underscore": 58426,
+  "showcasing": 4063,
+  "intricate": 12751,
+  "pivotal": 30125
+ },
+ "2026": {
+  "all": 1665013,
+  "delve": 1524,
+  "underscore": 50863,
+  "showcasing": 1630,
+  "intricate": 5779,
+  "pivotal": 22308
+ }
+}
