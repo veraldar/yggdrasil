@@ -2,7 +2,7 @@
 // Run: node --test lib/peer-error.test.mjs   (node ≥ 23.6 strips the .ts types itself)
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { peerStall } from './peer-error.ts';
+import { brainFailure, peerStall } from './peer-error.ts';
 
 test('a brain 504/502 with its words stays a gateway answer with them', () => {
   const e = Object.assign(new Error('brain 504 on /session/x/message'), { status: 504, brainError: 'no answer from loki' });
@@ -45,4 +45,15 @@ test('how old, in words', () => {
   assert.equal(offlineAgo(2 * 3_600_000), '2 h');
   assert.equal(offlineAgo(125 * 60_000), '2 h 5 min');
   assert.equal(offlineAgo(27 * 3_600_000), '1 d 3 h');
+});
+
+test('12-19: a send the brain failed on tells the owner why (the balance), not "brain 500 on …"', () => {
+  const why = "z.ai refused this computer's key: its account has no balance or plan; recharge, or give this computer another key in its settings";
+  const e = Object.assign(new Error('brain 500 on /session/ses_1/message'), { status: 500, brainError: why });
+  assert.deepEqual(brainFailure(e), { status: 500, body: { error: why } });
+  // a refusal below 500 keeps its status; no reason from the brain = nothing to add
+  assert.equal(brainFailure(Object.assign(new Error('x'), { status: 409, brainError: 'busy' })).status, 409);
+  assert.equal(brainFailure(Object.assign(new Error('brain 500 on /x'), { status: 500, brainError: '' })), null);
+  assert.equal(brainFailure(new Error('boom')), null);
+  assert.equal(brainFailure(null), null);
 });

@@ -161,7 +161,7 @@ fn mini_trunk() -> Trunk {
                         }
                         Ok(c) => {
                             let pref = doors.lock().unwrap().get(&c.did).cloned();
-                            match hub.door_for(pref.as_deref()) {
+                            match hub.live_door(pref.as_deref()).await {
                                 Some(door) => {
                                     let _ = hub.relay_http(&door, tcp, peer.ip(), &head, rest, Some("max-age=31536000"), &c.did).await;
                                 }
@@ -209,6 +209,11 @@ fn root(t: &Trunk, dir: &std::path::Path, id: &str, name: &'static str, addr: &s
 
 /// The same, with the root's app at `app`.
 fn root_with_app(t: &Trunk, dir: &std::path::Path, id: &str, name: &'static str, addr: &str, has_app: bool, app: SocketAddr) -> Root {
+    root_full(t, dir, id, name, addr, has_app, app, None)
+}
+
+/// The same; `via`: the root dials the trunk's link through this address (a `CableProxy`) instead of directly.
+fn root_full(t: &Trunk, dir: &std::path::Path, id: &str, name: &'static str, addr: &str, has_app: bool, app: SocketAddr, via: Option<SocketAddr>) -> Root {
     let d = dir.join(id);
     std::fs::create_dir_all(&d).unwrap();
     let key = Arc::new(SignKey::generate());
@@ -274,7 +279,7 @@ fn root_with_app(t: &Trunk, dir: &std::path::Path, id: &str, name: &'static str,
         trunk_link: None,
     });
     let link = Link::spawn(LinkConfig {
-        url,
+        url: via.map(|a| format!("http://{a}")).unwrap_or(url),
         pin: None,
         trunk_key: t.hub.trunk_key_b64u(),
         root_id: id.into(),
@@ -721,4 +726,145 @@ fn kill_cuts_every_live_device_stream_and_reaches_the_root_x5() {
     assert!(cut.iter().all(|ms| *ms < 1_000), "the 1 s cut bound is broken: {cut:?}");
     assert!(root.iter().all(|ms| *ms < 1_000), "the root's halves outlived 1 s: {root:?}");
     assert!(refuse.iter().all(|ms| *ms < 1_000), "the 1 s refuse bound is broken: {refuse:?}");
+}
+
+/* ---------------------------------------------------------------- the blind window (12-19) */
+
+/// A cable between a root and the trunk: bytes pass until `freeze()`, then nothing moves either way and the
+/// sockets stay open (a pulled cable, a dead Wi-Fi: no FIN, no RST — the trunk sees only silence).
+struct CableProxy {
+    addr: SocketAddr,
+    frozen: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl CableProxy {
+    fn to(trunk: SocketAddr) -> CableProxy {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let frozen = Arc::new(AtomicBool::new(false));
+        let f = frozen.clone();
+        std::thread::spawn(move || {
+            for c in l.incoming().flatten() {
+                let Ok(u) = StdTcp::connect(trunk) else { continue };
+                for (mut from, mut to) in [(c.try_clone().unwrap(), u.try_clone().unwrap()), (u, c)] {
+                    let f = f.clone();
+                    std::thread::spawn(move || {
+                        let mut buf = [0u8; 8192];
+                        from.set_read_timeout(Some(Duration::from_millis(50))).ok();
+                        loop {
+                            if f.load(Ordering::SeqCst) {
+                                std::thread::sleep(Duration::from_millis(50));
+                                continue;
+                            }
+                            match from.read(&mut buf) {
+                                Ok(0) => break,
+                                Ok(n) => {
+                                    if to.write_all(&buf[..n]).is_err() {
+                                        break;
+                                    }
+                                }
+                                Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
+                                Err(_) => break,
+                            }
+                        }
+                    });
+                }
+            }
+        });
+        CableProxy { addr, frozen }
+    }
+    fn freeze(&self) {
+        self.frozen.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Two roots with the app; alpha (the door of `dev_a`) dials through a cable that can be pulled.
+fn two_roots_alpha_on_a_cable(tag: &str) -> (Trunk, CableProxy, Root, Root, String, std::path::PathBuf) {
+    let dir = tmpdir(tag);
+    let t = mini_trunk();
+    let cable = CableProxy::to(t.addr);
+    let a = root_full(&t, &dir, "rt_a", "alpha", "10.77.9.2", true, fake_app("alpha"), Some(cable.addr));
+    let b = root(&t, &dir, "rt_b", "beta", "10.77.9.3", true);
+    wait_for("both roots linked", Duration::from_secs(10), || t.hub.online("rt_a") && t.hub.online("rt_b"));
+    t.doors.lock().unwrap().insert("dev_a".into(), "rt_a".into());
+    let tok = t.token("dev_a", "loopback", 0, 600_000);
+    let (st, body) = get(t.addr, "/api/hello", &format!("Cookie: bifrost_device={tok}\r\n"));
+    assert_eq!((st, serde_json::from_str::<Value>(&body).unwrap()["app"].as_str().map(str::to_string)), (200, Some("alpha".to_string())), "{body}");
+    (t, cable, a, b, tok, dir)
+}
+
+/// Root cause of the 35 s blind window: the trunk waited for the root's own ping (every 15 s) behind a 45 s
+/// silence limit, so a root whose home had gone dark stayed "online" for up to 45 s. The trunk now pings itself:
+/// a silent link is down in ≤ ~9 s, while a healthy idle link (answering) is never dropped.
+#[test]
+fn a_silent_root_link_is_down_in_seconds_and_a_healthy_one_stays() {
+    let (t, cable, _a, _b, _tok, dir) = two_roots_alpha_on_a_cable("blind-down");
+    let t0 = Instant::now();
+    cable.freeze();
+    let took = wait_for("the trunk to drop the silent link of rt_a", Duration::from_secs(14), || !t.hub.online("rt_a"));
+    println!("silent link → down in {took:?}");
+    assert!(took < Duration::from_secs(12), "{took:?}");
+    assert!(t.hub.online("rt_b"), "the healthy idle root stays linked (its pongs count)");
+    assert!(t0.elapsed() < Duration::from_secs(14));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A request sent at once, into the quiet link (the first seconds look like any idle link): it must end with an
+/// honest 502 that says why — never a connection closed with no answer — and not after 35–45 s.
+#[test]
+fn a_request_waiting_on_a_dying_root_link_gets_a_502_with_the_reason() {
+    let (t, cable, _a, _b, tok, dir) = two_roots_alpha_on_a_cable("blind-502");
+    cable.freeze();
+    let t0 = Instant::now();
+    let (st, body) = get(t.addr, "/api/hello", &format!("Cookie: bifrost_device={tok}\r\n"));
+    let took = t0.elapsed();
+    println!("request into the dying link → {st} in {took:?}: {body}");
+    assert_eq!(st, 502, "an answer, not a closed connection: {body}");
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["why"], "root-link-down", "{v}");
+    assert!(v["error"].as_str().unwrap().contains("lost its connection"), "{v}");
+    assert!(took < Duration::from_secs(8), "{took:?}");
+    // a person's page load gets a page saying the same
+    let (st, body) = get(t.addr, "/", &format!("Accept: text/html\r\nCookie: bifrost_device={tok}\r\n"));
+    assert_eq!(st, 200, "alpha is gone: the next request goes to beta: {body}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Quiet for more than 3 s → the door is checked before the request goes in: no frame within 2.5 s and the link
+/// is cut and the request goes to the next online root, answered at once.
+#[test]
+fn a_quiet_door_is_checked_before_use_and_the_next_root_answers() {
+    let (t, cable, _a, _b, tok, dir) = two_roots_alpha_on_a_cable("blind-check");
+    cable.freeze();
+    std::thread::sleep(Duration::from_millis(3300));
+    assert!(t.hub.online("rt_a"), "still in the table: the trunk's own limit has not run out");
+    let t0 = Instant::now();
+    let (st, body) = get(t.addr, "/api/hello", &format!("Cookie: bifrost_device={tok}\r\n"));
+    let took = t0.elapsed();
+    println!("request to a quiet dead door → {st} from {body} in {took:?}");
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!((st, v["app"].as_str()), (200, Some("beta")), "{body}");
+    assert!(took < Duration::from_secs(4), "{took:?}");
+    assert!(!t.hub.online("rt_a"), "the dead link was cut by the check");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The 502 for a page load is a page (it says the computer lost its connection and to reload).
+#[test]
+fn a_page_load_on_a_dying_root_link_gets_a_page_with_the_reason() {
+    let dir = tmpdir("blind-page");
+    let t = mini_trunk();
+    let cable = CableProxy::to(t.addr);
+    let _a = root_full(&t, &dir, "rt_a", "alpha", "10.77.9.2", true, fake_app("alpha"), Some(cable.addr));
+    wait_for("alpha linked", Duration::from_secs(10), || t.hub.online("rt_a"));
+    let tok = t.token("dev_a", "loopback", 0, 600_000);
+    let (st, _) = get(t.addr, "/api/hello", &format!("Cookie: bifrost_device={tok}\r\n"));
+    assert_eq!(st, 200);
+    cable.freeze();
+    let (st, body) = get(t.addr, "/", &format!("Accept: text/html\r\nCookie: bifrost_device={tok}\r\n"));
+    println!("page into the dying link → {st}: {body}");
+    assert_eq!(st, 502, "{body}");
+    assert!(body.contains("lost its connection") && body.contains("<p>"), "{body}");
+    let _ = std::fs::remove_dir_all(&dir);
 }

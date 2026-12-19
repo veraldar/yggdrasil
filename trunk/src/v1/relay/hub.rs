@@ -35,7 +35,15 @@ use crate::v1::state::{now_ms, DenyEntry, Key};
 use crate::v1::wsio::{self, Io, OP_BIN, OP_CLOSE, OP_PING, OP_PONG};
 use crate::meter;
 
-const SILENT: Duration = Duration::from_secs(45);
+/// The trunk pings every root link this often (a root answers a PING with a PONG; every root since proto 2 does),
+/// and calls the link dead after `SILENT` without one frame from the root. Before 12-19 the trunk only waited for
+/// the root's own ping (every 15 s) behind a 45 s limit: a door root whose home went quiet stayed "online" for up
+/// to 45 s, and a request sent in that time hung until the link fell and then ended with no HTTP answer at all.
+const PING_EVERY: Duration = Duration::from_secs(2);
+const SILENT: Duration = Duration::from_secs(8);
+/// A request finding the link quiet for longer than this checks it first (one ping, `DOOR_CHECK_WAIT` for a frame).
+const DOOR_QUIET: Duration = Duration::from_secs(3);
+const DOOR_CHECK_WAIT: Duration = Duration::from_millis(2500);
 const HANDSHAKE_WAIT: Duration = Duration::from_secs(10);
 /// An unknown ufrag waits this long for a late registration (spec §5.7).
 pub const ICE_HOLD: Duration = Duration::from_secs(2);
@@ -90,6 +98,24 @@ struct RootLink {
     stream_did: Arc<Mutex<HashMap<u32, String>>>,
     since: u64,
     peer: SocketAddr,
+    live: Arc<Live>,
+}
+
+/// What the trunk knows of one link's health: when a frame last came from the root, a way to cut the link
+/// at once, and why it went down (told to the requests that were waiting on it).
+struct Live {
+    last_rx: AtomicU64,
+    kill: Notify,
+    why: Mutex<&'static str>,
+}
+
+impl Live {
+    fn new() -> Arc<Live> {
+        Arc::new(Live { last_rx: AtomicU64::new(now_ms()), kill: Notify::new(), why: Mutex::new("") })
+    }
+    fn quiet_ms(&self) -> u64 {
+        now_ms().saturating_sub(self.last_rx.load(Ordering::Relaxed))
+    }
 }
 
 pub struct Hub {
@@ -571,7 +597,20 @@ impl Hub {
         // replaced; everything else goes on unchanged. A websocket upgrade is never touched.
         let mut probe: Option<Vec<u8>> = (!upgrade).then(Vec::new);
         loop {
-            let (chunk, ended) = match rx.recv().await {
+            // While nothing has come back, look at the link every second: a root that went dark is cut by the check
+            // (`door_alive`, ≤ ~6 s) and this stream ends with the reason, instead of waiting out the silence limit.
+            let got = if door.bytes == 0 && !upgrade {
+                match timeout(Duration::from_secs(1), rx.recv()).await {
+                    Ok(x) => x,
+                    Err(_) => {
+                        self.door_alive(root).await;
+                        continue;
+                    }
+                }
+            } else {
+                rx.recv().await
+            };
+            let (chunk, ended) = match got {
                 Some(Some(c)) => (c, false),
                 _ => (vec![], true),
             };
@@ -616,6 +655,15 @@ impl Hub {
         }
         if let Some(hb) = pending.filter(|b| !b.is_empty()) {
             let _ = wr.write_all(&hb).await;
+        }
+        if door.bytes == 0 && door.why.is_empty() && !upgrade {
+            // the root's link (or its stream) ended before one byte came back: say so, with the reason
+            let why = *link.live.why.lock().unwrap();
+            let why = if why.is_empty() { "closed" } else { why };
+            count("relay.lost");
+            door.st = 502;
+            door.why = "lost";
+            let _ = wr.write_all(&self.lost_reply(wants_page, head_only, why)).await;
         }
         let _ = wr.shutdown().await;
         reader.abort();
@@ -685,6 +733,87 @@ impl Hub {
         if let Some(l) = self.link_of(&root) {
             let _ = l.out.send((OP_BIN, proto::ctrl(&json!({ "t": "stats", "lines": [line] }))));
         }
+    }
+
+    /// Take link `epoch` of `root` out of the table (once): the directory goes out without it, its ICE routes go.
+    /// False when it was not the live link any more (taken over, or already out).
+    fn link_gone(&self, root: &str, epoch: u64, why: &str) -> bool {
+        let mine = {
+            let mut l = self.links.lock().unwrap();
+            if l.get(root).map(|x| x.epoch) == Some(epoch) {
+                l.remove(root);
+                true
+            } else {
+                false
+            }
+        };
+        if mine {
+            self.ice.lock().unwrap().retain(|_, (r, _)| r != root);
+            println!("  trunk: root {root} link #{epoch} down ({why})");
+            crate::meter::event("root.link_down", json!({ "root": root, "link": epoch, "why": why }));
+            self.push_directory();
+        }
+        mine
+    }
+
+    /// Is `root`'s link really answering? A link that has been quiet for more than `DOOR_QUIET` gets one ping and
+    /// `DOOR_CHECK_WAIT` to show any frame; no frame → it is cut here and now (out of the table, its waiting streams
+    /// ended with the reason), so the caller picks another door instead of sending a request into a dead link.
+    pub async fn door_alive(&self, root: &str) -> bool {
+        let Some(link) = self.link_of(root) else { return false };
+        if link.live.quiet_ms() <= DOOR_QUIET.as_millis() as u64 {
+            return true;
+        }
+        let before = link.live.last_rx.load(Ordering::Relaxed);
+        let _ = link.out.send((OP_PING, now_ms().to_be_bytes().to_vec()));
+        let t0 = Instant::now();
+        while t0.elapsed() < DOOR_CHECK_WAIT {
+            if link.live.last_rx.load(Ordering::Relaxed) != before {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        count("relay.door.dead");
+        {
+            let mut w = link.live.why.lock().unwrap();
+            if w.is_empty() {
+                *w = "silent";
+            }
+        }
+        self.link_gone(root, link.epoch, "silent (checked by a request)");
+        link.streams.lock().unwrap().clear();
+        link.live.kill.notify_one();
+        false
+    }
+
+    /// `door_for`, but a door whose link has been quiet is checked first (`door_alive`): a dead one is cut and the
+    /// next online root is tried (at most one try per online root).
+    pub async fn live_door(&self, preferred: Option<&str>) -> Option<String> {
+        let tries = self.links.lock().unwrap().len() + 1;
+        for _ in 0..tries {
+            let d = self.door_for(preferred)?;
+            if self.door_alive(&d).await {
+                return Some(d);
+            }
+        }
+        None
+    }
+
+    /// What a person (or a script) gets when the root's link ended before one byte of its answer came back.
+    fn lost_reply(&self, page: bool, head_only: bool, why: &str) -> Vec<u8> {
+        use crate::v1::http::Resp;
+        let reason = if why == "taken over" { "its link was replaced" } else { "it stopped answering" };
+        let r = if page {
+            Resp::html(
+                502,
+                format!("<!doctype html><title>computer offline</title><p>Your computer lost its connection to the trunk ({reason}). It will reconnect by itself; reload in a moment.</p>\n"),
+            )
+            .header("Retry-After", "5")
+        } else {
+            Resp::json(502, &json!({ "error": format!("your computer lost its connection: {reason}"), "why": "root-link-down", "detail": why, "retry_after": 5 }))
+                .header("Retry-After", "5")
+        };
+        r.bytes(head_only)
     }
 
     /* ---------------------------------------------------------------- WS /t/root */
@@ -772,11 +901,13 @@ impl Hub {
         let streams: Arc<Mutex<HashMap<u32, StreamTx>>> = Arc::default();
         let stream_did: Arc<Mutex<HashMap<u32, String>>> = Arc::default();
         let epoch = self.gens.fetch_add(1, Ordering::Relaxed) + 1;
+        let live = Live::new();
         let old = self.links.lock().unwrap().insert(
             root_id.clone(),
-            RootLink { epoch, out: out.clone(), streams: streams.clone(), stream_did: stream_did.clone(), since: now_ms(), peer },
+            RootLink { epoch, out: out.clone(), streams: streams.clone(), stream_did: stream_did.clone(), since: now_ms(), peer, live: live.clone() },
         );
         if let Some(old) = old {
+            *old.live.why.lock().unwrap() = "taken over";
             old.streams.lock().unwrap().clear();
             let _ = old.out.send((OP_CLOSE, vec![]));
         }
@@ -808,12 +939,28 @@ impl Hub {
         count("root.link.up");
         crate::meter::event("root.link_up", json!({ "root": root_id, "name": rec.name, "link": epoch }));
         self.push_directory();
+        let pinger = {
+            let out = out.clone();
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(PING_EVERY).await;
+                    if out.send((OP_PING, now_ms().to_be_bytes().to_vec())).is_err() {
+                        break;
+                    }
+                }
+            })
+        };
         let why = loop {
-            let (op, p) = match timeout(SILENT, wsio::ws_recv(&mut rd, Some(true))).await {
-                Ok(Ok(x)) => x,
-                Ok(Err(_)) => break "error",
-                Err(_) => break "silent",
+            let (op, p) = tokio::select! {
+                r = timeout(SILENT, wsio::ws_recv(&mut rd, Some(true))) => match r {
+                    Ok(Ok(x)) => x,
+                    Ok(Err(_)) => break "error",
+                    Err(_) => break "silent",
+                },
+                // a request found the link dead (`door_alive`): the link is already out of the table
+                _ = live.kill.notified() => break "silent",
             };
+            live.last_rx.store(now_ms(), Ordering::Relaxed);
             if self.links.lock().unwrap().get(&root_id).map(|l| l.epoch) != Some(epoch) {
                 break "taken over";
             }
@@ -865,24 +1012,18 @@ impl Hub {
                 _ => {}
             }
         };
-        let mine = {
-            let mut l = self.links.lock().unwrap();
-            if l.get(&root_id).map(|x| x.epoch) == Some(epoch) {
-                l.remove(&root_id);
-                true
-            } else {
-                false
+        pinger.abort();
+        // the requests waiting on this link read why it went down before their streams end
+        {
+            let mut w = live.why.lock().unwrap();
+            if w.is_empty() {
+                *w = why;
             }
-        };
+        }
+        self.link_gone(&root_id, epoch, why);
         streams.lock().unwrap().clear();
         let _ = out.send((OP_CLOSE, vec![]));
         let _ = timeout(Duration::from_secs(2), writer).await;
-        if mine {
-            self.ice.lock().unwrap().retain(|_, (r, _)| *r != root_id);
-            println!("  trunk: root {root_id} link #{epoch} down ({why})");
-            crate::meter::event("root.link_down", json!({ "root": root_id, "link": epoch, "why": why }));
-            self.push_directory();
-        }
         Ok(())
     }
 }

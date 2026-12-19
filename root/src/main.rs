@@ -5070,6 +5070,10 @@ fn effective_chain(st: &AppState, prof: &profiles::Profile, from: &Target) -> Ve
     }
     // settings v2 "may use": a harness this root may not use is never a place to move a turn to
     chain.retain(|t| t.engine.is_none_or(|k| !engine_off(st, k.name())));
+    // 12-19: nor one whose program is not on this root (simulator `model-failures.sim`: an out-of-balance key on a
+    // fresh root moved the turn to Antigravity, which is not installed, and the person read "antigravity not
+    // runnable" instead of why the first engine stopped)
+    chain.retain(|t| t.engine.is_none_or(|k| engine_installed(k.name())));
     chain
 }
 
@@ -6019,6 +6023,7 @@ async fn run_turn_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_
                 let mut hops = 0usize;
                 let mut failures: Vec<String> = Vec::new();
                 let mut first_why = "quota";
+                let mut first_err: Option<String> = None;
                 if !pinned {
                     let a = target_avail(st, &cur);
                     // a claude session stays on claude while quota remains (98% used is not out):
@@ -6037,6 +6042,7 @@ async fn run_turn_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_
                         match walk_chain_opt(st, &prof, &cur, &tried, false) {
                             Walk::Take(to, skipped) => {
                                 first_why = "usage";
+                                first_err = Some(format!("{} is out: {}", cur.show(), a.say()));
                                 take_over(&mut run, &cur, &to, format!("usage: {}", a.say()), skipped, &mut fb_steps);
                                 note = Some(fallback_takeover_note(cur.engine, Why::Usage(&a), &done_state(&run.msg)));
                                 tried.push(to.clone());
@@ -6064,6 +6070,7 @@ async fn run_turn_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_
                                 if would_wait {
                                     if let Walk::Take(to, skipped) = walk_chain_opt(st, &prof, &cur, &tried, true) {
                                         first_why = "usage";
+                                first_err = Some(format!("{} is out: {}", cur.show(), a.say()));
                                         take_over(&mut run, &cur, &to, format!("usage: {}", a.say()), skipped, &mut fb_steps);
                                         note = Some(fallback_takeover_note(cur.engine, Why::Usage(&a), &done_state(&run.msg)));
                                         tried.push(to.clone());
@@ -6121,12 +6128,24 @@ async fn run_turn_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_
                         st.usage.mark_out(&usage_key(&cur), until, e.lines().next().unwrap_or_default());
                     }
                     failures.push(format!("{} failed ({})", cur.show(), e.lines().next().unwrap_or_default().chars().take(160).collect::<String>()));
-                    let decorate = |e: String, cur: &Target| {
-                        if hops == 0 { e } else { format!("{e} (fallback {} after {} {first_why})", cur.show(), engine_word(first.engine)) }
-                    };
+                    if hops == 0 {
+                        first_err = Some(e.clone());
+                    }
                     // a quota error moves on (mid-work too); a fallback that could not even start
                     // (no step of its own) gives the next entry its try
                     let failed_to_start = hops > 0 && run.tool_count() == before;
+                    // 12-19: when the engine that took over could not even start (not installed, not signed in),
+                    // the person reads WHY THE FIRST ONE STOPPED (an empty balance, a limit) first — the fallback's
+                    // own failure only after it. It used to be the whole message ("antigravity not runnable").
+                    let decorate = |e: String, cur: &Target| {
+                        if hops == 0 {
+                            e
+                        } else if let (true, Some(f)) = (failed_to_start, first_err.as_ref()) {
+                            format!("{f} (then {} could not take over: {})", cur.show(), e.lines().next().unwrap_or_default())
+                        } else {
+                            format!("{e} (fallback {} after {} {first_why})", cur.show(), engine_word(first.engine))
+                        }
+                    };
                     // (a claude session also moves on an outage or a config error: any failure of its
                     // first engine, not only a quota stop)
                     if pinned || hops >= profiles::FALLBACK_CAP || !(quota || failed_to_start || (any_error_moves && policy && hops == 0)) {
@@ -13633,6 +13652,89 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
 
     fn pair(e: &str, m: &str) -> (String, String) {
         (e.to_string(), m.to_string())
+    }
+
+    /// 12-19 (simulator `model-failures.sim`, GAPS 1.2.0): a root whose model key is out of balance (z.ai 1113)
+    /// on a session whose role's home engine is Antigravity, which this root does not have. The turn moved to
+    /// the missing engine, which could not start, and the person read "antigravity not runnable: No such file
+    /// or directory (os error 2)": the real reason (the key has no balance) was gone. A turn never moves onto an
+    /// engine this root cannot run; the error says why the first engine failed. Two arms: no agy on this root
+    /// (never tried), and an agy that is on the PATH but cannot start (the reason still leads).
+    #[tokio::test]
+    async fn an_out_of_balance_root_says_so_and_never_moves_onto_an_engine_it_cannot_run() {
+        use axum::{Router, routing::post};
+        let _path_guard = harness::TEST_PATH_LOCK.lock().await;
+        let orig_path = std::env::var("PATH").unwrap_or_default();
+        let tried = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let t2 = tried.clone();
+        let mock = Router::new().route(
+            "/chat/completions",
+            post(move || {
+                let t2 = t2.clone();
+                async move {
+                    t2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        r#"{"type":"error","error":{"type":"rate_limit_error","code":"1113","message":"[Insufficient balance or no resource package. Please recharge.]"}}"#,
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+        let tmp = std::env::temp_dir().join(format!("ygg-nobalance-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let bin = tmp.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        // SAFETY: serialized by harness::TEST_PATH_LOCK
+        unsafe { std::env::set_var("PATH", bin.display().to_string()) };
+        unsafe { std::env::set_var("YGG_FALLBACK_WAIT_MAX_MIN", "0") };
+        set_test_host_path(Some(bin.clone().into()));
+        let (adir, ps) = agents("nobalance", r#"{"agent":{"qa":{"harness":"antigravity","model":"gemini-4-neon-high"}}}"#);
+        let (st, sdir) = fb_app(format!("http://{addr}"), ps, vec!["glm-5.3-flash".into(), "glm-5.3".into()]);
+        let run = |sid: String| {
+            let st = st.clone();
+            async move {
+                let umsg = make_message(&sid, "user", vec![text_part("reply with exactly: unpaid")]);
+                let tid = umsg["info"]["id"].as_str().unwrap().to_string();
+                with_session(&st, &sid, |s| s.messages.push(umsg));
+                let (tx, _rx) = mpsc::channel(64);
+                run_turn(&st, &sid, &tx, 0, false, &tid).await
+            }
+        };
+        let want = "its account has no balance or plan";
+        // arm 1: no agy installed here
+        let s = new_session_on(&st, "broke 1", None, Some("qa"), Some("root"), None, None);
+        let err = run(s["id"].as_str().unwrap().to_string()).await.expect_err("the key has no balance");
+        assert!(err.contains(want) && err.contains("refused this computer's key"), "the reason leads: {err}");
+        assert!(!err.contains("not runnable"), "no move onto a missing engine: {err}");
+        // arm 2: an agy that is on the PATH but cannot start (not executable as a program) — the reason still leads
+        let agy = bin.join("agy");
+        std::fs::write(&agy, "#!/nonexistent/interpreter\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let s = new_session_on(&st, "broke 2", None, Some("qa"), Some("root"), None, None);
+        let err = run(s["id"].as_str().unwrap().to_string()).await.expect_err("the key has no balance");
+        assert!(err.contains(want) && err.contains("refused this computer's key"), "the reason leads even when the fallback could not start: {err}");
+        assert!(err.find(want).unwrap() < err.find("not runnable").unwrap_or(usize::MAX), "{err}");
+        // arm 3: the same through the error path (the usage table forgot: the first engine is tried and fails first)
+        clear_usage(&st);
+        let s = new_session_on(&st, "broke 3", None, Some("qa"), Some("root"), None, None);
+        let err = run(s["id"].as_str().unwrap().to_string()).await.expect_err("the key has no balance");
+        assert!(err.contains(want) && err.find(want).unwrap() < err.find("not runnable").unwrap_or(usize::MAX), "{err}");
+        assert!(err.contains("could not take over"), "the fallback's own failure follows: {err}");
+        assert!(tried.load(std::sync::atomic::Ordering::SeqCst) >= 2, "the root was really asked");
+        set_test_host_path(None);
+        unsafe { std::env::set_var("PATH", &orig_path) };
+        unsafe { std::env::remove_var("YGG_FALLBACK_WAIT_MAX_MIN") };
+        srv.abort();
+        let _ = std::fs::remove_dir_all(&tmp);
+        let _ = std::fs::remove_dir_all(&adir);
+        let _ = std::fs::remove_dir_all(&sdir);
     }
 
     /// 12-02 "ljoolq friction forensics": a lead on claude answered, then its claude waited on a

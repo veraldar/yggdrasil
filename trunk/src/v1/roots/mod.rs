@@ -744,6 +744,12 @@ pub fn door_for(st: &Arc<State>, did: &str) -> Option<String> {
     super::relay::hub(st).door_for(door_of(st, did).as_deref())
 }
 
+/// The same for a request about to be relayed: a door whose link has gone quiet is checked first and cut when it
+/// does not answer (`Hub::live_door`), so the request goes to a root that is really there.
+pub async fn live_door_for(st: &Arc<State>, did: &str) -> Option<String> {
+    super::relay::hub(st).live_door(door_of(st, did).as_deref()).await
+}
+
 /// GET /t/me/roots — C6: `[{id,name,online,has_app,has_voice,dtls_fp,door}]` (the pin source).
 pub fn me_roots(st: &Arc<State>, who: &Claims) -> Resp {
     let hub = super::relay::hub(st);

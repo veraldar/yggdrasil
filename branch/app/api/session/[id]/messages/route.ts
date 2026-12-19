@@ -25,7 +25,7 @@ import { bustSearchResults, bustTranscript, stripCtx } from '@/lib/oc-transcript
 import { ensureWatchdog, lastEventAt } from '@/lib/oc-watchdog';
 import { runStepMessage } from '@/lib/run-step';
 import { idem } from '@/lib/idem';
-import { offlineAge, offlineRunState, peerStall } from '@/lib/peer-error';
+import { brainFailure, offlineAge, offlineRunState, peerStall } from '@/lib/peer-error';
 
 export const dynamic = 'force-dynamic';
 
@@ -412,7 +412,12 @@ async function send(req: Request, ctx: { params: Promise<{ id: string }> }, body
       .trim();
     return NextResponse.json({ text: out });
   } catch (e) {
-    return sessionGone(e) ?? NextResponse.json({ error: String(e) }, { status: 500 });
+    const failed = brainFailure(e);
+    return (
+      sessionGone(e) ??
+      (failed && NextResponse.json(failed.body, { status: failed.status })) ??
+      NextResponse.json({ error: String(e) }, { status: 500 })
+    );
   }
 }
 

@@ -200,7 +200,10 @@ pub fn has_roots(st: &State) -> bool {
 /// first such root); none online → `/offline` (a page) or 503. The root's bridge applies the whole
 /// stream law again (P12) and re-checks the token offline (C3).
 pub async fn to_door(st: &Arc<State>, inc: Incoming, who: Claims) {
-    let Some(door) = roots::door_for(st, &who.did) else {
+    // a door whose link has gone quiet is checked before the request goes into it (a link dead for seconds is
+    // still in the table until the trunk's silence limit): a dead one is cut, the next online root is tried
+    let door = roots::live_door_for(st, &who.did).await;
+    let Some(door) = door else {
         let r: Resp = super::shell::offline_for(&inc.req);
         return inc.answer(r).await;
     };
