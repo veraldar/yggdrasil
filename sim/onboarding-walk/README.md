@@ -71,6 +71,16 @@ known gaps, its sha256s are exactly the dist's signed `SHA256SUMS`, the signatur
 origin; then draft → download back and check → Latest → `releases/latest` redirects. Its refusals are proven by
 `scripts/publish-test.sh REAL_DIST TEST_DIST` (dry-run only).
 
+**The simulator is the second gate (transition: both are required).** In the simulator's checkout (veraldar/yggdrasil-simulator, at a
+commit that is on its origin/main), `scripts/sim-gate.sh DIR` walks the same files: `scenarios/journey.sim` (journey rev 6, in the same world:
+the dist's sni-443 → Caddy with a Pebble certificate → `trunk.sh --behind-proxy` with the default line on a box of its own) →
+`DIR/sim-result.json`, and every other scenario → `DIR/sim-suite.json` (~45 min, under `~/.cache/sim/suite.lock`). publish.sh refuses unless both
+exist and: the sha256s are exactly SHA256SUMS, the simulator was clean and GitHub has its commit on main, its copies of the walk's code
+(`phone.cjs`, `journey.cjs`, `pty-run.py`, `model.py`, `qr-decode.py`, `voice-hello.wav`) equal this directory's at the release commit
+("re-vendor the walk into the simulator" otherwise), every check of `walk-result.json` exists in the simulator's journey, the journey is green but for
+the owner's known gaps, and every suite scenario is green or skipped (`# needs:`). A red scenario passes only if known-gaps.txt has a line
+`sim:SCENARIO<TAB>why` — the owner's line, like a break number. Refusals are proven by publish-test.sh (17 cases, synthetic fixtures).
+
 ## Breaks and where they are checked
 
 | # | check | red on |

@@ -578,6 +578,8 @@ cat <<EOF
   Tag:     $TAG at $(git -C "$ROOT" rev-parse --short=12 "$TAG^{commit}") (local) — push it before the release: git push origin $TAG
   Next, in this order (nothing else uploads a release):
     1. walk these very files:  sim/onboarding-walk.sh --dist dist/$VERSION        (writes dist/$VERSION/walk-result.json)
+    1b. the simulator walks them too: in the simulator's checkout (on its main),  scripts/sim-gate.sh $ROOT/dist/$VERSION
+                               (writes sim-result.json + sim-suite.json, ~45 min; publish.sh needs both gates)
     2. publish:                scripts/publish.sh $VERSION --dry-run, then scripts/publish.sh $VERSION
                                (refuses without a green walk; draft → downloaded back and checked → Latest)
     3. upgrade the door's trunk (ljoolq), then prove the promised change is what the owner SEES — the release is not done before:
