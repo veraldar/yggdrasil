@@ -238,6 +238,10 @@ impl Drop for GroupKill {
 
 async fn bash(env: &ToolEnv, input: &Value, session: Option<&str>) -> Result<(String, Value), String> {
     let command = str_arg(input, "command")?;
+    // A19: the workspace rule "stop only what you started, by PID" is enforced, not just written
+    if let Some(why) = crate::killguard::kill_by_name(command) {
+        return Err(why);
+    }
     let timeout = input["timeout"]
         .as_u64()
         .map(|ms| Duration::from_millis(ms.min(600_000)))

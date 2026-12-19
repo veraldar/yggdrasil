@@ -101,6 +101,11 @@ impl Kind {
                 } else {
                     push(&["--dangerously-skip-permissions"]);
                 }
+                // A19: no kill by name — a PreToolUse hook on every Bash call (hooks run under
+                // --dangerously-skip-permissions too). The hook is this release's own binary.
+                if let Ok(exe) = std::env::current_exe() {
+                    push(&["--settings", &crate::killguard::claude_settings(&exe)]);
+                }
                 if let Some(m) = model {
                     // `opus-think-high` = `--model opus --effort high`
                     let (base, effort) = split_effort(m);
@@ -273,7 +278,7 @@ pub fn migrate_session(info: &mut Value) -> bool {
     changed
 }
 
-/// What one event line meant.
+/// What one event line meant. `at`: the stream's own time (ms since the epoch) when it says one.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ev {
     Session(String),
@@ -281,9 +286,53 @@ pub enum Ev {
     Text(String),
     /// a streamed chunk of text, joined as is (Antigravity's `text_delta` chunks)
     Delta(String),
-    Tool { name: String, input: Value, output: String },
+    /// `id` is set when the result arrives later as an `Ev::ToolResult` (Claude Code); empty when
+    /// the call comes whole (opencode, Codex, agy).
+    Tool { id: String, name: String, input: Value, output: String, at: Option<u64> },
+    /// Claude Code's `tool_result` for the call `id`: what it printed, and whether it failed
+    ToolResult { id: String, output: String, error: bool, at: Option<u64> },
     Final(String),
     Error(String),
+}
+
+/// `2026-12-19T07:03:35.152Z` → ms since the epoch (the form Claude Code stamps its stream lines with).
+pub fn iso_ms(v: &Value) -> Option<u64> {
+    let t = v.as_str()?;
+    let (date, time) = t.split_once('T')?;
+    let time = time.strip_suffix('Z')?;
+    let mut d = date.split('-').map(|x| x.parse::<i64>().ok());
+    let (y, m, day) = (d.next()??, d.next()??, d.next()??);
+    let (hms, frac) = time.split_once('.').unwrap_or((time, "0"));
+    let mut h = hms.split(':').map(|x| x.parse::<i64>().ok());
+    let (hh, mm, ss) = (h.next()??, h.next()??, h.next()??);
+    let ms: i64 = format!("{frac:0<3}")[..3].parse().ok()?;
+    // days from civil (Howard Hinnant)
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    u64::try_from(((days * 24 + hh) * 60 + mm) * 60_000 + ss * 1000 + ms).ok()
+}
+
+/// A Claude Code `tool_result`'s content (a string, or blocks of text/images) as text, cut like
+/// every other stored tool output.
+fn tool_result_text(c: &Value) -> String {
+    let t = match c {
+        Value::String(t) => t.clone(),
+        Value::Array(blocks) => blocks
+            .iter()
+            .map(|b| match b["type"].as_str() {
+                Some("text") => b["text"].as_str().unwrap_or_default().to_string(),
+                Some(other) => format!("[{other}]"),
+                None => String::new(),
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    };
+    t.chars().take(4000).collect()
 }
 
 /// One JSON line of a harness's event stream → zero or more events.
@@ -300,8 +349,16 @@ pub fn parse(kind: Kind, v: &Value) -> Vec<Ev> {
                     for b in v["message"]["content"].as_array().into_iter().flatten() {
                         match b["type"].as_str() {
                             Some("text") if !s(&b["text"]).is_empty() => out.push(Ev::Text(s(&b["text"]))),
-                            Some("tool_use") => out.push(Ev::Tool { name: s(&b["name"]), input: b["input"].clone(), output: String::new() }),
+                            Some("tool_use") => out.push(Ev::Tool { id: s(&b["id"]), name: s(&b["name"]), input: b["input"].clone(), output: String::new(), at: iso_ms(&v["timestamp"]) }),
                             _ => {}
+                        }
+                    }
+                }
+                // a tool's result comes back as a user message (is_error: it failed — exit 144 …)
+                Some("user") => {
+                    for b in v["message"]["content"].as_array().into_iter().flatten() {
+                        if b["type"] == "tool_result" {
+                            out.push(Ev::ToolResult { id: s(&b["tool_use_id"]), output: tool_result_text(&b["content"]), error: b["is_error"] == true, at: iso_ms(&v["timestamp"]) });
                         }
                     }
                 }
@@ -323,6 +380,8 @@ pub fn parse(kind: Kind, v: &Value) -> Vec<Ev> {
             match v["type"].as_str() {
                 Some("text") if !s(&p["text"]).is_empty() => out.push(Ev::Text(s(&p["text"]))),
                 Some("tool_use") | Some("tool") => out.push(Ev::Tool {
+                    id: String::new(),
+                    at: None,
                     name: s(&p["tool"]),
                     input: p["state"]["input"].clone(),
                     output: s(&p["state"]["output"]).chars().take(4000).collect(),
@@ -338,11 +397,13 @@ pub fn parse(kind: Kind, v: &Value) -> Vec<Ev> {
                 match it["type"].as_str() {
                     Some("agent_message") => out.push(Ev::Text(s(&it["text"]))),
                     Some("command_execution") => out.push(Ev::Tool {
+                        id: String::new(),
+                        at: None,
                         name: "bash".into(),
                         input: json!({ "command": it["command"] }),
                         output: s(&it["aggregated_output"]).chars().take(4000).collect(),
                     }),
-                    Some(t) if t.ends_with("_change") || t == "file_change" => out.push(Ev::Tool { name: "edit".into(), input: it["changes"].clone(), output: String::new() }),
+                    Some(t) if t.ends_with("_change") || t == "file_change" => out.push(Ev::Tool { id: String::new(), at: None, name: "edit".into(), input: it["changes"].clone(), output: String::new() }),
                     _ => {}
                 }
             }
@@ -365,6 +426,8 @@ pub fn parse(kind: Kind, v: &Value) -> Vec<Ev> {
                         let error = ti["error"]["message"].as_str().or(ti["error"].as_str()).filter(|e| !e.is_empty());
                         let output = error.map_or_else(|| s(&ti["output"]), |e| format!("error: {e}"));
                         out.push(Ev::Tool {
+                            id: String::new(),
+                            at: None,
                             name: ti["name"].as_str().or(st["tool_name"].as_str()).unwrap_or("tool").into(),
                             input: ti["parameters"].clone(),
                             output: output.chars().take(4000).collect(),
@@ -1296,7 +1359,7 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"CONTINUED
         let evs = agy(include_str!("../fixtures/antigravity/tools.stream.jsonl"));
         let tools: Vec<&Ev> = evs.iter().filter(|e| matches!(e, Ev::Tool { .. })).collect();
         assert_eq!(tools.len(), 2, "{evs:?}");
-        assert!(matches!(tools[0], Ev::Tool { name, input, output } if name == "run_command" && input["CommandLine"] == "ls" && output.contains("a.txt  b.txt")), "{:?}", tools[0]);
+        assert!(matches!(tools[0], Ev::Tool { name, input, output, .. } if name == "run_command" && input["CommandLine"] == "ls" && output.contains("a.txt  b.txt")), "{:?}", tools[0]);
         assert!(matches!(tools[1], Ev::Tool { name, input, .. } if name == "read_file" && input["Path"].as_str().unwrap().ends_with("tooldir/a.txt")));
         let text: String = evs.iter().filter_map(|e| if let Ev::Delta(t) = e { Some(t.as_str()) } else { None }).collect();
         assert!(text.starts_with("File count: 2") && text.contains("`hello`"), "{text:?}");
