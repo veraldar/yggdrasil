@@ -434,7 +434,8 @@ def main():
         r = req(hp, "POST", f"/session/{main_id}/message", {"parts": [{"type": "text", "text": tool(
             [["session_start", {"title": "on mac", "agent": "build", "brief": "Reply with exactly: MAC-DONE", "root": ids["mac"]}]])}]}, timeout=90)
         out = [p for p in r["parts"] if p["type"] == "tool"][0]["state"]["output"]
-        check("MAIN's session_start ran on root mac", out.startswith("STARTED") and ids["mac"] in out, out)
+        # the brain names a root by its trunk name in what it tells the model (eb0ae0ad), not by its id
+        check("MAIN's session_start ran on root mac", out.startswith("STARTED") and f"on root {name_of[ids['mac']]} " in out, out)
         tree = lambda port: {x["title"]: x for x in req(port, "GET", "/tree")}
         done = wait(lambda: (tree(hp).get("on mac", {}).get("card") or {}).get("status") == "done", 45)
         card = tree(hp).get("on mac", {}).get("card") or {}
@@ -445,6 +446,8 @@ def main():
         mac_main = req(mp, "POST", "/session", {"title": "[MAIN]"})["id"]
         r = req(mp, "POST", f"/session/{mac_main}/message", {"parts": [{"type": "text", "text": tool(
             [["session_start", {"title": "on lab", "agent": "build", "brief": "Reply with exactly: LAB-DONE", "root": ids["lab"]}]])}]}, timeout=90)
+        out2 = [p for p in r["parts"] if p["type"] == "tool"][0]["state"]["output"]
+        check("MAIN on mac's session_start ran on root lab", out2.startswith("STARTED") and f"on root {name_of[ids['lab']]} " in out2, out2)
         done = wait(lambda: (tree(mp).get("on lab", {}).get("card") or {}).get("status") == "done", 45)
         card = tree(mp).get("on lab", {}).get("card") or {}
         check("MAIN on mac ran a session on lab; lab's report came back to mac", done and "LAB-DONE" in (card.get("headline") or ""), card)
