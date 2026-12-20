@@ -96,7 +96,7 @@ impl Timers {
             claim_ticket_ms: 60_000,
             access_ms: 20_000,
             rotate_grace_ms: 3_000,
-            lost_response_ms: 6_000,
+            lost_response_ms: 10_000,
             fresh_ms: 10_000,
             mfa_ticket_ms: 60_000,
             pw_lock_base_ms: 1_000,
