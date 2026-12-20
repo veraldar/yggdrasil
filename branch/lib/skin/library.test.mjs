@@ -43,7 +43,7 @@ after(() => {
   srv.close();
 });
 
-const P = await import('./pack.ts');
+const P = { ...(await import('./pack.ts')), ...(await import('./pack-hash.ts')) };
 const L = await import('./library.ts');
 
 const manifest = (kind, extra = {}) => ({

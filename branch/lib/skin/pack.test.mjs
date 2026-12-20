@@ -12,7 +12,7 @@ registerHooks({
   },
 });
 
-const P = await import('./pack.ts');
+const P = { ...(await import('./pack.ts')), ...(await import('./pack-hash.ts')) };
 const C = await import('./choice.ts');
 const R = await import('./run-lines.ts');
 
@@ -141,4 +141,30 @@ test('run-event lines: tree|, file|in|, file|out|; anything else is ignored', ()
   assert.deepEqual([R.runSignals().filesOut, R.runSignals().filesIn], [2, 1]);
   R.resetRunSignals();
   assert.equal(R.runSignals().subs, 0);
+});
+
+test('the brain\'s run.line event on /event → { sid, line }; anything that could break the stream is refused', () => {
+  const ev = (o) => `event: message\ndata: ${JSON.stringify(o)}`;
+  const ok = ev({ type: 'run.line', properties: { sid: 'ses_abc123', line: 'tree|{"subs":1,"needs":0}' } });
+  assert.deepEqual(R.runLineOfEvent(ok), { sid: 'ses_abc123', line: 'tree|{"subs":1,"needs":0}' });
+  assert.deepEqual(R.runLineOfEvent(`data: ${JSON.stringify({ type: 'run.line', properties: { sid: 'ses_x', line: 'error|nope' } })}`), { sid: 'ses_x', line: 'error|nope' });
+  for (const bad of [
+    ev({ type: 'session.idle', properties: { sessionID: 'ses_abc' } }),
+    ev({ type: 'run.line', properties: { sid: 'not-a-session', line: 'x' } }),
+    ev({ type: 'run.line', properties: { sid: 'ses_a', line: 'two\nlines' } }),
+    ev({ type: 'run.line', properties: { sid: 'ses_a', line: 'x'.repeat(601) } }),
+    ev({ type: 'run.line', properties: { sid: 'ses_a' } }),
+    'data: {"type":"run.line", broken',
+    '',
+  ])
+    assert.equal(R.runLineOfEvent(bad), null, bad.slice(0, 60));
+});
+
+test('a root\'s counts (GET /root): MAIN, sub-sessions working, cards asking', () => {
+  assert.deepEqual(C.readCounts({ main: 'ses_m', subs: 2, needs: 1 }), { main: 'ses_m', subs: 2, needs: 1 });
+  assert.deepEqual(C.readCounts({ main: null, subs: -1, needs: 'x' }), { main: null, subs: 0, needs: 0 });
+  assert.equal(C.readCounts(null), null);
+  const tree = { home: { name: 'h', counts: { main: 'ses_m', subs: 3, needs: 0 } }, roots: [{ id: 'lab', counts: { subs: 9 } }] };
+  assert.equal(C.skinInTree(tree, null).counts.subs, 3);
+  assert.equal(C.skinInTree(tree, 'lab').counts, null, 'only home\'s MAIN has a presence');
 });

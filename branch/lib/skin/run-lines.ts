@@ -28,6 +28,32 @@ export function parseRunLine(data: string): RunLine | null {
   return m ? { kind: 'file', dir: m[1] as 'in' | 'out', name: m[2] } : null;
 }
 
+/** one SSE block of the brain's /event bus → the `run.line` it carries `{ sid, line }`, or null. The brain says
+ *  `{"type":"run.line","properties":{"sid":"ses_…","line":"tree|{…}"}}` (key `sid`, never `sessionID`: the
+ *  watchdog reads any `sessionID` as proof that run is alive). One line only: no newline can ride along. */
+export function runLineOfEvent(block: string): { sid: string; line: string } | null {
+  if (typeof block !== 'string' || !block.includes('"run.line"')) return null;
+  const data = block
+    .split('\n')
+    .filter((l) => l.startsWith('data:'))
+    .map((l) => l.slice(5).trimStart())
+    .join('');
+  try {
+    const j = JSON.parse(data) as {
+      type?: unknown;
+      properties?: { sid?: unknown; line?: unknown };
+    };
+    const sid = j?.properties?.sid;
+    const line = j?.properties?.line;
+    if (j?.type !== 'run.line' || typeof sid !== 'string' || typeof line !== 'string') return null;
+    if (!/^ses_[A-Za-z0-9]{1,64}$/.test(sid) || !line || line.length > 600 || /[\r\n]/.test(line))
+      return null;
+    return { sid, line };
+  } catch {
+    return null;
+  }
+}
+
 export type RunSignals = {
   /** true once any `tree|` line has arrived: the brain sends them, the tree poll can stop */
   treeLive: boolean;

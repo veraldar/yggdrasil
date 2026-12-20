@@ -1,8 +1,7 @@
-/** ygg-skin/1 pack rules the host needs (spec §2, §2.2, §6): which files make a pack, the pack hash, the
- *  manifest's shape, and the two small files a skin may bring (a theme and its words). Pure and
- *  dependency-light (node:crypto only), so the loader route and `node --test` share it.
- *  The host's hash and `kit/pack-hash` (ygg-skin repo) agree on kit/fixtures/hash-vectors.json. */
-import { createHash } from 'node:crypto';
+/** ygg-skin/1 pack rules the host needs (spec §2, §6): which files make a pack, the manifest's shape, and the
+ *  two small files a skin may bring (a theme and its words). Pure, no imports: the loader (server), the page
+ *  (client) and `node --test` share it. The pack HASH (spec §2.2) needs node:crypto and lives in
+ *  lib/skin/pack-hash.ts, server only. */
 
 export type Kind = 'drawn' | 'live';
 export type Manifest = {
@@ -19,7 +18,6 @@ export type Manifest = {
   channels?: string[];
 };
 
-export const sha256hex = (b: Uint8Array | string) => createHash('sha256').update(b).digest('hex');
 export const isSha = (s: unknown): s is string => typeof s === 'string' && /^[0-9a-f]{64}$/.test(s);
 
 /** a path inside a pack: relative, `/` separators, no `.`/`..`/empty parts */
@@ -48,15 +46,6 @@ export function packPaths(m: Pick<Manifest, 'slots' | 'themes' | 'words' | 'prev
   add(m.words);
   add(m.preview);
   return [...set].sort((a, b) => Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8')));
-}
-
-/** pack hash (spec §2.2) of in-memory files `[path, bytes]` */
-export function packHash(entries: [string, Uint8Array][]): string {
-  const text = [...entries]
-    .sort((a, b) => Buffer.compare(Buffer.from(a[0], 'utf8'), Buffer.from(b[0], 'utf8')))
-    .map(([p, b]) => `${p}\t${sha256hex(b)}\n`)
-    .join('');
-  return sha256hex(text);
 }
 
 const ID = /^[a-z][a-z0-9-]{0,30}$/;

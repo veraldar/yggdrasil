@@ -55,7 +55,13 @@ import { addDeviceRoot, allowlistedRoots, listDevices } from '@/lib/devices';
 import { OC } from '@/lib/oc';
 import { clientKey } from '@/lib/region';
 import { resolveRoot } from '@/lib/root-names';
-import { type RootCaps, type SkinChoice, readRootCaps, readSkinChoice } from '@/lib/skin/choice';
+import {
+  type RootCaps,
+  type SkinChoice,
+  readCounts,
+  readRootCaps,
+  readSkinChoice,
+} from '@/lib/skin/choice';
 
 const run = promisify(execFile);
 
@@ -997,6 +1003,8 @@ export type HomeRoot = {
   skin?: SkinChoice | null;
   skin_rev?: number;
   caps?: RootCaps | null;
+  /** GET /root `counts`: MAIN's id and the sub-sessions working / cards asking now (a skin's first read) */
+  counts?: { main: string | null; subs: number; needs: number } | null;
   /** its own [MAIN] id (null: none yet) */
   main: string | null;
 };
@@ -1111,6 +1119,7 @@ export async function brainTree(): Promise<{ home: HomeRoot | null; roots: Brain
         skin: readSkinChoice(d.skin),
         skin_rev: num0(d.skin_rev) ?? 0,
         caps: readRootCaps(d.caps),
+        counts: readCounts(d.counts),
         main: strN(d.main),
       },
       roots: (Array.isArray(d.roots) ? d.roots : [])

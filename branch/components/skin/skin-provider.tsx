@@ -12,7 +12,13 @@
  *  can turn the skin off (`?skin=off`, lib/skin/flag.ts). A pack that fails to load wears nothing. */
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { diagEvent } from '@/lib/diag';
-import { type RootCaps, type SkinChoice, type TreeLike, skinInTree } from '@/lib/skin/choice';
+import {
+  type RootCaps,
+  type RootCounts,
+  type SkinChoice,
+  type TreeLike,
+  skinInTree,
+} from '@/lib/skin/choice';
 import { currentSkinOff } from '@/lib/skin/flag';
 import {
   type Manifest,
@@ -30,6 +36,8 @@ export type Worn = {
   manifest: Manifest;
   look: string;
   caps: RootCaps | null;
+  /** home's `counts` at the last read of the tree: where the sub-session count starts, before the brain's lines */
+  counts: RootCounts | null;
   /** the root the skin belongs to (null: home) */
   rootId: string | null;
 };
@@ -130,6 +138,7 @@ export function SkinProvider({ children }: { children: React.ReactNode }) {
   );
   const choice: SkinChoice | null = here?.choice ?? null;
   const caps = here?.caps ?? null;
+  const counts = here?.counts ?? null;
   const [manifest, setManifest] = useState<{ sha: string; m: Manifest } | null>(null);
   useEffect(() => {
     if (!choice) {
@@ -155,9 +164,17 @@ export function SkinProvider({ children }: { children: React.ReactNode }) {
   const worn: Worn | null = useMemo(
     () =>
       choice && m
-        ? { sha: choice.sha256, id: choice.id, manifest: m, look, caps, rootId: scope ?? null }
+        ? {
+            sha: choice.sha256,
+            id: choice.id,
+            manifest: m,
+            look,
+            caps,
+            counts,
+            rootId: scope ?? null,
+          }
         : null,
-    [choice, m, look, caps, scope]
+    [choice, m, look, caps, counts, scope]
   );
 
   // the look's theme, the skin's words and the look's voice — all gone again when the skin is

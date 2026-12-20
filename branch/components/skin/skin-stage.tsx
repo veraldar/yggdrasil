@@ -155,14 +155,23 @@ export function useSkinSnapshot(page: PageSignals, worn: Worn): Snapshot {
   const home = worn.rootId == null;
   const run = useSyncExternalStore(subscribeRunSignals, runSignals, runSignals);
   const caps = capsOf(worn.caps, home);
-  // the brain's lines take over once one has arrived; until then (or on an old brain) the home polls
-  const pollTree = home && !run.treeLive;
+  // a brain with caps says its lines (run.line on its bus → the page's run-events): the page starts from GET /root's
+  // `counts` and follows them. An older brain (no caps): the home polls its tree and artifacts, as in phase 0.
+  const brainSays = !!worn.caps?.delegating;
+  const pollTree = home && !brainSays && !run.treeLive;
   const pollArts = home && !worn.caps?.fileOut;
-  const tree = useTreeCounts(pollTree);
+  const tree = useTreeCounts(pollTree || (home && !brainSays));
   const arts = useArtifactCount(pollArts);
   const mood = useMood();
-  const subs = run.treeLive ? run.subs : caps.delegating ? tree.subs : 0;
-  const needs = run.treeLive ? run.needs : tree.needs;
+  const start = brainSays ? worn.counts : null;
+  const subs = run.treeLive
+    ? run.subs
+    : brainSays
+      ? (start?.subs ?? 0)
+      : caps.delegating
+        ? tree.subs
+        : 0;
+  const needs = run.treeLive ? run.needs : brainSays ? (start?.needs ?? 0) : tree.needs;
   const sig: Signals = {
     ...page,
     filesIn: page.filesIn + run.filesIn,

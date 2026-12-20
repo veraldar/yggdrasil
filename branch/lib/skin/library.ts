@@ -11,15 +11,8 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { SEALED_PERMISSIONS, sealedCsp } from '@/lib/live-artifact';
 import { ocRaw } from '@/lib/oc';
-import {
-  type Manifest,
-  isSha,
-  packHash,
-  packPaths,
-  parseManifest,
-  safePath,
-  sha256hex,
-} from './pack';
+import { type Manifest, isSha, packPaths, parseManifest, safePath } from './pack';
+import { packHash, sha256hex } from './pack-hash';
 
 export const DRAWN_CSP =
   "sandbox allow-same-origin; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; frame-src 'none'; form-action 'none'; base-uri 'none'";

@@ -38,16 +38,37 @@ export function readRootCaps(v: unknown): RootCaps | null {
 /** the one root this page is about, from the roots tree (`/api/roots`): home when `rootId` is null or
  *  home's own name */
 export type TreeLike = {
-  home?: { name?: string | null; skin?: unknown; skin_rev?: number; caps?: unknown } | null;
+  home?: {
+    name?: string | null;
+    skin?: unknown;
+    skin_rev?: number;
+    caps?: unknown;
+    counts?: unknown;
+  } | null;
   roots?: Array<{ id?: string; name?: string; skin?: unknown; skin_rev?: number; caps?: unknown }>;
 };
 export function skinInTree(
   tree: TreeLike | null | undefined,
   rootId: string | null
-): { choice: SkinChoice | null; caps: RootCaps | null; rev: number } {
+): { choice: SkinChoice | null; caps: RootCaps | null; rev: number; counts: RootCounts | null } {
   const home = tree?.home ?? null;
   const r =
     !rootId || rootId === home?.name ? home : tree?.roots?.find((x) => (x.id || x.name) === rootId);
-  if (!r) return { choice: null, caps: null, rev: 0 };
-  return { choice: readSkinChoice(r.skin), caps: readRootCaps(r.caps), rev: r.skin_rev ?? 0 };
+  if (!r) return { choice: null, caps: null, rev: 0, counts: null };
+  return {
+    choice: readSkinChoice(r.skin),
+    caps: readRootCaps(r.caps),
+    rev: r.skin_rev ?? 0,
+    counts: r === home ? readCounts((r as { counts?: unknown }).counts) : null,
+  };
+}
+
+/** GET /root `counts`: `{ main, subs, needs }` — what a page that opens now reads, then it follows the lines */
+export type RootCounts = { main: string | null; subs: number; needs: number };
+export function readCounts(v: unknown): RootCounts | null {
+  const o = (v && typeof v === 'object' ? v : null) as Record<string, unknown> | null;
+  if (!o) return null;
+  const n = (x: unknown) =>
+    typeof x === 'number' && Number.isFinite(x) && x >= 0 ? Math.min(99, Math.floor(x)) : 0;
+  return { main: typeof o.main === 'string' ? o.main : null, subs: n(o.subs), needs: n(o.needs) };
 }
