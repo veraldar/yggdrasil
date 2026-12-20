@@ -88,7 +88,7 @@ const REPLY =
 
   // 0. open MAIN with the skin on
   const tOpen = Date.now();
-  await page.goto(`${APP}/session/main?skin=${skin}`, { waitUntil: 'domcontentloaded' });
+  await page.goto(`${APP}/session/main?skin=${skin}${process.env.SKINWAIT ? `&skinwait=${process.env.SKINWAIT}` : ''}`, { waitUntil: 'domcontentloaded' });
   let ready = null;
   let mounted = null;
   try {
@@ -174,16 +174,25 @@ const REPLY =
   await page.getByTestId('listen-chip').click();
   await expectPose('speaking', 'speaking', 20000);
   const moods = [];
-  for (let k = 0; k < 24; k++) {
+  for (let k = 0; k < 40; k++) {
     await page.waitForTimeout(500);
     const m = await page.evaluate(() => ({
+      recede: !!document.querySelector('main[data-skin-recede]'),
+      list: getComputedStyle(document.querySelector('.oz-transcript')).opacity,
       emo: document.documentElement.style.getPropertyValue('--emo'),
       v: document.querySelector('[data-testid="skin-stage"] iframe')?.contentDocument?.documentElement.style.getPropertyValue('--v') ?? 'live',
       pose: document.querySelector('[data-testid="skin-stage"]')?.getAttribute('data-pose'),
     }));
     moods.push(m);
   }
-  console.log('speaking samples:', moods.map((m) => `${m.pose}/${m.emo || '-'}/${m.v}`).join(' '));
+  console.log('speaking samples:', moods.map((m) => `${m.pose}/${m.emo || '-'}/${m.v}/${m.recede ? 'R' : 'ui'}${m.list}`).join(' '));
+  // the reply over: the UI is back (owner 12-20 20:04)
+  const back = await page
+    .waitForFunction(() => !document.querySelector('main[data-skin-recede]') && getComputedStyle(document.querySelector('.oz-transcript')).opacity === '1', null, { timeout: 30000 })
+    .then(() => true, () => false);
+  const receded = moods.some((m) => m.recede && m.list === '0');
+  console.log(`recede: ${receded ? 'seen' : 'NOT seen'} while speaking · UI ${back ? 'back' : 'NOT back'} after the reply`);
+  rows.push({ step: 'ui back', want: 'list back after the reply', seen: back ? 'back' : 'hidden', ok: back, receded });
   await j(`${BRAIN}/session/${sub.id}`, { method: 'DELETE' }).catch(() => {});
   await label('end');
   await page.waitForTimeout(1500);

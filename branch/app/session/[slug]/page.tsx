@@ -68,7 +68,7 @@ import { clearAsked, ensureNotifyPermission, markAsked, notifyReply } from '@/li
 import { PENDING_TTL_MS } from '@/lib/pending-ttl';
 import { openRunEvents } from '@/lib/run-events-client';
 import { SkinPresence } from '@/components/skin/skin-stage';
-import { currentSkin, type SkinId } from '@/lib/skin/flag';
+import { currentSkin, SKINS, type SkinId } from '@/lib/skin/flag';
 import { setMicLevel } from '@/lib/skin/levels';
 import { markRead } from '@/lib/read';
 import { lastHeard, markHeard } from '@/lib/heard';
@@ -412,6 +412,9 @@ export default function SessionView({
   // skins phase 0: the worn skin, read once on the client (null = off: nothing below mounts)
   const [skin, setSkin] = useState<SkinId | null>(null);
   useEffect(() => setSkin(currentSkin()), []);
+  // owner 12-20 20:04: a main-slot skin (Vanta) speaks FULL SCREEN — the UI steps back while the reply
+  // plays; any tap brings it back (until the next reply). Caption + controls (the deck) stay.
+  const [uiBack, setUiBack] = useState(false);
   useEffect(() => {
     if (!onMain) return;
     let live = true;
@@ -435,6 +438,10 @@ export default function SessionView({
   }, [onMain]);
   // tts deck store (speak-last-reply dock) + seek-bar drag state
   const speech = useSyncExternalStore(subscribeSpeech, getSpeech, getSpeechServer);
+  // the full-screen speaking skin: the next reply steps the UI back again
+  useEffect(() => {
+    if (speech.phase !== 'playing') setUiBack(false);
+  }, [speech.phase]);
   // the line under the dock after a voice switch (lib/root-switch.ts) — it outlives the jump
   const switchNote = useSyncExternalStore(subscribeSwitchNote, getSwitchNote, getSwitchNoteServer);
   const [seekFrac, setSeekFrac] = useState<number | null>(null);
@@ -4220,8 +4227,15 @@ export default function SessionView({
   // the not-yet-synthesized tail of the reply, striped on the seek track
   const readyPos = Math.min(100, (speech.receivedSec / Math.max(speech.totalEstSec, 0.5)) * 100);
 
+  const recede =
+    !!skin && onMain && SKINS[skin].slot === 'main' && speech.phase === 'playing' && !uiBack;
+
   return (
-    <main className="relative mx-auto flex h-dvh max-w-md flex-col overflow-hidden px-3">
+    <main
+      className="relative mx-auto flex h-dvh max-w-md flex-col overflow-hidden px-3"
+      data-skin-recede={recede ? '1' : undefined}
+      onPointerDownCapture={recede ? () => setUiBack(true) : undefined}
+    >
       {/* header — the slug is the way into session settings (name / model /
           think / agent); the working dot is green and breathes */}
       <header className="oz-head">
@@ -4448,6 +4462,7 @@ export default function SessionView({
       {skin && onMain && (
         <SkinPresence
           skin={skin}
+          recede={recede}
           page={{
             busy: busy || brainBusy,
             error: !!errorDetail || error.startsWith('no reply'),
@@ -4474,7 +4489,7 @@ export default function SessionView({
           if (stickRef.current && newBelow) setNewBelow(false);
           if (el.scrollTop <= 2) void loadOlder();
         }}
-        className="min-h-0 flex-1 space-y-3.5 overflow-x-hidden overflow-y-auto overscroll-contain pt-3.5 pb-2"
+        className="oz-transcript min-h-0 flex-1 space-y-3.5 overflow-x-hidden overflow-y-auto overscroll-contain pt-3.5 pb-2"
       >
         {loadingOlder && (
           <div className="pt-1 text-center text-[10px] text-[var(--oz-dim)]">loading older…</div>
@@ -4984,7 +4999,7 @@ export default function SessionView({
             </div>
           )}
           <div
-            className="oz-dock -mx-3 px-3"
+            className="oz-dock oz-compose -mx-3 px-3"
             onDragOver={(e) => {
               if (Array.from(e.dataTransfer?.types || []).includes('Files')) e.preventDefault();
             }}

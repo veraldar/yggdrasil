@@ -33,6 +33,13 @@ import { mouthLevel } from '@/lib/speech';
  *  15 s (a live stage is ~13 MB on the first visit, then cached by its ETag) */
 const READY_MS = 3000;
 const FETCH_MS = 15000;
+/** test rigs only: `?skinwait=<ms>` stretches both deadlines on an overloaded host (software GL at load 50+);
+ *  a phone never carries it. Capped at 120 s. */
+function waitScale(ms: number): number {
+  if (typeof window === 'undefined') return ms;
+  const w = Number(new URLSearchParams(window.location.search).get('skinwait'));
+  return Number.isFinite(w) && w > ms ? Math.min(w, 120000) : ms;
+}
 export const STAGE_H = 172;
 
 type TreeLite = {
@@ -157,7 +164,15 @@ export function useSkinSnapshot(page: PageSignals): Snapshot {
   return snap;
 }
 
-export function SkinStage({ skin, snap }: { skin: SkinId; snap: Snapshot }) {
+export function SkinStage({
+  skin,
+  snap,
+  recede = false,
+}: {
+  skin: SkinId;
+  snap: Snapshot;
+  recede?: boolean;
+}) {
   const kind = SKINS[skin].kind;
   const frame = useRef<HTMLIFrameElement>(null);
   const [st, setSt] = useState<'loading' | 'ready' | 'failed'>('loading');
@@ -187,7 +202,7 @@ export function SkinStage({ skin, snap }: { skin: SkinId; snap: Snapshot }) {
   };
   useEffect(() => {
     t0.current = performance.now();
-    arm(FETCH_MS, `not loaded in ${FETCH_MS} ms`);
+    arm(waitScale(FETCH_MS), `not loaded in ${waitScale(FETCH_MS)} ms`);
     const onMsg = (e: MessageEvent) => {
       if (kind !== 'live' || e.source !== frame.current?.contentWindow) return;
       const d = e.data;
@@ -205,7 +220,7 @@ export function SkinStage({ skin, snap }: { skin: SkinId; snap: Snapshot }) {
     if (!f) return;
     diagEvent('skin', `${skin} stage loaded in ${Math.round(performance.now() - t0.current)} ms`);
     if (kind === 'live') {
-      arm(READY_MS, `not ready ${READY_MS} ms after load`);
+      arm(waitScale(READY_MS), `not ready ${waitScale(READY_MS)} ms after load`);
       f.contentWindow?.postMessage({ ygg: 'skin/1', kind: 'hello' }, '*');
       return;
     }
@@ -319,9 +334,11 @@ export function SkinStage({ skin, snap }: { skin: SkinId; snap: Snapshot }) {
             inset: 0,
             pointerEvents: 'none',
             transition: 'background .3s',
-            background: keyboard
-              ? 'linear-gradient(to bottom, rgba(6,6,14,.55), rgba(6,6,14,.82) 40%, rgba(6,6,14,.92))'
-              : 'linear-gradient(to bottom, rgba(6,6,14,.55) 0, rgba(6,6,14,.3) 12%, rgba(6,6,14,.42) 40%, rgba(6,6,14,.7) 70%, rgba(6,6,14,.9) 100%)',
+            background: recede
+              ? 'linear-gradient(to bottom, rgba(6,6,14,0) 0, rgba(6,6,14,0) 62%, rgba(6,6,14,.55) 84%, rgba(6,6,14,.8) 100%)'
+              : keyboard
+                ? 'linear-gradient(to bottom, rgba(6,6,14,.55), rgba(6,6,14,.82) 40%, rgba(6,6,14,.92))'
+                : 'linear-gradient(to bottom, rgba(6,6,14,.55) 0, rgba(6,6,14,.3) 12%, rgba(6,6,14,.42) 40%, rgba(6,6,14,.7) 70%, rgba(6,6,14,.9) 100%)',
           }}
         />
       </div>
@@ -367,7 +384,16 @@ function useKeyboardUp(): boolean {
 }
 
 /** the slot itself: snapshot + stage (mounted only with the flag on) */
-export function SkinPresence({ skin, page }: { skin: SkinId; page: PageSignals }) {
+export function SkinPresence({
+  skin,
+  page,
+  recede = false,
+}: {
+  skin: SkinId;
+  page: PageSignals;
+  /** main slot: the page's UI has stepped back (she speaks full screen) → no scrim over her face */
+  recede?: boolean;
+}) {
   const snap = useSkinSnapshot(page);
-  return <SkinStage skin={skin} snap={snap} />;
+  return <SkinStage skin={skin} snap={snap} recede={recede} />;
 }

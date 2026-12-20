@@ -893,3 +893,13 @@
   --oz-success: #1d7a45; --oz-active: #8a5a12; --oz-danger: #b3333f; --oz-info: #2f5f9e;
   background: #ffffff; color: #16181a;
 }
+
+/* skins phase 0 · owner 12-20 20:04: a main-slot skin speaks full screen — header, list and composer step back;
+   the deck (caption + stop/pause/speed) and a hands-free dock stay. Any tap brings them back. */
+main > .oz-head, main > .oz-transcript, main > .oz-compose { transition: opacity .25s ease, transform .25s ease; }
+main[data-skin-recede] > .oz-head { opacity: 0; transform: translateY(-10px); pointer-events: none; }
+main[data-skin-recede] > .oz-transcript { opacity: 0; transform: translateY(14px); pointer-events: none; }
+main[data-skin-recede] > .oz-compose { opacity: 0; transform: translateY(14px); pointer-events: none; }
+@media (prefers-reduced-motion: reduce) {
+  main > .oz-head, main > .oz-transcript, main > .oz-compose { transition: none; }
+}
