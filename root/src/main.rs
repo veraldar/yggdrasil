@@ -3468,6 +3468,37 @@ pub(crate) async fn get_agent(State(st): State<AppState>, Path(name): Path<Strin
     }
 }
 
+/// The coordinator's model, set on its role, is the model of MAIN: a MAIN stamped with another
+/// root model kept running it (the session's own pin wins over its role), so thor-2's MAIN went
+/// on calling z.ai glm-5.3-flash — "no balance" — long after the role said oMLX qwen4 (12-20).
+/// Only this root's own MAIN on the root engine; another root's proxy and a harness stay theirs.
+fn main_follows_coordinator_model(st: &AppState, model: &str) {
+    if !root_serves(st, model) {
+        return;
+    }
+    let ids: Vec<String> = st
+        .sessions
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, s)| {
+            is_main_title(s.info["title"].as_str().unwrap_or_default())
+                && !s.info["remote"].is_object()
+                && s.info["engine"].as_str().is_none_or(|e| e == "root")
+                && s.info["model"]["id"].as_str() != Some(model)
+        })
+        .map(|(id, _)| id.clone())
+        .collect();
+    for id in ids {
+        if let Some(info) = with_session(st, &id, |s| {
+            s.info["model"]["id"] = json!(model);
+            s.info.clone()
+        }) {
+            publish(st, "session.updated", json!({ "info": info }));
+        }
+    }
+}
+
 /// `PUT /agent/:name` — create or edit (partial body); answers the new detail.
 pub(crate) async fn put_agent(State(st): State<AppState>, Path(name): Path<String>, Json(body): Json<Value>) -> Response {
     if let Some(m) = body["model"].as_str().filter(|m| !m.is_empty()) {
@@ -3507,6 +3538,11 @@ pub(crate) async fn put_agent(State(st): State<AppState>, Path(name): Path<Strin
     match res {
         Ok(()) => {
             let name = profiles::Profiles::resolve(&name).to_string();
+            if name == "coordinator" {
+                if let Some(m) = body["model"].as_str().filter(|m| !m.is_empty()) {
+                    main_follows_coordinator_model(&st, m);
+                }
+            }
             publish(&st, "agent.updated", json!({ "name": name }));
             get_agent(State(st), Path(name)).await
         }
@@ -13321,6 +13357,38 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         assert_eq!((d["fallback"].clone(), d["fallback_effective"].clone()), (json!([]), json!(["antigravity/gemini-4-neon-high"])), "automatic: Claude out -> agy neon (owner policy: never the root)");
         let all = list_agents(State(st.clone())).await.0;
         assert!(all.as_array().unwrap().iter().any(|a| a["name"] == "build" && a["fallback"] == json!(["antigravity/gemini-4-neon-medium"])));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&sdir);
+    }
+
+    /// 12-20 thor-2: the coordinator role said oMLX qwen4, MAIN stayed stamped glm-5.3-flash (the
+    /// session's pin wins over its role) and every turn went to z.ai: "no balance". Setting the
+    /// coordinator's model moves this root's MAIN; another session, another root's proxy and a
+    /// model this root does not serve stay as they were.
+    #[tokio::test]
+    async fn the_coordinators_model_is_mains() {
+        let (dir, ps) = agents("main-model", r#"{"agent":{}}"#);
+        let (st, sdir) = fb_app("http://127.0.0.1:1".into(), ps, vec!["glm-5.3-flash".into(), "glm-5.3".into()]);
+        let main = new_session(&st, "[MAIN]", None, None, None, None)["id"].as_str().unwrap().to_string();
+        let other = new_session(&st, "side work", None, None, None, None)["id"].as_str().unwrap().to_string();
+        let proxy = roots::ensure_main_proxy(&st, "omarchy-lab", Some("ses_lab_main")).unwrap();
+        let model_of = |id: &str| st.sessions.lock().unwrap()[id].info["model"]["id"].clone();
+        with_session(&st, &main, |s| s.info["model"] = json!({ "id": "glm-5.3-flash", "providerID": "yggdrasil" }));
+        with_session(&st, &other, |s| s.info["model"] = json!({ "id": "glm-5.3-flash", "providerID": "yggdrasil" }));
+        let proxy_before = st.sessions.lock().unwrap()[&proxy].info["model"].clone();
+        // a model this root does not serve moves nothing
+        let _ = put_agent(State(st.clone()), Path("coordinator".into()), Json(json!({ "model": "qwen-nowhere" }))).await;
+        assert_eq!(model_of(&main), json!("glm-5.3-flash"));
+        // one it serves: MAIN follows, the others stay
+        let r = put_agent(State(st.clone()), Path("coordinator".into()), Json(json!({ "model": "glm-5.3" }))).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(model_of(&main), json!("glm-5.3"), "MAIN takes the coordinator's model");
+        assert_eq!(model_of(&other), json!("glm-5.3-flash"), "another session keeps its own");
+        assert_eq!(st.sessions.lock().unwrap()[&proxy].info["model"], proxy_before, "another root's proxy is not this root's to stamp");
+        // a role edit that names no model leaves MAIN alone
+        with_session(&st, &main, |s| s.info["model"]["id"] = json!("glm-5.3-flash"));
+        let _ = put_agent(State(st.clone()), Path("coordinator".into()), Json(json!({ "description": "the door" }))).await;
+        assert_eq!(model_of(&main), json!("glm-5.3-flash"));
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&sdir);
     }
