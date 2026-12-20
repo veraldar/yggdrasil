@@ -1,7 +1,7 @@
 //! Devices and their credentials (spec §5.4, §6; lifted from `branch/lib/devices.ts`): the
 //! PASETO access token (15 min, region-bound), the `bfnr-` refresh token (30 d, sha256 at rest,
 //! rotated on every use, 30 s grace for two tabs racing, a replay past the grace = theft → the
-//! device is revoked), step-up freshness (`last_2fa_at`, 600 s), sign-out.
+//! device is revoked, unless the reply that carried the successor was only lost — see `lost_reply`), step-up freshness (`last_2fa_at`, 600 s), sign-out.
 
 use std::net::IpAddr;
 
@@ -197,9 +197,32 @@ impl RefreshErr {
     }
 }
 
+/// A replaced refresh token presented past the grace is the theft signal — unless the reply that
+/// carried its successor was lost. A phone that changes network (or sleeps) mid-refresh sends the
+/// request, the trunk rotates, the answer never arrives, and the phone asks again with the token it
+/// still holds (12-16 and 12-20: the owner's phone was revoked this way both times, ~2 and ~11 min
+/// after the last answer it got). The tell: nobody ever used the successor. That is tolerated ONCE
+/// per lineage inside `rotate_lost_reply_ms`: the retry rotates again and the replayed token is
+/// pointed at the new successor too, so two tokens now share one child. A later replay of either
+/// finds that fork and revokes — a thief who used the old token and the owner who holds the newer
+/// one cannot both keep going.
+fn lost_reply(st: &State, hash: &str, successor: Option<&str>, retired_at: i64, now: i64) -> bool {
+    let Some(succ) = successor else { return false };
+    if now - retired_at > st.idp.t.rotate_lost_reply_ms {
+        return false;
+    }
+    st.db
+        .with(|c| {
+            let unused: Option<Option<i64>> = c.query_row("SELECT retired_at FROM refresh_tokens WHERE hash = ?1", [succ], |r| r.get(0)).optional()?;
+            let parents: i64 = c.query_row("SELECT COUNT(*) FROM refresh_tokens WHERE replaced_by = ?1 AND hash != ?2", params![succ, hash], |r| r.get(0))?;
+            Ok(matches!(unused, Some(None)) && parents == 0)
+        })
+        .unwrap_or(false)
+}
+
 /// POST /t/auth/refresh: rotate. The old token is retired (replaced_by = the new one); a retired
 /// token presented again within the grace is two tabs racing (rotate again, the newest cookie
-/// wins); past the grace it is the theft signal.
+/// wins); past the grace it is the theft signal, unless the reply was lost (`lost_reply`).
 pub fn refresh(st: &State, raw: Option<&str>, ip: IpAddr) -> Result<Issued, RefreshErr> {
     let raw = raw.unwrap_or("");
     if raw.len() < 16 {
@@ -207,12 +230,12 @@ pub fn refresh(st: &State, raw: Option<&str>, ip: IpAddr) -> Result<Issued, Refr
     }
     let h = sha256_hex(raw.as_bytes());
     let now = now_ms();
-    let row: Option<(String, i64, Option<i64>)> = st
+    let row: Option<(String, i64, Option<i64>, Option<String>)> = st
         .db
-        .with(|c| c.query_row("SELECT device_id, expires_at, retired_at FROM refresh_tokens WHERE hash = ?1", [&h], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional())
+        .with(|c| c.query_row("SELECT device_id, expires_at, retired_at, replaced_by FROM refresh_tokens WHERE hash = ?1", [&h], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).optional())
         .ok()
         .flatten();
-    let Some((did, expires, retired)) = row else { return Err(RefreshErr::Invalid) };
+    let Some((did, expires, retired, successor)) = row else { return Err(RefreshErr::Invalid) };
     let dev: Option<(Option<i64>, String)> = st
         .db
         .with(|c| c.query_row("SELECT revoked_at, first_region FROM devices WHERE id = ?1", [&did], |r| Ok((r.get(0)?, r.get(1)?))).optional())
@@ -222,12 +245,16 @@ pub fn refresh(st: &State, raw: Option<&str>, ip: IpAddr) -> Result<Issued, Refr
     if revoked.is_some() {
         return Err(RefreshErr::Revoked);
     }
+    let mut late_retry = None;
     if let Some(at) = retired {
         if now - at > st.idp.t.rotate_grace_ms {
-            revoke_device(st, &did, None, "refresh token replayed (theft signal)", Some(ip));
-            return Err(RefreshErr::Theft);
+            if !lost_reply(st, &h, successor.as_deref(), at, now) {
+                revoke_device(st, &did, None, "refresh token replayed (theft signal)", Some(ip));
+                return Err(RefreshErr::Theft);
+            }
+            late_retry = Some(now - at);
         }
-        // benign race: fall through and rotate again
+        // benign race (or a lost reply): fall through and rotate again
     }
     if expires < now {
         return Err(RefreshErr::Expired);
@@ -243,6 +270,16 @@ pub fn refresh(st: &State, raw: Option<&str>, ip: IpAddr) -> Result<Issued, Refr
             params![now, nh, did],
         )
     });
+    if let Some(late_ms) = late_retry {
+        // the fork mark: the replayed token and its unused successor now share one child
+        let _ = st.db.with(|c| c.execute("UPDATE refresh_tokens SET replaced_by = ?1 WHERE hash = ?2", params![nh, h]));
+        let account: Option<String> = st.db.with(|c| c.query_row("SELECT account_id FROM devices WHERE id = ?1", [&did], |r| r.get(0)).optional()).ok().flatten();
+        let mut e = Entry::new("auth.refresh_retry").target("device", &did).detail(json!({ "late_s": late_ms / 1000, "why": "the successor was never used: its reply was lost" })).ip(ip);
+        if let Some(a) = account {
+            e = e.account(&a);
+        }
+        super::audit(st, e.device(&did));
+    }
     Ok(issued)
 }
 
@@ -377,6 +414,93 @@ pub(crate) mod tests {
         assert_eq!(last[0]["detail"]["why"], "refresh token replayed (theft signal)");
         assert_eq!(refresh(&st, Some("bfnr-nonsense-nonsense"), ip).err(), Some(RefreshErr::Invalid));
         assert_eq!(refresh(&st, None, ip).err(), Some(RefreshErr::Missing));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Age a retired token: it was retired `secs` seconds ago.
+    fn retired_ago(st: &State, token: &str, secs: i64) {
+        st.db.with(|c| c.execute("UPDATE refresh_tokens SET retired_at = ?2 WHERE hash = ?1", params![sha256_hex(token.as_bytes()), now_ms() - secs * 1000])).unwrap();
+    }
+
+    const PHONE: &str = "Mozilla/5.0 (Linux; Android 14; Pixel 7) Chrome/130 Mobile Safari/537.36";
+
+    /// 12-16 and 12-20: the owner's phone rotated, the reply never reached it, and it asked again with the
+    /// token it still held minutes later. Nobody had used the successor, so that is not a theft.
+    #[test]
+    fn a_lost_refresh_reply_is_retried_not_revoked() {
+        let (st, dir) = test_state(false);
+        let acc = account(&st);
+        let ip: IpAddr = "203.0.113.5".parse().unwrap();
+        let did = create_device(&st, &acc, "member", "qr", ip, PHONE, true).unwrap();
+        let held = issue(&st, &did, ip).unwrap();
+        // the trunk rotates; the phone never gets the answer (`lost`) and keeps `held`
+        let lost = refresh(&st, Some(&held.refresh), ip).ok().unwrap();
+        retired_ago(&st, &held.refresh, 11 * 60);
+        // 11 minutes later, from another network: before the fix this was RefreshErr::Theft
+        let other: IpAddr = "187.40.84.9".parse().unwrap();
+        let again = refresh(&st, Some(&held.refresh), other).ok().expect("the retry is answered");
+        assert!(!revoked(&st, &did), "the phone stays signed in");
+        assert_ne!(again.refresh, lost.refresh);
+        let last = super::super::audit::tail(&st.db, 1);
+        assert_eq!(last[0]["action"], "auth.refresh_retry", "the retry is on the audit trail");
+        // and the lineage goes on from the new token
+        let next = refresh(&st, Some(&again.refresh), other).ok().unwrap();
+        assert!(!revoked(&st, &did));
+        assert_ne!(next.refresh, again.refresh);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The tolerance is one retry, not a hole: once the lineage has forked, a replay of either side revokes.
+    #[test]
+    fn a_second_late_replay_after_a_lost_reply_revokes() {
+        let (st, dir) = test_state(false);
+        let acc = account(&st);
+        let ip: IpAddr = "203.0.113.5".parse().unwrap();
+        let did = create_device(&st, &acc, "member", "qr", ip, PHONE, true).unwrap();
+        let held = issue(&st, &did, ip).unwrap();
+        let lost = refresh(&st, Some(&held.refresh), ip).ok().unwrap();
+        retired_ago(&st, &held.refresh, 600);
+        let _retry = refresh(&st, Some(&held.refresh), ip).ok().unwrap();
+        // the same old token again (a thief that copied it, or the phone retrying a second time): the fork is seen
+        retired_ago(&st, &held.refresh, 600);
+        assert_eq!(refresh(&st, Some(&held.refresh), ip).err(), Some(RefreshErr::Theft));
+        assert!(revoked(&st, &did));
+        // the other branch of the fork would have been refused too
+        let (st2, dir2) = test_state(false);
+        let acc2 = account(&st2);
+        let did2 = create_device(&st2, &acc2, "member", "qr", ip, PHONE, true).unwrap();
+        let held2 = issue(&st2, &did2, ip).unwrap();
+        let lost2 = refresh(&st2, Some(&held2.refresh), ip).ok().unwrap();
+        retired_ago(&st2, &held2.refresh, 600);
+        let _ = refresh(&st2, Some(&held2.refresh), ip).ok().unwrap();
+        retired_ago(&st2, &lost2.refresh, 600);
+        assert_eq!(refresh(&st2, Some(&lost2.refresh), ip).err(), Some(RefreshErr::Theft), "the token whose reply was lost is the other half of the fork");
+        assert!(revoked(&st2, &did2));
+        let _ = lost;
+        std::fs::remove_dir_all(dir).unwrap();
+        std::fs::remove_dir_all(dir2).unwrap();
+    }
+
+    /// A successor that WAS used is the real theft signal, and so is a retry after the window.
+    #[test]
+    fn a_replay_is_theft_when_the_successor_was_used_or_the_window_is_past() {
+        let (st, dir) = test_state(false);
+        let acc = account(&st);
+        let ip: IpAddr = "203.0.113.5".parse().unwrap();
+        let did = create_device(&st, &acc, "member", "qr", ip, PHONE, true).unwrap();
+        let first = issue(&st, &did, ip).unwrap();
+        let second = refresh(&st, Some(&first.refresh), ip).ok().unwrap();
+        // the owner used the successor (rotated it): the old token is in a thief's hands
+        let _third = refresh(&st, Some(&second.refresh), ip).ok().unwrap();
+        retired_ago(&st, &first.refresh, 600);
+        assert_eq!(refresh(&st, Some(&first.refresh), ip).err(), Some(RefreshErr::Theft));
+        assert!(revoked(&st, &did));
+        // past the window (12 h) even an unused successor does not save the retry
+        let did2 = create_device(&st, &acc, "member", "qr", ip, PHONE, true).unwrap();
+        let held = issue(&st, &did2, ip).unwrap();
+        let _unused = refresh(&st, Some(&held.refresh), ip).ok().unwrap();
+        retired_ago(&st, &held.refresh, 13 * 3600);
+        assert_eq!(refresh(&st, Some(&held.refresh), ip).err(), Some(RefreshErr::Theft));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

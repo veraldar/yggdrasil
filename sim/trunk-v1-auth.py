@@ -15,7 +15,9 @@ from its own client address (X-Forwarded-For). Nothing live is touched.
   lockouts  password 5 → 1 min doubling (fast: 1 s, 2 s); TOTP 5 → 15 min (fast 15 s), still
             locked after a restart; per /24 20 failures → 429 (another /24 unaffected)
   replays   TOTP step reuse; recovery code reuse; refresh theft (replay past the 30 s grace →
-            device revoked, its newest tokens dead); a replay inside the grace is not theft
+            device revoked, its newest tokens dead); a replay inside the grace is not theft; a lost
+            reply (the old token again, its successor never used) is retried once, a second one revokes;
+            the same in a Pixel 7 Chromium with the ?next= page (lost-reply-browser.cjs)
   tokens    access expiry → refresh; region change → refresh (policy "refresh"); kill epoch n/a
   step-up   fresh 600 s (fast 10 s) gates 2FA changes; step-up by TOTP; password change
   console   account list / reset-password / reset-2fa (→ enrol at next sign-in) / unlock,
@@ -454,6 +456,36 @@ def t_refresh(t):
     check("replay: the newest refresh token of that device is dead", r.status == 401, r)
     ok, out = t.ctl("audit", "tail", "5")
     check("replay: audit says theft", ok and any(json.loads(l).get("target_id") == me and "theft" in json.dumps(json.loads(l)["detail"]) for l in out.splitlines()), out[-400:])
+
+
+def t_lost_reply(t):
+    """12-16 / 12-20: the owner's phone rotated its refresh token, the reply never arrived, and its retry
+    (minutes later, from another network) was read as a theft: the phone was revoked, twice."""
+    c, m = login(t, ip(72), second={"recovery": S.recovery_code()})
+    me = c.get("/t/me").j("device")["id"]
+    held = c.jar["bifrost_refresh"][0]
+    r = c.post("/t/auth/refresh")                      # the trunk rotates; the phone never sees this answer
+    check("lost reply: the trunk rotated", r.status == 200 and c.jar["bifrost_refresh"][0] != held, r)
+    time.sleep(3.3)                                    # past the 30 s grace (fast: 3 s)
+    phone = t.client(xff=ip(73))                       # the phone, on another network, with the cookie it still holds
+    phone.jar["bifrost_refresh"] = (held, "/t/auth")
+    r = phone.post("/t/auth/refresh")
+    check("lost reply: the retry with the old token past the grace → 200, not revoked", r.status == 200 and phone.get("/t/me", xff=ip(73)).status == 200, r)
+    ok, out = t.ctl("audit", "tail", "5")
+    check("lost reply: the retry is on the audit trail", ok and any(json.loads(l).get("action") == "auth.refresh_retry" and json.loads(l).get("target_id") == me for l in out.splitlines()), out[-400:])
+    check("lost reply: the device is still signed in", phone.get("/t/me", xff=ip(73)).j("device", {}).get("id") == me)
+    time.sleep(3.3)
+    thief = t.client(xff=ip(74))
+    thief.jar["bifrost_refresh"] = (held, "/t/auth")
+    r = thief.post("/t/auth/refresh")
+    check("lost reply: the same old token again (a fork) → 401 revoked", r.status == 401 and r.j("why") == "revoked", r)
+    check("lost reply: and the device is dead", phone.get("/t/me", xff=ip(73)).status == 401)
+
+
+def t_lost_reply_browser(t):
+    """The same, in the owner's phone browser, with the ?next= page he was on (Chromium, Pixel 7)."""
+    params = {"email": EMAIL, "password": PASSWORD, "recovery": [S.recovery_code(), S.recovery_code()], "wait_ms": 3600}
+    node_checks("phone", "lost-reply-browser.cjs", [t.public_url, json.dumps(params)], 0)
 
 
 def t_expiry_region(t):
@@ -1713,6 +1745,9 @@ def main():
         t_mfa(t)
         t_net(t)
         t_refresh(t)
+        t_lost_reply(t)
+        if not a.skip_browser:
+            t_lost_reply_browser(t)
         t_expiry_region(t)
         c = t_step_up(t)
         t_logout(t, c)

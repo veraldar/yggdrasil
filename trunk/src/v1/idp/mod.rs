@@ -38,6 +38,10 @@ pub struct Timers {
     pub access_ms: i64,
     pub refresh_ms: i64,
     pub rotate_grace_ms: i64,
+    /// a replaced refresh token presented after the grace whose successor was never used: the reply
+    /// that carried the successor was lost (a phone changed network or slept mid-refresh), not a theft —
+    /// rotated once more inside this window instead of revoking the device
+    pub rotate_lost_reply_ms: i64,
     pub fresh_ms: i64,
     pub mfa_ticket_ms: i64,
     pub pw_lock_base_ms: i64,
@@ -68,6 +72,7 @@ impl Timers {
             access_ms: 900_000,
             refresh_ms: 30 * 86_400_000,
             rotate_grace_ms: 30_000,
+            rotate_lost_reply_ms: 12 * 3_600_000,
             fresh_ms: 600_000,
             mfa_ticket_ms: 300_000,
             pw_lock_base_ms: 60_000,
@@ -93,6 +98,7 @@ impl Timers {
             claim_ticket_ms: 60_000,
             access_ms: 20_000,
             rotate_grace_ms: 3_000,
+            rotate_lost_reply_ms: 30_000,
             fresh_ms: 10_000,
             mfa_ticket_ms: 60_000,
             pw_lock_base_ms: 1_000,
