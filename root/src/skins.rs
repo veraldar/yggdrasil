@@ -155,8 +155,9 @@ pub fn parse_manifest(raw: &[u8]) -> Result<Manifest, Vec<String>> {
         }
     };
     let mut stages = Vec::new();
+    // slots may be empty: a skin with no stage (today's look, `yggdrasil`) is themes and words only
     match v["slots"].as_object() {
-        Some(slots) if slots.get("presence").is_some_and(|p| p.is_string()) => {
+        Some(slots) if slots.is_empty() || slots.get("presence").is_some_and(|p| p.is_string()) => {
             for (slot, p) in slots {
                 if !valid_look_id(slot) {
                     bad.push(format!("skin.json: slot name {slot:?} is not valid"));
@@ -170,10 +171,11 @@ pub fn parse_manifest(raw: &[u8]) -> Result<Manifest, Vec<String>> {
                 }
             }
         }
-        _ => bad.push("skin.json: slots.presence required".into()),
+        _ => bad.push("skin.json: slots.presence required (or slots: {} for a skin with no stage)".into()),
     }
+    let staged = !stages.is_empty();
     let mut looks = Vec::new();
-    match v["looks"].as_array().filter(|a| !a.is_empty() && a.len() <= 24) {
+    match v["looks"].as_array().filter(|a| (!a.is_empty() || !staged) && a.len() <= 24) {
         Some(arr) => {
             for l in arr {
                 match l["id"].as_str().filter(|i| valid_look_id(i)) {
@@ -185,19 +187,27 @@ pub fn parse_manifest(raw: &[u8]) -> Result<Manifest, Vec<String>> {
                 }
             }
         }
-        None => bad.push("skin.json: looks required (at least one)".into()),
+        None => bad.push("skin.json: looks required (at least one, unless the skin has no stage)".into()),
     }
     let mut themes = Vec::new();
     if !v["themes"].is_null() {
         match v["themes"].as_object() {
             Some(t) => {
-                for (look, p) in t {
-                    if !looks.contains(look) {
-                        bad.push(format!("skin.json: themes.{look} is not a look"));
+                // keys are theme ids (a look's colours are one theme among others)
+                for (theme, p) in t {
+                    if !valid_look_id(theme) {
+                        bad.push(format!("skin.json: theme id {theme:?} is not valid"));
                     }
-                    if let Some(p) = path_of(&format!("themes.{look}"), p.as_str(), &mut bad) {
+                    if let Some(p) = path_of(&format!("themes.{theme}"), p.as_str(), &mut bad) {
                         themes.push(p);
                     }
+                }
+                if let Some(d) = v["defaultTheme"].as_str() {
+                    if !t.contains_key(d) {
+                        bad.push(format!("skin.json: defaultTheme {d:?} is not in themes"));
+                    }
+                } else if !v["defaultTheme"].is_null() {
+                    bad.push("skin.json: defaultTheme must be a theme id".into());
                 }
             }
             None => bad.push("skin.json: themes must be an object".into()),
@@ -393,8 +403,20 @@ pub fn check_live(path: &str, bytes: &[u8]) -> Vec<String> {
 fn check_theme(path: &str, bytes: &[u8]) -> Vec<String> {
     let mut bad = Vec::new();
     let Ok(v) = serde_json::from_slice::<Value>(bytes) else { return vec![format!("{path}: not JSON")] };
-    let Some(o) = v.as_object() else { return vec![format!("{path}: not an object")] };
-    for (k, val) in o {
+    let Some(top) = v.as_object() else { return vec![format!("{path}: not an object")] };
+    // `{name, vars:{--oz-*}}`, or the bare map of `--oz-*` values
+    let vars = if top.contains_key("vars") {
+        if top.keys().any(|k| k != "vars" && k != "name") || top.get("name").is_some_and(|n| n.as_str().is_none_or(|n| n.trim().is_empty() || n.len() > 40)) {
+            bad.push(format!("{path}: a theme file holds only name and vars"));
+        }
+        match top["vars"].as_object() {
+            Some(o) => o,
+            None => return vec![format!("{path}: vars is not an object")],
+        }
+    } else {
+        top
+    };
+    for (k, val) in vars {
         if !k.starts_with("--oz-") || !k.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') {
             bad.push(format!("{path}: only --oz-* keys ({k:?})"));
         }
@@ -496,6 +518,7 @@ fn listing(m: &Manifest, sha: &str, meta: &Value) -> Value {
         "id": m.id, "sha256": sha, "kind": m.kind, "name": m.v["name"], "version": m.v["version"],
         "interface": m.v["interface"], "looks": m.v["looks"], "slots": m.v["slots"],
         "themes": if m.v["themes"].is_object() { m.v["themes"].clone() } else { json!({}) },
+        "defaultTheme": m.v["defaultTheme"],
         "words": m.v["words"], "voice": m.v["voice"], "preview": m.v["preview"],
         "installed": meta["installed"], "source": meta["source"],
     })
@@ -823,64 +846,162 @@ async fn finish_blocking(st: &AppState, files: BTreeMap<String, Vec<u8>>, sha: O
 
 // ── the choice per root ──────────────────────────────────────────────────────
 
+/// Today's look is a skin of its own, with no stage and the eight worlds as its themes. The app
+/// ships its pack built in, so the brain never holds its bytes; its `sha256` may stay null.
+pub const BUILTIN: &str = "yggdrasil";
+
+/// One skin choice: `look` is a face option of the skin (null = its first), `theme` a key of its
+/// `themes`. For `yggdrasil` the theme is the root's world (`roots::current_look`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Choice {
+    pub id: String,
+    pub sha256: Option<String>,
+    pub look: Option<String>,
+    pub theme: Option<String>,
+}
+
+impl Choice {
+    fn json(&self) -> Value {
+        json!({ "id": self.id, "sha256": self.sha256, "look": self.look, "theme": self.theme })
+    }
+}
+
+/// What a root wears when nobody picked another skin: yggdrasil, in its current world.
+pub fn default_skin(theme: &str) -> Value {
+    json!({ "id": BUILTIN, "sha256": null, "look": null, "theme": theme })
+}
+
+/// `skin` as a peer reported it, or yggdrasil in its world when it reported none (a brain from
+/// before skins, or one still on the default).
+pub fn skin_or_default(skin: &Value, theme: &str) -> Value {
+    if skin["id"].as_str().is_some_and(|i| i != BUILTIN) { skin.clone() } else { default_skin(theme) }
+}
+
 fn choice_file(st: &AppState) -> PathBuf {
     st.data_dir.join("skin.json")
 }
 
-/// This root's skin choice and its revision: `({id, sha256, look} | null, rev)`.
+/// This root's skin as reported (`GET /root`): never null. The stored choice when it is another
+/// skin; else yggdrasil in the root's current world. With the revision of the choice.
 pub fn current_skin(st: &AppState) -> (Value, u64) {
-    st.config.peers.skin.lock().unwrap().clone()
+    let (v, rev) = st.config.peers.skin.lock().unwrap().clone();
+    let world = crate::roots::current_look(st).0;
+    if v["id"].as_str().is_some_and(|i| i != BUILTIN) {
+        return (v, rev);
+    }
+    let mut skin = default_skin(&world);
+    if let Some(sha) = v["sha256"].as_str() {
+        skin["sha256"] = json!(sha);
+    }
+    (skin, rev)
+}
+
+fn parse_stored(v: &Value) -> Value {
+    let id = v["id"].as_str().filter(|i| valid_skin_id(i));
+    let sha = v["sha256"].as_str().filter(|s| valid_sha(s));
+    let look = v["look"].as_str().filter(|l| valid_look_id(l));
+    let theme = v["theme"].as_str().filter(|l| valid_look_id(l));
+    match id {
+        Some(i) if i == BUILTIN => json!({ "id": i, "sha256": sha, "look": null, "theme": null }),
+        Some(i) if sha.is_some() => json!({ "id": i, "sha256": sha, "look": look, "theme": theme }),
+        _ => Value::Null,
+    }
 }
 
 /// At start: loads `data/skin.json`.
 pub fn load_choice(st: &AppState) {
-    let loaded = std::fs::read(choice_file(st)).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).map(|v| {
-        let skin = &v["skin"];
-        let ok = skin["id"].as_str().is_some_and(valid_skin_id) && skin["sha256"].as_str().is_some_and(valid_sha) && skin["look"].as_str().is_some_and(valid_look_id);
-        let skin = if ok { json!({ "id": skin["id"], "sha256": skin["sha256"], "look": skin["look"] }) } else { Value::Null };
-        (skin, v["rev"].as_u64().unwrap_or(1))
-    });
+    let loaded = std::fs::read(choice_file(st)).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).map(|v| (parse_stored(&v["skin"]), v["rev"].as_u64().unwrap_or(1)));
     *st.config.peers.skin.lock().unwrap() = loaded.unwrap_or((Value::Null, 0));
 }
 
-/// Saves the choice (atomic) and bumps the revision. `None` clears it.
-pub fn set_local_skin(st: &AppState, choice: Option<(String, String, String)>) -> Result<(Value, u64), String> {
-    let skin = choice.map_or(Value::Null, |(id, sha256, look)| json!({ "id": id, "sha256": sha256, "look": look }));
+/// Keeps `stored` (null = the default) as the choice, saves it (atomic), bumps the revision and says so.
+fn store(st: &AppState, stored: Value) -> Result<(Value, u64), String> {
     let rev = {
         let mut g = st.config.peers.skin.lock().unwrap();
         let rev = g.1.saturating_add(1);
-        *g = (skin.clone(), rev);
+        *g = (stored.clone(), rev);
         rev
     };
-    let body = serde_json::to_vec_pretty(&json!({ "skin": skin, "rev": rev })).unwrap_or_default();
+    let body = serde_json::to_vec_pretty(&json!({ "skin": stored, "rev": rev })).unwrap_or_default();
     atomic_write(&choice_file(st), &body).map_err(|e| format!("could not save skin.json: {e}"))?;
+    let (skin, _) = current_skin(st);
     publish(st, "root.updated", json!({ "root": st.config.peers.me, "skin": skin, "skin_rev": rev }));
     Ok((skin, rev))
 }
 
-/// The body of a choice: `Ok(None)` = clear (`{id: null}`), `Ok(Some((id, sha256, look)))`.
-fn read_choice(body: &Value) -> Result<Option<(String, String, String)>, String> {
+/// Saves the choice and bumps the revision. `None` clears it (the root wears yggdrasil in its
+/// world again). Choosing yggdrasil with a theme sets the root's world, exactly like
+/// `PUT /root/theme`; choosing another skin leaves the world stored, as the fallback.
+pub fn set_local_skin(st: &AppState, choice: Option<Choice>) -> Result<(Value, u64), String> {
+    match choice {
+        None => store(st, Value::Null),
+        Some(c) if c.id == BUILTIN => {
+            if let Some(t) = &c.theme {
+                crate::roots::set_world(st, t)?;
+            }
+            store(st, Choice { theme: None, look: None, ..c }.json())
+        }
+        Some(c) => store(st, c.json()),
+    }
+}
+
+/// A world was picked (`PUT /root/theme`): the root wears yggdrasil in it.
+pub fn after_theme(st: &AppState) {
+    if let Err(e) = store(st, Value::Null) {
+        eprintln!("root {}: {e}", st.config.peers.me);
+    }
+}
+
+/// The body of a choice: `Ok(None)` = clear (`{id: null}`).
+fn read_choice(body: &Value) -> Result<Option<Choice>, String> {
     match body.get("id") {
         Some(Value::Null) => return Ok(None),
         None => return Err("id required ({\"id\": null} clears the skin)".into()),
         _ => {}
     }
-    let id = body["id"].as_str().filter(|i| valid_skin_id(i)).ok_or("id is not a skin id")?;
-    let sha = body["sha256"].as_str().filter(|s| valid_sha(s)).ok_or("sha256 must be 64 lowercase hex digits")?;
-    let look = body["look"].as_str().filter(|l| valid_look_id(l)).ok_or("look is not a look id")?;
-    Ok(Some((id.to_string(), sha.to_string(), look.to_string())))
+    let id = body["id"].as_str().filter(|i| valid_skin_id(i)).ok_or("id is not a skin id")?.to_string();
+    let opt = |k: &str, ok: fn(&str) -> bool, what: &str| -> Result<Option<String>, String> {
+        match &body[k] {
+            Value::Null => Ok(None),
+            Value::String(s) if ok(s) => Ok(Some(s.clone())),
+            _ => Err(what.to_string()),
+        }
+    };
+    let sha256 = opt("sha256", valid_sha, "sha256 must be 64 lowercase hex digits")?;
+    let look = opt("look", valid_look_id, "look is not a look id")?;
+    let theme = opt("theme", valid_look_id, "theme is not a theme id")?;
+    if id == BUILTIN {
+        if look.is_some() {
+            return Err("yggdrasil has no looks".into());
+        }
+        if theme.as_deref().is_some_and(|t| !crate::roots::is_valid_theme(t)) {
+            return Err(format!("unknown theme {:?} ({})", theme.unwrap_or_default(), crate::roots::THEMES.join(" | ")));
+        }
+    } else if sha256.is_none() {
+        return Err("sha256 required (only yggdrasil is built in)".into());
+    }
+    Ok(Some(Choice { id, sha256, look, theme }))
 }
 
-/// The home root holds the bytes: a choice must name an installed pack and one of its looks.
-fn check_installed(st: &AppState, choice: &(String, String, String)) -> Result<(), (StatusCode, String)> {
-    let Some(m) = stored_manifest(st, &choice.1) else {
-        return Err((StatusCode::NOT_FOUND, format!("skin {} ({}) is not installed on the home root", choice.0, &choice.1[..12])));
+/// The home root holds the bytes: a choice of another skin must name an installed pack, one of its
+/// looks (null = its first) and one of its themes (null = its default).
+fn check_installed(st: &AppState, c: &Choice) -> Result<(), (StatusCode, String)> {
+    let Some(sha) = c.sha256.as_deref().filter(|_| c.id != BUILTIN) else { return Ok(()) };
+    let Some(m) = stored_manifest(st, sha) else {
+        return Err((StatusCode::NOT_FOUND, format!("skin {} ({}) is not installed on the home root", c.id, &sha[..12])));
     };
-    if m.id != choice.0 {
-        return Err((StatusCode::BAD_REQUEST, format!("pack {} is skin {:?}, not {:?}", &choice.1[..12], m.id, choice.0)));
+    if m.id != c.id {
+        return Err((StatusCode::BAD_REQUEST, format!("pack {} is skin {:?}, not {:?}", &sha[..12], m.id, c.id)));
     }
-    if !m.looks.contains(&choice.2) {
-        return Err((StatusCode::BAD_REQUEST, format!("skin {} has no look {:?} ({})", m.id, choice.2, m.looks.join(" | "))));
+    if let Some(l) = &c.look {
+        if !m.looks.contains(l) {
+            return Err((StatusCode::BAD_REQUEST, format!("skin {} has no look {l:?} ({})", m.id, m.looks.join(" | "))));
+        }
+    }
+    if let Some(t) = &c.theme {
+        if !m.v["themes"].as_object().is_some_and(|o| o.contains_key(t)) {
+            return Err((StatusCode::BAD_REQUEST, format!("skin {} has no theme {t:?}", m.id)));
+        }
     }
     Ok(())
 }
@@ -889,9 +1010,10 @@ fn answer(root: &str, skin: &Value, rev: u64) -> Response {
     Json(json!({ "root": root, "skin": skin, "skin_rev": rev, "rev": rev })).into_response()
 }
 
-/// `PUT /root/skin {id, sha256, look}` — this root's own skin (`data/skin.json`); `{id: null}`
-/// clears it. Over a peer link only the home root may change it. A joined root only stores the
-/// choice (its bytes are at home); the home root refuses a pack it does not hold.
+/// `PUT /root/skin {id, sha256?, look?, theme?}` — this root's own skin (`data/skin.json`);
+/// `{id: null}` clears it. `{id: "yggdrasil", theme: "<world>"}` is `PUT /root/theme`. Over a peer
+/// link only the home root may change it. A joined root only stores the choice (its bytes are at
+/// home); the home root refuses a pack it does not hold.
 pub async fn put_self_skin(State(st): State<AppState>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
     if peers::from_peer(&headers) {
         if let Some(home) = &st.config.peers.home {
@@ -914,13 +1036,14 @@ pub async fn put_self_skin(State(st): State<AppState>, headers: HeaderMap, Json(
     }
     match set_local_skin(&st, choice) {
         Ok((skin, rev)) => answer(&st.config.peers.me, &skin, rev),
-        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e),
+        Err(e) => err(StatusCode::BAD_REQUEST, &e),
     }
 }
 
 /// `PUT /root/{name}/skin` (also `/roots/{name}/skin`) — from this computer only (the app): sets
 /// `name`'s skin on `name` itself and updates home's cached copy. A peer that answers 404 has a
-/// brain older than skins: `{error, too_old: true}` with its 404.
+/// brain older than skins: it can only wear yggdrasil, so a world is sent as `PUT /root/theme`
+/// (and clearing is a no-op); any other skin answers 404 `{error, too_old: true}`.
 pub async fn put_peer_skin(
     State(st): State<AppState>,
     ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>,
@@ -944,26 +1067,59 @@ pub async fn put_peer_skin(
     if name == st.config.peers.me {
         return match set_local_skin(&st, choice) {
             Ok((skin, rev)) => answer(&name, &skin, rev),
-            Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e),
+            Err(e) => err(StatusCode::BAD_REQUEST, &e),
         };
     }
-    let forward = choice.as_ref().map_or(json!({ "id": null }), |(id, sha256, look)| json!({ "id": id, "sha256": sha256, "look": look }));
-    match peers::call_ms(&st, &name, "PUT", "/root/skin", Some(forward.clone()), 10_000).await {
+    let forward = choice.as_ref().map_or(json!({ "id": null }), Choice::json);
+    let cached_theme = || {
+        let snaps = st.config.peers.snapshots.lock().unwrap();
+        snaps.get(&name).and_then(|s| s["theme"].as_str()).filter(|t| crate::roots::is_valid_theme(t)).unwrap_or(crate::roots::default_theme_for(&name, false)).to_string()
+    };
+    let remember = |skin: &Value, rev: u64, theme: Option<(&str, Option<u64>)>| {
+        if let Some((_, seen_val)) = st.config.peers.seen.lock().unwrap().get_mut(&name) {
+            seen_val["skin"] = skin.clone();
+            seen_val["skin_rev"] = json!(rev);
+            if let Some((t, tr)) = theme {
+                seen_val["theme"] = json!(t);
+                if let Some(tr) = tr {
+                    seen_val["theme_rev"] = json!(tr);
+                }
+            }
+        }
+        crate::roots::update_snapshot(&st, &name, |snap| {
+            snap["skin"] = skin.clone();
+            snap["skin_rev"] = json!(rev);
+            if let Some((t, tr)) = theme {
+                snap["theme"] = json!(t);
+                if let Some(tr) = tr {
+                    snap["theme_rev"] = json!(tr);
+                }
+            }
+        });
+        publish(&st, "root.updated", json!({ "root": name, "skin": skin, "skin_rev": rev }));
+    };
+    match peers::call_ms(&st, &name, "PUT", "/root/skin", Some(forward), 10_000).await {
         Ok(v) => {
             let rev = v["skin_rev"].as_u64().or_else(|| v["rev"].as_u64()).unwrap_or(1);
-            let skin = if choice.is_some() { forward } else { Value::Null };
-            if let Some((_, seen_val)) = st.config.peers.seen.lock().unwrap().get_mut(&name) {
-                seen_val["skin"] = skin.clone();
-                seen_val["skin_rev"] = json!(rev);
-            }
-            crate::roots::update_snapshot(&st, &name, |snap| {
-                snap["skin"] = skin.clone();
-                snap["skin_rev"] = json!(rev);
-            });
-            publish(&st, "root.updated", json!({ "root": name, "skin": skin, "skin_rev": rev }));
+            let skin = if v["skin"].is_object() { v["skin"].clone() } else { choice.as_ref().map_or(Value::Null, Choice::json) };
+            remember(&skin, rev, skin["theme"].as_str().filter(|t| skin["id"] == BUILTIN && crate::roots::is_valid_theme(t)).map(|t| (t, None)));
             answer(&name, &skin, rev)
         }
         // a brain from before skins: no such route (404), or a door that does not pass it (405)
+        Err(e) if matches!(e.status, Some(404 | 405)) && choice.as_ref().is_none_or(|c| c.id == BUILTIN) => {
+            match choice.and_then(|c| c.theme) {
+                Some(t) => match peers::call(&st, &name, "PUT", "/root/theme", Some(json!({ "theme": t })), 10).await {
+                    Ok(v) => {
+                        let tr = v["rev"].as_u64().unwrap_or(1);
+                        let skin = default_skin(&t);
+                        remember(&skin, 0, Some((&t, Some(tr))));
+                        answer(&name, &skin, 0)
+                    }
+                    Err(e) => err(StatusCode::BAD_GATEWAY, &e),
+                },
+                None => answer(&name, &default_skin(&cached_theme()), 0),
+            }
+        }
         Err(e) if matches!(e.status, Some(404 | 405)) => (
             StatusCode::NOT_FOUND,
             Json(json!({ "error": format!("root {name}'s brain is too old for skins"), "too_old": true, "peer": e.msg })),

@@ -163,8 +163,15 @@ pub fn load_look(st: &AppState) {
     *st.config.peers.look.lock().unwrap() = loaded.unwrap_or((fallback, 0));
 }
 
-/// Saves this root's visual world to `data/root.json` (atomic) and increments its revision.
+/// A world was picked (`PUT /root/theme`): saves it, and the root wears the `yggdrasil` skin in it.
 pub fn set_local_theme(st: &AppState, theme: &str) -> Result<(String, u64), String> {
+    let r = set_world(st, theme)?;
+    crate::skins::after_theme(st);
+    Ok(r)
+}
+
+/// Saves this root's visual world to `data/root.json` (atomic) and increments its revision.
+pub fn set_world(st: &AppState, theme: &str) -> Result<(String, u64), String> {
     if !is_valid_theme(theme) {
         return Err(format!("unknown theme {theme:?} ({})", THEMES.join(" | ")));
     }
@@ -277,7 +284,7 @@ pub fn record_peer_root(st: &AppState, name: &str, at: u64, v: &Value) {
             snap["theme_rev"] = json!(rev);
         }
         // skins: a brain from before them answers none of these (`caps` null = too old)
-        snap["skin"] = if v["skin"].is_object() { v["skin"].clone() } else { Value::Null };
+        snap["skin"] = if v["skin"]["id"].as_str().is_some_and(|i| i != crate::skins::BUILTIN) { v["skin"].clone() } else { Value::Null };
         snap["skin_rev"] = json!(v["skin_rev"].as_u64().unwrap_or(0));
         snap["caps"] = if v["caps"].is_object() { v["caps"].clone() } else { Value::Null };
         if v["hardware"].is_object() {
@@ -396,7 +403,7 @@ pub fn health(st: &AppState) -> Vec<Value> {
                 .or_else(|| snap.and_then(|s| s["theme_rev"].as_u64()))
                 .unwrap_or(0);
             let pick = |key: &str| if r.get(key).is_some() { r[key].clone() } else { snap.map_or(Value::Null, |s| s[key].clone()) };
-            let (skin, skin_rev, caps) = (pick("skin"), pick("skin_rev").as_u64().unwrap_or(0), pick("caps"));
+            let (skin, skin_rev, caps) = (crate::skins::skin_or_default(&pick("skin"), theme), pick("skin_rev").as_u64().unwrap_or(0), pick("caps"));
             let seen_ms = if at > 0 { at } else { snap.and_then(|s| s["seen"].as_u64()).unwrap_or(0) };
             // its last answer's build (`r`: this process's, or the one loaded from data/roots)
             let build = if r.is_object() { r["build"].clone() } else { snap.map(|s| s["build"].clone()).unwrap_or(Value::Null) };
@@ -1275,10 +1282,13 @@ pub async fn put_peer_theme(
             if let Some((_, seen_val)) = st.config.peers.seen.lock().unwrap().get_mut(&name) {
                 seen_val["theme"] = json!(theme);
                 seen_val["theme_rev"] = json!(rev);
+                // picking a world puts the root back on the yggdrasil skin (its next answer says the revision)
+                seen_val["skin"] = Value::Null;
             }
             update_snapshot(&st, &name, |snap| {
                 snap["theme"] = json!(theme);
                 snap["theme_rev"] = json!(rev);
+                snap["skin"] = Value::Null;
             });
             publish(&st, "root.updated", json!({ "root": name, "theme": theme, "rev": rev }));
             Json(json!({ "root": name, "theme": theme, "rev": rev })).into_response()
@@ -1363,7 +1373,7 @@ pub async fn get_settings(State(st): State<AppState>, Path(name): Path<String>) 
             "seen": now,
             "theme": theme,
             "theme_rev": theme_rev,
-            "skin": if v["skin"].is_object() { v["skin"].clone() } else { Value::Null },
+            "skin": crate::skins::skin_or_default(&v["skin"], theme),
             "skin_rev": v["skin_rev"].as_u64().unwrap_or(0),
             "caps": if v["caps"].is_object() { v["caps"].clone() } else { Value::Null },
             "hardware": v["hardware"],
@@ -1386,7 +1396,7 @@ pub async fn get_settings(State(st): State<AppState>, Path(name): Path<String>) 
         "seen": snap["seen"].as_u64(),
         "theme": theme,
         "theme_rev": snap["theme_rev"].as_u64().unwrap_or(0),
-        "skin": snap["skin"],
+        "skin": crate::skins::skin_or_default(&snap["skin"], theme),
         "skin_rev": snap["skin_rev"].as_u64().unwrap_or(0),
         "caps": snap["caps"],
         "hardware": if snap["hardware"].is_object() { snap["hardware"].clone() } else { json!({}) },

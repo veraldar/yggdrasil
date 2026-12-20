@@ -23,6 +23,10 @@ fn webp() -> Vec<u8> {
 const DRAWN: &str = r#"<!doctype html><html data-kind="drawn"><style>@property --v{syntax:'<number>';inherits:true;initial-value:0}
 .eyes{fill:url(#g)}[data-pose=working] .eyes{opacity:.5}</style><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><linearGradient id="g"/><circle class="eyes" r="3"/></svg></html>"#;
 
+fn current_look_of(st: &AppState) -> String {
+    crate::roots::current_look(st).0
+}
+
 fn manifest(id: &str, kind: &str) -> Value {
     json!({
         "id": id, "name": "Test skin", "version": "1.0.0", "interface": ">=1.0 <2", "kind": kind,
@@ -197,7 +201,8 @@ fn a_manifest_is_validated_and_lists_only_the_pack_files() {
     broken(&|m| m["slots"]["presence"] = json!("stage/.hidden.html"), "safe pack path");
     broken(&|m| m["slots"]["presence"] = json!("stage/a.js"), ".html");
     broken(&|m| m["looks"] = json!([]), "looks");
-    broken(&|m| m["themes"]["ghost"] = json!("themes/ghost.json"), "not a look");
+    broken(&|m| m["themes"]["Ghost"] = json!("themes/ghost.json"), "theme id");
+    broken(&|m| m["defaultTheme"] = json!("ghost"), "defaultTheme");
     broken(&|m| m["words"] = json!("skin.json"), "words");
     assert!(parse_manifest(b"not json").is_err() && parse_manifest(b"[]").is_err());
 }
@@ -457,11 +462,12 @@ async fn the_skin_choice_persists_per_root_and_home_sets_a_joined_roots() {
     serve(hl, home.clone()).await;
     serve(ll, lab.clone()).await;
     let sha = install_dir(&hurl, &pack_dir("choice", "hearth", DRAWN)).await;
-    let choice = json!({ "id": "hearth", "sha256": sha, "look": "deep" });
+    let choice = json!({ "id": "hearth", "sha256": sha, "look": "deep", "theme": null });
+    let yggdrasil = |theme: &str| json!({ "id": "yggdrasil", "sha256": null, "look": null, "theme": theme });
 
-    // nothing chosen: null, rev 0 — and `caps` says what this brain does
+    // nothing chosen: yggdrasil in the root's world, rev 0 — and `caps` says what this brain does
     let root = req("GET", &format!("{hurl}/root"), &[], None).await.1;
-    assert_eq!((root["skin"].clone(), root["skin_rev"].clone()), (Value::Null, json!(0)));
+    assert_eq!((root["skin"].clone(), root["skin_rev"].clone()), (yggdrasil("aether"), json!(0)));
     assert_eq!(root["caps"], json!({ "skins": 1, "delegating": true, "error": true, "fileIn": true, "fileOut": true }));
 
     // home's own choice
@@ -484,7 +490,7 @@ async fn the_skin_choice_persists_per_root_and_home_sets_a_joined_roots() {
     // a peer that is not home cannot change lab's skin through the door
     let r = req("PUT", &format!("{lurl}/root/skin"), &[("x-ygg-via", "wg"), ("x-ygg-from", "other"), ("x-ygg-peer", TOKEN)], Some(choice.clone())).await;
     assert_eq!(r.0, 403, "{:?}", r.1);
-    assert_eq!(current_skin(&lab).0, Value::Null);
+    assert_eq!(current_skin(&lab).0["id"], "yggdrasil");
 
     // home sets lab's: lab stores it (it does not hold the bytes and need not), home caches it
     let r = req("PUT", &format!("{hurl}/root/lab/skin"), &[], Some(choice.clone())).await;
@@ -509,10 +515,11 @@ async fn the_skin_choice_persists_per_root_and_home_sets_a_joined_roots() {
 
     // clearing
     let r = req("PUT", &format!("{hurl}/root/lab/skin"), &[], Some(json!({ "id": null }))).await;
-    assert_eq!((r.0, r.1["skin"].clone(), r.1["skin_rev"].clone()), (200, Value::Null, json!(3)), "{:?}", r.1);
-    assert_eq!(current_skin(&lab), (Value::Null, 3));
+    let lab_world = current_look_of(&lab);
+    assert_eq!((r.0, r.1["skin"].clone(), r.1["skin_rev"].clone()), (200, yggdrasil(&lab_world), json!(3)), "{:?}", r.1);
+    assert_eq!(current_skin(&lab), (yggdrasil(&lab_world), 3));
     let r = req("PUT", &format!("{hurl}/root/skin"), &[], Some(json!({ "id": null }))).await;
-    assert_eq!((r.0, r.1["skin_rev"].clone()), (200, json!(2)));
+    assert_eq!((r.0, r.1["skin_rev"].clone(), r.1["skin"].clone()), (200, json!(2), yggdrasil("aether")));
     // lab is chosen again for the restart check
     req("PUT", &format!("{hurl}/root/lab/skin"), &[], Some(choice.clone())).await;
     assert_eq!(current_skin(&lab).1, 4);
@@ -524,10 +531,11 @@ async fn the_skin_choice_persists_per_root_and_home_sets_a_joined_roots() {
     assert_eq!(current_skin(&lab2), (choice.clone(), 4));
     let lab3 = state("skin-lab-fresh", peers_of("lab", "", Some(TOKEN)));
     load_choice(&lab3);
-    assert_eq!(current_skin(&lab3), (Value::Null, 0));
+    assert_eq!(current_skin(&lab3).1, 0);
+    assert_eq!(current_skin(&lab3).0["id"], "yggdrasil");
     std::fs::write(lab3.data_dir.join("skin.json"), r#"{"skin":{"id":"../x","sha256":"1","look":"deep"},"rev":9}"#).unwrap();
     load_choice(&lab3);
-    assert_eq!(current_skin(&lab3).0, Value::Null, "a damaged file is no choice");
+    assert_eq!(current_skin(&lab3).0["id"], "yggdrasil", "a damaged file is no choice");
 
     // home restarts with lab unreachable: the snapshot keeps lab's skin
     let home2 = state("skin-home-restart", peers_of("home", "lab=http://127.0.0.1:1", Some(TOKEN)));
@@ -544,7 +552,9 @@ async fn a_brain_older_than_skins_is_told_apart() {
     use axum::{Router, routing::get};
     let (ol, ourl) = bind().await;
     // an old brain: answers GET /root without skin or caps, knows no skin route
-    let old = Router::new().route("/root", get(|| async { axum::Json(json!({ "name": "old", "theme": "terminus", "theme_rev": 3, "models": [], "profiles": [] })) }));
+    let old = Router::new()
+        .route("/root", get(|| async { axum::Json(json!({ "name": "old", "theme": "terminus", "theme_rev": 3, "models": [], "profiles": [] })) }))
+        .route("/root/theme", axum::routing::put(|axum::Json(b): axum::Json<Value>| async move { axum::Json(json!({ "root": "old", "theme": b["theme"], "rev": 4 })) }));
     tokio::spawn(async move { axum::serve(ol, old).await.unwrap() });
     let (hl, hurl) = bind().await;
     let home = state("skin-old-home", peers_of("home", &format!("old={ourl}"), Some(TOKEN)));
@@ -553,9 +563,16 @@ async fn a_brain_older_than_skins_is_told_apart() {
     let r = req("PUT", &format!("{hurl}/root/old/skin"), &[], Some(json!({ "id": "hearth", "sha256": sha, "look": "deep" }))).await;
     assert_eq!(r.0, 404, "{:?}", r.1);
     assert_eq!(r.1["too_old"], true, "{:?}", r.1);
-    // its settings say so: caps null, skin null
+    // yggdrasil is all an old brain wears: a world goes by its old route, clearing is nothing to do
+    let r = req("PUT", &format!("{hurl}/root/old/skin"), &[], Some(json!({ "id": "yggdrasil", "theme": "drift" }))).await;
+    assert_eq!((r.0, r.1["skin"]["theme"].clone(), r.1["skin"]["id"].clone()), (200, json!("drift"), json!("yggdrasil")), "{:?}", r.1);
+    let r = req("PUT", &format!("{hurl}/root/old/skin"), &[], Some(json!({ "id": null }))).await;
+    assert_eq!((r.0, r.1["skin"]["id"].clone()), (200, json!("yggdrasil")), "{:?}", r.1);
+    let r = req("PUT", &format!("{hurl}/root/old/skin"), &[], Some(json!({ "id": "yggdrasil" }))).await;
+    assert_eq!(r.0, 200, "{:?}", r.1);
+    // its settings say so: caps null, skin the default
     let st = req("GET", &format!("{hurl}/root/old/settings"), &[], None).await.1;
-    assert_eq!((st["caps"].clone(), st["skin"].clone(), st["skin_rev"].clone()), (Value::Null, Value::Null, json!(0)), "{st:?}");
+    assert_eq!((st["caps"].clone(), st["skin"].clone(), st["skin_rev"].clone()), (Value::Null, json!({ "id": "yggdrasil", "sha256": null, "look": null, "theme": "terminus" }), json!(0)), "{st:?}");
     // an unreachable root is a bad gateway, not "too old"
     let (cl, curl) = bind().await;
     drop(cl);
@@ -568,6 +585,176 @@ async fn a_brain_older_than_skins_is_told_apart() {
     // nobody but this computer's app sets a root's skin
     let r = req("PUT", &format!("{hurl}/root/old/skin"), &[("x-ygg-via", "wg"), ("x-ygg-peer", TOKEN)], Some(json!({ "id": null }))).await;
     assert_eq!(r.0, 403, "{:?}", r.1);
+}
+
+// ── yggdrasil: today's look is a skin (addendum 3) ───────────────────────────
+
+fn ygg_manifest() -> Value {
+    json!({
+        "id": "palette", "name": "Palette", "version": "1.0.0", "interface": ">=1.0 <2", "kind": "drawn",
+        "slots": {}, "looks": [], "words": "words.json", "preview": "preview.webp", "channels": [], "poses": [],
+        "themes": { "dusk": "themes/dusk.json", "dawn": "themes/dawn.json" }, "defaultTheme": "dusk"
+    })
+}
+
+fn ygg_dir(tag: &str, id: &str) -> PathBuf {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let d = std::env::temp_dir().join(format!("ygg-nostage-{tag}-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(d.join("themes")).unwrap();
+    let mut m = ygg_manifest();
+    m["id"] = json!(id);
+    std::fs::write(d.join("skin.json"), serde_json::to_vec_pretty(&m).unwrap()).unwrap();
+    std::fs::write(d.join("themes/dusk.json"), r##"{"name":"dusk","vars":{"--oz-bg":"#101018","--oz-border":"rgba(196,204,255,.13)","--oz-rule":"solid","--oz-tick":"0"}}"##).unwrap();
+    std::fs::write(d.join("themes/dawn.json"), r##"{"name":"dawn","vars":{"--oz-bg":"#fff8ee"}}"##).unwrap();
+    std::fs::write(d.join("words.json"), "{}").unwrap();
+    std::fs::write(d.join("preview.webp"), webp()).unwrap();
+    d
+}
+
+#[test]
+fn a_skin_may_have_no_stage_and_its_themes_are_name_and_vars() {
+    let ok = parse_manifest(&serde_json::to_vec(&ygg_manifest()).unwrap()).unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(ok.stages.is_empty() && ok.looks.is_empty());
+    assert_eq!(ok.files, ["preview.webp", "skin.json", "themes/dawn.json", "themes/dusk.json", "words.json"]);
+    let broken = |edit: &dyn Fn(&mut Value), what: &str| {
+        let mut m = ygg_manifest();
+        edit(&mut m);
+        let p = parse_manifest(&serde_json::to_vec(&m).unwrap()).err().unwrap_or_else(|| panic!("{what} passed"));
+        assert!(p.iter().any(|x| x.contains(what)), "{what}: {p:?}");
+    };
+    broken(&|m| m["defaultTheme"] = json!("noon"), "defaultTheme");
+    broken(&|m| m["slots"] = json!({ "home": "stage/home.html" }), "slots.presence");
+    // a stage needs a look to wear
+    let mut staged = manifest("blob", "drawn");
+    staged["looks"] = json!([]);
+    assert!(parse_manifest(&serde_json::to_vec(&staged).unwrap()).is_err());
+    // theme files: {name, vars} or the bare map; nothing else in either
+    let files = |theme: &str| {
+        BTreeMap::from([
+            ("skin.json".to_string(), serde_json::to_vec(&ygg_manifest()).unwrap()),
+            ("themes/dusk.json".to_string(), theme.as_bytes().to_vec()),
+            ("themes/dawn.json".to_string(), br##"{"--oz-bg":"#fff"}"##.to_vec()),
+            ("words.json".to_string(), b"{}".to_vec()),
+            ("preview.webp".to_string(), webp()),
+        ])
+    };
+    assert!(check_pack(&ok, &files(r##"{"name":"dusk","vars":{"--oz-bg":"#000","--oz-rule":"solid"}}"##)).is_empty());
+    let bad = |t: &str, what: &str| {
+        let p = check_pack(&ok, &files(t));
+        assert!(p.iter().any(|x| x.contains(what)), "{what}: {p:?}");
+    };
+    bad(r##"{"name":"dusk","vars":{"--bg":"#000"}}"##, "--oz-");
+    bad(r##"{"name":"dusk","vars":{"--oz-bg":"url(x)"}}"##, "colour");
+    bad(r##"{"name":"dusk","vars":{"--oz-bg":"#000"},"css":"a{}"}"##, "only name and vars");
+    bad(r##"{"name":"dusk","vars":[]}"##, "vars");
+}
+
+#[tokio::test]
+async fn worlds_move_under_the_yggdrasil_skin_and_each_route_keeps_the_other_in_step() {
+    let ((hl, hurl), (ll, lurl)) = (bind().await, bind().await);
+    let home = state("ygg-home", peers_of("home", &format!("lab={lurl}"), Some(TOKEN)));
+    let mut lp = peers_of("lab", &format!("home={hurl}"), Some(TOKEN));
+    lp.own_main = true;
+    lp.home = Some("home".into());
+    let lab = state("ygg-lab", lp);
+    crate::roots::load_look(&home);
+    crate::roots::load_look(&lab);
+    serve(hl, home.clone()).await;
+    serve(ll, lab.clone()).await;
+    let ygg = |theme: &str| json!({ "id": "yggdrasil", "sha256": null, "look": null, "theme": theme });
+    let get = |url: String| async move { req("GET", &url, &[], None).await.1 };
+    let sha = install_dir(&hurl, &ygg_dir("palette", "palette")).await;
+
+    // a root that never chose wears yggdrasil in its world, whatever the world is
+    let root = get(format!("{hurl}/root")).await;
+    assert_eq!((root["skin"].clone(), root["theme"].clone()), (ygg("aether"), json!("aether")));
+
+    // the old route: a world is the yggdrasil skin in it
+    let r = req("PUT", &format!("{hurl}/root/theme"), &[], Some(json!({ "theme": "terminus" }))).await;
+    assert_eq!(r.0, 200, "{:?}", r.1);
+    let root = get(format!("{hurl}/root")).await;
+    assert_eq!((root["skin"].clone(), root["theme"].clone()), (ygg("terminus"), json!("terminus")));
+    let rev1 = root["skin_rev"].as_u64().unwrap();
+    assert!(rev1 >= 1, "a world is a skin change: {root:?}");
+
+    // the new route: the skin with a theme is the world
+    let r = req("PUT", &format!("{hurl}/root/skin"), &[], Some(json!({ "id": "yggdrasil", "theme": "utopia" }))).await;
+    assert_eq!((r.0, r.1["skin"].clone()), (200, ygg("utopia")), "{:?}", r.1);
+    let root = get(format!("{hurl}/root")).await;
+    assert_eq!((root["theme"].clone(), root["skin"].clone()), (json!("utopia"), ygg("utopia")));
+    assert!(root["theme_rev"].as_u64().unwrap() > 1 && root["skin_rev"].as_u64().unwrap() > rev1);
+    let settings = get(format!("{hurl}/root/home/settings")).await;
+    assert_eq!((settings["theme"].clone(), settings["skin"].clone()), (json!("utopia"), ygg("utopia")));
+
+    // another skin: the world stays stored, as its fallback — the reported skin is the other one
+    let pal = json!({ "id": "palette", "sha256": sha, "look": null, "theme": "dawn" });
+    let r = req("PUT", &format!("{hurl}/root/skin"), &[], Some(json!({ "id": "palette", "sha256": sha, "theme": "dawn" }))).await;
+    assert_eq!((r.0, r.1["skin"].clone()), (200, pal.clone()), "{:?}", r.1);
+    let root = get(format!("{hurl}/root")).await;
+    assert_eq!((root["theme"].clone(), root["skin"].clone()), (json!("utopia"), pal.clone()), "the world is kept: {root:?}");
+    // a theme the skin has not, a look where it has none, a world that is not one, a skin with no hash
+    let bad = |b: Value| {
+        let url = format!("{hurl}/root/skin");
+        async move { req("PUT", &url, &[], Some(b)).await.0 }
+    };
+    assert_eq!(bad(json!({ "id": "palette", "sha256": sha, "theme": "noon" })).await, 400);
+    assert_eq!(bad(json!({ "id": "palette", "sha256": sha, "look": "deep" })).await, 400);
+    assert_eq!(bad(json!({ "id": "yggdrasil", "theme": "neon" })).await, 400);
+    assert_eq!(bad(json!({ "id": "yggdrasil", "look": "deep" })).await, 400);
+    assert_eq!(bad(json!({ "id": "palette" })).await, 400);
+    assert_eq!(get(format!("{hurl}/root")).await["skin"], pal, "refusals change nothing");
+    // a world picked on the old route takes the root off the other skin
+    let r = req("PUT", &format!("{hurl}/root/theme"), &[], Some(json!({ "theme": "drift" }))).await;
+    assert_eq!(r.0, 200);
+    assert_eq!(get(format!("{hurl}/root")).await["skin"], ygg("drift"));
+    // yggdrasil with no theme: the world as it is; clearing: the same
+    req("PUT", &format!("{hurl}/root/skin"), &[], Some(pal.clone())).await;
+    let r = req("PUT", &format!("{hurl}/root/skin"), &[], Some(json!({ "id": "yggdrasil" }))).await;
+    assert_eq!((r.0, r.1["skin"].clone()), (200, ygg("drift")), "{:?}", r.1);
+    req("PUT", &format!("{hurl}/root/skin"), &[], Some(pal.clone())).await;
+    let r = req("PUT", &format!("{hurl}/root/skin"), &[], Some(json!({ "id": null }))).await;
+    assert_eq!(r.1["skin"], ygg("drift"));
+
+    // a joined root: home sets its world through the skin route, and its skin through the theme route
+    let r = req("PUT", &format!("{hurl}/root/lab/skin"), &[], Some(json!({ "id": "yggdrasil", "theme": "stagnation" }))).await;
+    assert_eq!((r.0, r.1["skin"].clone()), (200, ygg("stagnation")), "{:?}", r.1);
+    assert_eq!(current_look_of(&lab), "stagnation");
+    let h = get(format!("{hurl}/root")).await;
+    let row = h["roots"].as_array().unwrap().iter().find(|r| r["name"] == "lab").unwrap();
+    assert_eq!((row["theme"].clone(), row["skin"].clone()), (json!("stagnation"), ygg("stagnation")), "{row:?}");
+    let lab_choice = json!({ "id": "palette", "sha256": sha, "look": null, "theme": "dusk" });
+    let r = req("PUT", &format!("{hurl}/root/lab/skin"), &[], Some(lab_choice.clone())).await;
+    assert_eq!((r.0, r.1["skin"].clone()), (200, lab_choice.clone()), "{:?}", r.1);
+    assert_eq!((current_look_of(&lab), current_skin(&lab).0), ("stagnation".to_string(), lab_choice.clone()));
+    let r = req("PUT", &format!("{hurl}/root/lab/theme"), &[], Some(json!({ "theme": "control" }))).await;
+    assert_eq!(r.0, 200, "{:?}", r.1);
+    assert_eq!(current_skin(&lab).0, ygg("control"), "lab wears yggdrasil again");
+    let st = get(format!("{hurl}/root/lab/settings")).await;
+    assert_eq!((st["theme"].clone(), st["skin"].clone()), (json!("control"), ygg("control")), "home's copy follows: {st:?}");
+    // lab's own answer, restart: the world is in root.json, the skin in skin.json
+    let lab2 = state("ygg-lab-restart", peers_of("lab", "", Some(TOKEN)));
+    std::fs::copy(lab.data_dir.join("skin.json"), lab2.data_dir.join("skin.json")).unwrap();
+    std::fs::copy(lab.data_dir.join("root.json"), lab2.data_dir.join("root.json")).unwrap();
+    crate::roots::load_look(&lab2);
+    load_choice(&lab2);
+    assert_eq!(current_skin(&lab2).0, ygg("control"));
+}
+
+/// The real yggdrasil pack (set `YGG_TEST_REAL_PACK_YGG=<dir>`; without it the test does nothing).
+#[test]
+fn the_real_yggdrasil_pack_passes_and_carries_the_eight_worlds() {
+    let Some(dir) = std::env::var_os("YGG_TEST_REAL_PACK_YGG").map(PathBuf::from) else { return };
+    let files = read_dir_pack_for_test(&dir).unwrap_or_else(|e| panic!("{e}"));
+    let m = parse_manifest(&files["skin.json"]).unwrap_or_else(|e| panic!("{e:?}"));
+    let problems = check_pack(&m, &files);
+    assert!(problems.is_empty(), "{problems:?}");
+    assert!(m.stages.is_empty() && m.looks.is_empty());
+    let themes: Vec<&str> = m.v["themes"].as_object().unwrap().keys().map(String::as_str).collect();
+    let mut worlds: Vec<&str> = crate::roots::THEMES.to_vec();
+    worlds.sort();
+    assert_eq!(themes, worlds, "the pack's themes are the brain's worlds");
+    assert!(crate::roots::is_valid_theme(m.v["defaultTheme"].as_str().unwrap()));
 }
 
 // ── run lines ────────────────────────────────────────────────────────────────
