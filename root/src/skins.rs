@@ -1,0 +1,974 @@
+//! The skin library and the per-root skin choice (ygg-skin/1, spec §2, §7, §7.1).
+//!
+//! A skin pack is a git repo; the host keeps only the files `skin.json` lists, under the pack's hash
+//! (`data/skins/<sha256>/…`, `data/skins/index.json`). The hash is the one id the host stores and
+//! serves a pack by (§2.2): sha256 over one `<path>\t<sha256 of the bytes>\n` line per pack file,
+//! sorted by path. Install (`POST /skins/install`, home only) fetches a pinned commit with the
+//! host's own git, refuses a hash mismatch and runs the static checks of the kit (§8.1) — there is
+//! no browser here, so these are text checks; the run checks stay in the kit.
+//!
+//! The choice of a skin is per root, like the theme: `PUT /root/skin` (a root's own, home only over
+//! a peer link), `PUT /root/{name}/skin` (the app, loopback), reported in `GET /root` and the
+//! settings as `skin: {id, sha256, look} | null` + `skin_rev`. A joined root only stores the choice;
+//! the bytes stay at home.
+
+use std::{
+    collections::BTreeMap,
+    path::{Path as FsPath, PathBuf},
+    sync::Mutex,
+};
+
+use axum::{
+    Json,
+    extract::{ConnectInfo, Path, State},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use crate::{AppState, door, now_ms, peers, publish};
+
+/// What this brain can do for skins and the signals a skin reads (`GET /root` → `caps`). An old
+/// brain has no `caps` at all, and a skin is then told `delegating: false` etc. by the app.
+pub fn caps() -> Value {
+    json!({ "skins": 1, "delegating": true, "error": true, "fileIn": true, "fileOut": true })
+}
+
+pub const MAX_DRAWN: usize = 300 * 1024;
+pub const MAX_LIVE: usize = 16 * 1024 * 1024;
+pub const MAX_PREVIEW: usize = 200 * 1024;
+const MAX_SMALL_JSON: usize = 256 * 1024;
+const MAX_PACK: usize = 40 * 1024 * 1024;
+const MAX_FILES: usize = 64;
+
+fn err(code: StatusCode, msg: &str) -> Response {
+    (code, Json(json!({ "error": msg }))).into_response()
+}
+
+// ── hash ─────────────────────────────────────────────────────────────────────
+
+pub fn sha_hex(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+/// §2.2: sha256 over `<path>\t<sha256 hex of the bytes>\n` for each pack file, sorted by path
+/// (bytewise: a `BTreeMap<String, _>` iterates in that order).
+pub fn pack_hash(files: &BTreeMap<String, Vec<u8>>) -> String {
+    let mut text = String::new();
+    for (path, bytes) in files {
+        text.push_str(path);
+        text.push('\t');
+        text.push_str(&sha_hex(bytes));
+        text.push('\n');
+    }
+    sha_hex(text.as_bytes())
+}
+
+pub fn valid_sha(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// `[a-z][a-z0-9-]{1,30}` — a skin id (§2.1).
+pub fn valid_skin_id(s: &str) -> bool {
+    let b = s.as_bytes();
+    (2..=31).contains(&b.len()) && b[0].is_ascii_lowercase() && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+}
+
+/// A look id: `[a-z][a-z0-9-]{0,30}`.
+pub fn valid_look_id(s: &str) -> bool {
+    let b = s.as_bytes();
+    (1..=31).contains(&b.len()) && b[0].is_ascii_lowercase() && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+}
+
+/// A path inside a pack: relative, `/`-separated, no `.`/`..`/empty/hidden segments, plain characters.
+pub fn safe_rel_path(p: &str) -> bool {
+    !p.is_empty()
+        && p.len() <= 200
+        && p.split('/').all(|seg| {
+            !seg.is_empty() && !seg.starts_with('.') && seg.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
+        })
+}
+
+// ── the manifest ─────────────────────────────────────────────────────────────
+
+pub struct Manifest {
+    pub v: Value,
+    pub id: String,
+    pub kind: String,
+    pub looks: Vec<String>,
+    /// every pack file, `skin.json` included, sorted
+    pub files: Vec<String>,
+    pub stages: Vec<String>,
+    pub themes: Vec<String>,
+    pub words: Option<String>,
+    pub preview: Option<String>,
+}
+
+fn semver_like(v: &str) -> bool {
+    let core = v.split(['-', '+']).next().unwrap_or("");
+    let parts: Vec<&str> = core.split('.').collect();
+    parts.len() == 3 && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Reads and validates `skin.json` (§2.1): the problems it finds, or the manifest with its file list.
+pub fn parse_manifest(raw: &[u8]) -> Result<Manifest, Vec<String>> {
+    let mut bad: Vec<String> = Vec::new();
+    if raw.len() > MAX_SMALL_JSON {
+        return Err(vec!["skin.json is too big".into()]);
+    }
+    let v: Value = match serde_json::from_slice(raw) {
+        Ok(v) => v,
+        Err(e) => return Err(vec![format!("skin.json is not JSON: {e}")]),
+    };
+    if !v.is_object() {
+        return Err(vec!["skin.json is not an object".into()]);
+    }
+    let id = v["id"].as_str().unwrap_or_default().to_string();
+    if !valid_skin_id(&id) {
+        bad.push("skin.json: id must match [a-z][a-z0-9-]{1,30}".into());
+    }
+    if v["name"].as_str().is_none_or(|n| n.trim().is_empty() || n.len() > 80) {
+        bad.push("skin.json: name required (1–80 characters)".into());
+    }
+    if v["version"].as_str().is_none_or(|s| !semver_like(s)) {
+        bad.push("skin.json: version must be semver (1.0.0)".into());
+    }
+    if v["interface"].as_str().is_none_or(|s| s.trim().is_empty() || s.len() > 40) {
+        bad.push("skin.json: interface required (>=1.0 <2)".into());
+    }
+    let kind = v["kind"].as_str().unwrap_or_default().to_string();
+    if kind != "drawn" && kind != "live" {
+        bad.push("skin.json: kind must be \"drawn\" or \"live\"".into());
+    }
+    let mut files: Vec<String> = vec!["skin.json".into()];
+    let mut path_of = |what: &str, p: Option<&str>, bad: &mut Vec<String>| -> Option<String> {
+        match p {
+            Some(p) if safe_rel_path(p) && p != "skin.json" => {
+                files.push(p.to_string());
+                Some(p.to_string())
+            }
+            _ => {
+                bad.push(format!("skin.json: {what} is not a safe pack path"));
+                None
+            }
+        }
+    };
+    let mut stages = Vec::new();
+    match v["slots"].as_object() {
+        Some(slots) if slots.get("presence").is_some_and(|p| p.is_string()) => {
+            for (slot, p) in slots {
+                if !valid_look_id(slot) {
+                    bad.push(format!("skin.json: slot name {slot:?} is not valid"));
+                    continue;
+                }
+                if let Some(p) = path_of(&format!("slots.{slot}"), p.as_str(), &mut bad) {
+                    if !p.ends_with(".html") {
+                        bad.push(format!("skin.json: slots.{slot} must be an .html file"));
+                    }
+                    stages.push(p);
+                }
+            }
+        }
+        _ => bad.push("skin.json: slots.presence required".into()),
+    }
+    let mut looks = Vec::new();
+    match v["looks"].as_array().filter(|a| !a.is_empty() && a.len() <= 24) {
+        Some(arr) => {
+            for l in arr {
+                match l["id"].as_str().filter(|i| valid_look_id(i)) {
+                    Some(i) if !looks.contains(&i.to_string()) => looks.push(i.to_string()),
+                    _ => bad.push("skin.json: looks[] need distinct ids ([a-z][a-z0-9-]*)".into()),
+                }
+                if l["name"].as_str().is_none_or(|n| n.trim().is_empty() || n.len() > 60) {
+                    bad.push("skin.json: every look needs a name".into());
+                }
+            }
+        }
+        None => bad.push("skin.json: looks required (at least one)".into()),
+    }
+    let mut themes = Vec::new();
+    if !v["themes"].is_null() {
+        match v["themes"].as_object() {
+            Some(t) => {
+                for (look, p) in t {
+                    if !looks.contains(look) {
+                        bad.push(format!("skin.json: themes.{look} is not a look"));
+                    }
+                    if let Some(p) = path_of(&format!("themes.{look}"), p.as_str(), &mut bad) {
+                        themes.push(p);
+                    }
+                }
+            }
+            None => bad.push("skin.json: themes must be an object".into()),
+        }
+    }
+    let mut words = None;
+    if !v["words"].is_null() {
+        words = path_of("words", v["words"].as_str(), &mut bad);
+    }
+    let mut preview = None;
+    if !v["preview"].is_null() {
+        preview = path_of("preview", v["preview"].as_str(), &mut bad);
+    }
+    if !v["voice"].is_null() && !v["voice"].is_object() {
+        bad.push("skin.json: voice must be an object".into());
+    }
+    files.sort();
+    files.dedup();
+    if files.len() > MAX_FILES {
+        bad.push("skin.json: too many pack files".into());
+    }
+    if bad.is_empty() { Ok(Manifest { v, id, kind, looks, files, stages, themes, words, preview }) } else { Err(bad) }
+}
+
+// ── the static checks (§8.1, the text half) ──────────────────────────────────
+
+/// One start tag found in an HTML text: lowercase name, attributes (lowercase name, value as written).
+struct Tag {
+    attrs: Vec<(String, String)>,
+}
+
+/// The start tags of `html`, comments and the bodies of `script`/`style`/`textarea`/`title` skipped.
+fn tags(html: &[u8]) -> Vec<Tag> {
+    let lc = html.to_ascii_lowercase();
+    let find = |from: usize, pat: &[u8]| lc[from..].windows(pat.len()).position(|w| w == pat).map(|p| from + p);
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < lc.len() {
+        let Some(lt) = lc[i..].iter().position(|&b| b == b'<').map(|p| i + p) else { break };
+        i = lt + 1;
+        if lc[lt..].starts_with(b"<!--") {
+            i = find(lt + 4, b"-->").map_or(lc.len(), |e| e + 3);
+            continue;
+        }
+        if !lc.get(i).is_some_and(|b| b.is_ascii_alphabetic()) {
+            i = lc[i..].iter().position(|&b| b == b'>').map_or(lc.len(), |p| i + p + 1);
+            continue;
+        }
+        let name_end = lc[i..].iter().position(|b| b.is_ascii_whitespace() || *b == b'/' || *b == b'>').map_or(lc.len(), |p| i + p);
+        let name = String::from_utf8_lossy(&lc[i..name_end]).to_string();
+        i = name_end;
+        let mut attrs = Vec::new();
+        loop {
+            while i < lc.len() && (lc[i].is_ascii_whitespace() || lc[i] == b'/') {
+                i += 1;
+            }
+            if i >= lc.len() {
+                break;
+            }
+            if lc[i] == b'>' {
+                i += 1;
+                break;
+            }
+            let ns = i;
+            while i < lc.len() && !lc[i].is_ascii_whitespace() && !matches!(lc[i], b'=' | b'>' | b'/') {
+                i += 1;
+            }
+            let aname = String::from_utf8_lossy(&lc[ns..i]).to_string();
+            while i < lc.len() && lc[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            let mut value = String::new();
+            if i < lc.len() && lc[i] == b'=' {
+                i += 1;
+                while i < lc.len() && lc[i].is_ascii_whitespace() {
+                    i += 1;
+                }
+                if i < lc.len() && (lc[i] == b'"' || lc[i] == b'\'') {
+                    let q = lc[i];
+                    let vs = i + 1;
+                    i = lc[vs..].iter().position(|&b| b == q).map_or(lc.len(), |p| vs + p);
+                    value = String::from_utf8_lossy(&lc[vs..i.min(lc.len())]).to_string();
+                    i = (i + 1).min(lc.len());
+                } else {
+                    let vs = i;
+                    while i < lc.len() && !lc[i].is_ascii_whitespace() && lc[i] != b'>' {
+                        i += 1;
+                    }
+                    value = String::from_utf8_lossy(&lc[vs..i]).to_string();
+                }
+            }
+            if !aname.is_empty() {
+                attrs.push((aname, value));
+            }
+        }
+        if matches!(name.as_str(), "script" | "style" | "textarea" | "title") {
+            let close = format!("</{name}");
+            i = find(i, close.as_bytes()).unwrap_or(lc.len());
+        }
+        out.push(Tag { attrs });
+    }
+    out
+}
+
+fn contains(hay: &[u8], needle: &str) -> bool {
+    !needle.is_empty() && hay.windows(needle.len()).any(|w| w == needle.as_bytes())
+}
+
+/// Every `http:`/`https:` in `lc` except an XML namespace name (`http://www.w3.org/…`, the `xmlns` of an inline svg).
+fn external_urls(lc: &[u8]) -> bool {
+    for pat in ["http:", "https:"] {
+        let mut from = 0;
+        while let Some(p) = lc[from..].windows(pat.len()).position(|w| w == pat.as_bytes()) {
+            let at = from + p;
+            let rest = &lc[at + pat.len()..];
+            if !rest.starts_with(b"//www.w3.org/") {
+                return true;
+            }
+            from = at + pat.len();
+        }
+    }
+    false
+}
+
+/// `url(` that is not `data:` or `#id`.
+fn bad_css_url(lc: &[u8]) -> bool {
+    let mut from = 0;
+    while let Some(p) = lc[from..].windows(4).position(|w| w == b"url(") {
+        let at = from + p + 4;
+        let rest: &[u8] = &lc[at..];
+        let skip = rest.iter().take_while(|b| matches!(**b, b' ' | b'\t' | b'\n' | b'\r' | b'"' | b'\'')).count();
+        let rest = &rest[skip..];
+        if !(rest.starts_with(b"data:") || rest.starts_with(b"#")) {
+            return true;
+        }
+        from = at;
+    }
+    false
+}
+
+/// A drawn stage (§1, §8.1): no script, no handlers, no external reference, ready at `load`.
+pub fn check_drawn(path: &str, bytes: &[u8]) -> Vec<String> {
+    let mut bad = Vec::new();
+    if bytes.len() > MAX_DRAWN {
+        bad.push(format!("{path}: {} KB is over the 300 KB budget of a drawn stage", bytes.len() / 1024));
+    }
+    let lc = bytes.to_ascii_lowercase();
+    for (pat, what) in [("<script", "a <script>"), ("<link", "a <link>"), ("<iframe", "an <iframe>"), ("javascript:", "a javascript: URL"), ("@import", "an @import")] {
+        if contains(&lc, pat) {
+            bad.push(format!("{path}: drawn stages may not have {what}"));
+        }
+    }
+    if tags(bytes).iter().any(|t| t.attrs.iter().any(|(n, _)| n.len() > 2 && n.starts_with("on") && n[2..].bytes().all(|c| c.is_ascii_lowercase()))) {
+        bad.push(format!("{path}: drawn stages may not have on*= handler attributes"));
+    }
+    if bad_css_url(&lc) {
+        bad.push(format!("{path}: url() may only name data: or #id"));
+    }
+    if external_urls(&lc) {
+        bad.push(format!("{path}: no http: or https: references"));
+    }
+    let marked = ["data-kind=\"drawn\"", "data-kind='drawn'", "data-kind=drawn"].iter().any(|m| contains(&lc, m));
+    if !marked {
+        bad.push(format!("{path}: a drawn stage must carry data-kind=\"drawn\""));
+    }
+    bad
+}
+
+/// A live stage: one file, no network, no WebRTC (§1, §8.1).
+pub fn check_live(path: &str, bytes: &[u8]) -> Vec<String> {
+    let mut bad = Vec::new();
+    if bytes.len() > MAX_LIVE {
+        bad.push(format!("{path}: {} MB is over the 16 MB budget of a live stage", bytes.len() / (1024 * 1024)));
+    }
+    if contains(bytes, "RTCPeerConnection") {
+        bad.push(format!("{path}: a live stage must not use WebRTC (RTCPeerConnection)"));
+    }
+    const URL_ATTRS: &[&str] = &["src", "href", "xlink:href", "poster", "data", "action", "formaction", "srcset", "background", "cite", "ping", "manifest", "codebase"];
+    for t in tags(bytes) {
+        for (n, v) in &t.attrs {
+            let v = v.trim();
+            let external = v.contains("http://") || v.contains("https://") || v.starts_with("//");
+            let open = URL_ATTRS.contains(&n.as_str()) && !v.is_empty() && !(v.starts_with("data:") || v.starts_with("blob:") || v.starts_with('#'));
+            if (external && !n.starts_with("xmlns")) || open {
+                bad.push(format!("{path}: a live stage is one file — attribute {n}=\"{}\" points outside it", v.chars().take(60).collect::<String>()));
+                return bad;
+            }
+        }
+    }
+    bad
+}
+
+fn check_theme(path: &str, bytes: &[u8]) -> Vec<String> {
+    let mut bad = Vec::new();
+    let Ok(v) = serde_json::from_slice::<Value>(bytes) else { return vec![format!("{path}: not JSON")] };
+    let Some(o) = v.as_object() else { return vec![format!("{path}: not an object")] };
+    for (k, val) in o {
+        if !k.starts_with("--oz-") || !k.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') {
+            bad.push(format!("{path}: only --oz-* keys ({k:?})"));
+        }
+        match val.as_str() {
+            Some(s) if s.len() <= 120 => {
+                let l = s.to_ascii_lowercase();
+                if l.contains("url(") || l.contains("image-set(") || l.contains("/*") || l.contains("expression(") || s.chars().any(|c| matches!(c, ';' | '{' | '}' | '<' | '>' | '\\' | '@') || c.is_control()) {
+                    bad.push(format!("{path}: {k} holds more than a colour or a length"));
+                }
+            }
+            _ => bad.push(format!("{path}: {k} must be a short string")),
+        }
+    }
+    bad
+}
+
+fn check_words(path: &str, bytes: &[u8]) -> Vec<String> {
+    let Ok(v) = serde_json::from_slice::<Value>(bytes) else { return vec![format!("{path}: not JSON")] };
+    let Some(o) = v.as_object() else { return vec![format!("{path}: not an object")] };
+    if o.len() > 600 || o.iter().any(|(k, w)| k.len() > 80 || w.as_str().is_none_or(|s| s.len() > 300 || s.chars().any(|c| c.is_control() && c != '\n'))) {
+        return vec![format!("{path}: words are strings of at most 300 characters")];
+    }
+    Vec::new()
+}
+
+/// All static checks of a pack: the manifest's files are there, each within its budget and rules.
+pub fn check_pack(m: &Manifest, files: &BTreeMap<String, Vec<u8>>) -> Vec<String> {
+    let mut bad = Vec::new();
+    for f in &m.files {
+        if !files.contains_key(f) {
+            bad.push(format!("{f}: listed in skin.json but not in the repo"));
+        }
+    }
+    for f in files.keys() {
+        if !m.files.contains(f) {
+            bad.push(format!("{f}: not a pack file"));
+        }
+    }
+    for p in &m.stages {
+        if let Some(b) = files.get(p) {
+            bad.extend(if m.kind == "live" { check_live(p, b) } else { check_drawn(p, b) });
+        }
+    }
+    for p in &m.themes {
+        if let Some(b) = files.get(p) {
+            bad.extend(check_theme(p, b));
+        }
+    }
+    if let Some(b) = m.words.as_ref().and_then(|p| files.get(p).map(|b| (p, b))) {
+        bad.extend(check_words(b.0, b.1));
+    }
+    if let Some((p, b)) = m.preview.as_ref().and_then(|p| files.get(p).map(|b| (p, b))) {
+        if b.len() > MAX_PREVIEW {
+            bad.push(format!("{p}: the preview is over 200 KB"));
+        }
+        if !p.ends_with(".webp") || b.len() < 12 || &b[..4] != b"RIFF" || &b[8..12] != b"WEBP" {
+            bad.push(format!("{p}: the preview must be a webp image"));
+        }
+    }
+    bad
+}
+
+// ── the library ──────────────────────────────────────────────────────────────
+
+fn skins_dir(st: &AppState) -> PathBuf {
+    st.data_dir.join("skins")
+}
+
+fn index_file(st: &AppState) -> PathBuf {
+    skins_dir(st).join("index.json")
+}
+
+static INDEX_LOCK: Mutex<()> = Mutex::new(());
+
+fn read_index(st: &AppState) -> serde_json::Map<String, Value> {
+    std::fs::read(index_file(st)).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).and_then(|v| v.as_object().cloned()).unwrap_or_default()
+}
+
+fn atomic_write(path: &FsPath, body: &[u8]) -> std::io::Result<()> {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("json.{}.{n}.tmp", std::process::id()));
+    std::fs::write(&tmp, body).and_then(|_| std::fs::rename(&tmp, path)).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+/// The stored pack `sha`'s manifest (None: not installed, or damaged).
+fn stored_manifest(st: &AppState, sha: &str) -> Option<Manifest> {
+    if !valid_sha(sha) {
+        return None;
+    }
+    let raw = std::fs::read(skins_dir(st).join(sha).join("skin.json")).ok()?;
+    parse_manifest(&raw).ok()
+}
+
+fn listing(m: &Manifest, sha: &str, meta: &Value) -> Value {
+    json!({
+        "id": m.id, "sha256": sha, "kind": m.kind, "name": m.v["name"], "version": m.v["version"],
+        "interface": m.v["interface"], "looks": m.v["looks"], "slots": m.v["slots"],
+        "themes": if m.v["themes"].is_object() { m.v["themes"].clone() } else { json!({}) },
+        "words": m.v["words"], "voice": m.v["voice"], "preview": m.v["preview"],
+        "installed": meta["installed"], "source": meta["source"],
+    })
+}
+
+/// `GET /skins` → the installed packs, by id then hash.
+pub async fn get_skins(State(st): State<AppState>) -> Response {
+    let dir = skins_dir(&st);
+    let index = read_index(&st);
+    let mut out: Vec<Value> = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for e in rd.flatten() {
+            let Some(sha) = e.file_name().to_str().map(String::from).filter(|n| valid_sha(n)) else { continue };
+            if let Some(m) = stored_manifest(&st, &sha) {
+                out.push(listing(&m, &sha, index.get(&sha).unwrap_or(&Value::Null)));
+            }
+        }
+    }
+    out.sort_by(|a, b| (a["id"].as_str(), a["sha256"].as_str()).cmp(&(b["id"].as_str(), b["sha256"].as_str())));
+    Json(Value::Array(out)).into_response()
+}
+
+fn content_type(path: &str) -> &'static str {
+    match path.rsplit('.').next().unwrap_or("") {
+        "html" => "text/html; charset=utf-8",
+        "json" => "application/json",
+        "webp" => "image/webp",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "svg" => "image/svg+xml",
+        "css" => "text/css; charset=utf-8",
+        "md" | "txt" => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}
+
+/// `GET /skin/{sha256}/{path}` → one file of an installed pack (only files `skin.json` lists).
+pub async fn get_skin_file(State(st): State<AppState>, Path((sha, path)): Path<(String, String)>, headers: HeaderMap) -> Response {
+    if !valid_sha(&sha) || !safe_rel_path(&path) {
+        return err(StatusCode::NOT_FOUND, "no such skin file");
+    }
+    let Some(m) = stored_manifest(&st, &sha) else { return err(StatusCode::NOT_FOUND, "no such skin") };
+    if !m.files.contains(&path) {
+        return err(StatusCode::NOT_FOUND, "no such skin file");
+    }
+    let etag = format!("\"{sha}\"");
+    let cache = [(header::CACHE_CONTROL, "private, max-age=31536000, immutable"), (header::X_CONTENT_TYPE_OPTIONS, "nosniff")];
+    if headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()).is_some_and(|v| v.split(',').any(|t| t.trim().trim_start_matches("W/") == etag)) {
+        let mut r = (StatusCode::NOT_MODIFIED, cache).into_response();
+        r.headers_mut().insert(header::ETAG, HeaderValue::from_str(&etag).unwrap());
+        return r;
+    }
+    let file = skins_dir(&st).join(&sha).join(&path);
+    // a symlink in the store would be a way out of the pack: never followed
+    match tokio::fs::symlink_metadata(&file).await {
+        Ok(md) if md.is_file() => {}
+        _ => return err(StatusCode::NOT_FOUND, "no such skin file"),
+    }
+    match tokio::fs::read(&file).await {
+        Ok(bytes) => {
+            let mut r = (StatusCode::OK, cache, bytes).into_response();
+            r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type(&path)));
+            r.headers_mut().insert(header::ETAG, HeaderValue::from_str(&etag).unwrap());
+            r
+        }
+        Err(_) => err(StatusCode::NOT_FOUND, "no such skin file"),
+    }
+}
+
+// ── install ──────────────────────────────────────────────────────────────────
+
+/// What an install refused: HTTP code, words, and the problems found.
+struct Refusal(StatusCode, String, Vec<String>);
+
+impl Refusal {
+    fn new(code: StatusCode, msg: impl Into<String>) -> Self {
+        Refusal(code, msg.into(), vec![])
+    }
+    fn into_response(self) -> Response {
+        let mut body = json!({ "ok": false, "error": self.1 });
+        if !self.2.is_empty() {
+            body["problems"] = json!(self.2);
+        }
+        (self.0, Json(body)).into_response()
+    }
+}
+
+fn valid_repo(r: &str) -> bool {
+    let Some((owner, name)) = r.split_once('/') else { return false };
+    let ok = |s: &str, dots: bool| !s.is_empty() && s.len() <= 100 && !s.starts_with(['.', '-']) && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_' || (dots && c == b'.'));
+    ok(owner, false) && ok(name, true) && !name.ends_with(".git") && name != ".." && !name.contains("..")
+}
+
+fn valid_commit(c: &str) -> bool {
+    c.len() == 40 && c.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Where `https://github.com/<repo>.git` points; `YGG_SKIN_GIT_BASE` (an operator's setting, e.g. a
+/// `file://` directory of repos in a rig) replaces `https://github.com`.
+fn git_url(repo: &str) -> (String, bool) {
+    match std::env::var("YGG_SKIN_GIT_BASE").ok().filter(|b| !b.trim().is_empty()) {
+        Some(b) => (format!("{}/{repo}.git", b.trim_end_matches('/')), true),
+        None => (format!("https://github.com/{repo}.git"), false),
+    }
+}
+
+async fn git(dir: &FsPath, args: &[&str], allow_file: bool) -> Result<Vec<u8>, String> {
+    let mut c = tokio::process::Command::new("git");
+    c.arg("-C").arg(dir).args(args).kill_on_drop(true);
+    c.env("GIT_TERMINAL_PROMPT", "0").env("GIT_ALLOW_PROTOCOL", if allow_file { "file:https" } else { "https" });
+    c.stdin(std::process::Stdio::null());
+    let out = tokio::time::timeout(std::time::Duration::from_secs(120), c.output())
+        .await
+        .map_err(|_| "git did not answer in 120 s".to_string())?
+        .map_err(|e| format!("git could not run: {e}"))?;
+    if out.status.success() {
+        Ok(out.stdout)
+    } else {
+        let e = String::from_utf8_lossy(&out.stderr);
+        Err(format!("git {}: {}", args.first().unwrap_or(&""), e.lines().last().unwrap_or("failed").chars().take(200).collect::<String>()))
+    }
+}
+
+/// The pack files of a pinned commit: fetched into a throwaway repo, read from the object store
+/// (no checkout: no hooks, no symlinks followed), regular files only.
+async fn read_git_pack(tmp: &FsPath, repo: &str, commit: &str) -> Result<BTreeMap<String, Vec<u8>>, Refusal> {
+    let (url, allow_file) = git_url(repo);
+    std::fs::create_dir_all(tmp).map_err(|e| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, format!("no scratch dir: {e}")))?;
+    let fail = |e: String| Refusal::new(StatusCode::BAD_GATEWAY, e);
+    git(tmp, &["init", "-q"], allow_file).await.map_err(fail)?;
+    git(tmp, &["fetch", "-q", "--depth", "1", "--no-tags", "--no-recurse-submodules", "--", &url, commit], allow_file).await.map_err(fail)?;
+    let head = String::from_utf8_lossy(&git(tmp, &["rev-parse", "FETCH_HEAD"], allow_file).await.map_err(fail)?).trim().to_string();
+    if head != commit {
+        return Err(Refusal::new(StatusCode::UNPROCESSABLE_ENTITY, format!("fetched {head}, not the pinned commit")));
+    }
+    // path → (mode, oid, size)
+    let tree = git(tmp, &["ls-tree", "-r", "-l", "-z", "FETCH_HEAD"], allow_file).await.map_err(fail)?;
+    let mut entries: BTreeMap<String, (String, String, usize)> = BTreeMap::new();
+    for rec in tree.split(|b| *b == 0).filter(|r| !r.is_empty()) {
+        let s = String::from_utf8_lossy(rec);
+        let Some((meta, path)) = s.split_once('\t') else { continue };
+        let mut f = meta.split_whitespace();
+        let (mode, kind, oid, size) = (f.next().unwrap_or(""), f.next().unwrap_or(""), f.next().unwrap_or(""), f.next().unwrap_or("0"));
+        if kind == "blob" && (mode == "100644" || mode == "100755") {
+            entries.insert(path.to_string(), (mode.to_string(), oid.to_string(), size.parse().unwrap_or(usize::MAX)));
+        }
+    }
+    let read = |path: &str| -> Option<(String, usize)> { entries.get(path).map(|(_, oid, size)| (oid.clone(), *size)) };
+    let Some((oid, size)) = read("skin.json") else { return Err(Refusal::new(StatusCode::UNPROCESSABLE_ENTITY, "no skin.json at the root of the repo")) };
+    if size > MAX_SMALL_JSON {
+        return Err(Refusal::new(StatusCode::UNPROCESSABLE_ENTITY, "skin.json is too big"));
+    }
+    let manifest_bytes = git(tmp, &["cat-file", "blob", &oid], allow_file).await.map_err(fail)?;
+    let m = parse_manifest(&manifest_bytes).map_err(|p| Refusal(StatusCode::UNPROCESSABLE_ENTITY, "skin.json is not valid".into(), p))?;
+    let mut files = BTreeMap::new();
+    let mut total = 0usize;
+    for path in &m.files {
+        let Some((oid, size)) = read(path) else {
+            return Err(Refusal(StatusCode::UNPROCESSABLE_ENTITY, "the pack is not complete".into(), vec![format!("{path}: listed in skin.json but not a regular file in the repo")]));
+        };
+        total = total.saturating_add(size);
+        if size > MAX_LIVE || total > MAX_PACK {
+            return Err(Refusal::new(StatusCode::UNPROCESSABLE_ENTITY, format!("{path}: the pack is too big")));
+        }
+        files.insert(path.clone(), git(tmp, &["cat-file", "blob", &oid], allow_file).await.map_err(fail)?);
+    }
+    Ok(files)
+}
+
+/// The pack files of a directory (tests, rigs): the files `skin.json` lists, regular files only.
+fn read_dir_pack(dir: &FsPath) -> Result<BTreeMap<String, Vec<u8>>, Refusal> {
+    let bad = |m: String| Refusal::new(StatusCode::UNPROCESSABLE_ENTITY, m);
+    let regular = |p: &FsPath| std::fs::symlink_metadata(p).ok().filter(|m| m.is_file());
+    let mpath = dir.join("skin.json");
+    regular(&mpath).ok_or_else(|| bad("no skin.json in the directory".into()))?;
+    let raw = std::fs::read(&mpath).map_err(|e| bad(format!("skin.json: {e}")))?;
+    let m = parse_manifest(&raw).map_err(|p| Refusal(StatusCode::UNPROCESSABLE_ENTITY, "skin.json is not valid".into(), p))?;
+    let mut files = BTreeMap::new();
+    let mut total = 0usize;
+    for path in &m.files {
+        let p = dir.join(path);
+        let Some(md) = regular(&p) else {
+            return Err(Refusal(StatusCode::UNPROCESSABLE_ENTITY, "the pack is not complete".into(), vec![format!("{path}: listed in skin.json but not a regular file")]));
+        };
+        total = total.saturating_add(md.len() as usize);
+        if md.len() as usize > MAX_LIVE || total > MAX_PACK {
+            return Err(bad(format!("{path}: the pack is too big")));
+        }
+        files.insert(path.clone(), std::fs::read(&p).map_err(|e| bad(format!("{path}: {e}")))?);
+    }
+    Ok(files)
+}
+
+/// Hash, check, store. Returns the pack's listing row and whether it was already there.
+fn finish_install(st: &AppState, files: BTreeMap<String, Vec<u8>>, expect_sha: Option<&str>, expect_id: Option<&str>, expect_kind: Option<&str>, source: Value) -> Result<(Value, bool), Refusal> {
+    let unprocessable = |msg: String, problems: Vec<String>| Refusal(StatusCode::UNPROCESSABLE_ENTITY, msg, problems);
+    let m = parse_manifest(files.get("skin.json").map(Vec::as_slice).unwrap_or_default()).map_err(|p| unprocessable("skin.json is not valid".into(), p))?;
+    let sha = pack_hash(&files);
+    if let Some(want) = expect_sha {
+        if want != sha {
+            return Err(unprocessable(format!("pack hash mismatch: the registry line says {want}, the commit holds {sha}"), vec![]));
+        }
+    }
+    if expect_id.is_some_and(|i| i != m.id) {
+        return Err(unprocessable(format!("the pack's id is {:?}, the line says {:?}", m.id, expect_id.unwrap_or_default()), vec![]));
+    }
+    if expect_kind.is_some_and(|k| k != m.kind) {
+        return Err(unprocessable(format!("the pack's kind is {:?}, the line says {:?}", m.kind, expect_kind.unwrap_or_default()), vec![]));
+    }
+    let problems = check_pack(&m, &files);
+    if !problems.is_empty() {
+        return Err(unprocessable("the pack fails the static checks".into(), problems));
+    }
+    let dir = skins_dir(st);
+    let target = dir.join(&sha);
+    let _g = INDEX_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let io = |e: std::io::Error| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, format!("could not store the pack: {e}"));
+    let already = target.join("skin.json").is_file();
+    if !already {
+        let scratch = dir.join(format!(".store-{}", uuid::Uuid::new_v4().simple()));
+        let write = || -> std::io::Result<()> {
+            for (path, bytes) in &files {
+                let p = scratch.join(path);
+                if let Some(parent) = p.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                std::fs::write(&p, bytes)?;
+            }
+            let _ = std::fs::remove_dir_all(&target);
+            std::fs::rename(&scratch, &target)
+        };
+        if let Err(e) = write() {
+            let _ = std::fs::remove_dir_all(&scratch);
+            return Err(io(e));
+        }
+    }
+    let mut index = read_index(st);
+    let meta = index.get(&sha).cloned().filter(|_| already).unwrap_or_else(|| json!({ "installed": now_ms(), "source": source }));
+    index.insert(sha.clone(), meta.clone());
+    atomic_write(&index_file(st), &serde_json::to_vec_pretty(&Value::Object(index)).unwrap_or_default()).map_err(io)?;
+    Ok((listing(&m, &sha, &meta), already))
+}
+
+#[cfg(test)]
+pub fn read_dir_pack_for_test(dir: &FsPath) -> Result<BTreeMap<String, Vec<u8>>, String> {
+    read_dir_pack(dir).map_err(|r| format!("{} {:?}", r.1, r.2))
+}
+
+/// Whether `{dir}` installs are open: tests, and a rig that sets `YGG_SKIN_ALLOW_DIR=1`.
+fn dir_installs_allowed() -> bool {
+    cfg!(test) || std::env::var("YGG_SKIN_ALLOW_DIR").is_ok_and(|v| v.trim() == "1")
+}
+
+/// `POST /skins/install {line: {id, repo, commit, sha256, kind?}}` (a registry line, spec §7; its
+/// fields may also sit at the top) or `{dir, sha256?}` (a local pack directory, tests and rigs).
+/// Home root only; the app's door only. Answers `{ok, sha256, id, kind, version, already, skin}`.
+pub async fn post_install(State(st): State<AppState>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    if peers::from_peer(&headers) {
+        return err(StatusCode::FORBIDDEN, "only this root's own app installs skins");
+    }
+    if let Some(home) = &st.config.peers.home {
+        return err(StatusCode::FORBIDDEN, &format!("only the home root ({home}) keeps the skin library"));
+    }
+    if !door::presented(&headers) {
+        return err(StatusCode::FORBIDDEN, "installing a skin needs the door");
+    }
+    match install(&st, &body).await {
+        Ok((row, already)) => Json(json!({ "ok": true, "sha256": row["sha256"], "id": row["id"], "kind": row["kind"], "version": row["version"], "already": already, "skin": row })).into_response(),
+        Err(r) => r.into_response(),
+    }
+}
+
+async fn install(st: &AppState, body: &Value) -> Result<(Value, bool), Refusal> {
+    let bad = |m: &str| Refusal::new(StatusCode::BAD_REQUEST, m);
+    let line = if body["line"].is_object() { &body["line"] } else { body };
+    let expect_sha = match line["sha256"].as_str() {
+        Some(s) if valid_sha(s) => Some(s.to_string()),
+        Some(_) => return Err(bad("sha256 must be 64 lowercase hex digits")),
+        None => None,
+    };
+    let expect_id = line["id"].as_str().map(String::from);
+    if expect_id.as_deref().is_some_and(|i| !valid_skin_id(i)) {
+        return Err(bad("id is not a skin id"));
+    }
+    let expect_kind = line["kind"].as_str().map(String::from);
+    if let Some(dir) = body["dir"].as_str() {
+        if !dir_installs_allowed() {
+            return Err(Refusal::new(StatusCode::FORBIDDEN, "installing from a directory is off on this root"));
+        }
+        let dir = PathBuf::from(dir);
+        let files = tokio::task::spawn_blocking({
+            let dir = dir.clone();
+            move || read_dir_pack(&dir)
+        })
+        .await
+        .map_err(|_| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, "reading the directory failed"))??;
+        let source = json!({ "dir": dir.display().to_string() });
+        return finish_blocking(st, files, expect_sha, expect_id, expect_kind, source).await;
+    }
+    let repo = line["repo"].as_str().unwrap_or_default();
+    let commit = line["commit"].as_str().unwrap_or_default();
+    if !valid_repo(repo) {
+        return Err(bad("repo must be <owner>/<name>"));
+    }
+    if !valid_commit(commit) {
+        return Err(bad("commit must be 40 hex digits — a branch name is not installed"));
+    }
+    if expect_sha.is_none() {
+        return Err(bad("sha256 (the pack hash) is required"));
+    }
+    let tmp = skins_dir(st).join(format!(".fetch-{}", uuid::Uuid::new_v4().simple()));
+    let files = read_git_pack(&tmp, repo, commit).await;
+    let _ = std::fs::remove_dir_all(&tmp);
+    let source = json!({ "repo": repo, "commit": commit });
+    finish_blocking(st, files?, expect_sha, expect_id, expect_kind, source).await
+}
+
+async fn finish_blocking(st: &AppState, files: BTreeMap<String, Vec<u8>>, sha: Option<String>, id: Option<String>, kind: Option<String>, source: Value) -> Result<(Value, bool), Refusal> {
+    let st = st.clone();
+    tokio::task::spawn_blocking(move || finish_install(&st, files, sha.as_deref(), id.as_deref(), kind.as_deref(), source))
+        .await
+        .map_err(|_| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, "the install task died"))?
+}
+
+// ── the choice per root ──────────────────────────────────────────────────────
+
+fn choice_file(st: &AppState) -> PathBuf {
+    st.data_dir.join("skin.json")
+}
+
+/// This root's skin choice and its revision: `({id, sha256, look} | null, rev)`.
+pub fn current_skin(st: &AppState) -> (Value, u64) {
+    st.config.peers.skin.lock().unwrap().clone()
+}
+
+/// At start: loads `data/skin.json`.
+pub fn load_choice(st: &AppState) {
+    let loaded = std::fs::read(choice_file(st)).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).map(|v| {
+        let skin = &v["skin"];
+        let ok = skin["id"].as_str().is_some_and(valid_skin_id) && skin["sha256"].as_str().is_some_and(valid_sha) && skin["look"].as_str().is_some_and(valid_look_id);
+        let skin = if ok { json!({ "id": skin["id"], "sha256": skin["sha256"], "look": skin["look"] }) } else { Value::Null };
+        (skin, v["rev"].as_u64().unwrap_or(1))
+    });
+    *st.config.peers.skin.lock().unwrap() = loaded.unwrap_or((Value::Null, 0));
+}
+
+/// Saves the choice (atomic) and bumps the revision. `None` clears it.
+pub fn set_local_skin(st: &AppState, choice: Option<(String, String, String)>) -> Result<(Value, u64), String> {
+    let skin = choice.map_or(Value::Null, |(id, sha256, look)| json!({ "id": id, "sha256": sha256, "look": look }));
+    let rev = {
+        let mut g = st.config.peers.skin.lock().unwrap();
+        let rev = g.1.saturating_add(1);
+        *g = (skin.clone(), rev);
+        rev
+    };
+    let body = serde_json::to_vec_pretty(&json!({ "skin": skin, "rev": rev })).unwrap_or_default();
+    atomic_write(&choice_file(st), &body).map_err(|e| format!("could not save skin.json: {e}"))?;
+    publish(st, "root.updated", json!({ "root": st.config.peers.me, "skin": skin, "skin_rev": rev }));
+    Ok((skin, rev))
+}
+
+/// The body of a choice: `Ok(None)` = clear (`{id: null}`), `Ok(Some((id, sha256, look)))`.
+fn read_choice(body: &Value) -> Result<Option<(String, String, String)>, String> {
+    match body.get("id") {
+        Some(Value::Null) => return Ok(None),
+        None => return Err("id required ({\"id\": null} clears the skin)".into()),
+        _ => {}
+    }
+    let id = body["id"].as_str().filter(|i| valid_skin_id(i)).ok_or("id is not a skin id")?;
+    let sha = body["sha256"].as_str().filter(|s| valid_sha(s)).ok_or("sha256 must be 64 lowercase hex digits")?;
+    let look = body["look"].as_str().filter(|l| valid_look_id(l)).ok_or("look is not a look id")?;
+    Ok(Some((id.to_string(), sha.to_string(), look.to_string())))
+}
+
+/// The home root holds the bytes: a choice must name an installed pack and one of its looks.
+fn check_installed(st: &AppState, choice: &(String, String, String)) -> Result<(), (StatusCode, String)> {
+    let Some(m) = stored_manifest(st, &choice.1) else {
+        return Err((StatusCode::NOT_FOUND, format!("skin {} ({}) is not installed on the home root", choice.0, &choice.1[..12])));
+    };
+    if m.id != choice.0 {
+        return Err((StatusCode::BAD_REQUEST, format!("pack {} is skin {:?}, not {:?}", &choice.1[..12], m.id, choice.0)));
+    }
+    if !m.looks.contains(&choice.2) {
+        return Err((StatusCode::BAD_REQUEST, format!("skin {} has no look {:?} ({})", m.id, choice.2, m.looks.join(" | "))));
+    }
+    Ok(())
+}
+
+fn answer(root: &str, skin: &Value, rev: u64) -> Response {
+    Json(json!({ "root": root, "skin": skin, "skin_rev": rev, "rev": rev })).into_response()
+}
+
+/// `PUT /root/skin {id, sha256, look}` — this root's own skin (`data/skin.json`); `{id: null}`
+/// clears it. Over a peer link only the home root may change it. A joined root only stores the
+/// choice (its bytes are at home); the home root refuses a pack it does not hold.
+pub async fn put_self_skin(State(st): State<AppState>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    if peers::from_peer(&headers) {
+        if let Some(home) = &st.config.peers.home {
+            if let Some(from) = headers.get("x-ygg-from").and_then(|v| v.to_str().ok()).filter(|s| !s.is_empty()) {
+                if !st.config.peers.is_home(from) {
+                    eprintln!("root {}: skin change from {from:?} refused — only home ({home}) changes it", st.config.peers.me);
+                    return err(StatusCode::FORBIDDEN, "only the home root may change this root's settings");
+                }
+            }
+        }
+    }
+    let choice = match read_choice(&body) {
+        Ok(c) => c,
+        Err(e) => return err(StatusCode::BAD_REQUEST, &e),
+    };
+    if let (Some(c), None) = (&choice, &st.config.peers.home) {
+        if let Err((code, e)) = check_installed(&st, c) {
+            return err(code, &e);
+        }
+    }
+    match set_local_skin(&st, choice) {
+        Ok((skin, rev)) => answer(&st.config.peers.me, &skin, rev),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
+}
+
+/// `PUT /root/{name}/skin` (also `/roots/{name}/skin`) — from this computer only (the app): sets
+/// `name`'s skin on `name` itself and updates home's cached copy. A peer that answers 404 has a
+/// brain older than skins: `{error, too_old: true}` with its 404.
+pub async fn put_peer_skin(
+    State(st): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    let name = st.config.peers.canon(&name);
+    if !addr.ip().is_loopback() || peers::from_peer(&headers) {
+        return err(StatusCode::FORBIDDEN, "only this root changes a root's settings");
+    }
+    let choice = match read_choice(&body) {
+        Ok(c) => c,
+        Err(e) => return err(StatusCode::BAD_REQUEST, &e),
+    };
+    if let (Some(c), None) = (&choice, &st.config.peers.home) {
+        if let Err((code, e)) = check_installed(&st, c) {
+            return err(code, &e);
+        }
+    }
+    if name == st.config.peers.me {
+        return match set_local_skin(&st, choice) {
+            Ok((skin, rev)) => answer(&name, &skin, rev),
+            Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e),
+        };
+    }
+    let forward = choice.as_ref().map_or(json!({ "id": null }), |(id, sha256, look)| json!({ "id": id, "sha256": sha256, "look": look }));
+    match peers::call_ms(&st, &name, "PUT", "/root/skin", Some(forward.clone()), 10_000).await {
+        Ok(v) => {
+            let rev = v["skin_rev"].as_u64().or_else(|| v["rev"].as_u64()).unwrap_or(1);
+            let skin = if choice.is_some() { forward } else { Value::Null };
+            if let Some((_, seen_val)) = st.config.peers.seen.lock().unwrap().get_mut(&name) {
+                seen_val["skin"] = skin.clone();
+                seen_val["skin_rev"] = json!(rev);
+            }
+            crate::roots::update_snapshot(&st, &name, |snap| {
+                snap["skin"] = skin.clone();
+                snap["skin_rev"] = json!(rev);
+            });
+            publish(&st, "root.updated", json!({ "root": name, "skin": skin, "skin_rev": rev }));
+            answer(&name, &skin, rev)
+        }
+        // a brain from before skins: no such route (404), or a door that does not pass it (405)
+        Err(e) if matches!(e.status, Some(404 | 405)) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("root {name}'s brain is too old for skins"), "too_old": true, "peer": e.msg })),
+        )
+            .into_response(),
+        Err(e) => err(StatusCode::BAD_GATEWAY, &e.msg),
+    }
+}
