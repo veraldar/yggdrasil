@@ -1,7 +1,10 @@
 # ygg-skin/1 — the skin contract
 
-Status: 1.0.0-draft (rev 2: stage-less skins, themes, slots main/badge, state rule, mood/perf messages), 2026-12-20. This file is the truth for the app host, the kit and every skin pack.
-Where a schema in `schema/` and this text disagree, fix one of them in the same commit.
+Status: 1.0.0 (rev 3: the repo architecture of 20 Dec — `pack/` + `PACK.sha256`, kinds plain / drawn / live, themes as data, the state rule as code), 2026-12-20.
+This file is the truth for the app host, the kit and every skin pack. This folder, `contract/`, is the contract: the app copies it at a pin
+(`ygg-skin` commit + hash), nothing is generated from the app. Where a schema or `snapshot.ts` here and this text disagree, fix one of them in
+the same commit. `contract/` = `ygg-skin-1.md` (this text), `snapshot.ts` (the types and the state rule, as code, with its tests),
+`skin.schema.json`, `theme.schema.json`, `messages.schema.json` (the live messages), `story.json` (the 31 s story). The version is in `VERSION`.
 
 ## 0. The rule
 
@@ -9,84 +12,91 @@ Where a schema in `schema/` and this text disagree, fix one of them in the same 
 never writes back. The app keeps every tap, every word it shows in its own UI, and the order of lists.
 A skin only gets a frame to draw in and a stream of facts.
 
-## 1. Two kinds
+## 1. Three kinds
 
-| | drawn | live |
-|---|---|---|
-| made of | HTML, CSS, SVG, images as `data:` | one HTML file with script (three.js etc.), assets inlined |
-| frame | `<iframe sandbox="allow-same-origin">` | `<iframe sandbox="allow-scripts">` (opaque origin) |
-| CSP (sent by the host) | `sandbox allow-same-origin; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; frame-src 'none'; form-action 'none'; base-uri 'none'` | `sandbox allow-scripts; default-src 'none'; script-src 'wasm-unsafe-eval' blob: <sha256 of each inline script>; script-src-attr 'none'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src data: blob:; worker-src blob:; frame-src 'none'; form-action 'none'; base-uri 'none'` |
-| fed by | the host writes attributes, CSS variables and text into its document | `postMessage` |
-| may get text | yes (§4.4) | **never** |
-| budget | ≤ 300 KB per stage file, ready at `load` | ≤ 16 MB per stage file, ready ≤ 3 s after `load` |
+| | plain | drawn | live |
+|---|---|---|---|
+| made of | themes (data), words; no stage | HTML, CSS, SVG, images as `data:` | one HTML file with script (three.js etc.), assets inlined |
+| frame | none: the app's own UI in the root's world | `<iframe sandbox="allow-same-origin">` | `<iframe sandbox="allow-scripts">` (opaque origin) |
+| CSP (sent by the host) | – | `sandbox allow-same-origin; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; frame-src 'none'; form-action 'none'; base-uri 'none'` | `sandbox allow-scripts; default-src 'none'; script-src 'wasm-unsafe-eval' blob: <sha256 of each inline script>; script-src-attr 'none'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src data: blob:; worker-src blob:; frame-src 'none'; form-action 'none'; base-uri 'none'` |
+| fed by | – | the host writes attributes, CSS variables and text into its document | `postMessage` |
+| may get text | – | yes (§4.4) | **never** |
+| budget (stage files, summed) | none | ≤ 300 000 bytes, ready at `load` | ≤ 16 000 000 bytes, ready ≤ 3 s after `load` |
 
-A drawn stage must work with script disabled. A live stage must not use the network in any way
-(the CSP allows none; the kit also counts requests). A live stage must not use WebRTC (the sealed
-frame does not block it; the kit fails a stage whose source names `RTCPeerConnection`).
+`plain` is a skin with no stage: it brings themes and words and nothing else (today's look of the app is one, `yggdrasil`, built into the app).
+A drawn stage must work with script disabled. A live stage must not use the network in any way (the CSP allows none; the kit also counts
+requests). A live stage must not use WebRTC (the sealed frame does not block it; the kit fails a stage whose source names `RTCPeerConnection`).
+Sizes are decimal (1 KB = 1000 bytes). The whole pack may not exceed 1 MB (plain), 1.5 MB (drawn) or 20 MB (live).
 
 ## 2. The pack (one git repo per skin)
 
 ```
-skin.json             the manifest (schema/skin.schema.json)
-RECIPE.md             how this skin is built and changed (for an agent)
-preview.webp          ≤ 200 KB, 3:2, what the picker shows
-stage/presence.html   the presence slot (optional: a skin may have no stage at all)
-stage/main.live.html  the main slot — a full page behind MAIN's session page (optional, §5)
-stage/home.html       the home slot (optional)
-badge/<look>-<pose>.webp  round stills for the badge slot of a live skin (optional, §5)
-themes/<theme>.json   { "name", "vars": { "--oz-*": … } }, one per theme (optional, §6)
-words.json            the skin's words for app strings (optional)
-conformance.json      the last kit result (written by `kit/check`)
+<repo>/
+  pack/                  EXACTLY what ships: every regular file in it is part of the pack, nothing outside it is
+    skin.json            the manifest (contract/skin.schema.json)
+    stage/<slot>.html    a drawn stage (slot = presence | home | main)         ┐ none for a plain skin;
+    stage/<slot>.live.html  a live stage                                       ┘ the file name IS the declaration
+    themes/<id>.json     one theme per id in skin.json `themes` (contract/theme.schema.json)
+    words.json           the skin's words for app strings (optional; waits for the app's one words file, v1.1)
+    preview.webp         ≤ 200 000 bytes, 3:2, what the picker shows
+    RECIPE.md            how this skin is built and changed (for an agent)
+    …                    anything else the skin ships (a live skin's inlined assets are inside its one html file)
+  PACK.sha256            file hashes of pack/; its hash is the pack id (§2.2)
+  conformance.json       the last kit result (written by `kit/ygg-skin check`); not part of the pack
+  src/ scripts/ tests/   how the pack is made — free; never reaches the app
 ```
-Anything else in the repo (build sources, scripts, tests) is allowed but is **not part of the pack**:
-only the files listed in `skin.json` (`slots`, `themes`, `words`, `preview`, `badge`) plus `skin.json` itself
-are. (`RECIPE.md` and `conformance.json` are not part of the pack hash: the conformance file records the hash.)
-
-A skin with **no stage** is valid (`"slots": {}`, no looks, no poses): it brings themes and words only. Today's
-look of the app is such a skin, `yggdrasil` (the app ships it built in). The kit runs its static checks, themes
-and words, and no run checks.
+Only `pack/` reaches the app: the host fetches `pack/` at the pinned commit and nothing else. Because the pack is a folder and not a list,
+a file cannot be left out of the hash by forgetting to name it; and a source file cannot ship by accident.
 
 ### 2.1 skin.json
 ```json
 {
   "id": "blob",                       // [a-z][a-z0-9-]{1,30}, unique in the registry
-  "name": "Blob",
+  "name": "Mímir",
   "version": "1.0.0",                 // semver of the skin
   "interface": ">=1.0 <2",            // the ygg-skin versions it speaks
-  "kind": "drawn",                    // "drawn" | "live"
-  "slots": { "presence": "stage/presence.html", "home": "stage/home.html",
-             "main": { "stage": "stage/main.live.html", "recede": true } },   // all optional; main: a path, or {stage, recede}
-  "looks": [ { "id": "mochi", "name": "Mochi" }, { "id": "deep", "name": "Deep" } ],   // may be empty (no stage)
-  "themes": { "dusk": "themes/dusk.json", "dawn": "themes/dawn.json" },   // theme id -> file; independent of looks
-  "defaultTheme": "dusk",             // optional: a key of themes
-  "words": "words.json",
-  "voice": { "mochi": { "voice": "af_heart", "speed": 1.05 }, "deep": { "voice": "am_onyx", "speed": 0.95 } },
-  "badge": { "mochi": { "idle": "badge/mochi-idle.webp", "working": "badge/mochi-working.webp" } },   // live skins, §5
-  "preview": "preview.webp",
-  "channels": ["state", "voice", "levels", "mood", "counts"],   // what it reads; "text" allowed for drawn only
-  "poses": ["idle","working","delegating","done","error","needs","in","out","speaking","listening"]
+  "kind": "drawn",                    // "plain" | "drawn" | "live"
+  "slots": ["presence", "home"],      // places it draws, from presence | home | main; [] for a plain skin
+  "looks": ["mochi"],                 // optional: the faces of the stage (ids); the first is the default
+  "themes": ["well-day", "well-night"],   // theme ids; each is the file themes/<id>.json; may be []
+  "default": "well-day",              // the theme worn when none is chosen (required when there are themes)
+  "budget": { "bytes": 300000 },      // optional: the skin's own ceiling for its stage files, ≤ the kind's maximum
+  "words": "words.json",              // optional
+  "voice": { "mochi": { "voice": "af_heart", "speed": 1.05 } },   // optional, per look: the speech voice the app asks for
+  "preview": "preview.webp",          // optional name; the file preview.webp must exist
+  "channels": ["state", "voice", "levels", "mood", "counts"],   // optional: what it reads; "text" for drawn skins only
+  "poses": ["working", "delegating", "done", "error", "in", "out", "speaking", "listening"],   // optional: drawn distinctly
+  "recede": true,                     // optional, main slot only (§5)
+  "flow": "list"                      // optional: "list" (default) | "main" — what a root tap opens (§5)
 }
 ```
-- `looks`: the faces of the stage — at least one when the skin has a stage, none otherwise. The first is the default.
-  The look worn is chosen per root. A **theme** is a different thing: a palette for the app (§6), chosen per root too,
-  and not tied to a look.
-- `slots`: `presence`, `home`, `main` — each an HTML stage file (`main` may be `{ "stage": path, "recede": true }`,
-  §5). `{}` = no stage.
-- `voice`: optional, per look: the speech door voice id and speed the app asks for while this look is worn.
-- `poses`: the poses the stage draws distinctly. A pose not listed is drawn as its fallback (§3.2).
+- `kind` decides what must be in the pack: **plain** has `slots: []` and no stage; **drawn** has a `stage/<slot>.html` for each slot;
+  **live** has a `stage/<slot>.live.html` for each slot.
+- `looks`: one stage file serves every look (it reads `data-look` / `snap.look`). The look worn is chosen per root. A **theme** is a different
+  thing: a palette for the app (§6), chosen per root too, and not tied to a look.
+- `slots`: `presence` (MAIN's figure, §5), `home` (the small round figure of the roots bar and rows), `main` (all of MAIN's page).
+- `poses`: the poses the stage draws distinctly; the kit checks each one differs from `idle`. `needs` in the list means "the needs overlay is drawn".
+  A pose not listed is drawn as its fallback (§3.2). Absent = the stage claims none.
+- `voice`: per look: the speech door voice id and speed the app asks for while this look is worn.
 
-### 2.2 Pack hash
-`sha256` of a pack = sha256 over the UTF-8 text made of one line per pack file, sorted by path:
-`<path>\t<sha256 hex of the file bytes>\n` (paths relative to the repo root, `/` separators). The pack files are
-`skin.json` plus every file `skin.json` names: the stage of each slot (the `stage` of an object-form slot), each
-theme file, `words`, `preview` and each `badge` still — a file named twice is hashed once. Order is bytewise on the
-UTF-8 path (`-` sorts before `/`, uppercase before lowercase).
-This is the only id the host stores and serves a pack by. Tools: `kit/pack-hash` (node) and the host's
-own implementation must agree on `kit/fixtures/hash-vectors.json`.
+### 2.2 Pack id
+`PACK.sha256` is a `sha256sum`-style file of `pack/`: one line `<sha256 hex of the file bytes>␣␣<path relative to pack/>` per regular
+file, sorted by path (bytewise on the UTF-8 form: `-` before `/`, uppercase before lowercase, `é` after `z`), `/` separators, LF line ends, a
+trailing LF. A path has no `.` or `..` part, no empty part, no backslash and no control character; symlinks and other non-regular entries are refused.
+**The pack id is the sha256 of the bytes of `PACK.sha256`** (hex). It is the only id the host stores and serves a pack by, and it can be checked by
+hand: `(cd pack && find . -type f | sed 's|^\./||' | LC_ALL=C sort | xargs sha256sum) | sha256sum`.
+Tools: `kit/ygg-skin pack` writes `PACK.sha256`; `kit/pack-hash.mjs` (node) and `kit/pack_hash.py` (python) and the host's own implementations (Rust, TS)
+must agree on `kit/fixtures/hash-vectors.json` (five packs, six refusals).
+
+### 2.3 Pins, versions and the registry line
+A skin is named by **repo + commit + pack id**. The contract is versioned by `VERSION` (semver): 1.1 only adds and never removes, so 1.0
+skins keep working; 2.0 breaks, and the app then carries an adapter. A skin runs when the app's contract version is inside its `interface`
+range. `registry.json` (this repo) lists released skins, one line each:
+`{ "id", "repo", "commit": "<40 hex>", "sha256": "<pack id>", "version", "kind", "interface" }` — the path is always `pack/`.
 
 ## 3. The snapshot
 
-### 3.1 Types (the host's `lib/skin/snapshot.ts` is the source; `types/ygg-skin.d.ts` is generated from it)
+### 3.1 Types (`contract/snapshot.ts` is the source — the types and the rule below, as code; the app copies it at its pin)
 ```ts
 type State = 'idle' | 'working' | 'delegating' | 'done' | 'error' | 'in' | 'out';   // the work state (§3.2)
 type Pose  = State | 'speaking' | 'listening';                                        // the voice on top of it
@@ -119,7 +129,13 @@ work is `delegating`, and is `done` only when the last one ends.
 `idle`, `done` or `working`; it never replaces the state, and it waits (is false) during `error`, `in`, `out` and
 `delegating`. `counts.needs` is the number of waiting cards whatever the overlay does.
 
-**Pose** = the voice on top of the work state: `error` > `speaking` > `listening` > the work state.
+**Pose** = the voice on top of the work state: `speaking` > `listening` > the work state. While the voice runs it takes the stage over the
+work states, and the work state resumes when the voice part ends. **A held `error` stays as an overlay badge while the voice runs**: `state.main`
+is still `error` (`data-state="error"`) and `state.pose` is `speaking` / `listening`; a stage draws the badge when `state.main` is `error`
+and the pose is a voice pose. With no voice the pose is `error` itself.
+
+**Where the rule lives**: in `snapshot.ts` (`workStateOf`, `needsOverlay`, `poseOf`, `nextStamps`, `HOLD`) — the app builds its snapshot with it and
+the kit's tests run the same file against `story.json`, so they cannot disagree.
 
 **Changes**: a stage cross-fades between states in 250 ms; with reduced motion it cuts. The host says which
 (`data-motion` on a drawn stage, `motion` in a live `hello`, §4); the stage does it.
@@ -135,10 +151,10 @@ not drawn. `caps`: what this root can supply. An old brain that does not pass su
 | attribute / variable | values |
 |---|---|
 | `data-kind="drawn"` | written by the **skin** (the host refuses a drawn stage without it) |
-| `data-slot` | the slot this frame fills: `presence` · `dock` · `badge` · `main` (a stage may simplify itself, e.g. a ring at badge size) |
+| `data-slot` | the slot this frame fills: `presence` · `dock` (the presence stage again, in the hands-free strip) · `home` · `main` |
 | `data-look` | the look id |
 | `data-pose` | the pose (§3.1) |
-| `data-state` | the work state (`state.main`) |
+| `data-state` | the work state (`state.main`) — still `error` while the voice has the pose, for the badge (§3.2) |
 | `data-needs` | `1` while the needs overlay is on, else absent |
 | `data-emo` | the feeling while `speaking`, else absent |
 | `data-stance` | `sarcastic` / `deadpan` while speaking, else absent |
@@ -156,21 +172,22 @@ The host writes nothing else into a drawn document except §4.4 text. Selectors 
 Host → stage (`frame.contentWindow.postMessage(msg, '*')`):
 ```js
 { ygg: 'skin/1', kind: 'hello', slot, w, h, motion }   // after load (and again if `motion` changes); the stage answers 'ready'
-                                                       //   slot: 'presence'|'dock'|'main'; w,h: the frame's CSS px; motion: 'reduce'|'full'
+                                                       //   slot: 'presence'|'dock'|'home'|'main'; w,h: the frame's CSS px; motion: 'reduce'|'full'
 { ygg: 'skin/1', kind: 'snap', look, state, since, pose, needs, kbd,   // on every change
   voice: { speaking, listening, link }, mood: { emo, stance }, counts: { subs, needs } }
-{ ygg: 'skin/1', kind: 'mood', emo, stance, weights }  // on every change of feeling; weights: { <emo>: 0..1 } for the 7 feelings
+{ ygg: 'skin/1', kind: 'mood', emo, stance, weights }  // on every change of feeling; weights: { <emo>: 0..1 } over the 7 feelings
+                                                       //   stance: 'sarcastic' | 'deadpan' | null (the app's "sincere" is null)
 { ygg: 'skin/1', kind: 'levels', mouth, mic }          // at least every 40 ms while either is non-zero, one zero after
 ```
 Stage → host (`parent.postMessage(msg, '*')`): `{ ygg: 'skin/1', kind: 'ready' }` once the first frame is drawn,
 and again on each `hello`; and `{ ygg: 'skin/1', kind: 'perf', fps }` once a second while it runs (the frame rate it
-measures itself — the host cannot see a sealed frame's). Nothing else. The host ignores any other message. Unknown
+measures itself — the host cannot see a sealed frame's). Nothing else. The messages are typed in `snapshot.ts` and described by `messages.schema.json`. The host ignores any other message. Unknown
 fields must be ignored by the stage (forward compatible). A live stage never receives text.
 
 ### 4.3 Stage-mode
 A live stage file is the stage, not a demo page: no UI chrome, no own audio, no pointer handling
 (the frame has `pointer-events:none`), its canvas fills the frame. Frames are about 360×170 to 412×260 CSS px
-(presence, dock) or the full viewport, 360×640 to 412×915 (main).
+(presence, dock), 56×56 (home) or the full viewport, 360×640 to 412×915 (main).
 
 ### 4.4 Text (drawn only, channel `text`)
 Elements with `data-ygg-text="caption"`, `"title"` or `"asks"` get their `textContent` set by the host.
@@ -182,65 +199,76 @@ line (joined with `\n`, at most 5, each cut at 140 characters; style the element
 
 ### 4.5 Readiness and fallback (host)
 The bytes get 15 s; then a drawn stage is ready at `load` (if `data-kind="drawn"` is present) and a live
-stage must say `ready` within 3 s after `load`. Otherwise, or on any error, the slot shows nothing and the
-app looks as it does without a skin. A `main` stage is also dropped when its `perf` says under 15 fps for 10 s,
-or when no `perf` arrives for 10 s: MAIN's page is then today's page.
+stage must say `ready` within 3 s after `load`. Otherwise, or on any error, **that place shows today's UI within 1 s and the theme stays**.
+A stage that runs under 15 frames a second for 10 s is dropped the same way — a live stage reports its rate in `perf`; a `main` stage that sends
+no `perf` for 10 s is dropped too. Other fallbacks, all landing on the compiled-in `yggdrasil` in the root's last world (the root's `theme`,
+never cleared): no skin chosen (an old brain, or nobody picked) · the skin is not in the library or its pack id does not match its pin ·
+the skin's `interface` range does not contain the app's contract version (not offered; if worn, `yggdrasil`).
 
 ## 5. Slots
+Three places, each a rectangle the app owns; a stage only shows (taps pass through it to the app) and the app keeps every control above it.
 - `presence`: MAIN's figure, above the chat on MAIN's session page (height 172 px at 360 px width) and in the
-  hands-free dock (same file, smaller frame; the stage must scale to its frame). **Host rule (decided by the
-  app host, 1.0):** one frame at a time. While hands-free is on, the presence moves into the dock — the
-  strip's whole area, the full width × 96 px, behind the mic bars (the bars stay mounted, they feed the mic
-  level, and are hidden only behind a stage that is ready) — and the slot above the chat is not shown; leaving
-  hands-free puts it back (the stage loads again from the cache). The strip's tap (send what you said) stays
-  the app's: the frame has `pointer-events:none`. A dock stage that fails leaves the bars as they were.
-- `home`: optional; the list area's decoration. Not used by the host in 1.0.
-- `badge`: a round figure of at most 56 px — the home roots bar, MAIN's header when the keyboard is open, the header
-  badge and list row of other sessions (they have no stage). A **drawn** skin gets its presence stage again at badge
-  size with `data-slot="badge"` and simplifies itself (an orbit becomes a ring). A **live** skin gets no frame there:
-  its pack ships stills `badge/<look>-<pose>.webp` (square, circle-cropped by the host, ≤ 60 KB each, at least idle /
-  working / needs / error / speaking) listed in `skin.json` `badge`; a missing pose is drawn as idle, a skin without
-  `badge` shows the host's own badge.
+  hands-free dock (same file, smaller frame, `data-slot="dock"` / `slot: 'dock'`; the stage must scale to its frame). **Host rule:**
+  one frame at a time. While hands-free is on, the presence moves into the dock — the strip's whole area, the full width × 96 px, behind the
+  mic bars (the bars stay mounted, they feed the mic level, and are hidden only behind a stage that is ready) — and the slot above the chat is
+  not shown; leaving hands-free puts it back (the stage loads again from the cache). The strip's tap (send what you said) stays the app's: the
+  frame has `pointer-events:none`. A dock stage that fails leaves the bars as they were.
+- `home`: the small round figure (56 px) of the home roots bar and rows — the root's face. The stage simplifies itself (an orbit becomes a ring) and
+  must still show working and error at that size (the kit checks both against idle). A skin without a `home` stage shows the app's own badge there.
+  Other sessions' badges and list rows have no stage: they are the app's own.
 - `main`: a full page behind MAIN's session page — **MAIN only**; home, roots, other sessions and settings stay as they
-  are. Any skin may claim it (`slots.main`; in practice a live one). The frame is fixed, full width and 100lvh high
+  are. Any skin may claim it (in practice a live one). The frame is fixed, full width and 100lvh high
   (the keyboard never resizes it; `kbd` / `data-kbd` tells the stage, only the host's scrim deepens), `pointer-events:none`,
   never gets text. The app keeps all its UI above it (header, chat, composer, voice) under a readable scrim, and anchors
   MAIN's message list to the bottom. Framing: a portrait stage, 360×640 to 412×915; the subject in the upper half, the
   lower half calm and dark enough for the chat scrim (the kit checks its mean luminance). Hands-free: it stays, the dock
   floats over it on its own opaque card. `hello` tells the stage `slot: 'main'` and its size; the stage sends `perf`.
-  While a reply is spoken, a `main` skin that declares `"recede": true` (`slots.main = { "stage": …, "recede": true }`)
-  gets the screen: the app's message list and composer fade away (caption and the minimal controls stay), and return
-  within 250 ms on a tap, the keyboard or the end of the reply (reduced motion: a cut) — a host rule; the stage only
-  follows the feeling (`mood`) and the mouth level.
+  **Recede** (`"recede": true` in `skin.json`): while a reply is spoken the skin gets the screen — a host rule, the stage only follows the
+  feeling (`mood`) and the mouth level. The app's header (the back key too), message list and composer fade away; the caption (the lit word)
+  and the deck's own controls (■ stop, ⏸ pause, speed, and the ≡ sessions key in the control row) stay. The UI comes back within 250 ms on any tap
+  on the screen, on a key, or at the end of the reply (reduced motion: a cut). **That tap never stops the voice**, and in hands-free it never counts
+  as the dock's "tap = send": the first tap only brings the UI back, nothing is sent (the deck's own controls act as usual).
+- **Flow** (`skin.json` `flow`, default `list`): the root list is always first, in every skin, and a root's tap opens that root in the skin it wears.
+  `list`: that root's session list (today's page), then a session. `main` (needs the `main` slot): that root's MAIN with the skin full screen, the
+  session list one level inside (≡), then a session; back returns to MAIN, back again to the root list. Both start at the root list and differ only in
+  what a root tap opens. The root list and the session list are always the app's own plain lists in the default look — a skin has no stage, portrait
+  or holo rows there; session rows always show the session's role. Per root the look and the theme are chosen separately.
 
 ## 6. Themes and words
-- `themes/<theme>.json`: `{ "name": "Dusk", "vars": { "--oz-bg": "#…", … } }` — `vars` holds only custom properties
-  whose names start with `--oz-`, values are colours or lengths, no `url(`; nothing else is allowed at the top
-  (the earlier flat form `{ "--oz-bg": … }` is still read, deprecated). `skin.json` `themes` maps a theme id to its
-  file, `defaultTheme` names the one worn when none is chosen. The host applies the chosen theme like a world theme
-  (a world *is* a theme: the old per-root `theme` field means `skin {id:"yggdrasil", theme:<world>}`). A theme is
-  chosen per root, independently of the look.
+- `themes/<id>.json` (`theme.schema.json`) — **data only**: a pack never brings CSS or script for the app's own page. The app checks every value and
+  maps the tokens to its own custom properties (`--oz-*`) itself.
+  ```json
+  { "id": "drift", "desc": "moonlit light · dotted rules", "scheme": "light", "tone": "relaxed, easygoing",
+    "tokens": { "bg": "#e6e0f6", "surface": "#f4f1fc", "surface-hover": "#ece6fa", "border": "rgba(36,29,69,.18)", "text": "#241d45",
+                "dim": "#625b80", "success": "#1f6f6a", "active": "#845710", "danger": "#a3354f", "info": "#3e56a0",
+                "rule": "dotted", "tick": 0 } }
+  ```
+  `id` is the file's name and one of `skin.json` `themes`; `scheme` is `light` or `dark`; `tone` is the tone of voice of this world; the ten
+  colours are hex or `rgb()/rgba()/hsl()/hsla()`; `rule` is `solid | dotted | dashed | double`; `tick` is `0` or `1` (corner ticks). A world
+  of the app *is* a theme: the old per-root `theme` field is kept as the root's "last world" and means `skin {id:"yggdrasil", theme:<world>}`.
+  The shape of every control, the font and the icons stay in the app, for every skin: a skin swaps values, words and a stage. (More of the look becomes
+  swappable by becoming a token first — a 1.x addition, never a removal.)
 - `words.json`: `{ "<app string key>": "<the skin's word>" }`. Keys the host does not know are ignored.
-  The host's key list is `kit/words-keys.json`.
+  The host's key list is `kit/words-keys.json`. (The app reads words from v1.1; the file is optional until then.)
 
 ## 7. Registry and install
-`registry.json` (this repo) is a list of lines:
+`registry.json` (this repo) is a list of lines (§2.3):
 ```json
-{ "id": "blob", "repo": "dweeb-xyz/skin-blob", "commit": "<40-hex>", "sha256": "<pack hash>",
-  "kind": "drawn", "interface": ">=1.0 <2", "looks": ["mochi","deep"] }
+{ "id": "blob", "repo": "<owner>/skin-blob", "commit": "<40-hex>", "sha256": "<pack id>", "version": "1.0.0", "kind": "drawn", "interface": ">=1.0 <2" }
 ```
-Install (host): fetch the pinned commit of the repo with the host's own git credentials, keep only the pack
-files (§2), compute the pack hash and refuse on mismatch, run the static checks of the kit (§8.1), store the
-files under the hash. Nothing is installed from a branch name. Bytes live in the home root's library; other
-roots are given the hash and get the bytes from home.
+Install (host): fetch `pack/` at the pinned commit with the host's own git credentials, compute the pack id and refuse on mismatch, run the static
+checks of the kit (§8.1), store the files under the id. Nothing is installed from a branch name; an update is offered and chosen, never automatic;
+rolling back is wearing the earlier id. Bytes live in the home root's library; other roots are given the id and get the bytes from home. Only the
+built-in `yggdrasil` is ever copied into the app repo (it is public): `skins/skins.lock.json` names the contract and that pack (repo, commit,
+version, pack id) and tests hold the copied bytes to the lock.
 
 ### 7.1 Brain endpoints (host side, informative)
 - `GET /skins` → installed packs `[{ id, sha256, kind, name, looks, version }]`
 - `POST /skins/install` `{ line }` → installs a registry line (home only)
-- `GET /skin/<sha256>/<path>` → a pack file (only pack files; `Content-Type` by extension)
+- `GET /skin/<sha256>/<path>` → a pack file (only files of `pack/`; `Content-Type` by extension)
 - `PUT /root/skin` `{ id, sha256?, look?, theme? }` / `PUT /roots/<name>/skin` → the choice per root, reported in the
   root's snapshot as `skin: { id, sha256, look, theme }, skin_rev` (like `theme`, `theme_rev`); `look` = a look id or
-  null (no stage / default), `theme` = a key of the skin's `themes` or null (its `defaultTheme`); `{ id: null }` =
+  null (no stage / default), `theme` = an id of the skin's `themes` or null (its `default`); `{ id: null }` =
   no skin. For the built-in skin (`yggdrasil`) `sha256` may be omitted: the app and brain know the pinned hash.
   Every root wears `yggdrasil` until another skin is chosen; `PUT /root/theme <w>` is `PUT /root/skin
   { id: "yggdrasil", theme: <w> }` (both stay in sync); choosing another skin keeps the world stored — it is the
@@ -250,7 +278,8 @@ roots are given the hash and get the bytes from home.
   repo (never by the phone) — the look page offers them as one-tap installs; without it the page only takes a
   pasted line.
 - `GET /root` carries `skin`, `skin_rev`, `caps` and `counts` (`{ main, subs, needs }`: where a page that opens
-  now starts); the same fields ride each joined root in `roots[]`.
+  now starts); the same fields ride each joined root in `roots[]`. An old brain on a joined root does not know the skin route: the look page then
+  offers `yggdrasil`'s worlds only, through today's theme route.
 
 ### 7.2 Run lines (host side, informative)
 A brain whose `caps` say so tells the page what it did not know before by saying a line on its `/event` bus:
@@ -260,36 +289,44 @@ does not know): `tree|{"subs":N,"needs":N}` (to MAIN), `file|in|<name>`, `file|o
 page that finds no `caps` keeps polling the home's tree and artifacts every 3 s, as before.
 
 ## 8. The kit (`kit/`)
+`kit/ygg-skin pack <repo>` (write `PACK.sha256`) · `check <repo|pack dir>` (static + run checks, writes `conformance.json`) ·
+`release <repo>` (the gate before a registry line). It has no dependencies of its own; the run checks need Playwright and Chromium,
+found through `YGG_SKIN_PLAYWRIGHT` (kit/README.md). A *repo* is checked with its `PACK.sha256`; a bare pack dir is checked without it.
 ### 8.1 Static checks
-skin.json valid against the schema; every referenced file exists; budgets (§1); drawn stages: no `<script`,
-no `on*=` attributes, no `javascript:`, no `url(` other than `data:` or `#id`, no `<link`, no `<iframe`, no
-`http:`/`https:` references (the W3C `xmlns` namespace strings are not references); live stage: single file,
-no `http:`/`https:` URLs outside comments in markup attributes, no `RTCPeerConnection`; `data-kind="drawn"`
-present on drawn stages; theme files `{ name, vars }` with only `--oz-*` keys and no `url(`; `defaultTheme` and
-`badge` look ids exist; badge stills square webp ≤ 60 KB; preview size. A skin with no stage (`slots {}`) is
-checked statically only.
+`skin.json` valid against `skin.schema.json`, `interface` range contains 1.0, ids consistent (`default` is a theme, `voice` keys are looks,
+`recede` only with `main`); `PACK.sha256` matches the files of `pack/` (no symlinks, safe paths); every named file exists (a stage for each slot by
+the naming convention, `themes/<id>.json`, `words`, `preview.webp`); budgets (§1: stage files summed ≤ `budget.bytes` ≤ the kind's maximum; the whole
+pack by kind); drawn stages: no `<script`, no `on*=` attributes, no `javascript:`, no `url(` other than `data:` or `#id`, no `<link`, no `<iframe`,
+no `http:`/`https:` references (the W3C `xmlns` namespace strings are not references), `data-kind="drawn"` present; live stage: single file, no
+`http:`/`https:` URLs outside comments in markup attributes, no `RTCPeerConnection`; theme files valid against `theme.schema.json` with `id` = the
+file name, no `themes/*.json` outside `skin.json` `themes`; words 1–40 printable characters; preview ≤ 200 000 bytes, 3:2 `.webp`.
+A skin with no stage (kind `plain`) is checked statically only.
 ### 8.2 Run checks (headless Chromium, the stage framed exactly as §1)
-For every stage slot the manifest names (presence: 360×172 and 412×260; main: 360×640 and 412×915; home: 360×172):
+For every stage slot the manifest names (presence: 360×172 and 412×260; main: 360×640 and 412×915; home: 56×56):
 - ready within budget (§4.5), the frame told its `slot`, size and `motion` (`hello` / `data-slot`, `data-motion`);
 - 0 network requests and 0 console errors while the feeder runs;
 - every pose listed in `poses` renders differently from `idle` (screenshot comparison), for every look;
-- `needs`: the overlay over `idle` and over `working` renders differently from the same state without it
-  (checked when `poses` lists `needs`);
+- `needs`: the overlay over `idle` and over `working` renders differently from the same state without it (when `poses` lists `needs`);
+- `error-badge`: with the voice on (`listening`, else `speaking`) and a held error, the frame differs from the same voice pose without the
+  error (when `poses` lists `error` and a voice pose);
 - looks render differently from each other;
 - while `speaking`, mouth 0 vs 1 renders differently (when `levels` is read);
 - `motion`: a drawn stage with `data-motion="reduce"` runs no CSS transition after a state change (a cut); a live
   stage is not checked (the check says `skip`);
 - a live stage sends `perf` about once a second and, on a `main` slot, at least 15 fps (scaled by `--slow-host`);
 - `main` framing: the lower half of the idle frame is calm and dark (mean luminance ≤ 0.45, grid contrast low);
+- `home` (56×56): ready, clean, and working / error (when listed) differ from idle;
 - the feeder story (§8.3) runs to the end without the stage throwing.
 ### 8.3 The feeder
-`kit/feeder/story.json`: the 31 s story — a timed list of snapshots and level tracks, following §3.2:
-idle 0–3 s · working 3–7 (needs overlay on over it from 5) · delegating 7–11 (needs waits) · done 11–14.2 (overlay on) ·
-idle 14.2–15 (overlay on) · in 15–17.5 · out 17.5–21.5 · error 21.5–24.5 (held until the next run) · working 24.5–26
-(overlay on) · listening 26–28 (mic track) · speaking 28–31 (mouth track; feelings calm → curious → proud, then proud
-with the sarcastic stance). `kit/feeder/feed.js` plays it into a framed stage of either kind (drawn: attributes +
-variables; live: messages, `hello` with slot/size/motion, `snap`, `mood`, `levels`, and it collects the stage's `perf`);
+`contract/story.json`: the 31 s story — a timed list of snapshots and level tracks, following §3.2 (`snapshot.test.mjs` runs the rule over every step):
+idle 0–3 s · working 3–7 (needs overlay on from 5) · delegating 7–11 (needs waits) · done 11–14.2 (overlay on) · idle 14.2–15 (overlay on) ·
+in 15–17.5 · out 17.5–21.5 · error 21.5–24.5 (held until the next run; the voice listens 22.5–23.5 under it: pose `listening`, `state.main`
+`error`) · working 24.5–26 (overlay on) · listening 26–28 (mic track) · speaking 28–31 (mouth track; four moments of one reply:
+calm → curious → proud → calm with the sarcastic stance, each with its `mood` weights). `kit/feeder/feed.js` plays it into a framed stage of either kind
+(drawn: attributes + variables; live: messages, `hello` with slot/size/motion, `snap`, `mood`, `levels` every 40 ms, and it collects the stage's `perf`);
 the kit, the template's preview and the host's look page all use it.
 ### 8.4 Output
-`kit/check <pack dir>` prints one line per check and writes `conformance.json`:
-`{ interface: "1.0", kit: "<kit version>", sha256: "<pack hash>", at: "<ISO>", pass: bool, checks: [...] }`.
+`kit/ygg-skin check <repo>` prints one line per check and writes `<repo>/conformance.json`:
+`{ interface: "1.0", kit: "<kit version>", sha256: "<pack id>", at: "<ISO>", pass: bool, checks: [...] }`.
+`release` adds: `pack/` and `PACK.sha256` committed, no home-directory path, tailnet host, key or token in `pack/`, a full run (not partial, not `--fast`),
+then prints the registry line (§2.3) for `HEAD` and the tag to cut (`v<version>`).

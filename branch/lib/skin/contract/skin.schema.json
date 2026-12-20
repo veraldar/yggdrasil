@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/dweeb-xyz/ygg-skin/schema/skin.schema.json",
-  "title": "ygg-skin/1 skin.json",
-  "description": "The manifest of a skin pack (spec/ygg-skin-1.md \u00a72.1). A skin may have no stage (slots {}), no looks and no poses.",
+  "$id": "https://github.com/dweeb-xyz/ygg-skin/contract/skin.schema.json",
+  "title": "ygg-skin/1 pack/skin.json",
+  "description": "The manifest of a skin pack (contract/ygg-skin-1.md \u00a72.1). Three kinds: plain (no stage), drawn (HTML/CSS/SVG, no script), live (one sealed HTML with script). Stage files are by convention: stage/<slot>.html (drawn) or stage/<slot>.live.html (live); theme files: themes/<id>.json.",
   "type": "object",
   "required": [
     "id",
@@ -11,10 +11,7 @@
     "interface",
     "kind",
     "slots",
-    "looks",
-    "preview",
-    "channels",
-    "poses"
+    "themes"
   ],
   "additionalProperties": false,
   "properties": {
@@ -37,78 +34,63 @@
     },
     "kind": {
       "enum": [
+        "plain",
         "drawn",
         "live"
       ]
     },
     "slots": {
-      "type": "object",
-      "additionalProperties": false,
-      "description": "The stage files. May be empty: a skin without a stage (themes, words only) is valid.",
-      "properties": {
-        "presence": {
-          "$ref": "#/$defs/stagePath"
-        },
-        "home": {
-          "$ref": "#/$defs/stagePath"
-        },
-        "main": {
-          "oneOf": [
-            {
-              "$ref": "#/$defs/stagePath"
-            },
-            {
-              "type": "object",
-              "required": [
-                "stage"
-              ],
-              "additionalProperties": false,
-              "properties": {
-                "stage": {
-                  "$ref": "#/$defs/stagePath"
-                },
-                "recede": {
-                  "type": "boolean"
-                }
-              }
-            }
-          ]
-        }
-      }
+      "type": "array",
+      "uniqueItems": true,
+      "maxItems": 3,
+      "items": {
+        "enum": [
+          "presence",
+          "home",
+          "main"
+        ]
+      },
+      "description": "the places this skin draws: presence (MAIN's figure, also the dock), home (the small round figure of the roots bar and rows), main (all of MAIN's page). [] for a plain skin."
     },
     "looks": {
       "type": "array",
-      "minItems": 0,
+      "uniqueItems": true,
       "maxItems": 12,
       "items": {
-        "type": "object",
-        "required": [
-          "id",
-          "name"
-        ],
-        "additionalProperties": false,
-        "properties": {
-          "id": {
-            "type": "string",
-            "pattern": "^[a-z][a-z0-9-]{0,30}$"
-          },
-          "name": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 40
-          }
-        }
-      }
-    },
-    "themes": {
-      "type": "object",
-      "description": "theme id -> theme file ({name, vars}); independent of looks",
-      "propertyNames": {
+        "type": "string",
         "pattern": "^[a-z][a-z0-9-]{0,30}$"
       },
-      "additionalProperties": {
-        "$ref": "#/$defs/jsonPath"
-      }
+      "description": "optional: the faces of the stage (ids); the first is the default. One stage file serves every look (it reads data-look / snap.look)."
+    },
+    "themes": {
+      "type": "array",
+      "uniqueItems": true,
+      "maxItems": 24,
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9-]{0,30}$"
+      },
+      "description": "theme ids; each is the file themes/<id>.json. May be empty."
+    },
+    "default": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,30}$",
+      "description": "the theme worn when none is chosen; one of themes (required when there are themes)"
+    },
+    "budget": {
+      "type": "object",
+      "required": [
+        "bytes"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 16000000
+        }
+      },
+      "description": "the skin's own ceiling for the sum of its stage files; the kit checks it against what is there and against the kind's maximum"
     },
     "words": {
       "$ref": "#/$defs/jsonPath"
@@ -116,6 +98,7 @@
     "voice": {
       "type": "object",
       "propertyNames": {
+        "type": "string",
         "pattern": "^[a-z][a-z0-9-]{0,30}$"
       },
       "additionalProperties": {
@@ -136,7 +119,8 @@
             "maximum": 2
           }
         }
-      }
+      },
+      "description": "per look: the speech voice id and speed the app asks for"
     },
     "preview": {
       "type": "string",
@@ -157,11 +141,11 @@
           "counts",
           "text"
         ]
-      }
+      },
+      "description": "what the stage reads; \"text\" for drawn skins only"
     },
     "poses": {
       "type": "array",
-      "minItems": 0,
       "uniqueItems": true,
       "items": {
         "enum": [
@@ -176,41 +160,57 @@
           "speaking",
           "listening"
         ]
-      }
-    },
-    "defaultTheme": {
-      "type": "string",
-      "pattern": "^[a-z][a-z0-9-]{0,30}$"
-    },
-    "badge": {
-      "type": "object",
-      "description": "live skins: round stills for the badge slot, look id -> pose -> .webp (a missing pose is drawn as idle)",
-      "propertyNames": {
-        "pattern": "^[a-z][a-z0-9-]{0,30}$"
       },
-      "additionalProperties": {
-        "type": "object",
-        "propertyNames": {
-          "enum": [
-            "idle",
-            "working",
-            "delegating",
-            "done",
-            "error",
-            "needs",
-            "in",
-            "out",
-            "speaking",
-            "listening"
-          ]
-        },
-        "additionalProperties": {
-          "$ref": "#/$defs/webpPath"
-        }
-      }
+      "description": "the poses the stage draws distinctly ('needs' = the needs overlay); the kit checks each one differs from idle"
+    },
+    "recede": {
+      "type": "boolean",
+      "description": "main slot only: while a reply is spoken the app's UI steps back and the stage fills the screen"
+    },
+    "flow": {
+      "enum": [
+        "list",
+        "main"
+      ],
+      "description": "what a tap on a root of the root list opens when this skin is worn: \"list\" (default) = that root's session list, today's page; \"main\" = that root's MAIN with the skin full screen (needs the main slot), the session list one level inside. Both start at the root list."
     }
   },
   "allOf": [
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "plain"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "properties": {
+          "slots": {
+            "maxItems": 0
+          },
+          "looks": {
+            "maxItems": 0
+          },
+          "channels": {
+            "maxItems": 0
+          },
+          "poses": {
+            "maxItems": 0
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "slots": {
+            "minItems": 1
+          }
+        }
+      }
+    },
     {
       "if": {
         "properties": {
@@ -233,26 +233,29 @@
           }
         }
       }
+    },
+    {
+      "if": {
+        "properties": {
+          "themes": {
+            "minItems": 1
+          }
+        },
+        "required": [
+          "themes"
+        ]
+      },
+      "then": {
+        "required": [
+          "default"
+        ]
+      }
     }
   ],
   "$defs": {
-    "stagePath": {
-      "type": "string",
-      "pattern": "^[A-Za-z0-9._/-]+\\.html$",
-      "not": {
-        "pattern": "(^|/)\\.\\.?(/|$)"
-      }
-    },
     "jsonPath": {
       "type": "string",
       "pattern": "^[A-Za-z0-9._/-]+\\.json$",
-      "not": {
-        "pattern": "(^|/)\\.\\.?(/|$)"
-      }
-    },
-    "webpPath": {
-      "type": "string",
-      "pattern": "^[A-Za-z0-9._/-]+\\.webp$",
       "not": {
         "pattern": "(^|/)\\.\\.?(/|$)"
       }
