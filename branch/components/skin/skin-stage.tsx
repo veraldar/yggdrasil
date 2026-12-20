@@ -13,6 +13,7 @@
  *  Not loaded in 15 s, not drawn 3 s after load, under 15 fps for 10 s (a `main` stage that sends no perf for 10 s
  *  too), or any error → that place shows today's UI (the theme stays). pointer-events:none: taps stay the app's. */
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import Link from 'next/link';
 import { diagEvent } from '@/lib/diag';
 import { type RootCaps } from '@/lib/skin/choice';
 import {
@@ -450,7 +451,7 @@ function SkinFrame({
   useEffect(() => {
     if (st !== 'ready' || kind !== 'live' || !snapRef.current) return;
     frame.current?.contentWindow?.postMessage(liveMood(snapRef.current.mood), '*');
-  }, [moodKey, st, kind]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [moodKey, st, kind]);
   useEffect(() => {
     if (st !== 'ready' || kind !== 'live') return;
     hello();
@@ -647,6 +648,27 @@ function MainScrim({ kbd }: { kbd: boolean }) {
         transition: 'background .25s',
       }}
     />
+  );
+}
+
+/** The labelled `sessions` key (contract §5, rev 4): the way from MAIN to the session list while a skin is worn — the
+ *  first key of MAIN's header group and of the stepped-back control row while a reply is spoken. The count badge is
+ *  how many sessions of this root ask for the owner. It is the app's, never the skin's. */
+export function SessionsKey({ needs, where }: { needs: number; where: 'header' | 'deck' }) {
+  return (
+    <Link
+      href="/"
+      className="oz-k sm oz-sessions-key"
+      aria-label={needs > 0 ? `sessions, ${needs} ask for you` : 'sessions'}
+      data-testid={`sessions-key-${where}`}
+    >
+      sessions
+      {needs > 0 && (
+        <b className="oz-sessions-badge" data-testid="sessions-badge">
+          {needs}
+        </b>
+      )}
+    </Link>
   );
 }
 

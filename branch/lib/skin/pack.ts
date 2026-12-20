@@ -20,6 +20,8 @@ export type Manifest = {
   channels: string[];
   poses: string[];
   recede: boolean;
+  /** what a root tap opens (contract §5, rev 4): `list` (default) or `main` — the skin fills MAIN's page only */
+  flow: 'list' | 'main';
 };
 
 /** a stage file by its name: `stage/<slot>.html` (drawn) / `stage/<slot>.live.html` (live) — the name IS the declaration */
@@ -72,6 +74,10 @@ export function parseManifest(raw: string | Uint8Array): Manifest | null {
   if (m.kind === 'plain' ? slots.length > 0 : slots.length === 0) return null;
   if (m.default != null && (typeof m.default !== 'string' || !themes.includes(m.default)))
     return null;
+  // rev 4: the flow is a string; `main` needs the main slot (an object or any other word refuses the pack)
+  if (m.flow != null && m.flow !== 'list' && m.flow !== 'main') return null;
+  const flow = m.flow === 'main' ? 'main' : 'list';
+  if (flow === 'main' && !slots.includes('main')) return null;
   const out: Manifest = {
     id: m.id,
     name: typeof m.name === 'string' ? m.name.slice(0, 40) : m.id,
@@ -84,6 +90,7 @@ export function parseManifest(raw: string | Uint8Array): Manifest | null {
     channels: Array.isArray(m.channels) ? m.channels.filter((c) => typeof c === 'string') : [],
     poses: Array.isArray(m.poses) ? m.poses.filter((c) => typeof c === 'string') : [],
     recede: m.recede === true && slots.includes('main'),
+    flow,
   };
   if (m.words != null) {
     if (!safePath(m.words)) return null;

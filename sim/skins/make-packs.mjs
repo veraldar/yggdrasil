@@ -104,10 +104,14 @@ const mini = (name, id, kind, slots, html, extra = {}) => {
   return d;
 };
 seal('echolive', mini('echolive', 'echolive', 'live', ['presence', 'home'], echo()));
-seal('echomain', mini('echomain', 'echomain', 'live', ['main'], echo(), { recede: true }));
+seal('echomain', mini('echomain', 'echomain', 'live', ['main'], echo(), { recede: true, flow: 'main' }));
+// a flow-main skin with a theme and a home stage: it is worn on MAIN's page and nowhere else (contract §5, rev 4)
+const flowmain = mini('flowmain', 'flowmain', 'live', ['home', 'main'], echo(), { recede: true, flow: 'main', themes: ['dusk'], default: 'dusk' });
+w(flowmain, 'pack/themes/dusk.json', JSON.stringify(theme('dusk', '#0d1b2a', { rule: 'dotted', tick: 1 })));
+seal('flowmain', flowmain);
 // a main stage whose frame rate is 8 fps (it must be dropped after 10 s) and one that sends no perf at all
-seal('slowmain', mini('slowmain', 'slowmain', 'live', ['main'], echo(8), { recede: true }));
-seal('silentmain', mini('silentmain', 'silentmain', 'live', ['main'], echo().replace('setInterval(function(){send({kind:"perf"', 'void(function(){send({kind:"perf"'), { recede: true }));
+seal('slowmain', mini('slowmain', 'slowmain', 'live', ['main'], echo(8), { recede: true, flow: 'main' }));
+seal('silentmain', mini('silentmain', 'silentmain', 'live', ['main'], echo().replace('setInterval(function(){send({kind:"perf"', 'void(function(){send({kind:"perf"'), { recede: true, flow: 'main' }));
 
 // 7. a stage that loads and never says ready (live), and a drawn stage that does not mark itself drawn
 seal('neverready', mini('neverready', 'neverready', 'live', ['presence'], '<!doctype html><html><body><canvas></canvas><script>/* draws nothing, says nothing */</script></body></html>'));

@@ -904,3 +904,23 @@
 @media (prefers-reduced-motion: reduce) {
   [data-skin-main] [data-skin-fade] { transition: none; }
 }
+
+/* skins (contract §5, rev 4): the labelled `sessions` key and its count of sessions that ask for the owner */
+.oz-sessions-key {
+  width: auto;
+  padding-inline: 10px;
+  gap: 6px;
+  font-size: 12px;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+.oz-sessions-badge {
+  min-width: 16px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: var(--oz-active, currentColor);
+  color: var(--oz-bg, #000);
+  font-size: 11px;
+  line-height: 16px;
+  text-align: center;
+}

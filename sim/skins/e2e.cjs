@@ -625,6 +625,8 @@ async function groupF(b) {
   await send(page, `reply b64: ${Buffer.from(REPLY).toString('base64')}`);
   await page.getByTestId('listen-chip').last().waitFor({ timeout: 25000 });
   await page.waitForTimeout(1000);
+  const hdr = await page.evaluate(() => { const k = document.querySelector('.oz-head [data-testid="sessions-key-header"]'); const all = [...document.querySelectorAll('.oz-head .oz-k')]; return { has: !!k, first: all[0] === k, text: k && k.textContent, href: k && k.getAttribute('href') }; });
+  check('f', 'MAIN\'s header has the labelled sessions key, the first key of the group', hdr.has && hdr.first && /^sessions/.test(hdr.text), JSON.stringify(hdr));
   check('f', 'before the reply is spoken the UI is whole (not receded)', (await page.locator('main[data-recede]').count()) === 0 && (await opacityOf(page, '.oz-head')) === 1);
   await page.getByTestId('listen-chip').last().click();
   await page.waitForSelector('main[data-recede="1"]', { timeout: 20000 }).catch(() => {});
@@ -632,10 +634,12 @@ async function groupF(b) {
   const rc = {
     head: await opacityOf(page, '.oz-head'), list: await opacityOf(page, '.oz-skin-bottom'), comp: await opacityOf(page, '.oz-dock[data-skin-fade]'),
     scrim: await opacityOf(page, '[data-testid="skin-main-scrim"]'), cap: await opacityOf(page, '[data-testid="speech-caption"]'),
-    sess: await opacityOf(page, '[data-testid="deck-sessions"]'),
+    sess: await opacityOf(page, '[data-testid="sessions-key-deck"]'),
   };
   check('f', 'recede while the reply is spoken: header, message list and composer faded out, the scrim gone', rc.head === 0 && rc.list === 0 && rc.comp === 0 && rc.scrim === 0, JSON.stringify(rc));
-  check('f', 'recede: the caption and the deck (with the ≡ sessions key) stay', rc.cap === 1 && rc.sess === 1 && (await page.getByRole('button', { name: 'stop speaking' }).isVisible()), JSON.stringify(rc));
+  check('f', 'recede: the caption and the deck (with the labelled sessions key) stay', rc.cap === 1 && rc.sess === 1 && (await page.getByRole('button', { name: 'stop speaking' }).isVisible()), JSON.stringify(rc));
+  const deckOrder = await page.evaluate(() => [...document.querySelector('.oz-dk3').children].map((e) => e.dataset.testid || e.getAttribute('aria-label') || e.className));
+  check('f', 'the deck\'s control row starts with the sessions key (sessions · pause · … ), labelled with text, not an icon', deckOrder[0] === 'sessions-key-deck' && /^sessions/.test(await page.locator('[data-testid="sessions-key-deck"]').innerText()), JSON.stringify(deckOrder));
   check('f', 'recede: the receded UI takes no taps (pointer-events none)', await page.evaluate(() => getComputedStyle(document.querySelector('.oz-head')).pointerEvents === 'none'));
   // a tap on the screen brings the UI back within 250 ms, and the voice goes on
   const t0 = Date.now();
@@ -661,6 +665,10 @@ async function groupF(b) {
   check('f', 'the UI comes back by itself at the end of the reply', receded2 === 1 && ended);
 
   // keyboard: the layer stays at full height, only the scrim deepens (data-kbd)
+  await page.getByTestId('sessions-key-header').click();
+  await page.waitForFunction(() => !/^\/session\/main/.test(location.pathname), null, { timeout: 15000 }).catch(() => {});
+  check('f', 'the sessions key leaves MAIN for the session list (the app\'s own page, no stage on it)', !/^\/session\/main/.test(new URL(page.url()).pathname) && (await page.locator('[data-testid="skin-main"], [data-testid="skin-stage"], [data-testid="skin-home"]').count()) === 0, new URL(page.url()).pathname);
+  await openMain(page);
   await zoomKeyboard(ctx, page, true);
   const kb = await page.evaluate(() => ({ scrim: document.querySelector('[data-testid="skin-main-scrim"]')?.getAttribute('data-kbd'), snap: window.__echoes.filter((e) => e.kind === 'snap').pop()?.kbd }));
   const r2 = await rect(page, mainSel);
@@ -767,10 +775,52 @@ async function groupG(b) {
   await setSkin(null);
 }
 
+
+// ───────────────────────── h · flow (contract §5, rev 4) ─────────────────────────
+async function groupH(b) {
+  const htmlVar = (page, v) => page.evaluate((k) => document.documentElement.style.getPropertyValue(k), v);
+  // flow main: the skin is worn on MAIN's page only — the roots page of the same root is today's page
+  await setSkin('flowmain', 'one');
+  const c1 = await phone(b);
+  await c1.addInitScript(echoInit);
+  await c1.addInitScript(() => localStorage.setItem('bifrost-door', 'v2'));
+  const p1 = await c1.newPage();
+  await p1.goto(`${APP}/roots/${ROOT}`, { waitUntil: 'domcontentloaded' });
+  await p1.waitForSelector('.oz-roots', { timeout: 30000 });
+  await p1.waitForTimeout(3500);
+  check('h', 'flow main: the root\'s home screen (list) has no figure in MAIN\'s bar although the skin has a home stage', (await p1.locator('[data-testid="skin-home"]').count()) === 0);
+  check('h', 'flow main: and none of the skin\'s theme on the list page', (await htmlVar(p1, '--oz-rule')) === '' && (await htmlVar(p1, '--oz-bg')) === '');
+  await c1.close();
+  const c2 = await phone(b);
+  await c2.addInitScript(echoInit);
+  const p2 = await c2.newPage();
+  await openMain(p2);
+  await p2.waitForSelector('[data-testid="skin-main"][data-state="ready"]', { timeout: 30000 }).catch(() => {});
+  check('h', 'flow main: MAIN\'s page wears the skin (stage + theme)', (await p2.locator('[data-testid="skin-main"]').count()) === 1 && (await htmlVar(p2, '--oz-rule')) === 'dotted' && (await htmlVar(p2, '--oz-bg')) === '#0d1b2a', `${await htmlVar(p2, '--oz-rule')} ${await htmlVar(p2, '--oz-bg')}`);
+  await dismissAll(p2);
+  await p2.getByTestId('sessions-key-header').click();
+  await p2.waitForFunction(() => !/^\/session\/main/.test(location.pathname), null, { timeout: 15000 }).catch(() => {});
+  await p2.waitForTimeout(2500);
+  check('h', 'flow main: one step back out of MAIN (the sessions key) is the app\'s own list: no stage, theme gone', (await p2.locator('[data-testid="skin-main"]').count()) === 0 && (await htmlVar(p2, '--oz-rule')) === '', `${new URL(p2.url()).pathname} rule=${await htmlVar(p2, '--oz-rule')}`);
+  await c2.close();
+
+  // flow list (the default): the theme dresses every page of the root (here the root's home screen) and MAIN's figure is in the bar once
+  await setSkin('duo', 'alpha', 'alpha');
+  const c3 = await phone(b);
+  await c3.addInitScript(() => localStorage.setItem('bifrost-door', 'v2'));
+  const p3 = await c3.newPage();
+  await p3.goto(`${APP}/roots/${ROOT}`, { waitUntil: 'domcontentloaded' });
+  await p3.waitForSelector('.oz-roots', { timeout: 30000 });
+  await p3.waitForTimeout(3500);
+  check('h', 'flow list: the skin\'s theme is on the root\'s home screen too', (await htmlVar(p3, '--oz-rule')) === 'dotted', await htmlVar(p3, '--oz-rule'));
+  await c3.close();
+  await setSkin(null);
+}
+
 (async () => {
   const b = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] });
-  const run = { a: groupA, b: groupB, c: groupC, d: groupD, e: groupE, f: groupF, g: groupG };
-  const todo = WHAT === 'all' ? ['e', 'a', 'c', 'd', 'b', 'f', 'g'] : WHAT.split('');
+  const run = { a: groupA, b: groupB, c: groupC, d: groupD, e: groupE, f: groupF, g: groupG, h: groupH };
+  const todo = WHAT === 'all' ? ['e', 'a', 'c', 'd', 'b', 'f', 'g', 'h'] : WHAT.split('');
   for (const g of todo) {
     console.log(`\n── group ${g} ──`);
     try {

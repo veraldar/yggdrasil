@@ -72,6 +72,7 @@ import {
   DOCK_H,
   SkinFeed,
   SkinFigure,
+  SessionsKey,
   SkinMainLayer,
   SkinStage,
 } from '@/components/skin/skin-stage';
@@ -1063,7 +1064,8 @@ export default function SessionView({
   // the skin this page wears is its root's: home's for MAIN and home's sessions; before the tree has
   // answered, the root this phone last heard the session on (lib/worlds.ts)
   useSkinScope(
-    isMainSlug(slug) ? null : slug && treeSlug === slug ? sessionRoot : cachedSessionRoot(routeSlug)
+    isMainSlug(slug) ? null : slug && treeSlug === slug ? sessionRoot : cachedSessionRoot(routeSlug),
+    isMainSlug(slug || routeSlug)
   );
   // until this view's own /api/tree answer, the computer it lives on is the server's word at load
   // (app/session/[slug]/layout.tsx seeds it; the route's slug is there at once, `slug` only after
@@ -4302,6 +4304,7 @@ export default function SessionView({
             a session on another root carries that root's (its files, served from there). Always in
             the header row, never behind the list button (owner 12-03: "the button to access
             artifacts on MAIN is gone from the header") */}
+        {worn && onMain && <SessionsKey needs={skinSnap?.counts.needs ?? 0} where="header" />}
         {artifactsHref && <ArtifactsKey href={artifactsHref} unseen={unseenArts} />}
         {/* the list button reveals / hides what sits under the header: the full log and the
             session card (owner 12-02: a calm header, closed by default) */}
@@ -4842,6 +4845,7 @@ export default function SessionView({
             <div className="oz-seek-thumb" style={{ left: `${seekPos}%` }} />
           </div>
           <div className="oz-dk3">
+            {mainOn && <SessionsKey needs={skinSnap?.counts.needs ?? 0} where="deck" />}
             <button
               onClick={() => (speech.phase === 'paused' ? resumeSpeech() : pauseSpeech())}
               className="oz-k sm ok"
@@ -4850,11 +4854,6 @@ export default function SessionView({
               <LineIcon name={speech.phase === 'paused' ? 'play' : 'pause'} size={13} />
             </button>
             <span className="flex-1" />
-            {mainOn && (
-              <Link href="/" className="oz-k sm" aria-label="sessions" data-testid="deck-sessions">
-                ≡
-              </Link>
-            )}
             <div className="oz-rate">
               {[1, 1.5, 2].map((r) => (
                 <button key={r} aria-pressed={speech.rate === r} onClick={() => rateSpeech(r)}>

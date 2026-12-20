@@ -10,7 +10,15 @@
  *    · tells the stage slots which pack, look and caps to draw.
  *  No skin chosen for the root → nothing here does anything and the app is as it is without skins. The device
  *  can turn the skin off (`?skin=off`, lib/skin/flag.ts). A pack that fails to load wears nothing. */
-import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useState,
+} from 'react';
 import { diagEvent } from '@/lib/diag';
 import {
   type RootCaps,
@@ -46,18 +54,22 @@ export type Worn = {
   rootId: string | null;
 };
 
-type Ctx = { worn: Worn | null; setScope: (s: string | null | undefined) => void };
+type Ctx = {
+  worn: Worn | null;
+  setScope: (s: string | null | undefined, onMain?: boolean) => void;
+};
 const SkinCtx = createContext<Ctx>({ worn: null, setScope: () => {} });
 
 export const useWornSkin = (): Worn | null => useContext(SkinCtx).worn;
 
-/** the page is about this root's skin (null: home; undefined: not known yet — no skin is worn) */
-export function useSkinScope(rootId: string | null | undefined): void {
+/** the page is about this root's skin (null: home; undefined: not known yet — no skin is worn). `onMain`: this is
+ *  MAIN's page — a skin whose flow is `main` is worn there and nowhere else (contract §5, rev 4) */
+export function useSkinScope(rootId: string | null | undefined, onMain = false): void {
   const { setScope } = useContext(SkinCtx);
   useEffect(() => {
-    setScope(rootId);
-    return () => setScope(null);
-  }, [rootId, setScope]);
+    setScope(rootId, onMain);
+    return () => setScope(null, false);
+  }, [rootId, onMain, setScope]);
 }
 
 /** tell the provider a skin was chosen or cleared (the look page): it reads the tree again now */
@@ -106,7 +118,12 @@ function applyTheme(t: ThemeLook | null) {
 }
 
 export function SkinProvider({ children }: { children: React.ReactNode }) {
-  const [scope, setScope] = useState<string | null | undefined>(null);
+  const [scope, setScopeRaw] = useState<string | null | undefined>(null);
+  const [mainPage, setMainPage] = useState(false);
+  const setScope = useCallback((s: string | null | undefined, onMain = false) => {
+    setScopeRaw(s);
+    setMainPage(onMain);
+  }, []);
   const [tree, setTree] = useState<TreeLike | null>(null);
   const [off, setOff] = useState(true); // until the client has looked: no skin
   // the pairing and sign-in pages have no roots to ask (their 401s are their own business)
@@ -169,7 +186,7 @@ export function SkinProvider({ children }: { children: React.ReactNode }) {
   const look = m ? lookOf(m, choice?.look) : '';
   const worn: Worn | null = useMemo(
     () =>
-      choice && m
+      choice && m && (m.flow !== 'main' || mainPage)
         ? {
             sha: choice.sha256,
             id: choice.id,
@@ -181,7 +198,7 @@ export function SkinProvider({ children }: { children: React.ReactNode }) {
             rootId: scope ?? null,
           }
         : null,
-    [choice, m, look, caps, counts, scope]
+    [choice, m, look, caps, counts, scope, mainPage]
   );
 
   // the worn theme, the skin's words and the look's voice — all gone again when the skin is
