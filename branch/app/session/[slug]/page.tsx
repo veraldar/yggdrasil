@@ -415,6 +415,7 @@ export default function SessionView({
   // owner 12-20 20:04: a main-slot skin (Vanta) speaks FULL SCREEN — the UI steps back while the reply
   // plays; any tap brings it back (until the next reply). Caption + controls (the deck) stay.
   const [uiBack, setUiBack] = useState(false);
+  const swallowTap = useRef(false);
   useEffect(() => {
     if (!onMain) return;
     let live = true;
@@ -440,7 +441,9 @@ export default function SessionView({
   const speech = useSyncExternalStore(subscribeSpeech, getSpeech, getSpeechServer);
   // the full-screen speaking skin: the next reply steps the UI back again
   useEffect(() => {
-    if (speech.phase !== 'playing') setUiBack(false);
+    // only when the reply is over (idle): between sentences the phase dips to loading/paused,
+    // and a reset there would hide the UI again right after a tap brought it back
+    if (speech.phase === 'idle') setUiBack(false);
   }, [speech.phase]);
   // the line under the dock after a voice switch (lib/root-switch.ts) — it outlives the jump
   const switchNote = useSyncExternalStore(subscribeSwitchNote, getSwitchNote, getSwitchNoteServer);
@@ -4234,7 +4237,24 @@ export default function SessionView({
     <main
       className="relative mx-auto flex h-dvh max-w-md flex-col overflow-hidden px-3"
       data-skin-recede={recede ? '1' : undefined}
-      onPointerDownCapture={recede ? () => setUiBack(true) : undefined}
+      onPointerDownCapture={
+        recede
+          ? (e) => {
+              // the tap that brings the UI back does only that: it never stops the voice and never
+              // counts as the hands-free dock's tap = send (rev 2.2). The deck's own controls still act.
+              const t = e.target as Element | null;
+              swallowTap.current = !t?.closest?.('.oz-deck');
+              setTimeout(() => (swallowTap.current = false), 700);
+              setUiBack(true);
+            }
+          : undefined
+      }
+      onClickCapture={(e) => {
+        if (!swallowTap.current) return;
+        swallowTap.current = false;
+        e.preventDefault();
+        e.stopPropagation();
+      }}
     >
       {/* header — the slug is the way into session settings (name / model /
           think / agent); the working dot is green and breathes */}

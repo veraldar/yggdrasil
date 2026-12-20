@@ -278,6 +278,8 @@ export function SkinStage({
           if (quiet && quietSent) return;
           quietSent = quiet;
           f.contentWindow?.postMessage({ ygg: 'skin/1', kind: 'levels', mouth: v, mic: m }, '*');
+          // rigs read the last level sent (a number, as the frame got it)
+          if (f.parentElement) f.parentElement.dataset.mouth = String(v);
         }
       } catch {
         /* a skin never breaks the page */

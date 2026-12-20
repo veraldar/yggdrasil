@@ -30,7 +30,8 @@ const say = (id, text) =>
 const REPLY =
   "[mood:happy] Good news, the voice path is fixed and it sounds right again.\n" +
   "[mood:proud] Three files changed and every test is green, so I shipped it to the twin.\n" +
-  "[mood:curious] Want me to try the next skin on the phone tonight?";
+  "[mood:curious] Want me to try the next skin on the phone tonight?\n" +
+  "[mood:calm] Either way, nothing changes for you until you pick it on the look page.";
 
 (async () => {
   const b = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] });
@@ -174,18 +175,49 @@ const REPLY =
   await page.getByTestId('listen-chip').click();
   await expectPose('speaking', 'speaking', 20000);
   const moods = [];
-  for (let k = 0; k < 40; k++) {
-    await page.waitForTimeout(500);
-    const m = await page.evaluate(() => ({
+  const sample = () =>
+    page.evaluate(() => ({
       recede: !!document.querySelector('main[data-skin-recede]'),
       list: getComputedStyle(document.querySelector('.oz-transcript')).opacity,
       emo: document.documentElement.style.getPropertyValue('--emo'),
       v: document.querySelector('[data-testid="skin-stage"] iframe')?.contentDocument?.documentElement.style.getPropertyValue('--v') ?? 'live',
+      mouth: document.querySelector('[data-testid="skin-stage"]')?.getAttribute('data-mouth'),
       pose: document.querySelector('[data-testid="skin-stage"]')?.getAttribute('data-pose'),
+      deck: !!document.querySelector('.oz-deck:not([data-st])'),
     }));
+  // A · the whole reply receded: her lips on the audio's level (time = video time)
+  for (let k = 0; k < 60; k++) {
+    await page.waitForTimeout(150);
+    const m = { t: +((Date.now() - t0) / 1000).toFixed(2), ...(await sample()) };
     moods.push(m);
+    if (!m.deck && k > 2) break;
   }
-  console.log('speaking samples:', moods.map((m) => `${m.pose}/${m.emo || '-'}/${m.v}/${m.recede ? 'R' : 'ui'}${m.list}`).join(' '));
+  // B · rev 2.2: play it again; 1 s in, a tap on her brings the UI back and does NOT stop the voice
+  let tap = null;
+  const chip = page.getByTestId('listen-chip');
+  if (await chip.waitFor({ timeout: 20000 }).then(() => true, () => false)) {
+    await chip.click();
+    const rec = await page.waitForSelector('main[data-skin-recede]', { timeout: 30000 }).then(() => true, () => false);
+    await label('tap: UI back');
+    const pos = () => page.evaluate(() => {
+      const m = /(\d+)s \/ ~(\d+)s/.exec(document.querySelector('.oz-deck:not([data-st])')?.textContent || '');
+      return m ? [+m[1], +m[2]] : null;
+    });
+    const p0 = await pos();
+    const tapAt = +((Date.now() - t0) / 1000).toFixed(2);
+    await page.touchscreen.tap(180, 200);
+    await page.waitForTimeout(1200);
+    const after = await sample();
+    const head = await page.evaluate(() => getComputedStyle(document.querySelector('.oz-head')).opacity);
+    await page.waitForTimeout(1500);
+    const later = await sample();
+    const p1 = await pos();
+    const ok = rec && !after.recede && after.list === '1' && head === '1' && !later.recede && after.deck && !!p0 && !!p1 && p1[0] > p0[0];
+    tap = { at: tapAt, p0, p1, head, after, later, ok };
+    console.log(`tap on her at ${p0 && p0[0]}s/${p0 && p0[1]}s: UI ${after.recede ? 'still hidden' : 'back'} (list ${after.list}, header ${head}), ${later.recede ? 'hidden again' : 'stays back'} · voice ${p1 ? `still speaking at ${p1[0]}s` : 'STOPPED'} -> ${ok ? 'ok' : 'NO'}`);
+    rows.push({ step: 'tap: UI back, voice on', want: 'UI back + still speaking', seen: `${after.recede ? 'hidden' : 'back'}/${p1 ? 'speaking' : 'stopped'}`, ok, at: tapAt, shown: tapAt + 0.7, lag: 0.7 });
+  }
+  console.log('speaking samples:', moods.map((m) => `${m.pose}/${m.emo || '-'}/${m.mouth ?? m.v}/${m.recede ? 'R' : 'ui'}${m.list}`).join(' '));
   // the reply over: the UI is back (owner 12-20 20:04)
   const back = await page
     .waitForFunction(() => !document.querySelector('main[data-skin-recede]') && getComputedStyle(document.querySelector('.oz-transcript')).opacity === '1', null, { timeout: 30000 })
@@ -199,7 +231,7 @@ const REPLY =
   const video = await page.video().path();
   await ctx.close();
   await b.close();
-  fs.writeFileSync(path.join(OUT, `${skin}-rows.json`), JSON.stringify({ skin, ready, mounted, box: stageBox, rows, moods, diag, video }, null, 1));
+  fs.writeFileSync(path.join(OUT, `${skin}-rows.json`), JSON.stringify({ skin, ready, mounted, box: stageBox, rows, moods, tap, diag, video }, null, 1));
   console.log('video', video);
 })().catch((e) => {
   console.error(e);
