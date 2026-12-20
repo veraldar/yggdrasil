@@ -402,12 +402,25 @@ async fn a_directory_pack_installs_lists_and_serves_only_its_pack_files() {
     let (code, h, body) = get_raw(&format!("{url}/skin/{sha}/themes/mochi.json"), &[]).await;
     assert_eq!((code, h["content-type"].to_str().unwrap()), (200, "application/json"));
     assert!(String::from_utf8_lossy(&body).contains("\"bg\""));
+    // PACK.sha256: the exact bytes whose sha256 is the pack id in the URL, with the pack files' headers
+    let (code, h, body) = get_raw(&format!("{url}/skin/{sha}/PACK.sha256"), &[]).await;
+    assert_eq!(code, 200);
+    assert_eq!(sha_hex(&body), sha, "the served bytes hash to the id in the URL");
+    assert_eq!(body, std::fs::read(dir.join("PACK.sha256")).unwrap());
+    assert_eq!(h["content-type"], "text/plain; charset=utf-8");
+    assert_eq!(h["cache-control"], "private, max-age=31536000, immutable");
+    assert_eq!(h["etag"].to_str().unwrap(), format!("\"{sha}\""));
+    assert_eq!(h["x-content-type-options"], "nosniff");
+    let (code, _, _) = get_raw(&format!("{url}/skin/{sha}/PACK.sha256"), &[("if-none-match", &format!("\"{sha}\""))]).await;
+    assert_eq!(code, 304);
+    let (code, _, _) = get_raw(&format!("{url}/skin/{}/PACK.sha256", "0".repeat(64)), &[]).await;
+    assert_eq!(code, 404, "no such pack, no list");
     let (code, h, _) = get_raw(&format!("{url}/skin/{sha}/RECIPE.md"), &[]).await;
     assert_eq!((code, h["content-type"].to_str().unwrap()), (200, "text/plain; charset=utf-8"));
     let (code, _, _) = get_raw(&format!("{url}/skin/{sha}/stage/presence.html"), &[("if-none-match", &format!("\"{sha}\""))]).await;
     assert_eq!(code, 304);
     // not a pack file, traversal, a made-up hash, a hash that is no hash
-    for bad in [format!("{sha}/README.md"), format!("{sha}/PACK.sha256"), format!("{sha}/.pack.sha256"), format!("{sha}/src/build.py"), format!("{sha}/../index.json"),
+    for bad in [format!("{sha}/README.md"), format!("{sha}/.pack.sha256"), format!("{sha}/PACK.sha256/x"), format!("{sha}/pack.sha256"), format!("{sha}/src/build.py"), format!("{sha}/../index.json"),
         format!("{}/skin.json", "0".repeat(64)), "index.json/skin.json".to_string(), format!("{}/skin.json", sha.to_uppercase()), format!("{sha}/stage")] {
         let (code, _, _) = get_raw(&format!("{url}/skin/{bad}"), &[]).await;
         assert_eq!(code, 404, "{bad}");
@@ -486,6 +499,13 @@ async fn an_install_is_refused_for_a_hash_mismatch_a_script_a_branch_or_a_joined
     let r = install(json!({ "dir": loose.display().to_string() })).await;
     assert_eq!(r.0, 422, "{:?}", r.1);
     assert!(r.1["problems"].to_string().contains("no slot") && r.1["problems"].to_string().contains("run.js"), "{:?}", r.1);
+    // a pack with a file named PACK.sha256 in pack/ would shadow the list
+    let shadow = pack_dir("shadow", "hearth10", DRAWN);
+    std::fs::write(shadow.join("pack/PACK.sha256"), "x").unwrap();
+    write_sums(&shadow);
+    let r = install(json!({ "dir": shadow.display().to_string() })).await;
+    assert_eq!(r.0, 422, "{:?}", r.1);
+    assert!(r.1["problems"].to_string().contains("pack's own list"), "{:?}", r.1);
     // no PACK.sha256, no pack/
     let nosums = pack_dir("nosums", "hearth9", DRAWN);
     std::fs::remove_file(nosums.join("PACK.sha256")).unwrap();

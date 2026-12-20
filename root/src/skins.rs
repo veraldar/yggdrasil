@@ -544,6 +544,9 @@ pub fn check_pack(m: &Manifest, files: &BTreeMap<String, Vec<u8>>) -> Vec<String
             bad.extend(if m.kind == "live" { check_live(p, b, usize::MAX) } else { check_drawn(p, b, usize::MAX) });
         }
     }
+    if files.contains_key("PACK.sha256") {
+        bad.push("PACK.sha256: that name is the pack's own list, served beside its files".into());
+    }
     for f in files.keys() {
         if !safe_rel_path(f) {
             bad.push(format!("{f}: a path this host keeps (letters, digits, . _ - and /)"));
@@ -668,7 +671,7 @@ fn content_type(path: &str) -> &'static str {
         "gif" => "image/gif",
         "svg" => "image/svg+xml",
         "css" => "text/css; charset=utf-8",
-        "md" | "txt" => "text/plain; charset=utf-8",
+        "md" | "txt" | "sha256" => "text/plain; charset=utf-8",
         _ => "application/octet-stream",
     }
 }
@@ -681,7 +684,10 @@ pub async fn get_skin_file(State(st): State<AppState>, Path((sha, path)): Path<(
     let Some(listed) = std::fs::read(skins_dir(&st).join(&sha).join(SUMS_FILE)).ok().and_then(|b| sums_paths(&b)) else {
         return err(StatusCode::NOT_FOUND, "no such skin");
     };
-    if !listed.contains(&path) {
+    // `PACK.sha256` itself: the exact bytes whose sha256 is the pack id (contract §7.1), so a client
+    // can verify the pack. It is not a file of pack/, and no pack may have one of that name.
+    let sums = path == "PACK.sha256";
+    if !sums && !listed.contains(&path) {
         return err(StatusCode::NOT_FOUND, "no such skin file");
     }
     let etag = format!("\"{sha}\"");
@@ -691,7 +697,7 @@ pub async fn get_skin_file(State(st): State<AppState>, Path((sha, path)): Path<(
         r.headers_mut().insert(header::ETAG, HeaderValue::from_str(&etag).unwrap());
         return r;
     }
-    let file = skins_dir(&st).join(&sha).join(&path);
+    let file = skins_dir(&st).join(&sha).join(if sums { SUMS_FILE } else { path.as_str() });
     // a symlink in the store would be a way out of the pack: never followed
     match tokio::fs::symlink_metadata(&file).await {
         Ok(md) if md.is_file() => {}
