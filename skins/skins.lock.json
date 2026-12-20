@@ -1,9 +1,9 @@
 {
   "contract": {
     "repo": "dweeb-xyz/ygg-skin",
-    "commit": "4341ed5f5301b3f8aa2f09cc610499ef1b8a419b",
+    "commit": "a9ca0d68a679dc227524238114cdd85eb8a50756",
     "version": "1.0.0",
-    "sha256": "1ddf27e644669765c3536787e52f2645984982d6fcb541293022dab5e1c4cfcc"
+    "sha256": "be6b3810a8886122087594c3eddb40bb270ae47bd4586c9f4868de4bf6ee0617"
   },
   "builtin": {
     "yggdrasil": {
