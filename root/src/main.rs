@@ -130,6 +130,7 @@ mod relay;
 mod rollup;
 mod roots;
 mod run_lines;
+mod skin_builtin;
 mod skins;
 #[cfg(test)]
 #[path = "skins_tests.rs"]

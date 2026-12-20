@@ -290,19 +290,9 @@ fn facts_of(st: &AppState, id: &str, ask: &Ask) -> Option<Facts> {
 
 /// A root's visual world as a tone, never its name: given the name ("aether"), the lines said it
 /// ("Back to the aether?"): 2 of 10 on the 12-08 twin with it as a flavour fact, 10 of 10 once
-/// told it was a hint "never to be named or said". The eight worlds of roots.rs THEMES.
+/// told it was a hint "never to be named or said". The worlds of roots.rs THEMES — their tones come from the yggdrasil pack (skin_builtin.rs).
 pub fn tone_of(world: &str) -> Option<&'static str> {
-    Some(match world {
-        "aether" => "light and airy",
-        "terminus" => "terse, to the point",
-        "drift" => "relaxed, easygoing",
-        "divergence" => "curious, inventive",
-        "transcendence" => "serene, a little lofty",
-        "control" => "precise and steady",
-        "utopia" => "warm and upbeat",
-        "stagnation" => "dry, deadpan",
-        _ => return None,
-    })
+    crate::skin_builtin::tone_of(world)
 }
 
 /// The user message of the one-off ask: the facts, one per line.

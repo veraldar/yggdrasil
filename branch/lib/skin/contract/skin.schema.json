@@ -1,0 +1,261 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/dweeb-xyz/ygg-skin/schema/skin.schema.json",
+  "title": "ygg-skin/1 skin.json",
+  "description": "The manifest of a skin pack (spec/ygg-skin-1.md \u00a72.1). A skin may have no stage (slots {}), no looks and no poses.",
+  "type": "object",
+  "required": [
+    "id",
+    "name",
+    "version",
+    "interface",
+    "kind",
+    "slots",
+    "looks",
+    "preview",
+    "channels",
+    "poses"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{1,30}$"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 40
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\\+[0-9A-Za-z.-]+)?$"
+    },
+    "interface": {
+      "type": "string",
+      "pattern": "^>=[0-9]+\\.[0-9]+ <[0-9]+(\\.[0-9]+)?$"
+    },
+    "kind": {
+      "enum": [
+        "drawn",
+        "live"
+      ]
+    },
+    "slots": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The stage files. May be empty: a skin without a stage (themes, words only) is valid.",
+      "properties": {
+        "presence": {
+          "$ref": "#/$defs/stagePath"
+        },
+        "home": {
+          "$ref": "#/$defs/stagePath"
+        },
+        "main": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/stagePath"
+            },
+            {
+              "type": "object",
+              "required": [
+                "stage"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "stage": {
+                  "$ref": "#/$defs/stagePath"
+                },
+                "recede": {
+                  "type": "boolean"
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "looks": {
+      "type": "array",
+      "minItems": 0,
+      "maxItems": 12,
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "name"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{0,30}$"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 40
+          }
+        }
+      }
+    },
+    "themes": {
+      "type": "object",
+      "description": "theme id -> theme file ({name, vars}); independent of looks",
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9-]{0,30}$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/jsonPath"
+      }
+    },
+    "words": {
+      "$ref": "#/$defs/jsonPath"
+    },
+    "voice": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9-]{0,30}$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "voice"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "voice": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 60
+          },
+          "speed": {
+            "type": "number",
+            "minimum": 0.5,
+            "maximum": 2
+          }
+        }
+      }
+    },
+    "preview": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._/-]+\\.webp$",
+      "not": {
+        "pattern": "(^|/)\\.\\.?(/|$)"
+      }
+    },
+    "channels": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "state",
+          "voice",
+          "levels",
+          "mood",
+          "counts",
+          "text"
+        ]
+      }
+    },
+    "poses": {
+      "type": "array",
+      "minItems": 0,
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "idle",
+          "working",
+          "delegating",
+          "done",
+          "error",
+          "needs",
+          "in",
+          "out",
+          "speaking",
+          "listening"
+        ]
+      }
+    },
+    "defaultTheme": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,30}$"
+    },
+    "badge": {
+      "type": "object",
+      "description": "live skins: round stills for the badge slot, look id -> pose -> .webp (a missing pose is drawn as idle)",
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9-]{0,30}$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "propertyNames": {
+          "enum": [
+            "idle",
+            "working",
+            "delegating",
+            "done",
+            "error",
+            "needs",
+            "in",
+            "out",
+            "speaking",
+            "listening"
+          ]
+        },
+        "additionalProperties": {
+          "$ref": "#/$defs/webpPath"
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "live"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "properties": {
+          "channels": {
+            "items": {
+              "not": {
+                "const": "text"
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "stagePath": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._/-]+\\.html$",
+      "not": {
+        "pattern": "(^|/)\\.\\.?(/|$)"
+      }
+    },
+    "jsonPath": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._/-]+\\.json$",
+      "not": {
+        "pattern": "(^|/)\\.\\.?(/|$)"
+      }
+    },
+    "webpPath": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._/-]+\\.webp$",
+      "not": {
+        "pattern": "(^|/)\\.\\.?(/|$)"
+      }
+    }
+  }
+}

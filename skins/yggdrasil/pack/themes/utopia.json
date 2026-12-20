@@ -1,0 +1,20 @@
+{
+  "id": "utopia",
+  "desc": "the orchard · daylight paper",
+  "scheme": "light",
+  "tone": "warm and upbeat",
+  "tokens": {
+    "bg": "#e9efd8",
+    "surface": "#f6f8ee",
+    "surface-hover": "#eef3e0",
+    "border": "rgba(26,46,28,.18)",
+    "text": "#1a2e1c",
+    "dim": "#55664f",
+    "success": "#2c6a3a",
+    "active": "#8a5e10",
+    "danger": "#a63e2c",
+    "info": "#2c6a86",
+    "rule": "solid",
+    "tick": 0
+  }
+}
