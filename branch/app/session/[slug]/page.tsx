@@ -4255,7 +4255,12 @@ export default function SessionView({
 
   return (
     <main
-      className={`relative mx-auto flex h-dvh max-w-md flex-col overflow-hidden px-3${worn && onMain ? ' isolate' : ''}`}
+      className={[
+        'relative mx-auto flex h-dvh max-w-md flex-col overflow-hidden px-3',
+        worn && onMain && 'isolate',
+      ]
+        .filter(Boolean)
+        .join(' ')}
       data-skin-main={mainOn ? '1' : undefined}
       data-recede={receded ? '1' : undefined}
     >
@@ -4523,7 +4528,12 @@ export default function SessionView({
           if (el.scrollTop <= 2) void loadOlder();
         }}
         data-skin-fade=""
-        className={`min-h-0 flex-1 space-y-3.5 overflow-x-hidden overflow-y-auto overscroll-contain pt-3.5 pb-2${mainOn ? ' oz-skin-bottom flex flex-col [&>*]:shrink-0' : ''}`}
+        className={[
+          'min-h-0 flex-1 space-y-3.5 overflow-x-hidden overflow-y-auto overscroll-contain pt-3.5 pb-2',
+          mainOn && 'oz-skin-bottom flex flex-col [&>*]:shrink-0',
+        ]
+          .filter(Boolean)
+          .join(' ')}
       >
         {mainOn && <div className="mt-auto" aria-hidden="true" />}
         {loadingOlder && (
@@ -4841,12 +4851,7 @@ export default function SessionView({
             </button>
             <span className="flex-1" />
             {mainOn && (
-              <Link
-                href="/"
-                className="oz-k sm"
-                aria-label="sessions"
-                data-testid="deck-sessions"
-              >
+              <Link href="/" className="oz-k sm" aria-label="sessions" data-testid="deck-sessions">
                 ≡
               </Link>
             )}

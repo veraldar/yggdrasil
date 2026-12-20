@@ -8,29 +8,44 @@
  *  listener never prevents the event. */
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-const GUARD_MS = 700;
+export const GUARD_MS = 700;
+
+/** the listeners of one receded reply: the first tap or key brings the UI back (`onBack` once) and starts the guard
+ *  window; the event itself is never touched (no preventDefault, no stopPropagation) */
+export function createRecede(
+  win: Pick<EventTarget, 'addEventListener' | 'removeEventListener'>,
+  onBack: () => void,
+  now: () => number = Date.now
+): { guard: () => boolean; stop: () => void } {
+  let back = false;
+  let stamp = -Infinity;
+  const hit = () => {
+    if (back) return;
+    back = true;
+    stamp = now();
+    onBack();
+  };
+  win.addEventListener('pointerdown', hit, true);
+  win.addEventListener('keydown', hit, true);
+  return {
+    guard: () => now() - stamp < GUARD_MS,
+    stop: () => {
+      win.removeEventListener('pointerdown', hit, true);
+      win.removeEventListener('keydown', hit, true);
+    },
+  };
+}
 
 export function useRecede(on: boolean): { receded: boolean; guard: () => boolean } {
   const [back, setBack] = useState(false); // the owner brought the UI back during this reply
-  const backRef = useRef(false);
-  const stamp = useRef(0);
+  const last = useRef<() => boolean>(() => false);
   useEffect(() => {
-    backRef.current = false;
     setBack(false);
     if (!on) return;
-    const back = () => {
-      if (backRef.current) return;
-      backRef.current = true;
-      stamp.current = Date.now();
-      setBack(true);
-    };
-    window.addEventListener('pointerdown', back, true);
-    window.addEventListener('keydown', back, true);
-    return () => {
-      window.removeEventListener('pointerdown', back, true);
-      window.removeEventListener('keydown', back, true);
-    };
+    const c = createRecede(window, () => setBack(true));
+    last.current = c.guard; // the guard outlives the reply: the tap that brought the UI back may be the reply's last
+    return c.stop;
   }, [on]);
-  const guard = useCallback(() => Date.now() - stamp.current < GUARD_MS, []);
+  const guard = useCallback(() => last.current(), []);
   return { receded: on && !back, guard };
 }

@@ -22,9 +22,9 @@ import { useRouter } from 'next/navigation';
 import { HomeBand, HomeHead } from '@/components/app/home-parts';
 import { LineIcon } from '@/components/line-icon';
 import { MainBar, type MainBarRow } from '@/components/main-bar';
+import { HOME_ROOT_KEY, type Tree } from '@/components/roots-sheet';
 import { useSkinScope } from '@/components/skin/skin-provider';
 import { RootsBarFigure } from '@/components/skin/skin-stage';
-import { HOME_ROOT_KEY, type Tree } from '@/components/roots-sheet';
 import { YggRoots } from '@/components/ygg';
 import { engineWord, roleOf, sessionTag } from '@/lib/agents';
 import { countUnseen, forRoot, seenInit } from '@/lib/artifact-read';
@@ -798,7 +798,11 @@ function RootHome({ rootId }: { rootId: string }) {
               </span>
             </span>
           </button>
-          <RootsBarFigure busy={sessView?.main?.busy === true && reachable} speaking={false} free={false} />
+          <RootsBarFigure
+            busy={sessView?.main?.busy === true && reachable}
+            speaking={false}
+            free={false}
+          />
         </div>
       )}
 

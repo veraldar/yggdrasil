@@ -277,6 +277,8 @@ async function story(b, pack, look, { drawn }) {
     await page.waitForFunction(([s]) => document.querySelector(s + ' iframe')?.contentDocument?.documentElement.getAttribute('data-needs') === '1', [stageSel], { timeout: 20000, polling: 100 }).catch(() => {});
     const a = await drawnAttrs();
     check(`b:${tag}`, 'needs you: data-needs="1" over a work state (idle or done), --needs = 1', a?.['data-needs'] === '1' && ['idle', 'done'].includes(a?.['data-state']) && a?.['data-pose'] === a?.['data-state'] && a?.['--needs'] === '1', JSON.stringify(a));
+    // the ask text is read from the tree while a card asks (polled every 3 s): it may trail the needs flag a little
+    await page.waitForFunction(([s]) => /ship the blue skin/.test(document.querySelector(s + ' iframe')?.contentDocument?.querySelector('[data-ygg-text="asks"]')?.textContent || ''), [stageSel], { timeout: 9000, polling: 200 }).catch(() => {});
     const asks = await text('asks');
     check(`b:${tag}`, 'drawn text channel: the ask reaches a drawn stage (textContent)', /ship the blue skin/.test(asks || ''), asks);
   } else {
@@ -369,9 +371,9 @@ async function groupC(b) {
     const t0 = Date.now();
     await openMain(page);
     if (name === 'badhash') {
-      const st = await page.evaluate(async (u) => (await fetch(u)).status, `/api/skin/${p.sha}/stage/presence.html`);
+      const st = await page.evaluate(async (u) => (await fetch(u, { cache: 'no-store' })).status, `/api/skin/${p.sha}/stage/presence.html`);
       check('c', `${why}: the host refuses the altered file (409)`, st === 409, `stage/presence.html → ${st}`);
-      const st2 = await page.evaluate(async (u) => (await fetch(u)).status, `/api/skin/${p.sha}/skin.json`);
+      const st2 = await page.evaluate(async (u) => (await fetch(u, { cache: 'no-store' })).status, `/api/skin/${p.sha}/skin.json`);
       check('c', `${why}: and then every file of that pack (409)`, st2 === 409, `skin.json → ${st2}`);
     }
     await page.waitForTimeout(name === 'neverready' ? 2000 : 800);
