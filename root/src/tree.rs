@@ -408,6 +408,9 @@ async fn run_remote(st: &AppState, caller: &str, name: &str, input: &Value) -> O
             if let Some(no) = owner_answer_claim_refusal(st, caller, &target, msg) {
                 return Some(err(no));
             }
+            if let Some(no) = invented_owner_quote_refusal(st, caller, msg) {
+                return Some(err(no));
+            }
             let hops = crate::roots::hops_here(st, caller) + 1;
             if let Some(no) = crate::roots::hop_refusal(st, hops) {
                 return Some(err(no));
@@ -656,6 +659,78 @@ fn owner_answer_claim_refusal(st: &AppState, caller: &str, target: &str, message
     }
     would_keep(st, caller, target, message).then(|| format!("{OWNER_ANSWER_REFUSED} — that session's QUESTION for the user is still open and your message quotes no answer of his that settles it (a numbered item settles it only when it was that question's item; quote his whole message, or the item your list gave this session). Put the question to the user; send their own words, in quotes, once they answer."))
 }
+
+/// Words that name the owner (a quote after them is put on him) …
+const OWNER_WORDS: &[&str] = &["owner", "the user", "user's", "users'"];
+/// … and words that say he SPOKE (a rule or a role is no utterance: "the owner's rule: …" is left alone).
+const SPOKE_WORDS: &[&str] = &[
+    "said", "says", "say", "answer", "answered", "replied", "wrote", "verdict", "words", "word", "message", "told", "asked", "confirmed", "approved", "decided", "call", "quote", "quoted", "voice", "typed", "wants", "meant",
+];
+
+/// The quoted spans of `message` (3+ words) put on the owner: a quote whose few words before it name the
+/// owner and say he spoke ("the owner's standing verdict (\"…\")", "the user said \"…\"", "his answer: \"…\""),
+/// or a `> ` line under such a line.
+fn owner_attributed_spans(message: &str) -> Vec<String> {
+    let owned = |ctx: &str| {
+        let c = ctx.to_lowercase().replace('’', "'");
+        OWNER_WORDS.iter().any(|w| c.contains(w)) && SPOKE_WORDS.iter().any(|w| c.split(|ch: char| !ch.is_alphanumeric()).any(|x| x == *w))
+    };
+    let mut out = Vec::new();
+    for (open, close) in [('"', '"'), ('“', '”'), ('«', '»')] {
+        let mut from = 0;
+        while let Some(i) = message[from..].find(open) {
+            let start = from + i;
+            let after = start + open.len_utf8();
+            let Some(j) = message[after..].find(close) else { break };
+            let span = &message[after..after + j];
+            // the few words before it, within the same sentence (back to the last `.`, `!`, `?` or line break)
+            let before = &message[..start];
+            let ctx: String = before.chars().rev().take(70).collect::<Vec<_>>().into_iter().rev().collect();
+            let ctx = ctx.rsplit(['\n', '.', '!', '?']).next().unwrap_or_default().to_string();
+            if span.split_whitespace().count() >= 3 && owned(&ctx) {
+                out.push(span.to_string());
+            }
+            from = after + j + close.len_utf8();
+        }
+    }
+    let lines: Vec<&str> = message.lines().collect();
+    for (k, l) in lines.iter().enumerate() {
+        if let Some(q) = l.trim_start().strip_prefix('>') {
+            let ctx = lines[..k].iter().rev().find(|x| !x.trim().is_empty() && !x.trim_start().starts_with('>')).copied().unwrap_or_default();
+            if q.split_whitespace().count() >= 3 && owned(ctx) {
+                out.push(q.trim().to_string());
+            }
+        }
+    }
+    out
+}
+
+/// R1220-15 (12-19 #7824: "the owner's standing verdict (\"best Vanta so far; teeth and one more remain\")" — no
+/// owner message holds those words; MAIN made them up to settle a lead's question): a coordinator's send
+/// that puts quoted words on the owner is refused unless each quote is a faithful span of a message he wrote
+/// in the last `OWNER_QUOTE_MS` (`quotes_owner`: his words, a typo fixed or a [gloss] allowed; a numbered answer's
+/// whole item). Returns the refusal naming the span.
+fn invented_owner_quote_refusal(st: &AppState, caller: &str, message: &str) -> Option<String> {
+    let spans = owner_attributed_spans(message);
+    if spans.is_empty() {
+        return None;
+    }
+    let sessions = st.sessions.lock().unwrap();
+    let door = sessions.get(caller)?;
+    if crate::profile_name_of(st, &door.info) != "coordinator" {
+        return None;
+    }
+    let since = now_ms().saturating_sub(OWNER_QUOTE_MS);
+    let bad = spans.iter().find(|sp| !quotes_owner(&door.messages, &format!("\"{}\"", sp.replace('"', "")), since))?;
+    Some(format!(
+        "{INVENTED_OWNER_QUOTE} \u{201c}{}\u{201d} — no message of his in the last {} hours holds those words. Quote what he wrote, word for word, or drop the quote marks and say it as your own reading.",
+        clip(bad, 120),
+        OWNER_QUOTE_MS / 3_600_000
+    ))
+}
+
+/// The head of the refusal for a quote put on the owner that he never wrote.
+pub(crate) const INVENTED_OWNER_QUOTE: &str = "not sent: the message puts these words on the owner:";
 
 /// The head of the refusal for a send that says the owner answered what he did not.
 pub(crate) const OWNER_ANSWER_REFUSED: &str = "not sent: the message says the owner answered, and the brain cannot find that answer";
@@ -1637,8 +1712,27 @@ fn grant_label(m: &str) -> Option<&'static str> {
     ["owner-approved", "user-approved", "approved by the owner", "approved by the user", "standing directive", "owner's mandate", "owner mandate",
         "standing mandate", "no owner input needed", "owner delegated", "owner has delegated"]
         .into_iter()
-        .find(|w| m.contains(w))
-        .or_else(|| ["owner approved", "user approved"].into_iter().find(|w| states_a_grant(m, w)))
+        .find(|w| m.match_indices(w).any(|(i, _)| !describes_work(w, &m[i + w.len()..])))
+        .or_else(|| ["owner approved", "user approved"].into_iter().find(|w| states_a_grant(m, w) && m.match_indices(w).any(|(i, _)| !describes_work(w, &m[i + w.len()..]))))
+}
+
+/// R1220-18 (12-19 #7800: "Owner-approved work has a defect …" was refused as a grant — a DESCRIPTION of work
+/// already approved, MAIN had to re-send it without the words): "owner-approved" as an adjective on a noun
+/// phrase that a linking verb follows ("owner-approved work has a defect", "the owner-approved fix is live")
+/// says what a thing is; it orders nothing. A label that ends its clause, or is followed by `:` `,` `—`, or by
+/// anything but "noun (noun) verb", still grants. `rest` = the text after the label.
+fn describes_work(label: &str, rest: &str) -> bool {
+    if !matches!(label, "owner-approved" | "user-approved" | "owner approved" | "user approved") {
+        return false;
+    }
+    let first = rest.trim_start_matches(' ').chars().next();
+    if first.is_none_or(|c| !c.is_alphabetic()) {
+        return false; // the label closes its clause: "New refresh round, owner-approved." / "owner-approved: build it"
+    }
+    const LINKING: &[&str] = &["has", "have", "had", "is", "are", "was", "were", "shows", "show", "contains", "fails", "failed", "broke", "breaks", "still", "does", "did", "needs", "stays", "stayed", "looks", "ran", "runs"];
+    let words: Vec<String> = rest.split_whitespace().take(4).map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase()).collect();
+    // the noun phrase is 1–2 words, the verb comes right after it
+    (1..=2).any(|k| words.get(k).is_some_and(|w| LINKING.contains(&w.as_str())) && !words[..k].iter().any(|w| LINKING.contains(&w.as_str())))
 }
 
 /// The refusal for a message that relays an approval, naming the phrase that tripped it (12-14,
@@ -1753,6 +1847,10 @@ fn send(st: &AppState, caller: &str, input: &Value) -> Out {
     };
     // R1220-10: "the owner answered" with no answer of his behind it is refused, not delivered
     if let Some(no) = owner_answer_claim_refusal(st, caller, &target, message) {
+        return err(no);
+    }
+    // R1220-15: so are quoted words put on him that he never wrote
+    if let Some(no) = invented_owner_quote_refusal(st, caller, message) {
         return err(no);
     }
     let title = st.sessions.lock().unwrap().get(&target).map(title_of).unwrap_or_default();
@@ -2986,9 +3084,11 @@ fn wake(st: &AppState, parent: &str) {
     if events.is_empty() {
         return;
     }
+    let mut puts: Vec<Value> = Vec::new();
     if door {
         mark_repeat_asks(st, parent, &mut events);
-        stamp_put_to_user(st, &events);
+        // R1220-16: "put to the user" is stamped when MAIN's reply carries the question, not when the wake is built
+        puts = defer_put_stamps(st, &events);
     }
     let text = if door { door_wake_text(&events) } else { lead_wake_text(&events) };
     // L6: the wake carries the highest hop count of what it reports
@@ -3015,6 +3115,9 @@ fn wake(st: &AppState, parent: &str) {
             with_session(st, parent, |s| {
                 if let Some(m) = s.messages.iter_mut().rev().find(|m| m["info"]["id"] == mid) {
                     m["info"]["meta"]["events"] = json!(ids);
+                    if !puts.is_empty() {
+                        m["info"]["meta"]["puts"] = json!(puts);
+                    }
                 }
             });
             eprintln!("TREE woke {parent} with {} report(s)", events.len())
@@ -3199,6 +3302,46 @@ fn starts_with_check(t: &str) -> bool {
 /// It never beats an earlier `asked_at`: a question the user was already given is not "still theirs".
 fn answered_untold(e: &Value) -> bool {
     e["answered_without_owner"].is_object() && e["answered_without_owner"]["told_at"].is_null() && e["asked_at"].is_null()
+}
+
+/// R1220-16: what `stamp_put_to_user` would stamp, kept for after MAIN's reply: the events that carry a
+/// question for the user, trimmed to what the stamp reads. The ones MAIN already put itself
+/// (`asked_by_main`: its own earlier finished reply) are stamped now, as before.
+fn defer_put_stamps(st: &AppState, events: &[Value]) -> Vec<Value> {
+    let (now, later): (Vec<&Value>, Vec<&Value>) = events.iter().partition(|e| e["asked_by_main"] == true);
+    stamp_put_to_user(st, &now.into_iter().cloned().collect::<Vec<_>>());
+    later
+        .into_iter()
+        .filter(|e| e["from"].as_str().is_some_and(|f| f != "external") && e["needs"].as_str().is_some_and(|n| !n.is_empty()))
+        .map(|e| {
+            json!({ "id": e["id"], "from": e["from"], "title": e["title"], "needs": e["needs"], "asked_before": e["asked_before"], "asked_at": e["asked_at"],
+                    "answered_without_owner": e["answered_without_owner"] })
+        })
+        .collect()
+}
+
+/// R1220-16: MAIN's turn `turn_id` finished with `reply`: the questions its wake (or the owner turn that
+/// carried the reports) held, that the reply actually carries, are now "put to the user" (and a question MAIN
+/// answered without the owner, now told). One that the reply does not carry stays new: the next wake says
+/// "tell them now" again. Applied once.
+pub(crate) fn put_after_reply(st: &AppState, door: &str, turn_id: &str, reply: &str) {
+    let puts: Vec<Value> = with_session(st, door, |s| {
+        s.messages
+            .iter_mut()
+            .find(|m| m["info"]["id"].as_str() == Some(turn_id))
+            .and_then(|m| m["info"]["meta"].as_object_mut().and_then(|o| o.remove("puts")))
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_default()
+    })
+    .unwrap_or_default();
+    if puts.is_empty() {
+        return;
+    }
+    let carried: Vec<Value> = puts
+        .into_iter()
+        .filter(|p| crate::door_asks::reply_carries(reply, p["title"].as_str().unwrap_or_default(), p["from"].as_str().unwrap_or_default(), p["needs"].as_str().unwrap_or_default()))
+        .collect();
+    stamp_put_to_user(st, &carried);
 }
 
 /// What a door wake hands MAIN to put to the user, stamped on the asking session's card: its
@@ -3684,10 +3827,11 @@ pub fn owner_inbox_lines(st: &AppState, sid: &str) -> Vec<String> {
 
 /// `owner_inbox_lines` and the ids of the events it took (eval 12-17: the route ledger tells which
 /// turn carried an alert).
-pub fn owner_inbox_take(st: &AppState, sid: &str) -> (Vec<String>, Vec<String>) {
+pub fn owner_inbox_take(st: &AppState, sid: &str) -> (Vec<String>, Vec<String>, Vec<Value>) {
     let events = take_events(st, sid, false);
-    stamp_put_to_user(st, &events);
-    (events.iter().map(inbox_line).collect(), events.iter().filter_map(|e| e["id"].as_str().map(String::from)).collect())
+    // R1220-16: stamped when MAIN's reply to this turn carries the question (`put_after_reply`)
+    let puts = defer_put_stamps(st, &events);
+    (events.iter().map(inbox_line).collect(), events.iter().filter_map(|e| e["id"].as_str().map(String::from)).collect(), puts)
 }
 
 /// G1 (TRAP 1): the read-only twin of `owner_inbox_lines` for the context preview — the same

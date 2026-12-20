@@ -87,3 +87,23 @@ pub fn defer_for_running_turn(st: &AppState, door: &str) -> bool {
     crate::tree::schedule_wake(st, door, st.config.tree.wake_debounce_ms.clamp(200, 2000));
     true
 }
+
+/// R1220-16: does MAIN's finished reply to a wake (or an owner turn that carried reports) put session
+/// `from`'s question to the owner? It names the session (title or id), or shares 3 words (the question's
+/// own, if it has fewer) with it. A reply that is quiet, empty, or only says MAIN settled it itself carries
+/// nothing: the question was not put (12-19 #7824: MAIN answered a lead's question itself, and the brain had
+/// already marked it "put to the user at 10:59" when the wake was built — so MAIN later said "still waiting
+/// on your word" about a question the owner never saw).
+pub fn reply_carries(reply: &str, title: &str, from: &str, needs: &str) -> bool {
+    if reply.trim().is_empty() || crate::is_quiet(reply) {
+        return false;
+    }
+    let low = reply.to_lowercase();
+    let title = title.trim().to_lowercase();
+    if (!title.is_empty() && low.contains(&title)) || (!from.is_empty() && low.contains(&from.to_lowercase())) {
+        return true;
+    }
+    let q = words(needs);
+    let need = q.len().clamp(1, 3);
+    words(reply).intersection(&q).count() >= need
+}

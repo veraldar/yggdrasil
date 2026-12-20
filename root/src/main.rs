@@ -4051,7 +4051,10 @@ fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
     // message at creation (rendered as `[inbox since your last turn]` — cache law)
     // (a message another root's session sent is not the owner's turn: the inbox waits for theirs)
     if prof.name == "coordinator" && !auto_turn && !internal && !from_peer && !from_script {
-        let (lines, taken) = tree::owner_inbox_take(st, id);
+        let (lines, taken, puts) = tree::owner_inbox_take(st, id);
+        if !puts.is_empty() {
+            user_msg["info"]["meta"]["puts"] = json!(puts);
+        }
         ledger::carried(st, id, &taken, user_msg["info"]["id"].as_str().unwrap_or_default());
         if !lines.is_empty() {
             user_msg["info"]["meta"]["inbox_lines"] = json!(lines);
@@ -4136,6 +4139,8 @@ fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
         if let Ok(m) = &result {
             if prof_is_door(&st, &id) {
                 ledger::turn_ended(&st, &id, &turn_id, &message_text(m));
+                // R1220-16: only now is a question the wake carried "put to the user" — if the reply carries it
+                tree::put_after_reply(&st, &id, &turn_id, &message_text(m));
             }
         }
         // root-coord: a session under a manager reports into its inbox (digest + card + wake);
@@ -6730,6 +6735,9 @@ async fn agent_loop(
     let route_turn = messages.iter().rev().find(|m| m["info"]["role"] == "user" && !is_compaction(m)).and_then(|m| m["info"]["id"].as_str()).unwrap_or_default().to_string();
     let mut route_extra = 0usize;
     let mut route_cap: Option<usize> = None;
+    // R1220-17: the orders this turn only QUEUED behind a running turn (by target title), and whether the one extra step was given
+    let mut queued_turn: Vec<String> = Vec::new();
+    let mut queued_nudged = false;
     let mut step = 0usize;
     let mut repeats = loopguard::RepeatGuard::default();
     let mut ctx_retried = false;
@@ -6906,6 +6914,9 @@ async fn agent_loop(
                 repeats.after(&call.name, &call.arguments, ok);
             }
             let h = handoff_of(&call.name, &output);
+            if call.name == "session_send" && output.starts_with("QUEUED") {
+                queued_turn.push(queued_title(&output));
+            }
             if call.name == "session_start" {
                 owed.note(&call.arguments, h, &output);
             }
@@ -6938,10 +6949,26 @@ async fn agent_loop(
                     if route_extra < cap {
                         route_extra += 1;
                         eprintln!("LAT-DISPATCH-ROUTE session={id} {} route item(s) still owed after the first hand-off — step {route_extra}/{cap} more", owed_items.len());
-                        convo.push(json!({ "role": "user", "content": ledger::owed_nudge(&owed_items) }));
+                        // R1220-17: the same step also says what only queued (one more step, never two)
+                        let mut nudge = ledger::owed_nudge(&owed_items);
+                        if !queued_turn.is_empty() && !queued_nudged {
+                            queued_nudged = true;
+                            nudge = format!("{nudge}\n\n{}", queued_nudge(&queued_turn));
+                        }
+                        convo.push(json!({ "role": "user", "content": nudge }));
                         continue;
                     }
                 }
+            }
+            // R1220-17 (12-19 #7790–#7793, friction-vanta-scope-queued-orders): a QUEUED send counted as the hand-off
+            // that ends the turn, so the "session_hold" hint in its result was never read and three overturned
+            // orders waited behind a running turn for 2 h. The turn gets ONE more step to say how many orders
+            // wait unread (not started, not done) and to withdraw one that is no longer wanted.
+            if door && !queued_turn.is_empty() && !queued_nudged {
+                queued_nudged = true;
+                eprintln!("LAT-DISPATCH-QUEUED session={id} {} order(s) only queued — one more step to say so", queued_turn.len());
+                convo.push(json!({ "role": "user", "content": queued_nudge(&queued_turn) }));
+                continue;
             }
             eprintln!("LAT-DISPATCH session={id} the line said before the dispatch is the reply — no second call");
             // a start refused earlier in the turn and never made again is said, not dropped
@@ -6972,6 +6999,31 @@ async fn note_stop(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, run: &mut 
 fn step_cap(st: &AppState, id: &str, prof: &profiles::Profile) -> Option<usize> {
     let own = st.sessions.lock().unwrap().get(id).and_then(|s| s.info["steps"].as_u64()).filter(|n| *n > 0);
     own.map(|n| n as usize).or(prof.steps).or((st.config.max_steps > 0).then_some(st.config.max_steps))
+}
+
+/// The target's title in a `QUEUED — "title" (id=…)` result.
+fn queued_title(output: &str) -> String {
+    output.split('"').nth(1).filter(|t| !t.trim().is_empty()).unwrap_or("a session").to_string()
+}
+
+/// R1220-17: the note that gives a turn one more step after sends that were only queued.
+fn queued_nudge(queued: &[String]) -> String {
+    let n = queued.len();
+    let mut names: Vec<&str> = Vec::new();
+    for t in queued {
+        if !names.contains(&t.as_str()) {
+            names.push(t);
+        }
+    }
+    format!(
+        "[brain note] {n} order{} {} only QUEUED, not read: {} {} mid-turn and will read {} when that turn ends — nothing has started and nothing is done.          Tell the user so in one sentence — how many wait, and on whom — without repeating what you already said. If an order is no longer wanted, withdraw it now with session_hold. {}",
+        if n == 1 { "" } else { "s" },
+        if n == 1 { "is" } else { "are" },
+        names.iter().map(|t| format!("\"{t}\"")).collect::<Vec<_>>().join(", "),
+        if names.len() == 1 { "is" } else { "are" },
+        if n == 1 { "it" } else { "them" },
+        claims::NOT_FROM_USER
+    )
 }
 
 /// A tree tool call that handed work off and went through (its output says so first).
