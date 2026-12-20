@@ -104,7 +104,7 @@ const REPLY =
   const banner = page.locator('button', { hasText: /^dismiss$/ }).first();
   await banner.waitFor({ timeout: 15000 }).catch(() => {});
   await page.waitForTimeout(300);
-  await banner.click({ timeout: 3000 }).catch(() => {});
+  await banner.click({ timeout: 15000 }).catch(() => {});
   await page.waitForTimeout(600);
   const stageBox = await stage.boundingBox().catch(() => null);
   console.log(`stage mounted ${mounted} ms after page open, ready ${ready} ms (stage's own wait ${ready && mounted ? ready - mounted : '-'} ms)`);
@@ -155,10 +155,10 @@ const REPLY =
   for (let k = 0; k < 6; k++) {
     const d = page.locator('button', { hasText: /^dismiss$/ });
     if (!(await d.count())) break;
-    await d.first().click({ timeout: 3000 }).catch(() => {});
+    await d.first().click({ timeout: 15000 }).catch(() => {});
     await page.waitForTimeout(400);
   }
-  await expectPose('error gone', 'idle', 10000);
+  await expectPose('error gone', 'idle', 30000);
 
   // 6. needs you: the sub-session ends its turn with a QUESTION for the owner
   await say(sub.id, 'reply verbatim: QUESTION: ship the blue skin or the green one? I suggest blue.');

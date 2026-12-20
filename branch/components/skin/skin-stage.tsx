@@ -166,6 +166,7 @@ export function SkinStage({ skin, snap }: { skin: SkinId; snap: Snapshot }) {
   const snapRef = useRef(snap);
   snapRef.current = snap;
   const t0 = useRef(0);
+  const keyboard = useKeyboardUp();
 
   const fail = (why: string) => {
     if (stRef.current === 'failed') return;
@@ -272,11 +273,66 @@ export function SkinStage({ skin, snap }: { skin: SkinId; snap: Snapshot }) {
   }, [st, kind]);
 
   if (st === 'failed') return null;
+  const iframe = (
+    <iframe
+      ref={frame}
+      title={`${SKINS[skin].name} skin`}
+      src={`/api/skin/${skin}`}
+      sandbox={kind === 'live' ? 'allow-scripts' : 'allow-same-origin'}
+      onLoad={onLoad}
+      onError={() => fail('frame error')}
+      tabIndex={-1}
+      style={{
+        width: '100%',
+        height: '100%',
+        border: 0,
+        display: 'block',
+        pointerEvents: 'none',
+      }}
+    />
+  );
+  if (SKINS[skin].slot === 'main') {
+    // the whole page behind MAIN's UI: fixed, under every in-flow box, never takes a tap
+    return (
+      <div
+        className="oz-skin-main"
+        data-testid="skin-stage"
+        data-skin={skin}
+        data-slot="main"
+        data-state={st}
+        data-pose={snap.state.pose}
+        aria-hidden="true"
+        style={{
+          position: 'fixed',
+          inset: 0,
+          zIndex: -1,
+          pointerEvents: 'none',
+          opacity: st === 'ready' ? 1 : 0,
+          transition: 'opacity .4s',
+        }}
+      >
+        {iframe}
+        <div
+          data-testid="skin-scrim"
+          style={{
+            position: 'absolute',
+            inset: 0,
+            pointerEvents: 'none',
+            transition: 'background .3s',
+            background: keyboard
+              ? 'linear-gradient(to bottom, rgba(6,6,14,.55), rgba(6,6,14,.82) 40%, rgba(6,6,14,.92))'
+              : 'linear-gradient(to bottom, rgba(6,6,14,.55) 0, rgba(6,6,14,.3) 12%, rgba(6,6,14,.42) 40%, rgba(6,6,14,.7) 70%, rgba(6,6,14,.9) 100%)',
+          }}
+        />
+      </div>
+    );
+  }
   return (
     <div
       className="oz-skin-stage"
       data-testid="skin-stage"
       data-skin={skin}
+      data-slot="presence"
       data-state={st}
       data-pose={snap.state.pose}
       aria-hidden="true"
@@ -291,24 +347,23 @@ export function SkinStage({ skin, snap }: { skin: SkinId; snap: Snapshot }) {
         transition: 'opacity .25s',
       }}
     >
-      <iframe
-        ref={frame}
-        title={`${SKINS[skin].name} skin`}
-        src={`/api/skin/${skin}`}
-        sandbox={kind === 'live' ? 'allow-scripts' : 'allow-same-origin'}
-        onLoad={onLoad}
-        onError={() => fail('frame error')}
-        tabIndex={-1}
-        style={{
-          width: '100%',
-          height: '100%',
-          border: 0,
-          display: 'block',
-          pointerEvents: 'none',
-        }}
-      />
+      {iframe}
     </div>
   );
+}
+
+/** the on-screen keyboard is up when the visual viewport is much shorter than the layout one */
+function useKeyboardUp(): boolean {
+  const [up, setUp] = useState(false);
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const on = () => setUp(vv.height < window.innerHeight * 0.75);
+    vv.addEventListener('resize', on);
+    on();
+    return () => vv.removeEventListener('resize', on);
+  }, []);
+  return up;
 }
 
 /** the slot itself: snapshot + stage (mounted only with the flag on) */

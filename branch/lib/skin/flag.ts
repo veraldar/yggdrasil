@@ -7,10 +7,13 @@ export type SkinId = 'mochi' | 'deep' | 'vanta';
 
 export const SKIN_KEY = 'oz-skin';
 
-export const SKINS: Record<SkinId, { kind: SkinKind; name: string }> = {
-  mochi: { kind: 'drawn', name: 'Mochi' },
-  deep: { kind: 'drawn', name: 'Deep' },
-  vanta: { kind: 'live', name: 'Vanta' },
+/** presence = a 172 px stage above MAIN's chat; main = the whole page behind MAIN's UI (owner 12-20 19:34) */
+export type SkinSlot = 'presence' | 'main';
+
+export const SKINS: Record<SkinId, { kind: SkinKind; name: string; slot: SkinSlot }> = {
+  mochi: { kind: 'drawn', name: 'Mochi', slot: 'presence' },
+  deep: { kind: 'drawn', name: 'Deep', slot: 'presence' },
+  vanta: { kind: 'live', name: 'Vanta', slot: 'main' },
 };
 
 const known = (s: string | null | undefined): SkinId | null =>
