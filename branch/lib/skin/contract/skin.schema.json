@@ -50,7 +50,7 @@
           "main"
         ]
       },
-      "description": "the places this skin draws: presence (MAIN's figure, also the dock), home (the small round figure of the roots bar and rows), main (all of MAIN's page). [] for a plain skin."
+      "description": "the places this skin draws: presence (MAIN's figure, also the dock), home (the small round figure in MAIN's bar of the home screen, once, flow \"list\" only), main (all of MAIN's page). [] for a plain skin."
     },
     "looks": {
       "type": "array",
@@ -172,7 +172,7 @@
         "list",
         "main"
       ],
-      "description": "what a tap on a root of the root list opens when this skin is worn: \"list\" (default) = that root's session list, today's page; \"main\" = that root's MAIN with the skin full screen (needs the main slot), the session list one level inside. Both start at the root list."
+      "description": "what a tap on a root of the root list opens when this skin is worn: \"list\" (default) = that root's session list, today's page; \"main\" = that root's MAIN with the skin full screen (needs the main slot); the skin and its theme exist on MAIN's page only, the session list is today's home screen, reached by the labelled `sessions` key. Both start at the root list, which is the app's own page."
     }
   },
   "allOf": [

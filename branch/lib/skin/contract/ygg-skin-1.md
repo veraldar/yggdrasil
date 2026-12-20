@@ -277,6 +277,8 @@ built-in `yggdrasil` is ever copied into the app repo (it is public): `skins/ski
 version, pack id) and tests hold the copied bytes to the lock.
 
 ### 7.1 Brain endpoints (host side, informative)
+- **The look page** (root settings, block `skin`): one row per installed skin — its preview, its kind, where its story starts (its `flow`: the session
+  list, or MAIN), and its themes or looks as chips; a chip wears that skin with that theme or look on this root. `yggdrasil`'s row carries the eight worlds.
 - `GET /skins` → installed packs `[{ id, sha256, kind, name, looks, version }]`
 - `POST /skins/install` `{ line }` → installs a registry line (home only)
 - `GET /skin/<sha256>/<path>` → a pack file (only files of `pack/`; `Content-Type` by extension)
