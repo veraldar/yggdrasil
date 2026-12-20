@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/dweeb-xyz/ygg-skin/contract/skin.schema.json",
   "title": "ygg-skin/1 pack/skin.json",
-  "description": "The manifest of a skin pack (contract/ygg-skin-1.md §2.1). Three kinds: plain (no stage), drawn (HTML/CSS/SVG, no script), live (one sealed HTML with script). Stage files are by convention: stage/<slot>.html (drawn) or stage/<slot>.live.html (live); theme files: themes/<id>.json.",
+  "description": "The manifest of a skin pack (contract/ygg-skin-1.md \u00a72.1). Three kinds: plain (no stage), drawn (HTML/CSS/SVG, no script), live (one sealed HTML with script). Stage files are by convention: stage/<slot>.html (drawn) or stage/<slot>.live.html (live); theme files: themes/<id>.json.",
   "type": "object",
   "required": [
     "id",
@@ -166,6 +166,13 @@
     "recede": {
       "type": "boolean",
       "description": "main slot only: while a reply is spoken the app's UI steps back and the stage fills the screen"
+    },
+    "flow": {
+      "enum": [
+        "list",
+        "main"
+      ],
+      "description": "what a tap on a root of the root list opens when this skin is worn: \"list\" (default) = that root's session list, today's page; \"main\" = that root's MAIN with the skin full screen (needs the main slot), the session list one level inside. Both start at the root list."
     }
   },
   "allOf": [
