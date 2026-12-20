@@ -1,0 +1,20 @@
+{
+  "id": "terminus",
+  "desc": "ash & ember · corner ticks",
+  "scheme": "dark",
+  "tone": "terse, to the point",
+  "tokens": {
+    "bg": "#1c1013",
+    "surface": "#26161b",
+    "surface-hover": "#321e24",
+    "border": "rgba(239,200,170,.16)",
+    "text": "#efdccb",
+    "dim": "#a68a85",
+    "success": "#a8c47e",
+    "active": "#f09a56",
+    "danger": "#e8667f",
+    "info": "#a9a6e0",
+    "rule": "solid",
+    "tick": 1
+  }
+}

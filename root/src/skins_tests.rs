@@ -30,36 +30,64 @@ fn current_look_of(st: &AppState) -> String {
 fn manifest(id: &str, kind: &str) -> Value {
     json!({
         "id": id, "name": "Test skin", "version": "1.0.0", "interface": ">=1.0 <2", "kind": kind,
-        "slots": { "presence": "stage/presence.html" },
-        "looks": [{ "id": "mochi", "name": "Mochi" }, { "id": "deep", "name": "Deep" }],
-        "themes": { "mochi": "themes/mochi.json" },
+        "slots": ["presence"],
+        "looks": ["mochi", "deep"],
+        "themes": ["mochi"], "default": "mochi",
+        "budget": { "bytes": 300000 },
         "words": "words.json",
         "voice": { "mochi": { "voice": "af_heart", "speed": 1.05 } },
         "preview": "preview.webp"
     })
 }
 
-/// A pack directory (valid drawn pack unless `stage` says otherwise) with a file that is not part of the pack.
+const THEME: &str = r##"{"id":"mochi","desc":"warm cream","scheme":"light","tone":"soft","tokens":{"bg":"#fdf6ee","surface":"#fffaf2","surface-hover":"#f6ead8","border":"rgba(42,34,69,.14)","text":"#2a2245","dim":"#6f6680","success":"#1f7a3f","active":"#9a5a00","danger":"#c23049","info":"#3f5fcf","rule":"solid","tick":0}}"##;
+
+/// Writes `PACK.sha256` of `<repo>/pack` (the canonical list of every file in it).
+fn write_sums(repo: &Path) {
+    let files = read_files(&repo.join("pack"));
+    std::fs::write(repo.join("PACK.sha256"), pack_sums(&files)).unwrap();
+}
+
+fn read_files(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    let mut out = BTreeMap::new();
+    let mut stack = vec![(dir.to_path_buf(), String::new())];
+    while let Some((d, prefix)) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            let rel = format!("{prefix}{}", e.file_name().to_string_lossy());
+            if e.path().is_dir() {
+                stack.push((e.path(), format!("{rel}/")));
+            } else {
+                out.insert(rel, std::fs::read(e.path()).unwrap());
+            }
+        }
+    }
+    out
+}
+
+/// A skin repo directory: `pack/` (a valid drawn pack unless `stage` says otherwise) + `PACK.sha256`,
+/// and files outside `pack/` that are not part of what ships.
 fn pack_dir(tag: &str, id: &str, stage: &str) -> PathBuf {
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let d = std::env::temp_dir().join(format!("ygg-pack-{tag}-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     let _ = std::fs::remove_dir_all(&d);
-    for sub in ["stage", "themes", "src"] {
+    for sub in ["pack/stage", "pack/themes", "src"] {
         std::fs::create_dir_all(d.join(sub)).unwrap();
     }
-    std::fs::write(d.join("skin.json"), serde_json::to_vec_pretty(&manifest(id, "drawn")).unwrap()).unwrap();
-    std::fs::write(d.join("stage/presence.html"), stage).unwrap();
-    std::fs::write(d.join("themes/mochi.json"), r##"{"--oz-bg":"#fdf6ee","--oz-accent":"oklch(0.7 0.1 40 / 90%)"}"##).unwrap();
-    std::fs::write(d.join("words.json"), r#"{"home.title":"Hearth"}"#).unwrap();
-    std::fs::write(d.join("preview.webp"), webp()).unwrap();
-    std::fs::write(d.join("RECIPE.md"), "how it is built").unwrap();
+    std::fs::write(d.join("pack/skin.json"), serde_json::to_vec_pretty(&manifest(id, "drawn")).unwrap()).unwrap();
+    std::fs::write(d.join("pack/stage/presence.html"), stage).unwrap();
+    std::fs::write(d.join("pack/themes/mochi.json"), THEME).unwrap();
+    std::fs::write(d.join("pack/words.json"), r#"{"home.title":"Hearth"}"#).unwrap();
+    std::fs::write(d.join("pack/preview.webp"), webp()).unwrap();
+    std::fs::write(d.join("pack/RECIPE.md"), "how it is built").unwrap();
     std::fs::write(d.join("src/build.py"), "print('not part of the pack')").unwrap();
+    std::fs::write(d.join("README.md"), "a skin repo").unwrap();
+    write_sums(&d);
     d
 }
 
+/// The pack id of a repo directory: sha256 of its `PACK.sha256`.
 fn hash_of_dir(d: &Path) -> String {
-    let m = parse_manifest(&std::fs::read(d.join("skin.json")).unwrap()).unwrap();
-    pack_hash(&m.files.iter().map(|f| (f.clone(), std::fs::read(d.join(f)).unwrap())).collect())
+    pack_id(&std::fs::read(d.join("PACK.sha256")).unwrap())
 }
 
 async fn get_raw(url: &str, hdrs: &[(&str, &str)]) -> (u16, reqwest::header::HeaderMap, Vec<u8>) {
@@ -73,38 +101,32 @@ async fn get_raw(url: &str, hdrs: &[(&str, &str)]) -> (u16, reqwest::header::Hea
 
 // ── hash ─────────────────────────────────────────────────────────────────────
 
-/// Vectors made independently (python hashlib): sorted by path bytes, `<path>\t<sha>\n` lines.
+/// The contract's pack id (§2.2): sha256 of `PACK.sha256`, whose lines are `<hex>  <path>` sorted
+/// bytewise. Vectors made independently (python hashlib).
 #[test]
-fn the_pack_hash_is_the_spec_2_2_hash() {
-    let h = |l: &[(&str, &[u8])]| pack_hash(&files(l));
-    assert_eq!(h(&[("skin.json", b"{}")]), "43cadb3f53f00d8b87d979c7217731b340b86678380dee770ed979f9f9beb436");
-    let v2: Vec<(&str, &[u8])> = vec![
-        ("words.json", b"{}"),
-        ("themes/mochi.json", br##"{"--oz-bg":"#fff"}"##),
-        ("stage/presence.html", br#"<html data-kind="drawn"></html>"#),
-        ("skin.json", br#"{"id":"blob"}"#),
-    ];
-    assert_eq!(h(&v2), "ef3e504bd9eb8e623e0cb7b79767f50eaf7c0090a410a46c13688e07e11c352f", "order of the input does not matter");
-    // bytewise order: "A" < "a" < "a.b" < "a/b" < "b"
-    assert_eq!(
-        h(&[("b", b""), ("a", b"x"), ("a/b", b"y"), ("a.b", b"z"), ("A", "é".as_bytes())]),
-        "ba17ca2a4048e1a1ade3bf0aaedefb9657ac0115fae23c9868a5cfa224a4305d"
-    );
-    assert_eq!(h(&[("z", b""), ("é", b"1")]), "037dfbd3b1126c51b2cacc2f85bf0f2c327d29dfdee431dba8e61dd013c34661");
+fn the_pack_id_is_the_sha256_of_the_pack_sums() {
+    let h = |l: &[(&str, &[u8])]| pack_id(&pack_sums(&files(l)));
+    let t = pack_sums(&files(&[("skin.json", b"{}")]));
+    assert_eq!(String::from_utf8(t).unwrap(), "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a  skin.json\n");
+    assert_eq!(h(&[("skin.json", b"{}")]), "18d726fc7bcaa7d928fbf54aeed93d751b0f57b513e78534a8c284baeadf768b");
+    // order of the input does not matter; "A" < "a" < "a.b" < "a/b" < "b" bytewise
+    let a = h(&[("b", b""), ("a", b"x"), ("a/b", b"y"), ("a.b", b"z"), ("A", "é".as_bytes())]);
+    let b = h(&[("A", "é".as_bytes()), ("a", b"x"), ("a.b", b"z"), ("a/b", b"y"), ("b", b"")]);
+    assert_eq!(a, b);
+    let text = String::from_utf8(pack_sums(&files(&[("b", b""), ("a", b"x"), ("a/b", b"y"), ("a.b", b"z"), ("A", "é".as_bytes())]))).unwrap();
+    assert_eq!(text.lines().map(|l| l.split_once("  ").unwrap().1).collect::<Vec<_>>(), ["A", "a", "a.b", "a/b", "b"]);
     assert_ne!(h(&[("a", b"1")]), h(&[("a", b"2")]));
 }
 
-/// The interface's own vectors (ygg-skin kit/fixtures/hash-vectors.json, copied): the host and the
-/// kit's `pack-hash` must agree on every one, extras in the repo included.
+/// The contract's own vectors (ygg-skin kit/fixtures/hash-vectors.json, copied at the pinned
+/// commit): the host's id and `PACK.sha256` text equal the kit's on every one, and every refused
+/// pack is refused.
 #[test]
-fn the_pack_hash_agrees_with_the_kits_vectors() {
+fn the_pack_id_agrees_with_the_kits_vectors() {
     use base64::Engine as _;
     let v: Value = serde_json::from_str(include_str!("../fixtures/ygg-skin-hash-vectors.json")).unwrap();
-    let vectors = v["vectors"].as_array().unwrap();
-    assert!(vectors.len() >= 4);
-    for vec in vectors {
-        let name = vec["name"].as_str().unwrap();
-        let repo: BTreeMap<String, Vec<u8>> = vec["files"]
+    let load = |vec: &Value| -> BTreeMap<String, Vec<u8>> {
+        vec["files"]
             .as_object()
             .unwrap()
             .iter()
@@ -112,27 +134,67 @@ fn the_pack_hash_agrees_with_the_kits_vectors() {
                 let bytes = match (f["text"].as_str(), f["b64"].as_str()) {
                     (Some(t), _) => t.as_bytes().to_vec(),
                     (_, Some(b)) => base64::engine::general_purpose::STANDARD.decode(b).unwrap(),
-                    _ => panic!("{name}: {p}"),
+                    _ => panic!("{p}"),
                 };
                 (p.clone(), bytes)
             })
-            .collect();
-        // the pack = what skin.json lists, found the way the host finds it
-        let listed: Vec<String> = parse_manifest(&repo["skin.json"]).unwrap_or_else(|e| panic!("{name}: {e:?}")).files;
-        let want: Vec<String> = vec["pack"].as_array().unwrap().iter().map(|p| p.as_str().unwrap().to_string()).collect();
-        assert_eq!(listed, want, "{name}: the pack files");
-        let pack: BTreeMap<String, Vec<u8>> = listed.iter().map(|p| (p.clone(), repo[p].clone())).collect();
-        assert_eq!(pack_hash(&pack), vec["sha256"].as_str().unwrap(), "{name}");
+            .collect()
+    };
+    let vectors = v["vectors"].as_array().unwrap();
+    assert!(vectors.len() >= 5);
+    for vec in vectors {
+        let name = vec["name"].as_str().unwrap();
+        let pack = load(vec);
+        assert!(pack.keys().all(|p| contract_path_ok(p)), "{name}");
+        let text = pack_sums(&pack);
+        assert_eq!(String::from_utf8(text.clone()).unwrap(), vec["text"].as_str().unwrap(), "{name}: PACK.sha256");
+        assert_eq!(pack_id(&text), vec["id"].as_str().unwrap(), "{name}");
+        assert_eq!(sums_paths(&text).unwrap().len(), pack.len(), "{name}");
+        assert!(check_sums(&pack, &text).is_empty(), "{name}");
     }
+    for bad in v["invalid"].as_array().unwrap() {
+        let pack = load(bad);
+        let refused = !pack.contains_key("skin.json") || !pack.keys().all(|p| contract_path_ok(p));
+        assert!(refused, "{}: must be refused", bad["name"]);
+    }
+}
+
+/// The contract's idea of a safe path (kit `safePath`): relative, `/`-separated, no empty, `.` or
+/// `..` part, no backslash or control character. (The host keeps a stricter set: `safe_rel_path`.)
+fn contract_path_ok(p: &str) -> bool {
+    !p.is_empty() && !p.starts_with('/') && !p.contains('\\') && !p.chars().any(|c| c.is_control()) && p.split('/').all(|s| !s.is_empty() && s != "." && s != "..")
+}
+
+#[test]
+fn a_pack_sums_file_must_be_the_canonical_list_of_the_files() {
+    let pack = files(&[("skin.json", b"{}"), ("stage/a.html", b"x")]);
+    let good = pack_sums(&pack);
+    assert!(check_sums(&pack, &good).is_empty());
+    let text = String::from_utf8(good.clone()).unwrap();
+    let bad = |t: &str, what: &str| {
+        let p = check_sums(&pack, t.as_bytes());
+        assert!(p.iter().any(|m| m.contains(what)), "{what}: {p:?}");
+    };
+    bad(&text.replace("  ", " "), "two spaces");
+    bad(&text.replace('\n', "\r\n"), "not in pack/");
+    bad(text.trim_end(), "two spaces");
+    let mut lines: Vec<&str> = text.lines().collect();
+    lines.reverse();
+    bad(&(lines.join("\n") + "\n"), "canonical");
+    bad(&format!("{}\n", text.lines().next().unwrap()), "not in PACK.sha256");
+    bad(&(text.clone() + &format!("{}  ghost.json\n", sha_hex(b""))), "not in pack/");
+    let mut changed = pack.clone();
+    changed.insert("stage/a.html".into(), b"y".to_vec());
+    assert!(!check_sums(&changed, &good).is_empty(), "a changed byte");
 }
 
 // ── the static checks ────────────────────────────────────────────────────────
 
 #[test]
 fn a_clean_drawn_stage_passes_and_each_rule_refuses() {
-    assert!(check_drawn("s.html", DRAWN.as_bytes()).is_empty(), "{:?}", check_drawn("s.html", DRAWN.as_bytes()));
+    assert!(check_drawn("s.html", DRAWN.as_bytes(), MAX_DRAWN).is_empty(), "{:?}", check_drawn("s.html", DRAWN.as_bytes(), MAX_DRAWN));
     let bad = |stage: &str, what: &str| {
-        let p = check_drawn("s.html", stage.as_bytes());
+        let p = check_drawn("s.html", stage.as_bytes(), MAX_DRAWN);
         assert!(p.iter().any(|m| m.contains(what)), "{what}: {p:?}");
     };
     let wrap = |inner: &str| format!(r#"<html data-kind="drawn">{inner}</html>"#);
@@ -150,10 +212,10 @@ fn a_clean_drawn_stage_passes_and_each_rule_refuses() {
     bad("<html><svg/></html>", "data-kind");
     // data: and #id urls, an svg namespace and a handler-looking word in text are fine
     let ok = wrap(r#"<style>.a{background:url("data:image/png;base64,AAAA")}.b{fill:url(#g)}</style><svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"/><p title="onclick=not an attribute">icon=1 one=2</p>"#);
-    assert!(check_drawn("s.html", ok.as_bytes()).is_empty(), "{:?}", check_drawn("s.html", ok.as_bytes()));
+    assert!(check_drawn("s.html", ok.as_bytes(), MAX_DRAWN).is_empty(), "{:?}", check_drawn("s.html", ok.as_bytes(), MAX_DRAWN));
     // budget
     let big = wrap(&"x".repeat(MAX_DRAWN));
-    assert!(check_drawn("s.html", big.as_bytes()).iter().any(|m| m.contains("300 KB")));
+    assert!(check_drawn("s.html", big.as_bytes(), MAX_DRAWN).iter().any(|m| m.contains("300 KB")));
 }
 
 #[test]
@@ -163,9 +225,9 @@ fn a_live_stage_is_one_file_with_no_network_and_no_webrtc() {
       const u = "https://example.test/x"; const s = a < b && c > d;
       const img = new Image(); img.src = "data:image/png;base64,AA==";
     </script></body></html>"#;
-    assert!(check_live("s.html", live.as_bytes()).is_empty(), "{:?}", check_live("s.html", live.as_bytes()));
+    assert!(check_live("s.html", live.as_bytes(), MAX_LIVE).is_empty(), "{:?}", check_live("s.html", live.as_bytes(), MAX_LIVE));
     let bad = |s: &str, what: &str| {
-        let p = check_live("s.html", s.as_bytes());
+        let p = check_live("s.html", s.as_bytes(), MAX_LIVE);
         assert!(p.iter().any(|m| m.contains(what)), "{what}: {p:?}");
     };
     bad("<script>new RTCPeerConnection()</script>", "WebRTC");
@@ -175,15 +237,22 @@ fn a_live_stage_is_one_file_with_no_network_and_no_webrtc() {
     bad(r#"<link rel=stylesheet href="a.css">"#, "href=");
     bad(r#"<img src=//cdn.test/a.png>"#, "src=");
     bad(r#"<div data-x="http://x.test"></div>"#, "data-x=");
-    assert!(check_live("s.html", br##"<svg xmlns="http://www.w3.org/2000/svg"><use xlink:href="#a"/><image href="data:image/png;base64,AA=="/></svg>"##).is_empty());
-    assert!(check_live("s.html", format!("<script>{}</script>", "a".repeat(MAX_LIVE)).as_bytes()).iter().any(|m| m.contains("16 MB")));
+    assert!(check_live("s.html", br##"<svg xmlns="http://www.w3.org/2000/svg"><use xlink:href="#a"/><image href="data:image/png;base64,AA=="/></svg>"##, MAX_LIVE).is_empty());
+    assert!(check_live("s.html", format!("<script>{}</script>", "a".repeat(MAX_LIVE)).as_bytes(), MAX_LIVE).iter().any(|m| m.contains("16384 KB")));
 }
 
 #[test]
-fn a_manifest_is_validated_and_lists_only_the_pack_files() {
+fn a_manifest_is_validated_and_names_its_files() {
     let ok = parse_manifest(&serde_json::to_vec(&manifest("blob", "drawn")).unwrap()).unwrap();
     assert_eq!(ok.files, ["preview.webp", "skin.json", "stage/presence.html", "themes/mochi.json", "words.json"]);
-    assert_eq!((ok.id.as_str(), ok.kind.as_str(), ok.looks.clone()), ("blob", "drawn", vec!["mochi".to_string(), "deep".into()]));
+    assert_eq!((ok.id.as_str(), ok.kind.as_str(), ok.looks.clone(), ok.slots.clone(), ok.default.as_str()), ("blob", "drawn", vec!["mochi".to_string(), "deep".into()], vec!["presence".to_string()], "mochi"));
+    // a live skin's stage is `<slot>.live.html`; a plain one has no stage; looks are optional
+    let mut live = manifest("vanta", "live");
+    live["slots"] = json!(["main"]);
+    live["looks"] = Value::Null;
+    live["budget"] = Value::Null;
+    let m = parse_manifest(&serde_json::to_vec(&live).unwrap()).unwrap();
+    assert_eq!((m.stages.clone(), m.looks.len()), (vec!["stage/main.live.html".to_string()], 0));
     let broken = |edit: &dyn Fn(&mut Value), what: &str| {
         let mut m = manifest("blob", "drawn");
         edit(&mut m);
@@ -194,45 +263,85 @@ fn a_manifest_is_validated_and_lists_only_the_pack_files() {
     broken(&|m| m["id"] = json!("a"), "id");
     broken(&|m| m["kind"] = json!("magic"), "kind");
     broken(&|m| m["version"] = json!("1.0"), "version");
-    broken(&|m| m["slots"] = json!({ "home": "stage/home.html" }), "slots.presence");
-    broken(&|m| m["slots"]["presence"] = json!("../etc/passwd"), "safe pack path");
-    broken(&|m| m["slots"]["presence"] = json!("/abs.html"), "safe pack path");
-    broken(&|m| m["slots"]["presence"] = json!("stage//a.html"), "safe pack path");
-    broken(&|m| m["slots"]["presence"] = json!("stage/.hidden.html"), "safe pack path");
-    broken(&|m| m["slots"]["presence"] = json!("stage/a.js"), ".html");
-    broken(&|m| m["looks"] = json!([]), "looks");
-    broken(&|m| m["themes"]["Ghost"] = json!("themes/ghost.json"), "theme id");
-    broken(&|m| m["defaultTheme"] = json!("ghost"), "defaultTheme");
+    broken(&|m| m["name"] = json!("x".repeat(41)), "name");
+    broken(&|m| m["slots"] = json!({ "presence": "stage/presence.html" }), "slots must be an array");
+    broken(&|m| m["slots"] = json!([]), "at least one slot");
+    broken(&|m| m["slots"] = json!(["presence", "presence"]), "distinct names");
+    broken(&|m| m["slots"] = json!(["lobby"]), "distinct names");
+    broken(&|m| m["kind"] = json!("plain"), "no slots");
+    broken(&|m| m["looks"] = json!(["Mochi"]), "looks[]");
+    broken(&|m| m["themes"] = json!(["mochi", "Ghost"]), "theme ids");
+    broken(&|m| m["themes"] = json!(["mochi", "mochi"]), "theme ids");
+    broken(&|m| m["themes"] = json!({ "mochi": "themes/mochi.json" }), "themes must be an array");
+    broken(&|m| m["default"] = json!("ghost"), "default");
+    broken(&|m| m["budget"] = json!({ "bytes": 99999999 }), "budget.bytes");
+    broken(&|m| m["words"] = json!("../skin.json"), "words");
     broken(&|m| m["words"] = json!("skin.json"), "words");
+    broken(&|m| m["preview"] = json!("/abs.webp"), "preview");
     assert!(parse_manifest(b"not json").is_err() && parse_manifest(b"[]").is_err());
 }
 
+fn tweak(theme: &str, from: &str, to: &str) -> String {
+    assert!(theme.contains(from), "{from}");
+    theme.replace(from, to)
+}
+
 #[test]
-fn themes_words_and_preview_are_checked_in_a_pack() {
+fn themes_words_preview_and_stray_files_are_checked_in_a_pack() {
     let m = parse_manifest(&serde_json::to_vec(&manifest("blob", "drawn")).unwrap()).unwrap();
-    let good = |theme: &str, words: &str, preview: Vec<u8>| {
-        let f = BTreeMap::from([
+    let pack = |theme: &str, words: &str, preview: Vec<u8>| {
+        BTreeMap::from([
             ("skin.json".to_string(), serde_json::to_vec(&manifest("blob", "drawn")).unwrap()),
             ("stage/presence.html".to_string(), DRAWN.as_bytes().to_vec()),
             ("themes/mochi.json".to_string(), theme.as_bytes().to_vec()),
             ("words.json".to_string(), words.as_bytes().to_vec()),
             ("preview.webp".to_string(), preview),
-        ]);
-        check_pack(&m, &f)
+        ])
     };
-    assert!(good(r##"{"--oz-bg":"#fff","--oz-gap":"12px"}"##, "{}", webp()).is_empty());
-    assert!(good(r##"{"--bg":"#fff"}"##, "{}", webp()).iter().any(|p| p.contains("--oz-")));
-    assert!(good(r##"{"--oz-bg":"url(http://x.test/a.png)"}"##, "{}", webp()).iter().any(|p| p.contains("colour")));
-    assert!(good(r##"{"--oz-bg":"red;}body{display:none"}"##, "{}", webp()).iter().any(|p| p.contains("colour")));
+    let good = |theme: &str, words: &str, preview: Vec<u8>| check_pack(&m, &pack(theme, words, preview));
+    assert!(good(THEME, "{}", webp()).is_empty());
+    let bad_theme = |t: String, what: &str| {
+        let p = good(&t, "{}", webp());
+        assert!(p.iter().any(|x| x.contains(what)), "{what}: {p:?}");
+    };
+    bad_theme(tweak(THEME, r#""id":"mochi""#, r#""id":"other""#), "id must be");
+    bad_theme(tweak(THEME, r#""scheme":"light""#, r#""scheme":"sepia""#), "scheme");
+    bad_theme(tweak(THEME, r##""bg":"#fdf6ee""##, r#""bg":"url(http://x.test/a.png)""#), "bg must be a colour");
+    bad_theme(tweak(THEME, r##""bg":"#fdf6ee""##, r#""bg":"red""#), "bg must be a colour");
+    bad_theme(tweak(THEME, r##""bg":"#fdf6ee""##, r##""bg":"#fdf6ee;}body{display:none""##), "bg must be a colour");
+    bad_theme(tweak(THEME, r#""rule":"solid""#, r#""rule":"zigzag""#), "rule");
+    bad_theme(tweak(THEME, r#""tick":0"#, r#""tick":5"#), "tick");
+    bad_theme(tweak(THEME, r#""tone":"soft","#, ""), "tone");
+    bad_theme(tweak(THEME, r#""rule":"solid","#, ""), "token rule missing");
+    bad_theme(tweak(THEME, r#""tick":0}"#, r#""tick":0,"font":"x"}"#), "unknown token");
+    bad_theme(tweak(THEME, r#""desc""#, r#""css":"a{}","desc""#), "holds only");
+    // the contract's colour pattern: hsl() of numbers, spaces and slashes passes
+    assert!(good(&tweak(THEME, r##""#fdf6ee""##, r#""hsl(30 60% 96%)""#), "{}", webp()).is_empty());
     assert!(good("{}", r#"{"a":1}"#, webp()).iter().any(|p| p.contains("words")));
-    assert!(good("{}", "{}", b"GIF89a....................".to_vec()).iter().any(|p| p.contains("webp")));
+    assert!(good(THEME, "{}", b"GIF89a....................".to_vec()).iter().any(|p| p.contains("webp")));
     let mut big = webp();
     big.resize(MAX_PREVIEW + 1, 0);
-    assert!(good("{}", "{}", big).iter().any(|p| p.contains("200 KB")));
-    // a listed file that is missing, and a file that is not listed
-    let f = BTreeMap::from([("skin.json".to_string(), vec![]), ("extra.txt".to_string(), vec![])]);
+    assert!(good(THEME, "{}", big).iter().any(|p| p.contains("200 KB")));
+    // a named file that is missing; a stage nobody names; a script outside stage/; a path the host will not keep; the skin's own budget
+    let p = check_pack(&m, &BTreeMap::from([("skin.json".to_string(), vec![]), ("README.md".to_string(), vec![])]));
+    assert!(p.iter().any(|x| x.contains("stage/presence.html: named by skin.json")) && !p.iter().any(|x| x.contains("README.md")), "{p:?}");
+    let mut f = pack(THEME, "{}", webp());
+    f.insert("stage/home.html".into(), DRAWN.as_bytes().to_vec());
+    f.insert("lib/a.js".into(), b"1".to_vec());
+    f.insert("themes/x.css".into(), b"a{}".to_vec());
+    f.insert("img/pre view.webp".into(), webp());
+    f.insert("RECIPE.md".into(), b"how".to_vec());
     let p = check_pack(&m, &f);
-    assert!(p.iter().any(|x| x.contains("stage/presence.html: listed")) && p.iter().any(|x| x.contains("extra.txt: not a pack file")), "{p:?}");
+    for what in ["stage/home.html: a stage file no slot", "lib/a.js: .js files belong in stage/", "themes/x.css: .css files belong in stage/", "pre view.webp: a path this host keeps"] {
+        assert!(p.iter().any(|x| x.contains(what)), "{what}: {p:?}");
+    }
+    assert!(!p.iter().any(|x| x.contains("RECIPE.md")));
+    let mut small = manifest("blob", "drawn");
+    small["budget"] = json!({ "bytes": 1000 });
+    let ms = parse_manifest(&serde_json::to_vec(&small).unwrap()).unwrap();
+    let mut f = pack(THEME, "{}", webp());
+    f.insert("stage/presence.html".into(), format!("{DRAWN}{}", " ".repeat(2000)).into_bytes());
+    assert!(check_pack(&ms, &f).iter().any(|x| x.contains("over the skin's own budget of 1000")));
 }
 
 // ── routes: install, list, serve ─────────────────────────────────────────────
@@ -262,12 +371,11 @@ async fn a_directory_pack_installs_lists_and_serves_only_its_pack_files() {
     assert_eq!((r.1["ok"].clone(), r.1["sha256"].as_str(), r.1["id"].as_str(), r.1["already"].clone()), (json!(true), Some(sha.as_str()), Some("hearth"), json!(false)));
     // the store holds the pack files and nothing else
     let stored = home.data_dir.join("skins").join(&sha);
-    let mut names: Vec<String> = ["skin.json", "stage/presence.html", "themes/mochi.json", "words.json", "preview.webp"].iter().map(|s| s.to_string()).collect();
-    names.sort();
-    for n in &names {
+    for n in ["skin.json", "stage/presence.html", "themes/mochi.json", "words.json", "preview.webp", "RECIPE.md", ".pack.sha256"] {
         assert!(stored.join(n).is_file(), "{n}");
     }
-    assert!(!stored.join("RECIPE.md").exists() && !stored.join("src").exists());
+    assert_eq!(std::fs::read(stored.join(".pack.sha256")).unwrap(), std::fs::read(dir.join("PACK.sha256")).unwrap());
+    assert!(!stored.join("src").exists() && !stored.join("README.md").exists() && !stored.join("PACK.sha256").exists(), "only pack/ is kept");
     // again: idempotent
     let again = req("POST", &format!("{url}/skins/install"), &DOOR, Some(json!({ "dir": dir.display().to_string() }))).await;
     assert_eq!((again.0, again.1["already"].clone()), (200, json!(true)));
@@ -278,9 +386,7 @@ async fn a_directory_pack_installs_lists_and_serves_only_its_pack_files() {
     let row = &list.1.as_array().unwrap()[0];
     assert_eq!(list.1.as_array().unwrap().len(), 1);
     assert_eq!((row["id"].as_str(), row["sha256"].as_str(), row["kind"].as_str(), row["name"].as_str(), row["version"].as_str()), (Some("hearth"), Some(sha.as_str()), Some("drawn"), Some("Test skin"), Some("1.0.0")));
-    assert_eq!(row["looks"][1]["id"], "deep");
-    assert_eq!(row["slots"]["presence"], "stage/presence.html");
-    assert_eq!(row["themes"]["mochi"], "themes/mochi.json");
+    assert_eq!((row["looks"].clone(), row["slots"].clone(), row["themes"].clone(), row["default"].clone()), (json!(["mochi", "deep"]), json!(["presence"]), json!(["mochi"]), json!("mochi")));
     assert_eq!((row["words"].as_str(), row["voice"]["mochi"]["voice"].as_str()), (Some("words.json"), Some("af_heart")));
     assert_eq!(row["source"]["dir"].as_str(), Some(dir.display().to_string().as_str()));
 
@@ -295,11 +401,13 @@ async fn a_directory_pack_installs_lists_and_serves_only_its_pack_files() {
     assert_eq!((code, h["content-type"].to_str().unwrap()), (200, "image/webp"));
     let (code, h, body) = get_raw(&format!("{url}/skin/{sha}/themes/mochi.json"), &[]).await;
     assert_eq!((code, h["content-type"].to_str().unwrap()), (200, "application/json"));
-    assert!(String::from_utf8_lossy(&body).contains("--oz-bg"));
+    assert!(String::from_utf8_lossy(&body).contains("\"bg\""));
+    let (code, h, _) = get_raw(&format!("{url}/skin/{sha}/RECIPE.md"), &[]).await;
+    assert_eq!((code, h["content-type"].to_str().unwrap()), (200, "text/plain; charset=utf-8"));
     let (code, _, _) = get_raw(&format!("{url}/skin/{sha}/stage/presence.html"), &[("if-none-match", &format!("\"{sha}\""))]).await;
     assert_eq!(code, 304);
     // not a pack file, traversal, a made-up hash, a hash that is no hash
-    for bad in [format!("{sha}/RECIPE.md"), format!("{sha}/src/build.py"), format!("{sha}/../index.json"),
+    for bad in [format!("{sha}/README.md"), format!("{sha}/PACK.sha256"), format!("{sha}/.pack.sha256"), format!("{sha}/src/build.py"), format!("{sha}/../index.json"),
         format!("{}/skin.json", "0".repeat(64)), "index.json/skin.json".to_string(), format!("{}/skin.json", sha.to_uppercase()), format!("{sha}/stage")] {
         let (code, _, _) = get_raw(&format!("{url}/skin/{bad}"), &[]).await;
         assert_eq!(code, 404, "{bad}");
@@ -338,7 +446,7 @@ async fn an_install_is_refused_for_a_hash_mismatch_a_script_a_branch_or_a_joined
     let wrong = format!("{:0>64}", "1");
     let r = install(json!({ "dir": dir.display().to_string(), "sha256": wrong })).await;
     assert_eq!(r.0, 422, "{:?}", r.1);
-    assert!(r.1["error"].as_str().unwrap().contains("hash mismatch") && r.1["error"].as_str().unwrap().contains(&sha), "{:?}", r.1);
+    assert!(r.1["error"].as_str().unwrap().contains("pack id mismatch") && r.1["error"].as_str().unwrap().contains(&sha), "{:?}", r.1);
     assert_eq!(install(json!({ "dir": dir.display().to_string(), "sha256": "ABC" })).await.0, 400);
     assert_eq!(install(json!({ "dir": dir.display().to_string(), "id": "other" })).await.0, 422, "the pack's id is not the line's");
     assert_eq!(install(json!({ "dir": dir.display().to_string(), "kind": "live" })).await.0, 422);
@@ -352,20 +460,48 @@ async fn an_install_is_refused_for_a_hash_mismatch_a_script_a_branch_or_a_joined
     // a handler attribute
     let handler = pack_dir("handler", "hearth3", &DRAWN.replace("<circle", "<circle onmouseover=\"x()\""));
     assert_eq!(install(json!({ "dir": handler.display().to_string() })).await.0, 422);
-    // a listed file that does not exist
+    // a file the manifest names that is not in pack/ (PACK.sha256 regenerated: the checks find it)
     let incomplete = pack_dir("incomplete", "hearth4", DRAWN);
-    std::fs::remove_file(incomplete.join("words.json")).unwrap();
+    std::fs::remove_file(incomplete.join("pack/words.json")).unwrap();
+    write_sums(&incomplete);
     let r = install(json!({ "dir": incomplete.display().to_string() })).await;
     assert_eq!(r.0, 422, "{:?}", r.1);
-    // a symlink where a pack file should be
+    assert!(r.1["problems"].to_string().contains("words.json: named by skin.json"), "{:?}", r.1);
+    // PACK.sha256 that does not describe pack/: a byte changed after the list was made, a file added
+    let stale = pack_dir("stale", "hearth6", DRAWN);
+    std::fs::write(stale.join("pack/words.json"), r#"{"home.title":"Other"}"#).unwrap();
+    let r = install(json!({ "dir": stale.display().to_string() })).await;
+    assert_eq!(r.0, 422, "{:?}", r.1);
+    assert!(r.1["problems"].to_string().contains("canonical"), "{:?}", r.1);
+    let extra = pack_dir("extra", "hearth7", DRAWN);
+    std::fs::write(extra.join("pack/note.txt"), "hi").unwrap();
+    let r = install(json!({ "dir": extra.display().to_string() })).await;
+    assert_eq!(r.0, 422, "{:?}", r.1);
+    assert!(r.1["problems"].to_string().contains("note.txt: in pack/ but not in PACK.sha256"), "{:?}", r.1);
+    // a stage no slot names, a script outside stage/
+    let loose = pack_dir("loose", "hearth8", DRAWN);
+    std::fs::write(loose.join("pack/stage/extra.html"), DRAWN).unwrap();
+    std::fs::write(loose.join("pack/run.js"), "1").unwrap();
+    write_sums(&loose);
+    let r = install(json!({ "dir": loose.display().to_string() })).await;
+    assert_eq!(r.0, 422, "{:?}", r.1);
+    assert!(r.1["problems"].to_string().contains("no slot") && r.1["problems"].to_string().contains("run.js"), "{:?}", r.1);
+    // no PACK.sha256, no pack/
+    let nosums = pack_dir("nosums", "hearth9", DRAWN);
+    std::fs::remove_file(nosums.join("PACK.sha256")).unwrap();
+    assert_eq!(install(json!({ "dir": nosums.display().to_string() })).await.0, 422);
+    let nopack = pack_dir("nopack", "hearth9", DRAWN);
+    std::fs::rename(nopack.join("pack"), nopack.join("elsewhere")).unwrap();
+    assert_eq!(install(json!({ "dir": nopack.display().to_string() })).await.0, 422);
+    // a symlink where a pack file should be (the list made over the link's target)
     #[cfg(unix)]
     {
         let linked = pack_dir("linked", "hearth5", DRAWN);
-        std::fs::remove_file(linked.join("words.json")).unwrap();
-        std::os::unix::fs::symlink("/etc/hostname", linked.join("words.json")).unwrap();
+        std::fs::remove_file(linked.join("pack/words.json")).unwrap();
+        std::os::unix::fs::symlink("/etc/hostname", linked.join("pack/words.json")).unwrap();
         assert_eq!(install(json!({ "dir": linked.display().to_string() })).await.0, 422);
     }
-    // a repo line: a branch name, a short hash, a bad repo, no pack hash
+    // a repo line: a branch name, a short hash, a bad repo, no pack id
     let line = |repo: &str, commit: &str, sha: Option<&str>| json!({ "line": { "id": "hearth", "repo": repo, "commit": commit, "sha256": sha } });
     let good_commit = "a".repeat(40);
     assert_eq!(install(line("dweeb-xyz/skin-blob", "main", Some(&sha))).await.0, 400);
@@ -409,8 +545,9 @@ async fn a_pinned_commit_is_fetched_with_git_and_only_pack_files_are_kept() {
     git(&repo, &["commit", "-q", "-m", "pack"]);
     let commit = git(&repo, &["rev-parse", "HEAD"]);
     let sha = hash_of_dir(&repo);
-    // a later commit changes the stage: the pin still gets the first
-    std::fs::write(repo.join("stage/presence.html"), format!("{DRAWN}<!-- later -->")).unwrap();
+    // a later commit changes the stage and its list: the pin still gets the first
+    std::fs::write(repo.join("pack/stage/presence.html"), format!("{DRAWN}<!-- later -->")).unwrap();
+    write_sums(&repo);
     git(&repo, &["commit", "-q", "-am", "later"]);
 
     // SAFETY: only this test sets it, before any thread of its own reads it
@@ -426,14 +563,35 @@ async fn a_pinned_commit_is_fetched_with_git_and_only_pack_files_are_kept() {
     assert_eq!(r.1["sha256"].as_str(), Some(sha.as_str()));
     let stored = home.data_dir.join("skins").join(&sha);
     assert_eq!(std::fs::read_to_string(stored.join("stage/presence.html")).unwrap(), DRAWN, "the pinned commit's bytes, not the later ones");
-    assert!(!stored.join("RECIPE.md").exists() && !stored.join("src").exists(), "build files are not part of the pack");
+    assert!(!stored.join("README.md").exists() && !stored.join("src").exists(), "files outside pack/ are not part of the pack");
+    assert!(stored.join("RECIPE.md").is_file(), "every file of pack/ is");
     let list = req("GET", &format!("{url}/skins"), &[], None).await;
     assert_eq!(list.1[0]["source"], json!({ "repo": "acme/skin-hearth", "commit": commit }));
     // the later commit under the first one's hash: refused, nothing new stored
     let later = git(&repo, &["rev-parse", "HEAD"]);
     let r = install(&later, &sha).await;
     assert_eq!(r.0, 422, "{:?}", r.1);
-    assert!(r.1["error"].as_str().unwrap().contains("hash mismatch"), "{:?}", r.1);
+    assert!(r.1["error"].as_str().unwrap().contains("pack id mismatch"), "{:?}", r.1);
+    // the later commit with a PACK.sha256 that does not describe its pack/
+    std::fs::write(repo.join("pack/stage/presence.html"), format!("{DRAWN}<!-- later still -->")).unwrap();
+    git(&repo, &["commit", "-q", "-am", "stale list"]);
+    let stale = git(&repo, &["rev-parse", "HEAD"]);
+    let stale_id = hash_of_dir(&repo);
+    let r = install(&stale, &stale_id).await;
+    assert_eq!(r.0, 422, "{:?}", r.1);
+    assert!(r.1["problems"].to_string().contains("canonical"), "{:?}", r.1);
+    // a symlink in pack/ is refused, not followed
+    #[cfg(unix)]
+    {
+        std::fs::remove_file(repo.join("pack/words.json")).unwrap();
+        std::os::unix::fs::symlink("../../../../etc/hostname", repo.join("pack/words.json")).unwrap();
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "-m", "link"]);
+        let linked = git(&repo, &["rev-parse", "HEAD"]);
+        let r = install(&linked, &"c".repeat(64)).await;
+        assert_eq!(r.0, 422, "{:?}", r.1);
+        assert!(r.1["problems"].to_string().contains("not a regular file"), "{:?}", r.1);
+    }
     // a commit the repo does not have
     let r = install(&"b".repeat(40), &sha).await;
     assert_eq!(r.0, 502, "{:?}", r.1);
@@ -463,7 +621,7 @@ async fn the_skin_choice_persists_per_root_and_home_sets_a_joined_roots() {
     serve(ll, lab.clone()).await;
     let sha = install_dir(&hurl, &pack_dir("choice", "hearth", DRAWN)).await;
     let choice = json!({ "id": "hearth", "sha256": sha, "look": "deep", "theme": null });
-    let yggdrasil = |theme: &str| json!({ "id": "yggdrasil", "sha256": null, "look": null, "theme": theme });
+    let yggdrasil = |theme: &str| json!({ "id": "yggdrasil", "sha256": crate::skin_builtin::PACK_ID, "look": null, "theme": theme });
 
     // nothing chosen: yggdrasil in the root's world, rev 0 — and `caps` says what this brain does
     let root = req("GET", &format!("{hurl}/root"), &[], None).await.1;
@@ -497,11 +655,18 @@ async fn the_skin_choice_persists_per_root_and_home_sets_a_joined_roots() {
     assert_eq!(r.0, 200, "{:?}", r.1);
     assert_eq!((r.1["root"].as_str(), r.1["skin"].clone(), r.1["skin_rev"].clone()), (Some("lab"), choice.clone(), json!(1)));
     assert_eq!(current_skin(&lab), (choice.clone(), 1));
-    assert!(lab.data_dir.join("skin.json").exists() && !lab.data_dir.join("skins").exists(), "lab keeps the choice, not the bytes");
+    assert!(!lab.data_dir.join("skins").exists(), "lab keeps the choice, not the bytes");
+    // the choice sits in root.json beside the world: `skin {id, sha256, theme}` + `skin_rev`
+    let rj: Value = serde_json::from_slice(&std::fs::read(lab.data_dir.join("root.json")).unwrap()).unwrap();
+    assert_eq!((rj["skin"]["id"].clone(), rj["skin"]["sha256"].clone(), rj["skin"]["theme"].clone(), rj["skin_rev"].clone()), (json!("hearth"), json!(sha), Value::Null, json!(1)), "{rj}");
+    assert!(rj["theme"].is_string() && rj["theme_rev"].is_u64() && rj["rev"] == rj["theme_rev"], "the world stays: {rj}");
+    assert!(!lab.data_dir.join("skin.json").exists(), "no second file");
     assert!(home.data_dir.join("roots/lab.json").exists());
     // the spec's spelling of the route
     let r = req("PUT", &format!("{hurl}/roots/lab/skin"), &[], Some(json!({ "id": "hearth", "sha256": sha, "look": "mochi" }))).await;
     assert_eq!((r.0, r.1["skin_rev"].clone(), r.1["skin"]["look"].clone()), (200, json!(2), json!("mochi")), "{:?}", r.1);
+    let a = lab.data_dir.join("root.json");
+    assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(&a).unwrap()).unwrap()["skin_rev"], json!(2));
     // home validates against ITS library before it sends anything to lab
     let before = current_skin(&lab);
     assert_eq!(req("PUT", &format!("{hurl}/root/lab/skin"), &[], Some(json!({ "id": "hearth", "sha256": "1".repeat(64), "look": "deep" }))).await.0, 404);
@@ -524,18 +689,31 @@ async fn the_skin_choice_persists_per_root_and_home_sets_a_joined_roots() {
     req("PUT", &format!("{hurl}/root/lab/skin"), &[], Some(choice.clone())).await;
     assert_eq!(current_skin(&lab).1, 4);
 
-    // lab's brain restarts: load_choice reads data/skin.json
+    // lab's brain restarts: load_look + load_choice read root.json
     let lab2 = state("skin-lab-restart", peers_of("lab", "", Some(TOKEN)));
-    std::fs::copy(lab.data_dir.join("skin.json"), lab2.data_dir.join("skin.json")).unwrap();
+    std::fs::copy(lab.data_dir.join("root.json"), lab2.data_dir.join("root.json")).unwrap();
+    crate::roots::load_look(&lab2);
     load_choice(&lab2);
     assert_eq!(current_skin(&lab2), (choice.clone(), 4));
+    assert_eq!(crate::roots::current_look(&lab2), crate::roots::current_look(&lab), "the world came back too");
     let lab3 = state("skin-lab-fresh", peers_of("lab", "", Some(TOKEN)));
     load_choice(&lab3);
     assert_eq!(current_skin(&lab3).1, 0);
     assert_eq!(current_skin(&lab3).0["id"], "yggdrasil");
-    std::fs::write(lab3.data_dir.join("skin.json"), r#"{"skin":{"id":"../x","sha256":"1","look":"deep"},"rev":9}"#).unwrap();
+    std::fs::write(lab3.data_dir.join("root.json"), r#"{"theme":"drift","rev":3,"skin":{"id":"../x","sha256":"1","look":"deep"},"skin_rev":9}"#).unwrap();
     load_choice(&lab3);
-    assert_eq!(current_skin(&lab3).0["id"], "yggdrasil", "a damaged file is no choice");
+    assert_eq!(current_skin(&lab3).0["id"], "yggdrasil", "a damaged choice is no choice");
+    // a root from before addendum 7: `{theme, rev}` in root.json and the choice in data/skin.json
+    let old = state("skin-lab-legacy", peers_of("lab", "", Some(TOKEN)));
+    std::fs::write(old.data_dir.join("root.json"), r#"{"theme":"drift","rev":3}"#).unwrap();
+    std::fs::write(old.data_dir.join("skin.json"), serde_json::to_vec(&json!({ "skin": choice, "rev": 7 })).unwrap()).unwrap();
+    crate::roots::load_look(&old);
+    load_choice(&old);
+    assert_eq!((current_skin(&old), crate::roots::current_look(&old)), ((choice.clone(), 7), ("drift".to_string(), 3)));
+    // the next write moves it into root.json, the world untouched
+    set_local_skin(&old, None).unwrap();
+    let rj: Value = serde_json::from_slice(&std::fs::read(old.data_dir.join("root.json")).unwrap()).unwrap();
+    assert_eq!((rj["theme"].clone(), rj["theme_rev"].clone(), rj["skin_rev"].clone(), rj.get("skin").is_none()), (json!("drift"), json!(3), json!(8), true), "{rj}");
 
     // home restarts with lab unreachable: the snapshot keeps lab's skin
     let home2 = state("skin-home-restart", peers_of("home", "lab=http://127.0.0.1:1", Some(TOKEN)));
@@ -572,7 +750,7 @@ async fn a_brain_older_than_skins_is_told_apart() {
     assert_eq!(r.0, 200, "{:?}", r.1);
     // its settings say so: caps null, skin the default
     let st = req("GET", &format!("{hurl}/root/old/settings"), &[], None).await.1;
-    assert_eq!((st["caps"].clone(), st["skin"].clone(), st["skin_rev"].clone()), (Value::Null, json!({ "id": "yggdrasil", "sha256": null, "look": null, "theme": "terminus" }), json!(0)), "{st:?}");
+    assert_eq!((st["caps"].clone(), st["skin"].clone(), st["skin_rev"].clone()), (Value::Null, json!({ "id": "yggdrasil", "sha256": crate::skin_builtin::PACK_ID, "look": null, "theme": "terminus" }), json!(0)), "{st:?}");
     // an unreachable root is a bad gateway, not "too old"
     let (cl, curl) = bind().await;
     drop(cl);
@@ -591,9 +769,9 @@ async fn a_brain_older_than_skins_is_told_apart() {
 
 fn ygg_manifest() -> Value {
     json!({
-        "id": "palette", "name": "Palette", "version": "1.0.0", "interface": ">=1.0 <2", "kind": "drawn",
-        "slots": {}, "looks": [], "words": "words.json", "preview": "preview.webp", "channels": [], "poses": [],
-        "themes": { "dusk": "themes/dusk.json", "dawn": "themes/dawn.json" }, "defaultTheme": "dusk"
+        "id": "palette", "name": "Palette", "version": "1.0.0", "interface": ">=1.0 <2", "kind": "plain",
+        "slots": [], "words": "words.json", "preview": "preview.webp",
+        "themes": ["dusk", "dawn"], "default": "dusk"
     })
 }
 
@@ -601,21 +779,22 @@ fn ygg_dir(tag: &str, id: &str) -> PathBuf {
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let d = std::env::temp_dir().join(format!("ygg-nostage-{tag}-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(d.join("themes")).unwrap();
+    std::fs::create_dir_all(d.join("pack/themes")).unwrap();
     let mut m = ygg_manifest();
     m["id"] = json!(id);
-    std::fs::write(d.join("skin.json"), serde_json::to_vec_pretty(&m).unwrap()).unwrap();
-    std::fs::write(d.join("themes/dusk.json"), r##"{"name":"dusk","vars":{"--oz-bg":"#101018","--oz-border":"rgba(196,204,255,.13)","--oz-rule":"solid","--oz-tick":"0"}}"##).unwrap();
-    std::fs::write(d.join("themes/dawn.json"), r##"{"name":"dawn","vars":{"--oz-bg":"#fff8ee"}}"##).unwrap();
-    std::fs::write(d.join("words.json"), "{}").unwrap();
-    std::fs::write(d.join("preview.webp"), webp()).unwrap();
+    std::fs::write(d.join("pack/skin.json"), serde_json::to_vec_pretty(&m).unwrap()).unwrap();
+    std::fs::write(d.join("pack/themes/dusk.json"), THEME.replace("mochi", "dusk")).unwrap();
+    std::fs::write(d.join("pack/themes/dawn.json"), THEME.replace("mochi", "dawn")).unwrap();
+    std::fs::write(d.join("pack/words.json"), "{}").unwrap();
+    std::fs::write(d.join("pack/preview.webp"), webp()).unwrap();
+    write_sums(&d);
     d
 }
 
 #[test]
-fn a_skin_may_have_no_stage_and_its_themes_are_name_and_vars() {
+fn a_plain_skin_has_no_stage_and_its_themes_are_the_contracts() {
     let ok = parse_manifest(&serde_json::to_vec(&ygg_manifest()).unwrap()).unwrap_or_else(|e| panic!("{e:?}"));
-    assert!(ok.stages.is_empty() && ok.looks.is_empty());
+    assert!(ok.stages.is_empty() && ok.looks.is_empty() && ok.slots.is_empty());
     assert_eq!(ok.files, ["preview.webp", "skin.json", "themes/dawn.json", "themes/dusk.json", "words.json"]);
     let broken = |edit: &dyn Fn(&mut Value), what: &str| {
         let mut m = ygg_manifest();
@@ -623,31 +802,17 @@ fn a_skin_may_have_no_stage_and_its_themes_are_name_and_vars() {
         let p = parse_manifest(&serde_json::to_vec(&m).unwrap()).err().unwrap_or_else(|| panic!("{what} passed"));
         assert!(p.iter().any(|x| x.contains(what)), "{what}: {p:?}");
     };
-    broken(&|m| m["defaultTheme"] = json!("noon"), "defaultTheme");
-    broken(&|m| m["slots"] = json!({ "home": "stage/home.html" }), "slots.presence");
-    // a stage needs a look to wear
+    broken(&|m| m["default"] = json!("noon"), "default");
+    broken(&|m| m["slots"] = json!(["home"]), "no slots");
+    // a skin with no theme at all is allowed (the contract: themes may be empty)
+    let mut none = ygg_manifest();
+    none["themes"] = json!([]);
+    none.as_object_mut().unwrap().remove("default");
+    assert!(parse_manifest(&serde_json::to_vec(&none).unwrap()).is_ok());
+    // a stage skin without looks is fine too: looks are optional
     let mut staged = manifest("blob", "drawn");
-    staged["looks"] = json!([]);
-    assert!(parse_manifest(&serde_json::to_vec(&staged).unwrap()).is_err());
-    // theme files: {name, vars} or the bare map; nothing else in either
-    let files = |theme: &str| {
-        BTreeMap::from([
-            ("skin.json".to_string(), serde_json::to_vec(&ygg_manifest()).unwrap()),
-            ("themes/dusk.json".to_string(), theme.as_bytes().to_vec()),
-            ("themes/dawn.json".to_string(), br##"{"--oz-bg":"#fff"}"##.to_vec()),
-            ("words.json".to_string(), b"{}".to_vec()),
-            ("preview.webp".to_string(), webp()),
-        ])
-    };
-    assert!(check_pack(&ok, &files(r##"{"name":"dusk","vars":{"--oz-bg":"#000","--oz-rule":"solid"}}"##)).is_empty());
-    let bad = |t: &str, what: &str| {
-        let p = check_pack(&ok, &files(t));
-        assert!(p.iter().any(|x| x.contains(what)), "{what}: {p:?}");
-    };
-    bad(r##"{"name":"dusk","vars":{"--bg":"#000"}}"##, "--oz-");
-    bad(r##"{"name":"dusk","vars":{"--oz-bg":"url(x)"}}"##, "colour");
-    bad(r##"{"name":"dusk","vars":{"--oz-bg":"#000"},"css":"a{}"}"##, "only name and vars");
-    bad(r##"{"name":"dusk","vars":[]}"##, "vars");
+    staged.as_object_mut().unwrap().remove("looks");
+    assert!(parse_manifest(&serde_json::to_vec(&staged).unwrap()).is_ok());
 }
 
 #[tokio::test]
@@ -662,7 +827,7 @@ async fn worlds_move_under_the_yggdrasil_skin_and_each_route_keeps_the_other_in_
     crate::roots::load_look(&lab);
     serve(hl, home.clone()).await;
     serve(ll, lab.clone()).await;
-    let ygg = |theme: &str| json!({ "id": "yggdrasil", "sha256": null, "look": null, "theme": theme });
+    let ygg = |theme: &str| json!({ "id": "yggdrasil", "sha256": crate::skin_builtin::PACK_ID, "look": null, "theme": theme });
     let get = |url: String| async move { req("GET", &url, &[], None).await.1 };
     let sha = install_dir(&hurl, &ygg_dir("palette", "palette")).await;
 
@@ -693,6 +858,8 @@ async fn worlds_move_under_the_yggdrasil_skin_and_each_route_keeps_the_other_in_
     assert_eq!((r.0, r.1["skin"].clone()), (200, pal.clone()), "{:?}", r.1);
     let root = get(format!("{hurl}/root")).await;
     assert_eq!((root["theme"].clone(), root["skin"].clone()), (json!("utopia"), pal.clone()), "the world is kept: {root:?}");
+    let rj: Value = serde_json::from_slice(&std::fs::read(home.data_dir.join("root.json")).unwrap()).unwrap();
+    assert_eq!((rj["theme"].clone(), rj["skin"]["id"].clone(), rj["skin"]["theme"].clone()), (json!("utopia"), json!("palette"), json!("dawn")), "last world kept beside the skin: {rj}");
     // a theme the skin has not, a look where it has none, a world that is not one, a skin with no hash
     let bad = |b: Value| {
         let url = format!("{hurl}/root/skin");
@@ -708,6 +875,8 @@ async fn worlds_move_under_the_yggdrasil_skin_and_each_route_keeps_the_other_in_
     let r = req("PUT", &format!("{hurl}/root/theme"), &[], Some(json!({ "theme": "drift" }))).await;
     assert_eq!(r.0, 200);
     assert_eq!(get(format!("{hurl}/root")).await["skin"], ygg("drift"));
+    let rj: Value = serde_json::from_slice(&std::fs::read(home.data_dir.join("root.json")).unwrap()).unwrap();
+    assert!(rj.get("skin").is_none() && rj["theme"] == "drift", "yggdrasil is no skin field: {rj}");
     // yggdrasil with no theme: the world as it is; clearing: the same
     req("PUT", &format!("{hurl}/root/skin"), &[], Some(pal.clone())).await;
     let r = req("PUT", &format!("{hurl}/root/skin"), &[], Some(json!({ "id": "yggdrasil" }))).await;
@@ -732,29 +901,36 @@ async fn worlds_move_under_the_yggdrasil_skin_and_each_route_keeps_the_other_in_
     assert_eq!(current_skin(&lab).0, ygg("control"), "lab wears yggdrasil again");
     let st = get(format!("{hurl}/root/lab/settings")).await;
     assert_eq!((st["theme"].clone(), st["skin"].clone()), (json!("control"), ygg("control")), "home's copy follows: {st:?}");
-    // lab's own answer, restart: the world is in root.json, the skin in skin.json
+    // lab's own answer, restart: the world and the choice are both in root.json
     let lab2 = state("ygg-lab-restart", peers_of("lab", "", Some(TOKEN)));
-    std::fs::copy(lab.data_dir.join("skin.json"), lab2.data_dir.join("skin.json")).unwrap();
     std::fs::copy(lab.data_dir.join("root.json"), lab2.data_dir.join("root.json")).unwrap();
     crate::roots::load_look(&lab2);
     load_choice(&lab2);
     assert_eq!(current_skin(&lab2).0, ygg("control"));
 }
 
-/// The real yggdrasil pack (set `YGG_TEST_REAL_PACK_YGG=<dir>`; without it the test does nothing).
+/// The built-in yggdrasil pack the app ships (`skins/yggdrasil/`, pinned by `scripts/skin-pin.sh`):
+/// it passes the host's own install checks, and `skin_builtin.rs` (THEMES, tones, pack id) is what it says.
 #[test]
-fn the_real_yggdrasil_pack_passes_and_carries_the_eight_worlds() {
-    let Some(dir) = std::env::var_os("YGG_TEST_REAL_PACK_YGG").map(PathBuf::from) else { return };
-    let files = read_dir_pack_for_test(&dir).unwrap_or_else(|e| panic!("{e}"));
+fn the_built_in_yggdrasil_pack_is_what_skin_builtin_says() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../skins/yggdrasil");
+    let (files, sums) = read_dir_pack_for_test(&dir).unwrap_or_else(|e| panic!("{e}"));
+    assert!(check_sums(&files, &sums).is_empty());
+    assert_eq!(pack_id(&sums), crate::skin_builtin::PACK_ID, "skin_builtin.rs is generated from another pack: run scripts/skin-pin.sh");
     let m = parse_manifest(&files["skin.json"]).unwrap_or_else(|e| panic!("{e:?}"));
     let problems = check_pack(&m, &files);
     assert!(problems.is_empty(), "{problems:?}");
-    assert!(m.stages.is_empty() && m.looks.is_empty());
-    let themes: Vec<&str> = m.v["themes"].as_object().unwrap().keys().map(String::as_str).collect();
-    let mut worlds: Vec<&str> = crate::roots::THEMES.to_vec();
-    worlds.sort();
-    assert_eq!(themes, worlds, "the pack's themes are the brain's worlds");
-    assert!(crate::roots::is_valid_theme(m.v["defaultTheme"].as_str().unwrap()));
+    assert_eq!((m.id.as_str(), m.kind.as_str(), m.stages.len(), m.looks.len()), (BUILTIN, "plain", 0, 0));
+    assert_eq!(m.themes, crate::roots::THEMES, "the pack's themes are the brain's worlds, in its order");
+    assert_eq!(m.default, crate::skin_builtin::DEFAULT_THEME);
+    for t in &m.themes {
+        let theme: Value = serde_json::from_slice(&files[&format!("themes/{t}.json")]).unwrap();
+        assert_eq!(theme["tone"].as_str(), crate::switch::tone_of(t), "{t}: the tone the brain tells a line");
+    }
+    assert_eq!(crate::switch::tone_of("nowhere"), None);
+    // the lock names this very pack
+    let lock: Value = serde_json::from_slice(&std::fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../skins/skins.lock.json")).unwrap()).unwrap();
+    assert_eq!(lock["builtin"]["yggdrasil"]["sha256"].as_str(), Some(crate::skin_builtin::PACK_ID));
 }
 
 // ── run lines ────────────────────────────────────────────────────────────────
@@ -909,15 +1085,14 @@ async fn every_error_event_on_the_bus_becomes_a_line() {
     assert!(!seen.is_empty() && seen.iter().all(|s| !s.contains("sessionID")), "{seen:?}");
 }
 
-/// A real pack from a skin repo (set `YGG_TEST_REAL_PACK=<dir>`; without it the test does nothing):
-/// the host's static checks and the kit's `conformance.json` hash must agree on it.
+/// A real pack from a skin repo (set `YGG_TEST_REAL_PACK=<repo dir>` with `pack/` + `PACK.sha256`;
+/// without it the test does nothing): the host's checks pass it and its `PACK.sha256` is canonical.
 #[test]
-fn a_real_pack_passes_the_static_checks_and_has_the_kits_hash() {
+fn a_real_pack_passes_the_static_checks_and_has_a_canonical_list() {
     let Some(dir) = std::env::var_os("YGG_TEST_REAL_PACK").map(PathBuf::from) else { return };
-    let files = read_dir_pack_for_test(&dir).unwrap_or_else(|e| panic!("{e}"));
+    let (files, sums) = read_dir_pack_for_test(&dir).unwrap_or_else(|e| panic!("{e}"));
     let m = parse_manifest(&files["skin.json"]).unwrap_or_else(|e| panic!("{e:?}"));
-    let problems = check_pack(&m, &files);
+    let mut problems = check_pack(&m, &files);
+    problems.extend(check_sums(&files, &sums));
     assert!(problems.is_empty(), "{problems:?}");
-    let conf: Value = serde_json::from_slice(&std::fs::read(dir.join("conformance.json")).unwrap()).unwrap();
-    assert_eq!(pack_hash(&files), conf["sha256"].as_str().unwrap(), "the kit's pack hash");
 }
