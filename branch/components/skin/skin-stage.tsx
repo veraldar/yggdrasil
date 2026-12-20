@@ -236,16 +236,16 @@ export function useSkinSnapshot(page: PageSignals, worn: Worn): Snapshot {
     prev.current = sig;
   }
   const text = { title: page.title, asks: needs > 0 ? tree.asks : [] };
-  const snap = buildSnapshot(sig, stamps.current, now, since.current.at, {
+  const snap = buildSnapshot(sig, stamps.current, now, 0, {
     look: worn.look,
     caps,
     text,
   });
+  // `since` is the time of the last change of what the stage sees: the key leaves it out (it would change with
+  // every render, and the page publishes on a change of the key)
   const key = snapKey(snap);
-  if (key !== since.current.key) {
-    since.current = { key, at: now };
-    snap.state.since = now;
-  }
+  if (key !== since.current.key) since.current = { key, at: now };
+  snap.state.since = since.current.at;
   const wait = nextChangeIn(stamps.current, now);
   useEffect(() => {
     if (wait == null) return;
@@ -258,9 +258,14 @@ export function useSkinSnapshot(page: PageSignals, worn: Worn): Snapshot {
 /** one per page: builds the snapshot and publishes it for the slots (renders nothing) */
 export function SkinFeed({ worn, page }: { worn: Worn; page: PageSignals }) {
   const snap = useSkinSnapshot(page, worn);
+  // published only when something a slot shows has changed: the page itself reads the snapshot too (the keyboard
+  // folds the presence into the header), and a new object per render would be a render loop
+  const key = `${snapKey(snap)}|${JSON.stringify(snap.text ?? {})}`;
+  const latest = useRef(snap);
+  latest.current = snap;
   useEffect(() => {
-    publishSnapshot(snap);
-  });
+    publishSnapshot(latest.current);
+  }, [key]);
   useEffect(() => () => publishSnapshot(null), []);
   return null;
 }

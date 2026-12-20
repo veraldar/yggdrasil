@@ -118,6 +118,10 @@ export async function loadPack(sha: string): Promise<Loaded> {
     inflight.set(sha, p);
   }
   const v = await p;
+  // a file of this pack failed its hash while it was opening: the pack is refused, whoever was opening it
+  const late = bad.get(sha);
+  if (v.ok && late && Date.now() - late.at < BAD_MS)
+    return { ok: false, status: late.status, error: late.error };
   if (v.ok) {
     packs.set(sha, v.pack);
     for (const k of [...packs.keys()].slice(0, Math.max(0, packs.size - MAX_PACKS)))

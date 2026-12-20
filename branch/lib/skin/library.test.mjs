@@ -10,8 +10,10 @@ import { after, test } from 'node:test';
 
 registerHooks({
   resolve(spec, ctx, next) {
-    if (spec.startsWith('@/lib/')) return next(new URL(`../${spec.slice(6)}.ts`, import.meta.url).href, ctx);
-    if (spec.startsWith('./') && !spec.includes('.', 2) && ctx.parentURL?.includes('/lib/skin/')) return next(new URL(`${spec}.ts`, import.meta.url).href, ctx);
+    if (spec.startsWith('@/lib/'))
+      return next(new URL(`../${spec.slice(6)}.ts`, import.meta.url).href, ctx);
+    if (spec.startsWith('./') && !spec.includes('.', 2) && ctx.parentURL?.includes('/lib/skin/'))
+      return next(new URL(`${spec}.ts`, import.meta.url).href, ctx);
     return next(spec, ctx);
   },
 });
@@ -48,11 +50,25 @@ const P = { ...(await import('./pack.ts')), ...(await import('./pack-hash.ts')) 
 const L = await import('./library.ts');
 
 const manifest = (kind, extra = {}) => ({
-  id: kind === 'live' ? 'live-one' : 'drawn-one', name: 'One', version: '1.0.0', interface: '>=1.0 <2', kind,
-  slots: ['presence'], looks: ['a'], themes: ['a'], default: 'a', words: 'words.json', preview: 'preview.webp', channels: ['state'], poses: ['idle'], ...extra,
+  id: kind === 'live' ? 'live-one' : 'drawn-one',
+  name: 'One',
+  version: '1.0.0',
+  interface: '>=1.0 <2',
+  kind,
+  slots: ['presence'],
+  looks: ['a'],
+  themes: ['a'],
+  default: 'a',
+  words: 'words.json',
+  preview: 'preview.webp',
+  channels: ['state'],
+  poses: ['idle'],
+  ...extra,
 });
-const DRAWN = '<!doctype html><html data-kind="drawn"><style>html{--v:0}</style><body>hi</body></html>';
-const LIVE = '<!doctype html><html><body><canvas></canvas><script>parent.postMessage({ygg:"skin/1",kind:"ready"},"*")</script></body></html>';
+const DRAWN =
+  '<!doctype html><html data-kind="drawn"><style>html{--v:0}</style><body>hi</body></html>';
+const LIVE =
+  '<!doctype html><html><body><canvas></canvas><script>parent.postMessage({ygg:"skin/1",kind:"ready"},"*")</script></body></html>';
 const THEME = JSON.stringify({ id: 'a', scheme: 'dark', tokens: { bg: '#101018' } });
 
 /** write a pack repo into `dir` as `<id>/pack/…` + `<id>/PACK.sha256`; the id is its pack id (or `named`); `tamper`
@@ -60,7 +76,8 @@ const THEME = JSON.stringify({ id: 'a', scheme: 'dark', tokens: { bg: '#101018' 
 function makePack(dir, kind, { named, tamper, extra, noSums } = {}) {
   const files = {
     'skin.json': JSON.stringify(manifest(kind, extra)),
-    [kind === 'live' ? 'stage/presence.live.html' : 'stage/presence.html']: kind === 'live' ? LIVE : DRAWN,
+    [kind === 'live' ? 'stage/presence.live.html' : 'stage/presence.html']:
+      kind === 'live' ? LIVE : DRAWN,
     'themes/a.json': THEME,
     'words.json': '{"state.working":"busy"}',
     'preview.webp': 'RIFFxxxxWEBP',
@@ -76,7 +93,8 @@ function makePack(dir, kind, { named, tamper, extra, noSums } = {}) {
   if (!noSums) writeFileSync(path.join(at, 'PACK.sha256'), P.sumsText(entries));
   return named ?? sha;
 }
-const get = (sha, p, headers = {}) => L.serveFile(new Request(`http://x/api/skin/${sha}/${p}`, { headers }), sha, p);
+const get = (sha, p, headers = {}) =>
+  L.serveFile(new Request(`http://x/api/skin/${sha}/${p}`, { headers }), sha, p);
 
 test('a drawn pack: files by hash, the drawn CSP on its stage, immutable, nothing outside the pack', async () => {
   const sha = makePack(lib, 'drawn');
@@ -85,7 +103,10 @@ test('a drawn pack: files by hash, the drawn CSP on its stage, immutable, nothin
   assert.equal(await r.text(), DRAWN);
   assert.equal(r.headers.get('content-type'), 'text/html; charset=utf-8');
   assert.equal(r.headers.get('content-security-policy'), L.DRAWN_CSP);
-  assert.match(r.headers.get('content-security-policy'), /^sandbox allow-same-origin; default-src 'none'; style-src 'unsafe-inline'; img-src data:;/);
+  assert.match(
+    r.headers.get('content-security-policy'),
+    /^sandbox allow-same-origin; default-src 'none'; style-src 'unsafe-inline'; img-src data:;/
+  );
   assert.equal(r.headers.get('cache-control'), 'private, max-age=31536000, immutable');
   assert.equal(r.headers.get('x-content-type-options'), 'nosniff');
   assert.equal(r.headers.get('permissions-policy'), null);
@@ -93,7 +114,11 @@ test('a drawn pack: files by hash, the drawn CSP on its stage, immutable, nothin
   assert.equal(j.headers.get('content-type'), 'application/json; charset=utf-8');
   assert.equal((await get(sha, 'preview.webp')).headers.get('content-type'), 'image/webp');
   assert.equal(r.headers.get('x-skin-verified'), 'yes');
-  assert.equal((await get(sha, 'README-not-in-pack.md')).status, 404, 'a file that is not in PACK.sha256');
+  assert.equal(
+    (await get(sha, 'README-not-in-pack.md')).status,
+    404,
+    'a file that is not in PACK.sha256'
+  );
   assert.equal((await get(sha, '../x')).status, 404);
   assert.equal((await get(sha, 'stage/../skin.json')).status, 404);
   const etag = r.headers.get('etag');
@@ -105,12 +130,18 @@ test('a live pack: the sealed CSP (inline script by hash) and the permissions po
   const r = await get(sha, 'stage/presence.live.html');
   assert.equal(r.status, 200);
   const csp = r.headers.get('content-security-policy');
-  assert.match(csp, /^sandbox allow-scripts; default-src 'none'; script-src 'wasm-unsafe-eval' blob: /);
+  assert.match(
+    csp,
+    /^sandbox allow-scripts; default-src 'none'; script-src 'wasm-unsafe-eval' blob: /
+  );
   assert.match(csp, /'sha256-[A-Za-z0-9+/=]+'/);
   assert.match(csp, /connect-src data: blob:/);
   assert.match(r.headers.get('permissions-policy'), /camera=\(\)/);
   // its manifest and theme are plain files: no script hashes, no seal
-  assert.equal((await get(sha, 'themes/a.json')).headers.get('content-security-policy'), "sandbox; default-src 'none'");
+  assert.equal(
+    (await get(sha, 'themes/a.json')).headers.get('content-security-policy'),
+    "sandbox; default-src 'none'"
+  );
 });
 
 test('bytes that do not hash to their name are never served (409), every file of that pack', async () => {
@@ -127,10 +158,27 @@ test('bytes that do not hash to their name are never served (409), every file of
   // the list itself changed: its hash is not the name
   const named = 'd'.repeat(64);
   makePack(lib, 'drawn', { named });
-  writeFileSync(path.join(lib, named, 'PACK.sha256'), readFileSync(path.join(lib, named, 'PACK.sha256'), 'utf8').replace(/^./, 'b'));
+  writeFileSync(
+    path.join(lib, named, 'PACK.sha256'),
+    readFileSync(path.join(lib, named, 'PACK.sha256'), 'utf8').replace(/^./, 'b')
+  );
   assert.equal((await get(named, 'skin.json')).status, 409);
   assert.equal((await get('not-a-hash', 'skin.json')).status, 400);
   assert.equal((await get('c'.repeat(64), 'skin.json')).status, 404, 'no such pack');
+});
+
+test('a stage file that fails its hash (honest list) refuses the whole pack, also when requests race', async () => {
+  L.forgetPacks();
+  const sha = makePack(lib, 'drawn', { tamper: 'stage/presence.html' });
+  // the list is honest (its hash is the name) and one stage file is not what it lists
+  const [a, b] = await Promise.all([get(sha, 'stage/presence.html'), get(sha, 'skin.json')]);
+  assert.equal(a.status, 409);
+  assert.ok(
+    b.status === 200 || b.status === 409,
+    'the racing request may have been answered before the refusal'
+  );
+  assert.equal((await get(sha, 'skin.json')).status, 409);
+  assert.equal((await get(sha, 'themes/a.json')).status, 409);
 });
 
 test('a brain that does not serve PACK.sha256 (older) is trusted for the files it lists, and the answer says so', async () => {
