@@ -31,7 +31,7 @@ pub fn local_main(st: &AppState) -> Option<String> {
     main_in(&st.sessions.lock().unwrap())
 }
 
-fn main_in(sessions: &HashMap<String, Session>) -> Option<String> {
+pub(crate) fn main_in(sessions: &HashMap<String, Session>) -> Option<String> {
     sessions
         .iter()
         .filter(|(_, s)| crate::is_main_title(s.info["title"].as_str().unwrap_or_default()) && !s.info["remote"].is_object() && s.info["archived"] != true)
@@ -215,6 +215,9 @@ pub fn load_snapshots(st: &AppState) {
                 "name": name,
                 "theme": snap["theme"],
                 "theme_rev": snap["theme_rev"],
+                "skin": snap["skin"],
+                "skin_rev": snap["skin_rev"],
+                "caps": snap["caps"],
                 "hardware": snap["hardware"],
                 "models": snap["models"].as_array().into_iter().flatten().map(|m| if m.is_object() { m.clone() } else { json!({ "id": m }) }).collect::<Vec<_>>(),
                 "load": { "running": 0, "sessions": snap["sessions"].as_array().map_or(0, |a| a.len()) },
@@ -231,7 +234,7 @@ pub fn load_snapshots(st: &AppState) {
     }
 }
 
-fn update_snapshot(st: &AppState, name: &str, f: impl FnOnce(&mut Value)) {
+pub(crate) fn update_snapshot(st: &AppState, name: &str, f: impl FnOnce(&mut Value)) {
     if !peers::valid_id(name) || name == st.config.peers.me {
         return;
     }
@@ -273,6 +276,10 @@ pub fn record_peer_root(st: &AppState, name: &str, at: u64, v: &Value) {
         if let Some(rev) = v["theme_rev"].as_u64() {
             snap["theme_rev"] = json!(rev);
         }
+        // skins: a brain from before them answers none of these (`caps` null = too old)
+        snap["skin"] = if v["skin"].is_object() { v["skin"].clone() } else { Value::Null };
+        snap["skin_rev"] = json!(v["skin_rev"].as_u64().unwrap_or(0));
+        snap["caps"] = if v["caps"].is_object() { v["caps"].clone() } else { Value::Null };
         if v["hardware"].is_object() {
             snap["hardware"] = v["hardware"].clone();
         }
@@ -388,6 +395,8 @@ pub fn health(st: &AppState) -> Vec<Value> {
                 .as_u64()
                 .or_else(|| snap.and_then(|s| s["theme_rev"].as_u64()))
                 .unwrap_or(0);
+            let pick = |key: &str| if r.get(key).is_some() { r[key].clone() } else { snap.map_or(Value::Null, |s| s[key].clone()) };
+            let (skin, skin_rev, caps) = (pick("skin"), pick("skin_rev").as_u64().unwrap_or(0), pick("caps"));
             let seen_ms = if at > 0 { at } else { snap.and_then(|s| s["seen"].as_u64()).unwrap_or(0) };
             // its last answer's build (`r`: this process's, or the one loaded from data/roots)
             let build = if r.is_object() { r["build"].clone() } else { snap.map(|s| s["build"].clone()).unwrap_or(Value::Null) };
@@ -409,6 +418,9 @@ pub fn health(st: &AppState) -> Vec<Value> {
                 "seen": seen_ms,
                 "theme": theme,
                 "theme_rev": theme_rev,
+                "skin": skin, "skin_rev": skin_rev,
+                // what that root's brain can supply (null: older than skins)
+                "caps": if caps.is_object() { caps } else { Value::Null },
                 "os": hw["os"], "arch": hw["arch"], "cpus": hw["cpus"], "mem_gb": hw["mem_gb"],
                 "running": if reachable { r["load"]["running"].clone() } else { json!(0) },
                 "sessions": r["load"]["sessions"],
@@ -1283,6 +1295,7 @@ pub async fn get_settings(State(st): State<AppState>, Path(name): Path<String>) 
     if name == me {
         let desc = peers::describe(&st);
         let (theme, theme_rev) = current_look(&st);
+        let (skin, skin_rev) = crate::skins::current_skin(&st);
         let roles = st.config.profiles.read().unwrap().catalog();
         let engines = crate::engines_json(&st);
         let models: Vec<String> = st.config.models.clone();
@@ -1294,6 +1307,9 @@ pub async fn get_settings(State(st): State<AppState>, Path(name): Path<String>) 
             "seen": now_ms(),
             "theme": theme,
             "theme_rev": theme_rev,
+            "skin": skin,
+            "skin_rev": skin_rev,
+            "caps": crate::skins::caps(),
             "hardware": desc["hardware"],
             "models": models,
             "has_model": has_model,
@@ -1347,6 +1363,9 @@ pub async fn get_settings(State(st): State<AppState>, Path(name): Path<String>) 
             "seen": now,
             "theme": theme,
             "theme_rev": theme_rev,
+            "skin": if v["skin"].is_object() { v["skin"].clone() } else { Value::Null },
+            "skin_rev": v["skin_rev"].as_u64().unwrap_or(0),
+            "caps": if v["caps"].is_object() { v["caps"].clone() } else { Value::Null },
             "hardware": v["hardware"],
             "models": models,
             "roles": if roles.is_array() { roles } else { json!([]) },
@@ -1367,6 +1386,9 @@ pub async fn get_settings(State(st): State<AppState>, Path(name): Path<String>) 
         "seen": snap["seen"].as_u64(),
         "theme": theme,
         "theme_rev": snap["theme_rev"].as_u64().unwrap_or(0),
+        "skin": snap["skin"],
+        "skin_rev": snap["skin_rev"].as_u64().unwrap_or(0),
+        "caps": snap["caps"],
         "hardware": if snap["hardware"].is_object() { snap["hardware"].clone() } else { json!({}) },
         "models": if snap["models"].is_array() { snap["models"].clone() } else { json!([]) },
         "roles": if snap["roles"].is_array() { snap["roles"].clone() } else { json!([]) },
@@ -1655,7 +1677,7 @@ pub async fn post_placed(State(st): State<AppState>, headers: HeaderMap, Json(bo
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{AppState, Config, Dialect, context, ext, profiles, tools, tree};
     use axum::routing::{delete, get, post};
@@ -1666,10 +1688,10 @@ mod tests {
     };
     use tokio::sync::broadcast;
 
-    const TOKEN: &str = "peer-test-token";
+    pub(crate) const TOKEN: &str = "peer-test-token";
 
     /// A brain's state for tests: its own data dir, these peers, an upstream that never answers.
-    fn state(tag: &str, peers: peers::Peers) -> AppState {
+    pub(crate) fn state(tag: &str, peers: peers::Peers) -> AppState {
         state_key(tag, peers, None)
     }
 
@@ -1755,7 +1777,7 @@ mod tests {
         assert!(left.is_empty(), "no temp file left: {left:?}");
     }
 
-    fn peers_of(me: &str, list: &str, token: Option<&str>) -> peers::Peers {
+    pub(crate) fn peers_of(me: &str, list: &str, token: Option<&str>) -> peers::Peers {
         peers::Peers::new(me.into(), list, None, None, token.map(String::from), String::new())
     }
 
@@ -1779,7 +1801,7 @@ mod tests {
     }
 
     /// The routes another root calls, behind the real gate (the same handlers as main's router).
-    async fn serve(l: tokio::net::TcpListener, st: AppState) {
+    pub(crate) async fn serve(l: tokio::net::TcpListener, st: AppState) {
         let app = axum::Router::new()
             .route("/session", get(crate::list_sessions).post(crate::create_session))
             .route("/session/status", get(crate::session_status))
@@ -1794,6 +1816,12 @@ mod tests {
             .route("/root", get(crate::get_root))
             .route("/root/theme", axum::routing::put(put_self_theme))
             .route("/root/{name}/theme", axum::routing::put(put_peer_theme))
+            .route("/root/skin", axum::routing::put(crate::skins::put_self_skin))
+            .route("/root/{name}/skin", axum::routing::put(crate::skins::put_peer_skin))
+            .route("/roots/{name}/skin", axum::routing::put(crate::skins::put_peer_skin))
+            .route("/skins", get(crate::skins::get_skins))
+            .route("/skins/install", post(crate::skins::post_install))
+            .route("/skin/{sha}/{*path}", get(crate::skins::get_skin_file))
             .route("/root/{name}/settings", get(get_settings))
             .route("/root/{name}/agent/{agent}", get(get_root_agent).put(put_root_agent))
             .route("/root/{name}/engine/{engine}", axum::routing::put(put_root_engine))
@@ -1819,7 +1847,7 @@ mod tests {
         tokio::spawn(async move { axum::serve(l, app.into_make_service_with_connect_info::<SocketAddr>()).await.unwrap() });
     }
 
-    async fn bind() -> (tokio::net::TcpListener, String) {
+    pub(crate) async fn bind() -> (tokio::net::TcpListener, String) {
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", l.local_addr().unwrap());
         (l, url)
@@ -2055,7 +2083,7 @@ mod tests {
         assert_eq!(info(&st, &a)["archived"], true);
     }
 
-    async fn req(method: &str, url: &str, hdrs: &[(&str, &str)], body: Option<Value>) -> (u16, Value) {
+    pub(crate) async fn req(method: &str, url: &str, hdrs: &[(&str, &str)], body: Option<Value>) -> (u16, Value) {
         let c = reqwest::Client::new();
         let mut r = match method {
             "POST" => c.post(url),
