@@ -281,6 +281,12 @@ let capWord = -2; // the word last shown (-1: the first sentence, nothing heard 
 // does, the deck's position is the target, so neither the caption nor the mood flicks to the piece start
 let seekHold: { el: HTMLAudioElement; sample: number } | null = null;
 
+/** the reply's loudness right now (0..1, RMS of the PCM being played) — a skin reads it each frame */
+let mouthNow = 0;
+export function mouthLevel(): number {
+  return state.phase === 'playing' ? mouthNow : 0;
+}
+
 function skinLoop(): void {
   skinRaf = 0;
   if (state.phase === 'idle') return;
@@ -288,6 +294,7 @@ function skinLoop(): void {
     const el = els[activeEl];
     const pc = pieces[curIdx];
     const sample = seekHold && seekHold.el === el ? seekHold.sample : pc.startSample + el.currentTime * SAMPLE_RATE;
+    mouthNow = state.phase === 'playing' && pc.levels ? mouthAt(pc.levels, el.currentTime) : 0;
     if (cues.length) {
       const t = moodQueue.tick(sample / SAMPLE_RATE);
       moodQueue.setMouth(state.phase === 'playing' && pc.levels ? mouthAt(pc.levels, el.currentTime) : 0);

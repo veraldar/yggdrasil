@@ -1,0 +1,310 @@
+'use client';
+
+/** Skins phase 0: the presence slot. Rendered ONLY when the flag is on (lib/skin/flag.ts) — with it off,
+ *  none of this mounts and the page is today's page.
+ *
+ *  <SkinPresence> turns the page's signals into the ygg-skin/1 snapshot (lib/skin/snapshot.ts) and hands
+ *  it to <SkinStage>, which shows the worn skin's stage in a frame the app does not trust:
+ *    drawn → <iframe sandbox="allow-same-origin">, no script (CSP from app/api/skin/[name]); the app writes
+ *            the pose classes on its <html> and --v (mouth) / --m (mic) every frame.
+ *    live  → <iframe sandbox="allow-scripts">, the sealed frame; fed by postMessage: states, levels,
+ *            feelings, counts — never text (liveMessage). It says {kind:'ready'} when it draws.
+ *  Not ready in 3 s, or any error → no stage at all (today's look). pointer-events:none: taps stay the app's. */
+import { useEffect, useRef, useState } from 'react';
+import { diagEvent } from '@/lib/diag';
+import { SKINS, type SkinId } from '@/lib/skin/flag';
+import { micLevel } from '@/lib/skin/levels';
+import {
+  type MoodSig,
+  type Signals,
+  type Snapshot,
+  type Stamps,
+  buildSnapshot,
+  drawnClasses,
+  liveMessage,
+  nextChangeIn,
+  nextStamps,
+  snapKey,
+} from '@/lib/skin/snapshot';
+import { mouthLevel } from '@/lib/speech';
+
+const READY_MS = 3000;
+export const STAGE_H = 172;
+
+type TreeLite = {
+  agent?: string;
+  busy?: boolean;
+  archived?: boolean;
+  card?: { needs?: string; status?: string; deferred?: unknown } | null;
+};
+
+/** what the page passes: the voice and its own busy/error/attachments; the rest the presence reads itself */
+export type PageSignals = Pick<Signals, 'busy' | 'error' | 'filesIn' | 'voice'>;
+
+/** sub-sessions working and cards asking, from the brain's tree (the page loads it only on its own
+ *  turns; the brain does not pass tree.updated on — so the presence polls while it is shown) */
+function useTreeCounts(): { subs: number; needs: number } {
+  const [c, setC] = useState({ subs: 0, needs: 0 });
+  useEffect(() => {
+    let live = true;
+    const load = () =>
+      fetch('/api/tree', { cache: 'no-store', signal: AbortSignal.timeout(8000) })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((rows: TreeLite[] | null) => {
+          if (!live || !Array.isArray(rows)) return;
+          const open = rows.filter((r) => !r.archived);
+          const subs = open.filter((r) => r.busy && r.agent !== 'coordinator').length;
+          const needs = open.filter(
+            (r) => (r.card?.needs || '').trim() && r.card?.status !== 'done' && !r.card?.deferred
+          ).length;
+          setC((p) => (p.subs === subs && p.needs === needs ? p : { subs, needs }));
+        })
+        .catch(() => {});
+    void load();
+    const t = setInterval(() => {
+      if (!document.hidden) void load();
+    }, 3000);
+    return () => {
+      live = false;
+      clearInterval(t);
+    };
+  }, []);
+  return c;
+}
+
+/** artifacts the home has (file out = one more) */
+function useArtifactCount(): number {
+  const [n, setN] = useState(-1);
+  useEffect(() => {
+    let live = true;
+    const load = () =>
+      fetch('/api/artifact', { cache: 'no-store', signal: AbortSignal.timeout(8000) })
+        .then((r) => r.json())
+        .then((a) => {
+          if (live && Array.isArray(a)) setN(a.length);
+        })
+        .catch(() => {});
+    void load();
+    const t = setInterval(() => {
+      if (!document.hidden) void load();
+    }, 3000);
+    return () => {
+      live = false;
+      clearInterval(t);
+    };
+  }, []);
+  return n;
+}
+
+/** the feeling on the audio clock: the `ygg:mood` event (lib/skin/mood-queue.ts domSink) */
+function useMood(): MoodSig {
+  const [m, setM] = useState<MoodSig>({ emo: null, stance: null });
+  useEffect(() => {
+    const on = (e: Event) => {
+      const d = (e as CustomEvent).detail || {};
+      const emo = typeof d.emo === 'string' ? d.emo : null;
+      const stance = typeof d.stance === 'string' && d.stance !== 'sincere' ? d.stance : null;
+      setM((p) => (p.emo === emo && p.stance === stance ? p : { emo, stance }));
+    };
+    const end = () => setM({ emo: null, stance: null });
+    window.addEventListener('ygg:mood', on);
+    window.addEventListener('ygg:mood-end', end);
+    return () => {
+      window.removeEventListener('ygg:mood', on);
+      window.removeEventListener('ygg:mood-end', end);
+    };
+  }, []);
+  return m;
+}
+
+export function useSkinSnapshot(page: PageSignals): Snapshot {
+  const tree = useTreeCounts();
+  const arts = useArtifactCount();
+  const mood = useMood();
+  const sig: Signals = {
+    ...page,
+    subs: tree.subs,
+    needs: tree.needs,
+    filesOut: Math.max(0, arts),
+    mood,
+  };
+  const prev = useRef<Signals | null>(null);
+  const stamps = useRef<Stamps>({});
+  const since = useRef({ key: '', at: Date.now() });
+  const [, bump] = useState(0);
+  const now = Date.now();
+  // the first artifact count is a baseline, never a "file out"
+  if (arts >= 0) {
+    stamps.current = nextStamps(prev.current, sig, stamps.current, now);
+    prev.current = sig;
+  }
+  const snap = buildSnapshot(sig, stamps.current, now, since.current.at);
+  const key = snapKey(snap);
+  if (key !== since.current.key) {
+    since.current = { key, at: now };
+    snap.state.since = now;
+  }
+  const wait = nextChangeIn(stamps.current, now);
+  useEffect(() => {
+    if (wait == null) return;
+    const t = setTimeout(() => bump((n) => n + 1), wait + 20);
+    return () => clearTimeout(t);
+  }, [wait]);
+  return snap;
+}
+
+export function SkinStage({ skin, snap }: { skin: SkinId; snap: Snapshot }) {
+  const kind = SKINS[skin].kind;
+  const frame = useRef<HTMLIFrameElement>(null);
+  const [st, setSt] = useState<'loading' | 'ready' | 'failed'>('loading');
+  const stRef = useRef(st);
+  stRef.current = st;
+  const snapRef = useRef(snap);
+  snapRef.current = snap;
+  const t0 = useRef(0);
+
+  const fail = (why: string) => {
+    if (stRef.current === 'failed') return;
+    diagEvent('skin', `${skin} stage off: ${why}`);
+    setSt('failed');
+  };
+  const ready = () => {
+    if (stRef.current !== 'loading') return;
+    diagEvent('skin', `${skin} stage ready in ${Math.round(performance.now() - t0.current)} ms`);
+    setSt('ready');
+  };
+
+  // the 3 s fallback, and the live frame's "ready"
+  useEffect(() => {
+    t0.current = performance.now();
+    const t = setTimeout(
+      () => stRef.current === 'loading' && fail(`not ready in ${READY_MS} ms`),
+      READY_MS
+    );
+    const onMsg = (e: MessageEvent) => {
+      if (kind !== 'live' || e.source !== frame.current?.contentWindow) return;
+      const d = e.data;
+      if (d && d.ygg === 'skin/1' && d.kind === 'ready') ready();
+    };
+    window.addEventListener('message', onMsg);
+    return () => {
+      clearTimeout(t);
+      window.removeEventListener('message', onMsg);
+    };
+  }, [skin]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const onLoad = () => {
+    const f = frame.current;
+    if (!f) return;
+    if (kind === 'live') {
+      f.contentWindow?.postMessage({ ygg: 'skin/1', kind: 'hello' }, '*');
+      return;
+    }
+    try {
+      const html = f.contentDocument?.documentElement;
+      if (!html || html.dataset.kind !== 'drawn') return fail('not a drawn stage');
+      html.className = drawnClasses(snapRef.current);
+      ready();
+    } catch (e) {
+      fail(`frame unreadable: ${String(e)}`);
+    }
+  };
+
+  // the snapshot: drawn → classes on its <html>; live → one message per change, never text
+  const key = snapKey(snap);
+  useEffect(() => {
+    if (st !== 'ready') return;
+    const f = frame.current;
+    if (!f) return;
+    try {
+      if (kind === 'drawn') {
+        const html = f.contentDocument?.documentElement;
+        if (html) html.className = drawnClasses(snapRef.current);
+      } else {
+        f.contentWindow?.postMessage(liveMessage(snapRef.current), '*');
+      }
+    } catch (e) {
+      fail(`write: ${String(e)}`);
+    }
+  }, [key, st, kind]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // levels, read each frame: drawn → CSS variables; live → a small message when they move
+  useEffect(() => {
+    if (st !== 'ready') return;
+    let raf = 0;
+    let lv = -1;
+    let lm = -1;
+    let quietSent = false;
+    const tick = () => {
+      raf = requestAnimationFrame(tick);
+      const f = frame.current;
+      if (!f) return;
+      const v = Math.round(mouthLevel() * 100) / 100;
+      const m = Math.round(micLevel() * 100) / 100;
+      if (v === lv && m === lm) return;
+      lv = v;
+      lm = m;
+      try {
+        if (kind === 'drawn') {
+          const s = f.contentDocument?.documentElement.style;
+          s?.setProperty('--v', String(v));
+          s?.setProperty('--m', String(m));
+        } else {
+          const quiet = v === 0 && m === 0;
+          if (quiet && quietSent) return;
+          quietSent = quiet;
+          f.contentWindow?.postMessage({ ygg: 'skin/1', kind: 'levels', mouth: v, mic: m }, '*');
+        }
+      } catch {
+        /* a skin never breaks the page */
+      }
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [st, kind]);
+
+  if (st === 'failed') return null;
+  return (
+    <div
+      className="oz-skin-stage"
+      data-testid="skin-stage"
+      data-skin={skin}
+      data-state={st}
+      data-pose={snap.state.pose}
+      aria-hidden="true"
+      style={{
+        pointerEvents: 'none',
+        height: STAGE_H,
+        margin: '4px 0 6px',
+        borderRadius: 18,
+        overflow: 'hidden',
+        flex: 'none',
+        opacity: st === 'ready' ? 1 : 0,
+        transition: 'opacity .25s',
+      }}
+    >
+      <iframe
+        ref={frame}
+        title={`${SKINS[skin].name} skin`}
+        src={`/api/skin/${skin}`}
+        sandbox={kind === 'live' ? 'allow-scripts' : 'allow-same-origin'}
+        onLoad={onLoad}
+        onError={() => fail('frame error')}
+        tabIndex={-1}
+        style={{
+          width: '100%',
+          height: '100%',
+          border: 0,
+          display: 'block',
+          pointerEvents: 'none',
+        }}
+      />
+    </div>
+  );
+}
+
+/** the slot itself: snapshot + stage (mounted only with the flag on) */
+export function SkinPresence({ skin, page }: { skin: SkinId; page: PageSignals }) {
+  const snap = useSkinSnapshot(page);
+  return <SkinStage skin={skin} snap={snap} />;
+}

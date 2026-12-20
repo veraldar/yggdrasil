@@ -67,6 +67,9 @@ import '@/lib/labmic';
 import { clearAsked, ensureNotifyPermission, markAsked, notifyReply } from '@/lib/notify';
 import { PENDING_TTL_MS } from '@/lib/pending-ttl';
 import { openRunEvents } from '@/lib/run-events-client';
+import { SkinPresence } from '@/components/skin/skin-stage';
+import { currentSkin, type SkinId } from '@/lib/skin/flag';
+import { setMicLevel } from '@/lib/skin/levels';
 import { markRead } from '@/lib/read';
 import { lastHeard, markHeard } from '@/lib/heard';
 import { newestReplyTime, nextUnheard, planBacklog, skippedLine } from '@/lib/unheard';
@@ -300,15 +303,15 @@ function useMicLevels(active: boolean, roomRef: RefObject<Room | null>) {
       width: number
     ) => {
       analyser.getByteFrequencyData(bins);
-      setLevels(
-        Array.from({ length: PTT_BARS }, (_, i) => {
-          let sum = 0;
-          const end = Math.min(lo + (i + 1) * width, bins.length);
-          let n = 0;
-          for (let b = lo + i * width; b < end; b++, n++) sum += bins[b];
-          return Math.min(1, (n ? sum / n : 0) / 255) * 2.2;
-        })
-      );
+      const bars = Array.from({ length: PTT_BARS }, (_, i) => {
+        let sum = 0;
+        const end = Math.min(lo + (i + 1) * width, bins.length);
+        let n = 0;
+        for (let b = lo + i * width; b < end; b++, n++) sum += bins[b];
+        return Math.min(1, (n ? sum / n : 0) / 255) * 2.2;
+      });
+      setMicLevel(bars); // a skin reads it per frame (lib/skin/levels.ts); a plain number, no render
+      setLevels(bars);
       raf = requestAnimationFrame(() => tick(analyser, bins, lo, width));
     };
     const findTrack = setInterval(() => {
@@ -406,6 +409,9 @@ export default function SessionView({
   // the artifacts key in MAIN's header: what this phone has not opened (as home counts it)
   const [unseenArts, setUnseenArts] = useState(0);
   const onMain = isMainSlug(slug);
+  // skins phase 0: the worn skin, read once on the client (null = off: nothing below mounts)
+  const [skin, setSkin] = useState<SkinId | null>(null);
+  useEffect(() => setSkin(currentSkin()), []);
   useEffect(() => {
     if (!onMain) return;
     let live = true;
@@ -4436,6 +4442,27 @@ export default function SessionView({
             </button>
           ))}
         </div>
+      )}
+
+      {/* skins phase 0 (lib/skin/flag.ts, off by default): MAIN's presence above the chat */}
+      {skin && onMain && (
+        <SkinPresence
+          skin={skin}
+          page={{
+            busy: busy || brainBusy,
+            error: !!errorDetail || error.startsWith('no reply'),
+            filesIn: attachments.length,
+            voice: {
+              link: voiceState,
+              mode,
+              turnOpen,
+              holding,
+              tone,
+              badge: freeBadge,
+              speech: speech.phase,
+            },
+          }}
+        />
       )}
 
       {/* transcript */}
