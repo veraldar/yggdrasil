@@ -1,0 +1,282 @@
+{
+ "doi:10.1126/sciadv.adt3813": [
+  {
+   "doi": "10.1126/sciadv.adt3813",
+   "title": "Delving into LLM-assisted writing in biomedical publications through excess vocabulary",
+   "first": "Kobak",
+   "n_authors": 4,
+   "venue": "Science Advances",
+   "date": "2025-7-4",
+   "type": "journal-article",
+   "subtype": null,
+   "vol": "11",
+   "page": "eadt3813"
+  }
+ ],
+ "doi:10.1126/science.adj0998": [
+  {
+   "doi": "10.1126/science.adj0998",
+   "title": "GPTs are GPTs: Labor market impact potential of LLMs",
+   "first": "Eloundou",
+   "n_authors": 4,
+   "venue": "Science",
+   "date": "2024-6-21",
+   "type": "journal-article",
+   "subtype": null,
+   "vol": "384",
+   "page": "1306-1308"
+  }
+ ],
+ "doi:10.1038/s41586-023-06747-5": [
+  {
+   "doi": "10.1038/s41586-023-06747-5",
+   "title": "Solving olympiad geometry without human demonstrations",
+   "first": "Trinh",
+   "n_authors": 5,
+   "venue": "Nature",
+   "date": "2024-1-17",
+   "type": "journal-article",
+   "subtype": null,
+   "vol": "625",
+   "page": "476-482"
+  }
+ ],
+ "doi:10.1038/s41586-023-06924-6": [
+  {
+   "doi": "10.1038/s41586-023-06924-6",
+   "title": "Mathematical discoveries from program search with large language models",
+   "first": "Romera-Paredes",
+   "n_authors": 12,
+   "venue": "Nature",
+   "date": "2023-12-14",
+   "type": "journal-article",
+   "subtype": null,
+   "vol": "625",
+   "page": "468-475"
+  }
+ ],
+ "doi:10.1038/s41586-021-03819-2": [
+  {
+   "doi": "10.1038/s41586-021-03819-2",
+   "title": "Highly accurate protein structure prediction with AlphaFold",
+   "first": "Jumper",
+   "n_authors": 34,
+   "venue": "Nature",
+   "date": "2021-7-15",
+   "type": "journal-article",
+   "subtype": null,
+   "vol": "596",
+   "page": "583-589"
+  }
+ ],
+ "doi:10.1038/s41586-023-06735-9": [
+  {
+   "doi": "10.1038/s41586-023-06735-9",
+   "title": "Scaling deep learning for materials discovery",
+   "first": "Merchant",
+   "n_authors": 6,
+   "venue": "Nature",
+   "date": "2023-11-29",
+   "type": "journal-article",
+   "subtype": null,
+   "vol": "624",
+   "page": "80-85"
+  }
+ ],
+ "doi:10.1145/3372885.3373824": [
+  {
+   "doi": "10.1145/3372885.3373824",
+   "title": "The lean mathematical library",
+   "first": "The mathlib Community",
+   "n_authors": 1,
+   "venue": "Proceedings of the 9th ACM SIGPLAN International Conference on Certified Programs and Proofs",
+   "date": "2020-1-20",
+   "type": "proceedings-article",
+   "subtype": null,
+   "vol": null,
+   "page": "367-381"
+  }
+ ],
+ "doi:10.1093/jlb/lsy022": [
+  {
+   "doi": "10.1093/jlb/lsy022",
+   "title": "May your drug price be evergreen",
+   "first": "Feldman",
+   "n_authors": 1,
+   "venue": "Journal of Law and the Biosciences",
+   "date": "2018-12-1",
+   "type": "journal-article",
+   "subtype": null,
+   "vol": "5",
+   "page": "590-647"
+  }
+ ],
+ "doi:10.1016/j.jhealeco.2012.01.004": [
+  {
+   "doi": "10.1016/j.jhealeco.2012.01.004",
+   "title": "Evergreening, patent challenges, and effective market life in pharmaceuticals",
+   "first": "Hemphill",
+   "n_authors": 2,
+   "venue": "Journal of Health Economics",
+   "date": "2012-3",
+   "type": "journal-article",
+   "subtype": null,
+   "vol": "31",
+   "page": "327-339"
+  }
+ ],
+ "doi:10.1371/journal.pone.0049470": [
+  {
+   "doi": "10.1371/journal.pone.0049470",
+   "title": "Polymorphs and Prodrugs and Salts (Oh My!): An Empirical Analysis of “Secondary” Pharmaceutical Patents",
+   "first": "Kapczynski",
+   "n_authors": 3,
+   "venue": "PLoS ONE",
+   "date": "2012-12-5",
+   "type": "journal-article",
+   "subtype": null,
+   "vol": "7",
+   "page": "e49470"
+  }
+ ],
+ "doi:10.1093/pnasnexus/pgae400": [
+  {
+   "doi": "10.1093/pnasnexus/pgae400",
+   "title": "Large language models reduce public knowledge sharing on online Q&amp;A platforms",
+   "first": "del Rio-Chanona",
+   "n_authors": 3,
+   "venue": "PNAS Nexus",
+   "date": "2024-9",
+   "type": "journal-article",
+   "subtype": null,
+   "vol": "3",
+   "page": "pgae400"
+  }
+ ],
+ "doi:10.1007/s10961-021-09900-2": [
+  {
+   "doi": "10.1007/s10961-021-09900-2",
+   "title": "Identifying artificial intelligence (AI) invention: a novel AI patent dataset",
+   "first": "Giczy",
+   "n_authors": 3,
+   "venue": "The Journal of Technology Transfer",
+   "date": "2021-11-5",
+   "type": "journal-article",
+   "subtype": null,
+   "vol": "47",
+   "page": "476-505"
+  }
+ ],
+ "doi:10.7717/peerj.4375": [
+  {
+   "doi": "10.7717/peerj.4375",
+   "title": "The state of OA: a large-scale analysis of the prevalence and impact of Open Access articles",
+   "first": "Piwowar",
+   "n_authors": 9,
+   "venue": "PeerJ",
+   "date": "2018-2-13",
+   "type": "journal-article",
+   "subtype": null,
+   "vol": "6",
+   "page": "e4375"
+  }
+ ],
+ "doi:10.1007/s11192-022-04291-z": [
+  {
+   "doi": "10.1007/s11192-022-04291-z",
+   "title": "A discussion of measuring the top-1% most-highly cited publications: quality and impact of Chinese papers",
+   "first": "Wagner",
+   "n_authors": 3,
+   "venue": "Scientometrics",
+   "date": "2022-3-2",
+   "type": "journal-article",
+   "subtype": null,
+   "vol": "127",
+   "page": "1825-1839"
+  }
+ ],
+ "doi:10.1016/j.drudis.2024.104009": [
+  {
+   "doi": "10.1016/j.drudis.2024.104009",
+   "title": "How successful are AI-discovered drugs in clinical trials? A first analysis and emerging lessons",
+   "first": "KP Jayatunga",
+   "n_authors": 5,
+   "venue": "Drug Discovery Today",
+   "date": "2024-6",
+   "type": "journal-article",
+   "subtype": null,
+   "vol": "29",
+   "page": "104009"
+  }
+ ],
+ "doi:10.1787/5f65ff7e-en": [
+  {
+   "doi": "10.1787/5f65ff7e-en",
+   "title": "Identifying and measuring developments in artificial intelligence",
+   "first": "?",
+   "n_authors": 0,
+   "venue": "OECD Science, Technology and Industry Working Papers",
+   "date": "2020-5-1",
+   "type": "report",
+   "subtype": null,
+   "vol": null,
+   "page": null
+  }
+ ],
+ "doi:10.1038/s41598-024-61221-0": [
+  {
+   "doi": "10.1038/s41598-024-61221-0",
+   "title": "The consequences of generative AI for online knowledge communities",
+   "first": "Burtch",
+   "n_authors": 3,
+   "venue": "Scientific Reports",
+   "date": "2024-5-6",
+   "type": "journal-article",
+   "subtype": null,
+   "vol": "14",
+   "page": "10413"
+  }
+ ],
+ "doi:10.1016/j.jdeveco.2016.09.004": [
+  {
+   "doi": "10.1016/j.jdeveco.2016.09.004",
+   "title": "China as number one? Evidence from China's most recent patenting surge",
+   "first": "Hu",
+   "n_authors": 3,
+   "venue": "Journal of Development Economics",
+   "date": "2017-1",
+   "type": "journal-article",
+   "subtype": null,
+   "vol": "124",
+   "page": "107-119"
+  }
+ ],
+ "doi:10.1093/grurint/ikaa061": [
+  {
+   "doi": "10.1093/grurint/ikaa061",
+   "title": "‘AI-Generated Inventions’: Time to Get the Record Straight?",
+   "first": "Kim",
+   "n_authors": 1,
+   "venue": "GRUR International",
+   "date": "2020-5-1",
+   "type": "journal-article",
+   "subtype": null,
+   "vol": "69",
+   "page": "443-456"
+  }
+ ],
+ "doi:10.1038/s41586-024-07146-0": [
+  {
+   "doi": "10.1038/s41586-024-07146-0",
+   "title": "Artificial intelligence and illusions of understanding in scientific research",
+   "first": "Messeri",
+   "n_authors": 2,
+   "venue": "Nature",
+   "date": "2024-3-6",
+   "type": "journal-article",
+   "subtype": null,
+   "vol": "627",
+   "page": "49-58"
+  }
+ ]
+}

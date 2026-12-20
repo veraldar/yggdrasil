@@ -1,0 +1,6598 @@
+{
+ "10.1093/jlb/lsy022": {
+  "id": "31143456",
+  "source": "MED",
+  "pmid": "31143456",
+  "pmcid": "PMC6534750",
+  "fullTextIdList": {
+   "fullTextId": [
+    "PMC6534750"
+   ]
+  },
+  "doi": "10.1093/jlb/lsy022",
+  "title": "May your drug price be evergreen.",
+  "authorString": "Feldman R.",
+  "authorList": {
+   "author": [
+    {
+     "fullName": "Feldman R",
+     "lastName": "Feldman",
+     "firstName": "Robin",
+     "initials": "R",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Hastings College of the Law, University of California, 200 McAllister St. San Francisco, CA 94102, USA."
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "dataLinksTagsList": {
+   "dataLinkstag": [
+    "altmetrics"
+   ]
+  },
+  "journalInfo": {
+   "issue": "3",
+   "volume": "5",
+   "journalIssueId": 2821269,
+   "dateOfPublication": "2018 Dec",
+   "monthOfPublication": 12,
+   "yearOfPublication": 2018,
+   "journal": {
+    "medlineAbbreviation": "J Law Biosci",
+    "title": "Journal of law and the biosciences",
+    "essn": "2053-9711",
+    "issn": "2053-9711",
+    "nlmid": "101633120",
+    "isoabbreviation": "J Law Biosci"
+   },
+   "printPublicationDate": "2018-12-01"
+  },
+  "pubYear": "2018",
+  "pageInfo": "590-647",
+  "abstractText": "Presenting the first comprehensive study of evergreening, this article examines the extent to which evergreening behavior-which can be defined as artificially extending the protection cliff-may contribute to the problem. The author analyses all drugs on the market between 2005 and 2015, combing through 60,000 data points to examine every instance in which a company added a new patent or exclusivity. The results show a startling departure from the classic conceptualization of intellectual property protection for pharmaceuticals. Rather than creating new medicines, pharmaceutical companies are largely recycling and repurposing old ones. Specifically, 78% of the drugs associated with new patents were not new drugs, but existing ones, and extending protection is particularly pronounced among blockbuster drugs. Once companies start down the road of extending protection, they show a tendency to return to the well, with the majority adding more than one extension and 50% becoming serial offenders. The problem is growing across time.",
+  "affiliation": "Hastings College of the Law, University of California, 200 McAllister St. San Francisco, CA 94102, USA.",
+  "publicationStatus": "epublish",
+  "language": "eng",
+  "pubModel": "Electronic-eCollection",
+  "pubTypeList": {
+   "pubType": [
+    "research-article",
+    "Journal Article"
+   ]
+  },
+  "grantsList": {
+   "grant": [
+    {
+     "agency": "Laura and John Arnold Foundation",
+     "orderIn": 0
+    }
+   ]
+  },
+  "keywordList": {
+   "keyword": [
+    "Drugs",
+    "Patents",
+    "Pricing",
+    "Pharmaceuticals",
+    "Evergreening"
+   ]
+  },
+  "fullTextUrlList": {
+   "fullTextUrl": [
+    {
+     "availability": "Subscription required",
+     "availabilityCode": "S",
+     "documentStyle": "doi",
+     "site": "DOI",
+     "url": "https://doi.org/10.1093/jlb/lsy022"
+    },
+    {
+     "availability": "Open access",
+     "availabilityCode": "OA",
+     "documentStyle": "html",
+     "site": "Europe_PMC",
+     "url": "https://europepmc.org/articles/PMC6534750"
+    },
+    {
+     "availability": "Open access",
+     "availabilityCode": "OA",
+     "documentStyle": "pdf",
+     "site": "Europe_PMC",
+     "url": "https://europepmc.org/articles/PMC6534750?pdf=render"
+    }
+   ]
+  },
+  "isOpenAccess": "Y",
+  "inEPMC": "Y",
+  "inPMC": "Y",
+  "citedByCount": 43,
+  "hasReferences": "N",
+  "hasTextMinedTerms": "Y",
+  "hasDbCrossReferences": "N",
+  "hasPDF": "Y",
+  "hasBook": "N",
+  "hasSuppl": "N",
+  "hasLabsLinks": "Y",
+  "hasData": "N",
+  "license": "cc by-nc-nd",
+  "authMan": "N",
+  "epmcAuthMan": "N",
+  "nihAuthMan": "N",
+  "hasTMAccessionNumbers": "N",
+  "dateOfCreation": "2019-05-31",
+  "dateOfRevision": "2020-10-01",
+  "electronicPublicationDate": "2018-12-07",
+  "firstPublicationDate": "2018-12-07",
+  "firstIndexDate": "2019-05-31",
+  "fullTextReceivedDate": "2025-02-03",
+  "hasEvaluations": "N"
+ },
+ "10.7717/peerj.4375": {
+  "id": "29456894",
+  "source": "MED",
+  "pmid": "29456894",
+  "pmcid": "PMC5815332",
+  "fullTextIdList": {
+   "fullTextId": [
+    "PMC5815332"
+   ]
+  },
+  "doi": "10.7717/peerj.4375",
+  "title": "The state of OA: a large-scale analysis of the prevalence and impact of Open Access articles.",
+  "authorString": "Piwowar H, Priem J, Larivière V, Alperin JP, Matthias L, Norlander B, Farley A, West J, Haustein S.",
+  "authorList": {
+   "author": [
+    {
+     "fullName": "Piwowar H",
+     "lastName": "Piwowar",
+     "firstName": "Heather",
+     "initials": "H",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0003-1613-5981"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Impactstory, Sanford, NC, USA."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Priem J",
+     "lastName": "Priem",
+     "firstName": "Jason",
+     "initials": "J",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Impactstory, Sanford, NC, USA."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Larivière V",
+     "lastName": "Larivière",
+     "firstName": "Vincent",
+     "initials": "V",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0002-2733-0689"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "École de bibliothéconomie et des sciences de l'information, Université de Montréal, Montréal, QC, Canada."
+       },
+       {
+        "affiliation": "Observatoire des Sciences et des Technologies (OST), Centre Interuniversitaire de Recherche sur la Science et la Technologie (CIRST), Université du Québec à Montréal, Montréal, QC, Canada."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Alperin JP",
+     "lastName": "Alperin",
+     "firstName": "Juan Pablo",
+     "initials": "JP",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Canadian Institute for Studies in Publishing, Simon Fraser University, Vancouver, BC, Canada."
+       },
+       {
+        "affiliation": "Public Knowledge Project, Canada."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Matthias L",
+     "lastName": "Matthias",
+     "firstName": "Lisa",
+     "initials": "L",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0002-2612-2132"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Scholarly Communications Lab, Simon Fraser University, Vancouver, Canada."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Norlander B",
+     "lastName": "Norlander",
+     "firstName": "Bree",
+     "initials": "B",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0002-0431-4221"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Information School, University of Washington, Seattle, USA."
+       },
+       {
+        "affiliation": "FlourishOA, USA."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Farley A",
+     "lastName": "Farley",
+     "firstName": "Ashley",
+     "initials": "A",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0001-9310-6944"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Information School, University of Washington, Seattle, USA."
+       },
+       {
+        "affiliation": "FlourishOA, USA."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "West J",
+     "lastName": "West",
+     "firstName": "Jevin",
+     "initials": "J",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Information School, University of Washington, Seattle, USA."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Haustein S",
+     "lastName": "Haustein",
+     "firstName": "Stefanie",
+     "initials": "S",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0003-0157-1430"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Observatoire des Sciences et des Technologies (OST), Centre Interuniversitaire de Recherche sur la Science et la Technologie (CIRST), Université du Québec à Montréal, Montréal, QC, Canada."
+       },
+       {
+        "affiliation": "School of Information Studies, University of Ottawa, Ottawa, ON, Canada."
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "authorIdList": {
+   "authorId": [
+    {
+     "type": "ORCID",
+     "value": "0000-0001-9310-6944"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0002-0431-4221"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0002-2612-2132"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0002-2733-0689"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0003-0157-1430"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0003-1613-5981"
+    }
+   ]
+  },
+  "dataLinksTagsList": {
+   "dataLinkstag": [
+    "altmetrics",
+    "supporting_data",
+    "wikipedia"
+   ]
+  },
+  "journalInfo": {
+   "volume": "6",
+   "journalIssueId": 2636959,
+   "dateOfPublication": "2018 ",
+   "monthOfPublication": 0,
+   "yearOfPublication": 2018,
+   "journal": {
+    "medlineAbbreviation": "PeerJ",
+    "title": "PeerJ",
+    "essn": "2167-8359",
+    "issn": "2167-8359",
+    "nlmid": "101603425",
+    "isoabbreviation": "PeerJ"
+   },
+   "printPublicationDate": "2018-01-01"
+  },
+  "pubYear": "2018",
+  "pageInfo": "e4375",
+  "abstractText": "Despite growing interest in Open Access (OA) to scholarly literature, there is an unmet need for large-scale, up-to-date, and reproducible studies assessing the prevalence and characteristics of OA. We address this need using oaDOI, an open online service that determines OA status for 67 million articles. We use three samples, each of 100,000 articles, to investigate OA in three populations: (1) all journal articles assigned a Crossref DOI, (2) recent journal articles indexed in Web of Science, and (3) articles viewed by users of Unpaywall, an open-source browser extension that lets users find OA articles using oaDOI. We estimate that at least 28% of the scholarly literature is OA (19M in total) and that this proportion is growing, driven particularly by growth in Gold and Hybrid. The most recent year analyzed (2015) also has the highest percentage of OA (45%). Because of this growth, and the fact that readers disproportionately access newer articles, we find that Unpaywall users encounter OA quite frequently: 47% of articles they view are OA. Notably, the most common mechanism for OA is not Gold, Green, or Hybrid OA, but rather an under-discussed category we dub Bronze: articles made free-to-read on the publisher website, without an explicit Open license. We also examine the citation impact of OA articles, corroborating the so-called open-access citation advantage: accounting for age and discipline, OA articles receive 18% more citations than average, an effect driven primarily by Green and Hybrid OA. We encourage further research using the free oaDOI service, as a way to inform OA policy and practice.",
+  "affiliation": "Impactstory, Sanford, NC, USA.",
+  "publicationStatus": "epublish",
+  "language": "eng",
+  "pubModel": "Electronic-eCollection",
+  "pubTypeList": {
+   "pubType": [
+    "research-article",
+    "Journal Article"
+   ]
+  },
+  "keywordList": {
+   "keyword": [
+    "Scientometrics",
+    "Libraries",
+    "bibliometrics",
+    "Publishing",
+    "Open Access",
+    "Science Policy",
+    "Scholarly Communication",
+    "Open Science"
+   ]
+  },
+  "fullTextUrlList": {
+   "fullTextUrl": [
+    {
+     "availability": "Open access",
+     "availabilityCode": "OA",
+     "documentStyle": "doi",
+     "site": "Unpaywall",
+     "url": "https://doi.org/10.7717/peerj.4375"
+    },
+    {
+     "availability": "Subscription required",
+     "availabilityCode": "S",
+     "documentStyle": "doi",
+     "site": "DOI",
+     "url": "https://doi.org/10.7717/peerj.4375"
+    },
+    {
+     "availability": "Open access",
+     "availabilityCode": "OA",
+     "documentStyle": "html",
+     "site": "Europe_PMC",
+     "url": "https://europepmc.org/articles/PMC5815332"
+    },
+    {
+     "availability": "Open access",
+     "availabilityCode": "OA",
+     "documentStyle": "pdf",
+     "site": "Europe_PMC",
+     "url": "https://europepmc.org/articles/PMC5815332?pdf=render"
+    }
+   ]
+  },
+  "commentCorrectionList": {
+   "commentCorrection": [
+    {
+     "source": "PPR",
+     "id": "PPR37185",
+     "type": "Preprint in",
+     "note": "Link created based on a title-first author match",
+     "orderIn": 10002
+    }
+   ]
+  },
+  "isOpenAccess": "Y",
+  "inEPMC": "Y",
+  "inPMC": "Y",
+  "citedByCount": 281,
+  "hasReferences": "Y",
+  "hasTextMinedTerms": "Y",
+  "hasDbCrossReferences": "N",
+  "hasPDF": "Y",
+  "hasBook": "N",
+  "hasSuppl": "Y",
+  "hasLabsLinks": "Y",
+  "hasData": "Y",
+  "license": "cc by",
+  "authMan": "N",
+  "epmcAuthMan": "N",
+  "nihAuthMan": "N",
+  "hasTMAccessionNumbers": "Y",
+  "tmAccessionTypeList": {
+   "accessionType": [
+    "doi"
+   ]
+  },
+  "dateOfCreation": "2018-02-20",
+  "dateOfRevision": "2023-11-12",
+  "electronicPublicationDate": "2018-02-13",
+  "firstPublicationDate": "2018-02-13",
+  "firstIndexDate": "2018-02-19",
+  "fullTextReceivedDate": "2025-02-05",
+  "hasEvaluations": "N"
+ },
+ "10.1016/j.jhealeco.2012.01.004": {
+  "id": "22425766",
+  "source": "MED",
+  "pmid": "22425766",
+  "doi": "10.1016/j.jhealeco.2012.01.004",
+  "title": "Evergreening, patent challenges, and effective market life in pharmaceuticals.",
+  "authorString": "Hemphill CS, Sampat BN.",
+  "authorList": {
+   "author": [
+    {
+     "fullName": "Hemphill CS",
+     "lastName": "Hemphill",
+     "firstName": "C Scott",
+     "initials": "CS",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Columbia Law School, Columbia University, New York, NY 10032, United States."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Sampat BN",
+     "lastName": "Sampat",
+     "firstName": "Bhaven N",
+     "initials": "BN",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0001-7387-6706"
+     }
+    }
+   ]
+  },
+  "authorIdList": {
+   "authorId": [
+    {
+     "type": "ORCID",
+     "value": "0000-0001-7387-6706"
+    }
+   ]
+  },
+  "dataLinksTagsList": {
+   "dataLinkstag": [
+    "altmetrics"
+   ]
+  },
+  "journalInfo": {
+   "issue": "2",
+   "volume": "31",
+   "journalIssueId": 1918473,
+   "dateOfPublication": "2012 Mar",
+   "monthOfPublication": 3,
+   "yearOfPublication": 2012,
+   "journal": {
+    "medlineAbbreviation": "J Health Econ",
+    "title": "Journal of health economics",
+    "essn": "1879-1646",
+    "issn": "0167-6296",
+    "nlmid": "8410622",
+    "isoabbreviation": "J Health Econ"
+   },
+   "printPublicationDate": "2012-03-01"
+  },
+  "pubYear": "2012",
+  "pageInfo": "327-339",
+  "abstractText": "Observers worry that generic patent challenges are on the rise and reduce the effective market life of drugs. A related concern is that challenges disproportionately target high-sales drugs, reducing market life for these \"blockbusters.\" To study these questions, we examine new data on generic entry over the past decade. We show that challenges are more common for higher sales drugs. We also demonstrate a slight increase in challenges over this period, and a sharper increase for early challenges. Despite this, effective market life is stable across drug sales categories, and has hardly changed over the decade. To better understand these results, we examine which patents are challenged on each drug, and show that lower quality and later expiring patents disproportionately draw challenges. Overall, this evidence suggests that challenges serve to maintain, not reduce, the historical baseline of effective market life, thereby limiting the effectiveness of \"evergreening\" by branded firms.",
+  "affiliation": "Columbia Law School, Columbia University, New York, NY 10032, United States.",
+  "publicationStatus": "ppublish",
+  "language": "eng",
+  "pubModel": "Print-Electronic",
+  "pubTypeList": {
+   "pubType": [
+    "Research Support, Non-U.S. Gov't",
+    "Journal Article"
+   ]
+  },
+  "meshHeadingList": {
+   "meshHeading": [
+    {
+     "majorTopic_YN": "N",
+     "descriptorName": "Humans"
+    },
+    {
+     "majorTopic_YN": "Y",
+     "descriptorName": "Drugs, Generic"
+    },
+    {
+     "majorTopic_YN": "N",
+     "descriptorName": "Regression Analysis"
+    },
+    {
+     "majorTopic_YN": "Y",
+     "descriptorName": "Drug Industry",
+     "meshQualifierList": {
+      "meshQualifier": [
+       {
+        "majorTopic_YN": "N",
+        "abbreviation": "EC",
+        "qualifierName": "economics"
+       },
+       {
+        "majorTopic_YN": "N",
+        "abbreviation": "LJ",
+        "qualifierName": "legislation & jurisprudence"
+       }
+      ]
+     }
+    },
+    {
+     "majorTopic_YN": "N",
+     "descriptorName": "United States"
+    },
+    {
+     "majorTopic_YN": "N",
+     "descriptorName": "Patents as Topic",
+     "meshQualifierList": {
+      "meshQualifier": [
+       {
+        "majorTopic_YN": "Y",
+        "abbreviation": "LJ",
+        "qualifierName": "legislation & jurisprudence"
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "chemicalList": {
+   "chemical": [
+    {
+     "name": "Drugs, Generic",
+     "registryNumber": "0"
+    }
+   ]
+  },
+  "fullTextUrlList": {
+   "fullTextUrl": [
+    {
+     "availability": "Subscription required",
+     "availabilityCode": "S",
+     "documentStyle": "doi",
+     "site": "DOI",
+     "url": "https://doi.org/10.1016/j.jhealeco.2012.01.004"
+    }
+   ]
+  },
+  "isOpenAccess": "N",
+  "inEPMC": "N",
+  "inPMC": "N",
+  "citedByCount": 78,
+  "hasReferences": "Y",
+  "hasTextMinedTerms": "Y",
+  "hasDbCrossReferences": "N",
+  "hasPDF": "N",
+  "hasBook": "N",
+  "hasSuppl": "N",
+  "hasLabsLinks": "Y",
+  "hasData": "N",
+  "authMan": "N",
+  "epmcAuthMan": "N",
+  "nihAuthMan": "N",
+  "hasTMAccessionNumbers": "N",
+  "dateOfCompletion": "2012-08-09",
+  "dateOfCreation": "2012-03-20",
+  "dateOfRevision": "2012-04-23",
+  "electronicPublicationDate": "2012-02-09",
+  "firstPublicationDate": "2012-02-09",
+  "firstIndexDate": "2012-03-20",
+  "hasEvaluations": "N"
+ },
+ "10.1016/j.drudis.2024.104009": {
+  "id": "38692505",
+  "source": "MED",
+  "pmid": "38692505",
+  "doi": "10.1016/j.drudis.2024.104009",
+  "title": "How successful are AI-discovered drugs in clinical trials? A first analysis and emerging lessons.",
+  "authorString": "Kp Jayatunga M, Ayers M, Bruens L, Jayanth D, Meier C.",
+  "authorList": {
+   "author": [
+    {
+     "fullName": "Kp Jayatunga M",
+     "lastName": "Kp Jayatunga",
+     "firstName": "Madura",
+     "initials": "M",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Boston Consulting Group, 80 Charlotte Street, London W1T 4DF, UK."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Ayers M",
+     "lastName": "Ayers",
+     "firstName": "Margaret",
+     "initials": "M",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Boston Consulting Group, 80 Charlotte Street, London W1T 4DF, UK."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Bruens L",
+     "lastName": "Bruens",
+     "firstName": "Lotte",
+     "initials": "L",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Boston Consulting Group, Gustav Mahlerlaan 40, 1082 MC Amsterdam, the Netherlands."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Jayanth D",
+     "lastName": "Jayanth",
+     "firstName": "Dhruv",
+     "initials": "D",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Boston Consulting Group, 466 Springfield Ave, Summit, NJ 07901, USA."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Meier C",
+     "lastName": "Meier",
+     "firstName": "Christoph",
+     "initials": "C",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0009-0005-6323-8504"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Boston Consulting Group, 80 Charlotte Street, London W1T 4DF, UK. Electronic address: meier.chris@bcg.com."
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "authorIdList": {
+   "authorId": [
+    {
+     "type": "ORCID",
+     "value": "0009-0005-6323-8504"
+    }
+   ]
+  },
+  "dataLinksTagsList": {
+   "dataLinkstag": [
+    "altmetrics"
+   ]
+  },
+  "journalInfo": {
+   "issue": "6",
+   "volume": "29",
+   "journalIssueId": 3775993,
+   "dateOfPublication": "2024 Jun",
+   "monthOfPublication": 6,
+   "yearOfPublication": 2024,
+   "journal": {
+    "medlineAbbreviation": "Drug Discov Today",
+    "title": "Drug discovery today",
+    "essn": "1878-5832",
+    "issn": "1359-6446",
+    "nlmid": "9604391",
+    "isoabbreviation": "Drug Discov Today"
+   },
+   "printPublicationDate": "2024-06-01"
+  },
+  "pubYear": "2024",
+  "pageInfo": "104009",
+  "abstractText": "AI techniques are making inroads into the field of drug discovery. As a result, a growing number of drugs and vaccines have been discovered using AI. However, questions remain about the success of these molecules in clinical trials. To address these questions, we conducted a first analysis of the clinical pipelines of AI-native Biotech companies. In Phase I we find AI-discovered molecules have an 80-90% success rate, substantially higher than historic industry averages. This suggests, we argue, that AI is highly capable of designing or identifying molecules with drug-like properties. In Phase II the success rate is ∼40%, albeit on a limited sample size, comparable to historic industry averages. Our findings highlight early signs of the clinical potential of AI-discovered molecules.",
+  "affiliation": "Boston Consulting Group, 80 Charlotte Street, London W1T 4DF, UK.",
+  "publicationStatus": "ppublish",
+  "language": "eng",
+  "pubModel": "Print-Electronic",
+  "pubTypeList": {
+   "pubType": [
+    "Research Support, Non-U.S. Gov't",
+    "Review",
+    "Journal Article"
+   ]
+  },
+  "meshHeadingList": {
+   "meshHeading": [
+    {
+     "majorTopic_YN": "N",
+     "descriptorName": "Humans"
+    },
+    {
+     "majorTopic_YN": "N",
+     "descriptorName": "Drug Industry"
+    },
+    {
+     "majorTopic_YN": "Y",
+     "descriptorName": "Artificial Intelligence"
+    },
+    {
+     "majorTopic_YN": "Y",
+     "descriptorName": "Clinical Trials as Topic",
+     "meshQualifierList": {
+      "meshQualifier": [
+       {
+        "majorTopic_YN": "N",
+        "abbreviation": "MT",
+        "qualifierName": "methods"
+       }
+      ]
+     }
+    },
+    {
+     "majorTopic_YN": "Y",
+     "descriptorName": "Drug Discovery",
+     "meshQualifierList": {
+      "meshQualifier": [
+       {
+        "majorTopic_YN": "N",
+        "abbreviation": "MT",
+        "qualifierName": "methods"
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "keywordList": {
+   "keyword": [
+    "Ai Drug Discovery",
+    "Ai Drug In Clinical Trials",
+    "Ai-discovered Drug",
+    "Ai-native Biotech",
+    "Clinical Trial Success Rate"
+   ]
+  },
+  "subsetList": {
+   "subset": [
+    {
+     "code": "IM",
+     "name": "Index Medicus"
+    }
+   ]
+  },
+  "fullTextUrlList": {
+   "fullTextUrl": [
+    {
+     "availability": "Subscription required",
+     "availabilityCode": "S",
+     "documentStyle": "doi",
+     "site": "DOI",
+     "url": "https://doi.org/10.1016/j.drudis.2024.104009"
+    }
+   ]
+  },
+  "isOpenAccess": "N",
+  "inEPMC": "N",
+  "inPMC": "N",
+  "citedByCount": 117,
+  "hasReferences": "Y",
+  "hasTextMinedTerms": "N",
+  "hasDbCrossReferences": "N",
+  "hasPDF": "N",
+  "hasBook": "N",
+  "hasSuppl": "N",
+  "hasLabsLinks": "Y",
+  "hasData": "N",
+  "license": "cc by-nc-nd",
+  "authMan": "N",
+  "epmcAuthMan": "N",
+  "nihAuthMan": "N",
+  "hasTMAccessionNumbers": "N",
+  "dateOfCompletion": "2024-05-26",
+  "dateOfCreation": "2024-05-01",
+  "dateOfRevision": "2026-12-02",
+  "electronicPublicationDate": "2024-04-30",
+  "firstPublicationDate": "2024-04-30",
+  "firstIndexDate": "2024-05-03",
+  "hasEvaluations": "N"
+ },
+ "10.1371/journal.pone.0049470": {
+  "id": "23227141",
+  "source": "MED",
+  "pmid": "23227141",
+  "pmcid": "PMC3515607",
+  "fullTextIdList": {
+   "fullTextId": [
+    "PMC3515607"
+   ]
+  },
+  "doi": "10.1371/journal.pone.0049470",
+  "title": "Polymorphs and prodrugs and salts (oh my!): an empirical analysis of \"secondary\" pharmaceutical patents.",
+  "authorString": "Kapczynski A, Park C, Sampat B.",
+  "authorList": {
+   "author": [
+    {
+     "fullName": "Kapczynski A",
+     "lastName": "Kapczynski",
+     "firstName": "Amy",
+     "initials": "A",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Yale Law School, Yale University, New Haven, Connecticut, United States of America."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Park C",
+     "lastName": "Park",
+     "firstName": "Chan",
+     "initials": "C"
+    },
+    {
+     "fullName": "Sampat B",
+     "lastName": "Sampat",
+     "firstName": "Bhaven",
+     "initials": "B",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0001-7387-6706"
+     }
+    }
+   ]
+  },
+  "authorIdList": {
+   "authorId": [
+    {
+     "type": "ORCID",
+     "value": "0000-0001-7387-6706"
+    }
+   ]
+  },
+  "dataLinksTagsList": {
+   "dataLinkstag": [
+    "altmetrics",
+    "supporting_data"
+   ]
+  },
+  "journalInfo": {
+   "issue": "12",
+   "volume": "7",
+   "journalIssueId": 1988969,
+   "dateOfPublication": "2012 ",
+   "monthOfPublication": 0,
+   "yearOfPublication": 2012,
+   "journal": {
+    "medlineAbbreviation": "PLoS One",
+    "title": "PloS one",
+    "essn": "1932-6203",
+    "issn": "1932-6203",
+    "nlmid": "101285081",
+    "isoabbreviation": "PLoS One"
+   },
+   "printPublicationDate": "2012-01-01"
+  },
+  "pubYear": "2012",
+  "pageInfo": "e49470",
+  "abstractText": "<h4>Background</h4>While there has been much discussion by policymakers and stakeholders about the effects of \"secondary patents\" on the pharmaceutical industry, there is no empirical evidence on their prevalence or determinants. Characterizing the landscape of secondary patents is important in light of recent court decisions in the U.S. that may make them more difficult to obtain, and for developing countries considering restrictions on secondary patents.<h4>Methodology/principal findings</h4>We read the claims of the 1304 Orange Book listed patents on all new molecular entities approved in the U.S. between 1988 and 2005, and coded the patents as including chemical compound claims (claims covering the active molecule itself) and/or one of several types of secondary claims. We distinguish between patents with any secondary claims, and those with only secondary claims and no chemical compound claims (\"independent\" secondary patents). We find that secondary claims are common in the pharmaceutical industry. We also show that independent secondary patents tend to be filed and issued later than chemical compound patents, and are also more likely to be filed after the drug is approved. When present, independent formulation patents add an average of 6.5 years of patent life (95% C.I.: 5.9 to 7.3 years), independent method of use patents add 7.4 years (95% C.I.: 6.4 to 8.4 years), and independent patents on polymorphs, isomers, prodrug, ester, and/or salt claims add 6.3 years (95% C.I.: 5.3 to 7.3 years). We also provide evidence that late-filed independent secondary patents are more common for higher sales drugs.<h4>Conclusions/significance</h4>Policies and court decisions affecting secondary patenting are likely to have a significant impact on the pharmaceutical industry. Secondary patents provide substantial additional patent life in the pharmaceutical industry, at least nominally. Evidence that they are also more common for best-selling drugs is consistent with accounts of active \"life cycle management\" or \"evergreening\" of patent portfolios in the industry.",
+  "affiliation": "Yale Law School, Yale University, New Haven, Connecticut, United States of America.",
+  "publicationStatus": "ppublish",
+  "language": "eng",
+  "pubModel": "Print-Electronic",
+  "pubTypeList": {
+   "pubType": [
+    "research-article",
+    "Journal Article"
+   ]
+  },
+  "meshHeadingList": {
+   "meshHeading": [
+    {
+     "majorTopic_YN": "Y",
+     "descriptorName": "Pharmaceutical Preparations"
+    },
+    {
+     "majorTopic_YN": "N",
+     "descriptorName": "Empirical Research"
+    },
+    {
+     "majorTopic_YN": "Y",
+     "descriptorName": "Patents as Topic"
+    }
+   ]
+  },
+  "chemicalList": {
+   "chemical": [
+    {
+     "name": "Pharmaceutical Preparations",
+     "registryNumber": "0"
+    }
+   ]
+  },
+  "subsetList": {
+   "subset": [
+    {
+     "code": "IM",
+     "name": "Index Medicus"
+    }
+   ]
+  },
+  "fullTextUrlList": {
+   "fullTextUrl": [
+    {
+     "availability": "Subscription required",
+     "availabilityCode": "S",
+     "documentStyle": "doi",
+     "site": "DOI",
+     "url": "https://doi.org/10.1371/journal.pone.0049470"
+    },
+    {
+     "availability": "Open access",
+     "availabilityCode": "OA",
+     "documentStyle": "html",
+     "site": "Europe_PMC",
+     "url": "https://europepmc.org/articles/PMC3515607"
+    },
+    {
+     "availability": "Open access",
+     "availabilityCode": "OA",
+     "documentStyle": "pdf",
+     "site": "Europe_PMC",
+     "url": "https://europepmc.org/articles/PMC3515607?pdf=render"
+    }
+   ]
+  },
+  "isOpenAccess": "Y",
+  "inEPMC": "Y",
+  "inPMC": "Y",
+  "citedByCount": 50,
+  "hasReferences": "Y",
+  "hasTextMinedTerms": "Y",
+  "hasDbCrossReferences": "N",
+  "hasPDF": "Y",
+  "hasBook": "N",
+  "hasSuppl": "Y",
+  "hasLabsLinks": "Y",
+  "hasData": "Y",
+  "license": "cc by",
+  "authMan": "N",
+  "epmcAuthMan": "N",
+  "nihAuthMan": "N",
+  "hasTMAccessionNumbers": "N",
+  "dateOfCompletion": "2013-06-11",
+  "dateOfCreation": "2012-12-11",
+  "dateOfRevision": "2021-10-21",
+  "electronicPublicationDate": "2012-12-05",
+  "firstPublicationDate": "2012-12-05",
+  "firstIndexDate": "2012-12-19",
+  "fullTextReceivedDate": "2025-02-02",
+  "hasEvaluations": "N"
+ },
+ "10.1093/pnasnexus/pgae400": {
+  "id": "39319324",
+  "source": "MED",
+  "pmid": "39319324",
+  "pmcid": "PMC11421660",
+  "fullTextIdList": {
+   "fullTextId": [
+    "PMC11421660"
+   ]
+  },
+  "doi": "10.1093/pnasnexus/pgae400",
+  "title": "Large language models reduce public knowledge sharing on online Q&A platforms.",
+  "authorString": "Del Rio-Chanona RM, Laurentsyeva N, Wachs J.",
+  "authorList": {
+   "author": [
+    {
+     "fullName": "Del Rio-Chanona RM",
+     "lastName": "Del Rio-Chanona",
+     "firstName": "R Maria",
+     "initials": "RM",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0002-0189-7919"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Department of Computer Science, University College London, London WC1E 6EA, United Kingdom."
+       },
+       {
+        "affiliation": "Bennett Institute for Public Policy, University of Cambridge, Cambridge CB3 9DT, United Kingdom."
+       },
+       {
+        "affiliation": "Complexity Science Hub Vienna, Vienna 1080, Austria."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Laurentsyeva N",
+     "lastName": "Laurentsyeva",
+     "firstName": "Nadzeya",
+     "initials": "N",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0009-0003-3790-0889"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Faculty of Economics, LMU Munich, Munich 80539, Germany."
+       },
+       {
+        "affiliation": "Sanofi Hungary, Budapest 1138, Hungary."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Wachs J",
+     "lastName": "Wachs",
+     "firstName": "Johannes",
+     "initials": "J",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0002-9044-2018"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Department of Network Science, Corvinus University of Budapest, Budapest 1093, Hungary."
+       },
+       {
+        "affiliation": "Institute of Economics, HUN-REN Centre for Economic and Regional Studies, Budapest 1097, Hungary."
+       },
+       {
+        "affiliation": "Complexity Science Hub Vienna, Vienna 1080, Austria."
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "authorIdList": {
+   "authorId": [
+    {
+     "type": "ORCID",
+     "value": "0000-0002-0189-7919"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0002-9044-2018"
+    },
+    {
+     "type": "ORCID",
+     "value": "0009-0003-3790-0889"
+    }
+   ]
+  },
+  "dataLinksTagsList": {
+   "dataLinkstag": [
+    "altmetrics",
+    "supporting_data"
+   ]
+  },
+  "journalInfo": {
+   "issue": "9",
+   "volume": "3",
+   "journalIssueId": 3823380,
+   "dateOfPublication": "2024 Sep",
+   "monthOfPublication": 9,
+   "yearOfPublication": 2024,
+   "journal": {
+    "medlineAbbreviation": "PNAS Nexus",
+    "title": "PNAS nexus",
+    "essn": "2752-6542",
+    "issn": "2752-6542",
+    "nlmid": "9918367777906676",
+    "isoabbreviation": "PNAS Nexus"
+   },
+   "printPublicationDate": "2024-09-01"
+  },
+  "pubYear": "2024",
+  "pageInfo": "pgae400",
+  "abstractText": "Large language models (LLMs) are a potential substitute for human-generated data and knowledge resources. This substitution, however, can present a significant problem for the training data needed to develop future models if it leads to a reduction of human-generated content. In this work, we document a reduction in activity on Stack Overflow coinciding with the release of ChatGPT, a popular LLM. To test whether this reduction in activity is specific to the introduction of this LLM, we use counterfactuals involving similar human-generated knowledge resources that should not be affected by the introduction of ChatGPT to such extent. Within 6 months of ChatGPT's release, activity on Stack Overflow decreased by 25% relative to its Russian and Chinese counterparts, where access to ChatGPT is limited, and to similar forums for mathematics, where ChatGPT is less capable. We interpret this estimate as a lower bound of the true impact of ChatGPT on Stack Overflow. The decline is larger for posts related to the most widely used programming languages. We find no significant change in post quality, measured by peer feedback, and observe similar decreases in content creation by more and less experienced users alike. Thus, LLMs are not only displacing duplicate, low-quality, or beginner-level content. Our findings suggest that the rapid adoption of LLMs reduces the production of public data needed to train them, with significant consequences.",
+  "affiliation": "Department of Computer Science, University College London, London WC1E 6EA, United Kingdom.",
+  "publicationStatus": "epublish",
+  "language": "eng",
+  "pubModel": "Electronic-eCollection",
+  "pubTypeList": {
+   "pubType": [
+    "research-article",
+    "Journal Article"
+   ]
+  },
+  "grantsList": {
+   "grant": [
+    {
+     "agency": "Hungarian National Scientific Fund",
+     "grantId": "OTKA FK 145960",
+     "orderIn": 0
+    }
+   ]
+  },
+  "keywordList": {
+   "keyword": [
+    "Web",
+    "AI",
+    "Chatgpt",
+    "Online Public Goods"
+   ]
+  },
+  "fullTextUrlList": {
+   "fullTextUrl": [
+    {
+     "availability": "Subscription required",
+     "availabilityCode": "S",
+     "documentStyle": "doi",
+     "site": "DOI",
+     "url": "https://doi.org/10.1093/pnasnexus/pgae400"
+    },
+    {
+     "availability": "Open access",
+     "availabilityCode": "OA",
+     "documentStyle": "html",
+     "site": "Europe_PMC",
+     "url": "https://europepmc.org/articles/PMC11421660"
+    },
+    {
+     "availability": "Open access",
+     "availabilityCode": "OA",
+     "documentStyle": "pdf",
+     "site": "Europe_PMC",
+     "url": "https://europepmc.org/articles/PMC11421660?pdf=render"
+    }
+   ]
+  },
+  "isOpenAccess": "Y",
+  "inEPMC": "Y",
+  "inPMC": "Y",
+  "citedByCount": 3,
+  "hasReferences": "Y",
+  "hasTextMinedTerms": "Y",
+  "hasDbCrossReferences": "N",
+  "hasPDF": "Y",
+  "hasBook": "N",
+  "hasSuppl": "Y",
+  "hasLabsLinks": "Y",
+  "hasData": "Y",
+  "license": "cc by",
+  "authMan": "N",
+  "epmcAuthMan": "N",
+  "nihAuthMan": "N",
+  "hasTMAccessionNumbers": "Y",
+  "tmAccessionTypeList": {
+   "accessionType": [
+    "doi"
+   ]
+  },
+  "dateOfCreation": "2024-09-25",
+  "dateOfRevision": "2024-09-26",
+  "electronicPublicationDate": "2024-09-11",
+  "firstPublicationDate": "2024-09-11",
+  "firstIndexDate": "2024-09-26",
+  "fullTextReceivedDate": "2025-02-05",
+  "hasEvaluations": "N"
+ },
+ "10.1126/science.adw3000": {
+  "id": "41411417",
+  "source": "MED",
+  "pmid": "41411417",
+  "doi": "10.1126/science.adw3000",
+  "title": "Scientific production in the era of large language models.",
+  "authorString": "Kusumegi K, Yang X, Ginsparg P, de Vaan M, Stuart T, Yin Y.",
+  "authorList": {
+   "author": [
+    {
+     "fullName": "Kusumegi K",
+     "lastName": "Kusumegi",
+     "firstName": "Keigo",
+     "initials": "K",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0002-3703-5501"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Department of Information Science, Cornell University, Ithaca, NY, USA."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Yang X",
+     "lastName": "Yang",
+     "firstName": "Xinyu",
+     "initials": "X",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0001-8368-7773"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Department of Information Science, Cornell University, Ithaca, NY, USA."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Ginsparg P",
+     "lastName": "Ginsparg",
+     "firstName": "Paul",
+     "initials": "P",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0002-3998-5973"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Department of Information Science, Cornell University, Ithaca, NY, USA."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "de Vaan M",
+     "lastName": "de Vaan",
+     "firstName": "Mathijs",
+     "initials": "M",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0003-1971-7290"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Haas School of Business, University of California, Berkeley, Berkeley, CA, USA."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Stuart T",
+     "lastName": "Stuart",
+     "firstName": "Toby",
+     "initials": "T",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Haas School of Business, University of California, Berkeley, Berkeley, CA, USA."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Yin Y",
+     "lastName": "Yin",
+     "firstName": "Yian",
+     "initials": "Y",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0003-3018-4544"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Department of Information Science, Cornell University, Ithaca, NY, USA."
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "authorIdList": {
+   "authorId": [
+    {
+     "type": "ORCID",
+     "value": "0000-0001-8368-7773"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0002-3703-5501"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0002-3998-5973"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0003-1971-7290"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0003-3018-4544"
+    }
+   ]
+  },
+  "dataLinksTagsList": {
+   "dataLinkstag": [
+    "altmetrics"
+   ]
+  },
+  "journalInfo": {
+   "issue": "6779",
+   "volume": "390",
+   "journalIssueId": 4075139,
+   "dateOfPublication": "2025 Dec",
+   "monthOfPublication": 12,
+   "yearOfPublication": 2025,
+   "journal": {
+    "medlineAbbreviation": "Science",
+    "title": "Science (New York, N.Y.)",
+    "essn": "1095-9203",
+    "issn": "0036-8075",
+    "nlmid": "0404511",
+    "isoabbreviation": "Science"
+   },
+   "printPublicationDate": "2025-12-01"
+  },
+  "pubYear": "2025",
+  "pageInfo": "1240-1243",
+  "abstractText": "With the production process rapidly evolving, science policy must consider how institutions could evolve.",
+  "affiliation": "Department of Information Science, Cornell University, Ithaca, NY, USA.",
+  "publicationStatus": "ppublish",
+  "language": "eng",
+  "pubModel": "Print-Electronic",
+  "pubTypeList": {
+   "pubType": [
+    "Journal Article"
+   ]
+  },
+  "subsetList": {
+   "subset": [
+    {
+     "code": "IM",
+     "name": "Index Medicus"
+    }
+   ]
+  },
+  "fullTextUrlList": {
+   "fullTextUrl": [
+    {
+     "availability": "Subscription required",
+     "availabilityCode": "S",
+     "documentStyle": "doi",
+     "site": "DOI",
+     "url": "https://doi.org/10.1126/science.adw3000"
+    }
+   ]
+  },
+  "isOpenAccess": "N",
+  "inEPMC": "N",
+  "inPMC": "N",
+  "citedByCount": 28,
+  "hasReferences": "Y",
+  "hasTextMinedTerms": "N",
+  "hasDbCrossReferences": "N",
+  "hasPDF": "N",
+  "hasBook": "N",
+  "hasSuppl": "N",
+  "hasLabsLinks": "Y",
+  "hasData": "N",
+  "authMan": "N",
+  "epmcAuthMan": "N",
+  "nihAuthMan": "N",
+  "hasTMAccessionNumbers": "N",
+  "dateOfCreation": "2025-12-18",
+  "dateOfRevision": "2025-12-18",
+  "electronicPublicationDate": "2025-12-18",
+  "firstPublicationDate": "2025-12-18",
+  "firstIndexDate": "2025-12-18",
+  "hasEvaluations": "N"
+ },
+ "10.1126/science.adz9311": {
+  "id": "41570112",
+  "source": "MED",
+  "pmid": "41570112",
+  "doi": "10.1126/science.adz9311",
+  "title": "Who is using AI to code? Global diffusion and impact of generative AI.",
+  "authorString": "Daniotti S, Wachs J, Feng X, Neffke F.",
+  "authorList": {
+   "author": [
+    {
+     "fullName": "Daniotti S",
+     "lastName": "Daniotti",
+     "firstName": "Simone",
+     "initials": "S",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0009-0009-5974-9490"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Complexity Science Hub, Vienna, Austria."
+       },
+       {
+        "affiliation": "Copernicus Institute of Sustainable Development, Utrecht University, Utrecht, Netherlands."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Wachs J",
+     "lastName": "Wachs",
+     "firstName": "Johannes",
+     "initials": "J",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0002-9044-2018"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Complexity Science Hub, Vienna, Austria."
+       },
+       {
+        "affiliation": "Department of Network Science, Corvinus University of Budapest, Budapest, Hungary."
+       },
+       {
+        "affiliation": "Agglomeration, Networks, and Innovation Research Group, ELTE Centre for Economic and Regional Studies, Budapest, Hungary."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Feng X",
+     "lastName": "Feng",
+     "firstName": "Xiangnan",
+     "initials": "X",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0001-8736-5018"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Complexity Science Hub, Vienna, Austria."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Neffke F",
+     "lastName": "Neffke",
+     "firstName": "Frank",
+     "initials": "F",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0002-3924-6636"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Complexity Science Hub, Vienna, Austria."
+       },
+       {
+        "affiliation": "Transforming Economies Lab, IT:U Interdisciplinary Transformation University, Linz, Austria."
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "authorIdList": {
+   "authorId": [
+    {
+     "type": "ORCID",
+     "value": "0000-0001-8736-5018"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0002-3924-6636"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0002-9044-2018"
+    },
+    {
+     "type": "ORCID",
+     "value": "0009-0009-5974-9490"
+    }
+   ]
+  },
+  "dataLinksTagsList": {
+   "dataLinkstag": [
+    "altmetrics",
+    "related_data"
+   ]
+  },
+  "journalInfo": {
+   "issue": "6787",
+   "volume": "391",
+   "journalIssueId": 4126443,
+   "dateOfPublication": "2026 Feb",
+   "monthOfPublication": 2,
+   "yearOfPublication": 2026,
+   "journal": {
+    "medlineAbbreviation": "Science",
+    "title": "Science (New York, N.Y.)",
+    "essn": "1095-9203",
+    "issn": "0036-8075",
+    "nlmid": "0404511",
+    "isoabbreviation": "Science"
+   },
+   "printPublicationDate": "2026-02-01"
+  },
+  "pubYear": "2026",
+  "pageInfo": "831-835",
+  "abstractText": "Generative coding tools promise big productivity gains, but uneven uptake could widen skill and income gaps. We train a neural classifier to spot artificial intelligence (AI)-generated Python functions in more than 30 million GitHub commits by 160,097 software developers, tracking how fast, and where, these tools take hold. Currently, AI writes an estimated 29% of Python functions in the US-a shrinking lead over other countries. We estimate that quarterly output, measured in online code contributions, consequently increased by 3.6%. AI seems to benefit experienced, senior-level developers: They increased productivity and more readily expanded into new domains of software development. By contrast, early-career developers showed no significant benefits from AI adoption. This may widen skill gaps and reshape future career ladders in software development.",
+  "affiliation": "Complexity Science Hub, Vienna, Austria.",
+  "publicationStatus": "ppublish",
+  "language": "eng",
+  "pubModel": "Print-Electronic",
+  "pubTypeList": {
+   "pubType": [
+    "Journal Article"
+   ]
+  },
+  "grantsList": {
+   "grant": [
+    {
+     "agency": "Austrian Research Promotion Agency",
+     "grantId": "873927 (ESSENCSE)",
+     "orderIn": 0
+    },
+    {
+     "agency": "Hungarian National Scientific Fund",
+     "grantId": "(OTKA FK 145960)",
+     "orderIn": 0
+    }
+   ]
+  },
+  "subsetList": {
+   "subset": [
+    {
+     "code": "IM",
+     "name": "Index Medicus"
+    }
+   ]
+  },
+  "fullTextUrlList": {
+   "fullTextUrl": [
+    {
+     "availability": "Subscription required",
+     "availabilityCode": "S",
+     "documentStyle": "doi",
+     "site": "DOI",
+     "url": "https://doi.org/10.1126/science.adz9311"
+    }
+   ]
+  },
+  "commentCorrectionList": {
+   "commentCorrection": [
+    {
+     "source": "MED",
+     "id": "41712737",
+     "reference": "Science. 2026 Feb 19;391(6787):763-764. doi: 10.1126/science.aef5239.",
+     "type": "Comment in",
+     "orderIn": 1
+    }
+   ]
+  },
+  "isOpenAccess": "N",
+  "inEPMC": "N",
+  "inPMC": "N",
+  "citedByCount": 4,
+  "hasReferences": "Y",
+  "hasTextMinedTerms": "N",
+  "hasDbCrossReferences": "N",
+  "hasPDF": "N",
+  "hasBook": "N",
+  "hasSuppl": "N",
+  "hasLabsLinks": "Y",
+  "hasData": "Y",
+  "authMan": "N",
+  "epmcAuthMan": "N",
+  "nihAuthMan": "N",
+  "hasTMAccessionNumbers": "N",
+  "dateOfCreation": "2026-01-22",
+  "dateOfRevision": "2026-02-19",
+  "electronicPublicationDate": "2026-01-22",
+  "firstPublicationDate": "2026-01-22",
+  "firstIndexDate": "2026-01-23",
+  "hasEvaluations": "N"
+ },
+ "10.1038/s41591-025-03743-2": {
+  "id": "40461817",
+  "source": "MED",
+  "pmid": "40461817",
+  "pmcid": "PMC12353801",
+  "fullTextIdList": {
+   "fullTextId": [
+    "PMC12353801"
+   ]
+  },
+  "doi": "10.1038/s41591-025-03743-2",
+  "title": "A generative AI-discovered TNIK inhibitor for idiopathic pulmonary fibrosis: a randomized phase 2a trial.",
+  "authorString": "Xu Z, Ren F, Wang P, Cao J, Tan C, Ma D, Zhao L, Dai J, Ding Y, Fang H, Li H, Liu H, Luo F, Meng Y, Pan P, Xiang P, Xiao Z, Rao S, Satler C, Liu S, Lv Y, Zhao H, Chen S, Cui H, Korzinkin M, Gennert D, Zhavoronkov A.",
+  "authorList": {
+   "author": [
+    {
+     "fullName": "Xu Z",
+     "lastName": "Xu",
+     "firstName": "Zuojun",
+     "initials": "Z",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0001-9659-6993"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Department of Pulmonary and Critical Care Medicine, Peking Union Medical College Hospital, Beijing, China. xuzj@hotmail.com."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Ren F",
+     "lastName": "Ren",
+     "firstName": "Feng",
+     "initials": "F",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0001-9157-9182"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Insilico Medicine Shanghai, Shanghai, China."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Wang P",
+     "lastName": "Wang",
+     "firstName": "Ping",
+     "initials": "P",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Department of Pulmonary and Critical Care Medicine, Peking Union Medical College Hospital, Beijing, China."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Cao J",
+     "lastName": "Cao",
+     "firstName": "Jie",
+     "initials": "J",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Department of Respiratory and Critical Care Medicine, Tianjin Medical University General Hospital, Tianjin, China."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Tan C",
+     "lastName": "Tan",
+     "firstName": "Chunting",
+     "initials": "C",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Department of Pulmonary and Critical Care Medicine, Beijing Friendship Hospital, Capital Medical University, Beijing, China."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Ma D",
+     "lastName": "Ma",
+     "firstName": "Dedong",
+     "initials": "D",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Department of Respiratory Disease, Qilu Hospital of Shandong University, Jinan, China."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Zhao L",
+     "lastName": "Zhao",
+     "firstName": "Li",
+     "initials": "L",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Department of Respiratory Medicine, Shengjing Hospital of China Medical University, Shenyang, China."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Dai J",
+     "lastName": "Dai",
+     "firstName": "Jinghong",
+     "initials": "J",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Department of Pulmonary and Critical Care Medicine, Nanjing Drum Tower Hospital, Nanjing University, Nanjing, China."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Ding Y",
+     "lastName": "Ding",
+     "firstName": "Yipeng",
+     "initials": "Y",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Department of Respiratory and Critical Care Medicine, Hainan General Hospital, Haikou, China."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Fang H",
+     "lastName": "Fang",
+     "firstName": "Haohui",
+     "initials": "H",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Department of Respiratory and Critical Care, Anhui Chest Hospital, Hefei, China."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Li H",
+     "lastName": "Li",
+     "firstName": "Huiping",
+     "initials": "H",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0002-6998-9828"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Department of Respiratory Medicine, Shanghai Pulmonary Hospital, Tongji University, Shanghai, China."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Liu H",
+     "lastName": "Liu",
+     "firstName": "Hong",
+     "initials": "H",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Department of Respiratory and Critical Care Medicine, The First Affiliated Hospital of Zhengzhou University, Zhengzhou, China."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Luo F",
+     "lastName": "Luo",
+     "firstName": "Fengming",
+     "initials": "F",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Department of Pulmonary and Critical Care Medicine, West China Hospital, Sichuan University, Chengdu, China."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Meng Y",
+     "lastName": "Meng",
+     "firstName": "Ying",
+     "initials": "Y",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Department of Respiratory and Critical Care Medicine, Nanfang Hospital, Southern Medical University, Guangzhou, China."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Pan P",
+     "lastName": "Pan",
+     "firstName": "Pinhua",
+     "initials": "P",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Department of Respiratory Medicine, Xiangya Hospital, Central South University, Changsha, China."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Xiang P",
+     "lastName": "Xiang",
+     "firstName": "Pingchao",
+     "initials": "P",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Department of Respiratory and Critical Care Medicine, Peking University Shougang Hospital, Beijing, China."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Xiao Z",
+     "lastName": "Xiao",
+     "firstName": "Zuke",
+     "initials": "Z",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Department of Respiratory and Critical Care Medicine, Jiangxi Provincial People's Hospital, Nanchang, China."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Rao S",
+     "lastName": "Rao",
+     "firstName": "Sujata",
+     "initials": "S",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Insilico Medicine US, Cambridge, MA, USA."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Satler C",
+     "lastName": "Satler",
+     "firstName": "Carol",
+     "initials": "C",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Insilico Medicine US, Cambridge, MA, USA."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Liu S",
+     "lastName": "Liu",
+     "firstName": "Sang",
+     "initials": "S",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Insilico Medicine Shanghai, Shanghai, China."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Lv Y",
+     "lastName": "Lv",
+     "firstName": "Yuan",
+     "initials": "Y",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Insilico Medicine Shanghai, Shanghai, China."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Zhao H",
+     "lastName": "Zhao",
+     "firstName": "Heng",
+     "initials": "H",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Insilico Medicine Shanghai, Shanghai, China."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Chen S",
+     "lastName": "Chen",
+     "firstName": "Shan",
+     "initials": "S",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Insilico Medicine Shanghai, Shanghai, China."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Cui H",
+     "lastName": "Cui",
+     "firstName": "Hui",
+     "initials": "H",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Insilico Medicine Shanghai, Shanghai, China."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Korzinkin M",
+     "lastName": "Korzinkin",
+     "firstName": "Mikhail",
+     "initials": "M",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Insilico Medicine AI, Abu Dhabi, United Arab Emirates."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Gennert D",
+     "lastName": "Gennert",
+     "firstName": "David",
+     "initials": "D",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0002-8668-3601"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Insilico Medicine US, Cambridge, MA, USA."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Zhavoronkov A",
+     "lastName": "Zhavoronkov",
+     "firstName": "Alex",
+     "initials": "A",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0001-7067-8966"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Insilico Medicine Shanghai, Shanghai, China. alex@insilico.com."
+       },
+       {
+        "affiliation": "Insilico Medicine US, Cambridge, MA, USA. alex@insilico.com."
+       },
+       {
+        "affiliation": "Insilico Medicine AI, Abu Dhabi, United Arab Emirates. alex@insilico.com."
+       },
+       {
+        "affiliation": "Insilico Medicine Hong Kong, Hong Kong SAR, China. alex@insilico.com."
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "authorIdList": {
+   "authorId": [
+    {
+     "type": "ORCID",
+     "value": "0000-0001-7067-8966"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0001-9157-9182"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0001-9659-6993"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0002-6998-9828"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0002-8668-3601"
+    }
+   ]
+  },
+  "dataLinksTagsList": {
+   "dataLinkstag": [
+    "altmetrics",
+    "supporting_data"
+   ]
+  },
+  "journalInfo": {
+   "issue": "8",
+   "volume": "31",
+   "journalIssueId": 3996223,
+   "dateOfPublication": "2025 Aug",
+   "monthOfPublication": 8,
+   "yearOfPublication": 2025,
+   "journal": {
+    "medlineAbbreviation": "Nat Med",
+    "title": "Nature medicine",
+    "essn": "1546-170X",
+    "issn": "1078-8956",
+    "nlmid": "9502015",
+    "isoabbreviation": "Nat Med"
+   },
+   "printPublicationDate": "2025-08-01"
+  },
+  "pubYear": "2025",
+  "pageInfo": "2602-2610",
+  "abstractText": "Despite substantial progress in artificial intelligence (AI) for generative chemistry, few novel AI-discovered or AI-designed drugs have reached human clinical trials. Here we present the results of the first phase 2a multicenter, double-blind, randomized, placebo-controlled trial testing the safety and efficacy of rentosertib (formerly ISM001-055), a first-in-class AI-generated small-molecule inhibitor of TNIK, a first-in-class target in idiopathic pulmonary fibrosis (IPF) discovered using generative AI. IPF is an age-related progressive lung condition with no current therapies available that reverse the degenerative course of disease. Patients were randomized to 12 weeks of treatment with 30 mg rentosertib once daily (QD, n = 18), 30 mg rentosertib twice daily (BID, n = 18), 60 mg rentosertib QD (n = 18) or placebo (n = 17). The primary endpoint was the percentage of patients who have at least one treatment-emergent adverse event, which was similar across all treatment arms (72.2% in patients receiving 30 mg rentosertib QD (n = 13/18), 83.3% for 30 mg rentosertib BID (n = 15/18), 83.3% for 60 mg rentosertib QD (n = 15/18) and 70.6% for placebo (n = 12/17)). Treatment-related serious adverse event rates were low and comparable across treatment groups, with the most common events leading to treatment discontinuation related to liver toxicity or diarrhea. Secondary endpoints included pharmacokinetic dynamics (C<sub>max</sub>, C<sub>trough</sub>, t<sub>max</sub>, AUC<sub>0-t/τ/∞</sub> and t<sub>1/2</sub>), changes in lung function as measured by forced vital capacity, diffusion capacity of the lung for carbon monoxide, forced expiry in 1 s and change in the Leicester Cough Questionnaire score, change in 6-min walk distance and the number and hospitalization duration of acute exacerbations of IPF. We observed increased forced vital capacity at the highest dosage with a mean change of +98.4 ml (95% confidence interval 10.9 to 185.9) for patients in the 60 mg rentosertib QD group, compared with -20.3 ml (95% confidence interval -116.1 to 75.6) for the placebo group. These results suggest that targeting TNIK with rentosertib is safe and well tolerated and warrants further investigation in larger-scale clinical trials of longer duration. ClinicalTrials.gov registration number: NCT05938920 .",
+  "affiliation": "Department of Pulmonary and Critical Care Medicine, Peking Union Medical College Hospital, Beijing, China. xuzj@hotmail.com.",
+  "publicationStatus": "ppublish",
+  "language": "eng",
+  "pubModel": "Print-Electronic",
+  "pubTypeList": {
+   "pubType": [
+    "Clinical Trial, Phase II",
+    "research-article",
+    "Multicenter Study",
+    "Randomized Controlled Trial",
+    "Journal Article"
+   ]
+  },
+  "meshHeadingList": {
+   "meshHeading": [
+    {
+     "majorTopic_YN": "N",
+     "descriptorName": "Humans"
+    },
+    {
+     "majorTopic_YN": "N",
+     "descriptorName": "Treatment Outcome"
+    },
+    {
+     "majorTopic_YN": "N",
+     "descriptorName": "Double-Blind Method"
+    },
+    {
+     "majorTopic_YN": "Y",
+     "descriptorName": "Artificial Intelligence"
+    },
+    {
+     "majorTopic_YN": "N",
+     "descriptorName": "Aged"
+    },
+    {
+     "majorTopic_YN": "N",
+     "descriptorName": "Middle Aged"
+    },
+    {
+     "majorTopic_YN": "N",
+     "descriptorName": "Female"
+    },
+    {
+     "majorTopic_YN": "N",
+     "descriptorName": "Male"
+    },
+    {
+     "majorTopic_YN": "Y",
+     "descriptorName": "Idiopathic Pulmonary Fibrosis",
+     "meshQualifierList": {
+      "meshQualifier": [
+       {
+        "majorTopic_YN": "N",
+        "abbreviation": "DT",
+        "qualifierName": "drug therapy"
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "subsetList": {
+   "subset": [
+    {
+     "code": "IM",
+     "name": "Index Medicus"
+    }
+   ]
+  },
+  "fullTextUrlList": {
+   "fullTextUrl": [
+    {
+     "availability": "Subscription required",
+     "availabilityCode": "S",
+     "documentStyle": "doi",
+     "site": "DOI",
+     "url": "https://doi.org/10.1038/s41591-025-03743-2"
+    },
+    {
+     "availability": "Open access",
+     "availabilityCode": "OA",
+     "documentStyle": "html",
+     "site": "Europe_PMC",
+     "url": "https://europepmc.org/articles/PMC12353801"
+    },
+    {
+     "availability": "Open access",
+     "availabilityCode": "OA",
+     "documentStyle": "pdf",
+     "site": "Europe_PMC",
+     "url": "https://europepmc.org/articles/PMC12353801?pdf=render"
+    }
+   ]
+  },
+  "isOpenAccess": "Y",
+  "inEPMC": "Y",
+  "inPMC": "Y",
+  "citedByCount": 70,
+  "hasReferences": "Y",
+  "hasTextMinedTerms": "Y",
+  "hasDbCrossReferences": "N",
+  "hasPDF": "Y",
+  "hasBook": "N",
+  "hasSuppl": "Y",
+  "hasLabsLinks": "Y",
+  "hasData": "Y",
+  "license": "cc by-nc-nd",
+  "authMan": "N",
+  "epmcAuthMan": "N",
+  "nihAuthMan": "N",
+  "hasTMAccessionNumbers": "Y",
+  "tmAccessionTypeList": {
+   "accessionType": [
+    "nct",
+    "doi"
+   ]
+  },
+  "dateOfCompletion": "2025-08-25",
+  "dateOfCreation": "2025-06-03",
+  "dateOfRevision": "2025-09-02",
+  "electronicPublicationDate": "2025-06-03",
+  "firstPublicationDate": "2025-06-03",
+  "firstIndexDate": "2025-06-11",
+  "fullTextReceivedDate": "2025-12-04",
+  "hasEvaluations": "N"
+ },
+ "10.1038/s41598-024-79863-5": {
+  "id": "39562691",
+  "source": "MED",
+  "pmid": "39562691",
+  "pmcid": "PMC11577043",
+  "fullTextIdList": {
+   "fullTextId": [
+    "PMC11577043"
+   ]
+  },
+  "doi": "10.1038/s41598-024-79863-5",
+  "title": "China and the U.S. produce more impactful AI research when collaborating together.",
+  "authorString": "AlShebli B, Memon SA, Evans JA, Rahwan T.",
+  "authorList": {
+   "author": [
+    {
+     "fullName": "AlShebli B",
+     "lastName": "AlShebli",
+     "firstName": "Bedoor",
+     "initials": "B",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Social Science Division, New York University, Abu Dhabi, UAE. bedoor@nyu.edu."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Memon SA",
+     "lastName": "Memon",
+     "firstName": "Shahan Ali",
+     "initials": "SA",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Social Science Division, New York University, Abu Dhabi, UAE."
+       },
+       {
+        "affiliation": "Information School, University of Washington, WA, USA."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Evans JA",
+     "lastName": "Evans",
+     "firstName": "James A",
+     "initials": "JA",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Department of Sociology, University of Chicago, Chicago, IL, USA."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Rahwan T",
+     "lastName": "Rahwan",
+     "firstName": "Talal",
+     "initials": "T",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Science Division, New York University, Abu Dhabi, UAE. talal.rahwan@nyu.edu."
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "dataLinksTagsList": {
+   "dataLinkstag": [
+    "altmetrics",
+    "supporting_data"
+   ]
+  },
+  "journalInfo": {
+   "issue": "1",
+   "volume": "14",
+   "journalIssueId": 3844460,
+   "dateOfPublication": "2024 Nov",
+   "monthOfPublication": 11,
+   "yearOfPublication": 2024,
+   "journal": {
+    "medlineAbbreviation": "Sci Rep",
+    "title": "Scientific reports",
+    "essn": "2045-2322",
+    "issn": "2045-2322",
+    "nlmid": "101563288",
+    "isoabbreviation": "Sci Rep"
+   },
+   "printPublicationDate": "2024-11-01"
+  },
+  "pubYear": "2024",
+  "pageInfo": "28576",
+  "abstractText": "Artificial Intelligence (AI) has become a disruptive technology, promising to grant a significant economic and strategic advantage to nations that harness its power. China, with its recent push towards AI adoption, is challenging the U.S.'s position as the global leader in this field. Given AI's massive potential, as well as the fierce geopolitical tensions between China and the U.S., several recent policies have been put in place to discourage AI scientists from migrating to, or collaborating with, the other nation. Nevertheless, the extent of talent migration and cross-border collaboration are not fully understood. Here, we analyze a dataset of over 350,000 AI scientists and 5,000,000 AI papers. We find that since 2000, China and the U.S. have led the field in terms of impact, novelty, productivity, and workforce. Most AI scientists who move to China come from the U.S., and most who move to the U.S. come from China, highlighting a notable bidirectional talent migration. Moreover, the vast majority of those moving in either direction have Asian ancestry. Upon moving, those scientists continue to collaborate frequently with those in the origin country. Although the number of collaborations between the two countries has increased since the dawn of the millennium, such collaborations continue to be relatively rare. A matching experiment reveals that the two countries have always been more impactful when collaborating than when each works without the other. These findings suggest that instead of suppressing cross-border migration and collaboration between the two nations, the science could benefit from promoting such activities.",
+  "affiliation": "Social Science Division, New York University, Abu Dhabi, UAE. bedoor@nyu.edu.",
+  "publicationStatus": "epublish",
+  "language": "eng",
+  "pubModel": "Electronic",
+  "pubTypeList": {
+   "pubType": [
+    "research-article",
+    "Journal Article"
+   ]
+  },
+  "meshHeadingList": {
+   "meshHeading": [
+    {
+     "majorTopic_YN": "N",
+     "descriptorName": "Humans"
+    },
+    {
+     "majorTopic_YN": "N",
+     "descriptorName": "Cooperative Behavior"
+    },
+    {
+     "majorTopic_YN": "N",
+     "descriptorName": "Emigration and Immigration"
+    },
+    {
+     "majorTopic_YN": "N",
+     "descriptorName": "Research"
+    },
+    {
+     "majorTopic_YN": "N",
+     "descriptorName": "International Cooperation"
+    },
+    {
+     "majorTopic_YN": "Y",
+     "descriptorName": "Artificial Intelligence"
+    },
+    {
+     "majorTopic_YN": "N",
+     "descriptorName": "United States"
+    },
+    {
+     "majorTopic_YN": "N",
+     "descriptorName": "China"
+    }
+   ]
+  },
+  "subsetList": {
+   "subset": [
+    {
+     "code": "IM",
+     "name": "Index Medicus"
+    }
+   ]
+  },
+  "fullTextUrlList": {
+   "fullTextUrl": [
+    {
+     "availability": "Subscription required",
+     "availabilityCode": "S",
+     "documentStyle": "doi",
+     "site": "DOI",
+     "url": "https://doi.org/10.1038/s41598-024-79863-5"
+    },
+    {
+     "availability": "Open access",
+     "availabilityCode": "OA",
+     "documentStyle": "html",
+     "site": "Europe_PMC",
+     "url": "https://europepmc.org/articles/PMC11577043"
+    },
+    {
+     "availability": "Open access",
+     "availabilityCode": "OA",
+     "documentStyle": "pdf",
+     "site": "Europe_PMC",
+     "url": "https://europepmc.org/articles/PMC11577043?pdf=render"
+    }
+   ]
+  },
+  "isOpenAccess": "Y",
+  "inEPMC": "Y",
+  "inPMC": "Y",
+  "citedByCount": 9,
+  "hasReferences": "Y",
+  "hasTextMinedTerms": "Y",
+  "hasDbCrossReferences": "N",
+  "hasPDF": "Y",
+  "hasBook": "N",
+  "hasSuppl": "Y",
+  "hasLabsLinks": "Y",
+  "hasData": "Y",
+  "license": "cc by-nc-nd",
+  "authMan": "N",
+  "epmcAuthMan": "N",
+  "nihAuthMan": "N",
+  "hasTMAccessionNumbers": "Y",
+  "tmAccessionTypeList": {
+   "accessionType": [
+    "doi"
+   ]
+  },
+  "dateOfCompletion": "2024-11-20",
+  "dateOfCreation": "2024-11-20",
+  "dateOfRevision": "2024-11-23",
+  "electronicPublicationDate": "2024-11-19",
+  "firstPublicationDate": "2024-11-19",
+  "firstIndexDate": "2024-11-20",
+  "fullTextReceivedDate": "2025-02-05",
+  "hasEvaluations": "N"
+ },
+ "10.1007/s11192-022-04291-z": {},
+ "10.1038/s41586-025-09922-y": {
+  "id": "41535462",
+  "source": "MED",
+  "pmid": "41535462",
+  "doi": "10.1038/s41586-025-09922-y",
+  "title": "Artificial intelligence tools expand scientists' impact but contract science's focus.",
+  "authorString": "Hao Q, Xu F, Li Y, Evans J.",
+  "authorList": {
+   "author": [
+    {
+     "fullName": "Hao Q",
+     "lastName": "Hao",
+     "firstName": "Qianyue",
+     "initials": "Q",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0002-7109-3588"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Department of Electronic Engineering, Beijing National Research Center for Information Science and Technology (BNRist), Tsinghua University, Beijing, P. R. China."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Xu F",
+     "lastName": "Xu",
+     "firstName": "Fengli",
+     "initials": "F",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0002-5720-4026"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Department of Electronic Engineering, Beijing National Research Center for Information Science and Technology (BNRist), Tsinghua University, Beijing, P. R. China. fenglixu@tsinghua.edu.cn."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Li Y",
+     "lastName": "Li",
+     "firstName": "Yong",
+     "initials": "Y",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0001-5617-1659"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Department of Electronic Engineering, Beijing National Research Center for Information Science and Technology (BNRist), Tsinghua University, Beijing, P. R. China. liyong07@tsinghua.edu.cn."
+       },
+       {
+        "affiliation": "Zhongguancun Academy, Beijing, P. R. China. liyong07@tsinghua.edu.cn."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Evans J",
+     "lastName": "Evans",
+     "firstName": "James",
+     "initials": "J",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0001-9838-0707"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Knowledge Lab and Department of Sociology, University of Chicago, Chicago, IL, USA. jevans@uchicago.edu."
+       },
+       {
+        "affiliation": "Santa Fe Institute, Santa Fe, NM, USA. jevans@uchicago.edu."
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "authorIdList": {
+   "authorId": [
+    {
+     "type": "ORCID",
+     "value": "0000-0001-5617-1659"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0001-9838-0707"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0002-5720-4026"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0002-7109-3588"
+    }
+   ]
+  },
+  "dataLinksTagsList": {
+   "dataLinkstag": [
+    "altmetrics"
+   ]
+  },
+  "journalInfo": {
+   "issue": "8099",
+   "volume": "649",
+   "journalIssueId": 4099675,
+   "dateOfPublication": "2026 Jan",
+   "monthOfPublication": 1,
+   "yearOfPublication": 2026,
+   "journal": {
+    "medlineAbbreviation": "Nature",
+    "title": "Nature",
+    "essn": "1476-4687",
+    "issn": "0028-0836",
+    "nlmid": "0410462",
+    "isoabbreviation": "Nature"
+   },
+   "printPublicationDate": "2026-01-01"
+  },
+  "pubYear": "2026",
+  "pageInfo": "1237-1243",
+  "abstractText": "Developments in artificial intelligence (AI) have accelerated scientific discovery<sup>1</sup>. Alongside recent AI-oriented Nobel prizes<sup>2-9</sup>, these trends establish the role of AI tools in science<sup>10</sup>. This advancement raises questions about the influence of AI tools on scientists and science as a whole, and highlights a potential conflict between individual and collective benefits<sup>11</sup>. To evaluate these questions, we used a pretrained language model to identify AI-augmented research, with an F1-score of 0.875 in validation against expert-labelled data. Using a dataset of 41.3 million research papers across the natural sciences and covering distinct eras of AI, here we show an accelerated adoption of AI tools among scientists and consistent professional advantages associated with AI usage, but a collective narrowing of scientific focus. Scientists who engage in AI-augmented research publish 3.02 times more papers, receive 4.84 times more citations and become research project leaders 1.37 years earlier than those who do not. By contrast, AI adoption shrinks the collective volume of scientific topics studied by 4.63% and decreases scientists' engagement with one another by 22%. By consequence, adoption of AI in science presents what seems to be a paradox: an expansion of individual scientists' impact but a contraction in collective science's reach, as AI-augmented work moves collectively towards areas richest in data. With reduced follow-on engagement, AI tools seem to automate established fields rather than explore new ones, highlighting a tension between personal advancement and collective scientific progress.",
+  "affiliation": "Department of Electronic Engineering, Beijing National Research Center for Information Science and Technology (BNRist), Tsinghua University, Beijing, P. R. China.",
+  "publicationStatus": "ppublish",
+  "language": "eng",
+  "pubModel": "Print-Electronic",
+  "pubTypeList": {
+   "pubType": [
+    "Journal Article"
+   ]
+  },
+  "meshHeadingList": {
+   "meshHeading": [
+    {
+     "majorTopic_YN": "Y",
+     "descriptorName": "Science"
+    },
+    {
+     "majorTopic_YN": "Y",
+     "descriptorName": "Research",
+     "meshQualifierList": {
+      "meshQualifier": [
+       {
+        "majorTopic_YN": "N",
+        "abbreviation": "SN",
+        "qualifierName": "statistics & numerical data"
+       }
+      ]
+     }
+    },
+    {
+     "majorTopic_YN": "Y",
+     "descriptorName": "Artificial Intelligence",
+     "meshQualifierList": {
+      "meshQualifier": [
+       {
+        "majorTopic_YN": "N",
+        "abbreviation": "TD",
+        "qualifierName": "trends"
+       }
+      ]
+     }
+    },
+    {
+     "majorTopic_YN": "Y",
+     "descriptorName": "Research Personnel",
+     "meshQualifierList": {
+      "meshQualifier": [
+       {
+        "majorTopic_YN": "N",
+        "abbreviation": "PX",
+        "qualifierName": "psychology"
+       },
+       {
+        "majorTopic_YN": "N",
+        "abbreviation": "SN",
+        "qualifierName": "statistics & numerical data"
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "subsetList": {
+   "subset": [
+    {
+     "code": "IM",
+     "name": "Index Medicus"
+    }
+   ]
+  },
+  "fullTextUrlList": {
+   "fullTextUrl": [
+    {
+     "availability": "Subscription required",
+     "availabilityCode": "S",
+     "documentStyle": "doi",
+     "site": "DOI",
+     "url": "https://doi.org/10.1038/s41586-025-09922-y"
+    }
+   ]
+  },
+  "isOpenAccess": "N",
+  "inEPMC": "N",
+  "inPMC": "N",
+  "citedByCount": 36,
+  "hasReferences": "Y",
+  "hasTextMinedTerms": "N",
+  "hasDbCrossReferences": "N",
+  "hasPDF": "N",
+  "hasBook": "N",
+  "hasSuppl": "N",
+  "hasLabsLinks": "Y",
+  "hasData": "N",
+  "authMan": "N",
+  "epmcAuthMan": "N",
+  "nihAuthMan": "N",
+  "hasTMAccessionNumbers": "N",
+  "dateOfCompletion": "2026-01-28",
+  "dateOfCreation": "2026-01-14",
+  "dateOfRevision": "2026-11-05",
+  "electronicPublicationDate": "2026-01-14",
+  "firstPublicationDate": "2026-01-14",
+  "firstIndexDate": "2026-01-15",
+  "hasEvaluations": "N"
+ },
+ "10.1038/s41586-026-10265-5": {
+  "id": "41882133",
+  "source": "MED",
+  "pmid": "41882133",
+  "pmcid": "PMC13017497",
+  "fullTextIdList": {
+   "fullTextId": [
+    "PMC13017497"
+   ]
+  },
+  "doi": "10.1038/s41586-026-10265-5",
+  "title": "Towards end-to-end automation of AI research.",
+  "authorString": "Lu C, Lu C, Lange RT, Yamada Y, Hu S, Foerster J, Ha D, Clune J.",
+  "authorList": {
+   "author": [
+    {
+     "fullName": "Lu C",
+     "lastName": "Lu",
+     "firstName": "Chris",
+     "initials": "C",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Sakana AI, Tokyo, Japan."
+       },
+       {
+        "affiliation": "FLAIR, University of Oxford, Oxford, UK."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Lu C",
+     "lastName": "Lu",
+     "firstName": "Cong",
+     "initials": "C",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0001-5564-838X"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Sakana AI, Tokyo, Japan."
+       },
+       {
+        "affiliation": "University of British Columbia, Vancouver, British Columbia, Canada."
+       },
+       {
+        "affiliation": "Vector Institute, Toronto, Ontario, Canada."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Lange RT",
+     "lastName": "Lange",
+     "firstName": "Robert Tjarko",
+     "initials": "RT",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Sakana AI, Tokyo, Japan."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Yamada Y",
+     "lastName": "Yamada",
+     "firstName": "Yutaro",
+     "initials": "Y",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Sakana AI, Tokyo, Japan. yutaro.yamada.y@gmail.com."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Hu S",
+     "lastName": "Hu",
+     "firstName": "Shengran",
+     "initials": "S",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Sakana AI, Tokyo, Japan."
+       },
+       {
+        "affiliation": "University of British Columbia, Vancouver, British Columbia, Canada."
+       },
+       {
+        "affiliation": "Vector Institute, Toronto, Ontario, Canada."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Foerster J",
+     "lastName": "Foerster",
+     "firstName": "Jakob",
+     "initials": "J",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0001-9688-2498"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "FLAIR, University of Oxford, Oxford, UK."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Ha D",
+     "lastName": "Ha",
+     "firstName": "David",
+     "initials": "D",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0001-8765-8574"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Sakana AI, Tokyo, Japan. hadavid@sakana.ai."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Clune J",
+     "lastName": "Clune",
+     "firstName": "Jeff",
+     "initials": "J",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0003-4890-5274"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "University of British Columbia, Vancouver, British Columbia, Canada. jclune@gmail.com."
+       },
+       {
+        "affiliation": "Vector Institute, Toronto, Ontario, Canada. jclune@gmail.com."
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "authorIdList": {
+   "authorId": [
+    {
+     "type": "ORCID",
+     "value": "0000-0001-5564-838X"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0001-8765-8574"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0001-9688-2498"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0003-4890-5274"
+    }
+   ]
+  },
+  "dataLinksTagsList": {
+   "dataLinkstag": [
+    "altmetrics",
+    "supporting_data"
+   ]
+  },
+  "journalInfo": {
+   "issue": "8107",
+   "volume": "651",
+   "journalIssueId": 4157050,
+   "dateOfPublication": "2026 Mar",
+   "monthOfPublication": 3,
+   "yearOfPublication": 2026,
+   "journal": {
+    "medlineAbbreviation": "Nature",
+    "title": "Nature",
+    "essn": "1476-4687",
+    "issn": "0028-0836",
+    "nlmid": "0410462",
+    "isoabbreviation": "Nature"
+   },
+   "printPublicationDate": "2026-03-01"
+  },
+  "pubYear": "2026",
+  "pageInfo": "914-919",
+  "abstractText": "The automation of science is a long-standing ambition in artificial intelligence (AI) research<sup>1,2</sup>. Although the community has made substantial progress in automating individual components of the scientific process, a system that autonomously navigates the entire research life cycle-from conception to publication-has remained out of reach. Here we present a pipeline for automating the entire scientific process end to end. We present The AI Scientist, which creates research ideas, writes code, runs experiments, plots and analyses data, writes the entire scientific manuscript, and performs its own peer review. Its ideas, execution and presentation are of sufficient quality that the manuscript generated by this AI system passed the first round of peer review for a workshop of a top-tier machine learning conference. The workshop had an acceptance rate of 70%. Our system leverages modern foundation models<sup>3-5</sup> within a complex agentic system. We evaluate The AI Scientist in two settings: a focused mode using human-provided code templates as an initial scaffold for conducting research on a specific topic and a template-free, open-ended mode that leverages agentic search for wider scientific exploration<sup>6,7</sup>. Both settings produce diverse ideas and automatically test, report on and evaluate them. This achievement demonstrates the growing capacity of AI for making scientific contributions and signifies a potential paradigm shift in how research is conducted. As with any impactful new technology, there could be important risks, including taxing overwhelmed review systems and adding noise to the scientific literature. However, if developed responsibly, such autonomous systems could greatly accelerate scientific discovery.",
+  "affiliation": "Sakana AI, Tokyo, Japan.",
+  "publicationStatus": "ppublish",
+  "language": "eng",
+  "pubModel": "Print-Electronic",
+  "pubTypeList": {
+   "pubType": [
+    "research-article",
+    "Journal Article"
+   ]
+  },
+  "meshHeadingList": {
+   "meshHeading": [
+    {
+     "majorTopic_YN": "N",
+     "descriptorName": "Humans"
+    },
+    {
+     "majorTopic_YN": "N",
+     "descriptorName": "Peer Review, Research"
+    },
+    {
+     "majorTopic_YN": "Y",
+     "descriptorName": "Research"
+    },
+    {
+     "majorTopic_YN": "Y",
+     "descriptorName": "Automation",
+     "meshQualifierList": {
+      "meshQualifier": [
+       {
+        "majorTopic_YN": "N",
+        "abbreviation": "MT",
+        "qualifierName": "methods"
+       }
+      ]
+     }
+    },
+    {
+     "majorTopic_YN": "Y",
+     "descriptorName": "Artificial Intelligence"
+    },
+    {
+     "majorTopic_YN": "N",
+     "descriptorName": "Research Personnel"
+    },
+    {
+     "majorTopic_YN": "N",
+     "descriptorName": "Machine Learning"
+    }
+   ]
+  },
+  "subsetList": {
+   "subset": [
+    {
+     "code": "IM",
+     "name": "Index Medicus"
+    }
+   ]
+  },
+  "fullTextUrlList": {
+   "fullTextUrl": [
+    {
+     "availability": "Subscription required",
+     "availabilityCode": "S",
+     "documentStyle": "doi",
+     "site": "DOI",
+     "url": "https://doi.org/10.1038/s41586-026-10265-5"
+    },
+    {
+     "availability": "Open access",
+     "availabilityCode": "OA",
+     "documentStyle": "html",
+     "site": "Europe_PMC",
+     "url": "https://europepmc.org/articles/PMC13017497"
+    },
+    {
+     "availability": "Open access",
+     "availabilityCode": "OA",
+     "documentStyle": "pdf",
+     "site": "Europe_PMC",
+     "url": "https://europepmc.org/articles/PMC13017497?pdf=render"
+    }
+   ]
+  },
+  "isOpenAccess": "Y",
+  "inEPMC": "Y",
+  "inPMC": "Y",
+  "citedByCount": 35,
+  "hasReferences": "Y",
+  "hasTextMinedTerms": "Y",
+  "hasDbCrossReferences": "N",
+  "hasPDF": "Y",
+  "hasBook": "N",
+  "hasSuppl": "Y",
+  "hasLabsLinks": "Y",
+  "hasData": "Y",
+  "license": "cc by",
+  "authMan": "N",
+  "epmcAuthMan": "N",
+  "nihAuthMan": "N",
+  "hasTMAccessionNumbers": "Y",
+  "tmAccessionTypeList": {
+   "accessionType": [
+    "doi"
+   ]
+  },
+  "dateOfCompletion": "2026-03-26",
+  "dateOfCreation": "2026-03-26",
+  "dateOfRevision": "2026-08-13",
+  "electronicPublicationDate": "2026-03-25",
+  "firstPublicationDate": "2026-03-25",
+  "firstIndexDate": "2026-03-27",
+  "fullTextReceivedDate": "2026-03-28",
+  "hasEvaluations": "N"
+ },
+ "10.1038/s41562-025-02273-8": {
+  "id": "40760036",
+  "source": "MED",
+  "pmid": "40760036",
+  "doi": "10.1038/s41562-025-02273-8",
+  "title": "Quantifying large language model usage in scientific papers.",
+  "authorString": "Liang W, Zhang Y, Wu Z, Lepp H, Ji W, Zhao X, Cao H, Liu S, He S, Huang Z, Yang D, Potts C, Manning CD, Zou J.",
+  "authorList": {
+   "author": [
+    {
+     "fullName": "Liang W",
+     "lastName": "Liang",
+     "firstName": "Weixin",
+     "initials": "W",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0001-9924-693X"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Department of Computer Science, Stanford University, Stanford, CA, USA. wxliang@stanford.edu."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Zhang Y",
+     "lastName": "Zhang",
+     "firstName": "Yaohui",
+     "initials": "Y",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0009-0008-4507-5299"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Department of Electrical Engineering, Stanford University, Stanford, CA, USA."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Wu Z",
+     "lastName": "Wu",
+     "firstName": "Zhengxuan",
+     "initials": "Z",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Department of Computer Science, Stanford University, Stanford, CA, USA."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Lepp H",
+     "lastName": "Lepp",
+     "firstName": "Haley",
+     "initials": "H",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0009-0003-9789-7415"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Graduate School of Education, Stanford University, Stanford, CA, USA."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Ji W",
+     "lastName": "Ji",
+     "firstName": "Wenlong",
+     "initials": "W",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Department of Statistics, Stanford University, Stanford, CA, USA."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Zhao X",
+     "lastName": "Zhao",
+     "firstName": "Xuandong",
+     "initials": "X",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Department of Computer Science, University of California, Santa Barbara, Santa Barbara, CA, USA."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Cao H",
+     "lastName": "Cao",
+     "firstName": "Hancheng",
+     "initials": "H",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0001-7231-1076"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Department of Computer Science, Stanford University, Stanford, CA, USA."
+       },
+       {
+        "affiliation": "Goizueta Business School, Emory University, Atlanta, GA, USA."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Liu S",
+     "lastName": "Liu",
+     "firstName": "Sheng",
+     "initials": "S",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Department of Biomedical Data Science, Stanford University, Stanford, CA, USA."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "He S",
+     "lastName": "He",
+     "firstName": "Siyu",
+     "initials": "S",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0001-7187-3034"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Department of Biomedical Data Science, Stanford University, Stanford, CA, USA."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Huang Z",
+     "lastName": "Huang",
+     "firstName": "Zhi",
+     "initials": "Z",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Department of Biomedical Data Science, Stanford University, Stanford, CA, USA."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Yang D",
+     "lastName": "Yang",
+     "firstName": "Diyi",
+     "initials": "D",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Department of Computer Science, Stanford University, Stanford, CA, USA."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Potts C",
+     "lastName": "Potts",
+     "firstName": "Christopher",
+     "initials": "C",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Department of Computer Science, Stanford University, Stanford, CA, USA."
+       },
+       {
+        "affiliation": "Department of Linguistics, Stanford University, Stanford, CA, USA."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Manning CD",
+     "lastName": "Manning",
+     "firstName": "Christopher D",
+     "initials": "CD",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0001-6155-649X"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Department of Computer Science, Stanford University, Stanford, CA, USA."
+       },
+       {
+        "affiliation": "Department of Linguistics, Stanford University, Stanford, CA, USA."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Zou J",
+     "lastName": "Zou",
+     "firstName": "James",
+     "initials": "J",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0001-8880-4764"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Department of Computer Science, Stanford University, Stanford, CA, USA. jamesz@stanford.edu."
+       },
+       {
+        "affiliation": "Department of Electrical Engineering, Stanford University, Stanford, CA, USA. jamesz@stanford.edu."
+       },
+       {
+        "affiliation": "Department of Biomedical Data Science, Stanford University, Stanford, CA, USA. jamesz@stanford.edu."
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "authorIdList": {
+   "authorId": [
+    {
+     "type": "ORCID",
+     "value": "0000-0001-6155-649X"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0001-7187-3034"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0001-7231-1076"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0001-8880-4764"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0001-9924-693X"
+    },
+    {
+     "type": "ORCID",
+     "value": "0009-0003-9789-7415"
+    },
+    {
+     "type": "ORCID",
+     "value": "0009-0008-4507-5299"
+    }
+   ]
+  },
+  "dataLinksTagsList": {
+   "dataLinkstag": [
+    "altmetrics"
+   ]
+  },
+  "journalInfo": {
+   "issue": "12",
+   "volume": "9",
+   "journalIssueId": 4077722,
+   "dateOfPublication": "2025 Dec",
+   "monthOfPublication": 12,
+   "yearOfPublication": 2025,
+   "journal": {
+    "medlineAbbreviation": "Nat Hum Behav",
+    "title": "Nature human behaviour",
+    "essn": "2397-3374",
+    "issn": "2397-3374",
+    "nlmid": "101697750",
+    "isoabbreviation": "Nat Hum Behav"
+   },
+   "printPublicationDate": "2025-12-01"
+  },
+  "pubYear": "2025",
+  "pageInfo": "2599-2609",
+  "abstractText": "Scientific publishing is the primary means of disseminating research findings. There has been speculation about how extensively large language models (LLMs) are being used in academic writing. Here we conduct a systematic analysis across 1,121,912 preprints and published papers from January 2020 to September 2024 on arXiv, bioRxiv and Nature portfolio journals, using a population-level framework based on word frequency shifts to estimate the prevalence of LLM-modified content over time. Our findings suggest a steady increase in LLM usage, with the largest and fastest growth estimated for computer science papers (up to 22%). By comparison, mathematics papers and the Nature portfolio showed lower evidence of LLM modification (up to 9%). LLM modification estimates were higher among papers from first authors who post preprints more frequently, papers in more crowded research areas and papers of shorter lengths. Our findings suggest that LLMs are being broadly used in scientific writing.",
+  "affiliation": "Department of Computer Science, Stanford University, Stanford, CA, USA. wxliang@stanford.edu.",
+  "publicationStatus": "ppublish",
+  "language": "eng",
+  "pubModel": "Print-Electronic",
+  "pubTypeList": {
+   "pubType": [
+    "Journal Article"
+   ]
+  },
+  "meshHeadingList": {
+   "meshHeading": [
+    {
+     "majorTopic_YN": "N",
+     "descriptorName": "Humans"
+    },
+    {
+     "majorTopic_YN": "Y",
+     "descriptorName": "Language"
+    },
+    {
+     "majorTopic_YN": "Y",
+     "descriptorName": "Writing"
+    },
+    {
+     "majorTopic_YN": "N",
+     "descriptorName": "Bibliometrics"
+    },
+    {
+     "majorTopic_YN": "Y",
+     "descriptorName": "Publishing",
+     "meshQualifierList": {
+      "meshQualifier": [
+       {
+        "majorTopic_YN": "N",
+        "abbreviation": "SN",
+        "qualifierName": "statistics & numerical data"
+       }
+      ]
+     }
+    },
+    {
+     "majorTopic_YN": "N",
+     "descriptorName": "Large Language Models"
+    }
+   ]
+  },
+  "subsetList": {
+   "subset": [
+    {
+     "code": "IM",
+     "name": "Index Medicus"
+    }
+   ]
+  },
+  "fullTextUrlList": {
+   "fullTextUrl": [
+    {
+     "availability": "Subscription required",
+     "availabilityCode": "S",
+     "documentStyle": "doi",
+     "site": "DOI",
+     "url": "https://doi.org/10.1038/s41562-025-02273-8"
+    }
+   ]
+  },
+  "isOpenAccess": "N",
+  "inEPMC": "N",
+  "inPMC": "N",
+  "citedByCount": 35,
+  "hasReferences": "Y",
+  "hasTextMinedTerms": "N",
+  "hasDbCrossReferences": "N",
+  "hasPDF": "N",
+  "hasBook": "N",
+  "hasSuppl": "N",
+  "hasLabsLinks": "Y",
+  "hasData": "N",
+  "authMan": "N",
+  "epmcAuthMan": "N",
+  "nihAuthMan": "N",
+  "hasTMAccessionNumbers": "N",
+  "dateOfCompletion": "2025-12-23",
+  "dateOfCreation": "2025-08-04",
+  "dateOfRevision": "2025-12-23",
+  "electronicPublicationDate": "2025-08-04",
+  "firstPublicationDate": "2025-08-04",
+  "firstIndexDate": "2025-08-05",
+  "hasEvaluations": "N"
+ },
+ "10.1038/s41586-025-09833-y": {
+  "id": "41225005",
+  "source": "MED",
+  "pmid": "41225005",
+  "pmcid": "PMC12999475",
+  "fullTextIdList": {
+   "fullTextId": [
+    "PMC12999475"
+   ]
+  },
+  "doi": "10.1038/s41586-025-09833-y",
+  "title": "Olympiad-level formal mathematical reasoning with reinforcement learning.",
+  "authorString": "Hubert T, Mehta R, Sartran L, Horváth MZ, Žužić G, Wieser E, Huang A, Schrittwieser J, Schroecker Y, Masoom H, Bertolli O, Zahavy T, Mandhane A, Yung J, Beloshapka I, Ibarz B, Veeriah V, Yu L, Nash O, Lezeau P, Mercuri S, Sönne C, Mehta B, Davies A, Zheng D, Pedregosa F, Li Y, von Glehn I, Rowland M, Albanie S, Velingker A, Schmitt S, Lockhart E, Hughes E, Michalewski H, Sonnerat N, Hassabis D, Kohli P, Silver D.",
+  "authorList": {
+   "author": [
+    {
+     "fullName": "Hubert T",
+     "lastName": "Hubert",
+     "firstName": "Thomas",
+     "initials": "T",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0003-2209-3933"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google DeepMind, London, UK. tkhubert@google.com."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Mehta R",
+     "lastName": "Mehta",
+     "firstName": "Rishi",
+     "initials": "R",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google DeepMind, London, UK."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Sartran L",
+     "lastName": "Sartran",
+     "firstName": "Laurent",
+     "initials": "L",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0002-5538-8327"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google DeepMind, London, UK."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Horváth MZ",
+     "lastName": "Horváth",
+     "firstName": "Miklós Z",
+     "initials": "MZ",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0001-6928-7423"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google DeepMind, London, UK."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Žužić G",
+     "lastName": "Žužić",
+     "firstName": "Goran",
+     "initials": "G",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0002-9322-6329"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google DeepMind, London, UK."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Wieser E",
+     "lastName": "Wieser",
+     "firstName": "Eric",
+     "initials": "E",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0003-0412-4978"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google DeepMind, London, UK. efw@google.com."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Huang A",
+     "lastName": "Huang",
+     "firstName": "Aja",
+     "initials": "A",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0002-2476-9194"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google DeepMind, London, UK."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Schrittwieser J",
+     "lastName": "Schrittwieser",
+     "firstName": "Julian",
+     "initials": "J",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google DeepMind, London, UK."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Schroecker Y",
+     "lastName": "Schroecker",
+     "firstName": "Yannick",
+     "initials": "Y",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google DeepMind, London, UK."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Masoom H",
+     "lastName": "Masoom",
+     "firstName": "Hussain",
+     "initials": "H",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0009-0000-0861-5665"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google DeepMind, London, UK."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Bertolli O",
+     "lastName": "Bertolli",
+     "firstName": "Ottavia",
+     "initials": "O",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0001-8578-3216"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google DeepMind, London, UK."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Zahavy T",
+     "lastName": "Zahavy",
+     "firstName": "Tom",
+     "initials": "T",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0009-0009-2309-922X"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google DeepMind, London, UK."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Mandhane A",
+     "lastName": "Mandhane",
+     "firstName": "Amol",
+     "initials": "A",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0002-3412-2634"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google DeepMind, London, UK."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Yung J",
+     "lastName": "Yung",
+     "firstName": "Jessica",
+     "initials": "J",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google DeepMind, London, UK."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Beloshapka I",
+     "lastName": "Beloshapka",
+     "firstName": "Iuliya",
+     "initials": "I",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0003-1451-9877"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google DeepMind, London, UK."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Ibarz B",
+     "lastName": "Ibarz",
+     "firstName": "Borja",
+     "initials": "B",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0003-3476-9953"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google DeepMind, London, UK."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Veeriah V",
+     "lastName": "Veeriah",
+     "firstName": "Vivek",
+     "initials": "V",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0002-0728-4953"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google DeepMind, London, UK."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Yu L",
+     "lastName": "Yu",
+     "firstName": "Lei",
+     "initials": "L",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0009-0007-8303-3674"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google DeepMind, London, UK."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Nash O",
+     "lastName": "Nash",
+     "firstName": "Oliver",
+     "initials": "O",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0001-7208-6307"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google DeepMind, London, UK."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Lezeau P",
+     "lastName": "Lezeau",
+     "firstName": "Paul",
+     "initials": "P",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0009-0006-6142-9953"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google DeepMind, London, UK."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Mercuri S",
+     "lastName": "Mercuri",
+     "firstName": "Salvatore",
+     "initials": "S",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0002-8997-8632"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google DeepMind, London, UK."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Sönne C",
+     "lastName": "Sönne",
+     "firstName": "Calle",
+     "initials": "C",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0009-0008-1871-426X"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google DeepMind, London, UK."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Mehta B",
+     "lastName": "Mehta",
+     "firstName": "Bhavik",
+     "initials": "B",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0001-7892-7891"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google DeepMind, London, UK."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Davies A",
+     "lastName": "Davies",
+     "firstName": "Alex",
+     "initials": "A",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0003-4917-5234"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google DeepMind, London, UK."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Zheng D",
+     "lastName": "Zheng",
+     "firstName": "Daniel",
+     "initials": "D",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0009-0005-4026-8997"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google DeepMind, London, UK."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Pedregosa F",
+     "lastName": "Pedregosa",
+     "firstName": "Fabian",
+     "initials": "F",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0003-4025-3953"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google DeepMind, London, UK."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Li Y",
+     "lastName": "Li",
+     "firstName": "Yin",
+     "initials": "Y",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0009-0000-3234-2505"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google DeepMind, London, UK."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "von Glehn I",
+     "lastName": "von Glehn",
+     "firstName": "Ingrid",
+     "initials": "I",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0009-0008-3102-196X"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google DeepMind, London, UK."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Rowland M",
+     "lastName": "Rowland",
+     "firstName": "Mark",
+     "initials": "M",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0002-8336-6352"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google DeepMind, London, UK."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Albanie S",
+     "lastName": "Albanie",
+     "firstName": "Samuel",
+     "initials": "S",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0003-1732-9198"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google DeepMind, London, UK."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Velingker A",
+     "lastName": "Velingker",
+     "firstName": "Ameya",
+     "initials": "A",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0001-9641-1020"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google DeepMind, London, UK."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Schmitt S",
+     "lastName": "Schmitt",
+     "firstName": "Simon",
+     "initials": "S",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google DeepMind, London, UK."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Lockhart E",
+     "lastName": "Lockhart",
+     "firstName": "Edward",
+     "initials": "E",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0001-8753-0765"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google DeepMind, London, UK."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Hughes E",
+     "lastName": "Hughes",
+     "firstName": "Edward",
+     "initials": "E",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0002-2434-2334"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google DeepMind, London, UK."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Michalewski H",
+     "lastName": "Michalewski",
+     "firstName": "Henryk",
+     "initials": "H",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0001-8541-8112"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google DeepMind, London, UK."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Sonnerat N",
+     "lastName": "Sonnerat",
+     "firstName": "Nicolas",
+     "initials": "N",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google DeepMind, London, UK."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Hassabis D",
+     "lastName": "Hassabis",
+     "firstName": "Demis",
+     "initials": "D",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0003-2812-9917"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google DeepMind, London, UK."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Kohli P",
+     "lastName": "Kohli",
+     "firstName": "Pushmeet",
+     "initials": "P",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0002-7466-7997"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google DeepMind, London, UK. pushmeet@google.com."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Silver D",
+     "lastName": "Silver",
+     "firstName": "David",
+     "initials": "D",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0002-5197-2892"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google DeepMind, London, UK."
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "authorIdList": {
+   "authorId": [
+    {
+     "type": "ORCID",
+     "value": "0000-0001-6928-7423"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0001-7208-6307"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0001-7892-7891"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0001-8541-8112"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0001-8578-3216"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0001-8753-0765"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0001-9641-1020"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0001-9846-0176"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0002-0728-4953"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0002-2434-2334"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0002-2476-9194"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0002-3412-2634"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0002-5197-2892"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0002-5538-8327"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0002-7466-7997"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0002-8336-6352"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0002-8997-8632"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0002-9322-6329"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0003-0412-4978"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0003-1451-9877"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0003-1732-9198"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0003-2209-3933"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0003-2812-9917"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0003-3476-9953"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0003-4025-3953"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0003-4917-5234"
+    },
+    {
+     "type": "ORCID",
+     "value": "0009-0000-0861-5665"
+    },
+    {
+     "type": "ORCID",
+     "value": "0009-0000-3234-2505"
+    },
+    {
+     "type": "ORCID",
+     "value": "0009-0005-4026-8997"
+    },
+    {
+     "type": "ORCID",
+     "value": "0009-0006-6142-9953"
+    },
+    {
+     "type": "ORCID",
+     "value": "0009-0007-8303-3674"
+    },
+    {
+     "type": "ORCID",
+     "value": "0009-0008-1871-426X"
+    },
+    {
+     "type": "ORCID",
+     "value": "0009-0008-3102-196X"
+    },
+    {
+     "type": "ORCID",
+     "value": "0009-0009-2309-922X"
+    }
+   ]
+  },
+  "dataLinksTagsList": {
+   "dataLinkstag": [
+    "altmetrics"
+   ]
+  },
+  "journalInfo": {
+   "issue": "8106",
+   "volume": "651",
+   "journalIssueId": 4148951,
+   "dateOfPublication": "2026 Mar",
+   "monthOfPublication": 3,
+   "yearOfPublication": 2026,
+   "journal": {
+    "medlineAbbreviation": "Nature",
+    "title": "Nature",
+    "essn": "1476-4687",
+    "issn": "0028-0836",
+    "nlmid": "0410462",
+    "isoabbreviation": "Nature"
+   },
+   "printPublicationDate": "2026-03-01"
+  },
+  "pubYear": "2026",
+  "pageInfo": "607-613",
+  "abstractText": "A long-standing goal of artificial intelligence (AI) is to build systems capable of complex reasoning in vast domains, a task epitomized by mathematics with its boundless concepts and demand for rigorous proof. Recent AI systems, often reliant on human data, typically lack the formal verification necessary to guarantee correctness. By contrast, formal languages such as Lean<sup>1</sup> offer an interactive environment that grounds reasoning, and reinforcement learning (RL) provides a mechanism for learning in such environments. Here we present AlphaProof, an AlphaZero-inspired<sup>2</sup> agent that learns to find formal proofs through RL by training on millions of auto-formalized problems. For the most difficult problems, it uses test-time RL, a method of generating and learning from millions of related problem variants at inference time to enable deep, problem-specific adaptation. AlphaProof substantially improves state-of-the-art results on historical mathematics competition problems. At the 2024 International Mathematical Olympiad competition, our AI system, with AlphaProof as its core reasoning engine, solved three out of the five non-geometry problems, including the competition's most difficult problem. Combined with AlphaGeometry 2<sup>3</sup>, this performance, achieved with multi-day computation, resulted in reaching a score equivalent to that of a silver medallist, marking the first time an AI system achieved any medal-level performance, to our knowledge. Our work demonstrates that learning at scale from grounded experience produces agents with complex mathematical reasoning strategies, paving the way for a reliable AI tool in complex mathematical problem solving.",
+  "affiliation": "Google DeepMind, London, UK. tkhubert@google.com.",
+  "publicationStatus": "ppublish",
+  "language": "eng",
+  "pubModel": "Print-Electronic",
+  "pubTypeList": {
+   "pubType": [
+    "research-article",
+    "Journal Article"
+   ]
+  },
+  "meshHeadingList": {
+   "meshHeading": [
+    {
+     "majorTopic_YN": "N",
+     "descriptorName": "Humans"
+    },
+    {
+     "majorTopic_YN": "Y",
+     "descriptorName": "Problem Solving"
+    },
+    {
+     "majorTopic_YN": "Y",
+     "descriptorName": "Mathematics"
+    },
+    {
+     "majorTopic_YN": "Y",
+     "descriptorName": "Artificial Intelligence"
+    }
+   ]
+  },
+  "subsetList": {
+   "subset": [
+    {
+     "code": "IM",
+     "name": "Index Medicus"
+    }
+   ]
+  },
+  "fullTextUrlList": {
+   "fullTextUrl": [
+    {
+     "availability": "Subscription required",
+     "availabilityCode": "S",
+     "documentStyle": "doi",
+     "site": "DOI",
+     "url": "https://doi.org/10.1038/s41586-025-09833-y"
+    },
+    {
+     "availability": "Open access",
+     "availabilityCode": "OA",
+     "documentStyle": "html",
+     "site": "Europe_PMC",
+     "url": "https://europepmc.org/articles/PMC12999475"
+    },
+    {
+     "availability": "Open access",
+     "availabilityCode": "OA",
+     "documentStyle": "pdf",
+     "site": "Europe_PMC",
+     "url": "https://europepmc.org/articles/PMC12999475?pdf=render"
+    }
+   ]
+  },
+  "isOpenAccess": "Y",
+  "inEPMC": "Y",
+  "inPMC": "Y",
+  "citedByCount": 8,
+  "hasReferences": "Y",
+  "hasTextMinedTerms": "Y",
+  "hasDbCrossReferences": "N",
+  "hasPDF": "Y",
+  "hasBook": "N",
+  "hasSuppl": "Y",
+  "hasLabsLinks": "Y",
+  "hasData": "Y",
+  "license": "cc by",
+  "authMan": "N",
+  "epmcAuthMan": "N",
+  "nihAuthMan": "N",
+  "hasTMAccessionNumbers": "N",
+  "dateOfCompletion": "2026-03-19",
+  "dateOfCreation": "2025-11-12",
+  "dateOfRevision": "2026-09-20",
+  "electronicPublicationDate": "2025-11-12",
+  "firstPublicationDate": "2025-11-12",
+  "firstIndexDate": "2025-11-14",
+  "fullTextReceivedDate": "2026-03-20",
+  "hasEvaluations": "N"
+ },
+ "10.1038/s41557-025-01815-x": {
+  "id": "40394186",
+  "source": "MED",
+  "pmid": "40394186",
+  "pmcid": "PMC12226332",
+  "fullTextIdList": {
+   "fullTextId": [
+    "PMC12226332"
+   ]
+  },
+  "doi": "10.1038/s41557-025-01815-x",
+  "title": "A framework for evaluating the chemical knowledge and reasoning abilities of large language models against the expertise of chemists.",
+  "authorString": "Mirza A, Alampara N, Kunchapu S, Ríos-García M, Emoekabu B, Krishnan A, Gupta T, Schilling-Wilhelmi M, Okereke M, Aneesh A, Asgari M, Eberhardt J, Elahi AM, Elbeheiry HM, Gil MV, Glaubitz C, Greiner M, Holick CT, Hoffmann T, Ibrahim A, Klepsch LC, Köster Y, Kreth FA, Meyer J, Miret S, Peschel JM, Ringleb M, Roesner NC, Schreiber J, Schubert US, Stafast LM, Wonanke ADD, Pieler M, Schwaller P, Jablonka KM.",
+  "authorList": {
+   "author": [
+    {
+     "fullName": "Mirza A",
+     "lastName": "Mirza",
+     "firstName": "Adrian",
+     "initials": "A",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0003-4033-4235"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Laboratory of Organic and Macromolecular Chemistry, Friedrich Schiller University Jena, Jena, Germany."
+       },
+       {
+        "affiliation": "Helmholtz Institute for Polymers in Energy Applications Jena (HIPOLE Jena), Jena, Germany."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Alampara N",
+     "lastName": "Alampara",
+     "firstName": "Nawaf",
+     "initials": "N",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0009-0001-7697-7315"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Laboratory of Organic and Macromolecular Chemistry, Friedrich Schiller University Jena, Jena, Germany."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Kunchapu S",
+     "lastName": "Kunchapu",
+     "firstName": "Sreekanth",
+     "initials": "S",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0009-0003-5752-0154"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Laboratory of Organic and Macromolecular Chemistry, Friedrich Schiller University Jena, Jena, Germany."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Ríos-García M",
+     "lastName": "Ríos-García",
+     "firstName": "Martiño",
+     "initials": "M",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0003-1507-4048"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Laboratory of Organic and Macromolecular Chemistry, Friedrich Schiller University Jena, Jena, Germany."
+       },
+       {
+        "affiliation": "Institute of Carbon Science and Technology, CSIC, Oviedo, Spain."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Emoekabu B",
+     "lastName": "Emoekabu",
+     "firstName": "Benedict",
+     "initials": "B",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0009-0001-1860-8132"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Laboratory of Organic and Macromolecular Chemistry, Friedrich Schiller University Jena, Jena, Germany."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Krishnan A",
+     "lastName": "Krishnan",
+     "firstName": "Aswanth",
+     "initials": "A",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0009-0008-2703-5613"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "QpiVolta Technologies Pvt Ltd, Bengaluru, India."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Gupta T",
+     "lastName": "Gupta",
+     "firstName": "Tanya",
+     "initials": "T",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0009-0001-9523-3290"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Laboratory of Artificial Chemical Intelligence, Institut des Sciences et Ingénierie Chimiques, École Polytechnique Fédérale de Lausanne, Lausanne, Switzerland."
+       },
+       {
+        "affiliation": "National Centre of Competence in Research Catalysis, École Polytechnique Fédérale de Lausanne, Lausanne, Switzerland."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Schilling-Wilhelmi M",
+     "lastName": "Schilling-Wilhelmi",
+     "firstName": "Mara",
+     "initials": "M",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0009-0007-4392-5918"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Laboratory of Organic and Macromolecular Chemistry, Friedrich Schiller University Jena, Jena, Germany."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Okereke M",
+     "lastName": "Okereke",
+     "firstName": "Macjonathan",
+     "initials": "M",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0009-0007-1013-0502"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Laboratory of Organic and Macromolecular Chemistry, Friedrich Schiller University Jena, Jena, Germany."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Aneesh A",
+     "lastName": "Aneesh",
+     "firstName": "Anagha",
+     "initials": "A",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0009-0001-0275-2586"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Laboratory of Organic and Macromolecular Chemistry, Friedrich Schiller University Jena, Jena, Germany."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Asgari M",
+     "lastName": "Asgari",
+     "firstName": "Mehrdad",
+     "initials": "M",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0002-5427-1610"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Department of Chemical Engineering and Biotechnology, University of Cambridge, Cambridge, UK."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Eberhardt J",
+     "lastName": "Eberhardt",
+     "firstName": "Juliane",
+     "initials": "J",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0009-0000-3991-0704"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Macromolecular Chemistry, University of Bayreuth, Bayreuth, Germany."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Elahi AM",
+     "lastName": "Elahi",
+     "firstName": "Amir Mohammad",
+     "initials": "AM",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0009-0001-5907-101X"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Laboratory of Molecular Simulation, Institut des Sciences et Ingénierie Chimiques, École Polytechnique Fédérale de Lausanne, Sion, Switzerland."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Elbeheiry HM",
+     "lastName": "Elbeheiry",
+     "firstName": "Hani M",
+     "initials": "HM",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0002-5205-2852"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Institute for Inorganic and Analytical Chemistry, Friedrich Schiller University Jena, Jena, Germany."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Gil MV",
+     "lastName": "Gil",
+     "firstName": "María Victoria",
+     "initials": "MV",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0002-2258-3011"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Institute of Carbon Science and Technology, CSIC, Oviedo, Spain."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Glaubitz C",
+     "lastName": "Glaubitz",
+     "firstName": "Christina",
+     "initials": "C"
+    },
+    {
+     "fullName": "Greiner M",
+     "lastName": "Greiner",
+     "firstName": "Maximilian",
+     "initials": "M",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Laboratory of Organic and Macromolecular Chemistry, Friedrich Schiller University Jena, Jena, Germany."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Holick CT",
+     "lastName": "Holick",
+     "firstName": "Caroline T",
+     "initials": "CT",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0009-0000-1724-2725"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Laboratory of Organic and Macromolecular Chemistry, Friedrich Schiller University Jena, Jena, Germany."
+       },
+       {
+        "affiliation": "Jena Center for Soft Matter, Friedrich Schiller University Jena, Jena, Germany."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Hoffmann T",
+     "lastName": "Hoffmann",
+     "firstName": "Tim",
+     "initials": "T",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0009-0004-0230-6115"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Laboratory of Organic and Macromolecular Chemistry, Friedrich Schiller University Jena, Jena, Germany."
+       },
+       {
+        "affiliation": "Jena Center for Soft Matter, Friedrich Schiller University Jena, Jena, Germany."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Ibrahim A",
+     "lastName": "Ibrahim",
+     "firstName": "Abdelrahman",
+     "initials": "A",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0009-0003-1460-4710"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Laboratory of Organic and Macromolecular Chemistry, Friedrich Schiller University Jena, Jena, Germany."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Klepsch LC",
+     "lastName": "Klepsch",
+     "firstName": "Lea C",
+     "initials": "LC",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0009-0009-3849-1670"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Laboratory of Organic and Macromolecular Chemistry, Friedrich Schiller University Jena, Jena, Germany."
+       },
+       {
+        "affiliation": "Jena Center for Soft Matter, Friedrich Schiller University Jena, Jena, Germany."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Köster Y",
+     "lastName": "Köster",
+     "firstName": "Yannik",
+     "initials": "Y",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0002-9125-3067"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Laboratory of Organic and Macromolecular Chemistry, Friedrich Schiller University Jena, Jena, Germany."
+       },
+       {
+        "affiliation": "Jena Center for Soft Matter, Friedrich Schiller University Jena, Jena, Germany."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Kreth FA",
+     "lastName": "Kreth",
+     "firstName": "Fabian Alexander",
+     "initials": "FA",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0002-5968-8706"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Institute for Technical Chemistry and Environmental Chemistry, Friedrich Schiller University Jena, Jena, Germany."
+       },
+       {
+        "affiliation": "Center for Energy and Environmental Chemistry Jena, Friedrich Schiller University Jena, Jena, Germany."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Meyer J",
+     "lastName": "Meyer",
+     "firstName": "Jakob",
+     "initials": "J",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0009-0008-2204-5492"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Laboratory of Organic and Macromolecular Chemistry, Friedrich Schiller University Jena, Jena, Germany."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Miret S",
+     "lastName": "Miret",
+     "firstName": "Santiago",
+     "initials": "S",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0002-5121-3853"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Intel Labs, Hillsboro, OR, USA."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Peschel JM",
+     "lastName": "Peschel",
+     "firstName": "Jan Matthias",
+     "initials": "JM",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0009-0002-4787-2757"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Laboratory of Organic and Macromolecular Chemistry, Friedrich Schiller University Jena, Jena, Germany."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Ringleb M",
+     "lastName": "Ringleb",
+     "firstName": "Michael",
+     "initials": "M",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0002-7320-8529"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Laboratory of Organic and Macromolecular Chemistry, Friedrich Schiller University Jena, Jena, Germany."
+       },
+       {
+        "affiliation": "Jena Center for Soft Matter, Friedrich Schiller University Jena, Jena, Germany."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Roesner NC",
+     "lastName": "Roesner",
+     "firstName": "Nicole C",
+     "initials": "NC",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0002-5133-775X"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Laboratory of Organic and Macromolecular Chemistry, Friedrich Schiller University Jena, Jena, Germany."
+       },
+       {
+        "affiliation": "Jena Center for Soft Matter, Friedrich Schiller University Jena, Jena, Germany."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Schreiber J",
+     "lastName": "Schreiber",
+     "firstName": "Johanna",
+     "initials": "J",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0009-0000-0991-8967"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Laboratory of Organic and Macromolecular Chemistry, Friedrich Schiller University Jena, Jena, Germany."
+       },
+       {
+        "affiliation": "Jena Center for Soft Matter, Friedrich Schiller University Jena, Jena, Germany."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Schubert US",
+     "lastName": "Schubert",
+     "firstName": "Ulrich S",
+     "initials": "US",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0003-4978-4670"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Laboratory of Organic and Macromolecular Chemistry, Friedrich Schiller University Jena, Jena, Germany."
+       },
+       {
+        "affiliation": "Helmholtz Institute for Polymers in Energy Applications Jena (HIPOLE Jena), Jena, Germany."
+       },
+       {
+        "affiliation": "Jena Center for Soft Matter, Friedrich Schiller University Jena, Jena, Germany."
+       },
+       {
+        "affiliation": "Center for Energy and Environmental Chemistry Jena, Friedrich Schiller University Jena, Jena, Germany."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Stafast LM",
+     "lastName": "Stafast",
+     "firstName": "Leanne M",
+     "initials": "LM",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0009-0008-5604-261X"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Laboratory of Organic and Macromolecular Chemistry, Friedrich Schiller University Jena, Jena, Germany."
+       },
+       {
+        "affiliation": "Jena Center for Soft Matter, Friedrich Schiller University Jena, Jena, Germany."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Wonanke ADD",
+     "lastName": "Wonanke",
+     "firstName": "A D Dinga",
+     "initials": "ADD",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0002-9066-2715"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Theoretical Chemistry, Technische Universität Dresden, Dresden, Germany."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Pieler M",
+     "lastName": "Pieler",
+     "firstName": "Michael",
+     "initials": "M",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0001-9186-7045"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "OpenBioML.org, London, UK."
+       },
+       {
+        "affiliation": "Stability.AI, London, UK."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Schwaller P",
+     "lastName": "Schwaller",
+     "firstName": "Philippe",
+     "initials": "P",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0003-3046-6576"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Laboratory of Artificial Chemical Intelligence, Institut des Sciences et Ingénierie Chimiques, École Polytechnique Fédérale de Lausanne, Lausanne, Switzerland."
+       },
+       {
+        "affiliation": "National Centre of Competence in Research Catalysis, École Polytechnique Fédérale de Lausanne, Lausanne, Switzerland."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Jablonka KM",
+     "lastName": "Jablonka",
+     "firstName": "Kevin Maik",
+     "initials": "KM",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0003-4894-4660"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Laboratory of Organic and Macromolecular Chemistry, Friedrich Schiller University Jena, Jena, Germany. mail@kjablonka.com."
+       },
+       {
+        "affiliation": "Helmholtz Institute for Polymers in Energy Applications Jena (HIPOLE Jena), Jena, Germany. mail@kjablonka.com."
+       },
+       {
+        "affiliation": "Jena Center for Soft Matter, Friedrich Schiller University Jena, Jena, Germany. mail@kjablonka.com."
+       },
+       {
+        "affiliation": "Center for Energy and Environmental Chemistry Jena, Friedrich Schiller University Jena, Jena, Germany. mail@kjablonka.com."
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "authorIdList": {
+   "authorId": [
+    {
+     "type": "ORCID",
+     "value": "0000-0001-9186-7045"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0002-2258-3011"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0002-5121-3853"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0002-5133-775X"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0002-5205-2852"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0002-5427-1610"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0002-5968-8706"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0002-7320-8529"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0002-9066-2715"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0002-9125-3067"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0003-1507-4048"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0003-3046-6576"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0003-4033-4235"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0003-4894-4660"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0003-4978-4670"
+    },
+    {
+     "type": "ORCID",
+     "value": "0009-0000-0991-8967"
+    },
+    {
+     "type": "ORCID",
+     "value": "0009-0000-1724-2725"
+    },
+    {
+     "type": "ORCID",
+     "value": "0009-0000-3991-0704"
+    },
+    {
+     "type": "ORCID",
+     "value": "0009-0001-0275-2586"
+    },
+    {
+     "type": "ORCID",
+     "value": "0009-0001-1860-8132"
+    },
+    {
+     "type": "ORCID",
+     "value": "0009-0001-5907-101X"
+    },
+    {
+     "type": "ORCID",
+     "value": "0009-0001-7697-7315"
+    },
+    {
+     "type": "ORCID",
+     "value": "0009-0001-9523-3290"
+    },
+    {
+     "type": "ORCID",
+     "value": "0009-0002-4787-2757"
+    },
+    {
+     "type": "ORCID",
+     "value": "0009-0003-1460-4710"
+    },
+    {
+     "type": "ORCID",
+     "value": "0009-0003-5752-0154"
+    },
+    {
+     "type": "ORCID",
+     "value": "0009-0004-0230-6115"
+    },
+    {
+     "type": "ORCID",
+     "value": "0009-0007-1013-0502"
+    },
+    {
+     "type": "ORCID",
+     "value": "0009-0007-4392-5918"
+    },
+    {
+     "type": "ORCID",
+     "value": "0009-0008-2204-5492"
+    },
+    {
+     "type": "ORCID",
+     "value": "0009-0008-2703-5613"
+    },
+    {
+     "type": "ORCID",
+     "value": "0009-0008-5604-261X"
+    },
+    {
+     "type": "ORCID",
+     "value": "0009-0009-3849-1670"
+    }
+   ]
+  },
+  "dataLinksTagsList": {
+   "dataLinkstag": [
+    "altmetrics",
+    "supporting_data"
+   ]
+  },
+  "journalInfo": {
+   "issue": "7",
+   "volume": "17",
+   "journalIssueId": 3972641,
+   "dateOfPublication": "2025 Jul",
+   "monthOfPublication": 7,
+   "yearOfPublication": 2025,
+   "journal": {
+    "medlineAbbreviation": "Nat Chem",
+    "title": "Nature chemistry",
+    "essn": "1755-4349",
+    "issn": "1755-4330",
+    "nlmid": "101499734",
+    "isoabbreviation": "Nat Chem"
+   },
+   "printPublicationDate": "2025-07-01"
+  },
+  "pubYear": "2025",
+  "pageInfo": "1027-1034",
+  "abstractText": "Large language models (LLMs) have gained widespread interest owing to their ability to process human language and perform tasks on which they have not been explicitly trained. However, we possess only a limited systematic understanding of the chemical capabilities of LLMs, which would be required to improve models and mitigate potential harm. Here we introduce ChemBench, an automated framework for evaluating the chemical knowledge and reasoning abilities of state-of-the-art LLMs against the expertise of chemists. We curated more than 2,700 question-answer pairs, evaluated leading open- and closed-source LLMs and found that the best models, on average, outperformed the best human chemists in our study. However, the models struggle with some basic tasks and provide overconfident predictions. These findings reveal LLMs' impressive chemical capabilities while emphasizing the need for further research to improve their safety and usefulness. They also suggest adapting chemistry education and show the value of benchmarking frameworks for evaluating LLMs in specific domains.",
+  "affiliation": "Laboratory of Organic and Macromolecular Chemistry, Friedrich Schiller University Jena, Jena, Germany.",
+  "publicationStatus": "ppublish",
+  "language": "eng",
+  "pubModel": "Print-Electronic",
+  "pubTypeList": {
+   "pubType": [
+    "Research Support, Non-U.S. Gov't",
+    "research-article",
+    "Journal Article"
+   ]
+  },
+  "grantsList": {
+   "grant": [
+    {
+     "agency": "Deutsche Forschungsgemeinschaft (German Research Foundation)",
+     "grantId": "497115849",
+     "orderIn": 0
+    },
+    {
+     "agency": "Ministry of Economy and Competitiveness | Agencia Estatal de Investigación (Spanish Agencia Estatal de Investigación)",
+     "grantId": "CNS2022-135474",
+     "orderIn": 0
+    },
+    {
+     "agency": "Deutsche Forschungsgemeinschaft",
+     "grantId": "497115849",
+     "orderIn": 0
+    },
+    {
+     "agency": "Helmholtz Association",
+     "orderIn": 0
+    },
+    {
+     "agency": "Swiss National Science Foundation",
+     "grantId": "225147",
+     "orderIn": 0
+    },
+    {
+     "agency": "EC | Horizon 2020 Framework Programme (EU Framework Programme for Research and Innovation H2020)",
+     "grantId": "101106377",
+     "orderIn": 0
+    },
+    {
+     "agency": "Ministry of Economy and Competitiveness | Agencia Estatal de Investigación",
+     "grantId": "CNS2022-135474",
+     "orderIn": 0
+    },
+    {
+     "agency": "EC | Horizon 2020 Framework Programme",
+     "grantId": "101106377",
+     "orderIn": 0
+    },
+    {
+     "agency": "European Research Council",
+     "grantId": "101106377",
+     "orderIn": 0
+    },
+    {
+     "agency": "Carl-Zeiss-Stiftung",
+     "orderIn": 0
+    },
+    {
+     "agency": "Fulbright Association",
+     "orderIn": 0
+    }
+   ]
+  },
+  "meshHeadingList": {
+   "meshHeading": [
+    {
+     "majorTopic_YN": "N",
+     "descriptorName": "Humans"
+    },
+    {
+     "majorTopic_YN": "Y",
+     "descriptorName": "Language"
+    },
+    {
+     "majorTopic_YN": "Y",
+     "descriptorName": "Chemistry",
+     "meshQualifierList": {
+      "meshQualifier": [
+       {
+        "majorTopic_YN": "N",
+        "abbreviation": "ED",
+        "qualifierName": "education"
+       }
+      ]
+     }
+    },
+    {
+     "majorTopic_YN": "N",
+     "descriptorName": "Large Language Models"
+    }
+   ]
+  },
+  "subsetList": {
+   "subset": [
+    {
+     "code": "IM",
+     "name": "Index Medicus"
+    }
+   ]
+  },
+  "fullTextUrlList": {
+   "fullTextUrl": [
+    {
+     "availability": "Subscription required",
+     "availabilityCode": "S",
+     "documentStyle": "doi",
+     "site": "DOI",
+     "url": "https://doi.org/10.1038/s41557-025-01815-x"
+    },
+    {
+     "availability": "Open access",
+     "availabilityCode": "OA",
+     "documentStyle": "html",
+     "site": "Europe_PMC",
+     "url": "https://europepmc.org/articles/PMC12226332"
+    },
+    {
+     "availability": "Open access",
+     "availabilityCode": "OA",
+     "documentStyle": "pdf",
+     "site": "Europe_PMC",
+     "url": "https://europepmc.org/articles/PMC12226332?pdf=render"
+    }
+   ]
+  },
+  "isOpenAccess": "Y",
+  "inEPMC": "Y",
+  "inPMC": "Y",
+  "citedByCount": 47,
+  "hasReferences": "Y",
+  "hasTextMinedTerms": "Y",
+  "hasDbCrossReferences": "N",
+  "hasPDF": "Y",
+  "hasBook": "N",
+  "hasSuppl": "Y",
+  "hasLabsLinks": "Y",
+  "hasData": "Y",
+  "license": "cc by",
+  "authMan": "N",
+  "epmcAuthMan": "N",
+  "nihAuthMan": "N",
+  "hasTMAccessionNumbers": "N",
+  "dateOfCompletion": "2025-07-04",
+  "dateOfCreation": "2025-05-20",
+  "dateOfRevision": "2026-09-25",
+  "electronicPublicationDate": "2025-05-20",
+  "firstPublicationDate": "2025-05-20",
+  "firstIndexDate": "2025-05-21",
+  "fullTextReceivedDate": "2025-12-04",
+  "hasEvaluations": "N"
+ },
+ "10.1038/s41586-023-06924-6": {
+  "id": "38096900",
+  "source": "MED",
+  "pmid": "38096900",
+  "pmcid": "PMC10794145",
+  "fullTextIdList": {
+   "fullTextId": [
+    "PMC10794145"
+   ]
+  },
+  "doi": "10.1038/s41586-023-06924-6",
+  "title": "Mathematical discoveries from program search with large language models.",
+  "authorString": "Romera-Paredes B, Barekatain M, Novikov A, Balog M, Kumar MP, Dupont E, Ruiz FJR, Ellenberg JS, Wang P, Fawzi O, Kohli P, Fawzi A.",
+  "authorList": {
+   "author": [
+    {
+     "fullName": "Romera-Paredes B",
+     "lastName": "Romera-Paredes",
+     "firstName": "Bernardino",
+     "initials": "B",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0003-3604-3590"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google DeepMind, London, UK. brp@google.com."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Barekatain M",
+     "lastName": "Barekatain",
+     "firstName": "Mohammadamin",
+     "initials": "M",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0002-8470-8203"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google DeepMind, London, UK."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Novikov A",
+     "lastName": "Novikov",
+     "firstName": "Alexander",
+     "initials": "A",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google DeepMind, London, UK."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Balog M",
+     "lastName": "Balog",
+     "firstName": "Matej",
+     "initials": "M",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0002-5552-9855"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google DeepMind, London, UK."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Kumar MP",
+     "lastName": "Kumar",
+     "firstName": "M Pawan",
+     "initials": "MP",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google DeepMind, London, UK."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Dupont E",
+     "lastName": "Dupont",
+     "firstName": "Emilien",
+     "initials": "E",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google DeepMind, London, UK."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Ruiz FJR",
+     "lastName": "Ruiz",
+     "firstName": "Francisco J R",
+     "initials": "FJR",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0002-2200-901X"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google DeepMind, London, UK."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Ellenberg JS",
+     "lastName": "Ellenberg",
+     "firstName": "Jordan S",
+     "initials": "JS",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Department of Mathematics, University of Wisconsin-Madison, Madison, WI, USA."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Wang P",
+     "lastName": "Wang",
+     "firstName": "Pengming",
+     "initials": "P",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0009-0009-4976-4267"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google DeepMind, London, UK."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Fawzi O",
+     "lastName": "Fawzi",
+     "firstName": "Omar",
+     "initials": "O",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Laboratoire de l'Informatique du Parallélisme, University of Lyon (Inria, ENS Lyon, UCBL, LIP), Lyon, France."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Kohli P",
+     "lastName": "Kohli",
+     "firstName": "Pushmeet",
+     "initials": "P",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0002-7466-7997"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google DeepMind, London, UK. pushmeet@google.com."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Fawzi A",
+     "lastName": "Fawzi",
+     "firstName": "Alhussein",
+     "initials": "A",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0001-7341-1917"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google DeepMind, London, UK. afawzi@google.com."
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "authorIdList": {
+   "authorId": [
+    {
+     "type": "ORCID",
+     "value": "0000-0001-7341-1917"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0001-9846-0176"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0002-2200-901X"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0002-5552-9855"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0002-7466-7997"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0002-8470-8203"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0003-3604-3590"
+    },
+    {
+     "type": "ORCID",
+     "value": "0009-0009-4976-4267"
+    }
+   ]
+  },
+  "dataLinksTagsList": {
+   "dataLinkstag": [
+    "altmetrics",
+    "supporting_data"
+   ]
+  },
+  "journalInfo": {
+   "issue": "7995",
+   "volume": "625",
+   "journalIssueId": 3698203,
+   "dateOfPublication": "2024 Jan",
+   "monthOfPublication": 1,
+   "yearOfPublication": 2024,
+   "journal": {
+    "medlineAbbreviation": "Nature",
+    "title": "Nature",
+    "essn": "1476-4687",
+    "issn": "0028-0836",
+    "nlmid": "0410462",
+    "isoabbreviation": "Nature"
+   },
+   "printPublicationDate": "2024-01-01"
+  },
+  "pubYear": "2024",
+  "pageInfo": "468-475",
+  "abstractText": "Large language models (LLMs) have demonstrated tremendous capabilities in solving complex tasks, from quantitative reasoning to understanding natural language. However, LLMs sometimes suffer from confabulations (or hallucinations), which can result in them making plausible but incorrect statements<sup>1,2</sup>. This hinders the use of current large models in scientific discovery. Here we introduce FunSearch (short for searching in the function space), an evolutionary procedure based on pairing a pretrained LLM with a systematic evaluator. We demonstrate the effectiveness of this approach to surpass the best-known results in important problems, pushing the boundary of existing LLM-based approaches<sup>3</sup>. Applying FunSearch to a central problem in extremal combinatorics-the cap set problem-we discover new constructions of large cap sets going beyond the best-known ones, both in finite dimensional and asymptotic cases. This shows that it is possible to make discoveries for established open problems using LLMs. We showcase the generality of FunSearch by applying it to an algorithmic problem, online bin packing, finding new heuristics that improve on widely used baselines. In contrast to most computer search approaches, FunSearch searches for programs that describe how to solve a problem, rather than what the solution is. Beyond being an effective and scalable strategy, discovered programs tend to be more interpretable than raw solutions, enabling feedback loops between domain experts and FunSearch, and the deployment of such programs in real-world applications.",
+  "affiliation": "Google DeepMind, London, UK. brp@google.com.",
+  "publicationStatus": "ppublish",
+  "language": "eng",
+  "pubModel": "Print-Electronic",
+  "pubTypeList": {
+   "pubType": [
+    "research-article",
+    "Journal Article"
+   ]
+  },
+  "subsetList": {
+   "subset": [
+    {
+     "code": "IM",
+     "name": "Index Medicus"
+    }
+   ]
+  },
+  "fullTextUrlList": {
+   "fullTextUrl": [
+    {
+     "availability": "Subscription required",
+     "availabilityCode": "S",
+     "documentStyle": "doi",
+     "site": "DOI",
+     "url": "https://doi.org/10.1038/s41586-023-06924-6"
+    },
+    {
+     "availability": "Open access",
+     "availabilityCode": "OA",
+     "documentStyle": "html",
+     "site": "Europe_PMC",
+     "url": "https://europepmc.org/articles/PMC10794145"
+    },
+    {
+     "availability": "Open access",
+     "availabilityCode": "OA",
+     "documentStyle": "pdf",
+     "site": "Europe_PMC",
+     "url": "https://europepmc.org/articles/PMC10794145?pdf=render"
+    }
+   ]
+  },
+  "isOpenAccess": "Y",
+  "inEPMC": "Y",
+  "inPMC": "Y",
+  "citedByCount": 91,
+  "hasReferences": "Y",
+  "hasTextMinedTerms": "Y",
+  "hasDbCrossReferences": "N",
+  "hasPDF": "Y",
+  "hasBook": "N",
+  "hasSuppl": "Y",
+  "hasLabsLinks": "Y",
+  "hasData": "Y",
+  "license": "cc by",
+  "authMan": "N",
+  "epmcAuthMan": "N",
+  "nihAuthMan": "N",
+  "hasTMAccessionNumbers": "N",
+  "dateOfCompletion": "2024-01-22",
+  "dateOfCreation": "2023-12-14",
+  "dateOfRevision": "2024-01-22",
+  "electronicPublicationDate": "2023-12-14",
+  "firstPublicationDate": "2023-12-14",
+  "firstIndexDate": "2023-12-22",
+  "fullTextReceivedDate": "2024-01-20",
+  "hasEvaluations": "N"
+ },
+ "10.1038/s41586-023-06747-5": {
+  "id": "38233616",
+  "source": "MED",
+  "pmid": "38233616",
+  "pmcid": "PMC10794143",
+  "fullTextIdList": {
+   "fullTextId": [
+    "PMC10794143"
+   ]
+  },
+  "doi": "10.1038/s41586-023-06747-5",
+  "title": "Solving olympiad geometry without human demonstrations.",
+  "authorString": "Trinh TH, Wu Y, Le QV, He H, Luong T.",
+  "authorList": {
+   "author": [
+    {
+     "fullName": "Trinh TH",
+     "lastName": "Trinh",
+     "firstName": "Trieu H",
+     "initials": "TH",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0003-3597-6073"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google Deepmind, Mountain View, CA, USA. thtrieu@google.com."
+       },
+       {
+        "affiliation": "Computer Science Department, New York University, New York, NY, USA. thtrieu@google.com."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Wu Y",
+     "lastName": "Wu",
+     "firstName": "Yuhuai",
+     "initials": "Y",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google Deepmind, Mountain View, CA, USA."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Le QV",
+     "lastName": "Le",
+     "firstName": "Quoc V",
+     "initials": "QV",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google Deepmind, Mountain View, CA, USA."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "He H",
+     "lastName": "He",
+     "firstName": "He",
+     "initials": "H",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Computer Science Department, New York University, New York, NY, USA."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Luong T",
+     "lastName": "Luong",
+     "firstName": "Thang",
+     "initials": "T",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google Deepmind, Mountain View, CA, USA. thangluong@google.com."
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "authorIdList": {
+   "authorId": [
+    {
+     "type": "ORCID",
+     "value": "0000-0003-3597-6073"
+    }
+   ]
+  },
+  "dataLinksTagsList": {
+   "dataLinkstag": [
+    "altmetrics",
+    "supporting_data"
+   ]
+  },
+  "journalInfo": {
+   "issue": "7995",
+   "volume": "625",
+   "journalIssueId": 3698203,
+   "dateOfPublication": "2024 Jan",
+   "monthOfPublication": 1,
+   "yearOfPublication": 2024,
+   "journal": {
+    "medlineAbbreviation": "Nature",
+    "title": "Nature",
+    "essn": "1476-4687",
+    "issn": "0028-0836",
+    "nlmid": "0410462",
+    "isoabbreviation": "Nature"
+   },
+   "printPublicationDate": "2024-01-01"
+  },
+  "pubYear": "2024",
+  "pageInfo": "476-482",
+  "abstractText": "Proving mathematical theorems at the olympiad level represents a notable milestone in human-level automated reasoning<sup>1-4</sup>, owing to their reputed difficulty among the world's best talents in pre-university mathematics. Current machine-learning approaches, however, are not applicable to most mathematical domains owing to the high cost of translating human proofs into machine-verifiable format. The problem is even worse for geometry because of its unique translation challenges<sup>1,5</sup>, resulting in severe scarcity of training data. We propose AlphaGeometry, a theorem prover for Euclidean plane geometry that sidesteps the need for human demonstrations by synthesizing millions of theorems and proofs across different levels of complexity. AlphaGeometry is a neuro-symbolic system that uses a neural language model, trained from scratch on our large-scale synthetic data, to guide a symbolic deduction engine through infinite branching points in challenging problems. On a test set of 30 latest olympiad-level problems, AlphaGeometry solves 25, outperforming the previous best method that only solves ten problems and approaching the performance of an average International Mathematical Olympiad (IMO) gold medallist. Notably, AlphaGeometry produces human-readable proofs, solves all geometry problems in the IMO 2000 and 2015 under human expert evaluation and discovers a generalized version of a translated IMO theorem in 2004.",
+  "affiliation": "Google Deepmind, Mountain View, CA, USA. thtrieu@google.com.",
+  "publicationStatus": "ppublish",
+  "language": "eng",
+  "pubModel": "Print-Electronic",
+  "pubTypeList": {
+   "pubType": [
+    "research-article",
+    "Journal Article"
+   ]
+  },
+  "meshHeadingList": {
+   "meshHeading": [
+    {
+     "majorTopic_YN": "N",
+     "descriptorName": "Humans"
+    },
+    {
+     "majorTopic_YN": "Y",
+     "descriptorName": "Problem Solving"
+    },
+    {
+     "majorTopic_YN": "Y",
+     "descriptorName": "Mathematics",
+     "meshQualifierList": {
+      "meshQualifier": [
+       {
+        "majorTopic_YN": "N",
+        "abbreviation": "MT",
+        "qualifierName": "methods"
+       },
+       {
+        "majorTopic_YN": "N",
+        "abbreviation": "ST",
+        "qualifierName": "standards"
+       }
+      ]
+     }
+    },
+    {
+     "majorTopic_YN": "Y",
+     "descriptorName": "Natural Language Processing"
+    }
+   ]
+  },
+  "subsetList": {
+   "subset": [
+    {
+     "code": "IM",
+     "name": "Index Medicus"
+    }
+   ]
+  },
+  "fullTextUrlList": {
+   "fullTextUrl": [
+    {
+     "availability": "Open access",
+     "availabilityCode": "OA",
+     "documentStyle": "pdf",
+     "site": "Unpaywall",
+     "url": "https://www.nature.com/articles/s41586-023-06747-5.pdf"
+    },
+    {
+     "availability": "Subscription required",
+     "availabilityCode": "S",
+     "documentStyle": "doi",
+     "site": "DOI",
+     "url": "https://doi.org/10.1038/s41586-023-06747-5"
+    },
+    {
+     "availability": "Open access",
+     "availabilityCode": "OA",
+     "documentStyle": "html",
+     "site": "Europe_PMC",
+     "url": "https://europepmc.org/articles/PMC10794143"
+    },
+    {
+     "availability": "Open access",
+     "availabilityCode": "OA",
+     "documentStyle": "pdf",
+     "site": "Europe_PMC",
+     "url": "https://europepmc.org/articles/PMC10794143?pdf=render"
+    }
+   ]
+  },
+  "commentCorrectionList": {
+   "commentCorrection": [
+    {
+     "source": "MED",
+     "id": "38396303",
+     "reference": "Nature. 2024 Mar;627(8004):E8. doi: 10.1038/s41586-024-07115-7.",
+     "type": "Erratum in",
+     "orderIn": 1
+    }
+   ]
+  },
+  "isOpenAccess": "Y",
+  "inEPMC": "Y",
+  "inPMC": "Y",
+  "citedByCount": 47,
+  "hasReferences": "Y",
+  "hasTextMinedTerms": "Y",
+  "hasDbCrossReferences": "N",
+  "hasPDF": "Y",
+  "hasBook": "N",
+  "hasSuppl": "Y",
+  "hasLabsLinks": "Y",
+  "hasData": "Y",
+  "license": "cc by",
+  "authMan": "N",
+  "epmcAuthMan": "N",
+  "nihAuthMan": "N",
+  "hasTMAccessionNumbers": "N",
+  "dateOfCompletion": "2024-01-22",
+  "dateOfCreation": "2024-01-17",
+  "dateOfRevision": "2026-04-13",
+  "electronicPublicationDate": "2024-01-17",
+  "firstPublicationDate": "2024-01-17",
+  "firstIndexDate": "2024-01-18",
+  "fullTextReceivedDate": "2024-01-20",
+  "hasEvaluations": "N"
+ },
+ "10.1038/s41586-023-06735-9": {
+  "id": "38030720",
+  "source": "MED",
+  "pmid": "38030720",
+  "pmcid": "PMC10700131",
+  "fullTextIdList": {
+   "fullTextId": [
+    "PMC10700131"
+   ]
+  },
+  "doi": "10.1038/s41586-023-06735-9",
+  "title": "Scaling deep learning for materials discovery.",
+  "authorString": "Merchant A, Batzner S, Schoenholz SS, Aykol M, Cheon G, Cubuk ED.",
+  "authorList": {
+   "author": [
+    {
+     "fullName": "Merchant A",
+     "lastName": "Merchant",
+     "firstName": "Amil",
+     "initials": "A",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0001-5262-6599"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google DeepMind, Mountain View, CA, USA. amilmerchant@google.com."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Batzner S",
+     "lastName": "Batzner",
+     "firstName": "Simon",
+     "initials": "S",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google DeepMind, Mountain View, CA, USA."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Schoenholz SS",
+     "lastName": "Schoenholz",
+     "firstName": "Samuel S",
+     "initials": "SS",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google DeepMind, Mountain View, CA, USA."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Aykol M",
+     "lastName": "Aykol",
+     "firstName": "Muratahan",
+     "initials": "M",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0001-6433-7217"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google DeepMind, Mountain View, CA, USA."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Cheon G",
+     "lastName": "Cheon",
+     "firstName": "Gowoon",
+     "initials": "G",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google Research, Mountain View, CA, USA."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Cubuk ED",
+     "lastName": "Cubuk",
+     "firstName": "Ekin Dogus",
+     "initials": "ED",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0003-0524-2837"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Google DeepMind, Mountain View, CA, USA. cubuk@google.com."
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "authorIdList": {
+   "authorId": [
+    {
+     "type": "ORCID",
+     "value": "0000-0001-5262-6599"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0001-6433-7217"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0003-0524-2837"
+    }
+   ]
+  },
+  "dataLinksTagsList": {
+   "dataLinkstag": [
+    "altmetrics",
+    "supporting_data"
+   ]
+  },
+  "journalInfo": {
+   "issue": "7990",
+   "volume": "624",
+   "journalIssueId": 3671640,
+   "dateOfPublication": "2023 Dec",
+   "monthOfPublication": 12,
+   "yearOfPublication": 2023,
+   "journal": {
+    "medlineAbbreviation": "Nature",
+    "title": "Nature",
+    "essn": "1476-4687",
+    "issn": "0028-0836",
+    "nlmid": "0410462",
+    "isoabbreviation": "Nature"
+   },
+   "printPublicationDate": "2023-12-01"
+  },
+  "pubYear": "2023",
+  "pageInfo": "80-85",
+  "abstractText": "Novel functional materials enable fundamental breakthroughs across technological applications from clean energy to information processing<sup>1-11</sup>. From microchips to batteries and photovoltaics, discovery of inorganic crystals has been bottlenecked by expensive trial-and-error approaches. Concurrently, deep-learning models for language, vision and biology have showcased emergent predictive capabilities with increasing data and computation<sup>12-14</sup>. Here we show that graph networks trained at scale can reach unprecedented levels of generalization, improving the efficiency of materials discovery by an order of magnitude. Building on 48,000 stable crystals identified in continuing studies<sup>15-17</sup>, improved efficiency enables the discovery of 2.2 million structures below the current convex hull, many of which escaped previous human chemical intuition. Our work represents an order-of-magnitude expansion in stable materials known to humanity. Stable discoveries that are on the final convex hull will be made available to screen for technological applications, as we demonstrate for layered materials and solid-electrolyte candidates. Of the stable structures, 736 have already been independently experimentally realized. The scale and diversity of hundreds of millions of first-principles calculations also unlock modelling capabilities for downstream applications, leading in particular to highly accurate and robust learned interatomic potentials that can be used in condensed-phase molecular-dynamics simulations and high-fidelity zero-shot prediction of ionic conductivity.",
+  "affiliation": "Google DeepMind, Mountain View, CA, USA. amilmerchant@google.com.",
+  "publicationStatus": "ppublish",
+  "language": "eng",
+  "pubModel": "Print-Electronic",
+  "pubTypeList": {
+   "pubType": [
+    "research-article",
+    "Journal Article"
+   ]
+  },
+  "subsetList": {
+   "subset": [
+    {
+     "code": "IM",
+     "name": "Index Medicus"
+    }
+   ]
+  },
+  "fullTextUrlList": {
+   "fullTextUrl": [
+    {
+     "availability": "Open access",
+     "availabilityCode": "OA",
+     "documentStyle": "doi",
+     "site": "Unpaywall",
+     "url": "https://doi.org/10.1038/s41586-023-06735-9"
+    },
+    {
+     "availability": "Subscription required",
+     "availabilityCode": "S",
+     "documentStyle": "doi",
+     "site": "DOI",
+     "url": "https://doi.org/10.1038/s41586-023-06735-9"
+    },
+    {
+     "availability": "Open access",
+     "availabilityCode": "OA",
+     "documentStyle": "html",
+     "site": "Europe_PMC",
+     "url": "https://europepmc.org/articles/PMC10700131"
+    },
+    {
+     "availability": "Open access",
+     "availabilityCode": "OA",
+     "documentStyle": "pdf",
+     "site": "Europe_PMC",
+     "url": "https://europepmc.org/articles/PMC10700131?pdf=render"
+    }
+   ]
+  },
+  "isOpenAccess": "Y",
+  "inEPMC": "Y",
+  "inPMC": "Y",
+  "citedByCount": 481,
+  "hasReferences": "Y",
+  "hasTextMinedTerms": "Y",
+  "hasDbCrossReferences": "N",
+  "hasPDF": "Y",
+  "hasBook": "N",
+  "hasSuppl": "Y",
+  "hasLabsLinks": "Y",
+  "hasData": "Y",
+  "license": "cc by",
+  "authMan": "N",
+  "epmcAuthMan": "N",
+  "nihAuthMan": "N",
+  "hasTMAccessionNumbers": "Y",
+  "tmAccessionTypeList": {
+   "accessionType": [
+    "doi"
+   ]
+  },
+  "dateOfCompletion": "2023-12-14",
+  "dateOfCreation": "2023-11-29",
+  "dateOfRevision": "2024-10-15",
+  "electronicPublicationDate": "2023-11-29",
+  "firstPublicationDate": "2023-11-29",
+  "firstIndexDate": "2023-11-30",
+  "fullTextReceivedDate": "2025-02-05",
+  "hasEvaluations": "N"
+ },
+ "10.1038/s41586-024-07146-0": {
+  "id": "38448693",
+  "source": "MED",
+  "pmid": "38448693",
+  "doi": "10.1038/s41586-024-07146-0",
+  "title": "Artificial intelligence and illusions of understanding in scientific research.",
+  "authorString": "Messeri L, Crockett MJ.",
+  "authorList": {
+   "author": [
+    {
+     "fullName": "Messeri L",
+     "lastName": "Messeri",
+     "firstName": "Lisa",
+     "initials": "L",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0002-0964-123X"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Department of Anthropology, Yale University, New Haven, CT, USA. lisa.messeri@yale.edu."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Crockett MJ",
+     "lastName": "Crockett",
+     "firstName": "M J",
+     "initials": "MJ",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0001-8800-410X"
+     },
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Department of Psychology, Princeton University, Princeton, NJ, USA. mj.crockett@princeton.edu."
+       },
+       {
+        "affiliation": "University Center for Human Values, Princeton University, Princeton, NJ, USA. mj.crockett@princeton.edu."
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "authorIdList": {
+   "authorId": [
+    {
+     "type": "ORCID",
+     "value": "0000-0001-8800-410X"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0001-9846-0176"
+    },
+    {
+     "type": "ORCID",
+     "value": "0000-0002-0964-123X"
+    }
+   ]
+  },
+  "dataLinksTagsList": {
+   "dataLinkstag": [
+    "altmetrics"
+   ]
+  },
+  "journalInfo": {
+   "issue": "8002",
+   "volume": "627",
+   "journalIssueId": 3731283,
+   "dateOfPublication": "2024 Mar",
+   "monthOfPublication": 3,
+   "yearOfPublication": 2024,
+   "journal": {
+    "medlineAbbreviation": "Nature",
+    "title": "Nature",
+    "essn": "1476-4687",
+    "issn": "0028-0836",
+    "nlmid": "0410462",
+    "isoabbreviation": "Nature"
+   },
+   "printPublicationDate": "2024-03-01"
+  },
+  "pubYear": "2024",
+  "pageInfo": "49-58",
+  "abstractText": "Scientists are enthusiastically imagining ways in which artificial intelligence (AI) tools might improve research. Why are AI tools so attractive and what are the risks of implementing them across the research pipeline? Here we develop a taxonomy of scientists' visions for AI, observing that their appeal comes from promises to improve productivity and objectivity by overcoming human shortcomings. But proposed AI solutions can also exploit our cognitive limitations, making us vulnerable to illusions of understanding in which we believe we understand more about the world than we actually do. Such illusions obscure the scientific community's ability to see the formation of scientific monocultures, in which some types of methods, questions and viewpoints come to dominate alternative approaches, making science less innovative and more vulnerable to errors. The proliferation of AI tools in science risks introducing a phase of scientific enquiry in which we produce more but understand less. By analysing the appeal of these tools, we provide a framework for advancing discussions of responsible knowledge production in the age of AI.",
+  "affiliation": "Department of Anthropology, Yale University, New Haven, CT, USA. lisa.messeri@yale.edu.",
+  "publicationStatus": "ppublish",
+  "language": "eng",
+  "pubModel": "Print-Electronic",
+  "pubTypeList": {
+   "pubType": [
+    "Journal Article"
+   ]
+  },
+  "meshHeadingList": {
+   "meshHeading": [
+    {
+     "majorTopic_YN": "N",
+     "descriptorName": "Humans"
+    },
+    {
+     "majorTopic_YN": "Y",
+     "descriptorName": "Illusions"
+    },
+    {
+     "majorTopic_YN": "N",
+     "descriptorName": "Risk"
+    },
+    {
+     "majorTopic_YN": "N",
+     "descriptorName": "Reproducibility of Results"
+    },
+    {
+     "majorTopic_YN": "N",
+     "descriptorName": "Cognition"
+    },
+    {
+     "majorTopic_YN": "N",
+     "descriptorName": "Efficiency"
+    },
+    {
+     "majorTopic_YN": "Y",
+     "descriptorName": "Knowledge"
+    },
+    {
+     "majorTopic_YN": "Y",
+     "descriptorName": "Research Design",
+     "meshQualifierList": {
+      "meshQualifier": [
+       {
+        "majorTopic_YN": "N",
+        "abbreviation": "ST",
+        "qualifierName": "standards"
+       },
+       {
+        "majorTopic_YN": "N",
+        "abbreviation": "TD",
+        "qualifierName": "trends"
+       }
+      ]
+     }
+    },
+    {
+     "majorTopic_YN": "N",
+     "descriptorName": "Diffusion of Innovation"
+    },
+    {
+     "majorTopic_YN": "Y",
+     "descriptorName": "Artificial Intelligence",
+     "meshQualifierList": {
+      "meshQualifier": [
+       {
+        "majorTopic_YN": "N",
+        "abbreviation": "SD",
+        "qualifierName": "supply & distribution"
+       },
+       {
+        "majorTopic_YN": "N",
+        "abbreviation": "TD",
+        "qualifierName": "trends"
+       }
+      ]
+     }
+    },
+    {
+     "majorTopic_YN": "Y",
+     "descriptorName": "Research Personnel",
+     "meshQualifierList": {
+      "meshQualifier": [
+       {
+        "majorTopic_YN": "N",
+        "abbreviation": "PX",
+        "qualifierName": "psychology"
+       },
+       {
+        "majorTopic_YN": "N",
+        "abbreviation": "ST",
+        "qualifierName": "standards"
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "subsetList": {
+   "subset": [
+    {
+     "code": "IM",
+     "name": "Index Medicus"
+    }
+   ]
+  },
+  "fullTextUrlList": {
+   "fullTextUrl": [
+    {
+     "availability": "Subscription required",
+     "availabilityCode": "S",
+     "documentStyle": "doi",
+     "site": "DOI",
+     "url": "https://doi.org/10.1038/s41586-024-07146-0"
+    }
+   ]
+  },
+  "isOpenAccess": "N",
+  "inEPMC": "N",
+  "inPMC": "N",
+  "citedByCount": 194,
+  "hasReferences": "Y",
+  "hasTextMinedTerms": "Y",
+  "hasDbCrossReferences": "N",
+  "hasPDF": "N",
+  "hasBook": "N",
+  "hasSuppl": "N",
+  "hasLabsLinks": "Y",
+  "hasData": "N",
+  "authMan": "N",
+  "epmcAuthMan": "N",
+  "nihAuthMan": "N",
+  "hasTMAccessionNumbers": "N",
+  "dateOfCompletion": "2024-03-08",
+  "dateOfCreation": "2024-03-06",
+  "dateOfRevision": "2026-10-31",
+  "electronicPublicationDate": "2024-03-06",
+  "firstPublicationDate": "2024-03-06",
+  "firstIndexDate": "2024-03-07",
+  "hasEvaluations": "N"
+ },
+ "10.1126/science.adj0998": {
+  "id": "38900883",
+  "source": "MED",
+  "pmid": "38900883",
+  "doi": "10.1126/science.adj0998",
+  "title": "GPTs are GPTs: Labor market impact potential of LLMs.",
+  "authorString": "Eloundou T, Manning S, Mishkin P, Rock D.",
+  "authorList": {
+   "author": [
+    {
+     "fullName": "Eloundou T",
+     "lastName": "Eloundou",
+     "firstName": "Tyna",
+     "initials": "T",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "OpenAI, San Francisco, CA, USA."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Manning S",
+     "lastName": "Manning",
+     "firstName": "Sam",
+     "initials": "S",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Centre for the Governance of AI, Oxford, UK."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Mishkin P",
+     "lastName": "Mishkin",
+     "firstName": "Pamela",
+     "initials": "P",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "OpenAI, San Francisco, CA, USA."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Rock D",
+     "lastName": "Rock",
+     "firstName": "Daniel",
+     "initials": "D",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Wharton School, University of Pennsylvania, Philadelphia, PA, USA."
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "dataLinksTagsList": {
+   "dataLinkstag": [
+    "altmetrics"
+   ]
+  },
+  "journalInfo": {
+   "issue": "6702",
+   "volume": "384",
+   "journalIssueId": 3788305,
+   "dateOfPublication": "2024 Jun",
+   "monthOfPublication": 6,
+   "yearOfPublication": 2024,
+   "journal": {
+    "medlineAbbreviation": "Science",
+    "title": "Science (New York, N.Y.)",
+    "essn": "1095-9203",
+    "issn": "0036-8075",
+    "nlmid": "0404511",
+    "isoabbreviation": "Science"
+   },
+   "printPublicationDate": "2024-06-01"
+  },
+  "pubYear": "2024",
+  "pageInfo": "1306-1308",
+  "abstractText": "Research is needed to estimate how jobs may be affected.",
+  "affiliation": "OpenAI, San Francisco, CA, USA.",
+  "publicationStatus": "ppublish",
+  "language": "eng",
+  "pubModel": "Print-Electronic",
+  "pubTypeList": {
+   "pubType": [
+    "Journal Article"
+   ]
+  },
+  "subsetList": {
+   "subset": [
+    {
+     "code": "IM",
+     "name": "Index Medicus"
+    }
+   ]
+  },
+  "fullTextUrlList": {
+   "fullTextUrl": [
+    {
+     "availability": "Subscription required",
+     "availabilityCode": "S",
+     "documentStyle": "doi",
+     "site": "DOI",
+     "url": "https://doi.org/10.1126/science.adj0998"
+    }
+   ]
+  },
+  "isOpenAccess": "N",
+  "inEPMC": "N",
+  "inPMC": "N",
+  "citedByCount": 53,
+  "hasReferences": "Y",
+  "hasTextMinedTerms": "N",
+  "hasDbCrossReferences": "N",
+  "hasPDF": "N",
+  "hasBook": "N",
+  "hasSuppl": "N",
+  "hasLabsLinks": "Y",
+  "hasData": "N",
+  "authMan": "N",
+  "epmcAuthMan": "N",
+  "nihAuthMan": "N",
+  "hasTMAccessionNumbers": "N",
+  "dateOfCreation": "2024-06-20",
+  "dateOfRevision": "2024-06-20",
+  "electronicPublicationDate": "2024-06-20",
+  "firstPublicationDate": "2024-06-20",
+  "firstIndexDate": "2024-06-21",
+  "hasEvaluations": "N"
+ },
+ "10.1038/s41598-024-61221-0": {
+  "id": "38710885",
+  "source": "MED",
+  "pmid": "38710885",
+  "pmcid": "PMC11074245",
+  "fullTextIdList": {
+   "fullTextId": [
+    "PMC11074245"
+   ]
+  },
+  "doi": "10.1038/s41598-024-61221-0",
+  "title": "The consequences of generative AI for online knowledge communities.",
+  "authorString": "Burtch G, Lee D, Chen Z.",
+  "authorList": {
+   "author": [
+    {
+     "fullName": "Burtch G",
+     "lastName": "Burtch",
+     "firstName": "Gordon",
+     "initials": "G",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Questrom School of Business, Boston University, Boston, MA, 02215, USA. gburtch@bu.edu."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Lee D",
+     "lastName": "Lee",
+     "firstName": "Dokyun",
+     "initials": "D",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Questrom School of Business, Boston University, Boston, MA, 02215, USA."
+       }
+      ]
+     }
+    },
+    {
+     "fullName": "Chen Z",
+     "lastName": "Chen",
+     "firstName": "Zhichen",
+     "initials": "Z",
+     "authorAffiliationDetailsList": {
+      "authorAffiliation": [
+       {
+        "affiliation": "Questrom School of Business, Boston University, Boston, MA, 02215, USA."
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "dataLinksTagsList": {
+   "dataLinkstag": [
+    "altmetrics"
+   ]
+  },
+  "journalInfo": {
+   "issue": "1",
+   "volume": "14",
+   "journalIssueId": 3763648,
+   "dateOfPublication": "2024 May",
+   "monthOfPublication": 5,
+   "yearOfPublication": 2024,
+   "journal": {
+    "medlineAbbreviation": "Sci Rep",
+    "title": "Scientific reports",
+    "essn": "2045-2322",
+    "issn": "2045-2322",
+    "nlmid": "101563288",
+    "isoabbreviation": "Sci Rep"
+   },
+   "printPublicationDate": "2024-05-01"
+  },
+  "pubYear": "2024",
+  "pageInfo": "10413",
+  "abstractText": "Generative artificial intelligence technologies, especially large language models (LLMs) like ChatGPT, are revolutionizing information acquisition and content production across a variety of domains. These technologies have a significant potential to impact participation and content production in online knowledge communities. We provide initial evidence of this, analyzing data from Stack Overflow and Reddit developer communities between October 2021 and March 2023, documenting ChatGPT's influence on user activity in the former. We observe significant declines in both website visits and question volumes at Stack Overflow, particularly around topics where ChatGPT excels. By contrast, activity in Reddit communities shows no evidence of decline, suggesting the importance of social fabric as a buffer against the community-degrading effects of LLMs. Finally, the decline in participation on Stack Overflow is found to be concentrated among newer users, indicating that more junior, less socially embedded users are particularly likely to exit.",
+  "affiliation": "Questrom School of Business, Boston University, Boston, MA, 02215, USA. gburtch@bu.edu.",
+  "publicationStatus": "epublish",
+  "language": "eng",
+  "pubModel": "Electronic",
+  "pubTypeList": {
+   "pubType": [
+    "Research Support, Non-U.S. Gov't",
+    "research-article",
+    "Journal Article"
+   ]
+  },
+  "meshHeadingList": {
+   "meshHeading": [
+    {
+     "majorTopic_YN": "N",
+     "descriptorName": "Humans"
+    },
+    {
+     "majorTopic_YN": "N",
+     "descriptorName": "Language"
+    },
+    {
+     "majorTopic_YN": "N",
+     "descriptorName": "Knowledge"
+    },
+    {
+     "majorTopic_YN": "Y",
+     "descriptorName": "Artificial Intelligence"
+    },
+    {
+     "majorTopic_YN": "Y",
+     "descriptorName": "Internet"
+    }
+   ]
+  },
+  "subsetList": {
+   "subset": [
+    {
+     "code": "IM",
+     "name": "Index Medicus"
+    }
+   ]
+  },
+  "fullTextUrlList": {
+   "fullTextUrl": [
+    {
+     "availability": "Subscription required",
+     "availabilityCode": "S",
+     "documentStyle": "doi",
+     "site": "DOI",
+     "url": "https://doi.org/10.1038/s41598-024-61221-0"
+    },
+    {
+     "availability": "Open access",
+     "availabilityCode": "OA",
+     "documentStyle": "html",
+     "site": "Europe_PMC",
+     "url": "https://europepmc.org/articles/PMC11074245"
+    },
+    {
+     "availability": "Open access",
+     "availabilityCode": "OA",
+     "documentStyle": "pdf",
+     "site": "Europe_PMC",
+     "url": "https://europepmc.org/articles/PMC11074245?pdf=render"
+    }
+   ]
+  },
+  "isOpenAccess": "Y",
+  "inEPMC": "Y",
+  "inPMC": "Y",
+  "citedByCount": 7,
+  "hasReferences": "Y",
+  "hasTextMinedTerms": "Y",
+  "hasDbCrossReferences": "N",
+  "hasPDF": "Y",
+  "hasBook": "N",
+  "hasSuppl": "Y",
+  "hasLabsLinks": "Y",
+  "hasData": "Y",
+  "license": "cc by",
+  "authMan": "N",
+  "epmcAuthMan": "N",
+  "nihAuthMan": "N",
+  "hasTMAccessionNumbers": "N",
+  "dateOfCompletion": "2024-05-07",
+  "dateOfCreation": "2024-05-06",
+  "dateOfRevision": "2024-05-09",
+  "electronicPublicationDate": "2024-05-06",
+  "firstPublicationDate": "2024-05-06",
+  "firstIndexDate": "2024-05-07",
+  "fullTextReceivedDate": "2025-02-02",
+  "hasEvaluations": "N"
+ }
+}

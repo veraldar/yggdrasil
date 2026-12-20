@@ -1,0 +1,598 @@
+[
+ {
+  "paperId": "dee7d1a1f04d221e1b49d45ae5b78a544d4ef54a",
+  "externalIds": {
+   "DBLP": "conf/nips/KwaWBDGHJKRABBD25",
+   "ArXiv": "2503.14499",
+   "DOI": "10.52202/085713-3086",
+   "CorpusId": 277104279
+  },
+  "publicationVenue": {
+   "id": "d9720b90-d60b-48bc-9df8-87a30b9a60dd",
+   "name": "Neural Information Processing Systems",
+   "type": "conference",
+   "alternate_names": [
+    "Neural Inf Process Syst",
+    "NeurIPS",
+    "NIPS"
+   ],
+   "url": "http://neurips.cc/"
+  },
+  "title": "Measuring AI Ability to Complete Long Software Tasks",
+  "venue": "Neural Information Processing Systems",
+  "year": 2025,
+  "publicationTypes": [
+   "JournalArticle"
+  ],
+  "publicationDate": "2025-03-18",
+  "journal": {
+   "name": "Advances in Neural Information Processing Systems 38"
+  }
+ },
+ {
+  "paperId": "e7fadf3ba6f389d9db67fe578c466e7f9610e0fc",
+  "externalIds": {
+   "ArXiv": "2411.04872",
+   "DBLP": "journals/corr/abs-2411-04872",
+   "CorpusId": 273877467
+  },
+  "publicationVenue": {
+   "id": "1901e811-ee72-4b20-8f7e-de08cd395a10",
+   "name": "arXiv.org",
+   "alternate_names": [
+    "ArXiv"
+   ],
+   "issn": "2331-8422",
+   "url": "https://arxiv.org"
+  },
+  "title": "FrontierMath: A Benchmark for Evaluating Advanced Mathematical Reasoning in AI",
+  "venue": "arXiv.org",
+  "year": 2024,
+  "publicationTypes": [
+   "JournalArticle"
+  ],
+  "publicationDate": "2024-11-07",
+  "journal": {
+   "name": "ArXiv",
+   "volume": "abs/2411.04872"
+  }
+ },
+ {
+  "paperId": "210b0a3d76e93079cc51b03c4115fde545eea966",
+  "externalIds": {
+   "DBLP": "journals/corr/abs-2311-12022",
+   "ArXiv": "2311.12022",
+   "DOI": "10.52202/087200-0250",
+   "CorpusId": 265295009
+  },
+  "publicationVenue": null,
+  "title": "GPQA: A Graduate-Level Google-Proof Q&A Benchmark",
+  "venue": "First Annual Conference on Language Modeling (COLM 2024)",
+  "year": 2023,
+  "publicationTypes": [
+   "JournalArticle",
+   "Conference"
+  ],
+  "publicationDate": "2023-11-20",
+  "journal": {
+   "name": "ArXiv",
+   "volume": "abs/2311.12022"
+  }
+ },
+ {
+  "paperId": "2a87cbb8179f537dc1fa811b83e0b06323223c1f",
+  "externalIds": {
+   "ArXiv": "2407.10362",
+   "DBLP": "journals/corr/abs-2407-10362",
+   "DOI": "10.48550/arXiv.2407.10362",
+   "CorpusId": 271212695
+  },
+  "publicationVenue": {
+   "id": "1901e811-ee72-4b20-8f7e-de08cd395a10",
+   "name": "arXiv.org",
+   "alternate_names": [
+    "ArXiv"
+   ],
+   "issn": "2331-8422",
+   "url": "https://arxiv.org"
+  },
+  "title": "LAB-Bench: Measuring Capabilities of Language Models for Biology Research",
+  "venue": "arXiv.org",
+  "year": 2024,
+  "publicationTypes": [
+   "JournalArticle"
+  ],
+  "publicationDate": "2024-07-14",
+  "journal": {
+   "name": "ArXiv",
+   "volume": "abs/2407.10362"
+  }
+ },
+ {
+  "paperId": "39983a80f111f7f6e793f02c5725a14bca76b32d",
+  "externalIds": {
+   "DBLP": "journals/corr/abs-2504-08066",
+   "ArXiv": "2504.08066",
+   "DOI": "10.48550/arXiv.2504.08066",
+   "CorpusId": 277741107
+  },
+  "publicationVenue": {
+   "id": "1901e811-ee72-4b20-8f7e-de08cd395a10",
+   "name": "arXiv.org",
+   "alternate_names": [
+    "ArXiv"
+   ],
+   "issn": "2331-8422",
+   "url": "https://arxiv.org"
+  },
+  "title": "The AI Scientist-v2: Workshop-Level Automated Scientific Discovery via Agentic Tree Search",
+  "venue": "arXiv.org",
+  "year": 2025,
+  "publicationTypes": [
+   "JournalArticle",
+   "Review"
+  ],
+  "publicationDate": "2025-04-10",
+  "journal": {
+   "name": "ArXiv",
+   "volume": "abs/2504.08066"
+  }
+ },
+ null,
+ {
+  "paperId": "d8f1af68ab971fe9e715c1f8e689691262cc5b0c",
+  "externalIds": {
+   "ArXiv": "2405.10205",
+   "DBLP": "journals/corr/abs-2405-10205",
+   "DOI": "10.1177/26339137251372599",
+   "CorpusId": 269790890
+  },
+  "publicationVenue": {
+   "id": "1901e811-ee72-4b20-8f7e-de08cd395a10",
+   "name": "arXiv.org",
+   "alternate_names": [
+    "ArXiv"
+   ],
+   "issn": "2331-8422",
+   "url": "https://arxiv.org"
+  },
+  "title": "Exploring the impact of ChatGPT on Wikipedia engagement",
+  "venue": "arXiv.org",
+  "year": 2024,
+  "publicationTypes": [
+   "JournalArticle"
+  ],
+  "publicationDate": "2024-05-16",
+  "journal": {
+   "name": "Collective Intelligence",
+   "volume": "4"
+  }
+ },
+ {
+  "paperId": "4bf854d9c610c87206cf400448b275542fcd5ca1",
+  "externalIds": {
+   "ArXiv": "2509.26574",
+   "DBLP": "journals/corr/abs-2509-26574",
+   "DOI": "10.48550/arXiv.2509.26574",
+   "CorpusId": 281681286
+  },
+  "publicationVenue": {
+   "id": "1901e811-ee72-4b20-8f7e-de08cd395a10",
+   "name": "arXiv.org",
+   "alternate_names": [
+    "ArXiv"
+   ],
+   "issn": "2331-8422",
+   "url": "https://arxiv.org"
+  },
+  "title": "Probing the Critical Point (CritPt) of AI Reasoning: a Frontier Physics Research Benchmark",
+  "venue": "arXiv.org",
+  "year": 2025,
+  "publicationTypes": [
+   "JournalArticle"
+  ],
+  "publicationDate": "2025-09-30",
+  "journal": {
+   "name": "ArXiv",
+   "volume": "abs/2509.26574"
+  }
+ },
+ {
+  "paperId": "15abedb29536d50afeeec739a25358255cbda3e8",
+  "externalIds": {
+   "DBLP": "journals/corr/abs-2302-06590",
+   "ArXiv": "2302.06590",
+   "CorpusId": 256826778
+  },
+  "publicationVenue": {
+   "id": "1901e811-ee72-4b20-8f7e-de08cd395a10",
+   "name": "arXiv.org",
+   "alternate_names": [
+    "ArXiv"
+   ],
+   "issn": "2331-8422",
+   "url": "https://arxiv.org"
+  },
+  "title": "The Impact of AI on Developer Productivity: Evidence from GitHub Copilot",
+  "venue": "arXiv.org",
+  "year": 2023,
+  "publicationTypes": [
+   "JournalArticle"
+  ],
+  "publicationDate": "2023-02-13",
+  "journal": {
+   "name": "ArXiv",
+   "volume": "abs/2302.06590"
+  }
+ },
+ {
+  "paperId": "acbdbf49f9bc3f151b93d9ca9a06009f4f6eb269",
+  "externalIds": {
+   "ArXiv": "2107.03374",
+   "DBLP": "journals/corr/abs-2107-03374",
+   "DOI": "10.48550/arXiv.2107.03374",
+   "CorpusId": 235755472
+  },
+  "publicationVenue": {
+   "id": "1901e811-ee72-4b20-8f7e-de08cd395a10",
+   "name": "arXiv.org",
+   "alternate_names": [
+    "ArXiv"
+   ],
+   "issn": "2331-8422",
+   "url": "https://arxiv.org"
+  },
+  "title": "Evaluating Large Language Models Trained on Code",
+  "venue": "arXiv.org",
+  "year": 2021,
+  "publicationTypes": [
+   "JournalArticle"
+  ],
+  "publicationDate": "2021-07-07",
+  "journal": {
+   "name": "ArXiv",
+   "volume": "abs/2107.03374"
+  }
+ },
+ {
+  "paperId": "6df548d59828d0eddb6ac18d0bf3ee52a2fd0390",
+  "externalIds": {
+   "DBLP": "journals/corr/abs-2403-16887",
+   "ArXiv": "2403.16887",
+   "DOI": "10.48550/arXiv.2403.16887",
+   "CorpusId": 268680579
+  },
+  "publicationVenue": {
+   "id": "1901e811-ee72-4b20-8f7e-de08cd395a10",
+   "name": "arXiv.org",
+   "alternate_names": [
+    "ArXiv"
+   ],
+   "issn": "2331-8422",
+   "url": "https://arxiv.org"
+  },
+  "title": "ChatGPT \"contamination\": estimating the prevalence of LLMs in the scholarly literature",
+  "venue": "arXiv.org",
+  "year": 2024,
+  "publicationTypes": [
+   "JournalArticle"
+  ],
+  "publicationDate": "2024-03-25",
+  "journal": {
+   "name": "ArXiv",
+   "volume": "abs/2403.16887"
+  }
+ },
+ {
+  "paperId": "9008680aac5a92b3a089aa1487eea76b8565f0d3",
+  "externalIds": {
+   "DBLP": "journals/corr/abs-2507-09089",
+   "ArXiv": "2507.09089",
+   "DOI": "10.48550/arXiv.2507.09089",
+   "CorpusId": 280045608
+  },
+  "publicationVenue": {
+   "id": "1901e811-ee72-4b20-8f7e-de08cd395a10",
+   "name": "arXiv.org",
+   "alternate_names": [
+    "ArXiv"
+   ],
+   "issn": "2331-8422",
+   "url": "https://arxiv.org"
+  },
+  "title": "Measuring the Impact of Early-2025 AI on Experienced Open-Source Developer Productivity",
+  "venue": "arXiv.org",
+  "year": 2025,
+  "publicationTypes": [
+   "JournalArticle"
+  ],
+  "publicationDate": "2025-07-12",
+  "journal": {
+   "name": "ArXiv",
+   "volume": "abs/2507.09089"
+  }
+ },
+ {
+  "paperId": "c8786742b239ae47ed4e61f61b9b5914b183db16",
+  "externalIds": {
+   "DBLP": "journals/corr/abs-2405-15828",
+   "ArXiv": "2405.15828",
+   "DOI": "10.48550/arXiv.2405.15828",
+   "CorpusId": 270062603
+  },
+  "publicationVenue": {
+   "id": "1901e811-ee72-4b20-8f7e-de08cd395a10",
+   "name": "arXiv.org",
+   "alternate_names": [
+    "ArXiv"
+   ],
+   "issn": "2331-8422",
+   "url": "https://arxiv.org"
+  },
+  "title": "Oil & Water? Diffusion of AI Within and Across Scientific Fields",
+  "venue": "arXiv.org",
+  "year": 2024,
+  "publicationTypes": [
+   "JournalArticle"
+  ],
+  "publicationDate": "2024-05-24",
+  "journal": {
+   "name": "ArXiv",
+   "volume": "abs/2405.15828"
+  }
+ },
+ {
+  "paperId": "101bd9c3515c77982fb9249790dd6aa60e403339",
+  "externalIds": {
+   "ArXiv": "2107.06751",
+   "MAG": "3182844710",
+   "DBLP": "journals/corr/abs-2107-06751",
+   "DOI": "10.48550/arXiv.2107.06751",
+   "CorpusId": 235829352
+  },
+  "publicationVenue": {
+   "id": "1901e811-ee72-4b20-8f7e-de08cd395a10",
+   "name": "arXiv.org",
+   "alternate_names": [
+    "ArXiv"
+   ],
+   "issn": "2331-8422",
+   "url": "https://arxiv.org"
+  },
+  "title": "Tortured phrases: A dubious writing style emerging in science. Evidence of critical issues affecting established journals",
+  "venue": "arXiv.org",
+  "year": 2021,
+  "publicationTypes": [
+   "JournalArticle",
+   "Review"
+  ],
+  "publicationDate": "2021-06-25",
+  "journal": {
+   "name": "ArXiv",
+   "volume": "abs/2107.06751"
+  }
+ },
+ {
+  "paperId": "9761e9c0f5651200924a844d999dd802f8a2f37b",
+  "externalIds": {
+   "DBLP": "journals/corr/abs-2511-02864",
+   "ArXiv": "2511.02864",
+   "DOI": "10.48550/arXiv.2511.02864",
+   "CorpusId": 282758479
+  },
+  "publicationVenue": {
+   "id": "1901e811-ee72-4b20-8f7e-de08cd395a10",
+   "name": "arXiv.org",
+   "alternate_names": [
+    "ArXiv"
+   ],
+   "issn": "2331-8422",
+   "url": "https://arxiv.org"
+  },
+  "title": "Mathematical exploration and discovery at scale",
+  "venue": "arXiv.org",
+  "year": 2025,
+  "publicationTypes": [
+   "JournalArticle"
+  ],
+  "publicationDate": "2025-11-03",
+  "journal": {
+   "name": "ArXiv",
+   "volume": "abs/2511.02864"
+  }
+ },
+ {
+  "paperId": "4550e9852e02c6bbae4e9131bc9842004e4b8d07",
+  "externalIds": {
+   "DBLP": "journals/corr/abs-2512-00193",
+   "ArXiv": "2512.00193",
+   "DOI": "10.48550/arXiv.2512.00193",
+   "CorpusId": 283449970
+  },
+  "publicationVenue": {
+   "id": "1901e811-ee72-4b20-8f7e-de08cd395a10",
+   "name": "arXiv.org",
+   "alternate_names": [
+    "ArXiv"
+   ],
+   "issn": "2331-8422",
+   "url": "https://arxiv.org"
+  },
+  "title": "A Rosetta Stone for AI Benchmarks",
+  "venue": "arXiv.org",
+  "year": 2025,
+  "publicationTypes": [
+   "JournalArticle"
+  ],
+  "publicationDate": "2025-11-28",
+  "journal": {
+   "name": "ArXiv",
+   "volume": "abs/2512.00193"
+  }
+ },
+ {
+  "paperId": "88b8569f4c5ea548e8eac6cb68896251e85ca879",
+  "externalIds": {
+   "ArXiv": "2205.01833",
+   "DBLP": "journals/corr/abs-2205-01833",
+   "CorpusId": 248512771
+  },
+  "publicationVenue": {
+   "id": "1901e811-ee72-4b20-8f7e-de08cd395a10",
+   "name": "arXiv.org",
+   "alternate_names": [
+    "ArXiv"
+   ],
+   "issn": "2331-8422",
+   "url": "https://arxiv.org"
+  },
+  "title": "OpenAlex: A fully-open index of scholarly works, authors, venues, institutions, and concepts",
+  "venue": "arXiv.org",
+  "year": 2022,
+  "publicationTypes": [
+   "JournalArticle"
+  ],
+  "publicationDate": "2022-05-04",
+  "journal": {
+   "name": "ArXiv",
+   "volume": "abs/2205.01833"
+  }
+ },
+ {
+  "paperId": "ed32e5bb11a9e5e2f03ea805782e8670a6e10efd",
+  "externalIds": {
+   "DBLP": "journals/corr/abs-2506-13131",
+   "ArXiv": "2506.13131",
+   "DOI": "10.48550/arXiv.2506.13131",
+   "CorpusId": 278658695
+  },
+  "publicationVenue": {
+   "id": "1901e811-ee72-4b20-8f7e-de08cd395a10",
+   "name": "arXiv.org",
+   "alternate_names": [
+    "ArXiv"
+   ],
+   "issn": "2331-8422",
+   "url": "https://arxiv.org"
+  },
+  "title": "AlphaEvolve: A coding agent for scientific and algorithmic discovery",
+  "venue": "arXiv.org",
+  "year": 2025,
+  "publicationTypes": [
+   "JournalArticle"
+  ],
+  "publicationDate": "2025-06-16",
+  "journal": {
+   "name": "ArXiv",
+   "volume": "abs/2506.13131"
+  }
+ },
+ {
+  "paperId": "94a5f96308729e31c1ffbc0f0618db87795092fe",
+  "externalIds": {
+   "DBLP": "journals/corr/abs-2310-06770",
+   "ArXiv": "2310.06770",
+   "DOI": "10.48550/arXiv.2310.06770",
+   "CorpusId": 263829697
+  },
+  "publicationVenue": {
+   "id": "939c6e1d-0d17-4d6e-8a82-66d960df0e40",
+   "name": "International Conference on Learning Representations",
+   "type": "conference",
+   "alternate_names": [
+    "Int Conf Learn Represent",
+    "ICLR"
+   ],
+   "url": "https://iclr.cc/"
+  },
+  "title": "SWE-bench: Can Language Models Resolve Real-World GitHub Issues?",
+  "venue": "International Conference on Learning Representations",
+  "year": 2023,
+  "publicationTypes": [
+   "JournalArticle"
+  ],
+  "publicationDate": "2023-10-10",
+  "journal": {
+   "name": "ArXiv",
+   "volume": "abs/2310.06770"
+  }
+ },
+ null,
+ {
+  "paperId": "dbc428ea4a6439cdee4f22e228d919f8ab5c824a",
+  "externalIds": {
+   "DBLP": "journals/corr/abs-2501-10111",
+   "ArXiv": "2501.10111",
+   "DOI": "10.1109/ICASSP49660.2025.10890655",
+   "CorpusId": 275606417
+  },
+  "publicationVenue": {
+   "id": "0d6f7fba-7092-46b3-8039-93458dba736b",
+   "name": "IEEE International Conference on Acoustics, Speech, and Signal Processing",
+   "type": "conference",
+   "alternate_names": [
+    "Int Conf Acoust Speech Signal Process",
+    "IEEE Int Conf Acoust Speech Signal Process",
+    "ICASSP",
+    "International Conference on Acoustics, Speech, and Signal Processing"
+   ],
+   "url": "http://ieeexplore.ieee.org/xpl/conhome.jsp?punumber=1000002"
+  },
+  "title": "AI-Generated Music Detection and its Challenges",
+  "venue": "IEEE International Conference on Acoustics, Speech, and Signal Processing",
+  "year": 2025,
+  "publicationTypes": [
+   "JournalArticle",
+   "Conference"
+  ],
+  "publicationDate": "2025-01-17",
+  "journal": {
+   "name": "ICASSP 2025 - 2025 IEEE International Conference on Acoustics, Speech and Signal Processing (ICASSP)",
+   "pages": "1-5"
+  }
+ },
+ {
+  "paperId": "389e6eca925821e4833beee8ddb4459a26241db3",
+  "externalIds": {
+   "ArXiv": "2404.01475",
+   "DBLP": "journals/corr/abs-2404-01475",
+   "DOI": "10.48550/arXiv.2404.01475",
+   "CorpusId": 268857043
+  },
+  "publicationVenue": {
+   "id": "1901e811-ee72-4b20-8f7e-de08cd395a10",
+   "name": "arXiv.org",
+   "alternate_names": [
+    "ArXiv"
+   ],
+   "issn": "2331-8422",
+   "url": "https://arxiv.org"
+  },
+  "title": "Are large language models superhuman chemists?",
+  "venue": "arXiv.org",
+  "year": 2024,
+  "publicationTypes": [
+   "JournalArticle"
+  ],
+  "publicationDate": "2024-04-01",
+  "journal": {
+   "name": "ArXiv",
+   "volume": "abs/2404.01475"
+  }
+ },
+ {
+  "paperId": "116728915a1cfcea48236e2717305cb3ce865bf7",
+  "externalIds": {
+   "ArXiv": "2412.07727",
+   "CorpusId": 274610326
+  },
+  "publicationVenue": null,
+  "title": "Artificial Intelligence Tools Expand Scientists'Impact but Contract Science's Focus (Just accepted by Nature, to be online soon)",
+  "venue": "",
+  "year": 2024,
+  "publicationTypes": null,
+  "publicationDate": "2024-12-10",
+  "journal": null
+ },
+ null
+]

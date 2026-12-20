@@ -1,0 +1,602 @@
+{
+ "q:Daniotti Who is using AI to code? Global diffusion and impact of generative AI": [
+  {
+   "doi": "10.1126/science.adz9311",
+   "title": "Who is using AI to code? Global diffusion and impact of generative AI",
+   "first": "Daniotti",
+   "n_authors": 4,
+   "venue": "Science",
+   "date": "2026-2-19",
+   "type": "journal-article",
+   "subtype": null,
+   "vol": "391",
+   "page": "831-835"
+  },
+  {
+   "doi": "10.1596/1813-9450-11231",
+   "title": "Who on Earth Is Using Generative AI? Global Trends and Shifts in 2025",
+   "first": "Liu",
+   "n_authors": 3,
+   "venue": "Washington, DC: World Bank",
+   "date": "2025-10-15",
+   "type": "book",
+   "subtype": null,
+   "vol": null,
+   "page": null
+  },
+  {
+   "doi": "10.2139/ssrn.5495020",
+   "title": "Who on Earth Is Using Generative AI? Global Trends and Shifts in 2025",
+   "first": "LIU",
+   "n_authors": 3,
+   "venue": "Elsevier BV",
+   "date": "2025",
+   "type": "posted-content",
+   "subtype": "preprint",
+   "vol": null,
+   "page": null
+  },
+  {
+   "doi": "10.2139/ssrn.4991774",
+   "title": "Who is AI Replacing? The Impact of Generative AI on Online Freelancing Platforms",
+   "first": "Demirci",
+   "n_authors": 3,
+   "venue": "Elsevier BV",
+   "date": "2024",
+   "type": "posted-content",
+   "subtype": "preprint",
+   "vol": null,
+   "page": null
+  }
+ ],
+ "q:Liang Quantifying large language model usage in scientific papers Nature Human Behaviour": [
+  {
+   "doi": "10.1038/s41562-025-02273-8",
+   "title": "Quantifying large language model usage in scientific papers",
+   "first": "Liang",
+   "n_authors": 14,
+   "venue": "Nature Human Behaviour",
+   "date": "2025-8-4",
+   "type": "journal-article",
+   "subtype": null,
+   "vol": "9",
+   "page": "2599-2609"
+  },
+  {
+   "doi": "10.1038/s41562-025-02190-w",
+   "title": "Large language model-powered meta-analysis of mobile interventions for stress management",
+   "first": "?",
+   "n_authors": 0,
+   "venue": "Nature Human Behaviour",
+   "date": "2025-4-29",
+   "type": "journal-article",
+   "subtype": null,
+   "vol": "9",
+   "page": "1313-1314"
+  },
+  {
+   "doi": "10.1038/s41562-023-01679-6",
+   "title": "Scientific publishing has a language problem",
+   "first": "?",
+   "n_authors": 0,
+   "venue": "Nature Human Behaviour",
+   "date": "2023-7-24",
+   "type": "journal-article",
+   "subtype": null,
+   "vol": "7",
+   "page": "1019-1020"
+  },
+  {
+   "doi": "10.1038/s41562-024-02020-5",
+   "title": "Quantifying the use and potential benefits of artificial intelligence in scientific research",
+   "first": "Gao",
+   "n_authors": 2,
+   "venue": "Nature Human Behaviour",
+   "date": "2024-10-11",
+   "type": "journal-article",
+   "subtype": null,
+   "vol": "8",
+   "page": "2281-2292"
+  }
+ ],
+ "q:Hao Artificial intelligence tools expand scientists impact but contract science focus": [
+  {
+   "doi": "10.1038/s41586-025-09922-y",
+   "title": "Artificial intelligence tools expand scientists’ impact but contract science’s focus",
+   "first": "Hao",
+   "n_authors": 4,
+   "venue": "Nature",
+   "date": "2026-1-14",
+   "type": "journal-article",
+   "subtype": null,
+   "vol": "649",
+   "page": "1237-1243"
+  },
+  {
+   "doi": "10.1016/j.eururo.2026.04.004",
+   "title": "Re: Artificial Intelligence Tools Expand Scientists’ Impact but Contract Science’s Focus",
+   "first": "D’Andrea",
+   "n_authors": 2,
+   "venue": "European Urology",
+   "date": "2026-9",
+   "type": "journal-article",
+   "subtype": null,
+   "vol": "90",
+   "page": "303-304"
+  },
+  {
+   "doi": "10.21275/sr26212194927",
+   "title": "Impact of Artificial Intelligence Tools on Students' Learning and Study Practices",
+   "first": "Sharma",
+   "n_authors": 1,
+   "venue": "International Journal of Science and Research (IJSR)",
+   "date": "2026-2-16",
+   "type": "journal-article",
+   "subtype": null,
+   "vol": null,
+   "page": "814-819"
+  },
+  {
+   "doi": "10.1016/j.focat.2019.01.020",
+   "title": "Petron lets contract to expand capacity at Bataan refinery",
+   "first": "?",
+   "n_authors": 0,
+   "venue": "Focus on Catalysts",
+   "date": "2019-2",
+   "type": "journal-article",
+   "subtype": null,
+   "vol": "2019",
+   "page": "4"
+  }
+ ],
+ "q:Lu The AI Scientist automated scientific discovery Nature 2026": [
+  {
+   "doi": "10.3030/101231755",
+   "title": "?",
+   "first": "?",
+   "n_authors": 0,
+   "venue": "Publications Office of the European Union",
+   "date": "2026-6-1",
+   "type": "grant",
+   "subtype": null,
+   "vol": null,
+   "page": null
+  },
+  {
+   "doi": "10.6914/tpss.060405",
+   "title": "AI Scientist: 作用、影响与未来发展趋势——基于The AI Scientist: Towards Fully Automated Open-Ended Scientific Discovery的分析",
+   "first": "李昌奎",
+   "n_authors": 1,
+   "venue": "Theory and Practice of Social Science",
+   "date": "2024-9-9",
+   "type": "journal-article",
+   "subtype": null,
+   "vol": "6",
+   "page": "51-94"
+  },
+  {
+   "doi": "10.1038/s43586-026-00542-y",
+   "title": "Agentic AI systems for scientific discovery",
+   "first": "?",
+   "n_authors": 0,
+   "venue": "Nature Reviews Methods Primers",
+   "date": "2026-10-22",
+   "type": "journal-article",
+   "subtype": null,
+   "vol": "6",
+   "page": "82"
+  },
+  {
+   "doi": "10.54499/2025.21814.prt",
+   "title": "?",
+   "first": "?",
+   "n_authors": 0,
+   "venue": "Fundacao para a Ciencia e a Tecnologia (unidadeFCCN)",
+   "date": "2026-10-3",
+   "type": "grant",
+   "subtype": null,
+   "vol": null,
+   "page": null
+  }
+ ],
+ "q:Mirza framework for evaluating the chemical knowledge and reasoning abilities of large language models against the expertise of chemists": [
+  {
+   "doi": "10.70675/7fc70e59zdd27z4b0fza38dz03a2c67cda50",
+   "title": "Evaluating and Improving the Reasoning Abilities of Language Models",
+   "first": "Helwe",
+   "n_authors": 1,
+   "venue": "Agence Bibliographique de l'Enseignement Supérieur",
+   "date": "",
+   "type": "dissertation",
+   "subtype": null,
+   "vol": null,
+   "page": null
+  },
+  {
+   "doi": "10.21203/rs.3.rs-4560345/v1",
+   "title": "Evaluating Abstract Reasoning and Problem-Solving Abilities of Large Language Models Using Raven's Progressive Matrices",
+   "first": "Zhang",
+   "n_authors": 2,
+   "venue": "Springer Science and Business Media LLC",
+   "date": "2024-6-11",
+   "type": "posted-content",
+   "subtype": "preprint",
+   "vol": null,
+   "page": null
+  },
+  {
+   "doi": "10.21203/rs.3.rs-5497610/v1",
+   "title": "Evaluating and Enhancing Large Language Models for Conversational Reasoning on Knowledge Graphs",
+   "first": "Huang",
+   "n_authors": 1,
+   "venue": "Springer Science and Business Media LLC",
+   "date": "2024-12-3",
+   "type": "posted-content",
+   "subtype": "preprint",
+   "vol": null,
+   "page": null
+  },
+  {
+   "doi": "10.1038/s41557-025-01815-x",
+   "title": "A framework for evaluating the chemical knowledge and reasoning abilities of large language models against the expertise of chemists",
+   "first": "Mirza",
+   "n_authors": 35,
+   "venue": "Nature Chemistry",
+   "date": "2025-5-20",
+   "type": "journal-article",
+   "subtype": null,
+   "vol": "17",
+   "page": "1027-1034"
+  }
+ ],
+ "q:Hubert Olympiad-level formal mathematical reasoning with reinforcement learning": [
+  {
+   "doi": "10.20944/preprints202610.0774.v1",
+   "title": "SCOPE-RL: Reinforcement Learning with Executable Step-Level Verification for Mathematical Reasoning",
+   "first": "Chen",
+   "n_authors": 3,
+   "venue": "MDPI AG",
+   "date": "2026-10-9",
+   "type": "posted-content",
+   "subtype": "preprint",
+   "vol": null,
+   "page": null
+  },
+  {
+   "doi": "10.3390/math14234350",
+   "title": "𝖲𝖢𝖮𝖯𝖤-𝖱𝖫: Reinforcement Learning with Executable Step-Level Verification for Mathematical Reasoning",
+   "first": "Chen",
+   "n_authors": 3,
+   "venue": "Mathematics",
+   "date": "2026-11-25",
+   "type": "journal-article",
+   "subtype": null,
+   "vol": "14",
+   "page": "4350"
+  },
+  {
+   "doi": "10.1017/cbo9780511543326.005",
+   "title": "A formal account of rippling",
+   "first": "?",
+   "n_authors": 0,
+   "venue": "Rippling: Meta-Level Guidance for Mathematical Reasoning",
+   "date": "2005-6-30",
+   "type": "book-chapter",
+   "subtype": null,
+   "vol": null,
+   "page": "82-117"
+  },
+  {
+   "doi": "10.1038/s41586-025-09833-y",
+   "title": "Olympiad-level formal mathematical reasoning with reinforcement learning",
+   "first": "Hubert",
+   "n_authors": 39,
+   "venue": "Nature",
+   "date": "2025-11-12",
+   "type": "journal-article",
+   "subtype": null,
+   "vol": "651",
+   "page": "607-613"
+  }
+ ],
+ "q:Kusumegi Scientific production in the era of large language models": [
+  {
+   "doi": "10.1126/science.adw3000",
+   "title": "Scientific production in the era of large language models",
+   "first": "Kusumegi",
+   "n_authors": 6,
+   "venue": "Science",
+   "date": "2025-12-18",
+   "type": "journal-article",
+   "subtype": null,
+   "vol": "390",
+   "page": "1240-1243"
+  },
+  {
+   "doi": "10.59350/c8qae-xrt29",
+   "title": "Scientific production in the era of large language models",
+   "first": "Turner",
+   "n_authors": 1,
+   "venue": "Front Matter",
+   "date": "2026-1-26",
+   "type": "posted-content",
+   "subtype": "blog",
+   "vol": null,
+   "page": null
+  },
+  {
+   "doi": "10.59350/khdby-1hs31",
+   "title": "Scientific production in the era of large language models",
+   "first": "Turner",
+   "n_authors": 1,
+   "venue": "Front Matter",
+   "date": "2026-1-26",
+   "type": "posted-content",
+   "subtype": "blog",
+   "vol": null,
+   "page": null
+  },
+  {
+   "doi": "10.1002/9781394467686.ch11",
+   "title": "Large Language Models in Scientific Research",
+   "first": "Sharma",
+   "n_authors": 3,
+   "venue": "Large Language Models and Architecture Evolution",
+   "date": "2026-12-7",
+   "type": "other",
+   "subtype": null,
+   "vol": null,
+   "page": "235-246"
+  }
+ ],
+ "q:generative AI-discovered TNIK inhibitor idiopathic pulmonary fibrosis randomized phase 2a trial": [
+  {
+   "doi": "10.14336/ad.2026.1385",
+   "title": "TNIK Inhibition as a Geroprotective Strategy: Proteomic Aging-Clock Readouts from a Phase 2a Trial in Idiopathic Pulmonary Fibrosis",
+   "first": "?",
+   "n_authors": 0,
+   "venue": "Aging and Disease",
+   "date": "2026",
+   "type": "journal-article",
+   "subtype": null,
+   "vol": null,
+   "page": null
+  },
+  {
+   "doi": "10.1038/s41591-025-03743-2",
+   "title": "A generative AI-discovered TNIK inhibitor for idiopathic pulmonary fibrosis: a randomized phase 2a trial",
+   "first": "Xu",
+   "n_authors": 27,
+   "venue": "Nature Medicine",
+   "date": "2025-6-3",
+   "type": "journal-article",
+   "subtype": null,
+   "vol": "31",
+   "page": "2602-2610"
+  },
+  {
+   "doi": "10.1021/acs.jcim.5c01521.s001",
+   "title": "Integrated Machine Learning and Structure-Based Virtual Screening Identify Osimertinib as a TNIK Inhibitor for Idiopathic Pulmonary Fibrosis",
+   "first": "?",
+   "n_authors": 0,
+   "venue": "American Chemical Society (ACS)",
+   "date": "",
+   "type": "component",
+   "subtype": null,
+   "vol": null,
+   "page": null
+  },
+  {
+   "doi": "10.1021/acs.jmedchem.0c00688.s002",
+   "title": "Novel Autotaxin Inhibitor for the Treatment of Idiopathic Pulmonary Fibrosis: A Clinical Candidate Discovered Using DNA-Encoded Chemistry",
+   "first": "?",
+   "n_authors": 0,
+   "venue": "American Chemical Society (ACS)",
+   "date": "",
+   "type": "component",
+   "subtype": null,
+   "vol": null,
+   "page": null
+  }
+ ],
+ "q:Cui The Effects of Generative AI on High-Skilled Work: Evidence from Three Field Experiments with Software Developers": [
+  {
+   "doi": "10.1257/rct.14530-1.0",
+   "title": "The Effects of Generative AI on High Skilled Work: Evidence from Three Field Experiments with Software Developers",
+   "first": "peng",
+   "n_authors": 1,
+   "venue": "AEA Randomized Controlled Trials",
+   "date": "2024-10-7",
+   "type": "dataset",
+   "subtype": null,
+   "vol": null,
+   "page": null
+  },
+  {
+   "doi": "10.1257/rct.14530",
+   "title": "The Effects of Generative AI on High Skilled Work: Evidence from Three Field Experiments with Software Developers",
+   "first": "peng",
+   "n_authors": 1,
+   "venue": "AEA Randomized Controlled Trials",
+   "date": "2024-10-7",
+   "type": "dataset",
+   "subtype": null,
+   "vol": null,
+   "page": null
+  },
+  {
+   "doi": "10.2139/ssrn.4945566",
+   "title": "The Effects of Generative AI on High Skilled Work: Evidence from Three Field Experiments with Software Developers",
+   "first": "Cui",
+   "n_authors": 6,
+   "venue": "Elsevier BV",
+   "date": "2024",
+   "type": "posted-content",
+   "subtype": "preprint",
+   "vol": null,
+   "page": null
+  },
+  {
+   "doi": "10.1287/mnsc.2025.00535",
+   "title": "The Effects of Generative AI on High-Skilled Work: Evidence from Three Field Experiments with Software Developers",
+   "first": "Cui",
+   "n_authors": 6,
+   "venue": "Management Science",
+   "date": "2026-11",
+   "type": "journal-article",
+   "subtype": null,
+   "vol": "72",
+   "page": "9408-9420"
+  }
+ ],
+ "q:Afchar AI-Generated Music Detection and its Challenges ICASSP": [
+  {
+   "doi": "10.1109/icassp49660.2025.10890655",
+   "title": "AI-Generated Music Detection and its Challenges",
+   "first": "Afchar",
+   "n_authors": 3,
+   "venue": "ICASSP 2025 - 2025 IEEE International Conference on Acoustics, Speech and Signal Processing (ICASSP)",
+   "date": "2025-4-6",
+   "type": "proceedings-article",
+   "subtype": null,
+   "vol": null,
+   "page": "1-5"
+  },
+  {
+   "doi": "10.1109/icassp55912.2026.11464623",
+   "title": "AI-Generated Music Detection in Broadcast Monitoring",
+   "first": "López-Ayala",
+   "n_authors": 5,
+   "venue": "ICASSP 2026 - 2026 IEEE International Conference on Acoustics, Speech and Signal Processing (ICASSP)",
+   "date": "2026-5-3",
+   "type": "proceedings-article",
+   "subtype": null,
+   "vol": null,
+   "page": "12342-12346"
+  },
+  {
+   "doi": "10.12962/j.24433527.v19i1.12962",
+   "title": "Challenges and Cultural Resistance in Parikesit’s AI-Generated Music Content",
+   "first": "Savitri",
+   "n_authors": 1,
+   "venue": "Jurnal Sosial Humaniora",
+   "date": "2026-7-31",
+   "type": "journal-article",
+   "subtype": null,
+   "vol": "19",
+   "page": "68-82"
+  },
+  {
+   "doi": "10.36227/techrxiv.175756648.80424738/v1",
+   "title": "Suno AI: Opportunities and Challenges of AI-Generated Music and Lyrics in Secondary Music Education",
+   "first": "Choi",
+   "n_authors": 2,
+   "venue": "Institute of Electrical and Electronics Engineers (IEEE)",
+   "date": "2025-9-11",
+   "type": "posted-content",
+   "subtype": "preprint",
+   "vol": null,
+   "page": null
+  }
+ ],
+ "q:AlShebli China and the U.S. produce more impactful AI research when collaborating together": [
+  {
+   "doi": "10.1038/s41598-024-79863-5",
+   "title": "China and the U.S. produce more impactful AI research when collaborating together",
+   "first": "AlShebli",
+   "n_authors": 4,
+   "venue": "Scientific Reports",
+   "date": "2024-11-19",
+   "type": "journal-article",
+   "subtype": null,
+   "vol": "14",
+   "page": "28576"
+  },
+  {
+   "doi": "10.7249/rra4104-2",
+   "title": "Challenges When Collaborating with China on Space Research and Technology: Common Practices and Risks",
+   "first": "?",
+   "n_authors": 0,
+   "venue": "RAND Corporation",
+   "date": "2026",
+   "type": "edited-book",
+   "subtype": null,
+   "vol": null,
+   "page": null
+  },
+  {
+   "doi": "10.1609/aimag.v41i4.5312",
+   "title": "Escaping the McNamara Fallacy: Toward More Impactful Recommender Systems Research",
+   "first": "Jannach",
+   "n_authors": 2,
+   "venue": "AI Magazine",
+   "date": "2020-12",
+   "type": "journal-article",
+   "subtype": null,
+   "vol": "41",
+   "page": "79-95"
+  },
+  {
+   "doi": "10.2139/ssrn.5147607",
+   "title": "When AI Becomes an Integral Research Partner: How AI and Humans Together Can Redefine the Future of Scholarship",
+   "first": "Lee",
+   "n_authors": 1,
+   "venue": "Elsevier BV",
+   "date": "2025",
+   "type": "posted-content",
+   "subtype": "preprint",
+   "vol": null,
+   "page": null
+  }
+ ],
+ "q:Abbott I Think, Therefore I Invent: Creative Computers and the Future of Patent Law": [
+  {
+   "doi": "10.2139/ssrn.2727884",
+   "title": "I Think, Therefore I Invent: Creative Computers and the Future of Patent Law",
+   "first": "Abbott",
+   "n_authors": 1,
+   "venue": "SSRN Electronic Journal",
+   "date": "2016",
+   "type": "journal-article",
+   "subtype": null,
+   "vol": null,
+   "page": null
+  },
+  {
+   "doi": "10.1038/news.2009.454",
+   "title": "I think therefore I move?",
+   "first": "Abbott",
+   "n_authors": 1,
+   "venue": "Nature",
+   "date": "2009-5-7",
+   "type": "journal-article",
+   "subtype": null,
+   "vol": null,
+   "page": null
+  },
+  {
+   "doi": "10.5040/9781350903593",
+   "title": "I Think Therefore It Shows",
+   "first": "?",
+   "n_authors": 0,
+   "venue": "I Think Therefore It Shows",
+   "date": "2008",
+   "type": "other",
+   "subtype": null,
+   "vol": null,
+   "page": null
+  },
+  {
+   "doi": "10.1093/acprof:oso/9780190260637.003.0021",
+   "title": "“I Think, Therefore I Do”",
+   "first": "Nelson",
+   "n_authors": 3,
+   "venue": "Oxford Scholarship Online",
+   "date": "2017-5-18",
+   "type": "book",
+   "subtype": null,
+   "vol": null,
+   "page": null
+  }
+ ]
+}

@@ -6,22 +6,22 @@ NV = ("The 2026 Math Olympiad result for AI: not found.",
       "OpenAI’s “over 700 proofs” of October 2026: stated on Epoch’s page; the release itself was not read.",
       "UK: the government report of 18 March 2026 exists; that it leans to ending protection for computer-generated works comes from a law-firm note that blocks scripts.",
       "China: court rulings on AI-made works point both ways; no primary source read.",
-      "The coding study: full text read on arXiv. Its 2022 starting value and China’s share were not found there, so neither is drawn.",
+      "The coding study (Science 2026): read on arXiv. Its 2022 starting value and China’s share were not found there, so neither is drawn.",
       "Steam: two counts disagree (50% of October 2026 releases against 31% of January–July 2026). One is drawn, the other is named here.",
       "Deezer: no share found at source between January 2025 and April 2026, so none is drawn.",
       "Video: no platform publishes how much of what is uploaded is AI-made.",
-      "Chemistry and biology: no research-level test found in Epoch’s hub.",
-      "AI Index 2026 country figures: seen second-hand only, not used.")
+      "Chemistry and biology: each has a published test (ChemBench, LAB-Bench), and ChemBench a public board that runs. Epoch’s hub tracks neither. Their scores were not read, so none is drawn.",
+      "Science refuses scripts, so whether Kusumegi et al. (2025) was peer-reviewed could not be read: it is marked “review not confirmed”.",
+      "Kim, “‘AI-Generated Inventions’: Time to Get the Record Straight?” (GRUR International 2020, peer-reviewed): on record at Crossref, but none of its pages answers a script, so it is not listed.")
 SRC = (("the live tab", "https://veraldar.org/world-tree.html"), ("its data file", "https://veraldar.org/evolution.json"),
        ("Epoch · benchmarks", "https://epoch.ai/benchmarks"), ("Epoch · open math problems", "https://epoch.ai/benchmarks/frontiermath-erdos"),
        ("GitHub Octoverse 2026", "https://github.blog/news-insights/octoverse/octoverse-commits-pushes-reach-new-highs-in-2026-as-developers-build-with-agents/"),
        ("GitHub Innovation Graph", "https://github.com/github/innovationgraph"),
        ("WIPO · China top filer, 2019", "https://www.wipo.int/pressroom/en/articles/2020/article_0005.html"),
-       ("Daniotti et al. · who is using AI to code", "https://arxiv.org/abs/2506.08945"), ("Kobak et al. · excess words in abstracts", "https://arxiv.org/abs/2406.07016"),
        ("Google · 75%", "https://www.semafor.com/article/04/24/2026/google-ceo-says-75-of-companys-new-code-is-ai-generated"),
        ("OpenAI · 80%", "https://thenextweb.com/news/openai-brockman-80-percent-code-ai-productivity-claim"),
        ("Anthropic · 70–90%", "https://fortune.com/2026/01/29/100-percent-of-code-at-anthropic-and-openai-is-now-ai-written-boris-cherny-roon/"),
-       ("AI Scientist in Nature", "https://www.cs.ubc.ca/news/2026/03/ai-scientist"), ("Retraction Watch data", "https://gitlab.com/crossref/retraction-watch-data"),
+       ("Retraction Watch data", "https://gitlab.com/crossref/retraction-watch-data"),
        ("Erdős problems repo", "https://github.com/teorth/erdosproblems"),
        ("US Supreme Court · docket 25-449", "https://www.supremecourt.gov/docket/docketfiles/html/public/25-449.html"),
        ("USPTO guidance · 28 Nov 2025", "https://www.federalregister.gov/documents/2025/11/28/2025-21457/revised-inventorship-guidance-for-ai-assisted-inventions"),
@@ -42,9 +42,12 @@ SRC = (("the live tab", "https://veraldar.org/world-tree.html"), ("its data file
        ("mark 3 · ChatGPT", "https://openai.com/index/chatgpt/"), ("mark 4 · tool calls", "https://openai.com/index/function-calling-and-other-api-updates/"),
        ("mark 5 · MCP", "https://www.anthropic.com/news/model-context-protocol"), ("mark 6 · coding agents", "https://www.anthropic.com/news/claude-3-7-sonnet"))
 END = ('<h2 id="nv">Could not verify</h2><ul class="fd">' + "".join(f"<li>{x}</li>" for x in NV) + "</ul>"
-       + '<details><summary>sources · ' + str(len(SRC)) + ' links, each answered today</summary><ul class="sr">'
+       + '<details><summary>sources · ' + str(len(SRC)) + ' links, each answered today · papers are listed in their chapters</summary><ul class="sr">'
        + "".join(f'<li>{a} <a href="{u}">{u.split("/")[2].replace("www.", "")}</a></li>' for a, u in SRC) + "</ul></details>"
-       + f'<p class="k">what changed</p><p class="d s">{REV}: first version. Nothing earlier to compare with.</p>')
+       + f'<p class="k">what changed</p><p class="d s">{REV}: the published papers are in, under each chapter: {NPAP} papers and {PCNT["r"]} reports, each record read at its index today; '
+         f'{NNONE} indicators have none. The numbers follow the tab’s file of 20 Dec: both faults rev 1 found (the bounty flood, the frozen cache) were fixed live on 19 Dec. '
+         'Corrected: chemistry and biology each have a published test; rev 1 said none. The AI Index is now read at its source.</p>'
+         '<p class="d s">rev 1 · 2026-12-19 22:13 CET: first version.</p>')
 
 CSS = """:root{--bg:#07080e;--sb:#06070c;--sf:#0d0f18;--hv:#161a26;--bd:rgba(196,204,255,.13);--tx:#e9ebf5;--dm:#8b90a8;--ok:#72d19a;--act:#e6b35a;--bad:#ec7c7c;--inf:#7ab4e6;--acc:#199e70;color-scheme:dark}
 *{box-sizing:border-box}
@@ -71,13 +74,14 @@ figure{margin:16px 0 0}
 figure h4{display:flex;justify-content:space-between;align-items:baseline;gap:8px;font-size:11px;font-weight:400;color:var(--dm);margin:0 0 5px}
 figcaption{font-size:11px;color:var(--dm);margin-top:4px}
 figcaption b,figcaption i{color:var(--tx);font-weight:400}
-.ch{display:block;width:100%;height:auto;overflow:visible}
-.ch text{font:9.5px "CommitMono","Commit Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;fill:var(--dm)}
+.ch{display:block;width:100%;height:auto;overflow:visible;stroke-width:1.6}
+.ch text{font-size:9.5px;fill:var(--dm);stroke:none}
+.ch .m{text-anchor:middle}.ch .e{text-anchor:end}
 .ch .el,.ch .nl{fill:var(--tx)}
 .ch .el{font-size:10px}
 .ch .tg{font-size:7.5px;letter-spacing:.14em}
-.ch .sm{font-size:8px}
-.gl{stroke:rgba(196,204,255,.3);stroke-dasharray:1 3;fill:none}
+.ch .sm text{font-size:8px}
+.gl{stroke:rgba(196,204,255,.3);stroke-width:1;stroke-dasharray:1 3;fill:none}
 .ln{fill:none;stroke-linejoin:round;stroke-linecap:round}
 .ln.pv{stroke-dasharray:3 4;opacity:.6}
 .ln.pj{stroke-dasharray:7 4}
@@ -87,7 +91,7 @@ rect.sc,rect.hx{fill:url(#hx)}
 .hx{stroke:var(--dm);stroke-width:.7;stroke-dasharray:2 3}
 .ld{stroke:var(--dm);stroke-width:.6;fill:none}
 .br{stroke:var(--tx);stroke-width:1;fill:none}
-.nt{stroke:var(--dm);stroke-dasharray:2 3;fill:none;opacity:.75}
+.nt{stroke:var(--dm);stroke-width:1;stroke-dasharray:2 3;fill:none;opacity:.75}
 .nt.s{stroke:var(--tx);opacity:.5}
 .vd{margin:8px 0 0;padding:6px 9px;border-left:2px solid var(--dm);background:var(--sf);font-size:12px}
 .vd b{display:block;font-size:9.5px;letter-spacing:.2em;text-transform:uppercase;font-weight:400;margin-bottom:1px}
@@ -112,16 +116,16 @@ details{margin-top:12px;border:1px solid var(--bd);border-radius:4px}
 summary{cursor:pointer;padding:7px 9px;font-size:10px;letter-spacing:.16em;text-transform:uppercase;color:var(--dm)}
 .ind{padding:8px 9px;border-top:1px solid var(--bd)}
 .ind p{margin:0}
+.ind p:nth-child(2n){font-size:11px;color:var(--dm)}
+.ind p:nth-child(3){font-size:11.5px}
+.ind b{font-weight:400}
+.ind .y b{color:var(--ok)}.ind .n b{color:var(--bad)}.ind .h b{color:var(--act)}
 i.tg{font-style:normal;font-size:8.5px;letter-spacing:.1em;text-transform:uppercase;padding:1px 4px;border:1px solid var(--bd);border-radius:3px;margin-right:6px;color:var(--dm);white-space:nowrap}
 i.tg.today{color:var(--ok);border-color:var(--ok)}
 i.tg.proj{color:var(--act);border-color:var(--act);border-style:dashed}
 i.tg.model{color:var(--tx);border-color:var(--tx);border-style:dotted}
 i.tg.key{color:var(--inf);border-color:var(--inf)}
 i.tg.none{color:var(--bad);border-color:var(--bad)}
-.is,.ic{font-size:11px;color:var(--dm)}
-.ip{font-size:11.5px}
-.ic b{font-weight:400}
-.ic.y b{color:var(--ok)}.ic.n b{color:var(--bad)}.ic.h b{color:var(--act)}
 .gseg{display:inline-flex;border:1px solid var(--bd);border-radius:4px;overflow:hidden;font-size:10.5px;margin-bottom:6px}
 .gseg i,.gseg label{font-style:normal;padding:3px 9px;color:var(--dm);cursor:pointer}
 .gseg .no{opacity:.4;cursor:default}
@@ -163,7 +167,20 @@ i.tg.none{color:var(--bad);border-color:var(--bad)}
 i.tg.rep{color:var(--tx);border-color:var(--dm)}
 .ls .lw{color:var(--tx)}
 .ls .fz{border-top:1px dashed var(--act);padding:3px 0;font-size:9px;letter-spacing:.14em;text-transform:uppercase;color:var(--act)}
-.ls .fz+li{border-top:0}"""
+.ls .fz+li{border-top:0}
+.pd{margin:0;padding:0 9px 8px;font-size:11.5px}
+.pa li{position:relative;border-top:1px solid var(--bd);padding:6px 9px 6px 26px;font-size:11px}
+.pa li:before{content:"";position:absolute;left:10px;top:10px;width:8px;height:8px;border:1.5px solid var(--dm);border-radius:50%}
+.pa .v:before{background:var(--dm)}
+.pa .u:before{background:linear-gradient(90deg,var(--dm) 50%,transparent 50%)}
+.pa .r:before{border-radius:0}
+.pa .g,.pa .n{padding-left:9px;color:var(--dm)}
+.pa .g{padding-bottom:4px;font-size:9px;letter-spacing:.16em;text-transform:uppercase}
+.pa .g:before,.pa .n:before{display:none}
+.pa .g+li{border-top:0;padding-top:0}
+.pa .g+li:before{top:4px}
+.pa a{display:block;font-size:11.5px}
+.pa i{display:block;font-style:normal;color:var(--dm)}"""
 
 RAIL = '<nav class="rail">' + "".join(f'<a href="#c{i}">{i}</a>' for i in range(8)) + '<a href="#map">map</a><a href="#plan">plan</a><a href="#ask">ask</a></nav>'
 DOC = ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -172,9 +189,22 @@ DOC = ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="v
        f'<path d="M0 0V5" stroke="{DIM}" stroke-width="1" opacity=".55"/></pattern></defs></svg><main>'
        '<p class="k">world-tree · #evolution · architect review</p><h1>One story, seven questions</h1>'
        f'<p class="d s">{REV} · design only: nothing here is live</p>'
-       '<p>The tab, redrawn as one argument. Below: the new tab as eight frames carrying today’s real numbers, the data behind each frame, and five yes/no decisions.</p>'
-       + RAIL + F[0] + LEG + "".join(F[1:]) + MAP + PLAN + ASK + END + "</main></body></html>")
+       '<p>The tab, redrawn as one argument. Below: the new tab as eight frames carrying today’s real numbers, the data and the published papers behind each frame, and five yes/no decisions.</p>'
+       + RAIL + F[0] + LEG + "".join(F[1:]) + MAP + PLAN + ASK + END + "</main>")
 
+
+
+def lean(h):
+    """same parsed page, fewer bytes: unquote one-word attribute values (never right before "/>"), drop optional </p> and </li>."""
+    a, b = h.split("</style>", 1)
+    b = re.sub(r'(?<= )([a-zA-Z:-]+)="([A-Za-z0-9_.#%-]+)"(?=[ >])', r"\1=\2", b)
+    b = re.sub(r'(?<= )([a-zA-Z:-]+)="([A-Za-z0-9_.#%-]+)"/>', r"\1=\2 />", b)
+    b = re.sub(r"</p>(?=<(?:p|ul|ol|div|details|figure|h[1-6]|section|/div|/section|/details|/figure|/main)[ >])", "", b)
+    return a + "</style>" + b.replace("</li>", "")
+
+
+if os.environ.get("EVO_LEAN", "1") != "0":
+    DOC = lean(DOC)
 out = Path(sys.argv[1]) if len(sys.argv) > 1 else Path.home() / "Work/root-coord-pwa/artifacts/evolution-architect-redesign.html"
 out.write_text(DOC, encoding="utf-8")
 print(f"{out} · {len(DOC.encode()) / 1024:.1f} KB · {DOC.count('<svg class=')} charts · {sum(NTAG.values())} indicators {NTAG} · probes {NPRB} · signed-commit months {len(SHARE)} (last {GLAST} {S11:.2f}%)")

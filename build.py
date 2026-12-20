@@ -7,13 +7,16 @@ Build: cat head.part body.part tail.part > build.py && python3 -I build.py [out.
 import html
 import json
 import math
+import os
+import re
 import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 D = HERE / "data"
 J = lambda p: json.load(open(p))
-EV, CP = J(D / "evolution.json"), J(D / "countries_pct.json")          # the files the live page serves (12-19) + the lead's OECD pull
+EV, CP = J(D / "evolution.json"), J(D / "countries_pct.json")          # the file the live page serves (fetched 12-20) + the lead's OECD pull
+EV0 = J(D / "evolution-1219.json")                                     # the same file on 12-19, before the flood guard went live
 EP, OAX, OAS = J(D / "epoch-series.json"), J(D / "openalex.json"), J(D / "openalex-oa.json")
 PM, SO, AX, OB = J(HERE / "probe/pubmed-markers.json"), J(D / "so-questions.json"), J(D / "arxiv-terms.json"), J(D / "orange-summary.json")
 OBL, RW = J(D / "orange-late.json"), J(D / "rw-summary.json")
@@ -45,6 +48,26 @@ def k(v):
     return f"{v / 1000:.1f}k" if v >= 10000 else f"{v:,.0f}"
 
 
+def t10(v):
+    """a whole number of tenths as the shortest SVG literal: 47 -> 4.7, -9 -> -.9, 20 -> 2"""
+    a, b = divmod(abs(v), 10)
+    return ("-" if v < 0 else "") + (str(a) if a or not b else "") + (f".{b}" if b else "")
+
+
+def rel(P):
+    """a polyline as one relative path, exact to 0.1 px: the deltas are taken between the rounded points, so nothing drifts."""
+    q = [(round(x * 10), round(y * 10)) for x, y in P]
+    d = f"M{t10(q[0][0])} {t10(q[0][1])}"
+    for i, ((x0, y0), (x1, y1)) in enumerate(zip(q, q[1:])):
+        a, b = t10(x1 - x0), t10(y1 - y0)
+        d += ("l" if i == 0 else ("" if a[0] == "-" else " ")) + a + ("" if b[0] == "-" else " ") + b
+    return d
+
+
+AN = {"start": "", "middle": " m", "end": " e"}                         # text-anchor as a class (CSS: .ch .m, .ch .e)
+SW = lambda w: "" if w == 1.6 else f' stroke-width="{w:g}"'           # 1.6 is the chart default, inherited from .ch
+
+
 class Ch:
     """One line chart in the tab's grammar: dotted grid, thin lines, direct end labels, one axis."""
 
@@ -64,11 +87,9 @@ class Ch:
         return s.mt + (1 - f) * s.ph
 
     def grid(s, yt, xt):
-        for v, lab in yt:
-            y = n1(s.py(v))
-            s.g.append(f'<path class="gl" d="M{s.ml} {y}H{n1(s.ml + s.pw)}"/><text x="{s.ml - 5}" y="{n1(s.py(v) + 3)}" text-anchor="end">{E(lab)}</text>')
-        for v, lab in xt:
-            s.g.append(f'<text x="{n1(s.px(v))}" y="{s.h - 4}" text-anchor="middle">{E(lab)}</text>')
+        s.g.append('<path class="gl" d="' + "".join(f"M{s.ml} {n1(s.py(v))}h{n1(s.pw)}" for v, _ in yt) + '"/><g class="e">'
+                   + "".join(f'<text x="{s.ml - 5}" y="{n1(s.py(v) + 3)}">{E(lab)}</text>' for v, lab in yt) + '</g><g class="m">'
+                   + "".join(f'<text x="{n1(s.px(v))}" y="{s.h - 4}">{E(lab)}</text>' for v, lab in xt) + "</g>")
         return s
 
     def band(s, xa, xb, lines, cls="np"):
@@ -76,14 +97,14 @@ class Ch:
         x, w = s.px(xa), s.px(xb) - s.px(xa)
         s.b.append(f'<rect class="{cls}" x="{n1(x)}" y="{s.mt}" width="{n1(w)}" height="{n1(s.ph)}"/>')
         for i, t in enumerate(lines):
-            s.b.append(f'<text class="tg" x="{n1(x + w / 2)}" y="{n1(s.mt + 12 + i * 10)}" text-anchor="middle">{E(t)}</text>')
+            s.b.append(f'<text class="tg m" x="{n1(x + w / 2)}" y="{n1(s.mt + 12 + i * 10)}">{E(t)}</text>')
         return s
 
     def vmark(s, x, lab, cls="nt", dy=0, anchor="middle", dx=0):
         xx = n1(s.px(x))
         s.b.append(f'<path class="{cls}" d="M{xx} {s.mt}V{n1(s.mt + s.ph)}"/>')
         if lab:
-            s.top.append(f'<text class="nl" x="{n1(s.px(x) + dx)}" y="{n1(s.mt - 3 + dy)}" text-anchor="{anchor}">{E(lab)}</text>')
+            s.top.append(f'<text class="nl{AN[anchor]}" x="{n1(s.px(x) + dx)}" y="{n1(s.mt - 3 + dy)}">{E(lab)}</text>')
         return s
 
     def line(s, pts, c, w=1.6, cls="", end=None, step=False, dots=None, hold=None, op=1):
@@ -96,19 +117,19 @@ class Ch:
                 d += f"H{n1(s.px(hold))}"
                 P.append((s.px(hold), P[-1][1]))
         else:
-            d = "M" + "L".join(f"{n1(x)} {n1(y)}" for x, y in P)
+            d = rel(P)
         o = f' opacity="{op}"' if op != 1 else ""
-        s.l.append(f'<path class="ln {cls}" d="{d}" stroke="{c}" stroke-width="{w}"{o}/>')
+        s.l.append(f'<path class="{("ln " + cls).strip()}" d="{d}" stroke="{c}"{SW(w)}{o}/>')
         if dots:
             Q = P[:-1] if (step and hold is not None) else P
             f = SB if dots == "h" else c
-            s.l.append("".join(f'<circle cx="{n1(x)}" cy="{n1(y)}" r="2.6" fill="{f}" stroke="{c}" stroke-width="1.4"/>' for x, y in Q))
+            s.l.append(f'<g fill="{f}" stroke="{c}" stroke-width="1.4">' + "".join(f'<circle cx="{n1(x)}" cy="{n1(y)}" r="2.6"/>' for x, y in Q) + "</g>")
         if end:
             s.ends.append([P[-1][1], P[-1][0], end, c])
         return s
 
     def note(s, x, y, t, anchor="start", cls="nl", dx=0, dy=0):
-        s.top.append(f'<text class="{cls}" x="{n1(s.px(x) + dx)}" y="{n1(s.py(y) + dy)}" text-anchor="{anchor}">{E(t)}</text>')
+        s.top.append(f'<text class="{cls}{AN[anchor]}" x="{n1(s.px(x) + dx)}" y="{n1(s.py(y) + dy)}">{E(t)}</text>')
         return s
 
     def raw(s, t):
@@ -145,8 +166,7 @@ ENDM = mp(min(max(mi(p) for p in m) for m in MON.values()))             # last m
 roll = lambda m, p: sum(m[mp(mi(p) - j)] for j in range(12))
 FLC, GTR, LIVEGH = J(HERE / "probe/gh-flood-count.json"), J(HERE / "probe/gh-topic-raw.json"), J(HERE / "probe/live-github.json")
 FLOOD = FLC["mk_2026-11"][0]                                            # entries for one bounty site among November's new "ai-agents" repos (none in October)
-RAWT = dict(MON["tools"])                                               # the series as the tab draws it today
-MON["tools"] = {p: v - (FLOOD if p == "2026-11" else 0) for p, v in RAWT.items()}
+RAWT = mser(EV0["tools"]["months"])                                     # the series as the tab drew it until 12-19 (the live file is guarded since)
 C12RAW = roll(RAWT, ENDM) / roll(RAWT, "2019-12")
 C12 = {a: roll(m, ENDM) / roll(m, "2019-12") for a, m in MON.items()}   # the live "one global view" numbers
 TOOLS = MON["tools"]
@@ -215,7 +235,7 @@ def c0():
                            ("lean", G1, 1.6, "lean"), ("tools", ACC, 2.75, "ai tools")):
         m = MON[a]
         c.line([(yf(p), roll(m, p) / roll(m, "2019-12")) for p in ms], col, w, end=f"×{C12[a]:,.0f} {lab}" if C12[a] >= 100 else f"×{C12[a]:.1f} {lab}")
-    return c.svg("One global view: every series as a multiple of its 2019 level, log scale, with three dated marks")
+    return c.svg("Every series as a multiple of 2019, log scale, three dated marks")
 
 
 def c1a():
@@ -226,7 +246,7 @@ def c1a():
     c.note(PCROSS + .2, 70000, f"{PCROSS}: China passes", dy=9, dx=-3, anchor="end")
     c.line([(y + .5, PCT["USA"][y]) for y in sorted(PCT["USA"])], INFO, end=f"{PCT['USA'][PLAST] / 1000:.1f}k US")
     c.line([(y + .5, PCT["CHN"][y]) for y in sorted(PCT["CHN"])], ACT, 2.2, end=f"{PCT['CHN'][PLAST] / 1000:.1f}k China")
-    return c.svg("Patent filings a year by applicant country, China and United States, 2015 to 2023")
+    return c.svg("Patent filings a year, China and US, 2015–2023")
 
 
 def c1b():
@@ -237,7 +257,7 @@ def c1b():
     c.note(ACROSS + .2, 60000, f"{ACROSS}: China passes", dy=9, dx=-3, anchor="end")
     c.line([(y + .5, AIP["us"][y]) for y in sorted(AIP["us"])], INFO, end=f"{AIP['us'][2025] / 1000:.1f}k US")
     c.line([(y + .5, AIP["cn"][y]) for y in sorted(AIP["cn"])], ACT, 2.2, end=f"{AIP['cn'][2025] / 1000:.1f}k China")
-    return c.svg("AI papers a year by country of the authors, China and United States, 2015 to 2025")
+    return c.svg("AI papers a year, China and US, 2015–2025")
 
 
 def c1c():
@@ -252,7 +272,7 @@ def c1c():
     y = n1(c.py(CNN) + 9)
     c.raw(f'<path class="br" d="M{n1(c.px(x1))} {y}H{n1(c.px(now))}M{n1(c.px(x1))} {n1(c.py(CNN) + 6)}v6M{n1(c.px(now))} {n1(c.py(CNN) + 6)}v6"/>')
     c.note((x1 + now) / 2, CNN, f"{LAGC:.0f} months", anchor="middle", dy=21)
-    return c.svg("Best model by country on Epoch's capability index, United States and China, 2023 to 2026")
+    return c.svg("Best model on Epoch’s index, US and China, 2023–2026")
 
 
 QX = lambda q: int(q[:4]) + (int(q[5]) - .5) / 4
@@ -267,7 +287,7 @@ def c2():
     c.line([(yf("2026-10"), TOOLS["2026-10"]), (yf(ENDM), RAWT[ENDM])], ACC, 1.6, "sc")
     c.note(yf(ENDM), RAWT[ENDM], f"{RAWT[ENDM] / 1000:.0f}K RAW", anchor="end", dx=-7, dy=3, cls="tg")
     c.line([(yf(p), v) for p, v in sorted(TOOLS.items()) if p >= "2021-01"], ACC, 2.75, end=f"{TOOLS[ENDM] / 1000:.0f}k tool repos")
-    return c.svg("New AI-tool repositories a month and arXiv papers on language-model agents a month, 2021 to 2026, log scale, six dated marks")
+    return c.svg("New AI-tool repos and agent papers a month, 2021–2026, log scale, six marks")
 
 
 def c3():
@@ -281,7 +301,7 @@ def c3():
     c.line([(2026.21, 17), (2026.71, 40)], TEXT, dots="h", end="40% agent PRs")
     c.note(2026.21, 17, "17%", anchor="end", dx=-5, dy=3)
     c.line([(yf(p), v) for p, v in sorted(SHARE.items())], ACC, 2.75, end=f"{SHARE[GLAST]:.0f}% signed commits")
-    return c.svg("How much code AI writes, four rulers on one percent axis: signed commits, agent-started pull requests, a classifier study, and what the labs say")
+    return c.svg("How much code AI writes: signed commits, agent pull requests, a classifier study, the labs’ claims")
 
 
 def c3b():
@@ -290,7 +310,7 @@ def c3b():
     c.vmark(2022.91, "ChatGPT", "nt s")
     pts = [(yf(p), v) for p, v in sorted(SOQ.items()) if p >= "2019-11"]
     c.line(pts, "#d6dce3", end=f"{SOQ['2026-11']:,} a month")
-    return c.svg("Questions asked on Stack Overflow a month, 2019 to 2026, log scale")
+    return c.svg("Stack Overflow questions a month, 2019–2026, log scale")
 
 
 def c4a():
@@ -301,7 +321,7 @@ def c4a():
         s = PMS[w_]
         c.line([(y + .5, s[y]) for y in range(2015, 2026)], col, wd)
         c.line([(2025.5, s[2025]), (2026.5, s[2026])], col, wd, "pv", end=f"{s[2026]:.1f}% “{w_}”" if s[2026] >= .1 else f"{s[2026]:.2f}% “{w_}”")
-    return c.svg("Share of PubMed abstracts carrying three words language models overuse, 2015 to 2026")
+    return c.svg("Share of PubMed abstracts with three overused words, 2015–2026")
 
 
 def c4b():
@@ -310,7 +330,7 @@ def c4b():
     for f, col, wd in (("chemistry", G3, 1.6), ("math", ACC, 2.75), ("medicine", G2, 1.6), ("biology", G1, 1.6), ("physics", INFO, 1.6)):
         s = AIU[f]
         c.line([(y + .5, s[y]) for y in sorted(s) if not (f == "biology" and y == 2022)], col, wd, end=f"{s[2025]:.1f}% {f}")
-    return c.svg("Share of each field's papers that name an AI method in title or abstract, 2015 to 2025")
+    return c.svg("Share of each field’s papers naming an AI method, 2015–2025")
 
 
 def c5a():
@@ -322,7 +342,7 @@ def c5a():
     c.line(S("physics"), INFO, step=True, hold=now, end=f"{B['physics'][-1][1]:.0f}% physics test")
     c.line(S("math_t4"), ACC, 1.6, step=True, hold=now, end=f"{B['math_t4'][-1][1]:.0f}% math test")
     c.line(S("erdos"), ACC, 2.75, step=True, hold=now, end=f"{B['erdos'][-1][1]:.0f}% open problems")
-    return c.svg("Best score so far on research-level tests: math, physics, software, and a set of open math problems, 2024 to 2026")
+    return c.svg("Best score on research-level tests: math, physics, code, open problems, 2024–2026")
 
 
 def c5m():
@@ -330,7 +350,7 @@ def c5m():
     c.grid([(1, "×1"), (1.5, "×1.5"), (2, "×2")], [(2025, "2025"), (2025.5, "jul"), (2026, "2026"), (2026.5, "jul")])
     for f, col, wd, lab in (("biology", G3, 1.6, "biomedicine"), ("physics", INFO, 1.6, "physics"), ("cs", G1, 1.6, "comp. sci."), ("math", ACC, 2.75, "math")):
         c.line([(yf(p), v) for p, v in YOY[f]], col, wd, end=f"×{YOY[f][-1][1]:.2f} {lab}")
-    return c.svg("Papers a month in each field as a multiple of the same month a year before, January 2025 to November 2026")
+    return c.svg("Papers a month by field against a year before, 2025–2026")
 
 
 def c5y():
@@ -340,7 +360,7 @@ def c5y():
                             ("cs", G1, 1.6, "comp. sci."), ("ai", "#d6dce3", 1.6, "AI")):
         s = FLD[f]
         c.line([(y + .5, s[y] / s[2015]) for y in sorted(s) if not (f == "biology" and y == 2022)], col, wd, end=f"×{s[2025] / s[2015]:.1f} {lab}")
-    return c.svg("Papers a year in each field as a multiple of 2015, the chart the tab has today")
+    return c.svg("Papers a year by field against 2015, the tab’s chart today")
 
 
 def c6a():
@@ -349,7 +369,7 @@ def c6a():
     c.band(PLAST + 1, 2027, ["not", "published", "yet"])
     for a, col, wd, lab in (("total", "#d6dce3", 1.6, "all"), ("medicine", ACT, 2.2, "medicine"), ("ai", ACC, 1.6, "AI-related")):
         c.line([(y + .5, PX[a][y]) for y in sorted(PX[a])], col, wd, end=f"×{PX[a][PLAST]:.1f} {lab}")
-    return c.svg("Worldwide patent filings a year as a multiple of 2015: all, medicine, AI-related, 2015 to 2023")
+    return c.svg("World patent filings against 2015: all, medicine, AI-related, 2015–2023")
 
 
 G2025 = (SUB[2025] / SUB[2020]) ** (1 / 5)
@@ -367,7 +387,7 @@ def c7a():
     c.note(2020.5, SUB[2020], "added", dy=15)
     c.note(2031, min(v for _, v in ex), "expiry dates on file", anchor="middle", dy=15)
     c.note(2029.2, PROJ[2029], "PROJECTION", anchor="end", dy=-8, cls="tg")
-    return c.svg("Patents on approved US drugs: added a year (measured 2020 to 2025, then a labelled projection) against those whose expiry date falls in each year (schedule)")
+    return c.svg("Patents on US drugs: added a year, measured then projected, against those falling due")
 
 
 DEEZ = [("2025-01", 10), ("2026-04", 44), ("2026-06", 50)]            # Deezer newsroom, read 12-19 (">50%" at the June 2026 peak)
@@ -379,21 +399,21 @@ def c7c():
     c.grid(YT((0, 20, 40, 60), lambda v: f"{v}%"), [(2024, "2024"), (2025, "'25"), (2026, "2026")])
     c.line([(yf(p), v) for p, v in DEEZ], "#d6dce3", dots="h", end="50%+ new music")
     c.line([(yf(p), v) for p, v in STEAM], G2, dots="h", end="50% new games")
-    return c.svg("Reported by the platforms: share of new music uploads on Deezer that are fully AI-made, and share of new Steam games that disclose AI content")
+    return c.svg("Reported AI share of new music on Deezer and of new Steam games")
 
 
 def fork():
     """the forward view as the tree itself: one measured trunk, two labelled scenario branches."""
-    t = f'<svg class="ch" viewBox="0 0 {W} 250" role="img" aria-label="A trunk measured to today that forks into two scenario branches: shared and enclosed">'
+    t = f'<svg class="ch" viewBox="0 0 {W} 250" role="img" aria-label="A measured trunk forking into two scenario branches: shared, enclosed">'
     for x, a, name, rows in ((4, "start", "SHARED", ("what AI makes alone", "stays nobody’s; open", "models keep pace; old", "patents fall on time")),
                              (328, "end", "ENCLOSED", ("a person signs what AI", "found; more patents on", "each medicine; the best", "models stay closed"))):
-        t += f'<text class="el" x="{x}" y="12" text-anchor="{a}" style="letter-spacing:.2em">{name}</text><text class="tg" x="{x}" y="24" text-anchor="{a}">SCENARIO · IF, NOT WHEN</text>'
-        t += "".join(f'<text x="{x}" y="{38 + i * 11}" text-anchor="{a}">{E(r)}</text>' for i, r in enumerate(rows))
-    t += '<path class="gl" d="M10 178H322"/><text x="322" y="174" text-anchor="end">today · Dec 2026</text>'
+        t += f'<g class="{AN[a].strip()}"><text class="el" x="{x}" y="12" style="letter-spacing:.2em">{name}</text><text class="tg" x="{x}" y="24">SCENARIO · IF, NOT WHEN</text>'
+        t += "".join(f'<text x="{x}" y="{38 + i * 11}">{E(r)}</text>' for i, r in enumerate(rows)) + "</g>"
+    t += '<path class="gl" d="M10 178H322"/><text class="e" x="322" y="174">today · Dec 2026</text>'
     t += f'<path class="ln sc" d="M166 178C166 132 70 146 58 88" stroke="{OKC}" stroke-width="2.4"/><path class="ln sc" d="M166 178C166 132 262 146 274 88" stroke="{BAD}" stroke-width="2.4"/>'
-    t += f'<path class="ln" d="M166 246V178" stroke="{TEXT}" stroke-width="2.75"/><circle cx="166" cy="178" r="4" fill="{SB}" stroke="{TEXT}" stroke-width="1.6"/>'
+    t += f'<path class="ln" d="M166 246V178" stroke="{TEXT}" stroke-width="2.75"/><circle cx="166" cy="178" r="4" fill="{SB}" stroke="{TEXT}"/>'
     t += '<text class="el" x="176" y="226">measured</text><text x="176" y="238">chapters 1–6</text>'
-    t += '<text class="tg" x="156" y="214" text-anchor="end">6 TRIPWIRES</text><text x="156" y="226" text-anchor="end">say which way</text><text x="156" y="238" text-anchor="end">it leans</text>'
+    t += '<g class="e"><text class="tg" x="156" y="214">6 TRIPWIRES</text><text x="156" y="226">say which way</text><text x="156" y="238">it leans</text></g>'
     return t + "</svg>"
 
 
@@ -410,18 +430,20 @@ def vd(kind, text):
 def frame(i, key, name, marks, thesis, body, verdict, plan, nxt):
     return (f'<section class="fr" id="c{i}"><div class="fk"><span><b>{i}</b> · {name}</span><span>{mk(*marks)}</span></div>'
             f'<p class="th"><span>the thesis</span>“{thesis}”</p>{body}{verdict}'
-            f'<details class="pl"><summary>data plan · chapter {i} · {plan.count("<div class=ind>")} indicators</summary>{plan}</details>'
+            f'<details><summary>data plan · chapter {i} · {plan.count("<div class=ind>")} indicators</summary>{plan}</details>{PAPH[i]}'
             + (f'<a class="nx" href="#c{nxt[0]}">next · {nxt[1]} →</a>' if nxt else "") + "</section>")
 
 
+INDN, INDT, INDP = [], [], []                                          # indicator names, status tags and probe results, in page order
 TAG = {"T": ("today", "measurable today"), "R": ("rep", "reported"), "P": ("proj", "projection"), "M": ("model", "model"), "K": ("key", "needs a key"), "X": ("none", "no source")}
 PRB = {"y": ("✓", "checked · works"), "n": ("✗", "checked · fails"), "h": ("◐", "checked · partly"), "u": ("·", "nothing to call")}
 
 
 def ind(tag, name, src, proxy, probe, pnote):
     """one indicator: status tag · name · source line (key, licence, cadence, lag) · how honest the proxy is · probe result."""
-    return (f'<div class=ind><p class="in"><i class="tg {TAG[tag][0]}">{TAG[tag][1]}</i>{name}</p><p class="is">{src}</p>'
-            f'<p class="ip">{proxy}</p><p class="ic {probe}"><b>{PRB[probe][0]} {PRB[probe][1]}</b> · {pnote}</p></div>')
+    INDN.append(name), INDT.append(tag), INDP.append(probe)
+    return (f'<div class=ind><p><i class="tg {TAG[tag][0]}">{TAG[tag][1]}</i>{name}</p><p>{src}</p>'
+            f'<p>{proxy}</p><p class="{probe}"><b>{PRB[probe][0]} {PRB[probe][1]}</b> · {pnote}</p></div>')
 
 
 fig = lambda title, svg, cap, marks=(): f'<figure><h4>{title}<span>{mk(*marks)}</span></h4>{svg}<figcaption>{cap}</figcaption></figure>'
@@ -469,7 +491,7 @@ P[1] = (
 P[2] = (
     ind("T", "New AI-tool repositories a month", "GitHub repo search by topic · keyless · 10 requests a minute · live on the tab",
         "Tags are self-chosen. Since 2025 agents open repositories themselves, so the line also counts machine output.", "y",
-        f"live series · {FLOOD / 1000:.0f}k of November’s {RAWT[ENDM] / 1000:.0f}k are one bounty site’s entries: needs a flood guard")
+        f"live series · guarded since 19 Dec: {FLOOD / 1000:.0f}k of November’s raw {RAWT[ENDM] / 1000:.0f}k were one bounty site’s entries")
     + ind("T", "Papers on language-model agents", "arXiv API · keyless · CC0 metadata · daily", "Counts wording in abstracts: follows fashion as well as work.", "y",
           f"{AX['2022Q1']['llm_agent']} a quarter (early 2022) → {AX['2026Q3']['llm_agent']:,}")
     + ind("T", "How long a task the best model carries", "METR time horizon, inside Epoch’s benchmark zip · keyless · CC BY",
@@ -510,7 +532,8 @@ P[5] = (
     + ind("T", "Biology preprints a month", "bioRxiv API · keyless", "Preprints only.", "h", "API answers · not wired")
     + ind("T", "AI-designed drugs in trials", "ClinicalTrials.gov API v2 · keyless · daily",
           "A search for “artificial intelligence” returns 4,831 studies, mostly AI as a device. A hand-kept list of molecules is needed.", "h", "API answers · list not built")
-    + ind("X", "Chemistry", "none found", "No open research test in Epoch’s hub; chemRxiv refuses scripts.", "n", "403")
+    + ind("T", "Chemistry test scores", "ChemBench leaderboard on Hugging Face · keyless", "A published test with a public board. Not in Epoch’s hub; whether the board keeps dates was not read.", "h",
+          "board runs · last changed Sep 2026 · scores not read")
     + ind("X", "Share of a field’s results found by AI", "none, in any field", "The number this chapter is about. Authors are not asked.", "u", "no source exists"))
 P[6] = (
     ind("T", "World patent filings: all, medicine, AI-related", "OECD · live on the tab · lag 2–3 years, drawn as a “not published yet” band",
@@ -540,9 +563,157 @@ P[7] = (
           "Law, not data: it says what may be patented, not what is.", "y", "both texts read")
     + ind("M", "The order of the fields", "model: what it costs to check a result", "Can be proven wrong: physics has to bend before biology does.", "u", "a model")
     + ind("M", "The two branches", "model: the six tripwires", "States conditions, never dates.", "u", "a model"))
-ALLP = "".join(P.values())
-NTAG = {t: ALLP.count(f'class="tg {TAG[t][0]}"') for t in TAG}
-NPRB = {p: ALLP.count(f'class="ic {p}"') for p in PRB}
+NTAG, NPRB = {t: INDT.count(t) for t in TAG}, {p: INDP.count(p) for p in PRB}
+
+
+# ---------------------------------------------------------------- the published papers behind each chapter (rev 2)
+# mark: v peer-reviewed · p preprint · u published, but peer review not confirmed (the entry says why) · r report, never counted as a paper.
+# entry: (mark, title, authors, venue + year, link, note on the link, what it found). Every record was read on 20 Dec at arXiv, Crossref, Europe PMC, Semantic Scholar or the venue's own list.
+# A group names the indicators it serves by their place in the chapter's data plan; () is the chapter's claim itself.
+CHN, _o = {}, 0
+for _i in P:
+    _n = P[_i].count("<div class=ind>")
+    CHN[_i], _o = INDN[_o:_o + _n], _o + _n
+MKW = {"v": "peer-reviewed", "p": "preprint", "r": "report"}
+ax, dx = (lambda n: "https://arxiv.org/abs/" + n), (lambda n: "https://doi.org/" + n)
+pmc = lambda n: f"https://pmc.ncbi.nlm.nih.gov/articles/PMC{n}/"
+OC = "open copy"
+PAP = {
+    1: ("On volume the papers agree: China leads. On quality they split: one doubts the patent surge, one has China ahead in top-cited papers.", (
+        ((1,), "patent filings", (
+            ("v", "China as number one? Evidence from China’s most recent patenting surge", "Hu, Zhang &amp; Zhao", "J. Development Economics 2017", dx("10.1016/j.jdeveco.2016.09.004"), "",
+             "Part of China’s patent surge was filed for reasons other than invention."),)),
+        ((2,), "AI papers by country", (
+            ("v", "A discussion of measuring the top-1% most-highly cited publications: quality and impact of Chinese papers", "Wagner, Zhang &amp; Leydesdorff", "Scientometrics 2022",
+             dx("10.1007/s11192-022-04291-z"), "", "All fields: China passed the US in the top 1% most-cited papers in 2019."),
+            ("v", "China and the U.S. produce more impactful AI research when collaborating together", "AlShebli et al.", "Scientific Reports 2024", dx("10.1038/s41598-024-79863-5"), "",
+             "5 million AI papers: the two countries lead the field, and do best together."),
+            ("p", "OpenAlex: A fully-open index of scholarly works, authors, venues, institutions, and concepts", "Priem, Piwowar &amp; Orr", "arXiv 2022", ax("2205.01833"), "",
+             "The open index these paper counts come from."))),
+        ((3, 4), "best model · open against closed", (
+            ("p", "A Rosetta Stone for AI Benchmarks", "Ho et al.", "arXiv 2025", ax("2512.00193"), "", "The method behind Epoch’s index: many tests on one scale."),)),
+        ((5,), "notable models", (
+            ("r", "The 2026 AI Index Report", "Stanford HAI", "2026", "https://hai.stanford.edu/ai-index/2026-ai-index-report", "",
+             "China leads in papers, citations and patents. The gap between the best models: 2.7%."),)))),
+    2: ("The papers date the leap: the model in mid-2021, acting in late 2022, tool calls in early 2023.", (
+        ((2,), "papers on agents", (
+            ("v", "ReAct: Synergizing Reasoning and Acting in Language Models", "Yao et al.", "ICLR 2023", ax("2210.03629"), OC, "A model that reasons, then acts. Posted October 2022."),
+            ("v", "Toolformer: Language Models Can Teach Themselves to Use Tools", "Schick et al.", "NeurIPS 2023", ax("2302.04761"), OC, "A model that teaches itself to call tools. Posted February 2023."))),
+        ((3,), "task length", (
+            ("v", "Measuring AI Ability to Complete Long Software Tasks", "Kwa et al.", "NeurIPS 2025", ax("2503.14499"), OC, "The task length a model can carry doubles about every seven months."),)),
+        ((4,), "the six marks · mark 1", (
+            ("p", "Evaluating Large Language Models Trained on Code", "Chen et al.", "arXiv 2021", ax("2107.03374"), "", "Codex solves 28.8% of its test; GPT-3 solves 0%."),)))),
+    3: ("The one count says 29%, not all. On speed, three trials disagree: 26% more tasks, 56% faster, 19% slower.", (
+        ((2,), "pull requests by agents", (
+            ("p", "The Rise of AI Teammates in Software Engineering (SE) 3.0: How Autonomous Coding Agents Are Reshaping Software Engineering", "Li, Zhang &amp; Hassan", "arXiv 2025", ax("2507.15003"), "",
+             "A dataset of 456,000 pull requests opened by five coding agents."),)),
+        ((3,), "AI-written share", (
+            ("v", "Who is using AI to code? Global diffusion and impact of generative AI", "Daniotti et al.", "Science 2026", ax("2506.08945"), OC,
+             "AI writes 29% of new Python functions in the US. Output: +3.6%."),)),
+        ((5,), "Stack Overflow", (
+            ("v", "Large language models reduce public knowledge sharing on online Q&amp;A platforms", "del Rio-Chanona, Laurentsyeva &amp; Wachs", "PNAS Nexus 2024", pmc("11421660"), OC,
+             "Stack Overflow activity fell 25% within six months of ChatGPT."),)),
+        ((), "the claim · are developers faster?", (
+            ("v", "The Effects of Generative AI on High-Skilled Work: Evidence from Three Field Experiments with Software Developers", "Cui et al.", "Management Science 2026",
+             "https://ideas.repec.org/a/inm/ormnsc/v72y2026i11p9408-9420.html", "index record", "4,867 developers at three firms: 26% more tasks completed."),
+            ("p", "The Impact of AI on Developer Productivity: Evidence from GitHub Copilot", "Peng et al.", "arXiv 2023", ax("2302.06590"), "", "One set task, finished 55.8% faster with Copilot."),
+            ("p", "Measuring the Impact of Early-2025 AI on Experienced Open-Source Developer Productivity", "Becker et al.", "arXiv 2025", ax("2507.09089"), "",
+             "Experienced open-source developers were 19% slower with AI."))))),
+    4: ("The peer-reviewed counts agree with the claim: from 2023, and at scale.", (
+        ((1, 2), "marker words · abstracts through a model", (
+            ("v", "Delving into LLM-assisted writing in biomedical publications through excess vocabulary", "Kobak et al.", "Science Advances 2025", ax("2406.07016"), OC,
+             "At least 13.5% of 2024 biomedical abstracts were processed by a model."),
+            ("v", "Quantifying large language model usage in scientific papers", "Liang et al.", "Nature Human Behaviour 2025", dx("10.1038/s41562-025-02273-8"), "",
+             "Up to 22% of computer-science papers carry model-edited text."))),
+        ((3,), "AI method by field", (
+            ("v", "Artificial intelligence tools expand scientists’ impact but contract science’s focus", "Hao et al.", "Nature 2026", dx("10.1038/s41586-025-09922-y"), "",
+             "Scientists who use AI publish 3× the papers, on a narrower set of topics."),)),
+        ((4,), "papers a month", (
+            ("u", "Scientific production in the era of large language models", "Kusumegi et al.", "Science 2025", ax("2601.13187"), "review not confirmed | " + OC,
+             "Authors who adopt a model post 24–89% more papers."),)),
+        ((5,), "retractions", (
+            ("p", "Tortured phrases: A dubious writing style emerging in science. Evidence of critical issues affecting established journals", "Cabanac, Labbé &amp; Magazinov", "arXiv 2021", ax("2107.06751"), "",
+             "Machine-paraphrased text in established journals, before ChatGPT."),)),
+        ((6,), "no human author", (
+            ("v", "Towards end-to-end automation of AI research", "Lu et al.", "Nature 2026", dx("10.1038/s41586-026-10265-5"), "", "A paper written end to end by AI passed review at a workshop."),)))),
+    5: ("Every test began near zero. Chemistry and biology have published tests too; they are not on this page’s charts yet.", (
+        ((1,), "test records", (
+            ("p", "FrontierMath: A Benchmark for Evaluating Advanced Mathematical Reasoning in AI", "Glazer et al.", "arXiv 2024", ax("2411.04872"), "", "Research math: at launch the best models solved under 2%."),
+            ("p", "Probing the Critical Point (CritPt) of AI Reasoning: a Frontier Physics Research Benchmark", "Zhu et al.", "arXiv 2025", ax("2509.26574"), "",
+             "Research physics, first version: the best model scored 5.7%."),
+            ("v", "SWE-bench: Can Language Models Resolve Real-World GitHub Issues?", "Jimenez et al.", "ICLR 2024", ax("2310.06770"), OC, "Real code issues: at launch the best model fixed 1.96%."),
+            ("v", "Olympiad-level formal mathematical reasoning with reinforcement learning", "Hubert et al.", "Nature 2026", dx("10.1038/s41586-025-09833-y"), "",
+             "Silver-medal score at the 2024 Olympiad, with proofs checked in Lean."),
+            ("v", "Solving olympiad geometry without human demonstrations", "Trinh et al.", "Nature 2024", dx("10.1038/s41586-023-06747-5"), "", "25 of 30 olympiad geometry problems solved."))),
+        ((2,), "open problems", (
+            ("v", "Mathematical discoveries from program search with large language models", "Romera-Paredes et al.", "Nature 2024", dx("10.1038/s41586-023-06924-6"), "",
+             "New best constructions for the cap set problem."),)),
+        ((3,), "Lean projects", (
+            ("v", "The Lean mathematical library", "The mathlib Community", "CPP 2020", ax("1910.09336"), OC, "The library the new Lean projects build on."),)),
+        ((5,), "AI-designed drugs", (
+            ("v", "A generative AI-discovered TNIK inhibitor for idiopathic pulmonary fibrosis: a randomized phase 2a trial", "Xu et al.", "Nature Medicine 2025", dx("10.1038/s41591-025-03743-2"), "",
+             "First phase 2a results for a drug found with generative AI."),
+            ("v", "How successful are AI-discovered drugs in clinical trials? A first analysis and emerging lessons", "Jayatunga et al.", "Drug Discovery Today 2024", dx("10.1016/j.drudis.2024.104009"), "",
+             "AI-discovered molecules: 80–90% pass phase I, about 40% phase II."))),
+        ((6,), "chemistry", (
+            ("v", "A framework for evaluating the chemical knowledge and reasoning abilities of large language models against the expertise of chemists", "Mirza et al.", "Nature Chemistry 2025",
+             dx("10.1038/s41557-025-01815-x"), "", "A test of 2,700 questions: the best models beat the best chemists in the study."),
+            ("v", "Scaling deep learning for materials discovery", "Merchant et al.", "Nature 2023", dx("10.1038/s41586-023-06735-9"), "", "2.2 million new crystal structures predicted; 736 already made in labs."))),
+        ((), "the claim · biology", (
+            ("v", "Highly accurate protein structure prediction with AlphaFold", "Jumper et al.", "Nature 2021", dx("10.1038/s41586-021-03819-2"), "", "Protein structures predicted to atomic accuracy."),
+            ("p", "LAB-Bench: Measuring Capabilities of Language Models for Biology Research", "Laurent et al.", "arXiv 2024", ax("2407.10362"), "", "A biology research test of over 2,400 questions."))))),
+    6: ("No paper counts what AI invented. The medicine fence is well documented, and so is what limits it.", (
+        ((1, 2), "what “AI-related” means", (
+            ("r", "Identifying and measuring developments in artificial intelligence: Making the impossible possible", "Baruffaldi et al.", "OECD working paper 2020",
+             "https://ideas.repec.org/p/oec/stiaaa/2020-05-en.html", "index record", "How the OECD decides a patent is AI-related."),
+            ("v", "Identifying artificial intelligence (AI) invention: a novel AI patent dataset", "Giczy, Pairolero &amp; Toole", "J. Technology Transfer 2022", dx("10.1007/s10961-021-09900-2"), "",
+             "The USPTO’s AI flag across 13.2 million US patent documents."))),
+        ((3, 4), "patents per drug · late patents", (
+            ("v", "May your drug price be evergreen", "Feldman", "J. Law and the Biosciences 2018", pmc("6534750"), OC, "78% of drugs given new patents were existing drugs, not new ones."),
+            ("v", "Polymorphs and Prodrugs and Salts (Oh My!): An Empirical Analysis of “Secondary” Pharmaceutical Patents", "Kapczynski, Park &amp; Sampat", "PLoS ONE 2012",
+             dx("10.1371/journal.pone.0049470"), "", "Secondary patents add six to seven years of patent life."),
+            ("v", "Evergreening, patent challenges, and effective market life in pharmaceuticals", "Hemphill &amp; Sampat", "J. Health Economics 2012", dx("10.1016/j.jhealeco.2012.01.004"), "",
+             "Generic challenges target the late patents; market life stayed stable."))),
+        ((5,), "rules on ownership", (
+            ("u", "I Think, Therefore I Invent: Creative Computers and the Future of Patent Law", "Abbott", "Boston College Law Review 2016", "https://lira.bc.edu/works/publication-article/gqr6x-4b187",
+             "law review, student-edited | ", "Argues that a computer should be named as inventor."),
+            ("v", "Copyright and Artificial Creation: Does EU Copyright Law Protect AI-Assisted Output?", "Hugenholtz &amp; Quintais", "IIC 2021", dx("10.1007/s40319-021-01115-0"), "",
+             "EU copyright covers AI-assisted work only where a person made the choices."))),
+        ((6,), "AI share of new music", (
+            ("v", "AI-Generated Music Detection and its Challenges", "Afchar, Meseguer-Brocal &amp; Hennequin", "ICASSP 2025", ax("2501.10111"), OC,
+             "A detector reaches 99.8% in the lab; the authors doubt it holds outside."),)))),
+    7: ("No published paper tests the order of the fields. That model is this page’s own.", (
+        ((3,), "open access", (
+            ("v", "The state of OA: a large-scale analysis of the prevalence and impact of Open Access articles", "Piwowar et al.", "PeerJ 2018", pmc("5815332"), OC,
+             "45% of the articles published in 2015 were free to read."),)),
+        ((4,), "Wikipedia visits", (
+            ("v", "Exploring the impact of ChatGPT on Wikipedia engagement", "Reeves, Yin &amp; Simperl", "Collective Intelligence 2025", ax("2405.10205"), OC,
+             "No fall in Wikipedia visits in ChatGPT’s first year. Our count runs to 2026."),)),
+        ((), "the claim · what is taken next", (
+            ("p", "GPTs are GPTs: An Early Look at the Labor Market Impact Potential of Large Language Models", "Eloundou et al.", "arXiv 2023", ax("2303.10130"), "a short version ran in Science 2024",
+             "About 80% of US workers have at least a tenth of their tasks exposed."),
+            ("v", "Artificial intelligence and illusions of understanding in scientific research", "Messeri &amp; Crockett", "Nature 2024", dx("10.1038/s41586-024-07146-0"), "",
+             "Warns of a science that produces more and understands less."))))),
+}
+PCNT, PAPH, NOPAP, PAPN, _seen = dict.fromkeys("vpur", 0), {}, {}, {}, set()
+for _i, (_lead, _groups) in PAP.items():
+    _has, _rep, _rows, _n = set(), set(), "", [0, 0]
+    for _idx, _label, _ents in _groups:
+        assert all(1 <= j <= len(CHN[_i]) for j in _idx), (_i, _idx)
+        _rows += f'<li class="g">{_label}</li>'
+        for _m, _t, _who, _ven, _url, _ln, _found in _ents:
+            assert _url not in _seen, _url
+            _seen.add(_url)
+            PCNT[_m] += 1
+            _n[_m == "r"] += 1
+            _w, _, _ln = _ln.partition(" | ") if _m == "u" else (MKW[_m], "", _ln)      # a "u" entry names its own status
+            _rows += f'<li class="{_m}"><a href="{_url}">{_t}</a><i>' + " · ".join(x for x in (_w, _who, _ven, _ln) if x) + f"</i>{_found}</li>"
+        (_has if any(e[0] != "r" for e in _ents) else _rep).update(_idx)
+    NOPAP[_i] = [n + (" (a report only)" if j in _rep else "") for j, n in enumerate(CHN[_i], 1) if j not in _has]   # indicators no paper measures, backs or contradicts
+    PAPN[_i] = _n
+    PAPH[_i] = (f'<details><summary>published papers · chapter {_i} · {_n[0]}' + (f" + {_n[1]} report" if _n[1] else "") + f'</summary><p class="pd">{_lead}</p><ul class="pa">{_rows}'
+                '<li class="g">no published paper found</li><li class="n">' + (" · ".join(NOPAP[_i]) or "Every indicator in this chapter has at least one.") + "</li></ul></details>")
+NPAP, NNONE = PCNT["v"] + PCNT["p"] + PCNT["u"], sum(map(len, NOPAP.values()))
 
 
 # ---------------------------------------------------------------- small schematics
@@ -552,44 +723,44 @@ def legend():
             ("reported", "someone else’s number"), ("PROJECTION", "the measured trend, continued"), ("SCENARIO", "a model’s “if”, never a date"))
     for i, (a, b) in enumerate(rows):
         y = 10 + i * 18
-        m = (f'<path class="ln" d="M0 {y}H52" stroke="{TEXT}" stroke-width="1.6"/>', f'<path class="ln pv" d="M0 {y}H52" stroke="{TEXT}" stroke-width="1.6"/>',
+        m = (f'<path class="ln" d="M0 {y}H52" stroke="{TEXT}"/>', f'<path class="ln pv" d="M0 {y}H52" stroke="{TEXT}"/>',
              f'<rect class="np" x="0" y="{y - 7}" width="52" height="14"/>',
-             f'<path class="ln" d="M4 {y}H48" stroke="{G1}" stroke-width="1.6"/>' + "".join(f'<circle cx="{x}" cy="{y}" r="2.6" fill="{SB}" stroke="{G1}" stroke-width="1.4"/>' for x in (4, 48)),
-             f'<path class="ln pj" d="M0 {y}H52" stroke="{ACT}" stroke-width="1.6"/>',
+             f'<path class="ln" d="M4 {y}H48" stroke="{G1}"/>' + "".join(f'<circle cx="{x}" cy="{y}" r="2.6" fill="{SB}" stroke="{G1}" stroke-width="1.4"/>' for x in (4, 48)),
+             f'<path class="ln pj" d="M0 {y}H52" stroke="{ACT}"/>',
              f'<rect class="sc" x="0" y="{y - 7}" width="52" height="14"/><path class="ln sc" d="M0 {y}H52" stroke="{TEXT}" stroke-width="2.2"/>')[i]
         t += m + f'<text class="el" x="62" y="{y + 3}">{a}</text><text x="{62 + len(a) * 6.1 + 8:.0f}" y="{y + 3}">{b}</text>'
     return t + "</svg>"
 
 
 def law():
-    t = f'<svg class="ch" viewBox="0 0 {W} 122" role="img" aria-label="Two paths in the law today: what AI makes alone belongs to nobody; what AI finds and a person signs belongs to the signer">'
+    t = f'<svg class="ch" viewBox="0 0 {W} 122" role="img" aria-label="Two paths in law: made by AI alone, nobody’s; found by AI and signed, the signer’s">'
     for y, c, a, b, n in ((14, OKC, "AI makes it alone", "NOBODY’S · free", "no copyright · US, final Mar 2026"),
                           (66, ACT, "AI finds it, a person signs", "THE SIGNER’S · 20 years", "patent to the human who “conceives” · USPTO, Nov 2025")):
-        t += (f'<text class="el" x="0" y="{y}">{a}</text><text class="el" x="{W}" y="{y}" text-anchor="end">{b}</text>'
-              f'<path class="ln" d="M0 {y + 9}H{W - 9}" stroke="{c}" stroke-width="1.6"/><path d="M{W} {y + 9}l-9 -4v8z" fill="{c}"/><text x="0" y="{y + 23}">{n}</text>')
+        t += (f'<text class="el" x="0" y="{y}">{a}</text><text class="el e" x="{W}" y="{y}">{b}</text>'
+              f'<path class="ln" d="M0 {y + 9}H{W - 9}" stroke="{c}"/><path d="M{W} {y + 9}l-9-4v8z" fill="{c}"/><text x="0" y="{y + 23}">{n}</text>')
     return t + f'<text class="tg" x="0" y="116">NO PATENT SAYS WHAT THE AI DID · SO NOBODY CAN COUNT IT</text></svg>'
 
 
 def place():
-    t = f'<svg class="ch" viewBox="0 0 {W} 168" role="img" aria-label="Three ways to place the story on the tab: one story, a strip on top, a second tab">'
-    box = lambda x, y, w, h, c=G3, sw=.8: f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="2" fill="none" stroke="{c}" stroke-width="{sw}"/>'
-    tx = lambda x, y, s: f'<text class="sm" x="{x}" y="{y}">{s}</text>'
+    t = f'<svg class="ch" viewBox="0 0 {W} 168" role="img" aria-label="Three ways to place the story on the tab">'
+    box = lambda x, y, w, h: f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="2"/>'
+    grp = lambda c, sw, inner: f'<g fill="none" stroke="{c}" stroke-width="{sw}">{inner}</g>'
+    tx = lambda x, y, s: f'<text x="{x}" y="{n1(y)}">{s}</text>'
     for j, (name, sub) in enumerate((("W1 · one story", "recommended"), ("W2 · strip on top", "order kept"), ("W3 · second tab", "cut in two"))):
         x = 4 + j * 112
         t += f'<rect x="{x}" y="4" width="100" height="132" rx="8" fill="none" stroke="{ACC if j == 0 else G3}" stroke-width="{1.8 if j == 0 else 1}"/>'
         if j == 0:
-            for i, n in enumerate(("question", "who is ahead", "the leap", "code", "papers", "fields", "owners", "next")):
-                t += box(x + 8, 11 + i * 15, 84, 11, G2) + tx(x + 13, 19.5 + i * 15, f"{i} {n}")
+            names = ("question", "who is ahead", "the leap", "code", "papers", "fields", "owners", "next")
+            t += grp(G2, ".8", "".join(box(x + 8, 11 + i * 15, 84, 11) for i in range(8))) + '<g class="sm">' + "".join(tx(x + 13, 19.5 + i * 15, f"{i} {n}") for i, n in enumerate(names)) + "</g>"
         elif j == 1:
-            t += box(x + 8, 11, 84, 27, ACC, 1.2) + tx(x + 13, 22, "6 claims") + tx(x + 13, 32, "+ verdicts")
-            for i, n in enumerate(("toolbox", "exponential", "tools", "zoom", "models", "global view", "fields", "patents")):
-                t += box(x + 8, 42 + i * 11.2, 84, 8.6) + tx(x + 13, 49 + i * 11.2, n)
+            names = ("toolbox", "exponential", "tools", "zoom", "models", "global view", "fields", "patents")
+            t += grp(ACC, "1.2", box(x + 8, 11, 84, 27)) + grp(G3, ".8", "".join(box(x + 8, n1(42 + i * 11.2), 84, 8.6) for i in range(8)))
+            t += '<g class="sm">' + tx(x + 13, 22, "6 claims") + tx(x + 13, 32, "+ verdicts") + "".join(tx(x + 13, 49 + i * 11.2, n) for i, n in enumerate(names)) + "</g>"
         else:
-            t += box(x + 8, 11, 48, 12) + tx(x + 12, 20, "evolution") + box(x + 58, 11, 34, 12, ACC, 1.2) + tx(x + 62, 20, "owners")
-            for i, n in enumerate(("6 owners", "7 next")):
-                t += box(x + 8, 28 + i * 15, 84, 11, G2) + tx(x + 13, 36.5 + i * 15, n)
-            t += tx(x + 13, 74, "1–5 stay on") + tx(x + 13, 84, "the other tab")
-        t += f'<text class="el" x="{x + 50}" y="150" text-anchor="middle">{name}</text><text x="{x + 50}" y="162" text-anchor="middle">{sub}</text>'
+            t += grp(G3, ".8", box(x + 8, 11, 48, 12)) + grp(ACC, "1.2", box(x + 58, 11, 34, 12)) + grp(G2, ".8", "".join(box(x + 8, 28 + i * 15, 84, 11) for i in range(2)))
+            t += ('<g class="sm">' + tx(x + 12, 20, "evolution") + tx(x + 62, 20, "owners") + "".join(tx(x + 13, 36.5 + i * 15, n) for i, n in enumerate(("6 owners", "7 next")))
+                  + tx(x + 13, 74, "1–5 stay on") + tx(x + 13, 84, "the other tab") + "</g>")
+        t += f'<g class="m"><text class="el" x="{x + 50}" y="150">{name}</text><text x="{x + 50}" y="162">{sub}</text></g>'
     return t + "</svg>"
 
 
@@ -606,7 +777,7 @@ CLAIMS = [
 F0 = (f'<section class="fr" id="c0"><div class="fk"><span><b>0</b> · the question</span><span>{mk("changes")}</span></div>'
       '<p class="q0">AI has started to make the knowledge. Who will own it?</p>'
       + fig("everything · 12 months against 2019 · log", c0(),
-            f"The tab’s “One global view”, moved to the top, with Codex and the agents marked. To {ENDM}: AI tools <b>×{C12['tools']:,.0f}</b> (the tab says ×{C12RAW:,.0f}: see chapter 2) · Lean <b>×{C12['lean']:.0f}</b> · "
+            f"The tab’s “One global view”, moved to the top, with Codex and the agents marked. To {ENDM}: AI tools <b>×{C12['tools']:,.0f}</b> · Lean <b>×{C12['lean']:.0f}</b> · "
             f"AI papers <b>×{C12['papers']:.1f}</b> · models <b>×{C12['models']:.1f}</b> · commits <b>×{C12['commits']:.1f}</b>.")
       + '<p class="k">your claims · tested</p><ol class="cl">'
       + "".join(f'<li><a href="#c{i}">{sp(kd)}<b>{c}</b><span><em>{VD[kd]}</em> · {t}</span></a></li>' for i, kd, c, t in CLAIMS)
@@ -632,8 +803,8 @@ F.append(frame(1, "ahead", "who is ahead", ("new",), "China is up front.",
 F.append(frame(2, "leap", "the leap", ("changes",), "Around 2022 the leap was not GPT. It was Codex and the tools: the moment AI went faster than its tools.",
                fig("new AI-tool repos a month · agent papers a month · log", c2(),
                    "<b>1</b> Codex, Aug 2021 · <b>2</b> Copilot for everyone, Jun 2022 · <b>3</b> ChatGPT, Nov 2022 · <b>4</b> tool calls in the API, Jun 2023 · "
-                   f"<b>5</b> MCP, Nov 2024 · <b>6</b> coding agents, Feb 2025. Dotted: the raw count the tab draws, {RAWT[ENDM] / 1000:.0f}k. Of it, <b>{FLOOD / 1000:.0f}k</b> are entries for one bounty site, "
-                   "each a tiny repo written by an agent; none existed in October.", ("changes",)),
+                   f"<b>5</b> MCP, Nov 2024 · <b>6</b> coding agents, Feb 2025. Dotted: the raw count, {RAWT[ENDM] / 1000:.0f}k, as the tab drew it until 19 Dec. <b>{FLOOD / 1000:.0f}k</b> of it were entries for one bounty site, "
+                   "each a tiny repo written by an agent; the tab now leaves them out.", ("changes",)),
                vd("a", f"The order. The model came first: Codex in August 2021. Through 2022 the tools did not follow: about {T22:.0f} new tool repos a month, flat. A model ahead of its tools is exactly what 2022 looks like.")
                + vd("n", f"The date, and “not GPT”. Nothing public bends in 2022. The bend follows ChatGPT: tool repos ×{TOOLS['2023-03'] / T22:.0f} by March 2023, agent papers ×10 within 2023. "
                          f"The steep part is 2025–26, when agents build the tools: ×{TOOLS[ENDM] / TOOLS['2025-03']:.0f} in 20 months."),
@@ -671,7 +842,7 @@ F.append(frame(5, "fields", "fields", ("changes",), "It is taking the fields one
                vd("a", f"The tests. Research-level math went from 0 to 100% in {T4M} months, physics is at {PH[-1][1]:.0f}%, and open problems are falling.")
                + vd("p", f"The order, so far. Papers a month against a year before: math ×{yoy('math'):.1f}, physics ×{yoy('physics'):.1f}, biomedicine ×{yoy('biology'):.1f}. Math first, as you said.")
                + vd("n", "“Gone”. Every one of those papers carries human names, and there are twice as many, not fewer. The exam is gone. The mathematician is not.")
-               + vd("q", "Chemistry and biology. No open research test, and no monthly count we could reach."),
+               + vd("q", "Chemistry and biology. Each has a published test, and chemistry a public board. Nothing is wired yet, so no score is drawn."),
                P[5], (6, "owners")))
 F.append(frame(6, "owners", "owners", ("changes",), "If AI makes everything, as with games and video now, how can copyright and patents still apply? Patents show AI taking knowledge that should be shared.",
                fig("the law today · two paths", law(), "The old system still applies, through the signature. An AI cannot be an author or an inventor; a person who signs what it found can own it.", ("new",))
@@ -688,8 +859,8 @@ F.append(frame(6, "owners", "owners", ("changes",), "If AI makes everything, as 
 ORDER = (("code", "a test run · seconds", f"test {CD[-1][1]:.0f}% · {S11:.0f}–40% of the work", "what AI writes alone has no copyright (US)", "falling"),
          ("math", "a proof checker · minutes", f"test {T4[-1][1]:.0f}% · papers ×{yoy('math'):.1f}", "a theorem cannot be patented", "falling"),
          ("physics", "a derivation, then an experiment", f"test {PH[-1][1]:.0f}% · papers ×{yoy('physics'):.1f}", "a law of nature cannot be patented", "next"),
-         ("chemistry", "a lab · weeks", "no open test · no count", "a new molecule can be patented", "unmeasured"),
-         ("biology", "a lab · months", f"no open test · papers ×{yoy('biology'):.1f}", "engineered sequences and methods can be patented", "not yet"),
+         ("chemistry", "a lab · weeks", "a published test · not wired", "a new molecule can be patented", "unmeasured"),
+         ("biology", "a lab · months", f"a published test · papers ×{yoy('biology'):.1f}", "engineered sequences and methods can be patented", "not yet"),
          ("medicine", "a trial · years", "first AI-designed drug in phase III · none approved", "a patent, plus years of market exclusivity", "last"))
 TW = (("the open gap", f"best open model behind the best closed: {LAGO25} → {LAGO} months", "e"),
       ("the medicine fence", f"drug patents added a year: {SUB[2020]} → {SUB[2025]} · falling due: about {EXPAVG:.0f}", "e"),
@@ -728,7 +899,7 @@ MAP = ('<h2 id="map">Today → after</h2><p class="d">Nothing on the tab is remo
        + '<figure><h4>three ways to place it</h4>' + place()
        + '<figcaption><b>W1</b> rebuilds the tab as the story. <b>W2</b> keeps today’s order and adds the claims on top. <b>W3</b> moves chapters 6 and 7 to their own tab.</figcaption></figure>')
 
-PLAN = (f'<h2 id="plan">The data plan in one screen</h2><p class="d">{sum(NTAG.values())} indicators, each inside its chapter above (“data plan”). Every source was called today. The tab measures how fast. The plan adds what it lacks: who, how much of the work, who owns it, what stays open.</p><ul class="mp pn">'
+PLAN = (f'<h2 id="plan">The data plan in one screen</h2><p class="d">{sum(NTAG.values())} indicators, each inside its chapter above (“data plan”). Every source was called on 19 Dec. The tab measures how fast. The plan adds what it lacks: who, how much of the work, who owns it, what stays open.</p><ul class="mp pn">'
         f'<li><span><i class="tg today">measurable today</i></span><span><b>{NTAG["T"]}</b> · no key · ready for the nightly job</span></li>'
         f'<li><span><i class="tg rep">reported</i></span><span><b>{NTAG["R"]}</b> · someone else’s number, entered by hand, drawn hollow</span></li>'
         f'<li><span><i class="tg key">needs a key</i></span><span><b>{NTAG["K"]}</b> · US patents by month wait for the USPTO key; nothing else waits on it</span></li>'
@@ -736,11 +907,12 @@ PLAN = (f'<h2 id="plan">The data plan in one screen</h2><p class="d">{sum(NTAG.v
         f'<li><span><i class="tg model">model</i></span><span><b>{NTAG["M"]}</b> · the order of the fields, the two branches</span></li>'
         f'<li><span><i class="tg none">no source</i></span><span><b>{NTAG["X"]}</b> · said on the page as “nobody counts this”</span></li></ul>'
         f'<p class="d s">Probes: {NPRB["y"]} work · {NPRB["h"]} work partly · {NPRB["n"]} fail · {NPRB["u"]} have nothing to call.</p>'
+        f'<p class="k">published papers</p><p class="d">Each chapter lists its own (“published papers”). <b>{NPAP}</b> papers: {PCNT["v"]} peer-reviewed · {PCNT["p"]} preprints · {PCNT["u"]} other '
+        f'(a law review; a Science piece whose review we could not confirm). Plus {PCNT["r"]} reports, never counted as papers. <b>{NNONE}</b> of {sum(NTAG.values())} indicators have no published paper.</p>'
+        '<ul class="pa"><li class="v">peer-reviewed</li><li class="p">preprint</li><li class="u">other: a law review, or review not confirmed</li><li class="r">report · not a paper</li></ul>'
         '<p class="k">found on the way · for the build</p><ul class="fd">'
         '<li>Month-wide commit searches time out and read 3× low. Complete one-hour windows do not.</li>'
-        f'<li>The Toolbox’s 2026 numbers are frozen: its GitHub cache never expires. The tab shows <b>{LIVEGH["topics"]["ai-agents"]["repos_per_year"]["2026"]:,}</b> ai-agents repos for 2026; GitHub answers <b>{GTR["year"]["n"]:,}</b> today.</li>'
-        f'<li>November’s jump is one bounty site: <b>{FLOOD:,}</b> of the {GTR["months"]["2026-11"]["n"]:,} new ai-agents repos are make.fun entries written by agents. Without them the tools line grows '
-        f'{100 * (TOOLS[ENDM] / TOOLS["2026-10"] - 1):.0f}% that month, not {100 * (RAWT[ENDM] / RAWT["2026-10"] - 1):.0f}%. The series needs a flood guard.</li>'
+        f'<li>Fixed live on 19 Dec, after rev 1 named them: the Toolbox’s frozen GitHub cache, and November’s bounty flood (<b>{FLOOD:,}</b> agent-written entries in the tools line).</li>'
         '<li>Orange Book rows repeat per strength: raw rows overstate patents 3×. Expired listings vanish, so nightly snapshots are the only history.</li>'
         '<li>OpenAlex is keyless but metered per IP, shared with the nightly job. Weekly pulls fit; daily ones do not.</li>'
         '<li>Marker words and signatures are floors that sink as models improve. Volume and test records do not depend on anyone confessing.</li></ul>')
@@ -766,22 +938,22 @@ NV = ("The 2026 Math Olympiad result for AI: not found.",
       "OpenAI’s “over 700 proofs” of October 2026: stated on Epoch’s page; the release itself was not read.",
       "UK: the government report of 18 March 2026 exists; that it leans to ending protection for computer-generated works comes from a law-firm note that blocks scripts.",
       "China: court rulings on AI-made works point both ways; no primary source read.",
-      "The coding study: full text read on arXiv. Its 2022 starting value and China’s share were not found there, so neither is drawn.",
+      "The coding study (Science 2026): read on arXiv. Its 2022 starting value and China’s share were not found there, so neither is drawn.",
       "Steam: two counts disagree (50% of October 2026 releases against 31% of January–July 2026). One is drawn, the other is named here.",
       "Deezer: no share found at source between January 2025 and April 2026, so none is drawn.",
       "Video: no platform publishes how much of what is uploaded is AI-made.",
-      "Chemistry and biology: no research-level test found in Epoch’s hub.",
-      "AI Index 2026 country figures: seen second-hand only, not used.")
+      "Chemistry and biology: each has a published test (ChemBench, LAB-Bench), and ChemBench a public board that runs. Epoch’s hub tracks neither. Their scores were not read, so none is drawn.",
+      "Science refuses scripts, so whether Kusumegi et al. (2025) was peer-reviewed could not be read: it is marked “review not confirmed”.",
+      "Kim, “‘AI-Generated Inventions’: Time to Get the Record Straight?” (GRUR International 2020, peer-reviewed): on record at Crossref, but none of its pages answers a script, so it is not listed.")
 SRC = (("the live tab", "https://veraldar.org/world-tree.html"), ("its data file", "https://veraldar.org/evolution.json"),
        ("Epoch · benchmarks", "https://epoch.ai/benchmarks"), ("Epoch · open math problems", "https://epoch.ai/benchmarks/frontiermath-erdos"),
        ("GitHub Octoverse 2026", "https://github.blog/news-insights/octoverse/octoverse-commits-pushes-reach-new-highs-in-2026-as-developers-build-with-agents/"),
        ("GitHub Innovation Graph", "https://github.com/github/innovationgraph"),
        ("WIPO · China top filer, 2019", "https://www.wipo.int/pressroom/en/articles/2020/article_0005.html"),
-       ("Daniotti et al. · who is using AI to code", "https://arxiv.org/abs/2506.08945"), ("Kobak et al. · excess words in abstracts", "https://arxiv.org/abs/2406.07016"),
        ("Google · 75%", "https://www.semafor.com/article/04/24/2026/google-ceo-says-75-of-companys-new-code-is-ai-generated"),
        ("OpenAI · 80%", "https://thenextweb.com/news/openai-brockman-80-percent-code-ai-productivity-claim"),
        ("Anthropic · 70–90%", "https://fortune.com/2026/01/29/100-percent-of-code-at-anthropic-and-openai-is-now-ai-written-boris-cherny-roon/"),
-       ("AI Scientist in Nature", "https://www.cs.ubc.ca/news/2026/03/ai-scientist"), ("Retraction Watch data", "https://gitlab.com/crossref/retraction-watch-data"),
+       ("Retraction Watch data", "https://gitlab.com/crossref/retraction-watch-data"),
        ("Erdős problems repo", "https://github.com/teorth/erdosproblems"),
        ("US Supreme Court · docket 25-449", "https://www.supremecourt.gov/docket/docketfiles/html/public/25-449.html"),
        ("USPTO guidance · 28 Nov 2025", "https://www.federalregister.gov/documents/2025/11/28/2025-21457/revised-inventorship-guidance-for-ai-assisted-inventions"),
@@ -802,9 +974,12 @@ SRC = (("the live tab", "https://veraldar.org/world-tree.html"), ("its data file
        ("mark 3 · ChatGPT", "https://openai.com/index/chatgpt/"), ("mark 4 · tool calls", "https://openai.com/index/function-calling-and-other-api-updates/"),
        ("mark 5 · MCP", "https://www.anthropic.com/news/model-context-protocol"), ("mark 6 · coding agents", "https://www.anthropic.com/news/claude-3-7-sonnet"))
 END = ('<h2 id="nv">Could not verify</h2><ul class="fd">' + "".join(f"<li>{x}</li>" for x in NV) + "</ul>"
-       + '<details><summary>sources · ' + str(len(SRC)) + ' links, each answered today</summary><ul class="sr">'
+       + '<details><summary>sources · ' + str(len(SRC)) + ' links, each answered today · papers are listed in their chapters</summary><ul class="sr">'
        + "".join(f'<li>{a} <a href="{u}">{u.split("/")[2].replace("www.", "")}</a></li>' for a, u in SRC) + "</ul></details>"
-       + f'<p class="k">what changed</p><p class="d s">{REV}: first version. Nothing earlier to compare with.</p>')
+       + f'<p class="k">what changed</p><p class="d s">{REV}: the published papers are in, under each chapter: {NPAP} papers and {PCNT["r"]} reports, each record read at its index today; '
+         f'{NNONE} indicators have none. The numbers follow the tab’s file of 20 Dec: both faults rev 1 found (the bounty flood, the frozen cache) were fixed live on 19 Dec. '
+         'Corrected: chemistry and biology each have a published test; rev 1 said none. The AI Index is now read at its source.</p>'
+         '<p class="d s">rev 1 · 2026-12-19 22:13 CET: first version.</p>')
 
 CSS = """:root{--bg:#07080e;--sb:#06070c;--sf:#0d0f18;--hv:#161a26;--bd:rgba(196,204,255,.13);--tx:#e9ebf5;--dm:#8b90a8;--ok:#72d19a;--act:#e6b35a;--bad:#ec7c7c;--inf:#7ab4e6;--acc:#199e70;color-scheme:dark}
 *{box-sizing:border-box}
@@ -831,13 +1006,14 @@ figure{margin:16px 0 0}
 figure h4{display:flex;justify-content:space-between;align-items:baseline;gap:8px;font-size:11px;font-weight:400;color:var(--dm);margin:0 0 5px}
 figcaption{font-size:11px;color:var(--dm);margin-top:4px}
 figcaption b,figcaption i{color:var(--tx);font-weight:400}
-.ch{display:block;width:100%;height:auto;overflow:visible}
-.ch text{font:9.5px "CommitMono","Commit Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;fill:var(--dm)}
+.ch{display:block;width:100%;height:auto;overflow:visible;stroke-width:1.6}
+.ch text{font-size:9.5px;fill:var(--dm);stroke:none}
+.ch .m{text-anchor:middle}.ch .e{text-anchor:end}
 .ch .el,.ch .nl{fill:var(--tx)}
 .ch .el{font-size:10px}
 .ch .tg{font-size:7.5px;letter-spacing:.14em}
-.ch .sm{font-size:8px}
-.gl{stroke:rgba(196,204,255,.3);stroke-dasharray:1 3;fill:none}
+.ch .sm text{font-size:8px}
+.gl{stroke:rgba(196,204,255,.3);stroke-width:1;stroke-dasharray:1 3;fill:none}
 .ln{fill:none;stroke-linejoin:round;stroke-linecap:round}
 .ln.pv{stroke-dasharray:3 4;opacity:.6}
 .ln.pj{stroke-dasharray:7 4}
@@ -847,7 +1023,7 @@ rect.sc,rect.hx{fill:url(#hx)}
 .hx{stroke:var(--dm);stroke-width:.7;stroke-dasharray:2 3}
 .ld{stroke:var(--dm);stroke-width:.6;fill:none}
 .br{stroke:var(--tx);stroke-width:1;fill:none}
-.nt{stroke:var(--dm);stroke-dasharray:2 3;fill:none;opacity:.75}
+.nt{stroke:var(--dm);stroke-width:1;stroke-dasharray:2 3;fill:none;opacity:.75}
 .nt.s{stroke:var(--tx);opacity:.5}
 .vd{margin:8px 0 0;padding:6px 9px;border-left:2px solid var(--dm);background:var(--sf);font-size:12px}
 .vd b{display:block;font-size:9.5px;letter-spacing:.2em;text-transform:uppercase;font-weight:400;margin-bottom:1px}
@@ -872,16 +1048,16 @@ details{margin-top:12px;border:1px solid var(--bd);border-radius:4px}
 summary{cursor:pointer;padding:7px 9px;font-size:10px;letter-spacing:.16em;text-transform:uppercase;color:var(--dm)}
 .ind{padding:8px 9px;border-top:1px solid var(--bd)}
 .ind p{margin:0}
+.ind p:nth-child(2n){font-size:11px;color:var(--dm)}
+.ind p:nth-child(3){font-size:11.5px}
+.ind b{font-weight:400}
+.ind .y b{color:var(--ok)}.ind .n b{color:var(--bad)}.ind .h b{color:var(--act)}
 i.tg{font-style:normal;font-size:8.5px;letter-spacing:.1em;text-transform:uppercase;padding:1px 4px;border:1px solid var(--bd);border-radius:3px;margin-right:6px;color:var(--dm);white-space:nowrap}
 i.tg.today{color:var(--ok);border-color:var(--ok)}
 i.tg.proj{color:var(--act);border-color:var(--act);border-style:dashed}
 i.tg.model{color:var(--tx);border-color:var(--tx);border-style:dotted}
 i.tg.key{color:var(--inf);border-color:var(--inf)}
 i.tg.none{color:var(--bad);border-color:var(--bad)}
-.is,.ic{font-size:11px;color:var(--dm)}
-.ip{font-size:11.5px}
-.ic b{font-weight:400}
-.ic.y b{color:var(--ok)}.ic.n b{color:var(--bad)}.ic.h b{color:var(--act)}
 .gseg{display:inline-flex;border:1px solid var(--bd);border-radius:4px;overflow:hidden;font-size:10.5px;margin-bottom:6px}
 .gseg i,.gseg label{font-style:normal;padding:3px 9px;color:var(--dm);cursor:pointer}
 .gseg .no{opacity:.4;cursor:default}
@@ -923,7 +1099,20 @@ i.tg.none{color:var(--bad);border-color:var(--bad)}
 i.tg.rep{color:var(--tx);border-color:var(--dm)}
 .ls .lw{color:var(--tx)}
 .ls .fz{border-top:1px dashed var(--act);padding:3px 0;font-size:9px;letter-spacing:.14em;text-transform:uppercase;color:var(--act)}
-.ls .fz+li{border-top:0}"""
+.ls .fz+li{border-top:0}
+.pd{margin:0;padding:0 9px 8px;font-size:11.5px}
+.pa li{position:relative;border-top:1px solid var(--bd);padding:6px 9px 6px 26px;font-size:11px}
+.pa li:before{content:"";position:absolute;left:10px;top:10px;width:8px;height:8px;border:1.5px solid var(--dm);border-radius:50%}
+.pa .v:before{background:var(--dm)}
+.pa .u:before{background:linear-gradient(90deg,var(--dm) 50%,transparent 50%)}
+.pa .r:before{border-radius:0}
+.pa .g,.pa .n{padding-left:9px;color:var(--dm)}
+.pa .g{padding-bottom:4px;font-size:9px;letter-spacing:.16em;text-transform:uppercase}
+.pa .g:before,.pa .n:before{display:none}
+.pa .g+li{border-top:0;padding-top:0}
+.pa .g+li:before{top:4px}
+.pa a{display:block;font-size:11.5px}
+.pa i{display:block;font-style:normal;color:var(--dm)}"""
 
 RAIL = '<nav class="rail">' + "".join(f'<a href="#c{i}">{i}</a>' for i in range(8)) + '<a href="#map">map</a><a href="#plan">plan</a><a href="#ask">ask</a></nav>'
 DOC = ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -932,9 +1121,22 @@ DOC = ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="v
        f'<path d="M0 0V5" stroke="{DIM}" stroke-width="1" opacity=".55"/></pattern></defs></svg><main>'
        '<p class="k">world-tree · #evolution · architect review</p><h1>One story, seven questions</h1>'
        f'<p class="d s">{REV} · design only: nothing here is live</p>'
-       '<p>The tab, redrawn as one argument. Below: the new tab as eight frames carrying today’s real numbers, the data behind each frame, and five yes/no decisions.</p>'
-       + RAIL + F[0] + LEG + "".join(F[1:]) + MAP + PLAN + ASK + END + "</main></body></html>")
+       '<p>The tab, redrawn as one argument. Below: the new tab as eight frames carrying today’s real numbers, the data and the published papers behind each frame, and five yes/no decisions.</p>'
+       + RAIL + F[0] + LEG + "".join(F[1:]) + MAP + PLAN + ASK + END + "</main>")
 
+
+
+def lean(h):
+    """same parsed page, fewer bytes: unquote one-word attribute values (never right before "/>"), drop optional </p> and </li>."""
+    a, b = h.split("</style>", 1)
+    b = re.sub(r'(?<= )([a-zA-Z:-]+)="([A-Za-z0-9_.#%-]+)"(?=[ >])', r"\1=\2", b)
+    b = re.sub(r'(?<= )([a-zA-Z:-]+)="([A-Za-z0-9_.#%-]+)"/>', r"\1=\2 />", b)
+    b = re.sub(r"</p>(?=<(?:p|ul|ol|div|details|figure|h[1-6]|section|/div|/section|/details|/figure|/main)[ >])", "", b)
+    return a + "</style>" + b.replace("</li>", "")
+
+
+if os.environ.get("EVO_LEAN", "1") != "0":
+    DOC = lean(DOC)
 out = Path(sys.argv[1]) if len(sys.argv) > 1 else Path.home() / "Work/root-coord-pwa/artifacts/evolution-architect-redesign.html"
 out.write_text(DOC, encoding="utf-8")
 print(f"{out} · {len(DOC.encode()) / 1024:.1f} KB · {DOC.count('<svg class=')} charts · {sum(NTAG.values())} indicators {NTAG} · probes {NPRB} · signed-commit months {len(SHARE)} (last {GLAST} {S11:.2f}%)")

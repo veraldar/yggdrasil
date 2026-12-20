@@ -15,7 +15,7 @@ def c0():
                            ("lean", G1, 1.6, "lean"), ("tools", ACC, 2.75, "ai tools")):
         m = MON[a]
         c.line([(yf(p), roll(m, p) / roll(m, "2019-12")) for p in ms], col, w, end=f"×{C12[a]:,.0f} {lab}" if C12[a] >= 100 else f"×{C12[a]:.1f} {lab}")
-    return c.svg("One global view: every series as a multiple of its 2019 level, log scale, with three dated marks")
+    return c.svg("Every series as a multiple of 2019, log scale, three dated marks")
 
 
 def c1a():
@@ -26,7 +26,7 @@ def c1a():
     c.note(PCROSS + .2, 70000, f"{PCROSS}: China passes", dy=9, dx=-3, anchor="end")
     c.line([(y + .5, PCT["USA"][y]) for y in sorted(PCT["USA"])], INFO, end=f"{PCT['USA'][PLAST] / 1000:.1f}k US")
     c.line([(y + .5, PCT["CHN"][y]) for y in sorted(PCT["CHN"])], ACT, 2.2, end=f"{PCT['CHN'][PLAST] / 1000:.1f}k China")
-    return c.svg("Patent filings a year by applicant country, China and United States, 2015 to 2023")
+    return c.svg("Patent filings a year, China and US, 2015–2023")
 
 
 def c1b():
@@ -37,7 +37,7 @@ def c1b():
     c.note(ACROSS + .2, 60000, f"{ACROSS}: China passes", dy=9, dx=-3, anchor="end")
     c.line([(y + .5, AIP["us"][y]) for y in sorted(AIP["us"])], INFO, end=f"{AIP['us'][2025] / 1000:.1f}k US")
     c.line([(y + .5, AIP["cn"][y]) for y in sorted(AIP["cn"])], ACT, 2.2, end=f"{AIP['cn'][2025] / 1000:.1f}k China")
-    return c.svg("AI papers a year by country of the authors, China and United States, 2015 to 2025")
+    return c.svg("AI papers a year, China and US, 2015–2025")
 
 
 def c1c():
@@ -52,7 +52,7 @@ def c1c():
     y = n1(c.py(CNN) + 9)
     c.raw(f'<path class="br" d="M{n1(c.px(x1))} {y}H{n1(c.px(now))}M{n1(c.px(x1))} {n1(c.py(CNN) + 6)}v6M{n1(c.px(now))} {n1(c.py(CNN) + 6)}v6"/>')
     c.note((x1 + now) / 2, CNN, f"{LAGC:.0f} months", anchor="middle", dy=21)
-    return c.svg("Best model by country on Epoch's capability index, United States and China, 2023 to 2026")
+    return c.svg("Best model on Epoch’s index, US and China, 2023–2026")
 
 
 QX = lambda q: int(q[:4]) + (int(q[5]) - .5) / 4
@@ -67,7 +67,7 @@ def c2():
     c.line([(yf("2026-10"), TOOLS["2026-10"]), (yf(ENDM), RAWT[ENDM])], ACC, 1.6, "sc")
     c.note(yf(ENDM), RAWT[ENDM], f"{RAWT[ENDM] / 1000:.0f}K RAW", anchor="end", dx=-7, dy=3, cls="tg")
     c.line([(yf(p), v) for p, v in sorted(TOOLS.items()) if p >= "2021-01"], ACC, 2.75, end=f"{TOOLS[ENDM] / 1000:.0f}k tool repos")
-    return c.svg("New AI-tool repositories a month and arXiv papers on language-model agents a month, 2021 to 2026, log scale, six dated marks")
+    return c.svg("New AI-tool repos and agent papers a month, 2021–2026, log scale, six marks")
 
 
 def c3():
@@ -81,7 +81,7 @@ def c3():
     c.line([(2026.21, 17), (2026.71, 40)], TEXT, dots="h", end="40% agent PRs")
     c.note(2026.21, 17, "17%", anchor="end", dx=-5, dy=3)
     c.line([(yf(p), v) for p, v in sorted(SHARE.items())], ACC, 2.75, end=f"{SHARE[GLAST]:.0f}% signed commits")
-    return c.svg("How much code AI writes, four rulers on one percent axis: signed commits, agent-started pull requests, a classifier study, and what the labs say")
+    return c.svg("How much code AI writes: signed commits, agent pull requests, a classifier study, the labs’ claims")
 
 
 def c3b():
@@ -90,7 +90,7 @@ def c3b():
     c.vmark(2022.91, "ChatGPT", "nt s")
     pts = [(yf(p), v) for p, v in sorted(SOQ.items()) if p >= "2019-11"]
     c.line(pts, "#d6dce3", end=f"{SOQ['2026-11']:,} a month")
-    return c.svg("Questions asked on Stack Overflow a month, 2019 to 2026, log scale")
+    return c.svg("Stack Overflow questions a month, 2019–2026, log scale")
 
 
 def c4a():
@@ -101,7 +101,7 @@ def c4a():
         s = PMS[w_]
         c.line([(y + .5, s[y]) for y in range(2015, 2026)], col, wd)
         c.line([(2025.5, s[2025]), (2026.5, s[2026])], col, wd, "pv", end=f"{s[2026]:.1f}% “{w_}”" if s[2026] >= .1 else f"{s[2026]:.2f}% “{w_}”")
-    return c.svg("Share of PubMed abstracts carrying three words language models overuse, 2015 to 2026")
+    return c.svg("Share of PubMed abstracts with three overused words, 2015–2026")
 
 
 def c4b():
@@ -110,7 +110,7 @@ def c4b():
     for f, col, wd in (("chemistry", G3, 1.6), ("math", ACC, 2.75), ("medicine", G2, 1.6), ("biology", G1, 1.6), ("physics", INFO, 1.6)):
         s = AIU[f]
         c.line([(y + .5, s[y]) for y in sorted(s) if not (f == "biology" and y == 2022)], col, wd, end=f"{s[2025]:.1f}% {f}")
-    return c.svg("Share of each field's papers that name an AI method in title or abstract, 2015 to 2025")
+    return c.svg("Share of each field’s papers naming an AI method, 2015–2025")
 
 
 def c5a():
@@ -122,7 +122,7 @@ def c5a():
     c.line(S("physics"), INFO, step=True, hold=now, end=f"{B['physics'][-1][1]:.0f}% physics test")
     c.line(S("math_t4"), ACC, 1.6, step=True, hold=now, end=f"{B['math_t4'][-1][1]:.0f}% math test")
     c.line(S("erdos"), ACC, 2.75, step=True, hold=now, end=f"{B['erdos'][-1][1]:.0f}% open problems")
-    return c.svg("Best score so far on research-level tests: math, physics, software, and a set of open math problems, 2024 to 2026")
+    return c.svg("Best score on research-level tests: math, physics, code, open problems, 2024–2026")
 
 
 def c5m():
@@ -130,7 +130,7 @@ def c5m():
     c.grid([(1, "×1"), (1.5, "×1.5"), (2, "×2")], [(2025, "2025"), (2025.5, "jul"), (2026, "2026"), (2026.5, "jul")])
     for f, col, wd, lab in (("biology", G3, 1.6, "biomedicine"), ("physics", INFO, 1.6, "physics"), ("cs", G1, 1.6, "comp. sci."), ("math", ACC, 2.75, "math")):
         c.line([(yf(p), v) for p, v in YOY[f]], col, wd, end=f"×{YOY[f][-1][1]:.2f} {lab}")
-    return c.svg("Papers a month in each field as a multiple of the same month a year before, January 2025 to November 2026")
+    return c.svg("Papers a month by field against a year before, 2025–2026")
 
 
 def c5y():
@@ -140,7 +140,7 @@ def c5y():
                             ("cs", G1, 1.6, "comp. sci."), ("ai", "#d6dce3", 1.6, "AI")):
         s = FLD[f]
         c.line([(y + .5, s[y] / s[2015]) for y in sorted(s) if not (f == "biology" and y == 2022)], col, wd, end=f"×{s[2025] / s[2015]:.1f} {lab}")
-    return c.svg("Papers a year in each field as a multiple of 2015, the chart the tab has today")
+    return c.svg("Papers a year by field against 2015, the tab’s chart today")
 
 
 def c6a():
@@ -149,7 +149,7 @@ def c6a():
     c.band(PLAST + 1, 2027, ["not", "published", "yet"])
     for a, col, wd, lab in (("total", "#d6dce3", 1.6, "all"), ("medicine", ACT, 2.2, "medicine"), ("ai", ACC, 1.6, "AI-related")):
         c.line([(y + .5, PX[a][y]) for y in sorted(PX[a])], col, wd, end=f"×{PX[a][PLAST]:.1f} {lab}")
-    return c.svg("Worldwide patent filings a year as a multiple of 2015: all, medicine, AI-related, 2015 to 2023")
+    return c.svg("World patent filings against 2015: all, medicine, AI-related, 2015–2023")
 
 
 G2025 = (SUB[2025] / SUB[2020]) ** (1 / 5)
@@ -167,7 +167,7 @@ def c7a():
     c.note(2020.5, SUB[2020], "added", dy=15)
     c.note(2031, min(v for _, v in ex), "expiry dates on file", anchor="middle", dy=15)
     c.note(2029.2, PROJ[2029], "PROJECTION", anchor="end", dy=-8, cls="tg")
-    return c.svg("Patents on approved US drugs: added a year (measured 2020 to 2025, then a labelled projection) against those whose expiry date falls in each year (schedule)")
+    return c.svg("Patents on US drugs: added a year, measured then projected, against those falling due")
 
 
 DEEZ = [("2025-01", 10), ("2026-04", 44), ("2026-06", 50)]            # Deezer newsroom, read 12-19 (">50%" at the June 2026 peak)
@@ -179,21 +179,21 @@ def c7c():
     c.grid(YT((0, 20, 40, 60), lambda v: f"{v}%"), [(2024, "2024"), (2025, "'25"), (2026, "2026")])
     c.line([(yf(p), v) for p, v in DEEZ], "#d6dce3", dots="h", end="50%+ new music")
     c.line([(yf(p), v) for p, v in STEAM], G2, dots="h", end="50% new games")
-    return c.svg("Reported by the platforms: share of new music uploads on Deezer that are fully AI-made, and share of new Steam games that disclose AI content")
+    return c.svg("Reported AI share of new music on Deezer and of new Steam games")
 
 
 def fork():
     """the forward view as the tree itself: one measured trunk, two labelled scenario branches."""
-    t = f'<svg class="ch" viewBox="0 0 {W} 250" role="img" aria-label="A trunk measured to today that forks into two scenario branches: shared and enclosed">'
+    t = f'<svg class="ch" viewBox="0 0 {W} 250" role="img" aria-label="A measured trunk forking into two scenario branches: shared, enclosed">'
     for x, a, name, rows in ((4, "start", "SHARED", ("what AI makes alone", "stays nobody’s; open", "models keep pace; old", "patents fall on time")),
                              (328, "end", "ENCLOSED", ("a person signs what AI", "found; more patents on", "each medicine; the best", "models stay closed"))):
-        t += f'<text class="el" x="{x}" y="12" text-anchor="{a}" style="letter-spacing:.2em">{name}</text><text class="tg" x="{x}" y="24" text-anchor="{a}">SCENARIO · IF, NOT WHEN</text>'
-        t += "".join(f'<text x="{x}" y="{38 + i * 11}" text-anchor="{a}">{E(r)}</text>' for i, r in enumerate(rows))
-    t += '<path class="gl" d="M10 178H322"/><text x="322" y="174" text-anchor="end">today · Dec 2026</text>'
+        t += f'<g class="{AN[a].strip()}"><text class="el" x="{x}" y="12" style="letter-spacing:.2em">{name}</text><text class="tg" x="{x}" y="24">SCENARIO · IF, NOT WHEN</text>'
+        t += "".join(f'<text x="{x}" y="{38 + i * 11}">{E(r)}</text>' for i, r in enumerate(rows)) + "</g>"
+    t += '<path class="gl" d="M10 178H322"/><text class="e" x="322" y="174">today · Dec 2026</text>'
     t += f'<path class="ln sc" d="M166 178C166 132 70 146 58 88" stroke="{OKC}" stroke-width="2.4"/><path class="ln sc" d="M166 178C166 132 262 146 274 88" stroke="{BAD}" stroke-width="2.4"/>'
-    t += f'<path class="ln" d="M166 246V178" stroke="{TEXT}" stroke-width="2.75"/><circle cx="166" cy="178" r="4" fill="{SB}" stroke="{TEXT}" stroke-width="1.6"/>'
+    t += f'<path class="ln" d="M166 246V178" stroke="{TEXT}" stroke-width="2.75"/><circle cx="166" cy="178" r="4" fill="{SB}" stroke="{TEXT}"/>'
     t += '<text class="el" x="176" y="226">measured</text><text x="176" y="238">chapters 1–6</text>'
-    t += '<text class="tg" x="156" y="214" text-anchor="end">6 TRIPWIRES</text><text x="156" y="226" text-anchor="end">say which way</text><text x="156" y="238" text-anchor="end">it leans</text>'
+    t += '<g class="e"><text class="tg" x="156" y="214">6 TRIPWIRES</text><text x="156" y="226">say which way</text><text x="156" y="238">it leans</text></g>'
     return t + "</svg>"
 
 
@@ -210,18 +210,20 @@ def vd(kind, text):
 def frame(i, key, name, marks, thesis, body, verdict, plan, nxt):
     return (f'<section class="fr" id="c{i}"><div class="fk"><span><b>{i}</b> · {name}</span><span>{mk(*marks)}</span></div>'
             f'<p class="th"><span>the thesis</span>“{thesis}”</p>{body}{verdict}'
-            f'<details class="pl"><summary>data plan · chapter {i} · {plan.count("<div class=ind>")} indicators</summary>{plan}</details>'
+            f'<details><summary>data plan · chapter {i} · {plan.count("<div class=ind>")} indicators</summary>{plan}</details>{PAPH[i]}'
             + (f'<a class="nx" href="#c{nxt[0]}">next · {nxt[1]} →</a>' if nxt else "") + "</section>")
 
 
+INDN, INDT, INDP = [], [], []                                          # indicator names, status tags and probe results, in page order
 TAG = {"T": ("today", "measurable today"), "R": ("rep", "reported"), "P": ("proj", "projection"), "M": ("model", "model"), "K": ("key", "needs a key"), "X": ("none", "no source")}
 PRB = {"y": ("✓", "checked · works"), "n": ("✗", "checked · fails"), "h": ("◐", "checked · partly"), "u": ("·", "nothing to call")}
 
 
 def ind(tag, name, src, proxy, probe, pnote):
     """one indicator: status tag · name · source line (key, licence, cadence, lag) · how honest the proxy is · probe result."""
-    return (f'<div class=ind><p class="in"><i class="tg {TAG[tag][0]}">{TAG[tag][1]}</i>{name}</p><p class="is">{src}</p>'
-            f'<p class="ip">{proxy}</p><p class="ic {probe}"><b>{PRB[probe][0]} {PRB[probe][1]}</b> · {pnote}</p></div>')
+    INDN.append(name), INDT.append(tag), INDP.append(probe)
+    return (f'<div class=ind><p><i class="tg {TAG[tag][0]}">{TAG[tag][1]}</i>{name}</p><p>{src}</p>'
+            f'<p>{proxy}</p><p class="{probe}"><b>{PRB[probe][0]} {PRB[probe][1]}</b> · {pnote}</p></div>')
 
 
 fig = lambda title, svg, cap, marks=(): f'<figure><h4>{title}<span>{mk(*marks)}</span></h4>{svg}<figcaption>{cap}</figcaption></figure>'

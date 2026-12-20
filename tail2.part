@@ -7,44 +7,44 @@ def legend():
             ("reported", "someone else’s number"), ("PROJECTION", "the measured trend, continued"), ("SCENARIO", "a model’s “if”, never a date"))
     for i, (a, b) in enumerate(rows):
         y = 10 + i * 18
-        m = (f'<path class="ln" d="M0 {y}H52" stroke="{TEXT}" stroke-width="1.6"/>', f'<path class="ln pv" d="M0 {y}H52" stroke="{TEXT}" stroke-width="1.6"/>',
+        m = (f'<path class="ln" d="M0 {y}H52" stroke="{TEXT}"/>', f'<path class="ln pv" d="M0 {y}H52" stroke="{TEXT}"/>',
              f'<rect class="np" x="0" y="{y - 7}" width="52" height="14"/>',
-             f'<path class="ln" d="M4 {y}H48" stroke="{G1}" stroke-width="1.6"/>' + "".join(f'<circle cx="{x}" cy="{y}" r="2.6" fill="{SB}" stroke="{G1}" stroke-width="1.4"/>' for x in (4, 48)),
-             f'<path class="ln pj" d="M0 {y}H52" stroke="{ACT}" stroke-width="1.6"/>',
+             f'<path class="ln" d="M4 {y}H48" stroke="{G1}"/>' + "".join(f'<circle cx="{x}" cy="{y}" r="2.6" fill="{SB}" stroke="{G1}" stroke-width="1.4"/>' for x in (4, 48)),
+             f'<path class="ln pj" d="M0 {y}H52" stroke="{ACT}"/>',
              f'<rect class="sc" x="0" y="{y - 7}" width="52" height="14"/><path class="ln sc" d="M0 {y}H52" stroke="{TEXT}" stroke-width="2.2"/>')[i]
         t += m + f'<text class="el" x="62" y="{y + 3}">{a}</text><text x="{62 + len(a) * 6.1 + 8:.0f}" y="{y + 3}">{b}</text>'
     return t + "</svg>"
 
 
 def law():
-    t = f'<svg class="ch" viewBox="0 0 {W} 122" role="img" aria-label="Two paths in the law today: what AI makes alone belongs to nobody; what AI finds and a person signs belongs to the signer">'
+    t = f'<svg class="ch" viewBox="0 0 {W} 122" role="img" aria-label="Two paths in law: made by AI alone, nobody’s; found by AI and signed, the signer’s">'
     for y, c, a, b, n in ((14, OKC, "AI makes it alone", "NOBODY’S · free", "no copyright · US, final Mar 2026"),
                           (66, ACT, "AI finds it, a person signs", "THE SIGNER’S · 20 years", "patent to the human who “conceives” · USPTO, Nov 2025")):
-        t += (f'<text class="el" x="0" y="{y}">{a}</text><text class="el" x="{W}" y="{y}" text-anchor="end">{b}</text>'
-              f'<path class="ln" d="M0 {y + 9}H{W - 9}" stroke="{c}" stroke-width="1.6"/><path d="M{W} {y + 9}l-9 -4v8z" fill="{c}"/><text x="0" y="{y + 23}">{n}</text>')
+        t += (f'<text class="el" x="0" y="{y}">{a}</text><text class="el e" x="{W}" y="{y}">{b}</text>'
+              f'<path class="ln" d="M0 {y + 9}H{W - 9}" stroke="{c}"/><path d="M{W} {y + 9}l-9-4v8z" fill="{c}"/><text x="0" y="{y + 23}">{n}</text>')
     return t + f'<text class="tg" x="0" y="116">NO PATENT SAYS WHAT THE AI DID · SO NOBODY CAN COUNT IT</text></svg>'
 
 
 def place():
-    t = f'<svg class="ch" viewBox="0 0 {W} 168" role="img" aria-label="Three ways to place the story on the tab: one story, a strip on top, a second tab">'
-    box = lambda x, y, w, h, c=G3, sw=.8: f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="2" fill="none" stroke="{c}" stroke-width="{sw}"/>'
-    tx = lambda x, y, s: f'<text class="sm" x="{x}" y="{y}">{s}</text>'
+    t = f'<svg class="ch" viewBox="0 0 {W} 168" role="img" aria-label="Three ways to place the story on the tab">'
+    box = lambda x, y, w, h: f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="2"/>'
+    grp = lambda c, sw, inner: f'<g fill="none" stroke="{c}" stroke-width="{sw}">{inner}</g>'
+    tx = lambda x, y, s: f'<text x="{x}" y="{n1(y)}">{s}</text>'
     for j, (name, sub) in enumerate((("W1 · one story", "recommended"), ("W2 · strip on top", "order kept"), ("W3 · second tab", "cut in two"))):
         x = 4 + j * 112
         t += f'<rect x="{x}" y="4" width="100" height="132" rx="8" fill="none" stroke="{ACC if j == 0 else G3}" stroke-width="{1.8 if j == 0 else 1}"/>'
         if j == 0:
-            for i, n in enumerate(("question", "who is ahead", "the leap", "code", "papers", "fields", "owners", "next")):
-                t += box(x + 8, 11 + i * 15, 84, 11, G2) + tx(x + 13, 19.5 + i * 15, f"{i} {n}")
+            names = ("question", "who is ahead", "the leap", "code", "papers", "fields", "owners", "next")
+            t += grp(G2, ".8", "".join(box(x + 8, 11 + i * 15, 84, 11) for i in range(8))) + '<g class="sm">' + "".join(tx(x + 13, 19.5 + i * 15, f"{i} {n}") for i, n in enumerate(names)) + "</g>"
         elif j == 1:
-            t += box(x + 8, 11, 84, 27, ACC, 1.2) + tx(x + 13, 22, "6 claims") + tx(x + 13, 32, "+ verdicts")
-            for i, n in enumerate(("toolbox", "exponential", "tools", "zoom", "models", "global view", "fields", "patents")):
-                t += box(x + 8, 42 + i * 11.2, 84, 8.6) + tx(x + 13, 49 + i * 11.2, n)
+            names = ("toolbox", "exponential", "tools", "zoom", "models", "global view", "fields", "patents")
+            t += grp(ACC, "1.2", box(x + 8, 11, 84, 27)) + grp(G3, ".8", "".join(box(x + 8, n1(42 + i * 11.2), 84, 8.6) for i in range(8)))
+            t += '<g class="sm">' + tx(x + 13, 22, "6 claims") + tx(x + 13, 32, "+ verdicts") + "".join(tx(x + 13, 49 + i * 11.2, n) for i, n in enumerate(names)) + "</g>"
         else:
-            t += box(x + 8, 11, 48, 12) + tx(x + 12, 20, "evolution") + box(x + 58, 11, 34, 12, ACC, 1.2) + tx(x + 62, 20, "owners")
-            for i, n in enumerate(("6 owners", "7 next")):
-                t += box(x + 8, 28 + i * 15, 84, 11, G2) + tx(x + 13, 36.5 + i * 15, n)
-            t += tx(x + 13, 74, "1–5 stay on") + tx(x + 13, 84, "the other tab")
-        t += f'<text class="el" x="{x + 50}" y="150" text-anchor="middle">{name}</text><text x="{x + 50}" y="162" text-anchor="middle">{sub}</text>'
+            t += grp(G3, ".8", box(x + 8, 11, 48, 12)) + grp(ACC, "1.2", box(x + 58, 11, 34, 12)) + grp(G2, ".8", "".join(box(x + 8, 28 + i * 15, 84, 11) for i in range(2)))
+            t += ('<g class="sm">' + tx(x + 12, 20, "evolution") + tx(x + 62, 20, "owners") + "".join(tx(x + 13, 36.5 + i * 15, n) for i, n in enumerate(("6 owners", "7 next")))
+                  + tx(x + 13, 74, "1–5 stay on") + tx(x + 13, 84, "the other tab") + "</g>")
+        t += f'<g class="m"><text class="el" x="{x + 50}" y="150">{name}</text><text x="{x + 50}" y="162">{sub}</text></g>'
     return t + "</svg>"
 
 
@@ -61,7 +61,7 @@ CLAIMS = [
 F0 = (f'<section class="fr" id="c0"><div class="fk"><span><b>0</b> · the question</span><span>{mk("changes")}</span></div>'
       '<p class="q0">AI has started to make the knowledge. Who will own it?</p>'
       + fig("everything · 12 months against 2019 · log", c0(),
-            f"The tab’s “One global view”, moved to the top, with Codex and the agents marked. To {ENDM}: AI tools <b>×{C12['tools']:,.0f}</b> (the tab says ×{C12RAW:,.0f}: see chapter 2) · Lean <b>×{C12['lean']:.0f}</b> · "
+            f"The tab’s “One global view”, moved to the top, with Codex and the agents marked. To {ENDM}: AI tools <b>×{C12['tools']:,.0f}</b> · Lean <b>×{C12['lean']:.0f}</b> · "
             f"AI papers <b>×{C12['papers']:.1f}</b> · models <b>×{C12['models']:.1f}</b> · commits <b>×{C12['commits']:.1f}</b>.")
       + '<p class="k">your claims · tested</p><ol class="cl">'
       + "".join(f'<li><a href="#c{i}">{sp(kd)}<b>{c}</b><span><em>{VD[kd]}</em> · {t}</span></a></li>' for i, kd, c, t in CLAIMS)
@@ -87,8 +87,8 @@ F.append(frame(1, "ahead", "who is ahead", ("new",), "China is up front.",
 F.append(frame(2, "leap", "the leap", ("changes",), "Around 2022 the leap was not GPT. It was Codex and the tools: the moment AI went faster than its tools.",
                fig("new AI-tool repos a month · agent papers a month · log", c2(),
                    "<b>1</b> Codex, Aug 2021 · <b>2</b> Copilot for everyone, Jun 2022 · <b>3</b> ChatGPT, Nov 2022 · <b>4</b> tool calls in the API, Jun 2023 · "
-                   f"<b>5</b> MCP, Nov 2024 · <b>6</b> coding agents, Feb 2025. Dotted: the raw count the tab draws, {RAWT[ENDM] / 1000:.0f}k. Of it, <b>{FLOOD / 1000:.0f}k</b> are entries for one bounty site, "
-                   "each a tiny repo written by an agent; none existed in October.", ("changes",)),
+                   f"<b>5</b> MCP, Nov 2024 · <b>6</b> coding agents, Feb 2025. Dotted: the raw count, {RAWT[ENDM] / 1000:.0f}k, as the tab drew it until 19 Dec. <b>{FLOOD / 1000:.0f}k</b> of it were entries for one bounty site, "
+                   "each a tiny repo written by an agent; the tab now leaves them out.", ("changes",)),
                vd("a", f"The order. The model came first: Codex in August 2021. Through 2022 the tools did not follow: about {T22:.0f} new tool repos a month, flat. A model ahead of its tools is exactly what 2022 looks like.")
                + vd("n", f"The date, and “not GPT”. Nothing public bends in 2022. The bend follows ChatGPT: tool repos ×{TOOLS['2023-03'] / T22:.0f} by March 2023, agent papers ×10 within 2023. "
                          f"The steep part is 2025–26, when agents build the tools: ×{TOOLS[ENDM] / TOOLS['2025-03']:.0f} in 20 months."),
@@ -126,7 +126,7 @@ F.append(frame(5, "fields", "fields", ("changes",), "It is taking the fields one
                vd("a", f"The tests. Research-level math went from 0 to 100% in {T4M} months, physics is at {PH[-1][1]:.0f}%, and open problems are falling.")
                + vd("p", f"The order, so far. Papers a month against a year before: math ×{yoy('math'):.1f}, physics ×{yoy('physics'):.1f}, biomedicine ×{yoy('biology'):.1f}. Math first, as you said.")
                + vd("n", "“Gone”. Every one of those papers carries human names, and there are twice as many, not fewer. The exam is gone. The mathematician is not.")
-               + vd("q", "Chemistry and biology. No open research test, and no monthly count we could reach."),
+               + vd("q", "Chemistry and biology. Each has a published test, and chemistry a public board. Nothing is wired yet, so no score is drawn."),
                P[5], (6, "owners")))
 F.append(frame(6, "owners", "owners", ("changes",), "If AI makes everything, as with games and video now, how can copyright and patents still apply? Patents show AI taking knowledge that should be shared.",
                fig("the law today · two paths", law(), "The old system still applies, through the signature. An AI cannot be an author or an inventor; a person who signs what it found can own it.", ("new",))
@@ -143,8 +143,8 @@ F.append(frame(6, "owners", "owners", ("changes",), "If AI makes everything, as 
 ORDER = (("code", "a test run · seconds", f"test {CD[-1][1]:.0f}% · {S11:.0f}–40% of the work", "what AI writes alone has no copyright (US)", "falling"),
          ("math", "a proof checker · minutes", f"test {T4[-1][1]:.0f}% · papers ×{yoy('math'):.1f}", "a theorem cannot be patented", "falling"),
          ("physics", "a derivation, then an experiment", f"test {PH[-1][1]:.0f}% · papers ×{yoy('physics'):.1f}", "a law of nature cannot be patented", "next"),
-         ("chemistry", "a lab · weeks", "no open test · no count", "a new molecule can be patented", "unmeasured"),
-         ("biology", "a lab · months", f"no open test · papers ×{yoy('biology'):.1f}", "engineered sequences and methods can be patented", "not yet"),
+         ("chemistry", "a lab · weeks", "a published test · not wired", "a new molecule can be patented", "unmeasured"),
+         ("biology", "a lab · months", f"a published test · papers ×{yoy('biology'):.1f}", "engineered sequences and methods can be patented", "not yet"),
          ("medicine", "a trial · years", "first AI-designed drug in phase III · none approved", "a patent, plus years of market exclusivity", "last"))
 TW = (("the open gap", f"best open model behind the best closed: {LAGO25} → {LAGO} months", "e"),
       ("the medicine fence", f"drug patents added a year: {SUB[2020]} → {SUB[2025]} · falling due: about {EXPAVG:.0f}", "e"),
@@ -183,7 +183,7 @@ MAP = ('<h2 id="map">Today → after</h2><p class="d">Nothing on the tab is remo
        + '<figure><h4>three ways to place it</h4>' + place()
        + '<figcaption><b>W1</b> rebuilds the tab as the story. <b>W2</b> keeps today’s order and adds the claims on top. <b>W3</b> moves chapters 6 and 7 to their own tab.</figcaption></figure>')
 
-PLAN = (f'<h2 id="plan">The data plan in one screen</h2><p class="d">{sum(NTAG.values())} indicators, each inside its chapter above (“data plan”). Every source was called today. The tab measures how fast. The plan adds what it lacks: who, how much of the work, who owns it, what stays open.</p><ul class="mp pn">'
+PLAN = (f'<h2 id="plan">The data plan in one screen</h2><p class="d">{sum(NTAG.values())} indicators, each inside its chapter above (“data plan”). Every source was called on 19 Dec. The tab measures how fast. The plan adds what it lacks: who, how much of the work, who owns it, what stays open.</p><ul class="mp pn">'
         f'<li><span><i class="tg today">measurable today</i></span><span><b>{NTAG["T"]}</b> · no key · ready for the nightly job</span></li>'
         f'<li><span><i class="tg rep">reported</i></span><span><b>{NTAG["R"]}</b> · someone else’s number, entered by hand, drawn hollow</span></li>'
         f'<li><span><i class="tg key">needs a key</i></span><span><b>{NTAG["K"]}</b> · US patents by month wait for the USPTO key; nothing else waits on it</span></li>'
@@ -191,11 +191,12 @@ PLAN = (f'<h2 id="plan">The data plan in one screen</h2><p class="d">{sum(NTAG.v
         f'<li><span><i class="tg model">model</i></span><span><b>{NTAG["M"]}</b> · the order of the fields, the two branches</span></li>'
         f'<li><span><i class="tg none">no source</i></span><span><b>{NTAG["X"]}</b> · said on the page as “nobody counts this”</span></li></ul>'
         f'<p class="d s">Probes: {NPRB["y"]} work · {NPRB["h"]} work partly · {NPRB["n"]} fail · {NPRB["u"]} have nothing to call.</p>'
+        f'<p class="k">published papers</p><p class="d">Each chapter lists its own (“published papers”). <b>{NPAP}</b> papers: {PCNT["v"]} peer-reviewed · {PCNT["p"]} preprints · {PCNT["u"]} other '
+        f'(a law review; a Science piece whose review we could not confirm). Plus {PCNT["r"]} reports, never counted as papers. <b>{NNONE}</b> of {sum(NTAG.values())} indicators have no published paper.</p>'
+        '<ul class="pa"><li class="v">peer-reviewed</li><li class="p">preprint</li><li class="u">other: a law review, or review not confirmed</li><li class="r">report · not a paper</li></ul>'
         '<p class="k">found on the way · for the build</p><ul class="fd">'
         '<li>Month-wide commit searches time out and read 3× low. Complete one-hour windows do not.</li>'
-        f'<li>The Toolbox’s 2026 numbers are frozen: its GitHub cache never expires. The tab shows <b>{LIVEGH["topics"]["ai-agents"]["repos_per_year"]["2026"]:,}</b> ai-agents repos for 2026; GitHub answers <b>{GTR["year"]["n"]:,}</b> today.</li>'
-        f'<li>November’s jump is one bounty site: <b>{FLOOD:,}</b> of the {GTR["months"]["2026-11"]["n"]:,} new ai-agents repos are make.fun entries written by agents. Without them the tools line grows '
-        f'{100 * (TOOLS[ENDM] / TOOLS["2026-10"] - 1):.0f}% that month, not {100 * (RAWT[ENDM] / RAWT["2026-10"] - 1):.0f}%. The series needs a flood guard.</li>'
+        f'<li>Fixed live on 19 Dec, after rev 1 named them: the Toolbox’s frozen GitHub cache, and November’s bounty flood (<b>{FLOOD:,}</b> agent-written entries in the tools line).</li>'
         '<li>Orange Book rows repeat per strength: raw rows overstate patents 3×. Expired listings vanish, so nightly snapshots are the only history.</li>'
         '<li>OpenAlex is keyless but metered per IP, shared with the nightly job. Weekly pulls fit; daily ones do not.</li>'
         '<li>Marker words and signatures are floors that sink as models improve. Volume and test records do not depend on anyone confessing.</li></ul>')
