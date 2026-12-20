@@ -1,0 +1,53 @@
+/** Which skin a root wears (spec §7.1): the root's snapshot says `skin: { id, sha256, look } | null` and
+ *  `skin_rev` — read like `theme` / `theme_rev`. Pure; the brain's answers are untrusted text. */
+import { isSha } from './pack';
+
+export type SkinChoice = { id: string; sha256: string; look: string };
+
+/** one root's `skin` field → the choice, or null (none, or not one this host would load) */
+export function readSkinChoice(v: unknown): SkinChoice | null {
+  const o = (v && typeof v === 'object' ? v : null) as Record<string, unknown> | null;
+  if (!o || typeof o.id !== 'string' || !isSha(o.sha256)) return null;
+  if (!/^[a-z][a-z0-9-]{1,30}$/.test(o.id)) return null;
+  const look = typeof o.look === 'string' && /^[a-z][a-z0-9-]{0,30}$/.test(o.look) ? o.look : '';
+  return { id: o.id, sha256: o.sha256, look };
+}
+
+/** what a root's brain can pass on (spec §3.2 `caps`, the brain's `GET /root` caps): absent = an older
+ *  brain, which sends none of the new run-event lines */
+export type RootCaps = {
+  skins: number;
+  delegating: boolean;
+  error: boolean;
+  fileIn: boolean;
+  fileOut: boolean;
+};
+
+export function readRootCaps(v: unknown): RootCaps | null {
+  const o = (v && typeof v === 'object' ? v : null) as Record<string, unknown> | null;
+  if (!o) return null;
+  return {
+    skins: typeof o.skins === 'number' ? o.skins : 0,
+    delegating: o.delegating === true,
+    error: o.error === true,
+    fileIn: o.fileIn === true,
+    fileOut: o.fileOut === true,
+  };
+}
+
+/** the one root this page is about, from the roots tree (`/api/roots`): home when `rootId` is null or
+ *  home's own name */
+export type TreeLike = {
+  home?: { name?: string | null; skin?: unknown; skin_rev?: number; caps?: unknown } | null;
+  roots?: Array<{ id?: string; name?: string; skin?: unknown; skin_rev?: number; caps?: unknown }>;
+};
+export function skinInTree(
+  tree: TreeLike | null | undefined,
+  rootId: string | null
+): { choice: SkinChoice | null; caps: RootCaps | null; rev: number } {
+  const home = tree?.home ?? null;
+  const r =
+    !rootId || rootId === home?.name ? home : tree?.roots?.find((x) => (x.id || x.name) === rootId);
+  if (!r) return { choice: null, caps: null, rev: 0 };
+  return { choice: readSkinChoice(r.skin), caps: readRootCaps(r.caps), rev: r.skin_rev ?? 0 };
+}

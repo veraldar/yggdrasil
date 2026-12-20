@@ -16,6 +16,7 @@ import { useRouter } from 'next/navigation';
 import { diagDump } from '@/lib/diag';
 import { type ErrorDetail, fixJob, sendFix } from '@/lib/fixit-client';
 import { slugify } from '@/lib/slug';
+import { useWord } from '@/lib/skin/worn';
 import { type OutboxJob } from '@/lib/wire';
 
 const WAITS = 'the bug report waits for the connection — it goes out by itself';
@@ -37,6 +38,7 @@ export function ErrorBox({
    *  safe in the outbox) */
   parentId?: string;
 }) {
+  const wordDismiss = useWord('dismiss', 'dismiss');
   const router = useRouter();
   const reportingRef = useRef(false);
   /** this error's one report: a second tap sends THE SAME job again (same key, same session) */
@@ -107,7 +109,7 @@ export function ErrorBox({
             fix this
           </button>{' '}
           <button onClick={onDismiss} className="underline">
-            dismiss
+            {wordDismiss}
           </button>
         </>
       )}

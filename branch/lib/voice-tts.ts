@@ -55,11 +55,25 @@ type Tap = (chunk: Uint8Array, rate: number) => void;
 const tap = () => (globalThis as unknown as { __bifrostTtsTap?: Tap }).__bifrostTtsTap;
 
 /** the request: the words and the ask for piece marks (lib/tts-frames.ts) */
-export type TtsBody = { text: string; lang?: string; sid?: string; frames?: boolean };
+/** `voice`/`speed`: the worn skin look's speech voice (spec §2.1), sent only while a skin asks for one */
+export type TtsBody = {
+  text: string;
+  lang?: string;
+  sid?: string;
+  frames?: boolean;
+  voice?: string;
+  speed?: number;
+};
 
 /** the RPC payload, within LiveKit's cap (UTF-8 bytes); null = too big for the room, https takes it */
 export function roomPayload(id: string, body: TtsBody): string | null {
-  const p = JSON.stringify({ id, text: body.text, lang: body.lang || '', ...(body.frames ? { frames: true } : {}) });
+  const p = JSON.stringify({
+    id,
+    text: body.text,
+    lang: body.lang || '',
+    ...(body.frames ? { frames: true } : {}),
+    ...(body.voice ? { voice: body.voice, ...(body.speed ? { speed: body.speed } : {}) } : {}),
+  });
   return new TextEncoder().encode(p).length <= MAX_RPC ? p : null;
 }
 

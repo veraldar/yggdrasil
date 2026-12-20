@@ -1,0 +1,199 @@
+'use client';
+
+/** Which skin this page wears, and what it brings besides its stage (spec §6, §7.1).
+ *
+ *  The provider (mounted once, in the layout) reads the roots tree (`/api/roots`: each root's `skin`, the
+ *  same way it carries `theme`/`theme_rev`) for the root the page is about, loads the worn pack's manifest
+ *  from `/api/skin/<sha>/skin.json` (the host verifies the pack hash there), and then
+ *    · applies the look's theme file (`--oz-*` custom properties only, validated) on <html>,
+ *    · hands the skin's words and the look's voice to lib/skin/worn.ts,
+ *    · tells the stage slots which pack, look and caps to draw.
+ *  No skin chosen for the root → nothing here does anything and the app is as it is without skins. The device
+ *  can turn the skin off (`?skin=off`, lib/skin/flag.ts). A pack that fails to load wears nothing. */
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import { diagEvent } from '@/lib/diag';
+import { type RootCaps, type SkinChoice, type TreeLike, skinInTree } from '@/lib/skin/choice';
+import { currentSkinOff } from '@/lib/skin/flag';
+import {
+  type Manifest,
+  cleanTheme,
+  cleanWords,
+  lookOf,
+  parseManifest,
+  voiceOf,
+} from '@/lib/skin/pack';
+import { WORD_KEYS, setWorn } from '@/lib/skin/worn';
+
+export type Worn = {
+  sha: string;
+  id: string;
+  manifest: Manifest;
+  look: string;
+  caps: RootCaps | null;
+  /** the root the skin belongs to (null: home) */
+  rootId: string | null;
+};
+
+type Ctx = { worn: Worn | null; setScope: (s: string | null | undefined) => void };
+const SkinCtx = createContext<Ctx>({ worn: null, setScope: () => {} });
+
+export const useWornSkin = (): Worn | null => useContext(SkinCtx).worn;
+
+/** the page is about this root's skin (null: home; undefined: not known yet — no skin is worn) */
+export function useSkinScope(rootId: string | null | undefined): void {
+  const { setScope } = useContext(SkinCtx);
+  useEffect(() => {
+    setScope(rootId);
+    return () => setScope(null);
+  }, [rootId, setScope]);
+}
+
+/** tell the provider a skin was chosen or cleared (the look page): it reads the tree again now */
+export const SKIN_CHANGED = 'ygg:skin-changed';
+export const skinChanged = () => window.dispatchEvent(new Event(SKIN_CHANGED));
+
+const POLL_MS = 15_000;
+const manifests = new Map<string, Manifest | 'bad'>(); // by pack hash: bytes never change
+
+async function manifestOf(sha: string): Promise<Manifest | null> {
+  const hit = manifests.get(sha);
+  if (hit) return hit === 'bad' ? null : hit;
+  try {
+    const r = await fetch(`/api/skin/${sha}/skin.json`, { signal: AbortSignal.timeout(15_000) });
+    const m = r.ok ? parseManifest(await r.text()) : null;
+    if (m) manifests.set(sha, m);
+    else if (r.status === 409 || r.ok) manifests.set(sha, 'bad'); // the host refused the pack or it is no manifest
+    return m;
+  } catch {
+    return null; // not cached: the next poll tries again
+  }
+}
+
+async function jsonOf(sha: string, p: string): Promise<unknown> {
+  try {
+    const r = await fetch(`/api/skin/${sha}/${p}`, { signal: AbortSignal.timeout(15_000) });
+    return r.ok ? await r.json() : null;
+  } catch {
+    return null;
+  }
+}
+
+/** the theme's custom properties on <html>, and the ones it set before taken off again */
+let themed: string[] = [];
+function applyTheme(vars: Record<string, string> | null) {
+  const st = document.documentElement.style;
+  for (const k of themed) if (!vars || !(k in vars)) st.removeProperty(k);
+  themed = [];
+  if (!vars) return;
+  for (const [k, v] of Object.entries(vars)) {
+    st.setProperty(k, v);
+    themed.push(k);
+  }
+}
+
+export function SkinProvider({ children }: { children: React.ReactNode }) {
+  const [scope, setScope] = useState<string | null | undefined>(null);
+  const [tree, setTree] = useState<TreeLike | null>(null);
+  const [off, setOff] = useState(true); // until the client has looked: no skin
+  // the pairing and sign-in pages have no roots to ask (their 401s are their own business)
+  useEffect(() => setOff(currentSkinOff() || /^\/(pair|login)(\/|$)/.test(location.pathname)), []);
+
+  // the roots tree: now, on a visible page every POLL_MS, and when the look page says so
+  useEffect(() => {
+    if (off) return;
+    let live = true;
+    const load = () =>
+      fetch('/api/roots', { cache: 'no-store', signal: AbortSignal.timeout(10_000) })
+        .then((r) => (r.ok ? (r.json() as Promise<TreeLike>) : null))
+        .then((t) => {
+          if (live && t) setTree(t);
+        })
+        .catch(() => {});
+    void load();
+    const t = setInterval(() => {
+      if (!document.hidden) void load();
+    }, POLL_MS);
+    const on = () => void load();
+    window.addEventListener(SKIN_CHANGED, on);
+    document.addEventListener('visibilitychange', on);
+    return () => {
+      live = false;
+      clearInterval(t);
+      window.removeEventListener(SKIN_CHANGED, on);
+      document.removeEventListener('visibilitychange', on);
+    };
+  }, [off]);
+
+  const here = useMemo(
+    () => (off || scope === undefined ? null : skinInTree(tree, scope)),
+    [off, scope, tree]
+  );
+  const choice: SkinChoice | null = here?.choice ?? null;
+  const caps = here?.caps ?? null;
+  const [manifest, setManifest] = useState<{ sha: string; m: Manifest } | null>(null);
+  useEffect(() => {
+    if (!choice) {
+      setManifest(null);
+      return;
+    }
+    let live = true;
+    void manifestOf(choice.sha256).then((m) => {
+      if (!live) return;
+      if (m) setManifest({ sha: choice.sha256, m });
+      else {
+        setManifest(null);
+        diagEvent('skin', `${choice.id}: the pack did not load (no skin worn)`);
+      }
+    });
+    return () => {
+      live = false;
+    };
+  }, [choice?.sha256]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const m = choice && manifest && manifest.sha === choice.sha256 ? manifest.m : null;
+  const look = m ? lookOf(m, choice?.look) : '';
+  const worn: Worn | null = useMemo(
+    () =>
+      choice && m
+        ? { sha: choice.sha256, id: choice.id, manifest: m, look, caps, rootId: scope ?? null }
+        : null,
+    [choice, m, look, caps, scope]
+  );
+
+  // the look's theme, the skin's words and the look's voice — all gone again when the skin is
+  const sha = worn?.sha;
+  const themeFile = worn ? (worn.manifest.themes?.[worn.look] ?? null) : null;
+  const wordsFile = worn?.manifest.words ?? null;
+  useLayoutEffect(() => {
+    if (!sha || !themeFile) {
+      applyTheme(null);
+      return;
+    }
+    let live = true;
+    void jsonOf(sha, themeFile).then((j) => {
+      if (live) applyTheme(cleanTheme(j));
+    });
+    return () => {
+      live = false;
+      applyTheme(null);
+    };
+  }, [sha, themeFile]);
+  useEffect(() => {
+    const voice = voiceOf(worn?.manifest ?? null, worn?.look ?? '');
+    if (!sha || !wordsFile) {
+      setWorn({ words: null, voice });
+      return;
+    }
+    let live = true;
+    void jsonOf(sha, wordsFile).then((j) => {
+      if (live) setWorn({ words: cleanWords(j, WORD_KEYS), voice });
+    });
+    return () => {
+      live = false;
+      setWorn({ words: null, voice: null });
+    };
+  }, [sha, wordsFile, worn?.look]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const ctx = useMemo(() => ({ worn, setScope }), [worn]);
+  return <SkinCtx.Provider value={ctx}>{children}</SkinCtx.Provider>;
+}

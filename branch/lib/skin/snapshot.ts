@@ -1,13 +1,14 @@
-/** ygg-skin/1 snapshot, v0 (skins phase 0 — a spike behind a flag, lib/skin/flag.ts).
+/** ygg-skin/1 snapshot (spec §3, §4) — the one module that builds what a worn skin is told.
  *
- *  One module builds one snapshot from signals the session page already has and hands it to the worn
- *  skin; the skin never writes back. Pure: no React, no DOM, no clock of its own (`now` comes in), so it
- *  runs under `node --test` (lib/skin/snapshot.test.mjs).
+ *  It builds one snapshot from signals the session page already has and hands it to the worn skin; the
+ *  skin never writes back. Pure: no React, no DOM, no clock of its own (`now` comes in), so it runs under
+ *  `node --test` (lib/skin/snapshot.test.mjs).
  *
- *  Work state is ONE value with holds (rule from the vanta-3d-skin draft, + needs and delegating):
+ *  Work state is ONE value with holds (spec §3.2):
  *    error (held 4 s) > needs you > file in (2.5 s) > file out (4 s) > delegating > working > done (2 s) > idle
  *  The presence POSE a stage draws adds the voice on top: speaking and listening win over everything but
- *  error. A live (script) skin gets the snapshot WITHOUT text (`liveMessage`); a drawn skin may get text. */
+ *  error. A drawn stage gets attributes on its <html> (`drawnAttrs`, §4.1) and may get text (§4.4); a live
+ *  (script) stage gets exactly the §4.2 messages (`liveMessage`, `liveLevels`) and never any text. */
 
 export type State = 'idle' | 'working' | 'delegating' | 'done' | 'error' | 'needs' | 'in' | 'out';
 export type Pose = State | 'speaking' | 'listening';
@@ -41,33 +42,41 @@ export type MoodSig = { emo: string | null; stance: string | null };
 /** the edges the hold rule needs: when each one-shot last happened (ms) */
 export type Stamps = { doneAt?: number; errorAt?: number; inAt?: number; outAt?: number };
 
+export type Emo = 'calm' | 'curious' | 'focused' | 'determined' | 'frustrated' | 'proud' | 'happy';
+export type Stance = 'sarcastic' | 'deadpan';
+
+export type Caps = {
+  delegating: boolean;
+  error: boolean;
+  fileIn: boolean;
+  fileOut: boolean;
+  levels: boolean;
+  mood: boolean;
+};
+
 export type Snapshot = {
   v: 1;
+  look: string; // the look worn (spec §3.1)
   state: { main: State; pose: Pose; since: number };
   voice: VoiceSig & { speaking: boolean; listening: boolean };
-  mood: MoodSig;
+  mood: { emo: Emo | null; stance: Stance | null };
   counts: { subs: number; needs: number };
-  caps: {
-    delegating: boolean;
-    error: boolean;
-    fileIn: boolean;
-    fileOut: boolean;
-    levels: boolean;
-    mood: boolean;
-  };
-  text?: { caption?: string; asks?: string[] };
+  caps: Caps;
+  text?: { caption?: string; asks?: string[]; title?: string }; // drawn skins only
 };
 
 /** the message a LIVE frame gets: states, voice flags, feeling, counts — never text */
 export type LiveSnap = {
   ygg: 'skin/1';
   kind: 'snap';
+  look: string;
   state: State;
   pose: Pose;
   voice: { speaking: boolean; listening: boolean; link: VoiceSig['link'] };
-  mood: MoodSig;
+  mood: { emo: Emo | null; stance: Stance | null };
   counts: { subs: number; needs: number };
 };
+export type LiveHello = { ygg: 'skin/1'; kind: 'hello' };
 export type LiveLevels = { ygg: 'skin/1'; kind: 'levels'; mouth: number; mic: number };
 
 /** previous signals → new stamps, at `now`. A turn that ends without an error is "done"; a pick of a file
@@ -138,52 +147,16 @@ export function poseOf(main: State, v: VoiceSig): Pose {
   return main;
 }
 
-export function buildSnapshot(
-  sig: Signals,
-  st: Stamps,
-  now: number,
-  since: number,
-  text?: Snapshot['text']
-): Snapshot {
-  const main = workStateOf(sig, st, now);
-  const snap: Snapshot = {
-    v: 1,
-    state: { main, pose: poseOf(main, sig.voice), since },
-    voice: { ...sig.voice, speaking: isSpeaking(sig.voice), listening: isListening(sig.voice) },
-    mood: { ...sig.mood },
-    counts: { subs: sig.subs, needs: sig.needs },
-    caps: { delegating: true, error: true, fileIn: true, fileOut: true, levels: true, mood: true },
-  };
-  if (text) snap.text = text;
-  return snap;
-}
-
-/** what crosses into a script-running frame: built field by field, so no text can ride along */
-export function liveMessage(s: Snapshot): LiveSnap {
-  return {
-    ygg: 'skin/1',
-    kind: 'snap',
-    state: s.state.main,
-    pose: s.state.pose,
-    voice: { speaking: s.voice.speaking, listening: s.voice.listening, link: s.voice.link },
-    mood: { emo: s.mood.emo, stance: s.mood.stance },
-    counts: { subs: s.counts.subs, needs: s.counts.needs },
-  };
-}
-
-const DRAWN_POSE: Record<Pose, string> = {
-  idle: 'idle',
-  working: 'work',
-  delegating: 'deleg',
-  done: 'done',
-  error: 'err',
-  needs: 'needs',
-  in: 'in',
-  out: 'out',
-  speaking: 'speak',
-  listening: 'listen',
+export const ALL_CAPS: Caps = {
+  delegating: true,
+  error: true,
+  fileIn: true,
+  fileOut: true,
+  levels: true,
+  mood: true,
 };
-const DRAWN_EMOS = new Set([
+
+const EMOS = new Set<string>([
   'calm',
   'curious',
   'focused',
@@ -192,23 +165,100 @@ const DRAWN_EMOS = new Set([
   'proud',
   'happy',
 ]);
-const DRAWN_STANCES: Record<string, string> = {
-  sarcastic: 'sarc',
-  sarc: 'sarc',
-  deadpan: 'dead',
-  dead: 'dead',
+const STANCES: Record<string, Stance> = {
+  sarcastic: 'sarcastic',
+  sarc: 'sarcastic',
+  deadpan: 'deadpan',
+  dead: 'deadpan',
 };
 
-/** the classes a drawn stage reads on its <html>: s-<pose>, and e-<feeling> / t-<stance> while speaking */
-export function drawnClasses(s: Snapshot): string {
-  const out = ['s-' + DRAWN_POSE[s.state.pose]];
-  if (s.state.pose === 'speaking') {
-    const emo = s.mood.emo && DRAWN_EMOS.has(s.mood.emo) ? s.mood.emo : 'calm';
-    out.push('e-' + emo);
-    const t = s.mood.stance ? DRAWN_STANCES[s.mood.stance] : undefined;
-    if (t) out.push('t-' + t);
+/** what the app's mood source says → the spec's words (anything else is null) */
+export function normMood(m: MoodSig): Snapshot['mood'] {
+  return {
+    emo: m.emo && EMOS.has(m.emo) ? (m.emo as Emo) : null,
+    stance: m.stance ? (STANCES[m.stance] ?? null) : null,
+  };
+}
+
+export function buildSnapshot(
+  sig: Signals,
+  st: Stamps,
+  now: number,
+  since: number,
+  opts: { look: string; caps?: Caps; text?: Snapshot['text'] }
+): Snapshot {
+  const main = workStateOf(sig, st, now);
+  const caps = opts.caps ?? ALL_CAPS;
+  const snap: Snapshot = {
+    v: 1,
+    look: opts.look,
+    state: { main, pose: poseOf(main, sig.voice), since },
+    voice: { ...sig.voice, speaking: isSpeaking(sig.voice), listening: isListening(sig.voice) },
+    mood: normMood(sig.mood),
+    // a root that cannot pass sub-session events says delegating:false and a skin never sees `delegating`
+    counts: { subs: caps.delegating ? sig.subs : 0, needs: sig.needs },
+    caps,
+  };
+  if (!caps.delegating && snap.state.main === 'delegating') {
+    snap.state.main = sig.busy ? 'working' : 'idle';
+    snap.state.pose = poseOf(snap.state.main, sig.voice);
   }
-  return out.join(' ');
+  if (opts.text) snap.text = opts.text;
+  return snap;
+}
+
+/** what crosses into a script-running frame: built field by field (spec §4.2), so no text can ride along */
+export function liveMessage(s: Snapshot): LiveSnap {
+  return {
+    ygg: 'skin/1',
+    kind: 'snap',
+    look: s.look,
+    state: s.state.main,
+    pose: s.state.pose,
+    voice: { speaking: s.voice.speaking, listening: s.voice.listening, link: s.voice.link },
+    mood: { emo: s.mood.emo, stance: s.mood.stance },
+    counts: { subs: s.counts.subs, needs: s.counts.needs },
+  };
+}
+
+export const liveHello = (): LiveHello => ({ ygg: 'skin/1', kind: 'hello' });
+export const liveLevels = (mouth: number, mic: number): LiveLevels => ({
+  ygg: 'skin/1',
+  kind: 'levels',
+  mouth,
+  mic,
+});
+
+/** what a drawn stage's <html> carries (spec §4.1): data-* attributes and the two counts as variables.
+ *  `data-emo` / `data-stance` only while speaking, else absent (the key is missing: the writer removes it). */
+export type DrawnWrite = { attrs: Record<string, string>; vars: Record<string, string> };
+export function drawnAttrs(s: Snapshot): DrawnWrite {
+  const attrs: Record<string, string> = {
+    'data-look': s.look,
+    'data-pose': s.state.pose,
+    'data-state': s.state.main,
+    'data-link': s.voice.link,
+  };
+  if (s.state.pose === 'speaking') {
+    attrs['data-emo'] = s.mood.emo ?? 'calm';
+    if (s.mood.stance) attrs['data-stance'] = s.mood.stance;
+  }
+  return { attrs, vars: { '--subs': String(s.counts.subs), '--needs': String(s.counts.needs) } };
+}
+
+/** the attribute names the host owns on a drawn <html> (it never touches `data-kind`: that is the skin's) */
+export const DRAWN_ATTR_KEYS = [
+  'data-look',
+  'data-pose',
+  'data-state',
+  'data-emo',
+  'data-stance',
+  'data-link',
+];
+
+/** the drawn text channel (spec §4.4): the elements' textContent, from a snapshot's `text` */
+export function drawnText(s: Snapshot): { caption?: string; title?: string; asks?: string[] } {
+  return s.text ?? {};
 }
 
 /** a stable key: the frame is written only when this changes */

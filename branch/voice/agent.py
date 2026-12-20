@@ -980,6 +980,11 @@ def tts_request(req: dict, text: str, lang: str) -> dict:
     body = {"text": text, "lang": lang}
     if req.get("frames") is True:
         body["frames"] = True
+    # the worn skin look's voice (ygg-skin/1 §2.1): passed on as the phone asked, the route checks it
+    if isinstance(req.get("voice"), str) and req["voice"]:
+        body["voice"] = req["voice"]
+        if isinstance(req.get("speed"), (int, float)) and not isinstance(req.get("speed"), bool):
+            body["speed"] = req["speed"]
     return body
 
 
