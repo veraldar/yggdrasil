@@ -158,12 +158,14 @@ export function useSkinSnapshot(page: PageSignals, worn: Worn): Snapshot {
   // a brain with caps says its lines (run.line on its bus → the page's run-events): the page starts from GET /root's
   // `counts` and follows them. An older brain (no caps): the home polls its tree and artifacts, as in phase 0.
   const brainSays = !!worn.caps?.delegating;
-  const pollTree = home && !brainSays && !run.treeLive;
   const pollArts = home && !worn.caps?.fileOut;
-  const tree = useTreeCounts(pollTree || (home && !brainSays));
+  const start = brainSays ? worn.counts : null;
+  const brainNeeds = run.treeLive ? run.needs : (start?.needs ?? 0);
+  // the counts come from the brain's lines; the text of the asks (the cards) is read from the tree only while
+  // a card is asking, so a brain that sends lines costs no polling when nothing asks
+  const tree = useTreeCounts(home && (!brainSays || brainNeeds > 0));
   const arts = useArtifactCount(pollArts);
   const mood = useMood();
-  const start = brainSays ? worn.counts : null;
   const subs = run.treeLive
     ? run.subs
     : brainSays
@@ -190,7 +192,7 @@ export function useSkinSnapshot(page: PageSignals, worn: Worn): Snapshot {
     stamps.current = nextStamps(prev.current, sig, stamps.current, now);
     prev.current = sig;
   }
-  const text = { title: page.title, asks: tree.asks };
+  const text = { title: page.title, asks: needs > 0 ? tree.asks : [] };
   const snap = buildSnapshot(sig, stamps.current, now, since.current.at, {
     look: worn.look,
     caps,

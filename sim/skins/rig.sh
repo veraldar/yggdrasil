@@ -36,13 +36,35 @@ run skinsah-brain "$T/brain.log" --working-directory="$T/work" \
   -E YGG_UPSTREAM_BASE_URL=http://127.0.0.1:4301 -E YGG_UPSTREAM_STYLE=anthropic -E YGG_UPSTREAM_API_KEY=mock -E YGG_UPSTREAM_MODEL=mock \
   -E E2E_BRAIN_API=http://127.0.0.1:$BRAIN_PORT -E YGG_LISTEN=127.0.0.1:$BRAIN_PORT -E YGG_DATA_DIR="$T/data" -E YGG_PROFILES="$T/agents.json" \
   -E YGG_PROJECT_DIR="$T/work" -E YGG_ROOT_NAME=skin0 -E YGG_DOOR_TOKEN_FILE="$T/door-token" -E YGG_WAKE_DEBOUNCE_MS=400 \
-  -E YGG_SKIN_ALLOW_DIR=1 \
+  -E YGG_SKIN_ALLOW_DIR=1 -E YGG_ARTIFACTS_DIR="$T/artifacts" \
   "$T/bin/yggdrasil"
 for _ in $(seq 1 60); do curl -sf -m 1 http://127.0.0.1:$BRAIN_PORT/session >/dev/null && break; sleep 0.5; done
 if [ "$MODE" = shim ]; then
   run skinsah-shim "$T/shim.log" -E SHIM_INSTALLED=${SHIM_INSTALLED:-template,duo,tinylive,vanta,neverready,nokind,badhash,echolive} -E SHIM_PEER=${SHIM_PEER:-1} -E YGG_ROOT_NAME=skin0 \
     "$NODE" "$HERE/brain-shim.mjs" 4300 4305 "$PACKS" "$T/shim-state.json"
   for _ in $(seq 1 40); do curl -sf -m 1 http://127.0.0.1:4300/skins >/dev/null && break; sleep 0.25; done
+fi
+if [ "$MODE" = real ]; then
+  # the brain holds the packs the shim lists as installed: installed by folder through the door (home-only, YGG_SKIN_ALLOW_DIR=1),
+  # except `extra` (left for the registry-line install) and `badhash`/`nokind` (a brain refuses them, so its bytes are put in the library
+  # folder as a disk that was altered (nokind: the brain's static checks refuse it too) — the app's own hash check is what the e2e looks at)
+  TOK=$(cat "$T/door-token")
+  python3 - "$PACKS" "$T" "$TOK" <<'PY'
+import json, os, shutil, sys, urllib.request
+packs, rig, tok = sys.argv[1:4]
+for p in json.load(open(os.path.join(packs, 'index.json'))):
+    d = os.path.join(packs, p['sha'])
+    if p['name'] == 'extra':
+        continue
+    if p['name'] in ('badhash', 'nokind'):
+        shutil.copytree(d, os.path.join(rig, 'data', 'skins', p['sha']), dirs_exist_ok=True)
+        continue
+    req = urllib.request.Request('http://127.0.0.1:4300/skins/install', json.dumps({'dir': d}).encode(), {'content-type': 'application/json', 'x-ygg-door': tok})
+    try:
+        print('install', p['name'], urllib.request.urlopen(req, timeout=60).status)
+    except Exception as e:
+        print('install', p['name'], 'FAILED', e, getattr(e, 'read', lambda: b'')()[:200])
+PY
 fi
 app() { # unit port dir
   run "$1" "$T/$1.log" --working-directory="$3/branch" \

@@ -416,6 +416,7 @@ export default function SessionView({
   // words for the strings it may re-word (lib/skin/words-keys.json)
   const worn = useWornSkin();
   const dockReady = useSlotReady('dock');
+  const dockOn = !!worn && onMain && dockReady;
   const wordPlaceholder = useWord('message_placeholder', 'message…');
   const wordWorking = useWord('working', 'working…');
   const wordCancel = useWord('cancel', 'cancel');
@@ -4962,7 +4963,7 @@ export default function SessionView({
             data-turn={turnOpen ? 'open' : 'closed'}
             data-badge={freeBadge}
             className={`oz-pill strip ${voiceState === 'ready' ? '' : 'wait'}`}
-            style={worn && onMain && dockReady ? { position: 'relative', minHeight: DOCK_H } : undefined}
+            style={dockOn ? { position: 'relative', minHeight: DOCK_H } : undefined}
           >
             {/* skins (spec §5): MAIN's stage sits in the dock's centre, behind the mic bars, which stay
                 mounted (they feed the mic level) and are only hidden behind a stage that is ready */}
@@ -4975,7 +4976,7 @@ export default function SessionView({
               /* duplex 12-17 (R1): the mic is open from arming to the red ■ — the bars are live in
                  every state (listening, working, synthesizing, speaking); the activity is the
                  working row and the deck card, the strip stays wordless */
-              <span style={worn && onMain && dockReady ? { opacity: 0 } : undefined}>
+              <span style={dockOn ? { opacity: 0 } : undefined}>
                 <MicBars active={mode === 'free' && voiceState === 'ready'} roomRef={roomRef} />
               </span>
             )}

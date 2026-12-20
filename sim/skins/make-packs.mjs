@@ -62,7 +62,9 @@ w(duo, 'stage/presence.html', stage);
 seal('duo', duo);
 
 // 3. a small live stage (the kit's fixture): ready at once, draws a state colour
-seal('tinylive', copy(path.join(SK, 'kit/fixtures/live-ok'), 'tinylive'), { registry: true });
+const tl = copy(path.join(SK, 'kit/fixtures/live-ok'), 'tinylive');
+w(tl, 'skin.json', JSON.stringify({ ...readJson(path.join(tl, 'skin.json')), id: 'tinylive', name: 'Tiny live' }, null, 2));
+seal('tinylive', tl, { registry: true });
 
 // 4. the phase-0 Vanta stage wrapped as a pack (13 MB, live)
 if (existsSync(VANTA)) {
@@ -103,7 +105,9 @@ const extra = mini(path.join(tmp, 'extra'), 'extra', 'drawn', readFileSync(path.
 seal('extra', extra, { registry: true });
 
 // 7. bytes that do not hash to their name: the template's files under a hash that is not theirs
-seal('badhash', copy(path.join(SK, 'template'), 'badhash'), { named: 'ab'.repeat(32) });
+const bh = copy(path.join(SK, 'template'), 'badhash');
+w(bh, 'skin.json', JSON.stringify({ ...readJson(path.join(bh, 'skin.json')), id: 'badhash', name: 'Badhash' }, null, 2));
+seal('badhash', bh, { named: 'ab'.repeat(32) });
 
 rmSync(tmp, { recursive: true, force: true });
 writeFileSync(path.join(out, 'index.json'), JSON.stringify(index, null, 1));

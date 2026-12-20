@@ -149,7 +149,8 @@ export async function POST(req: Request) {
       : {
           model: MODEL_EN,
           // a worn skin look's voice (spec §2.1), English only; anything that is not a plain voice id is the app's own
-          voice: typeof voice === 'string' && /^[A-Za-z0-9_.-]{1,60}$/.test(voice) ? voice : VOICE_EN,
+          voice:
+            typeof voice === 'string' && /^[A-Za-z0-9_.-]{1,60}$/.test(voice) ? voice : VOICE_EN,
           ...(typeof speed === 'number' && speed >= 0.5 && speed <= 2 ? { speed } : {}),
           lang_code: LANG_EN,
           temperature: 0.2,
