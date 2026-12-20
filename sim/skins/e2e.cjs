@@ -661,6 +661,10 @@ async function groupF(b) {
   check('f', 'that tap did not stop the voice (the speaking deck is still there, still playing)', (await page.getByRole('button', { name: 'stop speaking' }).count()) === 1);
   const snapsSp = await page.evaluate(() => window.__echoes.filter((e) => e.kind === 'snap' && e.pose === 'speaking').length);
   check('f', 'and the stage still hears "speaking"', snapsSp > 0);
+  // addendum 6: the frame gets the reply's feeling track as `mood {emo, stance, weights}` — enums and numbers, never text
+  const moods = await page.evaluate(() => window.__echoes.filter((e) => e.kind === 'mood'));
+  const emos = [...new Set(moods.map((m) => m.emo).filter(Boolean))];
+  check('f', 'mood messages reach the main stage while the reply is spoken (the reply tagged happy, proud, curious)', emos.length >= 1 && emos.every((e) => ['calm', 'curious', 'focused', 'determined', 'frustrated', 'proud', 'happy'].includes(e)) && moods.every((m) => Object.keys(m).every((k) => ['ygg', 'kind', 'emo', 'stance', 'weights'].includes(k)) && !JSON.stringify(m).includes('voice path')), JSON.stringify({ emos, n: moods.length, first: moods[0] }));
   await page.getByRole('button', { name: 'stop speaking' }).click().catch(() => {});
 
   // the UI also comes back by itself when the reply ends
