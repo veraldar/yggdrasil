@@ -199,7 +199,9 @@ impl RefreshErr {
 
 /// POST /t/auth/refresh: rotate. The old token is retired (replaced_by = the new one); a retired
 /// token presented again within the grace is two tabs racing (rotate again, the newest cookie
-/// wins); past the grace it is the theft signal.
+/// wins); past the grace it is the theft signal, unless the successor was never used and the token
+/// was retired no more than `lost_response_ms` ago: then the response was lost on the way, and the
+/// client is rotated again (audited `auth.refresh_lost_response`; the abandoned successor is marked `L:`).
 pub fn refresh(st: &State, raw: Option<&str>, ip: IpAddr) -> Result<Issued, RefreshErr> {
     let raw = raw.unwrap_or("");
     if raw.len() < 16 {
@@ -207,12 +209,15 @@ pub fn refresh(st: &State, raw: Option<&str>, ip: IpAddr) -> Result<Issued, Refr
     }
     let h = sha256_hex(raw.as_bytes());
     let now = now_ms();
-    let row: Option<(String, i64, Option<i64>)> = st
+    let row: Option<(String, i64, Option<i64>, Option<String>)> = st
         .db
-        .with(|c| c.query_row("SELECT device_id, expires_at, retired_at FROM refresh_tokens WHERE hash = ?1", [&h], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional())
+        .with(|c| {
+            c.query_row("SELECT device_id, expires_at, retired_at, replaced_by FROM refresh_tokens WHERE hash = ?1", [&h], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .optional()
+        })
         .ok()
         .flatten();
-    let Some((did, expires, retired)) = row else { return Err(RefreshErr::Invalid) };
+    let Some((did, expires, retired, replaced_by)) = row else { return Err(RefreshErr::Invalid) };
     let dev: Option<(Option<i64>, String)> = st
         .db
         .with(|c| c.query_row("SELECT revoked_at, first_region FROM devices WHERE id = ?1", [&did], |r| Ok((r.get(0)?, r.get(1)?))).optional())
@@ -222,12 +227,18 @@ pub fn refresh(st: &State, raw: Option<&str>, ip: IpAddr) -> Result<Issued, Refr
     if revoked.is_some() {
         return Err(RefreshErr::Revoked);
     }
+    // a lost response: the retired token comes back past the grace, but nothing downstream of it was ever used
+    let mut lost_age: Option<i64> = None;
     if let Some(at) = retired {
         if now - at > st.idp.t.rotate_grace_ms {
-            revoke_device(st, &did, None, "refresh token replayed (theft signal)", Some(ip));
-            return Err(RefreshErr::Theft);
+            if now - at <= st.idp.t.lost_response_ms && lost_response(st, replaced_by.as_deref()) {
+                lost_age = Some(now - at);
+            } else {
+                revoke_device(st, &did, None, "refresh token replayed (theft signal)", Some(ip));
+                return Err(RefreshErr::Theft);
+            }
         }
-        // benign race: fall through and rotate again
+        // else: benign race within the grace: fall through and rotate again
     }
     if expires < now {
         return Err(RefreshErr::Expired);
@@ -237,13 +248,53 @@ pub fn refresh(st: &State, raw: Option<&str>, ip: IpAddr) -> Result<Issued, Refr
     }
     let issued = issue(st, &did, ip).map_err(|_| RefreshErr::Revoked)?;
     let nh = sha256_hex(issued.refresh.as_bytes());
+    // a lenient rotation forks the chain: the tokens it retires are marked `L:<new>` (same TEXT column,
+    // no migration), so the loser of the fork is theft when it comes back, while the chain stays followable
+    let mark = if lost_age.is_some() { format!("{LOST_MARK}{nh}") } else { nh.clone() };
     let _ = st.db.with(|c| {
         c.execute(
-            "UPDATE refresh_tokens SET retired_at = ?1, replaced_by = ?2 WHERE device_id = ?3 AND retired_at IS NULL AND hash != ?2",
-            params![now, nh, did],
+            "UPDATE refresh_tokens SET retired_at = ?1, replaced_by = ?2 WHERE device_id = ?3 AND retired_at IS NULL AND hash != ?4",
+            params![now, mark, did, nh],
         )
     });
+    if let Some(age) = lost_age {
+        let account: Option<String> = st.db.with(|c| c.query_row("SELECT account_id FROM devices WHERE id = ?1", [&did], |r| r.get(0)).optional()).ok().flatten();
+        let mut e = Entry::new("auth.refresh_lost_response").device(&did).ip(ip).detail(json!({ "age_ms": age }));
+        if let Some(a) = account {
+            e = e.account(&a);
+        }
+        super::audit(st, e);
+    }
     Ok(issued)
+}
+
+/// `replaced_by` prefix of a token that a lenient (lost-response) rotation retired: a fork loser.
+const LOST_MARK: &str = "L:";
+
+/// Follow a retired token's successor chain from `first` (its `replaced_by`). True when it ends at a live
+/// token without passing a hop that was exchanged normally: the client never received that successor.
+/// A hop marked `L:` is transparent (a lenient fork); a plain-retired hop, a missing row, a broken
+/// chain, a token that is itself a fork loser, or more than 8 hops is not provably a lost response.
+fn lost_response(st: &State, first: Option<&str>) -> bool {
+    // a fork loser (its own replaced_by is marked) coming back is the theft signal, never a lost response
+    let Some(mut next) = first.filter(|f| !f.starts_with(LOST_MARK)).map(str::to_string) else { return false };
+    for _ in 0..8 {
+        let row: Option<(Option<i64>, Option<String>)> = st
+            .db
+            .with(|c| c.query_row("SELECT retired_at, replaced_by FROM refresh_tokens WHERE hash = ?1", [&next], |r| Ok((r.get(0)?, r.get(1)?))).optional())
+            .ok()
+            .flatten();
+        match row {
+            None => return false,
+            Some((None, _)) => return true,
+            Some((Some(_), Some(rb))) => match rb.strip_prefix(LOST_MARK) {
+                Some(n) => next = n.to_string(),
+                None => return false,
+            },
+            Some((Some(_), None)) => return false,
+        }
+    }
+    false
 }
 
 /// Refresh rows past their expiry are dead either way.
@@ -377,6 +428,99 @@ pub(crate) mod tests {
         assert_eq!(last[0]["detail"]["why"], "refresh token replayed (theft signal)");
         assert_eq!(refresh(&st, Some("bfnr-nonsense-nonsense"), ip).err(), Some(RefreshErr::Invalid));
         assert_eq!(refresh(&st, None, ip).err(), Some(RefreshErr::Missing));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// age a token's retirement by `ms`
+    fn age_retired(st: &State, raw: &str, ms: i64) {
+        st.db.with(|c| c.execute("UPDATE refresh_tokens SET retired_at = retired_at - ?1 WHERE hash = ?2", params![ms, sha256_hex(raw.as_bytes())])).unwrap();
+    }
+
+    fn lost_setup() -> (State, std::path::PathBuf, String, IpAddr, Issued, Issued) {
+        let (st, dir) = test_state(false);
+        let acc = account(&st);
+        let ip: IpAddr = "203.0.113.5".parse().unwrap();
+        let did = create_device(&st, &acc, "admin", "login", ip, "Mozilla/5.0 (Linux; Android 14; Pixel 7) Chrome/130 Mobile Safari/537.36", true).unwrap();
+        let t = issue(&st, &did, ip).unwrap();
+        // T → S1; the response carrying S1 is lost: S1 is never presented
+        let s1 = refresh(&st, Some(&t.refresh), ip).ok().unwrap();
+        age_retired(&st, &t.refresh, 31_000);
+        (st, dir, did, ip, t, s1)
+    }
+
+    #[test]
+    fn a_lost_refresh_response_is_not_theft_and_a_second_loss_is_not_either() {
+        let (st, dir, did, ip, t, s1) = lost_setup();
+        // (a) T presented again past the grace, its successor S1 never used: the client never got S1
+        let n1 = refresh(&st, Some(&t.refresh), ip).ok().expect("lost response must rotate, not revoke");
+        assert!(!revoked(&st, &did));
+        assert_ne!(n1.refresh, t.refresh);
+        assert_ne!(n1.refresh, s1.refresh);
+        let last: Vec<serde_json::Value> = super::super::audit::tail(&st.db, 1);
+        assert_eq!(last[0]["action"], "auth.refresh_lost_response");
+        // exactly one live token is left, and S1 is marked as a fork loser
+        let live: i64 = st.db.with(|c| c.query_row("SELECT COUNT(*) FROM refresh_tokens WHERE device_id = ?1 AND retired_at IS NULL", [&did], |r| r.get(0))).unwrap();
+        assert_eq!(live, 1);
+        let rb: Option<String> =
+            st.db.with(|c| c.query_row("SELECT replaced_by FROM refresh_tokens WHERE hash = ?1", [sha256_hex(s1.refresh.as_bytes())], |r| r.get(0))).unwrap();
+        assert!(rb.unwrap().starts_with("L:"));
+        // (b) the second response is lost too: T again → still benign
+        let n2 = refresh(&st, Some(&t.refresh), ip).ok().expect("a second lost response must rotate too");
+        assert!(!revoked(&st, &did));
+        assert_ne!(n2.refresh, n1.refresh);
+        // and the newest token works normally
+        assert!(refresh(&st, Some(&n2.refresh), ip).is_ok());
+        assert!(!revoked(&st, &did));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_replay_of_a_token_whose_successor_was_exchanged_is_still_theft() {
+        let (st, dir) = test_state(false);
+        let acc = account(&st);
+        let ip: IpAddr = "203.0.113.5".parse().unwrap();
+        let did = create_device(&st, &acc, "admin", "login", ip, "Mozilla/5.0 (Linux; Android 14; Pixel 7) Chrome/130 Mobile Safari/537.36", true).unwrap();
+        let t = issue(&st, &did, ip).unwrap();
+        let s1 = refresh(&st, Some(&t.refresh), ip).ok().unwrap();
+        // (c) S1 is presented normally (S1 → S2), then the stale T comes back
+        let s2 = refresh(&st, Some(&s1.refresh), ip).ok().unwrap();
+        age_retired(&st, &t.refresh, 31_000);
+        assert_eq!(refresh(&st, Some(&t.refresh), ip).err(), Some(RefreshErr::Theft));
+        assert!(revoked(&st, &did));
+        assert_eq!(refresh(&st, Some(&s2.refresh), ip).err(), Some(RefreshErr::Revoked));
+        let last: Vec<serde_json::Value> = super::super::audit::tail(&st.db, 1);
+        assert_eq!(last[0]["detail"]["why"], "refresh token replayed (theft signal)");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_loser_of_a_lenient_fork_is_theft_when_it_comes_back() {
+        let (st, dir, did, ip, t, s1) = lost_setup();
+        let _n1 = refresh(&st, Some(&t.refresh), ip).ok().unwrap();
+        // (d) S1 was forked off by the lenient rotation; presenting it past the grace is the theft signal
+        age_retired(&st, &s1.refresh, 31_000);
+        assert_eq!(refresh(&st, Some(&s1.refresh), ip).err(), Some(RefreshErr::Theft));
+        assert!(revoked(&st, &did));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_lost_response_older_than_the_window_is_theft() {
+        let (st, dir, did, ip, t, _s1) = lost_setup();
+        // (e) T retired longer ago than LOST_RESPONSE_MS
+        age_retired(&st, &t.refresh, st.idp.t.lost_response_ms);
+        assert_eq!(refresh(&st, Some(&t.refresh), ip).err(), Some(RefreshErr::Theft));
+        assert!(revoked(&st, &did));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_broken_chain_is_theft() {
+        let (st, dir, did, ip, t, s1) = lost_setup();
+        // the successor row is gone (or the lineage was burnt without a successor): not provably a lost response
+        st.db.with(|c| c.execute("DELETE FROM refresh_tokens WHERE hash = ?1", [sha256_hex(s1.refresh.as_bytes())])).unwrap();
+        assert_eq!(refresh(&st, Some(&t.refresh), ip).err(), Some(RefreshErr::Theft));
+        assert!(revoked(&st, &did));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
