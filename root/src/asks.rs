@@ -171,9 +171,52 @@ pub fn question_in(text: &str) -> Option<&str> {
             let rest = &text[at + lead + "QUESTION:".len()..];
             return Some(rest.trim_start_matches(['*', '_']));
         }
+        // R1220-13: the owner-call headers a lead writes in its own words count too — but only a
+        // line that BEGINS with one and asks (a "?" on that line)
+        if let Some(n) = owner_call_marker(&line[lead..]).filter(|_| line.contains('?')) {
+            let rest = &text[at + lead + n..];
+            return Some(rest.trim_start_matches(['*', '_']));
+        }
         at += line.len();
     }
     None
+}
+
+/// R1220-13 (12-19 #7816: a lead's report ended "Decision for the owner: replace the live run-4 page
+/// with this candidate? I suggest yes" — not a `QUESTION:` line, so the board showed it as (done), no
+/// question was held, and MAIN's "Yes" went out as a plain order). The headers a session writes when it
+/// means "the owner must call this": the byte length of the marker (colon included) when `line` (its
+/// leading decoration trimmed) opens with one, any case, `'` or `’`.
+pub(crate) fn owner_call_marker(line: &str) -> Option<usize> {
+    const MARKERS: &[&str] = &[
+        "decision for the owner:",
+        "decision for the user:",
+        "decision needed from the owner:",
+        "decision needed from the user:",
+        "owner decision:",
+        "owner's call:",
+        "owners call:",
+        "the owner's call:",
+        "user's call:",
+        "for the owner:",
+        "question for the owner:",
+        "question for the user:",
+        "owner question:",
+    ];
+    // lower-cased, `’` as `'`, bold/italic marks dropped (`**Decision for the owner**:`) — each kept char
+    // remembers the byte offset in the original just after it
+    let mut low = String::new();
+    let mut ends: Vec<usize> = Vec::new();
+    for (i, c) in line.char_indices().take(60) {
+        if matches!(c, '*' | '_') {
+            continue;
+        }
+        for l in c.to_lowercase() {
+            low.push(if l == '’' { '\'' } else { l });
+            ends.push(i + c.len_utf8());
+        }
+    }
+    MARKERS.iter().find(|m| low.starts_with(*m)).map(|m| ends[m.chars().count() - 1])
 }
 
 /// A report that asks the owner something or says it is blocked.

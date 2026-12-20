@@ -4108,6 +4108,8 @@ fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
             }
             gate::Admit::Go(mut permit) => {
                 roots::start_turn(&st, &id, turn_hops);
+                // R1220-12: a send that waited is read again before it runs — the target may have asked the owner since
+                tree::recheck_queued_send(&st, &id, &turn_id, origin.as_deref());
                 let queue_ms = enqueued.elapsed().as_millis() as u64;
                 let result = run_turn_guarded(&st, &id, &tx, queue_ms, auto_turn, &turn_id).await;
                 permit.finish(&result);
@@ -4755,15 +4757,43 @@ fn collapse_stale_owner(messages: &mut [Value]) {
             .collect();
         let first_done = replies.iter().copied().find(|&j| messages[j]["info"]["time"]["completed"].is_number());
         let tag = fold_tag(messages, &replies);
+        // R1220-11: a numbered list in the reply, or a numbered answer of the owner's, keeps every item's head
+        let owner_text = message_text(&messages[i]);
+        let asked = list_heads_of_answer(&owner_text).map_or_else(|| first_line(&owner_text, 160), |h| format!("{} {h}", first_line(&owner_text, 40)));
+        let listed = replies.iter().find_map(|&j| list_heads_of_reply(&message_text(&messages[j])));
         let line = match first_done {
-            Some(j) => format!("[earlier turn] {} => {tag}{}", first_line(&message_text(&messages[i]), 160), first_line(&message_text(&messages[j]), 160)),
-            None => format!("[earlier turn] {} => {tag}(no reply recorded)", first_line(&message_text(&messages[i]), 160)),
+            Some(j) => format!("[earlier turn] {asked} => {tag}{}{}", first_line(&message_text(&messages[j]), 160), listed.map(|l| format!(" {l}")).unwrap_or_default()),
+            None => format!("[earlier turn] {asked} => {tag}(no reply recorded)"),
         };
         messages[i]["info"]["meta"]["digest"] = json!(line);
         for j in replies {
             messages[j]["info"]["meta"]["folded"] = json!(true);
         }
     }
+}
+
+/// R1220-11 (12-20 report: MAIN's list of open items, #7742, folded to its first line "Open now, split by who's
+/// holding it:" — the item → topic map was gone when the owner's "3 yes" came, and MAIN guessed which
+/// question it answered). The heads of a reply's numbered list, every item, each clipped: `[list: 1 …; 2 …]`.
+/// `None` when the reply holds no list of 2+ items.
+fn list_heads_of_reply(text: &str) -> Option<String> {
+    let items = tree::numbered_lines(text);
+    if items.len() < 2 {
+        return None;
+    }
+    // every item stays; the head gets shorter as the list gets longer
+    let width = (2400 / items.len()).clamp(40, 100);
+    let heads: Vec<String> = items.iter().take(40).map(|(n, t)| format!("{n} {}", first_line(t, width))).collect();
+    Some(format!("[list: {}]", heads.join("; ")))
+}
+
+/// The same for the owner's numbered answer ("1 not on the computer … 2 why? 3 yes …", the numbers run on
+/// in his message): `[his items: 1 …; 2 …]`, each head the first words of that item.
+fn list_heads_of_answer(text: &str) -> Option<String> {
+    let words = tree::plain_words(text);
+    let items = tree::numbered_items(&words)?;
+    let heads: Vec<String> = items.iter().enumerate().map(|(i, it)| format!("{} {}", i + 1, it.iter().take(10).copied().collect::<Vec<_>>().join(" "))).collect();
+    Some(format!("[his items: {}]", heads.join("; ")))
 }
 
 fn is_compaction(msg: &Value) -> bool {
@@ -5437,6 +5467,13 @@ fn restore_home(st: &AppState, id: &str) {
 
 /// The one plain line for a move: who is out (until when) and who takes the turn.
 fn move_line(from: &Target, to: &Target, a: &usage::Avail) -> String {
+    // R1220-5: a refused key / lapsed plan is not "out until a reset" — say who refused, that the turn
+    // moved, and that the home engine takes it back by itself when its key works again
+    if let usage::Avail::Out { why, .. } = a {
+        if let Some(refuser) = provider::key_refusal_provider(why.split_once('(').map_or(why.as_str(), |(_, w)| w)) {
+            return engine_fallback_notice(from, to, refuser);
+        }
+    }
     // honest wording: "out" only when it is (a quota stop / a full window); 98% used is not out
     match a {
         usage::Avail::Out { .. } => {
@@ -5446,6 +5483,27 @@ fn move_line(from: &Target, to: &Target, a: &usage::Avail) -> String {
         usage::Avail::High { .. } => format!("↪ {} is nearly used up ({}) — this turn continues on {}", from.show(), a.say(), to.show()),
         usage::Avail::Clear(_) => format!("↪ {} failed — this turn continues on {}", from.show(), to.show()),
     }
+}
+
+/// R1220-5 (12-20: z.ai's plan lapsed and MAIN — the one session that never moves — went silent):
+/// the line a session says when its engine's KEY was refused and the turn moves to another engine.
+/// A fallback line for a quota reads "is out until …"; a refused key has no reset to name.
+fn engine_fallback_notice(from: &Target, to: &Target, refuser: &str) -> String {
+    format!(
+        "↪ {refuser} refused this computer's key (no balance or plan) — this turn continues on {}; {} stays the home engine and takes over again by itself once its key works",
+        to.show(),
+        from.show()
+    )
+}
+
+/// R1220-2: what the owner reads in MAIN's chat when the engine behind it refused the key and no
+/// other engine takes over — one brain-written line (no model reads or writes it), worded so it
+/// cannot be taken for a reply of MAIN's.
+fn engine_refused_notice(refuser: &str, waiting: usize) -> String {
+    let wait = if waiting > 0 { format!(" {waiting} report(s) wait in its inbox") } else { String::new() };
+    format!(
+        "MAIN is not answering: {refuser} refused this computer's key (its account has no balance or plan). Nothing is lost —{wait} and every message you send is kept, and they run by themselves once the key works. To fix it: recharge {refuser}, or give this computer another key in its settings. (MAIN has no second engine set, so it does not move to Claude by itself.)"
+    )
 }
 
 /// The honest line of a role that has no fallback and whose engine is out.
@@ -8473,6 +8531,17 @@ async fn main() {
             }
         });
     }
+    // R1220-4: reports waiting for the door with no wake on the way (retries spent, a restart that
+    // forgot the timer) are woken by the minute sweep, slowly while MAIN's engine keeps failing
+    {
+        let st = state.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+                tree::door_pending_sweep(&st);
+            }
+        });
+    }
     // a spent wake budget comes back slowly: a session it held is woken with what waited
     if state.config.tree.wake_refill_ms > 0 {
         let st = state.clone();
@@ -10800,6 +10869,13 @@ mod c5_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The owner's own message in `main`'s record (the door's mark), as the app's send writes it.
+    fn owner_said(st: &AppState, main: &str, text: &str) {
+        let mut m = make_message(main, "user", vec![text_part(text)]);
+        m["info"]["meta"] = json!({ "key": "k_owner" });
+        with_session(st, main, |s| s.messages.push(m.clone()));
+    }
+
     /// Approval-flow v2 (12-02): a message to a session whose card says "blocked" on a question full of
     /// trigger words is delivered like any other — sender tag intact, no refusal — even when it
     /// carries the owner's relayed answer (the digest's paraphrase of the question decides nothing).
@@ -10811,6 +10887,8 @@ mod c5_tests {
         with_session(&st, &target, |s| {
             s.info["card"] = json!({ "status": "blocked", "needs": "May I get approval and access to the release token?" });
         });
+        // R1220-10: a send that says "the user's answer" is checked against what MAIN received — he did say it
+        owner_said(&st, &main, "yes go");
         for text in [
             "The user's answer, word for word: \"yes go\"",
             "The owner approves: use the release key.",
@@ -10838,6 +10916,7 @@ mod c5_tests {
         let integ = new_session(&st, "release", Some(&main), None, None, None)["id"].as_str().unwrap().to_string();
         let may_i = "May I update the stale sim gate so the release can go on?";
         with_session(&st, &integ, |s| s.info["card"] = json!({ "status": "blocked", "needs": may_i }));
+        owner_said(&st, &main, "yes go"); // R1220-10: "word for word" is checked against what MAIN received
         let n0 = st.sessions.lock().unwrap().len();
         // a fix brief quoting the card's "May I…" and the owner's words verbatim: started
         let brief = format!(

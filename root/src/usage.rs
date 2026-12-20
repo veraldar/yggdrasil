@@ -245,8 +245,30 @@ pub async fn fetch(http: &reqwest::Client, src: &Source) -> Result<Usage, String
         return Err(format!("HTTP {}", status.as_u16()));
     }
     let v: Value = resp.json().await.map_err(|e| format!("bad json: {e}"))?;
+    // R1220-3: a plan the account no longer has is an answer, not an empty one
+    if let Some(no_plan) = plan_refusal(&v, src.name()) {
+        return Err(no_plan);
+    }
     let windows = parse(&v).ok_or("no usage windows in the answer")?;
     Ok(Usage { windows, source: src.name(), at: now_ms() })
+}
+
+/// R1220-3 (12-20: z.ai answered HTTP 200 `{"success":false,"msg":"当前用户不存在coding plan"}` for ten
+/// hours and the card said "no usage windows in the answer" — the same words as a plan that simply
+/// reports no window). A usage endpoint that says `success:false` is a refusal of the plan, and it is
+/// worded as one: the provider's own message follows, with the Chinese "no coding plan" translated.
+/// `None` for an answer that carries no refusal (then an empty list is "no usage windows").
+pub(crate) fn plan_refusal(v: &Value, provider: &str) -> Option<String> {
+    if v["success"] != false {
+        return None;
+    }
+    let said = v["msg"].as_str().or_else(|| v["message"].as_str()).map(str::trim).filter(|m| !m.is_empty());
+    let no_plan = said.is_some_and(|m| m.contains("不存在coding plan") || m.to_lowercase().contains("no coding plan"));
+    Some(match (no_plan, said) {
+        (true, Some(m)) => format!("{provider}: no coding plan on this account (the plan is gone, not used up) — it said: {m}"),
+        (false, Some(m)) => format!("{provider}: the plan read was refused — it said: {m}"),
+        (_, None) => format!("{provider}: the plan read was refused (no reason given)"),
+    })
 }
 
 #[derive(Default)]
@@ -586,6 +608,23 @@ mod tests {
         let u = Usage { windows: w, source: "z.ai", at: now_ms() };
         assert!(matches!(judge(Some(&u), None, None), Avail::High { pct: 92, .. }));
         assert!(parse_zai(&json!({ "data": { "limits": [] } })).is_none());
+    }
+
+    /// R1220-3: z.ai's 12-20 answer for a lapsed plan (HTTP 200) read "no usage windows in the answer"
+    /// — the words of a plan that reports no window. Two states, two words.
+    #[test]
+    fn a_plan_the_account_no_longer_has_is_worded_apart_from_an_empty_answer() {
+        let gone = json!({ "code": 500, "msg": "当前用户不存在coding plan", "success": false });
+        let said = plan_refusal(&gone, "z.ai").expect("success:false is a refusal");
+        assert!(said.contains("no coding plan") && said.contains("当前用户不存在coding plan") && !said.contains("no usage windows"), "{said}");
+        // another refusal keeps the provider's own words
+        let other = plan_refusal(&json!({ "success": false, "msg": "token expired" }), "z.ai").unwrap();
+        assert!(other.contains("refused") && other.contains("token expired") && !other.contains("no coding plan"), "{other}");
+        assert!(plan_refusal(&json!({ "success": false }), "z.ai").unwrap().contains("no reason given"));
+        // an answer with no refusal — a plan with an empty list, or a good one — is not one
+        assert!(plan_refusal(&json!({ "success": true, "data": { "limits": [] } }), "z.ai").is_none());
+        assert!(plan_refusal(&json!({ "data": { "limits": [] } }), "z.ai").is_none());
+        assert!(parse_zai(&json!({ "data": { "limits": [] } })).is_none(), "an empty list stays 'no usage windows'");
     }
 
     #[test]
