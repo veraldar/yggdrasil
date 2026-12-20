@@ -743,7 +743,18 @@ pub fn is_key_balance(status: u16, body: &str) -> bool {
 
 /// Plain-English reply error when an upstream refuses the key for lack of balance or plan (break #14).
 pub fn key_balance_message(provider: &str) -> String {
-    format!("{provider} refused this computer's key: its account has no balance or plan; recharge, or give this computer another key in its settings")
+    format!("{provider}{KEY_REFUSED_MARK}: its account has no balance or plan; recharge, or give this computer another key in its settings")
+}
+
+/// What `key_balance_message` says after the provider's name — the one marker the rest of the brain
+/// (the coordinator's outage notice, the engine-move line) recognises a key refusal by.
+pub const KEY_REFUSED_MARK: &str = " refused this computer's key";
+
+/// The provider a key refusal names ("z.ai"), when `err` is one (R1220-2/5: the notice and the move
+/// line say WHO refused).
+pub fn key_refusal_provider(err: &str) -> Option<&str> {
+    let line = err.lines().next().unwrap_or_default();
+    line.find(KEY_REFUSED_MARK).map(|i| line[..i].trim()).filter(|p| !p.is_empty())
 }
 
 /// z.ai wraps messages as `[1310][Weekly/Monthly Limit Exhausted. ...][request id]`:
