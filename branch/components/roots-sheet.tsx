@@ -9,19 +9,25 @@
  *           own root's palette (the world picked for it, else the app's own) — no swatches
  *    hold   (not home) → "Remove <name>?" · Remove / Keep
  *  Labels and state only (the owner's rule: no help text). */
-import { rootHref } from '@/lib/root-names';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTheme } from 'next-themes';
 import { useRouter } from 'next/navigation';
 import { LineIcon } from '@/components/line-icon';
 import { trunkHref, useBuildInfo, useTrunkMode } from '@/lib/auth-mode';
 import { HOME_ROOT_KEY, homePathOf } from '@/lib/home-path';
+import { rootHref } from '@/lib/root-names';
+import { readSkinChoice } from '@/lib/skin/choice';
 import { cacheTreeThemes, chosenWorld, isWorld } from '@/lib/worlds';
 
 /** a press this long on a row (not home) asks to remove it */
 const HOLD_MS = 500;
 export { HOME_ROOT_KEY };
 const POLL_MS = 5000;
+
+const skinWord = (v: unknown): string => {
+  const c = readSkinChoice(v);
+  return c ? `skin ${c.id}` : '';
+};
 
 type Home = {
   name: string;
@@ -34,6 +40,8 @@ type Home = {
   /** how many times a world was picked for it (0: `theme` is the brain's unpicked default) */
   theme_rev?: number;
   main?: string | null;
+  /** the skin this root wears (skins: `{id, sha256, look, theme}`); only its name is read here */
+  skin?: unknown;
 };
 type Root = {
   id: string;
@@ -49,6 +57,7 @@ type Root = {
   theme_rev?: number;
   main?: string | null;
   main_proxy?: string | null;
+  skin?: unknown;
   /** it runs another build than home (an older brain too); null: never answered */
   behind?: boolean | null;
 };
@@ -289,6 +298,7 @@ export function RootsSheet({
             theme: tree.home.theme,
             theme_rev: tree.home.theme_rev,
             main: tree.home.main,
+            skin: tree.home.skin,
             home: true,
           },
         ]
@@ -343,7 +353,10 @@ export function RootsSheet({
     // list (a hub roots.json id beside a trunk rt_ id) is matched by name only when one live root has it
     const name = rows.find((x) => x.id === id)?.name ?? id;
     const named = all.filter(
-      (x) => x?.name === name && !(x as { revoked?: unknown }).revoked && (x as { state?: unknown }).state !== 'revoked'
+      (x) =>
+        x?.name === name &&
+        !(x as { revoked?: unknown }).revoked &&
+        (x as { state?: unknown }).state !== 'revoked'
     );
     const hit = all.find((x) => x?.id === id) ?? (named.length === 1 ? named[0] : undefined);
     if (!hit?.id || !TRUNK_ID.test(hit.id)) return { ok: false, status: 404 };
@@ -548,7 +561,13 @@ export function RootsSheet({
                     </span>
                   </div>
                   <div className="oz-r2">
-                    {[r.os, on && r.running ? `${r.running} running` : '']
+                    {[
+                      r.os,
+                      on && r.running ? `${r.running} running` : '',
+                      // contract §5 (rev 4): a root that wears another skin than yggdrasil gets one plain word here
+                      // — the list itself stays the app's own page, in each root's last world
+                      skinWord(r.skin),
+                    ]
                       .filter(Boolean)
                       .join(' · ') || (r.behind ? '' : '\u00a0')}
                     {r.behind && (

@@ -760,6 +760,20 @@ async function groupG(b) {
   check('g', 'a skin with no home stage adds nothing to the roots bar', (await p3.locator('[data-testid="skin-home"]').count()) === 0);
   await c3.close();
 
+  // the root list (contract §5, rev 4): the app's own page; a root wearing another skin than yggdrasil gets one plain word
+  for (const [name, want] of [['duo', 'skin duo'], [null, '']]) {
+    await setSkin(name, name ? 'alpha' : null);
+    const c5 = await phone(b);
+    await c5.addInitScript(() => localStorage.setItem('bifrost-door', 'v2'));
+    const p5 = await c5.newPage();
+    await p5.goto(`${APP}/roots`, { waitUntil: 'domcontentloaded' });
+    await p5.waitForSelector('[data-testid="root-row"]', { timeout: 30000 }).catch(() => {});
+    const row = await p5.locator('[data-testid="root-row"]').first().innerText().catch(() => '');
+    const figures = await p5.locator('[data-testid="skin-home"], [data-testid="skin-stage"]').count();
+    check('g', name ? 'root list: the row of a root wearing a skin says "skin duo" in its second line, no figure in the list' : 'root list: a root on yggdrasil has no skin word', name ? row.includes(want) && figures === 0 : !/skin /.test(row), row.replace(/\n/g, ' | '));
+    await c5.close();
+  }
+
   // the keyboard: with echolive (presence + home) MAIN's presence folds into a small figure in the header
   await setSkin('echolive', 'one');
   const c4 = await phone(b);
