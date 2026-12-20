@@ -9,7 +9,8 @@
  *            the pose classes on its <html> and --v (mouth) / --m (mic) every frame.
  *    live  → <iframe sandbox="allow-scripts">, the sealed frame; fed by postMessage: states, levels,
  *            feelings, counts — never text (liveMessage). It says {kind:'ready'} when it draws.
- *  Not ready in 3 s, or any error → no stage at all (today's look). pointer-events:none: taps stay the app's. */
+ *  Not loaded in 15 s, not drawn 3 s after load, or any error → no stage at all (today's look).
+ *  pointer-events:none: taps stay the app's. */
 import { useEffect, useRef, useState } from 'react';
 import { diagEvent } from '@/lib/diag';
 import { SKINS, type SkinId } from '@/lib/skin/flag';
@@ -28,7 +29,10 @@ import {
 } from '@/lib/skin/snapshot';
 import { mouthLevel } from '@/lib/speech';
 
+/** the stage must draw within 3 s of its bytes being in (the frame's load event); the bytes themselves get
+ *  15 s (a live stage is ~13 MB on the first visit, then cached by its ETag) */
 const READY_MS = 3000;
+const FETCH_MS = 15000;
 export const STAGE_H = 172;
 
 type TreeLite = {
@@ -174,13 +178,15 @@ export function SkinStage({ skin, snap }: { skin: SkinId; snap: Snapshot }) {
     setSt('ready');
   };
 
-  // the 3 s fallback, and the live frame's "ready"
+  // the fallbacks (15 s for the bytes, then 3 s to draw), and the live frame's "ready"
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const arm = (ms: number, why: string) => {
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = setTimeout(() => stRef.current === 'loading' && fail(why), ms);
+  };
   useEffect(() => {
     t0.current = performance.now();
-    const t = setTimeout(
-      () => stRef.current === 'loading' && fail(`not ready in ${READY_MS} ms`),
-      READY_MS
-    );
+    arm(FETCH_MS, `not loaded in ${FETCH_MS} ms`);
     const onMsg = (e: MessageEvent) => {
       if (kind !== 'live' || e.source !== frame.current?.contentWindow) return;
       const d = e.data;
@@ -188,7 +194,7 @@ export function SkinStage({ skin, snap }: { skin: SkinId; snap: Snapshot }) {
     };
     window.addEventListener('message', onMsg);
     return () => {
-      clearTimeout(t);
+      if (timer.current) clearTimeout(timer.current);
       window.removeEventListener('message', onMsg);
     };
   }, [skin]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -196,7 +202,9 @@ export function SkinStage({ skin, snap }: { skin: SkinId; snap: Snapshot }) {
   const onLoad = () => {
     const f = frame.current;
     if (!f) return;
+    diagEvent('skin', `${skin} stage loaded in ${Math.round(performance.now() - t0.current)} ms`);
     if (kind === 'live') {
+      arm(READY_MS, `not ready ${READY_MS} ms after load`);
       f.contentWindow?.postMessage({ ygg: 'skin/1', kind: 'hello' }, '*');
       return;
     }

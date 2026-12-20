@@ -79,9 +79,9 @@ const REPLY =
     }
     const seen = await stage.getAttribute('data-pose').catch(() => null);
     const t = (Date.now() - t0) / 1000;
-    await page.waitForTimeout(500);
-    await stage.screenshot({ path: path.join(OUT, `${skin}-${name.replace(/\W+/g, '-')}.png`) }).catch(() => {});
-    rows.push({ step: name, want, seen, ok, at: +at.toFixed(1), shown: +t.toFixed(1), lag: +(t - at).toFixed(1) });
+    await page.waitForTimeout(500); // stills are cut from the video afterwards: a screenshot now leaves grey frames in it
+    const box = await stage.boundingBox().catch(() => null);
+    rows.push({ step: name, want, seen, ok, box, at: +at.toFixed(1), shown: +t.toFixed(1), lag: +(t - at).toFixed(1) });
     console.log(`${ok ? 'ok ' : 'NO '} ${name.padEnd(12)} want ${want.padEnd(10)} seen ${seen}  +${(t - at).toFixed(1)}s`);
     return ok;
   }
@@ -94,11 +94,19 @@ const REPLY =
   try {
     await page.waitForSelector('[data-testid="skin-stage"]', { timeout: 15000, state: 'attached' });
     mounted = Date.now() - tOpen;
-    await page.waitForSelector('[data-testid="skin-stage"][data-state="ready"]', { timeout: 8000 });
+    await page.waitForSelector('[data-testid="skin-stage"][data-state="ready"]', { timeout: 30000 });
     ready = Date.now() - tOpen;
   } catch {
     /* fell back: no stage */
   }
+  // the rig's LiveKit settings are dummies (the listen chip needs voice "configured"): MAIN's voice pre-connect
+  // fails at load with a "voice connect failed" box — the owner taps it away, as on a phone without voice
+  const banner = page.locator('button', { hasText: /^dismiss$/ }).first();
+  await banner.waitFor({ timeout: 15000 }).catch(() => {});
+  await page.waitForTimeout(300);
+  await banner.click({ timeout: 3000 }).catch(() => {});
+  await page.waitForTimeout(600);
+  const stageBox = await stage.boundingBox().catch(() => null);
   console.log(`stage mounted ${mounted} ms after page open, ready ${ready} ms (stage's own wait ${ready && mounted ? ready - mounted : '-'} ms)`);
   await expectPose('idle', 'idle');
   await page.waitForTimeout(2500);
@@ -144,8 +152,13 @@ const REPLY =
   execFileSync('systemd-run', ['--user', '--unit', 'skin0-mock', '--collect', '-q', '-p', `StandardOutput=append:${T}/mock.log`,
     '-p', `StandardError=append:${T}/mock.log`, 'python3', `${process.env.HOME}/Work/skin-phase0/root/mock/mock_upstream.py`, '4291']);
   // the owner taps the error away; the error holds 4 s more, then the work state is back
-  await page.locator('button', { hasText: /^dismiss$/ }).first().click({ timeout: 3000 }).catch(() => {});
-  await expectPose('error gone', 'idle', 8000);
+  for (let k = 0; k < 6; k++) {
+    const d = page.locator('button', { hasText: /^dismiss$/ });
+    if (!(await d.count())) break;
+    await d.first().click({ timeout: 3000 }).catch(() => {});
+    await page.waitForTimeout(400);
+  }
+  await expectPose('error gone', 'idle', 10000);
 
   // 6. needs you: the sub-session ends its turn with a QUESTION for the owner
   await say(sub.id, 'reply verbatim: QUESTION: ship the blue skin or the green one? I suggest blue.');
@@ -169,7 +182,6 @@ const REPLY =
       pose: document.querySelector('[data-testid="skin-stage"]')?.getAttribute('data-pose'),
     }));
     moods.push(m);
-    if (k === 4 || k === 12) await stage.screenshot({ path: path.join(OUT, `${skin}-speaking-${k}.png`) }).catch(() => {});
   }
   console.log('speaking samples:', moods.map((m) => `${m.pose}/${m.emo || '-'}/${m.v}`).join(' '));
   await j(`${BRAIN}/session/${sub.id}`, { method: 'DELETE' }).catch(() => {});
@@ -178,7 +190,7 @@ const REPLY =
   const video = await page.video().path();
   await ctx.close();
   await b.close();
-  fs.writeFileSync(path.join(OUT, `${skin}-rows.json`), JSON.stringify({ skin, ready, mounted, rows, moods, diag, video }, null, 1));
+  fs.writeFileSync(path.join(OUT, `${skin}-rows.json`), JSON.stringify({ skin, ready, mounted, box: stageBox, rows, moods, diag, video }, null, 1));
   console.log('video', video);
 })().catch((e) => {
   console.error(e);
