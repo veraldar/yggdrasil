@@ -516,6 +516,15 @@ async function groupE(b) {
   check('e', 'looks are chips: duo has alpha and beta', looks.join() === 'alpha,beta', looks.join());
   const none = await page.locator('[data-testid="skin-none"]').getAttribute('aria-pressed');
   check('e', '"none" is pressed when no skin is chosen', none === 'true');
+  // addendum 3: today's look is the built-in skin `yggdrasil`; its themes are the root's eight worlds, picked on the look page
+  const worlds = await page.locator('[data-testid="skin-theme"][data-skin="yggdrasil"]').evaluateAll((els) => els.map((e) => e.getAttribute('data-theme-id')));
+  check('e', 'the built-in yggdrasil row lists today\'s eight worlds as its themes', worlds.join() === 'aether,terminus,drift,divergence,transcendence,control,utopia,stagnation', worlds.join());
+  await page.locator('[data-testid="skin-theme"][data-skin="yggdrasil"][data-theme-id="terminus"]').click();
+  await page.waitForFunction(() => document.querySelector('[data-testid="skin-theme"][data-skin="yggdrasil"][data-theme-id="terminus"]')?.getAttribute('aria-pressed') === 'true', null, { timeout: 10000 }).catch(() => {});
+  const rt = await (await fetch(`${BRAIN}/root`)).json();
+  check('e', 'picking a world there is `PUT /root/skin {id:"yggdrasil", theme}`: the brain keeps it as the root\'s world (skin and theme agree)', rt.skin?.id === 'yggdrasil' && rt.skin?.theme === 'terminus' && (rt.theme === undefined || rt.theme === 'terminus'), JSON.stringify({ skin: rt.skin, theme: rt.theme }));
+  await page.locator('[data-testid="skin-theme"][data-skin="yggdrasil"][data-theme-id="aether"]').click();
+  await page.waitForFunction(() => document.querySelector('[data-testid="skin-theme"][data-skin="yggdrasil"][data-theme-id="aether"]')?.getAttribute('aria-pressed') === 'true', null, { timeout: 10000 }).catch(() => {});
   // the brain has no GET /skins/registry (the picker falls back to the field); the install itself is the brain's own route:
   // `extra` goes in by folder through the door, as the owner's line would bring it in (a git fetch has no place on a rig)
   const picks = await page.locator('[data-testid="skin-registry-pick"]').count();

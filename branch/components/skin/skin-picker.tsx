@@ -7,6 +7,7 @@
  *  the registry the BRAIN fetched) → `POST /api/skins/install`. An older brain says so in one line. */
 import { useCallback, useEffect, useState } from 'react';
 import { skinChanged } from '@/components/skin/skin-provider';
+import { BUILTIN_THEMES } from '@/lib/skin/builtin.gen';
 import { type SkinChoice, type TreeLike, skinInTree } from '@/lib/skin/choice';
 
 type Installed = {
@@ -44,6 +45,7 @@ export function SkinPicker({
   const [skins, setSkins] = useState<Installed[] | null>(null);
   const [available, setAvailable] = useState(true);
   const [current, setCurrent] = useState<SkinChoice | null | undefined>(undefined); // undefined: not heard yet
+  const [world, setWorld] = useState(''); // the root's world: yggdrasil's theme (also the fallback of any other skin)
   const [rootOld, setRootOld] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
@@ -64,7 +66,12 @@ export function SkinPicker({
   const loadCurrent = useCallback(async () => {
     const r = await fetch('/api/roots', { cache: 'no-store' }).catch(() => null);
     const t = (await r?.json().catch(() => null)) as TreeLike | null;
-    if (t) setCurrent(skinInTree(t, isHome ? null : rootId).choice);
+    if (t) {
+      setCurrent(skinInTree(t, isHome ? null : rootId).choice);
+      const r = !isHome ? t.roots?.find((x) => (x.id || x.name) === rootId) : t.home;
+      const sk = (r as { skin?: { id?: unknown; theme?: unknown } } | null | undefined)?.skin;
+      setWorld(sk?.id === 'yggdrasil' && typeof sk.theme === 'string' ? sk.theme : '');
+    }
   }, [rootId, isHome]);
 
   useEffect(() => {
@@ -110,6 +117,31 @@ export function SkinPicker({
     }
   };
 
+  /** yggdrasil's own themes are the root's worlds: `{id:'yggdrasil', theme}` (the brain keeps it as the root's theme) */
+  const chooseWorld = async (w: string) => {
+    if (busy || !reachable) return;
+    setBusy(true);
+    setErr('');
+    setRootOld(false);
+    try {
+      const r = await fetch(`/api/roots/${encodeURIComponent(rootId)}/skin`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'yggdrasil', theme: w }),
+      }).catch(() => null);
+      const d = (await r?.json().catch(() => null)) as { error?: string } | null;
+      if (!r) setErr(`${rootName} did not answer`);
+      else if (!r.ok) setErr(d?.error || `${rootName} did not save it (${r.status})`);
+      else {
+        setCurrent(null);
+        setWorld(w);
+        skinChanged();
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const install = async (l: unknown) => {
     if (busy) return;
     setBusy(true);
@@ -145,17 +177,38 @@ export function SkinPicker({
       ) : (
         <>
           <ul className="plist" data-testid="skin-list">
-            <li className="prow">
-              <button
-                type="button"
-                className="oz-k bar"
-                data-testid="skin-none"
-                aria-pressed={none}
-                disabled={busy || !reachable}
-                onClick={() => void choose(null)}
-              >
-                <span className="truncate">none · the app\u2019s own look{none ? ' ●' : ''}</span>
-              </button>
+            <li className="prow" data-testid="skin-builtin" data-skin="yggdrasil">
+              <div style={{ minWidth: 0, width: '100%' }}>
+                <button
+                  type="button"
+                  className="oz-k bar"
+                  data-testid="skin-none"
+                  aria-pressed={none}
+                  disabled={busy || !reachable}
+                  onClick={() => void choose(null)}
+                >
+                  <span className="truncate">
+                    yggdrasil · built in · today’s look{none ? ' ●' : ''}
+                  </span>
+                </button>
+                <span className="oz-chips" style={{ marginTop: 6 }}>
+                  {BUILTIN_THEMES.map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      data-testid="skin-theme"
+                      data-skin="yggdrasil"
+                      data-theme-id={t.id}
+                      title={t.desc}
+                      aria-pressed={none && world === t.id}
+                      disabled={busy || !reachable}
+                      onClick={() => void chooseWorld(t.id)}
+                    >
+                      {t.id}
+                    </button>
+                  ))}
+                </span>
+              </div>
             </li>
             {(skins ?? [])
               .filter((s) => s.kind !== 'plain' || s.id !== 'yggdrasil')
