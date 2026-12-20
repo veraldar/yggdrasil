@@ -27,6 +27,7 @@ import {
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { StopSquare } from '@/components/line-icon';
+import { RootsBarFigure } from '@/components/skin/skin-stage';
 import { VoiceOffNote } from '@/components/voice-off-note';
 import { YggRoots } from '@/components/ygg';
 import { diagEvent } from '@/lib/diag';
@@ -539,6 +540,8 @@ export function MainBar({
           </span>
         </span>
       </Link>
+      {/* skins (spec §5 `home`): MAIN's figure — nothing when no skin is worn or it has no home stage */}
+      <RootsBarFigure busy={walking} speaking={s === 'speaking'} free={!!snap.free} />
       {showStop && (
         <button
           type="button"

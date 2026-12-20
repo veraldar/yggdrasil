@@ -5,7 +5,7 @@
  *  The provider (mounted once, in the layout) reads the roots tree (`/api/roots`: each root's `skin`, the
  *  same way it carries `theme`/`theme_rev`) for the root the page is about, loads the worn pack's manifest
  *  from `/api/skin/<sha>/skin.json` (the host verifies the pack hash there), and then
- *    · applies the look's theme file (`--oz-*` custom properties only, validated) on <html>,
+ *    · applies the worn theme (a data file of tokens, validated; the app maps them to `--oz-*`) on <html>,
  *    · hands the skin's words and the look's voice to lib/skin/worn.ts,
  *    · tells the stage slots which pack, look and caps to draw.
  *  No skin chosen for the root → nothing here does anything and the app is as it is without skins. The device
@@ -22,10 +22,12 @@ import {
 import { currentSkinOff } from '@/lib/skin/flag';
 import {
   type Manifest,
+  type ThemeLook,
   cleanTheme,
   cleanWords,
   lookOf,
   parseManifest,
+  themeOf,
   voiceOf,
 } from '@/lib/skin/pack';
 import { WORD_KEYS, setWorn } from '@/lib/skin/worn';
@@ -35,6 +37,8 @@ export type Worn = {
   id: string;
   manifest: Manifest;
   look: string;
+  /** the theme worn (the chosen one, else the pack's default; '' = none) */
+  theme: string;
   caps: RootCaps | null;
   /** home's `counts` at the last read of the tree: where the sub-session count starts, before the brain's lines */
   counts: RootCounts | null;
@@ -86,17 +90,19 @@ async function jsonOf(sha: string, p: string): Promise<unknown> {
   }
 }
 
-/** the theme's custom properties on <html>, and the ones it set before taken off again */
+/** the theme's custom properties on <html> (and the colour scheme), and what it set taken off again */
 let themed: string[] = [];
-function applyTheme(vars: Record<string, string> | null) {
-  const st = document.documentElement.style;
-  for (const k of themed) if (!vars || !(k in vars)) st.removeProperty(k);
+function applyTheme(t: ThemeLook | null) {
+  const el = document.documentElement;
+  for (const k of themed) el.style.removeProperty(k);
   themed = [];
-  if (!vars) return;
-  for (const [k, v] of Object.entries(vars)) {
-    st.setProperty(k, v);
+  el.style.removeProperty('color-scheme');
+  if (!t) return;
+  for (const [k, v] of Object.entries(t.vars)) {
+    el.style.setProperty(k, v);
     themed.push(k);
   }
+  el.style.setProperty('color-scheme', t.scheme);
 }
 
 export function SkinProvider({ children }: { children: React.ReactNode }) {
@@ -169,6 +175,7 @@ export function SkinProvider({ children }: { children: React.ReactNode }) {
             id: choice.id,
             manifest: m,
             look,
+            theme: themeOf(m, choice?.theme) ?? '',
             caps,
             counts,
             rootId: scope ?? null,
@@ -177,24 +184,24 @@ export function SkinProvider({ children }: { children: React.ReactNode }) {
     [choice, m, look, caps, counts, scope]
   );
 
-  // the look's theme, the skin's words and the look's voice — all gone again when the skin is
+  // the worn theme, the skin's words and the look's voice — all gone again when the skin is
   const sha = worn?.sha;
-  const themeFile = worn ? (worn.manifest.themes?.[worn.look] ?? null) : null;
+  const themeId = worn?.theme || null;
   const wordsFile = worn?.manifest.words ?? null;
   useLayoutEffect(() => {
-    if (!sha || !themeFile) {
+    if (!sha || !themeId) {
       applyTheme(null);
       return;
     }
     let live = true;
-    void jsonOf(sha, themeFile).then((j) => {
-      if (live) applyTheme(cleanTheme(j));
+    void jsonOf(sha, `themes/${themeId}.json`).then((j) => {
+      if (live) applyTheme(cleanTheme(j, themeId));
     });
     return () => {
       live = false;
       applyTheme(null);
     };
-  }, [sha, themeFile]);
+  }, [sha, themeId]);
   useEffect(() => {
     const voice = voiceOf(worn?.manifest ?? null, worn?.look ?? '');
     if (!sha || !wordsFile) {

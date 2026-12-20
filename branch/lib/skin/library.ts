@@ -1,25 +1,33 @@
-/** The app host's half of the skin library (spec §1, §7.1): a pack's files by hash.
+/** The app host's half of the skin library (spec §1, §2.2, §7.1): a pack's files by pack id.
  *
- *  `GET /api/skin/<sha256>/<path>` lands here. The bytes come from the home brain's `GET /skin/<sha>/<path>`
+ *  `GET /api/skin/<pack id>/<path>` lands here. The bytes come from the home brain's `GET /skin/<id>/<path>`
  *  (lib/oc.ts) — or, in development and tests only, from a folder named by `YGG_SKIN_LIB_DIR` holding
- *  `<sha256>/<pack files>` (never set in production). Before the host serves any file of a pack it reads the
- *  manifest and every file the manifest lists, computes the pack hash (spec §2.2) and compares it with the hash
- *  in the URL: a pack whose bytes do not hash to its name is never served (409). The verdict and the verified
- *  files are kept per hash (immutable by definition). Only files the manifest lists are served: the brain's
- *  folder may hold anything else. */
+ *  `<id>/PACK.sha256` and `<id>/pack/<files>` (never set in production).
+ *
+ *  Verification: the brain checked the id when it installed the pack. The host checks again when the brain
+ *  serves `PACK.sha256` (a pack file like the rest — contract §7.1): the sha256 of that text must be the id in the
+ *  URL, and every file served must hash to its line; otherwise 409 and no file of the pack is served. A brain that
+ *  does not serve `PACK.sha256` (older) is trusted for the files it lists (`x-skin-verified: no`). Verdicts and the
+ *  files are kept per id (immutable by definition). */
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { SEALED_PERMISSIONS, sealedCsp } from '@/lib/live-artifact';
 import { ocRaw } from '@/lib/oc';
-import { type Manifest, isSha, packPaths, parseManifest, safePath } from './pack';
-import { packHash, sha256hex } from './pack-hash';
+import { type Manifest, isSha, parseManifest, safePath } from './pack';
+import { parseSums, sha256hex } from './pack-hash';
 
 export const DRAWN_CSP =
   "sandbox allow-same-origin; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; frame-src 'none'; form-action 'none'; base-uri 'none'";
 const PLAIN_CSP = "sandbox; default-src 'none'";
 
 export type PackFile = { body: Buffer; type: string };
-export type Pack = { sha: string; manifest: Manifest; files: Map<string, Buffer> };
+export type Pack = {
+  sha: string;
+  manifest: Manifest;
+  /** path → sha256, from PACK.sha256; null when the brain does not serve it */
+  sums: Map<string, string> | null;
+  files: Map<string, Buffer>;
+};
 export type Loaded = { ok: true; pack: Pack } | { ok: false; status: number; error: string };
 
 const TYPES: Record<string, string> = {
@@ -35,7 +43,8 @@ async function fromBrain(sha: string, p: string): Promise<Buffer | null> {
   const dir = process.env.YGG_SKIN_LIB_DIR;
   if (dir) {
     try {
-      return await readFile(path.join(dir, sha, ...p.split('/')));
+      const parts = p === 'PACK.sha256' ? ['PACK.sha256'] : ['pack', ...p.split('/')];
+      return await readFile(path.join(dir, sha, ...parts));
     } catch {
       return null;
     }
@@ -54,21 +63,40 @@ const bad = new Map<string, { at: number; status: number; error: string }>(); //
 const inflight = new Map<string, Promise<Loaded>>();
 const BAD_MS = 20_000;
 
-async function verify(sha: string): Promise<Loaded> {
+async function open(sha: string): Promise<Loaded> {
   const mf = await fromBrain(sha, 'skin.json');
   if (!mf) return { ok: false, status: 404, error: 'no such pack' };
   const manifest = parseManifest(mf);
   if (!manifest) return { ok: false, status: 409, error: 'skin.json is not a pack manifest' };
-  const paths = packPaths(manifest);
-  const files = new Map<string, Buffer>([['skin.json', mf]]);
-  for (const p of paths) {
-    if (p === 'skin.json') continue;
-    const b = await fromBrain(sha, p);
-    if (!b) return { ok: false, status: 409, error: `pack file missing: ${p}` };
-    files.set(p, b);
+  let sums: Map<string, string> | null = null;
+  const text = await fromBrain(sha, 'PACK.sha256');
+  if (text) {
+    if (sha256hex(text) !== sha) return { ok: false, status: 409, error: 'pack hash mismatch' };
+    sums = parseSums(text.toString('utf8'));
+    if (!sums) return { ok: false, status: 409, error: 'PACK.sha256 is not a pack list' };
+    if (sums.get('skin.json') !== sha256hex(mf))
+      return { ok: false, status: 409, error: 'pack hash mismatch: skin.json' };
   }
-  if (packHash([...files]) !== sha) return { ok: false, status: 409, error: 'pack hash mismatch' };
-  return { ok: true, pack: { sha, manifest, files } };
+  return { ok: true, pack: { sha, manifest, sums, files: new Map([['skin.json', mf]]) } };
+}
+
+/** one file of an opened pack: fetched once, checked against its line of PACK.sha256 when there is one */
+async function fileOf(
+  pack: Pack,
+  p: string
+): Promise<{ ok: true; body: Buffer } | { ok: false; status: number; error: string }> {
+  const hit = pack.files.get(p);
+  if (hit) return { ok: true, body: hit };
+  if (pack.sums && !pack.sums.has(p)) return { ok: false, status: 404, error: 'no such file' };
+  const b = await fromBrain(pack.sha, p);
+  if (!b) return { ok: false, status: 404, error: 'no such file' };
+  if (pack.sums && sha256hex(b) !== pack.sums.get(p)) {
+    bad.set(pack.sha, { at: Date.now(), status: 409, error: `pack hash mismatch: ${p}` });
+    packs.delete(pack.sha);
+    return { ok: false, status: 409, error: `pack hash mismatch: ${p}` };
+  }
+  pack.files.set(p, b);
+  return { ok: true, body: b };
 }
 
 /** the verified pack `sha`, or why not */
@@ -80,7 +108,7 @@ export async function loadPack(sha: string): Promise<Loaded> {
   if (no && Date.now() - no.at < BAD_MS) return { ok: false, status: no.status, error: no.error };
   let p = inflight.get(sha);
   if (!p) {
-    p = verify(sha)
+    p = open(sha)
       .catch((e): Loaded => ({
         ok: false,
         status: 502,
@@ -119,17 +147,19 @@ export function headersFor(pack: Pack, p: string, body: Buffer): Record<string, 
 export async function serveFile(req: Request, sha: string, p: string): Promise<Response> {
   if (!safePath(p)) return new Response('no such file', { status: 404 });
   const v = await loadPack(sha);
-  if (!v.ok)
-    return Response.json(
-      { error: v.error },
-      { status: v.status, headers: { 'Cache-Control': 'no-store' } }
-    );
-  const body = v.pack.files.get(p);
-  if (!body) return new Response('no such file', { status: 404 });
-  const headers = headersFor(v.pack, p, body);
+  const refuse = (status: number, error: string) =>
+    Response.json({ error }, { status, headers: { 'Cache-Control': 'no-store' } });
+  if (!v.ok) return refuse(v.status, v.error);
+  const f = await fileOf(v.pack, p);
+  if (!f.ok)
+    return f.status === 404
+      ? new Response('no such file', { status: 404 })
+      : refuse(f.status, f.error);
+  const headers = headersFor(v.pack, p, f.body);
+  headers['X-Skin-Verified'] = v.pack.sums ? 'yes' : 'no';
   if (req.headers.get('if-none-match') === headers.ETag)
     return new Response(null, { status: 304, headers });
-  return new Response(new Uint8Array(body).buffer as ArrayBuffer, { headers });
+  return new Response(new Uint8Array(f.body).buffer as ArrayBuffer, { headers });
 }
 
 /** test hook: forget what was verified */

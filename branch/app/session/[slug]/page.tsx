@@ -68,8 +68,15 @@ import { clearAsked, ensureNotifyPermission, markAsked, notifyReply } from '@/li
 import { PENDING_TTL_MS } from '@/lib/pending-ttl';
 import { openRunEvents } from '@/lib/run-events-client';
 import { useSkinScope, useWornSkin } from '@/components/skin/skin-provider';
-import { DOCK_H, SkinFeed, SkinStage } from '@/components/skin/skin-stage';
-import { useSlotReady } from '@/lib/skin/feed';
+import {
+  DOCK_H,
+  SkinFeed,
+  SkinFigure,
+  SkinMainLayer,
+  SkinStage,
+} from '@/components/skin/skin-stage';
+import { useSlotReady, useSnapshot } from '@/lib/skin/feed';
+import { useRecede } from '@/lib/skin/recede';
 import { setMicLevel } from '@/lib/skin/levels';
 import { feedRunLine, resetRunSignals } from '@/lib/skin/run-lines';
 import { useWord } from '@/lib/skin/worn';
@@ -417,6 +424,9 @@ export default function SessionView({
   const worn = useWornSkin();
   const dockReady = useSlotReady('dock');
   const dockOn = !!worn && onMain && dockReady;
+  const mainReady = useSlotReady('main');
+  const skinSnap = useSnapshot();
+  const mainOn = !!worn && onMain && mainReady;
   const wordPlaceholder = useWord('message_placeholder', 'message…');
   const wordWorking = useWord('working', 'working…');
   const wordCancel = useWord('cancel', 'cancel');
@@ -446,6 +456,10 @@ export default function SessionView({
   }, [onMain]);
   // tts deck store (speak-last-reply dock) + seek-bar drag state
   const speech = useSyncExternalStore(subscribeSpeech, getSpeech, getSpeechServer);
+  // recede: a skin that claims the full page gets the screen while a reply is spoken (spec §5)
+  const { receded, guard: recedeGuard } = useRecede(
+    !!worn?.manifest.recede && mainOn && speech.phase === 'playing'
+  );
   // the line under the dock after a voice switch (lib/root-switch.ts) — it outlives the jump
   const switchNote = useSyncExternalStore(subscribeSwitchNote, getSwitchNote, getSwitchNoteServer);
   const [seekFrac, setSeekFrac] = useState<number | null>(null);
@@ -4240,10 +4254,16 @@ export default function SessionView({
   const readyPos = Math.min(100, (speech.receivedSec / Math.max(speech.totalEstSec, 0.5)) * 100);
 
   return (
-    <main className="relative mx-auto flex h-dvh max-w-md flex-col overflow-hidden px-3">
+    <main
+      className="relative isolate mx-auto flex h-dvh max-w-md flex-col overflow-hidden px-3"
+      data-skin-main={mainOn ? '1' : undefined}
+      data-recede={receded ? '1' : undefined}
+    >
+      {/* skins (spec §5 `main`): the full page behind the UI, only on MAIN's page and only while it is ready */}
+      {worn && onMain && <SkinMainLayer worn={worn} />}
       {/* header — the slug is the way into session settings (name / model /
           think / agent); the working dot is green and breathes */}
-      <header className="oz-head">
+      <header className="oz-head" data-skin-fade="">
         <Link
           href={`/session/${slug}/settings`}
           aria-label="session settings"
@@ -4256,6 +4276,10 @@ export default function SessionView({
             </span>
           )}
         </Link>
+        {/* skins: with the keyboard open the presence folds into a small round figure in the header (home slot) */}
+        {worn && onMain && skinSnap?.kbd && (
+          <SkinFigure worn={worn} snap={skinSnap} size={36} style={{ marginInline: 4 }} />
+        )}
         {voiceTest && (
           <button
             type="button"
@@ -4485,7 +4509,9 @@ export default function SessionView({
           }}
         />
       )}
-      {worn && onMain && mode !== 'free' && <SkinStage worn={worn} slot="presence" />}
+      {worn && onMain && mode !== 'free' && !skinSnap?.kbd && (
+        <SkinStage worn={worn} slot="presence" />
+      )}
 
       {/* transcript */}
       <div
@@ -4496,8 +4522,10 @@ export default function SessionView({
           if (stickRef.current && newBelow) setNewBelow(false);
           if (el.scrollTop <= 2) void loadOlder();
         }}
-        className="min-h-0 flex-1 space-y-3.5 overflow-x-hidden overflow-y-auto overscroll-contain pt-3.5 pb-2"
+        data-skin-fade=""
+        className={`min-h-0 flex-1 space-y-3.5 overflow-x-hidden overflow-y-auto overscroll-contain pt-3.5 pb-2 ${mainOn ? 'oz-skin-bottom flex flex-col [&>*]:shrink-0' : ''}`}
       >
+        {mainOn && <div className="mt-auto" aria-hidden="true" />}
         {loadingOlder && (
           <div className="pt-1 text-center text-[10px] text-[var(--oz-dim)]">{wordOlder}</div>
         )}
@@ -4812,6 +4840,16 @@ export default function SessionView({
               <LineIcon name={speech.phase === 'paused' ? 'play' : 'pause'} size={13} />
             </button>
             <span className="flex-1" />
+            {mainOn && (
+              <Link
+                href="/"
+                className="oz-k sm"
+                aria-label="sessions"
+                data-testid="deck-sessions"
+              >
+                ≡
+              </Link>
+            )}
             <div className="oz-rate">
               {[1, 1.5, 2].map((r) => (
                 <button key={r} aria-pressed={speech.rate === r} onClick={() => rateSpeech(r)}>
@@ -4958,6 +4996,7 @@ export default function SessionView({
             aria-label="send what you said"
             onClick={() => {
               if (Date.now() < freeGhostGuardRef.current) return; // gesture ghost — see freeGhostGuardRef
+              if (recedeGuard()) return; // the tap that only brought the UI back (skins, spec §5 recede)
               void commitFreeTurn();
             }}
             data-turn={turnOpen ? 'open' : 'closed'}
@@ -5012,6 +5051,7 @@ export default function SessionView({
             </div>
           )}
           <div
+            data-skin-fade=""
             className="oz-dock -mx-3 px-3"
             onDragOver={(e) => {
               if (Array.from(e.dataTransfer?.types || []).includes('Files')) e.preventDefault();

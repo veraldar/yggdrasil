@@ -26,8 +26,8 @@ export const useSnapshot = (): Snapshot | null =>
   );
 
 /** which slots show a ready stage right now (the hands-free dock hides its mic bars only behind a ready one) */
-export type Slot = 'presence' | 'dock';
-const ready: Record<Slot, boolean> = { presence: false, dock: false };
+export type Slot = 'presence' | 'dock' | 'home' | 'main';
+const ready: Record<Slot, boolean> = { presence: false, dock: false, home: false, main: false };
 const readySubs = new Set<() => void>();
 export function setSlotReady(slot: Slot, v: boolean): void {
   if (ready[slot] === v) return;

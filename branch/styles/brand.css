@@ -893,3 +893,14 @@
   --oz-success: #1d7a45; --oz-active: #8a5a12; --oz-danger: #b3333f; --oz-info: #2f5f9e;
   background: #ffffff; color: #16181a;
 }
+
+/* § skins (ygg-skin/1 §5) — a skin that claims MAIN's full page: the app's own UI sits above it; while a reply is
+   spoken (recede) the header, message list and composer fade away (the caption and the deck stay), 250 ms, a cut under
+   reduced motion. The hands-free dock is an opaque card over the page. */
+[data-skin-main] [data-skin-fade] { transition: opacity .25s ease; }
+[data-skin-main][data-recede] [data-skin-fade] { opacity: 0; pointer-events: none; }
+[data-skin-main][data-recede] [data-testid='skin-main-scrim'] { opacity: 0; }
+[data-skin-main] .oz-dock { background: var(--oz-surface); }
+@media (prefers-reduced-motion: reduce) {
+  [data-skin-main] [data-skin-fade] { transition: none; }
+}

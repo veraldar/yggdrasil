@@ -1,16 +1,23 @@
-/** Which skin a root wears (spec §7.1): the root's snapshot says `skin: { id, sha256, look } | null` and
- *  `skin_rev` — read like `theme` / `theme_rev`. Pure; the brain's answers are untrusted text. */
+/** Which skin a root wears (spec §7.1): the root's snapshot says `skin: { id, sha256, look, theme }` and `skin_rev` —
+ *  read like `theme` / `theme_rev`. A root with no skin of its own wears the built-in `yggdrasil` (the app's own look, in
+ *  the root's world): that is no skin to load. Pure; the brain's answers are untrusted text. */
 import { isSha } from './pack';
 
-export type SkinChoice = { id: string; sha256: string; look: string };
+export const BUILTIN_SKIN = 'yggdrasil';
+export type SkinChoice = { id: string; sha256: string; look: string; theme: string };
 
-/** one root's `skin` field → the choice, or null (none, or not one this host would load) */
+const ID = /^[a-z][a-z0-9-]{0,30}$/;
+/** one root's `skin` field → the choice, or null (the built-in, none, or not one this host would load) */
 export function readSkinChoice(v: unknown): SkinChoice | null {
   const o = (v && typeof v === 'object' ? v : null) as Record<string, unknown> | null;
   if (!o || typeof o.id !== 'string' || !isSha(o.sha256)) return null;
-  if (!/^[a-z][a-z0-9-]{1,30}$/.test(o.id)) return null;
-  const look = typeof o.look === 'string' && /^[a-z][a-z0-9-]{0,30}$/.test(o.look) ? o.look : '';
-  return { id: o.id, sha256: o.sha256, look };
+  if (!/^[a-z][a-z0-9-]{1,30}$/.test(o.id) || o.id === BUILTIN_SKIN) return null;
+  return {
+    id: o.id,
+    sha256: o.sha256,
+    look: typeof o.look === 'string' && ID.test(o.look) ? o.look : '',
+    theme: typeof o.theme === 'string' && ID.test(o.theme) ? o.theme : '',
+  };
 }
 
 /** what a root's brain can pass on (spec §3.2 `caps`, the brain's `GET /root` caps): absent = an older

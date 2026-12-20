@@ -19,79 +19,107 @@ const R = await import('./run-lines.ts');
 const SHA = 'a'.repeat(64);
 const mf = (o = {}) => ({
   id: 'blob', name: 'Blob', version: '1.0.0', interface: '>=1.0 <2', kind: 'drawn',
-  slots: { presence: 'stage/presence.html' }, looks: [{ id: 'mochi', name: 'Mochi' }, { id: 'deep', name: 'Deep' }],
-  themes: { mochi: 'themes/mochi.json' }, words: 'words.json', preview: 'preview.webp',
+  slots: ['presence', 'home'], looks: ['mochi', 'deep'], themes: ['well-day', 'well-night'], default: 'well-day',
+  words: 'words.json', preview: 'preview.webp',
   voice: { mochi: { voice: 'af_heart', speed: 1.05 }, deep: { voice: 'am_onyx', speed: 9 } },
   channels: ['state'], poses: ['idle'], ...o,
 });
 
-test('the pack is skin.json plus what it lists, sorted bytewise; unsafe paths refused', () => {
-  assert.deepEqual(P.packPaths(mf()), ['preview.webp', 'skin.json', 'stage/presence.html', 'themes/mochi.json', 'words.json']);
-  assert.throws(() => P.packPaths(mf({ words: '../x.json' })));
-  assert.throws(() => P.packPaths(mf({ slots: { presence: '/etc/passwd' } })));
-  assert.equal(P.parseManifest(JSON.stringify(mf({ words: '../x.json' }))), null);
-});
-
-test('pack hash: one `<path>\\t<sha256>\\n` line per file, sorted — a tiny hand-made vector', () => {
+test('pack id (spec §2.2): sha256 of PACK.sha256 — `<sha256>␣␣<path>` lines sorted bytewise; a hand-made vector', () => {
   const a = Buffer.from('A');
   const b = Buffer.from('B');
-  const text = `a.txt\t${P.sha256hex(a)}\nb.txt\t${P.sha256hex(b)}\n`;
-  assert.equal(P.packHash([['b.txt', b], ['a.txt', a]]), P.sha256hex(text));
-  assert.notEqual(P.packHash([['a.txt', a], ['b.txt', Buffer.from('C')]]), P.packHash([['a.txt', a], ['b.txt', b]]));
+  const text = `${P.sha256hex(a)}  a.txt\n${P.sha256hex(b)}  b.txt\n`;
+  assert.equal(P.sumsText([['b.txt', b], ['a.txt', a]]), text);
+  assert.equal(P.packId([['b.txt', b], ['a.txt', a]]), P.sha256hex(text));
+  assert.notEqual(P.packId([['a.txt', a], ['b.txt', Buffer.from('C')]]), P.packId([['a.txt', a], ['b.txt', b]]));
+  // bytewise: "-" before "/", uppercase before lowercase
+  assert.deepEqual([...P.parseSums(P.sumsText([['b', a], ['a/b', a], ['a-b', a], ['B', a]])).keys()], ['B', 'a-b', 'a/b', 'b']);
+});
+
+test('PACK.sha256 text: refused when a line is not `<64 hex>␣␣<path>`, or paths repeat / are out of order', () => {
+  const h = 'a'.repeat(64);
+  assert.ok(P.parseSums(`${h}  a\n${h}  b\n`));
+  assert.equal(P.parseSums(`${h}  b\n${h}  a\n`), null);
+  assert.equal(P.parseSums(`${h}  a\n${h}  a\n`), null);
+  assert.equal(P.parseSums(`${h} a\n`), null);
+  assert.equal(P.parseSums(`${h}  a`), null);
+  assert.equal(P.parseSums('nope\n'), null);
 });
 
 // the interface repo's vectors (kit/fixtures/hash-vectors.json) when a checkout is given: YGG_SKIN_KIT=<ygg-skin>/kit
 const kit = process.env.YGG_SKIN_KIT;
 const vec = kit && existsSync(`${kit}/fixtures/hash-vectors.json`) ? `${kit}/fixtures/hash-vectors.json` : null;
-test('pack hash agrees with the kit vectors', { skip: vec ? false : 'set YGG_SKIN_KIT to a ygg-skin/kit checkout' }, () => {
+test('pack id agrees with the kit vectors', { skip: vec ? false : 'set YGG_SKIN_KIT to a ygg-skin/kit checkout' }, () => {
   const doc = JSON.parse(readFileSync(vec, 'utf8'));
   assert.ok(doc.vectors.length > 0);
   for (const v of doc.vectors) {
-    const files = {};
-    for (const [p, c] of Object.entries(v.files)) files[p] = c.b64 !== undefined ? Buffer.from(c.b64, 'base64') : Buffer.from(c.text, 'utf8');
-    let got;
-    try {
-      const m = P.parseManifest(files['skin.json']);
-      const paths = P.packPaths(m ?? JSON.parse(files['skin.json'].toString()));
-      got = P.packHash(paths.map((p) => [p, files[p]]));
-      assert.deepEqual(paths, v.pack, v.name);
-    } catch (e) {
-      got = 'error: ' + e.message;
-    }
-    assert.equal(got, v.sha256, v.name);
+    const entries = Object.entries(v.files).map(([p, c]) => [p, c.b64 !== undefined ? Buffer.from(c.b64, 'base64') : Buffer.from(c.text, 'utf8')]);
+    assert.equal(P.sumsText(entries), v.text, v.name);
+    assert.equal(P.packId(entries), v.id, v.name);
   }
+});
+
+test('stage files are named by their slot and kind; a plain skin has none', () => {
+  assert.equal(P.stagePath('drawn', 'presence'), 'stage/presence.html');
+  assert.equal(P.stagePath('live', 'main'), 'stage/main.live.html');
+  const m = P.parseManifest(JSON.stringify(mf()));
+  assert.ok(P.hasSlot(m, 'home') && !P.hasSlot(m, 'main'));
+  const plain = P.parseManifest(JSON.stringify(mf({ kind: 'plain', slots: [], looks: [] })));
+  assert.ok(!P.hasSlot(plain, 'presence'));
 });
 
 test('manifest: what the host needs, nothing it cannot wear', () => {
   const m = P.parseManifest(JSON.stringify(mf()));
   assert.equal(m.id, 'blob');
   assert.equal(m.kind, 'drawn');
-  assert.deepEqual(m.looks.map((l) => l.id), ['mochi', 'deep']);
+  assert.deepEqual(m.looks, ['mochi', 'deep']);
+  assert.deepEqual(m.themes, ['well-day', 'well-night']);
+  assert.equal(m.default, 'well-day');
   assert.equal(P.parseManifest('{nope'), null);
   assert.equal(P.parseManifest(JSON.stringify(mf({ kind: 'weird' }))), null);
-  assert.equal(P.parseManifest(JSON.stringify(mf({ looks: [] }))), null);
-  assert.equal(P.parseManifest(JSON.stringify(mf({ slots: { presence: 'stage/x.js' } }))), null);
+  assert.equal(P.parseManifest(JSON.stringify(mf({ slots: [] }))), null, 'a stage skin names its slots');
+  assert.equal(P.parseManifest(JSON.stringify(mf({ kind: 'plain' }))), null, 'a plain skin has none');
+  assert.equal(P.parseManifest(JSON.stringify(mf({ slots: ['dock'] }))), null);
+  assert.equal(P.parseManifest(JSON.stringify(mf({ default: 'nope' }))), null);
   assert.equal(P.parseManifest(JSON.stringify(mf({ id: 'A' }))), null);
+  assert.equal(P.parseManifest(JSON.stringify(mf({ words: '../x.json' }))), null);
+  assert.equal(P.parseManifest(JSON.stringify(mf({ recede: true }))).recede, false, 'recede only with a main slot');
+  assert.equal(P.parseManifest(JSON.stringify(mf({ slots: ['main'], kind: 'live', recede: true }))).recede, true);
 });
 
-test('look: the chosen one if the pack has it, else the first; voice per look (speed bounded)', () => {
+test('look and theme: the chosen one if the pack has it, else the first / the default; voice per look (speed bounded)', () => {
   const m = P.parseManifest(JSON.stringify(mf()));
   assert.equal(P.lookOf(m, 'deep'), 'deep');
   assert.equal(P.lookOf(m, 'nope'), 'mochi');
   assert.equal(P.lookOf(m, ''), 'mochi');
+  assert.equal(P.themeOf(m, 'well-night'), 'well-night');
+  assert.equal(P.themeOf(m, 'nope'), 'well-day');
+  assert.equal(P.themeOf({ themes: [], default: undefined }, ''), null);
   assert.deepEqual(P.voiceOf(m, 'mochi'), { voice: 'af_heart', speed: 1.05 });
   assert.deepEqual(P.voiceOf(m, 'deep'), { voice: 'am_onyx' }, 'a speed out of 0.5..2 is dropped');
   assert.equal(P.voiceOf(m, 'zzz'), null);
   assert.equal(P.voiceOf(null, 'mochi'), null);
 });
 
-test('theme: --oz-* custom properties with colour or length values only; url( and anything else dropped', () => {
-  const t = P.cleanTheme({
-    '--oz-bg': '#101018', '--oz-text': 'rgb(240 240 255 / 0.9)', '--oz-radius': '12px', '--oz-line': 'oklch(0.7 0.1 200)',
-    '--oz-img': 'url(https://x/y.png)', '--other': 'red', '--oz-evil': 'red; background: url(x)', '--oz-x': { a: 1 }, '--oz-js': 'javascript:alert(1)',
-  });
-  assert.deepEqual(t, { '--oz-bg': '#101018', '--oz-text': 'rgb(240 240 255 / 0.9)', '--oz-radius': '12px', '--oz-line': 'oklch(0.7 0.1 200)' });
-  assert.equal(P.cleanTheme({ '--other': 'red' }), null);
+const THEME = (o = {}) => ({
+  id: 'drift', desc: 'x', scheme: 'light', tone: 'calm',
+  tokens: { bg: '#e6e0f6', surface: '#f4f1fc', 'surface-hover': '#ece6fa', border: 'rgba(36,29,69,.18)', text: '#241d45', dim: '#625b80',
+    success: '#1f6f6a', active: '#845710', danger: '#a3354f', info: '#3e56a0', rule: 'dotted', tick: 0, ...o },
+});
+test('theme (data, spec §6): ten colours, a rule and a tick → the app\'s --oz-* properties; anything else refuses the theme', () => {
+  const t = P.cleanTheme(THEME(), 'drift');
+  assert.equal(t.scheme, 'light');
+  assert.equal(t.vars['--oz-bg'], '#e6e0f6');
+  assert.equal(t.vars['--oz-surface-hover'], '#ece6fa');
+  assert.equal(t.vars['--oz-rule'], 'dotted');
+  assert.equal(t.vars['--oz-tick'], '0');
+  assert.equal(Object.keys(t.vars).length, 12);
+  assert.equal(P.cleanTheme(THEME({ bg: 'url(https://x/y.png)' })), null);
+  assert.equal(P.cleanTheme(THEME({ bg: 'red; background: url(x)' })), null);
+  assert.equal(P.cleanTheme(THEME({ rule: 'wavy' })), null);
+  assert.equal(P.cleanTheme(THEME({ tick: 2 })), null);
+  assert.equal(P.cleanTheme({ ...THEME(), scheme: 'sepia' }), null);
+  assert.equal(P.cleanTheme(THEME(), 'other'), null, 'the id is the file name');
   assert.equal(P.cleanTheme([]), null);
   assert.equal(P.cleanTheme(null), null);
 });
@@ -106,14 +134,16 @@ test('words: only keys the host knows, plain text', () => {
   assert.equal(P.cleanWords({ 'state.working': 'x'.repeat(41) }, keys), null);
 });
 
-test('a root\'s skin choice is read like its theme: from the tree, per root', () => {
-  assert.deepEqual(C.readSkinChoice({ id: 'blob', sha256: SHA, look: 'deep' }), { id: 'blob', sha256: SHA, look: 'deep' });
+test('a root\'s skin choice is read like its theme: from the tree, per root; the built-in is no skin to load', () => {
+  assert.deepEqual(C.readSkinChoice({ id: 'blob', sha256: SHA, look: 'deep', theme: 'well-night' }), { id: 'blob', sha256: SHA, look: 'deep', theme: 'well-night' });
+  assert.deepEqual(C.readSkinChoice({ id: 'blob', sha256: SHA, look: null, theme: null }), { id: 'blob', sha256: SHA, look: '', theme: '' });
+  assert.equal(C.readSkinChoice({ id: 'yggdrasil', sha256: SHA, look: null, theme: 'aether' }), null);
   assert.equal(C.readSkinChoice({ id: 'blob', sha256: 'zz', look: 'deep' }), null);
   assert.equal(C.readSkinChoice(null), null);
   assert.equal(C.readSkinChoice({ id: '../x', sha256: SHA }), null);
   const tree = {
     home: { name: 'omarchy', skin: { id: 'blob', sha256: SHA, look: 'mochi' }, skin_rev: 2, caps: { skins: 1, delegating: true, error: true, fileIn: true, fileOut: false } },
-    roots: [{ id: 'lab', name: 'lab', skin: null, skin_rev: 1 }, { id: 'box', skin: { id: 'vanta', sha256: 'b'.repeat(64), look: '' } }],
+    roots: [{ id: 'lab', name: 'lab', skin: { id: 'yggdrasil', sha256: SHA, theme: 'drift' }, skin_rev: 1 }, { id: 'box', skin: { id: 'vanta', sha256: 'b'.repeat(64), look: '' } }],
   };
   assert.equal(C.skinInTree(tree, null).choice.id, 'blob');
   assert.equal(C.skinInTree(tree, 'omarchy').choice.id, 'blob');

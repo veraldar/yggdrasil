@@ -1,26 +1,35 @@
 'use client';
 
-/** The skin slots (spec §4, §5): the presence above MAIN's chat and the hands-free dock.
+/** The skin slots (spec §4, §5): `presence` above MAIN's chat, `dock` (the same file in the hands-free strip), `home`
+ *  (the small round figure of the roots bar and MAIN's header) and `main` (all of MAIN's page, behind the app's UI).
  *
  *  <SkinFeed> (one per page, renders nothing) turns the page's signals into the ygg-skin/1 snapshot
- *  (lib/skin/snapshot.ts) and publishes it; <SkinStage> shows the worn pack's stage in a frame the app does
- *  not trust and keeps it fed:
+ *  (lib/skin/snapshot.ts = the contract's code) and publishes it; <SkinStage> / <SkinMainLayer> show the worn pack's
+ *  stage in a frame the app does not trust and keep it fed:
  *    drawn → <iframe sandbox="allow-same-origin">, no script (CSP from app/api/skin/[sha]/[...path]); the app
  *            writes the §4.1 attributes on its <html>, --v/--m every frame, and §4.4 text.
  *    live  → <iframe sandbox="allow-scripts">, the sealed frame; fed by postMessage: §4.2 messages only, never
- *            text. It says {kind:'ready'} when it draws.
- *  Not loaded in 15 s, not drawn 3 s after load, or any error → no stage at all (today's look).
- *  pointer-events:none: taps stay the app's. */
+ *            text. It says {kind:'ready'} when it draws and {kind:'perf', fps} once a second.
+ *  Not loaded in 15 s, not drawn 3 s after load, under 15 fps for 10 s (a `main` stage that sends no perf for 10 s
+ *  too), or any error → that place shows today's UI (the theme stays). pointer-events:none: taps stay the app's. */
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { diagEvent } from '@/lib/diag';
 import { type RootCaps } from '@/lib/skin/choice';
-import { type Slot, publishSnapshot, setSlotReady, useSnapshot } from '@/lib/skin/feed';
+import {
+  type Slot,
+  publishSnapshot,
+  setSlotReady,
+  useSlotReady,
+  useSnapshot,
+} from '@/lib/skin/feed';
 import { micLevel } from '@/lib/skin/levels';
+import { hasSlot, stagePath } from '@/lib/skin/pack';
 import { runSignals, subscribeRunSignals } from '@/lib/skin/run-lines';
 import {
   ALL_CAPS,
   type Caps,
   DRAWN_ATTR_KEYS,
+  type Motion,
   type Signals,
   type Snapshot,
   type Stamps,
@@ -29,19 +38,23 @@ import {
   liveHello,
   liveLevels,
   liveMessage,
+  liveMood,
   nextChangeIn,
   nextStamps,
   snapKey,
 } from '@/lib/skin/snapshot';
 import { getCaption, mouthLevel } from '@/lib/speech';
-import { type Worn } from './skin-provider';
+import { type Worn, useWornSkin } from './skin-provider';
 
 /** the stage must draw within 3 s of its bytes being in (the frame's load event); the bytes themselves get
  *  15 s (a live stage is ~13 MB on the first visit, then cached) — spec §4.5 */
 const READY_MS = 3000;
 const FETCH_MS = 15000;
 export const STAGE_H = 172; // the presence, at 360 px width (spec §5)
-export const DOCK_H = 96; // the hands-free dock (spec §5)
+export const DOCK_H = 130; // the hands-free dock: the presence stage at 130 px (addendum 1, ruling 3)
+export const HOME_SIZE = 54; // MAIN's figure in the home roots bar (ruling 1)
+const FPS_MIN = 15; // under this for 10 s and the stage is dropped (spec §4.5)
+const FPS_WINDOW_MS = 10_000;
 
 type TreeLite = {
   agent?: string;
@@ -151,6 +164,34 @@ function useMood() {
   return m;
 }
 
+/** the on-screen keyboard is open: the visual viewport is clearly shorter than the layout viewport (spec §3.1 `kbd`) */
+function useKbd(): boolean {
+  const [k, setK] = useState(false);
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const on = () => setK(vv.height < document.documentElement.clientHeight - 120);
+    on();
+    vv.addEventListener('resize', on);
+    return () => vv.removeEventListener('resize', on);
+  }, []);
+  return k;
+}
+
+/** reduced motion → the stage cuts instead of cross-fading (spec §3.2); the host tells it */
+function useMotion(): Motion {
+  const [m, setM] = useState<Motion>('full');
+  useEffect(() => {
+    const q = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const on = () => setM(q.matches ? 'reduce' : 'full');
+    on();
+    q.addEventListener('change', on);
+    return () => q.removeEventListener('change', on);
+  }, []);
+  return m;
+}
+export { useMotion };
+
 export function useSkinSnapshot(page: PageSignals, worn: Worn): Snapshot {
   const home = worn.rootId == null;
   const run = useSyncExternalStore(subscribeRunSignals, runSignals, runSignals);
@@ -166,6 +207,7 @@ export function useSkinSnapshot(page: PageSignals, worn: Worn): Snapshot {
   const tree = useTreeCounts(home && (!brainSays || brainNeeds > 0));
   const arts = useArtifactCount(pollArts);
   const mood = useMood();
+  const kbd = useKbd();
   const subs = run.treeLive
     ? run.subs
     : brainSays
@@ -180,6 +222,7 @@ export function useSkinSnapshot(page: PageSignals, worn: Worn): Snapshot {
     subs,
     needs,
     filesOut: pollArts ? Math.max(0, arts) : run.filesOut,
+    kbd,
     mood,
   };
   const prev = useRef<Signals | null>(null);
@@ -223,9 +266,9 @@ export function SkinFeed({ worn, page }: { worn: Worn; page: PageSignals }) {
 }
 
 /** write the §4.1 attributes (and the counts) on a drawn stage's <html>; attributes the snapshot no longer
- *  has (emo/stance after speech) are removed; `data-kind` is the skin's own and never touched */
-function writeDrawn(html: HTMLElement, snap: Snapshot) {
-  const w = drawnAttrs(snap);
+ *  has (emo/stance after speech, needs, kbd) are removed; `data-kind` is the skin's own and never touched */
+function writeDrawn(html: HTMLElement, snap: Snapshot, slot: Slot, motion: Motion) {
+  const w = drawnAttrs(snap, { slot, motion });
   for (const k of DRAWN_ATTR_KEYS) {
     if (k in w.attrs) {
       if (html.getAttribute(k) !== w.attrs[k]) html.setAttribute(k, w.attrs[k]);
@@ -246,13 +289,34 @@ function writeText(doc: Document, snap: Snapshot, caption: string) {
   put('caption', caption);
 }
 
-export function SkinStage({ worn, slot }: { worn: Worn; slot: Slot }) {
-  const snap = useSnapshot();
+const FILE_SLOT = (slot: Slot) => (slot === 'dock' ? 'presence' : slot);
+
+/** The frame of one slot: the stage file, its readiness and fallbacks, and its feed. `box` is the wrapper's
+ *  style (each slot has its own place); the wrapper carries the test hooks. Renders nothing for a slot the
+ *  pack does not claim, and nothing once the stage has failed. */
+function SkinFrame({
+  worn,
+  slot,
+  snap,
+  box,
+  size,
+}: {
+  worn: Worn;
+  slot: Slot;
+  snap: Snapshot | null;
+  box: React.CSSProperties;
+  size?: number;
+}) {
   const kind = worn.manifest.kind;
-  const file = worn.manifest.slots.presence; // the dock shows the same file in a smaller frame (spec §5)
+  const file = stagePath(kind, FILE_SLOT(slot) as 'presence' | 'home' | 'main');
   const src = `/api/skin/${worn.sha}/${file}`;
-  const text = kind === 'drawn' && !!worn.manifest.channels?.includes('text');
+  const motion = useMotion();
+  const motionRef = useRef(motion);
+  motionRef.current = motion;
+  // the text channel is for drawn stages (spec §4.4) — and never for the full page
+  const text = kind === 'drawn' && slot !== 'main' && !!worn.manifest.channels?.includes('text');
   const frame = useRef<HTMLIFrameElement>(null);
+  const wrap = useRef<HTMLDivElement>(null);
   const [st, setSt] = useState<'loading' | 'ready' | 'failed'>('loading');
   const stRef = useRef(st);
   stRef.current = st;
@@ -275,7 +339,20 @@ export function SkinStage({ worn, slot }: { worn: Worn; slot: Slot }) {
     setSt('ready');
   };
 
-  // the fallbacks (15 s for the bytes, then 3 s to draw), and the live frame's "ready"
+  const hello = () => {
+    const w = wrap.current?.getBoundingClientRect();
+    frame.current?.contentWindow?.postMessage(
+      liveHello(
+        slot,
+        Math.round(w?.width || size || 0),
+        Math.round(w?.height || size || 0),
+        motionRef.current
+      ),
+      '*'
+    );
+  };
+
+  // the fallbacks (15 s for the bytes, then 3 s to draw), the live frame's "ready" and its frame rate
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const arm = (ms: number, why: string) => {
     if (timer.current) clearTimeout(timer.current);
@@ -284,14 +361,34 @@ export function SkinStage({ worn, slot }: { worn: Worn; slot: Slot }) {
   useEffect(() => {
     t0.current = performance.now();
     arm(FETCH_MS, `not loaded in ${FETCH_MS} ms`);
+    let lowSince: number | null = null;
+    let lastPerf = 0;
     const onMsg = (e: MessageEvent) => {
       if (kind !== 'live' || e.source !== frame.current?.contentWindow) return;
       const d = e.data;
-      if (d && d.ygg === 'skin/1' && d.kind === 'ready') ready();
+      if (!d || d.ygg !== 'skin/1') return;
+      if (d.kind === 'ready') ready();
+      else if (d.kind === 'perf' && typeof d.fps === 'number') {
+        lastPerf = Date.now();
+        if (d.fps < FPS_MIN) {
+          lowSince ??= lastPerf;
+          if (lastPerf - lowSince >= FPS_WINDOW_MS) fail(`under ${FPS_MIN} fps for 10 s`);
+        } else lowSince = null;
+      }
     };
     window.addEventListener('message', onMsg);
+    // a `main` stage that sends no perf for 10 s is dropped too (spec §4.5)
+    const watch =
+      kind === 'live' && slot === 'main'
+        ? setInterval(() => {
+            if (stRef.current !== 'ready') return;
+            if (!lastPerf) lastPerf = Date.now();
+            if (Date.now() - lastPerf >= FPS_WINDOW_MS) fail('no perf for 10 s');
+          }, 1000)
+        : null;
     return () => {
       if (timer.current) clearTimeout(timer.current);
+      if (watch) clearInterval(watch);
       window.removeEventListener('message', onMsg);
     };
   }, [src]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -310,13 +407,13 @@ export function SkinStage({ worn, slot }: { worn: Worn; slot: Slot }) {
     );
     if (kind === 'live') {
       arm(READY_MS, `not ready ${READY_MS} ms after load`);
-      f.contentWindow?.postMessage(liveHello(), '*');
+      hello();
       return;
     }
     try {
       const html = f.contentDocument?.documentElement;
       if (!html || html.dataset.kind !== 'drawn') return fail('not a drawn stage');
-      if (snapRef.current) writeDrawn(html, snapRef.current);
+      if (snapRef.current) writeDrawn(html, snapRef.current, slot, motionRef.current);
       ready();
     } catch (e) {
       fail(`frame unreadable: ${String(e)}`);
@@ -326,6 +423,7 @@ export function SkinStage({ worn, slot }: { worn: Worn; slot: Slot }) {
   // the snapshot: drawn → attributes (+ text) on its <html>; live → one message per change, never text
   const key = snap ? snapKey(snap) : '';
   const textKey = snap ? JSON.stringify(snap.text ?? {}) : '';
+  const moodKey = snap ? `${snap.mood.emo}|${snap.mood.stance}` : '';
   useEffect(() => {
     if (st !== 'ready' || !snapRef.current) return;
     const f = frame.current;
@@ -333,7 +431,7 @@ export function SkinStage({ worn, slot }: { worn: Worn; slot: Slot }) {
     try {
       if (kind === 'drawn') {
         const doc = f.contentDocument;
-        if (doc?.documentElement) writeDrawn(doc.documentElement, snapRef.current);
+        if (doc?.documentElement) writeDrawn(doc.documentElement, snapRef.current, slot, motion);
         if (doc && text) writeText(doc, snapRef.current, '');
       } else {
         f.contentWindow?.postMessage(liveMessage(snapRef.current), '*');
@@ -341,7 +439,17 @@ export function SkinStage({ worn, slot }: { worn: Worn; slot: Slot }) {
     } catch (e) {
       fail(`write: ${String(e)}`);
     }
-  }, [key, textKey, st, kind, text]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [key, textKey, st, kind, text, motion]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // a live stage hears each change of feeling (with its weights) and a change of motion / size again as a hello
+  useEffect(() => {
+    if (st !== 'ready' || kind !== 'live' || !snapRef.current) return;
+    frame.current?.contentWindow?.postMessage(liveMood(snapRef.current.mood), '*');
+  }, [moodKey, st, kind]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (st !== 'ready' || kind !== 'live') return;
+    hello();
+  }, [motion]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // levels, read each frame: drawn → CSS variables; live → a small message when they move
   useEffect(() => {
@@ -351,6 +459,7 @@ export function SkinStage({ worn, slot }: { worn: Worn; slot: Slot }) {
     let lm = -1;
     let cap = '';
     let quietSent = false;
+    let lastSent = 0;
     const tick = () => {
       raf = requestAnimationFrame(tick);
       const f = frame.current;
@@ -366,7 +475,9 @@ export function SkinStage({ worn, slot }: { worn: Worn; slot: Slot }) {
             writeText(f.contentDocument, snapRef.current, line);
           }
         }
-        if (v === lv && m === lm) return;
+        const t = performance.now();
+        // a live stage hears the levels at least every 40 ms while one is non-zero (spec §4.2)
+        if (v === lv && m === lm && !(kind === 'live' && (v || m) && t - lastSent >= 40)) return;
         lv = v;
         lm = m;
         if (kind === 'drawn') {
@@ -377,6 +488,7 @@ export function SkinStage({ worn, slot }: { worn: Worn; slot: Slot }) {
           const quiet = v === 0 && m === 0;
           if (quiet && quietSent) return;
           quietSent = quiet;
+          lastSent = t;
           f.contentWindow?.postMessage(liveLevels(v, m), '*');
         }
       } catch {
@@ -390,8 +502,11 @@ export function SkinStage({ worn, slot }: { worn: Worn; slot: Slot }) {
   if (st === 'failed') return null;
   return (
     <div
+      ref={wrap}
       className="oz-skin-stage"
-      data-testid={slot === 'dock' ? 'skin-dock' : 'skin-stage'}
+      data-testid={
+        slot === 'dock' ? 'skin-dock' : slot === 'presence' ? 'skin-stage' : `skin-${slot}`
+      }
       data-skin={worn.id}
       data-look={worn.look}
       data-slot={slot}
@@ -400,14 +515,9 @@ export function SkinStage({ worn, slot }: { worn: Worn; slot: Slot }) {
       aria-hidden="true"
       style={{
         pointerEvents: 'none',
-        height: slot === 'dock' ? DOCK_H : STAGE_H,
-        margin: slot === 'dock' ? 0 : '4px 0 6px',
-        borderRadius: 18,
-        overflow: 'hidden',
-        flex: 'none',
         opacity: st === 'ready' ? 1 : 0,
         transition: 'opacity .25s',
-        ...(slot === 'dock' ? { position: 'absolute', inset: 0, height: '100%', margin: 0 } : {}),
+        ...box,
       }}
     >
       <iframe
@@ -424,8 +534,166 @@ export function SkinStage({ worn, slot }: { worn: Worn; slot: Slot }) {
           border: 0,
           display: 'block',
           pointerEvents: 'none',
+          background: 'transparent',
         }}
       />
     </div>
+  );
+}
+
+/** a small figure (home, spec §5): MAIN's face in the roots bar and the header. A circle of `size` CSS px. */
+export function SkinFigure({
+  worn,
+  snap,
+  size = HOME_SIZE,
+  style,
+}: {
+  worn: Worn;
+  snap: Snapshot | null;
+  size?: number;
+  style?: React.CSSProperties;
+}) {
+  if (!hasSlot(worn.manifest, 'home')) return null;
+  return (
+    <SkinFrame
+      worn={worn}
+      slot="home"
+      snap={snap}
+      size={size}
+      box={{
+        width: size,
+        height: size,
+        borderRadius: '50%',
+        overflow: 'hidden',
+        flex: 'none',
+        ...style,
+      }}
+    />
+  );
+}
+
+/** the presence above MAIN's chat (172 px) or, in the hands-free strip, the same file at the dock's height */
+export function SkinStage({ worn, slot }: { worn: Worn; slot: 'presence' | 'dock' }) {
+  const snap = useSnapshot();
+  if (!hasSlot(worn.manifest, 'presence')) return null;
+  return (
+    <SkinFrame
+      worn={worn}
+      slot={slot}
+      snap={snap}
+      box={
+        slot === 'dock'
+          ? { position: 'absolute', inset: 0, height: '100%', borderRadius: 18, overflow: 'hidden' }
+          : {
+              height: STAGE_H,
+              margin: '4px 0 6px',
+              borderRadius: 18,
+              overflow: 'hidden',
+              flex: 'none',
+            }
+      }
+    />
+  );
+}
+
+/** the full page behind MAIN's session page (spec §5 `main`): a fixed frame, full width and 100lvh high — the keyboard
+ *  never resizes it (`kbd` is in the snapshot, only the scrim deepens) — under the app's UI, with a readable scrim
+ *  below the subject. Taps pass through. The caller gives the page `data-skin-main`. */
+export function SkinMainLayer({ worn }: { worn: Worn }) {
+  const snap = useSnapshot();
+  if (!hasSlot(worn.manifest, 'main')) return null;
+  return (
+    <>
+      <SkinFrame
+        worn={worn}
+        slot="main"
+        snap={snap}
+        box={{
+          position: 'fixed',
+          top: 0,
+          left: 0,
+          width: '100%',
+          height: '100lvh',
+          zIndex: -1,
+        }}
+      />
+      <MainScrim kbd={!!snap?.kbd} />
+    </>
+  );
+}
+
+/** the scrim: clear over the subject (the upper half), deepening towards the chat; deeper still with the keyboard.
+ *  Only shown while the stage is ready (an unready or failed one leaves the page as it was). */
+function MainScrim({ kbd }: { kbd: boolean }) {
+  const ok = useSlotReady('main');
+  if (!ok) return null;
+  return (
+    <div
+      aria-hidden="true"
+      data-testid="skin-main-scrim"
+      data-kbd={kbd ? '1' : undefined}
+      style={{
+        position: 'fixed',
+        inset: 0,
+        height: '100lvh',
+        zIndex: -1,
+        pointerEvents: 'none',
+        background: `linear-gradient(to bottom, transparent 0%, transparent 38%, color-mix(in srgb, var(--oz-bg) ${kbd ? 90 : 62}%, transparent) 62%, color-mix(in srgb, var(--oz-bg) ${kbd ? 96 : 84}%, transparent) 100%)`,
+        transition: 'background .25s',
+      }}
+    />
+  );
+}
+
+/** MAIN's figure in the roots bar at the bottom of a root's front page (home slot, ~54 px, at the right end): the
+ *  root's face, fed by what the bar knows. Nothing at all when no skin is worn, or the skin has no `home` stage. */
+export function RootsBarFigure({
+  busy,
+  speaking,
+  free,
+}: {
+  busy: boolean;
+  speaking: boolean;
+  free: boolean;
+}) {
+  const worn = useWornSkin();
+  if (!worn || !hasSlot(worn.manifest, 'home')) return null;
+  return <BarFigure worn={worn} busy={busy} speaking={speaking} free={free} />;
+}
+function BarFigure({
+  worn,
+  busy,
+  speaking,
+  free,
+}: {
+  worn: Worn;
+  busy: boolean;
+  speaking: boolean;
+  free: boolean;
+}) {
+  const snap = useSkinSnapshot(
+    {
+      busy,
+      error: false,
+      filesIn: 0,
+      title: 'MAIN',
+      voice: {
+        link: free ? 'ready' : 'off',
+        mode: free ? 'free' : 'text',
+        turnOpen: false,
+        holding: false,
+        tone: speaking ? 'speaking' : 'idle',
+        badge: speaking ? 'speaking' : '',
+        speech: speaking ? 'playing' : 'idle',
+      },
+    },
+    worn
+  );
+  return (
+    <SkinFigure
+      worn={worn}
+      snap={snap}
+      style={{ position: 'absolute', right: 12, top: 14, zIndex: 3 }}
+    />
   );
 }

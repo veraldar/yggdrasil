@@ -15,7 +15,10 @@ type Installed = {
   kind?: string;
   name?: string;
   version?: string;
-  looks?: { id: string; name?: string }[] | string[];
+  looks?: string[];
+  themes?: string[];
+  default?: string | null;
+  slots?: string[];
   preview?: string;
 };
 type RegistryLine = {
@@ -26,11 +29,6 @@ type RegistryLine = {
   kind?: string;
   looks?: string[];
 };
-
-const lookIds = (s: Installed): { id: string; name: string }[] =>
-  (s.looks ?? []).map((l) =>
-    typeof l === 'string' ? { id: l, name: l } : { id: l.id, name: l.name || l.id }
-  );
 
 export function SkinPicker({
   rootId,
@@ -80,7 +78,7 @@ export function SkinPicker({
   }, [isHome, loadSkins, loadCurrent]);
 
   /** one choice; null = none */
-  const choose = async (s: Installed | null, look = '') => {
+  const choose = async (s: Installed | null, look = '', theme = '') => {
     if (busy || !reachable) return;
     setBusy(true);
     setErr('');
@@ -89,7 +87,11 @@ export function SkinPicker({
       const r = await fetch(`/api/roots/${encodeURIComponent(rootId)}/skin`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(s ? { id: s.id, sha256: s.sha256, look } : { id: null }),
+        body: JSON.stringify(
+          s
+            ? { id: s.id, sha256: s.sha256, look: look || null, theme: theme || null }
+            : { id: null }
+        ),
       }).catch(() => null);
       const d = (await r?.json().catch(() => null)) as {
         error?: string;
@@ -100,7 +102,7 @@ export function SkinPicker({
         if (r.status === 404 || r.status === 409 || d?.outdated) setRootOld(true);
         else setErr(d?.error || `${rootName} did not save it (${r.status})`);
       } else {
-        setCurrent(s ? { id: s.id, sha256: s.sha256, look } : null);
+        setCurrent(s ? { id: s.id, sha256: s.sha256, look, theme } : null);
         skinChanged();
       }
     } finally {
@@ -152,62 +154,99 @@ export function SkinPicker({
                 disabled={busy || !reachable}
                 onClick={() => void choose(null)}
               >
-                <span className="truncate">none{none ? ' ●' : ''}</span>
+                <span className="truncate">none · the app\u2019s own look{none ? ' ●' : ''}</span>
               </button>
             </li>
-            {(skins ?? []).map((s) => {
-              const worn = current?.sha256 === s.sha256;
-              const looks = lookIds(s);
-              return (
-                <li key={s.sha256} className="prow" data-testid="skin-item" data-skin={s.id}>
-                  <div style={{ display: 'flex', gap: 10, alignItems: 'center', width: '100%' }}>
-                    {/* the pack's own preview, through the host's loader (verified, by hash) */}
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={`/api/skin/${s.sha256}/${s.preview || 'preview.webp'}`}
-                      alt=""
-                      width={96}
-                      height={64}
-                      loading="lazy"
-                      data-testid="skin-preview"
-                      style={{
-                        borderRadius: 8,
-                        background: 'var(--oz-surface)',
-                        objectFit: 'cover',
-                        flex: 'none',
-                      }}
-                    />
-                    <div style={{ minWidth: 0, flex: 1 }}>
-                      <b>
-                        {s.name || s.id}
-                        {worn ? ' ●' : ''}
-                      </b>
-                      <small style={{ display: 'block', opacity: 0.7 }}>
-                        {s.kind || ''} {s.version ? `· ${s.version}` : ''}
-                      </small>
-                      <span className="oz-chips" style={{ marginTop: 6 }}>
-                        {looks.map((l, i) => (
-                          <button
-                            key={l.id}
-                            type="button"
-                            data-testid="skin-look"
-                            data-skin={s.id}
-                            data-look={l.id}
-                            aria-pressed={
-                              worn && (current?.look === l.id || (!current?.look && i === 0))
-                            }
-                            disabled={busy || !reachable}
-                            onClick={() => void choose(s, l.id)}
-                          >
-                            {l.name}
-                          </button>
-                        ))}
-                      </span>
+            {(skins ?? [])
+              .filter((s) => s.kind !== 'plain' || s.id !== 'yggdrasil')
+              .map((s) => {
+                const worn = current?.sha256 === s.sha256;
+                const looks = s.looks ?? [];
+                const themes = s.themes ?? [];
+                const wornTheme = worn ? current?.theme || s.default || '' : '';
+                return (
+                  <li key={s.sha256} className="prow" data-testid="skin-item" data-skin={s.id}>
+                    <div style={{ display: 'flex', gap: 10, alignItems: 'center', width: '100%' }}>
+                      {/* the pack's own preview, through the host's loader (verified, by hash) */}
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={`/api/skin/${s.sha256}/${s.preview || 'preview.webp'}`}
+                        alt=""
+                        width={96}
+                        height={64}
+                        loading="lazy"
+                        data-testid="skin-preview"
+                        style={{
+                          borderRadius: 8,
+                          background: 'var(--oz-surface)',
+                          objectFit: 'cover',
+                          flex: 'none',
+                        }}
+                      />
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <b>
+                          {s.name || s.id}
+                          {worn ? ' ●' : ''}
+                        </b>
+                        <small style={{ display: 'block', opacity: 0.7 }}>
+                          {s.kind || ''} {s.version ? `· ${s.version}` : ''}
+                        </small>
+                        <span className="oz-chips" style={{ marginTop: 6 }}>
+                          {looks.map((l, i) => (
+                            <button
+                              key={l}
+                              type="button"
+                              data-testid="skin-look"
+                              data-skin={s.id}
+                              data-look={l}
+                              aria-pressed={
+                                worn && (current?.look === l || (!current?.look && i === 0))
+                              }
+                              disabled={busy || !reachable}
+                              onClick={() => void choose(s, l, worn ? current?.theme : '')}
+                            >
+                              {l}
+                            </button>
+                          ))}
+                          {looks.length === 0 && (
+                            <button
+                              type="button"
+                              data-testid="skin-look"
+                              data-skin={s.id}
+                              data-look=""
+                              aria-pressed={worn}
+                              disabled={busy || !reachable}
+                              onClick={() => void choose(s, '', worn ? current?.theme : '')}
+                            >
+                              wear
+                            </button>
+                          )}
+                        </span>
+                        {themes.length > 0 && (
+                          <span className="oz-chips" style={{ marginTop: 6 }}>
+                            {themes.map((t) => (
+                              <button
+                                key={t}
+                                type="button"
+                                data-testid="skin-theme"
+                                data-skin={s.id}
+                                data-theme-id={t}
+                                aria-pressed={worn && wornTheme === t}
+                                disabled={busy || !reachable}
+                                onClick={() =>
+                                  void choose(s, worn ? (current?.look ?? '') : (looks[0] ?? ''), t)
+                                }
+                              >
+                                {t}
+                              </button>
+                            ))}
+                          </span>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                </li>
-              );
-            })}
+                  </li>
+                );
+              })}
             {skins && skins.length === 0 && (
               <li className="prow oz-dim">no skin is installed on the home computer</li>
             )}

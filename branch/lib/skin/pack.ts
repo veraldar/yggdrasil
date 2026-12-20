@@ -1,22 +1,33 @@
-/** ygg-skin/1 pack rules the host needs (spec §2, §6): which files make a pack, the manifest's shape, and the
+/** ygg-skin/1 pack rules the host needs (spec §2, §6): the manifest's shape, which stage file a slot is, and the
  *  two small files a skin may bring (a theme and its words). Pure, no imports: the loader (server), the page
- *  (client) and `node --test` share it. The pack HASH (spec §2.2) needs node:crypto and lives in
+ *  (client) and `node --test` share it. The pack id (spec §2.2) needs node:crypto and lives in
  *  lib/skin/pack-hash.ts, server only. */
 
-export type Kind = 'drawn' | 'live';
+export type Kind = 'plain' | 'drawn' | 'live';
+export type SlotName = 'presence' | 'home' | 'main';
 export type Manifest = {
   id: string;
   name: string;
   version?: string;
   kind: Kind;
-  slots: { presence: string; home?: string };
-  looks: { id: string; name: string }[];
-  themes?: Record<string, string>;
+  slots: SlotName[];
+  looks: string[];
+  themes: string[];
+  default?: string;
   words?: string;
   voice?: Record<string, { voice: string; speed?: number }>;
   preview?: string;
-  channels?: string[];
+  channels: string[];
+  poses: string[];
+  recede: boolean;
 };
+
+/** a stage file by its name: `stage/<slot>.html` (drawn) / `stage/<slot>.live.html` (live) — the name IS the declaration */
+export const stagePath = (kind: Kind, slot: SlotName): string =>
+  `stage/${slot}${kind === 'live' ? '.live' : ''}.html`;
+
+export const hasSlot = (m: Pick<Manifest, 'kind' | 'slots'>, slot: SlotName): boolean =>
+  m.kind !== 'plain' && m.slots.includes(slot);
 
 export const isSha = (s: unknown): s is string => typeof s === 'string' && /^[0-9a-f]{64}$/.test(s);
 
@@ -33,22 +44,8 @@ export function safePath(p: unknown): p is string {
   );
 }
 
-/** the files that make a pack: skin.json plus what it lists (slots, themes, words, preview), sorted bytewise */
-export function packPaths(m: Pick<Manifest, 'slots' | 'themes' | 'words' | 'preview'>): string[] {
-  const set = new Set<string>(['skin.json']);
-  const add = (p: unknown) => {
-    if (p == null) return;
-    if (!safePath(p)) throw new Error('unsafe pack path');
-    set.add(p);
-  };
-  for (const p of Object.values(m.slots || {})) add(p);
-  for (const p of Object.values(m.themes || {})) add(p);
-  add(m.words);
-  add(m.preview);
-  return [...set].sort((a, b) => Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8')));
-}
-
 const ID = /^[a-z][a-z0-9-]{0,30}$/;
+const SLOTS: readonly string[] = ['presence', 'home', 'main'];
 
 /** the manifest, or null when it is not one this host can wear (the static checks of the kit are the brain's) */
 export function parseManifest(raw: string | Uint8Array): Manifest | null {
@@ -61,38 +58,33 @@ export function parseManifest(raw: string | Uint8Array): Manifest | null {
   if (!j || typeof j !== 'object') return null;
   const m = j as Record<string, unknown>;
   if (typeof m.id !== 'string' || !/^[a-z][a-z0-9-]{1,30}$/.test(m.id)) return null;
-  if (m.kind !== 'drawn' && m.kind !== 'live') return null;
-  const slots = m.slots as Record<string, unknown> | undefined;
-  if (!slots || !safePath(slots.presence) || !/\.html$/.test(slots.presence as string)) return null;
-  if (slots.home != null && (!safePath(slots.home) || !/\.html$/.test(slots.home as string)))
+  if (m.kind !== 'plain' && m.kind !== 'drawn' && m.kind !== 'live') return null;
+  const strs = (v: unknown, ok: (s: string) => boolean, max: number): string[] | null => {
+    if (v == null) return [];
+    if (!Array.isArray(v) || v.length > max) return null;
+    return v.every((x) => typeof x === 'string' && ok(x)) ? (v as string[]) : null;
+  };
+  const slots = strs(m.slots, (s) => SLOTS.includes(s), 3);
+  const looks = strs(m.looks, (s) => ID.test(s), 12);
+  const themes = strs(m.themes, (s) => ID.test(s), 24);
+  if (!slots || !looks || !themes) return null;
+  // a plain skin has no stage; a drawn/live one names the places it draws
+  if (m.kind === 'plain' ? slots.length > 0 : slots.length === 0) return null;
+  if (m.default != null && (typeof m.default !== 'string' || !themes.includes(m.default)))
     return null;
-  if (!Array.isArray(m.looks) || m.looks.length < 1 || m.looks.length > 12) return null;
-  const looks: Manifest['looks'] = [];
-  for (const l of m.looks as Record<string, unknown>[]) {
-    if (!l || typeof l.id !== 'string' || !ID.test(l.id) || typeof l.name !== 'string') return null;
-    looks.push({ id: l.id, name: l.name.slice(0, 40) });
-  }
   const out: Manifest = {
     id: m.id,
     name: typeof m.name === 'string' ? m.name.slice(0, 40) : m.id,
     version: typeof m.version === 'string' ? m.version : undefined,
     kind: m.kind,
-    slots: {
-      presence: slots.presence as string,
-      ...(slots.home ? { home: slots.home as string } : {}),
-    },
+    slots: slots as SlotName[],
     looks,
+    themes,
+    ...(typeof m.default === 'string' ? { default: m.default } : {}),
     channels: Array.isArray(m.channels) ? m.channels.filter((c) => typeof c === 'string') : [],
+    poses: Array.isArray(m.poses) ? m.poses.filter((c) => typeof c === 'string') : [],
+    recede: m.recede === true && slots.includes('main'),
   };
-  // a listed path that is not a safe path makes the pack unwearable (the brain would never have installed it)
-  if (m.themes != null) {
-    if (typeof m.themes !== 'object') return null;
-    out.themes = {};
-    for (const [k, v] of Object.entries(m.themes as Record<string, unknown>)) {
-      if (!ID.test(k) || !safePath(v)) return null;
-      out.themes[k] = v;
-    }
-  }
   if (m.words != null) {
     if (!safePath(m.words)) return null;
     out.words = m.words;
@@ -112,11 +104,6 @@ export function parseManifest(raw: string | Uint8Array): Manifest | null {
         out.voice[k] = { voice: o.voice, ...(speed ? { speed } : {}) };
     }
   }
-  try {
-    packPaths(out); // every listed path is safe
-  } catch {
-    return null;
-  }
   return out;
 }
 
@@ -130,24 +117,52 @@ export function voiceOf(
 
 /** which look is worn: the chosen one if the pack has it, else the pack's first */
 export function lookOf(m: Pick<Manifest, 'looks'>, want: string | null | undefined): string {
-  return m.looks.find((l) => l.id === want)?.id ?? m.looks[0].id;
+  return m.looks.find((l) => l === want) ?? m.looks[0] ?? '';
 }
 
-/** a theme file (spec §6): `--oz-*` custom properties only; values are colours or lengths, no `url(`.
- *  Returns the clean map; anything that does not pass is dropped, and a file with no good key is null. */
-const COLOUR =
-  /^(#[0-9a-fA-F]{3,8}|(?:rgb|rgba|hsl|hsla|oklch|oklab|lab|lch|color)\([0-9a-zA-Z .,%/+\-:]{1,80}\)|[a-zA-Z]{3,20}|transparent)$/;
-const LENGTH = /^-?[0-9]*\.?[0-9]+(px|rem|em|%|vh|vw|ms|s)?$/;
-export function cleanTheme(raw: unknown): Record<string, string> | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-    if (!/^--oz-[a-z0-9-]{1,40}$/.test(k) || typeof v !== 'string') continue;
-    const t = v.trim();
-    if (!t || /url\s*\(|expression|javascript|[;{}<>\\]/i.test(t)) continue;
-    if (COLOUR.test(t) || LENGTH.test(t)) out[k] = t;
+/** which theme is worn: the chosen one if the pack has it, else the pack's default, else none */
+export function themeOf(
+  m: Pick<Manifest, 'themes' | 'default'>,
+  want: string | null | undefined
+): string | null {
+  return m.themes.find((t) => t === want) ?? m.default ?? null;
+}
+
+/** a theme file (spec §6, theme.schema.json) is DATA: ten colours, a rule and a tick. The app maps the tokens to its own
+ *  `--oz-*` properties itself; a value that does not pass the schema's pattern makes the whole theme unusable (null). */
+const TOKEN_COLOUR = /^(#[0-9a-fA-F]{3,8}|(rgb|rgba|hsl|hsla)\([0-9., %/-]+\))$/;
+const COLOUR_TOKENS = [
+  'bg',
+  'surface',
+  'surface-hover',
+  'border',
+  'text',
+  'dim',
+  'success',
+  'active',
+  'danger',
+  'info',
+] as const;
+export type ThemeLook = { id: string; scheme: 'light' | 'dark'; vars: Record<string, string> };
+export function cleanTheme(raw: unknown, id?: string): ThemeLook | null {
+  const o = (raw && typeof raw === 'object' ? raw : null) as Record<string, unknown> | null;
+  const t = (o?.tokens && typeof o.tokens === 'object' ? o.tokens : null) as Record<
+    string,
+    unknown
+  > | null;
+  if (!o || !t || typeof o.id !== 'string' || (id && o.id !== id)) return null;
+  if (o.scheme !== 'light' && o.scheme !== 'dark') return null;
+  const vars: Record<string, string> = {};
+  for (const k of COLOUR_TOKENS) {
+    const v = t[k];
+    if (typeof v !== 'string' || !TOKEN_COLOUR.test(v.trim())) return null;
+    vars[`--oz-${k}`] = v.trim();
   }
-  return Object.keys(out).length ? out : null;
+  if (!['solid', 'dotted', 'dashed', 'double'].includes(String(t.rule))) return null;
+  if (t.tick !== 0 && t.tick !== 1) return null;
+  vars['--oz-rule'] = String(t.rule);
+  vars['--oz-tick'] = String(t.tick);
+  return { id: o.id, scheme: o.scheme, vars };
 }
 
 /** a words file (spec §6): `{ "<app string key>": "<the skin's word>" }`; keys the host does not know are
