@@ -43,6 +43,7 @@ import {
   liveMood,
   nextChangeIn,
   nextStamps,
+  quantiseLevel,
   snapKey,
 } from '@/lib/skin/snapshot';
 import { getCaption, mouthLevel } from '@/lib/speech';
@@ -307,13 +308,18 @@ function SkinFrame({
   snap,
   box,
   size,
+  covered = false,
 }: {
   worn: Worn;
   slot: Slot;
   snap: Snapshot | null;
   box: React.CSSProperties;
   size?: number;
+  /** something covers this stage (a sheet): it is hidden (contract §5, `main`) and its frame rate is not judged */
+  covered?: boolean;
 }) {
+  const coveredRef = useRef(covered);
+  coveredRef.current = covered;
   const kind = worn.manifest.kind;
   const file = stagePath(kind, FILE_SLOT(slot) as 'presence' | 'home' | 'main');
   const src = `/api/skin/${worn.sha}/${file}`;
@@ -377,6 +383,10 @@ function SkinFrame({
       if (d.kind === 'ready') ready();
       else if (d.kind === 'perf' && typeof d.fps === 'number') {
         lastPerf = Date.now();
+        if (coveredRef.current) {
+          lowSince = null;
+          return;
+        }
         if (d.fps < FPS_MIN) {
           lowSince ??= lastPerf;
           if (lastPerf - lowSince >= FPS_WINDOW_MS) fail(`under ${FPS_MIN} fps for 10 s`);
@@ -389,7 +399,7 @@ function SkinFrame({
       kind === 'live' && slot === 'main'
         ? setInterval(() => {
             if (stRef.current !== 'ready') return;
-            if (!lastPerf) lastPerf = Date.now();
+            if (!lastPerf || coveredRef.current) lastPerf = Date.now(); // a hidden frame is not judged
             if (Date.now() - lastPerf >= FPS_WINDOW_MS) fail('no perf for 10 s');
           }, 1000)
         : null;
@@ -471,8 +481,10 @@ function SkinFrame({
       raf = requestAnimationFrame(tick);
       const f = frame.current;
       if (!f) return;
-      const v = Math.round(mouthLevel() * 100) / 100;
-      const m = Math.round(micLevel() * 100) / 100;
+      // drawn: quantised to 1/64 (contract §4.1) so a mouth that hardly moves writes nothing; live: hundredths
+      const q = kind === 'drawn' ? quantiseLevel : (x: number) => Math.round(x * 100) / 100;
+      const v = q(mouthLevel());
+      const m = q(micLevel());
       try {
         if (text && snapRef.current) {
           const c = getCaption();
@@ -488,7 +500,11 @@ function SkinFrame({
         lv = v;
         lm = m;
         if (kind === 'drawn') {
-          const s = f.contentDocument?.documentElement.style;
+          // on the element the stage marked `data-levels` (its mouth's subtree: cheap), else on <html> as before
+          const d = f.contentDocument;
+          const s = (
+            (d?.querySelector('[data-levels]') as HTMLElement | null) ?? d?.documentElement
+          )?.style;
           s?.setProperty('--v', String(v));
           s?.setProperty('--m', String(m));
         } else {
@@ -606,7 +622,7 @@ export function SkinStage({ worn, slot }: { worn: Worn; slot: 'presence' | 'dock
 /** the full page behind MAIN's session page (spec §5 `main`): a fixed frame, full width and 100lvh high — the keyboard
  *  never resizes it (`kbd` is in the snapshot, only the scrim deepens) — under the app's UI, with a readable scrim
  *  below the subject. Taps pass through. The caller gives the page `data-skin-main`. */
-export function SkinMainLayer({ worn }: { worn: Worn }) {
+export function SkinMainLayer({ worn, covered = false }: { worn: Worn; covered?: boolean }) {
   const snap = useSnapshot();
   if (!hasSlot(worn.manifest, 'main')) return null;
   return (
@@ -615,6 +631,7 @@ export function SkinMainLayer({ worn }: { worn: Worn }) {
         worn={worn}
         slot="main"
         snap={snap}
+        covered={covered}
         box={{
           position: 'fixed',
           top: 0,
@@ -622,6 +639,8 @@ export function SkinMainLayer({ worn }: { worn: Worn }) {
           width: '100%',
           height: '100lvh',
           zIndex: -1,
+          // a sheet covers the page: a hidden frame stops rendering (contract §5, `main`)
+          visibility: covered ? 'hidden' : 'visible',
         }}
       />
       <MainScrim kbd={!!snap?.kbd} />

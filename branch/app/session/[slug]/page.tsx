@@ -4274,7 +4274,7 @@ export default function SessionView({
       data-recede={receded ? '1' : undefined}
     >
       {/* skins (spec §5 `main`): the full page behind the UI, only on MAIN's page and only while it is ready */}
-      {worn && onMain && <SkinMainLayer worn={worn} />}
+      {worn && onMain && <SkinMainLayer worn={worn} covered={ctxOpen} />}
       {/* header — the slug is the way into session settings (name / model /
           think / agent); the working dot is green and breathes */}
       <header className="oz-head" data-skin-fade="">

@@ -199,7 +199,10 @@ async function story(b, pack, look, { drawn }) {
       for (const a of h.attributes) if (a.name.startsWith('data-')) o[a.name] = a.value;
       o['--subs'] = h.style.getPropertyValue('--subs');
       o['--needs'] = h.style.getPropertyValue('--needs');
-      o['--v'] = h.style.getPropertyValue('--v');
+      const lv = f.contentDocument.querySelector('[data-levels]');
+      o['--v'] = (lv ?? h).style.getPropertyValue('--v');
+      o['--v-html'] = h.style.getPropertyValue('--v'); // must stay empty when the stage marks an element data-levels
+      o['levels-el'] = lv ? lv.tagName.toLowerCase() : '';
       return o;
     }, stageSel);
   const text = (k) =>
@@ -308,6 +311,9 @@ async function story(b, pack, look, { drawn }) {
     const emos = new Set(sp.map((s) => s.a?.['data-emo']).filter(Boolean));
     check(`b:${tag}`, 'drawn: data-emo follows the reply\'s feelings while speaking', emos.size >= 1 && [...emos].every((e) => ['happy', 'proud', 'curious', 'calm'].includes(e)), [...emos].join(','));
     check(`b:${tag}`, 'drawn: --v (mouth) moves while speaking', sp.some((s) => Number(s.a?.['--v']) > 0), sp.map((s) => s.a?.['--v']).join(' '));
+    // contract §4.1 (125447b): a stage that marks one element data-levels gets --v / --m there, quantised to 1/64, and <html> is left alone
+    const lvs = sp.filter((s) => s.a?.['levels-el']);
+    check(`b:${tag}`, 'drawn: the levels are written on the data-levels element, not on <html>, quantised to 1/64', lvs.length > 0 && lvs.every((s) => s.a['--v-html'] === '') && lvs.some((s) => Number(s.a['--v']) > 0) && lvs.every((s) => Number.isInteger(Number(s.a['--v']) * 64)), lvs.map((s) => `${s.a['levels-el']}:${s.a['--v']}`).join(' '));
     check(`b:${tag}`, 'drawn text channel: the spoken sentence appears as the caption', sp.some((s) => (s.cap || '').length > 5), sp.map((s) => s.cap).filter(Boolean)[0]);
   }
   const left = await page.waitForFunction((s) => document.querySelector(s)?.getAttribute('data-pose') !== 'speaking', stageSel, { timeout: 40000, polling: 200 }).then(() => true).catch(() => false);
@@ -611,6 +617,15 @@ async function groupF(b) {
     const at = pt(ta.x + 10, ta.y + 10);
     return !!at && !at.closest('.oz-skin-stage') && at.tagName === 'TEXTAREA';
   })));
+  // the context sheet covers MAIN's page: the main layer is hidden while it is open (contract §5), and back when it closes
+  const visOf = () => page.evaluate((x) => getComputedStyle(document.querySelector(x)).visibility, mainSel);
+  check('f', 'nothing covers the page: the main layer is visible', (await visOf()) === 'visible');
+  await page.getByTestId('ctx-key').click();
+  await page.getByTestId('ctx-sheet').waitFor({ timeout: 10000 });
+  check('f', 'a sheet covers MAIN: the main layer is visibility:hidden (the frame stops rendering)', (await visOf()) === 'hidden');
+  await page.getByTestId('ctx-close').click();
+  await page.waitForTimeout(400);
+  check('f', 'the sheet closed: the main layer is visible again, still ready', (await visOf()) === 'visible' && (await page.locator(`${mainSel}[data-state="ready"]`).count()) === 1);
   const scrim = await page.locator('[data-testid="skin-main-scrim"]').count();
   check('f', 'a scrim lies between the frame and the UI (clear in the upper half)', scrim === 1 && (await page.evaluate(() => getComputedStyle(document.querySelector('[data-testid="skin-main-scrim"]')).backgroundImage.includes('gradient'))));
   // a few lines so the list is not empty: it is anchored to the bottom
@@ -722,6 +737,22 @@ async function groupF(b) {
     check('f', `${name}: the reason is in the diag`, /stage off/.test(ev) && /fps|perf/.test(ev), (ev.match(/[^"]*stage off[^"]*/) || [''])[0]);
     await c.close();
   }
+  // a hidden layer is not judged: a stage that sends no perf is NOT dropped while a sheet covers it; once the sheet is closed the
+  // 10 s run again (the control is the loop above: the same stage, no sheet, dropped at 10 s)
+  await setSkin('silentmain', 'one');
+  const cc = await phone(b);
+  const pc = await cc.newPage();
+  await openMain(pc);
+  await pc.waitForSelector(`${mainSel}[data-state="ready"]`, { timeout: 30000 }).catch(() => {});
+  await dismissAll(pc);
+  await pc.getByTestId('ctx-key').click();
+  await pc.getByTestId('ctx-sheet').waitFor({ timeout: 10000 });
+  await pc.waitForTimeout(14000);
+  check('f', 'silentmain under a sheet for 14 s: not dropped (a hidden frame is not judged)', (await pc.locator(`${mainSel}[data-state="ready"]`).count()) === 1);
+  await pc.getByTestId('ctx-close').click();
+  const dropped = await pc.waitForFunction((x) => !document.querySelector(x), mainSel, { timeout: 25000, polling: 250 }).then(() => true).catch(() => false);
+  check('f', 'the sheet closed: the 10 s run again and the silent stage is dropped', dropped);
+  await cc.close();
   await setSkin(null);
 }
 
