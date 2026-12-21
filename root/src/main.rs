@@ -6039,7 +6039,7 @@ async fn run_turn_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_
     let forced = prof.force && first.engine.is_some() && !pinned;
     let policy = first.engine.is_some() && !pinned && !prof.fallback_off && !forced;
     let any_error_moves = first.engine == Some(harness::Kind::Claude);
-    // a harness role with `fallback: "none"` (the architect: claude fable only) never moves: when
+    // a harness role with `fallback: "none"` (the architect: Claude Code only) never moves: when
     // its engine is out on quota the turn HOLDS, visibly, until the reset
     let hold_only = first.engine.is_some() && !pinned && (prof.fallback_off || forced);
     // a wait for a reset ends early when the newest numbers say an engine of the list is back
