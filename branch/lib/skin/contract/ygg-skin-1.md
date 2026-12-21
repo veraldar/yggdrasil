@@ -162,9 +162,16 @@ not drawn. `caps`: what this root can supply. An old brain that does not pass su
 | `data-link` | `off` / `connecting` / `ready` |
 | `data-kbd` | `1` while the on-screen keyboard is open, else absent |
 | `data-motion` | `reduce` / `full`, always present (§3.2) |
-| `--v` | mouth level 0..1, every frame (`<number>`, register it with `@property … inherits:true`) |
-| `--m` | mic level 0..1, every frame |
-| `--subs`, `--needs` | counts (integers) |
+| `--v` | mouth level 0..1, every frame, quantised to 1/64 (`<number>`, register it with `@property … inherits:true`); on `<html>`, or on the `data-levels` element below |
+| `--m` | mic level 0..1, every frame, quantised to 1/64; same place as `--v` |
+| `--subs`, `--needs` | counts (integers), on `<html>` |
+
+**Where the levels go.** A drawn stage MAY mark exactly one element with the attribute `data-levels`. If present, the host writes `--v` and `--m` on that
+element instead of `<html>`, quantised to 1/64, and skips writes whose value did not change. The stage must not read `--v` / `--m` outside that element's
+subtree. (Why: a custom property changed on `<html>` restyles the whole document at the mouth's rate, 25 times a second; on a small subtree it costs a
+fraction of that. The helper `quantiseLevel` in `snapshot.ts` is the rounding.) Without the attribute the levels stay on `<html>`, as before. The kit
+feeds levels the same way and fails a stage that marks more than one element (`drawn.levels-marker`) or reads the levels outside the marked subtree
+(the mouth then never moves: `run.mouth`).
 
 The host writes nothing else into a drawn document except §4.4 text. Selectors such as
 `[data-pose=working] .eyes{…}` and `[data-needs] .mark{…}` are the intended way to draw states.
@@ -180,6 +187,10 @@ Host → stage (`frame.contentWindow.postMessage(msg, '*')`):
                                                        //   stance: 'sarcastic' | 'deadpan' | null (the app's "sincere" is null)
 { ygg: 'skin/1', kind: 'levels', mouth, mic }          // at least every 40 ms while either is non-zero, one zero after
 ```
+**Render rate (guidance for live stages).** A live stage should render at ≤ 30 fps while nothing moves fast (idle, working, delegating, done, needs),
+and at full rate only while speaking or listening and during the 250 ms cross-fades; it stops rendering while `document.visibilityState` is `hidden`.
+(A sealed frame cannot be measured by the host, so the stage keeps its own cost down; `perf { fps }` reports what it achieves.)
+
 Stage → host (`parent.postMessage(msg, '*')`): `{ ygg: 'skin/1', kind: 'ready' }` once the first frame is drawn,
 and again on each `hello`; and `{ ygg: 'skin/1', kind: 'perf', fps }` once a second while it runs (the frame rate it
 measures itself — the host cannot see a sealed frame's). Nothing else. The messages are typed in `snapshot.ts` and described by `messages.schema.json`. The host ignores any other message. Unknown
@@ -225,6 +236,8 @@ Three places, each a rectangle the app owns; a stage only shows (taps pass throu
   MAIN's message list to the bottom. Framing: a portrait stage, 360×640 to 412×915; the subject in the upper half, the
   lower half calm and dark enough for the chat scrim (the kit checks its mean luminance). Hands-free: it stays, the dock
   floats over it on its own opaque card. `hello` tells the stage `slot: 'main'` and its size; the stage sends `perf`.
+  **Hidden when covered:** the host sets `visibility:hidden` on the main layer whenever something covers it (a sheet, another page), so a sealed
+  frame stops rendering (and a stage that watches `document.visibilityState` stops too).
   **Recede** (`"recede": true` in `skin.json`): while a reply is spoken the skin gets the screen — a host rule, the stage only follows the
   feeling (`mood`) and the mouth level. The app's header, message list and composer fade away; the caption (the lit word)
   and the deck's own controls (the `sessions` key, ■ stop, ⏸ pause, speed, in that order) stay. The UI comes back within 250 ms on any tap

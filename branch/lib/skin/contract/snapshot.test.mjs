@@ -183,3 +183,15 @@ test('story.json obeys the rule: every step is a snapshot the rule can make', ()
   const names = story.steps.map((x) => `${x.snap.state.main}/${x.snap.state.pose}`);
   assert.ok(names.includes('error/error') && names.includes('error/listening'));
 });
+
+test('quantiseLevel: 1/64 steps, clamped to 0..1 (§4.1)', () => {
+  assert.equal(S.LEVEL_STEPS, 64);
+  assert.equal(S.quantiseLevel(0), 0);
+  assert.equal(S.quantiseLevel(1), 1);
+  assert.equal(S.quantiseLevel(0.5), 0.5);
+  assert.equal(S.quantiseLevel(-3), 0);
+  assert.equal(S.quantiseLevel(7), 1);
+  assert.equal(S.quantiseLevel(0.5 + 1 / 200), 0.5); // below half a step: same value, so the host skips the write
+  assert.equal(S.quantiseLevel(0.5 + 1 / 100), 33 / 64);
+  for (let i = 0; i <= 1000; i++) assert.equal((S.quantiseLevel(i / 1000) * 64) % 1, 0);
+});
