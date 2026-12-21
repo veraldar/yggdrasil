@@ -199,7 +199,10 @@ async function story(b, pack, look, { drawn }) {
       for (const a of h.attributes) if (a.name.startsWith('data-')) o[a.name] = a.value;
       o['--subs'] = h.style.getPropertyValue('--subs');
       o['--needs'] = h.style.getPropertyValue('--needs');
-      o['--v'] = h.style.getPropertyValue('--v');
+      const lv = f.contentDocument.querySelector('[data-levels]');
+      o['--v'] = (lv ?? h).style.getPropertyValue('--v');
+      o['--v-html'] = h.style.getPropertyValue('--v'); // must stay empty when the stage marks an element data-levels
+      o['levels-el'] = lv ? lv.tagName.toLowerCase() : '';
       return o;
     }, stageSel);
   const text = (k) =>
@@ -308,6 +311,9 @@ async function story(b, pack, look, { drawn }) {
     const emos = new Set(sp.map((s) => s.a?.['data-emo']).filter(Boolean));
     check(`b:${tag}`, 'drawn: data-emo follows the reply\'s feelings while speaking', emos.size >= 1 && [...emos].every((e) => ['happy', 'proud', 'curious', 'calm'].includes(e)), [...emos].join(','));
     check(`b:${tag}`, 'drawn: --v (mouth) moves while speaking', sp.some((s) => Number(s.a?.['--v']) > 0), sp.map((s) => s.a?.['--v']).join(' '));
+    // contract §4.1 (125447b): a stage that marks one element data-levels gets --v / --m there, quantised to 1/64, and <html> is left alone
+    const lvs = sp.filter((s) => s.a?.['levels-el']);
+    check(`b:${tag}`, 'drawn: the levels are written on the data-levels element, not on <html>, quantised to 1/64', lvs.length > 0 && lvs.every((s) => s.a['--v-html'] === '') && lvs.some((s) => Number(s.a['--v']) > 0) && lvs.every((s) => Number.isInteger(Number(s.a['--v']) * 64)), lvs.map((s) => `${s.a['levels-el']}:${s.a['--v']}`).join(' '));
     check(`b:${tag}`, 'drawn text channel: the spoken sentence appears as the caption', sp.some((s) => (s.cap || '').length > 5), sp.map((s) => s.cap).filter(Boolean)[0]);
   }
   const left = await page.waitForFunction((s) => document.querySelector(s)?.getAttribute('data-pose') !== 'speaking', stageSel, { timeout: 40000, polling: 200 }).then(() => true).catch(() => false);
@@ -611,6 +617,15 @@ async function groupF(b) {
     const at = pt(ta.x + 10, ta.y + 10);
     return !!at && !at.closest('.oz-skin-stage') && at.tagName === 'TEXTAREA';
   })));
+  // the context sheet covers MAIN's page: the main layer is hidden while it is open (contract §5), and back when it closes
+  const visOf = () => page.evaluate((x) => getComputedStyle(document.querySelector(x)).visibility, mainSel);
+  check('f', 'nothing covers the page: the main layer is visible', (await visOf()) === 'visible');
+  await page.getByTestId('ctx-key').click();
+  await page.getByTestId('ctx-sheet').waitFor({ timeout: 10000 });
+  check('f', 'a sheet covers MAIN: the main layer is visibility:hidden (the frame stops rendering)', (await visOf()) === 'hidden');
+  await page.getByTestId('ctx-close').click();
+  await page.waitForTimeout(400);
+  check('f', 'the sheet closed: the main layer is visible again, still ready', (await visOf()) === 'visible' && (await page.locator(`${mainSel}[data-state="ready"]`).count()) === 1);
   const scrim = await page.locator('[data-testid="skin-main-scrim"]').count();
   check('f', 'a scrim lies between the frame and the UI (clear in the upper half)', scrim === 1 && (await page.evaluate(() => getComputedStyle(document.querySelector('[data-testid="skin-main-scrim"]')).backgroundImage.includes('gradient'))));
   // a few lines so the list is not empty: it is anchored to the bottom
@@ -718,10 +733,27 @@ async function groupF(b) {
     await dismissAll(pp);
     check('f', `${name} (${why}): shown first, then dropped by the host`, shown && gone && Date.now() - t1 >= 9000, `ready, gone ${after} s after the load`);
     check('f', `${name}: MAIN's page is today's page again (no data-skin-main, no scrim, composer usable)`, (await pp.locator('main[data-skin-main]').count()) === 0 && (await pp.locator('[data-testid="skin-main-scrim"]').count()) === 0 && (await pp.getAttribute('textarea', 'placeholder')) === 'message…');
+    check('f', `${name}: the stage fell back but the labelled sessions key stays in MAIN's header (addendum 13 I)`, (await pp.locator('.oz-head [data-testid="sessions-key-header"]').count()) === 1);
     const ev = await pp.evaluate(() => localStorage.getItem('oz-diag') || '');
     check('f', `${name}: the reason is in the diag`, /stage off/.test(ev) && /fps|perf/.test(ev), (ev.match(/[^"]*stage off[^"]*/) || [''])[0]);
     await c.close();
   }
+  // a hidden layer is not judged: a stage that sends no perf is NOT dropped while a sheet covers it; once the sheet is closed the
+  // 10 s run again (the control is the loop above: the same stage, no sheet, dropped at 10 s)
+  await setSkin('silentmain', 'one');
+  const cc = await phone(b);
+  const pc = await cc.newPage();
+  await openMain(pc);
+  await pc.waitForSelector(`${mainSel}[data-state="ready"]`, { timeout: 30000 }).catch(() => {});
+  await dismissAll(pc);
+  await pc.getByTestId('ctx-key').click();
+  await pc.getByTestId('ctx-sheet').waitFor({ timeout: 10000 });
+  await pc.waitForTimeout(14000);
+  check('f', 'silentmain under a sheet for 14 s: not dropped (a hidden frame is not judged)', (await pc.locator(`${mainSel}[data-state="ready"]`).count()) === 1);
+  await pc.getByTestId('ctx-close').click();
+  const dropped = await pc.waitForFunction((x) => !document.querySelector(x), mainSel, { timeout: 25000, polling: 250 }).then(() => true).catch(() => false);
+  check('f', 'the sheet closed: the 10 s run again and the silent stage is dropped', dropped);
+  await cc.close();
   await setSkin(null);
 }
 
@@ -947,6 +979,30 @@ async function groupJ(b) {
     const figInRow = await p2.evaluate(() => Array.from(document.querySelectorAll('.oz-r1')).filter((r) => !r.closest('.oz-roots')).reduce((n, r) => n + r.querySelectorAll('[data-testid^="skin-"], iframe, img, canvas').length, 0));
     check('j', 'flow list: rows start with the role tag, exactly one figure (MAIN\'s bar), none on a row', rows2.length >= 2 && rows2.every((t) => /^\[[A-Z]{3}\]/.test(t)) && l2.home === 1 && figInRow === 0, `${JSON.stringify(rows2)} home ${l2.home} in rows ${figInRow}`);
     await c2.close();
+
+    // ── the real Mochi pack (skin-blob, drawn, flow list): the list in her world (well-day), one figure, none on rows ──
+    if (packs.mochi) {
+      await setSkin('mochi', 'mochi', 'well-day');
+      const c3 = await phone(b);
+      await walked(c3);
+      const p3 = await c3.newPage();
+      await p3.goto(`${APP}/`, { waitUntil: 'domcontentloaded' });
+      await p3.waitForSelector('[data-testid="root-row"]', { timeout: 30000 });
+      await p3.waitForTimeout(2500);
+      const rl3 = await clean(p3);
+      const row3 = (await p3.locator('[data-testid="root-row"]').first().innerText()).replace(/\n/g, ' | ');
+      check('j', 'Mochi: the root list is the app\'s page (no frame, none of her theme), the plain word "skin blob" in the row', rl3.frames === 0 && rl3.rule === '' && rl3.bg === '' && row3.includes('skin blob'), `${JSON.stringify(rl3)} ${row3}`);
+      await p3.locator('[data-testid="root-row"]').first().click();
+      check('j', 'Mochi: a tap on the root opens its session list', await urlIs(p3, new RegExp(`^/${ROOT}/?$`)), pathOf(p3));
+      await p3.waitForSelector('[data-testid="skin-home"][data-state="ready"]', { timeout: 30000 }).catch(() => {});
+      await p3.waitForTimeout(2000);
+      const l3 = await clean(p3);
+      const rows3 = await rowsOf(p3);
+      const inRows3 = await p3.evaluate(() => Array.from(document.querySelectorAll('.oz-r1')).filter((r) => !r.closest('.oz-roots')).reduce((n, r) => n + r.querySelectorAll('[data-testid^="skin-"], iframe, img, canvas').length, 0));
+      const dark = await p3.evaluate(() => document.documentElement.style.getPropertyValue('--oz-bg'));
+      check('j', 'Mochi: the list wears her world (well-day), rows start with the role tag, exactly one figure (MAIN\'s bar), none on a row', l3.rule !== undefined && dark !== '' && rows3.length >= 2 && rows3.every((t) => /^\[[A-Z]{3}\]/.test(t)) && l3.home === 1 && inRows3 === 0, `bg ${dark} rows ${JSON.stringify(rows3)} home ${l3.home} in rows ${inRows3}`);
+      await c3.close();
+    }
   } finally {
     await setSkin(null);
     for (const id of ids) await j(`${APP}/api/session/${id}`, { method: 'DELETE' }).catch(() => {});
