@@ -3529,6 +3529,7 @@ fn follow_role_model(st: &AppState, role: &str, old: Option<&str>) {
         let ps = st.config.profiles.read().unwrap();
         ps.home_harness(&prof).and_then(|h| harness::Kind::parse(&h))
     };
+    let mut moved = Vec::new();
     let mut sessions = st.sessions.lock().unwrap();
     for (id, s) in sessions.iter_mut() {
         let info = &s.info;
@@ -3546,6 +3547,12 @@ fn follow_role_model(st: &AppState, role: &str, old: Option<&str>) {
         });
         persist(&st.data_dir, id, s);
         eprintln!("model: {id} follows the {role} role — now {new}");
+        moved.push(s.info.clone());
+    }
+    drop(sessions);
+    // the app's session list and header show the new model at once, not at the next reload
+    for info in moved {
+        publish(st, "session.updated", json!({ "info": info }));
     }
 }
 
