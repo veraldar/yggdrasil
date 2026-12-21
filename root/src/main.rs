@@ -3503,14 +3503,56 @@ pub(crate) async fn put_agent(State(st): State<AppState>, Path(name): Path<Strin
             }
         }
     }
+    let old_model = agent(&st, &name).and_then(|p| p.model.clone());
     let res = st.config.profiles.write().unwrap().upsert(&name, &body);
     match res {
         Ok(()) => {
             let name = profiles::Profiles::resolve(&name).to_string();
+            follow_role_model(&st, &name, old_model.as_deref());
             publish(&st, "agent.updated", json!({ "name": name }));
             get_agent(State(st), Path(name)).await
         }
         Err(e) => bad_request(&e),
+    }
+}
+
+/// A role's model, once saved, reaches the sessions that run it (12-20: the owner changed the
+/// coordinator glm → qwen4 and MAIN kept failing on z.ai — a session's own `model` is what a turn
+/// sends, and a role save never touched it; only a restart's migration re-stamped MAIN). A session
+/// of `role` on the role's own engine takes the new model when it still ran the role's OLD one
+/// (nobody picked another for it) — and MAIN always: the coordinator's setting is its only
+/// knob. The engine never moves here, nor the thinking level; a turn in flight ends on its model.
+fn follow_role_model(st: &AppState, role: &str, old: Option<&str>) {
+    let Some(prof) = agent(st, role) else { return };
+    let Some(new) = prof.model.clone().filter(|m| Some(m.as_str()) != old) else { return };
+    let kind = {
+        let ps = st.config.profiles.read().unwrap();
+        ps.home_harness(&prof).and_then(|h| harness::Kind::parse(&h))
+    };
+    let mut moved = Vec::new();
+    let mut sessions = st.sessions.lock().unwrap();
+    for (id, s) in sessions.iter_mut() {
+        let info = &s.info;
+        if info["remote"].is_object() || roots::is_root_main(s) || engine_of(st, info) != kind || profile_name_of(st, info) != role {
+            continue;
+        }
+        let main = role == "coordinator" && is_main_title(info["title"].as_str().unwrap_or_default());
+        let cur = info["model"]["id"].as_str();
+        if cur == Some(new.as_str()) || !(main || (old.is_some() && cur == old)) {
+            continue;
+        }
+        s.info["model"]["id"] = json!(match kind {
+            None => new.clone(),
+            Some(k) => policy_model(k, new.clone()),
+        });
+        persist(&st.data_dir, id, s);
+        eprintln!("model: {id} follows the {role} role — now {new}");
+        moved.push(s.info.clone());
+    }
+    drop(sessions);
+    // the app's session list and header show the new model at once, not at the next reload
+    for info in moved {
+        publish(st, "session.updated", json!({ "info": info }));
     }
 }
 
@@ -13425,6 +13467,49 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         let t = resolve_entry(&st, &prof, &entry("root/glm-5.3-flash"));
         assert_eq!((t.model.as_str(), t.variant.as_deref()), ("glm-5.3-flash", None));
         let _ = std::fs::remove_dir_all(&sdir);
+    }
+
+    /// 12-20: the owner changed the coordinator glm → qwen4 in settings and MAIN kept failing on
+    /// z.ai ("account has no balance"): the role save never reached MAIN's own pin, which is what a
+    /// turn sends. The save now moves MAIN, and the sessions of the role still on its old model; a
+    /// session someone pointed elsewhere, another role's, and a no-change save stay as they are.
+    #[test]
+    fn saving_a_roles_model_moves_the_sessions_that_follow_it() {
+        let (dir, ps) = agents(
+            "follow",
+            r#"{"agent":{"coordinator":{"harness":"root","model":"glm-5.3"},"junior":{"harness":"root","model":"glm-5.3"},"research":{"harness":"root","model":"glm-5.3-flash"}}}"#,
+        );
+        let (st, sdir) = fb_app("http://127.0.0.1:1".into(), ps, vec!["glm-5.3".into(), "glm-5.3-flash".into(), "qwen4-35b-uncensored".into()]);
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let model_of = |id: &str| st.sessions.lock().unwrap().get(id).unwrap().info["model"]["id"].as_str().unwrap().to_string();
+        let pin = |id: &str, m: &str| {
+            with_session(&st, id, |s| s.info["model"]["id"] = json!(m));
+        };
+        let main = new_session(&st, "[MAIN]", None, None, None, None)["id"].as_str().unwrap().to_string();
+        let follows = new_session(&st, "j-follows", None, Some("junior"), None, None)["id"].as_str().unwrap().to_string();
+        let picked = new_session(&st, "j-picked", None, Some("junior"), None, None)["id"].as_str().unwrap().to_string();
+        let other = new_session(&st, "r-other", None, Some("research"), None, None)["id"].as_str().unwrap().to_string();
+        // MAIN holds a pin that is not even the role's old model (the live one: glm-5.3-flash)
+        pin(&main, "glm-5.3-flash");
+        pin(&follows, "glm-5.3");
+        pin(&picked, "glm-5.3-flash");
+        pin(&other, "glm-5.3-flash");
+        let save = |role: &str, m: &str| rt.block_on(put_agent(State(st.clone()), Path(role.into()), Json(json!({ "model": m }))));
+        assert_eq!(save("coordinator", "qwen4-35b-uncensored").status(), StatusCode::OK);
+        assert_eq!(model_of(&main), "qwen4-35b-uncensored", "MAIN takes the coordinator's new model");
+        assert_eq!(model_of(&follows), "glm-5.3", "another role's save is not this role's");
+        assert_eq!(save("junior", "qwen4-35b-uncensored").status(), StatusCode::OK);
+        assert_eq!(model_of(&follows), "qwen4-35b-uncensored", "a session still on the role's old model follows");
+        assert_eq!(model_of(&picked), "glm-5.3-flash", "a session set to another model stays");
+        assert_eq!(model_of(&other), "glm-5.3-flash", "another role's session stays");
+        // the pin is on disk, not only in memory
+        let disk: Value = serde_json::from_slice(&std::fs::read(sdir.join("session").join(format!("{main}.json"))).unwrap()).unwrap();
+        assert_eq!(disk["info"]["model"]["id"], "qwen4-35b-uncensored");
+        // saving the same model again changes nothing; MAIN set by hand afterwards stays until the next change
+        pin(&main, "glm-5.3-flash");
+        assert_eq!(save("coordinator", "qwen4-35b-uncensored").status(), StatusCode::OK);
+        assert_eq!(model_of(&main), "glm-5.3-flash", "no change in the role, no move");
+        let _ = (dir, sdir);
     }
 
     /// A4 (the app's contract): GET /agent/:name carries the chain, what it resolves to here and
