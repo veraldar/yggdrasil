@@ -3,7 +3,7 @@
 # the framed speech door, the worktree's `next start`; BIFROST_AUTH=tailnet, loopback only), on this session's ports:
 #   app :8300 (the candidate build) · brain :4300 · mock :4301 · door :4302 · LiveKit (docker) :4303 · baseline app :4304
 #   The brain (a build with skins: branch skins-brain) answers on :4305; sim/skins/proxy.mjs on :4300 passes everything
-#   through and adds GET /skin/<id>/PACK.sha256 (a route the contract asks the brain for); OLD_BRAIN=1 also takes `caps` and
+#   through (the brain serves GET /skin/<id>/PACK.sha256 itself); OLD_BRAIN=1 also takes `caps` and
 #   `counts` out of GET /root, as a brain from before the run lines answers (the app then polls).
 # YGG_DOOR_TOKEN_FILE is ALWAYS set (a scratch brain without it reads the LIVE door token).
 # Packs: node sim/skins/make-packs.mjs ~/.cache/skins-apphost/packs first (never in the repo).
