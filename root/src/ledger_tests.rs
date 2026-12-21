@@ -635,3 +635,44 @@ fn the_prompts_name_the_three_ways_and_the_cut_rule() {
     }
     assert!(ledger::ROUTE_ASK.contains("Owner's call") && ledger::ROUTE_ASK.contains("MAIN itself") && ledger::ROUTE_ASK.contains("N sessions"));
 }
+
+/// R1221-5: R1220-1 was closed as "asked" because the reply shared `has, and, are, the` with it
+/// (12-21: both real owner's calls of the 12-20 route were closed that way and never asked).
+/// Filler words are no question asked; the real question still is.
+const R1220_1: &str = "z.ai has no coding plan since 12-19 ~20:30; MAIN and 5 joined roots are down: renew the plan, or put in another key?";
+const R1220_6: &str = "your \"3 yes\" was the cortex item, yet simulator ideas 1 2 3 5 were built on it (nightly on, gate not live): keep it?";
+
+#[tokio::test]
+async fn an_owners_call_is_not_asked_by_shared_filler_words() {
+    let m = scripted().await;
+    let main = m.session("[MAIN]", "coordinator", None);
+    let eval = m.session("Evaluation", "build", Some(&main));
+    file(&m, &main, &report(&eval, "Evaluation", "done", &format!("ROUTE — final:\n1. Owner's call — {R1220_1} — the owner, asked once\n2. Owner's call — {R1220_6} — the owner, asked once\n")));
+    assert_eq!(open_ids(&m, &main).len(), 2);
+    // a reply that shares only filler words with them (has, and, are, the) asks nothing
+    m.set(vec![says("The build has passed and the checks are green, and there are no other items that you are waiting for.")]);
+    tree::schedule_wake(&m.st, &main, 10);
+    wait_assistants(&m, &main, 1).await;
+    assert_eq!(open_ids(&m, &main).len(), 2, "filler words are not a question: {:?}", ledger::items(&m.st, &main));
+    // the real question, in MAIN's own words, closes only that one
+    m.set(vec![says("One call is yours: z.ai has no coding plan, so should I renew the plan or put in another key?")]);
+    m.turn(&main, "what is open?").await;
+    let all = ledger::items(&m.st, &main);
+    let c = all.iter().find(|i| i.text == R1220_1).unwrap();
+    assert_eq!((c.state.as_str(), c.closed_by.as_ref().map(|b| b.how.as_str())), ("closed", Some("asked")));
+    assert_eq!(all.iter().find(|i| i.text == R1220_6).unwrap().state, "open", "the other call was not asked");
+    let _ = std::fs::remove_dir_all(&m.dir);
+}
+
+#[test]
+fn shared_words_match_only_content_words() {
+    let have = |s: &str| -> std::collections::HashSet<String> { s.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect() };
+    // the 12-20 miss: four filler words are 25 % of the item's words
+    assert!(!ledger::shares_words_for_test(&have("It has the end, and they are done."), R1220_1), "filler only");
+    assert!(!ledger::shares_words_for_test(&have("the plan is ready"), R1220_1), "one content word is no match");
+    assert!(ledger::shares_words_for_test(&have("z.ai has no coding plan: renew the plan or put in another key?"), R1220_1));
+    assert!(!ledger::shares_words_for_test(&have("It has the end, and they are done."), R1220_6));
+    // a short item, where filler alone is over any fraction: still no match
+    assert!(!ledger::shares_words_for_test(&have("the and are"), "the roots and the key are down?"), "filler only, even when it is most of the item");
+    assert!(ledger::shares_words_for_test(&have("the roots are down and the key"), "the roots and the key are down?"));
+}

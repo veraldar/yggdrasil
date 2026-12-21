@@ -2498,14 +2498,17 @@ async fn digest(st: &AppState, sid: &str, f: &Facts) -> Value {
             })
             .unwrap_or((None, None, None))
     };
+    // R1221-4: a ROUTE block rides whole in the body — the ledger reads the body, and a block cut
+    // at 2500 chars opened 19 of 36 items
+    let keep = crate::ledger::keep_chars(&f.reply, 2500, ROUTE_BODY_CAP);
     let mut ev = json!({
         "id": new_id("evt"), "at": now_ms(), "from": sid, "title": f.title, "profile": f.profile,
         "status": status, "headline": headline, "summary": summary, "needs": needs, "relevance": relevance,
-        "body": clip(&f.reply, 2500), "body_chars": f.reply.chars().count(), "delivered": false,
+        "body": clip(&f.reply, keep), "body_chars": f.reply.chars().count(), "delivered": false,
     });
     // the body is clipped to its head; the END of a long reply (the hand-off) rides apart, so the
     // door wake can show it (WAKE_REPORT_TAIL_CHARS)
-    if f.reply.trim().chars().count() > 2500 {
+    if f.reply.trim().chars().count() > keep {
         let t = f.reply.trim();
         let n = t.chars().count();
         ev["body_tail"] = json!(t.chars().skip(n.saturating_sub(WAKE_REPORT_TAIL_CHARS)).collect::<String>());
@@ -3623,6 +3626,8 @@ pub(crate) fn retry_failed_wake(st: &AppState, parent: &str, turn_id: &str, resu
 const WAKE_REPORT_CHARS: usize = 1000;
 /// the END of a cut report rides too: the hand-off (deployed? `UNSHIPPED: branch@sha`) sits there
 const WAKE_REPORT_TAIL_CHARS: usize = 500;
+/// The most an event body grows to keep a ROUTE block whole (R1221-4).
+const ROUTE_BODY_CAP: usize = 20_000;
 
 /// How a door wake that carries an outcome ends — no (quiet) offered; the run loop retries a
 /// (quiet) answer to it once.
@@ -4880,6 +4885,32 @@ pub(crate) mod tests {
             running_kids,
             outcome,
         }
+    }
+
+    /// R1221-4: the 12-20 route had 36 lines; the event body was cut at 2500 chars and the ledger
+    /// (which reads the body) opened 19 of them. The body keeps a ROUTE block whole.
+    #[tokio::test]
+    async fn a_long_route_reaches_the_ledger_whole() {
+        let card = std::sync::Arc::new(std::sync::Mutex::new(json!({"status": "done", "headline": "eval", "summary": "s", "needs": "", "relevance": "worth_knowing"})));
+        let st = tree_state_at("r1221-4-route", &digest_mock(card).await);
+        let mut reply = String::from("Evaluation done. The long report is attached below with every finding in it.\n\n");
+        reply.push_str(&"A paragraph of findings that makes the report long before its route starts. ".repeat(20));
+        reply.push_str("\n\nROUTE — what MAIN should pass on (one line each, most urgent first):\n");
+        for n in 1..=36 {
+            reply.push_str(&format!("{n}. Broken — finding number {n} about thing{n} that is broken and needs a fix as described in the report — one fix session\n"));
+        }
+        reply.push_str("\nThe rest of the report: closing words that nobody needs in the ledger.\n");
+        assert!(reply.chars().count() > 2500 * 2, "the route is longer than the usual cut");
+        let ev = digest(&st, "ses_eval", &facts(&reply, "ok", 0)).await;
+        assert!(crate::ledger::parse_route(ev["body"].as_str().unwrap()).len() == 36, "the body holds the whole route");
+        assert!(ev["body"].as_str().unwrap().chars().count() < reply.chars().count(), "the closing prose is still cut");
+        crate::ledger::on_report(&st, "door", &ev);
+        let items = crate::ledger::items(&st, "door");
+        assert_eq!(items.len(), 36, "every line of the route is an item");
+        assert!(items.iter().any(|i| i.text.contains("thing36")), "the last line arrived");
+        // a short reply is not grown
+        let short = digest(&st, "ses_eval", &facts("All green.", "ok", 0)).await;
+        assert_eq!(short["body"], "All green.");
     }
 
     /// RH (eval 12-05): the evaluation's reply asked nothing ("One point stands for the record…"),
