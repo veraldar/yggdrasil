@@ -31,6 +31,7 @@ import { RootsBarFigure } from '@/components/skin/skin-stage';
 import { VoiceOffNote } from '@/components/voice-off-note';
 import { YggRoots } from '@/components/ygg';
 import { takeListFromMain } from '@/lib/skin/nav';
+import { useWord } from '@/lib/skin/worn';
 import { diagEvent } from '@/lib/diag';
 import { lastRead } from '@/lib/read';
 import { takeBackNotice } from '@/lib/root-switch';
@@ -113,6 +114,7 @@ export function MainBar({
   testId?: string;
 }) {
   const router = useRouter();
+  const wordHeard = useWord('heard', 'heard'); // the held mic's cue (a skin may re-word it)
   const rootRef = useRef<HTMLDivElement>(null);
   const barsRef = useRef<HTMLSpanElement>(null);
   const pressRef = useRef<Press | null>(null);
@@ -538,7 +540,7 @@ export function MainBar({
           </span>
           <span className="ln" id="roots-say" data-testid="roots-say">
             <span className="say">{words}</span>
-            <span className="held">heard</span>
+            <span className="held">{wordHeard}</span>
             <span className="opening">opening main…</span>
           </span>
         </span>

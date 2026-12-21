@@ -43,9 +43,9 @@ import {
   liveMood,
   nextChangeIn,
   nextStamps,
-  quantiseLevel,
   snapKey,
 } from '@/lib/skin/snapshot';
+import { levelWriter, mainLayerVisibility } from '@/lib/skin/stage-cost';
 import { getCaption, mouthLevel } from '@/lib/speech';
 import { type Worn, useWornSkin } from './skin-provider';
 
@@ -477,14 +477,11 @@ function SkinFrame({
     let cap = '';
     let quietSent = false;
     let lastSent = 0;
+    const writeDrawn = levelWriter();
     const tick = () => {
       raf = requestAnimationFrame(tick);
       const f = frame.current;
       if (!f) return;
-      // drawn: quantised to 1/64 (contract §4.1) so a mouth that hardly moves writes nothing; live: hundredths
-      const q = kind === 'drawn' ? quantiseLevel : (x: number) => Math.round(x * 100) / 100;
-      const v = q(mouthLevel());
-      const m = q(micLevel());
       try {
         if (text && snapRef.current) {
           const c = getCaption();
@@ -494,26 +491,23 @@ function SkinFrame({
             writeText(f.contentDocument, snapRef.current, line);
           }
         }
+        if (kind === 'drawn') {
+          // contract §4.1: quantised to 1/64, written on the element marked `data-levels` (else <html>), and only when it moved
+          writeDrawn(f.contentDocument, mouthLevel(), micLevel());
+          return;
+        }
+        const v = Math.round(mouthLevel() * 100) / 100;
+        const m = Math.round(micLevel() * 100) / 100;
         const t = performance.now();
         // a live stage hears the levels at least every 40 ms while one is non-zero (spec §4.2)
-        if (v === lv && m === lm && !(kind === 'live' && (v || m) && t - lastSent >= 40)) return;
+        if (v === lv && m === lm && !((v || m) && t - lastSent >= 40)) return;
         lv = v;
         lm = m;
-        if (kind === 'drawn') {
-          // on the element the stage marked `data-levels` (its mouth's subtree: cheap), else on <html> as before
-          const d = f.contentDocument;
-          const s = (
-            (d?.querySelector('[data-levels]') as HTMLElement | null) ?? d?.documentElement
-          )?.style;
-          s?.setProperty('--v', String(v));
-          s?.setProperty('--m', String(m));
-        } else {
-          const quiet = v === 0 && m === 0;
-          if (quiet && quietSent) return;
-          quietSent = quiet;
-          lastSent = t;
-          f.contentWindow?.postMessage(liveLevels(v, m), '*');
-        }
+        const quiet = v === 0 && m === 0;
+        if (quiet && quietSent) return;
+        quietSent = quiet;
+        lastSent = t;
+        f.contentWindow?.postMessage(liveLevels(v, m), '*');
       } catch {
         /* a skin never breaks the page */
       }
@@ -640,7 +634,7 @@ export function SkinMainLayer({ worn, covered = false }: { worn: Worn; covered?:
           height: '100lvh',
           zIndex: -1,
           // a sheet covers the page: a hidden frame stops rendering (contract §5, `main`)
-          visibility: covered ? 'hidden' : 'visible',
+          visibility: mainLayerVisibility(covered),
         }}
       />
       <MainScrim kbd={!!snap?.kbd} />

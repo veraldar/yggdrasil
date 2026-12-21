@@ -39,6 +39,7 @@ import {
   themeOf,
   voiceOf,
 } from '@/lib/skin/pack';
+import { clearPainted, paintScope, rememberPaint } from '@/lib/skin/paint';
 import { WORD_KEYS, setWorn } from '@/lib/skin/worn';
 
 export type Worn = {
@@ -91,6 +92,7 @@ async function jsonOf(sha: string, p: string): Promise<unknown> {
 let themed: string[] = [];
 function applyTheme(t: ThemeLook | null) {
   const el = document.documentElement;
+  clearPainted(); // what the pre-paint script wrote (lib/skin/paint.ts) gives way to the provider's answer
   for (const k of themed) el.style.removeProperty(k);
   themed = [];
   el.style.removeProperty('color-scheme');
@@ -111,8 +113,12 @@ export function SkinProvider({ children }: { children: React.ReactNode }) {
   }, []);
   const [tree, setTree] = useState<TreeLike | null>(null);
   const [off, setOff] = useState(true); // until the client has looked: no skin
+  const [looked, setLooked] = useState(false); // the client has looked (`off` is its answer now)
   // the pairing and sign-in pages have no roots to ask (their 401s are their own business)
-  useEffect(() => setOff(currentSkinOff() || /^\/(pair|login)(\/|$)/.test(location.pathname)), []);
+  useEffect(() => {
+    setOff(currentSkinOff() || /^\/(pair|login)(\/|$)/.test(location.pathname));
+    setLooked(true);
+  }, []);
 
   // the roots tree: now, on a visible page every POLL_MS, and when the look page says so
   useEffect(() => {
@@ -148,6 +154,8 @@ export function SkinProvider({ children }: { children: React.ReactNode }) {
   const caps = here?.caps ?? null;
   const counts = here?.counts ?? null;
   const [manifest, setManifest] = useState<{ sha: string; m: Manifest } | null>(null);
+  // the pack's manifest was asked for (answered or refused): nothing is left that could still dress this page
+  const [tried, setTried] = useState<string | null>(null);
   useEffect(() => {
     if (!choice) {
       setManifest(null);
@@ -156,6 +164,7 @@ export function SkinProvider({ children }: { children: React.ReactNode }) {
     let live = true;
     void manifestOf(choice.sha256).then((m) => {
       if (!live) return;
+      setTried(choice.sha256);
       if (m) setManifest({ sha: choice.sha256, m });
       else {
         setManifest(null);
@@ -189,21 +198,32 @@ export function SkinProvider({ children }: { children: React.ReactNode }) {
   // the worn theme, the skin's words and the look's voice — all gone again when the skin is
   const sha = worn?.sha;
   const themeId = worn?.theme || null;
+  const flowList = worn?.manifest.flow !== 'main';
+  // the page's skin question is answered: nothing more can come to dress it (the pre-paint gives way only then)
+  const settled = looked && (off || (tree !== null && (!choice || tried === choice.sha256)));
   const wordsFile = worn?.manifest.words ?? null;
   useLayoutEffect(() => {
     if (!sha || !themeId) {
-      applyTheme(null);
+      // nothing is worn here — but not before the answer is in: the pre-paint (lib/skin/paint.ts) stands until then
+      if (settled) {
+        applyTheme(null);
+        if (!off) rememberPaint(paintScope(), null);
+      }
       return;
     }
     let live = true;
     void jsonOf(sha, `themes/${themeId}.json`).then((j) => {
-      if (live) applyTheme(cleanTheme(j, themeId));
+      if (!live) return;
+      const t = cleanTheme(j, themeId);
+      applyTheme(t);
+      // a flow-list skin dresses its root's pages: the next load paints it before the first frame
+      rememberPaint(paintScope(), t && flowList ? { vars: t.vars, scheme: t.scheme } : null);
     });
     return () => {
       live = false;
       applyTheme(null);
     };
-  }, [sha, themeId]);
+  }, [sha, themeId, settled]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     const voice = voiceOf(worn?.manifest ?? null, worn?.look ?? '');
     if (!sha || !wordsFile) {

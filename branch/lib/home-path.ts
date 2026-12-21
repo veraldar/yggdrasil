@@ -5,13 +5,10 @@
  *  The bare `/` is the door's address (first contact — S8) and, once the door was walked,
  *  forwards to the roots list. */
 import { useEffect, useState } from 'react';
-import { ROOTS_PATH, homePathOf } from './home-path-of';
+import { HOME_ROOT_KEY, ROOTS_PATH, homePathOf } from './home-path-of';
 
 // the pure half (no React, no browser) lives in home-path-of.ts so e2e specs import the same function
-export { ROOTS_PATH, homePathOf };
-
-/** localStorage: the home root's name (the list's computer tag leaves it out) */
-export const HOME_ROOT_KEY = 'oz-home-root';
+export { HOME_ROOT_KEY, ROOTS_PATH, homePathOf };
 
 /** the home screen's path as this phone last heard the home root's name */
 export function cachedHomePath(): string {

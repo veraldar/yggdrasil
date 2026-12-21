@@ -368,3 +368,24 @@ test('manifest flow (rev 4): list by default, main needs the main slot, anything
   assert.equal(P.parseManifest(JSON.stringify({ ...base, flow: { main: true } })), null);
   assert.equal(P.parseManifest(JSON.stringify({ ...base, flow: 'portrait' })), null);
 });
+
+test('the root list names a worn skin by its display name, not its id (addendum 13 A: "skin Mochi", never "skin blob")', () => {
+  const c = { id: 'blob', sha256: SHA, look: '', theme: '' };
+  const installed = [
+    { id: 'other', sha256: 'b'.repeat(64), name: 'Other' },
+    { id: 'blob', sha256: SHA, name: 'Mochi' },
+  ];
+  assert.equal(C.skinDisplayName(c, installed), 'Mochi');
+  // another version of the same id installed: the id still names it
+  assert.equal(C.skinDisplayName({ ...c, sha256: 'c'.repeat(64) }, installed), 'Mochi');
+  // the same hash wins over the same id
+  assert.equal(
+    C.skinDisplayName(c, [{ id: 'blob', sha256: 'd'.repeat(64), name: 'Old' }, ...installed]),
+    'Mochi'
+  );
+  // not installed here / library not heard / name not plain text: the id
+  assert.equal(C.skinDisplayName(c, []), 'blob');
+  assert.equal(C.skinDisplayName(c, null), 'blob');
+  assert.equal(C.skinDisplayName(c, [{ id: 'blob', sha256: SHA, name: '<b>x</b>' }]), 'blob');
+  assert.equal(C.skinDisplayName(c, [{ id: 'blob', sha256: SHA }]), 'blob');
+});

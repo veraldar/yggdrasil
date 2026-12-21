@@ -16,7 +16,7 @@ import { LineIcon } from '@/components/line-icon';
 import { trunkHref, useBuildInfo, useTrunkMode } from '@/lib/auth-mode';
 import { HOME_ROOT_KEY, homePathOf } from '@/lib/home-path';
 import { rootHref } from '@/lib/root-names';
-import { readSkinChoice } from '@/lib/skin/choice';
+import { readSkinChoice, skinDisplayName } from '@/lib/skin/choice';
 import { clearListFromMain, rootOpensMain } from '@/lib/skin/nav';
 import { cacheTreeThemes, chosenWorld, isWorld } from '@/lib/worlds';
 
@@ -25,9 +25,10 @@ const HOLD_MS = 500;
 export { HOME_ROOT_KEY };
 const POLL_MS = 5000;
 
-const skinWord = (v: unknown): string => {
+/** "skin <name>": the pack's display name (installed on the home brain), the id only while it is unknown here */
+const skinWord = (v: unknown, installed: unknown): string => {
   const c = readSkinChoice(v);
-  return c ? `skin ${c.id}` : '';
+  return c ? `skin ${skinDisplayName(c, installed)}` : '';
 };
 
 type Home = {
@@ -161,6 +162,8 @@ export function RootsSheet({
   const [failed, setFailed] = useState('');
   const [joins, setJoins] = useState<PendingJoin[]>([]);
   const [now, setNow] = useState(() => Date.now());
+  const [installedSkins, setInstalledSkins] = useState<unknown>(null); // GET /api/skins → names for the skin word
+  const skinsAsked = useRef('');
   const hold = useRef<{ timer: ReturnType<typeof setTimeout>; x: number; y: number } | null>(null);
   const held = useRef(false);
   const treeCb = useRef(onTree);
@@ -187,6 +190,21 @@ export function RootsSheet({
       if (!trunkRef.current) setJoins(t.joins ?? []);
       cacheTreeThemes(t);
       treeCb.current?.(t);
+      // a root wears a skin: ask the library for its name once per set of worn packs (the id would read "blob", not "Mochi")
+      const worn = [t.home, ...(t.roots ?? [])]
+        .map((x) => readSkinChoice((x as { skin?: unknown } | null | undefined)?.skin)?.sha256)
+        .filter(Boolean)
+        .sort()
+        .join();
+      if (worn && skinsAsked.current !== worn) {
+        skinsAsked.current = worn;
+        fetch('/api/skins', { cache: 'no-store', signal: AbortSignal.timeout(10_000) })
+          .then((r) => r.json())
+          .then((d: { skins?: unknown }) => setInstalledSkins(d.skins ?? null))
+          .catch(() => {
+            skinsAsked.current = '';
+          });
+      }
     } catch {
       /* transient — keep the last answer */
     }
@@ -573,7 +591,7 @@ export function RootsSheet({
                       on && r.running ? `${r.running} running` : '',
                       // contract §5 (rev 4): a root that wears another skin than yggdrasil gets one plain word here
                       // — the list itself stays the app's own page, in each root's last world
-                      skinWord(r.skin),
+                      skinWord(r.skin, installedSkins),
                     ]
                       .filter(Boolean)
                       .join(' · ') || (r.behind ? '' : '\u00a0')}

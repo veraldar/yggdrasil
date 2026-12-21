@@ -22,6 +22,7 @@ import { useRouter } from 'next/navigation';
 import { HomeBand, HomeHead } from '@/components/app/home-parts';
 import { LineIcon } from '@/components/line-icon';
 import { MainBar, type MainBarRow } from '@/components/main-bar';
+import { takeListFromMain } from '@/lib/skin/nav';
 import { HOME_ROOT_KEY, type Tree } from '@/components/roots-sheet';
 import { useSkinScope } from '@/components/skin/skin-provider';
 import { RootsBarFigure } from '@/components/skin/skin-stage';
@@ -477,6 +478,11 @@ function RootHome({ rootId }: { rootId: string }) {
 
   const openRemoteMain = (replace = false) => {
     if (!reachable) return;
+    // MAIN is the entry before this list (its `sessions` key pushed it): step back to it, as the back key would
+    if (!replace && takeListFromMain()) {
+      router.back();
+      return;
+    }
     void runAction(async () => {
       const m = sessView?.main;
       const id = m?.id || treeEntry?.main;

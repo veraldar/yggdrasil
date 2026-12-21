@@ -62,7 +62,7 @@ rmSync(path.join(P, 'themes/plain.json'));
 w(P, 'skin.json', JSON.stringify(m, null, 2));
 w(P, 'themes/alpha.json', JSON.stringify(theme('alpha', '#101018', { rule: 'dotted', tick: 1 })));
 w(P, 'themes/beta.json', JSON.stringify(theme('beta', '#1b0f1f', { rule: 'dashed' })));
-w(P, 'words.json', JSON.stringify({ working: 'thinking…', cancel: 'stop it', message_placeholder: 'tell me…', not_a_key: 'ignored' }));
+w(P, 'words.json', JSON.stringify({ working: 'thinking…', cancel: 'stop it', message_placeholder: 'tell me…', paused: 'on hold', not_a_key: 'ignored' }));
 let stage = readFileSync(path.join(P, 'stage/presence.html'), 'utf8');
 stage = stage.replace('</style>', '[data-look="beta"]{--eye:#fff} [data-look="beta"] .body{fill:#444}\n.t{position:absolute;left:8px;right:8px;font:600 10px/1.2 ui-monospace,monospace;color:#fff;white-space:pre-line;overflow:hidden}\n</style>')
   .replace('</body>', '<div class="t" style="top:4px" data-ygg-text="title"></div><div class="t" style="top:18px" data-ygg-text="asks"></div><div class="t" style="bottom:4px" data-ygg-text="caption"></div></body>');

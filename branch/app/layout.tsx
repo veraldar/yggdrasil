@@ -8,7 +8,10 @@ import { PinStateLine } from '@/components/pin-state';
 import { SkinProvider } from '@/components/skin/skin-provider';
 import { ThemeColor } from '@/components/theme-color';
 import { BOOT_CHUNK_GUARD } from '@/lib/chunk-recover';
+import { HOME_ROOT_KEY } from '@/lib/home-path-of';
+import { skinPaintScript } from '@/lib/skin/paint';
 import { DOOR_KEY } from '@/lib/tree-first';
+import { SESSION_ROOTS_KEY } from '@/lib/world-seed';
 import '@/styles/globals.css';
 
 const commitMono = localFont({
@@ -45,12 +48,16 @@ export const viewport: Viewport = {
 // returning one (styles/brand.css § door).
 const BOOT = `try{localStorage.removeItem('labmic');document.documentElement.dataset.door=localStorage.getItem('${DOOR_KEY}')?'done':'first';var d=document.documentElement.dataset.door;if(location.pathname==='/'&&d==='done')location.replace('/roots'+location.search+location.hash);else if((location.pathname==='/roots'||location.pathname==='/roots/')&&d==='first')location.replace('/'+location.search+location.hash)}catch(e){document.documentElement.dataset.door='done'}`;
 
+// the skin's own pre-paint (lib/skin/paint.ts): the theme a flow-list skin last wore on this page's root, before first paint
+const SKIN_PAINT = skinPaintScript(HOME_ROOT_KEY, SESSION_ROOTS_KEY);
+
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en" className={commitMono.variable} suppressHydrationWarning>
       <head>
         <script dangerouslySetInnerHTML={{ __html: BOOT }} />
         <script dangerouslySetInnerHTML={{ __html: BOOT_CHUNK_GUARD }} />
+        <script dangerouslySetInnerHTML={{ __html: SKIN_PAINT }} />
       </head>
       <body className="oz">
         <ThemeProvider

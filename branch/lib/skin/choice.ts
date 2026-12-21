@@ -79,3 +79,16 @@ export function readCounts(v: unknown): RootCounts | null {
     typeof x === 'number' && Number.isFinite(x) && x >= 0 ? Math.min(99, Math.floor(x)) : 0;
   return { main: typeof o.main === 'string' ? o.main : null, subs: n(o.subs), needs: n(o.needs) };
 }
+
+/** The word a list shows for a worn skin (ADDENDUM-13 A): the pack's display NAME from skin.json (`GET /skins`), never its id —
+ *  the owner reads "Mochi", not "blob". The installed pack with the same hash first, else one with the same id; the id only
+ *  when the pack is not installed here (or its name is not plain text). Pure; `installed` is untrusted. */
+export function skinDisplayName(c: SkinChoice, installed: unknown): string {
+  const list = Array.isArray(installed) ? (installed as Record<string, unknown>[]) : [];
+  const plain = (n: unknown) =>
+    typeof n === 'string' && n.trim() && n.length <= 40 && !/[<>\u0000-\u001f]/.test(n)
+      ? n.trim()
+      : '';
+  const hit = list.find((x) => x && x.sha256 === c.sha256) ?? list.find((x) => x && x.id === c.id);
+  return plain(hit?.name) || c.id;
+}

@@ -14,13 +14,13 @@ WT=${WT:-$(cd "$HERE/../.." && pwd)}
 T=${RIG:-$HOME/.cache/skins-apphost/rig}
 PACKS=${PACKS:-$HOME/.cache/skins-apphost/packs}
 BIN=${BIN:-$HOME/.local/share/yggdrasil/hub/current/bin/yggdrasil}
-UNITS="skinsah-livekit skinsah-base skinsah-app skinsah-proxy skinsah-door skinsah-brain skinsah-mock"
+UNITS="skinsah-livekit skinsah-base skinsah-app skinsah-proxy skinsah-door skinsah-brain skinsah-lab skinsah-mock"
 if [ "${1:-up}" = down ]; then
   for u in $UNITS; do systemctl --user stop $u 2>/dev/null || true; systemctl --user reset-failed $u 2>/dev/null || true; done
   docker stop skinsah-livekit >/dev/null 2>&1 || true
   echo down; exit 0
 fi
-for p in 4300 4301 4302 4303 4304 4305 8300; do ss -ltn | grep -q "127.0.0.1:$p " && { echo "port $p taken"; exit 1; }; done
+for p in 4300 4301 4302 4303 4304 4305 4311 8300; do ss -ltn | grep -q "127.0.0.1:$p " && { echo "port $p taken"; exit 1; }; done
 rm -rf "$T"; mkdir -p "$T/data" "$T/work" "$T/artifacts" "$T/bin"
 cp -f "$BIN" "$T/bin/yggdrasil"
 echo "rig-door-token-$(date +%s)" > "$T/door-token"; chmod 600 "$T/door-token"
@@ -43,6 +43,12 @@ keys:
 LK
 run skinsah-livekit "$T/livekit.log" docker run --rm --name skinsah-livekit --network host -v "$T/livekit.yaml:/lk.yaml:ro" livekit/livekit-server:latest --config /lk.yaml
 run skinsah-door "$T/door.log" "$NODE" "$WT/sim/voice-marks/door.mjs" 4302 framed
+# a registry line installs from git: the real skin repos, cloned bare from the local checkouts into a base the brain is pointed at
+# (YGG_SKIN_GIT_BASE: `<base>/<owner>/<name>.git`) — no network. Only the repos that exist here.
+mkdir -p "$T/git/dweeb-xyz"
+for r in skin-blob skin-vanta; do
+  [ -d "${SKIN_REPOS:-$HOME/Work/skins}/$r/.git" ] && git clone -q --bare "${SKIN_REPOS:-$HOME/Work/skins}/$r" "$T/git/dweeb-xyz/$r.git" || true
+done
 echo '{"agent":{}}' > "$T/agents.json"
 run skinsah-brain "$T/brain.log" --working-directory="$T/work" \
   -E PATH="$HERE/fake-harness:$PATH" -E HOME="$T/work" \
@@ -50,7 +56,20 @@ run skinsah-brain "$T/brain.log" --working-directory="$T/work" \
   -E E2E_BRAIN_API=http://127.0.0.1:$BRAIN_PORT -E YGG_LISTEN=127.0.0.1:$BRAIN_PORT -E YGG_DATA_DIR="$T/data" -E YGG_PROFILES="$T/agents.json" \
   -E YGG_PROJECT_DIR="$T/work" -E YGG_ROOT_NAME=skin0 -E YGG_DOOR_TOKEN_FILE="$T/door-token" -E YGG_WAKE_DEBOUNCE_MS=400 \
   -E YGG_SKIN_ALLOW_DIR=1 -E YGG_ARTIFACTS_DIR="$T/artifacts" \
+  -E YGG_PEERS=lab=http://127.0.0.1:4311 -E YGG_PEER_TOKEN=rig-peer-token -E YGG_SKIN_GIT_BASE="$T/git" \
   "$T/bin/yggdrasil"
+# a second computer, `lab` (:4311), a peer of the home brain: another ROOT in the tree, with its own MAIN and its own skin choice
+mkdir -p "$T/lab/data" "$T/lab/work"; echo '{"agent":{}}' > "$T/lab/agents.json"
+echo "rig-lab-door-token-$(date +%s)" > "$T/lab/door-token"; chmod 600 "$T/lab/door-token"
+run skinsah-lab "$T/lab.log" --working-directory="$T/lab/work" \
+  -E PATH="$HERE/fake-harness:$PATH" -E HOME="$T/lab/work" \
+  -E YGG_UPSTREAM_BASE_URL=http://127.0.0.1:4301 -E YGG_UPSTREAM_STYLE=anthropic -E YGG_UPSTREAM_API_KEY=mock -E YGG_UPSTREAM_MODEL=mock \
+  -E E2E_BRAIN_API=http://127.0.0.1:4311 -E YGG_LISTEN=127.0.0.1:4311 -E YGG_DATA_DIR="$T/lab/data" -E YGG_PROFILES="$T/lab/agents.json" \
+  -E YGG_PROJECT_DIR="$T/lab/work" -E YGG_ROOT_NAME=lab -E YGG_DOOR_TOKEN_FILE="$T/lab/door-token" -E YGG_WAKE_DEBOUNCE_MS=400 \
+  -E YGG_SKIN_ALLOW_DIR=1 -E YGG_PEERS=skin0=http://127.0.0.1:$BRAIN_PORT -E YGG_PEER_TOKEN=rig-peer-token \
+  "$T/bin/yggdrasil"
+for _ in $(seq 1 60); do curl -sf -m 1 http://127.0.0.1:4311/session >/dev/null && break; sleep 0.5; done
+curl -sf -m 20 -X POST http://127.0.0.1:4311/session -H 'content-type: application/json' -d '{"title":"[MAIN]"}' > "$T/lab/main.json"
 for _ in $(seq 1 60); do curl -sf -m 1 http://127.0.0.1:$BRAIN_PORT/session >/dev/null && break; sleep 0.5; done
 run skinsah-proxy "$T/proxy.log" "$NODE" "$HERE/proxy.mjs" 4300 4305 "$T/data" ${OLD_BRAIN:+--old}
 for _ in $(seq 1 40); do curl -sf -m 1 http://127.0.0.1:4300/session >/dev/null && break; sleep 0.25; done
