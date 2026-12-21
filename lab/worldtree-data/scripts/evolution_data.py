@@ -282,12 +282,12 @@ def build_fields(cache, today, weeks, days, save=None):
             "close_source": "export.arxiv.org/api/query · submittedDate · eutils.ncbi.nlm.nih.gov esearch · edat"}
 
 
-def v2_blocks(today):
+def v2_blocks(today, doc=None):
     """the v2 blocks as top-level keys + the `v2` index; any failure leaves the file without them (the page still works)."""
     try:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import evolution_v2
-        blocks, v2 = evolution_v2.build(today, budget_s=int(__import__("os").environ.get("EVO_V2_BUDGET", "600")))
+        blocks, v2 = evolution_v2.build(today, budget_s=int(__import__("os").environ.get("EVO_V2_BUDGET", "600")), doc=doc)
         return {"v2": v2, **blocks}
     except Exception as e:  # noqa: BLE001
         print(f"evolution: v2 blocks FAILED {e!r} — the file goes out without them", file=sys.stderr)
@@ -409,7 +409,7 @@ def main():
             "arXiv announces a paper a day or more after it is submitted, so yesterday's count (and the week it ends) is marked partial.",
         ],
     }
-    doc.update(v2_blocks(today))  # 12-21: the seven-chapter story's blocks (docs/evolution-v2-contract.md), additive, never fails the cycle
+    doc.update(v2_blocks(today, doc))  # 12-21: the seven-chapter story's blocks (docs/evolution-v2-contract.md), additive, never fails the cycle
     OUT.parent.mkdir(exist_ok=True)
     tmp = OUT.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(doc, separators=(",", ":"), ensure_ascii=False) + "\n")

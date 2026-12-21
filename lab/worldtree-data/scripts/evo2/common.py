@@ -10,6 +10,7 @@ import csv
 import datetime as dt
 import io
 import json
+import re
 import sys
 import time
 import urllib.request
@@ -70,6 +71,7 @@ class Ctx:
         self.fetch = fetch
         self.report = {"fetched": [], "failed": [], "deferred": []}
         self.out = {}  # blocks built so far (chapter 7 reads the others)
+        self.doc = {}  # the file's older top-level keys (tools, fields …), read-only: only c0_claims reads them
 
     def time_left(self):
         return self.deadline - time.monotonic()
@@ -159,3 +161,30 @@ def ser(m, partial=None, keep=lambda p: True):
 
 def handkept():
     return json.loads((DATA / "evolution_v2_handkept.json").read_text())
+
+
+_STEP = re.compile(r"([^.\[\]]+)|\[([^\]]*)\]")
+
+
+def ref_get(root, path):
+    """read a path in a block: `a.b`, `[p=2025]` (the item whose p is 2025), `[last]` (the last item not flagged partial/held), `[-1]`, `[p=2027..2031]` (a list)."""
+    cur = root
+    for key, idx in _STEP.findall(path):
+        if key:
+            cur = [x[key] for x in cur] if isinstance(cur, list) else cur[key]
+        elif idx == "last":
+            cur = [x for x in cur if not (x.get("partial") or x.get("held"))][-1]
+        elif idx.startswith("p="):
+            want = idx[2:]
+            if ".." in want:
+                a, b = want.split("..")
+                cur = [x for x in cur if a <= x["p"] <= b]
+            else:
+                cur = next(x for x in cur if x["p"] == want)
+        elif idx.startswith("key="):
+            cur = next(x for x in cur if x["key"] == idx[4:])
+        elif idx.startswith("n="):
+            cur = next(x for x in cur if str(x["n"]) == idx[2:])
+        else:
+            cur = cur[int(idx)]
+    return cur

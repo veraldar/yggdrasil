@@ -129,11 +129,11 @@ def b_erdos(ctx):
         for mo in sorted(fm):
             acc += len(fm[mo])
             rows.append({"p": mo, "v": acc})
-        ai = {"full_solutions": rows, "n": acc, "note": w["note"], "wiki": "https://github.com/teorth/erdosproblems/wiki/AI-contributions-to-Erd%C5%91s-problems"}
+        ai = {"full_solutions": rows, "n": acc, "label": "solved by AI alone, as the repo's AI wiki lists them", "stopped": "2026-06-30", "note": w["note"], "wiki": "https://github.com/teorth/erdosproblems/wiki/AI-contributions-to-Erd%C5%91s-problems"}
     return C.env(ctx, ["erdos_yaml"], "measured", "Erdős problems solved, cumulative by the month the repo recorded it", "problems whose status is proved, disproved or solved", "month",
                  C.src("teorth/erdosproblems", "https://github.com/teorth/erdosproblems", "see the repo's licence"),
                  "Dated by when the repo last recorded the status, not when it was solved; earlier solves sit in the first point. AI credit comes from the repo's AI wiki, which stopped on 30 June 2026.", cumulative[-1]["p"] if cumulative else None,
-                 cumulative=cumulative, total_problems=d["total"], solved=sum(d["by_state"].get(k, 0) for k in SOLVED), by_state=d["by_state"], ai=ai)
+                 cumulative=cumulative, series_label="marked solved, by month recorded", total_problems=d["total"], solved=sum(d["by_state"].get(k, 0) for k in SOLVED), by_state=d["by_state"], ai=ai)
 
 
 def b_drugs(ctx):
@@ -147,6 +147,7 @@ def b_drugs(ctx):
                  "A search for “artificial intelligence” returns mostly AI as a device. The list of molecules is kept by hand; the trial records come from the registry.",
                  max([t["start"] for t in trials if t["start"]] or [None], key=lambda x: x or ""),
                  molecules=[{k: m[k] for k in ("molecule", "company", "claim", "claim_url", "claim_date")} for m in h["molecules"]], trials=trials,
+                 n_molecules=len(h["molecules"]), n_trials=len(trials), furthest_phase=max((t["phase"] for t in trials), default=None),
                  search_total=d["search_total"], search_note="the search “artificial intelligence” returns mostly AI as a device", list_note=h["note"])
 
 

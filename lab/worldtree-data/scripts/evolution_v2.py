@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from evo2 import common as C  # noqa: E402
 
 CACHE = C.ROOT / "state" / "evolution-v2-cache.json"
-MODULES = ["ch1", "ch2", "ch3", "ch4", "ch5", "ch6", "ch7"]
+MODULES = ["ch1", "ch2", "ch3", "ch4", "ch5", "ch6", "ch7", "ch0"]  # ch0 last: it reads every other block
 
 
 def load_cache():
@@ -29,11 +29,12 @@ def save_cache(cache):
     tmp.replace(CACHE)
 
 
-def build(today=None, cache=None, budget_s=900, fetch=True, only=None, save=True):
+def build(today=None, cache=None, budget_s=900, fetch=True, only=None, save=True, doc=None):
     """-> (blocks, v2 index). Every source and every block is isolated: a failure leaves the last good data and a stale stamp."""
     today = today or dt.datetime.now(dt.timezone.utc).date()
     cache = load_cache() if cache is None else cache
     ctx = C.Ctx(today, cache, budget_s, save=(lambda: save_cache(cache)) if save else None, fetch=fetch)
+    ctx.doc = doc or {}
     mods = []
     for name in MODULES:
         if only and name not in only:

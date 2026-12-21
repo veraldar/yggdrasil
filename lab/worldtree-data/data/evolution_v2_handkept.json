@@ -221,6 +221,18 @@
     "text": "UK Supreme Court, Thaler v Comptroller-General (DABUS): an inventor must be a person",
     "url": "https://www.supremecourt.uk/cases/uksc-2021-0201"
    }
+  ],
+  "allow": [
+   {
+    "url": "https://www.federalregister.gov/documents/2023/01/26/2023-01645/public-meeting-on-innovation-driven-by-artificial-intelligence",
+    "why": "USPTO's first public meeting on innovation driven by AI (inventorship and patenting): the title names no right, the subject does"
+   }
+  ],
+  "deny": [
+   {
+    "url": "https://www.federalregister.gov/documents/2024/04/11/2024-07629/guidance-on-use-of-artificial-intelligence-based-tools-in-practice-before-the-united-states-patent",
+    "why": "how practitioners may use AI tools before the office: conduct rules, not who owns what"
+   }
   ]
  },
  "c7_may_be_owned": {
@@ -374,6 +386,54 @@
     "the questions people asked in public",
     "net new drug-patent listings a year"
    ]
+  },
+  "sides": {
+   "shared": {
+    "conditions": [
+     {
+      "text": "what AI makes alone stays nobody’s",
+      "tripwires": [
+       3
+      ]
+     },
+     {
+      "text": "open models keep pace",
+      "tripwires": [
+       1,
+       6
+      ]
+     },
+     {
+      "text": "old patents fall on time",
+      "tripwires": [
+       2
+      ]
+     }
+    ]
+   },
+   "enclosed": {
+    "conditions": [
+     {
+      "text": "a person signs what AI found",
+      "tripwires": [
+       4
+      ]
+     },
+     {
+      "text": "more patents on each medicine",
+      "tripwires": [
+       2
+      ]
+     },
+     {
+      "text": "the best models stay closed",
+      "tripwires": [
+       1,
+       5
+      ]
+     }
+    ]
+   }
   }
  }
 }
