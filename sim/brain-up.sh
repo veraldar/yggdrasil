@@ -3,6 +3,11 @@
 # (the live env's key), its own data dir + workspace under ~/.cache/root-sim/NAME, sandboxed
 # (ProtectHome=tmpfs: only the workspace and the binary are visible under /home).
 # brain-up.sh NAME down — stop it.   State: ~/.cache/root-sim/NAME/{data,work,brain.log}
+# No SIM_UPSTREAM_BASE_URL = the real upstream = THIS root's own model, the Mac's oMLX qwen4-35b-uncensored
+#   (openai dialect, key ~/.config/yggdrasil/omlx.key). z.ai is not the default any more (12-21: the plan is gone,
+#   1210 errors). A sim that names its own SIM_UPSTREAM_BASE_URL (a mock, the tap) keeps the old defaults
+#   (anthropic dialect, yggdrasil.env's key, glm-5.3-flash names) unless it sets SIM_UPSTREAM_STYLE / SIM_MODEL itself.
+# SIM_DRY=1: print the resolved upstream (base, style, model, models, vision) and exit — nothing is started
 # SIM_UPSTREAM_BASE_URL: another door to the same upstream (sim/voice/upstream_tap.py measures it)
 # SIM_UPSTREAM_STYLE / SIM_UPSTREAM_KEY_FILE: another upstream's dialect and key file (e.g. the Mac's oMLX:
 #   openai + ~/.config/yggdrasil/omlx.key, with SIM_UPSTREAM_BASE_URL and SIM_MODEL)
@@ -27,7 +32,17 @@ the commands you ran and what they printed.
 MD
 set -a; . "$HOME/.config/yggdrasil/yggdrasil.env"; set +a
 # an agents file inside the root stays writable (the agent editor saves there); outside it, read-only
-UPKEY=$YGG_UPSTREAM_API_KEY; [ -n "${SIM_UPSTREAM_KEY_FILE:-}" ] && UPKEY=$(cat "$SIM_UPSTREAM_KEY_FILE")
+UPKEY=$YGG_UPSTREAM_API_KEY
+if [ -z "${SIM_UPSTREAM_BASE_URL:-}" ]; then   # the real upstream: this root's own oMLX, never z.ai
+  SIM_UPSTREAM_BASE_URL=${SIM_OMLX_URL:-http://192.168.50.1:8000/v1}; SIM_UPSTREAM_STYLE=${SIM_UPSTREAM_STYLE:-openai}
+  : "${SIM_UPSTREAM_KEY_FILE:=$HOME/.config/yggdrasil/omlx.key}"
+  : "${SIM_MODEL:=qwen4-35b-uncensored}" "${SIM_MODELS:=$SIM_MODEL}" "${SIM_VISION:=$SIM_MODEL}"
+fi
+[ -n "${SIM_UPSTREAM_KEY_FILE:-}" ] && UPKEY=$(cat "$SIM_UPSTREAM_KEY_FILE")
+if [ "${SIM_DRY:-0}" = 1 ]; then
+  echo "base=${SIM_UPSTREAM_BASE_URL:-$YGG_UPSTREAM_BASE_URL}"; echo "style=${SIM_UPSTREAM_STYLE:-${YGG_UPSTREAM_STYLE:-anthropic}}"
+  echo "model=${SIM_MODEL:-glm-5.3-flash}"; echo "models=${SIM_MODELS:-glm-5.3-flash,glm-5.3,glm-5.2}"; echo "vision=${SIM_VISION:-glm-5.3-flash}"; exit 0
+fi
 RO_PROFILES=""; case "${SIM_PROFILES:-}" in "") ;; "$ROOT"/*) ;; *) RO_PROFILES=" $SIM_PROFILES" ;; esac
 # SIM_HARNESS=1: harness sessions (claude/opencode/codex/antigravity) need their logins + binaries
 # inside the sandbox; opencode gets its own data dir (never the live opencode.db), auth copied in;

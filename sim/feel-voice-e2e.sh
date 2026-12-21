@@ -20,7 +20,7 @@
 #   FV_MODE=model  a REAL model answers a real voice prompt (FV_PROMPT) on the sim MAIN — no mock: what that
 #                  engine's plan looks like, and what the card makes of it (model-result.json; no cue is asserted,
 #                  only that the plan is never shown or spoken). The upstream: FV_UPSTREAM_URL (unset = the sim's
-#                  default, z.ai), FV_UPSTREAM_STYLE (anthropic|openai), FV_UPSTREAM_MODEL, FV_UPSTREAM_KEY_FILE —
+#                  default, the Mac oMLX), FV_UPSTREAM_STYLE (anthropic|openai), FV_UPSTREAM_MODEL, FV_UPSTREAM_KEY_FILE —
 #                  e.g. the Mac's oMLX qwen4: http://192.168.50.1:8000/v1 openai qwen4-35b-uncensored
 #                  ~/.config/yggdrasil/omlx.key (home MAIN's engine since 12-09)
 #   FV_TURN=typed  the turn is a written one (no modality: no voice note, no speech shaping — stored as
@@ -64,8 +64,8 @@ run_unit() { # <unit> <log> <cmd…>
 UP=(SIM_UPSTREAM_BASE_URL="http://127.0.0.1:$MOCKP")
 if [ "${FV_MODE:-gate}" = model ]; then
   UP=(SIM_UPSTREAM_BASE_URL="${FV_UPSTREAM_URL:-}" SIM_UPSTREAM_STYLE="${FV_UPSTREAM_STYLE:-}" SIM_UPSTREAM_KEY_FILE="${FV_UPSTREAM_KEY_FILE:-}"
-    SIM_MODEL="${FV_UPSTREAM_MODEL:-glm-5.3-flash}" SIM_MODELS="${FV_UPSTREAM_MODEL:-glm-5.3-flash}")
-  echo "== model ${FV_UPSTREAM_MODEL:-glm-5.3-flash} at ${FV_UPSTREAM_URL:-the default sim upstream (z.ai)}"
+    SIM_MODEL="${FV_UPSTREAM_MODEL:-qwen4-35b-uncensored}" SIM_MODELS="${FV_UPSTREAM_MODEL:-qwen4-35b-uncensored}")
+  echo "== model ${FV_UPSTREAM_MODEL:-qwen4-35b-uncensored} at ${FV_UPSTREAM_URL:-the default sim upstream (the Mac oMLX)}"
 else
   run_unit "$NAME-mock" "$OUT/mock.log" "$(command -v python3)" "$ROOT/root/mock/mock_upstream.py" "$MOCKP" || red "mock did not start"
 fi
@@ -96,7 +96,7 @@ cd "$ROOT/branch" || red "no branch dir"
 PW_BASE_URL="http://127.0.0.1:$APPP" FV_BRAIN="http://127.0.0.1:$BRAINP" FV_DOOR="http://127.0.0.1:$DOORP" \
   FV_SESSION="$SID" FV_SLUG="$SLUG" FV_THEME="${FV_THEME-utopia}" FV_SHOTS="$OUT/shots" FV_MODE="${FV_MODE:-gate}" \
   FV_REPLY_FILE="${FV_REPLY_FILE:-}" FV_TURN="${FV_TURN:-voice}" FV_BRAIN_OLD="${FV_BRAIN_OLD:-}" FV_EXPECT="${FV_EXPECT:-}" \
-  FV_PROMPT="${FV_PROMPT:-}" FV_MODEL="${FV_UPSTREAM_MODEL:-glm-5.3-flash}" \
+  FV_PROMPT="${FV_PROMPT:-}" FV_MODEL="${FV_UPSTREAM_MODEL:-qwen4-35b-uncensored}" \
   timeout 600 npx playwright test -c playwright.feel-voice.config.ts --output="$OUT/pw"
 rc=$?
 echo "== shots + stored reply: $OUT/shots"
