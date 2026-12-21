@@ -1510,13 +1510,22 @@ async function loopArm(b, label, wear, { drawn, covers = false }) {
     await page.waitForTimeout(800);
     const dbg = async (w) => console.log('  ', w, 'pose', await page.evaluate(() => window.__echoes.filter((e) => e.kind === 'snap').slice(-1)[0]?.pose), 'btn', await page.getByRole('button', { name: 'stop speaking' }).count());
     await dbg('before sheet');
-    // a DOM click: the receded header takes no pointer (a real tap on the screen would bring the UI back, and the sheet is not the point here)
-    await page.evaluate(() => document.querySelector('[data-testid="ctx-key"]').click());
+    // REAL taps (a finger on the key's place), the spec's way: the header is receded and takes no pointer, so the FIRST tap is the
+    // bringing-back tap (UI back, voice goes on, the key does not fire); the SECOND tap, on the now-visible key, opens the sheet.
+    const keyAt = async () => { const bb = await page.getByTestId('ctx-key').boundingBox(); return { x: bb.x + bb.width / 2, y: bb.y + bb.height / 2 }; };
+    const speaking = () => page.getByRole('button', { name: 'stop speaking' }).count();
+    const k1 = await keyAt();
+    await page.mouse.click(k1.x, k1.y);
+    await page.waitForTimeout(400);
+    chk('a real tap on the (receded) context key only brings the UI back: no sheet, the voice goes on', (await page.getByTestId('ctx-sheet').count()) === 0 && (await speaking()) === 1 && (await page.locator('[data-recede]').count()) === 0, `sheet ${await page.getByTestId('ctx-sheet').count()} speaking ${await speaking()}`);
+    const k2 = await keyAt();
+    await page.mouse.click(k2.x, k2.y);
     await page.getByTestId('ctx-sheet').waitFor({ timeout: 10000 });
     await page.waitForTimeout(300);
+    chk('the second real tap opens the sheet and does NOT end the voice', (await speaking()) === 1, `speaking ${await speaking()}`);
     await dbg('sheet open');
     chk('a sheet covers the stage while speaking: 0 host ticks in 2 s', (await over(2000)) === 0);
-    await page.evaluate(() => document.querySelector('[data-testid="ctx-close"]').click());
+    await page.getByTestId('ctx-close').click();
     const still = await page.getByRole('button', { name: 'stop speaking' }).count();
     const back = await over(2000);
     chk('the sheet closed: the loop is back (about 25 a second)', back >= 30, `${back} in 2 s, still speaking ${still}`);
