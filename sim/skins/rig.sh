@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # rig.sh up|down — the skins app-host twin. Same parts as sim/skin-phase0/rig.sh (a scratch brain on the mock model,
 # the framed speech door, the worktree's `next start`; BIFROST_AUTH=tailnet, loopback only), on this session's ports:
-#   app :8300 (the candidate build) · brain :4300 · mock :4301 · door :4302 · dummy LiveKit :4303 · baseline app :4304
+#   app :8300 (the candidate build) · brain :4300 · mock :4301 · door :4302 · LiveKit (docker) :4303 · baseline app :4304
 #   The brain (a build with skins: branch skins-brain) answers on :4305; sim/skins/proxy.mjs on :4300 passes everything
 #   through and adds GET /skin/<id>/PACK.sha256 (a route the contract asks the brain for); OLD_BRAIN=1 also takes `caps` and
 #   `counts` out of GET /root, as a brain from before the run lines answers (the app then polls).
@@ -14,12 +14,13 @@ WT=${WT:-$(cd "$HERE/../.." && pwd)}
 T=${RIG:-$HOME/.cache/skins-apphost/rig}
 PACKS=${PACKS:-$HOME/.cache/skins-apphost/packs}
 BIN=${BIN:-$HOME/.local/share/yggdrasil/hub/current/bin/yggdrasil}
-UNITS="skinsah-base skinsah-app skinsah-proxy skinsah-door skinsah-brain skinsah-mock"
+UNITS="skinsah-livekit skinsah-base skinsah-app skinsah-proxy skinsah-door skinsah-brain skinsah-mock"
 if [ "${1:-up}" = down ]; then
   for u in $UNITS; do systemctl --user stop $u 2>/dev/null || true; systemctl --user reset-failed $u 2>/dev/null || true; done
+  docker stop skinsah-livekit >/dev/null 2>&1 || true
   echo down; exit 0
 fi
-for p in 4300 4301 4302 4304 4305 8300; do ss -ltn | grep -q "127.0.0.1:$p " && { echo "port $p taken"; exit 1; }; done
+for p in 4300 4301 4302 4303 4304 4305 8300; do ss -ltn | grep -q "127.0.0.1:$p " && { echo "port $p taken"; exit 1; }; done
 rm -rf "$T"; mkdir -p "$T/data" "$T/work" "$T/artifacts" "$T/bin"
 cp -f "$BIN" "$T/bin/yggdrasil"
 echo "rig-door-token-$(date +%s)" > "$T/door-token"; chmod 600 "$T/door-token"
@@ -27,6 +28,20 @@ NODE=$(command -v node)
 run() { local u=$1 log=$2; shift 2; systemd-run --user --unit "$u" --collect -q -p StandardOutput=append:$log -p StandardError=append:$log "$@"; }
 BRAIN_PORT=4305
 run skinsah-mock "$T/mock.log" python3 "$WT/root/mock/mock_upstream.py" 4301
+# a real LiveKit server (the docker image, host network, loopback) so hands-free can connect and the dock exists; no voice
+# agent joins: a tap on the dock that would send finds none and the app logs `tap-to-send: no voice agent` (how e2e sees it)
+cat > "$T/livekit.yaml" <<LK
+port: 4303
+bind_addresses: ["127.0.0.1"]
+rtc:
+  tcp_port: 4306
+  udp_port: 4307
+  use_external_ip: false
+  node_ip: 127.0.0.1
+keys:
+  rigkey: rig-secret-that-is-long-enough-0123456789
+LK
+run skinsah-livekit "$T/livekit.log" docker run --rm --name skinsah-livekit --network host -v "$T/livekit.yaml:/lk.yaml:ro" livekit/livekit-server:latest --config /lk.yaml
 run skinsah-door "$T/door.log" "$NODE" "$WT/sim/voice-marks/door.mjs" 4302 framed
 echo '{"agent":{}}' > "$T/agents.json"
 run skinsah-brain "$T/brain.log" --working-directory="$T/work" \

@@ -704,13 +704,13 @@ async function groupF(b) {
     await setSkin(name, 'one');
     const c = await phone(b);
     const pp = await c.newPage();
+    const t1 = Date.now(); // from the load: openMain may wait a while for a banner, the stage is already running
     await openMain(pp);
     const shown = await pp.waitForSelector(`${mainSel}[data-state="ready"]`, { timeout: 30000 }).then(() => true).catch(() => false);
-    const t1 = Date.now();
     const gone = await pp.waitForFunction((s) => !document.querySelector(s), mainSel, { timeout: 25000, polling: 250 }).then(() => true).catch(() => false);
     const after = ((Date.now() - t1) / 1000).toFixed(1);
     await dismissAll(pp);
-    check('f', `${name} (${why}): shown first, then dropped by the host`, shown && gone && Date.now() - t1 >= 9000, `ready, gone after ${after} s`);
+    check('f', `${name} (${why}): shown first, then dropped by the host`, shown && gone && Date.now() - t1 >= 9000, `ready, gone ${after} s after the load`);
     check('f', `${name}: MAIN's page is today's page again (no data-skin-main, no scrim, composer usable)`, (await pp.locator('main[data-skin-main]').count()) === 0 && (await pp.locator('[data-testid="skin-main-scrim"]').count()) === 0 && (await pp.getAttribute('textarea', 'placeholder')) === 'message…');
     const ev = await pp.evaluate(() => localStorage.getItem('oz-diag') || '');
     check('f', `${name}: the reason is in the diag`, /stage off/.test(ev) && /fps|perf/.test(ev), (ev.match(/[^"]*stage off[^"]*/) || [''])[0]);
@@ -844,10 +844,83 @@ async function groupH(b) {
   await setSkin(null);
 }
 
+// ───────────────────────── i · hands-free under a receded main skin (addendum 8) ─────────────────────────
+// The rig has a real LiveKit server (no voice agent): hands-free connects and the dock exists. A reply is spoken through the
+// app's own sim hook (window.__ozSpeak, "sim rooms have no agent"). The dock's "tap = send" calls commitFreeTurn, whose first act
+// asks the room for the voice agent and, finding none, logs `tap-to-send: no voice agent …` — that line is how a send is seen
+// here. The control arm is a context of its own and goes first (a room identity is one at a time, and a long-idle room on
+// this rig is dropped by the app's own re-join).
+async function groupI(b) {
+  await setSkin('echomain', 'one');
+  const hfPage = async (c) => {
+    await c.addInitScript(() => localStorage.setItem('oz-mode', 'free'));
+    // the app installs window.__ozSpeak only when voice tests are on — and then opens MAIN's test twin instead. Its FIRST read
+    // of that flag (at mount) says yes, every later one (the redirect, the header chip) says no: the hook is there and MAIN stays MAIN.
+    await c.addInitScript(() => {
+      const get = Storage.prototype.getItem;
+      let n = 0;
+      Storage.prototype.getItem = function (k) { return k === 'bifrost-voice-test' ? (++n === 1 ? '1' : null) : get.call(this, k); };
+    });
+    await c.addInitScript(echoInit);
+    const p = await c.newPage();
+    await p.goto(`${APP}/session/main`, { waitUntil: 'domcontentloaded' });
+    await p.waitForSelector('[data-testid="free-strip"]', { timeout: 40000 }).catch(() => {});
+    await p.waitForSelector('[data-testid="skin-main"][data-state="ready"]', { timeout: 30000 }).catch(() => {});
+    return p;
+  };
+  const REPLY3 = 'This is the first sentence of a reply. Here is a second one that goes on a little longer. And a third so that it keeps playing for a while.';
+  // control arm first, in a context of its own (one room identity at a time): once the UI is back, a tap on the dock IS a send
+  {
+    const cc = await phone(b, { permissions: ['microphone'] });
+    const cp = await hfPage(cc);
+    await cp.evaluate((t) => window.__ozSpeak(t), REPLY3);
+    await cp.waitForSelector('main[data-recede="1"]', { timeout: 20000 }).catch(() => {});
+    await cp.touchscreen.tap(180, 150);
+    await cp.waitForSelector('main:not([data-recede])', { timeout: 2000 }).catch(() => {});
+    // the reply is said to its end (the dock's badge clears), then the same tap sends: the dock works on this rig
+    await cp.waitForFunction(() => !document.querySelector('[data-testid="free-strip"]')?.getAttribute('data-badge'), null, { timeout: 30000, polling: 250 }).catch(() => {});
+    await cp.waitForTimeout(500);
+    const cb = await cp.locator('[data-testid="free-strip"]').boundingBox();
+    await cp.touchscreen.tap(cb.x + cb.width / 2, cb.y + cb.height / 2);
+    await cp.waitForFunction(() => JSON.parse(localStorage.getItem('oz-diag') || '[]').some((e) => /tap-to-send/.test(e.msg)), null, { timeout: 12000, polling: 250 }).catch(() => {});
+    check('i', 'control: once the reply is over and the UI is back, a tap on the dock is a send (the app goes looking for the voice agent: tap-to-send)', (await cp.evaluate(() => JSON.parse(localStorage.getItem('oz-diag') || '[]').filter((e) => /tap-to-send/.test(e.msg)).length)) >= 1);
+    await cc.close();
+    await sleep(1500);
+  }
+  const ctx = await phone(b, { permissions: ['microphone'] });
+  const page = await hfPage(ctx);
+  const strip = (await page.locator('[data-testid="free-strip"]').count()) === 1;
+  check('i', 'hands-free is on (the dock strip exists, LiveKit connected)', strip);
+  check('i', 'she stays full screen in hands-free (the main stage is ready), the dock sits on an opaque card', (await page.locator('[data-testid="skin-main"]').count()) === 1 && (await page.evaluate(() => { const c = getComputedStyle(document.querySelector('.oz-dock')); return c.backgroundColor !== 'rgba(0, 0, 0, 0)' && c.backgroundColor !== 'transparent'; })));
+  const sends = () => page.evaluate(() => JSON.parse(localStorage.getItem('oz-diag') || '[]').filter((e) => /tap-to-send/.test(e.msg)).length);
+  await page.evaluate((t) => window.__ozSpeak(t), REPLY3);
+  await page.waitForSelector('main[data-recede="1"]', { timeout: 20000 }).catch(() => {});
+  await page.waitForTimeout(500); // the fade
+  check('i', 'the reply is spoken: the UI steps back (header, list fade out) while the dock stays', (await page.locator('main[data-recede="1"]').count()) === 1 && (await opacityOf(page, '.oz-head')) === 0 && (await page.locator('[data-testid="free-strip"]').isVisible()));
+  // tap on HER (the screen above the dock): the UI is back, the voice goes on
+  await page.touchscreen.tap(180, 150);
+  await page.waitForSelector('main:not([data-recede])', { timeout: 2000 }).catch(() => {});
+  await page.waitForFunction(() => Number(getComputedStyle(document.querySelector('.oz-head')).opacity) === 1, null, { timeout: 2000, polling: 25 }).catch(() => {});
+  check('i', 'hands-free: a tap on her brings the UI back, the reply is still spoken', (await opacityOf(page, '.oz-head')) === 1 && (await page.getByRole('button', { name: 'stop speaking' }).count()) === 1);
+  await page.waitForTimeout(800);
+  check('i', 'and that tap sent nothing (so far)', (await sends()) === 0, `sends ${await sends()}`);
+  // a second reply, receded again; a tap ON THE DOCK only brings the UI back — nothing is sent
+  await page.evaluate((t) => window.__ozSpeak(t), REPLY3 + ' ' + REPLY3);
+  await page.waitForSelector('main[data-recede="1"]', { timeout: 20000 }).catch(() => {});
+  const rcd = (await page.locator('main[data-recede="1"]').count()) === 1;
+  const box = await page.locator('[data-testid="free-strip"]').boundingBox();
+  await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+  await page.waitForSelector('main:not([data-recede])', { timeout: 2000 }).catch(() => {});
+  await page.waitForTimeout(7000); // the agent lookup of a send gives up and logs inside that time
+  check('i', 'hands-free: a tap on the dock while receded brings the UI back and sends nothing', rcd && (await opacityOf(page, '.oz-head')) === 1 && (await sends()) === 0, `receded ${rcd}, sends ${await sends()}`);
+  await ctx.close();
+  await setSkin(null);
+}
+
 (async () => {
-  const b = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] });
-  const run = { a: groupA, b: groupB, c: groupC, d: groupD, e: groupE, f: groupF, g: groupG, h: groupH };
-  const todo = WHAT === 'all' ? ['e', 'a', 'c', 'd', 'b', 'f', 'g', 'h'] : WHAT.split('');
+  const b = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'] });
+  const run = { a: groupA, b: groupB, c: groupC, d: groupD, e: groupE, f: groupF, g: groupG, h: groupH, i: groupI };
+  const todo = WHAT === 'all' ? ['e', 'a', 'c', 'd', 'b', 'f', 'g', 'h', 'i'] : WHAT.split('');
   for (const g of todo) {
     console.log(`\n── group ${g} ──`);
     try {
