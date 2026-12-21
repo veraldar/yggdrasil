@@ -342,10 +342,11 @@ def built(tmp_path_factory):
     mp.undo()
 
 
+FIELD_X = {"math": 2.3, "physics": 1.5, "biology": 1.0}  # the chart: papers a month against the same month a year before
 OLD_DOC = {  # the file's older top-level keys that c0_claims reads
     "tools": {"months": [{"p": f"{y}-{m:02d}", "v": 40 if y == 2022 else 280 if (y, m) == (2023, 3) else 2800 if (y, m) == (2025, 3) else 100}
                          for y in range(2022, 2027) for m in range(1, 13) if (y, m) <= (2026, 11)]},
-    "fields": {"list": [{"key": k, "years": [{"p": "2024", "v": 100}, {"p": "2025", "v": f}, {"p": "2026", "v": 999, "held": True}]} for k, f in (("math", 110), ("physics", 120), ("biology", 105))]}}
+    "fields": {"close": {k: {"months": [{"p": "2025-10", "v": 90}, {"p": "2025-11", "v": 100}, {"p": "2026-10", "v": 95}, {"p": "2026-11", "v": round(100 * x)}]} for k, x in FIELD_X.items()}}}
 
 ALL = ["c0_claims", "c1_pct_country", "c1_ai_papers_country", "c1_best_model_country", "c1_open_closed", "c1_notable_country", "c1_dev_country",
        "c2_agent_papers", "c2_metr_horizon", "c2_marks", "c3_agent_commits", "c3_stackoverflow", "c3_reported",
@@ -542,7 +543,10 @@ def test_c0_claims_numbers_come_from_the_blocks(built):
     assert byid["ch1.1"]["value"] == {"pct_cross": b["c1_pct_country"]["lead"]["cn_passes_us"], "ai_cross": b["c1_ai_papers_country"]["lead"]["cn_passes_us"]}
     assert byid["ch6.3"]["value"]["added_last"] == b["c7_drug_projection"]["observed"][-1]["v"]
     assert byid["claim.7"]["value"]["lean_enclosed"] == b["c7_model_branches"]["lean_count"]["enclosed"]
-    assert {k: round(v, 2) for k, v in byid["ch5.2"]["value"].items()} == {"math_yoy": 1.1, "physics_yoy": 1.2, "bio_yoy": 1.05}
+    assert {k: round(v, 2) for k, v in byid["ch5.2"]["value"].items()} == {"math_x": 2.3, "physics_x": 1.5, "bio_x": 1.0}
+    assert byid["ch5.2"]["read"] == "The order, so far. Papers a month against a year before: math ×2.3, physics ×1.5, biomedicine ×1.0. Math first."
+    assert "twice as many" in byid["claim.5"]["read"] and "twice as many" in byid["ch5.3"]["read"] and byid["claim.5"]["guard"]["holds"]
+    assert byid["claim.5"]["refs"][-1] == {"name": "math_x", "block": "fields", "path": "close.math.months", "derive": "latest complete month over the same month a year before"}
     v = byid["ch2.2"]["value"]
     assert v["tools_x_mar23"] == 7 and v["tools_x_late"] == 0 and v["tools_late_months"] == 20  # the fixture's late months are 100 over 2 800: the arithmetic, not a claim
     assert byid["claim.3"]["value"]["commit_lo"] <= byid["claim.3"]["value"]["commit_hi"]
@@ -566,3 +570,28 @@ def test_erdos_and_drug_blocks_keep_their_labels(built):
     assert e["series_label"] == "marked solved, by month recorded" and e["ai"]["full_solutions"] and e["ai"]["stopped"] == "2026-06-30"
     d = built[0]["c5_ai_drugs"]
     assert d["n_molecules"] == 1 and d["n_trials"] == len(d["trials"]) and d["furthest_phase"] == "PHASE3"
+
+
+def _claims_with(built, **x):
+    import evo2.ch0 as ch0
+    c = C.Ctx(TODAY, {}, 600)
+    c.out = dict(built[0])
+    c.doc = {"fields": {"close": {k: {"months": [{"p": "2025-11", "v": 100}, {"p": "2026-11", "v": round(100 * v)}]} for k, v in dict(FIELD_X, **x).items()}}, "tools": OLD_DOC["tools"]}
+    return {i["id"]: i for i in ch0.b_claims(c)["items"]}
+
+
+def test_math_first_and_twice_as_many_are_guarded_by_the_ratios(built):
+    ok = _claims_with(built)
+    assert ok["ch5.2"]["read"] and ok["claim.5"]["read"] and ok["ch5.3"]["read"]
+    phys = _claims_with(built, physics=2.5, math=2.0)  # physics leads: "Math first" must wait; math ×2.0 still carries "twice as many"
+    assert phys["ch5.2"]["read"] is None and phys["ch5.2"]["guard"]["holds"] is False and phys["ch5.2"]["value"]["physics_x"] == 2.5
+    assert phys["claim.5"]["read"] and phys["ch5.3"]["read"]
+    low = _claims_with(built, math=1.5, physics=1.2)  # math leads but is under ×1.8: "twice as many" waits, "Math first" holds
+    assert low["ch5.2"]["read"] and low["claim.5"]["read"] is None and low["ch5.3"]["read"] is None and low["claim.5"]["guard"]["holds"] is False
+    edge = _claims_with(built, math=1.8)
+    assert edge["claim.5"]["read"]  # ×1.8 is the floor, inclusive
+    gone = _claims_with(built)
+    gone_doc = {"fields": {"close": {}}}
+    import evo2.ch0 as ch0
+    c = C.Ctx(TODAY, {}, 600); c.out = dict(built[0]); c.doc = gone_doc
+    assert {i["id"]: i for i in ch0.b_claims(c)["items"]}["ch5.2"]["read"] is None  # no series: nothing is invented

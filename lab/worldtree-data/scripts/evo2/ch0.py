@@ -54,10 +54,12 @@ def _papers_x(ctx):
 
 
 def _yoy(key):
+    """papers in the latest complete month of the chart's own series (fields.close.<key>.months) over the same month a year before."""
     def f(ctx):
-        rows = next(x for x in ctx.doc["fields"]["list"] if x["key"] == key)["years"]
-        fin = [y for y in rows if not y.get("held") and not y.get("partial")]
-        return fin[-1]["v"] / fin[-2]["v"]
+        m = {x["p"]: x["v"] for x in ctx.doc["fields"]["close"][key]["months"] if not x.get("partial")}
+        cur = ctx.today.strftime("%Y-%m")
+        last = sorted(p for p in m if p < cur)[-1]
+        return m[last] / m[f"{int(last[:4]) - 1}-{last[5:]}"]
     return f
 
 
@@ -106,9 +108,9 @@ SLOTS = {
     "tools_x_late": (_tools_late, ("tools", "months"), "the last complete month over March 2025", "{}"),
     "tools_late_months": (_tools_late_months, ("tools", "months"), "months from March 2025 to the last complete month", "{}"),
     "retract_machine": (lambda c: C.ref_get(c.out["c4_retractions"], "machine[p=2024].v"), ("c4_retractions", "machine[p=2024].v"), None, "{:,}"),
-    "math_yoy": (_yoy("math"), ("fields", "list[key=math].years"), "last complete year over the year before", "{:.1f}"),
-    "physics_yoy": (_yoy("physics"), ("fields", "list[key=physics].years"), "last complete year over the year before", "{:.1f}"),
-    "bio_yoy": (_yoy("biology"), ("fields", "list[key=biology].years"), "last complete year over the year before", "{:.1f}"),
+    "math_x": (_yoy("math"), ("fields", "close.math.months"), "latest complete month over the same month a year before", "{:.1f}"),
+    "physics_x": (_yoy("physics"), ("fields", "close.physics.months"), "latest complete month over the same month a year before", "{:.1f}"),
+    "bio_x": (_yoy("biology"), ("fields", "close.biology.months"), "latest complete month over the same month a year before", "{:.1f}"),
     "added_last": (_last_added, ("c7_drug_projection", "observed[-1].v"), None, "{}"),
     "added_year": (_last_added_year, ("c7_drug_projection", "observed[-1].p"), None, "{}"),
     "due_avg": (_due_avg, ("c7_orange_expiry", "expiring_pairs"), "mean of the ten schedule years from this one", "{}"),
@@ -137,7 +139,7 @@ ENTRIES = [
     ("ch4.1", 4, "a", "Started, and dated: 2023. One study puts at least 13.5% of 2024 biomedical abstracts through a language model. Retractions for machine-made text: {retract_machine} in 2024."),
     ("ch4.2", 4, "q", "How much today. The marker words fall after 2024 while the writing goes on, so this ruler now reads low. The better the model, the less it shows."),
     ("ch5.1", 5, "a", "The tests. Research-level math went from 0 to 100% in {zero_to_100} months, physics is at {physics_now}%, and open problems are falling."),
-    ("ch5.2", 5, "p", "The order, so far. Papers in the last full year against the year before: math ×{math_yoy}, physics ×{physics_yoy}, biomedicine ×{bio_yoy}. Math first."),
+    ("ch5.2", 5, "p", "The order, so far. Papers a month against a year before: math ×{math_x}, physics ×{physics_x}, biomedicine ×{bio_x}. Math first."),
     ("ch5.3", 5, "n", "“Gone”. Every one of those papers carries human names, and there are twice as many, not fewer. The exam is gone. The mathematician is not."),
     ("ch5.4", 5, "q", "Chemistry and biology. Each has a published test, and chemistry a public board. Nothing is wired yet, so no score is drawn."),
     ("ch6.1", 6, "q", "What AI invented. No patent office asks and no patent says. The one number this thesis needs is collected by nobody."),
@@ -145,7 +147,13 @@ ENTRIES = [
     ("ch6.3", 6, "p", "Medicine. The fence grows: {added_last} patent listings added in {added_year}, about {due_avg} fall due a year. But it is not more concentrated, and it shows no AI effect yet."),
     ("ch7.1", 7, "m", "Nothing in this chapter is a forecast. The order is a model. The branches are “if”, never “when”. Only the tripwires and the expiry calendar are counted."),
 ]
-LITERAL = {"ch4.1": ["13.5%"], "claim.5": ["twice as many"], "ch5.3": ["twice as many"]}  # numbers that are citations or hand-kept words, not read from a block
+LITERAL = {"ch4.1": ["13.5%"]}  # a number that is a citation, not read from a block
+# words that claim a number: the line waits (read null) unless the numbers bear them out. id -> (extra slots to read, test over the values, what it says)
+GUARDS = {
+    "ch5.2": (("math_x", "physics_x", "bio_x"), lambda v: v["math_x"] >= max(v["physics_x"], v["bio_x"]), "“Math first” only when math's ratio is the largest"),
+    "claim.5": (("math_x",), lambda v: v["math_x"] >= 1.8, "“twice as many” only when math papers a month are at least ×1.8 a year before"),
+    "ch5.3": (("math_x",), lambda v: v["math_x"] >= 1.8, "“twice as many” only when math papers a month are at least ×1.8 a year before"),
+}
 NEEDS = {"fields", "tools"}  # refs into the file's older top-level keys
 
 
@@ -157,6 +165,8 @@ class _Fmt(dict):
 def build_entry(ctx, eid, ch, stamp, tpl):
     import re
     names = re.findall(r"\{(\w+)\}", tpl)
+    extra, test, says = GUARDS.get(eid, ((), None, None))
+    names += [n for n in extra if n not in names]
     values, refs, shown, ok = {}, [], {}, True
     for n in names:
         fn, (blk, path), derive, fmt = SLOTS[n]
@@ -172,8 +182,15 @@ def build_entry(ctx, eid, ch, stamp, tpl):
         values[n] = v
         if v is not None:
             shown[n] = fmt.format(v)
+    guard = None
+    if test:
+        passed = ok and bool(test(values))
+        guard = {"says": says, "holds": passed}
+        ok = ok and passed
     e = {"id": eid, "chapter": ch, "stamp": stamp, "text_template": tpl, "refs": refs, "value": values or None,
          "read": tpl.format_map(shown) if ok else None, "date": ctx.today.isoformat()}
+    if guard:
+        e["guard"] = guard
     if eid in LITERAL:
         e["literal"] = LITERAL[eid]
     return e
