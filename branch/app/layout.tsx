@@ -5,6 +5,7 @@ import { DeviceAuth } from '@/components/device-auth';
 import { DiagBoot } from '@/components/diag-boot';
 import { FreshReload } from '@/components/fresh-reload';
 import { PinStateLine } from '@/components/pin-state';
+import { SkinProvider } from '@/components/skin/skin-provider';
 import { ThemeColor } from '@/components/theme-color';
 import { BOOT_CHUNK_GUARD } from '@/lib/chunk-recover';
 import { DOOR_KEY } from '@/lib/tree-first';
@@ -77,7 +78,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           {/* after pairing through a trunk: the app's traffic on the QR-pinned channel (lib/pinned.ts) */}
           <PinStateLine />
           <FreshReload />
-          {children}
+          {/* skins: the skin this root wears (theme, words, voice, stages) — nothing when none is chosen */}
+          <SkinProvider>{children}</SkinProvider>
         </ThemeProvider>
       </body>
     </html>

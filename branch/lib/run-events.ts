@@ -56,3 +56,28 @@ export function emitRunError(sid: string, message: string): void {
     }
   }
 }
+
+/** A line the brain says on the run-events stream of one session (`run.line` on its /event bus, root/src/run_lines.rs):
+ *  `tree|{…}`, `file|in|<name>`, `file|out|<name>`, `error|<why>`. The route writes it as `data: <line>`.
+ *  The page ignores a line it does not know (lib/skin/run-lines.ts). */
+type LineCb = (sid: string, line: string) => void;
+const lineSubs: Set<LineCb> = ((
+  globalThis as unknown as { __ozRunLineSubs?: Set<LineCb> }
+).__ozRunLineSubs ??= new Set<LineCb>());
+
+export function onRunLine(cb: LineCb): () => void {
+  lineSubs.add(cb);
+  return () => {
+    lineSubs.delete(cb);
+  };
+}
+
+export function emitRunLine(sid: string, line: string): void {
+  for (const cb of lineSubs) {
+    try {
+      cb(sid, line);
+    } catch {
+      /* a dead subscriber must not kill the event stream */
+    }
+  }
+}

@@ -19,6 +19,8 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { LineIcon } from '@/components/line-icon';
 import { HOME_ROOT_KEY } from '@/components/roots-sheet';
+import { SkinPicker } from '@/components/skin/skin-picker';
+import { useSkinScope } from '@/components/skin/skin-provider';
 import { WorldPicker } from '@/components/world-picker';
 import { useTrunkMode } from '@/lib/auth-mode';
 import { usePinState } from '@/lib/pinned';
@@ -183,6 +185,8 @@ function RootSettings({ rootId }: { rootId: string }) {
     setWorld(isHome ? null : cachedRootTheme(rootId));
   }, [rootId, isHome]);
   useScopedTheme(world);
+  // the skin this page wears is this root's (theme, words): home's own, or the computer's
+  useSkinScope(isHome ? null : rootId);
 
   // bumped by every save: an answer that left before it must not paint over it
   const editSeq = useRef(0);
@@ -479,6 +483,9 @@ function RootSettings({ rootId }: { rootId: string }) {
         <h2>theme</h2>
         <WorldPicker current={current} disabled={!reachable} onPick={(w) => void pickWorld(w)} />
       </section>
+
+      {/* skin (the look page: installed skins, their looks, none; install on home) */}
+      <SkinPicker rootId={rootId} rootName={rootName} isHome={isHome} reachable={reachable} />
 
       {/* Settings v2: the two rows behind which the roles, the harnesses and the providers live
           (storyboard H1/T1/…: the same two rows on every root) */}

@@ -162,6 +162,7 @@ let state: SpeechState = {
   stance: null,
 };
 const subs = new Set<() => void>();
+import { wornVoiceBody } from '@/lib/skin/worn';
 import { ttsStream } from '@/lib/voice-tts';
 import { diagEvent } from '@/lib/diag';
 import { stripMarkers } from '@/lib/tree-first';
@@ -631,7 +632,7 @@ async function run(text: string, myGen: number): Promise<void> {
     // over the trunk the reply's sound rides the voice room (lib/voice-tts.ts), else https. The deck
     // always asks for piece marks (the words only: the feeling track stays here); an old door or
     // agent ignores the ask and answers raw PCM, as before.
-    const res = await ttsStream({ text, lang: msgLang, frames: true }, abort!.signal);
+    const res = await ttsStream({ text, lang: msgLang, frames: true, ...wornVoiceBody() }, abort!.signal);
     if (gen !== myGen) return;
     if (!res.ok) throw new Error(`tts ${res.status}: ${(await res.text()).slice(0, 120)}`);
     SAMPLE_RATE = Number(res.headers.get('X-Sample-Rate')) || 24000;

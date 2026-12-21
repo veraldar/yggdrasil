@@ -23,6 +23,8 @@ import { HomeBand, HomeHead } from '@/components/app/home-parts';
 import { LineIcon } from '@/components/line-icon';
 import { MainBar, type MainBarRow } from '@/components/main-bar';
 import { HOME_ROOT_KEY, type Tree } from '@/components/roots-sheet';
+import { useSkinScope } from '@/components/skin/skin-provider';
+import { RootsBarFigure } from '@/components/skin/skin-stage';
 import { YggRoots } from '@/components/ygg';
 import { engineWord, roleOf, sessionTag } from '@/lib/agents';
 import { countUnseen, forRoot, seenInit } from '@/lib/artifact-read';
@@ -149,6 +151,8 @@ function RootHome({ rootId }: { rootId: string }) {
   }, []);
   const homeName = tree?.home?.name || cachedHome;
   const isHome = !!homeName && homeName === rootId;
+  // skins: this page is about this root's skin (home's is the app's own: null)
+  useSkinScope(homeName == null ? undefined : isHome ? null : rootId);
   /** what the owner reads: the root's name (a v1 id is rt_…); the id stays in routes and data */
   const ident = useRootIdentity();
   const label = (!isHome && tree?.roots.find((x) => x.id === rootId)?.name) || ident.label;
@@ -794,6 +798,11 @@ function RootHome({ rootId }: { rootId: string }) {
               </span>
             </span>
           </button>
+          <RootsBarFigure
+            busy={sessView?.main?.busy === true && reachable}
+            speaking={false}
+            free={false}
+          />
         </div>
       )}
 
