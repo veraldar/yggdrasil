@@ -42,9 +42,7 @@ const theme = (id, bg, extra = {}) => ({
     success: '#2f9e6a', active: '#c98a1a', danger: '#d4455a', info: '#4f7be0', rule: 'solid', tick: 0, ...extra },
 });
 
-// 0. Mochi, the real blob pack (skin-blob checkout: YGG_SKIN_BLOB, default ~/Work/skins/skin-blob) — drawn, presence + home, flow list
-const BLOB = process.env.YGG_SKIN_BLOB || path.join(homedir(), 'Work/skins/skin-blob');
-if (existsSync(path.join(BLOB, 'pack/skin.json'))) seal('mochi', copyPack(path.join(BLOB, 'pack')));
+// (the real packs — Mochi, Vanta — are not sealed here: the e2e installs them by registry line from real-packs.json)
 
 // 1. the template, as it is in the interface repo (drawn: presence + home, one look, one theme)
 seal('template', copyPack(path.join(SK, 'template/pack')));

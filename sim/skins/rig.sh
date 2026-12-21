@@ -65,7 +65,7 @@ run skinsah-lab "$T/lab.log" --working-directory="$T/lab/work" \
   -E PATH="$HERE/fake-harness:$PATH" -E HOME="$T/lab/work" \
   -E YGG_UPSTREAM_BASE_URL=http://127.0.0.1:4301 -E YGG_UPSTREAM_STYLE=anthropic -E YGG_UPSTREAM_API_KEY=mock -E YGG_UPSTREAM_MODEL=mock \
   -E E2E_BRAIN_API=http://127.0.0.1:4311 -E YGG_LISTEN=127.0.0.1:4311 -E YGG_DATA_DIR="$T/lab/data" -E YGG_PROFILES="$T/lab/agents.json" \
-  -E YGG_PROJECT_DIR="$T/lab/work" -E YGG_ROOT_NAME=lab -E YGG_DOOR_TOKEN_FILE="$T/lab/door-token" -E YGG_WAKE_DEBOUNCE_MS=400 \
+  -E YGG_PROJECT_DIR="$T/lab/work" -E YGG_ROOT_NAME=lab -E YGG_SKIN_GIT_BASE="$T/git" -E YGG_DOOR_TOKEN_FILE="$T/lab/door-token" -E YGG_WAKE_DEBOUNCE_MS=400 \
   -E YGG_SKIN_ALLOW_DIR=1 -E YGG_PEERS=skin0=http://127.0.0.1:$BRAIN_PORT -E YGG_PEER_TOKEN=rig-peer-token \
   "$T/bin/yggdrasil"
 for _ in $(seq 1 60); do curl -sf -m 1 http://127.0.0.1:4311/session >/dev/null && break; sleep 0.5; done
