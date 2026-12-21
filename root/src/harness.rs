@@ -1131,6 +1131,9 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"CONTINUED
     /// after the grace.
     #[tokio::test]
     async fn an_aborted_turn_takes_the_harnesss_bash_child_with_it() {
+        // it spawns `sh` by name: hold the PATH lock like the other process tests, or a test that strips PATH
+        // (nobalance drops every folder with claude/codex, /usr/bin included) leaves it with no `sh` (ENOENT at rd())
+        let _path_guard = TEST_PATH_LOCK.lock().await;
         for (name, trap, bound) in [("grp-term", "", Duration::from_secs(3)), ("grp-kill", "trap '' TERM; ", STOP_GRACE + Duration::from_secs(3))] {
             let dir = tmp(name);
             let _ = std::fs::remove_dir_all(&dir);
