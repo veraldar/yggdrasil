@@ -3,6 +3,7 @@ import csv
 import datetime as dt
 import io
 import json
+import re
 import statistics
 import urllib.parse
 import zipfile
@@ -173,19 +174,37 @@ def b_late(ctx):
                  years=ys, late_share_since_2020=share)
 
 
+AI_TERM = re.compile(r"\bartificial intelligence\b|\bAI\b|\bmachine learning\b", re.I)
+OWN_TERM = re.compile(r"inventor|invention|patent(?!\s+and\s+trademark)|copyright|authorship|intellectual property|ownership|prior art|\bIP\b", re.I)
+AGENCY_NAMES = re.compile(r"patent and trademark office|patent cases|copyright office", re.I)
+
+
+def relevant(title):
+    """the rule: the title names artificial intelligence AND names authorship, inventorship, ownership or a right (patent, copyright, IP, prior art).
+    The agency's own name does not count as a right ('Patent and Trademark Office')."""
+    return bool(AI_TERM.search(title) and OWN_TERM.search(AGENCY_NAMES.sub("", title)))
+
+
 def b_rules(ctx):
     d = ctx.data("fedreg_ai")
     if not d:
         return None
     h = C.handkept()["c6_ai_rules"]
-    docs = d["documents"]
-    cnt = Counter(x["date"][:4] for x in docs)
+    allow, deny = {x["url"] for x in h["allow"]}, {x["url"] for x in h["deny"]}
+    raw = d["documents"]
+    keep = [dict(x, source="federal-register", via="allow" if x["url"] in allow else "rule") for x in raw
+            if x["url"] in allow or (x["url"] not in deny and relevant(x["title"]))]
+    courts = [{"date": x["date"], "title": x["text"], "type": "Court", "agency": None, "url": x["url"], "source": "hand-kept", "via": "hand-kept", "read": h["read"]} for x in h["dockets"]]
+    docs = sorted(keep + courts, key=lambda z: (z["date"], z["url"]))
+    cnt = Counter(x["date"][:4] for x in keep)
     cur = str(ctx.today.year)
-    return C.env(ctx, ["fedreg_ai"], "measured", "Federal Register documents on artificial intelligence from the patent and copyright offices", "documents", "event",
-                 C.src("Federal Register API v1", "https://www.federalregister.gov/developers/documentation/api/v1", "public domain"),
-                 "Law arrives as events, not as a series: dated marks. The search is for the words “artificial intelligence”.", docs[-1]["date"],
-                 documents=docs, count_by_year=[dict({"p": y, "v": cnt[y]}, **({"partial": True} if y == cur else {})) for y in sorted(cnt)],
-                 dockets=[dict(x, read=h["read"]) for x in h["dockets"]])
+    return C.env(ctx, ["fedreg_ai"], "measured", "rulings and notices on who owns what an AI makes, from the patent and copyright offices and the courts", "documents", "event",
+                 C.src("Federal Register API v1; court dockets kept by hand", "https://www.federalregister.gov/developers/documentation/api/v1", "public domain"),
+                 "Law arrives as events, not as a series. Kept: titles that name AI and a right (patent, copyright, inventorship). The raw search is raw_hits.", docs[-1]["date"],
+                 documents=docs, raw_hits=len(raw), federal_register_kept=len(keep),
+                 count_by_year=[dict({"p": y, "v": cnt[y]}, **({"partial": True} if y == cur else {})) for y in sorted(cnt)],
+                 relevance_rule="title names artificial intelligence (or AI, machine learning) AND a right: inventor, invention, patent, copyright, authorship, intellectual property, ownership, prior art; "
+                                "the agency's own name does not count; hand-kept allow and deny lists settle the rest")
 
 
 def b_media(ctx):

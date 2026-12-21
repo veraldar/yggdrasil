@@ -171,7 +171,6 @@ def b_agent_commits(ctx):
         return None
     w = d["windows"]
     mons = sorted({k.split("|")[0] for k in w})
-    cur = ctx.today.strftime("%Y-%m")
     out, latest = [], None
     for mo in mons:
         tot = sig = n = 0
@@ -183,8 +182,8 @@ def b_agent_commits(ctx):
         if not n:
             continue
         x = {"p": mo, "v": round(100 * sig / tot, 2), "signed": sig, "total": tot, "windows": n, "day": day}
-        if mo >= cur:
-            x["partial"] = True  # the month is still running: one sampled day of it
+        if n < len(HOURS):
+            x["partial"] = True  # a month is partial only while its sample windows are not all taken
         out.append(x)
         latest = mo
     if not out:
