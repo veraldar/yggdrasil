@@ -979,6 +979,30 @@ async function groupJ(b) {
     const figInRow = await p2.evaluate(() => Array.from(document.querySelectorAll('.oz-r1')).filter((r) => !r.closest('.oz-roots')).reduce((n, r) => n + r.querySelectorAll('[data-testid^="skin-"], iframe, img, canvas').length, 0));
     check('j', 'flow list: rows start with the role tag, exactly one figure (MAIN\'s bar), none on a row', rows2.length >= 2 && rows2.every((t) => /^\[[A-Z]{3}\]/.test(t)) && l2.home === 1 && figInRow === 0, `${JSON.stringify(rows2)} home ${l2.home} in rows ${figInRow}`);
     await c2.close();
+
+    // ── the real Mochi pack (skin-blob, drawn, flow list): the list in her world (well-day), one figure, none on rows ──
+    if (packs.mochi) {
+      await setSkin('mochi', 'mochi', 'well-day');
+      const c3 = await phone(b);
+      await walked(c3);
+      const p3 = await c3.newPage();
+      await p3.goto(`${APP}/`, { waitUntil: 'domcontentloaded' });
+      await p3.waitForSelector('[data-testid="root-row"]', { timeout: 30000 });
+      await p3.waitForTimeout(2500);
+      const rl3 = await clean(p3);
+      const row3 = (await p3.locator('[data-testid="root-row"]').first().innerText()).replace(/\n/g, ' | ');
+      check('j', 'Mochi: the root list is the app\'s page (no frame, none of her theme), the plain word "skin blob" in the row', rl3.frames === 0 && rl3.rule === '' && rl3.bg === '' && row3.includes('skin blob'), `${JSON.stringify(rl3)} ${row3}`);
+      await p3.locator('[data-testid="root-row"]').first().click();
+      check('j', 'Mochi: a tap on the root opens its session list', await urlIs(p3, new RegExp(`^/${ROOT}/?$`)), pathOf(p3));
+      await p3.waitForSelector('[data-testid="skin-home"][data-state="ready"]', { timeout: 30000 }).catch(() => {});
+      await p3.waitForTimeout(2000);
+      const l3 = await clean(p3);
+      const rows3 = await rowsOf(p3);
+      const inRows3 = await p3.evaluate(() => Array.from(document.querySelectorAll('.oz-r1')).filter((r) => !r.closest('.oz-roots')).reduce((n, r) => n + r.querySelectorAll('[data-testid^="skin-"], iframe, img, canvas').length, 0));
+      const dark = await p3.evaluate(() => document.documentElement.style.getPropertyValue('--oz-bg'));
+      check('j', 'Mochi: the list wears her world (well-day), rows start with the role tag, exactly one figure (MAIN\'s bar), none on a row', l3.rule !== undefined && dark !== '' && rows3.length >= 2 && rows3.every((t) => /^\[[A-Z]{3}\]/.test(t)) && l3.home === 1 && inRows3 === 0, `bg ${dark} rows ${JSON.stringify(rows3)} home ${l3.home} in rows ${inRows3}`);
+      await c3.close();
+    }
   } finally {
     await setSkin(null);
     for (const id of ids) await j(`${APP}/api/session/${id}`, { method: 'DELETE' }).catch(() => {});
