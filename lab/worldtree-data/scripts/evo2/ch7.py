@@ -120,7 +120,7 @@ def b_branches(ctx):
         add(5, "the commons people wrote", "enclosed" if s < -10 and w < -10 else "shared", "measured",
             f"Stack Overflow questions {s:+.0f}% · Wikipedia visits {w:+.0f}% since Nov 2022".replace("-", "−"), {"block": "c3_stackoverflow"})
     if oa:
-        fin = [x for x in oa["years"] if not x.get("partial")]
+        fin = [x for x in oa["years"] if not x.get("partial") and x["p"] >= "2015"]
         first, last = fin[0], fin[-1]
         add(6, "open papers", "shared" if last["v"] >= 50 else "enclosed", "measured", f"free to read: {first['v']:.0f}% ({first['p']}) → {last['v']:.0f}% ({last['p']}) of articles", {"block": "c7_oa_share"})
     trips.sort(key=lambda t: t["n"])

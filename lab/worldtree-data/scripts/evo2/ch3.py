@@ -7,7 +7,7 @@ import urllib.parse
 from . import common as C
 
 GH_CAP = int(os.environ.get("EVO_V2_GH_CAP", "40"))  # keyless commit search: 10 a minute, shared with the other nightly callers
-GH_GAP = 8.0
+GH_GAP = 10.0
 SO_CAP = 100                                           # Stack Exchange keyless: 300 a day
 SO_M0 = "2020-01"
 SIGS = {"claude": "Co-Authored-By: Claude", "anthropic_mail": "noreply@anthropic.com", "claudecode_line": "Generated with Claude Code",
@@ -110,8 +110,10 @@ def fetch_gh_commits(ctx):
             w[f"{y}-{m:02d}|{hh}|{lab}"] = {"day": day, "n": n}
         done += 1
         C.sleep(GH_GAP)
-    if done < len(jobs):
+    if done < len(jobs):  # unfinished: keep what we have, try again at the next run
         ctx.report["deferred"].append(f"gh_commits({len(jobs) - done})")
+        ctx.partial("gh_commits", d)
+        return None
     return d
 
 
@@ -149,8 +151,10 @@ def fetch_so(ctx):
         C.sleep(1.2)
         if done % 25 == 0:
             ctx.partial("so_questions", d)
-    if done < len([j for j in jobs if j not in mo or j == cur]) and any(j not in mo for j in jobs):
+    if any(j not in mo for j in jobs):
         ctx.report["deferred"].append("so_questions")
+        ctx.partial("so_questions", d)
+        return None
     return d
 
 

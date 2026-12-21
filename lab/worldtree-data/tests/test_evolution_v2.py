@@ -301,6 +301,7 @@ def test_github_rate_limit_stops_the_night_without_losing_progress(monkeypatch):
     c = C.Ctx(TODAY, cache, 600)
     c.source("gh_commits", 1, ch3.fetch_gh_commits)
     assert c.report["failed"] == [] and len(calls) == 4  # stopped on the 4th, no failure stamp
+    assert cache["src"]["gh_commits"]["fetched"] is None  # unfinished: it runs again at the next run, not "fetched today"
     assert sum(1 for k in cache["src"]["gh_commits"]["data"]["windows"] if k.startswith("2026-12|")) == 3
 
 
