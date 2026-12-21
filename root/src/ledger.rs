@@ -211,6 +211,17 @@ pub fn parse_route(body: &str) -> Vec<RouteLine> {
     parse_route_full(body).map(|(l, _)| l).unwrap_or_default()
 }
 
+/// How many characters of a report's body the event keeps (R1221-4): `base`, or more when a
+/// `ROUTE —` block ends further on — the ledger reads the event's body, so the block must be
+/// in it whole (a 36-line route cut at 2500 chars opened 19 items). Bounded by `cap`.
+pub fn keep_chars(reply: &str, base: usize, cap: usize) -> usize {
+    let t = reply.trim();
+    match parse_route_full(t) {
+        Some((_, end)) => t.get(..end).map_or(base, |h| h.chars().count()).clamp(base, cap.max(base)),
+        None => base,
+    }
+}
+
 /// How many characters of the one-line form of `body` the ROUTE block reaches (header to its last
 /// line): the wake shows at least that much, whatever the usual cut is (eval 12-18).
 pub fn route_head_chars(body: &str) -> usize {
@@ -708,11 +719,34 @@ pub fn turn_ended(st: &AppState, door: &str, turn_id: &str, reply: &str) {
     });
 }
 
-/// At least two of the item's words (3+ letters) and a quarter of them are in the reply.
+/// Words that say nothing about WHICH question it is: grammar words and the route's own
+/// vocabulary. R1221-5: R1220-1 was closed as "asked" on `has, and, are, the` — two shared
+/// filler words are no question asked.
+const FILLER: &[&str] = &[
+    "the", "and", "are", "has", "had", "have", "was", "were", "been", "being", "its", "his", "her", "our", "your", "you", "they", "them", "their", "this", "that", "these", "those",
+    "with", "without", "from", "into", "onto", "for", "but", "not", "nor", "yet", "all", "any", "can", "could", "would", "should", "will", "shall", "may", "might", "must", "does", "did",
+    "done", "get", "got", "let", "who", "whom", "what", "which", "when", "where", "why", "how", "than", "then", "there", "here", "also", "only", "just", "more", "most", "some", "such",
+    "each", "every", "other", "else", "now", "off", "out", "over", "under", "about", "after", "before", "again", "still", "very", "too", "one", "two", "per", "via", "see", "say", "said",
+    "since", "owner", "owners", "main", "session", "sessions", "route", "item", "items", "ask", "asked", "once", "call", "calls", "need", "needs", "want", "wants", "like", "make", "made",
+];
+
+/// The words of `text` that tell one question from another: 3+ letters, not filler.
+fn content_words(text: &str) -> Vec<String> {
+    let mut seen = HashSet::new();
+    tokens(text).into_iter().filter(|w| w.chars().count() >= 3 && !FILLER.contains(&w.as_str()) && seen.insert(w.clone())).collect()
+}
+
+/// A real match: at least two of the item's CONTENT words (not filler) and a third of them are in
+/// the reply (a one-word item cannot be matched by words: it is asked by its id).
 fn shares_words(have: &HashSet<String>, text: &str) -> bool {
-    let words: Vec<String> = tokens(text).into_iter().filter(|w| w.chars().count() >= 3).collect();
+    let words = content_words(text);
     let hit = words.iter().filter(|w| have.contains(*w)).count();
-    hit >= 2 && hit as f64 >= 0.25 * words.len() as f64
+    hit >= 2 && hit as f64 >= words.len() as f64 / 3.0
+}
+
+#[cfg(test)]
+pub fn shares_words_for_test(have: &HashSet<String>, text: &str) -> bool {
+    shares_words(have, text)
 }
 
 /// MAIN called a tree tool: a `session_start` / `session_send` that went through counts for the
