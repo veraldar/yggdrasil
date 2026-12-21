@@ -14,7 +14,7 @@ flock -n /tmp/worldtree-nightly.lock -c '
   python3 -m wt countries --as-of "$(date -u +%F)" --no-commit  # 0.6.0: the atlas is refreshed nightly too (it was only rebuilt by gate runs)
   python3 scripts/evolution_data.py  # 12-16: AI EVOLUTION any-scale lines, models lines, global chart (out/evolution.json; never fails the cycle)
   bash scripts/publish.sh
-  git add data/orange-snapshots 2>/dev/null && git commit -q -m "evolution v2: Orange Book snapshot $(date -u +%F)" -- data/orange-snapshots 2>/dev/null || true  # the monthly summary is the only history of expired listings
+  git add data/orange-snapshots 2>/dev/null && git commit -q -m "evolution v2: Orange Book snapshot $(date -u +%F)" -- data/orange-snapshots >/dev/null 2>&1 || true  # the monthly summary is the only history of expired listings
   python3 -m wt ledger  # S17: the one run-health line (no trunk commit marks a run any more)
 ' || echo "nightly skipped: another cycle holds the lock"
 # 12-16: a held run publishes nothing — say so loudly when the live file goes stale (exit 1 = unit failed)
