@@ -733,6 +733,7 @@ async function groupF(b) {
     await dismissAll(pp);
     check('f', `${name} (${why}): shown first, then dropped by the host`, shown && gone && Date.now() - t1 >= 9000, `ready, gone ${after} s after the load`);
     check('f', `${name}: MAIN's page is today's page again (no data-skin-main, no scrim, composer usable)`, (await pp.locator('main[data-skin-main]').count()) === 0 && (await pp.locator('[data-testid="skin-main-scrim"]').count()) === 0 && (await pp.getAttribute('textarea', 'placeholder')) === 'message…');
+    check('f', `${name}: the stage fell back but the labelled sessions key stays in MAIN's header (addendum 13 I)`, (await pp.locator('.oz-head [data-testid="sessions-key-header"]').count()) === 1);
     const ev = await pp.evaluate(() => localStorage.getItem('oz-diag') || '');
     check('f', `${name}: the reason is in the diag`, /stage off/.test(ev) && /fps|perf/.test(ev), (ev.match(/[^"]*stage off[^"]*/) || [''])[0]);
     await c.close();
