@@ -23,7 +23,9 @@ echo "$a" | grep -q '^model=qwen4-35b-uncensored$'   && ok "A default model qwen
 echo "$a" | grep -q '^vision=qwen4-35b-uncensored$'  && ok "A vision model qwen4"               || bad "A vision: $a"
 echo "$a" | grep -qiE "$re"                          && bad "A names z.ai/glm: $a"              || ok "A no z.ai / glm in the real-upstream defaults"
 m=$(dry SIM_UPSTREAM_BASE_URL=http://127.0.0.1:9)
-echo "$m" | grep -q '^style=anthropic$' && echo "$m" | grep -q '^model=glm-5.3-flash$' && ok "A a mock upstream keeps the old defaults (mock sims unaffected)" || bad "A mock arm: $m"
+# a mock keeps what the script did before: the style yggdrasil.env names (anthropic if none) and the glm-* names
+fs=$(set +u; set -a; . "$HOME/.config/yggdrasil/yggdrasil.env" 2>/dev/null; echo "${YGG_UPSTREAM_STYLE:-anthropic}")
+echo "$m" | grep -q "^style=$fs\$" && echo "$m" | grep -q '^model=glm-5.3-flash$' && ok "A a mock upstream keeps the old defaults (style $fs from yggdrasil.env, glm names)" || bad "A mock arm (want style $fs): $m"
 if [ "${NOZAI_SKIP_LIVE:-0}" != 1 ]; then
   H=${NOZAI_HUB:-$HOME/.config/yggdrasil/hub}; P=${NOZAI_PROVIDERS:-$HOME/.config/yggdrasil/providers.json}
   val() { grep -E "^$2=" "$1" 2>/dev/null | tail -1 | cut -d= -f2-; }
