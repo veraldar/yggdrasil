@@ -45,8 +45,13 @@ import {
   nextStamps,
   snapKey,
 } from '@/lib/skin/snapshot';
-import { levelWriter, mainLayerVisibility } from '@/lib/skin/stage-cost';
-import { getCaption, mouthLevel } from '@/lib/speech';
+import {
+  LEVEL_TICK_MS,
+  levelLoopOn,
+  levelWriter,
+  mainLayerVisibility,
+} from '@/lib/skin/stage-cost';
+import { getCaption, mouthLevel, subscribeCaption } from '@/lib/speech';
 import { type Worn, useWornSkin } from './skin-provider';
 
 /** the stage must draw within 3 s of its bytes being in (the frame's load event); the bytes themselves get
@@ -468,18 +473,66 @@ function SkinFrame({
     hello();
   }, [motion]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // levels, read each frame: drawn → CSS variables; live → a small message when they move
+  // The host's level loop: drawn → CSS variables; live → a small message. It exists only while something can move (the mouth, the
+  // mic, a caption line) on a visible, uncovered stage — a main-thread frame every 16 ms makes Blink restyle every element with a
+  // running CSS animation, which is most of a drawn skin's cost. Otherwise there is NO scheduled callback; the zero levels are
+  // written once when it stops, so the stage never freezes mid-mouth. While it runs: a 40 ms timer (25 Hz, the live rate).
+  const [hidden, setHidden] = useState(false);
+  useEffect(() => {
+    const f = () => setHidden(document.hidden);
+    f();
+    document.addEventListener('visibilitychange', f);
+    return () => document.removeEventListener('visibilitychange', f);
+  }, []);
+  const [capOn, setCapOn] = useState(false);
+  useEffect(() => {
+    if (!text) return setCapOn(false);
+    const f = () => setCapOn(!!getCaption());
+    f();
+    return subscribeCaption(f);
+  }, [text]);
+  const loopOn = levelLoopOn({
+    ready: st === 'ready',
+    hidden,
+    covered,
+    pose: snap?.state.pose ?? 'idle',
+    handsFree: snap?.voice.mode === 'free' && snap.voice.link === 'ready',
+    caption: capOn,
+  });
   useEffect(() => {
     if (st !== 'ready') return;
-    let raf = 0;
     let lv = -1;
     let lm = -1;
     let cap = '';
     let quietSent = false;
-    let lastSent = 0;
     const writeDrawn = levelWriter();
+    const debug = /[?&]skin-debug\b/.test(location.search); // a tick counter for the e2e probe, only under ?skin-debug
+    const settle = () => {
+      const f = frame.current;
+      if (!f) return;
+      try {
+        if (text && cap && f.contentDocument && snapRef.current) {
+          cap = '';
+          writeText(f.contentDocument, snapRef.current, '');
+        }
+        if (kind === 'drawn') writeDrawn(f.contentDocument, 0, 0);
+        else if (!quietSent) {
+          quietSent = true;
+          f.contentWindow?.postMessage(liveLevels(0, 0), '*');
+        }
+      } catch {
+        /* a skin never breaks the page */
+      }
+    };
+    if (!loopOn) {
+      settle();
+      return;
+    }
     const tick = () => {
-      raf = requestAnimationFrame(tick);
+      if (debug) {
+        const w = window as unknown as { __ozTicks?: number };
+        w.__ozTicks = (w.__ozTicks ?? 0) + 1;
+      }
       const f = frame.current;
       if (!f) return;
       try {
@@ -498,23 +551,23 @@ function SkinFrame({
         }
         const v = Math.round(mouthLevel() * 100) / 100;
         const m = Math.round(micLevel() * 100) / 100;
-        const t = performance.now();
-        // a live stage hears the levels at least every 40 ms while one is non-zero (spec §4.2)
-        if (v === lv && m === lm && !((v || m) && t - lastSent >= 40)) return;
+        // a live stage hears the levels at every tick (>= every 40 ms) while one is non-zero (spec §4.2), one quiet message after
+        if (v === lv && m === lm && !(v || m)) return;
         lv = v;
         lm = m;
-        const quiet = v === 0 && m === 0;
-        if (quiet && quietSent) return;
-        quietSent = quiet;
-        lastSent = t;
+        quietSent = v === 0 && m === 0;
         f.contentWindow?.postMessage(liveLevels(v, m), '*');
       } catch {
         /* a skin never breaks the page */
       }
     };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [st, kind, text]);
+    tick();
+    const id = setInterval(tick, LEVEL_TICK_MS);
+    return () => {
+      clearInterval(id);
+      settle();
+    };
+  }, [st, kind, text, loopOn]);
 
   if (st === 'failed') return null;
   return (

@@ -14,7 +14,8 @@ registerHooks({
     return next(spec, ctx);
   },
 });
-const { levelWriter, levelTarget, mainLayerVisibility } = await import('./stage-cost.ts');
+const { levelWriter, levelTarget, mainLayerVisibility, levelLoopOn, LEVEL_TICK_MS } =
+  await import('./stage-cost.ts');
 
 const el = () => {
   const writes = [];
@@ -85,4 +86,49 @@ test('a new document (the frame reloaded) gets the levels again, even when they 
 test('the main layer is hidden when covered and visible again when uncovered', () => {
   assert.equal(mainLayerVisibility(true), 'hidden');
   assert.equal(mainLayerVisibility(false), 'visible');
+});
+
+const POSES = [
+  'idle',
+  'working',
+  'delegating',
+  'done',
+  'error',
+  'in',
+  'out',
+  'speaking',
+  'listening',
+];
+const base = {
+  ready: true,
+  hidden: false,
+  covered: false,
+  pose: 'idle',
+  handsFree: false,
+  caption: false,
+};
+
+test('the level loop runs only while the mouth, the mic or the caption can move', () => {
+  for (const pose of POSES) {
+    const moves = pose === 'speaking' || pose === 'listening';
+    assert.equal(levelLoopOn({ ...base, pose }), moves, `pose ${pose}`);
+    // a caption line shown, or hands-free with its room up, keeps it going in any pose
+    assert.equal(levelLoopOn({ ...base, pose, caption: true }), true, `caption in ${pose}`);
+    assert.equal(levelLoopOn({ ...base, pose, handsFree: true }), true, `hands-free in ${pose}`);
+  }
+});
+
+test('the level loop never runs for a stage that is not ready, a hidden document or a covered stage', () => {
+  for (const pose of POSES)
+    for (const caption of [false, true])
+      for (const handsFree of [false, true]) {
+        const on = { ...base, pose, caption, handsFree };
+        assert.equal(levelLoopOn({ ...on, ready: false }), false);
+        assert.equal(levelLoopOn({ ...on, hidden: true }), false);
+        assert.equal(levelLoopOn({ ...on, covered: true }), false);
+      }
+});
+
+test('the loop ticks at the live rate (25 Hz), not once per frame', () => {
+  assert.equal(LEVEL_TICK_MS, 40);
 });

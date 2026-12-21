@@ -2,7 +2,7 @@
  *  - drawn levels go on the element the stage document marked `data-levels` (else on <html>), quantised to 1/64, and a
  *    write that would not change the quantised value is skipped;
  *  - the main layer is `visibility:hidden` whenever something covers it, so the sealed frame stops rendering. */
-import { quantiseLevel } from './snapshot';
+import { type Pose, quantiseLevel } from './snapshot';
 
 type Levels = { v: number; m: number };
 
@@ -36,3 +36,27 @@ export function levelWriter() {
 /** the main layer's CSS visibility */
 export const mainLayerVisibility = (covered: boolean): 'hidden' | 'visible' =>
   covered ? 'hidden' : 'visible';
+
+/** The host's level loop (contract §4: the host writes levels at the live rate, 25 Hz). A frame every 16 ms makes Blink restyle every
+ *  element that runs a CSS animation, so the loop exists only while something can move: no scheduled callback at all otherwise. */
+export const LEVEL_TICK_MS = 40;
+
+export type LoopSignals = {
+  ready: boolean;
+  /** document.hidden */
+  hidden: boolean;
+  /** a sheet or another page covers this stage (its frame is not drawn) */
+  covered: boolean;
+  /** the snapshot's pose: 'speaking' = the reply's loudness moves, 'listening' = the mic bars move */
+  pose: Pose;
+  /** hands-free is on with its room up: the mic level can move whatever the pose is */
+  handsFree: boolean;
+  /** a caption line is being shown (the stage asks for text) */
+  caption: boolean;
+};
+
+/** does the level loop run? Only for a ready, visible, uncovered stage while the mouth, the mic or the caption can move. */
+export function levelLoopOn(s: LoopSignals): boolean {
+  if (!s.ready || s.hidden || s.covered) return false;
+  return s.pose === 'speaking' || s.pose === 'listening' || s.handsFree || s.caption;
+}

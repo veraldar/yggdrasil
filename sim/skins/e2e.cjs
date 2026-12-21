@@ -1457,6 +1457,106 @@ async function groupM(b) {
 }
 
 
+// ───────────────────────── n · the host's level loop costs nothing while nothing moves ─────────────────────────
+// The host writes levels from a loop; a main-thread frame every 16 ms makes Blink restyle every element with a running CSS animation.
+// So the loop exists only while the mouth, the mic or a caption line can move (stage-cost.ts levelLoopOn), on a visible, uncovered stage,
+// at 25 Hz. The page counts its ticks under ?skin-debug (window.__ozTicks). Nothing scheduled at all: 0 ticks in idle and in working.
+async function loopArm(b, label, wear, { drawn, covers = false }) {
+  const chk = (name, ok, detail = '') => check('n', `[${label}] ${name}`, ok, detail);
+  await wear();
+  const ctx = await phone(b);
+  await ctx.addInitScript(echoInit);
+  const page = await ctx.newPage();
+  await openMain(page, '?skin-debug=1');
+  await page.waitForSelector(drawn ? `${stageSel}[data-state="ready"]` : `${mainSel}[data-state="ready"]`, { timeout: 60000 }).catch(() => {});
+  await dismissAll(page);
+  const ticks = () => page.evaluate(() => window.__ozTicks ?? 0);
+  const over = async (ms) => { const a = await ticks(); await page.waitForTimeout(ms); return (await ticks()) - a; };
+  const lipV = () => page.evaluate(([sel]) => { const d = document.querySelector(sel + ' iframe')?.contentDocument; if (!d) return null; return (d.querySelector('[data-levels]') ?? d.documentElement).style.getPropertyValue('--v'); }, [stageSel]);
+  await page.waitForTimeout(1500);
+  chk('idle: 0 host ticks in 3 s (no loop is scheduled)', (await over(3000)) === 0, `${await ticks()} in all`);
+  await send(page, 'sleep 9 reply with exactly: ok');
+  await page.waitForTimeout(1500);
+  chk('working: 0 host ticks in 3 s', (await over(3000)) === 0);
+  await page.getByText('ok', { exact: true }).last().waitFor({ timeout: 30000 }).catch(() => {});
+  await page.waitForTimeout(4500); // done, then idle
+  chk('after the turn (done, idle): 0 host ticks in 3 s', (await over(3000)) === 0);
+  await send(page, `reply b64: ${Buffer.from(REPLY).toString('base64')}`);
+  await page.getByTestId('listen-chip').last().waitFor({ timeout: 25000 });
+  await page.waitForTimeout(800);
+  await page.getByTestId('listen-chip').last().click();
+  await page.getByRole('button', { name: 'stop speaking' }).waitFor({ timeout: 30000 }).catch(() => {});
+  await page.waitForTimeout(1200);
+  const n = await over(3000);
+  chk('speaking: about 25 host ticks a second (the 40 ms timer, not a frame loop)', n >= 55 && n <= 95, `${n} in 3 s`);
+  if (drawn) {
+    const vs = [];
+    for (let k = 0; k < 20; k++) { vs.push(await lipV()); await page.waitForTimeout(120); }
+    chk('speaking: the mouth still moves (--v written, quantised)', vs.some((v) => Number(v) > 0), vs.join(' '));
+  }
+  if (drawn) {
+    // hidden document: the loop stops, and comes back with it
+    await page.evaluate(() => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => true }); document.dispatchEvent(new Event('visibilitychange')); });
+    await page.waitForTimeout(300);
+    chk('document hidden while speaking: 0 host ticks in 2 s', (await over(2000)) === 0);
+    await page.evaluate(() => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => false }); document.dispatchEvent(new Event('visibilitychange')); });
+    chk('visible again: the loop is back (about 25 a second)', (await over(2000)) >= 30);
+  }
+  if (covers) {
+    // a second reply, so that the sheet opens and closes well inside one spoken reply
+    await page.getByRole('button', { name: 'stop speaking' }).click({ timeout: 3000 }).catch(() => {});
+    await page.getByRole('button', { name: 'stop speaking' }).waitFor({ state: 'detached', timeout: 20000 }).catch(() => {});
+    await page.waitForTimeout(1500);
+    await send(page, `reply b64: ${Buffer.from(REPLY).toString('base64')}`);
+    await page.getByTestId('listen-chip').last().waitFor({ timeout: 25000 });
+    await page.waitForTimeout(800);
+    await page.getByTestId('listen-chip').last().click();
+    await page.getByRole('button', { name: 'stop speaking' }).waitFor({ timeout: 30000 }).catch(() => {});
+    await page.waitForTimeout(800);
+    const dbg = async (w) => console.log('  ', w, 'pose', await page.evaluate(() => window.__echoes.filter((e) => e.kind === 'snap').slice(-1)[0]?.pose), 'btn', await page.getByRole('button', { name: 'stop speaking' }).count());
+    await dbg('before sheet');
+    // a DOM click: the receded header takes no pointer (a real tap on the screen would bring the UI back, and the sheet is not the point here)
+    await page.evaluate(() => document.querySelector('[data-testid="ctx-key"]').click());
+    await page.getByTestId('ctx-sheet').waitFor({ timeout: 10000 });
+    await page.waitForTimeout(300);
+    await dbg('sheet open');
+    chk('a sheet covers the stage while speaking: 0 host ticks in 2 s', (await over(2000)) === 0);
+    await page.evaluate(() => document.querySelector('[data-testid="ctx-close"]').click());
+    const still = await page.getByRole('button', { name: 'stop speaking' }).count();
+    const back = await over(2000);
+    chk('the sheet closed: the loop is back (about 25 a second)', back >= 30, `${back} in 2 s, still speaking ${still}`);
+  }
+  // the reply ends: the loop stops within a tick, the mouth is shut (zero levels written once), and nothing runs after
+  await page.getByRole('button', { name: 'stop speaking' }).waitFor({ state: 'detached', timeout: 60000 }).catch(() => {});
+  await page.waitForTimeout(250);
+  const after = await over(3000);
+  chk('the reply ended: at most one more tick, then 0 for 3 s', after <= 1, `${after}`);
+  if (drawn) chk('and the mouth is shut: --v is 0, not frozen mid-word', Number(await lipV()) === 0, `--v ${await lipV()}`);
+  await ctx.close();
+}
+
+async function groupN(b) {
+  await setSkin('duo', 'alpha');
+  if (!process.env.ONLY_ARM || process.env.ONLY_ARM === 'duo') await loopArm(b, 'drawn: duo', async () => {}, { drawn: true });
+  const real = await ensureReal(b, 'n');
+  if (!process.env.ONLY_ARM || process.env.ONLY_ARM === 'mochi') await loopArm(b, 'real Mochi', () => setReal('blob', real.blob.m.looks[0], real.blob.m.default || null), { drawn: true });
+  await loopArm(b, 'live main: echomain', () => setSkin('echomain', 'one'), { drawn: false, covers: true });
+  // flag off: no stage, no loop at all — even while a reply is spoken
+  await setSkin('duo', 'alpha');
+  const ctx = await phone(b);
+  const page = await ctx.newPage();
+  await openMain(page, '?skin=off&skin-debug=1');
+  await send(page, `reply b64: ${Buffer.from(REPLY).toString('base64')}`);
+  await page.getByTestId('listen-chip').last().waitFor({ timeout: 25000 });
+  await page.getByTestId('listen-chip').last().click();
+  await page.getByRole('button', { name: 'stop speaking' }).waitFor({ timeout: 30000 }).catch(() => {});
+  await page.waitForTimeout(3000);
+  check('n', 'flag off (?skin=off): no loop at all while a reply is spoken (the counter was never made)', (await page.evaluate(() => window.__ozTicks)) === undefined && (await page.locator('[data-testid="skin-stage"], [data-testid="skin-main"]').count()) === 0);
+  await page.getByRole('button', { name: 'stop speaking' }).click({ timeout: 3000 }).catch(() => {});
+  await ctx.close();
+  await setSkin(null);
+}
+
 // ───────────────────────── r · the REAL packs, installed by registry line from the local skin repos ─────────────────────────
 // The rig's brain is pointed at bare clones of the local repos (YGG_SKIN_GIT_BASE, rig.sh): a pasted line {id, repo, commit, sha256}
 // installs exactly as the owner's would. blob (Mochi, flow list) and vanta (live, flow main), by commit: REAL_BLOB / REAL_VANTA.
@@ -1690,8 +1790,8 @@ async function groupI(b) {
 
 (async () => {
   const b = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'] });
-  const run = { a: groupA, b: groupB, c: groupC, d: groupD, e: groupE, f: groupF, g: groupG, h: groupH, j: groupJ, k: groupK, l: groupL, m: groupM, r: groupR, i: groupI };
-  const todo = WHAT === 'all' ? ['e', 'a', 'c', 'd', 'b', 'f', 'g', 'h', 'j', 'k', 'l', 'm', 'i'] : WHAT.split('');
+  const run = { a: groupA, b: groupB, c: groupC, d: groupD, e: groupE, f: groupF, g: groupG, h: groupH, j: groupJ, k: groupK, l: groupL, m: groupM, n: groupN, r: groupR, i: groupI };
+  const todo = WHAT === 'all' ? ['e', 'a', 'c', 'd', 'b', 'f', 'g', 'h', 'j', 'k', 'l', 'm', 'n', 'i'] : WHAT.split('');
   for (const g of todo) {
     console.log(`\n── group ${g} ──`);
     try {
