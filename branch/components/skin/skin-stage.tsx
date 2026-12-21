@@ -16,6 +16,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import Link from 'next/link';
 import { diagEvent } from '@/lib/diag';
 import { type RootCaps } from '@/lib/skin/choice';
+import { errorSignal } from '@/lib/skin/error-signal';
 import {
   type Slot,
   publishSnapshot,
@@ -74,6 +75,8 @@ type TreeLite = {
 /** what the page passes: the voice and its own busy/error/attachments; the rest the feed reads itself */
 export type PageSignals = Pick<Signals, 'busy' | 'error' | 'filesIn' | 'voice'> & {
   title?: string;
+  /** which error the page shows (one banner = one key): an error the run started under is not that run's (lib/skin/error-signal.ts) */
+  errorKey?: string;
 };
 
 /** the caps the snapshot reports: what the root's brain says it sends, plus what the app can still poll for
@@ -224,8 +227,10 @@ export function useSkinSnapshot(page: PageSignals, worn: Worn): Snapshot {
         ? tree.subs
         : 0;
   const needs = run.treeLive ? run.needs : brainSays ? (start?.needs ?? 0) : tree.needs;
+  const errSig = useRef(errorSignal());
   const sig: Signals = {
     ...page,
+    error: errSig.current(page.busy, page.error, page.errorKey ?? ''),
     filesIn: page.filesIn + run.filesIn,
     subs,
     needs,
@@ -235,6 +240,14 @@ export function useSkinSnapshot(page: PageSignals, worn: Worn): Snapshot {
   };
   const prev = useRef<Signals | null>(null);
   const stamps = useRef<Stamps>({});
+  // ?skin-debug: the signals the rule saw, when they changed (the e2e prints it when a pose step fails)
+  if (typeof location !== 'undefined' && /[?&]skin-debug\b/.test(location.search)) {
+    const w = window as unknown as { __ozSig?: unknown[][] };
+    const row = [sig.busy, sig.error, sig.subs, sig.filesIn, sig.filesOut];
+    const log = (w.__ozSig ??= []);
+    if (JSON.stringify(log[log.length - 1]?.slice(1)) !== JSON.stringify(row))
+      log.push([Math.round(performance.now()), ...row]);
+  }
   const since = useRef({ key: '', at: Date.now() });
   const [, bump] = useState(0);
   const now = Date.now();

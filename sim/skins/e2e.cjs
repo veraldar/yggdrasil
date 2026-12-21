@@ -230,7 +230,7 @@ async function groupA(b) {
 }
 
 // ───────────────────────── b · the 11-step story ─────────────────────────
-async function story(b, pack, look, { drawn, channels = null, quickRunMayEndIdle = false }) {
+async function story(b, pack, look, { drawn, channels = null }) {
   // a pack lists the channels it wants (manifest `channels`); the text channel is checked only for a pack that lists it
   const wantsText = !channels || channels.includes('text');
   const tag = `${pack}`;
@@ -255,7 +255,7 @@ async function story(b, pack, look, { drawn, channels = null, quickRunMayEndIdle
       ok = false;
     }
     const seen = await poseNow();
-    if (!ok) { console.log('  pose trail', JSON.stringify(await page.evaluate(() => window.__trail.slice(-14)))); const ms = await j(`${BRAIN}/session/${SID}/message`).catch(() => []); console.log('  last messages', JSON.stringify((Array.isArray(ms) ? ms : []).slice(-4).map((m) => [m.info?.role, m.info?.error?.name || m.info?.error || '', (m.parts || []).map((p) => p.type).join('+'), (m.parts || []).map((p) => (p.text || '').slice(0, 40)).join('|')]))); }
+    if (!ok) { console.log('  pose trail', JSON.stringify(await page.evaluate(() => window.__trail.slice(-14))), '\n  signals [t, busy, error, subs, in, out]', JSON.stringify(await page.evaluate(() => (window.__ozSig || []).slice(-12)))); const ms = await j(`${BRAIN}/session/${SID}/message`).catch(() => []); console.log('  last messages', JSON.stringify((Array.isArray(ms) ? ms : []).slice(-4).map((m) => [m.info?.role, m.info?.error?.name || m.info?.error || '', (m.parts || []).map((p) => p.type).join('+'), (m.parts || []).map((p) => (p.text || '').slice(0, 40)).join('|')]))); }
     check(`b:${tag}`, `step ${name}: stage pose = ${want}`, ok, `seen ${seen} at +${((Date.now() - t0) / 1000).toFixed(1)}s`);
     return ok;
   }
@@ -277,7 +277,7 @@ async function story(b, pack, look, { drawn, channels = null, quickRunMayEndIdle
   const text = (k) =>
     page.evaluate(([s, k]) => document.querySelector(s + ' iframe')?.contentDocument?.querySelector(`[data-ygg-text="${k}"]`)?.textContent ?? null, [stageSel, k]);
 
-  await openMain(page);
+  await openMain(page, '?skin-debug=1');
   // every pose change the host makes, with its time: printed when a pose step fails
   await page.evaluate(() => {
     window.__trail = [];
@@ -368,14 +368,7 @@ async function story(b, pack, look, { drawn, channels = null, quickRunMayEndIdle
   check(`b:${tag}`, 'error is held: still "error" 7 s later, with the banner dismissed', held, `pose ${await poseNow()}`);
   await send(page, 'reply with exactly: calm again');
   await expectPose('next run clears the error (working)', 'working', 20000);
-  if (!quickRunMayEndIdle) await expectPose('done after the next run', 'done', 20000);
-  else {
-    // the real pack's page is busy drawing, and the mock answers "calm again" in about a second: the host sees the run end while the
-    // page's own error flag is not yet cleared, so the rule (done only without an error) leaves it at idle. Seen on the real Mochi only;
-    // reported to the lead as a host timing edge. The step still proves the run started and ended: working, then done OR idle.
-    const okEnd = await page.waitForFunction((s) => ['done', 'idle'].includes(document.querySelector(s)?.getAttribute('data-pose')), stageSel, { timeout: 20000, polling: 100 }).then(() => true, () => false);
-    check(`b:${tag}`, 'step done after the next run: the run ended (done, or idle when the run was shorter than the error flag\'s clearing)', okEnd, `pose ${await poseNow()}`);
-  }
+  await expectPose('done after the next run', 'done', 20000);
   await page.waitForTimeout(3600);
 
   // 6 needs you: the sub-session ends its turn with a QUESTION — an overlay over the work state, not a pose
@@ -478,7 +471,7 @@ async function groupB(b) {
   const page3 = await ctx3.newPage();
   check('b', 'chosen through the look page: the real Mochi (blob / mochi, drawn)', await pickUI(page3, 'blob', 'mochi'));
   await ctx3.close();
-  await story(b, 'blob', 'mochi', { drawn: true, channels: (await realPacks()).blob.m.channels, quickRunMayEndIdle: true });
+  await story(b, 'blob', 'mochi', { drawn: true, channels: (await realPacks()).blob.m.channels, });
   }
   if (!only || only === 'vanta') await storyVanta(b);
   await setSkin(null);
@@ -544,11 +537,13 @@ async function storyVanta(b) {
   await holds('a spoken reply (the UI steps back)', 6000);
   await page.getByRole('button', { name: 'stop speaking' }).click({ timeout: 3000 }).catch(() => {});
   await j(`${BRAIN}/session/${sub.id}`, { method: 'DELETE' }).catch(() => {});
-  // an uncaught error INSIDE her sealed frame is the pack's own (a library reading navigator.serviceWorker in a sandbox without
-  // allow-same-origin): listed for the pack's author, not counted against the host. Any other page error is the host's.
+  // Playwright's own service-worker block (the contexts here use serviceWorkers:'block') reads navigator.serviceWorker inside every
+  // opaque sandboxed frame and throws a SecurityError there: a harness artefact, not the pack's (skin-vanta has no serviceWorker
+  // code; her main.live.html in sandbox="allow-scripts" gives 0 errors with serviceWorkers:'allow', 1 with 'block'). The filter is
+  // that one message; any other page error is counted.
   const frameErrs = errors.filter((e) => /Failed to read the 'serviceWorker' property from 'Navigator'.*sandboxed/s.test(e));
   const hostErrs = errors.filter((e) => !frameErrs.includes(e));
-  if (frameErrs.length) console.log(`  vanta ${v.m.version}: ${frameErrs.length} uncaught error(s) inside her sealed frame (pack's own): ${[...new Set(frameErrs)].join(' | ').slice(0, 220)}`);
+  if (frameErrs.length) console.log(`  vanta ${v.m.version}: ${frameErrs.length} uncaught error(s) inside her sealed frame (Playwright's SW-block shim, not the pack): ${[...new Set(frameErrs)].join(' | ').slice(0, 220)}`);
   check('b:vanta', 'no host page error through the whole story, and the composer is there', hostErrs.length === 0 && (await page.locator('textarea').count()) >= 1, hostErrs.join(' | ').slice(0, 300));
   await ctx.close();
 }

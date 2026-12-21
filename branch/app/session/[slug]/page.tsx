@@ -599,6 +599,11 @@ export default function SessionView({
   // the failing turn (its text + the files that rode it): what "fix this" hands
   // the fix session, so it starts knowing the bug (owner 11-28: it arrived empty)
   const [errorDetail, setErrorDetail] = useState<ErrorDetail | null>(null);
+  // one banner (its message and its detail) = one number: the skin's error signal tells the error a run started under from a new one
+  const errKeyRef = useRef({ e: '', d: null as ErrorDetail | null, n: 0 });
+  if (errKeyRef.current.e !== error || errKeyRef.current.d !== errorDetail)
+    errKeyRef.current = { e: error, d: errorDetail, n: errKeyRef.current.n + 1 };
+  const errKeyNow = errKeyRef.current;
   const [attachments, setAttachments] = useState<Attach[]>([]);
   // the same list, current between renders (picks and uploads finish out of step)
   const attachmentsRef = useRef<Attach[]>([]);
@@ -4530,6 +4535,7 @@ export default function SessionView({
           page={{
             busy: busy || brainBusy,
             error: !!errorDetail || error.startsWith('no reply'),
+            errorKey: String(errKeyNow.n),
             filesIn: attachments.length,
             title: 'MAIN',
             voice: {
