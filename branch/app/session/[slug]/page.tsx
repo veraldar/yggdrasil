@@ -459,7 +459,8 @@ export default function SessionView({
   const speech = useSyncExternalStore(subscribeSpeech, getSpeech, getSpeechServer);
   // recede: a skin that claims the full page gets the screen while a reply is spoken (spec §5)
   const { receded, guard: recedeGuard } = useRecede(
-    !!worn?.manifest.recede && mainOn && speech.phase === 'playing'
+    !!worn?.manifest.recede && mainOn,
+    speech.phase
   );
   // the line under the dock after a voice switch (lib/root-switch.ts) — it outlives the jump
   const switchNote = useSyncExternalStore(subscribeSwitchNote, getSwitchNote, getSwitchNoteServer);

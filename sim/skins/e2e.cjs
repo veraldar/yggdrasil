@@ -661,6 +661,12 @@ async function groupF(b) {
   check('f', 'that tap did not stop the voice (the speaking deck is still there, still playing)', (await page.getByRole('button', { name: 'stop speaking' }).count()) === 1);
   const snapsSp = await page.evaluate(() => window.__echoes.filter((e) => e.kind === 'snap' && e.pose === 'speaking').length);
   check('f', 'and the stage still hears "speaking"', snapsSp > 0);
+  // the lead's trap: the speech phase dips (here: pause → resume, as between sentences). A tap that brought the UI back holds for the whole reply
+  await page.getByRole('button', { name: 'pause speech' }).click();
+  await page.waitForTimeout(700);
+  await page.getByRole('button', { name: 'resume speech' }).click();
+  await page.waitForTimeout(1200);
+  check('f', 'across a pause → playing dip the UI stays back (not hidden again after the tap)', (await page.locator('main[data-recede="1"]').count()) === 0 && (await opacityOf(page, '.oz-head')) === 1 && (await page.getByRole('button', { name: 'stop speaking' }).count()) === 1);
   // addendum 6: the frame gets the reply's feeling track as `mood {emo, stance, weights}` — enums and numbers, never text
   const moods = await page.evaluate(() => window.__echoes.filter((e) => e.kind === 'mood'));
   const emos = [...new Set(moods.map((m) => m.emo).filter(Boolean))];
@@ -905,7 +911,10 @@ async function groupI(b) {
   await page.waitForTimeout(800);
   check('i', 'and that tap sent nothing (so far)', (await sends()) === 0, `sends ${await sends()}`);
   // a second reply, receded again; a tap ON THE DOCK only brings the UI back — nothing is sent
-  await page.evaluate((t) => window.__ozSpeak(t), REPLY3 + ' ' + REPLY3);
+  // the first reply is over (idle): the UI stays back for the whole of a reply the owner tapped, so wait for its end
+  await page.getByRole('button', { name: 'stop speaking' }).waitFor({ state: 'detached', timeout: 40000 }).catch(() => {});
+  await page.waitForTimeout(800);
+  await page.evaluate((t) => window.__ozSpeak(t), REPLY3);
   await page.waitForSelector('main[data-recede="1"]', { timeout: 20000 }).catch(() => {});
   const rcd = (await page.locator('main[data-recede="1"]').count()) === 1;
   const box = await page.locator('[data-testid="free-strip"]').boundingBox();
