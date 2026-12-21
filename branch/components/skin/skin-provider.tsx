@@ -28,6 +28,7 @@ import {
   skinInTree,
 } from '@/lib/skin/choice';
 import { currentSkinOff } from '@/lib/skin/flag';
+import { manifestOf } from '@/lib/skin/manifest';
 import {
   type Manifest,
   type ThemeLook,
@@ -77,22 +78,6 @@ export const SKIN_CHANGED = 'ygg:skin-changed';
 export const skinChanged = () => window.dispatchEvent(new Event(SKIN_CHANGED));
 
 const POLL_MS = 15_000;
-const manifests = new Map<string, Manifest | 'bad'>(); // by pack hash: bytes never change
-
-async function manifestOf(sha: string): Promise<Manifest | null> {
-  const hit = manifests.get(sha);
-  if (hit) return hit === 'bad' ? null : hit;
-  try {
-    const r = await fetch(`/api/skin/${sha}/skin.json`, { signal: AbortSignal.timeout(15_000) });
-    const m = r.ok ? parseManifest(await r.text()) : null;
-    if (m) manifests.set(sha, m);
-    else if (r.status === 409 || r.ok) manifests.set(sha, 'bad'); // the host refused the pack or it is no manifest
-    return m;
-  } catch {
-    return null; // not cached: the next poll tries again
-  }
-}
-
 async function jsonOf(sha: string, p: string): Promise<unknown> {
   try {
     const r = await fetch(`/api/skin/${sha}/${p}`, { signal: AbortSignal.timeout(15_000) });

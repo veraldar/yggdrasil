@@ -17,6 +17,7 @@ import { trunkHref, useBuildInfo, useTrunkMode } from '@/lib/auth-mode';
 import { HOME_ROOT_KEY, homePathOf } from '@/lib/home-path';
 import { rootHref } from '@/lib/root-names';
 import { readSkinChoice } from '@/lib/skin/choice';
+import { clearListFromMain, rootOpensMain } from '@/lib/skin/nav';
 import { cacheTreeThemes, chosenWorld, isWorld } from '@/lib/worlds';
 
 /** a press this long on a row (not home) asks to remove it */
@@ -540,7 +541,13 @@ export function RootsSheet({
                       return;
                     }
                     onClose();
-                    router.push(r.home ? homePathOf(r.id) : rootHref(r.id, rows));
+                    clearListFromMain();
+                    // a root wearing a skin whose flow is `main` opens on its MAIN, every other on its session list
+                    void rootOpensMain(r.skin).then((main) => {
+                      if (!main) router.push(r.home ? homePathOf(r.id) : rootHref(r.id, rows));
+                      else if (r.home) router.push('/session/main');
+                      else router.push(`${rootHref(r.id, rows)}?open=main`);
+                    });
                   }}
                 >
                   <div className="oz-r1">

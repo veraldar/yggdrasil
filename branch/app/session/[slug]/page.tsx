@@ -149,6 +149,8 @@ import {
 } from '@/lib/voice-token';
 import { voiceRoom } from '@/lib/voice-tts';
 import { HOME_ROOT_KEY, type Tree as RootsTree } from '@/components/roots-sheet';
+import { homePathOf } from '@/lib/home-path-of';
+import { clearListFromMain } from '@/lib/skin/nav';
 import {
   type WorldId,
   cacheSessionRoot,
@@ -420,6 +422,10 @@ export default function SessionView({
   // the artifacts key in MAIN's header: what this phone has not opened (as home counts it)
   const [unseenArts, setUnseenArts] = useState(0);
   const onMain = isMainSlug(slug);
+  // the list that comes next from here is entered by the `sessions` key (lib/skin/nav.ts); until then nothing stands before it
+  useEffect(() => {
+    if (onMain) clearListFromMain();
+  }, [onMain]);
   // skins: the skin this page's root wears (lib/skin/choice.ts; none = nothing below mounts), and the skin's
   // words for the strings it may re-word (lib/skin/words-keys.json)
   const worn = useWornSkin();
@@ -4305,7 +4311,7 @@ export default function SessionView({
             a session on another root carries that root's (its files, served from there). Always in
             the header row, never behind the list button (owner 12-03: "the button to access
             artifacts on MAIN is gone from the header") */}
-        {worn && onMain && <SessionsKey needs={skinSnap?.counts.needs ?? 0} where="header" />}
+        {worn && onMain && <SessionsKey needs={skinSnap?.counts.needs ?? 0} where="header" href={homePathOf(homeRoot)} />}
         {artifactsHref && <ArtifactsKey href={artifactsHref} unseen={unseenArts} />}
         {/* the list button reveals / hides what sits under the header: the full log and the
             session card (owner 12-02: a calm header, closed by default) */}
@@ -4846,7 +4852,7 @@ export default function SessionView({
             <div className="oz-seek-thumb" style={{ left: `${seekPos}%` }} />
           </div>
           <div className="oz-dk3">
-            {mainOn && <SessionsKey needs={skinSnap?.counts.needs ?? 0} where="deck" />}
+            {mainOn && <SessionsKey needs={skinSnap?.counts.needs ?? 0} where="deck" href={homePathOf(homeRoot)} />}
             <button
               onClick={() => (speech.phase === 'paused' ? resumeSpeech() : pauseSpeech())}
               className="oz-k sm ok"

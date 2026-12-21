@@ -24,6 +24,7 @@ import {
   useSnapshot,
 } from '@/lib/skin/feed';
 import { micLevel } from '@/lib/skin/levels';
+import { markListFromMain } from '@/lib/skin/nav';
 import { hasSlot, stagePath } from '@/lib/skin/pack';
 import { runSignals, subscribeRunSignals } from '@/lib/skin/run-lines';
 import {
@@ -654,10 +655,20 @@ function MainScrim({ kbd }: { kbd: boolean }) {
 /** The labelled `sessions` key (contract §5, rev 4): the way from MAIN to the session list while a skin is worn — the
  *  first key of MAIN's header group and of the stepped-back control row while a reply is spoken. The count badge is
  *  how many sessions of this root ask for the owner. It is the app's, never the skin's. */
-export function SessionsKey({ needs, where }: { needs: number; where: 'header' | 'deck' }) {
+export function SessionsKey({
+  needs,
+  where,
+  href = '/',
+}: {
+  needs: number;
+  where: 'header' | 'deck';
+  /** this root's session list (the home screen `/<home root>`); `/` forwards to the root list */
+  href?: string;
+}) {
   return (
     <Link
-      href="/"
+      href={href}
+      onClick={markListFromMain}
       className="oz-k sm oz-sessions-key"
       aria-label={needs > 0 ? `sessions, ${needs} ask for you` : 'sessions'}
       data-testid={`sessions-key-${where}`}
