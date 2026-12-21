@@ -924,3 +924,154 @@
   line-height: 16px;
   text-align: center;
 }
+
+/* § UI sets (addendum 14, rulings P–U): the app's own shapes, chosen by a skin's `ui` word. Never a pack's CSS.
+   plain = today (nothing here). The page's set is `data-ui` on <html> (the home root's skin on the root list, the root's own on
+   its pages); a root-list TILE wears its own root's set (`data-tile-ui`). soft = round, a rounded sans; edge = bars with a
+   16 px cut corner, a 3 px state edge, spaced caps, Commit Mono. A set can only change shapes, spacing and type: colours are
+   the skin's theme tokens (--oz-*), which the provider (page) or the tile (inline style) sets. */
+:root {
+  --oz-round: 'SF Pro Rounded', ui-rounded, 'Nunito', 'Quicksand', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --oz-cut-16: polygon(0 0, calc(100% - 16px) 0, 100% 16px, 100% 100%, 0 100%);
+  --oz-cut-12: polygon(0 0, calc(100% - 12px) 0, 100% 12px, 100% 100%, 0 100%);
+  --oz-cut-8: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 0 100%);
+}
+/* the MAIN bar of the plain list is the list header's back pill in a set: its room goes */
+html:is([data-ui='soft'], [data-ui='edge']) { --oz-roots-h: 0px; }
+
+/* ── the root list ── */
+.oz-roots-sub { margin: 0 4px 10px; font-size: 12px; color: var(--oz-dim); }
+html[data-ui='soft'] .oz-roots-sub { font-family: var(--oz-round); }
+html[data-ui='edge'] .oz-roots-sub { font-size: 10px; letter-spacing: .14em; text-transform: uppercase; }
+html[data-ui='soft'] [data-testid='roots-list'] { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; align-items: start; }
+html[data-ui='soft'] [data-testid='roots-list'] > li:has([data-tile-ui='edge']) { grid-column: 1 / -1; }
+html[data-ui='soft'] [data-testid='roots-list'] > li:has(.oz-row:not(.oz-tile)) { grid-column: auto; }
+html[data-ui='soft'] [data-testid='roots-title'] { font-family: var(--oz-round); font-size: 24px; font-weight: 800; letter-spacing: -.01em; }
+html[data-ui='edge'] [data-testid='roots-title'] { font-size: 13px; font-weight: 700; letter-spacing: .24em; text-transform: uppercase; }
+html:is([data-ui='soft'], [data-ui='edge']) [data-testid='roots-close'] { display: none; }
+
+.oz-row.oz-tile { position: relative; color: var(--oz-text); }
+/* soft tile: two per row, the face on top; one column (a mixed list) → the face beside the text, 52 px */
+.oz-row.oz-tile[data-tile-ui='soft'] {
+  display: flex; flex-direction: column; align-items: center; text-align: center; gap: 1px; padding: 12px 8px;
+  border-radius: 24px; background: var(--oz-surface); border: 1px solid var(--oz-border); font-family: var(--oz-round);
+}
+.oz-tile[data-tile-ui='soft'] .oz-tile-face {
+  flex: none; width: 72px; height: 72px; border-radius: 50%; overflow: hidden; margin-bottom: 6px; display: flex; justify-content: center;
+}
+.oz-tile[data-tile-ui='soft'] .oz-tile-body { display: flex; flex-direction: column; align-items: center; min-width: 0; }
+.oz-tile[data-tile-ui='soft'] .oz-tile-name { font-size: 16px; font-weight: 800; }
+.oz-tile[data-tile-ui='soft'] .oz-tile-sub { font-size: 11.5px; color: var(--oz-dim); }
+.oz-chip {
+  display: inline-block; margin-top: 6px; font-size: 11.5px; font-weight: 700; padding: 2px 10px; border-radius: 999px;
+  background: color-mix(in srgb, var(--oz-dim) 12%, transparent); color: var(--oz-dim);
+}
+.oz-chip[data-s='working'] { background: color-mix(in srgb, var(--oz-success) 14%, transparent); color: var(--oz-success); }
+html:not([data-ui='soft']) .oz-row.oz-tile[data-tile-ui='soft'] { flex-direction: row; text-align: left; gap: 12px; padding: 10px 14px; }
+html:not([data-ui='soft']) .oz-tile[data-tile-ui='soft'] .oz-tile-face { width: 52px; height: 52px; margin: 0; }
+html:not([data-ui='soft']) .oz-tile[data-tile-ui='soft'] .oz-tile-body { align-items: flex-start; flex: 1; }
+html:not([data-ui='soft']) .oz-tile[data-tile-ui='soft'] .oz-chip { margin-top: 3px; }
+/* a tile's face is a small round frame (the figure's own box); the tile never grows for it */
+.oz-tile .oz-tile-face > .oz-skin-stage { width: 100% !important; height: 100% !important; border-radius: 50%; }
+
+/* edge tile: a full-width bar, state edge, name in spaced caps, a big two-digit count */
+.oz-row.oz-tile[data-tile-ui='edge'] {
+  display: flex; align-items: center; gap: 12px; min-height: 78px; padding: 12px 16px 12px 18px; border: 0;
+  background: var(--oz-surface); clip-path: var(--oz-cut-16); font-family: 'Commit Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.oz-row.oz-tile[data-tile-ui='edge']::before {
+  content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--oz-border);
+}
+.oz-row.oz-tile[data-tile-ui='edge'][data-tile-s='working']::before { background: var(--oz-success); }
+.oz-tile[data-tile-ui='edge'] .oz-tile-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.oz-tile[data-tile-ui='edge'] .oz-tile-name { font-size: 14px; letter-spacing: .22em; text-transform: uppercase; font-weight: 700; }
+.oz-tile[data-tile-ui='edge'] .oz-tile-sub { font-size: 10px; letter-spacing: .14em; text-transform: uppercase; color: var(--oz-dim); }
+.oz-tile[data-tile-ui='edge'] .oz-tile-state { font-size: 10px; letter-spacing: .14em; text-transform: uppercase; color: var(--oz-dim); }
+.oz-tile[data-tile-ui='edge'][data-tile-s='working'] .oz-tile-state { color: var(--oz-success); }
+.oz-tile[data-tile-ui='edge'] .oz-tile-count { flex: none; text-align: right; font-size: 28px; line-height: 1; }
+.oz-tile[data-tile-ui='edge'] .oz-tile-count i { display: block; font-style: normal; font-size: 8.5px; letter-spacing: .18em; text-transform: uppercase; color: var(--oz-dim); margin-top: 5px; }
+.oz-tile[data-tile-ui='edge'] .oz-tile-count b { font-weight: 400; }
+
+/* ── the session list ── */
+.oz-listhead { gap: 10px; }
+html:is([data-ui='soft'], [data-ui='edge']) .oz-listhead { height: 64px; padding: 0 2px; }
+.oz-listhead .oz-back {
+  flex: none; display: inline-flex; align-items: center; gap: 6px; height: 42px; padding: 0 13px 0 4px; color: var(--oz-text);
+  border: 1px solid var(--oz-border); background: var(--oz-surface); font-size: 13px; font-weight: 800;
+}
+html[data-ui='soft'] .oz-listhead .oz-back { border-radius: 999px; font-family: var(--oz-round); }
+html[data-ui='soft'] .oz-listhead .oz-back > .oz-skin-stage { width: 34px; height: 34px; }
+html[data-ui='edge'] .oz-listhead .oz-back { padding: 0 10px; height: 28px; clip-path: var(--oz-cut-8); font-size: 10.5px; letter-spacing: .16em; text-transform: uppercase; font-weight: 400; gap: 5px; }
+.oz-listhead .oz-listtitle { flex: 1; min-width: 0; text-decoration: none; color: var(--oz-text); }
+.oz-listhead .oz-listtitle .t { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.oz-listhead .oz-listtitle .sub { display: block; font-weight: 500; color: var(--oz-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+html[data-ui='soft'] .oz-listtitle { font-family: var(--oz-round); }
+html[data-ui='soft'] .oz-listtitle .t { font-size: 20px; font-weight: 800; line-height: 1.15; }
+html[data-ui='soft'] .oz-listtitle .sub { font-size: 11.5px; }
+html[data-ui='edge'] .oz-listtitle .t { font-size: 12.5px; font-weight: 700; letter-spacing: .22em; text-transform: uppercase; }
+html[data-ui='edge'] .oz-listtitle .sub { font-size: 9.5px; font-weight: 400; letter-spacing: .14em; text-transform: uppercase; margin-top: 2px; }
+html[data-ui='edge'] .oz-listhead { border-bottom: 1px solid var(--oz-border); margin: 0 -12px 10px; padding: 0 12px; }
+/* the search key is in the header; the keys row keeps new session (soft: the round +, edge: the dashed row) and the terminal key */
+html:is([data-ui='soft'], [data-ui='edge']) .oz-searchkey { display: none; }
+
+/* rows: soft = round cards with the role as a word chip and a state dot; edge = cut-corner bars with a state edge, [ROLE] codes */
+html[data-ui='soft'] .oz-row:not(.oz-tile) {
+  border-radius: 20px; padding: 10px 14px 11px; font-family: var(--oz-round);
+}
+html[data-ui='soft'] .oz-row:not(.oz-tile) .oz-r1 { font-size: 15px; font-weight: 800; gap: 8px; }
+html[data-ui='soft'] .oz-row:not(.oz-tile) .oz-r2 { font-size: 13px; margin-top: 3px; }
+html[data-ui='soft'] .oz-row[data-rs='asks'] { background: color-mix(in srgb, var(--oz-active) 11%, var(--oz-surface)); border-color: color-mix(in srgb, var(--oz-active) 40%, transparent); }
+html[data-ui='soft'] .oz-row[data-rs='asks'] .oz-r2 { color: var(--oz-active); font-weight: 700; }
+.oz-role {
+  flex: none; font-size: 11px; font-weight: 800; padding: 1px 9px; border-radius: 999px;
+  background: color-mix(in srgb, var(--oz-info) 12%, transparent); color: var(--oz-info); margin-right: 6px;
+}
+html[data-ui='soft'] .oz-r1 > [data-dot] { font-size: 0; width: 9px; height: 9px; border-radius: 50%; background: currentColor; display: inline-block; flex: none; }
+html[data-ui='soft'] .oz-sw { border-radius: 20px; }
+
+html[data-ui='edge'] .oz-row:not(.oz-tile) {
+  border: 0; background: var(--oz-surface); padding: 9px 14px 10px 16px;
+  font-family: 'Commit Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+html[data-ui='edge'] .oz-row:not(.oz-tile)::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--oz-border); }
+html[data-ui='edge'] .oz-row[data-rs='working']::before { background: var(--oz-success); }
+html[data-ui='edge'] .oz-row[data-rs='asks']::before { background: var(--oz-active); }
+html[data-ui='edge'] .oz-row[data-rs='failed']::before { background: var(--oz-danger); }
+html[data-ui='edge'] .oz-row[data-rs='asks'] { background: color-mix(in srgb, var(--oz-active) 9%, var(--oz-surface)); }
+html[data-ui='edge'] .oz-row:not(.oz-tile) .oz-r2 { font-size: 10px; letter-spacing: .12em; text-transform: uppercase; margin-top: 3px; }
+html[data-ui='edge'] .oz-row[data-rs='asks'] .oz-r2 { color: var(--oz-active); text-transform: none; letter-spacing: 0; font-size: 12px; }
+html[data-ui='edge'] .oz-row[data-rs='working'] .oz-r2 { color: var(--oz-success); }
+html[data-ui='edge'] .oz-row[data-rs='failed'] .oz-r2 { color: var(--oz-danger); }
+html[data-ui='edge'] .oz-r1 > [data-dot] { display: none; }
+html[data-ui='edge'] .oz-r1 .oz-st { display: none; }
+html[data-ui='edge'] .oz-sw { clip-path: var(--oz-cut-12); }
+html[data-ui='edge'] .oz-r1 time { letter-spacing: .1em; }
+
+/* new session: soft = a round + key, edge = a dashed bar */
+html[data-ui='soft'] .oz-newkey {
+  position: fixed; right: 18px; bottom: calc(20px + env(safe-area-inset-bottom)); z-index: 5; width: 56px; height: 56px; min-width: 56px; padding: 0;
+  border-radius: 50%; background: var(--oz-text); color: var(--oz-bg); border: 0; box-shadow: 0 6px 16px rgba(42, 34, 69, .28);
+  font-size: 0; flex: none; justify-content: center;
+}
+html[data-ui='soft'] .oz-newkey > span { display: none; }
+html[data-ui='soft'] .oz-newkey svg { width: 22px; height: 22px; stroke-width: 2; }
+html[data-ui='edge'] .oz-newkey {
+  height: 44px; justify-content: center; border: 1px dashed var(--oz-border); background: transparent; color: var(--oz-dim);
+  font-size: 10.5px; letter-spacing: .18em; text-transform: uppercase; clip-path: none;
+}
+
+/* ── keys, fields, messages, type — the whole app in the set ── */
+html[data-ui='soft'] body { font-family: var(--oz-round); }
+html[data-ui='soft'] .oz-k { border-radius: 999px; }
+html[data-ui='soft'] .oz-k.sm { padding: 0 10px; }
+html[data-ui='soft'] .oz-field { border-radius: 999px; padding: 0 16px; font-family: var(--oz-round); }
+html[data-ui='soft'] .oz-box { border-radius: 16px; }
+html[data-ui='soft'] .oz-dock, html[data-ui='soft'] .oz-deck { border-radius: 20px; }
+html[data-ui='soft'] [data-slot='bubble-content'] { border-radius: 18px; }
+html[data-ui='soft'] [data-slot='message'][data-align='end'] [data-slot='bubble-content'] { border-bottom-right-radius: 6px; }
+html[data-ui='soft'] [data-slot='message'][data-align='start'] [data-slot='bubble-content'] { border-bottom-left-radius: 6px; }
+html[data-ui='edge'] body { font-family: 'Commit Mono', ui-monospace, SFMono-Regular, Menlo, monospace; }
+html[data-ui='edge'] .oz-k:not(.oz-back):not(.oz-newkey), html[data-ui='edge'] .oz-field { clip-path: var(--oz-cut-8); }
+html[data-ui='edge'] .oz-badge, html[data-ui='edge'] .oz-sessions-badge { z-index: 1; }
+html[data-ui='edge'] .oz-head a.truncate, html[data-ui='edge'] .oz-head [data-testid='home-title'] { letter-spacing: .2em; text-transform: uppercase; }
+html[data-ui='edge'] [data-slot='bubble-content'] { border-radius: 0; clip-path: var(--oz-cut-8); }

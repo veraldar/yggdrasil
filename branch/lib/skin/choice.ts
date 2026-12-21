@@ -92,3 +92,12 @@ export function skinDisplayName(c: SkinChoice, installed: unknown): string {
   const hit = list.find((x) => x && x.sha256 === c.sha256) ?? list.find((x) => x && x.id === c.id);
   return plain(hit?.name) || c.id;
 }
+
+/** The one walk (addendum 14, ruling Q): root list → a root's MAIN → `sessions` → its session list → a session, for EVERY
+ *  root — yggdrasil's included — as soon as skins are in use: not turned off on this device, and a skin chosen on at least
+ *  one root of the tree. Otherwise the app is exactly today's (a root tap opens its session list). Pure. */
+export function walkOn(tree: TreeLike | null | undefined, off: boolean): boolean {
+  if (off || !tree) return false;
+  const all = [tree.home, ...(tree.roots ?? [])] as Array<{ skin?: unknown } | null | undefined>;
+  return all.some((r) => !!readSkinChoice(r?.skin));
+}

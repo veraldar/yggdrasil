@@ -15,22 +15,24 @@
  *  the app's world unless one was picked for this computer (lib/worlds.ts).
  *  A computer that is off keeps its world, its last known rows (greyed, read-only) and says
  *  when it was last seen in its MAIN bar. Nothing is queued. */
-import { useRootIdentity } from '@/components/root-identity';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTheme } from 'next-themes';
 import { useRouter } from 'next/navigation';
-import { HomeBand, HomeHead } from '@/components/app/home-parts';
+import { HomeBand, HomeHead, ListHead, listSub } from '@/components/app/home-parts';
 import { LineIcon } from '@/components/line-icon';
 import { MainBar, type MainBarRow } from '@/components/main-bar';
-import { takeListFromMain } from '@/lib/skin/nav';
+import { useRootIdentity } from '@/components/root-identity';
 import { HOME_ROOT_KEY, type Tree } from '@/components/roots-sheet';
-import { useSkinScope } from '@/components/skin/skin-provider';
+import { RoleTag } from '@/components/skin/role-tag';
+import { useSkinScope, useUiSet } from '@/components/skin/skin-provider';
+import { MainFace } from '@/components/skin/skin-stage';
 import { RootsBarFigure } from '@/components/skin/skin-stage';
 import { YggRoots } from '@/components/ygg';
-import { engineWord, roleOf, sessionTag } from '@/lib/agents';
+import { engineWord } from '@/lib/agents';
 import { countUnseen, forRoot, seenInit } from '@/lib/artifact-read';
 import { CARD_ST, type Card } from '@/lib/card';
 import { lastRead } from '@/lib/read';
+import { takeListFromMain } from '@/lib/skin/nav';
 import { slugify } from '@/lib/slug';
 import { MAIN_SLUG, isMainSlug, isOnboardPrompt } from '@/lib/tree-first';
 import {
@@ -124,6 +126,8 @@ export default function RootPage(_: { params: Promise<{ root: string }> }) {
 
 function RootHome({ rootId }: { rootId: string }) {
   const router = useRouter();
+  // the UI set this page wears (the root's skin, addendum 14, P): plain = today's list
+  const ui = useUiSet();
   const enc = encodeURIComponent(rootId);
   const { setTheme: setHomeTheme } = useTheme();
 
@@ -494,9 +498,16 @@ function RootHome({ rootId }: { rootId: string }) {
     });
   };
 
-  // a tap on this root in the root list, for a root wearing a skin whose flow is `main` (lib/skin/nav.ts): the list is
-  // not where it opens — MAIN takes this page's place, so back from MAIN is the root list
+  // a tap on this root in the root list (the one walk, lib/skin/nav.ts): the list is not where it opens — MAIN takes this
+  // page's place, so back from MAIN is the root list. Until MAIN is up this page shows nothing (not a flash of the list).
   const autoMain = useRef(false);
+  const [opening, setOpening] = useState(false);
+  useLayoutEffect(() => {
+    if (isHome || new URLSearchParams(location.search).get('open') !== 'main') return;
+    setOpening(true);
+    const t = setTimeout(() => setOpening(false), 8000); // MAIN never came: the list is there to use
+    return () => clearTimeout(t);
+  }, [isHome]);
   useEffect(() => {
     if (autoMain.current || isHome || !reachable) return;
     if (new URLSearchParams(location.search).get('open') !== 'main') return;
@@ -564,6 +575,9 @@ function RootHome({ rootId }: { rootId: string }) {
         <button
           type="button"
           className={`oz-row ${depth > 0 ? 'compact' : ''} ${unread ? 'unread' : ''}`}
+          data-rs={
+            needs ? 'asks' : working ? 'working' : statusKey === 'failed' ? 'failed' : 'quiet'
+          }
           data-testid="root-sess"
           data-id={s.id}
           disabled={!canOpen || busy}
@@ -572,28 +586,28 @@ function RootHome({ rootId }: { rootId: string }) {
         >
           <div className="oz-r1">
             {working ? (
-              <span className={`oz-breathe ${dot} text-[var(--oz-success)]`} aria-label="working">
+              <span
+                className={`oz-breathe ${dot} text-[var(--oz-success)]`}
+                aria-label="working"
+                data-dot=""
+              >
                 ●
               </span>
             ) : st?.dot && reachable ? (
-              <span className={dot} style={{ color: st.c }} aria-hidden="true">
+              <span className={dot} style={{ color: st.c }} aria-hidden="true" data-dot="">
                 ●
               </span>
             ) : openQ && reachable ? (
-              <span aria-label="open question">○</span>
+              <span aria-label="open question" data-dot="">
+                ○
+              </span>
             ) : unread && reachable ? (
-              <span className={dot} aria-label="unread">
+              <span className={dot} aria-label="unread" data-dot="">
                 ●
               </span>
             ) : null}
             <span className={`t ${depth ? 'opacity-85' : ''}`}>
-              <span
-                className="mr-1 opacity-60"
-                aria-hidden="true"
-                title={s.harness ? 'your terminal conversation' : roleOf(s.agent)}
-              >
-                [{sessionTag(s, false)}]
-              </span>
+              <RoleTag s={s} isMain={false} ui={ui} />
               {s.title || s.id}
             </span>
             {kids.length > 0 && (
@@ -668,6 +682,12 @@ function RootHome({ rootId }: { rootId: string }) {
     void loadAll();
   };
 
+  if (opening && (reachable || !tree)) {
+    return (
+      <div className="min-h-dvh bg-[var(--oz-bg)]" aria-busy="true" data-testid="root-opening" />
+    );
+  }
+
   return (
     <div
       data-theme={world ?? undefined}
@@ -684,38 +704,61 @@ function RootHome({ rootId }: { rootId: string }) {
       >
         {/* the home screen's header and band, for this computer: its name is the way into
             its settings, the artifacts key opens its own files, the roots key every computer */}
-        <HomeHead
-          title={label}
-          settingsHref={`/roots/${hs}/settings`}
-          artifactsHref={`/roots/${hs}/artifacts`}
-          unseen={unseenArts}
-          joins={tree?.joins?.length ?? 0}
-          behind={tree?.roots.filter((r) => r.behind).length ?? 0}
-          loading={loading}
-          gone={!!tree && !reachable}
-          onRefresh={refresh}
-        />
-        <HomeBand
-          name={label}
-          working={runningCount}
-          walk={branchWorking}
-          only={onlyWorking}
-          onToggle={() => setOnlyWorking((v) => !v)}
-          testId="root-band"
-        />
+        {ui === 'plain' ? (
+          <>
+            <HomeHead
+              title={label}
+              settingsHref={`/roots/${hs}/settings`}
+              artifactsHref={`/roots/${hs}/artifacts`}
+              unseen={unseenArts}
+              joins={tree?.joins?.length ?? 0}
+              behind={tree?.roots.filter((r) => r.behind).length ?? 0}
+              loading={loading}
+              gone={!!tree && !reachable}
+              onRefresh={refresh}
+            />
+            <HomeBand
+              name={label}
+              working={runningCount}
+              walk={branchWorking}
+              only={onlyWorking}
+              onToggle={() => setOnlyWorking((v) => !v)}
+              testId="root-band"
+            />
+          </>
+        ) : (
+          <ListHead
+            ui={ui}
+            title={label}
+            sub={listSub(
+              topSessions.length,
+              displaySessions.filter((x) => !!(x.card?.needs || '').trim()).length
+            )}
+            onBack={() => {
+              if (isHome) {
+                if (takeListFromMain()) router.back();
+                else router.push('/session/main');
+              } else openRemoteMain();
+            }}
+            face={<MainFace size={34} />}
+            settingsHref={`/roots/${hs}/settings`}
+            artifactsHref={`/roots/${hs}/artifacts`}
+            unseen={unseenArts}
+          />
+        )}
 
         {/* the home screen's new-session key: the session is made on this computer */}
         <div className="mb-2 flex items-stretch gap-1.5">
           <button
             type="button"
-            className={`oz-k ok h-11 flex-1 justify-start px-3 text-[13px] ${
+            className={`oz-k ok oz-newkey h-11 flex-1 justify-start px-3 text-[13px] ${
               reachable ? '' : 'oz-gone'
             }`}
             disabled={!reachable || busy}
             data-testid="roots-new"
             onClick={() => setCreating((c) => !c)}
           >
-            <LineIcon name="plus" size={14} /> new session
+            <LineIcon name="plus" size={14} /> <span>new session</span>
           </button>
         </div>
 
@@ -775,7 +818,7 @@ function RootHome({ rootId }: { rootId: string }) {
       </main>
 
       {/* Bottom MAIN bar: home keeps full MainBar (hold-to-talk); remote opens that computer's MAIN */}
-      {isHome ? (
+      {ui !== 'plain' ? null : isHome ? (
         <MainBar
           main={homeMainRow}
           branchWorking={displaySessions.some(isWorking)}
@@ -825,7 +868,6 @@ function RootHome({ rootId }: { rootId: string }) {
           />
         </div>
       )}
-
     </div>
   );
 }

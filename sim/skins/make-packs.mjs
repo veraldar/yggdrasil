@@ -126,5 +126,32 @@ seal('extra', extra, { registry: true });
 // 9. a pack whose stored bytes are altered after it was installed (the rig does it): the app's own check must refuse it
 seal('badhash', mini('badhash', 'badhash', 'drawn', ['presence'], readFileSync(path.join(SK, 'template/pack/stage/presence.html'), 'utf8')));
 
+// 10. the three UI sets (addendum 14, P). softface: a drawn skin that names `soft` (the template's presence + home stages, a light
+//     theme); softbad: the same set, a live home stage that never says ready (the figure fails, the tile keeps set + colours); edgebar: a live
+//     MAIN stage that names `edge` (recede, a dark theme); edgedead: the same set, its stage never says ready (fallback within 1 s).
+const light = (id, bg) => ({ ...theme(id, bg, { rule: 'solid' }), scheme: 'light', tokens: { ...theme(id, bg).tokens, surface: '#fffdf8', 'surface-hover': '#f6ecdc', border: 'rgba(42,34,69,.16)', text: '#2a2245', dim: '#6b6585', info: '#3a5bd0' } });
+const softPack = (name) => {
+  const d = copyPack(path.join(SK, 'template/pack'));
+  const P = path.join(d, 'pack');
+  const m = readJson(path.join(P, 'skin.json'));
+  Object.assign(m, { id: name, name: name[0].toUpperCase() + name.slice(1), ui: 'soft', themes: ['cream'], default: 'cream' });
+  rmSync(path.join(P, 'themes/plain.json'));
+  w(P, 'skin.json', JSON.stringify(m, null, 2));
+  w(P, 'themes/cream.json', JSON.stringify(light('cream', '#fdf5ea')));
+  return d;
+};
+seal('softface', softPack('softface'));
+// softbad: a live skin whose home stage loads and never says ready (the figure fails; the tile keeps its set and colours)
+const softbad = mini('softbad', 'softbad', 'live', ['home'], '<!doctype html><html><body><canvas></canvas><script>/* loads, never ready */</script></body></html>', { ui: 'soft', themes: ['cream'], default: 'cream' });
+w(softbad, 'pack/themes/cream.json', JSON.stringify(light('cream', '#fdf5ea')));
+seal('softbad', softbad);
+const edgePack = (name, html) => {
+  const d = mini(name, name, 'live', ['main'], html, { recede: true, ui: 'edge', themes: ['night'], default: 'night' });
+  w(d, 'pack/themes/night.json', JSON.stringify(theme('night', '#0a0a10', { rule: 'solid' })));
+  return d;
+};
+seal('edgebar', edgePack('edgebar', echo()));
+seal('edgedead', edgePack('edgedead', '<!doctype html><html><body><canvas></canvas><script>/* loads, never ready */</script></body></html>'));
+
 rmSync(path.join(out, '.build'), { recursive: true, force: true });
 writeFileSync(path.join(out, 'index.json'), JSON.stringify(index, null, 1));

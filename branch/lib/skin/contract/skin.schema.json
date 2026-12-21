@@ -167,12 +167,22 @@
       "type": "boolean",
       "description": "main slot only: while a reply is spoken the app's UI steps back and the stage fills the screen"
     },
+    "ui": {
+      "enum": [
+        "plain",
+        "soft",
+        "edge"
+      ],
+      "default": "plain",
+      "description": "which of the app's built-in UI sets the skin wears: plain (default, today's look), soft (round tiles and cards, pill keys) or edge (full-width dark bars with a cut corner). The set is the app's code; the pack only names it and brings no CSS or script for the app's pages."
+    },
     "flow": {
       "enum": [
         "list",
         "main"
       ],
-      "description": "what a tap on a root of the root list opens when this skin is worn: \"list\" (default) = that root's session list, today's page; \"main\" = that root's MAIN with the skin full screen (needs the main slot); the skin and its theme exist on MAIN's page only, the session list is today's home screen, reached by the labelled `sessions` key. Both start at the root list, which is the app's own page."
+      "deprecated": true,
+      "description": "retired (rev 5): every skin walks root list, MAIN, session list, session. Accepted and ignored; the kit warns."
     }
   },
   "allOf": [

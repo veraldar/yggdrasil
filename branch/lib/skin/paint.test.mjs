@@ -18,6 +18,7 @@ const { skinPaintScript } = await import('./paint.ts');
 
 const run = (pathname, store, search = '') => {
   const props = {};
+  const attrs = {};
   const meta = { content: '', setAttribute(k, v) { this[k] = v; } };
   const win = {};
   const ctx = vm.createContext({
@@ -25,11 +26,11 @@ const run = (pathname, store, search = '') => {
     location: { pathname, search },
     URLSearchParams,
     localStorage: { getItem: (k) => (k in store ? store[k] : null) },
-    document: { documentElement: { style: { setProperty: (k, v) => (props[k] = v) } }, querySelector: () => meta },
+    document: { documentElement: { style: { setProperty: (k, v) => (props[k] = v) }, setAttribute: (k, v) => (attrs[k] = v) }, querySelector: () => meta },
     decodeURIComponent, encodeURIComponent, JSON, RegExp,
   });
   vm.runInContext(skinPaintScript('oz-home-root', 'oz-session-roots'), ctx);
-  return { props, meta, win };
+  return { props, attrs, meta, win };
 };
 const entry = { vars: { '--oz-bg': '#fdf5ea', '--oz-text': '#222', '--evil': 'x' }, scheme: 'light' };
 const store = {
@@ -57,12 +58,27 @@ test('only --oz-* tokens are written', () => {
   assert.ok(!('--evil' in r.props));
   assert.deepEqual([...r.win.__ozSkinPainted].sort(), ['--oz-bg', '--oz-text', 'color-scheme']);
 });
-test('the root list, the door and unknown pages paint nothing (the app\'s own pages)', () => {
-  for (const p of ['/roots', '/roots/', '/', '/settings', '/pair', '/artifacts']) {
+test('the root list wears the HOME root\'s skin (addendum 14, R); the door and unknown pages paint nothing', () => {
+  for (const p of ['/roots', '/roots/']) {
+    const r = run(p, store);
+    assert.equal(r.props['--oz-bg'], '#fdf5ea', p);
+    assert.equal(r.win.__ozSkinScope(p), 'home', p);
+  }
+  for (const p of ['/', '/settings', '/pair', '/artifacts']) {
     const r = run(p, store);
     assert.deepEqual({ ...r.props }, {}, p);
     assert.equal(r.win.__ozSkinScope(p), null, p);
   }
+});
+test('the UI set is painted as data-ui (soft, edge); plain paints none; a theme-less skin still paints its set', () => {
+  const st = (e) => ({ ...store, 'oz-skin-paint': JSON.stringify({ home: e }) });
+  assert.equal(run('/omarchy', st({ ...entry, ui: 'soft' })).attrs['data-ui'], 'soft');
+  assert.equal(run('/omarchy', st({ ...entry, ui: 'edge' })).attrs['data-ui'], 'edge');
+  assert.ok(!('data-ui' in run('/omarchy', st({ ...entry, ui: 'plain' })).attrs));
+  assert.ok(!('data-ui' in run('/omarchy', st({ ...entry, ui: 'glass' })).attrs));
+  const bare = run('/omarchy', st({ vars: {}, scheme: null, ui: 'edge' }));
+  assert.equal(bare.attrs['data-ui'], 'edge');
+  assert.deepEqual([...bare.win.__ozSkinPainted], ['data-ui']);
 });
 test('no entry for the scope, or garbage in the store: nothing painted, nothing thrown', () => {
   assert.deepEqual({ ...run('/roots/nobody', store).props }, {});

@@ -1,6 +1,6 @@
 # ygg-skin/1 — the skin contract
 
-Status: 1.0.0 (rev 4 — 20 Dec, after the owner's root-list-first words: flow, `sessions` key, dock 130, no portrait slot; rev 3: the repo architecture of 20 Dec — `pack/` + `PACK.sha256`, kinds plain / drawn / live, themes as data, the state rule as code), 2026-12-20.
+Status: 1.0.0 (rev 5 — 21 Dec, wireframes rev 2.6: one walk for every skin, `ui` sets, `flow` retired, `home` uses, fallback keeps the set; rev 4 — 20 Dec: `sessions` key, dock 130, no portrait slot; rev 3: the repo architecture of 20 Dec — `pack/` + `PACK.sha256`, kinds plain / drawn / live, themes as data, the state rule as code), 2026-12-20.
 This file is the truth for the app host, the kit and every skin pack. This folder, `contract/`, is the contract: the app copies it at a pin
 (`ygg-skin` commit + hash), nothing is generated from the app. Where a schema or `snapshot.ts` here and this text disagree, fix one of them in
 the same commit. `contract/` = `ygg-skin-1.md` (this text), `snapshot.ts` (the types and the state rule, as code, with its tests),
@@ -67,15 +67,21 @@ a file cannot be left out of the hash by forgetting to name it; and a source fil
   "channels": ["state", "voice", "levels", "mood", "counts"],   // optional: what it reads; "text" for drawn skins only
   "poses": ["working", "delegating", "done", "error", "in", "out", "speaking", "listening"],   // optional: drawn distinctly
   "recede": true,                     // optional, main slot only (§5)
-  "flow": "list"                      // optional: "list" (default) | "main" — what a root tap opens (§5)
+  "ui": "soft",                       // optional: "plain" (default) | "soft" | "edge" — which of the app's UI sets the skin wears (§5, §6)
+  "flow": "list"                      // retired: accepted and ignored (§5); the kit warns
 }
 ```
 - `kind` decides what must be in the pack: **plain** has `slots: []` and no stage; **drawn** has a `stage/<slot>.html` for each slot;
   **live** has a `stage/<slot>.live.html` for each slot.
 - `looks`: one stage file serves every look (it reads `data-look` / `snap.look`). The look worn is chosen per root. A **theme** is a different
   thing: a palette for the app (§6), chosen per root too, and not tied to a look.
-- `slots`: `presence` (MAIN's figure, §5), `home` (the small round figure in MAIN's bar of the home screen, once), `main` (all of MAIN's page).
-- `flow`: which of the app's two fixed flows the skin wears (§5): `list` (default) or `main`, which needs the `main` slot. The skin only names it; it brings no navigation.
+- `slots`: `presence` (MAIN's figure, §5), `home` (the skin's small round figure, §5), `main` (all of MAIN's page).
+- `ui`: which of the app's three UI sets the skin wears: `plain` (default; today's look: square, rows), `soft` (round tiles and cards, bubbles, pill keys) or
+  `edge` (full-width dark bars with a cut corner, a state edge, spaced caps). A set is **the app's code**: it fixes the root tile, the layout of the root list and of
+  the session list, the shape of keys and fields, of messages and the type. A pack only **names** a set; it brings no CSS and no script for the app's own pages
+  (§6 safety rule, unchanged). A new set is an app release and a contract revision, never a pack. A host that does not know the value wears `plain`.
+- `flow`: **retired** (rev 5). Every skin walks the same path (§5). The field is still accepted, whatever of its old values (`list` | `main`), and ignored; the kit
+  warns about it. Old packs stay valid (1.x compatible).
 - `poses`: the poses the stage draws distinctly; the kit checks each one differs from `idle`. `needs` in the list means "the needs overlay is drawn".
   A pose not listed is drawn as its fallback (§3.2). Absent = the stage claims none.
 - `voice`: per look: the speech door voice id and speed the app asks for while this look is worn.
@@ -211,9 +217,9 @@ line (joined with `\n`, at most 5, each cut at 140 characters; style the element
 
 ### 4.5 Readiness and fallback (host)
 The bytes get 15 s; then a drawn stage is ready at `load` (if `data-kind="drawn"` is present) and a live
-stage must say `ready` within 3 s after `load`. Otherwise, or on any error, **that place shows today's UI within 1 s and the theme stays**.
+stage must say `ready` within 3 s after `load`. Otherwise, or on any error, **that place drops the figure within 1 s and the page keeps its UI set and colours** (§5, Fallback).
 A stage that runs under 15 frames a second for 10 s is dropped the same way — a live stage reports its rate in `perf`; a `main` stage that sends
-no `perf` for 10 s is dropped too. Other fallbacks, all landing on the compiled-in `yggdrasil` in the root's last world (the root's `theme`,
+no `perf` for 10 s is dropped too. Other fallbacks — the skin itself cannot be worn — land on the compiled-in `yggdrasil` in the root's last world (the root's `theme`,
 never cleared): no skin chosen (an old brain, or nobody picked) · the skin is not in the library or its pack id does not match its pin ·
 the skin's `interface` range does not contain the app's contract version (not offered; if worn, `yggdrasil`).
 
@@ -225,12 +231,13 @@ Three places, each a rectangle the app owns; a stage only shows (taps pass throu
   mic bars (the bars stay mounted, they feed the mic level, and are hidden only behind a stage that is ready) — and the slot above the chat is
   not shown; leaving hands-free puts it back (the stage loads again from the cache). The strip's tap (send what you said) stays the app's: the
   frame has `pointer-events:none`. A dock stage that fails leaves the bars as they were.
-- `home`: the small round figure (about 54 px; the kit checks it at 56×56) at the right end of the MAIN bar of a root's home screen — MAIN's face, **one
-  place only, and only in a skin whose flow is `list`**. The stage simplifies itself (an orbit becomes a ring) and must still show working and error at
-  that size (the kit checks both against idle). A skin without a `home` stage shows the app's own badge there. Session rows, other sessions' headers
-  and the root list have no stage: they are the app's own (many moving figures in a list cost frames; the app's dot already tells the state).
-- `main`: a full page behind MAIN's session page — **MAIN only**; home, roots, other sessions and settings stay as they
-  are. Any skin may claim it (in practice a live one). The frame is fixed, full width and 100lvh high
+- `home`: the skin's small round figure — a drawn or live stage, scaled to its frame (36 to 72 px square; the kit checks it at 56×56). It shows **in these places only**:
+  the skin's tile on the root list (72 px; 52 px in a one-column list), the back pill of its session list (MAIN's face and state), the header of MAIN's page while the
+  on-screen keyboard is up (36 px, the stage above the chat folds into it), and — through the `dock` frame of `presence` — the hands-free strip. **Never on a session row,
+  never in another session's header.** The stage simplifies itself (an orbit becomes a ring) and must still show working and error at that size (the kit checks both
+  against idle). A skin without a `home` stage shows the app's own badge in those places. Many moving figures in a list cost frames; the app's dot already tells the state.
+- `main`: a full page behind MAIN's session page — **MAIN only**: a live frame is never in a list or on another session's page (those wear the skin's set and
+  theme, §5 below, but carry no stage frame). Any skin may claim it (in practice a live one). The frame is fixed, full width and 100lvh high
   (the keyboard never resizes it; `kbd` / `data-kbd` tells the stage, only the host's scrim deepens), `pointer-events:none`,
   never gets text. The app keeps all its UI above it (header, chat, composer, voice) under a readable scrim, and anchors
   MAIN's message list to the bottom. Framing: a portrait stage, 360×640 to 412×915; the subject in the upper half, the
@@ -243,25 +250,28 @@ Three places, each a rectangle the app owns; a stage only shows (taps pass throu
   and the deck's own controls (the `sessions` key, ■ stop, ⏸ pause, speed, in that order) stay. The UI comes back within 250 ms on any tap
   on the screen, on a key, or at the end of the reply (reduced motion: a cut). **That tap never stops the voice**, and in hands-free it never counts
   as the dock's "tap = send": the first tap only brings the UI back, nothing is sent (the deck's own controls act as usual).
-- **Flow** (`skin.json` `flow`: `"list"` (default) | `"main"`, the second needs the `main` slot). Both start at the **root list**; they differ only in what
-  a root tap opens. A skin never defines navigation: the app has these two flows and the skin only says which one it wears.
-  - **The root list is the app's own page, not a root's.** Each row is drawn in its root's last world (never in a skin's theme); a root that wears
-    another skin than yggdrasil gets one plain word in its second line (`· skin <name>`). No emblem, portrait, figure, frame or image.
-  - **Session rows are plain in every skin.** The session's role tag first (`MAI LEA BUI FIX REV RES TRM`, the app's own badge), then today's row.
-    No figure per row and none in another session's header. A skin's stage never appears in a list.
-  - `list`: a root tap opens that root's session list (today's home screen, MAIN one row of it), then a session. The skin's theme dresses **every page of
-    that root**, as a world does (so does `home`, once, §5 above), and its `presence` stage sits on MAIN's page.
-  - `main`: a root tap opens that root's MAIN with the skin full screen. The skin exists on **MAIN's page only** — stage, theme, words: the app applies
-    a flow-`main` skin's theme to MAIN's page and nowhere else. The root's session list, its other sessions and its settings are today's pages in the
-    root's last world.
-  - **The way from MAIN to the list is a labelled key `sessions`**, with a count badge (how many sessions of this root ask for the user). It is the first key
-    of MAIN's header key group, and the first of the stepped-back control row while the skin speaks (`sessions · ■ · ⏸ · speed`). When the skin falls back
-    to the app's own MAIN the key stays. The list it opens is today's home screen, unchanged; its own MAIN bar opens MAIN.
-  - **There is no "back to MAIN" key anywhere.** Back steps out one level at a time, as plain history: session → list → MAIN → root list. The list is never
-    where a `main` root opens. The MAIN bar on the list goes back when MAIN is the previous entry, else it pushes.
-  Per root the look and the theme are chosen separately.
+- **The walk** (every skin; `flow` is retired). Root list → tap a root → **that root's MAIN** → the labelled `sessions` key → that root's **session list** → a
+  session. **Back goes up one level at a time**, as plain history: session → session list → MAIN → root list. yggdrasil walks it too (a root tap used to open the
+  session list). The skin never defines navigation: the path is the app's.
+  - **UI set** (`ui`, §2): the set decides the *shape* of the root tile, the root list, the session list, keys, fields and messages; the skin's **theme** (§6) the
+    colours. So a skin is a look and feel, not one layout in other colours. yggdrasil wears `plain`, Mochi `soft`, Vanta `edge` (their repos say so; the contract does
+    not hard-wire it). Both the set and the theme dress **every page of that root** — MAIN, its session list, other sessions, settings.
+  - **Root list.** The page wears the **home root's** skin (its set and theme); each tile wears **its own root's** skin (set and theme), so a root on another skin
+    keeps its own tile. A tile may carry the skin's `home` figure (above). No portrait, live frame, still, glow or scan line in any list.
+  - **Session rows are plain in every skin**: the role first (`MAI LEA BUI FIX REV RES TRM`; a word chip in `soft`, a `[ROLE]` code in `edge`), then the row. No figure
+    per row.
+  - **The way from MAIN to the list is a labelled key `sessions`**, with a count badge (how many sessions of this root ask for the user): the first key of MAIN's
+    header key group, and the first of the stepped-back control row while the skin speaks (`sessions · ■ · ⏸ · speed`). It stays when the skin falls back. There is no
+    "back to MAIN" key; the list's own MAIN bar (in `soft`, the back pill) goes back when MAIN is the previous entry, else it pushes.
+  - **Fallback** (a figure fails, §4.5): the page **keeps its set and its colours** and loses only the figure (the app's own badge takes its place). A live `main` that
+    fails or stalls becomes **its set's page in its colours** — for `edge`, an edge page in the skin's colours — within 1 s. Only a skin that cannot be worn at all (not
+    in the library, pin mismatch, interface out of range) lands on the compiled-in `yggdrasil` in the root's last world.
+  Per root the look and the theme are chosen separately; the set belongs to the skin.
 
 ## 6. Themes and words
+- **UI sets are not themes and not packs.** `ui` (§2) names one of the app's built-in sets (`plain`, `soft`, `edge`); the shapes — tiles, rows, keys, fields, messages,
+  type — are the app's own code. A theme only colours them. The safety rule below does not move: a pack ships **no CSS and no script** for the app's pages, and a new
+  set arrives with an app release (and a contract revision), never inside a pack.
 - `themes/<id>.json` (`theme.schema.json`) — **data only**: a pack never brings CSS or script for the app's own page. The app checks every value and
   maps the tokens to its own custom properties (`--oz-*`) itself.
   ```json
@@ -290,8 +300,7 @@ built-in `yggdrasil` is ever copied into the app repo (it is public): `skins/ski
 version, pack id) and tests hold the copied bytes to the lock.
 
 ### 7.1 Brain endpoints (host side, informative)
-- **The look page** (root settings, block `skin`): one row per installed skin — its preview, its kind, where its story starts (its `flow`: the session
-  list, or MAIN), and its themes or looks as chips; a chip wears that skin with that theme or look on this root. `yggdrasil`'s row carries the eight worlds.
+- **The look page** (root settings, block `skin`): one row per installed skin — its preview, its kind, its UI set (`ui`), and its themes or looks as chips; a chip wears that skin with that theme or look on this root. `yggdrasil`'s row carries the eight worlds.
 - `GET /skins` → installed packs `[{ id, sha256, kind, name, looks, version }]`
 - `POST /skins/install` `{ line }` → installs a registry line (home only)
 - `GET /skin/<sha256>/<path>` → a pack file (only files of `pack/`; `Content-Type` by extension)

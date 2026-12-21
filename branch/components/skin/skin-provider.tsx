@@ -26,16 +26,17 @@ import {
   type SkinChoice,
   type TreeLike,
   skinInTree,
+  walkOn,
 } from '@/lib/skin/choice';
 import { currentSkinOff } from '@/lib/skin/flag';
 import { manifestOf } from '@/lib/skin/manifest';
 import {
   type Manifest,
   type ThemeLook,
+  type UiSet,
   cleanTheme,
   cleanWords,
   lookOf,
-  parseManifest,
   themeOf,
   voiceOf,
 } from '@/lib/skin/pack';
@@ -58,20 +59,26 @@ export type Worn = {
 
 type Ctx = {
   worn: Worn | null;
-  setScope: (s: string | null | undefined, onMain?: boolean) => void;
+  /** the UI set this page wears (addendum 14, P): the worn skin's `ui`, plain when none is worn */
+  ui: UiSet;
+  /** the one walk is on (addendum 14, Q): skins are on and a skin is chosen somewhere in the tree */
+  walk: boolean;
+  setScope: (s: string | null | undefined) => void;
 };
-const SkinCtx = createContext<Ctx>({ worn: null, setScope: () => {} });
+const SkinCtx = createContext<Ctx>({ worn: null, ui: 'plain', walk: false, setScope: () => {} });
 
 export const useWornSkin = (): Worn | null => useContext(SkinCtx).worn;
+export const useUiSet = (): UiSet => useContext(SkinCtx).ui;
+export const useWalk = (): boolean => useContext(SkinCtx).walk;
 
-/** the page is about this root's skin (null: home; undefined: not known yet — no skin is worn). `onMain`: this is
- *  MAIN's page — a skin whose flow is `main` is worn there and nowhere else (contract §5, rev 4) */
-export function useSkinScope(rootId: string | null | undefined, onMain = false): void {
+/** the page is about this root's skin (null: home; undefined: not known yet — no skin is worn). A skin dresses every
+ *  page of its root, MAIN's included (addendum 14, ruling Q: `flow` is retired). */
+export function useSkinScope(rootId: string | null | undefined): void {
   const { setScope } = useContext(SkinCtx);
   useEffect(() => {
-    setScope(rootId, onMain);
-    return () => setScope(null, false);
-  }, [rootId, onMain, setScope]);
+    setScope(rootId);
+    return () => setScope(null);
+  }, [rootId, setScope]);
 }
 
 /** tell the provider a skin was chosen or cleared (the look page): it reads the tree again now */
@@ -86,6 +93,13 @@ async function jsonOf(sha: string, p: string): Promise<unknown> {
   } catch {
     return null;
   }
+}
+
+/** the UI set on <html> (`data-ui`, CSS in styles/brand.css): plain = no attribute, the app as it is */
+function applyUi(ui: UiSet) {
+  const el = document.documentElement;
+  if (ui === 'plain') el.removeAttribute('data-ui');
+  else el.setAttribute('data-ui', ui);
 }
 
 /** the theme's custom properties on <html> (and the colour scheme), and what it set taken off again */
@@ -106,11 +120,7 @@ function applyTheme(t: ThemeLook | null) {
 
 export function SkinProvider({ children }: { children: React.ReactNode }) {
   const [scope, setScopeRaw] = useState<string | null | undefined>(null);
-  const [mainPage, setMainPage] = useState(false);
-  const setScope = useCallback((s: string | null | undefined, onMain = false) => {
-    setScopeRaw(s);
-    setMainPage(onMain);
-  }, []);
+  const setScope = useCallback((s: string | null | undefined) => setScopeRaw(s), []);
   const [tree, setTree] = useState<TreeLike | null>(null);
   const [off, setOff] = useState(true); // until the client has looked: no skin
   const [looked, setLooked] = useState(false); // the client has looked (`off` is its answer now)
@@ -180,7 +190,7 @@ export function SkinProvider({ children }: { children: React.ReactNode }) {
   const look = m ? lookOf(m, choice?.look) : '';
   const worn: Worn | null = useMemo(
     () =>
-      choice && m && (m.flow !== 'main' || mainPage)
+      choice && m
         ? {
             sha: choice.sha256,
             id: choice.id,
@@ -192,38 +202,52 @@ export function SkinProvider({ children }: { children: React.ReactNode }) {
             rootId: scope ?? null,
           }
         : null,
-    [choice, m, look, caps, counts, scope, mainPage]
+    [choice, m, look, caps, counts, scope]
   );
 
   // the worn theme, the skin's words and the look's voice — all gone again when the skin is
   const sha = worn?.sha;
   const themeId = worn?.theme || null;
-  const flowList = worn?.manifest.flow !== 'main';
+  const ui: UiSet = worn?.manifest.ui ?? 'plain';
   // the page's skin question is answered: nothing more can come to dress it (the pre-paint gives way only then)
   const settled = looked && (off || (tree !== null && (!choice || tried === choice.sha256)));
   const wordsFile = worn?.manifest.words ?? null;
   useLayoutEffect(() => {
-    if (!sha || !themeId) {
+    const keep = (t: ThemeLook | null) =>
+      // a skin dresses every page of its root: the next load paints its set and colours before the first frame
+      rememberPaint(
+        paintScope(),
+        t || ui !== 'plain' ? { vars: t?.vars ?? {}, scheme: t?.scheme ?? null, ui } : null
+      );
+    if (!sha) {
       // nothing is worn here — but not before the answer is in: the pre-paint (lib/skin/paint.ts) stands until then
       if (settled) {
         applyTheme(null);
+        applyUi('plain');
         if (!off) rememberPaint(paintScope(), null);
       }
       return;
+    }
+    if (!themeId) {
+      applyTheme(null);
+      applyUi(ui);
+      keep(null);
+      return () => applyUi('plain');
     }
     let live = true;
     void jsonOf(sha, `themes/${themeId}.json`).then((j) => {
       if (!live) return;
       const t = cleanTheme(j, themeId);
       applyTheme(t);
-      // a flow-list skin dresses its root's pages: the next load paints it before the first frame
-      rememberPaint(paintScope(), t && flowList ? { vars: t.vars, scheme: t.scheme } : null);
+      applyUi(ui);
+      keep(t);
     });
     return () => {
       live = false;
       applyTheme(null);
+      applyUi('plain');
     };
-  }, [sha, themeId, settled]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [sha, themeId, ui, settled]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     const voice = voiceOf(worn?.manifest ?? null, worn?.look ?? '');
     if (!sha || !wordsFile) {
@@ -240,6 +264,7 @@ export function SkinProvider({ children }: { children: React.ReactNode }) {
     };
   }, [sha, wordsFile, worn?.look]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const ctx = useMemo(() => ({ worn, setScope }), [worn]);
+  const walk = !off && walkOn(tree, off);
+  const ctx = useMemo(() => ({ worn, ui, walk, setScope }), [worn, ui, walk, setScope]);
   return <SkinCtx.Provider value={ctx}>{children}</SkinCtx.Provider>;
 }

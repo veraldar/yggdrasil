@@ -195,3 +195,10 @@ test('quantiseLevel: 1/64 steps, clamped to 0..1 (§4.1)', () => {
   assert.equal(S.quantiseLevel(0.5 + 1 / 100), 33 / 64);
   for (let i = 0; i <= 1000; i++) assert.equal((S.quantiseLevel(i / 1000) * 64) % 1, 0);
 });
+
+test('UI sets: plain | soft | edge, unknown or absent means plain (§2 ui)', () => {
+  assert.deepEqual([...S.UI_SETS], ['plain', 'soft', 'edge']);
+  assert.equal(S.DEFAULT_UI, 'plain');
+  for (const u of ['plain', 'soft', 'edge']) assert.equal(S.uiSetOf(u), u);
+  for (const u of [undefined, null, '', 'cozy', 'EDGE', 7]) assert.equal(S.uiSetOf(u), 'plain');
+});

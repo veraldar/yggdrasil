@@ -1089,10 +1089,10 @@ async function groupG(b) {
 }
 
 
-// ───────────────────────── h · flow (contract §5, rev 4) ─────────────────────────
+// ───────────────────────── h · `flow` is retired (addendum 14, Q): a skin dresses every page of its root ─────────────────────────
 async function groupH(b) {
   const htmlVar = (page, v) => page.evaluate((k) => document.documentElement.style.getPropertyValue(k), v);
-  // flow main: the skin is worn on MAIN's page only — the roots page of the same root is today's page
+  // a legacy pack that still says flow "main" (accepted, ignored): its theme dresses the root's home screen and its MAIN bar has the figure
   await setSkin('flowmain', 'one');
   const c1 = await phone(b);
   await c1.addInitScript(echoInit);
@@ -1100,24 +1100,25 @@ async function groupH(b) {
   const p1 = await c1.newPage();
   await p1.goto(`${APP}/roots/${ROOT}`, { waitUntil: 'domcontentloaded' });
   await p1.waitForSelector('.oz-roots', { timeout: 30000 });
-  await p1.waitForTimeout(3500);
-  check('h', 'flow main: the root\'s home screen (list) has no figure in MAIN\'s bar although the skin has a home stage', (await p1.locator('[data-testid="skin-home"]').count()) === 0);
-  check('h', 'flow main: and none of the skin\'s theme on the list page', (await htmlVar(p1, '--oz-rule')) === '' && (await htmlVar(p1, '--oz-bg')) === '');
+  await p1.waitForSelector('[data-testid="skin-home"]', { timeout: 30000 }).catch(() => {});
+  await p1.waitForTimeout(2500);
+  check('h', 'flow "main" is ignored: the root\'s home screen (list) has MAIN\'s figure in the bar (the skin has a home stage, set plain)', (await p1.locator('[data-testid="skin-home"]').count()) === 1);
+  check('h', 'and the skin\'s theme dresses the list page too', (await htmlVar(p1, '--oz-rule')) === 'dotted' && (await htmlVar(p1, '--oz-bg')) === '#0d1b2a', `${await htmlVar(p1, '--oz-rule')} ${await htmlVar(p1, '--oz-bg')}`);
   await c1.close();
   const c2 = await phone(b);
   await c2.addInitScript(echoInit);
   const p2 = await c2.newPage();
   await openMain(p2);
   await p2.waitForSelector('[data-testid="skin-main"][data-state="ready"]', { timeout: 30000 }).catch(() => {});
-  check('h', 'flow main: MAIN\'s page wears the skin (stage + theme)', (await p2.locator('[data-testid="skin-main"]').count()) === 1 && (await htmlVar(p2, '--oz-rule')) === 'dotted' && (await htmlVar(p2, '--oz-bg')) === '#0d1b2a', `${await htmlVar(p2, '--oz-rule')} ${await htmlVar(p2, '--oz-bg')}`);
+  check('h', 'MAIN\'s page wears the skin (stage + theme)', (await p2.locator('[data-testid="skin-main"]').count()) === 1 && (await htmlVar(p2, '--oz-rule')) === 'dotted' && (await htmlVar(p2, '--oz-bg')) === '#0d1b2a', `${await htmlVar(p2, '--oz-rule')} ${await htmlVar(p2, '--oz-bg')}`);
   await dismissAll(p2);
   await p2.getByTestId('sessions-key-header').click();
   await p2.waitForFunction(() => !/^\/session\/main/.test(location.pathname), null, { timeout: 15000 }).catch(() => {});
   await p2.waitForTimeout(2500);
-  check('h', 'flow main: one step back out of MAIN (the sessions key) is the app\'s own list: no stage, theme gone', (await p2.locator('[data-testid="skin-main"]').count()) === 0 && (await htmlVar(p2, '--oz-rule')) === '', `${new URL(p2.url()).pathname} rule=${await htmlVar(p2, '--oz-rule')}`);
+  check('h', 'one step out of MAIN (the sessions key): the list has no main stage, and the theme STAYS (it dresses every page of the root)', (await p2.locator('[data-testid="skin-main"]').count()) === 0 && (await htmlVar(p2, '--oz-rule')) === 'dotted', `${new URL(p2.url()).pathname} rule=${await htmlVar(p2, '--oz-rule')}`);
   await c2.close();
 
-  // flow list (the default): the theme dresses every page of the root (here the root's home screen) and MAIN's figure is in the bar once
+  // a pack with no stage in the list: its theme dresses the root's home screen, MAIN's figure is in the bar once
   await setSkin('duo', 'alpha', 'alpha');
   const c3 = await phone(b);
   await c3.addInitScript(() => localStorage.setItem('bifrost-door', 'v2'));
@@ -1125,135 +1126,243 @@ async function groupH(b) {
   await p3.goto(`${APP}/roots/${ROOT}`, { waitUntil: 'domcontentloaded' });
   await p3.waitForSelector('.oz-roots', { timeout: 30000 });
   await p3.waitForTimeout(3500);
-  check('h', 'flow list: the skin\'s theme is on the root\'s home screen too', (await htmlVar(p3, '--oz-rule')) === 'dotted', await htmlVar(p3, '--oz-rule'));
+  check('h', 'the skin\'s theme is on the root\'s home screen', (await htmlVar(p3, '--oz-rule')) === 'dotted', await htmlVar(p3, '--oz-rule'));
   await c3.close();
   await setSkin(null);
 }
 
 // ───────────────────────── j · the story (addendum 13): every skin starts on the root list; where a root tap goes; the list is plain ─────────────────────────
 async function groupJ(b) {
-  await ensureReal(b, 'j');
+  // rev 2.6 (addendum 14): ONE walk for every skin, and the app's three UI sets — plain (yggdrasil), soft (a Mochi-like fixture),
+  // edge (a Vanta-like fixture). Fixture packs name their set; the real packs name theirs from their next tags on.
+  const LAB_TOK = fs.readFileSync(path.join(RIG, 'lab/door-token'), 'utf8').trim();
   const pathOf = (p) => new URL(p.url()).pathname;
-  const urlIs = (p, re) => p.waitForFunction((src) => new RegExp(src).test(location.pathname), re.source, { timeout: 15000 }).then(() => true, () => false);
+  const urlIs = (p, re) => p.waitForFunction((src) => new RegExp(src).test(location.pathname), re.source, { timeout: 20000 }).then(() => true, () => false);
   const walked = async (c) => c.addInitScript(() => localStorage.setItem('bifrost-door', 'v2'));
-  // two sessions on the list, with two roles, so that a row has a role tag to show
-  // through the app's own route: it keeps a 60 s cache of the list that its own create / delete drop (the brain's would not)
-  const mk = async (title, agent) => (await j(`${APP}/api/session`, { method: 'POST', body: JSON.stringify({ name: title, agent }) })).id;
-  const ids = [await mk('story one', 'build'), await mk('story two', 'fix')];
-  const rowsOf = (p) => p.evaluate(() => Array.from(document.querySelectorAll('.oz-r1 .t')).filter((t) => !t.closest('.oz-roots')).map((t) => (t.innerText || '').trim()));
-  const clean = (p) => p.evaluate(() => ({ frames: document.querySelectorAll('iframe, img, canvas').length, main: document.querySelectorAll('[data-testid="skin-main"]').length, home: document.querySelectorAll('[data-testid="skin-home"]').length, rule: document.documentElement.style.getPropertyValue('--oz-rule'), bg: document.documentElement.style.getPropertyValue('--oz-bg') }));
-  try {
-    // ── flow main (Vanta's way) ──
-    await setSkin('flowmain', 'one');
-    const c1 = await phone(b);
-    await walked(c1);
-    await c1.addInitScript(echoInit);
-    const p = await c1.newPage();
+  const htmlVar = (p, v) => p.evaluate((k) => document.documentElement.style.getPropertyValue(k), v);
+  const lookOf = (n) => (n === 'softface' ? 'plain' : 'one');
+  const setLab = (name) => j(`${APP}/api/roots/lab/skin`, { method: 'PUT', body: JSON.stringify(name ? { id: packs[name].id, sha256: packs[name].sha, look: lookOf(name), theme: null } : { id: null }) });
+  for (const n of ['softface', 'edgebar', 'softbad', 'edgedead']) {
+    await ensureInstalled(n);
+    await fetch('http://127.0.0.1:4311/skins/install', { method: 'POST', headers: { 'content-type': 'application/json', 'x-ygg-door': LAB_TOK }, body: JSON.stringify({ dir: path.join(PACKS, n) }) });
+  }
+  // sessions with roles on both roots (the app's own route keeps a 60 s list cache that its own create / delete drop)
+  const mk = async (title, agent, root) => (await j(`${APP}/api/session`, { method: 'POST', body: JSON.stringify({ name: title, agent, ...(root ? { root } : {}) }) })).id;
+  const ids = [await mk('story one', 'build'), await mk('story two', 'fix'), await mk('lab one', 'build', 'lab'), await mk('lab two', 'fix', 'lab')];
+  const lists = (p) =>
+    p.evaluate(() => {
+      const rows = Array.from(document.querySelectorAll('.oz-sw .oz-row, [data-testid="root-sess"]'));
+      const first = (r) => {
+        const t = r.querySelector('.oz-r1 .t');
+        const tag = t?.firstElementChild;
+        return { tag: tag?.dataset?.testid === 'role-tag' ? (tag.innerText || '').trim() : null, title: (t?.innerText || '').trim() };
+      };
+      return {
+        rows: rows.map(first),
+        inRows: rows.reduce((n, r) => n + r.querySelectorAll('iframe, img, canvas, svg image, [data-testid^="skin-"]').length, 0),
+        all: document.querySelectorAll('main iframe, main img, main canvas, [data-testid^="skin-"]').length,
+        ui: document.documentElement.getAttribute('data-ui'),
+        bg: document.documentElement.style.getPropertyValue('--oz-bg'),
+      };
+    });
+  const tilesOf = (p) =>
+    p.evaluate(() =>
+      Array.from(document.querySelectorAll('[data-testid="root-row"]')).map((r) => ({
+        root: r.dataset.root,
+        ui: r.dataset.tileUi || 'plain',
+        faces: r.querySelectorAll('[data-testid="skin-home"]').length,
+        frames: r.querySelectorAll('iframe, img, canvas').length,
+        bg: getComputedStyle(r).backgroundColor,
+        h: Math.round(r.getBoundingClientRect().height),
+        w: Math.round(r.getBoundingClientRect().width),
+        text: (r.innerText || '').replace(/\n/g, ' | '),
+      }))
+    );
+  const roleRe = { plain: /^\[[A-Z]{3}\]$/, edge: /^\[[A-Z]{3}\]$/, soft: /^(main|lead|build|fix|review|research|terminal|[a-z-]{2,20})$/ };
+  const walkArm = async (label, { home, lab, set, root = 'home', face = false }) => {
+    const chk = (name, ok, detail = '') => check('j', `[${label}] ${name}`, ok, detail);
+    await setSkin(home, home ? lookOf(home) : null);
+    await setLab(lab);
+    const c = await phone(b);
+    await walked(c);
+    await c.addInitScript(echoInit);
+    const p = await c.newPage();
     await p.goto(`${APP}/`, { waitUntil: 'domcontentloaded' });
-    await p.waitForSelector('[data-testid="root-row"]', { timeout: 30000 });
-    await p.waitForTimeout(2500);
-    check('j', 'cold start lands on the root list (flow main root)', pathOf(p) === '/roots', pathOf(p));
-    const rl = await clean(p);
-    const row = (await p.locator('[data-testid="root-row"]').first().innerText()).replace(/\n/g, ' | ');
-    check('j', 'root list: no frame, image or canvas, none of her theme; the plain word "skin flowmain" in the row', rl.frames === 0 && rl.rule === '' && rl.bg === '' && row.includes('skin flowmain'), `${JSON.stringify(rl)} ${row}`);
-    await p.locator('[data-testid="root-row"]').first().click();
-    check('j', 'a tap on that root opens its MAIN, her page (stage + theme), not the list', (await urlIs(p, /^\/session\/main/)) && (await p.waitForSelector('[data-testid="skin-main"]', { timeout: 20000 }).then(() => true, () => false)), pathOf(p));
+    await p.waitForSelector('[data-testid="root-row"][data-root="lab"]', { timeout: 30000 });
+    // the tiles wear their skins once each pack's manifest is in (cold: a few fetches)
+    const setOfName = (n) => (n === 'softface' || n === 'softbad' ? 'soft' : n === 'edgebar' || n === 'edgedead' ? 'edge' : 'plain');
+    await p.waitForFunction(([h, l, root]) => {
+      const t = (r) => document.querySelector(`[data-testid="root-row"][data-root="${r}"]`)?.dataset.tileUi || 'plain';
+      return t(root) === h && t('lab') === l;
+    }, [setOfName(home), setOfName(lab), ROOT], { timeout: 20000 }).catch(() => {});
+    await p.waitForTimeout(1200);
+    chk('cold start lands on the root list', pathOf(p) === '/roots', pathOf(p));
+    // the root list: the page wears the HOME root's set, each tile its own root's
+    await p.screenshot({ path: path.join(OUT, `j-${label.replace(/\W+/g, '-')}-roots.png`) });
+    const rl = await lists(p);
+    const tiles = await tilesOf(p);
+    const tHome = tiles.find((t) => t.root === ROOT);
+    const tLab = tiles.find((t) => t.root === 'lab');
+    const setOf = (n) => (n === 'softface' || n === 'softbad' ? 'soft' : n === 'edgebar' || n === 'edgedead' ? 'edge' : 'plain');
+    chk(`the page wears the home root's set (${set})`, (rl.ui ?? 'plain') === set, `data-ui=${rl.ui}`);
+    chk(`each tile wears its own root's set (home ${setOf(home)}, lab ${setOf(lab)})`, tHome?.ui === setOf(home) && tLab?.ui === setOf(lab), JSON.stringify(tiles.map((t) => [t.root, t.ui])));
+    if (setOf(home) !== 'plain' || setOf(lab) !== 'plain') {
+      // a skin's tile is in its colours: the tile's own background is its theme's surface (soft: cream, edge: dark), not the page's
+      const want = { soft: 'rgb(255, 253, 248)', edge: 'rgb(23, 27, 37)' };
+      const bad = tiles.filter((t) => t.ui !== 'plain' && t.bg !== want[t.ui]);
+      chk('a tile wears its skin\'s colours (soft: cream surface, edge: dark surface)', bad.length === 0, JSON.stringify(bad.map((t) => [t.root, t.bg])));
+    }
+    // no image of an edge skin in any list; a soft tile has exactly its face (its home stage), a plain or edge tile none
+    const faceOk = tiles.every((t) => (t.ui === 'soft' && t.faces + t.frames >= 0) || (t.ui !== 'soft' && t.frames === 0 && t.faces === 0));
+    chk('no img/iframe/canvas on a plain or edge tile', faceOk, JSON.stringify(tiles.map((t) => [t.root, t.ui, t.frames])));
+    for (const t of tiles.filter((x) => x.ui === 'soft')) {
+      await p.waitForSelector(`[data-testid="root-row"][data-root="${t.root}"] [data-testid="skin-home"][data-state="ready"]`, { timeout: 30000 }).catch(() => {});
+    }
+    const tiles2 = await tilesOf(p);
+    for (const t of tiles2.filter((x) => x.ui === 'soft')) {
+      chk(`soft tile ${t.root}: exactly one face (its home stage), ${set === 'soft' ? '72' : '52'} px in a ${set === 'soft' ? 'two-column grid' : 'one-column list'}`, t.faces === 1 && t.frames === 1, JSON.stringify(t));
+    }
+    if (set === 'soft') {
+      const grid = await p.evaluate(() => getComputedStyle(document.querySelector('[data-testid="roots-list"]')).gridTemplateColumns.split(' ').length);
+      chk('soft page: tiles two per row', grid === 2, `${grid} columns`);
+    }
+    if (set !== 'plain') chk('the page is not white (it wears the home skin\'s colours)', rl.bg !== '', rl.bg);
+    else chk('the plain page is the app\'s own white page', rl.bg === '' && (await p.locator('.oz-white').count()) === 1);
+    // the walk: root tile → MAIN
+    const target = root === 'home' ? ROOT : 'lab';
+    await p.locator(`[data-testid="root-row"][data-root="${target}"]`).click();
+    const onMain = await urlIs(p, /^\/session\//);
+    chk(`a tap on the ${root} root opens ITS MAIN, not its list`, onMain && (root === 'home' ? /^\/session\/main/.test(pathOf(p)) : !/^\/session\/main(\/|$)/.test(pathOf(p))), pathOf(p));
+    await p.waitForSelector('textarea', { timeout: 30000 });
     await dismissAll(p);
-    await p.getByTestId('sessions-key-header').click();
-    check('j', 'the sessions key opens the root\'s session list (its own page, not the root list)', await urlIs(p, new RegExp(`^/${ROOT}/?$`)), pathOf(p));
-    await p.waitForSelector('.oz-r1 .t', { timeout: 20000 }).catch(() => {});
     await p.waitForTimeout(1500);
-    const ls = await clean(p);
-    const rows = await rowsOf(p);
-    check('j', 'the list under her: no frame, no image, no stage, none of her colours or her figure', ls.frames === 0 && ls.main === 0 && ls.home === 0 && ls.rule === '' && ls.bg === '', JSON.stringify(ls));
-    check('j', 'every row starts with its role tag (build, fix among them)', rows.length >= 2 && rows.every((t) => /^\[[A-Z]{3}\]/.test(t)) && rows.some((t) => t.startsWith('[BUI]')) && rows.some((t) => t.startsWith('[FIX]')), JSON.stringify(rows));
-    const shotA = path.join(OUT, `j-list-${Date.now()}.png`);
-    await p.screenshot({ path: shotA });
-    // the same page with the skin off (same data, same moment): the list under her is pixel-equal to the app's own
-    const c1b = await phone(b);
-    await walked(c1b);
-    const q = await c1b.newPage();
-    await q.goto(`${APP}/${ROOT}?skin=off`, { waitUntil: 'domcontentloaded' });
-    await q.waitForTimeout(6000);
-    const shotB = path.join(OUT, `j-list-off-${Date.now()}.png`);
-    await q.screenshot({ path: shotB });
-    const px = pixDiff(shotA, shotB);
-    check('j', 'that list is pixel-equal to the same list with the skin off', px === 0, `pixels differing ${(px * 100).toFixed(3)} %`);
-    await c1b.close();
-    // a row opens the session: today's page, no stage of hers
-    await p.locator('.oz-r1 .t', { hasText: 'story one' }).first().click();
+    const mset = setOf(root === 'home' ? home : lab);
+    chk(`MAIN wears its root's set (${mset}) and the skin's colours`, ((await p.evaluate(() => document.documentElement.getAttribute('data-ui'))) ?? 'plain') === mset && (mset === 'plain' || (await htmlVar(p, '--oz-bg')) !== ''));
+    await p.screenshot({ path: path.join(OUT, `j-${label.replace(/\W+/g, '-')}-main.png`) });
+    const key = p.getByTestId('sessions-key-header');
+    chk('the labelled `sessions` key is in MAIN\'s header (yggdrasil\'s too)', (await key.count()) === 1 && /sessions/.test(await key.innerText()), String(await key.count()));
+    const listRe = root === 'home' ? new RegExp(`^/${ROOT}/?$`) : /^\/roots\/lab\/?$/;
+    await key.click();
+    chk('`sessions` opens that root\'s session list', await urlIs(p, listRe), pathOf(p));
+    await p.waitForSelector('.oz-r1 .t', { timeout: 30000 }).catch(() => {});
+    await p.waitForTimeout(2500);
+    const l = await lists(p);
+    chk(`the list wears the set (${mset})`, (l.ui ?? 'plain') === mset, `data-ui=${l.ui}`);
+    chk('every row starts with its role (soft: a word chip, plain/edge: [ROLE])', l.rows.length >= 2 && l.rows.every((r) => r.tag && roleRe[mset].test(r.tag)), JSON.stringify(l.rows));
+    chk('no figure, image or frame on any row', l.inRows === 0, String(l.inRows));
+    if (mset === 'edge') chk('edge: no image of the skin anywhere in the list (no img, iframe, canvas, no stage)', l.all === 0, String(l.all));
+    if (mset === 'soft') {
+      const pill = await p.evaluate(() => ({ back: !!document.querySelector('[data-testid="list-back"]'), faces: document.querySelectorAll('[data-testid="list-back"] [data-testid="skin-home"]').length, bar: !!document.querySelector('.oz-roots') }));
+      chk('soft: the back pill carries MAIN\'s face (its home stage) and the plain MAIN bar is gone', pill.back && pill.faces === (face ? 1 : 0) && !pill.bar, JSON.stringify(pill));
+      chk('soft: only that one face is in the list (never on a row)', (await p.locator('[data-testid="skin-home"]').count()) === (face ? 1 : 0), String(await p.locator('[data-testid="skin-home"]').count()));
+    } else if (mset === 'edge') {
+      const bk = await p.evaluate(() => ({ back: (document.querySelector('[data-testid="list-back"]')?.innerText || '').trim(), bar: !!document.querySelector('.oz-roots') }));
+      chk('edge: a `MAIN` back key in the header, no MAIN bar', /MAIN/i.test(bk.back) && !bk.bar, JSON.stringify(bk));
+    } else {
+      chk('plain: today\'s MAIN bar, no back pill', (await p.locator('[data-testid="list-back"]').count()) === 0 && (await p.locator('.oz-roots').count()) === 1);
+    }
+    const shot = path.join(OUT, `j-${label.replace(/\W+/g, '-')}-list.png`);
+    await p.screenshot({ path: shot });
+    // a row opens a session; back, back, back: list, MAIN, root list (one level each)
+    await p.locator('.oz-r1 .t', { hasText: root === 'home' ? 'story one' : 'lab one' }).first().click();
     await urlIs(p, /^\/session\//);
     await p.waitForSelector('textarea', { timeout: 20000 });
-    await p.waitForTimeout(2500);
-    const ss = await clean(p);
-    check('j', 'a session\'s page is today\'s: no stage of hers, none of her theme', ss.main === 0 && ss.rule === '' && ss.bg === '' && !(await p.getByTestId('sessions-key-header').count()), JSON.stringify(ss));
-    // back, back, back: list, MAIN, root list
-    await p.goBack(); const b1 = await urlIs(p, new RegExp(`^/${ROOT}/?$`));
-    await p.goBack(); const b2 = await urlIs(p, /^\/session\/main/);
-    await p.waitForSelector('[data-testid="skin-main"]', { timeout: 20000 }).catch(() => {});
+    await p.waitForTimeout(1500);
+    const sess = await p.evaluate(() => ({ ui: document.documentElement.getAttribute('data-ui'), main: document.querySelectorAll('[data-testid="skin-main"]').length }));
+    chk(`a session's page wears the set too, with no MAIN stage`, (sess.ui ?? 'plain') === mset && sess.main === 0, JSON.stringify(sess));
+    await p.goBack(); const b1 = await urlIs(p, listRe);
+    await p.goBack(); const b2 = await urlIs(p, /^\/session\//);
+    await p.waitForTimeout(800);
     await p.goBack(); const b3 = await urlIs(p, /^\/roots\/?$/);
-    check('j', 'back, back, back from a session: the list, her MAIN, the root list (one level each)', b1 && b2 && b3, `${b1} ${b2} ${b3} ${pathOf(p)}`);
-    // MAIN → list → the MAIN bar on the list goes BACK (MAIN is the entry before it): next back is the root list
-    await p.locator('[data-testid="root-row"]').first().click();
-    await urlIs(p, /^\/session\/main/);
+    chk('back, back, back: the list, MAIN, the root list', b1 && b2 && b3, `${b1} ${b2} ${b3} ${pathOf(p)}`);
+    // MAIN → list → the way back to MAIN (the pill / key / bar) goes BACK, it pushes nothing
+    await p.locator(`[data-testid="root-row"][data-root="${target}"]`).click();
+    await urlIs(p, /^\/session\//);
+    await p.waitForSelector('textarea', { timeout: 30000 });
     await dismissAll(p);
     await p.getByTestId('sessions-key-header').click();
-    await urlIs(p, new RegExp(`^/${ROOT}/?$`));
-    await p.waitForSelector('[data-testid="roots-hit"]', { timeout: 20000 });
+    await urlIs(p, listRe);
+    const backSel = mset === 'plain' ? (root === 'home' ? '[data-testid="roots-hit"]' : '[data-testid="root-main"] .oz-roots-hit') : '[data-testid="list-back"]';
+    await p.waitForSelector(backSel, { timeout: 20000 });
     const len0 = await p.evaluate(() => history.length);
-    await p.getByTestId('roots-hit').click();
-    const onMain = await urlIs(p, /^\/session\/main/);
+    await p.locator(backSel).click();
+    const again = await urlIs(p, /^\/session\//);
     const len1 = await p.evaluate(() => history.length);
     await p.goBack();
-    check('j', 'the MAIN bar on the list goes back when MAIN is the entry before it (no second MAIN pushed): the next back is the root list', onMain && len1 === len0 && (await urlIs(p, /^\/roots\/?$/)), `${onMain} history ${len0}→${len1} ${pathOf(p)}`);
-    await c1.close();
-
-    // ── flow list (Mochi's way): the same start, a root tap opens the list, one figure (MAIN's bar), none on rows ──
-    await setSkin('template', 'plain');
-    const c2 = await phone(b);
-    await walked(c2);
-    const p2 = await c2.newPage();
-    await p2.goto(`${APP}/`, { waitUntil: 'domcontentloaded' });
-    await p2.waitForSelector('[data-testid="root-row"]', { timeout: 30000 });
-    await p2.waitForTimeout(2500);
-    check('j', 'cold start lands on the root list (flow list root)', pathOf(p2) === '/roots', pathOf(p2));
-    const rl2 = await clean(p2);
-    check('j', 'root list (flow list root): no frame, image or canvas, none of the skin\'s theme (the app\'s own white page)', rl2.frames === 0 && rl2.rule === '' && rl2.bg === '', JSON.stringify(rl2));
-    await p2.locator('[data-testid="root-row"]').first().click();
-    check('j', 'a tap on that root opens its session list (today)', await urlIs(p2, new RegExp(`^/${ROOT}/?$`)), pathOf(p2));
-    await p2.waitForSelector('[data-testid="skin-home"]', { timeout: 20000 }).catch(() => {});
-    await p2.waitForTimeout(2500);
-    const rows2 = await rowsOf(p2);
-    const l2 = await clean(p2);
-    const figInRow = await p2.evaluate(() => Array.from(document.querySelectorAll('.oz-r1')).filter((r) => !r.closest('.oz-roots')).reduce((n, r) => n + r.querySelectorAll('[data-testid^="skin-"], iframe, img, canvas').length, 0));
-    check('j', 'flow list: rows start with the role tag, exactly one figure (MAIN\'s bar), none on a row', rows2.length >= 2 && rows2.every((t) => /^\[[A-Z]{3}\]/.test(t)) && l2.home === 1 && figInRow === 0, `${JSON.stringify(rows2)} home ${l2.home} in rows ${figInRow}`);
-    await c2.close();
-
-    // ── the real Mochi pack (skin-blob, drawn, flow list): the list in her world (well-day), one figure, none on rows ──
+    chk('the list\'s way back to MAIN goes back (no second MAIN pushed): the next back is the root list', again && len1 === len0 && (await urlIs(p, /^\/roots\/?$/)), `${again} history ${len0}→${len1} ${pathOf(p)}`);
+    await c.close();
+  };
+  try {
+    // yggdrasil (plain) on home; the lab root wears a soft skin, so skins are in use and the walk is on for every root
+    await walkArm('plain · yggdrasil', { home: null, lab: 'softface', set: 'plain', root: 'home' });
+    // soft (Mochi): the page, the tile (face, 72 px, two per row), the back pill with MAIN's face
+    await walkArm('soft · Mochi', { home: 'softface', lab: null, set: 'soft', face: true });
+    // edge (Vanta): bars, state edge, `[ROLE]` codes, NO image of the skin in any list
+    await walkArm('edge · Vanta', { home: 'edgebar', lab: null, set: 'edge' });
+    // mixed: the page is edge (home), the lab tile keeps its own soft set with its face (52 px, one column); the lab root walks too
+    await walkArm('mixed · edge page, soft tile', { home: 'edgebar', lab: 'softface', set: 'edge', root: 'lab', face: true });
+    // fallback (U): a figure that fails — the tile keeps its set and colours, the pill keeps its word
     {
-      await setReal('blob', 'mochi', 'well-day');
-      const c3 = await phone(b);
-      await walked(c3);
-      const p3 = await c3.newPage();
-      await p3.goto(`${APP}/`, { waitUntil: 'domcontentloaded' });
-      await p3.waitForSelector('[data-testid="root-row"]', { timeout: 30000 });
-      await p3.waitForTimeout(2500);
-      const rl3 = await clean(p3);
-      const row3 = (await p3.locator('[data-testid="root-row"]').first().innerText()).replace(/\n/g, ' | ');
-      check('j', 'Mochi: the root list is the app\'s page (no frame, none of her theme), the plain word "skin Mochi" in the row (her name, never the id "blob")', rl3.frames === 0 && rl3.rule === '' && rl3.bg === '' && row3.includes('skin Mochi') && !row3.includes('skin blob'), `${JSON.stringify(rl3)} ${row3}`);
-      await p3.locator('[data-testid="root-row"]').first().click();
-      check('j', 'Mochi: a tap on the root opens its session list', await urlIs(p3, new RegExp(`^/${ROOT}/?$`)), pathOf(p3));
-      await p3.waitForSelector('[data-testid="skin-home"][data-state="ready"]', { timeout: 30000 }).catch(() => {});
-      await p3.waitForTimeout(2000);
-      const l3 = await clean(p3);
-      const rows3 = await rowsOf(p3);
-      const inRows3 = await p3.evaluate(() => Array.from(document.querySelectorAll('.oz-r1')).filter((r) => !r.closest('.oz-roots')).reduce((n, r) => n + r.querySelectorAll('[data-testid^="skin-"], iframe, img, canvas').length, 0));
-      const dark = await p3.evaluate(() => document.documentElement.style.getPropertyValue('--oz-bg'));
-      check('j', 'Mochi: the list wears her world (well-day), rows start with the role tag, exactly one figure (MAIN\'s bar), none on a row', l3.rule !== undefined && dark !== '' && rows3.length >= 2 && rows3.every((t) => /^\[[A-Z]{3}\]/.test(t)) && l3.home === 1 && inRows3 === 0, `bg ${dark} rows ${JSON.stringify(rows3)} home ${l3.home} in rows ${inRows3}`);
-      await c3.close();
+      await setSkin('softbad', 'one');
+      await setLab(null);
+      const c = await phone(b);
+      await walked(c);
+      const p = await c.newPage();
+      await p.goto(`${APP}/`, { waitUntil: 'domcontentloaded' });
+      await p.waitForSelector('[data-testid="root-row"]', { timeout: 30000 });
+      await p.waitForTimeout(8000);
+      const t = (await tilesOf(p)).find((x) => x.root === ROOT);
+      check('j', '[fallback · soft] the home stage fails: the tile has no figure but keeps its soft set and cream colours', t.ui === 'soft' && t.frames === 0 && t.bg === 'rgb(255, 253, 248)', JSON.stringify(t));
+      await c.close();
+    }
+    {
+      await setSkin('edgedead', 'one');
+      const c = await phone(b);
+      await walked(c);
+      const p = await c.newPage();
+      await p.goto(`${APP}/session/main`, { waitUntil: 'domcontentloaded' });
+      await p.waitForSelector('textarea', { timeout: 30000 });
+      // sampled every 100 ms for 9 s: the page is dressed (set + colours) before the stage fails, and stays so; the stage is
+      // present while it loads, then gone at its 3 s ready limit — and at that very moment the page is the edge page in her colours
+      const samples = [];
+      for (let k = 0; k < 90; k++) {
+        samples.push(await p.evaluate(() => ({ t: Math.round(performance.now()), ui: document.documentElement.getAttribute('data-ui'), bg: document.documentElement.style.getPropertyValue('--oz-bg'), stage: document.querySelectorAll('[data-testid="skin-main"]').length })));
+        await sleep(100);
+      }
+      const dressedAt = samples.findIndex((x) => x.ui === 'edge' && x.bg === '#0a0a10');
+      const seen = samples.findIndex((x) => x.stage > 0);
+      const gone = seen < 0 ? -1 : samples.findIndex((x, i) => i > seen && x.stage === 0);
+      check('j', '[fallback · edge] the stage loads, then fails at its limit (a stage was there, then none)', seen >= 0 && gone > seen, `present@${seen} gone@${gone}`);
+      check('j', '[fallback · edge] when it fails the page is ALREADY the edge page in her colours (dressed before the stage went, never undressed after)', dressedAt >= 0 && gone >= 0 && dressedAt <= gone && samples.slice(dressedAt).every((x) => x.ui === 'edge' && x.bg === '#0a0a10'), `dressed@${dressedAt} gone@${gone}`);
+      await dismissAll(p);
+      const late = await p.evaluate(() => ({ ui: document.documentElement.getAttribute('data-ui'), bg: document.documentElement.style.getPropertyValue('--oz-bg'), stage: document.querySelectorAll('[data-testid="skin-main"]').length, key: !!document.querySelector('[data-testid="sessions-key-header"]') }));
+      check('j', '[fallback · edge] no stage, still the edge page in her colours, the sessions key stays', late.ui === 'edge' && late.bg === '#0a0a10' && late.stage === 0 && late.key, JSON.stringify(late));
+      await c.close();
+    }
+    // flag off (the device key) with skins chosen: today's app — white root list, no set, a root tap opens its LIST
+    {
+      await setSkin('softface', 'plain');
+      await setLab('edgebar');
+      const c = await phone(b);
+      await walked(c);
+      await c.addInitScript(() => localStorage.setItem('oz-skin', 'off'));
+      const p = await c.newPage();
+      await p.goto(`${APP}/`, { waitUntil: 'domcontentloaded' });
+      await p.waitForSelector('[data-testid="root-row"]', { timeout: 30000 });
+      await p.waitForTimeout(3000);
+      const t = await tilesOf(p);
+      const attrs = await p.evaluate(() => ({ ui: document.documentElement.getAttribute('data-ui'), white: document.querySelectorAll('.oz-white').length, frames: document.querySelectorAll('iframe').length }));
+      check('j', '[flag off] the root list is today\'s: white page, no set, no tile skin, no frame', attrs.ui === null && attrs.white === 1 && attrs.frames === 0 && t.every((x) => x.ui === 'plain'), JSON.stringify({ attrs, t: t.map((x) => x.ui) }));
+      await p.locator(`[data-testid="root-row"][data-root="${ROOT}"]`).click();
+      check('j', '[flag off] a root tap opens its session list (today), not MAIN', await urlIs(p, new RegExp(`^/${ROOT}/?$`)), pathOf(p));
+      await p.waitForSelector('.oz-r1 .t', { timeout: 30000 });
+      const l = await p.evaluate(() => ({ ui: document.documentElement.getAttribute('data-ui'), back: !!document.querySelector('[data-testid="list-back"]'), bar: !!document.querySelector('.oz-roots') }));
+      check('j', '[flag off] the list is today\'s: its MAIN bar, no back pill, no set', l.ui === null && !l.back && l.bar, JSON.stringify(l));
+      await c.close();
     }
   } finally {
     await setSkin(null);
+    await setLab(null);
     for (const id of ids) await j(`${APP}/api/session/${id}`, { method: 'DELETE' }).catch(() => {});
   }
 }
@@ -1278,9 +1387,8 @@ async function groupK(b) {
   await c.addInitScript(() => localStorage.setItem('bifrost-door', 'v2'));
   await c.addInitScript(probe);
   const p = await c.newPage();
-  // cold: the roots page first (the phone learns the home root's name), then the root's own screen — nothing is kept yet
-  await p.goto(`${APP}/roots`, { waitUntil: 'domcontentloaded' });
-  await p.waitForSelector('[data-testid="root-row"]', { timeout: 30000 });
+  // cold: the phone knows the home root's name but has worn nothing yet (the root list would keep an entry too: it wears home's skin)
+  await c.addInitScript((r) => { if (!localStorage.getItem('oz-home-root')) localStorage.setItem('oz-home-root', r); }, ROOT);
   await p.goto(`${APP}/${ROOT}`, { waitUntil: 'domcontentloaded' });
   await p.waitForSelector('.oz-roots', { timeout: 30000 });
   await p.waitForFunction((v) => document.documentElement.style.getPropertyValue('--oz-bg') === v, WELL, { timeout: 20000 }).catch(() => {});
@@ -1311,7 +1419,7 @@ async function groupK(b) {
   await p.waitForTimeout(1000);
   const gone = await read(p);
   check('k', 'the root wears no skin any more: the pre-painted tokens are taken off and the phone forgets the entry', gone.now === '' && !/"home"/.test(gone.cache || ''), JSON.stringify({ now: gone.now, cache: gone.cache }));
-  // the root list is never painted (no scope), whatever is kept
+  // the root list wears the HOME root's skin (addendum 14, R): it is pre-painted with it, like home's own screen
   await setReal('blob', 'mochi', 'well-day');
   await p.goto(`${APP}/${ROOT}`, { waitUntil: 'domcontentloaded' });
   await p.waitForFunction((v) => document.documentElement.style.getPropertyValue('--oz-bg') === v, WELL, { timeout: 20000 }).catch(() => {});
@@ -1320,7 +1428,7 @@ async function groupK(b) {
   await p2.waitForSelector('[data-testid="root-row"]', { timeout: 30000 });
   await p2.waitForTimeout(1500);
   const rl = await read(p2);
-  check('k', 'the root list is never pre-painted (the app\'s own page)', rl.bg === null && rl.now === '', JSON.stringify(rl.bg));
+  check('k', 'the root list is pre-painted with the home root\'s skin (well-day on <html> before the first paint)', rl.bg && rl.bg.v === WELL && rl.fp != null && rl.bg.t < rl.fp && rl.now === WELL, JSON.stringify({ first: rl.bg, firstPaint: rl.fp, now: rl.now }));
   await c.close();
   await setSkin(null);
 }
@@ -1363,7 +1471,7 @@ async function groupL(b) {
   await p.getByTestId('sessions-key-header').click();
   const onList = await urlIs(p, /^\/roots\/lab\/?$/);
   await p.waitForTimeout(2500);
-  check('l', 'the lab root\'s list is the app\'s page: no frame, none of her theme', onList && (await p.locator('[data-testid="skin-main"], iframe').count()) === 0 && (await htmlVar(p, '--oz-rule')) === '' && (await htmlVar(p, '--oz-bg')) === '', pathOf(p));
+  check('l', 'the lab root\'s list wears her theme (every page of the root) and has no main stage', onList && (await p.locator('[data-testid="skin-main"]').count()) === 0 && (await htmlVar(p, '--oz-rule')) === 'dotted' && (await htmlVar(p, '--oz-bg')) === '#0d1b2a', pathOf(p));
   // the MAIN bar of that list steps back to MAIN (it is the entry before) — no second MAIN is pushed
   const len0 = await p.evaluate(() => history.length);
   await p.locator('[data-testid="root-main"] .oz-roots-hit').click();
@@ -1590,8 +1698,11 @@ async function groupR(b) {
     await p1.waitForSelector('[data-testid="root-row"]', { timeout: 30000 });
     await p1.waitForTimeout(2000);
     const row = (await p1.locator('[data-testid="root-row"]').first().innerText()).replace(/\n/g, ' | ');
-    check('r', 'Mochi: the root list shows the plain word "skin Mochi" (the name, never "skin blob") and wears nothing', row.includes('skin Mochi') && !row.includes('skin blob') && (await p1.locator('iframe, img, canvas').count()) === 0 && (await htmlVar(p1, '--oz-bg')) === '', row);
+    check('r', 'Mochi: the root list shows the plain word "skin Mochi" (the name, never "skin blob"), no image on the list, and wears the home root\'s skin', row.includes('skin Mochi') && !row.includes('skin blob') && (await p1.locator('iframe, img, canvas').count()) === 0 && (await htmlVar(p1, '--oz-bg')) !== '', row);
     await p1.locator('[data-testid="root-row"]').first().click();
+    await urlIs(p1, /^\/session\/main/);
+    await p1.waitForSelector('textarea', { timeout: 30000 });
+    await p1.getByTestId('sessions-key-header').click();
     await urlIs(p1, new RegExp(`^/${ROOT}/?$`));
     const up = await p1.waitForSelector('[data-testid="skin-home"][data-state="ready"]', { timeout: 40000 }).then(() => true, () => false);
     await p1.waitForTimeout(2500);
@@ -1616,7 +1727,7 @@ async function groupR(b) {
     await p2.waitForSelector('[data-testid="root-row"]', { timeout: 30000 });
     await p2.waitForTimeout(2000);
     const row2 = (await p2.locator('[data-testid="root-row"]').first().innerText()).replace(/\n/g, ' | ');
-    check('r', 'Vanta: the root list shows "skin Vanta" (the name, not the id), no frame, none of her theme', row2.includes('skin Vanta') && !row2.includes('skin vanta') && (await p2.locator('iframe, img, canvas').count()) === 0 && (await htmlVar(p2, '--oz-bg')) === '', row2);
+    check('r', 'Vanta: the root list shows "skin Vanta" (the name, not the id), no frame, and wears the home root\'s skin', row2.includes('skin Vanta') && !row2.includes('skin vanta') && (await p2.locator('iframe, img, canvas').count()) === 0 && (await htmlVar(p2, '--oz-bg')) !== '', row2);
     await p2.locator('[data-testid="root-row"]').first().click();
     const onMain = await urlIs(p2, /^\/session\/main/);
     const t0 = Date.now();
@@ -1683,7 +1794,7 @@ async function groupR(b) {
       await p2.waitForSelector('.oz-r1 .t', { timeout: 20000 }).catch(() => {});
       await p2.waitForTimeout(1500);
       const l = await p2.evaluate(() => ({ frames: document.querySelectorAll('iframe, img, canvas').length, bg: document.documentElement.style.getPropertyValue('--oz-bg'), rows: Array.from(document.querySelectorAll('.oz-r1 .t')).filter((t) => !t.closest('.oz-roots')).map((t) => t.innerText.trim()) }));
-      check('r', 'Vanta (real): `sessions` opens the plain list — no frame, none of her colours, every row starts with its role tag', onList && l.frames === 0 && l.bg === '' && l.rows.length >= 2 && l.rows.every((t) => /^\[[A-Z]{3}\]/.test(t)), JSON.stringify(l));
+      check('r', 'Vanta (real): `sessions` opens the session list — no frame, her colours stay (every page of the root), every row starts with its role tag', onList && l.frames === 0 && l.bg !== '' && l.rows.length >= 2 && l.rows.every((t) => /^\[[A-Z]{3}\]/.test(t)), JSON.stringify(l));
       await p2.goBack();
       const m2 = await urlIs(p2, /^\/session\/main/);
       await p2.goBack();

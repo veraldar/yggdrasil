@@ -1,22 +1,7 @@
-/** Where a tap on a root goes, and how the way between MAIN and the session list is walked (contract §5, rev 4).
- *
- *  · A root that wears a skin whose flow is `main` opens on its MAIN; every other root opens on its session list (today).
- *  · `sessions` on MAIN pushes the list; the MAIN bar on that list goes BACK when MAIN is the entry before it, else it
- *    pushes — so back, back, back from a session is: list, MAIN, root list. */
-import { readSkinChoice } from '@/lib/skin/choice';
-import { currentSkinOff } from '@/lib/skin/flag';
-import { manifestOf } from '@/lib/skin/manifest';
-
-/** does a tap on a root with this `skin` value open its MAIN? (a pack that does not load: no, the list, as today) */
-export async function rootOpensMain(skin: unknown): Promise<boolean> {
-  const c = readSkinChoice(skin);
-  if (!c || currentSkinOff()) return false;
-  const m = await Promise.race([
-    manifestOf(c.sha256),
-    new Promise<null>((r) => setTimeout(() => r(null), 3000)),
-  ]);
-  return !!m && m.flow === 'main';
-}
+/** The one walk (addendum 14, ruling Q): a tap on a root opens its MAIN (when skins are in use, `walkOn` in lib/skin/choice.ts);
+ *  `sessions` on MAIN pushes the list; the MAIN bar on that list goes BACK when MAIN is the entry before it, else it
+ *  pushes — so back, back, back from a session is: list, MAIN, root list. With the walk off a root tap opens its list, as
+ *  it always did. */
 
 const KEY = 'oz-list-from-main';
 const set = (v: string | null) => {

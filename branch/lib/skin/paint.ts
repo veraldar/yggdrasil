@@ -1,20 +1,26 @@
-/** The skin's pre-paint (contract §5: a flow-list skin dresses every page of its root; ruling 7, 12-21).
+/** The skin's pre-paint (a skin dresses every page of its root, MAIN's included — addendum 14, ruling Q).
  *
  *  A Mochi root must not flash the app's world before well-day. The theme is a data file the provider reads after the
  *  roots tree and the manifest have answered — a few hundred ms in which the page is painted in the app's own world.
  *  So, like the root-world pre-paint (lib/world-seed.ts), the last theme worn on a scope is kept on this phone
  *  (`oz-skin-paint`: scope → the `--oz-*` tokens and the colour scheme) and an inline script in the root layout puts it
- *  on <html> before the first paint. The provider's answer is the truth: it overwrites, or — when the root wears no
- *  skin (any more), or a flow-main one off MAIN's page — takes the pre-painted tokens off and forgets the entry.
+ *  on <html> before the first paint, with the UI set as `data-ui`. The provider's answer is the truth: it overwrites,
+ *  or — when the root wears no skin (any more) — takes the pre-painted tokens off and forgets the entry.
  *
- *  A scope is `home` (the home root's screen, MAIN, home's sessions) or `r:<root>` (/roots/<root>/…, a session last
- *  seen on that computer). The root list and every other page have none: they are the app's own. The script exposes its
+ *  A scope is `home` (the home root's screen, MAIN, home's sessions, and the root list: the page wears the home root's
+ *  skin) or `r:<root>` (/roots/<root>/…, a session last seen on that computer). Every other page has none: it is the
+ *  app's own. The script exposes its
  *  own `scope(pathname)` as window.__ozSkinScope so the provider keys the entry exactly as the script reads it. */
 import { SKIN_KEY } from './flag';
 
 export const SKIN_PAINT_KEY = 'oz-skin-paint';
 
-export type PaintEntry = { vars: Record<string, string>; scheme: 'dark' | 'light' };
+export type PaintEntry = {
+  vars: Record<string, string>;
+  scheme: 'dark' | 'light' | null;
+  /** the UI set (addendum 14, P): painted as `data-ui` on <html> */
+  ui?: 'plain' | 'soft' | 'edge';
+};
 
 /* ES5, as it runs in the page. `a` = { k: this key, ks: slug → computer cache, hk: the home root's name, ok: the device's skin
  * key (a device turned off paints nothing: lib/skin/flag.ts) }. */
@@ -25,7 +31,7 @@ if(q===null){try{q=localStorage.getItem(a.ok)}catch(e){}}
 if(q!==null&&String(q).trim().toLowerCase()==='off')return;
 var scope=function(p){
 var m=/^\\/roots\\/([^\\/]+)/.exec(p);if(m)return 'r:'+decodeURIComponent(m[1]);
-if(/^\\/roots\\/?$/.test(p))return null;
+if(/^\\/roots\\/?$/.test(p))return 'home';
 if(/^\\/session\\/main(\\/|$)/.test(p))return 'home';
 var s=/^\\/session\\/([^\\/]+)/.exec(p);
 if(s){var r=L(a.ks)[decodeURIComponent(s[1])];return r?'r:'+r:'home'}
@@ -38,6 +44,7 @@ var e=L(a.k)[k];if(!e||!e.vars)return;
 var d=document.documentElement,names=[];
 for(var n in e.vars){if(n.indexOf('--oz-')===0&&typeof e.vars[n]==='string'){d.style.setProperty(n,e.vars[n]);names.push(n)}}
 if(e.scheme==='dark'||e.scheme==='light'){d.style.setProperty('color-scheme',e.scheme);names.push('color-scheme')}
+if(e.ui==='soft'||e.ui==='edge'){d.setAttribute('data-ui',e.ui);names.push('data-ui')}
 window.__ozSkinPainted=names;
 var t=document.querySelector('meta[name="theme-color"]'),b=e.vars['--oz-bg'];if(t&&b)t.setAttribute('content',b)
 }catch(e){}}`;
@@ -93,6 +100,9 @@ export function clearPainted(): void {
   const w = window as PaintWin;
   const names = w.__ozSkinPainted;
   if (!names?.length) return;
-  for (const n of names) document.documentElement.style.removeProperty(n);
+  for (const n of names) {
+    if (n === 'data-ui') document.documentElement.removeAttribute('data-ui');
+    else document.documentElement.style.removeProperty(n);
+  }
   w.__ozSkinPainted = [];
 }

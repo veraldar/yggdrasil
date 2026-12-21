@@ -1,0 +1,160 @@
+'use client';
+
+/** A root's skin on its tile of the root list (addendum 14, R): every tile wears ITS root's skin — its UI set and its theme —
+ *  while the page wears the home root's. The theme is the pack's data file, validated like the page's (cleanTheme) and put
+ *  on the tile itself as custom properties; the set is the app's own shapes (styles/brand.css, `data-tile-ui`). Mochi's
+ *  face (`home` stage, T) is one more small figure on the tile; a figure that fails leaves the tile in its set and colours (U).
+ *  A skin that does not load (or a root with none: the built-in) is no tile skin: that tile is today's row. */
+import { useEffect, useMemo, useState } from 'react';
+import type { Worn } from '@/components/skin/skin-provider';
+import { SkinFigure } from '@/components/skin/skin-stage';
+import { type SkinChoice, readSkinChoice } from '@/lib/skin/choice';
+import { manifestOf } from '@/lib/skin/manifest';
+import {
+  type Manifest,
+  type ThemeLook,
+  type UiSet,
+  cleanTheme,
+  hasSlot,
+  lookOf,
+  themeOf,
+} from '@/lib/skin/pack';
+import { buildSnapshot } from '@/lib/skin/snapshot';
+
+export type TileSkin = {
+  choice: SkinChoice;
+  manifest: Manifest;
+  ui: UiSet;
+  /** the theme's tokens as inline custom properties (`--oz-*`, `color-scheme`); {} when the skin has none */
+  vars: React.CSSProperties;
+  /** a Worn for the figure: the same pack, this root's look */
+  worn: Worn;
+};
+
+const themes = new Map<string, ThemeLook | null>();
+async function themeJson(sha: string, id: string): Promise<ThemeLook | null> {
+  const key = `${sha}/${id}`;
+  if (themes.has(key)) return themes.get(key) ?? null;
+  try {
+    const r = await fetch(`/api/skin/${sha}/themes/${id}.json`, {
+      signal: AbortSignal.timeout(15_000),
+    });
+    const t = r.ok ? cleanTheme(await r.json(), id) : null;
+    themes.set(key, t);
+    return t;
+  } catch {
+    return null; // not cached: the next poll asks again
+  }
+}
+
+/** one root's `skin` field → what its tile wears (null until the pack's manifest is in, and for a root with no skin) */
+export function useTileSkin(skin: unknown, rootId: string | null): TileSkin | null {
+  const choice = useMemo(() => readSkinChoice(skin), [skin]);
+  const sha = choice?.sha256 ?? null;
+  const themeId = choice?.theme ?? '';
+  const lookId = choice?.look ?? '';
+  const [m, setM] = useState<{ sha: string; m: Manifest } | null>(null);
+  const [t, setT] = useState<{ key: string; t: ThemeLook | null } | null>(null);
+  useEffect(() => {
+    if (!sha) return;
+    let live = true;
+    void manifestOf(sha).then((x) => live && x && setM({ sha, m: x }));
+    return () => {
+      live = false;
+    };
+  }, [sha]);
+  const manifest = sha && m?.sha === sha ? m.m : null;
+  const theme = manifest ? (themeOf(manifest, themeId) ?? '') : '';
+  useEffect(() => {
+    if (!sha || !theme) return;
+    let live = true;
+    void themeJson(sha, theme).then((x) => live && setT({ key: `${sha}/${theme}`, t: x }));
+    return () => {
+      live = false;
+    };
+  }, [sha, theme]);
+  return useMemo(() => {
+    if (!choice || !manifest) return null;
+    const th = t && t.key === `${choice.sha256}/${theme}` ? t.t : null;
+    const vars: Record<string, string> = {};
+    if (th) {
+      for (const [k, v] of Object.entries(th.vars)) vars[k] = v;
+      vars['colorScheme'] = th.scheme;
+    }
+    const look = lookOf(manifest, lookId);
+    return {
+      choice,
+      manifest,
+      ui: manifest.ui,
+      vars: vars as React.CSSProperties,
+      worn: {
+        sha: choice.sha256,
+        id: choice.id,
+        manifest,
+        look,
+        theme,
+        caps: null,
+        counts: null,
+        rootId,
+      },
+    };
+  }, [choice, manifest, t, theme, lookId, rootId]);
+}
+
+/** the root's face on its tile (home stage): idle, or working while the root runs something. Nothing when the pack has no
+ *  home stage — or its stage fails (SkinFrame draws nothing then) — and the tile keeps its set and colours. */
+export function TileFace({
+  skin,
+  working,
+  size,
+}: {
+  skin: TileSkin;
+  working: boolean;
+  size: number;
+}) {
+  const snap = useMemo(
+    () =>
+      buildSnapshot(
+        {
+          busy: working,
+          error: false,
+          needs: 0,
+          subs: 0,
+          filesIn: 0,
+          filesOut: 0,
+          kbd: false,
+          voice: {
+            link: 'off',
+            mode: 'text',
+            turnOpen: false,
+            holding: false,
+            tone: 'idle',
+            badge: '',
+            speech: 'idle',
+          },
+          mood: { emo: null, stance: null },
+        },
+        {},
+        Date.now(),
+        0,
+        { look: skin.worn.look }
+      ),
+    [working, skin.worn.look]
+  );
+  if (!hasSlot(skin.manifest, 'home')) return null;
+  return <SkinFigure worn={skin.worn} snap={snap} size={size} />;
+}
+
+/** the hook per row of a list: `children` gets this root's tile skin (null: today's row) */
+export function TileHost({
+  skin,
+  rootId,
+  children,
+}: {
+  skin: unknown;
+  rootId: string | null;
+  children: (tile: TileSkin | null) => React.ReactNode;
+}) {
+  const tile = useTileSkin(skin, rootId);
+  return <>{children(tile)}</>;
+}

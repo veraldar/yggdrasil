@@ -26,6 +26,11 @@ export const FADE_MS = 250;
 export const NEEDS_OVER: readonly State[] = ['idle', 'done', 'working'];
 /** a live stage's `levels` messages come at least this often while a level is non-zero (ms) */
 export const LEVELS_EVERY_MS = 40;
+/** the app's built-in UI sets (§2 `ui`, §5): the shapes are the app's code, a pack only names one; absent or unknown = plain */
+export type UiSet = 'plain' | 'soft' | 'edge';
+export const UI_SETS: readonly UiSet[] = ['plain', 'soft', 'edge'];
+export const DEFAULT_UI: UiSet = 'plain';
+export const uiSetOf = (ui: unknown): UiSet => (UI_SETS as readonly unknown[]).includes(ui) ? (ui as UiSet) : DEFAULT_UI;
 /** a drawn stage's --v / --m are written quantised to 1/LEVEL_STEPS (§4.1): fewer distinct values, and the host skips writes that did not change */
 export const LEVEL_STEPS = 64;
 export const quantiseLevel = (x: number): number => Math.round(Math.min(1, Math.max(0, x)) * LEVEL_STEPS) / LEVEL_STEPS;

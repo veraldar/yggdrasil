@@ -2,6 +2,7 @@
  *  two small files a skin may bring (a theme and its words). Pure, no imports: the loader (server), the page
  *  (client) and `node --test` share it. The pack id (spec §2.2) needs node:crypto and lives in
  *  lib/skin/pack-hash.ts, server only. */
+import { UI_SETS, type UiSet, uiSetOf } from './contract/snapshot';
 
 export type Kind = 'plain' | 'drawn' | 'live';
 export type SlotName = 'presence' | 'home' | 'main';
@@ -20,9 +21,15 @@ export type Manifest = {
   channels: string[];
   poses: string[];
   recede: boolean;
-  /** what a root tap opens (contract §5, rev 4): `list` (default) or `main` — the skin fills MAIN's page only */
+  /** retired (addendum 14, ruling Q): every skin walks root list → MAIN → sessions → a session. Accepted, never read. */
   flow: 'list' | 'main';
+  /** the UI set the app dresses this skin's pages in (addendum 14, ruling P): the app's own shapes, never the pack's CSS */
+  ui: UiSet;
 };
+
+/** the app's three UI sets (ruling P) are the contract's own code (contract/snapshot.ts): a word this app does not have is plain */
+export type { UiSet };
+export { UI_SETS, uiSetOf };
 
 /** a stage file by its name: `stage/<slot>.html` (drawn) / `stage/<slot>.live.html` (live) — the name IS the declaration */
 export const stagePath = (kind: Kind, slot: SlotName): string =>
@@ -91,6 +98,7 @@ export function parseManifest(raw: string | Uint8Array): Manifest | null {
     poses: Array.isArray(m.poses) ? m.poses.filter((c) => typeof c === 'string') : [],
     recede: m.recede === true && slots.includes('main'),
     flow,
+    ui: uiSetOf(m.ui),
   };
   if (m.words != null) {
     if (!safePath(m.words)) return null;

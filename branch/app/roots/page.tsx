@@ -3,18 +3,18 @@
 /** /roots/ — the list of every computer of the tree (owner 11-26). A page of its own, no longer an
  *  overlay on home: plain white (no root's theme; each row wears its own root's palette), a back key
  *  to the home screen, and the browser's back button lands here from a computer's page. */
-import { useRouter } from 'next/navigation';
 import { useCallback, useEffect } from 'react';
-import { DOOR_KEY } from '@/lib/tree-first';
+import { useRouter } from 'next/navigation';
 import { HOME_ROOT_KEY, RootsSheet, type Tree } from '@/components/roots-sheet';
-import { cachedHomePath } from '@/lib/home-path';
 import { useSkinScope } from '@/components/skin/skin-provider';
+import { cachedHomePath } from '@/lib/home-path';
+import { DOOR_KEY } from '@/lib/tree-first';
 import { cacheTreeThemes } from '@/lib/worlds';
 
 export default function RootsPage() {
   const router = useRouter();
-  // the root list is the app's own page, never a root's: no skin is worn here (contract §5, rev 4)
-  useSkinScope(undefined);
+  // the root list is the HOME root's page (addendum 14, R): it wears the home root's skin (set + theme); each tile its own root's
+  useSkinScope(null);
   // the status bar is white here too, the theme's colour again on the way out
   useEffect(() => {
     const meta = document.querySelector('meta[name="theme-color"]');

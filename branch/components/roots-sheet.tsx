@@ -13,11 +13,14 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTheme } from 'next-themes';
 import { useRouter } from 'next/navigation';
 import { LineIcon } from '@/components/line-icon';
+import { useUiSet, useWornSkin } from '@/components/skin/skin-provider';
+import { TileFace, TileHost, type TileSkin } from '@/components/skin/tile-skin';
 import { trunkHref, useBuildInfo, useTrunkMode } from '@/lib/auth-mode';
 import { HOME_ROOT_KEY, homePathOf } from '@/lib/home-path';
 import { rootHref } from '@/lib/root-names';
-import { readSkinChoice, skinDisplayName } from '@/lib/skin/choice';
-import { clearListFromMain, rootOpensMain } from '@/lib/skin/nav';
+import { readSkinChoice, skinDisplayName, walkOn } from '@/lib/skin/choice';
+import { currentSkinOff } from '@/lib/skin/flag';
+import { clearListFromMain } from '@/lib/skin/nav';
 import { cacheTreeThemes, chosenWorld, isWorld } from '@/lib/worlds';
 
 /** a press this long on a row (not home) asks to remove it */
@@ -142,6 +145,88 @@ const NO_SELECT = {
   WebkitTouchCallout: 'none',
 } as const;
 
+const runningWord = (r: Row, working: boolean) => (working ? 'working' : 'resting');
+const sub = (r: Row) =>
+  [r.os, r.running ? `${r.running} running` : '', r.home ? 'home' : ''].filter(Boolean).join(' · ');
+
+/** today's row: dot, name, home tag, state; os · running · the skin word (a root on a plain-set skin names it) */
+function PlainTile({ r, on, installedSkins }: { r: Row; on: boolean; installedSkins: unknown }) {
+  return (
+    <>
+      <div className="oz-r1">
+        <span aria-hidden="true" style={{ color: on ? 'var(--oz-success)' : 'var(--oz-dim)' }}>
+          ●
+        </span>
+        <span className="t">{r.name || r.id}</span>
+        {r.home && <span className="oz-subs">home</span>}
+        <span
+          className="oz-st"
+          data-testid="root-state"
+          style={{ color: on ? 'var(--oz-success)' : 'var(--oz-dim)' }}
+        >
+          {stateOf(r)}
+        </span>
+      </div>
+      <div className="oz-r2">
+        {[
+          r.os,
+          on && r.running ? `${r.running} running` : '',
+          // a root that wears a skin whose set is plain still names it with one plain word
+          skinWord(r.skin, installedSkins),
+        ]
+          .filter(Boolean)
+          .join(' · ') || (r.behind ? '' : '\u00a0')}
+        {r.behind && (
+          <>
+            {r.os || (on && r.running) ? ' · ' : ''}
+            <span data-testid="root-behind" style={{ color: 'var(--oz-active)' }}>
+              not up to date
+            </span>
+          </>
+        )}
+      </div>
+    </>
+  );
+}
+
+/** soft (addendum 14, P): a round tile with the root's face (its `home` stage, 72 px; 52 px in a one-column list), the name,
+ *  one quiet line and the state as a word chip. The face is the skin's; if it fails the tile stays as it is. */
+function SoftTile({ r, tile, working }: { r: Row; tile: TileSkin; working: boolean }) {
+  return (
+    <>
+      <span className="oz-tile-face" aria-hidden="true">
+        <TileFace skin={tile} working={working} size={72} />
+      </span>
+      <span className="oz-tile-body">
+        <span className="t oz-tile-name">{r.name || r.id}</span>
+        <span className="oz-tile-sub">{sub(r)}</span>
+        <span className="oz-chip" data-testid="root-state" data-s={runningWord(r, working)}>
+          {runningWord(r, working)}
+        </span>
+      </span>
+    </>
+  );
+}
+
+/** edge: a full-width dark bar with a cut corner, a 3 px state edge, the name in spaced caps and a big two-digit count. No image. */
+function EdgeTile({ r, working }: { r: Row; working: boolean }) {
+  return (
+    <>
+      <span className="oz-tile-body">
+        <span className="t oz-tile-name">{r.name || r.id}</span>
+        <span className="oz-tile-sub">{sub(r) || '\u00a0'}</span>
+        <span className="oz-tile-state" data-testid="root-state" data-s={runningWord(r, working)}>
+          {working ? 'working' : 'quiet'}
+        </span>
+      </span>
+      <span className="oz-tile-count">
+        <b>{String(r.running ?? 0).padStart(2, '0')}</b>
+        <i>running</i>
+      </span>
+    </>
+  );
+}
+
 export function RootsSheet({
   onClose,
   onTree,
@@ -173,6 +258,12 @@ export function RootsSheet({
   // knows it (BIFROST_TRUNK_URL via /api/build), else same-origin /trunk (trunk mode: the app is
   // served from the trunk itself). Without either, no key — devices/tailnet doors have no trunk.
   const trunk = useTrunkMode();
+  // the one walk (addendum 14, Q) and the set this page wears (the home root's skin, R): the page is white only while it wears none
+  const skinsOff = typeof window !== 'undefined' && currentSkinOff();
+  const walk = walkOn(tree, skinsOff);
+  const pageUi = useUiSet();
+  const pageSkin = useWornSkin();
+  const dressed = !!pageSkin;
   const { trunkUrl } = useBuildInfo();
   const href = trunkHref(trunk, trunkUrl);
   const trunkRef = useRef(trunk);
@@ -414,7 +505,7 @@ export function RootsSheet({
 
   return (
     <div
-      className={`oz-film ctx-sheet ${page ? 'oz-white' : ''}`}
+      className={`oz-film ctx-sheet ${page && !dressed ? 'oz-white' : ''}`}
       role={page ? 'main' : 'dialog'}
       aria-label="roots"
       data-testid="roots-sheet"
@@ -519,7 +610,15 @@ export function RootsSheet({
             )}
           </div>
         )}
-        <ul className="flex flex-col gap-1" data-testid="roots-list">
+        {pageUi !== 'plain' && (
+          <p className="oz-roots-sub" data-testid="roots-sub">
+            {rows.length} {rows.length === 1 ? 'computer' : 'computers'}
+            {rows.some((x) => x.running)
+              ? ` · ${rows.reduce((n, x) => n + (x.running || 0), 0)} running`
+              : ''}
+          </p>
+        )}
+        <ul className="oz-tiles flex flex-col gap-1" data-testid="roots-list">
           {!tree && (
             <li className="pt-6 text-center text-xs" style={dim}>
               …
@@ -534,77 +633,60 @@ export function RootsSheet({
             const rowWorld = theme ?? appWorld;
             return (
               <li key={r.id}>
-                <button
-                  type="button"
-                  className="oz-row"
-                  data-testid="root-row"
-                  data-root={r.id}
-                  data-state={on ? 'on' : 'off'}
-                  data-root-theme={theme ?? undefined}
-                  data-theme={page ? rowWorld : undefined}
-                  style={{
-                    ...NO_SELECT,
-                    ...(page ? { color: 'var(--oz-text)' } : {}),
-                    ...grey(on),
+                <TileHost skin={on && !skinsOff ? r.skin : null} rootId={r.home ? null : r.id}>
+                  {(tile) => {
+                    // each tile wears ITS root's skin: its UI set and theme (addendum 14, R); an off root, a root with no skin
+                    // (yggdrasil) and a pack that does not load are today's row
+                    const set = tile ? tile.ui : 'plain';
+                    const dressedTile = set !== 'plain';
+                    const working = on && !!r.running;
+                    return (
+                      <button
+                        type="button"
+                        className={`oz-row ${dressedTile ? 'oz-tile' : ''}`}
+                        data-testid="root-row"
+                        data-root={r.id}
+                        data-state={on ? 'on' : 'off'}
+                        data-root-theme={theme ?? undefined}
+                        data-theme={page && !dressedTile ? rowWorld : undefined}
+                        data-tile-ui={dressedTile ? set : undefined}
+                        data-tile-s={dressedTile ? (working ? 'working' : 'resting') : undefined}
+                        style={{
+                          ...NO_SELECT,
+                          ...(page && !dressedTile ? { color: 'var(--oz-text)' } : {}),
+                          ...(dressedTile ? tile?.vars : {}),
+                          ...grey(on),
+                        }}
+                        onPointerDown={(e) => down(e, r)}
+                        onPointerUp={up}
+                        onPointerCancel={up}
+                        onPointerLeave={up}
+                        onPointerMove={move}
+                        onContextMenu={(e) => e.preventDefault()}
+                        onClick={() => {
+                          if (held.current) {
+                            held.current = false;
+                            return;
+                          }
+                          onClose();
+                          clearListFromMain();
+                          // the one walk (addendum 14, Q): a root opens on its MAIN — walk off: its session list, as always
+                          if (!walk) router.push(r.home ? homePathOf(r.id) : rootHref(r.id, rows));
+                          else if (r.home) router.push('/session/main');
+                          else router.push(`${rootHref(r.id, rows)}?open=main`);
+                        }}
+                      >
+                        {set === 'soft' && tile ? (
+                          <SoftTile r={r} tile={tile} working={working} />
+                        ) : set === 'edge' ? (
+                          <EdgeTile r={r} working={working} />
+                        ) : (
+                          <PlainTile r={r} on={on} installedSkins={installedSkins} />
+                        )}
+                      </button>
+                    );
                   }}
-                  onPointerDown={(e) => down(e, r)}
-                  onPointerUp={up}
-                  onPointerCancel={up}
-                  onPointerLeave={up}
-                  onPointerMove={move}
-                  onContextMenu={(e) => e.preventDefault()}
-                  onClick={() => {
-                    if (held.current) {
-                      held.current = false;
-                      return;
-                    }
-                    onClose();
-                    clearListFromMain();
-                    // a root wearing a skin whose flow is `main` opens on its MAIN, every other on its session list
-                    void rootOpensMain(r.skin).then((main) => {
-                      if (!main) router.push(r.home ? homePathOf(r.id) : rootHref(r.id, rows));
-                      else if (r.home) router.push('/session/main');
-                      else router.push(`${rootHref(r.id, rows)}?open=main`);
-                    });
-                  }}
-                >
-                  <div className="oz-r1">
-                    <span
-                      aria-hidden="true"
-                      style={{ color: on ? 'var(--oz-success)' : 'var(--oz-dim)' }}
-                    >
-                      ●
-                    </span>
-                    <span className="t">{r.name || r.id}</span>
-                    {r.home && <span className="oz-subs">home</span>}
-                    <span
-                      className="oz-st"
-                      data-testid="root-state"
-                      style={{ color: on ? 'var(--oz-success)' : 'var(--oz-dim)' }}
-                    >
-                      {stateOf(r)}
-                    </span>
-                  </div>
-                  <div className="oz-r2">
-                    {[
-                      r.os,
-                      on && r.running ? `${r.running} running` : '',
-                      // contract §5 (rev 4): a root that wears another skin than yggdrasil gets one plain word here
-                      // — the list itself stays the app's own page, in each root's last world
-                      skinWord(r.skin, installedSkins),
-                    ]
-                      .filter(Boolean)
-                      .join(' · ') || (r.behind ? '' : '\u00a0')}
-                    {r.behind && (
-                      <>
-                        {r.os || (on && r.running) ? ' · ' : ''}
-                        <span data-testid="root-behind" style={{ color: 'var(--oz-active)' }}>
-                          not up to date
-                        </span>
-                      </>
-                    )}
-                  </div>
-                </button>
+                </TileHost>
               </li>
             );
           })}

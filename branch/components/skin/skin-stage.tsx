@@ -53,7 +53,7 @@ import {
   mainLayerVisibility,
 } from '@/lib/skin/stage-cost';
 import { getCaption, mouthLevel, subscribeCaption } from '@/lib/speech';
-import { type Worn, useWornSkin } from './skin-provider';
+import { type Worn, useUiSet, useWornSkin } from './skin-provider';
 
 /** the stage must draw within 3 s of its bytes being in (the frame's load event); the bytes themselves get
  *  15 s (a live stage is ~13 MB on the first visit, then cached) — spec §4.5 */
@@ -774,19 +774,33 @@ export function RootsBarFigure({
   free: boolean;
 }) {
   const worn = useWornSkin();
-  if (!worn || !hasSlot(worn.manifest, 'home')) return null;
+  // a set that puts MAIN's face in the list's back pill (soft) has no figure in the bar (addendum 14, T)
+  const ui = useUiSet();
+  if (!worn || !hasSlot(worn.manifest, 'home') || ui !== 'plain') return null;
   return <BarFigure worn={worn} busy={busy} speaking={speaking} free={free} />;
+}
+
+/** MAIN's face in the back pill of a root's session list (addendum 14, T: Mochi's `home` stage, never on a row). Nothing when
+ *  no skin is worn or it has no home stage — the pill then has its word alone. */
+export function MainFace({ busy = false, size = 34 }: { busy?: boolean; size?: number }) {
+  const worn = useWornSkin();
+  if (!worn || !hasSlot(worn.manifest, 'home')) return null;
+  return <BarFigure worn={worn} busy={busy} speaking={false} free={false} size={size} inline />;
 }
 function BarFigure({
   worn,
   busy,
   speaking,
   free,
+  size,
+  inline = false,
 }: {
   worn: Worn;
   busy: boolean;
   speaking: boolean;
   free: boolean;
+  size?: number;
+  inline?: boolean;
 }) {
   const snap = useSkinSnapshot(
     {
@@ -810,7 +824,8 @@ function BarFigure({
     <SkinFigure
       worn={worn}
       snap={snap}
-      style={{ position: 'absolute', right: 12, top: 14, zIndex: 3 }}
+      size={size}
+      style={inline ? undefined : { position: 'absolute', right: 12, top: 14, zIndex: 3 }}
     />
   );
 }

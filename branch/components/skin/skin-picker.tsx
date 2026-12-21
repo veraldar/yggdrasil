@@ -9,6 +9,20 @@ import { useCallback, useEffect, useState } from 'react';
 import { skinChanged } from '@/components/skin/skin-provider';
 import { BUILTIN_THEMES } from '@/lib/skin/builtin.gen';
 import { type SkinChoice, type TreeLike, skinInTree } from '@/lib/skin/choice';
+import { manifestOf } from '@/lib/skin/manifest';
+
+/** the UI set the pack names (`ui` in its skin.json, addendum 14): read from the pack itself, shown as one more word */
+function UiSetWord({ sha }: { sha: string }) {
+  const [ui, setUi] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    void manifestOf(sha).then((m) => live && setUi(m?.ui ?? null));
+    return () => {
+      live = false;
+    };
+  }, [sha]);
+  return ui ? <span data-testid="skin-ui"> · {ui}</span> : null;
+}
 
 type Installed = {
   id: string;
@@ -243,6 +257,7 @@ export function SkinPicker({
                         </b>
                         <small style={{ display: 'block', opacity: 0.7 }}>
                           {s.kind || ''} {s.version ? `· ${s.version}` : ''}
+                          <UiSetWord sha={s.sha256} />
                         </small>
                         <span className="oz-chips" style={{ marginTop: 6 }}>
                           {looks.map((l, i) => (
