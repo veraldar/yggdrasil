@@ -12,3 +12,4 @@ __pycache__/
 /manifest.json
 /nightly.log
 /ledger.jsonl
+/state/evolution-v2-cache.json

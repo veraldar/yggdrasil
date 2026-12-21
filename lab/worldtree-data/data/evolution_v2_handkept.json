@@ -1,0 +1,379 @@
+{
+ "_about": "hand-kept entries of out/evolution.json v2 (docs/evolution-v2-contract.md): every entry has a url and the day it was read. Edit here, never in the output.",
+ "c2_marks": {
+  "read": "2026-12-21",
+  "marks": [
+   {
+    "n": 1,
+    "date": "2021-08-10",
+    "label": "Codex",
+    "what": "OpenAI's model that turns plain language into code",
+    "url": "https://openai.com/index/openai-codex/"
+   },
+   {
+    "n": 2,
+    "date": "2022-06-21",
+    "label": "Copilot for everyone",
+    "what": "GitHub Copilot generally available to all developers",
+    "url": "https://github.blog/news-insights/product-news/github-copilot-is-generally-available-to-all-developers/"
+   },
+   {
+    "n": 3,
+    "date": "2022-11-30",
+    "label": "ChatGPT",
+    "what": "the chat release",
+    "url": "https://openai.com/index/chatgpt/"
+   },
+   {
+    "n": 4,
+    "date": "2023-06-13",
+    "label": "Tool calls in the API",
+    "what": "function calling in the OpenAI API",
+    "url": "https://openai.com/index/function-calling-and-other-api-updates/"
+   },
+   {
+    "n": 5,
+    "date": "2024-11-25",
+    "label": "MCP",
+    "what": "Anthropic's Model Context Protocol",
+    "url": "https://www.anthropic.com/news/model-context-protocol"
+   },
+   {
+    "n": 6,
+    "date": "2025-02-24",
+    "label": "Coding agents",
+    "what": "Claude 3.7 Sonnet and the Claude Code preview",
+    "url": "https://www.anthropic.com/news/claude-3-7-sonnet"
+   }
+  ]
+ },
+ "c3_reported": {
+  "octoverse": [
+   {
+    "date": "2026-03",
+    "v": 17,
+    "unit": "percent of pull requests started with an agent's first draft (detectable agents only)",
+    "url": "https://github.blog/news-insights/octoverse/octoverse-commits-pushes-reach-new-highs-in-2026-as-developers-build-with-agents/",
+    "read": "2026-12-21"
+   },
+   {
+    "date": "2026-09",
+    "v": 40,
+    "unit": "percent of pull requests started with an agent's first draft (“more than 40%”)",
+    "url": "https://github.blog/news-insights/octoverse/octoverse-commits-pushes-reach-new-highs-in-2026-as-developers-build-with-agents/",
+    "read": "2026-12-21"
+   }
+  ],
+  "daniotti": {
+   "date": "2024-12",
+   "v": 29,
+   "unit": "percent of new Python functions written with AI, US",
+   "url": "https://arxiv.org/abs/2506.08945",
+   "read": "2026-12-21",
+   "note": "Daniotti et al., Science 2026; Python only, ends in 2024"
+  },
+  "labs": [
+   {
+    "who": "Google",
+    "v": 75,
+    "unit": "percent of new code (CEO, Apr 2026)",
+    "date": "2026-04-24",
+    "url": "https://www.semafor.com/article/04/24/2026/google-ceo-says-75-of-companys-new-code-is-ai-generated",
+    "read": "2026-12-21"
+   },
+   {
+    "who": "OpenAI",
+    "v": 80,
+    "unit": "percent of the company's code (president, at a conference)",
+    "date": "2026-04-30",
+    "url": "https://thenextweb.com/news/openai-brockman-80-percent-code-ai-productivity-claim",
+    "read": "2026-12-21"
+   },
+   {
+    "who": "Anthropic",
+    "lo": 70,
+    "hi": 90,
+    "unit": "percent of code company-wide (a spokesperson)",
+    "date": "2026-01-29",
+    "url": "https://fortune.com/2026/01/29/100-percent-of-code-at-anthropic-and-openai-is-now-ai-written-boris-cherny-roon/",
+    "read": "2026-12-21"
+   }
+  ]
+ },
+ "c6_reported_media": {
+  "music": [
+   {
+    "date": "2026-04",
+    "v": 44,
+    "unit": "percent of daily uploads that are fully AI-generated",
+    "who": "Deezer",
+    "url": "https://newsroom-deezer.com/2026/04/ai-generated-tracks-represent-44-of-new-uploaded-music/",
+    "read": "2026-12-21",
+    "note": "report dated 2026-04-20"
+   },
+   {
+    "date": "2026-06",
+    "v": 50,
+    "unit": "percent of daily uploads at the June peak (“over 50%”)",
+    "who": "Deezer",
+    "url": "https://newsroom-deezer.com/2026/07/ai-music-exceeds-50-percent-daily-uploads-deezer/",
+    "read": "2026-12-21",
+    "note": "report dated 2026-07-21"
+   }
+  ],
+  "music_streams": {
+   "date": "2026-04",
+   "lo": 1,
+   "hi": 3,
+   "unit": "percent of all streams on Deezer that are AI-generated",
+   "who": "Deezer",
+   "url": "https://newsroom-deezer.com/2026/04/ai-generated-tracks-represent-44-of-new-uploaded-music/",
+   "read": "2026-12-21"
+  },
+  "games": [
+   {
+    "date": "2024-01",
+    "v": 1.7,
+    "unit": "percent of new Steam releases disclosing AI content",
+    "who": "a volunteer count (Gadget Review)",
+    "url": "https://www.gadgetreview.com/49-9-of-all-new-games-released-on-steam-in-october-disclosed-using-ai-content-up-from-1-7-of-games-in-january-2024",
+    "read": "2026-12-21"
+   },
+   {
+    "date": "2025-10",
+    "v": 26.4,
+    "unit": "percent of new Steam releases disclosing AI content",
+    "who": "a volunteer count (Gadget Review)",
+    "url": "https://www.gadgetreview.com/49-9-of-all-new-games-released-on-steam-in-october-disclosed-using-ai-content-up-from-1-7-of-games-in-january-2024",
+    "read": "2026-12-21"
+   },
+   {
+    "date": "2026-10",
+    "v": 49.9,
+    "unit": "percent of new Steam releases disclosing AI content",
+    "who": "a volunteer count (Gadget Review)",
+    "url": "https://www.gadgetreview.com/49-9-of-all-new-games-released-on-steam-in-october-disclosed-using-ai-content-up-from-1-7-of-games-in-january-2024",
+    "read": "2026-12-21"
+   }
+  ],
+  "games_other_count": {
+   "who": "a second count (PC Gamer)",
+   "url": "https://www.pcgamer.com/gaming-industry/steam-week-in-review-take-cover-because-it-looks-like-more-than-half-of-steam-games-will-have-an-ai-disclosure-by-2027-2028/",
+   "read": "2026-12-21",
+   "drawn": false,
+   "points": [
+    {
+     "date": "2024",
+     "v": 10.9,
+     "unit": "percent of the year's Steam releases"
+    },
+    {
+     "date": "2025",
+     "v": 19.9,
+     "unit": "percent of the year's Steam releases"
+    },
+    {
+     "date": "2026-01..07",
+     "v": 30.8,
+     "unit": "percent of Steam releases January–July 2026"
+    }
+   ]
+  },
+  "steam_counts_disagree": "The two counts of Steam differ by about ten points: 2025 is 24 % in one and 19.9 % in the other, and the first half of 2026 is 40 % (to October) against 30.8 % (to July). One is drawn; both are named."
+ },
+ "c5_ai_drugs": {
+  "read": "2026-12-21",
+  "molecules": [
+   {
+    "molecule": "rentosertib",
+    "aka": [
+     "INS018_055",
+     "ISM001-055"
+    ],
+    "terms": [
+     "rentosertib",
+     "INS018_055",
+     "ISM001-055"
+    ],
+    "company": "Insilico Medicine",
+    "claim": "target found with AI, structure designed with generative AI (the company's own statement)",
+    "claim_url": "https://www.steptoe.com/en/news-publications/step-into-ip-blog/the-weekly-inference-an-ai-designed-drug-enters-phase-iii-its-patents-name-only-people.html",
+    "claim_date": "2026-09-01"
+   }
+  ],
+  "note": "The list is short on purpose: only molecules for which a source we read says AI designed them. More are added by hand with their source."
+ },
+ "c6_ai_rules": {
+  "read": "2026-12-21",
+  "dockets": [
+   {
+    "date": "2026-03-02",
+    "text": "US Supreme Court denied the petition in Thaler v. Perlmutter: a work made by AI alone has no US copyright",
+    "url": "https://www.supremecourt.gov/docket/docketfiles/html/public/25-449.html"
+   },
+   {
+    "date": "2021-12-21",
+    "text": "European Patent Office Legal Board of Appeal, J 8/20 (DABUS): an inventor must be a person",
+    "url": "https://www.epo.org/en/boards-of-appeal/decisions/j200008eu1"
+   },
+   {
+    "date": "2023-12-20",
+    "text": "UK Supreme Court, Thaler v Comptroller-General (DABUS): an inventor must be a person",
+    "url": "https://www.supremecourt.uk/cases/uksc-2021-0201"
+   }
+  ]
+ },
+ "c7_may_be_owned": {
+  "read": "2026-12-21",
+  "rows": [
+   {
+    "field": "code",
+    "patent": "software is patentable only if it is more than an abstract idea (US); programs “as such” are excluded (EPC Art. 52(2)(c))",
+    "copyright": "protects code a person wrote; what AI makes alone has none in the US (Thaler v. Perlmutter, petition denied 2026-03-02)",
+    "basis": "US MPEP §2106; EPC Art. 52(2)(c)",
+    "url": "https://www.uspto.gov/web/offices/pac/mpep/s2106.html",
+    "url2": "https://www.epo.org/en/legal/epc/2020/a52.html"
+   },
+   {
+    "field": "math",
+    "patent": "a theorem or mathematical method cannot be patented (US abstract ideas; EPC Art. 52(2)(a))",
+    "copyright": "the written proof can be copyrighted when a person wrote it; the result cannot",
+    "basis": "US MPEP §2106; EPC Art. 52(2)(a)",
+    "url": "https://www.uspto.gov/web/offices/pac/mpep/s2106.html",
+    "url2": "https://www.epo.org/en/legal/epc/2020/a52.html"
+   },
+   {
+    "field": "physics",
+    "patent": "a law of nature or a scientific theory cannot be patented",
+    "copyright": "as for math",
+    "basis": "US MPEP §2106 (laws of nature); EPC Art. 52(2)(a) (scientific theories)",
+    "url": "https://www.uspto.gov/web/offices/pac/mpep/s2106.html",
+    "url2": "https://www.epo.org/en/legal/epc/2020/a52.html"
+   },
+   {
+    "field": "chemistry",
+    "patent": "a new molecule or a new process can be patented; a product of nature cannot",
+    "copyright": "not the subject",
+    "basis": "US MPEP §2106 (products of nature are excepted, so new compounds are not)",
+    "url": "https://www.uspto.gov/web/offices/pac/mpep/s2106.html"
+   },
+   {
+    "field": "biology",
+    "patent": "engineered sequences and methods can be patented; naturally occurring DNA cannot (Myriad)",
+    "copyright": "not the subject",
+    "basis": "US MPEP §2106 citing Ass'n for Molecular Pathology v. Myriad Genetics",
+    "url": "https://www.uspto.gov/web/offices/pac/mpep/s2106.html"
+   },
+   {
+    "field": "medicine",
+    "patent": "a drug can be patented, and the regulator adds exclusivity on top",
+    "copyright": "not the subject",
+    "basis": "FDA Orange Book lists the patents and exclusivities per approved drug",
+    "url": "https://www.fda.gov/drugs/drug-approvals-and-databases/orange-book-data-files"
+   }
+  ]
+ },
+ "c7_model_order": {
+  "rule": "what a machine can check, AI takes first",
+  "read": "2026-12-21",
+  "fields": [
+   {
+    "key": "code",
+    "check": "a test run",
+    "cost": "seconds",
+    "status": "falling",
+    "law": "what AI writes alone has no copyright (US)",
+    "today_ref": {
+     "block": "c5_research_tests",
+     "key": "code"
+    }
+   },
+   {
+    "key": "math",
+    "check": "a proof checker",
+    "cost": "minutes",
+    "status": "falling",
+    "law": "a theorem cannot be patented",
+    "today_ref": {
+     "block": "c5_research_tests",
+     "key": "math_t4"
+    }
+   },
+   {
+    "key": "physics",
+    "check": "a derivation, then an experiment",
+    "cost": "days to months",
+    "status": "next",
+    "law": "a law of nature cannot be patented",
+    "today_ref": {
+     "block": "c5_research_tests",
+     "key": "physics"
+    }
+   },
+   {
+    "key": "chemistry",
+    "check": "a lab",
+    "cost": "weeks",
+    "status": "unmeasured",
+    "law": "a new molecule can be patented",
+    "today_ref": null
+   },
+   {
+    "key": "biology",
+    "check": "a lab",
+    "cost": "months",
+    "status": "not yet",
+    "law": "engineered sequences and methods can be patented",
+    "today_ref": {
+     "block": "c4_ai_method_field",
+     "key": "biology"
+    }
+   },
+   {
+    "key": "medicine",
+    "check": "a trial",
+    "cost": "years",
+    "status": "last",
+    "law": "a patent, plus years of market exclusivity",
+    "today_ref": {
+     "block": "c5_ai_drugs"
+    }
+   }
+  ]
+ },
+ "c7_model_branches": {
+  "read": "2026-12-21",
+  "reported_tripwires": [
+   {
+    "n": 3,
+    "name": "works AI makes alone",
+    "lean": "shared",
+    "text": "no copyright · US, final Mar 2026",
+    "date": "2026-03-02",
+    "url": "https://www.supremecourt.gov/docket/docketfiles/html/public/25-449.html"
+   },
+   {
+    "n": 4,
+    "name": "inventions AI finds",
+    "lean": "enclosed",
+    "text": "patent to the person who signs · USPTO, Nov 2025",
+    "date": "2025-11-28",
+    "url": "https://www.federalregister.gov/documents/2025/11/28/2025-21457/revised-inventorship-guidance-for-ai-assisted-inventions"
+   }
+  ],
+  "branches": {
+   "shared": [
+    "what AI makes alone (US)",
+    "the models, as far behind as they are",
+    "the share of new papers free to read",
+    "medicines a year leaving patent"
+   ],
+   "enclosed": [
+    "what AI finds and a person signs",
+    "the best models",
+    "the questions people asked in public",
+    "net new drug-patent listings a year"
+   ]
+  }
+ }
+}
