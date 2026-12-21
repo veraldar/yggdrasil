@@ -339,9 +339,9 @@ pub fn facts_text(f: &Facts, ask: &Ask) -> String {
     t
 }
 
-/// The model for the line: YGG_SWITCH_LINE_MODEL, else the brain's default.
-fn line_model(st: &AppState) -> String {
-    std::env::var("YGG_SWITCH_LINE_MODEL").ok().map(|m| m.trim().to_string()).filter(|m| !m.is_empty()).unwrap_or_else(|| st.config.model.clone())
+/// The model for the line: YGG_SWITCH_LINE_MODEL, else the model MAIN itself runs on (R1221-1).
+pub(crate) fn line_model(st: &AppState, id: &str) -> String {
+    std::env::var("YGG_SWITCH_LINE_MODEL").ok().map(|m| m.trim().to_string()).filter(|m| !m.is_empty()).unwrap_or_else(|| crate::session_model(st, id))
 }
 
 /// The line said at a switch, as stored and answered.
@@ -357,7 +357,7 @@ pub async fn line_here(st: &AppState, id: &str, ask: &Ask, t0: Instant) -> Optio
     let facts = facts_of(st, id, ask)?;
     let root = facts.root.clone();
     let left = Duration::from_millis(ask.budget_ms).saturating_sub(t0.elapsed());
-    let model = line_model(st);
+    let model = line_model(st, id);
     let user = facts_text(&facts, ask);
     let got = if left.is_zero() {
         Err("no budget left".to_string())

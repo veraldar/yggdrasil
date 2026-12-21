@@ -7383,7 +7383,7 @@ async fn rollup_if_needed(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, mes
         { "role": "system", "content": prompt },
         { "role": "user", "content": text },
     ]);
-    let summary = match summarize(st, &req).await {
+    let summary = match summarize(st, id, &req).await {
         Ok(s) if !s.trim().is_empty() => s,
         Ok(_) => {
             eprintln!("roll-up {id}: empty summary, keeping full history");
@@ -7455,7 +7455,7 @@ async fn roll_convo(st: &AppState, id: &str, convo: &mut Vec<Value>) -> bool {
         { "role": "system", "content": rollup::prompt_for(false, "") },
         { "role": "user", "content": text },
     ]);
-    let summary = match summarize(st, &req).await {
+    let summary = match summarize(st, id, &req).await {
         Ok(s) if !s.trim().is_empty() => s,
         Ok(_) => {
             eprintln!("roll-up {id}: empty summary of the run in progress, kept as it was");
@@ -7478,34 +7478,13 @@ async fn roll_convo(st: &AppState, id: &str, convo: &mut Vec<Value>) -> bool {
     true
 }
 
-/// The roll-up's extra upstream call: no tools, no streaming to the client.
-async fn summarize(st: &AppState, messages: &Value) -> Result<String, String> {
-    let cfg = &st.config;
-    if cfg.dialect == Dialect::Anthropic {
-        return summarize_anthropic(st, messages).await;
-    }
-    let url = format!("{}/chat/completions", cfg.base_url.trim_end_matches('/'));
-    let mut req = st.http.post(&url).json(&json!({ "model": cfg.model, "messages": messages, "stream": false }));
-    if let Some(key) = &cfg.api_key {
-        req = req.bearer_auth(key);
-    }
-    let mut orphan_retries = 0u32;
-    let resp = send_with_retry(&req, &mut orphan_retries).await?;
-    let status = resp.status();
-    let body = resp.text().await.map_err(|e| format!("read failed: {e}"))?;
-    if !status.is_success() {
-        return Err(format!("upstream {status}: {body}"));
-    }
-    if let Ok(v) = serde_json::from_str::<Value>(&body) {
-        return Ok(v["choices"][0]["message"]["content"].as_str().unwrap_or_default().to_string());
-    }
-    // Some providers stream regardless of `stream: false`.
-    Ok(body
-        .lines()
-        .filter_map(|l| l.trim().strip_prefix("data:"))
-        .filter_map(|d| serde_json::from_str::<Value>(d.trim()).ok())
-        .filter_map(|v| v["choices"][0]["delta"]["content"].as_str().map(String::from))
-        .collect())
+/// The roll-up's extra upstream call: no tools, no streaming to the client. It runs on the
+/// session's own model (R1221-1: the default upstream is z.ai on a root whose sessions run on a
+/// provider's model — every roll-up there failed).
+async fn summarize(st: &AppState, id: &str, messages: &Value) -> Result<String, String> {
+    let model = session_model(st, id);
+    let convo = messages.as_array().cloned().unwrap_or_default();
+    side_call(st, &model, &convo, None).await
 }
 
 /// Executes one call: stores a running tool part, emits `message.part.updated`, runs it,
@@ -7631,6 +7610,11 @@ async fn send_with_retry(req: &reqwest::RequestBuilder, retries: &mut u32) -> Re
     }
 }
 
+/// The model a session runs on (its own, else the default) — what its side calls use too.
+pub(crate) fn session_model(st: &AppState, id: &str) -> String {
+    session_upstream(st, id).0
+}
+
 /// What one session sends upstream: its model (any the upstream serves; else the default),
 /// its thinking variant (create-time stamp, else its profile's, else the brain default) and
 /// the tools its profile may call (+ the tree tools for managing profiles).
@@ -7678,28 +7662,53 @@ fn session_upstream(st: &AppState, id: &str) -> (String, String, Option<Value>) 
 }
 
 /// A turn with an image runs on a model that can see (YGG_VISION_MODELS) when the session's own
-/// model is not one of them; nothing changes when no vision model is configured.
+/// model is not one of them; nothing changes when no vision model is configured. A model served by
+/// a provider (the owner's own pick, e.g. `omlx/qwen4-35b-uncensored`) is never swapped for the
+/// env upstream's vision model: the image goes to the model the session runs on (R1221-1).
 fn vision_model(st: &AppState, model: String, image: bool) -> String {
-    if !image || st.config.vision.is_empty() || st.config.vision.contains(&model) {
-        return model;
-    }
-    st.config.vision[0].clone()
+    vision_for(&st.config.vision, model, image, routed_provider)
 }
 
-/// One non-streamed, tool-less upstream call (the tree's digest): `system` + one user message,
-/// thinking off, behind the same in-flight cap as every run.
+fn vision_for(vision: &[String], model: String, image: bool, routed: impl Fn(&str) -> Option<String>) -> String {
+    if !image || vision.is_empty() || vision.contains(&model) || routed(&model).is_some() {
+        return model;
+    }
+    vision[0].clone()
+}
+
+/// One non-streamed, tool-less upstream call (the tree's digest, the switch line): `system` + one
+/// user message, thinking off, behind the same in-flight cap as every run. `model` is the session's
+/// own (a provider-routed id goes to its provider chain, as a turn's call does).
 async fn upstream_once(st: &AppState, model: &str, system: &str, user: &str, max_tokens: u64) -> Result<String, String> {
-    let _permit = st.upstream.acquire().await.map_err(|e| e.to_string())?;
-    let cfg = &st.config;
     let convo = [json!({ "role": "system", "content": system }), json!({ "role": "user", "content": user })];
-    if cfg.dialect == Dialect::Anthropic {
-        let off = anthropic::thinking_for(Some("off"), cfg.think_high);
-        let mut body = anthropic::body(model, max_tokens.min(cfg.max_tokens), &convo, None, false, off.as_ref());
-        body["stream"] = json!(false);
-        let mut req = st.http.post(anthropic::messages_url(&cfg.base_url)).json(&body).header("anthropic-version", anthropic::VERSION);
-        if let Some(key) = &cfg.api_key {
-            req = req.header("x-api-key", key).bearer_auth(key);
+    side_call(st, model, &convo, Some(max_tokens)).await
+}
+
+/// A side call (roll-up, digest, switch line) on `model`: the same routing a turn uses (`ups_for`:
+/// the env upstream for its own models, a provider's chain for a routed id), first answer wins.
+async fn side_call(st: &AppState, model: &str, convo: &[Value], max_tokens: Option<u64>) -> Result<String, String> {
+    let ups = ups_for(st, model)?;
+    let mut last = format!("no upstream serves {model}");
+    for up in &ups {
+        match side_call_on(st, up, convo, max_tokens).await {
+            Ok(text) => return Ok(text),
+            Err(e) => {
+                eprintln!("side call on {}: {e}", up.show());
+                last = e;
+            }
         }
+    }
+    Err(last)
+}
+
+async fn side_call_on(st: &AppState, up: &Up, convo: &[Value], max_tokens: Option<u64>) -> Result<String, String> {
+    let _permit = st.upstream.acquire().await.map_err(|e| e.to_string())?;
+    let cap = max_tokens.map_or(up.max_tokens, |m| m.min(up.max_tokens));
+    if up.dialect == Dialect::Anthropic {
+        let off = anthropic::thinking_for(Some("off"), st.config.think_high);
+        let mut body = anthropic::body(&up.model, cap, convo, None, false, off.as_ref());
+        body["stream"] = json!(false);
+        let req = post_anthropic_to(st, &up.base_url, up.key.as_deref(), body);
         let mut retries = 0;
         let resp = send_with_retry(&req, &mut retries).await?;
         let status = resp.status();
@@ -7707,12 +7716,29 @@ async fn upstream_once(st: &AppState, model: &str, system: &str, user: &str, max
         if !status.is_success() {
             return Err(format!("upstream {status}: {}", body.chars().take(300).collect::<String>()));
         }
-        let v: Value = serde_json::from_str(&body).map_err(|e| format!("bad json: {e}"))?;
-        return Ok(anthropic::parse_message(&v).0);
+        if let Ok(v) = serde_json::from_str::<Value>(&body) {
+            if v["type"] == "error" {
+                return Err(format!("upstream error: {}", v["error"]));
+            }
+            return Ok(anthropic::parse_message(&v).0);
+        }
+        // Some providers stream regardless of `stream: false`.
+        let mut dec = anthropic::Stream::default();
+        let mut out = String::new();
+        for data in anthropic::SseLines::default().push(format!("{body}\n").as_bytes()) {
+            if let Ok(v) = serde_json::from_str::<Value>(&data) {
+                out.push_str(&dec.feed(&v)?.unwrap_or_default());
+            }
+        }
+        return Ok(out);
     }
-    let url = format!("{}/chat/completions", cfg.base_url.trim_end_matches('/'));
-    let mut req = st.http.post(&url).json(&json!({ "model": model, "messages": convo, "stream": false, "max_tokens": max_tokens }));
-    if let Some(key) = &cfg.api_key {
+    let url = format!("{}/chat/completions", up.base_url.trim_end_matches('/'));
+    let mut body = json!({ "model": up.model, "messages": convo, "stream": false });
+    if max_tokens.is_some() {
+        body["max_tokens"] = json!(cap);
+    }
+    let mut req = st.http.post(&url).json(&body);
+    if let Some(key) = &up.key {
         req = req.bearer_auth(key);
     }
     let mut retries = 0;
@@ -7722,8 +7748,16 @@ async fn upstream_once(st: &AppState, model: &str, system: &str, user: &str, max
     if !status.is_success() {
         return Err(format!("upstream {status}: {}", body.chars().take(300).collect::<String>()));
     }
-    let v: Value = serde_json::from_str(&body).map_err(|e| format!("bad json: {e}"))?;
-    Ok(v["choices"][0]["message"]["content"].as_str().unwrap_or_default().to_string())
+    if let Ok(v) = serde_json::from_str::<Value>(&body) {
+        return Ok(v["choices"][0]["message"]["content"].as_str().unwrap_or_default().to_string());
+    }
+    // Some providers stream regardless of `stream: false`.
+    Ok(body
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("data:"))
+        .filter_map(|d| serde_json::from_str::<Value>(d.trim()).ok())
+        .filter_map(|v| v["choices"][0]["delta"]["content"].as_str().map(String::from))
+        .collect())
 }
 
 /// One upstream call with `stream: true` (and the tool set): forwards each content delta
@@ -8147,34 +8181,6 @@ async fn relay_anthropic(
         eprintln!("upstream stopped at max_tokens ({}); raise YGG_MAX_TOKENS", cfg.max_tokens);
     }
     Ok(rekey(dec.calls))
-}
-
-/// The roll-up call in the anthropic dialect: the summarizer prompt rides in `system`.
-async fn summarize_anthropic(st: &AppState, messages: &Value) -> Result<String, String> {
-    let convo = messages.as_array().cloned().unwrap_or_default();
-    let off = anthropic::thinking_for(Some("off"), st.config.think_high);
-    let _permit = st.upstream.acquire().await.map_err(|e| e.to_string())?;
-    let resp = anthropic_request(st, &st.config.model, &convo, None, false, off.as_ref()).send().await.map_err(|e| format!("request failed: {e}"))?;
-    let status = resp.status();
-    let body = resp.text().await.map_err(|e| format!("read failed: {e}"))?;
-    if !status.is_success() {
-        return Err(format!("upstream {status}: {body}"));
-    }
-    if let Ok(v) = serde_json::from_str::<Value>(&body) {
-        if v["type"] == "error" {
-            return Err(format!("upstream error: {}", v["error"]));
-        }
-        return Ok(anthropic::parse_message(&v).0);
-    }
-    // Some providers stream regardless of `stream: false`.
-    let mut dec = anthropic::Stream::default();
-    let mut out = String::new();
-    for data in anthropic::SseLines::default().push(format!("{body}\n").as_bytes()) {
-        if let Ok(v) = serde_json::from_str::<Value>(&data) {
-            out.push_str(&dec.feed(&v)?.unwrap_or_default());
-        }
-    }
-    Ok(out)
 }
 
 async fn send_delta(st: &AppState, session_id: &str, tx: &mpsc::Sender<Event>, text: &str) {
@@ -13260,6 +13266,20 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         let _ = std::fs::remove_dir_all(&sdir);
     }
 
+    /// A turn with an image runs on the vision model only when the session's model is the env
+    /// upstream's and not one that sees; a provider-routed model is never swapped (R1221-1).
+    #[test]
+    fn an_image_turn_keeps_a_providers_model() {
+        let vis = vec!["glm-5.3-flash".to_string()];
+        let routed = |m: &str| m.contains('/').then(|| "omlx".to_string());
+        let pick = |m: &str, img: bool| vision_for(&vis, m.to_string(), img, routed);
+        assert_eq!(pick("omlx/qwen4-35b-uncensored", true), "omlx/qwen4-35b-uncensored", "the owner's own model sees the image itself");
+        assert_eq!(pick("glm-5.3", true), "glm-5.3-flash", "an env model that cannot see is swapped");
+        assert_eq!(pick("glm-5.3", false), "glm-5.3");
+        assert_eq!(pick("glm-5.3-flash", true), "glm-5.3-flash");
+        assert_eq!(vision_for(&[], "glm-5.3".into(), true, routed), "glm-5.3");
+    }
+
     /// A3 + A4: a root model on a provider (`rig-a/m-a`) goes through provider.rs: rig-a's z.ai-
     /// style 1310 cools it and the file's fallback (rig-b, an auto vLLM) answers in the same
     /// call; the next turn skips the cooling one; GET /provider shows health, reachability and
@@ -13367,6 +13387,22 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         assert_eq!(r.status(), StatusCode::NO_CONTENT);
         assert_eq!(st.sessions.lock().unwrap().get(&sid).unwrap().info["model"]["id"], "rig-b/m-b2");
         assert_eq!(delete_provider(State(st.clone()), Path("rig-c".into())).await.status(), StatusCode::OK);
+
+        // R1221-1: the side calls (roll-up, digest, switch line) run on the session's own model —
+        // here rig-b's, while the env upstream (the default, z.ai on the live root) is unreachable
+        assert_eq!(session_model(&st, &sid), "rig-b/m-b2");
+        assert_eq!(switch::line_model(&st, &sid), "rig-b/m-b2", "the switch line is said by MAIN's own model");
+        let once = upstream_once(&st, &session_model(&st, &sid), "sys", "user", 50).await.expect("a digest call reaches rig-b");
+        assert_eq!(once, "SERVED-B:m-b2");
+        let req = json!([{ "role": "system", "content": "sum" }, { "role": "user", "content": "text" }]);
+        assert_eq!(summarize(&st, &sid, &req).await.expect("a roll-up reaches rig-b"), "SERVED-B:m-b2");
+        assert_eq!(seen_b.lock().unwrap().last().map(String::as_str), Some("m-b2"));
+        // a plain default-model session still goes to the env upstream (here: nobody listens)
+        let plain = new_session_on(&st, "plain", None, None, Some("root"), None, None);
+        let pid = plain["id"].as_str().unwrap().to_string();
+        assert!(summarize(&st, &pid, &req).await.is_err(), "a default-model session's roll-up goes to the env upstream");
+        // an image turn on a provider's model stays on it
+        assert!(routed_provider("rig-b/m-b2").is_some());
 
         sa.abort();
         sbv.abort();

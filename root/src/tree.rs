@@ -2410,7 +2410,9 @@ async fn digest(st: &AppState, sid: &str, f: &Facts) -> Value {
         f.outcome,
         clip(&f.reply, 3500)
     );
-    let model = st.config.tree.digest_model.clone().unwrap_or_else(|| st.config.model.clone());
+    // R1221-1: the digest runs on the session's own model (YGG_DIGEST_MODEL overrides), not the
+    // env upstream's default
+    let model = st.config.tree.digest_model.clone().unwrap_or_else(|| crate::session_model(st, sid));
     // R1219-13 (12-19 07:00: "1 client left — <page>" became "1 client remains on <page> … outcome ok"):
     // an automation's line is shown as written; no model reads it
     let automation = f.profile == "external";
