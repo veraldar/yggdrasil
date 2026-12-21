@@ -1333,6 +1333,48 @@ async function groupR(b) {
     const diag = await p2.evaluate(() => (localStorage.getItem('oz-diag') || '').match(/[^"]*stage[^"]*/g)?.slice(-3).join(' // ') || '');
     console.log(`  vanta ${lines.vanta.m.version} after 14 s in headless: ${kept ? 'still worn' : 'dropped by the host'} · ${diag.slice(0, 220)}`);
     if (kept) {
+      // the main-slot rules on the REAL pack (the f-group checks, without an echo stage): geometry, covered → hidden, recede + return
+      const mr = await p2.evaluate(() => { const r = document.querySelector('[data-testid="skin-main"]').getBoundingClientRect(); return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) }; });
+      check('r', 'Vanta (real): the main layer is fixed, full width, 100lvh (360 × 640) at the top', mr.x === 0 && mr.y === 0 && mr.w === 360 && mr.h === 640, JSON.stringify(mr));
+      const vis = () => p2.evaluate(() => getComputedStyle(document.querySelector('[data-testid="skin-main"]')).visibility);
+      const v0 = await vis();
+      await p2.getByTestId('ctx-key').click();
+      await p2.getByTestId('ctx-sheet').waitFor({ timeout: 10000 });
+      const v1 = await vis();
+      await p2.getByTestId('ctx-close').click();
+      await p2.waitForTimeout(500);
+      const v2 = await vis();
+      check('r', 'Vanta (real): a sheet covers MAIN → the layer is visibility:hidden (her frame stops rendering), visible again when it closes', v0 === 'visible' && v1 === 'hidden' && v2 === 'visible', `${v0} → ${v1} → ${v2}`);
+      await send(p2, `reply b64: ${Buffer.from('[mood:happy] The real Vanta hears this reply while the app steps back.').toString('base64')}`);
+      await p2.getByTestId('listen-chip').last().waitFor({ timeout: 30000 });
+      await p2.waitForTimeout(800);
+      await p2.getByTestId('listen-chip').last().click();
+      const rec = await p2.waitForSelector('main[data-recede="1"]', { timeout: 20000 }).then(() => true, () => false);
+      await p2.waitForTimeout(500);
+      const rc = { head: await opacityOf(p2, '.oz-head'), stop: await p2.getByRole('button', { name: 'stop speaking' }).isVisible().catch(() => false) };
+      check('r', 'Vanta (real): while a reply is spoken the UI steps back (header faded out) and ■ stop stays', rec && rc.head === 0 && rc.stop, JSON.stringify(rc));
+      await p2.evaluate(() => {
+        window.__ret = null;
+        window.__gap = 0;
+        document.addEventListener('pointerdown', () => {
+          const t0 = performance.now();
+          let prev = t0;
+          const tick = () => {
+            const n = performance.now();
+            window.__gap = Math.max(window.__gap, n - prev);
+            prev = n;
+            if (Number(getComputedStyle(document.querySelector('.oz-head')).opacity) >= 0.99) window.__ret = n - t0;
+            else requestAnimationFrame(tick);
+          };
+          requestAnimationFrame(tick);
+        }, { capture: true, once: true });
+      });
+      await p2.touchscreen.tap(180, 200);
+      await p2.waitForFunction(() => window.__ret !== null, null, { timeout: 600, polling: 'raf' }).catch(() => {});
+      const [back, gap] = await p2.evaluate(() => [window.__ret, window.__gap]);
+      // headless Chromium draws her WebGL in software, so its frames are long: the bound is 250 ms + the longest frame the page itself saw
+      check('r', 'Vanta (real): one tap brings the UI back within 250 ms + one frame (tap → header ≥ 0.99 in the page; the frame is this renderer\'s own longest, software GL)', back !== null && back <= 250 + Math.max(17, gap), back === null ? 'never' : `${back.toFixed(1)} ms, longest frame ${gap.toFixed(1)} ms`);
+      await p2.getByRole('button', { name: 'stop speaking' }).click({ timeout: 3000 }).catch(() => {});
       await p2.getByTestId('sessions-key-header').click();
       const onList = await urlIs(p2, new RegExp(`^/${ROOT}/?$`));
       await p2.waitForSelector('.oz-r1 .t', { timeout: 20000 }).catch(() => {});
