@@ -1,0 +1,216 @@
+
+
+# ---------------------------------------------------------------- small schematics
+def legend():
+    t = f'<svg class="ch" viewBox="0 0 {W} 112" role="img" aria-label="The six ways a value is drawn, from measured to scenario">'
+    rows = (("measured", "a count anyone can redo"), ("still running", "the period is not over"), ("not published yet", "never drawn as zero"),
+            ("reported", "someone else’s number"), ("PROJECTION", "the measured trend, continued"), ("SCENARIO", "a model’s “if”, never a date"))
+    for i, (a, b) in enumerate(rows):
+        y = 10 + i * 18
+        m = (f'<path class="ln" d="M0 {y}H52" stroke="{TEXT}"/>', f'<path class="ln pv" d="M0 {y}H52" stroke="{TEXT}"/>',
+             f'<rect class="np" x="0" y="{y - 7}" width="52" height="14"/>',
+             f'<path class="ln" d="M4 {y}H48" stroke="{G1}"/>' + "".join(f'<circle cx="{x}" cy="{y}" r="2.6" fill="{SB}" stroke="{G1}" stroke-width="1.4"/>' for x in (4, 48)),
+             f'<path class="ln pj" d="M0 {y}H52" stroke="{ACT}"/>',
+             f'<rect class="sc" x="0" y="{y - 7}" width="52" height="14"/><path class="ln sc" d="M0 {y}H52" stroke="{TEXT}" stroke-width="2.2"/>')[i]
+        t += m + f'<text class="el" x="62" y="{y + 3}">{a}</text><text x="{62 + len(a) * 6.1 + 8:.0f}" y="{y + 3}">{b}</text>'
+    return t + "</svg>"
+
+
+def law():
+    t = f'<svg class="ch" viewBox="0 0 {W} 122" role="img" aria-label="Two paths in law: made by AI alone, nobody’s; found by AI and signed, the signer’s">'
+    for y, c, a, b, n in ((14, OKC, "AI makes it alone", "NOBODY’S · free", "no copyright · US, final Mar 2026"),
+                          (66, ACT, "AI finds it, a person signs", "THE SIGNER’S · 20 years", "patent to the human who “conceives” · USPTO, Nov 2025")):
+        t += (f'<text class="el" x="0" y="{y}">{a}</text><text class="el e" x="{W}" y="{y}">{b}</text>'
+              f'<path class="ln" d="M0 {y + 9}H{W - 9}" stroke="{c}"/><path d="M{W} {y + 9}l-9-4v8z" fill="{c}"/><text x="0" y="{y + 23}">{n}</text>')
+    return t + f'<text class="tg" x="0" y="116">NO PATENT SAYS WHAT THE AI DID · SO NOBODY CAN COUNT IT</text></svg>'
+
+
+def place():
+    t = f'<svg class="ch" viewBox="0 0 {W} 168" role="img" aria-label="Three ways to place the story on the tab">'
+    box = lambda x, y, w, h: f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="2"/>'
+    grp = lambda c, sw, inner: f'<g fill="none" stroke="{c}" stroke-width="{sw}">{inner}</g>'
+    tx = lambda x, y, s: f'<text x="{x}" y="{n1(y)}">{s}</text>'
+    for j, (name, sub) in enumerate((("W1 · one story", "recommended"), ("W2 · strip on top", "order kept"), ("W3 · second tab", "cut in two"))):
+        x = 4 + j * 112
+        t += f'<rect x="{x}" y="4" width="100" height="132" rx="8" fill="none" stroke="{ACC if j == 0 else G3}" stroke-width="{1.8 if j == 0 else 1}"/>'
+        if j == 0:
+            names = ("question", "who is ahead", "the leap", "code", "papers", "fields", "owners", "next")
+            t += grp(G2, ".8", "".join(box(x + 8, 11 + i * 15, 84, 11) for i in range(8))) + '<g class="sm">' + "".join(tx(x + 13, 19.5 + i * 15, f"{i} {n}") for i, n in enumerate(names)) + "</g>"
+        elif j == 1:
+            names = ("toolbox", "exponential", "tools", "zoom", "models", "global view", "fields", "patents")
+            t += grp(ACC, "1.2", box(x + 8, 11, 84, 27)) + grp(G3, ".8", "".join(box(x + 8, n1(42 + i * 11.2), 84, 8.6) for i in range(8)))
+            t += '<g class="sm">' + tx(x + 13, 22, "6 claims") + tx(x + 13, 32, "+ verdicts") + "".join(tx(x + 13, 49 + i * 11.2, n) for i, n in enumerate(names)) + "</g>"
+        else:
+            t += grp(G3, ".8", box(x + 8, 11, 48, 12)) + grp(ACC, "1.2", box(x + 58, 11, 34, 12)) + grp(G2, ".8", "".join(box(x + 8, 28 + i * 15, 84, 11) for i in range(2)))
+            t += ('<g class="sm">' + tx(x + 12, 20, "evolution") + tx(x + 62, 20, "owners") + "".join(tx(x + 13, 36.5 + i * 15, n) for i, n in enumerate(("6 owners", "7 next")))
+                  + tx(x + 13, 74, "1–5 stay on") + tx(x + 13, 84, "the other tab") + "</g>")
+        t += f'<g class="m"><text class="el" x="{x + 50}" y="150">{name}</text><text x="{x + 50}" y="162">{sub}</text></g>'
+    return t + "</svg>"
+
+
+# ---------------------------------------------------------------- chapter 0: the question, and the six claims with their verdicts
+CLAIMS = [
+    (1, "p", "China is up front.", f"In volume, yes: more patent filings since {PCROSS}, more AI papers since {ACROSS}. At the frontier, no: its best model is {LAGC:.0f} months behind."),
+    (2, "p", "The 2022 leap was Codex and the tools, not GPT.", "The order is right: the model came first. The date is early: nothing public bends before 2023."),
+    (3, "p", "AI now produces all code.", f"A fast-rising part, not all: {onein(S11)} public commits is signed by an agent. A year before: {onein(S10)}."),
+    (4, "a", "It has started on research papers.", "Yes, since 2023. And its fingerprint is already fading from view."),
+    (5, "p", "Math by humans is gone. Next: physics, chemistry, biology.", f"The tests are gone: 0 → 100% in {T4M} months. The papers are not: still signed by people, and twice as many."),
+    (6, "q", "Patents show AI taking knowledge that should be shared.", "No patent says what the AI did. What can be measured: the fence around medicine keeps growing."),
+    (7, "m", "What is taken next? What stays free?", "A model. So far AI has taken what the law keeps free: code, math. The fence starts at the lab. Of six tripwires, four lean “enclosed”."),
+]
+F0 = (f'<section class="fr" id="c0"><div class="fk"><span><b>0</b> · the question</span><span>{mk("changes")}</span></div>'
+      '<p class="q0">AI has started to make the knowledge. Who will own it?</p>'
+      + fig("everything · 12 months against 2019 · log", c0(),
+            f"The tab’s “One global view”, moved to the top, with Codex and the agents marked. To {ENDM}: AI tools <b>×{C12['tools']:,.0f}</b> · Lean <b>×{C12['lean']:.0f}</b> · "
+            f"AI papers <b>×{C12['papers']:.1f}</b> · models <b>×{C12['models']:.1f}</b> · commits <b>×{C12['commits']:.1f}</b>.")
+      + '<p class="k">your claims · tested</p><ol class="cl">'
+      + "".join(f'<li><a href="#c{i}">{sp(kd)}<b>{c}</b><span><em>{VD[kd]}</em> · {t}</span></a></li>' for i, kd, c, t in CLAIMS)
+      + '</ol><a class="nx" href="#c1">next · who is ahead →</a></section>')
+
+LEG = ('<h3 id="read">how to read every line below</h3>' + legend()
+       + f'<p class="d s">{mk("today")} on the tab now &nbsp;{mk("changes")} on the tab, changed &nbsp;{mk("new")} not on the tab yet. '
+         'Every chart keeps the tab’s x-axis switch (years · months · weeks · days) wherever its source is that fine.</p>')
+
+# ---------------------------------------------------------------- chapters 1 to 7
+F = [F0]
+F.append(frame(1, "ahead", "who is ahead", ("new",), "China is up front.",
+               fig("patent filings a year · international (PCT)", c1a(),
+                   f"China passed the US in <b>{PCROSS}</b> in this count; WIPO’s own count says 2019. {PLAST}: <b>{k(PCT[CN][PLAST])}</b> against <b>{k(PCT[US][PLAST])}</b>. The years after are not zero: the source has not published them.", ("new",))
+               + fig("AI papers a year · by the authors’ country", c1b(),
+                     f"China passed the US in <b>{ACROSS}</b>. 2025: <b>{k(AIP['cn'][2025])}</b> against <b>{k(AIP['us'][2025])}</b>. 2026 is held back while the year fills.", ("new",))
+               + fig("the best model each country has · Epoch’s index", c1c(),
+                     f"The US reached China’s best score <b>{LAGC} months</b> ago. But the best <i>open-weights</i> model has been Chinese <b>{OPEN_RUN} times in a row</b>, since December 2024.", ("new",)),
+               vd("a", f"In volume. More international patent filings than the US since {PCROSS}, more AI papers since {ACROSS}.")
+               + vd("n", f"At the frontier. China’s best model trails the best US one by {LAGC:.0f} months. For open models the gap was {LAGO25} months in March 2025.")
+               + vd("a", "In what is given away. The free frontier is Chinese. That is tripwire 1 of chapter 7."),
+               P[1], (2, "the leap")))
+F.append(frame(2, "leap", "the leap", ("changes",), "Around 2022 the leap was not GPT. It was Codex and the tools: the moment AI went faster than its tools.",
+               fig("new AI-tool repos a month · agent papers a month · log", c2(),
+                   "<b>1</b> Codex, Aug 2021 · <b>2</b> Copilot for everyone, Jun 2022 · <b>3</b> ChatGPT, Nov 2022 · <b>4</b> tool calls in the API, Jun 2023 · "
+                   f"<b>5</b> MCP, Nov 2024 · <b>6</b> coding agents, Feb 2025. Dotted: the raw count, {RAWT[ENDM] / 1000:.0f}k, as the tab drew it until 19 Dec. <b>{FLOOD / 1000:.0f}k</b> of it were entries for one bounty site, "
+                   "each a tiny repo written by an agent; the tab now leaves them out.", ("changes",)),
+               vd("a", f"The order. The model came first: Codex in August 2021. Through 2022 the tools did not follow: about {T22:.0f} new tool repos a month, flat. A model ahead of its tools is exactly what 2022 looks like.")
+               + vd("n", f"The date, and “not GPT”. Nothing public bends in 2022. The bend follows ChatGPT: tool repos ×{TOOLS['2023-03'] / T22:.0f} by March 2023, agent papers ×10 within 2023. "
+                         f"The steep part is 2025–26, when agents build the tools: ×{TOOLS[ENDM] / TOOLS['2025-03']:.0f} in 20 months."),
+               P[2], (3, "code")))
+F.append(frame(3, "code", "code", ("new",), "AI now produces all code. You can see it in the GitHub commit trend.",
+               fig("how much code AI writes · four rulers, one axis", c3(),
+                   f"Four rulers that do not agree, so all four are shown. <b>Signed commits</b> is the floor we can count ourselves: {S10:.1f}% → <b>{S11:.0f}%</b> in a year. "
+                   "The hatched band is what the labs say of their own code: a claim, not a count.", ("new",))
+               + fig("where developers used to ask · Stack Overflow questions a month · log", c3b(),
+                     f"<b>{SO0:,}</b> in Nov 2022 → <b>{SO1:,}</b> in Nov 2026: −{SODROP:.0f}%. The asking moved from a public page to a private chat.", ("new",)),
+               vd("a", f"The trend. Commits signed by an agent went from {onein(S10)} to {onein(S11)} in twelve months. GitHub counts 40%+ of pull requests as started by an agent.")
+               + vd("n", f"“All”. The measured floor is {S11:.0f}% of public commits. The last independent study says 29% (US, end 2024). Only the labs say 75–90%, and only of their own code.")
+               + vd("q", "Private code, which is most code. No public ruler exists."),
+               P[3], (4, "papers")))
+F.append(frame(4, "papers", "papers", ("new",), "And it has started on research papers. You can see the trend increasing.",
+               fig("words language models overuse · share of PubMed abstracts", c4a(),
+                   f"The fingerprint moves. “delve”: ×{PMS['delve'][2024] / PMS['delve'][2022]:.0f} by 2024, then nearly gone. “underscore”: still {PMS['underscore'][2026]:.0f}%. A marker stops marking once it is known.", ("new",))
+               + fig("papers that name an AI method · share of each field", c4b(),
+                     f"AI as the tool inside the paper. Physics <b>{AIU['physics'][2025]:.1f}%</b>, math <b>{AIU['math'][2025]:.1f}%</b> in 2025, from under 0.4% in 2015.", ("new",)),
+               vd("a", f"Started, and dated: 2023. One study puts at least 13.5% of 2024 biomedical abstracts through a language model. Retractions for machine-made text: {RWM[2024]:,} in 2024.")
+               + vd("q", "How much today. The marker words fall after 2024 while the writing goes on, so this ruler now reads low. The better the model, the less it shows."),
+               P[4], (5, "fields")))
+SW5 = ('<figure class="sw"><input type="radio" name="x5" id="xm" checked><input type="radio" name="x5" id="xy">'
+       f'<h4>what gets published · papers in each field<span>{mk("changes")}</span></h4>'
+       '<div class="gseg"><label for="xy">years</label><label for="xm">months</label><i class="no">weeks</i><i class="no">days</i></div>'
+       f'<div class="pm">{c5m()}<figcaption>Each month against the same month a year before. Nov 2026: math <b>×{yoy("math"):.2f}</b> · comp. sci. <b>×{yoy("cs"):.2f}</b> · '
+       f'physics <b>×{yoy("physics"):.2f}</b> · biomedicine <b>×{yoy("biology"):.2f}</b>.</figcaption></div>'
+       f'<div class="py">{c5y()}<figcaption>The tab’s chart today: each year against 2015. At this zoom math is <b>×{FLD["math"][2025] / FLD["math"][2015]:.1f}</b> and nothing seems to happen. '
+       'The switch works here: the same fields, months against years.</figcaption></div></figure>')
+F.append(frame(5, "fields", "fields", ("changes",), "It is taking the fields one by one. Math done by humans is gone. Tomorrow physics, chemistry, biology.",
+               fig("what AI can do · best score on research-level tests", c5a(),
+                   f"Research math: 0 → <b>100%</b> in {T4M} months. Physics <b>{PH[-1][1]:.0f}%</b>. Of 68 open math problems, one model run solved <b>{ER[-1][1] * 68 / 100:.0f}</b>; "
+                   "26 have fallen since August, by anyone (Epoch’s list).", ("new",))
+               + SW5,
+               vd("a", f"The tests. Research-level math went from 0 to 100% in {T4M} months, physics is at {PH[-1][1]:.0f}%, and open problems are falling.")
+               + vd("p", f"The order, so far. Papers a month against a year before: math ×{yoy('math'):.1f}, physics ×{yoy('physics'):.1f}, biomedicine ×{yoy('biology'):.1f}. Math first, as you said.")
+               + vd("n", "“Gone”. Every one of those papers carries human names, and there are twice as many, not fewer. The exam is gone. The mathematician is not.")
+               + vd("q", "Chemistry and biology. Each has a published test, and chemistry a public board. Nothing is wired yet, so no score is drawn."),
+               P[5], (6, "owners")))
+F.append(frame(6, "owners", "owners", ("changes",), "If AI makes everything, as with games and video now, how can copyright and patents still apply? Patents show AI taking knowledge that should be shared.",
+               fig("the law today · two paths", law(), "The old system still applies, through the signature. An AI cannot be an author or an inventor; a person who signs what it found can own it.", ("new",))
+               + fig("patent filings · world · against 2015", c6a(),
+                     f"{PLAST}: all <b>×{PX['total'][PLAST]:.2f}</b> · medicine <b>×{PX['medicine'][PLAST]:.2f}</b> · AI-related <b>×{PX['ai'][PLAST]:.1f}</b>. “AI-related” is patents <i>about</i> AI, not <i>by</i> AI.", ("today",))
+               + f'<div class="st"><p><b>{OB["mean"]:.1f}</b>patents on a patented US drug, on average</p><p><b>1 in 10</b>drugs carries 13 or more</p>'
+                 f'<p><b>{OB["top10"]:.0f}%</b>of listings sit with the ten largest holders</p></div>'
+               + fig("reported by the platforms · AI share of what is new", c7c(),
+                     "Hollow dots: not our count. Deezer: over half of the music delivered in June 2026 was fully AI-made, and 1–3% of what people play. Steam: games that disclose AI content.", ("new",)),
+               vd("q", "What AI invented. No patent office asks and no patent says. The one number this thesis needs is collected by nobody.")
+               + vd("a", "The old system still applies. What AI makes alone is nobody’s (in the US); what AI finds and a person signs is owned for 20 years.")
+               + vd("p", f"Medicine. The fence grows: {SUB[2025]} patent listings added in 2025, about {EXPAVG:.0f} fall due a year. But it is not more concentrated, and it shows no AI effect yet."),
+               P[6], (7, "what is next")))
+ORDER = (("code", "a test run · seconds", f"test {CD[-1][1]:.0f}% · {S11:.0f}–40% of the work", "what AI writes alone has no copyright (US)", "falling"),
+         ("math", "a proof checker · minutes", f"test {T4[-1][1]:.0f}% · papers ×{yoy('math'):.1f}", "a theorem cannot be patented", "falling"),
+         ("physics", "a derivation, then an experiment", f"test {PH[-1][1]:.0f}% · papers ×{yoy('physics'):.1f}", "a law of nature cannot be patented", "next"),
+         ("chemistry", "a lab · weeks", "a published test · not wired", "a new molecule can be patented", "unmeasured"),
+         ("biology", "a lab · months", f"a published test · papers ×{yoy('biology'):.1f}", "engineered sequences and methods can be patented", "not yet"),
+         ("medicine", "a trial · years", "first AI-designed drug in phase III · none approved", "a patent, plus years of market exclusivity", "last"))
+TW = (("the open gap", f"best open model behind the best closed: {LAGO25} → {LAGO} months", "e"),
+      ("the medicine fence", f"drug patents added a year: {SUB[2020]} → {SUB[2025]} · falling due: about {EXPAVG:.0f}", "e"),
+      ("works AI makes alone", "no copyright · US, final Mar 2026", "s"),
+      ("inventions AI finds", "patent to the person who signs · USPTO, Nov 2025", "e"),
+      ("the commons people wrote", f"Stack Overflow questions −{SODROP:.0f}% · Wikipedia visits −{WDROP:.0f}% since Nov 2022", "e"),
+      ("open papers", f"free to read: {OASH[2015]:.0f}% → {OASH[2023]:.0f}% of articles, flat since", "s"))
+LEAN = {"e": "→ enclosed", "s": "→ shared"}
+B7 = ('<figure><h4>the order · what falls next' + f'<span>{mk("new")}</span></h4><p class="mt"><i class="sp m"></i>MODEL · what a machine can check, AI takes first</p><ol class="ls">'
+      + "".join(('<li class="fz">from here down, the result can be patented</li>' if i == 3 else "")
+                + f'<li><em>{st}</em><b>{i + 1} {n}</b><span>checked by {by}</span><span>today: {now}</span><span class="lw">the law: {lw}</span></li>' for i, (n, by, now, lw, st) in enumerate(ORDER))
+      + '</ol><figcaption>So far AI has taken what the law keeps free. The fence starts where the lab starts, and there a person signs. Medicine comes last: discovery gets cheap, '
+        'the trial and its patent stay. Where a result cannot be owned, ownership moves to the machine that makes it: tripwire 1.</figcaption></figure>'
+      + '<figure><h4>six tripwires · measured today' + f'<span>{mk("new")}</span></h4><ol class="ls">'
+      + "".join(f'<li><em class="{ln}">{LEAN[ln]}</em><b>{i + 1} {n}</b><span>{t}</span></li>' for i, (n, t, ln) in enumerate(TW))
+      + '</ol><figcaption>Today <b>4 lean enclosed, 2 lean shared</b>. A reading of six counts, not a forecast.</figcaption></figure>'
+      + fig("patents on US medicines · added a year against falling due", c7a(),
+            f"Solid: added that year, counted. Hollow: the expiry dates on file, a schedule. Long dash: the 2020–25 rate continued, a projection. "
+            f"Medicines losing their last patent: {CAL[2027]} in 2027 · {CAL[2029]} in 2029 · {CAL[2031]} in 2031.", ("new",))
+      + fig("where it forks", fork(), "The trunk is measured. The branches are conditions: each tripwire that moves pushes toward one of them.", ("new",))
+      + '<div class="two"><div><p class="k">free today</p><ul><li>what AI makes alone (US)</li>'
+        f'<li>models {LAGO:.0f} months behind the best</li><li>{OASH[2025]:.0f}% of new papers, to read</li><li>{CAL[2027]}–{CAL[2031]} medicines a year leaving patent</li></ul></div>'
+        '<div><p class="k">taken today</p><ul><li>what AI finds and a person signs</li><li>the best models</li><li>the questions people asked in public</li>'
+        f'<li>+{SUB[2025] - EXPAVG:.0f} drug-patent listings a year, net</li></ul></div></div>')
+F.append(frame(7, "next", "what is next", ("new",), "What will be taken next, and what will be free? If the old system stays and companies patent everything, medicine above all, where are we heading?",
+               B7, vd("m", "Nothing in this chapter is a forecast. The order is a model. The branches are “if”, never “when”. Only the tripwires and the expiry calendar are counted."),
+               P[7], None))
+
+# ---------------------------------------------------------------- today -> after, placement, plan summary, decisions
+MAPL = (("The toolbox", "2 · the leap", "the four drawers, under the tools line"), ("The exponential", "3 · code", "how fast the stack ships, bots counted"),
+        ("The tools are evolving too", "2 · the leap", "becomes the chapter’s chart, six marks added"), ("Zoom the x-axis", "every chapter", "the switch each chart carries"),
+        ("Models, as lines", "1 · who is ahead", "gains the split by country"), ("One global view", "0 · the question", "moves to the top"),
+        ("Science, field by field", "5 · fields", "opens on months, not years"), ("Patents, all and by field", "6 · owners", "joined by the law and the medicine fence"))
+MAP = ('<h2 id="map">Today → after</h2><p class="d">Nothing on the tab is removed. Eight sections become seven questions; ten charts are new.</p><ul class="mp">'
+       + "".join(f'<li><span>{a}</span><span><b>{b}</b><br>{c}</span></li>' for a, b, c in MAPL) + '</ul>'
+       + '<figure><h4>three ways to place it</h4>' + place()
+       + '<figcaption><b>W1</b> rebuilds the tab as the story. <b>W2</b> keeps today’s order and adds the claims on top. <b>W3</b> moves chapters 6 and 7 to their own tab.</figcaption></figure>')
+
+PLAN = (f'<h2 id="plan">The data plan in one screen</h2><p class="d">{sum(NTAG.values())} indicators, each inside its chapter above (“data plan”). Every source was called on 19 Dec. The tab measures how fast. The plan adds what it lacks: who, how much of the work, who owns it, what stays open.</p><ul class="mp pn">'
+        f'<li><span><i class="tg today">measurable today</i></span><span><b>{NTAG["T"]}</b> · no key · ready for the nightly job</span></li>'
+        f'<li><span><i class="tg rep">reported</i></span><span><b>{NTAG["R"]}</b> · someone else’s number, entered by hand, drawn hollow</span></li>'
+        f'<li><span><i class="tg key">needs a key</i></span><span><b>{NTAG["K"]}</b> · US patents by month wait for the USPTO key; nothing else waits on it</span></li>'
+        f'<li><span><i class="tg proj">projection</i></span><span><b>{NTAG["P"]}</b> · a measured rate, continued and tagged</span></li>'
+        f'<li><span><i class="tg model">model</i></span><span><b>{NTAG["M"]}</b> · the order of the fields, the two branches</span></li>'
+        f'<li><span><i class="tg none">no source</i></span><span><b>{NTAG["X"]}</b> · said on the page as “nobody counts this”</span></li></ul>'
+        f'<p class="d s">Probes: {NPRB["y"]} work · {NPRB["h"]} work partly · {NPRB["n"]} fail · {NPRB["u"]} have nothing to call.</p>'
+        f'<p class="k">published papers</p><p class="d">Each chapter lists its own (“published papers”). <b>{NPAP}</b> papers: {PCNT["v"]} peer-reviewed · {PCNT["p"]} preprints · {PCNT["u"]} other '
+        f'(a law review; a Science piece whose review we could not confirm). Plus {PCNT["r"]} reports, never counted as papers. <b>{NNONE}</b> of {sum(NTAG.values())} indicators have no published paper.</p>'
+        '<ul class="pa"><li class="v">peer-reviewed</li><li class="p">preprint</li><li class="u">other: a law review, or review not confirmed</li><li class="r">report · not a paper</li></ul>'
+        '<p class="k">found on the way · for the build</p><ul class="fd">'
+        '<li>Month-wide commit searches time out and read 3× low. Complete one-hour windows do not.</li>'
+        f'<li>Fixed live on 19 Dec, after rev 1 named them: the Toolbox’s frozen GitHub cache, and November’s bounty flood (<b>{FLOOD:,}</b> agent-written entries in the tools line).</li>'
+        '<li>Orange Book rows repeat per strength: raw rows overstate patents 3×. Expired listings vanish, so nightly snapshots are the only history.</li>'
+        '<li>OpenAlex is keyless but metered per IP, shared with the nightly job. Weekly pulls fit; daily ones do not.</li>'
+        '<li>Marker words and signatures are floors that sink as models improve. Volume and test records do not depend on anyone confessing.</li></ul>')
+
+QS = (("The tab today is eight sections in the order they were built. The frames above put the same charts, and ten new ones, into one argument of seven questions (W1).",
+       "Should the tab be rebuilt as that one story?", "yes", "You asked for one argument. A strip on top (W2) keeps the pile; a second tab (W3) cuts the argument where it starts to matter."),
+      ("Each chapter opens with your claim as a sentence and ends with stamps. Of the six claims, four come out “partly”, one “agrees”, one “can’t tell”.",
+       "Should visitors see the stamps?", "yes", "A page that grades its own thesis is harder to wave away than one that only shows curves going up."),
+      ("Chapter 7 holds what the tab has never shown: a projection, an order-of-fields model and two scenario branches. All are dashed or dotted, tagged, and carry no dates.",
+       "Should the public page carry them?", "yes", "It is the question you asked. The line grammar keeps a model from ever looking like a count."),
+      (f"{NTAG['T']} indicators need no key and can be wired now. US patents by month wait for the USPTO key.",
+       "Should the build start without the key?", "yes", "Chapter 6 stands on OECD and FDA meanwhile. The key adds one series, not a redesign."),
+      ("Music and games have no open count. The only numbers are a platform’s own (Deezer) and a volunteer count of disclosures (Steam).",
+       "Should chapter 6 show them as hollow “reported” dots?", "yes", "They are where people already see “everything is generated”. Tagged as reported, they stay honest."))
+ASK = ('<h2 id="ask">Five decisions</h2><p class="d">The chips only mark a choice on this page; they send nothing. Answers go to MAIN in chat, for example “1 yes · 2 yes · 3 no”.</p>'
+       + "".join(f'<div class="dq"><p><b>{i + 1}</b> · {st} <b>{q}</b></p><input type="radio" name="q{i}" id="q{i}y"><label for="q{i}y">yes</label>'
+                 f'<input type="radio" name="q{i}" id="q{i}n"><label for="q{i}n">no</label><p class="rc"><b>architect · {r}</b> {why}</p></div>' for i, (st, q, r, why) in enumerate(QS)))

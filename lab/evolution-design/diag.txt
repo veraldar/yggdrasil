@@ -1,0 +1,115 @@
+Sat Dec 19 09:56:11 PM CET 2026
+Filesystem        Size  Used Avail Use% Mounted on
+tmpfs              16G   13G  3.1G  81% /tmp
+tmpfs              16G   13G  3.1G  81% /tmp
+/dev/mapper/root  930G  664G  263G  72% /home
+
+TARGET SOURCE FSTYPE OPTIONS
+/tmp   tmpfs  tmpfs  rw,nosuid,nodev,size=16114292k,nr_inodes=1048576,inode64,huge=advise,usrquota
+
+3.1G	/tmp/claude-1000
+20K	/tmp/claude-1000/-home-dweeb-xyz--cache-trunk-v1-tmp-ladder-f4dc625b-G5-4-2-t-restart-e2e-akbat9o4-work
+24K	/tmp/claude-1000/-home-dweeb-xyz--cache-trunk-v1-tmp-ladder-c6a78186-G1-2-1-t-restart-e2e-8hlew5ua-work
+24K	/tmp/claude-1000/-home-dweeb-xyz--cache-trunk-v1-tmp-ladder-c6a78186-G1-2-2-t-restart-e2e-81-r26js-work
+24K	/tmp/claude-1000/-home-dweeb-xyz--cache-trunk-v1-tmp-ladder-c6a78186-G5-4-1-t-restart-e2e-qiohbdb9-work
+24K	/tmp/claude-1000/-home-dweeb-xyz--cache-trunk-v1-tmp-ladder-f4dc625b-G1-2-1-t-restart-e2e-cstt0wib-work
+80K	/tmp/claude-1000/-home-dweeb-xyz--cache-root-sim-deep-lead-work
+92K	/tmp/claude-1000/evo-test.html
+96K	/tmp/claude-1000/evo
+104K	/tmp/claude-1000/bundled-skills
+732K	/tmp/claude-1000/-home-dweeb-xyz
+1008K	/tmp/claude-1000/-home-dweeb-xyz--cache-root-sim-preview-work
+3.1G	/tmp/claude-1000/s
+
+total 1025988
+drwxrwxrwt 28579 root      root         629280 Dec 19 21:55 .
+dr-xr-xr-x     1 root      root            150 Sep 12 08:40 ..
+-rw-r--r--     1 dweeb_xyz dweeb_xyz       931 Dec 15 17:39 a
+drwxr-xr-x     2 dweeb_xyz dweeb_xyz       300 Dec 19 08:20 a19
+-rw-r--r--     1 dweeb_xyz dweeb_xyz    379286 Dec 19 19:42 a-big.png
+-rw-r--r--     1 dweeb_xyz dweeb_xyz      1501 Dec 14 09:41 accent_check.py
+-rw-r--r--     1 dweeb_xyz dweeb_xyz      6589 Dec 17 08:02 adc-build.log
+-rw-r--r--     1 dweeb_xyz dweeb_xyz     10505 Dec 17 08:17 adc-e2e.log
+-rw-r--r--     1 dweeb_xyz dweeb_xyz  24087078 Dec 18 07:44 adc-main2.json
+-rw-r--r--     1 dweeb_xyz dweeb_xyz  23960226 Dec 17 08:02 adc-main.json
+-rw-r--r--     1 dweeb_xyz dweeb_xyz      1272 Dec 17 07:44 a.diff
+-rw-r--r--     1 dweeb_xyz dweeb_xyz      1196 Dec 13 13:46 after2.py
+-rw-r--r--     1 dweeb_xyz dweeb_xyz       677 Dec 13 13:52 after3.py
+-rw-r--r--     1 dweeb_xyz dweeb_xyz      1029 Dec 13 13:45 after.py
+drwxr-xr-x     3 dweeb_xyz dweeb_xyz        80 Dec 17 17:23 agent_prev
+-rw-r--r--     1 dweeb_xyz dweeb_xyz     97146 Dec 17 17:23 agent_prev.py
+-rw-r--r--     1 dweeb_xyz dweeb_xyz      3292 Dec 17 06:52 ag.json
+-rw-r--r--     1 dweeb_xyz dweeb_xyz         0 Dec 13 17:02 all_hits.txt
+-rw-r--r--     1 dweeb_xyz dweeb_xyz     56873 Dec 13 14:08 ap-brand.css
+-rw-r--r--     1 dweeb_xyz dweeb_xyz     16668 Dec 13 17:36 ap-claim.html
+-rw-r--r--     1 dweeb_xyz dweeb_xyz     17034 Dec 13 17:40 ap-claim-static.html
+-rw-r--r--     1 dweeb_xyz dweeb_xyz     19268 Dec 13 01:31 ap-layout.js
+-rw-r--r--     1 dweeb_xyz dweeb_xyz    115172 Dec 12 13:32 ap-ours.rs
+-rw-r--r--     1 dweeb_xyz dweeb_xyz        34 Dec 15 20:34 ap.out
+-rw-r--r--     1 dweeb_xyz dweeb_xyz      6890 Dec 12 14:42 app-build.log
+-rw-r--r--     1 dweeb_xyz dweeb_xyz         7 Dec 12 14:40 app-build.pid
+-rw-r--r--     1 dweeb_xyz dweeb_xyz      6890 Dec 12 16:34 app-final-build.log
+-rw-r--r--     1 dweeb_xyz dweeb_xyz      6889 Dec 12 15:49 app-rebuild2.log
+-rw-r--r--     1 dweeb_xyz dweeb_xyz      6890 Dec 12 15:55 app-rebuild3.log
+-rw-r--r--     1 dweeb_xyz dweeb_xyz      6890 Dec 12 15:47 app-rebuild.log
+-rw-r--r--     1 dweeb_xyz dweeb_xyz      6890 Dec 12 16:35 app-standalone.log
+drwxr-xr-x     4 dweeb_xyz dweeb_xyz        80 Dec 13 08:40 apptest-home
+-rw-r--r--     1 dweeb_xyz dweeb_xyz     16668 Dec 13 08:49 ap-r2.html
+-rw-r--r--     1 dweeb_xyz dweeb_xyz     16668 Dec 13 01:31 ap-roots-after.html
+-rw-r--r--     1 dweeb_xyz dweeb_xyz     16668 Dec 13 01:12 ap-roots.html
+-rw-r--r--     1 dweeb_xyz dweeb_xyz     58391 Dec 13 17:37 ap-shell.js
+-rw-r--r--     1 dweeb_xyz dweeb_xyz    118034 Dec 12 13:32 ap-stage1.rs
+-rw-r--r--     1 dweeb_xyz dweeb_xyz    119344 Dec 12 13:33 ap-stage2.rs
+-rw-r--r--     1 dweeb_xyz dweeb_xyz    113428 Dec 12 13:32 ap-theirs.rs
+-rw-r--r--     1 dweeb_xyz dweeb_xyz     21040 Dec 13 14:08 ap-trunk.html
+-rw-r--r--     1 dweeb_xyz dweeb_xyz     16668 Dec 12 17:41 aptrunk.html
+-rw-r--r--     1 dweeb_xyz dweeb_xyz      6993 Dec 19 20:51 arch-brief.txt
+-rw-r--r--     1 dweeb_xyz dweeb_xyz      7319 Dec 19 20:51 arch-msg.json
+-rw-r--r--     1 dweeb_xyz dweeb_xyz     10642 Dec 16 07:19 art.html
+drwxr-xr-x     3 dweeb_xyz dweeb_xyz        60 Dec 13 12:47 artifact-copy-e2e
+drwxr-xr-x     3 dweeb_xyz dweeb_xyz        80 Dec 13 12:49 artifact-link-1275553
+drwxr-xr-x     3 dweeb_xyz dweeb_xyz        60 Dec 13 12:49 artifact-link-1275601
+drwxr-xr-x     3 dweeb_xyz dweeb_xyz        80 Dec 13 13:08 artifact-link-1313724
+drwxr-xr-x     3 dweeb_xyz dweeb_xyz        60 Dec 13 13:07 artifact-link-1313771
+drwxr-xr-x     3 dweeb_xyz dweeb_xyz        80 Dec 13 16:24 artifact-link-1970710
+drwxr-xr-x     3 dweeb_xyz dweeb_xyz        60 Dec 13 16:23 artifact-link-1970759
+drwx------     2 dweeb_xyz dweeb_xyz        60 Dec 13 12:14 artifact-root-links-13uSC8
+drwx------     2 dweeb_xyz dweeb_xyz        60 Dec 13 13:30 artifact-root-links-GxTdqA
+drwx------     2 dweeb_xyz dweeb_xyz        60 Dec 13 12:21 artifact-root-links-IJYO7U
+drwx------     2 dweeb_xyz dweeb_xyz        60 Dec 13 15:25 artifact-root-links-JdsA5L
+drwx------     2 dweeb_xyz dweeb_xyz        60 Dec 14 07:16 artifact-root-links-pk7idX
+drwx------     2 dweeb_xyz dweeb_xyz        60 Dec 14 08:13 artifact-root-links-tt9FWn
+drwx------     2 dweeb_xyz dweeb_xyz        60 Dec 14 08:00 artifact-root-links-xGCI3n
+drwx------     2 dweeb_xyz dweeb_xyz        60 Dec 14 07:06 artifact-root-links-zJD3dw
+
+144K	/tmp/playwright_chromiumdev_profile-jS72xu
+144K	/tmp/playwright_chromiumdev_profile-lsQDkN
+144K	/tmp/playwright_chromiumdev_profile-n5yImS
+144K	/tmp/playwright_chromiumdev_profile-S8s0Ml
+144K	/tmp/playwright_chromiumdev_profile-uO6fo7
+144K	/tmp/playwright_chromiumdev_profile-X8egyE
+256K	/tmp/.org.chromium.Chromium.uESWIN
+3.3M	/tmp/playwright-transform-cache-0
+5.2M	/tmp/playwright_chromiumdev_profile-Jm5q5r
+7.0M	/tmp/playwright-transform-cache-1000
+
+6697 /opt/google/chrome/chrome --ozone-platform=wayland --ozone-platform-hint=wayland --password-store=gnome-libsecret --enable-features=TouchpadOverscrollHistoryNavigation,OverlayScrollbar,AcceleratedVideoDecodeLinuxGL,
+6712 /opt/google/chrome/chrome_crashpad_handler --monitor-self --monitor-self-annotation=ptype=crashpad-handler --user-stream-region=4,65568 --database=/home/dweeb_xyz/.config/google-chrome/Crash Reports --url=https://cl
+6714 /opt/google/chrome/chrome_crashpad_handler --no-periodic-tasks --monitor-self-annotation=ptype=crashpad-handler --database=/home/dweeb_xyz/.config/google-chrome/Crash Reports --url=https://clients2.google.com/cr/rep
+6725 /opt/google/chrome/chrome --type=zygote --no-zygote-sandbox --crashpad-handler-pid=6712 --enable-crash-reporter=, --change-stack-guard-on-fork=enable
+6726 /opt/google/chrome/chrome --type=zygote --crashpad-handler-pid=6712 --enable-crash-reporter=, --change-stack-guard-on-fork=enable
+6728 /opt/google/chrome/chrome --type=zygote --crashpad-handler-pid=6712 --enable-crash-reporter=, --change-stack-guard-on-fork=enable
+6779 /opt/google/chrome/chrome --type=gpu-process --gpu-recent-crash-count=0 --ozone-platform=wayland --render-node-override=/dev/dri/renderD128 --crashpad-handler-pid=6712 --enable-crash-reporter=, --change-stack-guard-
+6781 /opt/google/chrome/chrome --type=utility --utility-sub-type=network.mojom.NetworkService --lang=en-US --service-sandbox-type=none --render-node-override=/dev/dri/renderD128 --crashpad-handler-pid=6712 --enable-crash
+6786 /opt/google/chrome/chrome --type=utility --utility-sub-type=storage.mojom.StorageService --lang=en-US --service-sandbox-type=utility --render-node-override=/dev/dri/renderD128 --crashpad-handler-pid=6712 --enable-cr
+6835 /opt/google/chrome/chrome --type=renderer --top-chrome-webui --crashpad-handler-pid=6712 --enable-crash-reporter=, --change-stack-guard-on-fork=enable --ozone-platform=wayland --lang=en-US --num-raster-threads=4 --e
+7279 /opt/google/chrome/chrome --type=renderer --crashpad-handler-pid=6712 --enable-crash-reporter=, --change-stack-guard-on-fork=enable --ozone-platform=wayland --lang=en-US --num-raster-threads=4 --enable-main-frame-be
+8846 /opt/google/chrome/chrome --type=utility --utility-sub-type=audio.mojom.AudioService --lang=en-US --service-sandbox-type=none --render-node-override=/dev/dri/renderD128 --crashpad-handler-pid=6712 --enable-crash-rep
+10354 /opt/google/chrome/chrome --type=renderer --crashpad-handler-pid=6712 --enable-crash-reporter=, --change-stack-guard-on-fork=enable --ozone-platform=wayland --lang=en-US --num-raster-threads=4 --enable-main-frame-b
+331188 /opt/google/chrome/chrome --type=utility --utility-sub-type=video_capture.mojom.VideoCaptureService --lang=en-US --service-sandbox-type=none --render-node-override=/dev/dri/renderD128 --message-loop-type-ui --cras
+422878 /opt/google/chrome/chrome --type=renderer --crashpad-handler-pid=6712 --enable-crash-reporter=, --change-stack-guard-on-fork=enable --ozone-platform=wayland --lang=en-US --num-raster-threads=4 --enable-main-frame-
+423003 /opt/google/chrome/chrome --type=renderer --crashpad-handler-pid=6712 --enable-crash-reporter=, --change-stack-guard-on-fork=enable --ozone-platform=wayland --lang=en-US --num-raster-threads=4 --enable-main-frame-
+427224 /opt/google/chrome/chrome --type=renderer --crashpad-handler-pid=6712 --enable-crash-reporter=, --change-stack-guard-on-fork=enable --ozone-platform=wayland --lang=en-US --num-raster-threads=4 --enable-main-frame-
+544537 /opt/google/chrome/chrome --type=renderer --crashpad-handler-pid=6712 --enable-crash-reporter=, --change-stack-guard-on-fork=enable --ozone-platform=wayland --lang=en-US --num-raster-threads=4 --enable-main-frame-
+869370 /opt/google/chrome/chrome --type=renderer --crashpad-handler-pid=6712 --enable-crash-reporter=, --change-stack-guard-on-fork=enable --ozone-platform=wayland --lang=en-US --num-raster-threads=4 --enable-main-frame-
+878392 /opt/google/chrome/chrome --type=renderer --crashpad-handler-pid=6712 --enable-crash-reporter=, --change-stack-guard-on-fork=enable --ozone-platform=wayland --lang=en-US --num-raster-threads=4 --enable-main-frame-

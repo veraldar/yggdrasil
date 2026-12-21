@@ -1,0 +1,267 @@
+
+
+# ---------------------------------------------------------------- numbers the copy quotes
+S11, S10 = SHARE[GLAST], SHARE[mp(mi(GLAST) - 12)]
+onein = lambda v: f"1 in {round(100 / v):,}"
+SO0, SO1 = SOQ["2022-11"], SOQ["2026-11"]
+SODROP, WDROP = 100 * (1 - SO1 / SO0), 100 * (1 - WK("2026-11") / WK("2022-11"))
+EXPAVG = sum(EXPY[y] for y in range(2026, 2036)) / 10
+T4, ER, PH, CD = B["math_t4"], B["erdos"], B["physics"], B["code"]
+T4M = round((yf(T4[-1][0]) - yf(T4[0][0])) * 12)
+LATE = {int(y): v for y, v in OBL.items()}
+LATE5 = 100 * sum(LATE[y]["late5"] for y in range(2020, 2027)) / sum(LATE[y]["n"] for y in range(2020, 2027))
+RWM = {int(y): v for y, v in RW["machine"].items()}
+yoy = lambda f: YOY[f][-1][1]
+US, CN = "USA", "CHN"
+import csv
+_rec, _best = [], -1
+for _r in sorted((r for r in csv.DictReader(open(D / "epoch/eci.csv")) if r["eci"] and r["date"] and r["Accessibility group"] == "Open weights"), key=lambda r: r["date"]):
+    if float(_r["eci"]) > _best:
+        _best = float(_r["eci"])
+        _rec.append(_r["Country (of organization)"])
+OPEN_RUN = next(i for i, c in enumerate(reversed(_rec)) if c != "China")   # record-setting open-weights models in a row that are Chinese (since DeepSeek-V3, 2024-12-26)
+
+
+# ---------------------------------------------------------------- the data plan, chapter by chapter
+P = {}
+P[1] = (
+    ind("T", "Patent filings by country (PCT)", "OECD SDMX · keyless · CC BY · yearly · lag 2–3 years",
+        "Filings, not grants or worth. China’s far larger home-office filings are not in it. WIPO counts by filing date and has China ahead a year earlier.", "y", "the lead’s pull · 2015–2023 · WIPO release read")
+    + ind("T", "AI papers by the authors’ country", "OpenAlex · keyless but metered ($0.10 a day per IP; a free key gives $1) · CC0 · daily",
+          "A shared paper counts once per country. Volume, not quality. The newest year keeps filling for months.", "y", f"2015–2025 · China ahead from {ACROSS}")
+    + ind("T", "Best model by country, and the months between", "Epoch capability index CSV · keyless · CC BY · as models are tested",
+          "One index fitted over many tests. Closed Chinese models may be under-tested.", "y", f"US {USN:.0f} · China {CNN:.0f} · {LAGC} months")
+    + ind("T", "Best open-weights model against best closed", "same file",
+          "The cleanest ruler of what is given away. “Open” means the weights, not the training data.", "y", f"{LAGO25} months (Mar 2025) → {LAGO}")
+    + ind("T", "Notable models a year by country", "Epoch notable-models CSV · keyless · CC BY", "“Notable” is Epoch’s editorial pick.", "y",
+          f"2026: US {NOT['2026']['us']} · China {NOT['2026']['cn']} of {NOT['2026']['n']}")
+    + ind("T", "Developers and pushes by country", "GitHub Innovation Graph CSV · keyless · CC0 · quarterly · lag 2 quarters",
+          "China codes mostly on other platforms: this reads low for China.", "y", "2026 Q2 pushes: US 72 M · India 52 M · China 5 M")
+    + ind("K", "Patents granted, by office and class", "USPTO Open Data Portal: unlocks with the USPTO key · WIPO statistics for the other offices",
+          "Grants trail filings by 2–4 years.", "n", "USPTO answers 401 without a key · WIPO page loads, download not tried"))
+P[2] = (
+    ind("T", "New AI-tool repositories a month", "GitHub repo search by topic · keyless · 10 requests a minute · live on the tab",
+        "Tags are self-chosen. Since 2025 agents open repositories themselves, so the line also counts machine output.", "y",
+        f"live series · guarded since 19 Dec: {FLOOD / 1000:.0f}k of November’s raw {RAWT[ENDM] / 1000:.0f}k were one bounty site’s entries")
+    + ind("T", "Papers on language-model agents", "arXiv API · keyless · CC0 metadata · daily", "Counts wording in abstracts: follows fashion as well as work.", "y",
+          f"{AX['2022Q1']['llm_agent']} a quarter (early 2022) → {AX['2026Q3']['llm_agent']:,}")
+    + ind("T", "How long a task the best model carries", "METR time horizon, inside Epoch’s benchmark zip · keyless · CC BY",
+          "Software tasks only; one lab’s method.", "y", f"{B['metr_min'][-1][1] / 60:.0f} hours (Apr 2026), from minutes in 2023")
+    + ind("R", "Six dated marks", "the vendors’ own announcement pages · a hand-kept list",
+          "Editorial: which dates count is a choice, so they are numbered marks, not data.", "y", "all six dates read at source"))
+P[3] = (
+    ind("T", "Commits signed by an agent, share of public commits", "GitHub commit search over complete one-hour windows · keyless · 10 a minute",
+        f"A floor: only agents that sign, only public code. Claude Code alone is {CO_SHARE:.0f}% of all co-author signatures, so this is mostly one product’s footprint; Copilot and Cursor leave almost none.", "y",
+        "2 hours a month sampled · month-wide queries time out and read 3× low")
+    + ind("R", "Pull requests started by an agent", "GitHub Octoverse · yearly · the platform’s own count", "Cannot be recounted from outside. GitHub calls it a floor.", "y",
+          "17% (Mar) → 40%+ (Sep 2026) · page read")
+    + ind("R", "AI-written share of new functions", "Daniotti et al. · a classifier over 30 M commits · one-off", "Needs no signature, but Python only and it ends in 2024.", "y",
+          "29% in the US at end 2024 · full text read")
+    + ind("R", "What the labs say of their own code", "press · Google 75% · OpenAI 80% · Anthropic 70–90%",
+          "Self-reported, undefined, uncheckable: a hatched band, never a line.", "y", "three articles read")
+    + ind("T", "Questions asked on Stack Overflow", "Stack Exchange API · keyless · 300 calls a day · CC BY-SA",
+          "Where developers asked each other. It was already falling before 2022.", "y", "18 months sampled · bursts get throttled")
+    + ind("T", "Releases cut by bots", "GitHub releases of 12 core repos · live on the tab (“The exponential”)", "Twelve repos, hand-picked.", "y", "live series")
+    + ind("X", "Private code", "none", "Most code is private. Only the vendors’ own telemetry sees it.", "u", "no public source exists"))
+P[4] = (
+    ind("T", "Marker words in abstracts", "PubMed E-utilities · keyless · daily", "A fingerprint that fades: it reads low after 2024. A floor only.", "y", "2015–2026 · four words")
+    + ind("R", "Abstracts passed through a language model", "Kobak et al., excess-vocabulary method · same API",
+          "Estimates a floor from every excess word, not four.", "h", "paper read (≥13.5% in 2024) · a monthly re-run is a build")
+    + ind("T", "Papers that name an AI method, by field", "OpenAlex title and abstract search · metered", "AI as the paper’s tool, not as its writer.", "y",
+          "2015–2025 · biology 2022 is a catalogue spike")
+    + ind("T", "Papers a month by field against a year before", "arXiv + PubMed counts · live on the tab",
+          "A jump says more is written. It does not say it is better, or true.", "y", "live series")
+    + ind("T", "Retractions for machine-made text", "Retraction Watch via Crossref · open CSV, 69 MB · keyless",
+          "Counts what got caught, years late. 2023 is one publisher’s purge.", "y", f"{RWM[2024]:,} in 2024 · {RWM[2025]:,} in 2025")
+    + ind("X", "Papers with no human author", "none", "Journals require a human author, so the count is zero by rule.", "u", "one AI-written workshop paper (2025) is the known case"))
+P[5] = (
+    ind("T", "Research-level test records", "Epoch benchmark zip · keyless · CC BY · math, physics, code, open problems",
+        "What AI can do on a test, not what it does in the field.", "y", "six series read")
+    + ind("T", "Open problems solved, by date", "erdosproblems repo (YAML) + Epoch’s solved list",
+          "No field says who solved it: AI credit has to be kept by hand.", "h", "1,221 problems read · the repo’s AI notes stop in Jun 2026")
+    + ind("T", "Formal proofs: new Lean projects a month", "GitHub · live on the tab", "Counts projects, not theorems.", "y", "live series")
+    + ind("T", "Biology preprints a month", "bioRxiv API · keyless", "Preprints only.", "h", "API answers · not wired")
+    + ind("T", "AI-designed drugs in trials", "ClinicalTrials.gov API v2 · keyless · daily",
+          "A search for “artificial intelligence” returns 4,831 studies, mostly AI as a device. A hand-kept list of molecules is needed.", "h", "API answers · list not built")
+    + ind("T", "Chemistry test scores", "ChemBench leaderboard on Hugging Face · keyless", "A published test with a public board. Not in Epoch’s hub; whether the board keeps dates was not read.", "h",
+          "board runs · last changed Sep 2026 · scores not read")
+    + ind("X", "Share of a field’s results found by AI", "none, in any field", "The number this chapter is about. Authors are not asked.", "u", "no source exists"))
+P[6] = (
+    ind("T", "World patent filings: all, medicine, AI-related", "OECD · live on the tab · lag 2–3 years, drawn as a “not published yet” band",
+        "“AI-related” means patents about AI, not by AI.", "y", f"live series to {PLAST}")
+    + ind("K", "US patents a month by class and owner", "USPTO Open Data Portal: unlocks with the USPTO key", "Would cut the lag from three years to weeks.", "n", "401 without a key")
+    + ind("T", "Patents on each approved drug", "FDA Orange Book zip · keyless · public domain · monthly",
+          "US only. Rows repeat per strength, so count drug × patent. Expired listings vanish: snapshots must be kept.", "y",
+          f"{OB['n_nda']:,} drugs · {OB['n_pat']:,} patents")
+    + ind("T", "Late patents on old drugs", "same file: listing date against the drug’s approval date",
+          "The closest open ruler of “evergreening”. Flat so far: no AI signal in it yet.", "y", f"{LATE5:.0f}% of listings since 2020 land 5+ years after approval")
+    + ind("T", "Rules on AI and ownership", "Federal Register API · keyless · daily, plus court dockets by hand",
+          "Law arrives as events, not as a series: dated marks.", "y", "18 USPTO notices on AI · guidance and docket read")
+    + ind("R", "AI share of new music and games", "Deezer newsroom · a volunteer count of Steam disclosures · irregular",
+          "Reported or self-disclosed. Two counts of Steam differ by ten points.", "y", "pages read · hollow dots only")
+    + ind("T", "Copyright registrations", "US Copyright Office public records API", "Would show refusals for AI-made work.", "h", "API exists · query form not worked out")
+    + ind("X", "Patents where AI did the inventing", "none", "No office asks. Words in the patent text are a weak hint.", "u", "no source exists")
+    + ind("X", "AI share of new video", "none", "No platform publishes an upload count.", "u", "not found"))
+P[7] = (
+    ind("T", "Medicines losing their last patent, by year", "FDA Orange Book expiry dates", "A schedule on file. Extensions and new listings move it.", "y",
+        f"{CAL[2027]} (2027) → {CAL[2031]} (2031)")
+    + ind("P", "Drug patents added a year, continued", f"the 2020–25 rate, +{100 * (G2025 - 1):.1f}% a year", "A straight continuation: long-dashed and tagged.", "y", "from the same file")
+    + ind("T", "Open-access share of new papers", "OpenAlex · metered", "Free to read is not free to reuse.", "y", f"{OASH[2015]:.0f}% (2015) → {OASH[2023]:.0f}% (2023), flat since")
+    + ind("T", "Human visits to Wikipedia", "Wikimedia REST API · keyless · CC0 · monthly", "Visits, not edits.", "y", f"−{WDROP:.0f}% since Nov 2022")
+    + ind("T", "Open-weights models published", "Hugging Face API · keyless", "A count, not a quality.", "h", "API answers · not wired")
+    + ind("T", "Which patents block generics, by country", "Medicines Patent Pool, MedsPaL · public database", "Poorer countries only.", "h", "page loads · export not tried")
+    + ind("R", "What may be owned, field by field", "US patent manual §2106 · European Patent Convention Art. 52 · a hand-kept table",
+          "Law, not data: it says what may be patented, not what is.", "y", "both texts read")
+    + ind("M", "The order of the fields", "model: what it costs to check a result", "Can be proven wrong: physics has to bend before biology does.", "u", "a model")
+    + ind("M", "The two branches", "model: the six tripwires", "States conditions, never dates.", "u", "a model"))
+NTAG, NPRB = {t: INDT.count(t) for t in TAG}, {p: INDP.count(p) for p in PRB}
+
+
+# ---------------------------------------------------------------- the published papers behind each chapter (rev 2)
+# mark: v peer-reviewed · p preprint · u published, but peer review not confirmed (the entry says why) · r report, never counted as a paper.
+# entry: (mark, title, authors, venue + year, link, note on the link, what it found). Every record was read on 20 Dec at arXiv, Crossref, Europe PMC, Semantic Scholar or the venue's own list.
+# A group names the indicators it serves by their place in the chapter's data plan; () is the chapter's claim itself.
+CHN, _o = {}, 0
+for _i in P:
+    _n = P[_i].count("<div class=ind>")
+    CHN[_i], _o = INDN[_o:_o + _n], _o + _n
+MKW = {"v": "peer-reviewed", "p": "preprint", "r": "report"}
+ax, dx = (lambda n: "https://arxiv.org/abs/" + n), (lambda n: "https://doi.org/" + n)
+pmc = lambda n: f"https://pmc.ncbi.nlm.nih.gov/articles/PMC{n}/"
+OC = "open copy"
+PAP = {
+    1: ("On volume the papers agree: China leads. On quality they split: one doubts the patent surge, one has China ahead in top-cited papers.", (
+        ((1,), "patent filings", (
+            ("v", "China as number one? Evidence from China’s most recent patenting surge", "Hu, Zhang &amp; Zhao", "J. Development Economics 2017", dx("10.1016/j.jdeveco.2016.09.004"), "",
+             "Part of China’s patent surge was filed for reasons other than invention."),)),
+        ((2,), "AI papers by country", (
+            ("v", "A discussion of measuring the top-1% most-highly cited publications: quality and impact of Chinese papers", "Wagner, Zhang &amp; Leydesdorff", "Scientometrics 2022",
+             dx("10.1007/s11192-022-04291-z"), "", "All fields: China passed the US in the top 1% most-cited papers in 2019."),
+            ("v", "China and the U.S. produce more impactful AI research when collaborating together", "AlShebli et al.", "Scientific Reports 2024", dx("10.1038/s41598-024-79863-5"), "",
+             "5 million AI papers: the two countries lead the field, and do best together."),
+            ("p", "OpenAlex: A fully-open index of scholarly works, authors, venues, institutions, and concepts", "Priem, Piwowar &amp; Orr", "arXiv 2022", ax("2205.01833"), "",
+             "The open index these paper counts come from."))),
+        ((3, 4), "best model · open against closed", (
+            ("p", "A Rosetta Stone for AI Benchmarks", "Ho et al.", "arXiv 2025", ax("2512.00193"), "", "The method behind Epoch’s index: many tests on one scale."),)),
+        ((5,), "notable models", (
+            ("r", "The 2026 AI Index Report", "Stanford HAI", "2026", "https://hai.stanford.edu/ai-index/2026-ai-index-report", "",
+             "China leads in papers, citations and patents. The gap between the best models: 2.7%."),)))),
+    2: ("The papers date the leap: the model in mid-2021, acting in late 2022, tool calls in early 2023.", (
+        ((2,), "papers on agents", (
+            ("v", "ReAct: Synergizing Reasoning and Acting in Language Models", "Yao et al.", "ICLR 2023", ax("2210.03629"), OC, "A model that reasons, then acts. Posted October 2022."),
+            ("v", "Toolformer: Language Models Can Teach Themselves to Use Tools", "Schick et al.", "NeurIPS 2023", ax("2302.04761"), OC, "A model that teaches itself to call tools. Posted February 2023."))),
+        ((3,), "task length", (
+            ("v", "Measuring AI Ability to Complete Long Software Tasks", "Kwa et al.", "NeurIPS 2025", ax("2503.14499"), OC, "The task length a model can carry doubles about every seven months."),)),
+        ((4,), "the six marks · mark 1", (
+            ("p", "Evaluating Large Language Models Trained on Code", "Chen et al.", "arXiv 2021", ax("2107.03374"), "", "Codex solves 28.8% of its test; GPT-3 solves 0%."),)))),
+    3: ("The one count says 29%, not all. On speed, three trials disagree: 26% more tasks, 56% faster, 19% slower.", (
+        ((2,), "pull requests by agents", (
+            ("p", "The Rise of AI Teammates in Software Engineering (SE) 3.0: How Autonomous Coding Agents Are Reshaping Software Engineering", "Li, Zhang &amp; Hassan", "arXiv 2025", ax("2507.15003"), "",
+             "A dataset of 456,000 pull requests opened by five coding agents."),)),
+        ((3,), "AI-written share", (
+            ("v", "Who is using AI to code? Global diffusion and impact of generative AI", "Daniotti et al.", "Science 2026", ax("2506.08945"), OC,
+             "AI writes 29% of new Python functions in the US. Output: +3.6%."),)),
+        ((5,), "Stack Overflow", (
+            ("v", "Large language models reduce public knowledge sharing on online Q&amp;A platforms", "del Rio-Chanona, Laurentsyeva &amp; Wachs", "PNAS Nexus 2024", pmc("11421660"), OC,
+             "Stack Overflow activity fell 25% within six months of ChatGPT."),)),
+        ((), "the claim · are developers faster?", (
+            ("v", "The Effects of Generative AI on High-Skilled Work: Evidence from Three Field Experiments with Software Developers", "Cui et al.", "Management Science 2026",
+             "https://ideas.repec.org/a/inm/ormnsc/v72y2026i11p9408-9420.html", "index record", "4,867 developers at three firms: 26% more tasks completed."),
+            ("p", "The Impact of AI on Developer Productivity: Evidence from GitHub Copilot", "Peng et al.", "arXiv 2023", ax("2302.06590"), "", "One set task, finished 55.8% faster with Copilot."),
+            ("p", "Measuring the Impact of Early-2025 AI on Experienced Open-Source Developer Productivity", "Becker et al.", "arXiv 2025", ax("2507.09089"), "",
+             "Experienced open-source developers were 19% slower with AI."))))),
+    4: ("The peer-reviewed counts agree with the claim: from 2023, and at scale.", (
+        ((1, 2), "marker words · abstracts through a model", (
+            ("v", "Delving into LLM-assisted writing in biomedical publications through excess vocabulary", "Kobak et al.", "Science Advances 2025", ax("2406.07016"), OC,
+             "At least 13.5% of 2024 biomedical abstracts were processed by a model."),
+            ("v", "Quantifying large language model usage in scientific papers", "Liang et al.", "Nature Human Behaviour 2025", dx("10.1038/s41562-025-02273-8"), "",
+             "Up to 22% of computer-science papers carry model-edited text."))),
+        ((3,), "AI method by field", (
+            ("v", "Artificial intelligence tools expand scientists’ impact but contract science’s focus", "Hao et al.", "Nature 2026", dx("10.1038/s41586-025-09922-y"), "",
+             "Scientists who use AI publish 3× the papers, on a narrower set of topics."),)),
+        ((4,), "papers a month", (
+            ("u", "Scientific production in the era of large language models", "Kusumegi et al.", "Science 2025", ax("2601.13187"), "review not confirmed | " + OC,
+             "Authors who adopt a model post 24–89% more papers."),)),
+        ((5,), "retractions", (
+            ("p", "Tortured phrases: A dubious writing style emerging in science. Evidence of critical issues affecting established journals", "Cabanac, Labbé &amp; Magazinov", "arXiv 2021", ax("2107.06751"), "",
+             "Machine-paraphrased text in established journals, before ChatGPT."),)),
+        ((6,), "no human author", (
+            ("v", "Towards end-to-end automation of AI research", "Lu et al.", "Nature 2026", dx("10.1038/s41586-026-10265-5"), "", "A paper written end to end by AI passed review at a workshop."),)))),
+    5: ("Every test began near zero. Chemistry and biology have published tests too; they are not on this page’s charts yet.", (
+        ((1,), "test records", (
+            ("p", "FrontierMath: A Benchmark for Evaluating Advanced Mathematical Reasoning in AI", "Glazer et al.", "arXiv 2024", ax("2411.04872"), "", "Research math: at launch the best models solved under 2%."),
+            ("p", "Probing the Critical Point (CritPt) of AI Reasoning: a Frontier Physics Research Benchmark", "Zhu et al.", "arXiv 2025", ax("2509.26574"), "",
+             "Research physics, first version: the best model scored 5.7%."),
+            ("v", "SWE-bench: Can Language Models Resolve Real-World GitHub Issues?", "Jimenez et al.", "ICLR 2024", ax("2310.06770"), OC, "Real code issues: at launch the best model fixed 1.96%."),
+            ("v", "Olympiad-level formal mathematical reasoning with reinforcement learning", "Hubert et al.", "Nature 2026", dx("10.1038/s41586-025-09833-y"), "",
+             "Silver-medal score at the 2024 Olympiad, with proofs checked in Lean."),
+            ("v", "Solving olympiad geometry without human demonstrations", "Trinh et al.", "Nature 2024", dx("10.1038/s41586-023-06747-5"), "", "25 of 30 olympiad geometry problems solved."))),
+        ((2,), "open problems", (
+            ("v", "Mathematical discoveries from program search with large language models", "Romera-Paredes et al.", "Nature 2024", dx("10.1038/s41586-023-06924-6"), "",
+             "New best constructions for the cap set problem."),)),
+        ((3,), "Lean projects", (
+            ("v", "The Lean mathematical library", "The mathlib Community", "CPP 2020", ax("1910.09336"), OC, "The library the new Lean projects build on."),)),
+        ((5,), "AI-designed drugs", (
+            ("v", "A generative AI-discovered TNIK inhibitor for idiopathic pulmonary fibrosis: a randomized phase 2a trial", "Xu et al.", "Nature Medicine 2025", dx("10.1038/s41591-025-03743-2"), "",
+             "First phase 2a results for a drug found with generative AI."),
+            ("v", "How successful are AI-discovered drugs in clinical trials? A first analysis and emerging lessons", "Jayatunga et al.", "Drug Discovery Today 2024", dx("10.1016/j.drudis.2024.104009"), "",
+             "AI-discovered molecules: 80–90% pass phase I, about 40% phase II."))),
+        ((6,), "chemistry", (
+            ("v", "A framework for evaluating the chemical knowledge and reasoning abilities of large language models against the expertise of chemists", "Mirza et al.", "Nature Chemistry 2025",
+             dx("10.1038/s41557-025-01815-x"), "", "A test of 2,700 questions: the best models beat the best chemists in the study."),
+            ("v", "Scaling deep learning for materials discovery", "Merchant et al.", "Nature 2023", dx("10.1038/s41586-023-06735-9"), "", "2.2 million new crystal structures predicted; 736 already made in labs."))),
+        ((), "the claim · biology", (
+            ("v", "Highly accurate protein structure prediction with AlphaFold", "Jumper et al.", "Nature 2021", dx("10.1038/s41586-021-03819-2"), "", "Protein structures predicted to atomic accuracy."),
+            ("p", "LAB-Bench: Measuring Capabilities of Language Models for Biology Research", "Laurent et al.", "arXiv 2024", ax("2407.10362"), "", "A biology research test of over 2,400 questions."))))),
+    6: ("No paper counts what AI invented. The medicine fence is well documented, and so is what limits it.", (
+        ((1, 2), "what “AI-related” means", (
+            ("r", "Identifying and measuring developments in artificial intelligence: Making the impossible possible", "Baruffaldi et al.", "OECD working paper 2020",
+             "https://ideas.repec.org/p/oec/stiaaa/2020-05-en.html", "index record", "How the OECD decides a patent is AI-related."),
+            ("v", "Identifying artificial intelligence (AI) invention: a novel AI patent dataset", "Giczy, Pairolero &amp; Toole", "J. Technology Transfer 2022", dx("10.1007/s10961-021-09900-2"), "",
+             "The USPTO’s AI flag across 13.2 million US patent documents."))),
+        ((3, 4), "patents per drug · late patents", (
+            ("v", "May your drug price be evergreen", "Feldman", "J. Law and the Biosciences 2018", pmc("6534750"), OC, "78% of drugs given new patents were existing drugs, not new ones."),
+            ("v", "Polymorphs and Prodrugs and Salts (Oh My!): An Empirical Analysis of “Secondary” Pharmaceutical Patents", "Kapczynski, Park &amp; Sampat", "PLoS ONE 2012",
+             dx("10.1371/journal.pone.0049470"), "", "Secondary patents add six to seven years of patent life."),
+            ("v", "Evergreening, patent challenges, and effective market life in pharmaceuticals", "Hemphill &amp; Sampat", "J. Health Economics 2012", dx("10.1016/j.jhealeco.2012.01.004"), "",
+             "Generic challenges target the late patents; market life stayed stable."))),
+        ((5,), "rules on ownership", (
+            ("u", "I Think, Therefore I Invent: Creative Computers and the Future of Patent Law", "Abbott", "Boston College Law Review 2016", "https://lira.bc.edu/works/publication-article/gqr6x-4b187",
+             "law review, student-edited | ", "Argues that a computer should be named as inventor."),
+            ("v", "Copyright and Artificial Creation: Does EU Copyright Law Protect AI-Assisted Output?", "Hugenholtz &amp; Quintais", "IIC 2021", dx("10.1007/s40319-021-01115-0"), "",
+             "EU copyright covers AI-assisted work only where a person made the choices."))),
+        ((6,), "AI share of new music", (
+            ("v", "AI-Generated Music Detection and its Challenges", "Afchar, Meseguer-Brocal &amp; Hennequin", "ICASSP 2025", ax("2501.10111"), OC,
+             "A detector reaches 99.8% in the lab; the authors doubt it holds outside."),)))),
+    7: ("No published paper tests the order of the fields. That model is this page’s own.", (
+        ((3,), "open access", (
+            ("v", "The state of OA: a large-scale analysis of the prevalence and impact of Open Access articles", "Piwowar et al.", "PeerJ 2018", pmc("5815332"), OC,
+             "45% of the articles published in 2015 were free to read."),)),
+        ((4,), "Wikipedia visits", (
+            ("v", "Exploring the impact of ChatGPT on Wikipedia engagement", "Reeves, Yin &amp; Simperl", "Collective Intelligence 2025", ax("2405.10205"), OC,
+             "No fall in Wikipedia visits in ChatGPT’s first year. Our count runs to 2026."),)),
+        ((), "the claim · what is taken next", (
+            ("p", "GPTs are GPTs: An Early Look at the Labor Market Impact Potential of Large Language Models", "Eloundou et al.", "arXiv 2023", ax("2303.10130"), "a short version ran in Science 2024",
+             "About 80% of US workers have at least a tenth of their tasks exposed."),
+            ("v", "Artificial intelligence and illusions of understanding in scientific research", "Messeri &amp; Crockett", "Nature 2024", dx("10.1038/s41586-024-07146-0"), "",
+             "Warns of a science that produces more and understands less."))))),
+}
+PCNT, PAPH, NOPAP, PAPN, _seen = dict.fromkeys("vpur", 0), {}, {}, {}, set()
+for _i, (_lead, _groups) in PAP.items():
+    _has, _rep, _rows, _n = set(), set(), "", [0, 0]
+    for _idx, _label, _ents in _groups:
+        assert all(1 <= j <= len(CHN[_i]) for j in _idx), (_i, _idx)
+        _rows += f'<li class="g">{_label}</li>'
+        for _m, _t, _who, _ven, _url, _ln, _found in _ents:
+            assert _url not in _seen, _url
+            _seen.add(_url)
+            PCNT[_m] += 1
+            _n[_m == "r"] += 1
+            _w, _, _ln = _ln.partition(" | ") if _m == "u" else (MKW[_m], "", _ln)      # a "u" entry names its own status
+            _rows += f'<li class="{_m}"><a href="{_url}">{_t}</a><i>' + " · ".join(x for x in (_w, _who, _ven, _ln) if x) + f"</i>{_found}</li>"
+        (_has if any(e[0] != "r" for e in _ents) else _rep).update(_idx)
+    NOPAP[_i] = [n + (" (a report only)" if j in _rep else "") for j, n in enumerate(CHN[_i], 1) if j not in _has]   # indicators no paper measures, backs or contradicts
+    PAPN[_i] = _n
+    PAPH[_i] = (f'<details><summary>published papers · chapter {_i} · {_n[0]}' + (f" + {_n[1]} report" if _n[1] else "") + f'</summary><p class="pd">{_lead}</p><ul class="pa">{_rows}'
+                '<li class="g">no published paper found</li><li class="n">' + (" · ".join(NOPAP[_i]) or "Every indicator in this chapter has at least one.") + "</li></ul></details>")
+NPAP, NNONE = PCNT["v"] + PCNT["p"] + PCNT["u"], sum(map(len, NOPAP.values()))

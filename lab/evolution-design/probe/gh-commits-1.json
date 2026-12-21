@@ -1,0 +1,50 @@
+{
+ "total_2026_11": {
+  "q": "committer-date:2026-11-01..2026-11-30",
+  "total": 408524384,
+  "incomplete": true,
+  "rem": "9"
+ },
+ "claude_2026_11": {
+  "q": "\"Co-Authored-By: Claude\" committer-date:2026-11-01..2026-11-30",
+  "total": 22597562,
+  "incomplete": true,
+  "rem": "8"
+ },
+ "claudecode_2026_11": {
+  "q": "\"Generated with Claude Code\" committer-date:2026-11-01..2026-11-30",
+  "total": null,
+  "err": 403,
+  "body": "{\n  \"documentation_url\": \"https://docs.github.com/free-pro-team@latest/rest/overview/rate-limits-for-the-rest-api#about-secondary-rate-limits\",\n  \"message\": \"You have exceeded a secondary rate limit. "
+ },
+ "copilot_2026_11": {
+  "q": "\"Co-authored-by: Copilot\" committer-date:2026-11-01..2026-11-30",
+  "total": null,
+  "err": 403,
+  "body": "{\n  \"documentation_url\": \"https://docs.github.com/free-pro-team@latest/rest/overview/rate-limits-for-the-rest-api#about-secondary-rate-limits\",\n  \"message\": \"You have exceeded a secondary rate limit. "
+ },
+ "cursor_2026_11": {
+  "q": "\"Co-authored-by: Cursor\" committer-date:2026-11-01..2026-11-30",
+  "total": 917287,
+  "incomplete": true,
+  "rem": "9"
+ },
+ "aider_2026_11": {
+  "q": "\"Co-authored-by: aider\" committer-date:2026-11-01..2026-11-30",
+  "total": 4830,
+  "incomplete": false,
+  "rem": "8"
+ },
+ "codex_2026_11": {
+  "q": "\"Co-authored-by: Codex\" committer-date:2026-11-01..2026-11-30",
+  "total": 402301,
+  "incomplete": true,
+  "rem": "7"
+ },
+ "gemini_2026_11": {
+  "q": "\"Co-authored-by: Gemini\" committer-date:2026-11-01..2026-11-30",
+  "total": null,
+  "err": 403,
+  "body": "{\n  \"documentation_url\": \"https://docs.github.com/free-pro-team@latest/rest/overview/rate-limits-for-the-rest-api#about-secondary-rate-limits\",\n  \"message\": \"You have exceeded a secondary rate limit. "
+ }
+}

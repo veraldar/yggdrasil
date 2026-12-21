@@ -1,0 +1,26 @@
+{
+ "total_d": {
+  "q": "committer-date:2026-11-18",
+  "total": 13660360,
+  "incomplete": false,
+  "rem": "9"
+ },
+ "claude_d": {
+  "q": "\"Co-Authored-By: Claude\" committer-date:2026-11-18",
+  "total": 2178924,
+  "incomplete": true,
+  "rem": "8"
+ },
+ "total_d2": {
+  "q": "committer-date:2026-11-18T10:00:00Z..2026-11-18T10:59:59Z",
+  "total": 585206,
+  "incomplete": false,
+  "rem": "7"
+ },
+ "claude_d2": {
+  "q": "\"Co-Authored-By: Claude\" committer-date:2026-11-18T10:00:00Z..2026-11-18T10:59:59Z",
+  "total": 89655,
+  "incomplete": false,
+  "rem": "9"
+ }
+}

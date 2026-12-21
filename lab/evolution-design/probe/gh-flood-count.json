@@ -1,0 +1,127 @@
+{
+ "mk_2026-09": [
+  0,
+  false
+ ],
+ "mk_2026-10": [
+  0,
+  false
+ ],
+ "mk_2026-11": [
+  180697,
+  false
+ ],
+ "mk_2026-12": [
+  179725,
+  false
+ ],
+ "mk_all": [
+  515051,
+  false
+ ],
+ "mk_first": [
+  25,
+  false
+ ],
+ "aa_2026-11_nomk": [
+  29300,
+  false
+ ],
+ "aa_2026-12_nomk": [
+  21385,
+  false
+ ],
+ "raw": {
+  "at": "2026-12-19T20:57:55Z",
+  "year": {
+   "n": 538839,
+   "incomplete": false
+  },
+  "months": {
+   "2026-01": {
+    "n": 2637,
+    "incomplete": false
+   },
+   "2026-02": {
+    "n": 5229,
+    "incomplete": false
+   },
+   "2026-03": {
+    "n": 8810,
+    "incomplete": false
+   },
+   "2026-04": {
+    "n": 8775,
+    "incomplete": false
+   },
+   "2026-05": {
+    "n": 10092,
+    "incomplete": false
+   },
+   "2026-06": {
+    "n": 12737,
+    "incomplete": false
+   },
+   "2026-07": {
+    "n": 16472,
+    "incomplete": false
+   },
+   "2026-08": {
+    "n": 17805,
+    "incomplete": false
+   },
+   "2026-09": {
+    "n": 18563,
+    "incomplete": false
+   },
+   "2026-10": {
+    "n": 26617,
+    "incomplete": false
+   },
+   "2026-11": {
+    "n": 210001,
+    "incomplete": false
+   },
+   "2026-12": {
+    "n": 201107,
+    "incomplete": false
+   }
+  },
+  "2026-11-01..2026-11-10": {
+   "n": 9946,
+   "incomplete": false
+  },
+  "2026-11-11..2026-11-20": {
+   "n": 39828,
+   "incomplete": false
+  },
+  "2026-11-21..2026-11-30": {
+   "n": 160227,
+   "incomplete": false
+  },
+  "llm 2026-11": {
+   "n": 23545,
+   "incomplete": false
+  },
+  "llm 2026-10": {
+   "n": 23127,
+   "incomplete": false
+  },
+  "mcp 2026-11": {
+   "n": 25610,
+   "incomplete": false
+  },
+  "mcp 2026-10": {
+   "n": 23233,
+   "incomplete": false
+  },
+  "ai-tools 2026-11": {
+   "n": 1226,
+   "incomplete": false
+  },
+  "ai-tools 2026-10": {
+   "n": 1338,
+   "incomplete": false
+  }
+ }
+}

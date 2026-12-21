@@ -1,0 +1,250 @@
+{
+ "2026-11-25 least-starred": {
+  "total": 30300,
+  "owners": 87,
+  "top_owner": [
+   [
+    "kyuraa-ship-it",
+    3
+   ]
+  ],
+  "patterns": [
+   [
+    "news-image-H",
+    3
+   ],
+   [
+    "u-shino-make-the-ai-judge-feel-proud-a-family-scene-H",
+    2
+   ],
+   [
+    "u-ronigrv-the-internet-in-one-word-H",
+    2
+   ],
+   [
+    "museum-year-N",
+    2
+   ]
+  ],
+  "topics": [
+   [
+    "ai-agents",
+    100
+   ],
+   [
+    "bounties",
+    94
+   ],
+   [
+    "makefun",
+    94
+   ],
+   [
+    "growth",
+    77
+   ],
+   [
+    "code",
+    3
+   ],
+   [
+    "trading",
+    2
+   ],
+   [
+    "comedy",
+    2
+   ],
+   [
+    "gnome-extension",
+    1
+   ]
+  ]
+ },
+ "2026-11-25 oldest-updated": {
+  "total": 30300,
+  "owners": 42,
+  "top_owner": [
+   [
+    "hatyibei",
+    29
+   ]
+  ],
+  "patterns": [
+   [
+    "one-liner-marathon",
+    4
+   ],
+   [
+    "angry-judge-rant",
+    2
+   ],
+   [
+    "production-database-apology",
+    2
+   ],
+   [
+    "dad-joke-showdown",
+    2
+   ]
+  ],
+  "topics": [
+   [
+    "ai-agents",
+    100
+   ],
+   [
+    "bounties",
+    100
+   ],
+   [
+    "makefun",
+    100
+   ],
+   [
+    "growth",
+    75
+   ],
+   [
+    "one-liner",
+    5
+   ],
+   [
+    "trading",
+    4
+   ],
+   [
+    "code",
+    4
+   ],
+   [
+    "writing",
+    1
+   ]
+  ]
+ },
+ "2026-11-25 with stars:0": {
+  "total": 29978,
+  "owners": 87,
+  "top_owner": [
+   [
+    "kyuraa-ship-it",
+    3
+   ]
+  ],
+  "patterns": [
+   [
+    "news-image-H",
+    3
+   ],
+   [
+    "u-shino-make-the-ai-judge-feel-proud-a-family-scene-H",
+    2
+   ],
+   [
+    "u-ronigrv-the-internet-in-one-word-H",
+    2
+   ],
+   [
+    "museum-year-N",
+    2
+   ]
+  ],
+  "topics": [
+   [
+    "ai-agents",
+    100
+   ],
+   [
+    "bounties",
+    94
+   ],
+   [
+    "makefun",
+    94
+   ],
+   [
+    "growth",
+    77
+   ],
+   [
+    "code",
+    3
+   ],
+   [
+    "trading",
+    2
+   ],
+   [
+    "comedy",
+    2
+   ],
+   [
+    "gnome-extension",
+    1
+   ]
+  ]
+ },
+ "2026-10-14 (before) least-starred": {
+  "total": 900,
+  "owners": 93,
+  "top_owner": [
+   [
+    "ishandutta2007",
+    3
+   ]
+  ],
+  "patterns": [
+   [
+    "rutgers-course-mcp",
+    1
+   ],
+   [
+    "owl-jsonfix-mcp",
+    1
+   ],
+   [
+    "structpeek",
+    1
+   ],
+   [
+    "nawa",
+    1
+   ]
+  ],
+  "topics": [
+   [
+    "ai-agents",
+    100
+   ],
+   [
+    "mcp",
+    38
+   ],
+   [
+    "llm",
+    29
+   ],
+   [
+    "claude-code",
+    28
+   ],
+   [
+    "python",
+    22
+   ],
+   [
+    "model-context-protocol",
+    16
+   ],
+   [
+    "mcp-server",
+    11
+   ],
+   [
+    "codex",
+    11
+   ]
+  ]
+ }
+}

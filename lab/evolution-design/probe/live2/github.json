@@ -1,0 +1,228 @@
+{
+ "updated": "2026-12-20T13:30:03Z",
+ "note": "ai growth on github: repos created per year per topic (search counts, the make.fun bounty flood excluded: -topic:makefun) + current star mass; the running year is counted to date",
+ "topics": {
+  "ai": {
+   "repos_per_year": {
+    "2019": 1825,
+    "2020": 2796,
+    "2021": 3209,
+    "2022": 3865,
+    "2023": 11130,
+    "2024": 15654,
+    "2025": 40736,
+    "2026": 123726
+   },
+   "stars_in_top30": 5209030
+  },
+  "llm": {
+   "repos_per_year": {
+    "2019": 100,
+    "2020": 122,
+    "2021": 160,
+    "2022": 355,
+    "2023": 4776,
+    "2024": 10307,
+    "2025": 25324,
+    "2026": 179172
+   },
+   "stars_in_top30": 4271689
+  },
+  "ai-agents": {
+   "repos_per_year": {
+    "2019": 65,
+    "2020": 83,
+    "2021": 104,
+    "2022": 151,
+    "2023": 306,
+    "2024": 848,
+    "2025": 8359,
+    "2026": 179381
+   },
+   "stars_in_top30": 4138389
+  },
+  "rag": {
+   "repos_per_year": {
+    "2019": 27,
+    "2020": 35,
+    "2021": 45,
+    "2022": 66,
+    "2023": 683,
+    "2024": 3807,
+    "2025": 10429,
+    "2026": 63790
+   },
+   "stars_in_top30": 2248058
+  }
+ },
+ "top": {
+  "ai": [
+   {
+    "name": "morluto/rea",
+    "stars": 505263
+   },
+   {
+    "name": "openclaw/openclaw",
+    "stars": 396510
+   },
+   {
+    "name": "obra/superpowers",
+    "stars": 341126
+   },
+   {
+    "name": "NousResearch/hermes-agent",
+    "stars": 274728
+   },
+   {
+    "name": "firecrawl/firecrawl",
+    "stars": 222178
+   },
+   {
+    "name": "n8n-io/n8n",
+    "stars": 214745
+   },
+   {
+    "name": "Significant-Gravitas/AutoGPT",
+    "stars": 188638
+   },
+   {
+    "name": "f/prompts.chat",
+    "stars": 180412
+   },
+   {
+    "name": "AUTOMATIC1111/stable-diffusion-webui",
+    "stars": 165432
+   },
+   {
+    "name": "langgenius/dify",
+    "stars": 163385
+   }
+  ],
+  "llm": [
+   {
+    "name": "affaan-m/ECC",
+    "stars": 325468
+   },
+   {
+    "name": "NousResearch/hermes-agent",
+    "stars": 274728
+   },
+   {
+    "name": "firecrawl/firecrawl",
+    "stars": 222178
+   },
+   {
+    "name": "DietrichGebert/ponytail",
+    "stars": 216968
+   },
+   {
+    "name": "ollama/ollama",
+    "stars": 190824
+   },
+   {
+    "name": "Significant-Gravitas/AutoGPT",
+    "stars": 188638
+   },
+   {
+    "name": "f/prompts.chat",
+    "stars": 180412
+   },
+   {
+    "name": "huggingface/transformers",
+    "stars": 170046
+   },
+   {
+    "name": "langgenius/dify",
+    "stars": 163385
+   },
+   {
+    "name": "Graphify-Labs/graphify",
+    "stars": 163034
+   }
+  ],
+  "ai-agents": [
+   {
+    "name": "affaan-m/ECC",
+    "stars": 325469
+   },
+   {
+    "name": "deepseek-ai/deepseek-harness",
+    "stars": 297823
+   },
+   {
+    "name": "NousResearch/hermes-agent",
+    "stars": 274728
+   },
+   {
+    "name": "firecrawl/firecrawl",
+    "stars": 222178
+   },
+   {
+    "name": "DietrichGebert/ponytail",
+    "stars": 216969
+   },
+   {
+    "name": "stablyai/orca",
+    "stars": 198046
+   },
+   {
+    "name": "Significant-Gravitas/AutoGPT",
+    "stars": 188638
+   },
+   {
+    "name": "Graphify-Labs/graphify",
+    "stars": 163034
+   },
+   {
+    "name": "langchain-ai/langchain",
+    "stars": 150988
+   },
+   {
+    "name": "garrytan/gstack",
+    "stars": 145078
+   }
+  ],
+  "rag": [
+   {
+    "name": "Graphify-Labs/graphify",
+    "stars": 163035
+   },
+   {
+    "name": "open-webui/open-webui",
+    "stars": 161572
+   },
+   {
+    "name": "langchain-ai/langchain",
+    "stars": 150988
+   },
+   {
+    "name": "Shubhamsaboo/awesome-llm-apps",
+    "stars": 148644
+   },
+   {
+    "name": "thedotmack/claude-mem",
+    "stars": 123538
+   },
+   {
+    "name": "infiniflow/ragflow",
+    "stars": 95719
+   },
+   {
+    "name": "PaddlePaddle/PaddleOCR",
+    "stars": 94724
+   },
+   {
+    "name": "datawhalechina/hello-agents",
+    "stars": 90256
+   },
+   {
+    "name": "unclecode/crawl4ai",
+    "stars": 89216
+   },
+   {
+    "name": "headroomlabs-ai/headroom",
+    "stars": 82365
+   }
+  ]
+ }
+}
