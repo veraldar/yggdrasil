@@ -30,6 +30,7 @@ import { StopSquare } from '@/components/line-icon';
 import { RootsBarFigure } from '@/components/skin/skin-stage';
 import { VoiceOffNote } from '@/components/voice-off-note';
 import { YggRoots } from '@/components/ygg';
+import { takeListFromMain } from '@/lib/skin/nav';
 import { diagEvent } from '@/lib/diag';
 import { lastRead } from '@/lib/read';
 import { takeBackNotice } from '@/lib/root-switch';
@@ -203,7 +204,9 @@ export function MainBar({
   function open() {
     rootRef.current?.classList.add('open');
     diagEvent('roots', 'tap → MAIN');
-    router.push(`/session/${MAIN_SLUG}`);
+    // MAIN is the entry before this list (the `sessions` key pushed it): step back to it, as the back key would
+    if (takeListFromMain()) router.back();
+    else router.push(`/session/${MAIN_SLUG}`);
   }
 
   // ── press: amber this frame; the timer decides tap or hold ──────────────

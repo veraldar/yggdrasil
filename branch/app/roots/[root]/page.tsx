@@ -431,8 +431,11 @@ function RootHome({ rootId }: { rootId: string }) {
   }, [onlyWorking, topSessions, displaySessions, byId]);
 
   // ── actions ──────────────────────────────────────────────────────────────
-  const openSessionUrl = (id: string, title?: string | null) =>
-    router.push(`/session/${slugify(title || id)}?id=${encodeURIComponent(id)}`);
+  const openSessionUrl = (id: string, title?: string | null, replace = false) => {
+    const href = `/session/${slugify(title || id)}?id=${encodeURIComponent(id)}`;
+    if (replace) router.replace(href);
+    else router.push(href);
+  };
 
   async function adoptIfNeeded(id: string, proxy?: string | null, title?: string | null) {
     if (proxy) return { proxy, title };
@@ -472,7 +475,7 @@ function RootHome({ rootId }: { rootId: string }) {
     });
   };
 
-  const openRemoteMain = () => {
+  const openRemoteMain = (replace = false) => {
     if (!reachable) return;
     void runAction(async () => {
       const m = sessView?.main;
@@ -481,9 +484,20 @@ function RootHome({ rootId }: { rootId: string }) {
       const p = await adoptIfNeeded(id, m?.proxy || treeEntry?.main_proxy, m?.title);
       if (!p) return setErr('failed');
       const t = p.title && !isMainSlug(slugify(p.title)) ? p.title : `[MAIN] ${label}`;
-      openSessionUrl(p.proxy, t);
+      openSessionUrl(p.proxy, t, replace);
     });
   };
+
+  // a tap on this root in the root list, for a root wearing a skin whose flow is `main` (lib/skin/nav.ts): the list is
+  // not where it opens — MAIN takes this page's place, so back from MAIN is the root list
+  const autoMain = useRef(false);
+  useEffect(() => {
+    if (autoMain.current || isHome || !reachable) return;
+    if (new URLSearchParams(location.search).get('open') !== 'main') return;
+    if (!(sessView?.main?.id || treeEntry?.main)) return;
+    autoMain.current = true;
+    openRemoteMain(true);
+  }); // eslint-disable-line react-hooks/exhaustive-deps
 
   const createSession = () => {
     if (!reachable) return;
@@ -773,7 +787,7 @@ function RootHome({ rootId }: { rootId: string }) {
             className="oz-roots-hit"
             disabled={!reachable || busy}
             aria-label={reachable ? `main · ${label} — tap to open` : `main · ${label} — offline`}
-            onClick={openRemoteMain}
+            onClick={() => openRemoteMain()}
             style={!reachable ? { cursor: 'default' } : undefined}
           >
             <YggRoots />

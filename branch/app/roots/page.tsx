@@ -8,10 +8,13 @@ import { useCallback, useEffect } from 'react';
 import { DOOR_KEY } from '@/lib/tree-first';
 import { HOME_ROOT_KEY, RootsSheet, type Tree } from '@/components/roots-sheet';
 import { cachedHomePath } from '@/lib/home-path';
+import { useSkinScope } from '@/components/skin/skin-provider';
 import { cacheTreeThemes } from '@/lib/worlds';
 
 export default function RootsPage() {
   const router = useRouter();
+  // the root list is the app's own page, never a root's: no skin is worn here (contract §5, rev 4)
+  useSkinScope(undefined);
   // the status bar is white here too, the theme's colour again on the way out
   useEffect(() => {
     const meta = document.querySelector('meta[name="theme-color"]');

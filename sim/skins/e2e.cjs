@@ -850,6 +850,109 @@ async function groupH(b) {
   await setSkin(null);
 }
 
+// ───────────────────────── j · the story (addendum 13): every skin starts on the root list; where a root tap goes; the list is plain ─────────────────────────
+async function groupJ(b) {
+  const pathOf = (p) => new URL(p.url()).pathname;
+  const urlIs = (p, re) => p.waitForFunction((src) => new RegExp(src).test(location.pathname), re.source, { timeout: 15000 }).then(() => true, () => false);
+  const walked = async (c) => c.addInitScript(() => localStorage.setItem('bifrost-door', 'v2'));
+  // two sessions on the list, with two roles, so that a row has a role tag to show
+  // through the app's own route: it keeps a 60 s cache of the list that its own create / delete drop (the brain's would not)
+  const mk = async (title, agent) => (await j(`${APP}/api/session`, { method: 'POST', body: JSON.stringify({ name: title, agent }) })).id;
+  const ids = [await mk('story one', 'build'), await mk('story two', 'fix')];
+  const rowsOf = (p) => p.evaluate(() => Array.from(document.querySelectorAll('.oz-r1 .t')).filter((t) => !t.closest('.oz-roots')).map((t) => (t.innerText || '').trim()));
+  const clean = (p) => p.evaluate(() => ({ frames: document.querySelectorAll('iframe, img, canvas').length, main: document.querySelectorAll('[data-testid="skin-main"]').length, home: document.querySelectorAll('[data-testid="skin-home"]').length, rule: document.documentElement.style.getPropertyValue('--oz-rule'), bg: document.documentElement.style.getPropertyValue('--oz-bg') }));
+  try {
+    // ── flow main (Vanta's way) ──
+    await setSkin('flowmain', 'one');
+    const c1 = await phone(b);
+    await walked(c1);
+    await c1.addInitScript(echoInit);
+    const p = await c1.newPage();
+    await p.goto(`${APP}/`, { waitUntil: 'domcontentloaded' });
+    await p.waitForSelector('[data-testid="root-row"]', { timeout: 30000 });
+    await p.waitForTimeout(2500);
+    check('j', 'cold start lands on the root list (flow main root)', pathOf(p) === '/roots', pathOf(p));
+    const rl = await clean(p);
+    const row = (await p.locator('[data-testid="root-row"]').first().innerText()).replace(/\n/g, ' | ');
+    check('j', 'root list: no frame, image or canvas, none of her theme; the plain word "skin flowmain" in the row', rl.frames === 0 && rl.rule === '' && rl.bg === '' && row.includes('skin flowmain'), `${JSON.stringify(rl)} ${row}`);
+    await p.locator('[data-testid="root-row"]').first().click();
+    check('j', 'a tap on that root opens its MAIN, her page (stage + theme), not the list', (await urlIs(p, /^\/session\/main/)) && (await p.waitForSelector('[data-testid="skin-main"]', { timeout: 20000 }).then(() => true, () => false)), pathOf(p));
+    await dismissAll(p);
+    await p.getByTestId('sessions-key-header').click();
+    check('j', 'the sessions key opens the root\'s session list (its own page, not the root list)', await urlIs(p, new RegExp(`^/${ROOT}/?$`)), pathOf(p));
+    await p.waitForSelector('.oz-r1 .t', { timeout: 20000 }).catch(() => {});
+    await p.waitForTimeout(1500);
+    const ls = await clean(p);
+    const rows = await rowsOf(p);
+    check('j', 'the list under her: no frame, no image, no stage, none of her colours or her figure', ls.frames === 0 && ls.main === 0 && ls.home === 0 && ls.rule === '' && ls.bg === '', JSON.stringify(ls));
+    check('j', 'every row starts with its role tag (build, fix among them)', rows.length >= 2 && rows.every((t) => /^\[[A-Z]{3}\]/.test(t)) && rows.some((t) => t.startsWith('[BUI]')) && rows.some((t) => t.startsWith('[FIX]')), JSON.stringify(rows));
+    const shotA = path.join(OUT, `j-list-${Date.now()}.png`);
+    await p.screenshot({ path: shotA });
+    // the same page with the skin off (same data, same moment): the list under her is pixel-equal to the app's own
+    const c1b = await phone(b);
+    await walked(c1b);
+    const q = await c1b.newPage();
+    await q.goto(`${APP}/${ROOT}?skin=off`, { waitUntil: 'domcontentloaded' });
+    await q.waitForTimeout(6000);
+    const shotB = path.join(OUT, `j-list-off-${Date.now()}.png`);
+    await q.screenshot({ path: shotB });
+    const px = pixDiff(shotA, shotB);
+    check('j', 'that list is pixel-equal to the same list with the skin off', px === 0, `pixels differing ${(px * 100).toFixed(3)} %`);
+    await c1b.close();
+    // a row opens the session: today's page, no stage of hers
+    await p.locator('.oz-r1 .t', { hasText: 'story one' }).first().click();
+    await urlIs(p, /^\/session\//);
+    await p.waitForSelector('textarea', { timeout: 20000 });
+    await p.waitForTimeout(2500);
+    const ss = await clean(p);
+    check('j', 'a session\'s page is today\'s: no stage of hers, none of her theme', ss.main === 0 && ss.rule === '' && ss.bg === '' && !(await p.getByTestId('sessions-key-header').count()), JSON.stringify(ss));
+    // back, back, back: list, MAIN, root list
+    await p.goBack(); const b1 = await urlIs(p, new RegExp(`^/${ROOT}/?$`));
+    await p.goBack(); const b2 = await urlIs(p, /^\/session\/main/);
+    await p.waitForSelector('[data-testid="skin-main"]', { timeout: 20000 }).catch(() => {});
+    await p.goBack(); const b3 = await urlIs(p, /^\/roots\/?$/);
+    check('j', 'back, back, back from a session: the list, her MAIN, the root list (one level each)', b1 && b2 && b3, `${b1} ${b2} ${b3} ${pathOf(p)}`);
+    // MAIN → list → the MAIN bar on the list goes BACK (MAIN is the entry before it): next back is the root list
+    await p.locator('[data-testid="root-row"]').first().click();
+    await urlIs(p, /^\/session\/main/);
+    await dismissAll(p);
+    await p.getByTestId('sessions-key-header').click();
+    await urlIs(p, new RegExp(`^/${ROOT}/?$`));
+    await p.waitForSelector('[data-testid="roots-hit"]', { timeout: 20000 });
+    const len0 = await p.evaluate(() => history.length);
+    await p.getByTestId('roots-hit').click();
+    const onMain = await urlIs(p, /^\/session\/main/);
+    const len1 = await p.evaluate(() => history.length);
+    await p.goBack();
+    check('j', 'the MAIN bar on the list goes back when MAIN is the entry before it (no second MAIN pushed): the next back is the root list', onMain && len1 === len0 && (await urlIs(p, /^\/roots\/?$/)), `${onMain} history ${len0}→${len1} ${pathOf(p)}`);
+    await c1.close();
+
+    // ── flow list (Mochi's way): the same start, a root tap opens the list, one figure (MAIN's bar), none on rows ──
+    await setSkin('template', 'plain');
+    const c2 = await phone(b);
+    await walked(c2);
+    const p2 = await c2.newPage();
+    await p2.goto(`${APP}/`, { waitUntil: 'domcontentloaded' });
+    await p2.waitForSelector('[data-testid="root-row"]', { timeout: 30000 });
+    await p2.waitForTimeout(2500);
+    check('j', 'cold start lands on the root list (flow list root)', pathOf(p2) === '/roots', pathOf(p2));
+    const rl2 = await clean(p2);
+    check('j', 'root list (flow list root): no frame, image or canvas, none of the skin\'s theme (the app\'s own white page)', rl2.frames === 0 && rl2.rule === '' && rl2.bg === '', JSON.stringify(rl2));
+    await p2.locator('[data-testid="root-row"]').first().click();
+    check('j', 'a tap on that root opens its session list (today)', await urlIs(p2, new RegExp(`^/${ROOT}/?$`)), pathOf(p2));
+    await p2.waitForSelector('[data-testid="skin-home"]', { timeout: 20000 }).catch(() => {});
+    await p2.waitForTimeout(2500);
+    const rows2 = await rowsOf(p2);
+    const l2 = await clean(p2);
+    const figInRow = await p2.evaluate(() => Array.from(document.querySelectorAll('.oz-r1')).filter((r) => !r.closest('.oz-roots')).reduce((n, r) => n + r.querySelectorAll('[data-testid^="skin-"], iframe, img, canvas').length, 0));
+    check('j', 'flow list: rows start with the role tag, exactly one figure (MAIN\'s bar), none on a row', rows2.length >= 2 && rows2.every((t) => /^\[[A-Z]{3}\]/.test(t)) && l2.home === 1 && figInRow === 0, `${JSON.stringify(rows2)} home ${l2.home} in rows ${figInRow}`);
+    await c2.close();
+  } finally {
+    await setSkin(null);
+    for (const id of ids) await j(`${APP}/api/session/${id}`, { method: 'DELETE' }).catch(() => {});
+  }
+}
+
 // ───────────────────────── i · hands-free under a receded main skin (addendum 8) ─────────────────────────
 // The rig has a real LiveKit server (no voice agent): hands-free connects and the dock exists. A reply is spoken through the
 // app's own sim hook (window.__ozSpeak, "sim rooms have no agent"). The dock's "tap = send" calls commitFreeTurn, whose first act
@@ -928,8 +1031,8 @@ async function groupI(b) {
 
 (async () => {
   const b = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'] });
-  const run = { a: groupA, b: groupB, c: groupC, d: groupD, e: groupE, f: groupF, g: groupG, h: groupH, i: groupI };
-  const todo = WHAT === 'all' ? ['e', 'a', 'c', 'd', 'b', 'f', 'g', 'h', 'i'] : WHAT.split('');
+  const run = { a: groupA, b: groupB, c: groupC, d: groupD, e: groupE, f: groupF, g: groupG, h: groupH, j: groupJ, i: groupI };
+  const todo = WHAT === 'all' ? ['e', 'a', 'c', 'd', 'b', 'f', 'g', 'h', 'j', 'i'] : WHAT.split('');
   for (const g of todo) {
     console.log(`\n── group ${g} ──`);
     try {
