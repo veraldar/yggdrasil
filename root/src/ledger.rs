@@ -14,7 +14,10 @@
 //!
 //! An item closes when MAIN (a) starts or sends a session whose brief carries its id or quotes its
 //! text, (b) calls `route_skip <id> <reason>`, (c) for a "MAIN itself" item, keeps a fact naming it
-//! with `librarian_remember`, or (d) for an alert, answers the owner in the turn that carried it.
+//! with `librarian_remember` — or, when the item asks for a send (`session_send`), sends a message
+//! naming its id; a remember never closes a send (R1222-55) — or (d) for an alert, answers the owner in
+//! the turn that carried it. An item skipped at the session cap "until a slot frees" waits, and is
+//! open again once a slot is free (R1222-56, `reopen_for_slots`).
 //! While anything is open every MAIN turn shows one `ROUTE open:` line (`open_line`, appended to
 //! the live `[tree]` view, so history keeps its bytes), and a session whose items are open is not
 //! closed (`open_ids_for`).
@@ -28,7 +31,7 @@ use serde_json::Value;
 use crate::{AppState, now_ms};
 
 /// How a done wake of a report that carries a ROUTE ends (instead of `tree::OUTCOME_ASK`).
-pub const ROUTE_ASK: &str = "Dispatch each ROUTE item now: Broken or New → one session_start per item with its id in the brief (an item that names N sessions needs N); Owner's call → put the question to the user in this reply; MAIN itself → do it now (librarian_remember naming its id); or route_skip it with a reason. Then tell the user.";
+pub const ROUTE_ASK: &str = "Dispatch each ROUTE item now: Broken or New → one session_start per item with its id in the brief (an item that names N sessions needs N); Owner's call → put the question to the user in this reply; MAIN itself → do it now (librarian_remember naming its id; an item that asks for a send: session_send with its id in the message); or route_skip it with a reason. Then tell the user.";
 
 /// What the `ROUTE open:` line may grow to; the rest is counted.
 const LINE_CHARS: usize = 1100;
@@ -89,6 +92,10 @@ pub struct Item {
     /// that owes its hand-off (`owed_in_turn`)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<String>,
+    /// R1222-56: skipped while MAIN's sessions were at the cap, for the cap: it is open again once a
+    /// slot is free (`reopen_for_slots`)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wait_slot: bool,
 }
 
 fn one() -> u32 {
@@ -101,6 +108,14 @@ impl Item {
     }
     fn is_alert(&self) -> bool {
         self.kind == "Alert"
+    }
+    /// R1222-55: a "MAIN itself" item whose job is a send (`session_send` / `session_start` named in it,
+    /// or its words start with "send" / "relay"): it is done by the send that names its id, never by a
+    /// librarian fact — #496 (a wrong fact naming R1221-9) closed the send R1221-9 asked for.
+    fn asks_send(&self) -> bool {
+        let all = format!("{} {}", self.text, self.target).to_lowercase();
+        let first = self.text.trim_start().to_lowercase();
+        self.kind == "MAIN itself" && (all.contains("session_send") || all.contains("session_start") || first.starts_with("send ") || first.starts_with("relay "))
     }
 }
 
@@ -140,7 +155,7 @@ fn edit<R>(st: &AppState, door: &str, f: impl FnOnce(&mut Door) -> (R, bool)) ->
     let (out, changed) = f(d);
     if changed {
         let cut = now_ms().saturating_sub(KEEP_CLOSED_MS);
-        d.items.retain(|i| i.is_open() || i.closed_by.as_ref().is_none_or(|c| c.at >= cut));
+        d.items.retain(|i| i.is_open() || i.wait_slot || i.closed_by.as_ref().is_none_or(|c| c.at >= cut));
         save(st, &book);
     }
     out
@@ -751,8 +766,9 @@ pub fn shares_words_for_test(have: &HashSet<String>, text: &str) -> bool {
 
 /// MAIN called a tree tool: a `session_start` / `session_send` that went through counts for the
 /// Broken / New items its brief names (or, for an item that takes one session, quotes). An item
-/// that takes N sessions closes at the Nth distinct session that names its id. An Owner's call, a
-/// MAIN-itself item, an alert never close by a dispatch.
+/// that takes N sessions closes at the Nth distinct session that names its id. An Owner's call, an
+/// alert, and a MAIN-itself item never close by a dispatch — except a MAIN-itself item that asks for
+/// that send (R1222-55), by its id. An item waiting for a slot (R1222-56) is dispatched like an open one.
 pub fn after_tool(st: &AppState, door: &str, name: &str, input: &Value, output: &str) {
     if !matches!(name, "session_start" | "session_send") || !(output.starts_with("STARTED") || output.starts_with("SENT") || output.starts_with("QUEUED")) {
         return;
@@ -768,11 +784,11 @@ pub fn after_tool(st: &AppState, door: &str, name: &str, input: &Value, output: 
     let now = now_ms();
     edit(st, door, |d| {
         let mut any = false;
-        for i in d.items.iter_mut().filter(|i| i.is_open() && !matches!(i.kind.as_str(), "Alert" | "Owner's call" | "MAIN itself")) {
+        for i in d.items.iter_mut().filter(|i| (i.is_open() || i.wait_slot) && !matches!(i.kind.as_str(), "Alert" | "Owner's call") && (i.kind != "MAIN itself" || i.asks_send())) {
             let need = i.need.max(1);
             let by_id = mentions_id(brief, &i.id) || mentions_id(title, &i.id);
-            // quoting the text closes only an item that takes one session
-            let by_text = i.kind != "More" && need == 1 && quotes(brief, &i.text);
+            // quoting the text closes only an item that takes one session (a MAIN-itself send: its id only)
+            let by_text = i.kind != "More" && i.kind != "MAIN itself" && need == 1 && quotes(brief, &i.text);
             if !(by_id || by_text) {
                 continue;
             }
@@ -783,6 +799,7 @@ pub fn after_tool(st: &AppState, door: &str, name: &str, input: &Value, output: 
             }
             if i.sessions.len() as u32 >= need {
                 i.state = "dispatched".into();
+                i.wait_slot = false;
                 i.closed_by = Some(ClosedBy { how: "dispatched".into(), session: session.clone(), at: now, ..Default::default() });
             }
         }
@@ -790,13 +807,15 @@ pub fn after_tool(st: &AppState, door: &str, name: &str, input: &Value, output: 
     });
 }
 
-/// MAIN kept a fact with `librarian_remember`: a "MAIN itself" item the fact names by its id is done.
+/// MAIN kept a fact with `librarian_remember`: a "MAIN itself" item the fact names by its id is done —
+/// unless the item asks for a send (R1222-55: the wrong fact #496 named R1221-9, a `session_send`, and
+/// closed it; a fact is no send).
 pub fn remembered(st: &AppState, door: &str, input: &Value) {
     let fact = format!("{} {}", input["topic"].as_str().unwrap_or_default(), input["fact"].as_str().unwrap_or_default());
     let now = now_ms();
     edit(st, door, |d| {
         let mut any = false;
-        for i in d.items.iter_mut().filter(|i| i.is_open() && i.kind == "MAIN itself") {
+        for i in d.items.iter_mut().filter(|i| i.is_open() && i.kind == "MAIN itself" && !i.asks_send()) {
             if mentions_id(&fact, &i.id) {
                 i.state = "closed".into();
                 i.closed_by = Some(ClosedBy { how: "remembered".into(), at: now, ..Default::default() });
@@ -807,8 +826,16 @@ pub fn remembered(st: &AppState, door: &str, input: &Value) {
     });
 }
 
-/// `route_skip <id> <reason>`: the item is let go on purpose, the reason is kept.
-pub fn skip(st: &AppState, door: &str, id: &str, reason: &str) -> Result<String, String> {
+/// Does a skip's reason put it down to the session cap ("cap", "slot", "limit")?
+fn for_the_cap(reason: &str) -> bool {
+    tokens(reason).iter().any(|w| matches!(w.as_str(), "cap" | "capped" | "slot" | "slots" | "limit"))
+}
+
+/// `route_skip <id> <reason>`: the item is let go on purpose, the reason is kept. R1222-56: a dispatch
+/// item (Broken / New / Other / More) skipped while MAIN's sessions are `at_cap`, for the cap (its reason
+/// says so), waits for a slot: it is open again once one is free (`reopen_for_slots`). R1221-12/13/14
+/// were skipped "until a slot frees" and never came back.
+pub fn skip(st: &AppState, door: &str, id: &str, reason: &str, at_cap: bool) -> Result<String, String> {
     let (id, reason) = (id.trim(), reason.trim());
     if id.is_empty() {
         return Err("route_skip needs the item's id (R1217-2)".into());
@@ -827,8 +854,32 @@ pub fn skip(st: &AppState, door: &str, id: &str, reason: &str) -> Result<String,
         }
         i.state = "skipped".into();
         i.closed_by = Some(ClosedBy { how: "skipped".into(), reason: Some(reason.to_string()), at: now, ..Default::default() });
-        (Ok(format!("skipped {}: {reason}", i.id)), true)
+        i.wait_slot = at_cap && matches!(i.kind.as_str(), "Broken" | "New" | "Other" | "More") && for_the_cap(reason);
+        let tail = if i.wait_slot { " — it waits for a slot: it is open again once one of your sessions closes" } else { "" };
+        (Ok(format!("skipped {}: {reason}{tail}", i.id)), true)
     })
+}
+
+/// R1222-56: `free` slots are open under the door (the cap minus its counted sessions): that many items
+/// skipped at the cap are open again, the longest waiting first, back in the `ROUTE open:` line. Called
+/// where the door's [tree] view is built, every turn (`tree::snapshot`).
+pub fn reopen_for_slots(st: &AppState, door: &str, free: usize) {
+    if free == 0 {
+        return;
+    }
+    edit(st, door, |d| {
+        let mut waiting: Vec<&mut Item> = d.items.iter_mut().filter(|i| i.wait_slot && i.state == "skipped").collect();
+        waiting.sort_by_key(|i| i.closed_by.as_ref().map_or(0, |c| c.at));
+        let mut any = false;
+        for i in waiting.into_iter().take(free) {
+            i.state = "open".into();
+            i.closed_by = None;
+            i.wait_slot = false;
+            i.turn = None;
+            any = true;
+        }
+        ((), any)
+    });
 }
 
 /// The open items whose report came from one of `sessions` — a session closed while these are
@@ -861,7 +912,7 @@ pub fn owed_in_turn(st: &AppState, door: &str, turn_id: &str, said: &str) -> Vec
 pub fn owed_nudge(items: &[Item]) -> String {
     let list: Vec<String> = items.iter().map(|i| format!("{} {} ({})", i.id, i.kind, clip(&i.text, LABEL_CHARS))).collect();
     format!(
-        "(Your line above is already shown to the user — do not say it again. This turn's ROUTE still owes: {}. Do each now: Broken / New → session_start with its id in the brief; Owner's call → put the question to the user in your reply; MAIN itself → do it, then librarian_remember naming its id; or route_skip <id> <reason>. Then end with one short line.)",
+        "(Your line above is already shown to the user — do not say it again. This turn's ROUTE still owes: {}. Do each now: Broken / New → session_start with its id in the brief; Owner's call → put the question to the user in your reply; MAIN itself → do it, then librarian_remember naming its id (a send: session_send with its id in the message); or route_skip <id> <reason>. Then end with one short line.)",
         list.join("; ")
     )
 }
@@ -896,7 +947,11 @@ pub fn open_line(st: &AppState, door: &str) -> Option<String> {
         ways.push("Owner's call: ask the owner in this reply");
     }
     if has("MAIN itself") {
-        ways.push("MAIN itself: do it now, then librarian_remember naming its id");
+        ways.push(if open.iter().any(|i| i.asks_send()) {
+            "MAIN itself: do it now, then librarian_remember naming its id (a send: session_send with its id in the message — a fact never closes it)"
+        } else {
+            "MAIN itself: do it now, then librarian_remember naming its id"
+        });
     }
     if open.iter().any(|i| i.is_alert()) {
         ways.push("alert: tell the owner in this reply");
@@ -912,7 +967,8 @@ pub fn open_line(st: &AppState, door: &str) -> Option<String> {
             let rec = i.recovered_at.map(|t| format!(", recovered {}", crate::usage::short_time(t))).unwrap_or_default();
             format!("{} alert ({}{rec})", i.id, clip(i.text.trim_start_matches("[trunk alert]").trim(), LABEL_CHARS))
         } else {
-            format!("{} {}{progress} ({})", i.id, i.kind, clip(&i.text, LABEL_CHARS))
+            let send = if i.asks_send() { " send" } else { "" };
+            format!("{} {}{send}{progress} ({})", i.id, i.kind, clip(&i.text, LABEL_CHARS))
         };
         let sep = if n == 0 { 0 } else { 2 };
         if shown > 0 && line.chars().count() + sep + label.chars().count() > budget {

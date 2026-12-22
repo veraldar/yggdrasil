@@ -25,19 +25,48 @@ fn words(t: &str) -> HashSet<String> {
     t.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() >= 4).map(String::from).collect()
 }
 
+/// 4+ letter words that say nothing about which question it is (R1222-57: "then", "that", "with"…).
+const GLUE: &[&str] = &[
+    "that", "this", "then", "than", "with", "from", "into", "your", "yours", "they", "them", "their", "there", "here", "what", "which", "when", "where", "will",
+    "would", "should", "could", "shall", "have", "been", "were", "does", "done", "also", "only", "just", "more", "most", "some", "such", "each", "other", "else",
+    "suggest", "owner", "want", "need", "needs", "like", "make", "please",
+];
+
+/// The question sentences of `text`: each piece that ends in `?`, cut at a line break or at a `.`/`!`
+/// that ends a sentence (followed by a space), so "5.5" or "a.env" do not cut one.
+fn questions(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\n' => cur.clear(),
+            '?' => {
+                cur.push(c);
+                out.push(std::mem::take(&mut cur));
+            }
+            '.' | '!' if chars.peek().is_none_or(|n| n.is_whitespace()) => cur.clear(),
+            _ => cur.push(c),
+        }
+    }
+    out
+}
+
 /// Did MAIN's own visible reply put session `e["from"]`'s open question to the owner, before this
 /// report `e` (a session's report that carries a `needs`) came in? Returns when the reply finished.
 ///
-/// A reply counts when it is MAIN's finished answer (not quiet, not internal), asks something (`?`),
-/// the owner has written nothing since it, it is no older than an hour, and it is about that
-/// session: it names the session (title or id), or it quotes enough of the question (3 shared
-/// words), or it answers a turn that carried that session's report or note and shares 2 words.
+/// A reply counts when it is MAIN's finished answer (not quiet, not internal), the owner has written
+/// nothing since it, it is no older than an hour, and it actually PUT that question to the owner: one
+/// of its question sentences (ending `?`) quotes enough of the question (3 shared words), or 2 when
+/// the reply answers a turn that carried that session's report or note. R1222-57: naming the session
+/// (title or id) is not asking its question — #8215 (12-21 07:52) listed "Trunk-ap1 eb079400 deploy"
+/// among its dispatches and asked the owner about thor and the simulator; the fixer's `QUESTION:`
+/// (filed 07:58) was marked "already put to them at 07:52", and MAIN answered it itself.
 pub fn asked_by_main(messages: &[Value], inbox: &[Value], e: &Value) -> Option<u64> {
     let from = e["from"].as_str().filter(|f| !f.is_empty() && *f != "external")?;
     let needs = e["needs"].as_str().filter(|n| !n.is_empty())?;
     let at = e["at"].as_u64().unwrap_or_else(now_ms);
-    let title = e["title"].as_str().unwrap_or_default().to_lowercase();
-    let q = words(needs);
+    let q: HashSet<String> = words(needs).into_iter().filter(|w| !GLUE.contains(&w.as_str())).collect();
     for (i, m) in messages.iter().enumerate().rev() {
         if crate::asks::is_owner_turn(m) {
             return None; // the owner wrote after anything older: it was answered
@@ -54,16 +83,15 @@ pub fn asked_by_main(messages: &[Value], inbox: &[Value], e: &Value) -> Option<u
         if at.saturating_sub(done) > ASKED_WINDOW_MS {
             return None;
         }
-        let low = text.to_lowercase();
-        let shared = words(&text).intersection(&q).count();
-        let names = (!title.is_empty() && low.contains(&title)) || low.contains(&from.to_lowercase());
+        // the words of its questions only: a `?` in one line and the session's name in another is no ask
+        let shared = questions(&text).iter().map(|s| words(s).intersection(&q).count()).max().unwrap_or(0);
         // the turn this reply answered: a wake that carried the session's report, or its direct note
         let asked_of = messages[..i].iter().rev().find(|u| u["info"]["role"] == "user");
         let linked = asked_of.is_some_and(|u| {
             u["info"]["meta"]["from"]["session"] == from
                 || u["info"]["meta"]["events"].as_array().is_some_and(|ids| ids.iter().filter_map(Value::as_str).any(|id| inbox.iter().any(|o| o["id"] == id && o["from"] == from)))
         });
-        if names || shared >= 3 || (linked && shared >= 2) {
+        if shared >= 3 || (linked && shared >= 2) {
             return Some(done);
         }
     }

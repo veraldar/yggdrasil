@@ -111,6 +111,9 @@ mod route_turn_tests;
 #[path = "route_wakes_tests.rs"]
 mod route_wakes_tests;
 #[cfg(test)]
+#[path = "route_ledger_1222_tests.rs"]
+mod route_ledger_1222_tests;
+#[cfg(test)]
 #[path = "rollup_facts_tests.rs"]
 mod rollup_facts_tests;
 #[cfg(test)]
