@@ -14,7 +14,7 @@ const tapInit = (delay) => {
   const again = new WeakSet();
   let st = (window.__tap = null);
   window.__tapArm = () => {
-    st = window.__tap = { armed: true, t0: null, resp: null, f0: null, done: null, gap: 0, frames: 0, deferClick: false };
+    st = window.__tap = { armed: true, t0: null, resp: null, f0: null, v0: null, done: null, gap: 0, frames: 0, deferClick: false };
   };
   const head = () => document.querySelector('.oz-head');
   const give = (ev, init) => {
@@ -42,7 +42,9 @@ const tapInit = (delay) => {
       prev = n;
       me.frames++;
       if (me.resp !== null && me.f0 === null) me.f0 = n - me.t0;
-      if (me.resp !== null && head() && Number(getComputedStyle(head()).opacity) >= 0.99) me.done = n - me.t0;
+      const o = me.resp !== null && head() ? Number(getComputedStyle(head()).opacity) : 0;
+      if (o > 0.001 && me.v0 === null) me.v0 = n - me.t0;
+      if (o >= 0.99) me.done = n - me.t0;
       else if (n - me.t0 < 8000) requestAnimationFrame(tick);
     };
     requestAnimationFrame(tick);
@@ -66,16 +68,21 @@ const readTap = async (page) => {
   const t = await page.evaluate(() => window.__tap);
   return { ...t, load: Number(os.loadavg()[0].toFixed(2)), cpus: os.cpus().length };
 };
-// The bound: 250 ms + this renderer's own longest frame, counted twice — a 250 ms fade is seen at frame granularity at both ends:
-// the first frame after the app answers (where the fade starts) and the first frame at or after its end (where the page sees
-// opacity >= 0.99) each cost up to one frame, and the frame is the longest one the page itself saw in that window (software GL
-// makes it long). The pieces are in the line: app answered (data-recede off), first frame, fade.
-const tapVerdict = (t) => {
-  if (!t || t.done === null || t.resp === null) return { ok: false, text: 'the UI never came back' };
-  const g = Math.max(17, t.gap);
-  const fade = t.done - t.f0;
-  const ok = t.done <= 250 + 2 * g;
-  return { ok, text: `${t.done.toFixed(1)} ms in all: app answered +${t.resp.toFixed(1)}, first frame +${t.f0.toFixed(1)}, fade ${fade.toFixed(1)}; longest frame ${t.gap.toFixed(1)} ms` };
+// Two strict arms per tap, each with ONE longest frame of allowance (the frame is the longest one the page itself saw in the window,
+// the tap → first frame wait included; software GL makes it long). `f0` = the first frame where data-recede is off, `v0` = the first
+// frame where the header is visibly coming back (opacity > 0), `done` = the first frame at >= 0.99. All are frame times from the tap.
+//  (a) the app answers: tap → f0 <= one frame. A slow app path, or E2E_TAP_DELAY_MS, goes red here.
+//  (b) the fade: v0 → done <= 250 ms + one frame. v0 is a frame at which the fade has started, so only its end is quantised.
+const g1 = (t) => Math.max(17, t.gap);
+const tapStats = (t) => `${t.done === null ? 'never' : t.done.toFixed(1)} ms in all: app answered +${t.resp === null ? 'never' : t.resp.toFixed(1)} (frame +${t.f0 === null ? 'never' : t.f0.toFixed(1)}), visible +${t.v0 === null ? 'never' : t.v0.toFixed(1)}; longest frame ${t.gap.toFixed(1)} ms`;
+const tapAnswer = (t) => {
+  const ok = !!t && t.resp !== null && t.f0 !== null && t.f0 <= g1(t);
+  return { ok, text: `${tapStats(t)}; answer frame ${t && t.f0 !== null ? t.f0.toFixed(1) : 'never'} <= ${t ? g1(t).toFixed(1) : '?'}` };
+};
+const tapFade = (t) => {
+  const fade = t && t.done !== null && t.v0 !== null ? t.done - t.v0 : null;
+  const ok = fade !== null && fade <= 250 + g1(t);
+  return { ok, text: `${tapStats(t)}; fade ${fade === null ? 'never' : fade.toFixed(1)} <= ${t ? (250 + g1(t)).toFixed(1) : '?'}` };
 };
 
-module.exports = { TAP_DELAY, tapInit, armTap, readTap, tapVerdict };
+module.exports = { TAP_DELAY, tapInit, armTap, readTap, tapAnswer, tapFade };
