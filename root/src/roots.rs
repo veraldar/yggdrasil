@@ -64,6 +64,13 @@ fn main_proxy_in(sessions: &HashMap<String, Session>, root: &str) -> Option<Stri
     sessions.iter().find(|(_, s)| s.info["remote"]["root"] == root && s.info["card"]["kind"] == "root-main").map(|(id, _)| id.clone())
 }
 
+/// The id `root`'s MAIN has there, as its proxy here knows it.
+pub fn main_id_of(st: &AppState, root: &str) -> Option<String> {
+    let sessions = st.sessions.lock().unwrap();
+    let id = main_proxy_in(&sessions, root)?;
+    sessions[&id].info["remote"]["id"].as_str().map(String::from)
+}
+
 pub fn is_root_main(s: &Session) -> bool {
     s.info["card"]["kind"] == "root-main"
 }
@@ -2053,6 +2060,113 @@ mod tests {
         let out = tree::run(&st, &main, "session_close", &json!({ "id": a, "reason": "tidy" })).await;
         assert!(out.ok && out.output.contains("goes on there"), "{}", out.output);
         assert_eq!(info(&st, &a)["archived"], true);
+    }
+
+    /// R1222-51: who counts as home for `peer_main_refusal`, on each kind of root.
+    #[test]
+    fn only_the_home_roots_main_is_not_a_read_only_peer() {
+        // the home root (runs the app: no YGG_ROOT_MAIN, names no home)
+        let home = peers_of("home", "thor=http://127.0.0.1:1", None);
+        assert!(home.is_home_root());
+        // a joined root's MAIN says it is not home: refused
+        let no = home.peer_main_refusal("thor", Some("thor"), Some(false)).expect("thor's MAIN is a read-only peer at home");
+        assert!(no.starts_with("refused:") && no.contains("read-only peer"), "{no}");
+        // a brain before the rule says nothing: home knows no other root is home
+        assert!(home.peer_main_refusal("thor", Some("thor"), None).is_some());
+        assert!(home.peer_main_refusal("thor", Some("local"), None).is_some(), "a door name never makes home's own peer its home");
+        // a root that runs an app as well (no YGG_ROOT_MAIN: the v1 roots sim's mac) is home by its own word
+        assert_eq!(home.peer_main_refusal("mac", Some("mac"), Some(true)), None);
+        // a joined root that knows its home (v0.9 / static): home's MAIN passes, another root's does not —
+        // not even when it claims to be home
+        let mut lab = peers_of("lab", "home=http://127.0.0.1:1", None);
+        lab.own_main = true;
+        lab.home = Some("home".into());
+        assert!(!lab.is_home_root());
+        assert_eq!(lab.peer_main_refusal("home", None, None), None);
+        assert_eq!(lab.peer_main_refusal("home", None, Some(true)), None);
+        assert!(lab.peer_main_refusal("thor", Some("thor"), None).is_some());
+        assert!(lab.peer_main_refusal("thor", Some("thor"), Some(true)).is_some(), "lab knows its home is not thor");
+        // a v1 joined root (no YGG_HOME_ROOT): home's calls come through its door as `local`
+        let mut v1 = peers_of("sigyn", "", None);
+        v1.own_main = true;
+        assert_eq!(v1.peer_main_refusal("omarchy", Some(peers::HUB_DOOR_NAME), None), None);
+        assert_eq!(v1.peer_main_refusal("omarchy", Some("omarchy"), Some(true)), None, "home's own word");
+        assert!(v1.peer_main_refusal("thor", Some("thor"), None).is_some());
+        assert!(v1.peer_main_refusal("thor", Some("thor"), Some(false)).is_some());
+    }
+
+    /// R1222-51 (thor's MAIN started ses_72f529b1 and ses_ac5e03c8 on omarchy unasked): a joined
+    /// root's MAIN reads and messages home's MAIN, but never starts or drives work at home — refused
+    /// where it asks (this brain) and where it arrives (a root still on an older brain).
+    #[tokio::test]
+    async fn a_joined_roots_main_never_starts_or_drives_work_at_home() {
+        let (home, lab, hurl, _) = two_roots_urls("http://127.0.0.1:1").await;
+        let lab_main = ensure_main(&lab).expect("lab makes its MAIN");
+        let home_main = crate::new_session(&home, "[MAIN]", None, None, None, None)["id"].as_str().unwrap().to_string();
+        let n = |st: &AppState| st.sessions.lock().unwrap().len();
+        let at_home = n(&home);
+        // asked where it starts: lab's MAIN gets the rule back, nothing is made at home
+        let out = tree::run(&lab, &lab_main, "session_start", &json!({ "root": "home", "title": "probe set", "agent": "build", "brief": "run the probes on home" })).await;
+        assert!(!out.ok && out.output.starts_with("refused:") && out.output.contains("read-only peer"), "{}", out.output);
+        assert_eq!(n(&home), at_home, "nothing was made at home");
+        // a lab session that is not its MAIN still places work at home (the rule binds MAIN only)
+        let lead = crate::new_session(&lab, "lead", Some(&lab_main), Some("lead"), None, None)["id"].as_str().unwrap().to_string();
+        let out = tree::run(&lab, &lead, "session_start", &json!({ "root": "home", "title": "lead work", "agent": "build", "brief": "do it at home" })).await;
+        assert!(out.ok, "{}", out.output);
+        assert_eq!(n(&home), at_home + 1);
+        // lab's MAIN may not drive that session either; it may message home's MAIN
+        let work = titled(&lab, "lead work")[0].clone();
+        let out = tree::run(&lab, &lab_main, "session_send", &json!({ "id": work, "message": "also run the hard set" })).await;
+        assert!(!out.ok && out.output.contains("read-only peer"), "{}", out.output);
+        let home_proxy = ensure_main_proxy(&lab, "home", Some(&home_main)).unwrap();
+        let out = tree::run(&lab, &lab_main, "session_send", &json!({ "id": home_proxy, "message": "thor here: the probe set is ready" })).await;
+        assert!(!out.output.contains("read-only peer"), "{}", out.output);
+        // where it arrives: a root on an older brain refuses it here
+        let peer = [("x-ygg-peer", TOKEN), ("x-ygg-from", "lab")];
+        let by_main = json!({ "title": "w", "agent": "build", "report_to": { "root": "lab", "session": "ses_p" }, "hops": 1,
+            "by": { "session": lab_main, "title": "[MAIN]", "main": true, "home": false } });
+        let r = req("POST", &format!("{hurl}/session"), &peer, Some(by_main)).await;
+        assert_eq!(r.0, 403, "{:?}", r.1);
+        assert!(r.1["error"].as_str().unwrap_or_default().contains("read-only peer"), "{:?}", r.1);
+        // a brain before `by`: the session is made, the MAIN's brief is refused and the empty one goes
+        let old = req("POST", &format!("{hurl}/session"), &peer, Some(json!({ "title": "w2", "agent": "build", "report_to": { "root": "lab", "session": "ses_q" }, "hops": 1 }))).await;
+        assert_eq!(old.0, 200, "{:?}", old.1);
+        let sid = old.1["id"].as_str().unwrap().to_string();
+        let brief = |text: &str, from: Value| json!({ "parts": [{ "type": "text", "text": text }], "meta": { "from": from } });
+        let from_main = json!({ "session": lab_main, "title": "[MAIN]", "root": "lab", "proxy": "ses_q", "hops": 1 });
+        let r = req("POST", &format!("{hurl}/session/{sid}/message?async=1"), &peer, Some(brief("run the probes", from_main.clone()))).await;
+        assert_eq!(r.0, 403, "{:?}", r.1);
+        assert!(!home.sessions.lock().unwrap().contains_key(&sid), "the empty orphan was dropped");
+        // …and a session at home that has work in it is refused, not dropped
+        let busy = crate::new_session(&home, "busy", None, Some("build"), None, None)["id"].as_str().unwrap().to_string();
+        crate::with_session(&home, &busy, |s| s.messages.push(json!({ "info": { "role": "user" }, "parts": [] })));
+        assert_eq!(req("POST", &format!("{hurl}/session/{busy}/message?async=1"), &peer, Some(brief("go on", from_main.clone()))).await.0, 403);
+        assert_eq!(home.sessions.lock().unwrap()[&busy].messages.len(), 1, "never heard it");
+        // the same MAIN by its id alone (a title that does not say [MAIN]) is still lab's MAIN
+        ensure_main_proxy(&home, "lab", Some(&lab_main));
+        let by_id = json!({ "session": lab_main, "title": "coordinator", "root": "lab" });
+        assert_eq!(req("POST", &format!("{hurl}/session/{busy}/message?async=1"), &peer, Some(brief("go on", by_id))).await.0, 403);
+        // the arms differ: lab's MAIN messaging home's MAIN, and a lab session that is not MAIN, pass
+        let r = req("POST", &format!("{hurl}/session/{home_main}/message?async=1"), &peer, Some(brief("status: ready", from_main))).await;
+        assert_ne!(r.0, 403, "{:?}", r.1);
+        let other = crate::new_session(&home, "other", None, Some("build"), None, None)["id"].as_str().unwrap().to_string();
+        let from_lead = json!({ "session": lead, "title": "lead", "root": "lab" });
+        let r = req("POST", &format!("{hurl}/session/{other}/message?async=1"), &peer, Some(brief("go on", from_lead))).await;
+        assert_ne!(r.0, 403, "{:?}", r.1);
+    }
+
+    /// The other way round: home's MAIN places and drives work on a joined root as before.
+    #[tokio::test]
+    async fn home_main_still_places_work_on_a_joined_root() {
+        let (home, lab) = two_roots().await;
+        let home_main = crate::new_session(&home, "[MAIN]", None, None, None, None)["id"].as_str().unwrap().to_string();
+        let at_lab = lab.sessions.lock().unwrap().len();
+        let out = tree::run(&home, &home_main, "session_start", &json!({ "root": "lab", "title": "on lab", "agent": "build", "brief": "do it on lab" })).await;
+        assert!(out.ok, "{}", out.output);
+        assert_eq!(lab.sessions.lock().unwrap().len(), at_lab + 1);
+        let p = titled(&home, "on lab")[0].clone();
+        let out = tree::run(&home, &home_main, "session_send", &json!({ "id": p, "message": "and the next part" })).await;
+        assert!(out.ok, "{}", out.output);
     }
 
     async fn req(method: &str, url: &str, hdrs: &[(&str, &str)], body: Option<Value>) -> (u16, Value) {
