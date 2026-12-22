@@ -18,6 +18,9 @@ UNITS="skinsah-livekit skinsah-base skinsah-app skinsah-proxy skinsah-door skins
 if [ "${1:-up}" = down ]; then
   for u in $UNITS; do systemctl --user stop $u 2>/dev/null || true; systemctl --user reset-failed $u 2>/dev/null || true; done
   docker stop skinsah-livekit >/dev/null 2>&1 || true
+  # `docker run --rm` removes the container after it stops: wait for the name to be free, or the next `up` loses its LiveKit ("container name already in use")
+  for _ in $(seq 1 30); do docker ps -a --format '{{.Names}}' | grep -qx skinsah-livekit || break; sleep 1; done
+  docker rm -f skinsah-livekit >/dev/null 2>&1 || true
   echo down; exit 0
 fi
 for p in 4300 4301 4302 4303 4304 4305 4311 8300; do ss -ltn | grep -q "127.0.0.1:$p " && { echo "port $p taken"; exit 1; }; done

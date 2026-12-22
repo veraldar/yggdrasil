@@ -1,5 +1,5 @@
 {
   "_": "the real packs the e2e wears, by commit of their local repo (~/Work/skins/<repo>): bump a pack = change its rev here, nowhere else (env REAL_BLOB / REAL_VANTA override one run)",
-  "blob": { "repo": "skin-blob", "rev": "05c7741" },
-  "vanta": { "repo": "skin-vanta", "rev": "fd0541e" }
+  "blob": { "repo": "skin-blob", "rev": "67078f9" },
+  "vanta": { "repo": "skin-vanta", "rev": "19d6460" }
 }
