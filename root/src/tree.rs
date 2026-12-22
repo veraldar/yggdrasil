@@ -2743,6 +2743,35 @@ pub fn accept_report(st: &AppState, proxy: &str, mut ev: Value) -> bool {
     true
 }
 
+/// R1222-49 (eval 12-22): the link to the root behind `proxy` dropped while its turn ran. That root
+/// sends no report of its own (a brain that crash-loops, a tunnel that is down), so before this
+/// only the card changed and MAIN never heard the hub fixer had failed. The session that asked
+/// through the proxy gets it as a failed report (filed, woken like any report), once per drop.
+/// `false`: nobody to tell (no such proxy, or no parent / asker here).
+pub fn link_lost_report(st: &AppState, proxy: &str, root: &str, why: &str) -> bool {
+    let (parent, title, profile) = {
+        let sessions = st.sessions.lock().unwrap();
+        let Some(s) = sessions.get(proxy).filter(|s| s.info["remote"].is_object()) else { return false };
+        let parent = parent_of(s).filter(|p| sessions.contains_key(p)).or_else(|| s.info["asked_by"].as_str().filter(|a| sessions.contains_key(*a)).map(String::from));
+        (parent, title_of(s), crate::profile_name_of(st, &s.info))
+    };
+    let Some(parent) = parent else { return false };
+    let headline = format!("{why} — link to {root} lost mid-turn");
+    let body = format!(
+        "{why}: the link to root {root} dropped while session {proxy} (“{title}”) was running there. \
+         Its result — or its failure on {root} — did not come back and will not be reported by {root}. \
+         Check that {root} is up (its brain may have stopped), then read it (session_read id={proxy}) or send the work again."
+    );
+    let ev = json!({
+        "id": new_id("evt"), "at": now_ms(), "from": proxy, "title": title, "profile": profile,
+        "status": "failed", "headline": one_line(&headline, 200), "summary": one_line(&body, 450), "needs": "",
+        "relevance": "worth_knowing", "body": body, "delivered": false, "link_lost": root,
+    });
+    eprintln!("TREE {proxy} -> {parent}: failed — {headline}");
+    deliver(st, &parent, ev);
+    true
+}
+
 /// RY (eval 12-08): the report after MAIN answered a session's QUESTION without the owner still
 /// carries that question — unless the owner wrote to the session since, or the session asks a
 /// new one. Its wake says MAIN answered it without the owner (`door_wake_text`).

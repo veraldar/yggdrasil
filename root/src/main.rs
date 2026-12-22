@@ -4,7 +4,8 @@
 //! session get/patch/delete, busy map, model/agent catalog + v2 switches.
 //!
 //! Env:
-//!   YGG_UPSTREAM_BASE_URL  e.g. https://api.openai.com/v1  (required; `/chat/completions` is appended)
+//!   YGG_UPSTREAM_BASE_URL  e.g. https://api.openai.com/v1  (`/chat/completions` is appended; required
+//!                          unless a providers file loads — then its default model is the root's)
 //!   YGG_UPSTREAM_API_KEY   bearer token (optional; omitted header if unset; the anthropic
 //!                          dialect sends it as `x-api-key` AND `Authorization: Bearer`)
 //!   YGG_UPSTREAM_STYLE     slice 7: `openai` (default: `{base}/chat/completions`) | `anthropic`
@@ -8274,6 +8275,66 @@ fn load_catalog(model: &str) -> Value {
     })
 }
 
+/// R1222-50 (eval 12-22): hub's brain crash-looped (exit 2) after its upstream lines were
+/// commented out, though YGG_PROVIDERS named a working providers file. With no
+/// YGG_UPSTREAM_BASE_URL the root engine's upstream is the providers file's default route (its
+/// `model`, else its first provider with models). `Err`: the line to exit with — nothing is
+/// configured, the file does not load, or it names no default model.
+fn root_upstream_from_providers(reg: Option<&provider::Registry>, file_err: Option<&str>) -> Result<provider::Route, String> {
+    let Some(reg) = reg else {
+        return Err(match file_err {
+            Some(e) => format!("YGG_UPSTREAM_BASE_URL is required when no provider loads ({e})"),
+            None => "YGG_UPSTREAM_BASE_URL is required (or a providers file: YGG_PROVIDERS)".into(),
+        });
+    };
+    let d = &reg.default;
+    match reg.route(d) {
+        Some(r) if !r.model.is_empty() => Ok(r),
+        _ => Err(format!(
+            "YGG_UPSTREAM_BASE_URL is required: the providers file ({}) names no default model (set \"model\": \"provider/model\" in it)",
+            reg.source
+        )),
+    }
+}
+
+#[cfg(test)]
+mod root_upstream_tests {
+    use super::*;
+
+    fn reg(file: &str, tag: &str) -> Result<Option<provider::Registry>, String> {
+        let p = std::env::temp_dir().join(format!("ygg-root-up-{tag}-{}.json", std::process::id()));
+        std::fs::write(&p, file).unwrap();
+        let none = |_: &str| None;
+        let r = provider::Registry::load(&none, &p);
+        let _ = std::fs::remove_file(&p);
+        r
+    }
+
+    #[test]
+    fn the_providers_file_default_is_the_root_upstream_when_the_env_names_none() {
+        let r = reg(r#"{"model": "omlx/qwen4", "provider": {"omlx": {"npm": "@ai-sdk/anthropic", "options": {"baseURL": "http://mac:8000", "apiKey": "k1"}, "models": {"qwen3": {}, "qwen4": {}}}}}"#, "a").unwrap().unwrap();
+        let up = root_upstream_from_providers(Some(&r), None).unwrap();
+        assert_eq!((up.provider.as_str(), up.model.as_str(), up.base_url.as_str(), up.key.as_deref()), ("omlx", "qwen4", "http://mac:8000", Some("k1")));
+        assert_eq!(up.dialect, provider::Dialect::Anthropic);
+        // no `model`: the first provider with models, its first model
+        let r = reg(r#"{"provider": {"omlx": {"options": {"baseURL": "http://mac:8000/v1"}, "models": {"qwen4": {}}}}}"#, "b").unwrap().unwrap();
+        let up = root_upstream_from_providers(Some(&r), None).unwrap();
+        assert_eq!((up.model.as_str(), up.dialect), ("qwen4", provider::Dialect::OpenAi));
+    }
+
+    #[test]
+    fn no_provider_and_no_default_model_say_what_to_set() {
+        let e = root_upstream_from_providers(None, None).unwrap_err();
+        assert!(e.contains("YGG_UPSTREAM_BASE_URL") && e.contains("YGG_PROVIDERS"), "{e}");
+        let e = root_upstream_from_providers(None, Some("providers.json: expected value at line 1")).unwrap_err();
+        assert!(e.contains("YGG_UPSTREAM_BASE_URL") && e.contains("expected value"), "{e}");
+        // a provider whose models are only discovered later: no default model to start on
+        let r = reg(r#"{"provider": {"omlx": {"options": {"baseURL": "http://mac:8000/v1"}, "models": "auto"}}}"#, "c").unwrap().unwrap();
+        let e = root_upstream_from_providers(Some(&r), None).unwrap_err();
+        assert!(e.contains("\"model\""), "{e}");
+    }
+}
+
 fn load_env_file_overrides() -> HashMap<String, String> {
     let mut map = HashMap::new();
     let Some(path) = std::env::var("YGG_ENV_FILE").ok().filter(|s| !s.is_empty()) else {
@@ -8342,11 +8403,41 @@ async fn main() {
     let env_get = |k: &str| -> Option<String> {
         env_overrides.get(k).cloned().or_else(|| std::env::var(k).ok())
     };
-    let base_url = env_get("YGG_UPSTREAM_BASE_URL").filter(|u| !u.is_empty()).unwrap_or_else(|| {
-        eprintln!("YGG_UPSTREAM_BASE_URL is required");
-        std::process::exit(2);
-    });
-    let model = env_get("YGG_UPSTREAM_MODEL").filter(|m| !m.is_empty()).unwrap_or_else(|| "gpt-4o-mini".into());
+    // the provider registry (provider.rs): the env upstream + providers.json, re-read when the
+    // file changes; a broken file leaves the env upstream serving alone
+    let (registry, providers_err) = match provider::Providers::boot() {
+        Ok(ps) => {
+            let reg = ps.current();
+            eprintln!("providers: {} ({})", reg.providers.iter().map(|p| p.id.as_str()).collect::<Vec<_>>().join(", "), reg.source);
+            (Some(ps), None)
+        }
+        Err(e) => {
+            eprintln!("providers: {e} — the env upstream serves alone");
+            (None, Some(e))
+        }
+    };
+    // R1222-50: YGG_UPSTREAM_BASE_URL is optional once a providers file is configured — the root
+    // engine then runs on the file's default model; only a brain with neither stops (exit 2)
+    let env_base = env_get("YGG_UPSTREAM_BASE_URL").filter(|u| !u.is_empty());
+    let from_file = match &env_base {
+        Some(_) => None,
+        None => match root_upstream_from_providers(registry.as_ref().map(|ps| ps.current()).as_deref(), providers_err.as_deref()) {
+            Ok(r) => {
+                eprintln!("upstream: no YGG_UPSTREAM_BASE_URL — the root engine runs on the providers file's default {}/{}", r.provider, r.model);
+                Some(r)
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(2);
+            }
+        },
+    };
+    let _ = PROVIDERS.set(registry);
+    let base_url = env_base.or_else(|| from_file.as_ref().map(|r| r.base_url.clone())).unwrap_or_default();
+    let model = match &from_file {
+        Some(r) => r.model.clone(),
+        None => env_get("YGG_UPSTREAM_MODEL").filter(|m| !m.is_empty()).unwrap_or_else(|| "gpt-4o-mini".into()),
+    };
     let env_num = |k: &str, default: u64| -> u64 {
         match std::env::var(k) {
             Ok(v) if !v.is_empty() => v.parse().unwrap_or_else(|_| {
@@ -8357,10 +8448,14 @@ async fn main() {
         }
     };
     let rollup_tokens = env_num("YGG_ROLLUP_TOKENS", 200_000); // owner 11-13: 200k
-    let dialect = match env_get("YGG_UPSTREAM_STYLE").unwrap_or_default().to_ascii_lowercase().as_str() {
-        "" | "openai" => Dialect::OpenAi,
-        "anthropic" => Dialect::Anthropic,
-        other => {
+    let dialect = match (&from_file, env_get("YGG_UPSTREAM_STYLE").unwrap_or_default().to_ascii_lowercase().as_str()) {
+        (Some(r), _) => match r.dialect {
+            provider::Dialect::OpenAi => Dialect::OpenAi,
+            provider::Dialect::Anthropic => Dialect::Anthropic,
+        },
+        (None, "" | "openai") => Dialect::OpenAi,
+        (None, "anthropic") => Dialect::Anthropic,
+        (None, other) => {
             eprintln!("YGG_UPSTREAM_STYLE: unknown dialect {other:?} (openai | anthropic)");
             std::process::exit(2);
         }
@@ -8392,20 +8487,6 @@ async fn main() {
             models.push(m.to_string());
         }
     }
-    // the provider registry (provider.rs): the env upstream + providers.json, re-read when the
-    // file changes; a broken file leaves the env upstream serving alone
-    let registry = match provider::Providers::boot() {
-        Ok(ps) => {
-            let reg = ps.current();
-            eprintln!("providers: {} ({})", reg.providers.iter().map(|p| p.id.as_str()).collect::<Vec<_>>().join(", "), reg.source);
-            Some(ps)
-        }
-        Err(e) => {
-            eprintln!("providers: {e} — the env upstream serves alone");
-            None
-        }
-    };
-    let _ = PROVIDERS.set(registry);
     let data_dir = PathBuf::from(std::env::var("YGG_DATA_DIR").unwrap_or_else(|_| "./data".into()));
     // RN: one brain per data folder, held before anything here reads or writes it (the restart's
     // close and resend, `.booted`, the upload sweep, the agents file); kept for the whole process
@@ -8452,7 +8533,10 @@ async fn main() {
         base_url,
         dialect,
         max_tokens,
-        api_key: env_get("YGG_UPSTREAM_API_KEY").filter(|k| !k.is_empty()),
+        api_key: match &from_file {
+            Some(r) => r.key.clone(),
+            None => env_get("YGG_UPSTREAM_API_KEY").filter(|k| !k.is_empty()),
+        },
         catalog,
         model,
         models,

@@ -17,8 +17,8 @@
 //!   or the async answer.
 //! - **Cancel is forwarded**: while a forwarded turn runs, the proxy sits in `running` with a
 //!   handle whose notify forwards the abort.
-//! - **A link that drops** ends the turn with "no answer from <root>" (error + idle + the card),
-//!   instead of a session that hangs.
+//! - **A link that drops** ends the turn with "no answer from <root>" (error + idle + the card +
+//!   a failed report to the session that asked through the proxy), instead of a session that hangs.
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -478,7 +478,8 @@ async fn resolve(st: &AppState, proxy: &str, restarted: bool) {
     after.run(st).await;
 }
 
-/// The card says it, the phone's page and the voice agent get an error, the proxy goes idle.
+/// The card says it, the phone's page and the voice agent get an error, the proxy goes idle, and
+/// the session that asked through the proxy (MAIN, a lead) gets a failed report, once per drop.
 fn link_lost(st: &AppState, root: &str) {
     let mut after = After::default();
     let mut idle = vec![];
@@ -511,6 +512,8 @@ fn link_lost(st: &AppState, root: &str) {
         publish(st, "error", json!({ "sessionID": proxy, "error": why }));
         publish(st, "session.idle", json!({ "sessionID": proxy }));
         card_says(st, &proxy, &why);
+        // R1222-49: no report comes from a root that dropped — the asking session hears it here
+        crate::tree::link_lost_report(st, &proxy, root, &why);
     }
     let st = st.clone();
     tokio::spawn(async move { after.run(&st).await });
@@ -883,6 +886,48 @@ mod tests {
         let mut v = json!({ "sessionID": "r1", "info": { "sessionID": "r1", "parentID": "msg_1", "id": "msg_2" }, "list": ["r1", "x"] });
         rewrite(&mut v, "r1", "p1");
         assert_eq!(v, json!({ "sessionID": "p1", "info": { "sessionID": "p1", "parentID": "msg_1", "id": "msg_2" }, "list": ["p1", "x"] }));
+    }
+
+    /// R1222-49 (eval 12-22): hub's fixer restarted hub's brain, which then crash-looped; the link
+    /// dropped mid-turn and only the proxy's card changed — MAIN was never told. Now the session
+    /// that asked through the proxy gets a failed report naming the session and the root, once
+    /// per drop; a proxy with nothing in flight reports nothing.
+    #[tokio::test]
+    async fn a_dropped_link_reports_the_failed_session_to_its_parent() {
+        let st = crate::tree::tests::tree_state("link-lost-report");
+        {
+            let mut ss = st.sessions.lock().unwrap();
+            for (id, s) in [
+                crate::tree::tests::sess("main", "[MAIN]", None, json!({})),
+                crate::tree::tests::sess("p_fix", "hub fixer", Some("main"), json!({ "status": "working" })),
+                crate::tree::tests::sess("p_idle", "hub reader", Some("main"), json!({ "status": "done" })),
+            ] {
+                ss.insert(id, s);
+            }
+            ss.get_mut("p_fix").unwrap().info["remote"] = json!({ "root": "hub", "id": "ses_r1" });
+            ss.get_mut("p_idle").unwrap().info["remote"] = json!({ "root": "hub", "id": "ses_r2" });
+        }
+        let (done_tx, done_rx) = oneshot::channel();
+        let watch = |rid: &str, turns: Vec<PendingTurn>| Watch { root: "hub".into(), rid: rid.into(), view_until: 0, turns, busy: None, current: None, early: vec![], lost: false };
+        {
+            let mut ws = st.relay.watches.lock().unwrap();
+            ws.insert("p_fix".into(), watch("ses_r1", vec![PendingTurn { turn_id: Some("msg_1".into()), tag: 1, sink: None, done: Some(done_tx) }]));
+            ws.insert("p_idle".into(), watch("ses_r2", vec![]));
+        }
+        link_lost(&st, "hub");
+        assert_eq!(done_rx.await.unwrap(), Err("no answer from hub".to_string()), "the turn still ends as before");
+        let inbox = st.sessions.lock().unwrap()["main"].inbox.clone();
+        assert_eq!(inbox.len(), 1, "one report, for the proxy whose turn was in flight: {inbox:?}");
+        let ev = &inbox[0];
+        assert_eq!((ev["from"].as_str(), ev["status"].as_str(), ev["delivered"].as_bool()), (Some("p_fix"), Some("failed"), Some(false)), "{ev}");
+        assert_ne!(ev["relevance"], "routine", "MAIN wakes only for non-routine reports: {ev}");
+        let body = ev["body"].as_str().unwrap();
+        assert!(body.contains("no answer from hub") && body.contains("p_fix") && body.contains("hub fixer") && body.contains("root hub"), "{body}");
+        assert_eq!(st.sessions.lock().unwrap()["p_fix"].info["card"]["status"], "failed", "the card still says it");
+        // the same drop noticed again (the follower's second path): no second report
+        link_lost(&st, "hub");
+        assert_eq!(st.sessions.lock().unwrap()["main"].inbox.len(), 1, "once per drop");
+        let _ = std::fs::remove_dir_all(st.data_dir.as_path());
     }
 
     #[test]
