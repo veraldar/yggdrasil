@@ -1718,6 +1718,7 @@ async function groupR(b) {
     const stage = await p1.waitForSelector('[data-testid="skin-stage"][data-state="ready"]', { timeout: 40000 }).then(() => true, () => false);
     const bx = await p1.locator('[data-testid="skin-stage"]').boundingBox().catch(() => null);
     check('r', 'Mochi (real) on MAIN: the presence stage is ready, 172 px high above the chat', stage && bx && Math.round(bx.height) === 172, JSON.stringify(bx));
+    check('r', 'Mochi (real) on MAIN: the page wears the soft set (data-ui="soft")', (await p1.evaluate(() => document.documentElement.getAttribute('data-ui'))) === 'soft');
     await c1.close();
 
     // Vanta, the real pack: root tap → MAIN with her page; sessions → the plain list; back, back
@@ -1745,6 +1746,7 @@ async function groupR(b) {
     check('r', 'Vanta (real): a root tap opens MAIN and her full-page stage is ready', onMain && ready, `ready ${ready} after ${tReady} ms`);
     const theme = await p2.evaluate(() => ({ bg: document.documentElement.style.getPropertyValue('--oz-bg'), scheme: document.documentElement.style.colorScheme }));
     check('r', 'Vanta (real): her theme is on MAIN\'s page', theme.bg !== '', JSON.stringify(theme));
+    check('r', 'Vanta (real) on MAIN: the page wears the edge set (data-ui="edge")', (await p2.evaluate(() => document.documentElement.getAttribute('data-ui'))) === 'edge');
     const fr = await p2.locator('[data-testid="skin-main"] iframe').first().getAttribute('sandbox');
     check('r', 'Vanta (real): the frame is sealed (sandbox allow-scripts only, no same-origin)', fr === 'allow-scripts', fr);
     // does the host keep her? (headless Chromium renders in software: the 15 fps rule may drop her — measured, reported)
@@ -1799,8 +1801,8 @@ async function groupR(b) {
       const onList = await urlIs(p2, new RegExp(`^/${ROOT}/?$`));
       await p2.waitForSelector('.oz-r1 .t', { timeout: 20000 }).catch(() => {});
       await p2.waitForTimeout(1500);
-      const l = await p2.evaluate(() => ({ frames: document.querySelectorAll('iframe, img, canvas').length, bg: document.documentElement.style.getPropertyValue('--oz-bg'), rows: Array.from(document.querySelectorAll('.oz-r1 .t')).filter((t) => !t.closest('.oz-roots')).map((t) => t.innerText.trim()) }));
-      check('r', 'Vanta (real): `sessions` opens the session list — no frame, her colours stay (every page of the root), every row starts with its role tag', onList && l.frames === 0 && l.bg !== '' && l.rows.length >= 2 && l.rows.every((t) => /^\[[A-Z]{3}\]/.test(t)), JSON.stringify(l));
+      const l = await p2.evaluate(() => ({ ui: document.documentElement.getAttribute('data-ui'), frames: document.querySelectorAll('iframe, img, canvas').length, bg: document.documentElement.style.getPropertyValue('--oz-bg'), rows: Array.from(document.querySelectorAll('.oz-r1 .t')).filter((t) => !t.closest('.oz-roots')).map((t) => t.innerText.trim()) }));
+      check('r', 'Vanta (real): `sessions` opens the session list — no frame, her colours stay (every page of the root), every row starts with its role tag', onList && l.ui === 'edge' && l.frames === 0 && l.bg !== '' && l.rows.length >= 2 && l.rows.every((t) => /^\[[A-Z]{3}\]/.test(t)), JSON.stringify(l));
       await p2.goBack();
       const m2 = await urlIs(p2, /^\/session\/main/);
       await p2.goBack();
@@ -1909,10 +1911,118 @@ async function groupI(b) {
   await iArm(b, 'real Vanta', () => setReal('vanta', real.vanta.m.looks[0], real.vanta.m.default || null));
 }
 
+async function groupT(b) {
+  // addendum 14 (R): a root tile is dressed from the device's cache on its first frame (no plain flash), and shows the asks count.
+  const LAB_TOK = fs.readFileSync(path.join(RIG, 'lab/door-token'), 'utf8').trim();
+  const lookOf = (n) => (n === 'softface' ? 'plain' : 'one');
+  const setLab = (name) => j(`${APP}/api/roots/lab/skin`, { method: 'PUT', body: JSON.stringify(name ? { id: packs[name].id, sha256: packs[name].sha, look: lookOf(name), theme: null } : { id: null }) });
+  for (const n of ['softface', 'edgebar']) {
+    await ensureInstalled(n);
+    await fetch('http://127.0.0.1:4311/skins/install', { method: 'POST', headers: { 'content-type': 'application/json', 'x-ygg-door': LAB_TOK }, body: JSON.stringify({ dir: path.join(PACKS, n) }) });
+  }
+  const s1 = await setSkin('softface', 'plain');
+  const s2 = await setLab('edgebar');
+  check('t', 'home wears the soft fixture, lab the edge one', s1.skin?.id === 'softface' && s2.skin?.id === 'edgebar', JSON.stringify([s1, s2]).slice(0, 300));
+  // every DOM state the root list is in, from navigation start (a MutationObserver sees each state before it can be painted, plus every frame)
+  const sampler = () => {
+    window.__tf = [];
+    const rec = () => {
+      const rows = [...document.querySelectorAll('[data-testid="root-row"]')].map((r) => [r.dataset.root, r.dataset.tileUi || 'plain']);
+      if (rows.length) window.__tf.push(rows);
+    };
+    new MutationObserver(rec).observe(document, { subtree: true, childList: true, attributes: true });
+    const tick = () => { rec(); requestAnimationFrame(tick); };
+    requestAnimationFrame(tick);
+  };
+  const c = await phone(b);
+  await c.addInitScript(() => localStorage.setItem('bifrost-door', 'v2'));
+  await c.addInitScript(sampler);
+  const dressed = (p) => p.waitForFunction(() => { const t = (r) => document.querySelector(`[data-testid="root-row"][data-root="${r}"]`)?.dataset.tileUi; return document.querySelectorAll('[data-testid="root-row"]').length >= 2 && [...document.querySelectorAll('[data-testid="root-row"]')].every((r) => r.dataset.tileUi); }, null, { timeout: 30000 }).then(() => true, () => false);
+  const framesOf = (p) => p.evaluate(() => window.__tf);
+  const plainFrames = (fr) => fr.filter((rows) => rows.some(([, ui]) => ui === 'plain')).length;
+  // load 1: cold (nothing kept yet)
+  const p1 = await c.newPage();
+  await p1.goto(`${APP}/roots`, { waitUntil: 'domcontentloaded' });
+  check('t', 'cold load: both tiles end up dressed (home soft, lab edge)', await dressed(p1));
+  const tiles1 = await p1.evaluate(() => [...document.querySelectorAll('[data-testid="root-row"]')].map((r) => [r.dataset.root, r.dataset.tileUi]));
+  check('t', 'home is a soft tile, lab an edge tile', tiles1.some(([, u]) => u === 'soft') && tiles1.some(([r, u]) => r === 'lab' && u === 'edge'), JSON.stringify(tiles1));
+  const kept = await p1.evaluate(() => localStorage.getItem('oz-tile-cache'));
+  check('t', 'the device kept both packs\' manifests and themes for the next load', !!kept && Object.keys(JSON.parse(kept).m).length >= 2, (kept || '').slice(0, 80));
+  await p1.close();
+  // load 2: the same phone again — sampled from navigation start
+  const p2 = await c.newPage();
+  await p2.goto(`${APP}/roots`, { waitUntil: 'domcontentloaded' });
+  await dressed(p2);
+  await p2.waitForTimeout(1500);
+  const f2 = await framesOf(p2);
+  check('t', 'second load, sampled from navigation start: tiles exist in the sampled states and not one of them is plain', f2.length >= 1 && plainFrames(f2) === 0, `${f2.length} states, ${plainFrames(f2)} with a plain tile; first ${JSON.stringify(f2[0])}`);
+  check('t', 'the first state with tiles already has both dressed (soft + edge)', f2.length > 0 && f2[0].some(([, u]) => u === 'soft') && f2[0].some(([r, u]) => r === 'lab' && u === 'edge'), JSON.stringify(f2[0]));
+  await p2.close();
+  // control: the same load with the kept packs erased — the sampler DOES see plain tiles then (the check can differ)
+  const p3 = await c.newPage();
+  await p3.goto(`${APP}/roots`, { waitUntil: 'domcontentloaded' });
+  await dressed(p3);
+  await p3.evaluate(() => localStorage.removeItem('oz-tile-cache'));
+  await p3.close();
+  const p4 = await c.newPage();
+  await p4.goto(`${APP}/roots`, { waitUntil: 'domcontentloaded' });
+  await dressed(p4);
+  const f4 = await framesOf(p4);
+  check('t', 'control (kept packs erased): the sampler sees plain tiles before the packs load', plainFrames(f4) >= 1, `${plainFrames(f4)} of ${f4.length} states`);
+  await p4.close();
+
+  // asks: a session on each computer ends its turn with a question
+  // the same recipe as group b: a session on the engine "root" ends its turn with a QUESTION (its card then says what it needs)
+  const labH = { 'x-ygg-door': LAB_TOK };
+  const homeAsk = await j(`${BRAIN}/session`, { method: 'POST', body: JSON.stringify({ title: 'asks home', agent: 'build', engine: 'root' }) });
+  const labAsk = await j('http://127.0.0.1:4311/session', { method: 'POST', headers: labH, body: JSON.stringify({ title: 'asks lab', agent: 'build', engine: 'root' }) });
+  const QUESTION = 'reply verbatim: QUESTION: ship the blue skin or the green one? I suggest blue.';
+  await say(homeAsk.id, QUESTION);
+  await j(`http://127.0.0.1:4311/session/${labAsk.id}/message?async=1`, { method: 'POST', headers: labH, body: JSON.stringify({ parts: [{ type: 'text', text: QUESTION }] }) });
+  const ids = [homeAsk.id];
+  const asking = async (url) => { for (let i = 0; i < 40; i++) { const v = await j(url).catch(() => null); const l = Array.isArray(v) ? v : v?.sessions; if ((l || []).some((x) => (x.card?.needs || '').trim())) return true; await sleep(1000); } return false; };
+  check('t', 'a session on home asks (the brain card says so)', await asking(`${APP}/api/session`));
+  check('t', 'a session on lab asks', await asking(`${APP}/api/roots/lab/sessions`));
+  const p5 = await c.newPage();
+  await p5.goto(`${APP}/roots`, { waitUntil: 'domcontentloaded' });
+  await dressed(p5);
+  await p5.waitForFunction(() => document.querySelectorAll('[data-testid="root-row"][data-asks]').length >= 2, null, { timeout: 25000 }).catch(() => {});
+  const at = await p5.evaluate(() => [...document.querySelectorAll('[data-testid="root-row"]')].map((r) => ({ root: r.dataset.root, ui: r.dataset.tileUi, s: r.dataset.tileS, asks: r.dataset.asks, st: (r.querySelector('[data-testid="root-state"]')?.textContent || '').trim(), color: getComputedStyle(r.querySelector('[data-testid="root-state"]')).color })));
+  const soft = at.find((t) => t.ui === 'soft'), edge = at.find((t) => t.ui === 'edge');
+  check('t', 'soft tile: the chip reads "asks 1", the tile state is asks', soft && soft.st === 'asks 1' && soft.s === 'asks' && soft.asks === '1', JSON.stringify(soft));
+  check('t', 'edge tile: the line reads "1 asks you", the tile state is asks', edge && edge.st === '1 asks you' && edge.s === 'asks' && edge.asks === '1', JSON.stringify(edge));
+  const amber = await p5.evaluate(() => { const v = getComputedStyle(document.querySelector('[data-testid="root-row"][data-tile-ui="edge"]')).getPropertyValue('--oz-active').trim(); return v; });
+  const hex = (amber.match(/[0-9a-f]{2}/gi) || []).map((x) => parseInt(x, 16));
+  check('t', 'the asks line is the root\'s amber (--oz-active of that tile)', hex.length === 3 && edge && edge.color === `rgb(${hex.join(', ')})`, `${amber} ${edge?.color}`);
+  const sub = (await p5.getByTestId('roots-sub').innerText().catch(() => '')).replace(/\n/g, ' ');
+  check('t', 'the page line counts them: "· 2 asks you"', /2 asks you/.test(sub), sub);
+  await p5.waitForTimeout(1500);
+  const bgEdge = await p5.evaluate(() => getComputedStyle(document.querySelector('[data-testid="root-row"][data-tile-ui="edge"]')).backgroundColor);
+  const lum = (bgEdge.startsWith('color(') ? (bgEdge.match(/[\d.]+/g) || []).slice(-3).map((x) => Number(x) * 255) : (bgEdge.match(/\d+/g) || [255, 255, 255]).slice(0, 3).map(Number)).reduce((x, y) => x + y, 0) / 3;
+  check('t', 'the asking edge tile keeps its dark surface (amber is a tint, not a wash)', lum < 80, bgEdge);
+  await p5.screenshot({ path: path.join(OUT, 't-roots-asks.png') });
+  await p5.close();
+  // a root with no skin keeps today's tile: no asks word (the count belongs to the soft and edge tiles)
+  await setLab(null);
+  const p6 = await c.newPage();
+  await p6.goto(`${APP}/roots`, { waitUntil: 'domcontentloaded' });
+  await p6.waitForSelector('[data-testid="root-row"][data-root="lab"]', { timeout: 30000 });
+  await p6.waitForTimeout(2500);
+  const labRow = (await p6.locator('[data-testid="root-row"][data-root="lab"]').innerText()).replace(/\n/g, ' | ');
+  const labUi = await p6.locator('[data-testid="root-row"][data-root="lab"]').getAttribute('data-tile-ui');
+  check('t', 'control: lab without a skin is today\'s plain tile and says nothing about asks', !labUi && !/asks/i.test(labRow), labRow);
+  await p6.close();
+  await c.close();
+  for (const id of ids) await j(`${APP}/api/session/${id}`, { method: 'DELETE' }).catch(() => {});
+  await j(`http://127.0.0.1:4311/session/${labAsk.id}`, { method: 'DELETE', headers: labH }).catch(() => {});
+  await setLab(null);
+  await setSkin(null);
+}
+
 (async () => {
   const b = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'] });
-  const run = { a: groupA, b: groupB, c: groupC, d: groupD, e: groupE, f: groupF, g: groupG, h: groupH, j: groupJ, k: groupK, l: groupL, m: groupM, n: groupN, r: groupR, i: groupI };
-  const todo = WHAT === 'all' ? ['e', 'a', 'c', 'd', 'b', 'f', 'g', 'h', 'j', 'k', 'l', 'm', 'n', 'i'] : WHAT.split('');
+  const run = { a: groupA, b: groupB, c: groupC, d: groupD, e: groupE, f: groupF, g: groupG, h: groupH, j: groupJ, k: groupK, l: groupL, m: groupM, n: groupN, r: groupR, t: groupT, i: groupI };
+  const todo = WHAT === 'all' ? ['e', 'a', 'c', 'd', 'b', 'f', 'g', 'h', 'j', 't', 'k', 'l', 'm', 'n', 'i'] : WHAT.split('');
   for (const g of todo) {
     console.log(`\n── group ${g} ──`);
     try {

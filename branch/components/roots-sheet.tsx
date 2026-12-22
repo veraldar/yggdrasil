@@ -9,7 +9,7 @@
  *           own root's palette (the world picked for it, else the app's own) — no swatches
  *    hold   (not home) → "Remove <name>?" · Remove / Keep
  *  Labels and state only (the owner's rule: no help text). */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTheme } from 'next-themes';
 import { useRouter } from 'next/navigation';
 import { LineIcon } from '@/components/line-icon';
@@ -145,7 +145,11 @@ const NO_SELECT = {
   WebkitTouchCallout: 'none',
 } as const;
 
-const runningWord = (r: Row, working: boolean) => (working ? 'working' : 'resting');
+/** a tile's state word (addendum 14, R): a root whose sessions ask the owner reads "asks N" (amber), else working / resting */
+const runningWord = (r: Row, working: boolean, asks = 0) =>
+  asks > 0 ? 'asks' : working ? 'working' : 'resting';
+const tileState = (working: boolean, asks: number) =>
+  asks > 0 ? 'asks' : working ? 'working' : 'resting';
 const sub = (r: Row) =>
   [r.os, r.running ? `${r.running} running` : '', r.home ? 'home' : ''].filter(Boolean).join(' · ');
 
@@ -191,17 +195,27 @@ function PlainTile({ r, on, installedSkins }: { r: Row; on: boolean; installedSk
 
 /** soft (addendum 14, P): a round tile with the root's face (its `home` stage, 72 px; 52 px in a one-column list), the name,
  *  one quiet line and the state as a word chip. The face is the skin's; if it fails the tile stays as it is. */
-function SoftTile({ r, tile, working }: { r: Row; tile: TileSkin; working: boolean }) {
+function SoftTile({
+  r,
+  tile,
+  working,
+  asks,
+}: {
+  r: Row;
+  tile: TileSkin;
+  working: boolean;
+  asks: number;
+}) {
   return (
     <>
       <span className="oz-tile-face" aria-hidden="true">
-        <TileFace skin={tile} working={working} size={72} />
+        <TileFace skin={tile} working={working} asks={asks} size={72} />
       </span>
       <span className="oz-tile-body">
         <span className="t oz-tile-name">{r.name || r.id}</span>
         <span className="oz-tile-sub">{sub(r)}</span>
-        <span className="oz-chip" data-testid="root-state" data-s={runningWord(r, working)}>
-          {runningWord(r, working)}
+        <span className="oz-chip" data-testid="root-state" data-s={runningWord(r, working, asks)}>
+          {asks > 0 ? `asks ${asks}` : runningWord(r, working)}
         </span>
       </span>
     </>
@@ -209,14 +223,18 @@ function SoftTile({ r, tile, working }: { r: Row; tile: TileSkin; working: boole
 }
 
 /** edge: a full-width dark bar with a cut corner, a 3 px state edge, the name in spaced caps and a big two-digit count. No image. */
-function EdgeTile({ r, working }: { r: Row; working: boolean }) {
+function EdgeTile({ r, working, asks }: { r: Row; working: boolean; asks: number }) {
   return (
     <>
       <span className="oz-tile-body">
         <span className="t oz-tile-name">{r.name || r.id}</span>
         <span className="oz-tile-sub">{sub(r) || '\u00a0'}</span>
-        <span className="oz-tile-state" data-testid="root-state" data-s={runningWord(r, working)}>
-          {working ? 'working' : 'quiet'}
+        <span
+          className="oz-tile-state"
+          data-testid="root-state"
+          data-s={runningWord(r, working, asks)}
+        >
+          {asks > 0 ? `${asks} asks you` : working ? 'working' : 'quiet'}
         </span>
       </span>
       <span className="oz-tile-count">
@@ -324,6 +342,76 @@ export function RootsSheet({
     }, POLL_MS);
     return () => clearInterval(t);
   }, [loadTree, loadPending, trunk]);
+
+  // how many sessions ask the owner, per computer (the tree carries only how many run): read from each reachable computer's own
+  // session list while a skinned tile is drawn (plain tiles do not show it). Kept on the device so a tile never starts at "0".
+  const [asks, setAsks] = useState<Record<string, number>>(() => {
+    try {
+      return JSON.parse(localStorage.getItem('oz-root-asks') || '{}') as Record<string, number>;
+    } catch {
+      return {};
+    }
+  });
+  const asksOf = (r: { id: string; reachable?: boolean }) => (r.reachable ? (asks[r.id] ?? 0) : 0);
+  const asksFor = useMemo(() => {
+    if (skinsOff || !tree) return '';
+    const all = [tree.home, ...(tree.roots ?? [])];
+    if (!all.some((x) => x && readSkinChoice((x as { skin?: unknown }).skin))) return '';
+    return [tree.home?.name, ...(tree.roots ?? []).filter((x) => x.reachable).map((x) => x.id)]
+      .filter(Boolean)
+      .join('|');
+  }, [tree, skinsOff]);
+  useEffect(() => {
+    if (!asksFor) return;
+    const ids = asksFor.split('|');
+    const home = tree?.home?.name;
+    let live = true;
+    const count = (list: unknown) =>
+      (Array.isArray(list) ? list : []).filter(
+        (x: { archived?: boolean; card?: { kind?: string; needs?: string } | null }) =>
+          !x?.archived && x?.card?.kind !== 'root-main' && !!(x?.card?.needs || '').trim()
+      ).length;
+    const load = async () => {
+      const next: Record<string, number> = {};
+      await Promise.all(
+        ids.map(async (id) => {
+          try {
+            const isHome = id === home;
+            const r = await fetch(
+              isHome ? '/api/session' : `/api/roots/${encodeURIComponent(id)}/sessions`,
+              {
+                cache: 'no-store',
+                signal: AbortSignal.timeout(10_000),
+              }
+            );
+            if (!r.ok) return;
+            const v = (await r.json()) as unknown;
+            next[id] = count(isHome ? v : (v as { sessions?: unknown })?.sessions);
+          } catch {
+            /* transient — keep the last answer */
+          }
+        })
+      );
+      if (!live) return;
+      setAsks((old) => {
+        const merged = { ...old, ...next };
+        try {
+          localStorage.setItem('oz-root-asks', JSON.stringify(merged));
+        } catch {
+          /* quota */
+        }
+        return JSON.stringify(merged) === JSON.stringify(old) ? old : merged;
+      });
+    };
+    void load();
+    const t = setInterval(() => {
+      if (!document.hidden) void load();
+    }, POLL_MS * 2);
+    return () => {
+      live = false;
+      clearInterval(t);
+    };
+  }, [asksFor, tree?.home?.name]);
 
   /** Approve or refuse a pending machine join in-app; on a tailnet origin without a paired
    *  device cookie, hand off to the join's paired public approve URL instead of failing dead. */
@@ -616,6 +704,11 @@ export function RootsSheet({
             {rows.some((x) => x.running)
               ? ` · ${rows.reduce((n, x) => n + (x.running || 0), 0)} running`
               : ''}
+            {rows.reduce((n, x) => n + asksOf(x), 0) > 0 && (
+              <span className="oz-asks" data-testid="roots-asks">
+                {` · ${rows.reduce((n, x) => n + asksOf(x), 0)} asks you`}
+              </span>
+            )}
           </p>
         )}
         <ul className="oz-tiles flex flex-col gap-1" data-testid="roots-list">
@@ -650,7 +743,8 @@ export function RootsSheet({
                         data-root-theme={theme ?? undefined}
                         data-theme={page && !dressedTile ? rowWorld : undefined}
                         data-tile-ui={dressedTile ? set : undefined}
-                        data-tile-s={dressedTile ? (working ? 'working' : 'resting') : undefined}
+                        data-tile-s={dressedTile ? tileState(working, asksOf(r)) : undefined}
+                        data-asks={dressedTile && asksOf(r) > 0 ? asksOf(r) : undefined}
                         style={{
                           ...NO_SELECT,
                           ...(page && !dressedTile ? { color: 'var(--oz-text)' } : {}),
@@ -677,9 +771,9 @@ export function RootsSheet({
                         }}
                       >
                         {set === 'soft' && tile ? (
-                          <SoftTile r={r} tile={tile} working={working} />
+                          <SoftTile r={r} tile={tile} working={working} asks={asksOf(r)} />
                         ) : set === 'edge' ? (
-                          <EdgeTile r={r} working={working} />
+                          <EdgeTile r={r} working={working} asks={asksOf(r)} />
                         ) : (
                           <PlainTile r={r} on={on} installedSkins={installedSkins} />
                         )}

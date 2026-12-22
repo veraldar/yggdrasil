@@ -967,6 +967,8 @@ html:is([data-ui='soft'], [data-ui='edge']) [data-testid='roots-close'] { displa
   background: color-mix(in srgb, var(--oz-dim) 12%, transparent); color: var(--oz-dim);
 }
 .oz-chip[data-s='working'] { background: color-mix(in srgb, var(--oz-success) 14%, transparent); color: var(--oz-success); }
+.oz-chip[data-s='asks'] { background: color-mix(in srgb, var(--oz-active) 16%, transparent); color: var(--oz-active); font-weight: 700; }
+.oz-row.oz-tile[data-tile-ui='soft'][data-tile-s='asks'] { border-color: color-mix(in srgb, var(--oz-active) 45%, transparent); background: color-mix(in srgb, var(--oz-active) 9%, var(--oz-surface)); }
 html:not([data-ui='soft']) .oz-row.oz-tile[data-tile-ui='soft'] { flex-direction: row; text-align: left; gap: 12px; padding: 10px 14px; }
 html:not([data-ui='soft']) .oz-tile[data-tile-ui='soft'] .oz-tile-face { width: 52px; height: 52px; margin: 0; }
 html:not([data-ui='soft']) .oz-tile[data-tile-ui='soft'] .oz-tile-body { align-items: flex-start; flex: 1; }
@@ -988,6 +990,9 @@ html:not([data-ui='soft']) .oz-tile[data-tile-ui='soft'] .oz-chip { margin-top: 
 .oz-tile[data-tile-ui='edge'] .oz-tile-sub { font-size: 10px; letter-spacing: .14em; text-transform: uppercase; color: var(--oz-dim); }
 .oz-tile[data-tile-ui='edge'] .oz-tile-state { font-size: 10px; letter-spacing: .14em; text-transform: uppercase; color: var(--oz-dim); }
 .oz-tile[data-tile-ui='edge'][data-tile-s='working'] .oz-tile-state { color: var(--oz-success); }
+.oz-row.oz-tile[data-tile-ui='edge'][data-tile-s='asks']::before { background: var(--oz-active); }
+.oz-row.oz-tile[data-tile-ui='edge'][data-tile-s='asks'] { background: color-mix(in srgb, var(--oz-active) 9%, var(--oz-surface)); }
+.oz-tile[data-tile-ui='edge'][data-tile-s='asks'] .oz-tile-state { color: var(--oz-active); font-weight: 700; }
 .oz-tile[data-tile-ui='edge'] .oz-tile-count { flex: none; text-align: right; font-size: 28px; line-height: 1; }
 .oz-tile[data-tile-ui='edge'] .oz-tile-count i { display: block; font-style: normal; font-size: 8.5px; letter-spacing: .18em; text-transform: uppercase; color: var(--oz-dim); margin-top: 5px; }
 .oz-tile[data-tile-ui='edge'] .oz-tile-count b { font-weight: 400; }

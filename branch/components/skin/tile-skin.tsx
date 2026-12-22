@@ -9,7 +9,7 @@ import { useEffect, useMemo, useState } from 'react';
 import type { Worn } from '@/components/skin/skin-provider';
 import { SkinFigure } from '@/components/skin/skin-stage';
 import { type SkinChoice, readSkinChoice } from '@/lib/skin/choice';
-import { manifestOf } from '@/lib/skin/manifest';
+import { keepThemeText, manifestOf, peekManifest, peekThemeText } from '@/lib/skin/manifest';
 import {
   type Manifest,
   type ThemeLook,
@@ -32,6 +32,20 @@ export type TileSkin = {
 };
 
 const themes = new Map<string, ThemeLook | null>();
+/** a theme this device kept from an earlier look (sync), parsed once */
+function peekTheme(sha: string, id: string): ThemeLook | null {
+  const key = `${sha}/${id}`;
+  if (themes.has(key)) return themes.get(key) ?? null;
+  const text = peekThemeText(key);
+  if (!text) return null;
+  try {
+    const t = cleanTheme(JSON.parse(text), id);
+    themes.set(key, t);
+    return t;
+  } catch {
+    return null;
+  }
+}
 async function themeJson(sha: string, id: string): Promise<ThemeLook | null> {
   const key = `${sha}/${id}`;
   if (themes.has(key)) return themes.get(key) ?? null;
@@ -39,8 +53,10 @@ async function themeJson(sha: string, id: string): Promise<ThemeLook | null> {
     const r = await fetch(`/api/skin/${sha}/themes/${id}.json`, {
       signal: AbortSignal.timeout(15_000),
     });
-    const t = r.ok ? cleanTheme(await r.json(), id) : null;
+    const text = r.ok ? await r.text() : '';
+    const t = r.ok ? cleanTheme(JSON.parse(text), id) : null;
     themes.set(key, t);
+    if (t) keepThemeText(key, text);
     return t;
   } catch {
     return null; // not cached: the next poll asks again
@@ -63,7 +79,8 @@ export function useTileSkin(skin: unknown, rootId: string | null): TileSkin | nu
       live = false;
     };
   }, [sha]);
-  const manifest = sha && m?.sha === sha ? m.m : null;
+  // the manifest and theme this device kept from before come first (sync, so the tile is dressed on its first frame)
+  const manifest = sha ? (m?.sha === sha ? m.m : peekManifest(sha)) : null;
   const theme = manifest ? (themeOf(manifest, themeId) ?? '') : '';
   useEffect(() => {
     if (!sha || !theme) return;
@@ -75,7 +92,12 @@ export function useTileSkin(skin: unknown, rootId: string | null): TileSkin | nu
   }, [sha, theme]);
   return useMemo(() => {
     if (!choice || !manifest) return null;
-    const th = t && t.key === `${choice.sha256}/${theme}` ? t.t : null;
+    const th =
+      t && t.key === `${choice.sha256}/${theme}`
+        ? t.t
+        : theme
+          ? peekTheme(choice.sha256, theme)
+          : null;
     const vars: Record<string, string> = {};
     if (th) {
       for (const [k, v] of Object.entries(th.vars)) vars[k] = v;
@@ -106,10 +128,13 @@ export function useTileSkin(skin: unknown, rootId: string | null): TileSkin | nu
 export function TileFace({
   skin,
   working,
+  asks = 0,
   size,
 }: {
   skin: TileSkin;
   working: boolean;
+  /** sessions of that root that ask the owner: the face shows it (the stage's `needs`) */
+  asks?: number;
   size: number;
 }) {
   const snap = useMemo(
@@ -118,7 +143,7 @@ export function TileFace({
         {
           busy: working,
           error: false,
-          needs: 0,
+          needs: asks > 0 ? 1 : 0,
           subs: 0,
           filesIn: 0,
           filesOut: 0,
@@ -139,7 +164,7 @@ export function TileFace({
         0,
         { look: skin.worn.look }
       ),
-    [working, skin.worn.look]
+    [working, asks, skin.worn.look]
   );
   if (!hasSlot(skin.manifest, 'home')) return null;
   return <SkinFigure worn={skin.worn} snap={snap} size={size} />;
