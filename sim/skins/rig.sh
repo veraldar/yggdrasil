@@ -15,15 +15,28 @@ T=${RIG:-$HOME/.cache/skins-apphost/rig}
 PACKS=${PACKS:-$HOME/.cache/skins-apphost/packs}
 BIN=${BIN:-$HOME/.local/share/yggdrasil/hub/current/bin/yggdrasil}
 UNITS="skinsah-livekit skinsah-base skinsah-app skinsah-proxy skinsah-door skinsah-brain skinsah-lab skinsah-mock"
+# one rig at a time on these unit names and ports: the lock names the RIG dir that owns them, so one session's `down` can never
+# stop another session's rig (12-22: a foreign `down` cut a gate run). `down --force` only by hand, never in scripts.
+LOCK=${XDG_RUNTIME_DIR:-/tmp}/skinsah.owner
+units_up() { systemctl --user list-units 'skinsah-*' --no-legend 2>/dev/null | grep -q .; }
+owner() { cat "$LOCK" 2>/dev/null || true; }
 if [ "${1:-up}" = down ]; then
+  if [ "${2:-}" != --force ] && [ -n "$(owner)" ] && [ "$(owner)" != "$T" ] && units_up; then
+    echo "rig.sh down: the rig is owned by $(owner), not $T — not stopping it" >&2; exit 1
+  fi
   for u in $UNITS; do systemctl --user stop $u 2>/dev/null || true; systemctl --user reset-failed $u 2>/dev/null || true; done
   docker stop skinsah-livekit >/dev/null 2>&1 || true
   # `docker run --rm` removes the container after it stops: wait for the name to be free, or the next `up` loses its LiveKit ("container name already in use")
   for _ in $(seq 1 30); do docker ps -a --format '{{.Names}}' | grep -qx skinsah-livekit || break; sleep 1; done
   docker rm -f skinsah-livekit >/dev/null 2>&1 || true
+  rm -f "$LOCK"
   echo down; exit 0
 fi
+if [ -n "$(owner)" ] && [ "$(owner)" != "$T" ] && units_up; then
+  echo "rig.sh up: the rig is in use by $(owner) — wait for its down" >&2; exit 1
+fi
 for p in 4300 4301 4302 4303 4304 4305 4311 8300; do ss -ltn | grep -q "127.0.0.1:$p " && { echo "port $p taken"; exit 1; }; done
+echo "$T" > "$LOCK"
 rm -rf "$T"; mkdir -p "$T/data" "$T/work" "$T/artifacts" "$T/bin"
 cp -f "$BIN" "$T/bin/yggdrasil"
 echo "rig-door-token-$(date +%s)" > "$T/door-token"; chmod 600 "$T/door-token"

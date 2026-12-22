@@ -352,7 +352,6 @@ export function RootsSheet({
       return {};
     }
   });
-  const asksOf = (r: { id: string; reachable?: boolean }) => (r.reachable ? (asks[r.id] ?? 0) : 0);
   const asksFor = useMemo(() => {
     if (skinsOff || !tree) return '';
     const all = [tree.home, ...(tree.roots ?? [])];
@@ -361,6 +360,10 @@ export function RootsSheet({
       .filter(Boolean)
       .join('|');
   }, [tree, skinsOff]);
+  // the kept counts are shown only while they are polled: with the flag off, or no skinned root, nothing reads "asks" (a stale
+  // count from an earlier visit must not show, and flag off stays today's page)
+  const asksOf = (r: { id: string; reachable?: boolean }) =>
+    asksFor && r.reachable ? (asks[r.id] ?? 0) : 0;
   useEffect(() => {
     if (!asksFor) return;
     const ids = asksFor.split('|');

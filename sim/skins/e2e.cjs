@@ -2012,6 +2012,17 @@ async function groupT(b) {
   const labUi = await p6.locator('[data-testid="root-row"][data-root="lab"]').getAttribute('data-tile-ui');
   check('t', 'control: lab without a skin is today\'s plain tile and says nothing about asks', !labUi && !/asks/i.test(labRow), labRow);
   await p6.close();
+  // kept counts are shown only while polled: flag off (device key oz-skin=off) with this phone's kept "oz-root-asks" says nothing about asks
+  const keptAsks = await (async () => { const p = await c.newPage(); await p.goto(`${APP}/roots`, { waitUntil: 'domcontentloaded' }); const v = await p.evaluate(() => localStorage.getItem('oz-root-asks')); await p.close(); return v; })();
+  const keptN = Object.values(JSON.parse(keptAsks || '{}')).reduce((n, x) => n + Number(x || 0), 0);
+  await c.addInitScript(() => localStorage.setItem('oz-skin', 'off'));
+  const p7 = await c.newPage();
+  await p7.goto(`${APP}/roots`, { waitUntil: 'domcontentloaded' });
+  await p7.waitForSelector('[data-testid="root-row"]', { timeout: 30000 });
+  await p7.waitForTimeout(2500);
+  const off = await p7.evaluate(() => ({ asksEls: document.querySelectorAll('[data-asks], [data-testid="roots-asks"]').length, text: (document.querySelector('[data-testid="roots-list"]')?.innerText || '') + ' ' + (document.querySelector('[data-testid="roots-sub"]')?.innerText || ''), ui: document.documentElement.getAttribute('data-ui') }));
+  check('t', 'flag off with kept asks counts on the phone: no asks count, no asks word, no UI set (today\'s list)', keptN >= 1 && off.asksEls === 0 && !/asks/i.test(off.text) && !off.ui, `kept ${keptN}: ${JSON.stringify(off).slice(0, 300)}`);
+  await p7.close();
   await c.close();
   for (const id of ids) await j(`${APP}/api/session/${id}`, { method: 'DELETE' }).catch(() => {});
   await j(`http://127.0.0.1:4311/session/${labAsk.id}`, { method: 'DELETE', headers: labH }).catch(() => {});
