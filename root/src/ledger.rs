@@ -558,6 +558,28 @@ fn is_alert_text(t: &str) -> bool {
     t.trim_start().to_lowercase().starts_with("[trunk alert]")
 }
 
+/// How long a repeat of an alert still joins it (an alert whose recovery was never posted must
+/// not swallow next week's outage).
+pub(crate) const ALERT_MERGE_MS: u64 = 24 * 3_600_000;
+
+/// R1222-45: the alert `later` repeats the alert `earlier` — the same words, or, for a line about a
+/// state that still holds (its subject ends in "since": "… the trunk is not answering since 03:50
+/// (…)"), the same automation key whatever its numbers. 12-22 night: one VPS outage, each 5-minute
+/// watcher run said a later "since", and each opened a tell-the-owner item (R1222-1…40).
+pub(crate) fn alert_repeats(earlier: &str, later: &str) -> bool {
+    let (a, b) = (earlier.trim(), later.trim());
+    if a == b {
+        return true;
+    }
+    let key = crate::tree::automation_key_of(a);
+    key.ends_with(" since") && key == crate::tree::automation_key_of(b)
+}
+
+/// The line says an outage is over ("[trunk alert] the trunk answers again (…)").
+pub(crate) fn is_recovery_text(t: &str) -> bool {
+    is_alert_text(t) && t.to_lowercase().contains("answers again")
+}
+
 /// A report reached the door: its ROUTE block opens items, a trunk alert opens an alert.
 /// Called from `tree::deliver` for a coordinator.
 ///
@@ -573,12 +595,12 @@ pub fn on_report(st: &AppState, door: &str, ev: &Value) {
         if !is_alert_text(body) {
             return;
         }
-        let low = body.to_lowercase();
-        if low.contains("answers again") {
-            // the outage the alert told of is over: annotate what is still open, never close it
+        if is_recovery_text(body) {
+            // the outage the alert told of is over: annotate it, never close it. A told (closed)
+            // alert is annotated too: a repeat after the recovery is a new outage (R1222-45)
             edit(st, door, |d| {
                 let mut any = false;
-                for i in d.items.iter_mut().filter(|i| i.is_open() && i.is_alert() && i.recovered_at.is_none()) {
+                for i in d.items.iter_mut().filter(|i| i.is_alert() && i.recovered_at.is_none()) {
                     let l = i.text.to_lowercase();
                     if l.contains("not answering") || l.contains("went down") || l.contains("stayed down") {
                         i.recovered_at = Some(now);
@@ -591,7 +613,9 @@ pub fn on_report(st: &AppState, door: &str, ev: &Value) {
         }
         let text = clip(body.trim(), 300);
         edit(st, door, |d| {
-            if d.items.iter().any(|i| i.is_open() && i.is_alert() && i.text == text) {
+            // R1222-45: a repeat of an alert that has not recovered is that alert — open, told or
+            // skipped, it is one item; never a second tell-the-owner
+            if d.items.iter().any(|i| i.is_alert() && i.recovered_at.is_none() && now.saturating_sub(i.opened_at) < ALERT_MERGE_MS && alert_repeats(&i.text, &text)) {
                 return ((), false);
             }
             let id = next_id(d, now);

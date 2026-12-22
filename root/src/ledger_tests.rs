@@ -296,6 +296,54 @@ async fn a_trunk_alert_opens_annotates_and_closes_only_when_answered() {
     let _ = std::fs::remove_dir_all(&m.dir);
 }
 
+/// R1222-45 (12-22 night): one VPS outage, and every 5-minute watcher run said a later "since" —
+/// R1222-1…40, forty tell-the-owner items for one outage. A repeat of an alert that has not
+/// recovered is that alert: open, answered or skipped, it stays one item. After "answers again", a
+/// new outage is a new item; a different alert (the channel went down) is its own item.
+#[tokio::test]
+async fn one_ongoing_outage_is_one_alert_item_however_often_it_is_said() {
+    let m = scripted().await;
+    let main = m.session("[MAIN]", "coordinator", None);
+    tree::deliver(&m.st, &main, alert("[trunk alert] the channel to the VPS went down at 03:49 (None) and stayed down over 2 minutes"));
+    tree::deliver(&m.st, &main, alert("[trunk alert] the trunk is not answering since 03:50 (timeout, 2 test requests failed)"));
+    let sliding = ["03:55", "04:01", "04:06", "04:11", "04:16", "04:21", "04:27", "04:32"];
+    for t in sliding {
+        tree::deliver(&m.st, &main, alert(&format!("[trunk alert] the trunk is not answering since {t} (timeout, 6 test requests failed)")));
+    }
+    let all = ledger::items(&m.st, &main);
+    assert_eq!(all.len(), 2, "the channel drop + ONE outage: {:?}", all.iter().map(|i| &i.text).collect::<Vec<_>>());
+    assert!(all[1].text.contains("since 03:50"), "the item keeps the first 'since': {}", all[1].text);
+    // told (closed by a visible answer): the repeats still open nothing
+    m.set(vec![says("The trunk has not answered since 03:50 (VPS channel down); nothing for you to do.")]);
+    m.turn(&main, "status?").await;
+    assert!(ledger::items(&m.st, &main).iter().all(|i| i.state == "closed"), "{:?}", ledger::items(&m.st, &main));
+    tree::deliver(&m.st, &main, alert("[trunk alert] the trunk is not answering since 04:38 (timeout, 5 test requests failed)"));
+    assert_eq!(ledger::items(&m.st, &main).len(), 2, "a told outage said again is no new item");
+    // the recovery opens nothing; the next outage is a new item
+    tree::deliver(&m.st, &main, alert("[trunk alert] the trunk answers again (07:45; it was not answering since 03:50)"));
+    assert_eq!(ledger::items(&m.st, &main).len(), 2);
+    tree::deliver(&m.st, &main, alert("[trunk alert] the trunk is not answering since 09:10 (connect, 2 test requests failed)"));
+    let all = ledger::items(&m.st, &main);
+    assert_eq!(all.len(), 3, "a new outage after the recovery: {all:?}");
+    assert!(all[2].state == "open" && all[2].text.contains("since 09:10"));
+    // a different drop of the channel (another time, no "since") is its own item
+    tree::deliver(&m.st, &main, alert("[trunk alert] the channel to the VPS went down at 09:09 (None) and stayed down over 2 minutes"));
+    assert_eq!(ledger::items(&m.st, &main).len(), 4);
+    let _ = std::fs::remove_dir_all(&m.dir);
+}
+
+#[test]
+fn a_repeat_is_the_same_words_or_the_same_ongoing_since_line() {
+    let since = |t: &str| format!("[trunk alert] the trunk is not answering since {t} (timeout, 6 test requests failed)");
+    assert!(ledger::alert_repeats(&since("03:50"), &since("04:01")));
+    assert!(ledger::alert_repeats(&since("03:50"), "[trunk alert] the trunk is not answering since 05:30 (connect, 2 test requests failed)"));
+    let down = |t: &str| format!("[trunk alert] the channel to the VPS went down at {t} (None) and stayed down over 2 minutes");
+    assert!(ledger::alert_repeats(&down("03:49"), &down("03:49")), "the same words");
+    assert!(!ledger::alert_repeats(&down("03:49"), &down("05:12")), "two drops are two events");
+    assert!(!ledger::alert_repeats("[trunk alert] the trunk was not answering 04:05–04:30 (timeout, 5 test requests failed)", "[trunk alert] the trunk was not answering 05:55–06:20 (connect, 5 test requests failed)"), "two finished blips are two");
+    assert!(!ledger::alert_repeats(&since("03:50"), &down("03:49")), "another subject");
+}
+
 #[tokio::test]
 async fn a_main_itself_item_closes_only_by_its_id_or_a_skip() {
     let m = scripted().await;
