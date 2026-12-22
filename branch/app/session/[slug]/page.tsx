@@ -51,10 +51,12 @@ import { engineWord } from '@/lib/agents';
 import { CARD_ST, cardLine, type TreeRow } from '@/lib/card';
 import { slugify } from '@/lib/slug';
 import { diagEvent } from '@/lib/diag';
+import { loadDraftFiles, saveDraftFiles } from '@/lib/draft-files';
 import {
   FILES_PER_MESSAGE,
   type FileChip,
   type FileRef,
+  fileUrl,
   isImageMime,
   refViews,
   urlHash,
@@ -551,6 +553,9 @@ export default function SessionView({
   // the same list, current between renders (picks and uploads finish out of step)
   const attachmentsRef = useRef<Attach[]>([]);
   const attachKeyRef = useRef(0);
+  // the session the chips belong to: they are kept with its draft (oz-draft-files:<slug>), so a
+  // restored draft's [image N] still has its picture (R1221-12)
+  const chipsSlugRef = useRef('');
   // files accepted by addAttachments but not yet in the list (resize runs first), and the chain
   // that keeps them in paste order — a pasted image's [image N] marker is numbered by this order
   const pendingAttachRef = useRef<File[]>([]);
@@ -950,6 +955,28 @@ export default function SessionView({
       pinRef.current = sp.id || '';
       setLogMsgs(null);
       // per-session draft: typing here, leaving, coming back must restore it
+      // …and its files with it: a pasted picture's [image N] in the text needs its chip (R1221-12).
+      // The REFs are with the brain already: the chips come back ready, the thumbnail from there
+      // (the same session again — only its ?id= moved — keeps the chips it has: one may be uploading)
+      if (chipsSlugRef.current !== p.slug) {
+        let kept: FileRef[] = [];
+        try {
+          kept = loadDraftFiles(localStorage, p.slug);
+        } catch {
+          /* private mode */
+        }
+        for (const a of attachmentsRef.current) if (a.preview) URL.revokeObjectURL(a.preview);
+        pendingAttachRef.current = [];
+        chipsSlugRef.current = p.slug;
+        attachmentsRef.current = kept.map((ref) => ({
+          key: ++attachKeyRef.current,
+          name: ref.name,
+          mime: ref.mime,
+          ref,
+          ...(isImageMime(ref.mime) && { preview: fileUrl(ref) }),
+        }));
+        setAttachments(attachmentsRef.current);
+      }
       try {
         const draft = localStorage.getItem('oz-draft:' + p.slug) || '';
         setInput(draft);
@@ -3717,6 +3744,18 @@ export default function SessionView({
     if (mode === 'free' && voiceState === 'ready') void rootsTree(60_000);
   }, [mode, voiceState]);
 
+  /** The chips change: the list, the view, and what the draft keeps (only REFs: a chip still
+   *  uploading is written when its REF lands) */
+  function putChips(next: Attach[]) {
+    attachmentsRef.current = next;
+    setAttachments(next);
+    try {
+      saveDraftFiles(localStorage, chipsSlugRef.current, next);
+    } catch {
+      /* private mode */
+    }
+  }
+
   /** Picked (or pasted) files: each goes to the brain at once, in pieces; the chip breathes
    *  until the brain has all of it. A file the brain refuses (over the limit) is dropped with
    *  the brain's own words. */
@@ -3728,12 +3767,13 @@ export default function SessionView({
     if (all.length > room) setError(`at most ${FILES_PER_MESSAGE} files in one message`);
     const take = all.slice(0, Math.max(0, room));
     pendingAttachRef.current = [...pendingAttachRef.current, ...take];
+    const at = chipsSlugRef.current; // the session they were added in
     // one after the other: a paste made while the last one is still being resized must not
     // pass it, or the chips would no longer match the [image N] markers in the draft
     const run = addChainRef.current.then(async () => {
       for (const f of take) {
         try {
-          await addOne(f);
+          await addOne(f, at);
         } finally {
           pendingAttachRef.current = pendingAttachRef.current.filter((x) => x !== f);
         }
@@ -3743,7 +3783,7 @@ export default function SessionView({
     await run;
   }
 
-  async function addOne(f: File) {
+  async function addOne(f: File, at: string) {
     let blob: Blob = f;
     let name = f.name || 'file';
     let mime = f.type || 'application/octet-stream';
@@ -3755,11 +3795,11 @@ export default function SessionView({
         name = name.replace(/\.[^.]*$/, '') + '.jpg';
       }
     }
+    if (chipsSlugRef.current !== at) return; // left that session while it was resized
     const key = ++attachKeyRef.current;
     const preview = isImageMime(mime) ? URL.createObjectURL(blob) : undefined;
     pendingAttachRef.current = pendingAttachRef.current.filter((x) => x !== f); // in the list now
-    attachmentsRef.current = [...attachmentsRef.current, { key, name, mime, preview, blob }];
-    setAttachments(attachmentsRef.current);
+    putChips([...attachmentsRef.current, { key, name, mime, preview, blob }]);
     startUpload(key);
   }
 
@@ -3817,8 +3857,7 @@ export default function SessionView({
     if (!a?.blob || a.ref) return;
     const { blob, name, mime } = a;
     const mark = (patch: Partial<Attach>) => {
-      attachmentsRef.current = attachmentsRef.current.map((x) => (x.key === key ? { ...x, ...patch } : x));
-      setAttachments(attachmentsRef.current);
+      putChips(attachmentsRef.current.map((x) => (x.key === key ? { ...x, ...patch } : x)));
     };
     mark({ failed: false });
     void uploadFile(blob, name, mime).then((res) => {
@@ -3860,8 +3899,7 @@ export default function SessionView({
         return next;
       });
     }
-    attachmentsRef.current = attachmentsRef.current.filter((a) => a.key !== key);
-    setAttachments(attachmentsRef.current);
+    putChips(attachmentsRef.current.filter((a) => a.key !== key));
   }
 
   function sendText() {
@@ -3886,14 +3924,14 @@ export default function SessionView({
     }
     if (inputRef.current) inputRef.current.style.height = 'auto';
     const sent = attachmentsRef.current;
-    attachmentsRef.current = [];
-    setAttachments([]);
+    putChips([]);
     stickRef.current = true;
     if (first !== 'off') firstSent('type'); // the walk-through's typed turn
     void sendTextAsync(text, sent);
   }
 
   async function sendTextAsync(text: string, sent: Attach[]) {
+    const at = slug; // the session these files go to (a failed send gives them back to it)
     const refs = sent.map((a) => a.ref!);
     const { images, files } = refViews(refs);
     markAsked(slug);
@@ -3933,7 +3971,7 @@ export default function SessionView({
         setErrorDetail({ text, refs: refs });
         setError(d.code === 'session_gone' ? GONE : d.error || `send failed (${r.status})`);
         setInput((prev) => (prev.trim() ? prev : text)); // draft back, no clobber
-        restoreAttachments(sent);
+        restoreAttachments(sent, at);
         setBusy(false);
       } else {
         for (const a of sent) if (a.preview) URL.revokeObjectURL(a.preview);
@@ -3944,16 +3982,25 @@ export default function SessionView({
       setErrorDetail({ text, refs: refs });
       setError('send failed');
       setInput((prev) => (prev.trim() ? prev : text)); // draft back, no clobber
-      restoreAttachments(sent);
+      restoreAttachments(sent, at);
       setBusy(false);
     }
   }
 
   /** a send that failed: its files back in the composer (they are with the brain already) */
-  function restoreAttachments(sent: Attach[]) {
-    if (!sent.length || attachmentsRef.current.length) return;
-    attachmentsRef.current = sent;
-    setAttachments(sent);
+  function restoreAttachments(sent: Attach[], at: string) {
+    if (!sent.length) return;
+    if (chipsSlugRef.current !== at) {
+      // left the session meanwhile: its draft keeps them, they come back when it opens again
+      try {
+        if (!loadDraftFiles(localStorage, at).length) saveDraftFiles(localStorage, at, sent);
+      } catch {
+        /* private mode */
+      }
+      return;
+    }
+    if (attachmentsRef.current.length) return;
+    putChips(sent);
   }
 
   /** The voice toggle (req 09-30): a TAP on the composer mic. Enters

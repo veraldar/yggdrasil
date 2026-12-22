@@ -300,3 +300,120 @@ test('every insert route leaves [image N] at the caret and a chip', async ({ pag
   await expect(page.getByTestId('attachment')).toHaveCount(4);
   await expect(box).toHaveValue('one [image 1] two [image 2] three four [image 3]');
 });
+
+/** R1221-12: a draft saved with `[image N]` came back without its picture — the text was kept
+ *  per session (oz-draft:<slug>), the chips only in memory. Leaving and coming back (a reload,
+ *  another session in between) must bring the chip back, ready, and the send must carry its REF. */
+test('a restored draft keeps its picture', async ({ page }) => {
+  const sent: { text: string; refs: { hash: string }[] }[] = [];
+  const uploads: string[] = [];
+  await page.context().route('**/api/**', (r) => r.fulfill(json({})));
+  await page.context().route('**/api/file/upload', (r) => {
+    const i = uploads.length;
+    uploads.push('x');
+    return r.fulfill(
+      json({
+        upload: `u${i}`,
+        file: { hash: HASHES[i], name: `shot${i}.jpg`, mime: 'image/jpeg', size: 1 },
+      })
+    );
+  });
+  await page
+    .context()
+    .route(/\/api\/file\/[a-f0-9]{64}/, (r) =>
+      r.fulfill({ contentType: 'image/png', body: COLOURS[0] })
+    );
+  await page.context().route('**/api/session/*/messages*', (r) => {
+    if (r.request().method() === 'POST') {
+      sent.push(JSON.parse(r.request().postData() || '{}'));
+      return r.fulfill(json({ ok: true }));
+    }
+    return r.fulfill({
+      headers: { 'X-Run-State': 'none|0|', 'X-Run-Live': '0' },
+      contentType: 'application/json',
+      body: '[]',
+    });
+  });
+  for (const s of ['worker', 'other']) {
+    await page
+      .context()
+      .route(`**/api/session/${s}`, (r) => r.fulfill(json({ id: `ses_${s}`, title: s })));
+  }
+  await page.goto('/session/worker?id=ses_worker');
+  const box = page.getByLabel('message');
+  await box.fill('what is this');
+  await pasteImage(page, 0, null);
+  await expect(box).toHaveValue('what is this [image 1]');
+  await expect(page.locator('[data-testid="attachment"][data-state="ready"]')).toHaveCount(1);
+
+  // 1. a reload: the text AND the picture come back, ready to go, with its thumbnail
+  await page.reload();
+  await expect(box).toHaveValue('what is this [image 1]');
+  const chip = page.locator('[data-testid="attachment"][data-state="ready"]');
+  await expect(chip).toHaveCount(1);
+  await expect(chip).toContainText('shot0.jpg');
+  await expect(chip.locator('img')).toHaveAttribute('src', new RegExp(HASHES[0]));
+
+  // 2. another session shows neither the text nor the chip
+  await page.goto('/session/other?id=ses_other');
+  await expect(box).toHaveValue('');
+  await expect(page.getByTestId('attachment')).toHaveCount(0);
+
+  // 3. back: still there; the send carries the picture's REF with the marker
+  await page.goto('/session/worker?id=ses_worker');
+  await expect(box).toHaveValue('what is this [image 1]');
+  await expect(chip).toHaveCount(1);
+  await box.press('Enter');
+  await expect.poll(() => sent.length).toBe(1);
+  expect(sent[0].text).toBe('what is this [image 1]');
+  expect(sent[0].refs.map((r) => r.hash)).toEqual([HASHES[0]]);
+  await expect(page.getByTestId('attachment')).toHaveCount(0);
+
+  // 4. sent = gone from the draft: a reload brings back no chip
+  await page.reload();
+  await expect(box).toHaveValue('');
+  await expect(page.getByTestId('attachment')).toHaveCount(0);
+});
+
+/** a chip removed before leaving stays removed */
+test('a removed picture does not come back with the draft', async ({ page }) => {
+  await page.context().route('**/api/**', (r) => r.fulfill(json({})));
+  let n = 0;
+  await page.context().route('**/api/file/upload', (r) =>
+    r.fulfill(
+      json({
+        upload: 'u',
+        file: { hash: HASHES[n++], name: `s${n}.jpg`, mime: 'image/jpeg', size: 1 },
+      })
+    )
+  );
+  await page
+    .context()
+    .route(/\/api\/file\/[a-f0-9]{64}/, (r) =>
+      r.fulfill({ contentType: 'image/png', body: COLOURS[0] })
+    );
+  await page.context().route('**/api/session/*/messages*', (r) =>
+    r.fulfill({
+      headers: { 'X-Run-State': 'none|0|', 'X-Run-Live': '0' },
+      contentType: 'application/json',
+      body: '[]',
+    })
+  );
+  await page
+    .context()
+    .route('**/api/session/worker', (r) => r.fulfill(json({ id: 'ses_w', title: 'worker' })));
+  await page.goto('/session/worker?id=ses_w');
+  const box = page.getByLabel('message');
+  await box.fill('a b');
+  await pasteImage(page, 0, 1);
+  await pasteImage(page, 1, 'a [image 1] b'.length);
+  await expect(box).toHaveValue('a [image 1] b [image 2]');
+  await expect(page.locator('[data-testid="attachment"][data-state="ready"]')).toHaveCount(2);
+  await page.getByLabel(/remove shot0/).click();
+  await expect(box).toHaveValue('a b [image 1]');
+  await page.reload();
+  await expect(box).toHaveValue('a b [image 1]');
+  const chips = page.locator('[data-testid="attachment"][data-state="ready"]');
+  await expect(chips).toHaveCount(1);
+  await expect(chips.locator('img')).toHaveAttribute('src', new RegExp(HASHES[1]));
+});

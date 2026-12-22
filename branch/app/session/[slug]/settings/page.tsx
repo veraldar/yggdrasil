@@ -32,6 +32,7 @@ import {
   roleOf,
   roleTag,
 } from '@/lib/agents';
+import { draftFilesKey } from '@/lib/draft-files';
 import { cachedHomePath } from '@/lib/home-path';
 import {
   type ProviderInfo,
@@ -533,6 +534,7 @@ export default function SessionSettingsView() {
       if (!r.ok) throw new Error(d.error || `delete failed (${r.status})`);
       try {
         localStorage.removeItem('oz-draft:' + slug);
+        localStorage.removeItem(draftFilesKey(slug));
       } catch {
         /* private mode */
       }
