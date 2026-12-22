@@ -15,14 +15,21 @@ const { execFileSync } = require('child_process');
 
 const WHAT = process.argv[2] || 'all';
 const OUT = process.argv[3] || path.join(process.env.HOME, '.cache/skins-apphost/e2e-out');
-const APP = process.env.APP || 'http://127.0.0.1:8300';
-const BASE = process.env.BASE || 'http://127.0.0.1:4304';
-const BRAIN = process.env.BRAIN || 'http://127.0.0.1:4300';
-const RIG = process.env.RIG || path.join(process.env.HOME, '.cache/skins-apphost/rig');
+// SLOT=<n> (rig.sh's): a rig beside slot 0 — unit prefix skinsah<n>-, every port +100·n, its own rig dir and lock. Slot 0 is as it always was.
+const SLOT = Number(process.env.SLOT || 0);
+if (!Number.isInteger(SLOT) || SLOT < 0) throw new Error(`SLOT must be a whole number, got ${process.env.SLOT}`);
+const PORT = (n) => n + 100 * SLOT;
+const PFX = SLOT ? `skinsah${SLOT}-` : 'skinsah-';
+const APP = process.env.APP || `http://127.0.0.1:${PORT(8300)}`;
+const BASE = process.env.BASE || `http://127.0.0.1:${PORT(4304)}`;
+const BRAIN = process.env.BRAIN || `http://127.0.0.1:${PORT(4300)}`;
+const LAB = `http://127.0.0.1:${PORT(4311)}`; // the rig's second computer
+const DOOR = `http://127.0.0.1:${PORT(4302)}`; // the framed speech door
+const RIG = process.env.RIG || path.join(process.env.HOME, `.cache/skins-apphost/rig${SLOT ? `-s${SLOT}` : ''}`);
 // the skinsah-* units are one set per user (rig.sh's owner lock): a run against a rig that is another RIG's would test (and
 // change) someone else's gate — the ports are shared, so the lock is the only way to know.
 try {
-  const lock = path.join(process.env.XDG_RUNTIME_DIR || '/tmp', 'skinsah.owner');
+  const lock = path.join(process.env.XDG_RUNTIME_DIR || '/tmp', `skinsah${SLOT || ''}.owner`);
   const owner = fs.readFileSync(lock, 'utf8').split('\n')[0].trim();
   if (owner && owner !== RIG) {
     console.error(`the skinsah rig on these ports belongs to RIG=${owner}, this run is RIG=${RIG}: not running (RIG=${owner} tests that one on purpose)`);
@@ -166,10 +173,10 @@ const send = async (page, text) => {
   await page.locator('textarea').last().fill(text);
   await page.getByRole('button', { name: 'send', exact: true }).click();
 };
-const mockStop = () => execFileSync('systemctl', ['--user', 'stop', 'skinsah-mock']);
+const mockStop = () => execFileSync('systemctl', ['--user', 'stop', `${PFX}mock`]);
 const mockStart = () =>
-  execFileSync('systemd-run', ['--user', '--unit', 'skinsah-mock', '--collect', '-q', '-p', `StandardOutput=append:${RIG}/mock.log`, '-p', `StandardError=append:${RIG}/mock.log`,
-    'python3', path.join(__dirname, '../../root/mock/mock_upstream.py'), '4301']);
+  execFileSync('systemd-run', ['--user', '--unit', `${PFX}mock`, '--collect', '-q', '-p', `StandardOutput=append:${RIG}/mock.log`, '-p', `StandardError=append:${RIG}/mock.log`,
+    'python3', path.join(__dirname, '../../root/mock/mock_upstream.py'), String(PORT(4301))]);
 
 const REPLY =
   '[mood:happy] Good news, the voice path is fixed and it sounds right again.\n' +
@@ -1156,7 +1163,7 @@ async function groupJ(b) {
   const setLab = (name) => j(`${APP}/api/roots/lab/skin`, { method: 'PUT', body: JSON.stringify(name ? { id: packs[name].id, sha256: packs[name].sha, look: lookOf(name), theme: null } : { id: null }) });
   for (const n of ['softface', 'edgebar', 'softbad', 'edgedead']) {
     await ensureInstalled(n);
-    await fetch('http://127.0.0.1:4311/skins/install', { method: 'POST', headers: { 'content-type': 'application/json', 'x-ygg-door': LAB_TOK }, body: JSON.stringify({ dir: path.join(PACKS, n) }) });
+    await fetch(`${LAB}/skins/install`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-ygg-door': LAB_TOK }, body: JSON.stringify({ dir: path.join(PACKS, n) }) });
   }
   // sessions with roles on both roots (the app's own route keeps a 60 s list cache that its own create / delete drop)
   const mk = async (title, agent, root) => (await j(`${APP}/api/session`, { method: 'POST', body: JSON.stringify({ name: title, agent, ...(root ? { root } : {}) }) })).id;
@@ -1456,7 +1463,7 @@ async function groupL(b) {
   const setLab = (name, look) => j(`${APP}/api/roots/lab/skin`, { method: 'PUT', body: JSON.stringify(name ? { id: packs[name].id, sha256: packs[name].sha, look, theme: null } : { id: null }) });
   // the pack is on the lab brain too (a root's own store), as on home
   for (const n of ['flowmain']) {
-    await fetch('http://127.0.0.1:4311/skins/install', { method: 'POST', headers: { 'content-type': 'application/json', 'x-ygg-door': LAB_TOK }, body: JSON.stringify({ dir: path.join(PACKS, n) }) });
+    await fetch(`${LAB}/skins/install`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-ygg-door': LAB_TOK }, body: JSON.stringify({ dir: path.join(PACKS, n) }) });
   }
   await setSkin(null);
   const r = await setLab('flowmain', 'one');
@@ -1503,8 +1510,8 @@ async function groupL(b) {
   // the REAL Vanta on the other computer: its root wears her, home does not; the tap opens that root's MAIN with her page
   const real = await ensureReal(b, 'l');
   // by the same registry line, fetched by the lab brain itself from the local repo
-  const ins = await fetch('http://127.0.0.1:4311/skins/install', { method: 'POST', headers: { 'content-type': 'application/json', 'x-ygg-door': LAB_TOK }, body: JSON.stringify({ line: real.vanta.line }) });
-  check('l', 'the real Vanta pack is on the lab brain too (its own store; the same registry line, the same hash)', ins.status === 200 && (await heldSkins('http://127.0.0.1:4311')).some((x) => x.sha256 === real.vanta.sha), `${ins.status} ${ins.status === 200 ? '' : (await ins.text()).slice(0, 160)}`);
+  const ins = await fetch(`${LAB}/skins/install`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-ygg-door': LAB_TOK }, body: JSON.stringify({ line: real.vanta.line }) });
+  check('l', 'the real Vanta pack is on the lab brain too (its own store; the same registry line, the same hash)', ins.status === 200 && (await heldSkins(`${LAB}`)).some((x) => x.sha256 === real.vanta.sha), `${ins.status} ${ins.status === 200 ? '' : (await ins.text()).slice(0, 160)}`);
   const rl = await j(`${APP}/api/roots/lab/skin`, { method: 'PUT', body: JSON.stringify({ id: real.vanta.id, sha256: real.vanta.sha, look: real.vanta.m.looks[0], theme: real.vanta.m.default || null }) });
   check('l', 'the lab root wears the real Vanta', !rl.error && rl.skin?.id === 'vanta', JSON.stringify(rl).slice(0, 140));
   const c2 = await phone(b);
@@ -1532,7 +1539,6 @@ async function groupL(b) {
 // three sentences takes seconds to say, so the frame can be seen to receive happy → proud → curious IN ORDER, one after the
 // other on the audio clock, not all at once. Nothing but enums and numbers may cross.
 async function groupM(b) {
-  const DOOR = 'http://127.0.0.1:4302';
   await setSkin('echomain', 'one');
   await j(`${DOOR}/mode`, { method: 'POST', body: JSON.stringify({ speed: Number(process.env.M_SPEED || 1) }) });
   try {
@@ -1976,7 +1982,9 @@ async function refusalArm(b) {
     await p2.goto(`${APP}/roots`, { waitUntil: 'domcontentloaded' });
     await settle(p2);
     const a2 = await states(p2);
-    const refusedAt = (a2.resp.find(([, st]) => st === 404) || [null])[0];
+    // the page asks twice (the tile, the page's own skin): the tile can only react to its own answer, so the bound is the LAST 404
+    const r404 = a2.resp.filter(([, st]) => st === 404).map(([t]) => t);
+    const refusedAt = r404.length ? Math.max(...r404) : null;
     const last = a2.ts[a2.ts.length - 1];
     check('t', 'refusal: the manifest request got the 404 (the browser did not answer from its own immutable cache)', refusedAt !== null, JSON.stringify(a2.resp));
     check('t', 'refusal: the tile ends plain', last && last[1] === 'plain', JSON.stringify(a2.ts.slice(-3)));
@@ -2028,7 +2036,7 @@ async function groupT(b) {
   const setLab = (name) => j(`${APP}/api/roots/lab/skin`, { method: 'PUT', body: JSON.stringify(name ? { id: packs[name].id, sha256: packs[name].sha, look: lookOf(name), theme: null } : { id: null }) });
   for (const n of ['softface', 'edgebar']) {
     await ensureInstalled(n);
-    await fetch('http://127.0.0.1:4311/skins/install', { method: 'POST', headers: { 'content-type': 'application/json', 'x-ygg-door': LAB_TOK }, body: JSON.stringify({ dir: path.join(PACKS, n) }) });
+    await fetch(`${LAB}/skins/install`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-ygg-door': LAB_TOK }, body: JSON.stringify({ dir: path.join(PACKS, n) }) });
   }
   const s1 = await setSkin('softface', 'plain');
   const s2 = await setLab('edgebar');
@@ -2085,10 +2093,10 @@ async function groupT(b) {
   // the same recipe as group b: a session on the engine "root" ends its turn with a QUESTION (its card then says what it needs)
   const labH = { 'x-ygg-door': LAB_TOK };
   const homeAsk = await j(`${BRAIN}/session`, { method: 'POST', body: JSON.stringify({ title: 'asks home', agent: 'build', engine: 'root' }) });
-  const labAsk = await j('http://127.0.0.1:4311/session', { method: 'POST', headers: labH, body: JSON.stringify({ title: 'asks lab', agent: 'build', engine: 'root' }) });
+  const labAsk = await j(`${LAB}/session`, { method: 'POST', headers: labH, body: JSON.stringify({ title: 'asks lab', agent: 'build', engine: 'root' }) });
   const QUESTION = 'reply verbatim: QUESTION: ship the blue skin or the green one? I suggest blue.';
   await say(homeAsk.id, QUESTION);
-  await j(`http://127.0.0.1:4311/session/${labAsk.id}/message?async=1`, { method: 'POST', headers: labH, body: JSON.stringify({ parts: [{ type: 'text', text: QUESTION }] }) });
+  await j(`${LAB}/session/${labAsk.id}/message?async=1`, { method: 'POST', headers: labH, body: JSON.stringify({ parts: [{ type: 'text', text: QUESTION }] }) });
   const ids = [homeAsk.id];
   const asking = async (url) => { for (let i = 0; i < 40; i++) { const v = await j(url).catch(() => null); const l = Array.isArray(v) ? v : v?.sessions; if ((l || []).some((x) => (x.card?.needs || '').trim())) return true; await sleep(1000); } return false; };
   check('t', 'a session on home asks (the brain card says so)', await asking(`${APP}/api/session`));
@@ -2135,7 +2143,7 @@ async function groupT(b) {
   await p7.close();
   await c.close();
   for (const id of ids) await j(`${APP}/api/session/${id}`, { method: 'DELETE' }).catch(() => {});
-  await j(`http://127.0.0.1:4311/session/${labAsk.id}`, { method: 'DELETE', headers: labH }).catch(() => {});
+  await j(`${LAB}/session/${labAsk.id}`, { method: 'DELETE', headers: labH }).catch(() => {});
   await setLab(null);
   await setSkin(null);
   await refusalArm(b);
