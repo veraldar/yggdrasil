@@ -26,6 +26,8 @@
 //!   YGG_PROJECT_DIR        slice 6a: where tools run / relative paths resolve (default: cwd)
 //!   YGG_MAIN_BASH_TIMEOUT_MS / YGG_MAIN_MAX_STEPS  caps for sessions titled [MAIN] (default 15000 ms / 6 steps)
 //!   YGG_MAX_STEPS          upstream calls per run before the loop gives up (default: 100; 0 = no cap)
+//!   YGG_COORD_LIBRARIAN_CAP / YGG_COORD_LOOKUP_CAP  a coordinator turn's librarian lookups / lookups of
+//!                          any kind before the next is refused (default 4 / 12; 0 = no cap; loopguard.rs)
 //!   YGG_BASH_TIMEOUT_MS    default bash tool timeout (default: 120000)
 //!   YGG_TOOLS              `0` = don't declare tools (plain relay, for tool-less upstreams)
 //!   YGG_ROLLUP_TOKENS      slice 6b: estimated-token limit for the upstream history (default 200000,
@@ -107,6 +109,9 @@ mod claim_conditional_tests;
 #[cfg(test)]
 #[path = "route_turn_tests.rs"]
 mod route_turn_tests;
+#[cfg(test)]
+#[path = "lookup_budget_tests.rs"]
+mod lookup_budget_tests;
 #[cfg(test)]
 #[path = "route_wakes_tests.rs"]
 mod route_wakes_tests;
@@ -6782,6 +6787,8 @@ async fn agent_loop(
     let mut queued_nudged = false;
     let mut step = 0usize;
     let mut repeats = loopguard::RepeatGuard::default();
+    // R1222-54: the door's lookups per turn are capped (other roles search as their work)
+    let mut lookups = door.then(loopguard::LookupBudget::for_door);
     let mut ctx_retried = false;
     loop {
         if max.is_some_and(|m| step >= m) {
@@ -6951,6 +6958,8 @@ async fn agent_loop(
         for call in calls {
             // F4: the 3rd identical call of a run (a failing one too) is not run again
             let refusal = repeats.before(&call.name, &call.arguments);
+            // R1222-54: …and a door's lookup past its turn budget is not run either
+            let refusal = refusal.or_else(|| lookups.as_mut().and_then(|b| b.before(&call.name)));
             let (output, ok) = run_tool_with(st, id, tx, run, &call, refusal.as_deref()).await;
             if refusal.is_none() {
                 repeats.after(&call.name, &call.arguments, ok);
@@ -6965,7 +6974,7 @@ async fn agent_loop(
             step_calls.push((call.name.clone(), h));
             convo.push(json!({ "role": "tool", "tool_call_id": call.id, "content": output }));
         }
-        if let Some(stuck) = repeats.stuck() {
+        if let Some(stuck) = repeats.stuck().or_else(|| lookups.as_ref().and_then(|b| b.stuck())) {
             eprintln!("LOOP-STUCK session={id} {stuck}");
             note_stop(st, id, tx, run, &stuck).await;
             return Err(stuck);
