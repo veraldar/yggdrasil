@@ -1,3 +1,6 @@
+import { readFileSync } from 'fs';
+import { homedir } from 'os';
+import { join } from 'path';
 import { type Page, expect, test } from '@playwright/test';
 /** THE DOOR (v2 → v3 10-22), end to end on the SANDBOX (:8090, own config —
  *  playwright.tree-first.config.ts): fresh device → the tree in the server
@@ -11,6 +14,17 @@ import { type Page, expect, test } from '@playwright/test';
  *  first-turn-voice.spec.ts. */
 import script from '../lib/onboard-script.json';
 import { gotoHome } from './home';
+
+/** what the twin's door must call its brain, from the rig's own yggdrasil.env (the file the app reads);
+ *  an upstream this spec does not know fails loudly instead of being guessed */
+function rigBrain(): { class: 'cloud' | 'local'; provider: string } {
+  const file = process.env.YGG_ENV_FILE || join(homedir(), '.config/yggdrasil/yggdrasil.env');
+  const url = (/^YGG_UPSTREAM_BASE_URL=(.*)$/m.exec(readFileSync(file, 'utf8'))?.[1] || '').trim().replace(/^["']|["']$/g, '');
+  const host = new URL(url).hostname;
+  if (host === 'api.z.ai') return { class: 'cloud', provider: 'z.ai' };
+  if (/^(127\.|10\.|192\.168\.)/.test(host)) return { class: 'local', provider: 'your root' };
+  throw new Error(`tree-first: the rig's upstream ${host} is neither z.ai nor this LAN — add its expected door line`);
+}
 
 const SHOTS = process.env.TF_SHOTS || '../artifacts';
 const line = (id: string, lang: 'en' | 'fr' = 'en') =>
@@ -123,14 +137,18 @@ test('door: first paint → hold → greeting → language · style · brain →
   const box = (await (await request.get('/api/onboard')).json()) as {
     brain: { model: string; class: string; provider: string };
   };
-  // this computer thinks through z.ai's coding plan (yggdrasil.env) — named, generically
-  expect(box.brain).toMatchObject({ class: 'cloud', provider: 'z.ai' });
+  // the rig's brain is whatever yggdrasil.env names: z.ai's coding plan is a cloud named generically,
+  // the Mac's oMLX on the LAN (12-21, z.ai gone) is the owner's own computer — each must be shown as such
+  const rig = rigBrain();
+  expect(box.brain).toMatchObject(rig);
   await expect(page.getByTestId('door-brain')).toContainText(box.brain.model);
-  await expect(page.getByTestId('door-brain')).toContainText(`at ${box.brain.provider}`);
+  if (rig.class === 'cloud') await expect(page.getByTestId('door-brain')).toContainText(`at ${rig.provider}`);
+  else await expect(page.getByTestId('door-brain')).not.toContainText(`at ${rig.provider}`);
+  await expect(page.getByTestId('door-brain')).toContainText(rig.provider);
   await expect(page.getByTestId('door-brain')).toContainText('set on your root');
   await expect(page.getByTestId('door-gloss')).toContainText('the root — your tree’s brain');
   expect(page.url()).toMatch(/#door=v1\.en\.short&at=brain$/);
-  await expect(page.getByTestId('door-say')).toContainText('the brain is a cloud service', {
+  await expect(page.getByTestId('door-say')).toContainText(rig.class === 'cloud' ? 'the brain is a cloud service' : 'the brain runs on your own computer', {
     timeout: 15_000,
   });
   // desktop (fine pointer, no touch): the QR hands the door to the phone
