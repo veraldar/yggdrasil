@@ -1923,6 +1923,104 @@ async function groupI(b) {
   await iArm(b, 'real Vanta', () => setReal('vanta', real.vanta.m.looks[0], real.vanta.m.default || null));
 }
 
+// the cache never outlives a refusal (addendum 14, R): a phone kept a pack, the host no longer holds it — and the kept-pack id check
+async function refusalArm(b) {
+  await ensureInstalled('softgone');
+  await ensureInstalled('softface');
+  const shaG = packs.softgone.sha;
+  const goneDir = path.join(RIG, 'data/skins', shaG);
+  const parkDir = path.join(RIG, 'data/skins-parked-' + shaG.slice(0, 8));
+  const sampler = () => {
+    window.__ts = [];
+    window.__resp = [];
+    const rec = () => {
+      const row = document.querySelector('[data-testid="root-row"]');
+      if (row) window.__ts.push([Math.round(performance.now()), row.dataset.tileUi || 'plain']);
+    };
+    new MutationObserver(rec).observe(document, { subtree: true, childList: true, attributes: true });
+    const tick = () => { rec(); requestAnimationFrame(tick); };
+    requestAnimationFrame(tick);
+    try {
+      new PerformanceObserver((l) => {
+        for (const e of l.getEntries()) if (/\/skin\.json/.test(e.name)) window.__resp.push([Math.round(e.responseEnd), e.responseStatus]);
+      }).observe({ type: 'resource', buffered: true });
+    } catch { /* no resource timing */ }
+  };
+  const c = await phone(b);
+  await c.addInitScript(() => localStorage.setItem('bifrost-door', 'v2'));
+  await c.addInitScript(sampler);
+  const settle = async (p) => { await p.waitForSelector('[data-testid="root-row"]', { timeout: 30000 }); await p.waitForTimeout(3500); };
+  const states = (p) => p.evaluate(() => ({ ts: window.__ts, resp: window.__resp }));
+  const cacheHas = (p, sha) => p.evaluate((x) => { const v = JSON.parse(localStorage.getItem('oz-tile-cache') || '{"m":{}}'); return !!v.m[x]; }, sha);
+  try {
+    // 1. the home root wears softgone; the phone loads the root list once (dressed, and it keeps the pack)
+    const s1 = await setSkin('softgone', 'plain');
+    check('t', 'refusal: home wears the soft fixture "softgone"', s1.skin?.id === 'softgone', JSON.stringify(s1).slice(0, 160));
+    const p1 = await c.newPage();
+    await p1.goto(`${APP}/roots`, { waitUntil: 'domcontentloaded' });
+    await settle(p1);
+    const a1 = await states(p1);
+    check('t', 'refusal: first load: the tile is soft and the phone kept the pack', a1.ts.some(([, u]) => u === 'soft') && (await cacheHas(p1, shaG)), JSON.stringify(a1.ts.slice(-2)));
+    await p1.close();
+    // 2. the host forgets it: push 7 other packs through the host's verified-pack cache (it keeps 6), then take the pack away from the brain
+    for (const n of ['duo', 'ink', 'tinylive', 'mainlive', 'echolive', 'echomain', 'flowmain', 'slowmain']) {
+      await ensureInstalled(n);
+      await fetch(`${APP}/api/skin/${packs[n].sha}/skin.json`).catch(() => {});
+    }
+    fs.renameSync(goneDir, parkDir);
+    let status = 0;
+    for (let i = 0; i < 10 && status !== 404; i++) { status = (await fetch(`${APP}/api/skin/${shaG}/skin.json`, { cache: 'no-store' }).catch(() => ({ status: 0 }))).status; if (status !== 404) await sleep(500); }
+    check('t', 'refusal: the host now refuses the pack (404: the brain no longer holds it)', status === 404, `status ${status}`);
+    // 3. the same phone loads the root list again: sampled from navigation start
+    const p2 = await c.newPage();
+    await p2.goto(`${APP}/roots`, { waitUntil: 'domcontentloaded' });
+    await settle(p2);
+    const a2 = await states(p2);
+    const refusedAt = (a2.resp.find(([, st]) => st === 404) || [null])[0];
+    const last = a2.ts[a2.ts.length - 1];
+    check('t', 'refusal: the manifest request got the 404 (the browser did not answer from its own immutable cache)', refusedAt !== null, JSON.stringify(a2.resp));
+    check('t', 'refusal: the tile ends plain', last && last[1] === 'plain', JSON.stringify(a2.ts.slice(-3)));
+    const late = refusedAt === null ? a2.ts : a2.ts.filter(([t]) => t > refusedAt + 150);
+    check('t', 'refusal: no soft state is sampled from 150 ms after the refusal arrived (the kept pack dresses only until the host answers)', late.length > 0 && late.every(([, u]) => u === 'plain'), `refused at ${refusedAt}, states after: ${JSON.stringify([...new Set(late.map((x) => x[1]))])}`);
+    const early = a2.ts.filter(([t]) => refusedAt !== null && t <= refusedAt);
+    console.log(`  refusal arm: ${early.length} states before the 404 (${[...new Set(early.map((x) => x[1]))].join('/') || '—'}), 404 at ${refusedAt} ms, ${late.length} after`);
+    check('t', 'refusal: the kept entry is gone from the phone', !(await cacheHas(p2, shaG)));
+    await p2.close();
+    // 4. and the next load starts plain: nothing kept may outlive the refusal
+    const p3 = await c.newPage();
+    await p3.goto(`${APP}/roots`, { waitUntil: 'domcontentloaded' });
+    await settle(p3);
+    const a3 = await states(p3);
+    check('t', 'refusal: the next load never paints the tile soft (from navigation start)', a3.ts.length > 0 && a3.ts.every(([, u]) => u === 'plain'), JSON.stringify([...new Set(a3.ts.map((x) => x[1]))]));
+    await p3.close();
+  } finally {
+    if (fs.existsSync(parkDir)) fs.renameSync(parkDir, goneDir);
+  }
+  // 5. only the pack this root's choice names: a kept manifest that says another id is not worn (until the host's own answer)
+  await setSkin('softface', 'plain');
+  const shaF = packs.softface.sha;
+  const p4 = await c.newPage();
+  await p4.goto(`${APP}/roots`, { waitUntil: 'domcontentloaded' });
+  await settle(p4);
+  await p4.evaluate((x) => {
+    const v = JSON.parse(localStorage.getItem('oz-tile-cache'));
+    const m = JSON.parse(v.m[x]);
+    m.id = 'imposter';
+    v.m[x] = JSON.stringify(m);
+    localStorage.setItem('oz-tile-cache', JSON.stringify(v));
+  }, shaF);
+  await p4.close();
+  const p5 = await c.newPage();
+  await p5.goto(`${APP}/roots`, { waitUntil: 'domcontentloaded' });
+  await settle(p5);
+  const a5 = await states(p5);
+  check('t', 'kept manifest of another id: the tile is not dressed from it (the first sampled state is plain)', a5.ts.length > 0 && a5.ts[0][1] === 'plain', JSON.stringify(a5.ts.slice(0, 2)));
+  check('t', 'and it is dressed once the host has answered with the real pack (ends soft)', a5.ts[a5.ts.length - 1]?.[1] === 'soft', JSON.stringify(a5.ts.slice(-2)));
+  await p5.close();
+  await c.close();
+  await setSkin(null);
+}
+
 async function groupT(b) {
   // addendum 14 (R): a root tile is dressed from the device's cache on its first frame (no plain flash), and shows the asks count.
   const LAB_TOK = fs.readFileSync(path.join(RIG, 'lab/door-token'), 'utf8').trim();
@@ -2040,6 +2138,7 @@ async function groupT(b) {
   await j(`http://127.0.0.1:4311/session/${labAsk.id}`, { method: 'DELETE', headers: labH }).catch(() => {});
   await setLab(null);
   await setSkin(null);
+  await refusalArm(b);
 }
 
 (async () => {

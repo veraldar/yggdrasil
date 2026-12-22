@@ -39,30 +39,61 @@ function keep(kind: 'm' | 't', key: string, text: string) {
   }
 }
 
-/** a pack's manifest as this device last saw it (sync; null: never seen) */
+/** What the host said this page load: a pack it refused (or does not hold) is `refused` and is never worn from the cache */
+const refused = new Set<string>();
+function forget(kind: 'm' | 't', key: string) {
+  const k = keptNow();
+  if (!(key in k[kind])) return;
+  delete k[kind][key];
+  k.order = k.order.filter((x) => x !== `${kind}:${key}`);
+  try {
+    localStorage.setItem(KEPT, JSON.stringify(k));
+  } catch {
+    /* quota: skip */
+  }
+}
+/** the host answered "no" for a pack's file: a 4xx is a refusal (409 hash/blocked, 404 not installed, 403 …); a 5xx or no answer at
+ *  all is a restart or a bad network, not a verdict — the kept entry stays then */
+const isRefusal = (status: number) => status >= 400 && status < 500;
+
+/** the host said no to this pack (this page load) */
+export const wasRefused = (sha: string): boolean => refused.has(sha);
+
+/** a pack's manifest as this device last saw it (sync; null: never seen, or the host refused it since) */
 export function peekManifest(sha: string): Manifest | null {
+  if (refused.has(sha)) return null;
   const hit = manifests.get(sha);
   if (hit) return hit === 'bad' ? null : hit;
   const text = keptNow().m[sha];
-  const m = text ? parseManifest(text) : null;
-  if (m) manifests.set(sha, m);
-  return m;
+  return text ? parseManifest(text) : null; // not put in `manifests`: only a fetch of this page load verifies a pack
 }
 /** a theme file's text as this device last saw it (sync) */
 export const peekThemeText = (key: string): string | null => keptNow().t[key] ?? null;
 export const keepThemeText = (key: string, text: string) => keep('t', key, text);
+export const forgetThemeText = (key: string) => forget('t', key);
 
 export async function manifestOf(sha: string): Promise<Manifest | null> {
   const hit = manifests.get(sha);
   if (hit) return hit === 'bad' ? null : hit;
   try {
-    const r = await fetch(`/api/skin/${sha}/skin.json`, { signal: AbortSignal.timeout(15_000) });
+    // `no-cache`: the pack's files are `immutable` for the browser, which would answer from its own cache for a year and never
+    // let the host say "no" — a conditional request is one 304, and a refusal reaches the tile at once
+    const r = await fetch(`/api/skin/${sha}/skin.json`, {
+      cache: 'no-cache',
+      signal: AbortSignal.timeout(15_000),
+    });
     const text = r.ok ? await r.text() : '';
     const m = r.ok ? parseManifest(text) : null;
     if (m) {
       manifests.set(sha, m);
+      refused.delete(sha);
       keep('m', sha, text);
-    } else if (r.status === 409 || r.ok) manifests.set(sha, 'bad'); // the host refused the pack or it is no manifest
+    } else if (isRefusal(r.status) || r.ok) {
+      // the host refused the pack, does not hold it, or it is no manifest: nothing kept of it may outlive that
+      refused.add(sha);
+      forget('m', sha);
+      if (r.status === 409 || r.ok) manifests.set(sha, 'bad');
+    }
     return m;
   } catch {
     return null; // not cached: the next poll tries again

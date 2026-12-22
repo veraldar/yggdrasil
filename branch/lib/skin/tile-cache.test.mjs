@@ -58,3 +58,92 @@ test('themes are kept too, and the list stays small', async () => {
   assert.equal(peekThemeText(`${sha}/t0`), null);
   assert.ok(JSON.parse(store.get('oz-tile-cache')).order.length <= 32);
 });
+
+// ── the cache never outlives a refusal ──
+const kept = async (n) => {
+  store.clear();
+  const sha2 = String(n).repeat(64).slice(0, 64);
+  store.set(
+    'oz-tile-cache',
+    JSON.stringify({
+      m: { [sha2]: text },
+      t: { [`${sha2}/cream`]: '{"x":1}' },
+      order: [`m:${sha2}`, `t:${sha2}/cream`],
+    })
+  );
+  return sha2;
+};
+const answer = (status) => async () => ({
+  ok: status === 200,
+  status,
+  text: async () => (status === 200 ? text : ''),
+});
+
+for (const status of [404, 409, 403]) {
+  test(`a ${status} for the manifest drops the kept entry at once and the tile may not wear it any more`, async () => {
+    const sha2 = await kept(String(status)[0]);
+    globalThis.fetch = answer(status);
+    const m = await import(`./manifest.ts?refuse=${status}`);
+    assert.equal(
+      m.peekManifest(sha2)?.ui,
+      'soft',
+      'before the host answers, the kept pack dresses the tile'
+    );
+    assert.equal(await m.manifestOf(sha2), null);
+    assert.equal(m.wasRefused(sha2), true);
+    assert.equal(m.peekManifest(sha2), null, 'after the refusal: nothing to wear');
+    assert.equal(
+      JSON.parse(store.get('oz-tile-cache')).m[sha2],
+      undefined,
+      'and nothing kept for the next load'
+    );
+    // the next page load starts without it
+    const again = await import(`./manifest.ts?refuse-reload=${status}`);
+    assert.equal(again.peekManifest(sha2), null);
+  });
+}
+
+for (const [label, fetcher] of [
+  ['a 503 (a restart)', answer(503)],
+  [
+    'no answer (a network error)',
+    async () => {
+      throw new Error('offline');
+    },
+  ],
+]) {
+  test(`mutant arm: ${label} is no verdict — the kept entry stays and still dresses`, async () => {
+    const sha2 = await kept((label.length % 7) + 2);
+    globalThis.fetch = fetcher;
+    const m = await import(`./manifest.ts?transient=${label.length}`);
+    assert.equal(await m.manifestOf(sha2), null);
+    assert.equal(m.wasRefused(sha2), false);
+    assert.equal(m.peekManifest(sha2)?.ui, 'soft');
+    assert.ok(JSON.parse(store.get('oz-tile-cache')).m[sha2]);
+  });
+}
+
+test('a fetch that verifies the pack lifts an earlier refusal', async () => {
+  const sha2 = await kept(7);
+  const m = await import('./manifest.ts?lift=1');
+  globalThis.fetch = answer(404);
+  await m.manifestOf(sha2);
+  assert.equal(m.wasRefused(sha2), true);
+  globalThis.fetch = answer(200);
+  assert.equal((await m.manifestOf(sha2))?.ui, 'soft');
+  assert.equal(m.wasRefused(sha2), false);
+  assert.equal(m.peekManifest(sha2)?.ui, 'soft');
+});
+
+test('a kept manifest is not a verified one: manifestOf still asks the host', async () => {
+  const sha2 = await kept(8);
+  let asked = 0;
+  globalThis.fetch = async () => {
+    asked++;
+    return { ok: true, status: 200, text: async () => text };
+  };
+  const m = await import('./manifest.ts?asks=1');
+  assert.equal(m.peekManifest(sha2)?.ui, 'soft');
+  await m.manifestOf(sha2);
+  assert.equal(asked, 1);
+});

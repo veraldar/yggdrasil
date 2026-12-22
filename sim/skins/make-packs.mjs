@@ -141,6 +141,8 @@ const softPack = (name) => {
   return d;
 };
 seal('softface', softPack('softface'));
+// softgone: another soft pack the e2e uninstalls behind a phone that kept it (a pack the host never loaded in this run)
+seal('softgone', softPack('softgone'));
 // softbad: a live skin whose home stage loads and never says ready (the figure fails; the tile keeps its set and colours)
 const softbad = mini('softbad', 'softbad', 'live', ['home'], '<!doctype html><html><body><canvas></canvas><script>/* loads, never ready */</script></body></html>', { ui: 'soft', themes: ['cream'], default: 'cream' });
 w(softbad, 'pack/themes/cream.json', JSON.stringify(light('cream', '#fdf5ea')));

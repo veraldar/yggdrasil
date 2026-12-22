@@ -9,7 +9,14 @@ import { useEffect, useMemo, useState } from 'react';
 import type { Worn } from '@/components/skin/skin-provider';
 import { SkinFigure } from '@/components/skin/skin-stage';
 import { type SkinChoice, readSkinChoice } from '@/lib/skin/choice';
-import { keepThemeText, manifestOf, peekManifest, peekThemeText } from '@/lib/skin/manifest';
+import {
+  forgetThemeText,
+  keepThemeText,
+  manifestOf,
+  peekManifest,
+  peekThemeText,
+  wasRefused,
+} from '@/lib/skin/manifest';
 import {
   type Manifest,
   type ThemeLook,
@@ -31,17 +38,16 @@ export type TileSkin = {
   worn: Worn;
 };
 
+/** themes verified by a fetch of this page load (null: the host refused it) */
 const themes = new Map<string, ThemeLook | null>();
-/** a theme this device kept from an earlier look (sync), parsed once */
+/** a theme this device kept from an earlier look (sync); never memoised as verified, and null once the host has refused it */
 function peekTheme(sha: string, id: string): ThemeLook | null {
   const key = `${sha}/${id}`;
   if (themes.has(key)) return themes.get(key) ?? null;
   const text = peekThemeText(key);
   if (!text) return null;
   try {
-    const t = cleanTheme(JSON.parse(text), id);
-    themes.set(key, t);
-    return t;
+    return cleanTheme(JSON.parse(text), id);
   } catch {
     return null;
   }
@@ -51,15 +57,22 @@ async function themeJson(sha: string, id: string): Promise<ThemeLook | null> {
   if (themes.has(key)) return themes.get(key) ?? null;
   try {
     const r = await fetch(`/api/skin/${sha}/themes/${id}.json`, {
+      cache: 'no-cache',
       signal: AbortSignal.timeout(15_000),
     });
     const text = r.ok ? await r.text() : '';
     const t = r.ok ? cleanTheme(JSON.parse(text), id) : null;
-    themes.set(key, t);
-    if (t) keepThemeText(key, text);
+    if (t) {
+      themes.set(key, t);
+      keepThemeText(key, text);
+    } else if (r.ok || (r.status >= 400 && r.status < 500)) {
+      // refused or not a theme: nothing kept of it may outlive that
+      themes.set(key, null);
+      forgetThemeText(key);
+    }
     return t;
   } catch {
-    return null; // not cached: the next poll asks again
+    return null; // a restart or no network is no verdict: the kept theme stays, the next poll asks again
   }
 }
 
@@ -69,18 +82,22 @@ export function useTileSkin(skin: unknown, rootId: string | null): TileSkin | nu
   const sha = choice?.sha256 ?? null;
   const themeId = choice?.theme ?? '';
   const lookId = choice?.look ?? '';
-  const [m, setM] = useState<{ sha: string; m: Manifest } | null>(null);
+  const [m, setM] = useState<{ sha: string; m: Manifest | null } | null>(null);
   const [t, setT] = useState<{ key: string; t: ThemeLook | null } | null>(null);
   useEffect(() => {
     if (!sha) return;
     let live = true;
-    void manifestOf(sha).then((x) => live && x && setM({ sha, m: x }));
+    // the answer replaces what was kept, also when it is a refusal (plain from that moment); no answer at all is no verdict
+    void manifestOf(sha).then((x) => {
+      if (live && (x || wasRefused(sha))) setM({ sha, m: x });
+    });
     return () => {
       live = false;
     };
   }, [sha]);
-  // the manifest and theme this device kept from before come first (sync, so the tile is dressed on its first frame)
-  const manifest = sha ? (m?.sha === sha ? m.m : peekManifest(sha)) : null;
+  const kept = sha ? (m?.sha === sha ? m.m : peekManifest(sha)) : null;
+  // only the pack this root's choice names (id and hash): a kept or fetched manifest of another id is not this root's skin
+  const manifest = kept && kept.id === choice?.id ? kept : null;
   const theme = manifest ? (themeOf(manifest, themeId) ?? '') : '';
   useEffect(() => {
     if (!sha || !theme) return;
