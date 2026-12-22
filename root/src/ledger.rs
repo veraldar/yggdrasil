@@ -877,6 +877,38 @@ pub fn items(st: &AppState, door: &str) -> Vec<Item> {
     read(st, door, |d| d.items.clone())
 }
 
+/// R1222-48: the door's ledger as a roll-up's owner list (`rollup::owner_list_note`): `(waiting on
+/// the owner, owed by MAIN, put to the owner, done)`, each `<id> <kind> (<text>)` with how and when it
+/// ended. `None` when the door has no items (a session that is no door). Oldest first; the done list
+/// keeps the newest `DONE_SHOWN`.
+pub fn rollup_lists(st: &AppState, door: &str) -> Option<(Vec<String>, Vec<String>, Vec<String>, Vec<String>)> {
+    const DONE_SHOWN: usize = 40;
+    let mut all = read(st, door, |d| d.items.clone());
+    if all.is_empty() {
+        return None;
+    }
+    all.sort_by_key(|i| i.opened_at);
+    let label = |i: &Item| format!("{} {} ({})", i.id, if i.is_alert() { "alert" } else { i.kind.as_str() }, clip(&i.text, 120));
+    let (mut waiting, mut owed, mut asked, mut done) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for i in &all {
+        let when = |t: u64| crate::usage::short_time(t);
+        match (i.state.as_str(), i.closed_by.as_ref()) {
+            ("open", _) if i.kind == "Owner's call" || i.is_alert() => waiting.push(label(i)),
+            ("open", _) => owed.push(label(i)),
+            (_, Some(c)) if c.how == "asked" => asked.push(format!("{} — asked {}", label(i), when(c.at))),
+            ("dispatched", _) => done.push(format!("{} — handed to {}", label(i), if i.sessions.is_empty() { "a session".to_string() } else { i.sessions.join(", ") })),
+            (state, Some(c)) => {
+                let why = c.reason.as_deref().map(|r| format!(": {}", clip(r, 60))).unwrap_or_default();
+                done.push(format!("{} — {} {}{why}", label(i), if c.how.is_empty() { state } else { c.how.as_str() }, when(c.at)))
+            }
+            (state, None) => done.push(format!("{} — {state}", label(i))),
+        }
+    }
+    let skip = done.len().saturating_sub(DONE_SHOWN);
+    done.drain(..skip);
+    Some((waiting, owed, asked, done))
+}
+
 /// The one line every MAIN turn carries while anything is open: oldest first, capped. Each item
 /// says its kind (and its dispatch count when it takes several sessions); the tail names the way
 /// to close each kind that is open.

@@ -114,6 +114,9 @@ mod route_wakes_tests;
 #[path = "rollup_facts_tests.rs"]
 mod rollup_facts_tests;
 #[cfg(test)]
+#[path = "rollup_sender_tests.rs"]
+mod rollup_sender_tests;
+#[cfg(test)]
 #[path = "stale_state_clock_tests.rs"]
 mod stale_state_clock_tests;
 #[cfg(test)]
@@ -4032,6 +4035,37 @@ fn sender_label(from: &Value) -> Option<String> {
     })
 }
 
+/// R1222-47 (evaluation 12-22, #8362 "owner said "Building it now."" — the lead's words): who wrote a
+/// stored user message, as its digest line and the roll-up transcript say it. `OWNER` = the owner's
+/// own turn; `SESSION “title”` = another session, a script or another root's session (`meta.from`);
+/// `SESSION` = a station wake or an async completion (the sessions' reports, `meta.auto`); `SYSTEM` =
+/// the brain's own internal turn. A pure function of what was frozen on the message (cache law).
+pub(crate) fn speaker_of(m: &Value) -> String {
+    let meta = &m["info"]["meta"];
+    if meta["from"].is_object() {
+        return sender_label(&meta["from"]).map_or_else(|| "SESSION".to_string(), |l| format!("SESSION {l}"));
+    }
+    if meta["auto"] == true {
+        return "SESSION".into();
+    }
+    if meta["internal"] == true {
+        return "SYSTEM".into();
+    }
+    "OWNER".into()
+}
+
+/// The digest line as it goes upstream: its sender right after the `[earlier turn]` / `[station
+/// turn]` tag (`[earlier turn] OWNER: … => …`). Rendered, never stored, so a digest frozen before
+/// R1222-47 gets its sender too; the same bytes every turn.
+fn labeled_digest(d: &str, who: &str) -> String {
+    for tag in ["[earlier turn] ", "[station turn] "] {
+        if let Some(rest) = d.strip_prefix(tag) {
+            return format!("{tag}{who}: {rest}");
+        }
+    }
+    format!("{who}: {d}")
+}
+
 /// Stores the user message at once, takes a gate ticket, spawns the run. Returns the stored
 /// user message, the per-request event stream, and the run's result.
 fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
@@ -4485,7 +4519,7 @@ fn upstream_history(messages: &[Value]) -> Vec<Value> {
             skip_reply = false;
             if let Some(d) = m["info"]["meta"]["digest"].as_str() {
                 // frozen one-line station turn; its autoReply is folded into the line
-                out.push(json!({ "role": "user", "content": d }));
+                out.push(json!({ "role": "user", "content": labeled_digest(d, &speaker_of(m)) }));
                 skip_reply = true;
                 continue;
             }
@@ -4495,6 +4529,8 @@ fn upstream_history(messages: &[Value]) -> Vec<Value> {
         }
         if role != "assistant" {
             let mut text = if compaction { rollup::COMPACTION_ASK.to_string() } else { message_text(m) };
+            // the bytes of the frozen inbox block in front of an owner turn: the sessions' lines, not the owner's
+            let mut inbox_len = 0usize;
             if role == "user" && !compaction {
                 if let Some(lines) = m["info"]["meta"]["inbox_lines"].as_array().filter(|l| !l.is_empty()) {
                     // frozen at creation (tree::owner_inbox_lines): byte-stable every turn
@@ -4506,6 +4542,7 @@ fn upstream_history(messages: &[Value]) -> Vec<Value> {
                         pre.push_str(USER_MESSAGE_LINE);
                         pre.push('\n');
                     }
+                    inbox_len = pre.len();
                     text = format!("{pre}{text}");
                 }
             }
@@ -4558,6 +4595,9 @@ fn upstream_history(messages: &[Value]) -> Vec<Value> {
                     if let Some(p) = this_prev { u["_prev"] = json!(p); }
                     if let Some(mw) = m["info"]["time"].get("meanwhile") { u["_mw"] = mw.clone(); }
                     if let Some(f) = sender_label(&m["info"]["meta"]["from"]) { u["_from"] = json!(f); }
+                    // R1222-47: who wrote it, for the roll-up transcript (private, stripped before send)
+                    u["_who"] = json!(speaker_of(m));
+                    if inbox_len > 0 { u["_inbox_len"] = json!(inbox_len); }
                 }
                 out.push(u);
             }
@@ -4805,8 +4845,13 @@ fn collapse_stale_owner(messages: &mut [Value]) {
         let first_done = replies.iter().copied().find(|&j| messages[j]["info"]["time"]["completed"].is_number());
         let tag = fold_tag(messages, &replies);
         // R1220-11: a numbered list in the reply, or a numbered answer of the owner's, keeps every item's head
+        // (R1222-47: a session's report folds here too; its sender is rendered with the line — `labeled_digest` —
+        // and its numbered lines are no "[his items: …]" answer of the owner's)
         let owner_text = message_text(&messages[i]);
-        let asked = list_heads_of_answer(&owner_text).map_or_else(|| first_line(&owner_text, 160), |h| format!("{} {h}", first_line(&owner_text, 40)));
+        let by_owner = speaker_of(&messages[i]) == "OWNER";
+        let asked = list_heads_of_answer(&owner_text)
+            .filter(|_| by_owner)
+            .map_or_else(|| first_line(&owner_text, 160), |h| format!("{} {h}", first_line(&owner_text, 40)));
         let listed = replies.iter().find_map(|&j| list_heads_of_reply(&message_text(&messages[j])));
         let line = match first_done {
             Some(j) => format!("[earlier turn] {asked} => {tag}{}{}", first_line(&message_text(&messages[j]), 160), listed.map(|l| format!(" {l}")).unwrap_or_default()),
@@ -7405,7 +7450,8 @@ async fn rollup_if_needed(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, mes
     // R1219-8: the cutoff the summary covers (the newest covered message's time), a date-time
     let cutoff_ms = live[..cut].iter().rev().filter(|m| !is_compaction(m) && m["info"]["summary"] != true).find_map(|m| m["info"]["time"]["created"].as_u64());
     let cutoff = cutoff_ms.map(rollup::cutoff_label).unwrap_or_default();
-    let (prompt, mut text) = (rollup::prompt_for(digests, &cutoff), rollup::transcript(&covered));
+    let owner_list = rollup_owner_list(st, id);
+    let (prompt, mut text) = (rollup::prompt_for(digests, &cutoff, owner_list.as_deref()), rollup::transcript(&covered));
     if digests {
         // a range of days: keep the old summary at the head and the newest lines, cut the middle
         let max_bytes = st.config.rollup_tokens.max(10_000) * 3;
@@ -7461,6 +7507,12 @@ async fn rollup_if_needed(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, mes
     convo
 }
 
+/// R1222-48: a door's roll-up takes the owner's open list from its route ledger (`None`: no ledger).
+fn rollup_owner_list(st: &AppState, id: &str) -> Option<String> {
+    let (waiting, owed, asked, done) = ledger::rollup_lists(st, id)?;
+    Some(rollup::owner_list_note(&waiting, &owed, &asked, &done))
+}
+
 /// F2 (12-17): folds the run in progress. The stored roll-up cannot fold the exchange being
 /// answered (its tail starts at the last user message), so a run that grows past the window by
 /// itself used to meet the upstream's 400. This summarizes everything between the start of the
@@ -7494,7 +7546,7 @@ async fn roll_convo(st: &AppState, id: &str, convo: &mut Vec<Value>) -> bool {
         text = format!("[the earlier part of this run is left out]\n{}", &text[from..]);
     }
     let req = json!([
-        { "role": "system", "content": rollup::prompt_for(false, "") },
+        { "role": "system", "content": rollup::prompt_for(false, "", rollup_owner_list(st, id).as_deref()) },
         { "role": "user", "content": text },
     ]);
     let summary = match summarize(st, id, &req).await {
@@ -9193,9 +9245,9 @@ mod law_tests {
         let h = upstream_history(&msgs);
         // owner pair (2) + 3 collapsed single lines + 2 verbatim pairs (4)
         assert_eq!(h.len(), 2 + 3 + 4);
-        assert_eq!(h[2]["content"], json!("[station turn] landing 1 => verdict 1"));
-        assert_eq!(h[3]["content"], json!("[station turn] landing 2 => verdict 2"));
-        assert_eq!(h[4]["content"], json!("[station turn] landing 3 => verdict 3"));
+        assert_eq!(h[2]["content"], json!("[station turn] SESSION: landing 1 => verdict 1"));
+        assert_eq!(h[3]["content"], json!("[station turn] SESSION: landing 2 => verdict 2"));
+        assert_eq!(h[4]["content"], json!("[station turn] SESSION: landing 3 => verdict 3"));
         assert_eq!(h[0]["content"], json!("landing 0\nsecond line"));
         assert!(h[5]["content"].as_str().unwrap().contains("landing 4"));
         // append-only: another station turn only changes the digest of the one aging out
@@ -9204,7 +9256,7 @@ mod law_tests {
         collapse_stale_station(&mut msgs);
         let h2 = upstream_history(&msgs);
         assert_eq!(&h2[..5], &before[..]);
-        assert_eq!(h2[5]["content"], json!("[station turn] landing 4 => verdict 4"));
+        assert_eq!(h2[5]["content"], json!("[station turn] SESSION: landing 4 => verdict 4"));
         // idempotent
         let snap = upstream_history(&msgs);
         collapse_stale_station(&mut msgs);
@@ -9227,8 +9279,8 @@ mod law_tests {
         // 4 folded single lines + 2 verbatim pairs
         assert_eq!(h.len(), 4 + 4);
         // digest shape: tag, first line of the ask, arrow, first line of the reply
-        assert_eq!(h[0]["content"], json!("[earlier turn] landing 0 => verdict 0"));
-        assert_eq!(h[3]["content"], json!("[earlier turn] landing 3 => verdict 3"));
+        assert_eq!(h[0]["content"], json!("[earlier turn] OWNER: landing 0 => verdict 0"));
+        assert_eq!(h[3]["content"], json!("[earlier turn] OWNER: landing 3 => verdict 3"));
         assert_eq!(h[4]["content"], json!("landing 4\nsecond line"));
         assert_eq!(h[5]["content"], json!("verdict 4"));
         assert_eq!(h[7]["content"], json!("verdict 5"));
@@ -9272,11 +9324,11 @@ mod law_tests {
         fold_all(&mut msgs);
         let h: Vec<String> = upstream_history(&msgs).iter().filter_map(|m| m["content"].as_str().map(String::from)).collect();
         let line = |k: &str| h.iter().find(|l| l.starts_with(k)).cloned().unwrap_or_else(|| panic!("{k} missing: {h:?}"));
-        assert_eq!(line("[earlier turn] landing 0"), "[earlier turn] landing 0 => [sent → Vanta 3D build] First overnight lane dispatched → Vanta 3D build.");
-        assert!(line("[earlier turn] landing 1").starts_with("[earlier turn] landing 1 => [no call] Second overnight lane dispatched →"), "{h:?}");
-        assert_eq!(line("[earlier turn] landing 2"), "[earlier turn] landing 2 => [started → Fix sessions] → Fix sessions — on its way.");
-        assert_eq!(line("[earlier turn] landing 3"), "[earlier turn] landing 3 => verdict 3");
-        assert!(line("[station turn] landing 4").starts_with("[station turn] landing 4 => [no call] → **Hub root on Mac**"), "{h:?}");
+        assert_eq!(line("[earlier turn] OWNER: landing 0"), "[earlier turn] OWNER: landing 0 => [sent → Vanta 3D build] First overnight lane dispatched → Vanta 3D build.");
+        assert!(line("[earlier turn] OWNER: landing 1").starts_with("[earlier turn] OWNER: landing 1 => [no call] Second overnight lane dispatched →"), "{h:?}");
+        assert_eq!(line("[earlier turn] OWNER: landing 2"), "[earlier turn] OWNER: landing 2 => [started → Fix sessions] → Fix sessions — on its way.");
+        assert_eq!(line("[earlier turn] OWNER: landing 3"), "[earlier turn] OWNER: landing 3 => verdict 3");
+        assert!(line("[station turn] SESSION: landing 4").starts_with("[station turn] SESSION: landing 4 => [no call] → **Hub root on Mac**"), "{h:?}");
     }
 
     #[test]
@@ -9287,8 +9339,8 @@ mod law_tests {
         }
         fold_all(&mut msgs);
         let h = upstream_history(&msgs);
-        assert_eq!(h[0]["content"], json!("[earlier turn] landing 0 => verdict 0"));
-        assert_eq!(h[1]["content"], json!("[earlier turn] landing 1 => verdict 1"));
+        assert_eq!(h[0]["content"], json!("[earlier turn] OWNER: landing 0 => verdict 0"));
+        assert_eq!(h[1]["content"], json!("[earlier turn] OWNER: landing 1 => verdict 1"));
         // idempotent: re-running never changes a byte
         let snap = h.clone();
         fold_all(&mut msgs);
@@ -9298,7 +9350,7 @@ mod law_tests {
         fold_all(&mut msgs);
         let h2 = upstream_history(&msgs);
         assert_eq!(&h2[..2], &snap[..2]);
-        assert_eq!(h2[2]["content"], json!("[earlier turn] landing 2 => verdict 2"));
+        assert_eq!(h2[2]["content"], json!("[earlier turn] OWNER: landing 2 => verdict 2"));
         assert_eq!(h2.len(), 3 + 4);
     }
 
@@ -9312,12 +9364,12 @@ mod law_tests {
         fold_all(&mut msgs);
         let h = upstream_history(&msgs);
         let lines: Vec<&str> = h.iter().filter_map(|m| m["content"].as_str()).collect();
-        assert!(lines.contains(&"[earlier turn] landing 0 => verdict 0"));
-        assert!(lines.contains(&"[earlier turn] landing 1 => verdict 1"));
-        assert!(lines.contains(&"[station turn] landing 10 => verdict 10"));
-        assert!(lines.contains(&"[earlier turn] landing 2 => verdict 2"));
-        assert!(lines.contains(&"[station turn] landing 11 => verdict 11"));
-        assert!(lines.contains(&"[station turn] landing 12 => verdict 12"));
+        assert!(lines.contains(&"[earlier turn] OWNER: landing 0 => verdict 0"));
+        assert!(lines.contains(&"[earlier turn] OWNER: landing 1 => verdict 1"));
+        assert!(lines.contains(&"[station turn] SESSION: landing 10 => verdict 10"));
+        assert!(lines.contains(&"[earlier turn] OWNER: landing 2 => verdict 2"));
+        assert!(lines.contains(&"[station turn] SESSION: landing 11 => verdict 11"));
+        assert!(lines.contains(&"[station turn] SESSION: landing 12 => verdict 12"));
         // last 2 of each class stay whole
         for n in [3, 4, 13, 14] {
             assert!(lines.contains(&format!("landing {n}\nsecond line").as_str()), "landing {n}");
@@ -9391,8 +9443,8 @@ mod law_tests {
         fold_all(&mut msgs);
         let h = upstream_history(&msgs);
         assert_eq!(h.len(), 5);
-        assert_eq!(h[0]["content"], json!("[earlier turn] queued 0 => (no reply recorded)"));
-        assert_eq!(h[2]["content"], json!("[earlier turn] queued 2 => (no reply recorded)"));
+        assert_eq!(h[0]["content"], json!("[earlier turn] OWNER: queued 0 => (no reply recorded)"));
+        assert_eq!(h[2]["content"], json!("[earlier turn] OWNER: queued 2 => (no reply recorded)"));
         assert_eq!(h[3]["content"], json!("queued 3"));
         assert!(msgs[3]["info"]["meta"]["digest"].is_null());
     }
@@ -9452,14 +9504,14 @@ mod law_tests {
         let h = upstream_history(&msgs);
         let lines: Vec<&str> = h.iter().filter_map(|m| m["content"].as_str()).collect();
         assert_eq!(&lines[..4], &[
-            "[earlier turn] landing 0 => verdict 0",
-            "[earlier turn] burst a => (no reply recorded)",
-            "[earlier turn] burst b => fat orphan reply",
-            "[earlier turn] interrupted ask => (no reply recorded)",
+            "[earlier turn] OWNER: landing 0 => verdict 0",
+            "[earlier turn] OWNER: burst a => (no reply recorded)",
+            "[earlier turn] OWNER: burst b => fat orphan reply",
+            "[earlier turn] OWNER: interrupted ask => (no reply recorded)",
         ]);
         assert!(!lines.contains(&"fat orphan reply"));
         assert!(!lines.contains(&"half done"));
-        assert_eq!(lines[4], "[earlier turn] landing 7 => verdict 7");
+        assert_eq!(lines[4], "[earlier turn] OWNER: landing 7 => verdict 7");
         assert_eq!(h.len(), 5 + 4);
         assert_eq!(lines[5], "landing 8\nsecond line");
         let snap = h.clone();
@@ -9570,7 +9622,7 @@ mod law_tests {
         collapse_stale_station(&mut msgs);
         assert!(msgs[1]["info"]["meta"]["folded"] == true && msgs[2]["info"]["meta"]["folded"] == true);
         let h = upstream_history(&msgs);
-        assert_eq!(h[0]["content"], json!("[station turn] landing 0 => checking"));
+        assert_eq!(h[0]["content"], json!("[station turn] SESSION: landing 0 => checking"));
         let all = serde_json::to_string(&h).unwrap();
         assert!(!all.contains("big tool output") && !all.contains("long verdict body"));
         assert_eq!(h.len(), 1 + 4);
