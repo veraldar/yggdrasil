@@ -19,7 +19,12 @@ UNITS="skinsah-livekit skinsah-base skinsah-app skinsah-proxy skinsah-door skins
 # stop another session's rig (12-22: a foreign `down` cut a gate run). `down --force` only by hand, never in scripts.
 LOCK=${XDG_RUNTIME_DIR:-/tmp}/skinsah.owner
 units_up() { systemctl --user list-units 'skinsah-*' --no-legend 2>/dev/null | grep -q .; }
-owner() { cat "$LOCK" 2>/dev/null || true; }
+# no lock while units are up = a rig an older rig.sh started: its owner is read off the brain unit's own binary path (<RIG>/bin/yggdrasil)
+owner() {
+  if [ -s "$LOCK" ]; then head -1 "$LOCK"; return 0; fi
+  units_up || return 0
+  { systemctl --user show skinsah-brain -p ExecStart --value 2>/dev/null | grep -o 'path=[^ ;]*' | head -1 | sed 's|^path=||; s|/bin/yggdrasil$||'; } || true
+}
 if [ "${1:-up}" = down ]; then
   if [ "${2:-}" != --force ] && [ -n "$(owner)" ] && [ "$(owner)" != "$T" ] && units_up; then
     echo "rig.sh down: the rig is owned by $(owner), not $T — not stopping it" >&2; exit 1

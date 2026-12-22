@@ -19,6 +19,18 @@ const APP = process.env.APP || 'http://127.0.0.1:8300';
 const BASE = process.env.BASE || 'http://127.0.0.1:4304';
 const BRAIN = process.env.BRAIN || 'http://127.0.0.1:4300';
 const RIG = process.env.RIG || path.join(process.env.HOME, '.cache/skins-apphost/rig');
+// the skinsah-* units are one set per user (rig.sh's owner lock): a run against a rig that is another RIG's would test (and
+// change) someone else's gate — the ports are shared, so the lock is the only way to know.
+try {
+  const lock = path.join(process.env.XDG_RUNTIME_DIR || '/tmp', 'skinsah.owner');
+  const owner = fs.readFileSync(lock, 'utf8').split('\n')[0].trim();
+  if (owner && owner !== RIG) {
+    console.error(`the skinsah rig on these ports belongs to RIG=${owner}, this run is RIG=${RIG}: not running (RIG=${owner} tests that one on purpose)`);
+    process.exit(2);
+  }
+} catch {
+  /* no lock: a rig from an older rig.sh, or none — the run goes on */
+}
 const PACKS = process.env.PACKS || path.join(process.env.HOME, '.cache/skins-apphost/packs');
 const ROOT = process.env.ROOT_NAME || 'skin0';
 const SID = fs.readFileSync(path.join(RIG, 'main-id'), 'utf8').trim();
