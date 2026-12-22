@@ -261,6 +261,17 @@ def main():
         open(fp, "w").write(content)
     for i, pr in enumerate(sc.get("peers", []), 1):
         roots.append({"name": pr["name"], "port": a.port + i, "sim": f"{name}-{pr['name']}", "note": pr.get("note", ""), "seed": pr.get("seed", {})})
+    # every exit stops what this run started: a rig error (exit 3: the persona's reply had no JSON, a brain
+    # that did not come up) used to leave the brains on --port, and the ladder's next scenario found it taken
+    # (12-22 G5.2 → ERROR). brain-up.sh NAME down is a no-op for one that is already down.
+    if not a.keep:
+        def _down_all():
+            for r in roots:
+                subprocess.run([f"{HERE}/brain-up.sh", r["sim"], "down"], capture_output=True, timeout=120)
+            if librarian:
+                librarian.terminate()
+        atexit.register(_down_all)
+    librarian = None
     if len(roots) > 1:
         token = os.urandom(12).hex()
         for r in roots:
