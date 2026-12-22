@@ -12,6 +12,7 @@ const { chromium, devices } = require(process.env.PW || 'playwright');
 const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
+const os = require('os');
 
 const WHAT = process.argv[2] || 'all';
 const OUT = process.argv[3] || path.join(process.env.HOME, '.cache/skins-apphost/e2e-out');
@@ -46,8 +47,16 @@ fs.mkdirSync(OUT, { recursive: true });
 
 const packs = Object.fromEntries(JSON.parse(fs.readFileSync(path.join(PACKS, 'index.json'), 'utf8')).map((p) => [p.name, p]));
 const results = [];
-const check = (group, name, ok, detail = '') => {
-  results.push({ group, name, ok: !!ok, detail: String(detail) });
+// the timing arms (tap, recede, hands-free; groups f, i, r) carry the machine's load next to the result, in the line and in the JSON:
+// a red under load reads as such (1-minute load average / cpus when the check was written)
+const TIMED = /recede|steps back|UI back|UI is back|tap|hands-free|spoken|speaking/i;
+const check = (group, name, ok, detail = '', extra = null) => {
+  if ('fir'.includes(group) && TIMED.test(name)) {
+    const load = Number(os.loadavg()[0].toFixed(2));
+    extra = { ...(extra || {}), load, cpus: os.cpus().length };
+    detail = `${detail}${detail ? ' · ' : ''}load ${load}/${extra.cpus}`;
+  }
+  results.push({ group, name, ok: !!ok, detail: String(detail), ...(extra ? { extra } : {}) });
   console.log(`${ok ? 'PASS' : 'FAIL'} [${group}] ${name}${detail ? '  — ' + detail : ''}`);
   return !!ok;
 };
@@ -63,8 +72,12 @@ const j = async (url, opts = {}) => {
 const say = (id, text) => j(`${BRAIN}/session/${id}/message?async=1`, { method: 'POST', body: JSON.stringify({ parts: [{ type: 'text', text }] }) });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const phone = (b, extra = {}) =>
-  b.newContext({ ...devices['Pixel 7'], viewport: { width: 360, height: 640 }, screen: { width: 360, height: 640 }, deviceScaleFactor: 1, serviceWorkers: 'block', ...extra });
+const { TAP_DELAY, tapInit, armTap, readTap, tapVerdict } = require('./tap-probe.cjs');
+const phone = async (b, extra = {}) => {
+  const ctx = await b.newContext({ ...devices['Pixel 7'], viewport: { width: 360, height: 640 }, screen: { width: 360, height: 640 }, deviceScaleFactor: 1, serviceWorkers: 'block', ...extra });
+  await ctx.addInitScript(tapInit, TAP_DELAY);
+  return ctx;
+};
 
 /** the skin a root wears now, as the app's tree says (home = the rig's root) */
 async function worn(root = ROOT) {
@@ -919,25 +932,15 @@ async function groupF(b) {
   check('f', 'the deck\'s control row starts with the sessions key (sessions · pause · … ), labelled with text, not an icon', deckOrder[0] === 'sessions-key-deck' && /^sessions/.test(await page.locator('[data-testid="sessions-key-deck"]').innerText()), JSON.stringify(deckOrder));
   check('f', 'recede: the receded UI takes no taps (pointer-events none)', await page.evaluate(() => getComputedStyle(document.querySelector('.oz-head')).pointerEvents === 'none'));
   // a tap on the screen brings the UI back within 250 ms, and the voice goes on
-  // the UI return itself: stamp the tap IN the page (first pointerdown), then the first animation frame where the header is back
-  // at opacity >= 0.99; no CDP round trip or poll interval in the number. 600 ms stays the hard timeout only.
-  await page.evaluate(() => {
-    window.__ret = null;
-    document.addEventListener('pointerdown', () => {
-      const t0 = performance.now();
-      const tick = () => {
-        if (Number(getComputedStyle(document.querySelector('.oz-head')).opacity) >= 0.99) window.__ret = performance.now() - t0;
-        else requestAnimationFrame(tick);
-      };
-      requestAnimationFrame(tick);
-    }, { capture: true, once: true });
-  });
+  // the UI return itself, measured in the page (tapInit): the tap's pointerdown → the app takes `data-recede` off → the first frame →
+  // the header at opacity >= 0.99; no CDP round trip or poll interval in the number
+  await armTap(page);
   await page.touchscreen.tap(180, 200);
-  await page.waitForFunction(() => window.__ret !== null, null, { timeout: 600, polling: 'raf' }).catch(() => {});
-  const back = await page.evaluate(() => window.__ret);
+  const tapF = await readTap(page);
   await page.waitForSelector('main:not([data-recede])', { timeout: 2000 }).catch(() => {});
   await page.waitForFunction(() => Number(getComputedStyle(document.querySelector('.oz-head')).opacity) === 1, null, { timeout: 2000, polling: 25 }).catch(() => {});
-  check('f', 'one tap on the screen brings the UI back: tap → header opacity ≥ 0.99 within 250 ms + one frame (measured in the page, tap to rAF)', back !== null && back <= 250 + 17 && (await opacityOf(page, '.oz-head')) === 1 && (await opacityOf(page, '.oz-skin-bottom')) === 1, `${back === null ? 'never' : back.toFixed(1)} ms`);
+  const vF = tapVerdict(tapF);
+  check('f', 'one tap on the screen brings the UI back: tap → header opacity ≥ 0.99 within 250 ms + this renderer\'s own longest frame (measured in the page, tap to rAF)', vF.ok && (await opacityOf(page, '.oz-head')) === 1 && (await opacityOf(page, '.oz-skin-bottom')) === 1, vF.text, { tap: tapF });
   await page.waitForTimeout(1500);
   check('f', 'that tap did not stop the voice (the speaking deck is still there, still playing)', (await page.getByRole('button', { name: 'stop speaking' }).count()) === 1);
   const snapsSp = await page.evaluate(() => window.__echoes.filter((e) => e.kind === 'snap' && e.pose === 'speaking').length);
@@ -1793,27 +1796,12 @@ async function groupR(b) {
       await p2.waitForTimeout(500);
       const rc = { head: await opacityOf(p2, '.oz-head'), stop: await p2.getByRole('button', { name: 'stop speaking' }).isVisible().catch(() => false) };
       check('r', 'Vanta (real): while a reply is spoken the UI steps back (header faded out) and ■ stop stays', rec && rc.head === 0 && rc.stop, JSON.stringify(rc));
-      await p2.evaluate(() => {
-        window.__ret = null;
-        window.__gap = 0;
-        document.addEventListener('pointerdown', () => {
-          const t0 = performance.now();
-          let prev = t0;
-          const tick = () => {
-            const n = performance.now();
-            window.__gap = Math.max(window.__gap, n - prev);
-            prev = n;
-            if (Number(getComputedStyle(document.querySelector('.oz-head')).opacity) >= 0.99) window.__ret = n - t0;
-            else requestAnimationFrame(tick);
-          };
-          requestAnimationFrame(tick);
-        }, { capture: true, once: true });
-      });
+      await armTap(p2);
       await p2.touchscreen.tap(180, 200);
-      await p2.waitForFunction(() => window.__ret !== null, null, { timeout: 600, polling: 'raf' }).catch(() => {});
-      const [back, gap] = await p2.evaluate(() => [window.__ret, window.__gap]);
+      const tapR = await readTap(p2);
+      const vR = tapVerdict(tapR);
       // headless Chromium draws her WebGL in software, so its frames are long: the bound is 250 ms + the longest frame the page itself saw
-      check('r', 'Vanta (real): one tap brings the UI back within 250 ms + one frame (tap → header ≥ 0.99 in the page; the frame is this renderer\'s own longest, software GL)', back !== null && back <= 250 + Math.max(17, gap), back === null ? 'never' : `${back.toFixed(1)} ms, longest frame ${gap.toFixed(1)} ms`);
+      check('r', 'Vanta (real): one tap brings the UI back within 250 ms + one frame (tap → header ≥ 0.99 in the page; the frame is this renderer\'s own longest, software GL)', vR.ok, vR.text, { tap: tapR });
       await p2.getByRole('button', { name: 'stop speaking' }).click({ timeout: 3000 }).catch(() => {});
       await p2.getByTestId('sessions-key-header').click();
       const onList = await urlIs(p2, new RegExp(`^/${ROOT}/?$`));
@@ -1842,7 +1830,7 @@ async function groupR(b) {
 // this rig is dropped by the app's own re-join).
 async function iArm(b, label, wear) {
   await wear();
-  const chk = (name, ok, detail = '') => check('i', label ? `[${label}] ${name}` : name, ok, detail);
+  const chk = (name, ok, detail = '', extra = null) => check('i', label ? `[${label}] ${name}` : name, ok, detail, extra);
   const hfPage = async (c) => {
     await c.addInitScript(() => localStorage.setItem('oz-mode', 'free'));
     // the app installs window.__ozSpeak only when voice tests are on — and then opens MAIN's test twin instead. Its FIRST read
@@ -1869,7 +1857,11 @@ async function iArm(b, label, wear) {
       const cp = await hfPage(cc);
       await cp.evaluate((t) => window.__ozSpeak(t), REPLY3);
       await cp.waitForSelector('main[data-recede="1"]', { timeout: 20000 }).catch(() => {});
+      await armTap(cp);
       await cp.touchscreen.tap(180, 150);
+      const tapC = await readTap(cp);
+      const vC = tapVerdict(tapC);
+      chk('control: the tap on her brings the UI back within 250 ms + this renderer\'s own longest frame (in the page)', vC.ok, vC.text, { tap: tapC });
       await cp.waitForSelector('main:not([data-recede])', { timeout: 2000 }).catch(() => {});
       // the reply is said to its end (the dock's badge clears), then the same tap sends: the dock works on this rig
       await cp.waitForFunction(() => !document.querySelector('[data-testid="free-strip"]')?.getAttribute('data-badge'), null, { timeout: 30000, polling: 250 }).catch(() => {});
@@ -1900,7 +1892,11 @@ async function iArm(b, label, wear) {
   await page.waitForTimeout(500); // the fade
   chk('the reply is spoken: the UI steps back (header, list fade out) while the dock stays', (await page.locator('main[data-recede="1"]').count()) === 1 && (await opacityOf(page, '.oz-head')) === 0 && (await page.locator('[data-testid="free-strip"]').isVisible()));
   // tap on HER (the screen above the dock): the UI is back, the voice goes on
+  await armTap(page);
   await page.touchscreen.tap(180, 150);
+  const tapH = await readTap(page);
+  const vH = tapVerdict(tapH);
+  chk('hands-free: a tap on her brings the UI back within 250 ms + this renderer\'s own longest frame (in the page)', vH.ok, vH.text, { tap: tapH });
   await page.waitForSelector('main:not([data-recede])', { timeout: 2000 }).catch(() => {});
   await page.waitForFunction(() => Number(getComputedStyle(document.querySelector('.oz-head')).opacity) === 1, null, { timeout: 2000, polling: 25 }).catch(() => {});
   chk('hands-free: a tap on her brings the UI back, the reply is still spoken', (await opacityOf(page, '.oz-head')) === 1 && (await page.getByRole('button', { name: 'stop speaking' }).count()) === 1);
@@ -1914,7 +1910,11 @@ async function iArm(b, label, wear) {
   await page.waitForSelector('main[data-recede="1"]', { timeout: 20000 }).catch(() => {});
   const rcd = (await page.locator('main[data-recede="1"]').count()) === 1;
   const box = await page.locator('[data-testid="free-strip"]').boundingBox();
+  await armTap(page);
   await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+  const tapD = await readTap(page);
+  const vD = tapVerdict(tapD);
+  chk('hands-free: a tap on the dock while receded brings the UI back within 250 ms + this renderer\'s own longest frame (in the page)', rcd && vD.ok, `receded ${rcd}; ${vD.text}`, { tap: tapD });
   await page.waitForSelector('main:not([data-recede])', { timeout: 2000 }).catch(() => {});
   await page.waitForTimeout(7000); // the agent lookup of a send gives up and logs inside that time
   chk('hands-free: a tap on the dock while receded brings the UI back and sends nothing', rcd && (await opacityOf(page, '.oz-head')) === 1 && (await sends()) === 0, `receded ${rcd}, sends ${await sends()}`);
