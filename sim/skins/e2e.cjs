@@ -72,10 +72,10 @@ const j = async (url, opts = {}) => {
 const say = (id, text) => j(`${BRAIN}/session/${id}/message?async=1`, { method: 'POST', body: JSON.stringify({ parts: [{ type: 'text', text }] }) });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const { TAP_DELAY, tapInit, armTap, readTap, tapAnswer, tapFade } = require('./tap-probe.cjs');
+const { TAP_DELAY, FADE_MS, tapInit, armTap, readTap, tapAnswer, tapFade } = require('./tap-probe.cjs');
 const phone = async (b, extra = {}) => {
   const ctx = await b.newContext({ ...devices['Pixel 7'], viewport: { width: 360, height: 640 }, screen: { width: 360, height: 640 }, deviceScaleFactor: 1, serviceWorkers: 'block', ...extra });
-  await ctx.addInitScript(tapInit, TAP_DELAY);
+  await ctx.addInitScript(tapInit, { delay: TAP_DELAY, fade: FADE_MS });
   return ctx;
 };
 
@@ -1908,7 +1908,7 @@ async function iArm(b, label, wear) {
   chk('and that tap sent nothing (so far)', (await sends()) === 0, `sends ${await sends()}`);
   // a second reply, receded again; a tap ON THE DOCK only brings the UI back — nothing is sent
   // the first reply is over (idle): the UI stays back for the whole of a reply the owner tapped, so wait for its end
-  await page.getByRole('button', { name: 'stop speaking' }).waitFor({ state: 'detached', timeout: 40000 }).catch(() => {});
+  const firstEnded = await page.getByRole('button', { name: 'stop speaking' }).waitFor({ state: 'detached', timeout: 90000 }).then(() => true, () => false);
   await page.waitForTimeout(800);
   await page.evaluate((t) => window.__ozSpeak(t), REPLY3);
   await page.waitForSelector('main[data-recede="1"]', { timeout: 20000 }).catch(() => {});
@@ -1918,11 +1918,11 @@ async function iArm(b, label, wear) {
   await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
   const tapD = await readTap(page);
   const aD = tapAnswer(tapD), fD = tapFade(tapD);
-  chk('hands-free: a tap on the dock while receded — the app answers within one frame (in the page)', rcd && aD.ok, `receded ${rcd}; ${aD.text}`, { tap: tapD });
-  chk('hands-free: a tap on the dock while receded — the UI is back within 250 ms + one frame (in the page)', rcd && fD.ok, `receded ${rcd}; ${fD.text}`, { tap: tapD });
+  chk('hands-free: a tap on the dock while receded — the app answers within one frame (in the page)', rcd && aD.ok, `receded ${rcd}, first reply ended ${firstEnded}; ${aD.text}`, { tap: tapD });
+  chk('hands-free: a tap on the dock while receded — the UI is back within 250 ms + one frame (in the page)', rcd && fD.ok, `receded ${rcd}, first reply ended ${firstEnded}; ${fD.text}`, { tap: tapD });
   await page.waitForSelector('main:not([data-recede])', { timeout: 2000 }).catch(() => {});
   await page.waitForTimeout(7000); // the agent lookup of a send gives up and logs inside that time
-  chk('hands-free: a tap on the dock while receded brings the UI back and sends nothing', rcd && (await opacityOf(page, '.oz-head')) === 1 && (await sends()) === 0, `receded ${rcd}, sends ${await sends()}`);
+  chk('hands-free: a tap on the dock while receded brings the UI back and sends nothing', rcd && (await opacityOf(page, '.oz-head')) === 1 && (await sends()) === 0, `receded ${rcd}, first reply ended ${firstEnded}, sends ${await sends()}`);
   await ctx.close();
   await setSkin(null);
 }

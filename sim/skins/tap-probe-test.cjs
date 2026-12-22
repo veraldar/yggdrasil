@@ -20,9 +20,9 @@ const expect = (name, ok) => { console.log(`${ok ? 'PASS' : 'FAIL'} ${name}`); o
 
 (async () => {
   const b = await chromium.launch({ args: ['--use-gl=swiftshader'] });
-  const run = async (inj, answerDelay, fadeMs, frameBusy, noShow) => {
+  const run = async (inj, answerDelay, fadeMs, frameBusy, noShow, fadeFlag = 0) => {
     const c = await b.newContext({ ...devices['Pixel 7'], viewport: { width: 360, height: 640 } });
-    await c.addInitScript(tapInit, inj);
+    await c.addInitScript(tapInit, { delay: inj, fade: fadeFlag });
     const p = await c.newPage();
     await p.route('http://probe.test/', (r) => r.fulfill({ contentType: 'text/html', body: PAGE(answerDelay, fadeMs, frameBusy, noShow) }));
     await p.goto('http://probe.test/');
@@ -52,6 +52,10 @@ const expect = (name, ok) => { console.log(`${ok ? 'PASS' : 'FAIL'} ${name}`); o
   expect('mutant: a 600 ms fade: (a) green, (b) red (3/3)  ' + show(slowFade), slowFade.every((r) => seen(r) && r.a.ok && !r.f.ok));
   const slowFadeBusy = await runs(3, 0, 0, 600, 55);
   expect('mutant: a 600 ms fade on 55 ms frames: (a) green, (b) red (3/3)  ' + show(slowFadeBusy), slowFadeBusy.every((r) => seen(r) && r.a.ok && !r.f.ok));
+  const flagged = await runs(3, 0, 0, 250, 0, false, 600);
+  expect('the E2E_FADE_MS=600 flag on a perfect page: (a) green, (b) red (3/3)  ' + show(flagged), flagged.every((r) => seen(r) && r.a.ok && !r.f.ok));
+  const flaggedBusy = await runs(3, 0, 0, 250, 55, false, 600);
+  expect('the E2E_FADE_MS=600 flag on 55 ms frames: (a) green, (b) red (3/3)  ' + show(flaggedBusy), flaggedBusy.every((r) => seen(r) && r.a.ok && !r.f.ok));
   const never = await runs(2, 0, 0, 250, 0, true);
   expect('mutant: the app answers but the header never comes back: (a) green, (b) red (2/2)', never.every((r) => seen(r) && r.a.ok && !r.f.ok));
   // not a guard, a note: the real frame lengths this probe sees on a perfect page
