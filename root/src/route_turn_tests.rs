@@ -97,7 +97,7 @@ async fn a_turn_with_no_open_route_item_still_ends_after_its_send() {
     let eval = m.session("Evaluation", "build", Some(&main));
     file(&m, &main, &report(&eval, ROUTE_7723));
     for i in open(&m, &main) {
-        ledger::skip(&m.st, &main, &i.id, "not now").unwrap();
+        ledger::skip(&m.st, &main, &i.id, "not now", false).unwrap();
     }
     m.set(vec![text_and_call("Sent it again.", "session_send", json!({ "id": kid, "message": "go again" })), says("Sent it again.")]);
     let before = m.n();

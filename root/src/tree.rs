@@ -315,7 +315,7 @@ async fn run_tool_inner(st: &AppState, caller: &str, name: &str, input: &Value) 
         "session_close" => close(st, caller, input),
         "session_hold" => hold(st, caller, input),
         "switch_root" => switch_root(st, caller, input),
-        "route_skip" => match crate::ledger::skip(st, caller, input["id"].as_str().unwrap_or_default(), input["reason"].as_str().unwrap_or_default()) {
+        "route_skip" => match crate::ledger::skip(st, caller, input["id"].as_str().unwrap_or_default(), input["reason"].as_str().unwrap_or_default(), at_cap(st, caller)) {
             Ok(m) => ok(m),
             Err(e) => err(e),
         },
@@ -1576,6 +1576,12 @@ fn counted_kids(sessions: &HashMap<String, Session>, kids: &HashMap<String, Vec<
     kids.get(caller).into_iter().flatten().filter(|id| sessions.get(*id).is_some_and(|s| !is_archived(s) && !is_test(s) && !crate::roots::is_root_main(s))).cloned().collect()
 }
 
+/// R1222-56: are `caller`'s own sessions at the cap now (a `route_skip` then may wait for a slot)?
+fn at_cap(st: &AppState, caller: &str) -> bool {
+    let sessions = st.sessions.lock().unwrap();
+    counted_kids(&sessions, &children_map(&sessions), caller).len() >= st.config.tree.max_children
+}
+
 /// The open proxies of other roots' MAINs directly under `caller`: not counted, never closed from here.
 fn main_proxies(sessions: &HashMap<String, Session>, kids: &HashMap<String, Vec<String>>, caller: &str) -> Vec<String> {
     kids.get(caller).into_iter().flatten().filter(|id| sessions.get(*id).is_some_and(|s| !is_archived(s) && !is_test(s) && crate::roots::is_root_main(s))).cloned().collect()
@@ -2355,6 +2361,8 @@ pub fn snapshot(st: &AppState, caller: &str) -> String {
     }
     // eval 12-17: what a report's ROUTE or a trunk alert still owes stays in front of MAIN, every turn
     if door {
+        // R1222-56: an item skipped at the cap is back once a slot is free
+        crate::ledger::reopen_for_slots(st, caller, st.config.tree.max_children.saturating_sub(counted.len()));
         if let Some(l) = crate::ledger::open_line(st, caller) {
             out.push_str(&l);
             out.push('\n');
