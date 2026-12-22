@@ -411,6 +411,9 @@ async fn run_remote(st: &AppState, caller: &str, name: &str, input: &Value) -> O
             if let Some(no) = invented_owner_quote_refusal(st, caller, msg) {
                 return Some(err(no));
             }
+            if let Some(no) = unbacked_owner_claim_refusal(st, caller, msg) {
+                return Some(err(no));
+            }
             let hops = crate::roots::hops_here(st, caller) + 1;
             if let Some(no) = crate::roots::hop_refusal(st, hops) {
                 return Some(err(no));
@@ -743,10 +746,166 @@ fn invented_owner_quote_refusal(st: &AppState, caller: &str, message: &str) -> O
     let since = now_ms().saturating_sub(OWNER_QUOTE_MS);
     let bad = spans.iter().find(|sp| !owner_wrote(&door.messages, &format!("\"{}\"", sp.replace('"', "")), since))?;
     Some(format!(
-        "{INVENTED_OWNER_QUOTE} \u{201c}{}\u{201d} — no message of his in the last {} hours holds those words. Quote what he wrote, word for word, or drop the quote marks and say it as your own reading.",
+        "{INVENTED_OWNER_QUOTE} \u{201c}{}\u{201d} — no message of his in the last {} hours holds those words. Quote what he wrote, word for word, or say it as your own reading without putting it on him (no \"the owner asked\" either: that is checked against his messages too).",
         clip(bad, 120),
         OWNER_QUOTE_MS / 3_600_000
     ))
+}
+
+/// R1222-46 (12-22 #8422: on a wake that held only a trunk alert, MAIN's quote "I want a second Mochi speed
+/// run on the Mac" was refused twice, and the same order went out unquoted — "The owner asked, in the chat,
+/// for a second Mochi speed run on the Mac" — and the work ran on it; the owner had asked for nothing of the
+/// kind): the quote guard read only quote marks. A coordinator's send that says, in its own words, that the
+/// owner asked / wants / said / approved something is checked against what he wrote: the claim's words
+/// (`owner_claims`) must be in one owner message of the last `OWNER_QUOTE_MS` (`claim_backed`). Only HIS
+/// words back it — not MAIN's reply before his turn (the 12-21 reply he answered at 20:08 spoke of the Mochi
+/// run; he asked why Mac windows kept popping). Returns the refusal naming the claim.
+fn unbacked_owner_claim_refusal(st: &AppState, caller: &str, message: &str) -> Option<String> {
+    let claims = owner_claims(message);
+    if claims.is_empty() {
+        return None;
+    }
+    let sessions = st.sessions.lock().unwrap();
+    let door = sessions.get(caller)?;
+    if crate::profile_name_of(st, &door.info) != "coordinator" {
+        return None;
+    }
+    let since = now_ms().saturating_sub(OWNER_QUOTE_MS);
+    let his: Vec<HashSet<String>> = door
+        .messages
+        .iter()
+        .filter(|m| crate::asks::is_owner_turn(m) && m["info"]["time"]["created"].as_u64().unwrap_or(0) > since)
+        .map(|m| claim_words(&message_text(m)).iter().map(|w| stem(w)).collect())
+        .collect();
+    let (said, _) = claims.iter().find(|(_, words)| !claim_backed(words, &his))?;
+    Some(format!(
+        "{UNBACKED_OWNER_CLAIM} \u{201c}{}\u{201d} — no message of his in the last {} hours says that. Quote what he wrote, word for word, or say it as your own call without putting it on him.",
+        clip(said, 160),
+        OWNER_QUOTE_MS / 3_600_000
+    ))
+}
+
+/// The head of the refusal for an unquoted claim that the owner asked for what he never asked.
+pub(crate) const UNBACKED_OWNER_CLAIM: &str = "not sent: the message says the owner asked for this:";
+
+/// Verbs that, right after "the owner" / "the user", say he asked or said something.
+const CLAIM_VERBS: &[&str] = &[
+    "asked", "asks", "ask", "wants", "wanted", "said", "says", "told", "requested", "requests", "ordered", "orders", "instructed", "decided", "approved", "confirmed", "chose", "picked", "prefers", "preferred", "like", "likes", "wishes",
+];
+/// Words that may stand between the owner and the verb ("the owner has just asked", "the owner asked, in the chat, …").
+const CLAIM_FILLER: &[&str] = &["has", "have", "had", "just", "also", "now", "already", "explicitly", "clearly", "then", "today", "again", "earlier", "twice", "directly", "really", "in", "the", "chat", "this", "morning", "tonight", "would"];
+/// Before the owner: a condition, not a claim ("until the owner says otherwise", "when the owner wants to look").
+const CLAIM_IF: &[&str] = &["if", "unless", "until", "till", "when", "whenever", "once", "whether", "so", "lest"];
+/// Passive ("the owner has been told"): he was told, he said nothing.
+const CLAIM_BE: &[&str] = &["be", "been", "being", "was", "were", "is", "are", "get", "got", "gets"];
+const CLAIM_NOT: &[&str] = &["no", "not", "never", "without", "yet", "hasnt", "havent", "didnt", "isnt", "wont", "nobody"];
+/// Words that carry no content of the claim: grammar, the claim's own words, the coordinator's routine ones.
+const CLAIM_STOP: &[&str] = &[
+    "the", "and", "for", "you", "your", "its", "this", "that", "these", "those", "are", "was", "were", "been", "did", "does", "done", "just", "also", "please", "then", "now", "there", "here", "his", "her", "him", "she", "they", "them",
+    "their", "theirs", "our", "into", "over", "about", "after", "before", "again", "more", "some", "any", "all", "one", "which", "what", "who", "how", "when", "where", "why", "can", "could", "should", "would", "will", "shall", "may",
+    "might", "must", "has", "have", "had", "very", "with", "from", "not", "but", "chat", "owner", "user", "owners", "users", "asked", "asks", "ask", "wants", "wanted", "want", "said", "says", "say", "told", "requested", "answer",
+    "report", "next", "thing", "things", "both", "two", "three", "twice", "earlier", "already", "directly", "explicitly", "clearly", "right", "today", "tonight", "still", "exactly", "verbatim", "word", "words", "literally", "own",
+    "quoted", "session", "sessions", "work", "make", "get", "see", "let",
+];
+
+/// Lower-cased words (`'` joins its word: "owner's" = "owners"; a hyphen too).
+fn claim_words(t: &str) -> Vec<String> {
+    t.to_lowercase().replace('’', "'").split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '\'')).map(|x| x.replace('\'', "")).filter(|x| !x.is_empty()).collect()
+}
+
+/// A word without its ending ("runs", "checked", "checking" → "run", "check").
+fn stem(w: &str) -> String {
+    for suf in ["ing", "ed", "es", "s"] {
+        if let Some(b) = w.strip_suffix(suf).filter(|b| b.chars().count() >= 3) {
+            return b.to_string();
+        }
+    }
+    w.to_string()
+}
+
+/// The claims in `message` that the owner asked / said / wants something, in the sender's own words: "the
+/// owner" (or "the user") then, within a few filler words, a verb of `CLAIM_VERBS` — not after a condition,
+/// not negated, not passive. Each with the stemmed content words of what follows the verb in its sentence
+/// (and the next line when the sentence ends on `:` or right at the verb: "The owner asks:\n…"). Quoted
+/// words count like any (a faithful quote is his words, so it backs itself).
+fn owner_claims(message: &str) -> Vec<(String, Vec<String>)> {
+    let lines: Vec<&str> = message.lines().collect();
+    let mut out = Vec::new();
+    for (li, line) in lines.iter().enumerate() {
+        for sentence in line.split(['.', '!', '?', ';', '—', '–']) {
+            let w = claim_words(sentence);
+            for k in 0..w.len() {
+                let x = w[k].as_str();
+                if !(x == "owner" || (x == "user" && k > 0 && w[k - 1] == "the")) {
+                    continue;
+                }
+                let mut j = k + 1;
+                while j < w.len() && j < k + 5 && CLAIM_FILLER.contains(&w[j].as_str()) {
+                    j += 1;
+                }
+                if j >= w.len() || !CLAIM_VERBS.contains(&w[j].as_str()) {
+                    continue;
+                }
+                if w[k.saturating_sub(4)..k].iter().any(|y| CLAIM_IF.contains(&y.as_str()))
+                    || w[k.saturating_sub(3)..(j + 3).min(w.len())].iter().any(|y| CLAIM_NOT.contains(&y.as_str()))
+                    || w[k + 1..j].iter().any(|y| CLAIM_BE.contains(&y.as_str()))
+                {
+                    continue;
+                }
+                // what he did NOT ask is no claim to back ("asked where it is at, not for a release")
+                let mut rest: Vec<String> = w[j + 1..].iter().take_while(|y| !CLAIM_NOT.contains(&y.as_str())).cloned().collect();
+                if rest.is_empty() || sentence.trim_end().ends_with(':') {
+                    if let Some(next) = lines[li + 1..].iter().find(|l| !l.trim().is_empty()) {
+                        rest.extend(claim_words(next));
+                    }
+                }
+                let mut content: Vec<String> = rest
+                    .iter()
+                    .filter(|y| y.chars().count() >= 3 && !CLAIM_STOP.contains(&y.as_str()) && !y.chars().all(|c| c.is_ascii_digit()))
+                    .map(|y| stem(y))
+                    .collect();
+                content.sort();
+                content.dedup();
+                out.push((sentence.trim().to_string(), content));
+            }
+        }
+    }
+    out
+}
+
+/// Two words alike: the same, one the other's longer form ("mochi"/"mochis"), or one typo apart in a word of
+/// 5+ letters (he types fast on a phone: "sroyboard", "realy").
+fn alike(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    let (ca, cb): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    if ca.len() >= 4 && cb.len() >= 4 && ca[..4] == cb[..4] && (a.starts_with(b) || b.starts_with(a)) {
+        return true;
+    }
+    if ca.len() < 5 || cb.len() < 5 || ca.len().abs_diff(cb.len()) > 1 {
+        return false;
+    }
+    let p = ca.iter().zip(&cb).take_while(|(x, y)| x == y).count();
+    let (ra, rb) = (&ca[p..], &cb[p..]);
+    let tail = |a: &[char], b: &[char]| a.get(1..).unwrap_or(&[]) == b.get(1..).unwrap_or(&[]);
+    tail(ra, rb) // one letter changed
+        || ra.get(1..) == Some(rb) // one dropped
+        || Some(ra) == rb.get(1..) // one added
+        || (ra.len() >= 2 && rb.len() >= 2 && ra[0] == rb[1] && ra[1] == rb[0] && ra[2..] == rb[2..]) // two swapped
+}
+
+/// Is the claim (its content words) in one message of his: half its words or more, and at least two (or
+/// its only one)? A claim with no content word ("the owner asked this directly") claims nothing to check.
+fn claim_backed(words: &[String], his: &[HashSet<String>]) -> bool {
+    let n = words.len();
+    if n == 0 {
+        return true;
+    }
+    his.iter().any(|o| {
+        let hit = words.iter().filter(|c| o.iter().any(|x| alike(c, x))).count();
+        hit * 2 >= n && hit >= n.min(2)
+    })
 }
 
 /// The head of the refusal for a quote put on the owner that he never wrote.
@@ -1906,6 +2065,12 @@ fn reopen_family(st: &AppState, target: &str) {
 }
 
 fn send(st: &AppState, caller: &str, input: &Value) -> Out {
+    send_as(st, caller, input, true)
+}
+
+/// `send`; `claims` = check an unquoted owner claim (R1222-46). A HOLD note does not: it only stops work,
+/// and a hold whose note bounced on its reason's wording would leave the session running.
+fn send_as(st: &AppState, caller: &str, input: &Value, claims: bool) -> Out {
     let Some(message) = input["message"].as_str().filter(|m| !m.trim().is_empty()) else { return err("message required".into()) };
     if labels_unquoted_approval(st, caller, message) {
         return err(relay_refusal(message));
@@ -1920,6 +2085,10 @@ fn send(st: &AppState, caller: &str, input: &Value) -> Out {
     }
     // R1220-15: so are quoted words put on him that he never wrote
     if let Some(no) = invented_owner_quote_refusal(st, caller, message) {
+        return err(no);
+    }
+    // R1222-46: and so is an unquoted "the owner asked for …" that no message of his says
+    if let Some(no) = unbacked_owner_claim_refusal(st, caller, message).filter(|_| claims) {
         return err(no);
     }
     let title = st.sessions.lock().unwrap().get(&target).map(title_of).unwrap_or_default();
@@ -2105,7 +2274,7 @@ fn hold(st: &AppState, caller: &str, input: &Value) -> Out {
     let note = format!(
         "HOLD from {by} at {at}: {reason}. The user did not order this. Do not merge, release or deploy — the brain refuses a deploy from you and your sub-sessions while this stands. Stop what you are doing for it, leave what exists as it is, and reply with what you stopped. A message that says HOLD LIFTED ends it."
     );
-    let sent = if archived { false } else { matches!(send(st, caller, &json!({ "id": target, "message": note })), Out { ok: true, .. }) };
+    let sent = if archived { false } else { matches!(send_as(st, caller, &json!({ "id": target, "message": note }), false), Out { ok: true, .. }) };
     // 12-18: a message cannot reach a running turn — the hold ends it (no archive, the queue stays, so the
     // HOLD note is what runs next), unless a deploy is mid-switch: that one is never cut
     let stop = if let Some(rel) = crate::holds::deploying(&st.data_dir) {
@@ -4300,6 +4469,9 @@ mod quote_guard_1221_tests;
 #[cfg(test)]
 #[path = "friction_1220_tests.rs"]
 mod friction_1220_tests;
+#[cfg(test)]
+#[path = "claim_guard_1222_tests.rs"]
+mod claim_guard_1222_tests;
 
 #[cfg(test)]
 #[path = "status_not_go_tests.rs"]
