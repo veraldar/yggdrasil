@@ -121,7 +121,7 @@ async fn the_roll_up_labels_senders_and_takes_the_owner_list_from_the_ledger() {
     ledger::on_report(&st, &id, &ev);
     let items = ledger::items(&st, &id);
     assert_eq!(items.len(), 2, "{items:?}");
-    ledger::skip(&st, &id, &items[0].id, "the research reported done").unwrap();
+    ledger::skip(&st, &id, &items[0].id, "the research reported done", false).unwrap();
     with_session(&st, &id, |s| {
         for n in 0..36 {
             let mut m = user(&id, &format!("question {n}"), n);
