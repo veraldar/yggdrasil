@@ -6831,13 +6831,18 @@ async fn agent_loop(
         // root-coord: a door answering an outcome wake with (quiet) is retried ONCE — the user is
         // waiting for that result (11-13: a MAIN whose history held a run of quiet replies kept
         // drifting into it even when the wake no longer offered it)
-        if calls.is_empty() && !quiet_nudged && is_quiet(&run.text) && (last_user_has(&convo, tree::OUTCOME_ASK) || last_user_has(&convo, tree::LINK_ASK) || last_user_has(&convo, ledger::ROUTE_ASK)) {
+        if calls.is_empty() && !quiet_nudged && is_quiet(&run.text) && (last_user_has(&convo, tree::OUTCOME_ASK) || last_user_has(&convo, tree::LINK_ASK) || last_user_has(&convo, ledger::ROUTE_ASK) || last_user_has(&convo, tree::ALERT_ASK)) {
             quiet_nudged = true;
             eprintln!("TREE quiet-on-outcome session={id} — retrying once");
             run.text.clear();
             convo.push(json!({ "role": "assistant", "content": "(quiet)" }));
             // R1219-14: an automation's line is read before a cause is given, on the retry too
-            let retry = format!("(quiet) is not an option here: the report above is a result the user is waiting for. Tell them now — the result and its evidence, in one to four sentences. {}", claims::NOT_FROM_USER);
+            let retry = if last_user_has(&convo, tree::ALERT_ASK) {
+                // R1222-45: a new trunk alert is one line, on the retry too
+                format!("(quiet) is not an option here: the trunk alert above is new. Tell the user in ONE line what is down, since when, and whether they must act — nothing else. {}", claims::NOT_FROM_USER)
+            } else {
+                format!("(quiet) is not an option here: the report above is a result the user is waiting for. Tell them now — the result and its evidence, in one to four sentences. {}", claims::NOT_FROM_USER)
+            };
             let retry = if last_user_has(&convo, tree::OPEN_PAGE_FIRST) { format!("{retry} {}", tree::OPEN_PAGE_FIRST) } else { retry };
             convo.push(json!({ "role": "user", "content": retry }));
             continue;

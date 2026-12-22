@@ -3252,7 +3252,26 @@ fn mark_repeat_asks(st: &AppState, parent: &str, events: &mut [Value]) {
     let owner_since = |t: u64| s.messages.iter().any(|m| crate::asks::is_owner_turn(m) && m["info"]["time"]["created"].as_u64().unwrap_or(0) > t);
     for e in events.iter_mut() {
         let at = e["at"].as_u64().unwrap_or(u64::MAX);
-        if matches!(e["status"].as_str(), Some("done" | "failed")) && !trunk_alert_line(e) {
+        if trunk_alert_line(e) {
+            // R1222-45: a trunk alert is told once per outage. A repeat of an alert the door was
+            // given (same words, or the same ongoing "… since" line with a later time) with no
+            // "answers again" in between is told before; a recovery, or a new outage, never is
+            let line = |o: &Value| o["body"].as_str().filter(|b| !b.trim().is_empty()).or(o["title"].as_str()).unwrap_or_default().to_string();
+            let mine = line(e);
+            let earlier = s
+                .inbox
+                .iter()
+                .filter(|o| o["id"] != e["id"] && o["delivered"] == true && o["from"] == "external" && o["at"].as_u64().is_some_and(|t| t < at && at - t < crate::ledger::ALERT_MERGE_MS))
+                .filter(|o| crate::ledger::alert_repeats(&line(o), &mine))
+                .filter_map(|o| o["at"].as_u64())
+                .max();
+            if let Some(t0) = earlier {
+                let recovered = s.inbox.iter().any(|x| x["from"] == "external" && x["at"].as_u64().is_some_and(|t| t > t0 && t < at) && crate::ledger::is_recovery_text(&line(x)));
+                if !recovered && !crate::ledger::is_recovery_text(&mine) {
+                    e["told_before"] = json!(true);
+                }
+            }
+        } else if matches!(e["status"].as_str(), Some("done" | "failed")) {
             let last = s
                 .inbox
                 .iter()
@@ -3310,6 +3329,11 @@ fn same_source(o: &Value, e: &Value) -> bool {
 /// "trunk alert|the trunk is not answering since"). Two lines about different things differ.
 fn automation_key(e: &Value) -> String {
     let text = [&e["body"], &e["title"], &e["headline"]].iter().find_map(|v| v.as_str().filter(|t| !t.trim().is_empty())).unwrap_or_default();
+    automation_key_of(text)
+}
+
+/// `automation_key` of a line of text (the route ledger keys its alert items by it).
+pub(crate) fn automation_key_of(text: &str) -> String {
     let first = text.trim_start().lines().next().unwrap_or_default().trim();
     let (tag, rest) = match first.strip_prefix('[').and_then(|r| r.split_once(']')) {
         Some((tag, rest)) if tag.chars().count() <= 24 => (tag.trim().to_lowercase(), rest.trim()),
@@ -3327,7 +3351,8 @@ fn automation_key(e: &Value) -> String {
 
 /// A trunk watcher's alert that the trunk went silent or came back ("[trunk alert] the trunk is
 /// not answering since …", "… went down at …", "… answers again …"): the owner's phone depends
-/// on it, so it always makes the door answer — never `told_before`, never (quiet).
+/// on it, so it makes the door answer (never (quiet)) — once per outage: a repeat of the same
+/// outage is `told_before` (R1222-45), and the answer is ONE line (`ALERT_ASK`).
 pub(crate) fn trunk_alert_line(e: &Value) -> bool {
     if e["from"] != "external" {
         return false;
@@ -3384,7 +3409,12 @@ fn outgrows_note(messages: &[Value], e: &Value) -> bool {
 fn makes_door_answer(e: &Value) -> bool {
     let result = matches!(e["status"].as_str(), Some("done" | "failed")) && e["told_before"] != true && !routine_check_line(e);
     let question = e["needs"].as_str().is_some_and(|n| !n.is_empty()) && e["asked_before"] != true && e["asked_at"].is_null();
-    result || question || answered_untold(e) || trunk_alert_line(e)
+    result || question || answered_untold(e) || new_trunk_alert(e)
+}
+
+/// A trunk alert the door was not told before (R1222-45).
+fn new_trunk_alert(e: &Value) -> bool {
+    trunk_alert_line(e) && e["told_before"] != true
 }
 
 /// A report that hands over a link the door was not given before (eval 12-09 SF: four link-only
@@ -3745,10 +3775,23 @@ pub const OUTCOME_ASK: &str = "Finished or failed work, or a session's new quest
 /// what MAIN is told about an automation's line, in the wake and again on the forced retry.
 pub const OPEN_PAGE_FIRST: &str = "An automation's line is above: before you state any cause for what it reports, open the page it links (read that /api/artifact path) and give only what the page shows; if the line and the page name no cause, say the cause is not known.";
 
-/// An automation's report (a timer, a watcher) that is more than a routine "✓" line.
+/// An automation's report (a timer, a watcher) that is more than a routine "✓" line. A trunk alert
+/// links no page: its one-line ask (`ALERT_ASK`) already says to name no cause the line lacks.
 fn automation_news(e: &Value) -> bool {
-    e["from"] == "external" && !routine_check_line(e)
+    e["from"] == "external" && !routine_check_line(e) && !(trunk_alert_line(e) && e["links"].as_array().is_none_or(|l| l.is_empty()))
 }
+
+/// R1222-45: how a door wake ends when its only news is a new trunk alert. 12-22 night: each
+/// alert wake ended in `OUTCOME_ASK` and MAIN answered every one with the whole board (open work,
+/// questions, skins) — at 04:35, 04:40, … to a sleeping owner.
+pub const ALERT_ASK: &str = "A trunk alert above is new: tell the user in ONE line what is down, since when, and whether they must act (if not, say nothing is needed from them). Nothing else in this reply — no other news, no open work, no questions, no cause the line does not give.";
+
+/// The same, when the wake also carries other news that makes the door answer.
+pub const ALERT_ALSO: &str = " The trunk alert above is one line of that reply: what is down, since when, and whether the user must act.";
+
+/// R1222-45: how a door wake ends when it carries only trunk alerts the user was already told
+/// (the same outage said again).
+pub const ALERT_TOLD: &str = "The trunk alert above repeats one the user was already told (the same outage, nothing new): reply exactly (quiet).";
 
 /// How a door wake ends when work still in progress handed over a file (RF, eval 12-05): no
 /// (quiet) offered either — the run loop retries a (quiet) answer to it once.
@@ -3851,13 +3894,22 @@ pub(crate) fn door_wake_text(events: &[Value]) -> String {
     }
     // facts override the model: an outcome is what the user waits for, so (quiet) is not offered
     // (11-13: a MAIN whose history held a run of quiet replies kept answering a finished build with it)
-    if events.iter().any(makes_door_answer) {
+    let forced: Vec<&Value> = events.iter().filter(|e| makes_door_answer(e)).collect();
+    if !forced.is_empty() && forced.iter().all(|e| new_trunk_alert(e)) {
+        // R1222-45: a new trunk alert is one line, never the board
+        t.push_str(ALERT_ASK);
+    } else if !forced.is_empty() {
         // eval 12-17: a done report that carries a ROUTE asks for the dispatch, not just the telling
         if events.iter().any(|e| e["status"] == "done" && crate::ledger::has_route(e["body"].as_str().unwrap_or_default())) {
             t.push_str(crate::ledger::ROUTE_ASK);
         } else {
             t.push_str(OUTCOME_ASK);
         }
+        if forced.iter().any(|e| new_trunk_alert(e)) {
+            t.push_str(ALERT_ALSO);
+        }
+    } else if events.iter().all(trunk_alert_line) && !events.is_empty() {
+        t.push_str(ALERT_TOLD);
     } else if events.iter().any(new_link) {
         t.push_str(LINK_ASK);
         if events.iter().any(|e| new_link(e) && e["status"] == "working" && e["running_kids"].as_u64().unwrap_or(0) > 0) {

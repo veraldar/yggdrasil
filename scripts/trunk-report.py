@@ -870,7 +870,7 @@ def cmd_json(a):
 
 def cmd_watch(a):
     """The last 30 minutes: an incident is posted once (state in obs/.watch.json)."""
-    now = int(dt.datetime.now().timestamp() * 1000)
+    now = getattr(a, "now", None) or int(dt.datetime.now().timestamp() * 1000)
     if not os.path.isdir(a.obs):
         return  # no meter yet: nothing to watch
     state_f = os.path.join(a.obs, ".watch.json")
@@ -899,21 +899,37 @@ def cmd_watch(a):
             state["blind"] = now
     elif probes and state.pop("blind", None):
         alerts.append("[trunk alert] the test requests are being sent again")
-    for run, back in runs:
-        key = f"outage:{run[0]['ts']}"
-        if state.get("outage") == run[0]["ts"]:
-            alerts.append(f"[trunk alert] the trunk answers again ({hhmm(back['ts'])}; it was not answering since {hhmm(run[0]['ts'])})")
+    # R1222-44: ONE ongoing outage is one alert, one "since", one key. Its start is stored when it is
+    # first told (`state["outage"]`) and never re-read from the 30-minute window, which slides every
+    # run (12-22 night: one VPS outage, 38 alerts, each "since" 5 minutes later than the last).
+    since = state.get("outage")
+    if since is not None:
+        oks = [e for e in probes if e.get("ok") and e["ts"] > since]
+        if oks:
+            alerts.append(f"[trunk alert] the trunk answers again ({hhmm(oks[0]['ts'])}; it was not answering since {hhmm(since)})")
+            seen.add(f"back:{oks[0]['ts']}")
             state.pop("outage", None)
-            seen.add(key)
-        elif key not in seen:
+            since = None
+    # a run that ended (2+ failures, then an answer) and was never told: keyed by the answer that
+    # ended it, which does not move as the run's first failures slide out of the window
+    for run, back in runs:
+        key = f"back:{back['ts']}"
+        if key not in seen and f"outage:{run[0]['ts']}" not in seen:
             alerts.append(f"[trunk alert] the trunk was not answering {hhmm(run[0]['ts'])}–{hhmm(back['ts'])} ({run[0].get('why')}, {len(run)} test requests failed)")
-            seen.add(key)
-    if len(cur) >= 2:
-        key = f"outage:{cur[0]['ts']}"
-        if key not in seen:
-            alerts.append(f"[trunk alert] the trunk is not answering since {hhmm(cur[0]['ts'])} ({cur[-1].get('why')}, {len(cur)} test requests failed)")
-            seen.add(key)
-            state["outage"] = cur[0]["ts"]
+        seen.add(key)
+    if len(cur) >= 2 and since is None:
+        start = cur[0]["ts"]
+        if len(cur) == len(probes):
+            # no answer in the whole window: the outage may be older than it (the watcher was off) —
+            # its start is the first failure after the last answer, up to 6 hours back
+            back = read_lines(a.obs, "events", now - 6 * 3_600_000, cur[0]["ts"])
+            for e in reversed([e for e in back if e.get("kind") == "probe" and e.get("from") == "home"]):
+                if e.get("ok"):
+                    break
+                start = e["ts"]
+        alerts.append(f"[trunk alert] the trunk is not answering since {hhmm(start)} ({cur[-1].get('why')}, {len(cur)} test requests failed)")
+        seen.add(f"outage:{start}")
+        state["outage"] = start
     for e in evs:
         if e.get("kind") == "link.down":
             ups = [u for u in evs if u.get("kind") == "link.up" and u["ts"] > e["ts"]]
@@ -1083,6 +1099,7 @@ def main():
     j.add_argument("--day")
     w = sub.add_parser("watch")
     w.add_argument("--post", action="store_true")
+    w.add_argument("--now", type=int, help="the run's time (ms; tests replay a night run by run)")
     r = sub.add_parser("release-check")
     r.add_argument("release")
     r.add_argument("deploy_ms")

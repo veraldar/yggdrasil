@@ -378,6 +378,88 @@ with tempfile.TemporaryDirectory() as tmp:
     d = watch_obs(tmp, 3, None)
     check("a bridge that has only just started (3 minutes) is not 'blind'", watch(d) == "", watch(d))
 
+# ---- R1222-44 (12-22 night): ONE VPS outage 03:49–07:45 posted 38 "[trunk alert] the trunk is not
+# answering since …" lines, one per 5-minute run, each with a later "since" (03:50, 03:55, 04:01, …):
+# the outage was keyed by its first failure INSIDE the 30-minute window, which slides every run.
+# One ongoing outage is one alert with its real start, then one "answers again" naming that start.
+
+def watch_at(obs, now):
+    """One watcher run at `now`, in process (a night is ~70 runs)."""
+    import argparse, contextlib, importlib.util, io
+    global _TR
+    if "_TR" not in globals():
+        spec = importlib.util.spec_from_file_location("trunk_report_w", TOOL)
+        _TR = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(_TR)
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        _TR.cmd_watch(argparse.Namespace(obs=obs, out=os.path.join(obs, "..", "art"), post=False, now=now))
+    return [l for l in out.getvalue().split("\n") if l]
+
+
+def night(tmp, down_from, down_to, end, step=5 * 60_000):
+    """Probes every 5 min (offset 1 s), failing in [down_from, down_to); bridge minutes all night."""
+    d = os.path.join(tmp, "obs")
+    os.makedirs(d, exist_ok=True)
+    start = down_from - 2 * 3_600_000
+    for ts in range(start, end, 60_000):
+        day = dt.datetime.fromtimestamp(ts / 1000, dt.timezone.utc).date().isoformat()
+        with open(os.path.join(d, f"bridge-min-{day}.jsonl"), "a") as f:
+            f.write(json.dumps({"ts": ts, "c": {}, "g": {"link": 1}, "h": {}}) + "\n")
+    for ts in range(start + 1_000, end, step):
+        day = dt.datetime.fromtimestamp(ts / 1000, dt.timezone.utc).date().isoformat()
+        ok = not (down_from <= ts < down_to)
+        with open(os.path.join(d, f"bridge-events-{day}.jsonl"), "a") as f:
+            f.write(json.dumps({"kind": "probe", "from": "home", "ok": ok, "ts": ts, **({} if ok else {"why": "timeout"})}) + "\n")
+    return d
+
+
+T0 = int(dt.datetime(2026, 12, 22, 2, 50, tzinfo=dt.timezone.utc).timestamp() * 1000)  # 03:50 CET
+with tempfile.TemporaryDirectory() as tmp:
+    down_to = T0 + 235 * 60_000  # back at 07:45 CET, ~4 h later
+    d = night(tmp, T0, down_to, down_to + 3_600_000)
+    said = []
+    for run in range(T0 - 10 * 60_000, down_to + 3_600_000, 5 * 60_000):
+        said += watch_at(d, run + 30_000)
+    down = [l for l in said if "is not answering since" in l]
+    back = [l for l in said if "answers again" in l]
+    since = dt.datetime.fromtimestamp((T0 + 1_000) / 1000).strftime("%H:%M")
+    check("one ongoing 4-hour outage raises ONE 'not answering' alert, not one per 5-minute run",
+          len(down) == 1, "%d lines: %s" % (len(down), down[:4]))
+    check("…its 'since' is when the trunk stopped answering", bool(down) and f"since {since}" in down[0], str(down[:1]))
+    check("…and ONE 'answers again' that names the same start",
+          len(back) == 1 and f"not answering since {since}" in back[0], str(back))
+    check("…and nothing else all night (no 'was not answering' re-tell as the run slides out)",
+          len(said) == 2, str(said))
+
+# a second outage after the recovery is a new one, with its own start
+with tempfile.TemporaryDirectory() as tmp:
+    d = night(tmp, T0, T0 + 40 * 60_000, T0 + 3 * 3_600_000)
+    second = T0 + 100 * 60_000
+    for ts in range(second + 1_000, second + 50 * 60_000, 5 * 60_000):
+        day = dt.datetime.fromtimestamp(ts / 1000, dt.timezone.utc).date().isoformat()
+        rows = [r for r in open(os.path.join(d, f"bridge-events-{day}.jsonl"))]
+        with open(os.path.join(d, f"bridge-events-{day}.jsonl"), "w") as f:
+            for r in rows:
+                v = json.loads(r)
+                if v["ts"] == ts:
+                    v.update(ok=False, why="connect")
+                f.write(json.dumps(v) + "\n")
+    said = []
+    for run in range(T0 - 10 * 60_000, T0 + 3 * 3_600_000, 5 * 60_000):
+        said += watch_at(d, run + 30_000)
+    down = [l for l in said if "is not answering since" in l]
+    back = [l for l in said if "answers again" in l]
+    check("two outages an hour apart: two alerts, two recoveries", len(down) == 2 and len(back) == 2, str(said))
+
+# a short blip (2 failed probes, back before the next run) is told once, not again as it slides out
+with tempfile.TemporaryDirectory() as tmp:
+    d = night(tmp, T0, T0 + 9 * 60_000, T0 + 2 * 3_600_000)
+    said = []
+    for run in range(T0 + 12 * 60_000, T0 + 2 * 3_600_000, 5 * 60_000):
+        said += watch_at(d, run)
+    check("a blip first seen after it ended is told once", len(said) == 1 and "was not answering" in said[0], str(said))
+
 # the day report: the same blind day is amber, not a silent missing line
 import importlib.util
 spec = importlib.util.spec_from_file_location("trunk_report", TOOL)

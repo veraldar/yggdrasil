@@ -44,7 +44,8 @@ fn a_trunk_alert_is_never_told_before_and_forces_an_answer() {
         assert!(makes_door_answer(e), "{e}");
     }
     let t = door_wake_text(&evs);
-    assert!(t.contains(OUTCOME_ASK) && !t.contains("(quiet)"), "{t}");
+    // R1222-45: the answer it forces is ONE line, not the board
+    assert!(t.contains(ALERT_ASK) && !t.contains(OUTCOME_ASK) && !t.contains("(quiet)"), "{t}");
     // the chain of 12-17: the 06:15 alert was delivered; the 06:20 "answers again" is still no repeat
     st.sessions.lock().unwrap().get_mut("main").unwrap().inbox[1]["delivered"] = json!(true);
     let mut again = vec![st.sessions.lock().unwrap().get("main").unwrap().inbox[2].clone()];
@@ -70,6 +71,51 @@ fn a_repeat_of_the_same_automation_is_told_before_another_automation_is_not() {
     assert!(other[0]["told_before"].is_null(), "{}", other[0]);
     // two automations' keys differ, a session's own repeat is unchanged
     assert_ne!(automation_key(&external("x", 1, "[trunk] ✓ release 2201 no worse", true)), automation_key(&external("y", 1, "[trunk alert] the trunk is not answering since 06:09", true)));
+}
+
+/// R1222-45 (12-22 night, MAIN #04:30–07:40): one outage, the watcher's line every 5 minutes with a
+/// later "since", and each wake ended in OUTCOME_ASK — MAIN answered each with the whole board. A
+/// repeat of the outage the door was given is told before and offers (quiet); the recovery and a
+/// new outage after it are new; a new alert asks for one line and no page.
+#[test]
+fn a_repeated_outage_alert_is_told_before_and_a_new_one_asks_one_line() {
+    let st = tree_state("adc-alert-repeat");
+    door(&st);
+    let since = |id: &str, at: u64, t: &str, delivered: bool| external(id, at, &format!("[trunk alert] the trunk is not answering since {t} (timeout, 6 test requests failed)"), delivered);
+    st.sessions.lock().unwrap().get_mut("main").unwrap().inbox = vec![since("n1", 1_000, "03:50", true)];
+    // the first: a new alert — one line, no board, no (quiet), no page to open
+    let mut first = vec![since("n1", 1_000, "03:50", false)];
+    st.sessions.lock().unwrap().get_mut("main").unwrap().inbox.clear();
+    mark_repeat_asks(&st, "main", &mut first);
+    let t = door_wake_text(&first);
+    assert!(first[0]["told_before"].is_null() && makes_door_answer(&first[0]), "{}", first[0]);
+    assert!(t.ends_with(ALERT_ASK) && !t.contains(OUTCOME_ASK) && !t.contains(OPEN_PAGE_FIRST) && !t.contains("(quiet)"), "{t}");
+    // the next run says "since 03:55": the same outage, told before → (quiet) offered, nothing forced
+    st.sessions.lock().unwrap().get_mut("main").unwrap().inbox = vec![since("n1", 1_000, "03:50", true)];
+    let mut again = vec![since("n2", 2_000, "03:55", false)];
+    mark_repeat_asks(&st, "main", &mut again);
+    assert_eq!(again[0]["told_before"], json!(true), "{}", again[0]);
+    assert!(!makes_door_answer(&again[0]));
+    let t = door_wake_text(&again);
+    assert!(t.ends_with(ALERT_TOLD) && !t.contains(ALERT_ASK) && !t.contains(OUTCOME_ASK), "{t}");
+    // the recovery is news
+    let back = external("b1", 3_000, "[trunk alert] the trunk answers again (07:45; it was not answering since 03:50)", true);
+    let mut b = vec![back.clone()];
+    mark_repeat_asks(&st, "main", &mut b);
+    assert!(b[0]["told_before"].is_null() && makes_door_answer(&b[0]), "{}", b[0]);
+    // after it, the next outage is new
+    st.sessions.lock().unwrap().get_mut("main").unwrap().inbox.push(back);
+    let mut next = vec![since("n3", 4_000, "09:10", false)];
+    mark_repeat_asks(&st, "main", &mut next);
+    assert!(next[0]["told_before"].is_null() && makes_door_answer(&next[0]), "{}", next[0]);
+    // a different drop of the channel is its own news
+    let mut drop2 = vec![external("d2", 5_000, "[trunk alert] the channel to the VPS went down at 09:09 (None) and stayed down over 2 minutes", false)];
+    mark_repeat_asks(&st, "main", &mut drop2);
+    assert!(drop2[0]["told_before"].is_null(), "{}", drop2[0]);
+    // with a session's finished work in the same wake: that ask, and the alert as one line of it
+    let done = json!({ "id": "s1", "at": 6_000, "from": "kid", "title": "Fix", "status": "done", "headline": "fixed, a1b2c3", "needs": "" });
+    let t = door_wake_text(&[next[0].clone(), done]);
+    assert!(t.contains(OUTCOME_ASK) && t.contains(ALERT_ALSO) && !t.contains(ALERT_ASK), "{t}");
 }
 
 // ── 2. a wake lost to an engine error ───────────────────────────────────────────────────────────
