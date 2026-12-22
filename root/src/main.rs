@@ -1588,7 +1588,7 @@ async fn create_session(State(st): State<AppState>, headers: HeaderMap, body: Op
     // root (peers::Peers::peer_main_refusal; only the home root's MAIN places work on other roots)
     if body["by"]["main"] == true {
         if let Some(root) = body["report_to"]["root"].as_str().filter(|r| *r != st.config.peers.me) {
-            if let Some(no) = st.config.peers.peer_main_refusal(root, door_from(&headers)) {
+            if let Some(no) = st.config.peers.peer_main_refusal(root, door_from(&headers), body["by"]["home"].as_bool()) {
                 eprintln!("root {}: session for {root}'s MAIN refused (read-only peer, R1222-51)", st.config.peers.me);
                 return (StatusCode::FORBIDDEN, Json(json!({ "error": no }))).into_response();
             }
@@ -4031,6 +4031,7 @@ fn door_from(headers: &HeaderMap) -> Option<&str> {
 /// the home root's MAIN. A session such a MAIN opened here before this rule reached its root, and
 /// that never got a turn, is dropped with the refusal: no empty orphan stays in the tree.
 fn peer_main_drive_refusal(st: &AppState, id: &str, meta: Option<&Value>, headers: &HeaderMap) -> Option<String> {
+    let says_home = meta.and_then(|m| m["from"]["home"].as_bool());
     let from = meta.and_then(|m| sender_of(&m["from"]))?;
     let root = from["root"].as_str().filter(|r| *r != st.config.peers.me)?;
     let session = from["session"].as_str().unwrap_or_default();
@@ -4047,7 +4048,7 @@ fn peer_main_drive_refusal(st: &AppState, id: &str, meta: Option<&Value>, header
     if to_main {
         return None;
     }
-    let no = st.config.peers.peer_main_refusal(root, door_from(headers))?;
+    let no = st.config.peers.peer_main_refusal(root, door_from(headers), says_home)?;
     eprintln!("root {}: turn from {root}'s MAIN to {id} refused (read-only peer, R1222-51){}", st.config.peers.me, if orphan { "; its empty session dropped" } else { "" });
     if orphan {
         drop_session(st, id);

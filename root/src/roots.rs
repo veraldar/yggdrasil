@@ -2065,24 +2065,34 @@ mod tests {
     /// R1222-51: who counts as home for `peer_main_refusal`, on each kind of root.
     #[test]
     fn only_the_home_roots_main_is_not_a_read_only_peer() {
-        // the home root (runs the app, names no home): every other root's MAIN is refused
+        // the home root (runs the app: no YGG_ROOT_MAIN, names no home)
         let home = peers_of("home", "thor=http://127.0.0.1:1", None);
         assert!(home.is_home_root());
-        let no = home.peer_main_refusal("thor", Some("thor")).expect("thor's MAIN is a read-only peer at home");
+        // a joined root's MAIN says it is not home: refused
+        let no = home.peer_main_refusal("thor", Some("thor"), Some(false)).expect("thor's MAIN is a read-only peer at home");
         assert!(no.starts_with("refused:") && no.contains("read-only peer"), "{no}");
-        assert!(home.peer_main_refusal("thor", Some("local")).is_some(), "a door name never makes home's own peer its home");
-        // a joined root that knows its home (v0.9 / static): home's MAIN passes, another root's does not
+        // a brain before the rule says nothing: home knows no other root is home
+        assert!(home.peer_main_refusal("thor", Some("thor"), None).is_some());
+        assert!(home.peer_main_refusal("thor", Some("local"), None).is_some(), "a door name never makes home's own peer its home");
+        // a root that runs an app as well (no YGG_ROOT_MAIN: the v1 roots sim's mac) is home by its own word
+        assert_eq!(home.peer_main_refusal("mac", Some("mac"), Some(true)), None);
+        // a joined root that knows its home (v0.9 / static): home's MAIN passes, another root's does not —
+        // not even when it claims to be home
         let mut lab = peers_of("lab", "home=http://127.0.0.1:1", None);
         lab.own_main = true;
         lab.home = Some("home".into());
         assert!(!lab.is_home_root());
-        assert_eq!(lab.peer_main_refusal("home", None), None);
-        assert!(lab.peer_main_refusal("thor", Some("thor")).is_some());
+        assert_eq!(lab.peer_main_refusal("home", None, None), None);
+        assert_eq!(lab.peer_main_refusal("home", None, Some(true)), None);
+        assert!(lab.peer_main_refusal("thor", Some("thor"), None).is_some());
+        assert!(lab.peer_main_refusal("thor", Some("thor"), Some(true)).is_some(), "lab knows its home is not thor");
         // a v1 joined root (no YGG_HOME_ROOT): home's calls come through its door as `local`
         let mut v1 = peers_of("sigyn", "", None);
         v1.own_main = true;
-        assert_eq!(v1.peer_main_refusal("omarchy", Some(peers::HUB_DOOR_NAME)), None);
-        assert!(v1.peer_main_refusal("thor", Some("thor")).is_some());
+        assert_eq!(v1.peer_main_refusal("omarchy", Some(peers::HUB_DOOR_NAME), None), None);
+        assert_eq!(v1.peer_main_refusal("omarchy", Some("omarchy"), Some(true)), None, "home's own word");
+        assert!(v1.peer_main_refusal("thor", Some("thor"), None).is_some());
+        assert!(v1.peer_main_refusal("thor", Some("thor"), Some(false)).is_some());
     }
 
     /// R1222-51 (thor's MAIN started ses_72f529b1 and ses_ac5e03c8 on omarchy unasked): a joined
@@ -2114,7 +2124,7 @@ mod tests {
         // where it arrives: a root on an older brain refuses it here
         let peer = [("x-ygg-peer", TOKEN), ("x-ygg-from", "lab")];
         let by_main = json!({ "title": "w", "agent": "build", "report_to": { "root": "lab", "session": "ses_p" }, "hops": 1,
-            "by": { "session": lab_main, "title": "[MAIN]", "main": true } });
+            "by": { "session": lab_main, "title": "[MAIN]", "main": true, "home": false } });
         let r = req("POST", &format!("{hurl}/session"), &peer, Some(by_main)).await;
         assert_eq!(r.0, 403, "{:?}", r.1);
         assert!(r.1["error"].as_str().unwrap_or_default().contains("read-only peer"), "{:?}", r.1);
