@@ -1,0 +1,19 @@
+{
+  "id": "yggdrasil",
+  "name": "yggdrasil",
+  "version": "1.0.0",
+  "interface": ">=1.0 <2",
+  "kind": "plain",
+  "slots": [],
+  "themes": [
+    "aether",
+    "terminus",
+    "drift",
+    "divergence",
+    "transcendence",
+    "control",
+    "utopia",
+    "stagnation"
+  ],
+  "default": "aether"
+}

@@ -162,6 +162,7 @@ let state: SpeechState = {
   stance: null,
 };
 const subs = new Set<() => void>();
+import { wornVoiceBody } from '@/lib/skin/worn';
 import { ttsStream } from '@/lib/voice-tts';
 import { diagEvent } from '@/lib/diag';
 import { stripMarkers } from '@/lib/tree-first';
@@ -281,6 +282,12 @@ let capWord = -2; // the word last shown (-1: the first sentence, nothing heard 
 // does, the deck's position is the target, so neither the caption nor the mood flicks to the piece start
 let seekHold: { el: HTMLAudioElement; sample: number } | null = null;
 
+/** the reply's loudness right now (0..1, RMS of the PCM being played) — a skin reads it each frame */
+let mouthNow = 0;
+export function mouthLevel(): number {
+  return state.phase === 'playing' ? mouthNow : 0;
+}
+
 function skinLoop(): void {
   skinRaf = 0;
   if (state.phase === 'idle') return;
@@ -288,6 +295,7 @@ function skinLoop(): void {
     const el = els[activeEl];
     const pc = pieces[curIdx];
     const sample = seekHold && seekHold.el === el ? seekHold.sample : pc.startSample + el.currentTime * SAMPLE_RATE;
+    mouthNow = state.phase === 'playing' && pc.levels ? mouthAt(pc.levels, el.currentTime) : 0;
     if (cues.length) {
       const t = moodQueue.tick(sample / SAMPLE_RATE);
       moodQueue.setMouth(state.phase === 'playing' && pc.levels ? mouthAt(pc.levels, el.currentTime) : 0);
@@ -624,7 +632,7 @@ async function run(text: string, myGen: number): Promise<void> {
     // over the trunk the reply's sound rides the voice room (lib/voice-tts.ts), else https. The deck
     // always asks for piece marks (the words only: the feeling track stays here); an old door or
     // agent ignores the ask and answers raw PCM, as before.
-    const res = await ttsStream({ text, lang: msgLang, frames: true }, abort!.signal);
+    const res = await ttsStream({ text, lang: msgLang, frames: true, ...wornVoiceBody() }, abort!.signal);
     if (gen !== myGen) return;
     if (!res.ok) throw new Error(`tts ${res.status}: ${(await res.text()).slice(0, 120)}`);
     SAMPLE_RATE = Number(res.headers.get('X-Sample-Rate')) || 24000;

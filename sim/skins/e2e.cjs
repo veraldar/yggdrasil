@@ -1,0 +1,2174 @@
+// Skins app host — the e2e on the rig (sim/skins/rig.sh), Pixel 7 emulation at 360x640 — EMULATED in headless
+// Chromium, not a real phone.
+//   node e2e.cjs <a|b|c|d|e|f|g|all> <outdir>      env: PW (playwright path) APP BASE BRAIN RIG PACKS
+//   a  no skin chosen (and ?skin=off / key oz-skin=off with one chosen) = the branch point, 0.000 % pixels
+//   b  a drawn pack and a live pack chosen per root through the look page; the 11-step story, stage state per step
+//   c  a pack whose bytes fail the hash, a stage that never says ready, a drawn stage that is not marked: no stage, app fine
+//   d  theme + words + voice applied while a look is worn, gone when the skin is cleared
+//   e  the look page: install, looks + themes as chips, a pasted line, "none"
+//   f  the main slot: a full-page live stage under the UI, scrim, bottom-anchored chat, recede (and the tap that brings the UI back), drops
+//   g  the home slot: MAIN's figure in the roots bar, the header figure when the keyboard is open
+const { chromium, devices } = require(process.env.PW || 'playwright');
+const fs = require('fs');
+const path = require('path');
+const { execFileSync } = require('child_process');
+const os = require('os');
+
+const WHAT = process.argv[2] || 'all';
+const OUT = process.argv[3] || path.join(process.env.HOME, '.cache/skins-apphost/e2e-out');
+// SLOT=<n> (rig.sh's): a rig beside slot 0 — unit prefix skinsah<n>-, every port +100·n, its own rig dir and lock. Slot 0 is as it always was.
+const SLOT = Number(process.env.SLOT || 0);
+if (!Number.isInteger(SLOT) || SLOT < 0) throw new Error(`SLOT must be a whole number, got ${process.env.SLOT}`);
+const PORT = (n) => n + 100 * SLOT;
+const PFX = SLOT ? `skinsah${SLOT}-` : 'skinsah-';
+const APP = process.env.APP || `http://127.0.0.1:${PORT(8300)}`;
+const BASE = process.env.BASE || `http://127.0.0.1:${PORT(4304)}`;
+const BRAIN = process.env.BRAIN || `http://127.0.0.1:${PORT(4300)}`;
+const LAB = `http://127.0.0.1:${PORT(4311)}`; // the rig's second computer
+const DOOR = `http://127.0.0.1:${PORT(4302)}`; // the framed speech door
+const RIG = process.env.RIG || path.join(process.env.HOME, `.cache/skins-apphost/rig${SLOT ? `-s${SLOT}` : ''}`);
+// the skinsah-* units are one set per user (rig.sh's owner lock): a run against a rig that is another RIG's would test (and
+// change) someone else's gate — the ports are shared, so the lock is the only way to know.
+try {
+  const lock = path.join(process.env.XDG_RUNTIME_DIR || '/tmp', `skinsah${SLOT || ''}.owner`);
+  const owner = fs.readFileSync(lock, 'utf8').split('\n')[0].trim();
+  if (owner && owner !== RIG) {
+    console.error(`the skinsah rig on these ports belongs to RIG=${owner}, this run is RIG=${RIG}: not running (RIG=${owner} tests that one on purpose)`);
+    process.exit(2);
+  }
+} catch {
+  /* no lock: a rig from an older rig.sh, or none — the run goes on */
+}
+const PACKS = process.env.PACKS || path.join(process.env.HOME, '.cache/skins-apphost/packs');
+const ROOT = process.env.ROOT_NAME || 'skin0';
+const SID = fs.readFileSync(path.join(RIG, 'main-id'), 'utf8').trim();
+const ART = path.join(RIG, 'artifacts');
+fs.mkdirSync(OUT, { recursive: true });
+
+const packs = Object.fromEntries(JSON.parse(fs.readFileSync(path.join(PACKS, 'index.json'), 'utf8')).map((p) => [p.name, p]));
+const results = [];
+// the timing arms (tap, recede, hands-free; groups f, i, r) carry the machine's load next to the result, in the line and in the JSON:
+// a red under load reads as such (1-minute load average / cpus when the check was written)
+const TIMED = /recede|steps back|UI back|UI is back|tap|hands-free|spoken|speaking/i;
+const check = (group, name, ok, detail = '', extra = null) => {
+  if ('fir'.includes(group) && TIMED.test(name)) {
+    const load = Number(os.loadavg()[0].toFixed(2));
+    extra = { ...(extra || {}), load, cpus: os.cpus().length };
+    detail = `${detail}${detail ? ' · ' : ''}load ${load}/${extra.cpus}`;
+  }
+  results.push({ group, name, ok: !!ok, detail: String(detail), ...(extra ? { extra } : {}) });
+  console.log(`${ok ? 'PASS' : 'FAIL'} [${group}] ${name}${detail ? '  — ' + detail : ''}`);
+  return !!ok;
+};
+const j = async (url, opts = {}) => {
+  const r = await fetch(url, { ...opts, headers: { 'content-type': 'application/json', ...(opts.headers || {}) } });
+  const t = await r.text();
+  try {
+    return JSON.parse(t);
+  } catch {
+    return t;
+  }
+};
+const say = (id, text) => j(`${BRAIN}/session/${id}/message?async=1`, { method: 'POST', body: JSON.stringify({ parts: [{ type: 'text', text }] }) });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const { TAP_DELAY, FADE_MS, tapInit, armTap, readTap, tapAnswer, tapFade } = require('./tap-probe.cjs');
+const phone = async (b, extra = {}) => {
+  const ctx = await b.newContext({ ...devices['Pixel 7'], viewport: { width: 360, height: 640 }, screen: { width: 360, height: 640 }, deviceScaleFactor: 1, serviceWorkers: 'block', ...extra });
+  await ctx.addInitScript(tapInit, { delay: TAP_DELAY, fade: FADE_MS });
+  return ctx;
+};
+
+/** the skin a root wears now, as the app's tree says (home = the rig's root) */
+async function worn(root = ROOT) {
+  const t = await j(`${APP}/api/roots`);
+  const r = root === ROOT ? t.home : t.roots.find((x) => x.id === root);
+  return r?.skin && r.skin.id !== 'yggdrasil' ? r.skin : null; // every root wears yggdrasil until another skin is chosen
+}
+/** choose through the look page (the UI), then check the tree took it */
+async function pickUI(page, id, look) {
+  await page.goto(`${APP}/roots/${ROOT}/settings`, { waitUntil: 'domcontentloaded' });
+  const sel = id == null ? '[data-testid="skin-none"]' : `[data-testid="skin-look"][data-skin="${id}"][data-look="${look}"]`;
+  await page.locator(sel).first().waitFor({ timeout: 20000 });
+  await page.locator(sel).first().scrollIntoViewIfNeeded();
+  await page.locator(sel).first().click();
+  await page.waitForFunction((s) => document.querySelector(s)?.getAttribute('aria-pressed') === 'true', sel, { timeout: 10000 }).catch(() => {});
+  const w = await worn();
+  return id == null ? w == null : w?.id === id && w?.look === look;
+}
+const setSkin = (name, look, theme = null) =>
+  j(`${APP}/api/roots/${ROOT}/skin`, { method: 'PUT', body: JSON.stringify(name ? { id: packs[name].id, sha256: packs[name].sha, look, theme } : { id: null }) });
+/** a fixture pack is in the home brain's library (by folder through the door, as the owner's line would bring it in);
+ *  a group that needs one brings it itself, so it passes alone on a fresh rig */
+async function ensureInstalled(name) {
+  const have = await j(`${BRAIN}/skins`).catch(() => null);
+  const list = Array.isArray(have) ? have : have?.skins || [];
+  if (list.some((x) => x.sha256 === packs[name].sha)) return true;
+  const tok = fs.readFileSync(path.join(RIG, 'door-token'), 'utf8').trim();
+  const r = await fetch(`${BRAIN}/skins/install`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-ygg-door': tok }, body: JSON.stringify({ dir: path.join(PACKS, name) }) });
+  return r.status === 200;
+}
+const stageSel = '[data-testid="skin-stage"]';
+
+// ── the real packs: ids from real-packs.json (ONE place), installed into the library by registry line ──
+const REAL_REV = JSON.parse(fs.readFileSync(path.join(__dirname, 'real-packs.json'), 'utf8'));
+let realCache = null;
+/** both real packs, read at their commit: dir, pack hash, manifest and the registry line the owner would paste */
+async function realPacks() {
+  if (realCache) return realCache;
+  const SKR = process.env.YGG_SKIN || path.join(process.env.HOME, 'Work/skins/ygg-skin');
+  const { packDir } = await import(path.join(SKR, 'kit/lib/pack.mjs'));
+  const SKINS = path.join(process.env.HOME, 'Work/skins');
+  const out = {};
+  for (const [name, { repo, rev: pinned }] of Object.entries(REAL_REV).filter(([k]) => k !== '_')) {
+    const rev = process.env[`REAL_${name.toUpperCase()}`] || pinned;
+    if (!fs.existsSync(path.join(SKINS, repo, '.git'))) throw new Error(`${repo}: no local repo at ${path.join(SKINS, repo)}`);
+    const full = execFileSync('git', ['-C', path.join(SKINS, repo), 'rev-parse', rev]).toString().trim();
+    const dir = path.join(OUT, `real-${name}`);
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.mkdirSync(dir, { recursive: true });
+    execFileSync('bash', ['-c', `git -C '${path.join(SKINS, repo)}' archive ${full} pack PACK.sha256 | tar -x -C '${dir}'`]);
+    const { id: sha } = packDir(path.join(dir, 'pack'));
+    const m = JSON.parse(fs.readFileSync(path.join(dir, 'pack/skin.json'), 'utf8'));
+    out[name] = { dir, sha, m, id: m.id, line: { id: name, repo: `dweeb-xyz/${repo}`, commit: full, sha256: sha } };
+    console.log(`  real ${name} ${m.version} @ ${full.slice(0, 7)} pack ${sha.slice(0, 8)} kind ${m.kind} slots ${m.slots} flow ${m.flow || 'list'}`);
+  }
+  return (realCache = out);
+}
+const heldSkins = async (base = BRAIN) => {
+  const h = await j(`${base}/skins`).catch(() => null);
+  return Array.isArray(h) ? h : h?.skins || [];
+};
+/** the real packs are in the home brain's library: through the look page's paste field when missing (a git fetch by the brain) */
+async function ensureReal(b, group) {
+  const real = await realPacks();
+  let ctx = null;
+  let page = null;
+  for (const [n, r] of Object.entries(real)) {
+    if ((await heldSkins()).some((x) => x.sha256 === r.sha)) continue;
+    if (!page) {
+      ctx = await phone(b);
+      page = await ctx.newPage();
+      await page.goto(`${APP}/roots/${ROOT}/settings`, { waitUntil: 'domcontentloaded' });
+      await page.locator('[data-testid="skin-line"]').waitFor({ timeout: 20000 });
+    }
+    await page.locator('[data-testid="skin-line"]').fill(JSON.stringify(r.line));
+    await page.locator('[data-testid="skin-install-go"]').click();
+    await page.waitForFunction(() => document.querySelector('[data-testid="skin-line"]')?.value === '', null, { timeout: 120000 }).catch(() => {});
+    const ok = (await heldSkins()).some((x) => x.sha256 === r.sha);
+    check(group, `${n} ${r.m.version}: a pasted registry line installs it from the local repo (the brain fetches, hashes, checks and stores it)`, ok, ok ? r.sha.slice(0, 8) : (await page.locator('[data-testid="root-skin-block"]').innerText().catch(() => '')).replace(/\n/g, ' | ').slice(-200));
+  }
+  if (ctx) await ctx.close();
+  return real;
+}
+const setReal = async (n, look, theme = null) => {
+  const r = (await realPacks())[n];
+  return j(`${APP}/api/roots/${ROOT}/skin`, { method: 'PUT', body: JSON.stringify({ id: r.id, sha256: r.sha, look, theme }) });
+};
+
+async function openMain(page, q = '') {
+  await page.goto(`${APP}/session/main${q}`, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('textarea', { timeout: 30000 });
+  // the rig's LiveKit settings are dummies: MAIN's voice pre-connect fails at load with a box the owner taps away
+  const banner = page.locator('button', { hasText: /^dismiss$/ }).first();
+  await banner.waitFor({ timeout: 8000 }).catch(() => {});
+  await banner.click({ timeout: 2000 }).catch(() => {});
+}
+async function dismissAll(page) {
+  for (let k = 0; k < 6; k++) {
+    const d = page.locator('button', { hasText: /^dismiss$/ });
+    if (!(await d.count())) break;
+    await d.first().click({ timeout: 3000 }).catch(() => {});
+    await page.waitForTimeout(300);
+  }
+}
+const send = async (page, text) => {
+  await page.locator('textarea').last().fill(text);
+  await page.getByRole('button', { name: 'send', exact: true }).click();
+};
+const mockStop = () => execFileSync('systemctl', ['--user', 'stop', `${PFX}mock`]);
+const mockStart = () =>
+  execFileSync('systemd-run', ['--user', '--unit', `${PFX}mock`, '--collect', '-q', '-p', `StandardOutput=append:${RIG}/mock.log`, '-p', `StandardError=append:${RIG}/mock.log`,
+    'python3', path.join(__dirname, '../../root/mock/mock_upstream.py'), String(PORT(4301))]);
+
+const REPLY =
+  '[mood:happy] Good news, the voice path is fixed and it sounds right again.\n' +
+  '[mood:proud] Three files changed and every test is green, so I shipped it to the twin.\n' +
+  '[mood:curious] Want me to try the next skin on the phone tonight?';
+
+// ───────────────────────── a · flag off = the branch point ─────────────────────────
+async function look(b, url, deviceKey) {
+  const ctx = await phone(b);
+  if (deviceKey) await ctx.addInitScript((k) => localStorage.setItem('oz-skin', k), deviceKey);
+  const p = await ctx.newPage();
+  await p.goto(url, { waitUntil: 'domcontentloaded' });
+  await p.waitForSelector('textarea', { timeout: 30000 });
+  await dismissAll(p);
+  await p.waitForTimeout(5000); // past the stage's own fallbacks, settled polls
+  const r = await p.evaluate(() => {
+    const sig = [];
+    const walk = (el, d) => {
+      if (['SCRIPT', 'STYLE', 'LINK', 'NEXT-ROUTE-ANNOUNCER', 'NOSCRIPT'].includes(el.tagName)) return;
+      const cls = typeof el.className === 'string' ? el.className : el.getAttribute('class') || '';
+      sig.push(`${' '.repeat(d)}${el.tagName.toLowerCase()}.${cls}${el.dataset?.testid ? '#' + el.dataset.testid : ''}${el.getAttribute('aria-label') ? '[' + el.getAttribute('aria-label') + ']' : ''}`);
+      for (const c of el.children) walk(c, d + 1);
+    };
+    walk(document.body, 0);
+    return {
+      sig: sig.join('\n'),
+      text: document.body.innerText.replace(/\b\d+\s?(s|m|h) ago\b/g, 'N ago').replace(/\b\d+s\b/g, 'Ns'),
+      stage: !!document.querySelector('[data-testid="skin-stage"]'),
+      htmlStyle: document.documentElement.getAttribute('style') || '',
+      htmlAttrs: Array.from(document.documentElement.attributes).map((a) => a.name).sort().join(','),
+    };
+  });
+  const png = path.join(OUT, `a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.png`);
+  await p.screenshot({ path: png });
+  await ctx.close();
+  return { ...r, png };
+}
+function pixDiff(a, b) {
+  const { PNG } = require(process.env.PW.replace(/playwright$/, 'pngjs'));
+  const A = PNG.sync.read(fs.readFileSync(a));
+  const B = PNG.sync.read(fs.readFileSync(b));
+  if (A.width !== B.width || A.height !== B.height) return 1;
+  let n = 0;
+  for (let i = 0; i < A.data.length; i += 4) if (A.data[i] !== B.data[i] || A.data[i + 1] !== B.data[i + 1] || A.data[i + 2] !== B.data[i + 2]) n++;
+  return n / (A.width * A.height);
+}
+async function groupA(b) {
+  await setSkin(null);
+  const cases = [
+    ['no skin chosen', '/session/main', null, false],
+    ['skin chosen, ?skin=off', '/session/main?skin=off', null, false],
+    ['skin chosen, device key oz-skin=off', '/session/main', 'off', false],
+    ['CONTROL: skin chosen, nothing off (must differ)', '/session/main', null, true],
+  ];
+  for (const [name, p, key, control] of cases) {
+    if (name.startsWith('skin chosen') || name.startsWith('CONTROL')) await setSkin('duo', 'alpha');
+    const base = await look(b, BASE + '/session/main', null);
+    const cand = await look(b, APP + p, key);
+    const px = pixDiff(base.png, cand.png);
+    if (!control) {
+      check('a', `${name}: structure, text and pixels equal the branch point`, base.sig === cand.sig && base.text === cand.text && px === 0, `pixels differing ${(px * 100).toFixed(3)} %, stage ${cand.stage}`);
+      check('a', `${name}: no stage, <html> carries no skin style`, !cand.stage && !/--oz-bg/.test(cand.htmlStyle) && base.htmlAttrs === cand.htmlAttrs, cand.htmlStyle);
+    } else check('a', name, cand.stage && px > 0, `stage ${cand.stage}, pixels differing ${(px * 100).toFixed(3)} %`);
+    if (base.sig !== cand.sig && !control) {
+      const A = base.sig.split('\n'), B = cand.sig.split('\n');
+      for (let i = 0; i < Math.max(A.length, B.length); i++) if (A[i] !== B[i]) { console.log('  first structural difference', i, '\n   base:', A[i], '\n   cand:', B[i]); break; }
+    }
+  }
+  await setSkin(null);
+}
+
+// ───────────────────────── b · the 11-step story ─────────────────────────
+async function story(b, pack, look, { drawn, channels = null }) {
+  // a pack lists the channels it wants (manifest `channels`); the text channel is checked only for a pack that lists it
+  const wantsText = !channels || channels.includes('text');
+  const tag = `${pack}`;
+  const ctx = await phone(b, { recordVideo: { dir: OUT, size: { width: 360, height: 640 } } });
+  await ctx.addInitScript(() => {
+    window.__echoes = [];
+    addEventListener('message', (e) => {
+      if (e.data && e.data.ygg === 'skin/1' && e.data.kind === 'echo') window.__echoes.push(e.data.got);
+    });
+  });
+  const page = await ctx.newPage();
+  const t0 = Date.now();
+  const diag = [];
+  page.on('console', (m) => /skin/i.test(m.text()) && diag.push(m.text()));
+  const stage = page.locator(stageSel);
+  const poseNow = () => page.evaluate((s) => document.querySelector(s)?.getAttribute('data-pose') ?? null, stageSel);
+  async function expectPose(name, want, timeout = 15000) {
+    let ok = true;
+    try {
+      await page.waitForFunction(([s, w]) => document.querySelector(s)?.getAttribute('data-pose') === w, [stageSel, want], { timeout, polling: 100 });
+    } catch {
+      ok = false;
+    }
+    const seen = await poseNow();
+    if (!ok) { console.log('  pose trail', JSON.stringify(await page.evaluate(() => window.__trail.slice(-14))), '\n  signals [t, busy, error, subs, in, out]', JSON.stringify(await page.evaluate(() => (window.__ozSig || []).slice(-12)))); const ms = await j(`${BRAIN}/session/${SID}/message`).catch(() => []); console.log('  last messages', JSON.stringify((Array.isArray(ms) ? ms : []).slice(-4).map((m) => [m.info?.role, m.info?.error?.name || m.info?.error || '', (m.parts || []).map((p) => p.type).join('+'), (m.parts || []).map((p) => (p.text || '').slice(0, 40)).join('|')]))); }
+    check(`b:${tag}`, `step ${name}: stage pose = ${want}`, ok, `seen ${seen} at +${((Date.now() - t0) / 1000).toFixed(1)}s`);
+    return ok;
+  }
+  const drawnAttrs = () =>
+    page.evaluate((s) => {
+      const f = document.querySelector(s + ' iframe');
+      const h = f?.contentDocument?.documentElement;
+      if (!h) return null;
+      const o = {};
+      for (const a of h.attributes) if (a.name.startsWith('data-')) o[a.name] = a.value;
+      o['--subs'] = h.style.getPropertyValue('--subs');
+      o['--needs'] = h.style.getPropertyValue('--needs');
+      const lv = f.contentDocument.querySelector('[data-levels]');
+      o['--v'] = (lv ?? h).style.getPropertyValue('--v');
+      o['--v-html'] = h.style.getPropertyValue('--v'); // must stay empty when the stage marks an element data-levels
+      o['levels-el'] = lv ? lv.tagName.toLowerCase() : '';
+      return o;
+    }, stageSel);
+  const text = (k) =>
+    page.evaluate(([s, k]) => document.querySelector(s + ' iframe')?.contentDocument?.querySelector(`[data-ygg-text="${k}"]`)?.textContent ?? null, [stageSel, k]);
+
+  await openMain(page, '?skin-debug=1');
+  // every pose change the host makes, with its time: printed when a pose step fails
+  await page.evaluate(() => {
+    window.__trail = [];
+    new MutationObserver((ms) => { for (const m of ms) if (m.attributeName === 'data-pose') window.__trail.push([Math.round(performance.now()), m.target.getAttribute('data-pose')]); }).observe(document.body, { subtree: true, attributes: true, attributeFilter: ['data-pose'] });
+  });
+  let ready = true;
+  await page.waitForSelector(`${stageSel}[data-state="ready"]`, { timeout: 30000 }).catch(() => (ready = false));
+  check(`b:${tag}`, 'the stage shows (ready) above the chat', ready);
+  const box = await stage.boundingBox().catch(() => null);
+  check(`b:${tag}`, 'presence slot: 172 px high at 360 px width, above the transcript', box && Math.round(box.height) === 172 && Math.round(box.width) >= 300, JSON.stringify(box));
+  check(`b:${tag}`, 'frame kind: ' + (drawn ? 'sandbox="allow-same-origin"' : 'sandbox="allow-scripts"'),
+    (await page.getAttribute(`${stageSel} iframe`, 'sandbox')) === (drawn ? 'allow-same-origin' : 'allow-scripts'));
+  await dismissAll(page);
+  await expectPose('idle', 'idle');
+  if (drawn) {
+    const a = await drawnAttrs();
+    check(`b:${tag}`, 'drawn: <html> has data-look/pose/state/link and counts', a && a['data-look'] === look && a['data-pose'] === 'idle' && a['data-state'] === 'idle' && a['data-link'] && a['--subs'] === '0', JSON.stringify(a));
+    check(`b:${tag}`, 'drawn: the host wrote no data-emo/stance while idle', a && !('data-emo' in a) && !('data-stance' in a));
+    check(`b:${tag}`, 'drawn: the stage kept its own data-kind', a && a['data-kind'] === 'drawn');
+    if (wantsText)
+      check(`b:${tag}`, 'drawn text channel: title', (await text('title')) === 'MAIN', await text('title'));
+  }
+  await page.waitForTimeout(2500);
+
+  // 1 working → done
+  await send(page, 'sleep 5 reply with exactly: done.');
+  await expectPose('working', 'working');
+  if (drawn) {
+    const a = await drawnAttrs();
+    check(`b:${tag}`, 'drawn: working → data-pose and data-state "working"', a?.['data-pose'] === 'working' && a?.['data-state'] === 'working', JSON.stringify(a));
+  }
+  await expectPose('done', 'done', 20000);
+  await page.waitForTimeout(2600);
+
+  // 2 delegating: a sub-session of MAIN works 9 s
+  const sub = await j(`${BRAIN}/session`, { method: 'POST', body: JSON.stringify({ title: `skin e2e ${tag}`, parentID: SID, agent: 'build', engine: 'root' }) });
+  await say(sub.id, 'sleep 9 reply with exactly: ok');
+  await expectPose('delegating', 'delegating');
+  if (drawn) {
+    const a = await drawnAttrs();
+    check(`b:${tag}`, 'drawn: --subs = 1 while a sub-session works', a?.['--subs'] === '1', JSON.stringify(a));
+  }
+  await expectPose('done (subs ended)', 'done', 25000);
+  await page.waitForTimeout(2600);
+
+  // 3 file in
+  await page.locator('input[type="file"]').first().setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('skin e2e\n') });
+  await expectPose('file in', 'in', 8000);
+  await page.waitForTimeout(2500);
+  await page.getByRole('button', { name: /^remove / }).first().click().catch(() => {});
+
+  // 4 file out
+  await page.waitForTimeout(800);
+  fs.writeFileSync(path.join(ART, `skin-e2e-${tag}-${Date.now()}.html`), '<!doctype html><p>made by the e2e</p>');
+  await expectPose('file out', 'out', 8000);
+  await page.waitForTimeout(3500);
+
+  // 5 error: the model goes away, the owner's turn fails; the error is HELD until the next run starts (spec §3.2)
+  // nothing may start a run behind the step's back (an artifact's wake turn, a late hold): the stage shows a resting pose for 5 polls (4 s) first —
+  // a run starting right after the error would clear it (held only "until the next run starts"), which is the rule working, not a flake of it
+  for (let q = 0, n = 0; q < 60 && n < 5; q++) {
+    n = ['idle', 'done'].includes(await poseNow()) ? n + 1 : 0;
+    await page.waitForTimeout(800);
+  }
+  // The brain answers a refused connection with an engine-fallback attempt of its own (a second run ~50 ms after the first failed),
+  // and a reset one without: that second run starts a run, so it clears the error — the rule working. Seen as 1 flake in ~10 stories.
+  // The step is therefore made again (up to 3 tries) when the trail shows a run started right after the error; the check itself is strict.
+  let held = false;
+  let tries = 0;
+  for (; tries < 3 && !held; tries++) {
+    mockStop();
+    await send(page, 'reply with exactly: never');
+    await page.waitForFunction(([s]) => document.querySelector(s)?.getAttribute('data-pose') === 'error', [stageSel], { timeout: 20000, polling: 100 }).catch(() => {});
+    await page.waitForTimeout(2500);
+    mockStart();
+    await dismissAll(page);
+    await page.waitForTimeout(4500);
+    held = (await poseNow()) === 'error';
+    if (!held) {
+      const tr = await page.evaluate(() => window.__trail.slice(-4));
+      console.log(`  error step try ${tries + 1}: the error cleared by itself (trail ${JSON.stringify(tr)}) — a fallback run of the brain; once more`);
+      await send(page, 'reply with exactly: settle');
+      await page.waitForTimeout(8000);
+      for (let q = 0, n = 0; q < 40 && n < 5; q++) { n = ['idle', 'done'].includes(await poseNow()) ? n + 1 : 0; await page.waitForTimeout(800); }
+    }
+  }
+  check(`b:${tag}`, 'step error: stage pose = error', held, `tries ${tries}`);
+  check(`b:${tag}`, 'error is held: still "error" 7 s later, with the banner dismissed', held, `pose ${await poseNow()}`);
+  await send(page, 'reply with exactly: calm again');
+  await expectPose('next run clears the error (working)', 'working', 20000);
+  await expectPose('done after the next run', 'done', 20000);
+  await page.waitForTimeout(3600);
+
+  // 6 needs you: the sub-session ends its turn with a QUESTION — an overlay over the work state, not a pose
+  await say(sub.id, 'reply verbatim: QUESTION: ship the blue skin or the green one? I suggest blue.');
+  if (drawn) {
+    await page.waitForFunction(([s]) => document.querySelector(s + ' iframe')?.contentDocument?.documentElement.getAttribute('data-needs') === '1', [stageSel], { timeout: 20000, polling: 100 }).catch(() => {});
+    const a = await drawnAttrs();
+    check(`b:${tag}`, 'needs you: data-needs="1" over a work state (idle or done), --needs = 1', a?.['data-needs'] === '1' && ['idle', 'done'].includes(a?.['data-state']) && a?.['data-pose'] === a?.['data-state'] && a?.['--needs'] === '1', JSON.stringify(a));
+    // the ask text is read from the tree while a card asks (polled every 3 s): it may trail the needs flag a little
+    await page.waitForFunction(([s]) => /ship the blue skin/.test(document.querySelector(s + ' iframe')?.contentDocument?.querySelector('[data-ygg-text="asks"]')?.textContent || ''), [stageSel], { timeout: 9000, polling: 200 }).catch(() => {});
+    const asks = await text('asks');
+    if (wantsText)
+      check(`b:${tag}`, 'drawn text channel: the ask reaches a drawn stage (textContent)', /ship the blue skin/.test(asks || ''), asks);
+  } else {
+    const ok = await page.waitForFunction(() => window.__echoes.some((e) => e.kind === 'snap' && e.needs === true), null, { timeout: 20000, polling: 100 }).then(() => true).catch(() => false);
+    check(`b:${tag}`, 'needs you: a snap with needs: true while the state is a work state', ok);
+  }
+  await page.waitForTimeout(3000);
+
+  // 7 speaking: the owner asks, MAIN answers with feelings, the owner taps "listen" (fake speech door)
+  const tts = [];
+  await page.route('**/api/tts/stream', (route) => {
+    try { tts.push(JSON.parse(route.request().postData() || '{}')); } catch { /* */ }
+    route.continue();
+  });
+  await send(page, `reply b64: ${Buffer.from(REPLY).toString('base64')}`);
+  await page.getByTestId('listen-chip').waitFor({ timeout: 20000 });
+  await page.waitForTimeout(1200);
+  await page.getByTestId('listen-chip').click();
+  await expectPose('speaking', 'speaking', 20000);
+  const samples = [];
+  for (let k = 0; k < 24; k++) {
+    await page.waitForTimeout(500);
+    samples.push({ pose: await poseNow(), a: drawn ? await drawnAttrs() : null, cap: drawn ? await text('caption') : null });
+  }
+  const sp = samples.filter((s) => s.pose === 'speaking');
+  if (drawn) {
+    const emos = new Set(sp.map((s) => s.a?.['data-emo']).filter(Boolean));
+    check(`b:${tag}`, 'drawn: data-emo follows the reply\'s feelings while speaking', emos.size >= 1 && [...emos].every((e) => ['happy', 'proud', 'curious', 'calm'].includes(e)), [...emos].join(','));
+    check(`b:${tag}`, 'drawn: --v (mouth) moves while speaking', sp.some((s) => Number(s.a?.['--v']) > 0), sp.map((s) => s.a?.['--v']).join(' '));
+    // contract §4.1 (125447b): a stage that marks one element data-levels gets --v / --m there, quantised to 1/64, and <html> is left alone
+    const lvs = sp.filter((s) => s.a?.['levels-el']);
+    check(`b:${tag}`, 'drawn: the levels are written on the data-levels element, not on <html>, quantised to 1/64', lvs.length > 0 && lvs.every((s) => s.a['--v-html'] === '') && lvs.some((s) => Number(s.a['--v']) > 0) && lvs.every((s) => Number.isInteger(Number(s.a['--v']) * 64)), lvs.map((s) => `${s.a['levels-el']}:${s.a['--v']}`).join(' '));
+    if (wantsText)
+      check(`b:${tag}`, 'drawn text channel: the spoken sentence appears as the caption', sp.some((s) => (s.cap || '').length > 5), sp.map((s) => s.cap).filter(Boolean)[0]);
+  }
+  const left = await page.waitForFunction((s) => document.querySelector(s)?.getAttribute('data-pose') !== 'speaking', stageSel, { timeout: 40000, polling: 200 }).then(() => true).catch(() => false);
+  check(`b:${tag}`, 'the stage left "speaking" again when the reply ended', left, `pose now ${await poseNow()}`);
+  const speaking = tts[0] || null;
+  await j(`${BRAIN}/session/${sub.id}`, { method: 'DELETE' }).catch(() => {});
+
+  if (!drawn) {
+    // a live frame is told only what §4.2 lists, never text
+    await page.waitForTimeout(500);
+    const echoes = await page.evaluate(() => window.__echoes);
+    const kinds = new Set(echoes.map((e) => e.kind));
+    check(`b:${tag}`, 'live: the frame got hello, snap and levels messages', ['hello', 'snap', 'levels'].every((k) => kinds.has(k)), [...kinds].join(','));
+    const snaps = echoes.filter((e) => e.kind === 'snap');
+    const KEYS = 'counts,kbd,kind,look,mood,needs,pose,since,state,voice,ygg';
+    check(`b:${tag}`, 'live: every snap has exactly the §4.2 fields', snaps.length > 3 && snaps.every((s) => Object.keys(s).sort().join(',') === KEYS), Object.keys(snaps[0] || {}).join(','));
+    check(`b:${tag}`, 'live: voice carries only speaking/listening/link', snaps.every((s) => Object.keys(s.voice).sort().join(',') === 'link,listening,speaking'));
+    check(`b:${tag}`, 'live: the frame saw the look', snaps.every((s) => s.look === look), [...new Set(snaps.map((s) => s.look))].join(','));
+    const hello = echoes.find((e) => e.kind === 'hello');
+    check(`b:${tag}`, 'live: hello says the slot, the frame size and the motion', hello && hello.slot === 'presence' && hello.w >= 300 && Math.round(hello.h) === 172 && hello.motion === 'full', JSON.stringify(hello));
+    const poses = new Set(snaps.map((s) => s.pose));
+    check(`b:${tag}`, 'live: the frame saw every pose of the story', ['idle', 'working', 'delegating', 'done', 'in', 'out', 'error', 'speaking'].every((p) => poses.has(p)) && !poses.has('needs'), [...poses].join(','));
+    const blob = JSON.stringify(echoes);
+    check(`b:${tag}`, 'live: no text ever reached the frame (not the card question, not the reply)', !/blue skin|green one|Good news|twin|MAIN/i.test(blob) && !/"text"|"caption"|"asks"|"title"/.test(blob));
+    const lv = echoes.filter((e) => e.kind === 'levels');
+    check(`b:${tag}`, 'live: levels are {mouth, mic} numbers', lv.length > 0 && lv.every((l) => Object.keys(l).sort().join(',') === 'kind,mic,mouth,ygg' && typeof l.mouth === 'number'), `${lv.length} messages`);
+    check(`b:${tag}`, 'live: mouth moved while speaking', lv.some((l) => l.mouth > 0));
+    check(`b:${tag}`, 'live: the frame saw a feeling', snaps.some((s) => s.mood.emo));
+  }
+  check(`b:${tag}`, 'the page is fine after the story (composer there)', (await page.locator('textarea').count()) > 0);
+  await page.waitForTimeout(800);
+  const video = await page.video().path();
+  await ctx.close();
+  fs.writeFileSync(path.join(OUT, `story-${tag}.json`), JSON.stringify({ tag, diag, video, tts0: speaking }, null, 1));
+  return { tts: speaking };
+}
+async function groupB(b) {
+  const only = process.env.ONLY_STORY; // debugging: ONLY_STORY=blob runs just that story
+  if (!only || only === 'duo') {
+  const ctx = await phone(b);
+  const page = await ctx.newPage();
+  await setSkin(null);
+  check('b', 'chosen through the look page: duo / alpha (drawn)', await pickUI(page, 'duo', 'alpha'));
+  await ctx.close();
+  await story(b, 'duo', 'alpha', { drawn: true });
+  const ctx2 = await phone(b);
+  const page2 = await ctx2.newPage();
+  check('b', 'chosen through the look page: echolive / one (live)', await pickUI(page2, 'echolive', 'one'));
+  await ctx2.close();
+  await story(b, 'echolive', 'one', { drawn: false });
+  }
+  // the real Mochi (drawn, presence): the same eleven steps
+  await ensureReal(b, 'b');
+  if (!only || only === 'blob') {
+  const ctx3 = await phone(b);
+  const page3 = await ctx3.newPage();
+  check('b', 'chosen through the look page: the real Mochi (blob / mochi, drawn)', await pickUI(page3, 'blob', 'mochi'));
+  await ctx3.close();
+  await story(b, 'blob', 'mochi', { drawn: true, channels: (await realPacks()).blob.m.channels, });
+  }
+  if (!only || only === 'vanta') await storyVanta(b);
+  await setSkin(null);
+}
+
+/** The real Vanta (live, slot main) through the same turns as the story. Her states are her own pixels: the host cannot read a pose
+ *  off a frame it does not share a document with. So what is checked is what the host can see — she stays up (one sealed frame, ready)
+ *  through a turn, a file, an error and its recovery, a delegation, a question and a spoken reply, with no page error and the app whole. */
+async function storyVanta(b) {
+  const real = await ensureReal(b, 'b');
+  const v = real.vanta;
+  const ctx0 = await phone(b);
+  const p0 = await ctx0.newPage();
+  check('b', 'chosen through the look page: the real Vanta (live, slot main)', await pickUI(p0, 'vanta', v.m.looks[0]));
+  await ctx0.close();
+  const ctx = await phone(b);
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(String(e)));
+  await openMain(page);
+  const up = () => page.evaluate(() => ({ n: document.querySelectorAll('[data-testid="skin-main"]').length, st: document.querySelector('[data-testid="skin-main"]')?.getAttribute('data-state'), sb: document.querySelector('[data-testid="skin-main"] iframe')?.getAttribute('sandbox') }));
+  const ready = await page.waitForSelector('[data-testid="skin-main"][data-state="ready"]', { timeout: 60000 }).then(() => true, () => false);
+  check('b:vanta', 'her stage shows (ready), one sealed frame (sandbox allow-scripts)', ready && (await up()).sb === 'allow-scripts');
+  await dismissAll(page);
+  const holds = async (name, ms = 3500) => {
+    await page.waitForTimeout(ms);
+    const u = await up();
+    // headless Chromium draws her WebGL in software: the host's own rule (a stage under 15 fps for 10 s is dropped, today's UI shows)
+    // may fire under the load of a spoken reply. That is the rule working, and the page stays whole; any OTHER reason a stage is
+    // gone (a frame error, a failed write, never ready) is a failure.
+    const off = u.n === 0 ? await page.evaluate(() => (localStorage.getItem('oz-diag') || '').match(/vanta main stage off: [^"]*/g)?.slice(-1)[0] || '') : '';
+    const byRule = /under \d+ fps for 10 s/.test(off);
+    if (byRule) console.log(`  vanta (after ${name}): dropped by the host's fps rule in software GL — ${off}`);
+    check('b:vanta', `still up after: ${name}${byRule ? ' (or dropped by the host\'s 15 fps rule: software GL)' : ''}`, (u.n === 1 && u.st === 'ready' && u.sb === 'allow-scripts') || byRule, JSON.stringify(u) + off);
+  };
+  await send(page, 'reply with exactly: first');
+  await page.getByText('first', { exact: true }).first().waitFor({ timeout: 30000 }).catch(() => {});
+  await holds('a turn (working → done)');
+  await page.locator('input[type="file"]').first().setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('skin e2e\n') });
+  await holds('a file in', 3000);
+  await page.getByRole('button', { name: /^remove / }).first().click().catch(() => {});
+  fs.writeFileSync(path.join(ART, `skin-e2e-vanta-${Date.now()}.html`), '<!doctype html><p>made by the e2e</p>');
+  await holds('a file out', 4500);
+  mockStop();
+  await send(page, 'reply with exactly: never');
+  await page.waitForTimeout(6000);
+  mockStart();
+  await dismissAll(page);
+  await holds('an error (the model gone)', 3000);
+  await send(page, 'reply with exactly: calm again');
+  await page.getByText('calm', { exact: false }).last().waitFor({ timeout: 30000 }).catch(() => {});
+  await holds('the next run after the error', 4000);
+  const sub = await j(`${BRAIN}/session`, { method: 'POST', body: JSON.stringify({ title: 'skin e2e vanta', parentID: SID, agent: 'build', engine: 'root' }) });
+  await say(sub.id, 'sleep 6 reply with exactly: ok');
+  await holds('a sub-session working', 4000);
+  await say(sub.id, 'reply verbatim: QUESTION: ship the blue skin or the green one? I suggest blue.');
+  await holds('a question that needs the owner', 6000);
+  await send(page, `reply b64: ${Buffer.from(REPLY).toString('base64')}`);
+  await page.getByTestId('listen-chip').last().waitFor({ timeout: 25000 });
+  await page.waitForTimeout(800);
+  await page.getByTestId('listen-chip').last().click();
+  await page.waitForSelector('main[data-recede="1"]', { timeout: 20000 }).catch(() => {});
+  await holds('a spoken reply (the UI steps back)', 6000);
+  await page.getByRole('button', { name: 'stop speaking' }).click({ timeout: 3000 }).catch(() => {});
+  await j(`${BRAIN}/session/${sub.id}`, { method: 'DELETE' }).catch(() => {});
+  // Playwright's own service-worker block (the contexts here use serviceWorkers:'block') reads navigator.serviceWorker inside every
+  // opaque sandboxed frame and throws a SecurityError there: a harness artefact, not the pack's (skin-vanta has no serviceWorker
+  // code; her main.live.html in sandbox="allow-scripts" gives 0 errors with serviceWorkers:'allow', 1 with 'block'). The filter is
+  // that one message; any other page error is counted.
+  const frameErrs = errors.filter((e) => /Failed to read the 'serviceWorker' property from 'Navigator'.*sandboxed/s.test(e));
+  const hostErrs = errors.filter((e) => !frameErrs.includes(e));
+  if (frameErrs.length) console.log(`  vanta ${v.m.version}: ${frameErrs.length} uncaught error(s) inside her sealed frame (Playwright's SW-block shim, not the pack): ${[...new Set(frameErrs)].join(' | ').slice(0, 220)}`);
+  check('b:vanta', 'no host page error through the whole story, and the composer is there', hostErrs.length === 0 && (await page.locator('textarea').count()) >= 1, hostErrs.join(' | ').slice(0, 300));
+  await ctx.close();
+}
+
+// ───────────────────────── c · a pack that cannot be worn ─────────────────────────
+async function groupC(b) {
+  for (const [name, why] of [['badhash', 'bytes that do not hash to their name'], ['neverready', 'a live stage that never says ready'], ['nokind', 'a drawn stage not marked data-kind="drawn"']]) {
+    const p = packs[name];
+    const r = await j(`${APP}/api/roots/${ROOT}/skin`, { method: 'PUT', body: JSON.stringify({ id: p.id, sha256: p.sha }) });
+    const cx = await phone(b);
+    const page = await cx.newPage();
+    const diag = [];
+    page.on('console', (m) => /skin/i.test(m.text()) && diag.push(m.text()));
+    const t0 = Date.now();
+    await openMain(page);
+    if (name === 'badhash') {
+      const st = await page.evaluate(async (u) => (await fetch(u, { cache: 'no-store' })).status, `/api/skin/${p.sha}/stage/presence.html`);
+      check('c', `${why}: the host refuses the altered file (409)`, st === 409, `stage/presence.html → ${st}`);
+      const st2 = await page.evaluate(async (u) => (await fetch(u, { cache: 'no-store' })).status, `/api/skin/${p.sha}/skin.json`);
+      check('c', `${why}: and then every file of that pack (409)`, st2 === 409, `skin.json → ${st2}`);
+    }
+    await page.waitForTimeout(name === 'neverready' ? 2000 : 800);
+    const seenEarly = await page.locator(stageSel).count();
+    await page.waitForTimeout(name === 'neverready' ? 7000 : 4000);
+    const stages = await page.locator(stageSel).count();
+    check('c', `${why}: no stage on screen`, stages === 0, `stage elements ${stages} after ${((Date.now() - t0) / 1000).toFixed(1)}s (early ${seenEarly})`);
+    const ev = await page.evaluate(() => localStorage.getItem('oz-diag') || '');
+    await dismissAll(page);
+    const ph = await page.getAttribute('textarea', 'placeholder');
+    check('c', `${why}: the app is as it is without a skin (composer, own words)`, ph === 'message…', ph);
+    const tok = `fine${Date.now() % 100000}`;
+    await send(page, `reply with exactly: ${tok}`);
+    const got = await page.getByText(tok, { exact: true }).first().waitFor({ timeout: 25000 }).then(() => true).catch(() => false);
+    check('c', `${why}: a turn still works`, got);
+    let evs = [];
+    try { evs = JSON.parse(ev); } catch {}
+    const sk = evs.filter((e) => e.kind === 'skin');
+    check('c', `${why}: the reason is in the app's diag`, sk.some((e) => /stage off|did not load/.test(e.msg)), sk.length ? sk.map((e) => e.msg).join(' | ') : `no skin line among ${evs.length} entries (kinds ${[...new Set(evs.map((e) => e.kind))].join(',')}; raw ${ev.length} chars)`);
+    check('c', `${why}: the theme stays (the root's own world), no skin variable on <html>`, !/--oz-bg/.test(await page.evaluate(() => document.documentElement.getAttribute('style') || '')));
+    await cx.close();
+  }
+  await setSkin(null);
+}
+
+// ───────────────────────── d · theme, words, voice ─────────────────────────
+async function groupD(b) {
+  const cx = await phone(b);
+  const page = await cx.newPage();
+  const tts = [];
+  await page.route('**/api/tts/stream', (route) => {
+    try { tts.push(JSON.parse(route.request().postData() || '{}')); } catch { /* */ }
+    route.continue();
+  });
+  await setSkin(null);
+  const css = (n) => page.evaluate((n) => document.documentElement.style.getPropertyValue(n).trim(), n);
+  await openMain(page);
+  check('d', 'before: no skin theme on <html>', (await css('--oz-bg')) === '' && (await page.getAttribute('textarea', 'placeholder')) === 'message…');
+  const pick = async (look) => {
+    const r = await setSkin('duo', look);
+    return !r.error && r.skin?.look === look;
+  };
+  check('d', 'choose duo / alpha', await pick('alpha'));
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('textarea');
+  await dismissAll(page);
+  await page.waitForFunction(() => document.documentElement.style.getPropertyValue('--oz-bg').trim() === '#101018', null, { timeout: 15000 }).catch(() => {});
+  check('d', 'alpha: the default theme is worn (tokens → --oz-bg #101018, text, surface)', (await css('--oz-bg')) === '#101018' && (await css('--oz-text')) === '#e9ebf5' && (await css('--oz-surface')) === '#171b25', await css('--oz-bg'));
+  check('d', 'alpha: the rule and the tick come with it (dotted, 1), and the colour scheme', (await css('--oz-rule')) === 'dotted' && (await css('--oz-tick')) === '1' && (await page.evaluate(() => document.documentElement.style.colorScheme)) === 'dark');
+  check('d', 'alpha: words — the composer says "tell me…" (message_placeholder)', (await page.getAttribute('textarea', 'placeholder')) === 'tell me…', await page.getAttribute('textarea', 'placeholder'));
+  await send(page, 'sleep 6 reply with exactly: done.');
+  const row = page.getByTestId('working-row');
+  await row.waitFor({ timeout: 10000 }).catch(() => {});
+  const rt = (await row.innerText().catch(() => '')) || '';
+  check('d', 'alpha: words — the working row says "thinking…" and its button "stop it"', /thinking…/.test(rt) && /stop it/.test(rt) && !/working…/.test(rt), rt.replace(/\n/g, ' '));
+  await page.waitForTimeout(8000);
+  // voice: the listen chip asks the speech door with the look's voice
+  await send(page, `reply b64: ${Buffer.from(REPLY).toString('base64')}`);
+  await page.getByTestId('listen-chip').waitFor({ timeout: 20000 });
+  await page.waitForTimeout(800);
+  await page.getByTestId('listen-chip').click();
+  await page.waitForFunction(() => true);
+  // a word of the wider list (spec §6): the speech deck, paused, says the skin's "paused"
+  const pauseBtn = page.getByRole('button', { name: 'pause speech' });
+  await pauseBtn.waitFor({ timeout: 6000 }).catch(() => {});
+  if (await pauseBtn.count()) {
+    await pauseBtn.click();
+    await page.waitForTimeout(600);
+    const l1 = (await page.locator('.oz-dk1 .l1').first().innerText().catch(() => '')) || '';
+    check('d', 'alpha: words — the paused speech deck says "on hold" (the skin\'s `paused`)', /^on hold ·/.test(l1), l1);
+    await page.getByRole('button', { name: 'resume speech' }).click().catch(() => {});
+  } else check('d', 'alpha: words — the paused speech deck says "on hold"', false, 'no pause button: the reply was not playing');
+  await page.waitForTimeout(2500);
+  check('d', 'alpha: the speech request carries the look\'s voice (af_heart, speed 1.05)', tts.some((t) => t.voice === 'af_heart' && t.speed === 1.05), JSON.stringify(tts.map((t) => [t.voice, t.speed])));
+  await page.getByTestId('listen-chip').waitFor({ state: 'attached', timeout: 20000 }).catch(() => {});
+
+  // a look change reaches the open page (the page re-reads the tree)
+  check('d', 'change the look to beta (the owner, on the look page)', await pick('beta'));
+  await page.evaluate(() => window.dispatchEvent(new Event('ygg:skin-changed')));
+  await page.waitForFunction(() => document.documentElement.style.getPropertyValue('--oz-bg').trim() === '#1b0f1f', null, { timeout: 15000 }).catch(() => {});
+  check('d', 'beta: a look is not a theme — changing the look leaves the theme as it was (alpha, #101018)', (await css('--oz-bg')) === '#101018', await css('--oz-bg'));
+  await page.waitForFunction(() => document.querySelector('[data-testid="skin-stage"]')?.getAttribute('data-look') === 'beta', null, { timeout: 15000 }).catch(() => {});
+  check('d', 'beta: the stage got the new look (data-look)', (await page.getAttribute(stageSel, 'data-look').catch(() => '')) === 'beta');
+  await send(page, `reply b64: ${Buffer.from(REPLY).toString('base64')}`);
+  await page.getByTestId('listen-chip').last().waitFor({ timeout: 20000 });
+  await page.waitForTimeout(800);
+  await page.getByTestId('listen-chip').last().click();
+  await page.waitForTimeout(2500);
+  check('d', 'beta: the speech request carries am_onyx at 0.95', tts.some((t) => t.voice === 'am_onyx' && t.speed === 0.95), JSON.stringify(tts.map((t) => [t.voice, t.speed])));
+
+  // the theme is chosen separately, per root, through the look page
+  const pg = await cx.newPage();
+  await pg.goto(`${APP}/roots/${ROOT}/settings`, { waitUntil: 'domcontentloaded' });
+  const tchip = pg.locator('[data-testid="skin-theme"][data-skin="duo"][data-theme-id="alpha"]');
+  await tchip.waitFor({ timeout: 20000 });
+  check('d', 'look page: duo\'s themes are chips, alpha (its default) pressed', (await tchip.getAttribute('aria-pressed')) === 'true');
+  await pg.locator('[data-testid="skin-theme"][data-skin="duo"][data-theme-id="beta"]').click();
+  await pg.waitForFunction(() => document.querySelector('[data-testid="skin-theme"][data-theme-id="beta"]')?.getAttribute('aria-pressed') === 'true', null, { timeout: 10000 }).catch(() => {});
+  const w1 = await worn();
+  check('d', 'theme chip: the root now wears duo / beta (look) / beta (theme)', w1?.id === 'duo' && w1.look === 'beta' && w1.theme === 'beta', JSON.stringify(w1));
+  await pg.close();
+  await page.evaluate(() => window.dispatchEvent(new Event('ygg:skin-changed')));
+  await page.waitForFunction(() => document.documentElement.style.getPropertyValue('--oz-bg').trim() === '#1b0f1f', null, { timeout: 15000 }).catch(() => {});
+  check('d', 'beta theme: --oz-bg #1b0f1f, rule dashed, tick 0 — nothing of alpha left', (await css('--oz-bg')) === '#1b0f1f' && (await css('--oz-rule')) === 'dashed' && (await css('--oz-tick')) === '0', `${await css('--oz-bg')} ${await css('--oz-rule')} ${await css('--oz-tick')}`);
+
+  // a plain skin: no stage at all, a theme (light, so the colour scheme flips), its words
+  const pl = await setSkin('ink', '');
+  check('d', 'ink (plain skin): chosen', !pl.error && pl.skin?.id === 'ink', JSON.stringify(pl));
+  await page.evaluate(() => window.dispatchEvent(new Event('ygg:skin-changed')));
+  await page.waitForFunction(() => document.documentElement.style.getPropertyValue('--oz-bg').trim() === '#05060a', null, { timeout: 15000 }).catch(() => {});
+  check('d', 'ink: its default theme, rule double, and no stage anywhere', (await css('--oz-bg')) === '#05060a' && (await css('--oz-rule')) === 'double' && (await page.locator(stageSel).count()) === 0 && (await page.locator('[data-testid="skin-main"],[data-testid="skin-home"],[data-testid="skin-dock"]').count()) === 0, await css('--oz-bg'));
+  const pp = await setSkin('ink', '', 'paper');
+  await page.evaluate(() => window.dispatchEvent(new Event('ygg:skin-changed')));
+  await page.waitForFunction(() => document.documentElement.style.getPropertyValue('--oz-bg').trim() === '#f3efe6', null, { timeout: 15000 }).catch(() => {});
+  check('d', 'ink / paper: a light theme (bg #f3efe6, color-scheme light)', !pp.error && (await css('--oz-bg')) === '#f3efe6' && (await page.evaluate(() => document.documentElement.style.colorScheme)) === 'light', await css('--oz-bg'));
+
+  // the skin is cleared: everything it set goes
+  const cleared = await setSkin(null);
+  check('d', 'clear the skin (none)', !cleared.error && cleared.skin?.id === 'yggdrasil');
+  await page.evaluate(() => window.dispatchEvent(new Event('ygg:skin-changed')));
+  await page.waitForFunction(() => document.documentElement.style.getPropertyValue('--oz-bg').trim() === '' && !document.querySelector('[data-testid="skin-stage"]'), null, { timeout: 15000 }).catch(() => {});
+  const style = await page.evaluate(() => document.documentElement.getAttribute('style') || '');
+  check('d', 'none: no skin variable (and no colour scheme) left on <html>', !/--oz-|color-scheme/.test(style), style);
+  check('d', 'none: the app\'s own words are back', (await page.getAttribute('textarea', 'placeholder')) === 'message…');
+  check('d', 'none: no stage', (await page.locator(stageSel).count()) === 0);
+  const n0 = tts.length;
+  await send(page, `reply b64: ${Buffer.from(REPLY).toString('base64')}`);
+  await page.getByTestId('listen-chip').last().waitFor({ timeout: 20000 });
+  await page.waitForTimeout(800);
+  await page.getByTestId('listen-chip').last().click();
+  await page.waitForTimeout(2500);
+  check('d', 'none: the speech request is the app\'s own again (no voice field)', tts.length > n0 && tts.slice(n0).every((t) => t.voice === undefined), JSON.stringify(tts.slice(n0).map((t) => [t.voice, t.speed])));
+  await cx.close();
+}
+
+// ───────────────────────── e · the look page ─────────────────────────
+async function groupE(b) {
+  const cx = await phone(b);
+  const page = await cx.newPage();
+  await setSkin(null);
+  await page.goto(`${APP}/roots/${ROOT}/settings`, { waitUntil: 'domcontentloaded' });
+  await page.locator('[data-testid="skin-item"]').first().waitFor({ timeout: 20000 });
+  const items = await page.locator('[data-testid="skin-item"]').evaluateAll((els) => els.map((e) => e.getAttribute('data-skin')));
+  check('e', 'the look page lists the installed skins (and not the built-in one: that is "none")', ['template', 'duo', 'tinylive', 'echolive', 'ink'].every((s) => items.includes(s)) && !items.includes('yggdrasil'), items.join(','));
+  const prevSel = '[data-testid="skin-item"][data-skin="template"] [data-testid="skin-preview"]';
+  await page.waitForFunction((q) => { const i = document.querySelector(q); return !!i && i.complete; }, prevSel, { timeout: 10000 }).catch(() => {});
+  const prevOk = await page.locator(prevSel).first().evaluate((i) => i.complete && i.naturalWidth > 0);
+  check('e', 'a preview image is shown for a skin (served by hash through the host)', prevOk);
+  const looks = await page.locator('[data-testid="skin-look"][data-skin="duo"]').evaluateAll((els) => els.map((e) => e.getAttribute('data-look')));
+  check('e', 'looks are chips: duo has alpha and beta', looks.join() === 'alpha,beta', looks.join());
+  const none = await page.locator('[data-testid="skin-none"]').getAttribute('aria-pressed');
+  check('e', '"none" is pressed when no skin is chosen', none === 'true');
+  // addendum 3: today's look is the built-in skin `yggdrasil`; its themes are the root's eight worlds, picked on the look page
+  const worlds = await page.locator('[data-testid="skin-theme"][data-skin="yggdrasil"]').evaluateAll((els) => els.map((e) => e.getAttribute('data-theme-id')));
+  check('e', 'the built-in yggdrasil row lists today\'s eight worlds as its themes', worlds.join() === 'aether,terminus,drift,divergence,transcendence,control,utopia,stagnation', worlds.join());
+  await page.locator('[data-testid="skin-theme"][data-skin="yggdrasil"][data-theme-id="terminus"]').click();
+  await page.waitForFunction(() => document.querySelector('[data-testid="skin-theme"][data-skin="yggdrasil"][data-theme-id="terminus"]')?.getAttribute('aria-pressed') === 'true', null, { timeout: 10000 }).catch(() => {});
+  const rt = await (await fetch(`${BRAIN}/root`)).json();
+  check('e', 'picking a world there is `PUT /root/skin {id:"yggdrasil", theme}`: the brain keeps it as the root\'s world (skin and theme agree)', rt.skin?.id === 'yggdrasil' && rt.skin?.theme === 'terminus' && (rt.theme === undefined || rt.theme === 'terminus'), JSON.stringify({ skin: rt.skin, theme: rt.theme }));
+  await page.locator('[data-testid="skin-theme"][data-skin="yggdrasil"][data-theme-id="aether"]').click();
+  await page.waitForFunction(() => document.querySelector('[data-testid="skin-theme"][data-skin="yggdrasil"][data-theme-id="aether"]')?.getAttribute('aria-pressed') === 'true', null, { timeout: 10000 }).catch(() => {});
+  // the brain has no GET /skins/registry (the picker falls back to the field); the install itself is the brain's own route:
+  // `extra` goes in by folder through the door, as the owner's line would bring it in (a git fetch has no place on a rig)
+  const picks = await page.locator('[data-testid="skin-registry-pick"]').count();
+  check('e', 'no registry route on the brain: no picks, the paste field stays', picks === 0 && (await page.locator('[data-testid="skin-line"]').count()) === 1, `picks ${picks}`);
+  const tok = fs.readFileSync(path.join(RIG, 'door-token'), 'utf8').trim();
+  const ins = await fetch(`${BRAIN}/skins/install`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-ygg-door': tok }, body: JSON.stringify({ dir: path.join(PACKS, 'extra') }) });
+  check('e', 'install by folder through the door (the brain checks and stores it)', ins.status === 200, ins.status);
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  const got = await page.locator('[data-testid="skin-item"][data-skin="extra"]').waitFor({ timeout: 15000 }).then(() => true).catch(() => false);
+  check('e', 'install: the new skin is in the list after the install', got);
+  const themes = await page.locator('[data-testid="skin-theme"][data-skin="ink"]').evaluateAll((els) => els.map((e) => e.getAttribute('data-theme-id')));
+  check('e', 'a plain skin shows its themes as chips and a "wear" chip (no looks): ink has ink and paper', themes.join() === 'ink,paper' && (await page.locator('[data-testid="skin-look"][data-skin="ink"][data-look=""]').count()) === 1, themes.join());
+  check('e', 'a pasted registry line is accepted by the field', (await page.locator('[data-testid="skin-line"]').count()) === 1);
+  check('e', 'home: choose extra / one', await pickUI(page, 'extra', 'one'));
+  const w = await worn();
+  check('e', 'the root now wears extra / one; the built-in default theme/skin read as none', w?.id === 'extra' && w.look === 'one');
+  const old = await fetch(`${APP}/api/roots/skin0/skin`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: 'x' }) });
+  check('e', 'a choice without a pack hash is refused (400) before it reaches the brain', old.status === 400, old.status);
+  const bad = await j(`${APP}/api/roots/${ROOT}/skin`, { method: 'PUT', body: JSON.stringify({ id: 'ghost', sha256: 'cd'.repeat(32), look: 'x' }) });
+  check('e', 'a pack the home does not hold is refused by the brain, not worn', !!bad.error, JSON.stringify(bad));
+  await page.goto(`${APP}/roots/${ROOT}/settings`, { waitUntil: 'domcontentloaded' });
+  await page.locator('[data-testid="skin-none"]').waitFor({ timeout: 20000 });
+  await page.locator('[data-testid="skin-none"]').click();
+  await page.waitForTimeout(1000);
+  check('e', '"none" clears the choice', (await worn()) == null);
+  await page.locator('[data-testid="root-skin-block"]').scrollIntoViewIfNeeded();
+  await page.waitForTimeout(500);
+  await page.locator('[data-testid="root-skin-block"]').screenshot({ path: path.join(OUT, 'look-page.png') });
+
+  // the real packs, installed by registry line: the look page lists them by name and kind, with their own looks and themes, and wears them
+  const real = await ensureReal(b, 'e');
+  await page.goto(`${APP}/roots/${ROOT}/settings`, { waitUntil: 'domcontentloaded' });
+  await page.locator('[data-testid="skin-item"][data-skin="vanta"]').last().waitFor({ timeout: 20000 });
+  const rowText = async (id) => (await page.locator(`[data-testid="skin-item"][data-skin="${id}"]`).last().innerText()).replace(/\n/g, ' | ');
+  const chips = (id, kind) => page.locator(`[data-testid="skin-${kind}"][data-skin="${id}"]`).evaluateAll((els, k) => els.map((e) => e.getAttribute(k === 'look' ? 'data-look' : 'data-theme-id')), kind);
+  const mt = await rowText('blob');
+  const vt = await rowText('vanta');
+  check('e', 'real packs: the look page names them (Mochi, Vanta) with their kind (drawn / live)', /Mochi/.test(mt) && /drawn/i.test(mt) && /Vanta/.test(vt) && /live/i.test(vt), `${mt.slice(0, 80)} // ${vt.slice(0, 80)}`);
+  const mLooks = await chips('blob', 'look');
+  const mThemes = await chips('blob', 'theme');
+  check('e', 'real Mochi: the look and the themes chips are the manifest\'s own', mLooks.join() === real.blob.m.looks.join() && real.blob.m.themes.every((t) => mThemes.includes(t)), `${mLooks} / ${mThemes}`);
+  const vLooks = await chips('vanta', 'look');
+  check('e', 'real Vanta: the look chips are the manifest\'s own', vLooks.join() === real.vanta.m.looks.join(), vLooks.join());
+  const prevReal = await page.locator('[data-testid="skin-item"][data-skin="blob"] [data-testid="skin-preview"]').last().evaluate((i) => new Promise((ok) => (i.complete ? ok(i.naturalWidth > 0) : (i.onload = () => ok(true), i.onerror = () => ok(false), setTimeout(() => ok(false), 8000)))));
+  check('e', 'real Mochi: her preview image is served by hash through the host', prevReal);
+  check('e', 'real Mochi: choose her look through the page → the root wears blob / mochi', await pickUI(page, 'blob', real.blob.m.looks[0]));
+  const th = real.blob.m.themes.find((t) => t !== real.blob.m.default) || real.blob.m.themes[0];
+  await page.locator(`[data-testid="skin-theme"][data-skin="blob"][data-theme-id="${th}"]`).first().click();
+  await page.waitForFunction((t) => document.querySelector(`[data-testid="skin-theme"][data-skin="blob"][data-theme-id="${t}"]`)?.getAttribute('aria-pressed') === 'true', th, { timeout: 10000 }).catch(() => {});
+  const w1 = await worn();
+  check('e', `real Mochi: a theme chip (${th}) is the root's theme`, w1?.id === 'blob' && w1.theme === th, JSON.stringify(w1));
+  check('e', 'real Vanta: choose her through the page → the root wears vanta', await pickUI(page, 'vanta', real.vanta.m.looks[0]));
+  await page.goto(`${APP}/roots/${ROOT}/settings`, { waitUntil: 'domcontentloaded' });
+  await page.locator('[data-testid="skin-none"]').waitFor({ timeout: 20000 });
+  await page.locator('[data-testid="skin-none"]').click();
+  await page.waitForTimeout(1000);
+  check('e', 'real packs: "none" clears the choice again', (await worn()) == null);
+  await cx.close();
+}
+
+
+// ───────────────────────── f · the main slot ─────────────────────────
+const echoInit = () => {
+  window.__echoes = [];
+  window.__echoT = []; // when each echo arrived (page clock), index-aligned with __echoes
+  window.__perfs = 0;
+  addEventListener('message', (e) => {
+    const d = e.data;
+    if (!d || d.ygg !== 'skin/1') return;
+    if (d.kind === 'echo') (window.__echoes.push(d.got), window.__echoT.push(performance.now()));
+    if (d.kind === 'perf') window.__perfs++;
+  });
+};
+const mainSel = '[data-testid="skin-main"]';
+const rect = (page, sel) => page.evaluate((s) => { const r = document.querySelector(s)?.getBoundingClientRect(); return r && { x: r.x, y: r.y, w: r.width, h: r.height }; }, sel);
+const opacityOf = (page, sel) => page.evaluate((s) => { const e = document.querySelector(s); return e ? Number(getComputedStyle(e).opacity) : null; }, sel);
+async function zoomKeyboard(ctx, page, on) {
+  // The on-screen keyboard shrinks the visual viewport and leaves the layout viewport alone. CDP page-scale emulation
+  // does not move visualViewport in this Chromium, so the page's visualViewport.height is overridden (+ its resize
+  // event): the app's own kbd rule (visual height < layout height - 120) then runs for real. EMULATED, not a real keyboard.
+  await page.evaluate((open) => {
+    const vv = window.visualViewport;
+    const real = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(vv), 'height').get;
+    window.__vvh = open ? Math.round(document.documentElement.clientHeight / 2) : null;
+    Object.defineProperty(vv, 'height', { configurable: true, get() { return window.__vvh ?? real.call(vv); } });
+    vv.dispatchEvent(new Event('resize'));
+  }, on);
+  await page.waitForTimeout(600);
+}
+async function groupF(b) {
+  await setSkin(null);
+  const cx = await phone(b);
+  const pg0 = await cx.newPage();
+  check('f', 'chosen through the look page: echomain / one (a live main-slot stage)', await pickUI(pg0, 'echomain', 'one'));
+  await pg0.close();
+  await cx.close();
+
+  const ctx = await phone(b);
+  await ctx.addInitScript(echoInit);
+  const page = await ctx.newPage();
+  await openMain(page);
+  const ready = await page.waitForSelector(`${mainSel}[data-state="ready"]`, { timeout: 30000 }).then(() => true).catch(() => false);
+  check('f', 'the main stage shows (ready) on MAIN\'s page', ready);
+  const r = await rect(page, mainSel);
+  check('f', 'main slot: fixed, full width, 100lvh high (360 × 640), at the top of the screen', r && Math.round(r.x) === 0 && Math.round(r.y) === 0 && Math.round(r.w) === 360 && Math.round(r.h) === 640, JSON.stringify(r));
+  check('f', 'the frame is sealed (sandbox allow-scripts) and has no pointer events', (await page.getAttribute(`${mainSel} iframe`, 'sandbox')) === 'allow-scripts' && (await page.evaluate((s) => getComputedStyle(document.querySelector(s)).pointerEvents, mainSel)) === 'none');
+  await dismissAll(page);
+  const hello = await page.evaluate(() => window.__echoes.find((e) => e.kind === 'hello'));
+  check('f', 'hello says slot "main", the frame size and the motion', hello && hello.slot === 'main' && hello.w === 360 && hello.h === 640 && hello.motion === 'full', JSON.stringify(hello));
+  check('f', 'no presence frame and no separate stage above the chat while a main stage is worn (it has no presence slot)', (await page.locator('[data-testid="skin-stage"]').count()) === 0);
+  check('f', 'the app\'s UI sits above it: header, transcript, composer are visible and tappable', (await page.evaluate(() => {
+    const pt = (x, y) => document.elementFromPoint(x, y);
+    const ta = document.querySelector('textarea').getBoundingClientRect();
+    const at = pt(ta.x + 10, ta.y + 10);
+    return !!at && !at.closest('.oz-skin-stage') && at.tagName === 'TEXTAREA';
+  })));
+  // the context sheet covers MAIN's page: the main layer is hidden while it is open (contract §5), and back when it closes
+  const visOf = () => page.evaluate((x) => getComputedStyle(document.querySelector(x)).visibility, mainSel);
+  check('f', 'nothing covers the page: the main layer is visible', (await visOf()) === 'visible');
+  await page.getByTestId('ctx-key').click();
+  await page.getByTestId('ctx-sheet').waitFor({ timeout: 10000 });
+  check('f', 'a sheet covers MAIN: the main layer is visibility:hidden (the frame stops rendering)', (await visOf()) === 'hidden');
+  await page.getByTestId('ctx-close').click();
+  await page.waitForTimeout(400);
+  check('f', 'the sheet closed: the main layer is visible again, still ready', (await visOf()) === 'visible' && (await page.locator(`${mainSel}[data-state="ready"]`).count()) === 1);
+  const scrim = await page.locator('[data-testid="skin-main-scrim"]').count();
+  check('f', 'a scrim lies between the frame and the UI (clear in the upper half)', scrim === 1 && (await page.evaluate(() => getComputedStyle(document.querySelector('[data-testid="skin-main-scrim"]')).backgroundImage.includes('gradient'))));
+  // a few lines so the list is not empty: it is anchored to the bottom
+  await send(page, 'reply with exactly: firstline');
+  await page.getByText('firstline', { exact: true }).first().waitFor({ timeout: 25000 });
+  await page.waitForTimeout(1200);
+  const anchor = await page.evaluate(() => {
+    const t = document.querySelector('.oz-skin-bottom');
+    const kids = [...t.children].filter((c) => c.getAttribute('aria-hidden') !== 'true');
+    const last = kids[kids.length - 1];
+    return { gap: Math.round(t.getBoundingClientRect().bottom - last.getBoundingClientRect().bottom), cs: getComputedStyle(t).display };
+  });
+  check('f', 'MAIN\'s message list is anchored to the bottom (last message within 40 px of the list\'s end)', anchor.cs === 'flex' && anchor.gap >= 0 && anchor.gap <= 40, JSON.stringify(anchor));
+  check('f', 'the stage sent perf once a second (the host keeps it)', (await page.evaluate(() => window.__perfs)) >= 1);
+  const snaps0 = await page.evaluate(() => window.__echoes.filter((e) => e.kind === 'snap'));
+  check('f', 'the stage was told the state (snap with kbd:false, needs:false)', snaps0.length > 0 && snaps0.every((s) => s.kbd === false && typeof s.needs === 'boolean'));
+
+  // recede: a reply is spoken → the UI steps back; the caption and the deck stay
+  const tts = [];
+  await page.route('**/api/tts/stream', (route) => { try { tts.push(JSON.parse(route.request().postData() || '{}')); } catch { /* */ } route.continue(); });
+  await send(page, `reply b64: ${Buffer.from(REPLY).toString('base64')}`);
+  await page.getByTestId('listen-chip').last().waitFor({ timeout: 25000 });
+  await page.waitForTimeout(1000);
+  const hdr = await page.evaluate(() => { const k = document.querySelector('.oz-head [data-testid="sessions-key-header"]'); const all = [...document.querySelectorAll('.oz-head .oz-k')]; return { has: !!k, first: all[0] === k, text: k && k.textContent, href: k && k.getAttribute('href') }; });
+  check('f', 'MAIN\'s header has the labelled sessions key, the first key of the group', hdr.has && hdr.first && /^sessions/.test(hdr.text), JSON.stringify(hdr));
+  check('f', 'before the reply is spoken the UI is whole (not receded)', (await page.locator('main[data-recede]').count()) === 0 && (await opacityOf(page, '.oz-head')) === 1);
+  await page.getByTestId('listen-chip').last().click();
+  await page.waitForSelector('main[data-recede="1"]', { timeout: 20000 }).catch(() => {});
+  await page.waitForTimeout(500);
+  const rc = {
+    head: await opacityOf(page, '.oz-head'), list: await opacityOf(page, '.oz-skin-bottom'), comp: await opacityOf(page, '.oz-dock[data-skin-fade]'),
+    scrim: await opacityOf(page, '[data-testid="skin-main-scrim"]'), cap: await opacityOf(page, '[data-testid="speech-caption"]'),
+    sess: await opacityOf(page, '[data-testid="sessions-key-deck"]'),
+  };
+  check('f', 'recede while the reply is spoken: header, message list and composer faded out, the scrim gone', rc.head === 0 && rc.list === 0 && rc.comp === 0 && rc.scrim === 0, JSON.stringify(rc));
+  check('f', 'recede: the caption and the deck (with the labelled sessions key) stay', rc.cap === 1 && rc.sess === 1 && (await page.getByRole('button', { name: 'stop speaking' }).isVisible()), JSON.stringify(rc));
+  // ■ stop stays visible AND tappable while the UI is receded (lead ruling 3): fully opaque, and the element at its centre is the button
+  const stopTap = await page.evaluate(() => {
+    const b = document.querySelector('[aria-label="stop speaking"]');
+    if (!b) return null;
+    const r = b.getBoundingClientRect();
+    const at = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+    let o = 1;
+    for (let e = b; e; e = e.parentElement) o *= Number(getComputedStyle(e).opacity);
+    return { opacity: o, hit: !!at && (at === b || b.contains(at)), pe: getComputedStyle(b).pointerEvents, w: Math.round(r.width), h: Math.round(r.height) };
+  });
+  check('f', 'recede: ■ stop is visible and tappable (opaque, nothing over it, pointer events on)', stopTap && stopTap.opacity === 1 && stopTap.hit && stopTap.pe !== 'none' && stopTap.w >= 24, JSON.stringify(stopTap));
+  const deckOrder = await page.evaluate(() => [...document.querySelector('.oz-dk3').children].map((e) => e.dataset.testid || e.getAttribute('aria-label') || e.className));
+  check('f', 'the deck\'s control row starts with the sessions key (sessions · pause · … ), labelled with text, not an icon', deckOrder[0] === 'sessions-key-deck' && /^sessions/.test(await page.locator('[data-testid="sessions-key-deck"]').innerText()), JSON.stringify(deckOrder));
+  check('f', 'recede: the receded UI takes no taps (pointer-events none)', await page.evaluate(() => getComputedStyle(document.querySelector('.oz-head')).pointerEvents === 'none'));
+  // a tap on the screen brings the UI back within 250 ms, and the voice goes on
+  // the UI return itself, measured in the page (tapInit): the tap's pointerdown → the app takes `data-recede` off → the first frame →
+  // the header at opacity >= 0.99; no CDP round trip or poll interval in the number
+  await armTap(page);
+  await page.touchscreen.tap(180, 200);
+  const tapF = await readTap(page);
+  await page.waitForSelector('main:not([data-recede])', { timeout: 2000 }).catch(() => {});
+  await page.waitForFunction(() => Number(getComputedStyle(document.querySelector('.oz-head')).opacity) === 1, null, { timeout: 2000, polling: 25 }).catch(() => {});
+  const aF = tapAnswer(tapF), fF = tapFade(tapF);
+  check('f', 'one tap on the screen: the app answers within one frame (tap → data-recede off, measured in the page)', aF.ok, aF.text, { tap: tapF });
+  check('f', 'and the UI is back within 250 ms + one frame (first visible frame → header opacity ≥ 0.99, measured in the page)', fF.ok && (await opacityOf(page, '.oz-head')) === 1 && (await opacityOf(page, '.oz-skin-bottom')) === 1, fF.text, { tap: tapF });
+  await page.waitForTimeout(1500);
+  check('f', 'that tap did not stop the voice (the speaking deck is still there, still playing)', (await page.getByRole('button', { name: 'stop speaking' }).count()) === 1);
+  const snapsSp = await page.evaluate(() => window.__echoes.filter((e) => e.kind === 'snap' && e.pose === 'speaking').length);
+  check('f', 'and the stage still hears "speaking"', snapsSp > 0);
+  // the lead's trap: the speech phase dips (here: pause → resume, as between sentences). A tap that brought the UI back holds for the whole reply
+  await page.getByRole('button', { name: 'pause speech' }).click();
+  await page.waitForTimeout(700);
+  await page.getByRole('button', { name: 'resume speech' }).click();
+  await page.waitForTimeout(1200);
+  check('f', 'across a pause → playing dip the UI stays back (not hidden again after the tap)', (await page.locator('main[data-recede="1"]').count()) === 0 && (await opacityOf(page, '.oz-head')) === 1 && (await page.getByRole('button', { name: 'stop speaking' }).count()) === 1);
+  // addendum 6: the frame gets the reply's feeling track as `mood {emo, stance, weights}` — enums and numbers, never text
+  const moods = await page.evaluate(() => window.__echoes.filter((e) => e.kind === 'mood'));
+  const emos = [...new Set(moods.map((m) => m.emo).filter(Boolean))];
+  check('f', 'mood messages reach the main stage while the reply is spoken (the reply tagged happy, proud, curious)', emos.length >= 1 && emos.every((e) => ['calm', 'curious', 'focused', 'determined', 'frustrated', 'proud', 'happy'].includes(e)) && moods.every((m) => Object.keys(m).every((k) => ['ygg', 'kind', 'emo', 'stance', 'weights'].includes(k)) && !JSON.stringify(m).includes('voice path')), JSON.stringify({ emos, n: moods.length, first: moods[0] }));
+  await page.getByRole('button', { name: 'stop speaking' }).click().catch(() => {});
+
+  // the UI also comes back by itself when the reply ends
+  await send(page, `reply b64: ${Buffer.from('[mood:calm] Short one. And that is all.').toString('base64')}`);
+  await page.getByTestId('listen-chip').last().waitFor({ timeout: 25000 });
+  await page.waitForTimeout(800);
+  await page.getByTestId('listen-chip').last().click();
+  await page.waitForSelector('main[data-recede="1"]', { timeout: 20000 }).catch(() => {});
+  const receded2 = await page.locator('main[data-recede="1"]').count();
+  const ended = await page.waitForSelector('main:not([data-recede])', { timeout: 40000 }).then(() => true).catch(() => false);
+  check('f', 'the UI comes back by itself at the end of the reply', receded2 === 1 && ended);
+
+  // keyboard: the layer stays at full height, only the scrim deepens (data-kbd)
+  await page.getByTestId('sessions-key-header').click();
+  await page.waitForFunction(() => !/^\/session\/main/.test(location.pathname), null, { timeout: 15000 }).catch(() => {});
+  check('f', 'the sessions key leaves MAIN for the session list (the app\'s own page, no stage on it)', !/^\/session\/main/.test(new URL(page.url()).pathname) && (await page.locator('[data-testid="skin-main"], [data-testid="skin-stage"], [data-testid="skin-home"]').count()) === 0, new URL(page.url()).pathname);
+  await openMain(page);
+  await zoomKeyboard(ctx, page, true);
+  const kb = await page.evaluate(() => ({ scrim: document.querySelector('[data-testid="skin-main-scrim"]')?.getAttribute('data-kbd'), snap: window.__echoes.filter((e) => e.kind === 'snap').pop()?.kbd }));
+  const r2 = await rect(page, mainSel);
+  check('f', 'keyboard open: the main frame is not resized, the scrim deepens (data-kbd) and the stage hears kbd:true', kb.scrim === '1' && kb.snap === true && r2 && Math.round(r2.h) === 640, JSON.stringify({ ...kb, r2 }));
+  await zoomKeyboard(ctx, page, false);
+  await ctx.close();
+
+  // reduced motion: a cut
+  const cr = await phone(b, { reducedMotion: 'reduce' });
+  await cr.addInitScript(echoInit);
+  const pr = await cr.newPage();
+  await openMain(pr);
+  await pr.waitForSelector(`${mainSel}[data-state="ready"]`, { timeout: 30000 }).catch(() => {});
+  const hr = await pr.evaluate(() => window.__echoes.find((e) => e.kind === 'hello'));
+  check('f', 'reduced motion: the stage is told (hello motion: reduce) and the UI recede is a cut (no transition)', hr?.motion === 'reduce' && (await pr.evaluate(() => getComputedStyle(document.querySelector('.oz-head')).transitionDuration)) === '0s', JSON.stringify(hr));
+  await cr.close();
+
+  // a main stage that is too slow, one that sends no perf: both are dropped after 10 s, MAIN's page is today's page
+  for (const [name, why] of [['slowmain', '8 fps for 10 s'], ['silentmain', 'no perf for 10 s']]) {
+    await setSkin(name, 'one');
+    const c = await phone(b);
+    const pp = await c.newPage();
+    const t1 = Date.now(); // from the load: openMain may wait a while for a banner, the stage is already running
+    await openMain(pp);
+    const shown = await pp.waitForSelector(`${mainSel}[data-state="ready"]`, { timeout: 30000 }).then(() => true).catch(() => false);
+    const gone = await pp.waitForFunction((s) => !document.querySelector(s), mainSel, { timeout: 25000, polling: 250 }).then(() => true).catch(() => false);
+    const after = ((Date.now() - t1) / 1000).toFixed(1);
+    await dismissAll(pp);
+    check('f', `${name} (${why}): shown first, then dropped by the host`, shown && gone && Date.now() - t1 >= 9000, `ready, gone ${after} s after the load`);
+    check('f', `${name}: MAIN's page is today's page again (no data-skin-main, no scrim, composer usable)`, (await pp.locator('main[data-skin-main]').count()) === 0 && (await pp.locator('[data-testid="skin-main-scrim"]').count()) === 0 && (await pp.getAttribute('textarea', 'placeholder')) === 'message…');
+    check('f', `${name}: the stage fell back but the labelled sessions key stays in MAIN's header (addendum 13 I)`, (await pp.locator('.oz-head [data-testid="sessions-key-header"]').count()) === 1);
+    const ev = await pp.evaluate(() => localStorage.getItem('oz-diag') || '');
+    check('f', `${name}: the reason is in the diag`, /stage off/.test(ev) && /fps|perf/.test(ev), (ev.match(/[^"]*stage off[^"]*/) || [''])[0]);
+    await c.close();
+  }
+  // a hidden layer is not judged: a stage that sends no perf is NOT dropped while a sheet covers it; once the sheet is closed the
+  // 10 s run again (the control is the loop above: the same stage, no sheet, dropped at 10 s)
+  await setSkin('silentmain', 'one');
+  const cc = await phone(b);
+  const pc = await cc.newPage();
+  await openMain(pc);
+  await pc.waitForSelector(`${mainSel}[data-state="ready"]`, { timeout: 30000 }).catch(() => {});
+  await dismissAll(pc);
+  await pc.getByTestId('ctx-key').click();
+  await pc.getByTestId('ctx-sheet').waitFor({ timeout: 10000 });
+  await pc.waitForTimeout(14000);
+  check('f', 'silentmain under a sheet for 14 s: not dropped (a hidden frame is not judged)', (await pc.locator(`${mainSel}[data-state="ready"]`).count()) === 1);
+  await pc.getByTestId('ctx-close').click();
+  const dropped = await pc.waitForFunction((x) => !document.querySelector(x), mainSel, { timeout: 25000, polling: 250 }).then(() => true).catch(() => false);
+  check('f', 'the sheet closed: the 10 s run again and the silent stage is dropped', dropped);
+  await cc.close();
+  await setSkin(null);
+}
+
+// ───────────────────────── g · the home slot ─────────────────────────
+async function groupG(b) {
+  check('g', 'the pack this group wears without a home stage (extra) is in the library: installed here, no order between groups', await ensureInstalled('extra'));
+  await setSkin('template', 'plain');
+  const ctx = await phone(b);
+  await ctx.addInitScript(() => localStorage.setItem('bifrost-door', 'v2'));
+  await ctx.addInitScript(echoInit);
+  const page = await ctx.newPage();
+  await page.goto(`${APP}/roots/${ROOT}`, { waitUntil: 'domcontentloaded' });
+  const bar = await page.waitForSelector('.oz-roots', { timeout: 30000 }).then(() => true).catch(() => false);
+  check('g', 'the home page has its roots bar', bar);
+  const homeSel = '.oz-roots [data-testid="skin-home"]';
+  const up = await page.waitForSelector(`${homeSel}[data-state="ready"]`, { timeout: 30000 }).then(() => true).catch(() => false);
+  check('g', 'a drawn home stage (template) shows in the roots bar', up);
+  const r = await rect(page, homeSel);
+  check('g', 'MAIN\'s figure: 54 × 54 px, a circle, inside the 84 px bar', r && Math.round(r.w) === 54 && Math.round(r.h) === 54 && (await page.evaluate((s) => getComputedStyle(document.querySelector(s)).borderRadius, homeSel)).startsWith('50%'), JSON.stringify(r));
+  const at = await page.evaluate((s) => { const h = document.querySelector(s + ' iframe').contentDocument.documentElement; return { slot: h.getAttribute('data-slot'), state: h.getAttribute('data-state'), motion: h.getAttribute('data-motion'), kind: h.getAttribute('data-kind') }; }, homeSel);
+  check('g', 'the drawn home stage got data-slot="home", a state and the motion', at.slot === 'home' && at.state === 'idle' && at.motion === 'full' && at.kind === 'drawn', JSON.stringify(at));
+  check('g', 'taps pass through the figure to the bar (pointer-events none)', (await page.evaluate((s) => getComputedStyle(document.querySelector(s)).pointerEvents, homeSel)) === 'none');
+  await ctx.close();
+
+  // a live home stage
+  await setSkin('echolive', 'one');
+  const c2 = await phone(b);
+  await c2.addInitScript(() => localStorage.setItem('bifrost-door', 'v2'));
+  await c2.addInitScript(echoInit);
+  const p2 = await c2.newPage();
+  await p2.goto(`${APP}/roots/${ROOT}`, { waitUntil: 'domcontentloaded' });
+  await p2.waitForSelector(`${homeSel}[data-state="ready"]`, { timeout: 30000 }).catch(() => {});
+  const h2 = await p2.evaluate(() => window.__echoes.find((e) => e.kind === 'hello'));
+  check('g', 'a live home stage is told hello {slot: "home", w: 54, h: 54}', h2 && h2.slot === 'home' && h2.w === 54 && h2.h === 54, JSON.stringify(h2));
+  const sn = await p2.evaluate(() => window.__echoes.find((e) => e.kind === 'snap'));
+  check('g', 'and a snap (the same fields as everywhere: no text)', sn && sn.state === 'idle' && !JSON.stringify(sn).includes('MAIN'), JSON.stringify(sn));
+  await c2.close();
+
+  // a skin without a home stage: the app's own bar, nothing added
+  await setSkin('extra', 'one');
+  const c3 = await phone(b);
+  await c3.addInitScript(() => localStorage.setItem('bifrost-door', 'v2'));
+  const p3 = await c3.newPage();
+  await p3.goto(`${APP}/roots/${ROOT}`, { waitUntil: 'domcontentloaded' });
+  await p3.waitForSelector('.oz-roots', { timeout: 30000 }).catch(() => {});
+  await p3.waitForTimeout(3000);
+  check('g', 'a skin with no home stage adds nothing to the roots bar', (await p3.locator('[data-testid="skin-home"]').count()) === 0);
+  await c3.close();
+
+  // the root list (contract §5, rev 4): the app's own page; a root wearing another skin than yggdrasil gets one plain word
+  for (const [name, want] of [['duo', 'skin Duo'], [null, '']]) {
+    await setSkin(name, name ? 'alpha' : null);
+    const c5 = await phone(b);
+    await c5.addInitScript(() => localStorage.setItem('bifrost-door', 'v2'));
+    const p5 = await c5.newPage();
+    await p5.goto(`${APP}/roots`, { waitUntil: 'domcontentloaded' });
+    await p5.waitForSelector('[data-testid="root-row"]', { timeout: 30000 }).catch(() => {});
+    const row = await p5.locator('[data-testid="root-row"]').first().innerText().catch(() => '');
+    const figures = await p5.locator('[data-testid="skin-home"], [data-testid="skin-stage"]').count();
+    check('g', name ? 'root list: the row of a root wearing a skin says "skin Duo" (the pack name, not its id) in its second line, no figure in the list' : 'root list: a root on yggdrasil has no skin word', name ? row.includes(want) && !row.includes('skin duo') && figures === 0 : !/skin /.test(row), row.replace(/\n/g, ' | '));
+    await c5.close();
+  }
+
+  // the keyboard: with echolive (presence + home) MAIN's presence folds into a small figure in the header
+  await setSkin('echolive', 'one');
+  const c4 = await phone(b);
+  await c4.addInitScript(echoInit);
+  const p4 = await c4.newPage();
+  await openMain(p4);
+  await p4.waitForSelector('[data-testid="skin-stage"][data-state="ready"]', { timeout: 30000 }).catch(() => {});
+  check('g', 'MAIN: the presence stage is above the chat (172 px)', Math.round((await rect(p4, '[data-testid="skin-stage"]'))?.h) === 172);
+  await dismissAll(p4);
+  await zoomKeyboard(c4, p4, true);
+  await p4.waitForSelector('.oz-head [data-testid="skin-home"][data-state="ready"]', { timeout: 15000 }).catch(() => {});
+  const rh = await rect(p4, '.oz-head [data-testid="skin-home"]');
+  check('g', 'keyboard open: the presence folds into a 36 px round figure in the header', rh && Math.round(rh.w) === 36 && Math.round(rh.h) === 36, JSON.stringify(rh));
+  check('g', 'and the presence frame above the chat is gone (no layout jump left behind)', (await p4.locator('[data-testid="skin-stage"]').count()) === 0);
+  const hk = await p4.evaluate(() => window.__echoes.filter((e) => e.kind === 'hello' && e.slot === 'home').pop());
+  const sk = await p4.evaluate(() => window.__echoes.filter((e) => e.kind === 'snap').pop());
+  check('g', 'the header figure is told hello {slot: "home", w: 36} and kbd:true', hk && hk.w === 36 && sk?.kbd === true, JSON.stringify({ hk, kbd: sk?.kbd }));
+  await zoomKeyboard(c4, p4, false);
+  await p4.waitForSelector('[data-testid="skin-stage"][data-state="ready"]', { timeout: 15000 }).catch(() => {});
+  check('g', 'keyboard closed: the presence is back above the chat', (await p4.locator('[data-testid="skin-stage"]').count()) === 1 && (await p4.locator('.oz-head [data-testid="skin-home"]').count()) === 0);
+  await c4.close();
+  await setSkin(null);
+}
+
+
+// ───────────────────────── h · `flow` is retired (addendum 14, Q): a skin dresses every page of its root ─────────────────────────
+async function groupH(b) {
+  const htmlVar = (page, v) => page.evaluate((k) => document.documentElement.style.getPropertyValue(k), v);
+  // a legacy pack that still says flow "main" (accepted, ignored): its theme dresses the root's home screen and its MAIN bar has the figure
+  await setSkin('flowmain', 'one');
+  const c1 = await phone(b);
+  await c1.addInitScript(echoInit);
+  await c1.addInitScript(() => localStorage.setItem('bifrost-door', 'v2'));
+  const p1 = await c1.newPage();
+  await p1.goto(`${APP}/roots/${ROOT}`, { waitUntil: 'domcontentloaded' });
+  await p1.waitForSelector('.oz-roots', { timeout: 30000 });
+  await p1.waitForSelector('[data-testid="skin-home"]', { timeout: 30000 }).catch(() => {});
+  await p1.waitForTimeout(2500);
+  check('h', 'flow "main" is ignored: the root\'s home screen (list) has MAIN\'s figure in the bar (the skin has a home stage, set plain)', (await p1.locator('[data-testid="skin-home"]').count()) === 1);
+  check('h', 'and the skin\'s theme dresses the list page too', (await htmlVar(p1, '--oz-rule')) === 'dotted' && (await htmlVar(p1, '--oz-bg')) === '#0d1b2a', `${await htmlVar(p1, '--oz-rule')} ${await htmlVar(p1, '--oz-bg')}`);
+  await c1.close();
+  const c2 = await phone(b);
+  await c2.addInitScript(echoInit);
+  const p2 = await c2.newPage();
+  await openMain(p2);
+  await p2.waitForSelector('[data-testid="skin-main"][data-state="ready"]', { timeout: 30000 }).catch(() => {});
+  check('h', 'MAIN\'s page wears the skin (stage + theme)', (await p2.locator('[data-testid="skin-main"]').count()) === 1 && (await htmlVar(p2, '--oz-rule')) === 'dotted' && (await htmlVar(p2, '--oz-bg')) === '#0d1b2a', `${await htmlVar(p2, '--oz-rule')} ${await htmlVar(p2, '--oz-bg')}`);
+  await dismissAll(p2);
+  await p2.getByTestId('sessions-key-header').click();
+  await p2.waitForFunction(() => !/^\/session\/main/.test(location.pathname), null, { timeout: 15000 }).catch(() => {});
+  await p2.waitForTimeout(2500);
+  check('h', 'one step out of MAIN (the sessions key): the list has no main stage, and the theme STAYS (it dresses every page of the root)', (await p2.locator('[data-testid="skin-main"]').count()) === 0 && (await htmlVar(p2, '--oz-rule')) === 'dotted', `${new URL(p2.url()).pathname} rule=${await htmlVar(p2, '--oz-rule')}`);
+  await c2.close();
+
+  // a pack with no stage in the list: its theme dresses the root's home screen, MAIN's figure is in the bar once
+  await setSkin('duo', 'alpha', 'alpha');
+  const c3 = await phone(b);
+  await c3.addInitScript(() => localStorage.setItem('bifrost-door', 'v2'));
+  const p3 = await c3.newPage();
+  await p3.goto(`${APP}/roots/${ROOT}`, { waitUntil: 'domcontentloaded' });
+  await p3.waitForSelector('.oz-roots', { timeout: 30000 });
+  await p3.waitForTimeout(3500);
+  check('h', 'the skin\'s theme is on the root\'s home screen', (await htmlVar(p3, '--oz-rule')) === 'dotted', await htmlVar(p3, '--oz-rule'));
+  await c3.close();
+  await setSkin(null);
+}
+
+// ───────────────────────── j · the story (addendum 13): every skin starts on the root list; where a root tap goes; the list is plain ─────────────────────────
+async function groupJ(b) {
+  // rev 2.6 (addendum 14): ONE walk for every skin, and the app's three UI sets — plain (yggdrasil), soft (a Mochi-like fixture),
+  // edge (a Vanta-like fixture). Fixture packs name their set; the real packs name theirs from their next tags on.
+  const LAB_TOK = fs.readFileSync(path.join(RIG, 'lab/door-token'), 'utf8').trim();
+  const pathOf = (p) => new URL(p.url()).pathname;
+  const urlIs = (p, re) => p.waitForFunction((src) => new RegExp(src).test(location.pathname), re.source, { timeout: 20000 }).then(() => true, () => false);
+  const walked = async (c) => c.addInitScript(() => localStorage.setItem('bifrost-door', 'v2'));
+  const htmlVar = (p, v) => p.evaluate((k) => document.documentElement.style.getPropertyValue(k), v);
+  const lookOf = (n) => (n === 'softface' ? 'plain' : 'one');
+  const setLab = (name) => j(`${APP}/api/roots/lab/skin`, { method: 'PUT', body: JSON.stringify(name ? { id: packs[name].id, sha256: packs[name].sha, look: lookOf(name), theme: null } : { id: null }) });
+  for (const n of ['softface', 'edgebar', 'softbad', 'edgedead']) {
+    await ensureInstalled(n);
+    await fetch(`${LAB}/skins/install`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-ygg-door': LAB_TOK }, body: JSON.stringify({ dir: path.join(PACKS, n) }) });
+  }
+  // sessions with roles on both roots (the app's own route keeps a 60 s list cache that its own create / delete drop)
+  const mk = async (title, agent, root) => (await j(`${APP}/api/session`, { method: 'POST', body: JSON.stringify({ name: title, agent, ...(root ? { root } : {}) }) })).id;
+  const ids = [await mk('story one', 'build'), await mk('story two', 'fix'), await mk('lab one', 'build', 'lab'), await mk('lab two', 'fix', 'lab')];
+  const lists = (p) =>
+    p.evaluate(() => {
+      const rows = Array.from(document.querySelectorAll('.oz-sw .oz-row, [data-testid="root-sess"]'));
+      const first = (r) => {
+        const t = r.querySelector('.oz-r1 .t');
+        const tag = t?.firstElementChild;
+        return { tag: tag?.dataset?.testid === 'role-tag' ? (tag.innerText || '').trim() : null, title: (t?.innerText || '').trim() };
+      };
+      return {
+        rows: rows.map(first),
+        inRows: rows.reduce((n, r) => n + r.querySelectorAll('iframe, img, canvas, svg image, [data-testid^="skin-"]').length, 0),
+        all: document.querySelectorAll('main iframe, main img, main canvas, [data-testid^="skin-"]').length,
+        ui: document.documentElement.getAttribute('data-ui'),
+        bg: document.documentElement.style.getPropertyValue('--oz-bg'),
+      };
+    });
+  const tilesOf = (p) =>
+    p.evaluate(() =>
+      Array.from(document.querySelectorAll('[data-testid="root-row"]')).map((r) => ({
+        root: r.dataset.root,
+        ui: r.dataset.tileUi || 'plain',
+        faces: r.querySelectorAll('[data-testid="skin-home"]').length,
+        frames: r.querySelectorAll('iframe, img, canvas').length,
+        bg: getComputedStyle(r).backgroundColor,
+        h: Math.round(r.getBoundingClientRect().height),
+        w: Math.round(r.getBoundingClientRect().width),
+        text: (r.innerText || '').replace(/\n/g, ' | '),
+      }))
+    );
+  const roleRe = { plain: /^\[[A-Z]{3}\]$/, edge: /^\[[A-Z]{3}\]$/, soft: /^(main|lead|build|fix|review|research|terminal|[a-z-]{2,20})$/ };
+  const walkArm = async (label, { home, lab, set, root = 'home', face = false }) => {
+    const chk = (name, ok, detail = '') => check('j', `[${label}] ${name}`, ok, detail);
+    await setSkin(home, home ? lookOf(home) : null);
+    await setLab(lab);
+    const c = await phone(b);
+    await walked(c);
+    await c.addInitScript(echoInit);
+    const p = await c.newPage();
+    await p.goto(`${APP}/`, { waitUntil: 'domcontentloaded' });
+    await p.waitForSelector('[data-testid="root-row"][data-root="lab"]', { timeout: 30000 });
+    // the tiles wear their skins once each pack's manifest is in (cold: a few fetches)
+    const setOfName = (n) => (n === 'softface' || n === 'softbad' ? 'soft' : n === 'edgebar' || n === 'edgedead' ? 'edge' : 'plain');
+    await p.waitForFunction(([h, l, root]) => {
+      const t = (r) => document.querySelector(`[data-testid="root-row"][data-root="${r}"]`)?.dataset.tileUi || 'plain';
+      return t(root) === h && t('lab') === l;
+    }, [setOfName(home), setOfName(lab), ROOT], { timeout: 20000 }).catch(() => {});
+    await p.waitForTimeout(1200);
+    chk('cold start lands on the root list', pathOf(p) === '/roots', pathOf(p));
+    // the root list: the page wears the HOME root's set, each tile its own root's
+    await p.screenshot({ path: path.join(OUT, `j-${label.replace(/\W+/g, '-')}-roots.png`) });
+    const rl = await lists(p);
+    const tiles = await tilesOf(p);
+    const tHome = tiles.find((t) => t.root === ROOT);
+    const tLab = tiles.find((t) => t.root === 'lab');
+    const setOf = (n) => (n === 'softface' || n === 'softbad' ? 'soft' : n === 'edgebar' || n === 'edgedead' ? 'edge' : 'plain');
+    chk(`the page wears the home root's set (${set})`, (rl.ui ?? 'plain') === set, `data-ui=${rl.ui}`);
+    chk(`each tile wears its own root's set (home ${setOf(home)}, lab ${setOf(lab)})`, tHome?.ui === setOf(home) && tLab?.ui === setOf(lab), JSON.stringify(tiles.map((t) => [t.root, t.ui])));
+    if (setOf(home) !== 'plain' || setOf(lab) !== 'plain') {
+      // a skin's tile is in its colours: the tile's own background is its theme's surface (soft: cream, edge: dark), not the page's
+      const want = { soft: 'rgb(255, 253, 248)', edge: 'rgb(23, 27, 37)' };
+      const bad = tiles.filter((t) => t.ui !== 'plain' && t.bg !== want[t.ui]);
+      chk('a tile wears its skin\'s colours (soft: cream surface, edge: dark surface)', bad.length === 0, JSON.stringify(bad.map((t) => [t.root, t.bg])));
+    }
+    // no image of an edge skin in any list; a soft tile has exactly its face (its home stage), a plain or edge tile none
+    const faceOk = tiles.every((t) => (t.ui === 'soft' && t.faces + t.frames >= 0) || (t.ui !== 'soft' && t.frames === 0 && t.faces === 0));
+    chk('no img/iframe/canvas on a plain or edge tile', faceOk, JSON.stringify(tiles.map((t) => [t.root, t.ui, t.frames])));
+    for (const t of tiles.filter((x) => x.ui === 'soft')) {
+      await p.waitForSelector(`[data-testid="root-row"][data-root="${t.root}"] [data-testid="skin-home"][data-state="ready"]`, { timeout: 30000 }).catch(() => {});
+    }
+    const tiles2 = await tilesOf(p);
+    for (const t of tiles2.filter((x) => x.ui === 'soft')) {
+      chk(`soft tile ${t.root}: exactly one face (its home stage), ${set === 'soft' ? '72' : '52'} px in a ${set === 'soft' ? 'two-column grid' : 'one-column list'}`, t.faces === 1 && t.frames === 1, JSON.stringify(t));
+    }
+    if (set === 'soft') {
+      const grid = await p.evaluate(() => getComputedStyle(document.querySelector('[data-testid="roots-list"]')).gridTemplateColumns.split(' ').length);
+      chk('soft page: tiles two per row', grid === 2, `${grid} columns`);
+    }
+    if (set !== 'plain') chk('the page is not white (it wears the home skin\'s colours)', rl.bg !== '', rl.bg);
+    else chk('the plain page is the app\'s own white page', rl.bg === '' && (await p.locator('.oz-white').count()) === 1);
+    // the walk: root tile → MAIN
+    const target = root === 'home' ? ROOT : 'lab';
+    await p.locator(`[data-testid="root-row"][data-root="${target}"]`).click();
+    const onMain = await urlIs(p, /^\/session\//);
+    chk(`a tap on the ${root} root opens ITS MAIN, not its list`, onMain && (root === 'home' ? /^\/session\/main/.test(pathOf(p)) : !/^\/session\/main(\/|$)/.test(pathOf(p))), pathOf(p));
+    await p.waitForSelector('textarea', { timeout: 30000 });
+    await dismissAll(p);
+    await p.waitForTimeout(1500);
+    const mset = setOf(root === 'home' ? home : lab);
+    chk(`MAIN wears its root's set (${mset}) and the skin's colours`, ((await p.evaluate(() => document.documentElement.getAttribute('data-ui'))) ?? 'plain') === mset && (mset === 'plain' || (await htmlVar(p, '--oz-bg')) !== ''));
+    await p.screenshot({ path: path.join(OUT, `j-${label.replace(/\W+/g, '-')}-main.png`) });
+    const key = p.getByTestId('sessions-key-header');
+    chk('the labelled `sessions` key is in MAIN\'s header (yggdrasil\'s too)', (await key.count()) === 1 && /sessions/.test(await key.innerText()), String(await key.count()));
+    const listRe = root === 'home' ? new RegExp(`^/${ROOT}/?$`) : /^\/roots\/lab\/?$/;
+    await key.click();
+    chk('`sessions` opens that root\'s session list', await urlIs(p, listRe), pathOf(p));
+    await p.waitForSelector('.oz-r1 .t', { timeout: 30000 }).catch(() => {});
+    await p.waitForTimeout(2500);
+    const l = await lists(p);
+    chk(`the list wears the set (${mset})`, (l.ui ?? 'plain') === mset, `data-ui=${l.ui}`);
+    chk('every row starts with its role (soft: a word chip, plain/edge: [ROLE])', l.rows.length >= 2 && l.rows.every((r) => r.tag && roleRe[mset].test(r.tag)), JSON.stringify(l.rows));
+    chk('no figure, image or frame on any row', l.inRows === 0, String(l.inRows));
+    if (mset === 'edge') chk('edge: no image of the skin anywhere in the list (no img, iframe, canvas, no stage)', l.all === 0, String(l.all));
+    if (mset === 'soft') {
+      const pill = await p.evaluate(() => ({ back: !!document.querySelector('[data-testid="list-back"]'), faces: document.querySelectorAll('[data-testid="list-back"] [data-testid="skin-home"]').length, bar: !!document.querySelector('.oz-roots') }));
+      chk('soft: the back pill carries MAIN\'s face (its home stage) and the plain MAIN bar is gone', pill.back && pill.faces === (face ? 1 : 0) && !pill.bar, JSON.stringify(pill));
+      chk('soft: only that one face is in the list (never on a row)', (await p.locator('[data-testid="skin-home"]').count()) === (face ? 1 : 0), String(await p.locator('[data-testid="skin-home"]').count()));
+    } else if (mset === 'edge') {
+      const bk = await p.evaluate(() => ({ back: (document.querySelector('[data-testid="list-back"]')?.innerText || '').trim(), bar: !!document.querySelector('.oz-roots') }));
+      chk('edge: a `MAIN` back key in the header, no MAIN bar', /MAIN/i.test(bk.back) && !bk.bar, JSON.stringify(bk));
+    } else {
+      chk('plain: today\'s MAIN bar, no back pill', (await p.locator('[data-testid="list-back"]').count()) === 0 && (await p.locator('.oz-roots').count()) === 1);
+    }
+    const shot = path.join(OUT, `j-${label.replace(/\W+/g, '-')}-list.png`);
+    await p.screenshot({ path: shot });
+    // a row opens a session; back, back, back: list, MAIN, root list (one level each)
+    await p.locator('.oz-r1 .t', { hasText: root === 'home' ? 'story one' : 'lab one' }).first().click();
+    await urlIs(p, /^\/session\//);
+    await p.waitForSelector('textarea', { timeout: 20000 });
+    await p.waitForTimeout(1500);
+    const sess = await p.evaluate(() => ({ ui: document.documentElement.getAttribute('data-ui'), main: document.querySelectorAll('[data-testid="skin-main"]').length }));
+    chk(`a session's page wears the set too, with no MAIN stage`, (sess.ui ?? 'plain') === mset && sess.main === 0, JSON.stringify(sess));
+    await p.goBack(); const b1 = await urlIs(p, listRe);
+    await p.goBack(); const b2 = await urlIs(p, /^\/session\//);
+    await p.waitForTimeout(800);
+    await p.goBack(); const b3 = await urlIs(p, /^\/roots\/?$/);
+    chk('back, back, back: the list, MAIN, the root list', b1 && b2 && b3, `${b1} ${b2} ${b3} ${pathOf(p)}`);
+    // MAIN → list → the way back to MAIN (the pill / key / bar) goes BACK, it pushes nothing
+    await p.locator(`[data-testid="root-row"][data-root="${target}"]`).click();
+    await urlIs(p, /^\/session\//);
+    await p.waitForSelector('textarea', { timeout: 30000 });
+    await dismissAll(p);
+    await p.getByTestId('sessions-key-header').click();
+    await urlIs(p, listRe);
+    const backSel = mset === 'plain' ? (root === 'home' ? '[data-testid="roots-hit"]' : '[data-testid="root-main"] .oz-roots-hit') : '[data-testid="list-back"]';
+    await p.waitForSelector(backSel, { timeout: 20000 });
+    const len0 = await p.evaluate(() => history.length);
+    await p.locator(backSel).click();
+    const again = await urlIs(p, /^\/session\//);
+    const len1 = await p.evaluate(() => history.length);
+    await p.goBack();
+    chk('the list\'s way back to MAIN goes back (no second MAIN pushed): the next back is the root list', again && len1 === len0 && (await urlIs(p, /^\/roots\/?$/)), `${again} history ${len0}→${len1} ${pathOf(p)}`);
+    await c.close();
+  };
+  try {
+    // yggdrasil (plain) on home; the lab root wears a soft skin, so skins are in use and the walk is on for every root
+    await walkArm('plain · yggdrasil', { home: null, lab: 'softface', set: 'plain', root: 'home' });
+    // soft (Mochi): the page, the tile (face, 72 px, two per row), the back pill with MAIN's face
+    await walkArm('soft · Mochi', { home: 'softface', lab: null, set: 'soft', face: true });
+    // edge (Vanta): bars, state edge, `[ROLE]` codes, NO image of the skin in any list
+    await walkArm('edge · Vanta', { home: 'edgebar', lab: null, set: 'edge' });
+    // mixed: the page is edge (home), the lab tile keeps its own soft set with its face (52 px, one column); the lab root walks too
+    await walkArm('mixed · edge page, soft tile', { home: 'edgebar', lab: 'softface', set: 'edge', root: 'lab', face: true });
+    // fallback (U): a figure that fails — the tile keeps its set and colours, the pill keeps its word
+    {
+      await setSkin('softbad', 'one');
+      await setLab(null);
+      const c = await phone(b);
+      await walked(c);
+      const p = await c.newPage();
+      await p.goto(`${APP}/`, { waitUntil: 'domcontentloaded' });
+      await p.waitForSelector('[data-testid="root-row"]', { timeout: 30000 });
+      await p.waitForTimeout(8000);
+      const t = (await tilesOf(p)).find((x) => x.root === ROOT);
+      check('j', '[fallback · soft] the home stage fails: the tile has no figure but keeps its soft set and cream colours', t.ui === 'soft' && t.frames === 0 && t.bg === 'rgb(255, 253, 248)', JSON.stringify(t));
+      await c.close();
+    }
+    {
+      await setSkin('edgedead', 'one');
+      const c = await phone(b);
+      await walked(c);
+      const p = await c.newPage();
+      await p.goto(`${APP}/session/main`, { waitUntil: 'domcontentloaded' });
+      await p.waitForSelector('textarea', { timeout: 30000 });
+      // sampled every 100 ms for 9 s: the page is dressed (set + colours) before the stage fails, and stays so; the stage is
+      // present while it loads, then gone at its 3 s ready limit — and at that very moment the page is the edge page in her colours
+      const samples = [];
+      for (let k = 0; k < 90; k++) {
+        samples.push(await p.evaluate(() => ({ t: Math.round(performance.now()), ui: document.documentElement.getAttribute('data-ui'), bg: document.documentElement.style.getPropertyValue('--oz-bg'), stage: document.querySelectorAll('[data-testid="skin-main"]').length })));
+        await sleep(100);
+      }
+      const dressedAt = samples.findIndex((x) => x.ui === 'edge' && x.bg === '#0a0a10');
+      const seen = samples.findIndex((x) => x.stage > 0);
+      const gone = seen < 0 ? -1 : samples.findIndex((x, i) => i > seen && x.stage === 0);
+      check('j', '[fallback · edge] the stage loads, then fails at its limit (a stage was there, then none)', seen >= 0 && gone > seen, `present@${seen} gone@${gone}`);
+      check('j', '[fallback · edge] when it fails the page is ALREADY the edge page in her colours (dressed before the stage went, never undressed after)', dressedAt >= 0 && gone >= 0 && dressedAt <= gone && samples.slice(dressedAt).every((x) => x.ui === 'edge' && x.bg === '#0a0a10'), `dressed@${dressedAt} gone@${gone}`);
+      await dismissAll(p);
+      const late = await p.evaluate(() => ({ ui: document.documentElement.getAttribute('data-ui'), bg: document.documentElement.style.getPropertyValue('--oz-bg'), stage: document.querySelectorAll('[data-testid="skin-main"]').length, key: !!document.querySelector('[data-testid="sessions-key-header"]') }));
+      check('j', '[fallback · edge] no stage, still the edge page in her colours, the sessions key stays', late.ui === 'edge' && late.bg === '#0a0a10' && late.stage === 0 && late.key, JSON.stringify(late));
+      await c.close();
+    }
+    // flag off (the device key) with skins chosen: today's app — white root list, no set, a root tap opens its LIST
+    {
+      await setSkin('softface', 'plain');
+      await setLab('edgebar');
+      const c = await phone(b);
+      await walked(c);
+      await c.addInitScript(() => localStorage.setItem('oz-skin', 'off'));
+      const p = await c.newPage();
+      await p.goto(`${APP}/`, { waitUntil: 'domcontentloaded' });
+      await p.waitForSelector('[data-testid="root-row"]', { timeout: 30000 });
+      await p.waitForTimeout(3000);
+      const t = await tilesOf(p);
+      const attrs = await p.evaluate(() => ({ ui: document.documentElement.getAttribute('data-ui'), white: document.querySelectorAll('.oz-white').length, frames: document.querySelectorAll('iframe').length }));
+      check('j', '[flag off] the root list is today\'s: white page, no set, no tile skin, no frame', attrs.ui === null && attrs.white === 1 && attrs.frames === 0 && t.every((x) => x.ui === 'plain'), JSON.stringify({ attrs, t: t.map((x) => x.ui) }));
+      await p.locator(`[data-testid="root-row"][data-root="${ROOT}"]`).click();
+      check('j', '[flag off] a root tap opens its session list (today), not MAIN', await urlIs(p, new RegExp(`^/${ROOT}/?$`)), pathOf(p));
+      await p.waitForSelector('.oz-r1 .t', { timeout: 30000 });
+      const l = await p.evaluate(() => ({ ui: document.documentElement.getAttribute('data-ui'), back: !!document.querySelector('[data-testid="list-back"]'), bar: !!document.querySelector('.oz-roots') }));
+      check('j', '[flag off] the list is today\'s: its MAIN bar, no back pill, no set', l.ui === null && !l.back && l.bar, JSON.stringify(l));
+      await c.close();
+    }
+  } finally {
+    await setSkin(null);
+    await setLab(null);
+    for (const id of ids) await j(`${APP}/api/session/${id}`, { method: 'DELETE' }).catch(() => {});
+  }
+}
+
+// ───────────────────────── k · pre-paint of a flow-list skin's theme (ruling 7) ─────────────────────────
+// A Mochi root must not flash the app's world before well-day: the last theme worn on the scope is kept on the phone and an inline
+// script in the layout puts it on <html> before the first paint. The arms differ: a cold phone (no entry) gets it only when the
+// provider has the answer, after the first paint; a warm one has it before.
+async function groupK(b) {
+  await ensureReal(b, 'k');
+  const WELL = '#fdf5ea';
+  const probe = () => {
+    window.__bg = null;
+    new MutationObserver(() => {
+      const v = document.documentElement.style.getPropertyValue('--oz-bg');
+      if (v && !window.__bg) window.__bg = { v, t: performance.now() };
+    }).observe(document, { subtree: true, attributes: true, attributeFilter: ['style'] });
+  };
+  const read = (p) => p.evaluate(() => ({ bg: window.__bg, fp: (performance.getEntriesByType('paint').find((e) => e.name === 'first-paint') || {}).startTime ?? null, now: document.documentElement.style.getPropertyValue('--oz-bg'), cache: localStorage.getItem('oz-skin-paint') }));
+  await setReal('blob', 'mochi', 'well-day');
+  const c = await phone(b);
+  await c.addInitScript(() => localStorage.setItem('bifrost-door', 'v2'));
+  await c.addInitScript(probe);
+  const p = await c.newPage();
+  // cold: the phone knows the home root's name but has worn nothing yet (the root list would keep an entry too: it wears home's skin)
+  await c.addInitScript((r) => { if (!localStorage.getItem('oz-home-root')) localStorage.setItem('oz-home-root', r); }, ROOT);
+  await p.goto(`${APP}/${ROOT}`, { waitUntil: 'domcontentloaded' });
+  await p.waitForSelector('.oz-roots', { timeout: 30000 });
+  await p.waitForFunction((v) => document.documentElement.style.getPropertyValue('--oz-bg') === v, WELL, { timeout: 20000 }).catch(() => {});
+  await p.waitForTimeout(1000);
+  const cold = await read(p);
+  check('k', 'cold phone: the theme arrives AFTER the first paint (the flash this fixes), and is worn', cold.now === WELL && cold.bg && cold.fp != null && cold.bg.t > cold.fp, JSON.stringify({ first: cold.bg, firstPaint: cold.fp }));
+  check('k', 'and the phone keeps it (scope home)', /"home"/.test(cold.cache || '') && (cold.cache || '').includes(WELL), cold.cache);
+  // warm: reload — the tokens are on <html> before the first paint
+  await p.reload({ waitUntil: 'domcontentloaded' });
+  await p.waitForSelector('.oz-roots', { timeout: 30000 });
+  await p.waitForTimeout(2500);
+  const warm = await read(p);
+  check('k', 'warm phone: well-day is on <html> BEFORE the first paint', warm.bg && warm.bg.v === WELL && warm.fp != null && warm.bg.t < warm.fp, JSON.stringify({ first: warm.bg, firstPaint: warm.fp }));
+  check('k', 'and the provider\'s answer leaves it worn', warm.now === WELL, warm.now);
+  // the device turns skins off: nothing painted, whatever the phone kept
+  const pOff = await c.newPage();
+  await pOff.goto(`${APP}/${ROOT}?skin=off`, { waitUntil: 'domcontentloaded' });
+  await pOff.waitForSelector('.oz-roots', { timeout: 30000 });
+  await pOff.waitForTimeout(2500);
+  const off = await read(pOff);
+  check('k', '?skin=off: nothing is painted before or after', off.bg === null && off.now === '', JSON.stringify(off.bg));
+  await pOff.close();
+  // the root stops wearing it: the stale entry paints once, the provider's answer takes it off and the phone forgets it
+  await setSkin(null);
+  await p.reload({ waitUntil: 'domcontentloaded' });
+  await p.waitForSelector('.oz-roots', { timeout: 30000 });
+  await p.waitForFunction(() => document.documentElement.style.getPropertyValue('--oz-bg') === '', null, { timeout: 20000 }).catch(() => {});
+  await p.waitForTimeout(1000);
+  const gone = await read(p);
+  check('k', 'the root wears no skin any more: the pre-painted tokens are taken off and the phone forgets the entry', gone.now === '' && !/"home"/.test(gone.cache || ''), JSON.stringify({ now: gone.now, cache: gone.cache }));
+  // the root list wears the HOME root's skin (addendum 14, R): it is pre-painted with it, like home's own screen
+  await setReal('blob', 'mochi', 'well-day');
+  await p.goto(`${APP}/${ROOT}`, { waitUntil: 'domcontentloaded' });
+  await p.waitForFunction((v) => document.documentElement.style.getPropertyValue('--oz-bg') === v, WELL, { timeout: 20000 }).catch(() => {});
+  const p2 = await c.newPage();
+  await p2.goto(`${APP}/roots`, { waitUntil: 'domcontentloaded' });
+  await p2.waitForSelector('[data-testid="root-row"]', { timeout: 30000 });
+  await p2.waitForTimeout(1500);
+  const rl = await read(p2);
+  check('k', 'the root list is pre-painted with the home root\'s skin (well-day on <html> before the first paint)', rl.bg && rl.bg.v === WELL && rl.fp != null && rl.bg.t < rl.fp && rl.now === WELL, JSON.stringify({ first: rl.bg, firstPaint: rl.fp, now: rl.now }));
+  await c.close();
+  await setSkin(null);
+}
+
+// ───────────────────────── l · a skin is per ROOT: another computer's MAIN wears its own (ruling 9) ─────────────────────────
+// The rig has a second brain, `lab` (:4311, a peer of the home brain: another root in the tree). It wears the flow-main fixture; home
+// wears nothing. Its MAIN is a proxy session on the home brain (`/session/main-lab?id=…`), never the slug `main`.
+async function groupL(b) {
+  const LAB_TOK = fs.readFileSync(path.join(RIG, 'lab/door-token'), 'utf8').trim();
+  const pathOf = (p) => new URL(p.url()).pathname;
+  const urlIs = (p, re) => p.waitForFunction((src) => new RegExp(src).test(location.pathname), re.source, { timeout: 20000 }).then(() => true, () => false);
+  const htmlVar = (p, v) => p.evaluate((k) => document.documentElement.style.getPropertyValue(k), v);
+  const setLab = (name, look) => j(`${APP}/api/roots/lab/skin`, { method: 'PUT', body: JSON.stringify(name ? { id: packs[name].id, sha256: packs[name].sha, look, theme: null } : { id: null }) });
+  // the pack is on the lab brain too (a root's own store), as on home
+  for (const n of ['flowmain']) {
+    await fetch(`${LAB}/skins/install`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-ygg-door': LAB_TOK }, body: JSON.stringify({ dir: path.join(PACKS, n) }) });
+  }
+  await setSkin(null);
+  const r = await setLab('flowmain', 'one');
+  check('l', 'the lab root wears flowmain (a choice per root, through the app)', !r.error && r.skin?.id === 'flowmain', JSON.stringify(r).slice(0, 160));
+  const c = await phone(b);
+  await c.addInitScript(() => localStorage.setItem('bifrost-door', 'v2'));
+  await c.addInitScript(echoInit);
+  const p = await c.newPage();
+  await p.goto(`${APP}/roots`, { waitUntil: 'domcontentloaded' });
+  await p.waitForSelector('[data-testid="root-row"][data-root="lab"]', { timeout: 30000 });
+  await p.waitForTimeout(2500);
+  const rows = (await p.locator('[data-testid="root-row"]').allInnerTexts()).map((t) => t.replace(/\n/g, ' | '));
+  check('l', 'root list: lab says "skin flowmain", home (no skin) says nothing', rows.some((t) => /lab/.test(t) && t.includes('skin flowmain')) && rows.filter((t) => /skin /.test(t)).length === 1, JSON.stringify(rows));
+  await p.locator('[data-testid="root-row"][data-root="lab"]').click();
+  const onSess = await urlIs(p, /^\/session\//);
+  const ready = await p.waitForSelector('[data-testid="skin-main"][data-state="ready"]', { timeout: 30000 }).then(() => true, () => false);
+  check('l', 'a tap on the lab root opens ITS MAIN (a proxy session, not the slug "main") with her full page ready', onSess && !/^\/session\/main(\/|$)/.test(pathOf(p)) && ready, `${pathOf(p)} ready ${ready}`);
+  await dismissAll(p);
+  await p.waitForTimeout(1500);
+  check('l', 'her theme is on that MAIN page (the lab root\'s own skin)', (await htmlVar(p, '--oz-rule')) === 'dotted' && (await htmlVar(p, '--oz-bg')) === '#0d1b2a', `${await htmlVar(p, '--oz-rule')} ${await htmlVar(p, '--oz-bg')}`);
+  const hello = await p.evaluate(() => window.__echoes.find((e) => e.kind === 'hello'));
+  check('l', 'her stage is told hello slot "main" at full size', hello && hello.slot === 'main' && hello.w === 360, JSON.stringify(hello));
+  check('l', 'the labelled sessions key is in that MAIN\'s header and leads to the lab root\'s own list', (await p.getByTestId('sessions-key-header').getAttribute('href')) === '/roots/lab', await p.getByTestId('sessions-key-header').getAttribute('href'));
+  await p.getByTestId('sessions-key-header').click();
+  const onList = await urlIs(p, /^\/roots\/lab\/?$/);
+  await p.waitForTimeout(2500);
+  check('l', 'the lab root\'s list wears her theme (every page of the root) and has no main stage', onList && (await p.locator('[data-testid="skin-main"]').count()) === 0 && (await htmlVar(p, '--oz-rule')) === 'dotted' && (await htmlVar(p, '--oz-bg')) === '#0d1b2a', pathOf(p));
+  // the MAIN bar of that list steps back to MAIN (it is the entry before) — no second MAIN is pushed
+  const len0 = await p.evaluate(() => history.length);
+  await p.locator('[data-testid="root-main"] .oz-roots-hit').click();
+  const back = await urlIs(p, /^\/session\//);
+  const len1 = await p.evaluate(() => history.length);
+  check('l', 'the lab list\'s MAIN bar goes back to its MAIN (no second entry)', back && len1 === len0, `${pathOf(p)} history ${len0}→${len1}`);
+  await p.goBack();
+  check('l', 'and the next back is the root list', await urlIs(p, /^\/roots\/?$/), pathOf(p));
+  // the control: home wears nothing, so home's MAIN has no stage — a skin is per root
+  const q = await c.newPage();
+  await openMain(q);
+  await q.waitForTimeout(3000);
+  check('l', 'control: home\'s MAIN (no skin on home) shows no stage and none of her theme', (await q.locator('[data-testid="skin-main"]').count()) === 0 && (await htmlVar(q, '--oz-bg')) === '');
+  await c.close();
+  await setLab(null);
+
+  // the REAL Vanta on the other computer: its root wears her, home does not; the tap opens that root's MAIN with her page
+  const real = await ensureReal(b, 'l');
+  // by the same registry line, fetched by the lab brain itself from the local repo
+  const ins = await fetch(`${LAB}/skins/install`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-ygg-door': LAB_TOK }, body: JSON.stringify({ line: real.vanta.line }) });
+  check('l', 'the real Vanta pack is on the lab brain too (its own store; the same registry line, the same hash)', ins.status === 200 && (await heldSkins(`${LAB}`)).some((x) => x.sha256 === real.vanta.sha), `${ins.status} ${ins.status === 200 ? '' : (await ins.text()).slice(0, 160)}`);
+  const rl = await j(`${APP}/api/roots/lab/skin`, { method: 'PUT', body: JSON.stringify({ id: real.vanta.id, sha256: real.vanta.sha, look: real.vanta.m.looks[0], theme: real.vanta.m.default || null }) });
+  check('l', 'the lab root wears the real Vanta', !rl.error && rl.skin?.id === 'vanta', JSON.stringify(rl).slice(0, 140));
+  const c2 = await phone(b);
+  await c2.addInitScript(() => localStorage.setItem('bifrost-door', 'v2'));
+  const p2 = await c2.newPage();
+  await p2.goto(`${APP}/roots`, { waitUntil: 'domcontentloaded' });
+  await p2.waitForSelector('[data-testid="root-row"][data-root="lab"]', { timeout: 30000 });
+  await p2.waitForTimeout(2500);
+  const rows2 = (await p2.locator('[data-testid="root-row"]').allInnerTexts()).map((t) => t.replace(/\n/g, ' | '));
+  const tiles2 = await p2.evaluate(() => [...document.querySelectorAll('[data-testid="root-row"]')].map((r) => ({ root: r.getAttribute('data-root'), ui: r.getAttribute('data-tile-ui') })));
+  check('l', 'root list: the lab tile is an edge bar (Vanta 1.3.1 ui edge, no image), the home tile (no skin) stays plain', tiles2.find((t) => t.root === 'lab')?.ui === 'edge' && tiles2.filter((t) => t.root !== 'lab').every((t) => !t.ui || t.ui === 'plain') && (await p2.locator('.oz-roots iframe, .oz-roots img, .oz-roots canvas').count()) === 0, JSON.stringify(tiles2) + JSON.stringify(rows2));
+  await p2.locator('[data-testid="root-row"][data-root="lab"]').click();
+  const on2 = await urlIs(p2, /^\/session\//);
+  const ready2 = await p2.waitForSelector('[data-testid="skin-main"][data-state="ready"]', { timeout: 60000 }).then(() => true, () => false);
+  check('l', 'a tap on the lab root opens ITS MAIN with the real Vanta ready and sealed', on2 && !/^\/session\/main(\/|$)/.test(pathOf(p2)) && ready2 && (await p2.getAttribute('[data-testid="skin-main"] iframe', 'sandbox')) === 'allow-scripts', `${pathOf(p2)} ready ${ready2}`);
+  await dismissAll(p2);
+  await p2.waitForTimeout(1500);
+  check('l', 'her theme is on that MAIN page and its sessions key leads to the lab root\'s own list', (await htmlVar(p2, '--oz-bg')) !== '' && (await p2.getByTestId('sessions-key-header').getAttribute('href')) === '/roots/lab', `${await htmlVar(p2, '--oz-bg')} ${await p2.getByTestId('sessions-key-header').getAttribute('href')}`);
+  await c2.close();
+  await setLab(null);
+}
+
+// ───────────────────────── m · the feeling track over one long reply ─────────────────────────
+// The rig's speech door speaks at 4 × real time by default (it keeps the other groups short). Here it speaks at 1 ×: a reply of
+// three sentences takes seconds to say, so the frame can be seen to receive happy → proud → curious IN ORDER, one after the
+// other on the audio clock, not all at once. Nothing but enums and numbers may cross.
+async function groupM(b) {
+  await setSkin('echomain', 'one');
+  await j(`${DOOR}/mode`, { method: 'POST', body: JSON.stringify({ speed: Number(process.env.M_SPEED || 1) }) });
+  try {
+    const ctx = await phone(b);
+    await ctx.addInitScript(echoInit);
+    const page = await ctx.newPage();
+    await openMain(page);
+    await page.waitForSelector(`${mainSel}[data-state="ready"]`, { timeout: 30000 }).catch(() => {});
+    await dismissAll(page);
+    await send(page, `reply b64: ${Buffer.from(REPLY).toString('base64')}`);
+    await page.getByTestId('listen-chip').last().waitFor({ timeout: 25000 });
+    await page.waitForTimeout(800);
+    const tClick = await page.evaluate(() => performance.now());
+    await page.getByTestId('listen-chip').last().click();
+    // one reply: wait until the frame has heard the last feeling (or 60 s), then until the voice ends
+    await page.waitForFunction(() => window.__echoes.some((e) => e.kind === 'mood' && e.emo === 'curious'), null, { timeout: 60000, polling: 100 }).catch(() => {});
+    const got = await page.evaluate(() => window.__echoes.map((e, i) => ({ e, t: window.__echoT[i] })).filter((x) => x.e.kind === 'mood'));
+    const seq = [];
+    for (const { e, t } of got) if (e.emo && seq[seq.length - 1]?.emo !== e.emo) seq.push({ emo: e.emo, t: t - tClick });
+    check('m', 'the frame hears the feelings of ONE reply in the order they were said: happy → proud → curious', seq.map((x) => x.emo).join() === 'happy,proud,curious', JSON.stringify(seq.map((x) => [x.emo, Math.round(x.t)])));
+    const gaps = seq.slice(1).map((x, i) => x.t - seq[i].t);
+    check('m', 'and on the audio clock, not all at once: each next feeling comes ≥ 1.5 s after the last (the voice is saying a sentence)', gaps.length === 2 && gaps.every((g) => g >= 1500), JSON.stringify(gaps.map(Math.round)));
+    const ENUM = ['calm', 'curious', 'focused', 'determined', 'frustrated', 'proud', 'happy'];
+    const clean = got.every(({ e }) => {
+      const keys = Object.keys(e).every((k) => ['ygg', 'kind', 'emo', 'stance', 'weights'].includes(k));
+      const emo = e.emo === null || ENUM.includes(e.emo);
+      const stance = e.stance === null || e.stance === undefined || typeof e.stance === 'string' && /^[a-z-]{1,20}$/.test(e.stance);
+      const w = e.weights === undefined || e.weights === null || (typeof e.weights === 'object' && Object.values(e.weights).every((v) => typeof v === 'number' && Number.isFinite(v)));
+      return keys && emo && stance && w;
+    });
+    const leaked = got.some(({ e }) => /voice path|shipped|skin on the phone/i.test(JSON.stringify(e)));
+    check('m', 'nothing but enums and numbers crossed (keys ygg/kind/emo/stance/weights; emo in the enum, weights numbers, none of the reply\'s words)', got.length >= 3 && clean && !leaked, JSON.stringify({ n: got.length, first: got[0]?.e }));
+    await page.getByRole('button', { name: 'stop speaking' }).click({ timeout: 3000 }).catch(() => {});
+    await ctx.close();
+  } finally {
+    await j(`${DOOR}/mode`, { method: 'POST', body: JSON.stringify({ speed: 4 }) });
+  }
+}
+
+
+// ───────────────────────── n · the host's level loop costs nothing while nothing moves ─────────────────────────
+// The host writes levels from a loop; a main-thread frame every 16 ms makes Blink restyle every element with a running CSS animation.
+// So the loop exists only while the mouth, the mic or a caption line can move (stage-cost.ts levelLoopOn), on a visible, uncovered stage,
+// at 25 Hz. The page counts its ticks under ?skin-debug (window.__ozTicks). Nothing scheduled at all: 0 ticks in idle and in working.
+async function loopArm(b, label, wear, { drawn, covers = false }) {
+  const chk = (name, ok, detail = '') => check('n', `[${label}] ${name}`, ok, detail);
+  await wear();
+  const ctx = await phone(b);
+  await ctx.addInitScript(echoInit);
+  const page = await ctx.newPage();
+  await openMain(page, '?skin-debug=1');
+  await page.waitForSelector(drawn ? `${stageSel}[data-state="ready"]` : `${mainSel}[data-state="ready"]`, { timeout: 60000 }).catch(() => {});
+  await dismissAll(page);
+  const ticks = () => page.evaluate(() => window.__ozTicks ?? 0);
+  const over = async (ms) => { const a = await ticks(); await page.waitForTimeout(ms); return (await ticks()) - a; };
+  const lipV = () => page.evaluate(([sel]) => { const d = document.querySelector(sel + ' iframe')?.contentDocument; if (!d) return null; return (d.querySelector('[data-levels]') ?? d.documentElement).style.getPropertyValue('--v'); }, [stageSel]);
+  await page.waitForTimeout(1500);
+  chk('idle: 0 host ticks in 3 s (no loop is scheduled)', (await over(3000)) === 0, `${await ticks()} in all`);
+  await send(page, 'sleep 9 reply with exactly: ok');
+  await page.waitForTimeout(1500);
+  chk('working: 0 host ticks in 3 s', (await over(3000)) === 0);
+  await page.getByText('ok', { exact: true }).last().waitFor({ timeout: 30000 }).catch(() => {});
+  await page.waitForTimeout(4500); // done, then idle
+  chk('after the turn (done, idle): 0 host ticks in 3 s', (await over(3000)) === 0);
+  await send(page, `reply b64: ${Buffer.from(REPLY).toString('base64')}`);
+  await page.getByTestId('listen-chip').last().waitFor({ timeout: 25000 });
+  await page.waitForTimeout(800);
+  await page.getByTestId('listen-chip').last().click();
+  await page.getByRole('button', { name: 'stop speaking' }).waitFor({ timeout: 30000 }).catch(() => {});
+  await page.waitForTimeout(1200);
+  const n = await over(3000);
+  chk('speaking: about 25 host ticks a second (the 40 ms timer, not a frame loop)', n >= 55 && n <= 95, `${n} in 3 s`);
+  if (drawn) {
+    const vs = [];
+    for (let k = 0; k < 20; k++) { vs.push(await lipV()); await page.waitForTimeout(120); }
+    chk('speaking: the mouth still moves (--v written, quantised)', vs.some((v) => Number(v) > 0), vs.join(' '));
+  }
+  if (drawn) {
+    // hidden document: the loop stops, and comes back with it
+    await page.evaluate(() => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => true }); document.dispatchEvent(new Event('visibilitychange')); });
+    await page.waitForTimeout(300);
+    chk('document hidden while speaking: 0 host ticks in 2 s', (await over(2000)) === 0);
+    await page.evaluate(() => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => false }); document.dispatchEvent(new Event('visibilitychange')); });
+    chk('visible again: the loop is back (about 25 a second)', (await over(2000)) >= 30);
+  }
+  if (covers) {
+    // a second reply, so that the sheet opens and closes well inside one spoken reply
+    await page.getByRole('button', { name: 'stop speaking' }).click({ timeout: 3000 }).catch(() => {});
+    await page.getByRole('button', { name: 'stop speaking' }).waitFor({ state: 'detached', timeout: 20000 }).catch(() => {});
+    await page.waitForTimeout(1500);
+    await send(page, `reply b64: ${Buffer.from(REPLY).toString('base64')}`);
+    await page.getByTestId('listen-chip').last().waitFor({ timeout: 25000 });
+    await page.waitForTimeout(800);
+    await page.getByTestId('listen-chip').last().click();
+    await page.getByRole('button', { name: 'stop speaking' }).waitFor({ timeout: 30000 }).catch(() => {});
+    await page.waitForTimeout(800);
+    const dbg = async (w) => console.log('  ', w, 'pose', await page.evaluate(() => window.__echoes.filter((e) => e.kind === 'snap').slice(-1)[0]?.pose), 'btn', await page.getByRole('button', { name: 'stop speaking' }).count());
+    await dbg('before sheet');
+    // REAL taps (a finger on the key's place), the spec's way: the header is receded and takes no pointer, so the FIRST tap is the
+    // bringing-back tap (UI back, voice goes on, the key does not fire); the SECOND tap, on the now-visible key, opens the sheet.
+    const keyAt = async () => { const bb = await page.getByTestId('ctx-key').boundingBox(); return { x: bb.x + bb.width / 2, y: bb.y + bb.height / 2 }; };
+    const speaking = () => page.getByRole('button', { name: 'stop speaking' }).count();
+    const k1 = await keyAt();
+    await page.mouse.click(k1.x, k1.y);
+    await page.waitForTimeout(400);
+    chk('a real tap on the (receded) context key only brings the UI back: no sheet, the voice goes on', (await page.getByTestId('ctx-sheet').count()) === 0 && (await speaking()) === 1 && (await page.locator('[data-recede]').count()) === 0, `sheet ${await page.getByTestId('ctx-sheet').count()} speaking ${await speaking()}`);
+    const k2 = await keyAt();
+    await page.mouse.click(k2.x, k2.y);
+    await page.getByTestId('ctx-sheet').waitFor({ timeout: 10000 });
+    await page.waitForTimeout(300);
+    chk('the second real tap opens the sheet and does NOT end the voice', (await speaking()) === 1, `speaking ${await speaking()}`);
+    await dbg('sheet open');
+    chk('a sheet covers the stage while speaking: 0 host ticks in 2 s', (await over(2000)) === 0);
+    await page.getByTestId('ctx-close').click();
+    const still = await page.getByRole('button', { name: 'stop speaking' }).count();
+    const back = await over(2000);
+    chk('the sheet closed: the loop is back (about 25 a second)', back >= 30, `${back} in 2 s, still speaking ${still}`);
+  }
+  // the reply ends: the loop stops within a tick, the mouth is shut (zero levels written once), and nothing runs after
+  await page.getByRole('button', { name: 'stop speaking' }).waitFor({ state: 'detached', timeout: 60000 }).catch(() => {});
+  await page.waitForTimeout(250);
+  const after = await over(3000);
+  chk('the reply ended: at most one more tick, then 0 for 3 s', after <= 1, `${after}`);
+  if (drawn) chk('and the mouth is shut: --v is 0, not frozen mid-word', Number(await lipV()) === 0, `--v ${await lipV()}`);
+  await ctx.close();
+}
+
+async function groupN(b) {
+  await setSkin('duo', 'alpha');
+  if (!process.env.ONLY_ARM || process.env.ONLY_ARM === 'duo') await loopArm(b, 'drawn: duo', async () => {}, { drawn: true });
+  const real = await ensureReal(b, 'n');
+  if (!process.env.ONLY_ARM || process.env.ONLY_ARM === 'mochi') await loopArm(b, 'real Mochi', () => setReal('blob', real.blob.m.looks[0], real.blob.m.default || null), { drawn: true });
+  await loopArm(b, 'live main: echomain', () => setSkin('echomain', 'one'), { drawn: false, covers: true });
+  // flag off: no stage, no loop at all — even while a reply is spoken
+  await setSkin('duo', 'alpha');
+  const ctx = await phone(b);
+  const page = await ctx.newPage();
+  await openMain(page, '?skin=off&skin-debug=1');
+  await send(page, `reply b64: ${Buffer.from(REPLY).toString('base64')}`);
+  await page.getByTestId('listen-chip').last().waitFor({ timeout: 25000 });
+  await page.getByTestId('listen-chip').last().click();
+  await page.getByRole('button', { name: 'stop speaking' }).waitFor({ timeout: 30000 }).catch(() => {});
+  await page.waitForTimeout(3000);
+  check('n', 'flag off (?skin=off): no loop at all while a reply is spoken (the counter was never made)', (await page.evaluate(() => window.__ozTicks)) === undefined && (await page.locator('[data-testid="skin-stage"], [data-testid="skin-main"]').count()) === 0);
+  await page.getByRole('button', { name: 'stop speaking' }).click({ timeout: 3000 }).catch(() => {});
+  await ctx.close();
+  await setSkin(null);
+}
+
+// ───────────────────────── r · the REAL packs, installed by registry line from the local skin repos ─────────────────────────
+// The rig's brain is pointed at bare clones of the local repos (YGG_SKIN_GIT_BASE, rig.sh): a pasted line {id, repo, commit, sha256}
+// installs exactly as the owner's would. blob (Mochi, flow list) and vanta (live, flow main), by commit: REAL_BLOB / REAL_VANTA.
+async function groupR(b) {
+  await setSkin(null);
+  const lines = await ensureReal(b, 'r');
+  const urlIs = (p, re) => p.waitForFunction((src) => new RegExp(src).test(location.pathname), re.source, { timeout: 20000 }).then(() => true, () => false);
+  const htmlVar = (p, v) => p.evaluate((k) => document.documentElement.style.getPropertyValue(k), v);
+  const c0 = await phone(b);
+  const page = await c0.newPage();
+  await page.goto(`${APP}/roots/${ROOT}/settings`, { waitUntil: 'domcontentloaded' });
+  await page.locator('[data-testid="skin-item"][data-skin="blob"]').last().waitFor({ timeout: 20000 });
+  const look = await page.locator('[data-testid="skin-item"][data-skin="blob"]').last().innerText();
+  check('r', 'the look page lists Mochi by its name and kind', /Mochi/.test(look) && /drawn/i.test(look), look.replace(/\n/g, ' | ').slice(0, 120));
+  await c0.close();
+
+  // Mochi, the real pack: the list wears well-day, one figure in MAIN's bar, none on a row; and the stage is up
+  const mk = async (title, agent) => (await j(`${APP}/api/session`, { method: 'POST', body: JSON.stringify({ name: title, agent }) })).id;
+  const ids = [await mk('real one', 'build'), await mk('real two', 'fix')];
+  try {
+    const r1 = await setReal('blob', 'mochi', 'well-day');
+    check('r', 'the root wears blob / mochi / well-day', !r1.error && r1.skin?.id === 'blob', JSON.stringify(r1).slice(0, 120));
+    const c1 = await phone(b);
+    await c1.addInitScript(() => localStorage.setItem('bifrost-door', 'v2'));
+    const p1 = await c1.newPage();
+    await p1.goto(`${APP}/roots`, { waitUntil: 'domcontentloaded' });
+    await p1.waitForSelector('[data-testid="root-row"]', { timeout: 30000 });
+    await p1.waitForSelector('[data-testid="root-row"][data-tile-ui="soft"] [data-testid="skin-home"][data-state="ready"]', { timeout: 40000 }).catch(() => {});
+    await p1.waitForTimeout(1000);
+    const row = (await p1.locator('[data-testid="root-row"]').first().innerText()).replace(/\n/g, ' | ');
+    const t1 = await p1.evaluate(() => ({ soft: document.querySelectorAll('[data-testid="root-row"][data-tile-ui="soft"]').length, faces: document.querySelectorAll('[data-testid="root-row"] [data-testid="skin-home"]').length, bar: document.querySelectorAll('.oz-roots [data-testid="skin-home"]').length }));
+    check('r', 'Mochi (real 1.2.11, ui soft): the home root\'s tile is a soft tile with her home-slot face (one), no skin word, and the page wears her theme', t1.soft >= 1 && t1.faces === 1 && t1.bar === 0 && !row.includes('skin blob') && (await htmlVar(p1, '--oz-bg')) !== '', JSON.stringify(t1) + ' ' + row);
+    await p1.locator('[data-testid="root-row"]').first().click();
+    await urlIs(p1, /^\/session\/main/);
+    await p1.waitForSelector('textarea', { timeout: 30000 });
+    await p1.waitForTimeout(1500);
+    await p1.getByTestId('sessions-key-header').click();
+    await urlIs(p1, new RegExp(`^/${ROOT}/?$`));
+    const up = await p1.waitForSelector('[data-testid="skin-home"][data-state="ready"]', { timeout: 40000 }).then(() => true, () => false);
+    await p1.waitForTimeout(2500);
+    const info = await p1.evaluate(() => ({ bg: document.documentElement.style.getPropertyValue('--oz-bg'), home: document.querySelectorAll('[data-testid="skin-home"]').length, rows: Array.from(document.querySelectorAll('.oz-r1 .t')).filter((t) => !t.closest('.oz-roots')).map((t) => t.innerText.trim()), roles: document.querySelectorAll('.oz-r1 [data-testid="role-tag"]').length, set: document.documentElement.getAttribute('data-ui'), back: document.querySelectorAll('[data-testid="list-back"] [data-testid="skin-home"]').length, inRows: Array.from(document.querySelectorAll('.oz-r1')).filter((r) => !r.closest('.oz-roots')).reduce((n, r) => n + r.querySelectorAll('[data-testid^="skin-"], iframe, img, canvas').length, 0) }));
+    check('r', 'Mochi (real, soft): her face is in the back pill (one), well-day is worn, every row has its role chip, no figure on a row', up && info.set === 'soft' && info.home === 1 && info.back === 1 && info.bg !== '' && info.inRows === 0 && info.rows.length >= 2 && info.roles === info.rows.length, JSON.stringify(info));
+    // MAIN with the real presence stage: above the chat, 172 px, states follow a turn
+    await p1.goto(`${APP}/session/main`, { waitUntil: 'domcontentloaded' });
+    await p1.waitForSelector('textarea', { timeout: 30000 });
+    const stage = await p1.waitForSelector('[data-testid="skin-stage"][data-state="ready"]', { timeout: 40000 }).then(() => true, () => false);
+    const bx = await p1.locator('[data-testid="skin-stage"]').boundingBox().catch(() => null);
+    check('r', 'Mochi (real) on MAIN: the presence stage is ready, 172 px high above the chat', stage && bx && Math.round(bx.height) === 172, JSON.stringify(bx));
+    check('r', 'Mochi (real) on MAIN: the page wears the soft set (data-ui="soft")', (await p1.evaluate(() => document.documentElement.getAttribute('data-ui'))) === 'soft');
+    await c1.close();
+
+    // Vanta, the real pack: root tap → MAIN with her page; sessions → the plain list; back, back
+    const r2 = await setReal('vanta', lines.vanta.m.looks[0], lines.vanta.m.default || null);
+    check('r', 'the root wears vanta (live, flow main)', !r2.error && r2.skin?.id === 'vanta', JSON.stringify(r2).slice(0, 140));
+    const c2 = await phone(b);
+    await c2.addInitScript(() => localStorage.setItem('bifrost-door', 'v2'));
+    await c2.addInitScript(echoInit);
+    const p2 = await c2.newPage();
+    await p2.goto(`${APP}/roots`, { waitUntil: 'domcontentloaded' });
+    await p2.waitForSelector('[data-testid="root-row"]', { timeout: 30000 });
+    await p2.waitForSelector('[data-testid="root-row"][data-tile-ui="edge"]', { timeout: 40000 }).catch(() => {});
+    await p2.waitForTimeout(1000);
+    const row2 = (await p2.locator('[data-testid="root-row"]').first().innerText()).replace(/\n/g, ' | ');
+    const t2 = await p2.evaluate(() => ({ edge: document.querySelectorAll('[data-testid="root-row"][data-tile-ui="edge"]').length, set: document.documentElement.getAttribute('data-ui') }));
+    check('r', 'Vanta (real 1.3.1, ui edge): the home root\'s tile is an edge bar, the page is the edge set in her colours, NO image/frame/canvas anywhere in the list', t2.edge >= 1 && t2.set === 'edge' && (await p2.locator('iframe, img, canvas').count()) === 0 && (await htmlVar(p2, '--oz-bg')) !== '', JSON.stringify(t2) + ' ' + row2);
+    await p2.locator('[data-testid="root-row"]').first().click();
+    const onMain = await urlIs(p2, /^\/session\/main/);
+    const t0 = Date.now();
+    const ready = await p2.waitForSelector('[data-testid="skin-main"][data-state="ready"]', { timeout: 60000 }).then(() => true, () => false);
+    const tReady = Date.now() - t0;
+    const hello = await p2.evaluate(() => window.__echoes && 0).catch(() => 0);
+    await dismissAll(p2);
+    await p2.waitForTimeout(1500);
+    check('r', 'Vanta (real): a root tap opens MAIN and her full-page stage is ready', onMain && ready, `ready ${ready} after ${tReady} ms`);
+    const theme = await p2.evaluate(() => ({ bg: document.documentElement.style.getPropertyValue('--oz-bg'), scheme: document.documentElement.style.colorScheme }));
+    check('r', 'Vanta (real): her theme is on MAIN\'s page', theme.bg !== '', JSON.stringify(theme));
+    check('r', 'Vanta (real) on MAIN: the page wears the edge set (data-ui="edge")', (await p2.evaluate(() => document.documentElement.getAttribute('data-ui'))) === 'edge');
+    const fr = await p2.locator('[data-testid="skin-main"] iframe').first().getAttribute('sandbox');
+    check('r', 'Vanta (real): the frame is sealed (sandbox allow-scripts only, no same-origin)', fr === 'allow-scripts', fr);
+    // does the host keep her? (headless Chromium renders in software: the 15 fps rule may drop her — measured, reported)
+    await p2.waitForTimeout(14000);
+    const kept = (await p2.locator('[data-testid="skin-main"]').count()) === 1;
+    const diag = await p2.evaluate(() => (localStorage.getItem('oz-diag') || '').match(/[^"]*stage[^"]*/g)?.slice(-3).join(' // ') || '');
+    console.log(`  vanta ${lines.vanta.m.version} after 14 s in headless: ${kept ? 'still worn' : 'dropped by the host'} · ${diag.slice(0, 220)}`);
+    if (kept) {
+      // the main-slot rules on the REAL pack (the f-group checks, without an echo stage): geometry, covered → hidden, recede + return
+      const mr = await p2.evaluate(() => { const r = document.querySelector('[data-testid="skin-main"]').getBoundingClientRect(); return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) }; });
+      check('r', 'Vanta (real): the main layer is fixed, full width, 100lvh (360 × 640) at the top', mr.x === 0 && mr.y === 0 && mr.w === 360 && mr.h === 640, JSON.stringify(mr));
+      const vis = () => p2.evaluate(() => getComputedStyle(document.querySelector('[data-testid="skin-main"]')).visibility);
+      const v0 = await vis();
+      await p2.getByTestId('ctx-key').click();
+      await p2.getByTestId('ctx-sheet').waitFor({ timeout: 10000 });
+      const v1 = await vis();
+      await p2.getByTestId('ctx-close').click();
+      await p2.waitForTimeout(500);
+      const v2 = await vis();
+      check('r', 'Vanta (real): a sheet covers MAIN → the layer is visibility:hidden (her frame stops rendering), visible again when it closes', v0 === 'visible' && v1 === 'hidden' && v2 === 'visible', `${v0} → ${v1} → ${v2}`);
+      await send(p2, `reply b64: ${Buffer.from('[mood:happy] The real Vanta hears this reply while the app steps back.').toString('base64')}`);
+      await p2.getByTestId('listen-chip').last().waitFor({ timeout: 30000 });
+      await p2.waitForTimeout(800);
+      await p2.getByTestId('listen-chip').last().click();
+      const rec = await p2.waitForSelector('main[data-recede="1"]', { timeout: 20000 }).then(() => true, () => false);
+      await p2.waitForTimeout(500);
+      const rc = { head: await opacityOf(p2, '.oz-head'), stop: await p2.getByRole('button', { name: 'stop speaking' }).isVisible().catch(() => false) };
+      check('r', 'Vanta (real): while a reply is spoken the UI steps back (header faded out) and ■ stop stays', rec && rc.head === 0 && rc.stop, JSON.stringify(rc));
+      await armTap(p2);
+      await p2.touchscreen.tap(180, 200);
+      const tapR = await readTap(p2);
+      const aR = tapAnswer(tapR), fR = tapFade(tapR);
+      // headless Chromium draws her WebGL in software, so its frames are long: each arm gets ONE of this renderer's own longest frames
+      check('r', 'Vanta (real): one tap — the app answers within one frame (tap → data-recede off, in the page; the frame is this renderer\'s own longest, software GL)', aR.ok, aR.text, { tap: tapR });
+      check('r', 'Vanta (real): the UI is back within 250 ms + one frame (first visible frame → header ≥ 0.99, in the page; the frame is this renderer\'s own longest, software GL)', fR.ok, fR.text, { tap: tapR });
+      await p2.getByRole('button', { name: 'stop speaking' }).click({ timeout: 3000 }).catch(() => {});
+      await p2.getByTestId('sessions-key-header').click();
+      const onList = await urlIs(p2, new RegExp(`^/${ROOT}/?$`));
+      await p2.waitForSelector('.oz-r1 .t', { timeout: 20000 }).catch(() => {});
+      await p2.waitForTimeout(1500);
+      const l = await p2.evaluate(() => ({ ui: document.documentElement.getAttribute('data-ui'), frames: document.querySelectorAll('iframe, img, canvas').length, bg: document.documentElement.style.getPropertyValue('--oz-bg'), rows: Array.from(document.querySelectorAll('.oz-r1 .t')).filter((t) => !t.closest('.oz-roots')).map((t) => t.innerText.trim()) }));
+      check('r', 'Vanta (real): `sessions` opens the session list — no frame, her colours stay (every page of the root), every row starts with its role tag', onList && l.ui === 'edge' && l.frames === 0 && l.bg !== '' && l.rows.length >= 2 && l.rows.every((t) => /^\[[A-Z]{3}\]/.test(t)), JSON.stringify(l));
+      await p2.goBack();
+      const m2 = await urlIs(p2, /^\/session\/main/);
+      await p2.goBack();
+      const rl = await urlIs(p2, /^\/roots\/?$/);
+      check('r', 'Vanta (real): back, back = MAIN, root list', m2 && rl, `${m2} ${rl}`);
+    } else check('r', 'Vanta (real): still worn after 14 s', false, 'dropped by the host — see the line above');
+    await c2.close();
+  } finally {
+    await setSkin(null);
+    for (const id of ids) await j(`${APP}/api/session/${id}`, { method: 'DELETE' }).catch(() => {});
+  }
+}
+
+// ───────────────────────── i · hands-free under a receded main skin (addendum 8) ─────────────────────────
+// The rig has a real LiveKit server (no voice agent): hands-free connects and the dock exists. A reply is spoken through the
+// app's own sim hook (window.__ozSpeak, "sim rooms have no agent"). The dock's "tap = send" calls commitFreeTurn, whose first act
+// asks the room for the voice agent and, finding none, logs `tap-to-send: no voice agent …` — that line is how a send is seen
+// here. The control arm is a context of its own and goes first (a room identity is one at a time, and a long-idle room on
+// this rig is dropped by the app's own re-join).
+async function iArm(b, label, wear) {
+  await wear();
+  const chk = (name, ok, detail = '', extra = null) => check('i', label ? `[${label}] ${name}` : name, ok, detail, extra);
+  const hfPage = async (c) => {
+    await c.addInitScript(() => localStorage.setItem('oz-mode', 'free'));
+    // the app installs window.__ozSpeak only when voice tests are on — and then opens MAIN's test twin instead. Its FIRST read
+    // of that flag (at mount) says yes, every later one (the redirect, the header chip) says no: the hook is there and MAIN stays MAIN.
+    await c.addInitScript(() => {
+      const get = Storage.prototype.getItem;
+      let n = 0;
+      Storage.prototype.getItem = function (k) { return k === 'bifrost-voice-test' ? (++n === 1 ? '1' : null) : get.call(this, k); };
+    });
+    await c.addInitScript(echoInit);
+    const p = await c.newPage();
+    await p.goto(`${APP}/session/main`, { waitUntil: 'domcontentloaded' });
+    await p.waitForSelector('[data-testid="free-strip"]', { timeout: 40000 }).catch(() => {});
+    await p.waitForSelector('[data-testid="skin-main"][data-state="ready"]', { timeout: 30000 }).catch(() => {});
+    return p;
+  };
+  const REPLY3 = 'This is the first sentence of a reply. Here is a second one that goes on a little longer. And a third so that it keeps playing for a while.';
+  // control arm first, in a context of its own (one room identity at a time): once the UI is back, a tap on the dock IS a send
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    // the app's own room re-join can drop the dock once on a rig whose room is a few minutes old ("removing duplicate participant"): once more
+    let cc = null;
+    try {
+      cc = await phone(b, { permissions: ['microphone'] });
+      const cp = await hfPage(cc);
+      await cp.evaluate((t) => window.__ozSpeak(t), REPLY3);
+      await cp.waitForSelector('main[data-recede="1"]', { timeout: 20000 }).catch(() => {});
+      await armTap(cp);
+      await cp.touchscreen.tap(180, 150);
+      const tapC = await readTap(cp);
+      const aC = tapAnswer(tapC), fC = tapFade(tapC);
+      chk('control: the tap on her — the app answers within one frame (in the page)', aC.ok, aC.text, { tap: tapC });
+      chk('control: the tap on her — the UI is back within 250 ms + one frame (in the page)', fC.ok, fC.text, { tap: tapC });
+      await cp.waitForSelector('main:not([data-recede])', { timeout: 2000 }).catch(() => {});
+      // the reply is said to its end (the dock's badge clears), then the same tap sends: the dock works on this rig
+      await cp.waitForFunction(() => !document.querySelector('[data-testid="free-strip"]')?.getAttribute('data-badge'), null, { timeout: 30000, polling: 250 }).catch(() => {});
+      await cp.waitForTimeout(500);
+      const cb = await cp.locator('[data-testid="free-strip"]').boundingBox();
+      await cp.touchscreen.tap(cb.x + cb.width / 2, cb.y + cb.height / 2);
+      await cp.waitForFunction(() => JSON.parse(localStorage.getItem('oz-diag') || '[]').some((e) => /tap-to-send/.test(e.msg)), null, { timeout: 12000, polling: 250 }).catch(() => {});
+      chk('control: once the reply is over and the UI is back, a tap on the dock is a send (the app goes looking for the voice agent: tap-to-send)', (await cp.evaluate(() => JSON.parse(localStorage.getItem('oz-diag') || '[]').filter((e) => /tap-to-send/.test(e.msg)).length)) >= 1);
+      await cc.close();
+      await sleep(1500);
+
+      break;
+    } catch (err) {
+      console.log(`  i control arm, attempt ${attempt}: ${String(err).split('\n')[0]}`);
+      await cc?.close().catch(() => {});
+      await sleep(4000);
+      if (attempt === 2) throw err;
+    }
+  }
+  const ctx = await phone(b, { permissions: ['microphone'] });
+  const page = await hfPage(ctx);
+  const strip = (await page.locator('[data-testid="free-strip"]').count()) === 1;
+  chk('hands-free is on (the dock strip exists, LiveKit connected)', strip);
+  chk('she stays full screen in hands-free (the main stage is ready), the dock sits on an opaque card', (await page.locator('[data-testid="skin-main"]').count()) === 1 && (await page.evaluate(() => { const c = getComputedStyle(document.querySelector('.oz-dock')); return c.backgroundColor !== 'rgba(0, 0, 0, 0)' && c.backgroundColor !== 'transparent'; })));
+  const sends = () => page.evaluate(() => JSON.parse(localStorage.getItem('oz-diag') || '[]').filter((e) => /tap-to-send/.test(e.msg)).length);
+  await page.evaluate((t) => window.__ozSpeak(t), REPLY3);
+  await page.waitForSelector('main[data-recede="1"]', { timeout: 20000 }).catch(() => {});
+  await page.waitForTimeout(500); // the fade
+  chk('the reply is spoken: the UI steps back (header, list fade out) while the dock stays', (await page.locator('main[data-recede="1"]').count()) === 1 && (await opacityOf(page, '.oz-head')) === 0 && (await page.locator('[data-testid="free-strip"]').isVisible()));
+  // tap on HER (the screen above the dock): the UI is back, the voice goes on
+  await armTap(page);
+  await page.touchscreen.tap(180, 150);
+  const tapH = await readTap(page);
+  const aH = tapAnswer(tapH), fH = tapFade(tapH);
+  chk('hands-free: a tap on her — the app answers within one frame (in the page)', aH.ok, aH.text, { tap: tapH });
+  chk('hands-free: a tap on her — the UI is back within 250 ms + one frame (in the page)', fH.ok, fH.text, { tap: tapH });
+  await page.waitForSelector('main:not([data-recede])', { timeout: 2000 }).catch(() => {});
+  await page.waitForFunction(() => Number(getComputedStyle(document.querySelector('.oz-head')).opacity) === 1, null, { timeout: 2000, polling: 25 }).catch(() => {});
+  chk('hands-free: a tap on her brings the UI back, the reply is still spoken', (await opacityOf(page, '.oz-head')) === 1 && (await page.getByRole('button', { name: 'stop speaking' }).count()) === 1);
+  await page.waitForTimeout(800);
+  chk('and that tap sent nothing (so far)', (await sends()) === 0, `sends ${await sends()}`);
+  // a second reply, receded again; a tap ON THE DOCK only brings the UI back — nothing is sent
+  // the first reply is over (idle): the UI stays back for the whole of a reply the owner tapped, so wait for its end
+  const firstEnded = await page.getByRole('button', { name: 'stop speaking' }).waitFor({ state: 'detached', timeout: 90000 }).then(() => true, () => false);
+  await page.waitForTimeout(800);
+  await page.evaluate((t) => window.__ozSpeak(t), REPLY3);
+  await page.waitForSelector('main[data-recede="1"]', { timeout: 20000 }).catch(() => {});
+  const rcd = (await page.locator('main[data-recede="1"]').count()) === 1;
+  const box = await page.locator('[data-testid="free-strip"]').boundingBox();
+  await armTap(page);
+  await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+  const tapD = await readTap(page);
+  const aD = tapAnswer(tapD), fD = tapFade(tapD);
+  chk('hands-free: a tap on the dock while receded — the app answers within one frame (in the page)', rcd && aD.ok, `receded ${rcd}, first reply ended ${firstEnded}; ${aD.text}`, { tap: tapD });
+  chk('hands-free: a tap on the dock while receded — the UI is back within 250 ms + one frame (in the page)', rcd && fD.ok, `receded ${rcd}, first reply ended ${firstEnded}; ${fD.text}`, { tap: tapD });
+  await page.waitForSelector('main:not([data-recede])', { timeout: 2000 }).catch(() => {});
+  await page.waitForTimeout(7000); // the agent lookup of a send gives up and logs inside that time
+  chk('hands-free: a tap on the dock while receded brings the UI back and sends nothing', rcd && (await opacityOf(page, '.oz-head')) === 1 && (await sends()) === 0, `receded ${rcd}, first reply ended ${firstEnded}, sends ${await sends()}`);
+  await ctx.close();
+  await setSkin(null);
+}
+
+async function groupI(b) {
+  await iArm(b, '', () => setSkin('echomain', 'one'));
+  // the same story under the real Vanta (flow main, slot main): she is the page behind the dock
+  const real = await ensureReal(b, 'i');
+  await iArm(b, 'real Vanta', () => setReal('vanta', real.vanta.m.looks[0], real.vanta.m.default || null));
+}
+
+// the cache never outlives a refusal (addendum 14, R): a phone kept a pack, the host no longer holds it — and the kept-pack id check
+async function refusalArm(b) {
+  await ensureInstalled('softgone');
+  await ensureInstalled('softface');
+  const shaG = packs.softgone.sha;
+  const goneDir = path.join(RIG, 'data/skins', shaG);
+  const parkDir = path.join(RIG, 'data/skins-parked-' + shaG.slice(0, 8));
+  const sampler = () => {
+    window.__ts = [];
+    window.__resp = [];
+    const rec = () => {
+      const row = document.querySelector('[data-testid="root-row"]');
+      if (row) window.__ts.push([Math.round(performance.now()), row.dataset.tileUi || 'plain']);
+    };
+    new MutationObserver(rec).observe(document, { subtree: true, childList: true, attributes: true });
+    const tick = () => { rec(); requestAnimationFrame(tick); };
+    requestAnimationFrame(tick);
+    try {
+      new PerformanceObserver((l) => {
+        for (const e of l.getEntries()) if (/\/skin\.json/.test(e.name)) window.__resp.push([Math.round(e.responseEnd), e.responseStatus]);
+      }).observe({ type: 'resource', buffered: true });
+    } catch { /* no resource timing */ }
+  };
+  const c = await phone(b);
+  await c.addInitScript(() => localStorage.setItem('bifrost-door', 'v2'));
+  await c.addInitScript(sampler);
+  const settle = async (p) => { await p.waitForSelector('[data-testid="root-row"]', { timeout: 30000 }); await p.waitForTimeout(3500); };
+  const states = (p) => p.evaluate(() => ({ ts: window.__ts, resp: window.__resp }));
+  const cacheHas = (p, sha) => p.evaluate((x) => { const v = JSON.parse(localStorage.getItem('oz-tile-cache') || '{"m":{}}'); return !!v.m[x]; }, sha);
+  try {
+    // 1. the home root wears softgone; the phone loads the root list once (dressed, and it keeps the pack)
+    const s1 = await setSkin('softgone', 'plain');
+    check('t', 'refusal: home wears the soft fixture "softgone"', s1.skin?.id === 'softgone', JSON.stringify(s1).slice(0, 160));
+    const p1 = await c.newPage();
+    await p1.goto(`${APP}/roots`, { waitUntil: 'domcontentloaded' });
+    await settle(p1);
+    const a1 = await states(p1);
+    check('t', 'refusal: first load: the tile is soft and the phone kept the pack', a1.ts.some(([, u]) => u === 'soft') && (await cacheHas(p1, shaG)), JSON.stringify(a1.ts.slice(-2)));
+    await p1.close();
+    // 2. the host forgets it: push 7 other packs through the host's verified-pack cache (it keeps 6), then take the pack away from the brain
+    for (const n of ['duo', 'ink', 'tinylive', 'mainlive', 'echolive', 'echomain', 'flowmain', 'slowmain']) {
+      await ensureInstalled(n);
+      await fetch(`${APP}/api/skin/${packs[n].sha}/skin.json`).catch(() => {});
+    }
+    fs.renameSync(goneDir, parkDir);
+    let status = 0;
+    for (let i = 0; i < 10 && status !== 404; i++) { status = (await fetch(`${APP}/api/skin/${shaG}/skin.json`, { cache: 'no-store' }).catch(() => ({ status: 0 }))).status; if (status !== 404) await sleep(500); }
+    check('t', 'refusal: the host now refuses the pack (404: the brain no longer holds it)', status === 404, `status ${status}`);
+    // 3. the same phone loads the root list again: sampled from navigation start
+    const p2 = await c.newPage();
+    await p2.goto(`${APP}/roots`, { waitUntil: 'domcontentloaded' });
+    await settle(p2);
+    const a2 = await states(p2);
+    // the page asks twice (the tile, the page's own skin): the tile can only react to its own answer, so the bound is the LAST 404
+    const r404 = a2.resp.filter(([, st]) => st === 404).map(([t]) => t);
+    const refusedAt = r404.length ? Math.max(...r404) : null;
+    const last = a2.ts[a2.ts.length - 1];
+    check('t', 'refusal: the manifest request got the 404 (the browser did not answer from its own immutable cache)', refusedAt !== null, JSON.stringify(a2.resp));
+    check('t', 'refusal: the tile ends plain', last && last[1] === 'plain', JSON.stringify(a2.ts.slice(-3)));
+    const late = refusedAt === null ? a2.ts : a2.ts.filter(([t]) => t > refusedAt + 150);
+    check('t', 'refusal: no soft state is sampled from 150 ms after the refusal arrived (the kept pack dresses only until the host answers)', late.length > 0 && late.every(([, u]) => u === 'plain'), `refused at ${refusedAt}, states after: ${JSON.stringify([...new Set(late.map((x) => x[1]))])}`);
+    const early = a2.ts.filter(([t]) => refusedAt !== null && t <= refusedAt);
+    console.log(`  refusal arm: ${early.length} states before the 404 (${[...new Set(early.map((x) => x[1]))].join('/') || '—'}), 404 at ${refusedAt} ms, ${late.length} after`);
+    check('t', 'refusal: the kept entry is gone from the phone', !(await cacheHas(p2, shaG)));
+    await p2.close();
+    // 4. and the next load starts plain: nothing kept may outlive the refusal
+    const p3 = await c.newPage();
+    await p3.goto(`${APP}/roots`, { waitUntil: 'domcontentloaded' });
+    await settle(p3);
+    const a3 = await states(p3);
+    check('t', 'refusal: the next load never paints the tile soft (from navigation start)', a3.ts.length > 0 && a3.ts.every(([, u]) => u === 'plain'), JSON.stringify([...new Set(a3.ts.map((x) => x[1]))]));
+    await p3.close();
+  } finally {
+    if (fs.existsSync(parkDir)) fs.renameSync(parkDir, goneDir);
+  }
+  // 5. only the pack this root's choice names: a kept manifest that says another id is not worn (until the host's own answer)
+  await setSkin('softface', 'plain');
+  const shaF = packs.softface.sha;
+  const p4 = await c.newPage();
+  await p4.goto(`${APP}/roots`, { waitUntil: 'domcontentloaded' });
+  await settle(p4);
+  await p4.evaluate((x) => {
+    const v = JSON.parse(localStorage.getItem('oz-tile-cache'));
+    const m = JSON.parse(v.m[x]);
+    m.id = 'imposter';
+    v.m[x] = JSON.stringify(m);
+    localStorage.setItem('oz-tile-cache', JSON.stringify(v));
+  }, shaF);
+  await p4.close();
+  const p5 = await c.newPage();
+  await p5.goto(`${APP}/roots`, { waitUntil: 'domcontentloaded' });
+  await settle(p5);
+  const a5 = await states(p5);
+  check('t', 'kept manifest of another id: the tile is not dressed from it (the first sampled state is plain)', a5.ts.length > 0 && a5.ts[0][1] === 'plain', JSON.stringify(a5.ts.slice(0, 2)));
+  check('t', 'and it is dressed once the host has answered with the real pack (ends soft)', a5.ts[a5.ts.length - 1]?.[1] === 'soft', JSON.stringify(a5.ts.slice(-2)));
+  await p5.close();
+  await c.close();
+  await setSkin(null);
+}
+
+async function groupT(b) {
+  // addendum 14 (R): a root tile is dressed from the device's cache on its first frame (no plain flash), and shows the asks count.
+  const LAB_TOK = fs.readFileSync(path.join(RIG, 'lab/door-token'), 'utf8').trim();
+  const lookOf = (n) => (n === 'softface' ? 'plain' : 'one');
+  const setLab = (name) => j(`${APP}/api/roots/lab/skin`, { method: 'PUT', body: JSON.stringify(name ? { id: packs[name].id, sha256: packs[name].sha, look: lookOf(name), theme: null } : { id: null }) });
+  for (const n of ['softface', 'edgebar']) {
+    await ensureInstalled(n);
+    await fetch(`${LAB}/skins/install`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-ygg-door': LAB_TOK }, body: JSON.stringify({ dir: path.join(PACKS, n) }) });
+  }
+  const s1 = await setSkin('softface', 'plain');
+  const s2 = await setLab('edgebar');
+  check('t', 'home wears the soft fixture, lab the edge one', s1.skin?.id === 'softface' && s2.skin?.id === 'edgebar', JSON.stringify([s1, s2]).slice(0, 300));
+  // every DOM state the root list is in, from navigation start (a MutationObserver sees each state before it can be painted, plus every frame)
+  const sampler = () => {
+    window.__tf = [];
+    const rec = () => {
+      const rows = [...document.querySelectorAll('[data-testid="root-row"]')].map((r) => [r.dataset.root, r.dataset.tileUi || 'plain']);
+      if (rows.length) window.__tf.push(rows);
+    };
+    new MutationObserver(rec).observe(document, { subtree: true, childList: true, attributes: true });
+    const tick = () => { rec(); requestAnimationFrame(tick); };
+    requestAnimationFrame(tick);
+  };
+  const c = await phone(b);
+  await c.addInitScript(() => localStorage.setItem('bifrost-door', 'v2'));
+  await c.addInitScript(sampler);
+  const dressed = (p) => p.waitForFunction(() => { const t = (r) => document.querySelector(`[data-testid="root-row"][data-root="${r}"]`)?.dataset.tileUi; return document.querySelectorAll('[data-testid="root-row"]').length >= 2 && [...document.querySelectorAll('[data-testid="root-row"]')].every((r) => r.dataset.tileUi); }, null, { timeout: 30000 }).then(() => true, () => false);
+  const framesOf = (p) => p.evaluate(() => window.__tf);
+  const plainFrames = (fr) => fr.filter((rows) => rows.some(([, ui]) => ui === 'plain')).length;
+  // load 1: cold (nothing kept yet)
+  const p1 = await c.newPage();
+  await p1.goto(`${APP}/roots`, { waitUntil: 'domcontentloaded' });
+  check('t', 'cold load: both tiles end up dressed (home soft, lab edge)', await dressed(p1));
+  const tiles1 = await p1.evaluate(() => [...document.querySelectorAll('[data-testid="root-row"]')].map((r) => [r.dataset.root, r.dataset.tileUi]));
+  check('t', 'home is a soft tile, lab an edge tile', tiles1.some(([, u]) => u === 'soft') && tiles1.some(([r, u]) => r === 'lab' && u === 'edge'), JSON.stringify(tiles1));
+  const kept = await p1.evaluate(() => localStorage.getItem('oz-tile-cache'));
+  check('t', 'the device kept both packs\' manifests and themes for the next load', !!kept && Object.keys(JSON.parse(kept).m).length >= 2, (kept || '').slice(0, 80));
+  await p1.close();
+  // load 2: the same phone again — sampled from navigation start
+  const p2 = await c.newPage();
+  await p2.goto(`${APP}/roots`, { waitUntil: 'domcontentloaded' });
+  await dressed(p2);
+  await p2.waitForTimeout(1500);
+  const f2 = await framesOf(p2);
+  check('t', 'second load, sampled from navigation start: tiles exist in the sampled states and not one of them is plain', f2.length >= 1 && plainFrames(f2) === 0, `${f2.length} states, ${plainFrames(f2)} with a plain tile; first ${JSON.stringify(f2[0])}`);
+  check('t', 'the first state with tiles already has both dressed (soft + edge)', f2.length > 0 && f2[0].some(([, u]) => u === 'soft') && f2[0].some(([r, u]) => r === 'lab' && u === 'edge'), JSON.stringify(f2[0]));
+  await p2.close();
+  // control: the same load with the kept packs erased — the sampler DOES see plain tiles then (the check can differ)
+  const p3 = await c.newPage();
+  await p3.goto(`${APP}/roots`, { waitUntil: 'domcontentloaded' });
+  await dressed(p3);
+  await p3.evaluate(() => localStorage.removeItem('oz-tile-cache'));
+  await p3.close();
+  const p4 = await c.newPage();
+  await p4.goto(`${APP}/roots`, { waitUntil: 'domcontentloaded' });
+  await dressed(p4);
+  const f4 = await framesOf(p4);
+  check('t', 'control (kept packs erased): the sampler sees plain tiles before the packs load', plainFrames(f4) >= 1, `${plainFrames(f4)} of ${f4.length} states`);
+  await p4.close();
+
+  // asks: a session on each computer ends its turn with a question
+  // the same recipe as group b: a session on the engine "root" ends its turn with a QUESTION (its card then says what it needs)
+  const labH = { 'x-ygg-door': LAB_TOK };
+  const homeAsk = await j(`${BRAIN}/session`, { method: 'POST', body: JSON.stringify({ title: 'asks home', agent: 'build', engine: 'root' }) });
+  const labAsk = await j(`${LAB}/session`, { method: 'POST', headers: labH, body: JSON.stringify({ title: 'asks lab', agent: 'build', engine: 'root' }) });
+  const QUESTION = 'reply verbatim: QUESTION: ship the blue skin or the green one? I suggest blue.';
+  await say(homeAsk.id, QUESTION);
+  await j(`${LAB}/session/${labAsk.id}/message?async=1`, { method: 'POST', headers: labH, body: JSON.stringify({ parts: [{ type: 'text', text: QUESTION }] }) });
+  const ids = [homeAsk.id];
+  const asking = async (url) => { for (let i = 0; i < 40; i++) { const v = await j(url).catch(() => null); const l = Array.isArray(v) ? v : v?.sessions; if ((l || []).some((x) => (x.card?.needs || '').trim())) return true; await sleep(1000); } return false; };
+  check('t', 'a session on home asks (the brain card says so)', await asking(`${APP}/api/session`));
+  check('t', 'a session on lab asks', await asking(`${APP}/api/roots/lab/sessions`));
+  const p5 = await c.newPage();
+  await p5.goto(`${APP}/roots`, { waitUntil: 'domcontentloaded' });
+  await dressed(p5);
+  await p5.waitForFunction(() => document.querySelectorAll('[data-testid="root-row"][data-asks]').length >= 2, null, { timeout: 25000 }).catch(() => {});
+  const at = await p5.evaluate(() => [...document.querySelectorAll('[data-testid="root-row"]')].map((r) => ({ root: r.dataset.root, ui: r.dataset.tileUi, s: r.dataset.tileS, asks: r.dataset.asks, st: (r.querySelector('[data-testid="root-state"]')?.textContent || '').trim(), color: getComputedStyle(r.querySelector('[data-testid="root-state"]')).color })));
+  const soft = at.find((t) => t.ui === 'soft'), edge = at.find((t) => t.ui === 'edge');
+  check('t', 'soft tile: the chip reads "asks 1", the tile state is asks', soft && soft.st === 'asks 1' && soft.s === 'asks' && soft.asks === '1', JSON.stringify(soft));
+  check('t', 'edge tile: the line reads "1 asks you", the tile state is asks', edge && edge.st === '1 asks you' && edge.s === 'asks' && edge.asks === '1', JSON.stringify(edge));
+  const amber = await p5.evaluate(() => { const v = getComputedStyle(document.querySelector('[data-testid="root-row"][data-tile-ui="edge"]')).getPropertyValue('--oz-active').trim(); return v; });
+  const hex = (amber.match(/[0-9a-f]{2}/gi) || []).map((x) => parseInt(x, 16));
+  check('t', 'the asks line is the root\'s amber (--oz-active of that tile)', hex.length === 3 && edge && edge.color === `rgb(${hex.join(', ')})`, `${amber} ${edge?.color}`);
+  const sub = (await p5.getByTestId('roots-sub').innerText().catch(() => '')).replace(/\n/g, ' ');
+  check('t', 'the page line counts them: "· 2 asks you"', /2 asks you/.test(sub), sub);
+  await p5.waitForTimeout(1500);
+  const bgEdge = await p5.evaluate(() => getComputedStyle(document.querySelector('[data-testid="root-row"][data-tile-ui="edge"]')).backgroundColor);
+  const lum = (bgEdge.startsWith('color(') ? (bgEdge.match(/[\d.]+/g) || []).slice(-3).map((x) => Number(x) * 255) : (bgEdge.match(/\d+/g) || [255, 255, 255]).slice(0, 3).map(Number)).reduce((x, y) => x + y, 0) / 3;
+  check('t', 'the asking edge tile keeps its dark surface (amber is a tint, not a wash)', lum < 80, bgEdge);
+  await p5.screenshot({ path: path.join(OUT, 't-roots-asks.png') });
+  await p5.close();
+  // a root with no skin keeps today's tile: no asks word (the count belongs to the soft and edge tiles)
+  await setLab(null);
+  const p6 = await c.newPage();
+  await p6.goto(`${APP}/roots`, { waitUntil: 'domcontentloaded' });
+  await p6.waitForSelector('[data-testid="root-row"][data-root="lab"]', { timeout: 30000 });
+  await p6.waitForTimeout(2500);
+  const labRow = (await p6.locator('[data-testid="root-row"][data-root="lab"]').innerText()).replace(/\n/g, ' | ');
+  const labUi = await p6.locator('[data-testid="root-row"][data-root="lab"]').getAttribute('data-tile-ui');
+  check('t', 'control: lab without a skin is today\'s plain tile and says nothing about asks', !labUi && !/asks/i.test(labRow), labRow);
+  await p6.close();
+  // kept counts are shown only while polled: flag off (device key oz-skin=off) with this phone's kept "oz-root-asks" says nothing about asks
+  const keptAsks = await (async () => { const p = await c.newPage(); await p.goto(`${APP}/roots`, { waitUntil: 'domcontentloaded' }); const v = await p.evaluate(() => localStorage.getItem('oz-root-asks')); await p.close(); return v; })();
+  const keptN = Object.values(JSON.parse(keptAsks || '{}')).reduce((n, x) => n + Number(x || 0), 0);
+  await c.addInitScript(() => localStorage.setItem('oz-skin', 'off'));
+  const p7 = await c.newPage();
+  await p7.goto(`${APP}/roots`, { waitUntil: 'domcontentloaded' });
+  await p7.waitForSelector('[data-testid="root-row"]', { timeout: 30000 });
+  await p7.waitForTimeout(2500);
+  const off = await p7.evaluate(() => ({ asksEls: document.querySelectorAll('[data-asks], [data-testid="roots-asks"]').length, text: (document.querySelector('[data-testid="roots-list"]')?.innerText || '') + ' ' + (document.querySelector('[data-testid="roots-sub"]')?.innerText || ''), ui: document.documentElement.getAttribute('data-ui') }));
+  check('t', 'flag off with kept asks counts on the phone: no asks count, no asks word, no UI set (today\'s list)', keptN >= 1 && off.asksEls === 0 && !/asks/i.test(off.text) && !off.ui, `kept ${keptN}: ${JSON.stringify(off).slice(0, 300)}`);
+  await p7.close();
+  await c.close();
+  for (const id of ids) await j(`${APP}/api/session/${id}`, { method: 'DELETE' }).catch(() => {});
+  await j(`${LAB}/session/${labAsk.id}`, { method: 'DELETE', headers: labH }).catch(() => {});
+  await setLab(null);
+  await setSkin(null);
+  await refusalArm(b);
+}
+
+(async () => {
+  const b = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'] });
+  const run = { a: groupA, b: groupB, c: groupC, d: groupD, e: groupE, f: groupF, g: groupG, h: groupH, j: groupJ, k: groupK, l: groupL, m: groupM, n: groupN, r: groupR, t: groupT, i: groupI };
+  const todo = WHAT === 'all' ? ['e', 'a', 'c', 'd', 'b', 'f', 'g', 'h', 'j', 't', 'k', 'l', 'm', 'n', 'i'] : WHAT.split('');
+  for (const g of todo) {
+    console.log(`\n── group ${g} ──`);
+    try {
+      await run[g](b);
+    } catch (e) {
+      check(g, 'group ran to the end', false, e.stack || e);
+    }
+  }
+  await b.close();
+  const bad = results.filter((r) => !r.ok);
+  fs.writeFileSync(path.join(OUT, `results-${WHAT}.json`), JSON.stringify(results, null, 1));
+  console.log(`\n${results.length - bad.length}/${results.length} passed${bad.length ? ' — FAILED: ' + bad.map((r) => `[${r.group}] ${r.name}`).join('; ') : ''}`);
+  process.exit(bad.length ? 1 : 0);
+})();

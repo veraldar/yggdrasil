@@ -9,19 +9,30 @@
  *           own root's palette (the world picked for it, else the app's own) — no swatches
  *    hold   (not home) → "Remove <name>?" · Remove / Keep
  *  Labels and state only (the owner's rule: no help text). */
-import { rootHref } from '@/lib/root-names';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTheme } from 'next-themes';
 import { useRouter } from 'next/navigation';
 import { LineIcon } from '@/components/line-icon';
+import { useUiSet, useWornSkin } from '@/components/skin/skin-provider';
+import { TileFace, TileHost, type TileSkin } from '@/components/skin/tile-skin';
 import { trunkHref, useBuildInfo, useTrunkMode } from '@/lib/auth-mode';
 import { HOME_ROOT_KEY, homePathOf } from '@/lib/home-path';
+import { rootHref } from '@/lib/root-names';
+import { readSkinChoice, skinDisplayName, walkOn } from '@/lib/skin/choice';
+import { currentSkinOff } from '@/lib/skin/flag';
+import { clearListFromMain } from '@/lib/skin/nav';
 import { cacheTreeThemes, chosenWorld, isWorld } from '@/lib/worlds';
 
 /** a press this long on a row (not home) asks to remove it */
 const HOLD_MS = 500;
 export { HOME_ROOT_KEY };
 const POLL_MS = 5000;
+
+/** "skin <name>": the pack's display name (installed on the home brain), the id only while it is unknown here */
+const skinWord = (v: unknown, installed: unknown): string => {
+  const c = readSkinChoice(v);
+  return c ? `skin ${skinDisplayName(c, installed)}` : '';
+};
 
 type Home = {
   name: string;
@@ -34,6 +45,8 @@ type Home = {
   /** how many times a world was picked for it (0: `theme` is the brain's unpicked default) */
   theme_rev?: number;
   main?: string | null;
+  /** the skin this root wears (skins: `{id, sha256, look, theme}`); only its name is read here */
+  skin?: unknown;
 };
 type Root = {
   id: string;
@@ -49,6 +62,7 @@ type Root = {
   theme_rev?: number;
   main?: string | null;
   main_proxy?: string | null;
+  skin?: unknown;
   /** it runs another build than home (an older brain too); null: never answered */
   behind?: boolean | null;
 };
@@ -131,6 +145,106 @@ const NO_SELECT = {
   WebkitTouchCallout: 'none',
 } as const;
 
+/** a tile's state word (addendum 14, R): a root whose sessions ask the owner reads "asks N" (amber), else working / resting */
+const runningWord = (r: Row, working: boolean, asks = 0) =>
+  asks > 0 ? 'asks' : working ? 'working' : 'resting';
+const tileState = (working: boolean, asks: number) =>
+  asks > 0 ? 'asks' : working ? 'working' : 'resting';
+const sub = (r: Row) =>
+  [r.os, r.running ? `${r.running} running` : '', r.home ? 'home' : ''].filter(Boolean).join(' · ');
+
+/** today's row: dot, name, home tag, state; os · running · the skin word (a root on a plain-set skin names it) */
+function PlainTile({ r, on, installedSkins }: { r: Row; on: boolean; installedSkins: unknown }) {
+  return (
+    <>
+      <div className="oz-r1">
+        <span aria-hidden="true" style={{ color: on ? 'var(--oz-success)' : 'var(--oz-dim)' }}>
+          ●
+        </span>
+        <span className="t">{r.name || r.id}</span>
+        {r.home && <span className="oz-subs">home</span>}
+        <span
+          className="oz-st"
+          data-testid="root-state"
+          style={{ color: on ? 'var(--oz-success)' : 'var(--oz-dim)' }}
+        >
+          {stateOf(r)}
+        </span>
+      </div>
+      <div className="oz-r2">
+        {[
+          r.os,
+          on && r.running ? `${r.running} running` : '',
+          // a root that wears a skin whose set is plain still names it with one plain word
+          skinWord(r.skin, installedSkins),
+        ]
+          .filter(Boolean)
+          .join(' · ') || (r.behind ? '' : '\u00a0')}
+        {r.behind && (
+          <>
+            {r.os || (on && r.running) ? ' · ' : ''}
+            <span data-testid="root-behind" style={{ color: 'var(--oz-active)' }}>
+              not up to date
+            </span>
+          </>
+        )}
+      </div>
+    </>
+  );
+}
+
+/** soft (addendum 14, P): a round tile with the root's face (its `home` stage, 72 px; 52 px in a one-column list), the name,
+ *  one quiet line and the state as a word chip. The face is the skin's; if it fails the tile stays as it is. */
+function SoftTile({
+  r,
+  tile,
+  working,
+  asks,
+}: {
+  r: Row;
+  tile: TileSkin;
+  working: boolean;
+  asks: number;
+}) {
+  return (
+    <>
+      <span className="oz-tile-face" aria-hidden="true">
+        <TileFace skin={tile} working={working} asks={asks} size={72} />
+      </span>
+      <span className="oz-tile-body">
+        <span className="t oz-tile-name">{r.name || r.id}</span>
+        <span className="oz-tile-sub">{sub(r)}</span>
+        <span className="oz-chip" data-testid="root-state" data-s={runningWord(r, working, asks)}>
+          {asks > 0 ? `asks ${asks}` : runningWord(r, working)}
+        </span>
+      </span>
+    </>
+  );
+}
+
+/** edge: a full-width dark bar with a cut corner, a 3 px state edge, the name in spaced caps and a big two-digit count. No image. */
+function EdgeTile({ r, working, asks }: { r: Row; working: boolean; asks: number }) {
+  return (
+    <>
+      <span className="oz-tile-body">
+        <span className="t oz-tile-name">{r.name || r.id}</span>
+        <span className="oz-tile-sub">{sub(r) || '\u00a0'}</span>
+        <span
+          className="oz-tile-state"
+          data-testid="root-state"
+          data-s={runningWord(r, working, asks)}
+        >
+          {asks > 0 ? `${asks} asks you` : working ? 'working' : 'quiet'}
+        </span>
+      </span>
+      <span className="oz-tile-count">
+        <b>{String(r.running ?? 0).padStart(2, '0')}</b>
+        <i>running</i>
+      </span>
+    </>
+  );
+}
+
 export function RootsSheet({
   onClose,
   onTree,
@@ -151,6 +265,8 @@ export function RootsSheet({
   const [failed, setFailed] = useState('');
   const [joins, setJoins] = useState<PendingJoin[]>([]);
   const [now, setNow] = useState(() => Date.now());
+  const [installedSkins, setInstalledSkins] = useState<unknown>(null); // GET /api/skins → names for the skin word
+  const skinsAsked = useRef('');
   const hold = useRef<{ timer: ReturnType<typeof setTimeout>; x: number; y: number } | null>(null);
   const held = useRef(false);
   const treeCb = useRef(onTree);
@@ -160,6 +276,12 @@ export function RootsSheet({
   // knows it (BIFROST_TRUNK_URL via /api/build), else same-origin /trunk (trunk mode: the app is
   // served from the trunk itself). Without either, no key — devices/tailnet doors have no trunk.
   const trunk = useTrunkMode();
+  // the one walk (addendum 14, Q) and the set this page wears (the home root's skin, R): the page is white only while it wears none
+  const skinsOff = typeof window !== 'undefined' && currentSkinOff();
+  const walk = walkOn(tree, skinsOff);
+  const pageUi = useUiSet();
+  const pageSkin = useWornSkin();
+  const dressed = !!pageSkin;
   const { trunkUrl } = useBuildInfo();
   const href = trunkHref(trunk, trunkUrl);
   const trunkRef = useRef(trunk);
@@ -177,6 +299,21 @@ export function RootsSheet({
       if (!trunkRef.current) setJoins(t.joins ?? []);
       cacheTreeThemes(t);
       treeCb.current?.(t);
+      // a root wears a skin: ask the library for its name once per set of worn packs (the id would read "blob", not "Mochi")
+      const worn = [t.home, ...(t.roots ?? [])]
+        .map((x) => readSkinChoice((x as { skin?: unknown } | null | undefined)?.skin)?.sha256)
+        .filter(Boolean)
+        .sort()
+        .join();
+      if (worn && skinsAsked.current !== worn) {
+        skinsAsked.current = worn;
+        fetch('/api/skins', { cache: 'no-store', signal: AbortSignal.timeout(10_000) })
+          .then((r) => r.json())
+          .then((d: { skins?: unknown }) => setInstalledSkins(d.skins ?? null))
+          .catch(() => {
+            skinsAsked.current = '';
+          });
+      }
     } catch {
       /* transient — keep the last answer */
     }
@@ -205,6 +342,79 @@ export function RootsSheet({
     }, POLL_MS);
     return () => clearInterval(t);
   }, [loadTree, loadPending, trunk]);
+
+  // how many sessions ask the owner, per computer (the tree carries only how many run): read from each reachable computer's own
+  // session list while a skinned tile is drawn (plain tiles do not show it). Kept on the device so a tile never starts at "0".
+  const [asks, setAsks] = useState<Record<string, number>>(() => {
+    try {
+      return JSON.parse(localStorage.getItem('oz-root-asks') || '{}') as Record<string, number>;
+    } catch {
+      return {};
+    }
+  });
+  const asksFor = useMemo(() => {
+    if (skinsOff || !tree) return '';
+    const all = [tree.home, ...(tree.roots ?? [])];
+    if (!all.some((x) => x && readSkinChoice((x as { skin?: unknown }).skin))) return '';
+    return [tree.home?.name, ...(tree.roots ?? []).filter((x) => x.reachable).map((x) => x.id)]
+      .filter(Boolean)
+      .join('|');
+  }, [tree, skinsOff]);
+  // the kept counts are shown only while they are polled: with the flag off, or no skinned root, nothing reads "asks" (a stale
+  // count from an earlier visit must not show, and flag off stays today's page)
+  const asksOf = (r: { id: string; reachable?: boolean }) =>
+    asksFor && r.reachable ? (asks[r.id] ?? 0) : 0;
+  useEffect(() => {
+    if (!asksFor) return;
+    const ids = asksFor.split('|');
+    const home = tree?.home?.name;
+    let live = true;
+    const count = (list: unknown) =>
+      (Array.isArray(list) ? list : []).filter(
+        (x: { archived?: boolean; card?: { kind?: string; needs?: string } | null }) =>
+          !x?.archived && x?.card?.kind !== 'root-main' && !!(x?.card?.needs || '').trim()
+      ).length;
+    const load = async () => {
+      const next: Record<string, number> = {};
+      await Promise.all(
+        ids.map(async (id) => {
+          try {
+            const isHome = id === home;
+            const r = await fetch(
+              isHome ? '/api/session' : `/api/roots/${encodeURIComponent(id)}/sessions`,
+              {
+                cache: 'no-store',
+                signal: AbortSignal.timeout(10_000),
+              }
+            );
+            if (!r.ok) return;
+            const v = (await r.json()) as unknown;
+            next[id] = count(isHome ? v : (v as { sessions?: unknown })?.sessions);
+          } catch {
+            /* transient — keep the last answer */
+          }
+        })
+      );
+      if (!live) return;
+      setAsks((old) => {
+        const merged = { ...old, ...next };
+        try {
+          localStorage.setItem('oz-root-asks', JSON.stringify(merged));
+        } catch {
+          /* quota */
+        }
+        return JSON.stringify(merged) === JSON.stringify(old) ? old : merged;
+      });
+    };
+    void load();
+    const t = setInterval(() => {
+      if (!document.hidden) void load();
+    }, POLL_MS * 2);
+    return () => {
+      live = false;
+      clearInterval(t);
+    };
+  }, [asksFor, tree?.home?.name]);
 
   /** Approve or refuse a pending machine join in-app; on a tailnet origin without a paired
    *  device cookie, hand off to the join's paired public approve URL instead of failing dead. */
@@ -289,6 +499,7 @@ export function RootsSheet({
             theme: tree.home.theme,
             theme_rev: tree.home.theme_rev,
             main: tree.home.main,
+            skin: tree.home.skin,
             home: true,
           },
         ]
@@ -343,7 +554,10 @@ export function RootsSheet({
     // list (a hub roots.json id beside a trunk rt_ id) is matched by name only when one live root has it
     const name = rows.find((x) => x.id === id)?.name ?? id;
     const named = all.filter(
-      (x) => x?.name === name && !(x as { revoked?: unknown }).revoked && (x as { state?: unknown }).state !== 'revoked'
+      (x) =>
+        x?.name === name &&
+        !(x as { revoked?: unknown }).revoked &&
+        (x as { state?: unknown }).state !== 'revoked'
     );
     const hit = all.find((x) => x?.id === id) ?? (named.length === 1 ? named[0] : undefined);
     if (!hit?.id || !TRUNK_ID.test(hit.id)) return { ok: false, status: 404 };
@@ -382,7 +596,7 @@ export function RootsSheet({
 
   return (
     <div
-      className={`oz-film ctx-sheet ${page ? 'oz-white' : ''}`}
+      className={`oz-film ctx-sheet ${page && !dressed ? 'oz-white' : ''}`}
       role={page ? 'main' : 'dialog'}
       aria-label="roots"
       data-testid="roots-sheet"
@@ -487,7 +701,20 @@ export function RootsSheet({
             )}
           </div>
         )}
-        <ul className="flex flex-col gap-1" data-testid="roots-list">
+        {pageUi !== 'plain' && (
+          <p className="oz-roots-sub" data-testid="roots-sub">
+            {rows.length} {rows.length === 1 ? 'computer' : 'computers'}
+            {rows.some((x) => x.running)
+              ? ` · ${rows.reduce((n, x) => n + (x.running || 0), 0)} running`
+              : ''}
+            {rows.reduce((n, x) => n + asksOf(x), 0) > 0 && (
+              <span className="oz-asks" data-testid="roots-asks">
+                {` · ${rows.reduce((n, x) => n + asksOf(x), 0)} asks you`}
+              </span>
+            )}
+          </p>
+        )}
+        <ul className="oz-tiles flex flex-col gap-1" data-testid="roots-list">
           {!tree && (
             <li className="pt-6 text-center text-xs" style={dim}>
               …
@@ -502,65 +729,61 @@ export function RootsSheet({
             const rowWorld = theme ?? appWorld;
             return (
               <li key={r.id}>
-                <button
-                  type="button"
-                  className="oz-row"
-                  data-testid="root-row"
-                  data-root={r.id}
-                  data-state={on ? 'on' : 'off'}
-                  data-root-theme={theme ?? undefined}
-                  data-theme={page ? rowWorld : undefined}
-                  style={{
-                    ...NO_SELECT,
-                    ...(page ? { color: 'var(--oz-text)' } : {}),
-                    ...grey(on),
+                <TileHost skin={on && !skinsOff ? r.skin : null} rootId={r.home ? null : r.id}>
+                  {(tile) => {
+                    // each tile wears ITS root's skin: its UI set and theme (addendum 14, R); an off root, a root with no skin
+                    // (yggdrasil) and a pack that does not load are today's row
+                    const set = tile ? tile.ui : 'plain';
+                    const dressedTile = set !== 'plain';
+                    const working = on && !!r.running;
+                    return (
+                      <button
+                        type="button"
+                        className={`oz-row ${dressedTile ? 'oz-tile' : ''}`}
+                        data-testid="root-row"
+                        data-root={r.id}
+                        data-state={on ? 'on' : 'off'}
+                        data-root-theme={theme ?? undefined}
+                        data-theme={page && !dressedTile ? rowWorld : undefined}
+                        data-tile-ui={dressedTile ? set : undefined}
+                        data-tile-s={dressedTile ? tileState(working, asksOf(r)) : undefined}
+                        data-asks={dressedTile && asksOf(r) > 0 ? asksOf(r) : undefined}
+                        style={{
+                          ...NO_SELECT,
+                          ...(page && !dressedTile ? { color: 'var(--oz-text)' } : {}),
+                          ...(dressedTile ? tile?.vars : {}),
+                          ...grey(on),
+                        }}
+                        onPointerDown={(e) => down(e, r)}
+                        onPointerUp={up}
+                        onPointerCancel={up}
+                        onPointerLeave={up}
+                        onPointerMove={move}
+                        onContextMenu={(e) => e.preventDefault()}
+                        onClick={() => {
+                          if (held.current) {
+                            held.current = false;
+                            return;
+                          }
+                          onClose();
+                          clearListFromMain();
+                          // the one walk (addendum 14, Q): a root opens on its MAIN — walk off: its session list, as always
+                          if (!walk) router.push(r.home ? homePathOf(r.id) : rootHref(r.id, rows));
+                          else if (r.home) router.push('/session/main');
+                          else router.push(`${rootHref(r.id, rows)}?open=main`);
+                        }}
+                      >
+                        {set === 'soft' && tile ? (
+                          <SoftTile r={r} tile={tile} working={working} asks={asksOf(r)} />
+                        ) : set === 'edge' ? (
+                          <EdgeTile r={r} working={working} asks={asksOf(r)} />
+                        ) : (
+                          <PlainTile r={r} on={on} installedSkins={installedSkins} />
+                        )}
+                      </button>
+                    );
                   }}
-                  onPointerDown={(e) => down(e, r)}
-                  onPointerUp={up}
-                  onPointerCancel={up}
-                  onPointerLeave={up}
-                  onPointerMove={move}
-                  onContextMenu={(e) => e.preventDefault()}
-                  onClick={() => {
-                    if (held.current) {
-                      held.current = false;
-                      return;
-                    }
-                    onClose();
-                    router.push(r.home ? homePathOf(r.id) : rootHref(r.id, rows));
-                  }}
-                >
-                  <div className="oz-r1">
-                    <span
-                      aria-hidden="true"
-                      style={{ color: on ? 'var(--oz-success)' : 'var(--oz-dim)' }}
-                    >
-                      ●
-                    </span>
-                    <span className="t">{r.name || r.id}</span>
-                    {r.home && <span className="oz-subs">home</span>}
-                    <span
-                      className="oz-st"
-                      data-testid="root-state"
-                      style={{ color: on ? 'var(--oz-success)' : 'var(--oz-dim)' }}
-                    >
-                      {stateOf(r)}
-                    </span>
-                  </div>
-                  <div className="oz-r2">
-                    {[r.os, on && r.running ? `${r.running} running` : '']
-                      .filter(Boolean)
-                      .join(' · ') || (r.behind ? '' : '\u00a0')}
-                    {r.behind && (
-                      <>
-                        {r.os || (on && r.running) ? ' · ' : ''}
-                        <span data-testid="root-behind" style={{ color: 'var(--oz-active)' }}>
-                          not up to date
-                        </span>
-                      </>
-                    )}
-                  </div>
-                </button>
+                </TileHost>
               </li>
             );
           })}

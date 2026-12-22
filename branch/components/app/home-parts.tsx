@@ -160,3 +160,74 @@ export function HomeBand({
     </figure>
   );
 }
+
+/** The session list's header in a skin's UI set (addendum 14, P; wireframes M3 / V3): a back pill to MAIN (soft: MAIN's face and
+ *  the word `main`; edge: an arrow and `MAIN`), the root's name with one quiet line, and the search key. Plain keeps HomeHead.
+ *  The pill is the MAIN bar of the plain list: one level back (to MAIN when MAIN is the entry before, else MAIN is opened). */
+export function ListHead({
+  ui,
+  title,
+  sub,
+  onBack,
+  face,
+  settingsHref,
+  artifactsHref,
+  unseen,
+  onSearch,
+}: {
+  ui: 'soft' | 'edge';
+  title: string;
+  sub: string;
+  onBack: () => void;
+  /** soft: MAIN's face in the pill (the skin's home stage; nothing when it has none) */
+  face?: React.ReactNode;
+  settingsHref: string;
+  artifactsHref: string;
+  unseen: number;
+  /** the list's global search (home's); a computer's page has none */
+  onSearch?: () => void;
+}) {
+  return (
+    <header className="oz-head oz-listhead" data-testid="list-head" data-ui-head={ui}>
+      <button
+        type="button"
+        className="oz-back"
+        data-testid="list-back"
+        aria-label="back to MAIN"
+        onClick={onBack}
+      >
+        {ui === 'soft' ? face : <LineIcon name="back" size={14} />}
+        <span>{ui === 'soft' ? 'main' : 'MAIN'}</span>
+      </button>
+      <Link
+        href={settingsHref}
+        className="oz-listtitle"
+        aria-label={`${title} — settings`}
+        data-testid="home-title"
+      >
+        <h1 className="t">{title}</h1>
+        <span className="sub" data-testid="list-sub">
+          {sub}
+        </span>
+      </Link>
+      <div className="flex flex-none items-center gap-1.5">
+        {onSearch && (
+          <button
+            type="button"
+            aria-label="search all sessions"
+            className="oz-k sm"
+            data-testid="list-search"
+            onClick={onSearch}
+          >
+            <LineIcon name="search" size={15} />
+          </button>
+        )}
+        <ArtifactsKey href={artifactsHref} unseen={unseen} />
+      </div>
+    </header>
+  );
+}
+
+/** "5 sessions · 1 asks you": the quiet line under a list's title (soft / edge) */
+export const listSub = (n: number, asks: number): string =>
+  `${n} ${n === 1 ? 'session' : 'sessions'}${asks > 0 ? ` · ${asks} asks you` : ''}`;

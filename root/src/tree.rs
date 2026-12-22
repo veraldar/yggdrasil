@@ -1795,7 +1795,7 @@ fn protected_why(st: &AppState, s: &Session) -> Option<&'static str> {
 }
 
 /// The card carries a question for the owner (the brain's own wake-budget note is no question).
-fn holds_question(s: &Session) -> bool {
+pub(crate) fn holds_question(s: &Session) -> bool {
     s.info["card"]["needs"].as_str().is_some_and(|n| !n.trim().is_empty() && n != WAKE_BUDGET_NEEDS)
 }
 

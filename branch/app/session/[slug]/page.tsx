@@ -69,6 +69,20 @@ import '@/lib/labmic';
 import { clearAsked, ensureNotifyPermission, markAsked, notifyReply } from '@/lib/notify';
 import { PENDING_TTL_MS } from '@/lib/pending-ttl';
 import { openRunEvents } from '@/lib/run-events-client';
+import { useSkinScope, useWalk, useWornSkin } from '@/components/skin/skin-provider';
+import {
+  DOCK_H,
+  SkinFeed,
+  SkinFigure,
+  SessionsKey,
+  SkinMainLayer,
+  SkinStage,
+} from '@/components/skin/skin-stage';
+import { useSlotReady, useSnapshot } from '@/lib/skin/feed';
+import { useRecede } from '@/lib/skin/recede';
+import { setMicLevel } from '@/lib/skin/levels';
+import { feedRunLine, resetRunSignals } from '@/lib/skin/run-lines';
+import { useWord } from '@/lib/skin/worn';
 import { markRead } from '@/lib/read';
 import { lastHeard, markHeard } from '@/lib/heard';
 import { newestReplyTime, nextUnheard, planBacklog, skippedLine } from '@/lib/unheard';
@@ -137,6 +151,8 @@ import {
 } from '@/lib/voice-token';
 import { voiceRoom } from '@/lib/voice-tts';
 import { HOME_ROOT_KEY, type Tree as RootsTree } from '@/components/roots-sheet';
+import { homePathOf } from '@/lib/home-path-of';
+import { clearListFromMain } from '@/lib/skin/nav';
 import {
   type WorldId,
   cacheSessionRoot,
@@ -302,15 +318,15 @@ function useMicLevels(active: boolean, roomRef: RefObject<Room | null>) {
       width: number
     ) => {
       analyser.getByteFrequencyData(bins);
-      setLevels(
-        Array.from({ length: PTT_BARS }, (_, i) => {
-          let sum = 0;
-          const end = Math.min(lo + (i + 1) * width, bins.length);
-          let n = 0;
-          for (let b = lo + i * width; b < end; b++, n++) sum += bins[b];
-          return Math.min(1, (n ? sum / n : 0) / 255) * 2.2;
-        })
-      );
+      const bars = Array.from({ length: PTT_BARS }, (_, i) => {
+        let sum = 0;
+        const end = Math.min(lo + (i + 1) * width, bins.length);
+        let n = 0;
+        for (let b = lo + i * width; b < end; b++, n++) sum += bins[b];
+        return Math.min(1, (n ? sum / n : 0) / 255) * 2.2;
+      });
+      setMicLevel(bars); // a skin reads it per frame (lib/skin/levels.ts); a plain number, no render
+      setLevels(bars);
       raf = requestAnimationFrame(() => tick(analyser, bins, lo, width));
     };
     const findTrack = setInterval(() => {
@@ -408,6 +424,39 @@ export default function SessionView({
   // the artifacts key in MAIN's header: what this phone has not opened (as home counts it)
   const [unseenArts, setUnseenArts] = useState(0);
   const onMain = isMainSlug(slug);
+  // another root's MAIN (its adopted proxy, opened from that root's page): a skin is per ROOT, so the root's presence / main stage
+  // runs on ITS MAIN too, not only on home's `main` (set from the roots tree below)
+  const [remoteMain, setRemoteMain] = useState(false);
+  const skinMain = onMain || remoteMain;
+  // the list that comes next from here is entered by the `sessions` key (lib/skin/nav.ts); until then nothing stands before it
+  useEffect(() => {
+    if (skinMain) clearListFromMain();
+  }, [skinMain]);
+  // skins: the skin this page's root wears (lib/skin/choice.ts; none = nothing below mounts), and the skin's
+  // words for the strings it may re-word (lib/skin/words-keys.json)
+  const worn = useWornSkin();
+  // the one walk (addendum 14, Q): MAIN carries the `sessions` key whatever the root wears — yggdrasil's included
+  const walk = useWalk();
+  const dockReady = useSlotReady('dock');
+  const dockOn = !!worn && skinMain && dockReady;
+  const mainReady = useSlotReady('main');
+  const skinSnap = useSnapshot();
+  const mainOn = !!worn && skinMain && mainReady;
+  const wordPlaceholder = useWord('message_placeholder', 'message…');
+  const wordWorking = useWord('working', 'working…');
+  const wordCancel = useWord('cancel', 'cancel');
+  const wordListen = useWord('listen', 'listen');
+  const wordOlder = useWord('loading_older', 'loading older…');
+  const wordSearch = useWord('search_placeholder', 'search transcript…');
+  const wordHandsFree = useWord('hands_free', 'hands-free');
+  const wordConnecting = useWord('connecting', 'connecting');
+  const wordHeard = useWord('heard', 'heard');
+  const wordOpeningMic = useWord('opening_mic', 'opening the mic…');
+  const wordSpeaking = useWord('speaking', 'speaking');
+  const wordPaused = useWord('paused', 'paused');
+  const wordSynth = useWord('synthesizing', 'synthesizing');
+  const wordSynthHeld = useWord('synthesizing_held', 'synthesizing · you keep talking');
+  const wordDelete = useWord('delete', 'delete');
   useEffect(() => {
     if (!onMain) return;
     let live = true;
@@ -431,6 +480,11 @@ export default function SessionView({
   }, [onMain]);
   // tts deck store (speak-last-reply dock) + seek-bar drag state
   const speech = useSyncExternalStore(subscribeSpeech, getSpeech, getSpeechServer);
+  // recede: a skin that claims the full page gets the screen while a reply is spoken (spec §5)
+  const { receded, guard: recedeGuard } = useRecede(
+    !!worn?.manifest.recede && mainOn,
+    speech.phase
+  );
   // the line under the dock after a voice switch (lib/root-switch.ts) — it outlives the jump
   const switchNote = useSyncExternalStore(subscribeSwitchNote, getSwitchNote, getSwitchNoteServer);
   const [seekFrac, setSeekFrac] = useState<number | null>(null);
@@ -549,6 +603,11 @@ export default function SessionView({
   // the failing turn (its text + the files that rode it): what "fix this" hands
   // the fix session, so it starts knowing the bug (owner 11-28: it arrived empty)
   const [errorDetail, setErrorDetail] = useState<ErrorDetail | null>(null);
+  // one banner (its message and its detail) = one number: the skin's error signal tells the error a run started under from a new one
+  const errKeyRef = useRef({ e: '', d: null as ErrorDetail | null, n: 0 });
+  if (errKeyRef.current.e !== error || errKeyRef.current.d !== errorDetail)
+    errKeyRef.current = { e: error, d: errorDetail, n: errKeyRef.current.n + 1 };
+  const errKeyNow = errKeyRef.current;
   const [attachments, setAttachments] = useState<Attach[]>([]);
   // the same list, current between renders (picks and uploads finish out of step)
   const attachmentsRef = useRef<Attach[]>([]);
@@ -1056,6 +1115,13 @@ export default function SessionView({
   const sessionRoot = me?.card?.root && me.card.root !== homeRoot ? me.card.root : null;
   const sessionRootRef = useRef<string | null>(null);
   sessionRootRef.current = sessionRoot;
+  // `sessions` on MAIN: this root's own list (home: its screen; another computer: its page)
+  const listHref = sessionRoot ? `/roots/${encodeURIComponent(sessionRoot)}` : homePathOf(homeRoot);
+  // the skin this page wears is its root's: home's for MAIN and home's sessions; before the tree has
+  // answered, the root this phone last heard the session on (lib/worlds.ts)
+  useSkinScope(
+    isMainSlug(slug) ? null : slug && treeSlug === slug ? sessionRoot : cachedSessionRoot(routeSlug)
+  );
   // until this view's own /api/tree answer, the computer it lives on is the server's word at load
   // (app/session/[slug]/layout.tsx seeds it; the route's slug is there at once, `slug` only after
   // the params promise): its world is on from the first paint, never home's first (owner 12-03)
@@ -1084,6 +1150,9 @@ export default function SessionView({
         }
         const r = t.roots.find((x) => x.id === sessionRoot);
         setRemoteWorld(chosenWorld(r?.theme, r?.theme_rev));
+        // this page is the root's MAIN when its pinned proxy is the one the tree names as that root's MAIN
+        const pin = new URLSearchParams(location.search).get('id');
+        setRemoteMain(!!pin && !!r?.main_proxy && r.main_proxy === pin);
       })
       .catch(() => {});
     return () => {
@@ -2835,7 +2904,10 @@ export default function SessionView({
     // openRunEvents, not a bare EventSource: a reconnect the worker answers
     // 503 (pinned channel coming back) CLOSES an EventSource for good — on
     // 11-30 the page then had no run-events from 15:24 on (lib/run-events-client.ts)
+    resetRunSignals();
     const onRunEvent = (ev: { data: string }) => {
+      // the new lines a brain with `caps` sends (tree|…, file|in|…, file|out|…): the skin feed's, nobody else's
+      if (feedRunLine(ev.data)) return;
       // failure channel: a dead run must never hold "working…" while the
       // server already knows (2026-09-30: 15 minutes of held busy state)
       if (ev.data.startsWith('error|')) {
@@ -4214,10 +4286,10 @@ export default function SessionView({
     ? voiceState !== 'ready'
       ? ['idle', ''] // the pill says connecting…
       : pttCancelArm
-        ? ['drop', 'delete']
+        ? ['drop', wordDelete]
         : !micLive
-          ? ['idle', 'opening the mic…']
-          : ['heard', 'heard'] // the onset cue (214af11): talk from here
+          ? ['idle', wordOpeningMic]
+          : ['heard', wordHeard] // the onset cue (214af11): talk from here
     : speech.phase !== 'idle'
       ? ['speaking', ''] // the deck says synthesizing / speaking
       : mode === 'free'
@@ -4234,10 +4306,10 @@ export default function SessionView({
   const stripWord =
     mode === 'free'
       ? voiceState !== 'ready'
-        ? 'connecting'
+        ? wordConnecting
         : freeCycle === 'processing'
           ? 'working'
-          : 'hands-free'
+          : wordHandsFree
       : '';
   // duplex 12-17: the one activity the assistant is in while the strip stays the same
   const freeBadge =
@@ -4262,10 +4334,21 @@ export default function SessionView({
   const readyPos = Math.min(100, (speech.receivedSec / Math.max(speech.totalEstSec, 0.5)) * 100);
 
   return (
-    <main className="relative mx-auto flex h-dvh max-w-md flex-col overflow-hidden px-3">
+    <main
+      className={[
+        'relative mx-auto flex h-dvh max-w-md flex-col overflow-hidden px-3',
+        worn && skinMain && 'isolate',
+      ]
+        .filter(Boolean)
+        .join(' ')}
+      data-skin-main={mainOn ? '1' : undefined}
+      data-recede={receded ? '1' : undefined}
+    >
+      {/* skins (spec §5 `main`): the full page behind the UI, only on MAIN's page and only while it is ready */}
+      {worn && skinMain && <SkinMainLayer worn={worn} covered={ctxOpen} />}
       {/* header — the slug is the way into session settings (name / model /
           think / agent); the working dot is green and breathes */}
-      <header className="oz-head">
+      <header className="oz-head" data-skin-fade="">
         <Link
           href={`/session/${slug}/settings`}
           aria-label="session settings"
@@ -4278,6 +4361,10 @@ export default function SessionView({
             </span>
           )}
         </Link>
+        {/* skins: with the keyboard open the presence folds into a small round figure in the header (home slot) */}
+        {worn && skinMain && skinSnap?.kbd && (
+          <SkinFigure worn={worn} snap={skinSnap} size={36} style={{ marginInline: 4 }} />
+        )}
         {voiceTest && (
           <button
             type="button"
@@ -4295,6 +4382,9 @@ export default function SessionView({
             a session on another root carries that root's (its files, served from there). Always in
             the header row, never behind the list button (owner 12-03: "the button to access
             artifacts on MAIN is gone from the header") */}
+        {walk && skinMain && (
+          <SessionsKey needs={skinSnap?.counts.needs ?? 0} where="header" href={listHref} />
+        )}
         {artifactsHref && <ArtifactsKey href={artifactsHref} unseen={unseenArts} />}
         {/* the list button reveals / hides what sits under the header: the full log and the
             session card (owner 12-02: a calm header, closed by default) */}
@@ -4425,7 +4515,7 @@ export default function SessionView({
                 setMatchIdx(safeIdx + (e.shiftKey ? -1 : 1));
               }
             }}
-            placeholder="search transcript…"
+            placeholder={wordSearch}
             className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-[var(--oz-dim)]"
             style={{ caretColor: 'var(--oz-active)' }}
           />
@@ -4485,6 +4575,33 @@ export default function SessionView({
         </div>
       )}
 
+      {/* skins (spec §5): MAIN's presence above the chat — in hands-free it moves into the dock. No skin
+          chosen for this root (or ?skin=off): none of this mounts and the page is as it was. */}
+      {worn && skinMain && (
+        <SkinFeed
+          worn={worn}
+          page={{
+            busy: busy || brainBusy,
+            error: !!errorDetail || error.startsWith('no reply'),
+            errorKey: String(errKeyNow.n),
+            filesIn: attachments.length,
+            title: 'MAIN',
+            voice: {
+              link: voiceState,
+              mode,
+              turnOpen,
+              holding,
+              tone,
+              badge: freeBadge,
+              speech: speech.phase,
+            },
+          }}
+        />
+      )}
+      {worn && skinMain && mode !== 'free' && !skinSnap?.kbd && (
+        <SkinStage worn={worn} slot="presence" />
+      )}
+
       {/* transcript */}
       <div
         ref={scrollRef}
@@ -4494,10 +4611,17 @@ export default function SessionView({
           if (stickRef.current && newBelow) setNewBelow(false);
           if (el.scrollTop <= 2) void loadOlder();
         }}
-        className="min-h-0 flex-1 space-y-3.5 overflow-x-hidden overflow-y-auto overscroll-contain pt-3.5 pb-2"
+        data-skin-fade=""
+        className={[
+          'min-h-0 flex-1 space-y-3.5 overflow-x-hidden overflow-y-auto overscroll-contain pt-3.5 pb-2',
+          mainOn && 'oz-skin-bottom flex flex-col [&>*]:shrink-0',
+        ]
+          .filter(Boolean)
+          .join(' ')}
       >
+        {mainOn && <div className="mt-auto" aria-hidden="true" />}
         {loadingOlder && (
-          <div className="pt-1 text-center text-[10px] text-[var(--oz-dim)]">loading older…</div>
+          <div className="pt-1 text-center text-[10px] text-[var(--oz-dim)]">{wordOlder}</div>
         )}
         {msgs.length === 0 && (
           <div className="pt-10 text-center text-xs text-[var(--oz-dim)]">
@@ -4538,10 +4662,10 @@ export default function SessionView({
         {(busy || brainBusy) && speech.phase === 'idle' && (
           <div className="oz-work oz-fade" data-testid="working-row">
             <span className="oz-breathe">
-              ● working… <span className="tabular-nums">{busy ? busySecs : brainSecs}s</span>
+              ● {wordWorking} <span className="tabular-nums">{busy ? busySecs : brainSecs}s</span>
             </span>
             <button onClick={abortGeneration} className="oz-k sm">
-              <StopSquare size={8} /> cancel
+              <StopSquare size={8} /> {wordCancel}
             </button>
           </div>
         )}
@@ -4581,7 +4705,7 @@ export default function SessionView({
               className="oz-chip"
               data-testid="listen-chip"
             >
-              <LineIcon name="volume" size={13} /> listen
+              <LineIcon name="volume" size={13} /> {wordListen}
             </button>
           )}
         {/* scrolled up and something arrived: a quiet pill at the bottom edge, tap = the newest
@@ -4722,14 +4846,14 @@ export default function SessionView({
           {/* the bare "synthesizing…" label is gone (owner req 11-03, ux-calm:
               each state said once) — the ticking dots + the deck's presence
               carry the state; the word stays for screen readers only */}
-          <div className="oz-synth" role="status" aria-label="synthesizing">
+          <div className="oz-synth" role="status" aria-label={wordSynth}>
             <div className="oz-tdots">
               <i />
               <i />
               <i />
             </div>
             {/* duplex 12-17: the word, only while it runs behind the owner's open turn */}
-            {speech.held && <span className="oz-sl">synthesizing · you keep talking</span>}
+            {speech.held && <span className="oz-sl">{wordSynthHeld}</span>}
           </div>
         </div>
       )}
@@ -4750,7 +4874,7 @@ export default function SessionView({
           <div className="oz-dk1">
             <span
               role="status"
-              aria-label={speech.phase === 'paused' ? 'paused' : 'speaking'}
+              aria-label={speech.phase === 'paused' ? wordPaused : wordSpeaking}
               className={`oz-eq ${speech.phase === 'paused' ? 'oz-eq-paused' : ''}`}
             >
               <i />
@@ -4761,12 +4885,12 @@ export default function SessionView({
             <div className="min-w-0 flex-1">
               <div className="l1">
                 {speech.phase === 'paused'
-                  ? `paused · ${Math.round(speech.positionSec)}s / ${Math.round(speech.receivedSec)}s`
+                  ? `${wordPaused} · ${Math.round(speech.positionSec)}s / ${Math.round(speech.receivedSec)}s`
                   : (
                     // the feeling word and the times always show; "last reply" gives way first on a
                     // narrow phone ("frustrated", "determined" are long words)
                     <>
-                      <span>{speech.stance && speech.stance !== 'sincere' ? speech.stance : (speech.emo ?? 'speaking')}</span>
+                      <span>{speech.stance && speech.stance !== 'sincere' ? speech.stance : (speech.emo ?? wordSpeaking)}</span>
                       <span className="lr"> · last reply</span>
                       <span>{` · ${Math.round(speech.positionSec)}s / ~${Math.round(speech.totalEstSec)}s`}</span>
                     </>
@@ -4802,6 +4926,7 @@ export default function SessionView({
             <div className="oz-seek-thumb" style={{ left: `${seekPos}%` }} />
           </div>
           <div className="oz-dk3">
+            {mainOn && <SessionsKey needs={skinSnap?.counts.needs ?? 0} where="deck" href={listHref} />}
             <button
               onClick={() => (speech.phase === 'paused' ? resumeSpeech() : pauseSpeech())}
               className="oz-k sm ok"
@@ -4956,12 +5081,17 @@ export default function SessionView({
             aria-label="send what you said"
             onClick={() => {
               if (Date.now() < freeGhostGuardRef.current) return; // gesture ghost — see freeGhostGuardRef
+              if (recedeGuard()) return; // the tap that only brought the UI back (skins, spec §5 recede)
               void commitFreeTurn();
             }}
             data-turn={turnOpen ? 'open' : 'closed'}
             data-badge={freeBadge}
             className={`oz-pill strip ${voiceState === 'ready' ? '' : 'wait'}`}
+            style={dockOn ? { position: 'relative', minHeight: DOCK_H } : undefined}
           >
+            {/* skins (spec §5): MAIN's stage sits in the dock's centre, behind the mic bars, which stay
+                mounted (they feed the mic level) and are only hidden behind a stage that is ready */}
+            {worn && skinMain && <SkinStage worn={worn} slot="dock" />}
             {voiceState !== 'ready' ? (
               <span className="oz-breathe" aria-label={stripWord}>
                 ○ ○ ○
@@ -4970,7 +5100,9 @@ export default function SessionView({
               /* duplex 12-17 (R1): the mic is open from arming to the red ■ — the bars are live in
                  every state (listening, working, synthesizing, speaking); the activity is the
                  working row and the deck card, the strip stays wordless */
-              <MicBars active={mode === 'free' && voiceState === 'ready'} roomRef={roomRef} />
+              <span style={dockOn ? { opacity: 0 } : undefined}>
+                <MicBars active={mode === 'free' && voiceState === 'ready'} roomRef={roomRef} />
+              </span>
             )}
           </button>
           <span aria-label="hands-free duration" className="oz-htime sr-only">
@@ -5004,6 +5136,7 @@ export default function SessionView({
             </div>
           )}
           <div
+            data-skin-fade=""
             className="oz-dock -mx-3 px-3"
             onDragOver={(e) => {
               if (Array.from(e.dataTransfer?.types || []).includes('Files')) e.preventDefault();
@@ -5036,7 +5169,7 @@ export default function SessionView({
             />
             {holding ? (
               <div
-                aria-label={voiceState !== 'ready' ? 'connecting' : micLive ? 'listening' : 'opening the mic'}
+                aria-label={voiceState !== 'ready' ? wordConnecting : micLive ? 'listening' : wordOpeningMic.replace(/…$/, '')}
                 role="status"
                 data-live={micLive ? '' : undefined}
                 className={`oz-pill ${
@@ -5046,7 +5179,7 @@ export default function SessionView({
                 {voiceState !== 'ready' ? (
                   // room still dialing in (first press pays the connect cost)
                   // — breathe until the equalizer can take over
-                  <span className="oz-breathe oz-bars" role="img" aria-label="connecting">
+                  <span className="oz-breathe oz-bars" role="img" aria-label={wordConnecting}>
                     {Array.from({ length: 9 }, (_, i) => (
                       <i key={i} style={{ height: '3px' }} />
                     ))}
@@ -5107,7 +5240,7 @@ export default function SessionView({
                   e.preventDefault();
                   pasteFiles(e.currentTarget, pasted);
                 }}
-                placeholder="message…"
+                placeholder={wordPlaceholder}
                 aria-label="message"
                 className="oz-ta"
                 style={{ maxHeight: 96 }}

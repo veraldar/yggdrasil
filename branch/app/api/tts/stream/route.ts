@@ -119,12 +119,14 @@ export async function POST(req: Request) {
     );
   }
   try {
-    const { text, lang, seed, sid, frames } = (await req.json()) as {
+    const { text, lang, seed, sid, frames, voice, speed } = (await req.json()) as {
       text?: string;
       lang?: 'fr' | 'en';
       seed?: number;
       sid?: string;
       frames?: unknown;
+      voice?: unknown;
+      speed?: unknown;
     };
     const input = (text || '').slice(0, 4000);
     // piece marks (lib/tts-frames.ts): only when the phone asks
@@ -146,7 +148,10 @@ export async function POST(req: Request) {
         }
       : {
           model: MODEL_EN,
-          voice: VOICE_EN,
+          // a worn skin look's voice (spec §2.1), English only; anything that is not a plain voice id is the app's own
+          voice:
+            typeof voice === 'string' && /^[A-Za-z0-9_.-]{1,60}$/.test(voice) ? voice : VOICE_EN,
+          ...(typeof speed === 'number' && speed >= 0.5 && speed <= 2 ? { speed } : {}),
           lang_code: LANG_EN,
           temperature: 0.2,
           top_k: 20,

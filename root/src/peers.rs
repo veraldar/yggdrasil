@@ -74,6 +74,8 @@ pub struct Peers {
     pub shares: Mutex<HashSet<String>>,
     /// this root's own visual world and revision (kept in `data/root.json`)
     pub look: Mutex<(String, u64)>,
+    /// this root's own skin choice `{id, sha256, look}` (null = none) and revision (`data/skin.json`)
+    pub skin: Mutex<(Value, u64)>,
     /// last-known snapshot of each peer (loaded from & persisted to `data/roots/<name>.json`)
     pub snapshots: Mutex<HashMap<String, Value>>,
     /// trunk v1: root id → sha256 hex of that root's own peer token (from YGG_PEERS_FROM)
@@ -215,6 +217,7 @@ impl Peers {
             absent: Mutex::new(HashMap::new()),
             shares: Mutex::new(HashSet::new()),
             look: Mutex::new((default_theme, 0)),
+            skin: Mutex::new((Value::Null, 0)),
             snapshots: Mutex::new(HashMap::new()),
             root_tokens: Mutex::new(HashMap::new()),
             labels: Mutex::new(HashMap::new()),
@@ -560,9 +563,13 @@ pub fn describe(st: &AppState) -> Value {
     let models: Vec<Value> = crate::root_models(st).iter().map(|m| json!({ "id": m, "tier": crate::model_tier(st, m) })).collect();
     let profiles: Vec<Value> = st.config.profiles.read().unwrap().by_name.values().map(|p| json!({ "name": p.name, "description": p.description, "harness": p.harness })).collect();
     let (theme, theme_rev) = crate::roots::current_look(st);
+    let (skin, skin_rev) = crate::skins::current_skin(st);
     json!({
         "name": st.config.peers.me, "label": st.config.peers.label(&st.config.peers.me), "note": st.config.peers.note, "models": models, "profiles": profiles,
         "theme": theme, "theme_rev": theme_rev,
+        "skin": skin, "skin_rev": skin_rev,
+        "caps": crate::skins::caps(),
+        "counts": crate::run_lines::main_counts(st),
         "build": build_info(),
         "hardware": { "os": std::env::consts::OS, "arch": std::env::consts::ARCH,
             "cpus": std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1), "mem_gb": mem_gb() },

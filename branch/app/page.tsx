@@ -4,19 +4,23 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTheme } from 'next-themes';
 import { usePathname, useRouter } from 'next/navigation';
 import { ContinueTerminal } from '@/components/app/continue-claude';
-import { HomeBand, HomeHead } from '@/components/app/home-parts';
+import { HomeBand, HomeHead, ListHead, listSub } from '@/components/app/home-parts';
 import { LineIcon } from '@/components/line-icon';
 import { MainBar } from '@/components/main-bar';
 import { Marked } from '@/components/marked';
 import { HOME_ROOT_KEY, type Tree } from '@/components/roots-sheet';
-import { ROOTS_PATH, homePathOf } from '@/lib/home-path';
+import { RoleTag } from '@/components/skin/role-tag';
+import { useUiSet } from '@/components/skin/skin-provider';
+import { MainFace } from '@/components/skin/skin-stage';
 import { Door } from '@/components/tree-door';
-import { engineWord, roleOf, sessionTag } from '@/lib/agents';
+import { engineWord } from '@/lib/agents';
 import { countUnseen, seenInit } from '@/lib/artifact-read';
 import type { ArtifactEntry } from '@/lib/artifacts';
-import { CARD_ST, rowState, type Card, type Runs } from '@/lib/card';
+import { CARD_ST, type Card, type Runs, rowState } from '@/lib/card';
+import { ROOTS_PATH, homePathOf } from '@/lib/home-path';
 import { askedSessions, clearAsked, notifyReply } from '@/lib/notify';
 import { lastRead, markRead } from '@/lib/read';
+import { takeListFromMain } from '@/lib/skin/nav';
 import { slugify } from '@/lib/slug';
 import { DOOR_KEY, MAIN_SLUG, isMainSlug, isOnboardPrompt } from '@/lib/tree-first';
 import { VOICE_TEST_SLUG, voiceTestOn } from '@/lib/voice-test';
@@ -74,6 +78,7 @@ function SwipeRow({
   compact,
   unread,
   locked,
+  rs,
   children,
 }: {
   onOpen: () => void;
@@ -81,6 +86,8 @@ function SwipeRow({
   compact?: boolean;
   unread?: boolean;
   locked?: boolean;
+  /** the row's state for the UI sets (edge draws it as a 3 px edge): working · asks · failed · quiet */
+  rs?: string;
   children: React.ReactNode;
 }) {
   const [dx, setDx] = useState(0);
@@ -95,6 +102,7 @@ function SwipeRow({
         <button
           onClick={onOpen}
           className={`oz-row ${compact ? 'compact' : ''} ${unread ? 'unread' : ''}`}
+          data-rs={rs}
         >
           {children}
         </button>
@@ -161,6 +169,7 @@ function SwipeRow({
           touchAction: 'pan-y',
         }}
         className={`oz-row ${compact ? 'compact' : ''} ${unread ? 'unread' : ''}`}
+        data-rs={rs}
       >
         {children}
       </button>
@@ -188,6 +197,8 @@ const isWorking = (s: Sess) => rowState(s).working; // (a quota-held turn is not
 
 export default function SessionsPage() {
   const router = useRouter();
+  // the UI set this page wears (the root's skin, addendum 14, P): plain = today's list
+  const ui = useUiSet();
   const pathname = usePathname();
   const { setTheme } = useTheme();
   // the door, per device (never the server store): not walked yet → the
@@ -594,6 +605,7 @@ export default function SessionsPage() {
   // the caption counts every run on the box (MAIN's too); the crown walks
   // for the branches only — MAIN's run walks the roots
   const working = sessions.filter(isWorking).length;
+  const askCount = sessions.filter((x) => !!(x.card?.needs || '').trim()).length;
   const branchWorking = sessions.some((s) => s.pending && !inRoots(s));
   // the filter never lies about the live list: nothing working → the filter
   // lifts itself (the chip reads "all quiet", there is nothing to show)
@@ -692,6 +704,9 @@ export default function SessionsPage() {
           compact={depth > 0}
           unread={unread}
           locked={isMainSlug(slugify(s.title || ''))}
+          rs={
+            needs ? 'asks' : working ? 'working' : s.card?.status === 'failed' ? 'failed' : 'quiet'
+          }
           onOpen={() => router.push(`/session/${slugify(s.title || s.id)}?id=${s.id}`)}
           onDelete={() => remove(s)}
         >
@@ -700,30 +715,30 @@ export default function SessionsPage() {
               blocked/failed takes the dot in its own color */}
           <div className="oz-r1">
             {working ? (
-              <span className={`oz-breathe ${dot} text-[var(--oz-success)]`} aria-label="working">
+              <span
+                className={`oz-breathe ${dot} text-[var(--oz-success)]`}
+                aria-label="working"
+                data-dot=""
+              >
                 ●
               </span>
             ) : st?.dot ? (
-              <span className={dot} style={{ color: st.c }} aria-hidden="true">
+              <span className={dot} style={{ color: st.c }} aria-hidden="true" data-dot="">
                 ●
               </span>
             ) : openQ ? (
-              <span aria-label="open question">○</span>
+              <span aria-label="open question" data-dot="">
+                ○
+              </span>
             ) : unread ? (
-              <span className={dot} aria-label="unread">
+              <span className={dot} aria-label="unread" data-dot="">
                 ●
               </span>
             ) : null}
             <span className={`t ${depth ? 'opacity-85' : ''}`}>
               {/* the badge is the role (roles rework 11-22): [MAI] [LEA] [BUI] [FIX] [REV] [RES],
                   [TRM] for the owner's own terminal conversation — never the engine */}
-              <span
-                className="mr-1 opacity-60"
-                aria-hidden="true"
-                title={s.harness ? 'your terminal conversation' : roleOf(s.agent)}
-              >
-                [{sessionTag(s, isMainSlug(slugify(s.title || '')))}]
-              </span>
+              <RoleTag s={s} isMain={isMainSlug(slugify(s.title || ''))} ui={ui} />
               {/* it runs on another computer: that computer's name, + its world's swatch when
                   a world was picked for it (rows only render client-side: the server pass is
                   the door, so reading the paint cache here cannot split hydration) */}
@@ -806,39 +821,62 @@ export default function SessionsPage() {
         {/* the wordmark (the way into settings), the roots, the artifact runestone (it counts
             what you haven't seen), refresh — then the tree as a quiet band. Both are the home
             screen's parts every computer's own page is built from (components/app/home-parts) */}
-        <HomeHead
-          title="BIFROST"
-          settingsHref="/settings"
-          artifactsHref="/artifacts"
-          requestsHref="/requests"
-          unseen={unseenArts}
-          joins={pendingJoins}
-          behind={rootsBehind}
-          loading={loading}
-          onRefresh={load}
-        />
-        <HomeBand
-          name="your box"
-          working={working}
-          walk={branchWorking}
-          shared={branchWorking && rootsWorking}
-          only={onlyWorking}
-          onToggle={() => setOnlyWorking((v) => !v)}
-        />
+        {ui === 'plain' ? (
+          <>
+            <HomeHead
+              title="BIFROST"
+              settingsHref="/settings"
+              artifactsHref="/artifacts"
+              requestsHref="/requests"
+              unseen={unseenArts}
+              joins={pendingJoins}
+              behind={rootsBehind}
+              loading={loading}
+              onRefresh={load}
+            />
+            <HomeBand
+              name="your box"
+              working={working}
+              walk={branchWorking}
+              shared={branchWorking && rootsWorking}
+              only={onlyWorking}
+              onToggle={() => setOnlyWorking((v) => !v)}
+            />
+          </>
+        ) : (
+          <ListHead
+            ui={ui}
+            title={homeRoot || 'sessions'}
+            sub={listSub(
+              sessions.filter((x) => !isMainSlug(slugify(x.title || ''))).length,
+              askCount
+            )}
+            onBack={() => {
+              if (takeListFromMain()) router.back();
+              else router.push(`/session/${MAIN_SLUG}`);
+            }}
+            face={<MainFace busy={rootsWorking} size={34} />}
+            settingsHref="/settings"
+            artifactsHref="/artifacts"
+            unseen={unseenArts}
+            onSearch={() => setGOpen(true)}
+          />
+        )}
 
         <div className="mb-2 flex items-stretch gap-1.5">
           <button
             onClick={() => setCreating(true)}
-            className="oz-k ok h-11 flex-1 justify-start px-3 text-[13px]"
+            className="oz-k ok oz-newkey h-11 flex-1 justify-start px-3 text-[13px]"
+            data-testid="new-session-key"
           >
-            <LineIcon name="plus" size={14} /> new session
+            <LineIcon name="plus" size={14} /> <span>new session</span>
           </button>
           {/* work started on the computer (Claude Code, Antigravity, opencode): one key */}
           <button
             aria-label="work in the terminal"
             aria-pressed={continuing}
             onClick={() => setContinuing((c) => !c)}
-            className={`oz-k h-11 w-11 ${continuing ? 'on' : ''}`}
+            className={`oz-k oz-termkey h-11 w-11 ${continuing ? 'on' : ''}`}
             data-testid="terminal-key"
           >
             <LineIcon name="terminal" size={14} />
@@ -847,7 +885,7 @@ export default function SessionsPage() {
             <button
               aria-label="search all sessions"
               onClick={() => setGOpen(true)}
-              className="oz-k h-11 w-11"
+              className="oz-k oz-searchkey h-11 w-11"
             >
               <LineIcon name="search" size={14} />
             </button>
@@ -960,13 +998,14 @@ export default function SessionsPage() {
 
       {/* the tree's roots, the ground of the page: MAIN — tap to open it,
           hold to talk to it from here */}
-      <MainBar
-        main={mainRow}
-        branchWorking={branchWorking}
-        onSettled={load}
-        onWorking={setRootsWorking}
-      />
-
+      {ui === 'plain' && (
+        <MainBar
+          main={mainRow}
+          branchWorking={branchWorking}
+          onSettled={load}
+          onWorking={setRootsWorking}
+        />
+      )}
 
       {/* undo toast — the bar is the mercy window; tap undo to restore the row */}
       {toast && (
