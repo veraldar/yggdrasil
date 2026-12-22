@@ -1574,7 +1574,7 @@ pub(crate) fn start_exhausted(st: &AppState, role: &str) -> Option<String> {
 /// `POST /session` — body `{title?, parentID?, agent?, engine?, model?, variant?}` (opencode accepts an
 /// empty body too; `model` may be a string or `{id}`). With `harness: {kind?, id}` + `cwd` it continues
 /// a conversation started in a terminal (`attach_harness`).
-async fn create_session(State(st): State<AppState>, body: Option<Json<Value>>) -> Response {
+async fn create_session(State(st): State<AppState>, headers: HeaderMap, body: Option<Json<Value>>) -> Response {
     let body = body.map(|Json(b)| b).unwrap_or(Value::Null);
     if body["harness"]["id"].is_string() {
         return attach_harness(&st, &body);
@@ -1583,6 +1583,16 @@ async fn create_session(State(st): State<AppState>, body: Option<Json<Value>>) -
     // MAIN is made by its own root alone: never by another root, nor placed on one from here
     if is_main_title(title) && (body["report_to"].is_object() || body["root"].as_str().is_some_and(|r| !r.is_empty())) {
         return bad_request("[MAIN] is each root's own — pick another title");
+    }
+    // R1222-51: another root's MAIN is a read-only peer here — it never starts a session on this
+    // root (peers::Peers::peer_main_refusal; only the home root's MAIN places work on other roots)
+    if body["by"]["main"] == true {
+        if let Some(root) = body["report_to"]["root"].as_str().filter(|r| *r != st.config.peers.me) {
+            if let Some(no) = st.config.peers.peer_main_refusal(root, door_from(&headers)) {
+                eprintln!("root {}: session for {root}'s MAIN refused (read-only peer, R1222-51)", st.config.peers.me);
+                return (StatusCode::FORBIDDEN, Json(json!({ "error": no }))).into_response();
+            }
+        }
     }
     let mut agent_asked = body["agent"].as_str();
     let mut model = body["model"].as_str().or(body["model"]["id"].as_str());
@@ -3712,6 +3722,11 @@ async fn post_message(
         .get(header::ACCEPT)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|a| a.contains("text/event-stream"));
+    // R1222-51: another root's MAIN is a read-only peer here — it messages this root's MAIN, never
+    // posts work to any other session here (a root before this rule names no `by` when it opens one)
+    if let Some(no) = peer_main_drive_refusal(&st, &id, body.meta.as_ref(), &headers) {
+        return (StatusCode::FORBIDDEN, Json(json!({ "error": no }))).into_response();
+    }
     // a file sent as a data: URL is stored as a file here; the message keeps a reference
     let mut parts = body.parts;
     files::strip_local(&mut parts);
@@ -4003,6 +4018,41 @@ fn bare_peer_sender(st: &AppState, headers: &HeaderMap) -> Value {
         None => "another-root".to_string(),
     };
     json!({ "session": "", "title": "a session", "root": root })
+}
+
+/// The root a peer call's WireGuard door names (`x-ygg-from`; home reaches a joined root as `local`).
+fn door_from(headers: &HeaderMap) -> Option<&str> {
+    headers.get("x-ygg-from").and_then(|v| v.to_str().ok()).filter(|s| !s.is_empty())
+}
+
+/// R1222-51 (thor's MAIN started and drove ses_72f529b1 and ses_ac5e03c8 on omarchy unasked): a
+/// turn whose sender is ANOTHER root's MAIN (`meta.from`: its title, or the MAIN that root names)
+/// is refused unless it goes to this root's own MAIN (or a root's MAIN proxy) — or the sender is
+/// the home root's MAIN. A session such a MAIN opened here before this rule reached its root, and
+/// that never got a turn, is dropped with the refusal: no empty orphan stays in the tree.
+fn peer_main_drive_refusal(st: &AppState, id: &str, meta: Option<&Value>, headers: &HeaderMap) -> Option<String> {
+    let from = meta.and_then(|m| sender_of(&m["from"]))?;
+    let root = from["root"].as_str().filter(|r| *r != st.config.peers.me)?;
+    let session = from["session"].as_str().unwrap_or_default();
+    let main_sender = is_main_title(from["title"].as_str().unwrap_or_default()) || roots::main_id_of(st, root).is_some_and(|m| m == session);
+    if !main_sender {
+        return None;
+    }
+    let (to_main, orphan) = {
+        let sessions = st.sessions.lock().unwrap();
+        let s = sessions.get(id)?;
+        let to_main = is_main_title(s.info["title"].as_str().unwrap_or_default()) || roots::is_root_main(s) || profile_name_of(st, &s.info) == "coordinator";
+        (to_main, s.messages.is_empty() && s.info["report_to"]["root"].as_str() == Some(root))
+    };
+    if to_main {
+        return None;
+    }
+    let no = st.config.peers.peer_main_refusal(root, door_from(headers))?;
+    eprintln!("root {}: turn from {root}'s MAIN to {id} refused (read-only peer, R1222-51){}", st.config.peers.me, if orphan { "; its empty session dropped" } else { "" });
+    if orphan {
+        drop_session(st, id);
+    }
+    Some(no)
 }
 
 /// A sender as another root states it: only short strings, only these keys.
@@ -13892,7 +13942,7 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
 
         /// The app's `POST /session` → the session it answers.
         async fn post(&self, body: Value) -> Value {
-            let r = create_session(State(self.st.clone()), Some(Json(body))).await;
+            let r = create_session(State(self.st.clone()), HeaderMap::new(), Some(Json(body))).await;
             assert_eq!(r.status(), StatusCode::OK);
             serde_json::from_slice(&axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap()).unwrap()
         }
@@ -14599,7 +14649,7 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"REPLY-'$n
         assert!(out.contains("its fallback is out too: antigravity/gemini-4-neon-high") && out.contains("The first engine back:"), "{out}");
         assert!(info.is_null() && count(&r.st) == before, "no session made");
         // a session asking over HTTP (a lead on a harness) gets the same no
-        let resp = create_session(State(r.st.clone()), Some(Json(json!({ "title": "rel via http", "agent": "integrator", "parentID": r.main })))).await;
+        let resp = create_session(State(r.st.clone()), HeaderMap::new(), Some(Json(json!({ "title": "rel via http", "agent": "integrator", "parentID": r.main })))).await;
         assert_eq!(resp.status(), StatusCode::CONFLICT);
         assert_eq!(count(&r.st), before);
         // ... the owner's own start from the app is theirs
@@ -14735,7 +14785,7 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"REPLY-'$n
         assert!(out.output.contains("has no runnable engine on this root"), "{}", out.output);
         assert!(out.output.contains("the owner can give it one"), "{}", out.output);
         assert!(info.is_null() && st.sessions.lock().unwrap().len() == before, "no dead session made");
-        let resp = create_session(State(st.clone()), Some(Json(json!({ "title": "lane via http", "agent": "build", "parentID": main })))).await;
+        let resp = create_session(State(st.clone()), HeaderMap::new(), Some(Json(json!({ "title": "lane via http", "agent": "build", "parentID": main })))).await;
         assert_eq!(resp.status(), StatusCode::CONFLICT, "a dispatch over HTTP is refused the same way");
         assert_eq!(st.sessions.lock().unwrap().len(), before);
         // 3. a home root (agy on the PATH) is unchanged: the barred root default still moves there

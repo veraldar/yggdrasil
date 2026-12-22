@@ -60,7 +60,7 @@ pub fn schemas(profiles: &crate::profiles::Profiles) -> Vec<Value> {
         f("session_start", "Start a new session under you with a self-contained brief. It works in the background and reports back to you; do not wait for it.",
           json!({ "title": s("short topic title, 2-6 words, unique"), "agent": s(&format!("the role, from the work — its settings pick the engine and model (the owner's), never you — {}", offer.join(" · "))),
                   "brief": s("self-contained instructions: goal, constraints, paths, what done means, needed facts"),
-                  "root": s("optional: another root (machine) to run it on — see the roots line of the [tree] view"),
+                  "root": s("optional: another root (machine) to run it on — see the roots line of the [tree] view. Only the home root's MAIN places work on another root: a joined root's MAIN is a read-only peer there (it reads that root's sessions and messages its MAIN, never starts or drives work on it)"),
                   "variant": s("optional thinking: high | low | off"),
                   "related_ok": { "type": "boolean", "description": "true = start anyway after a 'related work first' refusal, when this really is new work" },
                   "attach": { "type": "boolean", "description": "true = the files in the user's current message (screenshots, documents) go to this session, unedited" },
@@ -349,6 +349,23 @@ fn switch_root(st: &AppState, caller: &str, input: &Value) -> Out {
     o
 }
 
+/// R1222-51 — A JOINED ROOT'S MAIN IS A READ-ONLY PEER ON EVERY OTHER ROOT: only the home root's
+/// MAIN (the owner's coordinator) starts or drives work on another root. Some(refusal) when
+/// `caller` is this root's MAIN and this root is not home. The receiving root refuses it as well
+/// (peers::Peers::peer_main_refusal), so a root still on an older brain cannot get round it.
+fn peer_main_refusal(st: &AppState, caller: &str, lbl: &str, what: &str) -> Option<String> {
+    if st.config.peers.is_home_root() {
+        return None;
+    }
+    let main = st.sessions.lock().unwrap().get(caller).is_some_and(|s| crate::is_main_title(&title_of(s)));
+    main.then(|| {
+        let me = st.config.peers.label(&st.config.peers.me);
+        format!(
+            "refused: you are {me}'s MAIN, and a joined root's MAIN is a read-only peer on root {lbl} — it may read sessions there and message {lbl}'s MAIN, never {what} there (only the home root's MAIN places work on other roots). Run it here (no root), or message {lbl}'s MAIN; never tell the user it was started."
+        )
+    })
+}
+
 /// The tree tools on another root: start there, or act on a proxy (peers.rs). `None` = local.
 /// Work placed on another root carries its hop count; past `peers::MAX_HOPS` it is refused (L6),
 /// and an approval never travels to another root either.
@@ -359,6 +376,9 @@ async fn run_remote(st: &AppState, caller: &str, name: &str, input: &Value) -> O
         let root = root.as_str();
         let lbl = st.config.peers.label(root);
         let (title, brief) = (input["title"].as_str().unwrap_or("work"), input["brief"].as_str().unwrap_or_default());
+        if let Some(no) = peer_main_refusal(st, caller, &lbl, "start work") {
+            return Some(err(no));
+        }
         let Some(asked) = asked_agent(input) else { return Some(err(agent_required(st))) };
         let profile = crate::profiles::Profiles::resolve(asked);
         if brief.trim().is_empty() {
@@ -401,6 +421,12 @@ async fn run_remote(st: &AppState, caller: &str, name: &str, input: &Value) -> O
             let msg = input["message"].as_str().unwrap_or_default();
             if msg.trim().is_empty() && input["attach"] != true {
                 return Some(err("message required".into()));
+            }
+            // its MAIN may be messaged; no other session there is driven from a joined root's MAIN
+            if !st.sessions.lock().unwrap().get(&target).is_some_and(crate::roots::is_root_main) {
+                if let Some(no) = peer_main_refusal(st, caller, &lbl, "drive work") {
+                    return Some(err(no));
+                }
             }
             if relays_unquoted_approval(st, caller, msg) {
                 return Some(err(relay_refusal(msg)));
