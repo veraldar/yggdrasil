@@ -126,6 +126,9 @@ mod rollup_facts_tests;
 #[path = "rollup_sender_tests.rs"]
 mod rollup_sender_tests;
 #[cfg(test)]
+#[path = "asked_rollup_1223_tests.rs"]
+mod asked_rollup_1223_tests;
+#[cfg(test)]
 #[path = "stale_state_clock_tests.rs"]
 mod stale_state_clock_tests;
 #[cfg(test)]
@@ -4183,6 +4186,10 @@ fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
         user_msg["info"]["meta"]["digest_hint"] = json!(h);
     }
     let prof = session_profile(st, id);
+    // R1223-17: the owner's own words answer an Owner's call that was put to them
+    if prof.name == "coordinator" && speaker_of(&user_msg) == "OWNER" {
+        ledger::owner_said(st, id, &message_text(&user_msg));
+    }
     // root-coord: the door's owner turn carries every undelivered report, frozen on the
     // message at creation (rendered as `[inbox since your last turn]` — cache law)
     // (a message another root's session sent is not the owner's turn: the inbox waits for theirs)

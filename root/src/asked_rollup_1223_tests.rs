@@ -1,0 +1,99 @@
+//! R1223-17 / R1223-18 / R1223-19 (evaluation 12-23, research ses_ecbb867e): the 12-22 08:40 roll-up
+//! (#8532) said hub's brain.env was "restored from `.bak-20261221-200318`" — the fixer wrote "I didn't
+//! put the backup back" (#8495) — and its "Waiting on the owner" list held R1220-1 (the z.ai plan, which
+//! the owner settled 12-20 20:19: "remove z ai from roles …") and R1219-2 (Wi-Fi, asked 12-19).
+//! - R1223-17: an Owner's call closed "asked" never closed again: no answer of the owner's reached it,
+//!   and no age took it off the roll-up's list.
+//! - R1223-18: a station turn reaches the roll-up as its digest, where a done report keeps ~90 chars.
+//! - R1223-19: the asked list was "open until an OWNER: line answers it" beside "Waiting on the owner:
+//!   none", and the roll-up headed those asks "Waiting on the owner".
+
+use super::claim_guard_tests::{says, scripted};
+use super::*;
+use crate::ledger;
+
+const R1220_1: &str = "z.ai has no coding plan since 12-19 ~20:30; MAIN and 5 joined roots are down: renew the plan, or put in another key?";
+const R1219_2: &str = "Wi-Fi dropped 12-17 06:09 (DFS switch): move omarchy to Ethernet, or the router's 5 GHz to channels 36–48?";
+
+fn route_report(from: &str) -> Value {
+    json!({ "id": new_id("evt"), "at": now_ms(), "from": from, "title": "Coordinator evaluation", "profile": "review", "status": "done",
+        "headline": "evaluation delivered", "summary": "", "needs": "", "relevance": "worth_knowing",
+        "body": format!("ROUTE — final:\n1. Owner's call — {R1220_1} — the owner, asked once\n2. Owner's call — {R1219_2} — the owner, asked once\n"),
+        "delivered": false })
+}
+
+fn by_text(st: &AppState, main: &str, text: &str) -> ledger::Item {
+    ledger::items(st, main).into_iter().find(|i| i.text == text).unwrap_or_else(|| panic!("no item {text}"))
+}
+
+fn how(i: &ledger::Item) -> (String, String) {
+    (i.state.clone(), i.closed_by.as_ref().map(|c| c.how.clone()).unwrap_or_default())
+}
+
+/// Moves an item's close back in time, in the ledger file (the brain reads it fresh each time).
+fn age_close(st: &AppState, main: &str, id: &str, ms: u64) {
+    let p = st.data_dir.join("route-ledger.json");
+    let mut book: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+    for i in book[main]["items"].as_array_mut().unwrap() {
+        if i["id"] == id {
+            let at = i["closed_by"]["at"].as_u64().unwrap();
+            i["closed_by"]["at"] = json!(at - ms);
+        }
+    }
+    std::fs::write(&p, serde_json::to_string_pretty(&book).unwrap()).unwrap();
+}
+
+/// R1223-17. Both calls are put to the owner. The owner's own words answer the Wi-Fi one: it closes as
+/// answered. A session's message with the same words answers nothing. The z.ai one (the owner's real
+/// 12-20 answer, "remove z aifrom roles …", shares no word with it) is still "asked" a day later — and
+/// then leaves the roll-up's "put to the owner" list: it is no longer waiting for an answer.
+#[tokio::test]
+async fn an_asked_owners_call_closes_when_the_owner_answers_and_leaves_the_list_after_a_day() {
+    let m = scripted().await;
+    let main = m.session("[MAIN]", "coordinator", None);
+    let eval = m.session("Coordinator evaluation", "build", Some(&main));
+    let ev = route_report(&eval);
+    with_session(&m.st, &main, |s| s.inbox.push(ev.clone()));
+    ledger::on_report(&m.st, &main, &ev);
+    // MAIN puts both to the owner
+    m.set(vec![says("Two calls are yours. z.ai has no coding plan: renew the plan, or put in another key? And the Wi-Fi dropped on a DFS switch: move omarchy to Ethernet, or the router to channels 36–48?")]);
+    tree::schedule_wake(&m.st, &main, 10);
+    for _ in 0..200 {
+        if ledger::items(&m.st, &main).iter().all(|i| i.closed_by.as_ref().is_some_and(|c| c.how == "asked")) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let (zai, wifi) = (by_text(&m.st, &main, R1220_1), by_text(&m.st, &main, R1219_2));
+    assert_eq!(how(&zai), ("closed".into(), "asked".into()));
+    assert_eq!(how(&wifi), ("closed".into(), "asked".into()));
+    // a session's message with the owner's words is not the owner's answer
+    let note = Turn { parts: vec![text_part("The owner will move omarchy to Ethernet, I think.")], modality: None, auto_turn: false, internal: false, origin: None, completes: None, from: Some(json!({ "session": eval, "title": "Coordinator evaluation" })), digest_hint: None };
+    m.set(vec![says("Noted.")]);
+    let Ok((_, _, done)) = submit(&m.st, &main, note) else { panic!("refused") };
+    done.await.unwrap().unwrap();
+    assert_eq!(how(&by_text(&m.st, &main, R1219_2)).1, "asked", "a session's words answer nothing");
+    // the owner answers the Wi-Fi call in their own words
+    m.set(vec![says("Done: omarchy goes on the cable.")]);
+    m.turn(&main, "move omarchy to ethernet, i plugged the cable").await;
+    let wifi = by_text(&m.st, &main, R1219_2);
+    assert_eq!(how(&wifi), ("closed".into(), "answered".into()), "{wifi:?}");
+    assert!(wifi.closed_by.as_ref().unwrap().reason.as_deref().unwrap_or_default().contains("move omarchy to ethernet"), "{wifi:?}");
+    // the owner's real z.ai answer shares no word with the call: it stays asked
+    m.set(vec![says("Relayed: z.ai comes out of the role wiring.")]);
+    m.turn(&main, "https://omarchy.tail5435b1.ts.net:8447/session/main?id=x msg_90b65c89 remove z aifrom roles and coordinator is on olmx qwen4").await;
+    assert_eq!(how(&by_text(&m.st, &main, R1220_1)).1, "asked");
+    // asked an hour ago: still on the "put to the owner" list; the answered one is done
+    let has = |v: &[String], id: &str| v.iter().any(|l| l.starts_with(&format!("{id} ")));
+    let (waiting, _, asked, done) = ledger::rollup_lists(&m.st, &main).unwrap();
+    assert!(has(&asked, &zai.id) && !has(&asked, &wifi.id), "{asked:?}");
+    assert!(done.iter().any(|l| l.starts_with(&format!("{} ", wifi.id)) && l.contains("answered")), "{done:?}");
+    assert!(waiting.is_empty(), "{waiting:?}");
+    // asked 25 hours ago (R1220-1 was asked 12-20 09:57, the roll-up ran 12-22 08:40): history now
+    age_close(&m.st, &main, &zai.id, 25 * 3_600_000);
+    let (waiting, _, asked, done) = ledger::rollup_lists(&m.st, &main).unwrap();
+    assert!(!has(&asked, &zai.id), "an ask with no answer in a day is not waiting: {asked:?}");
+    assert!(!has(&waiting, &zai.id), "{waiting:?}");
+    assert!(done.iter().any(|l| l.starts_with(&format!("{} ", zai.id)) && l.contains("not waiting")), "{done:?}");
+    let _ = std::fs::remove_dir_all(&m.dir);
+}
