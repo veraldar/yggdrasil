@@ -904,9 +904,14 @@ def cmd_watch(a):
     # run (12-22 night: one VPS outage, 38 alerts, each "since" 5 minutes later than the last).
     since = state.get("outage")
     if since is not None:
-        oks = [e for e in probes if e.get("ok") and e["ts"] > since]
+        # R1223-13: the first answer AFTER the stored start, read from the start on — not the first
+        # one inside this 30-minute window (12-22 12:30, the first run after a deploy: "answers again
+        # (12:05; … since 07:29)" for an outage of 03:50–07:55). The start is walked back to the
+        # first failure of its run too: a start stored by older code is a later failure of it.
+        oks = [e for e in home_probes(a.obs, since, now + 60_000) if e.get("ok") and e["ts"] > since]
         if oks:
-            alerts.append(f"[trunk alert] the trunk answers again ({hhmm(oks[0]['ts'])}; it was not answering since {hhmm(since)})")
+            start = run_start(a.obs, since)
+            alerts.append(f"[trunk alert] the trunk answers again ({hhmm(oks[0]['ts'])}; it was not answering since {hhmm(start)})")
             seen.add(f"back:{oks[0]['ts']}")
             state.pop("outage", None)
             since = None
@@ -921,12 +926,8 @@ def cmd_watch(a):
         start = cur[0]["ts"]
         if len(cur) == len(probes):
             # no answer in the whole window: the outage may be older than it (the watcher was off) —
-            # its start is the first failure after the last answer, up to 6 hours back
-            back = read_lines(a.obs, "events", now - 6 * 3_600_000, cur[0]["ts"])
-            for e in reversed([e for e in back if e.get("kind") == "probe" and e.get("from") == "home"]):
-                if e.get("ok"):
-                    break
-                start = e["ts"]
+            # its start is the first failure after the last answer
+            start = run_start(a.obs, start)
         alerts.append(f"[trunk alert] the trunk is not answering since {hhmm(start)} ({cur[-1].get('why')}, {len(cur)} test requests failed)")
         seen.add(f"outage:{start}")
         state["outage"] = start
@@ -954,6 +955,26 @@ def cmd_watch(a):
         print(line)
         if a.post:
             post_main(line)
+
+
+# how far back an outage's first failure is looked for (12-22: one outage ran 03:50–07:55)
+OUTAGE_LOOKBACK_MS = 24 * 3_600_000
+
+
+def home_probes(obs, start, end):
+    """The home's test requests in [start, end), oldest first."""
+    return [e for e in read_lines(obs, "events", start, end) if e.get("kind") == "probe" and e.get("from") == "home"]
+
+
+def run_start(obs, ts):
+    """The first failed test request of the run of failures that holds `ts` (the first failure after
+    the last answer before it, up to OUTAGE_LOOKBACK_MS back)."""
+    start = ts
+    for e in reversed(home_probes(obs, ts - OUTAGE_LOOKBACK_MS, ts)):
+        if e.get("ok"):
+            break
+        start = e["ts"]
+    return start
 
 
 def read_deploys(path):

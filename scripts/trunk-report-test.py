@@ -460,6 +460,38 @@ with tempfile.TemporaryDirectory() as tmp:
         said += watch_at(d, run)
     check("a blip first seen after it ended is told once", len(said) == 1 and "was not answering" in said[0], str(said))
 
+# ---- R1223-13 (12-22 12:30): the first watcher run after a deploy found the outage start the older
+# code had left in .watch.json (07:29, a later failure of the 03:50 outage, which ended 07:55) and
+# said "the trunk answers again (12:05; it was not answering since 07:29)": the first answer INSIDE its
+# 30-minute window, not the first after the start. The recovery is the first answer after the start,
+# and the start is the first failure of its run.
+def hm(ms):
+    return dt.datetime.fromtimestamp(ms / 1000).strftime("%H:%M")
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    down_to = T0 + 245 * 60_000  # 07:55 CET
+    d = night(tmp, T0, down_to, T0 + 9 * 3_600_000)
+    stale = T0 + 1_000 + 220 * 60_000  # a failed test request at 07:30: the start the old code left
+    with open(os.path.join(d, ".watch.json"), "w") as f:
+        json.dump({"outage": stale, "seen": [f"outage:{stale}"]}, f)
+    said = watch_at(d, T0 + 520 * 60_000 + 30_000)  # 12:30:30, the trunk answering since 07:55
+    back = [l for l in said if "answers again" in l]
+    check("an outage start left by older code: the recovery is the first answer after it, and its run's real start",
+          len(back) == 1 and f"answers again ({hm(down_to + 1_000)}; it was not answering since {hm(T0 + 1_000)})" in back[0], str(said))
+    check("…and nothing else is told", len(said) == 1, str(said))
+
+with tempfile.TemporaryDirectory() as tmp:
+    down_to = T0 + 60 * 60_000  # 04:50
+    d = night(tmp, T0, down_to, T0 + 3 * 3_600_000)
+    said = []
+    for run in range(T0 - 10 * 60_000, down_to - 5 * 60_000, 5 * 60_000):
+        said += watch_at(d, run + 30_000)
+    # the watcher is off for 40 minutes (a deploy, a sleeping machine), then runs again
+    later = watch_at(d, down_to + 40 * 60_000 + 30_000)
+    check("a watcher that was off past the recovery names the first answer after the start, not the window's first",
+          len(later) == 1 and f"answers again ({hm(down_to + 1_000)}; it was not answering since {hm(T0 + 1_000)})" in later[0], str(later))
+
 # the day report: the same blind day is amber, not a silent missing line
 import importlib.util
 spec = importlib.util.spec_from_file_location("trunk_report", TOOL)
