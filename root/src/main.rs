@@ -120,6 +120,9 @@ mod route_wakes_tests;
 #[path = "route_ledger_1222_tests.rs"]
 mod route_ledger_1222_tests;
 #[cfg(test)]
+#[path = "route_r1223_tests.rs"]
+mod route_r1223_tests;
+#[cfg(test)]
 #[path = "rollup_facts_tests.rs"]
 mod rollup_facts_tests;
 #[cfg(test)]

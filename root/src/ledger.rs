@@ -286,7 +286,7 @@ fn parse_block(body: &str, h: usize) -> Option<(Vec<RouteLine>, usize)> {
     }
     let mut out = Vec::new();
     for (n, raw) in raws {
-        let raw = raw.trim().trim_matches('*').trim();
+        let raw = strip_ids(raw.trim().trim_matches('*').trim());
         // `+2 more: …` inside a flattened last item starts an item of its own
         let (main, more) = match find_more(raw) {
             Some(i) => (raw[..i].trim(), Some(raw[i..].trim())),
@@ -349,6 +349,68 @@ fn sessions_needed(text: &str) -> u32 {
         total += if i >= 2 { num(&w[j]).unwrap_or(1) } else { 1 };
     }
     total.max(1)
+}
+
+/// A line that already carries its ids (`[R1223-5] Broken — …`, `tag_route`) reads as the line itself.
+fn strip_ids(s: &str) -> &str {
+    let Some(rest) = s.strip_prefix('[') else { return s };
+    let Some(end) = rest.find(']') else { return s };
+    let inner = &rest[..end];
+    let is_id = |w: &str| w.len() > 3 && (w.starts_with('R') || w.starts_with('r')) && w[1..].split_once('-').is_some_and(|(a, b)| !a.is_empty() && !b.is_empty() && a.chars().chain(b.chars()).all(|c| c.is_ascii_digit()));
+    if !inner.is_empty() && inner.split_whitespace().all(is_id) { rest[end + 1..].trim_start() } else { s }
+}
+
+/// R1223-8: the route a report carries, with each line's ledger id written into it (`8. [R1223-8]
+/// Broken — …`; a `+N more` line names the ids it hides). `ids` = (the line's number, its id), from
+/// `on_report`. 12-22 #8486: the route reached MAIN as plain lines 1–29, the `ROUTE open:` line showed
+/// only the first ten ids, and MAIN numbered the rest by guess — its skips and its librarian facts
+/// landed on the wrong items (R1222-52/53 swapped, 59–68 shifted). Lines already tagged stay as they are.
+pub fn tag_route(body: &str, ids: &[(usize, String)]) -> String {
+    let Some(h) = headers(body).into_iter().rev().find(|h| parse_block(body, *h).is_some()) else { return body.to_string() };
+    let rest = &body[h..];
+    let Some((_, mut pos)) = marker(rest, 1, 0) else { return body.to_string() };
+    let ids_of = |pick: &dyn Fn(usize) -> bool| -> Vec<&str> {
+        let mut v: Vec<(usize, &str)> = ids.iter().filter(|(k, _)| pick(*k % 100)).map(|(k, id)| (*k, id.as_str())).collect();
+        v.sort_by_key(|(k, _)| (*k % 100, *k));
+        v.dedup_by(|a, b| a.1 == b.1);
+        v.into_iter().map(|(_, id)| id).collect()
+    };
+    let mut inserts: Vec<(usize, String)> = Vec::new();
+    let mut n = 1;
+    loop {
+        // a numbered `6. +2 more: …` line is tagged with what it hides (below), not with one id
+        let more_line = find_more(rest[pos..].trim_start()) == Some(0);
+        let here = ids_of(&|k| k == n);
+        if !more_line && !here.is_empty() && strip_ids(&rest[pos..]).len() == rest[pos..].len() {
+            inserts.push((h + pos, format!("[{}] ", here.join(" "))));
+        }
+        match marker(rest, n + 1, pos) {
+            Some((_, p)) => {
+                n += 1;
+                pos = p;
+            }
+            None => break,
+        }
+    }
+    // the last line's `+N more`: the ids of the lines it hides
+    let last = &rest[pos..];
+    let last = last.find("\n\n").map_or(last, |c| &last[..c]);
+    // (a `+N more` on a line of its own after the last item: `\n` → ` `, same bytes)
+    if let Some(i) = find_more(&last.replace('\n', " ")) {
+        let digits = last[i + 1..].bytes().take_while(u8::is_ascii_digit).count();
+        let after = &last[i + 1 + digits..];
+        let at = i + 1 + digits + (after.len() - after.trim_start().len()) + "more".len();
+        let first_hidden = if last[..i].trim().is_empty() { n } else { n + 1 };
+        let hidden = ids_of(&|k| k >= first_hidden);
+        if !hidden.is_empty() && !last[at..].trim_start().starts_with("[R") {
+            inserts.push((h + pos + at, format!(" [{}]", hidden.join(" "))));
+        }
+    }
+    let mut out = body.to_string();
+    for (at, s) in inserts.into_iter().rev() {
+        out.insert_str(at, &s);
+    }
+    out
 }
 
 fn find_more(s: &str) -> Option<usize> {
@@ -596,19 +658,20 @@ pub(crate) fn is_recovery_text(t: &str) -> bool {
 }
 
 /// A report reached the door: its ROUTE block opens items, a trunk alert opens an alert.
-/// Called from `tree::deliver` for a coordinator.
+/// Called from `tree::deliver` for a coordinator. Returns each route line's number with its id
+/// (`tag_route` writes them into the body MAIN reads, R1223-8); an alert: none.
 ///
 /// Every report with a ROUTE is read, and it REPLACES its session's open items (eval 12-18: a
 /// later, fuller route from the same session is the route; the earlier draft's open items are
 /// closed as replaced). A `+N more` line is read from the linked .md's last list.
-pub fn on_report(st: &AppState, door: &str, ev: &Value) {
+pub fn on_report(st: &AppState, door: &str, ev: &Value) -> Vec<(usize, String)> {
     let from = ev["from"].as_str().unwrap_or_default();
     let body = ev["body"].as_str().filter(|b| !b.is_empty()).or(ev["title"].as_str()).unwrap_or_default();
     let event = ev["id"].as_str().unwrap_or_default().to_string();
     let now = now_ms();
     if from == "external" {
         if !is_alert_text(body) {
-            return;
+            return Vec::new();
         }
         if is_recovery_text(body) {
             // the outage the alert told of is over: annotate it, never close it. A told (closed)
@@ -624,7 +687,7 @@ pub fn on_report(st: &AppState, door: &str, ev: &Value) {
                 }
                 ((), any)
             });
-            return;
+            return Vec::new();
         }
         let text = clip(body.trim(), 300);
         edit(st, door, |d| {
@@ -649,11 +712,11 @@ pub fn on_report(st: &AppState, door: &str, ev: &Value) {
             });
             ((), true)
         });
-        return;
+        return Vec::new();
     }
     let mut lines = parse_route(body);
     if lines.is_empty() {
-        return;
+        return Vec::new();
     }
     // "+N more: see the report": the hidden lines are the linked report's own last list
     if lines.iter().any(|l| l.kind == "More") {
@@ -667,6 +730,7 @@ pub fn on_report(st: &AppState, door: &str, ev: &Value) {
     edit(st, door, |d| {
         let mut changed = false;
         let mut kept: Vec<String> = Vec::new();
+        let mut tags: Vec<(usize, String)> = Vec::new();
         for l in lines {
             // the same item said again: update it while open, never open it twice. The same words,
             // or nearly the same words at the same place in the route
@@ -677,11 +741,13 @@ pub fn on_report(st: &AppState, door: &str, ev: &Value) {
                     changed = true;
                 }
                 kept.push(i.id.clone());
+                tags.push((l.n, i.id.clone()));
                 continue;
             }
             let id = next_id(d, now);
             let target = if l.kind == "More" { report.clone() } else { l.target.clone() };
             kept.push(id.clone());
+            tags.push((l.n, id.clone()));
             d.items.push(Item {
                 id,
                 kind: l.kind,
@@ -704,8 +770,8 @@ pub fn on_report(st: &AppState, door: &str, ev: &Value) {
             i.closed_by = Some(ClosedBy { how: "replaced".into(), reason: Some(format!("the route of {event} replaces it")), at: now, ..Default::default() });
             changed = true;
         }
-        ((), changed)
-    });
+        (tags, changed)
+    })
 }
 
 /// The events a MAIN turn (message `msg_id`) carried: an alert among them is told in that turn.

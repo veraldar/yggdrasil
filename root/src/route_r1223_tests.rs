@@ -1,0 +1,92 @@
+//! Evaluation 12-23 (R1223-8/9/10), replayed. Written against APIs the base has too, so each test
+//! can be run on the base and fail there.
+//! - R1223-8: the 12-22 route reached MAIN as plain lines 1–29 with no ids (#8485); MAIN numbered the
+//!   leftovers by guess and its skips landed on the wrong items (R1222-52/53 swapped, #8486).
+//! - R1223-9: `route_skip R1222-53 "Told to the owner directly in this reply: thor login = …"` closed a
+//!   tell-the-owner item whose reply said none of it (#8486); the owner asked for it again at #8571.
+//! - R1223-10: the trunk-ap1 deploy session's turn had ended while its ladder ran in the background with
+//!   a self-wake; it read "done" and MAIN closed it (#8486, call 3).
+
+use super::claim_guard_tests::{Scripted, scripted};
+use super::*;
+use crate::ledger::{self, Item};
+
+/// Lines 52–53 and 59–60 of the 12-22 route, word for word, around one embedded split and one fix.
+const ROUTE: &str = "ROUTE — what MAIN should pass on (one line each, most urgent first):\n\
+1. Broken — app: a restored draft with [image N] loses its picture — one fix session\n\
+2. MAIN itself — send thor's MAIN the owner's literal 12-21 20:23 words \"thor work session should be only on thor root\" — session_send\n\
+3. MAIN itself — tell the owner: thor login = Terminal as hub, sudo -iu thor, claude, /login (or ssh -t mac-thor from omarchy) — tell the owner\n\
+4. Broken — coordinator has no lookup budget: 80 calls, 52 librarian searches — one fix session. Owner's call: Wi-Fi or Ethernet for omarchy?\n\
+5. New — coordinator rule: a route_skip reason states only what a tool result shows — a review pitch\n\n\
+The rest of the report.";
+
+fn report(from: &str, body: &str) -> Value {
+    json!({ "id": new_id("evt"), "at": now_ms(), "from": from, "title": "Coordinator evaluation 2026-12-22", "profile": "review", "status": "done",
+        "headline": "evaluation delivered", "summary": "", "needs": "", "relevance": "worth_knowing", "body": body,
+        "body_chars": body.chars().count(), "delivered": false })
+}
+
+fn by_n(m: &Scripted, main: &str, n: usize) -> Item {
+    ledger::items(&m.st, main).into_iter().find(|i| i.n == n).unwrap_or_else(|| panic!("no item {n}"))
+}
+
+fn filed_body(m: &Scripted, main: &str) -> String {
+    m.st.sessions.lock().unwrap()[main].inbox.last().and_then(|e| e["body"].as_str()).unwrap_or_default().to_string()
+}
+
+/// R1223-8. The route MAIN reads names each line's id next to its own text; the wake shows them; the
+/// tagged body reads as the same route (no item is opened twice, no kind changes). BASE: no id in the body.
+#[tokio::test]
+async fn each_route_line_reaches_main_with_its_own_id() {
+    let m = scripted().await;
+    let main = m.session("[MAIN]", "coordinator", None);
+    let eval = m.session("Coordinator evaluation 2026-12-22", "review", Some(&main));
+    let ev = report(&eval, ROUTE);
+    tree::deliver(&m.st, &main, ev.clone());
+    let items = ledger::items(&m.st, &main);
+    assert_eq!(items.len(), 6, "five lines, line 4 holds an Owner's call too: {items:#?}");
+    let body = filed_body(&m, &main);
+    let (fix, send, tell, budget, call, rule) = (by_n(&m, &main, 1), by_n(&m, &main, 2), by_n(&m, &main, 3), by_n(&m, &main, 4), by_n(&m, &main, 104), by_n(&m, &main, 5));
+    for want in [
+        format!("1. [{}] Broken — app: a restored draft", fix.id),
+        format!("2. [{}] MAIN itself — send thor's MAIN", send.id),
+        format!("3. [{}] MAIN itself — tell the owner: thor login", tell.id),
+        format!("4. [{} {}] Broken — coordinator has no lookup budget", budget.id, call.id),
+        format!("5. [{}] New — coordinator rule", rule.id),
+    ] {
+        assert!(body.contains(&want), "the filed route lacks {want:?}:\n{body}");
+    }
+    // the wake MAIN reads carries them in place
+    let mut filed = m.st.sessions.lock().unwrap()[&main].inbox.last().cloned().unwrap();
+    filed["delivered"] = json!(false);
+    let wake = tree::door_wake_text(&[filed.clone()]);
+    assert!(wake.contains(&format!("3. [{}] MAIN itself — tell the owner", tell.id)) && wake.contains(&format!("5. [{}] New", rule.id)), "{wake}");
+    // the tagged body is the same route: same kinds and words, and filing it again opens nothing new
+    let plain: Vec<(String, String)> = ledger::parse_route(ROUTE).into_iter().map(|l| (l.kind, l.text)).collect();
+    let tagged: Vec<(String, String)> = ledger::parse_route(&body).into_iter().map(|l| (l.kind, l.text)).collect();
+    assert_eq!(plain, tagged);
+    ledger::on_report(&m.st, &main, &filed);
+    assert_eq!(ledger::items(&m.st, &main).len(), 6, "{:#?}", ledger::items(&m.st, &main));
+    let _ = std::fs::remove_dir_all(&m.dir);
+}
+
+/// R1223-8. A `+N more` line names the ids of the lines it hides (the linked report's own list).
+/// BASE: the line names none.
+#[tokio::test]
+async fn a_more_line_names_the_ids_it_hides() {
+    let m = scripted().await;
+    let main = m.session("[MAIN]", "coordinator", None);
+    let eval = m.session("Coordinator evaluation 2026-12-22", "review", Some(&main));
+    std::fs::create_dir_all(m.dir.join("artifacts")).unwrap();
+    let md = "# Eval\n\n## What MAIN should pass on\n\n1. Broken — first — one fix session\n2. Broken — second — one fix session\n3. New — third — a review pitch\n4. MAIN itself — remember: fourth — librarian_remember\n";
+    std::fs::write(m.dir.join("artifacts").join("eval-r1223-more.md"), md).unwrap();
+    let body = "ROUTE — what MAIN should pass on:\n1. Broken — first — one fix session\n2. Broken — second — one fix session\n3. +2 more: see the report\n\nprose";
+    let mut ev = report(&eval, body);
+    ev["links"] = json!(["/api/artifact/eval-r1223-more.md"]);
+    tree::deliver(&m.st, &main, ev);
+    let ids: Vec<String> = (1..=4).map(|n| by_n(&m, &main, n).id).collect();
+    let filed = filed_body(&m, &main);
+    assert!(filed.contains(&format!("1. [{}] Broken — first", ids[0])) && filed.contains(&format!("2. [{}] Broken — second", ids[1])), "{filed}");
+    assert!(filed.contains(&format!("3. +2 more [{} {}]: see the report", ids[2], ids[3])), "{filed}");
+    let _ = std::fs::remove_dir_all(&m.dir);
+}

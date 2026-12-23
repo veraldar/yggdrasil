@@ -3202,7 +3202,16 @@ pub async fn report_line(st: &AppState, sid: &str, status: &str, line: &str) -> 
 }
 
 /// Files an event in `parent`'s inbox and wakes it per its profile.
-pub fn deliver(st: &AppState, parent: &str, ev: Value) {
+pub fn deliver(st: &AppState, parent: &str, mut ev: Value) {
+    let door = st.sessions.lock().unwrap().get(parent).map(|s| crate::profile_name_of(st, &s.info)).as_deref() == Some("coordinator");
+    if door {
+        // eval 12-17: a ROUTE block / a trunk alert opens ledger items that stay open until dispatched or
+        // skipped. R1223-8: the route MAIN reads carries each line's id ("8. [R1223-8] Broken — …")
+        let ids = crate::ledger::on_report(st, parent, &ev);
+        if let Some(b) = ev["body"].as_str().filter(|_| !ids.is_empty()) {
+            ev["body"] = json!(crate::ledger::tag_route(b, &ids));
+        }
+    }
     let filed = with_session(st, parent, |s| {
         s.inbox.push(ev.clone());
         if s.inbox.len() > INBOX_CAP {
@@ -3214,10 +3223,7 @@ pub fn deliver(st: &AppState, parent: &str, ev: Value) {
         return;
     }
     publish(st, "inbox.updated", json!({ "sessionID": parent, "event": ev }));
-    let door = st.sessions.lock().unwrap().get(parent).map(|s| crate::profile_name_of(st, &s.info)).as_deref() == Some("coordinator");
     if door {
-        // eval 12-17: a ROUTE block / a trunk alert opens ledger items that stay open until dispatched or skipped
-        crate::ledger::on_report(st, parent, &ev);
         if ev["relevance"] != "routine" {
             schedule_wake(st, parent, st.config.tree.wake_debounce_ms);
         }
