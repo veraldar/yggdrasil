@@ -3976,7 +3976,8 @@ fn resolve_origin(st: &AppState, target: &str, asked: Option<&str>) -> Result<Op
     let sessions = st.sessions.lock().unwrap();
     match asked {
         Some("") | Some("none") => Ok(None),
-        Some(o) if o == target => Err(bad_request("origin is the target session (a turn cannot call itself back)")),
+        // R1223-11: the 400 names the way that works — a caller that only logs the answer learns it
+        Some(o) if o == target => Err(bad_request("origin is the target session (a turn cannot call itself back; a self-wake posts origin=none: scripts/self-wake.sh)")),
         Some(o) if !sessions.contains_key(o) => Err(bad_request(&format!("unknown origin session {o}"))),
         Some(o) => Ok(Some(o.to_string())),
         None => Ok(sessions
@@ -11883,6 +11884,71 @@ mod c5_tests {
         // this box's own bare post (12-15): no door's word → a local script, named so
         assert_eq!(post(&[], json!({ "parts": text("[self-wake] timer") })).await, StatusCode::OK);
         assert_eq!(last_meta()["from"], bare_local_sender(), "a bare post on this box: {}", last_meta());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// R1223-11 (eval 12-23): the 12-22 integrator's wake.py posted `?async=1&origin=<its own id>`;
+    /// the brain answers that 400 and wake.py "retried" 30 times and exited without a sound — the
+    /// gates went green at 09:13 and nobody woke until 12:21. scripts/self-wake.sh posts the wake
+    /// with origin=none, so it lands in the session, and a wake that cannot land fails loudly:
+    /// a refusal at once (no 10 minutes of retries), a brain that never answers after its tries.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_self_wake_lands_or_fails_loudly() {
+        let (st, dir) = c5_app();
+        let main = new_session(&st, "[MAIN]", None, None, None, None)["id"].as_str().unwrap().to_string();
+        let lead = new_session(&st, "Release integrator", Some(&main), None, None, None)["id"].as_str().unwrap().to_string();
+        let app = Router::new().route("/session/{id}/message", post(post_message)).with_state(st.clone());
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let brain = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/self-wake.sh");
+        let run = |args: Vec<String>, url: String, tries: &str, wait: &str| {
+            let (script, tries, wait) = (script.clone(), tries.to_string(), wait.to_string());
+            async move {
+                let t0 = std::time::Instant::now();
+                let out = tokio::process::Command::new("bash")
+                    .arg(&script)
+                    .args(&args)
+                    .env_remove("YGGDRASIL_SESSION_ID")
+                    .env("YGG_BRAIN_URL", url)
+                    .env("YGG_WAKE_TRIES", tries)
+                    .env("YGG_WAKE_RETRY_S", wait)
+                    .output()
+                    .await
+                    .expect("bash runs scripts/self-wake.sh");
+                (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned(), t0.elapsed())
+            }
+        };
+        let texts = || st.sessions.lock().unwrap()[&lead].messages.iter().filter(|m| m["info"]["role"] == "user").map(message_text).collect::<Vec<_>>();
+        // the 12-22 shape: origin = the session itself → 400, and the answer names the way out
+        let c = reqwest::Client::new();
+        let r = c.post(format!("{brain}/session/{lead}/message?async=1&origin={lead}")).json(&json!({ "parts": [{ "type": "text", "text": "[self-wake] gates done" }] })).send().await.unwrap();
+        assert_eq!(r.status(), reqwest::StatusCode::BAD_REQUEST);
+        assert!(r.text().await.unwrap().contains("origin=none"), "the refusal names origin=none");
+        assert!(texts().is_empty(), "the 12-22 wake never landed");
+        // the script: the wake lands in the session, as the session's own timer (never the owner)
+        let (code, err, _) = run(vec!["--session".into(), lead.clone(), "[self-wake] gates done: run 2 green".into()], brain.clone(), "3", "0").await;
+        assert_eq!(code, Some(0), "self-wake.sh posts the wake: {err}");
+        assert_eq!(texts(), vec!["[self-wake] gates done: run 2 green".to_string()], "the wake is in the session");
+        let meta = st.sessions.lock().unwrap()[&lead].messages.iter().rev().find(|m| m["info"]["role"] == "user").unwrap()["info"]["meta"].clone();
+        assert_eq!(meta["from"]["session"], json!(lead), "the wake says who sent it: {meta}");
+        assert!(meta["key"].is_null() && meta["person"].is_null(), "no owner mark: {meta}");
+        // a refusal is final and loud: exit 1 at once with the brain's answer, not 30 quiet retries
+        let (code, err, took) = run(vec!["--session".into(), "ses_gone".into(), "[self-wake] x".into()], brain.clone(), "30", "20").await;
+        assert_eq!(code, Some(1), "{err}");
+        assert!(err.contains("refused") && err.contains("HTTP 4"), "the refusal is printed: {err}");
+        assert!(took < std::time::Duration::from_secs(15), "no retry on a refusal: {took:?}");
+        // a brain that never answers: tried, then exit 1 with the reason
+        let dead = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dead_url = format!("http://{}", dead.local_addr().unwrap());
+        drop(dead);
+        let (code, err, _) = run(vec!["--session".into(), lead.clone(), "[self-wake] y".into()], dead_url, "2", "0").await;
+        assert_eq!(code, Some(1), "{err}");
+        assert!(err.contains("try 1/2") && err.contains("gave up"), "every try is said: {err}");
+        // no session id and no YGGDRASIL_SESSION_ID: a usage error, never a post somewhere
+        let (code, err, _) = run(vec!["[self-wake] z".into()], brain.clone(), "1", "0").await;
+        assert_eq!(code, Some(2), "{err}");
+        assert_eq!(texts().len(), 1, "only the one wake landed");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
