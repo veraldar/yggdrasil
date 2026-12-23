@@ -767,19 +767,11 @@ export function RootsBarFigure({
   free: boolean;
 }) {
   const worn = useWornSkin();
-  // a set that puts MAIN's face in the list's back pill (soft) has no figure in the bar (addendum 14, T)
-  const ui = useUiSet();
-  if (!worn || !hasSlot(worn.manifest, 'home') || ui !== 'plain') return null;
+  // the bar is the plain list's (sets have no bar: the list's back pill is gone, rev 2.8), so MAIN's face is the bar's alone
+  if (!worn || !hasSlot(worn.manifest, 'home')) return null;
   return <BarFigure worn={worn} busy={busy} speaking={speaking} free={free} />;
 }
 
-/** MAIN's face in the back pill of a root's session list (addendum 14, T: Mochi's `home` stage, never on a row). Nothing when
- *  no skin is worn or it has no home stage — the pill then has its word alone. */
-export function MainFace({ busy = false, size = 34 }: { busy?: boolean; size?: number }) {
-  const worn = useWornSkin();
-  if (!worn || !hasSlot(worn.manifest, 'home')) return null;
-  return <BarFigure worn={worn} busy={busy} speaking={false} free={false} size={size} inline />;
-}
 function BarFigure({
   worn,
   busy,

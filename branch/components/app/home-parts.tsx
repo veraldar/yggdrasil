@@ -8,7 +8,7 @@
  *              artifacts (unseen count) · refresh
  *    HomeBand  the tree as a quiet band; its chip counts the working and filters to them */
 import Link from 'next/link';
-import { BackKey, RootsKey } from '@/components/app/header-parts';
+import { RootsKey } from '@/components/app/header-parts';
 import { LineIcon } from '@/components/line-icon';
 import { BAND_VIEWBOX, YggTree } from '@/components/ygg';
 import { ROOTS_PATH } from '@/lib/home-path-of';
@@ -44,7 +44,6 @@ export function HomeHead({
   gone = false,
   onRefresh,
   newHead = false,
-  onBack,
 }: {
   /** what sits top left: BIFROST on the tree's home screen, a computer's name on its own */
   title: string;
@@ -62,16 +61,14 @@ export function HomeHead({
   /** that computer is off: its name greys */
   gone?: boolean;
   onRefresh: () => void;
-  /** rev 2.7 (addendum 15): roots first on the left and a back key (→ MAIN) beside it; the roots key leaves the right group */
+  /** rev 2.7 (addendum 15): roots first on the left and the roots key leaves the right group (no back key: back is the phone's, rev 2.8) */
   newHead?: boolean;
-  onBack?: () => void;
 }) {
   return (
     <header className={`oz-head ${newHead ? 'oz-head2' : ''}`}>
       {newHead && (
         <div className="oz-hl">
           <RootsKey joins={joins} behind={behind} />
-          <BackKey label="back to MAIN" onBack={onBack} testId="list-back" />
         </div>
       )}
       {/* the name alone, full caps, no sign before it — it is the way into settings */}
@@ -175,15 +172,12 @@ export function HomeBand({
   );
 }
 
-/** The session list's header in a skin's UI set (addendum 14, P; wireframes M3 / V3): a back pill to MAIN (soft: MAIN's face and
- *  the word `main`; edge: an arrow and `MAIN`), the root's name with one quiet line, and the search key. Plain keeps HomeHead.
- *  The pill is the MAIN bar of the plain list: one level back (to MAIN when MAIN is the entry before, else MAIN is opened). */
+/** The session list's header in a skin's UI set (addendum 14, P; wireframes M3 / V3): the roots key, the root's name with one quiet
+ *  line, and the search and artifacts keys. No back key or pill (rev 2.8, owner 12-23): back is the phone's. Plain keeps HomeHead. */
 export function ListHead({
   ui,
   title,
   sub,
-  onBack,
-  face,
   settingsHref,
   artifactsHref,
   unseen,
@@ -196,9 +190,6 @@ export function ListHead({
   behind?: number;
   title: string;
   sub: string;
-  onBack: () => void;
-  /** soft: MAIN's face in the pill (the skin's home stage; nothing when it has none) */
-  face?: React.ReactNode;
   settingsHref: string;
   artifactsHref: string;
   unseen: number;
@@ -209,16 +200,6 @@ export function ListHead({
     <header className="oz-head oz-head2 oz-listhead" data-testid="list-head" data-ui-head={ui}>
       <div className="oz-hl">
         <RootsKey joins={joins} behind={behind} />
-        <button
-          type="button"
-          className="oz-back"
-          data-testid="list-back"
-          aria-label="back to MAIN"
-          onClick={onBack}
-        >
-          {ui === 'soft' ? face : <LineIcon name="back" size={14} />}
-          <span>{ui === 'soft' ? 'main' : 'MAIN'}</span>
-        </button>
       </div>
       <Link
         href={settingsHref}

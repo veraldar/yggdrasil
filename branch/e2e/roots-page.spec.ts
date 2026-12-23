@@ -157,11 +157,12 @@ test('a walked device: / → /roots/ (white page, rows tinted per root), /<home>
     await page.waitForURL(/\/roots\/?$/, { timeout: 15_000 });
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'utopia');
   });
-  await test.step('the roots key on a page → /roots/ ; the back key on the list → home', async () => {
+  await test.step('the roots key on a page → /roots/ ; no back key there, the phone back → home', async () => {
     await page.goto('/home');
     await page.getByTestId('roots-key').tap();
     await page.waitForURL(/\/roots\/?$/, { timeout: 15_000 });
-    await page.getByTestId('roots-close').tap();
+    await expect(page.getByTestId('roots-close')).toHaveCount(0);
+    await page.goBack();
     await page.waitForURL(/\/home$/, { timeout: 15_000 });
   });
   await test.step('a bookmark of a name that is not the home root → the list; the manifest start URL → the list', async () => {

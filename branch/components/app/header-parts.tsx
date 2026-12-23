@@ -2,7 +2,6 @@
 
 /** The header's own keys (addendum 15, rev 2.7), one drawing for MAIN, the session list and a session, in every UI set:
  *    RootsKey      the trunk drawing → the root list, first on the left
- *    BackKey       one level up (a link or a button)
  *    SessionsIcon  the bulleted-list icon with the asks badge (MAIN only; the labelled pill is gone)
  *    MoreMenu      ⋮ — a session's four keys behind one key, closed by default
  *  The sets only restyle these (styles/brand.css, `html[data-ui]`); the structure is the same everywhere. */
@@ -35,45 +34,6 @@ export function RootsKey({
         </span>
       )}
     </Link>
-  );
-}
-
-export function BackKey({
-  label,
-  href,
-  onBack,
-  onTap,
-  testId = 'back-key',
-}: {
-  /** where it goes, for the screen reader: "back to MAIN", "back to the session list" */
-  label: string;
-  href?: string;
-  onBack?: () => void;
-  /** a tap on the link form (it still navigates) */
-  onTap?: () => void;
-  testId?: string;
-}) {
-  const inner = <LineIcon name="back" size={14} />;
-  return href ? (
-    <Link
-      href={href}
-      aria-label={label}
-      className="oz-k sm oz-backkey"
-      data-testid={testId}
-      onClick={onTap}
-    >
-      {inner}
-    </Link>
-  ) : (
-    <button
-      type="button"
-      aria-label={label}
-      className="oz-k sm oz-backkey"
-      data-testid={testId}
-      onClick={onBack}
-    >
-      {inner}
-    </button>
   );
 }
 

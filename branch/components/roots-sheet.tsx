@@ -154,7 +154,7 @@ const tileState = (working: boolean, asks: number) =>
 const sub = (r: Row) =>
   [r.os, r.running ? `${r.running} running` : '', r.home ? 'home' : ''].filter(Boolean).join(' · ');
 
-/** today's row: dot, name, home tag, state; os · running · the skin word (a root on a plain-set skin names it) */
+/** the flat square (rev 2.8): dot + state, the name and home tag, then os · running · the skin word (a root on a plain-set skin names it) */
 function PlainTile({ r, on, installedSkins }: { r: Row; on: boolean; installedSkins: unknown }) {
   // skins off (?skin=off, the device key): today's row, no skin word
   const skinsOff = typeof window !== 'undefined' && currentSkinOff();
@@ -164,8 +164,6 @@ function PlainTile({ r, on, installedSkins }: { r: Row; on: boolean; installedSk
         <span aria-hidden="true" style={{ color: on ? 'var(--oz-success)' : 'var(--oz-dim)' }}>
           ●
         </span>
-        <span className="t">{r.name || r.id}</span>
-        {r.home && <span className="oz-subs">home</span>}
         <span
           className="oz-st"
           data-testid="root-state"
@@ -173,6 +171,10 @@ function PlainTile({ r, on, installedSkins }: { r: Row; on: boolean; installedSk
         >
           {stateOf(r)}
         </span>
+      </div>
+      <div className="oz-sq-mid">
+        <span className="t oz-sq-name">{r.name || r.id}</span>
+        {r.home && <span className="oz-subs">home</span>}
       </div>
       <div className="oz-r2">
         {[
@@ -196,7 +198,7 @@ function PlainTile({ r, on, installedSkins }: { r: Row; on: boolean; installedSk
   );
 }
 
-/** soft (addendum 14, P): a round tile with the root's face (its `home` stage, 72 px; 52 px in a one-column list), the name,
+/** soft (addendum 14, P): a rounded square with the root's face (its `home` stage, 56 px), the name,
  *  one quiet line and the state as a word chip. The face is the skin's; if it fails the tile stays as it is. */
 function SoftTile({
   r,
@@ -212,7 +214,7 @@ function SoftTile({
   return (
     <>
       <span className="oz-tile-face" aria-hidden="true">
-        <TileFace skin={tile} working={working} asks={asks} size={72} />
+        <TileFace skin={tile} working={working} asks={asks} size={56} />
       </span>
       <span className="oz-tile-body">
         <span className="t oz-tile-name">{r.name || r.id}</span>
@@ -601,15 +603,18 @@ export function RootsSheet({
       data-page={page ? '' : undefined}
     >
       <header className="flex items-center gap-2 px-3 pt-[calc(10px+env(safe-area-inset-top))]">
-        <button
-          type="button"
-          className="oz-k sm"
-          aria-label="close"
-          data-testid="roots-close"
-          onClick={onClose}
-        >
-          <LineIcon name={page ? 'back' : 'close'} size={14} />
-        </button>
+        {/* the page has no back arrow (rev 2.8, owner 12-23: back is the phone's); only the overlay form keeps its close */}
+        {!page && (
+          <button
+            type="button"
+            className="oz-k sm"
+            aria-label="close"
+            data-testid="roots-close"
+            onClick={onClose}
+          >
+            <LineIcon name="close" size={14} />
+          </button>
+        )}
         <h2 className="min-w-0 flex-1 truncate text-[13px] font-medium" data-testid="roots-title">
           roots
         </h2>
@@ -712,9 +717,9 @@ export function RootsSheet({
             )}
           </p>
         )}
-        <ul className="oz-tiles flex flex-col gap-1" data-testid="roots-list">
+        <ul className="oz-tiles" data-testid="roots-list">
           {!tree && (
-            <li className="pt-6 text-center text-xs" style={dim}>
+            <li className="oz-tiles-wait pt-6 text-center text-xs" style={dim}>
               …
             </li>
           )}
@@ -737,7 +742,7 @@ export function RootsSheet({
                     return (
                       <button
                         type="button"
-                        className={`oz-row ${dressedTile ? 'oz-tile' : ''}`}
+                        className="oz-row oz-sq"
                         data-testid="root-row"
                         data-root={r.id}
                         data-state={on ? 'on' : 'off'}

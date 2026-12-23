@@ -47,14 +47,21 @@ const GLOBAL = {
   '.oz-mn > .on .oz-ic': 'H7 ⋮: an entry that is on',
   // ── classes that only the markup this diff added carries (no pre-existing element has them)
   '.oz-roots-sub': 'root list sub-line: <p> added with the root list (plain draws it too)',
-  '.oz-row.oz-tile': 'root tile: the root row, only when the row wears .oz-tile',
-  '.oz-tile .oz-tile-face > .oz-skin-stage': 'the tile face frame (tile markup only)',
   '.oz-listhead': 'session-list header (H7, plain too): class only on that header',
-  '.oz-listhead .oz-back': 'session-list header: its back pill',
   '.oz-listhead .oz-listtitle': 'session-list header: title block',
   '.oz-listhead .oz-listtitle .t': 'session-list header: title',
   '.oz-listhead .oz-listtitle .sub': 'session-list header: sub-line',
   '.oz-role': 'role chip: rendered by RoleTag in the soft set only',
+  // ── the root tiles (rev 2.8: every root a square, in every set, flag off too): classes only the root list's own elements carry
+  '.oz-tiles': 'root list grid (the <ul> of the root list; plain draws it too)',
+  '.oz-tiles > li': 'root list: the square cell (aspect-ratio 1)',
+  '.oz-tiles > li.oz-tiles-wait': 'root list: the "…" line before the tree answers (not a tile)',
+  '.oz-row.oz-sq': 'root tile: the square itself (class only on a root tile)',
+  '.oz-row.oz-sq > .oz-r1': 'plain root tile: dot + state line',
+  '.oz-row.oz-sq .oz-sq-name': 'plain root tile: the name',
+  '.oz-row.oz-sq .oz-sq-mid': 'plain root tile: name block',
+  '.oz-row.oz-sq > .oz-r2': 'plain root tile: os · running · skin word',
+  '.oz-sq .oz-tile-face > .oz-skin-stage': 'root tile face frame (tile markup only)',
   // ── custom properties only: drawing nothing by themselves
   ':root':
     'declares --oz-round / --oz-cut-* (custom properties; nothing draws until a scoped rule reads them)',

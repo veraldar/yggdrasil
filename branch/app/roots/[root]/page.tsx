@@ -25,7 +25,6 @@ import { useRootIdentity } from '@/components/root-identity';
 import { HOME_ROOT_KEY, type Tree } from '@/components/roots-sheet';
 import { RoleTag } from '@/components/skin/role-tag';
 import { useSkinScope, useUiSet } from '@/components/skin/skin-provider';
-import { MainFace } from '@/components/skin/skin-stage';
 import { RootsBarFigure } from '@/components/skin/skin-stage';
 import { YggRoots } from '@/components/ygg';
 import { engineWord } from '@/lib/agents';
@@ -499,14 +498,6 @@ function RootHome({ rootId }: { rootId: string }) {
       openSessionUrl(p.proxy, t, replace);
     });
   };
-  // the list's back key (plain) and pill (soft, edge): one level back, to this root's MAIN
-  const backToMain = () => {
-    if (isHome) {
-      if (takeListFromMain()) router.back();
-      else router.push('/session/main');
-    } else openRemoteMain();
-  };
-
   // a tap on this root in the root list (the one walk, lib/skin/nav.ts): the list is not where it opens — MAIN takes this
   // page's place, so back from MAIN is the root list. Until MAIN is up this page shows nothing (not a flash of the list).
   const autoMain = useRef(false);
@@ -718,7 +709,6 @@ function RootHome({ rootId }: { rootId: string }) {
             <HomeHead
               title={label}
               newHead={newHead}
-              onBack={backToMain}
               settingsHref={`/roots/${hs}/settings`}
               artifactsHref={`/roots/${hs}/artifacts`}
               unseen={unseenArts}
@@ -745,10 +735,8 @@ function RootHome({ rootId }: { rootId: string }) {
               topSessions.length,
               displaySessions.filter((x) => !!(x.card?.needs || '').trim()).length
             )}
-            onBack={backToMain}
             joins={tree?.joins?.length ?? 0}
             behind={tree?.roots.filter((r) => r.behind).length ?? 0}
-            face={<MainFace size={34} />}
             settingsHref={`/roots/${hs}/settings`}
             artifactsHref={`/roots/${hs}/artifacts`}
             unseen={unseenArts}

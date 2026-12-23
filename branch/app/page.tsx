@@ -11,7 +11,6 @@ import { Marked } from '@/components/marked';
 import { HOME_ROOT_KEY, type Tree } from '@/components/roots-sheet';
 import { RoleTag } from '@/components/skin/role-tag';
 import { useUiSet } from '@/components/skin/skin-provider';
-import { MainFace } from '@/components/skin/skin-stage';
 import { Door } from '@/components/tree-door';
 import { engineWord } from '@/lib/agents';
 import { countUnseen, seenInit } from '@/lib/artifact-read';
@@ -22,7 +21,6 @@ import { countAsks } from '@/lib/needs-count';
 import { askedSessions, clearAsked, notifyReply } from '@/lib/notify';
 import { lastRead, markRead } from '@/lib/read';
 import { useNewHeader } from '@/lib/skin/header';
-import { takeListFromMain } from '@/lib/skin/nav';
 import { slugify } from '@/lib/slug';
 import { DOOR_KEY, MAIN_SLUG, isMainSlug, isOnboardPrompt } from '@/lib/tree-first';
 import { VOICE_TEST_SLUG, voiceTestOn } from '@/lib/voice-test';
@@ -202,11 +200,6 @@ export default function SessionsPage() {
   // the UI set this page wears (the root's skin, addendum 14, P): plain = today's list
   const ui = useUiSet();
   const newHead = useNewHeader();
-  // the back key / pill of the list: one level back (to MAIN when MAIN is the entry before, else MAIN is opened)
-  const backToMain = () => {
-    if (takeListFromMain()) router.back();
-    else router.push(`/session/${MAIN_SLUG}`);
-  };
   const pathname = usePathname();
   const { setTheme } = useTheme();
   // the door, per device (never the server store): not walked yet → the
@@ -834,7 +827,6 @@ export default function SessionsPage() {
             <HomeHead
               title={newHead ? homeRoot || 'BIFROST' : 'BIFROST'}
               newHead={newHead}
-              onBack={backToMain}
               settingsHref="/settings"
               artifactsHref="/artifacts"
               requestsHref="/requests"
@@ -861,10 +853,8 @@ export default function SessionsPage() {
               sessions.filter((x) => !isMainSlug(slugify(x.title || ''))).length,
               askCount
             )}
-            onBack={backToMain}
             joins={pendingJoins}
             behind={rootsBehind}
-            face={<MainFace busy={rootsWorking} size={34} />}
             settingsHref="/settings"
             artifactsHref="/artifacts"
             unseen={unseenArts}

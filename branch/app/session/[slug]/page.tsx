@@ -19,7 +19,7 @@ import { VoiceOffNote } from '@/components/voice-off-note';
 import { LineIcon, StopSquare } from '@/components/line-icon';
 import { SpeechCaption } from '@/components/speech-caption';
 import { ArtifactsKey } from '@/components/app/home-parts';
-import { BackKey, MoreMenu, RootsKey } from '@/components/app/header-parts';
+import { MoreMenu, RootsKey } from '@/components/app/header-parts';
 import { useRootAsks } from '@/lib/needs-count';
 import { headKeys, useNewHeader } from '@/lib/skin/header';
 import { countUnseen, forRoot, seenInit } from '@/lib/artifact-read';
@@ -4330,14 +4330,11 @@ export default function SessionView({
       {/* header — the slug is the way into session settings (name / model /
           think / agent); the working dot is green and breathes */}
       {newHead ? (
-        /* rev 2.7 (addendum 15): [roots] [back] title … [artifacts] [sessions] [⋮] — MAIN has no back (one level up from MAIN is the root
-           list, which roots opens); a session has no sessions key (back goes to the list); the four session keys live behind ⋮ */
+        /* rev 2.7 (addendum 15): [roots] title … [artifacts] [sessions] [⋮] — no back key anywhere (rev 2.8, owner 12-23: back is the phone's); a
+           session has no sessions key (the list is one phone-back away); the four session keys live behind ⋮ */
         <header className="oz-head oz-head2" data-skin-fade="" data-testid="session-head">
           <div className="oz-hl">
             <RootsKey />
-            {hk.back && (
-              <BackKey label="back to the session list" href={listHref} onTap={clearListFromMain} />
-            )}
           </div>
           <Link
             href={`/session/${slug}/settings`}
