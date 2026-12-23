@@ -173,6 +173,12 @@ fn age_mark(status: &str, updated: u64) -> String {
     format!("{} ago", ago(updated))
 }
 
+/// When a card's summary was written: `summary_at` (set by `write_card`); a card from before that
+/// stamp falls back to its done report, then its last update.
+pub(crate) fn summary_at(card: &Value) -> Option<u64> {
+    card["summary_at"].as_u64().or(card["done_at"].as_u64()).or(card["updated"].as_u64()).filter(|t| *t > 0)
+}
+
 fn clip(s: &str, n: usize) -> String {
     let t = s.trim();
     if t.chars().count() <= n {
@@ -366,6 +372,77 @@ fn peer_main_refusal(st: &AppState, caller: &str, lbl: &str, what: &str) -> Opti
     })
 }
 
+/// R1223-6 (eval 12-23 #8576/#8578/#8584): home's MAIN sent thor-2's MAIN three work orders, one of
+/// them the 12-20 summary on that proxy's card re-sent after a dropped link; nothing in code stopped
+/// it (the send gate skips a root's MAIN, `peer_main_refusal` is None at home). Another root's MAIN
+/// is a read-only peer: what it says reaches home's MAIN as that root's claim, never as a report of
+/// work home placed, and home's MAIN drives it only on the owner's word. A coordinator's send to a
+/// root-main proxy goes when it only asks (`asks_only`) or carries the owner's own words in quotes
+/// (each quote a faithful span of one of his messages of the last `OWNER_QUOTE_MS`, as the quote guard
+/// checks them); anything else is refused. Some(refusal).
+fn peer_main_order_refusal(st: &AppState, caller: &str, target: &str, lbl: &str, message: &str) -> Option<String> {
+    if !st.config.peers.is_home_root() {
+        return None;
+    }
+    let sessions = st.sessions.lock().unwrap();
+    if !sessions.get(target).is_some_and(crate::roots::is_root_main) {
+        return None;
+    }
+    let door = sessions.get(caller)?;
+    if crate::profile_name_of(st, &door.info) != "coordinator" {
+        return None;
+    }
+    if asks_only(message) {
+        return None;
+    }
+    let since = now_ms().saturating_sub(OWNER_QUOTE_MS);
+    let spans = owner_attributed_spans(message);
+    if !spans.is_empty() && spans.iter().all(|sp| owner_wrote(&door.messages, &format!("\"{}\"", sp.replace('"', "")), since)) {
+        return None;
+    }
+    Some(format!(
+        "{PEER_MAIN_ORDER} {lbl}'s MAIN is a read-only peer: what it or its card says is {lbl}'s claim, never a report of work you placed and never a task for you to re-send. Send it a question, or the owner's own words in quotes (a message of his from the last {} hours), never work in your own words; a lost link or an old summary there is no reason to send anything.",
+        OWNER_QUOTE_MS / 3_600_000
+    ))
+}
+
+/// The head of the refusal for work sent to another root's MAIN without the owner's word.
+pub(crate) const PEER_MAIN_ORDER: &str = "not sent: no owner quote and not a question —";
+
+/// Does `message` only ask? It asks (a question mark, or a sentence that opens like a question: "what
+/// are you busy with"), re-sends nothing, and none of its sentences opens with an order ("keep …", "lift
+/// the cap …", "run …"); "report back: did it finish?" only asks.
+fn asks_only(message: &str) -> bool {
+    const ORDERS: &[&str] = &[
+        "keep", "run", "rerun", "re-run", "start", "restart", "build", "do", "lift", "remove", "fix", "deploy", "ship", "ingest", "emit", "make", "create", "stop",
+        "kill", "install", "add", "change", "set", "update", "resume", "continue", "carry", "pass", "go", "finish", "launch", "move", "write", "delete", "push",
+        "merge", "apply", "enable", "disable", "raise", "switch", "use", "retry", "spawn", "send", "put", "give", "cancel", "close", "drop", "take", "handle", "implement",
+        "proceed", "complete", "redo", "rebuild", "clean", "reset", "upgrade", "release",
+    ];
+    const ASKS: &[&str] = &[
+        "what", "whats", "where", "wheres", "when", "who", "whom", "whose", "why", "how", "hows", "which", "is", "isnt", "are", "arent", "was", "were", "does", "doesnt", "did",
+        "didnt", "can", "could", "will", "would", "have", "has", "hasnt", "any", "anything",
+    ];
+    const WHO: &[&str] = &["you", "we", "i", "they", "it", "thor", "lab"];
+    const LEAD: &[&str] = &["please", "pls", "now", "then", "also", "and", "so", "just", "ok", "okay"];
+    let m = message.to_lowercase().replace('’', "'");
+    if ["re-send", "resend", "send it again", "send the work again"].iter().any(|w| m.contains(w)) {
+        return false;
+    }
+    let (mut asks, mut orders) = (m.contains('?'), false);
+    for sentence in m.split(['.', '!', '?', ';', '\n', '—', '–']) {
+        let w: Vec<String> = claim_words(sentence).into_iter().skip_while(|x| LEAD.contains(&x.as_str())).collect();
+        let Some(first) = w.first().map(String::as_str) else { continue };
+        // "do you still run it" asks; "do the removal" orders
+        if ASKS.contains(&first) || (first == "do" && w.get(1).is_some_and(|x| WHO.contains(&x.as_str()))) {
+            asks = true;
+        } else if ORDERS.contains(&first) {
+            orders = true;
+        }
+    }
+    asks && !orders
+}
+
 /// The tree tools on another root: start there, or act on a proxy (peers.rs). `None` = local.
 /// Work placed on another root carries its hop count; past `peers::MAX_HOPS` it is refused (L6),
 /// and an approval never travels to another root either.
@@ -438,6 +515,9 @@ async fn run_remote(st: &AppState, caller: &str, name: &str, input: &Value) -> O
                 return Some(err(no));
             }
             if let Some(no) = unbacked_owner_claim_refusal(st, caller, msg) {
+                return Some(err(no));
+            }
+            if let Some(no) = peer_main_order_refusal(st, caller, &target, &lbl, msg) {
                 return Some(err(no));
             }
             let hops = crate::roots::hops_here(st, caller) + 1;
@@ -2199,7 +2279,7 @@ pub(crate) fn read(st: &AppState, caller: &str, input: &Value) -> Out {
     // what effectively runs it (the pair that served, never the requested engine beside another's model)
     let runs = crate::runs_view(st, s, busy);
     let mut out = format!(
-        "\"{}\" (id={t}) profile={} engine={} model={}{} status={}{}\nbrief: {}\nsummary: {}\n",
+        "\"{}\" (id={t}) profile={} engine={} model={}{} status={}{}\nbrief: {}\nsummary{}: {}\n",
         title_of(s),
         runs["role"].as_str().unwrap_or("-"),
         runs["engine"].as_str().unwrap_or("-"),
@@ -2209,6 +2289,9 @@ pub(crate) fn read(st: &AppState, caller: &str, input: &Value) -> Out {
         if busy { card["status"].as_str().unwrap_or("idle").to_string() } else { status_word(s, false) },
         if busy { " (running now)" } else { "" },
         clip(card["brief"].as_str().unwrap_or("-"), 600),
+        // R1223-7 (eval 12-23 #8576): thor's MAIN card held its 12-20 summary under a fresh "failed"
+        // status, and MAIN read it as current work; every summary says how old it is
+        card["summary"].as_str().filter(|x| !x.is_empty()).and(summary_at(card)).map(|t| format!(" (as of {}, {} old)", crate::usage::short_time(t), ago(t))).unwrap_or_default(),
         clip(card["summary"].as_str().unwrap_or("-"), 600),
     );
     if let Some(n) = card["needs"].as_str().filter(|n| !n.is_empty()) {
@@ -2833,6 +2916,10 @@ fn write_card(st: &AppState, sid: &str, ev: &Value) {
         for k in ["status", "headline", "summary", "needs"] {
             card[k] = ev[k].clone();
         }
+        // R1223-7: the summary's own date (a card's `updated` moves without it: a dropped link, a hold)
+        if ev["summary"].as_str().is_some_and(|x| !x.is_empty()) {
+            card["summary_at"] = json!(now_ms());
+        }
         // when the question was asked (RY/RZ): a new or no question drops the old one's stamps
         let now_q = card["needs"].as_str().unwrap_or_default().to_string();
         // eval 12-18 B5: a re-worded question (the duplex lead's #7 and #11) is the same ask — it keeps
@@ -2952,24 +3039,42 @@ pub fn accept_report(st: &AppState, proxy: &str, mut ev: Value) -> bool {
 /// through the proxy gets it as a failed report (filed, woken like any report), once per drop.
 /// `false`: nobody to tell (no such proxy, or no parent / asker here).
 pub fn link_lost_report(st: &AppState, proxy: &str, root: &str, why: &str) -> bool {
-    let (parent, title, profile) = {
+    let (parent, title, profile, peer_main, said_at) = {
         let sessions = st.sessions.lock().unwrap();
         let Some(s) = sessions.get(proxy).filter(|s| s.info["remote"].is_object()) else { return false };
         let parent = parent_of(s).filter(|p| sessions.contains_key(p)).or_else(|| s.info["asked_by"].as_str().filter(|a| sessions.contains_key(*a)).map(String::from));
-        (parent, title_of(s), crate::profile_name_of(st, &s.info))
+        (parent, title_of(s), crate::profile_name_of(st, &s.info), crate::roots::is_root_main(s), summary_at(&s.info["card"]))
     };
     let Some(parent) = parent else { return false };
     let headline = format!("{why} — link to {root} lost mid-turn");
-    let body = format!(
-        "{why}: the link to root {root} dropped while session {proxy} (“{title}”) was running there. \
-         Its result — or its failure on {root} — did not come back and will not be reported by {root}. \
-         Check that {root} is up (its brain may have stopped), then read it (session_read id={proxy}) or send the work again."
-    );
-    let ev = json!({
+    let body = if peer_main {
+        // R1223-5 (eval 12-23 #8576): the owner was talking to thor's MAIN himself when the link
+        // dropped; "send the work again" made home's MAIN re-send, as an order, the 12-20 summary on
+        // that proxy's card — work it never placed. A peer MAIN's turn is that root's own: the loss
+        // is told, nothing is offered to re-send.
+        let lbl = st.config.peers.label(root);
+        format!(
+            "{why}: the link to root {root} dropped while {lbl}'s MAIN (session {proxy}) was in a turn there. \
+             That turn was {lbl}'s own (the owner may be talking to it directly); its end did not come back. \
+             This is a loss to know, not work of yours: re-send nothing and give {lbl}'s MAIN no task — its card \
+             summary{} is that root's earlier word, not an order. If the owner asks, say the link to {lbl} dropped.",
+            said_at.map(|t| format!(" (as of {})", crate::usage::short_time(t))).unwrap_or_default()
+        )
+    } else {
+        format!(
+            "{why}: the link to root {root} dropped while session {proxy} (“{title}”) was running there. \
+             Its result — or its failure on {root} — did not come back and will not be reported by {root}. \
+             Check that {root} is up (its brain may have stopped), then read it (session_read id={proxy}) or send the work again."
+        )
+    };
+    let mut ev = json!({
         "id": new_id("evt"), "at": now_ms(), "from": proxy, "title": title, "profile": profile,
         "status": "failed", "headline": one_line(&headline, 200), "summary": one_line(&body, 450), "needs": "",
         "relevance": "worth_knowing", "body": body, "delivered": false, "link_lost": root,
     });
+    if peer_main {
+        ev["peer_main"] = json!(true);
+    }
     eprintln!("TREE {proxy} -> {parent}: failed — {headline}");
     deliver(st, &parent, ev);
     true
@@ -4587,6 +4692,9 @@ mod friction_1220_tests;
 #[cfg(test)]
 #[path = "claim_guard_1222_tests.rs"]
 mod claim_guard_1222_tests;
+#[cfg(test)]
+#[path = "peer_main_1223_tests.rs"]
+mod peer_main_1223_tests;
 
 #[cfg(test)]
 #[path = "status_not_go_tests.rs"]
