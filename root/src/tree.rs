@@ -3639,6 +3639,19 @@ fn wake(st: &AppState, parent: &str) {
     let mut puts: Vec<Value> = Vec::new();
     if door {
         mark_repeat_asks(st, parent, &mut events);
+        // R1223-14: a new trunk alert is said by the brain, word for word — no model is asked for
+        // it (12-22 12:30, #8552: asked for ONE line, qwen4 wrote a 15-line board around it; 19:45,
+        // #8582: the line told as "the Mac root thor is down"), and a repeat of one is said by
+        // nobody (no model turn to answer "(quiet)"). The alerts leave the wake; what else it
+        // carries still wakes MAIN.
+        if events.iter().any(trunk_alert_line) {
+            let (alerts, rest): (Vec<Value>, Vec<Value>) = events.into_iter().partition(trunk_alert_line);
+            post_alert_lines(st, parent, &alerts);
+            events = rest;
+            if events.is_empty() {
+                return;
+            }
+        }
         // R1220-16: "put to the user" is stamped when MAIN's reply carries the question, not when the wake is built
         puts = defer_put_stamps(st, &events);
     }
@@ -3676,6 +3689,30 @@ fn wake(st: &AppState, parent: &str) {
         }
         Err(_) => eprintln!("TREE wake of {parent} failed"),
     }
+}
+
+/// R1223-14: the door's new trunk alerts (`new_trunk_alert`), written into its chat by the brain as
+/// they are: one assistant message, a line each, that the owner sees and MAIN reads back as what it
+/// told them (not folded, not autoReply). The alerts' ledger items are told by it. The repeats in
+/// `alerts` (told before) are delivered and not said again.
+fn post_alert_lines(st: &AppState, parent: &str, alerts: &[Value]) {
+    let line = |e: &Value| e["body"].as_str().filter(|b| !b.trim().is_empty()).or(e["title"].as_str()).unwrap_or_default().trim().to_string();
+    let lines: Vec<String> = alerts.iter().filter(|e| new_trunk_alert(e)).map(line).filter(|l| !l.is_empty()).collect();
+    if lines.is_empty() {
+        return;
+    }
+    let text = lines.join("\n");
+    let ids: Vec<String> = alerts.iter().filter_map(|e| e["id"].as_str().map(String::from)).collect();
+    let mut rec = crate::make_message(parent, "assistant", vec![text_part(&text)]);
+    rec["info"]["meta"] = json!({ "brain_said": "trunk alert", "events": ids });
+    rec["info"]["time"]["completed"] = json!(now_ms());
+    let mid = rec["info"]["id"].as_str().unwrap_or_default().to_string();
+    if with_session(st, parent, |s| s.messages.push(rec.clone())).is_none() {
+        return;
+    }
+    publish(st, "message.updated", json!({ "info": rec["info"].clone() }));
+    crate::ledger::alerts_told(st, parent, &ids, &mid);
+    eprintln!("TREE {parent}: {} trunk alert line(s) said by the brain, no model turn", lines.len());
 }
 
 /// RL (eval 12-06): a question the door was already given — the same session's same `needs`, in

@@ -845,6 +845,22 @@ pub fn carried(st: &AppState, door: &str, event_ids: &[String], msg_id: &str) {
     });
 }
 
+/// R1223-14: the brain wrote these alerts' lines into the door's chat itself (`tree::post_alert_lines`,
+/// message `msg_id`): their items are told — answered by that message, no model turn needed.
+pub fn alerts_told(st: &AppState, door: &str, event_ids: &[String], msg_id: &str) {
+    let now = now_ms();
+    edit(st, door, |d| {
+        let mut any = false;
+        for i in d.items.iter_mut().filter(|i| i.is_open() && i.is_alert() && event_ids.contains(&i.event)) {
+            i.carried_by = Some(msg_id.to_string());
+            i.state = "closed".into();
+            i.closed_by = Some(ClosedBy { how: "answered".into(), at: now, ..Default::default() });
+            any = true;
+        }
+        ((), any)
+    });
+}
+
 /// A MAIN turn ended with `reply`. The alerts it carried are answered, and the Owner's calls it
 /// carried are asked, when the reply is visible (not `(quiet)`, not empty) — an Owner's call only
 /// when the reply names its id or carries enough of its words (a reply about something else

@@ -9,7 +9,7 @@ held ~1,170 device-less 429 refusals answered in ~4 ms (60 % of that hour's stre
 of both app builds answered every route equally fast.
 """
 import datetime as dt
-import json, os, random, subprocess, sys, tempfile
+import glob, json, os, random, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOL = os.path.join(HERE, "trunk-report.py")
@@ -88,6 +88,18 @@ out = release_check(owner(rng, *BEFORE, busy) + refusals(rng, *BEFORE, 1170, 429
                     + owner(rng, *AFTER, after_mix) + refusals(rng, *AFTER, 90, 409))
 check("a refusal burst in the hour before is not a slower release (12-02, 1809)", out.startswith("[trunk] ✓"), out)
 check("…and the line says whose requests it compared", "your devices" in out, out)
+
+# R1223-16 (12-22 13:29): MAIN called release 20261222-0907-7908808a "four hours live" by the 09:07 in
+# its id; it went live at 12:26. The line says when the release went live (the switch, local time).
+switched = dt.datetime.fromtimestamp(DEPLOY / 1000)
+check("the release line says when it went live (its date too, when not today)",
+      f"(live since {switched.strftime('%m-%d %H:%M')}; first byte" in out, out)
+import importlib.util as _ilu
+_spec = _ilu.spec_from_file_location("trunk_report_live", TOOL)
+_m = _ilu.module_from_spec(_spec)
+_spec.loader.exec_module(_m)
+check("…and only the time when it went live today (12:26 for the 12-22 release, an hour later)",
+      getattr(_m, "live_since", lambda *a: None)(DEPLOY, DEPLOY + 3_600_000) == f"live since {switched.strftime('%H:%M')}")
 
 # 2. the owner's own mix moves: a quiet hour of artifact reads, then 15 minutes of transcript polls
 rng = random.Random(2)
@@ -459,6 +471,60 @@ with tempfile.TemporaryDirectory() as tmp:
     for run in range(T0 + 12 * 60_000, T0 + 2 * 3_600_000, 5 * 60_000):
         said += watch_at(d, run)
     check("a blip first seen after it ended is told once", len(said) == 1 and "was not answering" in said[0], str(said))
+
+# ---- R1223-13 (12-22 12:30): the first watcher run after a deploy found the outage start the older
+# code had left in .watch.json (07:29, a later failure of the 03:50 outage, which ended 07:55) and
+# said "the trunk answers again (12:05; it was not answering since 07:29)": the first answer INSIDE its
+# 30-minute window, not the first after the start. The recovery is the first answer after the start,
+# and the start is the first failure of its run.
+def hm(ms):
+    return dt.datetime.fromtimestamp(ms / 1000).strftime("%H:%M")
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    down_to = T0 + 245 * 60_000  # 07:55 CET
+    d = night(tmp, T0, down_to, T0 + 9 * 3_600_000)
+    stale = T0 + 1_000 + 220 * 60_000  # a failed test request at 07:30: the start the old code left
+    with open(os.path.join(d, ".watch.json"), "w") as f:
+        json.dump({"outage": stale, "seen": [f"outage:{stale}"]}, f)
+    said = watch_at(d, T0 + 520 * 60_000 + 30_000)  # 12:30:30, the trunk answering since 07:55
+    back = [l for l in said if "answers again" in l]
+    check("an outage start left by older code: the recovery is the first answer after it, and its run's real start",
+          len(back) == 1 and f"answers again ({hm(down_to + 1_000)}; it was not answering since {hm(T0 + 1_000)}" in back[0], str(said))
+    check("…and nothing else is told", len(said) == 1, str(said))
+
+with tempfile.TemporaryDirectory() as tmp:
+    down_to = T0 + 60 * 60_000  # 04:50
+    d = night(tmp, T0, down_to, T0 + 3 * 3_600_000)
+    said = []
+    for run in range(T0 - 10 * 60_000, down_to - 5 * 60_000, 5 * 60_000):
+        said += watch_at(d, run + 30_000)
+    # the watcher is off for 40 minutes (a deploy, a sleeping machine), then runs again
+    later = watch_at(d, down_to + 40 * 60_000 + 30_000)
+    check("a watcher that was off past the recovery names the first answer after the start, not the window's first",
+          len(later) == 1 and f"answers again ({hm(down_to + 1_000)}; it was not answering since {hm(T0 + 1_000)}" in later[0], str(later))
+
+# ---- R1223-15 (12-22 19:37): "the trunk is not answering since 19:37 (no-answer, 2 test requests
+# failed)" named no root and no path, and was told as "the Mac root thor is down". The VPS had answered
+# 504: the home root gave no reply. Every outage line names the root, the path, and what failed.
+with tempfile.TemporaryDirectory() as tmp:
+    d = night(tmp, T0, T0 + 15 * 60_000, T0 + 2 * 3_600_000)
+    for f in glob.glob(os.path.join(d, "bridge-events-*.jsonl")):
+        rows = [json.loads(r) for r in open(f)]
+        with open(f, "w") as out:
+            out.writelines(json.dumps({**v, "why": "no-answer"} if v.get("why") else v) + "\n" for v in rows)
+    watch_at(d, T0 - 5 * 60_000)  # loads the module
+    keep = (getattr(_TR, "ROOT_NAME", None), getattr(_TR, "VPS_NAME", None))
+    _TR.ROOT_NAME, _TR.VPS_NAME = "omarchy", "ap.veraldar.org"
+    try:
+        down = watch_at(d, T0 + 11 * 60_000)
+        back = watch_at(d, T0 + 21 * 60_000)
+    finally:
+        _TR.ROOT_NAME, _TR.VPS_NAME = keep
+    want = f"[trunk alert] the trunk is not answering since {hm(T0 + 1_000)} (home root omarchy → ap.veraldar.org → omarchy: ap.veraldar.org answered, omarchy gave no reply (504); 3 test requests failed)"
+    check("a no-answer alert names the root, the path and what failed (the VPS answered, the home root did not)",
+          down == [want], str(down))
+    check("…and its recovery names the root too", len(back) == 1 and "answers again" in back[0] and "home root omarchy → ap.veraldar.org → omarchy" in back[0], str(back))
 
 # the day report: the same blind day is amber, not a silent missing line
 import importlib.util

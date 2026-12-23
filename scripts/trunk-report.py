@@ -33,6 +33,7 @@ import gzip
 import html
 import json
 import os
+import socket
 import statistics
 import sys
 import urllib.request
@@ -42,6 +43,11 @@ OBS = os.environ.get("BIFROST_OBS_DIR") or f"{HOME}/.local/share/yggdrasil/hub/o
 ART = os.environ.get("TRUNK_REPORT_ART") or f"{HOME}/Work/root-coord-pwa/artifacts"
 BRAIN = os.environ.get("TRUNK_REPORT_BRAIN") or "http://127.0.0.1:4101"
 LOCAL = dt.datetime.now().astimezone().tzinfo
+# R1223-15: what the home's test request crosses, named in every outage alert: this root → the VPS →
+# back to this root. 12-22 19:37 "the trunk is not answering since 19:37 (no-answer, …)" was told as
+# thor's brain stopping; the VPS had answered 504: the home root gave no reply.
+ROOT_NAME = os.environ.get("TRUNK_REPORT_ROOT") or socket.gethostname().split(".")[0]
+VPS_NAME = os.environ.get("TRUNK_REPORT_VPS") or "ap.veraldar.org"
 # release-check's first byte: a route is compared with ≥ FB_MIN_N requests on both sides, and
 # reported worse when its p95 is 1.5× and ≥ FB_MIN_MS slower
 FB_MIN_N = 20
@@ -904,9 +910,14 @@ def cmd_watch(a):
     # run (12-22 night: one VPS outage, 38 alerts, each "since" 5 minutes later than the last).
     since = state.get("outage")
     if since is not None:
-        oks = [e for e in probes if e.get("ok") and e["ts"] > since]
+        # R1223-13: the first answer AFTER the stored start, read from the start on — not the first
+        # one inside this 30-minute window (12-22 12:30, the first run after a deploy: "answers again
+        # (12:05; … since 07:29)" for an outage of 03:50–07:55). The start is walked back to the
+        # first failure of its run too: a start stored by older code is a later failure of it.
+        oks = [e for e in home_probes(a.obs, since, now + 60_000) if e.get("ok") and e["ts"] > since]
         if oks:
-            alerts.append(f"[trunk alert] the trunk answers again ({hhmm(oks[0]['ts'])}; it was not answering since {hhmm(since)})")
+            start = run_start(a.obs, since)
+            alerts.append(f"[trunk alert] the trunk answers again ({hhmm(oks[0]['ts'])}; it was not answering since {hhmm(start)}; home root {ROOT_NAME} → {VPS_NAME} → {ROOT_NAME})")
             seen.add(f"back:{oks[0]['ts']}")
             state.pop("outage", None)
             since = None
@@ -915,19 +926,15 @@ def cmd_watch(a):
     for run, back in runs:
         key = f"back:{back['ts']}"
         if key not in seen and f"outage:{run[0]['ts']}" not in seen:
-            alerts.append(f"[trunk alert] the trunk was not answering {hhmm(run[0]['ts'])}–{hhmm(back['ts'])} ({run[0].get('why')}, {len(run)} test requests failed)")
+            alerts.append(f"[trunk alert] the trunk was not answering {hhmm(run[0]['ts'])}–{hhmm(back['ts'])} ({probe_path(run[0].get('why'), len(run))})")
         seen.add(key)
     if len(cur) >= 2 and since is None:
         start = cur[0]["ts"]
         if len(cur) == len(probes):
             # no answer in the whole window: the outage may be older than it (the watcher was off) —
-            # its start is the first failure after the last answer, up to 6 hours back
-            back = read_lines(a.obs, "events", now - 6 * 3_600_000, cur[0]["ts"])
-            for e in reversed([e for e in back if e.get("kind") == "probe" and e.get("from") == "home"]):
-                if e.get("ok"):
-                    break
-                start = e["ts"]
-        alerts.append(f"[trunk alert] the trunk is not answering since {hhmm(start)} ({cur[-1].get('why')}, {len(cur)} test requests failed)")
+            # its start is the first failure after the last answer
+            start = run_start(a.obs, start)
+        alerts.append(f"[trunk alert] the trunk is not answering since {hhmm(start)} ({probe_path(cur[-1].get('why'), len(cur))})")
         seen.add(f"outage:{start}")
         state["outage"] = start
     for e in evs:
@@ -954,6 +961,48 @@ def cmd_watch(a):
         print(line)
         if a.post:
             post_main(line)
+
+
+def probe_path(why, n):
+    """"home root omarchy → ap.veraldar.org → omarchy: ap.veraldar.org answered, omarchy gave no reply
+    (504); 2 test requests failed" — which root's trunk, the path, and what `why` (the prober's word,
+    trunk/src/v1/link.rs home_probe_once) says about where it broke."""
+    r, v = ROOT_NAME, VPS_NAME
+    meaning = {
+        "no-answer": f"{v} answered, {r} gave no reply (504)",
+        "offline": f"{v} answered, {r} is not linked to it (503)",
+        "refused": f"{v} refused the test request (404)",
+        "connect": f"{r} could not connect to {v}",
+        "tls": f"TLS from {r} to {v} failed",
+        "timeout": f"no reply within {PROBE_WAIT_S} s",
+        "closed": f"{v} closed the connection with no reply",
+        "write": f"the test request could not be sent to {v}",
+        "bad": f"{v} gave an unexpected answer",
+    }.get(why, f"failed: {why}")
+    return f"home root {r} → {v} → {r}: {meaning}; {n} test request{'s' if n != 1 else ''} failed"
+
+
+# the prober's wait (trunk/src/ap.rs PROBE_WAIT)
+PROBE_WAIT_S = 10
+
+# how far back an outage's first failure is looked for (12-22: one outage ran 03:50–07:55)
+OUTAGE_LOOKBACK_MS = 24 * 3_600_000
+
+
+def home_probes(obs, start, end):
+    """The home's test requests in [start, end), oldest first."""
+    return [e for e in read_lines(obs, "events", start, end) if e.get("kind") == "probe" and e.get("from") == "home"]
+
+
+def run_start(obs, ts):
+    """The first failed test request of the run of failures that holds `ts` (the first failure after
+    the last answer before it, up to OUTAGE_LOOKBACK_MS back)."""
+    start = ts
+    for e in reversed(home_probes(obs, ts - OUTAGE_LOOKBACK_MS, ts)):
+        if e.get("ok"):
+            break
+        start = e["ts"]
+    return start
 
 
 def read_deploys(path):
@@ -1007,6 +1056,13 @@ def span(w, skip):
     return (w[1] - w[0]) - sum(max(0, min(b, w[1]) - max(a, w[0])) for a, b in skip)
 
 
+def live_since(t, now):
+    """"live since 12:26" — the switch time, local; with the date when it was not today."""
+    day = lambda ms: dt.datetime.fromtimestamp(ms / 1000, LOCAL).date()
+    at = hhmm(t) if day(t) == day(now) else dt.datetime.fromtimestamp(t / 1000, LOCAL).strftime("%m-%d %H:%M")
+    return f"live since {at}"
+
+
 def cmd_release_check(a):
     t = int(a.deploy_ms)
     now = int(dt.datetime.now().timestamp() * 1000)
@@ -1019,8 +1075,11 @@ def cmd_release_check(a):
     # moved 76 s past a brain restart the window caught a gallery's burst of 14 artifact loads —
     # replay of 49 deploys (11-23..12-05): 4 and 1 new first-byte flags, none a regression
     early = analyze(a.obs, t, t + RC_FIRST_BYTE_MS)
+    # R1223-16: when it went live, said in the line — 12-22 13:29 MAIN called release
+    # 20261222-0907-7908808a "four hours live" by the 09:07 in its id; it switched at 12:26
+    live = live_since(t, now)
     if before["minutes"]["bridge"] < 30:
-        line = (f"[trunk] release {a.release}: no baseline to compare with (the meter has "
+        line = (f"[trunk] release {a.release} ({live}): no baseline to compare with (the meter has "
                 f"{before['minutes']['bridge']} minutes from the hour before it) — report only")
         print(line)
         if a.post:
@@ -1080,7 +1139,7 @@ def cmd_release_check(a):
         rows.append(f"the next release came {round((a1 - x0) / 60_000)} min later: counts not compared")
     when = "first hour" if a1 - a0 >= RC_HOUR_MS else f"first {round((a1 - a0) / 60_000)} minutes"
     verdict = ("! worse after release " + a.release + ": " + ", ".join(worse)) if worse else ("✓ release " + a.release + f": no worse in its {when}")
-    line = f"[trunk] {verdict} ({'; '.join(rows)}) — report only"
+    line = f"[trunk] {verdict} ({'; '.join([live] + rows)}) — report only"
     print(line)
     if a.post:
         post_main(line)
