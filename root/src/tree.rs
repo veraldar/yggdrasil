@@ -2812,6 +2812,55 @@ fn fact_status(f: &Facts) -> &'static str {
     }
 }
 
+/// R1223-12: does a reply's hand-off (its last paragraph) promise work still to come — "If all is
+/// green I deploy hub-brain…", "I'll report when the ladder ends", "release on green"? A turn that
+/// ends on such a line has not reported its results, so it is not done. Only the session's own
+/// promise counts: an offer to the user ("if you want, I'll…"), a refusal ("I will not deploy") and
+/// what already happened ("when the gates went green I deployed") are not.
+fn promises_more(reply: &str) -> bool {
+    let last = reply.split("\n\n").map(str::trim).filter(|p| !p.is_empty()).last().unwrap_or("");
+    last.split(['.', '!', '?', ';', '\n']).any(promise_in)
+}
+
+fn promise_in(sentence: &str) -> bool {
+    // delivery verbs a session says in the present after a condition: "if green I deploy"
+    const NOW: &[&str] = &["deploy", "release", "ship", "merge", "push", "publish", "report", "post", "send", "tag", "cut", "restart", "roll"];
+    // anything a session says it will still do: "I'll rerun", "I will check back"
+    const LATER: &[&str] = &[
+        "continue", "resume", "rerun", "re-run", "retry", "run", "poll", "check", "watch", "wake", "finish", "follow", "come", "start", "keep",
+        "wait", "test", "verify", "update", "fix", "build", "write", "look",
+    ];
+    let s = sentence.to_lowercase().replace('’', "'");
+    let w: Vec<&str> = s.split(|c: char| !(c.is_alphanumeric() || c == '\'' || c == '-')).filter(|x| !x.is_empty()).collect();
+    if s.contains("when green") || s.contains("on green") {
+        return true;
+    }
+    let adverb = |x: &&str| matches!(*x, "then" | "now" | "also" | "next" | "immediately" | "again" | "straight" | "right" | "just");
+    let verb_after = |from: usize| w.iter().skip(from).find(|x| !adverb(x)).copied().unwrap_or("");
+    for i in 0..w.len() {
+        let will = match w[i] {
+            "i'll" => Some(i + 1),
+            "i" if matches!(w.get(i + 1), Some(&("will" | "shall"))) => Some(i + 2),
+            "i'm" if w.get(i + 1..i + 3) == Some(&["going", "to"]) => Some(i + 3),
+            "i" if w.get(i + 1..i + 4) == Some(&["am", "going", "to"]) => Some(i + 4),
+            _ => None,
+        };
+        let offered = w.windows(2).take(i).any(|p| p[0] == "if" && p[1] == "you");
+        if let Some(j) = will {
+            let v = verb_after(j);
+            if !offered && (NOW.contains(&v) || LATER.contains(&v)) {
+                return true;
+            }
+        } else if w[i] == "i" && !offered {
+            let after_condition = w[..i].iter().any(|x| matches!(*x, "if" | "when" | "once" | "soon" | "then" | "next"));
+            if after_condition && NOW.contains(&verb_after(i + 1)) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// The card + event for one finished turn. Deterministic facts override the model:
 /// a failed run is failed, a line that begins with `QUESTION:` is blocked, running sub-sessions mean working.
 async fn digest(st: &AppState, sid: &str, f: &Facts) -> Value {
@@ -2847,10 +2896,13 @@ async fn digest(st: &AppState, sid: &str, f: &Facts) -> Value {
     // an automation's line is shown as written; no model reads it
     let automation = f.profile == "external";
     let got = if automation { None } else { Some(tokio::time::timeout(std::time::Duration::from_secs(40), crate::upstream_once(st, &model, DIGEST_SYSTEM, &user, 700)).await) };
+    // whether the model gave a card: without one the status is the facts' alone
+    let mut carded = false;
     match got {
         None => {}
         Some(Ok(Ok(text))) => match extract_json(&text) {
             Some(v) => {
+                carded = true;
                 if let Some(h) = v["headline"].as_str().filter(|h| !h.trim().is_empty()) {
                     headline = one_line(h, 140);
                 }
@@ -2880,6 +2932,14 @@ async fn digest(st: &AppState, sid: &str, f: &Facts) -> Value {
         },
         Some(Ok(Err(e))) => eprintln!("digest {sid}: {e}; deterministic card"),
         Some(Err(_)) => eprintln!("digest {sid}: timeout; deterministic card"),
+    }
+    // R1223-12 (eval 12-23): the 12-22 integrator's 08:58 report ended "If all is green I deploy
+    // hub-brain, hub-app and hub-app-tailnet." The digest got no JSON, the facts said `done`, and
+    // the stalled rule above runs only on a model card — so the card read done, MAIN set no timer,
+    // and the release sat 3 h after its gates went green. A reply that ends on work still to come
+    // has not reported results: stalled, so the wake asks its parent to follow it up.
+    if !carded && !automation && status == "done" && promises_more(&f.reply) {
+        status = "stalled".into();
     }
     if automation {
         // no summary of a line: the wake shows `report:` (the line itself). Every automation card the
@@ -5490,6 +5550,56 @@ pub(crate) mod tests {
         assert_eq!((ev["status"].as_str(), ev["needs"].as_str(), ev["relevance"].as_str()), (Some("blocked"), Some(""), Some("worth_knowing")), "{ev}");
         assert!(!door_wake_text(&[ev.clone()]).contains("QUESTION for the user") && !door_wake_text(&[ev]).contains(OUTCOME_ASK));
         let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+    }
+
+    /// R1223-12 (eval 12-23): the 12-22 integrator's 08:58 report, byte for byte its last
+    /// paragraph, got no JSON from the digest model; the facts said `done` and the card read done
+    /// while the gates still ran — nobody followed it up for 3 h. With no model card, a reply that
+    /// ends on work still to come is stalled; a report of results stays done.
+    #[tokio::test]
+    async fn a_report_that_promises_more_is_not_done_without_a_card() {
+        let promise = "Gate run 1 on bf3015d9 came back mixed:\n- **tree-e2e:** green 3/3 (181 ok).\n- **cargo test:** red, but it was a compile clash between two fixes, not a bug in a fix. Fixed forward in 7908808a.\n- **roots-e2e:** a rig error from my relative binary path.\n\nI also merged draft-image 57a33b6e as the 8th fix. Run 2 (`release1222-gates2`) builds, runs cargo ×3 and the node unit tests, cuts the release, then runs tree-e2e `--app` ×3 and roots-e2e ×2 on the release's own binaries. If all is green I deploy hub-brain, hub-app and hub-app-tailnet.";
+        let card = std::sync::Arc::new(std::sync::Mutex::new(json!("I could not write the card.")));
+        let st = tree_state_at("r1223-12-nojson", &digest_mock(card.clone()).await);
+        let ev = digest(&st, "s1", &facts(promise, "ok", 0)).await;
+        assert_eq!(ev["status"], "stalled", "a promise with no card is not done: {ev}");
+        assert_eq!(ev["relevance"], "worth_knowing", "{ev}");
+        assert!(door_wake_text(&[ev]).contains("stopped without asking anything new"), "its parent is told to follow it up");
+        // the model unreachable (timeout / error): the same facts, the same status
+        let down = tree_state_at("r1223-12-down", "http://127.0.0.1:1");
+        assert_eq!(digest(&down, "s1", &facts(promise, "ok", 0)).await["status"], "stalled");
+        // the other ways to say it
+        for later in [
+            "Gates run in the background.\n\nI'll report when the ladder ends.",
+            "Run 2 started.\n\nOnce it is green, I release and deploy.",
+            "Merged.\n\nI will now rerun roots-e2e twice.",
+            "Merged; release on green.",
+            "Pushed.\n\nI’m going to check the twin at 10:00.",
+            "When the build ends I merge it into the train.",
+        ] {
+            assert_eq!(digest(&st, "s1", &facts(later, "ok", 0)).await["status"], "stalled", "{later:?}");
+        }
+        // results stay done: a report, a refusal, what already happened, an offer to the user,
+        // a promise buried above the hand-off
+        for done in [
+            "Pushed fix/self-wake 1a2b3c4d. Not deployed: the release goes through the integrator.",
+            "Deployed 20261222-0907-7908808a at 12:26; health green, three roots answered.",
+            "I will not deploy; the integrator decides.",
+            "When the gates went green I deployed hub-brain and checked health.",
+            "Pushed fix/x 1a2b3c4d.\n\nIf you want, I'll also update the docs.",
+            "Plan was: if all is green I deploy.\n\nDone: deployed at 12:26, health green.",
+            "error: none. All 181 tests ok.",
+        ] {
+            assert_eq!(digest(&st, "s1", &facts(done, "ok", 0)).await["status"], "done", "{done:?}");
+        }
+        // the facts still come first: a question is blocked, a failed run is failed
+        assert_eq!(digest(&st, "s1", &facts("Gates green.\nQUESTION: deploy now? I suggest yes. If yes I deploy.", "ok", 0)).await["status"], "blocked");
+        assert_eq!(digest(&st, "s1", &facts("error: x\nI'll retry.", "failed", 0)).await["status"], "failed");
+        // a model card keeps its word (its own stalled rule covers `working`)
+        *card.lock().unwrap() = json!({"status": "done", "headline": "gates", "summary": "s", "needs": "", "relevance": "worth_knowing"});
+        assert_eq!(digest(&st, "s1", &facts(promise, "ok", 0)).await["status"], "done", "the model's card is not second-guessed");
+        let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+        let _ = std::fs::remove_dir_all(down.data_dir.as_path());
     }
 
     /// RH, the cards written before: a question the session never asked leaves at load — a blocked
