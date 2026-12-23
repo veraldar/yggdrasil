@@ -89,6 +89,18 @@ out = release_check(owner(rng, *BEFORE, busy) + refusals(rng, *BEFORE, 1170, 429
 check("a refusal burst in the hour before is not a slower release (12-02, 1809)", out.startswith("[trunk] ✓"), out)
 check("…and the line says whose requests it compared", "your devices" in out, out)
 
+# R1223-16 (12-22 13:29): MAIN called release 20261222-0907-7908808a "four hours live" by the 09:07 in
+# its id; it went live at 12:26. The line says when the release went live (the switch, local time).
+switched = dt.datetime.fromtimestamp(DEPLOY / 1000)
+check("the release line says when it went live (its date too, when not today)",
+      f"(live since {switched.strftime('%m-%d %H:%M')}; first byte" in out, out)
+import importlib.util as _ilu
+_spec = _ilu.spec_from_file_location("trunk_report_live", TOOL)
+_m = _ilu.module_from_spec(_spec)
+_spec.loader.exec_module(_m)
+check("…and only the time when it went live today (12:26 for the 12-22 release, an hour later)",
+      getattr(_m, "live_since", lambda *a: None)(DEPLOY, DEPLOY + 3_600_000) == f"live since {switched.strftime('%H:%M')}")
+
 # 2. the owner's own mix moves: a quiet hour of artifact reads, then 15 minutes of transcript polls
 rng = random.Random(2)
 out = release_check(owner(rng, *BEFORE, quiet) + owner(rng, *AFTER, after_mix))

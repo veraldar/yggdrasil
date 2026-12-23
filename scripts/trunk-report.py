@@ -1056,6 +1056,13 @@ def span(w, skip):
     return (w[1] - w[0]) - sum(max(0, min(b, w[1]) - max(a, w[0])) for a, b in skip)
 
 
+def live_since(t, now):
+    """"live since 12:26" — the switch time, local; with the date when it was not today."""
+    day = lambda ms: dt.datetime.fromtimestamp(ms / 1000, LOCAL).date()
+    at = hhmm(t) if day(t) == day(now) else dt.datetime.fromtimestamp(t / 1000, LOCAL).strftime("%m-%d %H:%M")
+    return f"live since {at}"
+
+
 def cmd_release_check(a):
     t = int(a.deploy_ms)
     now = int(dt.datetime.now().timestamp() * 1000)
@@ -1068,8 +1075,11 @@ def cmd_release_check(a):
     # moved 76 s past a brain restart the window caught a gallery's burst of 14 artifact loads —
     # replay of 49 deploys (11-23..12-05): 4 and 1 new first-byte flags, none a regression
     early = analyze(a.obs, t, t + RC_FIRST_BYTE_MS)
+    # R1223-16: when it went live, said in the line — 12-22 13:29 MAIN called release
+    # 20261222-0907-7908808a "four hours live" by the 09:07 in its id; it switched at 12:26
+    live = live_since(t, now)
     if before["minutes"]["bridge"] < 30:
-        line = (f"[trunk] release {a.release}: no baseline to compare with (the meter has "
+        line = (f"[trunk] release {a.release} ({live}): no baseline to compare with (the meter has "
                 f"{before['minutes']['bridge']} minutes from the hour before it) — report only")
         print(line)
         if a.post:
@@ -1129,7 +1139,7 @@ def cmd_release_check(a):
         rows.append(f"the next release came {round((a1 - x0) / 60_000)} min later: counts not compared")
     when = "first hour" if a1 - a0 >= RC_HOUR_MS else f"first {round((a1 - a0) / 60_000)} minutes"
     verdict = ("! worse after release " + a.release + ": " + ", ".join(worse)) if worse else ("✓ release " + a.release + f": no worse in its {when}")
-    line = f"[trunk] {verdict} ({'; '.join(rows)}) — report only"
+    line = f"[trunk] {verdict} ({'; '.join([live] + rows)}) — report only"
     print(line)
     if a.post:
         post_main(line)
