@@ -90,3 +90,40 @@ fn only_a_question_counts_as_asking() {
         assert!(!asks_only(order), "{order}");
     }
 }
+
+/// R1223-7: `session_read` showed thor's MAIN card — "failed" since the link dropped minutes before — with
+/// its 12-20 summary and no date, and MAIN re-sent that summary as current work. Every card summary now says
+/// how old it is: the date the summary was written (`summary_at`), not the card's last touch.
+#[test]
+fn session_read_dates_every_card_summary() {
+    let st = tree_state("pm1223-age");
+    setup(&st, vec![]);
+    let day = 24 * HOUR;
+    let said = now_ms() - 3 * day;
+    // a card from before the stamp: its done report dates the summary, not the drop that touched it just now
+    with_session(&st, "p_thor", |s| {
+        let c = &mut s.info["card"];
+        c["summary"] = json!("keep the refeed worker on the sonnet lane on omarchy going");
+        c["done_at"] = json!(said);
+        c["updated"] = json!(now_ms());
+    });
+    let out = read(&st, "main", &json!({ "id": "p_thor" })).output;
+    let date = crate::usage::short_time(said);
+    assert!(out.contains(&format!("summary (as of {date}, 3d old): keep the refeed worker")), "the summary carries its date ({date}):\n{out}");
+    // a summary written now (write_card stamps it), whatever the card said before
+    write_card(&st, "p_work", &json!({ "status": "done", "headline": "refeed done", "summary": "refeed finished, 33/33", "needs": "" }));
+    let at = st.sessions.lock().unwrap()["p_work"].info["card"]["summary_at"].as_u64().expect("write_card stamps the summary");
+    assert!(now_ms() - at < 60_000);
+    let out = read(&st, "main", &json!({ "id": "p_work" })).output;
+    assert!(out.contains(&format!("summary (as of {}, ", crate::usage::short_time(at))) && out.contains("refeed finished, 33/33"), "{out}");
+    // a dropped link touches the card, never the summary's date
+    with_session(&st, "p_work", |s| {
+        s.info["card"]["summary_at"] = json!(said);
+        s.info["card"]["updated"] = json!(now_ms());
+        s.info["card"]["status"] = json!("failed");
+    });
+    assert!(read(&st, "main", &json!({ "id": "p_work" })).output.contains(&format!("as of {date}, 3d old")));
+    // no summary, no stamp
+    let out = read(&st, "main", &json!({ "id": "lead" })).output;
+    assert!(out.contains("\nsummary: -\n"), "{out}");
+}

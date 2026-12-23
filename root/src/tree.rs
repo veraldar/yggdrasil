@@ -2279,7 +2279,7 @@ pub(crate) fn read(st: &AppState, caller: &str, input: &Value) -> Out {
     // what effectively runs it (the pair that served, never the requested engine beside another's model)
     let runs = crate::runs_view(st, s, busy);
     let mut out = format!(
-        "\"{}\" (id={t}) profile={} engine={} model={}{} status={}{}\nbrief: {}\nsummary: {}\n",
+        "\"{}\" (id={t}) profile={} engine={} model={}{} status={}{}\nbrief: {}\nsummary{}: {}\n",
         title_of(s),
         runs["role"].as_str().unwrap_or("-"),
         runs["engine"].as_str().unwrap_or("-"),
@@ -2289,6 +2289,9 @@ pub(crate) fn read(st: &AppState, caller: &str, input: &Value) -> Out {
         if busy { card["status"].as_str().unwrap_or("idle").to_string() } else { status_word(s, false) },
         if busy { " (running now)" } else { "" },
         clip(card["brief"].as_str().unwrap_or("-"), 600),
+        // R1223-7 (eval 12-23 #8576): thor's MAIN card held its 12-20 summary under a fresh "failed"
+        // status, and MAIN read it as current work; every summary says how old it is
+        card["summary"].as_str().filter(|x| !x.is_empty()).and(summary_at(card)).map(|t| format!(" (as of {}, {} old)", crate::usage::short_time(t), ago(t))).unwrap_or_default(),
         clip(card["summary"].as_str().unwrap_or("-"), 600),
     );
     if let Some(n) = card["needs"].as_str().filter(|n| !n.is_empty()) {
@@ -2912,6 +2915,10 @@ fn write_card(st: &AppState, sid: &str, ev: &Value) {
         let before = card["needs"].as_str().unwrap_or_default().to_string();
         for k in ["status", "headline", "summary", "needs"] {
             card[k] = ev[k].clone();
+        }
+        // R1223-7: the summary's own date (a card's `updated` moves without it: a dropped link, a hold)
+        if ev["summary"].as_str().is_some_and(|x| !x.is_empty()) {
+            card["summary_at"] = json!(now_ms());
         }
         // when the question was asked (RY/RZ): a new or no question drops the old one's stamps
         let now_q = card["needs"].as_str().unwrap_or_default().to_string();
