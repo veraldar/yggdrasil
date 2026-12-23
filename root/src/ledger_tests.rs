@@ -344,6 +344,20 @@ fn a_repeat_is_the_same_words_or_the_same_ongoing_since_line() {
     assert!(!ledger::alert_repeats(&since("03:50"), &down("03:49")), "another subject");
 }
 
+/// R1223-15: the watcher's lines name the root and the path now; the brain still reads one outage as
+/// one alert (old-format lines from before the deploy included) and its end as a recovery.
+#[test]
+fn an_alert_that_names_the_root_and_path_is_the_same_alert() {
+    let since = |t: &str, why: &str| format!("[trunk alert] the trunk is not answering since {t} (home root omarchy → ap.veraldar.org → omarchy: {why}; 2 test requests failed)");
+    let a = since("19:37", "ap.veraldar.org answered, omarchy gave no reply (504)");
+    assert!(ledger::alert_repeats(&a, &since("19:42", "no reply within 10 s")));
+    assert!(ledger::alert_repeats("[trunk alert] the trunk is not answering since 19:37 (no-answer, 2 test requests failed)", &a), "the line from before the deploy");
+    let back = "[trunk alert] the trunk answers again (19:52; it was not answering since 19:37; home root omarchy → ap.veraldar.org → omarchy)";
+    assert!(ledger::is_recovery_text(back) && !ledger::alert_repeats(&a, back));
+    let ev = |t: &str| serde_json::json!({ "from": "external", "body": t });
+    assert!(tree::trunk_alert_line(&ev(&a)) && tree::trunk_alert_line(&ev(back)));
+}
+
 #[tokio::test]
 async fn a_main_itself_item_closes_only_by_its_id_or_a_skip() {
     let m = scripted().await;

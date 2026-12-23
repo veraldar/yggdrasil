@@ -33,6 +33,7 @@ import gzip
 import html
 import json
 import os
+import socket
 import statistics
 import sys
 import urllib.request
@@ -42,6 +43,11 @@ OBS = os.environ.get("BIFROST_OBS_DIR") or f"{HOME}/.local/share/yggdrasil/hub/o
 ART = os.environ.get("TRUNK_REPORT_ART") or f"{HOME}/Work/root-coord-pwa/artifacts"
 BRAIN = os.environ.get("TRUNK_REPORT_BRAIN") or "http://127.0.0.1:4101"
 LOCAL = dt.datetime.now().astimezone().tzinfo
+# R1223-15: what the home's test request crosses, named in every outage alert: this root → the VPS →
+# back to this root. 12-22 19:37 "the trunk is not answering since 19:37 (no-answer, …)" was told as
+# thor's brain stopping; the VPS had answered 504: the home root gave no reply.
+ROOT_NAME = os.environ.get("TRUNK_REPORT_ROOT") or socket.gethostname().split(".")[0]
+VPS_NAME = os.environ.get("TRUNK_REPORT_VPS") or "ap.veraldar.org"
 # release-check's first byte: a route is compared with ≥ FB_MIN_N requests on both sides, and
 # reported worse when its p95 is 1.5× and ≥ FB_MIN_MS slower
 FB_MIN_N = 20
@@ -911,7 +917,7 @@ def cmd_watch(a):
         oks = [e for e in home_probes(a.obs, since, now + 60_000) if e.get("ok") and e["ts"] > since]
         if oks:
             start = run_start(a.obs, since)
-            alerts.append(f"[trunk alert] the trunk answers again ({hhmm(oks[0]['ts'])}; it was not answering since {hhmm(start)})")
+            alerts.append(f"[trunk alert] the trunk answers again ({hhmm(oks[0]['ts'])}; it was not answering since {hhmm(start)}; home root {ROOT_NAME} → {VPS_NAME} → {ROOT_NAME})")
             seen.add(f"back:{oks[0]['ts']}")
             state.pop("outage", None)
             since = None
@@ -920,7 +926,7 @@ def cmd_watch(a):
     for run, back in runs:
         key = f"back:{back['ts']}"
         if key not in seen and f"outage:{run[0]['ts']}" not in seen:
-            alerts.append(f"[trunk alert] the trunk was not answering {hhmm(run[0]['ts'])}–{hhmm(back['ts'])} ({run[0].get('why')}, {len(run)} test requests failed)")
+            alerts.append(f"[trunk alert] the trunk was not answering {hhmm(run[0]['ts'])}–{hhmm(back['ts'])} ({probe_path(run[0].get('why'), len(run))})")
         seen.add(key)
     if len(cur) >= 2 and since is None:
         start = cur[0]["ts"]
@@ -928,7 +934,7 @@ def cmd_watch(a):
             # no answer in the whole window: the outage may be older than it (the watcher was off) —
             # its start is the first failure after the last answer
             start = run_start(a.obs, start)
-        alerts.append(f"[trunk alert] the trunk is not answering since {hhmm(start)} ({cur[-1].get('why')}, {len(cur)} test requests failed)")
+        alerts.append(f"[trunk alert] the trunk is not answering since {hhmm(start)} ({probe_path(cur[-1].get('why'), len(cur))})")
         seen.add(f"outage:{start}")
         state["outage"] = start
     for e in evs:
@@ -956,6 +962,28 @@ def cmd_watch(a):
         if a.post:
             post_main(line)
 
+
+def probe_path(why, n):
+    """"home root omarchy → ap.veraldar.org → omarchy: ap.veraldar.org answered, omarchy gave no reply
+    (504); 2 test requests failed" — which root's trunk, the path, and what `why` (the prober's word,
+    trunk/src/v1/link.rs home_probe_once) says about where it broke."""
+    r, v = ROOT_NAME, VPS_NAME
+    meaning = {
+        "no-answer": f"{v} answered, {r} gave no reply (504)",
+        "offline": f"{v} answered, {r} is not linked to it (503)",
+        "refused": f"{v} refused the test request (404)",
+        "connect": f"{r} could not connect to {v}",
+        "tls": f"TLS from {r} to {v} failed",
+        "timeout": f"no reply within {PROBE_WAIT_S} s",
+        "closed": f"{v} closed the connection with no reply",
+        "write": f"the test request could not be sent to {v}",
+        "bad": f"{v} gave an unexpected answer",
+    }.get(why, f"failed: {why}")
+    return f"home root {r} → {v} → {r}: {meaning}; {n} test request{'s' if n != 1 else ''} failed"
+
+
+# the prober's wait (trunk/src/ap.rs PROBE_WAIT)
+PROBE_WAIT_S = 10
 
 # how far back an outage's first failure is looked for (12-22: one outage ran 03:50–07:55)
 OUTAGE_LOOKBACK_MS = 24 * 3_600_000

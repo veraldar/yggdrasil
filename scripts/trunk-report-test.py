@@ -9,7 +9,7 @@ held ~1,170 device-less 429 refusals answered in ~4 ms (60 % of that hour's stre
 of both app builds answered every route equally fast.
 """
 import datetime as dt
-import json, os, random, subprocess, sys, tempfile
+import glob, json, os, random, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOL = os.path.join(HERE, "trunk-report.py")
@@ -478,7 +478,7 @@ with tempfile.TemporaryDirectory() as tmp:
     said = watch_at(d, T0 + 520 * 60_000 + 30_000)  # 12:30:30, the trunk answering since 07:55
     back = [l for l in said if "answers again" in l]
     check("an outage start left by older code: the recovery is the first answer after it, and its run's real start",
-          len(back) == 1 and f"answers again ({hm(down_to + 1_000)}; it was not answering since {hm(T0 + 1_000)})" in back[0], str(said))
+          len(back) == 1 and f"answers again ({hm(down_to + 1_000)}; it was not answering since {hm(T0 + 1_000)}" in back[0], str(said))
     check("…and nothing else is told", len(said) == 1, str(said))
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -490,7 +490,29 @@ with tempfile.TemporaryDirectory() as tmp:
     # the watcher is off for 40 minutes (a deploy, a sleeping machine), then runs again
     later = watch_at(d, down_to + 40 * 60_000 + 30_000)
     check("a watcher that was off past the recovery names the first answer after the start, not the window's first",
-          len(later) == 1 and f"answers again ({hm(down_to + 1_000)}; it was not answering since {hm(T0 + 1_000)})" in later[0], str(later))
+          len(later) == 1 and f"answers again ({hm(down_to + 1_000)}; it was not answering since {hm(T0 + 1_000)}" in later[0], str(later))
+
+# ---- R1223-15 (12-22 19:37): "the trunk is not answering since 19:37 (no-answer, 2 test requests
+# failed)" named no root and no path, and was told as "the Mac root thor is down". The VPS had answered
+# 504: the home root gave no reply. Every outage line names the root, the path, and what failed.
+with tempfile.TemporaryDirectory() as tmp:
+    d = night(tmp, T0, T0 + 15 * 60_000, T0 + 2 * 3_600_000)
+    for f in glob.glob(os.path.join(d, "bridge-events-*.jsonl")):
+        rows = [json.loads(r) for r in open(f)]
+        with open(f, "w") as out:
+            out.writelines(json.dumps({**v, "why": "no-answer"} if v.get("why") else v) + "\n" for v in rows)
+    watch_at(d, T0 - 5 * 60_000)  # loads the module
+    keep = (getattr(_TR, "ROOT_NAME", None), getattr(_TR, "VPS_NAME", None))
+    _TR.ROOT_NAME, _TR.VPS_NAME = "omarchy", "ap.veraldar.org"
+    try:
+        down = watch_at(d, T0 + 11 * 60_000)
+        back = watch_at(d, T0 + 21 * 60_000)
+    finally:
+        _TR.ROOT_NAME, _TR.VPS_NAME = keep
+    want = f"[trunk alert] the trunk is not answering since {hm(T0 + 1_000)} (home root omarchy → ap.veraldar.org → omarchy: ap.veraldar.org answered, omarchy gave no reply (504); 3 test requests failed)"
+    check("a no-answer alert names the root, the path and what failed (the VPS answered, the home root did not)",
+          down == [want], str(down))
+    check("…and its recovery names the root too", len(back) == 1 and "answers again" in back[0] and "home root omarchy → ap.veraldar.org → omarchy" in back[0], str(back))
 
 # the day report: the same blind day is amber, not a silent missing line
 import importlib.util
