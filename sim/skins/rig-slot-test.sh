@@ -39,7 +39,7 @@ upLog() { # script rig-dir [env…]
   sed -e "s|$rig|<RIG>|g" -e "s|$(dirname "$script")|<HERE>|g" -e "s|$HERE|<HERE>|g" -e 's/[0-9]\{10\}/<TS>/g' "$STUB_LOG"
   [ -f "$rig/livekit.yaml" ] && { echo "--- livekit.yaml"; cat "$rig/livekit.yaml"; }
 }
-cp "$HERE/proxy.mjs" "$S/old/" 2>/dev/null; cp -r "$HERE/fake-harness" "$S/old/" 2>/dev/null
+cp "$HERE/proxy.mjs" "$HERE/seed-populated.mjs" "$S/old/" 2>/dev/null; cp -r "$HERE/fake-harness" "$S/old/" 2>/dev/null
 
 # 1. slot 0 (SLOT unset, and SLOT=0) = the old rig.sh
 upLog "$OLD" "$S/rig0" > "$S/old.log"
