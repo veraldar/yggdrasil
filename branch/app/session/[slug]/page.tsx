@@ -769,6 +769,14 @@ export default function SessionView({
     );
   }
   const wedgeFiredRef = useRef(false);
+  // since when the SAME newest-message state (`<msgid>|0|user`, no live run, brain idle, fresh polls)
+  // has stood unchanged — the wedge guard counts from here, not from the first send (duplex 12-23
+  // 21:24:59: the owner's 2nd voice turn, 4 s old, was aborted because the busy period began 38 s
+  // earlier with run 1). `at` 0 = no candidate.
+  const wedgeSeenRef = useRef({ state: '', at: 0 });
+  // when the newest-message state last CHANGED (as the ticker saw it) — the event-quiet corpse
+  // escape never counts a stall that began before the newest message came in
+  const stateSeenRef = useRef<{ state: string | null; at: number }>({ state: null, at: 0 });
   // 10s heartbeat cadence for the busy metrics (avoids a log line per second)
   const busyBeatRef = useRef(0);
   // epoch ms the current busy period started — the "working… Ns" counter is
@@ -1416,6 +1424,8 @@ export default function SessionView({
   useEffect(() => {
     if (!busy) return;
     wedgeFiredRef.current = false;
+    wedgeSeenRef.current = { state: '', at: 0 };
+    stateSeenRef.current = { state: null, at: 0 }; // null: the first state seen is the baseline, not a change
     // escape window for the event-quiet corpse guard below. Default 5 min —
     // well over the longest silent-but-alive tool call (`sleep 45` measured
     // ~50s quiet) and 3x faster than the 09-30 incident's effective 15 min.
@@ -1496,13 +1506,30 @@ export default function SessionView({
       // prompt behind a lead's hour-long turn; the owner opened the page and
       // this guard aborted the live turn). A dead run there is the corpse
       // escape's below (no stream event for the stall window).
+      // The 30 s count starts when THIS exact `<msgid>|0|user` state was first seen on fresh polls
+      // with no live run and an idle brain — and restarts whenever any of that stops holding. A
+      // second voice turn spoken while run 1 works is the newest message in the gap after run 1
+      // ends and before the brain starts it: it is seconds old, not `sec` old (duplex 12-23).
+      const nowMs = Date.now();
+      const rs = runStateRef.current;
+      if (rs !== stateSeenRef.current.state)
+        stateSeenRef.current = { state: rs, at: stateSeenRef.current.state === null ? 0 : nowMs };
+      const wedgeCandidate =
+        nowMs - lastGoodPollRef.current < 15_000 &&
+        !liveRef.current &&
+        !brainBusyRef.current &&
+        rs.endsWith('|0|user');
+      if (!wedgeCandidate) {
+        if (wedgeSeenRef.current.at) wedgeSeenRef.current = { state: '', at: 0 };
+      } else if (wedgeSeenRef.current.state !== rs) {
+        wedgeSeenRef.current = { state: rs, at: nowMs };
+      }
       if (
         !wedgeFiredRef.current &&
         sec >= 30 &&
-        Date.now() - lastGoodPollRef.current < 15_000 &&
-        !liveRef.current &&
-        !brainBusyRef.current &&
-        runStateRef.current.endsWith('|0|user')
+        wedgeCandidate &&
+        wedgeSeenRef.current.at > 0 &&
+        nowMs - wedgeSeenRef.current.at >= 30_000
       ) {
         wedgeFiredRef.current = true;
         diagEvent('busy', `wedge ${slug} after ${sec}s (auto-abort)`);
@@ -1526,7 +1553,9 @@ export default function SessionView({
         !wedgeFiredRef.current &&
         Date.now() - lastGoodPollRef.current < 15_000 &&
         !liveRef.current &&
-        Date.now() - Math.max(runLastEventRef.current, busyStartRef.current) >= stallMs
+        Date.now() -
+          Math.max(runLastEventRef.current, busyStartRef.current, stateSeenRef.current.at) >=
+          stallMs
       ) {
         wedgeFiredRef.current = true;
         diagEvent(
@@ -2933,7 +2962,8 @@ export default function SessionView({
         arrivedBusyRef.current = true;
         void mic(false); // working — no talking into a run you didn't start
         setFreeCycle('processing');
-        diagEvent('voice', 'arrived mid-run — mic paused until it settles');
+        // (hands-free: mic(false) is a no-op — only the owner shuts the mic; the cycle label alone moves)
+        diagEvent('voice', 'arrived mid-run — working, reply speaks when it settles (hands-free mic stays open)');
       }
       return;
     }
