@@ -1396,7 +1396,64 @@ fn status_word(s: &Session, running: bool) -> String {
     if let Some(t) = crate::held_until(&s.info, running) {
         return format!("held (quota) until {}", crate::usage::short_time(t));
     }
-    card_status(&s.info).unwrap_or_else(|| if is_archived(s) { "archived" } else { "idle" }.to_string())
+    let word = card_status(&s.info).unwrap_or_else(|| if is_archived(s) { "archived" } else { "idle" }.to_string());
+    // R1223-10: a turn that ended while its own background job runs is not done: it waits for it
+    if matches!(word.as_str(), "done" | "stalled" | "idle" | "failed" | "aborted") {
+        if let Some(w) = s.info["id"].as_str().and_then(|id| waiting_on(&[id.to_string()], false)) {
+            return w;
+        }
+    }
+    word
+}
+
+/// R1223-10: the live processes that carry a session's id (`YGGDRASIL_SESSION_ID`: every harness CLI
+/// and every bash tool call gets it, `scripts/detach-job.sh` passes it on to a detached unit), by
+/// session: (pid, command name). Asked only for sessions with no run in flight, so what is found is
+/// the session's own background job — a ladder, a deploy, the self-wake that will start its next turn.
+/// 12-22 #8486: trunk-ap1's turn had ended while its ladder ran under a self-wake; it read "done" and
+/// MAIN closed it. One scan of /proc (≈20 ms) for all sessions; a view reuses it for 3 s, a close
+/// (`fresh`) scans again.
+pub(crate) fn background_jobs(fresh: bool) -> HashMap<String, Vec<(u32, String)>> {
+    static CACHE: std::sync::Mutex<Option<(std::time::Instant, HashMap<String, Vec<(u32, String)>>)>> = std::sync::Mutex::new(None);
+    if let Some((at, m)) = CACHE.lock().unwrap().as_ref().filter(|_| !fresh) {
+        if at.elapsed() < std::time::Duration::from_secs(3) {
+            return m.clone();
+        }
+    }
+    let me = std::process::id();
+    let key = format!("{}=", crate::holds::SESSION_ENV);
+    let mut out: HashMap<String, Vec<(u32, String)>> = HashMap::new();
+    for e in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+        let Some(pid) = e.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
+        if pid == me {
+            continue;
+        }
+        let Ok(env) = std::fs::read(format!("/proc/{pid}/environ")) else { continue };
+        let Some(sid) = env.split(|b| *b == 0).find_map(|v| std::str::from_utf8(v).ok()?.strip_prefix(key.as_str()).map(String::from)) else { continue };
+        // a zombie is no job
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+        if sid.is_empty() || stat.rsplit_once(") ").is_none_or(|(_, rest)| rest.starts_with('Z')) {
+            continue;
+        }
+        let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).map(|c| c.trim().to_string()).unwrap_or_default();
+        out.entry(sid).or_default().push((pid, comm));
+    }
+    *CACHE.lock().unwrap() = Some((std::time::Instant::now(), out.clone()));
+    out
+}
+
+/// R1223-10: `waiting (its own background job runs: …)` when one of `sids` has a background job
+/// (`background_jobs`), else `None`.
+pub(crate) fn waiting_on(sids: &[String], fresh: bool) -> Option<String> {
+    let jobs = background_jobs(fresh);
+    let mut found: Vec<(u32, String)> = sids.iter().filter_map(|id| jobs.get(id)).flatten().cloned().collect();
+    if found.is_empty() {
+        return None;
+    }
+    found.sort();
+    let shown: Vec<String> = found.iter().take(3).map(|(pid, c)| format!("{c} pid {pid}")).collect();
+    let more = if found.len() > 3 { format!(" +{} more", found.len() - 3) } else { String::new() };
+    Some(format!("waiting (its own background job runs: {}{more} — it wakes itself when the job ends)", shown.join(", ")))
 }
 
 /// G2 (eval 12-09 SB): the door's open sessions as (title, status word, has reported done) — what
@@ -2440,6 +2497,18 @@ fn close(st: &AppState, caller: &str, input: &Value) -> Out {
     if busy && input["cancel"] != true {
         return err(format!("\"{title}\" is still running — leave it; close it only if the user wants it cancelled (cancel=true)"));
     }
+    // R1223-10: a family whose turn ended while its own background job runs is waiting, not done
+    let waiting = if busy {
+        None
+    } else {
+        let sessions = st.sessions.lock().unwrap();
+        let mut fam = descendants(&sessions, &target);
+        fam.push(target.clone());
+        waiting_on(&fam, true)
+    };
+    if let Some(w) = waiting.as_deref().filter(|_| input["cancel"] != true) {
+        return err(format!("\"{title}\" is {w} — leave it; close it only if the user wants it cancelled (cancel=true)"));
+    }
     // 12-17: a lead, a pinned session and one that holds a question for the owner are closed only
     // on the owner's own turn (the owner can drop a lead; MAIN's cap bookkeeping cannot)
     {
@@ -2458,7 +2527,13 @@ fn close(st: &AppState, caller: &str, input: &Value) -> Out {
     ok(format!(
         "closed \"{title}\"{}{}",
         if n > 1 { format!(" and {} sub-session(s)", n - 1) } else { String::new() },
-        if busy { "; its run was cancelled and every message still queued for it is dropped — none of them will run" } else { "" }
+        if busy {
+            "; its run was cancelled and every message still queued for it is dropped — none of them will run"
+        } else if waiting.is_some() {
+            "; its background job was not stopped by the close (it keeps running and may still post its wake)"
+        } else {
+            ""
+        }
     ))
 }
 
@@ -3307,7 +3382,16 @@ pub async fn report_line(st: &AppState, sid: &str, status: &str, line: &str) -> 
 }
 
 /// Files an event in `parent`'s inbox and wakes it per its profile.
-pub fn deliver(st: &AppState, parent: &str, ev: Value) {
+pub fn deliver(st: &AppState, parent: &str, mut ev: Value) {
+    let door = st.sessions.lock().unwrap().get(parent).map(|s| crate::profile_name_of(st, &s.info)).as_deref() == Some("coordinator");
+    if door {
+        // eval 12-17: a ROUTE block / a trunk alert opens ledger items that stay open until dispatched or
+        // skipped. R1223-8: the route MAIN reads carries each line's id ("8. [R1223-8] Broken — …")
+        let ids = crate::ledger::on_report(st, parent, &ev);
+        if let Some(b) = ev["body"].as_str().filter(|_| !ids.is_empty()) {
+            ev["body"] = json!(crate::ledger::tag_route(b, &ids));
+        }
+    }
     let filed = with_session(st, parent, |s| {
         s.inbox.push(ev.clone());
         if s.inbox.len() > INBOX_CAP {
@@ -3319,10 +3403,7 @@ pub fn deliver(st: &AppState, parent: &str, ev: Value) {
         return;
     }
     publish(st, "inbox.updated", json!({ "sessionID": parent, "event": ev }));
-    let door = st.sessions.lock().unwrap().get(parent).map(|s| crate::profile_name_of(st, &s.info)).as_deref() == Some("coordinator");
     if door {
-        // eval 12-17: a ROUTE block / a trunk alert opens ledger items that stay open until dispatched or skipped
-        crate::ledger::on_report(st, parent, &ev);
         if ev["relevance"] != "routine" {
             schedule_wake(st, parent, st.config.tree.wake_debounce_ms);
         }
