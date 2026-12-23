@@ -139,3 +139,65 @@ async fn a_tell_the_owner_item_closes_only_from_the_reply_text() {
     assert_eq!((i.state.as_str(), i.closed_by.as_ref().map(|c| c.how.as_str())), ("closed", Some("told")), "{i:?}");
     let _ = std::fs::remove_dir_all(&m.dir);
 }
+
+/// A stand-in for a session's background job (trunk-ap1's ladder + self-wake): a process that carries
+/// the session's id, as every harness and bash tool call does and `scripts/detach-job.sh` passes on.
+/// Stopped by its own pid.
+struct Job(std::process::Child);
+impl Job {
+    fn start(sid: &str) -> Job {
+        Job(std::process::Command::new("sleep").arg("120").env(crate::holds::SESSION_ENV, sid).spawn().expect("sleep"))
+    }
+    fn stop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn mark_done(m: &Scripted, sid: &str) {
+    with_session(&m.st, sid, |s| {
+        s.info["card"] = json!({ "status": "done", "headline": "Status as of 05:10: ladder not finished, I expect it around 08:40", "summary": "", "needs": "" });
+    });
+}
+
+/// R1223-10. #8486 call 3 replayed: the deploy session's turn ended "done" while its job runs. Its
+/// status says waiting, and a close is refused unless it cancels on purpose; once the job ends it is
+/// done and closes. BASE: it reads "done" and the close goes through.
+#[tokio::test]
+async fn a_session_waiting_on_its_own_background_job_is_not_closed_as_done() {
+    let m = scripted().await;
+    let main = m.session("[MAIN]", "coordinator", None);
+    let ap1 = m.session("Trunk-ap1 eb079400 deploy", "build", Some(&main));
+    let other = m.session("Trunk-ap1 second ladder", "build", Some(&main));
+    mark_done(&m, &ap1);
+    mark_done(&m, &other);
+    let mut job = Job::start(&ap1);
+    let _other_job = Job::start(&other);
+
+    let o = tree::run(&m.st, &main, "session_close", &json!({ "id": ap1, "reason": "done" })).await;
+    assert!(!o.ok && o.output.contains("waiting") && o.output.contains(&format!("pid {}", job.0.id())), "closed while its job runs: {}", o.output);
+    // the board says waiting (a view reuses a scan for 3 s: wait for one that has the job)
+    let line = || {
+        let s = m.st.sessions.lock().unwrap()[&ap1].clone();
+        tree::card_line(&m.st, &ap1, &s, 0)
+    };
+    let t0 = std::time::Instant::now();
+    while !line().contains("waiting (its own background job runs") && t0.elapsed() < Duration::from_secs(5) {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(line().contains("waiting (its own background job runs"), "{}", line());
+    // the user's own cancel still closes it — and says the job was left alone
+    let o = tree::run(&m.st, &main, "session_close", &json!({ "id": other, "reason": "user dropped it", "cancel": true })).await;
+    assert!(o.ok && o.output.contains("background job was not stopped"), "{}", o.output);
+
+    // the job ends: the session is done and closes
+    job.stop();
+    let o = tree::run(&m.st, &main, "session_close", &json!({ "id": ap1, "reason": "done" })).await;
+    assert!(o.ok, "{}", o.output);
+    let _ = std::fs::remove_dir_all(&m.dir);
+}
