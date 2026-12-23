@@ -1,0 +1,8 @@
+repo:    https://github.com/azakhary/humanoit
+commit:  ab8ca9cfab35c1709d89a0311c297e76a0df8811   (main, "Merge pull request #89 from azakhary/dev")
+license: MIT for Humanoit code (LICENSE upstream). NOT covered by MIT and never committed here:
+         - character model, rig, textures (MetaHuman data, Epic Games / Unreal Engine EULA),
+           downloaded by upstream scripts/local-setup.mjs from https://humanoit.dev/character
+         - library content (Lexi, Sora 05, Shadow Blonde hair, Soft Porcelain skin) — Humanoit content
+           terms, fetched by hash from https://humanoit.dev/library/
+         Rendered stills/films of the head are output images, not the model.

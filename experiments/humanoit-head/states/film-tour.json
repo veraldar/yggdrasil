@@ -1,0 +1,27 @@
+{"look":"lexi.json","fps":15,"duration":8.4,"width":576,"height":720,"settle":200,
+ "blinks":[0.8,3.3,5.6,7.9],
+ "keys":[
+  [0,{"expression.smile":0.3,"expression.lidRelax":0.1,"expression.cheekRaise":0.1,"expression.lipContact":0.15}],
+  [1.0,{"expression.smile":0.3,"expression.lidRelax":0.1,"expression.cheekRaise":0.1,"expression.lipContact":0.15}],
+  [1.5,{"expression.browRaise":0.25,"expression.widen":0.12,"expression.smile":0.3,"expression.cheekRaise":0.15,"expression.lookY":0.05}],
+  [2.4,{"expression.browRaise":0.25,"expression.widen":0.12,"expression.smile":0.3,"expression.cheekRaise":0.15,"expression.lookY":0.05}],
+  [3.0,{"expression.lookX":-0.35,"expression.lookY":0.5,"expression.frontalLateralL":0.6,"expression.corrugatorR":0.3,"expression.purse":0.3,"expression.jawShift":0.2,"expression.lipContact":0.3}],
+  [3.9,{"expression.lookX":-0.35,"expression.lookY":0.5,"expression.frontalLateralL":0.6,"expression.corrugatorR":0.3,"expression.purse":0.3,"expression.jawShift":0.2,"expression.lipContact":0.3}],
+  [4.2,{"expression.smile":0.2,"expression.browRaise":0.15}],
+  [6.3,{"expression.smile":0.2,"expression.browRaise":0.15}],
+  [6.8,{"expression.smile":1,"expression.cheekRaise":0.6,"expression.squint":0.4,"expression.jawOpen":0.16,"expression.upperLip":0.22,"expression.lowerLip":0.2}],
+  [7.6,{"expression.smile":1,"expression.cheekRaise":0.6,"expression.squint":0.4,"expression.jawOpen":0.16,"expression.upperLip":0.22,"expression.lowerLip":0.2}],
+  [8.4,{"expression.smile":0.3,"expression.lidRelax":0.1,"expression.cheekRaise":0.1,"expression.lipContact":0.15}]
+ ],
+ "visemes":[{"from":4.3,"to":6.3,"step":0.2,"base":{"expression.smile":0.2,"expression.browRaise":0.15},
+  "cycle":[{"expression.jawOpen":0.35,"expression.upperLip":0.2,"expression.lowerLip":0.25},
+           {"expression.lipContact":0.7},
+           {"expression.jawOpen":0.22,"expression.funnel":0.5,"expression.purse":0.2},
+           {"expression.jawOpen":0.18,"expression.stretch":0.45,"expression.upperLip":0.25,"expression.lowerLip":0.2},
+           {"expression.jawOpen":0.06,"expression.lowerLip":0.1,"expression.upperLip":0.15},
+           {"expression.jawOpen":0.3,"expression.upperLip":0.3,"expression.lowerLip":0.3,"expression.browRaise":0.3},
+           {"expression.jawOpen":0.12,"expression.funnel":0.3},
+           {"expression.lipContact":0.6},
+           {"expression.jawOpen":0.26,"expression.stretch":0.3,"expression.upperLip":0.2},
+           {"expression.jawOpen":0.1}]}]
+}

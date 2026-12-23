@@ -1,0 +1,70 @@
+{
+ "url": "&tab=Face&tool=Shape",
+ "ui": [
+  {
+   "click": "Sora 05",
+   "wait": 8000
+  },
+  {
+   "label": "Face fidelity",
+   "wait": 6000
+  },
+  {
+   "button": "Hair"
+  },
+  {
+   "click": "Shadow Blonde \u00b7 Layered Waves",
+   "wait": 15000
+  }
+ ],
+ "setup": {
+  "dye": "#2b2d33",
+  "preview": {
+   "renderStyle": "realistic",
+   "settings": {
+    "portrait": true,
+    "reflections": 70
+   }
+  }
+ },
+ "states": [
+  {
+   "name": "idle",
+   "values": {
+    "expression.smile": 0.3,
+    "expression.lidRelax": 0.1,
+    "expression.cheekRaise": 0.1,
+    "expression.lipContact": 0.15
+   },
+   "shots": [
+    {},
+    {
+     "angle": "threeQuarter",
+     "suffix": "-34"
+    }
+   ]
+  },
+  {
+   "name": "happy",
+   "values": {
+    "expression.smile": 1,
+    "expression.cheekRaise": 0.6,
+    "expression.squint": 0.4,
+    "expression.jawOpen": 0.16,
+    "expression.upperLip": 0.22,
+    "expression.lowerLip": 0.2
+   }
+  },
+  {
+   "name": "speaking",
+   "values": {
+    "expression.jawOpen": 0.32,
+    "expression.upperLip": 0.25,
+    "expression.lowerLip": 0.3,
+    "expression.funnel": 0.15,
+    "expression.smile": 0.2,
+    "expression.browRaise": 0.15
+   }
+  }
+ ]
+}

@@ -1,0 +1,13 @@
+{"url":"&tab=Face&tool=Shape",
+ "ui":[{"click":"Lexi","wait":8000},{"label":"Face fidelity","wait":6000},{"button":"Hair"},{"click":"Shadow Blonde · Layered Waves","wait":15000}],
+ "setup":{"dye":"#2b2d33","preview":{"renderStyle":"realistic","settings":{"portrait":true,"reflections":70}}},
+ "states":[
+  {"name":"idle","values":{"expression.lidRelax":0.15,"expression.smile":0.12,"expression.lipContact":0.2}},
+  {"name":"listening","values":{"expression.browInner":0.3,"expression.browRaise":0.12,"expression.widen":0.15,"expression.smile":0.2,"expression.lookY":0.05}},
+  {"name":"thinking","values":{"expression.lookX":-0.45,"expression.lookY":0.4,"expression.frontalLateralL":0.6,"expression.frontalMedialL":0.2,"expression.corrugatorR":0.35,"expression.depressorBrowR":0.2,"expression.purse":0.25,"expression.lipContact":0.3}},
+  {"name":"happy","values":{"expression.smile":0.95,"expression.cheekRaise":0.55,"expression.squint":0.35,"expression.jawOpen":0.2,"expression.upperLip":0.35,"expression.lowerLip":0.25}},
+  {"name":"speaking","values":{"expression.jawOpen":0.32,"expression.upperLip":0.25,"expression.lowerLip":0.3,"expression.funnel":0.15,"expression.smile":0.15,"expression.browRaise":0.15}},
+  {"name":"waiting","values":{"expression.lookY":-0.25,"expression.lookX":0.15,"expression.lidRelax":0.35,"expression.smile":0.08,"expression.lipContact":0.4}},
+  {"name":"surprised","values":{"expression.browRaise":0.79,"expression.widen":0.58,"expression.jawOpen":0.41,"expression.funnel":0.36}},
+  {"name":"concerned","values":{"expression.browInner":0.65,"expression.browDown":0.26,"expression.frown":0.47}}
+ ]}

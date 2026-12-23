@@ -1,0 +1,71 @@
+{
+ "url": "&tab=Face&tool=Shape",
+ "ui": [
+  {
+   "click": "Lexi",
+   "wait": 8000
+  },
+  {
+   "label": "Face fidelity",
+   "wait": 6000
+  },
+  {
+   "button": "Hair"
+  },
+  {
+   "click": "Shadow Blonde \u00b7 Layered Waves",
+   "wait": 15000
+  }
+ ],
+ "setup": {
+  "dye": "#2b2d33",
+  "preview": {
+   "renderStyle": "realistic",
+   "settings": {
+    "portrait": true,
+    "reflections": 70
+   }
+  }
+ },
+ "states": [
+  {
+   "name": "needs-you",
+   "values": {
+    "expression.browRaise": 0.35,
+    "expression.widen": 0.2,
+    "expression.smile": 0.18,
+    "expression.jawOpen": 0.05,
+    "expression.upperLip": 0.1
+   }
+  },
+  {
+   "name": "delegating",
+   "values": {
+    "expression.lookX": 0.55,
+    "expression.lookY": 0.05,
+    "expression.smile": 0.25,
+    "expression.browOuter": 0.2,
+    "expression.cheekRaise": 0.1
+   }
+  },
+  {
+   "name": "file-in",
+   "values": {
+    "expression.lookX": 0.3,
+    "expression.lookY": -0.35,
+    "expression.browRaise": 0.3,
+    "expression.smile": 0.2,
+    "expression.jawOpen": 0.06
+   }
+  },
+  {
+   "name": "file-out",
+   "values": {
+    "expression.smile": 0.5,
+    "expression.lookY": -0.2,
+    "expression.cheekRaise": 0.3,
+    "expression.lidRelax": 0.15
+   }
+  }
+ ]
+}

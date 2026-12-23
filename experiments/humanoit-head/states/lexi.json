@@ -1,0 +1,119 @@
+{
+ "url": "&tab=Face&tool=Shape",
+ "ui": [
+  {
+   "click": "Lexi",
+   "wait": 8000
+  },
+  {
+   "label": "Face fidelity",
+   "wait": 6000
+  },
+  {
+   "button": "Hair"
+  },
+  {
+   "click": "Shadow Blonde \u00b7 Layered Waves",
+   "wait": 15000
+  }
+ ],
+ "setup": {
+  "dye": "#2b2d33",
+  "preview": {
+   "renderStyle": "realistic",
+   "settings": {
+    "portrait": true,
+    "reflections": 70
+   }
+  }
+ },
+ "states": [
+  {
+   "name": "idle",
+   "values": {
+    "expression.smile": 0.3,
+    "expression.lidRelax": 0.1,
+    "expression.cheekRaise": 0.1,
+    "expression.lipContact": 0.15
+   },
+   "shots": [
+    {},
+    {
+     "angle": "threeQuarter",
+     "suffix": "-34"
+    }
+   ]
+  },
+  {
+   "name": "listening",
+   "values": {
+    "expression.browRaise": 0.25,
+    "expression.widen": 0.12,
+    "expression.smile": 0.3,
+    "expression.cheekRaise": 0.15,
+    "expression.lookY": 0.05
+   }
+  },
+  {
+   "name": "thinking",
+   "values": {
+    "expression.lookX": -0.35,
+    "expression.lookY": 0.5,
+    "expression.frontalLateralL": 0.6,
+    "expression.corrugatorR": 0.3,
+    "expression.purse": 0.3,
+    "expression.jawShift": 0.2,
+    "expression.lipContact": 0.3
+   }
+  },
+  {
+   "name": "happy",
+   "values": {
+    "expression.smile": 1,
+    "expression.cheekRaise": 0.6,
+    "expression.squint": 0.4,
+    "expression.jawOpen": 0.16,
+    "expression.upperLip": 0.22,
+    "expression.lowerLip": 0.2
+   }
+  },
+  {
+   "name": "speaking",
+   "values": {
+    "expression.jawOpen": 0.32,
+    "expression.upperLip": 0.25,
+    "expression.lowerLip": 0.3,
+    "expression.funnel": 0.15,
+    "expression.smile": 0.2,
+    "expression.browRaise": 0.15
+   }
+  },
+  {
+   "name": "waiting",
+   "values": {
+    "expression.lookY": -0.1,
+    "expression.lookX": 0.3,
+    "expression.lidRelax": 0.2,
+    "expression.smile": 0.22,
+    "expression.cheekRaise": 0.1
+   }
+  },
+  {
+   "name": "surprised",
+   "values": {
+    "expression.browRaise": 0.79,
+    "expression.widen": 0.58,
+    "expression.jawOpen": 0.41,
+    "expression.funnel": 0.36
+   }
+  },
+  {
+   "name": "concerned",
+   "values": {
+    "expression.browInner": 0.65,
+    "expression.browDown": 0.26,
+    "expression.frown": 0.47
+   }
+  }
+ ]
+}
