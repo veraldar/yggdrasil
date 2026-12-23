@@ -21,9 +21,9 @@ P() { echo $(($1 + 100 * SLOT)); } # a slot's port
 T=${RIG:-$HOME/.cache/skins-apphost/rig$SUF}
 PACKS=${PACKS:-$HOME/.cache/skins-apphost/packs}
 BIN=${BIN:-$HOME/.local/share/yggdrasil/hub/current/bin/yggdrasil}
-UNITS="${PFX}livekit ${PFX}base ${PFX}app ${PFX}proxy ${PFX}door ${PFX}brain ${PFX}lab ${PFX}mock"
+UNITS="${PFX}livekit ${PFX}base ${PFX}app ${PFX}proxy ${PFX}door ${PFX}brain ${PFX}lab ${PFX}moss ${PFX}mock"
 LK=${PFX}livekit # the LiveKit container carries the unit name
-P_PROXY=$(P 4300); P_MOCK=$(P 4301); P_DOOR=$(P 4302); P_LK=$(P 4303); P_BASE=$(P 4304); P_BRAIN=$(P 4305); P_LKTCP=$(P 4306); P_LKUDP=$(P 4307); P_LAB=$(P 4311); P_APP=$(P 8300)
+P_PROXY=$(P 4300); P_MOCK=$(P 4301); P_DOOR=$(P 4302); P_LK=$(P 4303); P_BASE=$(P 4304); P_BRAIN=$(P 4305); P_LKTCP=$(P 4306); P_LKUDP=$(P 4307); P_LAB=$(P 4311); P_MOSS=$(P 4312); P_APP=$(P 8300)
 # one rig at a time on these unit names and ports: the lock names the RIG dir that owns them, so one session's `down` can never
 # stop another session's rig (12-22: a foreign `down` cut a gate run). `down --force` only by hand, never in scripts.
 LOCK=${XDG_RUNTIME_DIR:-/tmp}/skinsah${SLOT#0}.owner # slot 0: skinsah.owner, slot n: skinsahn.owner
@@ -49,10 +49,12 @@ fi
 if [ -n "$(owner)" ] && [ "$(owner)" != "$T" ] && units_up; then
   echo "rig.sh up: the rig is in use by $(owner) — wait for its down" >&2; exit 1
 fi
-for p in $P_PROXY $P_MOCK $P_DOOR $P_LK $P_BASE $P_BRAIN $P_LAB $P_APP; do ss -ltn | grep -q "127.0.0.1:$p " && { echo "port $p taken"; exit 1; }; done
+for p in $P_PROXY $P_MOCK $P_DOOR $P_LK $P_BASE $P_BRAIN $P_LAB $P_MOSS $P_APP; do ss -ltn | grep -q "127.0.0.1:$p " && { echo "port $p taken"; exit 1; }; done
 echo "$T" > "$LOCK"
 rm -rf "$T"; mkdir -p "$T/data" "$T/work" "$T/artifacts" "$T/bin"
 # RIG_SEED=<script>: a fixture written into the brain's data dir before it starts (e2e/tree-seed.mjs for the Playwright tree spec)
+# default: sim/skins/seed-populated.mjs (working / failed / asks rows and a populated transcript, for group y's populated pages); RIG_SEED= (empty) = none
+RIG_SEED=${RIG_SEED-$HERE/seed-populated.mjs}
 [ -n "${RIG_SEED:-}" ] && node "$RIG_SEED" "$T/data"
 cp -f "$BIN" "$T/bin/yggdrasil"
 echo "rig-door-token-$(date +%s)" > "$T/door-token"; chmod 600 "$T/door-token"
@@ -88,7 +90,7 @@ run ${PFX}brain "$T/brain.log" --working-directory="$T/work" \
   -E E2E_BRAIN_API=http://127.0.0.1:$BRAIN_PORT -E YGG_LISTEN=127.0.0.1:$BRAIN_PORT -E YGG_DATA_DIR="$T/data" -E YGG_PROFILES="$T/agents.json" \
   -E YGG_PROJECT_DIR="$T/work" -E YGG_ROOT_NAME=skin0 -E YGG_DOOR_TOKEN_FILE="$T/door-token" -E YGG_WAKE_DEBOUNCE_MS=400 \
   -E YGG_SKIN_ALLOW_DIR=1 -E YGG_ARTIFACTS_DIR="$T/artifacts" \
-  -E YGG_PEERS=lab=http://127.0.0.1:$P_LAB -E YGG_PEER_TOKEN=rig-peer-token -E YGG_SKIN_GIT_BASE="$T/git" \
+  -E YGG_PEERS=lab=http://127.0.0.1:$P_LAB,moss=http://127.0.0.1:$P_MOSS -E YGG_PEER_TOKEN=rig-peer-token -E YGG_SKIN_GIT_BASE="$T/git" \
   "$T/bin/yggdrasil"
 # a second computer, `lab` (:4311), a peer of the home brain: another ROOT in the tree, with its own MAIN and its own skin choice
 mkdir -p "$T/lab/data" "$T/lab/work"; echo '{"agent":{}}' > "$T/lab/agents.json"
@@ -102,6 +104,18 @@ run ${PFX}lab "$T/lab.log" --working-directory="$T/lab/work" \
   "$T/bin/yggdrasil"
 for _ in $(seq 1 60); do curl -sf -m 1 http://127.0.0.1:$P_LAB/session >/dev/null && break; sleep 0.5; done
 curl -sf -m 20 -X POST http://127.0.0.1:$P_LAB/session -H 'content-type: application/json' -d '{"title":"[MAIN]"}' > "$T/lab/main.json"
+# a third computer, `moss` (:4312): the root list has three roots (group y's populated root list); it carries no skin
+mkdir -p "$T/moss/data" "$T/moss/work"; echo '{"agent":{}}' > "$T/moss/agents.json"
+echo "rig-moss-door-token-$(date +%s)" > "$T/moss/door-token"; chmod 600 "$T/moss/door-token"
+run ${PFX}moss "$T/moss.log" --working-directory="$T/moss/work" \
+  -E PATH="$HERE/fake-harness:$PATH" -E HOME="$T/moss/work" \
+  -E YGG_UPSTREAM_BASE_URL=http://127.0.0.1:$P_MOCK -E YGG_UPSTREAM_STYLE=anthropic -E YGG_UPSTREAM_API_KEY=mock -E YGG_UPSTREAM_MODEL=mock \
+  -E E2E_BRAIN_API=http://127.0.0.1:$P_MOSS -E YGG_LISTEN=127.0.0.1:$P_MOSS -E YGG_DATA_DIR="$T/moss/data" -E YGG_PROFILES="$T/moss/agents.json" \
+  -E YGG_PROJECT_DIR="$T/moss/work" -E YGG_ROOT_NAME=moss -E YGG_SKIN_GIT_BASE="$T/git" -E YGG_DOOR_TOKEN_FILE="$T/moss/door-token" -E YGG_WAKE_DEBOUNCE_MS=400 \
+  -E YGG_SKIN_ALLOW_DIR=1 -E YGG_PEERS=skin0=http://127.0.0.1:$BRAIN_PORT -E YGG_PEER_TOKEN=rig-peer-token \
+  "$T/bin/yggdrasil"
+for _ in $(seq 1 60); do curl -sf -m 1 http://127.0.0.1:$P_MOSS/session >/dev/null && break; sleep 0.5; done
+curl -sf -m 20 -X POST http://127.0.0.1:$P_MOSS/session -H 'content-type: application/json' -d '{"title":"[MAIN]"}' > "$T/moss/main.json"
 for _ in $(seq 1 60); do curl -sf -m 1 http://127.0.0.1:$BRAIN_PORT/session >/dev/null && break; sleep 0.5; done
 run ${PFX}proxy "$T/proxy.log" "$NODE" "$HERE/proxy.mjs" $P_PROXY $P_BRAIN "$T/data" ${OLD_BRAIN:+--old}
 for _ in $(seq 1 40); do curl -sf -m 1 http://127.0.0.1:$P_PROXY/session >/dev/null && break; sleep 0.25; done

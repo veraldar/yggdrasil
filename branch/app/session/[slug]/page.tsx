@@ -1190,11 +1190,37 @@ export default function SessionView({
       clearInterval(t);
     };
   }, [sessionRoot, slug]);
+  // a session on home carries home's artifacts key like MAIN and every other session (addendum 15):
+  // only once the tree has answered for it (until then it might be a session on another root)
+  const homeSession = !isMainSlug(slug) && !!slug && treeHere && !sessionRoot;
+  useEffect(() => {
+    if (!homeSession) return;
+    let live = true;
+    const load = () =>
+      fetch('/api/artifact', { cache: 'no-store', signal: AbortSignal.timeout(10_000) })
+        .then((r) => r.json())
+        .then((arts) => {
+          if (!live || !Array.isArray(arts)) return;
+          seenInit(arts);
+          setUnseenArts(countUnseen(arts));
+        })
+        .catch(() => {});
+    void load();
+    const t = setInterval(() => {
+      if (!document.hidden) void load();
+    }, 10_000);
+    return () => {
+      live = false;
+      clearInterval(t);
+    };
+  }, [homeSession]);
   const artifactsHref = isMainSlug(slug)
     ? '/artifacts?from=main'
     : sessionRoot
       ? `/roots/${encodeURIComponent(sessionRoot)}/artifacts?from=${encodeURIComponent(slug)}`
-      : null;
+      : homeSession
+        ? `/artifacts?from=${encodeURIComponent(slug)}`
+        : null;
   const routes = useMemo(
     () => (isMainSlug(slug) ? tree.map((r) => ({ id: r.id, title: r.title || '' })) : undefined),
     [slug, tree]

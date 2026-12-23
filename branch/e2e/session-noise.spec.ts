@@ -268,17 +268,22 @@ test('MAIN header: the artifacts key + badge show without the list button; the f
   await expect(key).toBeVisible();
 });
 
-test('a session on home has no artifacts key, open or closed (only MAIN and other roots carry one)', async ({
+test('a session on home carries the artifacts key in the row, open or closed (addendum 15)', async ({
   page,
 }) => {
   const ASK = turn('user', 'Reply with exactly: worker-ok', {
     from: { session: 'ses_main', title: '[MAIN]' },
   });
   await mockApp(page, { id: 'ses_worker', title: 'worker' }, 'worker', () => [ASK]);
+  // the tree answers (no row for it: a session on home) — the key waits for that word, a session might be on another root
+  await page.context().route('**/api/tree*', (route) => route.fulfill(json([])));
   await page.goto('/session/worker?id=ses_worker');
   await expect(row(page, ASK)).toBeVisible({ timeout: 20_000 });
-  await expect(page.getByTestId('artifacts-key')).toHaveCount(0);
+  const key = page.locator('header.oz-head').getByTestId('artifacts-key');
+  await expect(key).toBeVisible({ timeout: 20_000 });
+  await expect(key).toHaveAttribute('href', /^\/artifacts\?from=/);
   await tapMore(page, 'head-toggle');
   await expect(page.getByTestId('head-more')).toBeVisible();
-  await expect(page.getByTestId('artifacts-key')).toHaveCount(0);
+  await expect(page.getByTestId('artifacts-key')).toHaveCount(1);
+  await expect(page.getByTestId('head-more').getByTestId('artifacts-key')).toHaveCount(0);
 });

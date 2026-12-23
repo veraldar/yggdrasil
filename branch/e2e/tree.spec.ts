@@ -218,7 +218,7 @@ test('MAIN: a route tag links to its session; the child shows its card line', as
   await expect(card).toContainText('a last pass over the shared stylesheet and a link check');
 });
 
-test('session header: calm by default — no root chip, no card, no artifacts key; the list button opens and closes them', async ({
+test('session header: calm by default — no root chip, no card, the artifacts key in the row; the list button opens and closes them', async ({
   page,
 }) => {
   await page.goto('/session/recipe-photos?id=ses_t2erecipephotos');
@@ -229,7 +229,7 @@ test('session header: calm by default — no root chip, no card, no artifacts ke
   await expect(page.getByTestId('session-root-tag')).toHaveCount(0);
   await expect(page.getByTestId('session-card')).toHaveCount(0);
   await expect(page.getByTestId('head-more')).toHaveCount(0);
-  await expect(page.getByTestId('artifacts-key')).toHaveCount(0); // a home session has none (only MAIN / other roots)
+  await expect(page.locator('header.oz-head').getByTestId('artifacts-key')).toBeVisible(); // a home session carries home's key (addendum 15)
   await tapMore(page, 'head-toggle');
   await openMore(page);
   await expect(toggle).toHaveAttribute('aria-expanded', 'true');

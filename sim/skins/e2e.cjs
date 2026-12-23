@@ -1989,6 +1989,7 @@ async function refusalArm(b) {
 // One header in all three sets: [roots] [back] title … [artifacts] [sessions icon + asks badge] [⋮]. The log / context / search /
 // settings keys live behind ⋮, closed by default. Every arm per set (plain, soft, edge); the NEW arms can each go red once:
 //   E2E_HEADER_RED=outside  a key (head-toggle) is drawn in the header row outside ⋮      → "closed by default" goes red
+//   E2E_HEADER_RED=artifacts the artifacts key is dropped from a home session's header         → "session header" + "artifacts key opens" go red
 //   E2E_HEADER_RED=badge    the sessions icon's badge is dropped                           → "badge == the asks count" goes red
 //   E2E_HEADER_RED=back     a tap on the back key is misrouted to the root list           → "back steps" goes red
 //   E2E_HEADER_RED=roots    a tap on the roots key is misrouted to MAIN                    → "roots key → the root list" goes red
@@ -2007,6 +2008,7 @@ const redInit = (mode) => {
         hk.prepend(k);
       }
     }
+    if (mode === 'artifacts' && /^\/session\/(?!main\b)/.test(location.pathname)) document.querySelectorAll('[data-testid="artifacts-key"]').forEach((e) => e.remove());
     if (mode === 'badge') document.querySelectorAll('[data-testid="sessions-badge"]').forEach((e) => e.remove());
   };
   new MutationObserver(tick).observe(document, { childList: true, subtree: true });
@@ -2151,8 +2153,19 @@ async function groupX(b) {
     // ── a session
     await p.goto(`${APP}/session/${sid}`, { waitUntil: 'domcontentloaded' });
     await settle();
-    const sx = await xs(p, ['roots-key', 'back-key', 'title', 'more-key']);
-    chk('session header: roots · back · title … ⋮ (a home session has no artifacts key, as before)', inOrder(sx, ['roots-key', 'back-key', 'title', 'more-key']) && (await p.getByTestId('artifacts-key').count()) === 0, JSON.stringify(sx));
+    const sx = await xs(p, ['roots-key', 'back-key', 'title', 'artifacts-key', 'more-key']);
+    chk('session header: roots · back · title … artifacts · ⋮ (a home session carries the artifacts key like every session)', inOrder(sx, ['roots-key', 'back-key', 'title', 'artifacts-key', 'more-key']) && (await p.getByTestId('artifacts-key').count()) === 1, JSON.stringify(sx));
+    {
+      const ak = p.getByTestId('artifacts-key');
+      if (await ak.count()) await ak.click();
+      chk('a home session\'s artifacts key opens the artifacts page, from this session', await urlIs(p, /^\/artifacts\/?$/) && new URL(p.url()).searchParams.get('from') === sid, new URL(p.url()).pathname + new URL(p.url()).search);
+      await p.waitForSelector('header.oz-head', { timeout: 20000 }).catch(() => {});
+      await p.waitForTimeout(800);
+      const bk = p.locator('header.oz-head a[href^="/session/"], header.oz-head [data-testid="back-key"]').first();
+      if (await bk.count()) await bk.click(); else await p.goBack();
+      chk('back from there returns to the session', await urlIs(p, new RegExp(`^/session/${sid}/?$`)), pathOf(p));
+      await settle();
+    }
     chk('a session has no sessions key', (await p.getByTestId('sessions-key-header').count()) === 0);
     const sv = await none(keys4);
     chk('a session\'s ⋮ is closed by default too', sv.length === 0 && (await p.getByTestId('more-menu').count()) === 0, JSON.stringify(sv));
@@ -2198,6 +2211,7 @@ async function groupX(b) {
 // (2) the header's keys per page (H1); (3) ⋮ closed by default, opened it holds exactly the four keys. Control: skins on still differs.
 // Test-side red flags: E2E_BAND_PAD=40 (the band widened past the header box → the band-is-the-box arm fails),
 //   E2E_HEADER_RED=outside (a session key drawn outside ⋮ → (3) fails; same flag as group x),
+//   E2E_FLAGOFF_RED=chip (the old bare `.oz-chip` rule back in the candidate → the pixel arm fails where the app's own chips are: MAIN's listen chip, the transcript's file chip),
 //   E2E_FLAGOFF_RED=content (a 40×6 px mark under the header in the candidate only → (1) fails: the pixel arm has teeth).
 const BAND_PAD = Number(process.env.E2E_BAND_PAD || 0);
 const FLAGOFF_RED = process.env.E2E_FLAGOFF_RED || '';
@@ -2238,6 +2252,36 @@ async function groupY(b) {
     }
     check('y', 'setup: MAIN has a reply on it (the listen chip shows)', seen);
   }
+  // MAIN gets a file chip too: the owner sends a file from the composer (a send straight to MAIN's brain route stays queued; the app's own path stores it), then wait until MAIN is quiet
+  {
+    const c0 = await phone(b);
+    await c0.addInitScript(() => localStorage.setItem('bifrost-door', 'v2'));
+    const p0 = await c0.newPage();
+    await p0.goto(`${APP}/session/main`, { waitUntil: 'domcontentloaded' });
+    await p0.waitForSelector('textarea', { timeout: 30000 });
+    await dismissAll(p0);
+    await p0.locator('input[type=file]').first().setInputFiles({ name: 'flagoff-notes.txt', mimeType: 'text/plain', buffer: Buffer.from('flag-off notes\nline two\n') });
+    await p0.waitForTimeout(1500);
+    await send(p0, 'my notes are attached');
+    await p0.waitForTimeout(3000);
+    await c0.close();
+    const f = true;
+    let chip = 0;
+    let quiet = 0;
+    for (let i = 0; i < 40 && quiet < 3; i++) {
+      await sleep(3000);
+      const c = await phone(b);
+      const p = await c.newPage();
+      await p.goto(`${APP}/session/main`, { waitUntil: 'domcontentloaded' });
+      await p.waitForSelector('textarea', { timeout: 30000 });
+      await p.waitForTimeout(2500);
+      chip = await p.getByTestId('msg-file').count();
+      const busy = await p.locator('[aria-label="working"]').count();
+      quiet = chip > 0 && !busy ? quiet + 1 : 0;
+      await c.close();
+    }
+    check('y', 'setup: MAIN carries a file chip beside its reply, and is quiet (three looks, 3 s apart)', !!f && chip > 0 && quiet >= 3, `file ${!!f} chips ${chip} quiet ${quiet}`);
+  }
   const boxOf = (p) => p.evaluate(() => { const h = document.querySelector('header.oz-head'); if (!h) return null; const r = h.getBoundingClientRect(); return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) }; });
   const keyIds = ['roots-key', 'back-key', 'list-back', 'artifacts-key', 'sessions-key-header', 'more-key'];
   const keysOf = (p) =>
@@ -2260,6 +2304,9 @@ async function groupY(b) {
     await c.addInitScript(() => localStorage.setItem('bifrost-door', 'v2')); // the walked door, both builds alike
     if (!base) {
       await c.addInitScript(redInit, HEADER_RED);
+      // the leak this group once caught: the soft tile's bare `.oz-chip` rule (before it was scoped under .oz-tile-body) restored in the candidate only
+      if (FLAGOFF_RED === 'chip')
+        await c.addInitScript(() => addEventListener('DOMContentLoaded', () => { const st = document.createElement('style'); st.textContent = ".oz-chip{display:inline-block;margin-top:6px;font-size:11.5px;font-weight:700;padding:2px 10px;border-radius:999px;background:color-mix(in srgb,var(--oz-dim) 12%,transparent);color:var(--oz-dim)}"; document.head.appendChild(st); }));
       if (FLAGOFF_RED === 'content')
         await c.addInitScript(() => addEventListener('DOMContentLoaded', () => { const d = document.createElement('div'); d.style.cssText = 'position:fixed;left:150px;top:330px;width:40px;height:6px;background:#f0f;z-index:99999;pointer-events:none'; document.body.appendChild(d); }));
     }
@@ -2280,12 +2327,21 @@ async function groupY(b) {
     const hdr = await boxOf(p);
     const keys = await keysOf(p);
     const png = path.join(OUT, `y-${base ? 'base' : 'cand'}-${spec.name.replace(/\W+/g, '-')}-${Date.now()}.png`);
-    await p.screenshot({ path: png });
+    await p.screenshot({ path: png, animations: 'disabled' }); // the working dot breathes: frozen alike in both builds
     const fresh = await boxOf(p);
     await p.addStyleTag({ content: 'header.oz-head, header.oz-head * { visibility: hidden !important; }' });
     const text = await p.evaluate(() => document.body.innerText.replace(/\b\d+\s?(s|m|h) ago\b/g, 'N ago').replace(/\b\d+s\b/g, 'Ns'));
     await p.addStyleTag({ content: 'header.oz-head, header.oz-head * { visibility: visible !important; }' });
-    return { c, p, png, hdr, fresh, keys, text: spec.volatile ? text.replace(/\b\d+\s?ms\b/g, 'N ms') : text, hole, wear, listen, flat };
+    const pop = await p.evaluate(() => ({
+      roots: document.querySelectorAll('[data-testid="root-row"]').length,
+      rs: Array.from(document.querySelectorAll('[data-rs]')).map((e) => e.getAttribute('data-rs')),
+      code: document.querySelectorAll('pre').length,
+      img: document.querySelectorAll('img[src*="pop-shot"]').length,
+      file: document.querySelectorAll('[data-testid="msg-file"]').length,
+      question: /QUESTION/.test(document.body.innerText),
+      text: document.body.innerText,
+    }));
+    return { c, p, png, hdr, fresh, keys, pop, text: spec.volatile ? text.replace(/\b\d+\s?ms\b/g, 'N ms') : text, hole, wear, listen, flat };
   };
   /** pixels that differ outside the bands (rects), as a fraction of the pixels outside */
   const pixOutside = (a, bb, rects) => {
@@ -2306,10 +2362,11 @@ async function groupY(b) {
   };
   const FOUR = ['ctx-key', 'head-toggle', 'search-key', 'settings-key'];
   const pages = [
-    { name: 'root list', url: '/roots', ready: '[data-testid="root-row"]', keys: null },
-    { name: 'MAIN', url: '/session/main', ready: 'textarea', keys: { has: ['roots-key', 'artifacts-key', 'sessions-key-header', 'more-key'], not: ['back-key', 'list-back'], order: ['roots-key', 'title', 'artifacts-key', 'sessions-key-header', 'more-key'], more: true } },
-    { name: 'session list', url: `/${ROOT}`, ready: '.oz-r1 .t', keys: { has: ['roots-key', 'list-back'], not: ['back-key', 'sessions-key-header', 'more-key'], order: ['roots-key', 'list-back'], more: false } },
-    { name: 'a session', url: `/session/${sid}`, ready: 'textarea', keys: { has: ['roots-key', 'back-key', 'more-key'], not: ['list-back', 'sessions-key-header', 'artifacts-key'], order: ['roots-key', 'back-key', 'title', 'more-key'], more: true } },
+    { name: 'root list', url: '/roots', ready: '[data-testid="root-row"][data-root="moss"]', keys: null, populated: (q) => q.roots >= 3 },
+    { name: 'MAIN', url: '/session/main', ready: 'textarea', populated: (q, listen) => listen > 0 && q.file >= 1 && q.question, keys: { has: ['roots-key', 'artifacts-key', 'sessions-key-header', 'more-key'], not: ['back-key', 'list-back'], order: ['roots-key', 'title', 'artifacts-key', 'sessions-key-header', 'more-key'], more: true } },
+    { name: 'session list', url: `/${ROOT}`, ready: '.oz-r1 .t', populated: (q) => ['pop working', 'pop failed', 'pop asks', 'failed'].every((t) => q.text.includes(t)), keys: { has: ['roots-key', 'list-back'], not: ['back-key', 'sessions-key-header', 'more-key'], order: ['roots-key', 'list-back'], more: false } },
+    { name: 'a session', url: `/session/${sid}`, ready: 'textarea', keys: { has: ['roots-key', 'back-key', 'artifacts-key', 'more-key'], not: ['list-back', 'sessions-key-header'], order: ['roots-key', 'back-key', 'title', 'artifacts-key', 'more-key'], more: true } },
+    { name: 'a session with messages', url: '/session/pop-transcript?id=ses_poptranscript', ready: 'textarea', populated: (q) => q.code >= 1 && q.img >= 1 && q.file >= 1, keys: { has: ['roots-key', 'back-key', 'artifacts-key', 'more-key'], not: ['list-back', 'sessions-key-header'], order: ['roots-key', 'back-key', 'title', 'artifacts-key', 'more-key'], more: true } },
     { name: 'artifacts', url: '/artifacts', ready: 'header.oz-head', keys: { has: [], not: ['roots-key', 'more-key', 'sessions-key-header'], order: [], more: false } },
     { name: 'session settings', url: '/session/main/settings', ready: 'header.oz-head', volatile: /reachable \d+\s?ms/, keys: { has: [], not: ['roots-key', 'more-key', 'sessions-key-header'], order: [], more: false } },
   ];
@@ -2334,6 +2391,8 @@ async function groupY(b) {
       const same = (a, f) => (!a && !f) || (a && f && Math.abs(a.x - f.x) <= 1 && Math.abs(a.y - f.y) <= 1 && Math.abs(a.w - f.w) <= 1 && Math.abs(a.h - f.h) <= 1);
       const bandIsBox = (h, f) => (!h && !f) || (h && f && same({ ...h, h: h.h + BAND_PAD }, f));
       if (spec.name === 'MAIN') chk('MAIN has a reply on it with the listen chip (the compare covers the app\'s own widgets)', cand.listen > 0 && base.listen > 0, `listen chips: base ${base.listen}, cand ${cand.listen}`);
+      if (spec.name === 'session list') chk('the candidate\'s rows carry the three states (working · asks · failed)', ['working', 'asks', 'failed'].every((k) => cand.pop.rs.includes(k)), JSON.stringify(cand.pop.rs));
+      if (spec.populated) chk('the page is populated, in both builds (root list 3 roots · MAIN reply + listen chip + file chip + the QUESTION card · list working/asks/failed rows · transcript code block + image + file chip)', spec.populated(base.pop, base.listen) && spec.populated(cand.pop, cand.listen), `base ${JSON.stringify({ ...base.pop, text: undefined })} listen ${base.listen}; cand ${JSON.stringify({ ...cand.pop, text: undefined })} listen ${cand.listen}`);
       chk('the band is the header\'s own bounding box (not wider), in both builds', bandIsBox(base.hdr, base.fresh) && bandIsBox(cand.hdr, cand.fresh) , `base ${JSON.stringify(base.hdr)}+${BAND_PAD} vs box ${JSON.stringify(base.fresh)}; cand ${JSON.stringify(cand.hdr)}+${BAND_PAD} vs box ${JSON.stringify(cand.fresh)}`);
       chk('the header box is the same size in both builds (nothing below moves)', same(base.hdr, cand.hdr), `${JSON.stringify(base.hdr)} vs ${JSON.stringify(cand.hdr)}`);
       const px = pixOutside(base.png, cand.png, bands);
@@ -2454,9 +2513,10 @@ async function groupT(b) {
   const c = await phone(b);
   await c.addInitScript(() => localStorage.setItem('bifrost-door', 'v2'));
   await c.addInitScript(sampler);
-  const dressed = (p) => p.waitForFunction(() => { const t = (r) => document.querySelector(`[data-testid="root-row"][data-root="${r}"]`)?.dataset.tileUi; return document.querySelectorAll('[data-testid="root-row"]').length >= 2 && [...document.querySelectorAll('[data-testid="root-row"]')].every((r) => r.dataset.tileUi); }, null, { timeout: 30000 }).then(() => true, () => false);
+  const dressed = (p) => p.waitForFunction(() => { const t = (r) => document.querySelector(`[data-testid="root-row"][data-root="${r}"]`)?.dataset.tileUi; const rows = [...document.querySelectorAll('[data-testid="root-row"]')].filter((r) => r.dataset.root !== 'moss'); return rows.length >= 2 && rows.every((r) => r.dataset.tileUi); }, null, { timeout: 30000 }).then(() => true, () => false);
   const framesOf = (p) => p.evaluate(() => window.__tf);
-  const plainFrames = (fr) => fr.filter((rows) => rows.some(([, ui]) => ui === 'plain')).length;
+  // `moss` (the rig's third computer) wears no skin: its tile is plain by design, so it is out of every dressed / plain count here
+  const plainFrames = (fr) => fr.filter((rows) => rows.some(([r, ui]) => r !== 'moss' && ui === 'plain')).length;
   // load 1: cold (nothing kept yet)
   const p1 = await c.newPage();
   await p1.goto(`${APP}/roots`, { waitUntil: 'domcontentloaded' });
