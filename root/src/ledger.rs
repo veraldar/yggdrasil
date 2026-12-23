@@ -39,12 +39,18 @@ const LINE_CHARS: usize = 1100;
 const LABEL_CHARS: usize = 56;
 /// Closed items older than this leave the file (open ones never do).
 const KEEP_CLOSED_MS: u64 = 14 * 86_400_000;
+/// R1223-17: how long an Owner's call put to the owner stays on the roll-up's "put to the owner"
+/// list with no answer. The evaluation runs daily and routes a call that still matters again; an
+/// older ask is history (12-22 08:40: R1220-1, asked 12-20 and settled by the owner at 20:19, and
+/// R1219-2, asked 12-19, still headed the owner's list).
+pub const ASKED_SHOWN_MS: u64 = 86_400_000;
 
 static LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct ClosedBy {
-    /// `dispatched` | `skipped` | `answered` | `remembered`
+    /// `dispatched` | `skipped` | `answered` | `remembered` | `asked` (an Owner's call put to the
+    /// owner; `answered` once the owner's own words answer it)
     pub how: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
@@ -907,6 +913,28 @@ pub fn turn_ended(st: &AppState, door: &str, turn_id: &str, reply: &str) {
     });
 }
 
+/// R1223-17: the owner's own turn at the door (not a session's, a script's or another root's). An
+/// Owner's call that was put to the owner closes as answered when the owner's words name its id or
+/// carry enough of its words (`shares_words`, the same rule that says MAIN asked it). Before, an
+/// asked call stayed "put to the owner" for ever, and the roll-up listed it as waiting.
+pub fn owner_said(st: &AppState, door: &str, text: &str) {
+    if text.trim().is_empty() {
+        return;
+    }
+    let now = now_ms();
+    let have: HashSet<String> = tokens(text).into_iter().collect();
+    edit(st, door, |d| {
+        let mut any = false;
+        for i in d.items.iter_mut().filter(|i| i.kind == "Owner's call" && i.closed_by.as_ref().is_some_and(|c| c.how == "asked")) {
+            if mentions_id(text, &i.id) || shares_words(&have, &i.text) {
+                i.closed_by = Some(ClosedBy { how: "answered".into(), reason: Some(format!("the owner: {}", clip(text.trim(), 80))), at: now, ..Default::default() });
+                any = true;
+            }
+        }
+        ((), any)
+    });
+}
+
 /// Words that say nothing about WHICH question it is: grammar words and the route's own
 /// vocabulary. R1221-5: R1220-1 was closed as "asked" on `has, and, are, the` — two shared
 /// filler words are no question asked.
@@ -1126,6 +1154,7 @@ pub fn rollup_lists(st: &AppState, door: &str) -> Option<(Vec<String>, Vec<Strin
         return None;
     }
     all.sort_by_key(|i| i.opened_at);
+    let now = now_ms();
     let label = |i: &Item| format!("{} {} ({})", i.id, if i.is_alert() { "alert" } else { i.kind.as_str() }, clip(&i.text, 120));
     let (mut waiting, mut owed, mut asked, mut done) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for i in &all {
@@ -1133,7 +1162,9 @@ pub fn rollup_lists(st: &AppState, door: &str) -> Option<(Vec<String>, Vec<Strin
         match (i.state.as_str(), i.closed_by.as_ref()) {
             ("open", _) if i.kind == "Owner's call" || i.is_alert() => waiting.push(label(i)),
             ("open", _) => owed.push(label(i)),
-            (_, Some(c)) if c.how == "asked" => asked.push(format!("{} — asked {}", label(i), when(c.at))),
+            // R1223-17: an ask with no answer for a day is no longer waiting for one
+            (_, Some(c)) if c.how == "asked" && now.saturating_sub(c.at) < ASKED_SHOWN_MS => asked.push(format!("{} — asked {}", label(i), when(c.at))),
+            (_, Some(c)) if c.how == "asked" => done.push(format!("{} — asked {}, no answer in a day: not waiting", label(i), when(c.at))),
             ("dispatched", _) => done.push(format!("{} — handed to {}", label(i), if i.sessions.is_empty() { "a session".to_string() } else { i.sessions.join(", ") })),
             (state, Some(c)) => {
                 let why = c.reason.as_deref().map(|r| format!(": {}", clip(r, 60))).unwrap_or_default();

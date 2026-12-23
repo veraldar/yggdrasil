@@ -46,6 +46,9 @@ the agent's guess, unconfirmed, or drop it. EARLIER ROLL-UP: is an older summary
 `[earlier turn] OWNER: X => Y` (or SESSION …), X is what that sender wrote and Y the first line of the agent's answer. \
 Write \"the owner said / asked / decided\" only for what an OWNER: line holds.";
 
+/// R1223-18: heads the reports under a station digest in the transcript (`main::add_wake_reports`).
+pub const REPORTS_LABEL: &str = "SESSION reports as written (the line above cuts each to a sentence; where they differ, these are right):";
+
 /// Added to `PROMPT` when the roll-up covers one-line digests of past exchanges (a long-lived door).
 pub const DIGEST_NOTE: &str = "The conversation below is a long stretch of days: older exchanges are one line each \
 (oldest first), newer facts override older ones. Keep, with their date and time as written, every fact \
@@ -167,15 +170,27 @@ pub fn prompt_for(digests: bool, cutoff: &str, owner_list: Option<&str>) -> Stri
 /// and all, and the boards said "waiting on you" for days). `waiting` = open Owner's calls and alerts,
 /// `owed` = other open items (the agent's to hand off), `asked` = put to the owner, `done` = handed
 /// off, skipped, answered or closed. Each entry is one line `<id> <kind> (<text>)…`.
+///
+/// R1223-19 (evaluation 12-23, #8532): the asked list was "Put to the owner, open until an OWNER: line
+/// answers it", next to "Waiting on the owner: none" — and the 14:19 roll-up headed those asks "Waiting
+/// on the owner" while nothing waited. Asked is not waiting: the note says so on that list, and says
+/// in words that nothing waits when the waiting list is empty.
 pub fn owner_list_note(waiting: &[String], owed: &[String], asked: &[String], done: &[String]) -> String {
     let list = |v: &[String]| if v.is_empty() { "none".to_string() } else { v.join("; ") };
+    let waits = if waiting.is_empty() {
+        "nothing. Nothing waits on the owner now: if the summary has an owner's list, it says \"Waiting on the owner: nothing\"".to_string()
+    } else {
+        list(waiting)
+    };
     format!(
         "The owner's open list comes from the route ledger (the brain's record, as it stands now), not from the lines below \
-or an earlier roll-up: list as waiting on the owner ONLY these, never another item. Waiting on the owner: {}. \
-Owed by the agent (to hand off, not the owner's): {}. Put to the owner, open until an OWNER: line answers it: {}. \
-Done — never list these as open or waiting on anyone: {}. \
+or an earlier roll-up: list as waiting on the owner ONLY these, never another item.\n\
+Waiting on the owner: {waits}.\n\
+Owed by the agent (to hand off, not the owner's): {}.\n\
+Already put to the owner, NOT waiting on the owner (never list these under \"Waiting on the owner\" and never as open; \
+if named at all, as \"asked <when>\"): {}.\n\
+Done — never list these as open or waiting on anyone: {}.\n\
 An ask, a \"waiting on you\" or an open item in the lines that is not in this ledger is not waiting on the owner: leave it out (the sessions' own open questions are shown live every turn).",
-        list(waiting),
         list(owed),
         list(asked),
         list(done)
@@ -278,6 +293,10 @@ pub fn transcript(convo: &[Value]) -> String {
 /// One user message of the transcript, labelled by its sender (see `transcript`).
 fn user_line(m: &Value, c: &str) -> String {
     if c.starts_with("[earlier turn] ") || c.starts_with("[station turn] ") {
+        // R1223-18: the reports a digested wake carried, whole (the digest keeps a sentence of each)
+        if let Some(r) = m["_report"].as_str().filter(|r| !r.trim().is_empty()) {
+            return format!("{c}\n{REPORTS_LABEL}\n{r}\n\n");
+        }
         return format!("{c}\n\n");
     }
     let who = m["_who"].as_str().map(String::from).unwrap_or_else(|| {

@@ -129,6 +129,9 @@ mod rollup_facts_tests;
 #[path = "rollup_sender_tests.rs"]
 mod rollup_sender_tests;
 #[cfg(test)]
+#[path = "asked_rollup_1223_tests.rs"]
+mod asked_rollup_1223_tests;
+#[cfg(test)]
 #[path = "stale_state_clock_tests.rs"]
 mod stale_state_clock_tests;
 #[cfg(test)]
@@ -4187,6 +4190,10 @@ fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
         user_msg["info"]["meta"]["digest_hint"] = json!(h);
     }
     let prof = session_profile(st, id);
+    // R1223-17: the owner's own words answer an Owner's call that was put to them
+    if prof.name == "coordinator" && speaker_of(&user_msg) == "OWNER" {
+        ledger::owner_said(st, id, &message_text(&user_msg));
+    }
     // root-coord: the door's owner turn carries every undelivered report, frozen on the
     // message at creation (rendered as `[inbox since your last turn]` — cache law)
     // (a message another root's session sent is not the owner's turn: the inbox waits for theirs)
@@ -7516,7 +7523,8 @@ async fn rollup_if_needed(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, mes
         }
         cut.unwrap_or(0)
     };
-    let covered = upstream_history(&live[..cut]);
+    let mut covered = upstream_history(&live[..cut]);
+    add_wake_reports(&mut covered, &live[..cut]);
     if !live[..cut].iter().any(|m| !is_compaction(m) && m["info"]["summary"] != true) {
         return convo; // nothing new to fold in; in-run pruning is all that's left
     }
@@ -7578,6 +7586,59 @@ async fn rollup_if_needed(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, mes
     emit(st, tx, "session.compacted", json!({ "sessionID": id, "messageID": sum["info"]["id"],
         "summarized": cut, "tokensBefore": before, "tokensAfter": after })).await;
     convo
+}
+
+/// Max chars of one session's report a roll-up reads under a station digest.
+const ROLLUP_REPORT_CHARS: usize = 1500;
+
+/// R1223-18 (evaluation 12-23, #8532): a station turn reaches the roll-up as its one-line digest, where
+/// a done report keeps ~90 chars — its first sentence. The 12-22 hub fixer's "I didn't put the backup
+/// back" sat past that cut, and the roll-up wrote "restored from .bak". The summarizer now reads each
+/// digested wake's reports as the wake carried them (`_report`, private: never sent upstream, never
+/// counted in MAIN's context). Matched by the rendered digest line, so only the transcript changes.
+fn add_wake_reports(covered: &mut [Value], stored: &[Value]) {
+    let reports: HashMap<String, String> = stored
+        .iter()
+        .filter(|m| m["info"]["role"] == "user" && is_wake(m))
+        .filter_map(|m| {
+            let d = m["info"]["meta"]["digest"].as_str()?;
+            let r = wake_reports(&message_text(m));
+            (!r.is_empty()).then(|| (labeled_digest(d, &speaker_of(m)), r))
+        })
+        .collect();
+    for u in covered.iter_mut().filter(|u| u["role"] == "user") {
+        if let Some(r) = u["content"].as_str().and_then(|c| reports.get(c)) {
+            u["_report"] = json!(r);
+        }
+    }
+}
+
+/// The reports a stored wake carried (`tree::door_wake_text`): one `"title" (status): <report>` line
+/// per event that carried its report body (done, failed, blocked, stalled, or with links).
+fn wake_reports(text: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut head = String::new();
+    for l in text.lines() {
+        if let Some(rest) = l.strip_prefix("- \"") {
+            // `- "title" (status…): headline (id=…)`
+            let (title, rest) = rest.split_once('"').unwrap_or((rest, ""));
+            let status = rest.trim_start().strip_prefix('(').and_then(|r| r.split([',', ')']).next()).unwrap_or("?");
+            head = format!("\"{title}\" ({status})");
+            continue;
+        }
+        let Some(r) = l.strip_prefix("  report") else { continue };
+        // `  report: body` or `  report (cut: … for the rest): body`
+        let body = if let Some(b) = r.strip_prefix(": ") { b } else { r.split_once("): ").map_or("", |(_, b)| b) };
+        let mut body: String = body.trim().chars().take(ROLLUP_REPORT_CHARS).collect();
+        if body.is_empty() {
+            continue;
+        }
+        if body.chars().count() == ROLLUP_REPORT_CHARS {
+            body.push('…');
+        }
+        out.push(format!("{}: {body}", if head.is_empty() { "a session" } else { head.as_str() }));
+    }
+    out.join("\n")
 }
 
 /// R1222-48: a door's roll-up takes the owner's open list from its route ledger (`None`: no ledger).
