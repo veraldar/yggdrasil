@@ -930,6 +930,51 @@ mod tests {
         let _ = std::fs::remove_dir_all(st.data_dir.as_path());
     }
 
+    /// R1223-5 (eval 12-23 #8576): the owner was talking to thor's MAIN himself (voice room) when the
+    /// link to thor-2 dropped. The drop report told home's MAIN to "send the work again"; MAIN had
+    /// placed nothing there, read the proxy card's 12-20 summary and re-sent it as an order. A drop on
+    /// a peer MAIN wakes MAIN with the loss and the summary's date, and offers nothing to re-send.
+    #[tokio::test]
+    async fn a_dropped_link_to_a_peer_main_offers_nothing_to_resend() {
+        let st = crate::tree::tests::tree_state("link-lost-peer-main");
+        let day = 86_400_000;
+        let said = now_ms() - 3 * day;
+        {
+            let mut ss = st.sessions.lock().unwrap();
+            ss.insert("main".into(), crate::tree::tests::sess("main", "[MAIN]", None, json!({})).1);
+            let card = json!({ "kind": "root-main", "root": "thor-2", "status": "done", "summary": "keep the refeed worker on the sonnet lane on omarchy going", "done_at": said, "updated": said });
+            let (k, mut p) = crate::tree::tests::sess("p_thor", "[MAIN] thor", Some("main"), card);
+            p.info["remote"] = json!({ "root": "thor-2", "id": "ses_c084" });
+            ss.insert(k, p);
+            // a work session home's MAIN placed there keeps the re-send line
+            let (k, mut w) = crate::tree::tests::sess("p_work", "thor refeed", Some("main"), json!({ "status": "working" }));
+            w.info["remote"] = json!({ "root": "thor-2", "id": "ses_w1" });
+            ss.insert(k, w);
+        }
+        let watch = |rid: &str| Watch { root: "thor-2".into(), rid: rid.into(), view_until: 0, turns: vec![PendingTurn { turn_id: Some("msg_o".into()), tag: 1, sink: None, done: None }], busy: None, current: None, early: vec![], lost: false };
+        {
+            let mut ws = st.relay.watches.lock().unwrap();
+            ws.insert("p_thor".into(), watch("ses_c084"));
+            ws.insert("p_work".into(), watch("ses_w1"));
+        }
+        link_lost(&st, "thor-2");
+        let inbox = st.sessions.lock().unwrap()["main"].inbox.clone();
+        assert_eq!(inbox.len(), 2, "{inbox:?}");
+        let of = |id: &str| inbox.iter().find(|e| e["from"] == id).cloned().unwrap();
+        let (peer, work) = (of("p_thor"), of("p_work"));
+        assert_ne!(peer["relevance"], "routine", "the loss still wakes MAIN: {peer}");
+        let wake = crate::tree::door_wake_text(std::slice::from_ref(&peer));
+        assert!(wake.contains("link to thor-2 lost mid-turn"), "the wake carries the loss: {wake}");
+        assert!(!wake.to_lowercase().contains("send the work again"), "nothing offered to re-send: {wake}");
+        assert!(wake.contains("re-send nothing"), "{wake}");
+        let date = crate::usage::short_time(said);
+        assert!(wake.contains(&format!("as of {date}")), "the card summary's date rides the wake ({date}): {wake}");
+        assert_eq!(peer["peer_main"], true);
+        // the other arm: work MAIN placed there still says it may be sent again
+        assert!(work["body"].as_str().unwrap().contains("send the work again"), "{work}");
+        let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+    }
+
     #[test]
     fn a_dropped_line_reads_as_no_answer() {
         assert_eq!(no_answer("lab", "root lab unreachable: error sending request"), "no answer from lab");

@@ -173,6 +173,12 @@ fn age_mark(status: &str, updated: u64) -> String {
     format!("{} ago", ago(updated))
 }
 
+/// When a card's summary was written: `summary_at` (set by `write_card`); a card from before that
+/// stamp falls back to its done report, then its last update.
+pub(crate) fn summary_at(card: &Value) -> Option<u64> {
+    card["summary_at"].as_u64().or(card["done_at"].as_u64()).or(card["updated"].as_u64()).filter(|t| *t > 0)
+}
+
 fn clip(s: &str, n: usize) -> String {
     let t = s.trim();
     if t.chars().count() <= n {
@@ -2952,24 +2958,42 @@ pub fn accept_report(st: &AppState, proxy: &str, mut ev: Value) -> bool {
 /// through the proxy gets it as a failed report (filed, woken like any report), once per drop.
 /// `false`: nobody to tell (no such proxy, or no parent / asker here).
 pub fn link_lost_report(st: &AppState, proxy: &str, root: &str, why: &str) -> bool {
-    let (parent, title, profile) = {
+    let (parent, title, profile, peer_main, said_at) = {
         let sessions = st.sessions.lock().unwrap();
         let Some(s) = sessions.get(proxy).filter(|s| s.info["remote"].is_object()) else { return false };
         let parent = parent_of(s).filter(|p| sessions.contains_key(p)).or_else(|| s.info["asked_by"].as_str().filter(|a| sessions.contains_key(*a)).map(String::from));
-        (parent, title_of(s), crate::profile_name_of(st, &s.info))
+        (parent, title_of(s), crate::profile_name_of(st, &s.info), crate::roots::is_root_main(s), summary_at(&s.info["card"]))
     };
     let Some(parent) = parent else { return false };
     let headline = format!("{why} — link to {root} lost mid-turn");
-    let body = format!(
-        "{why}: the link to root {root} dropped while session {proxy} (“{title}”) was running there. \
-         Its result — or its failure on {root} — did not come back and will not be reported by {root}. \
-         Check that {root} is up (its brain may have stopped), then read it (session_read id={proxy}) or send the work again."
-    );
-    let ev = json!({
+    let body = if peer_main {
+        // R1223-5 (eval 12-23 #8576): the owner was talking to thor's MAIN himself when the link
+        // dropped; "send the work again" made home's MAIN re-send, as an order, the 12-20 summary on
+        // that proxy's card — work it never placed. A peer MAIN's turn is that root's own: the loss
+        // is told, nothing is offered to re-send.
+        let lbl = st.config.peers.label(root);
+        format!(
+            "{why}: the link to root {root} dropped while {lbl}'s MAIN (session {proxy}) was in a turn there. \
+             That turn was {lbl}'s own (the owner may be talking to it directly); its end did not come back. \
+             This is a loss to know, not work of yours: re-send nothing and give {lbl}'s MAIN no task — its card \
+             summary{} is that root's earlier word, not an order. If the owner asks, say the link to {lbl} dropped.",
+            said_at.map(|t| format!(" (as of {})", crate::usage::short_time(t))).unwrap_or_default()
+        )
+    } else {
+        format!(
+            "{why}: the link to root {root} dropped while session {proxy} (“{title}”) was running there. \
+             Its result — or its failure on {root} — did not come back and will not be reported by {root}. \
+             Check that {root} is up (its brain may have stopped), then read it (session_read id={proxy}) or send the work again."
+        )
+    };
+    let mut ev = json!({
         "id": new_id("evt"), "at": now_ms(), "from": proxy, "title": title, "profile": profile,
         "status": "failed", "headline": one_line(&headline, 200), "summary": one_line(&body, 450), "needs": "",
         "relevance": "worth_knowing", "body": body, "delivered": false, "link_lost": root,
     });
+    if peer_main {
+        ev["peer_main"] = json!(true);
+    }
     eprintln!("TREE {proxy} -> {parent}: failed — {headline}");
     deliver(st, &parent, ev);
     true
