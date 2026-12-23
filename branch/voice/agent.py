@@ -1738,6 +1738,8 @@ async def entrypoint(ctx: JobContext) -> None:
             if heard != ev.transcript.strip():
                 logger.info("echo of the reply dropped: %r → %r", ev.transcript[:80], heard[:80])
             if not heard:
+                if tap["owed"] > 0 and time.monotonic() < tap["until"]:
+                    tap["owed"] -= 1  # the tapped turn's final, all echo: it is still the one owed
                 _clear_turn("echo discard")
                 return
         if tap["owed"] > 0 and time.monotonic() < tap["until"]:
