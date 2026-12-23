@@ -13,6 +13,13 @@ import { type Brain, privateLiveKit, serveApp, standInAgent, standInBrain, touch
  *        no pause), stays paused through silence (D2), goes on at "over"
  *   DX-3 the tap on the bars while a turn is open sends it and never mutes
  *   DX-4 D3: ▶ on the "wants to speak" card plays it now, the open turn does not pause it again
+ *   DX-5 the turn opens while the reply is being made: held at its first audio
+ *   DX-6 EARLY-START SPEECH (12-23): a reply streams — the agent forwards its first sentence while the run is
+ *        still going; it is spoken BEFORE the run completes, the second sentence's audio is asked for ahead,
+ *        and when the run ends only the rest follows: every sentence once, none lost, the mic never shut.
+ *        (DX_EARLY=off turns the phone's switch off: this arm must then go RED — nothing before the end)
+ *   DX-7 the switch off (oz-early-speech=0): today's behaviour verbatim — the whole reply, once, at the end
+ *   DX-8 the owner's turn is open while the early sentence lands: held, "wants to speak", ▶ plays it
  */
 const LK = privateLiveKit();
 test.skip(!LK, 'needs the private LiveKit (SV_LK_URL/KEY/SECRET — sim/acceptance/duplex-e2e.sh)');
@@ -34,6 +41,13 @@ test.beforeAll(async ({ browser }) => {
   brain = await standInBrain(90);
   app = await serveApp(brain.url, LK!.appEnv);
   agent = await standInAgent(browser, LK!, 'main');
+});
+// a red scenario prints what the page itself logged (voice / tts events), newest last
+test.afterEach(async ({ page }, info) => {
+  if (info.status === 'passed' || !process.env.DX_DIAG) return;
+  const ev = await page.evaluate(() => JSON.parse(localStorage.getItem('oz-diag') || '[]')).catch(() => []);
+  const t0 = ev[0]?.t || 0;
+  console.log((ev as { t: number; kind: string; msg: string }[]).filter((e) => /voice|tts|busy/.test(e.kind)).slice(-40).map((e) => `  ${((e.t - t0) / 1000).toFixed(1)}s ${e.kind}: ${e.msg}`).join('\n'));
 });
 test.afterAll(async () => {
   await agent?.close();
@@ -197,4 +211,109 @@ test('DX-5: the turn opens WHILE the reply is being made — it is held at its f
   expect.soft(await plays(page), 'nothing played into his turn').toBe(p0);
   await agent!.pushTurn(false);
   await expect.soft.poll(() => plays(page), { timeout: 1_500 }).toBeGreaterThan(p0);
+});
+
+// ── DX-6…8 early-start speech ────────────────────────────────────────────────────────────────────
+const EARLY_OFF = process.env.DX_EARLY === 'off';
+async function earlySwitchOff(page: Page) {
+  await page.addInitScript(() => localStorage.setItem('oz-early-speech', '0'));
+}
+
+test('DX-6: a streaming reply — its first sentence is spoken before the run completes; the rest follows once', async ({ page }) => {
+  if (EARLY_OFF) await earlySwitchOff(page);
+  const said = await recordSpeech(page, 3, 500);
+  await enterHandsFree(page);
+  const m0 = await mutes();
+  const p0 = await plays(page);
+  const S1 = 'DX-6 first sentence is ready.';
+  const S2 = 'The second sentence follows it.';
+  const S3 = 'And the closing tail comes last.';
+  // "over": the agent commits the turn, the brain starts the run (it will write for ~14 s, tools between)
+  await agent!.freeState('processing');
+  await agent!.pushTurn(false);
+  const run = brain.startTurn('');
+  await expect(page.getByTestId('working-row')).toBeVisible({ timeout: 15_000 });
+  const t0 = Date.now();
+  expect(await agent!.early('T6', 1, S1)).toBe(EARLY_OFF ? 'ignored' : 'ok');
+  let firstSound = -1;
+  await expect
+    .poll(async () => ((await plays(page)) > p0 ? (firstSound = Date.now() - t0) : -1), {
+      timeout: 6_000,
+      message: 'the first sentence is spoken while the run is still being written',
+    })
+    .toBeGreaterThan(0)
+    .catch((e) => {
+      if (!EARLY_OFF) throw e;
+    });
+  if (EARLY_OFF) {
+    // red proof of the arm: nothing is said before the run ends
+    expect(firstSound, 'EARLY off: no sound before the run ends').toBeGreaterThan(0);
+    return;
+  }
+  console.log(`  [DX-6] first sound ${firstSound} ms after the first sentence arrived — the run is still going`);
+  expect.soft(said.filter((t) => t.includes('DX-6 first'))).toHaveLength(1);
+  // the second sentence lands while the first plays: its audio is asked for AHEAD (no gap between units)
+  expect(await agent!.early('T6', 2, S2)).toBe('ok');
+  await expect.poll(() => said.filter((t) => t.includes('second sentence')).length, { timeout: 5_000, message: 'the next unit is synthesized while the first plays' }).toBe(1);
+  await expect(speaking(page)).toBeVisible();
+  // the first unit ends (3 s), the second plays (3 s): the run is STILL going — the strip keeps working
+  await page.waitForTimeout(3_400);
+  await expect(page.getByTestId('working-row'), 'the run is still being written: working stays honest').toBeVisible();
+  await page.waitForTimeout(3_200);
+  expect.soft(await agent!.micMuted(), 'the mic stays live').toBe(false);
+  // the run ends: the brain stores the whole reply; only the tail is said, once
+  const tEnd = Date.now();
+  brain.endTurn(run, `${S1} ${S2} ${S3}`);
+  await expect.poll(() => said.filter((t) => t.includes('closing tail')).length, { timeout: 15_000, message: 'the tail is said after the run ends' }).toBe(1);
+  console.log(`  [DX-6] run ended ${tEnd - t0} ms after the first sentence; the tail was asked for ${Date.now() - tEnd} ms later`);
+  await expect(speaking(page)).toHaveCount(0, { timeout: 12_000 });
+  await page.waitForTimeout(1_500);
+  expect(said.filter((t) => /first sentence/.test(t)), 'sentence 1 once').toHaveLength(1);
+  expect(said.filter((t) => /second sentence/.test(t)), 'sentence 2 once').toHaveLength(1);
+  expect(said.filter((t) => /closing tail/.test(t)), 'sentence 3 once').toHaveLength(1);
+  expect(said.filter((t) => /DX-6|second sentence|closing tail/.test(t)).join(' | ')).not.toMatch(/first sentence[\s\S]*first sentence/);
+  expect(said.some((t) => /first sentence/.test(t) && /closing tail/.test(t)), 'no unit repeats an earlier one').toBe(false);
+  expect(said.some((t) => /feel|calm/i.test(t)), 'no plan in the words').toBe(false);
+  expect.soft(await mutes() - m0, 'not one mute of the owner\'s mic').toBe(0);
+  // the mic is back and nothing replays on the next idle
+  const n = said.length;
+  await page.waitForTimeout(3_000);
+  expect(said.length, 'nothing is said again').toBe(n);
+});
+
+test('DX-7: the switch off (oz-early-speech=0) is today — nothing before the end, then the whole reply once', async ({ page }) => {
+  await earlySwitchOff(page);
+  const said = await recordSpeech(page, 3, 500);
+  await enterHandsFree(page);
+  const p0 = await plays(page);
+  await agent!.freeState('processing');
+  await agent!.pushTurn(false);
+  const run = brain.startTurn('');
+  await expect(page.getByTestId('working-row')).toBeVisible({ timeout: 15_000 });
+  expect(await agent!.early('T7', 1, 'DX-7 early sentence.')).toBe('ignored');
+  await page.waitForTimeout(3_000);
+  expect(said.filter((t) => t.includes('DX-7'))).toHaveLength(0);
+  expect(await plays(page), 'no sound before the run ends').toBe(p0);
+  brain.endTurn(run, 'DX-7 early sentence. And the rest of it.');
+  await expect.poll(() => said.filter((t) => t.includes('DX-7')).length, { timeout: 15_000 }).toBe(1);
+  expect(said.find((t) => t.includes('DX-7'))).toBe('DX-7 early sentence. And the rest of it.');
+});
+
+test('DX-8: the owner is talking when the early sentence lands — held, "wants to speak", ▶ plays it; the rest follows after', async ({ page }) => {
+  const said = await recordSpeech(page, 3, 300);
+  await enterHandsFree(page);
+  const p0 = await plays(page);
+  await agent!.pushTurn(true); // he is already saying his next turn
+  const run = brain.startTurn('');
+  await agent!.freeState('processing');
+  await page.waitForTimeout(500);
+  expect(await agent!.early('T8', 1, 'DX-8 held sentence.')).toBe('ok');
+  await expect(page.getByTestId('wants-to-speak')).toBeVisible({ timeout: 15_000 });
+  expect(await plays(page), 'nothing plays into his open turn').toBe(p0);
+  await page.getByTestId('want-play').click();
+  await expect(speaking(page)).toBeVisible({ timeout: 3_000 });
+  await agent!.pushTurn(false);
+  brain.endTurn(run, 'DX-8 held sentence. Then the end.');
+  await expect.poll(() => said.filter((t) => t.includes('Then the end')).length, { timeout: 15_000 }).toBe(1);
+  expect(said.filter((t) => t.includes('held sentence'))).toHaveLength(1);
 });

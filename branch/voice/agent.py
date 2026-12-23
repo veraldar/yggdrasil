@@ -25,6 +25,11 @@ from livekit.agents.llm import ChatContext, LLMStream
 from livekit.agents.voice.room_io import RoomOptions
 from livekit.plugins import openai, silero
 
+try:  # early-start speech: a copy of agent.py without its sibling file simply has no early speech
+    import early_speech
+except ImportError:  # pragma: no cover
+    early_speech = None  # type: ignore[assignment]
+
 load_dotenv()
 
 logger = logging.getLogger("opencode-bridge")
@@ -605,6 +610,10 @@ class OpenCodeLLM(llm.LLM):
         # MAIN decided to switch the phone (its `switch_root` tool, owner 12-09: "you should assess
         # the text and decide to use the tool"): the root name it asked for → the phone (C1)
         self.on_switch_tool: Callable[[str], None] | None = None
+        # early-start speech (12-23, early_speech.py): set by the entrypoint — opens the `reply_early`
+        # stream of ONE hands-free voice turn (the phone says each completed sentence while the rest
+        # is still being written). None = the phone hears the reply when it is whole, as before.
+        self.early_start: Callable[[], "early_speech.EarlySender | None"] | None = None
 
     @staticmethod
     def _slugify(title: str) -> str:
@@ -817,6 +826,27 @@ class OpenCodeLLM(llm.LLM):
 
 
 class OpenCodeStream(LLMStream):
+    async def _early_tee(self, stream: AsyncIterable[str]) -> AsyncIterable[str]:
+        """The turn's sentences, unchanged, and each one that may be said also goes to the phone
+        (`reply_early`): it starts the reply at the first sentence. Whatever happens to the stream,
+        the phone is told it is over."""
+        sender = None
+        try:
+            sender = self._oc.early_start() if self._oc.early_start is not None else None
+        except Exception as e:  # noqa: BLE001 — the reply goes on whatever happens
+            logger.warning("early speech: %s", e)
+        filt = early_speech.EarlyFilter()
+        try:
+            async for chunk in stream:
+                if sender is not None:
+                    say = filt.push(chunk)
+                    if say:
+                        sender.sentence(say)
+                yield chunk
+        finally:
+            if sender is not None:
+                sender.done()
+
     def _refused(self, e: "OpenCodeLLM.Delivered", text: str) -> None:
         """C4: a turn the brain refused because the root it goes to does not answer, and nothing was
         sent there (`code: root_unreachable`, `sent: false`) — the phone is told (switch_dropped)."""
@@ -932,8 +962,11 @@ class OpenCodeStream(LLMStream):
         # they arrive; AGENT_STREAM_TTS=0 restores wait-for-completion verbatim.
         if os.environ.get("AGENT_STREAM_TTS", "1") != "0":
             spoke = False
+            stream = self._oc.ask_stream(send, voice)
+            if voice and mode == "free" and not written and self._oc.early_start is not None and early_speech is not None:
+                stream = self._early_tee(stream)
             try:
-                async for chunk in self._oc.ask_stream(send, voice):
+                async for chunk in stream:
                     spoke = True
                     self._event_ch.send_nowait(
                         llm.ChatChunk(id="opencode", delta=llm.ChoiceDelta(content=chunk + " "))
@@ -1679,6 +1712,35 @@ async def entrypoint(ctx: JobContext) -> None:
     oc_llm.held_turn = _held_turn
     oc_llm.on_refused = _on_refused
     oc_llm.on_switch_tool = _on_switch_tool
+
+    # early-start speech (12-23): each completed sentence of a hands-free voice turn goes to the phone
+    # (`reply_early`) while the rest is still being written — the phone speaks the reply, this agent's
+    # own TTS is off. EARLY_SPEECH=0 restores today's behaviour verbatim; a phone without the method
+    # (an older app) turns it off for this room after the first refusal.
+    early_room = {"unsupported": False}
+
+    async def _early_send(payload: dict) -> None:
+        try:
+            await ctx.room.local_participant.perform_rpc(
+                destination_identity=human_identity,
+                method="reply_early",
+                payload=json.dumps(payload, ensure_ascii=False),
+                response_timeout=4_000,
+            )
+        except Exception as e:  # noqa: BLE001
+            if getattr(e, "code", None) == 1400:  # UNSUPPORTED_METHOD: an app without early speech
+                early_room["unsupported"] = True
+                logger.info("early speech: the phone has no reply_early — off for this room")
+            raise
+
+    def _early_start():
+        if early_speech is None or not early_speech.enabled() or early_room["unsupported"]:
+            return None
+        if mode_state.get("mode") != "free":
+            return None
+        return early_speech.EarlySender(_early_send)
+
+    oc_llm.early_start = _early_start
 
     @session.on("user_state_changed")
     def _on_user_state(ev) -> None:

@@ -141,8 +141,10 @@ export async function standInBrain(count = 90) {
       state.busy = true;
       return push(message(state.msgs.length, 'assistant', text, stamp(), false));
     },
-    endTurn(id: string) {
+    /** the run ends; `finalText` (early-start speech): the reply as the brain stores it when it is whole */
+    endTurn(id: string, finalText?: string) {
       const m = state.msgs.find((x) => x.info.id === id);
+      if (m && finalText !== undefined) m.parts = [{ type: 'text', text: finalText }];
       if (m) m.info.time.completed = Date.now();
       state.busy = false;
       emit({ type: 'message.updated', properties: { sessionID: SID, info: m?.info } });
@@ -317,6 +319,16 @@ export async function standInAgent(browser: Browser, lk: NonNullable<ReturnType<
             .performRpc({ destinationIdentity: to, method: 'free_state', payload: JSON.stringify({ state }) })
             .catch(() => 'err'),
         { state, to: `user_${room}` }
+      ),
+    /** early-start speech (12-23): the agent forwards one completed sentence of the reply being written
+     *  (`reply_early`); `done` closes the stream. Returns the phone's answer ("ok", "ignored"). */
+    early: (turn: string, seq: number, text: string, done = false) =>
+      page.evaluate(
+        ({ turn, seq, text, done, to }) =>
+          (window as unknown as { __room: import('livekit-client').Room }).__room.localParticipant
+            .performRpc({ destinationIdentity: to, method: 'reply_early', payload: JSON.stringify({ turn, seq, text, done }) })
+            .catch((e: Error) => `err: ${e.message}`),
+        { turn, seq, text, done, to: `user_${room}` }
       ),
     /** every mute/unmute of the owner's microphone the room saw, and whether it is muted now */
     micEvents: () => page.evaluate(() => (window as unknown as { __micEvents: { muted: boolean; at: number }[] }).__micEvents),
