@@ -281,6 +281,16 @@ export async function standInAgent(browser: Browser, lk: NonNullable<ReturnType<
           for (const pub of p.trackPublications.values()) if (pub.source === 'microphone') return pub.isMuted;
         return null;
       };
+      // what the phone tells the agent its deck is saying (echo stripping): every deck_state, in order
+      (window as unknown as { __deck: { speaking: boolean; text?: string }[] }).__deck = [];
+      r.localParticipant.registerRpcMethod('deck_state', async (data) => {
+        try {
+          (window as unknown as { __deck: unknown[] }).__deck.push(JSON.parse(data.payload));
+        } catch {
+          /* not json */
+        }
+        return 'ok';
+      });
       // the tap on the bars asks the agent to commit the turn
       r.localParticipant.registerRpcMethod('commit_turn', async () => {
         ww.__commits++;
@@ -333,6 +343,8 @@ export async function standInAgent(browser: Browser, lk: NonNullable<ReturnType<
     /** every mute/unmute of the owner's microphone the room saw, and whether it is muted now */
     micEvents: () => page.evaluate(() => (window as unknown as { __micEvents: { muted: boolean; at: number }[] }).__micEvents),
     micMuted: () => page.evaluate(() => (window as unknown as { __micMuted: () => boolean | null }).__micMuted()),
+    /** every deck_state the phone sent (speaking + the words, for the agent's echo stripping) */
+    deckStates: () => page.evaluate(() => (window as unknown as { __deck: { speaking: boolean; text?: string }[] }).__deck),
     commits: () => page.evaluate(() => (window as unknown as { __commits: number }).__commits),
     /** what the voice agent does when it hears a deck command ("stop", "catch up" …): the phone's
      *  voice_command RPC */

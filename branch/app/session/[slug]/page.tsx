@@ -651,7 +651,10 @@ export default function SessionView({
   // duplex 12-17: only a deck that is (about to be) heard counts — a held reply and a paused one
   // make no sound, so what the owner says over them is theirs
   const deckSpeaking = speech.phase === 'playing' || (speech.phase === 'loading' && !speech.held);
-  const deckText = deckSpeaking ? lastSpoken().text : '';
+  // early-start speech: the reply is said in several units — the agent strips the echo of ALL of them (a unit's
+  // recognition comes back when later ones are already playing), so it is told the words said so far
+  const earlyEchoRef = useRef<() => string>(() => '');
+  const deckText = deckSpeaking ? earlyEchoRef.current() || lastSpoken().text : '';
   useEffect(() => tellDeckState(roomRef.current, deckSpeaking, deckText), [deckSpeaking, deckText]);
   const modeRef = useRef<Mode>('text');
   const unmountedRef = useRef(false);
@@ -2554,6 +2557,7 @@ export default function SessionView({
       log: (m) => diagEvent('voice', m),
     });
   }
+  earlyEchoRef.current = () => (earlyRef.current?.busy() ? earlyRef.current.echoText() : '');
   earlyPortRef.current = {
     speak: (u) => {
       // the once-only guards see this reply as spoken from its first sentence (the message itself is
@@ -2597,13 +2601,29 @@ export default function SessionView({
   const earlyRpcRef = useRef<(turn: string, seq: number, text: string, done: boolean) => boolean>(() => false);
   earlyRpcRef.current = (turn, seq, text, done) => {
     // only while a hands-free turn is being answered (after "over", the cycle is processing)
-    if (modeRef.current !== 'free' || freeCycleRef.current !== 'processing') return false;
+    if (modeRef.current !== 'free' || freeCycleRef.current !== 'processing') {
+      if (seq === 1) diagEvent('voice', `early speech: ignored (${modeRef.current}/${freeCycleRef.current})`);
+      return false;
+    }
     try {
       if (localStorage.getItem('oz-early-speech') === '0') return false;
     } catch {
       /* private mode: the default (on) */
     }
-    return earlyRef.current!.feed(turn, seq, text, done);
+    // replies that finished and wait to be said come first (oldest first, as ever): a newer reply never
+    // starts ahead of them — it waits for its full text and takes its place in the line (the tap-while-a-run-
+    // is-going case: the first turn's reply is in the transcript when the second turn's first sentence comes)
+    if (!earlyRef.current!.active() || earlyRef.current!.complete()) {
+      const waiting = planBacklog(speakMsgs, Math.max(lastHeard(slug), speakFloorRef.current)).say;
+      if (waiting.length) {
+        if (seq === 1) diagEvent('voice', `early speech: ${waiting.length} finished repl${waiting.length === 1 ? 'y waits' : 'ies wait'} to be said first — turn ${turn} waits for its full text`);
+        return false;
+      }
+    }
+    const ok = earlyRef.current!.feed(turn, seq, text, done);
+    if (!ok) diagEvent('voice', `early speech: turn ${turn} waits for the full reply (another early reply is still being said)`);
+    else if (seq === 1) diagEvent('voice', `early speech: turn ${turn} — first sentence in`);
+    return ok;
   };
   /** the agent says whether the owner's turn is open (words since the last "over", or speaking);
    *  no agent / no answer = closed, a reply is never held hostage */

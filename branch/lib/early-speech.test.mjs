@@ -57,6 +57,12 @@ test('R6 the feeling plan of the finished reply: never in the words, its cues la
   assert.ok(r.cues.some((c) => c.emo === 'determined'), JSON.stringify(r.cues));
 });
 
+test('R6b the feeling in force where the rest begins carries over to its first word', () => {
+  const final = 'All green. The deploy failed and then I fixed it.\n\n<feel>\ncalm\n"The deploy failed": frustrated\n</feel>';
+  const r = restAfter('All green. The deploy failed', final); // the early part ends inside the frustrated stretch
+  assert.ok(r.cues.length >= 1 && r.cues[0].charStart === 0, JSON.stringify(r.cues));
+});
+
 test('R7 a repeated sentence is not mistaken: the boundary is where the said words end, nearest to their length', () => {
   const r = restAfter('Okay. Done with that one.', 'Okay. Done with that one. Okay. Done with the next one.');
   assert.equal(r.text, 'Okay. Done with the next one.');

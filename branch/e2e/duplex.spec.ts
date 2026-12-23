@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { type Brain, privateLiveKit, serveApp, standInAgent, standInBrain, touchTap } from './fixtures/visibility-rig';
+import { type Brain, message, privateLiveKit, serveApp, standInAgent, standInBrain, touchTap } from './fixtures/visibility-rig';
 
 /**
  * DUPLEX 12-17 — hands-free where nothing shuts the owner's mic (spec voice-duplex-spec.md rev 2).
@@ -20,6 +20,8 @@ import { type Brain, privateLiveKit, serveApp, standInAgent, standInBrain, touch
  *        (DX_EARLY=off turns the phone's switch off: this arm must then go RED — nothing before the end)
  *   DX-7 the switch off (oz-early-speech=0): today's behaviour verbatim — the whole reply, once, at the end
  *   DX-8 the owner's turn is open while the early sentence lands: held, "wants to speak", ▶ plays it
+ *   DX-9 a finished reply still waits to be said (two runs back to back, the tap case): the newer reply's early sentence
+ *        does not start ahead of it — oldest first, each once, none lost
  */
 const LK = privateLiveKit();
 test.skip(!LK, 'needs the private LiveKit (SV_LK_URL/KEY/SECRET — sim/acceptance/duplex-e2e.sh)');
@@ -215,6 +217,11 @@ test('DX-5: the turn opens WHILE the reply is being made — it is held at its f
 
 // ── DX-6…8 early-start speech ────────────────────────────────────────────────────────────────────
 const EARLY_OFF = process.env.DX_EARLY === 'off';
+/** the replies of the scenarios before this one are in the shared stand-in brain's transcript: on this fresh page they
+ *  read as unheard, and a finished reply that waits to be said goes BEFORE a newer reply's early start (as it always did) */
+async function allHeard(page: Page) {
+  await page.evaluate(() => localStorage.setItem('oz-heard', JSON.stringify({ main: Date.now(), [location.pathname.split('/').pop() || '']: Date.now() })));
+}
 async function earlySwitchOff(page: Page) {
   await page.addInitScript(() => localStorage.setItem('oz-early-speech', '0'));
 }
@@ -223,6 +230,7 @@ test('DX-6: a streaming reply — its first sentence is spoken before the run co
   if (EARLY_OFF) await earlySwitchOff(page);
   const said = await recordSpeech(page, 3, 500);
   await enterHandsFree(page);
+  await allHeard(page);
   const m0 = await mutes();
   const p0 = await plays(page);
   const S1 = 'DX-6 first sentence is ready.';
@@ -234,7 +242,7 @@ test('DX-6: a streaming reply — its first sentence is spoken before the run co
   const run = brain.startTurn('');
   await expect(page.getByTestId('working-row')).toBeVisible({ timeout: 15_000 });
   const t0 = Date.now();
-  expect(await agent!.early('T6', 1, S1)).toBe(EARLY_OFF ? 'ignored' : 'ok');
+  expect.soft(await agent!.early('T6', 1, S1), 'the phone takes the early sentence').toBe(EARLY_OFF ? 'ignored' : 'ok');
   let firstSound = -1;
   await expect
     .poll(async () => ((await plays(page)) > p0 ? (firstSound = Date.now() - t0) : -1), {
@@ -261,6 +269,10 @@ test('DX-6: a streaming reply — its first sentence is spoken before the run co
   await expect(page.getByTestId('working-row'), 'the run is still being written: working stays honest').toBeVisible();
   await page.waitForTimeout(3_200);
   expect.soft(await agent!.micMuted(), 'the mic stays live').toBe(false);
+  // the agent strips the echo of ALL the units said so far (a unit's recognition comes back after the next one began)
+  const ds = (await agent!.deckStates()).filter((d) => d.speaking && d.text);
+  expect.soft(ds.length, 'deck_state told the agent its words').toBeGreaterThan(0);
+  expect.soft(ds[ds.length - 1]?.text || '', 'the last deck_state carries the words of both units').toMatch(/first sentence[\s\S]*second sentence/);
   // the run ends: the brain stores the whole reply; only the tail is said, once
   const tEnd = Date.now();
   brain.endTurn(run, `${S1} ${S2} ${S3}`);
@@ -285,6 +297,7 @@ test('DX-7: the switch off (oz-early-speech=0) is today — nothing before the e
   await earlySwitchOff(page);
   const said = await recordSpeech(page, 3, 500);
   await enterHandsFree(page);
+  await allHeard(page);
   const p0 = await plays(page);
   await agent!.freeState('processing');
   await agent!.pushTurn(false);
@@ -302,6 +315,7 @@ test('DX-7: the switch off (oz-early-speech=0) is today — nothing before the e
 test('DX-8: the owner is talking when the early sentence lands — held, "wants to speak", ▶ plays it; the rest follows after', async ({ page }) => {
   const said = await recordSpeech(page, 3, 300);
   await enterHandsFree(page);
+  await allHeard(page);
   const p0 = await plays(page);
   await agent!.pushTurn(true); // he is already saying his next turn
   const run = brain.startTurn('');
@@ -316,4 +330,26 @@ test('DX-8: the owner is talking when the early sentence lands — held, "wants 
   brain.endTurn(run, 'DX-8 held sentence. Then the end.');
   await expect.poll(() => said.filter((t) => t.includes('Then the end')).length, { timeout: 15_000 }).toBe(1);
   expect(said.filter((t) => t.includes('held sentence'))).toHaveLength(1);
+});
+
+test('DX-9: a finished reply waits to be said — the newer reply\'s early sentence does not start ahead of it', async ({ page }) => {
+  const said = await recordSpeech(page, 2, 300);
+  await enterHandsFree(page);
+  await allHeard(page);
+  await agent!.freeState('processing');
+  await agent!.pushTurn(false);
+  // run A finished while run B (queued behind it) is going: A's reply is in the transcript, no idle yet
+  const t = Math.max(Date.now(), (brain.state.msgs[brain.state.msgs.length - 1]?.info.time.created || 0) + 1);
+  brain.state.msgs.push(message(brain.state.msgs.length, 'assistant', 'DX-9 older reply first.', t, true));
+  const run = brain.startTurn('');
+  await expect(page.getByTestId('working-row')).toBeVisible({ timeout: 15_000 });
+  await page.waitForTimeout(2_500); // the poll shows A's reply
+  expect(await agent!.early('T9', 1, 'DX-9 newer reply second.'), 'the newer early sentence waits behind the finished reply').toBe('ignored');
+  await page.waitForTimeout(1_000);
+  expect(said.filter((x) => x.includes('DX-9')), 'nothing is said while the run goes on').toHaveLength(0);
+  brain.endTurn(run, 'DX-9 newer reply second.');
+  await expect.poll(() => said.filter((x) => x.includes('DX-9')).length, { timeout: 25_000 }).toBe(2);
+  await page.waitForTimeout(6_000);
+  const nine = said.filter((x) => x.includes('DX-9'));
+  expect(nine, 'oldest first, each once').toEqual(['DX-9 older reply first.', 'DX-9 newer reply second.']);
 });

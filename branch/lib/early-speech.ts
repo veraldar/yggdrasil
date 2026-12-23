@@ -60,7 +60,11 @@ export function restAfter(saidRaw: string, finalRaw: string): Rest {
     const lead = tail.length - tail.trimStart().length;
     const text = tail.trim();
     const from = idx + lead;
-    return { text, cues: fin.cues.filter((c) => c.charStart >= from).map((c) => ({ ...c, charStart: c.charStart - from })), how };
+    const cues = fin.cues.filter((c) => c.charStart >= from).map((c) => ({ ...c, charStart: c.charStart - from }));
+    // the feeling in force where the rest begins (the last cue before it) carries over: the rest does not start neutral
+    const carry = fin.cues.filter((c) => c.charStart < from).pop();
+    if (carry && text && !cues.some((c) => c.charStart <= 0)) cues.unshift({ ...carry, charStart: 0 });
+    return { text, cues, how };
   };
   if (!said.text) return cut(0, 'exact');
   const f = squash(fin.text);
@@ -118,6 +122,7 @@ export class EarlyReply {
   /** the finished reply it was matched to (its created time) */
   boundTime = 0;
   private nextSeq = 1;
+  private spokenLog: string[] = []; // the words of every unit handed to the deck, in order
   private later = new Map<number, { text: string; done: boolean }>();
   firstAt = 0; // when the first sentence arrived
   firstSoundMs = 0; // …and how long until the deck started it
@@ -129,6 +134,12 @@ export class EarlyReply {
   /** a reply is in progress here: sentences were taken, and it is not over */
   active(): boolean {
     return !this.dead && (this.started || this.open.length > 0 || this.queue.length > 0 || this.said !== '');
+  }
+  /** The words said so far across all its units, for the agent's echo stripping (deck_state): the speech
+   *  recognition of a unit comes back 8–15 s after the unit, when later units are already playing — the
+   *  agent must still know those words are the phone's own voice. The latest words, within the RPC's size. */
+  echoText(): string {
+    return this.spokenLog.join(' ').slice(-3900);
   }
   /** it still has something to say or is waiting for its end (the mic must not be handed back yet) */
   busy(): boolean {
@@ -149,6 +160,7 @@ export class EarlyReply {
     this.queue = [];
     this.open = [];
     this.nextSeq = 1;
+    this.spokenLog = [];
     this.later.clear();
     this.firstAt = this.firstSoundMs = 0;
   }
@@ -218,6 +230,7 @@ export class EarlyReply {
         } finally {
           this.starting = false;
         }
+        if (ok) this.spokenLog.push(u.cues ? u.text : shape(u.text).text);
         if (!ok) this.playing = false;
         else if (!this.started) {
           this.started = true;

@@ -12,10 +12,13 @@ This module is the agent's half and holds no livekit import (tested alone, test_
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import re
 import uuid
 from typing import Awaitable, Callable
+
+log = logging.getLogger("opencode-bridge")
 
 # the brain drops these as offers (root/src/main.rs sanitize_words) — said early they would be said
 # once more than the stored reply has them
@@ -119,6 +122,7 @@ class EarlySender:
         if self._closed:
             return
         self._closed = True
+        log.info("early speech: turn %s — %d sentence(s) forwarded", self.turn, self.seq)
         if self.seq:
             self.seq += 1
             self._q.put_nowait({"turn": self.turn, "seq": self.seq, "text": "", "done": True})
