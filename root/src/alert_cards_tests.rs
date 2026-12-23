@@ -411,11 +411,16 @@ fn the_names_come_from_the_roots_registry_and_the_trunk_directory() {
 
 /// The wake runs a real turn against an engine that refuses connections (upstream 127.0.0.1:1):
 /// the reports the wake took are in the inbox again, undelivered, and a retry is scheduled.
+/// (R1223-14: a trunk alert needs no engine any more — the brain says it, engine or not; the
+/// automation's result beside it is what the engine error puts back.)
 #[tokio::test]
 async fn a_wake_against_an_unreachable_engine_is_not_lost() {
     let st = tree_state("adc-e2e-wake");
     door(&st);
-    st.sessions.lock().unwrap().get_mut("main").unwrap().inbox = vec![external("d1", now_ms(), "[trunk alert] the trunk is not answering since 06:09 (connect, 2 test requests failed)", false)];
+    let alert = "[trunk alert] the trunk is not answering since 06:09 (connect, 2 test requests failed)";
+    // an automation's result (no session to check it against: it always goes back)
+    let result = external("r1", now_ms(), "[eval] daily eval finished: 3 failed", false);
+    st.sessions.lock().unwrap().get_mut("main").unwrap().inbox = vec![external("d1", now_ms(), alert, false), result];
     wake(&st, "main");
     let mut back = false;
     for _ in 0..400 {
@@ -423,10 +428,68 @@ async fn a_wake_against_an_unreachable_engine_is_not_lost() {
         let s = st.sessions.lock().unwrap();
         let main = s.get("main").unwrap();
         if main.info["wake_retry"]["n"].as_u64() == Some(1) {
-            back = main.inbox.iter().all(|e| e["delivered"] != true);
+            back = main.inbox.iter().all(|e| (e["id"] == "d1") == (e["delivered"] == true));
             break;
         }
     }
     assert!(back, "the report went back in the inbox: {:?}", st.sessions.lock().unwrap().get("main").unwrap().inbox);
     assert!(st.wakes.lock().unwrap().contains("main"), "and a wake is scheduled for it");
+    let said = st.sessions.lock().unwrap().get("main").unwrap().messages.iter().any(|m| m["info"]["role"] == "assistant" && crate::message_text(m) == alert);
+    assert!(said, "the alert was said with no engine");
+}
+
+// ── 2c. R1223-14: the brain says a new trunk alert itself ───────────────────────────────────────
+
+fn main_messages(st: &AppState) -> Vec<Value> {
+    st.sessions.lock().unwrap().get("main").unwrap().messages.clone()
+}
+
+/// 12-22 12:30 (#8551 → #8552): the wake asked MAIN for ONE line about a new alert and qwen4 wrote a
+/// 15-line board around it; 19:45 (#8582) the line came out as "the Mac root thor is down". The
+/// brain writes the alert's own line into MAIN's chat — no model turn — and its ledger item is told.
+#[tokio::test]
+async fn a_new_trunk_alert_is_said_by_the_brain_word_for_word() {
+    let st = tree_state("adc-brain-says");
+    door(&st);
+    let line = "[trunk alert] the trunk is not answering since 19:37 (home root omarchy → ap.veraldar.org → omarchy: ap.veraldar.org answered, omarchy gave no reply (504); 2 test requests failed)";
+    let ev = external("d1", now_ms(), line, false);
+    st.sessions.lock().unwrap().get_mut("main").unwrap().inbox = vec![ev.clone()];
+    crate::ledger::on_report(&st, "main", &ev);
+    assert_eq!(crate::ledger::items(&st, "main").iter().filter(|i| i.state == "open").count(), 1, "the alert opened a tell-the-owner item");
+    wake(&st, "main");
+    let msgs = main_messages(&st);
+    assert_eq!(msgs.len(), 1, "one message, no model turn: {msgs:?}");
+    assert!(msgs[0]["info"]["role"] == "assistant" && crate::message_text(&msgs[0]) == line, "the line as the watcher wrote it: {msgs:?}");
+    assert!(msgs[0]["info"]["meta"]["internal"].is_null() && msgs[0]["info"]["meta"]["folded"].is_null() && msgs[0]["info"]["meta"]["autoReply"].is_null(),
+        "the owner sees it and MAIN reads it back: {}", msgs[0]["info"]);
+    assert!(st.sessions.lock().unwrap().get("main").unwrap().inbox.iter().all(|e| e["delivered"] == true));
+    let items = crate::ledger::items(&st, "main");
+    assert!(items.iter().all(|i| i.state == "closed" && i.closed_by.as_ref().is_some_and(|c| c.how == "answered")), "told: {items:?}");
+    // the next run repeats the same outage: delivered, said by nobody
+    st.sessions.lock().unwrap().get_mut("main").unwrap().inbox.push(external("d2", now_ms() + 1, &line.replace("19:37", "19:42"), false));
+    wake(&st, "main");
+    assert_eq!(main_messages(&st).len(), 1, "a repeat is not said again: {:?}", main_messages(&st));
+    // the recovery is said too
+    let back = "[trunk alert] the trunk answers again (19:52; it was not answering since 19:37; home root omarchy → ap.veraldar.org → omarchy)";
+    st.sessions.lock().unwrap().get_mut("main").unwrap().inbox.push(external("d3", now_ms() + 2, back, false));
+    wake(&st, "main");
+    let msgs = main_messages(&st);
+    assert!(msgs.len() == 2 && crate::message_text(&msgs[1]) == back, "{msgs:?}");
+}
+
+/// With a session's result in the same wake, MAIN is still woken for that — and its wake carries
+/// no alert to retell: the brain said it already.
+#[tokio::test]
+async fn an_alert_beside_other_news_is_said_by_the_brain_and_the_rest_wakes_main() {
+    let st = tree_state("adc-brain-says-mixed");
+    door(&st);
+    let line = "[trunk alert] the trunk is not answering since 06:09 (home root omarchy → ap.veraldar.org → omarchy: omarchy could not connect to ap.veraldar.org; 2 test requests failed)";
+    let done = json!({ "id": "s1", "at": now_ms(), "from": "kid", "title": "Fix", "status": "done", "headline": "fixed, a1b2c3", "needs": "", "relevance": "worth_knowing", "delivered": false });
+    st.sessions.lock().unwrap().get_mut("main").unwrap().inbox = vec![external("d1", now_ms(), line, false), done];
+    wake(&st, "main");
+    let msgs = main_messages(&st);
+    assert!(msgs.iter().any(|m| m["info"]["role"] == "assistant" && crate::message_text(m) == line), "the brain said the alert: {msgs:?}");
+    let wake_text = msgs.iter().filter(|m| m["info"]["role"] == "user").map(crate::message_text).collect::<Vec<_>>().join("\n");
+    assert!(wake_text.contains("fixed, a1b2c3") && wake_text.contains(OUTCOME_ASK), "the result still wakes MAIN: {wake_text}");
+    assert!(!wake_text.contains("trunk alert") && !wake_text.contains(ALERT_ALSO) && !wake_text.contains(ALERT_ASK), "and no alert is left for it to retell: {wake_text}");
 }
