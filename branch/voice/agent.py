@@ -291,6 +291,29 @@ def _close(spoken: str, name: str) -> bool:
     return d <= 1 or (same and d <= len(t) // 2)
 
 
+def _nearest(spoken: str, names: list[str]) -> str | None:
+    """The last resort of a switch command whose name matched nothing: the ONE live name nearest to
+    what the STT wrote, when it is near in letters and in sound. "Omachi" → omarchy (owner 12-23
+    21:1x, 3 of 4 switches lost: letters 2 off, sound key 1 off). Names of 5+ letters only (short
+    names stay with `_close`), and a tie is no guess."""
+    s = spoken.replace(" ", "")
+    if len(s) < 4:
+        return None
+    ps = _phon(s)
+    scored = []
+    for n in names:
+        t = _fold(n).replace(" ", "")
+        if len(t) < 5:
+            continue
+        d = _lev(s, t)
+        if d <= max(2, len(t) // 3) and _lev(ps, _phon(t)) <= 1:
+            scored.append((d, n))
+    scored.sort()
+    if not scored or (len(scored) > 1 and scored[1][0] == scored[0][0]):
+        return None
+    return scored[0][1]
+
+
 def match_root(spoken: str, home: str | None, roots: list[str]) -> str | None:
     """The canonical root name a spoken name means, or None. `home`: home's name (GET /root `name`),
     `roots`: the joined roots' names (`roots[].name`). Exact name (a hyphen said as a space) first,
@@ -313,7 +336,9 @@ def match_root(spoken: str, home: str | None, roots: list[str]) -> str | None:
             if len(hits) == 1:
                 return hits.pop()
         close = [n for n in names if _close(k, n)]
-        return close[0] if len(close) == 1 else None
+        if len(close) == 1:
+            return close[0]
+        return _nearest(k, names) if not close else None
 
     hit = one(key, True)
     if hit is not None:
@@ -335,6 +360,31 @@ def match_root(spoken: str, home: str | None, roots: list[str]) -> str | None:
     if len(w) >= 2 and w[-1] == "s":  # "thor's" → "thor s"
         w = w[:-1]
     return one(" ".join(w), True) if w and " ".join(w) != key else None
+
+
+# ---- a backchannel over a playing reply (owner 12-23 21:23:43 "Yeah." paused the reply until ▶): the
+# whole utterance is only an acknowledgement — the reply goes on, nothing opens his turn, nothing is
+# sent. "wait", "no", "stop" are not in it (a command or a real turn).
+BACKCHANNEL_CORE = {"yeah", "yes", "yep", "yup", "ya", "ok", "okay", "k", "mhm", "mm", "mmm", "hmm", "hm", "mmhmm",
+                    "uh", "huh", "uhhuh", "right", "sure", "alright", "cool", "nice", "great", "good", "perfect",
+                    "exactly", "true", "indeed", "interesting", "wow", "gotcha", "oui", "ouais", "voila", "daccord"}
+BACKCHANNEL_PHRASES = {"got it", "i see", "all right", "uh huh", "mm hmm", "d accord", "makes sense", "fair enough",
+                       "that s right", "c est vrai", "je vois"}
+BACKCHANNEL_FILLERS = {"oh", "ah", "very", "so", "really", "that", "s", "yes", "okay", "ok", "and", "c", "est", "tres"}
+
+
+def is_backchannel(text: str) -> bool:
+    """A whole utterance that only acknowledges ("Yeah.", "Mm-hmm.", "Very cool.", "OK, got it."), ≤ 4 words."""
+    k = _fold(text)
+    if not k:
+        return False
+    for ph in BACKCHANNEL_PHRASES:
+        k = re.sub(rf"\b{ph}\b", " _bc_ ", k)
+    w = k.split()
+    if not w or len(w) > 4:
+        return False
+    core = [x for x in w if x == "_bc_" or x in BACKCHANNEL_CORE]
+    return bool(core) and all(x == "_bc_" or x in BACKCHANNEL_CORE or x in BACKCHANNEL_FILLERS for x in w)
 
 
 # ---- yes / no to a question the phone just said (contract C2 expect_yes): one WHOLE utterance
@@ -1839,6 +1889,12 @@ async def entrypoint(ctx: JobContext) -> None:
         if speaking and not deck["text"] and not _norm(heard).endswith("over"):
             _clear_turn("speaking discard")
             logger.info("heard over a playing reply (no text to tell its echo): dropped: %r", transcript[:80])
+            return
+        if over_reply and not turn_text.strip() and is_backchannel(heard) and not _norm(heard).endswith("over"):
+            # "yeah" / "ok" / "mm-hmm" over the reply: an acknowledgement, not a turn — the reply goes on
+            # (no turn_state push, so the phone never pauses it) and the word is not sent
+            _clear_turn("backchannel")
+            logger.info("backchannel over the reply — it goes on: %r", heard[:40])
             return
         if speaking:
             logger.info("owner's words over a playing reply — their turn opens, the reply pauses: %r", heard[:80])
