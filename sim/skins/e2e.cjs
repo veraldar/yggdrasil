@@ -1989,7 +1989,6 @@ async function refusalArm(b) {
 // One header in all three sets: [roots] [back] title … [artifacts] [sessions icon + asks badge] [⋮]. The log / context / search /
 // settings keys live behind ⋮, closed by default. Every arm per set (plain, soft, edge); the NEW arms can each go red once:
 //   E2E_HEADER_RED=outside  a key (head-toggle) is drawn in the header row outside ⋮      → "closed by default" goes red
-//   E2E_HEADER_RED=artifacts the artifacts key is dropped from a home session's header         → "session header" + "artifacts key opens" go red
 //   E2E_HEADER_RED=badge    the sessions icon's badge is dropped                           → "badge == the asks count" goes red
 //   E2E_HEADER_RED=back     a tap on the back key is misrouted to the root list           → "back steps" goes red
 //   E2E_HEADER_RED=roots    a tap on the roots key is misrouted to MAIN                    → "roots key → the root list" goes red
@@ -2008,7 +2007,6 @@ const redInit = (mode) => {
         hk.prepend(k);
       }
     }
-    if (mode === 'artifacts' && /^\/session\/(?!main\b)/.test(location.pathname)) document.querySelectorAll('[data-testid="artifacts-key"]').forEach((e) => e.remove());
     if (mode === 'badge') document.querySelectorAll('[data-testid="sessions-badge"]').forEach((e) => e.remove());
   };
   new MutationObserver(tick).observe(document, { childList: true, subtree: true });
@@ -2153,19 +2151,8 @@ async function groupX(b) {
     // ── a session
     await p.goto(`${APP}/session/${sid}`, { waitUntil: 'domcontentloaded' });
     await settle();
-    const sx = await xs(p, ['roots-key', 'back-key', 'title', 'artifacts-key', 'more-key']);
-    chk('session header: roots · back · title … artifacts · ⋮ (a home session carries the artifacts key like every session)', inOrder(sx, ['roots-key', 'back-key', 'title', 'artifacts-key', 'more-key']) && (await p.getByTestId('artifacts-key').count()) === 1, JSON.stringify(sx));
-    {
-      const ak = p.getByTestId('artifacts-key');
-      if (await ak.count()) await ak.click();
-      chk('a home session\'s artifacts key opens the artifacts page, from this session', await urlIs(p, /^\/artifacts\/?$/) && new URL(p.url()).searchParams.get('from') === sid, new URL(p.url()).pathname + new URL(p.url()).search);
-      await p.waitForSelector('header.oz-head', { timeout: 20000 }).catch(() => {});
-      await p.waitForTimeout(800);
-      const bk = p.locator('header.oz-head a[href^="/session/"], header.oz-head [data-testid="back-key"]').first();
-      if (await bk.count()) await bk.click(); else await p.goBack();
-      chk('back from there returns to the session', await urlIs(p, new RegExp(`^/session/${sid}/?$`)), pathOf(p));
-      await settle();
-    }
+    const sx = await xs(p, ['roots-key', 'back-key', 'title', 'more-key']);
+    chk('session header: roots · back · title … ⋮ (a home session has no artifacts key, as before: ADDENDUM-15 H3 — MAIN and a session that has one)', inOrder(sx, ['roots-key', 'back-key', 'title', 'more-key']) && (await p.getByTestId('artifacts-key').count()) === 0, JSON.stringify(sx));
     chk('a session has no sessions key', (await p.getByTestId('sessions-key-header').count()) === 0);
     const sv = await none(keys4);
     chk('a session\'s ⋮ is closed by default too', sv.length === 0 && (await p.getByTestId('more-menu').count()) === 0, JSON.stringify(sv));
@@ -2365,8 +2352,8 @@ async function groupY(b) {
     { name: 'root list', url: '/roots', ready: '[data-testid="root-row"][data-root="moss"]', keys: null, populated: (q) => q.roots >= 3 },
     { name: 'MAIN', url: '/session/main', ready: 'textarea', populated: (q, listen) => listen > 0 && q.file >= 1 && q.question, keys: { has: ['roots-key', 'artifacts-key', 'sessions-key-header', 'more-key'], not: ['back-key', 'list-back'], order: ['roots-key', 'title', 'artifacts-key', 'sessions-key-header', 'more-key'], more: true } },
     { name: 'session list', url: `/${ROOT}`, ready: '.oz-r1 .t', populated: (q) => ['pop working', 'pop failed', 'pop asks', 'failed'].every((t) => q.text.includes(t)), keys: { has: ['roots-key', 'list-back'], not: ['back-key', 'sessions-key-header', 'more-key'], order: ['roots-key', 'list-back'], more: false } },
-    { name: 'a session', url: `/session/${sid}`, ready: 'textarea', keys: { has: ['roots-key', 'back-key', 'artifacts-key', 'more-key'], not: ['list-back', 'sessions-key-header'], order: ['roots-key', 'back-key', 'title', 'artifacts-key', 'more-key'], more: true } },
-    { name: 'a session with messages', url: '/session/pop-transcript?id=ses_poptranscript', ready: 'textarea', populated: (q) => q.code >= 1 && q.img >= 1 && q.file >= 1, keys: { has: ['roots-key', 'back-key', 'artifacts-key', 'more-key'], not: ['list-back', 'sessions-key-header'], order: ['roots-key', 'back-key', 'title', 'artifacts-key', 'more-key'], more: true } },
+    { name: 'a session', url: `/session/${sid}`, ready: 'textarea', keys: { has: ['roots-key', 'back-key', 'more-key'], not: ['list-back', 'sessions-key-header', 'artifacts-key'], order: ['roots-key', 'back-key', 'title', 'more-key'], more: true } },
+    { name: 'a session with messages', url: '/session/pop-transcript?id=ses_poptranscript', ready: 'textarea', populated: (q) => q.code >= 1 && q.img >= 1 && q.file >= 1, keys: { has: ['roots-key', 'back-key', 'more-key'], not: ['list-back', 'sessions-key-header', 'artifacts-key'], order: ['roots-key', 'back-key', 'title', 'more-key'], more: true } },
     { name: 'artifacts', url: '/artifacts', ready: 'header.oz-head', keys: { has: [], not: ['roots-key', 'more-key', 'sessions-key-header'], order: [], more: false } },
     { name: 'session settings', url: '/session/main/settings', ready: 'header.oz-head', volatile: /reachable \d+\s?ms/, keys: { has: [], not: ['roots-key', 'more-key', 'sessions-key-header'], order: [], more: false } },
   ];
