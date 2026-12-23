@@ -630,9 +630,27 @@ pub(crate) fn mark_working(info: &mut Value) {
 fn hand_over(st: &AppState, caller: &str, target: &str, message: &str) -> bool {
     let keep = would_keep(st, caller, target, message);
     let by = st.sessions.lock().unwrap().get(caller).map(title_of).unwrap_or_default();
+    // R1223-20: the owner's words about the question it put to him reach the session: that put is spent
+    let spent = {
+        let sessions = st.sessions.lock().unwrap();
+        match (sessions.get(target), sessions.get(caller)) {
+            (Some(t), Some(door)) => {
+                let put = &t.info["card"]["put"];
+                put["at"].as_u64().is_some_and(|at| {
+                    put["needs"].as_array().into_iter().flatten().filter_map(Value::as_str).any(|n| settles_question(&door.messages, message, at, n, &title_of(t), target))
+                })
+            }
+            _ => false,
+        }
+    };
     with_session(st, target, |s| {
         let card = s.info["card"].clone();
         mark_working(&mut s.info);
+        if spent {
+            if let Some(c) = s.info["card"].as_object_mut() {
+                c.remove("put");
+            }
+        }
         if keep {
             for k in ["needs", "asked_at"] {
                 if !card[k].is_null() {
@@ -3041,6 +3059,31 @@ pub(crate) fn same_question(a: &str, b: &str) -> bool {
     inter * 10 >= ws.len() * 7 && ws.len() * 2 >= wl.len()
 }
 
+/// How many wordings of one put question a card remembers (`card.put.needs`).
+const PUT_WORDINGS: usize = 8;
+
+/// R1223-20 (eval 12-23: the skins merge question reached the owner four times): the question a card's
+/// session put to the user, in every wording it came in, and when (`card.put = { at, needs: [..] }`). It
+/// outlives `asked_at`: a report with no question and a send of other work clear the card's question, not
+/// the fact that the user was given it. Only a send that carries the owner's words about it spends it
+/// (`hand_over`). Recorded wherever the card holds a question and its `asked_at`.
+fn remember_put(card: &mut Value) {
+    let (Some(n), Some(at)) = (card["needs"].as_str().filter(|n| !n.is_empty()).map(String::from), card["asked_at"].as_u64()) else { return };
+    let mut asks: Vec<Value> = if card["put"]["at"].as_u64() == Some(at) { card["put"]["needs"].as_array().cloned().unwrap_or_default() } else { Vec::new() };
+    if !asks.iter().any(|a| a.as_str() == Some(n.as_str())) {
+        asks.push(json!(n));
+    }
+    let skip = asks.len().saturating_sub(PUT_WORDINGS);
+    card["put"] = json!({ "at": at, "needs": asks[skip..] });
+}
+
+/// When question `q` was already put to the user: it is one of the card's put question's wordings (or
+/// that question in other words, `same_question`).
+fn put_before(card: &Value, q: &str) -> Option<u64> {
+    let at = card["put"]["at"].as_u64()?;
+    card["put"]["needs"].as_array()?.iter().filter_map(Value::as_str).any(|n| n == q || same_question(n, q)).then_some(at)
+}
+
 fn write_card(st: &AppState, sid: &str, ev: &Value) {
     let info = with_session(st, sid, |s| {
         let card = &mut s.info["card"];
@@ -3069,6 +3112,11 @@ fn write_card(st: &AppState, sid: &str, ev: &Value) {
             }
             if !now_q.is_empty() {
                 card["needs_at"] = json!(now_ms());
+                // R1223-20: asked again after a report with no question (12-22 14:14 → 14:18), in any
+                // of the words it was put in: still put, at the time it was
+                if let Some(at) = put_before(card, &now_q) {
+                    card["asked_at"] = json!(at);
+                }
             }
         } else if let Some(a) = ev["answered_without_owner"].as_object() {
             card["answered_without_owner"] = json!(a);
@@ -3080,6 +3128,7 @@ fn write_card(st: &AppState, sid: &str, ev: &Value) {
         }
         card["updated"] = json!(now_ms());
         card["runs"] = json!(card["runs"].as_u64().unwrap_or(0) + 1);
+        remember_put(card);
         note_done(&mut s.info);
         // a NEW question filed WITH a done report is as new as that report (`card_line` hides a
         // question older than the done stamp)
@@ -3978,6 +4027,7 @@ fn stamp_put_to_user(st: &AppState, events: &[Value]) {
                 if card["needs"].as_str() == Some(n) && card["asked_at"].is_null() {
                     card["asked_at"] = json!(at);
                 }
+                remember_put(card);
             });
             continue;
         }
@@ -3993,6 +4043,7 @@ fn stamp_put_to_user(st: &AppState, events: &[Value]) {
             if card["asked_at"].is_null() {
                 card["asked_at"] = json!(now);
             }
+            remember_put(card);
             if answered_untold(e) && card["answered_without_owner"].is_object() {
                 card["answered_without_owner"]["told_at"] = json!(now);
             }
@@ -4877,6 +4928,10 @@ mod peer_main_1223_tests;
 #[cfg(test)]
 #[path = "status_not_go_tests.rs"]
 mod status_not_go_tests;
+
+#[cfg(test)]
+#[path = "put_reword_tests.rs"]
+mod put_reword_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {
