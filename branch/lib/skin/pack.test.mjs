@@ -389,3 +389,19 @@ test('the root list names a worn skin by its display name, not its id (addendum 
   assert.equal(C.skinDisplayName(c, [{ id: 'blob', sha256: SHA, name: '<b>x</b>' }]), 'blob');
   assert.equal(C.skinDisplayName(c, [{ id: 'blob', sha256: SHA }]), 'blob');
 });
+
+test('a stored theme the worn pack does not have is worn as its default (spec §6): a root storing well-day on Mochi 1.3 wears mochi-day', () => {
+  // Mochi 1.3 renamed its themes outright (no aliases: skins never shipped, so no root stores them — lead ruling 12-23)
+  const m13 = P.parseManifest(
+    JSON.stringify(mf({ version: '1.3.0', themes: ['mochi-day', 'mochi-night'], default: 'mochi-day' }))
+  );
+  const stored = C.readSkinChoice({ id: 'blob', sha256: SHA, look: 'mochi', theme: 'well-day' });
+  assert.equal(stored.theme, 'well-day', 'the choice keeps what the root stored (nothing is migrated)');
+  assert.equal(P.themeOf(m13, stored.theme), 'mochi-day', 'well-day is not in Mochi 1.3: worn as its default');
+  assert.equal(P.themeOf(m13, 'well-night'), 'mochi-day');
+  assert.equal(P.themeOf(m13, 'mochi-night'), 'mochi-night', 'a theme the pack has is worn as chosen');
+  assert.equal(P.themeOf(m13, null), 'mochi-day');
+  // the picker's chip state comes from the same call (components/skin/skin-picker.tsx: wornTheme)
+  const picker = readFileSync(new URL('../../components/skin/skin-picker.tsx', import.meta.url), 'utf8');
+  assert.ok(/const wornTheme = worn\s*\?\s*\(themeOf\(/.test(picker), 'the look page marks the default chip on for a stale stored id');
+});
