@@ -7,6 +7,8 @@
   D4  words that came in after a lost commit go in front of... the lost turn leads the next turn.
   D5  the reply's own echo over a playing reply opens nothing; the owner's real words open the turn
       (the phone pauses on that push), join it, and "over" sends them.
+  D8  tap "send what you said" + the late final the flush forces → the turn is pushed CLOSED (the phone
+      plays a held reply without ▶); words of a segment that starts after the tap stay open.
   D6  a free_state RPC is no longer the end of the world: keyword commit keeps the audio attached."""
 import asyncio
 import json
@@ -173,8 +175,36 @@ async def d7():
     agent.PENDING_FINAL_S = 6.0
 
 
+async def d8():
+    """D8 tap send + late final → the reply plays without ▶ (owner 12-23 21:16:29: open pushed, never closed)."""
+    RPCS.clear()
+    s, rpc = await boot()
+    st = lambda v: s.emit("user_state_changed", types.SimpleNamespace(new_state=v))  # noqa: E731
+    st("speaking")  # the owner speaks…
+    await settle()
+    check("D8a speaking opens the turn", states()[-1][0] is True, states())
+    st("listening")  # …taps just as the segment closes: its final is still on its way
+    async def late_final():
+        await emit(s, "tell the lead it is a go")  # forced by the flush, lands inside the tap's commit
+    s.on_commit = late_final
+    await call(rpc, "commit_turn")
+    await settle()
+    s.on_commit = None
+    check("D8b the last push says CLOSED (a held reply plays, no ▶ needed)", states()[-1][0] is False, states())
+    check("D8c …and the phone's own query agrees", json.loads(await call(rpc, "turn_open"))["open"] is False)
+    check("D8d the late final rode the tap's commit, not a second turn", s.pairs and s.pairs[-1] == ("tell the lead it is a go", None) and len(s.commits) == 1, (s.pairs, s.commits))
+    st("speaking")  # a segment that starts AFTER the tap is the next turn
+    await settle()
+    check("D8e a segment after the tap opens a new turn", states()[-1][0] is True, states())
+    st("listening")
+    await emit(s, "and another thing")
+    check("D8f its words keep it open (they are not the tap's)", states()[-1][0] is True and json.loads(await call(rpc, "turn_open"))["open"] is True, states())
+    await emit(s, "that is it over")
+    check("D8g the next over sends only the new words", s.commits[-1] == "and another thing that is it over", s.commits)
+
+
 async def main():
-    for part in (d1, d2, d3, d4, d5, d6, d7):
+    for part in (d1, d2, d3, d4, d5, d6, d7, d8):
         try:
             await part()
         except Exception as e:  # noqa: BLE001

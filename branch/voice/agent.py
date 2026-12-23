@@ -84,6 +84,7 @@ PENDING_FINAL_S = 6.0
 PENDING_FINAL_MAX_S = 25.0
 # a keyword commit the LLM was not handed within this long was lost inside livekit: committed again
 COMMIT_CONFIRM_S = 3.0
+TAP_OWED_S = 10.0  # a tap's late finals (the commit waits up to 8 s for them) stay the tap's for this long
 COMMIT_RETRIES = 2
 
 
@@ -1220,6 +1221,15 @@ async def entrypoint(ctx: JobContext) -> None:
     # voice-tail 12-15: a hold ≥ ~1.4 s past the last word waited the whole 8 s). A segment with no
     # words leaves `ended` ahead: that commit waits as before; each commit settles the count.
     speech = {"speaking": False, "ended": 0, "finals": 0}
+    # A tap ("send what you said") commits the session's buffer. The finals the flush then forces
+    # belong to segments that were open or closed at the tap: they ride that commit (the session
+    # buffer has them) and never re-enter turn_text — left there they kept the turn open with no
+    # "closed" push (the phone held the next reply until ▶; the same words rode the next "over":
+    # live 12-23 21:16:29 room ses_035b73af). `owed` = how many finals the tap still waits for;
+    # a segment that STARTS after the tap is not counted, so its words stay the next turn's.
+    # `until` bounds it: a segment with no words never gets a final, its owed count must not eat a
+    # later turn's words.
+    tap = {"owed": 0, "until": 0.0}
 
     async def _ptt_begin_rpc(data) -> str:
         presence.touch()
@@ -1321,6 +1331,8 @@ async def entrypoint(ctx: JobContext) -> None:
         oc_llm.curated = None  # a held turn is the whole buffer
         was_hold = _holding()  # a PTT release: the phone's mic is shut, the flush must inject silence
         hold["at"] = 0.0
+        tap["owed"] = max(0, speech["ended"] - speech["finals"]) + (1 if speech["speaking"] else 0)
+        tap["until"] = time.monotonic() + TAP_OWED_S
         # …and it takes the hands-free keyword words with it: left in turn_text they rode the
         # next "over" a second time (owner 11-30 15:26:53 "send what you said", then 15:28:22
         # "over" sent the same 321 chars again + the new words: "653 of 331 chars")
@@ -1343,6 +1355,8 @@ async def entrypoint(ctx: JobContext) -> None:
                 session.update_options(turn_detection="manual")
             except Exception:  # noqa: BLE001
                 pass
+            # the flush's finals went to the commit: tell the phone the turn is closed
+            _sync_turn_state()
         if had_words:
             # the owner's 12-16 16:31:12 send was a TAP: the same lost-commit confirm as "over"
             asyncio.ensure_future(_confirm_commit("tap", None, runs0))
@@ -1726,6 +1740,12 @@ async def entrypoint(ctx: JobContext) -> None:
             if not heard:
                 _clear_turn("echo discard")
                 return
+        if tap["owed"] > 0 and time.monotonic() < tap["until"]:
+            # a final of the tapped turn: the commit carries it (the session's buffer), the turn
+            # state does not see it, and no "over" in it starts a second commit
+            tap["owed"] -= 1
+            logger.info("final of the tapped turn goes with the tap's commit (not a new turn): %r", heard[:80])
+            return
         item = (ev.transcript, heard, speaking, over_reply)
         buffered["n"] += 1
         if pending is not None:

@@ -12,6 +12,9 @@ live :7880 / :4101 / :8447 or the live line.
       · the owner's mic is never muted (the page's mic track `enabled` events, bridge `mic-off`)
       · the reply is synthesized while he talks and HELD: the card "wants to speak" shows, no sound before his "over"
       · "… over" → the held reply plays ≤ 1.5 s after the agent's keyword commit; his long turn reaches the brain whole
+  R3  a TAP ("send what you said") right after words, while an earlier reply is held (owner 12-23 21:16:29): the
+      agent closes the turn (turn_state → closed after the tap), the held reply plays without ▶, and the tapped words
+      reach the brain once
   R2  talk-over during a playing reply: the deck pauses once the agent has his words (its final), the words join his
       turn, "… over" → the reply goes on and the turn (both parts) reaches the brain; before that the reply's own
       echo (the speaker wired into the mic) pauses nothing
@@ -32,6 +35,7 @@ A_TEXT = "Please check the lab leads slowly and tell me what you find. Over."
 B_TEXT = ("While that runs, here is what I want for the next part. First, the dark theme needs a contrast pass on the small grey "
           "labels. Second, the strip at the bottom should keep showing the amber bars while the assistant works. Third, please keep "
           "the reply cards short, and tell me when something is waiting for me. That is everything for now. Over.")
+TAP_TEXT = "And one more thing, please keep the labels short and tidy for the phone"
 C_TEXT = "Give me a long answer about the plan. Over."
 C2_TEXT = "Give me a long answer about the budget. Over."
 T_TEXT = "Wait, actually, I meant the other one."
@@ -111,7 +115,8 @@ class DRun(Run):
     def diag_lines(self, since, rx):
         return [d for d in self.since(since)["diag"] if re.search(rx, d.get("msg", ""))]
 
-    STEPS = {"R1": ("a long turn while an earlier reply lands", "r1"), "R2": ("talk over a playing reply", "r2")}
+    STEPS = {"R1": ("a long turn while an earlier reply lands", "r1"), "R2": ("talk over a playing reply", "r2"),
+             "R3": ("tap send + late final: the held reply plays without ▶", "r3")}
 
     def go(self, steps):
         for sid in steps:
@@ -179,6 +184,34 @@ class DRun(Run):
         e2, o2, _, _ = self.wait_spoken(t_commit_b, r"While that runs", 45)
         self.check(rec, "the reply to his long turn is spoken after the held one", e2 and o2 and (not last or o2 >= last - 300), (e2 or {}).get("text"))
         rec["evidence"]["timeline"] = [{k: v for k, v in x.items() if k != "t"} for x in tl[::3]][:20]
+
+    # ── R3 ────────────────────────────────────────────────────────────────────
+    def r3(self, rec):
+        t_start = now_ms()
+        a = self.say(A_TEXT)
+        end = time.time() + 60
+        while time.time() < end and not self.keyword_commits(t_start - 500):
+            time.sleep(0.3)
+        # the next turn, no "over": said, then the tap lands while its segment is still in recognition (this box's
+        # STT answers 8–25 s after the words) — the final arrives inside the tap's flush
+        b = self.say(TAP_TEXT)
+        t_tap = now_ms()
+        self.phone.call("tap", tab=self.tab, testid="free-strip")
+        end = time.time() + 70
+        while time.time() < end and not [1 for t, m in self.agent_lines(t_tap - 200) if re.search(r"turn_state → closed", m)]:
+            time.sleep(0.4)
+        closed = [(t, m) for t, m in self.agent_lines(t_tap - 200) if re.search(r"turn_state → closed", m)]
+        self.check(rec, "the agent pushed turn_state → closed after the tap", closed, "no closed push (the turn stayed open)")
+        entry, onset, last, s_ = self.wait_spoken(t_start, r"Please check the lab", 60)
+        self.check(rec, "the held reply was spoken without a ▶ tap", onset, (entry or {}).get("text"))
+        if onset:
+            rec["timings"]["tap→reply sound"] = f"{(onset - t_tap) / 1000:.1f}s"
+        x = self.badge()
+        self.check(rec, "no 'wants to speak' card left behind, the turn reads closed", not x.get("want") and x.get("turn") == "closed", x)
+        time.sleep(1)
+        turns = [t for t in self.voice_turns(t_tap - 20000) if re.search(r"labels short|one more thing", t["heard"], re.I)]
+        self.check(rec, "the tapped words reached the brain exactly once", len(turns) == 1, [t["heard"][:60] for t in turns])
+        self.settle(60)
 
     # ── R2 ────────────────────────────────────────────────────────────────────
     def wait_deck(self, c, secs=90):
@@ -265,7 +298,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--runs", type=int, default=3)
     ap.add_argument("--port", type=int, default=4700)
-    ap.add_argument("--steps", default="R1,R2")
+    ap.add_argument("--steps", default="R1,R2,R3")
     ap.add_argument("--name", default="dxacc")
     ap.add_argument("--nap", type=float, default=20.0, help="seconds the model takes to answer the slow turn")
     ap.add_argument("--out", default=os.path.expanduser(f"~/.cache/rs-accept/runs/dx-{time.strftime('%Y%m%d-%H%M%S')}"))
