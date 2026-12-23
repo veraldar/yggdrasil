@@ -17,6 +17,7 @@ import { useUiSet, useWornSkin } from '@/components/skin/skin-provider';
 import { TileFace, TileHost, type TileSkin } from '@/components/skin/tile-skin';
 import { trunkHref, useBuildInfo, useTrunkMode } from '@/lib/auth-mode';
 import { HOME_ROOT_KEY, homePathOf } from '@/lib/home-path';
+import { countAsks } from '@/lib/needs-count';
 import { rootHref } from '@/lib/root-names';
 import { readSkinChoice, skinDisplayName, walkOn } from '@/lib/skin/choice';
 import { currentSkinOff } from '@/lib/skin/flag';
@@ -369,11 +370,6 @@ export function RootsSheet({
     const ids = asksFor.split('|');
     const home = tree?.home?.name;
     let live = true;
-    const count = (list: unknown) =>
-      (Array.isArray(list) ? list : []).filter(
-        (x: { archived?: boolean; card?: { kind?: string; needs?: string } | null }) =>
-          !x?.archived && x?.card?.kind !== 'root-main' && !!(x?.card?.needs || '').trim()
-      ).length;
     const load = async () => {
       const next: Record<string, number> = {};
       await Promise.all(
@@ -389,7 +385,7 @@ export function RootsSheet({
             );
             if (!r.ok) return;
             const v = (await r.json()) as unknown;
-            next[id] = count(isHome ? v : (v as { sessions?: unknown })?.sessions);
+            next[id] = countAsks(isHome ? v : (v as { sessions?: unknown })?.sessions);
           } catch {
             /* transient — keep the last answer */
           }

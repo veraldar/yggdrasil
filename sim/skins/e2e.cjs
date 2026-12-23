@@ -8,6 +8,7 @@
 //   e  the look page: install, looks + themes as chips, a pasted line, "none"
 //   f  the main slot: a full-page live stage under the UI, scrim, bottom-anchored chat, recede (and the tap that brings the UI back), drops
 //   g  the home slot: MAIN's figure in the roots bar, the header figure when the keyboard is open
+//   x  the rev 2.7 header (addendum 15), per set: roots · back · title … artifacts · sessions icon + badge · ⋮; E2E_HEADER_RED=outside|badge|back|roots makes one arm go red
 const { chromium, devices } = require(process.env.PW || 'playwright');
 const fs = require('fs');
 const path = require('path');
@@ -71,6 +72,15 @@ const j = async (url, opts = {}) => {
 };
 const say = (id, text) => j(`${BRAIN}/session/${id}/message?async=1`, { method: 'POST', body: JSON.stringify({ parts: [{ type: 'text', text }] }) });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// rev 2.7 (addendum 15): a session's log / context / search / settings keys live behind ⋮, closed by default
+const openMore = async (p) => {
+  if (!(await p.getByTestId('more-menu').count())) await p.getByTestId('more-key').click();
+  await p.getByTestId('more-menu').waitFor({ timeout: 5000 });
+};
+const clickMore = async (p, id) => {
+  await openMore(p);
+  await p.getByTestId(id).click();
+};
 
 const { TAP_DELAY, FADE_MS, tapInit, armTap, readTap, tapAnswer, tapFade } = require('./tap-probe.cjs');
 const phone = async (b, extra = {}) => {
@@ -197,6 +207,10 @@ const REPLY =
   '[mood:curious] Want me to try the next skin on the phone tonight?';
 
 // ───────────────────────── a · flag off = the branch point ─────────────────────────
+// H7 (addendum 15) is open: with the header app-wide (lib/skin/header.ts HEADER_APP_WIDE = true) the flag-off page differs from the branch
+// point in the header band and nothing else, so group a hides that band (visibility, layout kept) on both sides — E2E_A_HEADER=mask (default).
+// E2E_A_HEADER=exact is the other ruling (header behind the skins flag): 0.000 % pixels, the whole page.
+const A_HEADER = process.env.E2E_A_HEADER || 'mask';
 async function look(b, url, deviceKey) {
   const ctx = await phone(b);
   if (deviceKey) await ctx.addInitScript((k) => localStorage.setItem('oz-skin', k), deviceKey);
@@ -205,10 +219,12 @@ async function look(b, url, deviceKey) {
   await p.waitForSelector('textarea', { timeout: 30000 });
   await dismissAll(p);
   await p.waitForTimeout(5000); // past the stage's own fallbacks, settled polls
-  const r = await p.evaluate(() => {
+  if (A_HEADER === 'mask') await p.addStyleTag({ content: 'header.oz-head, header.oz-head * { visibility: hidden !important; }' });
+  const r = await p.evaluate((mask) => {
     const sig = [];
     const walk = (el, d) => {
       if (['SCRIPT', 'STYLE', 'LINK', 'NEXT-ROUTE-ANNOUNCER', 'NOSCRIPT'].includes(el.tagName)) return;
+      if (mask && el.tagName === 'HEADER' && /\boz-head\b/.test(el.getAttribute('class') || '')) return;
       const cls = typeof el.className === 'string' ? el.className : el.getAttribute('class') || '';
       sig.push(`${' '.repeat(d)}${el.tagName.toLowerCase()}.${cls}${el.dataset?.testid ? '#' + el.dataset.testid : ''}${el.getAttribute('aria-label') ? '[' + el.getAttribute('aria-label') + ']' : ''}`);
       for (const c of el.children) walk(c, d + 1);
@@ -221,7 +237,7 @@ async function look(b, url, deviceKey) {
       htmlStyle: document.documentElement.getAttribute('style') || '',
       htmlAttrs: Array.from(document.documentElement.attributes).map((a) => a.name).sort().join(','),
     };
-  });
+  }, A_HEADER === 'mask');
   const png = path.join(OUT, `a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.png`);
   await p.screenshot({ path: png });
   await ctx.close();
@@ -250,7 +266,7 @@ async function groupA(b) {
     const cand = await look(b, APP + p, key);
     const px = pixDiff(base.png, cand.png);
     if (!control) {
-      check('a', `${name}: structure, text and pixels equal the branch point`, base.sig === cand.sig && base.text === cand.text && px === 0, `pixels differing ${(px * 100).toFixed(3)} %, stage ${cand.stage}`);
+      check('a', `${name}: structure, text and pixels equal the branch point${A_HEADER === 'mask' ? ' (header band hidden: H7 app-wide)' : ''}`, base.sig === cand.sig && base.text === cand.text && px === 0, `pixels differing ${(px * 100).toFixed(3)} %, stage ${cand.stage}`);
       check('a', `${name}: no stage, <html> carries no skin style`, !cand.stage && !/--oz-bg/.test(cand.htmlStyle) && base.htmlAttrs === cand.htmlAttrs, cand.htmlStyle);
     } else check('a', name, cand.stage && px > 0, `stage ${cand.stage}, pixels differing ${(px * 100).toFixed(3)} %`);
     if (base.sig !== cand.sig && !control) {
@@ -875,7 +891,7 @@ async function groupF(b) {
   // the context sheet covers MAIN's page: the main layer is hidden while it is open (contract §5), and back when it closes
   const visOf = () => page.evaluate((x) => getComputedStyle(document.querySelector(x)).visibility, mainSel);
   check('f', 'nothing covers the page: the main layer is visible', (await visOf()) === 'visible');
-  await page.getByTestId('ctx-key').click();
+  await clickMore(page, 'ctx-key');
   await page.getByTestId('ctx-sheet').waitFor({ timeout: 10000 });
   check('f', 'a sheet covers MAIN: the main layer is visibility:hidden (the frame stops rendering)', (await visOf()) === 'hidden');
   await page.getByTestId('ctx-close').click();
@@ -904,8 +920,8 @@ async function groupF(b) {
   await send(page, `reply b64: ${Buffer.from(REPLY).toString('base64')}`);
   await page.getByTestId('listen-chip').last().waitFor({ timeout: 25000 });
   await page.waitForTimeout(1000);
-  const hdr = await page.evaluate(() => { const k = document.querySelector('.oz-head [data-testid="sessions-key-header"]'); const all = [...document.querySelectorAll('.oz-head .oz-k')]; return { has: !!k, first: all[0] === k, text: k && k.textContent, href: k && k.getAttribute('href') }; });
-  check('f', 'MAIN\'s header has the labelled sessions key, the first key of the group', hdr.has && hdr.first && /^sessions/.test(hdr.text), JSON.stringify(hdr));
+  const hdr = await page.evaluate(() => { const k = document.querySelector('.oz-head [data-testid="sessions-key-header"]'); return { has: !!k, icon: !!k && !!k.querySelector('svg') && !(k.textContent || '').trim().replace(/\d+/g, ''), label: k && k.getAttribute('aria-label'), href: k && k.getAttribute('href') }; });
+  check('f', 'MAIN\'s header has the sessions key as an icon (the bulleted list, no word)', hdr.has && hdr.icon && /^sessions/.test(hdr.label), JSON.stringify(hdr));
   check('f', 'before the reply is spoken the UI is whole (not receded)', (await page.locator('main[data-recede]').count()) === 0 && (await opacityOf(page, '.oz-head')) === 1);
   await page.getByTestId('listen-chip').last().click();
   await page.waitForSelector('main[data-recede="1"]', { timeout: 20000 }).catch(() => {});
@@ -916,7 +932,7 @@ async function groupF(b) {
     sess: await opacityOf(page, '[data-testid="sessions-key-deck"]'),
   };
   check('f', 'recede while the reply is spoken: header, message list and composer faded out, the scrim gone', rc.head === 0 && rc.list === 0 && rc.comp === 0 && rc.scrim === 0, JSON.stringify(rc));
-  check('f', 'recede: the caption and the deck (with the labelled sessions key) stay', rc.cap === 1 && rc.sess === 1 && (await page.getByRole('button', { name: 'stop speaking' }).isVisible()), JSON.stringify(rc));
+  check('f', 'recede: the caption and the deck (with the sessions icon) stay', rc.cap === 1 && rc.sess === 1 && (await page.getByRole('button', { name: 'stop speaking' }).isVisible()), JSON.stringify(rc));
   // ■ stop stays visible AND tappable while the UI is receded (lead ruling 3): fully opaque, and the element at its centre is the button
   const stopTap = await page.evaluate(() => {
     const b = document.querySelector('[aria-label="stop speaking"]');
@@ -929,7 +945,7 @@ async function groupF(b) {
   });
   check('f', 'recede: ■ stop is visible and tappable (opaque, nothing over it, pointer events on)', stopTap && stopTap.opacity === 1 && stopTap.hit && stopTap.pe !== 'none' && stopTap.w >= 24, JSON.stringify(stopTap));
   const deckOrder = await page.evaluate(() => [...document.querySelector('.oz-dk3').children].map((e) => e.dataset.testid || e.getAttribute('aria-label') || e.className));
-  check('f', 'the deck\'s control row starts with the sessions key (sessions · pause · … ), labelled with text, not an icon', deckOrder[0] === 'sessions-key-deck' && /^sessions/.test(await page.locator('[data-testid="sessions-key-deck"]').innerText()), JSON.stringify(deckOrder));
+  check('f', 'the deck\'s control row starts with the sessions key (the same icon as the header\'s, no word)', deckOrder[0] === 'sessions-key-deck' && (await page.locator('[data-testid="sessions-key-deck"] svg').count()) === 1 && !(await page.locator('[data-testid="sessions-key-deck"]').innerText()).trim().replace(/\d+/g, ''), JSON.stringify(deckOrder));
   check('f', 'recede: the receded UI takes no taps (pointer-events none)', await page.evaluate(() => getComputedStyle(document.querySelector('.oz-head')).pointerEvents === 'none'));
   // a tap on the screen brings the UI back within 250 ms, and the voice goes on
   // the UI return itself, measured in the page (tapInit): the tap's pointerdown → the app takes `data-recede` off → the first frame →
@@ -1003,7 +1019,7 @@ async function groupF(b) {
     await dismissAll(pp);
     check('f', `${name} (${why}): shown first, then dropped by the host`, shown && gone && Date.now() - t1 >= 9000, `ready, gone ${after} s after the load`);
     check('f', `${name}: MAIN's page is today's page again (no data-skin-main, no scrim, composer usable)`, (await pp.locator('main[data-skin-main]').count()) === 0 && (await pp.locator('[data-testid="skin-main-scrim"]').count()) === 0 && (await pp.getAttribute('textarea', 'placeholder')) === 'message…');
-    check('f', `${name}: the stage fell back but the labelled sessions key stays in MAIN's header (addendum 13 I)`, (await pp.locator('.oz-head [data-testid="sessions-key-header"]').count()) === 1);
+    check('f', `${name}: the stage fell back but the sessions icon stays in MAIN's header (addendum 13 I)`, (await pp.locator('.oz-head [data-testid="sessions-key-header"]').count()) === 1);
     const ev = await pp.evaluate(() => localStorage.getItem('oz-diag') || '');
     check('f', `${name}: the reason is in the diag`, /stage off/.test(ev) && /fps|perf/.test(ev), (ev.match(/[^"]*stage off[^"]*/) || [''])[0]);
     await c.close();
@@ -1016,7 +1032,7 @@ async function groupF(b) {
   await openMain(pc);
   await pc.waitForSelector(`${mainSel}[data-state="ready"]`, { timeout: 30000 }).catch(() => {});
   await dismissAll(pc);
-  await pc.getByTestId('ctx-key').click();
+  await clickMore(pc, 'ctx-key');
   await pc.getByTestId('ctx-sheet').waitFor({ timeout: 10000 });
   await pc.waitForTimeout(14000);
   check('f', 'silentmain under a sheet for 14 s: not dropped (a hidden frame is not judged)', (await pc.locator(`${mainSel}[data-state="ready"]`).count()) === 1);
@@ -1263,7 +1279,7 @@ async function groupJ(b) {
     chk(`MAIN wears its root's set (${mset}) and the skin's colours`, ((await p.evaluate(() => document.documentElement.getAttribute('data-ui'))) ?? 'plain') === mset && (mset === 'plain' || (await htmlVar(p, '--oz-bg')) !== ''));
     await p.screenshot({ path: path.join(OUT, `j-${label.replace(/\W+/g, '-')}-main.png`) });
     const key = p.getByTestId('sessions-key-header');
-    chk('the labelled `sessions` key is in MAIN\'s header (yggdrasil\'s too)', (await key.count()) === 1 && /sessions/.test(await key.innerText()), String(await key.count()));
+    chk('the `sessions` icon is in MAIN\'s header (yggdrasil\'s too): the list icon, no word', (await key.count()) === 1 && (await key.locator('svg').count()) === 1 && /^sessions/.test((await key.getAttribute('aria-label')) || ''), String(await key.count()));
     const listRe = root === 'home' ? new RegExp(`^/${ROOT}/?$`) : /^\/roots\/lab\/?$/;
     await key.click();
     chk('`sessions` opens that root\'s session list', await urlIs(p, listRe), pathOf(p));
@@ -1282,7 +1298,7 @@ async function groupJ(b) {
       const bk = await p.evaluate(() => ({ back: (document.querySelector('[data-testid="list-back"]')?.innerText || '').trim(), bar: !!document.querySelector('.oz-roots') }));
       chk('edge: a `MAIN` back key in the header, no MAIN bar', /MAIN/i.test(bk.back) && !bk.bar, JSON.stringify(bk));
     } else {
-      chk('plain: today\'s MAIN bar, no back pill', (await p.locator('[data-testid="list-back"]').count()) === 0 && (await p.locator('.oz-roots').count()) === 1);
+      chk('plain: today\'s MAIN bar, a back KEY (the arrow icon, no pill, no face)', (await p.locator('[data-testid="list-back"]').count()) === 1 && (await p.locator('[data-testid="list-back"] [data-testid="skin-home"]').count()) === 0 && !((await p.locator('[data-testid="list-back"]').innerText()).trim()) && (await p.locator('.oz-roots').count()) === 1);
     }
     const shot = path.join(OUT, `j-${label.replace(/\W+/g, '-')}-list.png`);
     await p.screenshot({ path: shot });
@@ -1380,7 +1396,9 @@ async function groupJ(b) {
       check('j', '[flag off] a root tap opens its session list (today), not MAIN', await urlIs(p, new RegExp(`^/${ROOT}/?$`)), pathOf(p));
       await p.waitForSelector('.oz-r1 .t', { timeout: 30000 });
       const l = await p.evaluate(() => ({ ui: document.documentElement.getAttribute('data-ui'), back: !!document.querySelector('[data-testid="list-back"]'), bar: !!document.querySelector('.oz-roots') }));
-      check('j', '[flag off] the list is today\'s: its MAIN bar, no back pill, no set', l.ui === null && !l.back && l.bar, JSON.stringify(l));
+      // H7 open: app-wide, the list's header carries the back KEY (rev 2.7) with the flag off too; behind the flag (E2E_A_HEADER=exact) it is today's, no back
+      const wantBack = A_HEADER === 'mask';
+      check('j', `[flag off] the list is today's: its MAIN bar, ${wantBack ? 'the header\'s back key (rev 2.7, app-wide)' : 'no back pill'}, no set`, l.ui === null && l.back === wantBack && l.bar, JSON.stringify(l));
       await c.close();
     }
   } finally {
@@ -1490,7 +1508,7 @@ async function groupL(b) {
   check('l', 'her theme is on that MAIN page (the lab root\'s own skin)', (await htmlVar(p, '--oz-rule')) === 'dotted' && (await htmlVar(p, '--oz-bg')) === '#0d1b2a', `${await htmlVar(p, '--oz-rule')} ${await htmlVar(p, '--oz-bg')}`);
   const hello = await p.evaluate(() => window.__echoes.find((e) => e.kind === 'hello'));
   check('l', 'her stage is told hello slot "main" at full size', hello && hello.slot === 'main' && hello.w === 360, JSON.stringify(hello));
-  check('l', 'the labelled sessions key is in that MAIN\'s header and leads to the lab root\'s own list', (await p.getByTestId('sessions-key-header').getAttribute('href')) === '/roots/lab', await p.getByTestId('sessions-key-header').getAttribute('href'));
+  check('l', 'the sessions icon is in that MAIN\'s header and leads to the lab root\'s own list', (await p.getByTestId('sessions-key-header').getAttribute('href')) === '/roots/lab', await p.getByTestId('sessions-key-header').getAttribute('href'));
   await p.getByTestId('sessions-key-header').click();
   const onList = await urlIs(p, /^\/roots\/lab\/?$/);
   await p.waitForTimeout(2500);
@@ -1643,17 +1661,20 @@ async function loopArm(b, label, wear, { drawn, covers = false }) {
     await dbg('before sheet');
     // REAL taps (a finger on the key's place), the spec's way: the header is receded and takes no pointer, so the FIRST tap is the
     // bringing-back tap (UI back, voice goes on, the key does not fire); the SECOND tap, on the now-visible key, opens the sheet.
-    const keyAt = async () => { const bb = await page.getByTestId('ctx-key').boundingBox(); return { x: bb.x + bb.width / 2, y: bb.y + bb.height / 2 }; };
+    const keyAt = async () => { const bb = await page.getByTestId('more-key').boundingBox(); return { x: bb.x + bb.width / 2, y: bb.y + bb.height / 2 }; };
     const speaking = () => page.getByRole('button', { name: 'stop speaking' }).count();
     const k1 = await keyAt();
     await page.mouse.click(k1.x, k1.y);
     await page.waitForTimeout(400);
-    chk('a real tap on the (receded) context key only brings the UI back: no sheet, the voice goes on', (await page.getByTestId('ctx-sheet').count()) === 0 && (await speaking()) === 1 && (await page.locator('[data-recede]').count()) === 0, `sheet ${await page.getByTestId('ctx-sheet').count()} speaking ${await speaking()}`);
+    chk('a real tap on the (receded) ⋮ key only brings the UI back: no menu, no sheet, the voice goes on', (await page.getByTestId('more-menu').count()) === 0 && (await page.getByTestId('ctx-sheet').count()) === 0 && (await speaking()) === 1 && (await page.locator('[data-recede]').count()) === 0, `sheet ${await page.getByTestId('ctx-sheet').count()} speaking ${await speaking()}`);
     const k2 = await keyAt();
     await page.mouse.click(k2.x, k2.y);
+    await page.getByTestId('more-menu').waitFor({ timeout: 5000 });
+    const ci = await page.getByTestId('ctx-key').boundingBox();
+    await page.mouse.click(ci.x + ci.width / 2, ci.y + ci.height / 2);
     await page.getByTestId('ctx-sheet').waitFor({ timeout: 10000 });
     await page.waitForTimeout(300);
-    chk('the second real tap opens the sheet and does NOT end the voice', (await speaking()) === 1, `speaking ${await speaking()}`);
+    chk('the second real tap opens ⋮, the third its context item: the sheet, and the voice is NOT ended', (await speaking()) === 1, `speaking ${await speaking()}`);
     await dbg('sheet open');
     chk('a sheet covers the stage while speaking: 0 host ticks in 2 s', (await over(2000)) === 0);
     await page.getByTestId('ctx-close').click();
@@ -1782,7 +1803,7 @@ async function groupR(b) {
       check('r', 'Vanta (real): the main layer is fixed, full width, 100lvh (360 × 640) at the top', mr.x === 0 && mr.y === 0 && mr.w === 360 && mr.h === 640, JSON.stringify(mr));
       const vis = () => p2.evaluate(() => getComputedStyle(document.querySelector('[data-testid="skin-main"]')).visibility);
       const v0 = await vis();
-      await p2.getByTestId('ctx-key').click();
+      await clickMore(p2, 'ctx-key');
       await p2.getByTestId('ctx-sheet').waitFor({ timeout: 10000 });
       const v1 = await vis();
       await p2.getByTestId('ctx-close').click();
@@ -2034,6 +2055,196 @@ async function refusalArm(b) {
   await setSkin(null);
 }
 
+// ───────────────────────── x · the rev 2.7 header (addendum 15) ─────────────────────────
+// One header in all three sets: [roots] [back] title … [artifacts] [sessions icon + asks badge] [⋮]. The log / context / search /
+// settings keys live behind ⋮, closed by default. Every arm per set (plain, soft, edge); the NEW arms can each go red once:
+//   E2E_HEADER_RED=outside  a key (head-toggle) is drawn in the header row outside ⋮      → "closed by default" goes red
+//   E2E_HEADER_RED=badge    the sessions icon's badge is dropped                           → "badge == the asks count" goes red
+//   E2E_HEADER_RED=back     a tap on the back key is misrouted to the root list           → "back steps" goes red
+//   E2E_HEADER_RED=roots    a tap on the roots key is misrouted to MAIN                    → "roots key → the root list" goes red
+const HEADER_RED = process.env.E2E_HEADER_RED || '';
+const redInit = (mode) => {
+  if (!mode) return;
+  const tick = () => {
+    if (mode === 'outside') {
+      const hk = document.querySelector('[data-testid="session-head"] .oz-hk, .oz-head .oz-hk');
+      if (document.querySelector('[data-testid="more-menu"]')) document.querySelectorAll('[data-red-key]').forEach((e) => e.remove());
+      if (hk && !hk.querySelector('[data-red-key]') && !document.querySelector('[data-testid="more-menu"]')) {
+        const k = document.createElement('button');
+        k.setAttribute('data-testid', 'head-toggle');
+        k.setAttribute('data-red-key', '1');
+        k.textContent = 'log';
+        hk.prepend(k);
+      }
+    }
+    if (mode === 'badge') document.querySelectorAll('[data-testid="sessions-badge"]').forEach((e) => e.remove());
+  };
+  new MutationObserver(tick).observe(document, { childList: true, subtree: true });
+  setInterval(tick, 100);
+  if (mode === 'back' || mode === 'roots') {
+    addEventListener(
+      'click',
+      (e) => {
+        const t = e.target instanceof Element ? e.target.closest('[data-testid="back-key"],[data-testid="list-back"],[data-testid="roots-key"]') : null;
+        if (!t) return;
+        const id = t.getAttribute('data-testid');
+        if (mode === 'back' && id !== 'roots-key') (e.preventDefault(), e.stopPropagation(), location.assign('/roots'));
+        if (mode === 'roots' && id === 'roots-key') (e.preventDefault(), e.stopPropagation(), location.assign('/session/main'));
+      },
+      true
+    );
+  }
+};
+
+async function groupX(b) {
+  const pathOf = (p) => new URL(p.url()).pathname;
+  const urlIs = (p, re) => p.waitForFunction((src) => new RegExp(src).test(location.pathname), re.source, { timeout: 20000 }).then(() => true, () => false);
+  const lookOf = (n) => (n === 'softface' ? 'plain' : 'one');
+  const mk = async (title, agent) => (await j(`${APP}/api/session`, { method: 'POST', body: JSON.stringify({ name: title, agent }) })).id;
+  for (const n of ['softface', 'edgebar']) await ensureInstalled(n);
+  const sid = await mk('header one', 'build');
+  // an ask: a session on the engine "root" ends its turn with a QUESTION (its card then says what it needs)
+  const ask = await j(`${BRAIN}/session`, { method: 'POST', body: JSON.stringify({ title: 'header asks', agent: 'build', engine: 'root' }) });
+  await say(ask.id, 'reply verbatim: QUESTION: ship the blue skin or the green one? I suggest blue.');
+  const asksNow = async () => {
+    const v = await j(`${APP}/api/session`).catch(() => null);
+    return (Array.isArray(v) ? v : []).filter((x) => !x.archived && x.card?.kind !== 'root-main' && (x.card?.needs || '').trim()).length;
+  };
+  let want = 0;
+  for (let i = 0; i < 40 && !want; i++) { want = await asksNow(); if (!want) await sleep(1000); }
+  check('x', 'setup: a session on home asks (the brain card says so)', want >= 1, `asks ${want}`);
+  const keys4 = ['head-toggle', 'ctx-key', 'search-key', 'settings-key'];
+  const xs = async (p, ids) => {
+    const out = {};
+    for (const id of ids) out[id] = await p.evaluate((i) => { const e = document.querySelector(i === 'title' ? '.oz-head .oz-slug' : `[data-testid="${i}"]`); const r = e?.getBoundingClientRect(); return r && r.width > 0 ? Math.round(r.x) : null; }, id);
+    return out;
+  };
+  const inOrder = (m, ids) => ids.every((id, i) => m[id] != null && (i === 0 || m[id] > m[ids[i - 1]]));
+  const arm = async (label, { skin, set }) => {
+    const chk = (name, ok, detail = '') => check('x', `[${label}] ${name}`, ok, detail);
+    await setSkin(skin, skin ? lookOf(skin) : null);
+    const c = await phone(b);
+    await c.addInitScript(() => localStorage.setItem('bifrost-door', 'v2'));
+    await c.addInitScript(echoInit);
+    await c.addInitScript(redInit, HEADER_RED);
+    const p = await c.newPage();
+    const settle = async () => { await p.waitForSelector('textarea', { timeout: 30000 }); await dismissAll(p); await p.waitForTimeout(1200); };
+    const none = async (ids) => { const o = []; for (const id of ids) if ((await p.getByTestId(id).count()) && (await p.getByTestId(id).first().isVisible())) o.push(id); return o; };
+    // a phone has been on the root list before (that is where it learns its home root's name for the list link)
+    await p.goto(`${APP}/roots`, { waitUntil: 'domcontentloaded' });
+    await p.waitForSelector('[data-testid="root-row"]', { timeout: 30000 });
+    await p.waitForTimeout(800);
+    // ── MAIN
+    await p.goto(`${APP}/session/main`, { waitUntil: 'domcontentloaded' });
+    await settle();
+    chk(`MAIN wears the set (${set})`, ((await p.evaluate(() => document.documentElement.getAttribute('data-ui'))) ?? 'plain') === set);
+    const mx = await xs(p, ['roots-key', 'title', 'artifacts-key', 'sessions-key-header', 'more-key']);
+    chk('MAIN header, left to right: roots · title … artifacts · sessions · ⋮', inOrder(mx, ['roots-key', 'title', 'artifacts-key', 'sessions-key-header', 'more-key']), JSON.stringify(mx));
+    chk('MAIN has no back key', (await p.getByTestId('back-key').count()) === 0 && (await p.getByTestId('list-back').count()) === 0);
+    const vis0 = await none(keys4);
+    chk('⋮ is closed by default: none of the four keys is visible, no menu', vis0.length === 0 && (await p.getByTestId('more-menu').count()) === 0, JSON.stringify(vis0));
+    await p.screenshot({ path: path.join(OUT, `x-${label.replace(/\W+/g, '-')}-main-closed.png`) });
+    await p.getByTestId('more-key').click();
+    await p.getByTestId('more-menu').waitFor({ timeout: 5000 });
+    const vis1 = await none(keys4);
+    chk('⋮ open: the four items are there (details, what it knows, search, settings), nothing else', vis1.length === 4 && (await p.getByTestId('more-menu').locator('button, a').count()) === 4, JSON.stringify(vis1));
+    await p.screenshot({ path: path.join(OUT, `x-${label.replace(/\W+/g, '-')}-main-open.png`) });
+    // each of the four does what it did before
+    await p.getByTestId('head-toggle').click();
+    chk('show details opens the session\'s details', await p.getByTestId('head-more').waitFor({ timeout: 5000 }).then(() => true, () => false));
+    chk('…and a choice closes the menu', (await p.getByTestId('more-menu').count()) === 0);
+    await clickMore(p, 'head-toggle');
+    chk('…and the same item hides them again', await p.getByTestId('head-more').waitFor({ state: 'detached', timeout: 5000 }).then(() => true, () => false));
+    await clickMore(p, 'ctx-key');
+    chk('what this session knows opens the context sheet', await p.getByTestId('ctx-sheet').waitFor({ timeout: 10000 }).then(() => true, () => false));
+    await p.getByTestId('ctx-close').click();
+    await clickMore(p, 'search-key');
+    const sIn = p.locator('input[placeholder^="search"]');
+    chk('search transcript opens the search box', await sIn.first().waitFor({ timeout: 5000 }).then(() => true, () => false));
+    await p.keyboard.press('Escape');
+    await clickMore(p, 'settings-key');
+    chk('session settings opens /session/main/settings', await urlIs(p, /^\/session\/main\/settings\/?$/), pathOf(p));
+    await p.goBack();
+    await settle();
+    // closing: outside tap, ⋮ again, Esc
+    await openMore(p);
+    await p.mouse.click(30, 600);
+    chk('a tap outside closes the menu', await p.getByTestId('more-menu').waitFor({ state: 'detached', timeout: 3000 }).then(() => true, () => false));
+    await openMore(p);
+    await p.getByTestId('more-key').click();
+    chk('a tap on ⋮ again closes it', await p.getByTestId('more-menu').waitFor({ state: 'detached', timeout: 3000 }).then(() => true, () => false));
+    await openMore(p);
+    await p.keyboard.press('Escape');
+    chk('Esc closes it', await p.getByTestId('more-menu').waitFor({ state: 'detached', timeout: 3000 }).then(() => true, () => false));
+    await p.locator('.oz-head .oz-slug').click();
+    chk('a tap on the title opens the settings', await urlIs(p, /^\/session\/main\/settings\/?$/), pathOf(p));
+    await p.goBack();
+    await settle();
+    // the sessions icon: opens the list, its badge is the asks count
+    const key = p.getByTestId('sessions-key-header');
+    let badge = null;
+    for (let i = 0; i < 30; i++) {
+      want = await asksNow();
+      badge = (await p.getByTestId('sessions-badge').count()) ? (await p.getByTestId('sessions-badge').first().innerText()).trim() : null;
+      if (badge === String(want) && want >= 1) break;
+      await sleep(1000);
+    }
+    chk('the sessions icon\'s badge is the asks count', want >= 1 && badge === String(want), `badge ${badge} asks ${want}`);
+    await key.click();
+    chk('the sessions icon opens the session list', await urlIs(p, new RegExp(`^/${ROOT}/?$`)), pathOf(p));
+    await p.waitForSelector('.oz-r1 .t', { timeout: 30000 }).catch(() => {});
+    await p.waitForTimeout(1200);
+    // ── the list
+    const lx = await xs(p, ['roots-key', 'list-back']);
+    chk('list header: roots · back (to MAIN)', inOrder(lx, ['roots-key', 'list-back']), JSON.stringify(lx));
+    chk('the list has no sessions key and no ⋮', (await p.getByTestId('sessions-key-header').count()) === 0 && (await p.getByTestId('more-key').count()) === 0);
+    await p.screenshot({ path: path.join(OUT, `x-${label.replace(/\W+/g, '-')}-list.png`) });
+    await p.getByTestId('roots-key').first().click();
+    chk('the roots key on the list → the root list', await urlIs(p, /^\/roots\/?$/), pathOf(p));
+    // ── a session
+    await p.goto(`${APP}/session/${sid}`, { waitUntil: 'domcontentloaded' });
+    await settle();
+    const sx = await xs(p, ['roots-key', 'back-key', 'title', 'more-key']);
+    chk('session header: roots · back · title … ⋮ (a home session has no artifacts key, as before)', inOrder(sx, ['roots-key', 'back-key', 'title', 'more-key']) && (await p.getByTestId('artifacts-key').count()) === 0, JSON.stringify(sx));
+    chk('a session has no sessions key', (await p.getByTestId('sessions-key-header').count()) === 0);
+    const sv = await none(keys4);
+    chk('a session\'s ⋮ is closed by default too', sv.length === 0 && (await p.getByTestId('more-menu').count()) === 0, JSON.stringify(sv));
+    await clickMore(p, 'settings-key');
+    chk('a session\'s ⋮ → session settings', await urlIs(p, new RegExp(`^/session/${sid}/settings/?$`)), pathOf(p));
+    await p.goBack();
+    await settle();
+    await p.screenshot({ path: path.join(OUT, `x-${label.replace(/\W+/g, '-')}-session.png`) });
+    await p.getByTestId('roots-key').first().click();
+    chk('the roots key in a session → the root list', await urlIs(p, /^\/roots\/?$/), pathOf(p));
+    // back steps: session → list → MAIN
+    await p.goto(`${APP}/session/main`, { waitUntil: 'domcontentloaded' });
+    await settle();
+    await p.getByTestId('sessions-key-header').click();
+    await urlIs(p, new RegExp(`^/${ROOT}/?$`));
+    await p.waitForSelector('.oz-r1 .t', { timeout: 30000 }).catch(() => {});
+    await p.locator('.oz-r1 .t', { hasText: 'header one' }).first().click();
+    await urlIs(p, new RegExp(`^/session/${sid}/?$`));
+    await p.waitForSelector('textarea', { timeout: 20000 });
+    await p.getByTestId('back-key').click();
+    const toList = await urlIs(p, new RegExp(`^/${ROOT}/?$`));
+    await p.waitForSelector('[data-testid="list-back"]', { timeout: 20000 }).catch(() => {});
+    await p.getByTestId('list-back').click({ timeout: 8000 }).catch(() => {});
+    const toMain = await urlIs(p, /^\/session\/main\/?$/);
+    chk('back steps one level each: session → its list → MAIN', toList && toMain, `${toList} ${toMain} ${pathOf(p)}`);
+    await p.getByTestId('roots-key').first().click({ timeout: 8000 }).catch(() => {});
+    chk('the roots key on MAIN → the root list', await urlIs(p, /^\/roots\/?$/), pathOf(p));
+    await c.close();
+  };
+  try {
+    await arm('plain · no skin', { skin: null, set: 'plain' });
+    await arm('soft · Mochi', { skin: 'softface', set: 'soft' });
+    await arm('edge · Vanta', { skin: 'edgebar', set: 'edge' });
+  } finally {
+    await setSkin(null);
+    for (const id of [sid, ask.id]) await j(`${APP}/api/session/${id}`, { method: 'DELETE' }).catch(() => {});
+  }
+}
+
 async function groupT(b) {
   // addendum 14 (R): a root tile is dressed from the device's cache on its first frame (no plain flash), and shows the asks count.
   const LAB_TOK = fs.readFileSync(path.join(RIG, 'lab/door-token'), 'utf8').trim();
@@ -2156,8 +2367,8 @@ async function groupT(b) {
 
 (async () => {
   const b = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'] });
-  const run = { a: groupA, b: groupB, c: groupC, d: groupD, e: groupE, f: groupF, g: groupG, h: groupH, j: groupJ, k: groupK, l: groupL, m: groupM, n: groupN, r: groupR, t: groupT, i: groupI };
-  const todo = WHAT === 'all' ? ['e', 'a', 'c', 'd', 'b', 'f', 'g', 'h', 'j', 't', 'k', 'l', 'm', 'n', 'i'] : WHAT.split('');
+  const run = { a: groupA, b: groupB, c: groupC, d: groupD, e: groupE, f: groupF, g: groupG, h: groupH, j: groupJ, k: groupK, l: groupL, m: groupM, n: groupN, r: groupR, t: groupT, i: groupI, x: groupX };
+  const todo = WHAT === 'all' ? ['e', 'a', 'c', 'd', 'b', 'f', 'g', 'h', 'j', 'x', 't', 'k', 'l', 'm', 'n', 'i'] : WHAT.split('');
   for (const g of todo) {
     console.log(`\n── group ${g} ──`);
     try {

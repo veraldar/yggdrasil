@@ -37,7 +37,16 @@ const ICONS = {
     'M8 8.75c-2 0-4 1.25-5 4.5',
     'M8 8.75c2 0 4 1.25 5 4.5',
   ],
+  // list: a bulleted list (the `sessions` key; not log's bare lines)
+  list: ['M2.5 4h1M6.5 4h7', 'M2.5 8h1M6.5 8h7', 'M2.5 12h1M6.5 12h7'],
+  // more: the three squares of the ⋮ menu key
+  more: ['M7.4 2.9h1.2v1.2H7.4z', 'M7.4 7.4h1.2v1.2H7.4z', 'M7.4 11.9h1.2v1.2H7.4z'],
+  // tune: two sliders — session settings
+  tune: ['M2.5 5h11', 'M2.5 11h11', 'M5.5 3.25v3.5', 'M10.5 9.25v3.5'],
 } as const;
+
+/** soft draws these with round caps and joins (CSS: `html[data-ui='soft'] .oz-ic[data-soft]`) */
+const SOFT_ROUND: ReadonlySet<string> = new Set(['list', 'more']);
 
 export type LineIconName = keyof typeof ICONS;
 
@@ -56,6 +65,7 @@ export function LineIcon({
       width={size}
       height={size}
       className={`oz-ic ${className || ''}`}
+      data-soft={SOFT_ROUND.has(name) ? '' : undefined}
       aria-hidden="true"
     >
       {ICONS[name].map((d, i) => (

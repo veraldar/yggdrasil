@@ -1,6 +1,7 @@
 import { type Page, expect, test } from '@playwright/test';
 import { mkdirSync, writeFileSync } from 'fs';
 import { join } from 'path';
+import { tapMore } from './more-menu';
 
 /** The artifacts key in MAIN's session header (owner 11-26), 360 px, on sim/roots-page-e2e.sh:
  *  visible, the same badge as home's, tap → the artifacts screen, back → MAIN; and no overflow with
@@ -49,7 +50,8 @@ test('MAIN header: artifacts key, badge = home, opens artifacts, back → MAIN, 
   }
   // in the header row itself, the list button closed (owner 12-03: "the button to access
   // artifacts on MAIN is gone from the header"); the full log stays behind the list button
-  await expect(page.getByTestId('head-toggle')).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByTestId('more-key')).toHaveAttribute('aria-expanded', 'false'); // ⋮ closed: the log key is behind it
+    await expect(page.getByTestId('head-toggle')).toHaveCount(0);
   await expect(page.getByTestId('head-more')).toHaveCount(0);
   const key = page.locator('header.oz-head').getByTestId('artifacts-key');
   await expect(key).toBeVisible();
@@ -69,7 +71,7 @@ test('MAIN header: artifacts key, badge = home, opens artifacts, back → MAIN, 
   await page.goto(`/session/${other}`);
   await expect(page.locator('header.oz-head')).toBeVisible({ timeout: 20_000 });
   await expect(page.getByTestId('artifacts-key')).toHaveCount(0);
-  await page.getByTestId('head-toggle').tap();
+  await tapMore(page, 'head-toggle');
   await expect(page.getByTestId('head-more')).toBeVisible();
   await expect(page.getByTestId('artifacts-key')).toHaveCount(0);
 });
@@ -140,7 +142,8 @@ test("a session on another root: its header carries that root's artifacts key", 
     await expect(page.locator('header.oz-head')).toBeVisible({ timeout: 20_000 });
     await expect(page.getByTestId('session-root-tag')).toHaveCount(0); // the root chip is gone (12-02)
     // in the header row, the list button closed (owner 12-03)
-    await expect(page.getByTestId('head-toggle')).toHaveAttribute('aria-expanded', 'false');
+    await expect(page.getByTestId('more-key')).toHaveAttribute('aria-expanded', 'false'); // ⋮ closed: the log key is behind it
+    await expect(page.getByTestId('head-toggle')).toHaveCount(0);
     const key = page.locator('header.oz-head').getByTestId('artifacts-key');
     await expect(key, `${n}: that root's artifacts key`).toBeVisible({ timeout: 20_000 });
     await expect(key).toHaveAttribute('href', `/roots/lab/artifacts?from=${n}`);

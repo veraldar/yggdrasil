@@ -13,7 +13,7 @@
  *  Not loaded in 15 s, not drawn 3 s after load, under 15 fps for 10 s (a `main` stage that sends no perf for 10 s
  *  too), or any error → that place shows today's UI (the theme stays). pointer-events:none: taps stay the app's. */
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import Link from 'next/link';
+import { SessionsIcon } from '@/components/app/header-parts';
 import { diagEvent } from '@/lib/diag';
 import { type RootCaps } from '@/lib/skin/choice';
 import { errorSignal } from '@/lib/skin/error-signal';
@@ -744,21 +744,14 @@ export function SessionsKey({
   /** this root's session list (the home screen `/<home root>`); `/` forwards to the root list */
   href?: string;
 }) {
+  // an icon since rev 2.7 (addendum 15, H4): the bulleted list, the asks count as its badge
   return (
-    <Link
+    <SessionsIcon
+      needs={needs}
       href={href}
+      testId={`sessions-key-${where}`}
       onClick={markListFromMain}
-      className="oz-k sm oz-sessions-key"
-      aria-label={needs > 0 ? `sessions, ${needs} ask for you` : 'sessions'}
-      data-testid={`sessions-key-${where}`}
-    >
-      sessions
-      {needs > 0 && (
-        <b className="oz-sessions-badge" data-testid="sessions-badge">
-          {needs}
-        </b>
-      )}
-    </Link>
+    />
   );
 }
 

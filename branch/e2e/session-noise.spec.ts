@@ -1,4 +1,5 @@
 import { type Page, devices, expect, test } from '@playwright/test';
+import { tapMore } from './more-menu';
 
 /** Owner 12-02, after the 19:04 turn "(← ljoolq friction forensics) INTERIM — retry is ready…"
  *  showed up in MAIN's chat on ap.veraldar.org: what a session sends the coordinator is work
@@ -122,7 +123,7 @@ test('MAIN keeps what sessions send out of the transcript; only the full log sho
 
   // the list button opens the header block: still no pill, no per-writer strip (owner 11-20) —
   // and the activity stays out until the log itself is open
-  await page.getByTestId('head-toggle').tap();
+  await tapMore(page, 'head-toggle');
   await expect(page.getByTestId('head-more')).toBeVisible();
   await expect(page.getByText(/session activity/i)).toHaveCount(0);
   await expect(page.getByTestId('who-filter')).toHaveCount(0);
@@ -221,8 +222,9 @@ test('MAIN header: the artifacts key + badge show without the list button; the f
 
   // closed header: the key is there, in the header row, with its badge — nothing opened
   const head = page.locator('header.oz-head');
-  const toggle = page.getByTestId('head-toggle');
-  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  const more = page.getByTestId('more-key');
+  await expect(more).toHaveAttribute('aria-expanded', 'false'); // ⋮ closed: the log key is behind it
+  await expect(page.getByTestId('head-toggle')).toHaveCount(0);
   await expect(page.getByTestId('head-more')).toHaveCount(0);
   const key = head.getByTestId('artifacts-key');
   await expect(key).toBeVisible();
@@ -232,7 +234,7 @@ test('MAIN header: the artifacts key + badge show without the list button; the f
   await expect(page.getByRole('button', { name: 'show the full log' })).toHaveCount(0);
   for (const s of [LJOOLQ, ASYNC, LAB]) await expect(row(page, s)).toHaveCount(0);
   // one row with the other header keys, and nothing spills sideways at 412 px or 360 px
-  const [k, t] = await Promise.all([key.boundingBox(), toggle.boundingBox()]);
+  const [k, t] = await Promise.all([key.boundingBox(), more.boundingBox()]);
   expect(k && t && Math.abs(k.y + k.height / 2 - (t.y + t.height / 2))).toBeLessThan(4);
   const fits = () =>
     page.evaluate(() => {
@@ -249,7 +251,7 @@ test('MAIN header: the artifacts key + badge show without the list button; the f
   await page.screenshot({ path: 'test-results/session-noise/4-main-header-artifacts-360.png' });
 
   // opening the block adds the full log, never a second artifacts key; the activity stays out
-  await toggle.tap();
+  await tapMore(page, 'head-toggle');
   await expect(page.getByTestId('head-more')).toBeVisible();
   await expect(page.getByRole('button', { name: 'show the full log' })).toBeVisible();
   await expect(page.getByTestId('artifacts-key')).toHaveCount(1);
@@ -261,7 +263,7 @@ test('MAIN header: the artifacts key + badge show without the list button; the f
   );
   // closed again: the log key hides, the artifacts key stays
   await page.getByRole('button', { name: 'hide the full log' }).tap();
-  await toggle.tap();
+  await tapMore(page, 'head-toggle');
   await expect(page.getByTestId('head-more')).toHaveCount(0);
   await expect(key).toBeVisible();
 });
@@ -276,7 +278,7 @@ test('a session on home has no artifacts key, open or closed (only MAIN and othe
   await page.goto('/session/worker?id=ses_worker');
   await expect(row(page, ASK)).toBeVisible({ timeout: 20_000 });
   await expect(page.getByTestId('artifacts-key')).toHaveCount(0);
-  await page.getByTestId('head-toggle').tap();
+  await tapMore(page, 'head-toggle');
   await expect(page.getByTestId('head-more')).toBeVisible();
   await expect(page.getByTestId('artifacts-key')).toHaveCount(0);
 });

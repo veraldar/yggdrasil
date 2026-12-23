@@ -1,5 +1,6 @@
 import { type APIRequestContext, type Page, devices, expect, test } from '@playwright/test';
 import { gotoHome } from './home';
+import { tapMore } from './more-menu';
 
 /** ROOT-COORD UI fixes (11-13), driven like a person on a phone (Pixel 7, taps, no reloads)
  *  against a root-coord brain on a real upstream: E2E_OC_URL = that brain, PW_BASE_URL = this
@@ -240,7 +241,7 @@ test('full log on MAIN: internal turns + tool calls behind the header key', asyn
   const started = page.locator('.oz-log', { hasText: 'session_start' });
   await expect(inbox).toHaveCount(0); // the clean conversation is the default
   await expect(started).toHaveCount(0);
-  await page.getByTestId('head-toggle').tap();
+  await tapMore(page, 'head-toggle');
   const key = page.getByRole('button', { name: 'show the full log' });
   await key.tap();
   await expect(inbox.last()).toBeVisible({ timeout: 20_000 });

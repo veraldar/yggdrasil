@@ -18,8 +18,10 @@ import { countUnseen, seenInit } from '@/lib/artifact-read';
 import type { ArtifactEntry } from '@/lib/artifacts';
 import { CARD_ST, type Card, type Runs, rowState } from '@/lib/card';
 import { ROOTS_PATH, homePathOf } from '@/lib/home-path';
+import { countAsks } from '@/lib/needs-count';
 import { askedSessions, clearAsked, notifyReply } from '@/lib/notify';
 import { lastRead, markRead } from '@/lib/read';
+import { useNewHeader } from '@/lib/skin/header';
 import { takeListFromMain } from '@/lib/skin/nav';
 import { slugify } from '@/lib/slug';
 import { DOOR_KEY, MAIN_SLUG, isMainSlug, isOnboardPrompt } from '@/lib/tree-first';
@@ -199,6 +201,12 @@ export default function SessionsPage() {
   const router = useRouter();
   // the UI set this page wears (the root's skin, addendum 14, P): plain = today's list
   const ui = useUiSet();
+  const newHead = useNewHeader();
+  // the back key / pill of the list: one level back (to MAIN when MAIN is the entry before, else MAIN is opened)
+  const backToMain = () => {
+    if (takeListFromMain()) router.back();
+    else router.push(`/session/${MAIN_SLUG}`);
+  };
   const pathname = usePathname();
   const { setTheme } = useTheme();
   // the door, per device (never the server store): not walked yet → the
@@ -605,7 +613,7 @@ export default function SessionsPage() {
   // the caption counts every run on the box (MAIN's too); the crown walks
   // for the branches only — MAIN's run walks the roots
   const working = sessions.filter(isWorking).length;
-  const askCount = sessions.filter((x) => !!(x.card?.needs || '').trim()).length;
+  const askCount = countAsks(sessions);
   const branchWorking = sessions.some((s) => s.pending && !inRoots(s));
   // the filter never lies about the live list: nothing working → the filter
   // lifts itself (the chip reads "all quiet", there is nothing to show)
@@ -824,7 +832,9 @@ export default function SessionsPage() {
         {ui === 'plain' ? (
           <>
             <HomeHead
-              title="BIFROST"
+              title={newHead ? homeRoot || 'BIFROST' : 'BIFROST'}
+              newHead={newHead}
+              onBack={backToMain}
               settingsHref="/settings"
               artifactsHref="/artifacts"
               requestsHref="/requests"
@@ -851,10 +861,9 @@ export default function SessionsPage() {
               sessions.filter((x) => !isMainSlug(slugify(x.title || ''))).length,
               askCount
             )}
-            onBack={() => {
-              if (takeListFromMain()) router.back();
-              else router.push(`/session/${MAIN_SLUG}`);
-            }}
+            onBack={backToMain}
+            joins={pendingJoins}
+            behind={rootsBehind}
             face={<MainFace busy={rootsWorking} size={34} />}
             settingsHref="/settings"
             artifactsHref="/artifacts"

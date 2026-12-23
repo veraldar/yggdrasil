@@ -8,6 +8,7 @@
  *              artifacts (unseen count) · refresh
  *    HomeBand  the tree as a quiet band; its chip counts the working and filters to them */
 import Link from 'next/link';
+import { BackKey, RootsKey } from '@/components/app/header-parts';
 import { LineIcon } from '@/components/line-icon';
 import { BAND_VIEWBOX, YggTree } from '@/components/ygg';
 import { ROOTS_PATH } from '@/lib/home-path-of';
@@ -42,6 +43,8 @@ export function HomeHead({
   loading,
   gone = false,
   onRefresh,
+  newHead = false,
+  onBack,
 }: {
   /** what sits top left: BIFROST on the tree's home screen, a computer's name on its own */
   title: string;
@@ -59,9 +62,18 @@ export function HomeHead({
   /** that computer is off: its name greys */
   gone?: boolean;
   onRefresh: () => void;
+  /** rev 2.7 (addendum 15): roots first on the left and a back key (→ MAIN) beside it; the roots key leaves the right group */
+  newHead?: boolean;
+  onBack?: () => void;
 }) {
   return (
-    <header className="oz-head">
+    <header className={`oz-head ${newHead ? 'oz-head2' : ''}`}>
+      {newHead && (
+        <div className="oz-hl">
+          <RootsKey joins={joins} behind={behind} />
+          <BackKey label="back to MAIN" onBack={onBack} testId="list-back" />
+        </div>
+      )}
       {/* the name alone, full caps, no sign before it — it is the way into settings */}
       <Link
         href={settingsHref}
@@ -73,20 +85,22 @@ export function HomeHead({
       </Link>
       <div className="flex flex-none items-center gap-1.5">
         {/* a real link: a desktop browser can copy its address and open it in a new tab */}
-        <Link
-          href={ROOTS_PATH}
-          aria-label="roots"
-          className={`oz-k sm ${joins > 0 ? 'text-[var(--oz-text)]' : ''} ${behind > 0 ? 'mark' : ''}`}
-          data-testid="roots-key"
-          data-behind={behind || undefined}
-        >
-          <LineIcon name="roots" size={15} />
-          {joins > 0 && (
-            <span data-testid="joins-badge" className="oz-badge">
-              {joins}
-            </span>
-          )}
-        </Link>
+        {!newHead && (
+          <Link
+            href={ROOTS_PATH}
+            aria-label="roots"
+            className={`oz-k sm ${joins > 0 ? 'text-[var(--oz-text)]' : ''} ${behind > 0 ? 'mark' : ''}`}
+            data-testid="roots-key"
+            data-behind={behind || undefined}
+          >
+            <LineIcon name="roots" size={15} />
+            {joins > 0 && (
+              <span data-testid="joins-badge" className="oz-badge">
+                {joins}
+              </span>
+            )}
+          </Link>
+        )}
         {requestsHref && (
           <Link
             href={requestsHref}
@@ -174,8 +188,12 @@ export function ListHead({
   artifactsHref,
   unseen,
   onSearch,
+  joins = 0,
+  behind = 0,
 }: {
   ui: 'soft' | 'edge';
+  joins?: number;
+  behind?: number;
   title: string;
   sub: string;
   onBack: () => void;
@@ -188,17 +206,20 @@ export function ListHead({
   onSearch?: () => void;
 }) {
   return (
-    <header className="oz-head oz-listhead" data-testid="list-head" data-ui-head={ui}>
-      <button
-        type="button"
-        className="oz-back"
-        data-testid="list-back"
-        aria-label="back to MAIN"
-        onClick={onBack}
-      >
-        {ui === 'soft' ? face : <LineIcon name="back" size={14} />}
-        <span>{ui === 'soft' ? 'main' : 'MAIN'}</span>
-      </button>
+    <header className="oz-head oz-head2 oz-listhead" data-testid="list-head" data-ui-head={ui}>
+      <div className="oz-hl">
+        <RootsKey joins={joins} behind={behind} />
+        <button
+          type="button"
+          className="oz-back"
+          data-testid="list-back"
+          aria-label="back to MAIN"
+          onClick={onBack}
+        >
+          {ui === 'soft' ? face : <LineIcon name="back" size={14} />}
+          <span>{ui === 'soft' ? 'main' : 'MAIN'}</span>
+        </button>
+      </div>
       <Link
         href={settingsHref}
         className="oz-listtitle"

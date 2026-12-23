@@ -218,7 +218,8 @@ test('roots sheet → a computer\'s page: its settings, theme saved on lab, sess
     await expect(page.getByTestId('session-root-tag')).toHaveCount(0); // the root chip is gone (12-02)
     // its MAIN header carries lab's artifacts key in the row itself, the list button closed
     // (owner 12-03: "the button to access artifacts on MAIN is gone from the header")
-    await expect(page.getByTestId('head-toggle')).toHaveAttribute('aria-expanded', 'false');
+    await expect(page.getByTestId('more-key')).toHaveAttribute('aria-expanded', 'false'); // ⋮ closed: the log key is behind it
+    await expect(page.getByTestId('head-toggle')).toHaveCount(0);
     await expect(page.getByTestId('head-more')).toHaveCount(0);
     const key = page.locator('header.oz-head').getByTestId('artifacts-key');
     await expect(key).toBeVisible({ timeout: 20_000 });

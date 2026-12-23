@@ -32,6 +32,7 @@ import { engineWord } from '@/lib/agents';
 import { countUnseen, forRoot, seenInit } from '@/lib/artifact-read';
 import { CARD_ST, type Card } from '@/lib/card';
 import { lastRead } from '@/lib/read';
+import { useNewHeader } from '@/lib/skin/header';
 import { takeListFromMain } from '@/lib/skin/nav';
 import { slugify } from '@/lib/slug';
 import { MAIN_SLUG, isMainSlug, isOnboardPrompt } from '@/lib/tree-first';
@@ -128,6 +129,7 @@ function RootHome({ rootId }: { rootId: string }) {
   const router = useRouter();
   // the UI set this page wears (the root's skin, addendum 14, P): plain = today's list
   const ui = useUiSet();
+  const newHead = useNewHeader();
   const enc = encodeURIComponent(rootId);
   const { setTheme: setHomeTheme } = useTheme();
 
@@ -497,6 +499,13 @@ function RootHome({ rootId }: { rootId: string }) {
       openSessionUrl(p.proxy, t, replace);
     });
   };
+  // the list's back key (plain) and pill (soft, edge): one level back, to this root's MAIN
+  const backToMain = () => {
+    if (isHome) {
+      if (takeListFromMain()) router.back();
+      else router.push('/session/main');
+    } else openRemoteMain();
+  };
 
   // a tap on this root in the root list (the one walk, lib/skin/nav.ts): the list is not where it opens — MAIN takes this
   // page's place, so back from MAIN is the root list. Until MAIN is up this page shows nothing (not a flash of the list).
@@ -708,6 +717,8 @@ function RootHome({ rootId }: { rootId: string }) {
           <>
             <HomeHead
               title={label}
+              newHead={newHead}
+              onBack={backToMain}
               settingsHref={`/roots/${hs}/settings`}
               artifactsHref={`/roots/${hs}/artifacts`}
               unseen={unseenArts}
@@ -734,12 +745,9 @@ function RootHome({ rootId }: { rootId: string }) {
               topSessions.length,
               displaySessions.filter((x) => !!(x.card?.needs || '').trim()).length
             )}
-            onBack={() => {
-              if (isHome) {
-                if (takeListFromMain()) router.back();
-                else router.push('/session/main');
-              } else openRemoteMain();
-            }}
+            onBack={backToMain}
+            joins={tree?.joins?.length ?? 0}
+            behind={tree?.roots.filter((r) => r.behind).length ?? 0}
             face={<MainFace size={34} />}
             settingsHref={`/roots/${hs}/settings`}
             artifactsHref={`/roots/${hs}/artifacts`}

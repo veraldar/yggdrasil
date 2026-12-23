@@ -19,6 +19,9 @@ import { VoiceOffNote } from '@/components/voice-off-note';
 import { LineIcon, StopSquare } from '@/components/line-icon';
 import { SpeechCaption } from '@/components/speech-caption';
 import { ArtifactsKey } from '@/components/app/home-parts';
+import { BackKey, MoreMenu, RootsKey } from '@/components/app/header-parts';
+import { useRootAsks } from '@/lib/needs-count';
+import { headKeys, useNewHeader } from '@/lib/skin/header';
 import { countUnseen, forRoot, seenInit } from '@/lib/artifact-read';
 import { ContextSheet } from '@/components/context-sheet';
 import { type Msg, SessionMessage, senderName, userProse } from '@/components/session-message';
@@ -1090,6 +1093,12 @@ export default function SessionView({
   sessionRootRef.current = sessionRoot;
   // `sessions` on MAIN: this root's own list (home: its screen; another computer: its page)
   const listHref = sessionRoot ? `/roots/${encodeURIComponent(sessionRoot)}` : homePathOf(homeRoot);
+  // rev 2.7 header (addendum 15): which keys this page has, the ⋮ menu, and the asks count that is the sessions icon's badge
+  const newHead = useNewHeader();
+  const hk = headKeys(skinMain ? 'main' : 'session');
+  const [moreOpen, setMoreOpen] = useState(false);
+  const asks = useRootAsks(sessionRoot, newHead && skinMain);
+  const asksN = asks ?? skinSnap?.counts.needs ?? 0;
   // the skin this page wears is its root's: home's for MAIN and home's sessions; before the tree has
   // answered, the root this phone last heard the session on (lib/worlds.ts)
   useSkinScope(
@@ -4301,79 +4310,172 @@ export default function SessionView({
       {worn && skinMain && <SkinMainLayer worn={worn} covered={ctxOpen} />}
       {/* header — the slug is the way into session settings (name / model /
           think / agent); the working dot is green and breathes */}
-      <header className="oz-head" data-skin-fade="">
-        <Link
-          href={`/session/${slug}/settings`}
-          aria-label="session settings"
-          className="min-w-0 flex-1 truncate text-[13px] hover:opacity-80"
-        >
-          {slug}
-          {(busy || brainBusy) && (
-            <span className="oz-breathe ml-2 text-[var(--oz-success)]" aria-label="working">
-              ●
-            </span>
-          )}
-        </Link>
-        {/* skins: with the keyboard open the presence folds into a small round figure in the header (home slot) */}
-        {worn && skinMain && skinSnap?.kbd && (
-          <SkinFigure worn={worn} snap={skinSnap} size={36} style={{ marginInline: 4 }} />
-        )}
-        {voiceTest && (
-          <button
-            type="button"
-            data-testid="voice-test-chip"
-            aria-label="voice tests on — tap to go back to MAIN"
-            onClick={() => {
-              void setVoiceTest(false).then(() => router.replace('/session/main'));
-            }}
-            className="oz-k sm on"
+      {newHead ? (
+        /* rev 2.7 (addendum 15): [roots] [back] title … [artifacts] [sessions] [⋮] — MAIN has no back (one level up from MAIN is the root
+           list, which roots opens); a session has no sessions key (back goes to the list); the four session keys live behind ⋮ */
+        <header className="oz-head oz-head2" data-skin-fade="" data-testid="session-head">
+          <div className="oz-hl">
+            <RootsKey />
+            {hk.back && (
+              <BackKey label="back to the session list" href={listHref} onTap={clearListFromMain} />
+            )}
+          </div>
+          <Link
+            href={`/session/${slug}/settings`}
+            aria-label="session settings"
+            className="oz-slug min-w-0 flex-1 truncate text-[13px] hover:opacity-80"
           >
-            test room ✕
+            {slug}
+            {(busy || brainBusy) && (
+              <span className="oz-breathe ml-2 text-[var(--oz-success)]" aria-label="working">
+                ●
+              </span>
+            )}
+          </Link>
+          {worn && skinMain && skinSnap?.kbd && (
+            <SkinFigure worn={worn} snap={skinSnap} size={36} style={{ marginInline: 4 }} />
+          )}
+          {voiceTest && (
+            <button
+              type="button"
+              data-testid="voice-test-chip"
+              aria-label="voice tests on — tap to go back to MAIN"
+              onClick={() => {
+                void setVoiceTest(false).then(() => router.replace('/session/main'));
+              }}
+              className="oz-k sm on"
+            >
+              test room ✕
+            </button>
+          )}
+          <div className="oz-hk">
+            {/* artifacts stays in the row (owner 12-03: "the button to access artifacts on MAIN is gone from the header") */}
+            {artifactsHref && <ArtifactsKey href={artifactsHref} unseen={unseenArts} />}
+            {hk.sessions && <SessionsKey needs={asksN} where="header" href={listHref} />}
+            {hk.more && (
+              <MoreMenu
+                open={moreOpen}
+                onOpen={() => setMoreOpen(true)}
+                onClose={() => setMoreOpen(false)}
+                entries={[
+                  {
+                    id: 'details',
+                    testId: 'head-toggle',
+                    icon: 'log',
+                    label: 'show details',
+                    sub: 'the full log · the session card',
+                    ariaLabel: headOpen ? 'hide details' : 'show details',
+                    on: headOpen,
+                    expands: true,
+                    onSelect: () => setHeadOpen((o) => !o),
+                  },
+                  {
+                    id: 'context',
+                    testId: 'ctx-key',
+                    icon: 'context',
+                    label: 'what this session knows',
+                    sub: 'what its model was sent',
+                    ariaLabel: 'what this session knows',
+                    onSelect: () => setCtxOpen(true),
+                  },
+                  {
+                    id: 'search',
+                    testId: 'search-key',
+                    icon: 'search',
+                    label: 'search transcript',
+                    ariaLabel: searchOpen ? 'close search' : 'search transcript',
+                    on: searchOpen,
+                    onSelect: () => setSearchOpen((o) => !o),
+                  },
+                  {
+                    id: 'settings',
+                    testId: 'settings-key',
+                    icon: 'tune',
+                    label: 'session settings',
+                    sub: 'name · model · think · agent',
+                    ariaLabel: 'open session settings',
+                    href: `/session/${slug}/settings`,
+                  },
+                ]}
+              />
+            )}
+          </div>
+        </header>
+      ) : (
+        <header className="oz-head" data-skin-fade="">
+          <Link
+            href={`/session/${slug}/settings`}
+            aria-label="session settings"
+            className="min-w-0 flex-1 truncate text-[13px] hover:opacity-80"
+          >
+            {slug}
+            {(busy || brainBusy) && (
+              <span className="oz-breathe ml-2 text-[var(--oz-success)]" aria-label="working">
+                ●
+              </span>
+            )}
+          </Link>
+          {/* skins: with the keyboard open the presence folds into a small round figure in the header (home slot) */}
+          {worn && skinMain && skinSnap?.kbd && (
+            <SkinFigure worn={worn} snap={skinSnap} size={36} style={{ marginInline: 4 }} />
+          )}
+          {voiceTest && (
+            <button
+              type="button"
+              data-testid="voice-test-chip"
+              aria-label="voice tests on — tap to go back to MAIN"
+              onClick={() => {
+                void setVoiceTest(false).then(() => router.replace('/session/main'));
+              }}
+              className="oz-k sm on"
+            >
+              test room ✕
+            </button>
+          )}
+          {/* MAIN's header carries the artifacts key as home's does: same look, badge, target — and
+              a session on another root carries that root's (its files, served from there). Always in
+              the header row, never behind the list button (owner 12-03: "the button to access
+              artifacts on MAIN is gone from the header") */}
+          {walk && skinMain && (
+            <SessionsKey needs={skinSnap?.counts.needs ?? 0} where="header" href={listHref} />
+          )}
+          {artifactsHref && <ArtifactsKey href={artifactsHref} unseen={unseenArts} />}
+          {/* the list button reveals / hides what sits under the header: the full log and the
+              session card (owner 12-02: a calm header, closed by default) */}
+          <button
+            aria-label={headOpen ? 'hide details' : 'show details'}
+            aria-pressed={headOpen}
+            aria-expanded={headOpen}
+            data-testid="head-toggle"
+            onClick={() => setHeadOpen((o) => !o)}
+            className={`oz-k sm ${headOpen ? 'on' : ''}`}
+          >
+            <LineIcon name="log" size={14} />
           </button>
-        )}
-        {/* MAIN's header carries the artifacts key as home's does: same look, badge, target — and
-            a session on another root carries that root's (its files, served from there). Always in
-            the header row, never behind the list button (owner 12-03: "the button to access
-            artifacts on MAIN is gone from the header") */}
-        {walk && skinMain && (
-          <SessionsKey needs={skinSnap?.counts.needs ?? 0} where="header" href={listHref} />
-        )}
-        {artifactsHref && <ArtifactsKey href={artifactsHref} unseen={unseenArts} />}
-        {/* the list button reveals / hides what sits under the header: the full log and the
-            session card (owner 12-02: a calm header, closed by default) */}
-        <button
-          aria-label={headOpen ? 'hide details' : 'show details'}
-          aria-pressed={headOpen}
-          aria-expanded={headOpen}
-          data-testid="head-toggle"
-          onClick={() => setHeadOpen((o) => !o)}
-          className={`oz-k sm ${headOpen ? 'on' : ''}`}
-        >
-          <LineIcon name="log" size={14} />
-        </button>
-        {/* what this session's model was actually sent (G1): captured body,
-            MAIN's view of it, the memory, the harness — on every session,
-            MAIN included */}
-        <button
-          aria-label="what this session knows"
-          aria-pressed={ctxOpen}
-          data-testid="ctx-key"
-          onClick={() => setCtxOpen(true)}
-          className="oz-k sm"
-        >
-          <LineIcon name="context" size={14} />
-        </button>
-        {/* search is not a mode — hands-free lives on the composer mic: tap
-            to toggle, hold to talk (req 09-30) */}
-        <button
-          aria-label={searchOpen ? 'close search' : 'search transcript'}
-          aria-pressed={searchOpen}
-          onClick={() => setSearchOpen((o) => !o)}
-          className={`oz-k sm ${searchOpen ? 'on' : ''}`}
-        >
-          <LineIcon name="search" size={14} />
-        </button>
-      </header>
+          {/* what this session's model was actually sent (G1): captured body,
+              MAIN's view of it, the memory, the harness — on every session,
+              MAIN included */}
+          <button
+            aria-label="what this session knows"
+            aria-pressed={ctxOpen}
+            data-testid="ctx-key"
+            onClick={() => setCtxOpen(true)}
+            className="oz-k sm"
+          >
+            <LineIcon name="context" size={14} />
+          </button>
+          {/* search is not a mode — hands-free lives on the composer mic: tap
+              to toggle, hold to talk (req 09-30) */}
+          <button
+            aria-label={searchOpen ? 'close search' : 'search transcript'}
+            aria-pressed={searchOpen}
+            onClick={() => setSearchOpen((o) => !o)}
+            className={`oz-k sm ${searchOpen ? 'on' : ''}`}
+          >
+            <LineIcon name="search" size={14} />
+          </button>
+        </header>
+      )}
 
       {/* the rail — the tree's signal, flattened to one trace */}
       <div className="oz-rail -mx-3" data-s={tone} aria-hidden="true" />
