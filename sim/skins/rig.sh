@@ -52,6 +52,8 @@ fi
 for p in $P_PROXY $P_MOCK $P_DOOR $P_LK $P_BASE $P_BRAIN $P_LAB $P_APP; do ss -ltn | grep -q "127.0.0.1:$p " && { echo "port $p taken"; exit 1; }; done
 echo "$T" > "$LOCK"
 rm -rf "$T"; mkdir -p "$T/data" "$T/work" "$T/artifacts" "$T/bin"
+# RIG_SEED=<script>: a fixture written into the brain's data dir before it starts (e2e/tree-seed.mjs for the Playwright tree spec)
+[ -n "${RIG_SEED:-}" ] && node "$RIG_SEED" "$T/data"
 cp -f "$BIN" "$T/bin/yggdrasil"
 echo "rig-door-token-$(date +%s)" > "$T/door-token"; chmod 600 "$T/door-token"
 NODE=$(command -v node)

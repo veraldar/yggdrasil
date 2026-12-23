@@ -2128,6 +2128,23 @@ async function groupX(b) {
     await c.addInitScript(() => localStorage.setItem('bifrost-door', 'v2'));
     await c.addInitScript(echoInit);
     await c.addInitScript(redInit, HEADER_RED);
+    // a cold phone: empty localStorage, straight onto /session/main (no root list before it) — `sessions` must open THIS root's list.
+    // E2E_HOME_LOOKUP=old stands for the old lookup (localStorage only, no brain): the tree is refused to this page
+    {
+      const cc = await phone(b);
+      await cc.addInitScript(() => localStorage.setItem('bifrost-door', 'v2'));
+      if (process.env.E2E_HOME_LOOKUP === 'old') await cc.route('**/api/roots', (r) => r.abort());
+      const q = await cc.newPage();
+      await q.goto(`${APP}/session/main`, { waitUntil: 'domcontentloaded' });
+      await q.waitForSelector('textarea', { timeout: 30000 });
+      await dismissAll(q);
+      await q.waitForTimeout(1500);
+      const ls = await q.evaluate(() => localStorage.getItem('oz-home-root'));
+      await q.getByTestId('sessions-key-header').click();
+      const ok = await urlIs(q, new RegExp(`^/${ROOT}/?$`));
+      chk('a cold phone (empty localStorage) on /session/main: the sessions icon opens this root\'s list, not the root list', ok, `${new URL(q.url()).pathname}, oz-home-root ${ls}`);
+      await cc.close();
+    }
     const p = await c.newPage();
     const settle = async () => { await p.waitForSelector('textarea', { timeout: 30000 }); await dismissAll(p); await p.waitForTimeout(1200); };
     const none = async (ids) => { const o = []; for (const id of ids) if ((await p.getByTestId(id).count()) && (await p.getByTestId(id).first().isVisible())) o.push(id); return o; };

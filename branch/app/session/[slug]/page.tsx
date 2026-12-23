@@ -1082,11 +1082,30 @@ export default function SessionView({
   // undefined until the first layout effect: the pre-paint's world stays (lib/worlds.ts)
   const [remoteWorld, setRemoteWorld] = useState<WorldId | null | undefined>(undefined);
   useEffect(() => {
+    let known = '';
     try {
-      setHomeRoot(localStorage.getItem(HOME_ROOT_KEY) || '');
+      known = localStorage.getItem(HOME_ROOT_KEY) || '';
     } catch {
       /* private mode */
     }
+    setHomeRoot(known);
+    if (known) return;
+    // a phone that opens this page first (no root list visited yet) has no name for its home root: the brain's tree has it,
+    // so the `sessions` icon opens this root's list in every entry path
+    let live = true;
+    void rootsTree(60_000).then((t) => {
+      const n = t?.home?.name;
+      if (!live || !n) return;
+      setHomeRoot(n);
+      try {
+        localStorage.setItem(HOME_ROOT_KEY, n);
+      } catch {
+        /* private mode */
+      }
+    });
+    return () => {
+      live = false;
+    };
   }, []);
   const sessionRoot = me?.card?.root && me.card.root !== homeRoot ? me.card.root : null;
   const sessionRootRef = useRef<string | null>(null);
