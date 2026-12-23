@@ -1,6 +1,6 @@
 # ygg-skin/1 — the skin contract
 
-Status: 1.0.0 (rev 5 — 21 Dec, wireframes rev 2.6: one walk for every skin, `ui` sets, `flow` retired, `home` uses, fallback keeps the set; rev 4 — 20 Dec: `sessions` key, dock 130, no portrait slot; rev 3: the repo architecture of 20 Dec — `pack/` + `PACK.sha256`, kinds plain / drawn / live, themes as data, the state rule as code), 2026-12-20.
+Status: 1.0.0 (rev 5.1 — 23 Dec, wireframes rev 2.7: the app's one header row, ⋮ menu, `sessions` as an icon; text only; rev 5 — 21 Dec, wireframes rev 2.6: one walk for every skin, `ui` sets, `flow` retired, `home` uses, fallback keeps the set; rev 4 — 20 Dec: `sessions` key, dock 130, no portrait slot; rev 3: the repo architecture of 20 Dec — `pack/` + `PACK.sha256`, kinds plain / drawn / live, themes as data, the state rule as code), 2026-12-20.
 This file is the truth for the app host, the kit and every skin pack. This folder, `contract/`, is the contract: the app copies it at a pin
 (`ygg-skin` commit + hash), nothing is generated from the app. Where a schema or `snapshot.ts` here and this text disagree, fix one of them in
 the same commit. `contract/` = `ygg-skin-1.md` (this text), `snapshot.ts` (the types and the state rule, as code, with its tests),
@@ -247,10 +247,10 @@ Three places, each a rectangle the app owns; a stage only shows (taps pass throu
   frame stops rendering (and a stage that watches `document.visibilityState` stops too).
   **Recede** (`"recede": true` in `skin.json`): while a reply is spoken the skin gets the screen — a host rule, the stage only follows the
   feeling (`mood`) and the mouth level. The app's header, message list and composer fade away; the caption (the lit word)
-  and the deck's own controls (the `sessions` key, ■ stop, ⏸ pause, speed, in that order) stay. The UI comes back within 250 ms on any tap
+  and the deck's own controls (the `sessions` icon key, ■ stop, ⏸ pause, speed, in that order) stay. The UI comes back within 250 ms on any tap
   on the screen, on a key, or at the end of the reply (reduced motion: a cut). **That tap never stops the voice**, and in hands-free it never counts
   as the dock's "tap = send": the first tap only brings the UI back, nothing is sent (the deck's own controls act as usual).
-- **The walk** (every skin; `flow` is retired). Root list → tap a root → **that root's MAIN** → the labelled `sessions` key → that root's **session list** → a
+- **The walk** (every skin; `flow` is retired). Root list → tap a root → **that root's MAIN** → the `sessions` icon key → that root's **session list** → a
   session. **Back goes up one level at a time**, as plain history: session → session list → MAIN → root list. yggdrasil walks it too (a root tap used to open the
   session list). The skin never defines navigation: the path is the app's.
   - **UI set** (`ui`, §2): the set decides the *shape* of the root tile, the root list, the session list, keys, fields and messages; the skin's **theme** (§6) the
@@ -260,9 +260,22 @@ Three places, each a rectangle the app owns; a stage only shows (taps pass throu
     keeps its own tile. A tile may carry the skin's `home` figure (above). No portrait, live frame, still, glow or scan line in any list.
   - **Session rows are plain in every skin**: the role first (`MAI LEA BUI FIX REV RES TRM`; a word chip in `soft`, a `[ROLE]` code in `edge`), then the row. No figure
     per row.
-  - **The way from MAIN to the list is a labelled key `sessions`**, with a count badge (how many sessions of this root ask for the user): the first key of MAIN's
-    header key group, and the first of the stepped-back control row while the skin speaks (`sessions · ■ · ⏸ · speed`). It stays when the skin falls back. There is no
-    "back to MAIN" key; the list's own MAIN bar (in `soft`, the back pill) goes back when MAIN is the previous entry, else it pushes.
+  - **The header is the app's, the same in every UI set and under any skin** (rev 2.7; a pack ships no header and cannot change it). One row on MAIN, on the session
+    list and on a session: `[roots] [back] title … [artifacts] [sessions] [⋮]`, drawn in the shape of the set (plain, soft, edge), with these omissions — a key that
+    would lead where another key on the same page leads is left out:
+    - **MAIN:** roots · title … artifacts · `sessions` · ⋮. No back: one level up from MAIN is the root list, which `roots` already opens.
+    - **Session list:** roots · back (to MAIN) · the root's name … the list's own keys (plain: artifacts, refresh; soft and edge: search). No `sessions` (this is the list) and no ⋮.
+    - **A session:** roots · back (to its list) · title … artifacts · ⋮. No `sessions` (back already goes to the list).
+    - **`roots`** is the trunk drawing, first on the left of every header, and opens the root list (on the plain session list it moves from the right to the left).
+    - **`artifacts`** stays in the row, on MAIN and on a session that has one.
+    - **⋮ holds the four session keys, closed by default:** show details (the full log and the session card), what this session knows (context), search the transcript,
+      session settings. One tap opens, a tap outside or on ⋮ again or Esc closes; tapping the title still opens settings. The menu follows the set: plain a square
+      dropdown, soft a round sheet, edge a cut-corner panel.
+    - **`sessions` is an icon key** (a bulleted list), not the word, with the count of sessions of this root that ask for the user as its badge (on `edge` keys the
+      badge sits bottom-right inside the key, the cut corner clips the top-right). It is the way from MAIN to the list. While the skin speaks (recede) the header
+      steps back and the same icon is the first of the control row (`sessions · ■ · ⏸ · speed`). It stays when the skin falls back. There is no "back to MAIN" key
+      beyond the header's `back`; the list's own MAIN bar (in `soft`, the back pill) goes back when MAIN is the previous entry, else it pushes.
+    The header is app-wide, not behind the skins switch: yggdrasil's `plain` set wears it too.
   - **Fallback** (a figure fails, §4.5): the page **keeps its set and its colours** and loses only the figure (the app's own badge takes its place). A live `main` that
     fails or stalls becomes **its set's page in its colours** — for `edge`, an edge page in the skin's colours — within 1 s. Only a skin that cannot be worn at all (not
     in the library, pin mismatch, interface out of range) lands on the compiled-in `yggdrasil` in the root's last world.
