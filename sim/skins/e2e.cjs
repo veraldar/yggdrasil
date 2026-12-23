@@ -1,14 +1,13 @@
 // Skins app host — the e2e on the rig (sim/skins/rig.sh), Pixel 7 emulation at 360x640 — EMULATED in headless
 // Chromium, not a real phone.
 //   node e2e.cjs <a|b|c|d|e|f|g|all> <outdir>      env: PW (playwright path) APP BASE BRAIN RIG PACKS
-//   a  no skin chosen (and ?skin=off / key oz-skin=off with one chosen) = the branch point, 0.000 % pixels
 //   b  a drawn pack and a live pack chosen per root through the look page; the 11-step story, stage state per step
 //   c  a pack whose bytes fail the hash, a stage that never says ready, a drawn stage that is not marked: no stage, app fine
 //   d  theme + words + voice applied while a look is worn, gone when the skin is cleared
 //   e  the look page: install, looks + themes as chips, a pasted line, "none"
 //   f  the main slot: a full-page live stage under the UI, scrim, bottom-anchored chat, recede (and the tap that brings the UI back), drops
 //   g  the home slot: MAIN's figure in the roots bar, the header figure when the keyboard is open
-//   y  H7: the header app-wide, flag off: per page pixels equal the branch point outside the header's own box; its keys; ⋮; reach of every old key
+//   y  H7: the header app-wide, flag off (no skin chosen · ?skin=off · key oz-skin=off): per page pixels equal the branch point outside the header's own box; its keys; ⋮; reach of every old key
 //   x  the rev 2.7 header (addendum 15), per set: roots · back · title … artifacts · sessions icon + badge · ⋮; E2E_HEADER_RED=outside|badge|back|roots makes one arm go red
 const { chromium, devices } = require(process.env.PW || 'playwright');
 const fs = require('fs');
@@ -207,76 +206,7 @@ const REPLY =
   '[mood:proud] Three files changed and every test is green, so I shipped it to the twin.\n' +
   '[mood:curious] Want me to try the next skin on the phone tonight?';
 
-// ───────────────────────── a · flag off = the branch point ─────────────────────────
-// H7 (addendum 15) is open: with the header app-wide (lib/skin/header.ts HEADER_APP_WIDE = true) the flag-off page differs from the branch
-// point in the header band and nothing else, so group a hides that band (visibility, layout kept) on both sides — E2E_A_HEADER=mask (default).
-// E2E_A_HEADER=exact is the other ruling (header behind the skins flag): 0.000 % pixels, the whole page.
-const A_HEADER = process.env.E2E_A_HEADER || 'mask';
-async function look(b, url, deviceKey) {
-  const ctx = await phone(b);
-  if (deviceKey) await ctx.addInitScript((k) => localStorage.setItem('oz-skin', k), deviceKey);
-  const p = await ctx.newPage();
-  await p.goto(url, { waitUntil: 'domcontentloaded' });
-  await p.waitForSelector('textarea', { timeout: 30000 });
-  await dismissAll(p);
-  await p.waitForTimeout(5000); // past the stage's own fallbacks, settled polls
-  if (A_HEADER === 'mask') await p.addStyleTag({ content: 'header.oz-head, header.oz-head * { visibility: hidden !important; }' });
-  const r = await p.evaluate((mask) => {
-    const sig = [];
-    const walk = (el, d) => {
-      if (['SCRIPT', 'STYLE', 'LINK', 'NEXT-ROUTE-ANNOUNCER', 'NOSCRIPT'].includes(el.tagName)) return;
-      if (mask && el.tagName === 'HEADER' && /\boz-head\b/.test(el.getAttribute('class') || '')) return;
-      const cls = typeof el.className === 'string' ? el.className : el.getAttribute('class') || '';
-      sig.push(`${' '.repeat(d)}${el.tagName.toLowerCase()}.${cls}${el.dataset?.testid ? '#' + el.dataset.testid : ''}${el.getAttribute('aria-label') ? '[' + el.getAttribute('aria-label') + ']' : ''}`);
-      for (const c of el.children) walk(c, d + 1);
-    };
-    walk(document.body, 0);
-    return {
-      sig: sig.join('\n'),
-      text: document.body.innerText.replace(/\b\d+\s?(s|m|h) ago\b/g, 'N ago').replace(/\b\d+s\b/g, 'Ns'),
-      stage: !!document.querySelector('[data-testid="skin-stage"]'),
-      htmlStyle: document.documentElement.getAttribute('style') || '',
-      htmlAttrs: Array.from(document.documentElement.attributes).map((a) => a.name).sort().join(','),
-    };
-  }, A_HEADER === 'mask');
-  const png = path.join(OUT, `a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.png`);
-  await p.screenshot({ path: png });
-  await ctx.close();
-  return { ...r, png };
-}
-function pixDiff(a, b) {
-  const { PNG } = require(process.env.PW.replace(/playwright$/, 'pngjs'));
-  const A = PNG.sync.read(fs.readFileSync(a));
-  const B = PNG.sync.read(fs.readFileSync(b));
-  if (A.width !== B.width || A.height !== B.height) return 1;
-  let n = 0;
-  for (let i = 0; i < A.data.length; i += 4) if (A.data[i] !== B.data[i] || A.data[i + 1] !== B.data[i + 1] || A.data[i + 2] !== B.data[i + 2]) n++;
-  return n / (A.width * A.height);
-}
-async function groupA(b) {
-  await setSkin(null);
-  const cases = [
-    ['no skin chosen', '/session/main', null, false],
-    ['skin chosen, ?skin=off', '/session/main?skin=off', null, false],
-    ['skin chosen, device key oz-skin=off', '/session/main', 'off', false],
-    ['CONTROL: skin chosen, nothing off (must differ)', '/session/main', null, true],
-  ];
-  for (const [name, p, key, control] of cases) {
-    if (name.startsWith('skin chosen') || name.startsWith('CONTROL')) await setSkin('duo', 'alpha');
-    const base = await look(b, BASE + '/session/main', null);
-    const cand = await look(b, APP + p, key);
-    const px = pixDiff(base.png, cand.png);
-    if (!control) {
-      check('a', `${name}: structure, text and pixels equal the branch point${A_HEADER === 'mask' ? ' (header band hidden: H7 app-wide)' : ''}`, base.sig === cand.sig && base.text === cand.text && px === 0, `pixels differing ${(px * 100).toFixed(3)} %, stage ${cand.stage}`);
-      check('a', `${name}: no stage, <html> carries no skin style`, !cand.stage && !/--oz-bg/.test(cand.htmlStyle) && base.htmlAttrs === cand.htmlAttrs, cand.htmlStyle);
-    } else check('a', name, cand.stage && px > 0, `stage ${cand.stage}, pixels differing ${(px * 100).toFixed(3)} %`);
-    if (base.sig !== cand.sig && !control) {
-      const A = base.sig.split('\n'), B = cand.sig.split('\n');
-      for (let i = 0; i < Math.max(A.length, B.length); i++) if (A[i] !== B[i]) { console.log('  first structural difference', i, '\n   base:', A[i], '\n   cand:', B[i]); break; }
-    }
-  }
-  await setSkin(null);
-}
+// (group a — flag off = the branch point, MAIN only — is retired: group y does it for every page and every flag-off path)
 
 // ───────────────────────── b · the 11-step story ─────────────────────────
 async function story(b, pack, look, { drawn, channels = null }) {
@@ -1397,9 +1327,8 @@ async function groupJ(b) {
       check('j', '[flag off] a root tap opens its session list (today), not MAIN', await urlIs(p, new RegExp(`^/${ROOT}/?$`)), pathOf(p));
       await p.waitForSelector('.oz-r1 .t', { timeout: 30000 });
       const l = await p.evaluate(() => ({ ui: document.documentElement.getAttribute('data-ui'), back: !!document.querySelector('[data-testid="list-back"]'), bar: !!document.querySelector('.oz-roots') }));
-      // H7 open: app-wide, the list's header carries the back KEY (rev 2.7) with the flag off too; behind the flag (E2E_A_HEADER=exact) it is today's, no back
-      const wantBack = A_HEADER === 'mask';
-      check('j', `[flag off] the list is today's: its MAIN bar, ${wantBack ? 'the header\'s back key (rev 2.7, app-wide)' : 'no back pill'}, no set`, l.ui === null && l.back === wantBack && l.bar, JSON.stringify(l));
+      // H7 (ruled): the header is app-wide — the list's header carries the back KEY (rev 2.7) with the flag off too
+      check('j', "[flag off] the list is today's: its MAIN bar, the header's back key (rev 2.7, app-wide), no set", l.ui === null && l.back && l.bar, JSON.stringify(l));
       await c.close();
     }
   } finally {
@@ -2326,7 +2255,7 @@ async function groupY(b) {
       if (tr && tr.width > 0) out.title = Math.round(tr.x);
       return out;
     }, keyIds);
-  const shot = async (base, spec, ctxExtra) => {
+  const shot = async (base, spec, via = null) => {
     const c = await phone(b);
     await c.addInitScript(() => localStorage.setItem('bifrost-door', 'v2')); // the walked door, both builds alike
     if (!base) {
@@ -2334,9 +2263,10 @@ async function groupY(b) {
       if (FLAGOFF_RED === 'content')
         await c.addInitScript(() => addEventListener('DOMContentLoaded', () => { const d = document.createElement('div'); d.style.cssText = 'position:fixed;left:150px;top:330px;width:40px;height:6px;background:#f0f;z-index:99999;pointer-events:none'; document.body.appendChild(d); }));
     }
-    if (ctxExtra) await ctxExtra(c);
+    // the flag-off paths of the candidate: `?skin=off` on the URL, or the device key oz-skin=off (the branch point has neither: it never had skins)
+    if (!base && via?.key) await c.addInitScript((k) => localStorage.setItem('oz-skin', k), via.key);
     const p = await c.newPage();
-    await p.goto((base ? BASE : APP) + spec.url, { waitUntil: 'domcontentloaded' });
+    await p.goto((base ? BASE : APP) + spec.url + (!base && via?.suffix ? (spec.url.includes('?') ? '&' : '?') + via.suffix : ''), { waitUntil: 'domcontentloaded' });
     await p.waitForSelector(spec.ready, { timeout: 30000 });
     await dismissAll(p);
     await p.waitForTimeout(4000);
@@ -2346,6 +2276,7 @@ async function groupY(b) {
       : [];
     const wear = await p.evaluate(async () => { const t = await fetch('/api/roots', { cache: 'no-store' }).then((r) => r.json()).catch(() => null); return { ui: document.documentElement.getAttribute('data-ui'), stage: document.querySelectorAll('[data-testid^="skin"]').length, treeSkin: t?.home?.skin?.id ?? null, ls: localStorage.getItem('oz-skin'), ph: document.querySelector('textarea')?.placeholder, hit: (() => { const e = document.elementFromPoint(180, 150); return e ? e.tagName.toLowerCase() + '.' + (e.getAttribute('class') || '').slice(0, 40) + '#' + (e.getAttribute('data-testid') || '') + ' in ' + (e.closest('[data-testid]')?.getAttribute('data-testid') || '') : null; })() }; });
     const listen = await p.getByTestId('listen-chip').count();
+    const flat = await p.evaluate(() => ({ stage: !!document.querySelector('[data-testid^="skin-"]'), htmlStyle: document.documentElement.getAttribute('style') || '', htmlAttrs: Array.from(document.documentElement.attributes).map((a) => a.name).sort().join(',') }));
     const hdr = await boxOf(p);
     const keys = await keysOf(p);
     const png = path.join(OUT, `y-${base ? 'base' : 'cand'}-${spec.name.replace(/\W+/g, '-')}-${Date.now()}.png`);
@@ -2354,7 +2285,7 @@ async function groupY(b) {
     await p.addStyleTag({ content: 'header.oz-head, header.oz-head * { visibility: hidden !important; }' });
     const text = await p.evaluate(() => document.body.innerText.replace(/\b\d+\s?(s|m|h) ago\b/g, 'N ago').replace(/\b\d+s\b/g, 'Ns'));
     await p.addStyleTag({ content: 'header.oz-head, header.oz-head * { visibility: visible !important; }' });
-    return { c, p, png, hdr, fresh, keys, text: spec.volatile ? text.replace(/\b\d+\s?ms\b/g, 'N ms') : text, hole, wear, listen };
+    return { c, p, png, hdr, fresh, keys, text: spec.volatile ? text.replace(/\b\d+\s?ms\b/g, 'N ms') : text, hole, wear, listen, flat };
   };
   /** pixels that differ outside the bands (rects), as a fraction of the pixels outside */
   const pixOutside = (a, bb, rects) => {
@@ -2383,11 +2314,19 @@ async function groupY(b) {
     { name: 'session settings', url: '/session/main/settings', ready: 'header.oz-head', volatile: /reachable \d+\s?ms/, keys: { has: [], not: ['roots-key', 'more-key', 'sessions-key-header'], order: [], more: false } },
   ];
   try {
+    // the three flag-off paths: no skin chosen · a skin chosen, `?skin=off` · a skin chosen, the device key oz-skin=off (the control below: nothing off)
+    const flagOffPaths = [
+      { label: 'no skin chosen', via: null, setup: async () => {} },
+      { label: 'skin chosen, ?skin=off', via: { suffix: 'skin=off' }, setup: async () => { await ensureInstalled('duo'); await setSkin('duo', 'alpha'); } },
+      { label: 'skin chosen, device key oz-skin=off', via: { key: 'off' }, setup: async () => {} },
+    ];
+    for (const fp of flagOffPaths) {
+    await fp.setup();
     for (const spec of pages) {
-      const chk = (name, ok, detail = '') => check('y', `[${spec.name}] ${name}`, ok, detail);
+      const chk = (name, ok, detail = '') => check('y', `[${fp.label}] [${spec.name}] ${name}`, ok, detail);
       const base = await shot(true, spec);
       await base.c.close();
-      const cand = await shot(false, spec);
+      const cand = await shot(false, spec, fp.via);
       // (1) the band is the header's own box, in both builds; pixels outside it are identical
       const mk = (h) => (h ? [{ x: h.x, y: h.y, w: h.w, h: h.h + BAND_PAD }] : []);
       const holes = [...base.hole, ...cand.hole];
@@ -2400,6 +2339,7 @@ async function groupY(b) {
       const px = pixOutside(base.png, cand.png, bands);
       chk('pixels outside the header band equal the branch point', px.frac === 0, `${px.n} of ${px.outside} differ (${(px.frac * 100).toFixed(3)} %), band ${JSON.stringify(bands)}${' · cand wears ' + JSON.stringify(cand.wear)}${holes.length ? ' (the last ' + holes.length + ' are live latency readouts, not the header)' : ''}${px.n > 0 ? ', rows ' + [...px.rows].slice(0, 6).join(',') + '…' : ''}`);
       chk('the text outside the header equals the branch point', base.text === cand.text, base.text === cand.text ? '' : (() => { const A = base.text.split('\n'), B = cand.text.split('\n'); const i = A.findIndex((l, k) => l !== B[k]); return `line ${i}: ${JSON.stringify(A[i])} vs ${JSON.stringify(B[i])}`; })());
+      chk('no stage, <html> carries no skin style and the branch point\'s attributes', !cand.flat.stage && !/--oz-bg/.test(cand.flat.htmlStyle) && base.flat.htmlAttrs === cand.flat.htmlAttrs, JSON.stringify({ base: base.flat.htmlAttrs, cand: cand.flat }));
       // (2) the header's keys
       const w = spec.keys;
       if (w) {
@@ -2423,6 +2363,7 @@ async function groupY(b) {
         chk('no ⋮ on this page', (await p.getByTestId('more-key').count()) === 0);
       }
       await cand.c.close();
+    }
     }
     // control: skins on still differs from the branch point (the stage, the set)
     await ensureInstalled('duo');
@@ -2609,8 +2550,8 @@ async function groupT(b) {
 
 (async () => {
   const b = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'] });
-  const run = { a: groupA, b: groupB, c: groupC, d: groupD, e: groupE, f: groupF, g: groupG, h: groupH, j: groupJ, k: groupK, l: groupL, m: groupM, n: groupN, r: groupR, t: groupT, i: groupI, x: groupX, y: groupY };
-  const todo = WHAT === 'all' ? ['e', 'a', 'c', 'd', 'b', 'f', 'g', 'h', 'j', 'x', 'y', 't', 'k', 'l', 'm', 'n', 'i'] : WHAT.split('');
+  const run = { b: groupB, c: groupC, d: groupD, e: groupE, f: groupF, g: groupG, h: groupH, j: groupJ, k: groupK, l: groupL, m: groupM, n: groupN, r: groupR, t: groupT, i: groupI, x: groupX, y: groupY };
+  const todo = WHAT === 'all' ? ['e', 'c', 'd', 'b', 'f', 'g', 'h', 'j', 'x', 'y', 't', 'k', 'l', 'm', 'n', 'i'] : WHAT.split('');
   for (const g of todo) {
     console.log(`\n── group ${g} ──`);
     try {

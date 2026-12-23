@@ -156,6 +156,8 @@ const sub = (r: Row) =>
 
 /** today's row: dot, name, home tag, state; os · running · the skin word (a root on a plain-set skin names it) */
 function PlainTile({ r, on, installedSkins }: { r: Row; on: boolean; installedSkins: unknown }) {
+  // skins off (?skin=off, the device key): today's row, no skin word
+  const skinsOff = typeof window !== 'undefined' && currentSkinOff();
   return (
     <>
       <div className="oz-r1">
@@ -177,7 +179,7 @@ function PlainTile({ r, on, installedSkins }: { r: Row; on: boolean; installedSk
           r.os,
           on && r.running ? `${r.running} running` : '',
           // a root that wears a skin whose set is plain still names it with one plain word
-          skinWord(r.skin, installedSkins),
+          skinsOff ? '' : skinWord(r.skin, installedSkins),
         ]
           .filter(Boolean)
           .join(' · ') || (r.behind ? '' : '\u00a0')}
