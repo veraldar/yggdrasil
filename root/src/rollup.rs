@@ -170,15 +170,27 @@ pub fn prompt_for(digests: bool, cutoff: &str, owner_list: Option<&str>) -> Stri
 /// and all, and the boards said "waiting on you" for days). `waiting` = open Owner's calls and alerts,
 /// `owed` = other open items (the agent's to hand off), `asked` = put to the owner, `done` = handed
 /// off, skipped, answered or closed. Each entry is one line `<id> <kind> (<text>)…`.
+///
+/// R1223-19 (evaluation 12-23, #8532): the asked list was "Put to the owner, open until an OWNER: line
+/// answers it", next to "Waiting on the owner: none" — and the 14:19 roll-up headed those asks "Waiting
+/// on the owner" while nothing waited. Asked is not waiting: the note says so on that list, and says
+/// in words that nothing waits when the waiting list is empty.
 pub fn owner_list_note(waiting: &[String], owed: &[String], asked: &[String], done: &[String]) -> String {
     let list = |v: &[String]| if v.is_empty() { "none".to_string() } else { v.join("; ") };
+    let waits = if waiting.is_empty() {
+        "nothing. Nothing waits on the owner now: if the summary has an owner's list, it says \"Waiting on the owner: nothing\"".to_string()
+    } else {
+        list(waiting)
+    };
     format!(
         "The owner's open list comes from the route ledger (the brain's record, as it stands now), not from the lines below \
-or an earlier roll-up: list as waiting on the owner ONLY these, never another item. Waiting on the owner: {}. \
-Owed by the agent (to hand off, not the owner's): {}. Put to the owner, open until an OWNER: line answers it: {}. \
-Done — never list these as open or waiting on anyone: {}. \
+or an earlier roll-up: list as waiting on the owner ONLY these, never another item.\n\
+Waiting on the owner: {waits}.\n\
+Owed by the agent (to hand off, not the owner's): {}.\n\
+Already put to the owner, NOT waiting on the owner (never list these under \"Waiting on the owner\" and never as open; \
+if named at all, as \"asked <when>\"): {}.\n\
+Done — never list these as open or waiting on anyone: {}.\n\
 An ask, a \"waiting on you\" or an open item in the lines that is not in this ledger is not waiting on the owner: leave it out (the sessions' own open questions are shown live every turn).",
-        list(waiting),
         list(owed),
         list(asked),
         list(done)

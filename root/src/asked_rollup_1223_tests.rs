@@ -44,6 +44,12 @@ fn age_close(st: &AppState, main: &str, id: &str, ms: u64) {
     std::fs::write(&p, serde_json::to_string_pretty(&book).unwrap()).unwrap();
 }
 
+/// The part of the roll-up's owner list that starts at `head` and ends at the next list.
+fn part<'a>(note: &'a str, head: &str) -> &'a str {
+    let from = note.find(head).unwrap_or_else(|| panic!("no {head:?} in {note}"));
+    note[from..].split('\n').next().unwrap()
+}
+
 /// R1223-17. Both calls are put to the owner. The owner's own words answer the Wi-Fi one: it closes as
 /// answered. A session's message with the same words answers nothing. The z.ai one (the owner's real
 /// 12-20 answer, "remove z aifrom roles …", shares no word with it) is still "asked" a day later — and
@@ -176,4 +182,50 @@ fn a_wake_without_a_report_adds_nothing_to_the_roll_up() {
     assert!(h[0].get("_report").is_none(), "{h:?}");
     assert_eq!(wake_reports(WAKE_8495).lines().count(), 1);
     assert!(wake_reports(WAKE_8495).starts_with("\"Restore hub brain.env over ssh\" (done): Fixed R1222-41:"), "{}", wake_reports(WAKE_8495));
+}
+
+/// R1223-19, end to end: at 14:19 nothing waited on the owner, the ledger held only asks already put
+/// to the owner, and the roll-up headed them "Waiting on the owner". The roll-up's system text now
+/// says that nothing waits and that the asked ones are not waiting.
+#[tokio::test]
+async fn the_roll_up_never_calls_an_asked_item_waiting_when_nothing_waits() {
+    let (url, mock) = mock_upstream("summary").await;
+    let st = brain("rollup-asked", "omarchy", &url);
+    let id = crate::new_session(&st, "[MAIN]", None, Some("coordinator"), None, None)["id"].as_str().unwrap().to_string();
+    let ev = route_report("ses_eval");
+    ledger::on_report(&st, &id, &ev);
+    let items = ledger::items(&st, &id);
+    assert_eq!(items.len(), 2);
+    // MAIN's turn carried both and its reply put both to the owner
+    ledger::carried(&st, &id, &[ev["id"].as_str().unwrap().to_string()], "msg_turn");
+    ledger::turn_ended(&st, &id, "msg_turn", "z.ai has no coding plan: renew the plan, or put in another key? Wi-Fi dropped on a DFS switch: move omarchy to Ethernet, or the router to channels 36–48?");
+    assert!(ledger::items(&st, &id).iter().all(|i| how(i) == ("closed".into(), "asked".into())), "{:?}", ledger::items(&st, &id));
+    with_session(&st, &id, |s| {
+        for n in 0..36 {
+            let mut m = make_message(&id, "user", vec![text_part(&format!("question {n}"))]);
+            m["info"]["time"]["created"] = json!(at(n));
+            m["info"]["meta"]["digest"] = json!(format!("[earlier turn] item {n} => answer {n}"));
+            s.messages.push(m);
+        }
+        s.messages.push(make_message(&id, "user", vec![text_part("what is up now?")]));
+        let mut a = make_message(&id, "assistant", vec![text_part("all quiet")]);
+        a["info"]["time"]["completed"] = json!(now_ms());
+        s.messages.push(a);
+    });
+    let (tx, _rx) = mpsc::channel::<Event>(64);
+    rollup_after_reply(&st, &id, &tx).await;
+    let seen = mock.seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    let sys = seen[0]["messages"][0]["content"].as_str().unwrap();
+    // nothing waits, in words
+    let waiting = part(sys, "Waiting on the owner:");
+    assert!(waiting.contains("Nothing waits on the owner") && waiting.contains("\"Waiting on the owner: nothing\""), "{sys}");
+    for i in &items {
+        assert!(!waiting.contains(&i.id), "{sys}");
+        // each ask sits on a list that says it is not waiting, and is never called open
+        let asked = part(sys, "Already put to the owner");
+        assert!(asked.contains(&i.id) && asked.contains("NOT waiting on the owner"), "{sys}");
+    }
+    assert!(!sys.contains("open until an OWNER: line answers it"), "an ask is not open: {sys}");
+    let _ = std::fs::remove_dir_all(st.data_dir.as_path());
 }
