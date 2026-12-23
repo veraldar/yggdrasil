@@ -46,6 +46,9 @@ the agent's guess, unconfirmed, or drop it. EARLIER ROLL-UP: is an older summary
 `[earlier turn] OWNER: X => Y` (or SESSION …), X is what that sender wrote and Y the first line of the agent's answer. \
 Write \"the owner said / asked / decided\" only for what an OWNER: line holds.";
 
+/// R1223-18: heads the reports under a station digest in the transcript (`main::add_wake_reports`).
+pub const REPORTS_LABEL: &str = "SESSION reports as written (the line above cuts each to a sentence; where they differ, these are right):";
+
 /// Added to `PROMPT` when the roll-up covers one-line digests of past exchanges (a long-lived door).
 pub const DIGEST_NOTE: &str = "The conversation below is a long stretch of days: older exchanges are one line each \
 (oldest first), newer facts override older ones. Keep, with their date and time as written, every fact \
@@ -278,6 +281,10 @@ pub fn transcript(convo: &[Value]) -> String {
 /// One user message of the transcript, labelled by its sender (see `transcript`).
 fn user_line(m: &Value, c: &str) -> String {
     if c.starts_with("[earlier turn] ") || c.starts_with("[station turn] ") {
+        // R1223-18: the reports a digested wake carried, whole (the digest keeps a sentence of each)
+        if let Some(r) = m["_report"].as_str().filter(|r| !r.trim().is_empty()) {
+            return format!("{c}\n{REPORTS_LABEL}\n{r}\n\n");
+        }
         return format!("{c}\n\n");
     }
     let who = m["_who"].as_str().map(String::from).unwrap_or_else(|| {

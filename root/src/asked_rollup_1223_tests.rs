@@ -11,6 +11,7 @@
 use super::claim_guard_tests::{says, scripted};
 use super::*;
 use crate::ledger;
+use crate::switch::tests::{brain, mock_upstream};
 
 const R1220_1: &str = "z.ai has no coding plan since 12-19 ~20:30; MAIN and 5 joined roots are down: renew the plan, or put in another key?";
 const R1219_2: &str = "Wi-Fi dropped 12-17 06:09 (DFS switch): move omarchy to Ethernet, or the router's 5 GHz to channels 36–48?";
@@ -96,4 +97,83 @@ async fn an_asked_owners_call_closes_when_the_owner_answers_and_leaves_the_list_
     assert!(!has(&waiting, &zai.id), "{waiting:?}");
     assert!(done.iter().any(|l| l.starts_with(&format!("{} ", zai.id)) && l.contains("not waiting")), "{done:?}");
     let _ = std::fs::remove_dir_all(&m.dir);
+}
+
+/// #8495, as the wake carried it to MAIN (shortened after the cut point that matters).
+const WAKE_8495: &str = concat!(
+    "[inbox] Reports from your sessions since the user last heard from you:\n",
+    "- \"Restore hub brain.env over ssh\" (done): Fixed R1222-41: the hub brain has stayed up since 07:49 with the same PID and no restarts. One thing I did differently: I didn't put the bac… (id=ses_4239bca5643a450991499de714f9181c)\n",
+    "  state: Fixed R1222-41: the hub brain has stayed up since 07:49 with the same PID and no restarts. One thing I did differently: I didn't put the backup back, because it points the brain at z.ai, which is dead. Instead I pointed the upstream lines at oMLX, which is what the fixer was trying to do. **Root cause:** on 12-21 20:03 a fixer turned all six `YGG_UPSTREAM_*` lines…\n",
+    "  report (cut: first 1000 + last 500 of 2860 chars — session_read id=ses_4239bca5643a450991499de714f9181c for the rest): Fixed R1222-41: the hub brain has stayed up since 07:49 with the same PID and no restarts. One thing I did differently: I didn't put the backup back, because it points the brain at z.ai, which is dead. Instead I pointed the upstream lines at oMLX, which is what the fixer was trying to do. **Root cause:** on 12-21 20:03 a fixer turned all six `YGG_UPSTREAM_*` lines in hub's `~/.local/share/yggdrasil-root/brain.env` into comments and added `YGG_PROVIDERS=…/providers.json`. **Change (the file and the restart only):** - I saved the broken file as `brain.env.bak-20261222-crashloop`. […] I left it alone, as told.\n",
+    "Finished or failed work, or a session's new question above, is what the user is waiting for: tell them now — the result and its evidence, or the question with the session's suggestion, in one to four sentences.",
+);
+
+/// #8495's digest, byte for byte as the live brain froze it.
+const DIGEST_8495: &str = "[station turn] reports: \"Restore hub brain.env over ssh\" (done): Fixed R1222-41: the hub brain has stayed up since 07:49 with the same PID and no restarts.…… => → **Restore hub brain.env** is done: the hub brain had been crash-looping (launchd restarting it 4,215 times, exit code 2) because a fixer on 12-21 20:03 commen…";
+
+fn at(n: usize) -> i64 {
+    1_700_000_000_000i64 + n as i64 * 60_000
+}
+
+/// R1223-18, end to end: the roll-up over dropped lines reads the fixer's report as written, not only
+/// the digest's first sentence; what goes to MAIN's own context is unchanged (no private key, the same
+/// digest line).
+#[tokio::test]
+async fn the_roll_up_reads_a_done_report_whole_not_its_one_sentence_digest() {
+    let (url, mock) = mock_upstream("summary").await;
+    let st = brain("rollup-report", "omarchy", &url);
+    let id = crate::new_session(&st, "[MAIN]", None, Some("coordinator"), None, None)["id"].as_str().unwrap().to_string();
+    with_session(&st, &id, |s| {
+        for n in 0..36 {
+            let mut m = make_message(&id, "user", vec![text_part(&format!("question {n}"))]);
+            m["info"]["time"]["created"] = json!(at(n));
+            if n == 5 {
+                m = make_message(&id, "user", vec![text_part(WAKE_8495)]);
+                m["info"]["time"]["created"] = json!(at(n));
+                m["info"]["meta"] = json!({ "auto": true, "internal": true, "events": ["evt_40ed2fe7"],
+                    "digest_hint": "\"Restore hub brain.env over ssh\" (done): Fixed R1222-41: the hub brain has stayed up since 07:49 with the same PID and no restarts.……",
+                    "digest": DIGEST_8495 });
+            } else {
+                m["info"]["meta"]["digest"] = json!(format!("[earlier turn] item {n} => answer {n}"));
+            }
+            s.messages.push(m);
+        }
+        s.messages.push(make_message(&id, "user", vec![text_part("what is up now?")]));
+        let mut a = make_message(&id, "assistant", vec![text_part("all quiet")]);
+        a["info"]["time"]["completed"] = json!(now_ms());
+        s.messages.push(a);
+    });
+    // MAIN's own context: the digest line only, no private key
+    let msgs = st.sessions.lock().unwrap().get(&id).unwrap().messages.clone();
+    let h = upstream_history(&msgs);
+    let line = h.iter().find(|u| u["content"].as_str().is_some_and(|c| c.contains("Restore hub brain.env"))).unwrap();
+    assert!(line.get("_report").is_none(), "MAIN's context is unchanged: {line}");
+    assert!(!line["content"].as_str().unwrap().contains("put the backup back"));
+    let (tx, _rx) = mpsc::channel::<Event>(64);
+    rollup_after_reply(&st, &id, &tx).await;
+    let seen = mock.seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    let text = seen[0]["messages"][1]["content"].as_str().unwrap();
+    assert!(text.contains("[station turn] SESSION: reports: \"Restore hub brain.env over ssh\" (done)"), "{text}");
+    // the sentence the digest cut off, in the fixer's words
+    assert!(text.contains("I didn't put the backup back, because it points the brain at z.ai"), "{text}");
+    assert!(text.contains("\"Restore hub brain.env over ssh\" (done): Fixed R1222-41"), "{text}");
+    assert!(text.contains("SESSION reports as written"), "{text}");
+    // the cut marker of the wake is not taken for the report
+    assert!(!text.contains("session_read id=ses_4239bca5643a450991499de714f9181c for the rest): Fixed"), "{text}");
+    let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+}
+
+/// R1223-18: a station turn whose wake carried no report (a working note) stays its digest only, and
+/// a wake's cut marker is never taken for the report.
+#[test]
+fn a_wake_without_a_report_adds_nothing_to_the_roll_up() {
+    let mut m = make_message("s", "user", vec![text_part("[inbox] Reports from your sessions since the user last heard from you:\n- \"lead\" (working): building (id=ses_l)\n  state: building\n")]);
+    m["info"]["meta"] = json!({ "auto": true, "internal": true, "events": ["e"], "digest": "[station turn] reports: \"lead\" (working): building => ok" });
+    let stored = vec![m];
+    let mut h = upstream_history(&stored);
+    add_wake_reports(&mut h, &stored);
+    assert!(h[0].get("_report").is_none(), "{h:?}");
+    assert_eq!(wake_reports(WAKE_8495).lines().count(), 1);
+    assert!(wake_reports(WAKE_8495).starts_with("\"Restore hub brain.env over ssh\" (done): Fixed R1222-41:"), "{}", wake_reports(WAKE_8495));
 }
