@@ -90,3 +90,52 @@ async fn a_more_line_names_the_ids_it_hides() {
     assert!(filed.contains(&format!("3. +2 more [{} {}]: see the report", ids[2], ids[3])), "{filed}");
     let _ = std::fs::remove_dir_all(&m.dir);
 }
+
+/// #8486's reply, the part about the Mac and the hub (word for word): it never gives the thor login.
+const REPLY_8486: &str = "All of the 12-22 route is dispatched: 9 fix sessions running (hub brain.env restore, trunk watcher alert dedupe, owner-quote guard, roll-up sender labels, relay + brain-start fixes, peer-MAIN rule, lookup budget, ledger/door-ask fixes, draft-image bug). Owner's call, asked once: the VPS has been dark since 03:49 — can you reach it in the hosting console? Plus your two yes/no calls: `/login` on the Mac for the claude lanes, and Vanta Astra.";
+
+/// R1223-9. #8486 replayed: the tell-the-owner item is skipped "Told to the owner directly in this
+/// reply" and the reply does not say it — it is open again; a later reply that says it closes it
+/// `told`. A skip of any other item still holds. BASE: the false skip stands, and no reply ever closes
+/// the item (a skip was its only way out).
+#[tokio::test]
+async fn a_tell_the_owner_item_closes_only_from_the_reply_text() {
+    let m = scripted().await;
+    let main = m.session("[MAIN]", "coordinator", None);
+    let eval = m.session("Coordinator evaluation 2026-12-22", "review", Some(&main));
+    let ev = report(&eval, ROUTE);
+    with_session(&m.st, &main, |s| s.inbox.push(ev.clone()));
+    ledger::on_report(&m.st, &main, &ev);
+    let (tell, rule) = (by_n(&m, &main, 3), by_n(&m, &main, 5));
+    let evs = vec![ev["id"].as_str().unwrap().to_string()];
+
+    // #8486: the false skip, then the reply that says none of it
+    ledger::carried(&m.st, &main, &evs, "msg_8486");
+    let o = tree::run(&m.st, &main, "route_skip", &json!({ "id": tell.id, "reason": "Told to the owner directly in this reply: thor login = Terminal as hub, sudo -iu thor, claude, /login (or ssh -t mac-thor from omarchy)." })).await;
+    assert!(o.ok, "{}", o.output);
+    let o2 = tree::run(&m.st, &main, "route_skip", &json!({ "id": rule.id, "reason": "covered by the rules review already running" })).await;
+    assert!(o2.ok, "{}", o2.output);
+    // while the turn runs, the item is still owed until its text says it
+    let owed: Vec<String> = ledger::owed_in_turn(&m.st, &main, "msg_8486", REPLY_8486).into_iter().map(|i| i.id).collect();
+    assert!(owed.contains(&tell.id), "a skipped tell is owed until said: {owed:?}");
+    ledger::turn_ended(&m.st, &main, "msg_8486", REPLY_8486);
+    let i = by_n(&m, &main, 3);
+    assert_eq!(i.state, "open", "the reply never said the thor login, yet the item is {}: {i:?}", i.state);
+    assert_eq!(by_n(&m, &main, 5).state, "skipped", "any other skip still holds");
+    assert!(ledger::open_line(&m.st, &main).is_some_and(|l| l.contains(&tell.id)), "the item is back in the ROUTE open: line");
+
+    // a quiet turn, or a librarian fact naming it, does not tell the owner either
+    ledger::carried(&m.st, &main, &[], "msg_quiet");
+    ledger::turn_ended(&m.st, &main, "msg_quiet", "(quiet)");
+    ledger::remembered(&m.st, &main, &json!({ "topic": "thor", "fact": format!("{}: thor login told to the owner", tell.id) }));
+    assert_eq!(by_n(&m, &main, 3).state, "open");
+
+    // the reply that says it closes it, without a skip
+    let said = "Thor needs no password: in Terminal as hub run sudo -iu thor (hub's password), then claude and /login.";
+    assert!(ledger::owed_in_turn(&m.st, &main, "msg_8486", said).iter().all(|i| i.id != tell.id), "said is no longer owed");
+    ledger::carried(&m.st, &main, &[], "msg_8572");
+    ledger::turn_ended(&m.st, &main, "msg_8572", said);
+    let i = by_n(&m, &main, 3);
+    assert_eq!((i.state.as_str(), i.closed_by.as_ref().map(|c| c.how.as_str())), ("closed", Some("told")), "{i:?}");
+    let _ = std::fs::remove_dir_all(&m.dir);
+}
