@@ -62,12 +62,17 @@ async fn the_8422_claim_without_quote_marks_is_refused_and_his_real_ask_goes_thr
     assert!(unbacked_owner_claim_refusal(&st, "main", MAIN_8422).is_none(), "his own ask backs it");
     let out = send(&st, "main", &json!({ "id": "kid", "message": MAIN_8422 }));
     assert!(!out.output.contains(UNBACKED_OWNER_CLAIM), "{}", out.output);
-    // … but not from outside the 12 h window
+    // R1224-10: an ask of his older than 12 h is still his ask (the evaluation's route relays older words) …
     with_session(&st, "main", |s| {
         let last = s.messages.last_mut().unwrap();
         last["info"]["time"]["created"] = json!(now_ms() - 13 * HOUR);
     });
-    assert!(unbacked_owner_claim_refusal(&st, "main", MAIN_8422).is_some(), "an ask older than 12 h backs nothing");
+    assert!(unbacked_owner_claim_refusal(&st, "main", MAIN_8422).is_none(), "a 13 h old ask of his backs it");
+    // … and without it, the claim is refused again
+    with_session(&st, "main", |s| {
+        s.messages.pop();
+    });
+    assert!(unbacked_owner_claim_refusal(&st, "main", MAIN_8422).is_some(), "no message of his says that");
 }
 
 #[test]

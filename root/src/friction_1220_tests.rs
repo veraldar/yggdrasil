@@ -455,9 +455,11 @@ fn quoted_words_put_on_the_owner_must_be_words_he_wrote() {
     ] {
         assert!(invented_owner_quote_refusal(&st, "main", other).is_none(), "{other}");
     }
-    // no owner message in the window: a quote of him matches nothing
+    // R1224-10: his words are his at any age — a faithful quote of a 14 h old message is no invention …
     with_session(&st, "main", |s| s.messages = vec![owner_msg(OWNER_7428, now_ms() - 14 * HOUR)]);
-    assert!(invented_owner_quote_refusal(&st, "main", "The owner said: \"the last Vanta was definitely the best of all of them\"").is_some(), "outside the 12 h window");
+    assert!(invented_owner_quote_refusal(&st, "main", "The owner said: \"the last Vanta was definitely the best of all of them\"").is_none(), "an older message of his holds them");
+    // … and words no message of his holds are still refused, whatever the window
+    assert!(invented_owner_quote_refusal(&st, "main", MAIN_7824).is_some());
     // only the door is checked
     st.sessions.lock().unwrap().get_mut("main").unwrap().info["agent"] = json!("lead");
     assert!(invented_owner_quote_refusal(&st, "main", MAIN_7824).is_none());

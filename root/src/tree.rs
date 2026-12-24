@@ -785,8 +785,8 @@ fn claims_owner_basis(message: &str) -> bool {
 /// R1220-10 (12-20 F2, #7772: "answered by the owner … word for word: \"3 yes\"" went to a session whose question
 /// the brain held open — and, 12-19 #7824, "the owner's standing verdict (…)" quoted words no owner message
 /// holds): a coordinator's send that SAYS the owner answered is checked against what the brain received.
-/// Refused when no owner message arrived in the last `OWNER_QUOTE_MS` (there is nothing to have answered
-/// with), and when the target's question stays the owner's (`would_keep`: the message quotes no answer of his
+/// Refused when no owner message arrived in the last `OWNER_QUOTE_MS` and the send quotes none of his words
+/// (there is nothing to have answered with — R1224-10: a faithful quote of an older message of his is), and when the target's question stays the owner's (`would_keep`: the message quotes no answer of his
 /// that settles it). A send with no such claim is never touched here.
 fn owner_answer_claim_refusal(st: &AppState, caller: &str, target: &str, message: &str) -> Option<String> {
     if !claims_owner_basis(message) {
@@ -799,7 +799,9 @@ fn owner_answer_claim_refusal(st: &AppState, caller: &str, target: &str, message
             return None;
         }
         let since = now_ms().saturating_sub(OWNER_QUOTE_MS);
-        !door.messages.iter().any(|x| crate::asks::is_owner_turn(x) && x["info"]["time"]["created"].as_u64().unwrap_or(0) > since)
+        // R1224-10: a quote of his real words, of any age, is something of his to pass on (12-23 07:41: the
+        // route's "thor work session should be only on thor root", 35 h old, bounced 10 times)
+        !door.messages.iter().any(|x| crate::asks::is_owner_turn(x) && x["info"]["time"]["created"].as_u64().unwrap_or(0) > since) && !owner_wrote(&door.messages, message, 0)
     };
     if none_since {
         return Some(format!("{OWNER_ANSWER_REFUSED} — the brain received no message from the owner in the last {} hours, so there is no answer of his to pass on. Say the work in your own words, or put the question to the owner.", OWNER_QUOTE_MS / 3_600_000));
@@ -855,7 +857,7 @@ fn owner_attributed_spans(message: &str) -> Vec<String> {
 /// R1220-15 (12-19 #7824: "the owner's standing verdict (\"best Vanta so far; teeth and one more remain\")" — no
 /// owner message holds those words; MAIN made them up to settle a lead's question): a coordinator's send
 /// that puts quoted words on the owner is refused unless each quote is a faithful span of a message he wrote
-/// in the last `OWNER_QUOTE_MS` (`quotes_owner`: his words, a typo fixed or a [gloss] allowed; a numbered answer's
+/// — any of them, R1224-10 (`quotes_owner`: his words, a typo fixed or a [gloss] allowed; a numbered answer's
 /// whole item). Returns the refusal naming the span.
 fn invented_owner_quote_refusal(st: &AppState, caller: &str, message: &str) -> Option<String> {
     let spans = owner_attributed_spans(message);
@@ -867,12 +869,11 @@ fn invented_owner_quote_refusal(st: &AppState, caller: &str, message: &str) -> O
     if crate::profile_name_of(st, &door.info) != "coordinator" {
         return None;
     }
-    let since = now_ms().saturating_sub(OWNER_QUOTE_MS);
-    let bad = spans.iter().find(|sp| !owner_wrote(&door.messages, &format!("\"{}\"", sp.replace('"', "")), since))?;
+    // R1224-10: "do these words exist" reads ALL his messages — a faithful quote of an older one is his words
+    let bad = spans.iter().find(|sp| !owner_wrote(&door.messages, &format!("\"{}\"", sp.replace('"', "")), 0))?;
     Some(format!(
-        "{INVENTED_OWNER_QUOTE} \u{201c}{}\u{201d} — no message of his in the last {} hours holds those words. Quote what he wrote, word for word, or say it as your own reading without putting it on him (no \"the owner asked\" either: that is checked against his messages too).",
+        "{INVENTED_OWNER_QUOTE} \u{201c}{}\u{201d} — no message of his holds those words. Quote what he wrote, word for word, or say it as your own reading without putting it on him (no \"the owner asked\" either: that is checked against his messages too).",
         clip(bad, 120),
-        OWNER_QUOTE_MS / 3_600_000
     ))
 }
 
@@ -881,7 +882,7 @@ fn invented_owner_quote_refusal(st: &AppState, caller: &str, message: &str) -> O
 /// for a second Mochi speed run on the Mac" — and the work ran on it; the owner had asked for nothing of the
 /// kind): the quote guard read only quote marks. A coordinator's send that says, in its own words, that the
 /// owner asked / wants / said / approved something is checked against what he wrote: the claim's words
-/// (`owner_claims`) must be in one owner message of the last `OWNER_QUOTE_MS` (`claim_backed`). Only HIS
+/// (`owner_claims`) must be in one owner message, of any age since R1224-10 (`claim_backed`). Only HIS
 /// words back it — not MAIN's reply before his turn (the 12-21 reply he answered at 20:08 spoke of the Mochi
 /// run; he asked why Mac windows kept popping). Returns the refusal naming the claim.
 fn unbacked_owner_claim_refusal(st: &AppState, caller: &str, message: &str) -> Option<String> {
@@ -894,18 +895,12 @@ fn unbacked_owner_claim_refusal(st: &AppState, caller: &str, message: &str) -> O
     if crate::profile_name_of(st, &door.info) != "coordinator" {
         return None;
     }
-    let since = now_ms().saturating_sub(OWNER_QUOTE_MS);
-    let his: Vec<HashSet<String>> = door
-        .messages
-        .iter()
-        .filter(|m| crate::asks::is_owner_turn(m) && m["info"]["time"]["created"].as_u64().unwrap_or(0) > since)
-        .map(|m| claim_words(&message_text(m)).iter().map(|w| stem(w)).collect())
-        .collect();
+    // R1224-10: backed by any message of his, however old (an older ask the evaluation's route relays is still his)
+    let his: Vec<HashSet<String>> = door.messages.iter().filter(|m| crate::asks::is_owner_turn(m)).map(|m| claim_words(&message_text(m)).iter().map(|w| stem(w)).collect()).collect();
     let (said, _) = claims.iter().find(|(_, words)| !claim_backed(words, &his))?;
     Some(format!(
-        "{UNBACKED_OWNER_CLAIM} \u{201c}{}\u{201d} — no message of his in the last {} hours says that. Quote what he wrote, word for word, or say it as your own call without putting it on him.",
+        "{UNBACKED_OWNER_CLAIM} \u{201c}{}\u{201d} — no message of his says that. Quote what he wrote, word for word, or say it as your own call without putting it on him.",
         clip(said, 160),
-        OWNER_QUOTE_MS / 3_600_000
     ))
 }
 
