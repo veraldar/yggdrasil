@@ -35,6 +35,11 @@ try:  # the fixes of brief5b (F1 / O3 / J1): a copy of agent.py without its sibl
 except ImportError:  # pragma: no cover
     turn_fixes = None  # type: ignore[assignment]
 
+try:  # E1/E2 cues: the window in which a word or two is the cue's own echo (voice/cue_window.py)
+    import cue_window
+except ImportError:  # pragma: no cover
+    cue_window = None  # type: ignore[assignment]
+
 load_dotenv()
 
 logger = logging.getLogger("opencode-bridge")
@@ -1105,6 +1110,7 @@ async def entrypoint(ctx: JobContext) -> None:
     # interaction mode published by the phone as participant metadata
     # ('text' | 'free') — req 10-02 mode awareness
     mode_state = {"mode": "text"}
+    cues = cue_window.CueWindow() if cue_window else None  # E1/E2: when the phone's own cues sounded
     line = turn_fixes.Line() if turn_fixes else None  # F1: when the line to the phone cut
     segs = turn_fixes.Segments() if turn_fixes else None  # F1: the VAD's segments (start, end)
     lost = {"cut": None}  # F1: the cut whose fragment is waiting for the line to be back to be said
@@ -1448,6 +1454,8 @@ async def entrypoint(ctx: JobContext) -> None:
         # …and it takes the hands-free keyword words with it: left in turn_text they rode the
         # next "over" a second time (owner 11-30 15:26:53 "send what you said", then 15:28:22
         # "over" sent the same 321 chars again + the new words: "653 of 331 chars")
+        if turn_text.strip() or buffered["n"] > 0:
+            _send_cue("sent")  # E1: the tap sent a turn that had words
         turn_text = ""
         _sync_turn_state()
         had_words = buffered["n"] > 0
@@ -1691,6 +1699,27 @@ async def entrypoint(ctx: JobContext) -> None:
         _set_mode(mode, "phone_mode")
         return "ok"
 
+    # ---- E1: one soft tick when the owner's turn is SENT (an "over" or a tap, with words). The agent says it, at the
+    # commit itself — a backchannel, a junk word, an echo never reaches a commit, so never a tick. The tick is played by
+    # the phone's speaker: its window keeps its echo out of the next turn (the cue window, see _on_transcript).
+    def _send_cue(kind: str) -> None:
+        if cues is not None:
+            cues.opened()
+        _rpc_phone("cue", json.dumps({"kind": kind}))
+        logger.info("[voice] cue: %s", kind)
+
+    async def _cue_played_rpc(data) -> str:
+        """E2: the phone played its line-back notes (`ago_ms` ago): their echo is not the owner's voice."""
+        presence.touch()
+        try:
+            d = json.loads(data.payload or "{}")
+            ago = max(0.0, min(float(d.get("ago_ms") or 0) / 1000.0, 10.0))
+        except Exception:  # noqa: BLE001
+            return "bad-payload"
+        if cues is not None:
+            cues.opened(time.monotonic() - ago)
+        return "ok"
+
     async def _line_back_rpc(data) -> str:
         """F1: the phone says it was cut off for `cut_ms` (a reconnect, the page in the background) and is back."""
         presence.touch()
@@ -1708,6 +1737,7 @@ async def entrypoint(ctx: JobContext) -> None:
             _line_back(now, why)
         return "ok"
 
+    ctx.room.local_participant.register_rpc_method("cue_played", _cue_played_rpc)
     ctx.room.local_participant.register_rpc_method("line_back", _line_back_rpc)
     ctx.room.local_participant.register_rpc_method("phone_mode", _phone_mode_rpc)
     ctx.room.local_participant.register_rpc_method("expect_yes", _expect_yes_rpc)
@@ -1942,6 +1972,16 @@ async def entrypoint(ctx: JobContext) -> None:
                     tap["owed"] -= 1  # the tapped turn's final, all echo: it is still the one owed
                 _clear_turn("echo discard")
                 return
+        if (
+            cues is not None and heard.strip() and not _norm(heard).endswith("over") and command_of(heard, over_reply) is None
+            and cues.hit(seg_start, seg_end, turn_fixes.real_words(heard) if turn_fixes else len(heard.split()))
+        ):
+            # E1/E2: a word or two in a segment that sounded while the phone's own cue played = the cue's echo (the
+            # recogniser's "you." on a click), never a turn. (Not one of the finals a tap still owes: those were counted
+            # at the tap, before the cue's segment began.)
+            logger.info("[voice] a sound that was the phone's own cue — dropped: %r", heard[:40])
+            _clear_turn("cue echo")
+            return
         if line is not None and heard.strip() and not _norm(heard).endswith("over") and mode_state["mode"] == "free" and not _holding():
             cut = line.classify(seg_start, seg_end, len(heard.split()))
             if cut is not None:
@@ -2102,6 +2142,8 @@ async def entrypoint(ctx: JobContext) -> None:
         oc_llm.written_reply = out  # "over and out": the answer comes in writing (see _run)
         words = turn_text
         runs0 = oc_llm.runs
+        if re.sub(r"\b(over and out|over)\s*$", "", norm).strip():
+            _send_cue("sent")  # E1: "over" sent a turn that had words (a bare "over" sent nothing)
         buffered["n"] = 0
         turn_text = ""
         _sync_turn_state()  # the turn is sent: closed (the mic stays open; what comes next is a new turn)

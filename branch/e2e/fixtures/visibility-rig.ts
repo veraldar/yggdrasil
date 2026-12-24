@@ -298,6 +298,13 @@ export async function standInAgent(browser: Browser, lk: NonNullable<ReturnType<
         wc.__lineBacks.push(JSON.parse(data.payload));
         return 'ok';
       });
+      // E2: the phone played its line-back notes — told so the agent never hears their echo as speech (cue_played)
+      const wp = window as unknown as { __cuePlayed: { kind: string; ago_ms: number }[] };
+      wp.__cuePlayed = [];
+      r.localParticipant.registerRpcMethod('cue_played', async (data) => {
+        wp.__cuePlayed.push(JSON.parse(data.payload));
+        return 'ok';
+      });
       // the tap on the bars asks the agent to commit the turn
       r.localParticipant.registerRpcMethod('commit_turn', async () => {
         ww.__commits++;
@@ -347,6 +354,8 @@ export async function standInAgent(browser: Browser, lk: NonNullable<ReturnType<
             .catch((e: Error) => `err: ${e.message}`),
         { turn, seq, text, done, to: `user_${room}` }
       ),
+    /** every cue_played the phone told this agent, in order */
+    cuePlayed: () => page.evaluate(() => (window as unknown as { __cuePlayed: { kind: string; ago_ms: number }[] }).__cuePlayed),
     /** every line_back the phone told this agent, in order */
     lineBacks: () => page.evaluate(() => (window as unknown as { __lineBacks: { cut_ms: number; why: string }[] }).__lineBacks),
     /** any RPC the agent can make to the phone (voice_command with fields …): the phone's answer */

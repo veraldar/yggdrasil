@@ -50,6 +50,8 @@ import {
   applyVoiceCommand,
 } from '@/lib/speech';
 import { noteMic, quietWait } from '@/lib/quiet-gate';
+import { LineCue, cuesOn } from '@/lib/cues';
+import { playLineBack, playLineDrop, playTick } from '@/lib/tone';
 import { shouldAutoSpeak } from '@/lib/auto-speak';
 import { EarlyReply } from '@/lib/early-speech';
 import { engineWord } from '@/lib/agents';
@@ -121,6 +123,7 @@ import {
   agentInRoom,
   releaseMicDevice,
   servingAgent,
+  tellCuePlayed,
   tellDeckState,
   tellLineBack,
   tellPhoneMode,
@@ -661,6 +664,32 @@ export default function SessionView({
   const deckText = deckSpeaking ? earlyEchoRef.current() || lastSpoken().text : '';
   useEffect(() => tellDeckState(roomRef.current, deckSpeaking, deckText), [deckSpeaking, deckText]);
   const modeRef = useRef<Mode>('text');
+  // E2 (lib/cues.ts): the line to the voice room lost for > 2 s → two notes down; back → the same two up. In hands-free only.
+  const lineCueRef = useRef<LineCue | null>(null);
+  if (!lineCueRef.current)
+    lineCueRef.current = new LineCue(
+      {
+        drop: () => {
+          diagEvent('voice', 'cue: the line dropped — two notes down');
+          playLineDrop();
+        },
+        back: () => {
+          diagEvent('voice', 'cue: the line is back — two notes up');
+          playLineBack();
+          // the agent must not take the echo of it for words (the room may not be in roomRef yet when a fresh one just connected)
+          const at = Date.now();
+          const tell = (n: number) => {
+            if (roomRef.current) void tellCuePlayed(roomRef.current, 'back', Date.now() - at);
+            else if (n < 10) setTimeout(() => tell(n + 1), 300);
+          };
+          tell(0);
+        },
+      },
+      undefined,
+      undefined,
+      undefined,
+      () => modeRef.current === 'free'
+    );
   // S2: a reply the page starts waits until 0.4 s after the owner's last sound (lib/speech.ts asks once per start)
   useEffect(() => {
     setQuietGate(() => quietWait());
@@ -1866,8 +1895,12 @@ export default function SessionView({
       // empty / non-JSON answers become a clear error; voice-unavailable a state
       const d = await voiceToken(slug);
       const room = new Room({ adaptiveStream: false });
+      if ((window as unknown as { __ozRig?: boolean }).__ozRig) (window as unknown as { __ozRoom?: Room }).__ozRoom = room; // rig hook: the specs cut the line with it
       room.on(RoomEvent.SignalConnected, () => diagEvent('voice', 'signal connected'));
-      room.on(RoomEvent.Connected, () => diagEvent('voice', 'room connected'));
+      room.on(RoomEvent.Connected, () => {
+        diagEvent('voice', 'room connected');
+        lineCueRef.current?.back(); // a room that came back after the line was lost (E2)
+      });
       room.on(RoomEvent.Disconnected, (reason) => {
         diagEvent('voice', `room disconnected${displaced(reason) ? ' (another page joined this room)' : ''}`);
         // NOREFRESH4 (re-review): only the CURRENT room's death may act —
@@ -1877,6 +1910,7 @@ export default function SessionView({
         // one-reconnect budget, and a late disconnect of an OLD room can
         // never drop the NEW room's refs). An organic death still matches.
         if (roomRef.current !== room) return;
+        if (modeRef.current === 'free' && !displaced(reason)) lineCueRef.current?.lost(); // E2: until a room is up again
         // the room's join token is stale now — reconnecting with it just 401s
         // ("token is expired"). Drop it so the next connect mints a fresh one.
         roomRef.current = null;
@@ -2026,14 +2060,33 @@ export default function SessionView({
           return 'bad-payload';
         }
       });
+      // E1: the agent sent the owner's turn ("over" or a tap, with words) — one short soft tick. Never for a backchannel, junk or
+      // echo: the agent says it only at a commit. A second one within 300 ms is the same turn.
+      let tickAt = 0;
+      room.localParticipant.registerRpcMethod('cue', async (data) => {
+        try {
+          const o = JSON.parse(data.payload);
+          if (o.kind !== 'sent') return 'ignored';
+          if (!cuesOn() || modeRef.current !== 'free') return 'ignored';
+          if (Date.now() - tickAt < 300) return 'ignored';
+          tickAt = Date.now();
+          diagEvent('voice', 'cue: your turn was sent — one tick');
+          playTick();
+        } catch {
+          return 'bad-payload';
+        }
+        return 'ok';
+      });
       // F1: a reconnect of this room is a cut — told to the agent once the line is back
       let cutAt = 0;
       room.on(RoomEvent.Reconnecting, () => {
         if (!cutAt) cutAt = Date.now();
+        lineCueRef.current?.lost(); // E2
       });
       room.on(RoomEvent.Reconnected, () => {
         const ms = cutAt ? Date.now() - cutAt : 0;
         cutAt = 0;
+        lineCueRef.current?.back(); // E2
         if (ms > 0 && modeRef.current === 'free') void tellLineBack(room, ms, 'reconnected');
       });
       // duplex 12-17 (R7): the agent tells the phone each time the owner's turn opens or closes

@@ -77,7 +77,15 @@ async function recordSpeech(page: Page, secs: number, delayMs = 0) {
   await page.addInitScript(() => {
     // S2 (lib/quiet-gate.ts): the fake capture device beeps all the time — the rig says when the room is quiet
     (window as unknown as { __ozQuietIgnoreMic?: boolean }).__ozQuietIgnoreMic = true;
-    const w = window as unknown as { __plays: number };
+    (window as unknown as { __ozRig?: boolean }).__ozRig = true; // the page then hands the specs its LiveKit room (window.__ozRoom)
+    // every oscillator the page starts = a note of one of its own cues (lib/tone.ts): a tick is one, a two-note cue two
+    const w = window as unknown as { __plays: number; __notes: number[] };
+    w.__notes = [];
+    const oscStart = OscillatorNode.prototype.start;
+    OscillatorNode.prototype.start = function (...a: [number?]) {
+      w.__notes.push(Date.now());
+      return oscStart.apply(this, a);
+    };
     w.__plays = 0;
     const orig = HTMLMediaElement.prototype.play;
     HTMLMediaElement.prototype.play = function (...a: []) {
@@ -359,4 +367,87 @@ test('DX-9: a finished reply waits to be said — the newer reply\'s early sente
   await page.waitForTimeout(6_000);
   const nine = said.filter((x) => x.includes('DX-9'));
   expect(nine, 'oldest first, each once').toEqual(['DX-9 older reply first.', 'DX-9 newer reply second.']);
+});
+
+// ---- the audible cues (owner 12-24: "can try 2"): E1 the tick, E2 the line notes — lib/cues.ts, lib/tone.ts -------------------
+const notes = (page: Page) => page.evaluate(() => (window as unknown as { __notes: number[] }).__notes.length);
+/** the line to the voice room, cut and given back the way the SDK reports it (the room the page hands the rig) */
+const lineEvent = (page: Page, ev: 'reconnecting' | 'reconnected') =>
+  page.evaluate((e) => (window as unknown as { __ozRoom: { emit: (ev: string) => void } }).__ozRoom.emit(e), ev);
+
+test('DX-10: E1 — one soft tick when his turn is sent; none for anything the agent did not send; oz-cues=0 silences it', async ({ page }) => {
+  await recordSpeech(page, 2);
+  await enterHandsFree(page);
+  await expect.poll(() => agent!.call('cue', { kind: 'probe' }), { message: 'the page has registered its cue method' }).toBe('ignored');
+  const n0 = await notes(page);
+  // a backchannel / junk / echo never reaches a commit: the agent says nothing, the phone plays nothing — and its own
+  // protocol (turn open, closed, "processing") is no cue
+  await agent!.pushTurn(true);
+  await agent!.pushTurn(false);
+  await agent!.freeState('processing');
+  await page.waitForTimeout(800);
+  expect(await notes(page), 'no tick without the agent\'s cue').toBe(n0);
+  expect(await agent!.call('cue', { kind: 'sent' }), 'the phone takes it').toBe('ok');
+  await expect.poll(() => notes(page), { timeout: 2_000 }).toBe(n0 + 1);
+  expect(await agent!.call('cue', { kind: 'sent' }), 'a second one within 300 ms is the same turn').toBe('ignored');
+  await page.waitForTimeout(500);
+  expect(await notes(page), 'one tick for one turn').toBe(n0 + 1);
+  expect(await agent!.call('cue', { kind: 'bogus' }), 'an unknown cue is ignored').toBe('ignored');
+  await agent!.call('cue', { kind: 'sent' });
+  await expect.poll(() => notes(page), { timeout: 2_000 }).toBe(n0 + 2); // the next turn ticks again
+  // the switch
+  await page.evaluate(() => localStorage.setItem('oz-cues', '0'));
+  await page.waitForTimeout(400);
+  expect(await agent!.call('cue', { kind: 'sent' })).toBe('ignored');
+  await page.waitForTimeout(500);
+  expect(await notes(page), 'oz-cues=0: silence').toBe(n0 + 2);
+});
+
+test('DX-11: E2 — the line lost for > 2 s: two notes down; back: two notes up, the agent told; a blip < 2 s is silent', async ({ page }) => {
+  await recordSpeech(page, 2);
+  await enterHandsFree(page);
+  const n0 = await notes(page);
+  const told0 = (await agent!.cuePlayed()).length;
+  // a blip
+  await lineEvent(page, 'reconnecting');
+  await page.waitForTimeout(900);
+  await lineEvent(page, 'reconnected');
+  await page.waitForTimeout(600);
+  expect(await notes(page), 'a drop shorter than 2 s is silent, and so is its return').toBe(n0);
+  // a real drop
+  await lineEvent(page, 'reconnecting');
+  await page.waitForTimeout(1_500);
+  expect(await notes(page), 'not yet: the line has been gone 1.5 s').toBe(n0);
+  await expect.poll(() => notes(page), { timeout: 2_000, message: 'past 2 s: the drop cue (two notes)' }).toBe(n0 + 2);
+  await page.waitForTimeout(700);
+  expect(await notes(page), 'once per drop').toBe(n0 + 2);
+  await lineEvent(page, 'reconnected');
+  await expect.poll(() => notes(page), { timeout: 2_000, message: 'back: the reverse two notes' }).toBe(n0 + 4);
+  await expect.poll(async () => (await agent!.cuePlayed()).length, { message: 'the agent is told the notes played (its echo window)' }).toBe(told0 + 1);
+  expect((await agent!.cuePlayed()).pop()?.kind).toBe('back');
+});
+
+test('DX-12: E2 — a flapping line chirps once per 30 s, not once per flap', async ({ page }) => {
+  await recordSpeech(page, 2);
+  await enterHandsFree(page);
+  const n0 = await notes(page);
+  for (let i = 0; i < 3; i++) {
+    await lineEvent(page, 'reconnecting');
+    await page.waitForTimeout(2_300);
+    await lineEvent(page, 'reconnected');
+    await page.waitForTimeout(400);
+  }
+  expect(await notes(page), 'three flaps: one pair going down, one pair coming back — nothing more').toBe(n0 + 4);
+});
+
+test('DX-13: E2 — oz-cues=0 silences the line notes too; and no line cue outside hands-free', async ({ page }) => {
+  await recordSpeech(page, 2);
+  await page.addInitScript(() => localStorage.setItem('oz-cues', '0'));
+  await enterHandsFree(page);
+  const n0 = await notes(page);
+  await lineEvent(page, 'reconnecting');
+  await page.waitForTimeout(2_600);
+  await lineEvent(page, 'reconnected');
+  await page.waitForTimeout(600);
+  expect(await notes(page), 'oz-cues=0: silence').toBe(n0);
 });
