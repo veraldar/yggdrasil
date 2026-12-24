@@ -42,9 +42,40 @@ pub const SENDERS_NOTE: &str = "Each line below says who wrote it. OWNER: is the
 say what the owner said, asked, decided, approved or ruled. SESSION: (with the session's name) is a report or message \
 from one of the agent's sessions, a script or another root — write it as that session's words, never as the owner's. \
 ASSISTANT: is the agent itself — its plans, guesses and claims are not facts and not the owner's word: keep a guess as \
-the agent's guess, unconfirmed, or drop it. EARLIER ROLL-UP: is an older summary. In a one-line digest \
+the agent's guess, unconfirmed, or drop it. EARLIER ROLL-UP: is an older summary, and it can be wrong: where a SESSION report, \
+an OWNER line or a stored correction says otherwise, write what they say and drop the old claim — never copy it on. In a one-line digest \
 `[earlier turn] OWNER: X => Y` (or SESSION …), X is what that sender wrote and Y the first line of the agent's answer. \
 Write \"the owner said / asked / decided\" only for what an OWNER: line holds.";
+
+/// R1224-15 (evaluation 12-24): heads the corrections the agent stored (`corrections_note`).
+pub const CORRECTIONS_LABEL: &str = "Corrections the agent stored (librarian_remember), oldest first — they override the EARLIER ROLL-UP \
+and the lines below: where one says otherwise, write what the correction says and drop the old claim, never copy it on:";
+
+/// R1224-15 (evaluation 12-24, #8532 → #8590 → #8642): every roll-up reads the one before it, so "hub
+/// brain.env restored from .bak" — written once from a cut digest, while the fixer said "I didn't put
+/// the backup back" — was copied on by every later roll-up, and the correction MAIN stored (librarian
+/// #513) never reached a summarizer. The corrections go into the roll-up's system text, above the
+/// lines (`main::stored_corrections`). Empty list: no note.
+pub fn corrections_note(corrections: &[String]) -> Option<String> {
+    if corrections.is_empty() {
+        return None;
+    }
+    let mut n = String::from(CORRECTIONS_LABEL);
+    for c in corrections {
+        n.push_str("\n- ");
+        n.push_str(c);
+    }
+    Some(n)
+}
+
+/// `prompt` with the corrections note at its end (none stored: `prompt` as it was).
+pub fn with_corrections(mut prompt: String, corrections: &[String]) -> String {
+    if let Some(n) = corrections_note(corrections) {
+        prompt.push('\n');
+        prompt.push_str(&n);
+    }
+    prompt
+}
 
 /// R1223-18: heads the reports under a station digest in the transcript (`main::add_wake_reports`).
 pub const REPORTS_LABEL: &str = "SESSION reports as written (the line above cuts each to a sentence; where they differ, these are right):";

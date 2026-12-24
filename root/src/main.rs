@@ -7542,7 +7542,9 @@ async fn rollup_if_needed(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, mes
     let cutoff_ms = live[..cut].iter().rev().filter(|m| !is_compaction(m) && m["info"]["summary"] != true).find_map(|m| m["info"]["time"]["created"].as_u64());
     let cutoff = cutoff_ms.map(rollup::cutoff_label).unwrap_or_default();
     let owner_list = rollup_owner_list(st, id);
-    let (prompt, mut text) = (rollup::prompt_for(digests, &cutoff, owner_list.as_deref()), rollup::transcript(&covered));
+    // R1224-15: what MAIN stored as a correction overrides the earlier roll-up it reads
+    let prompt = rollup::with_corrections(rollup::prompt_for(digests, &cutoff, owner_list.as_deref()), &stored_corrections(&messages, now_ms()));
+    let mut text = rollup::transcript(&covered);
     if digests {
         // a range of days: keep the old summary at the head and the newest lines, cut the middle
         let max_bytes = st.config.rollup_tokens.max(10_000) * 3;
@@ -7651,6 +7653,60 @@ fn wake_reports(text: &str) -> String {
     out.join("\n")
 }
 
+/// How far back a stored correction still goes into every roll-up (by then a summary written with it
+/// carries it).
+const CORRECTIONS_MS: u64 = 7 * 86_400_000;
+/// At most this many corrections (the newest), each clipped.
+const CORRECTIONS_MAX: usize = 24;
+const CORRECTION_CHARS: usize = 400;
+
+/// R1224-15: the corrections a session stored with `librarian_remember` in the last week, oldest first,
+/// each once — a fact that names a route id (`R1224-34: hub brain.env was NOT restored…`, #513) or
+/// says it corrects something (`Correction to #496: …`). Read from the stored tool parts, so a
+/// correction folded into an older roll-up long ago still reaches every new one.
+fn stored_corrections(messages: &[Value], now: u64) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for m in messages.iter().filter(|m| m["info"]["role"] == "assistant") {
+        for p in m["parts"].as_array().into_iter().flatten() {
+            if p["type"] != "tool" || p["tool"] != "librarian_remember" || p["state"]["status"] != "completed" {
+                continue;
+            }
+            let when = p["state"]["time"]["start"].as_u64().or(m["info"]["time"]["created"].as_u64()).unwrap_or(0);
+            if now.saturating_sub(when) > CORRECTIONS_MS {
+                continue;
+            }
+            let fact = p["state"]["input"]["fact"].as_str().unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ");
+            if fact.is_empty() || !(names_route_id(&fact) || fact.to_lowercase().contains("correction")) {
+                continue;
+            }
+            let mut line: String = fact.chars().take(CORRECTION_CHARS).collect();
+            if fact.chars().count() > CORRECTION_CHARS {
+                line.push('…');
+            }
+            let line = format!("{} — {line}", crate::usage::short_time(when));
+            // the same fact stored twice (#507 and #511) is one correction
+            out.retain(|o| o.split_once(" — ").map(|(_, f)| f) != line.split_once(" — ").map(|(_, f)| f));
+            out.push(line);
+        }
+    }
+    let skip = out.len().saturating_sub(CORRECTIONS_MAX);
+    out.drain(..skip);
+    out
+}
+
+/// The text names a route-ledger id (`R1224-34`): an `R`, four digits, a dash and digits, on its own.
+fn names_route_id(text: &str) -> bool {
+    let b = text.as_bytes();
+    (0..b.len()).any(|i| {
+        b[i] == b'R'
+            && (i == 0 || !b[i - 1].is_ascii_alphanumeric())
+            && b.len() > i + 6
+            && b[i + 1..i + 5].iter().all(u8::is_ascii_digit)
+            && b[i + 5] == b'-'
+            && b[i + 6].is_ascii_digit()
+    })
+}
+
 /// R1222-48: a door's roll-up takes the owner's open list from its route ledger (`None`: no ledger).
 fn rollup_owner_list(st: &AppState, id: &str) -> Option<String> {
     let (waiting, owed, asked, done) = ledger::rollup_lists(st, id)?;
@@ -7689,8 +7745,9 @@ async fn roll_convo(st: &AppState, id: &str, convo: &mut Vec<Value>) -> bool {
         }
         text = format!("[the earlier part of this run is left out]\n{}", &text[from..]);
     }
+    let stored = st.sessions.lock().unwrap().get(id).map(|s| stored_corrections(&s.messages, now_ms())).unwrap_or_default();
     let req = json!([
-        { "role": "system", "content": rollup::prompt_for(false, "", rollup_owner_list(st, id).as_deref()) },
+        { "role": "system", "content": rollup::with_corrections(rollup::prompt_for(false, "", rollup_owner_list(st, id).as_deref()), &stored) },
         { "role": "user", "content": text },
     ]);
     let summary = match summarize(st, id, &req).await {

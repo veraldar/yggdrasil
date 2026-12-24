@@ -58,3 +58,92 @@ async fn no_roll_up_while_the_brain_drains() {
     assert_eq!(compactions(&st, &id), 1);
     let _ = std::fs::remove_dir_all(st.data_dir.as_path());
 }
+
+const FALSE_8642: &str = "Hub brain.env restored from .bak-20261221-200318 — R1222-41 done.";
+const FIX_513: &str = "R1224-34: hub brain.env was NOT restored from .bak on 12-22 (the fixer said so); roll-ups #8590 and #8642 are wrong there.";
+
+/// One of MAIN's assistant turns that stored `fact` with librarian_remember at `when`.
+fn remembered(id: &str, fact: &str, when: u64) -> Value {
+    let mut a = make_message(id, "assistant", vec![json!({ "type": "tool", "tool": "librarian_remember", "callID": new_id("call"),
+        "state": { "status": "completed", "input": { "fact": fact, "topic": "coordinator rules" }, "output": "kept as #513",
+                   "time": { "start": when, "end": when + 1000 } } })]);
+    a["info"]["time"]["created"] = json!(when);
+    a["info"]["time"]["completed"] = json!(when + 2000);
+    a
+}
+
+/// The compaction pair a roll-up stores (ask + summary), as `rollup_if_needed` writes it.
+fn compaction_pair(id: &str, summary: &str, when: u64) -> [Value; 2] {
+    let mut ask = make_message(id, "user", vec![json!({ "type": "compaction", "auto": true })]);
+    ask["info"]["time"]["created"] = json!(when);
+    let mut sum = make_message(id, "assistant", vec![text_part(summary)]);
+    sum["info"]["summary"] = json!(true);
+    sum["info"]["mode"] = json!("compaction");
+    sum["info"]["time"]["created"] = json!(when);
+    sum["info"]["time"]["completed"] = json!(when);
+    [ask, sum]
+}
+
+/// R1224-15, end to end. The correction MAIN stored sits BEFORE the earlier roll-up (folded into it long
+/// ago, so no transcript line carries it), and that roll-up holds the false line. The next roll-up's
+/// system text carries the stored correction, once, under a label that says it overrides the EARLIER
+/// ROLL-UP; a fact that corrects nothing and a correction older than a week stay out. A broken brain
+/// sends only the transcript with the false line and nothing that overrides it.
+#[tokio::test]
+async fn a_stored_correction_overrides_the_earlier_roll_up() {
+    let (url, mock) = mock_upstream("summary").await;
+    let st = brain("rollup-corr", "omarchy", &url);
+    let id = crate::new_session(&st, "[MAIN]", None, Some("coordinator"), None, None)["id"].as_str().unwrap().to_string();
+    let now = now_ms();
+    with_session(&st, &id, |s| {
+        s.messages.push(remembered(&id, "R1219-9: an old ruling from nine days ago.", now - 9 * 86_400_000));
+        s.messages.push(remembered(&id, "Owner likes short replies.", now - 3_600_000 * 5));
+        s.messages.push(remembered(&id, FIX_513, now - 3_600_000 * 4));
+        s.messages.push(remembered(&id, FIX_513, now - 3_600_000 * 3)); // stored twice
+        let pair = compaction_pair(&id, &format!("[This roll-up covers the conversation up to 12-23 09:25 CET]\n{FALSE_8642}"), now - 3_600_000 * 2);
+        s.messages.extend(pair);
+        for n in 0..36 {
+            let mut m = make_message(&id, "user", vec![text_part(&format!("question {n}"))]);
+            m["info"]["time"]["created"] = json!(now - 3_600_000 + n as u64 * 1000);
+            m["info"]["meta"]["digest"] = json!(format!("[earlier turn] item {n} => answer {n}"));
+            s.messages.push(m);
+        }
+        s.messages.push(make_message(&id, "user", vec![text_part("what is up now?")]));
+        let mut a = make_message(&id, "assistant", vec![text_part("all quiet")]);
+        a["info"]["time"]["completed"] = json!(now);
+        s.messages.push(a);
+    });
+    let (tx, _rx) = mpsc::channel::<Event>(64);
+    rollup_after_reply(&st, &id, &tx).await;
+    let seen = mock.seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    let sys = seen[0]["messages"][0]["content"].as_str().unwrap();
+    let text = seen[0]["messages"][1]["content"].as_str().unwrap();
+    assert!(text.contains(&format!("EARLIER ROLL-UP: [This roll-up covers the conversation up to 12-23 09:25 CET]\n{FALSE_8642}")), "{text}");
+    let label = sys.find(rollup::CORRECTIONS_LABEL).unwrap_or_else(|| panic!("no corrections in {sys}"));
+    let corr = &sys[label..];
+    assert!(corr.contains(FIX_513), "{sys}");
+    assert_eq!(sys.matches(FIX_513).count(), 1, "a fact stored twice is one correction: {sys}");
+    assert!(!sys.contains("Owner likes short replies"), "a fact that corrects nothing: {sys}");
+    assert!(!sys.contains("R1219-9"), "older than a week: {sys}");
+    // and the sender note says an earlier roll-up can be wrong and is never copied on
+    assert!(sys.contains("EARLIER ROLL-UP: is an older summary, and it can be wrong"), "{sys}");
+    let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+}
+
+/// R1224-15: what counts as a correction, and nothing stored adds no note.
+#[test]
+fn stored_corrections_are_facts_that_name_a_route_id_or_correct_something() {
+    let now = now_ms();
+    let msgs = vec![
+        remembered("s", "Correction to #496: the 19:03 line is the git-track go, NOT the skins line.", now - 1000),
+        remembered("s", "R1223-31: the z.ai plan was settled by the owner 12-20 20:19.", now - 900),
+        remembered("s", "XR1223-31 is a part number, not an id.", now - 800),
+        remembered("s", "the owner's dog is called Rex", now - 700),
+    ];
+    let c = stored_corrections(&msgs, now);
+    assert_eq!(c.len(), 2, "{c:?}");
+    assert!(c[0].ends_with("Correction to #496: the 19:03 line is the git-track go, NOT the skins line.") && c[1].contains("R1223-31: the z.ai plan"), "{c:?}");
+    assert!(rollup::corrections_note(&[]).is_none());
+    assert_eq!(rollup::with_corrections("P".into(), &[]), "P");
+}
