@@ -141,7 +141,7 @@ def test_S3_a_lost_rpc_is_not_fatal_and_the_next_still_goes():
 
 def test_S4_switch(monkeypatch):
     monkeypatch.delenv("EARLY_SPEECH", raising=False)
-    assert early_speech.enabled()
+    assert not early_speech.enabled()  # off by default until the owner's yes (12-24)
     for off in ("0", "off", "False", "no"):
         monkeypatch.setenv("EARLY_SPEECH", off)
         assert not early_speech.enabled()

@@ -27,8 +27,9 @@ QUIET = re.compile(r"^\s*\(quiet\)\s*$", re.I)
 
 
 def enabled() -> bool:
-    """EARLY_SPEECH (default on): `0`, `off`, `false` or `no` restores today's behaviour verbatim."""
-    return os.environ.get("EARLY_SPEECH", "1").strip().lower() not in ("0", "off", "false", "no")
+    """EARLY_SPEECH (default OFF until the owner's yes, 12-24): `1`/`on`/`true`/`yes` turns early-start speech on;
+    anything else keeps today's behaviour verbatim (the reply speaks after the run ends)."""
+    return os.environ.get("EARLY_SPEECH", "0").strip().lower() in ("1", "on", "true", "yes")
 
 
 def max_words() -> int:
