@@ -1336,12 +1336,12 @@ async function groupJ(b) {
 }
 
 // ───────────────────────── k · pre-paint of a flow-list skin's theme (ruling 7) ─────────────────────────
-// A Mochi root must not flash the app's world before well-day: the last theme worn on the scope is kept on the phone and an inline
+// A Mochi root must not flash the app's world before mochi-day: the last theme worn on the scope is kept on the phone and an inline
 // script in the layout puts it on <html> before the first paint. The arms differ: a cold phone (no entry) gets it only when the
 // provider has the answer, after the first paint; a warm one has it before.
 async function groupK(b) {
   await ensureReal(b, 'k');
-  const WELL = '#fdf5ea';
+  const WELL = '#ffeaf0';
   const probe = () => {
     window.__bg = null;
     new MutationObserver(() => {
@@ -1350,7 +1350,7 @@ async function groupK(b) {
     }).observe(document, { subtree: true, attributes: true, attributeFilter: ['style'] });
   };
   const read = (p) => p.evaluate(() => ({ bg: window.__bg, fp: (performance.getEntriesByType('paint').find((e) => e.name === 'first-paint') || {}).startTime ?? null, now: document.documentElement.style.getPropertyValue('--oz-bg'), cache: localStorage.getItem('oz-skin-paint') }));
-  await setReal('blob', 'mochi', 'well-day');
+  await setReal('blob', 'mochi', 'mochi-day');
   const c = await phone(b);
   await c.addInitScript(() => localStorage.setItem('bifrost-door', 'v2'));
   await c.addInitScript(probe);
@@ -1369,7 +1369,7 @@ async function groupK(b) {
   await p.waitForSelector('.oz-roots', { timeout: 30000 });
   await p.waitForTimeout(2500);
   const warm = await read(p);
-  check('k', 'warm phone: well-day is on <html> BEFORE the first paint', warm.bg && warm.bg.v === WELL && warm.fp != null && warm.bg.t < warm.fp, JSON.stringify({ first: warm.bg, firstPaint: warm.fp }));
+  check('k', 'warm phone: mochi-day is on <html> BEFORE the first paint', warm.bg && warm.bg.v === WELL && warm.fp != null && warm.bg.t < warm.fp, JSON.stringify({ first: warm.bg, firstPaint: warm.fp }));
   check('k', 'and the provider\'s answer leaves it worn', warm.now === WELL, warm.now);
   // the device turns skins off: nothing painted, whatever the phone kept
   const pOff = await c.newPage();
@@ -1388,7 +1388,7 @@ async function groupK(b) {
   const gone = await read(p);
   check('k', 'the root wears no skin any more: the pre-painted tokens are taken off and the phone forgets the entry', gone.now === '' && !/"home"/.test(gone.cache || ''), JSON.stringify({ now: gone.now, cache: gone.cache }));
   // the root list wears the HOME root's skin (addendum 14, R): it is pre-painted with it, like home's own screen
-  await setReal('blob', 'mochi', 'well-day');
+  await setReal('blob', 'mochi', 'mochi-day');
   await p.goto(`${APP}/${ROOT}`, { waitUntil: 'domcontentloaded' });
   await p.waitForFunction((v) => document.documentElement.style.getPropertyValue('--oz-bg') === v, WELL, { timeout: 20000 }).catch(() => {});
   const p2 = await c.newPage();
@@ -1396,7 +1396,7 @@ async function groupK(b) {
   await p2.waitForSelector('[data-testid="root-row"]', { timeout: 30000 });
   await p2.waitForTimeout(1500);
   const rl = await read(p2);
-  check('k', 'the root list is pre-painted with the home root\'s skin (well-day on <html> before the first paint)', rl.bg && rl.bg.v === WELL && rl.fp != null && rl.bg.t < rl.fp && rl.now === WELL, JSON.stringify({ first: rl.bg, firstPaint: rl.fp, now: rl.now }));
+  check('k', 'the root list is pre-painted with the home root\'s skin (mochi-day on <html> before the first paint)', rl.bg && rl.bg.v === WELL && rl.fp != null && rl.bg.t < rl.fp && rl.now === WELL, JSON.stringify({ first: rl.bg, firstPaint: rl.fp, now: rl.now }));
   await c.close();
   await setSkin(null);
 }
@@ -1656,12 +1656,12 @@ async function groupR(b) {
   check('r', 'the look page lists Mochi by its name and kind', /Mochi/.test(look) && /drawn/i.test(look), look.replace(/\n/g, ' | ').slice(0, 120));
   await c0.close();
 
-  // Mochi, the real pack: the list wears well-day, one figure in MAIN's bar, none on a row; and the stage is up
+  // Mochi, the real pack: the list wears mochi-day, one figure in MAIN's bar, none on a row; and the stage is up
   const mk = async (title, agent) => (await j(`${APP}/api/session`, { method: 'POST', body: JSON.stringify({ name: title, agent }) })).id;
   const ids = [await mk('real one', 'build'), await mk('real two', 'fix')];
   try {
-    const r1 = await setReal('blob', 'mochi', 'well-day');
-    check('r', 'the root wears blob / mochi / well-day', !r1.error && r1.skin?.id === 'blob', JSON.stringify(r1).slice(0, 120));
+    const r1 = await setReal('blob', 'mochi', 'mochi-day');
+    check('r', 'the root wears blob / mochi / mochi-day', !r1.error && r1.skin?.id === 'blob', JSON.stringify(r1).slice(0, 120));
     const c1 = await phone(b);
     await c1.addInitScript(() => localStorage.setItem('bifrost-door', 'v2'));
     const p1 = await c1.newPage();
@@ -1671,7 +1671,7 @@ async function groupR(b) {
     await p1.waitForTimeout(1000);
     const row = (await p1.locator('[data-testid="root-row"]').first().innerText()).replace(/\n/g, ' | ');
     const t1 = await p1.evaluate(() => ({ soft: document.querySelectorAll('[data-testid="root-row"][data-tile-ui="soft"]').length, faces: document.querySelectorAll('[data-testid="root-row"] [data-testid="skin-home"]').length, bar: document.querySelectorAll('.oz-roots [data-testid="skin-home"]').length }));
-    check('r', 'Mochi (real 1.2.11, ui soft): the home root\'s tile is a soft tile with her home-slot face (one), no skin word, and the page wears her theme', t1.soft >= 1 && t1.faces === 1 && t1.bar === 0 && !row.includes('skin blob') && (await htmlVar(p1, '--oz-bg')) !== '', JSON.stringify(t1) + ' ' + row);
+    check('r', 'Mochi (real 1.3.0, ui soft): the home root\'s tile is a soft tile with her home-slot face (one), no skin word, and the page wears her theme', t1.soft >= 1 && t1.faces === 1 && t1.bar === 0 && !row.includes('skin blob') && (await htmlVar(p1, '--oz-bg')) !== '', JSON.stringify(t1) + ' ' + row);
     await p1.locator('[data-testid="root-row"]').first().click();
     await urlIs(p1, /^\/session\/main/);
     await p1.waitForSelector('textarea', { timeout: 30000 });
@@ -1682,7 +1682,7 @@ async function groupR(b) {
     const up = await p1.waitForSelector('.oz-r1 .t', { timeout: 40000 }).then(() => true, () => false);
     await p1.waitForTimeout(2500);
     const info = await p1.evaluate(() => ({ bg: document.documentElement.style.getPropertyValue('--oz-bg'), home: document.querySelectorAll('[data-testid="skin-home"]').length, rows: Array.from(document.querySelectorAll('.oz-r1 .t')).filter((t) => !t.closest('.oz-roots')).map((t) => t.innerText.trim()), roles: document.querySelectorAll('.oz-r1 [data-testid="role-tag"]').length, set: document.documentElement.getAttribute('data-ui'), back: document.querySelectorAll('[data-testid="list-back"] [data-testid="skin-home"]').length, inRows: Array.from(document.querySelectorAll('.oz-r1')).filter((r) => !r.closest('.oz-roots')).reduce((n, r) => n + r.querySelectorAll('[data-testid^="skin-"], iframe, img, canvas').length, 0) }));
-    check('r', 'Mochi (real, soft): the list has no back pill and no face (back is the phone\'s), well-day is worn, every row has its role chip, no figure on a row', up && info.set === 'soft' && info.home === 0 && info.back === 0 && info.bg !== '' && info.inRows === 0 && info.rows.length >= 2 && info.roles === info.rows.length, JSON.stringify(info));
+    check('r', 'Mochi (real, soft): the list has no back pill and no face (back is the phone\'s), mochi-day is worn, every row has its role chip, no figure on a row', up && info.set === 'soft' && info.home === 0 && info.back === 0 && info.bg !== '' && info.inRows === 0 && info.rows.length >= 2 && info.roles === info.rows.length, JSON.stringify(info));
     // MAIN with the real presence stage: above the chat, 172 px, states follow a turn
     await p1.goto(`${APP}/session/main`, { waitUntil: 'domcontentloaded' });
     await p1.waitForSelector('textarea', { timeout: 30000 });
@@ -1690,6 +1690,33 @@ async function groupR(b) {
     const bx = await p1.locator('[data-testid="skin-stage"]').boundingBox().catch(() => null);
     check('r', 'Mochi (real) on MAIN: the presence stage is ready, 172 px high above the chat', stage && bx && Math.round(bx.height) === 172, JSON.stringify(bx));
     check('r', 'Mochi (real) on MAIN: the page wears the soft set (data-ui="soft")', (await p1.evaluate(() => document.documentElement.getAttribute('data-ui'))) === 'soft');
+    // (l7) Mochi 1.3: no theme chosen → her own default mochi-day tokens (bg #ffeaf0), nothing of well-day left
+    const MR = process.env.E2E_MOCHI_RED || ''; // bg | chip: test-side reds (the page keeps the old well-day bg / no chip is on)
+    if (MR) await p1.addInitScript((m) => { setInterval(() => { if (m === 'bg') document.documentElement.style.setProperty('--oz-bg', '#fdf5ea'); if (m === 'chip') document.querySelectorAll('[data-testid="skin-theme"][aria-pressed="true"]').forEach((e) => e.setAttribute('aria-pressed', 'false')); }, 50); }, MR);
+    const l7set = await setReal('blob', 'mochi', null);
+    await p1.goto(`${APP}/session/main`, { waitUntil: 'domcontentloaded' });
+    await p1.waitForSelector('textarea', { timeout: 30000 });
+    await p1.waitForFunction(() => document.documentElement.style.getPropertyValue('--oz-bg') !== '', null, { timeout: 20000 }).catch(() => {});
+    await p1.waitForTimeout(1200);
+    const l7 = await p1.evaluate(() => ({ style: document.documentElement.style.getPropertyValue('--oz-bg').trim().toLowerCase(), computed: getComputedStyle(document.documentElement).getPropertyValue('--oz-bg').trim().toLowerCase() }));
+    check('r', '(l7) Mochi 1.3 with no theme chosen paints her default mochi-day: --oz-bg #ffeaf0 on <html>', !l7set.error && l7.style === '#ffeaf0' && l7.computed === '#ffeaf0', JSON.stringify({ l7, stored: l7set.skin?.theme ?? null }));
+    // (l8) a root that still stores the old well-day on Mochi 1.3 wears mochi-day, and that chip is on. The brain refuses to STORE
+    //      an unknown theme (400), so the stale word reaches the phone as an older save would: in the tree answer.
+    const treeRe8 = /\/api\/roots(\?.*)?$/;
+    await setReal('blob', 'mochi', 'mochi-day');
+    await p1.route(treeRe8, async (rt) => {
+      const resp = await rt.fetch();
+      const t = await resp.json().catch(() => null);
+      if (t?.home?.skin && typeof t.home.skin === 'object') t.home.skin.theme = 'well-day';
+      await rt.fulfill({ response: resp, json: t });
+    });
+    const refused = await j(`${APP}/api/roots/${ROOT}/skin`, { method: 'PUT', body: JSON.stringify({ id: (await realPacks()).blob.id, sha256: (await realPacks()).blob.sha, look: 'mochi', theme: 'well-day' }) });
+    await p1.goto(`${APP}/roots/${ROOT}/settings`, { waitUntil: 'domcontentloaded' });
+    await p1.waitForSelector('[data-testid="skin-theme"][data-skin="blob"]', { timeout: 30000 });
+    await p1.waitForTimeout(2500);
+    const l8r = await p1.evaluate(() => ({ on: [...document.querySelectorAll('[data-testid="skin-theme"][data-skin="blob"]')].filter((e) => e.getAttribute('aria-pressed') === 'true').map((e) => e.dataset.themeId), all: [...document.querySelectorAll('[data-testid="skin-theme"][data-skin="blob"]')].map((e) => e.dataset.themeId), bg: document.documentElement.style.getPropertyValue('--oz-bg').trim().toLowerCase() }));
+    check('r', '(l8) a root storing well-day on Mochi 1.3 wears mochi-day: exactly the mochi-day chip is on, the page paints #ffeaf0, no well-day chip', l8r.on.length === 1 && l8r.on[0] === 'mochi-day' && l8r.bg === '#ffeaf0' && !l8r.all.includes('well-day'), JSON.stringify({ l8r, brainWouldStoreIt: refused.error ? 'refused' : 'stored' }));
+    await p1.unroute(treeRe8);
     await c1.close();
 
     // Vanta, the real pack: root tap → MAIN with her page; sessions → the plain list; back, back
