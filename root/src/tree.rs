@@ -287,7 +287,8 @@ fn sees_whole_tree(st: &AppState, sessions: &HashMap<String, Session>, caller: &
 /// The session a tool call names (`id` = id or exact title) — if the caller may act on it.
 fn target_of(st: &AppState, caller: &str, input: &Value) -> Result<String, Out> {
     let sessions = st.sessions.lock().unwrap();
-    let t = resolve(&sessions, input["id"].as_str().unwrap_or_default()).ok_or_else(|| err("no such session — use sessions_find".into()))?;
+    let key = input["id"].as_str().unwrap_or_default();
+    let t = resolve(&sessions, key).ok_or_else(|| err(no_such_session(st, &sessions, caller, key)))?;
     if t == caller {
         return Err(err("that is you".into()));
     }
@@ -295,6 +296,29 @@ fn target_of(st: &AppState, caller: &str, input: &Value) -> Result<String, Out> 
         return Err(err("not in your subtree".into()));
     }
     Ok(t)
+}
+
+/// A mistyped id shares at least this many leading characters with the session it meant.
+const NEAR_PREFIX: usize = 12;
+
+/// R1224-18 (evaluation 12-24, #8602): MAIN's model wrote `ses_7ef0446599b34c01a4fd9376d92a4` for "IoT fleet
+/// lead" (`ses_7ef0446599b34c01a4fd9379d26bc52a`, the first 27 characters shared) and got a bare "no such
+/// session" — 25 such misses in MAIN's record. The miss now names the session in the caller's view that
+/// shares the longest start with the key (at least `NEAR_PREFIX` characters), with what would stop the
+/// call there, and does nothing: the caller calls again with the exact id.
+fn no_such_session(st: &AppState, sessions: &HashMap<String, Session>, caller: &str, key: &str) -> String {
+    let key = key.trim();
+    let shared = |id: &str| id.chars().zip(key.chars()).take_while(|(a, b)| a == b).count();
+    let near = sessions
+        .iter()
+        .filter(|(id, _)| id.as_str() != caller && shared(id) >= NEAR_PREFIX && in_scope(st, sessions, caller, id))
+        .max_by_key(|(id, s)| (shared(id), !is_archived(s), s.info["time"]["updated"].as_u64().unwrap_or(0)));
+    let Some((id, s)) = near else { return "no such session — use sessions_find".into() };
+    let why = protected_why(st, s).map(|w| format!(" ({w})")).or_else(|| is_archived(s).then(|| " (closed)".to_string())).unwrap_or_default();
+    format!(
+        "no such session \"{key}\" — did you mean \"{}\" (id={id}){why}? Nothing was done: if that is the one, call again with that exact id.",
+        title_of(s)
+    )
 }
 
 pub async fn run(st: &AppState, caller: &str, name: &str, input: &Value) -> Out {
@@ -4905,6 +4929,9 @@ async fn start_from(st: &AppState, caller: &str, input: &Value, from: &str) -> O
 #[cfg(test)]
 #[path = "cap_leads_tests.rs"]
 mod cap_leads_tests;
+#[cfg(test)]
+#[path = "cap_1224_tests.rs"]
+mod cap_1224_tests;
 
 #[cfg(test)]
 #[path = "alert_cards_tests.rs"]
