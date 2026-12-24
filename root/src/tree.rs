@@ -1402,6 +1402,14 @@ pub(crate) fn plain_words(t: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// R1224-13: do the quotes of `message` carry the words `want` (a span with editorial marks: each of its pieces,
+/// `plain_words`, is in one quote)?
+pub(crate) fn quote_carries(message: &str, want: &str) -> bool {
+    let quotes: Vec<String> = crate::go_guard::quoted_spans(message).iter().map(|q| plain_words(q)).collect();
+    let pieces = edit_pieces(want);
+    !pieces.is_empty() && pieces.iter().all(|p| quotes.iter().any(|q| q.contains(p.as_str())))
+}
+
 /// A quoted span as the pieces between its editorial marks (`[…]`, `[run 2's code]`, `…`, `...`).
 fn edit_pieces(span: &str) -> Vec<String> {
     let mut pieces = vec![String::new()];

@@ -127,6 +127,16 @@ impl Item {
         let first = self.text.trim_start().to_lowercase();
         self.kind == "MAIN itself" && (all.contains("session_send") || all.contains("session_start") || first.starts_with("send ") || first.starts_with("relay "))
     }
+    /// R1224-13: a send whose job is to pass on the owner's own words ("send the skins lead the owner's 12-22 17:55
+    /// words: \"…\""): it is done only when his words, quoted, reached the session — never by a paraphrase.
+    fn asks_owner_words(&self) -> bool {
+        let t = self.text.to_lowercase().replace('’', "'");
+        self.asks_send() && (t.contains("owner's") || t.contains("user's")) && (t.contains("words") || t.contains("quote") || t.contains('"') || t.contains('“'))
+    }
+    /// The words of his that the item itself quotes, if it does.
+    fn owner_quote(&self) -> Option<String> {
+        crate::go_guard::quoted_spans(&self.text).into_iter().find(|q| q.split_whitespace().count() >= 2)
+    }
     /// R1223-9: an item whose job is to tell the owner something ("MAIN itself — tell the owner: …"):
     /// it is done by the reply that says it, never by a skip's word or a librarian fact. 12-22 #8486:
     /// R1222-53 (the thor login) was skipped "Told to the owner directly in this reply" by a reply that
@@ -1042,6 +1052,7 @@ pub fn after_tool(st: &AppState, door: &str, name: &str, input: &Value, output: 
         .filter(|s| !s.is_empty())
         .or_else(|| input["id"].as_str().map(String::from));
     let now = now_ms();
+    let his: Vec<Value> = st.sessions.lock().unwrap().get(door).map(|s| s.messages.clone()).unwrap_or_default();
     edit(st, door, |d| {
         let mut any = false;
         for i in d.items.iter_mut().filter(|i| (i.is_open() || i.wait_slot) && !matches!(i.kind.as_str(), "Alert" | "Owner's call") && (i.kind != "MAIN itself" || i.asks_send())) {
@@ -1050,6 +1061,10 @@ pub fn after_tool(st: &AppState, door: &str, name: &str, input: &Value, output: 
             // quoting the text closes only an item that takes one session (a MAIN-itself send: its id only)
             let by_text = i.kind != "More" && i.kind != "MAIN itself" && need == 1 && quotes(brief, &i.text);
             if !(by_id || by_text) {
+                continue;
+            }
+            // R1224-13: his words must be in it, quoted — the item's own quote of them when it has one
+            if i.asks_owner_words() && !carries_owner_words(&his, brief, i.owner_quote().as_deref()) {
                 continue;
             }
             let who = session.clone().unwrap_or_else(|| format!("call-{}", i.sessions.len() + 1));
@@ -1065,6 +1080,23 @@ pub fn after_tool(st: &AppState, door: &str, name: &str, input: &Value, output: 
         }
         ((), any)
     });
+}
+
+/// R1224-13: does `message` carry the owner's own words, quoted — a faithful quote of a message of his
+/// (`tree::owner_wrote`, any age) and, when the item names them (`want`), those words?
+fn carries_owner_words(his: &[Value], message: &str, want: Option<&str>) -> bool {
+    crate::tree::owner_wrote(his, message, 0) && want.is_none_or(|w| crate::tree::quote_carries(message, w))
+}
+
+/// Words in a skip's reason that say the send was made (R1224-13: "Sent: … (sent twice, it acked)").
+const SAYS_SENT: &[&str] = &["sent", "relayed", "delivered", "acked", "acknowledged", "passed", "forwarded", "reached", "went", "carries"];
+
+/// Does a skip's reason say the send was made? A word of `SAYS_SENT` with no negation right before it ("not
+/// sent: the session is closed" says the opposite).
+fn says_sent(reason: &str) -> bool {
+    const NEG: &[&str] = &["not", "never", "no", "t", "wasnt", "werent", "unsent", "nothing", "yet"];
+    let w = tokens(reason);
+    (0..w.len()).any(|k| SAYS_SENT.contains(&w[k].as_str()) && !w[k.saturating_sub(2)..k].iter().any(|x| NEG.contains(&x.as_str())))
 }
 
 /// MAIN kept a fact with `librarian_remember`: a "MAIN itself" item the fact names by its id is done —
@@ -1111,6 +1143,19 @@ pub fn skip(st: &AppState, door: &str, id: &str, reason: &str, at_cap: bool) -> 
         };
         if !i.is_open() {
             return (Err(format!("{} is already {} — nothing to skip", i.id, i.state)), false);
+        }
+        // R1224-13: a send of his words is not closed by saying it was sent: only the send that carried them closes it
+        // (12-23: R1223-2/4 were skipped "Sent: … (sent twice, it acked)" when only paraphrases had gone out)
+        if i.asks_owner_words() && says_sent(reason) {
+            return (
+                Err(format!(
+                    "{} asks for the owner's own words, quoted, to reach the session ({}): it closes by itself when a session_send naming {} and carrying his words in quotes comes back SENT — a paraphrase is no relay, and a reason that says it was sent closes nothing. Send it so, or route_skip with why it will not be sent.",
+                    i.id,
+                    clip(&i.text, 120),
+                    i.id
+                )),
+                false,
+            );
         }
         i.state = "skipped".into();
         i.closed_by = Some(ClosedBy { how: "skipped".into(), reason: Some(reason.to_string()), at: now, ..Default::default() });

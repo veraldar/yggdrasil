@@ -402,3 +402,56 @@ async fn r1224_12_refusals_never_ask_for_a_paraphrase_and_noun_forms_are_checked
     assert!(no.contains("already put to the user at") && no.contains("don't ask again") && !no.contains("Put the question to the user"), "{no}");
     let _ = std::fs::remove_dir_all(st.data_dir.as_path());
 }
+
+// ── R1224-13: a "send X the owner's words" item closes only when his words, quoted, went out ────────
+
+#[test]
+fn r1224_13_a_relay_item_closes_only_on_a_send_that_carries_his_words() {
+    let st = tree_state("c1224-13");
+    setup(&st, vec![owner_msg("thor work session should be only on thor root", now_ms() - 35 * HOUR)], json!({ "status": "working" }));
+    // R1223-4 as the 12-23 route wrote it
+    let ev = json!({ "id": crate::new_id("evt"), "at": now_ms(), "from": "ses_eval", "title": "Coordinator evaluation", "profile": "review", "status": "done",
+        "headline": "evaluation delivered", "summary": "", "needs": "", "relevance": "worth_knowing", "delivered": false,
+        "body": "ROUTE — final:\n1. MAIN itself — send thor's MAIN the owner's 12-21 20:23 words \"thor work session should be only on thor root\"; all 4 sends failed — session_send\n2. MAIN itself — send the voice lead a nudge to finish — session_send\n" });
+    crate::ledger::on_report(&st, "main", &ev);
+    let items = crate::ledger::items(&st, "main");
+    let (relay, nudge) = (items[0].id.clone(), items[1].id.clone());
+    let state = |id: &str| crate::ledger::items(&st, "main").into_iter().find(|i| i.id == id).unwrap().state;
+    let sent = |msg: &str| crate::ledger::after_tool(&st, "main", "session_send", &json!({ "id": "kid", "message": msg }), "SENT, NOT DONE YET: \"[MAIN] thor\" (id=kid) has your instruction");
+    // red before the fix: the 07:46 paraphrase named the id and closed it as dispatched
+    sent(&format!("{relay}: A rule came in from the owner: keep the thor work session on the thor root only."));
+    assert_eq!(state(&relay), "open", "a paraphrase is no relay");
+    // … and the skip "Sent: … acked" closed it too
+    let no = crate::ledger::skip(&st, "main", &relay, "Sent: thor's MAIN acked the rule \"thor work session should be only on thor root\" and carries it on every outgoing reply.", false).expect_err("a reason is no send");
+    assert!(no.contains("his words in quotes"), "{no}");
+    assert_eq!(state(&relay), "open");
+    // a quote that is not his, or not the words the item names, does not close it either
+    sent(&format!("{relay}: the owner's words: \"keep thor on its own root\""));
+    assert_eq!(state(&relay), "open");
+    // his exact words, quoted, in a send naming the id: dispatched
+    sent(&format!("{relay} — the owner's message of 12-21 20:23, as written: \"thor work session should be only on thor root\""));
+    assert_eq!(state(&relay), "dispatched");
+    // other sends are as before: the id closes them, and a skip that says why it is NOT sent still skips
+    sent(&format!("{nudge}: finish the duplex report."));
+    assert_eq!(state(&nudge), "dispatched");
+    let ev2 = json!({ "id": crate::new_id("evt"), "at": now_ms(), "from": "ses_eval", "title": "Coordinator evaluation", "profile": "review", "status": "done",
+        "headline": "evaluation delivered", "summary": "", "needs": "", "relevance": "worth_knowing", "delivered": false,
+        "body": "ROUTE — again:\n1. MAIN itself — send the skins lead the owner's 12-22 17:55 words: \"wher eis mochi? why it exists this [storyboard] … [states page] is better\" — session_send\n" });
+    crate::ledger::on_report(&st, "main", &ev2);
+    let skins = crate::ledger::items(&st, "main").into_iter().find(|i| i.text.contains("skins lead")).unwrap().id;
+    // the item's quote has editorial marks: his whole message, quoted, carries every piece of it
+    let his_8573 = "https://ap.veraldar.org/api/artifact/skin-storyboard.html wher eis mochi? why it exists this https://ap.veraldar.org/api/artifact/skin-wireframes-states.html is better";
+    with_session(&st, "main", |s| s.messages.push(owner_msg(his_8573, now_ms() - 14 * HOUR)));
+    sent(&format!("{skins}: the owner's message of 12-22 17:55, as written: \"{his_8573}\" (not an answer to your question)"));
+    assert_eq!(state(&skins), "dispatched");
+    // a skip that says why it is NOT sent still skips
+    let ev3 = json!({ "id": crate::new_id("evt"), "at": now_ms(), "from": "ses_eval", "title": "Coordinator evaluation", "profile": "review", "status": "done",
+        "headline": "evaluation delivered", "summary": "", "needs": "", "relevance": "worth_knowing", "delivered": false,
+        "body": "ROUTE — more:
+1. MAIN itself — send the Vanta lead the owner's words \"teeth look wrong\" — session_send
+" });
+    crate::ledger::on_report(&st, "main", &ev3);
+    let vanta = crate::ledger::items(&st, "main").into_iter().find(|i| i.text.contains("Vanta lead")).unwrap().id;
+    assert!(crate::ledger::skip(&st, "main", &vanta, "Sent: it acked", false).is_err());
+    assert!(crate::ledger::skip(&st, "main", &vanta, "not sent: the Vanta lead is closed and its work merged", false).is_ok());
+}
