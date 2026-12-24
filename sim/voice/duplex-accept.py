@@ -1034,7 +1034,7 @@ def run_reactive_play(self, scn, mode, llm, nocues=False, clip=False):
         agent.note_spoke(r["t1"] - t0, intended)
         return rec
 
-    timed_out = final_asked = False
+    timed_out = False
     try:
         threading.Thread(target=sampler, daemon=True).start()
         hear.start()
@@ -1046,27 +1046,22 @@ def run_reactive_play(self, scn, mode, llm, nocues=False, clip=False):
             if now_a > end_by:
                 timed_out = True
                 break
-            why = agent.due(now, False, hear.busy_until(now))
+            popped = len(q) - len(json.load(open(self.replay_q)).get("q") or [])
+            msgs = [m for m in self.messages(self.hb, self.sid) if m["role"] == "assistant" and m["created"] >= t0 - 2000]
+            ncomp = sum(1 for m in msgs if m["completed"])
+            # what he wanted is answered (every written reply of the case was served and finished): he is done — a model-owner would otherwise
+            # answer every "Okay." with another turn, a spiral that scores itself, not the system
+            wanted_done = popped >= len(scn["replies"]) and ncomp >= popped
+            why = None if wanted_done else agent.due(now, False, hear.busy_until(now))
             if why:
                 last_you = max([u["t1"] - t0 for u in ua] or [0])
                 say = agent.decide(now, why, (now - max(tl.last_t(), last_you)) / 1000)
                 if say:
                     speak(say)
                     continue
-            popped = len(q) - len(json.load(open(self.replay_q)).get("q") or [])
-            msgs = [m for m in self.messages(self.hb, self.sid) if m["role"] == "assistant" and m["created"] >= t0 - 2000]
             # the replies are all written, and the speaker has been quiet for 6 s and ≥ 10 s after the last was finished (its sentences are spoken one by one)
             fin = max([m["completed"] for m in msgs if m["completed"]] or [0]) - t0
-            settled = (popped >= len(scn["replies"]) and sum(1 for m in msgs if m["completed"]) >= popped
-                       and now >= hear.busy_until(now) + 6000 and now >= fin + 10000 and now >= max([u["t1"] - t0 for u in ua] or [0]) + 6000)
-            if settled:
-                if final_asked:
-                    break
-                final_asked = True
-                say = agent.decide(now, "end", (now - tl.last_t()) / 1000)
-                if say:
-                    speak(say)
-                    continue
+            if wanted_done and now >= hear.busy_until(now) + 6000 and now >= fin + 10000 and now >= max([u["t1"] - t0 for u in ua] or [0]) + 6000:
                 break
             time.sleep(0.3)
     finally:
