@@ -459,3 +459,24 @@ fn r1224_13_a_relay_item_closes_only_on_a_send_that_carries_his_words() {
     assert!(crate::ledger::skip(&st, "main", &vanta, "Sent: it acked", false).is_err());
     assert!(crate::ledger::skip(&st, "main", &vanta, "not sent: the Vanta lead is closed and its work merged", false).is_ok());
 }
+
+/// R1224-12 follow-up (replay of MAIN's 1717 past sends): a noun form that introduces a faithful quote of his is
+/// backed by it, and a mention of his words is no claim.
+#[test]
+fn r1224_12_a_noun_form_with_his_quote_is_backed_and_a_mention_is_no_claim() {
+    let st = tree_state("c1224-12b");
+    setup(&st, vec![owner_msg("it's past 17:30", now_ms() - HOUR)], json!({ "status": "working" }));
+    // MAIN's label words ("unchanged") are no claim about him once his words are quoted
+    assert!(unbacked_owner_claim_refusal(&st, "main", "From the owner, unchanged: \"it's past 17:30\"").is_none());
+    // without the quote, the label carries MAIN's words only
+    assert!(unbacked_owner_claim_refusal(&st, "main", "From the owner, unchanged: the reset is long past, retry now.").is_some());
+    for mention in [
+        "Nothing new from the owner since the 09:02 release.",
+        "I will pass the owner's own words on the moment they arrive.",
+        "The lead rejected a verbatim relay of the owner's yes citing a timing mismatch.",
+        "Your second trim went further than the owner's words about the header.",
+    ] {
+        assert!(unbacked_owner_claim_refusal(&st, "main", mention).is_none(), "a mention: {mention}");
+    }
+    let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+}

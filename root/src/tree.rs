@@ -958,7 +958,10 @@ fn unbacked_owner_claim_refusal(st: &AppState, caller: &str, message: &str) -> O
     }
     // R1224-10: backed by any message of his, however old (an older ask the evaluation's route relays is still his)
     let his: Vec<HashSet<String>> = door.messages.iter().filter(|m| crate::asks::is_owner_turn(m)).map(|m| claim_words(&message_text(m)).iter().map(|w| stem(w)).collect()).collect();
-    let (said, _) = claims.iter().find(|(_, words)| !claim_backed(words, &his))?;
+    // a noun form that introduces a faithful quote of his ("From the owner, unchanged: \"it's past 17:30\"") is
+    // backed by that quote: the label's own words ("unchanged", "verbatim") are MAIN's, not a claim about him
+    let quoted = owner_wrote(&door.messages, message, 0);
+    let (said, _, _) = claims.iter().find(|(_, words, named)| !(claim_backed(words, &his) || (*named && quoted)))?;
     Some(format!(
         "{UNBACKED_OWNER_CLAIM} \u{201c}{}\u{201d} — no message of his says that. Quote what he wrote, word for word, with its time; if no message of his says it, it is not his: put the question to him.",
         clip(said, 160),
@@ -982,7 +985,12 @@ const CLAIM_NOUNS: &[&str] = &[
     "verdict", "choice", "pick", "approval", "preference", "directive", "comment",
 ];
 /// Before a noun form: waiting for his words, not stating them ("waits on the owner's answer", "for the owner's go").
-const CLAIM_NOUN_HEDGE: &[&str] = &["wait", "waits", "waiting", "await", "awaits", "awaiting", "for", "need", "needs", "needed", "on", "without", "pending", "get", "gets", "ask", "asks", "put", "until", "before", "once", "if", "no", "not"];
+/// Nor a mention of them: "nothing new from the owner", "I will pass the owner's own words on", "a relay of the
+/// owner's yes", "further than the owner's words", "record the owner's decision".
+const CLAIM_NOUN_HEDGE: &[&str] = &[
+    "wait", "waits", "waiting", "await", "awaits", "awaiting", "for", "need", "needs", "needed", "on", "without", "pending", "get", "gets", "ask", "asks", "put", "until", "before", "once", "if", "no", "not",
+    "nothing", "of", "than", "pass", "relay", "send", "record", "quote", "quotes", "verify", "whether",
+];
 /// Words that may stand between the owner and the verb ("the owner has just asked", "the owner asked, in the chat, …").
 const CLAIM_FILLER: &[&str] = &["has", "have", "had", "just", "also", "now", "already", "explicitly", "clearly", "then", "today", "again", "earlier", "twice", "directly", "really", "in", "the", "chat", "this", "morning", "tonight", "would"];
 /// Before the owner: a condition, not a claim ("until the owner says otherwise", "when the owner wants to look").
@@ -1018,8 +1026,9 @@ fn stem(w: &str) -> String {
 /// owner" (or "the user") then, within a few filler words, a verb of `CLAIM_VERBS` — not after a condition,
 /// not negated, not passive. Each with the stemmed content words of what follows the verb in its sentence
 /// (and the next line when the sentence ends on `:` or right at the verb: "The owner asks:\n…"). Quoted
-/// words count like any (a faithful quote is his words, so it backs itself).
-fn owner_claims(message: &str) -> Vec<(String, Vec<String>)> {
+/// words count like any (a faithful quote is his words, so it backs itself). The flag: a noun form (R1224-12:
+/// "the owner's note: …", "from the owner: …").
+fn owner_claims(message: &str) -> Vec<(String, Vec<String>, bool)> {
     let lines: Vec<&str> = message.lines().collect();
     let mut out = Vec::new();
     for (li, line) in lines.iter().enumerate() {
@@ -1039,7 +1048,7 @@ fn owner_claims(message: &str) -> Vec<(String, Vec<String>)> {
                     .filter(|&n| w.get(n).is_some_and(|y| CLAIM_NOUNS.contains(&y.as_str())));
                 let from = x == "owner" && k >= 2 && w[k - 2] == "from" && w[k - 1] == "the";
                 let named = noun.is_some() || from;
-                if named && w[k.saturating_sub(3)..k].iter().any(|y| CLAIM_NOUN_HEDGE.contains(&y.as_str())) {
+                if named && w[k.saturating_sub(4)..k].iter().any(|y| CLAIM_NOUN_HEDGE.contains(&y.as_str())) {
                     continue;
                 }
                 let j = match noun {
@@ -1087,7 +1096,7 @@ fn owner_claims(message: &str) -> Vec<(String, Vec<String>)> {
                     .collect();
                 content.sort();
                 content.dedup();
-                out.push((sentence.trim().to_string(), content));
+                out.push((sentence.trim().to_string(), content, named));
             }
         }
     }
