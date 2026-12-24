@@ -4424,14 +4424,14 @@ export default function SessionView({
           <div className="oz-hl">
             <RootsKey />
           </div>
-          <div className="oz-slug min-w-0 flex-1 truncate text-[13px]" data-testid="session-title">
+          <h1 className="oz-slug min-w-0 flex-1 truncate text-[13px]" data-testid="session-title">
             {slug}
             {(busy || brainBusy) && (
               <span className="oz-breathe ml-2 text-[var(--oz-success)]" aria-label="working">
                 ●
               </span>
             )}
-          </div>
+          </h1>
           {worn && skinMain && skinSnap?.kbd && (
             <SkinFigure worn={worn} snap={skinSnap} size={36} style={{ marginInline: 4 }} />
           )}

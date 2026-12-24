@@ -2282,7 +2282,7 @@ async function groupX(b) {
     chk(`(b3, ${set}) the first message's top moves down by the bar's height (scroll offset accounted for), and sits below the bar`, go.hasMsg && dm != null && Math.abs(dm - (go.bar.h + go.mg)) <= 1.5, JSON.stringify({ msgClosed: gc.msg?.t, msgOpen: go.msg?.t, scroll: [gc.st, go.st], barH: go.bar?.h, moved: dm }));
   };
   // ── ADDENDUM-17 L0–L3: no title is a link; the gear; look · per root; a root's look; a chip tap wears at once; the root list follows
-  const L_RED = process.env.E2E_L_RED || ''; // title | titlerole | nogear | rowhref | nofirst | plainpage | stale | chipoff | nopush | mainlink
+  const L_RED = process.env.E2E_L_RED || ''; // title | titlerole | nogear | rowhref | nofirst | plainpage | stale | chipoff | nopush | mainlink | nonh1
   const lRedInit = (mode) => {
     if (!mode) return;
     const tick = () => {
@@ -2290,6 +2290,7 @@ async function groupX(b) {
         const t = document.querySelector('.oz-slug, [data-testid="home-title"], [data-testid="roots-title"], [data-testid="settings-title"]');
         if (t && !t.closest('a')) { const a = document.createElement('a'); a.href = '/settings'; t.parentNode.insertBefore(a, t); a.appendChild(t); }
       }
+      if (mode === 'nonh1') document.querySelectorAll('h1').forEach((h) => { if (!h.__red) { h.__red = 1; const d = document.createElement('div'); d.className = h.className; d.setAttribute('data-testid', h.getAttribute('data-testid') || ''); d.innerHTML = h.innerHTML; h.replaceWith(d); } });
       if (mode === 'titlerole') { const t = document.querySelector('.oz-slug, [data-testid="home-title"], [data-testid="roots-title"], [data-testid="settings-title"]'); if (t) t.setAttribute('role', 'link'); }
       if (mode === 'nopush' && !window.__nopush) { window.__nopush = 1; const push = history.pushState, rep = history.replaceState; history.pushState = function (st, t, u) { return location.pathname === '/settings' ? rep.call(this, st, t, u) : push.call(this, st, t, u); }; }
       if (mode === 'mainlink') document.querySelectorAll('[data-testid="main-session-link"]').forEach((e) => { if (!e.__red) { e.__red = 1; e.addEventListener('click', (ev) => { ev.preventDefault(); ev.stopImmediatePropagation(); location.assign('/devices'); }, true); } });
@@ -2324,13 +2325,15 @@ async function groupX(b) {
     const uiOf = (q) => q.evaluate(() => document.documentElement.getAttribute('data-ui') ?? 'plain');
     // (l9) no page title is a link, on every page that has one: no <a>, no role=link, no onclick, no pointer cursor, around or inside it
     const pagesL0 = ['/session/main', `/session/${sidL}`, `/${ROOT}`, '/roots/lab', '/roots', '/settings', `/roots/${ROOT}/settings`, '/devices', `/roots/${ROOT}/harnesses`];
-    const l0 = {};
+    const l0 = {}, l0h = {};
     for (const u of pagesL0) {
       await p.goto(`${APP}${u}`, { waitUntil: 'domcontentloaded' });
       await p.waitForSelector('header, h2', { timeout: 30000 }).catch(() => {});
       await p.waitForTimeout(1500);
       l0[u] = await titleLinks(p);
+      if (!['/devices', `/roots/${ROOT}/harnesses`].includes(u)) l0h[u] = await p.evaluate(() => { const t = document.querySelector('.oz-slug, [data-testid="home-title"], [data-testid="roots-title"], [data-testid="settings-title"]'); return !!t && (t.tagName === 'H1' || !!t.querySelector('h1') || !!t.closest('h1')); });
     }
+    chk('(l9) every page title is a plain h1 (MAIN, a session, the lists, the root list, /settings, root settings)', Object.values(l0h).every(Boolean), JSON.stringify(l0h));
     chk('(l9) no page title is a link (MAIN, a session, the session lists, the root list, /settings, root settings, devices, harnesses): no <a>, role=link, onclick or pointer around or inside any title', Object.values(l0).every((v) => v === 0), JSON.stringify(l0));
     // (l1) the gear on the root list: icon only, after the title (and the trunk key), opens /settings
     await p.goto(`${APP}/roots`, { waitUntil: 'domcontentloaded' });
@@ -2865,6 +2868,7 @@ async function groupX(b) {
 // Test-side red flags: E2E_BAND_PAD=40 (the band widened past the header box → the band-is-the-box arm fails),
 //   E2E_HEADER_RED=outside (a session key drawn outside ⋮ → (3) fails; same flag as group x),
 //   E2E_FLAGOFF_RED=chip (the old bare `.oz-chip` rule back in the candidate → the pixel arm fails where the app's own chips are: MAIN's listen chip, the transcript's file chip),
+//   E2E_FLAGOFF_RED=band (a 40×6 px mark INSIDE the live tree band's box, candidate only → the session-list pixel arm fails: the band is in the compare, not a hole),
 //   E2E_FLAGOFF_RED=content (a 40×6 px mark at the foot of the page, outside every allowed box (header, ⋮, tile list), in the candidate only → (1) fails: the pixel arm has teeth).
 const BAND_PAD = Number(process.env.E2E_BAND_PAD || 0);
 const FLAGOFF_RED = process.env.E2E_FLAGOFF_RED || '';
@@ -2961,6 +2965,9 @@ async function groupY(b) {
       // the leak this group once caught: the soft tile's bare `.oz-chip` rule (before it was scoped under .oz-tile-body) restored in the candidate only
       if (FLAGOFF_RED === 'chip')
         await c.addInitScript(() => addEventListener('DOMContentLoaded', () => { const st = document.createElement('style'); st.textContent = ".oz-chip{display:inline-block;margin-top:6px;font-size:11.5px;font-weight:700;padding:2px 10px;border-radius:999px;background:color-mix(in srgb,var(--oz-dim) 12%,transparent);color:var(--oz-dim)}"; document.head.appendChild(st); }));
+      // a mark INSIDE the live tree band's box (the region this group once declared a hole): the compare has teeth there
+      if (FLAGOFF_RED === 'band')
+        await c.addInitScript(() => setInterval(() => { const b = document.querySelector('.oz-band'); if (b && !b.querySelector('.red-mark')) { const d = document.createElement('div'); d.className = 'red-mark'; d.style.cssText = 'position:absolute;left:30px;top:30px;width:40px;height:6px;background:#f0f;pointer-events:none'; b.appendChild(d); } }, 50));
       if (FLAGOFF_RED === 'content')
         await c.addInitScript(() => addEventListener('DOMContentLoaded', () => { const d = document.createElement('div'); d.style.cssText = 'position:fixed;left:150px;top:606px;width:40px;height:6px;background:#f0f;z-index:99999;pointer-events:none'; document.body.appendChild(d); }));
     }
@@ -2981,9 +2988,8 @@ async function groupY(b) {
     const hdr = await boxOf(p);
     const keys = await keysOf(p);
     const png = path.join(OUT, `y-${base ? 'base' : 'cand'}-${spec.name.replace(/\W+/g, '-')}-${Date.now()}.png`);
-    // the live tree band at the top of a list (`.oz-band.live`) draws a signal that moves with the clock, not with CSS (a few 1-3 level pixels
-    // between two shots 700 ms apart, in either build alone): a declared hole — hidden in BOTH builds, its box stays
-    await p.evaluate(() => document.querySelectorAll('.oz-band').forEach((e) => { e.style.visibility = 'hidden'; }));
+    // the live tree band at the top of a list is IN the compare (no hole): animations are frozen alike in both builds below, and the
+    // pixel arm ignores 1-2 level anti-aliasing; E2E_FLAGOFF_RED=band puts a mark inside its box to show the arm sees it
     await p.screenshot({ path: png, animations: 'disabled' }); // the working dot breathes: frozen alike in both builds
     const fresh = await boxOf(p);
     // the root list's own region (rev 2.8: every root a square tile, app-wide — the one place the list differs from the branch point on purpose):

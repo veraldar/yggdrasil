@@ -616,9 +616,9 @@ export function RootsSheet({
             <LineIcon name="close" size={14} />
           </button>
         )}
-        <h2 className="min-w-0 flex-1 truncate text-[13px] font-medium" data-testid="roots-title">
+        <h1 className="min-w-0 flex-1 truncate text-[13px] font-medium" data-testid="roots-title">
           roots
-        </h2>
+        </h1>
         {href && (
           <a href={href} className="oz-k sm" data-testid="trunk-link">
             trunk
