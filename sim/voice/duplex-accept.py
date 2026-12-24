@@ -610,8 +610,17 @@ class RRun(DRun):
             time.sleep(0.3)
         return onset, last
 
+    def prepare(self, case):
+        """his words as audio BEFORE the clock starts: a first play must not lose seconds to the box's TTS inside a timed step"""
+        for st in case["steps"]:
+            if st["do"] == "say":
+                self.say_wav(st)
+            elif st["do"] == "cut":
+                self.say_wav(st, cut={"keep": st["keep"]})
+
     def play(self, case, mode, clip=False):
         a = self.a
+        self.prepare(case)
         if case.get("on_main"):
             self.sid, self.url = self.home_main, self.home["app"] + f"/session/main?id={self.home_main}"
             self.phone.call("open", tab=self.tab, url=self.url, timeout=90)
