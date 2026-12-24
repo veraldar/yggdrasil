@@ -40,6 +40,8 @@ import {
   resumeSpeech,
   seekSpeech,
   startSpeech,
+  prefetchSpeech,
+  onSpeechEnd,
   stopSpeech,
   subscribeSpeech,
   setPlayFailHandler,
@@ -47,6 +49,7 @@ import {
   applyVoiceCommand,
 } from '@/lib/speech';
 import { shouldAutoSpeak } from '@/lib/auto-speak';
+import { EarlyReply } from '@/lib/early-speech';
 import { engineWord } from '@/lib/agents';
 import { CARD_ST, cardLine, type TreeRow } from '@/lib/card';
 import { slugify } from '@/lib/slug';
@@ -648,7 +651,10 @@ export default function SessionView({
   // duplex 12-17: only a deck that is (about to be) heard counts — a held reply and a paused one
   // make no sound, so what the owner says over them is theirs
   const deckSpeaking = speech.phase === 'playing' || (speech.phase === 'loading' && !speech.held);
-  const deckText = deckSpeaking ? lastSpoken().text : '';
+  // early-start speech: the reply is said in several units — the agent strips the echo of ALL of them (a unit's
+  // recognition comes back when later ones are already playing), so it is told the words said so far
+  const earlyEchoRef = useRef<() => string>(() => '');
+  const deckText = deckSpeaking ? earlyEchoRef.current() || lastSpoken().text : '';
   useEffect(() => tellDeckState(roomRef.current, deckSpeaking, deckText), [deckSpeaking, deckText]);
   const modeRef = useRef<Mode>('text');
   const unmountedRef = useRef(false);
@@ -1979,6 +1985,15 @@ export default function SessionView({
         }
         return 'ok';
       });
+      // early-start speech (12-23): a completed sentence of the reply being written — said at once
+      room.localParticipant.registerRpcMethod('reply_early', async (data) => {
+        try {
+          const o = JSON.parse(data.payload);
+          return earlyRpcRef.current(String(o.turn || ''), Number(o.seq) || 0, String(o.text || ''), !!o.done) ? 'ok' : 'ignored';
+        } catch {
+          return 'bad-payload';
+        }
+      });
       // duplex 12-17 (R7): the agent tells the phone each time the owner's turn opens or closes
       room.localParticipant.registerRpcMethod('turn_state', async (data) => {
         try {
@@ -2521,6 +2536,48 @@ export default function SessionView({
   // stretch yet on this page → the newest only, as before (an old backlog is never read out)
   const speakFloorRef = useRef(0);
   const freeSpokeMsgRef = useRef(0); // time of the message we auto-started
+  // EARLY-START SPEECH (12-23, lib/early-speech.ts): the agent forwards each completed sentence of the turn
+  // it posted (reply_early); the first is said while the rest is still being written, and when the run is
+  // over only what was not said follows. `earlyRef.current.busy()` = the reply is still being said or awaited:
+  // the mic is not handed back. EARLY_SPEECH off (the app: localStorage oz-early-speech=0; the agent: its env)
+  // = today's behaviour verbatim.
+  const [earlyTick, setEarlyTick] = useState(0);
+  const earlyNoneSinceRef = useRef(0); // since when the newest reply does not read as this early reply's
+  const earlyPortRef = useRef<{
+    speak: (u: { text: string; cues?: import('@/lib/feel-plan').Cue[] }) => boolean;
+    prefetch: (u: { text: string; cues?: import('@/lib/feel-plan').Cue[] }) => void;
+  }>({ speak: () => false, prefetch: () => {} });
+  const earlyRef = useRef<EarlyReply | null>(null);
+  if (!earlyRef.current) {
+    earlyRef.current = new EarlyReply({
+      speak: (u) => earlyPortRef.current.speak(u),
+      prefetch: (u) => earlyPortRef.current.prefetch(u),
+      idle: () => getSpeech().phase === 'idle',
+      changed: () => setEarlyTick((t) => t + 1),
+      log: (m) => diagEvent('voice', m),
+    });
+  }
+  earlyEchoRef.current = () => (earlyRef.current?.busy() ? earlyRef.current.echoText() : '');
+  earlyPortRef.current = {
+    speak: (u) => {
+      // the once-only guards see this reply as spoken from its first sentence (the message itself is
+      // bound when the run ends): the on-open auto-play and "catch up" never say it again
+      if (!freeSpokeMsgRef.current) freeSpokeMsgRef.current = Date.now();
+      const ok = startSpeech(u.text, slug, {
+        hold: turnOpenRef.current,
+        gated: true,
+        ...(u.cues ? { shaped: { cues: u.cues } } : {}),
+      });
+      if (ok && turnOpenRef.current) diagEvent('voice', 'a reply is due while your turn is open — synthesized, held');
+      return ok;
+    },
+    prefetch: (u) => prefetchSpeech(u.text, slug, { shaped: !!u.cues }),
+  };
+  useEffect(() => onSpeechEnd((natural) => earlyRef.current?.deckEnded(natural)), []);
+  useEffect(() => {
+    const ev = earlyRef.current;
+    return () => ev?.cancel('left the page');
+  }, []);
   const freeSpokeRef = useRef(false); // real playback happened (phase=playing)
   const runIdleRef = useRef(false); // session.idle nudge seen — run fully over
   const escapedRef = useRef(false); // dead-stream escape fired this cycle
@@ -2541,6 +2598,44 @@ export default function SessionView({
   const sayRef = useRef<{ text: string; time: number; autoReply?: boolean } | null>(null);
   const [backlogTick, setBacklogTick] = useState(0);
   const turnRpcRef = useRef<(open: boolean, seq: number) => void>(() => {});
+  const earlyRpcRef = useRef<(turn: string, seq: number, text: string, done: boolean) => boolean>(() => false);
+  earlyRpcRef.current = (turn, seq, text, done) => {
+    // only while a hands-free turn is being answered (after "over", the cycle is processing)
+    if (modeRef.current !== 'free' || freeCycleRef.current !== 'processing') {
+      if (seq === 1) diagEvent('voice', `early speech: ignored (${modeRef.current}/${freeCycleRef.current})`);
+      return false;
+    }
+    try {
+      if (localStorage.getItem('oz-early-speech') === '0') return false;
+    } catch {
+      /* private mode: the default (on) */
+    }
+    // replies that finished and wait to be said come first (oldest first, as ever): a newer reply never
+    // starts ahead of them — it waits for its full text and takes its place in the line (the tap-while-a-run-
+    // is-going case: the first turn's reply is in the transcript when the second turn's first sentence comes)
+    if (!earlyRef.current!.active() || earlyRef.current!.complete()) {
+      const waiting = planBacklog(speakMsgs, Math.max(lastHeard(slug), speakFloorRef.current)).say;
+      if (waiting.length) {
+        if (seq === 1) diagEvent('voice', `early speech: ${waiting.length} finished repl${waiting.length === 1 ? 'y waits' : 'ies wait'} to be said first — turn ${turn} waits for its full text`);
+        return false;
+      }
+    }
+    // an older turn of the owner's is still unanswered (its run goes on behind this one): its reply lands later
+    // and must not be spoken after this one — this turn waits for its full text, the line keeps its order
+    if (!earlyRef.current!.active()) {
+      const floor = Math.max(lastHeard(slug), speakFloorRef.current);
+      const asked = speakMsgs.filter((m) => m.role === 'user' && m.time > floor && !isOnboardPrompt(m.text)).length;
+      const answered = speakMsgs.filter((m) => m.role === 'assistant' && m.time > floor && !!m.text.trim()).length;
+      if (asked - answered > 1) {
+        if (seq === 1) diagEvent('voice', `early speech: an older turn is still unanswered — turn ${turn} waits for its full text`);
+        return false;
+      }
+    }
+    const ok = earlyRef.current!.feed(turn, seq, text, done);
+    if (!ok) diagEvent('voice', `early speech: turn ${turn} waits for the full reply (another early reply is still being said)`);
+    else if (seq === 1) diagEvent('voice', `early speech: turn ${turn} — first sentence in`);
+    return ok;
+  };
   /** the agent says whether the owner's turn is open (words since the last "over", or speaking);
    *  no agent / no answer = closed, a reply is never held hostage */
   async function askTurnOpen(): Promise<boolean> {
@@ -2630,6 +2725,7 @@ export default function SessionView({
   // (it is in the transcript, the listen chip plays it), a pause under his words is forgotten
   useEffect(() => {
     if (mode === 'free') return;
+    earlyRef.current?.cancel('left hands-free');
     talkPausedRef.current = false;
     if (getSpeech().held) {
       diagEvent('voice', 'left hands-free — the held reply is dropped');
@@ -2674,7 +2770,13 @@ export default function SessionView({
     if (escapeTimerRef.current) clearTimeout(escapeTimerRef.current);
     escapeTimerRef.current = setTimeout(() => {
       escapeTimerRef.current = null;
-      if (freeCycleRef.current !== 'processing' || freeSpokeMsgRef.current) return;
+      // an early reply that is waiting for its run to end is "spoken" too — but a run-events stream that is
+      // dead for 35 s ends it (the deck still playing a unit keeps it: asked again once it is idle)
+      const ev = earlyRef.current;
+      const earlyWait = !!ev && ev.active() && !ev.finished;
+      if (earlyWait && getSpeech().phase !== 'idle') return armFreeEscape(15_000, why);
+      if (freeCycleRef.current !== 'processing' || (freeSpokeMsgRef.current && !earlyWait)) return;
+      if (earlyWait) ev!.cancel('the run-events stream is dead');
       diagEvent('voice', `hands-free: ${why} — mic back unspeaked`);
       escapedRef.current = true;
       freeMicGiveBack();
@@ -2689,7 +2791,12 @@ export default function SessionView({
       } else {
         freeWaitSinceRef.current = Date.now();
         speakFloorRef.current = Date.now() - 20_000;
-        freeSpokeMsgRef.current = 0;
+        // a new turn: an early reply of the last one that is still being said runs on (its next turn waits
+        // for it, as one reply at a time always did); one still waiting for its run to end is over
+        const ev = earlyRef.current;
+        if (ev?.active() && !ev.finished) ev.cancel('a new turn was sent');
+        if (ev && !ev.busy()) ev.reset();
+        freeSpokeMsgRef.current = ev?.busy() ? freeSpokeMsgRef.current : 0;
         freeSpokeRef.current = false;
         runIdleRef.current = false;
         escapedRef.current = false;
@@ -2711,6 +2818,47 @@ export default function SessionView({
     // step lands 10-20s later (req 09-28: audio restarted from the start).
     // Speak only once the run is fully over (session.idle nudge).
     if (!runIdleRef.current) return;
+    // EARLY-START SPEECH: this reply began speaking sentence by sentence while it was written. The run is
+    // over: the rest of the finished reply follows, and the guards below never see it again.
+    const early = earlyRef.current!;
+    if (early.active()) {
+      const la = lastAssistant;
+      if (early.finished && la && early.boundTime !== la.time) {
+        // a newer reply than the early one: it waits for the early one to be said, then goes the normal way
+        if (early.busy()) return;
+        early.reset();
+      } else {
+        if (!la || la.done === false || early.finished) return;
+        // the finished reply of THIS turn: created after the owner's turn and after "over" (a poll that has
+        // not caught up yet still shows the last turn's — that one is never matched against these sentences)
+        const lastUser = [...msgs].reverse().find((m) => m.role === 'user');
+        if ((lastUser && la.time <= lastUser.time) || la.time < speakFloorRef.current) return;
+        // …and it must read as the continuation of what was said. One that does not is most likely the last
+        // turn's reply while this turn's has not been polled yet: wait for the real one (a few seconds),
+        // and only then take it whole — a reply that was never matched is said in full, never dropped
+        if (early.peek(la.text) === 'none') {
+          if (!earlyNoneSinceRef.current) earlyNoneSinceRef.current = Date.now();
+          if (Date.now() - earlyNoneSinceRef.current < 8_000) {
+            window.setTimeout(() => setEarlyTick((t) => t + 1), 1_500);
+            return;
+          }
+        }
+        earlyNoneSinceRef.current = 0;
+        early.finish(la.text, la.time);
+        // a reply that finished BEFORE this one but was not in the transcript when its first sentence came (a
+        // second run queued right behind the first): it is not lost — it waits for "catch up", counted aloud
+        const older = planBacklog(speakMsgs, Math.max(lastHeard(slug), speakFloorRef.current)).say.filter((m) => m.time < la.time);
+        if (older.length) {
+          diagEvent('voice', `early speech: ${older.length} older repl${older.length === 1 ? 'y' : 'ies'} landed behind this one — kept for "catch up"`);
+          noteSkipped(older);
+        }
+        freeSpokeMsgRef.current = la.time;
+        markHeard(slug, la.time);
+        openPlayedRef.current = Math.max(openPlayedRef.current, la.time);
+        sayRef.current = null;
+        return;
+      }
+    }
     // the OLDEST unheard finished reply first (L16, 11-30): replies that landed in one wait are said
     // one after another — the newest alone left the others unspoken.
     // a.time is the message CREATED time: a fast run creates the reply before
@@ -2771,7 +2919,7 @@ export default function SessionView({
     }
     return;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [freeCycle, lastAssistant, slug, idleTick]);
+  }, [freeCycle, lastAssistant, slug, idleTick, earlyTick]);
   useEffect(() => {
     if (freeCycle !== 'processing') return;
     // LIVE store read, not the render snapshot: startSpeech() sets phase to
@@ -2812,12 +2960,14 @@ export default function SessionView({
       }, stuck === 'paused' ? 30_000 : 20_000);
       return () => clearTimeout(t);
     }
+    // an early reply between two of its units, or still waiting for its run to end: not over
+    if (earlyRef.current?.busy()) return;
     if (live.phase !== 'idle' || !freeSpokeMsgRef.current) return;
     // idle after a start attempt: natural end or user stop (freeSpokeRef
     // true), or playback never got going (TTS failure) — either way the
     // cycle is over, the mic goes back
     freeMicGiveBack();
-  }, [freeCycle, speech.phase, speech.held, turnOpen]);
+  }, [freeCycle, speech.phase, speech.held, turnOpen, earlyTick]);
 
   // KEYWORDS, not barge-in (owner 11-13 r2): sound in the mic never touches a
   // playing reply — the agent turns a whole command utterance into

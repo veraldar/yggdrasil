@@ -179,6 +179,7 @@ def up(name, roots, port=4170, brain_env=None, peers_net=True, auth="tailnet"):
                   # one room per worker here: a loaded box (CPU TTS/STT, Chromium, other builds) must never
                   # mark it 'at full capacity' — that left a room agent-less in the full run
                   "AGENT_LOAD_THRESHOLD": "1.5", "AGENT_STREAM_TTS": "1",
+                  "EARLY_SPEECH": os.environ.get("VSIM_EARLY_SPEECH", "1"),  # early-start speech: VSIM_EARLY_SPEECH=0 = the A arm
                   # as live (hub/voice-agent.env AGENT_LOAD=off): another team's job at load 64 on 16 cores
                   # (12-09 07:5x) still read as a full worker past 1.5 and no room got an agent
                   "AGENT_LOAD": "off",
