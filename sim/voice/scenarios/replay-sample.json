@@ -1,0 +1,86 @@
+{
+ "schema": "duplex-replay/1",
+ "id": "s00-sample",
+ "family": "talkover",
+ "title": "SAMPLE (invented words): a talk-over, a junk word, then over",
+ "source": {
+  "session": "synthetic",
+  "at": null
+ },
+ "replies": [
+  {
+   "text": "The harbour survey is finished. The northern pier needs a new railing. The southern pier is fine. The ferry schedule is unchanged.",
+   "ttfb_s": 2.0,
+   "run_s": 7.0,
+   "run_s_real": 7.0
+  },
+  {
+   "text": "Understood. I will book the railing repair for Tuesday.",
+   "ttfb_s": 1.5,
+   "run_s": 3.0,
+   "run_s_real": 3.0
+  }
+ ],
+ "steps": [
+  {
+   "do": "say",
+   "segments": [
+    {
+     "text": "Please summarise the harbour survey for me.",
+     "gap_s": 0.0
+    }
+   ],
+   "over": true,
+   "tag": "owner",
+   "content": true,
+   "anchor": {
+    "on": "start",
+    "dt_s": 0.5
+   }
+  },
+  {
+   "do": "say",
+   "segments": [
+    {
+     "text": "Okay.",
+     "gap_s": 0.0
+    }
+   ],
+   "over": false,
+   "tag": "backchannel",
+   "content": false,
+   "anchor": {
+    "on": "reply_onset",
+    "reply": 0,
+    "dt_s": 2.5
+   }
+  },
+  {
+   "do": "say",
+   "segments": [
+    {
+     "text": "Wait, book the railing repair for Tuesday.",
+     "gap_s": 0.0
+    }
+   ],
+   "over": true,
+   "tag": "talkover",
+   "content": true,
+   "anchor": {
+    "on": "prev_end",
+    "dt_s": 3.0
+   }
+  },
+  {
+   "do": "wait_reply",
+   "reply": 1,
+   "s": 90
+  }
+ ],
+ "expect": {
+  "turns_to_brain": 2,
+  "talkover": true,
+  "reply_paused": false,
+  "reply_plays_out": false
+ }
+}

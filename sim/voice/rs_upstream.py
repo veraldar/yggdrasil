@@ -17,7 +17,7 @@ the switch line is in the history — what a "yes" answers), for the runner's ch
 Env: MOCK_ROOT (the root's name, for the voice reply), MOCK_LOG (jsonl path), MOCK_SWITCH_LATENCY_S
 (seconds before the switch line, default 0: a late model → the brain's fallback).
 """
-import json, os, re, sys, time
+import json, os, re, sys, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MOCK = os.path.join(HERE, "..", "..", "root", "mock", "mock_upstream.py")
@@ -49,6 +49,27 @@ def note(rec):
     rec["t"] = int(time.time() * 1000)
     with open(LOG, "a") as f:
         f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+
+REPLAY_Q = os.environ.get("MOCK_REPLAY_Q", "")  # a json file: {"q": [{"text","ttfb_s","run_s"}, …]} — the runner fills it per case
+_replay_lock = threading.Lock()
+
+
+def replay_pop():
+    if not REPLAY_Q:
+        return None
+    with _replay_lock:
+        try:
+            q = json.load(open(REPLAY_Q)).get("q") or []
+        except (OSError, ValueError):
+            return None
+        if not q:
+            return None
+        item = q.pop(0)
+        tmp = REPLAY_Q + ".tmp"
+        json.dump({"q": q}, open(tmp, "w"))
+        os.replace(tmp, REPLAY_Q)
+        return item
 
 
 def words_of(turn):
@@ -99,6 +120,15 @@ def plan(body):
         note({"kind": "voice_turn", "root": ROOT, "heard": heard, "prev_assistant": prev[:200],
               "history_has_switch_line": ("quiet desk" in history) or ("replies waiting" in history) or ("reply waiting" in history)
               or ("Anything for me?" in history), "reply": reply})
+        # replay (duplex-accept.py arm R5): the next scripted reply of the case — its text, the real time to first token and the
+        # real run time (the text is written out over the run time); none queued → the short "got it" below
+        item = replay_pop()
+        if item:
+            text = item["text"]
+            n = max(1, -(-len(text) // 6))
+            note({"kind": "voice_turn_replay", "root": ROOT, "heard": heard, "ttfb_s": item.get("ttfb_s"), "run_s": item.get("run_s"), "chars": len(text)})
+            run, ttfb = float(item.get("run_s") or 4), float(item.get("ttfb_s") or 1)
+            return {"kind": "text", "text": text, "chunk": 6, "nap": ttfb, "slow": True, "pace": max(0.02, max(0.5, run - ttfb) / n)}
         # duplex acceptance (duplex-accept.py): a SLOW answer for the turn that matches MOCK_NAP_RX
         # (it lands while the owner is still talking), a LONG one for MOCK_LONG_RX (long enough to talk over)
         nap_rx, long_rx = os.environ.get("MOCK_NAP_RX"), os.environ.get("MOCK_LONG_RX")

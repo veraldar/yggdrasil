@@ -22,6 +22,9 @@ live :7880 / :4101 / :8447 or the live line.
       the run completes (the brain's stored reply `completed` time), every sentence is said exactly once (none lost, none
       repeated, in order), his mic is never muted and nothing is left "wants to speak". With VSIM_EARLY_SPEECH=0 (the
       agent's EARLY_SPEECH switch off = today) the first sound comes only after the run completes and R4 is RED.
+  R5  REPLAY (--cases DIR [--conv classic|new|both] [--runs N] [--only c01,c05] [--fault early0]): the owner's real conversations
+      (sim/voice/replay_extract.py) spoken into the page, the coordinator's real replies served with their real run times,
+      machine scores per case and mode (replay_score.py) → OUT/replay-summary.{md,json}, OUT/replay-results.json, OUT/clips/.
 Output: OUT/run-N/{report.json,report.md,audio/,logs/}, OUT/summary.md. Exit 0 = all green, 1 = a red, 3 = rig error.
 """
 import argparse, importlib.util, json, os, re, subprocess, sys, threading, time, traceback
@@ -63,7 +66,8 @@ class DRun(Run):
         mport = base + 20
         mlog = os.path.join(self.logs, f"model-{HOME}.jsonl")
         self.mock_logs[HOME] = mlog
-        env = dict(os.environ, MOCK_ROOT=HOME, MOCK_LOG=mlog, MOCK_NAP_RX="slowly", MOCK_NAP_S=str(self.a.nap), MOCK_LONG_RX="long answer", MOCK_STREAM_RX="stream answer")
+        env = dict(os.environ, MOCK_ROOT=HOME, MOCK_LOG=mlog, MOCK_NAP_RX="slowly", MOCK_NAP_S=str(self.a.nap), MOCK_LONG_RX="long answer", MOCK_STREAM_RX="stream answer",
+                   **getattr(self, "mock_env", {}))
         self.mocks.append(subprocess.Popen([sys.executable, os.path.join(HERE, "rs_upstream.py"), str(mport)], env=env,
                                            stdout=open(os.path.join(self.logs, f"model-{HOME}.log"), "a"), stderr=subprocess.STDOUT))
         if not stackmod.wait_http(f"http://127.0.0.1:{mport}/calls", 15):
@@ -361,6 +365,480 @@ class DRun(Run):
         self.settle(90)
 
 
+# ══ R5 — REPLAY of the owner's real conversations (architect verdict 12-24, "B") ═══════════════════════════════════
+# A fixed replay, machine scored, classic vs new: his real words spoken into the phone's mic (TTS) with his real pauses,
+# the coordinator's real reply text served by rs_upstream.py with its real time-to-first-token and run time. No LLM on
+# either side. Cases: ~/.cache/duplex-replay/cases/*.json (sim/voice/replay_extract.py; never in git).
+import hashlib
+sys.path.insert(0, HERE)
+import replay_score as RS  # noqa: E402
+speech = rsa.speech
+from array import array  # noqa: E402
+
+CASES_DIR = os.path.expanduser("~/.cache/duplex-replay/cases")
+CLIP_CASES = ("c01-dictation", "c05-talkover", "c03-junk-words", "c09-tap")
+VOICE_EN, VOICE_ZH = "am_adam", "zf_xiaobei"
+
+
+def hub_quiet_s(log_path=None):
+    """seconds since the live voice agent last logged CONVERSATION activity (he spoke, a turn moved, a command); 1e9 when never"""
+    path = log_path or os.path.expanduser("~/.local/share/yggdrasil/hub/logs/voice-agent.log")
+    last = 0
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 600_000))
+            for line in f.read().decode("utf-8", "replace").splitlines():
+                # conversation, not presence: he speaks / a turn moves / a command (a phone re-joining its room every ~10 min — "received job",
+                # "RoomIO linked", "user_state → away" — loads no speech model)
+                if re.search(r"user_state → (speaking|listening)|turn_state|turn → opencode|keyword commit|heard over|voice command|expect_yes|failed to recognize", line):
+                    mm = re.search(r'"timestamp": "([^"]+)"', line)
+                    if mm:
+                        last = max(last, rsa.ts_ms(mm.group(1)))
+    except OSError:
+        return 1e9
+    return (now_ms() - last) / 1000 if last else 1e9
+
+
+def wait_quiet(minutes=10.0, wait_max_min=180.0):
+    """the replay shares the box's speech with the owner's live line: run only after `minutes` of no room activity in the hub's voice-agent.log"""
+    end = time.time() + wait_max_min * 60
+    announced = False
+    while True:
+        q = hub_quiet_s()
+        if q >= minutes * 60:
+            return q
+        if time.time() > end:
+            raise RigError(f"the live voice line was never quiet for {minutes:.0f} min within {wait_max_min:.0f} min")
+        if not announced or int(time.time()) % 600 < 31:
+            log(f"live line busy ({q / 60:.1f} min since its last room activity) — waiting for {minutes:.0f} min of quiet")
+            announced = True
+        time.sleep(30)
+
+
+def lk_admin(stack, room, method, body):
+    """one LiveKit RoomService call (twirp) on the private server, an admin token minted from the run's own key"""
+    import base64, hashlib as hl, hmac, urllib.request as ur
+    lk = stack["livekit"]
+    b64 = lambda b: base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+    head = b64(json.dumps({"alg": "HS256", "typ": "JWT"}).encode())
+    pay = b64(json.dumps({"iss": lk["key"], "nbf": int(time.time()) - 10, "exp": int(time.time()) + 600, "sub": "replay",
+                          "video": {"roomAdmin": True, "roomList": True, "room": room}}).encode())
+    sig = b64(hmac.new(lk["secret"].encode(), f"{head}.{pay}".encode(), hl.sha256).digest())
+    r = ur.Request(f"http://127.0.0.1:{lk['port']}/twirp/livekit.RoomService/{method}", data=json.dumps(body).encode(),
+                   headers={"content-type": "application/json", "authorization": f"Bearer {head}.{pay}.{sig}"})
+    with ur.urlopen(r, timeout=10) as resp:
+        return json.loads(resp.read() or b"{}")
+
+
+class RRun(DRun):
+    """one stack, many (case, mode) plays: the page is reloaded per play (a fresh room), the mode is the page's own `oz-conv`"""
+
+    def __init__(self, a, k, out):
+        super().__init__(a, k, out)
+        self.replay_q = os.path.join(self.logs, "replay-queue.json")
+        json.dump({"q": []}, open(self.replay_q, "w"))
+        self.mock_env = {"MOCK_REPLAY_Q": self.replay_q}
+        self.url = None
+        self.sid = None
+        self.wavcache = {}
+
+    def up(self):
+        super().up()
+        self.url = self.home["app"] + f"/session/main?id={self.home_main}"
+
+    # ── the owner's mouth: his sentences with his gaps ────────────────────────────────────────────────────────────
+    def seg_wav(self, text):
+        key = hashlib.sha1(text.encode()).hexdigest()[:12]
+        if key not in self.wavcache:
+            path = os.path.join(self.audio, f"seg-{key}.wav")
+            cjk = bool(re.search(r"[一-鿿]", text))
+            try:
+                speech.tts(text, path, voice=VOICE_ZH if cjk else VOICE_EN, speed=1.0)
+            except Exception as e:  # noqa: BLE001
+                if not cjk:
+                    raise RigError(f"the owner's mouth (TTS) failed on {text[:30]!r}: {e}") from e
+                speech.tts("mm", path, voice=VOICE_EN, speed=0.8)  # no zh voice on this box: a hum stands for the filler
+            self.wavcache[key] = path
+        return self.wavcache[key]
+
+    def say_wav(self, step, cut=None):
+        segs = [dict(g) for g in step["segments"]]
+        if step.get("over") and segs:
+            segs[-1]["text"] = segs[-1]["text"].rstrip() + " Over."
+        key = hashlib.sha1(json.dumps([segs, cut]).encode()).hexdigest()[:12]
+        path = os.path.join(self.audio, f"say-{key}.wav")
+        if os.path.isfile(path):
+            return path
+        rate, acc = None, array("h")
+        for i, g in enumerate(segs):
+            r, a = speech.read_wav(self.seg_wav(g["text"]))
+            if rate is None:
+                rate = r
+                acc.extend(array("h", [0]) * int(0.3 * rate))
+            elif g.get("gap_s"):
+                acc.extend(array("h", [0]) * int(g["gap_s"] * rate))
+            acc.extend(a)
+        if cut:
+            n = int(len(acc) * cut["keep"])
+            acc = acc[:n]
+            for j in range(min(n, int(0.05 * rate))):  # a 50 ms fade: the line went, not a click
+                acc[n - 1 - j] = int(acc[n - 1 - j] * j / (0.05 * rate))
+            acc.extend(array("h", [0]) * int(0.2 * rate))
+        else:
+            acc.extend(array("h", [0]) * int(0.4 * rate))
+        speech.write_wav(path, rate, acc)
+        return path
+
+    # ── a play ─────────────────────────────────────────────────────────────────────────────────────────────────────
+    def set_mode(self, mode):
+        """the dock's own chip (data-testid conv-chip): one tap flips it, the page tells the agent by RPC conv_mode, mid-conversation too"""
+        js = "(document.querySelector('[data-testid=\"conv-chip\"]')||{getAttribute:()=>null}).getAttribute('data-conv')"
+        cur = self.phone.call("eval", tab=self.tab, js=js)
+        if cur is None:
+            raise RigError("no conv chip on the hands-free dock (this build has no classic|new switch)")
+        if cur != mode:
+            t = now_ms()
+            self.phone.call("tap", tab=self.tab, testid="conv-chip")
+            end = time.time() + 20
+            while time.time() < end and not any(f"conv={mode}" in m and "was" in m for _, m in self.agent_lines(t - 500)):
+                time.sleep(0.4)
+            if self.phone.call("eval", tab=self.tab, js=js) != mode:
+                raise RigError(f"the chip did not flip to {mode}")
+            if not any(f"conv={mode}" in m and "was" in m for _, m in self.agent_lines(t - 500)):
+                raise RigError(f"the agent never took conv={mode} from the page (the chip's RPC)")
+        self.settle(20)
+
+    def new_session(self, title):
+        """a fresh session per play: its own voice room → a fresh agent (no half-open turn of the last case), its own brain history"""
+        self.sid = self.hb.req("POST", "/session", {"title": title, "agent": "coordinator", "engine": "root"})["id"]
+        self.url = self.home["app"] + f"/session/{rsa.slugify(title)}?id={self.sid}"
+        self.phone.call("open", tab=self.tab, url=self.url, timeout=90)
+        self.handsfree_on()
+        self.settle(15)
+
+    def reset_room(self):
+        """a fresh agent for every play (its turn state, a half-open turn of the last case): hands-free off, the agent leaves, hands-free on"""
+        t = now_ms()
+        try:
+            self.phone.call("tap", tab=self.tab, testid="free-exit")
+        except RuntimeError:
+            pass
+        end = time.time() + 45
+        while time.time() < end and not any(re.search(r"process exiting|session closed", m) for _, m in self.agent_lines(t - 200)):
+            time.sleep(0.5)
+        time.sleep(1.5)
+        self.handsfree_on()
+
+    def wait_reply_onset(self, case, k, since, secs):
+        end = time.time() + secs
+        while time.time() < end:
+            sn = self.since(since)
+            on = RS.reply_onset(case, {"tts": sn["tts"], "spans": sn["reply"]}, k)
+            if on is not None:
+                return on
+            time.sleep(0.3)
+        return None
+
+    def wait_reply_end(self, case, k, since, secs):
+        """the reply's sound began and has been quiet for 1.8 s (or `secs` ran out): (onset, end)"""
+        end_by = time.time() + secs
+        onset = last = None
+        while time.time() < end_by:
+            sn = self.since(since)
+            on = RS.reply_onset(case, {"tts": sn["tts"], "spans": sn["reply"]}, k)
+            if on is not None:
+                onset = onset or on
+                sp = [x for x in sn["reply"] if x["b"] >= onset]
+                last = max([x["b"] for x in sp] or [onset])
+                if not sn["playing"] and sn["now"] - last > 1800:
+                    return onset, last
+            time.sleep(0.3)
+        return onset, last
+
+    def play(self, case, mode, clip=False):
+        a = self.a
+        self.new_session(f"replay {case['id']} {mode}")
+        self.set_mode(mode)
+        json.dump({"q": [{"text": r["text"], "ttfb_s": r["ttfb_s"], "run_s": r["run_s"]} for r in case["replies"]]}, open(self.replay_q, "w"))
+        for bus in ("reply", "mic"):
+            self.phone.call("pull", tab=self.tab, bus=bus, path=os.path.join(self.audio, "discard.wav"))
+        t_case = now_ms()
+        stop, badge = threading.Event(), []
+
+        def sampler():
+            while not stop.is_set():
+                b = self.badge()
+                if b:
+                    b["t"] = now_ms()
+                    badge.append(b)
+                stop.wait(0.3)
+
+        threading.Thread(target=sampler, daemon=True).start()
+        steps, waits, prev_end, fault = [], [], now_ms(), {}
+        try:
+            for i, st in enumerate(case["steps"]):
+                an = st.get("anchor") or {"on": "prev_end", "dt_s": 0.5}
+                if st["do"] in ("wait", "wait_reply"):
+                    if st["do"] == "wait":
+                        time.sleep(st["s"])
+                        waits.append({"i": i, "t": now_ms(), "turn": (self.badge() or {}).get("turn")})
+                        prev_end = now_ms()
+                    else:
+                        onset, last = self.wait_reply_end(case, st["reply"], t_case, st.get("s", 90))
+                        prev_end = last or now_ms()
+                    continue
+                on = an.get("on", "prev_end")
+                if on == "reply_onset":
+                    ts = self.wait_reply_onset(case, an.get("reply", 0), t_case, 150)
+                    if ts is None:
+                        fault["anchor-missed"] = fault.get("anchor-missed", 0) + 1
+                    at = (ts or now_ms()) + an.get("dt_s", 0) * 1000
+                elif on == "reply_end":
+                    onset, last = self.wait_reply_end(case, an.get("reply", 0), t_case, 150)
+                    at = (last or now_ms()) + an.get("dt_s", 0) * 1000
+                elif on == "start":
+                    at = now_ms() + an.get("dt_s", 0) * 1000
+                else:
+                    at = prev_end + an.get("dt_s", 0) * 1000
+                time.sleep(max(0.0, (at - now_ms()) / 1000))
+                rec = {"i": i, "do": st["do"], "tag": st.get("tag"), "content": bool(st.get("content")), "over": bool(st.get("over")), "t0": now_ms()}
+                if st["do"] == "say":
+                    rec["segments"] = st["segments"]
+                    r = self.phone.call("say", tab=self.tab, wav=self.say_wav(st), timeout=240)
+                    rec["t0"], rec["t1"] = r["t0"], r["t1"]
+                    rec["closes"] = bool(st.get("over")) or (len(st["segments"]) == 1 and st["segments"][0]["text"].strip(" .!").lower() == "over")
+                elif st["do"] == "cut":
+                    rec["segments"] = st["segments"]
+                    wav = self.say_wav(st, cut={"keep": st["keep"]})
+                    dur = speech.duration(wav)
+                    th = threading.Timer(max(0.0, dur - 0.5), lambda: self._drop_line(fault))
+                    th.start()
+                    r = self.phone.call("say", tab=self.tab, wav=wav, timeout=240)
+                    th.join()
+                    rec["t0"], rec["t1"], rec["closes"] = r["t0"], r["t1"], False
+                    time.sleep(st.get("tail_s", 6.0))
+                    if fault.get("dropped"):
+                        self.handsfree_on()  # what he does: switch it on again
+                    rec["t1"] = now_ms()
+                elif st["do"] == "tap":
+                    self.phone.call("tap", tab=self.tab, testid="free-strip")
+                    rec["t1"] = now_ms()
+                    rec["closes"] = True
+                elif st["do"] == "echo":
+                    self.phone.call("echo", tab=self.tab, gain=st.get("gain", 0.7))
+                    time.sleep(st.get("dur_s", 6))
+                    self.phone.call("echo", tab=self.tab, gain=0.0)
+                    rec["t1"] = now_ms()
+                    rec["closes"] = False
+                steps.append(rec)
+                prev_end = rec["t1"]
+            # let his last words be recognised, the brain finish and the speaker go quiet
+            self.stt_drain(t_case, max([x.get("t1", 0) for x in steps] or [t_case]))
+            self.wait_idle(case, t_case, 70)
+        finally:
+            stop.set()
+        t_end = now_ms()
+        sn = self.since(t_case)
+        msgs = [m for m in self.messages(self.hb, self.sid) if m["role"] == "assistant" and m["created"] >= t_case - 2000]
+        done = []
+        for rep in case["replies"]:
+            m = next((m for m in msgs if m["completed"] and RS.overlap(rep["text"][:160], m["text"]) >= 0.8), None)
+            done.append(m["completed"] if m else None)
+        agent = [(t, m) for t, m in self.agent_lines(t_case - 500) if re.search(r"turn_state →|keyword commit|turn → opencode|heard over|echo of|their turn|voice command|conv=|line cut|line back|duck|paused|early|thanks", m)]
+        tr = {"t_end": t_end, "steps": steps, "spans": sn["reply"], "tts": sn["tts"], "badge": badge, "agent": agent,
+              "brain": [{"t": c["t"], "heard": c["heard"]} for c in self.model_calls(HOME, t_case, "voice_turn") if "Good morning" not in c["heard"]],
+              "done": done, "waits": waits}
+        sc = RS.score(case, tr)
+        if fault:
+            sc["rig_notes"] = fault
+        out = {"case": case["id"], "mode": mode, "t": t_case, "score": sc,
+               "trace": {"steps": [{k: v for k, v in x.items() if k != "segments"} for x in steps], "waits": waits, "brain": tr["brain"], "done": done,
+                         "tts": [{"t": x["t"] - t_case, "text": x["text"][:100]} for x in sn["tts"]][:30],
+                         "agent": [[t - t_case, m[:140]] for t, m in agent][:80]}}
+        if clip:
+            self.save_clip(case["id"], mode)
+        return out
+
+    def _drop_line(self, fault):
+        try:
+            for p in lk_admin(self.stack, self.sid, "ListParticipants", {"room": self.sid}).get("participants", []):
+                if p["identity"].startswith("user") or "agent" not in p["identity"].lower():
+                    lk_admin(self.stack, self.sid, "RemoveParticipant", {"room": self.sid, "identity": p["identity"]})
+                    fault["dropped"] = p["identity"]
+        except Exception as e:  # noqa: BLE001
+            fault["drop-failed"] = str(e)[:120]
+
+    def stt_times(self, since):
+        d = os.path.join(stackmod.CACHE, self.name, "stt")
+        out = []
+        try:
+            for f in os.listdir(d):
+                if f.endswith(".json"):
+                    t = json.load(open(os.path.join(d, f))).get("t", 0) * 1000
+                    if t >= since:
+                        out.append(t)
+        except (OSError, ValueError):
+            pass
+        return sorted(out)
+
+    def stt_drain(self, since, last_say_end, max_s=75, quiet_s=6):
+        """this box's STT answers 8–25 s after the words: wait until an answer for his LAST sound has come (one asked after it ended)
+        and no more follow — the agent's decision (command / drop / turn) is logged when that final lands"""
+        end = time.time() + max_s
+        last_new = time.time()
+        n = len(self.stt_times(since))
+        while time.time() < end:
+            ts = self.stt_times(since)
+            if len(ts) != n:
+                n, last_new = len(ts), time.time()
+            if ts and ts[-1] >= last_say_end - 800 and time.time() - last_new >= quiet_s:
+                return n
+            time.sleep(0.5)
+        return n
+
+    def wait_idle(self, case, since, secs):
+        """every reply the brain was queued is finished and nothing sounds for 3 s"""
+        end = time.time() + secs
+        n = len(case["replies"])
+        while time.time() < end:
+            sn = self.since(since)
+            msgs = [m for m in self.messages(self.hb, self.sid) if m["role"] == "assistant" and m["created"] >= since - 2000 and m["completed"]]
+            q = json.load(open(self.replay_q)).get("q") or []
+            if len(msgs) >= n - len(q) and not q and not sn["playing"] and (not sn["reply"] or sn["now"] - max(x["b"] for x in sn["reply"]) > 3000):
+                return
+            time.sleep(0.7)
+
+    def save_clip(self, cid, mode):
+        d = os.path.join(self.a.out, "clips")
+        os.makedirs(d, exist_ok=True)
+        pm = self.phone.call("pull", tab=self.tab, bus="mic", path=os.path.join(self.audio, f"clip-mic-{cid}-{mode}.wav"))
+        pr = self.phone.call("pull", tab=self.tab, bus="reply", path=os.path.join(self.audio, f"clip-reply-{cid}-{mode}.wav"))
+        if not (pm.get("n") and pr.get("n")):
+            return
+        rm, am = speech.read_wav(pm["path"])
+        rr, ar = speech.read_wav(pr["path"])
+        t0 = min(pm["t0"], pr["t0"])
+        am = array("h", [0]) * int((pm["t0"] - t0) / 1000 * rm) + am  # align the two buses on one clock
+        ar = array("h", [0]) * int((pr["t0"] - t0) / 1000 * rr) + ar
+        n = max(len(am), len(ar))
+        am.extend(array("h", [0]) * (n - len(am)))
+        ar.extend(array("h", [0]) * (n - len(ar)))
+        st = array("h")  # owner on the left, the reply on the right: one stereo file per (case, mode)
+        for x, y in zip(am, ar):
+            st.append(x)
+            st.append(y)
+        import wave
+        with wave.open(os.path.join(d, f"{cid}--{mode}.wav"), "wb") as w:
+            w.setnchannels(2)
+            w.setsampwidth(2)
+            w.setframerate(rm)
+            w.writeframes(st.tobytes())
+
+
+def load_cases(d, only=None):
+    cs = []
+    for f in sorted(os.listdir(d)):
+        if f.endswith(".json"):
+            c = json.load(open(os.path.join(d, f)))
+            if c.get("schema") == "duplex-replay/1" and (not only or any(c["id"].startswith(o) for o in only)):
+                cs.append(c)
+    return cs
+
+
+def run_replay(a):
+    cases = load_cases(a.cases, a.only.split(",") if a.only else None)
+    if not cases:
+        raise RigError(f"no cases in {a.cases} (python3 sim/voice/replay_extract.py writes them)")
+    modes = ["classic", "new"] if a.conv == "both" else [a.conv]
+    if a.fault == "early0":
+        os.environ["VSIM_EARLY_SPEECH"] = "0"  # the agent's EARLY_SPEECH off: a deliberate fault — `new` must lose its early start
+    os.makedirs(a.out, exist_ok=True)
+    log(f"replay R5: {len(cases)} case(s) × {modes} × {a.runs} run(s), fault={a.fault}, out {a.out}")
+    results = []
+    rig_err = None
+    for k in range(1, a.runs + 1):
+        if not a.no_quiet:
+            q = wait_quiet(a.quiet_min, a.quiet_wait_min)
+            log(f"live line quiet for {min(q / 60, 999):.0f} min — go")
+        out = os.path.join(a.out, f"run-{k}")
+        run = RRun(a, k, out)
+        order = modes if k % 2 else list(reversed(modes))  # the order alternates: no mode always goes first on a warm box
+        try:
+            run.up()
+            for case in cases:
+                for mode in order:
+                    if not a.no_quiet and hub_quiet_s() < a.quiet_min * 60:
+                        wait_quiet(a.quiet_min, a.quiet_wait_min)
+                    log(f"[run {k}] {case['id']} · {mode}")
+                    try:
+                        r = run.play(case, mode, clip=(k == 1 and case["id"] in CLIP_CASES))
+                    except RigError:
+                        raise
+                    except Exception as e:  # noqa: BLE001
+                        log(f"[run {k}] {case['id']} · {mode} failed: {type(e).__name__}: {e}")
+                        r = {"case": case["id"], "mode": mode, "error": f"{type(e).__name__}: {e}", "score": None}
+                    r["run"] = k
+                    results.append(r)
+                    json.dump(results, open(os.path.join(a.out, "replay-results.json"), "w"), indent=1)
+                    if r.get("score"):
+                        s = r["score"]
+                        log(f"    over→sound {s['over_to_sound_ms']} · talk-over→silence {s['talkover_to_silence_ms']} · wer {s['wer']} · held {s['held']} · open {s['open_at_end']} "
+                            f"· junk paused {s['junk_paused']}/{s['junk_steps']} · lost/rep {s['sent_lost']}/{s['sent_repeated']} · sent {s['turns_sent']}/{s['turns_expected']}")
+        except RigError as e:
+            rig_err = f"run {k}: {e}"
+            log(f"RIG ERROR {rig_err}")
+        except Exception as e:  # noqa: BLE001
+            rig_err = f"run {k}: {type(e).__name__}: {e}"
+            log(f"RIG ERROR {rig_err}\n{traceback.format_exc()}")
+        finally:
+            try:
+                run.down()
+            except Exception as e:  # noqa: BLE001
+                log(f"down: {e}")
+        if rig_err:
+            break
+    summary = replay_summary(results, cases, modes, a, rig_err)
+    return summary, rig_err
+
+
+def replay_summary(results, cases, modes, a, rig_err):
+    by = {}
+    for r in results:
+        if r.get("score"):
+            by.setdefault((r["case"], r["mode"]), []).append(r["score"])
+    agg = {key: RS.aggregate(v) for key, v in by.items()}
+    diffs = []
+    if len(modes) == 2:
+        for c in cases:
+            x, y = agg.get((c["id"], modes[0])), agg.get((c["id"], modes[1]))
+            if not (x and y):
+                continue
+            for key in RS.NUMERIC:
+                if x[key] is not None and y[key] is not None:
+                    tol = max(1000, 0.15 * abs(x[key])) if key.endswith("_ms") else 0.1
+                    if abs(x[key] - y[key]) >= tol:
+                        diffs.append({"case": c["id"], "score": key, modes[0]: x[key], modes[1]: y[key]})
+            for key in RS.COUNTS:
+                if x[key] != y[key]:
+                    diffs.append({"case": c["id"], "score": key, modes[0]: x[key], modes[1]: y[key]})
+    md = ["# duplex replay (R5) — " + ", ".join(modes), "",
+          f"{len(cases)} cases × {a.runs} run(s) · fault: {a.fault} · built {time.strftime('%Y-%m-%d %H:%M')}", "",
+          "Timings and WER are medians over the runs; the counts are sums over the runs.", "", RS.table(agg, cases, tuple(modes)), ""]
+    if diffs:
+        md += ["## scores that differ " + " vs ".join(modes), ""] + [f"- {d['case']} · {d['score']}: {modes[0]} {d[modes[0]]} → {modes[1]} {d[modes[1]]}" for d in diffs] + [""]
+    errs = [r for r in results if r.get("error")]
+    if errs:
+        md += ["## plays that failed", ""] + [f"- run {r['run']} {r['case']} {r['mode']}: {r['error']}" for r in errs] + [""]
+    if rig_err:
+        md += [f"**rig error**: {rig_err}", ""]
+    open(os.path.join(a.out, "replay-summary.md"), "w").write("\n".join(md))
+    json.dump({"modes": modes, "runs": a.runs, "fault": a.fault, "agg": {f"{k[0]}|{k[1]}": v for k, v in agg.items()}, "diffs": diffs, "rig_error": rig_err},
+              open(os.path.join(a.out, "replay-summary.json"), "w"), indent=1)
+    print("\n".join(md))
+    return {"agg": agg, "diffs": diffs}
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--runs", type=int, default=3)
@@ -372,10 +850,24 @@ def main():
     ap.add_argument("--conv", choices=["classic", "new"], default="classic",
                     help="the A/B chip on the hands-free dock: classic = today (R4 early speech is then RED by design), new = the new rules")
     ap.add_argument("--keep", action="store_true")
+    ap.add_argument("--cases", help="R5: a directory of replay cases (sim/voice/replay_extract.py) — runs the replay instead of R1–R4")
+    ap.add_argument("--conv", choices=["classic", "new", "both"], default="both", help="R5: the conversation rules the phone chooses")
+    ap.add_argument("--only", help="R5: comma-separated case id prefixes (c01,c05)")
+    ap.add_argument("--fault", choices=["none", "early0"], default="none", help="R5: a deliberate fault — early0 = the agent's EARLY_SPEECH off")
+    ap.add_argument("--quiet-min", type=float, default=10.0, help="R5: minutes the live voice line must have been quiet")
+    ap.add_argument("--quiet-wait-min", type=float, default=180.0)
+    ap.add_argument("--no-quiet", action="store_true", help="R5: skip the live-line check (a rig with its own speech server only)")
     ap.add_argument("--headed", action="store_true")
     ap.add_argument("--real-upstream", action="store_true", default=False)
     ap.add_argument("--fresh-mains", action="store_true", default=False)
     a = ap.parse_args()
+    if a.cases:
+        try:
+            _, rig_err = run_replay(a)
+        except RigError as e:
+            print(f"RIG ERROR {e}")
+            sys.exit(3)
+        sys.exit(3 if rig_err else 0)
     steps = a.steps.split(",")
     os.makedirs(a.out, exist_ok=True)
     log(f"duplex acceptance: {a.runs} run(s), steps {steps}, out {a.out}")

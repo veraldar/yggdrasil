@@ -1,0 +1,261 @@
+"""replay_score.py — the machine scores of duplex-accept.py arm R5 (pure functions over a recorded trace; no I/O).
+
+A TRACE is what the runner recorded while one replay case ran in one mode:
+  t_end                      wall ms the case's last step ended
+  steps  [{i, do, tag, t0, t1, text, content, over, closes}]        what the owner did (wall ms)
+  spans  [{a, b}]            loud spans of the phone's speaker (the reply bus), wall ms
+  tts    [{t, text}]         the app's TTS requests (one per spoken unit), wall ms
+  badge  [{t, turn, want, deck, paused}]                              the strip, sampled
+  agent  [(t, message)]      the voice agent's log
+  brain  [{t, heard}]        the turns that reached the brain (the model's call log)
+  done   [wall ms | None]    when the brain finished reply k (its stored `completed`)
+  waits  [{i, t, turn}]      the strip's turn state at the end of each wait step
+and the CASE (its replies and expectations). Scores (None = not applicable to this case):
+  over_to_sound_ms     the case's last closing act ("over", or the tap) → the first sound of the reply it triggered
+  talkover_to_silence_ms  the owner's talk-over / "stop" → the reply's sound goes quiet (None + never_silenced: it never did)
+  wer                  WER of the words the brain got against the words he said (his "over" removed)
+  turns_sent / turns_expected  turns that reached the brain vs. what the case expects
+  held                 replies that waited > HELD_S for the speaker after the brain finished them AND his turn was closed
+  unspoken             replies the brain finished that were never given to the voice
+  open_at_end          1 when his turn is still open when the case ends (the strip or the agent says so)
+  junk_paused          junk / backchannel words after which the strip showed the reply PAUSED
+  junk_sent            junk / backchannel words that reached the brain as a turn
+  sent_lost / sent_repeated  sentences of a reply that plays out which the voice never got / got more than once
+"""
+import re
+
+HELD_S = 3.0
+SILENCE_MS = 700  # a quiet this long is "the reply stopped"
+CLOSERS_RX = re.compile(r"keyword commit \(over\)|turn_state → closed|their turn closes")
+
+
+def norm_words(s):
+    s = (s or "").lower()
+    s = re.sub(r"^\s*\[[a-z]+\]\s*", "", s)
+    s = s.replace("'", "").replace("’", "")
+    return re.findall(r"[a-z0-9À-ɏ一-鿿]+", s)
+
+
+def strip_over(text):
+    return re.sub(r"[\s,.!?]*\bover(\s+and\s+out)?[\s.!?]*$", "", text or "", flags=re.I).strip()
+
+
+def _edits(ref, hyp):
+    d = list(range(len(hyp) + 1))
+    for i, r in enumerate(ref, 1):
+        prev, d[0] = d[0], i
+        for j, h in enumerate(hyp, 1):
+            cur = d[j]
+            d[j] = min(d[j] + 1, d[j - 1] + 1, prev + (r != h))
+            prev = cur
+    return d[len(hyp)]
+
+
+def wer(ref, hyp):
+    r, h = norm_words(ref), norm_words(hyp)
+    if not r:
+        return 0.0 if not h else 1.0
+    return round(_edits(r, h) / len(r), 3)
+
+
+def overlap(ref, hyp):
+    r, h = norm_words(ref), set(norm_words(hyp))
+    return sum(1 for w in r if w in h) / len(r) if r else 0.0
+
+
+def sents(text):
+    return [s.strip() for s in re.split(r"(?<=[.!?…])\s+", text or "") if s.strip()]
+
+
+def tts_assign(case, tts):
+    """reply k → the index of the first TTS request that carries its opening (None: the voice never got it). Replies take the requests
+    in order: a request is claimed once, so "Understood." at the start of two replies is told apart"""
+    out, floor = [], 0
+    for rep in case.get("replies") or []:
+        key = norm_words(re.sub(r"^\s*\[[a-z]+\]\s*", "", rep["text"]))
+        hit = None
+        for n in range(floor, len(tts)):
+            tw = norm_words(tts[n].get("text", ""))
+            if not tw or not key:
+                continue
+            head = key[:len(tw)] if len(tw) < 6 else key[:6]
+            if (len(tw) < 6 and tw == head) or overlap(" ".join(key[:6]), " ".join(tw[:12])) >= 0.7:
+                hit = n
+                break
+        out.append(hit)
+        if hit is not None:
+            floor = hit + 1
+    return out
+
+
+def reply_tts_index(case, tts, k, after=0):
+    a = tts_assign(case, [x for x in tts if x["t"] >= after])
+    n = a[k] if k < len(a) else None
+    if n is None:
+        return None
+    flt = [i for i, x in enumerate(tts) if x["t"] >= after]
+    return flt[n]
+
+
+def reply_onset(case, tr, k):
+    """wall ms of reply k's first sound: the first loud span at/after its first TTS request"""
+    n = reply_tts_index(case, tr["tts"], k)
+    if n is None:
+        return None
+    t = tr["tts"][n]["t"]
+    sp = [s for s in tr["spans"] if s["b"] >= t - 50]
+    return min(s["a"] for s in sp) if sp else None
+
+
+def silence_after(spans, t0, t_end, gap_ms=SILENCE_MS):
+    """wall ms the sound went quiet after t0 (a span covering t0, or one ending just before it): the end of the first span
+    chain whose next span starts ≥ gap_ms later. None = never quiet before t_end; 'not-playing' = nothing was playing at t0."""
+    sp = sorted((s for s in spans if s["b"] >= t0 - 400), key=lambda s: s["a"])
+    if not sp or sp[0]["a"] > t0 + 400:
+        return "not-playing"
+    end = sp[0]["b"]
+    for s in sp[1:]:
+        if s["a"] - end >= gap_ms:
+            break
+        end = max(end, s["b"])
+    return end if end < t_end - 300 else None
+
+
+def step_text(s):
+    return " ".join(g["text"] for g in s["segments"]) if s.get("segments") else s.get("text", "")
+
+
+def closers(tr):
+    """the owner's acts that close a turn, in order: a say with over / the word 'over', or a tap"""
+    return [s for s in tr["steps"] if s.get("closes")]
+
+
+def score(case, tr):
+    exp = case.get("expect") or {}
+    out = {}
+    steps, replies = tr["steps"], case.get("replies") or []
+    # over → first sound: the LAST closing act and the reply it triggers (the k-th closing ↔ the k-th reply)
+    cl = closers(tr)
+    out["over_to_sound_ms"] = None
+    if cl and replies:
+        k = min(len(cl), len(replies)) - 1
+        on = reply_onset(case, tr, k)
+        if on is not None and on >= cl[k]["t1"] - 200:
+            out["over_to_sound_ms"] = int(on - cl[k]["t1"])
+    # talk-over → silence
+    tos = [s for s in steps if s.get("tag") in ("talkover", "stop")]
+    out["talkover_to_silence_ms"], out["never_silenced"] = None, False
+    if tos:
+        r = silence_after(tr["spans"], tos[0]["t0"], tr["t_end"])
+        if r is None:
+            out["never_silenced"] = True
+        elif r != "not-playing":
+            out["talkover_to_silence_ms"] = int(max(0, r - tos[0]["t0"]))
+    # lost words
+    said = " ".join(strip_over(step_text(s)) for s in steps if s.get("do") == "say" and s.get("content"))
+    heard = " ".join(strip_over(b["heard"]) for b in tr["brain"])
+    out["wer"] = wer(said, heard) if said else None
+    out["turns_sent"], out["turns_expected"] = len(tr["brain"]), exp.get("turns_to_brain")
+    # held replies / unspoken replies
+    closed_at = sorted(t for t, m in tr["agent"] if CLOSERS_RX.search(m))
+    held, unspoken, waits = 0, 0, []
+    for k, rep in enumerate(replies):
+        done = tr["done"][k] if k < len(tr["done"]) else None
+        if done is None:
+            continue
+        n = reply_tts_index(case, tr["tts"], k)
+        if n is None:
+            unspoken += 1
+            continue
+        t_req = tr["tts"][n]["t"]
+        t_closed = max([t for t in closed_at if t <= t_req] or [0])
+        w = (t_req - max(done, t_closed)) / 1000
+        waits.append(round(w, 1))
+        held += w > HELD_S
+    out["held"], out["unspoken"], out["reply_waits_s"] = held, unspoken, waits
+    # a turn left open
+    last_agent = [m for t, m in tr["agent"] if "turn_state →" in m]
+    agent_open = bool(last_agent) and "→ open" in last_agent[-1]
+    badge_open = bool(tr["badge"]) and tr["badge"][-1].get("turn") == "open"
+    out["open_at_end"] = int(agent_open or badge_open)
+    out["open_after_wait"] = [w["turn"] for w in tr.get("waits", [])]
+    # junk / backchannel
+    js = [s for s in steps if s.get("tag") in ("junk", "backchannel")]
+    paused = 0
+    for s in js:
+        paused += any(b.get("paused") for b in tr["badge"] if s["t0"] - 300 <= b["t"] <= s["t1"] + 5000)
+    out["junk_steps"], out["junk_paused"] = len(js), paused
+    jw = {" ".join(norm_words(step_text(s))) for s in js}
+    out["junk_sent"] = sum(" ".join(norm_words(b["heard"])) in jw for b in tr["brain"]) if jw else 0
+    out["reply_paused_any"] = int(any(b.get("paused") for b in tr["badge"]))
+    # sentences lost / repeated, for replies that play out
+    lost = rep_ = 0
+    if exp.get("reply_plays_out"):
+        for k, rep in enumerate(replies):
+            if k >= len(tr["done"]) or tr["done"][k] is None or reply_tts_index(case, tr["tts"], k) is None:
+                continue
+            texts = [" ".join(norm_words(x.get("text", ""))) for x in tr["tts"] if x["t"] >= tr["tts"][reply_tts_index(case, tr["tts"], k)]["t"] - 50]
+            for s in sents(re.sub(r"^\s*\[[a-z]+\]\s*", "", rep["text"])):
+                key = " ".join(norm_words(s)[:4])
+                if not key:
+                    continue
+                c = sum(t.count(key) for t in texts)
+                lost += c == 0
+                rep_ += max(0, c - 1)
+    out["sent_lost"], out["sent_repeated"] = lost, rep_
+    return out
+
+
+NUMERIC = ("over_to_sound_ms", "talkover_to_silence_ms", "wer")
+COUNTS = ("held", "unspoken", "open_at_end", "junk_paused", "junk_sent", "sent_lost", "sent_repeated", "turns_sent", "never_silenced", "reply_paused_any")
+
+
+def median(xs):
+    xs = sorted(x for x in xs if x is not None)
+    if not xs:
+        return None
+    m = len(xs) // 2
+    return xs[m] if len(xs) % 2 else round((xs[m - 1] + xs[m]) / 2, 3)
+
+
+def aggregate(scores):
+    """one (case, mode)'s scores over N runs → medians of the timings / WER, sums of the counts, and N"""
+    out = {"n": len(scores)}
+    for k in NUMERIC:
+        out[k] = median([s.get(k) for s in scores])
+        out[k + "_n"] = sum(1 for s in scores if s.get(k) is not None)
+    for k in COUNTS:
+        out[k] = sum(int(s.get(k) or 0) for s in scores)
+    out["turns_expected"] = scores[0].get("turns_expected") if scores else None
+    return out
+
+
+def table(agg, cases, modes=("classic", "new")):
+    """markdown: one row per case, classic | new for each score"""
+    cols = [("over→sound ms", "over_to_sound_ms"), ("talk-over→silence ms", "talkover_to_silence_ms"), ("WER", "wer"), ("held", "held"),
+            ("open at end", "open_at_end"), ("junk paused", "junk_paused"), ("lost / repeated", None), ("turns sent", "turns_sent")]
+    lines = ["| case | " + " | ".join(f"{c[0]} ({modes[0]} / {modes[1]})" if len(modes) > 1 else c[0] for c in cols) + " |",
+             "|---|" + "---|" * len(cols)]
+
+    def fmt(a, key):
+        if a is None:
+            return "–"
+        if key is None:
+            return f"{a['sent_lost']}/{a['sent_repeated']}"
+        v = a.get(key)
+        if key == "never_silenced":
+            return str(v)
+        if key == "talkover_to_silence_ms" and v is None and a.get("never_silenced"):
+            return "never"
+        if v is None:
+            return "–"
+        if key and key.endswith("_ms"):
+            return str(int(round(v)))
+        return f"{v:.2f}" if isinstance(v, float) else str(v)
+
+    for c in cases:
+        row = [c["id"]]
+        for _, key in cols:
+            row.append(" / ".join(fmt(agg.get((c["id"], m)), key) for m in modes))
+        lines.append("| " + " | ".join(row) + " |")
+    return "\n".join(lines)

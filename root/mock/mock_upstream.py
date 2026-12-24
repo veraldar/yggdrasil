@@ -406,7 +406,7 @@ class H(BaseHTTPRequestHandler):
                     self.close_connection = True
                     return  # dropped mid-reply: no end marker ever comes
                 self.wfile.write(f.encode()); self.wfile.flush()
-                if p.get("slow") and i in paced: time.sleep(0.2)
+                if p.get("slow") and i in paced: time.sleep(p.get("pace", 0.2))
         except (BrokenPipeError, ConnectionResetError):
             CALLS["disconnects"] += 1
             print("mock: client disconnected mid-stream", file=sys.stderr)

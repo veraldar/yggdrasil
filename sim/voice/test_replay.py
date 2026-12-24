@@ -1,0 +1,158 @@
+"""pytest for the replay arm's pieces (no stack, no speech): the extractor on an INVENTED corpus and the scores on invented traces.
+    cd sim/voice && python3 -m pytest -q test_replay.py
+"""
+import json, os, sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import replay_extract as rx  # noqa: E402
+import replay_score as rs  # noqa: E402
+
+T0 = 1_800_000_000_000
+ISO = lambda ms: __import__("datetime").datetime.fromtimestamp(ms / 1000, __import__("datetime").timezone.utc).isoformat()
+
+
+def write_log(path, room, rows):
+    with open(path, "w") as f:
+        f.write("VAAPI is supported.\n")  # a non-JSON line, as the real log has
+        for t, m in rows:
+            f.write(json.dumps({"message": m, "room": room, "timestamp": ISO(t)}) + "\n")
+
+
+def write_session(d, sid, msgs):
+    ms = []
+    for role, mid, parent, t, done, text, voice in msgs:
+        info = {"id": mid, "role": role, "time": {"created": t}}
+        if done:
+            info["time"].update(completed=done, first_delta=3000)
+        if voice:
+            info["modality"] = "voice"
+        if parent:
+            info["parentID"] = parent
+        ms.append({"info": info, "parts": [{"type": "text", "text": text}]})
+    json.dump({"info": {"id": sid}, "messages": ms}, open(os.path.join(d, sid + ".json"), "w"))
+
+
+LONG = "The harbour survey is finished. The northern pier needs a new railing. The southern pier is fine. The ferry runs as usual. Anything else?"
+
+
+def corpus(tmp_path):
+    sid = "ses_abcdef0123456789"
+    log = str(tmp_path / "agent.log")
+    rows = [(T0 + 1000, "turn_state → open (words=0 speaking=True)"), (T0 + 21000, "keyword commit (over)"), (T0 + 21050, "turn → opencode (mode=free)"),
+            (T0 + 60000, "heard over a playing reply, not a keyword — dropped: 'Okay.'"),
+            (T0 + 64000, "heard over a playing reply, not a keyword — dropped: '嗯。'"),
+            (T0 + 67000, "voice command (stop) from 'Stop.'"),
+            (T0 + 70000, "voice command (switch → hub, home=False, reachable=True) from 'Switch to the hub.'")]
+    write_log(log, sid, rows)
+    d = tmp_path / "sess"
+    d.mkdir()
+    write_session(str(d), sid, [
+        ("user", "msg_u1", None, T0 + 21000, 0, " ".join(["Please summarise the harbour survey for me."]*1 + ["I need to know about both piers and the ferry, and what it will cost."]*2 + ["Be brief about all of it, and give me the dates."]), True),
+        ("assistant", "msg_a1", "msg_u1", T0 + 21100, T0 + 51100, LONG, False)])
+    ev = rx.load_agent_events(log)
+    ses = rx.load_sessions(str(d))
+    return rx.Corpus(ev, ses, [], 420, 40)
+
+
+def test_helpers():
+    assert rx.clean_spoken("[calm] See **this** [link](http://x.y) `code`.") == "See this link code."
+    assert rx.trim_reply("One. Two two. Three three three.", 14) == "One. Two two."
+    segs = rx.split_segments("One two three four. Five six seven eight. Nine ten.", open_to_commit_s=20.0)
+    assert [s["gap_s"] for s in segs][0] == 0 and 0.3 <= segs[1]["gap_s"] <= 6.0 and len(segs) == 3
+    assert rx.split_segments("Just one thing", None)[0]["gap_s"] == 0.0
+    assert rx.say_step("Hi there.", over=True)["segments"][0]["text"] == "Hi there."
+
+
+def test_reader_and_cases(tmp_path):
+    c = corpus(tmp_path)
+    assert {k for _, k, _ in c.ev["ses_abcdef0123456789"]} >= {"open", "commit", "turn", "dropped", "stop", "switch"}
+    assert c.open_to_commit("ses_abcdef0123456789", T0 + 21000) == 20.0  # open at +1 s, commit at +21 s
+    cases = {x["id"]: x for x in c.build()}
+    assert {"c02-backchannels", "c04-junk-cjk", "c06-stop", "c07-switch", "c01-dictation"} <= set(cases)
+    bc = cases["c02-backchannels"]
+    assert bc["steps"][1]["tag"] == "backchannel" and bc["steps"][1]["anchor"]["on"] == "reply_onset"
+    assert bc["replies"][0]["run_s_real"] == 30.0 and bc["replies"][0]["ttfb_s"] == 3.0
+    assert "omarchy" in cases["c07-switch"]["steps"][0]["segments"][0]["text"].lower()  # the rig has one root: it names its own
+
+
+def test_sample_case_is_schema_valid():
+    s = json.load(open(os.path.join(HERE, "scenarios", "replay-sample.json")))
+    assert s["schema"] == rx.SCHEMA and s["source"]["session"] == "synthetic" and s["replies"] and s["steps"]
+
+
+# ── scores ────────────────────────────────────────────────────────────────────────────────────────────────────────
+CASE = {"id": "x", "replies": [{"text": "The harbour survey is finished. The northern pier needs a railing."}, {"text": "Understood. I will book it."}],
+        "expect": {"turns_to_brain": 2, "reply_plays_out": True}}
+
+
+def trace(**kw):
+    t = {"t_end": 100_000, "steps": [], "spans": [], "tts": [], "badge": [], "agent": [], "brain": [], "done": [None, None], "waits": []}
+    t.update(kw)
+    return t
+
+
+def test_over_to_sound_and_early_start():
+    steps = [{"do": "say", "tag": "owner", "t0": 1000, "t1": 5000, "closes": True, "content": True, "segments": [{"text": "Please summarise the survey. Over."}]}]
+    late = trace(steps=steps, tts=[{"t": 20_000, "text": "The harbour survey is finished."}], spans=[{"a": 21_000, "b": 24_000}])
+    early = trace(steps=steps, tts=[{"t": 8_000, "text": "The harbour survey is finished."}], spans=[{"a": 9_000, "b": 12_000}])
+    assert rs.score(CASE, late)["over_to_sound_ms"] == 16_000
+    assert rs.score(CASE, early)["over_to_sound_ms"] == 4_000  # a broken early start would show 16 s here
+    assert rs.score(CASE, trace(steps=steps))["over_to_sound_ms"] is None  # never heard
+
+
+def test_talkover_silence_and_never():
+    steps = [{"do": "say", "tag": "talkover", "t0": 10_000, "t1": 12_000, "content": False}]
+    ducked = trace(steps=steps, spans=[{"a": 5_000, "b": 10_500}, {"a": 30_000, "b": 33_000}])
+    assert rs.score(CASE, ducked)["talkover_to_silence_ms"] == 500
+    stubborn = trace(steps=steps, spans=[{"a": 5_000, "b": 99_900}])
+    s = rs.score(CASE, stubborn)
+    assert s["talkover_to_silence_ms"] is None and s["never_silenced"]
+
+
+def test_wer_and_turns():
+    steps = [{"do": "say", "tag": "owner", "t0": 0, "t1": 1, "closes": True, "content": True, "segments": [{"text": "Book the railing repair for Tuesday. Over."}]}]
+    ok = rs.score(CASE, trace(steps=steps, brain=[{"t": 1, "heard": "Book the railing repair for Tuesday."}]))
+    lost = rs.score(CASE, trace(steps=steps, brain=[{"t": 1, "heard": "Book the repair."}]))
+    assert ok["wer"] == 0.0 and lost["wer"] >= 0.4 and ok["turns_sent"] == 1
+
+
+def test_held_and_unspoken():
+    # the brain finished reply 0 at 10 s; his turn closed at 11 s; the voice got it at 20 s → waited 9 s = held
+    held = trace(done=[10_000, None], agent=[(11_000, "turn_state → closed (words=0)")], tts=[{"t": 20_000, "text": "The harbour survey is finished."}])
+    assert rs.score(CASE, held)["held"] == 1
+    # an early start: the voice had it before the run was done → not held
+    early = trace(done=[30_000, None], agent=[(11_000, "keyword commit (over)")], tts=[{"t": 15_000, "text": "The harbour survey is finished."}])
+    assert rs.score(CASE, early)["held"] == 0
+    # his turn was still open when it landed: the wait counts from the close, not from the finish
+    open_ = trace(done=[10_000, None], agent=[(40_000, "turn_state → closed (words=0)")], tts=[{"t": 41_000, "text": "The harbour survey is finished."}])
+    assert rs.score(CASE, open_)["held"] == 0
+    assert rs.score(CASE, trace(done=[10_000, None]))["unspoken"] == 1
+
+
+def test_junk_paused_open_and_sentences():
+    steps = [{"do": "say", "tag": "junk", "t0": 10_000, "t1": 11_000, "content": False, "segments": [{"text": "The."}]}]
+    paused = trace(steps=steps, badge=[{"t": 12_000, "paused": True, "turn": "open"}], brain=[{"t": 1, "heard": "The."}])
+    s = rs.score(CASE, paused)
+    assert s["junk_paused"] == 1 and s["junk_sent"] == 1 and s["open_at_end"] == 1
+    calm = trace(steps=steps, badge=[{"t": 12_000, "paused": False, "turn": "closed"}])
+    assert rs.score(CASE, calm)["junk_paused"] == 0
+    tts = [{"t": 1000, "text": "The harbour survey is finished."}, {"t": 2000, "text": "The northern pier needs a railing."}, {"t": 3000, "text": "The northern pier needs a railing."}]
+    s = rs.score(CASE, trace(done=[500, None], tts=tts))
+    assert s["sent_repeated"] == 1 and s["sent_lost"] == 0
+    s = rs.score(CASE, trace(done=[500, None], tts=tts[:1]))
+    assert s["sent_lost"] == 1
+
+
+def test_aggregate_and_table():
+    a = rs.aggregate([{"over_to_sound_ms": 1000, "held": 1}, {"over_to_sound_ms": 3000, "held": 0}, {"over_to_sound_ms": None, "held": 0}])
+    assert a["over_to_sound_ms"] == 2000 and a["held"] == 1 and a["n"] == 3 and a["over_to_sound_ms_n"] == 2
+    t = rs.table({("x", "classic"): a, ("x", "new"): a}, [{"id": "x"}])
+    assert "| x |" in t and "2000 / 2000" in t
+
+
+def test_two_replies_that_open_alike_are_told_apart():
+    case = {"replies": [{"text": "Understood: no separate storyboard, that question is closed."}, {"text": "Understood. I will go on with that instead."}]}
+    tts = [{"t": 1, "text": "Understood: no separate storyboard, that question is closed."}, {"t": 9, "text": "Understood."}, {"t": 10, "text": "I will go on with that instead."}]
+    assert rs.tts_assign(case, tts) == [0, 1]
+    assert rs.tts_assign(case, tts[:1]) == [0, None]  # the second never reached the voice
