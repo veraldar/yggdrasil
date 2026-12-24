@@ -1,6 +1,6 @@
 import { type APIRequestContext, type Page, devices, expect, test } from '@playwright/test';
 import { gotoHome } from './home';
-import { tapMore } from './more-menu';
+import { openMainSessionSettings, tapMore } from './more-menu';
 
 /** ROOT-COORD UI fixes (11-13), driven like a person on a phone (Pixel 7, taps, no reloads)
  *  against a root-coord brain on a real upstream: E2E_OC_URL = that brain, PW_BASE_URL = this
@@ -122,7 +122,7 @@ test('settings: one role section — MAIN shows coordinator, locked on the root,
 }) => {
   const main = await mainOf(request);
   await page.goto(`/session/main?id=${main.id}`);
-  await tapMore(page, 'settings-key');
+  await openMainSessionSettings(page);
   await page.waitForURL(/\/session\/main\/settings/);
   const blk = (h: string) =>
     page.locator('.oz-blk', { has: page.getByRole('heading', { name: h, exact: true }) });
@@ -271,7 +271,7 @@ test('roles: from MAIN settings — no claude/agy roles, the harnesses, make tes
   try {
     // MAIN's settings → roles
     await page.goto(`/session/main?id=${main.id}`);
-    await tapMore(page, 'settings-key');
+    await openMainSessionSettings(page);
     await page.getByRole('link', { name: 'roles ›' }).tap();
     await page.waitForURL(ROLES_URL);
     // claude and agy are harnesses now, not roles — and the harnesses are their own pages, not a roles block
@@ -445,7 +445,7 @@ test('roles: one shared prompt, stored once — edit it on the roles page, every
   try {
     // MAIN's settings → roles: the shared prompt, once, with the intent section
     await page.goto(`/session/main?id=${main.id}`);
-    await tapMore(page, 'settings-key');
+    await openMainSessionSettings(page);
     await page.getByRole('link', { name: 'roles ›' }).tap();
     await page.waitForURL(ROLES_URL);
     const shared = page.getByLabel('shared prompt');

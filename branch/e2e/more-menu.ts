@@ -14,3 +14,9 @@ export async function tapMore(
   await openMore(page);
   await page.getByTestId(testId).click();
 }
+
+/** MAIN's own session settings (rev 2.9, addendum 17): MAIN's bar key 4 opens the root's settings, whose "MAIN's session ›" row leads there */
+export async function openMainSessionSettings(page: Page) {
+  await tapMore(page, 'settings-key');
+  await page.getByTestId('main-session-link').click();
+}
