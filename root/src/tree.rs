@@ -720,12 +720,58 @@ fn would_keep(st: &AppState, caller: &str, target: &str, message: &str) -> bool 
 /// of MAIN's numbered list; sent to the simulator lead it closed the simulator's question, and ideas 1 2 3
 /// 5 were built on a yes he never gave): a quote of one numbered ITEM settles a question only when that
 /// item, in the list of MAIN's he answered, was about this question. Quoting his whole message still does.
+///
+/// R1224-8 (12-23 #8687: his whole voice turn "No, I'm speaking" — the cut tail of an 11 s turn — went to the
+/// voice lead as the answer to its storyboard question, and closed it): a quote of a PLAIN message of his settles
+/// a question only when that message is about it (`plain_is_about`), like an item.
 pub(crate) fn settles_question(door_messages: &[Value], message: &str, since: u64, question: &str, title: &str, target: &str) -> bool {
-    match quote_hit(door_messages, message, since) {
-        None => false,
-        Some(QuoteHit::Plain) => true,
-        Some(QuoteHit::Item { owner_at, n }) => item_is_about(door_messages, owner_at, n, question, title, target),
+    quote_hits(door_messages, message, since, true).into_iter().any(|(at, hit)| match hit {
+        QuoteHit::Plain => plain_is_about(door_messages, at, question, title, target),
+        QuoteHit::Item { owner_at, n } => item_is_about(door_messages, owner_at, n, question, title, target),
+    })
+}
+
+/// Words that answer a question put to him and say nothing else: yes / no / go / a number / an option.
+const BARE_ANSWER: &[&str] = &[
+    "yes", "yeah", "yep", "yup", "ya", "no", "nope", "nah", "ok", "okay", "k", "sure", "fine", "go", "ahead", "do", "it", "that", "this", "them", "please", "pls", "plz", "ship", "build", "deploy", "merge", "release",
+    "both", "neither", "none", "all", "first", "second", "third", "last", "one", "two", "three", "option", "a", "b", "c", "the", "not", "dont", "now", "later", "wait", "hold", "stop", "keep", "skip", "and", "or", "too",
+    "agreed", "approved", "proceed", "right", "correct", "good", "great", "thanks", "thx",
+];
+
+/// Is the owner message at `at` about `question` (of session `target`, titled `title`)? (a) it shares two
+/// significant words with the question or the title, or names the session's id or whole title; (b) it replies
+/// to a message of MAIN's (cites its `msg_` id: he pointed at what he answers); (c) it is a numbered answer
+/// and an item of the list it answers was about this question (`item_is_about`); (d) it opens as an answer —
+/// yes / no / go / a number, or a word picked from the question itself ("mochi" to "Mochi or Vanta?") — and is
+/// nothing more, or names one significant word of the question after it. "No, I'm speaking" is none of these.
+fn plain_is_about(door_messages: &[Value], at: usize, question: &str, title: &str, target: &str) -> bool {
+    let Some(m) = door_messages.get(at) else { return false };
+    let text = message_text(m);
+    let o = plain_words(&text);
+    if o.contains(target) || (title.chars().count() >= 5 && o.contains(&title.to_lowercase())) {
+        return true;
     }
+    let sig = |t: &str| -> HashSet<String> {
+        plain_words(t).split_whitespace().filter(|w| w.chars().count() >= 4 && !TIE_STOP.contains(w)).map(String::from).collect()
+    };
+    let mine: HashSet<String> = sig(question).union(&sig(title)).cloned().collect();
+    if sig(&text).intersection(&mine).count() >= 2 {
+        return true;
+    }
+    if cited_msg_ids(&text).iter().any(|id| door_messages.iter().any(|x| x["info"]["role"] == "assistant" && x["info"]["id"].as_str().is_some_and(|y| y.starts_with(id)))) {
+        return true;
+    }
+    if let Some(items) = numbered_items(&o) {
+        if (1..=items.len()).any(|n| item_is_about(door_messages, at, n, question, title, target)) {
+            return true;
+        }
+    }
+    // (d) an answer's head ("yes", "no", "ok", "not yet", "blue" to "Which colour?"), and nothing else, or a word
+    // of the question after it ("ok re-pin it, keep the old file"; "not yet, first show me mochi …")
+    let theirs: HashSet<String> = plain_words(&format!("{question} {title}")).split_whitespace().map(String::from).collect();
+    let bare = |w: &str| BARE_ANSWER.contains(&w) || w.chars().all(|c| c.is_ascii_digit()) || theirs.contains(w);
+    let Some(head) = o.split_whitespace().next() else { return false };
+    bare(head) && (o.split_whitespace().all(bare) || !sig(&text).is_disjoint(&mine))
 }
 
 /// The numbered lines of a message ("2. …", "3) …", "**4.** …", "5: …") as (number, its words, lower-cased);
@@ -780,18 +826,26 @@ fn item_is_about(door_messages: &[Value], owner_at: usize, n: usize, question: &
 }
 
 /// Phrases that say the owner ANSWERED (a subset of `credits_owner`'s: not "per the owner", which names a rule).
+/// R1224-11: not "word for word" nor "the owner said": they relay what he said, and a relay of his new order to a
+/// session whose question is open is no answer to it (12-23 #8644/#8652/#8685: six sends of his fresh words
+/// bounced; `hand_over` keeps the question and tells the child). "said yes / no / go" still answers.
 const ANSWER_CLAIMS: &[&str] = &[
     "owner's answer", "owner answer", "user's answer", "answered by the owner", "answered by the user", "the owner answered", "the user answered",
-    "owner answered", "user answered", "the owner said", "the user said", "owner replied", "user replied", "owner confirmed", "user confirmed", "word for word",
+    "owner answered", "user answered", "owner replied", "user replied", "owner confirmed", "user confirmed", "said yes", "says yes", "said no", "says no",
+    "said go", "said ok", "said okay",
 ];
 
-/// Does a send put its content on the owner's words? The listed phrases (`ANSWER_CLAIMS`), or any line that
-/// names the owner AND says he spoke or decided, in any wording (R1221-7, 12-21 #8096/#8102: "Settled from the
+/// Words that, next to the owner, say he ANSWERED or DECIDED — not that he merely spoke (R1224-11: "the owner's
+/// own words", "the owner asked", "his message" relay; they claim no answer).
+const ANSWER_WORDS: &[&str] = &["answer", "answered", "answers", "replied", "reply", "verdict", "confirmed", "approved", "decided", "call"];
+
+/// Does a send put its content on the owner's ANSWER? The listed phrases (`ANSWER_CLAIMS`), or any line that
+/// names the owner AND says he answered or decided, in any wording (R1221-7, 12-21 #8096/#8102: "Settled from the
 /// owner's own words: Mochi as the default" matched no phrase, and an old line of his "mochi seems good" was
 /// sent as the answer to a lead's open question). The refusal still needs the STATE — the target's question
 /// open, no quote of his that settles it — so a send that merely mentions the owner is left alone.
 fn claims_owner_basis(message: &str) -> bool {
-    let m = message.to_lowercase().replace('’', "'");
+    let m: String = message.to_lowercase().replace('’', "'").chars().filter(|c| !matches!(c, '"' | '“' | '”' | '«' | '»')).collect();
     if ANSWER_CLAIMS.iter().any(|w| m.contains(w)) {
         return true;
     }
@@ -802,15 +856,15 @@ fn claims_owner_basis(message: &str) -> bool {
         let words: Vec<String> = clause.split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '\'')).map(|x| x.replace('\'', "")).filter(|x| !x.is_empty()).collect();
         OWNER_WORDS.iter().any(|w| clause.contains(w))
             && !words.iter().any(|x| NEGATES.contains(&x.as_str()))
-            && words.iter().any(|x| SPOKE_WORDS.contains(&x.as_str()) || DECIDED.contains(&x.as_str()))
+            && words.iter().any(|x| ANSWER_WORDS.contains(&x.as_str()) || DECIDED.contains(&x.as_str()))
     })
 }
 
 /// R1220-10 (12-20 F2, #7772: "answered by the owner … word for word: \"3 yes\"" went to a session whose question
 /// the brain held open — and, 12-19 #7824, "the owner's standing verdict (…)" quoted words no owner message
 /// holds): a coordinator's send that SAYS the owner answered is checked against what the brain received.
-/// Refused when no owner message arrived in the last `OWNER_QUOTE_MS` (there is nothing to have answered
-/// with), and when the target's question stays the owner's (`would_keep`: the message quotes no answer of his
+/// Refused when no owner message arrived in the last `OWNER_QUOTE_MS` and the send quotes none of his words
+/// (there is nothing to have answered with — R1224-10: a faithful quote of an older message of his is), and when the target's question stays the owner's (`would_keep`: the message quotes no answer of his
 /// that settles it). A send with no such claim is never touched here.
 fn owner_answer_claim_refusal(st: &AppState, caller: &str, target: &str, message: &str) -> Option<String> {
     if !claims_owner_basis(message) {
@@ -823,12 +877,21 @@ fn owner_answer_claim_refusal(st: &AppState, caller: &str, target: &str, message
             return None;
         }
         let since = now_ms().saturating_sub(OWNER_QUOTE_MS);
-        !door.messages.iter().any(|x| crate::asks::is_owner_turn(x) && x["info"]["time"]["created"].as_u64().unwrap_or(0) > since)
+        // R1224-10: a quote of his real words, of any age, is something of his to pass on (12-23 07:41: the
+        // route's "thor work session should be only on thor root", 35 h old, bounced 10 times)
+        !door.messages.iter().any(|x| crate::asks::is_owner_turn(x) && x["info"]["time"]["created"].as_u64().unwrap_or(0) > since) && !owner_wrote(&door.messages, message, 0)
     };
     if none_since {
-        return Some(format!("{OWNER_ANSWER_REFUSED} — the brain received no message from the owner in the last {} hours, so there is no answer of his to pass on. Say the work in your own words, or put the question to the owner.", OWNER_QUOTE_MS / 3_600_000));
+        return Some(format!("{OWNER_ANSWER_REFUSED} — the brain received no message from the owner in the last {} hours and your message quotes none of his words, so there is no answer of his to pass on. Quote his own words (any message of his) with their time, or put the question to the owner.", OWNER_QUOTE_MS / 3_600_000));
     }
-    would_keep(st, caller, target, message).then(|| format!("{OWNER_ANSWER_REFUSED} — that session's QUESTION for the user is still open and your message quotes no answer of his that settles it (a numbered item settles it only when it was that question's item; quote his whole message, or the item your list gave this session). Put the question to the user; send their own words, in quotes, once they answer."))
+    // R1224-12: a question already put to him is not put again (12-23 #8685: a 6-day-old storyboard question went
+    // into his live voice test), and a new order of his goes as his message, not as an answer
+    let put_at = st.sessions.lock().unwrap().get(target).and_then(|t| t.info["card"]["asked_at"].as_u64());
+    let next = match put_at {
+        Some(at) => format!("It was already put to the user at {} — don't ask again; send their own words, in quotes, once they answer.", crate::usage::short_time(at)),
+        None => "Put the question to the user; send their own words, in quotes, once they answer.".to_string(),
+    };
+    would_keep(st, caller, target, message).then(|| format!("{OWNER_ANSWER_REFUSED} — that session's QUESTION for the user is still open and your message quotes no answer of his that settles it (a numbered item settles it only when it was that question's item; quote his whole message, or the item your list gave this session). {next} A new order of his goes as his message (the owner's message of <time>, as written: “…”), never as an answer."))
 }
 
 /// Words that name the owner (a quote after them is put on him) …
@@ -879,7 +942,7 @@ fn owner_attributed_spans(message: &str) -> Vec<String> {
 /// R1220-15 (12-19 #7824: "the owner's standing verdict (\"best Vanta so far; teeth and one more remain\")" — no
 /// owner message holds those words; MAIN made them up to settle a lead's question): a coordinator's send
 /// that puts quoted words on the owner is refused unless each quote is a faithful span of a message he wrote
-/// in the last `OWNER_QUOTE_MS` (`quotes_owner`: his words, a typo fixed or a [gloss] allowed; a numbered answer's
+/// — any of them, R1224-10 (`quotes_owner`: his words, a typo fixed or a [gloss] allowed; a numbered answer's
 /// whole item). Returns the refusal naming the span.
 fn invented_owner_quote_refusal(st: &AppState, caller: &str, message: &str) -> Option<String> {
     let spans = owner_attributed_spans(message);
@@ -891,12 +954,11 @@ fn invented_owner_quote_refusal(st: &AppState, caller: &str, message: &str) -> O
     if crate::profile_name_of(st, &door.info) != "coordinator" {
         return None;
     }
-    let since = now_ms().saturating_sub(OWNER_QUOTE_MS);
-    let bad = spans.iter().find(|sp| !owner_wrote(&door.messages, &format!("\"{}\"", sp.replace('"', "")), since))?;
+    // R1224-10: "do these words exist" reads ALL his messages — a faithful quote of an older one is his words
+    let bad = spans.iter().find(|sp| !owner_wrote(&door.messages, &format!("\"{}\"", sp.replace('"', "")), 0))?;
     Some(format!(
-        "{INVENTED_OWNER_QUOTE} \u{201c}{}\u{201d} — no message of his in the last {} hours holds those words. Quote what he wrote, word for word, or say it as your own reading without putting it on him (no \"the owner asked\" either: that is checked against his messages too).",
+        "{INVENTED_OWNER_QUOTE} \u{201c}{}\u{201d} — no message of his holds those words. Quote what he wrote, word for word, with its time; if no message of his says it, it is not his: put the question to him (\"the owner asked\", \"from the owner: …\" are checked against his messages too).",
         clip(bad, 120),
-        OWNER_QUOTE_MS / 3_600_000
     ))
 }
 
@@ -905,7 +967,7 @@ fn invented_owner_quote_refusal(st: &AppState, caller: &str, message: &str) -> O
 /// for a second Mochi speed run on the Mac" — and the work ran on it; the owner had asked for nothing of the
 /// kind): the quote guard read only quote marks. A coordinator's send that says, in its own words, that the
 /// owner asked / wants / said / approved something is checked against what he wrote: the claim's words
-/// (`owner_claims`) must be in one owner message of the last `OWNER_QUOTE_MS` (`claim_backed`). Only HIS
+/// (`owner_claims`) must be in one owner message, of any age since R1224-10 (`claim_backed`). Only HIS
 /// words back it — not MAIN's reply before his turn (the 12-21 reply he answered at 20:08 spoke of the Mochi
 /// run; he asked why Mac windows kept popping). Returns the refusal naming the claim.
 fn unbacked_owner_claim_refusal(st: &AppState, caller: &str, message: &str) -> Option<String> {
@@ -918,18 +980,15 @@ fn unbacked_owner_claim_refusal(st: &AppState, caller: &str, message: &str) -> O
     if crate::profile_name_of(st, &door.info) != "coordinator" {
         return None;
     }
-    let since = now_ms().saturating_sub(OWNER_QUOTE_MS);
-    let his: Vec<HashSet<String>> = door
-        .messages
-        .iter()
-        .filter(|m| crate::asks::is_owner_turn(m) && m["info"]["time"]["created"].as_u64().unwrap_or(0) > since)
-        .map(|m| claim_words(&message_text(m)).iter().map(|w| stem(w)).collect())
-        .collect();
-    let (said, _) = claims.iter().find(|(_, words)| !claim_backed(words, &his))?;
+    // R1224-10: backed by any message of his, however old (an older ask the evaluation's route relays is still his)
+    let his: Vec<HashSet<String>> = door.messages.iter().filter(|m| crate::asks::is_owner_turn(m)).map(|m| claim_words(&message_text(m)).iter().map(|w| stem(w)).collect()).collect();
+    // a noun form that introduces a faithful quote of his ("From the owner, unchanged: \"it's past 17:30\"") is
+    // backed by that quote: the label's own words ("unchanged", "verbatim") are MAIN's, not a claim about him
+    let quoted = owner_wrote(&door.messages, message, 0);
+    let (said, _, _) = claims.iter().find(|(_, words, named)| !(claim_backed(words, &his) || (*named && quoted)))?;
     Some(format!(
-        "{UNBACKED_OWNER_CLAIM} \u{201c}{}\u{201d} — no message of his in the last {} hours says that. Quote what he wrote, word for word, or say it as your own call without putting it on him.",
+        "{UNBACKED_OWNER_CLAIM} \u{201c}{}\u{201d} — no message of his says that. Quote what he wrote, word for word, with its time; if no message of his says it, it is not his: put the question to him.",
         clip(said, 160),
-        OWNER_QUOTE_MS / 3_600_000
     ))
 }
 
@@ -939,6 +998,22 @@ pub(crate) const UNBACKED_OWNER_CLAIM: &str = "not sent: the message says the ow
 /// Verbs that, right after "the owner" / "the user", say he asked or said something.
 const CLAIM_VERBS: &[&str] = &[
     "asked", "asks", "ask", "wants", "wanted", "said", "says", "told", "requested", "requests", "ordered", "orders", "instructed", "decided", "approved", "confirmed", "chose", "picked", "prefers", "preferred", "like", "likes", "wishes",
+];
+/// After the contraction "the owner's" (= "the owner has"): the verbs that read as a claim ("the owner's asked
+/// for a rerun"), never a noun after a possessive ("the owner's rule", "the owner's like button").
+const CLAIM_HAS_VERBS: &[&str] = &["asked", "said", "told", "requested", "ordered", "instructed", "decided", "approved", "confirmed", "chosen", "picked", "wanted", "preferred"];
+/// R1224-12: after "the owner's (own)", the nouns that put words on him ("the owner's order: …", "the owner's own
+/// words: …"). Not "rule" (a constraint on the work, 12-14 friction 6804), not "call" (the route's "Owner's call").
+const CLAIM_NOUNS: &[&str] = &[
+    "order", "orders", "request", "requests", "note", "notes", "remark", "remarks", "instruction", "instructions", "ask", "wish", "wishes", "words", "word", "message", "decision", "answer", "reply", "go", "yes",
+    "verdict", "choice", "pick", "approval", "preference", "directive", "comment",
+];
+/// Before a noun form: waiting for his words, not stating them ("waits on the owner's answer", "for the owner's go").
+/// Nor a mention of them: "nothing new from the owner", "I will pass the owner's own words on", "a relay of the
+/// owner's yes", "further than the owner's words", "record the owner's decision".
+const CLAIM_NOUN_HEDGE: &[&str] = &[
+    "wait", "waits", "waiting", "await", "awaits", "awaiting", "for", "need", "needs", "needed", "on", "without", "pending", "get", "gets", "ask", "asks", "put", "until", "before", "once", "if", "no", "not",
+    "nothing", "of", "than", "pass", "relay", "send", "record", "quote", "quotes", "verify", "whether",
 ];
 /// Words that may stand between the owner and the verb ("the owner has just asked", "the owner asked, in the chat, …").
 const CLAIM_FILLER: &[&str] = &["has", "have", "had", "just", "also", "now", "already", "explicitly", "clearly", "then", "today", "again", "earlier", "twice", "directly", "really", "in", "the", "chat", "this", "morning", "tonight", "would"];
@@ -975,8 +1050,9 @@ fn stem(w: &str) -> String {
 /// owner" (or "the user") then, within a few filler words, a verb of `CLAIM_VERBS` — not after a condition,
 /// not negated, not passive. Each with the stemmed content words of what follows the verb in its sentence
 /// (and the next line when the sentence ends on `:` or right at the verb: "The owner asks:\n…"). Quoted
-/// words count like any (a faithful quote is his words, so it backs itself).
-fn owner_claims(message: &str) -> Vec<(String, Vec<String>)> {
+/// words count like any (a faithful quote is his words, so it backs itself). The flag: a noun form (R1224-12:
+/// "the owner's note: …", "from the owner: …").
+fn owner_claims(message: &str) -> Vec<(String, Vec<String>, bool)> {
     let lines: Vec<&str> = message.lines().collect();
     let mut out = Vec::new();
     for (li, line) in lines.iter().enumerate() {
@@ -984,25 +1060,55 @@ fn owner_claims(message: &str) -> Vec<(String, Vec<String>)> {
             let w = claim_words(sentence);
             for k in 0..w.len() {
                 let x = w[k].as_str();
-                if !(x == "owner" || (x == "user" && k > 0 && w[k - 1] == "the")) {
+                // R1224-4: "the owner's asked for …" is "the owner has asked" (`claim_words` makes it `owners`)
+                let has = x == "owners" || (x == "users" && k > 0 && w[k - 1] == "the");
+                if !(has || x == "owner" || (x == "user" && k > 0 && w[k - 1] == "the")) {
                     continue;
                 }
-                let mut j = k + 1;
-                while j < w.len() && j < k + 5 && CLAIM_FILLER.contains(&w[j].as_str()) {
-                    j += 1;
-                }
-                if j >= w.len() || !CLAIM_VERBS.contains(&w[j].as_str()) {
+                // R1224-12: noun forms put words on him as surely as a verb — "the owner's (own) order / note / words
+                // …", "from the owner: …" (12-23 #8600: "A rule came in from the owner: …" passed every guard)
+                let noun = has
+                    .then(|| k + 1 + usize::from(w.get(k + 1).is_some_and(|y| y == "own")))
+                    .filter(|&n| w.get(n).is_some_and(|y| CLAIM_NOUNS.contains(&y.as_str())));
+                let from = x == "owner" && k >= 2 && w[k - 2] == "from" && w[k - 1] == "the";
+                let named = noun.is_some() || from;
+                if named && w[k.saturating_sub(4)..k].iter().any(|y| CLAIM_NOUN_HEDGE.contains(&y.as_str())) {
                     continue;
                 }
+                let j = match noun {
+                    Some(n) => n,
+                    None => {
+                        let mut j = k + 1;
+                        while j < w.len() && j < k + 5 && CLAIM_FILLER.contains(&w[j].as_str()) {
+                            j += 1;
+                        }
+                        if j < w.len() && (if has { CLAIM_HAS_VERBS } else { CLAIM_VERBS }).contains(&w[j].as_str()) {
+                            j
+                        } else if from {
+                            k
+                        } else {
+                            continue;
+                        }
+                    }
+                };
                 if w[k.saturating_sub(4)..k].iter().any(|y| CLAIM_IF.contains(&y.as_str()))
                     || w[k.saturating_sub(3)..(j + 3).min(w.len())].iter().any(|y| CLAIM_NOT.contains(&y.as_str()))
-                    || w[k + 1..j].iter().any(|y| CLAIM_BE.contains(&y.as_str()))
+                    || (j > k && w[k + 1..j].iter().any(|y| CLAIM_BE.contains(&y.as_str())))
                 {
                     continue;
                 }
                 // what he did NOT ask is no claim to back ("asked where it is at, not for a release")
                 let mut rest: Vec<String> = w[j + 1..].iter().take_while(|y| !CLAIM_NOT.contains(&y.as_str())).cloned().collect();
-                if rest.is_empty() || sentence.trim_end().ends_with(':') {
+                // "the owner's order — deploy it tonight": the words are in the rest of the line
+                if rest.is_empty() && named {
+                    let after = line.find(sentence).map_or("", |at| &line[at + sentence.len()..]);
+                    rest.extend(claim_words(after).into_iter().take_while(|y| !CLAIM_NOT.contains(&y.as_str())));
+                }
+                // a bare "from the owner" with nothing after it names no words of his
+                if rest.is_empty() && from && noun.is_none() && !sentence.trim_end().ends_with(':') {
+                    continue;
+                }
+                if (rest.is_empty() && !named) || sentence.trim_end().ends_with(':') {
                     if let Some(next) = lines[li + 1..].iter().find(|l| !l.trim().is_empty()) {
                         rest.extend(claim_words(next));
                     }
@@ -1014,7 +1120,7 @@ fn owner_claims(message: &str) -> Vec<(String, Vec<String>)> {
                     .collect();
                 content.sort();
                 content.dedup();
-                out.push((sentence.trim().to_string(), content));
+                out.push((sentence.trim().to_string(), content, named));
             }
         }
     }
@@ -1143,7 +1249,9 @@ fn kept_note(st: &AppState, target: &str) -> String {
 
 /// What the child reads after a send that left its question open (eval 12-16 F3): the message is
 /// MAIN's own words, not the user's answer.
-pub(crate) const KEPT_FOR_CHILD: &str = "[brain note] Your QUESTION for the user is still open: the message above is the coordinator's own words, not the user's answer. Do not act on it as if the user had answered.";
+/// R1224-11: it may carry the user's own words now (a new order of theirs relayed while the question waits), so it
+/// no longer says "the coordinator's own words".
+pub(crate) const KEPT_FOR_CHILD: &str = "[brain note] Your QUESTION for the user is still open: the message above does not answer it (no answer the user gave to that question is in it). Act on what it asks, but do not act on it as if the user had answered your question.";
 
 /// A question that asks whether to deploy, release, ship or merge a fix (eval 12-16 F1, #7102/#7111:
 /// a fix session asked the owner to approve deploying its Broken fix — the coordinator decides
@@ -1204,7 +1312,14 @@ pub(crate) fn owner_wrote(door_messages: &[Value], message: &str, since: u64) ->
 }
 
 /// `answers_only`: leave out the messages of his that ask something and answer nothing (`owner_answers`).
+/// A plain hit wins over an item.
 fn quote_hit_in(door_messages: &[Value], message: &str, since: u64, answers_only: bool) -> Option<QuoteHit> {
+    let hits = quote_hits(door_messages, message, since, answers_only);
+    hits.iter().find(|(_, h)| *h == QuoteHit::Plain).or(hits.first()).map(|(_, h)| *h)
+}
+
+/// Every owner message a quote in `message` matches: its index in the record, and what it matched.
+fn quote_hits(door_messages: &[Value], message: &str, since: u64, answers_only: bool) -> Vec<(usize, QuoteHit)> {
     let owner: Vec<(usize, String)> = door_messages
         .iter()
         .enumerate()
@@ -1214,7 +1329,7 @@ fn quote_hit_in(door_messages: &[Value], message: &str, since: u64, answers_only
         .map(|(i, t)| (i, plain_words(&t)))
         .collect();
     if owner.is_empty() {
-        return None;
+        return Vec::new();
     }
     let mut spans: Vec<String> = Vec::new();
     for (open, close) in [('"', '"'), ('“', '”'), ('«', '»')] {
@@ -1232,7 +1347,7 @@ fn quote_hit_in(door_messages: &[Value], message: &str, since: u64, answers_only
     // 12-19 R1219-16 (#7741/#7742: item 6 of a numbered answer, "not good enough", settled a send that
     // never carried "fable"): against a NUMBERED owner message a quote is one whole item of it (or the
     // whole message), never 3 words found somewhere in it
-    let mut best: Option<QuoteHit> = None;
+    let mut hits: Vec<(usize, QuoteHit)> = Vec::new();
     for sp in &spans {
         let pieces: Vec<String> = edit_pieces(sp).into_iter().filter(|p| p.chars().count() >= 2).collect();
         for (at, o) in &owner {
@@ -1246,14 +1361,14 @@ fn quote_hit_in(door_messages: &[Value], message: &str, since: u64, answers_only
                     })
                     .then_some(QuoteHit::Plain),
             };
-            match hit {
-                Some(QuoteHit::Plain) => return Some(QuoteHit::Plain),
-                Some(h) => best = best.or(Some(h)),
-                None => {}
+            if let Some(h) = hit {
+                if !hits.contains(&(*at, h)) {
+                    hits.push((*at, h));
+                }
             }
         }
     }
-    best
+    hits
 }
 
 /// The items of a numbered owner answer (`plain_words`: "1 not on the computer … 2 why? 3 yes …"): the
@@ -1318,6 +1433,14 @@ pub(crate) fn plain_words(t: &str) -> String {
         out.push(if c.is_alphanumeric() || c == '-' { c } else { ' ' });
     }
     out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// R1224-13: do the quotes of `message` carry the words `want` (a span with editorial marks: each of its pieces,
+/// `plain_words`, is in one quote)?
+pub(crate) fn quote_carries(message: &str, want: &str) -> bool {
+    let quotes: Vec<String> = crate::go_guard::quoted_spans(message).iter().map(|q| plain_words(q)).collect();
+    let pieces = edit_pieces(want);
+    !pieces.is_empty() && pieces.iter().all(|p| quotes.iter().any(|q| q.contains(p.as_str())))
 }
 
 /// A quoted span as the pieces between its editorial marks (`[…]`, `[run 2's code]`, `…`, `...`).
@@ -2196,7 +2319,7 @@ pub(crate) fn relay_refusal(m: &str) -> String {
     match grant_phrase(&low).or_else(|| grant_label(&low)) {
         Some(p) => format!("{RELAY_REFUSED} (matched: \u{201c}{p}\u{201d})"),
         None => match crate::go_guard::interpretive_grant(&low) {
-            Some(p) => format!("{RELAY_REFUSED} (matched: \u{201c}{p}\u{201d}) — say the work to do in your own words (a status question or \"was not implemented\" orders nothing); words of his count as a go only when they themselves say yes / go / do it / build it, quoted"),
+            Some(p) => format!("{RELAY_REFUSED} (matched: \u{201c}{p}\u{201d}) — words of his count as a go only when they themselves say yes / go / do it / build it, quoted with their time (a status question or \"was not implemented\" orders nothing); without them, put the question to the user"),
             None => RELAY_REFUSED.to_string(),
         },
     }
@@ -4400,6 +4523,36 @@ pub(crate) fn digest_hint_of(events: &[Value]) -> String {
         .join("; ")
 }
 
+/// R1224-5 (12-24 #8700: the voice lead, `blocked`, ended "early speech is a new behaviour. On the go-ahead I'll
+/// release and deploy it" with no QUESTION line; the wake said "send it what it waits for", and MAIN sent it
+/// "That is the owner's build go" — #8701): a stalled or blocked session that waits on a yes waits on the
+/// OWNER's yes. The wake says so, and never tells MAIN to send the go itself.
+pub(crate) const WAITS_ON_OWNER_GO: &str = "A session above waits on the user's yes (a go-ahead, an approval, a pitch or new behaviour): put its question to the user in this reply, with its suggestion, and send it only the user's own quoted answer once they give one — never give it the go yourself. Tell the user only what they must act on.";
+
+/// Does a stalled / blocked report wait on a yes (`WAITS_ON_OWNER_GO`)? Its headline or report names a
+/// go-ahead, an approval, a green light, a sign-off, "the / a / your / the owner's go|yes", a pitch or new
+/// behaviour, or the owner's call.
+pub(crate) fn waits_on_owner_go(e: &Value) -> bool {
+    let text = format!("{} {} {}", e["headline"].as_str().unwrap_or_default(), e["body"].as_str().unwrap_or_default(), e["body_tail"].as_str().unwrap_or_default());
+    let w: Vec<String> = text.to_lowercase().replace('’', "'").split(|c: char| !c.is_alphanumeric()).filter(|x| !x.is_empty()).map(String::from).collect();
+    let at = |i: usize| w.get(i).map(String::as_str).unwrap_or_default();
+    // "the go", "your yes", "the owner's go" — not "let's go"
+    let whose = |i: usize| matches!(at(i.wrapping_sub(1)), "a" | "the" | "your" | "his" | "their") || (at(i.wrapping_sub(1)) == "s" && matches!(at(i.wrapping_sub(2)), "owner" | "user"));
+    (0..w.len()).any(|i| match at(i) {
+        "approval" | "approve" | "greenlight" | "pitched" => true,
+        // "as a pitch", "as pitches" (a voice's pitch is none)
+        "pitch" | "pitches" => at(i.wrapping_sub(1)) == "as" || (at(i.wrapping_sub(1)) == "a" && at(i.wrapping_sub(2)) == "as"),
+        "go" => at(i + 1) == "ahead" || (whose(i) && at(i + 1) != "between"),
+        "yes" => whose(i) && at(i + 1) != "no",
+        "green" => at(i + 1) == "light",
+        "sign" => at(i + 1) == "off",
+        "say" => at(i + 1) == "so",
+        "new" => matches!(at(i + 1), "behaviour" | "behavior" | "feature"),
+        "call" | "choice" => at(i.wrapping_sub(1)) == "s" && matches!(at(i.wrapping_sub(2)), "owner" | "user"),
+        _ => false,
+    })
+}
+
 pub(crate) fn door_wake_text(events: &[Value]) -> String {
     let mut t = String::from("[inbox] Reports from your sessions since the user last heard from you:\n");
     for e in events {
@@ -4488,6 +4641,8 @@ pub(crate) fn door_wake_text(events: &[Value]) -> String {
         if events.iter().any(|e| new_link(e) && e["status"] == "working" && e["running_kids"].as_u64().unwrap_or(0) > 0) {
             t.push_str(LINK_RUNNING);
         }
+    } else if events.iter().any(|e| matches!(e["status"].as_str(), Some("stalled" | "blocked")) && waits_on_owner_go(e)) {
+        t.push_str(WAITS_ON_OWNER_GO);
     } else if events.iter().any(|e| matches!(e["status"].as_str(), Some("stalled" | "blocked"))) {
         t.push_str("A session above stopped without asking anything new: send it what it waits for, or ask it to finish. Tell the user only what they must act on, or reply exactly (quiet).");
     } else {
@@ -4979,6 +5134,10 @@ mod status_not_go_tests;
 #[cfg(test)]
 #[path = "put_reword_tests.rs"]
 mod put_reword_tests;
+
+#[cfg(test)]
+#[path = "claims_1224_tests.rs"]
+mod claims_1224_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {

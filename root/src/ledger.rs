@@ -127,6 +127,16 @@ impl Item {
         let first = self.text.trim_start().to_lowercase();
         self.kind == "MAIN itself" && (all.contains("session_send") || all.contains("session_start") || first.starts_with("send ") || first.starts_with("relay "))
     }
+    /// R1224-13: a send whose job is to pass on the owner's own words ("send the skins lead the owner's 12-22 17:55
+    /// words: \"…\""): it is done only when his words, quoted, reached the session — never by a paraphrase.
+    fn asks_owner_words(&self) -> bool {
+        let t = self.text.to_lowercase().replace('’', "'");
+        self.asks_send() && (t.contains("owner's") || t.contains("user's")) && (t.contains("words") || t.contains("quote") || t.contains('"') || t.contains('“'))
+    }
+    /// The words of his that the item itself quotes, if it does.
+    fn owner_quote(&self) -> Option<String> {
+        crate::go_guard::quoted_spans(&self.text).into_iter().find(|q| q.split_whitespace().count() >= 2)
+    }
     /// R1223-9: an item whose job is to tell the owner something ("MAIN itself — tell the owner: …"):
     /// it is done by the reply that says it, never by a skip's word or a librarian fact. 12-22 #8486:
     /// R1222-53 (the thor login) was skipped "Told to the owner directly in this reply" by a reply that
@@ -869,8 +879,8 @@ pub fn alerts_told(st: &AppState, door: &str, event_ids: &[String], msg_id: &str
 
 /// A MAIN turn ended with `reply`. The alerts it carried are answered, and the Owner's calls it
 /// carried are asked, when the reply is visible (not `(quiet)`, not empty) — an Owner's call only
-/// when the reply names its id or carries enough of its words (a reply about something else
-/// does not ask it).
+/// when the reply names its id or one `?` sentence of it carries half its words (`asks_call`, R1224-6: a
+/// reply about something else does not ask it).
 pub fn turn_ended(st: &AppState, door: &str, turn_id: &str, reply: &str) {
     let visible = !(reply.trim().is_empty() || crate::is_quiet(reply));
     let now = now_ms();
@@ -900,7 +910,7 @@ pub fn turn_ended(st: &AppState, door: &str, turn_id: &str, reply: &str) {
             }
             let how = if i.is_alert() {
                 "answered"
-            } else if i.kind == "Owner's call" && (mentions_id(reply, &i.id) || shares_words(&have, &i.text)) {
+            } else if i.kind == "Owner's call" && asks_call(reply, &i.id, &i.text) {
                 "asked"
             } else {
                 continue;
@@ -915,18 +925,17 @@ pub fn turn_ended(st: &AppState, door: &str, turn_id: &str, reply: &str) {
 
 /// R1223-17: the owner's own turn at the door (not a session's, a script's or another root's). An
 /// Owner's call that was put to the owner closes as answered when the owner's words name its id or
-/// carry enough of its words (`shares_words`, the same rule that says MAIN asked it). Before, an
+/// carry enough of its words in one sentence (`answers_call`, R1224-7: the rule that says MAIN asked it). Before, an
 /// asked call stayed "put to the owner" for ever, and the roll-up listed it as waiting.
 pub fn owner_said(st: &AppState, door: &str, text: &str) {
     if text.trim().is_empty() {
         return;
     }
     let now = now_ms();
-    let have: HashSet<String> = tokens(text).into_iter().collect();
     edit(st, door, |d| {
         let mut any = false;
         for i in d.items.iter_mut().filter(|i| i.kind == "Owner's call" && i.closed_by.as_ref().is_some_and(|c| c.how == "asked")) {
-            if mentions_id(text, &i.id) || shares_words(&have, &i.text) {
+            if answers_call(text, &i.id, &i.text) {
                 i.closed_by = Some(ClosedBy { how: "answered".into(), reason: Some(format!("the owner: {}", clip(text.trim(), 80))), at: now, ..Default::default() });
                 any = true;
             }
@@ -952,12 +961,72 @@ fn content_words(text: &str) -> Vec<String> {
     tokens(text).into_iter().filter(|w| w.chars().count() >= 3 && !FILLER.contains(&w.as_str()) && seen.insert(w.clone())).collect()
 }
 
-/// A real match: at least two of the item's CONTENT words (not filler) and a third of them are in
-/// the reply (a one-word item cannot be matched by words: it is asked by its id).
+/// Words in every deploy / build question: they tell no Owner's call from another (R1224-6: R1223-21, "a deploy
+/// of new work you already said yes to: does it need a second yes from you, or ship on your build go?", was
+/// closed as asked by #8600 on `deploy, new, work, yes` — "merge and deploy", "four new coordinator rules", a
+/// quoted "thor work session", "your one yes").
+const GENERIC: &[&str] = &["yes", "new", "deploy", "work", "build", "ship", "release", "merge", "fix", "now"];
+
+/// A real match: half the item's CONTENT words (not filler, not `GENERIC`) are in `have` — three at least,
+/// or all of them when it has fewer, and never fewer than two (a one-word item is asked by its id).
 fn shares_words(have: &HashSet<String>, text: &str) -> bool {
-    let words = content_words(text);
+    let words: Vec<String> = content_words(text).into_iter().filter(|w| !GENERIC.contains(&w.as_str())).collect();
     let hit = words.iter().filter(|w| have.contains(*w)).count();
-    hit >= 2 && hit as f64 >= words.len() as f64 / 3.0
+    hit >= 2 && hit >= words.len().min(3) && hit * 2 >= words.len()
+}
+
+/// The sentences of `text`, each with whether it ends in `?` (a `.` ends a sentence only before a space or the
+/// end: "z.ai" is one word).
+fn sentences(text: &str) -> Vec<(String, bool)> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        cur.push(c);
+        let ends = match c {
+            '?' | '!' | '\n' | ';' => true,
+            '.' => chars.peek().is_none_or(|n| n.is_whitespace()),
+            _ => false,
+        };
+        if ends {
+            out.push((std::mem::take(&mut cur), c == '?'));
+        }
+    }
+    if !cur.trim().is_empty() {
+        out.push((cur, false));
+    }
+    out
+}
+
+/// R1224-6: does `reply` ASK the Owner's call `id` / `text`? It names the id, or one sentence of it that ends
+/// in `?` carries the call's words (`shares_words`). Words strewn over a reply that asks nothing are no ask.
+fn asks_call(reply: &str, id: &str, text: &str) -> bool {
+    mentions_id(reply, id) || sentences(reply).iter().any(|(q, ask)| *ask && shares_words(&tokens(q).into_iter().collect(), text))
+}
+
+/// R1224-7: do the owner's words ANSWER the Owner's call `id` / `text`? The same rule as `asks_call` — its id,
+/// or one sentence that carries the call's own words (`GENERIC` ones count for nothing) — but an answer
+/// names ONE of the options the call offered ("move omarchy to Ethernet" for "…move omarchy to Ethernet, or
+/// the router's 5 GHz to channels 36–48?"), so a third of the call's words do, three at least (all when it
+/// has fewer), and it needs no `?`. "yes … deploy … new work" answers nothing.
+fn answers_call(said: &str, id: &str, text: &str) -> bool {
+    let words: Vec<String> = content_words(text).into_iter().filter(|w| !GENERIC.contains(&w.as_str())).collect();
+    mentions_id(said, id)
+        || sentences(said).iter().any(|(s, _)| {
+            let have: HashSet<String> = tokens(s).into_iter().collect();
+            let hit = words.iter().filter(|w| have.contains(*w)).count();
+            hit >= 2 && hit >= words.len().min(3) && hit * 3 >= words.len()
+        })
+}
+
+#[cfg(test)]
+pub fn answers_call_for_test(said: &str, id: &str, text: &str) -> bool {
+    answers_call(said, id, text)
+}
+
+#[cfg(test)]
+pub fn asks_call_for_test(reply: &str, id: &str, text: &str) -> bool {
+    asks_call(reply, id, text)
 }
 
 #[cfg(test)]
@@ -983,6 +1052,7 @@ pub fn after_tool(st: &AppState, door: &str, name: &str, input: &Value, output: 
         .filter(|s| !s.is_empty())
         .or_else(|| input["id"].as_str().map(String::from));
     let now = now_ms();
+    let his: Vec<Value> = st.sessions.lock().unwrap().get(door).map(|s| s.messages.clone()).unwrap_or_default();
     edit(st, door, |d| {
         let mut any = false;
         for i in d.items.iter_mut().filter(|i| (i.is_open() || i.wait_slot) && !matches!(i.kind.as_str(), "Alert" | "Owner's call") && (i.kind != "MAIN itself" || i.asks_send())) {
@@ -991,6 +1061,10 @@ pub fn after_tool(st: &AppState, door: &str, name: &str, input: &Value, output: 
             // quoting the text closes only an item that takes one session (a MAIN-itself send: its id only)
             let by_text = i.kind != "More" && i.kind != "MAIN itself" && need == 1 && quotes(brief, &i.text);
             if !(by_id || by_text) {
+                continue;
+            }
+            // R1224-13: his words must be in it, quoted — the item's own quote of them when it has one
+            if i.asks_owner_words() && !carries_owner_words(&his, brief, i.owner_quote().as_deref()) {
                 continue;
             }
             let who = session.clone().unwrap_or_else(|| format!("call-{}", i.sessions.len() + 1));
@@ -1006,6 +1080,23 @@ pub fn after_tool(st: &AppState, door: &str, name: &str, input: &Value, output: 
         }
         ((), any)
     });
+}
+
+/// R1224-13: does `message` carry the owner's own words, quoted — a faithful quote of a message of his
+/// (`tree::owner_wrote`, any age) and, when the item names them (`want`), those words?
+fn carries_owner_words(his: &[Value], message: &str, want: Option<&str>) -> bool {
+    crate::tree::owner_wrote(his, message, 0) && want.is_none_or(|w| crate::tree::quote_carries(message, w))
+}
+
+/// Words in a skip's reason that say the send was made (R1224-13: "Sent: … (sent twice, it acked)").
+const SAYS_SENT: &[&str] = &["sent", "relayed", "delivered", "acked", "acknowledged", "passed", "forwarded", "reached", "went", "carries"];
+
+/// Does a skip's reason say the send was made? A word of `SAYS_SENT` with no negation right before it ("not
+/// sent: the session is closed" says the opposite).
+fn says_sent(reason: &str) -> bool {
+    const NEG: &[&str] = &["not", "never", "no", "t", "wasnt", "werent", "unsent", "nothing", "yet"];
+    let w = tokens(reason);
+    (0..w.len()).any(|k| SAYS_SENT.contains(&w[k].as_str()) && !w[k.saturating_sub(2)..k].iter().any(|x| NEG.contains(&x.as_str())))
 }
 
 /// MAIN kept a fact with `librarian_remember`: a "MAIN itself" item the fact names by its id is done —
@@ -1052,6 +1143,19 @@ pub fn skip(st: &AppState, door: &str, id: &str, reason: &str, at_cap: bool) -> 
         };
         if !i.is_open() {
             return (Err(format!("{} is already {} — nothing to skip", i.id, i.state)), false);
+        }
+        // R1224-13: a send of his words is not closed by saying it was sent: only the send that carried them closes it
+        // (12-23: R1223-2/4 were skipped "Sent: … (sent twice, it acked)" when only paraphrases had gone out)
+        if i.asks_owner_words() && says_sent(reason) {
+            return (
+                Err(format!(
+                    "{} asks for the owner's own words, quoted, to reach the session ({}): it closes by itself when a session_send naming {} and carrying his words in quotes comes back SENT — a paraphrase is no relay, and a reason that says it was sent closes nothing. Send it so, or route_skip with why it will not be sent.",
+                    i.id,
+                    clip(&i.text, 120),
+                    i.id
+                )),
+                false,
+            );
         }
         i.state = "skipped".into();
         i.closed_by = Some(ClosedBy { how: "skipped".into(), reason: Some(reason.to_string()), at: now, ..Default::default() });
@@ -1115,7 +1219,7 @@ pub fn owed_in_turn(st: &AppState, door: &str, turn_id: &str, said: &str) -> Vec
         d.items
             .iter()
             .filter(|i| (i.is_open() || i.tell_check) && !i.is_alert() && i.turn.as_deref() == Some(turn_id))
-            .filter(|i| i.kind != "Owner's call" || !(mentions_id(said, &i.id) || shares_words(&have, &i.text)))
+            .filter(|i| i.kind != "Owner's call" || !asks_call(said, &i.id, &i.text))
             // R1223-9: a tell-the-owner item is owed until the turn's text says it
             .filter(|i| !i.asks_tell() || !tells(&have, &i.tell_words()))
             .cloned()
