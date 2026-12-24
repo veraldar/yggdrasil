@@ -132,6 +132,9 @@ mod rollup_sender_tests;
 #[path = "asked_rollup_1223_tests.rs"]
 mod asked_rollup_1223_tests;
 #[cfg(test)]
+#[path = "rollup_1224_tests.rs"]
+mod rollup_1224_tests;
+#[cfg(test)]
 #[path = "stale_state_clock_tests.rs"]
 mod stale_state_clock_tests;
 #[cfg(test)]
@@ -7476,6 +7479,13 @@ fn assemble(st: &AppState, id: &str, messages: &[Value], mode: Mode) -> (Vec<Val
 /// Roll-up moved out of the turn (item 2): the reply is already delivered, so the
 /// synchronous summarize call never sits in the owner's latency.
 async fn rollup_after_reply(st: &AppState, id: &str, tx: &mpsc::Sender<Event>) {
+    // R1224-14 (evaluation 12-24, #8590): the 09:02 deploy's drain let the outgoing binary write MAIN's
+    // roll-up with its old owner-list note, and the new binary carried that summary on. A brain on its
+    // way out freezes no summary: the next process rolls up after its own first reply.
+    if is_draining(st) {
+        eprintln!("roll-up {id}: skipped, the brain is draining for a restart");
+        return;
+    }
     let msgs = st.sessions.lock().unwrap().get(id).map(|s| s.messages.clone());
     if let Some(msgs) = msgs {
         // low on tokens but many digest lines dropped since the last roll-up: roll up anyway, over
