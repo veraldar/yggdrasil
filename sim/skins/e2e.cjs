@@ -2992,6 +2992,8 @@ async function groupY(b) {
     // pixel arm ignores 1-2 level anti-aliasing; E2E_FLAGOFF_RED=band puts a mark inside its box to show the arm sees it
     await p.screenshot({ path: png, animations: 'disabled' }); // the working dot breathes: frozen alike in both builds
     const fresh = await boxOf(p);
+    // full-precision geometry of the live band, its art and the header: a sub-pixel shift shows up here before it shows in a pixel
+    const geo = await p.evaluate(() => { const r = (e) => { if (!e) return null; const b = e.getBoundingClientRect(); return [b.x, b.y, b.width, b.height].map((v) => +v.toFixed(4)); }; const band = document.querySelector('.oz-band'); return { band: r(band), svg: r(band && band.querySelector('svg')), head: r(document.querySelector('header.oz-head')), dpr: devicePixelRatio, scroll: [document.documentElement.scrollWidth, window.scrollY], sig: [...document.querySelectorAll('.oz-band .sig')].map((e) => { const c = getComputedStyle(e); return [c.opacity, c.strokeDashoffset, c.animationName, c.animationPlayState].join('/'); }).join(' '), theme: document.documentElement.getAttribute('data-theme'), font: getComputedStyle(document.body).fontFamily.slice(0, 40) }; });
     // the root list's own region (rev 2.8: every root a square tile, app-wide — the one place the list differs from the branch point on purpose):
     // measured per build (the list, and the page header whose ← key is gone with the back keys), its pixels and text are out of the compare; everything around it is in
     const regSels = spec.regions || [];
@@ -3012,10 +3014,25 @@ async function groupY(b) {
       question: /QUESTION/.test(document.body.innerText),
       text: document.body.innerText,
     }));
-    return { c, p, png, hdr, fresh, keys, pop, reg, backish: await p.evaluate(backishIn), text: spec.volatile ? text.replace(/\b\d+\s?ms\b/g, 'N ms') : text, hole, wear, listen, flat };
+    return { c, p, png, hdr, fresh, geo, keys, pop, reg, backish: await p.evaluate(backishIn), text: spec.volatile ? text.replace(/\b\d+\s?ms\b/g, 'N ms') : text, hole, wear, listen, flat };
   };
   /** pixels that differ by more than 2 levels on a channel outside the bands (rects), as a fraction of the pixels outside; 1-2 level deltas are anti-aliasing: counted as `soft`, never a failure */
-  const pixOutside = (a, bb, rects) => {
+  /** indices of the pixels (outside the rects) that two shots of the SAME build paint differently: renderer noise, not the build */
+  const noisePixels = (a, bb, rects) => {
+    const { PNG } = require(process.env.PW.replace(/playwright$/, 'pngjs'));
+    const A = PNG.sync.read(fs.readFileSync(a));
+    const B = PNG.sync.read(fs.readFileSync(bb));
+    const out = new Set();
+    if (A.width !== B.width || A.height !== B.height) return out;
+    for (let y = 0; y < A.height; y++)
+      for (let x = 0; x < A.width; x++) {
+        if (rects.some((r) => x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h)) continue;
+        const i = (y * A.width + x) * 4;
+        if (A.data[i] !== B.data[i] || A.data[i + 1] !== B.data[i + 1] || A.data[i + 2] !== B.data[i + 2]) out.add(y * A.width + x);
+      }
+    return out;
+  };
+  const pixOutside = (a, bb, rects, skip = null) => {
     const { PNG } = require(process.env.PW.replace(/playwright$/, 'pngjs'));
     const A = PNG.sync.read(fs.readFileSync(a));
     const B = PNG.sync.read(fs.readFileSync(bb));
@@ -3026,6 +3043,7 @@ async function groupY(b) {
       for (let x = 0; x < A.width; x++) {
         if (rects.some((r) => x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h)) continue;
         outside++;
+        if (skip && skip.has(y * A.width + x)) continue;
         const i = (y * A.width + x) * 4;
         const d = Math.max(Math.abs(A.data[i] - B.data[i]), Math.abs(A.data[i + 1] - B.data[i + 1]), Math.abs(A.data[i + 2] - B.data[i + 2]));
         if (d > 2) (n++, rowsDiff.add(y));
@@ -3070,8 +3088,18 @@ async function groupY(b) {
       if (spec.populated) chk('the page is populated, in both builds (root list 3 roots · MAIN reply + listen chip + file chip + the QUESTION card · list working/asks/failed rows · transcript code block + image + file chip)', spec.populated(base.pop, base.listen) && spec.populated(cand.pop, cand.listen), `base ${JSON.stringify({ ...base.pop, text: undefined })} listen ${base.listen}; cand ${JSON.stringify({ ...cand.pop, text: undefined })} listen ${cand.listen}`);
       chk('the band is the header\'s own bounding box (not wider), in both builds', bandIsBox(base.hdr, base.fresh) && bandIsBox(cand.hdr, cand.fresh) , `base ${JSON.stringify(base.hdr)}+${BAND_PAD} vs box ${JSON.stringify(base.fresh)}; cand ${JSON.stringify(cand.hdr)}+${BAND_PAD} vs box ${JSON.stringify(cand.fresh)}`);
       chk('the header box is the same size in both builds (nothing below moves)', same(base.hdr, cand.hdr), `${JSON.stringify(base.hdr)} vs ${JSON.stringify(cand.hdr)}`);
-      const px = pixOutside(base.png, cand.png, bands);
-      chk('pixels outside the header band equal the branch point', px.frac === 0, `${px.n} of ${px.outside} differ by more than 2 levels (${(px.frac * 100).toFixed(3)} %; ${px.soft} more by 1-2 levels, anti-aliasing, not counted), band ${JSON.stringify(bands)}${' · cand wears ' + JSON.stringify(cand.wear)}${holes.length ? ' (the last ' + holes.length + ' are live latency readouts, not the header)' : ''}${px.n > 0 ? ', rows ' + [...px.rows].slice(0, 6).join(',') + '…' : ''}`);
+      let px = pixOutside(base.png, cand.png, bands);
+      // the same build can paint a few anti-aliased edge pixels two ways on two loads (measured: base vs base, geometry identical to 4 decimals).
+      // On a difference only, shoot each build once more and take out the pixels a build disagrees with ITSELF on — counted and reported, never the rest
+      let noisy = 0;
+      if (px.n > 0) {
+        const b2 = await shot(true, spec); await b2.c.close();
+        const c2 = await shot(false, spec, fp.via); await c2.c.close();
+        const noise = new Set([...noisePixels(base.png, b2.png, bands), ...noisePixels(cand.png, c2.png, bands)]);
+        noisy = noise.size;
+        px = pixOutside(base.png, cand.png, bands, noise);
+      }
+      chk('pixels outside the header band equal the branch point', px.frac === 0, `geo base ${JSON.stringify(base.geo)} cand ${JSON.stringify(cand.geo)} · ${px.n} of ${px.outside} differ by more than 2 levels${noisy ? ` (after taking out ${noisy} pixels a build paints two ways on two loads)` : ''} (${(px.frac * 100).toFixed(3)} %; ${px.soft} more by 1-2 levels, anti-aliasing, not counted), band ${JSON.stringify(bands)}${' · cand wears ' + JSON.stringify(cand.wear)}${holes.length ? ' (the last ' + holes.length + ' are live latency readouts, not the header)' : ''}${px.n > 0 ? ', rows ' + [...px.rows].slice(0, 6).join(',') + '…' : ''}`);
       chk('the text outside the header equals the branch point', base.text === cand.text, base.text === cand.text ? '' : (() => { const A = base.text.split('\n'), B = cand.text.split('\n'); const i = A.findIndex((l, k) => l !== B[k]); return `line ${i}: ${JSON.stringify(A[i])} vs ${JSON.stringify(B[i])}`; })());
       chk('no stage, <html> carries no skin style and the branch point\'s attributes', !cand.flat.stage && !/--oz-bg/.test(cand.flat.htmlStyle) && base.flat.htmlAttrs === cand.flat.htmlAttrs, JSON.stringify({ base: base.flat.htmlAttrs, cand: cand.flat }));
       chk('(n1) no back key of any shape on the page (back-key, list-back, roots-close, .oz-back, .oz-backkey), flag off', cand.backish.length === 0, JSON.stringify(cand.backish));
