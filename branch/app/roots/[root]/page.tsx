@@ -712,7 +712,6 @@ function RootHome({ rootId }: { rootId: string }) {
             <HomeHead
               title={label}
               newHead={newHead}
-              settingsHref={`/roots/${hs}/settings`}
               artifactsHref={`/roots/${hs}/artifacts`}
               unseen={unseenArts}
               joins={tree?.joins?.length ?? 0}
@@ -740,7 +739,6 @@ function RootHome({ rootId }: { rootId: string }) {
             )}
             joins={tree?.joins?.length ?? 0}
             behind={tree?.roots.filter((r) => r.behind).length ?? 0}
-            settingsHref={`/roots/${hs}/settings`}
             artifactsHref={`/roots/${hs}/artifacts`}
             unseen={unseenArts}
           />

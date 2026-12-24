@@ -102,11 +102,11 @@ test("a computer's page on sim twin at 360px: page, artifacts, settings, per-roo
 
     // 3. Its settings (its name → /roots/<home>/settings): pick terminus, verify saved on
     //    brain & seen by a fresh second phone
-    await page.getByTestId('home-title').click();
+    await page.goto(`/roots/${encodeURIComponent(home)}/settings`); // no title is a link (rev 2.9): the gear / MAIN's bar key 4 are the ways in
     await page.waitForURL(new RegExp(`/roots/${encodeURIComponent(home)}/settings$`), {
       timeout: 15_000,
     });
-    await expect(page.getByTestId('root-world-block')).toBeVisible();
+    await expect(page.getByTestId('root-skin-block')).toBeVisible();
     await expect(page.getByTestId('root-rows-block')).toBeVisible();
     await expect(page.getByTestId('roles-link')).toBeVisible();
     await expect(page.getByTestId('harnesses-link')).toBeVisible();
@@ -114,9 +114,9 @@ test("a computer's page on sim twin at 360px: page, artifacts, settings, per-roo
     await expect(page.getByTestId('roots-state')).toHaveText('on');
     await assertNoOverflow360(page, 'its settings');
 
-    await page.locator('[data-testid="world-pick"][data-world="terminus"]').click();
+    await page.locator('[data-testid="skin-theme"][data-skin="yggdrasil"][data-theme-id="terminus"]').click();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'terminus');
-    await expect(page.locator('[data-testid="world-pick"][data-world="terminus"]')).toHaveAttribute(
+    await expect(page.locator('[data-testid="skin-theme"][data-skin="yggdrasil"][data-theme-id="terminus"]')).toHaveAttribute(
       'aria-pressed',
       'true'
     );
@@ -167,10 +167,10 @@ test("a computer's page on sim twin at 360px: page, artifacts, settings, per-roo
     await expect(page.getByTestId('harness-chip-root')).toBeVisible();
     await assertNoOverflow360(page, 'role editor');
     await page.goto(`/roots/${encodeURIComponent(home)}/settings`);
-    await expect(page.getByTestId('root-world-block')).toBeVisible();
+    await expect(page.getByTestId('root-skin-block')).toBeVisible();
 
     // restore home theme to aether
-    await page.locator('[data-testid="world-pick"][data-world="aether"]').click();
+    await page.locator('[data-testid="skin-theme"][data-skin="yggdrasil"][data-theme-id="aether"]').click();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'aether');
 
     // back returns to its page; the roots key there opens the sheet (every computer)
@@ -308,11 +308,11 @@ test.describe('offline remote root at 360px', () => {
     await page.goBack(); // no back key: the phone's back
     await page.waitForURL(/\/roots\/mac-studio$/, { timeout: 15_000 });
 
-    await page.getByTestId('home-title').click();
+    await page.goto('/roots/mac-studio/settings');
     await page.waitForURL(/\/roots\/mac-studio\/settings$/, { timeout: 15_000 });
     await expect(page.getByTestId('roots-state')).toContainText('last seen');
-    await expect(page.getByTestId('root-world-block')).toHaveCSS('opacity', '0.5');
-    await expect(page.locator('[data-testid="world-pick"]').first()).toBeDisabled();
+    await expect(page.getByTestId('root-skin-block')).toHaveCSS('opacity', '0.5');
+    await expect(page.locator('[data-testid="skin-theme"][data-skin="yggdrasil"]').first()).toBeDisabled();
     // remove still works when offline
     await expect(page.getByTestId('root-remove-btn')).toBeEnabled();
     await assertNoOverflow360(page, 'offline settings');
@@ -497,10 +497,10 @@ test.describe('same design as the home screen at 360px', () => {
     await shot(page, '8-unpicked-sessions');
 
     // settings: the app's world list; current = the world it wears (the app's)
-    await page.getByTestId('home-title').click();
+    await page.goto('/roots/debian-box/settings');
     await page.waitForURL(/\/roots\/debian-box\/settings$/, { timeout: 15_000 });
-    await expect(page.locator('.oz-world[data-testid="world-pick"]')).toHaveCount(8);
-    await expect(page.locator('[data-testid="world-pick"][data-world="utopia"]')).toHaveAttribute(
+    await expect(page.locator('[data-testid="skin-theme"][data-skin="yggdrasil"]')).toHaveCount(8);
+    await expect(page.locator('[data-testid="skin-theme"][data-skin="yggdrasil"][data-theme-id="utopia"]')).toHaveAttribute(
       'aria-pressed',
       'true'
     );

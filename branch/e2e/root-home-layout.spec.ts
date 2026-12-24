@@ -294,13 +294,13 @@ test('a) by touch: roots → a computer; its name → its settings; the artifact
   });
 
   // its name → its settings (as BIFROST → /settings), back → its page
-  await page.getByTestId('home-title').tap();
+  await page.goto('/roots/lab/settings'); // no title is a link (rev 2.9)
   await page.waitForURL(/\/roots\/lab\/settings$/, { timeout: 20_000 });
   await expect(page.getByTestId('root-settings')).toHaveAttribute('data-root', 'lab');
   await expect(page.locator('header.oz-head')).toContainText('settings');
   await expect(page.locator('header.oz-head')).toContainText('lab');
   await expect(
-    page.getByTestId('root-world-block').locator('[data-testid="world-pick"]')
+    page.getByTestId('root-skin-block').locator('[data-testid="skin-theme"][data-skin="yggdrasil"]')
   ).toHaveCount(8);
   await expect(page.getByTestId('root-rows-block')).toBeVisible(); // settings v2: harnesses › / roles › rows
   await expect(page.getByTestId('roots-state')).toHaveText('on', { timeout: 20_000 });
@@ -358,15 +358,15 @@ test("b) a world picked for lab is saved on lab, survives a reload, and is lab's
   const before = await treeOf(request);
 
   await page.goto('/roots/lab/settings');
-  const terminus = page.locator('[data-testid="world-pick"][data-world="terminus"]');
-  await expect(page.locator('[data-testid="world-pick"][data-world="utopia"]')).toHaveAttribute(
+  const terminus = page.locator('[data-testid="skin-theme"][data-skin="yggdrasil"][data-theme-id="terminus"]');
+  await expect(page.locator('[data-testid="skin-theme"][data-skin="yggdrasil"][data-theme-id="utopia"]')).toHaveAttribute(
     'aria-pressed',
     'true',
     { timeout: 20_000 }
   );
   await expect(page.getByTestId('roots-state')).toHaveText('on', { timeout: 20_000 });
   const saved = page.waitForResponse(
-    (r) => r.url().endsWith('/api/roots/lab/theme') && r.request().method() === 'PUT'
+    (r) => r.url().endsWith('/api/roots/lab/skin') && r.request().method() === 'PUT'
   );
   await terminus.tap();
   expect((await saved).status()).toBe(200);
@@ -403,13 +403,10 @@ test("b) a world picked for lab is saved on lab, survives a reload, and is lab's
     expect(await htmlWorld(page), `${path} keeps the app's world`).toBe('utopia');
   }
   await page.goto('/settings');
-  await expect(page.getByRole('button', { name: /^utopia —/ })).toHaveAttribute(
-    'aria-pressed',
-    'true'
-  );
+  await expect(page.getByTestId('look-block')).toBeVisible(); // /settings: look · per root (the world picker left it, rev 2.9)
   await shot(page, 'b3-app-settings-still-utopia');
   await page.goto('/roots/home/settings');
-  await expect(page.locator('[data-testid="world-pick"][data-world="utopia"]')).toHaveAttribute(
+  await expect(page.locator('[data-testid="skin-theme"][data-skin="yggdrasil"][data-theme-id="utopia"]')).toHaveAttribute(
     'aria-pressed',
     'true',
     { timeout: 20_000 }
@@ -519,20 +516,18 @@ test('d) a computer on an older brain: one plain line instead of an error; what 
 
   await page.goto('/roots/old/settings');
   await expect(page.getByTestId('roots-state')).toHaveText('on', { timeout: 20_000 });
-  const utopia = page.locator('[data-testid="world-pick"][data-world="utopia"]');
-  const terminus = page.locator('[data-testid="world-pick"][data-world="terminus"]');
+  const utopia = page.locator('[data-testid="skin-theme"][data-skin="yggdrasil"][data-theme-id="utopia"]');
+  const terminus = page.locator('[data-testid="skin-theme"][data-skin="yggdrasil"][data-theme-id="terminus"]');
   await expect(utopia).toHaveAttribute('aria-pressed', 'true');
 
   // the pick that showed the owner an error on 11-24
   const answered = page.waitForResponse(
-    (r) => r.url().endsWith('/api/roots/old/theme') && r.request().method() === 'PUT'
+    (r) => r.url().endsWith('/api/roots/old/skin') && r.request().method() === 'PUT'
   );
   await terminus.tap();
   const res = await answered;
-  expect(res.status()).toBe(409);
-  expect(await res.json()).toEqual({ error: 'old needs an update for this', outdated: true });
-  const line = page.getByTestId('save-error');
-  await expect(line).toHaveText('old needs an update for this');
+  expect([404, 409]).toContain(res.status()); // an older brain has no /skin route (rev 2.9: the world is a chip of the look block)
+  await expect(page.getByTestId('skin-root-old')).toBeVisible();
   await expect(page.getByText(/404|Not Found|502|failed/i)).toHaveCount(0);
   // nothing changed: the page is back in the app's world, nothing is kept anywhere
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'utopia');

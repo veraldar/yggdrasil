@@ -51,11 +51,14 @@ export function SkinPicker({
   rootName,
   isHome,
   reachable,
+  onWorld,
 }: {
   rootId: string;
   rootName: string;
   isHome: boolean;
   reachable: boolean;
+  /** a world (yggdrasil's own theme) was worn on this root: the page dresses itself at once */
+  onWorld?: (w: string) => void;
 }) {
   const [skins, setSkins] = useState<Installed[] | null>(null);
   const [available, setAvailable] = useState(true);
@@ -148,8 +151,16 @@ export function SkinPicker({
       if (!r) setErr(`${rootName} did not answer`);
       else if (!r.ok) setErr(d?.error || `${rootName} did not save it (${r.status})`);
       else {
+        // the hub's tree takes `theme_rev` from this route at once (the skin route leaves it to the next poll): the root list's tile
+        // follows without waiting, as the world picker's own route always made it
+        await fetch(`/api/roots/${encodeURIComponent(rootId)}/theme`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ theme: w }),
+        }).catch(() => null);
         setCurrent(null);
         setWorld(w);
+        onWorld?.(w);
         skinChanged();
       }
     } finally {
@@ -184,7 +195,7 @@ export function SkinPicker({
   const none = current === null;
   return (
     <section className={`oz-blk ${reachable ? '' : 'oz-gone'}`} data-testid="root-skin-block">
-      <h2>skin</h2>
+      <h2>look</h2>
       {!available ? (
         <p className="oz-dim" data-testid="skin-old">
           the home brain is too old for skins

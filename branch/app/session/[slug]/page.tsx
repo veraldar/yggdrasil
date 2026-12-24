@@ -4347,18 +4347,14 @@ export default function SessionView({
           <div className="oz-hl">
             <RootsKey />
           </div>
-          <Link
-            href={`/session/${slug}/settings`}
-            aria-label="session settings"
-            className="oz-slug min-w-0 flex-1 truncate text-[13px] hover:opacity-80"
-          >
+          <div className="oz-slug min-w-0 flex-1 truncate text-[13px]" data-testid="session-title">
             {slug}
             {(busy || brainBusy) && (
               <span className="oz-breathe ml-2 text-[var(--oz-success)]" aria-label="working">
                 ●
               </span>
             )}
-          </Link>
+          </div>
           {worn && skinMain && skinSnap?.kbd && (
             <SkinFigure worn={worn} snap={skinSnap} size={36} style={{ marginInline: 4 }} />
           )}

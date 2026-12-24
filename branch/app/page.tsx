@@ -830,7 +830,6 @@ export default function SessionsPage() {
             <HomeHead
               title={newHead ? homeRoot || 'BIFROST' : 'BIFROST'}
               newHead={newHead}
-              settingsHref="/settings"
               artifactsHref="/artifacts"
               requestsHref="/requests"
               unseen={unseenArts}
@@ -858,7 +857,6 @@ export default function SessionsPage() {
             )}
             joins={pendingJoins}
             behind={rootsBehind}
-            settingsHref="/settings"
             artifactsHref="/artifacts"
             unseen={unseenArts}
             onSearch={() => setGOpen(true)}

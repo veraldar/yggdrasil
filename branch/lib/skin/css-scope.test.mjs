@@ -37,6 +37,14 @@ const GLOBAL = {
   '.oz-bar': 'H7 ⋮ bar (rev 2.9 B4): the plain bar, flag off too; class only on that nav',
   '.oz-bar .oz-k': 'H7 ⋮ bar: its keys',
   '.oz-bar .oz-ic': 'H7 ⋮ bar: its icons',
+  // ── the settings look rows (addendum 17 L1): classes only the per-root look rows of /settings carry (plain draws them too)
+  '.oz-srl': 'look rows list (/settings)',
+  '.oz-srw': 'look row (class only on those rows)',
+  '.oz-srl > li:last-child > .oz-srw': 'look rows: no rule under the last',
+  '.oz-srw .sw': 'look row: the theme swatch',
+  '.oz-srw .nm': 'look row: name block',
+  '.oz-srw small': 'look row: `skin · theme`',
+  '.oz-srw .cv': 'look row: the ›',
   // ── classes that only the markup this diff added carries (no pre-existing element has them)
   '.oz-roots-sub': 'root list sub-line: <p> added with the root list (plain draws it too)',
   '.oz-listhead': 'session-list header (H7, plain too): class only on that header',

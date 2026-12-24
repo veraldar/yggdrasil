@@ -191,11 +191,11 @@ test('roots sheet → a computer\'s page: its settings, theme saved on lab, sess
   });
 
   await test.step('its settings (its name): pick terminus on lab → saved on lab brain + page wears terminus', async () => {
-    await page.getByTestId('home-title').tap();
+    await page.goto('/roots/lab/settings'); // no title is a link (rev 2.9)
     await page.waitForURL(/\/roots\/lab\/settings$/, { timeout: 20_000 });
-    await expect(page.getByTestId('root-world-block')).toBeVisible();
+    await expect(page.getByTestId('root-skin-block')).toBeVisible();
     await expect(page.getByTestId('roots-state')).toHaveText('on', { timeout: 20_000 });
-    await page.locator('[data-testid="world-pick"][data-world="terminus"]').tap();
+    await page.locator('[data-testid="skin-theme"][data-skin="yggdrasil"][data-theme-id="terminus"]').tap();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'terminus');
     await expect
       .poll(async () => ((await (await request.get(`${LAB}/root`)).json()) as RootJ).theme, {

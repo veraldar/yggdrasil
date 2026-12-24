@@ -34,7 +34,6 @@ export function ArtifactsKey({ href, unseen }: { href: string; unseen: number })
 
 export function HomeHead({
   title,
-  settingsHref,
   artifactsHref,
   requestsHref,
   unseen,
@@ -47,7 +46,6 @@ export function HomeHead({
 }: {
   /** what sits top left: BIFROST on the tree's home screen, a computer's name on its own */
   title: string;
-  settingsHref: string;
   artifactsHref: string;
   /** the requests board (what you asked, and where it stands); only the tree's home shows its key */
   requestsHref?: string;
@@ -71,15 +69,14 @@ export function HomeHead({
           <RootsKey joins={joins} behind={behind} />
         </div>
       )}
-      {/* the name alone, full caps, no sign before it — it is the way into settings */}
-      <Link
-        href={settingsHref}
+      {/* the name alone, full caps, no sign before it. A title is not a key (rev 2.9, addendum 17 L0): settings are reached by the gear
+          (root list), MAIN's bar key 4 and a session's bar key 4 */}
+      <div
         className={`oz-brand min-w-0 truncate ${gone ? 'oz-gone' : ''}`}
-        aria-label={`${title} — settings`}
         data-testid="home-title"
       >
         <h1 className="oz-brand truncate uppercase">{title}</h1>
-      </Link>
+      </div>
       <div className="flex flex-none items-center gap-1.5">
         {/* a real link: a desktop browser can copy its address and open it in a new tab */}
         {!newHead && (
@@ -178,7 +175,6 @@ export function ListHead({
   ui,
   title,
   sub,
-  settingsHref,
   artifactsHref,
   unseen,
   onSearch,
@@ -190,7 +186,6 @@ export function ListHead({
   behind?: number;
   title: string;
   sub: string;
-  settingsHref: string;
   artifactsHref: string;
   unseen: number;
   /** the list's global search (home's); a computer's page has none */
@@ -201,17 +196,12 @@ export function ListHead({
       <div className="oz-hl">
         <RootsKey joins={joins} behind={behind} />
       </div>
-      <Link
-        href={settingsHref}
-        className="oz-listtitle"
-        aria-label={`${title} — settings`}
-        data-testid="home-title"
-      >
+      <div className="oz-listtitle" data-testid="home-title">
         <h1 className="t">{title}</h1>
         <span className="sub" data-testid="list-sub">
           {sub}
         </span>
-      </Link>
+      </div>
       <div className="flex flex-none items-center gap-1.5">
         {onSearch && (
           <button

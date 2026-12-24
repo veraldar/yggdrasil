@@ -940,6 +940,38 @@ html[data-ui='edge'] .oz-bar::before { content: ''; position: absolute; left: 0;
 html[data-ui='edge'] .oz-bar .oz-k { width: 100%; padding: 0; background: color-mix(in srgb, var(--oz-surface) 88%, transparent); }
 html[data-ui='edge'] .oz-bar .oz-ic { stroke-width: 1.25; }
 
+/* settings pages (addendum 17 L1/L2a): /settings, a root's settings and its look block wear the set and theme of the root they belong to.
+   plain = today's square blocks and chips; soft = round blocks without rules, rounded type, pill chips; edge = cut-corner blocks, spaced
+   caps, cut chips. `.oz-srl / .oz-srw` are the per-root look rows of /settings (rows: swatch · name · `skin · theme` · ›). */
+.oz-srl { list-style: none; margin: 0; padding: 0; }
+.oz-srw {
+  display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 6px 12px; border-bottom: 1px solid var(--oz-border);
+  font-size: 12.5px; line-height: 1.35; color: var(--oz-text); text-decoration: none;
+}
+.oz-srl > li:last-child > .oz-srw { border-bottom: 0; }
+.oz-srw .sw { flex: none; width: 18px; height: 18px; border: 1px solid var(--oz-border); background: var(--oz-bg); box-shadow: inset -6px 0 0 var(--oz-info); }
+.oz-srw .nm { flex: 1; min-width: 0; }
+.oz-srw small { display: block; font-size: 10.5px; color: var(--oz-dim); }
+.oz-srw .cv { flex: none; font-size: 11px; color: var(--oz-dim); }
+html[data-ui='soft'] .oz-blk { border-radius: 20px; border-color: transparent; box-shadow: 0 2px 10px rgba(60, 30, 60, .07); }
+html[data-ui='soft'] .oz-blk::before, html[data-ui='soft'] .oz-blk::after,
+html[data-ui='edge'] .oz-blk::before, html[data-ui='edge'] .oz-blk::after { display: none; }
+html[data-ui='soft'] .oz-blk > h2 { border-bottom: 0; padding: 10px 14px 2px; font-size: 13px; font-weight: 800; letter-spacing: 0; color: var(--oz-text); font-family: var(--oz-round); text-transform: none; }
+html[data-ui='soft'] .oz-blk > h2::before, html[data-ui='edge'] .oz-blk > h2::before { content: none; }
+html[data-ui='soft'] .oz-srw { border-bottom: 0; padding-left: 14px; padding-right: 14px; font-size: 14px; font-weight: 700; font-family: var(--oz-round); }
+html[data-ui='soft'] .oz-srw small { font-weight: 500; font-size: 11.5px; }
+html[data-ui='soft'] .oz-srw .sw { border-radius: 50%; }
+html[data-ui='soft'] .oz-chips button, html[data-ui='soft'] .oz-chips span { border-radius: 999px; font-size: 11.5px; }
+html[data-ui='edge'] .oz-blk { border: 0; clip-path: var(--oz-cut-12); }
+html[data-ui='edge'] .oz-blk > h2 { font-size: 10px; letter-spacing: .24em; text-transform: uppercase; }
+html[data-ui='edge'] .oz-srw .nm { letter-spacing: .16em; text-transform: uppercase; font-size: 11px; }
+html[data-ui='edge'] .oz-srw small { letter-spacing: .06em; text-transform: none; }
+html[data-ui='edge'] .oz-chips button, html[data-ui='edge'] .oz-chips span {
+  clip-path: polygon(0 0, calc(100% - 6px) 0, 100% 6px, 100% 100%, 0 100%); border-color: transparent;
+  background: color-mix(in srgb, var(--oz-bg) 70%, var(--oz-surface));
+}
+html[data-ui='edge'] .oz-chips button[aria-pressed='true'] { background: color-mix(in srgb, var(--oz-success) 16%, var(--oz-surface)); }
+
 /* § UI sets (addendum 14, rulings P–U): the app's own shapes, chosen by a skin's `ui` word. Never a pack's CSS.
    plain = today (nothing here). The page's set is `data-ui` on <html> (the home root's skin on the root list, the root's own on
    its pages); a root-list TILE wears its own root's set (`data-tile-ui`). soft = round, a rounded sans; edge = bars with a
