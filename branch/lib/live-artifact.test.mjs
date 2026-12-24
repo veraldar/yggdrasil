@@ -7,6 +7,7 @@ import { registerHooks } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
+import vm from 'node:vm';
 
 registerHooks({
   resolve(spec, ctx, next) {
@@ -27,7 +28,7 @@ after(() => rmSync(dir, { recursive: true, force: true }));
 
 const route = await import('../app/api/artifact/[name]/route.ts');
 const { SHELF } = await import('./artifact-shelf.ts');
-const { sealedCsp, pageHashes, envelopeCsp } = await import('./live-artifact.ts');
+const { sealedCsp, pageHashes, envelopeCsp, sealedBody, PRELUDE_JS, PRELUDE_HASH } = await import('./live-artifact.ts');
 const ENVELOPE_CSP = envelopeCsp('cube.live.html', 'hub.test');
 const SEALED_CSP = sealedCsp(PAGE);
 const sha = (t) => `'sha256-${createHash('sha256').update(t).digest('base64')}'`;
@@ -99,7 +100,7 @@ test('the frame load (dest iframe, or ?sealed=1) gets the file with the seal', a
     [{ accept: '*/*' }, ''],
   ]) {
     const res = await get('cube.live.html', h, q);
-    assert.equal(await res.text(), PAGE);
+    assert.equal(await res.text(), sealedBody(PAGE));
     assert.equal(res.headers.get('content-security-policy'), SEALED_CSP);
     assert.match(res.headers.get('permissions-policy'), /camera=\(\)/);
     assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
@@ -115,7 +116,7 @@ test('through the pinned tunnel the SW stamps x-bifrost-dest', async () => {
   const env = await (await get('cube.live.html', { 'x-bifrost-dest': 'document' })).text();
   assert.match(env, /<iframe/);
   const fr = await get('cube.live.html', { 'x-bifrost-dest': 'iframe', accept: 'text/html' });
-  assert.equal(await fr.text(), PAGE);
+  assert.equal(await fr.text(), sealedBody(PAGE));
 });
 
 test('normal artifacts are unchanged (plus nosniff)', async () => {
@@ -126,4 +127,63 @@ test('normal artifacts are unchanged (plus nosniff)', async () => {
   assert.equal(fr.headers.get('content-security-policy'), null);
   for (const r of [doc, fr, await get('evil.js', { accept: '*/*' })])
     assert.equal(r.headers.get('x-content-type-options'), 'nosniff');
+});
+
+test('the lock-out prelude: first thing after the doctype, hash in script-src', async () => {
+  const served = await (await get('cube.live.html', { accept: '*/*' })).text();
+  assert.ok(served.startsWith(`<!doctype html><script>${PRELUDE_JS}</script><script>window.__ran=1`), 'prelude right after the doctype, before the page\'s first script');
+  assert.equal(served.split(PRELUDE_JS).length, 2, 'once');
+  const script = SEALED_CSP.split('; ').find((d) => d.startsWith('script-src'));
+  assert.ok(script.includes(PRELUDE_HASH) && PRELUDE_HASH === sha(PRELUDE_JS));
+  assert.ok(!script.includes("'unsafe-inline'"));
+  // no webrtc directive: browsers log it as unrecognized (a console error on every sealed page) and none enforces it
+  assert.ok(!/webrtc/.test(SEALED_CSP));
+  // the page's own hashes are those of its own text (the prelude is a separate script)
+  assert.ok(script.includes(sha('window.__ran=1')));
+  // the prelude is the same fixed text for every page, and a page cannot make the server skip it
+  assert.equal(PRELUDE_HASH, sealedCsp('<p>other</p>').match(/'sha256-[^']+'/)[0]);
+});
+
+test('the prelude goes after a doctype (BOM, comments, case) and at byte 0 when there is none', () => {
+  const T = `<script>${PRELUDE_JS}</script>`;
+  assert.equal(sealedBody('<!DOCTYPE html>\n<html>x'), `<!DOCTYPE html>${T}\n<html>x`);
+  assert.equal(sealedBody('\uFEFF<!-- c --> \n<!doctype html><meta charset=utf-8>'), `\uFEFF<!-- c --> \n<!doctype html>${T}<meta charset=utf-8>`);
+  assert.equal(sealedBody('<script>a()</script>'), `${T}<script>a()</script>`);
+  assert.equal(sealedBody(''), T);
+  // a page that merely MENTIONS a doctype later is not given one: the prelude is still first
+  assert.ok(sealedBody('<p>x</p><!doctype html>').startsWith(T));
+  for (const p of ['<!doctype html><p>x', '<p>x', '<!doctype html PUBLIC "-//W3C//DTD HTML 4.01//EN">x']) assert.equal(sealedBody(p).replace(T, ''), p);
+});
+
+test('the prelude, run: WebRTC names are undefined and cannot be restored; mediaDevices is shut', () => {
+  const ctx = vm.createContext({});
+  vm.runInContext(
+    `globalThis.window = globalThis;
+     function Navigator(){} Object.defineProperty(Navigator.prototype,'mediaDevices',{get(){return {}},configurable:true});
+     globalThis.Navigator = Navigator;
+     for (const k of ['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel','RTCRtpSender','RTCRtpReceiver','RTCIceTransport','RTCSctpTransport','RTCFutureThing'])
+       Object.defineProperty(globalThis, k, { value: function(){}, writable: true, configurable: true });`,
+    ctx
+  );
+  vm.runInContext(PRELUDE_JS, ctx);
+  const r = vm.runInContext(
+    `(function(){ var out = {}; var names = ['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel','RTCRtpSender','RTCRtpReceiver','RTCIceTransport','RTCSctpTransport','RTCFutureThing'];
+      names.forEach(function(k){
+        var d = Object.getOwnPropertyDescriptor(window, k);
+        out[k] = [typeof window[k], d.configurable, d.writable];
+        try { delete window[k]; } catch(e){}
+        try { Object.defineProperty(window, k, { value: function(){}, configurable: true }); } catch(e){ out[k].push('redefine threw'); }
+        try { window[k] = function(){}; } catch(e){}
+        out[k].push(typeof window[k]);
+      });
+      var md = Object.getOwnPropertyDescriptor(Navigator.prototype, 'mediaDevices');
+      out.md = [typeof new Navigator().mediaDevices, md.configurable];
+      try { Object.defineProperty(Navigator.prototype, 'mediaDevices', { get(){ return {}; } }); } catch(e){ out.md.push('redefine threw'); }
+      out.md.push(typeof new Navigator().mediaDevices);
+      return JSON.stringify(out); })()`,
+    ctx
+  );
+  const o = JSON.parse(r);
+  for (const k of Object.keys(o).filter((k) => k !== 'md')) assert.deepEqual(o[k], ['undefined', false, false, 'redefine threw', 'undefined'], k);
+  assert.deepEqual(o.md, ['undefined', false, 'redefine threw', 'undefined']);
 });

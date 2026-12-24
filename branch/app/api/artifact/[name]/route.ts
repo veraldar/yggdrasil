@@ -14,7 +14,14 @@ import { isCompressibleType, maybeGzip } from '@/lib/artifact-gzip';
 import { bytesWithRoot, linksRoot } from '@/lib/artifact-root-links';
 import { ARTIFACT_TYPES, resolveArtifact, safeArtifactName } from '@/lib/artifacts';
 import { ROOT_RE } from '@/lib/file-ref';
-import { SEALED_PERMISSIONS, envelopeCsp, envelopeHtml, isLiveName, sealedCsp } from '@/lib/live-artifact';
+import {
+  SEALED_PERMISSIONS,
+  envelopeCsp,
+  envelopeHtml,
+  isLiveName,
+  sealedBody,
+  sealedCsp,
+} from '@/lib/live-artifact';
 import { ocFetch, ocRaw } from '@/lib/oc';
 import { renderMdPage } from '@/lib/render-md';
 
@@ -148,6 +155,7 @@ async function serve(
   // a sealed page's seal is built from its own text (lib/live-artifact: its inline scripts' hashes)
   const live = html && isLiveName(name);
   const liveBytes = live ? await bytes() : null;
+  const liveText = liveBytes ? Buffer.from(liveBytes).toString('utf-8') : null;
   const headers: Record<string, string> = {
     'Content-Type': type,
     // long enough to cache during a chat, short enough to pick up rewrites
@@ -161,7 +169,7 @@ async function serve(
     ...(liveBytes
       ? // the seal, on every response for the file — frame, fetch or direct (see lib/live-artifact.ts)
         {
-          'Content-Security-Policy': sealedCsp(Buffer.from(liveBytes).toString('utf-8')),
+          'Content-Security-Policy': sealedCsp(liveText!),
           'Permissions-Policy': SEALED_PERMISSIONS,
         }
       : (html && doc) || svg
@@ -200,12 +208,13 @@ async function serve(
   if (stream && !liveBytes) {
     return new Response(stream(), { headers });
   }
+  // a sealed page goes out behind the WebRTC lock-out prelude (lib/live-artifact: sealedBody)
   return await respondCompressed(
     req,
     type,
-    await bytes(),
+    liveText !== null ? new TextEncoder().encode(sealedBody(liveText)) : await bytes(),
     headers,
-    tag ? `${name}:${tag}:raw` : undefined
+    tag ? `${name}:${tag}:${liveText !== null ? 'sealed' : 'raw'}` : undefined
   );
 }
 

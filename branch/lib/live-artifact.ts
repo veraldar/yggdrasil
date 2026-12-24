@@ -1,13 +1,22 @@
 /** Sealed live artifacts: a page named `<name>.live.html` opts in to running its own scripts, in a
  *  sandbox that leaves it no way to reach the app. Design: artifacts/artifact-scripts-review.html
- *  (rev 2), owner yes 12-05.
+ *  (rev 2), owner yes 12-05. WebRTC lock-out (prelude, below): skin-spec §11.3 phase M0.
  *
  *  Two responses, one URL (/api/artifact/<name>.live.html):
  *   · the ENVELOPE — what a top-level load gets: a small app page (its own CSP: no page scripts,
  *     frame-src 'self') holding <iframe sandbox="allow-scripts"> on the same URL with ?sealed=1;
  *   · the SEALED page — the file itself, with a CSP `sandbox allow-scripts` (no allow-same-origin: an
  *     opaque origin — no cookies, storage, service worker, no same-origin fetch), default-src 'none'
- *     (no network of any kind) and script-src limited to inline code + the shelf's fingerprints. */
+ *     (every fetch directive shut: no fetch, XHR, WebSocket, WebTransport, image, font, frame or form
+ *     request), script-src limited to inline code + the shelf's fingerprints, and the lock-out PRELUDE.
+ *
+ *  What CSP does not shut is WebRTC: `new RTCPeerConnection({iceServers:[{urls:'stun:…'}]})` sends UDP
+ *  from the browser whatever default-src says (measured 12-20, Chromium 153 and 159: 5–13 packets to an
+ *  outside listener). So the server also puts one fixed script (PRELUDE_JS) at the very top of the sealed
+ *  document, before any byte of the page, and names its hash in script-src. (The CSP has no
+ *  `webrtc 'block'`: no shipping browser knows the directive — Chromium 153–160 logs "Unrecognized
+ *  Content-Security-Policy directive" on every sealed page — so it would add a console error and close
+ *  nothing. Add the one line back when a browser enforces it.) */
 import { createHash } from 'crypto';
 import { SHELF } from '@/lib/artifact-shelf';
 
@@ -53,6 +62,34 @@ export function pageHashes(html: string): { scripts: string[]; handlers: string[
   return { scripts: [...scripts].slice(0, 200), handlers: [...handlers].slice(0, 200) };
 }
 
+/** The lock-out prelude: runs first in every sealed document, before the page's own first byte.
+ *  It replaces every WebRTC entry point on window with a non-configurable, non-writable `undefined`
+ *  (the page cannot delete, redefine or restore it) and shuts `navigator.mediaDevices`. A new frame or
+ *  window would carry a fresh copy of the names, but it cannot be reached: a child about:blank frame is
+ *  cross-origin to the sealed page (SecurityError, measured in the G1 rig), and the sandbox allows no popup.
+ *  The text is fixed: its hash is `PRELUDE_HASH`, in script-src. */
+export const PRELUDE_JS =
+  `(function(){var d=Object.defineProperty,w=window,n=['RTCPeerConnection','webkitRTCPeerConnection',` +
+  `'RTCDataChannel','RTCRtpSender','RTCRtpReceiver','RTCRtpTransceiver','RTCIceTransport','RTCDtlsTransport',` +
+  `'RTCSctpTransport','RTCIceCandidate','RTCSessionDescription','RTCCertificate','RTCPeerConnectionIceEvent',` +
+  `'RTCDataChannelEvent','RTCTrackEvent','RTCStatsReport'];` +
+  `try{Object.getOwnPropertyNames(w).forEach(function(k){if(/^(webkit)?RTC/.test(k)&&n.indexOf(k)<0)n.push(k)})}catch(e){}` +
+  `n.forEach(function(k){try{d(w,k,{value:undefined,writable:false,configurable:false,enumerable:false})}catch(e){}});` +
+  `try{d(Navigator.prototype,'mediaDevices',{get:function(){},set:undefined,configurable:false,enumerable:true})}catch(e){}` +
+  `})()`;
+export const PRELUDE_HASH = sha256(PRELUDE_JS);
+const PRELUDE_TAG = `<script>${PRELUDE_JS}</script>`;
+// a leading BOM, whitespace and comments, then the doctype: the prelude goes right after it (a script before
+// the doctype would put the page in quirks mode); with no doctype it goes at the very first byte
+const DOCTYPE_RE = /^(?:\uFEFF)?(?:\s|<!--[\s\S]*?-->)*<!doctype[^>]*>/i;
+
+/** the sealed page as served: the prelude, then the file — nothing of the file comes before it but its doctype */
+export function sealedBody(html: string): string {
+  const m = DOCTYPE_RE.exec(html);
+  const at = m ? m[0].length : 0;
+  return html.slice(0, at) + PRELUDE_TAG + html.slice(at);
+}
+
 /** on every response for a .live.html (document, frame or fetch): the seal. `html` = the page's text */
 export function sealedCsp(html: string): string {
   const { scripts, handlers } = pageHashes(html);
@@ -60,7 +97,7 @@ export function sealedCsp(html: string): string {
     'sandbox allow-scripts',
     "default-src 'none'",
     // wasm (meshopt) + blob workers; external scripts only by shelf fingerprint; inline by hash
-    `script-src 'wasm-unsafe-eval' blob: ${[...shelfHashes, ...scripts].join(' ')}`,
+    `script-src 'wasm-unsafe-eval' blob: ${[PRELUDE_HASH, ...shelfHashes, ...scripts].join(' ')}`,
     handlers.length
       ? `script-src-attr 'unsafe-hashes' ${handlers.join(' ')}`
       : "script-src-attr 'none'",
