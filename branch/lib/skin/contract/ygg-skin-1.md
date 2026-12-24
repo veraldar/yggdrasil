@@ -1,6 +1,6 @@
 # ygg-skin/1 — the skin contract
 
-Status: 1.0.0 (rev 5.6 — 24 Dec, wireframes rev 3.0 (9e8f073): the app's working taps stay (session name → session settings, list title → root settings, `trunk` key → the trunk's own page); no gear; three-key session bar; skin and theme live on each root's settings page, saved on that root; text only; rev 5.5 — 23 Dec, wireframes 21abaee: no page title is a link, settings reached by the gear and by the session bar's settings key only, MAIN's session settings via a row; text only; rev 5.4 — 23 Dec, wireframes rev 2.9 part 2: the look page = a root's settings, first block; app settings by a gear key, first block look · per root; text only; rev 5.3 — 23 Dec, wireframes rev 2.9: ⋮ opens the session bar (four icon keys, drawn by the set) instead of a text dropdown; text only; rev 5.2 — 23 Dec, wireframes rev 2.8: no back key anywhere (the phone's back walks the history), square root tiles two per row in every set, `home` no longer on the session list; text only; rev 5.1 — 23 Dec, wireframes rev 2.7: the app's one header row, ⋮ menu, `sessions` as an icon; text only; rev 5 — 21 Dec, wireframes rev 2.6: one walk for every skin, `ui` sets, `flow` retired, `home` uses, fallback keeps the set; rev 4 — 20 Dec: `sessions` key, dock 130, no portrait slot; rev 3: the repo architecture of 20 Dec — `pack/` + `PACK.sha256`, kinds plain / drawn / live, themes as data, the state rule as code), 2026-12-20.
+Status: 1.0.0 (rev 5.8.1 — 24 Dec, owner 14:39: the home session list's title is the home root's own name, not "BIFROST"; text only; rev 5.8 — 24 Dec, owner 14:37: a theme per skin, selectable for every skin; text only; rev 5.7 — 24 Dec, wireframes rev 3.1 (5cce4ba): one settings page per root (MAIN's block inside), a title-only settings header, a `skin` block, one theme rule for the host (stored id, then the device's light/dark); text only; rev 5.6 — 24 Dec, wireframes rev 3.0 (9e8f073): the app's working taps stay (session name → session settings, list title → root settings, `trunk` key → the trunk's own page); no gear; three-key session bar; skin and theme live on each root's settings page, saved on that root; text only; rev 5.5 — 23 Dec, wireframes 21abaee: no page title is a link, settings reached by the gear and by the session bar's settings key only, MAIN's session settings via a row; text only; rev 5.4 — 23 Dec, wireframes rev 2.9 part 2: the look page = a root's settings, first block; app settings by a gear key, first block look · per root; text only; rev 5.3 — 23 Dec, wireframes rev 2.9: ⋮ opens the session bar (four icon keys, drawn by the set) instead of a text dropdown; text only; rev 5.2 — 23 Dec, wireframes rev 2.8: no back key anywhere (the phone's back walks the history), square root tiles two per row in every set, `home` no longer on the session list; text only; rev 5.1 — 23 Dec, wireframes rev 2.7: the app's one header row, ⋮ menu, `sessions` as an icon; text only; rev 5 — 21 Dec, wireframes rev 2.6: one walk for every skin, `ui` sets, `flow` retired, `home` uses, fallback keeps the set; rev 4 — 20 Dec: `sessions` key, dock 130, no portrait slot; rev 3: the repo architecture of 20 Dec — `pack/` + `PACK.sha256`, kinds plain / drawn / live, themes as data, the state rule as code), 2026-12-20.
 This file is the truth for the app host, the kit and every skin pack. This folder, `contract/`, is the contract: the app copies it at a pin
 (`ygg-skin` commit + hash), nothing is generated from the app. Where a schema or `snapshot.ts` here and this text disagree, fix one of them in
 the same commit. `contract/` = `ygg-skin-1.md` (this text), `snapshot.ts` (the types and the state rule, as code, with its tests),
@@ -59,7 +59,7 @@ a file cannot be left out of the hash by forgetting to name it; and a source fil
   "slots": ["presence", "home"],      // places it draws, from presence | home | main; [] for a plain skin
   "looks": ["mochi"],                 // optional: the faces of the stage (ids); the first is the default
   "themes": ["mochi-day", "mochi-night"],   // theme ids; each is the file themes/<id>.json; may be []
-  "default": "mochi-day",              // the theme worn when none is chosen, or when the root's stored theme id is not in `themes` (required when there are themes; §6)
+  "default": "mochi-day",              // the fallback theme, worn by the host's rule (§6); required when there are themes
   "budget": { "bytes": 300000 },      // optional: the skin's own ceiling for its stage files, ≤ the kind's maximum
   "words": "words.json",              // optional
   "voice": { "mochi": { "voice": "af_heart", "speed": 1.05 } },   // optional, per look: the speech voice the app asks for
@@ -272,13 +272,13 @@ Three places, each a rectangle the app owns; a stage only shows (taps pass throu
     session name, the list title and the `trunk` key are links today and remain links. **There is no back key** (rev 2.8): back is the phone's back. Keys are drawn in the
     shape of the set (plain, soft, edge); a key that would lead where another key on the same page leads is left out. No page has a gear.
     - **A session page (MAIN included):** `[roots] name … [artifacts] [sessions + asks badge] [⋮]` — `sessions` on MAIN only (a session's own back already goes to the list),
-      `artifacts` where the page has one. **The session's name is a link to that session's settings** (`/session/<slug>/settings`), in every set. **On a MAIN page the name
-      shows the root's display name** (the home root's name on home's MAIN, a root's own name on its MAIN); only the shown text changes, the stored title does not. Other
-      sessions show their own title. MAIN's own session settings stay reachable that way, and end with one row, **`<root> · settings ›`**, which opens the same page as that
-      root's list title below (only on MAIN pages).
+      `artifacts` where the page has one. **The session's name is a link.** **On a MAIN page it shows the root's display name** (the home root's name on home's MAIN, a root's own name on its MAIN) and
+      opens **that root's settings page at its MAIN block** (`/roots/<root>/settings#main`; home: `/settings#main`) — the same page as that root's list title. MAIN's own
+      session-settings URL redirects there. Only the shown text changes; the stored title does not. **Every other session's name opens that session's own settings**
+      (`/session/<slug>/settings`), in every set, and shows its own title.
     - **The session list:** `[roots] title … [requests (home's list only)] [artifacts] [refresh]` in every set (the soft and edge lists carry artifacts and refresh beside
-      their own keys; search sits in the list's own row, not in the header). **The title is a link to that root's settings:** on the tree's home it reads BIFROST and opens the
-      app's settings (`/settings`); on another root's list it reads that root's name and opens `/roots/<root>/settings`. No `sessions` key (this is the list) and no ⋮.
+      their own keys; search sits in the list's own row, not in the header). **The title is a link to that root's settings page:** every list reads its own root's name — the home root's own name on the home list (never "BIFROST") and the root's name on another root's list — and opens
+      `/settings` on home and `/roots/<root>/settings` on another root. It is the same page the name on that root's MAIN opens. No `sessions` key (this is the list) and no ⋮.
     - **The root list:** its header carries the plain title **`roots`** (not a link) and a sub line that counts roots ("4 roots · 1 asks you"); the page wears the home root's set and theme. The word key
       **`trunk`** (accessible name "trunk · computers, devices, owner"), drawn per set, opens the trunk's own page, served by the trunk itself; that page **never wears a skin**.
       The `roots` key is never called the trunk, and "computers" appears on the trunk's page only.
@@ -299,19 +299,26 @@ Three places, each a rectangle the app owns; a stage only shows (taps pass throu
   - **Fallback** (a figure fails, §4.5): the page **keeps its set and its colours** and loses only the figure (the app's own badge takes its place). A live `main` that
     fails or stalls becomes **its set's page in its colours** — for `edge`, an edge page in the skin's colours — within 1 s. Only a skin that cannot be worn at all (not
     in the library, pin mismatch, interface out of range) lands on the compiled-in `yggdrasil` in the root's last world.
-  Per root the look and the theme are chosen separately; the set belongs to the skin.
+  A root stores its skin; the set belongs to the skin, and a theme is stored per skin on the root (§5, root settings; §6).
 
-- **A root's settings page** (`/roots/<root>/settings`; the tree's home has `/settings`). Reached from that root's list title and from the `<root> · settings ›` row at the
-  foot of MAIN's session settings, nowhere else. Its header is the `roots` key and the title `settings · <root>`; **the title is not a link, there is no back key and no ⋮.**
-  The page wears the set and theme of the root it belongs to. Its **first block is `skin and theme`**:
-  - one row per installed skin: a small preview, its name, `kind · UI set` (`ui`, §2);
-  - under each row its **themes as cards**, in the app's world-card layout (preview, name, six swatches, `current`), each card drawn in its own theme's colours; the worn
-    skin's row opens on its current card (a stored theme the skin does not have shows the skin's `default` as current, §6). `yggdrasil`'s cards are the eight worlds;
-  - **a card tap wears that skin with that theme on this root at once** — no confirm, no reload — and the root list then shows that root's tile in its new skin and theme
-    (and, if the root is the home root, the whole root-list page takes the new skin);
-  - **the choice is saved on that root's own computer.** A root that is off or too old answers the app's existing message, and nothing is queued.
-  Then, in the app's order and words — **a root:** set a model · harnesses › · roles › · this host. **Home** (`/settings`): about first, then `skin and theme`, then account &
-  devices › · harnesses › · roles › · walk-through · voice tests. The word is **roles**, never "agents". A voice choice per root is not part of 1.0.
+- **One settings page per root** (`/roots/<root>/settings`; the tree's home has `/settings`). The name on that root's MAIN (at its MAIN block) and that root's session-list
+  title both open it, and nothing else does. **Its header is the title only** — `settings` on home, `settings · <root>` on another root: **no roots key, no back key, no key
+  of any kind, and the title is not a link; the phone's back is the way out.** The same holds for every settings page, a session's own settings included. The page wears
+  the set and theme of the root it belongs to. The blocks, in the app's order and words:
+  - **home** (`/settings`): about · **skin** · account & devices › · harnesses › · roles › · walk-through · voice tests · **MAIN**;
+  - **another root:** set a model (when the app shows it) · **skin** · harnesses › · roles › · this host · **MAIN** · remove `<root>`.
+  - **The MAIN block** holds MAIN's own session settings as the app draws them (the root's own MAIN, with that root's roles, engines and models); it has no block of its own
+    to delete. The word is **roles**, never "agents".
+  - **The `skin` block** (titled "skin"):
+    - **One row per installed skin** — small preview, name, `kind · UI set` (`built in · plain` for yggdrasil), `current` on the worn skin — and under it that skin's **own
+      theme cards**, one per entry of its pack's `themes`, in the app's world-card layout (preview, name, six swatches, `current`), **each card in that theme's own colours**.
+      yggdrasil's row has its eight worlds.
+    - A skin whose `themes` include **both a light and a dark scheme** also gets an **"as the phone"** card, first: it stores no theme, so the device's colour scheme decides
+      (§6).
+    - **One tap on a theme card wears that skin in that theme on this root.** Each skin keeps its own last theme on the root: wearing another skin never clears it.
+    - A tap takes effect at once — no confirm, no reload — and the root list then shows that root's tile in its new skin (and, if the root is the home root, the whole root-list
+      page takes the new skin). **The choice is saved on that root's own computer.** A root that is off or too old answers the app's existing message, and nothing is queued.
+  A voice choice per root is not part of 1.0.
 
 ## 6. Themes and words
 - **UI sets are not themes and not packs.** `ui` (§2) names one of the app's built-in sets (`plain`, `soft`, `edge`); the shapes — tiles, rows, keys, fields, messages,
@@ -330,9 +337,15 @@ Three places, each a rectangle the app owns; a stage only shows (taps pass throu
   of the app *is* a theme: the old per-root `theme` field is kept as the root's "last world" and means `skin {id:"yggdrasil", theme:<world>}`.
   The shape of every control, the font and the icons stay in the app, for every skin: a skin swaps values, words and a stage. (More of the look becomes
   swappable by becoming a token first — a 1.x addition, never a removal.)
-  **A stored theme id the skin does not have.** A root's stored `theme` id that is **not** in the worn skin's `themes` is worn as that skin's `default`, and the
-  host's settings page shows the `default` card as the current one. There are no aliases and no new field, and nothing is migrated: the stored id is left as it is (it
-  matters again if a later pack lists it). So a pack may rename or drop its themes at any release; the host falls back to `default`.
+  **Which theme the host wears** — one rule for every skin, for every root that wears it:
+  1. a **stored theme id the pack has** — the root's stored theme *for the skin being worn*;
+  2. else the pack's `default`, if its `scheme` matches the device's colour scheme (light or dark);
+  3. else the first theme in `themes` order whose `scheme` matches;
+  4. else the `default`.
+  So a pack that brings a light and a dark theme follows the phone. A stored id the pack does not have is not an error: the rule just carries on at step 2. The theme is stored **per skin** on the root: each skin keeps its own last theme, and switching skins never clears another skin's theme; the host passes the worn skin's own stored
+  id into this rule. The host keeps one stored theme per skin id (its storage is the host's). There are no
+  aliases, and nothing is migrated: the stored id is left as it is (it matters again if a later pack lists it). A pack may rename or drop its themes at any
+  release.
 - `words.json`: `{ "<app string key>": "<the skin's word>" }`. Keys the host does not know are ignored.
   The host's key list is `kit/words-keys.json`. (The app reads words from v1.1; the file is optional until then.)
 
@@ -348,23 +361,23 @@ built-in `yggdrasil` is ever copied into the app repo (it is public): `skins/ski
 version, pack id) and tests hold the copied bytes to the lock.
 
 ### 7.1 Brain endpoints (host side, informative)
-- A root's settings page and its `skin and theme` block are described in §5.
+- A root's settings page and its `skin` block are described in §5.
 - `GET /skins` → installed packs `[{ id, sha256, kind, name, looks, version }]`
 - `POST /skins/install` `{ line }` → installs a registry line (home only)
 - `GET /skin/<sha256>/<path>` → a pack file (only files of `pack/`; `Content-Type` by extension)
 - `PUT /root/skin` `{ id, sha256?, look?, theme? }` / `PUT /roots/<name>/skin` → the choice per root, reported in the
   root's snapshot as `skin: { id, sha256, look, theme }, skin_rev` (like `theme`, `theme_rev`); `look` = a look id or
-  null (no stage / default), `theme` = an id of the skin's `themes` or null (its `default`); `{ id: null }` =
+  null (no stage / default), `theme` = an id of the skin's `themes` or null — it sets **that skin's own** stored theme (null = "as the phone", §6), and the stored themes of the other skins are kept; `{ id: null }` =
   no skin. For the built-in skin (`yggdrasil`) `sha256` may be omitted: the app and brain know the pinned hash.
   Every root wears `yggdrasil` until another skin is chosen; `PUT /root/theme <w>` is `PUT /root/skin
   { id: "yggdrasil", theme: <w> }` (both stay in sync); choosing another skin keeps the world stored — it is the
   fallback when a stage fails.
 - App: `GET /api/skin/<sha256>/<path>` serves a pack file with the CSP of its kind (§1).
 - `GET /skins/registry` → `{ lines }` (optional): the registry's lines, read by the brain from the registry
-  repo (never by the phone) — the settings page's skin and theme block offers them as one-tap installs; without it the page only takes a
+  repo (never by the phone) — the settings page's skin block offers them as one-tap installs; without it the page only takes a
   pasted line.
 - `GET /root` carries `skin`, `skin_rev`, `caps` and `counts` (`{ main, subs, needs }`: where a page that opens
-  now starts); the same fields ride each joined root in `roots[]`. An old brain on a joined root does not know the skin route: the skin and theme block then
+  now starts); the same fields ride each joined root in `roots[]`. An old brain on a joined root does not know the skin route: the skin block then
   offers `yggdrasil`'s worlds only, through today's theme route.
 
 ### 7.2 Run lines (host side, informative)
@@ -410,7 +423,7 @@ in 15–17.5 · out 17.5–21.5 · error 21.5–24.5 (held until the next run; t
 `error`) · working 24.5–26 (overlay on) · listening 26–28 (mic track) · speaking 28–31 (mouth track; four moments of one reply:
 calm → curious → proud → calm with the sarcastic stance, each with its `mood` weights). `kit/feeder/feed.js` plays it into a framed stage of either kind
 (drawn: attributes + variables; live: messages, `hello` with slot/size/motion, `snap`, `mood`, `levels` every 40 ms, and it collects the stage's `perf`);
-the kit, the template's preview and the host's skin and theme block all use it.
+the kit, the template's preview and the host's skin block all use it.
 ### 8.4 Output
 `kit/ygg-skin check <repo>` prints one line per check and writes `<repo>/conformance.json`:
 `{ interface: "1.0", kit: "<kit version>", sha256: "<pack id>", at: "<ISO>", pass: bool, checks: [...] }`.
