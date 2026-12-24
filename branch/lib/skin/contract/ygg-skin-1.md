@@ -1,6 +1,6 @@
 # ygg-skin/1 — the skin contract
 
-Status: 1.0.0 (rev 5.5 — 23 Dec, wireframes 21abaee: no page title is a link, settings reached by the gear and by the session bar's settings key only, MAIN's session settings via a row; text only; rev 5.4 — 23 Dec, wireframes rev 2.9 part 2: the look page = a root's settings, first block; app settings by a gear key, first block look · per root; text only; rev 5.3 — 23 Dec, wireframes rev 2.9: ⋮ opens the session bar (four icon keys, drawn by the set) instead of a text dropdown; text only; rev 5.2 — 23 Dec, wireframes rev 2.8: no back key anywhere (the phone's back walks the history), square root tiles two per row in every set, `home` no longer on the session list; text only; rev 5.1 — 23 Dec, wireframes rev 2.7: the app's one header row, ⋮ menu, `sessions` as an icon; text only; rev 5 — 21 Dec, wireframes rev 2.6: one walk for every skin, `ui` sets, `flow` retired, `home` uses, fallback keeps the set; rev 4 — 20 Dec: `sessions` key, dock 130, no portrait slot; rev 3: the repo architecture of 20 Dec — `pack/` + `PACK.sha256`, kinds plain / drawn / live, themes as data, the state rule as code), 2026-12-20.
+Status: 1.0.0 (rev 5.6 — 24 Dec, wireframes rev 3.0 (9e8f073): the app's working taps stay (session name → session settings, list title → root settings, `trunk` key → the trunk's own page); no gear; three-key session bar; skin and theme live on each root's settings page, saved on that root; text only; rev 5.5 — 23 Dec, wireframes 21abaee: no page title is a link, settings reached by the gear and by the session bar's settings key only, MAIN's session settings via a row; text only; rev 5.4 — 23 Dec, wireframes rev 2.9 part 2: the look page = a root's settings, first block; app settings by a gear key, first block look · per root; text only; rev 5.3 — 23 Dec, wireframes rev 2.9: ⋮ opens the session bar (four icon keys, drawn by the set) instead of a text dropdown; text only; rev 5.2 — 23 Dec, wireframes rev 2.8: no back key anywhere (the phone's back walks the history), square root tiles two per row in every set, `home` no longer on the session list; text only; rev 5.1 — 23 Dec, wireframes rev 2.7: the app's one header row, ⋮ menu, `sessions` as an icon; text only; rev 5 — 21 Dec, wireframes rev 2.6: one walk for every skin, `ui` sets, `flow` retired, `home` uses, fallback keeps the set; rev 4 — 20 Dec: `sessions` key, dock 130, no portrait slot; rev 3: the repo architecture of 20 Dec — `pack/` + `PACK.sha256`, kinds plain / drawn / live, themes as data, the state rule as code), 2026-12-20.
 This file is the truth for the app host, the kit and every skin pack. This folder, `contract/`, is the contract: the app copies it at a pin
 (`ygg-skin` commit + hash), nothing is generated from the app. Where a schema or `snapshot.ts` here and this text disagree, fix one of them in
 the same commit. `contract/` = `ygg-skin-1.md` (this text), `snapshot.ts` (the types and the state rule, as code, with its tests),
@@ -268,24 +268,29 @@ Three places, each a rectangle the app owns; a stage only shows (taps pass throu
     shrinks instead. No portrait, live frame, still, glow or scan line in any list.
   - **Session rows are plain in every skin**: the role first (`MAI LEA BUI FIX REV RES TRM`; a word chip in `soft`, a `[ROLE]` code in `edge`), then the row. No figure
     per row.
-  - **The header is the app's, the same in every UI set and under any skin** (rev 2.7; a pack ships no header and cannot change it). One row on MAIN, on the session
-    list and on a session: `[roots] title … [artifacts] [sessions + asks badge] [⋮]`, drawn in the shape of the set (plain, soft, edge), with fewer keys where one has no place — a key that
-    would lead where another key on the same page leads is left out. **There is no back key** (rev 2.8): back is the phone's back.
-    - **MAIN:** roots · title … artifacts · `sessions` · ⋮.
-    - **Session list:** roots · the root's name … the list's own keys (plain: artifacts, refresh; soft and edge: search). No `sessions` (this is the list) and no ⋮.
-    - **A session:** roots · title … artifacts · ⋮. No `sessions` (the phone's back already goes to the list).
-    - **`roots`** is the trunk drawing, first on the left of every header, and opens the root list (on the plain session list it moves from the right to the left).
-    - **The root list's header** has `roots`, the title and, after `roots`, a **gear key** (icon only, accessible name "app settings") in every set; it opens the app's settings
-      (`/settings`). The gear is the **only** way into `/settings`: **no page title is a link.** No back key there either; the page wears the home root's set and theme.
-    - **`artifacts`** stays in the row, on MAIN and on a session that has one.
+  - **The header is the app's, the same in every UI set and under any skin** (a pack ships no header and cannot change it). **The app's working taps stay** (rev 3.0): the
+    session name, the list title and the `trunk` key are links today and remain links. **There is no back key** (rev 2.8): back is the phone's back. Keys are drawn in the
+    shape of the set (plain, soft, edge); a key that would lead where another key on the same page leads is left out. No page has a gear.
+    - **A session page (MAIN included):** `[roots] name … [artifacts] [sessions + asks badge] [⋮]` — `sessions` on MAIN only (a session's own back already goes to the list),
+      `artifacts` where the page has one. **The session's name is a link to that session's settings** (`/session/<slug>/settings`), in every set. **On a MAIN page the name
+      shows the root's display name** (the home root's name on home's MAIN, a root's own name on its MAIN); only the shown text changes, the stored title does not. Other
+      sessions show their own title. MAIN's own session settings stay reachable that way, and end with one row, **`<root> · settings ›`**, which opens the same page as that
+      root's list title below (only on MAIN pages).
+    - **The session list:** `[roots] title … [requests (home's list only)] [artifacts] [refresh]` in every set (the soft and edge lists carry artifacts and refresh beside
+      their own keys; search sits in the list's own row, not in the header). **The title is a link to that root's settings:** on the tree's home it reads BIFROST and opens the
+      app's settings (`/settings`); on another root's list it reads that root's name and opens `/roots/<root>/settings`. No `sessions` key (this is the list) and no ⋮.
+    - **The root list:** its header carries the plain title **`roots`** (not a link) and a sub line that counts roots ("4 roots · 1 asks you"); the page wears the home root's set and theme. The word key
+      **`trunk`** (accessible name "trunk · computers, devices, owner"), drawn per set, opens the trunk's own page, served by the trunk itself; that page **never wears a skin**.
+      The `roots` key is never called the trunk, and "computers" appears on the trunk's page only.
+    - **`roots`** is the roots key, first on the left of every header; it opens the root list.
     - **⋮ opens the session bar (icon keys, drawn by the set)**, closed by default and on every page load. The bar is a second row right under the header, part of the
       header block and in the flow (it pushes the page down by its own height and covers nothing), only on pages that have ⋮ (MAIN and a session, never a list). It holds
-      **four icon-only keys, no text, label or tooltip on screen** (each has an accessible name), the same four in the same order in every set: show details (the full log
-      and the session card), what this session knows (context), search the transcript, session settings (on MAIN this is the root's settings with the look block on top). ⋮ shows as on while the bar is open. It closes on ⋮ again, on any
-      bar key (the key opens its thing and the bar folds) and on the phone's back (opening the bar pushes one history entry). A page's title is plain text, not a key. There
-      is no dropdown or list of text rows. **The set draws the bar** — plain square line keys under ⋮ with a rule below, soft round keys on a tinted pill tray, edge four
-      equal cut-corner keys across the width with a 3 px edge — but never changes what the keys do. "Different per skin" means exactly this: the skin's `ui` set picks the
-      bar's look; a pack never ships CSS or script for the app's pages, and a new look is an app release (§6).
+      **three icon-only keys, no text, label or tooltip on screen** (each has an accessible name), the same three in the same order in every set: show details (the full log
+      and the session card), what this session knows (context), search the transcript. **Session settings are reached by the name**, not by a bar key. ⋮ shows as on while
+      the bar is open. It closes on ⋮ again, on any bar key (the key opens its thing and the bar folds) and on the phone's back (opening the bar pushes one history entry).
+      There is no dropdown or list of text rows. **The set draws the bar** — plain square line keys under ⋮ with a rule below, soft round keys on a tinted pill tray, edge
+      three equal cut-corner keys across the width with a 3 px edge — but never changes what the keys do. "Different per skin" means exactly this: the skin's `ui` set picks
+      the bar's look; a pack never ships CSS or script for the app's pages, and a new look is an app release (§6).
     - **`sessions` is an icon key** (a bulleted list), not the word, with the count of sessions of this root that ask for the user as its badge (on `edge` keys the
       badge sits bottom-right inside the key, the cut corner clips the top-right). It is the way from MAIN to the list. While the skin speaks (recede) the header
       steps back and the same icon is the first of the control row (`sessions · ■ · ⏸ · speed`). It stays when the skin falls back. The list's own MAIN
@@ -296,17 +301,17 @@ Three places, each a rectangle the app owns; a stage only shows (taps pass throu
     in the library, pin mismatch, interface out of range) lands on the compiled-in `yggdrasil` in the root's last world.
   Per root the look and the theme are chosen separately; the set belongs to the skin.
 
-- **The look page** (a root's look; `/roots/<root>/settings`, its **first block**, `skin`). One row per installed skin: its preview, its kind · UI set (`ui`) · and its
-  themes or looks as chips. The skin worn on this root is tagged and its chip is on (a stored theme the skin does not have shows the skin's `default` on, §6). **A chip tap
-  wears that skin with that theme or look on this root at once** — no confirm, no reload — and the root list then shows that root's tile in its new skin and theme (and, if
-  the root is the home root, the whole root-list page takes the new skin). `yggdrasil`'s row carries the eight worlds as its theme chips: a root's world *is* its
-  theme chip on its look. Below the block: today's model and host settings. The page wears that root's UI set and theme. It is reached from two places only: the settings
-  key of MAIN's session bar (⋮, then key 4 — the root's settings with the look block on top) and the "look · per root" row of the app settings. MAIN's own session settings
-  are reached by a **"MAIN's session ›"** row on the root's settings page, below "set a model". The two settings pages (the app's and a root's) have a header of the
-  `roots` key and a title, with no back key and no ⋮.
-- **App settings** (`/settings`) is reached by the gear key of the root-list header. Its first block is **look · per root**: one row per root (a swatch of its theme, its
-  name, `skin · theme`) that opens that root's look page. **Picking a look is per root**; the old app-wide world picker is gone from the app settings. Then today's rows
-  (account and devices, harnesses, agents, voice tests, walk-through, about). The page wears the home root's set and theme.
+- **A root's settings page** (`/roots/<root>/settings`; the tree's home has `/settings`). Reached from that root's list title and from the `<root> · settings ›` row at the
+  foot of MAIN's session settings, nowhere else. Its header is the `roots` key and the title `settings · <root>`; **the title is not a link, there is no back key and no ⋮.**
+  The page wears the set and theme of the root it belongs to. Its **first block is `skin and theme`**:
+  - one row per installed skin: a small preview, its name, `kind · UI set` (`ui`, §2);
+  - under each row its **themes as cards**, in the app's world-card layout (preview, name, six swatches, `current`), each card drawn in its own theme's colours; the worn
+    skin's row opens on its current card (a stored theme the skin does not have shows the skin's `default` as current, §6). `yggdrasil`'s cards are the eight worlds;
+  - **a card tap wears that skin with that theme on this root at once** — no confirm, no reload — and the root list then shows that root's tile in its new skin and theme
+    (and, if the root is the home root, the whole root-list page takes the new skin);
+  - **the choice is saved on that root's own computer.** A root that is off or too old answers the app's existing message, and nothing is queued.
+  Then, in the app's order and words — **a root:** set a model · harnesses › · roles › · this host. **Home** (`/settings`): about first, then `skin and theme`, then account &
+  devices › · harnesses › · roles › · walk-through · voice tests. The word is **roles**, never "agents". A voice choice per root is not part of 1.0.
 
 ## 6. Themes and words
 - **UI sets are not themes and not packs.** `ui` (§2) names one of the app's built-in sets (`plain`, `soft`, `edge`); the shapes — tiles, rows, keys, fields, messages,
@@ -326,7 +331,7 @@ Three places, each a rectangle the app owns; a stage only shows (taps pass throu
   The shape of every control, the font and the icons stay in the app, for every skin: a skin swaps values, words and a stage. (More of the look becomes
   swappable by becoming a token first — a 1.x addition, never a removal.)
   **A stored theme id the skin does not have.** A root's stored `theme` id that is **not** in the worn skin's `themes` is worn as that skin's `default`, and the
-  host's look page shows the `default` as the chosen one. There are no aliases and no new field, and nothing is migrated: the stored id is left as it is (it
+  host's settings page shows the `default` card as the current one. There are no aliases and no new field, and nothing is migrated: the stored id is left as it is (it
   matters again if a later pack lists it). So a pack may rename or drop its themes at any release; the host falls back to `default`.
 - `words.json`: `{ "<app string key>": "<the skin's word>" }`. Keys the host does not know are ignored.
   The host's key list is `kit/words-keys.json`. (The app reads words from v1.1; the file is optional until then.)
@@ -343,7 +348,7 @@ built-in `yggdrasil` is ever copied into the app repo (it is public): `skins/ski
 version, pack id) and tests hold the copied bytes to the lock.
 
 ### 7.1 Brain endpoints (host side, informative)
-- The look page and the app settings that lead to it are described in §5.
+- A root's settings page and its `skin and theme` block are described in §5.
 - `GET /skins` → installed packs `[{ id, sha256, kind, name, looks, version }]`
 - `POST /skins/install` `{ line }` → installs a registry line (home only)
 - `GET /skin/<sha256>/<path>` → a pack file (only files of `pack/`; `Content-Type` by extension)
@@ -356,10 +361,10 @@ version, pack id) and tests hold the copied bytes to the lock.
   fallback when a stage fails.
 - App: `GET /api/skin/<sha256>/<path>` serves a pack file with the CSP of its kind (§1).
 - `GET /skins/registry` → `{ lines }` (optional): the registry's lines, read by the brain from the registry
-  repo (never by the phone) — the look page offers them as one-tap installs; without it the page only takes a
+  repo (never by the phone) — the settings page's skin and theme block offers them as one-tap installs; without it the page only takes a
   pasted line.
 - `GET /root` carries `skin`, `skin_rev`, `caps` and `counts` (`{ main, subs, needs }`: where a page that opens
-  now starts); the same fields ride each joined root in `roots[]`. An old brain on a joined root does not know the skin route: the look page then
+  now starts); the same fields ride each joined root in `roots[]`. An old brain on a joined root does not know the skin route: the skin and theme block then
   offers `yggdrasil`'s worlds only, through today's theme route.
 
 ### 7.2 Run lines (host side, informative)
@@ -405,7 +410,7 @@ in 15–17.5 · out 17.5–21.5 · error 21.5–24.5 (held until the next run; t
 `error`) · working 24.5–26 (overlay on) · listening 26–28 (mic track) · speaking 28–31 (mouth track; four moments of one reply:
 calm → curious → proud → calm with the sarcastic stance, each with its `mood` weights). `kit/feeder/feed.js` plays it into a framed stage of either kind
 (drawn: attributes + variables; live: messages, `hello` with slot/size/motion, `snap`, `mood`, `levels` every 40 ms, and it collects the stage's `perf`);
-the kit, the template's preview and the host's look page all use it.
+the kit, the template's preview and the host's skin and theme block all use it.
 ### 8.4 Output
 `kit/ygg-skin check <repo>` prints one line per check and writes `<repo>/conformance.json`:
 `{ interface: "1.0", kit: "<kit version>", sha256: "<pack id>", at: "<ISO>", pass: bool, checks: [...] }`.
