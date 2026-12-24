@@ -1127,6 +1127,14 @@ def run_reactive_play(self, scn, mode, llm, nocues=False, clip=False):
             os.remove(pth) if pth else None
         except OSError:
             pass
+    # the next play gets a FRESH tab: a page that lived through a dead line holds a pile of requests it queued to the stopped app, and the
+    # browser then refuses the next navigation in that tab (net::ERR_INSUFFICIENT_RESOURCES)
+    try:
+        self.phone.call("eval", tab=self.tab, js="(location.href = 'about:blank', 1)")
+    except Exception:  # noqa: BLE001
+        pass
+    self.tab_n = getattr(self, "tab_n", 0) + 1
+    self.tab = f"owner-{self.tab_n}"
     return out
 
 
