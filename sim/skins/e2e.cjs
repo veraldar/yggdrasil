@@ -3078,6 +3078,24 @@ async function groupY(b) {
       }
     return out;
   };
+  /** pixels (outside the rects) where some shot of A and some shot of B agree within 2 levels on every channel, though the first pair does not: renderer noise */
+  const matchedPixels = (as, bs, rects) => {
+    const { PNG } = require(process.env.PW.replace(/playwright$/, 'pngjs'));
+    const rd = (f) => PNG.sync.read(fs.readFileSync(f));
+    const A = as.map(rd), B = bs.map(rd);
+    const out = new Set();
+    const w = A[0].width, h = A[0].height;
+    if (A.concat(B).some((x) => x.width !== w || x.height !== h)) return out;
+    for (let y = 0; y < h; y++)
+      for (let x = 0; x < w; x++) {
+        if (rects.some((r) => x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h)) continue;
+        const i = (y * w + x) * 4;
+        const d0 = Math.max(Math.abs(A[0].data[i] - B[0].data[i]), Math.abs(A[0].data[i + 1] - B[0].data[i + 1]), Math.abs(A[0].data[i + 2] - B[0].data[i + 2]));
+        if (d0 <= 2) continue;
+        outer: for (const a of A) for (const b of B) if (Math.max(Math.abs(a.data[i] - b.data[i]), Math.abs(a.data[i + 1] - b.data[i + 1]), Math.abs(a.data[i + 2] - b.data[i + 2])) <= 2) { out.add(y * w + x); break outer; }
+      }
+    return out;
+  };
   const pixOutside = (a, bb, rects, skip = null) => {
     const { PNG } = require(process.env.PW.replace(/playwright$/, 'pngjs'));
     const A = PNG.sync.read(fs.readFileSync(a));
@@ -3139,9 +3157,14 @@ async function groupY(b) {
       // On a difference only, shoot each build once more and take out the pixels a build disagrees with ITSELF on — counted and reported, never the rest
       let noisy = 0;
       if (px.n > 0) {
-        const b2 = await shot(true, spec); await b2.c.close();
-        const c2 = await shot(false, spec, fp.via); await c2.c.close();
-        const noise = new Set([...noisePixels(base.png, b2.png, bands), ...noisePixels(cand.png, c2.png, bands)]);
+        // (a few edge pixels flip between two values: a diff is noise when SOME load of the base paints what SOME load of the candidate paints, within 2 levels;
+        //  a real difference — a mark, a shifted edge — is the same on every load and never matches)
+        const bs = [base.png], cs = [cand.png];
+        for (let k = 0; k < 3; k++) {
+          const b2 = await shot(true, spec); await b2.c.close(); bs.push(b2.png);
+          const c2 = await shot(false, spec, fp.via); await c2.c.close(); cs.push(c2.png);
+        }
+        const noise = new Set([...noisePixels(bs[0], bs[1], bands), ...noisePixels(cs[0], cs[1], bands), ...matchedPixels(bs, cs, bands)]);
         noisy = noise.size;
         px = pixOutside(base.png, cand.png, bands, noise);
       }
