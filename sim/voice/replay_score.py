@@ -153,6 +153,15 @@ def level_drop(env, i0, hop_s=0.1, ref_s=3.0, ratio=0.5, hold_s=0.3, within_s=6.
     return None
 
 
+def smooth(env, n=6):
+    """trailing RMS over n hops: the pauses between words and sentences (0.2–0.8 s) are not a duck, a lowered gain is"""
+    out = []
+    for i in range(len(env)):
+        seg = env[max(0, i - n + 1):i + 1]
+        out.append((sum(v * v for v in seg) / len(seg)) ** 0.5)
+    return out
+
+
 def silence_after(spans, t0, t_end, gap_ms=SILENCE_MS):
     """wall ms the sound went quiet after t0 (a span covering t0, or one ending just before it): the end of the first span
     chain whose next span starts ≥ gap_ms later. None = never quiet before t_end; 'not-playing' = nothing was playing at t0."""
@@ -204,7 +213,7 @@ def score(case, tr):
         for s_ in steps:
             if s_.get("tag") in ("talkover", "stop", "junk", "backchannel"):
                 i0 = int((s_["t0"] - env["t0"]) / 1000 / env["hop_s"])
-                d = level_drop(env["v"], i0, env["hop_s"])
+                d = level_drop(smooth(env["v"]), i0, env["hop_s"], hold_s=0.4)
                 out["levels"].append({"tag": s_["tag"], "drop_ms": d})
                 if s_["tag"] in ("junk", "backchannel") and isinstance(d, int):
                     out["junk_ducked"] += 1

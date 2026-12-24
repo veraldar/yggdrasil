@@ -740,6 +740,7 @@ class RRun(DRun):
                "trace": {"badge_tail": tail_badge, "steps": [{k: v for k, v in x.items() if k != "segments"} for x in steps], "waits": waits, "brain": tr["brain"], "done": done,
                          "tts": [{"t": x["t"] - t_case, "text": x["text"][:100], "status": x.get("status"), "head_ms": (x.get("tHead") or x["t"]) - x["t"]} for x in sn["tts"]][:30],
                          "spans": [[x["a"] - t_case, x["b"] - t_case] for x in sn["reply"]][:60],
+                         "env": ({"t0": env["t0"] - t_case, "hop_s": env["hop_s"], "v": [round(v) for v in env["v"]]} if env else None),
                          "page": [f"{(d['t'] - t_case) // 1000}s {d['msg'][:110]}" for d in sn["diag"] if re.search(r"voice\]|early|reply|deck|hold|turn|speak|tts|mic|echo|pause|duck", d["msg"])][-40:],
                          "agent": [[t - t_case, m[:140]] for t, m in agent][:80]}}
         if clip and clip_paths:
