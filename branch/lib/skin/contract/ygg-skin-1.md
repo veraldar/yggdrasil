@@ -58,8 +58,8 @@ a file cannot be left out of the hash by forgetting to name it; and a source fil
   "kind": "drawn",                    // "plain" | "drawn" | "live"
   "slots": ["presence", "home"],      // places it draws, from presence | home | main; [] for a plain skin
   "looks": ["mochi"],                 // optional: the faces of the stage (ids); the first is the default
-  "themes": ["well-day", "well-night"],   // theme ids; each is the file themes/<id>.json; may be []
-  "default": "well-day",              // the theme worn when none is chosen (required when there are themes)
+  "themes": ["mochi-day", "mochi-night"],   // theme ids; each is the file themes/<id>.json; may be []
+  "default": "mochi-day",              // the theme worn when none is chosen, or when the root's stored theme id is not in `themes` (required when there are themes; §6)
   "budget": { "bytes": 300000 },      // optional: the skin's own ceiling for its stage files, ≤ the kind's maximum
   "words": "words.json",              // optional
   "voice": { "mochi": { "voice": "af_heart", "speed": 1.05 } },   // optional, per look: the speech voice the app asks for
@@ -306,6 +306,9 @@ Three places, each a rectangle the app owns; a stage only shows (taps pass throu
   of the app *is* a theme: the old per-root `theme` field is kept as the root's "last world" and means `skin {id:"yggdrasil", theme:<world>}`.
   The shape of every control, the font and the icons stay in the app, for every skin: a skin swaps values, words and a stage. (More of the look becomes
   swappable by becoming a token first — a 1.x addition, never a removal.)
+  **A stored theme id the skin does not have.** A root's stored `theme` id that is **not** in the worn skin's `themes` is worn as that skin's `default`, and the
+  host's look page shows the `default` as the chosen one. There are no aliases and no new field, and nothing is migrated: the stored id is left as it is (it
+  matters again if a later pack lists it). So a pack may rename or drop its themes at any release; the host falls back to `default`.
 - `words.json`: `{ "<app string key>": "<the skin's word>" }`. Keys the host does not know are ignored.
   The host's key list is `kit/words-keys.json`. (The app reads words from v1.1; the file is optional until then.)
 
