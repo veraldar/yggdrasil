@@ -147,3 +147,82 @@ fn stored_corrections_are_facts_that_name_a_route_id_or_correct_something() {
     assert!(rollup::corrections_note(&[]).is_none());
     assert_eq!(rollup::with_corrections("P".into(), &[]), "P");
 }
+
+/// R1224-16, end to end. MAIN holds a clean roll-up from before the cut, the fixer's whole report after
+/// it, then two roll-ups since the cut that carry the false line (#8590, #8642). The migration takes
+/// those two out (kept in a file, every other message untouched, run once), and the re-roll writes one
+/// new roll-up from the stored messages: its summarizer reads the clean roll-up and the fixer's own
+/// words, never the false line. A broken brain leaves the false roll-ups in, and the summarizer reads
+/// #8642 as the EARLIER ROLL-UP.
+#[tokio::test]
+async fn main_is_rolled_up_again_once_without_the_false_roll_ups() {
+    let (url, mock) = mock_upstream("summary").await;
+    let st = brain("rollup-reroll", "omarchy", &url);
+    let id = crate::new_session(&st, "[MAIN]", None, Some("coordinator"), None, None)["id"].as_str().unwrap().to_string();
+    let other = crate::new_session(&st, "Restore hub brain.env over ssh", None, Some("build"), None, None)["id"].as_str().unwrap().to_string();
+    let from = now_ms() - 10 * 3_600_000;
+    let digest = |n: u64, when: u64| {
+        let mut m = make_message(&id, "user", vec![text_part(&format!("question {n}"))]);
+        m["info"]["time"]["created"] = json!(when);
+        m["info"]["meta"]["digest"] = json!(format!("[earlier turn] item {n} => answer {n}"));
+        m
+    };
+    with_session(&st, &id, |s| {
+        s.messages.extend(compaction_pair(&id, "CLEAN-8462: hub brain.env is being fixed by a session.", from - 3_600_000));
+        s.messages.push(remembered(&id, FIX_513, from - 1_800_000));
+        for n in 0..30 {
+            s.messages.push(digest(n, from - 1_700_000 + n * 1000));
+        }
+        s.messages.extend(compaction_pair(&id, &format!("FALSE-8590 {FALSE_8642}"), from + 1000));
+        for n in 30..60 {
+            s.messages.push(digest(n, from + 2000 + n * 1000));
+        }
+        s.messages.extend(compaction_pair(&id, &format!("FALSE-8642 {FALSE_8642}"), from + 200_000));
+        for n in 60..80 {
+            s.messages.push(digest(n, from + 300_000 + n * 1000));
+        }
+        s.messages.push(make_message(&id, "user", vec![text_part("what is up now?")]));
+        let mut a = make_message(&id, "assistant", vec![text_part("all quiet")]);
+        a["info"]["time"]["completed"] = json!(now_ms());
+        s.messages.push(a);
+    });
+    // another session's roll-up since the cut is not MAIN's: left alone
+    with_session(&st, &other, |s| s.messages.extend(compaction_pair(&other, "a build's own roll-up", from + 5000)));
+    let before: Vec<Value> = st.sessions.lock().unwrap()[&id].messages.clone();
+    let ids = {
+        let mut sessions = st.sessions.lock().unwrap();
+        reroll_migration(&st.data_dir, &mut sessions, from)
+    };
+    assert_eq!(ids, vec![id.clone()]);
+    let after: Vec<Value> = st.sessions.lock().unwrap()[&id].messages.clone();
+    assert_eq!(after.len(), before.len() - 4, "two pairs out");
+    assert!(!after.iter().any(|m| message_text(m).contains("FALSE-")), "the false roll-ups are out");
+    let kept: Vec<Value> = before.iter().filter(|m| !message_text(m).contains("FALSE-") && !(is_compaction(m) && m["info"]["time"]["created"].as_u64() > Some(from))).cloned().collect();
+    assert_eq!(after, kept, "every other message stays as it was");
+    let file: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(st.data_dir.join(format!("rerolled-r1224-{id}.json"))).unwrap()).unwrap();
+    assert_eq!(file.len(), 4, "the old roll-ups are kept");
+    assert_eq!(st.sessions.lock().unwrap()[&other].messages.iter().filter(|m| is_compaction(m)).count(), 1, "not MAIN: left alone");
+    // saved: a restart reads the session without them
+    let disk = load_sessions(&st.data_dir);
+    assert!(!disk[&id].messages.iter().any(|m| message_text(m).contains("FALSE-")));
+    // once: the mark is set, and the brain checks it before running again
+    assert!(migration_done(&st.data_dir, REROLL_MARK));
+    // the roll-up again, from the stored messages
+    reroll_session(&st, &id).await;
+    let seen = mock.seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    let sys = seen[0]["messages"][0]["content"].as_str().unwrap();
+    let text = seen[0]["messages"][1]["content"].as_str().unwrap();
+    assert!(text.contains("EARLIER ROLL-UP: CLEAN-8462"), "{text}");
+    assert!(!text.contains("FALSE-") && !text.contains(FALSE_8642), "{text}");
+    assert!(text.contains("item 0 =>") && text.contains("item 40 =>"), "the lines under both old roll-ups are read again: {text}");
+    assert!(sys.contains(FIX_513), "the stored correction goes in too: {sys}");
+    let msgs = st.sessions.lock().unwrap()[&id].messages.clone();
+    assert_eq!(msgs.iter().filter(|m| is_compaction(m)).count(), 2, "the clean one and the new one");
+    assert!(message_text(&msgs[last_compaction(&msgs) + 1]).contains("summary"));
+    // and the next reply does not roll up a second time beside it
+    let (tx, _rx) = mpsc::channel::<Event>(64);
+    rollup_after_reply(&st, &id, &tx).await;
+    assert_eq!(mock.seen.lock().unwrap().len(), 1, "one re-roll, not two");
+    let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+}

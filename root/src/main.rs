@@ -7600,6 +7600,73 @@ async fn rollup_if_needed(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, mes
     convo
 }
 
+/// R1224-16 (evaluation 12-24): the one-time re-roll of MAIN. Its roll-ups #8532 (12-22 14:19), #8590 and
+/// #8642 each carried "hub brain.env restored from .bak" on from the one before (R1224-15); the one
+/// before them (#8462, 12-22 08:10) is clean. Marked in `data/.migrations`.
+const REROLL_MARK: &str = "reroll-main-r1224";
+/// 12-22 12:00 CET: roll-ups stored from here on are taken out and written again.
+const REROLL_FROM_MS: u64 = 1_797_937_200_000;
+
+/// Takes the compaction pairs (the ask and its summary) stored at or after `from` out of `messages` and
+/// returns them. A roll-up only inserts its pair and deletes nothing, so what is left is the stored
+/// conversation as it stood before those roll-ups, under the last roll-up before `from`.
+fn unroll_since(messages: &mut Vec<Value>, from: u64) -> Vec<Value> {
+    let mut gone = Vec::new();
+    let mut i = 0;
+    while i < messages.len() {
+        if is_compaction(&messages[i]) && messages[i]["info"]["time"]["created"].as_u64().is_some_and(|t| t >= from) {
+            let n = if messages.get(i + 1).is_some_and(|m| m["info"]["summary"] == true) { 2 } else { 1 };
+            gone.extend(messages.drain(i..i + n));
+            continue;
+        }
+        i += 1;
+    }
+    gone
+}
+
+/// The startup half of the re-roll: in every MAIN of this root (not another root's MAIN proxy), the
+/// roll-ups since `from` come out — kept first in `data/rerolled-r1224-<id>.json`, nothing is lost —
+/// and the session is saved. Returns the sessions to roll up again (`reroll_session`). Marks the
+/// migration done, so it runs once.
+fn reroll_migration(data_dir: &std::path::Path, sessions: &mut HashMap<String, Session>, from: u64) -> Vec<String> {
+    let mut out = Vec::new();
+    for (id, s) in sessions.iter_mut() {
+        if !is_main_title(s.info["title"].as_str().unwrap_or_default()) || s.info["agent"] != "coordinator" || roots::is_root_main(s) {
+            continue;
+        }
+        let mut msgs = s.messages.clone();
+        let gone = unroll_since(&mut msgs, from);
+        if gone.is_empty() {
+            continue;
+        }
+        let keep = data_dir.join(format!("rerolled-r1224-{id}.json"));
+        if std::fs::write(&keep, serde_json::to_string(&gone).unwrap_or_default()).is_err() {
+            eprintln!("REROLL {id}: could not keep the old roll-ups in {}; left as it was", keep.display());
+            continue;
+        }
+        s.messages = msgs;
+        persist(data_dir, id, s);
+        eprintln!("REROLL {id}: {} roll-up(s) since {} taken out (kept in {}); rolling up again", gone.len() / 2, rollup::cutoff_label(from), keep.display());
+        out.push(id.clone());
+    }
+    mark_migration(data_dir, REROLL_MARK);
+    out
+}
+
+/// The roll-up again, over the stored messages since the last roll-up left (today's transcript: whole
+/// reports, the senders, the stored corrections). It takes the digest roll-up's cooldown, so the next
+/// reply does not roll up a second time beside it. A failed call leaves no roll-up: the next reply's
+/// roll-up covers the same range (its dropped lines are over the threshold).
+async fn reroll_session(st: &AppState, id: &str) {
+    let Some(msgs) = st.sessions.lock().unwrap().get(id).map(|s| s.messages.clone()) else { return };
+    digest_rollup_cooled(id);
+    let (tx, _rx) = mpsc::channel::<Event>(16);
+    let before = msgs.iter().filter(|m| is_compaction(m)).count();
+    let _ = rollup_if_needed(st, id, &tx, msgs, true).await;
+    let after = st.sessions.lock().unwrap().get(id).map_or(0, |s| s.messages.iter().filter(|m| is_compaction(m)).count());
+    eprintln!("REROLL {id}: {}", if after > before { "rolled up again" } else { "no new roll-up yet; the next reply's roll-up covers it" });
+}
+
 /// Max chars of one session's report a roll-up reads under a station digest.
 const ROLLUP_REPORT_CHARS: usize = 1500;
 
@@ -8909,6 +8976,10 @@ async fn main() {
         eprintln!("REFOLD: rewrote {total} header-only station digest(s)");
     }
 
+    // R1224-16: MAIN's roll-ups since 12-22 12:00 carry the false "brain.env restored" line; once, they
+    // come out and MAIN is rolled up again from its stored messages (spawned below, once the state is up)
+    let reroll = if migration_done(&data_dir, REROLL_MARK) { Vec::new() } else { reroll_migration(&data_dir, &mut sessions, REROLL_FROM_MS) };
+
     // Antigravity's picker before `agy models` answers (or when it cannot): Google's current models
     let floor_models = harness::antigravity::models(None, harness::antigravity::api_key());
     let state = AppState {
@@ -8987,6 +9058,10 @@ async fn main() {
                 tree::refill_sweep(&st);
             }
         });
+    }
+    for id in reroll {
+        let st = state.clone();
+        tokio::spawn(async move { reroll_session(&st, &id).await });
     }
     let interrupted: Vec<String> = interrupted.into_iter().map(|(sid, _)| sid).filter(|sid| !resumed.contains(sid)).collect();
     let app = Router::new()
