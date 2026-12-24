@@ -2738,6 +2738,11 @@ pub fn snapshot(st: &AppState, caller: &str) -> String {
             out.push_str(&l);
             out.push('\n');
         }
+        // R1224-17: the owner's list as the ledger holds it now, never only the roll-up's frozen one
+        if let Some(l) = crate::ledger::owner_now_line(st, caller) {
+            out.push_str(&l);
+            out.push('\n');
+        }
     }
     out
 }

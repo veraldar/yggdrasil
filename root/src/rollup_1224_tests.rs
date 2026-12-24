@@ -226,3 +226,67 @@ async fn main_is_rolled_up_again_once_without_the_false_roll_ups() {
     assert_eq!(mock.seen.lock().unwrap().len(), 1, "one re-roll, not two");
     let _ = std::fs::remove_dir_all(st.data_dir.as_path());
 }
+
+const R1220_1: &str = "z.ai has no coding plan since 12-19 ~20:30; MAIN and 5 joined roots are down: renew the plan, or put in another key?";
+const R1219_2: &str = "Wi-Fi dropped 12-17 06:09 (DFS switch): move omarchy to Ethernet, or the router's 5 GHz to channels 36–48?";
+
+fn route_report(from: &str, body: &str) -> Value {
+    json!({ "id": new_id("evt"), "at": now_ms(), "from": from, "title": "Coordinator evaluation", "profile": "review", "status": "done",
+        "headline": "evaluation delivered", "summary": "", "needs": "", "relevance": "worth_knowing", "body": body, "delivered": false })
+}
+
+/// Moves an item's close back in time, in the ledger file (the brain reads it fresh each time).
+fn age_close(st: &AppState, main: &str, id: &str, ms: u64) {
+    let p = st.data_dir.join("route-ledger.json");
+    let mut book: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+    for i in book[main]["items"].as_array_mut().unwrap() {
+        if i["id"] == id {
+            let at = i["closed_by"]["at"].as_u64().unwrap();
+            i["closed_by"]["at"] = json!(at - ms);
+        }
+    }
+    std::fs::write(&p, serde_json::to_string_pretty(&book).unwrap()).unwrap();
+}
+
+/// R1224-17. MAIN's turn carries the ledger's owner list live, next to the roll-up's frozen one: an
+/// ask put to the owner today is listed as NOT waiting, an ask a day old is gone, a new open Owner's
+/// call waits — and the newest turn MAIN's model gets holds that line. A broken brain shows no owner
+/// list at all once the asks are closed (the `ROUTE open:` line lists open items only).
+#[tokio::test]
+async fn every_main_turn_carries_the_live_owner_list() {
+    let (url, _mock) = mock_upstream("summary").await;
+    let st = brain("owner-now", "omarchy", &url);
+    let main = crate::new_session(&st, "[MAIN]", None, Some("coordinator"), None, None)["id"].as_str().unwrap().to_string();
+    let snap = |st: &AppState| tree::snapshot(st, &main);
+    assert!(!snap(&st).contains("Owner's list now"), "no ledger, no line");
+    let ev = route_report("ses_eval", &format!("ROUTE — final:\n1. Owner's call — {R1220_1} — the owner, asked once\n2. Owner's call — {R1219_2} — the owner, asked once\n"));
+    crate::ledger::on_report(&st, &main, &ev);
+    let items = crate::ledger::items(&st, &main);
+    let (zai, wifi) = (items.iter().find(|i| i.text == R1220_1).unwrap().id.clone(), items.iter().find(|i| i.text == R1219_2).unwrap().id.clone());
+    // both open: both wait on the owner
+    let t = snap(&st);
+    let line = t.lines().find(|l| l.starts_with("Owner's list now")).unwrap_or_else(|| panic!("{t}"));
+    let waits = line.split("Put to the owner").next().unwrap();
+    assert!(waits.contains(&zai) && waits.contains(&wifi), "{line}");
+    // MAIN puts both to the owner: nothing waits, both asked
+    crate::ledger::carried(&st, &main, &[ev["id"].as_str().unwrap().to_string()], "msg_turn");
+    crate::ledger::turn_ended(&st, &main, "msg_turn", "z.ai has no coding plan: renew the plan, or put in another key? Wi-Fi dropped on a DFS switch: move omarchy to Ethernet, or the router to channels 36–48?");
+    let t = snap(&st);
+    assert!(crate::ledger::open_line(&st, &main).is_none(), "nothing open: no ROUTE open: line");
+    let line = t.lines().find(|l| l.starts_with("Owner's list now")).unwrap_or_else(|| panic!("the asks fell out of the live view: {t}"));
+    assert!(line.contains("waiting on the owner: nothing."), "{line}");
+    let asked = line.split("NOT waiting").nth(1).unwrap();
+    assert!(asked.contains(&zai) && asked.contains(&wifi), "{line}");
+    assert!(line.contains("overrides any owner list in the roll-up"), "{line}");
+    // the z.ai ask is a day old: off the list
+    age_close(&st, &main, &zai, crate::ledger::ASKED_SHOWN_MS + 60_000);
+    let line = snap(&st).lines().find(|l| l.starts_with("Owner's list now")).unwrap().to_string();
+    assert!(!line.contains(&zai) && line.contains(&wifi), "{line}");
+    // and it reaches MAIN's model in the newest turn
+    with_session(&st, &main, |s| s.messages.push(make_message(&main, "user", vec![text_part("What needs me?")])));
+    let msgs = st.sessions.lock().unwrap()[&main].messages.clone();
+    let (convo, _) = assemble(&st, &main, &msgs, Mode::Live);
+    let last = convo.iter().rev().find(|m| m["role"] == "user").unwrap()["content"].to_string();
+    assert!(last.contains("Owner's list now") && last.contains("What needs me?"), "{last}");
+    let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+}
