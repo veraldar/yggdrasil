@@ -181,3 +181,31 @@ def test_the_scenarios_in_git_are_invented_and_whole():
         for r in s["replies"] + s.get("spare", []):
             assert r["text"] and r["ttfb_s"] >= 0 and r["run_s"] >= r["ttfb_s"]
     assert {"u1-missed-over", "u2-line-drop", "u3-long-wait", "u4-yesno"} <= ids
+
+
+def _env_tone(hz, ms, gain, rate=16000):
+    """lib/tone.ts: a 12 ms attack to `gain`, then an exponential fall to 0.0001 — a tick is mostly attack"""
+    import math
+    from array import array
+    n, att = int(rate * ms / 1000), int(rate * 0.012)
+    out = array("h")
+    for i in range(n):
+        g = gain * (i / att) if i < att else gain * math.exp(math.log(0.0001 / gain) * (i - att) / max(1, n - att))
+        out.append(int(32767 * g * math.sin(2 * math.pi * hz * i / rate)))
+    return out
+
+
+def test_the_page_cues_are_found_on_the_cue_bus():
+    from array import array
+    q = array("h", [0]) * 8000
+    rec = q + _env_tone(1100, 60, 0.04) + q + _env_tone(784, 150, 0.05) + _env_tone(523, 150, 0.05) + q
+    assert [hz for _, hz in UA.tone_spans(rec, 16000)] == [1100.0, 784.0, 523.0]
+    assert UA.tone_spans(q * 3, 16000) == []
+
+
+def test_a_silence_is_counted_from_where_he_stopped_speaking():
+    ua = UA.UserAgent(Fake([]), "g")
+    ua.tl.add(1000, "you", "A long dictation. Over.")
+    ua.spoke_end = 16000  # he talked for 15 s
+    assert ua.due(17000) is None and ua.due(20000) is None
+    assert ua.due(21200) == "silence"

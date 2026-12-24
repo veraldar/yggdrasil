@@ -485,7 +485,7 @@ class RRun(DRun):
         if not self.wait_reachable(True, 60):
             raise RigError(f"home never saw {rsa.LAB} answer: {self.root_entry()}")
         self.lab_proxy = self.root_entry().get("main_proxy") or rsa.post(self.home["brain"] + f"/root/{rsa.LAB}/adopt", {"id": self.lab_main}).get("proxy")
-        self.phone = Phone("owner", self.logs, {"noiseDb": None, "echo": 0}, headed=self.a.headed)
+        self.phone = Phone("owner", self.logs, {"noiseDb": None, "echo": 0, "captureCues": True}, headed=self.a.headed)
         self.url = self.home["app"] + f"/session/main?id={self.home_main}"
         self.phone.call("open", tab=self.tab, url=self.url, timeout=90)
         self.handsfree_on()
@@ -848,6 +848,7 @@ class Hearing(threading.Thread):
         self.stop_ev = threading.Event()
         self.rate = 16000
         self.rec, self.rec_t0 = array("h"), None
+        self.cue_rec, self.cue_t0 = array("h"), None  # the page's own WebAudio (the cue tones) — a third bus, never the reply bus
         self.acc, self.acc_t = array("h"), None
         self.quiet_ms, self.last_loud = 0, 0
         self.jobs, self.pending = __import__("queue").Queue(), 0
@@ -871,6 +872,15 @@ class Hearing(threading.Thread):
                     rate, smp = speech.read_wav(r["path"])
                     self.rate = rate
                     self._feed(r["t0"], smp)
+                rc = self.r.phone.call("pull", tab=self.r.tab, bus="cue", path=os.path.join(self.r.audio, "hear-cue.wav"))
+                if rc.get("n"):
+                    _, csmp = speech.read_wav(rc["path"])
+                    if self.cue_t0 is None:
+                        self.cue_t0 = rc["t0"]
+                    want = int((rc["t0"] - self.cue_t0) / 1000 * self.rate)
+                    if want > len(self.cue_rec):
+                        self.cue_rec.extend(array("h", [0]) * (want - len(self.cue_rec)))
+                    self.cue_rec.extend(csmp)
                 if time.time() >= next_cues:
                     next_cues = time.time() + 1.0
                     for c in UA.cue_events(self.r.since(self.t0)["diag"]):
@@ -935,11 +945,11 @@ class Hearing(threading.Thread):
     def stop(self):
         self.stop_ev.set()
         self.join(8)
+        if self.acc_t is not None:
+            self._flush()
         end = time.time() + 20
         while self.pending and time.time() < end:
             time.sleep(0.2)
-        if self.acc_t is not None:
-            self._flush()
 
 
 def app_pids(name):
@@ -958,7 +968,7 @@ def run_reactive_play(self, scn, mode, llm, nocues=False, clip=False):
     self.say_wav({"segments": scn["opening"]["segments"], "over": scn["opening"].get("over")})  # his opening is synthesized before the clock
     self.new_session(f"reactive {scn['id']} {mode}")
     self.set_mode(mode)
-    self.phone.call("eval", tab=self.tab, js=f"localStorage.setItem('oz-cues', '{'0' if nocues else '1'}')")
+    self.phone.call("eval", tab=self.tab, js=f"(localStorage.setItem('oz-cues', '{'0' if nocues else '1'}'), 1)")
     q = [{"text": r["text"], "ttfb_s": r["ttfb_s"], "run_s": r["run_s"]} for r in scn["replies"] + scn.get("spare", [])]
     json.dump({"q": q}, open(self.replay_q, "w"))
     for bus in ("reply", "mic"):
@@ -1021,6 +1031,7 @@ def run_reactive_play(self, scn, mode, llm, nocues=False, clip=False):
         rec["closes"] = rec["played_over"] or bool(RX.ANSWER_RX.search(intended))
         ua.append(rec)
         tl.add(r["t0"] - t0, "you", intended)
+        agent.spoke_end = r["t1"] - t0
         return rec
 
     timed_out = final_asked = False
@@ -1044,8 +1055,10 @@ def run_reactive_play(self, scn, mode, llm, nocues=False, clip=False):
                     continue
             popped = len(q) - len(json.load(open(self.replay_q)).get("q") or [])
             msgs = [m for m in self.messages(self.hb, self.sid) if m["role"] == "assistant" and m["created"] >= t0 - 2000]
+            # the replies are all written, and the speaker has been quiet for 6 s and ≥ 10 s after the last was finished (its sentences are spoken one by one)
+            fin = max([m["completed"] for m in msgs if m["completed"]] or [0]) - t0
             settled = (popped >= len(scn["replies"]) and sum(1 for m in msgs if m["completed"]) >= popped
-                       and now >= hear.busy_until(now) + 6000 and now >= max([u["t1"] - t0 for u in ua] or [0]) + 6000)
+                       and now >= hear.busy_until(now) + 6000 and now >= fin + 10000 and now >= max([u["t1"] - t0 for u in ua] or [0]) + 6000)
             if settled:
                 if final_asked:
                     break
@@ -1089,7 +1102,7 @@ def run_reactive_play(self, scn, mode, llm, nocues=False, clip=False):
         m = next((m for m in msgs if m["completed"] and RS.overlap(rep["text"][:160], m["text"]) >= 0.8), None)
         done.append(m["completed"] if m else None)
     agent_lines = [(t, m) for t, m in self.agent_lines(t0 - 500) if re.search(r"turn_state →|keyword commit|turn → opencode|heard over|echo of|their turn|voice command|conv=|line cut|line back|duck|paused|early|thanks|cue", m)]
-    tones = [(round(a_ * 1000 + (hear.rec_t0 or 0)), hz) for a_, hz in UA.tone_spans(hear.rec, hear.rate)] if len(hear.rec) else []
+    tones = [(round(a_ * 1000 + (hear.cue_t0 or 0)), hz) for a_, hz in UA.tone_spans(hear.cue_rec, hear.rate)] if len(hear.cue_rec) else []
     tr = {"t_end": t_end, "ua": ua, "cues": cues, "tones": tones, "drop": drop, "asks": agent.asks, "spans": sn["reply"], "tts": sn["tts"], "badge": badge,
           "agent": agent_lines, "done": done, "waits": [], "env": env,
           "brain": [{"t": c["t"], "heard": c["heard"]} for c in self.model_calls(HOME, t0, "voice_turn") if "Good morning" not in c["heard"]]}

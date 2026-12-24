@@ -148,6 +148,7 @@ class UserAgent:
         self.n_asked = 0
         self.asks = []             # [{t, why, ms, said}]
         self.seen = 0              # events (by their number) taken in at the last decision
+        self.spoke_end = 0         # ms: when he last stopped speaking (a silence is counted from there, not from where he began)
 
     def due(self, now, speaking=False, phone_busy_until=0):
         """why to ask the model now (or None). `speaking`: he is talking. `phone_busy_until`: the phone's sound ended at / is going on."""
@@ -157,8 +158,8 @@ class UserAgent:
         fresh = [e for e in self.tl.snapshot() if e["n"] >= self.seen and e["kind"] != "you"]  # his own words are not news to him
         if fresh and now - max(e["t"] for e in fresh) >= self.react_s * 1000 and now >= phone_busy_until + self.react_s * 1000:
             return "event"
-        ref = max(last_ev, self.last_ask)
-        gap = self.quiet_s if self.last_ask <= last_ev else self.again_s
+        ref = max(last_ev, self.last_ask, self.spoke_end)
+        gap = self.quiet_s if self.last_ask <= max(last_ev, self.spoke_end) else self.again_s
         if now - ref >= gap * 1000 and now >= phone_busy_until + 1000:
             return "silence"
         return None
@@ -228,23 +229,21 @@ def is_tone(samples, rate, hz_list=(523.0, 784.0, 1100.0), min_share=0.6, max_s=
     return first if loud else None
 
 
-def tone_spans(samples, rate, hz_list=(523.0, 784.0, 1100.0), win_s=0.05, min_share=0.6, min_rms=60):
-    """cue tones in a whole recording: [(t_s, hz)] — consecutive windows of the same pure tone are one tone"""
+def tone_spans(samples, rate, hz_list=(523.0, 784.0, 1100.0), win_s=0.05, min_share=0.25, min_rms=60):
+    """cue tones in a recording of the CUE bus (the page's own WebAudio: nothing but the cues): [(t_s, hz)] — consecutive windows of the same
+    tone are one. The tick is 60 ms with a fast decay, so its energy is spread: a share of 0.25 of a 50 ms window at one of the three lines
+    is a tone here (on a bus that carries only tones)."""
     w = int(win_s * rate)
     out, last = [], None
-    for i in range(0, len(samples) - w, w):
+    for i in range(0, len(samples) - w, w // 2):
         seg = samples[i:i + w]
         e = sum(x * x for x in seg) / w
         if e < min_rms * min_rms:
             last = None
             continue
-        hz = None
-        for h in hz_list:
-            a = goertzel_amp(seg, rate, h)
-            if (a * a / 2) / e >= min_share:
-                hz = h
-                break
-        if hz is None:
+        shares = [(((goertzel_amp(seg, rate, h) ** 2) / 2) / e, h) for h in hz_list]
+        sh, hz = max(shares)
+        if sh < min_share:
             last = None
         elif last != hz:
             out.append((round(i / rate, 2), hz))

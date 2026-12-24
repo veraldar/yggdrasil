@@ -32,7 +32,7 @@
     events: [], // {t, kind, ...}
     diag: [], // the app's own diag events (voice timeline)
     ui: [], // hands-free UI transitions {t, state}
-    spans: { reply: [], mic: [] }, // loud spans {a, b, peak}
+    spans: { reply: [], mic: [], cue: [] }, // loud spans {a, b, peak}
     ready: null,
   });
   const now = () => Date.now();
@@ -80,14 +80,18 @@
     V.micBus.connect(sink);
     V.replyBus.connect(sink);
     if (V.cfg.noiseDb != null) noiseBed(V.cfg.noiseDb, V.cfg.noiseColor || 'pink');
-    V.rec = { reply: [], mic: [] };
+    V.rec = { reply: [], mic: [], cue: [] };
+    // the page's own WebAudio (the cue tones of lib/tone.ts go to ITS AudioContext's speaker, not to an <audio> element) is tapped onto a
+    // THIRD bus, only when the rig asks (cfg.captureCues): never mixed into the reply bus, so no reply span or level changes for any other rig
+    V.cueBus = ctx.createGain();
+    V.cueBus.connect(sink);
     V.ready = ctx.audioWorklet
       .addModule(URL.createObjectURL(new Blob([WORKLET], { type: 'application/javascript' })))
       .then(() => {
-        for (const bus of ['reply', 'mic']) {
+        for (const bus of V.cfg.captureCues ? ['reply', 'mic', 'cue'] : ['reply', 'mic']) {
           const n = new AudioWorkletNode(ctx, 'vsim-rec', { numberOfInputs: 1, numberOfOutputs: 0 });
           n.port.onmessage = (m) => onBlock(bus, m.data.f0, m.data.d);
-          (bus === 'reply' ? V.replyBus : V.micBus).connect(n);
+          (bus === 'reply' ? V.replyBus : bus === 'mic' ? V.micBus : V.cueBus).connect(n);
         }
         ev('recorder-up', { rate: ctx.sampleRate });
       })
@@ -95,6 +99,29 @@
     ctx.onstatechange = () => ev('ctx-' + ctx.state, {});
     if (ctx.state !== 'running') ctx.resume().catch(() => {});
     return ctx;
+  }
+
+  if (V.cfg.captureCues) {
+    const origConnect = AudioNode.prototype.connect;
+    const taps = new WeakMap(); // a page's AudioContext → its tap
+    AudioNode.prototype.connect = function (dest, ...rest) {
+      const r = origConnect.call(this, dest, ...rest);
+      try {
+        if (typeof AudioDestinationNode !== 'undefined' && dest instanceof AudioDestinationNode && this.context !== ctx && dest.context !== ctx) {
+          C();
+          let md = taps.get(dest.context);
+          if (!md) {
+            md = dest.context.createMediaStreamDestination();
+            taps.set(dest.context, md);
+            ctx.createMediaStreamSource(md.stream).connect(V.cueBus);
+          }
+          origConnect.call(this, md);
+        }
+      } catch (e) {
+        ev('cue-tap-failed', { msg: String(e) });
+      }
+      return r;
+    };
   }
 
   function noiseBed(db, color) {
