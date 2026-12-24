@@ -160,3 +160,40 @@ def test_two_replies_that_open_alike_are_told_apart():
     tts = [{"t": 1, "text": "Understood: the harbour survey is closed, nothing is left to check."}, {"t": 9, "text": "Understood."}, {"t": 10, "text": "I will go on with that instead."}]
     assert rs.tts_assign(case, tts) == [0, 1]
     assert rs.tts_assign(case, tts[:1]) == [0, None]  # the second never reached the voice
+
+
+def test_squeeze_silence_cuts_long_quiet_only():
+    from array import array
+    rate = 1000
+    loud = array("h", [5000] * 300)
+    quiet_long = array("h", [0] * 10_000)  # 10 s
+    quiet_short = array("h", [0] * 1_000)  # 1 s
+    a = loud + quiet_long + loud + quiet_short + loud
+    r = array("h", [0] * len(a))
+    sa, sr = rs.squeeze_silence(a, r, rate)
+    assert len(sa) == len(sr) and len(sa) < len(a) - 8_000 and len(sa) > 300 * 3 + 1_000  # the 10 s became ~1 s, the 1 s stayed
+
+
+def test_level_drop_duck_and_stop():
+    env = [1000.0] * 60 + [400.0] * 30 + [1000.0] * 30  # 6 s loud, a 3 s duck to 40 %, loud again (0.1 s hops)
+    assert rs.level_drop(env, 60) == 0  # the duck is on at once
+    assert rs.level_drop(env, 55) == 500
+    stop = [1000.0] * 60 + [0.0] * 60
+    assert rs.level_drop(stop, 70) == 0
+    assert rs.level_drop([1000.0] * 120, 60) is None  # nothing changed
+    assert rs.level_drop([0.0] * 120, 60) == "not-playing"
+
+
+def test_held_ignores_the_queue_behind_an_earlier_reply():
+    case = {"replies": [{"text": "The harbour survey is finished and the pier is fine."}, {"text": "Understood, I will book the railing repair for Tuesday morning."}]}
+    spans = [{"a": 2_000, "b": 30_000}]  # reply 0 is said until 30 s
+    tts = [{"t": 1_500, "text": "The harbour survey is finished and the pier is fine."}, {"t": 31_000, "text": "Understood, I will book the railing repair for Tuesday morning."}]
+    tr = trace(done=[1_000, 10_000], tts=tts, spans=spans, agent=[(5_000, "keyword commit (over)")])
+    s = rs.score(case | {"expect": {}}, tr)
+    assert s["held"] == 0 and s["reply_waits_s"][1] == 1.0  # it waited 1 s after the other finished, not 21 s
+
+
+def test_assign_fallback_for_a_reply_whose_opening_was_said_in_an_earlier_unit():
+    case = {"replies": [{"text": "Alpha one two three four five. Bravo six seven eight."}, {"text": "Understood the plan completely and fully. Carry on with the plan today."}]}
+    tts = [{"t": 1, "text": "Alpha one two three four five."}, {"t": 5, "text": "the plan completely and fully."}]
+    assert rs.tts_assign(case, tts) == [0, 1]

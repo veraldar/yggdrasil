@@ -13,6 +13,8 @@ A TRACE is what the runner recorded while one replay case ran in one mode:
 and the CASE (its replies and expectations). Scores (None = not applicable to this case):
   over_to_sound_ms     the case's last closing act ("over", or the tap) → the first sound of the reply it triggered
   talkover_to_silence_ms  the owner's talk-over / "stop" → the reply's sound goes quiet (None + never_silenced: it never did)
+  talkover_to_duck_ms  the same start → the reply's LEVEL falls under half (−6 dB) for 0.3 s: a duck or a stop (from the recorded speaker audio)
+  junk_ducked          junk / backchannel words after which the reply's level fell (a duck that comes back is fine, a pause is not)
   wer                  WER of the words the brain got against the words he said (his "over" removed)
   turns_sent / turns_expected  turns that reached the brain vs. what the case expects
   commands             "stop" / "switch to …" the agent took as a command (a log line "voice command (…)")
@@ -83,6 +85,13 @@ def tts_assign(case, tts):
             if (len(tw) < 6 and tw == head) or overlap(" ".join(key[:6]), " ".join(tw[:12])) >= 0.7:
                 hit = n
                 break
+        if hit is None and key:  # its opening was said inside an earlier unit (early start merges / splits): the first unit made of its words
+            kw = set(key)
+            for n in range(floor, len(tts)):
+                tw = norm_words(tts[n].get("text", ""))
+                if len(tw) >= 4 and sum(w in kw for w in tw) / len(tw) >= 0.9:
+                    hit = n
+                    break
         out.append(hit)
         if hit is not None:
             floor = hit + 1
@@ -106,6 +115,42 @@ def reply_onset(case, tr, k):
     t = tr["tts"][n]["t"]
     sp = [s for s in tr["spans"] if s["b"] >= t - 50]
     return min(s["a"] for s in sp) if sp else None
+
+
+def playing_until(spans, onset, gap_ms=1500):
+    """wall ms the sound that began at `onset` ends: the end of the chain of loud spans with gaps < gap_ms"""
+    sp = sorted((x for x in spans if x["b"] >= onset), key=lambda x: x["a"])
+    end = onset
+    for x in sp:
+        if x["a"] - end > gap_ms and end > onset:
+            break
+        end = max(end, x["b"])
+    return end
+
+
+def rms_env(samples, rate, hop_s=0.1):
+    """RMS of each hop_s window of an int16 mono recording"""
+    h = max(1, int(hop_s * rate))
+    out = []
+    for i in range(0, len(samples) - h + 1, h):
+        seg = samples[i:i + h]
+        out.append((sum(x * x for x in seg) / len(seg)) ** 0.5)
+    return out
+
+
+def level_drop(env, i0, hop_s=0.1, ref_s=3.0, ratio=0.5, hold_s=0.3, within_s=6.0, floor=250):
+    """ms from env index i0 (the owner's first sound) until the reply's level falls under `ratio` of what it was just before and stays so for
+    hold_s — a duck (−6 dB) or a stop. None = it never did within within_s; 'not-playing' = nothing was loud before i0."""
+    ref_n = int(ref_s / hop_s)
+    before = sorted(v for v in env[max(0, i0 - ref_n):i0] if v > floor)
+    if len(before) < 5:
+        return "not-playing"
+    ref = before[len(before) // 2]
+    hold = max(1, int(hold_s / hop_s))
+    for i in range(max(0, i0), min(len(env) - hold + 1, i0 + int(within_s / hop_s))):
+        if all(v < ratio * ref for v in env[i:i + hold]):
+            return int((i - i0) * hop_s * 1000)
+    return None
 
 
 def silence_after(spans, t0, t_end, gap_ms=SILENCE_MS):
@@ -152,6 +197,19 @@ def score(case, tr):
             out["never_silenced"] = True
         elif r != "not-playing":
             out["talkover_to_silence_ms"] = int(max(0, r - tos[0]["t0"]))
+    # the reply's LEVEL after each owner sound over it (a duck is a −6 dB drop, a stop is silence): from the recorded speaker
+    out["levels"], out["talkover_to_duck_ms"], out["junk_ducked"] = [], None, 0
+    env = tr.get("env")
+    if env:
+        for s_ in steps:
+            if s_.get("tag") in ("talkover", "stop", "junk", "backchannel"):
+                i0 = int((s_["t0"] - env["t0"]) / 1000 / env["hop_s"])
+                d = level_drop(env["v"], i0, env["hop_s"])
+                out["levels"].append({"tag": s_["tag"], "drop_ms": d})
+                if s_["tag"] in ("junk", "backchannel") and isinstance(d, int):
+                    out["junk_ducked"] += 1
+        tod = [x["drop_ms"] for x in out["levels"] if x["tag"] in ("talkover", "stop")]
+        out["talkover_to_duck_ms"] = tod[0] if tod and isinstance(tod[0], int) else None
     # lost words
     said = " ".join(strip_over(step_text(s)) for s in steps if s.get("do") == "say" and s.get("content"))
     heard = " ".join(strip_over(b["heard"]) for b in tr["brain"])
@@ -160,6 +218,7 @@ def score(case, tr):
     out["commands"] = sum(1 for t, m in tr["agent"] if "voice command (" in m)  # "stop" / "switch to …" taken as a command by the agent
     # held replies / unspoken replies
     closed_at = sorted(t for t, m in tr["agent"] if CLOSERS_RX.search(m))
+    tts_idx = tts_assign(case, tr["tts"])
     held, unspoken, waits = 0, 0, []
     for k, rep in enumerate(replies):
         done = tr["done"][k] if k < len(tr["done"]) else None
@@ -171,7 +230,12 @@ def score(case, tr):
             continue
         t_req = tr["tts"][n]["t"]
         t_closed = max([t for t in closed_at if t <= t_req] or [0])
-        w = (t_req - max(done, t_closed)) / 1000
+        t_free = 0  # one reply at a time, oldest first: waiting behind the earlier reply's sound is the queue, not a hold
+        if k > 0 and tts_idx[k - 1] is not None:
+            on = reply_onset(case, tr, k - 1)
+            if on is not None:
+                t_free = playing_until(tr["spans"], on)
+        w = (t_req - max(done, t_closed, t_free)) / 1000
         waits.append(round(w, 1))
         held += w > HELD_S
     out["held"], out["unspoken"], out["reply_waits_s"] = held, unspoken, waits
@@ -210,8 +274,8 @@ def score(case, tr):
     return out
 
 
-NUMERIC = ("over_to_sound_ms", "talkover_to_silence_ms", "wer")
-COUNTS = ("commands", "held", "unspoken", "open_at_end", "junk_paused", "junk_sent", "sent_lost", "sent_repeated", "turns_sent", "never_silenced", "reply_paused_any")
+NUMERIC = ("over_to_sound_ms", "talkover_to_silence_ms", "talkover_to_duck_ms", "wer")
+COUNTS = ("commands", "junk_ducked", "held", "unspoken", "open_at_end", "junk_paused", "junk_sent", "sent_lost", "sent_repeated", "turns_sent", "never_silenced", "reply_paused_any")
 
 
 def median(xs):
@@ -236,7 +300,7 @@ def aggregate(scores):
 
 def table(agg, cases, modes=("classic", "new")):
     """markdown: one row per case, classic | new for each score"""
-    cols = [("over→sound ms", "over_to_sound_ms"), ("talk-over→silence ms", "talkover_to_silence_ms"), ("WER", "wer"), ("held", "held"),
+    cols = [("over→sound ms", "over_to_sound_ms"), ("talk-over→duck ms", "talkover_to_duck_ms"), ("talk-over→silence ms", "talkover_to_silence_ms"), ("WER", "wer"), ("held", "held"),
             ("open at end", "open_at_end"), ("junk paused", "junk_paused"), ("lost / repeated", None), ("turns sent", "turns_sent"), ("cmds", "commands")]
     lines = ["| case | " + " | ".join(f"{c[0]} ({modes[0]} / {modes[1]})" if len(modes) > 1 else c[0] for c in cols) + " |",
              "|---|" + "---|" * len(cols)]
@@ -263,3 +327,27 @@ def table(agg, cases, modes=("classic", "new")):
             row.append(" / ".join(fmt(agg.get((c["id"], m)), key) for m in modes))
         lines.append("| " + " | ".join(row) + " |")
     return "\n".join(lines)
+
+
+def squeeze_silence(am, ar, rate, thr=250, max_quiet_s=2.5, keep_s=1.0, win_s=0.05):
+    """the two channels of a clip (int16 arrays: owner, reply) with every stretch where BOTH are quiet for > max_quiet_s cut down to keep_s
+    (the replay waits for STT and the brain: a clip of the whole case is mostly silence). Returns the two shorter arrays."""
+    from array import array
+    w = max(1, int(win_s * rate))
+    n = min(len(am), len(ar))
+    loud = [max(max(map(abs, am[i:i + w]), default=0), max(map(abs, ar[i:i + w]), default=0)) > thr for i in range(0, n, w)]
+    out_a, out_r = array("h"), array("h")
+    i, nw = 0, len(loud)
+    while i < nw:
+        j = i
+        while j < nw and loud[j] == loud[i]:
+            j += 1
+        a, b = i * w, min(n, j * w)
+        if not loud[i] and (b - a) / rate > max_quiet_s:
+            half = int(keep_s / 2 * rate)
+            out_a.extend(am[a:a + half]); out_r.extend(ar[a:a + half])
+            out_a.extend(am[b - half:b]); out_r.extend(ar[b - half:b])
+        else:
+            out_a.extend(am[a:b]); out_r.extend(ar[a:b])
+        i = j
+    return out_a, out_r

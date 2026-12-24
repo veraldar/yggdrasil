@@ -700,6 +700,16 @@ class RRun(DRun):
             stop.set()
         t_end = now_ms()
         sn = self.since(t_case)
+        env = clip_paths = None
+        try:  # what the speaker played, from the case's start: its level envelope scores a duck (a −6 dB drop) as well as a stop
+            pr = self.phone.call("pull", tab=self.tab, bus="reply", path=os.path.join(self.audio, f"reply-{case['id']}-{mode}.wav"))
+            pm = self.phone.call("pull", tab=self.tab, bus="mic", path=os.path.join(self.audio, f"mic-{case['id']}-{mode}.wav"))
+            if pr.get("n"):
+                rr, ar_ = speech.read_wav(pr["path"])
+                env = {"t0": pr["t0"], "hop_s": 0.1, "v": RS.rms_env(ar_, rr, 0.1)}
+            clip_paths = (pm, pr)
+        except Exception as e:  # noqa: BLE001
+            fault["pull-failed"] = str(e)[:100]
         msgs = [m for m in self.messages(self.hb, self.sid) if m["role"] == "assistant" and m["created"] >= t_case - 2000]
         done = []
         for rep in case["replies"]:
@@ -708,7 +718,7 @@ class RRun(DRun):
         agent = [(t, m) for t, m in self.agent_lines(t_case - 500) if re.search(r"turn_state →|keyword commit|turn → opencode|heard over|echo of|their turn|voice command|conv=|line cut|line back|duck|paused|early|thanks", m)]
         tr = {"t_end": t_end, "steps": steps, "spans": sn["reply"], "tts": sn["tts"], "badge": badge, "agent": agent,
               "brain": [{"t": c["t"], "heard": c["heard"]} for c in self.model_calls(HOME, t_case, "voice_turn") if "Good morning" not in c["heard"]],
-              "done": done, "waits": waits}
+              "done": done, "waits": waits, "env": env}
         tail_badge = [{"t": b["t"] - t_case, "turn": b.get("turn"), "paused": b.get("paused"), "deck": b.get("deck"), "want": b.get("want")} for b in badge[-3:]]
         sc = RS.score(case, tr)
         # this box's CPU voice: a reply whose first audio takes > 20 s makes the app give up ("tts: no first audio after 20000ms") — the play
@@ -723,8 +733,13 @@ class RRun(DRun):
                          "spans": [[x["a"] - t_case, x["b"] - t_case] for x in sn["reply"]][:60],
                          "page": [f"{(d['t'] - t_case) // 1000}s {d['msg'][:110]}" for d in sn["diag"] if re.search(r"voice\]|early|reply|deck|hold|turn|speak|tts|mic|echo|pause|duck", d["msg"])][-40:],
                          "agent": [[t - t_case, m[:140]] for t, m in agent][:80]}}
-        if clip:
-            self.save_clip(case["id"], mode)
+        if clip and clip_paths:
+            self.save_clip(case["id"], mode, *clip_paths)
+        for pth in (clip_paths or ()):
+            try:
+                os.remove(pth["path"]) if pth.get("path") else None
+            except OSError:
+                pass
         return out
 
     def _drop_line(self, fault):
@@ -776,11 +791,9 @@ class RRun(DRun):
                 return
             time.sleep(0.7)
 
-    def save_clip(self, cid, mode):
+    def save_clip(self, cid, mode, pm, pr):
         d = os.path.join(self.a.out, "clips")
         os.makedirs(d, exist_ok=True)
-        pm = self.phone.call("pull", tab=self.tab, bus="mic", path=os.path.join(self.audio, f"clip-mic-{cid}-{mode}.wav"))
-        pr = self.phone.call("pull", tab=self.tab, bus="reply", path=os.path.join(self.audio, f"clip-reply-{cid}-{mode}.wav"))
         if not (pm.get("n") and pr.get("n")):
             return
         rm, am = speech.read_wav(pm["path"])
@@ -791,6 +804,7 @@ class RRun(DRun):
         n = max(len(am), len(ar))
         am.extend(array("h", [0]) * (n - len(am)))
         ar.extend(array("h", [0]) * (n - len(ar)))
+        am, ar = RS.squeeze_silence(am, ar, rm)  # the waits for STT and the brain cut to a second: a clip of what was said and heard
         st = array("h")  # owner on the left, the reply on the right: one stereo file per (case, mode)
         for x, y in zip(am, ar):
             st.append(x)
