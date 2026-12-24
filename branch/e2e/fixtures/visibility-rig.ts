@@ -335,17 +335,17 @@ export async function standInAgent(browser: Browser, lk: NonNullable<ReturnType<
     turnAsks: () => page.evaluate(() => (window as unknown as { __turnAsks: number }).__turnAsks),
     /** duplex 12-17: the agent pushes the owner's turn (open / closed) to the phone — turn_state —
      *  and answers the turn_open query the same (the fallback) */
-    pushTurn: async (open: boolean) => {
+    pushTurn: async (open: boolean, then?: 'answer' | 'resume') => {
       await page.evaluate(
-        async ({ open, to }) => {
+        async ({ open, to, then }) => {
           const w = window as unknown as { __room: import('livekit-client').Room; __turnOpen: boolean; __seq?: number };
           w.__turnOpen = open;
           w.__seq = (w.__seq || 0) + 1;
           await w.__room.localParticipant
-            .performRpc({ destinationIdentity: to, method: 'turn_state', payload: JSON.stringify({ open, seq: w.__seq }) })
+            .performRpc({ destinationIdentity: to, method: 'turn_state', payload: JSON.stringify({ open, seq: w.__seq, ...(then ? { then } : {}) }) })
             .catch(() => 'no-method'); // an older page has none
         },
-        { open, to: `user_${room}` }
+        { open, to: `user_${room}`, then }
       );
     },
     /** the agent's free_state RPC after a keyword commit ("… over"): today it shuts the phone's mic */

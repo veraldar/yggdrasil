@@ -5,6 +5,8 @@
 #   2  conv-ab.spec.ts   CV_MODE=new      the chip + the phone's half of the duck                                      → GREEN
 #   3  conv-ab.spec.ts   CV_MODE=classic  the duck arm against a classic phone (CV-3) must go RED                      → 1 red
 #   4  test_conv.py      CONV=classic     the agent's arms against a classic room: the NEW arms go RED, CL arms stay green
+#   5  slice 2 (W3 / O4 / T2, ON HOLD — not wired, not behind "new"): the code still works when switched on
+#      (DUPLEX_SLICE2=1 + oz-slice2=1) and is OFF by default (test_slice2.py OFF arms, conv-hold.spec.ts HD-0)
 # A condition's arm that cannot go red in classic proves nothing. The verdict is the last line: "== A/B: GREEN|RED".
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -30,5 +32,9 @@ echo "== 4/4 the agent's arms, classic room $(date +%T)"
 nred=$(grep -c "^FAIL" "$OUT/4.log"); ncl=$(grep -c "^FAIL CL" "$OUT/4.log")
 echo "classic room: $nred new-rule arms red, $ncl classic arms red"
 [ "$nred" -ge 8 ] && [ "$ncl" = 0 ] && echo "ok   the new arms go red in classic, the classic arms stay green" || { echo "FAIL classic arms"; rc=1; }
+echo "== 5/5 slice 2 (on hold): OFF by default, works when switched on $(date +%T)"
+(cd "$ROOT/branch/voice" && PYTHONDONTWRITEBYTECODE=1 timeout 120 "$PY" test_slice2.py 2>&1 | grep -E "^(FAIL|GREEN|RED)") || rc=1
+DX_SKIP_AGENT=1 DX_SPEC='conv-hold\.spec\.ts$' "$HERE/duplex-e2e.sh" "${1:-$ROOT/branch}" > "$OUT/5.log" 2>&1 || { rc=1; tail -20 "$OUT/5.log"; }
+grep -E "✓|✘|passed|failed" "$OUT/5.log"
 [ $rc = 0 ] && echo "== A/B: GREEN $(date +%T)" || echo "== A/B: RED $(date +%T)"
 exit $rc

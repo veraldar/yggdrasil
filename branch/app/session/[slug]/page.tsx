@@ -48,11 +48,13 @@ import {
   setPlayGate,
   setQuietGate,
   duckSpeech,
+  unsaidRest,
   applyVoiceCommand,
 } from '@/lib/speech';
-import { noteMic, quietWait } from '@/lib/quiet-gate';
+import { noteMic, quietFor, quietWait } from '@/lib/quiet-gate';
+import { TONE_PAUSE_MS, slice2On, toneHoldMs } from '@/lib/slice2';
 import { LineCue, cuesOn } from '@/lib/cues';
-import { playLineBack, playLineDrop, playTick } from '@/lib/tone';
+import { playLineBack, playLineDrop, playTick, playTone } from '@/lib/tone';
 import { CONV_TOAST, type Conv, convLine, readConv, writeConv } from '@/lib/conv';
 import { shouldAutoSpeak } from '@/lib/auto-speak';
 import { EarlyReply } from '@/lib/early-speech';
@@ -2118,6 +2120,18 @@ export default function SessionView({
         }
         return 'ok';
       });
+      // W3 (slice 2, on hold): "send?" — the words he said sit unsent after a quiet; the card asks, nothing is said
+      room.localParticipant.registerRpcMethod('send_offer', async (data) => {
+        try {
+          const o = JSON.parse(data.payload);
+          if (!slice2On()) return 'ignored';
+          setOffer(o.on ? { words: Number(o.words) || 0 } : null);
+          diagEvent('voice', convLine(convRef.current, o.on ? `send? ${o.words} words wait` : 'send? withdrawn'));
+        } catch {
+          return 'bad-payload';
+        }
+        return 'ok';
+      });
       // F1: a reconnect of this room is a cut — told to the agent once the line is back
       let cutAt = 0;
       room.on(RoomEvent.Reconnecting, () => {
@@ -2134,7 +2148,7 @@ export default function SessionView({
       room.localParticipant.registerRpcMethod('turn_state', async (data) => {
         try {
           const o = JSON.parse(data.payload);
-          turnRpcRef.current(!!o.open, Number(o.seq) || 0);
+          turnRpcRef.current(!!o.open, Number(o.seq) || 0, o.then === 'answer' || o.then === 'resume' ? o.then : undefined);
         } catch {
           return 'bad-payload';
         }
@@ -2738,7 +2752,7 @@ export default function SessionView({
   const catchupRef = useRef<Msg[]>([]);
   const sayRef = useRef<{ text: string; time: number; autoReply?: boolean } | null>(null);
   const [backlogTick, setBacklogTick] = useState(0);
-  const turnRpcRef = useRef<(open: boolean, seq: number) => void>(() => {});
+  const turnRpcRef = useRef<(open: boolean, seq: number, then?: 'answer' | 'resume') => void>(() => {});
   const earlyRpcRef = useRef<(turn: string, seq: number, text: string, done: boolean) => boolean>(() => false);
   earlyRpcRef.current = (turn, seq, text, done) => {
     // only while a hands-free turn is being answered (after "over", the cycle is processing)
@@ -2802,13 +2816,27 @@ export default function SessionView({
   const [turnOpen, setTurnOpen] = useState(false);
   const turnOpenRef = useRef(false);
   const turnSeqRef = useRef({ seq: 0, at: 0 });
+  const toneTurnRef = useRef(false); // T2 (slice 2): this turn already had its tone
+  // O4 (slice 2, on hold): the reply the owner talked over and an answer replaced — what it had not said, kept for ▶ "rest"
+  const [rest, setRest] = useState<{ key: string; text: string } | null>(null);
+  // W3 (slice 2, on hold): the agent asks, on the card and never aloud, whether to send the words that have waited
+  const [offer, setOffer] = useState<{ words: number } | null>(null);
   const talkPausedRef = useRef(false); // the deck is paused because the owner's words opened their turn
   const playNowRef = useRef(false); // the owner chose to hear it now (▶): their open turn does not pause it
-  function releaseHeldReply(why: string) {
+  function releaseHeldReply(why: string, then?: 'answer' | 'resume') {
     const sp = getSpeech();
     if (talkPausedRef.current) {
       talkPausedRef.current = false;
-      if (sp.phase === 'paused') {
+      if (sp.phase === 'paused' && then === 'answer' && slice2On()) {
+        // O4 (slice 2, on hold): his words over the reply were a question or a correction — the agent answers them; the rest
+        // of the old reply is not spoken, it stays readable with ▶ "rest" on its bubble
+        const text = unsaidRest();
+        const target = lastAssistant;
+        earlyRef.current?.cancel('talk-over answered');
+        stopSpeech();
+        if (text && target) setRest({ key: target.id || String(target.time), text });
+        diagEvent('voice', convLine(convRef.current, `turn closed (${why}) — an answer comes; the rest of the old reply (${text.length} chars) is not spoken`));
+      } else if (sp.phase === 'paused') {
         diagEvent('voice', `turn closed (${why}) — the paused reply goes on`);
         resumeSpeech();
       }
@@ -2818,19 +2846,22 @@ export default function SessionView({
       releaseSpeech();
     }
   }
-  function applyTurnOpen(open: boolean, why: string) {
+  function applyTurnOpen(open: boolean, why: string, then?: 'answer' | 'resume') {
     if (turnOpenRef.current === open) return;
     turnOpenRef.current = open;
     setTurnOpen(open);
     diagEvent('voice', `your turn ${open ? 'opened' : 'closed'} (${why})`);
-    if (!open) releaseHeldReply(why);
+    if (!open) {
+      toneTurnRef.current = false; // T2 (slice 2): one tone per turn
+      releaseHeldReply(why, then);
+    }
   }
-  turnRpcRef.current = (open, seq) => {
+  turnRpcRef.current = (open, seq, then) => {
     const last = turnSeqRef.current;
     // an older push that arrived late is ignored; a restarted agent counts from 1 again
     if (seq && seq <= last.seq && Date.now() - last.at < 3000) return;
     turnSeqRef.current = { seq, at: Date.now() };
-    applyTurnOpen(open, 'agent');
+    applyTurnOpen(open, 'agent', then);
   };
   // the owner may open their turn while a reply is being made: its first audio asks again (speech.ts)
   useEffect(() => {
@@ -2873,6 +2904,23 @@ export default function SessionView({
       stopSpeech();
     }
   }, [mode]);
+  // the rest of a talked-over reply goes with the next reply that plays (slice 2, O4)
+  useEffect(() => {
+    if (speech.phase === 'playing') setRest((r) => (r && lastAssistant && (lastAssistant.id || String(lastAssistant.time)) !== r.key ? null : r));
+  }, [speech.phase]);
+  // T2 (slice 2, on hold — lib/slice2.ts): one soft two-note tone per turn when a reply has been held ≥ 20 s and he has paused ≥ 2 s
+  // — never over his voice
+  useEffect(() => {
+    if (!slice2On() || mode !== 'free' || !speech.held || !speech.ready) return;
+    const since = Date.now();
+    const t = setInterval(() => {
+      if (toneTurnRef.current || Date.now() - since < toneHoldMs() || quietFor() < TONE_PAUSE_MS) return;
+      toneTurnRef.current = true;
+      diagEvent('voice', convLine(convRef.current, 'a reply has waited for you ≥ 20 s and you paused — one soft tone'));
+      playTone();
+    }, 250);
+    return () => clearInterval(t);
+  }, [mode, speech.held, speech.ready]);
   // the "wants to speak" card's clock
   const [wantSecs, setWantSecs] = useState(0);
   useEffect(() => {
@@ -4850,6 +4898,18 @@ export default function SessionView({
               setHistIdx(next);
             }}
             onCopyLocator={showLocator}
+            rest={
+              rest && speech.phase === 'idle' && (m.id || String(m.time)) === rest.key
+                ? {
+                    onPlay: () => {
+                      const text = rest.text;
+                      setRest(null);
+                      diagEvent('voice', convLine(convRef.current, 'rest of the old reply played on a tap'));
+                      startSpeech(text, slug);
+                    },
+                  }
+                : null
+            }
             sessionHref={locatorHref}
           />
         ))}
@@ -5526,14 +5586,23 @@ export default function SessionView({
         {...(mode === 'free' ? { 'data-testid': 'free-phase', 'data-cycle': freeCycle } : {})}
       >
         {/* a voice switch (spec S1c/S5): what was heard and where it leads, for a few seconds */}
-        {switchNote && (
+        {switchNote ? (
           <>
             <span className="g" aria-hidden>
               {switchNote.glyph}
             </span>
             <span data-testid="switch-note">{switchNote.text}</span>
           </>
-        )}
+        ) : mode === 'free' && offer ? (
+          <>
+            <span className="g" aria-hidden>
+              ?
+            </span>
+            <span data-testid="send-offer">
+              send? {offer.words} word{offer.words === 1 ? '' : 's'} · say yes, over, or tap
+            </span>
+          </>
+        ) : null}
       </p>
     </main>
   );

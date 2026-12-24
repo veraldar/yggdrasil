@@ -346,6 +346,7 @@ export function SessionMessage({
   raw,
   onCopyLocator,
   sessionHref,
+  rest,
 }: {
   m: Msg;
   queued?: boolean;
@@ -370,6 +371,9 @@ export function SessionMessage({
   onCopyLocator?: (c: LocatorCopy) => void;
   /** the real session id (pinRef) the locator URL names */
   sessionHref?: string | null;
+  /** O4 (slice 2, on hold): the owner talked over this reply and an answer came instead — the rest was not spoken;
+   *  ▶ plays it */
+  rest?: { onPlay: () => void } | null;
 }) {
   const [lightbox, setLightbox] = useState<string | null>(null);
   // html blocks render directly (sandboxed); this holds the one showing code
@@ -621,6 +625,12 @@ export function SessionMessage({
           <span className="text-[var(--oz-dim)] tabular-nums">{fmtSize(f.size)}</span>
         </a>
       ))}
+
+      {rest && (
+        <button type="button" onClick={rest.onPlay} data-testid="rest-chip" className="oz-chip mt-1 text-[var(--oz-info)]">
+          ▶ rest
+        </button>
+      )}
 
       {lightbox && (
         <div

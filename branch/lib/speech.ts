@@ -289,6 +289,17 @@ export function duckSpeech(on: boolean): void {
 export function isDucked(): boolean {
   return ducked;
 }
+/** O4 (slice 2, on hold — lib/slice2.ts): what the reply being said had not said yet — from the start of the sentence it was
+ *  cut in (the words of the unit being spoken: an early-start reply's earlier units were said whole). */
+export function unsaidRest(): string {
+  const text = spokenText;
+  if (!text) return '';
+  const at = Math.min(spokenPlayedChars, text.length);
+  let start = 0;
+  const end = /[.!?…]["')\]]*\s+/g;
+  for (let m = end.exec(text.slice(0, at)); m; m = end.exec(text.slice(0, at))) start = m.index + m[0].length;
+  return text.slice(start).trim();
+}
 let heldAt: { idx: number; offsetSec: number } | null = null; // where the held reply starts
 let pendingFloat: Float32Array | null = null; // received PCM not yet wrapped
 let pendingLen = 0;
