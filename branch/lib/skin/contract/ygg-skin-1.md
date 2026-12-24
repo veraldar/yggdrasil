@@ -1,6 +1,6 @@
 # ygg-skin/1 — the skin contract
 
-Status: 1.0.0 (rev 5.2 — 23 Dec, wireframes rev 2.8: no back key anywhere (the phone's back walks the history), square root tiles two per row in every set, `home` no longer on the session list; text only; rev 5.1 — 23 Dec, wireframes rev 2.7: the app's one header row, ⋮ menu, `sessions` as an icon; text only; rev 5 — 21 Dec, wireframes rev 2.6: one walk for every skin, `ui` sets, `flow` retired, `home` uses, fallback keeps the set; rev 4 — 20 Dec: `sessions` key, dock 130, no portrait slot; rev 3: the repo architecture of 20 Dec — `pack/` + `PACK.sha256`, kinds plain / drawn / live, themes as data, the state rule as code), 2026-12-20.
+Status: 1.0.0 (rev 5.3 — 23 Dec, wireframes rev 2.9: ⋮ opens the session bar (four icon keys, drawn by the set) instead of a text dropdown; text only; rev 5.2 — 23 Dec, wireframes rev 2.8: no back key anywhere (the phone's back walks the history), square root tiles two per row in every set, `home` no longer on the session list; text only; rev 5.1 — 23 Dec, wireframes rev 2.7: the app's one header row, ⋮ menu, `sessions` as an icon; text only; rev 5 — 21 Dec, wireframes rev 2.6: one walk for every skin, `ui` sets, `flow` retired, `home` uses, fallback keeps the set; rev 4 — 20 Dec: `sessions` key, dock 130, no portrait slot; rev 3: the repo architecture of 20 Dec — `pack/` + `PACK.sha256`, kinds plain / drawn / live, themes as data, the state rule as code), 2026-12-20.
 This file is the truth for the app host, the kit and every skin pack. This folder, `contract/`, is the contract: the app copies it at a pin
 (`ygg-skin` commit + hash), nothing is generated from the app. Where a schema or `snapshot.ts` here and this text disagree, fix one of them in
 the same commit. `contract/` = `ygg-skin-1.md` (this text), `snapshot.ts` (the types and the state rule, as code, with its tests),
@@ -255,7 +255,7 @@ Three places, each a rectangle the app owns; a stage only shows (taps pass throu
   session. **Back is the phone's back**, one level at a time, as plain history: session → session list → MAIN → root list, then out of the app. The app draws **no back key on any
   page, in any set** (rev 2.8) — not in the header, not on the root list, not on a list's MAIN bar, not on the app's own pages either; the `roots` key is a place (it opens
   the root list), not a back key. Every forward step of the walk is a push, never a replace. A cold entry (a link, a notification, a reload straight into a session or a
-  list) seeds the missing parents once, so back still steps up one level instead of leaving the app; an open overlay (the ⋮ menu and its sheets, the artifacts viewer)
+  list) seeds the missing parents once, so back still steps up one level instead of leaving the app; an open overlay (the session bar and its sheets, the artifacts viewer)
   pushes one entry, so back closes it before it leaves the page. yggdrasil walks it too (a root tap used to open the
   session list). The skin never defines navigation: the path is the app's.
   - **UI set** (`ui`, §2): the set decides the *shape* of the root tile, the root list, the session list, keys, fields and messages; the skin's **theme** (§6) the
@@ -276,9 +276,14 @@ Three places, each a rectangle the app owns; a stage only shows (taps pass throu
     - **A session:** roots · title … artifacts · ⋮. No `sessions` (the phone's back already goes to the list).
     - **`roots`** is the trunk drawing, first on the left of every header, and opens the root list (on the plain session list it moves from the right to the left).
     - **`artifacts`** stays in the row, on MAIN and on a session that has one.
-    - **⋮ holds the four session keys, closed by default:** show details (the full log and the session card), what this session knows (context), search the transcript,
-      session settings. One tap opens, a tap outside or on ⋮ again or Esc closes; tapping the title still opens settings. The menu follows the set: plain a square
-      dropdown, soft a round sheet, edge a cut-corner panel.
+    - **⋮ opens the session bar (icon keys, drawn by the set)**, closed by default and on every page load. The bar is a second row right under the header, part of the
+      header block and in the flow (it pushes the page down by its own height and covers nothing), only on pages that have ⋮ (MAIN and a session, never a list). It holds
+      **four icon-only keys, no text, label or tooltip on screen** (each has an accessible name), the same four in the same order in every set: show details (the full log
+      and the session card), what this session knows (context), search the transcript, session settings. ⋮ shows as on while the bar is open. It closes on ⋮ again, on any
+      bar key (the key opens its thing and the bar folds) and on the phone's back (opening the bar pushes one history entry). Tapping the title still opens settings. There
+      is no dropdown or list of text rows. **The set draws the bar** — plain square line keys under ⋮ with a rule below, soft round keys on a tinted pill tray, edge four
+      equal cut-corner keys across the width with a 3 px edge — but never changes what the keys do. "Different per skin" means exactly this: the skin's `ui` set picks the
+      bar's look; a pack never ships CSS or script for the app's pages, and a new look is an app release (§6).
     - **`sessions` is an icon key** (a bulleted list), not the word, with the count of sessions of this root that ask for the user as its badge (on `edge` keys the
       badge sits bottom-right inside the key, the cut corner clips the top-right). It is the way from MAIN to the list. While the skin speaks (recede) the header
       steps back and the same icon is the first of the control row (`sessions · ■ · ⏸ · speed`). It stays when the skin falls back. The list's own MAIN
