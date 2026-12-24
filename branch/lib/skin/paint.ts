@@ -1,6 +1,7 @@
 /** The skin's pre-paint (a skin dresses every page of its root, MAIN's included — addendum 14, ruling Q).
  *
- *  A Mochi root must not flash the app's world before well-day. The theme is a data file the provider reads after the
+ *  A skinned root (Mochi: mochi-day) must not flash the app's world before its theme. The theme worn is the root's stored
+ *  theme if the pack has it, else the pack's `default` (lib/skin/pack.ts themeOf, spec §6). The theme is a data file the provider reads after the
  *  roots tree and the manifest have answered — a few hundred ms in which the page is painted in the app's own world.
  *  So, like the root-world pre-paint (lib/world-seed.ts), the last theme worn on a scope is kept on this phone
  *  (`oz-skin-paint`: scope → the `--oz-*` tokens and the colour scheme) and an inline script in the root layout puts it

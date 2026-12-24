@@ -10,6 +10,7 @@ import { skinChanged } from '@/components/skin/skin-provider';
 import { BUILTIN_THEMES } from '@/lib/skin/builtin.gen';
 import { type SkinChoice, type TreeLike, skinInTree } from '@/lib/skin/choice';
 import { manifestOf } from '@/lib/skin/manifest';
+import { themeOf } from '@/lib/skin/pack';
 
 /** the UI set the pack names (`ui` in its skin.json, addendum 14): read from the pack itself, shown as one more word */
 function UiSetWord({ sha }: { sha: string }) {
@@ -230,7 +231,10 @@ export function SkinPicker({
                 const worn = current?.sha256 === s.sha256;
                 const looks = s.looks ?? [];
                 const themes = s.themes ?? [];
-                const wornTheme = worn ? current?.theme || s.default || '' : '';
+                // a stored theme the pack does not have (e.g. an id it renamed) is worn as its default: the default chip is on (spec §6)
+                const wornTheme = worn
+                  ? (themeOf({ themes, default: s.default ?? undefined }, current?.theme) ?? '')
+                  : '';
                 return (
                   <li key={s.sha256} className="prow" data-testid="skin-item" data-skin={s.id}>
                     <div style={{ display: 'flex', gap: 10, alignItems: 'center', width: '100%' }}>
@@ -271,7 +275,7 @@ export function SkinPicker({
                                 worn && (current?.look === l || (!current?.look && i === 0))
                               }
                               disabled={busy || !reachable}
-                              onClick={() => void choose(s, l, worn ? current?.theme : '')}
+                              onClick={() => void choose(s, l, wornTheme)}
                             >
                               {l}
                             </button>
@@ -284,7 +288,7 @@ export function SkinPicker({
                               data-look=""
                               aria-pressed={worn}
                               disabled={busy || !reachable}
-                              onClick={() => void choose(s, '', worn ? current?.theme : '')}
+                              onClick={() => void choose(s, '', wornTheme)}
                             >
                               wear
                             </button>
