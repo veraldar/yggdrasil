@@ -869,8 +869,8 @@ pub fn alerts_told(st: &AppState, door: &str, event_ids: &[String], msg_id: &str
 
 /// A MAIN turn ended with `reply`. The alerts it carried are answered, and the Owner's calls it
 /// carried are asked, when the reply is visible (not `(quiet)`, not empty) — an Owner's call only
-/// when the reply names its id or carries enough of its words (a reply about something else
-/// does not ask it).
+/// when the reply names its id or one `?` sentence of it carries half its words (`asks_call`, R1224-6: a
+/// reply about something else does not ask it).
 pub fn turn_ended(st: &AppState, door: &str, turn_id: &str, reply: &str) {
     let visible = !(reply.trim().is_empty() || crate::is_quiet(reply));
     let now = now_ms();
@@ -900,7 +900,7 @@ pub fn turn_ended(st: &AppState, door: &str, turn_id: &str, reply: &str) {
             }
             let how = if i.is_alert() {
                 "answered"
-            } else if i.kind == "Owner's call" && (mentions_id(reply, &i.id) || shares_words(&have, &i.text)) {
+            } else if i.kind == "Owner's call" && asks_call(reply, &i.id, &i.text) {
                 "asked"
             } else {
                 continue;
@@ -926,7 +926,7 @@ pub fn owner_said(st: &AppState, door: &str, text: &str) {
     edit(st, door, |d| {
         let mut any = false;
         for i in d.items.iter_mut().filter(|i| i.kind == "Owner's call" && i.closed_by.as_ref().is_some_and(|c| c.how == "asked")) {
-            if mentions_id(text, &i.id) || shares_words(&have, &i.text) {
+            if mentions_id(text, &i.id) || shares_words_loose(&have, &i.text) {
                 i.closed_by = Some(ClosedBy { how: "answered".into(), reason: Some(format!("the owner: {}", clip(text.trim(), 80))), at: now, ..Default::default() });
                 any = true;
             }
@@ -952,12 +952,60 @@ fn content_words(text: &str) -> Vec<String> {
     tokens(text).into_iter().filter(|w| w.chars().count() >= 3 && !FILLER.contains(&w.as_str()) && seen.insert(w.clone())).collect()
 }
 
-/// A real match: at least two of the item's CONTENT words (not filler) and a third of them are in
-/// the reply (a one-word item cannot be matched by words: it is asked by its id).
+/// Words in every deploy / build question: they tell no Owner's call from another (R1224-6: R1223-21, "a deploy
+/// of new work you already said yes to: does it need a second yes from you, or ship on your build go?", was
+/// closed as asked by #8600 on `deploy, new, work, yes` — "merge and deploy", "four new coordinator rules", a
+/// quoted "thor work session", "your one yes").
+const GENERIC: &[&str] = &["yes", "new", "deploy", "work", "build", "ship", "release", "merge", "fix", "now"];
+
+/// A real match: half the item's CONTENT words (not filler, not `GENERIC`) are in `have` — three at least,
+/// or all of them when it has fewer, and never fewer than two (a one-word item is asked by its id).
 fn shares_words(have: &HashSet<String>, text: &str) -> bool {
+    let words: Vec<String> = content_words(text).into_iter().filter(|w| !GENERIC.contains(&w.as_str())).collect();
+    let hit = words.iter().filter(|w| have.contains(*w)).count();
+    hit >= 2 && hit >= words.len().min(3) && hit * 2 >= words.len()
+}
+
+/// The match before R1224-6 (two content words and a third of them, anywhere), still used by `owner_said`
+/// and `owed_in_turn`.
+fn shares_words_loose(have: &HashSet<String>, text: &str) -> bool {
     let words = content_words(text);
     let hit = words.iter().filter(|w| have.contains(*w)).count();
     hit >= 2 && hit as f64 >= words.len() as f64 / 3.0
+}
+
+/// The sentences of `text`, each with whether it ends in `?` (a `.` ends a sentence only before a space or the
+/// end: "z.ai" is one word).
+fn sentences(text: &str) -> Vec<(String, bool)> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        cur.push(c);
+        let ends = match c {
+            '?' | '!' | '\n' | ';' => true,
+            '.' => chars.peek().is_none_or(|n| n.is_whitespace()),
+            _ => false,
+        };
+        if ends {
+            out.push((std::mem::take(&mut cur), c == '?'));
+        }
+    }
+    if !cur.trim().is_empty() {
+        out.push((cur, false));
+    }
+    out
+}
+
+/// R1224-6: does `reply` ASK the Owner's call `id` / `text`? It names the id, or one sentence of it that ends
+/// in `?` carries the call's words (`shares_words`). Words strewn over a reply that asks nothing are no ask.
+fn asks_call(reply: &str, id: &str, text: &str) -> bool {
+    mentions_id(reply, id) || sentences(reply).iter().any(|(q, ask)| *ask && shares_words(&tokens(q).into_iter().collect(), text))
+}
+
+#[cfg(test)]
+pub fn asks_call_for_test(reply: &str, id: &str, text: &str) -> bool {
+    asks_call(reply, id, text)
 }
 
 #[cfg(test)]
@@ -1115,7 +1163,7 @@ pub fn owed_in_turn(st: &AppState, door: &str, turn_id: &str, said: &str) -> Vec
         d.items
             .iter()
             .filter(|i| (i.is_open() || i.tell_check) && !i.is_alert() && i.turn.as_deref() == Some(turn_id))
-            .filter(|i| i.kind != "Owner's call" || !(mentions_id(said, &i.id) || shares_words(&have, &i.text)))
+            .filter(|i| i.kind != "Owner's call" || !(mentions_id(said, &i.id) || shares_words_loose(&have, &i.text)))
             // R1223-9: a tell-the-owner item is owed until the turn's text says it
             .filter(|i| !i.asks_tell() || !tells(&have, &i.tell_words()))
             .cloned()

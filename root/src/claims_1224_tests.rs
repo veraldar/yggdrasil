@@ -128,3 +128,49 @@ fn r1224_5_a_blocked_lead_waiting_on_a_go_goes_to_the_owner() {
         assert!(door_wake_text(&[e]).contains("send it what it waits for"), "{not}");
     }
 }
+
+// ── R1224-6 / R1224-7: an Owner's call is asked by its id or a "?" sentence, answered by his own words ──
+
+/// The evaluation's only Owner's call of 12-23 (R1223-21).
+const R1223_21: &str = "a deploy of new work you already said yes to: does it need a second yes from you, or ship on your build go?";
+/// #8600 (12-23 07:40), the reply that closed R1223-21 as "asked": no "?" in it, and the call never put.
+const R8600: &str = "The 12-23 coordination evaluation is in: it flagged a run of small broken behaviours (link-loss wakes, peer cards without dates, stale asks, the trunk day report's wrong outage times, route ids missing) and the fixes are queued as route items, plus four new coordinator rules as pitches.\n\nThe two sends you asked about both went through now: the \"thor work session should be only on thor root\" rule reached the \"[MAIN] thor\" session, and the skins lead got the remark that the states page is better than the storyboard — the skins lead is still waiting on your one yes to merge and deploy, and the states-page question is the one thing the evaluation flags as needing your answer.\n\nThe route has 31 open items: most are fixes one fix session can carry, a few are your call (skins merge, states-page vs storyboard), and the rest are notes on the two send failures above. Say the word on the skins merge and the states-page question, and the rest I'll route to fix sessions on your go.";
+/// R1219-2 (asked_rollup_1223_tests): answered by the owner in three of its words.
+const R1219_2: &str = "Wi-Fi dropped 12-17 06:09 (DFS switch): move omarchy to Ethernet, or the router's 5 GHz to channels 36–48?";
+
+/// The door `main` with the 12-23 route's Owner's call R1223-21 and R1219-2, carried by turn `turn`.
+fn route_door(st: &AppState, turn: &str) -> (String, String) {
+    let ev = json!({ "id": crate::new_id("evt"), "at": now_ms(), "from": "ses_eval", "title": "Coordinator evaluation", "profile": "review", "status": "done",
+        "headline": "evaluation delivered", "summary": "", "needs": "", "relevance": "worth_knowing",
+        "body": format!("ROUTE — final:\n1. Owner's call — {R1223_21} — the owner, asked once\n2. Owner's call — {R1219_2} — the owner, asked once\n"), "delivered": false });
+    crate::ledger::on_report(st, "main", &ev);
+    crate::ledger::carried(st, "main", &[ev["id"].as_str().unwrap().to_string()], turn);
+    let items = crate::ledger::items(st, "main");
+    let id = |t: &str| items.iter().find(|i| i.text == t).unwrap_or_else(|| panic!("no item {t}: {items:?}")).id.clone();
+    (id(R1223_21), id(R1219_2))
+}
+
+fn how_closed(st: &AppState, id: &str) -> (String, String) {
+    let i = crate::ledger::items(st, "main").into_iter().find(|i| i.id == id).unwrap();
+    (i.state.clone(), i.closed_by.map(|c| c.how).unwrap_or_default())
+}
+
+#[test]
+fn r1224_6_an_owners_call_is_asked_by_its_id_or_a_question_with_half_its_words() {
+    let st = tree_state("c1224-6");
+    let (call, _) = route_door(&st, "msg_8600");
+    // red before the fix: `deploy, new, work, yes` anywhere in the reply closed it "asked"
+    assert!(!crate::ledger::asks_call_for_test(R8600, &call, R1223_21), "#8600 never asked it");
+    crate::ledger::turn_ended(&st, "main", "msg_8600", R8600);
+    assert_eq!(how_closed(&st, &call), ("open".into(), String::new()), "#8600 asked nothing");
+    // generic deploy words in a question are no ask either
+    assert!(!crate::ledger::asks_call_for_test("Shall I deploy the new work, yes or no?", &call, R1223_21));
+    // its words in a sentence that asks nothing are no ask
+    assert!(!crate::ledger::asks_call_for_test("You already said yes once; a second yes is not needed.", &call, R1223_21));
+    // asked in MAIN's own words, in one question, or by its id
+    assert!(crate::ledger::asks_call_for_test("One call is yours: when you already said yes to new work, does its deploy need a second yes from you?", &call, R1223_21));
+    assert!(crate::ledger::asks_call_for_test(&format!("{call}: one call for you, see above."), &call, R1223_21));
+    crate::ledger::turn_ended(&st, "main", "msg_8600", "One call is yours: when you already said yes to new work, does its deploy need a second yes from you?");
+    assert_eq!(how_closed(&st, &call), ("closed".into(), "asked".into()));
+    let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+}
