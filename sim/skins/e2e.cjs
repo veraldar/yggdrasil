@@ -2868,6 +2868,7 @@ async function groupX(b) {
 // Test-side red flags: E2E_BAND_PAD=40 (the band widened past the header box → the band-is-the-box arm fails),
 //   E2E_HEADER_RED=outside (a session key drawn outside ⋮ → (3) fails; same flag as group x),
 //   E2E_FLAGOFF_RED=chip (the old bare `.oz-chip` rule back in the candidate → the pixel arm fails where the app's own chips are: MAIN's listen chip, the transcript's file chip),
+//   E2E_FLAGOFF_RED=band (a 40×6 px mark INSIDE the live tree band's box, candidate only → the session-list pixel arm fails: the band is in the compare, not a hole),
 //   E2E_FLAGOFF_RED=content (a 40×6 px mark at the foot of the page, outside every allowed box (header, ⋮, tile list), in the candidate only → (1) fails: the pixel arm has teeth).
 const BAND_PAD = Number(process.env.E2E_BAND_PAD || 0);
 const FLAGOFF_RED = process.env.E2E_FLAGOFF_RED || '';
@@ -2964,6 +2965,9 @@ async function groupY(b) {
       // the leak this group once caught: the soft tile's bare `.oz-chip` rule (before it was scoped under .oz-tile-body) restored in the candidate only
       if (FLAGOFF_RED === 'chip')
         await c.addInitScript(() => addEventListener('DOMContentLoaded', () => { const st = document.createElement('style'); st.textContent = ".oz-chip{display:inline-block;margin-top:6px;font-size:11.5px;font-weight:700;padding:2px 10px;border-radius:999px;background:color-mix(in srgb,var(--oz-dim) 12%,transparent);color:var(--oz-dim)}"; document.head.appendChild(st); }));
+      // a mark INSIDE the live tree band's box (the region this group once declared a hole): the compare has teeth there
+      if (FLAGOFF_RED === 'band')
+        await c.addInitScript(() => setInterval(() => { const b = document.querySelector('.oz-band'); if (b && !b.querySelector('.red-mark')) { const d = document.createElement('div'); d.className = 'red-mark'; d.style.cssText = 'position:absolute;left:30px;top:30px;width:40px;height:6px;background:#f0f;pointer-events:none'; b.appendChild(d); } }, 50));
       if (FLAGOFF_RED === 'content')
         await c.addInitScript(() => addEventListener('DOMContentLoaded', () => { const d = document.createElement('div'); d.style.cssText = 'position:fixed;left:150px;top:606px;width:40px;height:6px;background:#f0f;z-index:99999;pointer-events:none'; document.body.appendChild(d); }));
     }
@@ -2984,9 +2988,8 @@ async function groupY(b) {
     const hdr = await boxOf(p);
     const keys = await keysOf(p);
     const png = path.join(OUT, `y-${base ? 'base' : 'cand'}-${spec.name.replace(/\W+/g, '-')}-${Date.now()}.png`);
-    // the live tree band at the top of a list (`.oz-band.live`) draws a signal that moves with the clock, not with CSS (a few 1-3 level pixels
-    // between two shots 700 ms apart, in either build alone): a declared hole — hidden in BOTH builds, its box stays
-    await p.evaluate(() => document.querySelectorAll('.oz-band').forEach((e) => { e.style.visibility = 'hidden'; }));
+    // the live tree band at the top of a list is IN the compare (no hole): animations are frozen alike in both builds below, and the
+    // pixel arm ignores 1-2 level anti-aliasing; E2E_FLAGOFF_RED=band puts a mark inside its box to show the arm sees it
     await p.screenshot({ path: png, animations: 'disabled' }); // the working dot breathes: frozen alike in both builds
     const fresh = await boxOf(p);
     // the root list's own region (rev 2.8: every root a square tile, app-wide — the one place the list differs from the branch point on purpose):
