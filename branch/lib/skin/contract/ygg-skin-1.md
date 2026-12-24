@@ -1,6 +1,6 @@
 # ygg-skin/1 — the skin contract
 
-Status: 1.0.0 (rev 5.1 — 23 Dec, wireframes rev 2.7: the app's one header row, ⋮ menu, `sessions` as an icon; text only; rev 5 — 21 Dec, wireframes rev 2.6: one walk for every skin, `ui` sets, `flow` retired, `home` uses, fallback keeps the set; rev 4 — 20 Dec: `sessions` key, dock 130, no portrait slot; rev 3: the repo architecture of 20 Dec — `pack/` + `PACK.sha256`, kinds plain / drawn / live, themes as data, the state rule as code), 2026-12-20.
+Status: 1.0.0 (rev 5.2 — 23 Dec, wireframes rev 2.8: no back key anywhere (the phone's back walks the history), square root tiles two per row in every set, `home` no longer on the session list; text only; rev 5.1 — 23 Dec, wireframes rev 2.7: the app's one header row, ⋮ menu, `sessions` as an icon; text only; rev 5 — 21 Dec, wireframes rev 2.6: one walk for every skin, `ui` sets, `flow` retired, `home` uses, fallback keeps the set; rev 4 — 20 Dec: `sessions` key, dock 130, no portrait slot; rev 3: the repo architecture of 20 Dec — `pack/` + `PACK.sha256`, kinds plain / drawn / live, themes as data, the state rule as code), 2026-12-20.
 This file is the truth for the app host, the kit and every skin pack. This folder, `contract/`, is the contract: the app copies it at a pin
 (`ygg-skin` commit + hash), nothing is generated from the app. Where a schema or `snapshot.ts` here and this text disagree, fix one of them in
 the same commit. `contract/` = `ygg-skin-1.md` (this text), `snapshot.ts` (the types and the state rule, as code, with its tests),
@@ -76,8 +76,8 @@ a file cannot be left out of the hash by forgetting to name it; and a source fil
 - `looks`: one stage file serves every look (it reads `data-look` / `snap.look`). The look worn is chosen per root. A **theme** is a different
   thing: a palette for the app (§6), chosen per root too, and not tied to a look.
 - `slots`: `presence` (MAIN's figure, §5), `home` (the skin's small round figure, §5), `main` (all of MAIN's page).
-- `ui`: which of the app's three UI sets the skin wears: `plain` (default; today's look: square, rows), `soft` (round tiles and cards, bubbles, pill keys) or
-  `edge` (full-width dark bars with a cut corner, a state edge, spaced caps). A set is **the app's code**: it fixes the root tile, the layout of the root list and of
+- `ui`: which of the app's three UI sets the skin wears: `plain` (default; today's look: square, rows), `soft` (rounded square tiles and round cards, bubbles, pill keys) or
+  `edge` (dark square tiles and full-width bars with a cut corner, a state edge, spaced caps). A set is **the app's code**: it fixes the root tile, the layout of the root list and of
   the session list, the shape of keys and fields, of messages and the type. A pack only **names** a set; it brings no CSS and no script for the app's own pages
   (§6 safety rule, unchanged). A new set is an app release and a contract revision, never a pack. A host that does not know the value wears `plain`.
 - `flow`: **retired** (rev 5). Every skin walks the same path (§5). The field is still accepted, whatever of its old values (`list` | `main`), and ignored; the kit
@@ -232,9 +232,10 @@ Three places, each a rectangle the app owns; a stage only shows (taps pass throu
   not shown; leaving hands-free puts it back (the stage loads again from the cache). The strip's tap (send what you said) stays the app's: the
   frame has `pointer-events:none`. A dock stage that fails leaves the bars as they were.
 - `home`: the skin's small round figure — a drawn or live stage, scaled to its frame (36 to 72 px square; the kit checks it at 56×56). It shows **in these places only**:
-  the skin's tile on the root list (72 px; 52 px in a one-column list), the back pill of its session list (MAIN's face and state), the header of MAIN's page while the
-  on-screen keyboard is up (36 px, the stage above the chat folds into it), and — through the `dock` frame of `presence` — the hands-free strip. **Never on a session row,
-  never in another session's header.** The stage simplifies itself (an orbit becomes a ring) and must still show working and error at that size (the kit checks both
+  the skin's tile on the root list (about 54 px: MAIN's face in that root's tile), the header of MAIN's page while the on-screen keyboard is up (36 px, the stage above the
+  chat folds into it), and — through the `dock` frame of `presence` — the hands-free strip. (The `presence` stage is MAIN's stage above the chat.) **Never on the session
+  list, never on a session row, never in another session's header** (rev 2.8: the face next to the list's title read as a key, and MAIN's state already shows on that
+  root's tile one step up). The stage simplifies itself (an orbit becomes a ring) and must still show working and error at that size (the kit checks both
   against idle). A skin without a `home` stage shows the app's own badge in those places. Many moving figures in a list cost frames; the app's dot already tells the state.
 - `main`: a full page behind MAIN's session page — **MAIN only**: a live frame is never in a list or on another session's page (those wear the skin's set and
   theme, §5 below, but carry no stage frame). Any skin may claim it (in practice a live one). The frame is fixed, full width and 100lvh high
@@ -251,21 +252,28 @@ Three places, each a rectangle the app owns; a stage only shows (taps pass throu
   on the screen, on a key, or at the end of the reply (reduced motion: a cut). **That tap never stops the voice**, and in hands-free it never counts
   as the dock's "tap = send": the first tap only brings the UI back, nothing is sent (the deck's own controls act as usual).
 - **The walk** (every skin; `flow` is retired). Root list → tap a root → **that root's MAIN** → the `sessions` icon key → that root's **session list** → a
-  session. **Back goes up one level at a time**, as plain history: session → session list → MAIN → root list. yggdrasil walks it too (a root tap used to open the
+  session. **Back is the phone's back**, one level at a time, as plain history: session → session list → MAIN → root list, then out of the app. The app draws **no back key on any
+  page, in any set** (rev 2.8) — not in the header, not on the root list, not on a list's MAIN bar, not on the app's own pages either; the `roots` key is a place (it opens
+  the root list), not a back key. Every forward step of the walk is a push, never a replace. A cold entry (a link, a notification, a reload straight into a session or a
+  list) seeds the missing parents once, so back still steps up one level instead of leaving the app; an open overlay (the ⋮ menu and its sheets, the artifacts viewer)
+  pushes one entry, so back closes it before it leaves the page. yggdrasil walks it too (a root tap used to open the
   session list). The skin never defines navigation: the path is the app's.
   - **UI set** (`ui`, §2): the set decides the *shape* of the root tile, the root list, the session list, keys, fields and messages; the skin's **theme** (§6) the
     colours. So a skin is a look and feel, not one layout in other colours. yggdrasil wears `plain`, Mochi `soft`, Vanta `edge` (their repos say so; the contract does
     not hard-wire it). Both the set and the theme dress **every page of that root** — MAIN, its session list, other sessions, settings.
-  - **Root list.** The page wears the **home root's** skin (its set and theme); each tile wears **its own root's** skin (set and theme), so a root on another skin
-    keeps its own tile. A tile may carry the skin's `home` figure (above). No portrait, live frame, still, glow or scan line in any list.
+  - **Root list: a grid of square (1:1) tiles, two per row, in every set** (plain too; 320, 360 and 412 px wide are always two columns, never three). The page wears the
+    **home root's** skin (its set and theme); each tile wears **its own root's** skin (set and theme) at the same square size, so a root on another skin keeps its own
+    tile: plain a flat square with the app's border, soft a rounded square (24 px radius, not a circle) carrying the skin's `home` figure, edge a dark square with a 16 px
+    cut corner and a 3 px state edge. Each tile says the name, the state, the system and the running count, and no word is cut: the tile never grows past square, the type
+    shrinks instead. No portrait, live frame, still, glow or scan line in any list.
   - **Session rows are plain in every skin**: the role first (`MAI LEA BUI FIX REV RES TRM`; a word chip in `soft`, a `[ROLE]` code in `edge`), then the row. No figure
     per row.
   - **The header is the app's, the same in every UI set and under any skin** (rev 2.7; a pack ships no header and cannot change it). One row on MAIN, on the session
-    list and on a session: `[roots] [back] title … [artifacts] [sessions] [⋮]`, drawn in the shape of the set (plain, soft, edge), with these omissions — a key that
-    would lead where another key on the same page leads is left out:
-    - **MAIN:** roots · title … artifacts · `sessions` · ⋮. No back: one level up from MAIN is the root list, which `roots` already opens.
-    - **Session list:** roots · back (to MAIN) · the root's name … the list's own keys (plain: artifacts, refresh; soft and edge: search). No `sessions` (this is the list) and no ⋮.
-    - **A session:** roots · back (to its list) · title … artifacts · ⋮. No `sessions` (back already goes to the list).
+    list and on a session: `[roots] title … [artifacts] [sessions + asks badge] [⋮]`, drawn in the shape of the set (plain, soft, edge), with fewer keys where one has no place — a key that
+    would lead where another key on the same page leads is left out. **There is no back key** (rev 2.8): back is the phone's back.
+    - **MAIN:** roots · title … artifacts · `sessions` · ⋮.
+    - **Session list:** roots · the root's name … the list's own keys (plain: artifacts, refresh; soft and edge: search). No `sessions` (this is the list) and no ⋮.
+    - **A session:** roots · title … artifacts · ⋮. No `sessions` (the phone's back already goes to the list).
     - **`roots`** is the trunk drawing, first on the left of every header, and opens the root list (on the plain session list it moves from the right to the left).
     - **`artifacts`** stays in the row, on MAIN and on a session that has one.
     - **⋮ holds the four session keys, closed by default:** show details (the full log and the session card), what this session knows (context), search the transcript,
@@ -273,8 +281,8 @@ Three places, each a rectangle the app owns; a stage only shows (taps pass throu
       dropdown, soft a round sheet, edge a cut-corner panel.
     - **`sessions` is an icon key** (a bulleted list), not the word, with the count of sessions of this root that ask for the user as its badge (on `edge` keys the
       badge sits bottom-right inside the key, the cut corner clips the top-right). It is the way from MAIN to the list. While the skin speaks (recede) the header
-      steps back and the same icon is the first of the control row (`sessions · ■ · ⏸ · speed`). It stays when the skin falls back. There is no "back to MAIN" key
-      beyond the header's `back`; the list's own MAIN bar (in `soft`, the back pill) goes back when MAIN is the previous entry, else it pushes.
+      steps back and the same icon is the first of the control row (`sessions · ■ · ⏸ · speed`). It stays when the skin falls back. The list's own MAIN
+      bar (MAIN's hold-to-talk bar) stays and opens MAIN; it is not a back key.
     The header is app-wide, not behind the skins switch: yggdrasil's `plain` set wears it too.
   - **Fallback** (a figure fails, §4.5): the page **keeps its set and its colours** and loses only the figure (the app's own badge takes its place). A live `main` that
     fails or stalls becomes **its set's page in its colours** — for `edge`, an edge page in the skin's colours — within 1 s. Only a skin that cannot be worn at all (not

@@ -50,7 +50,7 @@
           "main"
         ]
       },
-      "description": "the places this skin draws: presence (MAIN's figure, also the dock), home (the small round figure in MAIN's bar of the home screen, once, flow \"list\" only), main (all of MAIN's page). [] for a plain skin."
+      "description": "the places this skin draws: presence (MAIN's figure, also the dock), home (the skin's small round figure: its root tile, the header while the keyboard is up; never on the session list or a row), main (all of MAIN's page). [] for a plain skin."
     },
     "looks": {
       "type": "array",
@@ -174,7 +174,7 @@
         "edge"
       ],
       "default": "plain",
-      "description": "which of the app's built-in UI sets the skin wears: plain (default, today's look), soft (round tiles and cards, pill keys) or edge (full-width dark bars with a cut corner). The set is the app's code; the pack only names it and brings no CSS or script for the app's pages."
+      "description": "which of the app's built-in UI sets the skin wears: plain (default, today's look), soft (rounded square tiles, round cards, pill keys) or edge (dark square tiles, full-width bars with a cut corner). The set is the app's code; the pack only names it and brings no CSS or script for the app's pages."
     },
     "flow": {
       "enum": [
