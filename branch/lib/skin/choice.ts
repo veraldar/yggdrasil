@@ -20,6 +20,25 @@ export function readSkinChoice(v: unknown): SkinChoice | null {
   };
 }
 
+/** The theme each skin keeps on a root (`skin_themes`, root.json): `{ "<skin id>": "<theme id>" | null }`, null = "as the phone". yggdrasil's own
+ *  theme is the root's world (`theme`), never an entry here. Pure; the brain's answer is untrusted text. */
+export type SkinThemes = Record<string, string | null>;
+export function readSkinThemes(v: unknown): SkinThemes {
+  const o = (v && typeof v === 'object' && !Array.isArray(v) ? v : {}) as Record<string, unknown>;
+  const out: SkinThemes = {};
+  for (const [k, t] of Object.entries(o).slice(0, 64)) {
+    if (!/^[a-z][a-z0-9-]{1,30}$/.test(k) || k === BUILTIN_SKIN) continue;
+    if (t === null) out[k] = null;
+    else if (typeof t === 'string' && ID.test(t)) out[k] = t;
+  }
+  return out;
+}
+/** the store reducer: wearing `id` in `theme` sets only that skin's entry (null = as the phone); every other skin's entry stays, and so does
+ *  yggdrasil's world (it is not an entry). */
+export function withSkinTheme(t: SkinThemes, id: string, theme: string | null): SkinThemes {
+  return id === BUILTIN_SKIN ? { ...t } : { ...t, [id]: theme };
+}
+
 /** what a root's brain can pass on (spec §3.2 `caps`, the brain's `GET /root` caps): absent = an older
  *  brain, which sends none of the new run-event lines */
 export type RootCaps = {
@@ -49,21 +68,37 @@ export type TreeLike = {
     name?: string | null;
     skin?: unknown;
     skin_rev?: number;
+    skin_themes?: unknown;
     caps?: unknown;
     counts?: unknown;
   } | null;
-  roots?: Array<{ id?: string; name?: string; skin?: unknown; skin_rev?: number; caps?: unknown }>;
+  roots?: Array<{
+    id?: string;
+    name?: string;
+    skin?: unknown;
+    skin_rev?: number;
+    skin_themes?: unknown;
+    caps?: unknown;
+  }>;
 };
 export function skinInTree(
   tree: TreeLike | null | undefined,
   rootId: string | null
-): { choice: SkinChoice | null; caps: RootCaps | null; rev: number; counts: RootCounts | null } {
+): {
+  choice: SkinChoice | null;
+  caps: RootCaps | null;
+  rev: number;
+  counts: RootCounts | null;
+  /** the theme each skin keeps on this root */
+  themes: SkinThemes;
+} {
   const home = tree?.home ?? null;
   const r =
     !rootId || rootId === home?.name ? home : tree?.roots?.find((x) => (x.id || x.name) === rootId);
-  if (!r) return { choice: null, caps: null, rev: 0, counts: null };
+  if (!r) return { choice: null, caps: null, rev: 0, counts: null, themes: {} };
   return {
     choice: readSkinChoice(r.skin),
+    themes: readSkinThemes((r as { skin_themes?: unknown }).skin_themes),
     caps: readRootCaps(r.caps),
     rev: r.skin_rev ?? 0,
     counts: r === home ? readCounts((r as { counts?: unknown }).counts) : null,

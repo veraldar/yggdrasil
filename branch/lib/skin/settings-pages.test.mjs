@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const read = (p) => readFileSync(join(root, p), 'utf8');
 
-test('L0 reversed: the list titles are links (BIFROST → /settings, a root\'s name → /roots/<root>/settings), in every set', () => {
+test('L0 reversed: the list titles are links (the home root\'s name → /settings, a root\'s name → /roots/<root>/settings), in every set', () => {
   const home = read('components/app/home-parts.tsx');
   assert.match(home, /settingsHref/);
   assert.equal((home.match(/aria-label=\{`\$\{title\} — settings`\}/g) || []).length, 2); // HomeHead (plain) and ListHead (soft, edge)
@@ -18,12 +18,20 @@ test('L0 reversed: the list titles are links (BIFROST → /settings, a root\'s n
   assert.match(read('app/roots/[root]/page.tsx'), /settingsHref=\{`\/roots\/\$\{hs\}\/settings`\}/);
 });
 
-test('L0 reversed: the session name is a link to /session/<slug>/settings (aria "session settings"), in the new header and the old', () => {
+test('L0 reversed: the session name is a link — a normal session\'s own settings, a MAIN page\'s root settings at #main (aria "session settings"), in the new header and the old', () => {
   const sess = read('app/session/[slug]/page.tsx');
-  const links = sess.match(/href=\{`\/session\/\$\{slug\}\/settings`\}\s+aria-label="session settings"/g) || [];
+  const links = sess.match(/href=\{nameHref\}\s+aria-label="session settings"/g) || [];
   assert.equal(links.length, 2);
+  assert.match(sess, /`\/session\/\$\{slug\}\/settings`/);
+  assert.match(sess, /\? \(sessionRoot \? rootHref\(sessionRoot, rootRows, '\/settings'\) : '\/settings'\) \+ '#main'/);
   // MAIN names its root; every other session keeps its slug
   assert.match(sess, /const headName =/);
+});
+
+test('rev 3.1: the home title is the home root\'s own name, never BIFROST', () => {
+  const page = read('app/page.tsx');
+  assert.match(page, /title=\{homeRoot \|\| '…'\}/);
+  assert.doesNotMatch(page, /'BIFROST'/);
 });
 
 test('M3: no gear on the root list, and no gear glyph', () => {
@@ -43,17 +51,34 @@ test('M7/M6: no look page, no "look · per root", no MAIN-session row on the set
   assert.doesNotMatch(a + b, /LookPerRoot|look · per root|main-session-link|MAIN&apos;s session/);
 });
 
-test('M7/K1: "skin and theme" — first block of a root\'s settings; on /settings right after "about", before every row', () => {
+test('M7/K1/P3/P4: the skin block (heading `skin`) — on /settings right after "about", before every row; on a root\'s settings first (the model form aside); MAIN last', () => {
   const r = read('app/roots/[root]/settings/page.tsx');
   assert.ok(r.indexOf('<SkinPicker') > 0 && r.indexOf('<SkinPicker') < r.indexOf('<section'), 'root settings');
+  assert.ok(r.indexOf('<MainBlock') > r.indexOf('root-info-block'), 'this host, then MAIN');
+  assert.ok(r.indexOf('<MainBlock') < r.indexOf('root-danger-block'), 'remove <root> stays last');
   const a = read('app/settings/page.tsx');
   const i = a.indexOf('<SkinPicker');
   assert.ok(a.indexOf('<h2>about</h2>') > 0 && a.indexOf('<h2>about</h2>') < i, 'about first');
-  for (const row of ['harnesses-link', 'roles-link', 'walk-again', 'voice-test-toggle']) {
+  for (const row of ['account-link', 'harnesses-link', 'agents-link', 'walk-again', 'voice-test-toggle']) {
     const k = a.indexOf(row);
     assert.ok(k < 0 || k > i, row);
+    assert.ok(k < 0 || k < a.indexOf('<MainBlock'), row + ' before MAIN');
   }
-  assert.match(read('components/skin/skin-picker.tsx'), /<h2>skin and theme<\/h2>/);
+  assert.match(read('components/skin/skin-picker.tsx'), /<h2>skin<\/h2>/);
+  assert.doesNotMatch(read('components/skin/skin-picker.tsx'), /skin and theme<\/h2>/);
+});
+
+test('rev 3.1 P2: every settings header is the title only — no a, no button, no roots key', () => {
+  for (const f of ['app/settings/page.tsx', 'app/roots/[root]/settings/page.tsx']) {
+    const s = read(f);
+    const head = s.slice(s.indexOf('<header'), s.indexOf('</header>'));
+    assert.ok(head.length > 20, f);
+    assert.doesNotMatch(head, /<a\b|<Link|<button|RootsKey|MoreKey/, f);
+    assert.doesNotMatch(s, /RootsKey|settings-back/, f);
+  }
+  const body = read('components/app/session-settings.tsx');
+  const head = body.slice(body.indexOf('<header'), body.indexOf('</header>'));
+  assert.doesNotMatch(head, /<a\b|<Link|<button/);
 });
 
 test('M13: a theme is a card in the shape of today\'s world card — picture, name, one line, six swatches, "current" — for yggdrasil and for a pack', () => {
@@ -75,10 +100,17 @@ test('M5: "roles", never "agents", in what the settings pages say', () => {
   }
 });
 
-test('MAIN: its session settings end with "<root> · settings ›" to that root\'s settings', () => {
+test('MAIN: its settings are the last block of the root\'s page (one component for both), and its old address replaces itself with that page at #main', () => {
+  const blk = read('components/app/main-block.tsx');
+  assert.match(blk, /id="main"/);
+  assert.match(blk, /<h2>MAIN<\/h2>/);
+  assert.match(blk, /<SessionSettings slug=\{slug\} embedded \/>/);
+  assert.match(read('app/settings/page.tsx'), /<MainBlock slug="main" \/>/);
+  assert.match(read('app/roots/[root]/settings/page.tsx'), /<MainBlock slug=\{isHome \? 'main' : proxySlug\(rootId\)\} \/>/);
   const s = read('app/session/[slug]/settings/page.tsx');
-  assert.match(s, /data-testid="root-settings-link"/);
-  assert.match(s, /· settings ›/);
+  assert.match(s, /router\.replace\('\/settings#main'\)/);
+  assert.match(s, /rootHref\(root, rows, '\/settings'\) \+ '#main'/);
+  assert.doesNotMatch(s, /root-settings-link|· settings ›/);
 });
 
 test('M10: /trunk never wears a skin: the provider is off there', () => {

@@ -3,8 +3,8 @@
 /** /roots/[root] — the home screen of one computer (owner 11-24: "the button should be at the
  *  same place … I want the same layout"). The tree's home screen (`/`) and this page are built
  *  from the same parts (components/app/home-parts), in the same places:
- *    header   the computer's name where BIFROST sits (tap → its settings, /roots/[root]/settings,
- *             as BIFROST → /settings) · roots (the sheet: every computer) · artifacts (its own,
+ *    header   the computer's name where the home root's own name sits (tap → its settings,
+ *             /roots/[root]/settings, as the home root's name → /settings) · roots (the sheet: every computer) · artifacts (its own,
  *             /roots/[root]/artifacts, as /artifacts) · refresh
  *    band     the home screen's tree band; its chip filters to the working rows
  *    rows     ＋ new session (made on that computer) and the home screen's rows (nested

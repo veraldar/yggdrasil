@@ -10,9 +10,16 @@ import { skinChanged } from '@/components/skin/skin-provider';
 import { ThemeCard, usePackTheme } from '@/components/skin/theme-card';
 import { YggTree } from '@/components/ygg';
 import { BUILTIN_THEMES } from '@/lib/skin/builtin.gen';
-import { type SkinChoice, type TreeLike, skinInTree } from '@/lib/skin/choice';
+import {
+  type SkinChoice,
+  type SkinThemes,
+  type TreeLike,
+  skinInTree,
+  withSkinTheme,
+} from '@/lib/skin/choice';
 import { manifestOf } from '@/lib/skin/manifest';
 import { themeOf } from '@/lib/skin/pack';
+import { usePackSchemes } from '@/lib/skin/schemes';
 import { chosenWorld } from '@/lib/worlds';
 
 /** the UI set the pack names (`ui` in its skin.json, addendum 14): read from the pack itself, shown as one more word */
@@ -28,21 +35,37 @@ function UiSetWord({ sha }: { sha: string }) {
   return ui ? <span data-testid="skin-ui"> · {ui}</span> : null;
 }
 
-/** a pack's theme as a card: the pack's own preview, the theme's own colours and one line (hooks cannot sit in a map) */
+/** the UI set of a pack (its manifest's `ui`): the card is drawn in it */
+function useSkinUi(sha: string): 'plain' | 'soft' | 'edge' {
+  const [ui, setUi] = useState<'plain' | 'soft' | 'edge'>('plain');
+  useEffect(() => {
+    let live = true;
+    void manifestOf(sha).then((m) => live && setUi(m?.ui ?? 'plain'));
+    return () => {
+      live = false;
+    };
+  }, [sha]);
+  return ui;
+}
+
+/** a pack's theme as a card: its own colours (the card carries the theme's tokens), a small mark drawn from them in the pack's UI set (no
+ *  tree: that is yggdrasil's), the theme's one line, six swatches and `current` / `kept` */
 function PackCard({
   skin,
   sha,
   id,
-  preview,
+  ui,
   current,
+  kept,
   disabled,
   onPick,
 }: {
   skin: string;
   sha: string;
   id: string;
-  preview: string;
+  ui: 'plain' | 'soft' | 'edge';
   current: boolean;
+  kept: boolean;
   disabled: boolean;
   onPick: () => void;
 }) {
@@ -52,9 +75,52 @@ function PackCard({
       skin={skin}
       id={id}
       desc={t?.desc || (t ? `${t.scheme} theme` : '')}
-      preview={{ src: preview }}
+      preview={{ src: `/api/skin/${sha}/preview.webp` }}
+      ui={ui}
       vars={t?.vars}
       current={current}
+      mark={kept ? 'kept' : null}
+      disabled={disabled}
+      onPick={onPick}
+    />
+  );
+}
+
+/** "as the phone" (stored null): the theme that follows this phone's scheme — drawn split, day | night */
+function PhoneCard({
+  skin,
+  sha,
+  day,
+  night,
+  ui,
+  current,
+  kept,
+  disabled,
+  onPick,
+}: {
+  skin: string;
+  sha: string;
+  day: string;
+  night: string;
+  ui: 'plain' | 'soft' | 'edge';
+  current: boolean;
+  kept: boolean;
+  disabled: boolean;
+  onPick: () => void;
+}) {
+  const d = usePackTheme(sha, day);
+  const n = usePackTheme(sha, night);
+  return (
+    <ThemeCard
+      skin={skin}
+      id="as-the-phone"
+      desc={`${day} by day, ${night} by night — follows this phone`}
+      preview={{ src: `/api/skin/${sha}/preview.webp` }}
+      ui={ui}
+      vars={d?.vars}
+      halves={d && n ? { day: d.vars, night: n.vars } : undefined}
+      current={current}
+      mark={kept ? 'kept' : null}
       disabled={disabled}
       onPick={onPick}
     />
@@ -115,6 +181,101 @@ type RegistryLine = {
   looks?: string[];
 };
 
+/** one skin's row: preview, name, `kind · set`, and its themes as cards (rev 3.2: each skin its own themes). The pack's cards are its
+ *  `themes` in order; a pack with a light and a dark theme gets `as the phone` first (stored null). `sel` is the card that is this skin's
+ *  choice on the root: `current` in the worn row, `kept` in the others. */
+function PackRow({
+  s,
+  worn,
+  sel,
+  disabled,
+  onPick,
+}: {
+  s: Installed;
+  worn: boolean;
+  /** the stored theme for this skin on this root: an id, or null = as the phone (the pack's rule (a) decides what wears) */
+  sel: string | null;
+  disabled: boolean;
+  onPick: (theme: string | null) => void;
+}) {
+  const themes = s.themes ?? [];
+  const ui = useSkinUi(s.sha256);
+  const schemes = usePackSchemes(s.sha256, themes, true);
+  const day = themes.find((t) => schemes?.[t] === 'light');
+  const night = themes.find((t) => schemes?.[t] === 'dark');
+  const phone = !!day && !!night;
+  // the card that is the choice: the stored id when the pack has it; else the phone card (null or a lost id), else the pack's default
+  const chosen =
+    sel && themes.includes(sel)
+      ? sel
+      : phone
+        ? 'as-the-phone'
+        : (themeOf({ themes, default: s.default ?? undefined }, sel) ?? '');
+  const preview = `/api/skin/${s.sha256}/${s.preview || 'preview.webp'}`;
+  return (
+    <li
+      className="prow"
+      style={{ minWidth: 0 }}
+      data-testid="skin-item"
+      data-skin={s.id}
+      data-worn={worn ? '' : undefined}
+    >
+      <div style={{ minWidth: 0, width: '100%' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={preview}
+            alt=""
+            width={48}
+            height={32}
+            loading="lazy"
+            data-testid="skin-row-preview"
+            style={{ flex: 'none', objectFit: 'cover', border: '1px solid var(--oz-border)' }}
+          />
+          <div style={{ minWidth: 0 }}>
+            <b data-testid="skin-name">{s.name || s.id}</b>
+            <small style={{ display: 'block', opacity: 0.7 }} data-testid="skin-kind">
+              {s.kind || ''}
+              <UiSetWord sha={s.sha256} />
+              {worn ? <span data-testid="skin-worn"> · worn</span> : null}
+            </small>
+          </div>
+        </div>
+        {themes.length > 0 && (
+          <CardRow>
+            {phone && day && night && (
+              <PhoneCard
+                skin={s.id}
+                sha={s.sha256}
+                day={day}
+                night={night}
+                ui={ui}
+                current={worn && chosen === 'as-the-phone'}
+                kept={!worn && chosen === 'as-the-phone'}
+                disabled={disabled}
+                onPick={() => onPick(null)}
+              />
+            )}
+            {themes.map((t) => (
+              <PackCard
+                key={t}
+                skin={s.id}
+                sha={s.sha256}
+                id={t}
+                ui={ui}
+                current={worn && chosen === t}
+                kept={!worn && chosen === t}
+                disabled={disabled}
+                onPick={() => onPick(t)}
+              />
+            ))}
+          </CardRow>
+        )}
+      </div>
+    </li>
+  );
+}
+
 export function SkinPicker({
   rootId,
   rootName,
@@ -132,8 +293,10 @@ export function SkinPicker({
   const [skins, setSkins] = useState<Installed[] | null>(null);
   const [available, setAvailable] = useState(true);
   const [current, setCurrent] = useState<SkinChoice | null | undefined>(undefined); // undefined: not heard yet
-  const [world, setWorld] = useState(''); // the root's world: yggdrasil's theme (also the fallback of any other skin)
-  // a root that picked no world wears the app's: the chip on is the world the page wears (as the old world list showed it)
+  // the theme each skin keeps on this root ({ "<skin id>": id | null }); yggdrasil's is the world below
+  const [kept, setKept] = useState<SkinThemes>({});
+  const [world, setWorld] = useState(''); // the root's world: yggdrasil's theme (kept while another skin is worn)
+  // a root that picked no world wears the app's: the card on is the world the page wears (as the old world list showed it)
   const [pageWorld, setPageWorld] = useState('');
   useEffect(() => {
     setPageWorld(document.documentElement.getAttribute('data-theme') || '');
@@ -159,24 +322,24 @@ export function SkinPicker({
     const r = await fetch('/api/roots', { cache: 'no-store' }).catch(() => null);
     const t = (await r?.json().catch(() => null)) as TreeLike | null;
     if (t) {
-      setCurrent(skinInTree(t, isHome ? null : rootId).choice);
+      const here = skinInTree(t, isHome ? null : rootId);
+      setCurrent(here.choice);
+      setKept(here.themes);
       const r = !isHome ? t.roots?.find((x) => (x.id || x.name) === rootId) : t.home;
       const sk = (r as { skin?: { id?: unknown; theme?: unknown } } | null | undefined)?.skin;
-      // the world a root wears when it has no pack: its own `theme` word (what /api/roots/<root>/theme saves; a joined
-      // root's tree skin lags that by one peer poll), else the one its built-in skin choice names
+      // the world a root keeps (what /api/roots/<root>/theme saves; a joined root's tree skin lags that by one peer poll), else the one
+      // its built-in skin choice names. It stays while another skin is worn: keep-world.
       const own = chosenWorld(
         (r as { theme?: string | null } | null | undefined)?.theme,
         (r as { theme_rev?: number } | null | undefined)?.theme_rev
       );
       const builtin = !sk || sk.id === 'yggdrasil';
       setWorld(
-        builtin
-          ? typeof own === 'string' && own
-            ? own
-            : sk && typeof sk.theme === 'string'
-              ? sk.theme
-              : ''
-          : ''
+        typeof own === 'string' && own
+          ? own
+          : builtin && sk && typeof sk.theme === 'string'
+            ? sk.theme
+            : ''
       );
     }
   }, [rootId, isHome]);
@@ -191,21 +354,18 @@ export function SkinPicker({
         .catch(() => {});
   }, [isHome, loadSkins, loadCurrent]);
 
-  /** one choice; null = none */
-  const choose = async (s: Installed | null, look = '', theme = '') => {
+  /** one tap on a card of a pack skin: wear that skin in that theme (null = as the phone) on this root; only that skin's entry changes */
+  const choose = async (s: Installed, theme: string | null) => {
     if (busy || !reachable) return;
     setBusy(true);
     setErr('');
     setRootOld(false);
+    const look = current?.sha256 === s.sha256 ? (current?.look ?? '') : ((s.looks ?? [])[0] ?? '');
     try {
       const r = await fetch(`/api/roots/${encodeURIComponent(rootId)}/skin`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(
-          s
-            ? { id: s.id, sha256: s.sha256, look: look || null, theme: theme || null }
-            : { id: null }
-        ),
+        body: JSON.stringify({ id: s.id, sha256: s.sha256, look: look || null, theme }),
       }).catch(() => null);
       const d = (await r?.json().catch(() => null)) as {
         error?: string;
@@ -216,7 +376,8 @@ export function SkinPicker({
         if (r.status === 404 || r.status === 409 || d?.outdated) setRootOld(true);
         else setErr(d?.error || `${rootName} did not save it (${r.status})`);
       } else {
-        setCurrent(s ? { id: s.id, sha256: s.sha256, look, theme } : null);
+        setCurrent({ id: s.id, sha256: s.sha256, look, theme: theme ?? '' });
+        setKept((k) => withSkinTheme(k, s.id, theme));
         skinChanged();
       }
     } finally {
@@ -288,9 +449,82 @@ export function SkinPicker({
   };
 
   const none = current === null;
+  const off = busy || !reachable;
+  // the rows: the worn skin first (`worn`), then the others in the library's order (yggdrasil, the built-in, leads them)
+  const packs = (skins ?? []).filter((s) => s.kind !== 'plain' || s.id !== 'yggdrasil');
+  const wornPack = packs.find((s) => current?.sha256 === s.sha256) ?? null;
+  const yggRow = (
+    <li
+      key="yggdrasil"
+      className="prow"
+      style={{ minWidth: 0 }}
+      data-testid="skin-builtin"
+      data-skin="yggdrasil"
+      data-worn={none ? '' : undefined}
+    >
+      <div style={{ minWidth: 0, width: '100%' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <span
+            className="oz-ygg block"
+            data-testid="skin-row-preview"
+            style={{ width: 48, flex: 'none', border: '1px solid var(--oz-border)' }}
+          >
+            <YggTree />
+          </span>
+          <div style={{ minWidth: 0 }}>
+            <b data-testid="skin-name">yggdrasil</b>
+            <small style={{ display: 'block', opacity: 0.7 }} data-testid="skin-kind">
+              built in · plain
+              {none ? <span data-testid="skin-worn"> · worn</span> : null}
+            </small>
+          </div>
+        </div>
+        <CardRow>
+          {BUILTIN_THEMES.map((t) => {
+            const on = (world || pageWorld) === t.id;
+            return (
+              <ThemeCard
+                key={t.id}
+                skin="yggdrasil"
+                id={t.id}
+                desc={t.desc}
+                builtin
+                current={none && on}
+                mark={!none && world === t.id ? 'kept' : null}
+                disabled={off}
+                onPick={() => void chooseWorld(t.id)}
+              />
+            );
+          })}
+        </CardRow>
+      </div>
+    </li>
+  );
+  const packRows = packs.map((s) => {
+    const isWorn = wornPack?.sha256 === s.sha256;
+    return {
+      worn: isWorn,
+      row: (
+        <PackRow
+          key={s.sha256}
+          s={s}
+          worn={isWorn}
+          sel={isWorn && current ? current.theme || null : (kept[s.id] ?? null)}
+          disabled={off}
+          onPick={(t) => void choose(s, t)}
+        />
+      ),
+    };
+  });
+  const rows = [
+    ...(none ? [yggRow] : []),
+    ...packRows.filter((x) => x.worn).map((x) => x.row),
+    ...(none ? [] : [yggRow]),
+    ...packRows.filter((x) => !x.worn).map((x) => x.row),
+  ];
   return (
     <section className={`oz-blk ${reachable ? '' : 'oz-gone'}`} data-testid="root-skin-block">
-      <h2>skin and theme</h2>
+      <h2>skin</h2>
       {!available ? (
         <p className="oz-dim" data-testid="skin-old">
           the home brain is too old for skins
@@ -298,147 +532,7 @@ export function SkinPicker({
       ) : (
         <>
           <ul className="plist" data-testid="skin-list">
-            <li
-              className="prow"
-              style={{ minWidth: 0 }}
-              data-testid="skin-builtin"
-              data-skin="yggdrasil"
-            >
-              <div style={{ minWidth: 0, width: '100%' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                  <span
-                    className="oz-ygg block"
-                    data-testid="skin-row-preview"
-                    style={{ width: 48, flex: 'none', border: '1px solid var(--oz-border)' }}
-                  >
-                    <YggTree />
-                  </span>
-                  <button
-                    type="button"
-                    className="oz-k bar"
-                    data-testid="skin-none"
-                    aria-pressed={none}
-                    disabled={busy || !reachable}
-                    onClick={() => void choose(null)}
-                  >
-                    <span className="truncate">yggdrasil · built in · plain{none ? ' ●' : ''}</span>
-                  </button>
-                </div>
-                <CardRow>
-                  {BUILTIN_THEMES.map((t) => (
-                    <ThemeCard
-                      key={t.id}
-                      skin="yggdrasil"
-                      id={t.id}
-                      desc={t.desc}
-                      builtin
-                      current={none && (world || pageWorld) === t.id}
-                      disabled={busy || !reachable}
-                      onPick={() => void chooseWorld(t.id)}
-                    />
-                  ))}
-                </CardRow>
-              </div>
-            </li>
-            {(skins ?? [])
-              .filter((s) => s.kind !== 'plain' || s.id !== 'yggdrasil')
-              .map((s) => {
-                const worn = current?.sha256 === s.sha256;
-                const looks = s.looks ?? [];
-                const themes = s.themes ?? [];
-                // a stored theme the pack does not have (e.g. an id it renamed) is worn as its default: the default card is current (spec §6)
-                const wornTheme = worn
-                  ? (themeOf({ themes, default: s.default ?? undefined }, current?.theme) ?? '')
-                  : '';
-                const preview = `/api/skin/${s.sha256}/${s.preview || 'preview.webp'}`;
-                return (
-                  <li
-                    key={s.sha256}
-                    className="prow"
-                    style={{ minWidth: 0 }}
-                    data-testid="skin-item"
-                    data-skin={s.id}
-                  >
-                    <div style={{ minWidth: 0, width: '100%' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img
-                          src={preview}
-                          alt=""
-                          width={48}
-                          height={32}
-                          loading="lazy"
-                          data-testid="skin-row-preview"
-                          style={{
-                            flex: 'none',
-                            objectFit: 'cover',
-                            border: '1px solid var(--oz-border)',
-                          }}
-                        />
-                        <div style={{ minWidth: 0 }}>
-                          <b>
-                            {s.name || s.id}
-                            {worn ? ' ●' : ''}
-                          </b>
-                          <small style={{ display: 'block', opacity: 0.7 }}>
-                            {s.kind || ''}
-                            <UiSetWord sha={s.sha256} />
-                          </small>
-                        </div>
-                      </div>
-                      <span className="oz-chips" style={{ marginTop: 6 }}>
-                        {looks.map((l, i) => (
-                          <button
-                            key={l}
-                            type="button"
-                            data-testid="skin-look"
-                            data-skin={s.id}
-                            data-look={l}
-                            aria-pressed={
-                              worn && (current?.look === l || (!current?.look && i === 0))
-                            }
-                            disabled={busy || !reachable}
-                            onClick={() => void choose(s, l, wornTheme)}
-                          >
-                            {l}
-                          </button>
-                        ))}
-                        {looks.length === 0 && (
-                          <button
-                            type="button"
-                            data-testid="skin-look"
-                            data-skin={s.id}
-                            data-look=""
-                            aria-pressed={worn}
-                            disabled={busy || !reachable}
-                            onClick={() => void choose(s, '', wornTheme)}
-                          >
-                            wear
-                          </button>
-                        )}
-                      </span>
-                      {themes.length > 0 && (
-                        <CardRow>
-                          {themes.map((t) => (
-                            <PackCard
-                              key={t}
-                              skin={s.id}
-                              sha={s.sha256}
-                              id={t}
-                              preview={preview}
-                              current={worn && wornTheme === t}
-                              disabled={busy || !reachable}
-                              onPick={() =>
-                                void choose(s, worn ? (current?.look ?? '') : (looks[0] ?? ''), t)
-                              }
-                            />
-                          ))}
-                        </CardRow>
-                      )}
-                    </div>
-                  </li>
-                );
-              })}
+            {rows}
             {skins && skins.length === 0 && (
               <li className="prow oz-dim">no skin is installed on the home computer</li>
             )}

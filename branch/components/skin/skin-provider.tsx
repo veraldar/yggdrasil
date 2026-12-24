@@ -41,6 +41,7 @@ import {
   voiceOf,
 } from '@/lib/skin/pack';
 import { clearPainted, paintScope, rememberPaint } from '@/lib/skin/paint';
+import { useDeviceScheme, usePackSchemes } from '@/lib/skin/schemes';
 import { WORD_KEYS, setWorn } from '@/lib/skin/worn';
 
 export type Worn = {
@@ -188,6 +189,10 @@ export function SkinProvider({ children }: { children: React.ReactNode }) {
 
   const m = choice && manifest && manifest.sha === choice.sha256 ? manifest.m : null;
   const look = m ? lookOf(m, choice?.look) : '';
+  // rule (a): the worn skin's own stored theme when the pack has it; else the one that fits this phone's scheme (live on a switch)
+  const device = useDeviceScheme();
+  const stored = choice?.theme || null;
+  const schemes = usePackSchemes(choice?.sha256, m?.themes, !!m && !m.themes.includes(stored ?? ''));
   const worn: Worn | null = useMemo(
     () =>
       choice && m
@@ -196,13 +201,13 @@ export function SkinProvider({ children }: { children: React.ReactNode }) {
             id: choice.id,
             manifest: m,
             look,
-            theme: themeOf(m, choice?.theme) ?? '',
+            theme: themeOf(m, stored, device, schemes) ?? '',
             caps,
             counts,
             rootId: scope ?? null,
           }
         : null,
-    [choice, m, look, caps, counts, scope]
+    [choice, m, look, caps, counts, scope, stored, device, schemes]
   );
 
   // the worn theme, the skin's words and the look's voice — all gone again when the skin is

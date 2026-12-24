@@ -135,12 +135,25 @@ export function lookOf(m: Pick<Manifest, 'looks'>, want: string | null | undefin
   return m.looks.find((l) => l === want) ?? m.looks[0] ?? '';
 }
 
-/** which theme is worn: the chosen one if the pack has it, else the pack's default, else none */
+/** the colour scheme of the device (`prefers-color-scheme`) or of a theme (its file's `scheme`) */
+export type Scheme = 'light' | 'dark';
+
+/** Which theme a skin wears (rule a, ADDENDUM-20): the id the root stores for THIS skin when the pack has it; else the pack's default when its
+ *  scheme matches the device; else the first theme of the device's scheme in the pack's `themes` order; else the default; else none.
+ *  `device` and `schemes` (theme id → its file's scheme) are what the host knows of this phone and of the pack's theme files: without them
+ *  (not read yet) the answer is the old one — the stored id, else the default. Pure. */
 export function themeOf(
   m: Pick<Manifest, 'themes' | 'default'>,
-  want: string | null | undefined
+  want: string | null | undefined,
+  device?: Scheme | null,
+  schemes?: Readonly<Record<string, Scheme | undefined>> | null
 ): string | null {
-  return m.themes.find((t) => t === want) ?? m.default ?? null;
+  const stored = m.themes.find((t) => t === want);
+  if (stored) return stored;
+  const dflt = m.default ?? null;
+  if (!device || !schemes) return dflt;
+  if (dflt && schemes[dflt] === device) return dflt;
+  return m.themes.find((t) => schemes[t] === device) ?? dflt;
 }
 
 /** a theme file (spec §6, theme.schema.json) is DATA: ten colours, a rule and a tick. The app maps the tokens to its own

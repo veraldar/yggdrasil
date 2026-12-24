@@ -26,6 +26,7 @@ import {
   lookOf,
   themeOf,
 } from '@/lib/skin/pack';
+import { useDeviceScheme, usePackSchemes } from '@/lib/skin/schemes';
 import { buildSnapshot } from '@/lib/skin/snapshot';
 
 export type TileSkin = {
@@ -98,7 +99,13 @@ export function useTileSkin(skin: unknown, rootId: string | null): TileSkin | nu
   const kept = sha ? (m?.sha === sha ? m.m : peekManifest(sha)) : null;
   // only the pack this root's choice names (id and hash): a kept or fetched manifest of another id is not this root's skin
   const manifest = kept && kept.id === choice?.id ? kept : null;
-  const theme = manifest ? (themeOf(manifest, themeId) ?? '') : '';
+  const device = useDeviceScheme();
+  const schemes = usePackSchemes(
+    sha,
+    manifest?.themes,
+    !!manifest && !manifest.themes.includes(themeId)
+  );
+  const theme = manifest ? (themeOf(manifest, themeId, device, schemes) ?? '') : '';
   useEffect(() => {
     if (!sha || !theme) return;
     let live = true;

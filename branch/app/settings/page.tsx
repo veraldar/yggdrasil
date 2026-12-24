@@ -1,15 +1,15 @@
 'use client';
 
-/** /settings — home's own settings. Addendum rev 3.0 (owner 12-24): in this order — about, skin and theme (the SkinPicker: one row per
- *  installed skin, its themes as cards in the shape of today's world cards), then the rows: account & devices › (behind a v1 trunk),
- *  harnesses › and roles › (Settings v2: both live under the home root, /roots/<home>/harnesses and /roots/<home>/roles — the same
- *  two rows sit on every root's own settings page), walk-through, voice tests.
- *  Picking a theme applies at once via next-themes — one data-theme attribute on <html>, transitions suppressed for the swap frame. */
+/** /settings — home's own settings, ONE page for the root (rev 3.1, owner 12-24 14:02), in this order: about · skin (the SkinPicker: one row
+ *  per installed skin, its own themes as cards) · account & devices › (behind a v1 trunk) · harnesses › · roles › (Settings v2: both live
+ *  under the home root, /roots/<home>/harnesses and /roots/<home>/roles) · walk-through · voice tests · MAIN (MAIN's own session settings,
+ *  the same component as /session/main/settings, which now lands here at #main). The header is the title only: no key of any kind (the
+ *  phone's back is the way out). Picking a world applies at once via next-themes — one data-theme attribute on <html>. */
 import { useEffect, useState } from 'react';
 import { useTheme } from 'next-themes';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { RootsKey } from '@/components/app/header-parts';
+import { MainBlock } from '@/components/app/main-block';
 import { HOME_ROOT_KEY, type Tree } from '@/components/roots-sheet';
 import { SkinPicker } from '@/components/skin/skin-picker';
 import { useTrunkMode } from '@/lib/auth-mode';
@@ -83,17 +83,14 @@ export default function SettingsPage() {
 
   return (
     <main className="mx-auto flex min-h-dvh max-w-md flex-col px-3 pb-6">
-      {/* roots key + title: no back key (back is the phone's) and no ⋮ */}
+      {/* the title only: no roots key, no back key, no ⋮ (back is the phone's) */}
       <header className="oz-head oz-head2" data-testid="settings-head">
-        <div className="oz-hl">
-          <RootsKey />
-        </div>
         <h1 className="oz-slug min-w-0 flex-1 truncate text-[13px]" data-testid="settings-title">
           settings
         </h1>
       </header>
 
-      <section className="oz-blk">
+      <section className="oz-blk" data-testid="settings-about">
         <h2>about</h2>
         <ul className="oz-kv">
           <li>
@@ -109,7 +106,7 @@ export default function SettingsPage() {
         </ul>
       </section>
 
-      {/* skin and theme, home's: the first block (the themes are cards; picking one wears it on the home root at once) */}
+      {/* skin, home's (heading `skin`): one row per installed skin, its own themes as cards; a tap wears that skin in that theme on the home root */}
       {homeRoot && (
         <SkinPicker
           rootId={homeRoot}
@@ -123,16 +120,16 @@ export default function SettingsPage() {
       {/* the simple menu (owner feedback): rows, nothing else — harnesses and roles open their
           pages under the home root; walk-through re-walks in the test room; voice tests toggle
           their own room */}
-      <section className="oz-blk">
-        {trunk && (
-          <li className="prow">
-            {/* the trunk's own page (same origin, not this app's): a full navigation */}
-            <a href="/account" data-testid="account-link" className="oz-k bar">
-              <span className="truncate">account &amp; devices ›</span>
-            </a>
-          </li>
-        )}
+      <section className="oz-blk" data-testid="settings-rows">
         <ul className="plist">
+          {trunk && (
+            <li className="prow">
+              {/* the trunk's own page (same origin, not this app's): a full navigation */}
+              <a href="/account" data-testid="account-link" className="oz-k bar">
+                <span className="truncate">account &amp; devices ›</span>
+              </a>
+            </li>
+          )}
           <li className="prow">
             {homeBase ? (
               <Link
@@ -204,6 +201,9 @@ export default function SettingsPage() {
         {walkErr && <p className="note text-[var(--oz-danger)]">{walkErr}</p>}
         {vtErr && <p className="note text-[var(--oz-danger)]">{vtErr}</p>}
       </section>
+
+      {/* MAIN's own session settings, last (rev 3.1 P5): the home root's MAIN is the session `main` */}
+      <MainBlock slug="main" />
     </main>
   );
 }

@@ -27,7 +27,9 @@ export async function PUT(req: Request, ctx: { params: Promise<{ root: string }>
   else {
     const c = readSkinChoice(b);
     if (!c) return NextResponse.json({ error: 'id and sha256 required' }, { status: 400 });
-    body = { id: c.id, sha256: c.sha256, look: c.look || null, theme: c.theme || null };
+    // `theme` null = "as the phone" for that skin; no `theme` at all = the one that skin already had on this root (per-skin themes)
+    body = { id: c.id, sha256: c.sha256, look: c.look || null };
+    if (b && 'theme' in b) body.theme = c.theme || null;
   }
   return brainSave(root, `/roots/${encodeURIComponent(root)}/skin`, {
     method: 'PUT',

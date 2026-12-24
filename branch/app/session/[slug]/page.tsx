@@ -153,6 +153,7 @@ import {
 import { voiceRoom } from '@/lib/voice-tts';
 import { HOME_ROOT_KEY, type Tree as RootsTree } from '@/components/roots-sheet';
 import { homePathOf, ROOTS_PATH } from '@/lib/home-path-of';
+import { type NamedRoot, rootHref, rowsOfTree } from '@/lib/root-names';
 import { proxySlug } from '@/lib/root-switch';
 import { ColdSeed } from '@/components/cold-seed';
 import { useOverlayEntry } from '@/lib/use-overlay-entry';
@@ -433,6 +434,8 @@ export default function SessionView({
   const [remoteMain, setRemoteMain] = useState(false);
   // that root's display name (the peers label, never its trunk id) for a MAIN proxy's header
   const [rootLabelText, setRootLabelText] = useState('');
+  // the tree's names (the segment a root wears in /roots/<name>): the address of a MAIN page's name
+  const [rootRows, setRootRows] = useState<NamedRoot[]>([]);
   const skinMain = onMain || remoteMain;
   // the list that comes next from here is entered by the `sessions` key (lib/skin/nav.ts); until then nothing stands before it
   useEffect(() => {
@@ -1122,9 +1125,15 @@ export default function SessionView({
   const hk = headKeys(skinMain ? 'main' : 'session');
   // rev 3.0 (item 7): a MAIN page's header names its root (home's MAIN: home's name; another root's MAIN, `main-<root>`: that root);
   // every other session keeps its slug. The name is still the link to this page's own session settings.
+  const mainPage = onMain || remoteMain || (!!sessionRoot && slug === proxySlug(sessionRoot));
   const headName =
     (onMain ? homeRoot : remoteMain || (sessionRoot && slug === proxySlug(sessionRoot)) ? rootLabelText || sessionRoot : '') ||
     slug;
+  // rev 3.1 (owner 12-24 14:02): on a MAIN page the name opens the ROOT's settings page at its MAIN block (home: /settings#main; another root:
+  // /roots/<root>/settings#main); any other session's name opens its own settings, as it always did
+  const nameHref = mainPage
+    ? (sessionRoot ? rootHref(sessionRoot, rootRows, '/settings') : '/settings') + '#main'
+    : `/session/${slug}/settings`;
   const [moreOpen, setMoreOpen] = useState(false);
   // details, search and the context sheet are overlays too: the phone's back closes the one on top (ADDENDUM-16 c)
   useOverlayEntry(headOpen, () => setHeadOpen(false));
@@ -1166,7 +1175,7 @@ export default function SessionView({
         const r = t.roots.find((x) => x.id === sessionRoot);
         setRemoteWorld(chosenWorld(r?.theme, r?.theme_rev));
         setRootLabelText(r?.name?.trim() || '');
-        setRootLabelText(r?.name?.trim() || '');
+        setRootRows(rowsOfTree(t));
         // this page is the root's MAIN when its pinned proxy is the one the tree names as that root's MAIN
         const pin = new URLSearchParams(location.search).get('id');
         setRemoteMain(!!pin && !!r?.main_proxy && r.main_proxy === pin);
@@ -4360,7 +4369,7 @@ export default function SessionView({
           <h1 className="oz-slug min-w-0 flex-1 truncate text-[13px]" data-testid="session-title">
             {/* rev 3.0 (owner 12-24): the name is the way into this session's settings, as it always was; on a MAIN page it is its root's name */}
             <Link
-              href={`/session/${slug}/settings`}
+              href={nameHref}
               aria-label="session settings"
               data-testid="session-name-link"
               className="hover:opacity-80"
@@ -4399,7 +4408,7 @@ export default function SessionView({
       ) : (
         <header className="oz-head" data-skin-fade="">
           <Link
-            href={`/session/${slug}/settings`}
+            href={nameHref}
             aria-label="session settings"
             className="min-w-0 flex-1 truncate text-[13px] hover:opacity-80"
           >

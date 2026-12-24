@@ -45,9 +45,9 @@ export function HomeHead({
   onRefresh,
   newHead = false,
 }: {
-  /** what sits top left: BIFROST on the tree's home screen, a computer's name on its own */
+  /** what sits top left: the root's own display name — the home root's on the tree's home screen (never "BIFROST", owner 12-24 14:39), a computer's on its own */
   title: string;
-  /** where the name leads: BIFROST → /settings, a computer's name → /roots/<it>/settings (rev 3.0: the title is a link again) */
+  /** where the name leads: the home root's name → /settings, a computer's name → /roots/<it>/settings (rev 3.0: the title is a link again) */
   settingsHref: string;
   artifactsHref: string;
   /** the requests board (what you asked, and where it stands); only the tree's home shows its key */

@@ -828,7 +828,7 @@ export default function SessionsPage() {
         {ui === 'plain' ? (
           <>
             <HomeHead
-              title={newHead ? homeRoot || 'BIFROST' : 'BIFROST'}
+              title={homeRoot || '…'}
               newHead={newHead}
               settingsHref="/settings"
               artifactsHref="/artifacts"

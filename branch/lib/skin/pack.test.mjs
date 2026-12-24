@@ -415,13 +415,65 @@ test('a stored theme the worn pack does not have is worn as its default (spec §
     'a theme the pack has is worn as chosen'
   );
   assert.equal(P.themeOf(m13, null), 'mochi-day');
-  // the picker's chip state comes from the same call (components/skin/skin-picker.tsx: wornTheme)
+  // the picker marks its card from the same rule (components/skin/skin-picker.tsx PackRow `chosen`)
   const picker = readFileSync(
     new URL('../../components/skin/skin-picker.tsx', import.meta.url),
     'utf8'
   );
   assert.ok(
-    /const wornTheme = worn\s*\?\s*\(themeOf\(/.test(picker),
-    'the look page marks the default chip on for a stale stored id'
+    /themeOf\(\{ themes, default: s\.default \?\? undefined \}, sel\)/.test(picker),
+    'the card on is the one the worn rule picks for a stale stored id'
   );
+});
+
+test('themeOf rule (a): stored id the pack has; else the default when its scheme fits the device; else the first theme of the device scheme; else the default', () => {
+  const m = { themes: ['mochi-night', 'mochi-day'], default: 'mochi-day' }; // night listed first, default is the day theme
+  const sc = { 'mochi-night': 'dark', 'mochi-day': 'light' };
+  // 1. a stored id the pack has wins, even against the device
+  assert.equal(P.themeOf(m, 'mochi-night', 'light', sc), 'mochi-night');
+  assert.equal(P.themeOf(m, 'mochi-day', 'dark', sc), 'mochi-day');
+  // 2. stored null / lost id, default fits the device → the default
+  assert.equal(P.themeOf(m, null, 'light', sc), 'mochi-day');
+  assert.equal(P.themeOf(m, 'well-night', 'light', sc), 'mochi-day');
+  // 3. the default does not fit → the first theme of the device's scheme, in `themes` order
+  assert.equal(P.themeOf(m, null, 'dark', sc), 'mochi-night');
+  const wide = { themes: ['a-day', 'b-night', 'c-night'], default: 'a-day' };
+  assert.equal(
+    P.themeOf(wide, null, 'dark', { 'a-day': 'light', 'b-night': 'dark', 'c-night': 'dark' }),
+    'b-night'
+  );
+  // 4. nothing of the device's scheme (Vanta: both dark, phone light) → the default
+  const v = { themes: ['vanta', 'ember'], default: 'vanta' };
+  assert.equal(P.themeOf(v, null, 'light', { vanta: 'dark', ember: 'dark' }), 'vanta');
+  assert.equal(P.themeOf(v, 'ember', 'light', { vanta: 'dark', ember: 'dark' }), 'ember');
+  // 5. the device or the theme files are not known yet: the old answer (stored id, else the default); no themes: none
+  assert.equal(P.themeOf(m, null), 'mochi-day');
+  assert.equal(P.themeOf(m, null, 'dark', null), 'mochi-day');
+  assert.equal(P.themeOf(m, null, null, sc), 'mochi-day');
+  assert.equal(P.themeOf({ themes: [], default: undefined }, null, 'dark', {}), null);
+});
+
+test('per-skin themes: a store reducer that touches only that skin\'s entry (null = as the phone), never yggdrasil\'s world', () => {
+  const none = C.readSkinThemes(undefined);
+  assert.deepEqual(none, {});
+  const a = C.withSkinTheme(none, 'blob', 'mochi-night');
+  assert.deepEqual(a, { blob: 'mochi-night' });
+  const b = C.withSkinTheme(a, 'vanta', 'ember');
+  assert.deepEqual(b, { blob: 'mochi-night', vanta: 'ember' });
+  // wearing Mochi as the phone clears only Mochi's entry value
+  assert.deepEqual(C.withSkinTheme(b, 'blob', null), { blob: null, vanta: 'ember' });
+  // the reducer returns a new object; yggdrasil has no entry (its theme is the world)
+  assert.notEqual(C.withSkinTheme(b, 'vanta', 'ember'), b);
+  assert.deepEqual(C.withSkinTheme(b, 'yggdrasil', 'terminus'), b);
+  // what the brain says is untrusted: junk keys and values are dropped, null is kept
+  assert.deepEqual(
+    C.readSkinThemes({ blob: null, vanta: 'ember', yggdrasil: 'aether', '../x': 'a', bad: 7, up: 'Up' }),
+    { blob: null, vanta: 'ember' }
+  );
+  assert.deepEqual(C.readSkinThemes([1, 2]), {});
+  // the tree's row carries them
+  const t = { home: { name: 'h', skin_themes: { blob: 'mochi-day' } }, roots: [{ id: 'lab', skin_themes: { vanta: null } }] };
+  assert.deepEqual(C.skinInTree(t, null).themes, { blob: 'mochi-day' });
+  assert.deepEqual(C.skinInTree(t, 'lab').themes, { vanta: null });
+  assert.deepEqual(C.skinInTree(t, 'nope').themes, {});
 });
