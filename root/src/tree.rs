@@ -4361,6 +4361,36 @@ pub(crate) fn digest_hint_of(events: &[Value]) -> String {
         .join("; ")
 }
 
+/// R1224-5 (12-24 #8700: the voice lead, `blocked`, ended "early speech is a new behaviour. On the go-ahead I'll
+/// release and deploy it" with no QUESTION line; the wake said "send it what it waits for", and MAIN sent it
+/// "That is the owner's build go" — #8701): a stalled or blocked session that waits on a yes waits on the
+/// OWNER's yes. The wake says so, and never tells MAIN to send the go itself.
+pub(crate) const WAITS_ON_OWNER_GO: &str = "A session above waits on the user's yes (a go-ahead, an approval, a pitch or new behaviour): put its question to the user in this reply, with its suggestion, and send it only the user's own quoted answer once they give one — never give it the go yourself. Tell the user only what they must act on.";
+
+/// Does a stalled / blocked report wait on a yes (`WAITS_ON_OWNER_GO`)? Its headline or report names a
+/// go-ahead, an approval, a green light, a sign-off, "the / a / your / the owner's go|yes", a pitch or new
+/// behaviour, or the owner's call.
+pub(crate) fn waits_on_owner_go(e: &Value) -> bool {
+    let text = format!("{} {} {}", e["headline"].as_str().unwrap_or_default(), e["body"].as_str().unwrap_or_default(), e["body_tail"].as_str().unwrap_or_default());
+    let w: Vec<String> = text.to_lowercase().replace('’', "'").split(|c: char| !c.is_alphanumeric()).filter(|x| !x.is_empty()).map(String::from).collect();
+    let at = |i: usize| w.get(i).map(String::as_str).unwrap_or_default();
+    // "the go", "your yes", "the owner's go" — not "let's go"
+    let whose = |i: usize| matches!(at(i.wrapping_sub(1)), "a" | "the" | "your" | "his" | "their") || (at(i.wrapping_sub(1)) == "s" && matches!(at(i.wrapping_sub(2)), "owner" | "user"));
+    (0..w.len()).any(|i| match at(i) {
+        "approval" | "approve" | "greenlight" | "pitched" => true,
+        // "as a pitch", "as pitches" (a voice's pitch is none)
+        "pitch" | "pitches" => at(i.wrapping_sub(1)) == "as" || (at(i.wrapping_sub(1)) == "a" && at(i.wrapping_sub(2)) == "as"),
+        "go" => at(i + 1) == "ahead" || (whose(i) && at(i + 1) != "between"),
+        "yes" => whose(i) && at(i + 1) != "no",
+        "green" => at(i + 1) == "light",
+        "sign" => at(i + 1) == "off",
+        "say" => at(i + 1) == "so",
+        "new" => matches!(at(i + 1), "behaviour" | "behavior" | "feature"),
+        "call" | "choice" => at(i.wrapping_sub(1)) == "s" && matches!(at(i.wrapping_sub(2)), "owner" | "user"),
+        _ => false,
+    })
+}
+
 pub(crate) fn door_wake_text(events: &[Value]) -> String {
     let mut t = String::from("[inbox] Reports from your sessions since the user last heard from you:\n");
     for e in events {
@@ -4449,6 +4479,8 @@ pub(crate) fn door_wake_text(events: &[Value]) -> String {
         if events.iter().any(|e| new_link(e) && e["status"] == "working" && e["running_kids"].as_u64().unwrap_or(0) > 0) {
             t.push_str(LINK_RUNNING);
         }
+    } else if events.iter().any(|e| matches!(e["status"].as_str(), Some("stalled" | "blocked")) && waits_on_owner_go(e)) {
+        t.push_str(WAITS_ON_OWNER_GO);
     } else if events.iter().any(|e| matches!(e["status"].as_str(), Some("stalled" | "blocked"))) {
         t.push_str("A session above stopped without asking anything new: send it what it waits for, or ask it to finish. Tell the user only what they must act on, or reply exactly (quiet).");
     } else {

@@ -99,3 +99,32 @@ fn r1224_4_the_owners_contraction_is_a_claim_of_his() {
     }
     let _ = std::fs::remove_dir_all(st.data_dir.as_path());
 }
+
+// ── R1224-5: a blocked lead that waits on a go waits on the OWNER's go ───────────────────────────
+
+/// #8700's report (the voice lead, `blocked`, 12-24 01:33): its last lines, no QUESTION line.
+const R8700_TAIL: &str = "**Release:** build it from `~/Work/duplex-1224`, where the brain, trunk and app are already built, then deploy `hub-voice-agent`, `hub-app` and `hub-app-tailnet`. The brain doesn't need a restart. The backchannel and Omachi parts are fixes, but early speech is a new behaviour. On the go-ahead I'll release and deploy it, at a moment when his voice line has been quiet so the restart doesn't cut him off.";
+
+#[test]
+fn r1224_5_a_blocked_lead_waiting_on_a_go_goes_to_the_owner() {
+    let blocked = json!({ "title": "Voice full-duplex lead", "status": "blocked", "from": "ses_d4133743",
+        "headline": "duplex-1224 has all 3 items: ack-over-reply, early-start speech (~0.9s first sound), Omachi root fix; tests 70+17+9/9, cargo 616 pass. Not deployed.",
+        "body": format!("The branch is ready to release: all three items you routed are done on `duplex-1224` (commit `cf5139cf`). Nothing is deployed yet. {R8700_TAIL}") });
+    let t = door_wake_text(&[blocked.clone()]);
+    // red before the fix: "send it what it waits for" — and what it waited for was the owner's go
+    assert!(!t.contains("send it what it waits for"), "{t}");
+    assert!(t.ends_with(WAITS_ON_OWNER_GO) && t.contains("never give it the go yourself"), "{t}");
+    // stalled the same way
+    let mut stalled = blocked.clone();
+    stalled["status"] = json!("stalled");
+    assert!(door_wake_text(&[stalled]).contains(WAITS_ON_OWNER_GO));
+    for go in ["waits for your approval to deploy", "ready; on the owner's go I'll ship it", "held as a pitch for the owner", "it needs a yes before release", "waiting on the green light", "the owner's call: ship or hold"] {
+        assert!(waits_on_owner_go(&json!({ "headline": go })), "waits on a yes: {go}");
+    }
+    // a session that waits on a thing, not a yes, is still sent what it waits for (an_outcome_wake_offers_no_quiet)
+    for not in ["waiting for inv.py", "let's go once the twin is up", "the voice pitch drifts on long replies", "yes/no flag is wired", "a go-between for the two roots"] {
+        let e = json!({ "title": "readme", "status": "stalled", "headline": not, "from": "ses_2" });
+        assert!(!waits_on_owner_go(&e), "no yes: {not}");
+        assert!(door_wake_text(&[e]).contains("send it what it waits for"), "{not}");
+    }
+}
