@@ -558,9 +558,9 @@ class RRun(DRun):
             while time.time() < end and not any(f"conv={mode}" in m and "was" in m for _, m in self.agent_lines(t - 500)):
                 time.sleep(0.4)
             if self.phone.call("eval", tab=self.tab, js=js) != mode:
-                raise RigError(f"the chip did not flip to {mode}")
+                raise RuntimeError(f"the chip did not flip to {mode}")  # a play that failed, not a rig that is down: the run goes on
             if not any(f"conv={mode}" in m and "was" in m for _, m in self.agent_lines(t - 500)):
-                raise RigError(f"the agent never took conv={mode} from the page (the chip's RPC)")
+                raise RuntimeError(f"the agent never took conv={mode} from the page (the chip's RPC)")
         self.settle(20)
 
     def new_session(self, title):
@@ -976,6 +976,7 @@ def main():
     ap.add_argument("--only", help="R5: comma-separated case id prefixes (c01,c05)")
     ap.add_argument("--fault", choices=["none", "early0"], default="none", help="R5: a deliberate fault — early0 = the agent's EARLY_SPEECH off")
     ap.add_argument("--speech", choices=["auto", "mac", "box"], default="auto", help="R5: whose STT/TTS the agent and the app use (auto = the Mac's when it answers)")
+    ap.add_argument("--merge", nargs="+", metavar="DIR", help="R5: no run — merge the replay-results.json of these OUT dirs (runs renumbered) into --out and write the summary")
     ap.add_argument("--quiet-min", type=float, default=10.0, help="R5: minutes the live voice line must have been quiet")
     ap.add_argument("--quiet-wait-min", type=float, default=180.0)
     ap.add_argument("--no-quiet", action="store_true", help="R5: skip the live-line check (a rig with its own speech server only)")
@@ -983,6 +984,21 @@ def main():
     ap.add_argument("--real-upstream", action="store_true", default=False)
     ap.add_argument("--fresh-mains", action="store_true", default=False)
     a = ap.parse_args()
+    if a.merge:
+        cases = load_cases(a.cases, a.only.split(",") if a.only else None)
+        results, k0 = [], 0
+        for d in a.merge:
+            rs_ = json.load(open(os.path.join(d, "replay-results.json")))
+            for r in rs_:
+                r["run"] = r["run"] + k0
+                results.append(r)
+            k0 = max([r["run"] for r in results] or [0])
+        os.makedirs(a.out, exist_ok=True)
+        a.runs = k0
+        modes = ["classic", "new"] if a.conv in (None, "both") else [a.conv]
+        json.dump(results, open(os.path.join(a.out, "replay-results.json"), "w"), indent=1)
+        replay_summary(results, cases, modes, a, None)
+        sys.exit(0)
     if a.cases:
         try:
             _, rig_err = run_replay(a)

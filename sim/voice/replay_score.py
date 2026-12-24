@@ -310,7 +310,7 @@ def aggregate(scores):
 def table(agg, cases, modes=("classic", "new")):
     """markdown: one row per case, classic | new for each score"""
     cols = [("over→sound ms", "over_to_sound_ms"), ("talk-over→duck ms", "talkover_to_duck_ms"), ("talk-over→silence ms", "talkover_to_silence_ms"), ("WER", "wer"), ("held", "held"),
-            ("open at end", "open_at_end"), ("junk paused", "junk_paused"), ("lost / repeated", None), ("turns sent", "turns_sent"), ("cmds", "commands")]
+            ("open at end", "open_at_end"), ("junk paused", "junk_paused"), ("lost / repeated", None), ("turns sent", "turns_sent"), ("cmds", "commands"), ("runs", "n")]
     lines = ["| case | " + " | ".join(f"{c[0]} ({modes[0]} / {modes[1]})" if len(modes) > 1 else c[0] for c in cols) + " |",
              "|---|" + "---|" * len(cols)]
 
