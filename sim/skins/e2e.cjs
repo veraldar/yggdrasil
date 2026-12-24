@@ -2255,7 +2255,7 @@ async function groupX(b) {
     chk(`(b3, ${set}) the first message's top moves down by the bar's height (scroll offset accounted for), and sits below the bar`, go.hasMsg && dm != null && Math.abs(dm - (go.bar.h + go.mg)) <= 1.5, JSON.stringify({ msgClosed: gc.msg?.t, msgOpen: go.msg?.t, scroll: [gc.st, go.st], barH: go.bar?.h, moved: dm }));
   };
   // ── ADDENDUM-17 L0–L3: no title is a link; the gear; look · per root; a root's look; a chip tap wears at once; the root list follows
-  const L_RED = process.env.E2E_L_RED || ''; // title | nogear | rowhref | nofirst | plainpage | stale | chipoff
+  const L_RED = process.env.E2E_L_RED || ''; // title | titlerole | nogear | rowhref | nofirst | plainpage | stale | chipoff | nopush | mainlink
   const lRedInit = (mode) => {
     if (!mode) return;
     const tick = () => {
@@ -2263,6 +2263,9 @@ async function groupX(b) {
         const t = document.querySelector('.oz-slug, [data-testid="home-title"], [data-testid="roots-title"], [data-testid="settings-title"]');
         if (t && !t.closest('a')) { const a = document.createElement('a'); a.href = '/settings'; t.parentNode.insertBefore(a, t); a.appendChild(t); }
       }
+      if (mode === 'titlerole') { const t = document.querySelector('.oz-slug, [data-testid="home-title"], [data-testid="roots-title"], [data-testid="settings-title"]'); if (t) t.setAttribute('role', 'link'); }
+      if (mode === 'nopush' && !window.__nopush) { window.__nopush = 1; const push = history.pushState, rep = history.replaceState; history.pushState = function (st, t, u) { return location.pathname === '/settings' ? rep.call(this, st, t, u) : push.call(this, st, t, u); }; }
+      if (mode === 'mainlink') document.querySelectorAll('[data-testid="main-session-link"]').forEach((e) => { if (!e.__red) { e.__red = 1; e.addEventListener('click', (ev) => { ev.preventDefault(); ev.stopImmediatePropagation(); location.assign('/devices'); }, true); } });
       if (mode === 'nogear') document.querySelectorAll('[data-testid="settings-gear"]').forEach((e) => e.remove());
       if (mode === 'rowhref') document.querySelectorAll('[data-testid="look-row"]').forEach((e) => e.setAttribute('href', '/devices'));
       if (mode === 'nofirst') { const b = document.querySelector('[data-testid="root-skin-block"]'); if (b && b.parentElement) { b.parentElement.style.display = 'flex'; b.parentElement.style.flexDirection = 'column'; b.style.order = '9'; } }
@@ -2272,9 +2275,11 @@ async function groupX(b) {
     setInterval(tick, 40);
   };
   const titleLinks = (p) => p.evaluate(() => {
-    const t = document.querySelector('.oz-slug, [data-testid="home-title"], [data-testid="roots-title"], [data-testid="settings-title"], .oz-head h1');
+    const t = document.querySelector('.oz-slug, [data-testid="home-title"], [data-testid="roots-title"], [data-testid="settings-title"], .oz-head h1, header.oz-head > span:first-child');
     if (!t) return -1;
-    return (t.closest('a') ? 1 : 0) + t.querySelectorAll('a').length;
+    const kin = [t, ...t.querySelectorAll('*'), ...(() => { const a = []; for (let e = t.parentElement; e && e !== document.body; e = e.parentElement) a.push(e); return a; })()];
+    const bad = kin.filter((e) => e.tagName === 'A' || e.getAttribute('role') === 'link' || e.hasAttribute('onclick') || (e.hasAttribute('href') && e.tagName !== 'LINK'));
+    return bad.length + (getComputedStyle(t).cursor === 'pointer' ? 1 : 0);
   });
   const L_CFG = {
     plain: { pack: 'ink', theme: 'paper', world: 'terminus' },
@@ -2283,15 +2288,15 @@ async function groupX(b) {
   };
   const LAB_TOK_X = fs.readFileSync(path.join(RIG, 'lab/door-token'), 'utf8').trim();
   const setLabSkin = (body) => j(`${APP}/api/roots/lab/skin`, { method: 'PUT', body: JSON.stringify(body) });
-  const lArms = async (p, chk, { set, label, settle, skinName }) => {
+  const lArms = async (p, chk, { set, label, settle, skinName, sidL }) => {
     const cfg = L_CFG[set];
     for (const n of [cfg.pack]) {
       await ensureInstalled(n);
       await fetch(`${LAB}/skins/install`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-ygg-door': LAB_TOK_X }, body: JSON.stringify({ dir: path.join(PACKS, n) }) });
     }
     const uiOf = (q) => q.evaluate(() => document.documentElement.getAttribute('data-ui') ?? 'plain');
-    // (l0) no title is a link, on every page that has one
-    const pagesL0 = ['/session/main', `/${ROOT}`, '/roots', '/settings', `/roots/${ROOT}/settings`];
+    // (l9) no page title is a link, on every page that has one: no <a>, no role=link, no onclick, no pointer cursor, around or inside it
+    const pagesL0 = ['/session/main', `/session/${sidL}`, `/${ROOT}`, '/roots/lab', '/roots', '/settings', `/roots/${ROOT}/settings`, '/devices', `/roots/${ROOT}/harnesses`];
     const l0 = {};
     for (const u of pagesL0) {
       await p.goto(`${APP}${u}`, { waitUntil: 'domcontentloaded' });
@@ -2299,8 +2304,7 @@ async function groupX(b) {
       await p.waitForTimeout(1500);
       l0[u] = await titleLinks(p);
     }
-    chk('(l0) no page title is a link (MAIN, the session list, the root list, /settings, a root\'s settings): no <a> around or inside any title', Object.values(l0).every((v) => v === 0), JSON.stringify(l0));
-    await p.goto(`${APP}/session/${ROOT === 'skin0' ? 'main' : 'main'}`, { waitUntil: 'domcontentloaded' });
+    chk('(l9) no page title is a link (MAIN, a session, the session lists, the root list, /settings, root settings, devices, harnesses): no <a>, role=link, onclick or pointer around or inside any title', Object.values(l0).every((v) => v === 0), JSON.stringify(l0));
     // (l1) the gear on the root list: icon only, after the title (and the trunk key), opens /settings
     await p.goto(`${APP}/roots`, { waitUntil: 'domcontentloaded' });
     await p.waitForSelector('[data-testid="root-row"]', { timeout: 30000 });
@@ -2340,6 +2344,29 @@ async function groupX(b) {
       await p.waitForSelector('[data-testid="root-skin-block"]', { timeout: 20000 }).catch(() => {});
       chk(`(l2) the ${r} row opens /roots/${r}/settings, whose look block is there`, ok && (await p.getByTestId('root-skin-block').count()) === 1, pathOf(p));
     }
+    // (l10) the phone's back walks it: /roots → gear → /settings → a root row → back → /settings → back → /roots
+    {
+      await p.goto(`${APP}/roots`, { waitUntil: 'domcontentloaded' });
+      await p.waitForSelector('[data-testid="settings-gear"]', { timeout: 30000 });
+      await p.waitForTimeout(600);
+      await p.evaluate(() => { window.__walkL = 1; });
+      await p.getByTestId('settings-gear').click();
+      const a1 = await urlIs(p, /^\/settings\/?$/);
+      await p.waitForSelector('[data-testid="look-row"][data-root="lab"]', { timeout: 20000 });
+      await p.locator('[data-testid="look-row"][data-root="lab"]').click();
+      const a2 = await urlIs(p, /^\/roots\/lab\/settings\/?$/);
+      await p.goBack();
+      const b1 = await urlIs(p, /^\/settings\/?$/);
+      await p.goBack();
+      const b2 = await urlIs(p, /^\/roots\/?$/);
+      chk('(l10) the phone\'s back walks /roots → gear → /settings → a root row → back → /settings → back → /roots (one entry each, the same document)', a1 && a2 && b1 && b2 && (await p.evaluate(() => window.__walkL === 1)), JSON.stringify({ a1, a2, b1, b2, path: pathOf(p) }));
+    }
+    // (l11) a root's settings: MAIN's session › sits below the look block and opens /session/main/settings (name, think, agent)
+    await p.goto(`${APP}/roots/${ROOT}/settings`, { waitUntil: 'domcontentloaded' });
+    await p.waitForSelector('[data-testid="main-session-link"]', { timeout: 30000 });
+    const ord = await p.evaluate(() => { const l = document.querySelector('[data-testid="root-skin-block"]'), m = document.querySelector('[data-testid="main-session-link"]'), h = document.querySelector('[data-testid="harnesses-link"]'); return { look: l.compareDocumentPosition(m) & 4 ? 'before' : 'after', harn: m.compareDocumentPosition(h) & 4 ? 'before-harnesses' : 'after-harnesses', words: m.textContent.trim() }; });
+    await p.getByTestId('main-session-link').click();
+    chk("(l11) the \"MAIN's session ›\" row (below the look block, above harnesses) opens /session/main/settings", ord.look === 'before' && ord.harn === 'before-harnesses' && /MAIN.s session/.test(ord.words) && (await urlIs(p, /^\/session\/main\/settings\/?$/)), JSON.stringify(ord) + ' ' + pathOf(p));
     // (l4) MAIN ⋮ → key 4 lands on the look block: it is the first block and in view at the top
     await p.goto(`${APP}/session/main`, { waitUntil: 'domcontentloaded' });
     await settle();
@@ -2548,7 +2575,7 @@ async function groupX(b) {
     await openMore(p);
     await p.keyboard.press('Escape');
     chk('Esc closes it', await BAR(p).waitFor({ state: 'detached', timeout: 3000 }).then(() => true, () => false));
-    chk('(l0) MAIN\'s title is no link: nothing to tap in it, no <a> around or inside it', await titleLinks(p) === 0, String(await titleLinks(p)));
+    chk('(l9) MAIN\'s title is no link: nothing to tap in it, no <a> around or inside it', await titleLinks(p) === 0, String(await titleLinks(p)));
     // the sessions icon: opens the list, its badge is the asks count
     const key = p.getByTestId('sessions-key-header');
     let badge = null;
@@ -2749,7 +2776,7 @@ async function groupX(b) {
       chk('(n2b) …and goBack ×3 ends on the root list, not twice on the list', walk[0] === `/${ROOT}` && walk[1] === '/session/main' && walk[2] === '/roots', JSON.stringify(walk));
       await cc.close();
     }
-    await lArms(p, chk, { set, label, settle, skinName: skin });
+    await lArms(p, chk, { set, label, settle, skinName: skin, sidL: sid });
     await c.close();
   };
   try {
@@ -2781,6 +2808,15 @@ async function groupX(b) {
       const keep = { ...BARLOOK };
       await barKeys(p, chk, { set: 'plain', rootSettings: true });
       chk('(b6) the plain bar: the same look as the plain arm (computed style equal)', JSON.stringify({ ...BARLOOK.plain, box: undefined, sha: undefined }) === JSON.stringify({ ...keep.plain, box: undefined, sha: undefined }), JSON.stringify({ off: BARLOOK.plain.display + BARLOOK.plain.justify, plain: keep.plain.display + keep.plain.justify }));
+      // (l9) flag off: no title is a link on MAIN, the root list, /settings and root settings
+      const offT = {};
+      for (const u of ['/session/main', '/roots', '/settings', `/roots/${ROOT}/settings`]) {
+        await p.goto(`${APP}${u}`, { waitUntil: 'domcontentloaded' });
+        await p.waitForSelector('header, h2', { timeout: 30000 }).catch(() => {});
+        await p.waitForTimeout(1500);
+        offT[u] = await titleLinks(p);
+      }
+      chk('(l9) flag off: no page title is a link (MAIN, the root list, /settings, root settings)', Object.values(offT).every((v) => v === 0), JSON.stringify(offT));
       // (l1) flag off: the gear is on the root list and opens /settings, whose look · per root block is first
       await p.goto(`${APP}/roots`, { waitUntil: 'domcontentloaded' });
       await p.waitForSelector('[data-testid="root-row"]', { timeout: 30000 });
