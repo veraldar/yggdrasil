@@ -2068,15 +2068,15 @@ fn cap_refusal(st: &AppState, sessions: &HashMap<String, Session>, kids: &HashMa
         out.push_str(&format!(
             " Close {need} finished or idle one(s) with session_close (closed sessions stay findable with sessions_find archived=true), then start again — never close a lead, a pinned session or one waiting on the owner. Finished first, then longest idle, stalled last:"
         ));
-        for (id, s) in idle.iter().take(CAP_SUGGEST) {
+        // R1224-19: every one that may be closed, never a pointer to the [tree] view (there, leads and
+        // pinned sessions sit beside them and look closable: #8602 closed leads first)
+        for (id, s) in idle.iter() {
             let subs = below(sessions, kids, id).iter().filter(|d| sessions.get(*d).is_some_and(|x| !is_archived(x) && !is_test(x))).count();
             let word = if rank(id, s) == 2 { format!("stalled, {} ago", ago(s.info["time"]["updated"].as_u64().unwrap_or(0))) } else { format!("{}, {} ago", status_word(s, false), ago(s.info["time"]["updated"].as_u64().unwrap_or(0))) };
             let closes = if subs > 0 { format!(" (closes {subs} sub-sessions)") } else { String::new() };
             out.push_str(&format!("\n- \"{}\" [{word}] (id={id}){closes}", title_of(s)));
         }
-        if idle.len() > CAP_SUGGEST {
-            out.push_str(&format!("\n(+{} more in your [tree] view)", idle.len() - CAP_SUGGEST));
-        }
+        out.push_str("\nOnly these may be closed: every other session in your [tree] view is at work, a lead, pinned or waiting on the owner — never pick one from there.");
     }
     out.push_str("\nNever put this new work into an existing session to get around the limit: session_send is only for continuing that session's own deliverable.");
     if !idle.is_empty() {
@@ -2095,9 +2095,6 @@ fn owner_turn(sessions: &HashMap<String, Session>, sid: &str) -> bool {
         m["info"]["role"] == "user" && meta["auto"] != true && meta["internal"] != true && meta["origin"].is_null() && meta["from"].is_null()
     })
 }
-
-/// How many close candidates the cap's refusal names.
-const CAP_SUGGEST: usize = 5;
 
 // ── what only the owner gives (11-18) ────────────────────────────────────────────────────────
 // A permission, a key, access, an approval is the owner's to give, in the session that asks for it.
@@ -5465,7 +5462,11 @@ pub(crate) mod tests {
         assert!(p2 < hide && hide < landscape && landscape < broken, "{t}");
         assert!(t.contains("- \"P2\" [done, 13d ago] (id=p2)"), "{t}");
         assert!(at("idle16").is_some(), "the longest idle after the finished ones: {t}");
-        assert!(t.contains("(+16 more in your [tree] view)"), "{t}");
+        // R1224-19: every closable one is named (4 finished + 17 idle), and no pointer to the [tree] view
+        assert!(!t.contains("more in your [tree] view"), "{t}");
+        for i in 0..17 {
+            assert!(at(&format!("idle{i}")).is_some(), "idle{i} not offered: {t}");
+        }
         // never one at work (running, working, waiting on the user, a lead with work under it), another
         // root's MAIN, a lead's sub-session, a test or a closed one
         for id in ["busy", "asks", "lead", "mirror0", "mirror1", "mirror2", "v1_0", "e2e", "gone"] {

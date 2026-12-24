@@ -60,3 +60,52 @@ fn a_mistyped_id_names_the_nearest_session_and_does_nothing() {
     let out = close(&st, "ses_lead", &json!({ "id": "ses_lead_sub_9" }));
     assert!(out.output.contains("did you mean \"Lead's part\" (id=ses_lead_sub_1)"), "{}", out.output);
 }
+
+const HOUR: u64 = 3_600_000;
+
+/// MAIN at the cap (24): 15 leads (done or stalled, days old — they read like the oldest idle ones),
+/// 7 finished fixes, 2 at work. The #8602 shape.
+fn capped(tag: &str) -> AppState {
+    let st = tree_state(tag);
+    let now = now_ms();
+    let mut m = st.sessions.lock().unwrap();
+    let (k, mut main) = sess("main", "[MAIN]", None, json!({}));
+    main.info["agent"] = json!("coordinator");
+    m.insert(k, main);
+    let mut put = |id: String, agent: &str, card: Value, age_h: u64| {
+        let (k, mut s) = sess(&id, &id, Some("main"), card);
+        s.info["agent"] = json!(agent);
+        s.info["time"]["updated"] = json!(now - age_h * HOUR);
+        m.insert(k, s);
+    };
+    for i in 0..15 {
+        put(format!("lead{i}"), "lead", json!({"status": "done"}), 24 * 6 + i);
+    }
+    for i in 0..7 {
+        put(format!("fix{i}"), "fix", json!({"status": "done"}), 2 + i);
+    }
+    put("work0".into(), "build", json!({"status": "working"}), 0);
+    put("work1".into(), "build", json!({"status": "working"}), 0);
+    drop(m);
+    st
+}
+
+/// R1224-19. The refusal names all 7 closable sessions — not 5 and a pointer to the [tree] view, where
+/// the 15 leads sit beside them looking like the oldest idle ones — and says nothing else there may be
+/// closed. A broken brain names 5 and ends "(+2 more in your [tree] view)".
+#[test]
+fn the_cap_refusal_names_every_closable_session_and_sends_nobody_to_the_tree() {
+    let st = capped("cap-all");
+    let out = start(&st, "main", &json!({"brief": "write the thing", "agent": "build", "title": "The thing"}));
+    assert!(!out.ok, "{}", out.output);
+    let t = &out.output;
+    assert!(t.contains("24 open sessions directly under you (limit 24)"), "{t}");
+    for i in 0..7 {
+        assert!(t.contains(&format!("(id=fix{i})")), "fix{i} not offered: {t}");
+    }
+    for i in 0..15 {
+        assert!(!t.contains(&format!("(id=lead{i})")), "a lead offered: {t}");
+    }
+    assert!(!t.contains("more in your [tree] view"), "{t}");
+    assert!(t.contains("Only these may be closed: every other session in your [tree] view is at work, a lead, pinned or waiting on the owner"), "{t}");
+}
