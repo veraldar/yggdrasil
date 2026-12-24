@@ -332,3 +332,24 @@ async fn r1224_8_a_voice_fragment_settles_no_question() {
     assert!(!settles_question(&d, "His answer: \"glyph\"", asked, FACE_Q, "Voice full-duplex lead", "kid"));
     let _ = std::fs::remove_dir_all(st.data_dir.as_path());
 }
+
+// ── R1224-9: one shared word is no claim that a session is closed ─────────────────────────────────
+
+/// #8687's reply to the owner (a voice turn), as the model wrote it.
+const R8687_REPLY: &str = "Understood: no separate \"face listens to you\" storyboard , that question is closed, and the voice lead has the answer. The stability tests keep running on the twin: barge-in over the assistant mid-reply, rapid back-to-back turns, one long turn vs several short ones, and the same turn repeated many times. They report rates, not single failures.";
+
+#[test]
+fn r1224_9_one_long_shared_word_ties_no_session_to_a_closed_claim() {
+    use crate::claims::closed_claim;
+    let open = [
+        ("Friction research: owner's skins remark answered with a question, merge asked 4 times".to_string(), "done".to_string(), true),
+        ("Voice full-duplex lead".to_string(), "working".to_string(), false),
+    ];
+    // red before the fix: "question" (8 letters) alone tied the friction research session, and the reply was marked
+    assert_eq!(closed_claim(R8687_REPLY, &open), None, "no session was called closed");
+    // one long word is still no tie
+    assert_eq!(closed_claim("The duplex question is closed.", &open), None);
+    // two title words, or the whole title, still are
+    assert!(closed_claim("The friction research on the skins remark is closed.", &open).is_some());
+    assert!(closed_claim("Voice full-duplex lead is closed.", &open).is_some());
+}
