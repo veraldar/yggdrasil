@@ -858,9 +858,16 @@ fn owner_answer_claim_refusal(st: &AppState, caller: &str, target: &str, message
         !door.messages.iter().any(|x| crate::asks::is_owner_turn(x) && x["info"]["time"]["created"].as_u64().unwrap_or(0) > since) && !owner_wrote(&door.messages, message, 0)
     };
     if none_since {
-        return Some(format!("{OWNER_ANSWER_REFUSED} — the brain received no message from the owner in the last {} hours, so there is no answer of his to pass on. Say the work in your own words, or put the question to the owner.", OWNER_QUOTE_MS / 3_600_000));
+        return Some(format!("{OWNER_ANSWER_REFUSED} — the brain received no message from the owner in the last {} hours and your message quotes none of his words, so there is no answer of his to pass on. Quote his own words (any message of his) with their time, or put the question to the owner.", OWNER_QUOTE_MS / 3_600_000));
     }
-    would_keep(st, caller, target, message).then(|| format!("{OWNER_ANSWER_REFUSED} — that session's QUESTION for the user is still open and your message quotes no answer of his that settles it (a numbered item settles it only when it was that question's item; quote his whole message, or the item your list gave this session). Put the question to the user; send their own words, in quotes, once they answer."))
+    // R1224-12: a question already put to him is not put again (12-23 #8685: a 6-day-old storyboard question went
+    // into his live voice test), and a new order of his goes as his message, not as an answer
+    let put_at = st.sessions.lock().unwrap().get(target).and_then(|t| t.info["card"]["asked_at"].as_u64());
+    let next = match put_at {
+        Some(at) => format!("It was already put to the user at {} — don't ask again; send their own words, in quotes, once they answer.", crate::usage::short_time(at)),
+        None => "Put the question to the user; send their own words, in quotes, once they answer.".to_string(),
+    };
+    would_keep(st, caller, target, message).then(|| format!("{OWNER_ANSWER_REFUSED} — that session's QUESTION for the user is still open and your message quotes no answer of his that settles it (a numbered item settles it only when it was that question's item; quote his whole message, or the item your list gave this session). {next} A new order of his goes as his message (the owner's message of <time>, as written: “…”), never as an answer."))
 }
 
 /// Words that name the owner (a quote after them is put on him) …
@@ -926,7 +933,7 @@ fn invented_owner_quote_refusal(st: &AppState, caller: &str, message: &str) -> O
     // R1224-10: "do these words exist" reads ALL his messages — a faithful quote of an older one is his words
     let bad = spans.iter().find(|sp| !owner_wrote(&door.messages, &format!("\"{}\"", sp.replace('"', "")), 0))?;
     Some(format!(
-        "{INVENTED_OWNER_QUOTE} \u{201c}{}\u{201d} — no message of his holds those words. Quote what he wrote, word for word, or say it as your own reading without putting it on him (no \"the owner asked\" either: that is checked against his messages too).",
+        "{INVENTED_OWNER_QUOTE} \u{201c}{}\u{201d} — no message of his holds those words. Quote what he wrote, word for word, with its time; if no message of his says it, it is not his: put the question to him (\"the owner asked\", \"from the owner: …\" are checked against his messages too).",
         clip(bad, 120),
     ))
 }
@@ -953,7 +960,7 @@ fn unbacked_owner_claim_refusal(st: &AppState, caller: &str, message: &str) -> O
     let his: Vec<HashSet<String>> = door.messages.iter().filter(|m| crate::asks::is_owner_turn(m)).map(|m| claim_words(&message_text(m)).iter().map(|w| stem(w)).collect()).collect();
     let (said, _) = claims.iter().find(|(_, words)| !claim_backed(words, &his))?;
     Some(format!(
-        "{UNBACKED_OWNER_CLAIM} \u{201c}{}\u{201d} — no message of his says that. Quote what he wrote, word for word, or say it as your own call without putting it on him.",
+        "{UNBACKED_OWNER_CLAIM} \u{201c}{}\u{201d} — no message of his says that. Quote what he wrote, word for word, with its time; if no message of his says it, it is not his: put the question to him.",
         clip(said, 160),
     ))
 }
@@ -968,6 +975,14 @@ const CLAIM_VERBS: &[&str] = &[
 /// After the contraction "the owner's" (= "the owner has"): the verbs that read as a claim ("the owner's asked
 /// for a rerun"), never a noun after a possessive ("the owner's rule", "the owner's like button").
 const CLAIM_HAS_VERBS: &[&str] = &["asked", "said", "told", "requested", "ordered", "instructed", "decided", "approved", "confirmed", "chosen", "picked", "wanted", "preferred"];
+/// R1224-12: after "the owner's (own)", the nouns that put words on him ("the owner's order: …", "the owner's own
+/// words: …"). Not "rule" (a constraint on the work, 12-14 friction 6804), not "call" (the route's "Owner's call").
+const CLAIM_NOUNS: &[&str] = &[
+    "order", "orders", "request", "requests", "note", "notes", "remark", "remarks", "instruction", "instructions", "ask", "wish", "wishes", "words", "word", "message", "decision", "answer", "reply", "go", "yes",
+    "verdict", "choice", "pick", "approval", "preference", "directive", "comment",
+];
+/// Before a noun form: waiting for his words, not stating them ("waits on the owner's answer", "for the owner's go").
+const CLAIM_NOUN_HEDGE: &[&str] = &["wait", "waits", "waiting", "await", "awaits", "awaiting", "for", "need", "needs", "needed", "on", "without", "pending", "get", "gets", "ask", "asks", "put", "until", "before", "once", "if", "no", "not"];
 /// Words that may stand between the owner and the verb ("the owner has just asked", "the owner asked, in the chat, …").
 const CLAIM_FILLER: &[&str] = &["has", "have", "had", "just", "also", "now", "already", "explicitly", "clearly", "then", "today", "again", "earlier", "twice", "directly", "really", "in", "the", "chat", "this", "morning", "tonight", "would"];
 /// Before the owner: a condition, not a claim ("until the owner says otherwise", "when the owner wants to look").
@@ -1017,22 +1032,50 @@ fn owner_claims(message: &str) -> Vec<(String, Vec<String>)> {
                 if !(has || x == "owner" || (x == "user" && k > 0 && w[k - 1] == "the")) {
                     continue;
                 }
-                let mut j = k + 1;
-                while j < w.len() && j < k + 5 && CLAIM_FILLER.contains(&w[j].as_str()) {
-                    j += 1;
-                }
-                if j >= w.len() || !(if has { CLAIM_HAS_VERBS } else { CLAIM_VERBS }).contains(&w[j].as_str()) {
+                // R1224-12: noun forms put words on him as surely as a verb — "the owner's (own) order / note / words
+                // …", "from the owner: …" (12-23 #8600: "A rule came in from the owner: …" passed every guard)
+                let noun = has
+                    .then(|| k + 1 + usize::from(w.get(k + 1).is_some_and(|y| y == "own")))
+                    .filter(|&n| w.get(n).is_some_and(|y| CLAIM_NOUNS.contains(&y.as_str())));
+                let from = x == "owner" && k >= 2 && w[k - 2] == "from" && w[k - 1] == "the";
+                let named = noun.is_some() || from;
+                if named && w[k.saturating_sub(3)..k].iter().any(|y| CLAIM_NOUN_HEDGE.contains(&y.as_str())) {
                     continue;
                 }
+                let j = match noun {
+                    Some(n) => n,
+                    None => {
+                        let mut j = k + 1;
+                        while j < w.len() && j < k + 5 && CLAIM_FILLER.contains(&w[j].as_str()) {
+                            j += 1;
+                        }
+                        if j < w.len() && (if has { CLAIM_HAS_VERBS } else { CLAIM_VERBS }).contains(&w[j].as_str()) {
+                            j
+                        } else if from {
+                            k
+                        } else {
+                            continue;
+                        }
+                    }
+                };
                 if w[k.saturating_sub(4)..k].iter().any(|y| CLAIM_IF.contains(&y.as_str()))
                     || w[k.saturating_sub(3)..(j + 3).min(w.len())].iter().any(|y| CLAIM_NOT.contains(&y.as_str()))
-                    || w[k + 1..j].iter().any(|y| CLAIM_BE.contains(&y.as_str()))
+                    || (j > k && w[k + 1..j].iter().any(|y| CLAIM_BE.contains(&y.as_str())))
                 {
                     continue;
                 }
                 // what he did NOT ask is no claim to back ("asked where it is at, not for a release")
                 let mut rest: Vec<String> = w[j + 1..].iter().take_while(|y| !CLAIM_NOT.contains(&y.as_str())).cloned().collect();
-                if rest.is_empty() || sentence.trim_end().ends_with(':') {
+                // "the owner's order — deploy it tonight": the words are in the rest of the line
+                if rest.is_empty() && named {
+                    let after = line.find(sentence).map_or("", |at| &line[at + sentence.len()..]);
+                    rest.extend(claim_words(after).into_iter().take_while(|y| !CLAIM_NOT.contains(&y.as_str())));
+                }
+                // a bare "from the owner" with nothing after it names no words of his
+                if rest.is_empty() && from && noun.is_none() && !sentence.trim_end().ends_with(':') {
+                    continue;
+                }
+                if (rest.is_empty() && !named) || sentence.trim_end().ends_with(':') {
                     if let Some(next) = lines[li + 1..].iter().find(|l| !l.trim().is_empty()) {
                         rest.extend(claim_words(next));
                     }
@@ -2220,7 +2263,7 @@ pub(crate) fn relay_refusal(m: &str) -> String {
     match grant_phrase(&low).or_else(|| grant_label(&low)) {
         Some(p) => format!("{RELAY_REFUSED} (matched: \u{201c}{p}\u{201d})"),
         None => match crate::go_guard::interpretive_grant(&low) {
-            Some(p) => format!("{RELAY_REFUSED} (matched: \u{201c}{p}\u{201d}) — say the work to do in your own words (a status question or \"was not implemented\" orders nothing); words of his count as a go only when they themselves say yes / go / do it / build it, quoted"),
+            Some(p) => format!("{RELAY_REFUSED} (matched: \u{201c}{p}\u{201d}) — words of his count as a go only when they themselves say yes / go / do it / build it, quoted with their time (a status question or \"was not implemented\" orders nothing); without them, put the question to the user"),
             None => RELAY_REFUSED.to_string(),
         },
     }
