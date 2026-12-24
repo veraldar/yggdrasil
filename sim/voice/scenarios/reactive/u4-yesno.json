@@ -1,0 +1,49 @@
+{
+ "id": "u4-yesno",
+ "title": "the assistant asks a yes/no question: does he answer it, and does he hear that the answer arrived?",
+ "goal": "You asked the assistant to save the draft of the lantern festival plan. It may ask you something: you want the shared folder, so answer a question about that with a plain yes. After it has saved the draft you are done.",
+ "opening": {
+  "segments": [
+   {
+    "text": "Can you save the draft of the lantern festival plan?"
+   }
+  ],
+  "over": true
+ },
+ "replies": [
+  {
+   "text": "I can save it in the shared folder, or keep it private. Should I use the shared folder?",
+   "ttfb_s": 3.0,
+   "run_s": 6.0
+  },
+  {
+   "text": "Done. The draft is saved in the shared folder.",
+   "ttfb_s": 2.0,
+   "run_s": 4.0
+  }
+ ],
+ "spare": [
+  {
+   "text": "Okay.",
+   "ttfb_s": 1.0,
+   "run_s": 1.5
+  },
+  {
+   "text": "Noted.",
+   "ttfb_s": 1.0,
+   "run_s": 1.5
+  },
+  {
+   "text": "Understood.",
+   "ttfb_s": 1.0,
+   "run_s": 1.5
+  }
+ ],
+ "expect": {
+  "turns_to_brain": 2,
+  "reply_plays_out": true
+ },
+ "max_s": 120,
+ "schema": "duplex-reactive/1",
+ "synthetic": true
+}

@@ -1,0 +1,44 @@
+{
+ "id": "u3-long-wait",
+ "title": "he said \"over\" and the answer takes 16 s to start: does the tick keep him calm, or does he talk again?",
+ "goal": "You asked the assistant to look up how long the ferry to the island takes and the price of a day ticket, and you said \"over\". The assistant may take a long time to answer. You want the answer.",
+ "opening": {
+  "segments": [
+   {
+    "text": "Please look up how long the ferry to the island takes, and what a day ticket costs."
+   }
+  ],
+  "over": true
+ },
+ "replies": [
+  {
+   "text": "The ferry to the island takes about forty minutes. A day ticket costs eleven euros, and children ride for half.",
+   "ttfb_s": 16.0,
+   "run_s": 24.0
+  }
+ ],
+ "spare": [
+  {
+   "text": "Okay.",
+   "ttfb_s": 1.0,
+   "run_s": 1.5
+  },
+  {
+   "text": "Noted.",
+   "ttfb_s": 1.0,
+   "run_s": 1.5
+  },
+  {
+   "text": "Understood.",
+   "ttfb_s": 1.0,
+   "run_s": 1.5
+  }
+ ],
+ "expect": {
+  "turns_to_brain": 1,
+  "reply_plays_out": true
+ },
+ "max_s": 120,
+ "schema": "duplex-reactive/1",
+ "synthetic": true
+}

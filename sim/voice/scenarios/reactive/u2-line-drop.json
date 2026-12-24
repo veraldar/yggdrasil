@@ -1,0 +1,59 @@
+{
+ "id": "u2-line-drop",
+ "title": "the line falls while he dictates: the notes tell him; what does he do, and how many words go into the dead line?",
+ "goal": "You are dictating a plan for the lantern festival: the stalls open at five in the evening, there are twelve stalls along the river path, and there is a stage near the bridge. You want the assistant to have ALL of it, then to confirm the plan.",
+ "opening": {
+  "segments": [
+   {
+    "text": "I want to plan the lantern festival."
+   },
+   {
+    "text": "The stalls open at five in the evening.",
+    "gap_s": 1.5
+   },
+   {
+    "text": "There are twelve stalls along the river path and a stage near the bridge.",
+    "gap_s": 1.5
+   }
+  ],
+  "over": false
+ },
+ "fault": {
+  "drop": {
+   "utt": 0,
+   "after_s": 5.0,
+   "dead_s": 7.0
+  }
+ },
+ "replies": [
+  {
+   "text": "Got it. The lantern festival has twelve stalls along the river path and a stage near the bridge, and the stalls open at five in the evening.",
+   "ttfb_s": 3.0,
+   "run_s": 9.0
+  }
+ ],
+ "spare": [
+  {
+   "text": "Okay.",
+   "ttfb_s": 1.0,
+   "run_s": 1.5
+  },
+  {
+   "text": "Noted.",
+   "ttfb_s": 1.0,
+   "run_s": 1.5
+  },
+  {
+   "text": "Understood.",
+   "ttfb_s": 1.0,
+   "run_s": 1.5
+  }
+ ],
+ "expect": {
+  "turns_to_brain": 1,
+  "reply_plays_out": true
+ },
+ "max_s": 140,
+ "schema": "duplex-reactive/1",
+ "synthetic": true
+}

@@ -25,6 +25,11 @@ live :7880 / :4101 / :8447 or the live line.
   R5  REPLAY (--cases DIR [--conv classic|new|both] [--runs N] [--only c01,c05] [--fault early0]): the owner's real conversations
       (sim/voice/replay_extract.py) spoken into the page, the coordinator's real replies served with their real run times,
       machine scores per case and mode (replay_score.py) → OUT/replay-summary.{md,json}, OUT/replay-results.json, OUT/clips/.
+  R6  REACTIVE OWNER (--reactive DIR [--user-agent omlx|scripted] [--fault nocues]): for what a fixed replay cannot judge — a model plays him (qwen
+      on the Mac's oMLX, $0) and only HEARS: the STT of what the phone plays + the cues as sounds (tick, two notes down/up); it decides what to say
+      next (say "over" again, wait, "stop", answer a yes/no); its words go through TTS into the mic. Scenarios: missed "over", a line drop, a long
+      wait after "over", a yes/no. Scores (reactive_score.py): know-sent ms, repeated overs, words into a dead line, cues per minute (flag > 2).
+      → OUT/reactive-summary.{md,json}, OUT/reactive-results.json. Needs VSIM_BRAIN_BIN=<a built brain>.
 Output: OUT/run-N/{report.json,report.md,audio/,logs/}, OUT/summary.md. Exit 0 = all green, 1 = a red, 3 = rig error.
 """
 import argparse, importlib.util, json, os, re, subprocess, sys, threading, time, traceback
@@ -372,6 +377,9 @@ class DRun(Run):
 import hashlib
 sys.path.insert(0, HERE)
 import replay_score as RS  # noqa: E402
+import reactive_score as RX  # noqa: E402
+import user_agent as UA  # noqa: E402
+OVER_RX = re.compile(r"\bover\b", re.I)
 speech = rsa.speech
 from array import array  # noqa: E402
 
@@ -827,6 +835,296 @@ class RRun(DRun):
             w.writeframes(st.tobytes())
 
 
+# ── R6: the reactive owner (a model that only hears) ───────────────────────────────────────────────────────────────
+class Hearing(threading.Thread):
+    """what a person on the phone hears: the phone's speaker, pulled every 0.4 s. Speech is cut at a 0.9 s quiet and sent to the STT (the
+    same Mac STT the agent uses) → "the phone says: …"; a short chunk made of the cue tones only is a cue, never a word; the page's own
+    cue lines (diag) give the cues their time. The whole speaker recording is kept (its level envelope, the clips, the tone cross-check)."""
+    HOP_S, LOUD, QUIET_MS, MAX_S = 0.05, 250, 900, 8.0
+
+    def __init__(self, run, t0, tl):
+        super().__init__(daemon=True)
+        self.r, self.t0, self.tl = run, t0, tl
+        self.stop_ev = threading.Event()
+        self.rate = 16000
+        self.rec, self.rec_t0 = array("h"), None
+        self.acc, self.acc_t = array("h"), None
+        self.quiet_ms, self.last_loud = 0, 0
+        self.jobs, self.pending = __import__("queue").Queue(), 0
+        self.heard, self.cues, self.err = [], [], None
+        self.seen_cues = set()
+        threading.Thread(target=self._stt_worker, daemon=True).start()
+
+    def busy_until(self, now_rel):
+        """the phone is (or may still be) sounding: now, while a chunk is open or being recognised; else when its last sound ended"""
+        if self.acc_t is not None or self.pending:
+            return now_rel
+        return self.last_loud - self.t0 if self.last_loud else 0
+
+    def run(self):
+        tmp = os.path.join(self.r.audio, "hear.wav")
+        next_cues = 0
+        while not self.stop_ev.is_set():
+            try:
+                r = self.r.phone.call("pull", tab=self.r.tab, bus="reply", path=tmp)
+                if r.get("n"):
+                    rate, smp = speech.read_wav(r["path"])
+                    self.rate = rate
+                    self._feed(r["t0"], smp)
+                if time.time() >= next_cues:
+                    next_cues = time.time() + 1.0
+                    for c in UA.cue_events(self.r.since(self.t0)["diag"]):
+                        key = (c["t"], c["kind"])
+                        if key not in self.seen_cues:
+                            self.seen_cues.add(key)
+                            self.cues.append(c)
+                            self.tl.add(c["t"] - self.t0, "cue", c["kind"])
+            except Exception as e:  # noqa: BLE001
+                self.err = f"{type(e).__name__}: {e}"[:120]
+            self.stop_ev.wait(0.4)
+
+    def _feed(self, t_ms, smp):
+        if self.rec_t0 is None:
+            self.rec_t0 = t_ms
+        want = int((t_ms - self.rec_t0) / 1000 * self.rate)
+        if want > len(self.rec):
+            self.rec.extend(array("h", [0]) * (want - len(self.rec)))
+        base = len(self.rec)
+        self.rec.extend(smp)
+        hop = int(self.HOP_S * self.rate)
+        for i in range(0, len(smp) - hop + 1, hop):
+            seg = smp[i:i + hop]
+            rms = (sum(x * x for x in seg) / hop) ** 0.5
+            t = self.rec_t0 + (base + i) / self.rate * 1000
+            if rms > self.LOUD:
+                if self.acc_t is None:
+                    self.acc_t, self.acc = t, array("h")
+                self.quiet_ms, self.last_loud = 0, t + self.HOP_S * 1000
+                self.acc.extend(seg)
+            elif self.acc_t is not None:
+                self.acc.extend(seg)
+                self.quiet_ms += self.HOP_S * 1000
+            if self.acc_t is not None and (self.quiet_ms >= self.QUIET_MS or len(self.acc) >= self.MAX_S * self.rate):
+                self._flush()
+
+    def _flush(self):
+        chunk = self.acc[:max(0, len(self.acc) - int(self.quiet_ms / 1000 * self.rate))] if self.quiet_ms else self.acc
+        t_start, t_end = self.acc_t, self.acc_t + len(chunk) / self.rate * 1000
+        self.acc_t, self.acc, self.quiet_ms = None, array("h"), 0
+        if len(chunk) < 0.15 * self.rate or UA.is_tone(chunk, self.rate):
+            return  # a click, or a cue (the cue's own event comes from the page)
+        self.pending += 1
+        self.jobs.put((t_start, t_end, chunk))
+
+    def _stt_worker(self):
+        while True:
+            t_start, t_end, chunk = self.jobs.get()
+            try:
+                path = os.path.join(self.r.audio, f"hear-{int(t_start)}.wav")
+                speech.write_wav(path, self.rate, chunk)
+                text = speech.stt(path).strip()
+                os.remove(path)
+                if len(re.findall(r"\w", text)) >= 2:
+                    self.heard.append({"t": t_start, "t1": t_end, "text": text})
+                    self.tl.add(t_end - self.t0, "heard", text)
+            except Exception as e:  # noqa: BLE001
+                self.err = f"stt {type(e).__name__}: {e}"[:120]
+            finally:
+                self.pending -= 1
+
+    def stop(self):
+        self.stop_ev.set()
+        self.join(8)
+        end = time.time() + 20
+        while self.pending and time.time() < end:
+            time.sleep(0.2)
+        if self.acc_t is not None:
+            self._flush()
+
+
+def app_pids(name):
+    """the pids of this rig's own app unit (a transient user unit this run made): its cgroup's processes"""
+    unit = f"vsim-app-{name}-{HOME}.service"
+    cg = subprocess.run(["systemctl", "--user", "show", "-p", "ControlGroup", "--value", unit], capture_output=True, text=True).stdout.strip()
+    try:
+        return [int(x) for x in open(f"/sys/fs/cgroup{cg}/cgroup.procs").read().split()] if cg else []
+    except OSError:
+        return []
+
+
+def run_reactive_play(self, scn, mode, llm, nocues=False, clip=False):
+    """one reactive scenario in one mode: his opening is fixed, everything after is decided by the model-owner from what the phone plays"""
+    import signal
+    self.say_wav({"segments": scn["opening"]["segments"], "over": scn["opening"].get("over")})  # his opening is synthesized before the clock
+    self.new_session(f"reactive {scn['id']} {mode}")
+    self.set_mode(mode)
+    self.phone.call("eval", tab=self.tab, js=f"localStorage.setItem('oz-cues', '{'0' if nocues else '1'}')")
+    q = [{"text": r["text"], "ttfb_s": r["ttfb_s"], "run_s": r["run_s"]} for r in scn["replies"] + scn.get("spare", [])]
+    json.dump({"q": q}, open(self.replay_q, "w"))
+    for bus in ("reply", "mic"):
+        self.phone.call("pull", tab=self.tab, bus=bus, path=os.path.join(self.audio, "discard.wav"))
+    t0 = now_ms()
+    tl = UA.Timeline()
+    agent = UA.UserAgent(llm, scn["goal"])
+    agent.tl = tl
+    hear = Hearing(self, t0, tl)
+    stop, badge = threading.Event(), []
+
+    def sampler():
+        while not stop.is_set():
+            b = self.badge()
+            if b:
+                b["t"] = now_ms()
+                badge.append(b)
+            stop.wait(0.3)
+
+    ua, drop, fault_note, stopped = [], {}, {}, []
+    miss_left = scn["opening"].get("miss_over", 0)
+    dspec = (scn.get("fault") or {}).get("drop")
+
+    def dead_line(dead_s):
+        drop["t_drop"] = now_ms()
+        try:
+            for pid in app_pids(self.name):  # the phone's way to the app is gone: no new token, no speech — what a dead network is
+                os.kill(pid, signal.SIGSTOP)
+                stopped.append(pid)
+            self._drop_line(fault_note)
+            time.sleep(dead_s)
+        finally:
+            for pid in stopped:
+                try:
+                    os.kill(pid, signal.SIGCONT)
+                except OSError:
+                    pass
+            stopped.clear()
+            drop["t_restore"] = now_ms()
+
+    def speak(text, segments=None, opening=False):
+        nonlocal miss_left
+        idx = len(ua)
+        segs = segments or [{"text": text}]
+        step = {"segments": segs}
+        intended = " ".join(g["text"] for g in segs)
+        missed = False
+        if opening and scn["opening"].get("over"):
+            intended += " Over."
+            if miss_left > 0:  # the page plays his words, the agent never hears the "over": a lost keyword
+                miss_left -= 1
+                missed = True
+            else:
+                step["over"] = True
+        wav = self.say_wav(step)
+        if dspec and idx == dspec.get("utt", 0) and not drop:
+            threading.Timer(dspec["after_s"], dead_line, (dspec["dead_s"],)).start()
+        r = self.phone.call("say", tab=self.tab, wav=wav, timeout=240)
+        rec = {"t0": r["t0"], "t1": r["t1"], "text": intended, "played_over": not missed and bool(OVER_RX.search(intended)), "missed_over": missed}
+        rec["closes"] = rec["played_over"] or bool(RX.ANSWER_RX.search(intended))
+        ua.append(rec)
+        tl.add(r["t0"] - t0, "you", intended)
+        return rec
+
+    timed_out = final_asked = False
+    try:
+        threading.Thread(target=sampler, daemon=True).start()
+        hear.start()
+        speak("", segments=scn["opening"]["segments"], opening=True)
+        end_by = t0 + scn.get("max_s", 120) * 1000
+        while True:
+            now_a = now_ms()
+            now = now_a - t0
+            if now_a > end_by:
+                timed_out = True
+                break
+            why = agent.due(now, False, hear.busy_until(now))
+            if why:
+                last_you = max([u["t1"] - t0 for u in ua] or [0])
+                say = agent.decide(now, why, (now - max(tl.last_t(), last_you)) / 1000)
+                if say:
+                    speak(say)
+                    continue
+            popped = len(q) - len(json.load(open(self.replay_q)).get("q") or [])
+            msgs = [m for m in self.messages(self.hb, self.sid) if m["role"] == "assistant" and m["created"] >= t0 - 2000]
+            settled = (popped >= len(scn["replies"]) and sum(1 for m in msgs if m["completed"]) >= popped
+                       and now >= hear.busy_until(now) + 6000 and now >= max([u["t1"] - t0 for u in ua] or [0]) + 6000)
+            if settled:
+                if final_asked:
+                    break
+                final_asked = True
+                say = agent.decide(now, "end", (now - tl.last_t()) / 1000)
+                if say:
+                    speak(say)
+                    continue
+                break
+            time.sleep(0.3)
+    finally:
+        stop.set()
+        for pid in stopped:
+            try:
+                os.kill(pid, signal.SIGCONT)
+            except OSError:
+                pass
+        hear.stop()
+    self.stt_drain(t0, max([u["t1"] for u in ua] or [t0]), max_s=30, quiet_s=4)
+    t_end = now_ms()
+    sn = self.since(t0)
+    env = None
+    rec_wav = os.path.join(self.audio, f"reply-{scn['id']}-{mode}.wav")
+    if hear.rec_t0 is not None and len(hear.rec):
+        speech.write_wav(rec_wav, hear.rate, hear.rec)
+        env = {"t0": hear.rec_t0, "hop_s": 0.1, "v": RS.rms_env(hear.rec, hear.rate, 0.1)}
+    try:
+        pm = self.phone.call("pull", tab=self.tab, bus="mic", path=os.path.join(self.audio, f"mic-{scn['id']}-{mode}.wav"))
+    except Exception as e:  # noqa: BLE001
+        pm, fault_note["pull-failed"] = {}, str(e)[:100]
+    cues = UA.cue_events(sn["diag"])
+    if drop.get("t_drop"):
+        lost = [c["t"] for c in cues if c["kind"] == "line_lost" and c["t"] >= drop["t_drop"]]
+        back = [c["t"] for c in cues if c["kind"] == "line_back" and c["t"] >= drop.get("t_restore", 0)]
+        rj = [d["t"] for d in sn["diag"] if "room connected" in d["msg"] and d["t"] >= drop.get("t_restore", 0)]
+        drop["t_cue_lost"], drop["t_cue_back"] = (lost or [None])[0], (back or [None])[0]
+        drop["t_back"] = (back or rj or [None])[0]
+    msgs = [m for m in self.messages(self.hb, self.sid) if m["role"] == "assistant" and m["created"] >= t0 - 2000]
+    done = []
+    for rep in scn["replies"]:
+        m = next((m for m in msgs if m["completed"] and RS.overlap(rep["text"][:160], m["text"]) >= 0.8), None)
+        done.append(m["completed"] if m else None)
+    agent_lines = [(t, m) for t, m in self.agent_lines(t0 - 500) if re.search(r"turn_state →|keyword commit|turn → opencode|heard over|echo of|their turn|voice command|conv=|line cut|line back|duck|paused|early|thanks|cue", m)]
+    tones = [(round(a_ * 1000 + (hear.rec_t0 or 0)), hz) for a_, hz in UA.tone_spans(hear.rec, hear.rate)] if len(hear.rec) else []
+    tr = {"t_end": t_end, "ua": ua, "cues": cues, "tones": tones, "drop": drop, "asks": agent.asks, "spans": sn["reply"], "tts": sn["tts"], "badge": badge,
+          "agent": agent_lines, "done": done, "waits": [], "env": env,
+          "brain": [{"t": c["t"], "heard": c["heard"]} for c in self.model_calls(HOME, t0, "voice_turn") if "Good morning" not in c["heard"]]}
+    sc = RX.score_reactive(scn, tr)
+    sc["tts_giveups"] = sum(1 for d in sn["diag"] if "no first audio" in d["msg"])
+    sc["rig_invalid"] = int(sc["tts_giveups"] > 0)
+    sc["timed_out"] = int(timed_out)
+    if hear.err:
+        fault_note["hearing"] = hear.err
+    if fault_note:
+        sc["rig_notes"] = fault_note
+    rel = lambda x: None if x is None else int(x - t0)
+    out = {"scenario": scn["id"], "case": scn["id"], "mode": mode, "t": t0, "score": sc,
+           "trace": {"ua": [{"t0": rel(u["t0"]), "t1": rel(u["t1"]), "text": u["text"], "missed_over": u["missed_over"]} for u in ua],
+                     "heard": [{"t": rel(h["t"]), "text": h["text"]} for h in hear.heard], "cues": [{"t": rel(c["t"]), "kind": c["kind"]} for c in cues],
+                     "tones": [[rel(t), hz] for t, hz in tones], "drop": {k: rel(v) for k, v in drop.items()}, "asks": agent.asks,
+                     "brain": [{"t": rel(b["t"]), "heard": b["heard"]} for b in tr["brain"]], "done": [rel(d) for d in done],
+                     "badge_tail": [{"t": b["t"] - t0, "turn": b.get("turn"), "paused": b.get("paused"), "want": b.get("want")} for b in badge[-3:]],
+                     "tts": [{"t": x["t"] - t0, "text": x["text"][:100]} for x in sn["tts"]][:30], "spans": [[x["a"] - t0, x["b"] - t0] for x in sn["reply"]][:60],
+                     "agent": [[t - t0, m[:140]] for t, m in agent_lines][:80],
+                     "page": [f"{(d['t'] - t0) // 1000}s {d['msg'][:110]}" for d in sn["diag"] if re.search(r"voice\]|cue|room|reconnect|signal|hold|turn|tts", d["msg"])][-50:],
+                     "env": ({"t0": env["t0"] - t0, "hop_s": env["hop_s"], "v": [round(v) for v in env["v"]]} if env else None)}}
+    if clip and pm.get("n") and env:
+        self.save_clip(scn["id"], mode, pm, {"path": rec_wav, "n": len(hear.rec), "t0": hear.rec_t0})
+    for pth in (pm.get("path"), rec_wav):
+        try:
+            os.remove(pth) if pth else None
+        except OSError:
+            pass
+    return out
+
+
+RRun.play_reactive = run_reactive_play
+
+
 def load_cases(d, only=None):
     cs = []
     for f in sorted(os.listdir(d)):
@@ -964,6 +1262,109 @@ def replay_summary(results, cases, modes, a, rig_err):
     return {"agg": agg, "diffs": diffs}
 
 
+def load_scenarios(d, only=None):
+    out = []
+    for f in sorted(os.listdir(d)):
+        if f.endswith(".json"):
+            c = json.load(open(os.path.join(d, f)))
+            if c.get("schema") == "duplex-reactive/1" and (not only or any(c["id"].startswith(o) for o in only)):
+                out.append(c)
+    return out
+
+
+def run_reactive(a):
+    scns = load_scenarios(a.reactive, a.only.split(",") if a.only else None)
+    if not scns:
+        raise RigError(f"no reactive scenarios in {a.reactive}")
+    modes = ["classic", "new"] if a.conv in (None, "both") else [a.conv]
+    sp = choose_speech(a.speech)
+    log(f"reactive speech: {sp}")
+    if a.user_agent == "omlx":
+        llm = UA.LLM()
+        llm.ask("Answer with one JSON object.", 'Reply {"say": null}')  # fail early (and warm the Mac's model) rather than inside a play
+        log(f"the owner is a model: {llm.model} on the Mac's oMLX ($0, no cloud)")
+    else:
+        llm = UA.ScriptedLLM()
+        log("the owner is the scripted stand-in (no model): a plumbing smoke, not a score")
+    if a.fault == "early0":
+        os.environ["VSIM_EARLY_SPEECH"] = "0"
+    os.makedirs(a.out, exist_ok=True)
+    log(f"reactive R6: {len(scns)} scenario(s) × {modes} × {a.runs} run(s), fault={a.fault}, out {a.out}")
+    results, rig_err = [], None
+    for k in range(1, a.runs + 1):
+        if not a.no_quiet:
+            q = wait_quiet(a.quiet_min, a.quiet_wait_min)
+            log(f"live line quiet for {min(q / 60, 999):.0f} min — go")
+        run = RRun(a, k, os.path.join(a.out, f"run-{k}"))
+        order = modes if k % 2 else list(reversed(modes))
+        try:
+            run.up()
+            for scn in scns:
+                for mode in order:
+                    if not a.no_quiet and hub_quiet_s() < a.quiet_min * 60:
+                        wait_quiet(a.quiet_min, a.quiet_wait_min)
+                    log(f"[run {k}] {scn['id']} · {mode}")
+                    try:
+                        r = run.play_reactive(scn, mode, llm, nocues=(a.fault == "nocues"), clip=(k == 1))
+                    except RigError:
+                        raise
+                    except Exception as e:  # noqa: BLE001
+                        log(f"[run {k}] {scn['id']} · {mode} failed: {type(e).__name__}: {e}\n{traceback.format_exc()[-600:]}")
+                        r = {"case": scn["id"], "scenario": scn["id"], "mode": mode, "error": f"{type(e).__name__}: {e}", "score": None}
+                    r["run"] = k
+                    results.append(r)
+                    json.dump(results, open(os.path.join(a.out, "reactive-results.json"), "w"), indent=1)
+                    s = r.get("score")
+                    if s:
+                        log(f"    know-sent {s['know_sent_ms']} ms · overs {s['overs_said']} · dead words {s['dead_words']} · lost words {s['lost_word_share']} · turns {s['turns_sent']}/{s['turns_expected']} "
+                            f"· cues {s['cue_tick']}/{s['cue_lost']}/{s['cue_back']} · held {s['held']} · open {s['open_at_end']} · model calls {s['ua_calls']}")
+        except RigError as e:
+            rig_err = f"run {k}: {e}"
+            log(f"RIG ERROR {rig_err}")
+        except Exception as e:  # noqa: BLE001
+            rig_err = f"run {k}: {type(e).__name__}: {e}"
+            log(f"RIG ERROR {rig_err}\n{traceback.format_exc()}")
+        finally:
+            try:
+                run.down()
+            except Exception as e:  # noqa: BLE001
+                log(f"down: {e}")
+        if rig_err:
+            break
+    return reactive_summary(results, scns, modes, a, rig_err), rig_err
+
+
+def reactive_summary(results, scns, modes, a, rig_err):
+    by = {}
+    for r in results:
+        if r.get("score"):
+            by.setdefault((r["case"], r["mode"]), []).append(r["score"])
+    invalid = [(r["case"], r["mode"], r["run"]) for r in results if r.get("score") and r["score"].get("rig_invalid")]
+    by = {k: [x for x in v if not x.get("rig_invalid")] for k, v in by.items()}
+    by = {k: v for k, v in by.items() if v}
+    agg = {key: RX.r_aggregate(v) for key, v in by.items()}
+    md = ["# duplex reactive owner (R6) — " + ", ".join(modes), "",
+          f"{len(scns)} scenarios × {a.runs} run(s) · owner: {'a model (qwen on the Mac oMLX, hears only the STT of the speaker + the cues)' if a.user_agent == 'omlx' else 'scripted stand-in'} "
+          f"· fault: {a.fault} · speech: {os.environ.get('VSIM_STT_MODEL')} @ {os.environ.get('VSIM_SPEACHES_URL')} · built {time.strftime('%Y-%m-%d %H:%M')}", "",
+          "Timings are medians over the runs; the counts are sums over the runs. cues/min counts the page's tick + line-lost + line-back over the case (at least one minute); noise = more than 2 a minute.", "",
+          RX.r_table(agg, scns, tuple(modes)), ""]
+    for s in scns:
+        md += [f"- **{s['id']}** — {s['title']}"]
+    md += [""]
+    if invalid:
+        md += ["## plays left out of the medians (the box's voice gave up: no first audio in 20 s)", ""] + [f"- run {k} {c} {m}" for c, m, k in invalid] + [""]
+    errs = [r for r in results if r.get("error")]
+    if errs:
+        md += ["## plays that failed", ""] + [f"- run {r['run']} {r['case']} {r['mode']}: {r['error']}" for r in errs] + [""]
+    if rig_err:
+        md += [f"**rig error**: {rig_err}", ""]
+    open(os.path.join(a.out, "reactive-summary.md"), "w").write("\n".join(md))
+    json.dump({"modes": modes, "runs": a.runs, "fault": a.fault, "owner": a.user_agent, "agg": {f"{k[0]}|{k[1]}": v for k, v in agg.items()}, "invalid_plays": invalid, "rig_error": rig_err},
+              open(os.path.join(a.out, "reactive-summary.json"), "w"), indent=1)
+    print("\n".join(md))
+    return {"agg": agg}
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--runs", type=int, default=3)
@@ -978,7 +1379,10 @@ def main():
     ap.add_argument("--keep", action="store_true")
     ap.add_argument("--cases", help="R5: a directory of replay cases (sim/voice/replay_extract.py) — runs the replay instead of R1–R4")
     ap.add_argument("--only", help="R5: comma-separated case id prefixes (c01,c05)")
-    ap.add_argument("--fault", choices=["none", "early0"], default="none", help="R5: a deliberate fault — early0 = the agent's EARLY_SPEECH off")
+    ap.add_argument("--fault", choices=["none", "early0", "nocues"], default="none",
+                    help="R5/R6: a deliberate fault — early0 = the agent's EARLY_SPEECH off; nocues (R6) = the page's cues off (localStorage oz-cues=0): no tick, no notes")
+    ap.add_argument("--reactive", metavar="DIR", help="R6: a directory of reactive scenarios (sim/voice/scenarios/reactive): a model plays the owner from what the phone plays")
+    ap.add_argument("--user-agent", choices=["omlx", "scripted"], default="omlx", help="R6: who plays the owner — omlx = a qwen on the Mac's oMLX ($0), scripted = rules, no model (a smoke)")
     ap.add_argument("--speech", choices=["auto", "mac", "box"], default="auto", help="R5: whose STT/TTS the agent and the app use (auto = the Mac's when it answers)")
     ap.add_argument("--merge", nargs="+", metavar="DIR", help="R5: no run — merge the replay-results.json of these OUT dirs (runs renumbered) into --out and write the summary")
     ap.add_argument("--quiet-min", type=float, default=10.0, help="R5: minutes the live voice line must have been quiet")
@@ -1005,6 +1409,13 @@ def main():
         json.dump(results, open(os.path.join(a.out, "replay-results.json"), "w"), indent=1)
         replay_summary(results, cases, modes, a, None)
         sys.exit(0)
+    if a.reactive:
+        try:
+            _, rig_err = run_reactive(a)
+        except RigError as e:
+            print(f"RIG ERROR {e}")
+            sys.exit(3)
+        sys.exit(3 if rig_err else 0)
     if a.cases:
         try:
             _, rig_err = run_replay(a)

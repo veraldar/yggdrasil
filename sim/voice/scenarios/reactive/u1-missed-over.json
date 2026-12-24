@@ -1,0 +1,53 @@
+{
+ "id": "u1-missed-over",
+ "title": "his first \"over\" is not heard: no tick — does he say it again, and how soon does he know?",
+ "goal": "You are dictating a reminder for the harbour survey crew: they meet at the north pier on Thursday at nine and bring the blue tide charts. You have just said it and ended with \"over\". You want the assistant to confirm that it noted the reminder.",
+ "opening": {
+  "segments": [
+   {
+    "text": "Please note for the harbour survey crew."
+   },
+   {
+    "text": "They meet at the north pier on Thursday at nine.",
+    "gap_s": 1.2
+   },
+   {
+    "text": "Everyone brings the blue tide charts.",
+    "gap_s": 1.2
+   }
+  ],
+  "over": true,
+  "miss_over": 1
+ },
+ "replies": [
+  {
+   "text": "Noted. The harbour survey crew meets at the north pier on Thursday at nine, and everyone brings the blue tide charts.",
+   "ttfb_s": 3.0,
+   "run_s": 8.0
+  }
+ ],
+ "spare": [
+  {
+   "text": "Okay.",
+   "ttfb_s": 1.0,
+   "run_s": 1.5
+  },
+  {
+   "text": "Noted.",
+   "ttfb_s": 1.0,
+   "run_s": 1.5
+  },
+  {
+   "text": "Understood.",
+   "ttfb_s": 1.0,
+   "run_s": 1.5
+  }
+ ],
+ "expect": {
+  "turns_to_brain": 1,
+  "reply_plays_out": true
+ },
+ "max_s": 120,
+ "schema": "duplex-reactive/1",
+ "synthetic": true
+}
