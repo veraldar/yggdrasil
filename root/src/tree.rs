@@ -287,7 +287,8 @@ fn sees_whole_tree(st: &AppState, sessions: &HashMap<String, Session>, caller: &
 /// The session a tool call names (`id` = id or exact title) — if the caller may act on it.
 fn target_of(st: &AppState, caller: &str, input: &Value) -> Result<String, Out> {
     let sessions = st.sessions.lock().unwrap();
-    let t = resolve(&sessions, input["id"].as_str().unwrap_or_default()).ok_or_else(|| err("no such session — use sessions_find".into()))?;
+    let key = input["id"].as_str().unwrap_or_default();
+    let t = resolve(&sessions, key).ok_or_else(|| err(no_such_session(st, &sessions, caller, key)))?;
     if t == caller {
         return Err(err("that is you".into()));
     }
@@ -295,6 +296,29 @@ fn target_of(st: &AppState, caller: &str, input: &Value) -> Result<String, Out> 
         return Err(err("not in your subtree".into()));
     }
     Ok(t)
+}
+
+/// A mistyped id shares at least this many leading characters with the session it meant.
+const NEAR_PREFIX: usize = 12;
+
+/// R1224-18 (evaluation 12-24, #8602): MAIN's model wrote `ses_7ef0446599b34c01a4fd9376d92a4` for "IoT fleet
+/// lead" (`ses_7ef0446599b34c01a4fd9379d26bc52a`, the first 27 characters shared) and got a bare "no such
+/// session" — 25 such misses in MAIN's record. The miss now names the session in the caller's view that
+/// shares the longest start with the key (at least `NEAR_PREFIX` characters), with what would stop the
+/// call there, and does nothing: the caller calls again with the exact id.
+fn no_such_session(st: &AppState, sessions: &HashMap<String, Session>, caller: &str, key: &str) -> String {
+    let key = key.trim();
+    let shared = |id: &str| id.chars().zip(key.chars()).take_while(|(a, b)| a == b).count();
+    let near = sessions
+        .iter()
+        .filter(|(id, _)| id.as_str() != caller && shared(id) >= NEAR_PREFIX && in_scope(st, sessions, caller, id))
+        .max_by_key(|(id, s)| (shared(id), !is_archived(s), s.info["time"]["updated"].as_u64().unwrap_or(0)));
+    let Some((id, s)) = near else { return "no such session — use sessions_find".into() };
+    let why = protected_why(st, s).map(|w| format!(" ({w})")).or_else(|| is_archived(s).then(|| " (closed)".to_string())).unwrap_or_default();
+    format!(
+        "no such session \"{key}\" — did you mean \"{}\" (id={id}){why}? Nothing was done: if that is the one, call again with that exact id.",
+        title_of(s)
+    )
 }
 
 pub async fn run(st: &AppState, caller: &str, name: &str, input: &Value) -> Out {
@@ -1684,7 +1708,7 @@ fn start(st: &AppState, caller: &str, input: &Value) -> Out {
         // beyond it (12-15; the 12-14 pitch was refused at 24 and lost). Nothing else may.
         let room = st.config.tree.max_children + usize::from(owner_turn(&sessions, caller));
         if counted.len() >= room {
-            return err(cap_refusal(st, &sessions, &kids, &counted, input["title"].as_str().unwrap_or("work"), room > st.config.tree.max_children));
+            return err(cap_refusal(st, caller, &sessions, &kids, &counted, input["title"].as_str().unwrap_or("work"), room > st.config.tree.max_children));
         }
         over_cap = counted.len() >= st.config.tree.max_children;
         unique_title(&sessions, input["title"].as_str().unwrap_or("work"))
@@ -1999,7 +2023,7 @@ fn below(sessions: &HashMap<String, Session>, kids: &HashMap<String, Vec<String>
 /// close its leads' sub-sessions (20 closes that freed nothing) and to hand new topics to old
 /// sessions (27 reuses, 16 off-topic, tasks lost). 12-17: it never offers a lead, a pinned
 /// session or one waiting on the owner, says how many to close, and ranks stalled cards last.
-fn cap_refusal(st: &AppState, sessions: &HashMap<String, Session>, kids: &HashMap<String, Vec<String>>, counted: &[String], title: &str, extra_used: bool) -> String {
+fn cap_refusal(st: &AppState, caller: &str, sessions: &HashMap<String, Session>, kids: &HashMap<String, Vec<String>>, counted: &[String], title: &str, extra_used: bool) -> String {
     let running = st.running.lock().unwrap();
     let now = now_ms();
     let limit = st.config.tree.max_children;
@@ -2019,6 +2043,18 @@ fn cap_refusal(st: &AppState, sessions: &HashMap<String, Session>, kids: &HashMa
         .filter(|(id, _)| !below(sessions, kids, id).iter().any(|d| sessions.get(d).is_some_and(|x| !is_archived(x) && at_work(d, x))))
         .filter(|(id, _)| protected_in_family(st, sessions, kids, id, false).is_none())
         .collect();
+    // R1224-20 (#8602): session_close refuses a family whose ROUTE items are still open, so the cap never
+    // offers one (the 12-23 evaluator owned R1223-5..27, offered, then refused)
+    let mut owes: Vec<String> = Vec::new();
+    idle.retain(|(id, s)| {
+        let mut fam = below(sessions, kids, id);
+        fam.push(id.to_string());
+        let open = crate::ledger::open_ids_for(st, caller, &fam);
+        if !open.is_empty() {
+            owes.push(format!("\"{}\" (id={id}) owes {}", title_of(s), open.join(", ")));
+        }
+        open.is_empty()
+    });
     let rank = |id: &str, s: &Session| match s.info["card"]["status"].as_str() {
         _ if is_stalled(s, running.contains_key(id), now) => 2,
         Some("done" | "failed") => 0,
@@ -2044,15 +2080,21 @@ fn cap_refusal(st: &AppState, sessions: &HashMap<String, Session>, kids: &HashMa
         out.push_str(&format!(
             " Close {need} finished or idle one(s) with session_close (closed sessions stay findable with sessions_find archived=true), then start again — never close a lead, a pinned session or one waiting on the owner. Finished first, then longest idle, stalled last:"
         ));
-        for (id, s) in idle.iter().take(CAP_SUGGEST) {
+        // R1224-19: every one that may be closed, never a pointer to the [tree] view (there, leads and
+        // pinned sessions sit beside them and look closable: #8602 closed leads first)
+        for (id, s) in idle.iter() {
             let subs = below(sessions, kids, id).iter().filter(|d| sessions.get(*d).is_some_and(|x| !is_archived(x) && !is_test(x))).count();
             let word = if rank(id, s) == 2 { format!("stalled, {} ago", ago(s.info["time"]["updated"].as_u64().unwrap_or(0))) } else { format!("{}, {} ago", status_word(s, false), ago(s.info["time"]["updated"].as_u64().unwrap_or(0))) };
             let closes = if subs > 0 { format!(" (closes {subs} sub-sessions)") } else { String::new() };
             out.push_str(&format!("\n- \"{}\" [{word}] (id={id}){closes}", title_of(s)));
         }
-        if idle.len() > CAP_SUGGEST {
-            out.push_str(&format!("\n(+{} more in your [tree] view)", idle.len() - CAP_SUGGEST));
-        }
+        out.push_str("\nOnly these may be closed: every other session in your [tree] view is at work, a lead, pinned or waiting on the owner — never pick one from there.");
+    }
+    if !owes.is_empty() {
+        out.push_str(&format!(
+            "\nNot offered, its ROUTE items are still open (session_close refuses it until each is dispatched or route_skip'd): {}.",
+            owes.join("; ")
+        ));
     }
     out.push_str("\nNever put this new work into an existing session to get around the limit: session_send is only for continuing that session's own deliverable.");
     if !idle.is_empty() {
@@ -2071,9 +2113,6 @@ fn owner_turn(sessions: &HashMap<String, Session>, sid: &str) -> bool {
         m["info"]["role"] == "user" && meta["auto"] != true && meta["internal"] != true && meta["origin"].is_null() && meta["from"].is_null()
     })
 }
-
-/// How many close candidates the cap's refusal names.
-const CAP_SUGGEST: usize = 5;
 
 // ── what only the owner gives (11-18) ────────────────────────────────────────────────────────
 // A permission, a key, access, an approval is the owner's to give, in the session that asks for it.
@@ -2735,6 +2774,11 @@ pub fn snapshot(st: &AppState, caller: &str) -> String {
         // R1222-56: an item skipped at the cap is back once a slot is free
         crate::ledger::reopen_for_slots(st, caller, st.config.tree.max_children.saturating_sub(counted.len()));
         if let Some(l) = crate::ledger::open_line(st, caller) {
+            out.push_str(&l);
+            out.push('\n');
+        }
+        // R1224-17: the owner's list as the ledger holds it now, never only the roll-up's frozen one
+        if let Some(l) = crate::ledger::owner_now_line(st, caller) {
             out.push_str(&l);
             out.push('\n');
         }
@@ -4900,6 +4944,9 @@ async fn start_from(st: &AppState, caller: &str, input: &Value, from: &str) -> O
 #[cfg(test)]
 #[path = "cap_leads_tests.rs"]
 mod cap_leads_tests;
+#[cfg(test)]
+#[path = "cap_1224_tests.rs"]
+mod cap_1224_tests;
 
 #[cfg(test)]
 #[path = "alert_cards_tests.rs"]
@@ -5433,7 +5480,11 @@ pub(crate) mod tests {
         assert!(p2 < hide && hide < landscape && landscape < broken, "{t}");
         assert!(t.contains("- \"P2\" [done, 13d ago] (id=p2)"), "{t}");
         assert!(at("idle16").is_some(), "the longest idle after the finished ones: {t}");
-        assert!(t.contains("(+16 more in your [tree] view)"), "{t}");
+        // R1224-19: every closable one is named (4 finished + 17 idle), and no pointer to the [tree] view
+        assert!(!t.contains("more in your [tree] view"), "{t}");
+        for i in 0..17 {
+            assert!(at(&format!("idle{i}")).is_some(), "idle{i} not offered: {t}");
+        }
         // never one at work (running, working, waiting on the user, a lead with work under it), another
         // root's MAIN, a lead's sub-session, a test or a closed one
         for id in ["busy", "asks", "lead", "mirror0", "mirror1", "mirror2", "v1_0", "e2e", "gone"] {

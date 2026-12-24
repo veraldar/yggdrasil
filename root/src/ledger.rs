@@ -1178,6 +1178,31 @@ pub fn rollup_lists(st: &AppState, door: &str) -> Option<(Vec<String>, Vec<Strin
     Some((waiting, owed, asked, done))
 }
 
+/// R1224-17 (evaluation 12-24, #8618/#8626/#8662): MAIN's only owner list was the frozen roll-up's,
+/// headed "(route ledger)" — it listed z.ai (R1220-1) as waiting days after the owner settled it, and
+/// the per-turn `ROUTE open:` line shows open items only, so an ask fell out of every live view. Every
+/// MAIN turn now carries the ledger's owner list as it stands (`rollup_lists`): what waits on the owner
+/// and what was put to the owner within a day. `None`: the door has no ledger yet.
+pub fn owner_now_line(st: &AppState, door: &str) -> Option<String> {
+    const SHOWN: usize = 8;
+    let (waiting, _, asked, _) = rollup_lists(st, door)?;
+    let list = |v: &[String], empty: &str| {
+        if v.is_empty() {
+            return empty.to_string();
+        }
+        let mut l: Vec<String> = v.iter().take(SHOWN).map(|e| clip(e, 110)).collect();
+        if v.len() > SHOWN {
+            l.push(format!("+{} more", v.len() - SHOWN));
+        }
+        l.join("; ")
+    };
+    Some(format!(
+        "Owner's list now (route ledger, live — it overrides any owner list in the roll-up or in older lines): waiting on the owner: {}. Put to the owner within a day, NOT waiting (never ask again unless the owner writes about it): {}.",
+        list(&waiting, "nothing"),
+        list(&asked, "none")
+    ))
+}
+
 /// The one line every MAIN turn carries while anything is open: oldest first, capped. Each item
 /// says its kind (and its dispatch count when it takes several sessions); the tail names the way
 /// to close each kind that is open.

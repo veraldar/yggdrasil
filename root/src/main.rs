@@ -132,6 +132,9 @@ mod rollup_sender_tests;
 #[path = "asked_rollup_1223_tests.rs"]
 mod asked_rollup_1223_tests;
 #[cfg(test)]
+#[path = "rollup_1224_tests.rs"]
+mod rollup_1224_tests;
+#[cfg(test)]
 #[path = "stale_state_clock_tests.rs"]
 mod stale_state_clock_tests;
 #[cfg(test)]
@@ -7476,6 +7479,13 @@ fn assemble(st: &AppState, id: &str, messages: &[Value], mode: Mode) -> (Vec<Val
 /// Roll-up moved out of the turn (item 2): the reply is already delivered, so the
 /// synchronous summarize call never sits in the owner's latency.
 async fn rollup_after_reply(st: &AppState, id: &str, tx: &mpsc::Sender<Event>) {
+    // R1224-14 (evaluation 12-24, #8590): the 09:02 deploy's drain let the outgoing binary write MAIN's
+    // roll-up with its old owner-list note, and the new binary carried that summary on. A brain on its
+    // way out freezes no summary: the next process rolls up after its own first reply.
+    if is_draining(st) {
+        eprintln!("roll-up {id}: skipped, the brain is draining for a restart");
+        return;
+    }
     let msgs = st.sessions.lock().unwrap().get(id).map(|s| s.messages.clone());
     if let Some(msgs) = msgs {
         // low on tokens but many digest lines dropped since the last roll-up: roll up anyway, over
@@ -7532,7 +7542,9 @@ async fn rollup_if_needed(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, mes
     let cutoff_ms = live[..cut].iter().rev().filter(|m| !is_compaction(m) && m["info"]["summary"] != true).find_map(|m| m["info"]["time"]["created"].as_u64());
     let cutoff = cutoff_ms.map(rollup::cutoff_label).unwrap_or_default();
     let owner_list = rollup_owner_list(st, id);
-    let (prompt, mut text) = (rollup::prompt_for(digests, &cutoff, owner_list.as_deref()), rollup::transcript(&covered));
+    // R1224-15: what MAIN stored as a correction overrides the earlier roll-up it reads
+    let prompt = rollup::with_corrections(rollup::prompt_for(digests, &cutoff, owner_list.as_deref()), &stored_corrections(&messages, now_ms()));
+    let mut text = rollup::transcript(&covered);
     if digests {
         // a range of days: keep the old summary at the head and the newest lines, cut the middle
         let max_bytes = st.config.rollup_tokens.max(10_000) * 3;
@@ -7588,6 +7600,73 @@ async fn rollup_if_needed(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, mes
     convo
 }
 
+/// R1224-16 (evaluation 12-24): the one-time re-roll of MAIN. Its roll-ups #8532 (12-22 14:19), #8590 and
+/// #8642 each carried "hub brain.env restored from .bak" on from the one before (R1224-15); the one
+/// before them (#8462, 12-22 08:10) is clean. Marked in `data/.migrations`.
+const REROLL_MARK: &str = "reroll-main-r1224";
+/// 12-22 12:00 CET: roll-ups stored from here on are taken out and written again.
+const REROLL_FROM_MS: u64 = 1_797_937_200_000;
+
+/// Takes the compaction pairs (the ask and its summary) stored at or after `from` out of `messages` and
+/// returns them. A roll-up only inserts its pair and deletes nothing, so what is left is the stored
+/// conversation as it stood before those roll-ups, under the last roll-up before `from`.
+fn unroll_since(messages: &mut Vec<Value>, from: u64) -> Vec<Value> {
+    let mut gone = Vec::new();
+    let mut i = 0;
+    while i < messages.len() {
+        if is_compaction(&messages[i]) && messages[i]["info"]["time"]["created"].as_u64().is_some_and(|t| t >= from) {
+            let n = if messages.get(i + 1).is_some_and(|m| m["info"]["summary"] == true) { 2 } else { 1 };
+            gone.extend(messages.drain(i..i + n));
+            continue;
+        }
+        i += 1;
+    }
+    gone
+}
+
+/// The startup half of the re-roll: in every MAIN of this root (not another root's MAIN proxy), the
+/// roll-ups since `from` come out — kept first in `data/rerolled-r1224-<id>.json`, nothing is lost —
+/// and the session is saved. Returns the sessions to roll up again (`reroll_session`). Marks the
+/// migration done, so it runs once.
+fn reroll_migration(data_dir: &std::path::Path, sessions: &mut HashMap<String, Session>, from: u64) -> Vec<String> {
+    let mut out = Vec::new();
+    for (id, s) in sessions.iter_mut() {
+        if !is_main_title(s.info["title"].as_str().unwrap_or_default()) || s.info["agent"] != "coordinator" || roots::is_root_main(s) {
+            continue;
+        }
+        let mut msgs = s.messages.clone();
+        let gone = unroll_since(&mut msgs, from);
+        if gone.is_empty() {
+            continue;
+        }
+        let keep = data_dir.join(format!("rerolled-r1224-{id}.json"));
+        if std::fs::write(&keep, serde_json::to_string(&gone).unwrap_or_default()).is_err() {
+            eprintln!("REROLL {id}: could not keep the old roll-ups in {}; left as it was", keep.display());
+            continue;
+        }
+        s.messages = msgs;
+        persist(data_dir, id, s);
+        eprintln!("REROLL {id}: {} roll-up(s) since {} taken out (kept in {}); rolling up again", gone.len() / 2, rollup::cutoff_label(from), keep.display());
+        out.push(id.clone());
+    }
+    mark_migration(data_dir, REROLL_MARK);
+    out
+}
+
+/// The roll-up again, over the stored messages since the last roll-up left (today's transcript: whole
+/// reports, the senders, the stored corrections). It takes the digest roll-up's cooldown, so the next
+/// reply does not roll up a second time beside it. A failed call leaves no roll-up: the next reply's
+/// roll-up covers the same range (its dropped lines are over the threshold).
+async fn reroll_session(st: &AppState, id: &str) {
+    let Some(msgs) = st.sessions.lock().unwrap().get(id).map(|s| s.messages.clone()) else { return };
+    digest_rollup_cooled(id);
+    let (tx, _rx) = mpsc::channel::<Event>(16);
+    let before = msgs.iter().filter(|m| is_compaction(m)).count();
+    let _ = rollup_if_needed(st, id, &tx, msgs, true).await;
+    let after = st.sessions.lock().unwrap().get(id).map_or(0, |s| s.messages.iter().filter(|m| is_compaction(m)).count());
+    eprintln!("REROLL {id}: {}", if after > before { "rolled up again" } else { "no new roll-up yet; the next reply's roll-up covers it" });
+}
+
 /// Max chars of one session's report a roll-up reads under a station digest.
 const ROLLUP_REPORT_CHARS: usize = 1500;
 
@@ -7641,6 +7720,60 @@ fn wake_reports(text: &str) -> String {
     out.join("\n")
 }
 
+/// How far back a stored correction still goes into every roll-up (by then a summary written with it
+/// carries it).
+const CORRECTIONS_MS: u64 = 7 * 86_400_000;
+/// At most this many corrections (the newest), each clipped.
+const CORRECTIONS_MAX: usize = 24;
+const CORRECTION_CHARS: usize = 400;
+
+/// R1224-15: the corrections a session stored with `librarian_remember` in the last week, oldest first,
+/// each once — a fact that names a route id (`R1224-34: hub brain.env was NOT restored…`, #513) or
+/// says it corrects something (`Correction to #496: …`). Read from the stored tool parts, so a
+/// correction folded into an older roll-up long ago still reaches every new one.
+fn stored_corrections(messages: &[Value], now: u64) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for m in messages.iter().filter(|m| m["info"]["role"] == "assistant") {
+        for p in m["parts"].as_array().into_iter().flatten() {
+            if p["type"] != "tool" || p["tool"] != "librarian_remember" || p["state"]["status"] != "completed" {
+                continue;
+            }
+            let when = p["state"]["time"]["start"].as_u64().or(m["info"]["time"]["created"].as_u64()).unwrap_or(0);
+            if now.saturating_sub(when) > CORRECTIONS_MS {
+                continue;
+            }
+            let fact = p["state"]["input"]["fact"].as_str().unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ");
+            if fact.is_empty() || !(names_route_id(&fact) || fact.to_lowercase().contains("correction")) {
+                continue;
+            }
+            let mut line: String = fact.chars().take(CORRECTION_CHARS).collect();
+            if fact.chars().count() > CORRECTION_CHARS {
+                line.push('…');
+            }
+            let line = format!("{} — {line}", crate::usage::short_time(when));
+            // the same fact stored twice (#507 and #511) is one correction
+            out.retain(|o| o.split_once(" — ").map(|(_, f)| f) != line.split_once(" — ").map(|(_, f)| f));
+            out.push(line);
+        }
+    }
+    let skip = out.len().saturating_sub(CORRECTIONS_MAX);
+    out.drain(..skip);
+    out
+}
+
+/// The text names a route-ledger id (`R1224-34`): an `R`, four digits, a dash and digits, on its own.
+fn names_route_id(text: &str) -> bool {
+    let b = text.as_bytes();
+    (0..b.len()).any(|i| {
+        b[i] == b'R'
+            && (i == 0 || !b[i - 1].is_ascii_alphanumeric())
+            && b.len() > i + 6
+            && b[i + 1..i + 5].iter().all(u8::is_ascii_digit)
+            && b[i + 5] == b'-'
+            && b[i + 6].is_ascii_digit()
+    })
+}
+
 /// R1222-48: a door's roll-up takes the owner's open list from its route ledger (`None`: no ledger).
 fn rollup_owner_list(st: &AppState, id: &str) -> Option<String> {
     let (waiting, owed, asked, done) = ledger::rollup_lists(st, id)?;
@@ -7679,8 +7812,9 @@ async fn roll_convo(st: &AppState, id: &str, convo: &mut Vec<Value>) -> bool {
         }
         text = format!("[the earlier part of this run is left out]\n{}", &text[from..]);
     }
+    let stored = st.sessions.lock().unwrap().get(id).map(|s| stored_corrections(&s.messages, now_ms())).unwrap_or_default();
     let req = json!([
-        { "role": "system", "content": rollup::prompt_for(false, "", rollup_owner_list(st, id).as_deref()) },
+        { "role": "system", "content": rollup::with_corrections(rollup::prompt_for(false, "", rollup_owner_list(st, id).as_deref()), &stored) },
         { "role": "user", "content": text },
     ]);
     let summary = match summarize(st, id, &req).await {
@@ -8842,6 +8976,10 @@ async fn main() {
         eprintln!("REFOLD: rewrote {total} header-only station digest(s)");
     }
 
+    // R1224-16: MAIN's roll-ups since 12-22 12:00 carry the false "brain.env restored" line; once, they
+    // come out and MAIN is rolled up again from its stored messages (spawned below, once the state is up)
+    let reroll = if migration_done(&data_dir, REROLL_MARK) { Vec::new() } else { reroll_migration(&data_dir, &mut sessions, REROLL_FROM_MS) };
+
     // Antigravity's picker before `agy models` answers (or when it cannot): Google's current models
     let floor_models = harness::antigravity::models(None, harness::antigravity::api_key());
     let state = AppState {
@@ -8920,6 +9058,10 @@ async fn main() {
                 tree::refill_sweep(&st);
             }
         });
+    }
+    for id in reroll {
+        let st = state.clone();
+        tokio::spawn(async move { reroll_session(&st, &id).await });
     }
     let interrupted: Vec<String> = interrupted.into_iter().map(|(sid, _)| sid).filter(|sid| !resumed.contains(sid)).collect();
     let app = Router::new()
