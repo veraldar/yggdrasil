@@ -18,7 +18,8 @@ O3_WINDOW_S = 5.0  # a backchannel / thanks this soon after a reply ends opens n
 THANKS_WORDS = {"thanks", "thank", "you", "merci", "beaucoup", "cheers", "ta"}
 _CJK = re.compile(r"[\u4e00-\u9fff]+")
 # J2: what the Mac STT writes for a Chinese 嗯 / 哦 clip or a hum (replay c03/c04 logs): function words and fillers
-JUNK_WORDS = {"oh", "the", "so", "then", "a", "uh", "um", "umm", "er", "eh", "ah", "huh", "hm", "hmm", "mm", "mmm"}
+JUNK_WORDS = {"oh", "the", "so", "then", "a", "uh", "um", "umm", "er", "eh", "ah", "huh", "hm", "hmm", "mm", "mmm",
+              "嗯", "哦", "啊", "呃", "额"}
 JUNK_PHRASES = {"the same"}
 JUNK_MAX_WORDS = 3
 
@@ -49,6 +50,15 @@ def is_junk(text: str) -> bool:
     if " ".join(words) in JUNK_PHRASES:
         return True
     return bool(words) and all(w in JUNK_WORDS for w in words)
+
+
+def is_filler(text: str) -> bool:
+    """J2 while the reply is still being made (nothing audible): stricter than is_junk — only filler words or a known
+    rendering of one, never an arbitrary single word ("Also," "Actually," can start a real turn and must not be lost)."""
+    words = re.sub(r"[^\w' ]+", " ", text.lower()).split()
+    if not words or len(words) > JUNK_MAX_WORDS:
+        return False
+    return " ".join(words) in JUNK_PHRASES or all(w in JUNK_WORDS for w in words)
 
 
 class Line:

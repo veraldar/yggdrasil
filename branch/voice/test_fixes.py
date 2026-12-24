@@ -221,7 +221,7 @@ async def j2_arm():
           states()[-1:] == [False] and json.loads(await call(rpc, "turn_open"))["open"] is False, states())
     # the owner's reply is on its way (the brain is still working, nothing audible yet): filler never opens a turn that
     # would hold it (replay c03 new: 'Oh. The. So.' left in the turn, the reply held — open at the end in 3/4 runs)
-    for w in ("Oh.", "The.", "So.", "The same.", "Ram-Mem."):
+    for w in ("Oh.", "The.", "So.", "The same.", "嗯。"):
         s, rpc = await boot_as()
         s.llm.active = 1
         RPCS.clear()
@@ -233,6 +233,13 @@ async def j2_arm():
     RPCS.clear()
     await emit(s, "wait I meant the other one")
     check("J2f real words while the reply is being made still open the turn", states() == [True], states())
+    for w in ("Also,", "Actually.", "Ram-Mem."):
+        s, rpc = await boot_as()
+        s.llm.active = 1
+        RPCS.clear()
+        await emit(s, w)
+        check(f"J2k a single non-filler word {w!r} while the reply is being made is kept (it may start a real turn)",
+              states() == [True], states())
     s, rpc = await boot_as()
     s.llm.active = 0
     RPCS.clear()

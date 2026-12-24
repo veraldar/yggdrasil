@@ -2127,9 +2127,12 @@ async def entrypoint(ctx: JobContext) -> None:
             # is dropped with it — filler is never left in turn_text, so the turn closes again.
             residue = turn_text.strip()
             if (
-                (over_reply or oc_llm.active > 0)
-                and turn_fixes.is_junk(heard)
-                and (not residue or turn_fixes.is_junk(residue))
+                (
+                    (over_reply and turn_fixes.is_junk(heard) and (not residue or turn_fixes.is_junk(residue)))
+                    # nothing audible yet: only true filler — a single real word may start a real turn
+                    or (not over_reply and oc_llm.active > 0 and turn_fixes.is_filler(heard)
+                        and (not residue or turn_fixes.is_filler(residue)))
+                )
             ):
                 if residue:
                     turn_text = ""
