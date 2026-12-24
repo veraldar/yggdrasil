@@ -1,18 +1,17 @@
 'use client';
 
-/** /settings — look · per root (addendum 17 L1), then the rows: harnesses › and roles › (Settings v2: both live under the
- *  home root, /roots/<home>/harnesses and /roots/<home>/roles — the same two rows sit on every
- *  root's own settings page), walk-through, voice tests (+ "account & devices ›" behind a v1
- *  trunk). The world list is the theme switch (components/world-picker.tsx, the same list a
- *  computer's settings tab shows). Tapping applies at once via next-themes — one data-theme
- *  attribute on <html>, transitions suppressed for the swap frame. */
+/** /settings — home's own settings. Rev 3.0 (owner 12-24): the SkinPicker is the FIRST block (skin and theme, the themes as cards in the
+ *  shape of today's world cards; the same block opens a root's own settings page), then, in today's order, about and the rows:
+ *  harnesses › and roles › (Settings v2: both live under the home root, /roots/<home>/harnesses and /roots/<home>/roles — the same
+ *  two rows sit on every root's own settings page), walk-through, voice tests (+ "account & devices ›" behind a v1 trunk).
+ *  Picking a theme applies at once via next-themes — one data-theme attribute on <html>, transitions suppressed for the swap frame. */
 import { useEffect, useState } from 'react';
 import { useTheme } from 'next-themes';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { RootsKey } from '@/components/app/header-parts';
-import { LookPerRoot } from '@/components/app/look-per-root';
 import { HOME_ROOT_KEY, type Tree } from '@/components/roots-sheet';
+import { SkinPicker } from '@/components/skin/skin-picker';
 import { useTrunkMode } from '@/lib/auth-mode';
 import { VERSION } from '@/lib/version';
 import { VOICE_TEST_SLUG, ensureVoiceTestRoom, setVoiceTest, voiceTestOn } from '@/lib/voice-test';
@@ -84,7 +83,7 @@ export default function SettingsPage() {
 
   return (
     <main className="mx-auto flex min-h-dvh max-w-md flex-col px-3 pb-6">
-      {/* roots key + title: no back key (back is the phone's) and no ⋮; the title is no link (rev 2.9, addendum 17 L0/L2a) */}
+      {/* roots key + title: no back key (back is the phone's) and no ⋮ */}
       <header className="oz-head oz-head2" data-testid="settings-head">
         <div className="oz-hl">
           <RootsKey />
@@ -94,8 +93,32 @@ export default function SettingsPage() {
         </h1>
       </header>
 
-      {/* L1: every root's look first; a root's world is now its yggdrasil theme chip on its look (the theme block left this page) */}
-      <LookPerRoot />
+      {/* skin and theme, home's: the first block (the themes are cards; picking one wears it on the home root at once) */}
+      {homeRoot && (
+        <SkinPicker
+          rootId={homeRoot}
+          rootName={homeRoot}
+          isHome
+          reachable
+          onWorld={(w) => setTheme(w)}
+        />
+      )}
+
+      <section className="oz-blk">
+        <h2>about</h2>
+        <ul className="oz-kv">
+          <li>
+            <span>bifrost</span>
+            <span>{VERSION} · a Veraldar product.</span>
+            <span />
+          </li>
+          <li>
+            <span>license</span>
+            <span>AGPL-3.0</span>
+            <span />
+          </li>
+        </ul>
+      </section>
 
       {/* the simple menu (owner feedback): rows, nothing else — harnesses and roles open their
           pages under the home root; walk-through re-walks in the test room; voice tests toggle
@@ -180,21 +203,6 @@ export default function SettingsPage() {
         </ul>
         {walkErr && <p className="note text-[var(--oz-danger)]">{walkErr}</p>}
         {vtErr && <p className="note text-[var(--oz-danger)]">{vtErr}</p>}
-      </section>
-      <section className="oz-blk">
-        <h2>about</h2>
-        <ul className="oz-kv">
-          <li>
-            <span>bifrost</span>
-            <span>{VERSION} · a Veraldar product.</span>
-            <span />
-          </li>
-          <li>
-            <span>license</span>
-            <span>AGPL-3.0</span>
-            <span />
-          </li>
-        </ul>
       </section>
     </main>
   );

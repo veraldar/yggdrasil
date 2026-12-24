@@ -102,7 +102,7 @@ test("a computer's page on sim twin at 360px: page, artifacts, settings, per-roo
 
     // 3. Its settings (its name → /roots/<home>/settings): pick terminus, verify saved on
     //    brain & seen by a fresh second phone
-    await page.goto(`/roots/${encodeURIComponent(home)}/settings`); // no title is a link (rev 2.9): the gear / MAIN's bar key 4 are the ways in
+    await page.getByTestId('home-title').click(); // rev 3.0: its name is the way in again, as on tree-next
     await page.waitForURL(new RegExp(`/roots/${encodeURIComponent(home)}/settings$`), {
       timeout: 15_000,
     });

@@ -153,6 +153,7 @@ import {
 import { voiceRoom } from '@/lib/voice-tts';
 import { HOME_ROOT_KEY, type Tree as RootsTree } from '@/components/roots-sheet';
 import { homePathOf, ROOTS_PATH } from '@/lib/home-path-of';
+import { proxySlug } from '@/lib/root-switch';
 import { ColdSeed } from '@/components/cold-seed';
 import { useOverlayEntry } from '@/lib/use-overlay-entry';
 import { clearListFromMain } from '@/lib/skin/nav';
@@ -1117,6 +1118,11 @@ export default function SessionView({
   // rev 2.7 header (addendum 15): which keys this page has, the ⋮ menu, and the asks count that is the sessions icon's badge
   const newHead = useNewHeader();
   const hk = headKeys(skinMain ? 'main' : 'session');
+  // rev 3.0 (item 7): a MAIN page's header names its root (home's MAIN: home's name; another root's MAIN, `main-<root>`: that root);
+  // every other session keeps its slug. The name is still the link to this page's own session settings.
+  const headName =
+    (onMain ? homeRoot : remoteMain || (sessionRoot && slug === proxySlug(sessionRoot)) ? sessionRoot : '') ||
+    slug;
   const [moreOpen, setMoreOpen] = useState(false);
   // details, search and the context sheet are overlays too: the phone's back closes the one on top (ADDENDUM-16 c)
   useOverlayEntry(headOpen, () => setHeadOpen(false));
@@ -4348,7 +4354,15 @@ export default function SessionView({
             <RootsKey />
           </div>
           <h1 className="oz-slug min-w-0 flex-1 truncate text-[13px]" data-testid="session-title">
-            {slug}
+            {/* rev 3.0 (owner 12-24): the name is the way into this session's settings, as it always was; on a MAIN page it is its root's name */}
+            <Link
+              href={`/session/${slug}/settings`}
+              aria-label="session settings"
+              data-testid="session-name-link"
+              className="hover:opacity-80"
+            >
+              {headName}
+            </Link>
             {(busy || brainBusy) && (
               <span className="oz-breathe ml-2 text-[var(--oz-success)]" aria-label="working">
                 ●
@@ -4385,7 +4399,7 @@ export default function SessionView({
             aria-label="session settings"
             className="min-w-0 flex-1 truncate text-[13px] hover:opacity-80"
           >
-            {slug}
+            {headName}
             {(busy || brainBusy) && (
               <span className="oz-breathe ml-2 text-[var(--oz-success)]" aria-label="working">
                 ●
@@ -4453,19 +4467,11 @@ export default function SessionView({
           </button>
         </header>
       )}
-      {/* rev 2.9 (addendum 17 B1–B3): ⋮ opens this bar, the header row's next sibling, in the flow; icons only, closed on every load */}
+      {/* rev 3.0: ⋮ opens this bar (log · context · search), the header row's next sibling, in the flow; icons only, closed on every load */}
       {newHead && hk.more && (
         <SessionBar
           open={moreOpen}
           onClose={() => setMoreOpen(false)}
-          settingsHref={
-            skinMain
-              ? homeRoot || me?.card?.root
-                ? `/roots/${encodeURIComponent(homeRoot || me?.card?.root || '')}/settings`
-                : ROOTS_PATH
-              : `/session/${slug}/settings`
-          }
-          settingsLabel={skinMain ? 'root settings' : 'session settings'}
           headOpen={headOpen}
           searchOpen={searchOpen}
           onDetails={() => setHeadOpen((o) => !o)}

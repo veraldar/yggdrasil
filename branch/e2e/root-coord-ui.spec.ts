@@ -1,6 +1,6 @@
 import { type APIRequestContext, type Page, devices, expect, test } from '@playwright/test';
 import { gotoHome } from './home';
-import { openMainSessionSettings, tapMore } from './more-menu';
+import { openMainSessionSettings, openSessionSettings, tapMore } from './more-menu';
 
 /** ROOT-COORD UI fixes (11-13), driven like a person on a phone (Pixel 7, taps, no reloads)
  *  against a root-coord brain on a real upstream: E2E_OC_URL = that brain, PW_BASE_URL = this
@@ -164,7 +164,7 @@ test('settings: another session switches (after what changes), never to the coor
     const research = agents.find((a) => a.name === 'research');
     test.skip(!research, 'this brain has no research profile');
     await page.goto(`/session/${s.title}?id=${s.id}`);
-    await tapMore(page, 'settings-key');
+    await openSessionSettings(page);
     const blk = page.locator('.oz-blk', {
       has: page.getByRole('heading', { name: 'role', exact: true }),
     });
@@ -319,7 +319,7 @@ test('roles: from MAIN settings — no claude/agy roles, the harnesses, make tes
 
     // a throwaway session: on glm-5.2 first, then it takes tester — what changes comes first
     await page.goto(`/session/${s.title}?id=${s.id}`);
-    await tapMore(page, 'settings-key');
+    await openSessionSettings(page);
     await page.waitForURL(/\/settings$/);
     const modelPick = page.locator('.oz-pick');
     await modelPick.tap();

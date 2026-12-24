@@ -412,7 +412,7 @@ test("b) a world picked for lab is saved on lab, survives a reload, and is lab's
     expect(await htmlWorld(page), `${path} keeps the app's world`).toBe('utopia');
   }
   await page.goto('/settings');
-  await expect(page.getByTestId('look-block')).toBeVisible(); // /settings: look · per root (the world picker left it, rev 2.9)
+  await expect(page.getByTestId('root-skin-block')).toBeVisible(); // /settings: the SkinPicker is its first block (rev 3.0)
   await shot(page, 'b3-app-settings-still-utopia');
   await page.goto('/roots/home/settings');
   await expect(

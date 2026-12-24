@@ -1,6 +1,6 @@
 import { type Page } from '@playwright/test';
 
-/** rev 2.9 (addendum 17): ⋮ opens the session bar (icon keys, aria-labels, no text), the header row's next sibling.
+/** rev 3.0: ⋮ opens the session bar (log · context · search: icon keys, aria-labels, no text), the header row's next sibling.
  *  These open it (if it is closed) and press one of its keys (click: works with and without touch); a key folds the bar. */
 export async function openMore(page: Page) {
   if (!(await page.getByRole('navigation', { name: 'session keys' }).count()))
@@ -9,14 +9,15 @@ export async function openMore(page: Page) {
 }
 export async function tapMore(
   page: Page,
-  testId: 'head-toggle' | 'ctx-key' | 'search-key' | 'settings-key'
+  testId: 'head-toggle' | 'ctx-key' | 'search-key'
 ) {
   await openMore(page);
   await page.getByTestId(testId).click();
 }
 
-/** MAIN's own session settings (rev 2.9, addendum 17): MAIN's bar key 4 opens the root's settings, whose "MAIN's session ›" row leads there */
-export async function openMainSessionSettings(page: Page) {
-  await tapMore(page, 'settings-key');
-  await page.getByTestId('main-session-link').click();
+/** a session's settings (rev 3.0, as on tree-next): the name in its header is the link — on MAIN too, whose header names its root */
+export async function openSessionSettings(page: Page) {
+  await page.getByRole('link', { name: 'session settings', exact: true }).click();
 }
+/** MAIN's own session settings: the same tap */
+export const openMainSessionSettings = openSessionSettings;

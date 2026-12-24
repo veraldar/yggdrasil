@@ -124,9 +124,9 @@ export function SkinProvider({ children }: { children: React.ReactNode }) {
   const [tree, setTree] = useState<TreeLike | null>(null);
   const [off, setOff] = useState(true); // until the client has looked: no skin
   const [looked, setLooked] = useState(false); // the client has looked (`off` is its answer now)
-  // the pairing and sign-in pages have no roots to ask (their 401s are their own business)
+  // the pairing and sign-in pages have no roots to ask (their 401s are their own business); /trunk is the trunk's own page and never wears a skin
   useEffect(() => {
-    setOff(currentSkinOff() || /^\/(pair|login)(\/|$)/.test(location.pathname));
+    setOff(currentSkinOff() || /^\/(pair|login|trunk)(\/|$)/.test(location.pathname));
     setLooked(true);
   }, []);
 

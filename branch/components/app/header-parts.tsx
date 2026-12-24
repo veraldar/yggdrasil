@@ -3,14 +3,12 @@
 /** The header's own keys (addendum 15, rev 2.7), one drawing for MAIN, the session list and a session, in every UI set:
  *    RootsKey      the trunk drawing → the root list, first on the left
  *    SessionsIcon  the bulleted-list icon with the asks badge (MAIN only; the labelled pill is gone)
- *    MoreKey       ⋮ — the key; SessionBar is the bar it opens under the header (rev 2.9, addendum 17: icon keys, no text)
+ *    MoreKey       ⋮ — the key; SessionBar is the bar it opens under the header (icon keys, no text; rev 3.0: log · context · search)
  *  The sets only restyle these (styles/brand.css, `html[data-ui]`); the structure is the same everywhere. */
 import { useEffect, useRef } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
 import { LineIcon } from '@/components/line-icon';
 import { ROOTS_PATH } from '@/lib/home-path-of';
-import { consumeOverlayMarker } from '@/lib/overlay-history';
 import { useOverlayEntry } from '@/lib/use-overlay-entry';
 
 export function RootsKey({
@@ -89,12 +87,10 @@ export function MoreKey({ open, onToggle }: { open: boolean; onToggle: () => voi
 
 export const SESSION_BAR_ID = 'session-bar';
 
-/** the four keys, in this order in every set (B1): what each opens is the page's (handlers), the look is the set's (brand.css `.oz-bar`) */
+/** the three keys, in this order in every set (rev 3.0: no settings key — the session's name is the way into its settings): what each opens is the page's (handlers), the look is the set's (brand.css `.oz-bar`) */
 export function SessionBar({
   open,
   onClose,
-  settingsHref,
-  settingsLabel,
   headOpen,
   searchOpen,
   onDetails,
@@ -103,16 +99,12 @@ export function SessionBar({
 }: {
   open: boolean;
   onClose: () => void;
-  /** session settings; on MAIN the root's settings */
-  settingsHref: string;
-  settingsLabel: string;
   headOpen: boolean;
   searchOpen: boolean;
   onDetails: () => void;
   onContext: () => void;
   onSearch: () => void;
 }) {
-  const router = useRouter();
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
   // the bar owns one history entry while it is up: the phone's back folds it and the page stays (ADDENDUM-16 c, B3)
@@ -167,20 +159,6 @@ export function SessionBar({
         onClick={act(onSearch)}
       >
         <LineIcon name="search" size={15} />
-      </button>
-      {/* it leaves the page: it takes the bar's entry over (replace), it does not stack on it */}
-      <button
-        type="button"
-        aria-label={settingsLabel}
-        data-testid="settings-key"
-        className="oz-k sm"
-        onClick={() => {
-          consumeOverlayMarker();
-          onClose();
-          router.replace(settingsHref);
-        }}
-      >
-        <LineIcon name="tune" size={15} />
       </button>
     </nav>
   );

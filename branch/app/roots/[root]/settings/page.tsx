@@ -322,7 +322,7 @@ function RootSettings({ rootId }: { rootId: string }) {
       data-root-theme={world ?? undefined}
       data-reachable={reachable ? 'on' : 'off'}
     >
-      {/* the header: roots key + title, no back key (back is the phone's) and no ⋮ (rev 2.9, addendum 17 L2a); the title is no link (L0) */}
+      {/* the header: roots key + title, no back key (back is the phone's) and no ⋮ */}
       <header className="oz-head oz-head2" data-testid="settings-head">
         <div className="oz-hl">
           <RootsKey />
@@ -333,8 +333,8 @@ function RootSettings({ rootId }: { rootId: string }) {
         </h1>
       </header>
 
-      {/* a root's look (addendum 17 L2): the first block — one row per installed skin, its themes as chips; a chip wears skin + theme
-          here at once. The yggdrasil row's chips are this root's worlds (the old theme block is gone). */}
+      {/* a root's look: the first block (rev 3.0) — one row per installed skin, its themes as cards (today's world cards' shape); a card
+          wears skin + theme on this root at once. yggdrasil's cards are this root's worlds (the old theme block is gone). */}
       <SkinPicker
         rootId={rootId}
         rootName={rootName}
@@ -482,17 +482,6 @@ function RootSettings({ rootId }: { rootId: string }) {
           (storyboard H1/T1/…: the same two rows on every root) */}
       <section className={`oz-blk ${reachable ? '' : 'oz-gone'}`} data-testid="root-rows-block">
         <ul className="plist">
-          {isHome && (
-            <li className="prow">
-              <Link
-                href="/session/main/settings"
-                data-testid="main-session-link"
-                className="oz-k bar"
-              >
-                <span className="truncate">MAIN&apos;s session ›</span>
-              </Link>
-            </li>
-          )}
           <li className="prow">
             <Link href={`/roots/${hs}/harnesses`} data-testid="harnesses-link" className="oz-k bar">
               <span className="truncate">harnesses ›</span>

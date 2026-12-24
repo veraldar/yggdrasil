@@ -1,4 +1,4 @@
-// the ⋮ bar (rev 2.9, addendum 17 B1/B2): one component, exactly four icon buttons, no text, no dropdown — read from the source
+// the ⋮ bar (rev 3.0, owner 12-24: log · context · search, no settings key): one component, exactly three icon buttons, no text, no dropdown — read from the source
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -9,10 +9,11 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const src = readFileSync(join(root, 'components/app/header-parts.tsx'), 'utf8');
 const bar = src.slice(src.indexOf('<nav'), src.indexOf('</nav>') + 6);
 
-test('the bar is one nav of exactly four <button type="button" aria-label> keys, one LineIcon each', () => {
+test('the bar is one nav of exactly three <button type="button" aria-label> keys, one LineIcon each', () => {
   assert.ok(bar.includes('aria-label="session keys"'));
   const buttons = bar.match(/<button\b[\s\S]*?<\/button>/g) || [];
-  assert.equal(buttons.length, 4);
+  assert.equal(buttons.length, 3);
+  assert.doesNotMatch(bar, /settings/i);
   for (const b of buttons) {
     assert.match(b, /type="button"/);
     assert.match(b, /aria-label=/);

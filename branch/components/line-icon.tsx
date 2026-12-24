@@ -47,18 +47,10 @@ const ICONS = {
   list: ['M2.5 4h1M6.5 4h7', 'M2.5 8h1M6.5 8h7', 'M2.5 12h1M6.5 12h7'],
   // more: the three squares of the ⋮ menu key
   more: ['M7.4 2.9h1.2v1.2H7.4z', 'M7.4 7.4h1.2v1.2H7.4z', 'M7.4 11.9h1.2v1.2H7.4z'],
-  // tune: two sliders — session settings
-  /** app settings (rev 2.9, addendum 17 L1): a circle r 2.4 and eight ticks */
-  gear: [
-    'M8 5.6a2.4 2.4 0 1 0 0 4.8a2.4 2.4 0 1 0 0-4.8z',
-    'M8 1.75v2M8 12.25v2M1.75 8h2M12.25 8h2',
-    'M3.6 3.6l1.4 1.4M11 11l1.4 1.4M3.6 12.4l1.4-1.4M11 5l1.4-1.4',
-  ],
-  tune: ['M2.5 5h11', 'M2.5 11h11', 'M5.5 3.25v3.5', 'M10.5 9.25v3.5'],
 } as const;
 
 /** soft draws these with round caps and joins (CSS: `html[data-ui='soft'] .oz-ic[data-soft]`) */
-const SOFT_ROUND: ReadonlySet<string> = new Set(['list', 'more', 'gear']);
+const SOFT_ROUND: ReadonlySet<string> = new Set(['list', 'more']);
 
 export type LineIconName = keyof typeof ICONS;
 

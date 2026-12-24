@@ -5,7 +5,7 @@
  *  `/roots/<name>` is the home screen of that computer — the same header and the same band,
  *  from here, so they cannot drift apart.
  *    HomeHead  the name (tap → its settings) · roots (a mark: a computer is not up to date) ·
- *              artifacts (unseen count) · refresh
+ *              requests (home) · artifacts (unseen count) · refresh
  *    HomeBand  the tree as a quiet band; its chip counts the working and filters to them */
 import Link from 'next/link';
 import { RootsKey } from '@/components/app/header-parts';
@@ -34,6 +34,7 @@ export function ArtifactsKey({ href, unseen }: { href: string; unseen: number })
 
 export function HomeHead({
   title,
+  settingsHref,
   artifactsHref,
   requestsHref,
   unseen,
@@ -46,6 +47,8 @@ export function HomeHead({
 }: {
   /** what sits top left: BIFROST on the tree's home screen, a computer's name on its own */
   title: string;
+  /** where the name leads: BIFROST → /settings, a computer's name → /roots/<it>/settings (rev 3.0: the title is a link again) */
+  settingsHref: string;
   artifactsHref: string;
   /** the requests board (what you asked, and where it stands); only the tree's home shows its key */
   requestsHref?: string;
@@ -69,14 +72,15 @@ export function HomeHead({
           <RootsKey joins={joins} behind={behind} />
         </div>
       )}
-      {/* the name alone, full caps, no sign before it. A title is not a key (rev 2.9, addendum 17 L0): settings are reached by the gear
-          (root list), MAIN's bar key 4 and a session's bar key 4 */}
-      <div
+      {/* the name alone, full caps, no sign before it — it is the way into settings (rev 3.0: as on tree-next) */}
+      <Link
+        href={settingsHref}
         className={`oz-brand min-w-0 truncate ${gone ? 'oz-gone' : ''}`}
+        aria-label={`${title} — settings`}
         data-testid="home-title"
       >
         <h1 className="oz-brand truncate uppercase">{title}</h1>
-      </div>
+      </Link>
       <div className="flex flex-none items-center gap-1.5">
         {/* a real link: a desktop browser can copy its address and open it in a new tab */}
         {!newHead && (
@@ -169,15 +173,19 @@ export function HomeBand({
   );
 }
 
-/** The session list's header in a skin's UI set (addendum 14, P; wireframes M3 / V3): the roots key, the root's name with one quiet
- *  line, and the search and artifacts keys. No back key or pill (rev 2.8, owner 12-23): back is the phone's. Plain keeps HomeHead. */
+/** The session list's header in a skin's UI set (addendum 14, P; wireframes M3 / V3): the roots key, the root's name (a link to its
+ *  settings, rev 3.0) with one quiet line, and the search, requests (home), artifacts and refresh keys. No back key or pill (rev 2.8, owner 12-23): back is the phone's. Plain keeps HomeHead. */
 export function ListHead({
   ui,
   title,
   sub,
+  settingsHref,
   artifactsHref,
+  requestsHref,
   unseen,
   onSearch,
+  onRefresh,
+  loading = false,
   joins = 0,
   behind = 0,
 }: {
@@ -186,22 +194,33 @@ export function ListHead({
   behind?: number;
   title: string;
   sub: string;
+  /** the name is a link (rev 3.0): home → /settings, a computer → /roots/<it>/settings */
+  settingsHref: string;
   artifactsHref: string;
+  /** the requests board; the tree's home only (as HomeHead) */
+  requestsHref?: string;
   unseen: number;
   /** the list's global search (home's); a computer's page has none */
   onSearch?: () => void;
+  onRefresh: () => void;
+  loading?: boolean;
 }) {
   return (
     <header className="oz-head oz-head2 oz-listhead" data-testid="list-head" data-ui-head={ui}>
       <div className="oz-hl">
         <RootsKey joins={joins} behind={behind} />
       </div>
-      <div className="oz-listtitle" data-testid="home-title">
+      <Link
+        href={settingsHref}
+        className="oz-listtitle"
+        aria-label={`${title} — settings`}
+        data-testid="home-title"
+      >
         <h1 className="t">{title}</h1>
         <span className="sub" data-testid="list-sub">
           {sub}
         </span>
-      </div>
+      </Link>
       <div className="flex flex-none items-center gap-1.5">
         {onSearch && (
           <button
@@ -214,7 +233,26 @@ export function ListHead({
             <LineIcon name="search" size={15} />
           </button>
         )}
+        {requestsHref && (
+          <Link
+            href={requestsHref}
+            aria-label="requests"
+            className="oz-k sm"
+            data-testid="requests-key"
+          >
+            <LineIcon name="log" size={15} />
+          </Link>
+        )}
         <ArtifactsKey href={artifactsHref} unseen={unseen} />
+        <button
+          type="button"
+          onClick={onRefresh}
+          aria-label="refresh sessions"
+          className={`oz-k sm ${loading ? 'ok' : ''}`}
+          data-testid="refresh-key"
+        >
+          <LineIcon name="refresh" size={15} className={loading ? 'animate-spin' : ''} />
+        </button>
       </div>
     </header>
   );

@@ -74,7 +74,7 @@ const j = async (url, opts = {}) => {
 const say = (id, text) => j(`${BRAIN}/session/${id}/message?async=1`, { method: 'POST', body: JSON.stringify({ parts: [{ type: 'text', text }] }) });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // rev 2.7/2.9 (addendums 15, 17): a session's log / context / search / settings keys live in the bar ⋮ opens, closed by default
-const BAR = (p) => p.getByRole('navigation', { name: 'session keys' }); // rev 2.9 (addendum 17): ⋮ opens a nav of four icon keys
+const BAR = (p) => p.getByRole('navigation', { name: 'session keys' }); // rev 3.0 (owner 12-24): ⋮ opens a nav of three icon keys (log · context · search)
 const openMore = async (p) => {
   if (!(await BAR(p).count())) await p.getByTestId('more-key').click();
   await BAR(p).waitFor({ timeout: 5000 });
@@ -1436,6 +1436,20 @@ async function groupL(b) {
   const hello = await p.evaluate(() => window.__echoes.find((e) => e.kind === 'hello'));
   check('l', 'her stage is told hello slot "main" at full size', hello && hello.slot === 'main' && hello.w === 360, JSON.stringify(hello));
   check('l', 'the sessions icon is in that MAIN\'s header and leads to the lab root\'s own list', (await p.getByTestId('sessions-key-header').getAttribute('href')) === '/roots/lab', await p.getByTestId('sessions-key-header').getAttribute('href'));
+  // rev 3.0 (item 7): another root's MAIN names its root; the name is still the link to MAIN's own session settings, whose last row leads to that root's settings
+  {
+    const slugL = pathOf(p).replace(/^\/session\//, '');
+    const nl = await p.evaluate(() => { const a = document.querySelector('header.oz-head a[aria-label="session settings"]'); return a ? { href: a.getAttribute('href'), text: a.textContent.trim() } : null; });
+    check('l', '(r7) the lab MAIN\'s header says "lab" (not its slug) and is a link to that MAIN\'s own session settings', !!nl && nl.text === 'lab' && nl.href === `/session/${slugL}/settings`, JSON.stringify({ nl, slugL }));
+    const q = await p.context().newPage();
+    await q.goto(p.url().replace(/^(https?:\/\/[^/]+)\/session\/[^/?#]+/, `$1/session/${slugL}/settings`), { waitUntil: 'domcontentloaded' });
+    await q.waitForSelector('[data-testid="root-settings-link"]', { timeout: 30000 }).catch(() => {});
+    const rl = await q.evaluate(() => { const a = document.querySelector('[data-testid="root-settings-link"]'); const secs = [...document.querySelectorAll('main > section')]; return a ? { text: a.textContent.trim(), href: a.getAttribute('href'), last: secs[secs.length - 1]?.getAttribute('data-testid') } : null; });
+    check('l', '(r7) the lab MAIN\'s session settings end with "lab · settings ›" → /roots/lab/settings', !!rl && rl.text === 'lab · settings ›' && rl.href === '/roots/lab/settings' && rl.last === 'main-root-block', JSON.stringify({ rl, url: q.url() }));
+    await q.getByTestId('root-settings-link').click();
+    check('l', '(r7) …and it opens lab\'s own settings, whose first block is its look', await urlIs(q, /^\/roots\/lab\/settings\/?$/) && (await q.waitForSelector('[data-testid="root-skin-block"]', { timeout: 20000 }).then(() => true, () => false)), pathOf(q));
+    await q.close();
+  }
   await p.getByTestId('sessions-key-header').click();
   const onList = await urlIs(p, /^\/roots\/lab\/?$/);
   await p.waitForTimeout(2500);
@@ -2181,7 +2195,7 @@ async function groupX(b) {
   let want = 0;
   for (let i = 0; i < 40 && !want; i++) { want = await asksNow(); if (!want) await sleep(1000); }
   check('x', 'setup: a session on home asks (the brain card says so)', want >= 1, `asks ${want}`);
-  const keys4 = ['head-toggle', 'ctx-key', 'search-key', 'settings-key'];
+  const keys4 = ['head-toggle', 'ctx-key', 'search-key']; // rev 3.0: no settings key — the name is the way into a session's settings
   const xs = async (p, ids) => {
     const out = {};
     for (const id of ids) out[id] = await p.evaluate((i) => { const e = document.querySelector(i === 'title' ? '.oz-head .oz-slug' : `[data-testid="${i}"]`); const r = e?.getBoundingClientRect(); return r && r.width > 0 ? Math.round(r.x) : null; }, id);
@@ -2190,8 +2204,8 @@ async function groupX(b) {
   const inOrder = (m, ids) => ids.every((id, i) => m[id] != null && (i === 0 || m[id] > m[ids[i - 1]]));
   // ── rev 2.9 (addendum 17 B1–B6): the ⋮ bar. Written against roles (aria-expanded / aria-controls, the nav by its name, the keys by aria-label), never text.
   const BARLOOK = {};
-  // (b1, b2, b4-look, b6) on a page that has ⋮ (MAIN): toggles, four labelled icon buttons without text, no dropdown, the set's own look
-  const barKeys = async (p, chk, { set, rootSettings }) => {
+  // (b1, b2, b4-look, b6) on a page that has ⋮ (MAIN): toggles, three labelled icon buttons without text, no dropdown, the set's own look
+  const barKeys = async (p, chk, { set }) => {
     const k = p.getByTestId('more-key');
     const c0 = { count: await BAR(p).count(), exp: await k.getAttribute('aria-expanded'), ctl: await k.getAttribute('aria-controls') };
     chk('(b1) closed by default: no bar, ⋮ aria-expanded=false, aria-controls names the bar', c0.count === 0 && c0.exp === 'false' && !!c0.ctl, JSON.stringify(c0));
@@ -2214,9 +2228,9 @@ async function groupX(b) {
       };
     });
     chk('(b1) ⋮ opens it: aria-expanded=true, aria-controls = the bar\'s id, ⋮ shows `on`', !!o && o.exp === 'true' && o.ctl === o.id && o.on, JSON.stringify(o && { exp: o.exp, ctl: o.ctl, id: o.id, on: o.on }));
-    chk('(b1) exactly 4 <button type="button"> in the bar, each with an aria-label and one icon', !!o && o.kids.length === 4 && o.kids.every((x) => x === 'button:button') && o.labels.every((x) => x && x.length > 2) && o.svgs.every((n) => n === 1), JSON.stringify(o && { kids: o.kids, labels: o.labels, svgs: o.svgs }));
-    const want = ['show details', 'what this session knows', 'search transcript', rootSettings ? 'root settings' : 'session settings'];
-    chk(`(b1) the labels are ${want.join(' · ')}, with the four test ids, in that order`, !!o && JSON.stringify(o.labels) === JSON.stringify(want) && JSON.stringify(o.ids) === JSON.stringify(keys4), JSON.stringify(o && { labels: o.labels, ids: o.ids }));
+    chk('(b1) exactly 3 <button type="button"> in the bar, each with an aria-label and one icon', !!o && o.kids.length === 3 && o.kids.every((x) => x === 'button:button') && o.labels.every((x) => x && x.length > 2) && o.svgs.every((n) => n === 1), JSON.stringify(o && { kids: o.kids, labels: o.labels, svgs: o.svgs }));
+    const want = ['show details', 'what this session knows', 'search transcript'];
+    chk(`(b1) the labels are ${want.join(' · ')}, with the three test ids, in that order; no settings key`, !!o && JSON.stringify(o.labels) === JSON.stringify(want) && JSON.stringify(o.ids) === JSON.stringify(keys4), JSON.stringify(o && { labels: o.labels, ids: o.ids }));
     chk('(b1) the bar\'s innerText is empty: no text node, no title, no tooltip', !!o && o.inner.trim() === '' && o.text === '' && !o.title, JSON.stringify(o && { inner: o.inner, text: o.text, title: o.title }));
     const dd = await p.evaluate(() => [...document.querySelectorAll('[role="menu"], [role="menuitem"], [role="listbox"], .oz-mn, .oz-mshade, [data-testid="more-menu"], [data-testid="more-shade"], [aria-haspopup]:not([aria-haspopup="false"])')].map((e) => e.outerHTML.slice(0, 160)));
     chk('(b2) no dropdown anywhere while the bar is open: no role=menu / menuitem / listbox, no aria-haspopup, no old menu or shade', dd.length === 0, JSON.stringify(dd));
@@ -2245,9 +2259,9 @@ async function groupX(b) {
     const ok = set === 'soft'
       ? look.justify === 'center' && look.h === 46 && look.keyW === 44 && look.keyH === 34 && look.keyBorder === '0px' && look.stroke === '1.75px' && look.cap === 'round' && look.bg !== 'rgba(0, 0, 0, 0)' && parseFloat(look.radius) >= 20
       : set === 'edge'
-        ? look.display === 'grid' && look.cols === 4 && new Set(look.widths).size === 1 && look.edge === '3px' && /8px/.test(look.keyClip) && look.stroke === '1.25px' && look.cap === 'square' && look.borderB === '0px'
+        ? look.display === 'grid' && look.cols === 3 && new Set(look.widths).size === 1 && look.edge === '3px' && /8px/.test(look.keyClip) && look.stroke === '1.25px' && look.cap === 'square' && look.borderB === '0px'
         : look.display === 'flex' && look.justify === 'flex-end' && look.borderB === '1px' && look.keyBorder === '1px' && look.stroke === '1.5px' && look.cap === 'square' && look.keyRadius === '0px' && look.lastRight <= 2;
-    chk(`(b6) the bar wears ${set}: ${set === 'soft' ? 'centred round 34×44 keys on a 46 px tinted tray, stroke 1.75 round' : set === 'edge' ? 'a 4×1fr grid of equal cut-8 keys, a 3 px edge, stroke 1.25 square' : 'right-aligned square line keys, a 1 px rule under it, stroke 1.5 square'}`, ok, JSON.stringify({ ...look, box: undefined }));
+    chk(`(b6) the bar wears ${set}: ${set === 'soft' ? 'centred round 34×44 keys on a 46 px tinted tray, stroke 1.75 round' : set === 'edge' ? 'a 3×1fr grid of equal cut-8 keys, a 3 px edge, stroke 1.25 square' : 'right-aligned square line keys, a 1 px rule under it, stroke 1.5 square'}`, ok, JSON.stringify({ ...look, box: undefined }));
   };
   // (b3) in the flow: the bar is the header row's next sibling, not absolute / fixed; it pushes the rail and the first message down by its own height; nothing overlaps
   const barFlow = async (p, chk, { set }) => {
@@ -2281,34 +2295,29 @@ async function groupX(b) {
     const dm = go.msg && gc.msg ? go.msg.t - gc.msg.t + (go.st - gc.st) : null;
     chk(`(b3, ${set}) the first message's top moves down by the bar's height (scroll offset accounted for), and sits below the bar`, go.hasMsg && dm != null && Math.abs(dm - (go.bar.h + go.mg)) <= 1.5, JSON.stringify({ msgClosed: gc.msg?.t, msgOpen: go.msg?.t, scroll: [gc.st, go.st], barH: go.bar?.h, moved: dm }));
   };
-  // ── ADDENDUM-17 L0–L3: no title is a link; the gear; look · per root; a root's look; a chip tap wears at once; the root list follows
-  const L_RED = process.env.E2E_L_RED || ''; // title | titlerole | nogear | rowhref | nofirst | plainpage | stale | chipoff | nopush | mainlink | nonh1
+  // ── rev 3.0 (owner 12-24, audit M1–M14): the taps that already worked are back; rev 2.9's gear, key 4, look page, "look · per root" and MAIN's row are gone.
+  //    Test-side red flags: E2E_L_RED = namelink | listlink | gear | key4 | norequests | look | nocards | nofirst | mainname | rootrow | agents | rootstitle | trunkhref | trunkskin
+  const L_RED = process.env.E2E_L_RED || '';
   const lRedInit = (mode) => {
     if (!mode) return;
     const tick = () => {
-      if (mode === 'title') {
-        const t = document.querySelector('.oz-slug, [data-testid="home-title"], [data-testid="roots-title"], [data-testid="settings-title"]');
-        if (t && !t.closest('a')) { const a = document.createElement('a'); a.href = '/settings'; t.parentNode.insertBefore(a, t); a.appendChild(t); }
-      }
-      if (mode === 'nonh1') document.querySelectorAll('h1').forEach((h) => { if (!h.__red) { h.__red = 1; const d = document.createElement('div'); d.className = h.className; d.setAttribute('data-testid', h.getAttribute('data-testid') || ''); d.innerHTML = h.innerHTML; h.replaceWith(d); } });
-      if (mode === 'titlerole') { const t = document.querySelector('.oz-slug, [data-testid="home-title"], [data-testid="roots-title"], [data-testid="settings-title"]'); if (t) t.setAttribute('role', 'link'); }
-      if (mode === 'nopush' && !window.__nopush) { window.__nopush = 1; const push = history.pushState, rep = history.replaceState; history.pushState = function (st, t, u) { return location.pathname === '/settings' ? rep.call(this, st, t, u) : push.call(this, st, t, u); }; }
-      if (mode === 'mainlink') document.querySelectorAll('[data-testid="main-session-link"]').forEach((e) => { if (!e.__red) { e.__red = 1; e.addEventListener('click', (ev) => { ev.preventDefault(); ev.stopImmediatePropagation(); location.assign('/devices'); }, true); } });
-      if (mode === 'nogear') document.querySelectorAll('[data-testid="settings-gear"]').forEach((e) => e.remove());
-      if (mode === 'rowhref') document.querySelectorAll('[data-testid="look-row"]').forEach((e) => e.setAttribute('href', '/devices'));
+      const path = location.pathname;
+      if (mode === 'namelink') document.querySelectorAll('header a[aria-label="session settings"]').forEach((e) => e.setAttribute('href', '/devices'));
+      if (mode === 'listlink') document.querySelectorAll('a[data-testid="home-title"]').forEach((e) => e.setAttribute('href', '/devices'));
+      if (mode === 'gear' && path === '/roots') { const h = document.querySelector('[data-testid="roots-sheet"] > header'); if (h && !h.querySelector('[data-testid="settings-gear"]')) { const a = document.createElement('a'); a.href = '/settings'; a.setAttribute('aria-label', 'app settings'); a.setAttribute('data-testid', 'settings-gear'); a.className = 'oz-k sm'; a.innerHTML = '<svg width="15" height="15"></svg>'; h.appendChild(a); } }
+      if (mode === 'key4') { const n = document.querySelector('nav[aria-label="session keys"]'); if (n && !n.querySelector('[data-testid="settings-key"]')) { const b = document.createElement('button'); b.type = 'button'; b.className = 'oz-k sm'; b.setAttribute('aria-label', 'session settings'); b.setAttribute('data-testid', 'settings-key'); b.innerHTML = '<svg width="15" height="15"></svg>'; n.appendChild(b); } }
+      if (mode === 'norequests') document.querySelectorAll('[data-testid="requests-key"], [data-testid="refresh-key"]').forEach((e) => e.remove());
+      if (mode === 'nocards') document.querySelectorAll('[data-testid="skin-theme"] .sw6').forEach((e) => e.remove());
       if (mode === 'nofirst') { const b = document.querySelector('[data-testid="root-skin-block"]'); if (b && b.parentElement) { b.parentElement.style.display = 'flex'; b.parentElement.style.flexDirection = 'column'; b.style.order = '9'; } }
-      if (mode === 'plainpage' && /^\/(settings|roots\/[^/]+\/settings)\/?$/.test(location.pathname)) document.documentElement.removeAttribute('data-ui');
-      if (mode === 'chipoff') document.querySelectorAll('[data-testid="skin-theme"][aria-pressed="true"]').forEach((e) => e.setAttribute('aria-pressed', 'false'));
+      if (mode === 'mainname') { const a = document.querySelector('header a[aria-label="session settings"]'); if (a && path.startsWith('/session/main')) a.textContent = 'main'; }
+      if (mode === 'rootrow') document.querySelectorAll('[data-testid="root-settings-link"]').forEach((e) => e.remove());
+      if (mode === 'agents') document.querySelectorAll('[data-testid="agents-link"] span, [data-testid="roles-link"] span').forEach((e) => { e.textContent = 'agents ›'; });
+      if (mode === 'rootstitle') document.querySelectorAll('[data-testid="roots-title"]').forEach((e) => { e.textContent = 'computers'; });
+      if (mode === 'trunkhref') document.querySelectorAll('[data-testid="trunk-link"]').forEach((e) => e.setAttribute('href', '/devices'));
+      if (mode === 'trunkskin' && path === '/trunk') document.documentElement.setAttribute('data-ui', 'soft');
     };
     setInterval(tick, 40);
   };
-  const titleLinks = (p) => p.evaluate(() => {
-    const t = document.querySelector('.oz-slug, [data-testid="home-title"], [data-testid="roots-title"], [data-testid="settings-title"], .oz-head h1, header.oz-head > span:first-child');
-    if (!t) return -1;
-    const kin = [t, ...t.querySelectorAll('*'), ...(() => { const a = []; for (let e = t.parentElement; e && e !== document.body; e = e.parentElement) a.push(e); return a; })()];
-    const bad = kin.filter((e) => e.tagName === 'A' || e.getAttribute('role') === 'link' || e.hasAttribute('onclick') || (e.hasAttribute('href') && e.tagName !== 'LINK'));
-    return bad.length + (getComputedStyle(t).cursor === 'pointer' ? 1 : 0);
-  });
   const L_CFG = {
     plain: { pack: 'ink', theme: 'paper', world: 'terminus' },
     soft: { pack: 'softface', theme: 'cream', bg: '#fdf5ea' },
@@ -2316,6 +2325,140 @@ async function groupX(b) {
   };
   const LAB_TOK_X = fs.readFileSync(path.join(RIG, 'lab/door-token'), 'utf8').trim();
   const setLabSkin = (body) => j(`${APP}/api/roots/lab/skin`, { method: 'PUT', body: JSON.stringify(body) });
+  /** the rev 3.0 arms, one set (flagOff: the phone has the device key oz-skin=off — items 1, 2, 4, 7, 8, 9 hold there too) */
+  const rev3Arms = async (p, chk, { set, sidL, flagOff = false }) => {
+    const tag = flagOff ? 'flag off' : set;
+    const cfg = L_CFG[set] || L_CFG.plain;
+    const go = async (u, sel = 'header, h2') => {
+      const r = await p.goto(`${APP}${u}`, { waitUntil: 'domcontentloaded' });
+      await p.waitForSelector(sel, { timeout: 30000 }).catch(() => {});
+      await p.waitForTimeout(1500);
+      return r;
+    };
+    const uiOf = (q) => q.evaluate(() => document.documentElement.getAttribute('data-ui') ?? 'plain');
+    const nameLink = () => p.evaluate(() => { const h = document.querySelector('header.oz-head'); const a = h && h.querySelector('a[aria-label="session settings"]'); return a ? { href: a.getAttribute('href'), text: a.textContent.trim(), aria: a.getAttribute('aria-label'), inH1: !!a.closest('h1') || !!a.querySelector('h1') } : null; });
+    const titleLink = () => p.evaluate(() => { const a = document.querySelector('[data-testid="home-title"]'); return a ? { tag: a.tagName, href: a.getAttribute('href'), text: a.textContent.trim().toLowerCase(), aria: a.getAttribute('aria-label'), h1: !!a.querySelector('h1') } : null; });
+    // (r1, M1/M2) the session name and the list title are links again
+    await go('/session/main', 'textarea');
+    const mainL = await nameLink();
+    chk(`(r1, ${tag}) MAIN's name is a link to MAIN's own session settings, aria "session settings", and it shows the root's name (${ROOT}), not "main"`, !!mainL && mainL.href === '/session/main/settings' && mainL.aria === 'session settings' && mainL.text === ROOT, JSON.stringify(mainL));
+    await go(`/session/${sidL}`, 'textarea');
+    const sessL = await nameLink();
+    chk(`(r1, ${tag}) a normal session's name is a link to /session/<slug>/settings, aria "session settings", and it keeps its slug`, !!sessL && sessL.href === `/session/${sidL}/settings` && sessL.aria === 'session settings' && sessL.text === sidL, JSON.stringify(sessL));
+    await p.getByRole('link', { name: 'session settings', exact: true }).click();
+    chk(`(r1, ${tag}) …and a tap on it opens that session's settings`, await urlIs(p, new RegExp(`^/session/${sidL}/settings/?$`)), pathOf(p));
+    await go(`/${ROOT}`, '.oz-r1 .t');
+    const homeT = await titleLink();
+    chk(`(r1, ${tag}) home's list: the title is a link to /settings`, !!homeT && homeT.tag === 'A' && homeT.href === '/settings' && /settings/.test(homeT.aria || ''), JSON.stringify(homeT));
+    // (r4, M12) the home list header keeps requests and refresh
+    const hk = await p.evaluate(() => { const r = (id) => { const e = document.querySelector(`header.oz-head [data-testid="${id}"]`); const b = e?.getBoundingClientRect(); return e && b.width > 0 ? { href: e.getAttribute('href'), aria: e.getAttribute('aria-label'), x: Math.round(b.x), r: Math.round(b.right), tag: e.tagName } : null; }; const t = document.querySelector('header.oz-head [data-testid="home-title"]')?.getBoundingClientRect(); return { req: r('requests-key'), ref: r('refresh-key'), art: r('artifacts-key'), roots: r('roots-key'), titleR: t ? Math.round(t.right) : 0, cut: (() => { const h = document.querySelector('header.oz-head [data-testid="home-title"] h1, header.oz-head [data-testid="home-title"] .t'); return h ? h.scrollWidth > h.clientWidth + 1 : null; })(), vw: innerWidth }; });
+    chk(`(r4, ${tag}) home's list header has the requests key (→ /requests) and the refresh key, inside the screen, and the title is whole (not cut) and ends before them`, !!hk.req && hk.req.href === '/requests' && hk.req.tag === 'A' && !!hk.ref && hk.ref.tag === 'BUTTON' && hk.ref.r <= hk.vw && hk.req.r <= hk.vw && hk.cut === false && hk.titleR <= hk.req.x && !!hk.art && !!hk.roots, JSON.stringify(hk));
+    await p.screenshot({ path: path.join(OUT, `x-${tag.replace(/\W+/g, '-')}-home-list.png`) });
+    await p.getByTestId('home-title').click();
+    chk(`(r1, ${tag}) …and a tap on the title opens /settings`, await urlIs(p, /^\/settings\/?$/), pathOf(p));
+    await go('/roots/lab', '.oz-r1 .t, [data-testid="root-view"]');
+    const labT = await titleLink();
+    chk(`(r1, ${tag}) a joined root's list: the title is that root's name, a link to /roots/lab/settings`, !!labT && labT.tag === 'A' && labT.href === '/roots/lab/settings' && labT.text.includes('lab'), JSON.stringify(labT));
+    const labK = await p.evaluate(() => ({ req: !!document.querySelector('header.oz-head [data-testid="requests-key"]'), ref: !!document.querySelector('header.oz-head [data-testid="refresh-key"]') }));
+    chk(`(r4, ${tag}) a joined root's list keeps its refresh key and, as on tree-next, has no requests key`, labK.ref && !labK.req, JSON.stringify(labK));
+    await p.getByTestId('home-title').click();
+    chk(`(r1, ${tag}) …and a tap on it opens /roots/lab/settings`, await urlIs(p, /^\/roots\/lab\/settings\/?$/), pathOf(p));
+    // (r2, M3) /roots: no gear, no settings key of any shape; titled "roots"; the trunk key keeps opening /trunk
+    await go('/roots', '[data-testid="root-row"]');
+    const rr = await p.evaluate(() => {
+      const h = document.querySelector('[data-testid="roots-sheet"] > header');
+      const keys = [...h.querySelectorAll('a, button')];
+      const tl = document.querySelector('[data-testid="trunk-link"]');
+      return { gear: document.querySelectorAll('[data-testid="settings-gear"]').length, settingsKeys: keys.filter((e) => /settings/i.test(e.getAttribute('aria-label') || '') || /^\/settings/.test(e.getAttribute('href') || '')).length, keys: keys.map((e) => e.getAttribute('data-testid') || e.getAttribute('aria-label')), title: document.querySelector('[data-testid="roots-title"]')?.textContent.trim(), trunk: tl ? { href: tl.getAttribute('href'), text: tl.textContent.trim() } : null };
+    });
+    chk(`(r2, ${tag}) /roots has no gear and no settings key in any shape (the header's keys: ${JSON.stringify(rr.keys)})`, rr.gear === 0 && rr.settingsKeys === 0, JSON.stringify(rr));
+    chk(`(r8, ${tag}) /roots is titled "roots" and the trunk key opens /trunk`, rr.title === 'roots' && !!rr.trunk && rr.trunk.href === '/trunk', JSON.stringify(rr));
+    chk(`(r9, ${tag}) /roots: no back key of any shape`, (await backCount(p)) === 0, JSON.stringify(await backList(p)));
+    // (r8) /trunk never wears a skin: no skin attribute, inline token, class or stylesheet of a skin on it, though home wears one
+    await go('/trunk', 'body');
+    await p.waitForTimeout(1500);
+    const tk = await p.evaluate(() => {
+      const h = document.documentElement;
+      return {
+        ui: h.getAttribute('data-ui'), attrs: [...h.attributes].map((a) => a.name).filter((n) => /skin|^data-ui$/.test(n)), style: (h.getAttribute('style') || '').includes('--oz-'),
+        cls: [...h.classList].filter((c) => /skin/.test(c)), els: document.querySelectorAll('[data-skin], [data-skin-main], [data-tile-ui], [data-testid^="skin"], .oz-skin-stage').length,
+        sheets: [...document.querySelectorAll('link[rel="stylesheet"]')].map((l) => l.getAttribute('href') || '').filter((x) => /\/api\/skin\//.test(x)).length + document.querySelectorAll('style[data-skin]').length,
+      };
+    });
+    chk(`(r8, ${tag}) /trunk wears no skin (home wears ${flagOff ? 'one, device key off' : set}): no data-ui, no skin attribute or class, no inline theme token on <html>, no skin element, no skin stylesheet`, !tk.ui && tk.attrs.length === 0 && !tk.style && tk.cls.length === 0 && tk.els === 0 && tk.sheets === 0, JSON.stringify(tk));
+    // (r5/r6, M6/M7) no look page; the SkinPicker is the first block of /settings and of a root's settings; no "look · per root"; the rows below it
+    const nf = async (u) => { const r = await p.goto(`${APP}${u}`, { waitUntil: 'domcontentloaded' }); await p.waitForTimeout(1800); return { status: r.status(), text: (await p.evaluate(() => document.body.innerText)).trim().slice(0, 160), skin: await p.getByTestId('root-skin-block').count() }; };
+    const lk = await nf(`/roots/${ROOT}/look`), lk2 = await nf('/roots/lab/look'), no = await nf(`/roots/${ROOT}/nowhere-xyz`);
+    chk(`(r5, ${tag}) /roots/<root>/look is the app's normal not-found (same status and words as any unknown page under a root; no skin block)`, lk.status === 404 && lk2.status === 404 && no.status === 404 && lk.text === no.text && lk.skin === 0 && lk2.skin === 0, JSON.stringify({ lk, lk2, no }));
+    const blocks = () => p.evaluate(() => {
+      const secs = [...document.querySelectorAll('main > section')];
+      const top = secs.slice().sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)[0];
+      const pos = (sel) => { const e = document.querySelector(sel); return e ? Math.round(e.getBoundingClientRect().top + scrollY) : null; };
+      const h2 = (t) => { const e = [...document.querySelectorAll('main h2')].find((x) => x.textContent.trim() === t); return e ? Math.round(e.getBoundingClientRect().top + scrollY) : null; };
+      return { first: secs[0]?.getAttribute('data-testid'), visualFirst: top?.getAttribute('data-testid'), skin: pos('[data-testid="root-skin-block"]'), harn: pos('[data-testid="harnesses-link"]'), roles: pos('[data-testid="agents-link"], [data-testid="roles-link"]'), host: h2('this host'), about: h2('about'), walk: pos('[data-testid="walk-again"]'), vt: pos('[data-testid="voice-test-toggle"]'), look: document.querySelectorAll('[data-testid="look-block"], [data-testid="look-row"], [data-testid="main-session-link"]').length, harnHref: document.querySelector('[data-testid="harnesses-link"]')?.getAttribute('href'), rolesHref: document.querySelector('[data-testid="agents-link"], [data-testid="roles-link"]')?.getAttribute('href'), rolesText: document.querySelector('[data-testid="agents-link"], [data-testid="roles-link"]')?.textContent.trim(), root: document.querySelector('[data-testid="root-settings"]')?.getAttribute('data-root') };
+    });
+    const cardParts = () => p.evaluate(() => [...document.querySelectorAll('[data-testid="skin-theme"]')].map((c) => {
+      const sub = c.querySelector('small')?.textContent.trim() || '';
+      const prev = c.querySelector('[data-testid="theme-preview"] svg') || c.querySelector('img[data-testid="skin-preview"][src]');
+      const cur = c.querySelector('.cur');
+      return { skin: c.dataset.skin, id: c.dataset.themeId, prev: !!prev, name: c.querySelector('b')?.textContent.trim() === c.dataset.themeId, sub: sub.length > 0, sw: c.querySelectorAll('.sw6 i').length, cur: cur?.textContent.trim() === 'current', hidden: cur ? getComputedStyle(cur).visibility : null, pressed: c.getAttribute('aria-pressed'), cls: c.className };
+    }));
+    for (const u of ['/settings', `/roots/${ROOT}/settings`, '/roots/lab/settings']) {
+      await go(u, '[data-testid="skin-theme"]');
+      await p.waitForTimeout(2500);
+      const bl = await blocks();
+      chk(`(r5, ${tag}) ${u}: the SkinPicker is the first block (first in the page and top-most on screen)`, bl.first === 'root-skin-block' && bl.visualFirst === 'root-skin-block', JSON.stringify({ first: bl.first, visualFirst: bl.visualFirst }));
+      chk(`(r6, ${tag}) ${u}: no "look · per root" block, no look row, no "MAIN's session ›" row`, bl.look === 0 && !(await p.getByText(/look · per root|MAIN.s session/).count()), JSON.stringify(bl));
+      const cards = await cardParts();
+      const bad = cards.filter((c) => !(c.prev && c.name && c.sub && c.sw === 6 && c.cur && /oz-world/.test(c.cls)));
+      chk(`(r5, ${tag}) ${u}: every theme is a card of today's world-card shape — picture, name, one line, six swatches, "current" (${cards.length} cards)`, cards.length >= 8 && bad.length === 0, JSON.stringify(bad.slice(0, 3)));
+      chk(`(r5, ${tag}) ${u}: yggdrasil's themes and the pack's themes are cards of the same shape (${cards.filter((c) => c.skin === 'yggdrasil').length} + ${cards.filter((c) => c.skin !== 'yggdrasil').length})`, cards.some((c) => c.skin === 'yggdrasil') && cards.some((c) => c.skin !== 'yggdrasil') && cards.filter((c) => c.pressed === 'true').every((c) => c.hidden === 'visible') && cards.filter((c) => c.pressed !== 'true').every((c) => c.hidden === 'hidden'), JSON.stringify(cards.map((c) => c.skin + '/' + c.id + ':' + c.pressed + ':' + c.hidden).slice(0, 14)));
+      if (u === '/settings') {
+        chk(`(r5, ${tag}) /settings: below the SkinPicker, in tree-next's order — about, harnesses ›, roles ›, walk-through, voice tests`, bl.skin != null && bl.about > bl.skin && bl.harn > bl.about && bl.roles > bl.harn && bl.walk > bl.roles && bl.vt > bl.walk && /\/harnesses$/.test(bl.harnHref || '') && /\/roles$/.test(bl.rolesHref || ''), JSON.stringify(bl));
+      } else {
+        chk(`(r5, ${tag}) ${u}: below the SkinPicker — harnesses ›, roles ›, then "this host"`, bl.skin != null && bl.harn > bl.skin && bl.roles > bl.harn && bl.host > bl.roles && bl.harnHref === `/roots/${bl.root}/harnesses` && bl.rolesHref === `/roots/${bl.root}/roles`, JSON.stringify(bl));
+      }
+      chk(`(r8, ${tag}) ${u}: the row says "roles ›"`, bl.rolesText === 'roles ›', bl.rolesText);
+      chk(`(r9, ${tag}) ${u}: no back key of any shape, no ⋮; the header has the roots key`, (await backCount(p)) === 0 && (await p.getByTestId('more-key').count()) === 0 && (await p.locator('header.oz-head [data-testid="roots-key"]').count()) === 1, JSON.stringify(await backList(p)));
+      if (!flagOff && u !== '/roots/lab/settings') chk(`(l6, ${tag}) ${u} wears the home root's set (${set}) and its first block is dressed: ${set === 'soft' ? 'radius 20, no rule' : set === 'edge' ? 'cut 12, no rule' : 'square, 1 px rule'}`, await p.evaluate((s) => {
+        const b = document.querySelector('[data-testid="root-skin-block"]'); const c = getComputedStyle(b);
+        const ui = document.documentElement.getAttribute('data-ui') ?? 'plain';
+        return ui === s && (s === 'soft' ? c.borderTopLeftRadius === '20px' && c.borderTopWidth === '1px' && /rgba\(0, 0, 0, 0\)|transparent/.test(c.borderTopColor) : s === 'edge' ? /12px/.test(c.clipPath) && c.borderTopWidth === '0px' : c.borderTopLeftRadius === '0px' && c.borderTopWidth === '1px' && c.clipPath === 'none');
+      }, set), `ui ${await uiOf(p)}`);
+      if (u === `/roots/${ROOT}/settings`) await p.screenshot({ path: path.join(OUT, `x-${tag.replace(/\W+/g, '-')}-root-settings.png`) });
+      if (u === '/settings') await p.screenshot({ path: path.join(OUT, `x-${tag.replace(/\W+/g, '-')}-settings.png`) });
+    }
+    // (r8, M5) "roles", never "agents", in what the three settings pages say (the feed's speaker pill "agent" is not one of them)
+    const said = {};
+    for (const u of ['/settings', `/roots/${ROOT}/settings`, '/session/main/settings', `/session/${sidL}/settings`]) {
+      await go(u, 'main h2, header');
+      await p.waitForTimeout(2500);
+      said[u] = await p.evaluate(() => [...document.body.innerText.matchAll(/.{0,24}\bagents?\b.{0,24}/gi)].map((m) => m[0].replace(/\s+/g, ' ')));
+    }
+    chk(`(r8, ${tag}) no "agents" in the visible text of /settings, a root's settings and a session's settings (MAIN's and another's)`, Object.values(said).every((a) => a.length === 0), JSON.stringify(said));
+    // (r7, M1/§4) MAIN's session settings end with "<root> · settings ›" → that root's settings (home: /settings)
+    await go('/session/main/settings', 'main h2');
+    await p.waitForTimeout(1500);
+    const mr = await p.evaluate(() => { const a = document.querySelector('[data-testid="root-settings-link"]'); const secs = [...document.querySelectorAll('main > section')]; const last = secs[secs.length - 1]; return a ? { text: a.textContent.trim(), href: a.getAttribute('href'), lastBlock: last?.getAttribute('data-testid'), n: document.querySelectorAll('[data-testid="root-settings-link"]').length } : null; });
+    chk(`(r7, ${tag}) MAIN's session settings: one row at the bottom, "${ROOT} · settings ›", → /settings (home)`, !!mr && mr.text === `${ROOT} · settings ›` && mr.href === '/settings' && mr.n === 1 && mr.lastBlock === 'main-root-block', JSON.stringify(mr));
+    await p.getByTestId('root-settings-link').click();
+    chk(`(r7, ${tag}) …and it opens home's settings /settings`, await urlIs(p, /^\/settings\/?$/), pathOf(p));
+    await go(`/session/${sidL}/settings`, 'main h2');
+    chk(`(r7, ${tag}) a normal session's settings have no such row`, (await p.getByTestId('root-settings-link').count()) === 0);
+  };
+  /** (r5) a card tap on /settings wears the home root at once — last in the arm: it changes home's world, which the arms above read */
+  const homeCardArm = async (p, chk, { set }) => {
+    const tag = set;
+    const cfg = L_CFG[set];
+    const go = async (u, sel) => { await p.goto(`${APP}${u}`, { waitUntil: 'domcontentloaded' }); await p.waitForSelector(sel, { timeout: 30000 }).catch(() => {}); await p.waitForTimeout(1500); };
+    const chipT = (q) => cfg.world ? q.locator(`[data-testid="skin-theme"][data-skin="yggdrasil"][data-theme-id="${cfg.world}"]`) : q.locator(`[data-testid="skin-theme"][data-skin="${cfg.pack}"][data-theme-id="${cfg.theme}"]`);
+    await go('/settings', '[data-testid="skin-theme"]');
+    await p.waitForTimeout(1500);
+    const before = await chipT(p).getAttribute('aria-pressed');
+    await chipT(p).click();
+    await p.waitForFunction((a) => document.querySelector(`[data-testid="skin-theme"][data-skin="${a.skin}"][data-theme-id="${a.t}"]`)?.getAttribute('aria-pressed') === 'true', { skin: cfg.world ? 'yggdrasil' : cfg.pack, t: cfg.world || cfg.theme }, { timeout: 10000 }).catch(() => {});
+    chk(`(r5, ${tag}) /settings: a tap on a theme card wears it on the home root at once (the card is current)`, (await chipT(p).getAttribute('aria-pressed')) === 'true', `before ${before}`);
+  };
   const lArms = async (p, chk, { set, label, settle, skinName, sidL }) => {
     const cfg = L_CFG[set];
     for (const n of [cfg.pack]) {
@@ -2323,100 +2466,8 @@ async function groupX(b) {
       await fetch(`${LAB}/skins/install`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-ygg-door': LAB_TOK_X }, body: JSON.stringify({ dir: path.join(PACKS, n) }) });
     }
     const uiOf = (q) => q.evaluate(() => document.documentElement.getAttribute('data-ui') ?? 'plain');
-    // (l9) no page title is a link, on every page that has one: no <a>, no role=link, no onclick, no pointer cursor, around or inside it
-    const pagesL0 = ['/session/main', `/session/${sidL}`, `/${ROOT}`, '/roots/lab', '/roots', '/settings', `/roots/${ROOT}/settings`, '/devices', `/roots/${ROOT}/harnesses`];
-    const l0 = {}, l0h = {};
-    for (const u of pagesL0) {
-      await p.goto(`${APP}${u}`, { waitUntil: 'domcontentloaded' });
-      await p.waitForSelector('header, h2', { timeout: 30000 }).catch(() => {});
-      await p.waitForTimeout(1500);
-      l0[u] = await titleLinks(p);
-      if (!['/devices', `/roots/${ROOT}/harnesses`].includes(u)) l0h[u] = await p.evaluate(() => { const t = document.querySelector('.oz-slug, [data-testid="home-title"], [data-testid="roots-title"], [data-testid="settings-title"]'); return !!t && (t.tagName === 'H1' || !!t.querySelector('h1') || !!t.closest('h1')); });
-    }
-    chk('(l9) every page title is a plain h1 (MAIN, a session, the lists, the root list, /settings, root settings)', Object.values(l0h).every(Boolean), JSON.stringify(l0h));
-    chk('(l9) no page title is a link (MAIN, a session, the session lists, the root list, /settings, root settings, devices, harnesses): no <a>, role=link, onclick or pointer around or inside any title', Object.values(l0).every((v) => v === 0), JSON.stringify(l0));
-    // (l1) the gear on the root list: icon only, after the title (and the trunk key), opens /settings
-    await p.goto(`${APP}/roots`, { waitUntil: 'domcontentloaded' });
-    await p.waitForSelector('[data-testid="root-row"]', { timeout: 30000 });
-    await p.waitForTimeout(800);
-    const gear = await p.evaluate(() => {
-      const g = document.querySelector('[data-testid="settings-gear"]');
-      const t = document.querySelector('[data-testid="roots-title"]');
-      if (!g) return null;
-      const gb = g.getBoundingClientRect(), tb = t.getBoundingClientRect();
-      return { label: g.getAttribute('aria-label'), text: g.innerText.trim(), svgs: g.querySelectorAll('svg').length, after: gb.left >= tb.right - 1, href: g.getAttribute('href'), vis: gb.width > 0 && gb.right <= innerWidth, h: gb.height };
-    });
-    chk(`(l1) the gear is on /roots in ${set}: aria-label "app settings", icon only (one svg, no text), after the title, inside the screen`, !!gear && gear.label === 'app settings' && gear.text === '' && gear.svgs === 1 && gear.after && gear.vis, JSON.stringify(gear));
-    await p.screenshot({ path: path.join(OUT, `x-${label.replace(/\W+/g, '-')}-roots-gear.png`) });
-    await p.getByTestId('settings-gear').click().catch(() => {});
-    chk('(l1) the gear opens /settings', await urlIs(p, /^\/settings\/?$/), pathOf(p));
-    // (l2) /settings: look · per root first; one row per root → that root's settings
-    await p.waitForSelector('[data-testid="look-row"]', { timeout: 20000 }).catch(() => {});
-    await p.waitForTimeout(1500);
-    const st = await p.evaluate(() => {
-      const secs = [...document.querySelectorAll('main > section')];
-      return { first: secs[0]?.getAttribute('data-testid'), h2: secs[0]?.querySelector('h2')?.textContent, rows: [...document.querySelectorAll('[data-testid="look-row"]')].map((e) => ({ root: e.dataset.root, href: e.getAttribute('href'), words: e.querySelector('[data-testid="look-words"]')?.textContent, sw: !!e.querySelector('[data-testid="look-swatch"]') })), world: !!document.querySelector('[data-testid="world-pick"]'), blocks: secs.map((s) => s.querySelector('h2')?.textContent || '·') };
-    });
-    chk('(l2) /settings: the first block is "look · per root", the world picker is gone', st.first === 'look-block' && /look · per root/.test(st.h2 || '') && !st.world, JSON.stringify({ first: st.first, h2: st.h2, world: st.world, blocks: st.blocks }));
-    chk('(l2) one row per root (skin0, lab, moss), each with a swatch, "skin · theme" and the href /roots/<root>/settings', ['skin0', 'lab', 'moss'].every((r) => st.rows.some((x) => x.root === r && x.href === `/roots/${r}/settings` && x.sw && / · /.test(x.words || ''))) && st.rows.length === 3, JSON.stringify(st.rows));
-    chk(`(l6) /settings wears the home root's set (${set}) and its blocks are dressed: ${set === 'soft' ? 'radius 20, no rule' : set === 'edge' ? 'cut 12, no rule' : 'square, 1 px rule'}`, await p.evaluate((s) => {
-      const b = document.querySelector('[data-testid="look-block"]'); const c = getComputedStyle(b);
-      const ui = document.documentElement.getAttribute('data-ui') ?? 'plain';
-      return ui === s && (s === 'soft' ? c.borderTopLeftRadius === '20px' && c.borderTopWidth === '1px' && /rgba\(0, 0, 0, 0\)|transparent/.test(c.borderTopColor) : s === 'edge' ? /12px/.test(c.clipPath) && c.borderTopWidth === '0px' : c.borderTopLeftRadius === '0px' && c.borderTopWidth === '1px' && c.clipPath === 'none');
-    }, set), `ui ${await uiOf(p)}`);
-    chk('(l5) /settings: no back key of any shape, and no ⋮', (await backCount(p)) === 0 && (await p.getByTestId('more-key').count()) === 0, JSON.stringify(await backList(p)));
-    await p.screenshot({ path: path.join(OUT, `x-${label.replace(/\W+/g, '-')}-settings.png`) });
-    for (const r of ['skin0', 'lab', 'moss']) {
-      await p.goto(`${APP}/settings`, { waitUntil: 'domcontentloaded' });
-      await p.waitForSelector('[data-testid="look-row"]', { timeout: 20000 });
-      await p.locator(`[data-testid="look-row"][data-root="${r}"]`).click();
-      const ok = await urlIs(p, new RegExp(`^/roots/${r}/settings/?$`));
-      await p.waitForSelector('[data-testid="root-skin-block"]', { timeout: 20000 }).catch(() => {});
-      chk(`(l2) the ${r} row opens /roots/${r}/settings, whose look block is there`, ok && (await p.getByTestId('root-skin-block').count()) === 1, pathOf(p));
-    }
-    // (l10) the phone's back walks it: /roots → gear → /settings → a root row → back → /settings → back → /roots
-    {
-      await p.goto(`${APP}/roots`, { waitUntil: 'domcontentloaded' });
-      await p.waitForSelector('[data-testid="settings-gear"]', { timeout: 30000 });
-      await p.waitForTimeout(600);
-      await p.evaluate(() => { window.__walkL = 1; });
-      await p.getByTestId('settings-gear').click();
-      const a1 = await urlIs(p, /^\/settings\/?$/);
-      await p.waitForSelector('[data-testid="look-row"][data-root="lab"]', { timeout: 20000 });
-      await p.locator('[data-testid="look-row"][data-root="lab"]').click();
-      const a2 = await urlIs(p, /^\/roots\/lab\/settings\/?$/);
-      await p.goBack();
-      const b1 = await urlIs(p, /^\/settings\/?$/);
-      await p.goBack();
-      const b2 = await urlIs(p, /^\/roots\/?$/);
-      chk('(l10) the phone\'s back walks /roots → gear → /settings → a root row → back → /settings → back → /roots (one entry each, the same document)', a1 && a2 && b1 && b2 && (await p.evaluate(() => window.__walkL === 1)), JSON.stringify({ a1, a2, b1, b2, path: pathOf(p) }));
-    }
-    // (l11) a root's settings: MAIN's session › sits below the look block and opens /session/main/settings (name, think, agent)
-    await p.goto(`${APP}/roots/${ROOT}/settings`, { waitUntil: 'domcontentloaded' });
-    await p.waitForSelector('[data-testid="main-session-link"]', { timeout: 30000 });
-    const ord = await p.evaluate(() => { const l = document.querySelector('[data-testid="root-skin-block"]'), m = document.querySelector('[data-testid="main-session-link"]'), h = document.querySelector('[data-testid="harnesses-link"]'); return { look: l.compareDocumentPosition(m) & 4 ? 'before' : 'after', harn: m.compareDocumentPosition(h) & 4 ? 'before-harnesses' : 'after-harnesses', words: m.textContent.trim() }; });
-    await p.getByTestId('main-session-link').click();
-    chk("(l11) the \"MAIN's session ›\" row (below the look block, above harnesses) opens /session/main/settings", ord.look === 'before' && ord.harn === 'before-harnesses' && /MAIN.s session/.test(ord.words) && (await urlIs(p, /^\/session\/main\/settings\/?$/)), JSON.stringify(ord) + ' ' + pathOf(p));
-    // (l4) MAIN ⋮ → key 4 lands on the look block: it is the first block and in view at the top
-    await p.goto(`${APP}/session/main`, { waitUntil: 'domcontentloaded' });
-    await settle();
-    await clickMore(p, 'settings-key');
-    await urlIs(p, new RegExp(`^/roots/${ROOT}/settings/?$`));
-    await p.waitForSelector('[data-testid="root-skin-block"]', { timeout: 20000 }).catch(() => {});
-    await p.waitForTimeout(1200);
-    const land = await p.evaluate(() => {
-      const secs = [...document.querySelectorAll('main > section')];
-      const b = document.querySelector('[data-testid="root-skin-block"]');
-      const r = b?.getBoundingClientRect();
-      const h = document.querySelector('main > header')?.getBoundingClientRect();
-      const firstVisual = secs.slice().sort((x, y) => x.getBoundingClientRect().top - y.getBoundingClientRect().top)[0];
-      return { first: secs[0]?.getAttribute('data-testid'), visualFirst: firstVisual?.getAttribute('data-testid'), top: r && Math.round(r.top), headB: h && Math.round(h.bottom), vh: innerHeight, scrollY: Math.round(scrollY) };
-    });
-    chk('(l4) MAIN ⋮ → key 4 lands on the look block: the first block (in the page and on screen), starting under the header, at scroll 0', land.first === 'root-skin-block' && land.visualFirst === 'root-skin-block' && land.top >= land.headB - 1 && land.top < land.vh - 60 && land.scrollY === 0, JSON.stringify(land));
-    chk('(l5) a root\'s settings: no back key of any shape, no ⋮; its header has the roots key and a title', (await backCount(p)) === 0 && (await p.getByTestId('more-key').count()) === 0 && (await p.locator('header.oz-head [data-testid="roots-key"]').count()) === 1, JSON.stringify(await backList(p)));
-    chk(`(l6) a root's settings wears the root's set (home: ${set})`, (await uiOf(p)) === set, await uiOf(p));
-    chk('(l2) below the look block: MAIN\'s session ›, then this host', await p.evaluate(() => { const t = [...document.querySelectorAll('main > section')].map((s) => s.getAttribute('data-testid')); const m = document.querySelector('[data-testid="main-session-link"]'); return t[0] === 'root-skin-block' && !!m && t.includes('root-info-block') && t.indexOf('root-info-block') > 0; }));
-    await p.screenshot({ path: path.join(OUT, `x-${label.replace(/\W+/g, '-')}-root-settings.png`) });
+    await rev3Arms(p, chk, { set, sidL });
+    // (l5) the phone's back: nothing of this release adds a back key (checked per page above); the chip taps below are the rest of the picker
     // (l3) a chip tap wears skin + theme on THAT root at once; the root list's tile follows (the whole page when it is home)
     const bgOf = (q, sel) => q.evaluate((s) => getComputedStyle(document.querySelector(s)).getPropertyValue('--oz-bg').trim().toLowerCase(), sel);
     const chip = (q) => cfg.world ? q.locator(`[data-testid="skin-theme"][data-skin="yggdrasil"][data-theme-id="${cfg.world}"]`) : q.locator(`[data-testid="skin-theme"][data-skin="${cfg.pack}"][data-theme-id="${cfg.theme}"]`);
@@ -2469,11 +2520,13 @@ async function groupX(b) {
     const l8 = await p.evaluate((pk) => ({ on: [...document.querySelectorAll(`[data-testid="skin-theme"][data-skin="${pk}"]`)].filter((e) => e.getAttribute('aria-pressed') === 'true').map((e) => e.dataset.themeId), bg: getComputedStyle(document.documentElement).getPropertyValue('--oz-bg').trim().toLowerCase() }), cfg.pack);
     chk(`(l8) a root storing well-day on ${cfg.pack} wears its default (${dflt}, ${dfltBg}): exactly that chip is on and the page paints it`, l8.on.length === 1 && l8.on[0] === dflt && l8.bg === dfltBg, JSON.stringify(l8));
     await p.unroute(treeRe);
+    await homeCardArm(p, chk, { set });
     // restore the arm's own state
     await setLabSkin({ id: null });
     await setSkin(skinName, skinName ? lookOf(skinName) : null);
   };
   const arm = async (label, { skin, set }) => {
+    if (process.env.E2E_X_ONLY && !process.env.E2E_X_ONLY.split(',').includes(set)) return; // a red proof runs one set
     const chk = (name, ok, detail = '') => check('x', `[${label}] ${name}`, ok, detail);
     await setSkin(skin, skin ? lookOf(skin) : null);
     const c = await phone(b);
@@ -2486,6 +2539,8 @@ async function groupX(b) {
     await c.addInitScript(barRedInit, BAR_RED);
     await c.addInitScript(lRedInit, L_RED);
     if (L_RED === 'stale') await c.route('**/api/roots/lab/skin', (r) => r.abort());
+    // the red for "no look page": a look page that answers 200 (the way a built one would)
+    if (L_RED === 'look') await c.route(/\/roots\/[^/]+\/look(\?.*)?$/, (r) => r.fulfill({ status: 200, contentType: 'text/html', body: '<html><body><main data-testid="root-skin-block">look</main></body></html>' }));
     // a cold phone: empty localStorage, straight onto /session/main (no root list before it) — `sessions` must open THIS root's list.
     // E2E_HOME_LOOKUP=old stands for the old lookup (localStorage only, no brain): the tree is refused to this page
     {
@@ -2573,12 +2628,12 @@ async function groupX(b) {
     chk('MAIN header, left to right: roots · title … artifacts · sessions · ⋮', inOrder(mx, ['roots-key', 'title', 'artifacts-key', 'sessions-key-header', 'more-key']), JSON.stringify(mx));
     chk('(n1) MAIN: no back key of any shape in the page', (await backCount(p)) === 0, String(await backCount(p)));
     const vis0 = await none(keys4);
-    chk('⋮ is closed by default: none of the four keys is visible, no bar', vis0.length === 0 && (await BAR(p).count()) === 0, JSON.stringify(vis0));
+    chk('⋮ is closed by default: none of the three keys is visible, no bar', vis0.length === 0 && (await BAR(p).count()) === 0, JSON.stringify(vis0));
     await p.screenshot({ path: path.join(OUT, `x-${label.replace(/\W+/g, '-')}-main-closed.png`) });
-    await barKeys(p, chk, { set, rootSettings: true });
+    await barKeys(p, chk, { set });
     await p.screenshot({ path: path.join(OUT, `x-${label.replace(/\W+/g, '-')}-main-open.png`) });
-    chk('⋮ open: the four keys are there and visible (details, what it knows, search, settings), nothing else', (await none(keys4)).length === 4 && (await BAR(p).locator('button, a').count()) === 4, JSON.stringify(await none(keys4)));
-    // (b4) each of the four does what its old key did, and folds the bar
+    chk('⋮ open: the three keys are there and visible (details, what it knows, search), nothing else — no settings key', (await none(keys4)).length === 3 && (await BAR(p).locator('button, a').count()) === 3 && (await p.getByTestId('settings-key').count()) === 0, JSON.stringify(await none(keys4)));
+    // (b4) each of the three does what its old key did, and folds the bar
     await p.getByTestId('head-toggle').click();
     chk('(b4) show details opens the session\'s details', await p.getByTestId('head-more').waitFor({ timeout: 5000 }).then(() => true, () => false));
     chk('(b4) …and the key folds the bar', (await BAR(p).count()) === 0 && (await p.getByTestId('more-key').getAttribute('aria-expanded')) === 'false');
@@ -2593,8 +2648,9 @@ async function groupX(b) {
     chk('(b4) search transcript opens the search box', await sIn.first().waitFor({ timeout: 5000 }).then(() => true, () => false));
     chk('(b4) …and folds the bar', (await BAR(p).count()) === 0);
     await p.keyboard.press('Escape');
-    await clickMore(p, 'settings-key');
-    chk('(b4) on MAIN key 4 is root settings: it opens /roots/<root>/settings', await urlIs(p, new RegExp(`^/roots/${ROOT}/settings/?$`)), pathOf(p));
+    // (r1) rev 3.0: MAIN's name is the way into MAIN's own session settings (there is no settings key in the bar)
+    await p.getByRole('link', { name: 'session settings', exact: true }).click();
+    chk('(r1) on MAIN the name opens MAIN\'s own session settings /session/main/settings', await urlIs(p, /^\/session\/main\/settings\/?$/), pathOf(p));
     await p.goBack();
     await settle();
     chk('(b4) …and the bar is folded when the page comes back', (await BAR(p).count()) === 0);
@@ -2605,8 +2661,7 @@ async function groupX(b) {
     await openMore(p);
     await p.keyboard.press('Escape');
     chk('Esc closes it', await BAR(p).waitFor({ state: 'detached', timeout: 3000 }).then(() => true, () => false));
-    chk('(l9) MAIN\'s title is no link: nothing to tap in it, no <a> around or inside it', await titleLinks(p) === 0, String(await titleLinks(p)));
-    // the sessions icon: opens the list, its badge is the asks count
+        // the sessions icon: opens the list, its badge is the asks count
     const key = p.getByTestId('sessions-key-header');
     let badge = null;
     for (let i = 0; i < 30; i++) {
@@ -2635,11 +2690,11 @@ async function groupX(b) {
     chk('a session has no sessions key', (await p.getByTestId('sessions-key-header').count()) === 0);
     const sv = await none(keys4);
     chk('a session\'s ⋮ is closed by default too', sv.length === 0 && (await BAR(p).count()) === 0, JSON.stringify(sv));
-    await clickMore(p, 'settings-key');
-    chk('a session\'s ⋮ → session settings', await urlIs(p, new RegExp(`^/session/${sid}/settings/?$`)), pathOf(p));
+    await p.getByRole('link', { name: 'session settings', exact: true }).click();
+    chk('(r1) a session\'s name → its session settings', await urlIs(p, new RegExp(`^/session/${sid}/settings/?$`)), pathOf(p));
     await p.goBack();
     await settle();
-    chk('(b1) a session\'s key 4 is "session settings" (MAIN\'s is "root settings")', await openMore(p).then(() => BAR(p).getByRole('button', { name: 'session settings', exact: true }).count()) === 1);
+    chk('(b1) a session\'s bar has no "session settings" key either: three keys', await openMore(p).then(async () => (await BAR(p).getByRole('button', { name: /settings/i }).count()) === 0 && (await BAR(p).getByRole('button').count()) === 3));
     await p.getByTestId('more-key').click();
     await p.screenshot({ path: path.join(OUT, `x-${label.replace(/\W+/g, '-')}-session.png`) });
     // (b3) on a session with messages: the first message moves down by the bar's height
@@ -2683,16 +2738,16 @@ async function groupX(b) {
       await p.waitForTimeout(600);
       const n3 = await nav();
       chk('(n2c) ⋮ closed by Esc: its entry is popped with it (the walk is as before: same index)', n3.i === n0.i && n3.path === '/session/main', JSON.stringify({ n0, n3 }));
-      // ⋮ → settings leaves the page by replacing the menu's entry: one back returns to the page, menu closed
-      await clickMore(p, 'settings-key');
-      await urlIs(p, new RegExp(`^/roots/${ROOT}/settings/?$`));
+      // the name → settings is a plain push: one back returns to the page, the bar closed
+      await p.getByRole('link', { name: 'session settings', exact: true }).click();
+      await urlIs(p, /^\/session\/main\/settings\/?$/);
       await p.waitForTimeout(500);
       const ns = await nav();
       await p.goBack();
       await urlIs(p, /^\/session\/main\/?$/);
       await settle();
       const nb = await nav();
-      chk('(n2c) ⋮ → settings, then back: the page again (no stale bar entry in between), bar closed', ns.i === n0.i + 1 && nb.path === '/session/main' && nb.i === n0.i && (await BAR(p).count()) === 0, JSON.stringify({ n0, ns, nb }));
+      chk('(n2c) the name → settings, then back: the page again (no stale bar entry in between), bar closed', ns.i === n0.i + 1 && nb.path === '/session/main' && nb.i === n0.i && (await BAR(p).count()) === 0, JSON.stringify({ n0, ns, nb }));
       // a ⋮ sheet: what this session knows (context), details, search
       for (const [id, up, label] of [['ctx-key', 'ctx-sheet', 'the context sheet'], ['head-toggle', 'head-more', 'the details'], ['search-key', 'input[placeholder^="search"]', 'search']]) {
         await clickMore(p, id);
@@ -2827,6 +2882,7 @@ async function groupX(b) {
       await setSkin('softface', lookOf('softface'));
       const c = await phone(b);
       await c.addInitScript(() => { localStorage.setItem('bifrost-door', 'v2'); localStorage.setItem('oz-skin', 'off'); });
+      await c.addInitScript(lRedInit, L_RED);
       const p = await c.newPage();
       const chk = (name, ok, detail = '') => check('x', `[flag off · oz-skin=off] ${name}`, ok, detail);
       await p.goto(`${APP}/session/main`, { waitUntil: 'domcontentloaded' });
@@ -2836,23 +2892,10 @@ async function groupX(b) {
       const ui = (await p.evaluate(() => document.documentElement.getAttribute('data-ui'))) ?? 'plain';
       chk('the page is the plain set', ui === 'plain', ui);
       const keep = { ...BARLOOK };
-      await barKeys(p, chk, { set: 'plain', rootSettings: true });
+      await barKeys(p, chk, { set: 'plain' });
       chk('(b6) the plain bar: the same look as the plain arm (computed style equal)', JSON.stringify({ ...BARLOOK.plain, box: undefined, sha: undefined }) === JSON.stringify({ ...keep.plain, box: undefined, sha: undefined }), JSON.stringify({ off: BARLOOK.plain.display + BARLOOK.plain.justify, plain: keep.plain.display + keep.plain.justify }));
-      // (l9) flag off: no title is a link on MAIN, the root list, /settings and root settings
-      const offT = {};
-      for (const u of ['/session/main', '/roots', '/settings', `/roots/${ROOT}/settings`]) {
-        await p.goto(`${APP}${u}`, { waitUntil: 'domcontentloaded' });
-        await p.waitForSelector('header, h2', { timeout: 30000 }).catch(() => {});
-        await p.waitForTimeout(1500);
-        offT[u] = await titleLinks(p);
-      }
-      chk('(l9) flag off: no page title is a link (MAIN, the root list, /settings, root settings)', Object.values(offT).every((v) => v === 0), JSON.stringify(offT));
-      // (l1) flag off: the gear is on the root list and opens /settings, whose look · per root block is first
-      await p.goto(`${APP}/roots`, { waitUntil: 'domcontentloaded' });
-      await p.waitForSelector('[data-testid="root-row"]', { timeout: 30000 });
-      chk('(l1) the gear is on /roots with the flag off: "app settings", icon only', await p.evaluate(() => { const g = document.querySelector('[data-testid="settings-gear"]'); return !!g && g.getAttribute('aria-label') === 'app settings' && g.innerText.trim() === '' && g.querySelectorAll('svg').length === 1; }));
-      await p.getByTestId('settings-gear').click().catch(() => {});
-      chk('(l1) …and opens /settings: look · per root first, three rows', await urlIs(p, /^\/settings\/?$/) && (await p.locator('[data-testid="look-row"]').count().then(async () => { await p.waitForSelector('[data-testid="look-row"]', { timeout: 20000 }).catch(() => {}); return p.locator('[data-testid="look-row"]').count(); })) === 3 && (await p.locator('main > section').first().getAttribute('data-testid')) === 'look-block', pathOf(p));
+      // rev 3.0, flag off too: items 1, 2, 4, 7, 8, 9 — the name links, no gear, requests + refresh, MAIN names its root, the words, no back key, /trunk bare
+      await rev3Arms(p, chk, { set: 'plain', sidL: sid, flagOff: true });
       await c.close();
     }
   } finally {
@@ -2864,7 +2907,10 @@ async function groupX(b) {
 // ───────────────────────── y · H7: the app-wide header, flag off (addendum 15 ruling) ─────────────────────────
 // No skin chosen. Per page (root list, MAIN, session list, a session, artifacts, session settings) the candidate is set against the
 // branch point (BASE): (1) pixels identical OUTSIDE the header's own bounding box (measured per page, in both builds, never a fixed number);
-// (2) the header's keys per page (H1); (3) ⋮ closed by default, opened it holds exactly the four keys. Control: skins on still differs.
+// (2) the header's keys per page (H1); (3) ⋮ closed by default, opened it holds exactly the three keys. Control: skins on still differs.
+// Allowed differences (named; everything else is pixel-identical, 2-level tolerance): the header box on every page (rev 2.7: the one header, no back key; rev 3.0 item 7: MAIN's
+//   header names its root — inside that box), the root list's tile list (rev 2.8), and the ONE new row at the bottom of MAIN's session settings, "<root> · settings ›"
+//   (rev 3.0 item 7: [data-testid="main-root-block"], measured per build, in the 'session settings' page's `regions`).
 // Test-side red flags: E2E_BAND_PAD=40 (the band widened past the header box → the band-is-the-box arm fails),
 //   E2E_HEADER_RED=outside (a session key drawn outside ⋮ → (3) fails; same flag as group x),
 //   E2E_FLAGOFF_RED=chip (the old bare `.oz-chip` rule back in the candidate → the pixel arm fails where the app's own chips are: MAIN's listen chip, the transcript's file chip),
@@ -3051,7 +3097,7 @@ async function groupY(b) {
       }
     return { frac: n / Math.max(1, outside), n, soft, outside, rows: rowsDiff };
   };
-  const FOUR = ['ctx-key', 'head-toggle', 'search-key', 'settings-key'];
+  const FOUR = ['ctx-key', 'head-toggle', 'search-key']; // the three keys (rev 3.0: no settings key)
   const pages = [
     { name: 'root list', url: '/roots', ready: '[data-testid="root-row"][data-root="moss"]', regions: ['[data-testid="roots-list"]', '[data-testid="roots-sheet"] > header'], keys: null, populated: (q) => q.roots >= 3 },
     { name: 'MAIN', url: '/session/main', ready: 'textarea', populated: (q, listen) => listen > 0 && q.file >= 1 && q.question, keys: { has: ['roots-key', 'artifacts-key', 'sessions-key-header', 'more-key'], not: ['back-key', 'list-back'], order: ['roots-key', 'title', 'artifacts-key', 'sessions-key-header', 'more-key'], more: true } },
@@ -3061,7 +3107,7 @@ async function groupY(b) {
     { name: 'artifacts', url: '/artifacts', ready: 'header.oz-head', keys: { has: [], not: ['roots-key', 'more-key', 'sessions-key-header'], order: [], more: false } },
     // (/settings is left out on purpose: it prints the build's own version line, which differs between the two builds by definition)
     { name: 'devices', url: '/devices', ready: 'header.oz-head', keys: { has: [], not: ['roots-key', 'more-key', 'sessions-key-header'], order: [], more: false } },
-    { name: 'session settings', url: '/session/main/settings', ready: 'header.oz-head', volatile: /reachable \d+\s?ms/, keys: { has: [], not: ['roots-key', 'more-key', 'sessions-key-header'], order: [], more: false } },
+    { name: 'session settings', url: '/session/main/settings', ready: 'header.oz-head', volatile: /reachable \d+\s?ms/, regions: ['[data-testid="main-root-block"]'], /* rev 3.0 item 7: the one new row at the bottom of MAIN's settings ("<root> · settings ›") is the page's allowed difference, named here */ keys: { has: [], not: ['roots-key', 'more-key', 'sessions-key-header'], order: [], more: false } },
   ];
   try {
     // the three flag-off paths: no skin chosen · a skin chosen, `?skin=off` · a skin chosen, the device key oz-skin=off (the control below: nothing off)
@@ -3122,17 +3168,17 @@ async function groupY(b) {
         const ord = w.order.every((k, i) => cand.keys[k] != null && (i === 0 || cand.keys[k] > cand.keys[w.order[i - 1]]));
         chk(`header keys: ${w.order.join(' · ') || '(none of the new header\'s keys)'}`, !miss.length && !extra.length && ord, `missing ${JSON.stringify(miss)} extra ${JSON.stringify(extra)} x ${JSON.stringify(cand.keys)}`);
       }
-      // (3) ⋮ closed by default; opened: exactly the four
+      // (3) ⋮ closed by default; opened: exactly the three
       const p = cand.p;
       const vis = async (id) => (await p.getByTestId(id).count()) > 0 && (await p.getByTestId(id).first().isVisible());
       if (w?.more) {
         const shown = [];
         for (const id of FOUR) if (await vis(id)) shown.push(id);
-        chk('⋮ is closed by default (no bar, none of the four keys visible)', (await BAR(p).count()) === 0 && !shown.length, JSON.stringify(shown));
+        chk('⋮ is closed by default (no bar, none of the three keys visible)', (await BAR(p).count()) === 0 && !shown.length, JSON.stringify(shown));
         await p.getByTestId('more-key').click();
         await BAR(p).waitFor({ timeout: 5000 }).catch(() => {});
         const got = await BAR(p).locator('[data-testid]').evaluateAll((es) => es.map((e) => e.getAttribute('data-testid')).sort());
-        chk('⋮ opened holds exactly the four keys (log, context, search, settings) and no text', JSON.stringify(got) === JSON.stringify([...FOUR].sort()), JSON.stringify(got));
+        chk('⋮ opened holds exactly the three keys (log, context, search) and no text', JSON.stringify(got) === JSON.stringify([...FOUR].sort()), JSON.stringify(got));
       } else if (w) {
         chk('no ⋮ on this page', (await p.getByTestId('more-key').count()) === 0);
       }

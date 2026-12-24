@@ -11,7 +11,6 @@
  *  Labels and state only (the owner's rule: no help text). */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTheme } from 'next-themes';
-import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { LineIcon } from '@/components/line-icon';
 import { useUiSet, useWornSkin } from '@/components/skin/skin-provider';
@@ -623,17 +622,6 @@ export function RootsSheet({
           <a href={href} className="oz-k sm" data-testid="trunk-link">
             trunk
           </a>
-        )}
-        {/* app settings (rev 2.9, addendum 17 L1): the only way in — no page title is a link (L0); icon only, in every set */}
-        {page && (
-          <Link
-            href="/settings"
-            className="oz-k sm"
-            aria-label="app settings"
-            data-testid="settings-gear"
-          >
-            <LineIcon name="gear" size={15} />
-          </Link>
         )}
       </header>
 

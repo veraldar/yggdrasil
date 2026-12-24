@@ -7,7 +7,7 @@ export type HeadKeys = {
   roots: true;
   /** the sessions icon: only MAIN (a list is the list; a session's back already goes there) */
   sessions: boolean;
-  /** ⋮ holds a session's four keys: MAIN and a session, never the list */
+  /** ⋮ holds a session's three keys: MAIN and a session, never the list */
   more: boolean;
 };
 
@@ -19,6 +19,6 @@ export function headKeys(page: HeadPage): HeadKeys {
   };
 }
 
-/** the four items ⋮ holds, in order (H2) */
-export const MORE_ITEMS = ['details', 'context', 'search', 'settings'] as const;
+/** the three items ⋮ holds, in order (H2; rev 3.0: the settings key is gone, the name is the way in) */
+export const MORE_ITEMS = ['details', 'context', 'search'] as const;
 export type MoreItem = (typeof MORE_ITEMS)[number];

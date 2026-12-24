@@ -32,7 +32,8 @@ import {
   roleOf,
   roleTag,
 } from '@/lib/agents';
-import { cachedHomePath } from '@/lib/home-path';
+import { HOME_ROOT_KEY, cachedHomePath } from '@/lib/home-path';
+import { proxySlug } from '@/lib/root-switch';
 import {
   type ProviderInfo,
   type UsageState,
@@ -172,6 +173,32 @@ export default function SessionSettingsView() {
   const [deleting, setDeleting] = useState(false);
 
   const title = info?.title || slug;
+
+  // rev 3.0 (item 7): a MAIN's settings end with one row to its root's settings — home's MAIN → /settings, another root's MAIN
+  // (the proxy `main-<root>`) → /roots/<root>/settings. Home's name is the phone's own word for it (the tree fills it in).
+  const [homeName, setHomeName] = useState('');
+  useEffect(() => {
+    try {
+      setHomeName(localStorage.getItem(HOME_ROOT_KEY) || '');
+    } catch {
+      /* private mode */
+    }
+    let live = true;
+    void fetch('/api/roots', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((t: { home?: { name?: string } } | null) => live && t?.home?.name && setHomeName(t.home.name))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, []);
+  const mainRoot = isMainSlug(slug)
+    ? homeName
+      ? { name: homeName, href: '/settings' }
+      : null
+    : info?.root && slug === proxySlug(info.root)
+      ? { name: info.root, href: `/roots/${encodeURIComponent(info.root)}/settings` }
+      : null;
 
   // fresh state per slug (rename swaps the slug → refetch follows)
   useEffect(() => {
@@ -1104,6 +1131,17 @@ export default function SessionSettingsView() {
               {deleting ? 'deleting…' : armed ? 'tap again to delete' : 'delete session'}
             </button>
           </div>
+        </section>
+      )}
+      {mainRoot && (
+        <section className="oz-blk mb-6" data-testid="main-root-block">
+          <ul className="plist">
+            <li className="prow">
+              <Link href={mainRoot.href} data-testid="root-settings-link" className="oz-k bar">
+                <span className="truncate">{mainRoot.name} · settings ›</span>
+              </Link>
+            </li>
+          </ul>
         </section>
       )}
     </main>
