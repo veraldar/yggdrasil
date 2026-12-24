@@ -284,7 +284,7 @@ def score(case, tr):
 
 
 NUMERIC = ("over_to_sound_ms", "talkover_to_silence_ms", "talkover_to_duck_ms", "wer")
-COUNTS = ("commands", "junk_ducked", "held", "unspoken", "open_at_end", "junk_paused", "junk_sent", "sent_lost", "sent_repeated", "turns_sent", "never_silenced", "reply_paused_any")
+COUNTS = ("commands", "held", "unspoken", "open_at_end", "junk_paused", "junk_sent", "sent_lost", "sent_repeated", "turns_sent", "never_silenced", "reply_paused_any")
 
 
 def median(xs):

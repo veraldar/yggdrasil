@@ -918,6 +918,10 @@ def run_replay(a):
     return summary, rig_err
 
 
+def fmtv(v):
+    return str(int(v)) if isinstance(v, float) and v == int(v) else (f"{v:.2f}" if isinstance(v, float) else str(v))
+
+
 def replay_summary(results, cases, modes, a, rig_err):
     by = {}
     for r in results:
@@ -945,7 +949,7 @@ def replay_summary(results, cases, modes, a, rig_err):
           f"{len(cases)} cases × {a.runs} run(s) · fault: {a.fault} · speech: {os.environ.get('VSIM_STT_MODEL')} @ {os.environ.get('VSIM_SPEACHES_URL')} · built {time.strftime('%Y-%m-%d %H:%M')}", "",
           "Timings and WER are medians over the runs; the counts are sums over the runs.", "", RS.table(agg, cases, tuple(modes)), ""]
     if diffs:
-        md += ["## scores that differ " + " vs ".join(modes), ""] + [f"- {d['case']} · {d['score']}: {modes[0]} {d[modes[0]]} → {modes[1]} {d[modes[1]]}" for d in diffs] + [""]
+        md += ["## scores that differ " + " vs ".join(modes), ""] + [f"- {d['case']} · {d['score']}: {modes[0]} {fmtv(d[modes[0]])} → {modes[1]} {fmtv(d[modes[1]])}" for d in diffs] + [""]
     if invalid:
         md += ["## plays left out of the medians (the box's voice gave up: no first audio in 20 s)", ""] + [f"- run {k} {c} {m}" for c, m, k in invalid] + [""]
     errs = [r for r in results if r.get("error")]
@@ -995,6 +999,8 @@ def main():
             k0 = max([r["run"] for r in results] or [0])
         os.makedirs(a.out, exist_ok=True)
         a.runs = k0
+        a.fault = a.fault if a.fault != "none" else json.load(open(os.path.join(a.merge[0], "replay-summary.json"))).get("fault", "none")
+        choose_speech(a.speech)  # the header names the speech the runs used (the merged dirs were played on the same)
         modes = ["classic", "new"] if a.conv in (None, "both") else [a.conv]
         json.dump(results, open(os.path.join(a.out, "replay-results.json"), "w"), indent=1)
         replay_summary(results, cases, modes, a, None)
