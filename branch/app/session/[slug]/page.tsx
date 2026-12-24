@@ -431,6 +431,8 @@ export default function SessionView({
   // another root's MAIN (its adopted proxy, opened from that root's page): a skin is per ROOT, so the root's presence / main stage
   // runs on ITS MAIN too, not only on home's `main` (set from the roots tree below)
   const [remoteMain, setRemoteMain] = useState(false);
+  // that root's display name (the peers label, never its trunk id) for a MAIN proxy's header
+  const [rootLabelText, setRootLabelText] = useState('');
   const skinMain = onMain || remoteMain;
   // the list that comes next from here is entered by the `sessions` key (lib/skin/nav.ts); until then nothing stands before it
   useEffect(() => {
@@ -1121,7 +1123,7 @@ export default function SessionView({
   // rev 3.0 (item 7): a MAIN page's header names its root (home's MAIN: home's name; another root's MAIN, `main-<root>`: that root);
   // every other session keeps its slug. The name is still the link to this page's own session settings.
   const headName =
-    (onMain ? homeRoot : remoteMain || (sessionRoot && slug === proxySlug(sessionRoot)) ? sessionRoot : '') ||
+    (onMain ? homeRoot : remoteMain || (sessionRoot && slug === proxySlug(sessionRoot)) ? rootLabelText || sessionRoot : '') ||
     slug;
   const [moreOpen, setMoreOpen] = useState(false);
   // details, search and the context sheet are overlays too: the phone's back closes the one on top (ADDENDUM-16 c)
@@ -1163,6 +1165,8 @@ export default function SessionView({
         }
         const r = t.roots.find((x) => x.id === sessionRoot);
         setRemoteWorld(chosenWorld(r?.theme, r?.theme_rev));
+        setRootLabelText(r?.name?.trim() || '');
+        setRootLabelText(r?.name?.trim() || '');
         // this page is the root's MAIN when its pinned proxy is the one the tree names as that root's MAIN
         const pin = new URLSearchParams(location.search).get('id');
         setRemoteMain(!!pin && !!r?.main_proxy && r.main_proxy === pin);

@@ -43,11 +43,17 @@ test('M7/M6: no look page, no "look · per root", no MAIN-session row on the set
   assert.doesNotMatch(a + b, /LookPerRoot|look · per root|main-session-link|MAIN&apos;s session/);
 });
 
-test('M7: the SkinPicker is the first block of /settings and of a root\'s settings, before any section', () => {
-  for (const f of ['app/settings/page.tsx', 'app/roots/[root]/settings/page.tsx']) {
-    const s = read(f);
-    assert.ok(s.indexOf('<SkinPicker') > 0 && s.indexOf('<SkinPicker') < s.indexOf('<section'), f);
+test('M7/K1: "skin and theme" — first block of a root\'s settings; on /settings right after "about", before every row', () => {
+  const r = read('app/roots/[root]/settings/page.tsx');
+  assert.ok(r.indexOf('<SkinPicker') > 0 && r.indexOf('<SkinPicker') < r.indexOf('<section'), 'root settings');
+  const a = read('app/settings/page.tsx');
+  const i = a.indexOf('<SkinPicker');
+  assert.ok(a.indexOf('<h2>about</h2>') > 0 && a.indexOf('<h2>about</h2>') < i, 'about first');
+  for (const row of ['harnesses-link', 'roles-link', 'walk-again', 'voice-test-toggle']) {
+    const k = a.indexOf(row);
+    assert.ok(k < 0 || k > i, row);
   }
+  assert.match(read('components/skin/skin-picker.tsx'), /<h2>skin and theme<\/h2>/);
 });
 
 test('M13: a theme is a card in the shape of today\'s world card — picture, name, one line, six swatches, "current" — for yggdrasil and for a pack', () => {

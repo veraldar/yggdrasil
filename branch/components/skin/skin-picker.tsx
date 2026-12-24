@@ -5,9 +5,10 @@
  *  brain keeps the choice and reports it in its snapshot (`skin`, `skin_rev`) — nothing is kept on this
  *  device. On the home root's page a skin can also be installed: a registry line (pasted, or picked from
  *  the registry the BRAIN fetched) → `POST /api/skins/install`. An older brain says so in one line. */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { skinChanged } from '@/components/skin/skin-provider';
 import { ThemeCard, usePackTheme } from '@/components/skin/theme-card';
+import { YggTree } from '@/components/ygg';
 import { BUILTIN_THEMES } from '@/lib/skin/builtin.gen';
 import { type SkinChoice, type TreeLike, skinInTree } from '@/lib/skin/choice';
 import { manifestOf } from '@/lib/skin/manifest';
@@ -57,6 +58,39 @@ function PackCard({
       disabled={disabled}
       onPick={onPick}
     />
+  );
+}
+
+/** a skin's themes as one sideways row of cards; the row opens on its current card (rev 3.0 K3) */
+function CardRow({ children }: { children: React.ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [opened, setOpened] = useState(false);
+  useEffect(() => {
+    const row = ref.current;
+    if (!row) return;
+    const cur = row.querySelector<HTMLElement>('[aria-pressed="true"]');
+    // once, when the current card is known: scroll the row (never the page) so that card is in view
+    if (!opened && cur) {
+      row.scrollLeft = Math.max(0, cur.offsetLeft - row.offsetLeft - 12);
+      setOpened(true);
+    }
+  });
+  return (
+    <div
+      ref={ref}
+      data-testid="theme-row"
+      style={{
+        display: 'flex',
+        gap: 8,
+        overflowX: 'auto',
+        marginTop: 8,
+        paddingBottom: 6,
+        scrollSnapType: 'x proximity',
+        position: 'relative',
+      }}
+    >
+      {children}
+    </div>
   );
 }
 
@@ -256,7 +290,7 @@ export function SkinPicker({
   const none = current === null;
   return (
     <section className={`oz-blk ${reachable ? '' : 'oz-gone'}`} data-testid="root-skin-block">
-      <h2>look</h2>
+      <h2>skin and theme</h2>
       {!available ? (
         <p className="oz-dim" data-testid="skin-old">
           the home brain is too old for skins
@@ -266,19 +300,26 @@ export function SkinPicker({
           <ul className="plist" data-testid="skin-list">
             <li className="prow" data-testid="skin-builtin" data-skin="yggdrasil">
               <div style={{ minWidth: 0, width: '100%' }}>
-                <button
-                  type="button"
-                  className="oz-k bar"
-                  data-testid="skin-none"
-                  aria-pressed={none}
-                  disabled={busy || !reachable}
-                  onClick={() => void choose(null)}
-                >
-                  <span className="truncate">
-                    yggdrasil · built in · today’s look{none ? ' ●' : ''}
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  <span
+                    className="oz-ygg block"
+                    data-testid="skin-row-preview"
+                    style={{ width: 48, flex: 'none', border: '1px solid var(--oz-border)' }}
+                  >
+                    <YggTree />
                   </span>
-                </button>
-                <div className="oz-worlds" style={{ marginTop: 8 }}>
+                  <button
+                    type="button"
+                    className="oz-k bar"
+                    data-testid="skin-none"
+                    aria-pressed={none}
+                    disabled={busy || !reachable}
+                    onClick={() => void choose(null)}
+                  >
+                    <span className="truncate">yggdrasil · built in · plain{none ? ' ●' : ''}</span>
+                  </button>
+                </div>
+                <CardRow>
                   {BUILTIN_THEMES.map((t) => (
                     <ThemeCard
                       key={t.id}
@@ -291,7 +332,7 @@ export function SkinPicker({
                       onPick={() => void chooseWorld(t.id)}
                     />
                   ))}
-                </div>
+                </CardRow>
               </div>
             </li>
             {(skins ?? [])
@@ -308,14 +349,32 @@ export function SkinPicker({
                 return (
                   <li key={s.sha256} className="prow" data-testid="skin-item" data-skin={s.id}>
                     <div style={{ minWidth: 0, width: '100%' }}>
-                      <b>
-                        {s.name || s.id}
-                        {worn ? ' ●' : ''}
-                      </b>
-                      <small style={{ display: 'block', opacity: 0.7 }}>
-                        {s.kind || ''} {s.version ? `· ${s.version}` : ''}
-                        <UiSetWord sha={s.sha256} />
-                      </small>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={preview}
+                          alt=""
+                          width={48}
+                          height={32}
+                          loading="lazy"
+                          data-testid="skin-row-preview"
+                          style={{
+                            flex: 'none',
+                            objectFit: 'cover',
+                            border: '1px solid var(--oz-border)',
+                          }}
+                        />
+                        <div style={{ minWidth: 0 }}>
+                          <b>
+                            {s.name || s.id}
+                            {worn ? ' ●' : ''}
+                          </b>
+                          <small style={{ display: 'block', opacity: 0.7 }}>
+                            {s.kind || ''}
+                            <UiSetWord sha={s.sha256} />
+                          </small>
+                        </div>
+                      </div>
                       <span className="oz-chips" style={{ marginTop: 6 }}>
                         {looks.map((l, i) => (
                           <button
@@ -348,7 +407,7 @@ export function SkinPicker({
                         )}
                       </span>
                       {themes.length > 0 && (
-                        <div className="oz-worlds" style={{ marginTop: 8 }}>
+                        <CardRow>
                           {themes.map((t) => (
                             <PackCard
                               key={t}
@@ -363,7 +422,7 @@ export function SkinPicker({
                               }
                             />
                           ))}
-                        </div>
+                        </CardRow>
                       )}
                     </div>
                   </li>

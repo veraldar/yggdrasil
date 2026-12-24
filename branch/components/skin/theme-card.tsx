@@ -84,7 +84,7 @@ export function ThemeCard({
       aria-pressed={current}
       aria-label={`${id} — ${desc}`}
       disabled={disabled}
-      style={vars as React.CSSProperties | undefined}
+      style={{ flex: 'none', width: 236, scrollSnapAlign: 'start', ...vars } as React.CSSProperties}
       onClick={() => {
         onPick();
         setWake((n) => n + 1);

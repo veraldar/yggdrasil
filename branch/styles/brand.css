@@ -775,7 +775,7 @@
   .oz-alist li.eng > button { display: block; width: 100%; min-width: 0; padding: 8px 2px; text-align: left; font-size: 12px; }
   /* a settings row is ONE bare button (owner 11-26): its own text the placeholder — no label, no
      chevron, no icon; "on" keeps "name · value" with the accent border */
-  .plist { display: grid; gap: 8px; }
+  .plist { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
   .plist .prow > .oz-k.bar { display: flex; width: 100%; justify-content: flex-start; padding: 0 12px; text-align: left; }
   .plist .prow > .oz-k.bar > .truncate { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .plist .prow .xnote { padding: 2px 2px 0; font-size: 10.5px; line-height: 1.6; color: var(--oz-dim); }

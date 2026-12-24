@@ -33,7 +33,6 @@ import {
   roleTag,
 } from '@/lib/agents';
 import { HOME_ROOT_KEY, cachedHomePath } from '@/lib/home-path';
-import { proxySlug } from '@/lib/root-switch';
 import {
   type ProviderInfo,
   type UsageState,
@@ -42,6 +41,8 @@ import {
   providerForModel,
   usageTone,
 } from '@/lib/providers';
+import { type NamedRoot, rootHref, rootLabel, rowsOfTree } from '@/lib/root-names';
+import { proxySlug } from '@/lib/root-switch';
 import { type RootSettings, remoteRoster } from '@/lib/session-root';
 import { slugify } from '@/lib/slug';
 import { isMainSlug } from '@/lib/tree-first';
@@ -174,9 +175,11 @@ export default function SessionSettingsView() {
 
   const title = info?.title || slug;
 
-  // rev 3.0 (item 7): a MAIN's settings end with one row to its root's settings — home's MAIN → /settings, another root's MAIN
-  // (the proxy `main-<root>`) → /roots/<root>/settings. Home's name is the phone's own word for it (the tree fills it in).
+  // rev 3.0 (T6): a MAIN's settings end with one row to its root's settings — the same address the root's list title opens (home →
+  // /settings, another root: /roots/<name>/settings). Only on MAIN pages (slug `main`, or a MAIN proxy `main-<root>`); the root is named by
+  // its display name (the peers label), never its trunk id.
   const [homeName, setHomeName] = useState('');
+  const [rootRows, setRootRows] = useState<NamedRoot[]>([]);
   useEffect(() => {
     try {
       setHomeName(localStorage.getItem(HOME_ROOT_KEY) || '');
@@ -186,7 +189,18 @@ export default function SessionSettingsView() {
     let live = true;
     void fetch('/api/roots', { cache: 'no-store' })
       .then((r) => (r.ok ? r.json() : null))
-      .then((t: { home?: { name?: string } } | null) => live && t?.home?.name && setHomeName(t.home.name))
+      .then(
+        (
+          t: {
+            home?: { name?: string };
+            roots?: Array<{ id?: string; name?: string | null }>;
+          } | null
+        ) => {
+          if (!live || !t) return;
+          if (t.home?.name) setHomeName(t.home.name);
+          setRootRows(rowsOfTree(t));
+        }
+      )
       .catch(() => {});
     return () => {
       live = false;
@@ -197,7 +211,7 @@ export default function SessionSettingsView() {
       ? { name: homeName, href: '/settings' }
       : null
     : info?.root && slug === proxySlug(info.root)
-      ? { name: info.root, href: `/roots/${encodeURIComponent(info.root)}/settings` }
+      ? { name: rootLabel(info.root, rootRows), href: rootHref(info.root, rootRows, '/settings') }
       : null;
 
   // fresh state per slug (rename swaps the slug → refetch follows)
@@ -707,7 +721,11 @@ export default function SessionSettingsView() {
                 onClick={() => void pickEngine(x)}
               >
                 {engineLabel(x)}
-                {pct != null && <small aria-hidden className={usageTone(pct)}>{pct}%</small>}
+                {pct != null && (
+                  <small aria-hidden className={usageTone(pct)}>
+                    {pct}%
+                  </small>
+                )}
               </button>
             );
           })}
@@ -728,7 +746,11 @@ export default function SessionSettingsView() {
                     onClick={() => void pickEngine(x)}
                   >
                     {engineLabel(x)}
-                    {pct != null && <small aria-hidden className={usageTone(pct)}>{pct}%</small>}
+                    {pct != null && (
+                      <small aria-hidden className={usageTone(pct)}>
+                        {pct}%
+                      </small>
+                    )}
                   </button>
                 );
               })}
@@ -1138,7 +1160,17 @@ export default function SessionSettingsView() {
           <ul className="plist">
             <li className="prow">
               <Link href={mainRoot.href} data-testid="root-settings-link" className="oz-k bar">
-                <span className="truncate">{mainRoot.name} · settings ›</span>
+                <span className="min-w-0">
+                  <span className="block truncate" data-testid="root-settings-name">
+                    {mainRoot.name} · settings ›
+                  </span>
+                  <span
+                    className="block truncate text-[10px] text-[var(--oz-dim)]"
+                    data-testid="root-settings-sub"
+                  >
+                    skin and theme · voice · harnesses · roles
+                  </span>
+                </span>
               </Link>
             </li>
           </ul>

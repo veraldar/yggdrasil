@@ -862,7 +862,6 @@ export default function SessionsPage() {
             artifactsHref="/artifacts"
             requestsHref="/requests"
             unseen={unseenArts}
-            onSearch={() => setGOpen(true)}
             loading={loading}
             onRefresh={load}
           />

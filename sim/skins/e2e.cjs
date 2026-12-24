@@ -1444,8 +1444,8 @@ async function groupL(b) {
     const q = await p.context().newPage();
     await q.goto(p.url().replace(/^(https?:\/\/[^/]+)\/session\/[^/?#]+/, `$1/session/${slugL}/settings`), { waitUntil: 'domcontentloaded' });
     await q.waitForSelector('[data-testid="root-settings-link"]', { timeout: 30000 }).catch(() => {});
-    const rl = await q.evaluate(() => { const a = document.querySelector('[data-testid="root-settings-link"]'); const secs = [...document.querySelectorAll('main > section')]; return a ? { text: a.textContent.trim(), href: a.getAttribute('href'), last: secs[secs.length - 1]?.getAttribute('data-testid') } : null; });
-    check('l', '(r7) the lab MAIN\'s session settings end with "lab · settings ›" → /roots/lab/settings', !!rl && rl.text === 'lab · settings ›' && rl.href === '/roots/lab/settings' && rl.last === 'main-root-block', JSON.stringify({ rl, url: q.url() }));
+    const rl = await q.evaluate(() => { const a = document.querySelector('[data-testid="root-settings-link"]'); const secs = [...document.querySelectorAll('main > section')]; return a ? { text: a.querySelector('[data-testid="root-settings-name"]')?.textContent.trim(), sub: a.querySelector('[data-testid="root-settings-sub"]')?.textContent.trim(), href: a.getAttribute('href'), last: secs[secs.length - 1]?.getAttribute('data-testid') } : null; });
+    check('l', '(r7) the lab MAIN\'s session settings end with "lab · settings ›" → /roots/lab/settings', !!rl && rl.text === 'lab · settings ›' && rl.sub === 'skin and theme · voice · harnesses · roles' && rl.href === '/roots/lab/settings' && rl.last === 'main-root-block', JSON.stringify({ rl, url: q.url() }));
     await q.getByTestId('root-settings-link').click();
     check('l', '(r7) …and it opens lab\'s own settings, whose first block is its look', await urlIs(q, /^\/roots\/lab\/settings\/?$/) && (await q.waitForSelector('[data-testid="root-skin-block"]', { timeout: 20000 }).then(() => true, () => false)), pathOf(q));
     await q.close();
@@ -2296,7 +2296,7 @@ async function groupX(b) {
     chk(`(b3, ${set}) the first message's top moves down by the bar's height (scroll offset accounted for), and sits below the bar`, go.hasMsg && dm != null && Math.abs(dm - (go.bar.h + go.mg)) <= 1.5, JSON.stringify({ msgClosed: gc.msg?.t, msgOpen: go.msg?.t, scroll: [gc.st, go.st], barH: go.bar?.h, moved: dm }));
   };
   // ── rev 3.0 (owner 12-24, audit M1–M14): the taps that already worked are back; rev 2.9's gear, key 4, look page, "look · per root" and MAIN's row are gone.
-  //    Test-side red flags: E2E_L_RED = namelink | listlink | gear | key4 | norequests | look | nocards | nofirst | mainname | rootrow | agents | rootstitle | trunkhref | trunkskin
+  //    Test-side red flags: E2E_L_RED = namelink | listlink | gear | key4 | norequests | look | nocards | nofirst | mainname | rootrow | agents | rootstitle | trunkhref | trunkskin | hdrsearch | computers | trunkaria | rowwrap | nosub | oldmsg | offput | skinhead
   const L_RED = process.env.E2E_L_RED || '';
   const lRedInit = (mode) => {
     if (!mode) return;
@@ -2314,6 +2314,14 @@ async function groupX(b) {
       if (mode === 'agents') document.querySelectorAll('[data-testid="agents-link"] span, [data-testid="roles-link"] span').forEach((e) => { e.textContent = 'agents ›'; });
       if (mode === 'rootstitle') document.querySelectorAll('[data-testid="roots-title"]').forEach((e) => { e.textContent = 'computers'; });
       if (mode === 'trunkhref') document.querySelectorAll('[data-testid="trunk-link"]').forEach((e) => e.setAttribute('href', '/devices'));
+      if (mode === 'hdrsearch') { const h = document.querySelector('header.oz-listhead, header.oz-head'); if (h && !h.querySelector('[data-testid="list-search"]') && document.querySelector('[data-testid="home-title"]')) { const b = document.createElement('button'); b.setAttribute('aria-label', 'search all sessions'); b.setAttribute('data-testid', 'list-search'); b.className = 'oz-k sm'; h.appendChild(b); } }
+      if (mode === 'computers' && path === '/roots') { const t = document.querySelector('[data-testid="roots-title"]'); if (t && !document.querySelector('.red-computers')) { const sp = document.createElement('p'); sp.className = 'red-computers'; sp.textContent = '4 computers'; t.parentElement.appendChild(sp); } }
+      if (mode === 'trunkaria') document.querySelectorAll('[data-testid="trunk-link"]').forEach((e) => e.setAttribute('aria-label', 'the trunk'));
+      if (mode === 'rowwrap') document.querySelectorAll('[data-testid="theme-row"]').forEach((e) => { e.style.flexWrap = 'wrap'; e.style.overflowX = 'visible'; });
+      if (mode === 'nosub') document.querySelectorAll('[data-testid="root-settings-sub"]').forEach((e) => e.remove());
+      if (mode === 'oldmsg') document.querySelectorAll('[data-testid="skin-root-old"]').forEach((e) => e.remove());
+      if (mode === 'offput') document.querySelectorAll('[data-testid="skin-theme"]').forEach((e) => e.removeAttribute('disabled'));
+      if (mode === 'skinhead') document.querySelectorAll('[data-testid="root-skin-block"] > h2').forEach((e) => { e.textContent = 'look'; });
       if (mode === 'trunkskin' && path === '/trunk') document.documentElement.setAttribute('data-ui', 'soft');
     };
     setInterval(tick, 40);
@@ -2352,6 +2360,8 @@ async function groupX(b) {
     chk(`(r1, ${tag}) home's list: the title is a link to /settings`, !!homeT && homeT.tag === 'A' && homeT.href === '/settings' && /settings/.test(homeT.aria || ''), JSON.stringify(homeT));
     // (r4, M12) the home list header keeps requests and refresh
     const hk = await p.evaluate(() => { const r = (id) => { const e = document.querySelector(`header.oz-head [data-testid="${id}"]`); const b = e?.getBoundingClientRect(); return e && b.width > 0 ? { href: e.getAttribute('href'), aria: e.getAttribute('aria-label'), x: Math.round(b.x), r: Math.round(b.right), tag: e.tagName } : null; }; const t = document.querySelector('header.oz-head [data-testid="home-title"]')?.getBoundingClientRect(); return { req: r('requests-key'), ref: r('refresh-key'), art: r('artifacts-key'), roots: r('roots-key'), titleR: t ? Math.round(t.right) : 0, cut: (() => { const h = document.querySelector('header.oz-head [data-testid="home-title"] h1, header.oz-head [data-testid="home-title"] .t'); return h ? h.scrollWidth > h.clientWidth + 1 : null; })(), vw: innerWidth }; });
+    const hs2 = await p.evaluate(() => ({ inHead: !!document.querySelector('header.oz-head [aria-label="search all sessions"], header.oz-head [data-testid="list-search"]'), inRow: !!document.querySelector('main [aria-label="search all sessions"]:not(header *)') }));
+    chk(`(r4, ${tag}) home's list: search is not in the header; it stays in the list's own row`, !hs2.inHead && hs2.inRow, JSON.stringify(hs2));
     chk(`(r4, ${tag}) home's list header has the requests key (→ /requests) and the refresh key, inside the screen, and the title is whole (not cut) and ends before them`, !!hk.req && hk.req.href === '/requests' && hk.req.tag === 'A' && !!hk.ref && hk.ref.tag === 'BUTTON' && hk.ref.r <= hk.vw && hk.req.r <= hk.vw && hk.cut === false && hk.titleR <= hk.req.x && !!hk.art && !!hk.roots, JSON.stringify(hk));
     await p.screenshot({ path: path.join(OUT, `x-${tag.replace(/\W+/g, '-')}-home-list.png`) });
     await p.getByTestId('home-title').click();
@@ -2360,7 +2370,8 @@ async function groupX(b) {
     const labT = await titleLink();
     chk(`(r1, ${tag}) a joined root's list: the title is that root's name, a link to /roots/lab/settings`, !!labT && labT.tag === 'A' && labT.href === '/roots/lab/settings' && labT.text.includes('lab'), JSON.stringify(labT));
     const labK = await p.evaluate(() => ({ req: !!document.querySelector('header.oz-head [data-testid="requests-key"]'), ref: !!document.querySelector('header.oz-head [data-testid="refresh-key"]') }));
-    chk(`(r4, ${tag}) a joined root's list keeps its refresh key and, as on tree-next, has no requests key`, labK.ref && !labK.req, JSON.stringify(labK));
+    const labH = await p.evaluate(() => ({ art: !!document.querySelector('header.oz-head [data-testid="artifacts-key"]'), search: !!document.querySelector('header.oz-head [aria-label="search all sessions"], header.oz-head [data-testid="list-search"]') }));
+    chk(`(r4, ${tag}) a joined root's list header: artifacts and refresh, no requests key (home only), no search`, labK.ref && !labK.req && labH.art && !labH.search, JSON.stringify({ labK, labH }));
     await p.getByTestId('home-title').click();
     chk(`(r1, ${tag}) …and a tap on it opens /roots/lab/settings`, await urlIs(p, /^\/roots\/lab\/settings\/?$/), pathOf(p));
     // (r2, M3) /roots: no gear, no settings key of any shape; titled "roots"; the trunk key keeps opening /trunk
@@ -2369,10 +2380,11 @@ async function groupX(b) {
       const h = document.querySelector('[data-testid="roots-sheet"] > header');
       const keys = [...h.querySelectorAll('a, button')];
       const tl = document.querySelector('[data-testid="trunk-link"]');
-      return { gear: document.querySelectorAll('[data-testid="settings-gear"]').length, settingsKeys: keys.filter((e) => /settings/i.test(e.getAttribute('aria-label') || '') || /^\/settings/.test(e.getAttribute('href') || '')).length, keys: keys.map((e) => e.getAttribute('data-testid') || e.getAttribute('aria-label')), title: document.querySelector('[data-testid="roots-title"]')?.textContent.trim(), trunk: tl ? { href: tl.getAttribute('href'), text: tl.textContent.trim() } : null };
+      return { gear: document.querySelectorAll('[data-testid="settings-gear"]').length, settingsKeys: keys.filter((e) => /settings/i.test(e.getAttribute('aria-label') || '') || /^\/settings/.test(e.getAttribute('href') || '')).length, keys: keys.map((e) => e.getAttribute('data-testid') || e.getAttribute('aria-label')), title: document.querySelector('[data-testid="roots-title"]')?.textContent.trim(), trunk: tl ? { href: tl.getAttribute('href'), text: tl.textContent.trim(), aria: tl.getAttribute('aria-label') } : null, sub: document.querySelector('[data-testid="roots-sub"]')?.textContent.trim() ?? null, computers: (document.querySelector('[data-testid="roots-sheet"]')?.innerText || '').match(/computers?/gi) || [], titleLink: !!document.querySelector('[data-testid="roots-title"]')?.closest('a') };
     });
     chk(`(r2, ${tag}) /roots has no gear and no settings key in any shape (the header's keys: ${JSON.stringify(rr.keys)})`, rr.gear === 0 && rr.settingsKeys === 0, JSON.stringify(rr));
-    chk(`(r8, ${tag}) /roots is titled "roots" and the trunk key opens /trunk`, rr.title === 'roots' && !!rr.trunk && rr.trunk.href === '/trunk', JSON.stringify(rr));
+    chk(`(r8, ${tag}) /roots is titled "roots" (not a link) and the trunk key — text "trunk", aria "trunk · computers, devices, owner" — opens /trunk`, rr.title === 'roots' && !rr.titleLink && !!rr.trunk && rr.trunk.href === '/trunk' && rr.trunk.text === 'trunk' && rr.trunk.aria === 'trunk · computers, devices, owner', JSON.stringify(rr));
+    chk(`(r8, ${tag}) /roots says "computers" nowhere in its text${flagOff || set === 'plain' ? '' : ', and its sub line counts roots ("N roots · M asks you")'}`, rr.computers.length === 0 && (flagOff || set === 'plain' || /^\d+ roots?( · \d+ asks you)?$/.test(rr.sub || '')), JSON.stringify({ sub: rr.sub, computers: rr.computers }));
     chk(`(r9, ${tag}) /roots: no back key of any shape`, (await backCount(p)) === 0, JSON.stringify(await backList(p)));
     // (r8) /trunk never wears a skin: no skin attribute, inline token, class or stylesheet of a skin on it, though home wears one
     await go('/trunk', 'body');
@@ -2395,7 +2407,7 @@ async function groupX(b) {
       const top = secs.slice().sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)[0];
       const pos = (sel) => { const e = document.querySelector(sel); return e ? Math.round(e.getBoundingClientRect().top + scrollY) : null; };
       const h2 = (t) => { const e = [...document.querySelectorAll('main h2')].find((x) => x.textContent.trim() === t); return e ? Math.round(e.getBoundingClientRect().top + scrollY) : null; };
-      return { first: secs[0]?.getAttribute('data-testid'), visualFirst: top?.getAttribute('data-testid'), skin: pos('[data-testid="root-skin-block"]'), harn: pos('[data-testid="harnesses-link"]'), roles: pos('[data-testid="agents-link"], [data-testid="roles-link"]'), host: h2('this host'), about: h2('about'), walk: pos('[data-testid="walk-again"]'), vt: pos('[data-testid="voice-test-toggle"]'), look: document.querySelectorAll('[data-testid="look-block"], [data-testid="look-row"], [data-testid="main-session-link"]').length, harnHref: document.querySelector('[data-testid="harnesses-link"]')?.getAttribute('href'), rolesHref: document.querySelector('[data-testid="agents-link"], [data-testid="roles-link"]')?.getAttribute('href'), rolesText: document.querySelector('[data-testid="agents-link"], [data-testid="roles-link"]')?.textContent.trim(), root: document.querySelector('[data-testid="root-settings"]')?.getAttribute('data-root') };
+      return { skinHead: document.querySelector('[data-testid="root-skin-block"] h2')?.textContent.trim(), first: secs[0]?.getAttribute('data-testid'), visualFirst: top?.getAttribute('data-testid'), skin: pos('[data-testid="root-skin-block"]'), harn: pos('[data-testid="harnesses-link"]'), roles: pos('[data-testid="agents-link"], [data-testid="roles-link"]'), host: h2('this host'), about: h2('about'), walk: pos('[data-testid="walk-again"]'), vt: pos('[data-testid="voice-test-toggle"]'), look: document.querySelectorAll('[data-testid="look-block"], [data-testid="look-row"], [data-testid="main-session-link"]').length, harnHref: document.querySelector('[data-testid="harnesses-link"]')?.getAttribute('href'), rolesHref: document.querySelector('[data-testid="agents-link"], [data-testid="roles-link"]')?.getAttribute('href'), rolesText: document.querySelector('[data-testid="agents-link"], [data-testid="roles-link"]')?.textContent.trim(), root: document.querySelector('[data-testid="root-settings"]')?.getAttribute('data-root') };
     });
     const cardParts = () => p.evaluate(() => [...document.querySelectorAll('[data-testid="skin-theme"]')].map((c) => {
       const sub = c.querySelector('small')?.textContent.trim() || '';
@@ -2407,14 +2419,16 @@ async function groupX(b) {
       await go(u, '[data-testid="skin-theme"]');
       await p.waitForTimeout(2500);
       const bl = await blocks();
-      chk(`(r5, ${tag}) ${u}: the SkinPicker is the first block (first in the page and top-most on screen)`, bl.first === 'root-skin-block' && bl.visualFirst === 'root-skin-block', JSON.stringify({ first: bl.first, visualFirst: bl.visualFirst }));
+      if (u === '/settings') chk(`(r5, ${tag}) /settings: "skin and theme" comes right after "about" and before every row`, bl.about != null && bl.skin != null && bl.about < bl.skin && bl.skinHead === 'skin and theme', JSON.stringify({ about: bl.about, skin: bl.skin, head: bl.skinHead }));
+      else chk(`(r5, ${tag}) ${u}: "skin and theme" is the first block (first in the page and top-most on screen)`, bl.first === 'root-skin-block' && bl.visualFirst === 'root-skin-block' && bl.skinHead === 'skin and theme', JSON.stringify({ first: bl.first, visualFirst: bl.visualFirst, head: bl.skinHead }));
+      chk(`(r5, ${tag}) ${u}: the header title "settings…" is not a link`, (await p.evaluate(() => { const t = document.querySelector('[data-testid="settings-title"]'); return !!t && !t.closest('a') && !t.querySelector('a'); })), '');
       chk(`(r6, ${tag}) ${u}: no "look · per root" block, no look row, no "MAIN's session ›" row`, bl.look === 0 && !(await p.getByText(/look · per root|MAIN.s session/).count()), JSON.stringify(bl));
       const cards = await cardParts();
       const bad = cards.filter((c) => !(c.prev && c.name && c.sub && c.sw === 6 && c.cur && /oz-world/.test(c.cls)));
       chk(`(r5, ${tag}) ${u}: every theme is a card of today's world-card shape — picture, name, one line, six swatches, "current" (${cards.length} cards)`, cards.length >= 8 && bad.length === 0, JSON.stringify(bad.slice(0, 3)));
       chk(`(r5, ${tag}) ${u}: yggdrasil's themes and the pack's themes are cards of the same shape (${cards.filter((c) => c.skin === 'yggdrasil').length} + ${cards.filter((c) => c.skin !== 'yggdrasil').length})`, cards.some((c) => c.skin === 'yggdrasil') && cards.some((c) => c.skin !== 'yggdrasil') && cards.filter((c) => c.pressed === 'true').every((c) => c.hidden === 'visible') && cards.filter((c) => c.pressed !== 'true').every((c) => c.hidden === 'hidden'), JSON.stringify(cards.map((c) => c.skin + '/' + c.id + ':' + c.pressed + ':' + c.hidden).slice(0, 14)));
       if (u === '/settings') {
-        chk(`(r5, ${tag}) /settings: below the SkinPicker, in tree-next's order — about, harnesses ›, roles ›, walk-through, voice tests`, bl.skin != null && bl.about > bl.skin && bl.harn > bl.about && bl.roles > bl.harn && bl.walk > bl.roles && bl.vt > bl.walk && /\/harnesses$/.test(bl.harnHref || '') && /\/roles$/.test(bl.rolesHref || ''), JSON.stringify(bl));
+        chk(`(r5, ${tag}) /settings: in the addendum's order — about, skin and theme, harnesses ›, roles ›, walk-through, voice tests`, bl.skin != null && bl.about < bl.skin && bl.harn > bl.skin && bl.roles > bl.harn && bl.walk > bl.roles && bl.vt > bl.walk && /\/harnesses$/.test(bl.harnHref || '') && /\/roles$/.test(bl.rolesHref || ''), JSON.stringify(bl));
       } else {
         chk(`(r5, ${tag}) ${u}: below the SkinPicker — harnesses ›, roles ›, then "this host"`, bl.skin != null && bl.harn > bl.skin && bl.roles > bl.harn && bl.host > bl.roles && bl.harnHref === `/roots/${bl.root}/harnesses` && bl.rolesHref === `/roots/${bl.root}/roles`, JSON.stringify(bl));
       }
@@ -2428,6 +2442,68 @@ async function groupX(b) {
       if (u === `/roots/${ROOT}/settings`) await p.screenshot({ path: path.join(OUT, `x-${tag.replace(/\W+/g, '-')}-root-settings.png`) });
       if (u === '/settings') await p.screenshot({ path: path.join(OUT, `x-${tag.replace(/\W+/g, '-')}-settings.png`) });
     }
+    // (r10, K3) one row per installed skin, themes as cards in the world picker's layout, each in its own colours; the row scrolls sideways
+    await go(`/roots/${ROOT}/settings`, '[data-testid="skin-theme"]');
+    await p.waitForTimeout(2500);
+    const k3 = await p.evaluate(() => {
+      const rows = [...document.querySelectorAll('[data-testid="theme-row"]')].map((r) => {
+        const li = r.closest('li');
+        const rb = r.getBoundingClientRect();
+        const cur = r.querySelector('[aria-pressed="true"]');
+        const cb = cur?.getBoundingClientRect();
+        const cs = [...r.querySelectorAll('[data-testid="skin-theme"]')];
+        return {
+          skin: li?.dataset.skin, n: cs.length, sw: r.scrollWidth, cw: r.clientWidth, ox: getComputedStyle(r).overflowX, wrap: getComputedStyle(r).flexWrap,
+          curIn: cb ? cb.left >= rb.left - 2 && cb.right <= rb.right + 2 : null, hasCur: !!cur,
+          preview: !!li?.querySelector('[data-testid="skin-row-preview"]'), head: li?.querySelector('[data-testid="skin-none"], [data-testid="skin-look"]') ? true : null,
+          liText: (li?.innerText || '').replace(/\s+/g, ' ').slice(0, 160),
+          dt: cs.filter((c) => c.dataset.skin === 'yggdrasil').every((c) => c.getAttribute('data-theme') === c.dataset.themeId),
+          vars: cs.filter((c) => c.dataset.skin !== 'yggdrasil').every((c) => /--oz-bg/.test(c.getAttribute('style') || '')),
+        };
+      });
+      const lisA = [...document.querySelectorAll('[data-testid="skin-builtin"], [data-testid="skin-item"]')]; return { rows, lis: lisA.length, allPrev: lisA.filter((l) => l.querySelector('[data-testid="skin-row-preview"]')).length };
+    });
+    const ygg = k3.rows.find((r) => r.skin === 'yggdrasil');
+    chk(`(r10, ${tag}) one row per installed skin (${k3.lis} rows), each with its small preview, and a card row under every skin that has themes (${k3.rows.length})`, k3.lis >= 2 && k3.allPrev === k3.lis && k3.rows.length >= 2 && k3.rows[0].skin === 'yggdrasil', JSON.stringify(k3.rows.map((r) => [r.skin, r.n, r.preview])));
+    chk(`(r10, ${tag}) yggdrasil's row has its eight worlds as cards, each wearing its own theme (data-theme = its id); a pack's cards carry that theme's own colours`, !!ygg && ygg.n === 8 && ygg.dt && k3.rows.filter((r) => r.skin !== 'yggdrasil').every((r) => r.vars), JSON.stringify(k3.rows));
+    chk(`(r10, ${tag}) a row scrolls sideways (one line, wider than the screen, overflow-x auto) and never wraps`, !!ygg && ygg.ox === 'auto' && ygg.wrap === 'nowrap' && ygg.sw > ygg.cw, JSON.stringify(ygg));
+    chk(`(r10, ${tag}) the row that wears a card opens on it: that card is inside the row's visible bounds`, k3.rows.filter((r) => r.hasCur).length >= 1 && k3.rows.filter((r) => r.hasCur).every((r) => r.curIn), JSON.stringify(k3.rows.map((r) => [r.skin, r.hasCur, r.curIn])));
+    chk(`(r10, ${tag}) a pack's row says "kind · set"`, k3.rows.filter((r) => r.skin !== 'yggdrasil').every((r) => /\b(plain|soft|edge)\b/.test(r.liText) && / · /.test(r.liText)), JSON.stringify(k3.rows.map((r) => r.liText)));
+    // (r10, K4) a root that is off, or too old: the existing line, nothing queued
+    if (!flagOff) {
+      const puts = [];
+      const onReq = (rq) => { if (rq.method() === 'PUT' && /\/api\/roots\/lab\/(skin|theme)/.test(rq.url())) puts.push(rq.url()); };
+      await p.route('**/api/roots/lab/skin', async (rt) => { if (rt.request().method() === 'PUT') await rt.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ outdated: true }) }); else await rt.continue(); });
+      p.on('request', onReq);
+      await go('/roots/lab/settings', '[data-testid="skin-theme"]');
+      await p.waitForTimeout(2000);
+      const target = p.locator('[data-testid="skin-theme"][data-skin="yggdrasil"][aria-pressed="false"]').first();
+      await target.click();
+      await p.waitForTimeout(1500);
+      const old = await p.evaluate(() => ({ msg: document.querySelector('[data-testid="skin-root-old"]')?.textContent.trim() || '', pressed: [...document.querySelectorAll('[data-testid="skin-theme"][data-skin="yggdrasil"]')].filter((e) => e.getAttribute('aria-pressed') === 'true').length }));
+      chk(`(r10, ${tag}) K4 a root too old for skins: a card tap shows "this root's brain is too old for skins", wears nothing and sends one request only (no /theme call after it)`, /too old for skins/.test(old.msg) && puts.length === 1 && puts[0].endsWith('/skin'), JSON.stringify({ old, puts }));
+      await p.unroute('**/api/roots/lab/skin');
+      puts.length = 0;
+      await p.route('**/api/roots/lab/settings', async (rt) => { const resp = await rt.fetch().catch(() => null); const d = resp ? await resp.json().catch(() => null) : null; await rt.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...(d || {}), reachable: false }) }); });
+      await go('/roots/lab/settings', '[data-testid="skin-theme"]');
+      await p.waitForTimeout(2000);
+      const off = await p.evaluate(() => { const cs = [...document.querySelectorAll('[data-testid="skin-theme"]')]; return { n: cs.length, disabled: cs.filter((c) => c.disabled).length }; });
+      await p.locator('[data-testid="skin-theme"]').first().click({ force: true, timeout: 3000 }).catch(() => {});
+      await p.waitForTimeout(1000);
+      chk(`(r10, ${tag}) K4 a root that is off: every card is disabled, a tap sends nothing and queues nothing`, off.n >= 8 && off.disabled === off.n && puts.length === 0, JSON.stringify({ off, puts }));
+      await p.unroute('**/api/roots/lab/settings');
+      p.off('request', onReq);
+    }
+    // (r8/item 7) /trunk is unskinned with any skin worn by any root: lab wears a pack too
+    if (!flagOff) {
+      await setLabSkin({ id: null });
+      await setLabSkin({ id: packs[cfg.pack].id, sha256: packs[cfg.pack].sha, look: null, theme: null });
+      await go('/trunk', 'body');
+      await p.waitForTimeout(1500);
+      const tk2 = await p.evaluate(() => { const h = document.documentElement; return { ui: h.getAttribute('data-ui'), skinAttr: [...h.attributes].map((a) => a.name).filter((n) => /skin|^data-ui$/.test(n)).length, inline: (h.getAttribute('style') || '').includes('--oz-'), els: document.querySelectorAll('[data-skin], [data-skin-main], .oz-skin-stage').length }; });
+      chk(`(r8, ${tag}) /trunk is unskinned while lab wears a skin too (home wears ${set})`, !tk2.ui && tk2.skinAttr === 0 && !tk2.inline && tk2.els === 0, JSON.stringify(tk2));
+      await setLabSkin({ id: null });
+    }
     // (r8, M5) "roles", never "agents", in what the three settings pages say (the feed's speaker pill "agent" is not one of them)
     const said = {};
     for (const u of ['/settings', `/roots/${ROOT}/settings`, '/session/main/settings', `/session/${sidL}/settings`]) {
@@ -2439,8 +2515,8 @@ async function groupX(b) {
     // (r7, M1/§4) MAIN's session settings end with "<root> · settings ›" → that root's settings (home: /settings)
     await go('/session/main/settings', 'main h2');
     await p.waitForTimeout(1500);
-    const mr = await p.evaluate(() => { const a = document.querySelector('[data-testid="root-settings-link"]'); const secs = [...document.querySelectorAll('main > section')]; const last = secs[secs.length - 1]; return a ? { text: a.textContent.trim(), href: a.getAttribute('href'), lastBlock: last?.getAttribute('data-testid'), n: document.querySelectorAll('[data-testid="root-settings-link"]').length } : null; });
-    chk(`(r7, ${tag}) MAIN's session settings: one row at the bottom, "${ROOT} · settings ›", → /settings (home)`, !!mr && mr.text === `${ROOT} · settings ›` && mr.href === '/settings' && mr.n === 1 && mr.lastBlock === 'main-root-block', JSON.stringify(mr));
+    const mr = await p.evaluate(() => { const a = document.querySelector('[data-testid="root-settings-link"]'); const secs = [...document.querySelectorAll('main > section')]; const last = secs[secs.length - 1]; return a ? { text: a.querySelector('[data-testid="root-settings-name"]')?.textContent.trim(), sub: a.querySelector('[data-testid="root-settings-sub"]')?.textContent.trim(), href: a.getAttribute('href'), lastBlock: last?.getAttribute('data-testid'), n: document.querySelectorAll('[data-testid="root-settings-link"]').length } : null; });
+    chk(`(r7, ${tag}) MAIN's session settings: one row at the bottom, "${ROOT} · settings ›", → /settings (home)`, !!mr && mr.text === `${ROOT} · settings ›` && mr.sub === 'skin and theme · voice · harnesses · roles' && mr.href === '/settings' && mr.n === 1 && mr.lastBlock === 'main-root-block', JSON.stringify(mr));
     await p.getByTestId('root-settings-link').click();
     chk(`(r7, ${tag}) …and it opens home's settings /settings`, await urlIs(p, /^\/settings\/?$/), pathOf(p));
     await go(`/session/${sidL}/settings`, 'main h2');

@@ -183,7 +183,6 @@ export function ListHead({
   artifactsHref,
   requestsHref,
   unseen,
-  onSearch,
   onRefresh,
   loading = false,
   joins = 0,
@@ -200,8 +199,6 @@ export function ListHead({
   /** the requests board; the tree's home only (as HomeHead) */
   requestsHref?: string;
   unseen: number;
-  /** the list's global search (home's); a computer's page has none */
-  onSearch?: () => void;
   onRefresh: () => void;
   loading?: boolean;
 }) {
@@ -222,17 +219,6 @@ export function ListHead({
         </span>
       </Link>
       <div className="flex flex-none items-center gap-1.5">
-        {onSearch && (
-          <button
-            type="button"
-            aria-label="search all sessions"
-            className="oz-k sm"
-            data-testid="list-search"
-            onClick={onSearch}
-          >
-            <LineIcon name="search" size={15} />
-          </button>
-        )}
         {requestsHref && (
           <Link
             href={requestsHref}

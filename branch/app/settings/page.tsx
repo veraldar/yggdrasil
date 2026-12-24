@@ -1,9 +1,9 @@
 'use client';
 
-/** /settings — home's own settings. Rev 3.0 (owner 12-24): the SkinPicker is the FIRST block (skin and theme, the themes as cards in the
- *  shape of today's world cards; the same block opens a root's own settings page), then, in today's order, about and the rows:
+/** /settings — home's own settings. Addendum rev 3.0 (owner 12-24): in this order — about, skin and theme (the SkinPicker: one row per
+ *  installed skin, its themes as cards in the shape of today's world cards), then the rows: account & devices › (behind a v1 trunk),
  *  harnesses › and roles › (Settings v2: both live under the home root, /roots/<home>/harnesses and /roots/<home>/roles — the same
- *  two rows sit on every root's own settings page), walk-through, voice tests (+ "account & devices ›" behind a v1 trunk).
+ *  two rows sit on every root's own settings page), walk-through, voice tests.
  *  Picking a theme applies at once via next-themes — one data-theme attribute on <html>, transitions suppressed for the swap frame. */
 import { useEffect, useState } from 'react';
 import { useTheme } from 'next-themes';
@@ -93,17 +93,6 @@ export default function SettingsPage() {
         </h1>
       </header>
 
-      {/* skin and theme, home's: the first block (the themes are cards; picking one wears it on the home root at once) */}
-      {homeRoot && (
-        <SkinPicker
-          rootId={homeRoot}
-          rootName={homeRoot}
-          isHome
-          reachable
-          onWorld={(w) => setTheme(w)}
-        />
-      )}
-
       <section className="oz-blk">
         <h2>about</h2>
         <ul className="oz-kv">
@@ -119,6 +108,17 @@ export default function SettingsPage() {
           </li>
         </ul>
       </section>
+
+      {/* skin and theme, home's: the first block (the themes are cards; picking one wears it on the home root at once) */}
+      {homeRoot && (
+        <SkinPicker
+          rootId={homeRoot}
+          rootName={homeRoot}
+          isHome
+          reachable
+          onWorld={(w) => setTheme(w)}
+        />
+      )}
 
       {/* the simple menu (owner feedback): rows, nothing else — harnesses and roles open their
           pages under the home root; walk-through re-walks in the test room; voice tests toggle

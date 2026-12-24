@@ -619,7 +619,12 @@ export function RootsSheet({
           roots
         </h1>
         {href && (
-          <a href={href} className="oz-k sm" data-testid="trunk-link">
+          <a
+            href={href}
+            className="oz-k sm"
+            data-testid="trunk-link"
+            aria-label="trunk · computers, devices, owner"
+          >
             trunk
           </a>
         )}
@@ -706,10 +711,7 @@ export function RootsSheet({
         )}
         {pageUi !== 'plain' && (
           <p className="oz-roots-sub" data-testid="roots-sub">
-            {rows.length} {rows.length === 1 ? 'computer' : 'computers'}
-            {rows.some((x) => x.running)
-              ? ` · ${rows.reduce((n, x) => n + (x.running || 0), 0)} running`
-              : ''}
+            {rows.length} {rows.length === 1 ? 'root' : 'roots'}
             {rows.reduce((n, x) => n + asksOf(x), 0) > 0 && (
               <span className="oz-asks" data-testid="roots-asks">
                 {` · ${rows.reduce((n, x) => n + asksOf(x), 0)} asks you`}
