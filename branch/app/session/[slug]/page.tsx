@@ -2620,6 +2620,17 @@ export default function SessionView({
         return false;
       }
     }
+    // an older turn of the owner's is still unanswered (its run goes on behind this one): its reply lands later
+    // and must not be spoken after this one — this turn waits for its full text, the line keeps its order
+    if (!earlyRef.current!.active()) {
+      const floor = Math.max(lastHeard(slug), speakFloorRef.current);
+      const asked = speakMsgs.filter((m) => m.role === 'user' && m.time > floor && !isOnboardPrompt(m.text)).length;
+      const answered = speakMsgs.filter((m) => m.role === 'assistant' && m.time > floor && !!m.text.trim()).length;
+      if (asked - answered > 1) {
+        if (seq === 1) diagEvent('voice', `early speech: an older turn is still unanswered — turn ${turn} waits for its full text`);
+        return false;
+      }
+    }
     const ok = earlyRef.current!.feed(turn, seq, text, done);
     if (!ok) diagEvent('voice', `early speech: turn ${turn} waits for the full reply (another early reply is still being said)`);
     else if (seq === 1) diagEvent('voice', `early speech: turn ${turn} — first sentence in`);
@@ -2834,6 +2845,13 @@ export default function SessionView({
         }
         earlyNoneSinceRef.current = 0;
         early.finish(la.text, la.time);
+        // a reply that finished BEFORE this one but was not in the transcript when its first sentence came (a
+        // second run queued right behind the first): it is not lost — it waits for "catch up", counted aloud
+        const older = planBacklog(speakMsgs, Math.max(lastHeard(slug), speakFloorRef.current)).say.filter((m) => m.time < la.time);
+        if (older.length) {
+          diagEvent('voice', `early speech: ${older.length} older repl${older.length === 1 ? 'y' : 'ies'} landed behind this one — kept for "catch up"`);
+          noteSkipped(older);
+        }
         freeSpokeMsgRef.current = la.time;
         markHeard(slug, la.time);
         openPlayedRef.current = Math.max(openPlayedRef.current, la.time);

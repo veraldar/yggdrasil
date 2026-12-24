@@ -614,6 +614,7 @@ class OpenCodeLLM(llm.LLM):
         # stream of ONE hands-free voice turn (the phone says each completed sentence while the rest
         # is still being written). None = the phone hears the reply when it is whole, as before.
         self.early_start: Callable[[], "early_speech.EarlySender | None"] | None = None
+        self.early_unsure = False  # the last early-capable turn was cut before its end (see _early_tee)
 
     @staticmethod
     def _slugify(title: str) -> str:
@@ -843,6 +844,13 @@ class OpenCodeStream(LLMStream):
                     if say:
                         sender.sentence(say)
                 yield chunk
+            self._oc.early_unsure = False  # this turn's reply came whole: nothing of an earlier one is still running
+        except BaseException:
+            # cut before its end (a tap sent the next turn over it, the line dropped): the brain may still be
+            # running THIS turn, and the next one queues behind it — its first sentence would reach the phone while
+            # the reply to this one is not yet in the transcript, so that turn is not started early
+            self._oc.early_unsure = True
+            raise
         finally:
             if sender is not None:
                 sender.done()
@@ -1737,6 +1745,9 @@ async def entrypoint(ctx: JobContext) -> None:
         if early_speech is None or not early_speech.enabled() or early_room["unsupported"]:
             return None
         if mode_state.get("mode") != "free":
+            return None
+        if oc_llm.early_unsure:
+            logger.info("early speech: an earlier turn was cut and may still be running — this reply is said whole")
             return None
         return early_speech.EarlySender(_early_send)
 

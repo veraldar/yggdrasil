@@ -269,3 +269,54 @@ def test_T3_a_failed_post_still_closes_the_stream_with_done(monkeypatch):
         return seen
 
     assert _run(go()) == []
+
+
+def test_T4_a_turn_cut_before_its_end_marks_the_next_one_unsure_until_a_turn_completes():
+    """A tap sends the next turn over a streaming one: livekit cancels the stream while the brain goes on with the
+    turn (the next queues behind it). The agent must not start the NEXT turn early — its first sentence would reach
+    the phone before the cut turn's reply is in the transcript. A turn that completes clears it."""
+    from agent import OpenCodeLLM, OpenCodeStream
+    from livekit.agents.llm import ChatContext
+    from livekit.agents.types import APIConnectOptions
+
+    async def go():
+        oc = OpenCodeLLM(f"http://127.0.0.1:{SRV.server_port}", mode_state={"mode": "free"})
+        oc._session_id = "ses_x"
+        got = []
+
+        async def send(p):
+            got.append(p)
+
+        oc.early_start = lambda: EarlySender(send, turn="C")
+        assert oc.early_unsure is False
+
+        streams = []
+
+        async def one():
+            ctx = ChatContext()
+            ctx.add_message(role="user", content="hello there over")
+            st = OpenCodeStream(llm=oc, chat_ctx=ctx, tools=[], conn_options=APIConnectOptions(max_retry=0))
+            streams.append(st)
+            async for _ in st:
+                pass
+
+        t = asyncio.ensure_future(one())
+        for _ in range(100):  # the first sentence has gone out…
+            if got:
+                break
+            await asyncio.sleep(0.02)
+        assert got and got[0]["text"] == SENTENCES[0]
+        await streams[0].aclose()  # …and the stream is cut (the tap's next commit: livekit closes the LLM stream)
+        try:
+            await t
+        except BaseException:  # noqa: BLE001
+            pass
+        cut = oc.early_unsure
+        await asyncio.sleep(0.1)
+        oc.last_prompt = ""  # a new, different turn
+        await one()  # completes normally
+        return cut, oc.early_unsure
+
+    cut, after = _run(go())
+    assert cut is True
+    assert after is False
