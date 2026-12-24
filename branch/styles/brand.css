@@ -916,34 +916,29 @@ html[data-ui='soft'] .oz-ic[data-soft] { stroke-linecap: round; stroke-linejoin:
 html[data-ui='soft'] .oz-head2 { height: 56px; }
 html[data-ui='soft'] .oz-head2 > .oz-slug { font-family: var(--oz-round); font-weight: 800; font-size: 15px; }
 html[data-ui='edge'] .oz-head2 > .oz-slug { font-size: 12px; letter-spacing: .2em; text-transform: uppercase; }
-/* ⋮: today's four session keys as one list, closed by default; the shade under it closes it (a tap outside) */
-.oz-head2:has(> .oz-hk .oz-mshade) { z-index: 41; }
-.oz-hk > [data-testid='more-key'][aria-expanded='true'] { position: relative; z-index: 41; }
-.oz-mshade { position: fixed; z-index: 40; inset: 0; background: rgba(0, 0, 0, .2); }
-.oz-mn {
-  position: absolute; z-index: 41; top: calc(100% - 2px); right: 0; width: 244px; padding: 4px 0;
-  background: var(--oz-surface); border: 1px solid var(--oz-border); box-shadow: 0 10px 28px rgba(0, 0, 0, .3);
+/* ⋮ (rev 2.9, addendum 17 B1–B6): the session bar — icon keys only, the header row's next sibling, in the flow (never absolute / fixed),
+   closed by default. plain: square line keys, right-aligned, a rule under it. soft: round keys on a tinted pill tray, centred. edge: a
+   4 × 1fr grid of cut-corner keys with a 3 px info edge. The functions are the same in every set; only the set draws. */
+.oz-bar {
+  position: relative; display: flex; flex: none; justify-content: flex-end; align-items: center; gap: 6px;
+  padding: 0 0 8px; border-bottom: 1px solid var(--oz-border);
 }
-.oz-mn > a, .oz-mn > button {
-  display: flex; align-items: center; gap: 12px; width: 100%; min-height: 48px; padding: 6px 14px; border: 0; background: transparent;
-  text-align: left; font-size: 13px; line-height: 1.35; color: var(--oz-text); text-decoration: none;
+.oz-bar .oz-k { flex: none; }
+.oz-bar .oz-ic { stroke-width: 1.5; stroke-linecap: square; stroke-linejoin: miter; }
+html[data-ui='soft'] .oz-bar {
+  justify-content: center; gap: 10px; min-height: 46px; margin: 0 0 8px; padding: 6px 10px; border: 0; border-radius: 999px;
+  background: color-mix(in srgb, var(--oz-info) 9%, var(--oz-surface));
 }
-.oz-mn > * + * { border-top: 1px solid var(--oz-border); }
-.oz-mn small { display: block; font-size: 10.5px; color: var(--oz-dim); }
-.oz-mn .oz-ic { color: var(--oz-dim); }
-.oz-mn > .on .oz-ic { color: var(--oz-info); }
-html[data-ui='soft'] .oz-mshade { background: rgba(42, 34, 69, .14); }
-html[data-ui='soft'] .oz-mn { padding: 6px; border-radius: 22px; border-color: transparent; box-shadow: 0 14px 32px rgba(42, 34, 69, .24); top: calc(100% - 4px); }
-html[data-ui='soft'] .oz-mn > a, html[data-ui='soft'] .oz-mn > button { border-radius: 16px; font-size: 14px; font-weight: 700; font-family: var(--oz-round); }
-html[data-ui='soft'] .oz-mn > * + * { border-top: 0; }
-html[data-ui='soft'] .oz-mn small { font-weight: 500; font-size: 11.5px; }
-html[data-ui='edge'] .oz-mshade { background: rgba(7, 6, 15, .45); }
-html[data-ui='edge'] .oz-mn {
-  padding: 2px 0; border: 0; border-left: 3px solid var(--oz-info); box-shadow: none;
-  clip-path: polygon(0 0, calc(100% - 14px) 0, 100% 14px, 100% 100%, 0 100%);
+html[data-ui='soft'] .oz-bar .oz-k {
+  height: 34px; min-width: 44px; padding: 0; border: 0; border-radius: 999px; background: var(--oz-surface);
+  box-shadow: 0 2px 6px rgba(42, 34, 69, .1);
 }
-html[data-ui='edge'] .oz-mn > a, html[data-ui='edge'] .oz-mn > button { font-size: 10.5px; letter-spacing: .16em; text-transform: uppercase; }
-html[data-ui='edge'] .oz-mn small { font-size: 10px; letter-spacing: .04em; text-transform: none; }
+html[data-ui='soft'] .oz-bar .oz-k.on { background: color-mix(in srgb, var(--oz-info) 18%, var(--oz-surface)); }
+html[data-ui='soft'] .oz-bar .oz-ic { stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+html[data-ui='edge'] .oz-bar { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; padding: 0 0 8px; border-bottom: 0; }
+html[data-ui='edge'] .oz-bar::before { content: ''; position: absolute; left: 0; top: 0; bottom: 8px; width: 3px; background: var(--oz-info); z-index: 1; }
+html[data-ui='edge'] .oz-bar .oz-k { width: 100%; padding: 0; background: color-mix(in srgb, var(--oz-surface) 88%, transparent); }
+html[data-ui='edge'] .oz-bar .oz-ic { stroke-width: 1.25; }
 
 /* § UI sets (addendum 14, rulings P–U): the app's own shapes, chosen by a skin's `ui` word. Never a pack's CSS.
    plain = today (nothing here). The page's set is `data-ui` on <html> (the home root's skin on the root list, the root's own on

@@ -3,11 +3,12 @@
 /** The header's own keys (addendum 15, rev 2.7), one drawing for MAIN, the session list and a session, in every UI set:
  *    RootsKey      the trunk drawing → the root list, first on the left
  *    SessionsIcon  the bulleted-list icon with the asks badge (MAIN only; the labelled pill is gone)
- *    MoreMenu      ⋮ — a session's four keys behind one key, closed by default
+ *    MoreKey       ⋮ — the key; SessionBar is the bar it opens under the header (rev 2.9, addendum 17: icon keys, no text)
  *  The sets only restyle these (styles/brand.css, `html[data-ui]`); the structure is the same everywhere. */
 import { useEffect, useRef } from 'react';
 import Link from 'next/link';
-import { LineIcon, type LineIconName } from '@/components/line-icon';
+import { useRouter } from 'next/navigation';
+import { LineIcon } from '@/components/line-icon';
 import { ROOTS_PATH } from '@/lib/home-path-of';
 import { consumeOverlayMarker } from '@/lib/overlay-history';
 import { useOverlayEntry } from '@/lib/use-overlay-entry';
@@ -69,37 +70,52 @@ export function SessionsIcon({
   );
 }
 
-export type MoreEntry = {
-  id: string;
-  testId: string;
-  icon: LineIconName;
-  label: string;
-  sub?: string;
-  /** a link (session settings) or an action */
-  href?: string;
-  onSelect?: () => void;
-  /** a pressed look (details open, search open) */
-  on?: boolean;
-  /** `on` is an open / closed state of a region (aria-expanded, as the old key said), not a pressed look */
-  expands?: boolean;
-  ariaLabel?: string;
-};
+/** ⋮ (rev 2.9 B3): toggles the session bar. `on` while the bar is open. The bar itself is `SessionBar`, the header row's next sibling. */
+export function MoreKey({ open, onToggle }: { open: boolean; onToggle: () => void }) {
+  return (
+    <button
+      type="button"
+      aria-label="more keys"
+      aria-expanded={open}
+      aria-controls={SESSION_BAR_ID}
+      data-testid="more-key"
+      className={`oz-k sm ${open ? 'on' : ''}`}
+      onClick={onToggle}
+    >
+      <LineIcon name="more" size={14} />
+    </button>
+  );
+}
 
-/** ⋮: closed by default; the phone's back, a tap on it again, a tap outside (the shade), Esc or a choice closes it. The entries keep their own testids. */
-export function MoreMenu({
+export const SESSION_BAR_ID = 'session-bar';
+
+/** the four keys, in this order in every set (B1): what each opens is the page's (handlers), the look is the set's (brand.css `.oz-bar`) */
+export function SessionBar({
   open,
-  onOpen,
   onClose,
-  entries,
+  settingsHref,
+  settingsLabel,
+  headOpen,
+  searchOpen,
+  onDetails,
+  onContext,
+  onSearch,
 }: {
   open: boolean;
-  onOpen: () => void;
   onClose: () => void;
-  entries: MoreEntry[];
+  /** session settings; on MAIN the root's settings */
+  settingsHref: string;
+  settingsLabel: string;
+  headOpen: boolean;
+  searchOpen: boolean;
+  onDetails: () => void;
+  onContext: () => void;
+  onSearch: () => void;
 }) {
+  const router = useRouter();
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
-  // the menu owns one history entry while it is up: the phone's back closes it and the page stays (ADDENDUM-16 c)
+  // the bar owns one history entry while it is up: the phone's back folds it and the page stays (ADDENDUM-16 c, B3)
   useOverlayEntry(open, onClose);
   useEffect(() => {
     if (!open) return;
@@ -109,70 +125,63 @@ export function MoreMenu({
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
   }, [open]);
+  if (!open) return null;
+  // every key folds the bar and then does its own thing; icons only (no text node, no title: the name is the aria-label)
+  const act = (fn: () => void) => () => {
+    onClose();
+    fn();
+  };
   return (
-    <>
+    <nav
+      id={SESSION_BAR_ID}
+      className="oz-bar"
+      aria-label="session keys"
+      data-testid="session-bar"
+      data-skin-fade=""
+    >
       <button
         type="button"
-        aria-label="more — details, context, search, settings"
-        aria-haspopup="true"
-        aria-expanded={open}
-        data-testid="more-key"
-        className={`oz-k sm ${open ? 'on' : ''}`}
-        onClick={() => (open ? onClose() : onOpen())}
+        aria-label={headOpen ? 'hide details' : 'show details'}
+        aria-expanded={headOpen}
+        data-testid="head-toggle"
+        className={`oz-k sm ${headOpen ? 'on' : ''}`}
+        onClick={act(onDetails)}
       >
-        <LineIcon name="more" size={14} />
+        <LineIcon name="log" size={15} />
       </button>
-      {open && (
-        <>
-          <div className="oz-mshade" data-testid="more-shade" onClick={onClose} />
-          <div className="oz-mn" data-testid="more-menu" role="group" aria-label="session menu">
-            {entries.map((e) => {
-              const body = (
-                <>
-                  <LineIcon name={e.icon} size={15} />
-                  <span>
-                    {e.label}
-                    {e.sub && <small>{e.sub}</small>}
-                  </span>
-                </>
-              );
-              return e.href ? (
-                <Link
-                  key={e.id}
-                  href={e.href}
-                  aria-label={e.ariaLabel}
-                  data-testid={e.testId}
-                  className={e.on ? 'on' : ''}
-                  // leaves the page: it takes the menu's entry over (replace), it does not stack on it
-                  replace
-                  onClick={() => {
-                    consumeOverlayMarker();
-                    onClose();
-                  }}
-                >
-                  {body}
-                </Link>
-              ) : (
-                <button
-                  key={e.id}
-                  type="button"
-                  aria-label={e.ariaLabel}
-                  aria-pressed={e.on === undefined || e.expands ? undefined : e.on}
-                  aria-expanded={e.on === undefined || !e.expands ? undefined : e.on}
-                  data-testid={e.testId}
-                  className={e.on ? 'on' : ''}
-                  onClick={() => {
-                    onClose();
-                    e.onSelect?.();
-                  }}
-                >
-                  {body}
-                </button>
-              );
-            })}
-          </div>
-        </>
-      )}
-    </>
+      <button
+        type="button"
+        aria-label="what this session knows"
+        data-testid="ctx-key"
+        className="oz-k sm"
+        onClick={act(onContext)}
+      >
+        <LineIcon name="context" size={15} />
+      </button>
+      <button
+        type="button"
+        aria-label="search transcript"
+        aria-pressed={searchOpen}
+        data-testid="search-key"
+        className={`oz-k sm ${searchOpen ? 'on' : ''}`}
+        onClick={act(onSearch)}
+      >
+        <LineIcon name="search" size={15} />
+      </button>
+      {/* it leaves the page: it takes the bar's entry over (replace), it does not stack on it */}
+      <button
+        type="button"
+        aria-label={settingsLabel}
+        data-testid="settings-key"
+        className="oz-k sm"
+        onClick={() => {
+          consumeOverlayMarker();
+          onClose();
+          router.replace(settingsHref);
+        }}
+      >
+        <LineIcon name="tune" size={15} />
+      </button>
+    </nav>
   );
 }

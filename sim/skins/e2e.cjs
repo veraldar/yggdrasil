@@ -11,6 +11,7 @@
 //   x  the rev 2.8 header (addendum 15/16), per set: roots · title … artifacts · sessions icon + badge · ⋮ (no back key anywhere); the phone's back walks session → list → MAIN → roots; E2E_HEADER_RED=outside|badge|back|roots, E2E_NAV_RED=replace make one arm go red
 const { chromium, devices } = require(process.env.PW || 'playwright');
 const fs = require('fs');
+const crypto = require('crypto');
 const path = require('path');
 const { execFileSync } = require('child_process');
 const os = require('os');
@@ -72,10 +73,11 @@ const j = async (url, opts = {}) => {
 };
 const say = (id, text) => j(`${BRAIN}/session/${id}/message?async=1`, { method: 'POST', body: JSON.stringify({ parts: [{ type: 'text', text }] }) });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-// rev 2.7 (addendum 15): a session's log / context / search / settings keys live behind ⋮, closed by default
+// rev 2.7/2.9 (addendums 15, 17): a session's log / context / search / settings keys live in the bar ⋮ opens, closed by default
+const BAR = (p) => p.getByRole('navigation', { name: 'session keys' }); // rev 2.9 (addendum 17): ⋮ opens a nav of four icon keys
 const openMore = async (p) => {
-  if (!(await p.getByTestId('more-menu').count())) await p.getByTestId('more-key').click();
-  await p.getByTestId('more-menu').waitFor({ timeout: 5000 });
+  if (!(await BAR(p).count())) await p.getByTestId('more-key').click();
+  await BAR(p).waitFor({ timeout: 5000 });
 };
 const clickMore = async (p, id) => {
   await openMore(p);
@@ -1591,10 +1593,10 @@ async function loopArm(b, label, wear, { drawn, covers = false }) {
     const k1 = await keyAt();
     await page.mouse.click(k1.x, k1.y);
     await page.waitForTimeout(400);
-    chk('a real tap on the (receded) ⋮ key only brings the UI back: no menu, no sheet, the voice goes on', (await page.getByTestId('more-menu').count()) === 0 && (await page.getByTestId('ctx-sheet').count()) === 0 && (await speaking()) === 1 && (await page.locator('[data-recede]').count()) === 0, `sheet ${await page.getByTestId('ctx-sheet').count()} speaking ${await speaking()}`);
+    chk('a real tap on the (receded) ⋮ key only brings the UI back: no bar, no sheet, the voice goes on', (await BAR(page).count()) === 0 && (await page.getByTestId('ctx-sheet').count()) === 0 && (await speaking()) === 1 && (await page.locator('[data-recede]').count()) === 0, `sheet ${await page.getByTestId('ctx-sheet').count()} speaking ${await speaking()}`);
     const k2 = await keyAt();
     await page.mouse.click(k2.x, k2.y);
-    await page.getByTestId('more-menu').waitFor({ timeout: 5000 });
+    await BAR(page).waitFor({ timeout: 5000 });
     const ci = await page.getByTestId('ctx-key').boundingBox();
     await page.mouse.click(ci.x + ci.width / 2, ci.y + ci.height / 2);
     await page.getByTestId('ctx-sheet').waitFor({ timeout: 10000 });
@@ -1996,8 +1998,8 @@ const redInit = (mode) => {
   const tick = () => {
     if (mode === 'outside') {
       const hk = document.querySelector('[data-testid="session-head"] .oz-hk, .oz-head .oz-hk');
-      if (document.querySelector('[data-testid="more-menu"]')) document.querySelectorAll('[data-red-key]').forEach((e) => e.remove());
-      if (hk && !hk.querySelector('[data-red-key]') && !document.querySelector('[data-testid="more-menu"]')) {
+      if (document.querySelector('[data-testid="session-bar"]')) document.querySelectorAll('[data-red-key]').forEach((e) => e.remove());
+      if (hk && !hk.querySelector('[data-red-key]') && !document.querySelector('[data-testid="session-bar"]')) {
         const k = document.createElement('button');
         k.setAttribute('data-testid', 'head-toggle');
         k.setAttribute('data-red-key', '1');
@@ -2068,6 +2070,36 @@ const navRedInit = (mode) => {
 //   E2E_OVERLAY_RED=stay    a back never reaches the app while an overlay is up                                      → "(n2c) back … closes it" goes red
 //   E2E_HEADER_RED=back     (above) draws a back key in every header                                                → "(n1)" goes red everywhere
 const SEED_RED = process.env.E2E_SEED_RED || '';
+// E2E_BAR_RED (test-side, rev 2.9): what a broken bar would show
+//   text      a visible text node is put into a bar key                      → "(b1) innerText is empty" goes red
+//   dropdown  a role=menu list of text rows is put next to the bar           → "(b2) no dropdown anywhere" goes red
+//   fixed     the bar is taken out of the flow (position:absolute)           → "(b3) …next sibling / not absolute" + "rail moves down" go red
+//   one       the bar loses its 4th key                                      → "(b1) exactly 4 buttons" goes red
+//   same      every set draws the plain bar (the set's rules are overridden) → "(b6) the bar wears <set>" + "pairwise different" go red
+const BAR_RED = process.env.E2E_BAR_RED || '';
+const barRedInit = (mode) => {
+  if (!mode) return;
+  const tick = () => {
+    const bar = document.querySelector('nav[aria-label="session keys"]');
+    if (mode === 'text' && bar && !bar.querySelector('[data-red]')) {
+      const k = bar.querySelector('button');
+      if (k) { const t = document.createElement('span'); t.setAttribute('data-red', '1'); t.textContent = 'details'; k.appendChild(t); }
+    }
+    if (mode === 'dropdown' && bar && !document.querySelector('[data-red-menu]')) {
+      const m = document.createElement('div');
+      m.setAttribute('role', 'menu'); m.setAttribute('data-red-menu', '1'); m.textContent = 'show details';
+      bar.insertAdjacentElement('afterend', m);
+    }
+    if (mode === 'fixed' && bar) { bar.style.position = 'absolute'; bar.style.top = '60px'; bar.style.left = '0'; bar.style.right = '0'; }
+    if (mode === 'one' && bar) for (const k of [...bar.querySelectorAll('button')].slice(3)) k.remove();
+    if (mode === 'same' && bar) {
+      bar.style.cssText = 'display:flex;justify-content:flex-end;gap:6px;border:0;border-bottom:1px solid #888;background:transparent;border-radius:0;margin:0;padding:0 0 8px';
+      for (const k of bar.querySelectorAll('button')) k.style.cssText = 'width:44px;height:28px;border:1px solid #888;border-radius:0;clip-path:none;padding:0;box-shadow:none;background:transparent';
+      for (const i of bar.querySelectorAll('svg')) i.style.cssText = 'stroke-width:1.5;stroke-linecap:square';
+    }
+  };
+  setInterval(tick, 40);
+};
 const OVERLAY_RED = process.env.E2E_OVERLAY_RED || '';
 const historyRedInit = ({ seedMode, overlayMode }) => {
   if (seedMode === 'double') {
@@ -2076,7 +2108,7 @@ const historyRedInit = ({ seedMode, overlayMode }) => {
   }
   if (overlayMode === 'stay') {
     // the overlay's entry is made, but a back never reaches the app while ⋮ / a sheet / the viewer is up (the way a page without the hook behaves)
-    window.addEventListener('popstate', (e) => { if (document.querySelector('[data-testid="more-menu"], [data-testid="ctx-sheet"], [data-testid="head-more"], [data-testid="artifact-viewer"]')) e.stopImmediatePropagation(); }, true);
+    window.addEventListener('popstate', (e) => { if (document.querySelector('[data-testid="session-bar"], [data-testid="ctx-sheet"], [data-testid="head-more"], [data-testid="artifact-viewer"]')) e.stopImmediatePropagation(); }, true);
   }
   if (overlayMode === 'none') {
     const push = History.prototype.pushState;
@@ -2129,6 +2161,99 @@ async function groupX(b) {
     return out;
   };
   const inOrder = (m, ids) => ids.every((id, i) => m[id] != null && (i === 0 || m[id] > m[ids[i - 1]]));
+  // ── rev 2.9 (addendum 17 B1–B6): the ⋮ bar. Written against roles (aria-expanded / aria-controls, the nav by its name, the keys by aria-label), never text.
+  const BARLOOK = {};
+  // (b1, b2, b4-look, b6) on a page that has ⋮ (MAIN): toggles, four labelled icon buttons without text, no dropdown, the set's own look
+  const barKeys = async (p, chk, { set, rootSettings }) => {
+    const k = p.getByTestId('more-key');
+    const c0 = { count: await BAR(p).count(), exp: await k.getAttribute('aria-expanded'), ctl: await k.getAttribute('aria-controls') };
+    chk('(b1) closed by default: no bar, ⋮ aria-expanded=false, aria-controls names the bar', c0.count === 0 && c0.exp === 'false' && !!c0.ctl, JSON.stringify(c0));
+    await k.click();
+    await BAR(p).waitFor({ timeout: 5000 }).catch(() => {});
+    await p.waitForTimeout(250);
+    const o = await p.evaluate(() => {
+      const bar = document.querySelector('nav[aria-label="session keys"]');
+      const kk = document.querySelector('[data-testid="more-key"]');
+      if (!bar) return null;
+      const bs = [...bar.children];
+      return {
+        id: bar.id, exp: kk.getAttribute('aria-expanded'), ctl: kk.getAttribute('aria-controls'), on: kk.classList.contains('on'),
+        kids: bs.map((e) => e.tagName.toLowerCase() + ':' + e.getAttribute('type')),
+        labels: bs.map((e) => e.getAttribute('aria-label')),
+        svgs: bs.map((e) => e.querySelectorAll('svg').length),
+        title: bs.some((e) => e.hasAttribute('title') || !!e.querySelector('[title], title')),
+        inner: bar.innerText, text: (bar.textContent || '').trim(),
+        ids: bs.map((e) => e.getAttribute('data-testid')),
+      };
+    });
+    chk('(b1) ⋮ opens it: aria-expanded=true, aria-controls = the bar\'s id, ⋮ shows `on`', !!o && o.exp === 'true' && o.ctl === o.id && o.on, JSON.stringify(o && { exp: o.exp, ctl: o.ctl, id: o.id, on: o.on }));
+    chk('(b1) exactly 4 <button type="button"> in the bar, each with an aria-label and one icon', !!o && o.kids.length === 4 && o.kids.every((x) => x === 'button:button') && o.labels.every((x) => x && x.length > 2) && o.svgs.every((n) => n === 1), JSON.stringify(o && { kids: o.kids, labels: o.labels, svgs: o.svgs }));
+    const want = ['show details', 'what this session knows', 'search transcript', rootSettings ? 'root settings' : 'session settings'];
+    chk(`(b1) the labels are ${want.join(' · ')}, with the four test ids, in that order`, !!o && JSON.stringify(o.labels) === JSON.stringify(want) && JSON.stringify(o.ids) === JSON.stringify(keys4), JSON.stringify(o && { labels: o.labels, ids: o.ids }));
+    chk('(b1) the bar\'s innerText is empty: no text node, no title, no tooltip', !!o && o.inner.trim() === '' && o.text === '' && !o.title, JSON.stringify(o && { inner: o.inner, text: o.text, title: o.title }));
+    const dd = await p.evaluate(() => [...document.querySelectorAll('[role="menu"], [role="menuitem"], [role="listbox"], .oz-mn, .oz-mshade, [data-testid="more-menu"], [data-testid="more-shade"], [aria-haspopup]:not([aria-haspopup="false"])')].map((e) => e.outerHTML.slice(0, 160)));
+    chk('(b2) no dropdown anywhere while the bar is open: no role=menu / menuitem / listbox, no aria-haspopup, no old menu or shade', dd.length === 0, JSON.stringify(dd));
+    // (b6) the look, per set: computed styles + a pixel probe of the bar's own box
+    const look = await p.evaluate(() => {
+      const bar = document.querySelector('nav[aria-label="session keys"]');
+      const kb = bar.querySelector('button');
+      const cs = getComputedStyle(bar), ks = getComputedStyle(kb), is = getComputedStyle(kb.querySelector('svg'));
+      const bb = bar.getBoundingClientRect(), kr = kb.getBoundingClientRect();
+      const cols = cs.display === 'grid' ? cs.gridTemplateColumns.split(' ').length : 0;
+      const widths = [...bar.children].map((e) => Math.round(e.getBoundingClientRect().width));
+      const lefts = [...bar.children].map((e) => e.getBoundingClientRect().left);
+      return {
+        display: cs.display, justify: cs.justifyContent, borderB: cs.borderBottomWidth, radius: cs.borderTopLeftRadius, bg: cs.backgroundColor, h: Math.round(bb.height),
+        keyW: Math.round(kr.width), keyH: Math.round(kr.height), keyBorder: ks.borderTopWidth, keyBorderColor: ks.borderTopColor, keyRadius: ks.borderTopLeftRadius, keyClip: ks.clipPath,
+        stroke: is.strokeWidth, cap: is.strokeLinecap, cols, widths, edge: getComputedStyle(bar, '::before').width,
+        side: lefts[0] - bb.left < 4 ? 'left' : (bb.right - (kr.right + 0)) < 40 && lefts[0] - bb.left > 100 ? 'right' : 'centre',
+        lastRight: Math.round(bb.right - [...bar.children].slice(-1)[0].getBoundingClientRect().right), firstLeft: Math.round(lefts[0] - bb.left),
+        box: { x: bb.x, y: bb.y, w: bb.width, h: bb.height },
+      };
+    });
+    const png = await p.screenshot({ clip: { x: look.box.x, y: look.box.y, width: look.box.w, height: Math.max(1, look.box.h) } });
+    look.sha = crypto.createHash('sha1').update(png).digest('hex').slice(0, 12);
+    fs.writeFileSync(path.join(OUT, `x-${set}-bar.png`), png);
+    BARLOOK[set] = look;
+    const ok = set === 'soft'
+      ? look.justify === 'center' && look.h === 46 && look.keyW === 44 && look.keyH === 34 && look.keyBorder === '0px' && look.stroke === '1.75px' && look.cap === 'round' && look.bg !== 'rgba(0, 0, 0, 0)' && parseFloat(look.radius) >= 20
+      : set === 'edge'
+        ? look.display === 'grid' && look.cols === 4 && new Set(look.widths).size === 1 && look.edge === '3px' && /8px/.test(look.keyClip) && look.stroke === '1.25px' && look.cap === 'square' && look.borderB === '0px'
+        : look.display === 'flex' && look.justify === 'flex-end' && look.borderB === '1px' && look.keyBorder === '1px' && look.stroke === '1.5px' && look.cap === 'square' && look.keyRadius === '0px' && look.lastRight <= 2;
+    chk(`(b6) the bar wears ${set}: ${set === 'soft' ? 'centred round 34×44 keys on a 46 px tinted tray, stroke 1.75 round' : set === 'edge' ? 'a 4×1fr grid of equal cut-8 keys, a 3 px edge, stroke 1.25 square' : 'right-aligned square line keys, a 1 px rule under it, stroke 1.5 square'}`, ok, JSON.stringify({ ...look, box: undefined }));
+  };
+  // (b3) in the flow: the bar is the header row's next sibling, not absolute / fixed; it pushes the rail and the first message down by its own height; nothing overlaps
+  const barFlow = async (p, chk, { set }) => {
+    const geo = () => p.evaluate(() => {
+      const bar = document.querySelector('nav[aria-label="session keys"]');
+      const head = document.querySelector('header.oz-head2');
+      const rail = document.querySelector('.oz-rail');
+      const msg = document.querySelector('[data-mid]');
+      let sc = msg && msg.parentElement;
+      while (sc && sc !== document.body && !(sc.scrollHeight > sc.clientHeight + 1 && /(auto|scroll)/.test(getComputedStyle(sc).overflowY))) sc = sc.parentElement;
+      const r = (e) => { const b = e?.getBoundingClientRect(); return b ? { t: Math.round(b.top * 10) / 10, b: Math.round(b.bottom * 10) / 10, h: Math.round(b.height * 10) / 10 } : null; };
+      const cs = bar && getComputedStyle(bar);
+      const mg = cs ? parseFloat(cs.marginTop) + parseFloat(cs.marginBottom) : 0;
+      let over = null;
+      if (bar) { const bb = bar.getBoundingClientRect(); const hit = document.elementFromPoint(bb.left + bb.width / 2, bb.top + bb.height / 2); over = !!hit && bar.contains(hit); }
+      return { bar: r(bar), head: r(head), rail: r(rail), msg: r(msg), st: sc && sc !== document.body ? sc.scrollTop : 0, hasMsg: !!msg,
+        next: !!bar && !!head && head.nextElementSibling === bar, pos: cs && cs.position, over, mg };
+    });
+    const k = p.getByTestId('more-key');
+    if ((await BAR(p).count()) === 0) await k.click();
+    await BAR(p).waitFor({ timeout: 5000 });
+    await p.waitForTimeout(300);
+    const go = await geo();
+    await k.click();
+    await BAR(p).waitFor({ state: 'detached', timeout: 5000 }).catch(() => {});
+    await p.waitForTimeout(300);
+    const gc = await geo();
+    chk('(b3) the bar is the header row\'s next sibling and is not absolute / fixed', go.next && /^(static|relative)$/.test(go.pos), JSON.stringify({ next: go.next, pos: go.pos }));
+    chk('(b3) nothing overlaps: the bar starts at or below the header, the rail at or below the bar, and the bar is on top at its own centre', !!go.bar && !!go.head && go.bar.t >= go.head.b - 0.5 && go.rail.t >= go.bar.b - 0.5 && go.over === true, JSON.stringify({ head: go.head, bar: go.bar, rail: go.rail, over: go.over }));
+    chk('(b3) the rail moves down by the bar\'s block (height + its own margins; closed → open)', !!go.bar && go.bar.h > 20 && Math.abs((go.rail.t - gc.rail.t) - (go.bar.h + go.mg)) <= 1.5, JSON.stringify({ closed: gc.rail?.t, open: go.rail?.t, barH: go.bar?.h, margins: go.mg }));
+    const dm = go.msg && gc.msg ? go.msg.t - gc.msg.t + (go.st - gc.st) : null;
+    chk(`(b3, ${set}) the first message's top moves down by the bar's height (scroll offset accounted for), and sits below the bar`, go.hasMsg && dm != null && Math.abs(dm - (go.bar.h + go.mg)) <= 1.5, JSON.stringify({ msgClosed: gc.msg?.t, msgOpen: go.msg?.t, scroll: [gc.st, go.st], barH: go.bar?.h, moved: dm }));
+  };
   const arm = async (label, { skin, set }) => {
     const chk = (name, ok, detail = '') => check('x', `[${label}] ${name}`, ok, detail);
     await setSkin(skin, skin ? lookOf(skin) : null);
@@ -2139,6 +2264,7 @@ async function groupX(b) {
     await c.addInitScript(navRedInit, NAV_RED);
     await c.addInitScript(tileRedInit, TILE_RED);
     await c.addInitScript(historyRedInit, { seedMode: SEED_RED, overlayMode: OVERLAY_RED });
+    await c.addInitScript(barRedInit, BAR_RED);
     // a cold phone: empty localStorage, straight onto /session/main (no root list before it) — `sessions` must open THIS root's list.
     // E2E_HOME_LOOKUP=old stands for the old lookup (localStorage only, no brain): the tree is refused to this page
     {
@@ -2226,40 +2352,38 @@ async function groupX(b) {
     chk('MAIN header, left to right: roots · title … artifacts · sessions · ⋮', inOrder(mx, ['roots-key', 'title', 'artifacts-key', 'sessions-key-header', 'more-key']), JSON.stringify(mx));
     chk('(n1) MAIN: no back key of any shape in the page', (await backCount(p)) === 0, String(await backCount(p)));
     const vis0 = await none(keys4);
-    chk('⋮ is closed by default: none of the four keys is visible, no menu', vis0.length === 0 && (await p.getByTestId('more-menu').count()) === 0, JSON.stringify(vis0));
+    chk('⋮ is closed by default: none of the four keys is visible, no bar', vis0.length === 0 && (await BAR(p).count()) === 0, JSON.stringify(vis0));
     await p.screenshot({ path: path.join(OUT, `x-${label.replace(/\W+/g, '-')}-main-closed.png`) });
-    await p.getByTestId('more-key').click();
-    await p.getByTestId('more-menu').waitFor({ timeout: 5000 });
-    const vis1 = await none(keys4);
-    chk('⋮ open: the four items are there (details, what it knows, search, settings), nothing else', vis1.length === 4 && (await p.getByTestId('more-menu').locator('button, a').count()) === 4, JSON.stringify(vis1));
+    await barKeys(p, chk, { set, rootSettings: true });
     await p.screenshot({ path: path.join(OUT, `x-${label.replace(/\W+/g, '-')}-main-open.png`) });
-    // each of the four does what it did before
+    chk('⋮ open: the four keys are there and visible (details, what it knows, search, settings), nothing else', (await none(keys4)).length === 4 && (await BAR(p).locator('button, a').count()) === 4, JSON.stringify(await none(keys4)));
+    // (b4) each of the four does what its old key did, and folds the bar
     await p.getByTestId('head-toggle').click();
-    chk('show details opens the session\'s details', await p.getByTestId('head-more').waitFor({ timeout: 5000 }).then(() => true, () => false));
-    chk('…and a choice closes the menu', (await p.getByTestId('more-menu').count()) === 0);
+    chk('(b4) show details opens the session\'s details', await p.getByTestId('head-more').waitFor({ timeout: 5000 }).then(() => true, () => false));
+    chk('(b4) …and the key folds the bar', (await BAR(p).count()) === 0 && (await p.getByTestId('more-key').getAttribute('aria-expanded')) === 'false');
     await clickMore(p, 'head-toggle');
-    chk('…and the same item hides them again', await p.getByTestId('head-more').waitFor({ state: 'detached', timeout: 5000 }).then(() => true, () => false));
+    chk('(b4) …and the same key hides them again', await p.getByTestId('head-more').waitFor({ state: 'detached', timeout: 5000 }).then(() => true, () => false));
     await clickMore(p, 'ctx-key');
-    chk('what this session knows opens the context sheet', await p.getByTestId('ctx-sheet').waitFor({ timeout: 10000 }).then(() => true, () => false));
+    chk('(b4) what this session knows opens the context sheet', await p.getByTestId('ctx-sheet').waitFor({ timeout: 10000 }).then(() => true, () => false));
+    chk('(b4) …and folds the bar', (await BAR(p).count()) === 0);
     await p.getByTestId('ctx-close').click();
     await clickMore(p, 'search-key');
     const sIn = p.locator('input[placeholder^="search"]');
-    chk('search transcript opens the search box', await sIn.first().waitFor({ timeout: 5000 }).then(() => true, () => false));
+    chk('(b4) search transcript opens the search box', await sIn.first().waitFor({ timeout: 5000 }).then(() => true, () => false));
+    chk('(b4) …and folds the bar', (await BAR(p).count()) === 0);
     await p.keyboard.press('Escape');
     await clickMore(p, 'settings-key');
-    chk('session settings opens /session/main/settings', await urlIs(p, /^\/session\/main\/settings\/?$/), pathOf(p));
+    chk('(b4) on MAIN key 4 is root settings: it opens /roots/<root>/settings', await urlIs(p, new RegExp(`^/roots/${ROOT}/settings/?$`)), pathOf(p));
     await p.goBack();
     await settle();
-    // closing: outside tap, ⋮ again, Esc
-    await openMore(p);
-    await p.mouse.click(30, 600);
-    chk('a tap outside closes the menu', await p.getByTestId('more-menu').waitFor({ state: 'detached', timeout: 3000 }).then(() => true, () => false));
+    chk('(b4) …and the bar is folded when the page comes back', (await BAR(p).count()) === 0);
+    // closing: ⋮ again, Esc (a tap elsewhere is no longer a way: there is no shade)
     await openMore(p);
     await p.getByTestId('more-key').click();
-    chk('a tap on ⋮ again closes it', await p.getByTestId('more-menu').waitFor({ state: 'detached', timeout: 3000 }).then(() => true, () => false));
+    chk('a tap on ⋮ again closes it', await BAR(p).waitFor({ state: 'detached', timeout: 3000 }).then(() => true, () => false));
     await openMore(p);
     await p.keyboard.press('Escape');
-    chk('Esc closes it', await p.getByTestId('more-menu').waitFor({ state: 'detached', timeout: 3000 }).then(() => true, () => false));
+    chk('Esc closes it', await BAR(p).waitFor({ state: 'detached', timeout: 3000 }).then(() => true, () => false));
     await p.locator('.oz-head .oz-slug').click();
     chk('a tap on the title opens the settings', await urlIs(p, /^\/session\/main\/settings\/?$/), pathOf(p));
     await p.goBack();
@@ -2292,12 +2416,21 @@ async function groupX(b) {
     chk('(n1) session header: roots · title … ⋮, no back key of any shape (a home session has no artifacts key, as before: ADDENDUM-15 H3)', inOrder(sx, ['roots-key', 'title', 'more-key']) && (await backCount(p)) === 0 && (await p.getByTestId('artifacts-key').count()) === 0, JSON.stringify(sx) + ' back-ish ' + JSON.stringify(await backList(p)));
     chk('a session has no sessions key', (await p.getByTestId('sessions-key-header').count()) === 0);
     const sv = await none(keys4);
-    chk('a session\'s ⋮ is closed by default too', sv.length === 0 && (await p.getByTestId('more-menu').count()) === 0, JSON.stringify(sv));
+    chk('a session\'s ⋮ is closed by default too', sv.length === 0 && (await BAR(p).count()) === 0, JSON.stringify(sv));
     await clickMore(p, 'settings-key');
     chk('a session\'s ⋮ → session settings', await urlIs(p, new RegExp(`^/session/${sid}/settings/?$`)), pathOf(p));
     await p.goBack();
     await settle();
+    chk('(b1) a session\'s key 4 is "session settings" (MAIN\'s is "root settings")', await openMore(p).then(() => BAR(p).getByRole('button', { name: 'session settings', exact: true }).count()) === 1);
+    await p.getByTestId('more-key').click();
     await p.screenshot({ path: path.join(OUT, `x-${label.replace(/\W+/g, '-')}-session.png`) });
+    // (b3) on a session with messages: the first message moves down by the bar's height
+    await p.goto(`${APP}/session/${ask.id}`, { waitUntil: 'domcontentloaded' });
+    await settle();
+    await p.waitForSelector('[data-mid]', { timeout: 20000 }).catch(() => {});
+    await barFlow(p, chk, { set });
+    await p.goto(`${APP}/session/${sid}`, { waitUntil: 'domcontentloaded' });
+    await settle();
     await p.getByTestId('roots-key').first().click();
     chk('the roots key in a session → the root list', await urlIs(p, /^\/roots\/?$/), pathOf(p));
     // (n1) the app's own pages (ADDENDUM-16 a): settings, profiles, devices, artifacts, requests, a root's settings / harnesses / roles, a session's settings — none draws a back key
@@ -2319,29 +2452,29 @@ async function groupX(b) {
       await openMore(p);
       await p.waitForTimeout(250);
       const n1 = await nav();
-      chk('(n2c) ⋮ open takes one history entry', n1.n === n0.n + 1 && n1.i === n0.i + 1, JSON.stringify({ n0, n1 }));
+      chk('(b5, n2c) the bar open takes one history entry', n1.n === n0.n + 1 && n1.i === n0.i + 1, JSON.stringify({ n0, n1 }));
       await p.goBack();
-      const closed = await p.getByTestId('more-menu').waitFor({ state: 'detached', timeout: 5000 }).then(() => true, () => false);
+      const closed = await BAR(p).waitFor({ state: 'detached', timeout: 5000 }).then(() => true, () => false);
       const n2 = await nav();
-      chk('(n2c) back with ⋮ open closes the menu and stays on the page (same URL, same document)', closed && n2.path === '/session/main' && n2.m === 1 && n2.i === n0.i, JSON.stringify({ closed, n0, n2 }));
+      chk('(b5, n2c) the phone\'s back with the bar open closes it and stays on the page (same URL, same document)', closed && n2.path === '/session/main' && n2.m === 1 && n2.i === n0.i, JSON.stringify({ closed, n0, n2 }));
       // a close by its own key leaves nothing behind
       await openMore(p);
       await p.waitForTimeout(200);
       await p.keyboard.press('Escape');
-      await p.getByTestId('more-menu').waitFor({ state: 'detached', timeout: 5000 }).catch(() => {});
+      await BAR(p).waitFor({ state: 'detached', timeout: 5000 }).catch(() => {});
       await p.waitForTimeout(600);
       const n3 = await nav();
       chk('(n2c) ⋮ closed by Esc: its entry is popped with it (the walk is as before: same index)', n3.i === n0.i && n3.path === '/session/main', JSON.stringify({ n0, n3 }));
       // ⋮ → settings leaves the page by replacing the menu's entry: one back returns to the page, menu closed
       await clickMore(p, 'settings-key');
-      await urlIs(p, /^\/session\/main\/settings\/?$/);
+      await urlIs(p, new RegExp(`^/roots/${ROOT}/settings/?$`));
       await p.waitForTimeout(500);
       const ns = await nav();
       await p.goBack();
       await urlIs(p, /^\/session\/main\/?$/);
       await settle();
       const nb = await nav();
-      chk('(n2c) ⋮ → settings, then back: the page again (no stale menu entry in between), menu closed', ns.i === n0.i + 1 && nb.path === '/session/main' && nb.i === n0.i && (await p.getByTestId('more-menu').count()) === 0, JSON.stringify({ n0, ns, nb }));
+      chk('(n2c) ⋮ → settings, then back: the page again (no stale bar entry in between), bar closed', ns.i === n0.i + 1 && nb.path === '/session/main' && nb.i === n0.i && (await BAR(p).count()) === 0, JSON.stringify({ n0, ns, nb }));
       // a ⋮ sheet: what this session knows (context), details, search
       for (const [id, up, label] of [['ctx-key', 'ctx-sheet', 'the context sheet'], ['head-toggle', 'head-more', 'the details'], ['search-key', 'input[placeholder^="search"]', 'search']]) {
         await clickMore(p, id);
@@ -2352,7 +2485,7 @@ async function groupX(b) {
         const gone = await sel.waitFor({ state: 'detached', timeout: 5000 }).then(() => true, () => false);
         await p.waitForTimeout(300);
         const nq = await nav();
-        chk(`(n2c) back with ${label} open closes it and stays on the page`, opened && gone && nq.path === '/session/main' && nq.m === 1 && nq.i === n0.i && (await p.getByTestId('more-menu').count()) === 0, JSON.stringify({ opened, gone, n0, nq }));
+        chk(`(n2c) back with ${label} open closes it and stays on the page`, opened && gone && nq.path === '/session/main' && nq.m === 1 && nq.i === n0.i && (await BAR(p).count()) === 0, JSON.stringify({ opened, gone, n0, nq }));
       }
       // the artifacts viewer
       fs.mkdirSync(ART, { recursive: true });
@@ -2461,6 +2594,33 @@ async function groupX(b) {
     await arm('plain · no skin', { skin: null, set: 'plain' });
     await arm('soft · Mochi', { skin: 'softface', set: 'soft' });
     await arm('edge · Vanta', { skin: 'edgebar', set: 'edge' });
+    // (b6) the three bars differ pairwise: computed look and the pixels of the bar's own box
+    {
+      const L = BARLOOK;
+      const sig = (l) => JSON.stringify([l.display, l.justify, l.borderB, l.radius, l.keyW, l.keyH, l.keyBorder, l.stroke, l.cap, l.cols, l.edge]);
+      const sets = ['plain', 'soft', 'edge'];
+      const pairs = [['plain', 'soft'], ['plain', 'edge'], ['soft', 'edge']];
+      const have = sets.every((x) => L[x]);
+      check('x', '(b6) the look differs per set, pairwise: plain ≠ soft ≠ edge ≠ plain, by computed style AND by the pixels of the bar\'s box', have && pairs.every(([a, b2]) => sig(L[a]) !== sig(L[b2]) && L[a].sha !== L[b2].sha), JSON.stringify(Object.fromEntries(sets.map((x) => [x, L[x] && { sig: sig(L[x]).slice(0, 80), sha: L[x].sha }]))));
+    }
+    // (b6) flag off: a skin chosen but the device key oz-skin=off → the plain bar, as the plain app has it
+    {
+      await setSkin('softface', lookOf('softface'));
+      const c = await phone(b);
+      await c.addInitScript(() => { localStorage.setItem('bifrost-door', 'v2'); localStorage.setItem('oz-skin', 'off'); });
+      const p = await c.newPage();
+      const chk = (name, ok, detail = '') => check('x', `[flag off · oz-skin=off] ${name}`, ok, detail);
+      await p.goto(`${APP}/session/main`, { waitUntil: 'domcontentloaded' });
+      await p.waitForSelector('textarea', { timeout: 30000 });
+      await dismissAll(p);
+      await p.waitForTimeout(1200);
+      const ui = (await p.evaluate(() => document.documentElement.getAttribute('data-ui'))) ?? 'plain';
+      chk('the page is the plain set', ui === 'plain', ui);
+      const keep = { ...BARLOOK };
+      await barKeys(p, chk, { set: 'plain', rootSettings: true });
+      chk('(b6) the plain bar: the same look as the plain arm (computed style equal)', JSON.stringify({ ...BARLOOK.plain, box: undefined, sha: undefined }) === JSON.stringify({ ...keep.plain, box: undefined, sha: undefined }), JSON.stringify({ off: BARLOOK.plain.display + BARLOOK.plain.justify, plain: keep.plain.display + keep.plain.justify }));
+      await c.close();
+    }
   } finally {
     await setSkin(null);
     for (const id of [sid, ask.id]) await j(`${APP}/api/session/${id}`, { method: 'DELETE' }).catch(() => {});
@@ -2698,11 +2858,11 @@ async function groupY(b) {
       if (w?.more) {
         const shown = [];
         for (const id of FOUR) if (await vis(id)) shown.push(id);
-        chk('⋮ is closed by default (no menu, none of the four keys visible)', (await p.getByTestId('more-menu').count()) === 0 && !shown.length, JSON.stringify(shown));
+        chk('⋮ is closed by default (no bar, none of the four keys visible)', (await BAR(p).count()) === 0 && !shown.length, JSON.stringify(shown));
         await p.getByTestId('more-key').click();
-        await p.getByTestId('more-menu').waitFor({ timeout: 5000 }).catch(() => {});
-        const got = await p.getByTestId('more-menu').locator('[data-testid]').evaluateAll((es) => es.map((e) => e.getAttribute('data-testid')).sort());
-        chk('⋮ opened holds exactly the four keys (log, context, search, settings)', JSON.stringify(got) === JSON.stringify([...FOUR].sort()), JSON.stringify(got));
+        await BAR(p).waitFor({ timeout: 5000 }).catch(() => {});
+        const got = await BAR(p).locator('[data-testid]').evaluateAll((es) => es.map((e) => e.getAttribute('data-testid')).sort());
+        chk('⋮ opened holds exactly the four keys (log, context, search, settings) and no text', JSON.stringify(got) === JSON.stringify([...FOUR].sort()), JSON.stringify(got));
       } else if (w) {
         chk('no ⋮ on this page', (await p.getByTestId('more-key').count()) === 0);
       }

@@ -19,7 +19,7 @@ import { VoiceOffNote } from '@/components/voice-off-note';
 import { LineIcon, StopSquare } from '@/components/line-icon';
 import { SpeechCaption } from '@/components/speech-caption';
 import { ArtifactsKey } from '@/components/app/home-parts';
-import { MoreMenu, RootsKey } from '@/components/app/header-parts';
+import { MoreKey, RootsKey, SessionBar } from '@/components/app/header-parts';
 import { useRootAsks } from '@/lib/needs-count';
 import { headKeys, useNewHeader } from '@/lib/skin/header';
 import { countUnseen, forRoot, seenInit } from '@/lib/artifact-read';
@@ -4379,53 +4379,7 @@ export default function SessionView({
             {/* artifacts stays in the row (owner 12-03: "the button to access artifacts on MAIN is gone from the header") */}
             {artifactsHref && <ArtifactsKey href={artifactsHref} unseen={unseenArts} />}
             {hk.sessions && <SessionsKey needs={asksN} where="header" href={listHref} />}
-            {hk.more && (
-              <MoreMenu
-                open={moreOpen}
-                onOpen={() => setMoreOpen(true)}
-                onClose={() => setMoreOpen(false)}
-                entries={[
-                  {
-                    id: 'details',
-                    testId: 'head-toggle',
-                    icon: 'log',
-                    label: 'show details',
-                    sub: 'the full log · the session card',
-                    ariaLabel: headOpen ? 'hide details' : 'show details',
-                    on: headOpen,
-                    expands: true,
-                    onSelect: () => setHeadOpen((o) => !o),
-                  },
-                  {
-                    id: 'context',
-                    testId: 'ctx-key',
-                    icon: 'context',
-                    label: 'what this session knows',
-                    sub: 'what its model was sent',
-                    ariaLabel: 'what this session knows',
-                    onSelect: () => setCtxOpen(true),
-                  },
-                  {
-                    id: 'search',
-                    testId: 'search-key',
-                    icon: 'search',
-                    label: 'search transcript',
-                    ariaLabel: searchOpen ? 'close search' : 'search transcript',
-                    on: searchOpen,
-                    onSelect: () => setSearchOpen((o) => !o),
-                  },
-                  {
-                    id: 'settings',
-                    testId: 'settings-key',
-                    icon: 'tune',
-                    label: 'session settings',
-                    sub: 'name · model · think · agent',
-                    ariaLabel: 'open session settings',
-                    href: `/session/${slug}/settings`,
-                  },
-                ]}
-              />
-            )}
+            {hk.more && <MoreKey open={moreOpen} onToggle={() => setMoreOpen((o) => !o)} />}
           </div>
         </header>
       ) : (
@@ -4502,6 +4456,26 @@ export default function SessionView({
             <LineIcon name="search" size={14} />
           </button>
         </header>
+      )}
+      {/* rev 2.9 (addendum 17 B1–B3): ⋮ opens this bar, the header row's next sibling, in the flow; icons only, closed on every load */}
+      {newHead && hk.more && (
+        <SessionBar
+          open={moreOpen}
+          onClose={() => setMoreOpen(false)}
+          settingsHref={
+            skinMain
+              ? homeRoot || me?.card?.root
+                ? `/roots/${encodeURIComponent(homeRoot || me?.card?.root || '')}/settings`
+                : ROOTS_PATH
+              : `/session/${slug}/settings`
+          }
+          settingsLabel={skinMain ? 'root settings' : 'session settings'}
+          headOpen={headOpen}
+          searchOpen={searchOpen}
+          onDetails={() => setHeadOpen((o) => !o)}
+          onContext={() => setCtxOpen(true)}
+          onSearch={() => setSearchOpen((o) => !o)}
+        />
       )}
 
       {/* the rail — the tree's signal, flattened to one trace */}

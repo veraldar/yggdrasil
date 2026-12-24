@@ -1,10 +1,11 @@
 import { type Page } from '@playwright/test';
 
-/** rev 2.7 header (addendum 15): a session's details / context / search / settings keys live behind ⋮, closed by default.
- *  These open it (if it is closed) and press one of them (click: works with and without touch). */
+/** rev 2.9 (addendum 17): ⋮ opens the session bar (icon keys, aria-labels, no text), the header row's next sibling.
+ *  These open it (if it is closed) and press one of its keys (click: works with and without touch); a key folds the bar. */
 export async function openMore(page: Page) {
-  if (!(await page.getByTestId('more-menu').count())) await page.getByTestId('more-key').click();
-  await page.getByTestId('more-menu').waitFor();
+  if (!(await page.getByRole('navigation', { name: 'session keys' }).count()))
+    await page.getByTestId('more-key').click();
+  await page.getByRole('navigation', { name: 'session keys' }).waitFor();
 }
 export async function tapMore(
   page: Page,
