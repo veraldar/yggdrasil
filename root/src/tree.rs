@@ -916,6 +916,9 @@ pub(crate) const UNBACKED_OWNER_CLAIM: &str = "not sent: the message says the ow
 const CLAIM_VERBS: &[&str] = &[
     "asked", "asks", "ask", "wants", "wanted", "said", "says", "told", "requested", "requests", "ordered", "orders", "instructed", "decided", "approved", "confirmed", "chose", "picked", "prefers", "preferred", "like", "likes", "wishes",
 ];
+/// After the contraction "the owner's" (= "the owner has"): the verbs that read as a claim ("the owner's asked
+/// for a rerun"), never a noun after a possessive ("the owner's rule", "the owner's like button").
+const CLAIM_HAS_VERBS: &[&str] = &["asked", "said", "told", "requested", "ordered", "instructed", "decided", "approved", "confirmed", "chosen", "picked", "wanted", "preferred"];
 /// Words that may stand between the owner and the verb ("the owner has just asked", "the owner asked, in the chat, …").
 const CLAIM_FILLER: &[&str] = &["has", "have", "had", "just", "also", "now", "already", "explicitly", "clearly", "then", "today", "again", "earlier", "twice", "directly", "really", "in", "the", "chat", "this", "morning", "tonight", "would"];
 /// Before the owner: a condition, not a claim ("until the owner says otherwise", "when the owner wants to look").
@@ -960,14 +963,16 @@ fn owner_claims(message: &str) -> Vec<(String, Vec<String>)> {
             let w = claim_words(sentence);
             for k in 0..w.len() {
                 let x = w[k].as_str();
-                if !(x == "owner" || (x == "user" && k > 0 && w[k - 1] == "the")) {
+                // R1224-4: "the owner's asked for …" is "the owner has asked" (`claim_words` makes it `owners`)
+                let has = x == "owners" || (x == "users" && k > 0 && w[k - 1] == "the");
+                if !(has || x == "owner" || (x == "user" && k > 0 && w[k - 1] == "the")) {
                     continue;
                 }
                 let mut j = k + 1;
                 while j < w.len() && j < k + 5 && CLAIM_FILLER.contains(&w[j].as_str()) {
                     j += 1;
                 }
-                if j >= w.len() || !CLAIM_VERBS.contains(&w[j].as_str()) {
+                if j >= w.len() || !(if has { CLAIM_HAS_VERBS } else { CLAIM_VERBS }).contains(&w[j].as_str()) {
                     continue;
                 }
                 if w[k.saturating_sub(4)..k].iter().any(|y| CLAIM_IF.contains(&y.as_str()))
@@ -4932,6 +4937,10 @@ mod status_not_go_tests;
 #[cfg(test)]
 #[path = "put_reword_tests.rs"]
 mod put_reword_tests;
+
+#[cfg(test)]
+#[path = "claims_1224_tests.rs"]
+mod claims_1224_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {
