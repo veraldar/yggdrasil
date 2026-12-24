@@ -1,6 +1,7 @@
 import { type APIRequestContext, type Locator, type Page, expect, test } from '@playwright/test';
 import { OC } from './brain';
 import { gotoHome } from './home';
+import { openMore, tapMore } from './more-menu';
 
 /** ROOT-COORD (11-12): the home list is the brain's real tree — sessions nest
  *  to any depth under their parent, each row speaks its card (status dot/word,
@@ -203,12 +204,12 @@ test('MAIN: a route tag links to its session; the child shows its card line', as
   await expect(
     page.locator('[data-streamdown="inline-code"]', { hasText: '→ Static recipe site' })
   ).toBeVisible();
-  await page.getByTestId('head-toggle').tap();
+  await tapMore(page, 'head-toggle');
   await expect(page.getByTestId('session-card')).toHaveCount(0); // MAIN: nothing new
 
   await link.tap();
   await expect(page).toHaveURL(/\/session\/static-recipe-site\?id=ses_t2erecipesite$/);
-  await page.getByTestId('head-toggle').tap();
+  await tapMore(page, 'head-toggle');
   const card = page.getByTestId('session-card');
   await expect(card).toContainText('lead · glm-5.3-flash · working');
   await expect(card).toHaveAttribute('aria-expanded', 'false');
@@ -223,26 +224,29 @@ test('session header: calm by default — no root chip, no card, no artifacts ke
   await page.goto('/session/recipe-photos?id=ses_t2erecipephotos');
   await expect(page.locator('header.oz-head')).toBeVisible();
   const toggle = page.getByTestId('head-toggle');
-  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByTestId('more-key')).toHaveAttribute('aria-expanded', 'false'); // ⋮ closed
+  await expect(toggle).toHaveCount(0);
   await expect(page.getByTestId('session-root-tag')).toHaveCount(0);
   await expect(page.getByTestId('session-card')).toHaveCount(0);
   await expect(page.getByTestId('head-more')).toHaveCount(0);
   await expect(page.getByTestId('artifacts-key')).toHaveCount(0); // a home session has none (only MAIN / other roots)
-  await toggle.tap();
+  await tapMore(page, 'head-toggle');
+  await openMore(page);
   await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await page.keyboard.press('Escape');
   await expect(page.getByTestId('session-card')).toBeVisible();
   await expect(page.getByTestId('head-more')).toBeVisible();
   await expect(page.getByTestId('session-root-tag')).toHaveCount(0);
   // 360 px: the header fits, nothing scrolls sideways
   const w = await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
   expect(w).toBe(true);
-  await toggle.tap();
+  await tapMore(page, 'head-toggle');
   await expect(page.getByTestId('session-card')).toHaveCount(0);
 });
 
 test('child page: a blocked card asks its question under the header', async ({ page }) => {
   await page.goto('/session/recipe-photos?id=ses_t2erecipephotos');
-  await page.getByTestId('head-toggle').tap();
+  await tapMore(page, 'head-toggle');
   const card = page.getByTestId('session-card');
   await expect(card).toContainText('research · glm-5.3-flash · blocked');
   await expect(card).toContainText('asks: Which photo licence is OK — CC-BY or only CC0?');
@@ -347,7 +351,7 @@ for (const [theme, name] of [
     await page.waitForTimeout(600);
     await page.screenshot({ path: `${dir}/root-coord-pwa-home-${name}.png` });
     await page.goto(`${base}/session/static-recipe-site?id=ses_t2erecipesite`);
-    await page.getByTestId('head-toggle').tap();
+    await tapMore(page, 'head-toggle');
     await page.getByTestId('session-card').tap();
     await page.waitForTimeout(600);
     await page.screenshot({ path: `${dir}/root-coord-pwa-child-${name}.png` });

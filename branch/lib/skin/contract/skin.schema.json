@@ -1,0 +1,274 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/dweeb-xyz/ygg-skin/contract/skin.schema.json",
+  "title": "ygg-skin/1 pack/skin.json",
+  "description": "The manifest of a skin pack (contract/ygg-skin-1.md \u00a72.1). Three kinds: plain (no stage), drawn (HTML/CSS/SVG, no script), live (one sealed HTML with script). Stage files are by convention: stage/<slot>.html (drawn) or stage/<slot>.live.html (live); theme files: themes/<id>.json.",
+  "type": "object",
+  "required": [
+    "id",
+    "name",
+    "version",
+    "interface",
+    "kind",
+    "slots",
+    "themes"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{1,30}$"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 40
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\\+[0-9A-Za-z.-]+)?$"
+    },
+    "interface": {
+      "type": "string",
+      "pattern": "^>=[0-9]+\\.[0-9]+ <[0-9]+(\\.[0-9]+)?$"
+    },
+    "kind": {
+      "enum": [
+        "plain",
+        "drawn",
+        "live"
+      ]
+    },
+    "slots": {
+      "type": "array",
+      "uniqueItems": true,
+      "maxItems": 3,
+      "items": {
+        "enum": [
+          "presence",
+          "home",
+          "main"
+        ]
+      },
+      "description": "the places this skin draws: presence (MAIN's figure, also the dock), home (the skin's small round figure: its root tile, the header while the keyboard is up; never on the session list or a row), main (all of MAIN's page). [] for a plain skin."
+    },
+    "looks": {
+      "type": "array",
+      "uniqueItems": true,
+      "maxItems": 12,
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9-]{0,30}$"
+      },
+      "description": "optional: the faces of the stage (ids); the first is the default. One stage file serves every look (it reads data-look / snap.look)."
+    },
+    "themes": {
+      "type": "array",
+      "uniqueItems": true,
+      "maxItems": 24,
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9-]{0,30}$"
+      },
+      "description": "theme ids; each is the file themes/<id>.json. May be empty."
+    },
+    "default": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,30}$",
+      "description": "the theme worn when none is chosen; one of themes (required when there are themes)"
+    },
+    "budget": {
+      "type": "object",
+      "required": [
+        "bytes"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 16000000
+        }
+      },
+      "description": "the skin's own ceiling for the sum of its stage files; the kit checks it against what is there and against the kind's maximum"
+    },
+    "words": {
+      "$ref": "#/$defs/jsonPath"
+    },
+    "voice": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9-]{0,30}$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "voice"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "voice": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 60
+          },
+          "speed": {
+            "type": "number",
+            "minimum": 0.5,
+            "maximum": 2
+          }
+        }
+      },
+      "description": "per look: the speech voice id and speed the app asks for"
+    },
+    "preview": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._/-]+\\.webp$",
+      "not": {
+        "pattern": "(^|/)\\.\\.?(/|$)"
+      }
+    },
+    "channels": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "state",
+          "voice",
+          "levels",
+          "mood",
+          "counts",
+          "text"
+        ]
+      },
+      "description": "what the stage reads; \"text\" for drawn skins only"
+    },
+    "poses": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "idle",
+          "working",
+          "delegating",
+          "done",
+          "error",
+          "needs",
+          "in",
+          "out",
+          "speaking",
+          "listening"
+        ]
+      },
+      "description": "the poses the stage draws distinctly ('needs' = the needs overlay); the kit checks each one differs from idle"
+    },
+    "recede": {
+      "type": "boolean",
+      "description": "main slot only: while a reply is spoken the app's UI steps back and the stage fills the screen"
+    },
+    "ui": {
+      "enum": [
+        "plain",
+        "soft",
+        "edge"
+      ],
+      "default": "plain",
+      "description": "which of the app's built-in UI sets the skin wears: plain (default, today's look), soft (rounded square tiles, round cards, pill keys) or edge (dark square tiles, full-width bars with a cut corner). The set is the app's code; the pack only names it and brings no CSS or script for the app's pages."
+    },
+    "flow": {
+      "enum": [
+        "list",
+        "main"
+      ],
+      "deprecated": true,
+      "description": "retired (rev 5): every skin walks root list, MAIN, session list, session. Accepted and ignored; the kit warns."
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "plain"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "properties": {
+          "slots": {
+            "maxItems": 0
+          },
+          "looks": {
+            "maxItems": 0
+          },
+          "channels": {
+            "maxItems": 0
+          },
+          "poses": {
+            "maxItems": 0
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "slots": {
+            "minItems": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "live"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "properties": {
+          "channels": {
+            "items": {
+              "not": {
+                "const": "text"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "themes": {
+            "minItems": 1
+          }
+        },
+        "required": [
+          "themes"
+        ]
+      },
+      "then": {
+        "required": [
+          "default"
+        ]
+      }
+    }
+  ],
+  "$defs": {
+    "jsonPath": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._/-]+\\.json$",
+      "not": {
+        "pattern": "(^|/)\\.\\.?(/|$)"
+      }
+    }
+  }
+}

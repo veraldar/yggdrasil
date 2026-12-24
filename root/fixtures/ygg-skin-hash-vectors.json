@@ -1,0 +1,187 @@
+{
+ "spec": "ygg-skin/1 §2.2",
+ "rule": "files = every regular file of pack/ (path relative to pack/, \"/\" separators). text = one line \"<sha256 hex of the bytes>␣␣<path>\\n\" per file, sorted bytewise by the UTF-8 path (this is the PACK.sha256 file). id = sha256 of the UTF-8 bytes of text. \"invalid\" packs must be refused.",
+ "vectors": [
+  {
+   "name": "minimal: skin.json + one stage + preview (binary bytes) + a recipe (every file of pack/ counts)",
+   "files": {
+    "skin.json": {
+     "text": "{\n  \"id\": \"vec\",\n  \"name\": \"Vec\",\n  \"version\": \"1.0.0\",\n  \"interface\": \">=1.0 <2\",\n  \"kind\": \"drawn\",\n  \"slots\": [\n    \"presence\"\n  ],\n  \"looks\": [\n    \"one\"\n  ],\n  \"themes\": [],\n  \"preview\": \"preview.webp\"\n}\n"
+    },
+    "stage/presence.html": {
+     "text": "<!doctype html><html data-kind=\"drawn\"><body>hi</body></html>\n"
+    },
+    "preview.webp": {
+     "b64": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq+wsbKztLW2t7i5uru8vb6/wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t/g4eLj5OXm5+jp6uvs7e7v8PHy8/T19vf4+fr7/P3+/w=="
+    },
+    "RECIPE.md": {
+     "text": "how it is made\n"
+    }
+   },
+   "text": "2909fb7a63fefa73e02ae450b428da57259bda2fb44ccfa5c53e79d90e651e51  RECIPE.md\n40aff2e9d2d8922e47afd4648e6967497158785fbd1da870e7110266bf944880  preview.webp\n58fd01aef346706ffa6bbd458dc1f656ec65af01ddd2289caad3d48abdedb819  skin.json\naf252283d70db7c148da3986fedd6ad8afd80dbb3631a074490358e4551e30a4  stage/presence.html\n",
+   "id": "f84a4b5f56f3247c30c0ef9bd74621b15a6be216248bb65e1350fc2a2f3110b9"
+  },
+  {
+   "name": "nested paths: bytewise order (\"-\" sorts before \"/\", \".\" before \"-\"), uppercase before lowercase, a space in a name",
+   "files": {
+    "skin.json": {
+     "text": "{\n  \"id\": \"vec\",\n  \"name\": \"Vec\",\n  \"version\": \"1.0.0\",\n  \"interface\": \">=1.0 <2\",\n  \"kind\": \"drawn\",\n  \"slots\": [\n    \"presence\",\n    \"home\"\n  ],\n  \"looks\": [\n    \"one\"\n  ],\n  \"themes\": [\n    \"one\",\n    \"two\"\n  ],\n  \"preview\": \"preview.webp\",\n  \"default\": \"one\"\n}\n"
+    },
+    "stage/a/presence.html": {
+     "text": "<html data-kind=\"drawn\">presence</html>"
+    },
+    "stage/a-b.html": {
+     "text": "<html data-kind=\"drawn\">home</html>"
+    },
+    "stage/a.b.html": {
+     "text": "dot"
+    },
+    "themes/one.json": {
+     "text": "{\n  \"id\": \"one\"\n}\n"
+    },
+    "themes/z/two.json": {
+     "text": "{\n  \"id\": \"two\"\n}\n"
+    },
+    "Stage/Home.html": {
+     "text": "<html></html>"
+    },
+    "img/pre view.webp": {
+     "b64": "//79/Pv6+fj39vX08/Lx8O/u7ezr6uno5+bl5OPi4eDf3t3c29rZ2NfW1dTT0tHQz87NzMvKycjHxsXEw8LBwL++vby7urm4t7a1tLOysbCvrq2sq6qpqKempaSjoqGgn56dnJuamZiXlpWUk5KRkI+OjYyLiomIh4aFhIOCgYB/fn18e3p5eHd2dXRzcnFwb25tbGtqaWhnZmVkY2JhYF9eXVxbWllYV1ZVVFNSUVBPTk1MS0pJSEdGRURDQkFAPz49PDs6OTg3NjU0MzIxMC8uLSwrKikoJyYlJCMiISAfHh0cGxoZGBcWFRQTEhEQDw4NDAsKCQgHBgUEAwIBAA=="
+    }
+   },
+   "text": "b633a587c652d02386c4f16f8c6f6aab7352d97f16367c3c40576214372dd628  Stage/Home.html\ncd6816b77f68d70001fc3eaa4d42bdd67cb5973b3151cc5292ecc02a3daac6ab  img/pre view.webp\n2a983b0cd7751766aa8265ccf02be177d31d7cebb3d813397560a3a1bc7eaa8b  skin.json\n54b5bd19dd683bf366da7d5418022e0d90b864cd6968d013da7e9da2a797ac5b  stage/a-b.html\ne392dad8b08599f74d4819cd291feef81ab4389e0a6fae2b1286f99411b0c7ca  stage/a.b.html\n65d5e38910a53496a65b747705907d80f19d4f3fc66984a08defe8faac4f1d2d  stage/a/presence.html\nbeaa9f67858018f8f584b0fb296f3c8d1d542e2cd774011cb38440ac071200f6  themes/one.json\n5762a02a06a604d30e65e1ad3a4e2e0095b88029465059557b972092016f3645  themes/z/two.json\n",
+   "id": "c6a7f07db749152fc35fe7e72fc0294830df1cccf317d20129577da9e5a4ee19"
+  },
+  {
+   "name": "empty file, CRLF and non-ASCII bytes are not normalised; non-ASCII paths sort by UTF-8 bytes (é after z, 日 after é)",
+   "files": {
+    "skin.json": {
+     "text": "{\n  \"id\": \"vec\",\n  \"name\": \"Vec\",\n  \"version\": \"1.0.0\",\n  \"interface\": \">=1.0 <2\",\n  \"kind\": \"drawn\",\n  \"slots\": [\n    \"presence\"\n  ],\n  \"looks\": [\n    \"one\"\n  ],\n  \"themes\": [\n    \"empty\"\n  ],\n  \"preview\": \"preview.webp\"\n}\n"
+    },
+    "stage/s.html": {
+     "text": "<html data-kind=\"drawn\">\r\n<body>grüße — 日本語 ✓\r\n</body></html>\r\n"
+    },
+    "themes/empty.json": {
+     "text": ""
+    },
+    "themes/zeta.json": {
+     "text": "z"
+    },
+    "themes/école.json": {
+     "text": "e"
+    },
+    "themes/日本.json": {
+     "text": "j"
+    },
+    "preview.webp": {
+     "b64": "UklGRgAAAABXRUJQ"
+    }
+   },
+   "text": "44e65465e5e82733c8e5499cdd2fb106b8b703ea3f28da3b7da7f3a661267d6e  preview.webp\ndeb9102d13032575e22673da6f1f99dc3110fde5db1ce03ee0523f3e16280233  skin.json\n5a224d74cdc762e3f7ce24b5f5c0472593bb77bb79ad4f2aa4008a6ebfb12fcb  stage/s.html\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  themes/empty.json\n594e519ae499312b29433b7dd8a97ff068defcba9755b6d5d00e84c524d67b06  themes/zeta.json\n3f79bb7b435b05321651daefd374cdc681dc06faa65e374e38337b88ca046dea  themes/école.json\n189f40034be7a199f1fa9891668ee3ab6049f82d38c68be70f596eab2e1857b7  themes/日本.json\n",
+   "id": "f62ca78a8028079b50b964dfb9ee01028da320e40d4817ad1ce000195dd776e1"
+  },
+  {
+   "name": "live skin (stage/<slot>.live.html), main slot, a model file in a sub directory",
+   "files": {
+    "skin.json": {
+     "text": "{\n  \"id\": \"vec\",\n  \"name\": \"Vec\",\n  \"version\": \"1.0.0\",\n  \"interface\": \">=1.0 <2\",\n  \"kind\": \"live\",\n  \"slots\": [\n    \"main\"\n  ],\n  \"looks\": [],\n  \"themes\": [],\n  \"preview\": \"preview.webp\",\n  \"recede\": true\n}\n"
+    },
+    "stage/main.live.html": {
+     "text": "<html><script>main</script></html>"
+    },
+    "model/avatar.glb": {
+     "b64": "Z2xURgIAAAA="
+    },
+    "preview.webp": {
+     "b64": "Bw=="
+    }
+   },
+   "text": "dcf563773ad837042cbb81558d2c69438f6bde6c5ffdb162dbfe4751ed357d5f  model/avatar.glb\nca358758f6d27e6cf45272937977a748fd88391db679ceda7dc7bf1f005ee879  preview.webp\nce9cf212e90f58ad3eca9991060d17a77089918408b4d56281a592bea412ef48  skin.json\n8f753643fb83816e51cfa7fdaf60405db9a7adf9826cdc9ec3af4cf0a82f14ad  stage/main.live.html\n",
+   "id": "c936d9bc81a9e6c081be49d56a35ce353efbe208ad82932fe78f22e709c6d6ee"
+  },
+  {
+   "name": "plain skin (no stage): themes only",
+   "files": {
+    "skin.json": {
+     "text": "{\n  \"id\": \"vec\",\n  \"name\": \"Vec\",\n  \"version\": \"1.0.0\",\n  \"interface\": \">=1.0 <2\",\n  \"kind\": \"plain\",\n  \"slots\": [],\n  \"themes\": [\n    \"dusk\",\n    \"dawn\"\n  ],\n  \"default\": \"dusk\"\n}\n"
+    },
+    "themes/dusk.json": {
+     "text": "{\n  \"id\": \"dusk\",\n  \"desc\": \"d\",\n  \"scheme\": \"dark\",\n  \"tone\": \"t\",\n  \"tokens\": {\n    \"bg\": \"#10131a\"\n  }\n}\n"
+    },
+    "themes/dawn.json": {
+     "text": "{\n  \"id\": \"dawn\",\n  \"desc\": \"d\",\n  \"scheme\": \"light\",\n  \"tone\": \"t\",\n  \"tokens\": {\n    \"bg\": \"#fdf5ea\"\n  }\n}\n"
+    },
+    "preview.webp": {
+     "b64": "BQU="
+    }
+   },
+   "text": "4a35ad75f928b2364bae7003666ba0abff28135cb574fb49eeed9e68a1c418e6  preview.webp\na69972dd41d6743786ff22cfeaf14193b20ce91ff43aa03ba00ad67fa5ce4766  skin.json\n0b932a1ec68f2d21f6cf35caa1f8f43e2aa7d07c884cb6f91a5e319d9161b0c2  themes/dawn.json\n81722aec97de0db959e4802049a2b0444d6a8d4d6d773a671f5e9caf101c3f18  themes/dusk.json\n",
+   "id": "021ca96722721f398d5c0540a6460216bca4ee6f5ab85fe1bbc646945c1705bd"
+  }
+ ],
+ "invalid": [
+  {
+   "name": "no skin.json",
+   "files": {
+    "stage/presence.html": {
+     "text": "x"
+    }
+   }
+  },
+  {
+   "name": "a path with \"..\"",
+   "files": {
+    "skin.json": {
+     "text": "{}"
+    },
+    "a/../b.html": {
+     "text": "x"
+    }
+   }
+  },
+  {
+   "name": "a path with a newline",
+   "files": {
+    "skin.json": {
+     "text": "{}"
+    },
+    "a\nb.html": {
+     "text": "x"
+    }
+   }
+  },
+  {
+   "name": "a path with a backslash",
+   "files": {
+    "skin.json": {
+     "text": "{}"
+    },
+    "a\\b.html": {
+     "text": "x"
+    }
+   }
+  },
+  {
+   "name": "an absolute path",
+   "files": {
+    "skin.json": {
+     "text": "{}"
+    },
+    "/etc/x": {
+     "text": "x"
+    }
+   }
+  },
+  {
+   "name": "an empty path part",
+   "files": {
+    "skin.json": {
+     "text": "{}"
+    },
+    "a//b.html": {
+     "text": "x"
+    }
+   }
+  }
+ ]
+}

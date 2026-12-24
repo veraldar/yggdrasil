@@ -17,12 +17,14 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { useTheme } from 'next-themes';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { LineIcon } from '@/components/line-icon';
+import { RootsKey } from '@/components/app/header-parts';
+import { useRootIdentity } from '@/components/root-identity';
 import { HOME_ROOT_KEY } from '@/components/roots-sheet';
-import { WorldPicker } from '@/components/world-picker';
+import { SkinPicker } from '@/components/skin/skin-picker';
+import { useSkinScope } from '@/components/skin/skin-provider';
 import { useTrunkMode } from '@/lib/auth-mode';
+import { ROOTS_PATH } from '@/lib/home-path';
 import { usePinState } from '@/lib/pinned';
-import { ROOTS_PATH } from '@/lib/home-path';import { useRootIdentity } from '@/components/root-identity';
 import {
   type WorldId,
   cacheRootTheme,
@@ -125,9 +127,8 @@ function RootSettings({ rootId }: { rootId: string }) {
   const ident = useRootIdentity();
   const rootName = ident.label;
   const hs = encodeURIComponent(ident.slug);
-  const { theme: appTheme, setTheme: setHomeTheme } = useTheme();
+  const { setTheme: setHomeTheme } = useTheme();
   // next-themes only knows the stored theme after mount — no "current" marker before
-  const [mounted, setMounted] = useState(false);
   const [settings, setSettings] = useState<RootSettingsResp | null>(null);
   const [cachedHome, setCachedHome] = useState('');
   const [busy, setBusy] = useState(false);
@@ -149,21 +150,22 @@ function RootSettings({ rootId }: { rootId: string }) {
     if (!trunk) return;
     void fetch('/api/roots', { cache: 'no-store' })
       .then((r) => (r.ok ? r.json() : null))
-      .then((d: { home?: { name?: string }; roots?: Array<{ name?: string; id?: string }> } | null) => {
-        if (!d) return;
-        const names: string[] = [];
-        if (d.home?.name && d.home.name !== rootId) names.push(d.home.name);
-        for (const x of d.roots ?? []) {
-          const n = x.name || x.id || '';
-          if (n && n !== rootId && !names.includes(n)) names.push(n);
+      .then(
+        (d: { home?: { name?: string }; roots?: Array<{ name?: string; id?: string }> } | null) => {
+          if (!d) return;
+          const names: string[] = [];
+          if (d.home?.name && d.home.name !== rootId) names.push(d.home.name);
+          for (const x of d.roots ?? []) {
+            const n = x.name || x.id || '';
+            if (n && n !== rootId && !names.includes(n)) names.push(n);
+          }
+          setOtherRoots(names);
         }
-        setOtherRoots(names);
-      })
+      )
       .catch(() => {});
   }, [trunk, rootId]);
 
   useEffect(() => {
-    setMounted(true);
     try {
       setCachedHome(localStorage.getItem(HOME_ROOT_KEY) || '');
     } catch {
@@ -183,6 +185,8 @@ function RootSettings({ rootId }: { rootId: string }) {
     setWorld(isHome ? null : cachedRootTheme(rootId));
   }, [rootId, isHome]);
   useScopedTheme(world);
+  // the skin this page wears is this root's (theme, words): home's own, or the computer's
+  useSkinScope(isHome ? null : rootId);
 
   // bumped by every save: an answer that left before it must not paint over it
   const editSeq = useRef(0);
@@ -253,31 +257,6 @@ function RootSettings({ rootId }: { rootId: string }) {
     }
   }
 
-  // home: the app's world (as /settings does); another computer: its own world
-  const pickWorld = async (next: WorldId) => {
-    if (!reachable || busy) return;
-    const prev = world ?? null;
-    const prevApp = appTheme;
-    if (isHome) setHomeTheme(next);
-    else {
-      setWorld(next);
-      cacheRootTheme(rootId, next);
-    }
-    const d = await put<{ rev?: number }>('theme', { theme: next });
-    if (!d) {
-      if (isHome) {
-        if (prevApp) setHomeTheme(prevApp);
-      } else {
-        setWorld(prev);
-        cacheRootTheme(rootId, prev);
-      }
-      return;
-    }
-    setSettings((cur) =>
-      cur ? { ...cur, theme: next, theme_rev: d.rev ?? (cur.theme_rev ?? 0) + 1 } : cur
-    );
-  };
-
   const pickProvider = (id: ProviderId) => {
     setProvider(id);
     setModelSaved('');
@@ -334,7 +313,6 @@ function RootSettings({ rootId }: { rootId: string }) {
   const hw = settings?.hardware ?? {};
   const seenMs = msOf(settings?.seen);
   const stateText = reachable ? 'on' : seenMs ? `last seen ${ago(seenMs)}` : 'off';
-  const current = !mounted ? undefined : isHome ? appTheme : (world ?? appTheme);
 
   return (
     <main
@@ -344,15 +322,32 @@ function RootSettings({ rootId }: { rootId: string }) {
       data-root-theme={world ?? undefined}
       data-reachable={reachable ? 'on' : 'off'}
     >
-      {/* the /settings header: back (to this computer's page) · settings · whose */}
-      <header className="oz-head justify-start gap-2.5">
-        <Link href={`/roots/${hs}`} className="oz-k sm" data-testid="settings-back">
-          <LineIcon name="back" size={13} /> back
-        </Link>
-        <span className="min-w-0 truncate text-[13px]">
-          settings<span className="text-[var(--oz-dim)]"> · {rootName}</span>
-        </span>
+      {/* the header: roots key + title, no back key (back is the phone's) and no ⋮ (rev 2.9, addendum 17 L2a); the title is no link (L0) */}
+      <header className="oz-head oz-head2" data-testid="settings-head">
+        <div className="oz-hl">
+          <RootsKey />
+        </div>
+        <div className="oz-slug min-w-0 flex-1 truncate text-[13px]" data-testid="settings-title">
+          settings
+          <span className="text-[var(--oz-dim)]"> · {rootName}</span>
+        </div>
       </header>
+
+      {/* a root's look (addendum 17 L2): the first block — one row per installed skin, its themes as chips; a chip wears skin + theme
+          here at once. The yggdrasil row's chips are this root's worlds (the old theme block is gone). */}
+      <SkinPicker
+        rootId={rootId}
+        rootName={rootName}
+        isHome={isHome}
+        reachable={reachable}
+        onWorld={(w) => {
+          if (isHome) setHomeTheme(w);
+          else {
+            setWorld(w as WorldId);
+            cacheRootTheme(rootId, w as WorldId);
+          }
+        }}
+      />
 
       {saveErr && (
         <p
@@ -366,124 +361,138 @@ function RootSettings({ rootId }: { rootId: string }) {
 
       {/* v1 model form (§4.1 item 13, §5.6 F7): shown in trunk mode when the root has no model;
           disabled unless the pinned channel is "end to end" so the key never crosses unpinned TLS */}
-      {trunk && settings && (settings.has_model === false || !(settings.models && settings.models.length > 0)) && (
-        <section
-          className={`oz-blk ${reachable ? '' : 'oz-gone'}`}
-          data-testid="root-model-block"
-          data-pin-state={pin}
-        >
-          <h2>set a model</h2>
-          {pin !== 'pinned' && (
-            <p className="mb-2 text-[11px] text-[var(--oz-dim)]" data-testid="model-pin-guard">
-              disabled until the channel is end to end
-            </p>
-          )}
-          <div className="oz-chips mb-2.5">
-            {MODEL_PRESETS.map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                disabled={pin !== 'pinned' || !reachable || modelBusy}
-                aria-pressed={provider === p.id}
-                data-testid={`model-provider-${p.id}`}
-                onClick={() => pickProvider(p.id)}
-              >
-                {p.label}
-              </button>
-            ))}
-            {otherRoots.map((r) => (
-              <button
-                key={`same:${r}`}
-                type="button"
-                disabled={pin !== 'pinned' || !reachable || modelBusy}
-                aria-pressed={provider === `same:${r}`}
-                data-testid={`model-provider-same-${r}`}
-                onClick={() => pickProvider(`same:${r}`)}
-              >
-                same as {r}
-              </button>
-            ))}
-          </div>
-          {!provider.startsWith('same:') && (
-            <div className="flex flex-col gap-2">
-              {provider === 'other' && (
-                <>
-                  <input
-                    value={mUrl}
-                    onChange={(e) => setMUrl(e.target.value)}
-                    disabled={pin !== 'pinned' || !reachable || modelBusy}
-                    placeholder="https://…"
-                    aria-label="Provider address"
-                    data-testid="model-url"
-                    className="oz-field"
-                  />
-                  <div className="oz-chips">
-                    {(['openai', 'anthropic'] as const).map((st) => (
-                      <button
-                        key={st}
-                        type="button"
-                        disabled={pin !== 'pinned' || !reachable || modelBusy}
-                        aria-pressed={mStyle === st}
-                        data-testid={`model-style-${st}`}
-                        onClick={() => setMStyle(st)}
-                      >
-                        {st}
-                      </button>
-                    ))}
-                  </div>
-                </>
-              )}
-              <input
-                value={mModel}
-                onChange={(e) => setMModel(e.target.value)}
-                disabled={pin !== 'pinned' || !reachable || modelBusy}
-                placeholder="model name"
-                aria-label="Model"
-                data-testid="model-name"
-                className="oz-field"
-              />
-              <input
-                type="password"
-                autoComplete="off"
-                value={mKey}
-                onChange={(e) => setMKey(e.target.value)}
-                disabled={pin !== 'pinned' || !reachable || modelBusy}
-                placeholder={provider === 'other' ? 'API key (optional on local network)' : 'API key'}
-                aria-label="API key"
-                data-testid="model-key"
-                className="oz-field"
-              />
-            </div>
-          )}
-          <div className="mt-2.5 flex items-center gap-2">
-            <button
-              type="button"
-              disabled={pin !== 'pinned' || !reachable || modelBusy || (!provider.startsWith('same:') && (!mModel.trim() || !mUrl.trim()))}
-              data-testid="model-save"
-              className="oz-k ok px-3"
-              onClick={() => void saveModel()}
-            >
-              {modelBusy ? 'saving…' : 'save model'}
-            </button>
-            {modelSaved && (
-              <span className="text-[11px] text-[var(--oz-success)]" data-testid="model-saved">
-                {modelSaved}
-              </span>
+      {trunk &&
+        settings &&
+        (settings.has_model === false || !(settings.models && settings.models.length > 0)) && (
+          <section
+            className={`oz-blk ${reachable ? '' : 'oz-gone'}`}
+            data-testid="root-model-block"
+            data-pin-state={pin}
+          >
+            <h2>set a model</h2>
+            {pin !== 'pinned' && (
+              <p className="mb-2 text-[11px] text-[var(--oz-dim)]" data-testid="model-pin-guard">
+                disabled until the channel is end to end
+              </p>
             )}
-          </div>
-        </section>
-      )}
-
-      {/* world (saved for that computer) */}
-      <section className={`oz-blk ${reachable ? '' : 'oz-gone'}`} data-testid="root-world-block">
-        <h2>theme</h2>
-        <WorldPicker current={current} disabled={!reachable} onPick={(w) => void pickWorld(w)} />
-      </section>
+            <div className="oz-chips mb-2.5">
+              {MODEL_PRESETS.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  disabled={pin !== 'pinned' || !reachable || modelBusy}
+                  aria-pressed={provider === p.id}
+                  data-testid={`model-provider-${p.id}`}
+                  onClick={() => pickProvider(p.id)}
+                >
+                  {p.label}
+                </button>
+              ))}
+              {otherRoots.map((r) => (
+                <button
+                  key={`same:${r}`}
+                  type="button"
+                  disabled={pin !== 'pinned' || !reachable || modelBusy}
+                  aria-pressed={provider === `same:${r}`}
+                  data-testid={`model-provider-same-${r}`}
+                  onClick={() => pickProvider(`same:${r}`)}
+                >
+                  same as {r}
+                </button>
+              ))}
+            </div>
+            {!provider.startsWith('same:') && (
+              <div className="flex flex-col gap-2">
+                {provider === 'other' && (
+                  <>
+                    <input
+                      value={mUrl}
+                      onChange={(e) => setMUrl(e.target.value)}
+                      disabled={pin !== 'pinned' || !reachable || modelBusy}
+                      placeholder="https://…"
+                      aria-label="Provider address"
+                      data-testid="model-url"
+                      className="oz-field"
+                    />
+                    <div className="oz-chips">
+                      {(['openai', 'anthropic'] as const).map((st) => (
+                        <button
+                          key={st}
+                          type="button"
+                          disabled={pin !== 'pinned' || !reachable || modelBusy}
+                          aria-pressed={mStyle === st}
+                          data-testid={`model-style-${st}`}
+                          onClick={() => setMStyle(st)}
+                        >
+                          {st}
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                )}
+                <input
+                  value={mModel}
+                  onChange={(e) => setMModel(e.target.value)}
+                  disabled={pin !== 'pinned' || !reachable || modelBusy}
+                  placeholder="model name"
+                  aria-label="Model"
+                  data-testid="model-name"
+                  className="oz-field"
+                />
+                <input
+                  type="password"
+                  autoComplete="off"
+                  value={mKey}
+                  onChange={(e) => setMKey(e.target.value)}
+                  disabled={pin !== 'pinned' || !reachable || modelBusy}
+                  placeholder={
+                    provider === 'other' ? 'API key (optional on local network)' : 'API key'
+                  }
+                  aria-label="API key"
+                  data-testid="model-key"
+                  className="oz-field"
+                />
+              </div>
+            )}
+            <div className="mt-2.5 flex items-center gap-2">
+              <button
+                type="button"
+                disabled={
+                  pin !== 'pinned' ||
+                  !reachable ||
+                  modelBusy ||
+                  (!provider.startsWith('same:') && (!mModel.trim() || !mUrl.trim()))
+                }
+                data-testid="model-save"
+                className="oz-k ok px-3"
+                onClick={() => void saveModel()}
+              >
+                {modelBusy ? 'saving…' : 'save model'}
+              </button>
+              {modelSaved && (
+                <span className="text-[11px] text-[var(--oz-success)]" data-testid="model-saved">
+                  {modelSaved}
+                </span>
+              )}
+            </div>
+          </section>
+        )}
 
       {/* Settings v2: the two rows behind which the roles, the harnesses and the providers live
           (storyboard H1/T1/…: the same two rows on every root) */}
       <section className={`oz-blk ${reachable ? '' : 'oz-gone'}`} data-testid="root-rows-block">
         <ul className="plist">
+          {isHome && (
+            <li className="prow">
+              <Link
+                href="/session/main/settings"
+                data-testid="main-session-link"
+                className="oz-k bar"
+              >
+                <span className="truncate">MAIN&apos;s session ›</span>
+              </Link>
+            </li>
+          )}
           <li className="prow">
             <Link href={`/roots/${hs}/harnesses`} data-testid="harnesses-link" className="oz-k bar">
               <span className="truncate">harnesses ›</span>

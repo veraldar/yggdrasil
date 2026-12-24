@@ -7,8 +7,6 @@
 
 import { useParams } from 'next/navigation';
 import { useCallback, useEffect, useState } from 'react';
-import Link from 'next/link';
-import { LineIcon } from '@/components/line-icon';
 
 type ProfileDetail = {
   name: string;
@@ -55,9 +53,6 @@ export default function ProfileDetailPage() {
   return (
     <main className="mx-auto flex min-h-dvh max-w-md flex-col px-3 pb-6">
       <header className="oz-head justify-start gap-2.5">
-        <Link href="/settings/profiles" className="oz-k sm">
-          <LineIcon name="back" size={13} /> back
-        </Link>
         <span className="text-[13px] truncate">{profile?.name || id}</span>
       </header>
 

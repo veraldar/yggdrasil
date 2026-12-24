@@ -48,7 +48,7 @@ function Harnesses({ rootId }: { rootId: string }) {
       data-testid="harnesses-page"
       data-root={rootId}
     >
-      <SvHead href={`/roots/${hs}/settings`} back="settings" what="harnesses" root={rootName} />
+      <SvHead what="harnesses" root={rootName} />
 
       {!rows && (
         <p className="pt-6 text-center text-xs text-[var(--oz-dim)]">

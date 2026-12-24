@@ -1,33 +1,28 @@
 'use client';
 
-/** /settings — about, world, then the rows: harnesses › and roles › (Settings v2: both live under the
+/** /settings — look · per root (addendum 17 L1), then the rows: harnesses › and roles › (Settings v2: both live under the
  *  home root, /roots/<home>/harnesses and /roots/<home>/roles — the same two rows sit on every
  *  root's own settings page), walk-through, voice tests (+ "account & devices ›" behind a v1
  *  trunk). The world list is the theme switch (components/world-picker.tsx, the same list a
  *  computer's settings tab shows). Tapping applies at once via next-themes — one data-theme
  *  attribute on <html>, transitions suppressed for the swap frame. */
-import { useHomeHref } from '@/lib/home-path';
 import { useEffect, useState } from 'react';
 import { useTheme } from 'next-themes';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { LineIcon } from '@/components/line-icon';
+import { RootsKey } from '@/components/app/header-parts';
+import { LookPerRoot } from '@/components/app/look-per-root';
 import { HOME_ROOT_KEY, type Tree } from '@/components/roots-sheet';
-import { WorldPicker } from '@/components/world-picker';
 import { useTrunkMode } from '@/lib/auth-mode';
 import { VERSION } from '@/lib/version';
 import { VOICE_TEST_SLUG, ensureVoiceTestRoom, setVoiceTest, voiceTestOn } from '@/lib/voice-test';
 import { chosenWorld } from '@/lib/worlds';
 
 export default function SettingsPage() {
-  const homeHref = useHomeHref();
   const router = useRouter();
   // v1 (trunk mode): the account, its 2FA and the devices live on the trunk — one link there
   const trunk = useTrunkMode();
-  const { theme, setTheme } = useTheme();
-  // next-themes only knows the stored theme after mount — render no
-  // "current" marker on the server pass instead of a wrong one
-  const [mounted, setMounted] = useState(false);
+  const { setTheme } = useTheme();
   // voice tests in their own room (lib/voice-test.ts) — device-local
   const [vt, setVt] = useState(false);
   const [vtBusy, setVtBusy] = useState(false);
@@ -51,7 +46,6 @@ export default function SettingsPage() {
   // the home root's name — picking a world here also persists it on the home root
   const [homeRoot, setHomeRoot] = useState('');
   useEffect(() => {
-    setMounted(true);
     setVt(voiceTestOn());
     try {
       setHomeRoot(localStorage.getItem(HOME_ROOT_KEY) || '');
@@ -85,51 +79,23 @@ export default function SettingsPage() {
     }
   }
 
-  const current = mounted ? theme : undefined;
   // the home root's own pages: /roots/<home name>/… (the name is known once the tree is read)
   const homeBase = homeRoot ? `/roots/${encodeURIComponent(homeRoot)}` : '';
 
   return (
     <main className="mx-auto flex min-h-dvh max-w-md flex-col px-3 pb-6">
-      <header className="oz-head justify-start gap-2.5">
-        <Link href={homeHref} className="oz-k sm">
-          <LineIcon name="back" size={13} /> back
-        </Link>
-        <span className="text-[13px]">settings</span>
+      {/* roots key + title: no back key (back is the phone's) and no ⋮; the title is no link (rev 2.9, addendum 17 L0/L2a) */}
+      <header className="oz-head oz-head2" data-testid="settings-head">
+        <div className="oz-hl">
+          <RootsKey />
+        </div>
+        <div className="oz-slug min-w-0 flex-1 truncate text-[13px]" data-testid="settings-title">
+          settings
+        </div>
       </header>
 
-      <section className="oz-blk">
-        <h2>about</h2>
-        <ul className="oz-kv">
-          <li>
-            <span>bifrost</span>
-            <span>{VERSION} · a Veraldar product.</span>
-            <span />
-          </li>
-          <li>
-            <span>license</span>
-            <span>AGPL-3.0</span>
-            <span />
-          </li>
-        </ul>
-      </section>
-
-      <section className="oz-blk">
-        <h2>theme</h2>
-        <WorldPicker
-          current={current}
-          onPick={(w) => {
-            setTheme(w);
-            if (homeRoot) {
-              void fetch(`/api/roots/${encodeURIComponent(homeRoot)}/theme`, {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ theme: w }),
-              }).catch(() => {});
-            }
-          }}
-        />
-      </section>
+      {/* L1: every root's look first; a root's world is now its yggdrasil theme chip on its look (the theme block left this page) */}
+      <LookPerRoot />
 
       {/* the simple menu (owner feedback): rows, nothing else — harnesses and roles open their
           pages under the home root; walk-through re-walks in the test room; voice tests toggle
@@ -146,11 +112,19 @@ export default function SettingsPage() {
         <ul className="plist">
           <li className="prow">
             {homeBase ? (
-              <Link href={`${homeBase}/harnesses`} data-testid="harnesses-link" className="oz-k bar">
+              <Link
+                href={`${homeBase}/harnesses`}
+                data-testid="harnesses-link"
+                className="oz-k bar"
+              >
                 <span className="truncate">harnesses ›</span>
               </Link>
             ) : (
-              <span className="oz-k bar opacity-50" aria-disabled="true" data-testid="harnesses-link">
+              <span
+                className="oz-k bar opacity-50"
+                aria-disabled="true"
+                data-testid="harnesses-link"
+              >
                 <span className="truncate">harnesses ›</span>
               </span>
             )}
@@ -206,6 +180,21 @@ export default function SettingsPage() {
         </ul>
         {walkErr && <p className="note text-[var(--oz-danger)]">{walkErr}</p>}
         {vtErr && <p className="note text-[var(--oz-danger)]">{vtErr}</p>}
+      </section>
+      <section className="oz-blk">
+        <h2>about</h2>
+        <ul className="oz-kv">
+          <li>
+            <span>bifrost</span>
+            <span>{VERSION} · a Veraldar product.</span>
+            <span />
+          </li>
+          <li>
+            <span>license</span>
+            <span>AGPL-3.0</span>
+            <span />
+          </li>
+        </ul>
       </section>
     </main>
   );

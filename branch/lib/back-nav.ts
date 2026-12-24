@@ -1,4 +1,5 @@
-/** A "back" arrow must walk the history, not extend it (owner 11-28: session → artifacts →
+/** (rev 2.8: no page has a back arrow any more — `backStep` stays for the notification tap below.)
+ *  A "back" arrow must walk the history, not extend it (owner 11-28: session → artifacts →
  *  artifact, then back, back landed on the artifact again). The artifacts screen's arrow was a
  *  plain link: it PUSHED the page the phone had just come from, so the stack read
  *  [list, session, gallery, session] and the next back went to the gallery — and one more to the
@@ -35,19 +36,6 @@ export function backStep(
 }
 
 type Nav = { entries(): { url?: string | null }[]; currentEntry?: { index: number } | null };
-
-/** the arrow's action, run in the browser (a no-op where the Navigation API is missing: 'replace') */
-export function goBackTo(target: string, replace: (href: string) => void): void {
-  const nav = (globalThis as { navigation?: Nav }).navigation;
-  let step: 'back' | 'replace' = 'replace';
-  try {
-    step = backStep(target, nav?.entries(), nav?.currentEntry?.index);
-  } catch {
-    /* fall through to replace */
-  }
-  if (step === 'back') window.history.back();
-  else replace(target);
-}
 
 /** A notification tap names a session: 'stay' when the page is on it, 'back' when the entry below
  *  is it (the phone came from there), else 'replace' — never a new entry on top of the screen the

@@ -27,7 +27,6 @@ function Harness({ rootId, name }: { rootId: string; name: string }) {
   const enc = encodeURIComponent(rootId);
   const ident = useRootIdentity();
   const rootName = ident.label;
-  const hs = encodeURIComponent(ident.slug);
   const b = useRootBundle(rootId, { rows: true });
   const mu = useMayUse(rootId, b.rows, b.reload);
   const [at, setAt] = useState(0);
@@ -106,7 +105,7 @@ function Harness({ rootId, name }: { rootId: string; name: string }) {
       data-root={rootId}
       data-harness={name}
     >
-      <SvHead href={`/roots/${hs}/harnesses`} back="harnesses" what={label} root={rootName} />
+      <SvHead what={label} root={rootName} />
 
       {!b.rows || !row ? (
         <p className="pt-6 text-center text-xs text-[var(--oz-dim)]">

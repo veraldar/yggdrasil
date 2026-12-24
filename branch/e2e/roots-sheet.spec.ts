@@ -191,11 +191,11 @@ test('roots sheet → a computer\'s page: its settings, theme saved on lab, sess
   });
 
   await test.step('its settings (its name): pick terminus on lab → saved on lab brain + page wears terminus', async () => {
-    await page.getByTestId('home-title').tap();
+    await page.goto('/roots/lab/settings'); // no title is a link (rev 2.9)
     await page.waitForURL(/\/roots\/lab\/settings$/, { timeout: 20_000 });
-    await expect(page.getByTestId('root-world-block')).toBeVisible();
+    await expect(page.getByTestId('root-skin-block')).toBeVisible();
     await expect(page.getByTestId('roots-state')).toHaveText('on', { timeout: 20_000 });
-    await page.locator('[data-testid="world-pick"][data-world="terminus"]').tap();
+    await page.locator('[data-testid="skin-theme"][data-skin="yggdrasil"][data-theme-id="terminus"]').tap();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'terminus');
     await expect
       .poll(async () => ((await (await request.get(`${LAB}/root`)).json()) as RootJ).theme, {
@@ -203,7 +203,7 @@ test('roots sheet → a computer\'s page: its settings, theme saved on lab, sess
       })
       .toBe('terminus');
     await shot(page, 'lab-settings');
-    await page.getByTestId('settings-back').tap();
+    await page.goBack(); // no back key: the phone's back
     await page.waitForURL(/\/roots\/lab$/, { timeout: 20_000 });
   });
 
@@ -218,7 +218,8 @@ test('roots sheet → a computer\'s page: its settings, theme saved on lab, sess
     await expect(page.getByTestId('session-root-tag')).toHaveCount(0); // the root chip is gone (12-02)
     // its MAIN header carries lab's artifacts key in the row itself, the list button closed
     // (owner 12-03: "the button to access artifacts on MAIN is gone from the header")
-    await expect(page.getByTestId('head-toggle')).toHaveAttribute('aria-expanded', 'false');
+    await expect(page.getByTestId('more-key')).toHaveAttribute('aria-expanded', 'false'); // ⋮ closed: the log key is behind it
+    await expect(page.getByTestId('head-toggle')).toHaveCount(0);
     await expect(page.getByTestId('head-more')).toHaveCount(0);
     const key = page.locator('header.oz-head').getByTestId('artifacts-key');
     await expect(key).toBeVisible({ timeout: 20_000 });

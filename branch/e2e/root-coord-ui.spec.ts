@@ -1,5 +1,6 @@
 import { type APIRequestContext, type Page, devices, expect, test } from '@playwright/test';
 import { gotoHome } from './home';
+import { openMainSessionSettings, tapMore } from './more-menu';
 
 /** ROOT-COORD UI fixes (11-13), driven like a person on a phone (Pixel 7, taps, no reloads)
  *  against a root-coord brain on a real upstream: E2E_OC_URL = that brain, PW_BASE_URL = this
@@ -121,7 +122,7 @@ test('settings: one role section — MAIN shows coordinator, locked on the root,
 }) => {
   const main = await mainOf(request);
   await page.goto(`/session/main?id=${main.id}`);
-  await page.getByRole('link', { name: 'session settings' }).tap();
+  await openMainSessionSettings(page);
   await page.waitForURL(/\/session\/main\/settings/);
   const blk = (h: string) =>
     page.locator('.oz-blk', { has: page.getByRole('heading', { name: h, exact: true }) });
@@ -163,7 +164,7 @@ test('settings: another session switches (after what changes), never to the coor
     const research = agents.find((a) => a.name === 'research');
     test.skip(!research, 'this brain has no research profile');
     await page.goto(`/session/${s.title}?id=${s.id}`);
-    await page.getByRole('link', { name: 'session settings' }).tap();
+    await tapMore(page, 'settings-key');
     const blk = page.locator('.oz-blk', {
       has: page.getByRole('heading', { name: 'role', exact: true }),
     });
@@ -240,7 +241,7 @@ test('full log on MAIN: internal turns + tool calls behind the header key', asyn
   const started = page.locator('.oz-log', { hasText: 'session_start' });
   await expect(inbox).toHaveCount(0); // the clean conversation is the default
   await expect(started).toHaveCount(0);
-  await page.getByTestId('head-toggle').tap();
+  await tapMore(page, 'head-toggle');
   const key = page.getByRole('button', { name: 'show the full log' });
   await key.tap();
   await expect(inbox.last()).toBeVisible({ timeout: 20_000 });
@@ -270,7 +271,7 @@ test('roles: from MAIN settings — no claude/agy roles, the harnesses, make tes
   try {
     // MAIN's settings → roles
     await page.goto(`/session/main?id=${main.id}`);
-    await page.getByRole('link', { name: 'session settings' }).tap();
+    await openMainSessionSettings(page);
     await page.getByRole('link', { name: 'roles ›' }).tap();
     await page.waitForURL(ROLES_URL);
     // claude and agy are harnesses now, not roles — and the harnesses are their own pages, not a roles block
@@ -318,7 +319,7 @@ test('roles: from MAIN settings — no claude/agy roles, the harnesses, make tes
 
     // a throwaway session: on glm-5.2 first, then it takes tester — what changes comes first
     await page.goto(`/session/${s.title}?id=${s.id}`);
-    await page.getByRole('link', { name: 'session settings' }).tap();
+    await tapMore(page, 'settings-key');
     await page.waitForURL(/\/settings$/);
     const modelPick = page.locator('.oz-pick');
     await modelPick.tap();
@@ -444,7 +445,7 @@ test('roles: one shared prompt, stored once — edit it on the roles page, every
   try {
     // MAIN's settings → roles: the shared prompt, once, with the intent section
     await page.goto(`/session/main?id=${main.id}`);
-    await page.getByRole('link', { name: 'session settings' }).tap();
+    await openMainSessionSettings(page);
     await page.getByRole('link', { name: 'roles ›' }).tap();
     await page.waitForURL(ROLES_URL);
     const shared = page.getByLabel('shared prompt');

@@ -5,9 +5,6 @@
  *  the phone shows the same code — compare them, then add or refuse. Needs a
  *  paired device: without one the phone is sent to pair first. */
 import { useEffect, useState } from 'react';
-import Link from 'next/link';
-import { LineIcon } from '@/components/line-icon';
-import { useHomeHref } from '@/lib/home-path';
 
 type View = {
   req: string;
@@ -33,7 +30,6 @@ const SAID: Record<View['status'], string> = {
 };
 
 export default function JoinPage() {
-  const homeHref = useHomeHref();
   const [req, setReq] = useState('');
   const [view, setView] = useState<View | null>(null);
   const [status, setStatus] = useState('');
@@ -129,9 +125,6 @@ export default function JoinPage() {
   return (
     <main className="mx-auto flex min-h-dvh max-w-md flex-col px-3 pb-6">
       <header className="oz-head justify-start gap-2.5">
-        <Link href={homeHref} className="oz-k sm">
-          <LineIcon name="back" size={13} /> back
-        </Link>
         <span className="text-[13px]">join a machine</span>
       </header>
 
