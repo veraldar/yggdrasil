@@ -25,7 +25,7 @@ CUE_HZ = {"tick": (1100.0,), "line_lost": (784.0, 523.0), "line_back": (523.0, 7
 PERSONA = """You are a person using a hands-free voice assistant on your phone, walking around. You cannot see the screen: you only HEAR what the phone plays and you talk to it.
 How it works:
 - You talk; when your turn is finished you say "over". Until then the assistant waits for more.
-- When the assistant has RECEIVED your turn, the phone makes one soft tick, normally within 2 seconds of your "over". If no tick comes within about 8 seconds, your "over" did not arrive.
+- When the assistant has RECEIVED your turn, the phone makes one soft tick, normally within 2 seconds of your "over". If no tick comes within about 8 seconds, your "over" did not arrive — your habit then is to say "Over." again at once.
 - The assistant then thinks, and answers by voice. A reply can take many seconds to start.
 - If the phone's line to the assistant breaks you hear two notes going DOWN; when it is back you hear two notes going UP. The assistant did not hear anything you said while the line was down.
 - You can interrupt a reply by saying "stop".
@@ -33,7 +33,7 @@ How it works:
 - Say as little as you can, like on a phone: ONE short sentence (under 15 words), ending with "over" when it is a message to the assistant. Do not repeat your whole message unless you know the assistant missed it. Do not chat: once the assistant has answered what you wanted, you are done and say nothing.
 """
 
-ANSWER_FORMAT = """Reply with ONE JSON object and nothing else: {"say": "<the exact words you speak now>"} or {"say": null} if you just keep listening."""
+ANSWER_FORMAT = """Reply with ONE JSON object and nothing else: {"why": "<five words>", "say": "<the exact words you speak now>"} or {"why": "<five words>", "say": null} if you just keep listening."""
 
 
 def fmt_t(ms):
@@ -107,7 +107,7 @@ class LLM:
 
     def ask(self, system, user):
         body = {"model": self.model, "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
-                "max_tokens": 60, "temperature": 0.3, "chat_template_kwargs": {"enable_thinking": False}}
+                "max_tokens": 90, "temperature": 0.3, "chat_template_kwargs": {"enable_thinking": False}}
         r = urllib.request.Request(self.base + "/chat/completions", json.dumps(body).encode(),
                                    {"Authorization": "Bearer " + self.key, "Content-Type": "application/json"})
         self.calls += 1
@@ -150,6 +150,26 @@ class UserAgent:
         self.asks = []             # [{t, why, ms, said}]
         self.seen = 0              # events (by their number) taken in at the last decision
         self.spoke_end = 0         # ms: when he last stopped speaking (a silence is counted from there, not from where he began)
+        self.over_end = None       # ms: when he last said "over"
+
+    def note_spoke(self, t1, text):
+        self.spoke_end = t1
+        if re.search(r"\bover\b", text, re.I):
+            self.over_end = t1
+
+    def status(self, now):
+        """what he knows without looking at anything: how long since his "over" and whether a tick came, the state of the line by the notes"""
+        ev = self.tl.snapshot()
+        out = []
+        if self.over_end is not None:
+            ticks = sum(1 for e in ev if e["kind"] == "cue" and e["text"] == "tick" and e["t"] >= self.over_end - 300)
+            out.append(f'You last said "over" {(now - self.over_end) / 1000:.0f} s ago; ticks you have heard since then: {ticks or "none"}.')
+        notes = [e["text"] for e in ev if e["kind"] == "cue" and e["text"] in ("line_lost", "line_back")]
+        if notes and notes[-1] == "line_lost":
+            out.append("You heard the notes go DOWN and none up since: the line is down.")
+        elif notes:
+            out.append("The last notes you heard were the ones going UP: the line is back (what you said while it was down was not heard).")
+        return "\n".join(out)
 
     def due(self, now, speaking=False, phone_busy_until=0):
         """why to ask the model now (or None). `speaking`: he is talking. `phone_busy_until`: the phone's sound ended at / is going on."""
@@ -167,7 +187,8 @@ class UserAgent:
 
     def decide(self, now, why, silence_s):
         t0 = time.time()
-        user = (f"{self.goal}\n\nWhat has happened so far:\n{self.tl.render(now)}\n\nSilence since the last sound: {silence_s:.0f} s.\n"
+        st = self.status(now)
+        user = (f"{self.goal}\n\nWhat has happened so far:\n{self.tl.render(now)}\n\n{st + chr(10) if st else ''}Silence since the last sound: {silence_s:.0f} s.\n"
                 f"What do you say or do now?\n{ANSWER_FORMAT}")
         try:
             raw = self.llm.ask(PERSONA, user)

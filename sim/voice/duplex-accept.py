@@ -1031,7 +1031,7 @@ def run_reactive_play(self, scn, mode, llm, nocues=False, clip=False):
         rec["closes"] = rec["played_over"] or bool(RX.ANSWER_RX.search(intended))
         ua.append(rec)
         tl.add(r["t0"] - t0, "you", intended)
-        agent.spoke_end = r["t1"] - t0
+        agent.note_spoke(r["t1"] - t0, intended)
         return rec
 
     timed_out = final_asked = False
