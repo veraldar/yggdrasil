@@ -266,6 +266,13 @@ let playGate: (() => boolean) | null = null;
 export function setPlayGate(f: (() => boolean) | null): void {
   playGate = f;
 }
+/** S2 (lib/quiet-gate.ts): ms a reply that wants to start now must still wait for the owner's last sound to be
+ *  0.4 s old. null = no gate. Asked once per reply start (startSpeech / releaseSpeech). */
+let quietGate: (() => number) | null = null;
+let quietPending = false;
+export function setQuietGate(f: (() => number) | null): void {
+  quietGate = f;
+}
 let heldAt: { idx: number; offsetSec: number } | null = null; // where the held reply starts
 let pendingFloat: Float32Array | null = null; // received PCM not yet wrapped
 let pendingLen = 0;
@@ -500,6 +507,19 @@ function playPiece(idx: number, offsetSec = 0): void {
       set({ ready: true });
     }
     return;
+  }
+  if (quietPending && quietGate && curIdx < 0) {
+    // S2: asked once per start — a reply never steps on the tail of the owner's last word
+    quietPending = false;
+    const wait = quietGate();
+    if (wait > 0) {
+      const waitGen = gen;
+      diagEvent('voice', `quiet gate: the reply starts ${wait} ms from now (0.4 s after your last sound)`);
+      setTimeout(() => {
+        if (gen === waitGen && !held && curIdx < 0 && state.phase !== 'idle') playPiece(idx, offsetSec);
+      }, wait);
+      return;
+    }
   }
   const myGen = gen; // a play() settles later: by then another line may own the deck
   const [e0, e1] = ensureEls();
@@ -787,6 +807,7 @@ export function releaseSpeech(): void {
   armStall(gen);
   const h = heldAt;
   heldAt = null;
+  quietPending = true;
   if (h && !userPaused) playPiece(h.idx, h.offsetSec);
   else if (h) setPhase('paused');
 }
@@ -840,6 +861,7 @@ export function startSpeech(
   userPaused = false;
   held = !!opts.hold;
   gated = !!opts.gated && !held;
+  quietPending = gated; // only a reply the page chose to start (not the owner's own tap on ▶ / listen)
   heldAt = null;
   ensureEls();
   abort = new AbortController();
@@ -995,6 +1017,7 @@ export function stopSpeech(): void {
   userPaused = false;
   held = false;
   gated = false;
+  quietPending = false;
   heldAt = null;
   startedAt = 0;
   if (tickTimer) {

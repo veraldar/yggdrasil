@@ -75,6 +75,8 @@ async function recordSpeech(page: Page, secs: number, delayMs = 0) {
   });
   // audio the page starts: every play() of a media element, counted (any build of the page)
   await page.addInitScript(() => {
+    // S2 (lib/quiet-gate.ts): the fake capture device beeps all the time — the rig says when the room is quiet
+    (window as unknown as { __ozQuietIgnoreMic?: boolean }).__ozQuietIgnoreMic = true;
     const w = window as unknown as { __plays: number };
     w.__plays = 0;
     const orig = HTMLMediaElement.prototype.play;
@@ -96,7 +98,12 @@ async function enterHandsFree(page: Page) {
   await token;
   await expect(mic).not.toHaveClass(/opacity-50/, { timeout: 30_000 });
   await page.waitForTimeout(800);
-  await touchTap(page, mic);
+  // the tap that enters hands-free sometimes does not take (a rig entry flake, ~1 in 30); try again while the mic is still push-to-talk
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await touchTap(page, mic);
+    const entered = await page.getByTestId('free-phase').waitFor({ state: 'visible', timeout: 5_000 }).then(() => true, () => false);
+    if (entered || !(await mic.isVisible())) break;
+  }
   await expect(page.getByTestId('free-phase')).toBeVisible({ timeout: 10_000 });
   await page.waitForTimeout(2_500);
   await agent!.pushTurn(false);

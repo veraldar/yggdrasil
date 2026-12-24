@@ -291,6 +291,13 @@ export async function standInAgent(browser: Browser, lk: NonNullable<ReturnType<
         }
         return 'ok';
       });
+      // F1: a phone that was cut off and is back says so (line_back). An agent from before the fixes has no such method.
+      const wc = window as unknown as { __lineBacks: { cut_ms: number; why: string }[] };
+      wc.__lineBacks = [];
+      r.localParticipant.registerRpcMethod('line_back', async (data) => {
+        wc.__lineBacks.push(JSON.parse(data.payload));
+        return 'ok';
+      });
       // the tap on the bars asks the agent to commit the turn
       r.localParticipant.registerRpcMethod('commit_turn', async () => {
         ww.__commits++;
@@ -339,6 +346,17 @@ export async function standInAgent(browser: Browser, lk: NonNullable<ReturnType<
             .performRpc({ destinationIdentity: to, method: 'reply_early', payload: JSON.stringify({ turn, seq, text, done }) })
             .catch((e: Error) => `err: ${e.message}`),
         { turn, seq, text, done, to: `user_${room}` }
+      ),
+    /** every line_back the phone told this agent, in order */
+    lineBacks: () => page.evaluate(() => (window as unknown as { __lineBacks: { cut_ms: number; why: string }[] }).__lineBacks),
+    /** any RPC the agent can make to the phone (voice_command with fields …): the phone's answer */
+    call: (method: string, payload: Record<string, unknown>) =>
+      page.evaluate(
+        ({ method, payload, to }) =>
+          (window as unknown as { __room: import('livekit-client').Room }).__room.localParticipant
+            .performRpc({ destinationIdentity: to, method, payload: JSON.stringify(payload) })
+            .catch((e: Error) => `err: ${e.message}`),
+        { method, payload, to: `user_${room}` }
       ),
     /** every mute/unmute of the owner's microphone the room saw, and whether it is muted now */
     micEvents: () => page.evaluate(() => (window as unknown as { __micEvents: { muted: boolean; at: number }[] }).__micEvents),

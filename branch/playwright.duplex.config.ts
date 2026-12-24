@@ -4,7 +4,7 @@ import { defineConfig } from '@playwright/test';
  *  one), run through sim/acceptance/duplex-e2e.sh (which starts it and sets SV_LK_*). */
 export default defineConfig({
   testDir: './e2e',
-  testMatch: 'duplex.spec.ts',
+  testMatch: process.env.DX_SPEC ? new RegExp(process.env.DX_SPEC) : /duplex\.spec\.ts$/,
   reporter: 'list',
   timeout: 120_000,
   use: { browserName: 'chromium' },

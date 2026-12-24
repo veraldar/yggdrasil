@@ -46,8 +46,10 @@ import {
   subscribeSpeech,
   setPlayFailHandler,
   setPlayGate,
+  setQuietGate,
   applyVoiceCommand,
 } from '@/lib/speech';
+import { noteMic, quietWait } from '@/lib/quiet-gate';
 import { shouldAutoSpeak } from '@/lib/auto-speak';
 import { EarlyReply } from '@/lib/early-speech';
 import { engineWord } from '@/lib/agents';
@@ -120,6 +122,7 @@ import {
   releaseMicDevice,
   servingAgent,
   tellDeckState,
+  tellLineBack,
   tellPhoneMode,
 } from '@/lib/voice-room';
 import { SignalFailed, signal, watchChannel } from '@/lib/voice-channel';
@@ -305,15 +308,16 @@ function useMicLevels(active: boolean, roomRef: RefObject<Room | null>) {
       width: number
     ) => {
       analyser.getByteFrequencyData(bins);
-      setLevels(
-        Array.from({ length: PTT_BARS }, (_, i) => {
-          let sum = 0;
-          const end = Math.min(lo + (i + 1) * width, bins.length);
-          let n = 0;
-          for (let b = lo + i * width; b < end; b++, n++) sum += bins[b];
-          return Math.min(1, (n ? sum / n : 0) / 255) * 2.2;
-        })
-      );
+      const lv = Array.from({ length: PTT_BARS }, (_, i) => {
+        let sum = 0;
+        const end = Math.min(lo + (i + 1) * width, bins.length);
+        let n = 0;
+        for (let b = lo + i * width; b < end; b++, n++) sum += bins[b];
+        return Math.min(1, (n ? sum / n : 0) / 255) * 2.2;
+      });
+      // S2: the quiet gate reads the owner's last sound off the same bars
+      if (Math.max(...lv) > 0.3) noteMic();
+      setLevels(lv);
       raf = requestAnimationFrame(() => tick(analyser, bins, lo, width));
     };
     const findTrack = setInterval(() => {
@@ -657,6 +661,34 @@ export default function SessionView({
   const deckText = deckSpeaking ? earlyEchoRef.current() || lastSpoken().text : '';
   useEffect(() => tellDeckState(roomRef.current, deckSpeaking, deckText), [deckSpeaking, deckText]);
   const modeRef = useRef<Mode>('text');
+  // S2: a reply the page starts waits until 0.4 s after the owner's last sound (lib/speech.ts asks once per start)
+  useEffect(() => {
+    setQuietGate(() => quietWait());
+    return () => setQuietGate(null);
+  }, []);
+  // F1: the agent dropped words the line cut off — it says so once (the card line + a short spoken line), never over his voice
+  const lostEndRef = useRef<(lang: 'fr' | 'en') => void>(() => {});
+  lostEndRef.current = (lang) => {
+    showNote({ glyph: '×', text: lang === 'fr' ? 'fin de phrase perdue' : 'lost the end of that' }, 10_000);
+    diagEvent('voice', 'lost the end of what you said — dropped, not sent');
+    if (turnOpenRef.current || getSpeech().phase !== 'idle') return; // his voice or a reply has the room: the card says it
+    startSpeech(lang === 'fr' ? "J'ai perdu la fin — tu peux répéter ?" : 'I lost the end of that — again?', slugNowRef.current);
+  };
+  // F1: the page in the background cuts the mic like the line does — told once it is back
+  useEffect(() => {
+    let hiddenAt = 0;
+    const onVis = () => {
+      if (document.hidden) {
+        hiddenAt = Date.now();
+        return;
+      }
+      const ms = hiddenAt ? Date.now() - hiddenAt : 0;
+      hiddenAt = 0;
+      if (ms > 1_000 && modeRef.current === 'free') void tellLineBack(roomRef.current, ms, 'background');
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => document.removeEventListener('visibilitychange', onVis);
+  }, []);
   const unmountedRef = useRef(false);
   const photoInputRef = useRef<HTMLInputElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -1994,6 +2026,16 @@ export default function SessionView({
           return 'bad-payload';
         }
       });
+      // F1: a reconnect of this room is a cut — told to the agent once the line is back
+      let cutAt = 0;
+      room.on(RoomEvent.Reconnecting, () => {
+        if (!cutAt) cutAt = Date.now();
+      });
+      room.on(RoomEvent.Reconnected, () => {
+        const ms = cutAt ? Date.now() - cutAt : 0;
+        cutAt = 0;
+        if (ms > 0 && modeRef.current === 'free') void tellLineBack(room, ms, 'reconnected');
+      });
       // duplex 12-17 (R7): the agent tells the phone each time the owner's turn opens or closes
       room.localParticipant.registerRpcMethod('turn_state', async (data) => {
         try {
@@ -2007,7 +2049,7 @@ export default function SessionView({
       // voice commands (owner 11-13): "stop" / "faster" / "slower" said over a reply — the agent
       // recognizes the whole utterance and the deck does what its buttons do (never a message)
       room.localParticipant.registerRpcMethod('voice_command', async (data) => {
-        let o: { cmd?: unknown } | null = null;
+        let o: { cmd?: unknown; lang?: unknown } | null = null;
         try {
           o = JSON.parse(data.payload);
         } catch {
@@ -2015,6 +2057,11 @@ export default function SessionView({
         }
         const cmd = typeof o?.cmd === 'string' ? o.cmd : '';
         diagEvent('voice', `voice command: ${cmd}`);
+        // F1: the line cut the end of what the owner said — the agent dropped it and asks once
+        if (cmd === 'lost_end') {
+          lostEndRef.current(o?.lang === 'fr' ? 'fr' : 'en');
+          return 'ok';
+        }
         // "switch to thor" (C1, lib/root-switch.ts): answered at once (the agent waits for the
         // answer), acted on right after — the jump leaves this room
         if (cmd === 'switch' || cmd === 'switch_dropped') {
