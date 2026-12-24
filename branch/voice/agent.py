@@ -672,6 +672,7 @@ class OpenCodeLLM(llm.LLM):
         # how many times the session handed a turn to this LLM (OpenCodeStream._run entered): a
         # keyword commit that leaves it unchanged was lost inside livekit (see _confirm_commit)
         self.runs = 0
+        self.active = 0  # turns being run right now (OpenCodeStream._run entered, not yet left)
         # root switch (slice 1): set by the entrypoint. `held_turn(text)` sees a held or tapped
         # turn's words before they go to the brain and answers True when it acted on them itself
         # (a switch command, an armed yes/no): nothing is posted. `on_refused(e, text)` hears a
@@ -947,6 +948,13 @@ class OpenCodeStream(LLMStream):
         self._oc = llm
 
     async def _run(self) -> None:
+        self._oc.active += 1  # J2: a reply is being made — the owner's filler over this wait opens no turn
+        try:
+            await self._run_turn()
+        finally:
+            self._oc.active -= 1
+
+    async def _run_turn(self) -> None:
         self._oc.runs += 1
         messages = self._chat_ctx.messages()
         logger.debug(
@@ -2077,6 +2085,7 @@ async def entrypoint(ctx: JobContext) -> None:
     def _ordinary(item: tuple) -> None:
         """A final as before the switch existed: a deck command, the playing-reply drop, the buffer
         and its keyword commit."""
+        nonlocal turn_text
         transcript, heard, speaking, over_reply = item
         cmd = command_of(transcript, over_reply) or command_of(heard, over_reply)
         if cmd and mode_state["mode"] == "free":
@@ -2109,11 +2118,29 @@ async def entrypoint(ctx: JobContext) -> None:
                 _clear_turn("o3")
                 logger.info("[voice] %s — opens no turn: %r", "over the reply" if over_reply else "right after the reply", heard[:40])
                 return
+        if turn_fixes is not None and not _norm(heard).endswith("over"):
             # J1: ONE word heard over the playing reply that is no command (taken above) and no armed yes/no (taken
-            # before this): "Oh." "The." "So." "Master." "Um." "嗯。" — junk of the recogniser, never a pause
-            if over_reply and turn_fixes.real_words(heard) <= 1:
+            # before this): "Oh." "The." "So." "Master." "Um." "嗯。" — junk of the recogniser, never a pause.
+            # J2 (replay rig 12-24): the same for what the recogniser makes of a filler in two or three words ("The
+            # same." "The. So."), a hyphenated sound ("Ram-Mem."), and while the reply is still being made (nothing
+            # audible yet: the words would open a turn that holds it). Whatever junk an earlier word left in the turn
+            # is dropped with it — filler is never left in turn_text, so the turn closes again.
+            residue = turn_text.strip()
+            if (
+                (over_reply or oc_llm.active > 0)
+                and turn_fixes.is_junk(heard)
+                and (not residue or turn_fixes.is_junk(residue))
+            ):
+                if residue:
+                    turn_text = ""
+                    buffered["n"] = 0
+                    try:
+                        session.clear_user_turn()
+                    except Exception as e:  # noqa: BLE001
+                        logger.warning("j2 clear: %s", e)
                 _clear_turn("j1")
-                logger.info("[voice] one word over the reply — it goes on: %r", heard[:40])
+                _sync_turn_state()
+                logger.info("[voice] filler over the reply — it goes on: %r", heard[:40])
                 return
         if speaking:
             logger.info("owner's words over a playing reply — their turn opens, the reply pauses: %r", heard[:80])

@@ -4,6 +4,9 @@
   O3  "thanks" / "ok thanks" after a reply (and noise over one) opens no turn
   J1  a single word over a playing reply that is no command and no armed yes/no never pauses it
       ("Oh." "The." "So." "Master." "Um." "嗯。" "哦。" "好的。")
+  J2  …and neither does what the recogniser makes of a filler in two or three words ("The same." "The. So."
+      "Oh. The. So."), a hyphenated sound ("Ram-Mem."), nor — while the reply is still being made — any of these:
+      it opens no turn, and filler never stays in the turn (replay rig 12-24, Mac STT)
 This module holds no livekit import: the pure parts, tested alone and through the agent (test_fixes.py).
 """
 from __future__ import annotations
@@ -14,13 +17,17 @@ from collections import deque
 O3_WINDOW_S = 5.0  # a backchannel / thanks this soon after a reply ends opens no turn
 THANKS_WORDS = {"thanks", "thank", "you", "merci", "beaucoup", "cheers", "ta"}
 _CJK = re.compile(r"[\u4e00-\u9fff]+")
+# J2: what the Mac STT writes for a Chinese 嗯 / 哦 clip or a hum (replay c03/c04 logs): function words and fillers
+JUNK_WORDS = {"oh", "the", "so", "then", "a", "uh", "um", "umm", "er", "eh", "ah", "huh", "hm", "hmm", "mm", "mmm"}
+JUNK_PHRASES = {"the same"}
+JUNK_MAX_WORDS = 3
 
 
 def real_words(text: str) -> int:
     """How many words an utterance has, for J1: spaced words count one each; a run of CJK characters (no spaces
     between words) counts one per two characters, at least one ("嗯" "好的" = 1, "请停一下" = 2)."""
     n = 0
-    for tok in re.sub(r"[^\w']+", " ", text.lower()).split():
+    for tok in re.sub(r"[^\w'\-]+", " ", text.lower()).replace("-", "").split():  # "Ram-Mem." is one sound
         runs = _CJK.findall(tok)
         if not runs:
             n += 1
@@ -28,6 +35,20 @@ def real_words(text: str) -> int:
         n += sum(max(1, len(r) // 2) for r in runs)
         n += len(_CJK.sub(" ", tok).split())
     return n
+
+
+def is_junk(text: str) -> bool:
+    """J1/J2: one real word, or at most three words that are all filler / function words, or a known rendering of a
+    filler ("The same."): what the recogniser makes of a hum, a cough, a click, a short non-English sound."""
+    n = real_words(text)
+    if n <= 1:
+        return True
+    if n > JUNK_MAX_WORDS:
+        return False
+    words = re.sub(r"[^\w' ]+", " ", text.lower()).split()
+    if " ".join(words) in JUNK_PHRASES:
+        return True
+    return bool(words) and all(w in JUNK_WORDS for w in words)
 
 
 class Line:

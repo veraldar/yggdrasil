@@ -187,6 +187,81 @@ async def j1_arm():
     check("J1h 'over' alone is never swallowed", sent("voice_command") == [] and (s.commits != [] or states() == [True]), (states(), s.commits))
 
 
+async def j2_arm():
+    """J2 (replay rig 12-24, live Mac STT): junk the recogniser makes of a filler is never a pause and never left in the turn"""
+    # a hyphenated sound is one sound: 'Ram-Mem.' 'Lam-Mem.' (replay c04 15:10, 13:43) — J1 counted it as two words
+    for w in ("Ram-Mem.", "Lam-Mem.", "Ram-mim"):
+        s, rpc = await boot_as()
+        await speak(rpc, True)
+        RPCS.clear()
+        await emit(s, w)
+        check(f"J2a {w!r} over the playing reply: one sound, no pause, nothing buffered",
+              True not in states() and json.loads(await call(rpc, "turn_open"))["open"] is False, (states(), s.commits))
+    # what the Mac STT made of a Chinese 嗯 / 哦 clip (replay c04, 6 runs): 'The same.' 'The. So.' 'Oh. The. So.' 'Oh Then So'
+    for w in ("The same.", "The. So.", "Oh. The. So.", "Oh Then So", "Oh, the."):
+        s, rpc = await boot_as()
+        await speak(rpc, True)
+        RPCS.clear()
+        await emit(s, w)
+        check(f"J2b {w!r} (the STT's rendering of a filler) over the playing reply: no pause, nothing buffered",
+              True not in states() and json.loads(await call(rpc, "turn_open"))["open"] is False, (states(), s.commits))
+    s, rpc = await boot_as()
+    await speak(rpc, True)
+    RPCS.clear()
+    await emit(s, "The same thing again")
+    check("J2c words that are not all filler ('The same thing again') still pause the reply", states() == [True], states())
+    # junk left in the turn by an earlier junk (nothing was playing then): the next junk over the reply cleans it and the
+    # turn closes — it never stays open on filler (replay c04: open at the end in 4/4 runs, both modes)
+    s, rpc = await boot_as()
+    await emit(s, "Oh.")  # nothing plays: an ordinary turn word, as today (J1f)
+    check("J2d0 …it opens a turn (nothing plays)", states() == [True], states())
+    await speak(rpc, True)
+    await emit(s, "The same.")
+    check("J2d filler heard over the reply while the turn only holds filler: the turn is closed again, nothing buffered",
+          states()[-1:] == [False] and json.loads(await call(rpc, "turn_open"))["open"] is False, states())
+    # the owner's reply is on its way (the brain is still working, nothing audible yet): filler never opens a turn that
+    # would hold it (replay c03 new: 'Oh. The. So.' left in the turn, the reply held — open at the end in 3/4 runs)
+    for w in ("Oh.", "The.", "So.", "The same.", "Ram-Mem."):
+        s, rpc = await boot_as()
+        s.llm.active = 1
+        RPCS.clear()
+        await emit(s, w)
+        check(f"J2e {w!r} while the reply is still being made: no turn opened, nothing buffered",
+              True not in states() and json.loads(await call(rpc, "turn_open"))["open"] is False, (states(), s.commits))
+    s, rpc = await boot_as()
+    s.llm.active = 1
+    RPCS.clear()
+    await emit(s, "wait I meant the other one")
+    check("J2f real words while the reply is being made still open the turn", states() == [True], states())
+    s, rpc = await boot_as()
+    s.llm.active = 0
+    RPCS.clear()
+    await emit(s, "Oh.")
+    check("J2g no reply on its way and none playing: filler is an ordinary turn word (as today)", states() == [True], states())
+    s, rpc = await boot_as()
+    s.llm.active = 1
+    await call(rpc, "expect_yes", json.dumps({"then": "send", "ttl_ms": 60_000}))
+    await emit(s, "Yes.")
+    check("J2h …but a yes an armed question waits for is still its answer (sent), reply being made or not", s.commits != [], (states(), s.commits))
+
+    # the exact sequences of the replay logs: c04 (two CJK fillers over the reply) and c03 (three junk words while the
+    # reply is being made, nothing audible) — the turn is closed at the end, the reply never paused, nothing sent
+    s, rpc = await boot_as()
+    await speak(rpc, True)
+    RPCS.clear()
+    for w in ("The same.", "The same."):
+        await emit(s, w)
+    check("J2i c04 as logged: 'The same.' ×2 over the reply — never paused, turn closed, nothing buffered or sent",
+          True not in states() and json.loads(await call(rpc, "turn_open"))["open"] is False and s.commits == [], (states(), s.commits))
+    s, rpc = await boot_as()
+    s.llm.active = 1
+    RPCS.clear()
+    for w in ("Oh.", "The.", "So."):
+        await emit(s, w)
+    check("J2j c03 as logged: 'Oh.' 'The.' 'So.' while the reply is being made — turn closed at the end, nothing buffered or sent",
+          True not in states() and json.loads(await call(rpc, "turn_open"))["open"] is False and s.commits == [], (states(), s.commits))
+
+
 def _cut_and_back(s, room):
     """the line drops mid-speech and comes back: a cut with the owner speaking, the tail a segment of its own"""
     room.remote_participants.pop("user_main")
@@ -318,7 +393,7 @@ async def f4_arm():
 
 
 async def main():
-    for part in (o3_arm, j1_arm, f1_arm, ptt_arm, f4_arm):
+    for part in (o3_arm, j1_arm, j2_arm, f1_arm, ptt_arm, f4_arm):
         try:
             await part()
         except Exception as e:  # noqa: BLE001
