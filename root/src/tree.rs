@@ -1708,7 +1708,7 @@ fn start(st: &AppState, caller: &str, input: &Value) -> Out {
         // beyond it (12-15; the 12-14 pitch was refused at 24 and lost). Nothing else may.
         let room = st.config.tree.max_children + usize::from(owner_turn(&sessions, caller));
         if counted.len() >= room {
-            return err(cap_refusal(st, &sessions, &kids, &counted, input["title"].as_str().unwrap_or("work"), room > st.config.tree.max_children));
+            return err(cap_refusal(st, caller, &sessions, &kids, &counted, input["title"].as_str().unwrap_or("work"), room > st.config.tree.max_children));
         }
         over_cap = counted.len() >= st.config.tree.max_children;
         unique_title(&sessions, input["title"].as_str().unwrap_or("work"))
@@ -2023,7 +2023,7 @@ fn below(sessions: &HashMap<String, Session>, kids: &HashMap<String, Vec<String>
 /// close its leads' sub-sessions (20 closes that freed nothing) and to hand new topics to old
 /// sessions (27 reuses, 16 off-topic, tasks lost). 12-17: it never offers a lead, a pinned
 /// session or one waiting on the owner, says how many to close, and ranks stalled cards last.
-fn cap_refusal(st: &AppState, sessions: &HashMap<String, Session>, kids: &HashMap<String, Vec<String>>, counted: &[String], title: &str, extra_used: bool) -> String {
+fn cap_refusal(st: &AppState, caller: &str, sessions: &HashMap<String, Session>, kids: &HashMap<String, Vec<String>>, counted: &[String], title: &str, extra_used: bool) -> String {
     let running = st.running.lock().unwrap();
     let now = now_ms();
     let limit = st.config.tree.max_children;
@@ -2043,6 +2043,18 @@ fn cap_refusal(st: &AppState, sessions: &HashMap<String, Session>, kids: &HashMa
         .filter(|(id, _)| !below(sessions, kids, id).iter().any(|d| sessions.get(d).is_some_and(|x| !is_archived(x) && at_work(d, x))))
         .filter(|(id, _)| protected_in_family(st, sessions, kids, id, false).is_none())
         .collect();
+    // R1224-20 (#8602): session_close refuses a family whose ROUTE items are still open, so the cap never
+    // offers one (the 12-23 evaluator owned R1223-5..27, offered, then refused)
+    let mut owes: Vec<String> = Vec::new();
+    idle.retain(|(id, s)| {
+        let mut fam = below(sessions, kids, id);
+        fam.push(id.to_string());
+        let open = crate::ledger::open_ids_for(st, caller, &fam);
+        if !open.is_empty() {
+            owes.push(format!("\"{}\" (id={id}) owes {}", title_of(s), open.join(", ")));
+        }
+        open.is_empty()
+    });
     let rank = |id: &str, s: &Session| match s.info["card"]["status"].as_str() {
         _ if is_stalled(s, running.contains_key(id), now) => 2,
         Some("done" | "failed") => 0,
@@ -2077,6 +2089,12 @@ fn cap_refusal(st: &AppState, sessions: &HashMap<String, Session>, kids: &HashMa
             out.push_str(&format!("\n- \"{}\" [{word}] (id={id}){closes}", title_of(s)));
         }
         out.push_str("\nOnly these may be closed: every other session in your [tree] view is at work, a lead, pinned or waiting on the owner — never pick one from there.");
+    }
+    if !owes.is_empty() {
+        out.push_str(&format!(
+            "\nNot offered, its ROUTE items are still open (session_close refuses it until each is dispatched or route_skip'd): {}.",
+            owes.join("; ")
+        ));
     }
     out.push_str("\nNever put this new work into an existing session to get around the limit: session_send is only for continuing that session's own deliverable.");
     if !idle.is_empty() {
