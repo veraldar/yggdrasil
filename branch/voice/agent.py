@@ -25,6 +25,16 @@ from livekit.agents.llm import ChatContext, LLMStream
 from livekit.agents.voice.room_io import RoomOptions
 from livekit.plugins import openai, silero
 
+try:  # early-start speech: a copy of agent.py without its sibling file simply has no early speech
+    import early_speech
+except ImportError:  # pragma: no cover
+    early_speech = None  # type: ignore[assignment]
+
+try:  # the fixes of brief5b (F1 / O3 / J1): a copy of agent.py without its sibling file simply has none
+    import turn_fixes
+except ImportError:  # pragma: no cover
+    turn_fixes = None  # type: ignore[assignment]
+
 load_dotenv()
 
 logger = logging.getLogger("opencode-bridge")
@@ -387,6 +397,17 @@ def is_backchannel(text: str) -> bool:
     return bool(core) and all(x == "_bc_" or x in BACKCHANNEL_CORE or x in BACKCHANNEL_FILLERS for x in w)
 
 
+def is_thanks(text: str) -> bool:
+    """O3: "thanks", "ok thanks", "thank you", "merci" — a whole utterance of ≤ 4 words that closes a reply
+    politely. Not a question, not a request: after a reply it opens no turn."""
+    k = _fold(text)
+    w = k.split()
+    if not w or len(w) > 4:
+        return False
+    allowed = BACKCHANNEL_CORE | BACKCHANNEL_FILLERS | (turn_fixes.THANKS_WORDS if turn_fixes else set())
+    return any(x in ("thanks", "thank", "merci") for x in w) and all(x in allowed for x in w)
+
+
 # ---- yes / no to a question the phone just said (contract C2 expect_yes): one WHOLE utterance
 YES_WORDS = {"en": ["yes", "yeah", "yep", "yup", "sure", "okay", "ok", "please do", "yes please"], "fr": ["oui", "ouais", "d'accord"]}
 NO_WORDS = {"en": ["no", "nope", "not now", "no thanks"], "fr": ["non"]}
@@ -655,6 +676,11 @@ class OpenCodeLLM(llm.LLM):
         # MAIN decided to switch the phone (its `switch_root` tool, owner 12-09: "you should assess
         # the text and decide to use the tool"): the root name it asked for → the phone (C1)
         self.on_switch_tool: Callable[[str], None] | None = None
+        # early-start speech (12-23, early_speech.py): set by the entrypoint — opens the `reply_early`
+        # stream of ONE hands-free voice turn (the phone says each completed sentence while the rest
+        # is still being written). None = the phone hears the reply when it is whole, as before.
+        self.early_start: Callable[[], "early_speech.EarlySender | None"] | None = None
+        self.early_unsure = False  # the last early-capable turn was cut before its end (see _early_tee)
 
     @staticmethod
     def _slugify(title: str) -> str:
@@ -867,6 +893,34 @@ class OpenCodeLLM(llm.LLM):
 
 
 class OpenCodeStream(LLMStream):
+    async def _early_tee(self, stream: AsyncIterable[str]) -> AsyncIterable[str]:
+        """The turn's sentences, unchanged, and each one that may be said also goes to the phone
+        (`reply_early`): it starts the reply at the first sentence. Whatever happens to the stream,
+        the phone is told it is over."""
+        sender = None
+        try:
+            sender = self._oc.early_start() if self._oc.early_start is not None else None
+        except Exception as e:  # noqa: BLE001 — the reply goes on whatever happens
+            logger.warning("early speech: %s", e)
+        filt = early_speech.EarlyFilter()
+        try:
+            async for chunk in stream:
+                if sender is not None:
+                    say = filt.push(chunk)
+                    if say:
+                        sender.sentence(say)
+                yield chunk
+            self._oc.early_unsure = False  # this turn's reply came whole: nothing of an earlier one is still running
+        except BaseException:
+            # cut before its end (a tap sent the next turn over it, the line dropped): the brain may still be
+            # running THIS turn, and the next one queues behind it — its first sentence would reach the phone while
+            # the reply to this one is not yet in the transcript, so that turn is not started early
+            self._oc.early_unsure = True
+            raise
+        finally:
+            if sender is not None:
+                sender.done()
+
     def _refused(self, e: "OpenCodeLLM.Delivered", text: str) -> None:
         """C4: a turn the brain refused because the root it goes to does not answer, and nothing was
         sent there (`code: root_unreachable`, `sent: false`) — the phone is told (switch_dropped)."""
@@ -982,8 +1036,11 @@ class OpenCodeStream(LLMStream):
         # they arrive; AGENT_STREAM_TTS=0 restores wait-for-completion verbatim.
         if os.environ.get("AGENT_STREAM_TTS", "1") != "0":
             spoke = False
+            stream = self._oc.ask_stream(send, voice)
+            if voice and mode == "free" and not written and self._oc.early_start is not None and early_speech is not None:
+                stream = self._early_tee(stream)
             try:
-                async for chunk in self._oc.ask_stream(send, voice):
+                async for chunk in stream:
                     spoke = True
                     self._event_ch.send_nowait(
                         llm.ChatChunk(id="opencode", delta=llm.ChoiceDelta(content=chunk + " "))
@@ -1048,6 +1105,9 @@ async def entrypoint(ctx: JobContext) -> None:
     # interaction mode published by the phone as participant metadata
     # ('text' | 'free') — req 10-02 mode awareness
     mode_state = {"mode": "text"}
+    line = turn_fixes.Line() if turn_fixes else None  # F1: when the line to the phone cut
+    segs = turn_fixes.Segments() if turn_fixes else None  # F1: the VAD's segments (start, end)
+    lost = {"cut": None}  # F1: the cut whose fragment is waiting for the line to be back to be said
     session = AgentSession(
         # turn-taking is keyword-driven in hands-free (see below): turns never
         # auto-commit on silence — speech buffers until "over"/"over and out".
@@ -1242,11 +1302,13 @@ async def entrypoint(ctx: JobContext) -> None:
     def _on_participant_connected(participant) -> None:
         if participant.identity == human_identity:
             presence.joined(participant.sid)
+            _line_back(time.monotonic(), "reconnected")
 
     def _on_participant_disconnected(participant) -> None:
         if participant.identity != human_identity:
             return
         presence.left(participant.sid)
+        _line_cut(time.monotonic(), "disconnected")
         asyncio.ensure_future(_human_left_grace())
 
     ctx.room.on("participant_connected", _on_participant_connected)
@@ -1447,6 +1509,41 @@ async def entrypoint(ctx: JobContext) -> None:
     # (no LLM run to wait for), so it is not "lost"
     buffered = {"n": 0}
 
+    # ---- F1: a line drop makes fragments. Words the line cut off are never a turn, never an answer (F4).
+    def _human_here() -> bool:
+        return presence.here(human_identity in {p.identity for p in ctx.room.remote_participants.values()})
+
+    def _line_cut(at: float, why: str) -> None:
+        """The line to the phone cut (it dropped, reconnected, went to the background …). Only hands-free has a line
+        to cut: a push-to-talk release disconnects on purpose, its final arrives after it (the commit grace)."""
+        if line is None or mode_state["mode"] != "free" or _holding():
+            return
+        mid = bool(speech["speaking"]) or (segs is not None and segs.active_at(at, 1.0))
+        line.cut(at, mid)
+        logger.info("[voice] line cut (%s, mid-speech=%s)", why, mid)
+
+    def _line_back(at: float, why: str) -> None:
+        if line is None:
+            return
+        if line.back(at) is not None:
+            logger.info("[voice] line back (%s)", why)
+        if lost["cut"] is not None:  # a fragment waited for the line: said once it is up
+            asyncio.get_running_loop().call_later(0.8, _say_lost)
+
+    def _say_lost() -> None:
+        """"I lost the end of that — again?", once per cut, when the line is back. Nothing was sent, no
+        question was answered: whatever the agent had asked stays open."""
+        c = lost["cut"]
+        if c is None or c["said"] or time.monotonic() - c["at"] > 60.0:  # a cut from long ago is not news
+            lost["cut"] = None
+            return
+        if line is not None and line.is_open() or not _human_here():
+            return  # not back yet: _line_back says it
+        c["said"] = True
+        lost["cut"] = None
+        logger.info("[voice] fragment dropped — says once that the end was lost")
+        _rpc_phone("voice_command", json.dumps({"cmd": "lost_end", "lang": guess_lang(oc_llm.last_prompt or "")}))
+
     def _turn_is_open() -> bool:
         """The owner's turn is open: words said since the last "over" (buffered), or speaking now,
         or a word-candidate for a switch, or a segment of theirs still in recognition."""
@@ -1594,6 +1691,24 @@ async def entrypoint(ctx: JobContext) -> None:
         _set_mode(mode, "phone_mode")
         return "ok"
 
+    async def _line_back_rpc(data) -> str:
+        """F1: the phone says it was cut off for `cut_ms` (a reconnect, the page in the background) and is back."""
+        presence.touch()
+        try:
+            d = json.loads(data.payload or "{}")
+            cut_ms = max(0, min(int(d.get("cut_ms") or 0), 600_000))
+            why = str(d.get("why") or "phone")[:24]
+        except Exception:  # noqa: BLE001
+            return "bad-payload"
+        now = time.monotonic()
+        seen = line is not None and any(c["back"] is not None and now - c["back"] < 5.0 for c in line.cuts)
+        if not seen:  # the agent saw the participant leave and come back itself: one cut, not two
+            if cut_ms and line is not None and not line.is_open():
+                _line_cut(now - cut_ms / 1000, why)
+            _line_back(now, why)
+        return "ok"
+
+    ctx.room.local_participant.register_rpc_method("line_back", _line_back_rpc)
     ctx.room.local_participant.register_rpc_method("phone_mode", _phone_mode_rpc)
     ctx.room.local_participant.register_rpc_method("expect_yes", _expect_yes_rpc)
     ctx.room.local_participant.register_rpc_method("tts_stream", _tts_stream_rpc)
@@ -1730,6 +1845,38 @@ async def entrypoint(ctx: JobContext) -> None:
     oc_llm.on_refused = _on_refused
     oc_llm.on_switch_tool = _on_switch_tool
 
+    # early-start speech (12-23): each completed sentence of a hands-free voice turn goes to the phone
+    # (`reply_early`) while the rest is still being written — the phone speaks the reply, this agent's
+    # own TTS is off. EARLY_SPEECH=0 restores today's behaviour verbatim; a phone without the method
+    # (an older app) turns it off for this room after the first refusal.
+    early_room = {"unsupported": False}
+
+    async def _early_send(payload: dict) -> None:
+        try:
+            await ctx.room.local_participant.perform_rpc(
+                destination_identity=human_identity,
+                method="reply_early",
+                payload=json.dumps(payload, ensure_ascii=False),
+                response_timeout=4_000,
+            )
+        except Exception as e:  # noqa: BLE001
+            if getattr(e, "code", None) == 1400:  # UNSUPPORTED_METHOD: an app without early speech
+                early_room["unsupported"] = True
+                logger.info("early speech: the phone has no reply_early — off for this room")
+            raise
+
+    def _early_start():
+        if early_speech is None or not early_speech.enabled() or early_room["unsupported"]:
+            return None
+        if mode_state.get("mode") != "free":
+            return None
+        if oc_llm.early_unsure:
+            logger.info("early speech: an earlier turn was cut and may still be running — this reply is said whole")
+            return None
+        return early_speech.EarlySender(_early_send)
+
+    oc_llm.early_start = _early_start
+
     @session.on("user_state_changed")
     def _on_user_state(ev) -> None:
         logger.info("user_state → %s (deck speaking=%s)", ev.new_state, bool(mode_state.get("speaking")))
@@ -1737,6 +1884,8 @@ async def entrypoint(ctx: JobContext) -> None:
         if speech["speaking"] and ev.new_state != "speaking":
             speech["ended"] += 1
         speech["speaking"] = ev.new_state == "speaking"
+        if segs is not None:
+            (segs.speaking if speech["speaking"] else segs.listening)(time.monotonic())
         mode_state["user_speaking"] = ev.new_state == "speaking" and not (
             bool(mode_state.get("speaking")) or time.monotonic() - deck["stopped"] < ECHO_TAIL_S
         )  # the phone's own voice is never the owner's open turn
@@ -1768,6 +1917,7 @@ async def entrypoint(ctx: JobContext) -> None:
     def _on_transcript(ev) -> None:
         if not ev.is_final:
             return
+        seg_start, seg_end = segs.take(time.monotonic()) if segs is not None else (None, time.monotonic())
         speech["finals"] = min(speech["finals"] + 1, speech["ended"])
         if owner_pending["until"] > 0.0 and owner_pending["seg_end"]:
             # how long the STT takes to answer: the next window follows it
@@ -1791,6 +1941,19 @@ async def entrypoint(ctx: JobContext) -> None:
                 if tap["owed"] > 0 and time.monotonic() < tap["until"]:
                     tap["owed"] -= 1  # the tapped turn's final, all echo: it is still the one owed
                 _clear_turn("echo discard")
+                return
+        if line is not None and heard.strip() and not _norm(heard).endswith("over") and mode_state["mode"] == "free" and not _holding():
+            cut = line.classify(seg_start, seg_end, len(heard.split()))
+            if cut is not None:
+                # F1/F4: words the line cut off are never a turn and never an answer — nothing is sent, an open
+                # question (an armed yes/no) stays open, and the owner hears once that the end was lost
+                if tap["owed"] > 0 and time.monotonic() < tap["until"]:
+                    tap["owed"] -= 1
+                logger.info("[voice] a fragment cut by the line is dropped (%d words): %r", len(heard.split()), heard[:60])
+                _clear_turn("fragment")
+                if not cut["said"]:
+                    lost["cut"] = cut
+                    asyncio.get_running_loop().call_soon(_say_lost)
                 return
         if tap["owed"] > 0 and time.monotonic() < tap["until"]:
             # a final of the tapped turn: the commit carries it (the session's buffer), the turn
@@ -1896,6 +2059,22 @@ async def entrypoint(ctx: JobContext) -> None:
             _clear_turn("backchannel")
             logger.info("backchannel over the reply — it goes on: %r", heard[:40])
             return
+        if turn_fixes is not None and not turn_text.strip() and not _norm(heard).endswith("over"):
+            # O3: "ok thanks" within 5 s after a reply ends, and noise or thanks over it, open no turn — unless the
+            # reply asked a question: then a yes is the answer (an armed one was taken before this)
+            asked = deck["text"].rstrip().endswith("?")
+            after = bool(deck["stopped"]) and not mode_state.get("speaking") and time.monotonic() - deck["stopped"] < turn_fixes.O3_WINDOW_S
+            ack = is_backchannel(heard) or is_thanks(heard)
+            if (over_reply and (is_thanks(heard) or _is_noise_turn(heard))) or (after and ack and not asked):
+                _clear_turn("o3")
+                logger.info("[voice] %s — opens no turn: %r", "over the reply" if over_reply else "right after the reply", heard[:40])
+                return
+            # J1: ONE word heard over the playing reply that is no command (taken above) and no armed yes/no (taken
+            # before this): "Oh." "The." "So." "Master." "Um." "嗯。" — junk of the recogniser, never a pause
+            if over_reply and turn_fixes.real_words(heard) <= 1:
+                _clear_turn("j1")
+                logger.info("[voice] one word over the reply — it goes on: %r", heard[:40])
+                return
         if speaking:
             logger.info("owner's words over a playing reply — their turn opens, the reply pauses: %r", heard[:80])
         _buffer_and_commit(heard)

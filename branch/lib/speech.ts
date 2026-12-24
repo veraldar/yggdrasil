@@ -165,7 +165,7 @@ const subs = new Set<() => void>();
 import { ttsStream } from '@/lib/voice-tts';
 import { diagEvent } from '@/lib/diag';
 import { stripMarkers } from '@/lib/tree-first';
-import { buildSpeechRequest } from '@/lib/speech-request';
+import { buildSpeechRequest, SPEECH_MAX_CHARS } from '@/lib/speech-request';
 import { type Cue } from '@/lib/feel-plan';
 import { moodQueue } from '@/lib/skin/mood-queue';
 import { estimateItems, mouthAt, mouthLevels } from '@/lib/skin/mood-sources';
@@ -179,6 +179,14 @@ export function subscribeSpeech(f: () => void): () => void {
   subs.add(f);
   return () => void subs.delete(f);
 }
+/** EARLY-START SPEECH (12-23): a unit on the deck ended — `natural` when its audio played to the end, else
+ *  it was stopped, replaced or failed. Fired once per speech, after the deck is idle. */
+const endSubs = new Set<(natural: boolean) => void>();
+export function onSpeechEnd(f: (natural: boolean) => void): () => void {
+  endSubs.add(f);
+  return () => void endSubs.delete(f);
+}
+let endNatural = false; // set by the natural ends below, read (and cleared) by stopSpeech
 /** The deck is (about to be) heard: playing, or loading to play. A held reply and a paused one make
  *  no sound — what the agent calls "the deck speaks" (deck_state), so the owner's words over them
  *  count as theirs. */
@@ -257,6 +265,13 @@ let playGate: (() => boolean) | null = null;
 /** The page's "is the owner's turn open?" — asked once per gated speech, the moment its first audio could play */
 export function setPlayGate(f: (() => boolean) | null): void {
   playGate = f;
+}
+/** S2 (lib/quiet-gate.ts): ms a reply that wants to start now must still wait for the owner's last sound to be
+ *  0.4 s old. null = no gate. Asked once per reply start (startSpeech / releaseSpeech). */
+let quietGate: (() => number) | null = null;
+let quietPending = false;
+export function setQuietGate(f: (() => number) | null): void {
+  quietGate = f;
 }
 let heldAt: { idx: number; offsetSec: number } | null = null; // where the held reply starts
 let pendingFloat: Float32Array | null = null; // received PCM not yet wrapped
@@ -454,7 +469,10 @@ function onPieceEnded(el: HTMLAudioElement): void {
   } else if (streamDone) {
     // user paused right at the natural end → keep the deck open, paused
     if (userPaused) setPhase('paused');
-    else stopSpeech(); // natural end
+    else {
+      endNatural = true;
+      stopSpeech(); // natural end
+    }
   } else {
     diagEvent('tts', 'boundary stall: stream lagging behind playback');
     setPhase('loading'); // stream lagging — enqueue() resumes playback
@@ -489,6 +507,19 @@ function playPiece(idx: number, offsetSec = 0): void {
       set({ ready: true });
     }
     return;
+  }
+  if (quietPending && quietGate && curIdx < 0) {
+    // S2: asked once per start — a reply never steps on the tail of the owner's last word
+    quietPending = false;
+    const wait = quietGate();
+    if (wait > 0) {
+      const waitGen = gen;
+      diagEvent('voice', `quiet gate: the reply starts ${wait} ms from now (0.4 s after your last sound)`);
+      setTimeout(() => {
+        if (gen === waitGen && !held && curIdx < 0 && state.phase !== 'idle') playPiece(idx, offsetSec);
+      }, wait);
+      return;
+    }
   }
   const myGen = gen; // a play() settles later: by then another line may own the deck
   const [e0, e1] = ensureEls();
@@ -604,7 +635,10 @@ function maybeFinish(): void {
     // rejects with AbortError (the reply is murdered before a single sample).
     // The natural 'ended' event → onPieceEnded → stopSpeech() finishes it.
     const el = els?.[activeEl];
-    if (!el || el.ended) stopSpeech();
+    if (!el || el.ended) {
+      endNatural = true;
+      stopSpeech();
+    }
   }
 }
 
@@ -616,7 +650,7 @@ function positionSamples(): number {
   return Math.round(state.positionSec * SAMPLE_RATE);
 }
 
-async function run(text: string, myGen: number): Promise<void> {
+async function run(text: string, myGen: number, pre: { res: Promise<Response>; ac: AbortController } | null = null): Promise<void> {
   // any stream failure must land in stopSpeech, never strand 'loading':
   // the route holds the connection up to 10 min, a mid-stream death
   // otherwise looked exactly like the eternal "synthesizing…" of 09-30
@@ -624,7 +658,15 @@ async function run(text: string, myGen: number): Promise<void> {
     // over the trunk the reply's sound rides the voice room (lib/voice-tts.ts), else https. The deck
     // always asks for piece marks (the words only: the feeling track stays here); an old door or
     // agent ignores the ask and answers raw PCM, as before.
-    const res = await ttsStream({ text, lang: msgLang, frames: true }, abort!.signal);
+    let res: Response;
+    if (pre) {
+      // asked for ahead (prefetchSpeech): this speech's own abort ends that request too; a failed one is asked again
+      const sig = abort!.signal;
+      sig.addEventListener('abort', () => pre.ac.abort(), { once: true });
+      res = await pre.res.catch(() => ttsStream({ text, lang: msgLang, frames: true }, sig));
+    } else {
+      res = await ttsStream({ text, lang: msgLang, frames: true }, abort!.signal);
+    }
     if (gen !== myGen) return;
     if (!res.ok) throw new Error(`tts ${res.status}: ${(await res.text()).slice(0, 120)}`);
     SAMPLE_RATE = Number(res.headers.get('X-Sample-Rate')) || 24000;
@@ -765,15 +807,50 @@ export function releaseSpeech(): void {
   armStall(gen);
   const h = heldAt;
   heldAt = null;
+  quietPending = true;
   if (h && !userPaused) playPiece(h.idx, h.offsetSec);
   else if (h) setPhase('paused');
 }
 
-export function startSpeech(text: string, slug = '', opts: { hold?: boolean; gated?: boolean } = {}): void {
-  // [mood] tags are never spoken: the voice gets the stripped text (lib/speech-request.ts)
-  const req = buildSpeechRequest(stripMarkers(text));
-  const clean = req.text;
+/** EARLY-START SPEECH (12-23): the audio of a unit that will be spoken right after the one playing, asked for now —
+ *  the next startSpeech of the same words takes the answer instead of asking again, so it starts without
+ *  the speech server's first-byte wait. Keyed by language + words; dropped by any stop. */
+const prefetched = new Map<string, { res: Promise<Response>; ac: AbortController }>();
+function prefetchKey(clean: string, slug: string): { key: string; lang: 'fr' | 'en' } {
+  const lang = detectLang(clean.slice(0, 600), slug);
+  return { key: `${lang}\n${clean}`, lang };
+}
+function dropPrefetch(): void {
+  for (const p of prefetched.values()) p.ac.abort();
+  prefetched.clear();
+}
+export function prefetchSpeech(text: string, slug = '', opts: { shaped?: boolean } = {}): void {
+  const clean = opts.shaped ? text.trim() : buildSpeechRequest(stripMarkers(text)).text;
   if (!clean) return;
+  const { key, lang } = prefetchKey(clean, slug);
+  if (prefetched.has(key)) return;
+  const ac = new AbortController();
+  const res = ttsStream({ text: clean, lang, frames: true }, ac.signal);
+  res.catch(() => {}); // a failed prefetch is the speech's own failure when (if) it is asked for
+  prefetched.set(key, { res, ac });
+}
+
+/** `shaped`: `text` is already what the voice says and `cues` its feeling track (the rest of an early-spoken
+ *  reply, lib/early-speech.ts) — it is not shaped again. Returns false when there was nothing to say. */
+export function startSpeech(
+  text: string,
+  slug = '',
+  opts: { hold?: boolean; gated?: boolean; shaped?: { cues: Cue[] } } = {}
+): boolean {
+  // [mood] tags are never spoken: the voice gets the stripped text (lib/speech-request.ts)
+  const req = opts.shaped
+    ? { text: text.trim().slice(0, SPEECH_MAX_CHARS), cues: opts.shaped.cues, dropped: [] as string[] }
+    : buildSpeechRequest(stripMarkers(text));
+  const clean = req.text;
+  if (!clean) return false;
+  const pre = prefetched.get(prefetchKey(clean, slug).key) ?? null;
+  if (pre) prefetched.delete(prefetchKey(clean, slug).key);
+  dropPrefetch(); // any other ask-ahead is for a speech that is not this one
   stopSpeech();
   curSlug = slug;
   spokenText = clean; // the echo ledger: what is about to go out loud
@@ -784,6 +861,7 @@ export function startSpeech(text: string, slug = '', opts: { hold?: boolean; gat
   userPaused = false;
   held = !!opts.hold;
   gated = !!opts.gated && !held;
+  quietPending = gated; // only a reply the page chose to start (not the owner's own tap on ▶ / listen)
   heldAt = null;
   ensureEls();
   abort = new AbortController();
@@ -806,7 +884,8 @@ export function startSpeech(text: string, slug = '', opts: { hold?: boolean; gat
     cues = req.cues;
     moodQueue.enqueue(estimateItems(cues, clean.length, { charsPerSec: 1 / voicePace(msgLang) }));
   }
-  void run(clean, gen);
+  void run(clean, gen, pre);
+  return true;
 }
 
 export function pauseSpeech(): void {
@@ -826,8 +905,10 @@ export function resumeSpeech(): void {
     if (curIdx < pieces.length - 1) {
       playPiece(curIdx + 1);
       setPhase('playing');
-    } else if (streamDone) stopSpeech();
-    else setPhase('loading');
+    } else if (streamDone) {
+      endNatural = true;
+      stopSpeech();
+    } else setPhase('loading');
     return;
   }
   if (els && curIdx >= 0) {
@@ -904,6 +985,10 @@ export function applyVoiceCommand(cmd: string): boolean {
 
 /** Kill everything. */
 export function stopSpeech(): void {
+  const wasOpen = state.phase !== 'idle';
+  const natural = endNatural;
+  endNatural = false;
+  if (!natural) dropPrefetch(); // a unit that played to its end leaves the next one's audio for its own start
   gen++;
   stopSkin();
   abort?.abort();
@@ -932,6 +1017,7 @@ export function stopSpeech(): void {
   userPaused = false;
   held = false;
   gated = false;
+  quietPending = false;
   heldAt = null;
   startedAt = 0;
   if (tickTimer) {
@@ -941,4 +1027,5 @@ export function stopSpeech(): void {
   if (state.phase !== 'idle' || state.emo) {
     set({ phase: 'idle', progress: 0, positionSec: 0, receivedSec: 0, emo: null, mood: null, stance: null, held: false, ready: false });
   }
+  if (wasOpen) endSubs.forEach((f) => f(natural));
 }

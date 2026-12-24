@@ -18,6 +18,10 @@ live :7880 / :4101 / :8447 or the live line.
   R2  talk-over during a playing reply: the deck pauses once the agent has his words (its final), the words join his
       turn, "… over" → the reply goes on and the turn (both parts) reaches the brain; before that the reply's own
       echo (the speaker wired into the mic) pauses nothing
+  R4  EARLY-START SPEECH (12-23): a reply WRITTEN slowly (six sentences, ~13 s) — its first sentence is heard long before
+      the run completes (the brain's stored reply `completed` time), every sentence is said exactly once (none lost, none
+      repeated, in order), his mic is never muted and nothing is left "wants to speak". With VSIM_EARLY_SPEECH=0 (the
+      agent's EARLY_SPEECH switch off = today) the first sound comes only after the run completes and R4 is RED.
 Output: OUT/run-N/{report.json,report.md,audio/,logs/}, OUT/summary.md. Exit 0 = all green, 1 = a red, 3 = rig error.
 """
 import argparse, importlib.util, json, os, re, subprocess, sys, threading, time, traceback
@@ -38,6 +42,7 @@ B_TEXT = ("While that runs, here is what I want for the next part. First, the da
 TAP_TEXT = "And one more thing, please keep the labels short and tidy for the phone"
 C_TEXT = "Give me a long answer about the plan. Over."
 C2_TEXT = "Give me a long answer about the budget. Over."
+S_TEXT = "Tell me the stream answer please. Over."
 T_TEXT = "Wait, actually, I meant the other one."
 U_TEXT = "Use the second one instead. Over."
 BADGE_JS = """(() => { const s = document.querySelector('[data-testid="free-strip"]');
@@ -58,7 +63,7 @@ class DRun(Run):
         mport = base + 20
         mlog = os.path.join(self.logs, f"model-{HOME}.jsonl")
         self.mock_logs[HOME] = mlog
-        env = dict(os.environ, MOCK_ROOT=HOME, MOCK_LOG=mlog, MOCK_NAP_RX="slowly", MOCK_NAP_S=str(self.a.nap), MOCK_LONG_RX="long answer")
+        env = dict(os.environ, MOCK_ROOT=HOME, MOCK_LOG=mlog, MOCK_NAP_RX="slowly", MOCK_NAP_S=str(self.a.nap), MOCK_LONG_RX="long answer", MOCK_STREAM_RX="stream answer")
         self.mocks.append(subprocess.Popen([sys.executable, os.path.join(HERE, "rs_upstream.py"), str(mport)], env=env,
                                            stdout=open(os.path.join(self.logs, f"model-{HOME}.log"), "a"), stderr=subprocess.STDOUT))
         if not stackmod.wait_http(f"http://127.0.0.1:{mport}/calls", 15):
@@ -116,7 +121,8 @@ class DRun(Run):
         return [d for d in self.since(since)["diag"] if re.search(rx, d.get("msg", ""))]
 
     STEPS = {"R1": ("a long turn while an earlier reply lands", "r1"), "R2": ("talk over a playing reply", "r2"),
-             "R3": ("tap send + late final: the held reply plays without ▶", "r3")}
+             "R3": ("tap send + late final: the held reply plays without ▶", "r3"),
+             "R4": ("a streaming reply is spoken from its first sentence", "r4")}
 
     def go(self, steps):
         for sid in steps:
@@ -124,6 +130,10 @@ class DRun(Run):
             self.settle(20)
             t0 = now_ms()
             rec = self.step(sid, title, getattr(self, fn))
+            try:  # every early-speech decision the page took since the run began (the setup's included)
+                rec["evidence"]["early_diag_all"] = [f"{d['t'] - t0:+d}ms {d['msg']}" for d in self.since(0)["diag"] if re.search(r"early speech|reply is due|free|processing|mic back|listening|deck|your turn", d.get("msg", ""))][-90:]
+            except Exception:  # noqa: BLE001
+                pass
             try:  # the page's own diag of the step (what the page decided, and when), for the report
                 rec["evidence"]["page_diag"] = [f"+{(d['t'] - t0) / 1000:.1f}s {d['msg']}" for d in self.since(t0)["diag"]][-120:]
             except Exception:  # noqa: BLE001
@@ -185,6 +195,49 @@ class DRun(Run):
         self.check(rec, "the reply to his long turn is spoken after the held one", e2 and o2 and (not last or o2 >= last - 300), (e2 or {}).get("text"))
         rec["evidence"]["timeline"] = [{k: v for k, v in x.items() if k != "t"} for x in tl[::3]][:20]
 
+    # ── R4 ────────────────────────────────────────────────────────────────────
+    MARKS = ["Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot"]
+
+    def r4(self, rec):
+        t_start = now_ms()
+        s = self.say(S_TEXT)
+        entry, onset, last, snap = self.wait_spoken(s["t1"], r"Alpha", 90)
+        self.check(rec, "the first sentence was spoken", entry and onset, (entry or {}).get("text"))
+        # the brain's own view of when the run ended: the reply's `completed` time
+        reply = None
+        end = time.time() + 60
+        while time.time() < end:
+            ms = [m for m in self.messages(self.hb, self.home_main) if m["role"] == "assistant" and re.search(r"Alpha", m.get("text") or "")]
+            if ms and ms[-1].get("completed"):
+                reply = ms[-1]
+                break
+            time.sleep(0.5)
+        self.check(rec, "the brain stored the whole reply", reply, "")
+        if onset and reply:
+            lead = (reply["completed"] - onset) / 1000
+            rec["timings"]["first sound → run complete"] = f"{lead:.1f}s"
+            rec["timings"]["his 'over' → first sound"] = f"{(onset - s['t1']) / 1000:.1f}s"
+            self.check(rec, "the first sound came ≥ 2.5 s BEFORE the run completed", lead >= 2.5, f"{lead:.1f}s before the end")
+        # the whole reply is said, once, in order
+        self.settle(90)
+        said = [x for x in self.since(s["t1"])["tts"] if x.get("text")]
+        texts = [x["text"] for x in said]
+        rec["evidence"]["tts_requests"] = [t[:90] for t in texts]
+        counts = {m: sum(len(re.findall(m, t)) for t in texts) for m in self.MARKS}
+        self.check(rec, "every sentence was asked of the voice exactly once", all(v == 1 for v in counts.values()), counts)
+        order = [min((i for i, t in enumerate(texts) if m in t), default=99) for m in self.MARKS]
+        self.check(rec, "…in the order they were written", order == sorted(order), order)
+        self.check(rec, "the voice never got the feeling plan or a tag", not [t for t in texts if re.search(r"feel|\[mood|calm\b", t)], texts[:2])
+        off = self.mic_off(t_start)
+        self.check(rec, "his mic was never muted", not off, f"{len(off)} mic-off events")
+        x = self.badge()
+        self.check(rec, "no 'wants to speak' card left behind; the phone listens again", not x.get("want") and not x.get("deck"), x)
+        turns = [t for t in self.voice_turns(t_start) if re.search(r"stream", t["heard"], re.I)]
+        self.check(rec, "the turn reached the brain exactly once", len(turns) == 1, [t["heard"][:60] for t in turns])
+        em = [m for _, m in self.agent_lines(t_start) if "reply_early" in m or "early speech" in m]
+        rec["evidence"]["agent_early_lines"] = em[:6]
+        self.settle(60)
+
     # ── R3 ────────────────────────────────────────────────────────────────────
     def r3(self, rec):
         t_start = now_ms()
@@ -203,6 +256,7 @@ class DRun(Run):
         closed = [(t, m) for t, m in self.agent_lines(t_tap - 200) if re.search(r"turn_state → closed", m)]
         self.check(rec, "the agent pushed turn_state → closed after the tap", closed, "no closed push (the turn stayed open)")
         entry, onset, last, s_ = self.wait_spoken(t_start, r"Please check the lab", 60)
+        rec["evidence"]["tts_texts"] = [(x.get("text") or "")[:90] for x in (s_ or {}).get("tts", [])]
         self.check(rec, "the held reply was spoken without a ▶ tap", onset, (entry or {}).get("text"))
         if onset:
             rec["timings"]["tap→reply sound"] = f"{(onset - t_tap) / 1000:.1f}s"
@@ -242,6 +296,11 @@ class DRun(Run):
         while time.time() < end and self.badge().get("deck"):
             paused_seen = paused_seen or bool(self.badge().get("paused"))
             time.sleep(0.3)
+        # (a reply said in short units ends sooner than the box's STT answers: its echo's final may land after the deck
+        # is gone — wait for it, the agent's line is the evidence)
+        end = time.time() + 30
+        while time.time() < end and not [1 for _, m in self.agent_lines(t_echo - 500) if re.search(r"echo of the reply dropped|heard over a playing reply", m)]:
+            time.sleep(0.5)
         echo_lines = [m for _, m in self.agent_lines(t_echo - 500) if re.search(r"echo of the reply dropped|heard over a playing reply", m)]
         opened = [m for _, m in self.agent_lines(t_echo - 500) if "their turn opens" in m]
         rec["evidence"]["echo_lines"] = [m[:140] for m in echo_lines[:4]]
@@ -298,7 +357,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--runs", type=int, default=3)
     ap.add_argument("--port", type=int, default=4700)
-    ap.add_argument("--steps", default="R1,R2,R3")
+    ap.add_argument("--steps", default="R1,R2,R3,R4")
     ap.add_argument("--name", default="dxacc")
     ap.add_argument("--nap", type=float, default=20.0, help="seconds the model takes to answer the slow turn")
     ap.add_argument("--out", default=os.path.expanduser(f"~/.cache/rs-accept/runs/dx-{time.strftime('%Y%m%d-%H%M%S')}"))

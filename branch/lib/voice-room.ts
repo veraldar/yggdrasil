@@ -113,3 +113,19 @@ export async function tellPhoneMode(
     })
     .catch(() => {});
 }
+
+/** F1: the phone was cut off from the room for `cutMs` — a reconnect, the page in the
+ *  background — and is back. Words that were being said when the line cut are a fragment, never a turn. */
+export async function tellLineBack(room: Room | null, cutMs: number, why: string): Promise<void> {
+  if (!room) return;
+  const agent = await agentInRoom(room, 4_000).catch(() => null);
+  if (!agent) return;
+  await room.localParticipant
+    .performRpc({
+      destinationIdentity: agent.identity,
+      method: 'line_back',
+      payload: JSON.stringify({ cut_ms: Math.round(cutMs), why }),
+      responseTimeout: 3_000,
+    })
+    .catch(() => {});
+}

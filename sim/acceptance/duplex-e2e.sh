@@ -34,6 +34,10 @@ timeout 900 npx playwright test -c playwright.duplex.config.ts --output="$OUT/pw
 if [ "${DX_SKIP_AGENT:-0}" != 1 ]; then
   echo "== voice agent (turn_state, next turn, lost commit, D1) $(date +%T)"
   (cd "$ROOT/branch/voice" && AGENT_DIR="$VOICE" PYTHONDONTWRITEBYTECODE=1 timeout 120 "$PY" test_duplex.py) || rc=1
+  # brief5b fixes (F1 fragments, F4, O3 thanks, J1 one word over a reply): in every conversation
+  if [ -f "$ROOT/branch/voice/test_fixes.py" ] && [ -f "$VOICE/turn_fixes.py" ]; then
+    (cd "$ROOT/branch/voice" && AGENT_DIR="$VOICE" PYTHONDONTWRITEBYTECODE=1 timeout 120 "$PY" test_fixes.py) || rc=1
+  fi
 fi
 docker stop "$LK" >/dev/null 2>&1
 [ $rc = 0 ] && echo "== DUPLEX: GREEN $(date +%T)" || echo "== DUPLEX: RED $(date +%T)"

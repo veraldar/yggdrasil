@@ -111,6 +111,18 @@ def plan(body):
                      ]
             reply = f"{said(ROOT)} got it: {short}. Here is the plan in four parts. " + " ".join(parts)
             note({"kind": "voice_turn_long", "root": ROOT, "heard": heard})
+        # early-start speech (duplex-accept.py R4): a reply WRITTEN slowly — 8 chars every 0.2 s, six sentences, ~13 s —
+        # so the first one is said long before the last is written
+        stream_rx = os.environ.get("MOCK_STREAM_RX")
+        if stream_rx and re.search(stream_rx, heard, re.I):
+            sents = ["Alpha is the first thing we check, and it looks fine so far.",
+                     "Bravo comes next, where the report is read from the top to the bottom.",
+                     "Charlie covers the three places that failed last time, one after the other.",
+                     "Delta is the long part, and it needs the whole ladder to run on a twin.",
+                     "Echo writes down what the ladder found, so that nobody has to dig for it later.",
+                     "Foxtrot is the last step, and it only waits for your word to go ahead."]
+            note({"kind": "voice_turn_stream", "root": ROOT, "heard": heard})
+            return {"kind": "text", "text": " ".join(sents), "chunk": 8, "slow": True}
         return {"kind": "text", "text": reply, "chunk": 16, "nap": nap}
     p = mock_plan(body)
     note({"kind": "other", "root": ROOT, "first": str(first.get("content", ""))[:80]})
