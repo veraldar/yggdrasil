@@ -298,7 +298,12 @@ export function SkinPicker({
       ) : (
         <>
           <ul className="plist" data-testid="skin-list">
-            <li className="prow" data-testid="skin-builtin" data-skin="yggdrasil">
+            <li
+              className="prow"
+              style={{ minWidth: 0 }}
+              data-testid="skin-builtin"
+              data-skin="yggdrasil"
+            >
               <div style={{ minWidth: 0, width: '100%' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                   <span
@@ -347,7 +352,13 @@ export function SkinPicker({
                   : '';
                 const preview = `/api/skin/${s.sha256}/${s.preview || 'preview.webp'}`;
                 return (
-                  <li key={s.sha256} className="prow" data-testid="skin-item" data-skin={s.id}>
+                  <li
+                    key={s.sha256}
+                    className="prow"
+                    style={{ minWidth: 0 }}
+                    data-testid="skin-item"
+                    data-skin={s.id}
+                  >
                     <div style={{ minWidth: 0, width: '100%' }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                         {/* eslint-disable-next-line @next/next/no-img-element */}
